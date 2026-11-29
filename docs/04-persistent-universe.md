@@ -65,6 +65,14 @@ combat. Known constraint: the 5.9 fork refuses to attach a static component to a
 (`Engine/Source/Runtime/Engine/Private/Components/SceneComponent.cpp:2380`), so exterior content under a moving root must
 be movable.
 
+WP-N4 (2026-11-29, `viewer/verification/WP-N4.md`): the Walking gate **passed** on the C2 with a synthetic exterior: zero
+additional capsule error over a 10-minute loop at 500 m/s with 5°/s roll, lift / ladder / door / seat automation green,
+a clean scripted frame switch, root move ≤ 0.28 ms p99, frame time within +10 %. Two conditions carry into Phase 1:
+collidable content moving relative to the walker's frame costs about 4.7 µs per body per frame under the root (11 ms p99
+for 2,304 terrain bodies), so the root move carries no live collision for such content and frames co-moving with the
+walker's (docked, landed) leave the moving root; and the frame time is re-measured GPU-bound and with real station and
+planet content (the terrain run's GPU p99 rose 13–14 %).
+
 ### 2.3 Rollback and claims
 
 No rollback driver in the slice. Claims on shared state are **pessimistic** (the client waits for the grant), because
