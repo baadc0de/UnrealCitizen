@@ -2,6 +2,7 @@
 //! A seat belongs to the first body. Its executor step arbitrates all requests
 //! in admission order, including requests made by the second body.
 #![forbid(unsafe_code)]
+pub mod grants;
 use uc_core::{
     executor::{Executor, TICK_HZ},
     quantize::Quantized,

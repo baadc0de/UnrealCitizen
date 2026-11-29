@@ -1,0 +1,356 @@
+//! Process registrar lifecycle and the ordered, tick-delayed in-process transport.
+use crate::records::*;
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{
+        Arc, Mutex, MutexGuard, TryLockError,
+        mpsc::{self, Receiver, SyncSender},
+    },
+    time::Instant,
+};
+use uc_core::executor::TICK_NANOS;
+use uc_rules::grants::{Action, Grants, Movement, Request, Resource, Seat};
+
+/// Session-side boundary for the Phase 2 registrar. Admission and reads must be nonblocking.
+/// A successful send copies the request. A retry retrieves its first admission and terminal.
+pub trait Registrar: Send + Sync {
+    fn attach(&self, actor: u64, mode: u32) -> Result<u64, u32>;
+    fn submit(&self, request: Request) -> Result<UcGrantAdmission, u32>;
+    fn observe(&self, target: Resource, actor: u64, request: u64) -> Result<UcGrantView, u32>;
+    fn advance(&self, tick: u64);
+    fn stop(&self, actor: u64);
+    fn detach(&self, actor: u64);
+}
+
+pub(crate) fn target(kind: u32, id: u64) -> Result<Resource, u32> {
+    if id == 0 {
+        return Err(UC_INVALID);
+    }
+    Ok(match kind {
+        UC_SEAT => Resource::Seat(id),
+        UC_DOOR => Resource::Door(id),
+        UC_PAD => Resource::Pad(id),
+        UC_GARAGE => Resource::Garage(id),
+        UC_FLIGHT_CONTROL => Resource::FlightControl(id),
+        UC_CONTACT_GROUP => Resource::ContactGroup(id),
+        UC_POSE => Resource::Pose(id),
+        _ => return Err(UC_INVALID),
+    })
+}
+
+pub(crate) fn decode(actor: u64, c: UcGrantCommand) -> Result<Request, u32> {
+    if c.request_id == 0 {
+        return Err(UC_INVALID);
+    }
+    let action = match (c.operation, c.value) {
+        (UC_CLAIM, 0) => Action::Claim,
+        (UC_RELEASE, 0) => Action::Release,
+        (UC_USE, value) => Action::Use(value),
+        _ => return Err(UC_INVALID),
+    };
+    Ok(Request {
+        actor,
+        id: c.request_id,
+        target: target(c.kind, c.resource)?,
+        epoch: c.epoch,
+        action,
+    })
+}
+
+type Delivery = (u64, Request);
+struct State {
+    rules: Grants,
+    mode: Option<u32>,
+    start: Instant,
+    actors: BTreeSet<u64>,
+    admitted: BTreeMap<(u64, u64), (Request, UcGrantAdmission)>,
+    tx: SyncSender<Delivery>,
+    rx: Receiver<Delivery>,
+    waiting: VecDeque<Delivery>,
+    outstanding: usize,
+}
+
+impl State {
+    fn receive(&mut self) {
+        self.waiting.extend(self.rx.try_iter());
+    }
+
+    fn clock_tick(&self, session_tick: u64) -> u64 {
+        if self.mode == Some(UC_LIVE) {
+            (self.start.elapsed().as_nanos() / u128::from(TICK_NANOS)).min(u128::from(u64::MAX))
+                as u64
+        } else {
+            session_tick
+        }
+    }
+
+    fn advance(&mut self, session_tick: u64) {
+        let tick = self.clock_tick(session_tick);
+        if tick <= self.rules.tick() {
+            return;
+        }
+        self.receive();
+        while let Some(&(due, request)) = self.waiting.front() {
+            if due > tick {
+                break;
+            }
+            self.waiting.pop_front();
+            self.rules.advance(due);
+            self.rules.decide(request);
+            self.outstanding -= 1;
+        }
+        self.rules.advance(tick);
+    }
+}
+
+struct InProcess {
+    delay: u64,
+    state: Mutex<State>,
+}
+impl InProcess {
+    fn try_state(&self) -> Result<MutexGuard<'_, State>, u32> {
+        self.state.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => UC_BUSY,
+            TryLockError::Poisoned(_) => UC_POISONED,
+        })
+    }
+}
+
+impl Registrar for InProcess {
+    fn attach(&self, actor: u64, mode: u32) -> Result<u64, u32> {
+        let mut s = self.try_state()?;
+        if actor == 0 || s.mode.is_some_and(|m| m != mode) || !s.actors.insert(actor) {
+            return Err(UC_INVALID);
+        }
+        if s.mode.is_none() {
+            s.mode = Some(mode);
+            s.start = Instant::now();
+        }
+        s.advance(0); // A live registrar also expires leases while clients are detached.
+        Ok(s.rules.tick())
+    }
+    fn submit(&self, request: Request) -> Result<UcGrantAdmission, u32> {
+        let mut s = self.try_state()?;
+        let key = (request.actor, request.id);
+        if let Some((original, a)) = s.admitted.get(&key) {
+            return if original == &request {
+                Ok(*a)
+            } else {
+                Err(UC_INVALID)
+            };
+        }
+        if s.outstanding >= UC_QUEUE_CAPACITY as usize {
+            return Err(UC_FULL);
+        }
+        let tick = s.rules.tick();
+        // Admission observes the last seal. Delivery starts at send time even if the
+        // scheduler has been suspended and has not yet caught up to its live clock.
+        let due = s
+            .clock_tick(tick)
+            .checked_add(self.delay)
+            .ok_or(UC_INVALID)?;
+        let a = UcGrantAdmission {
+            code: UC_ACCEPTED,
+            actor: request.actor,
+            request_id: request.id,
+            tick,
+            epoch: s.rules.epoch(request.target),
+            due_tick: due,
+            ..Default::default()
+        };
+        s.tx.try_send((due, request)).map_err(|_| UC_FULL)?;
+        s.outstanding += 1;
+        s.admitted.insert(key, (request, a));
+        Ok(a)
+    }
+    fn observe(&self, target: Resource, actor: u64, request: u64) -> Result<UcGrantView, u32> {
+        let s = self.try_state()?;
+        if actor == 0
+            || s.admitted
+                .get(&(actor, request))
+                .is_some_and(|(r, _)| r.target != target)
+        {
+            return Err(UC_INVALID);
+        }
+        let row = s.rules.lease(target);
+        let pose = s.rules.pose(actor);
+        let mut view = UcGrantView {
+            actor,
+            request_id: request,
+            tick: s.rules.tick(),
+            holder: row.holder,
+            epoch: s.rules.epoch(target),
+            expires: row.expires,
+            value: row.value,
+            seat: pose.seat,
+            frame: pose.frame,
+            pose_epoch: pose.epoch,
+            movement: match pose.mode() {
+                Movement::Walking => UC_WALKING,
+                Movement::Seated => UC_SEATED,
+            },
+            x_mm: pose.x_mm,
+            ..Default::default()
+        };
+        if let Some(t) = s.rules.outcome(actor, request) {
+            view.terminal = if t.granted { UC_GRANTED } else { UC_DENIED };
+            view.terminal_epoch = t.epoch;
+            view.effective_tick = t.tick;
+            if let Some(flight) = t.flight {
+                view.flight_ship = flight.ship;
+                view.flight_epoch = flight.epoch;
+            }
+        }
+        Ok(view)
+    }
+    fn advance(&self, tick: u64) {
+        self.state.lock().expect("registrar poisoned").advance(tick);
+    }
+    fn stop(&self, actor: u64) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.receive();
+        let State {
+            waiting,
+            rules,
+            outstanding,
+            ..
+        } = &mut *s;
+        waiting.retain(|&(_, r)| {
+            if r.actor != actor {
+                return true;
+            }
+            rules.cancel(r);
+            *outstanding -= 1;
+            false
+        });
+    }
+    fn detach(&self, actor: u64) {
+        self.stop(actor);
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .actors
+            .remove(&actor);
+    }
+}
+
+// A generation token avoids raw registrar pointers in copied C configs. The owner
+// cannot retire a token until every attached session has released its Arc.
+struct Process {
+    generation: u64,
+    registrar: Option<Arc<dyn Registrar>>,
+}
+static PROCESS: Mutex<Process> = Mutex::new(Process {
+    generation: 0,
+    registrar: None,
+});
+
+pub(crate) fn create(delay: u32, seats: Vec<(u64, Seat)>) -> Result<u64, u32> {
+    let rules = Grants::new(seats).ok_or(UC_INVALID)?;
+    let mut p = PROCESS.lock().map_err(|_| UC_POISONED)?;
+    if p.registrar.is_some() {
+        return Err(UC_BUSY);
+    }
+    let (tx, rx) = mpsc::sync_channel(UC_QUEUE_CAPACITY as usize);
+    p.generation = p.generation.checked_add(1).ok_or(UC_INVALID)?;
+    p.registrar = Some(Arc::new(InProcess {
+        delay: delay.max(1).into(),
+        state: Mutex::new(State {
+            rules,
+            mode: None,
+            start: Instant::now(),
+            actors: BTreeSet::new(),
+            admitted: BTreeMap::new(),
+            tx,
+            rx,
+            waiting: VecDeque::new(),
+            outstanding: 0,
+        }),
+    }));
+    Ok(p.generation)
+}
+
+pub(crate) fn destroy(token: u64) -> Result<(), u32> {
+    let mut p = PROCESS.lock().map_err(|_| UC_POISONED)?;
+    let registrar = p
+        .registrar
+        .as_ref()
+        .filter(|_| p.generation == token)
+        .ok_or(UC_INVALID)?;
+    if Arc::strong_count(registrar) != 1 {
+        return Err(UC_BUSY);
+    }
+    p.registrar = None;
+    Ok(())
+}
+
+pub(crate) struct Binding {
+    pub registrar: Arc<dyn Registrar>,
+    pub actor: u64,
+    pub origin: u64,
+}
+
+impl Binding {
+    pub fn open(cfg: UcConfig) -> Result<Option<Self>, u32> {
+        if cfg.registrar == 0 {
+            return if cfg.actor == 0 {
+                Ok(None)
+            } else {
+                Err(UC_INVALID)
+            };
+        }
+        let p = PROCESS.lock().map_err(|_| UC_POISONED)?;
+        let registrar = p
+            .registrar
+            .as_ref()
+            .filter(|_| p.generation == cfg.registrar)
+            .ok_or(UC_INVALID)?
+            .clone();
+        let origin = registrar.attach(cfg.actor, cfg.mode)?;
+        Ok(Some(Self {
+            registrar,
+            actor: cfg.actor,
+            origin,
+        }))
+    }
+}
+
+impl Drop for Binding {
+    fn drop(&mut self) {
+        self.registrar.detach(self.actor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn resume_does_not_backdate_a_new_live_claim_into_a_suspension() {
+        let token = create(3, vec![]).unwrap();
+        let cfg = UcConfig {
+            registrar: token,
+            actor: 1,
+            mode: UC_LIVE,
+            ..UcConfig::toy()
+        };
+        let binding = Binding::open(cfg).unwrap().unwrap();
+        // Keep the scheduler parked while the admission clock advances.
+        std::thread::sleep(Duration::from_nanos(TICK_NANOS * 5));
+        let a = binding
+            .registrar
+            .submit(Request {
+                actor: 1,
+                id: 1,
+                epoch: 0,
+                target: Resource::Pad(19),
+                action: Action::Claim,
+            })
+            .unwrap();
+        assert!(a.due_tick >= 8, "backdated admission {a:?}");
+        assert_eq!(a.tick, 0);
+        drop(binding);
+        destroy(token).unwrap();
+    }
+}

@@ -4,6 +4,7 @@ mod checkpoint;
 mod corpus;
 mod host;
 mod records;
+pub mod registrar;
 mod session;
 pub use corpus::replay_log;
 pub use records::*;
@@ -150,9 +151,29 @@ pub struct UcApi {
         out: *mut UcCorpusTick,
         capacity: u32,
     ) -> u32,
+    pub registrar_create: unsafe extern "C" fn(
+        delay_ticks: u32,
+        seats: *const UcSeatSpec,
+        count: u32,
+        out: *mut u64,
+    ) -> u32,
+    pub registrar_destroy: extern "C" fn(token: u64) -> u32,
+    pub grant_submit: unsafe extern "C" fn(
+        session: *mut UcSession,
+        command: *const UcGrantCommand,
+        out: *mut UcGrantAdmission,
+    ) -> u32,
+    pub grant_read: unsafe extern "C" fn(
+        session: *mut UcSession,
+        kind: u32,
+        resource: u64,
+        actor: u64,
+        request_id: u64,
+        out: *mut UcGrantView,
+    ) -> u32,
 }
 
-/// Negotiate v1. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
+/// Negotiate UC_ABI_VERSION. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
 /// size reports bytes written. Inspect size before loading any optional slot.
 ///
 /// # Safety
@@ -178,7 +199,11 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
         let api = UcApi {
             size: size as u32,
             version: UC_ABI_VERSION,
-            capabilities: UC_CAP_OFFLINE | UC_CAP_LIVE | UC_CAP_LOOPBACK | UC_CAP_CORPUS,
+            capabilities: UC_CAP_OFFLINE
+                | UC_CAP_LIVE
+                | UC_CAP_LOOPBACK
+                | UC_CAP_CORPUS
+                | UC_CAP_GRANTS,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,
@@ -192,6 +217,10 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
             restore: uc_restore,
             diagnostics: uc_diagnostics,
             run_corpus: uc_run_corpus,
+            registrar_create: uc_registrar_create,
+            registrar_destroy: uc_registrar_destroy,
+            grant_submit: uc_grant_submit,
+            grant_read: uc_grant_read,
         };
         unsafe {
             ptr::copy_nonoverlapping((&raw const api).cast::<u8>(), out.cast::<u8>(), size);
@@ -225,11 +254,11 @@ pub unsafe extern "C" fn uc_create(config: *const UcConfig, out: *mut *mut UcSes
     })
 }
 
-/// Remote admission is unsupported in ABI v1.
+/// Remote admission is unsupported in this local implementation.
 ///
 /// # Safety
 /// Use a live handle from `uc_create`. No caller may destroy it during this call.
-/// ABI v1 ignores `config`, which may be null.
+/// The local implementation ignores `config`, which may be null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_connect(session: *mut UcSession, config: *const UcConfig) -> u32 {
     let _ = config;
@@ -251,6 +280,9 @@ pub unsafe extern "C" fn uc_submit(
     out: *mut UcAdmission,
 ) -> u32 {
     session_call(session, Access::Mutate, |session_ref| unsafe {
+        if session_ref.shared.binding.is_some() {
+            return Err(UC_UNSUPPORTED);
+        }
         if count > UC_QUEUE_CAPACITY {
             return Err(UC_INVALID);
         }
@@ -391,7 +423,7 @@ pub unsafe extern "C" fn uc_step(session: *mut UcSession, ticks: u32) -> u32 {
             panic!("injected mutating entry panic")
         }
         for _ in 0..ticks {
-            host.step(session_ref.shared.now())?;
+            session_ref.shared.step(host)?;
         }
         Ok(())
     })
@@ -411,7 +443,7 @@ pub unsafe extern "C" fn uc_checkpoint(
     required: *mut u32,
 ) -> u32 {
     session_call(session, Access::Read, |session_ref| unsafe {
-        if session_ref.shared.mode != UC_OFFLINE {
+        if session_ref.shared.mode != UC_OFFLINE || session_ref.shared.binding.is_some() {
             return Err(UC_UNSUPPORTED);
         }
         let host = session_ref.shared.lock()?;
@@ -436,6 +468,9 @@ pub unsafe extern "C" fn uc_checkpoint(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_restore(session: *mut UcSession, bytes: *const u8, len: u32) -> u32 {
     offline(session, |host, session_ref| unsafe {
+        if session_ref.shared.binding.is_some() {
+            return Err(UC_UNSUPPORTED);
+        }
         if len as usize > checkpoint::MAX_BYTES {
             return Err(UC_INVALID);
         }
@@ -475,6 +510,9 @@ pub unsafe extern "C" fn uc_run_corpus(
     capacity: u32,
 ) -> u32 {
     offline(session, |host, session_ref| unsafe {
+        if session_ref.shared.binding.is_some() {
+            return Err(UC_UNSUPPORTED);
+        }
         if capacity < ticks {
             return Err(UC_TOO_SMALL);
         }
@@ -495,9 +533,91 @@ pub unsafe extern "C" fn uc_run_corpus(
     })
 }
 
-// ABI v1 is defined for 64-bit targets. Keep both sides of the boundary pinned.
+/// Create the process registrar and copy its immutable seat catalog. Delay is in ticks.
+/// # Safety
+/// Supply count initialized seat records and a disjoint writable token.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_registrar_create(
+    delay_ticks: u32,
+    seats: *const UcSeatSpec,
+    count: u32,
+    out: *mut u64,
+) -> u32 {
+    guard(|| unsafe {
+        write(out, 0)?;
+        let mut catalog = Vec::new();
+        for spec in input(seats, count)? {
+            let s = record(spec)?;
+            if s.pilot > 1 || s.reserved != 0 {
+                return Err(UC_INVALID);
+            }
+            catalog.push((
+                s.seat,
+                uc_rules::grants::Seat {
+                    ship: s.ship,
+                    pilot: s.pilot == 1,
+                },
+            ));
+        }
+        write(out, registrar::create(delay_ticks, catalog)?)
+    })
+}
+
+/// Retire the registrar after all attached sessions are destroyed. UC_BUSY leaves it live.
+#[unsafe(no_mangle)]
+pub extern "C" fn uc_registrar_destroy(token: u64) -> u32 {
+    guard(|| registrar::destroy(token))
+}
+
+/// Submit or replay a grant admission. UC_BUSY and UC_FULL admit nothing.
+/// # Safety
+/// Pass a live attached session, initialized command and disjoint writable admission.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_grant_submit(
+    session: *mut UcSession,
+    command: *const UcGrantCommand,
+    out: *mut UcGrantAdmission,
+) -> u32 {
+    session_call(session, Access::Mutate, |s| unsafe {
+        output(out, 1)?;
+        let b = s.shared.binding.as_ref().ok_or(UC_UNSUPPORTED)?;
+        let request = registrar::decode(b.actor, record(command)?)?;
+        let _host = s.shared.lock()?;
+        s.shared.active()?;
+        write(out, b.registrar.submit(request)?)
+    })
+}
+
+/// Read one resource and actor atomically. Request zero queries state only. A nonzero
+/// request also retrieves its immutable terminal result once sealed.
+/// # Safety
+/// Pass a live attached session and writable view.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_grant_read(
+    session: *mut UcSession,
+    kind: u32,
+    resource: u64,
+    actor: u64,
+    request_id: u64,
+    out: *mut UcGrantView,
+) -> u32 {
+    session_call(session, Access::Read, |s| unsafe {
+        let b = s.shared.binding.as_ref().ok_or(UC_UNSUPPORTED)?;
+        write(
+            out,
+            b.registrar
+                .observe(registrar::target(kind, resource)?, actor, request_id)?,
+        )
+    })
+}
+
+// ABI v2 is defined for 64-bit targets. Keep both sides of the boundary pinned.
 const _: () = {
-    assert!(size_of::<UcConfig>() == 112);
+    assert!(size_of::<UcConfig>() == 128);
+    assert!(size_of::<UcSeatSpec>() == 32);
+    assert!(size_of::<UcGrantCommand>() == 48);
+    assert!(size_of::<UcGrantAdmission>() == 56);
+    assert!(size_of::<UcGrantView>() == 136);
     assert!(size_of::<UcCommandHeader>() == 80);
     assert!(size_of::<UcThrust>() == 8);
     assert!(size_of::<UcCommand>() == 88);
@@ -512,8 +632,8 @@ const _: () = {
     assert!(size_of::<UcStatus>() == 72);
     assert!(size_of::<UcSendSample>() == 32);
     assert!(size_of::<UcCorpusTick>() == 80);
-    assert!(size_of::<UcApi>() == 224);
-    assert!(std::mem::offset_of!(UcApi, create) == 128);
+    assert!(size_of::<UcApi>() == 272);
+    assert!(std::mem::offset_of!(UcApi, create) == 144);
     assert!(std::mem::offset_of!(UcCommandHeader, entity) == 16);
 };
 

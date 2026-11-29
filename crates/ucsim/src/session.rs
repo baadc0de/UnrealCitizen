@@ -22,6 +22,7 @@ static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct Shared {
     start: Instant,
     pub host: Mutex<Host>,
+    pub binding: Option<crate::registrar::Binding>,
     pub mode: u32,
     pub stopped: AtomicBool,
     pub terminal: AtomicU32,
@@ -35,6 +36,15 @@ pub(crate) struct Shared {
 impl Shared {
     pub fn now(&self) -> u64 {
         self.start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64
+    }
+    pub fn step(&self, host: &mut Host) -> Result<(), u32> {
+        host.step(self.now())?;
+        if let Some(binding) = &self.binding {
+            binding
+                .registrar
+                .advance(binding.origin.checked_add(host.tick).ok_or(UC_INVALID)?);
+        }
+        Ok(())
     }
     pub fn poison(&self) {
         self.stopped.store(true, SeqCst);
@@ -72,6 +82,7 @@ impl UcSession {
         let shared = Arc::new(Shared {
             start: Instant::now(),
             host: Mutex::new(Host::new(config, epoch)),
+            binding: crate::registrar::Binding::open(config)?,
             mode: config.mode,
             stopped: AtomicBool::new(false),
             terminal: AtomicU32::new(0),
@@ -122,6 +133,9 @@ impl UcSession {
         };
         if self.shared.terminal.load(SeqCst) == 0 {
             host.cancel(self.shared.now());
+            if let Some(binding) = &self.shared.binding {
+                binding.registrar.stop(binding.actor);
+            }
         }
     }
     pub(crate) fn sample(&self) -> Result<UcSendSample, u32> {
@@ -174,7 +188,7 @@ fn scheduler(shared: &Shared) {
             shared
                 .lateness
                 .store(now.duration_since(deadline).as_nanos() as u64, SeqCst);
-            host.step(shared.now()).expect("live tick exhausted");
+            shared.step(&mut host).expect("live tick exhausted");
             drop(host);
             deadline += interval;
             if deadline > Instant::now() {

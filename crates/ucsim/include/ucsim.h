@@ -1,13 +1,14 @@
-/* Win64 session ABI v1. All record sizes and capacities are fixed-width.
+/* Win64 session ABI v2. All record sizes and capacities are fixed-width.
  * Initialize input size/version to sizeof(record)/UC_ABI_VERSION. A fresh
  * cursor has those fields and three zero token fields. Input arrays use the
- * exact v1 stride. CommandHeader.size is sizeof(UcCommand). Initialize config from UcApi.toy_config.
+ * exact v2 stride. CommandHeader.size is sizeof(UcCommand). Initialize config from UcApi.toy_config.
  * Pointers address aligned, live, non-overlapping caller storage for one call.
  * Empty arrays may be NULL. Records are copied. No caller allocations escape.
  * Concurrent calls can return UC_BUSY. Only the live scheduler steps a live
  * session. Stop before detaching readers, then destroy with exclusive ownership.
  * UC_PANIC/UC_POISONED are terminal. Status, stop and destroy remain available.
- * All times are monotonic nanoseconds since this session was created.
+ * Nanosecond timestamps are session-local. Grant admission, due, effective and
+ * expiry ticks use the common registrar clock. Observer reads use grant_read.
  * The toy frame is identity, X forward, Y right, Z up (left-handed).
  * No orientation payload: bodies have fixed identity orientation.
  */
@@ -24,7 +25,29 @@
 #include <stdlib.h>
 #include <stddef.h>
 
-#define UC_ABI_VERSION 1
+#define UC_ABI_VERSION 2
+
+#define UC_CAP_GRANTS 16
+
+#define UC_SEAT 1
+
+#define UC_DOOR 2
+
+#define UC_PAD 3
+
+#define UC_GARAGE 4
+
+#define UC_FLIGHT_CONTROL 5
+
+#define UC_CONTACT_GROUP 6
+
+#define UC_POSE 7
+
+#define UC_USE 4
+
+#define UC_WALKING 1
+
+#define UC_SEATED 2
 
 #define UC_CAP_OFFLINE 1
 
@@ -119,6 +142,11 @@ typedef struct UcConfig {
   uint8_t rules_digest[32];
   uint8_t pack_digest[32];
   uint8_t seed[32];
+  /*
+   Process registrar token and persistent actor. Both zero select the isolated N1 fixture.
+   */
+  uint64_t registrar;
+  uint64_t actor;
 } UcConfig;
 
 /*
@@ -312,6 +340,76 @@ typedef struct UcCorpusTick {
 } UcCorpusTick;
 
 /*
+ Immutable pack-supplied seat mapping, copied at registrar creation. Pilot is zero or one.
+ */
+typedef struct UcSeatSpec {
+  uint32_t size;
+  uint32_t version;
+  uint64_t seat;
+  uint64_t ship;
+  uint32_t pilot;
+  uint32_t reserved;
+} UcSeatSpec;
+
+/*
+ Actor is bound by Config. Epoch compares against the selected resource (pose for UC_POSE).
+ */
+typedef struct UcGrantCommand {
+  uint32_t size;
+  uint32_t version;
+  uint32_t operation;
+  uint32_t kind;
+  uint64_t resource;
+  uint64_t request_id;
+  uint64_t epoch;
+  int64_t value;
+} UcGrantCommand;
+
+/*
+ Immutable first admission, also returned on exact retry. All ticks use the registrar clock.
+ */
+typedef struct UcGrantAdmission {
+  uint32_t size;
+  uint32_t version;
+  uint32_t code;
+  uint32_t reserved;
+  uint64_t actor;
+  uint64_t request_id;
+  uint64_t tick;
+  uint64_t epoch;
+  uint64_t due_tick;
+} UcGrantAdmission;
+
+/*
+ One coherent registrar baseline for a resource and actor, plus the requested terminal receipt.
+ Zero terminal means no decision yet. The receipt's effective tick and epoch survive later handoffs.
+ */
+typedef struct UcGrantView {
+  uint32_t size;
+  uint32_t version;
+  uint32_t movement;
+  uint32_t terminal;
+  uint64_t tick;
+  uint64_t holder;
+  uint64_t epoch;
+  uint64_t expires;
+  int64_t value;
+  uint64_t seat;
+  uint64_t frame;
+  uint64_t pose_epoch;
+  int64_t x_mm;
+  uint64_t effective_tick;
+  uint64_t terminal_epoch;
+  /*
+   Secondary fence carried by a granted pilot-seat claim, zero otherwise.
+   */
+  uint64_t flight_ship;
+  uint64_t flight_epoch;
+  uint64_t actor;
+  uint64_t request_id;
+} UcGrantView;
+
+/*
  Negotiated bootstrap prefix followed by complete function pointer slots in declaration order.
  */
 typedef struct UcApi {
@@ -345,6 +443,20 @@ typedef struct UcApi {
                          uint32_t ticks,
                          struct UcCorpusTick *out,
                          uint32_t capacity);
+  uint32_t (*registrar_create)(uint32_t delay_ticks,
+                               const struct UcSeatSpec *seats,
+                               uint32_t count,
+                               uint64_t *out);
+  uint32_t (*registrar_destroy)(uint64_t token);
+  uint32_t (*grant_submit)(struct UcSession *session,
+                           const struct UcGrantCommand *command,
+                           struct UcGrantAdmission *out);
+  uint32_t (*grant_read)(struct UcSession *session,
+                         uint32_t kind,
+                         uint64_t resource,
+                         uint64_t actor,
+                         uint64_t request_id,
+                         struct UcGrantView *out);
 } UcApi;
 
 #ifdef __cplusplus
@@ -352,14 +464,16 @@ extern "C" {
 #endif // __cplusplus
 
 /*
- Negotiate v1. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
+ Negotiate UC_ABI_VERSION. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
  size reports bytes written. Inspect size before loading any optional slot.
 
  # Safety
  `out` must point to exclusive storage aligned for `UcApi` and writable for
  `table_size` bytes. Read only the initialized prefix reported in `size`.
  */
-uint32_t uc_get_api(uint32_t major, uint32_t table_size, struct UcApi *out);
+uint32_t uc_get_api(uint32_t major,
+                    uint32_t table_size,
+                    struct UcApi *out);
 
 /*
  Create a local offline or independently scheduled live session. On failure the handle is null.
@@ -371,11 +485,11 @@ uint32_t uc_get_api(uint32_t major, uint32_t table_size, struct UcApi *out);
 uint32_t uc_create(const struct UcConfig *config, struct UcSession **out);
 
 /*
- Remote admission is unsupported in ABI v1.
+ Remote admission is unsupported in this local implementation.
 
  # Safety
  Use a live handle from `uc_create`. No caller may destroy it during this call.
- ABI v1 ignores `config`, which may be null.
+ The local implementation ignores `config`, which may be null.
  */
 uint32_t uc_connect(struct UcSession *session, const struct UcConfig *config);
 
@@ -492,6 +606,43 @@ uint32_t uc_run_corpus(struct UcSession *session,
                        struct UcCorpusTick *out,
                        uint32_t capacity);
 
+/*
+ Create the process registrar and copy its immutable seat catalog. Delay is in ticks.
+ # Safety
+ Supply count initialized seat records and a disjoint writable token.
+ */
+uint32_t uc_registrar_create(uint32_t delay_ticks,
+                             const struct UcSeatSpec *seats,
+                             uint32_t count,
+                             uint64_t *out);
+
+/*
+ Retire the registrar after all attached sessions are destroyed. UC_BUSY leaves it live.
+ */
+uint32_t uc_registrar_destroy(uint64_t token);
+
+/*
+ Submit or replay a grant admission. UC_BUSY and UC_FULL admit nothing.
+ # Safety
+ Pass a live attached session, initialized command and disjoint writable admission.
+ */
+uint32_t uc_grant_submit(struct UcSession *session,
+                         const struct UcGrantCommand *command,
+                         struct UcGrantAdmission *out);
+
+/*
+ Read one resource and actor atomically. Request zero queries state only. A nonzero
+ request also retrieves its immutable terminal result once sealed.
+ # Safety
+ Pass a live attached session and writable view.
+ */
+uint32_t uc_grant_read(struct UcSession *session,
+                       uint32_t kind,
+                       uint64_t resource,
+                       uint64_t actor,
+                       uint64_t request_id,
+                       struct UcGrantView *out);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus
@@ -506,7 +657,11 @@ uint32_t uc_run_corpus(struct UcSession *session,
 #define UCSIM_ASSERT _Static_assert
 #endif
 #ifdef UCSIM_ASSERT
-UCSIM_ASSERT(sizeof(struct UcConfig) == 112, "UcConfig size");
+UCSIM_ASSERT(sizeof(struct UcConfig) == 128, "UcConfig size");
+UCSIM_ASSERT(sizeof(struct UcSeatSpec) == 32, "UcSeatSpec size");
+UCSIM_ASSERT(sizeof(struct UcGrantCommand) == 48, "UcGrantCommand size");
+UCSIM_ASSERT(sizeof(struct UcGrantAdmission) == 56, "UcGrantAdmission size");
+UCSIM_ASSERT(sizeof(struct UcGrantView) == 136, "UcGrantView size");
 UCSIM_ASSERT(sizeof(struct UcCommandHeader) == 80, "UcCommandHeader size");
 UCSIM_ASSERT(sizeof(struct UcThrust) == 8, "UcThrust size");
 UCSIM_ASSERT(sizeof(struct UcCommand) == 88, "UcCommand size");
@@ -521,8 +676,8 @@ UCSIM_ASSERT(sizeof(struct UcBuffers) == 56, "UcBuffers size");
 UCSIM_ASSERT(sizeof(struct UcStatus) == 72, "UcStatus size");
 UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 80, "UcCorpusTick size");
-UCSIM_ASSERT(sizeof(struct UcApi) == 224, "UcApi size");
-UCSIM_ASSERT(offsetof(struct UcApi, create) == 128, "bootstrap prefix");
+UCSIM_ASSERT(sizeof(struct UcApi) == 272, "UcApi size");
+UCSIM_ASSERT(offsetof(struct UcApi, create) == 144, "bootstrap prefix");
 UCSIM_ASSERT(offsetof(struct UcCommandHeader, entity) == 16, "command prefix");
 #undef UCSIM_ASSERT
 #endif

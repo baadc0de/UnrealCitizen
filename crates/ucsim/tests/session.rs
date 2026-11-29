@@ -218,17 +218,20 @@ fn bootstrap_negotiates_complete_slots_and_rejects_incompatible_identity() {
         let mut raw = std::mem::MaybeUninit::<UcApi>::uninit();
         let out = raw.as_mut_ptr();
         assert_eq!(
-            uc_get_api(2, size_of::<UcApi>() as u32, out),
+            uc_get_api(UC_ABI_VERSION - 1, size_of::<UcApi>() as u32, out),
             UC_INCOMPATIBLE
         );
-        assert_eq!(uc_get_api(1, 7, out), UC_TOO_SMALL);
+        assert_eq!(uc_get_api(UC_ABI_VERSION, 7, out), UC_TOO_SMALL);
         let prefix = std::mem::offset_of!(UcApi, create);
         let mut buffer = [0xfefefefefefefefeu64; 32];
         let short = buffer.as_mut_ptr().cast::<UcApi>();
-        assert_eq!(uc_get_api(1, prefix as u32 + 3, short), UC_OK);
+        assert_eq!(uc_get_api(UC_ABI_VERSION, prefix as u32 + 3, short), UC_OK);
         assert_eq!(ptr::addr_of!((*short).size).read(), prefix as u32);
         assert_eq!(buffer[prefix / 8], 0xfefefefefefefefe);
-        assert_eq!(uc_get_api(1, size_of::<UcApi>() as u32, out), UC_OK);
+        assert_eq!(
+            uc_get_api(UC_ABI_VERSION, size_of::<UcApi>() as u32, out),
+            UC_OK
+        );
         let api = raw.assume_init();
         assert_eq!(api.capabilities & UC_CAP_LIVE, UC_CAP_LIVE);
         let mut s = ptr::null_mut();

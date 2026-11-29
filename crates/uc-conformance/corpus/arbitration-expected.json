@@ -1,0 +1,138 @@
+{
+  "race-seat": [
+    {
+      "tick": 1,
+      "leases": [
+        {"kind": 1, "id": 17, "holder": 2, "epoch": 1, "expires": 601, "value": 0},
+        {"kind": 5, "id": 4, "holder": 2, "epoch": 1, "expires": 601, "value": 0}
+      ],
+      "poses": [
+        {"seat": 0, "frame": 0, "epoch": 1, "movement": 1, "x_mm": 0},
+        {"seat": 17, "frame": 4, "epoch": 2, "movement": 2, "x_mm": 0}
+      ],
+      "state_hash": "610fe1ac6ea2acdea68ad411120f6d22cb1aa00d335ea11ce6f4e14265904a2f",
+      "receipt_hash": "71aa3d17b81ab138cc2bcc4dd4eca5e6970fe0be6e179055cd3b804fe0b94d64"
+    }
+  ],
+  "race-pad": [
+    {
+      "tick": 1,
+      "leases": [
+        {"kind": 3, "id": 17, "holder": 2, "epoch": 1, "expires": 601, "value": 0}
+      ],
+      "poses": [
+        {"seat": 0, "frame": 0, "epoch": 1, "movement": 1, "x_mm": 0},
+        {"seat": 0, "frame": 0, "epoch": 1, "movement": 1, "x_mm": 0}
+      ],
+      "state_hash": "bc948a8fc88b18a1928f338929f79ad8bf9d323cbe40ecb84e88bfb59240dbec",
+      "receipt_hash": "5718e774658c6c49bf3666c07d2e923d2a09acdd8488875e5555017743f4277a"
+    }
+  ],
+  "race-garage": [
+    {
+      "tick": 1,
+      "leases": [
+        {"kind": 4, "id": 17, "holder": 2, "epoch": 1, "expires": 601, "value": 0}
+      ],
+      "poses": [
+        {"seat": 0, "frame": 0, "epoch": 1, "movement": 1, "x_mm": 0},
+        {"seat": 0, "frame": 0, "epoch": 1, "movement": 1, "x_mm": 0}
+      ],
+      "state_hash": "d0876de93ae91f6749c16a9dd56473b848e1c870ced5a5a9478b1dc8233b1ae3",
+      "receipt_hash": "3bcf2d32e380365135be0b2a135f2bdbf63e2e9093f4214f2785be7538dc8af2"
+    }
+  ],
+  "dropped-ack": [
+    {
+      "tick": 1,
+      "leases": [
+        {"kind": 2, "id": 17, "holder": 1, "epoch": 1, "expires": 601, "value": 0}
+      ],
+      "poses": [
+        {"seat": 0, "frame": 0, "epoch": 1, "movement": 1, "x_mm": 0},
+        {"seat": 0, "frame": 0, "epoch": 1, "movement": 1, "x_mm": 0}
+      ],
+      "state_hash": "867afc2d8c567e2f71683e66491ad846fce228fe0d2732b7707d67d614458fcb",
+      "receipt_hash": "8722ed75922be51dd08971b83f9965ebdb009e0c7bbbaee852a57780430c3f20"
+    },
+    {
+      "tick": 2,
+      "leases": [
+        {"kind": 2, "id": 17, "holder": 0, "epoch": 2, "expires": 0, "value": 0}
+      ],
+      "poses": [
+        {"seat": 0, "frame": 0, "epoch": 1, "movement": 1, "x_mm": 0},
+        {"seat": 0, "frame": 0, "epoch": 1, "movement": 1, "x_mm": 0}
+      ],
+      "state_hash": "11488ccc4f7e9f62d2e2603d4ba239c45923c2a365101c46ed498e1134e55eb1",
+      "receipt_hash": "03c7bb1062a8e5fc6638cb30c9e45a2a2f8b6fbf4ba40622e841d97bf147fa7a"
+    },
+    {
+      "tick": 3,
+      "leases": [
+        {"kind": 2, "id": 17, "holder": 2, "epoch": 3, "expires": 603, "value": 0}
+      ],
+      "poses": [
+        {"seat": 0, "frame": 0, "epoch": 1, "movement": 1, "x_mm": 0},
+        {"seat": 0, "frame": 0, "epoch": 1, "movement": 1, "x_mm": 0}
+      ],
+      "state_hash": "7cdfb72f698caa0ded557802f8c65e56382b4f2bf0d006b2d4dfded9c60a438b",
+      "receipt_hash": "9a3f9a1b3cad5348ca1faf2d38958ac34acd09453f6310e7b01b2c62cdb488d7"
+    }
+  ],
+  "stale-handoff": [
+    {
+      "tick": 1,
+      "leases": [
+        {"kind": 1, "id": 17, "holder": 1, "epoch": 1, "expires": 601, "value": 0},
+        {"kind": 5, "id": 4, "holder": 1, "epoch": 1, "expires": 601, "value": 0}
+      ],
+      "poses": [
+        {"seat": 17, "frame": 4, "epoch": 2, "movement": 2, "x_mm": 0},
+        {"seat": 0, "frame": 0, "epoch": 1, "movement": 1, "x_mm": 0}
+      ],
+      "state_hash": "20ba99736b9d993ed99247d32061c2d916be8a3bee996b5afb8f29d948a6ef17",
+      "receipt_hash": "0155aa91512a18eec57fccb0860e71151398c7e19cfd97b371f81b5318a0d498"
+    },
+    {
+      "tick": 2,
+      "leases": [
+        {"kind": 1, "id": 17, "holder": 0, "epoch": 2, "expires": 0, "value": 0},
+        {"kind": 5, "id": 4, "holder": 0, "epoch": 2, "expires": 0, "value": 0}
+      ],
+      "poses": [
+        {"seat": 0, "frame": 0, "epoch": 3, "movement": 1, "x_mm": 0},
+        {"seat": 0, "frame": 0, "epoch": 1, "movement": 1, "x_mm": 0}
+      ],
+      "state_hash": "dab164c3a35fb2e35acf637601a3e777b39774e7a9fb6a303e20ac076dedd69f",
+      "receipt_hash": "3defd340d3dd46bc7e30f935c8f822bba2555caa1fa799082ad56d35174fc554"
+    },
+    {
+      "tick": 3,
+      "leases": [
+        {"kind": 1, "id": 17, "holder": 2, "epoch": 3, "expires": 603, "value": 0},
+        {"kind": 5, "id": 4, "holder": 2, "epoch": 3, "expires": 603, "value": 0}
+      ],
+      "poses": [
+        {"seat": 0, "frame": 0, "epoch": 3, "movement": 1, "x_mm": 0},
+        {"seat": 17, "frame": 4, "epoch": 2, "movement": 2, "x_mm": 0}
+      ],
+      "state_hash": "a1ac19e8231e34909f714557905f3c47aeeff48051659ada73372dd498ad0ab6",
+      "receipt_hash": "a1c38566823552ff814180faa14ac1050f0ee74233a2aadb5ade8ac14597060e"
+    },
+    {
+      "tick": 4,
+      "leases": [
+        {"kind": 1, "id": 17, "holder": 2, "epoch": 3, "expires": 603, "value": 0},
+        {"kind": 5, "id": 4, "holder": 2, "epoch": 3, "expires": 603, "value": 0},
+        {"kind": 7, "id": 1, "holder": 0, "epoch": 3, "expires": 0, "value": 0}
+      ],
+      "poses": [
+        {"seat": 0, "frame": 0, "epoch": 3, "movement": 1, "x_mm": 0},
+        {"seat": 17, "frame": 4, "epoch": 2, "movement": 2, "x_mm": 0}
+      ],
+      "state_hash": "79bde81d4c207eefc049806924f2a1ee9f6769b871c7a94fb65f4254695e7c76",
+      "receipt_hash": "cc72405020ffe7b281a8c15ffe297dbd58a6fecf6d37db2a39066ab16e7b1104"
+    }
+  ]
+}
