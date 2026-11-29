@@ -34,10 +34,8 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "UnrealClient.h"
-#include "HAL/IConsoleManager.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogUCWalkSpike, Log, All);
-static TAutoConsoleVariable<int32> CVarUCWalkSpikeSteerView(TEXT("uc.WalkSpike.SteerView"), 1, TEXT("1: the scripted walker sets its view every tick; 0: only while it turns"));
 
 using namespace UCWalkSpike;
 
@@ -502,7 +500,7 @@ void AUCWalkSpikeFixture::Steer()
     const double Now = C->GetVehicleRelativeView().Yaw, Want = FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X));
     const double Err = FRotator::NormalizeAxis(float(Want - Now));
     const double Step = TurnDegS * (Run.FixedFps > 0 ? 1.0 / Run.FixedFps : GetWorld()->GetDeltaSeconds());
-    if (CVarUCWalkSpikeSteerView.GetValueOnGameThread() == 1 || FMath::Abs(Err) > 1e-3) C->SetVehicleRelativeView(Now + FMath::Clamp(Err, -Step, Step), 0);
+    C->SetVehicleRelativeView(Now + FMath::Clamp(Err, -Step, Step), 0);
     C->HoldMoveInput(FVector(FMath::Max(0.0, FMath::Cos(FMath::DegreesToRadians(Err))), 0, 0), 0.5f, Run.Waypoints[Waypoint].bRun);
 }
 
@@ -575,7 +573,6 @@ void AUCWalkSpikeFixture::PostPhysicsTick(float DeltaSeconds)
     if (!bRunning || TickIndex < 0) return;
     ASCFirstPersonCharacter* C = Walker.Get();
     if (!C) return;
-
     const FVector World = C->GetActorLocation();
     const FVector ShipLocal = ShipWorld.InverseTransformPosition(World);
     const UCharacterMovementComponent* Move = C->GetCharacterMovement();
