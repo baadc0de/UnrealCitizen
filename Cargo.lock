@@ -1952,6 +1952,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "uc-rules"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "uc-core",
+ "uc-protocol",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
