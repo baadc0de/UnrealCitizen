@@ -217,8 +217,8 @@ Each phase ends at a measured gate; the next is not started until it passes.
 | **Exit review** | Each provisional value in §4 has a recorded disposition (adopt, replace, defer) with its evidence, using WP-N3's data review; the owner signs off; WP-N3's station, body and ship choice is made | Orchestrator, owner |
 
 Phase 0 working rules (owner, 2026-11-29): the Linux side runs under WSL2 (`archlinux` distribution); prep runs freely,
-packaging only on the owner's request; synthetic planet data is acceptable in Phase 0, followed by the planet-data
-spike (WP-N7).
+packaging only on the owner's request; synthetic planet data is acceptable in Phase 0. Under D21 it is the first step toward the system generator;
+WP-N7 studies only Star Citizen's surface materials and ground cover, not its planets or systems.
 
 ## 7. Load testing with NPC bots
 
@@ -236,4 +236,5 @@ headroom on 4–6 extra machines outside the six; ≈ 9.6 M datagrams/s total; �
 - Trust model (default: invite-only until Phase 5).
 - Asset distribution, IP exposure and minimum player uplink (before Phase 2's outside players).
 - Station, body and three ships for the slice (WP-N3 proposes candidates).
-- A reconstructed or invented planet surface, only if WP-N7 finds the game's surface unreadable.
+- ~~A reconstructed or invented planet surface~~: settled by D21 (2026-11-29): surfaces are generated; Star Citizen
+  planets and systems are not reconstructed.

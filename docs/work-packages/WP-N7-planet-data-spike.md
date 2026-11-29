@@ -1,35 +1,43 @@
-# WP-N7 — Planet data spike (StarBreaker)
+# WP-N7 — Planet materials and ground cover spike (StarBreaker)
 
-**Goal:** find how Star Citizen reads planet and moon data from `Data.p4k` and its object containers, by extending
-StarBreaker, far enough to say whether a landable surface (heights, materials, placement) and the body's frame,
-gravity and atmosphere can be derived from the game data. Phase 0 of D20, after WP-N3. Phase 0 itself runs on
-synthetic planet data (owner, 2026-11-29); this spike decides what replaces it.
+**Goal:** find how Star Citizen stores **planet surface materials and ground cover** in `Data.p4k` and its object
+containers, by extending StarBreaker, far enough to say which of them could serve UnrealCitizen's system generator as
+asset kits. Phase 0 of D20, after WP-N3.
+
+**Narrowed by the owner (2026-11-29, D21).** Systems and bodies are generated (`docs/05-game-direction.md` §5). This
+spike does **not** reconstruct Star Citizen's planets, moons or systems: no height or terrain grids, no body radius,
+rotation, gravity or atmosphere, no frames, orbits, landing areas or object-container layout of real locations. Phase 0
+runs on synthetic planet data, which becomes the first step toward the generator.
 
 ## Inputs
 
-- `vendor/StarBreaker/crates/starbreaker-3d/src/socpak.rs`: `PlanetAreaEntity` (`:1417`) and `LandingArea` (`:1410`) are
-  on the non-visual skip list today.
-- WP-N3's inventory (`docs/pu/data-inventory.md`): the chosen body's records and containers.
+- `vendor/StarBreaker/crates/starbreaker-3d/src/socpak.rs`: `PlanetAreaEntity` (`:1417`) is on the non-visual skip list
+  today; follow it only as far as it leads to material and ground-cover data.
+- WP-N3's inventory (`docs/pu/data-inventory.md`): a body's records, used only to find one example biome.
 - StarBreaker rules: `vendor/StarBreaker/AGENTS.md`; patches on a `scviewer/<topic>` branch in the submodule, upstreamed
   through WP-D1.
 
 ## Rules
 
 - Read the files the game ships; no memory reading, injection or debugging of the running game.
-- Archives and generated game-derived exports (dumps, height grids, images) stay in `./out/` and never enter git.
+- Archives and generated game-derived exports (textures, meshes, dumps, images) stay in `./out/` and never enter git.
   Written findings and cited record names, paths and values in documentation are allowed (as in WP-N3).
+- Whether any of these assets may be used under the generator is an owner decision (`docs/05-game-direction.md` §11);
+  this spike only says what exists and what reuse would take.
 
 ## Scope
 
-1. Identify the planet-related entities, records and files for one body: what `PlanetAreaEntity` references, which
-   files hold height or terrain data, material and ecosystem data, and the body's radius, rotation, gravity and
-   atmosphere.
-2. Prototype readers in StarBreaker for what is found (behind tests), enough to dump a height sample grid for one region.
-3. A written result in `docs/pu/planet-data.md`: what is readable, what is procedural or shader-side and not in the
-   archive, and a recommendation: game-derived surface, partial reconstruction, or an invented surface declared as such
-   (the owner decides the last two).
+1. **Surface materials:** the terrain material layers and their textures and parameters (how layers blend, what drives
+   them: slope, altitude, moisture or masks), and how they map to the existing material import (WP-U2, Substrate).
+2. **Ground cover:** the ecosystem or biome sets (vegetation, rocks and other scatter), their meshes, and the placement
+   rules and parameters (density, scale, slope and altitude limits, clustering) stated independently of any one body.
+3. Prototype readers in StarBreaker for what is found (behind tests), enough to export one biome's material set and
+   ground-cover kit.
+4. A written result in `docs/pu/planet-materials.md`: what is readable, what is procedural or shader-side and not in the
+   archive, and what a generator would need to drive each kit (inputs it must produce, e.g. slope, altitude, biome id).
 
 ## Verification
 
-A height sample grid for one region of the chosen body dumped from the archive, with the commands to reproduce it, or a
-documented reason why the data is not in the archive.
+One biome's surface material set and ground-cover kit exported from the archive into `./out/` and shown in the viewer or
+listed with its parameters, with the commands to reproduce it, or a documented reason why the data is not in the
+archive.

@@ -145,9 +145,9 @@ open (§11).
   in. Jumps between systems and episodes are not in the first slice.
 - **WP-N3.** Its station and ship candidates stand. Its body records now serve as reference ranges for the generator
   (radius, gravity, atmosphere, landing areas), not as the slice's destination.
-- **WP-N7 (planet data spike).** Its question "game-derived, reconstructed or invented surface" is answered: surfaces
-  are generated. What is still worth learning is which of Star Citizen's planet techniques and assets (materials,
-  ground cover, terrain shading) could serve a generator. The owner decides whether N7 continues, is rescoped or stops.
+- **WP-N7: narrowed** (owner, 2026-11-29) to Star Citizen's planet **surface materials and ground cover**, as asset
+  kits a generator could drive. It does not reconstruct Star Citizen's planets, moons or systems at all: no heights,
+  body parameters, frames or locations.
 - **Synthetic planet data in Phase 0** (owner, 2026-11-29) becomes the first step toward the generator rather than a
   stopgap.
 - **The viewer is unaffected.**
@@ -162,7 +162,7 @@ open (§11).
 - The court: who sits on it (factions, elected players, NPCs) and how much of it players run.
 - The faction list and each faction's bible (§7 is a draft).
 - Players and factions: whether players choose a faction, are born into one, or can change.
-- Whether Star Citizen planet materials and ground-cover kits may be used under the generator, and whether ships stay
+- Whether Star Citizen planet materials and ground-cover kits (studied by WP-N7) may be used under the generator, and whether ships stay
   Star Citizen assets long term.
 - Adversary designs: the alien life and the robotic presence get their own design documents before any build work.
 

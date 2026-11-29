@@ -55,7 +55,7 @@ plus a local file cache so repeat loads need no processing.
 | **M5 First-person exploration** | walk mode with collision against the imported geometry incl. interiors, doors via clips, spawn at entrance/seat, fly/noclip toggle, HUD | walk through Cutlass Black interior without falling through; ramps and doors work |
 | **M6 Standalone deliverable** | launcher (`scripts/run_viewer.sh` → chosen build path), settings persistence (p4k path, options), no editor UI, cold start < 20 s to model list, error dialogs | fresh shell → app → Gladius in under a minute |
 | **M7 Breadth** | characters (`.chf`), interiors as root entities (socpak), paints switching, "Keep as assets" in editor host, batch | Cutlass interior as a location; a character with a face idle |
-| **PU-0 Feasibility** (D20) | WP-N1 … WP-N7: `ucsim.dll` session ABI in the game, Windows/Linux determinism, data inventory, walking spike, fenced grants, simulation pack and contact comparison, planet-data spike | the six Phase 0 gates in `docs/04-persistent-universe.md` §6 |
+| **PU-0 Feasibility** (D20) | WP-N1 … WP-N7: `ucsim.dll` session ABI in the game, Windows/Linux determinism, data inventory, walking spike, fenced grants, simulation pack and contact comparison, planet materials and ground cover spike | the six Phase 0 gates in `docs/04-persistent-universe.md` §6 |
 
 ## Work packages
 
@@ -99,7 +99,7 @@ Self-contained briefs in `docs/work-packages/`, handed to agents verbatim.
 | WP-N4 | PU Phase 0 ([brief](work-packages/WP-N4-walking-aboard-spike.md)): CMC walking on a ship held fixed while the universe moves, synthetic exterior | Opus 5.5 | N0 | UE lock |
 | WP-N5 | PU Phase 0 ([brief](work-packages/WP-N5-fenced-grants.md)): audit of local interaction checks, fenced grants for seats, doors, pads and Garage through a shared test registrar | Codex | N1, N2 | cargo + UE lock |
 | WP-N6 | PU Phase 0 ([brief](work-packages/WP-N6-simulation-pack-contact.md)): simulation pack from prep, Unreal vs Linux contact comparison | Codex | N1, N2 | cargo + UE lock |
-| WP-N7 | PU Phase 0 ([brief](work-packages/WP-N7-planet-data-spike.md)): extend StarBreaker to find how planet data is read from the p4k and object containers | Codex | N3 | cargo: no |
+| WP-N7 | PU Phase 0 ([brief](work-packages/WP-N7-planet-data-spike.md)): extend StarBreaker to find how planet surface materials and ground cover are stored, as asset kits for the system generator; narrowed by D21: no reconstruction of Star Citizen planets or systems | Codex | N3 | cargo: no |
 | WP-M3 | Music ([brief](work-packages/WP-M3-mobiglas-music.md)): named soundtrack cues from the local game archive and a play, pause and stop transport through UE audio. | Codex | A1, M2 | cargo + UE lock |
 | WP-O1 | **Done** (#40 to #62, 2026-11-24). Split into the StarBreaker core, the viewer and the UnrealCitizen game ([brief](work-packages/WP-O1-unrealcitizen-split.md)): O1-1 move (`plugins/SCBridge`, `viewer/`), O1-2 shared-plugin split and game skeleton, O1-3 viewer picker and F1 menu, O1-4 the game on prepared assets (4a scenarios and the prep step, 4b the remaining run-time archive reads prepared, 4c the `SCBridgeImport` plugin: the packaged game has no importer and no `scbridge`). Open follow-ups are listed in the brief's O1-4b-3c and O1-4c-3c PRs (#61, #62). | Opus 5.5 | — | cargo + UE lock |
 
