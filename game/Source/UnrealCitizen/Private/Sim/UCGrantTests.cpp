@@ -1,7 +1,7 @@
 // WP-N5b: the arbiter extension point without a world. The two-client Authority gate is in UnrealCitizenEditor
 // (UCGrantPIETests.cpp).
 //   UnrealCitizen.Grants.Ids        persistent ids are stable (a fixed FNV-1a value), case-blind, scoped by kind and
-//                                   never zero; door states round-trip through their lease value.
+//                                   never zero; door states and lift states round-trip through their lease values.
 //   UnrealCitizen.Grants.Immediate  without a provider every request is granted inside the call (the viewer and single
 //                                   player as before WP-N5b).
 #if WITH_DEV_AUTOMATION_TESTS
@@ -34,6 +34,24 @@ bool FUCGrantIdsTest::RunTest(const FString&)
         }
     bool O, L;
     TestFalse(TEXT("an unwritten door (0) decodes to nothing"), SCGrants::DecodeDoor(0, O, L));
+    // A lift's published state (WP-N5b review): stop, target, queued stops in order and revision round-trip; never zero.
+    FSCLiftIntent Lift;
+    Lift.At = 0;
+    Lift.Target = 2;
+    Lift.Queue = {1, 3, 0};
+    Lift.Revision = 41;
+    const int64 LV = SCGrants::LiftValue(Lift);
+    FSCLiftIntent Back;
+    TestTrue(TEXT("lift value decodes"), LV > 0 && SCGrants::DecodeLift(LV, Back));
+    TestTrue(TEXT("lift state round-trips"), Back.SameState(Lift) && Back.Final() == 0);
+    FSCLiftIntent Idle;
+    Idle.At = 3;
+    TestTrue(TEXT("an idle lift: no target, nothing queued, final is where it stands"),
+             SCGrants::DecodeLift(SCGrants::LiftValue(Idle), Back) && Back.Target == INDEX_NONE && Back.Queue.IsEmpty() && Back.Final() == 3);
+    Idle.Revision = 32766;
+    TestTrue(TEXT("the revision wraps, never zero"), SCGrants::LiftValue(Idle) > 0 && SCGrants::DecodeLift(SCGrants::LiftValue(Idle), Back));
+    TestFalse(TEXT("an unwritten lift (0) decodes to nothing"), SCGrants::DecodeLift(0, Back));
+    TestFalse(TEXT("a pre-review target value (1 + stop) is not a lift state"), SCGrants::DecodeLift(3, Back));
     return true;
 }
 

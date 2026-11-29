@@ -515,7 +515,7 @@ void USCGarageSubsystem::WithGrants(TArray<FSCGrantKey> Keys, TFunction<void(con
                 USCGarageSubsystem* G = Weak.Get();
                 if (!Join->Denied.IsEmpty() || !G)
                     for (const FSCGrantKey& K : Join->Got)
-                        if (Release) Release(K);
+                        if (Release) Release(K, {});
                 if (G) Join->Then(Join->Denied);
             },
             [Weak, Key] {

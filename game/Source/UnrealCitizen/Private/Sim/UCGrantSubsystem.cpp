@@ -297,21 +297,51 @@ uint64 UUCGrantSubsystem::Claim(const FSCGrantKey& Key, FSCGrantDone InDone, FSC
 uint64 UUCGrantSubsystem::Release(const FSCGrantKey& Key, FSCGrantDone InDone)
 {
     FHeld H;
-    if (!Held.RemoveAndCopyValue(Key, H))
+    uint64 Fence = 0;
+    if (Held.RemoveAndCopyValue(Key, H)) Fence = H.Epoch;
+    else
     {
-        // Nothing held: nothing to fence (a claim still in flight is the caller's to release when it is granted).
-        FSCGrantOutcome O;
-        O.bGranted = true;
-        O.PoseEpoch = MyPoseEpoch;
-        if (InDone) InDone(O);
-        return 0;
+        // No cached grant (a release retried after a denial, a handle releasing after the cache dropped the entry): the
+        // registrar decides. Held by this actor there: released under its current fence. Not held: answered not granted
+        // with the authoritative pose, never a success for "nothing held".
+        FSCGrantView V;
+        if (Read(Key, V) && V.Holder == ActorId)
+        {
+            Fence = V.Epoch;
+            ++Count.RegistrarReleases;
+            UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_RELEASE_REGISTRAR actor=%llu %s %s epoch=%llu"), (unsigned long long)ActorId,
+                   SCGrants::KindName(Key.Kind), *Hex(Key.Id), (unsigned long long)Fence);
+        }
+        else
+        {
+            ++Count.ReleasesNotHeld;
+            FSCGrantOutcome O;
+            O.Holder = V.Holder;
+            O.CurrentEpoch = V.Epoch;
+            O.Value = V.Value;
+            O.PoseEpoch = MyPoseEpoch;
+            if (Session && Key.Kind == ESCGrantKind::Seat)
+            {
+                UcGrantView Pose = UCSim::Record<UcGrantView>();
+                if (Session->GrantRead(UC_SEAT, Key.Id, ActorId, 0, Pose) == UC_OK)
+                {
+                    O.bSeated = Pose.movement == UC_SEATED;
+                    if (Pose.pose_epoch) O.PoseEpoch = MyPoseEpoch = Pose.pose_epoch;
+                }
+            }
+            O.bUnknown = !Session;
+            UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_RELEASE_NOT_HELD actor=%llu %s %s holder=%llu seated=%d"), (unsigned long long)ActorId,
+                   SCGrants::KindName(Key.Kind), *Hex(Key.Id), (unsigned long long)V.Holder, O.bSeated);
+            if (InDone) InDone(O);
+            return 0;
+        }
     }
     FUCGrantRecord R;
     R.Key = Key;
     R.Kind = uint32(Key.Kind);
     R.Resource = Key.Id;
     R.Operation = UC_RELEASE;
-    R.Epoch = H.Epoch;
+    R.Epoch = Fence;
     R.Done = MoveTemp(InDone);
     Releasing.Add(Key);
     return Enqueue(MoveTemp(R));
@@ -319,14 +349,19 @@ uint64 UUCGrantSubsystem::Release(const FSCGrantKey& Key, FSCGrantDone InDone)
 
 uint64 UUCGrantSubsystem::Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone InDone)
 {
-    // One atomic fenced write (UC_SET) at the epoch observed now: it cannot be split across ticks, and a write of another
-    // actor that came first leaves this one stale (denied).
+    return WriteAt(Key, Value, ObservedEpoch(Key), MoveTemp(InDone));
+}
+
+uint64 UUCGrantSubsystem::WriteAt(const FSCGrantKey& Key, int64 Value, uint64 ExpectedEpoch, FSCGrantDone InDone)
+{
+    // One atomic fenced write (UC_SET), conditional on the resource still being at ExpectedEpoch: it cannot be split across
+    // ticks, and any write that came after that epoch leaves this one stale (denied).
     FUCGrantRecord R;
     R.Key = Key;
     R.Kind = uint32(Key.Kind);
     R.Resource = Key.Id;
     R.Operation = UC_SET;
-    R.Epoch = ObservedEpoch(Key);
+    R.Epoch = ExpectedEpoch;
     R.Value = Value;
     R.Purpose = FUCGrantRecord::EPurpose::Write;
     R.Done = MoveTemp(InDone);
@@ -380,14 +415,34 @@ void UUCGrantSubsystem::Abandon(uint64 Request)
 
 FSCGrantReleaser UUCGrantSubsystem::Releaser()
 {
-    return [Weak = TWeakObjectPtr<UUCGrantSubsystem>(this)](const FSCGrantKey& Key) {
+    return [Weak = TWeakObjectPtr<UUCGrantSubsystem>(this)](const FSCGrantKey& Key, FSCGrantDone InDone) {
         UUCGrantSubsystem* Self = Weak.Get();
-        if (!Self || !Self->IsOpen()) return; // the session is gone: the registrar expires the lease
-        if (Self->Held.Contains(Key)) Self->Release(Key);
+        if (!Self || !Self->IsOpen())
+        {
+            // The session is gone: no decision will come (the registrar expires the lease).
+            FSCGrantOutcome O;
+            O.bUnknown = true;
+            if (InDone) InDone(O);
+            return;
+        }
         // A claim still in flight: abandoned, released at once if it turns out granted.
+        bool bInFlight = false;
         for (TArray<FUCGrantRecord>* List : {&Self->Queue, &Self->InFlight})
             for (const FUCGrantRecord& R : *List)
-                if (R.Key == Key && R.Operation == UC_CLAIM && !R.bAbandoned) Self->Abandon(R.Id);
+                if (R.Key == Key && R.Operation == UC_CLAIM && !R.bAbandoned)
+                {
+                    Self->Abandon(R.Id);
+                    bInFlight = true;
+                }
+        if (bInFlight && !Self->Held.Contains(Key))
+        {
+            FSCGrantOutcome O; // not granted, not seated: the claim never took effect for its caller
+            O.PoseEpoch = Self->MyPoseEpoch;
+            if (InDone) InDone(O);
+            return;
+        }
+        // Released with its fence (the cached grant, else the registrar's when it shows this actor holding it).
+        Self->Release(Key, MoveTemp(InDone));
     };
 }
 
@@ -660,12 +715,13 @@ void UUCGrantSubsystem::Renew()
 void UUCGrantSubsystem::WatchDoors(UWorld& World)
 {
     USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(&World);
-    if (!Viewer) return;
+    if (!Viewer || bWatchPaused) return;
     TArray<ASCVehicle*> Vehicles = Viewer->GetVehicles();
     if (ASCVehicle* Env = Viewer->GetEnvironment()) Vehicles.AddUnique(Env);
     for (ASCVehicle* V : Vehicles)
     {
-        if (!V || (V->Doors.IsEmpty() && V->Lifts.IsEmpty())) continue;
+        // A local ship (no persistent identity) has no shared resources to present.
+        if (!V || (V->Doors.IsEmpty() && V->Lifts.IsEmpty()) || SCGrants::IsLocal(*V)) continue;
         const uint64 Ship = SCGrants::ShipId(*V);
         // A reset pose put every door back at its authored rest: the granted states are presented again.
         int32& Generation = SeenPoseGeneration.FindOrAdd(Ship, V->PoseGeneration);
@@ -683,21 +739,30 @@ void UUCGrantSubsystem::WatchDoors(UWorld& World)
             const bool bMine = Mine && Mine->Contains(View.epoch);
             // While this client's own order for the door waits, its outcome presents the latest value.
             if (V->IsDoorGrantPending(I)) continue;
-            Seen = View.epoch;
-            if (bMine && !bReset) continue;
             bool bOpen = false, bLocked = false;
-            if (SCGrants::DecodeDoor(View.value, bOpen, bLocked) && V->ApplyGrantedDoorState(I, bOpen, bLocked)) ++Count.RemoteDoors;
+            if (!SCGrants::DecodeDoor(View.value, bOpen, bLocked))
+            {
+                Seen = View.epoch;
+                continue;
+            }
+            if ((!bMine || bReset) && V->ApplyGrantedDoorState(I, bOpen, bLocked)) ++Count.RemoteDoors;
+            // Acknowledged only once the door shows the granted state (a refused presentation is tried again).
+            if (V->IsDoorStateKnown(I) && V->IsDoorOpen(I) == bOpen && V->IsDoorLocked(I) == bLocked) Seen = View.epoch;
         }
-        // Lifts: another actor's granted target stop is requested locally (its carriage and doors follow).
+        // Lifts: another actor's authoritative lift state (its target, queued stops and stop) is reconciled locally; the
+        // vehicle acknowledges a revision only once it applied it, and recovers a follower that diverged (ReconcileLift).
         for (int32 L = 0; L < V->Lifts.Num(); ++L)
         {
             const uint64 Id = SCGrants::LiftId(*V, L, Ship);
             UcGrantView View;
             if (!Id || Session->GrantRead(UC_LIFT, Id, ActorId, 0, View) != UC_OK || View.epoch == 0 || View.holder == ActorId) continue;
-            int64& Seen = SeenLiftValue.FindOrAdd(Id, 0);
-            if (Seen == View.value || View.value <= 0) continue;
-            Seen = View.value;
-            if (V->ApplyGrantedLiftTarget(L, int32(View.value - 1))) ++Count.RemoteLifts;
+            FSCGrantView Grant;
+            Grant.Holder = View.holder;
+            Grant.Epoch = View.epoch;
+            Grant.Expires = View.expires;
+            Grant.Tick = View.tick;
+            Grant.Value = View.value;
+            if (V->ReconcileLift(L, Grant)) ++Count.RemoteLifts;
         }
     }
 }
@@ -772,7 +837,8 @@ TSharedRef<FJsonObject> UUCGrantSubsystem::StateJson() const
              {TEXT("pose_granted"), N.PoseGranted}, {TEXT("stale_samples_dropped"), N.StaleSamplesDropped},
              {TEXT("stale_samples_denied"), N.StaleSamplesDenied}, {TEXT("remote_doors"), N.RemoteDoors}, {TEXT("seats_registered"), N.SeatsRegistered},
              {TEXT("superseded"), N.Superseded}, {TEXT("abandoned"), N.Abandoned}, {TEXT("unknown"), N.Unknown}, {TEXT("release_retries"), N.ReleaseRetries},
-             {TEXT("remote_lifts"), N.RemoteLifts}, {TEXT("open_failures"), N.OpenFailures}})
+             {TEXT("remote_lifts"), N.RemoteLifts}, {TEXT("open_failures"), N.OpenFailures},
+             {TEXT("registrar_releases"), N.RegistrarReleases}, {TEXT("releases_not_held"), N.ReleasesNotHeld}})
         C->SetNumberField(Name, Value);
     O->SetObjectField(TEXT("counts"), C);
     TArray<TSharedPtr<FJsonValue>> HeldRows;

@@ -67,6 +67,7 @@ public:
     uint64 Claim(const FSCGrantKey& Key, FSCGrantDone Done, FSCGrantLost OnLost = {}) override;
     uint64 Release(const FSCGrantKey& Key, FSCGrantDone Done = {}) override;
     uint64 Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done) override;
+    uint64 WriteAt(const FSCGrantKey& Key, int64 Value, uint64 ExpectedEpoch, FSCGrantDone Done) override;
     uint64 Use(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done = {}) override;
     bool Verify(const FSCGrantKey& Key) const override;
     void Abandon(uint64 Request) override;
@@ -98,6 +99,8 @@ public:
     void SetPoseSamples(bool bOn) { bPoseSamples = bOn; }
     /** Tests: the latch reads no outcome while paused (a stalled game thread: decisions wait in the registrar). */
     void PauseLatch(bool bPause) { bLatchPaused = bPause; }
+    /** Tests: the 10 Hz watch of doors and lifts paused (this client's presentation goes stale). */
+    void PauseWatch(bool bPause) { bWatchPaused = bPause; }
     /** Tests: the next grant sessions fail to open (the fail-closed path: SCGrants::Denying). */
     static void FailNextOpens(int32 N);
     /** Requests queued or in flight (tests wait for none before asserting totals). */
@@ -119,6 +122,7 @@ public:
         int32 DroppedAcks = 0, RetriedSame = 0, RetriedDiffer = 0, Renewals = 0, RenewDenied = 0, Lost = 0;
         int32 PoseSamples = 0, PoseGranted = 0, StaleSamplesDropped = 0, StaleSamplesDenied = 0, RemoteDoors = 0, SeatsRegistered = 0;
         int32 Superseded = 0, Abandoned = 0, Unknown = 0, ReleaseRetries = 0, RemoteLifts = 0, OpenFailures = 0;
+        int32 RegistrarReleases = 0, ReleasesNotHeld = 0;
     };
     const FCounts& Counts() const { return Count; }
 
@@ -153,7 +157,6 @@ private:
     TMap<uint64, TSet<uint64>> MyDoorEpochs;
     TMap<uint64, uint64> SeenDoorEpoch;
     TMap<uint64, int32> SeenPoseGeneration; // per ship: its doors are presented again after a pose reset
-    TMap<uint64, int64> SeenLiftValue;
     TMap<uint64, int32> TerminalsById; // terminals handed out per request id (exactly one)
     uint64 FrameCount = 0;
     uint64 LastPoseTick = 0;
@@ -161,6 +164,7 @@ private:
     bool bPoseSamples = true;
     bool bHoldQueue = false;
     bool bLatchPaused = false;
+    bool bWatchPaused = false;
     bool bOpenFailed = false;
     FCounts Count;
 };

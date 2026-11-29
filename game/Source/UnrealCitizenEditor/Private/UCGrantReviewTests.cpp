@@ -8,6 +8,10 @@
 //   UnrealCitizen.Grants.PIE.Abandon            a claim abandoned in flight (its requester gone: the vehicle, the character)
 //                                               is released by the arbiter once granted, and its callback never runs;
 //                                               ending PIE with a claim in flight hands its caller an unknown outcome.
+//   UnrealCitizen.Grants.PIE.Conditional        (round two) a correction conditional on its write's terminal epoch loses to
+//                                               a later write of the other client; a release without a cached grant goes
+//                                               through the registrar's fence when held there, and is answered not granted
+//                                               (with the walking pose) when nothing is held.
 //   UnrealCitizen.Grants.PIE.FailClosed         grant sessions that fail to open refuse every exclusive action (the denying
 //                                               arbiter), never grant locally.
 #if WITH_DEV_AUTOMATION_TESTS
@@ -239,7 +243,7 @@ bool FUCGrantAbandonTest::RunTest(const FString&)
         S->Out.Add(TEXT("A"));
         S->Out[TEXT("A")].Request = S->G(0)->Claim(Pad, S->Into(TEXT("A")));
         FSCGrantReleaser Release = S->G(0)->Releaser();
-        Release(Pad);
+        Release(Pad, {});
     });
     Step(this, TEXT("the registrar granted the abandoned claim"), 10, [S, Pad] {
         return S->Observe(UC_PAD, Pad.Id, S->G(0)->Actor(), S->Out[TEXT("A")].Request).terminal == UC_GRANTED;
@@ -268,6 +272,71 @@ bool FUCGrantAbandonTest::RunTest(const FString&)
         TestTrue(TEXT("with an unknown outcome, not a grant"), GEndedOutcome.bUnknown && !GEndedOutcome.bGranted);
         AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW pie_stop answered=%d unknown=%d granted=%d"), bGEndedCalled, GEndedOutcome.bUnknown, GEndedOutcome.bGranted));
     });
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantConditionalTest, "UnrealCitizen.Grants.PIE.Conditional", Flags)
+bool FUCGrantConditionalTest::RunTest(const FString&)
+{
+    const TSharedRef<FPair> S = MakeShared<FPair>();
+    const FSCGrantKey Door{ESCGrantKind::Door, SCGrants::Id(TEXT("door"), TEXT("review:conditional"))};
+    const FSCGrantKey Pad{ESCGrantKind::Pad, SCGrants::PadId(TEXT("review"), TEXT("conditional"))};
+    const uint64 Ship = SCGrants::Id(TEXT("ship"), TEXT("review:conditional"));
+    const FSCGrantKey Seat{ESCGrantKind::Seat, SCGrants::SeatId(Ship, TEXT("seat_review"))};
+    Begin(this, S);
+    // A correction must not overwrite a newer actor: A's write at epoch 0 is granted (terminal epoch 1); B writes after it
+    // (epoch 2); A's correction conditional on its own terminal epoch 1 is denied and B's value stands.
+    Do([S, Door] { S->Out[TEXT("A")].Request = S->G(0)->Write(Door, SCGrants::DoorValue(true, false), S->Into(TEXT("A"))); });
+    Step(this, TEXT("A's write granted"), 10, [S] { return S->Out[TEXT("A")].bDone; });
+    Do([S, Door] { S->Out[TEXT("B")].Request = S->G(1)->Write(Door, SCGrants::DoorValue(false, false), S->Into(TEXT("B"))); });
+    Step(this, TEXT("B's later write granted"), 10, [S] { return S->Out[TEXT("B")].bDone; });
+    Do([S, Door] {
+        S->Out[TEXT("A.fix")].Request = S->G(0)->WriteAt(Door, SCGrants::DoorValue(false, true), S->Out[TEXT("A")].O.Epoch, S->Into(TEXT("A.fix")));
+    });
+    Step(this, TEXT("A's correction decided"), 10, [S] { return S->Out[TEXT("A.fix")].bDone; });
+    Do([this, S, Door] {
+        const FSCGrantOutcome& A = S->Out[TEXT("A")].O;
+        const FSCGrantOutcome& Fix = S->Out[TEXT("A.fix")].O;
+        TestTrue(TEXT("A's write granted at terminal epoch 1, B's at 2"), A.bGranted && A.Epoch == 1 && S->Out[TEXT("B")].O.bGranted && S->Out[TEXT("B")].O.Epoch == 2);
+        TestTrue(TEXT("A's correction at its terminal epoch is denied"), !Fix.bGranted && !Fix.bSuperseded);
+        TestEqual(TEXT("and carries B's newer value for A to present"), Fix.Value, SCGrants::DoorValue(false, false));
+        const UcGrantView V = S->Observe(UC_DOOR, Door.Id);
+        TestTrue(TEXT("the observer: B's value stands at epoch 2"), V.epoch == 2 && V.value == SCGrants::DoorValue(false, false));
+        AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW correction a_epoch=%llu b_epoch=%llu fix_granted=%d value=%lld epoch=%llu"), (unsigned long long)A.Epoch,
+                                (unsigned long long)S->Out[TEXT("B")].O.Epoch, Fix.bGranted, (long long)V.value, (unsigned long long)V.epoch));
+    });
+    // A release without a cached grant: held in the registrar (claimed past the cache), it is released under the registrar's
+    // fence; not held, it is answered not granted, never a success for "nothing held". The seat answer carries the pose.
+    Do([S, Pad, Seat, Ship] {
+        S->G(0)->RegisterSeats({FSCGrantSeat{Seat.Id, Ship, false}});
+        S->Out[TEXT("raw.pad")].Request = S->G(0)->Submit(ESCGrantKind::Pad, Pad.Id, UC_CLAIM, 0, 0, S->Into(TEXT("raw.pad")));
+        S->Out[TEXT("raw.seat")].Request = S->G(0)->Submit(ESCGrantKind::Seat, Seat.Id, UC_CLAIM, 0, 0, S->Into(TEXT("raw.seat")));
+    });
+    Step(this, TEXT("both raw claims granted"), 10, [S] { return S->Out[TEXT("raw.pad")].bDone && S->Out[TEXT("raw.seat")].bDone; });
+    Do([this, S, Pad, Seat] {
+        TestFalse(TEXT("the cache does not hold them"), S->G(0)->Holds(Pad) || S->G(0)->Holds(Seat));
+        S->G(0)->Release(Pad, S->Into(TEXT("rel.pad")));
+        S->G(0)->Release(Seat, S->Into(TEXT("rel.seat")));
+    });
+    Step(this, TEXT("both registrar releases decided"), 10, [S] { return S->Out[TEXT("rel.pad")].bDone && S->Out[TEXT("rel.seat")].bDone; });
+    Do([this, S, Pad, Seat] {
+        TestTrue(TEXT("released under the registrar's fence"), S->Out[TEXT("rel.pad")].O.bGranted && S->Out[TEXT("rel.seat")].O.bGranted);
+        TestTrue(TEXT("the observer: both free"), S->Observe(UC_PAD, Pad.Id).holder == 0 && S->Observe(UC_SEAT, Seat.Id).holder == 0);
+        TestFalse(TEXT("the seat release returns walking"), S->Out[TEXT("rel.seat")].O.bSeated);
+        // Again, now that nothing is held: answered inside the call, not granted.
+        S->G(0)->Release(Pad, S->Into(TEXT("again.pad")));
+        S->G(0)->Release(Seat, S->Into(TEXT("again.seat")));
+        const auto& P = S->Out[TEXT("again.pad")];
+        const auto& Q = S->Out[TEXT("again.seat")];
+        TestTrue(TEXT("a release of a key not held is answered inside the call"), P.bDone && Q.bDone);
+        TestTrue(TEXT("not granted"), !P.O.bGranted && !Q.O.bGranted && !P.O.bUnknown);
+        TestFalse(TEXT("with the authoritative pose: walking"), Q.O.bSeated);
+        TestEqual(TEXT("counted"), S->G(0)->Counts().ReleasesNotHeld, 2);
+        TestEqual(TEXT("registrar releases counted"), S->G(0)->Counts().RegistrarReleases, 2);
+        AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW release registrar_releases=%d not_held=%d not_held_granted=%d seated=%d"), S->G(0)->Counts().RegistrarReleases,
+                                S->G(0)->Counts().ReleasesNotHeld, P.O.bGranted || Q.O.bGranted, Q.O.bSeated));
+    });
+    End(this, S);
     return true;
 }
 
