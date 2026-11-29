@@ -262,7 +262,19 @@ public:
     FString DoorInUse(int32 Index) const;
     FName ShipLinkPlayer() const;
     FString DoorOrderRefusal(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse = {}) const;
-    FString OrderShipDoor(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse = {});
+    /** WP-N5b: an order passes DoorOrderRefusal, then the door's fenced target is written through the world's arbiter
+     *  (SCGrants.h) before the door moves; the refusal is checked again when the grant arrives. With the immediate arbiter
+     *  that happens inside the call and the result is the order's; with a shared one the call answers "" (pending) and
+     *  OnOutcome gets the result one round trip later ("Door in use" when another actor's order won the door). An order
+     *  for a door with one pending for the same action joins it. */
+    FString OrderShipDoor(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse = {},
+                          TFunction<void(const FString& Result)> OnOutcome = {});
+    /** A door order of this vehicle is waiting for its grant. */
+    bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index); }
+    /** Present a door state another actor was granted (no refusal, no grant): play it open or closed, lock or unlock. */
+    bool ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked);
+    /** WP-N5b: the persistent ship id the fleet placed this vehicle as (SCGrants::ShipId); 0: derived. */
+    uint64 GrantShipId = 0;
     TArray<FSCShipDoorResult> SecureShip(FName Actor);
     void FinishSecureOrders();
     void RestoreCargoDoorLocks();
@@ -696,6 +708,17 @@ private:
     UPROPERTY() TSet<FSCFragmentKey> UnsettledTargets;
     struct FSensorDoorState { double LastInside = -1; float ExitDelay = 0; bool bOpenedBySensor = false; };
     TMap<int32, FSensorDoorState> SensorDoorStates;
+    // WP-N5b: door orders waiting for their grant (one per door), and what they wait with.
+    struct FDoorGrant
+    {
+        ESCShipDoorAction Action = ESCShipDoorAction::Open;
+        TArray<TFunction<void(const FString&)>> Waiters;
+    };
+    TMap<int32, FDoorGrant> DoorGrants;
+    /** The order itself once its door's target is granted: SetDoorLocked or PlayDoor (bCheck: DoorOrderRefusal again). */
+    FString ExecuteDoorOrder(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse, bool bCheck);
+    FString RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
+                             TFunction<void(const FString&)> OnOutcome, bool bCheck);
     struct FPendingSpawn
     {
         FName Kind;

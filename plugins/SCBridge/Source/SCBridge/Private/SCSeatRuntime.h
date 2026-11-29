@@ -5,6 +5,7 @@
 #include "SCInteractionRecords.h"
 #include "SCPlayerAnimator.h"
 #include "SCSeatRecords.h"
+#include "SCGrants.h"
 #include "Engine/EngineTypes.h"
 
 class ASCFirstPersonCharacter;
@@ -24,12 +25,19 @@ public:
     bool OwnsMovement() const;
     bool IsActive() const { return Phase != EPhase::Walk; }
     bool ApplyLook(ASCFirstPersonCharacter& Character, FVector2D Pixels);
+    /** WP-N5b: the seat grant held, the pose epoch and flight-control fence it carried, and the last denial. */
+    using FGrantInfo = FSCSeatGrantState;
+    const FGrantInfo& Grant() const { return GrantInfo; }
+    /** The persistent seat ids of the vehicle's routes (SCGrants::SeatId), in route order. */
+    TArray<uint64> SeatIds() const;
+    /** The persistent id of the seat the character is focused on (0: none). */
+    uint64 FocusedSeat(const ASCFirstPersonCharacter& Character) const;
 
 private:
     enum class EPhase : uint8
     {
-        Walk, LoadClips, Holster, OpenForEnter, Enter, CloseOnEnter, Retract, Select, Seated,
-        Deselect, Deploy, OpenForExit, Exit, CloseOnExit
+        Walk, LoadClips, Holster, Claim, OpenForEnter, Enter, CloseOnEnter, Retract, Select, Seated,
+        Deselect, Deploy, OpenForExit, Exit, CloseOnExit, Release
     };
     struct FRoute
     {
@@ -44,6 +52,7 @@ private:
         FSCPointInteraction Press;
         FTransform PointFrame = FTransform::Identity;
         TMap<FName, FSCSeatAction> Actions;
+        uint64 SeatId = 0; // persistent (SCGrants::SeatId)
         bool IsValid() const;
         FTransform Socket() const;
     };
@@ -73,6 +82,20 @@ private:
     FName ActionState;
     float ActionClock = 0.f;
     TBitArray<> GatewayIssued;
+    TSharedPtr<TArray<FString>> GatewayErrors = MakeShared<TArray<FString>>();
+    // WP-N5b: the seat claim / release outcome, written by the arbiter's callback (inside the call with the immediate
+    // arbiter, at the world's latch with a shared one) and acted on in Tick.
+    struct FPendingGrant
+    {
+        bool bDone = false, bGranted = false, bLost = false;
+        FSCGrantOutcome Outcome;
+    };
+    TSharedPtr<FPendingGrant> SeatGrant;
+    FGrantInfo GrantInfo;
+    void RequestSeat(ASCFirstPersonCharacter& Character);
+    void ReleaseSeat(bool bWait);
+    bool ConsumeClaim(ASCFirstPersonCharacter& Character);
+    void CompleteExit(ASCFirstPersonCharacter& Character);
     FRotator RelativeView = FRotator::ZeroRotator;
     ECollisionEnabled::Type SavedCollision = ECollisionEnabled::QueryAndPhysics;
     bool bSavedControllerYaw = false;

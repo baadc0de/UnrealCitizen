@@ -1,5 +1,6 @@
 // WP-M1: door runtime state, access, and the data-derived room classification.
 #include "SCVehicle.h"
+#include "SCGrants.h"
 #include "SCGangwayGround.h"
 #include "Components/BoxComponent.h"
 #include "Engine/OverlapResult.h"
@@ -394,15 +395,84 @@ FString ASCVehicle::DoorOrderRefusal(int32 Index, ESCShipDoorAction Action, FNam
         Info ? Info->Group : ESCShipDoorGroup::Other, bLocalInside);
 }
 
-FString ASCVehicle::OrderShipDoor(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse)
+FString ASCVehicle::ExecuteDoorOrder(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse, bool bCheck)
 {
-    const FString Refusal = DoorOrderRefusal(Index, Action, Actor, LocalUse);
-    if (!Refusal.IsEmpty()) return Refusal;
+    if (bCheck)
+        if (const FString Refusal = DoorOrderRefusal(Index, Action, Actor, LocalUse); !Refusal.IsEmpty()) return Refusal;
     if (Action == ESCShipDoorAction::Lock || Action == ESCShipDoorAction::Unlock)
         return SetDoorLocked(Index, Action == ESCShipDoorAction::Lock) ? FString() : FString(TEXT("Lock unavailable"));
     const bool bOpen = Action == ESCShipDoorAction::Open;
     if (IsDoorOpen(Index) == bOpen) return {};
     return PlayDoor(Index, bOpen, 0.f, 0, Actor, LocalUse) ? FString() : FString(TEXT("Door cannot move"));
+}
+
+FString ASCVehicle::OrderShipDoor(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
+                                  TFunction<void(const FString& Result)> OnOutcome)
+{
+    if (const FString Refusal = DoorOrderRefusal(Index, Action, Actor, LocalUse); !Refusal.IsEmpty())
+    {
+        if (OnOutcome) OnOutcome(Refusal);
+        return Refusal;
+    }
+    return RequestDoorGrant(Index, Action, Actor, LocalUse, MoveTemp(OnOutcome), true);
+}
+
+FString ASCVehicle::RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
+                                     TFunction<void(const FString&)> OnOutcome, bool bCheck)
+{
+    // Nothing to change: no grant (the door is already where the order wants it).
+    const bool bLockOrder = Action == ESCShipDoorAction::Lock || Action == ESCShipDoorAction::Unlock;
+    const bool bOpen = bLockOrder ? IsDoorOpen(Index) : Action == ESCShipDoorAction::Open;
+    const bool bLocked = bLockOrder ? Action == ESCShipDoorAction::Lock : IsDoorLocked(Index);
+    if (!DoorGrants.Contains(Index) && (bLockOrder ? IsDoorLocked(Index) == bLocked : IsDoorOpen(Index) == bOpen))
+    {
+        if (OnOutcome) OnOutcome(FString());
+        return {};
+    }
+    if (FDoorGrant* Waiting = DoorGrants.Find(Index))
+    {
+        if (Waiting->Action != Action)
+        {
+            if (OnOutcome) OnOutcome(TEXT("Door order pending"));
+            return TEXT("Door order pending");
+        }
+        if (OnOutcome) Waiting->Waiters.Add(MoveTemp(OnOutcome));
+        return {};
+    }
+    FDoorGrant& Grant = DoorGrants.Add(Index);
+    Grant.Action = Action;
+    if (OnOutcome) Grant.Waiters.Add(MoveTemp(OnOutcome));
+    // Inline: the immediate arbiter decides inside Write, and the order's own result is the call's.
+    const TSharedRef<TOptional<FString>> Inline = MakeShared<TOptional<FString>>();
+    const TSharedRef<bool> bReturned = MakeShared<bool>(false);
+    ISCArbiter& Arbiter = SCGrants::For(this);
+    const FSCGrantKey Key{ESCGrantKind::Door, SCGrants::DoorId(*this, Index)};
+    Arbiter.Write(Key, SCGrants::DoorValue(bOpen, bLocked),
+                  [Weak = TWeakObjectPtr<ASCVehicle>(this), Index, Action, Actor, LocalUse, bCheck, Inline, bReturned, Key](const FSCGrantOutcome& O) {
+                      ASCVehicle* Self = Weak.Get();
+                      if (!Self) return;
+                      FDoorGrant Done;
+                      Self->DoorGrants.RemoveAndCopyValue(Index, Done);
+                      const FString Result = O.bGranted ? Self->ExecuteDoorOrder(Index, Action, Actor, LocalUse, bCheck) : FString(TEXT("Door in use"));
+                      if (!O.bImmediate)
+                          UE_LOG(LogTemp, Display, TEXT("DOOR_GRANT door=%d id=%016llx action=%d granted=%d epoch=%llu tick=%llu result=\"%s\""), Index,
+                                 (unsigned long long)Key.Id, int32(Action), O.bGranted, (unsigned long long)O.Epoch, (unsigned long long)O.Tick, *Result);
+                      if (!*bReturned) *Inline = Result;
+                      for (const TFunction<void(const FString&)>& W : Done.Waiters) W(Result);
+                  });
+    *bReturned = true;
+    return Inline->IsSet() ? Inline->GetValue() : FString();
+}
+
+bool ASCVehicle::ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked)
+{
+    if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig || DoorGrants.Contains(Index)) return false;
+    bool bChanged = false;
+    if (IsDoorLocked(Index) != bLocked) bChanged |= SetDoorLocked(Index, bLocked);
+    if (IsDoorOpen(Index) != bOpen) bChanged |= PlayDoor(Index, bOpen);
+    if (bChanged)
+        UE_LOG(LogTemp, Display, TEXT("DOOR_REMOTE door=%d open=%d locked=%d label=\"%s\""), Index, bOpen, bLocked, *ShipDoorLabel(Index));
+    return bChanged;
 }
 
 TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
@@ -421,10 +491,13 @@ TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
             Result.Refusal = TEXT("Doorway occupied");
             continue;
         }
-        Result.Refusal = OrderShipDoor(Id, ESCShipDoorAction::Close, Actor);
+        // A close that waits for its grant is pending like one that plays; a denied one drops the pending lock.
+        Result.Refusal = OrderShipDoor(Id, ESCShipDoorAction::Close, Actor, {}, [Weak = TWeakObjectPtr<ASCVehicle>(this), Id](const FString& Why) {
+            if (ASCVehicle* Self = Weak.Get(); Self && !Why.IsEmpty() && Self->ShipDoors.IsValidIndex(Id)) Self->ShipDoors[Id].bSecurePending = false;
+        });
         if (!Result.Refusal.IsEmpty()) continue;
-        if (IsDoorPlaying(Id)) Door.bSecurePending = Result.bPending = true;
-        else SetDoorLocked(Id, true);
+        if (IsDoorPlaying(Id) || IsDoorGrantPending(Id)) Door.bSecurePending = Result.bPending = true;
+        else RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false);
     }
     return Results;
 }
@@ -432,10 +505,11 @@ TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
 void ASCVehicle::FinishSecureOrders()
 {
     for (int32 Index = 0; Index < ShipDoors.Num(); ++Index)
-        if (ShipDoors[Index].bSecurePending && !IsDoorPlaying(Index))
+        if (ShipDoors[Index].bSecurePending && !IsDoorPlaying(Index) && !IsDoorGrantPending(Index))
         {
             ShipDoors[Index].bSecurePending = false;
-            if (!IsDoorOpen(Index)) SetDoorLocked(Index, true);
+            // The lock after the close is the same door's fenced write (WP-N5b).
+            if (!IsDoorOpen(Index)) RequestDoorGrant(Index, ESCShipDoorAction::Lock, ShipLinkPlayer(), {}, {}, false);
         }
 }
 

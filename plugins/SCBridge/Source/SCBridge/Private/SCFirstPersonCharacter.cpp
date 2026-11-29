@@ -605,6 +605,9 @@ ESCSeatRole ASCFirstPersonCharacter::GetOccupiedSeatRole() const
 {
     return Seats ? Seats->OccupiedRole() : ESCSeatRole::Unknown;
 }
+FSCSeatGrantState ASCFirstPersonCharacter::GetSeatGrant() const { return Seats ? Seats->Grant() : FSCSeatGrantState(); }
+uint64 ASCFirstPersonCharacter::GetFocusedSeatId() const { return Seats ? Seats->FocusedSeat(*this) : 0; }
+bool ASCFirstPersonCharacter::IsSeatActive() const { return Seats && Seats->IsActive(); }
 bool ASCFirstPersonCharacter::Interact()
 {
     // The prompt of this moment (the view may have turned since the last tick): the wheel's choice holds only for the

@@ -173,6 +173,7 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
                         (Route.PointFrame * Anchor->GetComponentTransform()).GetLocation());
                     UE_LOG(LogSCSeat, Display, TEXT("SEAT_POINT route=%s port=%s relative=%s label=\"%s\""),
                         *Entrance.Name, *Key, *Local.ToCompactString(), *Route.Press.DisplayName);
+                    Route.SeatId = SCGrants::SeatId(SCGrants::ShipId(Vehicle), Key); // WP-N5b: by its port path on the ship
                     Routes.Add(MoveTemp(Route));
                 }
                 break;
@@ -181,6 +182,113 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
     }
     UE_LOG(LogSCSeat, Display, TEXT("SEAT_ROUTES ready=%d seats=%d accesses=%d entrances=%d unsupported=%d no_seat_or_anchor=%d"), Routes.Num(), Seats,
            Accesses, Entrances, Unsupported, NoSeat);
+    // WP-N5b: the seat catalog of this ship (the driver role is the pilot's: its grant carries flight control).
+    TArray<FSCGrantSeat> Catalog;
+    const uint64 Ship = SCGrants::ShipId(Vehicle);
+    for (const FRoute& R : Routes)
+        if (!Catalog.ContainsByPredicate([&](const FSCGrantSeat& S) { return S.Seat == R.SeatId; }))
+            Catalog.Add({R.SeatId, Ship, R.Definition.Role == ESCSeatRole::Driver});
+    SCGrants::For(&Vehicle).RegisterSeats(Catalog);
+}
+
+TArray<uint64> FSCSeatRuntime::SeatIds() const
+{
+    TArray<uint64> Out;
+    for (const FRoute& R : Routes) Out.Add(R.SeatId);
+    return Out;
+}
+
+uint64 FSCSeatRuntime::FocusedSeat(const ASCFirstPersonCharacter& Character) const
+{
+    const int32 Index = Focus(Character);
+    return Routes.IsValidIndex(Index) ? Routes[Index].SeatId : 0;
+}
+
+void FSCSeatRuntime::RequestSeat(ASCFirstPersonCharacter& Character)
+{
+    Phase = EPhase::Claim;
+    SeatGrant = MakeShared<FPendingGrant>();
+    ++GrantInfo.Claims;
+    const TWeakPtr<FPendingGrant> Weak = SeatGrant;
+    const FRoute& Route = Routes[Active];
+    const FSCGrantKey Key{ESCGrantKind::Seat, Route.SeatId};
+    const TWeakObjectPtr<ASCVehicle> Vehicle = Host;
+    UE_LOG(LogSCSeat, Display, TEXT("SEAT_CLAIM route=%s seat=%016llx pilot=%d"), *Route.Entrance.Name, (unsigned long long)Route.SeatId,
+           Route.Definition.Role == ESCSeatRole::Driver);
+    SCGrants::For(&Character).Claim(Key,
+        [Weak, Key, Vehicle](const FSCGrantOutcome& O) {
+            if (const TSharedPtr<FPendingGrant> G = Weak.Pin())
+            {
+                G->bDone = true;
+                G->bGranted = O.bGranted;
+                G->Outcome = O;
+            }
+            else if (O.bGranted && Vehicle.IsValid())
+                SCGrants::For(Vehicle.Get()).Release(Key); // abandoned while in flight (the entry stopped)
+        },
+        [Weak] {
+            if (const TSharedPtr<FPendingGrant> G = Weak.Pin()) G->bLost = true;
+        });
+    ConsumeClaim(Character); // the immediate arbiter has decided already: entry starts in this call, as before
+}
+
+bool FSCSeatRuntime::ConsumeClaim(ASCFirstPersonCharacter& Character)
+{
+    if (Phase != EPhase::Claim || !SeatGrant || !SeatGrant->bDone) return false;
+    const FRoute& Route = Routes[Active];
+    const FSCGrantOutcome& O = SeatGrant->Outcome;
+    if (!SeatGrant->bGranted)
+    {
+        ++GrantInfo.Denials;
+        GrantInfo.Denied = FString::Printf(TEXT("seat %016llx held (holder %llu)"), (unsigned long long)Route.SeatId, (unsigned long long)O.Holder);
+        UE_LOG(LogSCSeat, Display, TEXT("SEAT_DENIED route=%s seat=%016llx holder=%llu epoch=%llu tick=%llu"), *Route.Entrance.Name,
+               (unsigned long long)Route.SeatId, (unsigned long long)O.Holder, (unsigned long long)O.Epoch, (unsigned long long)O.Tick);
+        SeatGrant.Reset();
+        Stop(Character);
+        return true;
+    }
+    // Membership, seated mode and the new pose epoch were installed together at the grant's tick; the character takes
+    // its movement from CMC in this frame (Begin).
+    GrantInfo.bHeld = true;
+    GrantInfo.Seat = Route.SeatId;
+    GrantInfo.bPilot = Route.Definition.Role == ESCSeatRole::Driver;
+    GrantInfo.PoseEpoch = O.PoseEpoch;
+    GrantInfo.FlightShip = O.FlightShip;
+    GrantInfo.FlightEpoch = O.FlightEpoch;
+    GrantInfo.Tick = O.Tick;
+    GrantInfo.Denied.Reset();
+    if (!O.bImmediate)
+        UE_LOG(LogSCSeat, Display, TEXT("SEAT_GRANTED route=%s seat=%016llx epoch=%llu tick=%llu pose_epoch=%llu flight_ship=%016llx flight_epoch=%llu"),
+               *Route.Entrance.Name, (unsigned long long)Route.SeatId, (unsigned long long)O.Epoch, (unsigned long long)O.Tick,
+               (unsigned long long)O.PoseEpoch, (unsigned long long)O.FlightShip, (unsigned long long)O.FlightEpoch);
+    Begin(Character);
+    return true;
+}
+
+void FSCSeatRuntime::ReleaseSeat(bool bWait)
+{
+    if (!GrantInfo.bHeld)
+    {
+        SeatGrant.Reset(); // a claim in flight is abandoned: its callback releases it if it is granted
+        return;
+    }
+    GrantInfo.bHeld = false;
+    const FSCGrantKey Key{ESCGrantKind::Seat, GrantInfo.Seat};
+    SeatGrant = bWait ? TSharedPtr<FPendingGrant>(MakeShared<FPendingGrant>()) : TSharedPtr<FPendingGrant>();
+    const TWeakPtr<FPendingGrant> Weak = SeatGrant;
+    if (Host.IsValid())
+        SCGrants::For(Host.Get()).Release(Key, [Weak, Key](const FSCGrantOutcome& O) {
+            if (!O.bImmediate)
+                UE_LOG(LogSCSeat, Display, TEXT("SEAT_RELEASED seat=%016llx granted=%d epoch=%llu tick=%llu pose_epoch=%llu"), (unsigned long long)Key.Id,
+                       O.bGranted, (unsigned long long)O.Epoch, (unsigned long long)O.Tick, (unsigned long long)O.PoseEpoch);
+            if (const TSharedPtr<FPendingGrant> G = Weak.Pin())
+            {
+                G->bDone = true;
+                G->bGranted = O.bGranted;
+                G->Outcome = O;
+            }
+        });
+    else if (SeatGrant) SeatGrant->bDone = true;
 }
 
 int32 FSCSeatRuntime::Focus(const ASCFirstPersonCharacter& Character) const
@@ -232,9 +340,13 @@ FString FSCSeatRuntime::Prompt(const ASCFirstPersonCharacter& Character) const
 {
     if (Phase == EPhase::Seated) return TEXT("E: Exit seat");
     if (Phase == EPhase::LoadClips) return TEXT("Loading seat animations…");
+    if (Phase == EPhase::Claim) return TEXT("Requesting seat…");
     if (Phase != EPhase::Walk) return FString();
     const int32 Index = Focus(Character);
     if (Index == INDEX_NONE) return FString();
+    // WP-N5b: a seat another actor holds (the arbiter's view) is shown as taken; E still asks (and is denied).
+    if (FSCGrantView Grant; SCGrants::For(Host.Get()).Read({ESCGrantKind::Seat, Routes[Index].SeatId}, Grant) && Grant.Holder && !Grant.bMine)
+        return TEXT("Seat occupied");
     const FSCPointInteraction& Press = Routes[Index].Press;
     return FString::Printf(TEXT("E: %s"), Press.DisplayName.IsEmpty() ? *Press.Name.ToString() : *Press.DisplayName);
 }
@@ -247,7 +359,7 @@ ESCSeatRole FSCSeatRuntime::OccupiedRole() const
 
 bool FSCSeatRuntime::OwnsMovement() const
 {
-    return Phase != EPhase::Walk && Phase != EPhase::LoadClips && Phase != EPhase::Holster;
+    return Phase != EPhase::Walk && Phase != EPhase::LoadClips && Phase != EPhase::Holster && Phase != EPhase::Claim;
 }
 
 bool FSCSeatRuntime::Interact(ASCFirstPersonCharacter& Character)
@@ -356,6 +468,9 @@ void FSCSeatRuntime::StartGateways(EPhase NewPhase)
     Phase = NewPhase;
     ActionClock = 0.f;
     GatewayIssued.Init(false, Routes[Active].GatewayDoors.Num());
+    // A new array: an outcome of an earlier phase's order cannot land in this one.
+    GatewayErrors = MakeShared<TArray<FString>>();
+    GatewayErrors->SetNum(Routes[Active].GatewayDoors.Num());
 }
 
 bool FSCSeatRuntime::UpdateGateways(ASCFirstPersonCharacter& Character, const FRoute& Route, bool bEnter, bool bOpen)
@@ -371,18 +486,25 @@ bool FSCSeatRuntime::UpdateGateways(ASCFirstPersonCharacter& Character, const FR
         {
             if (Host->IsDoorOpen(Door) != bOpen)
             {
+                // WP-N5b: the gateway's door grant; a refusal or a lost grant arrives here (inside the call with the
+                // immediate arbiter) and is acted on below.
+                const TWeakPtr<TArray<FString>> Errors = GatewayErrors;
                 const FString Error = Host->OrderShipDoor(Door, bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close,
-                    Host->ShipLinkPlayer(), Character.GetActorLocation());
-                UE_LOG(LogSCSeat, Display, TEXT("SEAT_GATEWAY route=%s fragment=%s open=%d result=%s"),
-                    *Route.Entrance.Name, *Gate.Fragment.ToString(), bOpen, *Error);
-                if (bOpen && !Error.IsEmpty())
-                {
-                    if (bEnter) Stop(Character);
-                    else ReturnToSeat(Character, Route);
-                    return false;
-                }
+                    Host->ShipLinkPlayer(), Character.GetActorLocation(), [Errors, Index](const FString& Result) {
+                        if (const TSharedPtr<TArray<FString>> E = Errors.Pin(); E && E->IsValidIndex(Index)) (*E)[Index] = Result;
+                    });
+                UE_LOG(LogSCSeat, Display, TEXT("SEAT_GATEWAY route=%s fragment=%s open=%d result=%s pending=%d"),
+                    *Route.Entrance.Name, *Gate.Fragment.ToString(), bOpen, *Error, Host->IsDoorGrantPending(Door));
             }
             GatewayIssued[Index] = true;
+        }
+        if (bOpen && GatewayErrors->IsValidIndex(Index) && !(*GatewayErrors)[Index].IsEmpty())
+        {
+            UE_LOG(LogSCSeat, Display, TEXT("SEAT_GATEWAY_FAILED route=%s fragment=%s result=%s"), *Route.Entrance.Name, *Gate.Fragment.ToString(),
+                *(*GatewayErrors)[Index]);
+            if (bEnter) Stop(Character);
+            else ReturnToSeat(Character, Route);
+            return false;
         }
         bReady &= GatewayIssued[Index] && (!bOpen || (Host->IsDoorOpen(Door) && !Host->IsDoorPlaying(Door)));
     }
@@ -407,6 +529,18 @@ void FSCSeatRuntime::FinishExit(ASCFirstPersonCharacter& Character, const FRoute
         return;
     }
     Character.SetActorRotation(FRotator(0, Character.GetActorRotation().Yaw, 0));
+    // WP-N5b: the seat is released with its fence; the seat keeps the character until the release is granted (inside this
+    // call with the immediate arbiter), and walking samples then carry the pose epoch it returns.
+    Phase = EPhase::Release;
+    ReleaseSeat(true);
+    CompleteExit(Character);
+}
+
+void FSCSeatRuntime::CompleteExit(ASCFirstPersonCharacter& Character)
+{
+    if (Phase != EPhase::Release || (SeatGrant && !SeatGrant->bDone)) return;
+    if (SeatGrant) GrantInfo.PoseEpoch = SeatGrant->Outcome.PoseEpoch;
+    SeatGrant.Reset();
     Restore(Character);
     Phase = EPhase::Walk;
     Active = INDEX_NONE;
@@ -475,6 +609,7 @@ void FSCSeatRuntime::Restore(ASCFirstPersonCharacter& Character)
 void FSCSeatRuntime::Stop(ASCFirstPersonCharacter& Character)
 {
     Request.Cancel();
+    ReleaseSeat(false); // WP-N5b: a held seat goes back; a claim still in flight is released if it is granted
     if (OwnsMovement())
     {
         FTransform Spawn = Character.LastSpawn;
@@ -529,7 +664,27 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
         if (Focus(Character) != Active) { Stop(Character); return; }
         const auto Weapon = Character.Body->GetWeaponState();
         if (Weapon == ESCWeaponState::Armed) Character.Body->RequestSlot(INDEX_NONE);
-        if (Weapon == ESCWeaponState::Unarmed) Begin(Character);
+        if (Weapon == ESCWeaponState::Unarmed) RequestSeat(Character); // WP-N5b: the seat grant before entry
+        return;
+    }
+
+    if (Phase == EPhase::Claim)
+    {
+        ConsumeClaim(Character);
+        return;
+    }
+    if (Phase == EPhase::Release)
+    {
+        CompleteExit(Character);
+        return;
+    }
+    if (GrantInfo.bHeld && SeatGrant && SeatGrant->bLost)
+    {
+        // The lease ran out (a renewal was denied or the arbiter expired it): another actor may take the seat now.
+        ++GrantInfo.Losses;
+        GrantInfo.bHeld = false;
+        UE_LOG(LogSCSeat, Warning, TEXT("SEAT_LEASE_LOST seat=%016llx"), (unsigned long long)GrantInfo.Seat);
+        Stop(Character);
         return;
     }
 
