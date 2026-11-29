@@ -410,6 +410,10 @@ public:
     TArray<FSCVehicleInstanceInfo> GetVehicleInstances() const;
     /** Id of a vehicle of the set (0 = the loaded one), INDEX_NONE for any other actor. */
     int32 GetVehicleInstanceId(const ASCVehicle* InVehicle) const;
+    /** WP-N5b: the persistent ship id a placer (the Garage, a scenario) gives the vehicle instance Id before it is placed;
+     *  SCGrants::ShipId assigns it to the actor (0: none given). */
+    void SetPlacementShipId(int32 Id, uint64 ShipId) { if (ShipId) PlacementShipIds.Add(Id, ShipId); else PlacementShipIds.Remove(Id); }
+    uint64 GetPlacementShipId(int32 Id) const { return PlacementShipIds.FindRef(Id); }
     bool IsSpawningVehicles() const;
     /** Incremented whenever GetVehicles() changes (an instance ready or gone, the loaded vehicle changed, re-placement). */
     int32 GetVehiclesRevision() const;
@@ -498,6 +502,7 @@ private:
     // Viewer choices (WP-K3): bright enough that auto exposure shows the sunlit side clearly; the fill lights the rest.
     float SpaceSunLux = 8000.f;
     static constexpr float SpaceFillShare = 0.1f;
+    TMap<int32, uint64> PlacementShipIds; // WP-N5b (SetPlacementShipId)
     FString EnvironmentFolder; // a package folder, or an archive object-container path (*.socpak)
     FString PreferredEnvironment; // what SetEnvironment asked for; EnvironmentFolder may be a larger hangar of its style
     bool bFitEnvironment = false;

@@ -9,6 +9,8 @@
 // The panel's own state machine takes the interaction (`state_types[].transitions`: LightSwitchState) and follows the
 // group (`state_types[].linked`: LightState from the group's state tag); its face shows the render of that state.
 #include "SCVehicle.h"
+#include "SCGrants.h"
+#include "SCViewerSubsystem.h"
 #include "SCLights.h"
 #include "SCRigComponent.h"
 #include "SCClipCatalog.h"
@@ -121,14 +123,18 @@ int32 ASCVehicle::PressButtonPanel(int32 Panel, int32 Option)
     return Changed > 0 ? Changed : int32(bOwnState);
 }
 
-// sc.Doors.Pose [door index]: each door's (or one door's) driven joint in the vehicle frame (cm), its recorded state and the
+// sc.Doors.Pose [door index] [ship]: each door's (or one door's) driven joint in the vehicle frame (cm), its recorded state and the
 // clip playing on it with its frame (DOOR_POSE): polled through a toggle, a snap shows as a jump of the joint.
 static FAutoConsoleCommandWithWorldAndArgs GSCDoorsPose(
-    TEXT("sc.Doors.Pose"), TEXT("sc.Doors.Pose [door index]: log doors' joint positions, state and playing clip (DOOR_POSE)"),
+    TEXT("sc.Doors.Pose"), TEXT("sc.Doors.Pose [door index] [ship]: log doors' joint positions, state and playing clip (DOOR_POSE); ship: not the environment's"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        // "ship": the vehicles only, not the environment (its doors share indices with the ship's).
+        const bool bShipOnly = Args.Num() >= 2 && Args[1].Equals(TEXT("ship"), ESearchCase::IgnoreCase);
+        const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(World);
         for (TActorIterator<ASCVehicle> It(World); It; ++It)
         {
             ASCVehicle* V = *It;
+            if (bShipOnly && Viewer && Viewer->GetEnvironment() == V) continue;
             for (int32 D = 0; D < V->Doors.Num(); ++D)
             {
                 if (Args.Num() >= 1 && FCString::Atoi(*Args[0]) != D) continue;
@@ -173,7 +179,8 @@ static FAutoConsoleCommandWithWorldAndArgs GSCDoorsPlay(
             // Skipped when its recorded state is the target (an unknown state, after a raw clip, closes from its pose) or a
             // port link of the batch already ordered it there.
             const bool bAtTarget = (V->IsDoorStateKnown(D) && V->IsDoorOpen(D) == bOpen) || V->DoorOrderDelivered.Contains(D);
-            const bool bPlayed = !bAtTarget && V->PlayDoor(D, bOpen);
+            // WP-N5b: in a shared-grants game the debug order is the door's fenced write too (it plays when granted).
+            const bool bPlayed = !bAtTarget && (SCGrants::For(V).IsShared() ? V->FencedDoorPlay(D, bOpen) : V->PlayDoor(D, bOpen));
             UE_LOG(LogSCLightControl, Display, TEXT("DOOR_PLAY vehicle=%s door=%d owner=%s open=%d played=%d"), *V->GetName(), D, *V->Doors[D].Rig->OwnerEntity, bOpen, bPlayed);
         }
         for (const auto& [V, D, bOpen] : Orders)

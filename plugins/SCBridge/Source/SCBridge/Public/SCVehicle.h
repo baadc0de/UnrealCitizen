@@ -273,7 +273,14 @@ public:
     bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index); }
     /** Present a door state another actor was granted (no refusal, no grant): play it open or closed, lock or unlock. */
     bool ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked);
-    /** WP-N5b: the persistent ship id the fleet placed this vehicle as (SCGrants::ShipId); 0: derived. */
+    /** WP-N5b: PlayDoor under the door's fence (a cargo access open or close, a door an interaction delivers): queued with the
+     *  door's orders, played when its target is granted. With the immediate arbiter it plays inside the call (the result is
+     *  PlayDoor's); with a shared one true means pending. */
+    bool FencedDoorPlay(int32 Index, bool bOpen, FName Actor = NAME_None, bool bCargoAccess = false, float Speed = 0.f,
+                        TFunction<void(const FString& Result)> OnOutcome = {});
+    /** Incremented by ResetPose: every door is back at its authored rest and the granted states are presented again. */
+    int32 PoseGeneration = 0;
+    /** WP-N5b: the persistent ship id, assigned once at placement (SCGrants::ShipId) and kept for the actor's lifetime. */
     uint64 GrantShipId = 0;
     TArray<FSCShipDoorResult> SecureShip(FName Actor);
     void FinishSecureOrders();
@@ -462,8 +469,26 @@ public:
      *  target (a lift carriage or stop, or a door). Returns the deliveries handled. The first interior holding the id. */
     int32 SendInteraction(const FString& SourceEntityId, FName Interaction);
     int32 SendInteractionIn(int32 Interior, const FString& SourceEntityId, FName Interaction);
+    /** WP-N5b: an input to lift LiftIndex (a press reaching its carriage or a stop, a console order) acts under the lift's
+     *  grant: at once while this game instance holds it (with the immediate arbiter: always), else when the claim is granted
+     *  (inputs queue meanwhile; a denial drops them: another actor operates the lift). The carriage's doors and its own moves
+     *  are consequences under that grant. The holder publishes its target stop; the lift is released once it is idle.
+     *  Returns Apply's result, or true while pending. */
+    bool LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR* What);
+    /** Present another actor's granted lift target: request that stop locally (no grant). */
+    bool ApplyGrantedLiftTarget(int32 LiftIndex, int32 Stop);
+    /** Release the lift grants of idle lifts (the vehicle tick). */
+    void ReleaseIdleLifts();
     /** Nesting of SendInteractionIn (a lift's own events are sent while a delivery runs); bounds link cycles in the data. */
     int32 SendDepth = 0;
+    bool bLiftGrantedSend = false; // WP-N5b: the replay of a send whose lifts were granted
+    struct FLiftGrant
+    {
+        bool bPending = false;
+        TArray<TFunction<bool()>> Inputs;
+    };
+    TMap<int32, FLiftGrant> LiftGrants;
+    void WriteLiftTarget(int32 LiftIndex);
     /** The lift panel under the view ray (its anchor owns the hit part), or null. */
     const FLiftPanel* FindLiftPanel(FVector Eye, FVector Direction, float Reach, const AActor* Ignore) const;
     /** WP-P5 section 5 step 3: which door stands in lift LiftIndex's leg From -> To (a sweep of the carriage's collision box). */
@@ -716,6 +741,9 @@ private:
         FName Actor;
         TOptional<FVector> LocalUse;
         bool bCheck = true;
+        /** A fenced play (cargo access, a door delivered by an interaction): PlayDoor to bPlayOpen, no order refusal. */
+        bool bPlay = false, bPlayOpen = false, bCargoAccess = false;
+        float Speed = 0.f;
         bool bInFlight = false;
         TArray<TFunction<void(const FString&)>> Waiters;
     };
@@ -726,6 +754,13 @@ private:
                              TFunction<void(const FString&)> OnOutcome, bool bCheck);
     /** Write the target of the door's first queued order; the result when it was decided inside the call. */
     TOptional<FString> IssueDoorGrant(int32 Index);
+    /** Present a granted door value (decoded), whatever is queued locally. */
+    bool PresentDoorValue(int32 Index, int64 Value);
+    /** Queue a door grant behind the door's pending ones (joining the last when it is the same), or issue it now. */
+    TOptional<FString> EnqueueDoorGrant(int32 Index, FDoorGrant&& Grant);
+    /** What a queued grant wants of the door (open, locked), and whether the door is there already. */
+    void DoorGrantTarget(int32 Index, const FDoorGrant& Grant, bool& bOpen, bool& bLocked) const;
+    bool DoorGrantSatisfied(int32 Index, const FDoorGrant& Grant) const;
     struct FPendingSpawn
     {
         FName Kind;

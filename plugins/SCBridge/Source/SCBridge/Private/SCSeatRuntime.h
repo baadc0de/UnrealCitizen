@@ -91,6 +91,8 @@ private:
         FSCGrantOutcome Outcome;
     };
     TSharedPtr<FPendingGrant> SeatGrant;
+    // Releases (or abandons) the seat through the arbiter that granted it, independently of the vehicle and character.
+    FSCGrantReleaser Cleanup;
     FGrantInfo GrantInfo;
     void RequestSeat(ASCFirstPersonCharacter& Character);
     void ReleaseSeat(bool bWait);
