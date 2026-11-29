@@ -1,4 +1,5 @@
 //! Thin verification CLI for the UI-independent viewer core.
+mod member;
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use scviewer_core::{DecomposedOptions, GlbOptions, Materials, Session};
@@ -36,6 +37,10 @@ enum Command {
     P4kXml {
         path: String,
     },
+    /// Inspect a file in Data.p4k or a member of a nested ZIP/SOCpak.
+    P4kMember(member::Options),
+    /// Print a native unsigned 16-bit elevation window as CSV around a body-frame position.
+    PlanetGrid(member::Grid),
     /// A particle effect with its emitters as JSON: `<GUID>|<library>.<effect>` (GUID optional).
     Effect {
         reference: String,
@@ -171,6 +176,12 @@ impl Options {
 pub(crate) fn main() -> Result<()> {
     let started = Instant::now();
     let cli = Cli::parse();
+    if let Command::P4kMember(options) = &cli.command {
+        return options.run(cli.p4k.as_deref());
+    }
+    if let Command::PlanetGrid(grid) = &cli.command {
+        return grid.run(cli.p4k.as_deref());
+    }
     if let Command::Validate { dir } = &cli.command {
         let report = scviewer_core::validate_decomposed_export(dir)?;
         println!("{report:#?}");
@@ -232,6 +243,7 @@ pub(crate) fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&session.datacore_record(&name_or_guid)?)?);
         }
         Command::P4kXml { path } => print!("{}", session.p4k_read_xml(&path)?),
+        Command::P4kMember(_) | Command::PlanetGrid(_) => unreachable!("archive-only command handled before session creation"),
         Command::Effect { reference } => {
             println!("{}", serde_json::to_string_pretty(&session.particle_effect(&reference)?)?);
         }
