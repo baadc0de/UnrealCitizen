@@ -4,10 +4,26 @@ use uc_conformance::{BUILD, FLAGS, cases, compare, expected, identities, perturb
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if let [flag, path] = args.as_slice()
+        && flag == "--pack"
+    {
+        println!("{}", uc_conformance::contact::file(path)?);
+        return Ok(());
+    }
+    if let [flag, ship, station] = args.as_slice()
+        && flag == "--landing"
+    {
+        println!("{}", uc_conformance::contact::pair(ship, station)?);
+        return Ok(());
+    }
     let cases = match args.as_slice() {
         [] => cases(),
         [arg] if arg == "--perturbed" => vec![perturbed()],
-        _ => return Err("usage: uc-bot [--perturbed]".into()),
+        _ => {
+            return Err(
+                "usage: uc-bot [--perturbed | --pack FILE | --landing VEHICLE ENVIRONMENT]".into(),
+            );
+        }
     };
     let mut golden = expected();
     eprintln!("build={BUILD} flags={FLAGS:?}");
@@ -32,6 +48,7 @@ fn run() -> Result<(), String> {
     }
     let mut count = cases.len();
     if args.is_empty() {
+        println!("{}", uc_conformance::contact::fixture()?);
         for (name, rows) in uc_conformance::arbitration::verify()? {
             count += 1;
             total += rows.len();

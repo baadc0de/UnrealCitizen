@@ -1,0 +1,14 @@
+contact-v1 digest=d5960283517aee15f283fd3531c5db535e34f266d2bba5e3771bb6bc789538da
+Deck capsule [0, -333, 1000] -> [0, -333, -1000] blocked=true hit=shutter tri=0 clearance_mm=454 normal_ppm=[0, -894427, 447214]
+Deck box [0, -333, 1000] -> [0, -333, -1000] blocked=true hit=shutter tri=0 clearance_mm=466 normal_ppm=[0, -894427, 447214]
+aperture=shutter open=false [500, 0, 333] -> [-500, 0, 333] blocked=true hit=shutter tri=0 clearance_mm=480 normal_ppm=[1000000, 0, 0]
+aperture=shutter open=true [500, 0, 333] -> [-500, 0, 333] blocked=false miss
+support=bay from=[0, 0, 1000] reach_mm=2000 landed=true hit=platform tri=0 clearance_mm=1000 normal_ppm=[0, 0, 1000000]
+contact-v1 digest=85fac453cedea3e3ac243c996bb9bd89224c451ca443854c98040ac1e9ea8921
+Hull capsule [0, -33, 960] -> [0, -33, -1040] blocked=true hit=bottom tri=0 clearance_mm=850 normal_ppm=[0, 0, 1000000]
+Hull box [0, -33, 960] -> [0, -33, -1040] blocked=true hit=bottom tri=0 clearance_mm=900 normal_ppm=[0, 0, 1000000]
+hull_center=[0, 0, -40] half_mm=[100, 100, 0] axis_touches_grid=true
+pad=bay hull [0, 0, 1100] -> [0, 0, -900] blocked=true hit=shutter tri=0 clearance_mm=60 normal_ppm=[0, 0, 1000000]
+pad=bay gear=left [100, -200, 1000] -> [100, -200, -1000] supported=true hit=platform tri=0 clearance_mm=1000 normal_ppm=[0, 0, 1000000]
+pad=bay gear=right [100, 200, 1000] -> [100, 200, -1000] supported=true hit=platform tri=0 clearance_mm=1000 normal_ppm=[0, 0, 1000000]
+pad=bay all_gear_supported=true

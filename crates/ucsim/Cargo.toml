@@ -7,6 +7,7 @@ edition = "2024"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+uc-pack = { path = "../uc-pack" }
 uc-rules = { path = "../uc-rules" }
 uc-core = { path = "../uc-core" }
 uc-protocol = { path = "../uc-protocol" }

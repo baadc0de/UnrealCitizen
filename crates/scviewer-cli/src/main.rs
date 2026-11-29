@@ -82,6 +82,11 @@ enum Command {
         #[command(flatten)]
         opts: Options,
     },
+    /// Build a canonical simulation pack from a vehicle record or environment SOCpak.
+    SimPack {
+        source: String,
+        out: PathBuf,
+    },
     Validate {
         dir: PathBuf,
     },
@@ -323,6 +328,12 @@ pub(crate) fn main() -> Result<()> {
                 )?
                 .value,
         )?,
+        Command::SimPack { source, out } => {
+            let destination = scviewer_core::sim_pack::destination(&out, &cli.cache)?;
+            let pack = scviewer_core::sim_pack::export(&session, &source)?;
+            let (digest, size) = scviewer_core::sim_pack::publish(&destination, &cli.cache, &pack)?;
+            println!("{} {size} bytes {digest} {}", destination.display(), pack.summary());
+        }
         Command::Validate { .. } => unreachable!(),
     }
     eprintln!(

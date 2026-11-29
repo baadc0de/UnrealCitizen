@@ -29,6 +29,8 @@
 
 #define UC_CAP_GRANTS 16
 
+#define UC_CAP_PACK 32
+
 #define UC_SEAT 1
 
 #define UC_DOOR 2
@@ -457,6 +459,10 @@ typedef struct UcApi {
                          uint64_t actor,
                          uint64_t request_id,
                          struct UcGrantView *out);
+  uint32_t (*create_with_pack)(const struct UcConfig *config,
+                               const uint8_t *bytes,
+                               uint32_t len,
+                               struct UcSession **out);
 } UcApi;
 
 #ifdef __cplusplus
@@ -483,6 +489,17 @@ uint32_t uc_get_api(uint32_t major,
  `out` must point to a separate, exclusively writable session pointer slot.
  */
 uint32_t uc_create(const struct UcConfig *config, struct UcSession **out);
+
+/*
+ Create a session using the supplied simulation content. The caller may release the input after return.
+
+ # Safety
+ The config and output follow uc_create's contract. The byte array must be readable for len bytes.
+ */
+uint32_t uc_create_with_pack(const struct UcConfig *config,
+                             const uint8_t *bytes,
+                             uint32_t len,
+                             struct UcSession **out);
 
 /*
  Remote admission is unsupported in this local implementation.
@@ -676,7 +693,7 @@ UCSIM_ASSERT(sizeof(struct UcBuffers) == 56, "UcBuffers size");
 UCSIM_ASSERT(sizeof(struct UcStatus) == 72, "UcStatus size");
 UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 80, "UcCorpusTick size");
-UCSIM_ASSERT(sizeof(struct UcApi) == 272, "UcApi size");
+UCSIM_ASSERT(sizeof(struct UcApi) == 280, "UcApi size");
 UCSIM_ASSERT(offsetof(struct UcApi, create) == 144, "bootstrap prefix");
 UCSIM_ASSERT(offsetof(struct UcCommandHeader, entity) == 16, "command prefix");
 #undef UCSIM_ASSERT
