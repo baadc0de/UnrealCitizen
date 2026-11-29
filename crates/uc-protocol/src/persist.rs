@@ -27,3 +27,24 @@ impl PersistId {
         Self(id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scalar_newtypes_are_ordered() {
+        assert!(Tick::new(1) < Tick::new(2));
+        assert!(PersistId::new(1) < PersistId::new(2));
+    }
+
+    #[test]
+    fn journal_identity_fields_roundtrip() {
+        let identity = (PersistId::new(42), Tick::new(123_456));
+        let bytes = postcard::to_stdvec(&identity).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<(PersistId, Tick)>(&bytes).unwrap(),
+            identity
+        );
+    }
+}

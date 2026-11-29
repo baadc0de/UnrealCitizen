@@ -181,3 +181,42 @@ pub trait Ruleset: Send + Sync + 'static {
 pub fn state_hash<S: CoreCodec>(state: &S) -> [u8; 32] {
     *blake3::hash(&state.to_canonical()).as_bytes()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Bag(u32);
+
+    impl CoreCodec for Bag {
+        fn encode(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(&self.0.to_le_bytes());
+        }
+        fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
+            let raw: [u8; 4] = bytes.try_into().map_err(|_| CodecError("bad length"))?;
+            Ok(Self(u32::from_le_bytes(raw)))
+        }
+    }
+
+    #[test]
+    fn state_hash_is_over_canonical_bytes() {
+        assert_eq!(
+            state_hash(&Bag(7)),
+            *blake3::hash(&7u32.to_le_bytes()).as_bytes()
+        );
+        assert_eq!(state_hash(&Bag(7)), state_hash(&Bag(7)));
+        assert_ne!(state_hash(&Bag(7)), state_hash(&Bag(8)));
+    }
+
+    #[test]
+    fn ordered_inputs_iterate_in_log_order() {
+        // Never sorted: the authority's order is normative (VC-2).
+        let inputs = [Bag(3), Bag(1), Bag(2)];
+        let ordered = OrderedInputs::new(&inputs);
+        assert_eq!(
+            ordered.iter().cloned().collect::<Vec<_>>(),
+            vec![Bag(3), Bag(1), Bag(2)]
+        );
+    }
+}

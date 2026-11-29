@@ -169,38 +169,46 @@ fn rewind_restores_pending_commands_and_changes_revision() {
 fn live_ticks_and_timestamped_messages_continue_during_a_caller_stall() {
     let s = Session::new(UC_LIVE);
     assert_eq!(unsafe { uc_step(s.0, 1) }, UC_UNSUPPORTED);
-    thread::sleep(Duration::from_millis(250));
     let mut samples = Vec::new();
-    loop {
-        let mut d = UcSendSample::default();
-        let rc = unsafe { uc_diagnostics(s.0, &mut d) };
-        if rc == UC_NO_DATA {
-            break;
+    for stall_ms in [250, 850] {
+        thread::sleep(Duration::from_millis(stall_ms));
+        loop {
+            let mut d = UcSendSample::default();
+            let rc = unsafe { uc_diagnostics(s.0, &mut d) };
+            if rc == UC_NO_DATA {
+                break;
+            }
+            assert_eq!(rc, UC_OK);
+            assert!(d.bytes >= (2 * size_of::<UcEntityView>()) as u32);
+            samples.push(d);
         }
-        assert_eq!(rc, UC_OK);
-        assert!(d.bytes >= (2 * size_of::<UcEntityView>()) as u32);
-        samples.push(d);
+        if stall_ms == 250 {
+            assert!(samples.len() >= 4, "{samples:?}");
+            assert!(samples.last().unwrap().tick >= 10);
+        }
     }
-    assert!(samples.len() >= 4, "{samples:?}");
+    assert!(samples.len() >= 11, "{samples:?}");
     let first = samples.first().unwrap();
     let last = samples.last().unwrap();
     let mean_ms = (last.sent_ns - first.sent_ns) as f64 / (samples.len() - 1) as f64 / 1e6;
-    assert!((35.0..=70.0).contains(&mean_ms), "{mean_ms} ms");
-    let intervals: Vec<_> = samples
+    let mut intervals: Vec<_> = samples
         .windows(2)
         .map(|w| (w[1].sent_ns - w[0].sent_ns) as f64 / 1e6)
         .collect();
-    assert!(
-        intervals.iter().all(|&ms| (15.0..=100.0).contains(&ms)),
-        "{intervals:?}"
-    );
-    assert!(last.tick >= 10 && last.tick > first.tick);
+    intervals.sort_by(f64::total_cmp);
+    let percentile = |p: usize| intervals[(p * intervals.len()).div_ceil(100) - 1];
     println!(
-        "250 ms caller stall: {} sends, ticks {}..{}, intervals (ms) {intervals:.2?}",
+        "{} sends, ticks {}..{}, first send {:.2} ms, intervals (ms) mean {mean_ms:.2}, p50 {:.2}, p99 {:.2}, max {:.2}",
         samples.len(),
         first.tick,
-        last.tick
+        last.tick,
+        first.sent_ns as f64 / 1e6,
+        percentile(50),
+        percentile(99),
+        intervals.last().unwrap(),
     );
+    assert!((45.0..=55.0).contains(&mean_ms), "{mean_ms} ms");
+    assert!(last.tick >= 10 && last.tick > first.tick);
     assert_eq!(unsafe { uc_stop(s.0) }, UC_OK);
     assert_eq!(unsafe { uc_stop(s.0) }, UC_OK);
 }

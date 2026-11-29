@@ -153,6 +153,10 @@ pub struct UcApi {
 
 /// Negotiate v1. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
 /// size reports bytes written. Inspect size before loading any optional slot.
+///
+/// # Safety
+/// `out` must point to exclusive storage aligned for `UcApi` and writable for
+/// `table_size` bytes. Read only the initialized prefix reported in `size`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi) -> u32 {
     guard(|| {
@@ -196,6 +200,10 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
 }
 
 /// Create a local offline or independently scheduled live session. On failure the handle is null.
+///
+/// # Safety
+/// `config` must point to an aligned, initialized config and remain readable for the call.
+/// `out` must point to a separate, exclusively writable session pointer slot.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_create(config: *const UcConfig, out: *mut *mut UcSession) -> u32 {
     guard(|| unsafe {
@@ -217,6 +225,10 @@ pub unsafe extern "C" fn uc_create(config: *const UcConfig, out: *mut *mut UcSes
 }
 
 /// Remote admission is unsupported in ABI v1.
+///
+/// # Safety
+/// Use a live handle from `uc_create`. No caller may destroy it during this call.
+/// ABI v1 ignores `config`, which may be null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_connect(session: *mut UcSession, config: *const UcConfig) -> u32 {
     let _ = config;
@@ -224,6 +236,12 @@ pub unsafe extern "C" fn uc_connect(session: *mut UcSession, config: *const UcCo
 }
 
 /// Admit at most UC_QUEUE_CAPACITY commands in array order. UC_BUSY admits nothing. On UC_OK inspect every admission. Sequence and request IDs must both increase per actor. Use status.now_ns for a live thrust sample or zero to stamp at admission.
+///
+/// # Safety
+/// Use a live handle from `uc_create`. No caller may destroy it during this call.
+/// For nonzero `count`, `commands` must be an aligned array of `count` initialized
+/// commands, and `out` a separate, exclusively writable array of `count` admissions.
+/// Keep both arrays valid for the call and the commands unchanged.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_submit(
     session: *mut UcSession,
@@ -248,6 +266,13 @@ pub unsafe extern "C" fn uc_submit(
 }
 
 /// Read the oldest successor of the cursor or the latest full state on expiry. UC_NO_DATA means caught up. A zero token selects the latest baseline, including its transitions. Retry UC_BUSY.
+///
+/// # Safety
+/// Use a live handle from `uc_create`. No caller may destroy it during this call.
+/// `since` and `buffers` must point to aligned, initialized records readable for the call.
+/// `out` must hold one writable publication header. Each nonempty output array must
+/// be aligned and writable for its declared capacity in elements. Keep all output
+/// storage exclusive, disjoint from the inputs and valid for the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_read(
     session: *mut UcSession,
@@ -288,6 +313,10 @@ pub unsafe extern "C" fn uc_read(
 }
 
 /// Read lifecycle and queue state, including terminal error after a panic. Retry UC_BUSY.
+///
+/// # Safety
+/// Use a live handle from `uc_create`. No caller may destroy it during this call.
+/// `out` must point to aligned storage exclusively writable for one `UcStatus`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_status(session: *mut UcSession, out: *mut UcStatus) -> u32 {
     guard(|| unsafe {
@@ -320,6 +349,9 @@ pub unsafe extern "C" fn uc_status(session: *mut UcSession, out: *mut UcStatus) 
 }
 
 /// Stop scheduling and cancel queued requests in a final publication. Idempotent even under saturation or poison.
+///
+/// # Safety
+/// Use a live handle from `uc_create`. No caller may destroy it during this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_stop(session: *mut UcSession) -> u32 {
     session_call(session, Access::Stop, |session_ref| {
@@ -329,6 +361,10 @@ pub unsafe extern "C" fn uc_stop(session: *mut UcSession) -> u32 {
 }
 
 /// Detach callers before passing exclusive ownership. Stops, joins all workers, then releases the handle. Never reuse the pointer.
+///
+/// # Safety
+/// Pass a live handle returned by `uc_create` exactly once. All other calls using
+/// it must have returned. Prevent any new calls, including concurrent destruction.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_destroy(session: *mut UcSession) -> u32 {
     guard(|| {
@@ -342,6 +378,9 @@ pub unsafe extern "C" fn uc_destroy(session: *mut UcSession) -> u32 {
 }
 
 /// Advance an offline session by an exact number of fixed ticks.
+///
+/// # Safety
+/// Use a live handle from `uc_create`. No caller may destroy it during this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_step(session: *mut UcSession, ticks: u32) -> u32 {
     offline(session, |host, session_ref| {
@@ -358,6 +397,11 @@ pub unsafe extern "C" fn uc_step(session: *mut UcSession, ticks: u32) -> u32 {
 }
 
 /// Copy a versioned offline checkpoint including pending input and admission watermarks. Required is a byte count.
+///
+/// # Safety
+/// Use a live handle from `uc_create`. No caller may destroy it during this call.
+/// `required` must be exclusively writable and aligned for one `u32`. For nonzero
+/// `capacity`, `bytes` must be a separate, exclusively writable buffer of that many bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_checkpoint(
     session: *mut UcSession,
@@ -383,6 +427,11 @@ pub unsafe extern "C" fn uc_checkpoint(
 }
 
 /// Atomically install a validated offline checkpoint with matching identities and seed. Starts a new publication revision.
+///
+/// # Safety
+/// Use a live handle from `uc_create`. No caller may destroy it during this call.
+/// For nonzero `len`, `bytes` must point to `len` initialized bytes that remain
+/// readable and unchanged for the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_restore(session: *mut UcSession, bytes: *const u8, len: u32) -> u32 {
     offline(session, |host, session_ref| unsafe {
@@ -396,6 +445,10 @@ pub unsafe extern "C" fn uc_restore(session: *mut UcSession, bytes: *const u8, l
 }
 
 /// Pop the next timestamped local loopback send. UC_NO_DATA means the channel is empty.
+///
+/// # Safety
+/// Use a live handle from `uc_create`. No caller may destroy it during this call.
+/// `out` must point to aligned storage exclusively writable for one `UcSendSample`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_diagnostics(session: *mut UcSession, out: *mut UcSendSample) -> u32 {
     session_call(session, Access::Mutate, |session_ref| unsafe {
@@ -405,6 +458,12 @@ pub unsafe extern "C" fn uc_diagnostics(session: *mut UcSession, out: *mut UcSen
 }
 
 /// Run an ordered input log from an offline session with an empty queue. Records must be admissible in nondecreasing target tick order. Output requires one row per tick. An invalid log advances nothing.
+///
+/// # Safety
+/// Use a live handle from `uc_create`. No caller may destroy it during this call.
+/// For nonzero `count`, `commands` must be aligned and readable for `count`
+/// initialized commands throughout the call. For nonzero `capacity`, `out` must
+/// be a separate, aligned, exclusively writable array of `capacity` tick records.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_run_corpus(
     session: *mut UcSession,

@@ -67,7 +67,7 @@ persistent IDs and their canonical body bytes in ID order. The receipt digest co
 actor ID, request ID, tick (each u64) and disposition (u32). Both use BLAKE3. Offline checkpoints include rules,
 pack, seed, tick, event watermark, canonical bodies, pending commands and admission counters.
 
-The provisional constants and their source files are recorded in `out/n1a-constants.md` and the §4 register.
+The [§4 register](../04-persistent-universe.md#4-orrery-code-and-its-assumptions) lists the provisional constants and their source files.
 
 ## Tests (failing first)
 

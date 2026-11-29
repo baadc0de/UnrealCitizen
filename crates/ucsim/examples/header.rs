@@ -9,12 +9,19 @@ fn main() {
         .expect("generate ucsim.h");
     let mut bytes = Vec::new();
     bindings.write(&mut bytes);
+    // cbindgen copies multiline TOML strings with their checkout line endings.
+    // include/.gitattributes requires LF for the generated header.
+    let header = String::from_utf8(bytes).unwrap().replace("\r\n", "\n");
     let path = root.join("include/ucsim.h");
     if std::env::args().any(|arg| arg == "--check") {
-        assert_eq!(std::fs::read(path).unwrap(), bytes, "ucsim.h is stale");
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            header,
+            "ucsim.h is stale"
+        );
         println!("ucsim.h matches cbindgen output");
     } else {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, bytes).unwrap();
+        std::fs::write(path, header).unwrap();
     }
 }

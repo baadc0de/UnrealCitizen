@@ -191,15 +191,15 @@ fn scheduler(shared: &Shared) {
 fn sender(shared: &Shared, tx: SyncSender<(u64, Publication)>) {
     let mut deadline = shared.start + SEND_INTERVAL;
     while wait(shared, deadline) {
-        let host = shared.host.lock().unwrap();
+        let latest = Arc::clone(shared.host.lock().unwrap().latest());
+        // Exercise a publication-sized transfer to the loopback sink.
+        let message = latest.as_ref().clone();
         if shared.stopped.load(SeqCst) {
             return;
         }
-        let message = host.latest().as_ref().clone();
         if tx.try_send((shared.now(), message)).is_err() {
             shared.dropped.fetch_add(1, SeqCst);
         }
-        drop(host);
         deadline += SEND_INTERVAL;
         let now = Instant::now();
         if deadline <= now {

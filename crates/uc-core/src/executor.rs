@@ -25,6 +25,9 @@ pub const TICK_HZ: u32 = 60;
 /// One tick's duration in nanoseconds. A constant, never a measurement.
 pub const TICK_NANOS: u64 = 1_000_000_000 / TICK_HZ as u64;
 
+#[cfg(test)]
+mod tests;
+
 /// Drives a ruleset in persistent ID order. N1a rules need only own-state access.
 pub struct Executor<R: Ruleset> {
     ruleset: R,

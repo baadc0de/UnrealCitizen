@@ -354,21 +354,39 @@ extern "C" {
 /*
  Negotiate v1. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
  size reports bytes written. Inspect size before loading any optional slot.
+
+ # Safety
+ `out` must point to exclusive storage aligned for `UcApi` and writable for
+ `table_size` bytes. Read only the initialized prefix reported in `size`.
  */
 uint32_t uc_get_api(uint32_t major, uint32_t table_size, struct UcApi *out);
 
 /*
  Create a local offline or independently scheduled live session. On failure the handle is null.
+
+ # Safety
+ `config` must point to an aligned, initialized config and remain readable for the call.
+ `out` must point to a separate, exclusively writable session pointer slot.
  */
 uint32_t uc_create(const struct UcConfig *config, struct UcSession **out);
 
 /*
  Remote admission is unsupported in ABI v1.
+
+ # Safety
+ Use a live handle from `uc_create`. No caller may destroy it during this call.
+ ABI v1 ignores `config`, which may be null.
  */
 uint32_t uc_connect(struct UcSession *session, const struct UcConfig *config);
 
 /*
  Admit at most UC_QUEUE_CAPACITY commands in array order. UC_BUSY admits nothing. On UC_OK inspect every admission. Sequence and request IDs must both increase per actor. Use status.now_ns for a live thrust sample or zero to stamp at admission.
+
+ # Safety
+ Use a live handle from `uc_create`. No caller may destroy it during this call.
+ For nonzero `count`, `commands` must be an aligned array of `count` initialized
+ commands, and `out` a separate, exclusively writable array of `count` admissions.
+ Keep both arrays valid for the call and the commands unchanged.
  */
 uint32_t uc_submit(struct UcSession *session,
                    const struct UcCommand *commands,
@@ -377,6 +395,13 @@ uint32_t uc_submit(struct UcSession *session,
 
 /*
  Read the oldest successor of the cursor or the latest full state on expiry. UC_NO_DATA means caught up. A zero token selects the latest baseline, including its transitions. Retry UC_BUSY.
+
+ # Safety
+ Use a live handle from `uc_create`. No caller may destroy it during this call.
+ `since` and `buffers` must point to aligned, initialized records readable for the call.
+ `out` must hold one writable publication header. Each nonempty output array must
+ be aligned and writable for its declared capacity in elements. Keep all output
+ storage exclusive, disjoint from the inputs and valid for the call.
  */
 uint32_t uc_read(struct UcSession *session,
                  const struct UcCursor *since,
@@ -385,26 +410,45 @@ uint32_t uc_read(struct UcSession *session,
 
 /*
  Read lifecycle and queue state, including terminal error after a panic. Retry UC_BUSY.
+
+ # Safety
+ Use a live handle from `uc_create`. No caller may destroy it during this call.
+ `out` must point to aligned storage exclusively writable for one `UcStatus`.
  */
 uint32_t uc_status(struct UcSession *session, struct UcStatus *out);
 
 /*
  Stop scheduling and cancel queued requests in a final publication. Idempotent even under saturation or poison.
+
+ # Safety
+ Use a live handle from `uc_create`. No caller may destroy it during this call.
  */
 uint32_t uc_stop(struct UcSession *session);
 
 /*
  Detach callers before passing exclusive ownership. Stops, joins all workers, then releases the handle. Never reuse the pointer.
+
+ # Safety
+ Pass a live handle returned by `uc_create` exactly once. All other calls using
+ it must have returned. Prevent any new calls, including concurrent destruction.
  */
 uint32_t uc_destroy(struct UcSession *session);
 
 /*
  Advance an offline session by an exact number of fixed ticks.
+
+ # Safety
+ Use a live handle from `uc_create`. No caller may destroy it during this call.
  */
 uint32_t uc_step(struct UcSession *session, uint32_t ticks);
 
 /*
  Copy a versioned offline checkpoint including pending input and admission watermarks. Required is a byte count.
+
+ # Safety
+ Use a live handle from `uc_create`. No caller may destroy it during this call.
+ `required` must be exclusively writable and aligned for one `u32`. For nonzero
+ `capacity`, `bytes` must be a separate, exclusively writable buffer of that many bytes.
  */
 uint32_t uc_checkpoint(struct UcSession *session,
                        uint8_t *bytes,
@@ -413,6 +457,11 @@ uint32_t uc_checkpoint(struct UcSession *session,
 
 /*
  Atomically install a validated offline checkpoint with matching identities and seed. Starts a new publication revision.
+
+ # Safety
+ Use a live handle from `uc_create`. No caller may destroy it during this call.
+ For nonzero `len`, `bytes` must point to `len` initialized bytes that remain
+ readable and unchanged for the call.
  */
 uint32_t uc_restore(struct UcSession *session,
                     const uint8_t *bytes,
@@ -420,11 +469,21 @@ uint32_t uc_restore(struct UcSession *session,
 
 /*
  Pop the next timestamped local loopback send. UC_NO_DATA means the channel is empty.
+
+ # Safety
+ Use a live handle from `uc_create`. No caller may destroy it during this call.
+ `out` must point to aligned storage exclusively writable for one `UcSendSample`.
  */
 uint32_t uc_diagnostics(struct UcSession *session, struct UcSendSample *out);
 
 /*
  Run an ordered input log from an offline session with an empty queue. Records must be admissible in nondecreasing target tick order. Output requires one row per tick. An invalid log advances nothing.
+
+ # Safety
+ Use a live handle from `uc_create`. No caller may destroy it during this call.
+ For nonzero `count`, `commands` must be aligned and readable for `count`
+ initialized commands throughout the call. For nonzero `capacity`, `out` must
+ be a separate, aligned, exclusively writable array of `capacity` tick records.
  */
 uint32_t uc_run_corpus(struct UcSession *session,
                        const struct UcCommand *commands,

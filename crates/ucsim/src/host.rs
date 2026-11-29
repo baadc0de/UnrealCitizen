@@ -63,14 +63,14 @@ impl Host {
         if cursor == self.cursor {
             return Err(UC_NO_DATA);
         }
-        if cursor.epoch == self.cursor.epoch && cursor.revision == self.cursor.revision {
-            if let Some(p) = self
+        if cursor.epoch == self.cursor.epoch
+            && cursor.revision == self.cursor.revision
+            && let Some(p) = self
                 .history
                 .iter()
                 .find(|p| cursor.serial.checked_add(1) == Some(p.header.cursor.serial))
-            {
-                return Ok((UC_OK, p.clone()));
-            }
+        {
+            return Ok((UC_OK, p.clone()));
         }
         Ok((UC_RESYNC, self.latest().clone()))
     }

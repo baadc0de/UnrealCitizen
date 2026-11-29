@@ -86,3 +86,40 @@ pub struct Invariant<S> {
     /// The check. `Ok(())` passes.
     pub check: fn(&InvariantSample<'_, S>) -> Result<(), InvariantViolation>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_check_needing_no_history_still_runs_on_a_first_sample() {
+        let health = Invariant {
+            name: "health",
+            check: |sample: &InvariantSample<'_, i32>| {
+                if *sample.current < 0 {
+                    return Err(InvariantViolation::new(InvariantKind::ValueRange, "health"));
+                }
+                Ok(())
+            },
+        };
+        let first = InvariantSample {
+            entity: PersistId::new(1),
+            current: &100,
+            tick: Tick::new(100),
+            previous: None,
+            elapsed_ticks: 0,
+        };
+        assert_eq!((health.check)(&first), Ok(()));
+        let invalid = InvariantSample {
+            current: &-1,
+            ..first
+        };
+        assert_eq!(
+            (health.check)(&invalid),
+            Err(InvariantViolation::new(
+                InvariantKind::ValueRange,
+                health.name
+            ))
+        );
+    }
+}
