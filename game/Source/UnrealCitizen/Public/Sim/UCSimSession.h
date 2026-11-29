@@ -1,0 +1,101 @@
+// WP-N1b: the game's side of the ucsim session ABI (crates/ucsim/include/ucsim.h, staged in ThirdParty/UcSimLib): the
+// negotiated function table, record initialisers, and FUCSimSession, the owner of one session handle. Everything here is
+// plain C++ with Unreal-owned buffers; no Unreal type, allocator, callback or world coordinate crosses the boundary.
+// One caller per session (the game thread): the handle is never shared between threads, so "detach before destroy" holds
+// by construction, and the destructor stops and destroys (joining the session's workers).
+#pragma once
+#include "CoreMinimal.h"
+
+THIRD_PARTY_INCLUDES_START
+#include "ucsim.h"
+THIRD_PARTY_INCLUDES_END
+
+namespace UCSim
+{
+/** The fixed tick interval of the live scheduler (uc-core TICK_NANOS, 60 Hz). */
+constexpr uint64 TickNanos = 16666666;
+
+/** The function table negotiated once per process (ABI v2), or null when the library offers another ABI. */
+UNREALCITIZEN_API const UcApi* Api();
+/** Why Api() is null (the negotiation's code), or UC_OK. */
+UNREALCITIZEN_API uint32 ApiCode();
+UNREALCITIZEN_API const TCHAR* CodeName(uint32 Code);
+/** Admission and receipt dispositions (UC_ACCEPTED .. UC_CANCELLED). */
+UNREALCITIZEN_API const TCHAR* DispositionName(uint32 Code);
+/** The table's toy configuration in the given mode (UC_LIVE / UC_OFFLINE), with registrar and actor. */
+UNREALCITIZEN_API UcConfig ToyConfig(uint32 Mode, uint64 Registrar = 0, uint64 Actor = 0);
+/** A fresh cursor: the latest baseline. */
+UNREALCITIZEN_API UcCursor FreshCursor();
+/** A command on the root frame at generation and epochs one (the toy fixture). */
+UNREALCITIZEN_API UcCommand Command(uint32 Kind, uint64 Entity, uint64 Seq, uint64 Request, uint64 TargetTick, int64 DeltaVxMmS = 0,
+                                    uint64 SampleNs = 0);
+template <typename T> T Record()
+{
+    T R;
+    FMemory::Memzero(R);
+    R.size = sizeof(T);
+    R.version = UC_ABI_VERSION;
+    return R;
+}
+/** Lower-case hex of a 32-byte digest (the BLAKE3 hashes of the ABI and corpus). */
+UNREALCITIZEN_API FString Hex(const uint8* Bytes32);
+/** The library's build identity (ucsim.build.txt beside it), or empty. */
+UNREALCITIZEN_API FString BuildIdentity();
+/** The directory the game module and ucsim.dll live in (editor: game/Binaries/Win64; packaged: the executable's). */
+UNREALCITIZEN_API FString LibraryDir();
+/** Sessions held by FUCSimSession objects in this process now (all game instances, tests and corpus runs). */
+UNREALCITIZEN_API int32 LiveSessions();
+/** Threads of this process, and those of them named by ucsim ("ucsim-tick", "ucsim-loopback"). */
+UNREALCITIZEN_API void CountThreads(int32& OutProcess, int32& OutSim);
+} // namespace UCSim
+
+/** One publication copied out of the session: the header and the rows, in buffers reused from read to read. */
+struct FUCSimPublication
+{
+    UcPublication Header{};
+    TArray<UcFrame> Frames;
+    TArray<UcEntityView> Entities;
+    TArray<UcReceipt> Receipts;
+    TArray<UcEvent> Events;
+};
+
+/** The owner of one session handle; every call from one thread. */
+class UNREALCITIZEN_API FUCSimSession
+{
+public:
+    /** A new session (UC_LIVE starts the scheduler and the loopback sender); null with OutCode on failure. */
+    static TUniquePtr<FUCSimSession> Create(const UcConfig& Config, uint32& OutCode);
+    static TUniquePtr<FUCSimSession> Create(uint32 Mode, uint32& OutCode) { return Create(UCSim::ToyConfig(Mode), OutCode); }
+    ~FUCSimSession();
+    FUCSimSession(const FUCSimSession&) = delete;
+    FUCSimSession& operator=(const FUCSimSession&) = delete;
+
+    uint32 Submit(TConstArrayView<UcCommand> Commands, TArray<UcAdmission>& Out);
+    /** The successor of Since (or the latest baseline for a fresh cursor), copied into Out; buffers grow on UC_TOO_SMALL
+     *  and the read is repeated. UC_BUSY is retried BusyRetries times (yielding), then returned. */
+    uint32 Read(const UcCursor& Since, FUCSimPublication& Out, int32 BusyRetries = 2);
+    uint32 Status(UcStatus& Out, int32 BusyRetries = 64);
+    uint32 Diagnostics(UcSendSample& Out);
+    uint32 Stop();
+    uint32 Step(uint32 Ticks);
+    uint32 RunCorpus(TConstArrayView<UcCommand> Commands, uint32 Ticks, TArray<UcCorpusTick>& Out);
+    uint32 Checkpoint(TArray<uint8>& Out);
+    uint32 Restore(TConstArrayView<uint8> Bytes);
+    uint32 GrantSubmit(const UcGrantCommand& Command, UcGrantAdmission& Out);
+    uint32 GrantRead(uint32 Kind, uint64 Resource, uint64 Actor, uint64 Request, UcGrantView& Out);
+
+    UcSession* Handle() const { return Session; }
+    uint32 Mode() const { return SessionMode; }
+    /** The session clock (monotonic ns since creation) estimated on this thread from the platform clock, calibrated
+     *  against uc_status at creation (both read the performance counter). */
+    uint64 NowNs() const;
+    /** Grow-and-retry count (UC_TOO_SMALL) and UC_BUSY returns so far. */
+    int32 Grown = 0, BusyReturns = 0;
+
+private:
+    FUCSimSession(UcSession* InSession, uint32 InMode);
+    UcSession* Session = nullptr;
+    uint32 SessionMode = UC_OFFLINE;
+    double ClockBaseSeconds = 0;
+    uint64 ClockBaseNs = 0;
+};

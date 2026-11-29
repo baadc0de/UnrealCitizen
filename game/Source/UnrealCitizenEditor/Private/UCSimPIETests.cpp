@@ -1,0 +1,315 @@
+// WP-N1b: the Lifetime gate's editor half and the tick hooks' order, in PIE:
+//   UnrealCitizen.Sim.PIE.TickOrder   the latch runs before a pawn's tick and the sample after it, every frame; the
+//                                     pawn, its movement and post-physics ticks are bound as prerequisites.
+//   UnrealCitizen.Sim.PIE.Lifetime    three rounds of start PIE, map travel, end PIE: one session per game instance
+//                                     that survives travel (same epoch), no torn view, no surviving worker or session.
+//   UnrealCitizen.Sim.PIE.TwoClients  two standalone PIE clients in one process own separate sessions: distinct
+//                                     epochs, a command on one changes only that one.
+// Each records thread counts and the memory high-water (AddInfo, UCSIM_LIFETIME lines).
+#include "UCSimOrderProbe.h"
+#include <atomic>
+
+namespace UCSimOrder
+{
+std::atomic<uint64> GSeq{0};
+}
+
+void AUCSimOrderProbe::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    Seq = ++UCSimOrder::GSeq;
+    Frame = GFrameCounter;
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#include "Editor.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Engine/World.h"
+#include "HAL/PlatformMemory.h"
+#include "HAL/PlatformTime.h"
+#include "Kismet/GameplayStatics.h"
+#include "SCSimTickHooks.h"
+#include "Settings/LevelEditorPlaySettings.h"
+#include "Sim/UCSimSubsystem.h"
+#include "Tests/AutomationEditorCommon.h"
+
+namespace
+{
+constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
+const TCHAR* Map = TEXT("/Game/Maps/Viewer");
+const TCHAR* TravelMap = TEXT("/Game/Maps/Presets/Viewer_Space");
+using UCSimOrder::GSeq;
+
+TArray<UWorld*> PieWorlds()
+{
+    TArray<UWorld*> Out;
+    for (const FWorldContext& C : GEngine->GetWorldContexts())
+        if (C.WorldType == EWorldType::PIE && C.World() && C.World()->HasBegunPlay()) Out.Add(C.World());
+    return Out;
+}
+UUCSimSubsystem* SimOf(UWorld* W) { return W && W->GetGameInstance() ? W->GetGameInstance()->GetSubsystem<UUCSimSubsystem>() : nullptr; }
+void Threads(int32& Process, int32& Sim) { UCSim::CountThreads(Process, Sim); }
+
+void StartPIE(int32 Clients)
+{
+    FRequestPlaySessionParams Params;
+    Params.WorldType = EPlaySessionWorldType::PlayInEditor;
+    Params.SessionDestination = EPlaySessionDestinationType::InProcess;
+    ULevelEditorPlaySettings* Settings = NewObject<ULevelEditorPlaySettings>(GetTransientPackage());
+    Settings->SetPlayNetMode(EPlayNetMode::PIE_Standalone);
+    Settings->SetPlayNumberOfClients(Clients);
+    Settings->SetRunUnderOneProcess(true);
+    Settings->bLaunchSeparateServer = false;
+    Params.EditorPlaySettings = Settings;
+    GEditor->RequestPlaySession(Params);
+}
+
+/** A latent step: Until() each frame, failing the test after TimeoutS. */
+void Step(FAutomationTestBase* Test, const FString& What, double TimeoutS, TFunction<bool()> Until)
+{
+    const TSharedRef<double> Start = MakeShared<double>(-1.0);
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([Test, What, TimeoutS, Until, Start]() {
+        if (*Start < 0) *Start = FPlatformTime::Seconds();
+        if (Until()) return true;
+        if (FPlatformTime::Seconds() - *Start > TimeoutS)
+        {
+            Test->AddError(FString::Printf(TEXT("timed out: %s"), *What));
+            return true;
+        }
+        return false;
+    }));
+}
+void Do(TFunction<void()> F)
+{
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([F]() {
+        F();
+        return true;
+    }));
+}
+/** All sessions of the previous PIE gone: none held, the workers joined. */
+void ExpectClean(FAutomationTestBase* Test, const TSharedRef<int32>& BaseSim, const FString& When)
+{
+    Step(Test, When + TEXT(": PIE ended"), 60, [] { return !GEditor->PlayWorld && PieWorlds().IsEmpty(); });
+    Step(Test, When + TEXT(": sessions released"), 10, [Test, BaseSim, When] {
+        int32 P = 0, S = 0;
+        Threads(P, S);
+        if (UCSim::LiveSessions() != 0 || S != *BaseSim) return false;
+        Test->AddInfo(FString::Printf(TEXT("UCSIM_LIFETIME %s live_sessions=0 threads=%d ucsim_threads=%d peak_used_mb=%.1f"), *When, P, S,
+                                      double(FPlatformMemory::GetStats().PeakUsedPhysical) / 1048576.0));
+        return true;
+    });
+}
+
+class FOrderHook final : public ISCSimTickHook
+{
+public:
+    uint64 Latch1 = 0, Sample1 = 0, Frame = 0;
+    void Latch(UWorld&, float) override
+    {
+        Frame = GFrameCounter;
+        Latch1 = ++GSeq;
+    }
+    void Sample(UWorld&, float) override { Sample1 = ++GSeq; }
+};
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimPIEOrderTest, "UnrealCitizen.Sim.PIE.TickOrder", Flags)
+bool FUCSimPIEOrderTest::RunTest(const FString&)
+{
+    const TSharedRef<FOrderHook> Hook = MakeShared<FOrderHook>();
+    const TSharedRef<TWeakObjectPtr<AUCSimOrderProbe>> Probe = MakeShared<TWeakObjectPtr<AUCSimOrderProbe>>();
+    const TSharedRef<int32> Frames = MakeShared<int32>(0);
+    const TSharedRef<int32> BaseSim = MakeShared<int32>(0);
+    // Registered before PIE starts: the world subsystem is created only with hooks present (UnrealCitizen's are).
+    Do([Hook, BaseSim] {
+        int32 P = 0;
+        Threads(P, *BaseSim);
+        SCSimTickHooks::Add(TEXT("UCSimOrderTest"), Hook);
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    Do([] { StartPIE(1); });
+    Step(this, TEXT("PIE world"), 120, [] { return PieWorlds().Num() == 1; });
+    Do([this, Probe] {
+        UWorld* W = PieWorlds()[0];
+        USCSimTickSubsystem* Ticks = W->GetSubsystem<USCSimTickSubsystem>();
+        if (!TestNotNull(TEXT("tick hook subsystem in the PIE world"), Ticks)) return;
+        FActorSpawnParameters P;
+        P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+        AUCSimOrderProbe* A = W->SpawnActor<AUCSimOrderProbe>(FVector(0, 0, 100000), FRotator::ZeroRotator, P);
+        if (!TestNotNull(TEXT("probe"), A)) return;
+        *Probe = A;
+        A->GetCharacterMovement()->GravityScale = 0; // it hovers where it spawned
+        TestTrue(TEXT("probe bound as it spawned"), Ticks->IsBound(A));
+        auto Has = [](const FTickFunction& T, const FTickFunction& Pre) {
+            return T.GetPrerequisites().ContainsByPredicate([&](const FTickPrerequisite& R) { return R.PrerequisiteTickFunction == &Pre; });
+        };
+        TestTrue(TEXT("pawn tick after the latch"), Has(A->PrimaryActorTick, Ticks->LatchTick()));
+        TestTrue(TEXT("movement after the latch"), Has(A->GetCharacterMovement()->PrimaryComponentTick, Ticks->LatchTick()));
+        TestTrue(TEXT("sample after the pawn tick"), Has(Ticks->SampleTick(), A->PrimaryActorTick));
+        TestTrue(TEXT("sample after the movement"), Has(Ticks->SampleTick(), A->GetCharacterMovement()->PrimaryComponentTick));
+        TestTrue(TEXT("sample after the deferred post-physics movement"), Has(Ticks->SampleTick(), A->GetCharacterMovement()->PostPhysicsTickFunction));
+        TestEqual(TEXT("latch group"), Ticks->LatchTick().TickGroup.GetValue(), TG_PrePhysics);
+        TestEqual(TEXT("sample group"), Ticks->SampleTick().TickGroup.GetValue(), TG_PostPhysics);
+        AddInfo(FString::Printf(TEXT("UCSIM_TICK movers bound=%d"), Ticks->BoundCount()));
+    });
+    // Thirty frames: in each, latch < probe < sample.
+    Step(this, TEXT("thirty ordered frames"), 60, [this, Hook, Probe, Frames] {
+        const AUCSimOrderProbe* A = Probe->Get();
+        if (!A) return true;
+        if (A->Frame != Hook->Frame || A->Frame == 0) return false;
+        // The sample of this frame runs after the probe; check the previous frame's triple once the next latch ran.
+        if (Hook->Sample1 > A->Seq)
+        {
+            if (!(Hook->Latch1 < A->Seq && A->Seq < Hook->Sample1))
+            {
+                AddError(FString::Printf(TEXT("frame %llu: latch %llu probe %llu sample %llu"), (unsigned long long)A->Frame, (unsigned long long)Hook->Latch1,
+                                         (unsigned long long)A->Seq, (unsigned long long)Hook->Sample1));
+                return true;
+            }
+            ++*Frames;
+        }
+        return *Frames >= 30;
+    });
+    Do([] { GEditor->RequestEndPlayMap(); });
+    ExpectClean(this, BaseSim, TEXT("tick order"));
+    Do([] { SCSimTickHooks::Remove(TEXT("UCSimOrderTest")); });
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimPIELifetimeTest, "UnrealCitizen.Sim.PIE.Lifetime", Flags)
+bool FUCSimPIELifetimeTest::RunTest(const FString&)
+{
+    struct FRound
+    {
+        uint64 Epoch = 0;
+        int64 TicksBefore = 0;
+        TWeakObjectPtr<UWorld> First;
+        TSet<uint64> Epochs;
+    };
+    const TSharedRef<FRound> R = MakeShared<FRound>();
+    const TSharedRef<int32> BaseSim = MakeShared<int32>(0);
+    Do([this, BaseSim] {
+        int32 P = 0;
+        Threads(P, *BaseSim);
+        TestEqual(TEXT("no session before PIE"), UCSim::LiveSessions(), 0);
+        AddInfo(FString::Printf(TEXT("UCSIM_LIFETIME before threads=%d ucsim_threads=%d peak_used_mb=%.1f"), P, *BaseSim,
+                                double(FPlatformMemory::GetStats().PeakUsedPhysical) / 1048576.0));
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    for (int32 Round = 1; Round <= 3; ++Round)
+    {
+        Do([] { StartPIE(1); });
+        Step(this, TEXT("session ticking"), 120, [R] {
+            const TArray<UWorld*> W = PieWorlds();
+            const UUCSimSubsystem* S = W.Num() == 1 ? SimOf(W[0]) : nullptr;
+            if (!S || S->View().Tick < 30) return false;
+            R->First = W[0];
+            R->Epoch = S->Epoch();
+            return true;
+        });
+        Do([this, R, BaseSim, Round] {
+            const UUCSimSubsystem* S = SimOf(R->First.Get());
+            if (!S) return;
+            int32 P = 0, Sim = 0;
+            Threads(P, Sim);
+            TestEqual(TEXT("one session"), UCSim::LiveSessions(), 1);
+            TestEqual(TEXT("its two workers"), Sim, *BaseSim + 2);
+            TestFalse(TEXT("a new session each PIE"), R->Epochs.Contains(R->Epoch));
+            R->Epochs.Add(R->Epoch);
+            R->TicksBefore = S->View().Tick;
+            AddInfo(FString::Printf(TEXT("UCSIM_LIFETIME round=%d pie epoch=%llu tick=%lld threads=%d ucsim_threads=%d"), Round, (unsigned long long)R->Epoch,
+                                    S->View().Tick, P, Sim));
+            // Map travel inside the game instance.
+            UGameplayStatics::OpenLevel(R->First.Get(), FName(TravelMap));
+        });
+        Step(this, TEXT("travelled"), 180, [R] {
+            const TArray<UWorld*> W = PieWorlds();
+            if (W.Num() != 1 || W[0] == R->First.Get() || !W[0]->GetName().Contains(TEXT("Viewer_Space"))) return false;
+            const UUCSimSubsystem* S = SimOf(W[0]);
+            return S && S->View().Tick > R->TicksBefore + 30;
+        });
+        Do([this, R, Round] {
+            const TArray<UWorld*> W = PieWorlds();
+            const UUCSimSubsystem* S = W.Num() == 1 ? SimOf(W[0]) : nullptr;
+            if (!TestNotNull(TEXT("session after travel"), S)) return;
+            TestEqual(TEXT("the same session after travel"), S->Epoch(), R->Epoch);
+            TestEqual(TEXT("one session after travel"), UCSim::LiveSessions(), 1);
+            TestNotNull(TEXT("hooks in the new world"), W[0]->GetSubsystem<USCSimTickSubsystem>());
+            TestEqual(TEXT("no torn view"), S->TornViews(), 0);
+            TestEqual(TEXT("no terminal error"), S->TerminalError(), uint32(0));
+            AddInfo(FString::Printf(TEXT("UCSIM_LIFETIME round=%d travel tick=%lld publications=%lld resyncs=%d torn=%d"), Round, S->View().Tick,
+                                    S->PublicationsRead(), S->Resyncs(), S->TornViews()));
+        });
+        Do([] { GEditor->RequestEndPlayMap(); });
+        ExpectClean(this, BaseSim, FString::Printf(TEXT("round=%d end"), Round));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimPIETwoClientsTest, "UnrealCitizen.Sim.PIE.TwoClients", Flags)
+bool FUCSimPIETwoClientsTest::RunTest(const FString&)
+{
+    struct FState
+    {
+        TWeakObjectPtr<UWorld> A, B;
+        uint64 Request = 0;
+    };
+    const TSharedRef<FState> St = MakeShared<FState>();
+    const TSharedRef<int32> BaseSim = MakeShared<int32>(0);
+    Do([BaseSim] {
+        int32 P = 0;
+        Threads(P, *BaseSim);
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    Do([] { StartPIE(2); });
+    Step(this, TEXT("two clients ticking"), 180, [St] {
+        const TArray<UWorld*> W = PieWorlds();
+        if (W.Num() != 2) return false;
+        const UUCSimSubsystem* A = SimOf(W[0]);
+        const UUCSimSubsystem* B = SimOf(W[1]);
+        if (!A || !B || A->View().Tick < 30 || B->View().Tick < 30) return false;
+        St->A = W[0];
+        St->B = W[1];
+        return true;
+    });
+    Do([this, St, BaseSim] {
+        UUCSimSubsystem* A = SimOf(St->A.Get());
+        UUCSimSubsystem* B = SimOf(St->B.Get());
+        if (!A || !B) return;
+        int32 P = 0, Sim = 0;
+        Threads(P, Sim);
+        TestNotEqual(TEXT("separate game instances"), St->A->GetGameInstance(), St->B->GetGameInstance());
+        TestNotEqual(TEXT("separate sessions"), A->GetSession()->Handle(), B->GetSession()->Handle());
+        TestNotEqual(TEXT("separate publication epochs"), A->Epoch(), B->Epoch());
+        TestEqual(TEXT("two sessions"), UCSim::LiveSessions(), 2);
+        TestEqual(TEXT("two schedulers and two senders"), Sim, *BaseSim + 4);
+        AddInfo(FString::Printf(TEXT("UCSIM_LIFETIME two_clients epochs=%llu,%llu threads=%d ucsim_threads=%d"), (unsigned long long)A->Epoch(),
+                                (unsigned long long)B->Epoch(), P, Sim));
+        UcAdmission Adm = UCSim::Record<UcAdmission>();
+        TestEqual(TEXT("submit on A"), A->Submit(UC_THRUST, 1, 500, 0, Adm, St->Request), uint32(UC_OK));
+        TestEqual(TEXT("admitted on A"), Adm.code, uint32(UC_ACCEPTED));
+    });
+    Step(this, TEXT("A applied its thrust"), 30, [St] {
+        const UUCSimSubsystem* A = SimOf(St->A.Get());
+        const FUCSimRequest* Q = A ? A->FindRequest(1, St->Request) : nullptr;
+        return Q && Q->Terminals > 0 && A->View().Tick > int64(Q->TerminalTick);
+    });
+    Do([this, St] {
+        const UUCSimSubsystem* A = SimOf(St->A.Get());
+        const UUCSimSubsystem* B = SimOf(St->B.Get());
+        if (!A || !B) return;
+        TestEqual(TEXT("A's receipt"), A->FindRequest(1, St->Request)->Terminal, uint32(UC_APPLIED));
+        TestEqual(TEXT("A's body 1 took the thrust"), A->View().Bodies[0].VxMmS, int64(560));
+        TestEqual(TEXT("B's body 1 untouched"), B->View().Bodies[0].VxMmS, int64(60));
+        TestNull(TEXT("B never saw A's request"), B->FindRequest(1, St->Request));
+        TestEqual(TEXT("no torn view in A"), A->TornViews(), 0);
+        TestEqual(TEXT("no torn view in B"), B->TornViews(), 0);
+    });
+    Do([] { GEditor->RequestEndPlayMap(); });
+    ExpectClean(this, BaseSim, TEXT("two clients end"));
+    return true;
+}
+#endif

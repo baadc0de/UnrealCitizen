@@ -1,0 +1,173 @@
+// WP-N1b: one ucsim session per game instance (each PIE client owns its own; docs/04-persistent-universe.md section 3,
+// "Lifetime"). The session's Rust scheduler owns the ticks; this subsystem only makes bounded calls on the game thread:
+//   Latch   (SCSimTickHooks, TG_PrePhysics, ahead of vehicles, seats, lifts and characters): copy every publication since
+//           the cursor into reusable buffers, check each for a torn view, resolve the receipts of this game's requests,
+//           refresh the view model once per publication, drain the loopback sender's samples.
+//   Sample  (TG_PostPhysics): sample the local pawn's frame-relative pose, submit the frame's commands (the test input
+//           driver's thrust).
+// Every game-thread cost of the bridge is timed (the Scheduling gate's bridge time). The debug actor shows the toy bodies
+// from the latched publications, interpolated at display time. RPC: /sim/* (UCSimRpc.cpp, WP-H1).
+#pragma once
+#include "CoreMinimal.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "Containers/Ticker.h"
+#include "Dom/JsonObject.h"
+#include "Sim/UCSimInterp.h"
+#include "Sim/UCSimSession.h"
+#include "UCSimSubsystem.generated.h"
+
+class AUCSimDebugActor;
+
+USTRUCT(BlueprintType)
+struct FUCSimBodyView
+{
+    GENERATED_BODY()
+    UPROPERTY(BlueprintReadOnly, Category = "UCSim") int64 Entity = 0;
+    /** Frame-local position along X (mm) and velocity (mm/s) on the root frame. */
+    UPROPERTY(BlueprintReadOnly, Category = "UCSim") int64 XMm = 0;
+    UPROPERTY(BlueprintReadOnly, Category = "UCSim") int64 VxMmS = 0;
+    /** The seat body's occupant (0: vacant). */
+    UPROPERTY(BlueprintReadOnly, Category = "UCSim") int64 SeatOwner = 0;
+    UPROPERTY(BlueprintReadOnly, Category = "UCSim") int64 SampleTick = 0;
+};
+
+/** The latest latched publication as UI reads it (refreshed once per publication). */
+USTRUCT(BlueprintType)
+struct FUCSimView
+{
+    GENERATED_BODY()
+    UPROPERTY(BlueprintReadOnly, Category = "UCSim") int64 Tick = 0;
+    UPROPERTY(BlueprintReadOnly, Category = "UCSim") int64 Serial = 0;
+    UPROPERTY(BlueprintReadOnly, Category = "UCSim") FString StateHash;
+    UPROPERTY(BlueprintReadOnly, Category = "UCSim") TArray<FUCSimBodyView> Bodies;
+};
+
+/** A command this game submitted and its two receipts (admission now, terminal at its tick), with the Scheduling gate's
+ *  timestamps on the session clock. */
+struct FUCSimRequest
+{
+    uint64 Entity = 0, Request = 0, TargetTick = 0;
+    uint32 Kind = 0, Admission = 0, Terminal = 0, Terminals = 0;
+    uint64 SampleNs = 0, AdmittedNs = 0, TerminalTick = 0, PublishedNs = 0, LatchNs = 0, FrameEndNs = 0;
+    bool bDriver = false;
+};
+
+/** A bounded series and its percentiles. */
+struct FUCSimSeries
+{
+    TArray<double> Values;
+    void Add(double V) { if (Values.Num() < 2000000) Values.Add(V); }
+    TSharedRef<FJsonObject> Summary() const;
+};
+
+UCLASS()
+class UNREALCITIZEN_API UUCSimSubsystem : public UGameInstanceSubsystem
+{
+    GENERATED_BODY()
+public:
+    static UUCSimSubsystem* Get(const UObject* WorldContext);
+    virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+    virtual void Deinitialize() override;
+
+    bool HasSession() const { return Session.IsValid(); }
+    FUCSimSession* GetSession() const { return Session.Get(); }
+    /** The session's publication epoch (unique in the process), from its first publication. */
+    uint64 Epoch() const { return LastCursor.epoch; }
+    const UcCursor& Cursor() const { return LastCursor; }
+    const FUCSimView& View() const { return LatestView; }
+    TConstArrayView<FUCSimSample> History() const { return Samples; }
+    uint32 TerminalError() const { return Terminal; }
+    int32 TornViews() const { return Torn; }
+    int32 Resyncs() const { return ResyncCount; }
+    int64 PublicationsRead() const { return PublicationCount; }
+
+    /** Admit one toy command now (sequence and request from this game's per-actor counters). TargetTick 0: the next
+     *  tick that cannot have been sealed. Returns the call's code; OutAdmission holds the immediate receipt. */
+    uint32 Submit(uint32 Kind, uint64 Entity, int64 DeltaVxMmS, uint64 TargetTick, UcAdmission& OutAdmission, uint64& OutRequest);
+    const FUCSimRequest* FindRequest(uint64 Entity, uint64 Request) const { return Requests.Find(TPair<uint64, uint64>(Entity, Request)); }
+    /** The earliest tick a command admitted now can target. */
+    uint64 NextTargetTick() const;
+
+    /** The Scheduling gate's input driver: one thrust sample per new target tick for body 1, submitted at the sample hook. */
+    void SetDriver(bool bOn) { bDriver = bOn; }
+    bool IsDriving() const { return bDriver; }
+    /** Game-thread-only stalls (a sleep on the core ticker), Count of them, one every EverySeconds. */
+    void ScheduleStalls(double Ms, int32 Count, double EverySeconds);
+    void ResetMetrics();
+    TSharedRef<FJsonObject> MetricsJson();
+    TSharedRef<FJsonObject> StateJson();
+    /** The debug actor in the current world (AtCm: its frame origin in that world; else 3 m ahead of the view). */
+    void SetDebug(bool bOn, TOptional<FVector> AtCm = {}, double Scale = 1.0);
+    AUCSimDebugActor* DebugActor() const { return Debug.Get(); }
+    /** Destroy and recreate the session (lifetime checks in -game). */
+    bool Restart();
+
+    /** The two tick hooks (SCSimTickHooks), for this game instance's world. */
+    void Latch(UWorld& World, float DeltaSeconds);
+    void Sample(UWorld& World, float DeltaSeconds);
+
+    DECLARE_MULTICAST_DELEGATE_OneParam(FOnPublication, const FUCSimView&);
+    FOnPublication OnPublication;
+
+private:
+    bool Open();
+    void Close();
+    void Consume(uint32 Code, double LatchNs);
+    void EndFrame();
+    bool TickStalls(float);
+    double Ms(uint64 Cycles) const;
+
+    TUniquePtr<FUCSimSession> Session;
+    FUCSimPublication Scratch;
+    UcCursor LastCursor{};
+    bool bHaveCursor = false;
+    uint64 LastTick = 0;
+    FUCSimView LatestView;
+    TArray<FUCSimSample> Samples; // the last publications, oldest first (display interpolation)
+    uint32 Terminal = 0;
+    int32 Torn = 0, ResyncCount = 0, SerialGaps = 0, BusyFrames = 0, UnknownReceipts = 0, Duplicates = 0;
+    int64 PublicationCount = 0, NewTicks = 0, Sends = 0;
+    uint64 LastSendNs = 0, DroppedAtReset = 0;
+    TArray<FString> TornWhy;
+
+    // Requests and their receipts (bounded, oldest evicted)
+    TMap<TPair<uint64, uint64>, FUCSimRequest> Requests;
+    TArray<TPair<uint64, uint64>> RequestOrder;
+    TArray<TPair<uint64, uint64>> ResolvedThisFrame;
+    uint64 NextId[2] = {0, 0};
+    TArray<UcCommand> FrameCommands;
+    TArray<UcAdmission> Admissions;
+
+    // Driver, stalls, pose sample
+    bool bDriver = false;
+    uint64 DriverLastTarget = 0;
+    int64 DriverSign = 1;
+    uint64 FrameSampleNs = 0;
+    double StallMs = 0, StallEvery = 0, NextStall = 0;
+    int32 StallsLeft = 0;
+    FTSTicker::FDelegateHandle StallTicker;
+    FDelegateHandle EndFrameHandle;
+    struct FPose
+    {
+        FString Frame;
+        int64 Mm[3] = {0, 0, 0};
+        uint64 SampleNs = 0;
+        bool bValid = false;
+    } Pose;
+
+    // Metrics (since the last reset)
+    uint64 FrameBridgeCycles = 0, FrameLatchCycles = 0, FrameSampleCycles = 0;
+    bool bFrameTouched = false;
+    double LastFrameEnd = 0;
+    double MetricsSince = 0;
+    int32 StallsDone = 0;
+    TMap<uint32, int32> Dispositions;
+    FUCSimSeries TickLateness, SendInterval, Bridge, LatchCost, SampleCost, FrameTime, ToAdmission, ToPublication, ToLatch, ToFrameEnd, ApplyLead, StallActual;
+
+    // Debug display
+    TWeakObjectPtr<AUCSimDebugActor> Debug;
+    bool bDebugWanted = false;
+    TOptional<FVector> DebugAt;
+    double DebugScale = 1.0;
+};
