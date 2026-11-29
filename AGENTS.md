@@ -81,6 +81,8 @@ inherit for all Rust that touches the vendored crates).
   development machine, Rust 1.100.0 via rustup (`wsl -d archlinux`). Build Linux targets in the distribution's own
   filesystem with their own `CARGO_TARGET_DIR`, not in `./target`. Canonical (deterministic) crates build only for
   `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu` with the pinned toolchain and no `-C target-cpu=native`.
+  Run `scripts/build_linux.ps1` for the six-crate replay workspace in root's `~/uc` (artifacts in `~/uc-target`).
+  The Arch image needs rustup, base-devel, clang and rsync. `scripts/check_determinism.ps1` runs both platforms.
 
 ## Working rules
 

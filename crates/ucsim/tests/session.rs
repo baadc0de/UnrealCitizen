@@ -233,6 +233,14 @@ fn bootstrap_negotiates_complete_slots_and_rejects_incompatible_identity() {
         assert_eq!(api.capabilities & UC_CAP_LIVE, UC_CAP_LIVE);
         let mut s = ptr::null_mut();
         let mut cfg = api.toy_config;
+        cfg.rules_version ^= 1;
+        assert_eq!((api.create)(&cfg, &mut s), UC_INCOMPATIBLE);
+        assert!(s.is_null());
+        cfg = api.toy_config;
+        cfg.rules_digest[0] ^= 1;
+        assert_eq!((api.create)(&cfg, &mut s), UC_INCOMPATIBLE);
+        assert!(s.is_null());
+        cfg = api.toy_config;
         cfg.pack_digest[0] ^= 1;
         assert_eq!((api.create)(&cfg, &mut s), UC_INCOMPATIBLE);
         assert!(s.is_null());

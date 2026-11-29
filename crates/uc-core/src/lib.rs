@@ -29,3 +29,9 @@ pub mod invariants;
 pub mod quantize;
 pub mod rng;
 pub mod ruleset;
+
+#[test]
+fn plain_integer_overflow_has_the_shipping_behavior() {
+    let maximum = std::hint::black_box(u64::MAX);
+    assert_eq!(maximum + 1, 0);
+}

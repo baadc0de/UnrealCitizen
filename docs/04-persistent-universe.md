@@ -133,6 +133,15 @@ baseline are pinned; no `target-cpu=native` in canonical builds. The header is g
 publication. `ucsim.dll` ships with the packaged game (unlike `scbridge.dll`) and is owned by the game project, not
 `plugins/SCBridge`, which only gains the two tick hooks as extension points.
 
+**Canonical builds (N2).** The workspace pins Rust 1.100.0 with rustfmt and clippy. The replay gate uses
+`x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`, resolver 2, the committed Cargo.lock,
+`--no-default-features` and `-Ctarget-cpu=x86-64`. The three canonical crates define no optional features.
+Their manifests select serde derive, BLAKE3 defaults, libm and rand_chacha without default features.
+Canonical math uses explicit integer overflow semantics and portable libm for continuous math. The toy saturates
+position and velocity. Plain integer overflow wraps in all profiles for these crates, so a missed operation has
+the same behaviour in tests and shipping. FMA contraction, explicit `mul_add` and host-specific CPU flags are
+outside this build contract.
+
 ## 4. Orrery code and its assumptions
 
 Orrery code enters UnrealCitizen as **copied directories** in `crates/`, never as a submodule: only what a work
@@ -164,8 +173,10 @@ final disposition (adopt, replace or defer, with the evidence) at the Phase 0 ex
 | Rules version `u32` plus 32-byte digest, 32-byte universe seed | `orrery_protocol/src/verifiable.rs` | Rules/content negotiation and replay compatibility | provisional (N1a) |
 | Nearest quantum, ties away from zero; integer tick interval 16,666,666 ns | `orrery_core/src/{quantize,executor}.rs` | Contact precision and measured scheduler drift | provisional (N1a) |
 | ChaCha8 seeded by 32-byte keyed BLAKE3 of 8-byte entity and 8-byte tick (little-endian); 32-byte canonical BLAKE3 state hash | `orrery_core/src/{rng,ruleset}.rs` | Windows/Linux replay gate | provisional (N1a) |
+| `overflow-checks = false` for canonical crates in dev and release (inherited by test and bench) | ADR 0043 (f)(1–2) | The behaviour probe in uc-core must wrap in both profiles. The toy declares overflow noncanonical. | adopted for N2 |
 
 A work package that copies Orrery code lists every constant it brings in and updates this table.
+N2 copies no Orrery code or numeric constants. The corpus command values are synthetic test inputs.
 
 ## 5. Servers
 
