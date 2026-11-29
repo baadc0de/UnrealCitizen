@@ -9,6 +9,14 @@ spike does **not** reconstruct Star Citizen's planets, moons or systems: no heig
 rotation, gravity or atmosphere, no frames, orbits, landing areas or object-container layout of real locations. Phase 0
 runs on synthetic planet data, which becomes the first step toward the generator.
 
+**First pass: accepted as a reference** (owner, 2026-11-29). The Hurston spike near Lorville (`docs/pu/planet-data.md`,
+branch `wp/N7-planet-data`) reconstructed nothing. The game generates its surfaces at run time: a procedural evaluator
+works from a seed over authored layers (a coarse global elevation map, ecosystem tiles, ground layers, local modifiers),
+and no metre-scale surface is stored. Its Lorville elevation sample shows what a planet in Star Citizen's style looks
+like and is a fine reference for UnrealCitizen's generator. **It is not used directly.** That pass already identifies
+the material and ecosystem chain (the `PlanetTerrain` material, the 16 `.eco` ecosystems, ground layers, object
+presets), so the remaining scope below starts from it.
+
 ## Inputs
 
 - `vendor/StarBreaker/crates/starbreaker-3d/src/socpak.rs`: `PlanetAreaEntity` (`:1417`) is on the non-visual skip list

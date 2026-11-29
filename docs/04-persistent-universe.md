@@ -237,4 +237,4 @@ headroom on 4–6 extra machines outside the six; ≈ 9.6 M datagrams/s total; �
 - Asset distribution, IP exposure and minimum player uplink (before Phase 2's outside players).
 - Station, body and three ships for the slice (WP-N3 proposes candidates).
 - ~~A reconstructed or invented planet surface~~: settled by D21 (2026-11-29): surfaces are generated; Star Citizen
-  planets and systems are not reconstructed.
+  planets and systems are not reconstructed. WP-N7's Hurston elevation sample is an aesthetic reference only.

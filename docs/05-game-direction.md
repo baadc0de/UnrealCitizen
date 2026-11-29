@@ -147,7 +147,9 @@ open (§11).
   (radius, gravity, atmosphere, landing areas), not as the slice's destination.
 - **WP-N7: narrowed** (owner, 2026-11-29) to Star Citizen's planet **surface materials and ground cover**, as asset
   kits a generator could drive. It does not reconstruct Star Citizen's planets, moons or systems at all: no heights,
-  body parameters, frames or locations.
+  body parameters, frames or locations. Its first pass (the Hurston spike) found that the game generates surfaces at
+  run time from a seed over authored layers. Its elevation sample is an **aesthetic reference** for what a planet in
+  Star Citizen's style looks like, not an input: UnrealCitizen does not use it directly.
 - **Synthetic planet data in Phase 0** (owner, 2026-11-29) becomes the first step toward the generator rather than a
   stopgap.
 - **The viewer is unaffected.**
