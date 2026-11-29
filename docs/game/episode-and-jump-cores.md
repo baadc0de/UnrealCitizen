@@ -29,8 +29,8 @@ The minimum stay is a floor. If the counter is short when it passes, the fleet s
 
 **Moving the date.** An organization can petition the court, at a large price, to move the jump date **later** so it can
 put its affairs in order. Bribing court officials for the same end is covert, cheaper and risky. The game master bounds
-how far the date can move. *Proposed:* other organizations can pay to oppose a delay, so a delay is a tug of war rather
-than a purchase; an exposed bribe costs prestige and brings sanctions.
+how far the date can move. Other organizations can pay to oppose a delay, so a delay is a tug of war rather than a
+purchase. *Proposed:* an exposed bribe costs prestige and brings sanctions.
 
 **Competing uses of the same resources.** The exotics and materials the jump needs are also wanted by the court as
 tribute (an unmet tribute costs prestige) and by organizations to manufacture ships and expand their stations. Exotics
@@ -45,7 +45,8 @@ A jump core is the court's **official stake beacon** and the source of the telem
 
 1. **Buy.** Organizations buy empty cores from the court for resources.
 2. **Stake.** A core fixed on the ground of a planet or moon stakes the organization's claim around it. The claim range
-   depends on the core's size class. **Claims cannot overlap: the first staker wins.**
+   depends on the core's size class. **Claims cannot overlap: the first staker wins.** Asteroid belts, gas giants and
+   open space, where a core cannot be fixed on the ground, are **unclaimable commons**.
 3. **Fill.** A core accumulates telemetry while it is **powered**, **fixed on the ground** and **far enough from the
    mothership**. The farther from the mothership, the faster it fills.
 4. **Move.** A core can be moved to a new resource spot; its stake moves with it. **Moving does not reset what it has
@@ -78,6 +79,8 @@ A player still in the system when the fleet jumps becomes a **straggler**.
 - **Where cores are.** Mostly in player installations and in adversary strongholds; rarely anywhere else in the field.
 - **Derelict outposts are not friendly.** Their defences are confused and do not tell friend from foe.
 - **Arrival.** A straggler arrives aboard the court's mothership, is questioned by law enforcement, and is released.
+  The questioning includes a **customs check** of what they carry. Keep it a light design: a short check, not a
+  gameplay system of its own.
 - **Holdings wait one year.** A straggler's holdings at the fleet are kept for one year; after that they are forfeit.
   Straggling for a year should be next to impossible.
 
@@ -120,10 +123,8 @@ These belong to other topics but interact with the above:
 - The size classes: how many, their claim ranges and which need cryo transport.
 - The distance from the mothership at which a core starts filling, and how fill speed grows with distance.
 - What returning a full core earns its organization beyond the jump counter (prestige, rights).
-- Whether asteroid belts, gas giants and open space, where a core cannot be fixed on the ground, are unclaimable
-  commons (*proposed*).
 - How far, and how often, the jump date can be moved by petitions.
-- Whether a straggler is checked for contraband on arrival (*proposed*: customs as part of the questioning).
+- What customs does with contraband it finds on a straggler.
 
 ## 8. Rejected
 
