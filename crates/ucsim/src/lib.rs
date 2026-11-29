@@ -1,0 +1,468 @@
+//! Fixed-width C entry points. All Rust unwinding ends inside this module.
+#![deny(unsafe_op_in_unsafe_fn)]
+mod checkpoint;
+mod corpus;
+mod host;
+mod records;
+mod session;
+pub use records::*;
+pub use session::UcSession;
+
+use host::Host;
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    ptr,
+    sync::atomic::Ordering::SeqCst,
+};
+type CallResult = Result<(), u32>;
+
+fn guard(f: impl FnOnce() -> CallResult) -> u32 {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(Ok(())) => UC_OK,
+        Ok(Err(e)) => e,
+        Err(_) => UC_PANIC,
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Read,
+    Mutate,
+    Stop,
+}
+
+fn session_call(
+    handle: *mut UcSession,
+    access: Access,
+    call: impl FnOnce(&UcSession) -> CallResult,
+) -> u32 {
+    // A non-null handle remains live until all calls are detached for destroy.
+    let Some(session) = (unsafe { handle.as_ref() }) else {
+        return UC_INVALID;
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if access != Access::Stop && session.shared.terminal.load(SeqCst) != UC_OK {
+            return Err(UC_POISONED);
+        }
+        call(session)
+    }));
+    match result {
+        Ok(result) => result.err().unwrap_or(UC_OK),
+        Err(_) => {
+            if access != Access::Read {
+                session.shared.poison();
+            }
+            UC_PANIC
+        }
+    }
+}
+fn offline(session: *mut UcSession, f: impl FnOnce(&mut Host, &UcSession) -> CallResult) -> u32 {
+    session_call(session, Access::Mutate, |session_ref| {
+        if session_ref.shared.mode != UC_OFFLINE {
+            return Err(UC_UNSUPPORTED);
+        }
+        let mut host = session_ref.shared.lock()?;
+        session_ref.shared.active()?;
+        f(&mut host, session_ref)
+    })
+}
+
+// Pointers must refer to aligned, disjoint storage live for this call, as specified in ucsim.h.
+unsafe fn record<T: Copy>(p: *const T) -> Result<T, u32> {
+    if p.is_null() {
+        return Err(UC_INVALID);
+    }
+    let [size, version] = unsafe { p.cast::<[u32; 2]>().read_unaligned() };
+    if size != size_of::<T>() as u32 || version != UC_ABI_VERSION {
+        return Err(UC_INCOMPATIBLE);
+    }
+    Ok(unsafe { p.read() })
+}
+unsafe fn input<'a, T>(p: *const T, n: u32) -> Result<&'a [T], u32> {
+    if n == 0 {
+        return Ok(&[]);
+    }
+    if p.is_null() {
+        return Err(UC_INVALID);
+    }
+    Ok(unsafe { std::slice::from_raw_parts(p, n as usize) })
+}
+fn output<T>(p: *mut T, n: u32) -> CallResult {
+    if n > 0 && p.is_null() {
+        Err(UC_INVALID)
+    } else {
+        Ok(())
+    }
+}
+unsafe fn write<T>(p: *mut T, v: T) -> CallResult {
+    output(p, 1)?;
+    unsafe {
+        p.write(v);
+    }
+    Ok(())
+}
+unsafe fn copy<T: Copy>(p: *mut T, values: &[T]) {
+    if !values.is_empty() {
+        unsafe {
+            ptr::copy_nonoverlapping(values.as_ptr(), p, values.len());
+        }
+    }
+}
+
+/// Negotiated bootstrap prefix followed by complete function pointer slots in declaration order.
+#[repr(C)]
+pub struct UcApi {
+    pub size: u32,
+    pub version: u32,
+    pub capabilities: u64,
+    pub toy_config: UcConfig,
+    pub create: unsafe extern "C" fn(config: *const UcConfig, out: *mut *mut UcSession) -> u32,
+    pub connect: unsafe extern "C" fn(session: *mut UcSession, config: *const UcConfig) -> u32,
+    pub submit: unsafe extern "C" fn(
+        session: *mut UcSession,
+        commands: *const UcCommand,
+        count: u32,
+        out: *mut UcAdmission,
+    ) -> u32,
+    pub read: unsafe extern "C" fn(
+        session: *mut UcSession,
+        since: *const UcCursor,
+        buffers: *const UcBuffers,
+        out: *mut UcPublication,
+    ) -> u32,
+    pub status: unsafe extern "C" fn(session: *mut UcSession, out: *mut UcStatus) -> u32,
+    pub stop: unsafe extern "C" fn(session: *mut UcSession) -> u32,
+    pub destroy: unsafe extern "C" fn(session: *mut UcSession) -> u32,
+    pub step: unsafe extern "C" fn(session: *mut UcSession, ticks: u32) -> u32,
+    pub checkpoint: unsafe extern "C" fn(
+        session: *mut UcSession,
+        bytes: *mut u8,
+        capacity: u32,
+        required: *mut u32,
+    ) -> u32,
+    pub restore: unsafe extern "C" fn(session: *mut UcSession, bytes: *const u8, len: u32) -> u32,
+    pub diagnostics: unsafe extern "C" fn(session: *mut UcSession, out: *mut UcSendSample) -> u32,
+    pub run_corpus: unsafe extern "C" fn(
+        session: *mut UcSession,
+        commands: *const UcCommand,
+        count: u32,
+        ticks: u32,
+        out: *mut UcCorpusTick,
+        capacity: u32,
+    ) -> u32,
+}
+
+/// Negotiate v1. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
+/// size reports bytes written. Inspect size before loading any optional slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi) -> u32 {
+    guard(|| {
+        if major != UC_ABI_VERSION {
+            return Err(UC_INCOMPATIBLE);
+        }
+        let identity_offset = std::mem::offset_of!(UcApi, toy_config);
+        let slots_offset = std::mem::offset_of!(UcApi, create);
+        if (table_size as usize) < identity_offset {
+            return Err(UC_TOO_SMALL);
+        }
+        output(out, 1)?;
+        let size = if (table_size as usize) < slots_offset {
+            identity_offset
+        } else {
+            (table_size as usize).min(size_of::<UcApi>()) & !(size_of::<usize>() - 1)
+        };
+        let api = UcApi {
+            size: size as u32,
+            version: UC_ABI_VERSION,
+            capabilities: UC_CAP_OFFLINE | UC_CAP_LIVE | UC_CAP_LOOPBACK | UC_CAP_CORPUS,
+            toy_config: UcConfig::toy(),
+            create: uc_create,
+            connect: uc_connect,
+            submit: uc_submit,
+            read: uc_read,
+            status: uc_status,
+            stop: uc_stop,
+            destroy: uc_destroy,
+            step: uc_step,
+            checkpoint: uc_checkpoint,
+            restore: uc_restore,
+            diagnostics: uc_diagnostics,
+            run_corpus: uc_run_corpus,
+        };
+        unsafe {
+            ptr::copy_nonoverlapping((&raw const api).cast::<u8>(), out.cast::<u8>(), size);
+        }
+        Ok(())
+    })
+}
+
+/// Create a local offline or independently scheduled live session. On failure the handle is null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_create(config: *const UcConfig, out: *mut *mut UcSession) -> u32 {
+    guard(|| unsafe {
+        write(out, ptr::null_mut())?;
+        let cfg = record(config)?;
+        let toy = UcConfig::toy();
+        if cfg.rules_version != toy.rules_version
+            || cfg.rules_digest != toy.rules_digest
+            || cfg.pack_digest != toy.pack_digest
+        {
+            return Err(UC_INCOMPATIBLE);
+        }
+        if !matches!(cfg.mode, UC_OFFLINE | UC_LIVE) {
+            return Err(UC_UNSUPPORTED);
+        }
+        let handle = UcSession::new(cfg)?;
+        write(out, Box::into_raw(handle))
+    })
+}
+
+/// Remote admission is unsupported in ABI v1.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_connect(session: *mut UcSession, config: *const UcConfig) -> u32 {
+    let _ = config;
+    session_call(session, Access::Read, |_| Err(UC_UNSUPPORTED))
+}
+
+/// Admit at most UC_QUEUE_CAPACITY commands in array order. UC_BUSY admits nothing. On UC_OK inspect every admission. Sequence and request IDs must both increase per actor. Use status.now_ns for a live thrust sample or zero to stamp at admission.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_submit(
+    session: *mut UcSession,
+    commands: *const UcCommand,
+    count: u32,
+    out: *mut UcAdmission,
+) -> u32 {
+    session_call(session, Access::Mutate, |session_ref| unsafe {
+        if count > UC_QUEUE_CAPACITY {
+            return Err(UC_INVALID);
+        }
+        let batch = input(commands, count)?;
+        output(out, count)?;
+        let mut host = session_ref.shared.lock()?;
+        session_ref.shared.active()?;
+        let now = session_ref.shared.now();
+        for (i, c) in batch.iter().enumerate() {
+            out.add(i).write(host.admit(*c, now));
+        }
+        Ok(())
+    })
+}
+
+/// Read the oldest successor of the cursor or the latest full state on expiry. UC_NO_DATA means caught up. A zero token selects the latest baseline, including its transitions. Retry UC_BUSY.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_read(
+    session: *mut UcSession,
+    since: *const UcCursor,
+    buffers: *const UcBuffers,
+    out: *mut UcPublication,
+) -> u32 {
+    let mut result = UC_OK;
+    let rc = session_call(session, Access::Read, |session_ref| unsafe {
+        output(out, 1)?;
+        let cursor = record(since)?;
+        let buffers_view = record(buffers)?;
+        let (code, p) = session_ref.shared.lock()?.read(cursor)?;
+        let mut header = p.header;
+        if buffers_view.frame_capacity < header.frame_count
+            || buffers_view.entity_capacity < header.entity_count
+            || buffers_view.receipt_capacity < header.receipt_count
+            || buffers_view.event_capacity < header.event_count
+        {
+            header.cursor = cursor;
+            out.write(header);
+            return Err(UC_TOO_SMALL);
+        }
+        // Check every pointer before the first copy, including the last event buffer.
+        output(buffers_view.frames, header.frame_count)?;
+        output(buffers_view.entities, header.entity_count)?;
+        output(buffers_view.receipts, header.receipt_count)?;
+        output(buffers_view.events, header.event_count)?;
+        buffers_view.frames.write(p.frame);
+        copy(buffers_view.entities, &p.bodies);
+        copy(buffers_view.receipts, &p.receipts);
+        copy(buffers_view.events, &p.events);
+        out.write(header);
+        result = code;
+        Ok(())
+    });
+    if rc == UC_OK { result } else { rc }
+}
+
+/// Read lifecycle and queue state, including terminal error after a panic. Retry UC_BUSY.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_status(session: *mut UcSession, out: *mut UcStatus) -> u32 {
+    guard(|| unsafe {
+        let session_ref = session.as_ref().ok_or(UC_INVALID)?;
+        let shared = &session_ref.shared;
+        let host = match shared.host.try_lock() {
+            Ok(host) => host,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Err(UC_BUSY),
+        };
+        let now = shared.now();
+        write(
+            out,
+            UcStatus {
+                mode: shared.mode,
+                connection: UC_CONNECTION_LOCAL,
+                lease: UC_LEASE_NONE,
+                tick: host.tick,
+                now_ns: now,
+                publication_age_ns: now.saturating_sub(host.latest().header.published_ns),
+                pending: host.pending.len() as u32,
+                stopped: shared.stopped.load(SeqCst) as u32,
+                terminal_error: shared.terminal.load(SeqCst),
+                dropped_sends: shared.dropped.load(SeqCst),
+                last_tick_lateness_ns: shared.lateness.load(SeqCst),
+                ..Default::default()
+            },
+        )
+    })
+}
+
+/// Stop scheduling and cancel queued requests in a final publication. Idempotent even under saturation or poison.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_stop(session: *mut UcSession) -> u32 {
+    session_call(session, Access::Stop, |session_ref| {
+        session_ref.stop();
+        Ok(())
+    })
+}
+
+/// Detach callers before passing exclusive ownership. Stops, joins all workers, then releases the handle. Never reuse the pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_destroy(session: *mut UcSession) -> u32 {
+    guard(|| {
+        if session.is_null() {
+            return Err(UC_INVALID);
+        }
+        // Exclusive ownership is returned exactly once by the detached caller.
+        drop(unsafe { Box::from_raw(session) });
+        Ok(())
+    })
+}
+
+/// Advance an offline session by an exact number of fixed ticks.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_step(session: *mut UcSession, ticks: u32) -> u32 {
+    offline(session, |host, session_ref| {
+        host.tick.checked_add(u64::from(ticks)).ok_or(UC_INVALID)?;
+        #[cfg(test)]
+        if session_ref.shared.fail_step.swap(false, SeqCst) {
+            panic!("injected mutating entry panic")
+        }
+        for _ in 0..ticks {
+            host.step(session_ref.shared.now())?;
+        }
+        Ok(())
+    })
+}
+
+/// Copy a versioned offline checkpoint including pending input and admission watermarks. Required is a byte count.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_checkpoint(
+    session: *mut UcSession,
+    bytes: *mut u8,
+    capacity: u32,
+    required: *mut u32,
+) -> u32 {
+    session_call(session, Access::Read, |session_ref| unsafe {
+        if session_ref.shared.mode != UC_OFFLINE {
+            return Err(UC_UNSUPPORTED);
+        }
+        let host = session_ref.shared.lock()?;
+        session_ref.shared.active()?;
+        let data = checkpoint::encode(&host);
+        write(required, data.len() as u32)?;
+        if capacity < data.len() as u32 {
+            return Err(UC_TOO_SMALL);
+        }
+        output(bytes, data.len() as u32)?;
+        copy(bytes, &data);
+        Ok(())
+    })
+}
+
+/// Atomically install a validated offline checkpoint with matching identities and seed. Starts a new publication revision.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_restore(session: *mut UcSession, bytes: *const u8, len: u32) -> u32 {
+    offline(session, |host, session_ref| unsafe {
+        if len as usize > checkpoint::MAX_BYTES {
+            return Err(UC_INVALID);
+        }
+        let replacement = checkpoint::decode(host, input(bytes, len)?, session_ref.shared.now())?;
+        *host = replacement;
+        Ok(())
+    })
+}
+
+/// Pop the next timestamped local loopback send. UC_NO_DATA means the channel is empty.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_diagnostics(session: *mut UcSession, out: *mut UcSendSample) -> u32 {
+    session_call(session, Access::Mutate, |session_ref| unsafe {
+        output(out, 1)?;
+        write(out, session_ref.sample()?)
+    })
+}
+
+/// Run an ordered input log from an offline session with an empty queue. Records must be admissible in nondecreasing target tick order. Output requires one row per tick. An invalid log advances nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_run_corpus(
+    session: *mut UcSession,
+    commands: *const UcCommand,
+    count: u32,
+    ticks: u32,
+    out: *mut UcCorpusTick,
+    capacity: u32,
+) -> u32 {
+    offline(session, |host, session_ref| unsafe {
+        if capacity < ticks {
+            return Err(UC_TOO_SMALL);
+        }
+        output(out, ticks)?;
+        let commands = input(commands, count)?;
+        corpus::validate(host, commands, ticks)?;
+        let mut commands = commands.iter().peekable();
+        for i in 0..ticks {
+            let tick = host.tick + 1;
+            while let Some(command) = commands.next_if(|command| command.header.target_tick == tick)
+            {
+                let admission = host.admit(*command, session_ref.shared.now());
+                debug_assert_eq!(admission.code, UC_ACCEPTED);
+            }
+            host.step(session_ref.shared.now())?;
+            let p = host.latest();
+            out.add(i as usize).write(UcCorpusTick {
+                tick,
+                state_hash: p.header.state_hash,
+                receipt_hash: corpus::receipt_hash(&p.receipts),
+                ..Default::default()
+            });
+        }
+        Ok(())
+    })
+}
+
+// ABI v1 is defined for 64-bit targets. Keep both sides of the boundary pinned.
+const _: () = {
+    assert!(size_of::<UcConfig>() == 112);
+    assert!(size_of::<UcCommandHeader>() == 80);
+    assert!(size_of::<UcThrust>() == 8);
+    assert!(size_of::<UcCommand>() == 88);
+    assert!(size_of::<UcAdmission>() == 48);
+    assert!(size_of::<UcCursor>() == 32);
+    assert!(size_of::<UcFrame>() == 24);
+    assert!(size_of::<UcEntityView>() == 72);
+    assert!(size_of::<UcReceipt>() == 40);
+    assert!(size_of::<UcEvent>() == 64);
+    assert!(size_of::<UcPublication>() == 112);
+    assert!(size_of::<UcBuffers>() == 56);
+    assert!(size_of::<UcStatus>() == 72);
+    assert!(size_of::<UcSendSample>() == 32);
+    assert!(size_of::<UcCorpusTick>() == 80);
+    assert!(size_of::<UcApi>() == 224);
+    assert!(std::mem::offset_of!(UcApi, create) == 128);
+    assert!(std::mem::offset_of!(UcCommandHeader, entity) == 16);
+};
+
+#[cfg(test)]
+mod panic_tests;

@@ -42,6 +42,33 @@ lifetime and failure policy. Phase 0 of D20; gates **Scheduling** and **Lifetime
 7. A corpus runner entry point (offline session, `uc_step` over an input log) that WP-N2's corpus can drive through the
    DLL, in the editor and in a packaged game.
 
+## N1a local session contract
+
+The generated `crates/ucsim/include/ucsim.h` is the Win64 caller contract. Generate it with
+`cargo run --locked -p ucsim --example header` and verify it with the same command plus `-- --check`.
+Start with the function table's toy config. Creation checks the canonical source digest and the synthetic pack
+digest. Local live and offline sessions both start with a tick-zero baseline. Remote connect returns unsupported.
+
+Commands name a body, its generation, the root frame and epochs, an absolute target tick and two strictly
+increasing per-actor counters (source sequence and request ID). Admission order settles competition for the seat.
+One tick consumes the latest thrust sample for each body. Replaced and expired samples receive terminal receipts.
+Positions use frame-local integer millimetres, velocities use mm/s, and a signed remainder retains sub-mm travel.
+
+A fresh cursor reads the latest baseline. Reading with its returned cursor walks retained publications in order.
+Every publication contains the frame and both bodies, including seat occupancy. An expired cursor or a cursor from
+another session or restore revision returns the latest baseline with `UC_RESYNC`. Earlier transient events can
+expire with history. On `UC_TOO_SMALL` only the publication header is written, with required element counts and
+the caller's original cursor. Retry `UC_BUSY` on a later call. Stop cancels pending requests and permits a final
+read. Detach callers before destroy, which joins both live workers.
+
+The offline corpus entry preflights an input log ordered by intended tick, applies it through the same step as
+manual replay, and returns a state and terminal-receipt digest for each tick. The state digest covers the two
+persistent IDs and their canonical body bytes in ID order. The receipt digest covers the ordered little-endian
+actor ID, request ID, tick (each u64) and disposition (u32). Both use BLAKE3. Offline checkpoints include rules,
+pack, seed, tick, event watermark, canonical bodies, pending commands and admission counters.
+
+The provisional constants and their source files are recorded in `out/n1a-constants.md` and the §4 register.
+
 ## Tests (failing first)
 
 - Rust: ABI round trips, buffer-too-small and cursor-expiry behaviour, receipts, panic poisoning, checkpoint/restore
