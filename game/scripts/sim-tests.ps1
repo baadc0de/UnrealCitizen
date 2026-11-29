@@ -28,7 +28,7 @@ try {
         }
         $opened = ([regex]::Matches($text, 'UCSIM_SESSION open ')).Count
         $closed = ([regex]::Matches($text, 'UCSIM_SESSION closed ')).Count
-        $lifetime = [regex]::Matches($text, 'UCSIM_(LIFETIME|REPEAT|TICK|RESTART) [^\r\n]*') | ForEach-Object { $_.Value }
+        $lifetime = [regex]::Matches($text, 'UCSIM_(LIFETIME|REPEAT|TICK|RESTART|BUSY) [^\r\n]*') | ForEach-Object { $_.Value }
         $ok = $p.ExitCode -eq 0 -and $tests.Count -gt 0 -and -not ($tests | Where-Object Result -ne 'Success') -and $opened -eq $closed
         if (-not $ok) { $failed = $true }
         $summary += [pscustomobject]@{

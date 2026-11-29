@@ -36,6 +36,8 @@ void AUCSimOrderProbe::Tick(float DeltaSeconds)
 #include "Sim/UCSimSubsystem.h"
 #include "SCViewerSubsystem.h"
 #include "HAL/IConsoleManager.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
+#include "Serialization/JsonSerializer.h"
 #include "Tests/AutomationEditorCommon.h"
 
 namespace
@@ -429,6 +431,152 @@ bool FUCSimPIEConsoleRoutingTest::RunTest(const FString&)
     Do([] { GEditor->RequestEndPlayMap(); });
     ExpectClean(this, BaseSim, TEXT("console routing end"));
     Do([this] { TestNull(TEXT("unregistered with the last viewer"), IConsoleManager::Get().FindConsoleObject(TEXT("sc.Camera"), false)); });
+    return true;
+}
+
+namespace
+{
+/** PIE with one client whose session has ticked a little; World set once it does. */
+void StartTicking(FAutomationTestBase* Test, const TSharedRef<TWeakObjectPtr<UWorld>>& World)
+{
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    Do([] { StartPIE(1); });
+    Step(Test, TEXT("session ticking"), 120, [World] {
+        const TArray<UWorld*> W = PieWorlds();
+        const UUCSimSubsystem* S = W.Num() == 1 ? SimOf(W[0]) : nullptr;
+        if (!S || S->View().Tick < 30) return false;
+        *World = W[0];
+        return true;
+    });
+}
+int32 Count(UUCSimSubsystem* S, const TCHAR* Key) { return int32(S->MetricsJson()->GetObjectField(TEXT("counts"))->GetNumberField(Key)); }
+FString PrintJson(const TSharedPtr<FJsonObject>& O)
+{
+    FString Out;
+    const TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> W = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Out);
+    FJsonSerializer::Serialize(O.ToSharedRef(), W);
+    return Out;
+}
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimPIEBusyNearCapacityTest, "UnrealCitizen.Sim.PIE.BusyNearCapacity", Flags)
+bool FUCSimPIEBusyNearCapacityTest::RunTest(const FString&)
+{
+    // A busy run accumulates driver samples. Each queued one holds a reserved history slot, so a history near capacity
+    // stops the batch instead of admitting commands it cannot record. The batch never grows past the ABI's limit
+    // (UC_QUEUE_CAPACITY). Every receipt after the release belongs to a recorded request.
+    const TSharedRef<TWeakObjectPtr<UWorld>> World = MakeShared<TWeakObjectPtr<UWorld>>();
+    const TSharedRef<int32> BaseSim = MakeShared<int32>(0);
+    Do([BaseSim] {
+        int32 P = 0;
+        Threads(P, *BaseSim);
+    });
+    StartTicking(this, World);
+    Do([World] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        S->SetRequestCapacity(6);
+        S->ResetMetrics();
+        S->InjectBusySubmits(1000000);
+        S->SetDriver(true);
+    });
+    Step(this, TEXT("a second of busy submits"), 10, [World, Start = MakeShared<double>(0)] {
+        if (*Start == 0) *Start = FPlatformTime::Seconds();
+        return FPlatformTime::Seconds() - *Start > 1.0;
+    });
+    Do([this, World] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        TestTrue(FString::Printf(TEXT("the batch stops at the history's room (%d)"), S->PendingFrameCommands()), S->PendingFrameCommands() <= 6);
+        TestTrue(TEXT("refused samples counted as history_full"), Count(S, TEXT("history_full")) > 0);
+        S->InjectBusySubmits(0);
+    });
+    Step(this, TEXT("the kept batch admitted and resolved"), 10, [World] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        return S && S->PendingFrameCommands() == 0 && S->FindRequest(1, 6) && S->FindRequest(1, 6)->IsResolved();
+    });
+    Do([this, World] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        TestEqual(TEXT("no receipt without a record"), Count(S, TEXT("unknown_receipts")), 0);
+        TestTrue(TEXT("the history stays within capacity"), S->RequestCount() <= 6);
+        // Now a long busy run with room to spare: the batch stops at the admission limit.
+        S->SetRequestCapacity(8192);
+        S->ResetMetrics();
+        S->InjectBusySubmits(1000000);
+    });
+    Step(this, TEXT("the batch reaches the admission limit"), 10, [World] {
+        const UUCSimSubsystem* S = SimOf(World->Get());
+        return S && S->PendingFrameCommands() >= int32(UC_QUEUE_CAPACITY);
+    });
+    Step(this, TEXT("and stays there"), 10, [World, Start = MakeShared<double>(0)] {
+        if (*Start == 0) *Start = FPlatformTime::Seconds();
+        return FPlatformTime::Seconds() - *Start > 0.5;
+    });
+    Do([this, World] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        TestEqual(TEXT("never past UC_QUEUE_CAPACITY"), S->PendingFrameCommands(), int32(UC_QUEUE_CAPACITY));
+        TestTrue(TEXT("further samples counted as batch_full"), Count(S, TEXT("batch_full")) > 0);
+        S->InjectBusySubmits(0);
+    });
+    Step(this, TEXT("the long batch drained"), 10, [World] {
+        const UUCSimSubsystem* S = SimOf(World->Get());
+        return S && S->PendingFrameCommands() == 0;
+    });
+    Step(this, TEXT("its receipts read"), 10, [World, Start = MakeShared<double>(0)] {
+        if (*Start == 0) *Start = FPlatformTime::Seconds();
+        return FPlatformTime::Seconds() - *Start > 0.5;
+    });
+    Do([this, World] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        S->SetDriver(false);
+        TestEqual(TEXT("no receipt without a record after the long batch"), Count(S, TEXT("unknown_receipts")), 0);
+        TestEqual(TEXT("no torn view"), S->TornViews(), 0);
+        AddInfo(FString::Printf(TEXT("UCSIM_BUSY retargeted=%d dispositions=%s"), Count(S, TEXT("retargeted")),
+                                *PrintJson(S->MetricsJson()->GetObjectField(TEXT("dispositions")))));
+    });
+    Do([] { GEditor->RequestEndPlayMap(); });
+    ExpectClean(this, BaseSim, TEXT("busy near capacity"));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimPIEResyncLostReceiptTest, "UnrealCitizen.Sim.PIE.ResyncLostReceipt", Flags)
+bool FUCSimPIEResyncLostReceiptTest::RunTest(const FString&)
+{
+    // A request's terminal receipt published while the reader is away longer than the publication history (a 700 ms
+    // game-thread stall: about 42 ticks against 32 retained) cannot arrive. The resync resolves it as outcome unknown, so
+    // it can be evicted and its waiter is told.
+    const TSharedRef<TWeakObjectPtr<UWorld>> World = MakeShared<TWeakObjectPtr<UWorld>>();
+    const TSharedRef<int32> BaseSim = MakeShared<int32>(0);
+    const TSharedRef<uint64> Request = MakeShared<uint64>(0);
+    Do([BaseSim] {
+        int32 P = 0;
+        Threads(P, *BaseSim);
+    });
+    StartTicking(this, World);
+    Do([this, World, Request] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        S->ResetMetrics();
+        UcAdmission A = UCSim::Record<UcAdmission>();
+        TestEqual(TEXT("submit"), S->Submit(UC_THRUST, 2, 7, 0, A, *Request), uint32(UC_OK));
+        TestEqual(TEXT("admitted"), A.code, uint32(UC_ACCEPTED));
+        FPlatformProcess::SleepNoStats(0.7f); // the game thread stalls; the scheduler applies the thrust and moves on
+    });
+    Step(this, TEXT("the request resolved"), 10, [World, Request] {
+        const UUCSimSubsystem* S = SimOf(World->Get());
+        const FUCSimRequest* Q = S ? S->FindRequest(2, *Request) : nullptr;
+        return Q && Q->Terminals > 0;
+    });
+    Do([this, World, Request] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        const FUCSimRequest* Q = S->FindRequest(2, *Request);
+        TestTrue(TEXT("the reader resynchronised"), S->Resyncs() >= 1);
+        TestEqual(TEXT("its outcome is unknown"), Q->Terminal, UCSim::OutcomeUnknown);
+        TestTrue(TEXT("and resolved (evictable)"), Q->IsResolved());
+        TestEqual(TEXT("counted"), Count(S, TEXT("outcome_unknown")), 1);
+        TestEqual(TEXT("no torn view"), S->TornViews(), 0);
+        // The thrust itself was applied: the baseline carries it.
+        TestEqual(TEXT("body 2 took the thrust"), S->View().Bodies[1].VxMmS, int64(-60 + 7));
+    });
+    Do([] { GEditor->RequestEndPlayMap(); });
+    ExpectClean(this, BaseSim, TEXT("resync lost receipt"));
     return true;
 }
 #endif

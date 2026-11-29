@@ -22,6 +22,8 @@ UNREALCITIZEN_API uint32 ApiCode();
 UNREALCITIZEN_API const TCHAR* CodeName(uint32 Code);
 /** A game-side result beside the ABI codes: the request history holds only unresolved requests (UCSimRequests.h). */
 constexpr uint32 HistoryFull = 0x100;
+/** A game-side terminal: the request's receipt fell out of the publication history before it was read (UC_RESYNC). */
+constexpr uint32 OutcomeUnknown = 0x101;
 /** Admission and receipt dispositions (UC_ACCEPTED .. UC_CANCELLED). */
 UNREALCITIZEN_API const TCHAR* DispositionName(uint32 Code);
 /** The table's toy configuration in the given mode (UC_LIVE / UC_OFFLINE), with registrar and actor. */
@@ -85,6 +87,12 @@ public:
     uint32 RunCorpus(TConstArrayView<UcCommand> Commands, uint32 Ticks, TArray<UcCorpusTick>& Out);
     uint32 Checkpoint(TArray<uint8>& Out);
     uint32 Restore(TConstArrayView<uint8> Bytes);
+    /** Submit in array order, one command per call, so a later command of an actor is never admitted before an earlier
+     *  one: a late command is retargeted (NextTarget, after the sealed tick it reports) and submitted again, up to Retries
+     *  times, before the next. Returns how many have their admission in Out; stops at the first failing call (OutCode,
+     *  e.g. UC_BUSY), leaving the rest unsubmitted. */
+    int32 SubmitInOrder(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out, TFunctionRef<uint64()> NextTarget, uint32& OutCode, int32& OutRetargeted,
+                        int32 Retries = 2);
     uint32 GrantSubmit(const UcGrantCommand& Command, UcGrantAdmission& Out);
     uint32 GrantRead(uint32 Kind, uint64 Resource, uint64 Actor, uint64 Request, UcGrantView& Out);
 

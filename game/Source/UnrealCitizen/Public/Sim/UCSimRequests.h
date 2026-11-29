@@ -24,12 +24,13 @@ public:
     using FKey = TPair<uint64, uint64>; // entity, request id
     explicit FUCSimRequests(int32 InCapacity = 8192) : Capacity(FMath::Max(1, InCapacity)) {}
 
-    /** Room for one more, evicting the oldest resolved requests if needed; false when every retained one is unresolved. */
-    bool MakeRoom()
+    /** Room for N more (a whole queued batch), evicting the oldest resolved requests if needed; false when the unresolved
+     *  ones leave less. */
+    bool MakeRoom(int32 N = 1)
     {
-        if (Map.Num() < Capacity) return true;
+        if (Map.Num() + N <= Capacity) return true;
         // Evict oldest-first down to three quarters of capacity, so a burst does not compact on every insertion.
-        const int32 Target = FMath::Min(Capacity * 3 / 4, Capacity - 1);
+        const int32 Target = FMath::Min(Capacity * 3 / 4, Capacity - N);
         TArray<FKey> Kept;
         Kept.Reserve(Order.Num());
         for (const FKey& K : Order)
@@ -44,7 +45,7 @@ public:
             Kept.Add(K);
         }
         Order = MoveTemp(Kept);
-        return Map.Num() < Capacity;
+        return Map.Num() + N <= Capacity;
     }
     /** A new request's record, or null when there is no room (MakeRoom false). Replaces a record of the same key. */
     FUCSimRequest* Add(const FKey& Key)

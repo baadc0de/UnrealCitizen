@@ -184,7 +184,7 @@ uint64 UUCSimSubsystem::NextTargetTick()
     if (!Session) return 0;
     RefreshSchedule();
     // The scheduler's next tick, unless its deadline is within the guard (it may be sealed before the submit lands):
-    // then the one after. A late admission still comes back as UC_LATE with the sealed tick (SubmitRetargeting).
+    // then the one after. A late admission still comes back as UC_LATE with the sealed tick (SubmitOrdered).
     constexpr uint64 GuardNs = 1500000;
     const UcSchedule& S = LastSchedule;
     const uint64 Now = Session->NowNs();
@@ -192,30 +192,11 @@ uint64 UUCSimSubsystem::NextTargetTick()
     return FMath::Max(Next, LastTick + 1);
 }
 
-uint32 UUCSimSubsystem::SubmitRetargeting(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out)
+int32 UUCSimSubsystem::SubmitOrdered(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out, uint32& OutCode)
 {
-    const uint32 Rc = Session->Submit(Commands, Out);
-    if (Rc != UC_OK) return Rc;
-    // The admission race: the scheduler sealed the target between the schedule read and the submit. Each late command is
-    // retargeted once to the tick after the sealed one it reports (same ids: a refused command raised no watermark).
-    TArray<UcCommand> Again;
-    TArray<int32> Where;
-    for (int32 I = 0; I < Commands.Num(); ++I)
-        if (Out[I].code == UC_LATE)
-        {
-            Commands[I].header.target_tick = FMath::Max(NextTargetTick(), Out[I].tick + 1);
-            Again.Add(Commands[I]);
-            Where.Add(I);
-        }
-    if (Again.IsEmpty()) return Rc;
-    TArray<UcAdmission> Second;
-    if (Session->Submit(Again, Second) != UC_OK) return Rc; // the first admissions (late) stand
-    for (int32 J = 0; J < Again.Num(); ++J)
-    {
-        Out[Where[J]] = Second[J];
-        ++Retargeted;
-    }
-    return Rc;
+    // In array order, one command per call: a late command (the scheduler sealed its target between the target choice and
+    // the submit) is retargeted and admitted before any later command of its actor can raise the watermark past it.
+    return Session->SubmitInOrder(Commands, Out, [this] { return NextTargetTick(); }, OutCode, Retargeted);
 }
 
 void UUCSimSubsystem::Latch(UWorld& World, float)
@@ -333,6 +314,21 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
             if (const uint64 Deadline = DeadlineOf(R.tick)) ApplyLead.Add((double(Deadline) - double(Q->SampleNs)) / 1e6);
         }
     }
+    if (Code == UC_RESYNC)
+    {
+        // The publications between the cursor and this baseline are gone, with their receipts. An admitted request whose
+        // target tick the baseline has passed got its terminal in one of them (or in this baseline, handled above): it
+        // cannot arrive any more. It is resolved as outcome unknown, reported to its waiter, and may be evicted.
+        for (auto& [Key, Q] : Requests)
+            if (Q.Admission == UC_ACCEPTED && Q.Terminals == 0 && Q.TargetTick <= H.tick)
+            {
+                Q.Terminal = UCSim::OutcomeUnknown;
+                Q.Terminals = 1;
+                Q.PublishedNs = H.published_ns;
+                Q.LatchNs = uint64(LatchNs);
+                ++OutcomeUnknownCount;
+            }
+    }
     if (bNewTick || Code == UC_RESYNC)
     {
         FUCSimSample S;
@@ -388,43 +384,49 @@ void UUCSimSubsystem::Sample(UWorld& World, float)
         const uint64 Target = NextTargetTick();
         if (Target > DriverLastTarget)
         {
-            if (Requests.MakeRoom())
+            // Every queued command keeps a reserved history slot until it is admitted (a busy run accumulates a batch),
+            // and a batch never grows past the ABI's admission limit.
+            if (FrameCommands.Num() >= int32(UC_QUEUE_CAPACITY)) ++BatchFull;
+            else if (!Requests.MakeRoom(FrameCommands.Num() + 1)) ++HistoryFullCount; // unresolved requests fill it
+            else
             {
                 DriverLastTarget = Target;
                 const uint64 Id = ++NextId[0];
                 FrameCommands.Add(UCSim::Command(UC_THRUST, 1, Id, Id, Target, DriverSign, FrameSampleNs));
                 DriverSign = -DriverSign;
             }
-            else ++HistoryFullCount; // every retained request is still unresolved: no new sample this frame
         }
     }
     if (!FrameCommands.IsEmpty())
     {
         uint32 Rc = UC_BUSY;
+        int32 Done = 0;
         if (InjectedBusy > 0) --InjectedBusy; // tests: as if the scheduler held the session through the retries
-        else Rc = SubmitRetargeting(FrameCommands, Admissions);
-        // UC_BUSY admitted nothing: the batch goes again next frame (in this session only: Close and Open discard it),
-        // where its admission says whether it is still in time.
+        else Done = SubmitOrdered(FrameCommands, Admissions, Rc);
+        // A busy call leaves the rest for the next frame (in this session only: Close and Open discard it), where its
+        // admission says whether it is still in time.
         if (Rc == UC_BUSY) ++BusySubmits;
-        for (int32 I = 0; I < FrameCommands.Num() && Rc != UC_BUSY; ++I)
+        for (int32 I = 0; I < Done; ++I)
         {
             const UcCommandHeader& C = FrameCommands[I].header;
             FUCSimRequest* Q = Requests.Add(FReqKey(C.entity, C.request_id));
             if (!Q)
             {
-                ++HistoryFullCount;
+                ++HistoryFullCount; // not reached: the slot was reserved when the command was queued
                 continue;
             }
             Q->Kind = C.kind;
             Q->TargetTick = C.target_tick;
             Q->SampleNs = C.sample_ns;
             Q->bDriver = true;
-            Q->Admission = Rc == UC_OK ? Admissions[I].code : 0;
-            Q->AdmittedNs = Rc == UC_OK ? Admissions[I].admitted_ns : 0;
-            ++Dispositions.FindOrAdd(Rc == UC_OK ? Admissions[I].code : 0);
-            if (Rc == UC_OK && Q->SampleNs) ToAdmission.Add((double(Q->AdmittedNs) - double(Q->SampleNs)) / 1e6);
+            Q->Admission = Admissions[I].code;
+            Q->AdmittedNs = Admissions[I].admitted_ns;
+            ++Dispositions.FindOrAdd(Admissions[I].code);
+            if (Q->SampleNs) ToAdmission.Add((double(Q->AdmittedNs) - double(Q->SampleNs)) / 1e6);
         }
-        if (Rc != UC_BUSY) FrameCommands.Reset();
+        FrameCommands.RemoveAt(0, Done);
+        // Any other failure (stopped, poisoned) admits nothing now or later.
+        if (Rc != UC_OK && Rc != UC_BUSY) FrameCommands.Reset();
     }
     FrameSampleCycles += FPlatformTime::Cycles64() - C0;
     bFrameTouched = true;
@@ -436,7 +438,7 @@ uint32 UUCSimSubsystem::Submit(uint32 Kind, uint64 Entity, int64 DeltaVxMmS, uin
     if (!Session) return UC_INVALID;
     if (Entity < 1 || Entity > 2) return UC_INVALID;
     // The same retention as the driver's batches: refuse rather than drop an unresolved request.
-    if (!Requests.MakeRoom())
+    if (!Requests.MakeRoom(FrameCommands.Num() + 1)) // the queued batch keeps its reserved slots
     {
         ++HistoryFullCount;
         return UCSim::HistoryFull;
@@ -446,7 +448,9 @@ uint32 UUCSimSubsystem::Submit(uint32 Kind, uint64 Entity, int64 DeltaVxMmS, uin
     TArray<UcCommand> C{UCSim::Command(Kind, Entity, Id, Id, TargetTick ? TargetTick : NextTargetTick(), DeltaVxMmS, Kind == UC_THRUST ? Session->NowNs() : 0)};
     TArray<UcAdmission> Out;
     // An explicit target is the caller's: only a defaulted one is retargeted after a late admission.
-    const uint32 Rc = TargetTick ? Session->Submit(C, Out) : SubmitRetargeting(C, Out);
+    uint32 Rc = UC_OK;
+    if (TargetTick) Rc = Session->Submit(C, Out);
+    else SubmitOrdered(C, Out, Rc);
     OutRequest = Id;
     if (Rc == UC_OK)
     {
@@ -528,7 +532,7 @@ void UUCSimSubsystem::ResetMetrics()
     Dispositions.Reset();
     NewTicks = Sends = 0;
     PublicationCount = 0;
-    Torn = ResyncCount = SerialGaps = BusyFrames = BusySubmits = Retargeted = HistoryFullCount = UnknownReceipts = Duplicates = StallsDone = 0;
+    Torn = ResyncCount = SerialGaps = BusyFrames = BusySubmits = Retargeted = HistoryFullCount = BatchFull = OutcomeUnknownCount = UnknownReceipts = Duplicates = StallsDone = 0;
     TornWhy.Reset();
     LastSendNs = 0;
     LastFrameEnd = 0;
@@ -566,6 +570,7 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
         if (!Q.bDriver) continue;
         ++Driven;
         if (Q.Admission != UC_ACCEPTED) ++Unadmitted;
+        else if (Q.Terminal == UCSim::OutcomeUnknown) ++Lost; // its receipt fell out of the history: not seen
         else if (Q.Terminals > 0) ++Resolved;
         else if (Now > Q.SampleNs + 1000000000ull) ++Lost; // admitted, no terminal receipt a second later
     }
@@ -579,6 +584,8 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
     C->SetNumberField(TEXT("busy_submits"), BusySubmits);
     C->SetNumberField(TEXT("retargeted"), Retargeted);
     C->SetNumberField(TEXT("history_full"), HistoryFullCount);
+    C->SetNumberField(TEXT("batch_full"), BatchFull);
+    C->SetNumberField(TEXT("outcome_unknown"), OutcomeUnknownCount);
     C->SetNumberField(TEXT("requests_retained"), Requests.Num());
     C->SetNumberField(TEXT("debt_resets"), double(LastSchedule.debt_resets));
     C->SetNumberField(TEXT("sends"), double(Sends));

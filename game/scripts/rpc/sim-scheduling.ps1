@@ -77,7 +77,7 @@ try {
         if ($m.tick_lateness_ms.p99 -gt 2) { $fail += "$name tick lateness p99 $($m.tick_lateness_ms.p99) ms > 2" }
         if ([math]::Abs($m.send_interval_ms.p99 - 50) -gt 5 -or [math]::Abs($m.send_interval_ms.p50 - 50) -gt 1) { $fail += "$name send interval p50 $($m.send_interval_ms.p50) / p99 $($m.send_interval_ms.p99) ms" }
         if ($m.bridge_ms.p99 -gt 1) { $fail += "$name bridge p99 $($m.bridge_ms.p99) ms > 1" }
-        foreach ($k in 'driver_lost', 'torn', 'resyncs', 'duplicate_terminals', 'dropped_sends', 'history_full') {
+        foreach ($k in 'driver_lost', 'torn', 'resyncs', 'duplicate_terminals', 'dropped_sends', 'history_full', 'batch_full', 'outcome_unknown') {
             if ($m.counts.$k -ne 0) { $fail += "$name $k = $($m.counts.$k)" }
         }
         if ($m.counts.driver_unadmitted -ne 0) { $notes += "$name $($m.counts.driver_unadmitted) driver samples not admitted: $($m.dispositions | ConvertTo-Json -Compress)" }

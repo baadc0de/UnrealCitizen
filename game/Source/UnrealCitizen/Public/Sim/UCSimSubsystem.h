@@ -136,13 +136,13 @@ private:
     // Requests and their receipts (one bounded retention policy, UCSimRequests.h)
     FUCSimRequests Requests;
     uint64 SessionGeneration = 0;
-    int32 InjectedBusy = 0, Retargeted = 0, HistoryFullCount = 0;
+    int32 InjectedBusy = 0, Retargeted = 0, HistoryFullCount = 0, BatchFull = 0, OutcomeUnknownCount = 0;
     // The scheduler's timelines seen (origin tick, origin ns), oldest first, and its last schedule
     TArray<TPair<uint64, uint64>> Timelines;
     UcSchedule LastSchedule{};
     bool RefreshSchedule();
-    /** Submit a batch; a late admission is retargeted once to the tick after the one it reports sealed. */
-    uint32 SubmitRetargeting(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out);
+    /** Submit in order (FUCSimSession::SubmitInOrder) with targets from NextTargetTick; returns how many were submitted. */
+    int32 SubmitOrdered(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out, uint32& OutCode);
     TArray<TPair<uint64, uint64>> ResolvedThisFrame;
     uint64 NextId[2] = {0, 0};
     TArray<UcCommand> FrameCommands;

@@ -86,6 +86,7 @@ const TCHAR* CodeName(uint32 Code)
     case UC_POISONED: return TEXT("poisoned");
     case UC_INCOMPATIBLE: return TEXT("incompatible");
     case HistoryFull: return TEXT("history_full");
+    case OutcomeUnknown: return TEXT("outcome_unknown");
     default: return TEXT("unknown");
     }
 }
@@ -106,6 +107,7 @@ const TCHAR* DispositionName(uint32 Code)
     case UC_RELEASED: return TEXT("released");
     case UC_SUPERSEDED: return TEXT("superseded");
     case UC_CANCELLED: return TEXT("cancelled");
+    case OutcomeUnknown: return TEXT("outcome_unknown");
     default: return TEXT("none");
     }
 }
@@ -329,6 +331,33 @@ uint32 FUCSimSession::Checkpoint(TArray<uint8>& Out)
 }
 
 uint32 FUCSimSession::Restore(TConstArrayView<uint8> Bytes) { return UCSim::Api()->restore(Session, Bytes.GetData(), uint32(Bytes.Num())); }
+
+int32 FUCSimSession::SubmitInOrder(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out, TFunctionRef<uint64()> NextTarget, uint32& OutCode,
+                                  int32& OutRetargeted, int32 Retries)
+{
+    Out.Reset();
+    OutCode = UC_OK;
+    for (int32 I = 0; I < Commands.Num(); ++I)
+    {
+        for (int32 Attempt = 0;; ++Attempt)
+        {
+            TArray<UcAdmission> One;
+            OutCode = Submit(TConstArrayView<UcCommand>(&Commands[I], 1), One);
+            if (OutCode != UC_OK) return I;
+            // The scheduler sealed the target between the target choice and the submit. A refused command raised no
+            // watermark and nothing later has been admitted: the same ids go again for a later tick.
+            if (One[0].code == UC_LATE && Attempt < Retries)
+            {
+                Commands[I].header.target_tick = FMath::Max(NextTarget(), One[0].tick + 1);
+                ++OutRetargeted;
+                continue;
+            }
+            Out.Add(One[0]);
+            break;
+        }
+    }
+    return Commands.Num();
+}
 
 uint32 FUCSimSession::GrantSubmit(const UcGrantCommand& Command, UcGrantAdmission& Out)
 {

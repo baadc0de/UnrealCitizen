@@ -304,4 +304,63 @@ bool FUCSimRequestRetentionTest::RunTest(const FString&)
     TestNotNull(TEXT("an unadmitted request makes room"), N.Add({1, 2}));
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimOrderedSubmitTest, "UnrealCitizen.Sim.Session.OrderedSubmit", Flags)
+bool FUCSimOrderedSubmitTest::RunTest(const FString&)
+{
+    // A batch with an older late command and a newer admissible one for the same actor. Submitted as one batch, the newer
+    // command raises the actor's watermark and the older one's retry is a duplicate. Submitted in order, the late one is
+    // retargeted and admitted first.
+    auto Batch = [] {
+        return TArray<UcCommand>{UCSim::Command(UC_THRUST, 1, 1, 1, 1, 5), UCSim::Command(UC_THRUST, 1, 2, 2, 10, 6)};
+    };
+    uint32 Code = 0;
+    TUniquePtr<FUCSimSession> Control = FUCSimSession::Create(UC_OFFLINE, Code);
+    TUniquePtr<FUCSimSession> S = FUCSimSession::Create(UC_OFFLINE, Code);
+    if (!TestNotNull(TEXT("sessions"), Control.Get()) || !TestNotNull(TEXT("sessions"), S.Get())) return false;
+    TestEqual(TEXT("seal three ticks"), Control->Step(3), uint32(UC_OK));
+    TestEqual(TEXT("seal three ticks"), S->Step(3), uint32(UC_OK));
+    TArray<UcCommand> C = Batch();
+    TArray<UcAdmission> A;
+    TestEqual(TEXT("control batch"), Control->Submit(C, A), uint32(UC_OK));
+    TestEqual(TEXT("control: the older is late"), A[0].code, uint32(UC_LATE));
+    TestEqual(TEXT("control: the newer is admitted"), A[1].code, uint32(UC_ACCEPTED));
+    C[0].header.target_tick = 4;
+    TestEqual(TEXT("control retry"), Control->Submit(TConstArrayView<UcCommand>(&C[0], 1), A), uint32(UC_OK));
+    TestEqual(TEXT("control: the retry is now a duplicate"), A[0].code, uint32(UC_DUPLICATE));
+    TArray<UcCommand> D = Batch();
+    uint32 Rc = 0;
+    int32 Retargeted = 0;
+    const int32 Done = S->SubmitInOrder(D, A, [&S] {
+        UcSchedule Sch;
+        return S->Schedule(Sch) == UC_OK ? Sch.next_tick : 0;
+    }, Rc, Retargeted);
+    TestEqual(TEXT("both submitted"), Done, 2);
+    TestEqual(TEXT("call code"), Rc, uint32(UC_OK));
+    TestEqual(TEXT("one retarget"), Retargeted, 1);
+    TestEqual(TEXT("the older admitted"), A[0].code, uint32(UC_ACCEPTED));
+    TestEqual(TEXT("at the next tick"), D[0].header.target_tick, uint64(4));
+    TestEqual(TEXT("the newer admitted after it"), A[1].code, uint32(UC_ACCEPTED));
+    // Both apply: the older at tick 4, the newer at tick 10.
+    TestEqual(TEXT("step"), S->Step(7), uint32(UC_OK));
+    UcStatus St;
+    TestEqual(TEXT("status"), S->Status(St), uint32(UC_OK));
+    TestEqual(TEXT("nothing pending"), St.pending, uint32(0));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimRequestReserveTest, "UnrealCitizen.Sim.RequestReserve", Flags)
+bool FUCSimRequestReserveTest::RunTest(const FString&)
+{
+    // Room for a whole queued batch: resolved requests are evicted for it, unresolved ones limit it.
+    FUCSimRequests R(8);
+    for (uint64 I = 1; I <= 5; ++I) R.Add({1, I})->Admission = UC_ACCEPTED; // unresolved
+    TestTrue(TEXT("three more fit"), R.MakeRoom(3));
+    TestFalse(TEXT("four do not"), R.MakeRoom(4));
+    R.Find({1, 1})->Terminals = 1;
+    R.Find({1, 2})->Terminals = 1;
+    TestTrue(TEXT("five fit once two resolved"), R.MakeRoom(5));
+    TestEqual(TEXT("the two resolved evicted for them"), R.Num(), 3);
+    return true;
+}
 #endif

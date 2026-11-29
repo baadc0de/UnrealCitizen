@@ -104,9 +104,12 @@ public:
                 const FUCSimRequest* Q = Request ? Sim->FindRequest(Entity, Request) : nullptr;
                 const bool bReached = Request ? (Q && Q->Terminals > 0) : uint64(Sim->View().Tick) >= Tick;
                 if (!bReached && !bTimedOut) return nullptr;
+                // A receipt lost across a publication-history gap is reported as such, not as a result.
+                const bool bUnknown = Q && Q->Terminal == UCSim::OutcomeUnknown;
                 TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
-                O->SetBoolField(TEXT("ok"), bReached);
+                O->SetBoolField(TEXT("ok"), bReached && !bUnknown);
                 if (!bReached) O->SetStringField(TEXT("error"), TEXT("timed out"));
+                else if (bUnknown) O->SetStringField(TEXT("error"), TEXT("outcome unknown: its receipt fell out of the publication history (resync)"));
                 O->SetNumberField(TEXT("waited_ms"), (FPlatformTime::Seconds() - Start) * 1000.0);
                 O->SetNumberField(TEXT("tick"), double(Sim->View().Tick));
                 O->SetStringField(TEXT("state_hash"), Sim->View().StateHash);

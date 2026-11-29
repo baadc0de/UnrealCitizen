@@ -82,8 +82,9 @@ makes `UcApi` 288 bytes, and `UcSchedule` is 72 bytes. `uc_schedule` reports:
 - the count of debt resets.
 
 A suspension longer than the four-tick catch-up bound discards the wall-clock debt and restarts the timeline at the
-next tick. The scheduler writes the timeline while holding the host lock. A command admitted for `next_tick` after its
-deadline is `UC_LATE`, and its admission names the sealed tick. Offline sessions report zero deadlines and a zero
+next tick. The scheduler writes the timeline while holding the host lock. `next_deadline_ns` is when `next_tick` is
+scheduled to be sealed. Admission is `UC_LATE` only once the target has actually been sealed, and the admission names
+the sealed tick. A delayed scheduler can still admit `next_tick` after that time. Offline sessions report zero deadlines and a zero
 origin.
 
 ## N1b Unreal contract
@@ -106,6 +107,10 @@ The viewer never loads it. A DLL or ABI replacement needs an editor restart.
 - **Request history.** `FUCSimRequests` keeps the driver's batches and `/sim/submit` under one bound (8,192). At the bound
   the oldest resolved requests go first: those with a terminal receipt, or never admitted. Unresolved requests are never
   dropped. A history full of unresolved requests refuses new ones, and `/sim/submit` answers `history_full`.
+  A queued driver command keeps a reserved slot from the moment it is queued, so every admitted command has a record.
+  A batch held over by busy submits stops growing at `UC_QUEUE_CAPACITY`; further samples are counted as `batch_full`.
+  On `UC_RESYNC`, an admitted request whose target tick the baseline has passed lost its receipt with the skipped
+  publications. It is resolved as `outcome_unknown`, which can be evicted, and `/sim/wait` reports it as an error.
 - **Tick hooks.** `plugins/SCBridge` adds `SCSimTickHooks.h`: a registry of `ISCSimTickHook`s and `USCSimTickSubsystem`,
   created only in game and PIE worlds when a hook is registered. It adds two game-thread tick functions that also tick
   while paused. *Latch* runs in `TG_PrePhysics` at high priority. Every `ASCVehicle` and every pawn depends on it,
@@ -120,10 +125,12 @@ The viewer never loads it. A DLL or ABI replacement needs an editor restart.
   receipts of this game's requests and refreshes the `FUCSimView` view model once per publication (`OnPublication`).
   It keeps 16 samples for display and drains the loopback sender's samples.
 - **Sample.** Records the local pawn's frame-relative pose in integer mm. The toy has no pose command, so this pose is
-  reported only. It then submits the frame's commands as one batch, including the input driver's one thrust per tick.
+  reported only. It then submits the frame's commands, including the input driver's one thrust per tick. Commands go
+  one call each, in array order, so a later command of an actor is never admitted before an earlier one.
   Targets come from `uc_schedule`, never from elapsed time: the next tick, or the one after it when that tick's deadline
-  is within 1.5 ms. A late admission, where the scheduler sealed the tick in between, is retargeted once to the tick
-  after the sealed one it reports. A batch that stays busy after 0.5 ms of retries is submitted again next frame.
+  is within 1.5 ms. A late admission, where the scheduler sealed the tick in between, is retargeted (at most
+  twice) and admitted before the next command. A call that stays busy after 0.5 ms of retries leaves the rest for the
+  next frame.
 - **Debug view.** `AUCSimDebugActor` (`uc.Sim.Debug`, `/sim/debug`) places the two bodies at the session time two ticks
   behind now. It interpolates linearly between the publications that bracket that time and never extrapolates.
 - **RPC.** The `/sim/*` routes are listed in [WP-H1](WP-H1-rpc-harness.md). `/sim/corpus` runs the corpus through the
