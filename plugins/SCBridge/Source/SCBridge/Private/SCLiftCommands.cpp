@@ -32,13 +32,13 @@ FSCLift* LiftArg(ASCVehicle* V, const TArray<FString>& Args, int32 Index = 0)
 
 void FSCViewerAutomation::RegisterLiftCommands()
 {
-    TWeakObjectPtr<USCViewerSubsystem> Weak = Owner;
-    auto Add = [&](const TCHAR* Name, const TCHAR* Help, TFunction<void(ASCVehicle*, const TArray<FString>&)> Body) {
-        Commands.Add(MakeUnique<FAutoConsoleCommand>(Name, Help, FConsoleCommandWithArgsDelegate::CreateLambda([Weak, Body](const TArray<FString>& Args) {
+    const FSCAutomationTarget Weak;
+    auto Add = [Weak](const TCHAR* Name, const TCHAR* Help, TFunction<void(ASCVehicle*, const TArray<FString>&)> Body) {
+        AddCommand(Name, Help, [Weak, Body](const TArray<FString>& Args) {
             ASCVehicle* V = Weak.IsValid() ? Weak->GetVehicle() : nullptr;
             Body(V, Args);
             if (V) V->UpdateTickEnabled();
-        })));
+        });
     };
     Add(TEXT("sc.Lift.List"), TEXT("sc.Lift.List: log every lift (LIFT_LIST) and its stops (LIFT_STOP)"), [](ASCVehicle* V, const TArray<FString>&) {
         for (int32 I = 0; V && I < V->Lifts.Num(); ++I)
