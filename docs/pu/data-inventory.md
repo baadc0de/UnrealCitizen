@@ -331,6 +331,8 @@ Show-N3Thrusters AEGS_Gladius | ConvertTo-Json
 
 ## Appendix B · Exact nested-member reproduction
 
+WP-N7 added `scviewer p4k-member <container> <member>` for these reads. Its Hurston examples cover manifest XML, the CryXmlB pivot, the ALE JSON and the landing-area SOC. [Native CLI reproduction](planet-data.md#reproduce-from-the-worktree)
+
 The helper uses the existing `target/release/scbridge.dll` `sc_p4k_read` entry point, with null archive and cache paths. Python runs isolated with bytecode writes disabled. The XML decoding follows the vendored CryXmlB header, node and attribute layout. The `.soc` calls below select the embedded CryXmlB entity list of the cited members. [SCBridge archive API](../../crates/scbridge-ffi/src/lib.rs) · [CryXmlB layout](../../vendor/StarBreaker/crates/starbreaker-cryxml/src/types.rs)
 
 ```powershell

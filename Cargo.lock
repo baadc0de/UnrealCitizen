@@ -1352,6 +1352,12 @@ dependencies = [
  "clap",
  "scviewer-core",
  "serde_json",
+ "starbreaker-3d",
+ "starbreaker-chunks",
+ "starbreaker-cryxml",
+ "starbreaker-p4k",
+ "tempfile",
+ "zip",
 ]
 
 [[package]]

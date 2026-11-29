@@ -33,3 +33,5 @@ synthetic planet data (owner, 2026-11-29); this spike decides what replaces it.
 
 A height sample grid for one region of the chosen body dumped from the archive, with the commands to reproduce it, or a
 documented reason why the data is not in the archive.
+
+[Spike results and reproduction commands](../pu/planet-data.md) include the Lorville elevation grid, its registration against shipped positions and the limits on touchdown accuracy.

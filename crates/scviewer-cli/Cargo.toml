@@ -13,8 +13,16 @@ name = "scviewer-cli"
 path = "src/compat.rs"
 
 [dependencies]
+starbreaker-p4k.workspace = true
+starbreaker-3d.workspace = true
+starbreaker-chunks = { path = "../../vendor/StarBreaker/crates/starbreaker-chunks" }
+starbreaker-cryxml = { path = "../../vendor/StarBreaker/crates/starbreaker-cryxml" }
 scviewer-core = { path = "../scviewer-core" }
 anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
