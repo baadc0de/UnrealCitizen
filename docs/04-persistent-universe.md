@@ -18,7 +18,9 @@ a rewrite.
 
 **First slice.** Spawn a ship on a space station, fly in space and in atmosphere, quantum-travel (FTL) from the station
 to the vicinity of a planet or moon, land; several players see each other; logging off and back on restores the
-character's and the ship's position and state.
+character's and the ship's position and state. Under the game direction (D21, `docs/05-game-direction.md` §10) the
+planet or moon is a generated body from a fixed seed, not a Star Citizen location, and the station is a fleet station
+(a Star Citizen station interior stands in until fleet stations exist).
 
 **Platforms.** Windows clients only (Win64, the UE 5.9 fork, D17). All six servers run headless Linux; no Unreal runs on
 a server. Determinism is gated on exactly two targets: `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`.
