@@ -688,6 +688,9 @@ name = "glam"
 version = "0.34.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "627003914c6057c9c8f0832ee4f870b5a4f599d0cfa83f4072675114860cd0ff"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "glob-match"
@@ -1367,7 +1370,9 @@ dependencies = [
  "anyhow",
  "bcdec_rs",
  "bincode",
+ "glam",
  "glob-match",
+ "gltf",
  "once_cell",
  "roxmltree",
  "self_cell",
@@ -1375,6 +1380,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "starbreaker-3d",
+ "starbreaker-chunks",
  "starbreaker-common",
  "starbreaker-cryxml",
  "starbreaker-datacore",
@@ -1384,6 +1390,8 @@ dependencies = [
  "starbreaker-wwise",
  "tar",
  "tempfile",
+ "uc-conformance",
+ "uc-pack",
 ]
 
 [[package]]
@@ -1988,6 +1996,8 @@ dependencies = [
  "serde",
  "serde_json",
  "uc-core",
+ "uc-pack",
+ "uc-rules",
  "ucsim",
 ]
 
@@ -1999,6 +2009,17 @@ dependencies = [
  "libm",
  "rand_chacha",
  "uc-protocol",
+]
+
+[[package]]
+name = "uc-pack"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bincode",
+ "blake3",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2014,7 +2035,11 @@ name = "uc-rules"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "glam",
+ "libm",
+ "serde_json",
  "uc-core",
+ "uc-pack",
  "uc-protocol",
 ]
 
@@ -2025,6 +2050,7 @@ dependencies = [
  "blake3",
  "cbindgen",
  "uc-core",
+ "uc-pack",
  "uc-protocol",
  "uc-rules",
 ]

@@ -1,0 +1,1 @@
+{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"deck","translation":[0,2,0],"extras":{"sc_physics":[{"part":0,"kind":"box","center":[0,0,0],"half_size":[1,0.25,1],"axes":[[1,0,0],[0,1,0],[0,0,1]]},{"part":1,"kind":"sphere","class":"interaction","center":[0,0,0],"radius":1}]}}]}

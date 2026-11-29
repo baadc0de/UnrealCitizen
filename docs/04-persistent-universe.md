@@ -101,7 +101,7 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
 | Function | Contract |
 | --- | --- |
 | `uc_get_api` | Stable bootstrap export; negotiates function-table size and capabilities. |
-| `uc_create` | Opaque live or offline session; validates simulation pack and rules identities; copies config. |
+| `uc_create`, `uc_create_with_pack` | Create live or offline sessions with the toy content or a supplied versioned pack. Validate rules and configured content identity before admission. [Simulation pack v1](pu/simulation-pack.md) |
 | `uc_connect` | Starts asynchronous admission; negotiated wire, rules and content identities reported through status. |
 | `uc_submit` | Non-blocking batch admission with per-command status; accepted records copied before return. |
 | `uc_read` | Copies one coherent publication since a cursor into Unreal-owned buffers. Too small: returns sizes, advances nothing. Cursor expired: resync with a full baseline. |

@@ -32,6 +32,7 @@ pub use lights::{
 mod index;
 mod options;
 mod package;
+pub mod sim_pack;
 mod archive;
 pub mod particle_params;
 mod particles;

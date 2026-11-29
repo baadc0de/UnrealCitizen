@@ -1,0 +1,8 @@
+{
+  "version":2, "export_kind":"Decomposed",
+  "root_entity":{"entity_name":"laboratory","mesh_asset":"box.glb","animations":[
+    {"name":"move","owner_entity":"shutter","sidecar":"move.json","fragments":[{"frag_tags":["raise"]}]}
+  ]},
+  "children":[{"entity_name":"shutter","parent_entity_name":"laboratory","parent_node_name":"deck","mesh_asset":"box.glb","source_transform_basis":"gltf_y_up","local_transform_sc":[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,3,0,1]],"door":{"transition_tag":"raise","is_opened":false}}],
+  "interiors":[]
+}

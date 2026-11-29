@@ -71,10 +71,14 @@ impl Shared {
 /// Opaque. The caller detaches all users before destroy.
 pub struct UcSession {
     pub(crate) shared: Arc<Shared>,
+    pub(crate) pack: Option<uc_pack::Pack>,
     workers: Vec<JoinHandle<()>>,
     rx: Mutex<Receiver<(u64, Publication)>>,
 }
 impl UcSession {
+    pub fn simulation_pack(&self) -> Option<&uc_pack::Pack> {
+        self.pack.as_ref()
+    }
     pub(crate) fn new(config: UcConfig) -> Result<Box<Self>, u32> {
         let epoch = NEXT_EPOCH
             .try_update(SeqCst, SeqCst, |n| n.checked_add(1))
@@ -97,6 +101,7 @@ impl UcSession {
         let mut session = Box::new(Self {
             shared,
             workers: vec![],
+            pack: None,
             rx: Mutex::new(rx),
         });
         if config.mode == UC_LIVE {

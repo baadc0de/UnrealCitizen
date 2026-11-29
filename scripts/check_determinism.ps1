@@ -1,4 +1,4 @@
-# Compare every ordered bot output line, including both identities and the summary.
+# Compare every ordered bot output line, including pack identities, contact probes and tick witnesses.
 [CmdletBinding()]
 param()
 

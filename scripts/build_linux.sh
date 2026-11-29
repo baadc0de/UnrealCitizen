@@ -8,7 +8,7 @@ export CARGO_ENCODED_RUSTFLAGS=-Ctarget-cpu=x86-64
 unset RUSTUP_TOOLCHAIN
 export PATH="$HOME/.cargo/bin:$PATH"
 target=x86_64-unknown-linux-gnu
-packages=(uc-protocol uc-core uc-rules ucsim uc-conformance uc-bot)
+packages=(uc-pack uc-protocol uc-core uc-rules ucsim uc-conformance uc-bot)
 mkdir -p "$dest/crates" "$CARGO_TARGET_DIR"
 for path in "$dest" "$CARGO_TARGET_DIR"; do
     case $(findmnt -n -o FSTYPE -T "$path") in

@@ -4,6 +4,7 @@ use uc_rules::Toy;
 
 pub const UC_ABI_VERSION: u32 = 2;
 pub const UC_CAP_GRANTS: u64 = 16;
+pub const UC_CAP_PACK: u64 = 32;
 pub const UC_SEAT: u32 = 1;
 pub const UC_DOOR: u32 = 2;
 pub const UC_PAD: u32 = 3;

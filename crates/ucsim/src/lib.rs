@@ -171,6 +171,12 @@ pub struct UcApi {
         request_id: u64,
         out: *mut UcGrantView,
     ) -> u32,
+    pub create_with_pack: unsafe extern "C" fn(
+        config: *const UcConfig,
+        bytes: *const u8,
+        len: u32,
+        out: *mut *mut UcSession,
+    ) -> u32,
 }
 
 /// Negotiate UC_ABI_VERSION. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
@@ -203,7 +209,8 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
                 | UC_CAP_LIVE
                 | UC_CAP_LOOPBACK
                 | UC_CAP_CORPUS
-                | UC_CAP_GRANTS,
+                | UC_CAP_GRANTS
+                | UC_CAP_PACK,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,
@@ -221,6 +228,7 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
             registrar_destroy: uc_registrar_destroy,
             grant_submit: uc_grant_submit,
             grant_read: uc_grant_read,
+            create_with_pack: uc_create_with_pack,
         };
         unsafe {
             ptr::copy_nonoverlapping((&raw const api).cast::<u8>(), out.cast::<u8>(), size);
@@ -239,18 +247,49 @@ pub unsafe extern "C" fn uc_create(config: *const UcConfig, out: *mut *mut UcSes
     guard(|| unsafe {
         write(out, ptr::null_mut())?;
         let cfg = record(config)?;
-        let toy = UcConfig::toy();
-        if cfg.rules_version != toy.rules_version
-            || cfg.rules_digest != toy.rules_digest
-            || cfg.pack_digest != toy.pack_digest
-        {
-            return Err(UC_INCOMPATIBLE);
-        }
-        if !matches!(cfg.mode, UC_OFFLINE | UC_LIVE) {
-            return Err(UC_UNSUPPORTED);
-        }
-        let handle = UcSession::new(cfg)?;
-        write(out, Box::into_raw(handle))
+        write(out, Box::into_raw(create_session(cfg, None)?))
+    })
+}
+
+fn create_session(
+    cfg: UcConfig,
+    content: Option<(uc_pack::Pack, uc_pack::Digest)>,
+) -> Result<Box<UcSession>, u32> {
+    let toy = UcConfig::toy();
+    let expected = content
+        .as_ref()
+        .map(|(_, d)| *d.as_bytes())
+        .unwrap_or(toy.pack_digest);
+    if cfg.rules_version != toy.rules_version
+        || cfg.rules_digest != toy.rules_digest
+        || cfg.pack_digest != expected
+    {
+        return Err(UC_INCOMPATIBLE);
+    }
+    if !matches!(cfg.mode, UC_OFFLINE | UC_LIVE) {
+        return Err(UC_UNSUPPORTED);
+    }
+    let mut session = UcSession::new(cfg)?;
+    session.pack = content.map(|(p, _)| p);
+    Ok(session)
+}
+
+/// Create a session using the supplied simulation content. The caller may release the input after return.
+///
+/// # Safety
+/// The config and output follow uc_create's contract. The byte array must be readable for len bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_create_with_pack(
+    config: *const UcConfig,
+    bytes: *const u8,
+    len: u32,
+    out: *mut *mut UcSession,
+) -> u32 {
+    guard(|| unsafe {
+        write(out, ptr::null_mut())?;
+        let cfg = record(config)?;
+        let content = uc_pack::Pack::decode(input(bytes, len)?).map_err(|_| UC_INCOMPATIBLE)?;
+        write(out, Box::into_raw(create_session(cfg, Some(content))?))
     })
 }
 
@@ -632,7 +671,7 @@ const _: () = {
     assert!(size_of::<UcStatus>() == 72);
     assert!(size_of::<UcSendSample>() == 32);
     assert!(size_of::<UcCorpusTick>() == 80);
-    assert!(size_of::<UcApi>() == 272);
+    assert!(size_of::<UcApi>() == 280);
     assert!(std::mem::offset_of!(UcApi, create) == 144);
     assert!(std::mem::offset_of!(UcCommandHeader, entity) == 16);
 };

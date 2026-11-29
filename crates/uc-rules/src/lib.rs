@@ -3,6 +3,7 @@
 //! in admission order, including requests made by the second body.
 #![forbid(unsafe_code)]
 pub mod grants;
+pub mod contact;
 use uc_core::{
     executor::{Executor, TICK_HZ},
     quantize::Quantized,
