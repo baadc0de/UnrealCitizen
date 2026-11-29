@@ -14,6 +14,11 @@ Added on 2026-11-20 for the mobiGlas ship features: WP-M1 (Ship Link) and WP-M2 
 
 Added on 2026-11-26 for ground truth from the real game: WP-Q2 (game reference capture by computer use).
 
+Added on 2026-11-29 for the persistent-universe pivot (D20, `docs/04-persistent-universe.md`), Phase 0: WP-N1 (`ucsim`
+session ABI), WP-N2 (Windows/Linux determinism), WP-N3 (flight and frame data inventory), WP-N4 (walking aboard
+spike), WP-N5 (fenced grants), WP-N6 (simulation pack and contact), WP-N7 (planet data spike). WP-N0 is the plan record
+itself.
+
 Common preamble every agent receives:
 
 > You are working in `/home/baadc0de/Development/baadc0de/SC_UE_ModelViewer`.
