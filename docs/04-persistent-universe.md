@@ -1,6 +1,6 @@
 # Persistent universe — architecture and plan
 
-Status: **Phase 0 in progress** (2026-11-29). WP-N1a implements the local Rust simulation session. Decision record: D20 in `docs/02-implementation-plan.md`. Phase 0 work
+Status: **Phase 0 in progress** (2026-11-29). WP-N1a implements the local Rust simulation session; WP-N1b runs it in the UnrealCitizen game (`viewer/verification/WP-N1.md`). Decision record: D20 in `docs/02-implementation-plan.md`. Phase 0 work
 packages: WP-N1 … WP-N7 (`docs/work-packages/`).
 
 UnrealCitizen pivots from a single-player game to a **multiplayer persistent universe (PU)**. Parts of the owner's
@@ -131,7 +131,7 @@ into UObjects, Unreal mutating sim state, Chaos answering a canonical query, Unr
 allocators, or native C layout used as a signed network format.
 
 **Clock and frame.** One Rust scheduler owns ticks; transport has its own send deadlines; stale-input expiry, bounded
-catch-up and lease loss after suspension are defined. No fixed latency promise. Two tick hooks: latch one publication in
+catch-up and lease loss after suspension are defined. No fixed latency promise. Live deadlines sleep on the high-resolution timer, independent of the process's system timer resolution (N1b). Two tick hooks: latch one publication in
 `TG_PrePhysics` ahead of vehicle, seat, lift and character movement; sample the final frame-relative capsule pose in
 `TG_PostPhysics`, before the camera manager updates (`Engine/Source/Runtime/Engine/Private/LevelTick.cpp:1752-1849`).
 
