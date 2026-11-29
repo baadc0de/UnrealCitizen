@@ -103,6 +103,14 @@ FSCViewerAutomation::FSCViewerAutomation(USCViewerSubsystem& InOwner) : Owner(&I
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT loaded file=%s steps=%d"), *ScriptFile, Script.Num());
     }
     if (IsRunningCommandlet()) return; // headless hosts call the subsystem directly; one console registration
+    // One registration per process (WP-N1b): a second game instance (two PIE clients in one editor) would register the
+    // same names, receive the first instance's objects, and unregister them again after the first had deleted them. The
+    // commands stay bound to the instance that registered them.
+    if (IConsoleManager::Get().FindConsoleObject(TEXT("sc.Load"), false))
+    {
+        UE_LOG(LogSCViewerAutomation, Log, TEXT("sc.* console commands already registered by another game instance"));
+        return;
+    }
     TWeakObjectPtr<USCViewerSubsystem> Weak = &InOwner;
     Commands.Add(MakeUnique<FAutoConsoleCommand>(TEXT("sc.Load"), TEXT("sc.Load <entity>: load with the current view options"),
         FConsoleCommandWithArgsDelegate::CreateLambda([Weak](const TArray<FString>& Args) {
