@@ -409,59 +409,107 @@ FString ASCVehicle::ExecuteDoorOrder(int32 Index, ESCShipDoorAction Action, FNam
 FString ASCVehicle::OrderShipDoor(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
                                   TFunction<void(const FString& Result)> OnOutcome)
 {
-    if (const FString Refusal = DoorOrderRefusal(Index, Action, Actor, LocalUse); !Refusal.IsEmpty())
-    {
-        if (OnOutcome) OnOutcome(Refusal);
-        return Refusal;
-    }
+    // An order behind a pending one is checked when its turn comes, against the state the orders before it leave (an
+    // open after an unlock).
+    if (!DoorGrants.Contains(Index))
+        if (const FString Refusal = DoorOrderRefusal(Index, Action, Actor, LocalUse); !Refusal.IsEmpty())
+        {
+            if (OnOutcome) OnOutcome(Refusal);
+            return Refusal;
+        }
     return RequestDoorGrant(Index, Action, Actor, LocalUse, MoveTemp(OnOutcome), true);
 }
 
 FString ASCVehicle::RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
                                      TFunction<void(const FString&)> OnOutcome, bool bCheck)
 {
+    // An order behind a pending one waits its turn (the same action as the last queued joins it).
+    if (TArray<FDoorGrant>* Queue = DoorGrants.Find(Index))
+    {
+        if (Queue->Last().Action == Action)
+        {
+            if (OnOutcome) Queue->Last().Waiters.Add(MoveTemp(OnOutcome));
+            return {};
+        }
+        FDoorGrant& Next = Queue->AddDefaulted_GetRef();
+        Next.Action = Action;
+        Next.Actor = Actor;
+        Next.LocalUse = LocalUse;
+        Next.bCheck = bCheck;
+        if (OnOutcome) Next.Waiters.Add(MoveTemp(OnOutcome));
+        return {};
+    }
     // Nothing to change: no grant (the door is already where the order wants it).
     const bool bLockOrder = Action == ESCShipDoorAction::Lock || Action == ESCShipDoorAction::Unlock;
-    const bool bOpen = bLockOrder ? IsDoorOpen(Index) : Action == ESCShipDoorAction::Open;
-    const bool bLocked = bLockOrder ? Action == ESCShipDoorAction::Lock : IsDoorLocked(Index);
-    if (!DoorGrants.Contains(Index) && (bLockOrder ? IsDoorLocked(Index) == bLocked : IsDoorOpen(Index) == bOpen))
+    if (bLockOrder ? IsDoorLocked(Index) == (Action == ESCShipDoorAction::Lock) : IsDoorOpen(Index) == (Action == ESCShipDoorAction::Open))
     {
         if (OnOutcome) OnOutcome(FString());
         return {};
     }
-    if (FDoorGrant* Waiting = DoorGrants.Find(Index))
-    {
-        if (Waiting->Action != Action)
-        {
-            if (OnOutcome) OnOutcome(TEXT("Door order pending"));
-            return TEXT("Door order pending");
-        }
-        if (OnOutcome) Waiting->Waiters.Add(MoveTemp(OnOutcome));
-        return {};
-    }
-    FDoorGrant& Grant = DoorGrants.Add(Index);
+    FDoorGrant& Grant = DoorGrants.Add(Index).AddDefaulted_GetRef();
     Grant.Action = Action;
+    Grant.Actor = Actor;
+    Grant.LocalUse = LocalUse;
+    Grant.bCheck = bCheck;
     if (OnOutcome) Grant.Waiters.Add(MoveTemp(OnOutcome));
-    // Inline: the immediate arbiter decides inside Write, and the order's own result is the call's.
+    // The immediate arbiter decides inside the call: the order's own result is the call's.
+    const TOptional<FString> Inline = IssueDoorGrant(Index);
+    return Inline.IsSet() ? Inline.GetValue() : FString();
+}
+
+TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
+{
+    TArray<FDoorGrant>* Queue = DoorGrants.Find(Index);
+    TOptional<FString> First; // the result of the first order handled here, when it is decided inside this call
+    // Orders refused or already satisfied by the state the earlier ones left are answered without a grant.
+    while (Queue && !Queue->IsEmpty() && !(*Queue)[0].bInFlight)
+    {
+        const FDoorGrant& Head = (*Queue)[0];
+        const bool bLockHead = Head.Action == ESCShipDoorAction::Lock || Head.Action == ESCShipDoorAction::Unlock;
+        FString Answer = Head.bCheck ? DoorOrderRefusal(Index, Head.Action, Head.Actor, Head.LocalUse) : FString();
+        const bool bSatisfied = Answer.IsEmpty() &&
+            (bLockHead ? IsDoorLocked(Index) == (Head.Action == ESCShipDoorAction::Lock) : IsDoorOpen(Index) == (Head.Action == ESCShipDoorAction::Open));
+        if (Answer.IsEmpty() && !bSatisfied) break;
+        const FDoorGrant Done = Head;
+        Queue->RemoveAt(0);
+        if (!First.IsSet()) First = Answer;
+        if (Queue->IsEmpty()) DoorGrants.Remove(Index);
+        for (const TFunction<void(const FString&)>& W : Done.Waiters) W(Answer);
+        Queue = DoorGrants.Find(Index);
+    }
+    if (!Queue || Queue->IsEmpty() || (*Queue)[0].bInFlight) return First;
+    (*Queue)[0].bInFlight = true;
+    // The target from the state the orders before it left (a queued open after an unlock opens the unlocked door).
+    const ESCShipDoorAction Action = (*Queue)[0].Action;
+    const bool bLockOrder = Action == ESCShipDoorAction::Lock || Action == ESCShipDoorAction::Unlock;
+    const bool bOpen = bLockOrder ? IsDoorOpen(Index) : Action == ESCShipDoorAction::Open;
+    const bool bLocked = bLockOrder ? Action == ESCShipDoorAction::Lock : IsDoorLocked(Index);
     const TSharedRef<TOptional<FString>> Inline = MakeShared<TOptional<FString>>();
     const TSharedRef<bool> bReturned = MakeShared<bool>(false);
-    ISCArbiter& Arbiter = SCGrants::For(this);
     const FSCGrantKey Key{ESCGrantKind::Door, SCGrants::DoorId(*this, Index)};
-    Arbiter.Write(Key, SCGrants::DoorValue(bOpen, bLocked),
-                  [Weak = TWeakObjectPtr<ASCVehicle>(this), Index, Action, Actor, LocalUse, bCheck, Inline, bReturned, Key](const FSCGrantOutcome& O) {
-                      ASCVehicle* Self = Weak.Get();
-                      if (!Self) return;
-                      FDoorGrant Done;
-                      Self->DoorGrants.RemoveAndCopyValue(Index, Done);
-                      const FString Result = O.bGranted ? Self->ExecuteDoorOrder(Index, Action, Actor, LocalUse, bCheck) : FString(TEXT("Door in use"));
-                      if (!O.bImmediate)
-                          UE_LOG(LogTemp, Display, TEXT("DOOR_GRANT door=%d id=%016llx action=%d granted=%d epoch=%llu tick=%llu result=\"%s\""), Index,
-                                 (unsigned long long)Key.Id, int32(Action), O.bGranted, (unsigned long long)O.Epoch, (unsigned long long)O.Tick, *Result);
-                      if (!*bReturned) *Inline = Result;
-                      for (const TFunction<void(const FString&)>& W : Done.Waiters) W(Result);
-                  });
+    SCGrants::For(this).Write(Key, SCGrants::DoorValue(bOpen, bLocked), [Weak = TWeakObjectPtr<ASCVehicle>(this), Index, Inline, bReturned, Key](const FSCGrantOutcome& O) {
+        ASCVehicle* Self = Weak.Get();
+        TArray<FDoorGrant>* Q = Self ? Self->DoorGrants.Find(Index) : nullptr;
+        if (!Q || Q->IsEmpty()) return;
+        const FDoorGrant Done = (*Q)[0];
+        Q->RemoveAt(0);
+        const FString Result = O.bGranted ? Self->ExecuteDoorOrder(Index, Done.Action, Done.Actor, Done.LocalUse, Done.bCheck) : FString(TEXT("Door in use"));
+        if (!O.bImmediate)
+            UE_LOG(LogTemp, Display, TEXT("DOOR_GRANT door=%d id=%016llx action=%d granted=%d epoch=%llu tick=%llu result=\"%s\" queued=%d"), Index,
+                   (unsigned long long)Key.Id, int32(Done.Action), O.bGranted, (unsigned long long)O.Epoch, (unsigned long long)O.Tick, *Result,
+                   Q->Num());
+        if (!*bReturned) *Inline = Result;
+        const bool bLast = Q->IsEmpty();
+        if (bLast) Self->DoorGrants.Remove(Index);
+        // Granted but refused when it came to move (the state changed in the round trip): the resource keeps what the door
+        // shows, so no other instance presents a target this one did not take.
+        if (O.bGranted && !Result.IsEmpty() && bLast && !O.bImmediate)
+            SCGrants::For(Self).Write(Key, SCGrants::DoorValue(Self->IsDoorOpen(Index), Self->IsDoorLocked(Index)), [](const FSCGrantOutcome&) {});
+        for (const TFunction<void(const FString&)>& W : Done.Waiters) W(Result);
+        if (Self->DoorGrants.Contains(Index)) Self->IssueDoorGrant(Index); // the next order, from the state this one left
+    });
     *bReturned = true;
-    return Inline->IsSet() ? Inline->GetValue() : FString();
+    return First.IsSet() ? First : *Inline;
 }
 
 bool ASCVehicle::ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked)
