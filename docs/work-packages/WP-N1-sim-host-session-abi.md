@@ -37,6 +37,10 @@ lifetime and failure policy. Phase 0 of D20; gates **Scheduling** and **Lifetime
    their own); `TG_PrePhysics` latch and `TG_PostPhysics` sampler through SCBridge extension points; a debug actor that
    renders the toy bodies; RPC extension routes `submit`, `wait` (receipt or tick) and `state` (hashes).
 5. Panic policy: every C entry catches panics; a worker panic stops output and sets a terminal error in `uc_status`.
+6. A **loopback test sender**: a session worker that emits a publication-sized message at 20 Hz to a local UDP sink
+   (or an in-process timestamped channel), so the Scheduling gate can measure send cadence before real networking exists.
+7. A corpus runner entry point (offline session, `uc_step` over an input log) that WP-N2's corpus can drive through the
+   DLL, in the editor and in a packaged game.
 
 ## Tests (failing first)
 
@@ -47,12 +51,17 @@ lifetime and failure policy. Phase 0 of D20; gates **Scheduling** and **Lifetime
 ## Verification (paste commands and output in the PR)
 
 - **Scheduling gate:** on the development machine, timestamp input sample → admission → apply tick → publication →
-  display; inject 100 ms and 250 ms game-thread-only stalls; the sim keeps ticking (and, once networking exists, sending);
-  report p50/p95/p99/max of tick lateness and bridge time; **≤ 1 ms p99 game-thread bridge cost**.
+  display; inject 100 ms and 250 ms game-thread-only stalls; the sim keeps ticking and the loopback test sender keeps
+  its 20 Hz cadence; report p50/p95/p99/max of tick lateness, send interval and bridge time; **≤ 1 ms p99 game-thread
+  bridge cost**. Real network sends are re-measured in Phase 2.
+- **Replay gate, DLL half** (needs WP-N2's corpus): the corpus run through `ucsim.dll` in the editor gives the same
+  hashes and receipts as the Windows and Linux runs of WP-N2; repeat in a packaged game when packaging is done.
 - **Lifetime gate:** repeated PIE, map travel, end-PIE and editor restart leave no surviving workers, no cross-session
   state and no torn views; thread count and memory high-water recorded. The packaged-game half of this gate needs a
   packaged Development and Shipping build: **ask the owner before packaging.**
 
 ## Out of scope
 
-Networking (iroh), leases, persistence, real flight rules (Phase 1), Linux builds (WP-N2).
+Networking (iroh), leases, persistence, real flight rules (Phase 1), Linux builds (WP-N2), grants (WP-N5).
+
+Dependencies: none to start; the DLL half of the Replay gate waits for WP-N2's corpus.

@@ -21,8 +21,12 @@ D20; gate **Replay** (`docs/04-persistent-universe.md` §6), together with WP-N1
    own filesystem and builds with a Linux `CARGO_TARGET_DIR` there (not `./target`, not `/mnt/c` for the target dir).
 3. A UnrealCitizen conformance corpus for the toy ruleset of WP-N1, growing with every rule: input logs and expected
    per-tick hashes; a comparator that names the first divergent entity, field, tick, build and flags.
-4. A local check that runs the corpus on Windows and in Arch and compares (`scripts/check_determinism.ps1`). CI is not
+4. `crates/uc-bot`: the **offline bot**, a headless Rust binary that runs the corpus through the same canonical crates
+   with an injected clock, on both targets. (The real-time bot that speaks the network path comes in Phase 3.)
+5. A local check that runs the corpus on Windows and in Arch and compares (`scripts/check_determinism.ps1`). CI is not
    required in Phase 0; record what a CI job would need.
+
+Dependencies: steps 1–2 start at once; the corpus (3–5) needs WP-N1's toy ruleset in `uc-rules`.
 
 ## Verification (paste in the PR)
 
@@ -33,4 +37,4 @@ D20; gate **Replay** (`docs/04-persistent-universe.md` §6), together with WP-N1
 
 ## Out of scope
 
-Networking, persistence, Unreal (WP-N1 runs the packaged-DLL half of the Replay gate).
+Networking, persistence, Unreal (WP-N1 runs the DLL half of the Replay gate, editor then packaged).

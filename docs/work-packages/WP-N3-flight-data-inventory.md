@@ -29,7 +29,7 @@ Phase 0 of D20. Research only: no production code, no constants committed.
   suggests), one station and one body; game-derived numbers in the document are allowed as citations of record
   values, not as constants for code.
 - A recommendation of station, body and ships for the slice, with reasons; **the owner chooses**.
-- Register review: for each provisional Orrery value (1 mm, 1 mm/s, 60 Hz / 20 Hz, 128 m cells), what the data implies
+- Register review (input to the Phase 0 exit review, `docs/04-persistent-universe.md` §6): for each provisional Orrery value (1 mm, 1 mm/s, 60 Hz / 20 Hz, 128 m cells), what the data implies
   (for example the time a ship at SCM, boost and quantum speed takes to cross a 128 m cell). The owner expects the cell
   size to be the hardest fit; propose per-frame-kind or per-speed-band alternatives.
 

@@ -16,7 +16,8 @@ synthetic planet data (owner, 2026-11-29); this spike decides what replaces it.
 ## Rules
 
 - Read the files the game ships; no memory reading, injection or debugging of the running game.
-- Game-derived exports stay in `./out/`; nothing game-derived enters git.
+- Archives and generated game-derived exports (dumps, height grids, images) stay in `./out/` and never enter git.
+  Written findings and cited record names, paths and values in documentation are allowed (as in WP-N3).
 
 ## Scope
 

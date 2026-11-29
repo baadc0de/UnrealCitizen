@@ -24,6 +24,9 @@ in Rust (§2.2).
 3. Scripted ship motion up to 500 m/s with 5°/s roll, once in open space and once 200 m above the synthetic terrain and
    past the synthetic station; a matched stationary control run.
 4. A second view (second PIE client or a recorded observer) that places the walker from its frame-local pose.
+5. A scripted **frame switch** fixture owned by this spike: the walker steps from the ship deck onto the synthetic
+   station deck (or back) while the ship is docked; a spike-local frame id and pose epoch increment at the switch, and
+   pose samples carry the epoch, so stale samples from the old frame can be counted. (WP-N5 owns the real grant path.)
 
 ## Verification (pass, all of)
 
@@ -34,7 +37,11 @@ in Rust (§2.2).
   shadow or terrain discontinuity in captured frames.
 - The observer sees the walker within 50 mm of the sender's frame-local pose.
 
-Any failure: record it and recommend the capsule-motor path; do not tune past the gate.
+Any failure: record it and recommend the capsule-motor path; do not tune past the gate. **A documented failure is a
+valid Phase 0 verdict** (`docs/04-persistent-universe.md` §6): it selects the Rust capsule motor as a Phase 1 work
+package. Write the verdict and its measurements to `viewer/verification/WP-N4.md` or the PR description.
+
+Dependencies: none (scripted ship motion; no `ucsim` needed).
 
 ## Out of scope
 

@@ -44,9 +44,10 @@ authority change through a lease.
 
 ### 2.1 Persistence
 
-`persistd` with **FoundationDB from Phase 2** (owner, 2026-11-29). `persistd` refuses to hold authority without FDB
-(`orrery_persistd/src/bin/persistd.rs:1062`), and its lease registrar lives inside its cell actors, so the arbiter and
-the store are one component. Phase 2: one FDB process on box 1. Phase 4: FDB triple redundancy across the three NVMe
+`persistd` with **FoundationDB from Phase 2** (owner, 2026-11-29). `persistd` requires FDB for authority by default and
+in any production deployment; its only exception is the explicit `--allow-volatile-leases` flag "for local development
+or tests" (`orrery_persistd/src/bin/persistd.rs:1062-1064`). Its lease registrar lives inside its cell actors, so the
+arbiter and the store are one component. Phase 2: one FDB process on box 1. Phase 4: FDB triple redundancy across the three NVMe
 boxes, so an acknowledged exclusive action survives losing any one storage host. Fallback if that gate fails:
 PostgreSQL behind `persistd`'s existing store traits (`LeaseStore`, `FenceStore`, `CheckpointStore`,
 `IntentExecutor`), never a second arbiter.
@@ -137,16 +138,21 @@ publication. `ucsim.dll` ships with the packaged game (unlike `scbridge.dll`) an
 Orrery code enters UnrealCitizen as **copied directories** in `crates/`, never as a submodule: only what a work
 package needs, when it needs it, after checking it is relevant. Each copied file keeps the MIT notice and a header
 naming its origin (`orrery afc8eef`, original path). **No Orrery limit or assumption is carried over quietly**: each is
-reviewed against UnrealCitizen assets, Star Citizen data, and the owner. Values marked *provisional* enter Phase 0 as
-they are (owner, 2026-11-29) and get their final review at the Phase 0 gate.
+reviewed against UnrealCitizen assets, Star Citizen data, and the owner. The owner accepted provisional adoption for
+Phase 0 (2026-11-29: "I accept provisional adoption of orrery assumptions", answering a question that named 1 mm,
+1 mm/s, 64-bit positions, 60 Hz ticks and 128 m cells). Values marked *provisional* enter Phase 0 as they are; the
+four named values carry that decision directly, the others the general acceptance. Every provisional value gets a
+final disposition (adopt, replace or defer, with the evidence) at the Phase 0 exit review (§6), signed off by the owner.
 
 | Orrery value | Where (Orrery) | Check against | Status |
 | --- | --- | --- | --- |
-| Position lattice 1 mm, `i64` per axis | `orrery_core/src/quantize.rs:14-40` | Range is ample; is 1 mm enough for gear contact and seat sockets? | provisional |
-| Velocity lattice 1 mm/s | `quantize.rs:24` | Ship SCM/boost and quantum speeds from DataCore; slow docking | provisional |
+| Position lattice 1 mm, `i64` per axis | `orrery_core/src/quantize.rs:14-40` | Range is ample; is 1 mm enough for gear contact and seat sockets? | provisional (named) |
+| Velocity lattice 1 mm/s | `quantize.rs:24` | Ship SCM/boost and quantum speeds from DataCore; slow docking | provisional (named) |
 | Orientation, angular rate quanta | interiors spike (yaw only) | Flight-controller angular limits; full 3-axis orientation | new design |
-| 60 Hz tick, 20 Hz sends | Orrery R10, D16 | Flight feel at the game's speeds; uplink budget | provisional |
-| 128 m interest cells, 27-cell neighbourhood, 24 high-rate entities, 1–4 Hz proxies | `orrery_protocol/src/cell.rs:58`, `orrery_spatial/src/config.rs:40-46` | Sized for a 1 km arena; ships cross a cell in under a second; **owner expects this to be the hardest fit** | provisional |
+| 60 Hz tick | Orrery R10 | Flight feel at the game's speeds | provisional (named) |
+| 20 Hz sends | Orrery D16 | Uplink budget; whether quantum and parked states need any rate | provisional (general) |
+| 128 m interest cells | `orrery_protocol/src/cell.rs:58` | Sized for a 1 km arena; ships cross a cell in under a second; **owner expects this to be the hardest fit** | provisional (named) |
+| 27-cell neighbourhood, 24 high-rate entities, 1–4 Hz proxies | `orrery_spatial/src/config.rs:40-46` | Interest at station, space and planet scales | provisional (general) |
 | Lease TTL 10 s; rollback window 150 ms | `orrery_persistd/src/lease.rs:25,38` | Pilot disconnect during descent | owner |
 | ≤ 1 Mbit/s uplink per player | Orrery P1 criterion | Minimum player connection | owner |
 | Mesh ≤ 8, interest mesh ≤ 32, field host above | Orrery D6 | Crowd cap per hub | owner |
@@ -174,7 +180,7 @@ Each phase ends at a measured gate; the next is not started until it passes.
 
 | Phase | Scope | Gate (summary) |
 | --- | --- | --- |
-| 0 | Feasibility: WP-N1 … WP-N7 | The six boundary gates below, the data inventory, the walking verdict |
+| 0 | Feasibility: WP-N1 … WP-N7 | The six boundary gates below, the data inventory, the walking verdict, and the exit review |
 | 1 | Single player on the canonical core: entity registry by persistent id, typed flight data, 6-DOF space flight, pad spawn, quantum leg, atmosphere, landing on one body | Station → quantum → land → walk out; replay hashes equal on Windows and Linux; data-matched acceleration and top speed |
 | 2 | First slice: ≤ 8 peers, persistent (`ucnet` session layer, `persistd` + one FDB, identity, coordinator, relay) | Full trip on mixed NATs; kill -9 keeps acknowledged events; one winner per contested seat or pad; frame crossings committed once; claim-to-grant p95 ≤ 150 ms |
 | 3 | 32 per area, interest mesh, witnessing in shadow, NPC bot swarm | 32 real-socket peers for an hour, p95 uplink ≤ 1 Mbit/s; ≥ 100 honest hours with zero false positives |
@@ -183,14 +189,15 @@ Each phase ends at a measured gate; the next is not started until it passes.
 
 **Phase 0 gates** (from the boundary review):
 
-1. **Replay.** The same UnrealCitizen corpus gives identical hashes and receipts in the packaged Win64 DLL, Linux
-   service code and the offline bot; incompatible versions are rejected before play.
-2. **Scheduling.** Authority keeps ticking and sending through 100 and 250 ms game-thread stalls; ≤ 1 ms p99 bridge cost
-   on the game thread.
-3. **Walking.** ≤ 1 cm p99 extra error against a stationary control; zero stale-epoch applications.
-4. **Contact.** Zero disagreements between Unreal and Linux on scripted contact outcomes for two real assets.
-5. **Lifetime.** Repeated PIE, travel and teardown leave no cross-session state, torn views or surviving workers.
-6. **Authority.** Two clients racing for a seat and a pad give one winner and one receipt.
+| Gate | Pass condition | Owner |
+| --- | --- | --- |
+| 1. **Replay** | The same UnrealCitizen corpus gives identical hashes and receipts in the Win64 DLL (editor, then packaged), the Linux build and the offline bot (`uc-bot`); incompatible versions are rejected before play | WP-N2 (corpus, Linux, `uc-bot`), WP-N1 (DLL run) |
+| 2. **Scheduling** | The sim keeps ticking, and the Phase 0 loopback test sender keeps its 20 Hz send cadence, through 100 and 250 ms game-thread stalls; ≤ 1 ms p99 bridge cost on the game thread. Real network sends are re-measured in Phase 2 | WP-N1 |
+| 3. **Walking** | ≤ 1 cm p99 extra error against a stationary control; zero stale-epoch applications on the spike's scripted frame switch. **A documented failure is also a valid Phase 0 verdict**: it selects the Rust capsule motor, which becomes a Phase 1 work package. Slice 1 seats players while a ship is under way, so neither outcome blocks Phase 1 | WP-N4 |
+| 4. **Contact** | Zero disagreements between Unreal and Linux on scripted contact outcomes for two real assets | WP-N6 |
+| 5. **Lifetime** | Repeated PIE, travel and teardown leave no cross-session state, torn views or surviving workers; the packaged half runs when the owner asks for packaging | WP-N1 |
+| 6. **Authority** | Two clients racing for a seat, a pad and a Garage retrieval give one winner and one receipt each, through the shared test registrar; the arbitration corpus agrees on Linux | WP-N5 |
+| **Exit review** | Each provisional value in §4 has a recorded disposition (adopt, replace, defer) with its evidence, using WP-N3's data review; the owner signs off; WP-N3's station, body and ship choice is made | Orchestrator, owner |
 
 Phase 0 working rules (owner, 2026-11-29): the Linux side runs under WSL2 (`archlinux` distribution); prep runs freely,
 packaging only on the owner's request; synthetic planet data is acceptable in Phase 0, followed by the planet-data
