@@ -14,6 +14,8 @@ pub enum Resource {
     FlightControl(u64),
     ContactGroup(u64),
     Pose(u64),
+    /// A lift carriage (N5b): its floor calls and the doors it drives move under one grant.
+    Lift(u64),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,6 +27,9 @@ pub enum Action {
     /// The holder extends its lease by one TTL from the sealed tick under its current fence (N5b). The epoch is
     /// unchanged. A pilot seat renews its flight-control lease with it.
     Renew,
+    /// One atomic fenced write of an unheld resource's value (N5b: a door's target): granted only at the current
+    /// epoch, which it advances, so a stale writer loses.
+    Set(i64),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -251,7 +256,8 @@ impl Grants {
                 }
                 self.poses.entry(actor).or_default().install(id, seat.ship);
             }
-            Resource::Door(id) | Resource::Pad(id) | Resource::Garage(id) if id != 0 => {}
+            Resource::Door(id) | Resource::Pad(id) | Resource::Garage(id) | Resource::Lift(id)
+                if id != 0 => {}
             _ => return false,
         }
         self.leases
@@ -281,6 +287,21 @@ impl Grants {
         true
     }
 
+    fn set(&mut self, target: Resource, value: i64) -> bool {
+        let (Resource::Door(id) | Resource::Pad(id) | Resource::Garage(id) | Resource::Lift(id)) =
+            target
+        else {
+            return false;
+        };
+        if id == 0 || !self.lease(target).available() {
+            return false;
+        }
+        let lease = self.leases.entry(target).or_default();
+        lease.epoch += 1;
+        lease.value = value;
+        true
+    }
+
     pub fn epoch(&self, target: Resource) -> u64 {
         match target {
             Resource::Pose(actor) => self.pose(actor).epoch,
@@ -304,6 +325,7 @@ impl Grants {
         }
         match r.action {
             Action::Claim => self.claim(r.actor, r.target),
+            Action::Set(value) => self.set(r.target, value),
             _ if self.lease(r.target).holder != r.actor => false,
             Action::Release if !matches!(r.target, Resource::FlightControl(_)) => {
                 self.release(r.target);

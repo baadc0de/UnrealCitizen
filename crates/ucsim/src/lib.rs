@@ -216,7 +216,9 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
                 | UC_CAP_PACK
                 | UC_CAP_SCHEDULE
                 | UC_CAP_RENEW
-                | UC_CAP_SEAT_CATALOG,
+                | UC_CAP_SEAT_CATALOG
+                | UC_CAP_SET
+                | UC_CAP_LIFT,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,

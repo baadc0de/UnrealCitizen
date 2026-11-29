@@ -237,3 +237,57 @@ fn seats_registered_later_join_the_catalog_and_conflicts_are_refused() {
     );
     assert_eq!(g.lease(SHIP).holder, 1);
 }
+
+#[test]
+fn a_lift_is_one_claimable_resource_with_a_fenced_target() {
+    let lift = Resource::Lift(5);
+    let mut g = Grants::new([]).unwrap();
+    assert!(g.decide(request(1, 1, lift, 0, Action::Claim)).granted);
+    assert!(!g.decide(request(2, 1, lift, 0, Action::Claim)).granted);
+    // The holder sets the carriage's target stop under its fence; another actor cannot.
+    assert!(g.decide(request(1, 2, lift, 1, Action::Use(3))).granted);
+    assert!(!g.decide(request(2, 2, lift, 1, Action::Use(1))).granted);
+    assert_eq!((g.lease(lift).holder, g.lease(lift).value), (1, 3));
+    assert!(g.decide(request(1, 3, lift, 1, Action::Release)).granted);
+    assert!(g.decide(request(2, 3, lift, 2, Action::Claim)).granted);
+    assert!(
+        !g.decide(request(1, 4, Resource::Lift(0), 0, Action::Claim))
+            .granted
+    );
+}
+
+#[test]
+fn set_is_one_atomic_fenced_write_and_a_stale_writer_loses() {
+    let door = Resource::Door(9);
+    let mut g = Grants::new([]).unwrap();
+    // Two writers observed epoch 0: the first wins and moves the epoch, the second is stale.
+    let first = g.decide(request(1, 1, door, 0, Action::Set(2)));
+    let second = g.decide(request(2, 1, door, 0, Action::Set(1)));
+    assert!(first.granted && !second.granted);
+    assert_eq!(first.epoch, 1);
+    assert_eq!(
+        (
+            g.lease(door).epoch,
+            g.lease(door).value,
+            g.lease(door).holder
+        ),
+        (1, 2, 0)
+    );
+    // A later writer with the current fence wins; the stalled first writer's retry under its old fence is its
+    // original outcome, and a new request under the old fence is denied.
+    assert!(g.decide(request(2, 2, door, 1, Action::Set(1))).granted);
+    assert_eq!(g.decide(request(1, 1, door, 0, Action::Set(2))), first);
+    assert!(!g.decide(request(1, 2, door, 1, Action::Set(4))).granted);
+    assert_eq!((g.lease(door).epoch, g.lease(door).value), (2, 1));
+    // A held resource cannot be set past its holder, nor a seat, pose or flight control.
+    assert!(g.decide(request(3, 1, door, 2, Action::Claim)).granted);
+    assert!(!g.decide(request(1, 3, door, 3, Action::Set(4))).granted);
+    for (id, target) in [
+        (4, Resource::Pose(1)),
+        (5, Resource::FlightControl(1)),
+        (6, Resource::Seat(1)),
+        (7, Resource::Door(0)),
+    ] {
+        assert!(!g.decide(request(1, id, target, 0, Action::Set(1))).granted);
+    }
+}

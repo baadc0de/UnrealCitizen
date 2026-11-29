@@ -34,6 +34,7 @@ pub(crate) fn target(kind: u32, id: u64) -> Result<Resource, u32> {
         UC_FLIGHT_CONTROL => Resource::FlightControl(id),
         UC_CONTACT_GROUP => Resource::ContactGroup(id),
         UC_POSE => Resource::Pose(id),
+        UC_LIFT => Resource::Lift(id),
         _ => return Err(UC_INVALID),
     })
 }
@@ -47,6 +48,7 @@ pub(crate) fn decode(actor: u64, c: UcGrantCommand) -> Result<Request, u32> {
         (UC_RELEASE, 0) => Action::Release,
         (UC_USE, value) => Action::Use(value),
         (UC_RENEW, 0) => Action::Renew,
+        (UC_SET, value) => Action::Set(value),
         _ => return Err(UC_INVALID),
     };
     Ok(Request {

@@ -43,6 +43,16 @@
  */
 #define UC_CAP_SEAT_CATALOG 256
 
+/*
+ N5b review: UC_SET, one atomic fenced write of an unheld resource's value (a door's target).
+ */
+#define UC_CAP_SET 512
+
+/*
+ N5b review: UC_LIFT, a lift carriage as one claimable resource.
+ */
+#define UC_CAP_LIFT 1024
+
 #define UC_SEAT 1
 
 #define UC_DOOR 2
@@ -57,9 +67,13 @@
 
 #define UC_POSE 7
 
+#define UC_LIFT 8
+
 #define UC_USE 4
 
 #define UC_RENEW 5
+
+#define UC_SET 6
 
 #define UC_WALKING 1
 

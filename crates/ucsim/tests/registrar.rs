@@ -238,3 +238,66 @@ fn independent_registrars_late_seats_and_renewal_through_the_abi() {
         assert_eq!((api.registrar_seats)(game, &seat, 1), UC_INVALID);
     }
 }
+
+#[test]
+fn atomic_set_and_lift_claims_through_the_abi() {
+    let mut token = 0;
+    assert_eq!(
+        unsafe { uc_registrar_create(1, ptr::null(), 0, &mut token) },
+        UC_OK
+    );
+    let open = |actor| {
+        let config = UcConfig {
+            registrar: token,
+            actor,
+            ..UcConfig::toy()
+        };
+        let mut s = ptr::null_mut();
+        assert_eq!(unsafe { uc_create(&config, &mut s) }, UC_OK);
+        s
+    };
+    let (a, b) = (open(1), open(2));
+    let submit = |s, operation, kind, id, epoch, value| {
+        let c = UcGrantCommand {
+            operation,
+            kind,
+            resource: 33,
+            request_id: id,
+            epoch,
+            value,
+            ..Default::default()
+        };
+        let mut out = UcGrantAdmission::default();
+        assert_eq!(unsafe { uc_grant_submit(s, &c, &mut out) }, UC_OK);
+    };
+    let read = |s, kind, actor, id| {
+        let mut v = UcGrantView::default();
+        assert_eq!(
+            unsafe { uc_grant_read(s, kind, 33, actor, id, &mut v) },
+            UC_OK
+        );
+        v
+    };
+    // Two writers at epoch 0: one atomic write wins, the other is stale; the value and epoch are the winner's.
+    submit(a, UC_SET, UC_DOOR, 1, 0, 2);
+    submit(b, UC_SET, UC_DOOR, 1, 0, 1);
+    assert_eq!(unsafe { uc_step(a, 1) }, UC_OK);
+    let won = read(a, UC_DOOR, 1, 1);
+    assert_eq!(
+        (won.terminal, won.terminal_epoch, won.holder, won.value),
+        (UC_GRANTED, 1, 0, 2)
+    );
+    assert_eq!(read(b, UC_DOOR, 2, 1).terminal, UC_DENIED);
+    // A lift: one claim wins, its holder sets the target stop, then releases.
+    submit(a, UC_CLAIM, UC_LIFT, 2, 0, 0);
+    submit(b, UC_CLAIM, UC_LIFT, 2, 0, 0);
+    submit(a, UC_USE, UC_LIFT, 3, 1, 4);
+    assert_eq!(unsafe { uc_step(a, 1) }, UC_OK);
+    let lift = read(b, UC_LIFT, 1, 3);
+    assert_eq!((lift.terminal, lift.holder, lift.value), (UC_GRANTED, 1, 4));
+    assert_eq!(read(b, UC_LIFT, 2, 2).terminal, UC_DENIED);
+    for s in [a, b] {
+        assert_eq!(unsafe { uc_destroy(s) }, UC_OK);
+    }
+    assert_eq!(uc_registrar_destroy(token), UC_OK);
+}
