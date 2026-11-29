@@ -103,6 +103,102 @@ The pure state machine is original Rust, informed by Orrery's strong CAS and exp
 transport keeps the request ledger in memory. Phase 2 supplies durable decisions and acknowledgement retention
 behind `ucsim::registrar::Registrar`. The TTL and timing assumptions are in the §4 register.
 
+## N5b Unreal contract
+
+**Extension point (shared plugin).** `plugins/SCBridge/Source/SCBridge/Public/SCGrants.h` declares `ISCArbiter`:
+`Claim` (held, renewed by the arbiter, `OnLost` once if lost), `Release`, `Write` (a fenced value on an unheld
+resource: claim at the observed epoch, set, release, in one round trip), `Holds`, `IsPending`, `Read` and
+`RegisterSeats`. `SCGrants::For(world context)` returns the application's arbiter for that world, else the
+**immediate arbiter**, which grants every request inside the call. The viewer and any world without a provider
+therefore behave as before N5b, in the same frame. The plugin knows no registrar and no game code.
+
+**Persistent keys.** `SCGrants::Id` is 64-bit FNV-1a of `kind:key` (lower-case UTF-8, never zero), so every game
+instance derives the same id from authored data:
+
+| Resource | Key |
+| --- | --- |
+| Ship (`ShipId`) | `ASCVehicle::GrantShipId` when its placer set one. Otherwise owner, entity and ordinal among that entity's instances in instance-id order. An environment uses its request path. |
+| Seat | Ship id and the seat's port path |
+| Door | Ship id, the door rig's port path (else its owner entity), fragment and joint |
+| Pad | Environment request path and the ship elevator part's name (`FSCEnvironment::FindShipBay`) |
+| Garage (fleet ship) | Ship Link player and entity |
+
+Door lease values encode the granted state: `1 + open + 2 × locked`. Zero means never written.
+
+**Game arbiter.** `UUCGrantSubsystem` (`game/Source/UnrealCitizen/{Public,Private}/Sim/UCGrantSubsystem.*`) is a
+game-instance subsystem and the provider for its worlds (`-UCNoGrants`, `-UCNoSim` and commandlets: none).
+- **Registrar.** The first instance creates the process registrar (`uc.Grants.DelayTicks`, default one tick). The
+  last one destroys it.
+- **Session.** Each instance attaches one live session as actor `1 + PIE instance`. Request ids increase per actor
+  for the registrar's lifetime.
+- **Ordering.** Requests are submitted in FIFO order. `UC_BUSY` or `UC_FULL` keeps the rest for the next frame.
+- **Outcomes.** Outcomes are read at the `TG_PrePhysics` latch, ahead of the seats, doors and lifts that act on them.
+  Every admitted request is read until its terminal arrives. Each is handed to its callback once
+  (`duplicate_terminals` counts violations).
+
+ucsim gains three entry points for N5b. The ABI stays v2. `UcApi` is 296 bytes.
+- `UC_RENEW` and `UC_CAP_RENEW`: renewal.
+- `uc_registrar_seats` and `UC_CAP_SEAT_CATALOG`: seat mappings added while the registrar lives. Game instances
+  register a ship's seats as its routes are built. The same mapping again is accepted; a conflicting one is refused.
+- Several registrars per process, each named by its token: a `/sim/corpus` run beside the game's registrar.
+
+**Integrations.**
+- **Seats (`FSCSeatRuntime`).**
+  - Entry claims the seat once the clips are loaded and the weapon is holstered (phase `Claim`, prompt
+    *Requesting seat…*). The grant installs membership, seated mode and the new pose epoch at its tick, and the
+    character's movement leaves CMC in the frame the grant is latched (`Begin`).
+  - A denial stands the character back in walking (`SEAT_DENIED`). A claim abandoned in flight is released if it is
+    granted.
+  - Exit releases the seat with its fence after the exit clip (phase `Release`). Walking is restored only when the
+    release is granted. Its pose epoch is the walking baseline.
+  - A lost lease stands the character up (`SEAT_LEASE_LOST`).
+  - The pilot (driver role from the catalog) grant carries the flight-control fence (`GetSeatGrant`). There is no
+    flight integrator yet to consume it.
+  - A seat held by another actor shows *Seat occupied*.
+- **Walking samples.** The local first person's frame-local X in mm goes at 20 Hz (`uc.Grants.PoseEveryTicks`) on
+  its pose epoch. A sample still queued under an older epoch is dropped before submission. One in flight is denied by
+  the registrar.
+- **Doors (`ASCVehicle::OrderShipDoor`).** Every order checks its refusal, writes the door's target through `Write`,
+  and checks the refusal again when the grant arrives. The order then moves or locks the door; a lost race answers
+  *Door in use*. Orders for one door are decided in order. An order for the action last queued joins it. Another
+  action waits behind it, and its target is written from the state the orders before it left (unlock, then open).
+  - Covered: first-person E, panels, door sensors and their timed close, seat gateways (whose outcome the seat
+    sequence acts on), Ship Link UI and RPC orders, and secure-ship (the pending close, then the lock as a fenced
+    write).
+  - The arbiter reads every door of the world's vehicles at 10 Hz. A door epoch produced by another actor is
+    presented with `ApplyGrantedDoorState`.
+- **Garage (`USCGarageSubsystem`).**
+  - Retrieval runs its checks first (refusals and the occupant's confirmation need no grant). It then claims the
+    fleet ship, the pad for a bay placement, and the occupant's fleet grant when the occupant is to be stored. It
+    places the ship when all are granted; a denial releases what it got.
+  - Fleet and pad grants are held while the ship is out and renewed. A failed retrieval or a store releases them.
+  - Storing a ship whose fleet grant is not held (a scenario's) claims it first.
+  - Rows show `Retrieving` while waiting. A ship out with another actor shows `Unavailable`, *Out in another
+    session*, and `held_by`.
+
+**Lease renewal (provisional, §4 register).** The arbiter renews a held lease with `UC_RENEW` when 300 ticks
+(`uc.Grants.RenewMarginTicks`) of its 600-tick TTL are left, so every 5 s, keeping the fence. This covers seats (a
+pilot's flight control with them), fleet ships and pads. A denied renewal, or a lease seen held by another actor or
+under another epoch at the 30-frame check, is lost (`OnLost`). A game instance that stops renewing (closed, stalled
+past 5 s) loses its leases at expiry, as N5a specifies.
+
+**Deferred, with the reason.**
+- **Lift door writes** (`SCLift.cpp`, `SCVehicleLifts.cpp`, `SCLiftCommands.cpp`). A lift's doors follow its
+  carriage. Fencing each door alone would let two clients drive one carriage to different floors. This needs a lift
+  (carriage) claim kind, which N5a does not define. Lift-driven doors stay local and refuse orders as before.
+- **Cargo door writes and relocks** (`SCCargoDiscovery.cpp`, `SCEnvironmentAccess.cpp`, `RestoreCargoDoorLocks`).
+  They belong to cargo transactions (the audit's last paragraph), whose lease should fence the delayed relock. They
+  still open with `PlayDoor` directly.
+- **Debug and batch door orders** (`sc.Doors.Play`, `SCLightControl` batches, `sc.FP.Door`, vehicle reset, rest
+  poses). These are local tools. World creation initializes doors from the pack.
+- **Linked leaves** (`item_port_links`). They move under the source door's grant. Remote instances reproduce them
+  when they apply the source door's state.
+- **Generic spawn and despawn RPC and scenario placement** (`/ship/spawn`, `/ship/despawn`, cargo scenarios). There
+  are no shared ship entities in Phase 0. Scenario ownership is not seeded as held; the first store claims it.
+- **Flight input under the flight-control fence.** There is no player flight integrator (Phase 1).
+- **Presenting other actors' avatars and ships.** There is no entity replication in Phase 0. Agreement is on the
+  grant state and the UI (seat prompt, Garage row).
+
 ## Verification
 
 - **Authority gate:** two PIE clients race for one seat, one pad and one Garage retrieval: exactly one winning grant per
@@ -110,6 +206,7 @@ behind `ucsim::registrar::Registrar`. The TTL and timing assumptions are in the 
   a dropped acknowledgement and a retried request return the same outcome without a second grant; an old-epoch command after a handoff
   has no effect; the two clients' UI and an observer agree; the arbitration corpus gives the same receipts on Linux.
 - Existing seat, door and Garage automation still pass in single player.
+- N5b's runs and numbers: [`viewer/verification/WP-N5.md`](../../viewer/verification/WP-N5.md).
 
 ## Out of scope
 

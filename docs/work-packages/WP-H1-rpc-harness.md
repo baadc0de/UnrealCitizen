@@ -56,13 +56,13 @@ world metres, rotations `[pitch, yaw, roll]` degrees, forces newtons.
 | `/environment` | `folder` | Sets the hangar (object container path) |
 | `/ship/spawn` | `entity` (`loaded`), `x_m`, `y_m`, [`z_m`], [`yaw`]; or none of them: free floor beside the ship; `wait` | `id`; with `wait`, answers when the instance is ready |
 | `/ship/state` | — | `ship.pairings`, `ship.doors`, `ship.lights`; also present in `/state` and the state log |
-| `/ship/door` | `ship` (instance id, default 0), `door` id or `group` name, `action` (open/close/lock/unlock), optional `as` actor and `local` | Per-door `pending` / refusal. `local: true` uses the actual first-person location for owner egress. |
+| `/ship/door` | `ship` (instance id, default 0), `door` id or `group` name, `action` (open/close/lock/unlock), optional `as` actor and `local` | Per-door `pending` / refusal. `local: true` uses the actual first-person location for owner egress. In UnrealCitizen an order waits one round trip for its door grant (WP-N5b): `pending` covers that wait, and `/ship/state` doors carry `grant_pending`. |
 | `/ship/secure` | `ship`, optional `as` actor | Close exterior doors and lock after playback. Per-door outcomes. |
 | `/ship/lights` | `ship`, `group` id or `all: true`, `mode` (authored state or `toggle` for all), optional `as` actor | Apply through each group's interaction. All-group orders report skipped ids. |
 | `/ship/locate` | `ship` | Toggles the paired ship's world marker and returns `locating`. |
 | `/ship/despawn` | `id` | Removes an extra instance (its grids, boxes, docks and drones go; jobs touching them fail) |
 | `/garage/fleet` | Optional `entity` filter | `garage.fleet` with vehicle catalogue entries, placement state, progress and live paint |
-| `/garage/retrieve` | `entity`, optional `at` (`bay` or `floor`) and `confirm_store` | Starts retrieval. If the bay holds a paired ship, returns its `occupant` and asks for `confirm_store`. |
+| `/garage/retrieve` | `entity`, optional `at` (`bay` or `floor`) and `confirm_store` | Starts retrieval. If the bay holds a paired ship, returns its `occupant` and asks for `confirm_store`. WP-N5b: `grant_pending` while the fleet, bay and occupant grants are requested; the row is `Retrieving` meanwhile, and a denial lands in its `reason` (`This ship is out in another session`, `The bay is reserved in another session`). A row out with another actor is `Unavailable` with `held_by`. |
 | `/garage/store` | `ship` instance id | Removes the paired ship if no player or cargo transfer depends on it. |
 | `/garage/paint` | `ship` or `entity`, `paint` palette id or `default` | Applies and remembers the chosen paint for the retrieved ship. |
 | `/cargo/package` | `entity` | Answers when the box entity's package is exported and imported |
@@ -87,6 +87,11 @@ world metres, rotations `[pitch, yaw, roll]` degrees, forces newtons.
 | `/sim/debug` | `on`, `at` ([x, y, z] m), `scale` | The toy bodies drawn from the latched publications (interpolated at display time) |
 | `/sim/restart` | — | Destroys and recreates the session (lifetime checks) |
 | `/sim/corpus` | `dir` (default: `ucsim-corpus` beside the binaries) | The WP-N2 / WP-N5 replay corpus through ucsim.dll: `pass`, `lines` (uc-bot's format), `errors`, `perturbed`, `cases`, `ticks`, `build`. `game/scripts/rpc/sim-corpus.ps1` compares them with uc-bot |
+| `/grants/state` | WP-N5b (UnrealCitizen): the game instance's arbiter | `actor`, `registrar` (token), `registrar_users`, `tick`, `pose_epoch`, `queued`, `in_flight`, `counts` (submitted, admitted, granted, denied, duplicate_terminals, busy, full, invalid, dropped_acks, retried_same, retried_differ, renewals, renew_denied, lost, pose_samples, pose_granted, stale_samples_dropped, stale_samples_denied, remote_doors, seats_registered), `held` (kind, id, epoch, expires), `recent` (the last 64 decided requests: id, kind, resource, op, epoch, admission_tick, due_tick, terminal, terminal_epoch, effective_tick, terminals, submits, drop_ack, latency_ms), `seat` (the first person's seat grant: held, seat, pilot, pose_epoch, flight_ship, flight_epoch, claims, denials, losses, focused). The state record carries `grants` (actor, tick, granted, denied, duplicate_terminals); anomaly `grant_duplicate_terminal` |
+| `/grants/view` | `kind` (`seat` \| `door` \| `pad` \| `garage`), `id` (16 hex digits) | The registrar's view of the resource and this actor's pose: tick, holder, epoch, expires, value, seat, pose_epoch, movement, x_mm |
+| `/grants/keys` | optional `entity` | The scene's persistent ids as this game instance derives them: `fleet` (for `entity`), `bay`, `ships` (instance, entity, ship, doors) |
+| `/grants/submit` | `kind`, `id`, `op` (`claim` \| `release` \| `use` \| `renew`), optional `epoch` (default: observed), `value`, `wait` | A raw request (tests, e.g. an old-epoch command after a handoff): `request_id`, `admitted`, `admission_tick`, `due_tick`, `terminal`, `terminal_epoch`, `effective_tick`, `holder`; with `wait` the answer waits for the terminal (10 s) |
+| `/grants/drop_ack` | `count` (1) | The next admissions are treated as lost and the same command is retried (the gate's dropped acknowledgement) |
 | `/quit` | `code` | Exits |
 
 ## State log (NDJSON)
