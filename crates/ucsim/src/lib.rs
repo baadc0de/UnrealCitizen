@@ -177,6 +177,7 @@ pub struct UcApi {
         len: u32,
         out: *mut *mut UcSession,
     ) -> u32,
+    pub schedule: unsafe extern "C" fn(session: *mut UcSession, out: *mut UcSchedule) -> u32,
 }
 
 /// Negotiate UC_ABI_VERSION. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
@@ -210,7 +211,8 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
                 | UC_CAP_LOOPBACK
                 | UC_CAP_CORPUS
                 | UC_CAP_GRANTS
-                | UC_CAP_PACK,
+                | UC_CAP_PACK
+                | UC_CAP_SCHEDULE,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,
@@ -229,6 +231,7 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
             grant_submit: uc_grant_submit,
             grant_read: uc_grant_read,
             create_with_pack: uc_create_with_pack,
+            schedule: uc_schedule,
         };
         unsafe {
             ptr::copy_nonoverlapping((&raw const api).cast::<u8>(), out.cast::<u8>(), size);
@@ -414,6 +417,39 @@ pub unsafe extern "C" fn uc_status(session: *mut UcSession, out: *mut UcStatus) 
                 terminal_error: shared.terminal.load(SeqCst),
                 dropped_sends: shared.dropped.load(SeqCst),
                 last_tick_lateness_ns: shared.lateness.load(SeqCst),
+                ..Default::default()
+            },
+        )
+    })
+}
+
+/// Read the scheduler's timeline: the sealed tick, the first admissible target tick and its deadline, and the
+/// tick-to-time mapping since the last discarded wall-clock debt. A command for next_tick admitted after
+/// next_deadline_ns is late; target a later tick near the deadline. Retry UC_BUSY.
+///
+/// # Safety
+/// Use a live handle from `uc_create`. No caller may destroy it during this call.
+/// `out` must point to aligned storage exclusively writable for one `UcSchedule`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_schedule(session: *mut UcSession, out: *mut UcSchedule) -> u32 {
+    session_call(session, Access::Read, |session_ref| unsafe {
+        output(out, 1)?;
+        let shared = &session_ref.shared;
+        // The scheduler writes the timeline with this lock held.
+        let host = shared.lock()?;
+        let live = shared.mode == UC_LIVE;
+        let pick = |v: &std::sync::atomic::AtomicU64| if live { v.load(SeqCst) } else { 0 };
+        write(
+            out,
+            UcSchedule {
+                sealed_tick: host.tick,
+                next_tick: host.tick + 1,
+                next_deadline_ns: pick(&shared.next_deadline),
+                origin_tick: pick(&shared.origin_tick),
+                origin_ns: pick(&shared.origin_ns),
+                interval_ns: uc_core::executor::TICK_NANOS,
+                debt_resets: pick(&shared.debt_resets),
+                now_ns: shared.now(),
                 ..Default::default()
             },
         )
@@ -671,10 +707,14 @@ const _: () = {
     assert!(size_of::<UcStatus>() == 72);
     assert!(size_of::<UcSendSample>() == 32);
     assert!(size_of::<UcCorpusTick>() == 80);
-    assert!(size_of::<UcApi>() == 280);
+    assert!(size_of::<UcApi>() == 288);
+    assert!(size_of::<UcSchedule>() == 72);
     assert!(std::mem::offset_of!(UcApi, create) == 144);
     assert!(std::mem::offset_of!(UcCommandHeader, entity) == 16);
 };
 
 #[cfg(test)]
 mod panic_tests;
+
+#[cfg(test)]
+mod schedule_tests;

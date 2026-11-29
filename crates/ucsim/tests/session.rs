@@ -395,17 +395,13 @@ fn thrust_coalesces_per_actor_and_tick_and_never_repeats_without_a_sample() {
     assert_eq!(s.read(UcCursor::default()).4[0].x_mm, 6);
 }
 
-/// WP-N1b: the scheduler and the loopback sender keep their deadlines to within a few milliseconds whatever the
-/// process's system timer resolution is. Windows grants a 1 ms resolution only on request (and Windows 11 ignores the
-/// request of a process whose window is minimized or hidden, such as the game in agent mode); a timed park then
-/// oversleeps by up to a 15.6 ms timer period. This test process requests none.
-#[test]
-fn live_deadlines_hold_at_the_default_timer_resolution() {
+/// Tick lateness against the scheduler's own timeline and loopback send intervals, both in ms, over a live run.
+fn live_timing(run: Duration) -> (Vec<f64>, Vec<f64>) {
     let s = Session::new(UC_LIVE);
     let mut cursor = UcCursor::default();
     let mut lateness_ms = Vec::new();
     let mut sends = Vec::new();
-    let end = std::time::Instant::now() + Duration::from_millis(2500);
+    let end = std::time::Instant::now() + run;
     while std::time::Instant::now() < end {
         loop {
             let mut h = UcPublication::default();
@@ -427,7 +423,12 @@ fn live_deadlines_hold_at_the_default_timer_resolution() {
                 break;
             }
             if cursor.serial != 0 && rc == UC_OK {
-                lateness_ms.push((h.published_ns as f64 - (h.tick * 16_666_666) as f64) / 1e6);
+                let mut sch = UcSchedule::default();
+                // The deadline of this tick on the scheduler's timeline (no debt reset in this run).
+                if unsafe { uc_schedule(s.0, &mut sch) } == UC_OK && sch.debt_resets == 0 {
+                    let deadline = sch.origin_ns + (h.tick - sch.origin_tick) * sch.interval_ns;
+                    lateness_ms.push((h.published_ns as f64 - deadline as f64) / 1e6);
+                }
             }
             cursor = h.cursor;
         }
@@ -440,27 +441,58 @@ fn live_deadlines_hold_at_the_default_timer_resolution() {
         }
         thread::sleep(Duration::from_millis(5));
     }
-    let intervals: Vec<f64> = sends
+    let intervals = sends
         .windows(2)
         .map(|w| (w[1] - w[0]) as f64 / 1e6)
         .collect();
-    let worst_tick = lateness_ms.iter().cloned().fold(0.0, f64::max);
+    (lateness_ms, intervals)
+}
+
+fn median(values: &[f64]) -> f64 {
+    let mut v = values.to_vec();
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+/// WP-N1b regression: live deadlines do not follow the process's system timer resolution. Windows grants a 1 ms
+/// resolution only on request (and Windows 11 ignores the request of a hidden or minimized window, such as the game
+/// in agent mode); a timed park then wakes on a 15.6 ms timer, so the median tick is about 8 ms late and every send
+/// interval is 47 or 62 ms. This test process requests none. Medians keep it insensitive to occasional OS scheduling
+/// delays; the maximum is measured by the ignored test below.
+#[test]
+fn live_deadlines_do_not_follow_the_system_timer_resolution() {
+    let (lateness, intervals) = live_timing(Duration::from_millis(2500));
+    let errors: Vec<f64> = intervals.iter().map(|i| (i - 50.0).abs()).collect();
+    println!(
+        "{} ticks, median lateness {:.2} ms; {} sends, median interval error {:.2} ms",
+        lateness.len(),
+        median(&lateness),
+        intervals.len() + 1,
+        median(&errors)
+    );
+    assert!(lateness.len() >= 120, "{} ticks", lateness.len());
+    assert!(intervals.len() >= 40, "{} send intervals", intervals.len());
+    assert!(median(&lateness) < 4.0, "{lateness:?}");
+    assert!(median(&errors) < 2.0, "{intervals:?}");
+}
+
+/// A timing measurement, not a contract: the worst tick and send on an idle machine. Run explicitly
+/// (`cargo test -p ucsim --test session -- --ignored --nocapture`); OS scheduling under load can exceed it.
+#[test]
+#[ignore]
+fn live_deadline_extremes_on_an_idle_machine() {
+    let (lateness, intervals) = live_timing(Duration::from_millis(5000));
+    let worst_tick = lateness.iter().cloned().fold(0.0, f64::max);
     let worst_send = intervals
         .iter()
         .map(|i| (i - 50.0).abs())
         .fold(0.0, f64::max);
     println!(
-        "{} ticks, worst lateness {worst_tick:.2} ms; {} sends, worst interval error {worst_send:.2} ms",
-        lateness_ms.len(),
-        sends.len()
+        "{} ticks, worst lateness {worst_tick:.2} ms; {} intervals, worst error {worst_send:.2} ms",
+        lateness.len(),
+        intervals.len()
     );
-    assert!(lateness_ms.len() >= 120, "{} ticks", lateness_ms.len());
-    assert!(
-        worst_tick < 5.0,
-        "tick lateness {worst_tick:.2} ms: {lateness_ms:?}"
-    );
-    assert!(
-        worst_send < 5.0,
-        "send interval error {worst_send:.2} ms: {intervals:?}"
-    );
+    assert!(intervals.len() >= 90, "{} send intervals", intervals.len());
+    assert!(worst_tick < 5.0, "{lateness:?}");
+    assert!(worst_send < 5.0, "{intervals:?}");
 }

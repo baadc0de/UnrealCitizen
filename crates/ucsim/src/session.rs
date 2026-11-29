@@ -28,6 +28,11 @@ pub(crate) struct Shared {
     pub terminal: AtomicU32,
     pub dropped: AtomicU64,
     pub lateness: AtomicU64,
+    /// The scheduler's timeline (UcSchedule), written with the host lock held so a reader holding it sees one state.
+    pub next_deadline: AtomicU64,
+    pub origin_tick: AtomicU64,
+    pub origin_ns: AtomicU64,
+    pub debt_resets: AtomicU64,
     #[cfg(test)]
     pub fail_worker: AtomicBool,
     #[cfg(test)]
@@ -45,6 +50,11 @@ impl Shared {
                 .advance(binding.origin.checked_add(host.tick).ok_or(UC_INVALID)?);
         }
         Ok(())
+    }
+    fn since_start(&self, at: Instant) -> u64 {
+        at.saturating_duration_since(self.start)
+            .as_nanos()
+            .min(u128::from(u64::MAX)) as u64
     }
     pub fn poison(&self) {
         self.stopped.store(true, SeqCst);
@@ -92,6 +102,10 @@ impl UcSession {
             terminal: AtomicU32::new(0),
             dropped: AtomicU64::new(0),
             lateness: AtomicU64::new(0),
+            next_deadline: AtomicU64::new(TICK_NANOS),
+            origin_tick: AtomicU64::new(1),
+            origin_ns: AtomicU64::new(TICK_NANOS),
+            debt_resets: AtomicU64::new(0),
             #[cfg(test)]
             fail_worker: AtomicBool::new(false),
             #[cfg(test)]
@@ -200,16 +214,27 @@ fn scheduler(shared: &Shared) {
                 .lateness
                 .store(now.duration_since(deadline).as_nanos() as u64, SeqCst);
             shared.step(&mut host).expect("live tick exhausted");
-            drop(host);
             deadline += interval;
+            // Published with the tick it follows: a reader holding the host lock sees one timeline.
+            shared
+                .next_deadline
+                .store(shared.since_start(deadline), SeqCst);
+            drop(host);
             if deadline > Instant::now() {
                 break;
             }
         }
         // A suspended client discards excess wall-clock debt. No canonical tick is skipped.
+        // The timeline restarts at the next tick, which callers read through uc_schedule.
         let now = Instant::now();
         if deadline <= now {
+            let host = shared.host.lock().unwrap();
             deadline = now + interval;
+            let at = shared.since_start(deadline);
+            shared.origin_tick.store(host.tick + 1, SeqCst);
+            shared.origin_ns.store(at, SeqCst);
+            shared.next_deadline.store(at, SeqCst);
+            shared.debt_resets.fetch_add(1, SeqCst);
         }
     }
 }
