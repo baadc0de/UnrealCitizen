@@ -126,7 +126,7 @@ private:
     FUCSimView LatestView;
     TArray<FUCSimSample> Samples; // the last publications, oldest first (display interpolation)
     uint32 Terminal = 0;
-    int32 Torn = 0, ResyncCount = 0, SerialGaps = 0, BusyFrames = 0, UnknownReceipts = 0, Duplicates = 0;
+    int32 Torn = 0, ResyncCount = 0, SerialGaps = 0, BusyFrames = 0, BusySubmits = 0, UnknownReceipts = 0, Duplicates = 0;
     int64 PublicationCount = 0, NewTicks = 0, Sends = 0;
     uint64 LastSendNs = 0, DroppedAtReset = 0;
     TArray<FString> TornWhy;
@@ -163,6 +163,9 @@ private:
     double MetricsSince = 0;
     int32 StallsDone = 0;
     TMap<uint32, int32> Dispositions;
+    // Outliers with their session times (ms), for the record: ticks more than 3 ms late, sends outside 45-55 ms, stalls.
+    TArray<FVector3d> LateTicks; // tick, published, lateness
+    TArray<FVector2d> LateSends, StallWindows; // sent, interval / start, end
     FUCSimSeries TickLateness, SendInterval, Bridge, LatchCost, SampleCost, FrameTime, ToAdmission, ToPublication, ToLatch, ToFrameEnd, ApplyLead, StallActual;
 
     // Debug display

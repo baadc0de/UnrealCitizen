@@ -190,7 +190,11 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
         UcSendSample S;
         if (Session->Diagnostics(S) != UC_OK) break;
         ++Sends;
-        if (LastSendNs && S.sent_ns > LastSendNs) SendInterval.Add(double(S.sent_ns - LastSendNs) / 1e6);
+        if (LastSendNs && S.sent_ns > LastSendNs) {
+            const double Interval = double(S.sent_ns - LastSendNs) / 1e6;
+            SendInterval.Add(Interval);
+            if ((Interval < 45 || Interval > 55) && LateSends.Num() < 4096) LateSends.Add(FVector2d(double(S.sent_ns) / 1e6, Interval));
+        }
         LastSendNs = S.sent_ns;
     }
     FrameLatchCycles += FPlatformTime::Cycles64() - C0;
@@ -234,7 +238,9 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
     if (!bFirst && bNewTick && Code == UC_OK)
     {
         // The scheduler's deadline for tick T is T intervals after the session started.
-        TickLateness.Add((double(H.published_ns) - double(H.tick) * double(UCSim::TickNanos)) / 1e6);
+        const double Late = (double(H.published_ns) - double(H.tick) * double(UCSim::TickNanos)) / 1e6;
+        TickLateness.Add(Late);
+        if (Late > 3 && LateTicks.Num() < 4096) LateTicks.Add(FVector3d(double(H.tick), double(H.published_ns) / 1e6, Late));
         ++NewTicks;
     }
     for (const UcReceipt& R : Scratch.Receipts)
@@ -327,7 +333,10 @@ void UUCSimSubsystem::Sample(UWorld& World, float)
     if (!FrameCommands.IsEmpty())
     {
         const uint32 Rc = Session->Submit(FrameCommands, Admissions);
-        for (int32 I = 0; I < FrameCommands.Num(); ++I)
+        // UC_BUSY admitted nothing (the scheduler held the session through the retries): the batch goes again next frame,
+        // where its admission says whether it is still in time.
+        if (Rc == UC_BUSY) ++BusySubmits;
+        for (int32 I = 0; I < FrameCommands.Num() && Rc != UC_BUSY; ++I)
         {
             const UcCommandHeader& C = FrameCommands[I].header;
             const FReqKey Key(C.entity, C.request_id);
@@ -344,7 +353,7 @@ void UUCSimSubsystem::Sample(UWorld& World, float)
             if (Rc == UC_OK && Q.SampleNs) ToAdmission.Add((double(Q.AdmittedNs) - double(Q.SampleNs)) / 1e6);
             RequestOrder.Add(Key);
         }
-        FrameCommands.Reset();
+        if (Rc != UC_BUSY) FrameCommands.Reset();
         if (RequestOrder.Num() > MaxRequests)
         {
             const int32 Drop = RequestOrder.Num() - MaxRequests + 1024;
@@ -426,10 +435,12 @@ bool UUCSimSubsystem::TickStalls(float)
     if (StallsLeft > 0 && FPlatformTime::Seconds() >= NextStall)
     {
         // A game-thread-only stall: the render thread and the session's workers keep running.
+        const double S0 = Session ? double(Session->NowNs()) / 1e6 : 0;
         const double T0 = FPlatformTime::Seconds();
         FPlatformProcess::SleepNoStats(float(StallMs / 1000.0));
         const double T1 = FPlatformTime::Seconds();
         StallActual.Add((T1 - T0) * 1000.0);
+        if (StallWindows.Num() < 4096) StallWindows.Add(FVector2d(S0, S0 + (T1 - T0) * 1000.0));
         --StallsLeft;
         ++StallsDone;
         NextStall = T1 + StallEvery;
@@ -442,10 +453,13 @@ void UUCSimSubsystem::ResetMetrics()
     for (FUCSimSeries* S : {&TickLateness, &SendInterval, &Bridge, &LatchCost, &SampleCost, &FrameTime, &ToAdmission, &ToPublication, &ToLatch, &ToFrameEnd, &ApplyLead,
                             &StallActual})
         S->Values.Reset();
+    LateTicks.Reset();
+    LateSends.Reset();
+    StallWindows.Reset();
     Dispositions.Reset();
     NewTicks = Sends = 0;
     PublicationCount = 0;
-    Torn = ResyncCount = SerialGaps = BusyFrames = UnknownReceipts = Duplicates = StallsDone = 0;
+    Torn = ResyncCount = SerialGaps = BusyFrames = BusySubmits = UnknownReceipts = Duplicates = StallsDone = 0;
     TornWhy.Reset();
     LastSendNs = 0;
     LastFrameEnd = 0;
@@ -493,6 +507,7 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
     C->SetNumberField(TEXT("serial_gaps"), SerialGaps);
     C->SetNumberField(TEXT("torn"), Torn);
     C->SetNumberField(TEXT("busy_frames"), BusyFrames);
+    C->SetNumberField(TEXT("busy_submits"), BusySubmits);
     C->SetNumberField(TEXT("sends"), double(Sends));
     C->SetNumberField(TEXT("driver_requests"), Driven);
     C->SetNumberField(TEXT("driver_resolved"), Resolved);
@@ -512,6 +527,19 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
     TSharedRef<FJsonObject> D = MakeShared<FJsonObject>();
     for (const auto& [Code, N] : Dispositions) D->SetNumberField(UCSim::DispositionName(Code), N);
     O->SetObjectField(TEXT("dispositions"), D);
+    auto Rows = [](const auto& In, int32 Width) {
+        TArray<TSharedPtr<FJsonValue>> Out;
+        for (const auto& V : In)
+        {
+            TArray<TSharedPtr<FJsonValue>> Row;
+            for (int32 I = 0; I < Width; ++I) Row.Add(MakeShared<FJsonValueNumber>(FMath::RoundToDouble(V[I] * 1000.0) / 1000.0));
+            Out.Add(MakeShared<FJsonValueArray>(Row));
+        }
+        return Out;
+    };
+    O->SetArrayField(TEXT("late_ticks"), Rows(LateTicks, 3));    // [tick, published ms, lateness ms]
+    O->SetArrayField(TEXT("late_sends"), Rows(LateSends, 2));    // [sent ms, interval ms]
+    O->SetArrayField(TEXT("stall_windows"), Rows(StallWindows, 2)); // [start ms, end ms], session clock
     TArray<TSharedPtr<FJsonValue>> Why;
     for (const FString& W : TornWhy) Why.Add(MakeShared<FJsonValueString>(W));
     O->SetArrayField(TEXT("torn_why"), Why);

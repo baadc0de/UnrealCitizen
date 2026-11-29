@@ -15,7 +15,7 @@ function Invoke-Checked { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITC
 $thirdParty = 'game/Source/ThirdParty/UcSimLib'
 $staged = "$thirdParty/include/ucsim.h"
 if ($CheckHeader) {
-    Invoke-Checked cargo run --locked -p ucsim --example header -- --check
+    Invoke-Checked cargo run --locked -p ucsim --example header '--' --check
     if ((Get-FileHash crates/ucsim/include/ucsim.h).Hash -ne (Get-FileHash $staged).Hash) {
         throw "staged ucsim.h differs from crates/ucsim/include/ucsim.h"
     }

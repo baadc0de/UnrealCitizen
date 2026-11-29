@@ -47,6 +47,19 @@ uint32 Retry(int32 Retries, int32& Busy, TFunctionRef<uint32()> Call)
     Busy += Rc == UC_BUSY;
     return Rc;
 }
+/** Retry UC_BUSY for at most Seconds (the scheduler holds the session for one tick's step or the sender's copy). */
+uint32 RetryFor(double Seconds, int32& Busy, TFunctionRef<uint32()> Call)
+{
+    const double End = FPlatformTime::Seconds() + Seconds;
+    uint32 Rc = Call();
+    while (Rc == UC_BUSY && FPlatformTime::Seconds() < End)
+    {
+        FPlatformProcess::YieldThread();
+        Rc = Call();
+    }
+    Busy += Rc == UC_BUSY;
+    return Rc;
+}
 } // namespace
 
 namespace UCSim
@@ -233,7 +246,7 @@ uint32 FUCSimSession::Submit(TConstArrayView<UcCommand> Commands, TArray<UcAdmis
 {
     Out.SetNumZeroed(Commands.Num());
     if (Commands.IsEmpty()) return UC_OK;
-    return Retry(2, BusyReturns, [&] { return UCSim::Api()->submit(Session, Commands.GetData(), uint32(Commands.Num()), Out.GetData()); });
+    return RetryFor(0.0005, BusyReturns, [&] { return UCSim::Api()->submit(Session, Commands.GetData(), uint32(Commands.Num()), Out.GetData()); });
 }
 
 uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 BusyRetries)
