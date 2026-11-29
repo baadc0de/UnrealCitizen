@@ -1,0 +1,206 @@
+// WP-N5b: the /grants routes of the RPC harness (WP-H1 extension, docs/work-packages/WP-H1-rpc-harness.md): the game
+// instance's arbiter state and counts, a resource's view, the persistent keys of the scene, a raw request (tests: an
+// old-epoch command after a handoff), and the dropped-acknowledgement injection.
+#include "Sim/UCSimGame.h"
+#include "SCRpcExtension.h"
+
+#if SC_WITH_RPC
+#include "SCFirstPersonCharacter.h"
+#include "SCGarageSubsystem.h"
+#include "SCGrants.h"
+#include "SCVehicle.h"
+#include "SCViewerSubsystem.h"
+#include "Sim/UCGrantSubsystem.h"
+#include "Engine/World.h"
+
+namespace
+{
+using FObj = TSharedRef<FJsonObject>;
+FObj Fail(const FString& Why)
+{
+    FObj O = MakeShared<FJsonObject>();
+    O->SetBoolField(TEXT("ok"), false);
+    O->SetStringField(TEXT("error"), Why);
+    return O;
+}
+FObj Okay(FObj O)
+{
+    O->SetBoolField(TEXT("ok"), true);
+    return O;
+}
+FString Str(const TSharedPtr<FJsonObject>& B, const TCHAR* Key)
+{
+    FString S;
+    return B && B->TryGetStringField(Key, S) ? S : FString();
+}
+bool Num(const TSharedPtr<FJsonObject>& B, const TCHAR* Key, double& Out)
+{
+    FString S;
+    if (B && B->TryGetNumberField(Key, Out)) return true;
+    if (B && B->TryGetStringField(Key, S) && !S.IsEmpty() && S.IsNumeric()) return (Out = FCString::Atod(*S)), true;
+    return false;
+}
+FString Hex(uint64 V) { return FString::Printf(TEXT("%016llx"), (unsigned long long)V); }
+bool Kind(const FString& Name, ESCGrantKind& Out)
+{
+    for (ESCGrantKind K : {ESCGrantKind::Seat, ESCGrantKind::Door, ESCGrantKind::Pad, ESCGrantKind::Garage})
+        if (Name.Equals(SCGrants::KindName(K), ESearchCase::IgnoreCase)) return (Out = K), true;
+    return false;
+}
+/** Ids are 64-bit: sent as 16 hex digits (JSON numbers lose them). */
+bool Id(const TSharedPtr<FJsonObject>& B, uint64& Out)
+{
+    const FString S = Str(B, TEXT("id"));
+    if (S.IsEmpty()) return false;
+    Out = FCString::Strtoui64(*S, nullptr, 16);
+    return Out != 0;
+}
+
+class FGrantRpc final : public ISCRpcExtension
+{
+public:
+    void Routes(TMap<FString, FRoute>& Out) override
+    {
+        Out.Add(TEXT("/grants/state"), [](const TSharedPtr<FJsonObject>&, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
+            UUCGrantSubsystem* G = UUCGrantSubsystem::Get(Host.World());
+            if (!G) return Reply(Fail(TEXT("no grant subsystem (-UCNoGrants, or the immediate arbiter)")));
+            FObj O = G->StateJson();
+            const USCViewerSubsystem* V = USCViewerSubsystem::Get(Host.World());
+            if (const ASCFirstPersonCharacter* P = V ? V->GetFirstPerson() : nullptr)
+            {
+                const FSCSeatGrantState S = P->GetSeatGrant();
+                FObj Seat = MakeShared<FJsonObject>();
+                Seat->SetBoolField(TEXT("held"), S.bHeld);
+                Seat->SetStringField(TEXT("seat"), Hex(S.Seat));
+                Seat->SetBoolField(TEXT("pilot"), S.bPilot);
+                Seat->SetNumberField(TEXT("pose_epoch"), double(S.PoseEpoch));
+                Seat->SetStringField(TEXT("flight_ship"), Hex(S.FlightShip));
+                Seat->SetNumberField(TEXT("flight_epoch"), double(S.FlightEpoch));
+                Seat->SetNumberField(TEXT("tick"), double(S.Tick));
+                Seat->SetNumberField(TEXT("claims"), S.Claims);
+                Seat->SetNumberField(TEXT("denials"), S.Denials);
+                Seat->SetNumberField(TEXT("losses"), S.Losses);
+                Seat->SetStringField(TEXT("focused"), Hex(P->GetFocusedSeatId()));
+                O->SetObjectField(TEXT("seat"), Seat);
+            }
+            Reply(Okay(O));
+        });
+        Out.Add(TEXT("/grants/view"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
+            UUCGrantSubsystem* G = UUCGrantSubsystem::Get(Host.World());
+            ESCGrantKind K;
+            uint64 Resource = 0;
+            if (!G) return Reply(Fail(TEXT("no grant subsystem")));
+            if (!Kind(Str(B, TEXT("kind")), K) || !Id(B, Resource)) return Reply(Fail(TEXT("kind (seat|door|pad|garage) and id (hex) are required")));
+            Reply(Okay(G->ViewJson(K, Resource)));
+        });
+        Out.Add(TEXT("/grants/keys"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
+            // The persistent ids of this scene, as each game instance maps them: fleet (entity), the bay, ships and doors.
+            UWorld* World = Host.World();
+            FObj O = MakeShared<FJsonObject>();
+            if (const USCGarageSubsystem* Garage = USCGarageSubsystem::Get(World))
+            {
+                if (const FString Entity = Str(B, TEXT("entity")); !Entity.IsEmpty()) O->SetStringField(TEXT("fleet"), Hex(Garage->FleetKey(Entity).Id));
+                if (FSCGrantKey Pad; Garage->BayKey(Pad)) O->SetStringField(TEXT("bay"), Hex(Pad.Id));
+            }
+            TArray<TSharedPtr<FJsonValue>> Ships;
+            if (const USCViewerSubsystem* V = USCViewerSubsystem::Get(World))
+                for (const FSCVehicleInstanceInfo& I : V->GetVehicleInstances())
+                    if (const ASCVehicle* Ship = I.Actor.Get())
+                    {
+                        FObj S = MakeShared<FJsonObject>();
+                        S->SetNumberField(TEXT("instance"), I.Id);
+                        S->SetStringField(TEXT("entity"), I.Entity);
+                        const uint64 ShipId = SCGrants::ShipId(*Ship);
+                        S->SetStringField(TEXT("ship"), Hex(ShipId));
+                        TArray<TSharedPtr<FJsonValue>> Doors;
+                        for (int32 D = 0; D < Ship->Doors.Num(); ++D) Doors.Add(MakeShared<FJsonValueString>(Hex(SCGrants::DoorId(*Ship, D, ShipId))));
+                        S->SetArrayField(TEXT("doors"), Doors);
+                        Ships.Add(MakeShared<FJsonValueObject>(S));
+                    }
+            O->SetArrayField(TEXT("ships"), Ships);
+            Reply(Okay(O));
+        });
+        Out.Add(TEXT("/grants/submit"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
+            // A raw request (tests): kind, id, op (claim|release|use|renew), epoch (default: the observed one), value. With
+            // wait the answer comes with its terminal outcome.
+            UUCGrantSubsystem* G = UUCGrantSubsystem::Get(Host.World());
+            ESCGrantKind K;
+            uint64 Resource = 0;
+            if (!G || !G->IsOpen()) return Reply(Fail(TEXT("no grant session")));
+            if (!Kind(Str(B, TEXT("kind")), K) || !Id(B, Resource)) return Reply(Fail(TEXT("kind (seat|door|pad|garage) and id (hex) are required")));
+            const FString Op = Str(B, TEXT("op")).ToLower();
+            const uint32 Operation = Op == TEXT("claim") ? UC_CLAIM : Op == TEXT("release") ? UC_RELEASE : Op == TEXT("use") ? UC_USE : Op == TEXT("renew") ? UC_RENEW : 0;
+            if (!Operation) return Reply(Fail(TEXT("op: claim, release, use or renew")));
+            double Epoch = 0, Value = 0;
+            FSCGrantView V;
+            if (!Num(B, TEXT("epoch"), Epoch)) Epoch = G->Read({K, Resource}, V) ? double(V.Epoch) : 0;
+            Num(B, TEXT("value"), Value);
+            const uint64 Request = G->Submit(K, Resource, Operation, uint64(Epoch), int64(Value));
+            if (!Request) return Reply(Fail(TEXT("not queued")));
+            bool bWait = false;
+            if (B) B->TryGetBoolField(TEXT("wait"), bWait);
+            auto Answer = [G, Request]() -> TSharedPtr<FJsonObject> {
+                const FUCGrantRecord* R = G->FindRecord(Request);
+                FObj O = MakeShared<FJsonObject>();
+                O->SetNumberField(TEXT("request_id"), double(Request));
+                if (!R) return Okay(O);
+                O->SetBoolField(TEXT("admitted"), R->bAdmitted);
+                O->SetNumberField(TEXT("admission_tick"), double(R->Admission.tick));
+                O->SetNumberField(TEXT("due_tick"), double(R->Admission.due_tick));
+                O->SetStringField(TEXT("terminal"), UCSim::DispositionName(R->Terminal));
+                O->SetNumberField(TEXT("terminal_epoch"), double(R->View.terminal_epoch));
+                O->SetNumberField(TEXT("effective_tick"), double(R->View.effective_tick));
+                O->SetNumberField(TEXT("holder"), double(R->View.holder));
+                return Okay(O);
+            };
+            if (!bWait) return Reply(Answer());
+            Host.Defer(TEXT("/grants/submit"), 10.0, [G, Request, Answer](bool bTimedOut) -> TSharedPtr<FJsonObject> {
+                const FUCGrantRecord* R = G->FindRecord(Request);
+                if (R && R->Terminal) return Answer();
+                return bTimedOut ? TSharedPtr<FJsonObject>(Fail(TEXT("no terminal outcome in time"))) : nullptr;
+            });
+        });
+        Out.Add(TEXT("/grants/drop_ack"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
+            UUCGrantSubsystem* G = UUCGrantSubsystem::Get(Host.World());
+            if (!G) return Reply(Fail(TEXT("no grant subsystem")));
+            double N = 1;
+            Num(B, TEXT("count"), N);
+            G->DropNextAcks(int32(N));
+            Reply(Okay(MakeShared<FJsonObject>()));
+        });
+    }
+    void Snapshot(UWorld* World, FJsonObject& State) const override
+    {
+        const UUCGrantSubsystem* G = UUCGrantSubsystem::Get(World);
+        if (!G || !G->IsOpen()) return;
+        FObj O = MakeShared<FJsonObject>();
+        O->SetNumberField(TEXT("actor"), double(G->Actor()));
+        O->SetNumberField(TEXT("tick"), double(G->RegistrarTick()));
+        O->SetNumberField(TEXT("granted"), G->Counts().Granted);
+        O->SetNumberField(TEXT("denied"), G->Counts().Denied);
+        O->SetNumberField(TEXT("duplicate_terminals"), G->Counts().DuplicateTerminals);
+        State.SetObjectField(TEXT("grants"), O);
+    }
+    void Scan(UWorld* World, const FJsonObject&, TSet<FString>& Found) const override
+    {
+        if (const UUCGrantSubsystem* G = UUCGrantSubsystem::Get(World); G && G->Counts().DuplicateTerminals > 0) Found.Add(TEXT("grant_duplicate_terminal"));
+    }
+};
+} // namespace
+#endif // SC_WITH_RPC
+
+namespace UCSimGame
+{
+void RegisterGrantRpc()
+{
+#if SC_WITH_RPC
+    SCRpcExtensions::Add(TEXT("Grants"), MakeShared<FGrantRpc>());
+#endif
+}
+void UnregisterGrantRpc()
+{
+#if SC_WITH_RPC
+    SCRpcExtensions::Remove(TEXT("Grants"));
+#endif
+}
+} // namespace UCSimGame

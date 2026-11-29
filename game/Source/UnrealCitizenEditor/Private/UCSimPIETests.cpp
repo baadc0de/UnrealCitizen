@@ -34,6 +34,7 @@ void AUCSimOrderProbe::Tick(float DeltaSeconds)
 #include "SCSimTickHooks.h"
 #include "Settings/LevelEditorPlaySettings.h"
 #include "Sim/UCSimSubsystem.h"
+#include "Sim/UCGrantSubsystem.h"
 #include "SCViewerSubsystem.h"
 #include "HAL/IConsoleManager.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
@@ -56,6 +57,8 @@ TArray<UWorld*> PieWorlds()
 }
 UUCSimSubsystem* SimOf(UWorld* W) { return W && W->GetGameInstance() ? W->GetGameInstance()->GetSubsystem<UUCSimSubsystem>() : nullptr; }
 void Threads(int32& Process, int32& Sim) { UCSim::CountThreads(Process, Sim); }
+/** WP-N5b: each game instance holds its toy session and its grant session (attached to the shared registrar). */
+int32 PerClient() { return 1 + UUCGrantSubsystem::SessionsPerGameInstance(); }
 
 void StartPIE(int32 Clients)
 {
@@ -219,8 +222,8 @@ bool FUCSimPIELifetimeTest::RunTest(const FString&)
             if (!S) return;
             int32 P = 0, Sim = 0;
             Threads(P, Sim);
-            TestEqual(TEXT("one session"), UCSim::LiveSessions(), 1);
-            TestEqual(TEXT("its two workers"), Sim, *BaseSim + 2);
+            TestEqual(TEXT("one toy and one grant session"), UCSim::LiveSessions(), PerClient());
+            TestEqual(TEXT("two workers per session"), Sim, *BaseSim + 2 * PerClient());
             TestFalse(TEXT("a new session each PIE"), R->Epochs.Contains(R->Epoch));
             R->Epochs.Add(R->Epoch);
             R->TicksBefore = S->View().Tick;
@@ -240,7 +243,7 @@ bool FUCSimPIELifetimeTest::RunTest(const FString&)
             const UUCSimSubsystem* S = W.Num() == 1 ? SimOf(W[0]) : nullptr;
             if (!TestNotNull(TEXT("session after travel"), S)) return;
             TestEqual(TEXT("the same session after travel"), S->Epoch(), R->Epoch);
-            TestEqual(TEXT("one session after travel"), UCSim::LiveSessions(), 1);
+            TestEqual(TEXT("the same sessions after travel"), UCSim::LiveSessions(), PerClient());
             TestNotNull(TEXT("hooks in the new world"), W[0]->GetSubsystem<USCSimTickSubsystem>());
             TestEqual(TEXT("no torn view"), S->TornViews(), 0);
             TestEqual(TEXT("no terminal error"), S->TerminalError(), uint32(0));
@@ -288,8 +291,8 @@ bool FUCSimPIETwoClientsTest::RunTest(const FString&)
         TestNotEqual(TEXT("separate game instances"), St->A->GetGameInstance(), St->B->GetGameInstance());
         TestNotEqual(TEXT("separate sessions"), A->GetSession()->Handle(), B->GetSession()->Handle());
         TestNotEqual(TEXT("separate publication epochs"), A->Epoch(), B->Epoch());
-        TestEqual(TEXT("two sessions"), UCSim::LiveSessions(), 2);
-        TestEqual(TEXT("two schedulers and two senders"), Sim, *BaseSim + 4);
+        TestEqual(TEXT("two sessions per client"), UCSim::LiveSessions(), 2 * PerClient());
+        TestEqual(TEXT("a scheduler and a sender per session"), Sim, *BaseSim + 4 * PerClient());
         AddInfo(FString::Printf(TEXT("UCSIM_LIFETIME two_clients epochs=%llu,%llu threads=%d ucsim_threads=%d"), (unsigned long long)A->Epoch(),
                                 (unsigned long long)B->Epoch(), P, Sim));
         UcAdmission Adm = UCSim::Record<UcAdmission>();

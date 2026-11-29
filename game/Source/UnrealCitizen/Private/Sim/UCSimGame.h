@@ -8,4 +8,6 @@ void Register();
 void Unregister();
 void RegisterRpc();
 void UnregisterRpc();
+void RegisterGrantRpc();
+void UnregisterGrantRpc();
 } // namespace UCSimGame

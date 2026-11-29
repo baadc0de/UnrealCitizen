@@ -65,6 +65,7 @@ FString FSCShipLinkModel::ShipLabel(const ASCVehicle* Value)
 FString FSCShipLinkModel::DoorStatus(const ASCVehicle* Value, int32 Door)
 {
     if (!Listed(Value, Door)) return {};
+    if (Value->IsDoorGrantPending(Door)) return TEXT("Requesting…"); // WP-N5b: waiting for the door's grant
     if (Value->IsDoorPlaying(Door)) return Value->IsDoorOpen(Door) ? TEXT("Opening…") : TEXT("Closing…");
     if (Value->IsDoorLocked(Door)) return Value->IsDoorOpen(Door) ? TEXT("Open · Locked") : TEXT("Locked");
     return Value->IsDoorOpen(Door) ? TEXT("Open") : TEXT("Closed");

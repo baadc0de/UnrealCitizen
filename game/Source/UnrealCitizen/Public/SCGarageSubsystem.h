@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "SCSceneManifest.h"
 #include "SCArchive.h"
+#include "SCGrants.h"
 #include "Subsystems/WorldSubsystem.h"
 
 #include "SCGarageSubsystem.generated.h"
@@ -34,6 +35,8 @@ struct FSCGarageRow
     int32 Ship = INDEX_NONE;
     float Progress = 0;
     double DistanceM = 0;
+    /** WP-N5b: the actor holding this fleet ship's grant in another session (0: none). */
+    uint64 HeldBy = 0;
 };
 
 struct FSCGarageOrder
@@ -42,6 +45,8 @@ struct FSCGarageOrder
     int32 Occupant = INDEX_NONE;
     FString Refusal;
     bool bConfirmStore = false;
+    /** WP-N5b: waiting for the grants (no refusal yet; the row shows Retrieving). */
+    bool bGrantPending = false;
 };
 
 struct FSCGaragePolicy
@@ -73,6 +78,16 @@ public:
     FString Store(int32 Ship);
     FString Paint(int32 Ship, const FString& Palette);
     FString PaintEntity(const FString& Entity, const FString& Palette);
+    /** WP-N5b: a retrieval asks for the fleet ship's grant (and the bay's pad reservation for a bay placement, and the
+     *  occupant's fleet grant when it is to be stored) and acts on the outcomes: inside the call with the immediate arbiter,
+     *  one round trip later with a shared one (the call then answers with no refusal and bGrantPending; the row shows
+     *  Retrieving meanwhile, and a refusal lands in its Error). The grants are held while the ship is out; storing it
+     *  releases them. */
+    FSCGrantKey FleetKey(const FString& Entity) const;
+    bool BayKey(FSCGrantKey& Out) const;
+    bool IsAwaitingGrants() const { return GrantWait.IsSet(); }
+    /** The grant keys this Garage holds for a ship it placed (entity, lower case). */
+    TArray<FSCGrantKey> HeldGrants(const FString& Entity) const { return ShipGrants.FindRef(Canonical(Entity).ToLower()); }
 
     /** The details in an EntityClassDefinition record (role, size) and the reference of its manufacturer record (empty:
      *  none). False when the record does not read. */
@@ -91,6 +106,20 @@ private:
     static FString Canonical(FString Entity);
     bool Available(const FString& Entity) const;
     void FinishRetrieve(const FString& Error, ASCVehicle* Ship);
+    /** The retrieval itself (bDryRun: its checks only, no store, load or spawn). */
+    FSCGarageOrder RetrieveGranted(const FString& Entity, ESCGaragePlacement At, bool bConfirmStore, int32 ConfirmedOccupant, bool bDryRun);
+    FString StoreGranted(int32 Ship, bool bDryRun);
+    /** Claims each key not held yet; Then("") once all are granted, else Then(why) after releasing those it got. */
+    void WithGrants(TArray<FSCGrantKey> Keys, TFunction<void(const FString& Denied)> Then);
+    void ReleaseShipGrants(const FString& Entity);
+    FString EntityOfShip(int32 Ship) const;
+    struct FGrantWait
+    {
+        FString Entity;
+        int32 Store = INDEX_NONE; // a store waiting for its fleet grant
+    };
+    TOptional<FGrantWait> GrantWait;
+    TMap<FString, TArray<FSCGrantKey>> ShipGrants; // entity (lower case) -> the grants held while it is out
     struct FPending
     {
         FString Entity;

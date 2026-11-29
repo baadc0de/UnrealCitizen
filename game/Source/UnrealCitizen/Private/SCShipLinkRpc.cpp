@@ -71,6 +71,7 @@ FObj SCShipLinkRpc::Snapshot(UWorld* World)
                 D->SetBoolField(TEXT("ramp"), Info && Info->bRamp);
                 D->SetBoolField(TEXT("open"), Ship->IsDoorOpen(I));
                 D->SetBoolField(TEXT("moving"), Ship->IsDoorPlaying(I));
+                D->SetBoolField(TEXT("grant_pending"), Ship->IsDoorGrantPending(I));
                 D->SetBoolField(TEXT("locked"), Ship->IsDoorLocked(I));
                 D->SetBoolField(TEXT("securing"), Info && Info->bSecurePending);
                 D->SetBoolField(TEXT("cargo_access"), Info && Info->bCargoRelock);
@@ -169,7 +170,7 @@ FObj SCShipLinkRpc::Command(UWorld* World, const FString& Route, const TSharedPt
         if (bLocal && Actor == Link->GetPlayer())
             if (const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(World))
                 if (const ASCFirstPersonCharacter* Player = Viewer->GetFirstPerson()) LocalUse = Player->GetActorLocation();
-        auto Order = [&](int32 I) { Results.Add({I, Link->OrderDoor(Ship, I, Action, Actor, LocalUse), Ship->IsDoorPlaying(I)}); };
+        auto Order = [&](int32 I) { Results.Add({I, Link->OrderDoor(Ship, I, Action, Actor, LocalUse), Ship->IsDoorPlaying(I) || Ship->IsDoorGrantPending(I)}); };
         int32 Door = INDEX_NONE;
         if (Id(Body, TEXT("door"), Door)) Order(Door);
         else

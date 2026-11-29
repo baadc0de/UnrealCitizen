@@ -360,6 +360,7 @@ TArray<FSCGarageRow> USCGarageSubsystem::Rows(const FString& EntityFilter, bool 
                 Names.Add(Name);
             }
     if (Pending.IsSet()) Names.Add(Pending->Entity);
+    if (GrantWait.IsSet()) Names.Add(GrantWait->Entity);
     for (const auto& Failure : Failures) Names.Add(Failure.Key);
     if (!EntityFilter.IsEmpty())
         Names.RemoveAll([&](const FString& Name) { return !Canonical(Name).Equals(EntityFilter, ESearchCase::IgnoreCase); });
@@ -395,6 +396,15 @@ TArray<FSCGarageRow> USCGarageSubsystem::Rows(const FString& EntityFilter, bool 
         }
         Row.Error = Failures.FindRef(Entity.ToLower());
         if (!Row.Error.IsEmpty()) Row.Status = ESCGarageStatus::Unavailable;
+        // WP-N5b: the fleet grant as the arbiter sees it: out with another actor (another session of this player) is not
+        // retrievable here; a request waiting for its grants is under way.
+        if (FSCGrantView Grant; SCGrants::For(this).Read(FleetKey(Entity), Grant) && Grant.Holder && !Grant.bMine)
+        {
+            Row.Status = ESCGarageStatus::Unavailable;
+            Row.Error = TEXT("Out in another session");
+            Row.HeldBy = Grant.Holder;
+        }
+        if (GrantWait.IsSet() && GrantWait->Store == INDEX_NONE && GrantWait->Entity.Equals(Entity, ESearchCase::IgnoreCase)) Row.Status = ESCGarageStatus::Retrieving;
         if (Pending.IsSet() && Pending->Entity.Equals(Entity, ESearchCase::IgnoreCase))
         {
             Row.Status = ESCGarageStatus::Retrieving;
@@ -442,7 +452,136 @@ bool USCGarageSubsystem::AddToFleet(const FString& Name)
     return true;
 }
 
+FSCGrantKey USCGarageSubsystem::FleetKey(const FString& Entity) const
+{
+    const USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(this);
+    return {ESCGrantKind::Garage, SCGrants::FleetId(Link ? Link->GetPlayer() : FName(TEXT("you")), Canonical(Entity))};
+}
+
+bool USCGarageSubsystem::BayKey(FSCGrantKey& Out) const
+{
+    const USCViewerSubsystem* V = Viewer();
+    FBox Bay(ForceInit);
+    FString Name;
+    if (!V || !FSCEnvironment::FindShipBay(V->GetEnvironment(), Bay, &Name)) return false;
+    // The pad by its authored identity: the environment's container path and the elevator part's own name.
+    Out = {ESCGrantKind::Pad, SCGrants::PadId(V->GetEnvironmentRequest(), Name)};
+    return true;
+}
+
+FString USCGarageSubsystem::EntityOfShip(int32 Id) const
+{
+    const USCViewerSubsystem* V = Viewer();
+    if (!V) return {};
+    for (const FSCVehicleInstanceInfo& I : V->GetVehicleInstances())
+        if (I.Id == Id) return Canonical(I.Entity);
+    return {};
+}
+
+void USCGarageSubsystem::WithGrants(TArray<FSCGrantKey> Keys, TFunction<void(const FString& Denied)> Then)
+{
+    ISCArbiter& Arbiter = SCGrants::For(this);
+    Keys.RemoveAll([&](const FSCGrantKey& K) { return K.Id == 0 || Arbiter.Holds(K); });
+    struct FJoin
+    {
+        int32 Left = 0;
+        TArray<FSCGrantKey> Got;
+        FString Denied;
+        TFunction<void(const FString&)> Then;
+    };
+    const TSharedRef<FJoin> Join = MakeShared<FJoin>();
+    Join->Left = Keys.Num();
+    Join->Then = MoveTemp(Then);
+    if (Keys.IsEmpty())
+    {
+        Join->Then(FString());
+        return;
+    }
+    const TWeakObjectPtr<USCGarageSubsystem> Weak(this);
+    for (const FSCGrantKey& Key : Keys)
+        Arbiter.Claim(Key, [Weak, Join, Key](const FSCGrantOutcome& O) {
+            if (O.bGranted) Join->Got.Add(Key);
+            else if (Join->Denied.IsEmpty())
+                Join->Denied = Key.Kind == ESCGrantKind::Pad ? TEXT("The bay is reserved in another session") : TEXT("This ship is out in another session");
+            if (!O.bImmediate)
+                UE_LOG(LogTemp, Display, TEXT("GARAGE_GRANT %s %016llx granted=%d epoch=%llu tick=%llu holder=%llu"), SCGrants::KindName(Key.Kind),
+                       (unsigned long long)Key.Id, O.bGranted, (unsigned long long)O.Epoch, (unsigned long long)O.Tick, (unsigned long long)O.Holder);
+            if (--Join->Left > 0) return;
+            USCGarageSubsystem* G = Weak.Get();
+            if (!Join->Denied.IsEmpty() || !G)
+                for (const FSCGrantKey& K : Join->Got) SCGrants::For(G ? (UObject*)G : nullptr).Release(K);
+            if (G) Join->Then(Join->Denied);
+        });
+}
+
+void USCGarageSubsystem::ReleaseShipGrants(const FString& Entity)
+{
+    TArray<FSCGrantKey> Keys;
+    if (!ShipGrants.RemoveAndCopyValue(Canonical(Entity).ToLower(), Keys)) return;
+    ISCArbiter& Arbiter = SCGrants::For(this);
+    for (const FSCGrantKey& K : Keys)
+    {
+        // A key another ship now holds (the bay, taken over by the ship retrieved onto it) stays.
+        bool bShared = false;
+        for (const auto& [Other, Held] : ShipGrants) bShared |= Held.Contains(K);
+        if (!bShared) Arbiter.Release(K);
+    }
+}
+
 FSCGarageOrder USCGarageSubsystem::Retrieve(const FString& Name, ESCGaragePlacement At, bool bConfirmStore, int32 ConfirmedOccupant)
+{
+    // The checks first (a refusal or the occupant's confirmation needs no grant), then the grants, then the placement.
+    if (GrantWait.IsSet())
+    {
+        FSCGarageOrder Busy;
+        Busy.Refusal = TEXT("Placement is busy");
+        return Busy;
+    }
+    FSCGarageOrder Checked = RetrieveGranted(Name, At, bConfirmStore, ConfirmedOccupant, true);
+    if (!Checked.Refusal.IsEmpty() || Checked.bConfirmStore) return Checked;
+    const FString Entity = Canonical(Name);
+    TArray<FSCGrantKey> Keys{FleetKey(Entity)};
+    FSCGrantKey Pad;
+    if (At == ESCGaragePlacement::Bay && BayKey(Pad)) Keys.Add(Pad);
+    // The occupant it stores on the way needs its own fleet grant (Store).
+    const FString OccupantEntity = Checked.Occupant != INDEX_NONE ? EntityOfShip(Checked.Occupant) : FString();
+    if (!OccupantEntity.IsEmpty()) Keys.AddUnique(FleetKey(OccupantEntity));
+    GrantWait = FGrantWait{Entity};
+    Failures.Remove(Entity.ToLower());
+    const TSharedRef<TOptional<FSCGarageOrder>> Inline = MakeShared<TOptional<FSCGarageOrder>>();
+    const TSharedRef<bool> bReturned = MakeShared<bool>(false);
+    const TWeakObjectPtr<USCGarageSubsystem> Weak(this);
+    const bool bBay = At == ESCGaragePlacement::Bay && Keys.Contains(Pad);
+    WithGrants(Keys, [Weak, Entity, At, bConfirmStore, ConfirmedOccupant, Inline, bReturned, bBay, Pad, OccupantEntity](const FString& Denied) {
+        USCGarageSubsystem* G = Weak.Get();
+        if (!G) return;
+        G->GrantWait.Reset();
+        FSCGarageOrder R;
+        if (!Denied.IsEmpty()) R.Refusal = Denied;
+        else
+        {
+            // Held while the ship is out: the fleet grant, and the bay's while it stands there. The occupant's fleet grant
+            // is its own (its store releases it).
+            if (!OccupantEntity.IsEmpty() && !OccupantEntity.Equals(Entity, ESearchCase::IgnoreCase))
+                G->ShipGrants.FindOrAdd(OccupantEntity.ToLower()).AddUnique(G->FleetKey(OccupantEntity));
+            TArray<FSCGrantKey>& Held = G->ShipGrants.FindOrAdd(Entity.ToLower());
+            Held.AddUnique(G->FleetKey(Entity));
+            if (bBay) Held.AddUnique(Pad);
+            R = G->RetrieveGranted(Entity, At, bConfirmStore, ConfirmedOccupant, false);
+            if (!R.Refusal.IsEmpty()) G->ReleaseShipGrants(Entity);
+        }
+        if (!*bReturned) *Inline = R;
+        else if (!R.Refusal.IsEmpty()) G->Failures.Add(Entity.ToLower(), R.Refusal); // the row shows it (no caller waits)
+        UE_LOG(LogTemp, Display, TEXT("GARAGE_RETRIEVE entity=%s granted=%d refusal=\"%s\" ship=%d"), *Entity, Denied.IsEmpty(), *R.Refusal, R.Ship);
+    });
+    *bReturned = true;
+    if (Inline->IsSet()) return Inline->GetValue();
+    FSCGarageOrder Waiting;
+    Waiting.bGrantPending = true;
+    return Waiting;
+}
+
+FSCGarageOrder USCGarageSubsystem::RetrieveGranted(const FString& Name, ESCGaragePlacement At, bool bConfirmStore, int32 ConfirmedOccupant, bool bDryRun)
 {
     USCViewerSubsystem* V = Viewer();
     USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(this);
@@ -486,10 +625,12 @@ FSCGarageOrder USCGarageSubsystem::Retrieve(const FString& Name, ESCGaragePlacem
         const bool bConfirmedThisShip = bConfirmStore && (ConfirmedOccupant == INDEX_NONE || ConfirmedOccupant == Result.Occupant);
         const FString BlockingReason = FSCGaragePolicy::BayRefusal(bOwned, bConfirmedThisShip, Result.bConfirmStore);
         if (!BlockingReason.IsEmpty()) return Refuse(BlockingReason);
+        if (bDryRun) return Result;
         const FString Stored = Store(Result.Occupant);
         if (!Stored.IsEmpty()) return Refuse(Stored);
     }
 
+    if (bDryRun) return Result;
     if (At == ESCGaragePlacement::Bay && !V->GetVehicle())
     {
         if (!V->LoadGarageVehicle(Entity)) return Refuse(TEXT("Could not start retrieval"));
@@ -513,6 +654,41 @@ FSCGarageOrder USCGarageSubsystem::Retrieve(const FString& Name, ESCGaragePlacem
 
 FString USCGarageSubsystem::Store(int32 Id)
 {
+    // WP-N5b: storing a fleet ship is a fenced Garage operation: its fleet grant (claimed first for a ship placed without
+    // the Garage, a scenario's), then the store, then the ship's grants go back (its pad after the store succeeded).
+    const FString Entity = EntityOfShip(Id);
+    ISCArbiter& Arbiter = SCGrants::For(this);
+    const FSCGrantKey Fleet = FleetKey(Entity);
+    auto Finish = [this, Entity, Fleet](const FString& Result) {
+        if (!Result.IsEmpty() || Entity.IsEmpty()) return;
+        ReleaseShipGrants(Entity);
+        if (SCGrants::For(this).Holds(Fleet)) SCGrants::For(this).Release(Fleet);
+    };
+    if (Entity.IsEmpty() || !Arbiter.IsShared() || Arbiter.Holds(Fleet))
+    {
+        const FString Result = StoreGranted(Id, false);
+        Finish(Result);
+        return Result;
+    }
+    if (GrantWait.IsSet()) return TEXT("Placement is busy");
+    if (const FString Refusal = StoreGranted(Id, true); !Refusal.IsEmpty()) return Refusal;
+    GrantWait = FGrantWait{Entity, Id};
+    const TWeakObjectPtr<USCGarageSubsystem> Weak(this);
+    WithGrants({Fleet}, [Weak, Id, Entity, Finish](const FString& Denied) {
+        USCGarageSubsystem* G = Weak.Get();
+        if (!G) return;
+        G->GrantWait.Reset();
+        const FString Result = Denied.IsEmpty() ? G->StoreGranted(Id, false) : Denied;
+        if (Denied.IsEmpty() && !Result.IsEmpty()) SCGrants::For(G).Release(G->FleetKey(Entity)); // the store did not happen
+        Finish(Result);
+        if (!Result.IsEmpty()) G->Failures.Add(Entity.ToLower(), Result);
+        UE_LOG(LogTemp, Display, TEXT("GARAGE_STORE ship=%d entity=%s granted=%d result=\"%s\""), Id, *Entity, Denied.IsEmpty(), *Result);
+    });
+    return {};
+}
+
+FString USCGarageSubsystem::StoreGranted(int32 Id, bool bDryRun)
+{
     USCViewerSubsystem* V = Viewer();
     USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(this);
     ASCVehicle* Ship = Link ? Link->FindShip(Id) : nullptr;
@@ -533,7 +709,7 @@ FString USCGarageSubsystem::Store(int32 Id)
     }
     const USCCargoSubsystem* Cargo = USCCargoSubsystem::Get(this);
     const FString Refusal = FSCGaragePolicy::StoreRefusal(bOwned, bAboard, Cargo && Cargo->IsVehicleTransferActive(Ship));
-    if (!Refusal.IsEmpty()) return Refusal;
+    if (!Refusal.IsEmpty() || bDryRun) return Refusal;
     return (Id == 0 ? V->StoreGaragePrimary() : V->DestroyVehicleInstance(Id)) ? FString() : FString(TEXT("The ship could not be stored"));
 }
 
@@ -572,7 +748,11 @@ void USCGarageSubsystem::FinishRetrieve(const FString& Error, ASCVehicle* Ship)
 {
     const FString Entity = Pending->Entity;
     Pending.Reset();
-    if (!Error.IsEmpty()) Failures.Add(Entity.ToLower(), Error);
+    if (!Error.IsEmpty())
+    {
+        Failures.Add(Entity.ToLower(), Error);
+        ReleaseShipGrants(Entity); // WP-N5b: the retrieval failed: its fleet and bay grants go back
+    }
     if (Ship)
         if (const FString* Saved = USCViewerSettings::Get()->Paints.Find(Entity))
         {

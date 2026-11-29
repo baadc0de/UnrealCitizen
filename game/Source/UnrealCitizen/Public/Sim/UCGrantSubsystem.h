@@ -1,0 +1,143 @@
+// WP-N5b: the game instance's arbiter for exclusive actions (SCGrants.h), served by ucsim's shared test registrar
+// (docs/work-packages/WP-N5-fenced-grants.md, "N5a registrar contract"). One process registrar is shared by every game
+// instance of the process (each PIE client is one), created with the first and destroyed after the last. Each game
+// instance opens one live session attached to it as its persistent actor (1 + its PIE instance). Requests are submitted
+// in order (a busy or full registrar keeps the rest for the next frame); outcomes are read at the world's latch
+// (TG_PrePhysics, ahead of the seats, doors and lifts that act on them) and handed to their callbacks.
+//   Held leases are renewed when half their TTL is left (UC_RENEW; provisional, docs/04 section 4); a denied renewal or a
+//   lease seen held by someone else is lost (the holder's OnLost).
+//   Walking samples: the local first person's frame-local X (mm) at 20 Hz while walking, fenced on its pose epoch; a
+//   sample queued under an older epoch is dropped before submission, one in flight is denied by the registrar.
+//   Doors: every door of the world's vehicles is read at 10 Hz; an epoch another actor produced is presented
+//   (ASCVehicle::ApplyGrantedDoorState).
+// RPC: /grants/* (UCGrantRpc.cpp, WP-H1). Tests: the drop-acknowledgement and old-epoch injections below.
+#pragma once
+#include "CoreMinimal.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "Dom/JsonObject.h"
+#include "SCGrants.h"
+#include "Sim/UCSimSession.h"
+#include "UCGrantSubsystem.generated.h"
+
+class ASCVehicle;
+
+/** One request as this game instance submitted it, with its admission and its terminal outcome. */
+struct FUCGrantRecord
+{
+    enum class EPurpose : uint8 { Request, Write, Renew, Pose, Probe };
+    uint64 Id = 0;
+    FSCGrantKey Key;
+    uint32 Kind = 0;      // UC_SEAT .. UC_POSE
+    uint64 Resource = 0;  // the resource id (the actor for UC_POSE)
+    uint32 Operation = 0; // UC_CLAIM, UC_RELEASE, UC_USE, UC_RENEW
+    uint64 Epoch = 0;
+    int64 Value = 0;
+    EPurpose Purpose = EPurpose::Request;
+    /** A write's three requests share a group; its Done waits for the last. */
+    int32 Group = 0;
+    UcGrantAdmission Admission{};
+    bool bAdmitted = false;
+    uint32 Terminal = 0; // UC_GRANTED / UC_DENIED once read
+    int32 Terminals = 0; // times a terminal was handed out (exactly one)
+    UcGrantView View{};
+    uint64 SubmitCycles = 0;
+    double LatencyMs = 0; // first submit to the terminal read
+    int32 Submits = 0;
+    bool bDropAck = false;
+    FSCGrantDone Done;
+    FSCGrantLost OnLost;
+};
+
+UCLASS()
+class UNREALCITIZEN_API UUCGrantSubsystem : public UGameInstanceSubsystem, public ISCArbiter
+{
+    GENERATED_BODY()
+public:
+    static UUCGrantSubsystem* Get(const UObject* WorldContext);
+    virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
+    virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+    virtual void Deinitialize() override;
+
+    // ISCArbiter
+    bool IsShared() const override { return true; }
+    uint64 Actor() const override { return ActorId; }
+    uint64 Claim(const FSCGrantKey& Key, FSCGrantDone Done, FSCGrantLost OnLost = {}) override;
+    uint64 Release(const FSCGrantKey& Key, FSCGrantDone Done = {}) override;
+    uint64 Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done) override;
+    bool Holds(const FSCGrantKey& Key) const override { return Held.Contains(Key); }
+    bool IsPending(const FSCGrantKey& Key) const override;
+    bool Read(const FSCGrantKey& Key, FSCGrantView& Out) const override;
+    void RegisterSeats(TConstArrayView<FSCGrantSeat> Seats) override;
+
+    bool IsOpen() const { return Session.IsValid(); }
+    FUCSimSession* GetSession() const { return Session.Get(); }
+    /** The process registrar's token (0: none) and the number of game instances attached to it. */
+    static uint64 RegistrarToken();
+    static int32 RegistrarUsers();
+    /** Sessions this subsystem opens per game instance (1 when grants run, else 0): the N1b tests count them. */
+    static int32 SessionsPerGameInstance();
+    uint64 PoseEpoch() const { return MyPoseEpoch; }
+    uint64 RegistrarTick() const { return LastTick; }
+
+    /** The two tick hooks (via UCSimGame): resolve outcomes, renew, watch doors / submit pose samples, pump the queue. */
+    void Latch(UWorld& World);
+    void Sample(UWorld& World);
+
+    /** A request by kind and resource with explicit operation and epoch (tests, RPC). Returns its id (0: not queued). */
+    uint64 Submit(ESCGrantKind Kind, uint64 Resource, uint32 Operation, uint64 Epoch, int64 Value, FSCGrantDone Done = {});
+    /** Tests: the next N admissions are treated as lost (the acknowledgement is dropped) and the same command is retried. */
+    void DropNextAcks(int32 N) { DropAcks = FMath::Max(0, N); }
+    /** Tests: pose samples off / on (default on). */
+    void SetPoseSamples(bool bOn) { bPoseSamples = bOn; }
+    /** Tests: hold the queue (nothing is submitted while held), and queue one walking sample at an explicit pose epoch. */
+    void HoldQueue(bool bHold) { bHoldQueue = bHold; if (!bHold) Pump(); }
+    uint64 QueuePoseSample(uint64 Epoch, int64 XMm);
+    const FUCGrantRecord* FindRecord(uint64 Id) const;
+    TSharedRef<FJsonObject> StateJson() const;
+    TSharedRef<FJsonObject> ViewJson(ESCGrantKind Kind, uint64 Resource) const;
+
+    struct FCounts
+    {
+        int32 Submitted = 0, Admitted = 0, Granted = 0, Denied = 0, DuplicateTerminals = 0, Busy = 0, Full = 0, Invalid = 0;
+        int32 DroppedAcks = 0, RetriedSame = 0, RetriedDiffer = 0, Renewals = 0, RenewDenied = 0, Lost = 0;
+        int32 PoseSamples = 0, PoseGranted = 0, StaleSamplesDropped = 0, StaleSamplesDenied = 0, RemoteDoors = 0, SeatsRegistered = 0;
+    };
+    const FCounts& Counts() const { return Count; }
+
+private:
+    bool Open();
+    void Close();
+    uint64 Enqueue(FUCGrantRecord&& R);
+    void Pump();
+    void Resolve(FUCGrantRecord& R, const UcGrantView& View);
+    void Renew();
+    void WatchDoors(UWorld& World);
+    void SamplePose(UWorld& World);
+    uint64 ObservedEpoch(const FSCGrantKey& Key) const;
+
+    TUniquePtr<FUCSimSession> Session;
+    uint64 ActorId = 0;
+    uint64 MyPoseEpoch = 1;
+    uint64 LastTick = 0;
+    int32 NextGroup = 0;
+    TArray<FUCGrantRecord> Queue;    // not admitted yet, in submission order
+    TArray<FUCGrantRecord> InFlight; // admitted, no terminal read yet
+    TArray<FUCGrantRecord> Done;     // the last resolved ones (bounded), for tests and RPC
+    struct FHeld
+    {
+        uint64 Epoch = 0, Expires = 0;
+        bool bRenewing = false;
+        FSCGrantLost OnLost;
+    };
+    TMap<FSCGrantKey, FHeld> Held;
+    TSet<FSCGrantKey> Releasing;
+    // Doors: the epochs this actor's writes produced, and the last epoch seen per door.
+    TMap<uint64, TSet<uint64>> MyDoorEpochs;
+    TMap<uint64, uint64> SeenDoorEpoch;
+    uint64 FrameCount = 0;
+    uint64 LastPoseTick = 0;
+    int32 DropAcks = 0;
+    bool bPoseSamples = true;
+    bool bHoldQueue = false;
+    FCounts Count;
+};

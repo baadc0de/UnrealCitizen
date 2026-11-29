@@ -1,0 +1,68 @@
+// WP-N5b: the arbiter extension point without a world. The two-client Authority gate is in UnrealCitizenEditor
+// (UCGrantPIETests.cpp).
+//   UnrealCitizen.Grants.Ids        persistent ids are stable (a fixed FNV-1a value), case-blind, scoped by kind and
+//                                   never zero; door states round-trip through their lease value.
+//   UnrealCitizen.Grants.Immediate  without a provider every request is granted inside the call (the viewer and single
+//                                   player as before WP-N5b).
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#include "SCGrants.h"
+
+namespace
+{
+constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantIdsTest, "UnrealCitizen.Grants.Ids", Flags)
+bool FUCGrantIdsTest::RunTest(const FString&)
+{
+    // FNV-1a 64 of "pad:a:b" (lower case UTF-8): the same in every game instance and build.
+    TestEqual(TEXT("fixed value"), SCGrants::Id(TEXT("pad"), TEXT("a:b")), 0x5d26783a11485c7bull);
+    TestEqual(TEXT("case-blind"), SCGrants::PadId(TEXT("Data/Hangar.socpak"), TEXT("Elevator")), SCGrants::PadId(TEXT("data/hangar.SOCPAK"), TEXT("ELEVATOR")));
+    TestNotEqual(TEXT("kinds differ"), SCGrants::Id(TEXT("pad"), TEXT("x")), SCGrants::Id(TEXT("seat"), TEXT("x")));
+    TestEqual(TEXT("fleet by entity, record prefix ignored"), SCGrants::FleetId(TEXT("you"), TEXT("EntityClassDefinition.CRUS_Starlifter_C2")),
+              SCGrants::FleetId(TEXT("you"), TEXT("CRUS_Starlifter_C2")));
+    TestNotEqual(TEXT("fleet by owner"), SCGrants::FleetId(TEXT("you"), TEXT("CRUS_Starlifter_C2")), SCGrants::FleetId(TEXT("crew"), TEXT("CRUS_Starlifter_C2")));
+    TestNotEqual(TEXT("seats by ship"), SCGrants::SeatId(1, TEXT("hardpoint_seat_pilot")), SCGrants::SeatId(2, TEXT("hardpoint_seat_pilot")));
+    TestNotEqual(TEXT("never zero"), SCGrants::Id(TEXT(""), TEXT("")), uint64(0));
+    for (const bool bOpen : {false, true})
+        for (const bool bLocked : {false, true})
+        {
+            bool O = !bOpen, L = !bLocked;
+            const int64 V = SCGrants::DoorValue(bOpen, bLocked);
+            TestTrue(TEXT("door value decodes"), SCGrants::DecodeDoor(V, O, L) && O == bOpen && L == bLocked && V != 0);
+        }
+    bool O, L;
+    TestFalse(TEXT("an unwritten door (0) decodes to nothing"), SCGrants::DecodeDoor(0, O, L));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantImmediateTest, "UnrealCitizen.Grants.Immediate", Flags)
+bool FUCGrantImmediateTest::RunTest(const FString&)
+{
+    ISCArbiter& A = SCGrants::Immediate();
+    TestFalse(TEXT("not shared"), A.IsShared());
+    TestEqual(TEXT("no actor"), A.Actor(), uint64(0));
+    const FSCGrantKey Seat{ESCGrantKind::Seat, SCGrants::SeatId(7, TEXT("seat"))};
+    int32 Calls = 0;
+    bool bGranted = false, bImmediate = false;
+    A.Claim(Seat, [&](const FSCGrantOutcome& O) {
+        ++Calls;
+        bGranted = O.bGranted;
+        bImmediate = O.bImmediate;
+    });
+    TestEqual(TEXT("claim decided inside the call"), Calls, 1);
+    TestTrue(TEXT("granted, immediately"), bGranted && bImmediate);
+    TestTrue(TEXT("held"), A.Holds(Seat));
+    TestFalse(TEXT("nothing pending"), A.IsPending(Seat));
+    int64 Written = 0;
+    A.Write({ESCGrantKind::Door, 9}, SCGrants::DoorValue(true, false), [&](const FSCGrantOutcome& O) { Written = O.bGranted ? O.Value : -1; });
+    TestEqual(TEXT("write decided inside the call"), Written, SCGrants::DoorValue(true, false));
+    A.Release(Seat, [&](const FSCGrantOutcome& O) { Calls += O.bGranted; });
+    TestEqual(TEXT("release decided inside the call"), Calls, 2);
+    TestFalse(TEXT("released"), A.Holds(Seat));
+    FSCGrantView V;
+    TestFalse(TEXT("no view: the immediate arbiter keeps no state"), A.Read(Seat, V));
+    return true;
+}
+#endif
