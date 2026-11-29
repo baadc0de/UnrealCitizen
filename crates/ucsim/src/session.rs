@@ -166,13 +166,19 @@ impl Drop for UcSession {
     }
 }
 
+/// Longest sleep between checks for stop.
+const STOP_POLL: Duration = Duration::from_millis(4);
+
+/// Sleep until the deadline in bounded slices, checking for stop between them. `thread::sleep` uses a
+/// high-resolution waitable timer on Windows. A timed park follows the process's system timer resolution
+/// instead: 15.6 ms unless raised, and Windows 11 ignores the request of a hidden or minimized window (WP-N1b).
 fn wait(shared: &Shared, deadline: Instant) -> bool {
     while !shared.stopped.load(SeqCst) {
         let now = Instant::now();
         if now >= deadline {
             return true;
         }
-        thread::park_timeout(deadline - now);
+        thread::sleep((deadline - now).min(STOP_POLL));
     }
     false
 }

@@ -394,3 +394,73 @@ fn thrust_coalesces_per_actor_and_tick_and_never_repeats_without_a_sample() {
     s.step(2);
     assert_eq!(s.read(UcCursor::default()).4[0].x_mm, 6);
 }
+
+/// WP-N1b: the scheduler and the loopback sender keep their deadlines to within a few milliseconds whatever the
+/// process's system timer resolution is. Windows grants a 1 ms resolution only on request (and Windows 11 ignores the
+/// request of a process whose window is minimized or hidden, such as the game in agent mode); a timed park then
+/// oversleeps by up to a 15.6 ms timer period. This test process requests none.
+#[test]
+fn live_deadlines_hold_at_the_default_timer_resolution() {
+    let s = Session::new(UC_LIVE);
+    let mut cursor = UcCursor::default();
+    let mut lateness_ms = Vec::new();
+    let mut sends = Vec::new();
+    let end = std::time::Instant::now() + Duration::from_millis(2500);
+    while std::time::Instant::now() < end {
+        loop {
+            let mut h = UcPublication::default();
+            let mut b = UcBuffers::empty();
+            let mut frame = UcFrame::default();
+            let mut bodies = [UcEntityView::default(); 2];
+            let mut receipts = [UcReceipt::default(); 8];
+            let mut events = [UcEvent::default(); 8];
+            b.frames = &mut frame;
+            b.frame_capacity = 1;
+            b.entities = bodies.as_mut_ptr();
+            b.entity_capacity = 2;
+            b.receipts = receipts.as_mut_ptr();
+            b.receipt_capacity = receipts.len() as u32;
+            b.events = events.as_mut_ptr();
+            b.event_capacity = events.len() as u32;
+            let rc = unsafe { uc_read(s.0, &cursor, &b, &mut h) };
+            if rc != UC_OK && rc != UC_RESYNC {
+                break;
+            }
+            if cursor.serial != 0 && rc == UC_OK {
+                lateness_ms.push((h.published_ns as f64 - (h.tick * 16_666_666) as f64) / 1e6);
+            }
+            cursor = h.cursor;
+        }
+        loop {
+            let mut d = UcSendSample::default();
+            if unsafe { uc_diagnostics(s.0, &mut d) } != UC_OK {
+                break;
+            }
+            sends.push(d.sent_ns);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let intervals: Vec<f64> = sends
+        .windows(2)
+        .map(|w| (w[1] - w[0]) as f64 / 1e6)
+        .collect();
+    let worst_tick = lateness_ms.iter().cloned().fold(0.0, f64::max);
+    let worst_send = intervals
+        .iter()
+        .map(|i| (i - 50.0).abs())
+        .fold(0.0, f64::max);
+    println!(
+        "{} ticks, worst lateness {worst_tick:.2} ms; {} sends, worst interval error {worst_send:.2} ms",
+        lateness_ms.len(),
+        sends.len()
+    );
+    assert!(lateness_ms.len() >= 120, "{} ticks", lateness_ms.len());
+    assert!(
+        worst_tick < 5.0,
+        "tick lateness {worst_tick:.2} ms: {lateness_ms:?}"
+    );
+    assert!(
+        worst_send < 5.0,
+        "send interval error {worst_send:.2} ms: {intervals:?}"
+    );
+}
