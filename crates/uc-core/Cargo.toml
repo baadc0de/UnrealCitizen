@@ -7,5 +7,5 @@ license = "MIT"
 [dependencies]
 uc-protocol = { path = "../uc-protocol" }
 blake3 = "1.8"
-libm = "0.2"
+libm = { version = "0.2", default-features = false }
 rand_chacha = { version = "0.9", default-features = false }

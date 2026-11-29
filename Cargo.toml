@@ -17,6 +17,21 @@ lto = "thin"
 strip = true
 panic = "unwind"
 
+# D43(f)(2). Test inherits dev, bench inherits release. Keep this policy
+# scoped to code that participates in the canonical simulation.
+[profile.dev.package.uc-core]
+overflow-checks = false
+[profile.dev.package.uc-protocol]
+overflow-checks = false
+[profile.dev.package.uc-rules]
+overflow-checks = false
+[profile.release.package.uc-core]
+overflow-checks = false
+[profile.release.package.uc-protocol]
+overflow-checks = false
+[profile.release.package.uc-rules]
+overflow-checks = false
+
 [workspace.dependencies]
 starbreaker-3d = { path = "vendor/StarBreaker/crates/starbreaker-3d" }
 starbreaker-common = { path = "vendor/StarBreaker/crates/starbreaker-common" }

@@ -5,6 +5,7 @@ mod corpus;
 mod host;
 mod records;
 mod session;
+pub use corpus::replay_log;
 pub use records::*;
 pub use session::UcSession;
 
@@ -480,24 +481,17 @@ pub unsafe extern "C" fn uc_run_corpus(
         output(out, ticks)?;
         let commands = input(commands, count)?;
         corpus::validate(host, commands, ticks)?;
-        let mut commands = commands.iter().peekable();
-        for i in 0..ticks {
-            let tick = host.tick + 1;
-            while let Some(command) = commands.next_if(|command| command.header.target_tick == tick)
-            {
-                let admission = host.admit(*command, session_ref.shared.now());
-                debug_assert_eq!(admission.code, UC_ACCEPTED);
-            }
-            host.step(session_ref.shared.now())?;
-            let p = host.latest();
-            out.add(i as usize).write(UcCorpusTick {
-                tick,
-                state_hash: p.header.state_hash,
-                receipt_hash: corpus::receipt_hash(&p.receipts),
-                ..Default::default()
-            });
-        }
-        Ok(())
+        let mut index = 0;
+        corpus::run_validated(
+            host,
+            commands,
+            ticks,
+            |_| session_ref.shared.now(),
+            |_, row| {
+                out.add(index).write(row);
+                index += 1;
+            },
+        )
     })
 }
 

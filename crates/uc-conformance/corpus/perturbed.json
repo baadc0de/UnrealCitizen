@@ -1,0 +1,5 @@
+{"name":"thrust","ticks":4,"commands":[
+  {"tick":2,"entity":2,"request":1,"action":{"thrust":-8}},
+  {"tick":3,"entity":1,"request":2,"action":{"thrust":15}},
+  {"tick":3,"entity":1,"request":3,"action":{"thrust":31}}
+]}
