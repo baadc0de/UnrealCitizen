@@ -44,6 +44,9 @@ struct FUCGrantRecord
     double LatencyMs = 0; // first submit to the terminal read
     int32 Submits = 0;
     bool bDropAck = false;
+    /** Nobody waits for it any more (ISCArbiter::Abandon): no callback; a claim it grants is released at once. */
+    bool bAbandoned = false;
+    int32 Retries = 0;
     FSCGrantDone Done;
     FSCGrantLost OnLost;
 };
@@ -64,6 +67,10 @@ public:
     uint64 Claim(const FSCGrantKey& Key, FSCGrantDone Done, FSCGrantLost OnLost = {}) override;
     uint64 Release(const FSCGrantKey& Key, FSCGrantDone Done = {}) override;
     uint64 Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done) override;
+    uint64 Use(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done = {}) override;
+    bool Verify(const FSCGrantKey& Key) const override;
+    void Abandon(uint64 Request) override;
+    FSCGrantReleaser Releaser() override;
     bool Holds(const FSCGrantKey& Key) const override { return Held.Contains(Key); }
     bool IsPending(const FSCGrantKey& Key) const override;
     bool Read(const FSCGrantKey& Key, FSCGrantView& Out) const override;
@@ -89,6 +96,16 @@ public:
     void DropNextAcks(int32 N) { DropAcks = FMath::Max(0, N); }
     /** Tests: pose samples off / on (default on). */
     void SetPoseSamples(bool bOn) { bPoseSamples = bOn; }
+    /** Tests: the latch reads no outcome while paused (a stalled game thread: decisions wait in the registrar). */
+    void PauseLatch(bool bPause) { bLatchPaused = bPause; }
+    /** Tests: the next grant sessions fail to open (the fail-closed path: SCGrants::Denying). */
+    static void FailNextOpens(int32 N);
+    /** Requests queued or in flight (tests wait for none before asserting totals). */
+    int32 Outstanding() const { return Queue.Num() + InFlight.Num(); }
+    /** Terminals handed out for request Id (exactly one once decided). */
+    int32 TerminalsOf(uint64 Id) const { return TerminalsById.FindRef(Id); }
+    /** The session failed to open while grants are configured: every exclusive action is refused (fail closed). */
+    bool HasFailed() const { return bOpenFailed; }
     /** Tests: hold the queue (nothing is submitted while held), and queue one walking sample at an explicit pose epoch. */
     void HoldQueue(bool bHold) { bHoldQueue = bHold; if (!bHold) Pump(); }
     uint64 QueuePoseSample(uint64 Epoch, int64 XMm);
@@ -101,6 +118,7 @@ public:
         int32 Submitted = 0, Admitted = 0, Granted = 0, Denied = 0, DuplicateTerminals = 0, Busy = 0, Full = 0, Invalid = 0;
         int32 DroppedAcks = 0, RetriedSame = 0, RetriedDiffer = 0, Renewals = 0, RenewDenied = 0, Lost = 0;
         int32 PoseSamples = 0, PoseGranted = 0, StaleSamplesDropped = 0, StaleSamplesDenied = 0, RemoteDoors = 0, SeatsRegistered = 0;
+        int32 Superseded = 0, Abandoned = 0, Unknown = 0, ReleaseRetries = 0, RemoteLifts = 0, OpenFailures = 0;
     };
     const FCounts& Counts() const { return Count; }
 
@@ -134,10 +152,15 @@ private:
     // Doors: the epochs this actor's writes produced, and the last epoch seen per door.
     TMap<uint64, TSet<uint64>> MyDoorEpochs;
     TMap<uint64, uint64> SeenDoorEpoch;
+    TMap<uint64, int32> SeenPoseGeneration; // per ship: its doors are presented again after a pose reset
+    TMap<uint64, int64> SeenLiftValue;
+    TMap<uint64, int32> TerminalsById; // terminals handed out per request id (exactly one)
     uint64 FrameCount = 0;
     uint64 LastPoseTick = 0;
     int32 DropAcks = 0;
     bool bPoseSamples = true;
     bool bHoldQueue = false;
+    bool bLatchPaused = false;
+    bool bOpenFailed = false;
     FCounts Count;
 };

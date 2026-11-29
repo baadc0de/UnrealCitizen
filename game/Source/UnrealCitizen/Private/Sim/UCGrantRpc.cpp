@@ -43,7 +43,7 @@ bool Num(const TSharedPtr<FJsonObject>& B, const TCHAR* Key, double& Out)
 FString Hex(uint64 V) { return FString::Printf(TEXT("%016llx"), (unsigned long long)V); }
 bool Kind(const FString& Name, ESCGrantKind& Out)
 {
-    for (ESCGrantKind K : {ESCGrantKind::Seat, ESCGrantKind::Door, ESCGrantKind::Pad, ESCGrantKind::Garage})
+    for (ESCGrantKind K : {ESCGrantKind::Seat, ESCGrantKind::Door, ESCGrantKind::Pad, ESCGrantKind::Garage, ESCGrantKind::Lift})
         if (Name.Equals(SCGrants::KindName(K), ESearchCase::IgnoreCase)) return (Out = K), true;
     return false;
 }
@@ -129,8 +129,8 @@ public:
             if (!G || !G->IsOpen()) return Reply(Fail(TEXT("no grant session")));
             if (!Kind(Str(B, TEXT("kind")), K) || !Id(B, Resource)) return Reply(Fail(TEXT("kind (seat|door|pad|garage) and id (hex) are required")));
             const FString Op = Str(B, TEXT("op")).ToLower();
-            const uint32 Operation = Op == TEXT("claim") ? UC_CLAIM : Op == TEXT("release") ? UC_RELEASE : Op == TEXT("use") ? UC_USE : Op == TEXT("renew") ? UC_RENEW : 0;
-            if (!Operation) return Reply(Fail(TEXT("op: claim, release, use or renew")));
+            const uint32 Operation = Op == TEXT("claim") ? UC_CLAIM : Op == TEXT("release") ? UC_RELEASE : Op == TEXT("use") ? UC_USE : Op == TEXT("renew") ? UC_RENEW : Op == TEXT("set") ? UC_SET : 0;
+            if (!Operation) return Reply(Fail(TEXT("op: claim, release, use, renew or set")));
             double Epoch = 0, Value = 0;
             FSCGrantView V;
             if (!Num(B, TEXT("epoch"), Epoch)) Epoch = G->Read({K, Resource}, V) ? double(V.Epoch) : 0;
@@ -183,7 +183,11 @@ public:
     }
     void Scan(UWorld* World, const FJsonObject&, TSet<FString>& Found) const override
     {
-        if (const UUCGrantSubsystem* G = UUCGrantSubsystem::Get(World); G && G->Counts().DuplicateTerminals > 0) Found.Add(TEXT("grant_duplicate_terminal"));
+        if (const UUCGrantSubsystem* G = UUCGrantSubsystem::Get(World))
+        {
+            if (G->Counts().DuplicateTerminals > 0) Found.Add(TEXT("grant_duplicate_terminal"));
+            if (G->HasFailed()) Found.Add(TEXT("grant_session_failed")); // fail closed: exclusive actions are refused
+        }
     }
 };
 } // namespace

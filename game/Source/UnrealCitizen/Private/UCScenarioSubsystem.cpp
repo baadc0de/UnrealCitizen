@@ -4,6 +4,7 @@
 #include "SCMusicSubsystem.h"
 #include "SCVehicle.h"
 #include "SCViewerSubsystem.h"
+#include "SCGrants.h"
 #include "UCSettings.h"
 #include "Cargo/SCCargoSubsystem.h"
 #include "Engine/GameInstance.h"
@@ -103,6 +104,8 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     Settings->ScenarioCargoName = Scenario.Cargo;
     Settings->ScenarioCargoJson = Scenario.CargoJson;
     Settings->ScenarioVehicle = Scenario.Vehicle;
+    // WP-N5b: the scenario's ship is the player's fleet ship: its persistent identity, the same in every game instance.
+    Viewer->SetPlacementShipId(0, SCGrants::FleetShipId(TEXT("you"), Scenario.Vehicle));
     Settings->ScenarioCargoLevels = Prepared.CargoLevels;
     Settings->ScenarioObstacleLevels = Prepared.ObstacleLevels;
     Settings->ScenarioTractorRecordJson = Prepared.TractorRecordJson;

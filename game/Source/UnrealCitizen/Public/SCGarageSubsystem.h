@@ -107,7 +107,14 @@ private:
     bool Available(const FString& Entity) const;
     void FinishRetrieve(const FString& Error, ASCVehicle* Ship);
     /** The retrieval itself (bDryRun: its checks only, no store, load or spawn). */
-    FSCGarageOrder RetrieveGranted(const FString& Entity, ESCGaragePlacement At, bool bConfirmStore, int32 ConfirmedOccupant, bool bDryRun);
+    FSCGarageOrder RetrieveGranted(const FString& Entity, ESCGaragePlacement At, bool bConfirmStore, int32 ConfirmedOccupant, bool bDryRun,
+                                   int32 ExpectedOccupant = -2);
+    /** WP-N5b: the instance standing on the bay (INDEX_NONE: none): the ship this Garage put there under the bay's grant, else
+     *  the one whose occupied bounds meet the bay's top. */
+    int32 BayOccupant(const FBox& Bay) const;
+    void OnGrantLost(const FSCGrantKey& Key);
+    /** Each key read back from the registrar: still this game instance's under its fence (OutWhy: which is not). */
+    bool VerifyGrants(const TArray<FSCGrantKey>& Keys, FString& OutWhy) const;
     FString StoreGranted(int32 Ship, bool bDryRun);
     /** Claims each key not held yet; Then("") once all are granted, else Then(why) after releasing those it got. */
     void WithGrants(TArray<FSCGrantKey> Keys, TFunction<void(const FString& Denied)> Then);
@@ -124,6 +131,8 @@ private:
     {
         FString Entity;
         int32 Id = INDEX_NONE;
+        /** WP-N5b: a grant it placed under was lost while it loaded: rolled back when it completes. */
+        bool bLost = false;
     };
     TOptional<FPending> Pending;
     TArray<FSCEntityHit> Catalog;

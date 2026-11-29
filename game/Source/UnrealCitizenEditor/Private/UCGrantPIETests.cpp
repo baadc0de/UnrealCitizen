@@ -22,6 +22,9 @@
 #include "SCFirstPersonCharacter.h"
 #include "SCGarageSubsystem.h"
 #include "SCGrants.h"
+#include "SCLift.h"
+#include "SCShipLinkSubsystem.h"
+#include "SCVehicleInstances.h"
 #include "SCVehicle.h"
 #include "SCViewerSubsystem.h"
 #include "Settings/LevelEditorPlaySettings.h"
@@ -214,7 +217,7 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
                 const FUCGrantRecord* Rec = G[C]->FindRecord(O.Request);
                 if (!TestNotNull(TEXT("record"), Rec)) continue;
                 TestTrue(FString::Printf(TEXT("%s client %d: admitted"), Names[R], C), Rec->bAdmitted && Rec->Admission.code == UC_ACCEPTED);
-                TestEqual(FString::Printf(TEXT("%s client %d: exactly one terminal"), Names[R], C), Rec->Terminals, 1);
+                TestEqual(FString::Printf(TEXT("%s client %d: exactly one terminal"), Names[R], C), G[C]->TerminalsOf(Rec->Id), 1);
                 TestTrue(FString::Printf(TEXT("%s client %d: granted or denied"), Names[R], C), Rec->Terminal == UC_GRANTED || Rec->Terminal == UC_DENIED);
                 S->Admitted += Rec->bAdmitted;
                 S->Terminals += Rec->Terminals;
@@ -277,18 +280,21 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
     Do([this, S] {
         UUCGrantSubsystem* A = S->G(0);
         if (!A) return;
-        const FUCGrantRecord* Release = A->FindRecord(S->Out[TEXT("door.A")].Request);
-        const FUCGrantRecord* Claim = A->FindRecord(S->Out[TEXT("door.A")].Request - 2);
-        if (!TestNotNull(TEXT("write records"), Release) || !TestNotNull(TEXT("claim record"), Claim)) return;
+        // One atomic fenced write (UC_SET): one request, its acknowledgement dropped once and retried.
+        const FUCGrantRecord* Claim = A->FindRecord(S->Out[TEXT("door.A")].Request);
+        if (!TestNotNull(TEXT("write record"), Claim)) return;
+
+
         TestTrue(TEXT("the write was granted"), S->Out[TEXT("door.A")].O.bGranted);
         TestEqual(TEXT("acknowledgement dropped once"), A->Counts().DroppedAcks, 1);
         TestEqual(TEXT("the retry returned the same admission"), A->Counts().RetriedSame, 1);
         TestEqual(TEXT("no retry with another admission"), A->Counts().RetriedDiffer, 0);
-        TestEqual(TEXT("the claim went twice"), Claim->Submits, 2);
+        TestEqual(TEXT("the write went twice"), Claim->Submits, 2);
+        TestEqual(TEXT("one terminal for it (by request id)"), A->TerminalsOf(Claim->Id), 1);
         TestEqual(TEXT("one terminal for it"), Claim->Terminals, 1);
         UcGrantView Door = S->Observe(UC_DOOR, S->Door.Id);
-        TestTrue(TEXT("one grant: the door's epoch moved by its claim and release only (0 -> 2), the value set"),
-                 Door.epoch == 2 && Door.holder == 0 && Door.value == SCGrants::DoorValue(true, false));
+        TestTrue(TEXT("one grant: the door's epoch moved once (0 -> 1), the value set"),
+                 Door.epoch == 1 && Door.holder == 0 && Door.value == SCGrants::DoorValue(true, false));
         // An exact retry after the outcome (the caller lost it): the same admission and terminal, no second grant.
         UcGrantCommand C = UCSim::Record<UcGrantCommand>();
         C.operation = Claim->Operation;
@@ -296,6 +302,7 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
         C.resource = Claim->Resource;
         C.request_id = Claim->Id;
         C.epoch = Claim->Epoch;
+        C.value = Claim->Value;
         UcGrantAdmission Again;
         uint32 Rc = UC_BUSY;
         for (int32 I = 0; I < 256 && Rc == UC_BUSY; ++I) Rc = A->GetSession()->GrantSubmit(C, Again);
@@ -304,7 +311,7 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
         const UcGrantView Replay = S->Observe(UC_DOOR, S->Door.Id, A->Actor(), Claim->Id);
         TestTrue(TEXT("retry: the original terminal"), Replay.terminal == Claim->Terminal && Replay.terminal_epoch == Claim->View.terminal_epoch &&
                                                           Replay.effective_tick == Claim->View.effective_tick);
-        TestEqual(TEXT("retry: no second grant"), S->Observe(UC_DOOR, S->Door.Id).epoch, uint64(2));
+        TestEqual(TEXT("retry: no second grant"), S->Observe(UC_DOOR, S->Door.Id).epoch, uint64(1));
         // The seat's handoff: the winner stands up (its walking samples queue behind the release under the seated epoch).
         const int32 W = S->Winner[0];
         if (W < 0) return;
@@ -377,12 +384,16 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
             for (const FSCGrantKey& K : {S->Seat, S->Pad, S->Garage})
                 if (S->G(C)->Holds(K)) S->G(C)->Release(K, S->Into(FString::Printf(TEXT("end.%d.%s.%016llx"), C, SCGrants::KindName(K.Kind), (unsigned long long)K.Id)));
     });
-    Wait(0.3);
+    // Totals only once every admitted request of both clients is decided (none queued or in flight).
+    Step(this, TEXT("every request of both clients decided"), 10, [S] { return S->G(0) && S->G(1) && S->G(0)->Outstanding() == 0 && S->G(1)->Outstanding() == 0; });
     Do([this, S] {
         for (const FSCGrantKey& K : {S->Seat, S->Pad, S->Garage})
             TestEqual(FString::Printf(TEXT("%s released"), SCGrants::KindName(K.Kind)), S->Observe(uint32(K.Kind), K.Id).holder, uint64(0));
         int32 Duplicates = 0;
         for (int32 C = 0; C < 2; ++C) Duplicates += S->G(C) ? S->G(C)->Counts().DuplicateTerminals : 0;
+        for (int32 C = 0; C < 2; ++C)
+            if (const UUCGrantSubsystem* G = S->G(C))
+                TestEqual(FString::Printf(TEXT("client %d: every admitted request decided once (granted + denied = admitted)"), C), G->Counts().Granted + G->Counts().Denied, G->Counts().Admitted);
         TestEqual(TEXT("no duplicate terminal anywhere"), Duplicates, 0);
         S->RaceLatencyMs.Sort();
         const UUCGrantSubsystem* A = S->G(0);
@@ -536,11 +547,86 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         TestEqual(TEXT("ramp: exactly one order won"), Wins, 1);
         const UcGrantView V = S->Observe(UC_DOOR, S->Door.Id);
         const bool bOpen = S->Out[TEXT("ramp.target")].O.Value != 0;
-        TestEqual(TEXT("ramp: one write (epoch + 2)"), V.epoch, S->SeatExpires + 2);
+        TestEqual(TEXT("ramp: one atomic write (epoch + 1)"), V.epoch, S->SeatExpires + 1);
         TestEqual(TEXT("ramp: the granted value"), V.value, SCGrants::DoorValue(bOpen, false));
         const int32 Remote = GrantsOf(S->W[0].Get())->Counts().RemoteDoors + GrantsOf(S->W[1].Get())->Counts().RemoteDoors - S->Renewals0;
-        TestEqual(TEXT("ramp: the losing client presented it as a remote door"), Remote, 1);
+        TestTrue(TEXT("ramp: the losing order answered \"Door in use\" (and its client presented the granted state: both ramps open, above)"),
+                 S->Out[TEXT("ramp.0")].O.bGranted != S->Out[TEXT("ramp.1")].O.bGranted);
         S->Notes += FString::Printf(TEXT(" ramp_open=%d ramp_epoch=%llu remote_doors=%d"), bOpen, (unsigned long long)V.epoch, Remote);
+    });
+    // Ship identity: the scenario's C2 is the fleet ship in both clients; client 1 spawns and removes an extra ship first and
+    // its C2 changes owner and back: the C2's id, and the seat and door ids derived from it, do not change.
+    Do([this, S] {
+        ASCVehicle* Ship[2] = {USCViewerSubsystem::Get(S->W[0].Get())->GetVehicle(), USCViewerSubsystem::Get(S->W[1].Get())->GetVehicle()};
+        S->Ship = SCGrants::ShipId(*Ship[0]);
+        TestEqual(TEXT("the C2's id is its fleet ship's"), S->Ship, SCGrants::FleetShipId(TEXT("you"), C2));
+        TestEqual(TEXT("the same in both clients"), SCGrants::ShipId(*Ship[1]), S->Ship);
+        S->Door = {ESCGrantKind::Door, SCGrants::DoorId(*Ship[1], 0)};
+        // (At an explicit spot: the cargo-filled hangar has no free floor for the auto placement.)
+        S->Out.FindOrAdd(TEXT("extra")).Request = uint64(USCViewerSubsystem::Get(S->W[1].Get())->SpawnVehicleInstance(Golem, FTransform(FVector(0, 6000, -5))));
+        if (USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(S->W[1].Get())) Link->SetOwner(0, TEXT("somebody-else"));
+    });
+    Step(this, TEXT("client 1's extra ship placed"), 300, [S] {
+        for (const FSCVehicleInstanceInfo& I : USCViewerSubsystem::Get(S->W[1].Get())->GetVehicleInstances())
+            if (I.Id == int32(S->Out[TEXT("extra")].Request)) return I.State == ESCVehicleInstanceState::Ready || I.State == ESCVehicleInstanceState::Failed;
+        return false;
+    });
+    Do([this, S] {
+        USCViewerSubsystem* V = USCViewerSubsystem::Get(S->W[1].Get());
+        const int32 Extra = int32(S->Out[TEXT("extra")].Request);
+        uint64 ExtraId = 0;
+        for (const FSCVehicleInstanceInfo& I : V->GetVehicleInstances())
+            if (I.Id == Extra && I.Actor.IsValid()) ExtraId = SCGrants::ShipId(*I.Actor.Get());
+        V->DestroyVehicleInstance(Extra);
+        if (USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(S->W[1].Get())) Link->SetOwner(0, Link->GetPlayer());
+        ASCVehicle* Ship = V->GetVehicle();
+        TestEqual(TEXT("after a spawn, a removal and an owner change the C2 keeps its id"), SCGrants::ShipId(*Ship), S->Ship);
+        TestEqual(TEXT("and its doors theirs"), SCGrants::DoorId(*Ship, 0), S->Door.Id);
+        TestNotEqual(TEXT("the extra ship has its own id"), ExtraId, S->Ship);
+        S->Notes += FString::Printf(TEXT(" ship_id=%016llx extra_id=%016llx"), (unsigned long long)S->Ship, (unsigned long long)ExtraId);
+    });
+    // The bay's occupant: a retrieval to the bay where the prepared C2 stands asks to store it first.
+    Do([this, S] {
+        const FSCGarageOrder O = USCGarageSubsystem::Get(S->W[0].Get())->Retrieve(Golem, ESCGaragePlacement::Bay, false);
+        TestTrue(FString::Printf(TEXT("the prepared C2 on the bay is its occupant (refusal \"%s\", confirm %d, occupant %d)"), *O.Refusal, O.bConfirmStore, O.Occupant),
+                 O.bConfirmStore && O.Occupant == 0);
+        S->Notes += FString::Printf(TEXT(" occupant=%d confirm_store=%d"), O.Occupant, O.bConfirmStore);
+    });
+    // A lift race: both clients call the C2's lift to the top deck in one frame; one holds the lift, the other's call is
+    // dropped and its lift follows the holder's target.
+    Do([this, S] {
+        for (int32 I = 0; I < 2; ++I)
+        {
+            ASCVehicle* Ship = USCViewerSubsystem::Get(S->W[I].Get())->GetVehicle();
+            if (!TestTrue(TEXT("the C2 has its lift"), Ship && Ship->Lifts.Num() > 0)) return;
+            S->Out.FindOrAdd(FString::Printf(TEXT("lift.%d"), I)).Request = Ship->LiftInput(0, [Ship] { return Ship->Lifts[0]->RequestStop(2, TEXT("test"), NAME_None); },
+                                                                                            TEXT("test")) ? 1 : 0;
+        }
+    });
+    Step(this, TEXT("one client holds the lift and both lifts go to the top deck"), 120, [S] {
+        const uint64 Lift = SCGrants::LiftId(*USCViewerSubsystem::Get(S->W[0].Get())->GetVehicle(), 0);
+        const UcGrantView V = S->Observe(UC_LIFT, Lift);
+        bool bBoth = true;
+        for (int32 I = 0; I < 2; ++I)
+        {
+            const FSCLift& L = *USCViewerSubsystem::Get(S->W[I].Get())->GetVehicle()->Lifts[0];
+            bBoth &= L.CurrentStop == 2 || L.TargetStop == 2;
+        }
+        return bBoth && (V.holder != 0 || V.value == 3);
+    });
+    Do([this, S] {
+        const uint64 Lift = SCGrants::LiftId(*USCViewerSubsystem::Get(S->W[0].Get())->GetVehicle(), 0);
+        TestEqual(TEXT("the lift maps to one id in both clients"), SCGrants::LiftId(*USCViewerSubsystem::Get(S->W[1].Get())->GetVehicle(), 0), Lift);
+        const UcGrantView V = S->Observe(UC_LIFT, Lift);
+        TestEqual(TEXT("the lift's granted target is the top deck"), V.value, int64(3));
+        const int32 Remote = GrantsOf(S->W[0].Get())->Counts().RemoteLifts + GrantsOf(S->W[1].Get())->Counts().RemoteLifts;
+        TestEqual(TEXT("the other client's lift followed the holder's target"), Remote, 1);
+        S->Notes += FString::Printf(TEXT(" lift_holder=%llu lift_epoch=%llu remote_lifts=%d"), (unsigned long long)V.holder, (unsigned long long)V.epoch, Remote);
+    });
+    Step(this, TEXT("both lifts idle and the lift grant released"), 120, [S] {
+        const uint64 Lift = SCGrants::LiftId(*USCViewerSubsystem::Get(S->W[0].Get())->GetVehicle(), 0);
+        return USCViewerSubsystem::Get(S->W[0].Get())->GetVehicle()->Lifts[0]->IsIdle() && USCViewerSubsystem::Get(S->W[1].Get())->GetVehicle()->Lifts[0]->IsIdle() &&
+               S->Observe(UC_LIFT, Lift).holder == 0;
     });
     // The Garage race: each client stores its C2 (one after the other), then both retrieve it to the bay in one frame.
     for (int32 I = 0; I < 2; ++I)
@@ -616,6 +702,12 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     Step(this, TEXT("the refused Golem retrieval's fleet grant released"), 10, [S] {
         return S->Observe(UC_GARAGE, USCGarageSubsystem::Get(S->W[S->Winner[2]].Get())->FleetKey(Golem).Id).holder == 0;
     });
+    // Totals once nothing of either client is queued or in flight (walking samples keep coming: a moment with none).
+    Do([S] {
+        GrantsOf(S->W[0].Get())->SetPoseSamples(false);
+        GrantsOf(S->W[1].Get())->SetPoseSamples(false);
+    });
+    Step(this, TEXT("every request of both clients decided"), 20, [S] { return GrantsOf(S->W[0].Get())->Outstanding() == 0 && GrantsOf(S->W[1].Get())->Outstanding() == 0; });
     Do([this, S] {
         const int32 W = S->Winner[2];
         const uint64 PadHolder = S->Observe(UC_PAD, S->Pad.Id).holder;
@@ -628,6 +720,11 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         int32 Duplicates = 0;
         for (int32 C = 0; C < 2; ++C) Duplicates += GrantsOf(S->W[C].Get())->Counts().DuplicateTerminals;
         TestEqual(TEXT("no duplicate terminal"), Duplicates, 0);
+        for (int32 C = 0; C < 2; ++C)
+        {
+            const auto& N = GrantsOf(S->W[C].Get())->Counts();
+            TestEqual(FString::Printf(TEXT("client %d: granted + denied = admitted"), C), N.Granted + N.Denied, N.Admitted);
+        }
         for (int32 C = 0; C < 2; ++C)
         {
             const auto& N = GrantsOf(S->W[C].Get())->Counts();

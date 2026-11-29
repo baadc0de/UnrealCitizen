@@ -57,7 +57,9 @@ void Register()
     // WP-N5b: exclusive actions of every game instance with an open grant session go through its ucsim arbiter.
     SCGrants::SetProvider([](const UObject* Context) -> ISCArbiter* {
         UUCGrantSubsystem* G = UUCGrantSubsystem::Get(Context);
-        return G && G->IsOpen() ? G : nullptr;
+        // Grants configured but the session is not open: fail closed (never the grant-everything arbiter).
+        if (!G) return nullptr; // -UCNoGrants, -UCNoSim, commandlets: the explicit opt-outs
+        return G->IsOpen() ? static_cast<ISCArbiter*>(G) : &SCGrants::Denying();
     });
     RegisterRpc();
     RegisterGrantRpc();
