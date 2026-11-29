@@ -111,6 +111,10 @@ The viewer never loads it. A DLL or ABI replacement needs an editor restart.
   A batch held over by busy submits stops growing at `UC_QUEUE_CAPACITY`; further samples are counted as `batch_full`.
   On `UC_RESYNC`, an admitted request whose target tick the baseline has passed lost its receipt with the skipped
   publications. It is resolved as `outcome_unknown`, which can be evicted, and `/sim/wait` reports it as an error.
+  The first read of a session (a fresh cursor: the latest baseline) reconciles the same way, for commands submitted
+  right after the session opened whose receipts came before it. A request with an active `/sim/wait` is pinned: it is
+  not evicted, even resolved, until the wait answers. While an actor has an older command kept from a busy frame,
+  `/sim/submit` for that actor answers `UC_BUSY` without taking an id, so the kept command is admitted first.
 - **Tick hooks.** `plugins/SCBridge` adds `SCSimTickHooks.h`: a registry of `ISCSimTickHook`s and `USCSimTickSubsystem`,
   created only in game and PIE worlds when a hook is registered. It adds two game-thread tick functions that also tick
   while paused. *Latch* runs in `TG_PrePhysics` at high priority. Every `ASCVehicle` and every pawn depends on it,

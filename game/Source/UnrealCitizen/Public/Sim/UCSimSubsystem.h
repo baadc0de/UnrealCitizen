@@ -78,6 +78,16 @@ public:
     uint32 Submit(uint32 Kind, uint64 Entity, int64 DeltaVxMmS, uint64 TargetTick, UcAdmission& OutAdmission, uint64& OutRequest);
     const FUCSimRequest* FindRequest(uint64 Entity, uint64 Request) const { return Requests.Find(FUCSimRequests::FKey(Entity, Request)); }
     int32 RequestCount() const { return Requests.Num(); }
+    /** A waiter holds the record until it has read the outcome (/sim/wait): it is not evicted meanwhile. */
+    bool PinRequest(uint64 Entity, uint64 Request)
+    {
+        FUCSimRequest* Q = Requests.Find(FUCSimRequests::FKey(Entity, Request));
+        return Q ? (++Q->Waiters, true) : false;
+    }
+    void UnpinRequest(uint64 Entity, uint64 Request)
+    {
+        if (FUCSimRequest* Q = Requests.Find(FUCSimRequests::FKey(Entity, Request))) Q->Waiters = FMath::Max(0, Q->Waiters - 1);
+    }
     /** The tick a command submitted now should target, from the scheduler's own timeline (uc_schedule): its next tick, or
      *  the one after when that tick's deadline is within the guard. Never from elapsed time: a suspension discards debt. */
     uint64 NextTargetTick();

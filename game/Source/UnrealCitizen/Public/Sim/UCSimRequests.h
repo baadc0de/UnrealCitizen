@@ -1,6 +1,6 @@
 // WP-N1b: the commands a game instance submitted and their two receipts, under one bounded retention policy for every
 // submission path (the input driver's frame batches and /sim/submit). At capacity the oldest resolved requests go
-// first: a terminal receipt, or no admission. Unresolved requests are never dropped. A full history of unresolved
+// first: a terminal receipt, or no admission. Unresolved requests, and those a waiter holds, are never dropped. A full history of unresolved
 // requests refuses the new one, and the caller reports UCSim::HistoryFull.
 #pragma once
 #include "CoreMinimal.h"
@@ -14,6 +14,8 @@ struct FUCSimRequest
     uint32 Kind = 0, Admission = 0, Terminal = 0, Terminals = 0;
     uint64 SampleNs = 0, AdmittedNs = 0, TerminalTick = 0, PublishedNs = 0, LatchNs = 0, FrameEndNs = 0;
     bool bDriver = false;
+    /** Active /sim/wait callers: a pinned record is not evicted, even resolved. */
+    int32 Waiters = 0;
     /** No terminal receipt will come: it has one, or it was not admitted. */
     bool IsResolved() const { return Terminals > 0 || Admission != UC_ACCEPTED; }
 };
@@ -37,7 +39,7 @@ public:
         {
             const FUCSimRequest* Q = Map.Find(K);
             if (!Q) continue;
-            if (Map.Num() > Target && Q->IsResolved())
+            if (Map.Num() > Target && Q->IsResolved() && Q->Waiters == 0)
             {
                 Map.Remove(K);
                 continue;

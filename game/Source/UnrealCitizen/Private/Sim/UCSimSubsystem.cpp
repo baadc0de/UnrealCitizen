@@ -11,6 +11,7 @@
 #include "HAL/PlatformTime.h"
 #include "Misc/CommandLine.h"
 #include "Misc/CoreDelegates.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/Parse.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogUCSimSession, Log, All);
@@ -314,9 +315,11 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
             if (const uint64 Deadline = DeadlineOf(R.tick)) ApplyLead.Add((double(Deadline) - double(Q->SampleNs)) / 1e6);
         }
     }
-    if (Code == UC_RESYNC)
+    if (Code == UC_RESYNC || bFirst)
     {
-        // The publications between the cursor and this baseline are gone, with their receipts. An admitted request whose
+        // The publications between the cursor and this baseline are gone, with their receipts; for the first read (a fresh
+        // cursor: the latest baseline) so are those before it, of commands submitted right after the session opened. An
+        // admitted request whose
         // target tick the baseline has passed got its terminal in one of them (or in this baseline, handled above): it
         // cannot arrive any more. It is resolved as outcome unknown, reported to its waiter, and may be evicted.
         for (auto& [Key, Q] : Requests)
@@ -437,13 +440,17 @@ uint32 UUCSimSubsystem::Submit(uint32 Kind, uint64 Entity, int64 DeltaVxMmS, uin
     OutRequest = 0;
     if (!Session) return UC_INVALID;
     if (Entity < 1 || Entity > 2) return UC_INVALID;
+    const uint64 C0 = FPlatformTime::Cycles64(); // the whole call is bridge time, early returns included
+    ON_SCOPE_EXIT { FrameBridgeCycles += FPlatformTime::Cycles64() - C0; };
+    // Per-actor admission order across both paths: while this actor has an older command kept from a busy frame, a newer
+    // one admitted now would raise its watermark and turn the kept one into a duplicate. No id is taken.
+    if (FrameCommands.ContainsByPredicate([Entity](const UcCommand& K) { return K.header.entity == Entity; })) return UC_BUSY;
     // The same retention as the driver's batches: refuse rather than drop an unresolved request.
     if (!Requests.MakeRoom(FrameCommands.Num() + 1)) // the queued batch keeps its reserved slots
     {
         ++HistoryFullCount;
         return UCSim::HistoryFull;
     }
-    const uint64 C0 = FPlatformTime::Cycles64();
     const uint64 Id = ++NextId[Entity - 1];
     TArray<UcCommand> C{UCSim::Command(Kind, Entity, Id, Id, TargetTick ? TargetTick : NextTargetTick(), DeltaVxMmS, Kind == UC_THRUST ? Session->NowNs() : 0)};
     TArray<UcAdmission> Out;
@@ -464,7 +471,6 @@ uint32 UUCSimSubsystem::Submit(uint32 Kind, uint64 Entity, int64 DeltaVxMmS, uin
             Q->AdmittedNs = Out[0].admitted_ns;
         }
     }
-    FrameBridgeCycles += FPlatformTime::Cycles64() - C0;
     return Rc;
 }
 

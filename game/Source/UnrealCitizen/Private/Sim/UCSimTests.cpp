@@ -363,4 +363,28 @@ bool FUCSimRequestReserveTest::RunTest(const FString&)
     TestEqual(TEXT("the two resolved evicted for them"), R.Num(), 3);
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimRequestPinnedTest, "UnrealCitizen.Sim.RequestPinned", Flags)
+bool FUCSimRequestPinnedTest::RunTest(const FString&)
+{
+    // A resolved request a waiter holds is not evicted at capacity; the next oldest resolved one goes instead.
+    FUCSimRequests R(3);
+    for (uint64 I = 1; I <= 3; ++I)
+    {
+        FUCSimRequest* Q = R.Add({1, I});
+        Q->Admission = UC_ACCEPTED;
+        Q->Terminals = 1;
+    }
+    R.Find({1, 1})->Waiters = 1;
+    TestNotNull(TEXT("room for a fourth"), R.Add({1, 4}));
+    TestNotNull(TEXT("the pinned oldest kept"), R.Find({1, 1}));
+    TestNull(TEXT("the next oldest evicted"), R.Find({1, 2}));
+    FUCSimRequests One(1);
+    One.Add({1, 1})->Terminals = 1;
+    One.Find({1, 1})->Waiters = 1;
+    TestFalse(TEXT("a pinned record is never evicted"), One.MakeRoom());
+    One.Find({1, 1})->Waiters = 0;
+    TestTrue(TEXT("released, it can go"), One.MakeRoom());
+    return true;
+}
 #endif

@@ -7,12 +7,15 @@ SCViewer fork of UE 5.9 (`scviewer/5.9` at `393c8a0688`), running the UnrealCiti
 rendered off screen (agent mode). `ucsim.dll` is the release build from `game/scripts/build_ucsim.ps1`. Its stamp reads
 `rustc 1.100.0 x86_64-pc-windows-msvc release flags=-Ctarget-cpu=x86-64 features=none source=fadacbf`.
 
-Two cross-reviews by Codex Terra preceded these numbers (`out/review/n1b-terra.md` and `n1b-terra-r2.md`, both "merge
-after fixes"); "Review fixes" lists both rounds. The scheduling, test and corpus numbers below are from the third run, after
-the second review's fixes (`out/n1b/scheduling-c2-review2`, `tests-review2`, `corpus-review2`). The `-game` lifetime
-runs and the travel-only control are from the run after the first review (`lifetime-game-review`,
-`lifetime-game-travel-only`); the second review's fixes do not touch session lifetime. Earlier runs agree within
-run-to-run noise (`scheduling-c2`, `scheduling-c2-review`, `tests-final`, `tests-review`).
+Three cross-reviews preceded these numbers: two by Codex Terra (`out/review/n1b-terra.md`, `n1b-terra-r2.md`) and a third
+by Codex Astra (`n1b-astra-r3.md`), each "merge after fixes". "Review fixes" lists all three rounds.
+- The scheduling and corpus numbers are from the run after the second review's fixes (`out/n1b/scheduling-c2-review2`,
+  `corpus-review2`); the third round's fixes do not touch the gate's workload.
+- The automation tests are from the run after the third round's fixes (`out/n1b/tests-review3`).
+- The `-game` lifetime runs and the travel-only control are from the run after the first review
+  (`lifetime-game-review`, `lifetime-game-travel-only`); later fixes do not touch session lifetime.
+
+Earlier runs agree within run-to-run noise (`scheduling-c2`, `scheduling-c2-review`, `tests-final`, `tests-review`).
 
 ## Verdict
 
@@ -133,6 +136,35 @@ four new problems in the other two.
    `UC_LATE` depends on the tick actually sealed, which a delayed scheduler can leave open past that time. Both header
    copies were regenerated and checked.
 
+## Review fixes, third round (Astra, `out/review/n1b-astra-r3.md`)
+
+Astra confirmed second-round fixes 2 and 4. It found that fixes 1 and 3 were partial, and raised six findings, listed
+below. The scheduling numbers in the Scheduling section were measured before these fixes. None of them changes the gate's workload: the
+gate submits only driver samples, with no RPC submission, no restart and no waiter during it.
+
+1. **P2, an RPC overtaking a retained driver sample.** While an actor has an older command kept from a busy frame,
+   `/sim/submit` for that actor answers `UC_BUSY` and takes no id. The kept command is then admitted first.
+   - Test: `UnrealCitizen.Sim.PIE.RpcBehindRetainedSample`.
+     - Behind a kept sample, the RPC for actor 1 is busy and takes no id; actor 2 goes ahead.
+     - After the release, actor 1's RPC is admitted, with no duplicate admission.
+2. **P2, a receipt before the first latch.** The first read of a session uses a fresh cursor and gets the latest
+   baseline, so it reconciles like a resync. An admitted request whose target that baseline has passed resolves as
+   `outcome_unknown`.
+   - Test: `UnrealCitizen.Sim.PIE.SubmitBeforeFirstLatch`.
+     - The test restarts, submits, and stalls 100 ms before the first latch.
+     - The request resolves as `outcome_unknown`, with no resync; the baseline shows the thrust.
+3. **P2, a waiter losing its record to eviction.** `/sim/wait` pins its request (`FUCSimRequest::Waiters`) until it
+   answers, and eviction skips pinned records.
+   - Test: `UnrealCitizen.Sim.RequestPinned`. The pinned oldest record is kept and the next oldest resolved one goes.
+   - Test: `UnrealCitizen.Sim.PIE.PinnedWaitSurvivesEviction`. With capacity 3, six more requests resolve after a
+     pinned one, and the history stays within 3. The pinned request keeps its `applied` outcome, and an unpinned older
+     one is evicted.
+4. **P3, RPC bridge timing.** `/sim/submit`'s timer now starts before the history reservation and covers every return,
+   including `history_full` and `busy`.
+5. **P3, completion claims.** The scheduling counts now report the receipts resolved at each phase snapshot, one fewer
+   than the samples in each phase, with one in flight at the boundary.
+6. **P3, the WP-H1 row.** A late default target is retargeted at most twice, before any later command of its actor.
+
 ## Scheduling
 
 `powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-scheduling.ps1 -Seconds 60 -Scenario c2_hangar`
@@ -177,7 +209,7 @@ publication, and the end of the game-thread frame that latched it. They are not 
 **Counts per phase:**
 - 3,633, 3,631 and 3,632 publications and new ticks, with 0 resyncs, serial gaps and torn views.
 - 1,211 sends, 0 dropped.
-- 3,631, 3,471 and 3,237 driver samples, all accepted and applied once each.
+- 3,631, 3,471 and 3,237 driver samples, all accepted. At the phase snapshot 3,630, 3,470 and 3,236 had their terminal receipt (applied, none twice); the one left in each phase was in flight at the boundary (its target tick was after the snapshot). The phases are not drained before the snapshot.
 - 0 lost, 0 duplicate terminals, 0 unknown receipts, 0 outcome-unknown.
 - 0 busy submits, 0 retargeted late admissions, 0 history-full, 0 batch-full, 0 debt resets.
 - Busy reads: 7, 5 and 5 frames, each read on the next frame.
@@ -202,16 +234,16 @@ just before a stall is applied on time and latched in the first frame after it, 
 
 ## Lifetime (editor half)
 
-`powershell -ExecutionPolicy Bypass -File game/scripts/sim-tests.ps1 -Runs 2` (`out/n1b/tests-review2`) runs
+`powershell -ExecutionPolicy Bypass -File game/scripts/sim-tests.ps1 -Runs 2` (`out/n1b/tests-review3`) runs
 `UnrealCitizen.Sim.*` and `SCBridge.Automation.*` twice in fresh `UnrealEditor-Cmd -nullrhi` processes, so the second run
-follows an editor restart. Both runs had 18/18 tests Success and exit 0, with 12 subsystem sessions opened and 12 closed.
+follows an editor restart. Both runs had 22/22 tests Success and exit 0, with 16 subsystem sessions opened and 16 closed.
 
 | Test | What it checks | Recorded (run 1 / run 2) |
 | --- | --- | --- |
 | `Sim.Api` | ABI v2 table (288 bytes, `UC_CAP_SCHEDULE` required), capabilities, major 1 refused, incompatible rules digest refused at creation | |
 | `Sim.Session.Live` | the scheduler ticks on its own, the clock estimate is within 5 ms of `uc_status`, ten successive publications (serial +1, tick +1), a thrust admitted and applied at its tick, two workers before destroy and none after | |
 | `Sim.Session.Schedule` | next tick = sealed + 1, deadline on the reported origin, a command for the reported tick admitted; offline reports no deadline | |
-| `Sim.Session.Repeated` | 40 live create / stop / stop / destroy cycles: a new epoch each time, no surviving worker | threads 110 → 110 / 110 → 110; ucsim 0 → 0; used 3,180.2 / 3,220.2 MB, high-water unchanged |
+| `Sim.Session.Repeated` | 40 live create / stop / stop / destroy cycles: a new epoch each time, no surviving worker | threads 107 → 107 in both runs; ucsim 0 → 0; used 3,214.6 / 3,219.4 MB, high-water unchanged |
 | `Sim.Session.ReadBuffers` | the first read grows empty buffers; claims make granted / denied receipts; `UC_NO_DATA` when caught up; a foreign cursor and an expired cursor resynchronise to the latest baseline | |
 | `Sim.RequestRetention` | bounded at capacity, oldest resolved evicted, unresolved kept, full of unresolved refuses | |
 | `Sim.RequestReserve` | second-round fix 2 | |
@@ -219,13 +251,17 @@ follows an editor restart. Both runs had 18/18 tests Success and exit 0, with 12
 | `Sim.Corpus` | the corpus through the DLL (below), sessions released | |
 | `Sim.Interpolation` | bracketing, before the oldest, hold after the newest | |
 | `Sim.PIE.TickOrder` | the PIE world has the hook subsystem. A spawned character is bound as it spawns: its tick and its movement depend on the latch, and the sample depends on its tick, movement and post-physics movement. Over 30 frames: latch < character tick < sample in each | movers bound 2 |
-| `Sim.PIE.Lifetime` | 3 × (start PIE → session ticking → `OpenLevel` to `Viewer_Space` → same epoch, hooks in the new world, no torn view → end PIE → 0 sessions, 0 ucsim threads) | ucsim threads 0 → 2 → 0 each round; process threads 113-114 during and 112 after each round (it runs after the two-client tests, whose second window left about 30 engine threads); 0 resyncs across travel; peak unchanged at 12.2 GB from those tests |
+| `Sim.PIE.Lifetime` | 3 × (start PIE → session ticking → `OpenLevel` to `Viewer_Space` → same epoch, hooks in the new world, no torn view → end PIE → 0 sessions, 0 ucsim threads) | ucsim threads 0 → 2 → 0 each round; process threads 113-114 during and 111 after each round (it runs after the two-client tests, whose second window left about 30 engine threads); 0 resyncs across travel; peak unchanged at 11.8 / 11.9 GB from those tests |
 | `Sim.PIE.RestartAfterBusy` | Review fix 2 | kept 5, generation 1 → 2 |
-| `Sim.PIE.TwoClients` | two standalone PIE clients in one process have separate game instances, handles and epochs, and four workers. A +500 mm/s thrust on client A gives A's body 1 560 mm/s; B's stays at 60 mm/s and B never sees A's request. End PIE leaves 0 sessions and 0 ucsim threads | epochs 11, 12; threads 117 during, 112 after end (the second PIE window's engine threads); peak 12.0 / 12.2 GB, taken by the second viewer instance (not isolated) |
+| `Sim.PIE.TwoClients` | two standalone PIE clients in one process have separate game instances, handles and epochs, and four workers. A +500 mm/s thrust on client A gives A's body 1 560 mm/s; B's stays at 60 mm/s and B never sees A's request. End PIE leaves 0 sessions and 0 ucsim threads | epochs 15, 16; threads 116 during, 109 after end (the second PIE window's engine threads); peak 11.8 / 11.9 GB, taken by the second viewer instance (not isolated) |
 | `Sim.PIE.ConsoleRouting` | Review fix 3 | |
 | `SCBridge.Automation.CommandOwnership` | Review fix 3 | |
-| `Sim.PIE.BusyNearCapacity` | second-round fix 2 | retargeted 128; dispositions stale 128, accepted 31, applied 30 / 29 |
+| `Sim.PIE.BusyNearCapacity` | second-round fix 2 | retargeted 128; dispositions stale 128, accepted 31 / 30, applied 30 / 29 |
 | `Sim.PIE.ResyncLostReceipt` | second-round fix 3 | |
+| `Sim.RequestPinned` | third-round fix 3 | |
+| `Sim.PIE.PinnedWaitSurvivesEviction` | third-round fix 3 | |
+| `Sim.PIE.RpcBehindRetainedSample` | third-round fix 1 | |
+| `Sim.PIE.SubmitBeforeFirstLatch` | third-round fix 2 | |
 
 `powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-lifetime.ps1 -Cycles 10` (`out/n1b/lifetime-game-review`)
 runs in `-game`, the editor target. It runs ten rounds of `/sim/restart`, each followed by travel to `Viewer_Space` and

@@ -579,4 +579,145 @@ bool FUCSimPIEResyncLostReceiptTest::RunTest(const FString&)
     ExpectClean(this, BaseSim, TEXT("resync lost receipt"));
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimPIERpcBehindRetainedTest, "UnrealCitizen.Sim.PIE.RpcBehindRetainedSample", Flags)
+bool FUCSimPIERpcBehindRetainedTest::RunTest(const FString&)
+{
+    // An RPC submission for an actor whose older driver sample is kept from a busy frame would be admitted first and turn
+    // the kept one into a duplicate. It answers UC_BUSY without taking an id; another actor is not held back.
+    const TSharedRef<TWeakObjectPtr<UWorld>> World = MakeShared<TWeakObjectPtr<UWorld>>();
+    const TSharedRef<int32> BaseSim = MakeShared<int32>(0);
+    Do([BaseSim] {
+        int32 P = 0;
+        Threads(P, *BaseSim);
+    });
+    StartTicking(this, World);
+    Do([World] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        S->ResetMetrics();
+        S->InjectBusySubmits(1000000);
+        S->SetDriver(true);
+    });
+    Step(this, TEXT("a driver sample kept"), 10, [World] {
+        const UUCSimSubsystem* S = SimOf(World->Get());
+        return S && S->PendingFrameCommands() >= 1;
+    });
+    Do([this, World] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        S->SetDriver(false);
+        UcAdmission A = UCSim::Record<UcAdmission>();
+        uint64 Id = 0;
+        TestEqual(TEXT("same actor behind a kept sample: busy"), S->Submit(UC_THRUST, 1, 3, 0, A, Id), uint32(UC_BUSY));
+        TestEqual(TEXT("no id taken"), Id, uint64(0));
+        TestEqual(TEXT("another actor goes ahead"), S->Submit(UC_THRUST, 2, 3, 0, A, Id), uint32(UC_OK));
+        TestEqual(TEXT("admitted"), A.code, uint32(UC_ACCEPTED));
+        S->InjectBusySubmits(0);
+    });
+    Step(this, TEXT("the kept samples admitted"), 10, [World] {
+        const UUCSimSubsystem* S = SimOf(World->Get());
+        return S && S->PendingFrameCommands() == 0;
+    });
+    Do([this, World] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        UcAdmission A = UCSim::Record<UcAdmission>();
+        uint64 Id = 0;
+        TestEqual(TEXT("then the actor's RPC goes"), S->Submit(UC_THRUST, 1, 3, 0, A, Id), uint32(UC_OK));
+        TestEqual(TEXT("admitted after the kept ones"), A.code, uint32(UC_ACCEPTED));
+        const TSharedPtr<FJsonObject> D = S->MetricsJson()->GetObjectField(TEXT("dispositions"));
+        TestFalse(TEXT("no duplicate admission"), D->HasField(TEXT("duplicate")));
+    });
+    Do([] { GEditor->RequestEndPlayMap(); });
+    ExpectClean(this, BaseSim, TEXT("rpc behind retained sample"));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimPIESubmitBeforeFirstLatchTest, "UnrealCitizen.Sim.PIE.SubmitBeforeFirstLatch", Flags)
+bool FUCSimPIESubmitBeforeFirstLatchTest::RunTest(const FString&)
+{
+    // A command submitted right after the session opens applies before the first latch, whose fresh cursor reads the
+    // latest baseline (UC_OK) without the receipt. The first read reconciles it like a resync: outcome unknown, not
+    // pending forever.
+    const TSharedRef<TWeakObjectPtr<UWorld>> World = MakeShared<TWeakObjectPtr<UWorld>>();
+    const TSharedRef<int32> BaseSim = MakeShared<int32>(0);
+    const TSharedRef<uint64> Request = MakeShared<uint64>(0);
+    Do([BaseSim] {
+        int32 P = 0;
+        Threads(P, *BaseSim);
+    });
+    StartTicking(this, World);
+    Do([this, World, Request] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        TestTrue(TEXT("restart"), S->Restart()); // a fresh session, not yet latched
+        UcAdmission A = UCSim::Record<UcAdmission>();
+        TestEqual(TEXT("submit before the first latch"), S->Submit(UC_THRUST, 2, 9, 0, A, *Request), uint32(UC_OK));
+        TestEqual(TEXT("admitted"), A.code, uint32(UC_ACCEPTED));
+        FPlatformProcess::SleepNoStats(0.1f); // the target tick and a few more pass before the first latch
+    });
+    Step(this, TEXT("the request resolved"), 10, [World, Request] {
+        const UUCSimSubsystem* S = SimOf(World->Get());
+        const FUCSimRequest* Q = S ? S->FindRequest(2, *Request) : nullptr;
+        return Q && Q->Terminals > 0;
+    });
+    Do([this, World, Request] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        TestEqual(TEXT("its receipt predates the first baseline: outcome unknown"), S->FindRequest(2, *Request)->Terminal, UCSim::OutcomeUnknown);
+        TestEqual(TEXT("the baseline shows the thrust"), S->View().Bodies[1].VxMmS, int64(-60 + 9));
+        TestEqual(TEXT("no resync involved"), S->Resyncs(), 0);
+    });
+    Do([] { GEditor->RequestEndPlayMap(); });
+    ExpectClean(this, BaseSim, TEXT("submit before first latch"));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimPIEPinnedWaitTest, "UnrealCitizen.Sim.PIE.PinnedWaitSurvivesEviction", Flags)
+bool FUCSimPIEPinnedWaitTest::RunTest(const FString&)
+{
+    // A request with a registered waiter (as /sim/wait pins it) keeps its record after it resolves, while later
+    // submissions at a full history evict around it.
+    const TSharedRef<TWeakObjectPtr<UWorld>> World = MakeShared<TWeakObjectPtr<UWorld>>();
+    const TSharedRef<int32> BaseSim = MakeShared<int32>(0);
+    const TSharedRef<uint64> Request = MakeShared<uint64>(0);
+    const TSharedRef<uint64> Last = MakeShared<uint64>(0);
+    Do([BaseSim] {
+        int32 P = 0;
+        Threads(P, *BaseSim);
+    });
+    StartTicking(this, World);
+    Do([this, World, Request] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        S->SetRequestCapacity(3);
+        UcAdmission A = UCSim::Record<UcAdmission>();
+        TestEqual(TEXT("submit"), S->Submit(UC_THRUST, 2, 1, 0, A, *Request), uint32(UC_OK));
+        TestTrue(TEXT("a waiter holds it"), S->PinRequest(2, *Request));
+    });
+    Step(this, TEXT("it resolved"), 10, [World, Request] {
+        const UUCSimSubsystem* S = SimOf(World->Get());
+        const FUCSimRequest* Q = S ? S->FindRequest(2, *Request) : nullptr;
+        return Q && Q->Terminals > 0;
+    });
+    // Fill the history past capacity with resolved requests, one at a time.
+    for (int32 I = 0; I < 6; ++I)
+    {
+        Do([this, World, Last] {
+            UcAdmission A = UCSim::Record<UcAdmission>();
+            TestEqual(TEXT("submit"), SimOf(World->Get())->Submit(UC_THRUST, 2, 1, 0, A, *Last), uint32(UC_OK));
+        });
+        Step(this, TEXT("that one resolved"), 10, [World, Last] {
+            const UUCSimSubsystem* S = SimOf(World->Get());
+            const FUCSimRequest* Q = S ? S->FindRequest(2, *Last) : nullptr;
+            return Q && Q->IsResolved();
+        });
+    }
+    Do([this, World, Request] {
+        UUCSimSubsystem* S = SimOf(World->Get());
+        TestTrue(TEXT("the history stayed within capacity"), S->RequestCount() <= 3);
+        const FUCSimRequest* Q = S->FindRequest(2, *Request);
+        if (TestNotNull(TEXT("the waited request is still there"), Q)) TestEqual(TEXT("with its outcome"), Q->Terminal, uint32(UC_APPLIED));
+        TestNull(TEXT("an unpinned older one was evicted"), S->FindRequest(2, *Request + 1));
+        S->UnpinRequest(2, *Request);
+    });
+    Do([] { GEditor->RequestEndPlayMap(); });
+    ExpectClean(this, BaseSim, TEXT("pinned wait"));
+    return true;
+}
 #endif

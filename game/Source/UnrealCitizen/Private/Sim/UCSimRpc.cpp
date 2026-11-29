@@ -90,6 +90,7 @@ public:
             const uint64 Tick = uint64(Num(B, TEXT("tick"), 0));
             if (!Request && !Tick) return Reply(Fail(TEXT("request (+ entity) or tick is needed")));
             if (Request && !S->FindRequest(Entity, Request)) return Reply(Fail(TEXT("not a request of this game instance")));
+            if (Request) S->PinRequest(Entity, Request); // kept until this wait answers (not evicted at capacity)
             const double Start = FPlatformTime::Seconds();
             // Tied to this session generation: after a restart the same ids name another session's requests.
             const uint64 Generation = S->Generation();
@@ -104,6 +105,7 @@ public:
                 const FUCSimRequest* Q = Request ? Sim->FindRequest(Entity, Request) : nullptr;
                 const bool bReached = Request ? (Q && Q->Terminals > 0) : uint64(Sim->View().Tick) >= Tick;
                 if (!bReached && !bTimedOut) return nullptr;
+                if (Request) Sim->UnpinRequest(Entity, Request);
                 // A receipt lost across a publication-history gap is reported as such, not as a result.
                 const bool bUnknown = Q && Q->Terminal == UCSim::OutcomeUnknown;
                 TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
