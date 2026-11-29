@@ -238,8 +238,9 @@ pub struct UcStatus {
     pub last_tick_lateness_ns: u64,
 }
 
-/// The live scheduler's own timeline. Admit a command for next_tick before next_deadline_ns, or for a later tick.
-/// Tick T runs at origin_ns + (T - origin_tick) * interval_ns, for T from origin_tick until the next debt reset.
+/// The live scheduler's own timeline. next_deadline_ns is when next_tick is scheduled to be sealed. Admission is LATE only
+/// once a target is actually sealed (a delayed scheduler can still admit next_tick after its deadline).
+/// Tick T is scheduled at origin_ns + (T - origin_tick) * interval_ns, for T from origin_tick until the next debt reset.
 /// Offline sessions report zero deadlines and origin. Times are session-clock nanoseconds.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

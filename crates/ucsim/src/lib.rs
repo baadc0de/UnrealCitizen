@@ -424,8 +424,9 @@ pub unsafe extern "C" fn uc_status(session: *mut UcSession, out: *mut UcStatus) 
 }
 
 /// Read the scheduler's timeline: the sealed tick, the first admissible target tick and its deadline, and the
-/// tick-to-time mapping since the last discarded wall-clock debt. A command for next_tick admitted after
-/// next_deadline_ns is late; target a later tick near the deadline. Retry UC_BUSY.
+/// tick-to-time mapping since the last discarded wall-clock debt. next_deadline_ns is the scheduled sealing time of
+/// next_tick. Admission returns UC_LATE when the target has actually been sealed, which is expected after that time
+/// but not guaranteed by it: near the deadline, target a later tick. Retry UC_BUSY.
 ///
 /// # Safety
 /// Use a live handle from `uc_create`. No caller may destroy it during this call.

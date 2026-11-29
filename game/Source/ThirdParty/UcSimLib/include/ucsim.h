@@ -414,8 +414,9 @@ typedef struct UcGrantView {
 } UcGrantView;
 
 /*
- The live scheduler's own timeline. Admit a command for next_tick before next_deadline_ns, or for a later tick.
- Tick T runs at origin_ns + (T - origin_tick) * interval_ns, for T from origin_tick until the next debt reset.
+ The live scheduler's own timeline. next_deadline_ns is when next_tick is scheduled to be sealed. Admission is LATE only
+ once a target is actually sealed (a delayed scheduler can still admit next_tick after its deadline).
+ Tick T is scheduled at origin_ns + (T - origin_tick) * interval_ns, for T from origin_tick until the next debt reset.
  Offline sessions report zero deadlines and origin. Times are session-clock nanoseconds.
  */
 typedef struct UcSchedule {
@@ -571,8 +572,9 @@ uint32_t uc_status(struct UcSession *session, struct UcStatus *out);
 
 /*
  Read the scheduler's timeline: the sealed tick, the first admissible target tick and its deadline, and the
- tick-to-time mapping since the last discarded wall-clock debt. A command for next_tick admitted after
- next_deadline_ns is late; target a later tick near the deadline. Retry UC_BUSY.
+ tick-to-time mapping since the last discarded wall-clock debt. next_deadline_ns is the scheduled sealing time of
+ next_tick. Admission returns UC_LATE when the target has actually been sealed, which is expected after that time
+ but not guaranteed by it: near the deadline, target a later tick. Retry UC_BUSY.
 
  # Safety
  Use a live handle from `uc_create`. No caller may destroy it during this call.
