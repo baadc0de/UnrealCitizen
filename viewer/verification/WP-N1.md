@@ -5,16 +5,21 @@ Unreal contract". These are the Scheduling, Lifetime and Replay gates of `docs/0
 are from 2026-11-29 on the development machine: Ryzen 9 9950X3D (32 threads) and RTX 4090, Windows 11. The editor is the
 SCViewer fork of UE 5.9 (`scviewer/5.9` at `393c8a0688`), running the UnrealCitizen editor target, D3D12 SM6, 1920×1080
 rendered off screen (agent mode). `ucsim.dll` is the release build from `game/scripts/build_ucsim.ps1`. Its stamp reads
-`rustc 1.100.0 x86_64-pc-windows-msvc release flags=-Ctarget-cpu=x86-64 features=none source=dea6a8f`.
+`rustc 1.100.0 x86_64-pc-windows-msvc release flags=-Ctarget-cpu=x86-64 features=none source=f12cf24`.
+
+Every number below is from the second round, run after Codex Terra's cross-review of PR #83
+(`out/review/n1b-terra.md`, "merge after fixes"). The fixes are listed under "Review fixes". The first round's numbers
+agree with these within run-to-run noise; its outputs are `out/n1b/scheduling-c2`, `tests-final`, `lifetime-game` and
+`corpus-final`.
 
 ## Verdict
 
 | Gate | Result |
 | --- | --- |
-| **Scheduling** (rendered `c2_hangar`) | **Pass.** Through thirty 100 ms and thirty 250 ms game-thread-only stalls, every tick ran: 3,632 of 3,632 in each 60.5 s phase. Tick lateness was 0.76 ms p99 and 1.0 ms max. The 20 Hz loopback sender produced 1,211 sends per phase with intervals of 50.6 ms p99 and 50.9 ms max, and dropped none. The game-thread bridge cost 0.027 ms p99 and 0.34 ms max. No receipt was lost or duplicated, no view was torn, and no resync occurred. |
-| **Lifetime**, editor half | **Pass.** Three rounds of PIE, map travel and end PIE, two PIE clients in one process, two editor processes, ten session restarts with travel in `-game`, and 40 create/destroy cycles. After each, no session or ucsim thread survived. There was no cross-session state and no torn view. Thread counts and memory high-water marks are recorded below. |
+| **Scheduling** (rendered `c2_hangar`) | **Pass.** Twenty-nine 100 ms and twenty-seven 250 ms game-thread-only stalls ran; each phase scheduled 30, and the last fell after its 60.5 s window. Every tick ran: 3,632, 3,632 and 3,631 per phase. Tick lateness against the scheduler's own deadlines was 0.81 ms p99 at most and 1.46 ms max. The 20 Hz loopback sender made 1,210 sends per phase, with intervals of 50.62 ms p99 and 50.84 ms max, and dropped none. The game-thread bridge cost 0.032 ms p99 and 0.42 ms max. No receipt was lost or duplicated, no view was torn, there were no resyncs, no late admission needed retargeting, and the scheduler discarded no debt. |
+| **Lifetime**, editor half | **Pass.** Coverage: three rounds of PIE with map travel and end PIE; two PIE clients in one process, with separate sessions and per-client console routing; a restart after injected busy submits; two editor processes; ten session restarts with travel in `-game`; and 40 create/destroy cycles. After each, no session or ucsim thread survived. There was no cross-session state and no torn view. Thread counts and memory high-water marks are recorded below. |
 | **Lifetime**, packaged half | **Pending.** It needs packaged Development and Shipping builds, and packaging happens only at the owner's request. |
-| **Replay**, DLL half (editor target) | **Pass.** The WP-N2/N5 corpus through `ucsim.dll` in the game matches uc-bot's Windows output in all 24 compared lines. These are the identities line, 22 tick witnesses (three toy logs and five arbitration traces) and the `PASS 8 cases 22 ticks` line. The negative control is detected at tick 2. |
+| **Replay**, DLL half (editor target) | **Pass.** The WP-N2/N5 corpus through `ucsim.dll` in the game matches uc-bot's Windows output in all 24 compared lines. These are the identities line, 22 tick witnesses (three toy logs and five arbitration traces) and the `PASS 8 cases 22 ticks` line. The negative control is detected at tick 2. `check_determinism.ps1` shows Windows equal to Arch on this branch. |
 | **Replay**, packaged | **Pending.** It runs with the packaged builds. The corpus is staged beside the binaries and `/sim/corpus` exists in Development packages. |
 
 ## What was built
@@ -22,114 +27,193 @@ rendered off screen (agent mode). `ucsim.dll` is the release build from `game/sc
 - `game/Source/ThirdParty/UcSimLib`: the external module. It holds the staged `ucsim.h` (checked by
   `build_ucsim.ps1 -CheckHeader`) and `lib/Win64` (gitignored). UBT copies the DLL, `ucsim.build.txt` and
   `ucsim-corpus/*.json` (from `crates/uc-conformance/corpus`) beside the game binaries. The `UnrealCitizen` runtime
-  module links it. The viewer never loads it.
-- `plugins/SCBridge`: `SCSimTickHooks.h/.cpp`, a hook registry and per-world latch and sample tick functions. The plugin
-  has no game dependency.
+  module links it. The viewer never loads it: the viewer log has no `UCSIM_` line.
+- `plugins/SCBridge`:
+  - `SCSimTickHooks.h/.cpp`: a hook registry and per-world latch and sample tick functions. No game dependency.
+  - `SCViewerAutomation`: the `sc.*` commands as one process-wide, refcounted set, routed per invocation.
 - `game/Source/UnrealCitizen/{Public,Private}/Sim/`:
   - `FUCSimSession`: handle owner, buffer growth, busy retries, session clock.
-  - `UUCSimSubsystem`: one live session per game instance, latch, sample, metrics, input driver, stalls.
+  - `UUCSimSubsystem`: one live session per game instance, latch, sample, targets from `uc_schedule`, metrics, input
+    driver, stalls.
+  - `FUCSimRequests`: one bounded request history.
   - `AUCSimDebugActor`: display-time interpolation.
   - `UCSimCorpus`: the DLL corpus runner.
   - `UCSimRpc`: the `/sim/*` routes ([WP-H1](../../docs/work-packages/WP-H1-rpc-harness.md)).
   - Automation tests.
 - `game/Source/UnrealCitizenEditor/Private/UCSimPIETests.cpp`: the PIE tests, with an order probe character.
-- `crates/ucsim/src/session.rs`: the live waits now use the high-resolution timer (see Scheduling).
+- `crates/ucsim`:
+  - Live waits use the high-resolution timer (see Scheduling).
+  - `uc_schedule`: the scheduler's own timeline (N1b note in the brief).
+  - The deterministic crates are unchanged.
+
+## Review fixes (Terra, PR #83)
+
+1. **P1, targets after a suspension.** The scheduler discards wall-clock debt after four catch-up ticks, so an
+   elapsed-time target ran ahead of the simulation.
+   - **ABI.** `uc_schedule` is appended to the function table with `UC_CAP_SCHEDULE`; ABI v2 is kept, `UcApi` is 288
+     bytes and `UcSchedule` 72. It reports the sealed tick, the first admissible tick and its deadline, and the
+     tick-to-time origin since the last debt reset. The scheduler writes these with the host lock held.
+   - **Game.** Targets come from it: the next tick, or the one after when that tick's deadline is within 1.5 ms. A late
+     admission (the race) is retargeted once to the tick after the sealed one it reports. Tick lateness and apply lead
+     use the scheduler's deadline for the tick.
+   - **Rust tests.**
+     - `schedule_tests::a_suspension_restarts_the_timeline_and_the_reported_next_tick_applies_on_time`: a 400 ms
+       suspension counts one debt reset. The elapsed-time target is 10+ ticks ahead and its thrust expires (`UC_STALE`).
+       The reported tick applies within 250 ms.
+     - `a_late_admission_names_the_sealed_tick_to_retarget_from`.
+     - `offline_schedule_reports_the_next_tick_without_deadlines`.
+   - **UE test:** `UnrealCitizen.Sim.Session.Schedule`.
+2. **P2, restart with a kept batch.**
+   - Open and Close discard a batch kept after busy submits.
+   - Each open is a new generation, and a deferred `/sim/wait` fails if the generation changes.
+   - `UnrealCitizen.Sim.PIE.RestartAfterBusy` keeps a batch of 5 through injected busy submits and restarts (generation
+     1 → 2, batch discarded). The new session's requests 1..30 are then accepted and applied, with no duplicate
+     admission and no unknown receipt.
+3. **P2, console routing.**
+   - The `sc.*` commands are one process-wide set, registered by the first automation user and kept while any lives.
+   - Each invocation resolves its viewer: the world the console ran it in, else the game viewport's, else the newest
+     live viewer.
+   - `SCBridge.Automation.CommandOwnership`: when the first owner ends, the commands stay and act on the remaining user;
+     the last user unregisters them.
+   - `UnrealCitizen.Sim.PIE.ConsoleRouting`: with two clients, `sc.Camera` changes only the invoking client's viewer, in
+     both directions, and the commands are gone after end PIE.
+   - The viewer alone (`-game`) still runs them: `sc.Camera fly` → Fly, `sc.Camera orbit` → Orbit, and `sc.FP.Where`
+     logs its line.
+4. **P2, unbounded request history.**
+   - `FUCSimRequests` is one policy for the driver's batches and `/sim/submit`: 8,192 requests, oldest resolved first,
+     unresolved never dropped.
+   - A history full of unresolved requests returns `history_full`.
+   - `UnrealCitizen.Sim.RequestRetention` covers it. In the gate run it held 6,376-7,237 requests while 10,337 driver
+     samples went through.
+5. **P2, the deadline test.**
+   - `live_deadlines_do_not_follow_the_system_timer_resolution` now asserts at least 120 ticks and 40 send intervals,
+     and compares medians: under 4 ms tick lateness and under 2 ms send error.
+   - With `park_timeout` restored it fails at 8.18 ms and 3.56 ms medians; with the fix it measured 0.29 ms and 0.18 ms.
+   - The worst-case check is a separate `#[ignore]` measurement, `live_deadline_extremes_on_an_idle_machine`: 0.80 ms
+     tick and 0.49 ms send error over 5 s.
+6. **P3, this record.**
+   - Stall counts are now stated as run.
+   - The memory growth was checked with a travel-only control (below).
+   - Latch and end-of-frame times are labelled as display proxies.
 
 ## Scheduling
 
 `powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-scheduling.ps1 -Seconds 60 -Scenario c2_hangar`
-(`out/n1b/scheduling-c2`: `scheduling.json`, `table.txt`, `cpu.txt`, `driver.log`). The prepared Crusader C2 in its
-hangar settled after 59.5 s and was rendered with Lumen HWRT, VSM and DLAA, with the debug view on. Each phase ran
-60.5 s. The input driver submitted one thrust sample per tick for body 1. Each sample was taken at the frame's
-`TG_PrePhysics` latch and submitted at its `TG_PostPhysics` sample. Stalls are `FPlatformProcess::SleepNoStats` on the
-core ticker, so they stall only the game thread, while the render thread and the session workers run. The machine
-averaged about 25 % CPU (`cpu.txt`).
+(`out/n1b/scheduling-c2-review`: `scheduling.json`, `table.txt`, `cpu.txt`, `driver.log`).
+
+- **Scene.** The prepared Crusader C2 in its hangar settled after 54.7 s and was rendered with Lumen HWRT, VSM and DLAA,
+  with the debug view on.
+- **Load.** Each phase ran 60.5 s. The input driver submitted one thrust sample per tick for body 1. Each sample was taken
+  at the frame's `TG_PrePhysics` latch and submitted at its `TG_PostPhysics` sample. Its target came from `uc_schedule`.
+- **Stalls.** `FPlatformProcess::SleepNoStats` on the core ticker, so only the game thread stalls; the render thread and
+  the session workers keep running. 30 were scheduled per phase, every 2 s, and 29 and 27 ran inside the windows.
+- **Machine load.** 36 % CPU at most (`cpu.txt`).
+
+**Tick lateness** is a publication's time minus the scheduler's deadline for its tick (the `uc_schedule` timeline that
+covered it). **Latch** and **end of frame** are display proxies on the game thread: the time the latch copied the
+publication, and the end of the game-thread frame that latched it. They are not measured presentation on screen.
 
 | Series (ms) | Phase | p50 | p95 | p99 | max |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Tick lateness (published − tick × 16.667 ms) | no stall | 0.297 | 0.537 | 0.701 | 1.012 |
-| | 100 ms stalls | 0.297 | 0.551 | 0.763 | 0.975 |
-| | 250 ms stalls | 0.294 | 0.541 | 0.758 | 0.998 |
-| Loopback send interval | no stall | 49.997 | 50.408 | 50.590 | 50.795 |
-| | 100 ms stalls | 49.999 | 50.422 | 50.584 | 50.825 |
-| | 250 ms stalls | 50.009 | 50.395 | 50.521 | 50.892 |
-| Game-thread bridge per frame (latch + sample + RPC submits) | no stall | 0.012 | 0.021 | **0.027** | 0.195 |
-| | 100 ms stalls | 0.012 | 0.021 | **0.026** | 0.340 |
-| | 250 ms stalls | 0.012 | 0.022 | **0.027** | 0.153 |
-| Frame time | no stall | 8.868 | 9.774 | 10.621 | 19.824 |
-| | 100 ms stalls | 8.882 | 9.812 | 10.812 | 111.303 |
-| | 250 ms stalls | 8.882 | 9.890 | 11.033 | 261.080 |
-| Input sample → admission | no stall | 1.418 | 1.746 | 2.085 | 2.732 |
-| | 100 / 250 ms stalls | 1.411 / 1.433 | 1.736 / 1.758 | 2.021 / 2.068 | 2.911 / 2.550 |
-| Input sample → publication (apply tick) | no stall | 14.987 | 18.981 | 19.410 | 20.092 |
-| | 100 / 250 ms stalls | 14.947 / 15.003 | 18.987 / 18.955 | 19.415 / 19.421 | 20.048 / 19.963 |
-| Input sample → latch (display) | no stall | 17.853 | 26.753 | 27.517 | 29.854 |
-| | 100 / 250 ms stalls | 17.891 / 17.903 | 26.880 / 26.827 | 108.755 / 28.633 | 127.467 / 277.435 |
-| Input sample → end of that frame | no stall | 26.440 | 35.346 | 36.178 | 39.764 |
-| | 100 / 250 ms stalls | 26.525 / 26.531 | 35.521 / 35.528 | 117.209 / 267.965 | 136.560 / 286.508 |
-| Measured stall | 100 / 250 ms | 100.568 / 250.394 | | | 101.440 / 251.070 |
+| Tick lateness (publication − scheduler deadline) | no stall | 0.293 | 0.556 | 0.784 | 1.308 |
+| | 100 ms stalls | 0.300 | 0.549 | 0.814 | 1.464 |
+| | 250 ms stalls | 0.298 | 0.562 | 0.789 | 1.251 |
+| Loopback send interval | no stall | 49.998 | 50.399 | 50.623 | 50.836 |
+| | 100 ms stalls | 49.996 | 50.407 | 50.561 | 50.795 |
+| | 250 ms stalls | 49.990 | 50.414 | 50.556 | 50.742 |
+| Game-thread bridge per frame (latch + sample + RPC submits) | no stall | 0.014 | 0.024 | **0.032** | 0.358 |
+| | 100 ms stalls | 0.014 | 0.024 | **0.031** | 0.420 |
+| | 250 ms stalls | 0.014 | 0.024 | **0.031** | 0.298 |
+| Frame time | no stall | 8.835 | 9.687 | 10.605 | 19.598 |
+| | 100 ms stalls | 8.852 | 9.748 | 10.785 | 110.593 |
+| | 250 ms stalls | 8.853 | 9.781 | 10.861 | 262.559 |
+| Input sample → admission | no stall | 1.391 | 1.730 | 2.051 | 2.834 |
+| | 100 / 250 ms stalls | 1.398 / 1.411 | 1.728 / 1.768 | 1.921 / 1.958 | 2.534 / 2.722 |
+| Input sample → publication (apply tick) | no stall | 15.474 | 19.463 | 19.877 | 20.334 |
+| | 100 / 250 ms stalls | 15.431 / 15.426 | 19.486 / 19.479 | 19.952 / 19.908 | 20.593 / 20.637 |
+| Input sample → latch (display proxy) | no stall | 17.856 | 26.811 | 27.561 | 31.248 |
+| | 100 / 250 ms stalls | 17.887 / 17.895 | 26.929 / 26.960 | 108.387 / 29.203 | 127.996 / 277.592 |
+| Input sample → end of that frame (display proxy) | no stall | 26.451 | 35.392 | 36.258 | 40.262 |
+| | 100 / 250 ms stalls | 26.477 / 26.510 | 35.626 / 35.610 | 123.895 / 273.474 | 137.806 / 288.630 |
+| Measured stall | 100 / 250 ms | 100.634 / 250.577 | | | 101.351 / 251.467 |
 
-Counts in each phase: 3,632 publications and 3,632 new ticks, with 0 resyncs, serial gaps and torn views. There were
-1,211 sends and 0 dropped. The phases had 3,632, 3,473 and 3,235 driver samples, all accepted and applied once each.
-Driver samples lost: 0. Duplicate terminals: 0. Unknown receipts: 0. Busy reads: 5 frames per phase, each read on the
-next frame. Busy submits: 0. The stalls ran 29 and 27 times; the last stalls of each phase fell after its window.
+**Counts per phase:**
+- 3,632, 3,632 and 3,631 publications and new ticks, with 0 resyncs, serial gaps and torn views.
+- 1,210 sends, 0 dropped.
+- 3,631, 3,472 and 3,234 driver samples, all accepted and applied once each.
+- 0 lost, 0 duplicate terminals, 0 unknown receipts.
+- 0 busy submits, 0 retargeted late admissions, 0 history-full, 0 debt resets.
+- Busy reads: 3, 8 and 6 frames, each read on the next frame.
+- The apply deadline was 15.1 ms after the input sample at p50.
 
-The input-to-publication latency is set by the Rust tick. The input-to-display latency includes the stall: a sample taken
-just before a stall is applied on time and shown in the first frame after it. The 100 ms phase's p99 reflects that.
-**The bridge cost of 0.027 ms p99 is well inside the 1 ms budget.**
+The input-to-publication latency is set by the Rust tick. The display-proxy latencies include the stall: a sample taken
+just before a stall is applied on time and latched in the first frame after it, which the 100 ms phase's p99 reflects.
+**The bridge cost of 0.032 ms p99 is well inside the 1 ms budget.**
 
 **A timer finding, fixed in this PR.** The first runs had bursts of tick lateness up to 21.6 ms and send intervals of
 25-76 ms, lasting a few seconds and unrelated to the stalls (`out/n1b/sched-smoke3`: p99 19.1 ms, `late_ticks` and
-`stall_windows`). The scheduler and sender waited with `thread::park_timeout`. That follows the process's system timer
-resolution: 15.6 ms on Windows unless a process raises it. UE raises it (`timeBeginPeriod(1)`), but Windows 11 ignores
-the request of a process whose window is hidden or minimized, as in agent mode. The new
-`crates/ucsim/tests/session.rs::live_deadlines_hold_at_the_default_timer_resolution` failed first: 16.57 ms worst tick
-lateness and 12.77 ms send error, with the sawtooth of a 15.6 ms timer. `wait()` now sleeps in slices of at most 4 ms
-with `std::thread::sleep`, which on Windows is a high-resolution waitable timer and checks for stop between slices. The
-test then measured 0.88 ms and 0.39 ms. A later run without a scenario saturated all 32 hardware threads with the
-uncooked editor's own startup work for about 30 s (`out/n1b/sched-smoke5`, `cpu.txt`). It still kept p99 tick lateness
-at 1.68, 1.01 and 0.60 ms in its three phases, with single ticks up to 14 ms late; every tick and send happened. Raising
-the session threads' priority is noted as an option for Phase 2 if contended play needs it.
+`stall_windows`).
+- **Cause.** The scheduler and sender waited with `thread::park_timeout`, which follows the process's system timer
+  resolution: 15.6 ms on Windows unless a process raises it. UE raises it (`timeBeginPeriod(1)`), but Windows 11 ignores
+  the request of a process whose window is hidden or minimized, as in agent mode.
+- **Fix.** `wait()` now sleeps in slices of at most 4 ms with `std::thread::sleep` (a high-resolution waitable timer on
+  Windows), checking for stop between slices. Review fix 5 has the regression test.
+- **Under contention.** A run without a scenario saturated all 32 hardware threads with the uncooked editor's own startup
+  work for about 30 s (`out/n1b/sched-smoke5`, `cpu.txt`). p99 tick lateness was 1.68, 1.01 and 0.60 ms in its three
+  phases, with single ticks up to 14 ms late, and every tick and send happened. Raising the session threads' priority
+  is an option for Phase 2 if contended play needs it.
 
 ## Lifetime (editor half)
 
-`powershell -ExecutionPolicy Bypass -File game/scripts/sim-tests.ps1 -Runs 2` (`out/n1b/tests-final`): this runs
-`UnrealCitizen.Sim.*` twice in fresh `UnrealEditor-Cmd -nullrhi` processes, so the second run follows an editor restart.
-Both runs had 9/9 tests Success, exit 0, and 6 subsystem sessions opened and 6 closed.
+`powershell -ExecutionPolicy Bypass -File game/scripts/sim-tests.ps1 -Runs 2` (`out/n1b/tests-review`) runs
+`UnrealCitizen.Sim.*` and `SCBridge.Automation.*` twice in fresh `UnrealEditor-Cmd -nullrhi` processes, so the second run
+follows an editor restart. Both runs had 14/14 tests Success and exit 0, with 10 subsystem sessions opened and 10 closed.
 
 | Test | What it checks | Recorded (run 1 / run 2) |
 | --- | --- | --- |
-| `Sim.Api` | ABI v2 table (280 bytes), capabilities, major 1 refused, incompatible rules digest refused at creation | |
+| `Sim.Api` | ABI v2 table (288 bytes, `UC_CAP_SCHEDULE` required), capabilities, major 1 refused, incompatible rules digest refused at creation | |
 | `Sim.Session.Live` | the scheduler ticks on its own, the clock estimate is within 5 ms of `uc_status`, ten successive publications (serial +1, tick +1), a thrust admitted and applied at its tick, two workers before destroy and none after | |
-| `Sim.Session.Repeated` | 40 live create / stop / stop / destroy cycles: a new epoch each time, no surviving worker | threads 110 → 110 / 111 → 111; ucsim 0 → 0; used 3,172.6 / 3,175.1 MB, high-water unchanged |
-| `Sim.Session.ReadBuffers` | first read grows empty buffers, claims make granted / denied receipts, `UC_NO_DATA` when caught up, a foreign cursor and an expired cursor resynchronise to the latest baseline | |
+| `Sim.Session.Schedule` | next tick = sealed + 1, deadline on the reported origin, a command for the reported tick admitted; offline reports no deadline | |
+| `Sim.Session.Repeated` | 40 live create / stop / stop / destroy cycles: a new epoch each time, no surviving worker | threads 110 → 110 / 111 → 111; ucsim 0 → 0; used 3,187.9 / 3,167.5 MB, high-water unchanged |
+| `Sim.Session.ReadBuffers` | the first read grows empty buffers; claims make granted / denied receipts; `UC_NO_DATA` when caught up; a foreign cursor and an expired cursor resynchronise to the latest baseline | |
+| `Sim.RequestRetention` | bounded at capacity, oldest resolved evicted, unresolved kept, full of unresolved refuses | |
 | `Sim.Corpus` | the corpus through the DLL (below), sessions released | |
 | `Sim.Interpolation` | bracketing, before the oldest, hold after the newest | |
-| `Sim.PIE.TickOrder` | the PIE world has the hook subsystem. A spawned character is bound as it spawns: its tick and its movement depend on the latch; the sample depends on its tick, movement and post-physics movement. Over 30 frames: latch < character tick < sample in each | movers bound 2 |
-| `Sim.PIE.Lifetime` | 3 × (start PIE → session ticking → `OpenLevel` to `Viewer_Space` → same epoch, hooks in the new world, no torn view → end PIE → 0 sessions, 0 ucsim threads) | ucsim threads 0 → 2 → 0 each round; process threads 80 → 84 → 82 (82 → 84 → 83 run 2); epochs 1, 2, 3 in each process; 0 resyncs across travel; peak 2,950 → 3,977 MB |
-| `Sim.PIE.TwoClients` | two standalone PIE clients in one process: separate game instances, handles and epochs (5, 6), four workers. A +500 mm/s thrust on client A gives A's body 1 560 mm/s; B's stays 60 mm/s and B never sees A's request. End PIE leaves 0 sessions and 0 ucsim threads | threads 87 → 112 after end (the second PIE window's engine threads); peak 12.4 / 11.9 GB (the second viewer instance) |
+| `Sim.PIE.TickOrder` | the PIE world has the hook subsystem. A spawned character is bound as it spawns: its tick and its movement depend on the latch, and the sample depends on its tick, movement and post-physics movement. Over 30 frames: latch < character tick < sample in each | movers bound 2 |
+| `Sim.PIE.Lifetime` | 3 × (start PIE → session ticking → `OpenLevel` to `Viewer_Space` → same epoch, hooks in the new world, no torn view → end PIE → 0 sessions, 0 ucsim threads) | ucsim threads 0 → 2 → 0 each round; process threads 81 → 84 → 82 (81 → 84/85 → 83 run 2); 0 resyncs across travel; peak 3,941 → 3,988 MB |
+| `Sim.PIE.RestartAfterBusy` | Review fix 2 | kept 5, generation 1 → 2 |
+| `Sim.PIE.TwoClients` | two standalone PIE clients in one process have separate game instances, handles and epochs, and four workers. A +500 mm/s thrust on client A gives A's body 1 560 mm/s; B's stays at 60 mm/s and B never sees A's request. End PIE leaves 0 sessions and 0 ucsim threads | epochs 9, 10; threads 87 → 112 after end (the second PIE window's engine threads); peak 11.8 GB, taken by the second viewer instance (not isolated) |
+| `Sim.PIE.ConsoleRouting` | Review fix 3 | |
+| `SCBridge.Automation.CommandOwnership` | Review fix 3 | |
 
-`powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-lifetime.ps1 -Cycles 10` (`out/n1b/lifetime-game`) runs
-in `-game`, the editor target. Ten rounds of `/sim/restart` were run, each followed by travel to `Viewer_Space` and back.
-Every round had one live session with two workers and a new epoch (2-11), kept across both travels. There were no torn
-views and no terminal error. Three resyncs occurred in round 8: a travel hitch outran the 32-publication history, and the
-reader recovered with the latest baseline as designed. Process threads stayed at 133-134; ucsim threads were 2 during
-play and 0 after quit. `/quit` exited 0, with 11 sessions opened and 11 closed. Used memory rose from 5.3 to 12.8 GB over
-the travels and settled at 9.6-10.0 GB. That is the uncooked maps' content: 40 session cycles alone do not move it
-(`Sim.Session.Repeated`).
+`powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-lifetime.ps1 -Cycles 10` (`out/n1b/lifetime-game-review`)
+runs in `-game`, the editor target. It runs ten rounds of `/sim/restart`, each followed by travel to `Viewer_Space` and
+back.
+- **Sessions.** Every round had one live session with two workers and a new epoch (2-11), kept across both travels.
+- **Views.** No torn views and no terminal error. Two resyncs in round 8: a travel hitch outran the 32-publication history,
+  and the reader recovered with the latest baseline as designed.
+- **Threads.** Process threads stayed at 133-134; ucsim threads were 2 during play and 0 after quit.
+- **Quit.** `/quit` exited 0, with 11 sessions opened and 11 closed.
+
+**Memory, with a travel-only control.** Used memory rose from 5.5 to 12.8 GB over the travels and settled at 9.5-10.0 GB.
+The control `sim-lifetime.ps1 -Cycles 10 -NoRestart` (`out/n1b/lifetime-game-travel-only`) makes the same travels with
+one session throughout. It shows the same curve: 5.4 → 13.1 GB, settling at 9.1-9.9 GB, with peaks of 13.0 and 13.2 GB.
+The growth therefore follows the travels, not the session restarts, and 40 session cycles alone leave memory flat
+(`Sim.Session.Repeated`). What in the travels allocates it (the maps' uncooked content, streaming, GC timing) was not
+isolated; that is outside ucsim.
 
 **Found and fixed in this PR (shared plugin).** The first two-client run crashed at end PIE in
 `USCViewerSubsystem::Deinitialize`. `FSCViewerAutomation` registered its `sc.*` console commands for every game instance.
 The second instance received the first one's objects and unregistered them after they had been deleted (an access
-violation in `FConsoleManager::UnregisterConsoleObject`). The commands are now registered once per process
-(`SCViewerAutomation.cpp`).
+violation in `FConsoleManager::UnregisterConsoleObject`). Registration is now process-wide and routed per invocation
+(Review fix 3).
 
 ## Replay (DLL half)
 
-`powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-corpus.ps1` (`out/n1b/corpus-final/corpus.json`) builds
-uc-bot as `check_determinism.ps1` does (locked, no default features, `x86_64-pc-windows-msvc`, `-Ctarget-cpu=x86-64`,
-dev profile). It then starts the game and compares `/sim/corpus` with uc-bot's stdout line for line. The DLL is the
-release profile, so the comparison also crosses profiles.
+`powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-corpus.ps1` (`out/n1b/corpus-review/corpus.json`)
+builds uc-bot as `check_determinism.ps1` does (locked, no default features, `x86_64-pc-windows-msvc`,
+`-Ctarget-cpu=x86-64`, dev profile). It then starts the game and compares `/sim/corpus` with uc-bot's stdout line for
+line. The DLL is the release profile, so the comparison also crosses profiles.
 
 ```
 uc-bot lines compared: 24; differences: 0; DLL pass: True
@@ -138,18 +222,20 @@ coast 1..3, thrust 1..4, seat-restore 1..5 (restore after tick 2 through uc_chec
 race-seat 1, race-pad 1, race-garage 1, dropped-ack 1..3, stale-handoff 1..4 (grant entry points, two clients and an observer)
 PASS 8 cases 22 ticks
 perturbed: case=thrust tick=2 entity=2 field=vx_mm_s expected=-67 actual=-68
+DLL build: ... release flags=-Ctarget-cpu=x86-64 features=none source=f12cf24
 ```
 
 The same corpus is the `UnrealCitizen.Sim.Corpus` automation test in the editor process: 8 cases, negative control at
-tick 2, all sessions released. Windows and Arch agree per WP-N2. `scripts/check_determinism.ps1` was rerun on this
-branch after the `session.rs` change. Every ordered line was equal on `x86_64-pc-windows-msvc` and
-`x86_64-unknown-linux-gnu` (Arch, WSL2), ending `PASS 8 cases 22 ticks`, exit 0. So the DLL's witnesses equal Arch's too.
-The uc-bot contact-pack report has no ABI path and is not part of the DLL comparison.
+tick 2, all sessions released. `scripts/check_determinism.ps1` was rerun on this branch after the `uc_schedule` change.
+Every ordered line was equal on `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu` (Arch, WSL2), ending
+`PASS 8 cases 22 ticks`, exit 0. So the DLL's witnesses equal Arch's too. The uc-bot contact-pack report has no ABI path
+and is not part of the DLL comparison.
 
 ## Pending
 
 - **Packaged Lifetime and Replay:** packaged Development and Shipping builds (`game/scripts/package_showcase.ps1`)
-  are made only on the owner's request. `ucsim.dll`, `ucsim.build.txt` and `ucsim-corpus/` are runtime dependencies of
-  the game, so they are staged. `/sim/corpus` and `sim-lifetime.ps1` run against a Development package. Shipping has no
-  RPC; there the check is that the DLL loads and a clean exit closes the sessions (log `UCSIM_SESSION`).
+  are made only on the owner's request.
+  - `ucsim.dll`, `ucsim.build.txt` and `ucsim-corpus/` are runtime dependencies of the game, so they are staged.
+  - Against a Development package: `/sim/corpus` and `sim-lifetime.ps1`.
+  - Shipping has no RPC. There the check is that the DLL loads and a clean exit closes the sessions (log `UCSIM_SESSION`).
 - Real network sends replace the loopback sender in Phase 2 and are re-measured there (§6).

@@ -117,6 +117,7 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
 | `uc_submit` | Non-blocking batch admission with per-command status; accepted records copied before return. |
 | `uc_read` | Copies one coherent publication since a cursor into Unreal-owned buffers. Too small: returns sizes, advances nothing. Cursor expired: resync with a full baseline. |
 | `uc_status` | Connection, tick, lease state, queue pressure, publication age, terminal error. |
+| `uc_schedule` | The live scheduler's timeline: sealed and next admissible tick, its deadline, the origin since the last discarded debt (N1b). |
 | `uc_stop` / `uc_destroy` | Stop is idempotent under saturation; destroy completes after readers detach and workers join. |
 | offline `uc_step` / `uc_checkpoint` / `uc_restore` | Exclusive, serialized offline ownership for tests and replay. |
 

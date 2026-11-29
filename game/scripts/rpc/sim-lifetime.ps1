@@ -4,7 +4,8 @@
 # no torn view or terminal error; thread count and memory high-water per round. Then /quit: the process must exit with 0
 # and its log must close every session it opened. Writes <OutDir>/lifetime.json; exit 1 when a check fails.
 #   powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-lifetime.ps1 [-Cycles 10]
-param([int]$Port = 8770, [int]$Cycles = 10, [string]$OutDir = '', [string]$TravelMap = '/Game/Maps/Presets/Viewer_Space', [string]$HomeMap = '/Game/Maps/Viewer')
+param([int]$Port = 8770, [int]$Cycles = 10, [string]$OutDir = '', [string]$TravelMap = '/Game/Maps/Presets/Viewer_Space', [string]$HomeMap = '/Game/Maps/Viewer',
+      [switch]$NoRestart) # the travel-only control: the same travels with one session throughout
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 Import-Module "$root\viewer\scripts\rpc\SCRpc.psm1" -Force
@@ -37,10 +38,10 @@ try {
     $fail += Check $first 'start'
     $epochs = @{}
     for ($i = 1; $i -le $Cycles; $i++) {
-        $r = Invoke-SC /sim/restart
+        if (-not $NoRestart) { $r = Invoke-SC /sim/restart }
         Start-Sleep -Milliseconds 500
         $s = Invoke-SC /sim/state
-        if ($epochs.ContainsKey([string]$s.epoch)) { $fail += "round $i reused epoch $($s.epoch)" }
+        if (-not $NoRestart -and $epochs.ContainsKey([string]$s.epoch)) { $fail += "round $i reused epoch $($s.epoch)" }
         $epochs[[string]$s.epoch] = $true
         $fail += Check $s "round $i restart"
         $away = Travel $TravelMap
@@ -61,7 +62,8 @@ $opened = ([regex]::Matches($text, 'UCSIM_SESSION open ')).Count
 $closed = ([regex]::Matches($text, 'UCSIM_SESSION closed ')).Count
 $last = [regex]::Matches($text, 'UCSIM_SESSION closed [^\r\n]*') | Select-Object -Last 1
 if ($stop -ne 'exit=0') { $fail += "quit: $stop" }
-if ($opened -ne $closed -or $opened -ne $Cycles + 1) { $fail += "sessions opened=$opened closed=$closed (expected $($Cycles + 1))" }
+$expectOpened = if ($NoRestart) { 1 } else { $Cycles + 1 }
+if ($opened -ne $closed -or $opened -ne $expectOpened) { $fail += "sessions opened=$opened closed=$closed (expected $expectOpened)" }
 $report = [ordered]@{ cycles = $Cycles; rounds = $rounds; quit = $stop; sessions_opened = $opened; sessions_closed = $closed; last_close = "$last"; checks = if ($fail) { $fail } else { @('pass') } }
 $report | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 "$OutDir\lifetime.json"
 "quit: $stop; sessions opened=$opened closed=$closed; last: $last"
