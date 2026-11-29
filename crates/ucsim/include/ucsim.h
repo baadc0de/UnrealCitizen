@@ -752,7 +752,7 @@ UCSIM_ASSERT(sizeof(struct UcStatus) == 72, "UcStatus size");
 UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 80, "UcCorpusTick size");
 UCSIM_ASSERT(sizeof(struct UcSchedule) == 72, "UcSchedule size");
-UCSIM_ASSERT(sizeof(struct UcApi) == 288, "UcApi size");
+UCSIM_ASSERT(sizeof(struct UcApi) == 296, "UcApi size");
 UCSIM_ASSERT(offsetof(struct UcApi, create) == 144, "bootstrap prefix");
 UCSIM_ASSERT(offsetof(struct UcCommandHeader, entity) == 16, "command prefix");
 #undef UCSIM_ASSERT
