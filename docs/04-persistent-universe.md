@@ -1,0 +1,222 @@
+# Persistent universe — architecture and plan
+
+Status: **Phase 0 not started** (2026-11-29). Decision record: D20 in `docs/02-implementation-plan.md`. Phase 0 work
+packages: WP-N1 … WP-N7 (`docs/work-packages/`).
+
+UnrealCitizen pivots from a single-player game to a **multiplayer persistent universe (PU)**. Parts of the owner's
+earlier Rust project **Orrery** (`github.com/baadc0de/orrery`, MIT, studied at commit `afc8eef`) are reused where they
+earn their place. The analysis behind this document is in `docs/pu/studies/` (two independent studies by Codex Astra
+and Fable, a cross-examination round, and a review of the Rust ↔ Unreal boundary). Claims there cite Orrery paths
+relative to a local clone (`out/orrery`, gitignored).
+
+## 1. The target and the first slice
+
+**Trajectory (binding).** Eventually **10,000 concurrent players per shard**, largely **without dedicated simulation
+servers**, on a fixed budget of **six Hetzner servers** (Intel Core Ultra 7 265, 64 GB RAM, 10 Gbit), **three** of them
+with datacenter NVMe. The first slice may be small; the architecture must reach the target by scaling changes, not by
+a rewrite.
+
+**First slice.** Spawn a ship on a space station, fly in space and in atmosphere, quantum-travel (FTL) from the station
+to the vicinity of a planet or moon, land; several players see each other; logging off and back on restores the
+character's and the ship's position and state.
+
+**Platforms.** Windows clients only (Win64, the UE 5.9 fork, D17). All six servers run headless Linux; no Unreal runs on
+a server. Determinism is gated on exactly two targets: `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`.
+
+## 2. Architecture
+
+A central Unreal server cannot carry 10k players on six boxes: both studies find it 2.6–4× short on CPU (bandwidth
+fits: ≈ 3 Gbit/s egress). The chosen design moves simulation authority to the players' machines:
+
+- **A deterministic Rust core** runs inside the game (`ucsim.dll`), on the Linux servers and in headless bots: the same
+  rules give the same results everywhere. It is built from Orrery's protocol, core and simulation-host ideas plus a
+  new UnrealCitizen ruleset (`uc-rules`).
+- **Each player's machine leases authority** over its own avatar and ship (Orrery-style leases, fenced, arbitrated by
+  the persistence service). Exclusive actions (seat, door, pad, Garage retrieval) go through a fenced grant.
+- **Unreal is the client**: input, presentation, local walking feel. Its NetDriver, replication and Iris are not used.
+- **The six servers** run identity, coordination, lease arbitration and durable storage (`persistd` with FoundationDB),
+  relays, a server-side verifier, and hub hosts that relay and witness crowded areas rather than simulate them.
+
+Rules that hold from the first line of code: no Unreal world coordinates in saved or sent state (only frame id plus
+frame-local integer position); no gameplay mutation outside a core command; no ship motion from Chaos or
+variable-delta code; no Unreal replication, even temporarily; every entity addressed by a persistent id; every
+authority change through a lease.
+
+### 2.1 Persistence
+
+`persistd` with **FoundationDB from Phase 2** (owner, 2026-11-29). `persistd` requires FDB for authority by default and
+in any production deployment; its only exception is the explicit `--allow-volatile-leases` flag "for local development
+or tests" (`orrery_persistd/src/bin/persistd.rs:1062-1064`). Its lease registrar lives inside its cell actors, so the
+arbiter and the store are one component. Phase 2: one FDB process on box 1. Phase 4: FDB triple redundancy across the three NVMe
+boxes, so an acknowledged exclusive action survives losing any one storage host. Fallback if that gate fails:
+PostgreSQL behind `persistd`'s existing store traits (`LeaseStore`, `FenceStore`, `CheckpointStore`,
+`IntentExecutor`), never a second arbiter.
+
+Write volume at 10k: ≈ 97 GB/day of state (two entity records per player every 5 s plus critical actions). Signed input
+logs are a separate term (up to 2.7 TB/day if all kept), so they are sampled or kept for a short window.
+
+### 2.2 Walking aboard a moving ship
+
+Slice 1 seats players while a ship is under way. For walking, the first attempt keeps CharacterMovement: on the walking
+player's client the ship is held fixed in position and orientation and the rest of the universe moves. Frame
+membership, seats and doors stay in Rust; the avatar pose is sent in ruleset units from day one. If the WP-N4 gate
+fails, a frame-local capsule motor in Rust replaces CMC. Either way the motor arrives before witnessing or on-foot
+combat. Known constraint: the 5.9 fork refuses to attach a static component to a non-static parent
+(`Engine/Source/Runtime/Engine/Private/Components/SceneComponent.cpp:2380`), so exterior content under a moving root must
+be movable.
+
+### 2.3 Rollback and claims
+
+No rollback driver in the slice. Claims on shared state are **pessimistic** (the client waits for the grant), because
+Orrery's leases otherwise assume optimistic claims with rollback (`docs/adr/0007-authority-and-leases.md:14` in Orrery).
+Required now: stable event ids, state install on authority transfer, a reserved contact-group claim. A rollback ring
+(Orrery's #1052 driver) is ported when ship-to-ship contact arrives.
+
+### 2.4 Cheat checking
+
+Operator validation of exclusive transitions plus sampled replay of signed logs, in shadow mode until the
+false-positive gate passes. Full server replay of every core entity is switched on only if a benchmark shows the flight
+ruleset at ≤ 3 µs per entity-tick and verdict lag ≤ 1 s p99 with ≥ 30 % headroom.
+
+## 3. The Rust ↔ Unreal boundary
+
+Reviewed by Codex Astra ("amend", `docs/pu/studies/astra-ffi-review.md`); this section is the amended design.
+
+**Language split by who owns the decision.** Canonical rules are Rust: anything that must survive logoff, look the same
+to every player, or be checked for cheating (flight, gravity, quantum legs, landing contact against the simulation
+pack, frame membership, interaction decisions). The session and service layer (clock, transport, leases, persistence
+I/O, witness transmission) is async Rust; grants and observations enter the rules at a sealed tick. Unreal-facing game
+code is C++: input, camera, animation, sound, VFX, streaming, mobiGlas and HUD, the prep adapter, and CMC walking in
+the slice (a sampled pose with limited trust). Opening a door is a C++ input handler, a Rust rule that decides the
+target and the tick, and a C++ animation that follows.
+
+**Why Rust for the core.** `persistd` links the game ruleset at link time (`orrery_persistd/Cargo.toml:41-42`); Orrery
+routes transcendental maths through the pure-Rust `libm` so platforms agree to within tolerance bands; the Linux
+verifier must reproduce each decision from inputs and content alone, so the rules cannot use Chaos, CMC or UObjects.
+
+**Bounded inline calls, asynchronous execution.** Unreal makes short, non-blocking calls to submit a batch of commands
+and to copy out a publication; one sim owner applies commands at ticks. Orrery's host handle requires serialized calls
+(`orrery_sim_host.h:25-26`), so it lives behind that owner and is never shared between threads.
+
+| Function | Contract |
+| --- | --- |
+| `uc_get_api` | Stable bootstrap export; negotiates function-table size and capabilities. |
+| `uc_create` | Opaque live or offline session; validates simulation pack and rules identities; copies config. |
+| `uc_connect` | Starts asynchronous admission; negotiated wire, rules and content identities reported through status. |
+| `uc_submit` | Non-blocking batch admission with per-command status; accepted records copied before return. |
+| `uc_read` | Copies one coherent publication since a cursor into Unreal-owned buffers. Too small: returns sizes, advances nothing. Cursor expired: resync with a full baseline. |
+| `uc_status` | Connection, tick, lease state, queue pressure, publication age, terminal error. |
+| `uc_stop` / `uc_destroy` | Stop is idempotent under saturation; destroy completes after readers detach and workers join. |
+| offline `uc_step` / `uc_checkpoint` / `uc_restore` | Exclusive, serialized offline ownership for tests and replay. |
+
+Records: `ApiInfo`, `Config`, `CommandHeader` + typed payloads, `Admission`, `PublicationHeader`, `Frame`, `EntityView`,
+`Receipt`, `Event`, `Cursor`, `BufferSet`, `Status`. Commands carry entity generation, source sequence, request id,
+intended tick, frame and authority epoch. Commands get two receipts: accepted now, applied or granted at a tick later.
+Publications carry frame ancestry, entity generations, epochs, tick, source sample times and an event watermark; remote
+entities keep source history to bracket the display time (at 60 Hz ticks and 20 Hz sends one network interval spans
+three ticks). Occupancy, door targets, frames and existence are rebuildable from a full view; events carry only
+transitions and effects, with epoch, generation, tick, ordinal and request id. Never across the boundary: callbacks
+into UObjects, Unreal mutating sim state, Chaos answering a canonical query, Unreal types, global coordinates,
+allocators, or native C layout used as a signed network format.
+
+**Clock and frame.** One Rust scheduler owns ticks; transport has its own send deadlines; stale-input expiry, bounded
+catch-up and lease loss after suspension are defined. No fixed latency promise. Two tick hooks: latch one publication in
+`TG_PrePhysics` ahead of vehicle, seat, lift and character movement; sample the final frame-relative capsule pose in
+`TG_PostPhysics`, before the camera manager updates (`Engine/Source/Runtime/Engine/Private/LevelTick.cpp:1752-1849`).
+
+**Lifetime, failure, versions, build.** The DLL lives for the process, a session for a game instance (each PIE client
+owns one); one explicitly sized I/O runtime. Replacing the DLL needs an editor restart. Every C entry catches panics; a
+worker panic stops authoritative output and publishes a terminal error. ABI, wire protocol, rules, simulation content
+and replay format have separate identities. Toolchain, target triples, features, lockfile, overflow behaviour and CPU
+baseline are pinned; no `target-cpu=native` in canonical builds. The header is generated by cbindgen as
+`crates/scbridge-ffi/include/scbridge.h` already is; UI reads hand-written `USTRUCT` view models refreshed once per
+publication. `ucsim.dll` ships with the packaged game (unlike `scbridge.dll`) and is owned by the game project, not
+`plugins/SCBridge`, which only gains the two tick hooks as extension points.
+
+## 4. Orrery code and its assumptions
+
+Orrery code enters UnrealCitizen as **copied directories** in `crates/`, never as a submodule: only what a work
+package needs, when it needs it, after checking it is relevant. Each copied file keeps the MIT notice and a header
+naming its origin (`orrery afc8eef`, original path). **No Orrery limit or assumption is carried over quietly**: each is
+reviewed against UnrealCitizen assets, Star Citizen data, and the owner. The owner accepted provisional adoption for
+Phase 0 (2026-11-29: "I accept provisional adoption of orrery assumptions", answering a question that named 1 mm,
+1 mm/s, 64-bit positions, 60 Hz ticks and 128 m cells). Values marked *provisional* enter Phase 0 as they are; the
+four named values carry that decision directly, the others the general acceptance. Every provisional value gets a
+final disposition (adopt, replace or defer, with the evidence) at the Phase 0 exit review (§6), signed off by the owner.
+
+| Orrery value | Where (Orrery) | Check against | Status |
+| --- | --- | --- | --- |
+| Position lattice 1 mm, `i64` per axis | `orrery_core/src/quantize.rs:14-40` | Range is ample; is 1 mm enough for gear contact and seat sockets? | provisional (named) |
+| Velocity lattice 1 mm/s | `quantize.rs:24` | Ship SCM/boost and quantum speeds from DataCore; slow docking | provisional (named) |
+| Orientation, angular rate quanta | interiors spike (yaw only) | Flight-controller angular limits; full 3-axis orientation | new design |
+| 60 Hz tick | Orrery R10 | Flight feel at the game's speeds | provisional (named) |
+| 20 Hz sends | Orrery D16 | Uplink budget; whether quantum and parked states need any rate | provisional (general) |
+| 128 m interest cells | `orrery_protocol/src/cell.rs:58` | Sized for a 1 km arena; ships cross a cell in under a second; **owner expects this to be the hardest fit** | provisional (named) |
+| 27-cell neighbourhood, 24 high-rate entities, 1–4 Hz proxies | `orrery_spatial/src/config.rs:40-46` | Interest at station, space and planet scales | provisional (general) |
+| Lease TTL 10 s; rollback window 150 ms | `orrery_persistd/src/lease.rs:25,38` | Pilot disconnect during descent | owner |
+| ≤ 1 Mbit/s uplink per player | Orrery P1 criterion | Minimum player connection | owner |
+| Mesh ≤ 8, interest mesh ≤ 32, field host above | Orrery D6 | Crowd cap per hub | owner |
+| 4 hot entities, 10 diff records/s per player, 260 B | `docs/09-services-and-ops.md:317` | Replaced by the 5 s checkpoint model | replaced |
+| 4 vCPU per hot cell | `docs/09-services-and-ops.md:168` | Hub hosts relay instead of simulate | replaced |
+| Witness set K = 3, ≥ 5 non-party peers | Orrery D28 | Sparse space; sampled server replay | to review |
+| Regolith / Skirmish craft rules | `orrery_games` | Not UnrealCitizen flight | rejected |
+
+A work package that copies Orrery code lists every constant it brings in and updates this table.
+
+## 5. Servers
+
+| Box | Disk | Role |
+| --- | --- | --- |
+| 1 | NVMe | `persistd` primary, FDB log and storage |
+| 2 | NVMe | `persistd` chain follower, FDB log and storage, archive |
+| 3 | NVMe | Third FDB replica, gateways, identity, active coordinator |
+| 4 | — | Relay, standby coordinator, server-side verifier |
+| 5 | — | Hub hosts (relay and witness), second relay |
+| 6 | — | Hub hosts, overflow, admission queue |
+
+## 6. Phases and gates
+
+Each phase ends at a measured gate; the next is not started until it passes.
+
+| Phase | Scope | Gate (summary) |
+| --- | --- | --- |
+| 0 | Feasibility: WP-N1 … WP-N7 | The six boundary gates below, the data inventory, the walking verdict, and the exit review |
+| 1 | Single player on the canonical core: entity registry by persistent id, typed flight data, 6-DOF space flight, pad spawn, quantum leg, atmosphere, landing on one body | Station → quantum → land → walk out; replay hashes equal on Windows and Linux; data-matched acceleration and top speed |
+| 2 | First slice: ≤ 8 peers, persistent (`ucnet` session layer, `persistd` + one FDB, identity, coordinator, relay) | Full trip on mixed NATs; kill -9 keeps acknowledged events; one winner per contested seat or pad; frame crossings committed once; claim-to-grant p95 ≤ 150 ms |
+| 3 | 32 per area, interest mesh, witnessing in shadow, NPC bot swarm | 32 real-socket peers for an hour, p95 uplink ≤ 1 Mbit/s; ≥ 100 honest hours with zero false positives |
+| 4 | Hubs (relay/witness host), FDB triple redundancy, 1k–3k bots | 64/128/290 per hub at ≤ 1 core and ≤ 35 Mbit/s per 64 players; lose any NVMe host with zero acknowledged losses |
+| 5 | 10k per shard, enforcement on | 72 h at 10k: CPU ≤ 60 %, egress ≤ 3 Gbit/s, one box killed without data loss |
+
+**Phase 0 gates** (from the boundary review):
+
+| Gate | Pass condition | Owner |
+| --- | --- | --- |
+| 1. **Replay** | The same UnrealCitizen corpus gives identical hashes and receipts in the Win64 DLL (editor, then packaged), the Linux build and the offline bot (`uc-bot`); incompatible versions are rejected before play | WP-N2 (corpus, Linux, `uc-bot`), WP-N1 (DLL run) |
+| 2. **Scheduling** | The sim keeps ticking, and the Phase 0 loopback test sender keeps its 20 Hz send cadence, through 100 and 250 ms game-thread stalls; ≤ 1 ms p99 bridge cost on the game thread. Real network sends are re-measured in Phase 2 | WP-N1 |
+| 3. **Walking** | ≤ 1 cm p99 extra error against a stationary control; zero stale-epoch applications on the spike's scripted frame switch. **A documented failure is also a valid Phase 0 verdict**: it selects the Rust capsule motor, which becomes a Phase 1 work package. Slice 1 seats players while a ship is under way, so neither outcome blocks Phase 1 | WP-N4 |
+| 4. **Contact** | Zero disagreements between Unreal and Linux on scripted contact outcomes for two real assets | WP-N6 |
+| 5. **Lifetime** | Repeated PIE, travel and teardown leave no cross-session state, torn views or surviving workers; the packaged half runs when the owner asks for packaging | WP-N1 |
+| 6. **Authority** | Two clients racing for a seat, a pad and a Garage retrieval give exactly one winning grant per resource and, per request, an admission receipt plus exactly one terminal outcome (granted or denied); retries return the same outcome without a second grant; all through the shared test registrar; the arbitration corpus agrees on Linux | WP-N5 |
+| **Exit review** | Each provisional value in §4 has a recorded disposition (adopt, replace, defer) with its evidence, using WP-N3's data review; the owner signs off; WP-N3's station, body and ship choice is made | Orchestrator, owner |
+
+Phase 0 working rules (owner, 2026-11-29): the Linux side runs under WSL2 (`archlinux` distribution); prep runs freely,
+packaging only on the owner's request; synthetic planet data is acceptable in Phase 0, followed by the planet-data
+spike (WP-N7).
+
+## 7. Load testing with NPC bots
+
+10k can be mostly NPCs for a load test if each NPC is a **headless peer** (the session layer, the flight ruleset and a
+behaviour brain, no Unreal), not a server-side entity, which would test the server simulation the design avoids. Bots
+need a world pack (collision, pads, frames, terrain heights, gravity), a system route graph, station and landing
+corridors, an on-foot graph exported from an Unreal navmesh at prep, a flight brain that emits the same inputs a human
+does, and a scenario driver. Estimate (to calibrate with 1,000 bots): ≈ 0.55 % of a core per bot, 80–110 cores with
+headroom on 4–6 extra machines outside the six; ≈ 9.6 M datagrams/s total; ≈ 10 % of pairs forced through relays; plus
+8–32 rendered clients and a real-NAT cohort in every test.
+
+## 8. Open owner decisions
+
+- Crowd cap per hub (plan: 32, then 128, raised only by measurement).
+- Trust model (default: invite-only until Phase 5).
+- Asset distribution, IP exposure and minimum player uplink (before Phase 2's outside players).
+- Station, body and three ships for the slice (WP-N3 proposes candidates).
+- A reconstructed or invented planet surface, only if WP-N7 finds the game's surface unreadable.

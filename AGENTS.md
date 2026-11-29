@@ -10,7 +10,8 @@ inherit for all Rust that touches the vendored crates).
   go on branches named `scviewer/<topic>` inside the submodule and are upstreamed
   (WP-D1). Never edit it without a branch; never commit `Co-Authored-By` trailers
   inside the submodule (upstream rule). The superproject follows this repo's rules.
-- `crates/` — our Rust (`scviewer-core`, `scviewer-cli`, `scbridge-ffi`).
+- `crates/` — our Rust (`scviewer-core`, `scviewer-cli`, `scbridge-ffi`), and from the persistent-universe pivot (D20,
+  `docs/04-persistent-universe.md`) the deterministic core (`uc-rules`, `ucsim`) and crates copied from Orrery.
 - The repository (GitHub `baadc0de/UnrealCitizen`, formerly `SC_UE_ModelViewer`) is being split into the
   StarBreaker core, the viewer and the UnrealCitizen game: `docs/work-packages/WP-O1-unrealcitizen-split.md`.
 - `plugins/SCBridge/` — the shared Unreal plugin: Runtime module (ships and places, doors and panels, player, HUD, RPC
@@ -37,6 +38,18 @@ inherit for all Rust that touches the vendored crates).
 - Hard-coding a game value or branching on an asset name is a bug: derive from
   DataCore / P4k, fix the category (see upstream AGENTS.md "Coding Practices").
 
+## Orrery code (D20)
+
+- Orrery (`github.com/baadc0de/orrery`, MIT, the owner's) is **copied as directories into `crates/`**, never added as a
+  submodule. Copy only what the current work package needs, when it needs it, after checking that it is relevant.
+- Each copied file keeps the MIT notice and a header naming its origin: `orrery afc8eef <original path>` (or the newer
+  commit copied from).
+- **No Orrery limit or assumption is carried over quietly** (speeds, lattice units, cell size, tick and send rates, lease
+  times, uplink budgets, topology thresholds, sizing constants). Each is reviewed against UnrealCitizen assets, Star
+  Citizen data and the owner, and recorded in the register in `docs/04-persistent-universe.md` §4. A work package that
+  copies Orrery code lists every constant it brings in.
+- Canonical game rules never depend on Unreal (no Chaos, CMC or UObjects) and never read Unreal world coordinates.
+
 ## Building
 
 - One shared `CARGO_TARGET_DIR=./target` for our crates and the vendored CLI.
@@ -62,7 +75,12 @@ inherit for all Rust that touches the vendored crates).
   FFI via `scripts/build_ffi.ps1` (the viewer and the editor targets link it, through `SCBridgeImport`; the packaged game does not); NVIDIA DLSS / DLAA via `scripts/install_dlss.ps1` (gitignored
   download, compiled against the fork) — see `viewer/README.md`. Standalone showcase: `game/scripts/package_showcase.ps1
   -Scenario <name> -Config Shipping` (one scenario prepared by the prep step, `UnrealCitizenEditor -run=SCPrepare
-  -Scenario=<name>`; `-SCMaxQuality`; the script's default is Development). Preparing and packaging happen only on the owner's request.
+  -Scenario=<name>`; `-SCMaxQuality`; the script's default is Development). Agents may run the prep step at their
+  discretion (owner, 2026-11-29); packaging happens only on the owner's request.
+- Linux (persistent-universe servers, bots, determinism checks; D20): WSL2 distribution **`archlinux`** on the
+  development machine, Rust 1.100.0 via rustup (`wsl -d archlinux`). Build Linux targets in the distribution's own
+  filesystem with their own `CARGO_TARGET_DIR`, not in `./target`. Canonical (deterministic) crates build only for
+  `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu` with the pinned toolchain and no `-C target-cpu=native`.
 
 ## Working rules
 
