@@ -180,7 +180,9 @@ static FAutoConsoleCommandWithWorldAndArgs GSCDoorsPlay(
             // port link of the batch already ordered it there.
             const bool bAtTarget = (V->IsDoorStateKnown(D) && V->IsDoorOpen(D) == bOpen) || V->DoorOrderDelivered.Contains(D);
             // WP-N5b: in a shared-grants game the debug order is the door's fenced write too (it plays when granted).
-            const bool bPlayed = !bAtTarget && (SCGrants::For(V).IsShared() ? V->FencedDoorPlay(D, bOpen) : V->PlayDoor(D, bOpen));
+            // Shared, the target is resolved against the registrar (a no-op included), not the recorded state.
+            const bool bPlayed = SCGrants::For(V).IsShared() ? !V->DoorOrderDelivered.Contains(D) && V->FencedDoorPlay(D, bOpen)
+                                                             : !bAtTarget && V->PlayDoor(D, bOpen);
             UE_LOG(LogSCLightControl, Display, TEXT("DOOR_PLAY vehicle=%s door=%d owner=%s open=%d played=%d"), *V->GetName(), D, *V->Doors[D].Rig->OwnerEntity, bOpen, bPlayed);
         }
         for (const auto& [V, D, bOpen] : Orders)

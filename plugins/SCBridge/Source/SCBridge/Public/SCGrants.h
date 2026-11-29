@@ -7,7 +7,8 @@
 //
 // Keys are persistent resource ids, never actor pointers or array indices: a ship's id is assigned once, at placement, and
 // kept for the actor's lifetime (ASCVehicle::GrantShipId); seats, doors and lifts derive theirs from it and from authored
-// data (port path, fragment, joint, entity id), so every game instance maps a resource to the same id.
+// data (port path, fragment, joint, entity id), so every game instance maps a resource to the same id. A ship without a
+// persistent identity (spawned ad hoc) is local: its resources never go to a shared arbiter (SCGrants::For(Ship)).
 #pragma once
 #include "CoreMinimal.h"
 
@@ -74,8 +75,10 @@ struct FSCGrantSeat
 
 using FSCGrantDone = TFunction<void(const FSCGrantOutcome&)>;
 using FSCGrantLost = TFunction<void()>;
-/** Releases a key through the arbiter that granted it, whatever object asked for it is gone by then. */
-using FSCGrantReleaser = TFunction<void(const FSCGrantKey&)>;
+/** Releases a key through the arbiter that granted it, whatever object asked for it is gone by then, and reports the
+ *  release's outcome to Done (may be empty) as Release does: the arbiter keeps the fence through the terminal. A claim
+ *  still in flight is abandoned instead (Done: not granted, not seated). With the session gone, Done gets bUnknown. */
+using FSCGrantReleaser = TFunction<void(const FSCGrantKey&, FSCGrantDone)>;
 
 class ISCArbiter
 {
@@ -89,14 +92,19 @@ public:
      *  (expiry, a denied renewal, another holder seen). A claim granted but superseded before it was read is delivered as
      *  not granted (bSuperseded) and is never held. */
     virtual uint64 Claim(const FSCGrantKey& Key, FSCGrantDone Done, FSCGrantLost OnLost = {}) = 0;
-    /** Release a held Key with its fence. A release of a key not held is granted at once. Done's bSeated / PoseEpoch give
-     *  the authoritative pose after a seat release (also when it was denied because the lease had already gone). */
+    /** Release Key with its fence. Without a cached grant the registrar decides: a key it shows this actor holding is
+     *  released under the registrar's current fence; one this actor does not hold is answered not granted (never a success
+     *  for "nothing held"). Done's bSeated / PoseEpoch give the authoritative pose after a seat release (also when it was
+     *  denied because the lease had already gone). */
     virtual uint64 Release(const FSCGrantKey& Key, FSCGrantDone Done = {}) = 0;
     /** Set the value of a held Key (a lift's target stop) under its fence. */
     virtual uint64 Use(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done = {}) = 0;
     /** One atomic fenced write of Value to an unheld resource (a door's target) at the epoch observed now: denied when
      *  another write came first; granted but bSuperseded when a later write had already won when it was read. */
     virtual uint64 Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done) = 0;
+    /** The same write, conditional on the resource still being at ExpectedEpoch (an epoch read with Read, or a granted
+     *  write's terminal epoch): denied when any write came after it. */
+    virtual uint64 WriteAt(const FSCGrantKey& Key, int64 Value, uint64 ExpectedEpoch, FSCGrantDone Done) = 0;
     /** Held as this arbiter last saw it (a cache between checks). */
     virtual bool Holds(const FSCGrantKey& Key) const = 0;
     /** Held now, read from the registrar: this actor is the holder under the fence it was granted (commit points). */
@@ -117,6 +125,12 @@ namespace SCGrants
 {
 /** The arbiter of the world WorldContext is in: the application's (SetProvider), else the immediate one. */
 SCBRIDGE_API ISCArbiter& For(const UObject* WorldContext);
+/** The arbiter of Ship's resources (seats, doors, lifts): its world's, unless the ship has no persistent identity (IsLocal):
+ *  then the immediate one, so a local ship never takes part in shared grants. */
+SCBRIDGE_API ISCArbiter& For(const ASCVehicle* Ship);
+/** A ship without a persistent identity: spawned ad hoc (no placer gave it an id), or a local tool's. Its seats, doors
+ *  and lifts are this game instance's alone (the immediate arbiter) and never derive shared keys. */
+SCBRIDGE_API bool IsLocal(const ASCVehicle& Ship);
 /** The application's arbiter per world (null: the immediate one for that world). Set at module startup. */
 SCBRIDGE_API void SetProvider(TFunction<ISCArbiter*(const UObject* WorldContext)> Provider);
 SCBRIDGE_API void ClearProvider();
@@ -131,9 +145,9 @@ SCBRIDGE_API uint64 Id(const TCHAR* Kind, const FString& Key);
  *  every game instance whatever else each has placed. */
 SCBRIDGE_API uint64 FleetShipId(FName Owner, const FString& Entity);
 /** A ship's persistent id, assigned once and kept for the actor's lifetime (ASCVehicle::GrantShipId): the id its placer
- *  gave its instance (USCViewerSubsystem::SetPlacementShipId: the Garage, a scenario), else (a ship spawned ad hoc, a
- *  local tool) its entity and the ordinal among that entity's instances when it was first asked for. An environment: its
- *  request. Later spawns, removals and ownership changes do not change it. */
+ *  gave its instance (USCViewerSubsystem::SetPlacementShipId: the Garage, a scenario); an environment: its request. A ship
+ *  spawned ad hoc (no placer, a local tool) has no persistent identity: it is local (IsLocal), and its id (its entity and
+ *  actor name) never leaves this game instance. Later spawns, removals and ownership changes do not change an id. */
 SCBRIDGE_API uint64 ShipId(const ASCVehicle& Ship);
 SCBRIDGE_API uint64 SeatId(uint64 Ship, const FString& SeatPortKey);
 /** A door by its rig's port path (else its owner entity), fragment and joint on its ship. ShipIdHint: the ship's id when
@@ -153,6 +167,26 @@ inline bool DecodeDoor(int64 Value, bool& bOpen, bool& bLocked)
     bLocked = ((Value - 1) & 2) != 0;
     return true;
 }
+} // namespace SCGrants
+
+/** A lift's authoritative state as its holder publishes it: where the carriage is (or last stood), the stop its current
+ *  leg goes to (INDEX_NONE: none), the stops queued after it in order, and the holder's revision. */
+struct FSCLiftIntent
+{
+    int32 At = INDEX_NONE, Target = INDEX_NONE;
+    TArray<int32, TInlineAllocator<6>> Queue;
+    uint32 Revision = 0;
+    /** Where the lift ends once it has served everything: the last queued stop, else the target, else where it is. */
+    int32 Final() const { return !Queue.IsEmpty() ? Queue.Last() : Target != INDEX_NONE ? Target : At; }
+    bool SameState(const FSCLiftIntent& O) const { return At == O.At && Target == O.Target && Queue == O.Queue; }
+};
+namespace SCGrants
+{
+/** Lift values: 6 bits each for At + 1, Target + 1 and up to LiftQueueMax queued stops + 1 (stops below 63), then 15 bits of
+ *  revision (never zero). False: not a lift value (never written). */
+constexpr int32 LiftQueueMax = 6;
+SCBRIDGE_API int64 LiftValue(const FSCLiftIntent& Intent);
+SCBRIDGE_API bool DecodeLift(int64 Value, FSCLiftIntent& Out);
 SCBRIDGE_API const TCHAR* KindName(ESCGrantKind Kind);
 } // namespace SCGrants
 

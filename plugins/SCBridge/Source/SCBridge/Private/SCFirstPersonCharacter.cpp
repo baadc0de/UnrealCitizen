@@ -691,7 +691,7 @@ bool ASCFirstPersonCharacter::FocusedPanel(FString& EntityId, FName& Choice) con
 }
 void ASCFirstPersonCharacter::EndPlay(const EEndPlayReason::Type Reason)
 {
-    if (Seats) Seats->Stop(*this);
+    if (Seats) Seats->Teardown(*this); // WP-N5b: the character goes: it stands up now, the seat is released by its handle
     if (Ladder) Ladder->Stop(*this);
     // The highlight lives on the vehicle: leaving first person must not leave a row lit with no crosshair on it.
     if (Vehicle && Vehicle->FloorPanels.IsValidIndex(AimedFloorPanel))

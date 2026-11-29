@@ -30,13 +30,14 @@ public:
     }
     uint64 Use(const FSCGrantKey&, int64 Value, FSCGrantDone Done) override { return Finish(Done, Value); }
     uint64 Write(const FSCGrantKey&, int64 Value, FSCGrantDone Done) override { return Finish(Done, Value); }
+    uint64 WriteAt(const FSCGrantKey&, int64 Value, uint64, FSCGrantDone Done) override { return Finish(Done, Value); }
     bool Holds(const FSCGrantKey& Key) const override { return Held.Contains(Key); }
     bool Verify(const FSCGrantKey& Key) const override { return Held.Contains(Key); }
     bool IsPending(const FSCGrantKey&) const override { return false; }
     void Abandon(uint64) override {}
     FSCGrantReleaser Releaser() override
     {
-        return [](const FSCGrantKey& Key) { SCGrants::Immediate().Release(Key); };
+        return [](const FSCGrantKey& Key, FSCGrantDone Done) { SCGrants::Immediate().Release(Key, MoveTemp(Done)); };
     }
     bool Read(const FSCGrantKey&, FSCGrantView&) const override { return false; }
     void RegisterSeats(TConstArrayView<FSCGrantSeat>) override {}
@@ -63,13 +64,14 @@ public:
     uint64 Release(const FSCGrantKey& Key, FSCGrantDone Done) override { return Refuse(Key, Done); }
     uint64 Use(const FSCGrantKey& Key, int64, FSCGrantDone Done) override { return Refuse(Key, Done); }
     uint64 Write(const FSCGrantKey& Key, int64, FSCGrantDone Done) override { return Refuse(Key, Done); }
+    uint64 WriteAt(const FSCGrantKey& Key, int64, uint64, FSCGrantDone Done) override { return Refuse(Key, Done); }
     bool Holds(const FSCGrantKey&) const override { return false; }
     bool Verify(const FSCGrantKey&) const override { return false; }
     bool IsPending(const FSCGrantKey&) const override { return false; }
     void Abandon(uint64) override {}
     FSCGrantReleaser Releaser() override
     {
-        return [](const FSCGrantKey&) {};
+        return [](const FSCGrantKey& Key, FSCGrantDone Done) { SCGrants::Denying().Release(Key, MoveTemp(Done)); };
     }
     bool Read(const FSCGrantKey&, FSCGrantView&) const override { return false; }
     void RegisterSeats(TConstArrayView<FSCGrantSeat>) override {}
@@ -117,6 +119,18 @@ ISCArbiter& For(const UObject* WorldContext)
     return ImmediateArbiter();
 }
 
+ISCArbiter& For(const ASCVehicle* Ship)
+{
+    if (Ship && IsLocal(*Ship)) return ImmediateArbiter();
+    return For(static_cast<const UObject*>(Ship));
+}
+
+bool IsLocal(const ASCVehicle& Ship)
+{
+    ShipId(Ship); // assigns the id (and whether it is persistent) once
+    return !Ship.GrantShipId || Ship.bGrantLocal; // not assigned yet (an instance still being placed): local for now
+}
+
 void SetProvider(TFunction<ISCArbiter*(const UObject* WorldContext)> InProvider) { Provider() = MoveTemp(InProvider); }
 void ClearProvider() { Provider() = nullptr; }
 
@@ -154,24 +168,24 @@ uint64 ShipId(const ASCVehicle& Ship)
         const TArray<FSCVehicleInstanceInfo> Instances = Viewer->GetVehicleInstances();
         const FSCVehicleInstanceInfo* Mine = Instances.FindByPredicate([&](const FSCVehicleInstanceInfo& I) { return I.Actor.Get() == &Ship; });
         if (Mine && (Assigned = Viewer->GetPlacementShipId(Mine->Id))) Source = FString::Printf(TEXT("placement:%d"), Mine->Id);
-        else if (Mine)
-        {
-            // No placer gave it one (an ad-hoc spawn): its entity and ordinal now. Local to this game instance's history.
-            const FString Entity = USCViewerSubsystem::EntityName(Mine->Entity);
-            int32 Ordinal = 0;
-            for (const FSCVehicleInstanceInfo& I : Instances)
-                Ordinal += I.Id < Mine->Id && USCViewerSubsystem::EntityName(I.Entity).Equals(Entity, ESearchCase::IgnoreCase);
-            Assigned = Id(TEXT("ship"), FString::Printf(TEXT("local:%s:%d"), *Entity, Ordinal));
-            Source = TEXT("local");
-        }
+        // Not registered as an instance yet (still being imported or placed): its placer may still give it an identity.
+        // Local for now, and nothing is kept.
+        if (!Mine) return Id(TEXT("ship"), TEXT("local:") + Ship.Manifest.Root.EntityName + TEXT(":") + Ship.GetName());
     }
-    if (!Assigned)
+    // No placer gave it an identity (an ad-hoc spawn, a local tool): it is local. Its id (entity and actor name) names it
+    // in this game instance only, and its seats, doors and lifts never go to a shared arbiter (For(Ship)): two instances
+    // with different spawn histories can never meet on its keys.
+    const bool bLocal = !Assigned;
+    if (bLocal)
     {
         Assigned = Id(TEXT("ship"), TEXT("local:") + Ship.Manifest.Root.EntityName + TEXT(":") + Ship.GetName());
-        Source = TEXT("actor");
+        Source = TEXT("local");
     }
-    const_cast<ASCVehicle&>(Ship).GrantShipId = Assigned;
-    UE_LOG(LogSCGrants, Display, TEXT("GRANT_SHIP_ID ship=%016llx source=%s entity=%s"), (unsigned long long)Assigned, *Source, *Ship.Manifest.Root.EntityName);
+    ASCVehicle& Mutable = const_cast<ASCVehicle&>(Ship);
+    Mutable.GrantShipId = Assigned;
+    Mutable.bGrantLocal = bLocal;
+    UE_LOG(LogSCGrants, Display, TEXT("GRANT_SHIP_ID ship=%016llx source=%s local=%d entity=%s"), (unsigned long long)Assigned, *Source, bLocal,
+           *Ship.Manifest.Root.EntityName);
     return Assigned;
 }
 
@@ -199,6 +213,32 @@ uint64 LiftId(const ASCVehicle& Ship, int32 Lift, uint64 ShipIdHint)
 uint64 PadId(const FString& Environment, const FString& Bay) { return Id(TEXT("pad"), Environment + TEXT(":") + Bay); }
 
 uint64 FleetId(FName Owner, const FString& Entity) { return Id(TEXT("fleet"), Owner.ToString() + TEXT(":") + USCViewerSubsystem::EntityName(Entity)); }
+
+int64 LiftValue(const FSCLiftIntent& Intent)
+{
+    auto Field = [](int32 Stop) -> uint64 { return Stop >= 0 && Stop < 63 ? uint64(Stop + 1) : 0; };
+    uint64 V = Field(Intent.At) | Field(Intent.Target) << 6;
+    for (int32 I = 0; I < Intent.Queue.Num() && I < LiftQueueMax; ++I) V |= Field(Intent.Queue[I]) << (12 + 6 * I);
+    const uint64 Revision = Intent.Revision % 32767 + 1; // 1..32767: a written value is never zero
+    return int64(V | Revision << 48);
+}
+
+bool DecodeLift(int64 Value, FSCLiftIntent& Out)
+{
+    if (Value <= 0 || !(uint64(Value) >> 48)) return false;
+    const uint64 V = uint64(Value);
+    Out = FSCLiftIntent();
+    Out.At = int32(V & 63) - 1;
+    Out.Target = int32(V >> 6 & 63) - 1;
+    for (int32 I = 0; I < LiftQueueMax; ++I)
+    {
+        const int32 Stop = int32(V >> (12 + 6 * I) & 63) - 1;
+        if (Stop < 0) break;
+        Out.Queue.Add(Stop);
+    }
+    Out.Revision = uint32(V >> 48 & 32767);
+    return true;
+}
 
 const TCHAR* KindName(ESCGrantKind Kind)
 {

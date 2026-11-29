@@ -65,10 +65,10 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
     if (!Arbiter.IsShared()) return Apply();
     const FSCGrantKey Key{ESCGrantKind::Lift, SCGrants::LiftId(*this, LiftIndex)};
     FLiftGrant& Grant = LiftGrants.FindOrAdd(LiftIndex);
-    if (!Grant.bPending && Arbiter.Holds(Key))
+    if (Grant.bHeld && !Grant.bPending && Arbiter.Holds(Key))
     {
         const bool bApplied = Apply();
-        WriteLiftTarget(LiftIndex);
+        PublishHeldLifts();
         return bApplied;
     }
     Grant.Inputs.Add(MoveTemp(Apply));
@@ -80,52 +80,152 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
         [Weak = TWeakObjectPtr<ASCVehicle>(this), LiftIndex, Key, Release](const FSCGrantOutcome& O) {
             ASCVehicle* Self = Weak.Get();
             FLiftGrant* G = Self ? Self->LiftGrants.Find(LiftIndex) : nullptr;
-            if (!G)
+            if (!G || !G->bPending)
             {
-                if (O.bGranted && Release) Release(Key); // the vehicle went while the claim was in flight
+                if (O.bGranted && Release) Release(Key, {}); // the vehicle went, or its control ended, while the claim was in flight
                 return;
             }
             G->bPending = false;
             TArray<TFunction<bool()>> Inputs = MoveTemp(G->Inputs);
-            UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_GRANT lift=%d id=%016llx granted=%d holder=%llu inputs=%d"), LiftIndex, (unsigned long long)Key.Id,
-                   O.bGranted, (unsigned long long)O.Holder, Inputs.Num());
-            if (!O.bGranted) return; // another actor operates the lift: its inputs are dropped (the lift shows the holder's)
+            UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_GRANT lift=%d id=%016llx granted=%d superseded=%d holder=%llu inputs=%d"), LiftIndex,
+                   (unsigned long long)Key.Id, O.bGranted, O.bSuperseded, (unsigned long long)O.Holder, Inputs.Num());
+            if (!O.bGranted)
+            {
+                // Another actor operates the lift: these inputs are dropped, and the lift follows the holder's state.
+                Self->EndLiftControl(LiftIndex, O.bUnknown ? TEXT("unknown") : O.bSuperseded ? TEXT("superseded") : TEXT("denied"));
+                return;
+            }
+            G->bHeld = true;
             for (const TFunction<bool()>& Input : Inputs) Input();
-            Self->WriteLiftTarget(LiftIndex);
+            Self->PublishHeldLifts(); // the first publish under this grant, whatever the previous holder left
             Self->UpdateTickEnabled();
         },
-        [LiftIndex] { UE_LOG(LogSCLiftLinks, Warning, TEXT("LIFT_LEASE_LOST lift=%d"), LiftIndex); });
+        [Weak = TWeakObjectPtr<ASCVehicle>(this), LiftIndex] {
+            if (ASCVehicle* Self = Weak.Get()) Self->EndLiftControl(LiftIndex, TEXT("lost"));
+        });
     return true;
 }
 
-void ASCVehicle::WriteLiftTarget(int32 LiftIndex)
+FSCLiftIntent ASCVehicle::LiftIntent(int32 LiftIndex) const
 {
-    if (!Lifts.IsValidIndex(LiftIndex)) return;
+    FSCLiftIntent I;
+    if (!Lifts.IsValidIndex(LiftIndex)) return I;
     const FSCLift& L = *Lifts[LiftIndex];
-    const int32 Stop = L.TargetStop != INDEX_NONE ? L.TargetStop : !L.Queue.IsEmpty() ? L.Queue.Last().Stop : L.CurrentStop;
-    SCGrants::For(this).Use({ESCGrantKind::Lift, SCGrants::LiftId(*this, LiftIndex)}, 1 + Stop);
+    I.At = L.CurrentStop;
+    I.Target = L.TargetStop;
+    for (const FSCLiftRequest& R : L.Queue)
+        if (R.Stop != L.TargetStop && !I.Queue.Contains(R.Stop))
+        {
+            if (I.Queue.Num() == SCGrants::LiftQueueMax)
+            {
+                UE_LOG(LogSCLiftLinks, Warning, TEXT("LIFT_PUBLISH lift=%d queue of %d stops: the first %d are published"), LiftIndex, L.Queue.Num(),
+                       SCGrants::LiftQueueMax);
+                break;
+            }
+            I.Queue.Add(R.Stop);
+        }
+    return I;
 }
 
-bool ASCVehicle::ApplyGrantedLiftTarget(int32 LiftIndex, int32 Stop)
+void ASCVehicle::PublishHeldLifts()
 {
-    if (!Lifts.IsValidIndex(LiftIndex) || LiftGrants.Contains(LiftIndex)) return false;
-    FSCLift& L = *Lifts[LiftIndex];
-    if (!L.Stops.IsValidIndex(Stop) || (L.CurrentStop == Stop && L.TargetStop == INDEX_NONE && L.Queue.IsEmpty())) return false;
-    const bool bRequested = L.RequestStop(Stop, TEXT("remote"), NAME_None);
-    UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_REMOTE lift=%d stop=%d requested=%d"), LiftIndex, Stop, bRequested);
+    if (LiftGrants.IsEmpty()) return;
+    ISCArbiter& Arbiter = SCGrants::For(this);
+    for (auto& [Index, G] : LiftGrants)
+    {
+        if (!G.bHeld || G.bPending || !Lifts.IsValidIndex(Index)) continue;
+        const FSCGrantKey Key{ESCGrantKind::Lift, SCGrants::LiftId(*this, Index)};
+        if (!Arbiter.Holds(Key)) continue; // lost: EndLiftControl follows from the arbiter's OnLost
+        FSCLiftIntent I = LiftIntent(Index);
+        if (G.bPublished && I.SameState(G.Published)) continue;
+        // Every transition the holder makes (a stop queued, a leg chosen, an arrival) is published under the lift's fence.
+        I.Revision = G.Published.Revision + 1;
+        G.Published = I;
+        G.bPublished = true;
+        ++LiftPublishes;
+        Arbiter.Use(Key, SCGrants::LiftValue(I));
+        FString Queued;
+        for (int32 Stop : I.Queue) Queued += FString::Printf(TEXT("%s%d"), Queued.IsEmpty() ? TEXT("") : TEXT(","), Stop);
+        UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_PUBLISH lift=%d at=%d target=%d queue=[%s] revision=%u"), Index, I.At, I.Target, *Queued, I.Revision);
+    }
+}
+
+void ASCVehicle::EndLiftControl(int32 LiftIndex, const TCHAR* Why)
+{
+    const FLiftGrant* G = LiftGrants.Find(LiftIndex);
+    UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_CONTROL_ENDED lift=%d why=%s held=%d inputs_dropped=%d"), LiftIndex, Why, G && G->bHeld,
+           G ? G->Inputs.Num() : 0);
+    LiftGrants.Remove(LiftIndex);
+    // The registrar's state is applied as a fresh revision at the next watch (ReconcileLift): stops this instance queued
+    // under no grant are cancelled, the authoritative ones requested.
+    LiftFollows.Remove(LiftIndex);
     UpdateTickEnabled();
-    return bRequested;
+}
+
+bool ASCVehicle::ReconcileLift(int32 LiftIndex, const FSCGrantView& View)
+{
+    // This instance's own control (held, or a claim in flight) is the authority here: nothing to follow and nothing
+    // acknowledged; the state is reconciled once that control ends.
+    if (!Lifts.IsValidIndex(LiftIndex) || LiftGrants.Contains(LiftIndex)) return false;
+    FSCLiftIntent Auth;
+    if (!SCGrants::DecodeLift(View.Value, Auth)) return false;
+    FSCLift& L = *Lifts[LiftIndex];
+    FLiftFollow& F = LiftFollows.FindOrAdd(LiftIndex);
+    const bool bNew = F.Epoch != View.Epoch || F.Value != View.Value;
+    bool bApplied = false, bRequested = false;
+    if (bNew || !F.bApplied)
+    {
+        TArray<int32, TInlineAllocator<8>> Want;
+        if (Auth.Target != INDEX_NONE) Want.Add(Auth.Target);
+        for (int32 Stop : Auth.Queue) Want.AddUnique(Stop);
+        // Local requests the authority does not hold (made under no grant, or a superseded holder's) are cancelled.
+        TArray<int32, TInlineAllocator<8>> Local;
+        for (const FSCLiftRequest& R : L.Queue) Local.AddUnique(R.Stop);
+        for (int32 Stop : Local)
+            if (!Want.Contains(Stop)) L.CancelStop(Stop);
+        bool bAll = true;
+        for (int32 Stop : Want)
+        {
+            if (L.TargetStop == Stop || L.Queue.ContainsByPredicate([&](const FSCLiftRequest& R) { return R.Stop == Stop; })) continue;
+            const bool bOk = L.RequestStop(Stop, TEXT("remote"), NAME_None);
+            bAll &= bOk;
+            bRequested |= bOk;
+        }
+        F.Epoch = View.Epoch;
+        F.Value = View.Value;
+        F.bApplied = bAll;
+        bApplied = bAll && bRequested;
+        UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_REMOTE lift=%d holder=%llu epoch=%llu revision=%u at=%d target=%d queued=%d final=%d applied=%d requested=%d"),
+               LiftIndex, (unsigned long long)View.Holder, (unsigned long long)View.Epoch, Auth.Revision, Auth.At, Auth.Target, Auth.Queue.Num(),
+               Auth.Final(), bAll, bRequested);
+    }
+    // A follower idle away from the authoritative final stop (its leg was blocked and cancelled, it missed a revision, or
+    // the holder went mid-trip) goes there again, at most every two seconds.
+    const int32 Final = Auth.Final();
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    if (F.bApplied && L.IsIdle() && L.Stops.IsValidIndex(Final) && L.CurrentStop != Final && Now >= F.RecoverAt)
+    {
+        F.RecoverAt = Now + 2.0;
+        const bool bOk = L.RequestStop(Final, TEXT("recover"), NAME_None);
+        bRequested |= bOk;
+        ++LiftRecoveries;
+        UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_RECOVER lift=%d at=%d final=%d requested=%d"), LiftIndex, L.CurrentStop, Final, bOk);
+    }
+    if (bRequested) UpdateTickEnabled();
+    return bApplied;
 }
 
 void ASCVehicle::ReleaseIdleLifts()
 {
     if (LiftGrants.IsEmpty()) return;
+    PublishHeldLifts(); // the final state (idle at its stop) goes out before the lift does
     ISCArbiter& Arbiter = SCGrants::For(this);
     for (auto It = LiftGrants.CreateIterator(); It; ++It)
     {
         if (It->Value.bPending || !Lifts.IsValidIndex(It->Key) || !Lifts[It->Key]->IsIdle()) continue;
         const FSCGrantKey Key{ESCGrantKind::Lift, SCGrants::LiftId(*this, It->Key)};
         if (Arbiter.Holds(Key)) Arbiter.Release(Key);
+        LiftFollows.Remove(It->Key);
         It.RemoveCurrent();
     }
 }
@@ -193,10 +293,10 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
                 if (bToggle) bOpen = !IsRigOpen(Rig);
                 // WP-N5b: a door the press reaches moves under its own fence, unless the lift drives it (the lift's grant).
                 const int32 DoorIndex = DoorForRig(Rig);
-                bHandled = IsRigOpen(Rig) == bOpen ||
-                    (!IsLiftDriven(Rig) && DoorIndex != INDEX_NONE && SCGrants::For(this).IsShared()
-                         ? FencedDoorPlay(DoorIndex, bOpen, NAME_None, false, Target->DoorSpeed)
-                         : PlayDoorRig(Rig, bOpen, Target->DoorSpeed));
+                // Shared: resolved against the registrar, a no-op included (FencedDoorPlay), not this presentation.
+                bHandled = !IsLiftDriven(Rig) && DoorIndex != INDEX_NONE && SCGrants::For(this).IsShared()
+                    ? FencedDoorPlay(DoorIndex, bOpen, NAME_None, false, Target->DoorSpeed)
+                    : IsRigOpen(Rig) == bOpen || PlayDoorRig(Rig, bOpen, Target->DoorSpeed);
             }
         }
         UE_LOG(LogSCLiftLinks, Display, TEXT("LINK_DELIVER source=%s slot=\"%s\" target=%s (%s) target_slot=\"%s\" kind=%s handled=%d depth=%d"),

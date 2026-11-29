@@ -214,9 +214,10 @@ void FSCSeatRuntime::RequestSeat(ASCFirstPersonCharacter& Character)
     const FSCGrantKey Key{ESCGrantKind::Seat, Route.SeatId};
     UE_LOG(LogSCSeat, Display, TEXT("SEAT_CLAIM route=%s seat=%016llx pilot=%d"), *Route.Entrance.Name, (unsigned long long)Route.SeatId,
            Route.Definition.Role == ESCSeatRole::Driver);
-    ISCArbiter& Arbiter = SCGrants::For(&Character);
+    // The ship's arbiter: its world's, or the immediate one for a local ship (no persistent identity).
+    ISCArbiter& Arbiter = SCGrants::For(Host.Get());
     // The cleanup handle outlives the vehicle and the character: whatever goes first, a grant this runtime no longer wants
-    // goes back through the arbiter that made it.
+    // goes back through the arbiter that made it, which keeps its fence until the release's terminal.
     Cleanup = Arbiter.Releaser();
     const FSCGrantReleaser Release = Cleanup;
     Arbiter.Claim(Key,
@@ -228,7 +229,7 @@ void FSCSeatRuntime::RequestSeat(ASCFirstPersonCharacter& Character)
                 G->Outcome = O;
             }
             else if (O.bGranted && Release)
-                Release(Key); // abandoned while in flight (the entry stopped, the vehicle or the character went)
+                Release(Key, {}); // abandoned while in flight (the entry stopped, the vehicle or the character went)
         },
         [Weak] {
             if (const TSharedPtr<FPendingGrant> G = Weak.Pin()) G->bLost = true;
@@ -269,49 +270,81 @@ bool FSCSeatRuntime::ConsumeClaim(ASCFirstPersonCharacter& Character)
     return true;
 }
 
-void FSCSeatRuntime::ReleaseSeat(bool bWait)
+void FSCSeatRuntime::ReleaseOnTeardown()
 {
-    if (!GrantInfo.bHeld)
+    // Teardown (the vehicle or the character going, the session closed): released (or a claim in flight abandoned)
+    // through the cleanup handle, whose arbiter keeps the fence through the terminal; nobody waits for it.
+    const uint64 Seat = GrantInfo.bHeld ? GrantInfo.Seat : Phase == EPhase::Claim && Routes.IsValidIndex(Active) ? Routes[Active].SeatId : 0;
+    if (Seat && Cleanup)
     {
-        // A claim in flight is abandoned: the arbiter releases it if it turns out granted (the cleanup handle; the claim's
-        // own callback does too when it still runs).
-        if (Phase == EPhase::Claim && SeatGrant && !SeatGrant->bDone && Cleanup && Routes.IsValidIndex(Active))
-        {
-            ++GrantInfo.Abandoned;
-            Cleanup({ESCGrantKind::Seat, Routes[Active].SeatId});
-        }
-        SeatGrant.Reset();
-        return;
+        if (!GrantInfo.bHeld && SeatGrant && !SeatGrant->bDone) ++GrantInfo.Abandoned;
+        Cleanup({ESCGrantKind::Seat, Seat}, {});
     }
     GrantInfo.bHeld = false;
+    SeatGrant.Reset();
+}
+
+void FSCSeatRuntime::SubmitRelease()
+{
+    // The held seat goes back through the cleanup handle: the arbiter that granted it, with its fence (the cached grant,
+    // else the registrar's when it still shows this actor holding it; never a success for "nothing held").
     const FSCGrantKey Key{ESCGrantKind::Seat, GrantInfo.Seat};
-    if (!bWait)
-    {
-        // Teardown (the vehicle, the kit or the entry going): released through the cleanup handle, whatever is left.
-        SeatGrant.Reset();
-        if (Cleanup) Cleanup(Key);
-        return;
-    }
     SeatGrant = MakeShared<FPendingGrant>();
-    const TWeakPtr<FPendingGrant> Weak = SeatGrant;
-    if (Host.IsValid())
-        SCGrants::For(Host.Get()).Release(Key, [Weak, Key](const FSCGrantOutcome& O) {
-            if (!O.bImmediate)
-                UE_LOG(LogSCSeat, Display, TEXT("SEAT_RELEASED seat=%016llx granted=%d epoch=%llu tick=%llu pose_epoch=%llu"), (unsigned long long)Key.Id,
-                       O.bGranted, (unsigned long long)O.Epoch, (unsigned long long)O.Tick, (unsigned long long)O.PoseEpoch);
-            if (const TSharedPtr<FPendingGrant> G = Weak.Pin())
-            {
-                G->bDone = true;
-                G->bGranted = O.bGranted;
-                G->Outcome = O;
-            }
-        });
-    else
+    if (!Cleanup)
     {
-        if (Cleanup) Cleanup(Key);
         SeatGrant->bDone = true;
         SeatGrant->Outcome.bUnknown = true;
+        return;
     }
+    const TWeakPtr<FPendingGrant> Weak = SeatGrant;
+    Cleanup(Key, [Weak, Key](const FSCGrantOutcome& O) {
+        if (!O.bImmediate)
+            UE_LOG(LogSCSeat, Display, TEXT("SEAT_RELEASED seat=%016llx granted=%d seated=%d unknown=%d epoch=%llu tick=%llu pose_epoch=%llu"),
+                   (unsigned long long)Key.Id, O.bGranted, O.bSeated, O.bUnknown, (unsigned long long)O.Epoch, (unsigned long long)O.Tick,
+                   (unsigned long long)O.PoseEpoch);
+        if (const TSharedPtr<FPendingGrant> G = Weak.Pin())
+        {
+            G->bDone = true;
+            G->bGranted = O.bGranted;
+            G->Outcome = O;
+        }
+    });
+}
+
+FSCSeatRuntime::EReleased FSCSeatRuntime::ResolveRelease()
+{
+    if (!SeatGrant)
+    {
+        // A retry waits its turn, then goes through the arbiter again.
+        if (FPlatformTime::Seconds() < RetryAt) return EReleased::Waiting;
+        SubmitRelease();
+    }
+    if (!SeatGrant->bDone) return EReleased::Waiting;
+    const FSCGrantOutcome O = SeatGrant->Outcome;
+    SeatGrant.Reset();
+    // No decision will come (the session closed): the teardown path.
+    if (O.bUnknown)
+    {
+        UE_LOG(LogSCSeat, Warning, TEXT("SEAT_RELEASE_UNKNOWN seat=%016llx: standing up (teardown)"), (unsigned long long)GrantInfo.Seat);
+        GrantInfo.bHeld = false;
+        return EReleased::Teardown;
+    }
+    // A confirmed release, or a refused one whose authoritative pose is already walking (the lease had gone: expiry
+    // installs walking): walking resumes on that baseline.
+    if (O.bGranted || !O.bSeated)
+    {
+        GrantInfo.bHeld = false;
+        GrantInfo.PoseEpoch = O.PoseEpoch;
+        return EReleased::Walking;
+    }
+    // Still seated under the registrar (a release under an outdated fence): the seated pose is kept and the release goes
+    // again through the arbiter, which releases under the registrar's fence while this actor holds the seat. The lease
+    // runs out at worst, and expiry is a walking baseline.
+    ++GrantInfo.ReleaseRetries;
+    RetryAt = FPlatformTime::Seconds() + 0.5;
+    UE_LOG(LogSCSeat, Warning, TEXT("SEAT_RELEASE_DENIED seat=%016llx still seated pose_epoch=%llu retries=%d: releasing again"),
+           (unsigned long long)GrantInfo.Seat, (unsigned long long)O.PoseEpoch, GrantInfo.ReleaseRetries);
+    return EReleased::Waiting;
 }
 
 int32 FSCSeatRuntime::Focus(const ASCFirstPersonCharacter& Character) const
@@ -555,44 +588,20 @@ void FSCSeatRuntime::FinishExit(ASCFirstPersonCharacter& Character, const FRoute
     // WP-N5b: the seat is released with its fence; the seat keeps the character until the release is granted (inside this
     // call with the immediate arbiter), and walking samples then carry the pose epoch it returns.
     Phase = EPhase::Release;
-    ReleaseSeat(true);
+    if (GrantInfo.bHeld) SubmitRelease();
     CompleteExit(Character);
 }
 
 void FSCSeatRuntime::CompleteExit(ASCFirstPersonCharacter& Character)
 {
-    if (Phase != EPhase::Release || (SeatGrant && !SeatGrant->bDone)) return;
-    if (SeatGrant)
-    {
-        const FSCGrantOutcome O = SeatGrant->Outcome;
-        // Walking resumes only on a confirmed release, or on a refused one whose authoritative pose is already walking (the
-        // lease had gone: expiry installs walking). An unknown outcome (the session closed) is the teardown path.
-        if (O.bUnknown)
+    if (Phase != EPhase::Release) return;
+    if (GrantInfo.bHeld)
+        switch (ResolveRelease())
         {
-            UE_LOG(LogSCSeat, Warning, TEXT("SEAT_RELEASE_UNKNOWN seat=%016llx: standing up (teardown)"), (unsigned long long)GrantInfo.Seat);
-            SeatGrant.Reset();
-            Stop(Character);
-            return;
+        case EReleased::Waiting: return;
+        case EReleased::Teardown: StopNow(Character); return;
+        case EReleased::Walking: break;
         }
-        if (!SeatGrant->bGranted && O.bSeated)
-        {
-            // Still seated under the registrar (a release under an outdated fence): keep the seated view and release again.
-            ++GrantInfo.ReleaseRetries;
-            UE_LOG(LogSCSeat, Warning, TEXT("SEAT_RELEASE_DENIED seat=%016llx still seated pose_epoch=%llu: releasing again"),
-                   (unsigned long long)GrantInfo.Seat, (unsigned long long)O.PoseEpoch);
-            GrantInfo.bHeld = true;
-            if (GrantInfo.ReleaseRetries > 3)
-            {
-                SeatGrant.Reset();
-                Stop(Character);
-                return;
-            }
-            ReleaseSeat(true);
-            return;
-        }
-        GrantInfo.PoseEpoch = O.PoseEpoch;
-    }
-    SeatGrant.Reset();
     Restore(Character);
     Phase = EPhase::Walk;
     Active = INDEX_NONE;
@@ -661,11 +670,60 @@ void FSCSeatRuntime::Restore(ASCFirstPersonCharacter& Character)
 void FSCSeatRuntime::Stop(ASCFirstPersonCharacter& Character)
 {
     Request.Cancel();
-    ReleaseSeat(false); // WP-N5b: a held seat goes back; a claim still in flight is released if it is granted
+    // WP-N5b: a seat held under a shared arbiter while the vehicle and the character live (a vehicle or kit change, an entry
+    // or exit that cannot go on) is released first: the character stands up once the release is confirmed or the registrar
+    // shows it walking (BeginLeave). Anything else stands up now.
+    if (Phase != EPhase::Leave && GrantInfo.bHeld && Host.IsValid() && !Host->IsActorBeingDestroyed() && !Character.IsActorBeingDestroyed() &&
+        SCGrants::For(Host.Get()).IsShared())
+    {
+        BeginLeave(Character);
+        return;
+    }
+    StopNow(Character);
+}
+
+void FSCSeatRuntime::Teardown(ASCFirstPersonCharacter& Character)
+{
+    // The character or its vehicle is going, or no decision will come: stand up now; the cleanup handle releases.
+    Request.Cancel();
+    StopNow(Character);
+}
+
+void FSCSeatRuntime::BeginLeave(ASCFirstPersonCharacter& Character)
+{
+    // Where the character stands up once the release is decided: at the entry's start on this ship, if it is still aboard.
+    LeaveHost = Host;
+    LeaveSpawn = StartInShip * Host->GetActorTransform();
+    LeaveFrom = Character.GetActorLocation();
+    if (Routes.IsValidIndex(Active) && Routes[Active].IsValid()) PlayRigs(Routes[Active], *Host, Deploy, true);
+    const bool bReleasing = Phase == EPhase::Release; // an exit's release is already on its way
+    Phase = EPhase::Leave;
+    Active = INDEX_NONE;
+    Clips.Reset();
+    UE_LOG(LogSCSeat, Display, TEXT("SEAT_LEAVE seat=%016llx: standing up once the release is decided"), (unsigned long long)GrantInfo.Seat);
+    if (!bReleasing) SubmitRelease();
+    TickLeave(Character); // a release decided inside the call (an answer for a seat no longer held) completes now
+}
+
+void FSCSeatRuntime::TickLeave(ASCFirstPersonCharacter& Character)
+{
+    if (ResolveRelease() == EReleased::Waiting) return;
+    const ASCVehicle* Ship = LeaveHost.Get();
+    // Moved meanwhile (a teleport, a new exploration): it stands where it was put.
+    const bool bAboard = Ship && !Ship->IsActorBeingDestroyed() && Character.Vehicle == Ship && FVector::Dist(Character.GetActorLocation(), LeaveFrom) < 100.0;
+    const FTransform Spawn = bAboard ? LeaveSpawn : Character.GetActorTransform();
+    LeaveHost.Reset();
+    StopNow(Character, &Spawn);
+}
+
+void FSCSeatRuntime::StopNow(ASCFirstPersonCharacter& Character, const FTransform* Place)
+{
+    ReleaseOnTeardown(); // a seat still held goes back; a claim still in flight is released if it is granted
     if (OwnsMovement())
     {
         FTransform Spawn = Character.LastSpawn;
-        if (Host.IsValid() && !Host->IsActorBeingDestroyed())
+        if (Place) Spawn = *Place;
+        else if (Host.IsValid() && !Host->IsActorBeingDestroyed())
         {
             Spawn = StartInShip * Host->GetActorTransform();
             if (Routes.IsValidIndex(Active) && Routes[Active].IsValid()) PlayRigs(Routes[Active], *Host, Deploy, true);
@@ -691,8 +749,18 @@ void FSCSeatRuntime::Stop(ASCFirstPersonCharacter& Character)
 void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds)
 {
     if (Phase == EPhase::Walk) return;
-    if (!Host.IsValid() || Host->IsActorBeingDestroyed() || Character.Vehicle != Host.Get() || !PlayerKit.IsValid() || Character.Body->GetKit() != PlayerKit.Get() ||
-        !Routes.IsValidIndex(Active) || !Routes[Active].IsValid())
+    if (Phase == EPhase::Leave)
+    {
+        TickLeave(Character);
+        return;
+    }
+    if (!Host.IsValid() || Host->IsActorBeingDestroyed())
+    {
+        Teardown(Character);
+        return;
+    }
+    if (Character.Vehicle != Host.Get() || !PlayerKit.IsValid() || Character.Body->GetKit() != PlayerKit.Get() || !Routes.IsValidIndex(Active) ||
+        !Routes[Active].IsValid())
     {
         Stop(Character);
         return;

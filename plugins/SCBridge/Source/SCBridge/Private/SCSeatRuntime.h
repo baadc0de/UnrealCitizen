@@ -19,7 +19,11 @@ public:
     void Setup(ASCVehicle& Vehicle);
     bool Interact(ASCFirstPersonCharacter& Character);
     void Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds);
+    /** Stand up. WP-N5b: a seat held under a shared arbiter while the vehicle and the character live is released first, and
+     *  the character stands up once that release is confirmed or the registrar shows it walking (phase Leave). */
     void Stop(ASCFirstPersonCharacter& Character);
+    /** Stand up now (the character or its vehicle going, the session closed); the cleanup handle releases the seat. */
+    void Teardown(ASCFirstPersonCharacter& Character);
     FString Prompt(const ASCFirstPersonCharacter& Character) const;
     ESCSeatRole OccupiedRole() const;
     bool OwnsMovement() const;
@@ -37,7 +41,7 @@ private:
     enum class EPhase : uint8
     {
         Walk, LoadClips, Holster, Claim, OpenForEnter, Enter, CloseOnEnter, Retract, Select, Seated,
-        Deselect, Deploy, OpenForExit, Exit, CloseOnExit, Release
+        Deselect, Deploy, OpenForExit, Exit, CloseOnExit, Release, Leave
     };
     struct FRoute
     {
@@ -95,7 +99,21 @@ private:
     FSCGrantReleaser Cleanup;
     FGrantInfo GrantInfo;
     void RequestSeat(ASCFirstPersonCharacter& Character);
-    void ReleaseSeat(bool bWait);
+    /** The held seat's release through the cleanup handle; its outcome lands in SeatGrant. */
+    void SubmitRelease();
+    /** A release decided: walking (confirmed, or the registrar shows the actor walking), teardown (no decision will come),
+     *  or still waiting (in flight, or a denied release while still seated, retried). */
+    enum class EReleased : uint8 { Waiting, Walking, Teardown };
+    EReleased ResolveRelease();
+    void ReleaseOnTeardown();
+    void BeginLeave(ASCFirstPersonCharacter& Character);
+    void TickLeave(ASCFirstPersonCharacter& Character);
+    void StopNow(ASCFirstPersonCharacter& Character, const FTransform* Place = nullptr);
+    // Phase Leave: the ship stood up from and where; when a denied release goes again.
+    TWeakObjectPtr<ASCVehicle> LeaveHost;
+    FTransform LeaveSpawn = FTransform::Identity;
+    FVector LeaveFrom = FVector::ZeroVector;
+    double RetryAt = 0;
     bool ConsumeClaim(ASCFirstPersonCharacter& Character);
     void CompleteExit(ASCFirstPersonCharacter& Character);
     FRotator RelativeView = FRotator::ZeroRotator;
