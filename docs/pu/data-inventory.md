@@ -200,7 +200,7 @@ The physical planet payload is `Data/ObjectContainers/PU/system/stanton/stanton1
 | M4 pivot `PropertiesDataCore/EntityComponentAtmosphereContainer/state/@stateTemplate` → `N3R AtmosphereStateTemplate.Stanton1`, `state.pressure`, `.temperature`, `.humidity` | 0.9, 323.15, 0.6 | Pressure scale unresolved; K and humidity fraction [inferred] |
 | M4 pivot `…/atmosphericComposition/@compositionRecord` → `N3R AtmosphericCompositionTemplate.Stanton1`, `composition.gases[].parts` | Nitrogen 78; oxygen 21 | Relative parts [stated by field name]. Gas references resolve with `N3R e6ed8719-3700-457e-b048-e6f5c9ded73a` and `N3R 09fa66b7-6a70-4613-af0b-70b9e338ac10` |
 | M4 pivot `…/EntityComponentAtmosphereContainer/@behavior` → `N3R b490afe9-5982-4919-9c51-8090fe7dc8a2`, `enableAtmosphericHeating` | `true` | Boolean, referenced behaviour |
-| `N3R StarMapObject.Stanton1`, `size` | 1,000,000 | Map size; agrees numerically with the separately authored terrain radius |
+| `N3R StarMapObject.Stanton1`, `size` | 1,000,000 | Map size, m [inferred from its numerical agreement with the terrain radius; the record states no unit] |
 
 Hurston has a surface and an atmosphere [verified]. The binding to a physical gravity value is stronger than an estimate from marker size. A surface height at the touchdown point, the density profile and the spin conversion remain necessary for a deterministic descent [inferred].
 
@@ -221,7 +221,7 @@ Green Glade’s exterior is `Data/objectcontainers/pu/loc/mod/stanton/station/se
 | `N3E Hangar_XLTop_Lorville`, `C[InstancedInteriorComponentParams].sizeId`; M6 base SOC `LandingArea_ShipElevator_HangarXLTop/…/dimensions` | 6; (160,272,64) | Size ID and m [inferred]. `& $sc --no-cache catalog` also lists Lorville small, medium, large and XL top hangars. |
 | `N3E LandingArea`, `C[LandingAreaComponentParams].dimensions`, `.approachDistance`, `.touchdownHoverAltitude` | (50,50,50), 500, 8 | m [inferred]. These are class defaults. The station instances above override dimensions. |
 
-**Flight selection [inferred].** Start the Golem on a station pad or in a small hangar. Its bounding box and the Gladius’s fit within the small pad’s listed dimensions. For the C2, use the large station hangar and Lorville XL. Its 94 m bounding-box axis exceeds the medium exterior pad’s 88 m long axis. The large hangar has plausible clearance with the ship oriented lengthwise; approach, door, gear and elevator clearance still need a swept-geometry test. The C2 and Golem already have prepared project scenarios. The Gladius adds the largest forward-boost limit and fastest authored angular limits of the three [verified, H/F].
+**Flight selection [inferred].** Start the Golem on a station pad or in a small hangar. Its bounding box and the Gladius’s fit within the small pad’s listed dimensions. For the C2, use the large station hangar and Lorville XL. Its 94 m bounding-box axis exceeds the medium exterior pad’s 88 m long axis. The large hangar has plausible clearance with the ship oriented lengthwise; approach, door, gear and elevator clearance still need a swept-geometry test. The C2 and Golem already have prepared project scenarios. The Gladius adds the largest forward-boost limit and fastest authored angular limits of the three [inferred, comparing the verified H/F values above].
 
 The station exterior is a space approach [inferred]. Its map record has `overrideRotationSpeed=false` [verified]. Its authored orientation is given in M2. I found room metadata, but no measured exterior pressure, room pressure or independent station spin rate in the inspected station records and members. A value for any of those would need a further source.
 
@@ -238,7 +238,7 @@ The station exterior is a space approach [inferred]. Its map record has `overrid
 
 ## 5. Orrery assumptions register review
 
-The proposed dispositions below are **inputs to the owner’s Phase 0 exit review**. The project register and Orrery source verify the provisional values; the game records supply the scales against which to test them. [Assumptions register and bot requirements](../04-persistent-universe.md) · [Orrery quantization](../../out/orrery/crates/orrery_core/src/quantize.rs) · [Orrery interest coordinates](../../out/orrery/crates/orrery_protocol/src/cell.rs)
+The proposed dispositions below are **inputs to the owner’s Phase 0 exit review**. The project register and Orrery source verify the provisional values; the game records supply the scales against which to test them. [Assumptions register and bot requirements](../04-persistent-universe.md) · [Orrery quantization](https://github.com/baadc0de/orrery/blob/afc8eef/crates/orrery_core/src/quantize.rs) · [Orrery interest coordinates](https://github.com/baadc0de/orrery/blob/afc8eef/crates/orrery_protocol/src/cell.rs)
 
 ### Time to cross a 128 m cell
 
@@ -284,7 +284,7 @@ foreach ($pair in $ships) {
 
 | Frame or speed band | Trial policy and reason |
 |---|---|
-| Ship interior, hangar, pad, parked traffic | Keep a **128 m** baseline with room, portal or landing-area membership. Subscribe by swept bounds so a hull can occupy adjacent cells. The authored hangar physics grid has an **8 m** edge [verified, M6]; that field sizes a different system. |
+| Ship interior, hangar, pad, parked traffic | Keep a **128 m** baseline with room, portal or landing-area membership. Subscribe by swept bounds so a hull can occupy adjacent cells. The authored hangar physics grid has `cellSize=8` [verified, M6], an 8 m edge if the unit is metres [inferred]; that field sizes a different system. |
 | Atmospheric approach and SCM/boost traffic | Trial **512 m and 1,024 m** edges, retaining finer local interest at the pad. At Gladius forward boost these give **0.985 s and 1.97 s** per edge [inferred]. Measure fan-out and missed contacts in dense station traffic. |
 | Open local space at `maxSpeed` | Trial **2–4 km** edges with a forward swept subscription. At 1,193 m/s these last **1.68–3.35 s** [inferred]. Keep contact distance and replication priority independent of edge size. |
 | Quantum | Use **route/segment identity plus departure and arrival volumes**. For a spatial comparison, even a **one-second** cruise edge would need **161,411–532,469 km** across these drives [inferred]. Endpoint subscriptions and explicit phase transitions are the better first experiment. |
