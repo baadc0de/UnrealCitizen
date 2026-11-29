@@ -21,7 +21,8 @@ jump together.** A **court** keeps a semblance of order and common purpose among
 ## 2. Pillars
 
 1. **Danger and departure.** Each system is a place you will have to leave. The threat grows where everyone can see it,
-   the departure window closes, and the jump is the climax of every episode. Whatever is left behind is lost.
+   the jump date comes, and the jump is the climax of every episode. Whatever is left behind is lost, and whoever is
+   left behind has to find their own way out.
 2. **Generated, episodic systems.** Each episode is a new system that no player has seen. Survey, discovery and the
    first claims matter because the map is new for everyone.
 3. **Spacecraft are the protagonists.** Ships are homes, tools, status and the only way off a world. They are physical
@@ -40,22 +41,28 @@ places, plots, music or iconography. Everything in UnrealCitizen is its own.
 ## 3. The episode
 
 An **episode** is one stay in one system, a few months long. The game calendar runs with the wall clock, so an episode
-is a season of real time, and every player on a shard lives through the same episode.
+is a season of real time, and every player on a shard lives through the same episode. The rules are in
+[`docs/game/episode-and-jump-cores.md`](game/episode-and-jump-cores.md); in short:
 
-| Phase | What the fleet does | What the system does |
-| --- | --- | --- |
-| **Arrival** | Jump in, take stock, launch surveys; the court publishes the first assessment | Mostly unaware; the first signs of life and machines |
-| **Land grab** | Claim sites, set up outposts, mine and salvage, hunt for artifacts; rival factions race | Local reactions where humans dig, fly and fight |
-| **Escalation** | Push deeper for the best materials and artifacts, defend what you hold, haul it home | Adversaries spread, adapt and coordinate; whole regions become unsafe |
-| **Evacuation** | The court calls the departure window; everyone hauls to the stations and docks | Pressure peaks around the stations and the haul routes |
-| **Jump** | The constellation jumps together; whatever is not aboard is left behind | — |
+- **Two halves.** *The claim* runs from arrival until the court announces the jump date: survey, stake claims with jump
+  cores, mine, build and fill the cores. *The scramble* runs from the announcement to the jump: bring full cores and
+  exotics to the mothership, give up claims, evacuate.
+- **The fleet jumps when a minimum stay has passed and a resource counter is full.** The minimum stay is the court's
+  decision in the fiction and the game master's pacing call in practice; it stays unknown for at least the first 70 %
+  of the episode. The counter needs exotics and the telemetry of full jump cores, and its target moves as the
+  navigators make discoveries. Organizations can petition, or bribe, to move the date later.
+- **Jump cores** are the court's stake beacons. They fill with jump tuning telemetry while powered, grounded and far
+  from the mothership, and only full ones count toward the jump.
+- **Players left behind become stragglers**, who must find a full core for a personal jump. Deliberate straggling is a
+  legitimate, risky strategy.
 
 **The threat clock.** Threat rises with time *and* with human activity. Extraction, noise, combat and disturbing alien
 sites all make it rise faster, so the greed that makes a faction rich also hastens the end for everyone. Each faction
 can see the threat in the court's published security assessment, but no faction can stop it alone.
 
-**Proposed for the owner** (§11): the jump costs resources (fuel and exotics, more for a heavier fleet). Gathering then
-does more than enrich factions: it decides what the fleet can carry and whether it can jump at all.
+**The jump is a fleet-wide resource race.** The exotics the jump needs are also wanted as court tribute and for
+organizations' own ships and stations, so gathering decides whether the fleet can leave at all, and handing exotics to
+the mothership earns prestige and blueprint copy rights.
 
 ## 4. The fleet
 
@@ -65,9 +72,14 @@ state of a shard, and the system is that shard's current episode.
 
 | Carries across a jump | Left behind |
 | --- | --- |
-| Stations, their stockpiles and docked ships | Outposts, claims and anything built in the system |
-| Characters aboard, faction standing, prestige, court record | Ships and cargo not docked when the jump happens |
-| Research and technology learned, artifacts brought aboard | The system's map, sites and adversaries |
+| Stations, their stockpiles and the ships each station has capacity to take | Outposts, claims and anything built in the system |
+| Characters aboard: skills, licences, reputation, knowledge, personal gear, prestige, court record | Ships and cargo not docked when the jump happens, and ships beyond a station's capacity |
+| Research and technology learned, artifacts brought aboard | The system's map, sites and adversaries; jump cores not returned |
+
+Nothing that carries over is guaranteed to be useful in the next system. Single- and two-seat ships belong to players;
+bigger vessels belong to organizations. Apart from the court's mothership, each station is an organization's asset
+(a chivalric order, a trade conglomerate, a warband, a research group and so on). The game runs several starting
+organizations, and players with enough resources can pool them and found their own.
 
 ## 5. Generated star systems
 
@@ -94,6 +106,8 @@ state of a shard, and the system is that shard's current episode.
   spreads between worlds, and rarer, stranger presences tied to artifact sites. It is not one species or one army.
 - **Robotic life** is a machine presence of unknown origin. Its automated networks mine, build, defend and replicate,
   and they learn from how humans fight them.
+- Both hoard jump cores, wanting to reverse-engineer the fleet's next jump location (they never succeed), so outposts
+  holding cores draw raids.
 - Both escalate with the threat clock (§3) and both are original designs. Their behaviour is canonical rules wherever
   it decides outcomes, so it runs headless like the D20 NPC bots (§7).
 
@@ -118,15 +132,16 @@ with care and specificity, not as stereotypes.
 
 ## 8. The court
 
-The court keeps order and a common purpose among rivals who must jump together.
+The court keeps order and a common purpose among rivals who must jump together. It is **entirely an NPC function**
+aboard the mothership: players deal with it only through **petitions**, **shops** and **contracts and missions**.
 
-- **Assesses and decides.** It publishes the security assessment, calls the departure window and sets the jump.
-- **Allocates.** It assigns docking, jump capacity and evacuation priority when there is not room for everything.
-- **Adjudicates.** It rules on claims, salvage, theft and violence, and it can sanction factions and players.
-- **Records.** Prestige and standing are what the court records, so they carry across jumps (§4).
+- **Assesses and decides.** It publishes the security assessment, sets the jump date and keeps the jump counter.
+- **Allocates.** It sells jump cores, registers claims, and assigns docking when there is not room for everything.
+- **Adjudicates.** It rules on claims, salvage, theft and violence, and it can sanction organizations and players.
+- **Records.** Prestige and standing are what the court records, so they carry across jumps (§4). Prestige unlocks
+  personal, vessel and station cosmetics, titles and clone upgrades.
 
-In D20 terms, the court's rulings are durable records written through core commands and fenced grants. Who sits on the
-court and how much players take part in it are open (§11).
+In D20 terms, the court's rulings are durable records written through core commands and fenced grants.
 
 ## 9. Spacecraft
 
@@ -156,12 +171,10 @@ open (§11).
 
 ## 11. Open owner decisions
 
-- Episode length (a "few months": a fixed number of weeks, or set by the threat?) and whether the game calendar runs at
-  exactly 1:1 with the wall clock.
-- Whether the jump costs resources, and what happens to a fleet or a station that cannot pay.
-- What happens to players who miss the jump: lost ships, rescued characters, or a way to follow later.
+- Whether the game calendar runs at exactly 1:1 with the wall clock. (Episode length is the game master's pacing call
+  through the minimum stay; the jump's costs and stragglers are settled in `docs/game/episode-and-jump-cores.md`,
+  which keeps its own open questions.)
 - Shards and fleets: one fleet per shard, or several fleets sharing a system.
-- The court: who sits on it (factions, elected players, NPCs) and how much of it players run.
 - The faction list and each faction's bible (§7 is a draft).
 - Players and factions: whether players choose a faction, are born into one, or can change.
 - Whether Star Citizen planet materials and ground-cover kits (studied by WP-N7) may be used under the generator, and whether ships stay
@@ -173,7 +186,7 @@ open (§11).
 | Proposed WP | Scope |
 | --- | --- |
 | W1 System generator spike | Rust, deterministic: seed → star, bodies, orbits and frames; Windows/Linux hash equality like WP-N2; feeds Phase 1's generated body |
-| W2 Episode and threat model | The phases, the threat clock and its inputs, the departure window; simulated with headless bots |
+| W2 Episode and jump-core model | The claim and the scramble, jump cores, the jump counter, the threat clock and its inputs, as canonical rules; simulated with headless bots |
 | W3 Faction bible | The faction list and one document per faction, from §7 |
-| W4 Court rules | Assessment, allocation and adjudication as core commands and fenced grants |
+| W4 Court rules | The NPC court's petitions, shops and contracts; assessment, allocation and adjudication as core commands and fenced grants; the game master's pacing tools |
 | W5 Adversary design | Alien life and robotic presence: design documents, then canonical behaviour rules |
