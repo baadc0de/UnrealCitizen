@@ -49,6 +49,8 @@ Real terrain (WP-N7), networking, flight rules.
 
 ## Result
 
-Pass with two conditions (2026-11-29): `viewer/verification/WP-N4.md`. The fixture is
+§6 criteria pass, the full brief fails (outward frame time over terrain +20–22 % p99; the linear observer's 53 mm on the
+ladder exit, fixed with velocity-carrying samples) — 2026-11-29, after the cross-review: `viewer/verification/WP-N4.md`.
+The Rust capsule motor follows as a Phase 1 work package. The fixture is
 `game/Source/UnrealCitizen/Private/WalkSpike/` (behind `uc.WalkSpike.Enable` / `-UCWalkSpike`), the driver
 `game/scripts/rpc/walk-spike.ps1`, the comparison `game/scripts/rpc/walk-spike-compare.ps1`.

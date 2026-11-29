@@ -65,13 +65,16 @@ combat. Known constraint: the 5.9 fork refuses to attach a static component to a
 (`Engine/Source/Runtime/Engine/Private/Components/SceneComponent.cpp:2380`), so exterior content under a moving root must
 be movable.
 
-WP-N4 (2026-11-29, `viewer/verification/WP-N4.md`): the Walking gate **passed** on the C2 with a synthetic exterior: zero
-additional capsule error over a 10-minute loop at 500 m/s with 5°/s roll, lift / ladder / door / seat automation green,
-a clean scripted frame switch, root move ≤ 0.28 ms p99, frame time within +10 %. Two conditions carry into Phase 1:
-collidable content moving relative to the walker's frame costs about 4.7 µs per body per frame under the root (11 ms p99
-for 2,304 terrain bodies), so the root move carries no live collision for such content and frames co-moving with the
-walker's (docked, landed) leave the moving root; and the frame time is re-measured GPU-bound and with real station and
-planet content (the terrain run's GPU p99 rose 13–14 %).
+WP-N4 (2026-11-29, `viewer/verification/WP-N4.md`, after Codex Astra's cross-review): **the §6 Walking criteria pass,
+the full brief fails, so the Rust capsule motor becomes a Phase 1 work package.** On the C2 with a synthetic exterior,
+CharacterMovement walked a 10-minute corridor loop at 500 m/s with 5°/s roll with no additional capsule error (identical
+at the logged precision; injected 1 mm and one-tick errors are detected), the lift, ladder, door and seat automation
+stayed green, and the scripted frame switch matched every crossing to one switch with no stale application. It fails
+on the frame time of outward views over terrain: +20–22 % p99 against stationary controls frozen at the same in-flight
+poses, render-thread bound (corridor views +3–6 %, open space +8 %). The linear 20 Hz observer also exceeded 50 mm
+(53 mm) on the ladder's exit clip, equally in the stationary control: avatar samples carry velocity (integer mm/s) and
+remote display interpolates with it (33 mm max). Collidable exterior content cannot move with the root: 0.9 ms p99 at
+144 terrain bodies, 11 ms at 2,304 (about 4.7 µs per body on this fixture).
 
 ### 2.3 Rollback and claims
 
