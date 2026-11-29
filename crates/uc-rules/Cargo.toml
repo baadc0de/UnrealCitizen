@@ -1,0 +1,12 @@
+[package]
+name = "uc-rules"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+uc-core = { path = "../uc-core" }
+uc-protocol = { path = "../uc-protocol" }
+blake3 = "1.8"
+
+[build-dependencies]
+blake3 = "1.8"

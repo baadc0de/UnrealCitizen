@@ -1,6 +1,6 @@
 # Persistent universe — architecture and plan
 
-Status: **Phase 0 not started** (2026-11-29). Decision record: D20 in `docs/02-implementation-plan.md`. Phase 0 work
+Status: **Phase 0 in progress** (2026-11-29). WP-N1a implements the local Rust simulation session. Decision record: D20 in `docs/02-implementation-plan.md`. Phase 0 work
 packages: WP-N1 … WP-N7 (`docs/work-packages/`).
 
 UnrealCitizen pivots from a single-player game to a **multiplayer persistent universe (PU)**. Parts of the owner's
@@ -160,6 +160,10 @@ final disposition (adopt, replace or defer, with the evidence) at the Phase 0 ex
 | 4 vCPU per hot cell | `docs/09-services-and-ops.md:168` | Hub hosts relay instead of simulate | replaced |
 | Witness set K = 3, ≥ 5 non-party peers | Orrery D28 | Sparse space; sampled server replay | to review |
 | Regolith / Skirmish craft rules | `orrery_games` | Not UnrealCitizen flight | rejected |
+| Root grid 0 (`u32`), persistent ID and absolute tick (`u64`) | `orrery_protocol/src/{grid,persist}.rs` | Frame ancestry and ID range | provisional (N1a) |
+| Rules version `u32` plus 32-byte digest, 32-byte universe seed | `orrery_protocol/src/verifiable.rs` | Rules/content negotiation and replay compatibility | provisional (N1a) |
+| Nearest quantum, ties away from zero; integer tick interval 16,666,666 ns | `orrery_core/src/{quantize,executor}.rs` | Contact precision and measured scheduler drift | provisional (N1a) |
+| ChaCha8 seeded by 32-byte keyed BLAKE3 of 8-byte entity and 8-byte tick (little-endian); 32-byte canonical BLAKE3 state hash | `orrery_core/src/{rng,ruleset}.rs` | Windows/Linux replay gate | provisional (N1a) |
 
 A work package that copies Orrery code lists every constant it brings in and updates this table.
 
