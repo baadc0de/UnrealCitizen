@@ -50,6 +50,7 @@ constexpr double StationRepeatCm = 6000000; // the terrain run passes the statio
 constexpr double StationPassCm = 60000;     // 600 m beside the flight line
 constexpr double ArriveCm = 60;
 constexpr double WaypointTimeoutS = 30;
+constexpr double TeleportCm = 100;          // a pose jump beyond this in one tick is a teleport (60 m/s at 60 Hz)
 constexpr float SunLux = 2500;              // a sunlit terrain the hold's exposure still reads (8000 lux clipped white)
 constexpr double TurnDegS = 180;           // the scripted walker turns at most this fast (a person, not a snap)
 
@@ -190,6 +191,11 @@ bool AUCWalkSpikeFixture::Begin(const FUCWalkSpikeRun& InRun, FString& Error)
         Error = TEXT("a walker path needs at least two waypoints");
         return false;
     }
+    if (!Run.Inject.IsEmpty() && ((Run.Inject != TEXT("transform") && Run.Inject != TEXT("order")) || Run.InjectTick < 0))
+    {
+        Error = FString::Printf(TEXT("inject: transform@<tick> or order@<tick>, not %s@%lld"), *Run.Inject, Run.InjectTick);
+        return false;
+    }
     ShipWorld = Ship->GetActorTransform();
 
     // The deck: where the scenario's floor is behind the ship (the first surface down from the ship's origin height, traced
@@ -212,6 +218,7 @@ bool AUCWalkSpikeFixture::Begin(const FUCWalkSpikeRun& InRun, FString& Error)
     HideScene();
     UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
     BuildStation(Material);
+    NX = NY = FMath::Clamp(Run.TerrainN, 4, 256);
     if (Run.HasTerrain()) BuildTerrain(Material);
 
     // The universe: the station frame at its origin (space) or StationAltitude above the terrain base (terrain); the ship
@@ -221,8 +228,11 @@ bool AUCWalkSpikeFixture::Begin(const FUCWalkSpikeRun& InRun, FString& Error)
     ShipStart = FTransform(DockLocal).Inverse() * StationUniverse;
     Motion = FShipMotion();
     Motion.bMoving = Run.IsMoving();
-    Universe->SetWorldTransform(UniverseRootWorld(ShipInUniverse(0), ShipWorld), false, nullptr, ETeleportType::TeleportPhysics);
-    if (Terrain) StreamTerrain(ShipInUniverse(0).GetLocation().X);
+    SimT = 0;
+    const FTransform P0 = ShipInUniverse(MotionT());
+    Universe->SetWorldTransform(UniverseRootWorld(P0, ShipWorld), false, nullptr, ETeleportType::TeleportPhysics);
+    if (Run.Mode == FUCWalkSpikeRun::EMode::Terrain) PlaceStationFor(P0.GetLocation().X);
+    if (Terrain) StreamTerrain(P0.GetLocation().X);
 
     ASCFirstPersonCharacter* C = Walker.Get();
     if (!Run.Waypoints.IsEmpty())
@@ -262,7 +272,11 @@ bool AUCWalkSpikeFixture::Begin(const FUCWalkSpikeRun& InRun, FString& Error)
     };
     ObserverA.Convert = Convert;
     ObserverB.Convert = Convert;
+    ObserverH = ObserverA;
+    ObserverH.bHermite = true;
     Frames = FFrameTracker();
+    Gen = 0;
+    PrevWorld = C->GetActorLocation();
 
     bFixedWas = FApp::UseFixedTimeStep();
     FixedDeltaWas = FApp::GetFixedDeltaTime();
@@ -277,19 +291,22 @@ bool AUCWalkSpikeFixture::Begin(const FUCWalkSpikeRun& InRun, FString& Error)
     // The rendered work stays the same for the run: dynamic resolution would trade resolution for frame time.
     if (GEngine) { GEngine->PauseDynamicResolution(); bDynResPaused = true; }
 
-    TicksCsv = TEXT("tick,t,ship_x_cm,ship_y_cm,ship_z_cm,yaw_deg,frame,epoch,on_floor,move_mode,err_a_mm,err_b_mm\n");
-    FramesCsv = TEXT("tick,wall_ms,game_ms,render_ms,gpu_ms,root_us,stream_us\n");
+    TicksCsv = TEXT("tick,t,ship_x_cm,ship_y_cm,ship_z_cm,yaw_deg,frame,epoch,on_floor,move_mode,gen,err_a_mm,err_b_mm,err_h_mm,near_teleport\n");
+    FramesCsv = TEXT("tick,wall_ms,game_ms,render_ms,gpu_ms,root_us,stream_us,settling,motion_t\n");
     TickIndex = -1;
     SettleTicks = 30;
     SimT = 0;
+    ShownMotionT = -1;
+    PoseJumpTick = -100000;
     LastWall = 0;
     NextShotT = 0;
     WaypointSince = 0;
     bRunning = true;
     SetActorTickEnabled(true);
-    UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_BEGIN label=%s mode=%s seconds=%.0f waypoints=%d fixed_fps=%.0f dock_local=%s station=%s ship_world=%s TEST_FIXTURE=1"),
-           *Run.Label, FUCWalkSpikeRun::ModeName(Run.Mode), Run.Seconds, Run.Waypoints.Num(), Run.FixedFps, *DockLocal.ToCompactString(),
-           *StationUniverse.GetLocation().ToCompactString(), *ShipWorld.ToString());
+    UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_BEGIN label=%s mode=%s seconds=%.0f waypoints=%d fixed_fps=%.0f t0=%.1f freeze_step=%.1f terrain_n=%d collision=%d inject=%s@%lld dock_local=%s station=%s ship_world=%s TEST_FIXTURE=1"),
+           *Run.Label, FUCWalkSpikeRun::ModeName(Run.Mode), Run.Seconds, Run.Waypoints.Num(), Run.FixedFps, Run.T0, Run.FreezeStepS, NX,
+           int32(Run.bTerrainCollision), *Run.Inject, Run.InjectTick, *DockLocal.ToCompactString(), *StationUniverse.GetLocation().ToCompactString(),
+           *ShipWorld.ToString());
     return true;
 }
 
@@ -320,10 +337,15 @@ void AUCWalkSpikeFixture::HideScene()
             bAway = !Prims.IsEmpty() && FVector::Dist(A->GetActorLocation(), Bounds.GetCenter()) > Reach;
         }
         if (!bScene && !bAway) continue;
+        FHiddenActor& H = Hidden.AddDefaulted_GetRef();
+        H.Actor = A;
+        H.bCollision = A->GetActorEnableCollision();
+        A->ForEachComponent<ULightComponent>(false, [&H](ULightComponent* L) {
+            H.Lights.Add({L, L->GetVisibleFlag()});
+            L->SetVisibility(false);
+        });
         A->SetActorHiddenInGame(true);
         A->SetActorEnableCollision(false);
-        A->ForEachComponent<ULightComponent>(false, [](ULightComponent* L) { L->SetVisibility(false); });
-        Hidden.Add(A);
         ++Count;
     }
     UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_HIDE actors=%d environment=%s"), Count, Env ? *Env->GetName() : TEXT("-"));
@@ -331,13 +353,16 @@ void AUCWalkSpikeFixture::HideScene()
 
 void AUCWalkSpikeFixture::ShowScene()
 {
-    for (const TWeakObjectPtr<AActor>& W : Hidden)
-        if (AActor* A = W.Get())
+    // Each actor as it was found: visible (only visible actors were hidden), its collision switch, each light's visibility.
+    for (const FHiddenActor& H : Hidden)
+        if (AActor* A = H.Actor.Get())
         {
             A->SetActorHiddenInGame(false);
-            A->SetActorEnableCollision(true);
-            A->ForEachComponent<ULightComponent>(false, [](ULightComponent* L) { L->SetVisibility(true); });
+            A->SetActorEnableCollision(H.bCollision);
+            for (const auto& [L, bVisible] : H.Lights)
+                if (ULightComponent* Light = L.Get()) Light->SetVisibility(bVisible);
         }
+    if (!Hidden.IsEmpty()) UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_SHOW actors=%d"), Hidden.Num());
     Hidden.Reset();
 }
 
@@ -448,6 +473,7 @@ void AUCWalkSpikeFixture::StreamTerrain(double ShipX)
         for (int64 R = Centre - NX / 2; R < Centre + NX / 2; ++R) WriteRow(R);
         TerrainCentreRow = Centre;
         ++TerrainRebases;
+        UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_REBASE tick=%lld base_row=%lld"), TickIndex, Base);
         return;
     }
     if (Centre == TerrainCentreRow) return;
@@ -469,6 +495,33 @@ void AUCWalkSpikeFixture::PlaceStationFor(double ShipX)
 FTransform AUCWalkSpikeFixture::FrameInUniverse(EFrame F, double T) const
 {
     return F == EFrame::Station ? StationUniverse : ShipInUniverse(T);
+}
+
+double AUCWalkSpikeFixture::MotionT() const
+{
+    // The motion clock: from T0, or held at T0 + k * FreezeStepS (a stationary universe shown at in-flight poses).
+    return Run.FreezeStepS > 0 ? Run.T0 + FMath::FloorToDouble(SimT / Run.FreezeStepS) * Run.FreezeStepS : Run.T0 + SimT;
+}
+
+bool AUCWalkSpikeFixture::TruthAt(double T, FTruth& Out) const
+{
+    // The tick at or before T by the ticks' own times (not a tick count from the latest step), interpolated to T within one
+    // frame, epoch and discontinuity generation.
+    if (Truth.IsEmpty() || T < Truth[0].T) return false;
+    const int32 I = FMath::Max(0, Algo::UpperBoundBy(Truth, T, &FTruth::T) - 1);
+    Out = Truth[I];
+    if (Truth.IsValidIndex(I + 1) && T > Truth[I].T)
+    {
+        const FTruth& N = Truth[I + 1];
+        if (N.Frame == Out.Frame && N.Epoch == Out.Epoch && N.Gen == Out.Gen && N.T > Out.T)
+        {
+            const double A = (T - Out.T) / (N.T - Out.T);
+            Out.Local = FMath::Lerp(Out.Local, N.Local, A);
+            Out.Yaw = Out.Yaw + FRotator::NormalizeAxis(float(N.Yaw - Out.Yaw)) * A;
+            Out.T = T;
+        }
+    }
+    return true;
 }
 
 void AUCWalkSpikeFixture::Steer()
@@ -500,8 +553,23 @@ void AUCWalkSpikeFixture::Steer()
     const double Now = C->GetVehicleRelativeView().Yaw, Want = FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X));
     const double Err = FRotator::NormalizeAxis(float(Want - Now));
     const double Step = TurnDegS * (Run.FixedFps > 0 ? 1.0 / Run.FixedFps : GetWorld()->GetDeltaSeconds());
-    C->SetVehicleRelativeView(Now + FMath::Clamp(Err, -Step, Step), 0);
-    C->HoldMoveInput(FVector(FMath::Max(0.0, FMath::Cos(FMath::DegreesToRadians(Err))), 0, 0), 0.5f, Run.Waypoints[Waypoint].bRun);
+    double Yaw = Now + FMath::Clamp(Err, -Step, Step);
+    FVector Input(FMath::Max(0.0, FMath::Cos(FMath::DegreesToRadians(Err))), 0, 0);
+    bool bRun = Run.Waypoints[Waypoint].bRun;
+    if (Run.Inject == TEXT("order") && TickIndex >= Run.InjectTick)
+    {
+        // Injected tick-order error: this tick applies the steering computed one tick earlier.
+        const double NewYaw = Yaw;
+        const FVector NewInput = Input;
+        const bool bNewRun = bRun;
+        if (bHavePending) { Yaw = PendingYaw; Input = PendingInput; bRun = bPendingRun; }
+        PendingYaw = NewYaw;
+        PendingInput = NewInput;
+        bPendingRun = bNewRun;
+        bHavePending = true;
+    }
+    C->SetVehicleRelativeView(Yaw, 0);
+    C->HoldMoveInput(Input, 0.5f, bRun);
 }
 
 EFrame AUCWalkSpikeFixture::FrameUnder() const
@@ -518,6 +586,13 @@ EFrame AUCWalkSpikeFixture::FrameUnder() const
 
 void AUCWalkSpikeFixture::Shoot()
 {
+    // A window of consecutive frames (every tick of [ShotFrom, ShotTo]).
+    if (Run.ShotFrom >= 0 && TickIndex >= Run.ShotFrom && TickIndex <= Run.ShotTo)
+    {
+        const FString Path = FPaths::Combine(Run.OutDir, TEXT("shots"), FString::Printf(TEXT("%s-tick%06lld.png"), *Run.Label, TickIndex));
+        FScreenshotRequest::RequestScreenshot(Path, false, false);
+        Shots.Add(FPaths::GetCleanFilename(Path));
+    }
     if (Run.ShotEveryS <= 0) return;
     if (BurstLeft == 0 && SimT >= NextShotT)
     {
@@ -548,15 +623,21 @@ void AUCWalkSpikeFixture::Tick(float DeltaSeconds)
     if (!Ship.IsValid() || !Walker.IsValid()) { Finish(TEXT("ship or walker gone")); return; }
     if (SettleTicks > 0)
     {
-        --SettleTicks; // the walker lands on its floor before tick 0; the universe holds at T = 0
+        --SettleTicks; // the walker lands on its floor before tick 0; the universe holds at the first pose
         return;
     }
     if (++TickIndex > 0) SimT += DeltaSeconds;
     ShipDriftMaxCm = FMath::Max(ShipDriftMaxCm, (Ship->GetActorLocation() - ShipWorld.GetLocation()).Size());
 
     // The root move: the whole universe under one root, the ship's pose inverted into it.
+    const double T = MotionT();
+    if (T != ShownMotionT)
+    {
+        if (Run.FreezeStepS > 0 && ShownMotionT >= 0) PoseJumpTick = TickIndex; // a frozen view jumped to its next pose
+        ShownMotionT = T;
+    }
     const uint64 C0 = FPlatformTime::Cycles64();
-    const FTransform P = ShipInUniverse(SimT);
+    const FTransform P = ShipInUniverse(T);
     Universe->SetWorldTransform(UniverseRootWorld(P, ShipWorld), false, nullptr, ETeleportType::TeleportPhysics);
     const uint64 C1 = FPlatformTime::Cycles64();
     if (Run.Mode == FUCWalkSpikeRun::EMode::Terrain) PlaceStationFor(P.GetLocation().X);
@@ -574,7 +655,9 @@ void AUCWalkSpikeFixture::PostPhysicsTick(float DeltaSeconds)
     ASCFirstPersonCharacter* C = Walker.Get();
     if (!C) return;
     const FVector World = C->GetActorLocation();
-    const FVector ShipLocal = ShipWorld.InverseTransformPosition(World);
+    // Injected transform error (TEST): from InjectTick on, the pose is expressed in a held frame 1 mm off along X.
+    const FVector Injected = Run.Inject == TEXT("transform") && TickIndex >= Run.InjectTick ? FVector(0.1, 0, 0) : FVector::ZeroVector;
+    const FVector ShipLocal = ShipWorld.InverseTransformPosition(World) + Injected;
     const UCharacterMovementComponent* Move = C->GetCharacterMovement();
     const bool bOnFloor = Move->IsMovingOnGround();
     Frames.Update(FrameUnder(), bOnFloor);
@@ -591,42 +674,64 @@ void AUCWalkSpikeFixture::PostPhysicsTick(float DeltaSeconds)
             bLastOnFloor = bOnFloor;
         }
     }
+    // A jump of the pose no walker can make in one tick (a scripted setup teleport) starts a new discontinuity generation.
+    const bool bTeleport = TickIndex > 0 && FVector::Dist(World, PrevWorld) > TeleportCm;
+    if (bTeleport)
+    {
+        ++Gen;
+        Teleports.Add(TickIndex);
+        UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_TELEPORT tick=%lld jump_cm=%.1f gen=%u"), TickIndex, FVector::Dist(World, PrevWorld), Gen);
+    }
+    PrevWorld = World;
     const FTransform FrameWorld = Frames.Current == EFrame::Station ? Station->GetComponentTransform() : ShipWorld;
     const FVector Local = FrameWorld.InverseTransformPosition(World);
     const double Yaw = (FrameWorld.GetRotation().Inverse() * C->GetViewRotation().Quaternion()).Rotator().Yaw;
-    Truth.Add({Frames.Current, Frames.Epoch, Local, Yaw});
+    // The sender's velocity in its frame: the last tick's displacement (zero across a teleport or a frame switch).
+    FVector Velocity = FVector::ZeroVector;
+    if (!Truth.IsEmpty() && !bTeleport && Truth.Last().Frame == Frames.Current && Truth.Last().Epoch == Frames.Epoch && SimT > Truth.Last().T)
+        Velocity = (Local - Truth.Last().Local) / (SimT - Truth.Last().T);
+    Truth.Add({Frames.Current, Frames.Epoch, Gen, SimT, Local, Yaw});
 
-    // 20 Hz samples at 60 Hz ticks; both channels see the same samples.
+    // 20 Hz samples at 60 Hz ticks; the channels see the same samples (channel A feeds the linear and the Hermite observer).
     if (TickIndex % 3 == 0)
     {
-        const FPoseSample S = FPoseSample::Make(Frames.Current, Frames.Epoch, TickIndex, SimT, Local, Yaw);
+        const FPoseSample S = FPoseSample::Make(Frames.Current, Frames.Epoch, TickIndex, SimT, Local, Yaw, Velocity, Gen);
         ChannelA.Send(S, SimT);
         ChannelB.Send(S, SimT);
     }
-    ChannelA.Deliver(SimT, [&](const FPoseSample& S) { ObserverA.Receive(S); });
+    ChannelA.Deliver(SimT, [&](const FPoseSample& S) { ObserverA.Receive(S); ObserverH.Receive(S); });
     ChannelB.Deliver(SimT, [&](const FPoseSample& S) { ObserverB.Receive(S); });
-    const double Dt = Run.FixedFps > 0 ? 1.0 / Run.FixedFps : FMath::Max(1e-3, double(DeltaSeconds));
-    auto Error = [&](FObserver& O, double& OutYaw) -> double {
+    // The observer's placement against the sender's pose at the same display time. bNearTeleport: a setup teleport lies
+    // within the samples around the display time (kept apart from continuous traversal).
+    auto Error = [&](FObserver& O, double& OutYaw, bool& bNearTeleport, bool& bOnSample) -> double {
         EFrame F;
         uint32 Epoch;
         FVector L;
         double Y;
         const double DisplayT = SimT - O.BufferS;
-        const int64 At = TickIndex - FMath::RoundToInt64(O.BufferS / Dt);
-        if (At < 0 || !O.Place(DisplayT, F, Epoch, L, Y)) return -1;
-        const FTruth& Tr = Truth[At];
+        FTruth Tr;
+        if (!TruthAt(DisplayT, Tr) || !O.Place(DisplayT, F, Epoch, L, Y)) return -1;
+        const int32 At = FMath::Max(0, Algo::UpperBoundBy(Truth, DisplayT + 1e-9, &FTruth::T) - 1);
+        bOnSample = FMath::IsNearlyEqual(Truth[At].T, DisplayT, 1e-6) && (At % 3) == 0;
+        bNearTeleport = false;
+        for (const int64 Tt : Teleports) bNearTeleport |= Tt >= At - 3 && Tt <= At + 3;
         if (F != Tr.Frame) L = FrameInUniverse(Tr.Frame, DisplayT).InverseTransformPosition(FrameInUniverse(F, DisplayT).TransformPosition(L));
         OutYaw = F == Tr.Frame ? FMath::Abs(FRotator::NormalizeAxis(float(Y - Tr.Yaw))) : -1;
         return (L - Tr.Local).Size() * 10.0; // mm
     };
-    double YawA = -1, YawB = -1;
-    const double EA = Error(ObserverA, YawA), EB = Error(ObserverB, YawB);
-    if (EA >= 0) ErrA.Add(EA);
-    if (EA >= 0 && (TickIndex - FMath::RoundToInt64(ObserverA.BufferS / Dt)) % 3 == 0) ErrASamples.Add(EA); // a display time on a sample
-    if (YawA >= 0) YawErrA.Add(YawA);
-    if (EB >= 0) ErrB.Add(EB);
+    double YawA = -1, YawB = -1, YawH = -1;
+    bool bTpA = false, bTpB = false, bTpH = false, bSampleA = false, bSampleB = false, bSampleH = false;
+    const double EA = Error(ObserverA, YawA, bTpA, bSampleA), EB = Error(ObserverB, YawB, bTpB, bSampleB), EH = Error(ObserverH, YawH, bTpH, bSampleH);
+    if (EA >= 0) (bTpA ? ErrTeleportA : ErrA).Add(EA);
+    if (EA >= 0 && !bTpA && bSampleA) ErrASamples.Add(EA); // a display time on a sample: the quantization alone
+    if (YawA >= 0 && !bTpA) YawErrA.Add(YawA);
+    if (EH >= 0) (bTpH ? ErrTeleportH : ErrH).Add(EH);
+    if (EH >= 0 && !bTpH && bSampleH) ErrHSamples.Add(EH);
+    if (EB >= 0 && !bTpB) ErrB.Add(EB);
 
     const double GameMs = Ms(GGameThreadTime), RenderMs = Ms(GRenderThreadTime), GpuMs = Ms(RHIGetGPUFrameCycles(0));
+    // Frames just after a frozen view jumped to its next pose rebuild their caches: marked, left out of the comparison.
+    const bool bSettling = TickIndex - PoseJumpTick < 60;
     if (TickIndex > 0)
     {
         Root.Add(RootUs);
@@ -636,10 +741,11 @@ void AUCWalkSpikeFixture::PostPhysicsTick(float DeltaSeconds)
         Render.Add(RenderMs);
         Gpu.Add(GpuMs);
     }
-    TicksCsv += FString::Printf(TEXT("%lld,%.5f,%.4f,%.4f,%.4f,%.3f,%d,%u,%d,%d,%.3f,%.3f\n"), TickIndex, SimT, ShipLocal.X, ShipLocal.Y, ShipLocal.Z,
-                                FRotator::NormalizeAxis(float(C->GetVehicleRelativeView().Yaw)), int32(Frames.Current), Frames.Epoch, bOnFloor,
-                                int32(Move->MovementMode.GetValue()), EA, EB);
-    FramesCsv += FString::Printf(TEXT("%lld,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f\n"), TickIndex, WallMs, GameMs, RenderMs, GpuMs, RootUs, StreamUs);
+    TicksCsv += FString::Printf(TEXT("%lld,%.5f,%.6f,%.6f,%.6f,%.4f,%d,%u,%d,%d,%u,%.3f,%.3f,%.3f,%d\n"), TickIndex, SimT, ShipLocal.X, ShipLocal.Y,
+                                ShipLocal.Z, FRotator::NormalizeAxis(float(C->GetVehicleRelativeView().Yaw)), int32(Frames.Current), Frames.Epoch, bOnFloor,
+                                int32(Move->MovementMode.GetValue()), Gen, EA, EB, EH, int32(bTpA || bTpH));
+    FramesCsv += FString::Printf(TEXT("%lld,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%d,%.4f\n"), TickIndex, WallMs, GameMs, RenderMs, GpuMs, RootUs, StreamUs,
+                                 int32(bSettling), ShownMotionT);
     if (SimT >= Run.Seconds) bFinishPending = true; // finished at the next tick, outside this tick function
 }
 
@@ -653,8 +759,9 @@ TSharedRef<FJsonObject> AUCWalkSpikeFixture::Status() const
     O->SetNumberField(TEXT("tick"), double(TickIndex));
     O->SetNumberField(TEXT("sim_s"), SimT);
     O->SetNumberField(TEXT("seconds"), Run.Seconds);
-    O->SetNumberField(TEXT("speed_ms"), Motion.Speed(SimT) / 100);
-    O->SetNumberField(TEXT("roll_deg"), FMath::Fmod(Motion.RollDeg(SimT), 360.0));
+    O->SetNumberField(TEXT("motion_t"), MotionT());
+    O->SetNumberField(TEXT("speed_ms"), Motion.Speed(MotionT()) / 100);
+    O->SetNumberField(TEXT("roll_deg"), FMath::Fmod(Motion.RollDeg(MotionT()), 360.0));
     O->SetStringField(TEXT("frame"), FrameName(Frames.Current));
     O->SetNumberField(TEXT("epoch"), Frames.Epoch);
     O->SetNumberField(TEXT("switches"), double(Frames.Switches));
@@ -679,7 +786,11 @@ void AUCWalkSpikeFixture::WriteResults()
         O->SetNumberField(TEXT("recoveries"), C->RecoveryCount);
     }
     O->SetNumberField(TEXT("ship_drift_max_cm"), ShipDriftMaxCm);
-    O->SetNumberField(TEXT("distance_km"), Motion.Distance(SimT) / 100000);
+    O->SetNumberField(TEXT("distance_km"), (Motion.Distance(MotionT()) - Motion.Distance(Run.T0)) / 100000);
+    O->SetNumberField(TEXT("t0"), Run.T0);
+    O->SetNumberField(TEXT("freeze_step_s"), Run.FreezeStepS);
+    O->SetStringField(TEXT("inject"), Run.Inject.IsEmpty() ? FString() : FString::Printf(TEXT("%s@%lld"), *Run.Inject, Run.InjectTick));
+    O->SetNumberField(TEXT("teleports"), Teleports.Num());
     O->SetNumberField(TEXT("max_speed_ms"), Motion.MaxSpeedCmS / 100);
     O->SetNumberField(TEXT("roll_deg_s"), Motion.bMoving ? Motion.RollDegS : 0);
     O->SetStringField(TEXT("dock_local_cm"), DockLocal.ToCompactString());
@@ -688,6 +799,7 @@ void AUCWalkSpikeFixture::WriteResults()
     T->SetNumberField(TEXT("instances"), Terrain ? Terrain->GetInstanceCount() : 0);
     T->SetNumberField(TEXT("rows_recycled"), double(TerrainRowsRecycled));
     T->SetNumberField(TEXT("rebases"), double(TerrainRebases));
+    T->SetNumberField(TEXT("n"), NX);
     T->SetBoolField(TEXT("collision"), Run.bTerrainCollision);
     O->SetObjectField(TEXT("terrain"), T);
     O->SetNumberField(TEXT("station_repeats"), double(FMath::Max<int64>(0, StationRepeat)));
@@ -696,12 +808,17 @@ void AUCWalkSpikeFixture::WriteResults()
     F->SetNumberField(TEXT("final_epoch"), Frames.Epoch);
     F->SetObjectField(TEXT("observer_a"), ObserverJson(ObserverA, ChannelA));
     F->SetObjectField(TEXT("observer_b"), ObserverJson(ObserverB, ChannelB));
+    F->SetObjectField(TEXT("observer_h"), ObserverJson(ObserverH, ChannelA));
     O->SetObjectField(TEXT("frames"), F);
     const TSharedRef<FJsonObject> E = MakeShared<FJsonObject>();
     E->SetObjectField(TEXT("observer_a_mm"), Stats(ErrA));
     E->SetObjectField(TEXT("observer_a_at_samples_mm"), Stats(ErrASamples));
     E->SetObjectField(TEXT("observer_a_yaw_deg"), Stats(YawErrA));
     E->SetObjectField(TEXT("observer_b_mm"), Stats(ErrB));
+    E->SetObjectField(TEXT("observer_h_mm"), Stats(ErrH));
+    E->SetObjectField(TEXT("observer_h_at_samples_mm"), Stats(ErrHSamples));
+    E->SetObjectField(TEXT("observer_a_near_teleport_mm"), Stats(ErrTeleportA));
+    E->SetObjectField(TEXT("observer_h_near_teleport_mm"), Stats(ErrTeleportH));
     O->SetObjectField(TEXT("observer_error"), E);
     const TSharedRef<FJsonObject> K = MakeShared<FJsonObject>();
     K->SetObjectField(TEXT("root_move_us"), Stats(Root));
@@ -721,8 +838,8 @@ void AUCWalkSpikeFixture::WriteResults()
     const FString Summary = PrintJson(O);
     FFileHelper::SaveStringToFile(Summary, *FPaths::Combine(Run.OutDir, TEXT("summary.json")));
     GLastResult = O;
-    UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_END label=%s reason=%s ticks=%lld root_us_p99=%.1f obs_a_mm_p99=%.2f switches=%lld stale_applied=%lld,%lld out=%s"),
-           *Run.Label, *EndReason, TickIndex + 1, Percentile(Root, 99), Percentile(ErrA, 99), Frames.Switches, ObserverA.StaleApplied,
+    UE_LOG(LogUCWalkSpike, Display, TEXT("WALK_SPIKE_END label=%s reason=%s ticks=%lld root_us_p99=%.1f obs_a_mm_p99=%.2f obs_a_mm_max=%.2f obs_h_mm_max=%.2f switches=%lld stale_applied=%lld,%lld out=%s"),
+           *Run.Label, *EndReason, TickIndex + 1, Percentile(Root, 99), Percentile(ErrA, 99), Percentile(ErrA, 100), Percentile(ErrH, 100), Frames.Switches, ObserverA.StaleApplied,
            ObserverB.StaleApplied, *Run.OutDir);
 }
 
@@ -753,6 +870,7 @@ void AUCWalkSpikeFixture::Finish(const TCHAR* Why)
 void AUCWalkSpikeFixture::EndPlay(const EEndPlayReason::Type Reason)
 {
     if (bRunning) Finish(TEXT("end_play"));
+    ShowScene(); // a start that failed after hiding the scene, or an end without Finish
     if (PostTick.IsTickFunctionRegistered()) PostTick.UnRegisterTickFunction();
     Super::EndPlay(Reason);
 }

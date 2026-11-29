@@ -39,7 +39,40 @@ bool ParseRun(const TMap<FString, FString>& F, FUCWalkSpikeRun& Run, FString& Er
     Run.Label = Get(TEXT("label"), TEXT("run"));
     Run.OutDir = Get(TEXT("out"), TEXT(""));
     Run.Seed = FCString::Atoi(*Get(TEXT("seed"), TEXT("1")));
-    Run.bTerrainCollision = Get(TEXT("terrain_collision"), TEXT("0")) == TEXT("1");
+    // A flag: 1/0, true/false (the RPC body's JSON booleans arrive as "1"/"0", JSON strings as written).
+    const FString Collision = Get(TEXT("terrain_collision"), TEXT("0")).TrimStartAndEnd().ToLower();
+    if (Collision == TEXT("1") || Collision == TEXT("true")) Run.bTerrainCollision = true;
+    else if (Collision == TEXT("0") || Collision == TEXT("false")) Run.bTerrainCollision = false;
+    else
+    {
+        Error = FString::Printf(TEXT("terrain_collision: 1, 0, true or false, not %s"), *Collision);
+        return false;
+    }
+    Run.TerrainN = FCString::Atoi(*Get(TEXT("terrain_n"), TEXT("48")));
+    Run.T0 = FCString::Atod(*Get(TEXT("t0"), TEXT("0")));
+    Run.FreezeStepS = FCString::Atod(*Get(TEXT("freeze_step"), TEXT("0")));
+    if (const FString Ticks = Get(TEXT("shot_ticks"), TEXT("")); !Ticks.IsEmpty())
+    {
+        FString From, To;
+        if (!Ticks.Split(TEXT("-"), &From, &To) || !From.IsNumeric() || !To.IsNumeric())
+        {
+            Error = TEXT("shot_ticks: <first>-<last>");
+            return false;
+        }
+        Run.ShotFrom = FCString::Atoi64(*From);
+        Run.ShotTo = FCString::Atoi64(*To);
+    }
+    if (const FString Inject = Get(TEXT("inject"), TEXT("")); !Inject.IsEmpty())
+    {
+        FString Kind, At;
+        if (!Inject.Split(TEXT("@"), &Kind, &At) || !At.IsNumeric())
+        {
+            Error = TEXT("inject: transform@<tick> or order@<tick>");
+            return false;
+        }
+        Run.Inject = Kind;
+        Run.InjectTick = FCString::Atoi64(*At);
+    }
     return true;
 }
 
@@ -63,7 +96,8 @@ TSharedRef<FJsonObject> StatusOf(UWorld* World)
 
 FAutoConsoleCommandWithWorldAndArgs GUCWalkSpikeStart(TEXT("uc.WalkSpike.Start"),
     TEXT("uc.WalkSpike.Start mode=control|control_terrain|space|terrain seconds=600 label=<name> [out=<dir>] [waypoints=x,y[,r][,j];...] "
-         "[floor=<ship-relative z cm>] [shots=<every s>] [burst=4] [burst_ticks=10] [fps=60] [seed=1] [terrain_collision=0|1] (WP-N4 spike)"),
+         "[floor=<ship-relative z cm>] [shots=<every s>] [burst=4] [burst_ticks=10] [fps=60] [seed=1] [terrain_collision=0|1|true|false] [terrain_n=48] "
+         "[t0=<s>] [freeze_step=<s>] [shot_ticks=<first>-<last>] [inject=transform|order@<tick>] (WP-N4 spike)"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
         TMap<FString, FString> Fields;
         for (const FString& A : Args)
@@ -108,7 +142,7 @@ public:
                 {
                     FString S;
                     if (V.IsValid() && V->TryGetString(S)) Fields.Add(FString(K), S);
-                    else if (double D; V.IsValid() && V->TryGetNumber(D)) Fields.Add(FString(K), FString::SanitizeFloat(D));
+                    else if (double D; V.IsValid() && V->TryGetNumber(D)) Fields.Add(FString(K), D == FMath::RoundToDouble(D) ? FString::Printf(TEXT("%lld"), int64(D)) : FString::SanitizeFloat(D));
                     else if (bool Bo; V.IsValid() && V->TryGetBool(Bo)) Fields.Add(FString(K), FString(Bo ? TEXT("1") : TEXT("0")));
                 }
             FUCWalkSpikeRun Run;

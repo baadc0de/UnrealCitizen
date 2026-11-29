@@ -1,18 +1,23 @@
 # WP-N4 (spike) driver: walking aboard a moving ship, over the RPC harness (docs/work-packages/WP-N4-walking-aboard-spike.md).
 # Starts UnrealCitizen on the prepared c2_hangar scenario with -UCWalkSpike, opens the C2's rear ramp and runs the phases:
-#   loop      the 10-minute corridor loop in the hold, each moving run between two matched controls: control, space,
-#             control again, control_terrain, terrain, control_terrain again (matched ticks, fixed 60 Hz steps)
-#   collision a 2-minute terrain run with the terrain's collision on (cost only; not a gate run)
-#   switch    the scripted frame switch: hold -> ramp -> station deck -> back, docked (epochs, stale samples)
-#   visual    the walker at the aft end of the hold looking out of the open ramp: screenshot bursts, each mode
-#   traversal the existing door, lift, ladder and seat automation while the universe moves (terrain) and in the control
-# then walk-spike-compare.ps1. Results under -OutDir (default out/n4/<stamp>): one folder per run (summary.json,
-# ticks.csv, frames.csv, shots/), traversal.json, compare.json, report.json, driver.log.
-#   powershell -ExecutionPolicy Bypass -File game/scripts/rpc/walk-spike.ps1 [-Phases loop,collision,switch,visual,traversal] [-Seconds 600]
+#   loop       the 10-minute corridor loop in the hold, each moving run between two matched controls: control, space,
+#              control again, control_terrain, terrain, control_terrain again (matched ticks, fixed 60 Hz steps)
+#   inject     known errors (a 1 mm transform error, a one-tick steering delay) the comparison must detect
+#   collision  1-minute terrain runs with the terrain's collision on at 144, 576, 1,296 and 2,304 bodies (cost; not gate runs)
+#   timing     outward views without screenshots: moving minutes between stationary controls frozen at in-flight poses
+#   switch     the scripted frame switch: hold -> ramp -> station deck -> back, docked (epochs, stale samples), with
+#              consecutive frames across the first switch
+#   visual     the walker at the aft end of the hold looking out of the open ramp: screenshot bursts, each mode
+#   continuity consecutive outward frames across a terrain rebase
+#   traversal  the existing door, lift, ladder and seat automation while the universe moves (terrain) and in the control
+# then walk-spike-compare.ps1 (acceptance checks). Results under -OutDir (default out/n4/<stamp>; resolved to an absolute
+# path here, before it goes to the game): one folder per run (summary.json, ticks.csv, frames.csv, shots/),
+# traversal.json, compare.json, report.json, driver.log. Exit code 1 when a run, a check or the driver failed.
+#   powershell -ExecutionPolicy Bypass -File game/scripts/rpc/walk-spike.ps1 [-Phases loop,inject,...] [-Seconds 600]
 # Positions are C2 ship-relative centimetres found with sc.FP.Where / sc.FP.Probe on LIVE 4.10.2 (as c2-lift.ps1's):
 # fixture inputs of the test, not values the game code reads. Holds out/locks/ue.lock unless -NoLock.
 param(
-    [string[]]$Phases = @('loop', 'collision', 'switch', 'visual', 'traversal'),
+    [string[]]$Phases = @('loop', 'inject', 'collision', 'timing', 'switch', 'visual', 'continuity', 'traversal'),
     [double]$Seconds = 600,
     [double]$SwitchSeconds = 300,
     [double]$VisualSeconds = 90,
@@ -28,6 +33,9 @@ $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 Import-Module "$root\viewer\scripts\rpc\SCRpc.psm1" -Force
 Set-SCRpcPort $Port
 if (-not $OutDir) { $OutDir = "$root\out\n4\$(Get-Date -Format yyyyMMdd-HHmmss)" }
+# Absolute once, here: PowerShell and the game would resolve a relative path against different directories.
+$OutDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutDir))
+$Phases = @($Phases | ForEach-Object { $_ -split ',' } | Where-Object { $_ }) # -File passes "a,b" as one string
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 function C([string]$Cmd) { (Invoke-SC /console @{ cmd = $Cmd }).lines }
 function Log([string]$Text) { $line = "$(Get-Date -Format HH:mm:ss) $Text"; Write-Host $line; Add-Content "$OutDir\driver.log" $line }
@@ -47,12 +55,14 @@ function Start-Run([string]$Mode, [double]$Secs, [string]$Label, [string]$Waypoi
     if (-not $r.ok) { throw "start $Label : $($r.error)" }
     Log "run $Label mode=$Mode seconds=$Secs started"
 }
-function Wait-Run([string]$Label, [double]$Secs) {
+function Wait-Run([string]$Label, [double]$Secs, [string]$Reason = 'done') {
     $w = Invoke-SC /wait @{ until = 'walk_spike_done'; label = $Label; timeout_s = [math]::Max(600, $Secs * 3) } -TimeoutSec ([int]([math]::Max(600, $Secs * 3)) + 60)
     if (-not $w.ok) { throw "run $Label did not finish: $($w | ConvertTo-Json -Compress -Depth 4)" }
     $s = Get-Content "$OutDir\$Label\summary.json" -Raw | ConvertFrom-Json
+    if ($s.end -ne $Reason) { throw "run $Label ended '$($s.end)', not '$Reason'" }
     Log ("run $Label done: ticks=$($s.ticks) laps=$($s.laps) timeouts=$($s.waypoint_timeouts) root_us_p99=$([math]::Round($s.costs.root_move_us.p99,1)) " +
-         "wall_ms_p99=$([math]::Round($s.costs.frame_wall_ms.p99,2)) obsA_mm_p99=$([math]::Round($s.observer_error.observer_a_mm.p99,2)) switches=$($s.frames.sender_switches)")
+         "wall_ms_p99=$([math]::Round($s.costs.frame_wall_ms.p99,2)) obsA_mm_p99/max=$([math]::Round($s.observer_error.observer_a_mm.p99,2))/$([math]::Round($s.observer_error.observer_a_mm.max,2)) " +
+         "obsH_mm_max=$([math]::Round($s.observer_error.observer_h_mm.max,2)) teleports=$($s.teleports) switches=$($s.frames.sender_switches)")
     $s
 }
 function Run([string]$Mode, [double]$Secs, [string]$Label, [string]$Waypoints, [double]$Shots = 0, [hashtable]$More = @{}) {
@@ -153,6 +163,8 @@ try {
     $ramp = Door-Index 'Rear Ramp'
     Log "rear ramp door=$ramp open=$(Set-Door $ramp $true)"
 
+    # The outward view of the visual, timing and continuity runs: the hold's aft end, looking out of the open ramp.
+    function Look-Out { [void](C 'sc.FP.Teleport -1900 0 -887'); [void](C 'sc.FP.Look 180 -4'); Start-Sleep 1 }
     if ($Phases -contains 'loop') {
         # Each moving run between two matched controls (A B A): the second control gives the run-to-run noise of the frame time.
         foreach ($r in @(@('control', 'loop_control'), @('space', 'loop_space'), @('control', 'loop_control_b'), @('control_terrain', 'loop_control_terrain'),
@@ -160,18 +172,40 @@ try {
             $report.runs[$r[1]] = Run $r[0] $Seconds $r[1] $Loop 60
         }
     }
+    if ($Phases -contains 'inject') {
+        # Known errors the comparison must see from tick 1800 on: a 1 mm transform error in the held frame, a one-tick
+        # delay of the walker's steering (tick order). Against a baseline of the same length.
+        $report.runs['inject_base'] = Run 'control' 60 'inject_base' $Loop 0
+        $report.runs['inject_transform'] = Run 'control' 60 'inject_transform' $Loop 0 @{ inject = 'transform@1800' }
+        $report.runs['inject_order'] = Run 'control' 60 'inject_order' $Loop 0 @{ inject = 'order@1800' }
+    }
     if ($Phases -contains 'collision') {
-        # Not a gate run: the terrain with collision on (every instance a physics body under the moving root), for the cost.
-        $report.runs['collision_terrain'] = Run 'terrain' 120 'collision_terrain' $Loop 0 @{ terrain_collision = 1 }
+        # Not gate runs: the terrain with collision on (every instance a physics body under the moving root) at four sizes.
+        foreach ($n in 12, 24, 36, 48) { $report.runs["collision_n$n"] = Run 'terrain' 60 "collision_n$n" $Loop 0 @{ terrain_collision = 'true'; terrain_n = $n } }
+    }
+    if ($Phases -contains 'timing') {
+        # Outward views without screenshots: from 60 s into the flight (cruise, rolling), each moving minute between
+        # stationary controls frozen at the same flight's poses (8 poses, 45 degrees of roll apart, 9 s each).
+        foreach ($m in 'terrain', 'space') {
+            foreach ($k in 1..3) {
+                Look-Out; $report.runs["timing_${m}_frozen$k"] = Run $m 72 "timing_${m}_frozen$k" '' 0 @{ t0 = 60; freeze_step = 9 }
+                if ($k -lt 3) { Look-Out; $report.runs["timing_${m}_moving$k"] = Run $m 72 "timing_${m}_moving$k" '' 0 @{ t0 = 60 } }
+            }
+        }
     }
     if ($Phases -contains 'switch') {
-        $report.runs['switch'] = Run 'control' $SwitchSeconds 'switch' $Switch 0
+        # Consecutive frames across the first arrival on the station deck (tick 646) and its frame switch (15 ticks later).
+        $report.runs['switch'] = Run 'control' $SwitchSeconds 'switch' $Switch 0 @{ shot_ticks = '630-680' }
     }
     if ($Phases -contains 'visual') {
         foreach ($m in 'control_terrain', 'terrain', 'space') {
-            [void](C 'sc.FP.Teleport -1900 0 -887'); [void](C 'sc.FP.Look 180 -4'); Start-Sleep 1
-            $report.runs["visual_$m"] = Run $m $VisualSeconds "visual_$m" '' 10 @{ burst = 6; burst_ticks = 2 }
+            Look-Out; $report.runs["visual_$m"] = Run $m $VisualSeconds "visual_$m" '' 10 @{ burst = 6; burst_ticks = 2 }
         }
+    }
+    if ($Phases -contains 'continuity') {
+        # Consecutive frames across a terrain rebase (the terrain component moves to its next base at tick 486 of the terrain
+        # run: ship 1.6 km past its start, accelerating, rolled 15 degrees).
+        Look-Out; $report.runs['continuity_terrain'] = Run 'terrain' 10 'continuity_terrain' '' 0 @{ shot_ticks = '466-506' }
     }
     if ($Phases -contains 'traversal') {
         foreach ($m in 'terrain', 'control_terrain') {
@@ -179,16 +213,17 @@ try {
             $checks = @((Check-Door $ramp), (Check-Lift), (Check-Ladder), (Check-Seat))
             $st = Invoke-SC /walkspike/status
             [void](Invoke-SC /walkspike/stop)
-            $s = Wait-Run "traversal_$m" 60
+            $s = Wait-Run "traversal_$m" 60 'stopped'
             $report.traversal[$m] = @{ checks = $checks; moving_at_end = @{ speed_ms = $st.speed_ms; roll_deg = $st.roll_deg; sim_s = $st.sim_s }; summary_ship_drift_cm = $s.ship_drift_max_cm }
             foreach ($c in $checks) { Log "traversal $m $($c.name) ok=$($c.ok)"; if (-not $c.ok) { $report.failures += "traversal $m $($c.name)" } }
             [void](Set-Door $ramp $true)
         }
         $report.traversal | ConvertTo-Json -Depth 6 | Set-Content "$OutDir\traversal.json" -Encoding utf8
     }
-    if ($Phases -contains 'loop' -or $Phases -contains 'switch') {
-        & "$PSScriptRoot\walk-spike-compare.ps1" -OutDir $OutDir | ForEach-Object { Log $_ }
-    }
+    # The acceptance checks: their failures go to the report and the exit code.
+    & "$PSScriptRoot\walk-spike-compare.ps1" -OutDir $OutDir -Phases $Phases | ForEach-Object { Log $_ }
+    $cmp = Get-Content "$OutDir\compare.json" -Raw | ConvertFrom-Json
+    foreach ($f in @($cmp.failures)) { if ($f) { $report.failures += "compare: $f"; Log "FAIL compare: $f" } }
     if (-not $KeepRunning -and $p) { $report.stop = Stop-SCViewer $p }
 } catch {
     $report.failures += "driver: $($_.Exception.Message)"
@@ -198,3 +233,6 @@ try {
     if (-not $NoLock) { Remove-Item -Recurse -Force $lockDir -ErrorAction SilentlyContinue }
     $report | ConvertTo-Json -Depth 8 | Set-Content "$OutDir\report.json" -Encoding utf8
 }
+# Any failed acceptance check, run or driver step: a non-zero exit code.
+if ($report.failures.Count) { Write-Host "walk-spike: $($report.failures.Count) failure(s)"; exit 1 }
+exit 0

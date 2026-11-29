@@ -52,31 +52,41 @@ inline FTransform UniverseRootWorld(const FTransform& ShipInUniverse, const FTra
     return ShipInUniverse.Inverse() * ShipWorld;
 }
 
-/** A pose sample as sent: frame, pose epoch, tick, sample time, frame-local position in integer millimetres and the yaw in
- *  1/65536 of a turn (ruleset units, docs/04-persistent-universe.md §2.2). */
+/** A pose sample as sent: frame, pose epoch, tick, sample time, frame-local position in integer millimetres, velocity in
+ *  integer mm/s (the 1 mm and 1 mm/s lattices of docs/04-persistent-universe.md §4), the yaw in 1/65536 of a turn, and a
+ *  discontinuity generation that increments when the pose jumps (a teleport): the observer never interpolates across one. */
 struct FPoseSample
 {
     EFrame Frame = EFrame::None;
     uint32 Epoch = 0;
+    uint32 Gen = 0;
     int64 Tick = 0;
     double T = 0;
     int64 Mm[3] = {0, 0, 0};
+    int64 MmS[3] = {0, 0, 0};
     uint16 Yaw = 0;
     double ArriveT = 0; // the simulated channel's delivery time
 
-    static FPoseSample Make(EFrame Frame, uint32 Epoch, int64 Tick, double T, const FVector& LocalCm, double YawDeg)
+    static FPoseSample Make(EFrame Frame, uint32 Epoch, int64 Tick, double T, const FVector& LocalCm, double YawDeg,
+                            const FVector& VelocityCmS = FVector::ZeroVector, uint32 Gen = 0)
     {
         FPoseSample S;
         S.Frame = Frame;
         S.Epoch = Epoch;
+        S.Gen = Gen;
         S.Tick = Tick;
         S.T = T;
-        for (int32 A = 0; A < 3; ++A) S.Mm[A] = FMath::RoundToInt64(LocalCm[A] * 10.0);
+        for (int32 A = 0; A < 3; ++A)
+        {
+            S.Mm[A] = FMath::RoundToInt64(LocalCm[A] * 10.0);
+            S.MmS[A] = FMath::RoundToInt64(VelocityCmS[A] * 10.0);
+        }
         const double Turn = FMath::Fmod(YawDeg / 360.0 + 2.0, 1.0);
         S.Yaw = uint16(int32(FMath::RoundToInt64(Turn * 65536.0)) & 0xFFFF);
         return S;
     }
     FVector LocalCm() const { return FVector(double(Mm[0]) / 10.0, double(Mm[1]) / 10.0, double(Mm[2]) / 10.0); }
+    FVector VelocityCmS() const { return FVector(double(MmS[0]) / 10.0, double(MmS[1]) / 10.0, double(MmS[2]) / 10.0); }
     double YawDeg() const { return double(Yaw) * 360.0 / 65536.0; }
 };
 
@@ -110,10 +120,14 @@ struct FDelayChannel
  *  one's frame (Convert: the frames' poses the observer knows, as a publication's frame ancestry would give them); the
  *  placement stays in the earlier sample's frame and epoch until the display time reaches the switch. A sample older than
  *  an epoch already applied is stale: counted, never applied. A sample that arrives after the display time passed it is
- *  late: counted, dropped. */
+ *  late: counted, dropped. Two samples of different discontinuity generations are never interpolated (the earlier one is
+ *  held until the display time reaches the later). bHermite: cubic Hermite between the two samples with their velocities
+ *  (a step in speed between samples, e.g. a ladder's exit clip, bends the path instead of cutting the corner); else
+ *  linear. */
 struct FObserver
 {
     double BufferS = 0.2;
+    bool bHermite = false;
     /** A frame-local position at time T in another frame (From -> To); unset: no interpolation across a switch. */
     TFunction<FVector(EFrame From, EFrame To, double T, const FVector& LocalCm)> Convert;
     TArray<FPoseSample> Buffer; // by sample time
@@ -151,13 +165,21 @@ struct FObserver
         {
             const FPoseSample& S1 = Buffer[A + 1];
             const bool bSame = S1.Epoch == S0.Epoch && S1.Frame == S0.Frame;
-            if (bSame || Convert)
+            if (S1.Gen == S0.Gen && (bSame || Convert))
             {
-                // Frames here differ by a translation and a yaw at most (the spike's frames stay level); the yaw of a
-                // sample carried into another frame is kept as it is.
+                // Frames here differ by a translation and a yaw at most (the spike's frames stay level); the yaw and the
+                // velocity of a sample carried into another frame are kept as they are.
                 const FVector P1 = bSame ? S1.LocalCm() : Convert(S1.Frame, S0.Frame, S1.T, S1.LocalCm());
-                const double Alpha = S1.T > S0.T ? (DisplayT - S0.T) / (S1.T - S0.T) : 0;
-                P = FMath::Lerp(P, P1, Alpha);
+                const double Span = S1.T - S0.T;
+                const double Alpha = Span > 0 ? (DisplayT - S0.T) / Span : 0;
+                if (bHermite && Span > 0)
+                {
+                    const double A2 = Alpha * Alpha, A3 = A2 * Alpha;
+                    P = (2 * A3 - 3 * A2 + 1) * P + (A3 - 2 * A2 + Alpha) * Span * S0.VelocityCmS() + (-2 * A3 + 3 * A2) * P1 +
+                        (A3 - A2) * Span * S1.VelocityCmS();
+                }
+                else
+                    P = FMath::Lerp(P, P1, Alpha);
                 Yaw = Yaw + FRotator::NormalizeAxis(float(S1.YawDeg() - Yaw)) * Alpha;
             }
         }

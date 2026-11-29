@@ -99,6 +99,50 @@ bool FUCWalkSpikeObserverTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCWalkSpikeHermiteTest, "SCBridge.WalkSpike.ObserverSpeedStep", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FUCWalkSpikeHermiteTest::RunTest(const FString&)
+{
+    // The C2 ladder's exit clip in WP-N4's traversal run: 0.43 m/s up the ladder, then 4.8 m/s from tick 3894 (between two
+    // 20 Hz samples), then a stop. Linear interpolation cuts the corners (the run measured 52-53 mm); with the samples'
+    // velocities the Hermite observer follows the bend. A teleport (a new discontinuity generation) is never interpolated
+    // across: after it the observer shows the new place exactly at the samples.
+    auto Truth = [](int64 Tick) {
+        if (Tick < 3893) return FVector(0, 0, 0.72 * (Tick - 3800));
+        if (Tick < 3913) return FVector(0, 0, 0.72 * 93 + 7.93 * (Tick - 3893));
+        if (Tick < 3960) return FVector(0, 0, 0.72 * 93 + 7.93 * 20);
+        return FVector(5000, 0, 0); // teleported
+    };
+    double Worst[2] = {0, 0}, AfterTeleport = 0;
+    for (const bool bHermite : {false, true})
+    {
+        FDelayChannel Ch;
+        Ch.Rng.Initialize(5);
+        FObserver O;
+        O.bHermite = bHermite;
+        for (int64 Tick = 3800; Tick < 4020; ++Tick)
+        {
+            const double T = Tick / 60.0;
+            const uint32 Gen = Tick >= 3960 ? 1 : 0;
+            const FVector V = Tick == 3960 ? FVector::ZeroVector : (Truth(Tick) - Truth(Tick - 1)) * 60.0;
+            if (Tick % 3 == 0) Ch.Send(FPoseSample::Make(EFrame::Ship, 1, Tick, T, Truth(Tick), 0, V, Gen), T);
+            Ch.Deliver(T, [&](const FPoseSample& S) { O.Receive(S); });
+            EFrame F;
+            uint32 E;
+            FVector L;
+            double Y;
+            const int64 D = Tick - 12; // 200 ms buffer at 60 Hz
+            if (D < 3810 || !O.Place(D / 60.0, F, E, L, Y)) continue;
+            const double Err = (L - Truth(D)).Size() * 10;
+            if (D < 3955) Worst[bHermite] = FMath::Max(Worst[bHermite], Err);
+            if (bHermite && D >= 3963 && D % 3 == 0) AfterTeleport = FMath::Max(AfterTeleport, Err);
+        }
+    }
+    TestTrue(FString::Printf(TEXT("linear cuts the speed step's corner (%.1f mm)"), Worst[0]), Worst[0] > 40);
+    TestTrue(FString::Printf(TEXT("Hermite follows it within 25 mm (%.1f mm)"), Worst[1]), Worst[1] < 25);
+    TestTrue(FString::Printf(TEXT("after a teleport, exact at the samples (%.2f mm)"), AfterTeleport), AfterTeleport < 1);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCWalkSpikeFrameTrackerTest, "SCBridge.WalkSpike.FrameTracker", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FUCWalkSpikeFrameTrackerTest::RunTest(const FString&)
 {

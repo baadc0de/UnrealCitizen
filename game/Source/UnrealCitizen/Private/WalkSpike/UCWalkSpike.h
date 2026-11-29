@@ -53,6 +53,16 @@ struct FUCWalkSpikeRun
     FString OutDir;           // results; empty: <project>/Saved/WalkSpike/<label>
     int32 Seed = 1;
     bool bTerrainCollision = false;
+    int32 TerrainN = 48;      // the terrain patch is TerrainN x TerrainN columns
+    /** The motion clock starts at T0 (s): a run can start in cruise. FreezeStepS > 0: the universe holds still and jumps
+     *  to the motion's pose at T0 + k * FreezeStepS every FreezeStepS (a stationary control at in-flight views). */
+    double T0 = 0, FreezeStepS = 0;
+    /** Consecutive screenshots of every tick in [ShotFrom, ShotTo] (-1: none). */
+    int64 ShotFrom = -1, ShotTo = -1;
+    /** Injected errors the comparison must detect (TEST): "transform" moves the held ship 1 mm along X at InjectTick;
+     *  "order" applies the walker's steering one tick late from InjectTick on. */
+    FString Inject;
+    int64 InjectTick = -1;
 
     static bool ParseMode(const FString& S, EMode& Out);
     static const TCHAR* ModeName(EMode M);
@@ -116,11 +126,18 @@ private:
     UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> StationParts;
     FUCWalkSpikePostTick PostTick;
 
-    // Hidden while the run lasts (the scenario's hangar and what stands in it), shown again at the end.
-    TArray<TWeakObjectPtr<AActor>> Hidden;
+    // Hidden while the run lasts (the scenario's hangar and what stands in it), restored to the state it was found in.
+    struct FHiddenActor
+    {
+        TWeakObjectPtr<AActor> Actor;
+        bool bCollision = true;
+        TArray<TPair<TWeakObjectPtr<class ULightComponent>, bool>> Lights; // each light's visibility before
+    };
+    TArray<FHiddenActor> Hidden;
 
     // Terrain streaming (TEST FIXTURE): NX rows along the flight, NY columns across, recycled as the ship passes.
-    static constexpr int32 NX = 48, NY = 48, RebaseRows = 16;
+    int32 NX = 48, NY = 48;
+    static constexpr int32 RebaseRows = 16;
     static constexpr double TileCm = 10000;
     int64 TerrainCentreRow = TNumericLimits<int64>::Min(), TerrainBaseRow = TNumericLimits<int64>::Min();
     int64 TerrainRowsRecycled = 0, TerrainRebases = 0;
@@ -166,9 +183,24 @@ private:
     UCWalkSpike::FFrameTracker Frames;
     UCWalkSpike::FDelayChannel ChannelA, ChannelB;
     UCWalkSpike::FObserver ObserverA, ObserverB;
-    struct FTruth { UCWalkSpike::EFrame Frame; uint32 Epoch; FVector Local; double Yaw; };
+    UCWalkSpike::FObserver ObserverH; // channel A's samples, Hermite interpolation with the samples' velocities
+    struct FTruth { UCWalkSpike::EFrame Frame; uint32 Epoch; uint32 Gen; double T; FVector Local; double Yaw; };
     TArray<FTruth> Truth; // by tick
-    TArray<double> ErrA, ErrASamples, ErrB, YawErrA, Root, Stream, Wall, Game, Render, Gpu;
+    /** The sender's pose at time T, from the ticks around it (interpolated within one frame, epoch and generation). */
+    bool TruthAt(double T, FTruth& Out) const;
+    TArray<int64> Teleports;   // ticks at which the pose jumped (the discontinuity generation incremented)
+    uint32 Gen = 0;
+    FVector PrevWorld = FVector::ZeroVector;
+    /** The motion clock of this tick (T0, freezing). */
+    double MotionT() const;
+    double ShownMotionT = -1;  // freezing: the motion time last shown, and the tick it jumped there
+    int64 PoseJumpTick = -100000;
+    // Steering one tick late (Inject "order").
+    double PendingYaw = 0;
+    FVector PendingInput = FVector::ZeroVector;
+    bool bPendingRun = false, bHavePending = false;
+    // Observer errors: continuous traversal, and the display ticks next to a setup teleport (kept apart).
+    TArray<double> ErrA, ErrASamples, ErrB, YawErrA, ErrH, ErrHSamples, ErrTeleportA, ErrTeleportH, Root, Stream, Wall, Game, Render, Gpu;
     int32 ObsErrorTicks = 0;
 
     FString TicksCsv, FramesCsv;
