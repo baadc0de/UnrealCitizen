@@ -10,7 +10,7 @@ rotation, gravity or atmosphere, no frames, orbits, landing areas or object-cont
 runs on synthetic planet data, which becomes the first step toward the generator.
 
 **First pass: accepted as a reference** (owner, 2026-11-29). The Hurston spike near Lorville (`docs/pu/planet-data.md`,
-branch `wp/N7-planet-data`) reconstructed nothing. The game generates its surfaces at run time: a procedural evaluator
+#78) reconstructed nothing. The game generates its surfaces at run time: a procedural evaluator
 works from a seed over authored layers (a coarse global elevation map, ecosystem tiles, ground layers, local modifiers),
 and no metre-scale surface is stored. Its Lorville elevation sample shows what a planet in Star Citizen's style looks
 like and is a fine reference for UnrealCitizen's generator. **It is not used directly.** That pass already identifies
@@ -49,3 +49,8 @@ presets), so the remaining scope below starts from it.
 One biome's surface material set and ground-cover kit exported from the archive into `./out/` and shown in the viewer or
 listed with its parameters, with the commands to reproduce it, or a documented reason why the data is not in the
 archive.
+
+First pass (#78, under the original brief, whose verification was a height sample grid for one region): [spike results
+and reproduction commands](../pu/planet-data.md), including the Lorville elevation grid, its registration against
+shipped positions and the limits on touchdown accuracy. Its tools (`scviewer p4k-member`, `scviewer planet-grid` and
+the StarBreaker elevation reader) stay available for reference.

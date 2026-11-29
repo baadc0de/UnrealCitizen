@@ -103,7 +103,7 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
 | Function | Contract |
 | --- | --- |
 | `uc_get_api` | Stable bootstrap export; negotiates function-table size and capabilities. |
-| `uc_create` | Opaque live or offline session; validates simulation pack and rules identities; copies config. |
+| `uc_create`, `uc_create_with_pack` | Create live or offline sessions with the toy content or a supplied versioned pack. Validate rules and configured content identity before admission. [Simulation pack v1](pu/simulation-pack.md) |
 | `uc_connect` | Starts asynchronous admission; negotiated wire, rules and content identities reported through status. |
 | `uc_submit` | Non-blocking batch admission with per-command status; accepted records copied before return. |
 | `uc_read` | Copies one coherent publication since a cursor into Unreal-owned buffers. Too small: returns sizes, advances nothing. Cursor expired: resync with a full baseline. |
@@ -164,7 +164,9 @@ final disposition (adopt, replace or defer, with the evidence) at the Phase 0 ex
 | 20 Hz sends | Orrery D16 | Uplink budget; whether quantum and parked states need any rate | provisional (general) |
 | 128 m interest cells | `orrery_protocol/src/cell.rs:58` | Sized for a 1 km arena; ships cross a cell in under a second; **owner expects this to be the hardest fit** | provisional (named) |
 | 27-cell neighbourhood, 24 high-rate entities, 1–4 Hz proxies | `orrery_spatial/src/config.rs:40-46` | Interest at station, space and planet scales | provisional (general) |
-| Lease TTL 10 s; rollback window 150 ms | `orrery_persistd/src/lease.rs:25,38` | Pilot disconnect during descent | owner |
+| Strong lease TTL 10 s = 600 simulation ticks at 60 Hz, expires at the start of the deadline tick | `orrery_persistd/src/lease.rs` (`LEASE_TTL_MS`), N5a `uc-rules/src/grants.rs` | Pilot disconnect during descent, pad recovery, duration of seated play | provisional (N5a) |
+| Weak competing-unpark refuse window 150 ms (9 ticks), parked strong-owner grace 3 TTLs (30 s), heartbeat 2.5 s | Orrery `lease.rs` (`CLAIM_HERD_DAMPER_MS`, `STRONG_PARK_GRACE_MS`), ADR 0007 | N5a uses non-stealable strong grants until release/expiry. Expiry permits immediate competition with a fresh fence. Contact-group authority and lease renewal need separate review. | deferred (N5a), no timer implemented for these three values |
+| Registrar delivery delay in ticks, minimum one seal even for zero delay. Shared pending capacity 128 (N1 queue bound) | New N5a test transport, `ucsim/src/registrar.rs` | Vary delay and contention across PIE sessions | provisional (N5a) |
 | ≤ 1 Mbit/s uplink per player | Orrery P1 criterion | Minimum player connection | owner |
 | Mesh ≤ 8, interest mesh ≤ 32, field host above | Orrery D6 | Crowd cap per hub | owner |
 | 4 hot entities, 10 diff records/s per player, 260 B | `docs/09-services-and-ops.md:317` | Replaced by the 5 s checkpoint model | replaced |
@@ -176,6 +178,11 @@ final disposition (adopt, replace or defer, with the evidence) at the Phase 0 ex
 | Nearest quantum, ties away from zero; integer tick interval 16,666,666 ns | `orrery_core/src/{quantize,executor}.rs` | Contact precision and measured scheduler drift | provisional (N1a) |
 | ChaCha8 seeded by 32-byte keyed BLAKE3 of 8-byte entity and 8-byte tick (little-endian); 32-byte canonical BLAKE3 state hash | `orrery_core/src/{rng,ruleset}.rs` | Windows/Linux replay gate | provisional (N1a) |
 | `overflow-checks = false` for canonical crates in dev and release (inherited by test and bench) | ADR 0043 (f)(1–2) | The behaviour probe in uc-core must wrap in both profiles. The toy declares overflow noncanonical. | adopted for N2 |
+
+N5a reserves zero for a vacant holder, root frame, absent secondary fence and an unseen resource epoch. An
+actor starts walking at pose epoch one. Both fences advance by one per ownership or membership transition.
+These are new provisional Phase 0 encoding choices. The ten-second TTL is the only adopted Orrery timing value
+in N5a. The in-memory fixture has no automatic renewal.
 
 A work package that copies Orrery code lists every constant it brings in and updates this table.
 N2 copies no Orrery code or numeric constants. The corpus command values are synthetic test inputs.

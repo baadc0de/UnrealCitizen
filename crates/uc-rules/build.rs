@@ -3,7 +3,7 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     let mut hash = blake3::Hasher::new_derive_key("UnrealCitizen canonical sources v1");
-    for package in ["uc-protocol", "uc-core", "uc-rules"] {
+    for package in ["uc-pack", "uc-protocol", "uc-core", "uc-rules"] {
         let root = PathBuf::from("..").join(package);
         let src = root.join("src");
         println!("cargo:rerun-if-changed={}", src.display());

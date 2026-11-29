@@ -1,0 +1,134 @@
+//! Drive two clients and a late observer through the negotiated C function table.
+use std::{mem::MaybeUninit, ptr};
+use ucsim::*;
+
+#[test]
+fn shared_delay_retry_stop_and_late_join_through_the_abi() {
+    unsafe {
+        let mut storage = MaybeUninit::uninit();
+        assert_eq!(
+            uc_get_api(
+                UC_ABI_VERSION,
+                size_of::<UcApi>() as u32,
+                storage.as_mut_ptr()
+            ),
+            UC_OK
+        );
+        let api = storage.assume_init();
+        assert_ne!(api.capabilities & UC_CAP_GRANTS, 0);
+        let seat = UcSeatSpec {
+            seat: 17,
+            ship: 4,
+            pilot: 1,
+            ..Default::default()
+        };
+        let mut token = 0;
+        assert_eq!((api.registrar_create)(2, &seat, 1, &mut token), UC_OK);
+        let open = |actor| {
+            let config = UcConfig {
+                registrar: token,
+                actor,
+                ..api.toy_config
+            };
+            let mut s = ptr::null_mut();
+            assert_eq!((api.create)(&config, &mut s), UC_OK);
+            s
+        };
+        let first = open(1);
+        let second = open(2);
+        let submit = |s, id| {
+            let command = UcGrantCommand {
+                request_id: id,
+                operation: UC_CLAIM,
+                kind: UC_SEAT,
+                resource: 17,
+                ..Default::default()
+            };
+            let mut a = UcGrantAdmission::default();
+            assert_eq!((api.grant_submit)(s, &command, &mut a), UC_OK);
+            a
+        };
+        let read = |s, actor, id| {
+            let mut v = UcGrantView::default();
+            assert_eq!((api.grant_read)(s, UC_SEAT, 17, actor, id, &mut v), UC_OK);
+            v
+        };
+        let admission = submit(first, 1);
+        assert_eq!(submit(first, 1), admission);
+        submit(second, 1);
+        assert_eq!((api.step)(second, 1), UC_OK);
+        assert_eq!(read(first, 1, 1).terminal, 0);
+        assert_eq!((api.step)(first, 2), UC_OK);
+        let observer = open(3);
+        let won = read(observer, 1, 1);
+        assert_eq!(
+            (
+                won.holder,
+                won.terminal,
+                won.terminal_epoch,
+                won.effective_tick
+            ),
+            (1, UC_GRANTED, 1, 2)
+        );
+        assert_eq!(
+            (won.seat, won.frame, won.pose_epoch, won.movement),
+            (17, 4, 2, UC_SEATED)
+        );
+        assert_eq!(
+            (won.actor, won.request_id, won.flight_ship, won.flight_epoch),
+            (1, 1, 4, 1)
+        );
+        assert_eq!(read(second, 1, 1), won);
+        assert_eq!(read(second, 2, 1).terminal, UC_DENIED);
+        assert_eq!(submit(first, 1), admission);
+        assert_eq!(read(first, 1, 1), won);
+        for id in 2..2 + u64::from(UC_QUEUE_CAPACITY) {
+            submit(second, id);
+        }
+        let mut reply = UcGrantAdmission::default();
+        let full = UcGrantCommand {
+            operation: UC_CLAIM,
+            kind: UC_PAD,
+            resource: 9,
+            request_id: 1000,
+            ..Default::default()
+        };
+        assert_eq!((api.grant_submit)(first, &full, &mut reply), UC_FULL);
+        // Idempotency checks precede capacity checks, including conflicting reuse.
+        assert_eq!(submit(first, 1), admission);
+        let conflict = UcGrantCommand {
+            request_id: 1,
+            ..full
+        };
+        assert_eq!((api.grant_submit)(first, &conflict, &mut reply), UC_INVALID);
+        assert_eq!((api.stop)(second), UC_OK);
+        assert_eq!((api.grant_submit)(first, &full, &mut reply), UC_OK);
+        assert_eq!(read(observer, 2, 2).terminal, UC_DENIED);
+        let mut needed = 0;
+        assert_eq!(
+            (api.checkpoint)(first, ptr::null_mut(), 0, &mut needed),
+            UC_UNSUPPORTED
+        );
+        let mut legacy = UcCommand::toy();
+        legacy.header.kind = UC_CLAIM;
+        let mut a = UcAdmission::default();
+        assert_eq!((api.submit)(first, &legacy, 1, &mut a), UC_UNSUPPORTED);
+        assert_eq!((api.registrar_destroy)(token), UC_BUSY);
+        for s in [first, second, observer] {
+            assert_eq!((api.destroy)(s), UC_OK);
+        }
+        assert_eq!((api.registrar_destroy)(token), UC_OK);
+        let mut stale = ptr::null_mut();
+        assert_eq!(
+            (api.create)(
+                &UcConfig {
+                    registrar: token,
+                    actor: 1,
+                    ..api.toy_config
+                },
+                &mut stale
+            ),
+            UC_INVALID
+        );
+    }
+}

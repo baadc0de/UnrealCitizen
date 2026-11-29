@@ -4,9 +4,15 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+uc-pack = { path = "../uc-pack" }
+glam = { version = "0.34.3", default-features = false, features = ["f64", "libm", "scalar-math"] }
+libm = "=0.2.16"
 uc-core = { path = "../uc-core" }
 uc-protocol = { path = "../uc-protocol" }
 blake3 = "1.8"
 
 [build-dependencies]
 blake3 = "1.8"
+
+[dev-dependencies]
+serde_json.workspace = true

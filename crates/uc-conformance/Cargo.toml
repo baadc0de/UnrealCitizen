@@ -9,3 +9,5 @@ serde.workspace = true
 serde_json.workspace = true
 uc-core = { path = "../uc-core" }
 ucsim = { path = "../ucsim" }
+uc-rules = { path = "../uc-rules" }
+uc-pack = { path = "../uc-pack" }

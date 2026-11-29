@@ -1,6 +1,8 @@
 //! The checked-in toy input logs and per-tick witnesses for both replay targets.
 #[cfg(test)]
 mod abi_tests;
+pub mod arbitration;
+pub mod contact;
 mod compare;
 pub use compare::compare;
 use serde::Deserialize;

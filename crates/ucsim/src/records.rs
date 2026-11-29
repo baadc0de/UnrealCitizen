@@ -2,7 +2,19 @@
 use uc_core::ruleset::Ruleset;
 use uc_rules::Toy;
 
-pub const UC_ABI_VERSION: u32 = 1;
+pub const UC_ABI_VERSION: u32 = 2;
+pub const UC_CAP_GRANTS: u64 = 16;
+pub const UC_CAP_PACK: u64 = 32;
+pub const UC_SEAT: u32 = 1;
+pub const UC_DOOR: u32 = 2;
+pub const UC_PAD: u32 = 3;
+pub const UC_GARAGE: u32 = 4;
+pub const UC_FLIGHT_CONTROL: u32 = 5;
+pub const UC_CONTACT_GROUP: u32 = 6;
+pub const UC_POSE: u32 = 7;
+pub const UC_USE: u32 = 4;
+pub const UC_WALKING: u32 = 1;
+pub const UC_SEATED: u32 = 2;
 pub const UC_CAP_OFFLINE: u64 = 1;
 pub const UC_CAP_LIVE: u64 = 2;
 pub const UC_CAP_LOOPBACK: u64 = 4;
@@ -53,6 +65,9 @@ pub struct UcConfig {
     pub rules_digest: [u8; 32],
     pub pack_digest: [u8; 32],
     pub seed: [u8; 32],
+    /// Process registrar token and persistent actor. Both zero select the isolated N1 fixture.
+    pub registrar: u64,
+    pub actor: u64,
 }
 
 /// Header for one fixed-stride command. Size covers the entire UcCommand.
@@ -245,6 +260,74 @@ pub struct UcCorpusTick {
     pub receipt_hash: [u8; 32],
 }
 
+/// Immutable pack-supplied seat mapping, copied at registrar creation. Pilot is zero or one.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct UcSeatSpec {
+    pub size: u32,
+    pub version: u32,
+    pub seat: u64,
+    pub ship: u64,
+    pub pilot: u32,
+    pub reserved: u32,
+}
+
+/// Actor is bound by Config. Epoch compares against the selected resource (pose for UC_POSE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct UcGrantCommand {
+    pub size: u32,
+    pub version: u32,
+    pub operation: u32,
+    pub kind: u32,
+    pub resource: u64,
+    pub request_id: u64,
+    pub epoch: u64,
+    pub value: i64,
+}
+
+/// Immutable first admission, also returned on exact retry. All ticks use the registrar clock.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcGrantAdmission {
+    pub size: u32,
+    pub version: u32,
+    pub code: u32,
+    pub reserved: u32,
+    pub actor: u64,
+    pub request_id: u64,
+    pub tick: u64,
+    pub epoch: u64,
+    pub due_tick: u64,
+}
+
+/// One coherent registrar baseline for a resource and actor, plus the requested terminal receipt.
+/// Zero terminal means no decision yet. The receipt's effective tick and epoch survive later handoffs.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcGrantView {
+    pub size: u32,
+    pub version: u32,
+    pub movement: u32,
+    pub terminal: u32,
+    pub tick: u64,
+    pub holder: u64,
+    pub epoch: u64,
+    pub expires: u64,
+    pub value: i64,
+    pub seat: u64,
+    pub frame: u64,
+    pub pose_epoch: u64,
+    pub x_mm: i64,
+    pub effective_tick: u64,
+    pub terminal_epoch: u64,
+    /// Secondary fence carried by a granted pilot-seat claim, zero otherwise.
+    pub flight_ship: u64,
+    pub flight_epoch: u64,
+    pub actor: u64,
+    pub request_id: u64,
+}
+
 macro_rules! zero_record {
     ($($t:ty),*) => {$(
         impl Default for $t {
@@ -259,6 +342,10 @@ macro_rules! zero_record {
     )*};
 }
 zero_record!(
+    UcSeatSpec,
+    UcGrantCommand,
+    UcGrantAdmission,
+    UcGrantView,
     UcConfig,
     UcCommandHeader,
     UcAdmission,

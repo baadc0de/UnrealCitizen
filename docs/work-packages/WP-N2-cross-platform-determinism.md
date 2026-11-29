@@ -53,6 +53,10 @@ toolchain. Run the six packages' locked tests and the bot with the §3 CPU and f
 as the ordered per-tick report and stderr as build diagnostics. A final job compares the two complete reports
 and requires both positive runs and both perturbation tests to pass.
 
+The default bot run also verifies the five N5a shared-registrar cases, exercising two sessions and an
+observer through the ABI with an injected tick schedule. Their inputs and expected digests live beside
+the toy logs. See the [N5a registrar contract](WP-N5-fenced-grants.md#n5a-registrar-contract).
+
 ## Out of scope
 
 Networking, persistence, Unreal (WP-N1 runs the DLL half of the Replay gate, editor then packaged).

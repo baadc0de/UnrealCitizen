@@ -30,6 +30,10 @@ Phase 0 of D20; gate **Contact** (`docs/04-persistent-universe.md` §6). Depends
   discrete outcomes; geometric tolerances agreed from asset scale before the run.
 - The pack loads on Windows and in Arch with identical digests.
 
+## Rust implementation (N6a)
+
+[Pack v1, writer, loader and probe commands](../pu/simulation-pack.md). The ignored live test uses the vehicle and environment selected by the `c2_hangar` scenario. The Windows and Arch replay workspaces share the checked-in synthetic controls. The prep hook and Unreal comparison are N6b.
+
 ## Out of scope
 
 Terrain from game data (WP-N7), networking.
