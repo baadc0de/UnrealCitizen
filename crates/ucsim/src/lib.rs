@@ -178,6 +178,8 @@ pub struct UcApi {
         out: *mut *mut UcSession,
     ) -> u32,
     pub schedule: unsafe extern "C" fn(session: *mut UcSession, out: *mut UcSchedule) -> u32,
+    pub registrar_seats:
+        unsafe extern "C" fn(token: u64, seats: *const UcSeatSpec, count: u32) -> u32,
 }
 
 /// Negotiate UC_ABI_VERSION. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
@@ -212,7 +214,9 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
                 | UC_CAP_CORPUS
                 | UC_CAP_GRANTS
                 | UC_CAP_PACK
-                | UC_CAP_SCHEDULE,
+                | UC_CAP_SCHEDULE
+                | UC_CAP_RENEW
+                | UC_CAP_SEAT_CATALOG,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,
@@ -232,6 +236,7 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
             grant_read: uc_grant_read,
             create_with_pack: uc_create_with_pack,
             schedule: uc_schedule,
+            registrar_seats: uc_registrar_seats,
         };
         unsafe {
             ptr::copy_nonoverlapping((&raw const api).cast::<u8>(), out.cast::<u8>(), size);
@@ -609,7 +614,30 @@ pub unsafe extern "C" fn uc_run_corpus(
     })
 }
 
-/// Create the process registrar and copy its immutable seat catalog. Delay is in ticks.
+// Count initialized seat records, validated before any is used.
+unsafe fn seat_catalog(
+    seats: *const UcSeatSpec,
+    count: u32,
+) -> Result<Vec<(u64, uc_rules::grants::Seat)>, u32> {
+    let mut catalog = Vec::new();
+    for spec in unsafe { input(seats, count)? } {
+        let s = unsafe { record(spec)? };
+        if s.pilot > 1 || s.reserved != 0 {
+            return Err(UC_INVALID);
+        }
+        catalog.push((
+            s.seat,
+            uc_rules::grants::Seat {
+                ship: s.ship,
+                pilot: s.pilot == 1,
+            },
+        ));
+    }
+    Ok(catalog)
+}
+
+/// Create a process registrar and copy its seat catalog. Delay is in ticks. Several registrars may
+/// live at once; each token names one.
 /// # Safety
 /// Supply count initialized seat records and a disjoint writable token.
 #[unsafe(no_mangle)]
@@ -621,22 +649,23 @@ pub unsafe extern "C" fn uc_registrar_create(
 ) -> u32 {
     guard(|| unsafe {
         write(out, 0)?;
-        let mut catalog = Vec::new();
-        for spec in input(seats, count)? {
-            let s = record(spec)?;
-            if s.pilot > 1 || s.reserved != 0 {
-                return Err(UC_INVALID);
-            }
-            catalog.push((
-                s.seat,
-                uc_rules::grants::Seat {
-                    ship: s.ship,
-                    pilot: s.pilot == 1,
-                },
-            ));
-        }
+        let catalog = seat_catalog(seats, count)?;
         write(out, registrar::create(delay_ticks, catalog)?)
     })
+}
+
+/// Add seat mappings to a live registrar (Phase 0: game instances register a ship's seats as it is
+/// placed). The same mapping again succeeds. A zero id or ship, or a different mapping for a known
+/// seat, returns UC_INVALID and adds none of the batch.
+/// # Safety
+/// Supply count initialized seat records.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_registrar_seats(
+    token: u64,
+    seats: *const UcSeatSpec,
+    count: u32,
+) -> u32 {
+    guard(|| unsafe { registrar::add_seats(token, seat_catalog(seats, count)?) })
 }
 
 /// Retire the registrar after all attached sessions are destroyed. UC_BUSY leaves it live.
@@ -708,7 +737,7 @@ const _: () = {
     assert!(size_of::<UcStatus>() == 72);
     assert!(size_of::<UcSendSample>() == 32);
     assert!(size_of::<UcCorpusTick>() == 80);
-    assert!(size_of::<UcApi>() == 288);
+    assert!(size_of::<UcApi>() == 296);
     assert!(size_of::<UcSchedule>() == 72);
     assert!(std::mem::offset_of!(UcApi, create) == 144);
     assert!(std::mem::offset_of!(UcCommandHeader, entity) == 16);

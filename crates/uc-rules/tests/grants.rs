@@ -150,3 +150,90 @@ fn passenger_has_no_control_and_reserved_claim_cannot_be_acquired() {
         assert!(!g.decide(request(1, id, target, 0, Action::Claim)).granted);
     }
 }
+
+#[test]
+fn the_holder_renews_with_its_fence_and_a_pilot_renewal_keeps_flight_control() {
+    let mut g = Grants::new([(
+        7,
+        Seat {
+            ship: 9,
+            pilot: true,
+        },
+    )])
+    .unwrap();
+    g.advance(10);
+    assert!(g.decide(request(1, 1, SEAT, 0, Action::Claim)).granted);
+    assert_eq!(g.lease(SEAT).expires, 10 + TTL_TICKS);
+    // Half a lease later the holder renews: the expiry moves, the fences do not.
+    g.advance(10 + TTL_TICKS / 2);
+    let renewed = g.decide(request(1, 2, SEAT, 1, Action::Renew));
+    assert!(renewed.granted);
+    assert_eq!(renewed.epoch, 1);
+    assert_eq!(
+        (
+            g.lease(SEAT).expires,
+            g.lease(SHIP).expires,
+            g.lease(SHIP).epoch
+        ),
+        (
+            10 + TTL_TICKS / 2 + TTL_TICKS,
+            10 + TTL_TICKS / 2 + TTL_TICKS,
+            1
+        )
+    );
+    assert_eq!(g.pose(1).epoch, 2);
+    // Not the holder, a stale fence, the flight lease alone and a pose: denied, nothing changes.
+    assert!(!g.decide(request(2, 1, SEAT, 1, Action::Renew)).granted);
+    assert!(!g.decide(request(1, 3, SEAT, 0, Action::Renew)).granted);
+    assert!(!g.decide(request(1, 4, SHIP, 1, Action::Renew)).granted);
+    assert!(
+        !g.decide(request(1, 5, Resource::Pose(1), 2, Action::Renew))
+            .granted
+    );
+    // The original lease would have expired here; the renewed one holds until its new deadline.
+    g.advance(10 + TTL_TICKS);
+    assert_eq!((g.lease(SEAT).holder, g.lease(SHIP).holder), (1, 1));
+    g.advance(10 + TTL_TICKS / 2 + TTL_TICKS);
+    assert_eq!((g.lease(SEAT).holder, g.lease(SHIP).holder), (0, 0));
+    assert_eq!(g.pose(1).mode(), Movement::Walking);
+    // An exact retry of the renewal returns its original outcome.
+    assert_eq!(g.decide(request(1, 2, SEAT, 1, Action::Renew)), renewed);
+}
+
+#[test]
+fn seats_registered_later_join_the_catalog_and_conflicts_are_refused() {
+    let mut g = Grants::new([]).unwrap();
+    assert!(!g.decide(request(1, 1, SEAT, 0, Action::Claim)).granted);
+    let pilot = Seat {
+        ship: 9,
+        pilot: true,
+    };
+    assert!(g.add_seats([(7, pilot)]));
+    // The same mapping again (a second game instance) is accepted; another ship or role for the socket is not, and a
+    // refused batch adds nothing.
+    assert!(g.add_seats([(7, pilot)]));
+    assert!(!g.add_seats([
+        (8, pilot),
+        (
+            7,
+            Seat {
+                ship: 10,
+                pilot: true
+            }
+        )
+    ]));
+    assert!(!g.add_seats([(0, pilot)]));
+    assert!(!g.add_seats([(
+        8,
+        Seat {
+            ship: 0,
+            pilot: false
+        }
+    )]));
+    assert!(g.decide(request(1, 2, SEAT, 0, Action::Claim)).granted);
+    assert!(
+        !g.decide(request(2, 1, Resource::Seat(8), 0, Action::Claim))
+            .granted
+    );
+    assert_eq!(g.lease(SHIP).holder, 1);
+}

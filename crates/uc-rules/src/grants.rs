@@ -22,6 +22,9 @@ pub enum Action {
     Release,
     /// Install a fenced actuator value, or a walking sample in frame-local mm.
     Use(i64),
+    /// The holder extends its lease by one TTL from the sealed tick under its current fence (N5b). The epoch is
+    /// unchanged. A pilot seat renews its flight-control lease with it.
+    Renew,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,7 +51,7 @@ pub struct Terminal {
     pub tick: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Seat {
     pub ship: u64,
     pub pilot: bool,
@@ -148,6 +151,24 @@ impl Grants {
         })
     }
 
+    /// Add seat mappings after creation (N5b: a game instance registers a ship's seats as the ship is placed). The
+    /// same mapping again is accepted. A zero id or ship, or another mapping for a known seat, refuses the batch.
+    pub fn add_seats(&mut self, seats: impl IntoIterator<Item = (u64, Seat)>) -> bool {
+        let mut added = BTreeMap::new();
+        for (id, seat) in seats {
+            if id == 0 || seat.ship == 0 {
+                return false;
+            }
+            let known = self.seats.get(&id).or_else(|| added.get(&id));
+            if known.is_some_and(|k| *k != seat) {
+                return false;
+            }
+            added.insert(id, seat);
+        }
+        self.seats.extend(added);
+        true
+    }
+
     pub fn tick(&self) -> u64 {
         self.tick
     }
@@ -240,6 +261,26 @@ impl Grants {
         true
     }
 
+    fn renew(&mut self, target: Resource) -> bool {
+        let Some(expires) = self.tick.checked_add(TTL_TICKS) else {
+            return false;
+        };
+        self.leases
+            .get_mut(&target)
+            .expect("occupied lease")
+            .expires = expires;
+        if let Resource::Seat(id) = target
+            && self.seats[&id].pilot
+        {
+            let ship = self.seats[&id].ship;
+            self.leases
+                .get_mut(&Resource::FlightControl(ship))
+                .expect("pilot lease")
+                .expires = expires;
+        }
+        true
+    }
+
     pub fn epoch(&self, target: Resource) -> u64 {
         match target {
             Resource::Pose(actor) => self.pose(actor).epoch,
@@ -267,6 +308,9 @@ impl Grants {
             Action::Release if !matches!(r.target, Resource::FlightControl(_)) => {
                 self.release(r.target);
                 true
+            }
+            Action::Renew if !matches!(r.target, Resource::FlightControl(_)) => {
+                self.renew(r.target)
             }
             Action::Use(value) => {
                 self.leases

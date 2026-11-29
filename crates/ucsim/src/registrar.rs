@@ -46,6 +46,7 @@ pub(crate) fn decode(actor: u64, c: UcGrantCommand) -> Result<Request, u32> {
         (UC_CLAIM, 0) => Action::Claim,
         (UC_RELEASE, 0) => Action::Release,
         (UC_USE, value) => Action::Use(value),
+        (UC_RENEW, 0) => Action::Renew,
         _ => return Err(UC_INVALID),
     };
     Ok(Request {
@@ -108,6 +109,16 @@ struct InProcess {
     state: Mutex<State>,
 }
 impl InProcess {
+    /// Phase 0 only: the test registrar learns seats as game instances place ships (N5b). Phase 2 takes the
+    /// catalog from the simulation pack.
+    fn add_seats(&self, seats: Vec<(u64, Seat)>) -> Result<(), u32> {
+        let mut s = self.state.lock().map_err(|_| UC_POISONED)?;
+        if s.rules.add_seats(seats) {
+            Ok(())
+        } else {
+            Err(UC_INVALID)
+        }
+    }
     fn try_state(&self) -> Result<MutexGuard<'_, State>, u32> {
         self.state.try_lock().map_err(|e| match e {
             TryLockError::WouldBlock => UC_BUSY,
@@ -235,53 +246,63 @@ impl Registrar for InProcess {
 }
 
 // A generation token avoids raw registrar pointers in copied C configs. The owner
-// cannot retire a token until every attached session has released its Arc.
+// cannot retire a token until every attached session has released its Arc. Several
+// registrars may live at once (N5b: the game's shared one beside a corpus run's); each
+// token names one, and tokens are never reused within the process.
 struct Process {
     generation: u64,
-    registrar: Option<Arc<dyn Registrar>>,
+    registrars: BTreeMap<u64, Arc<InProcess>>,
 }
 static PROCESS: Mutex<Process> = Mutex::new(Process {
     generation: 0,
-    registrar: None,
+    registrars: BTreeMap::new(),
 });
 
 pub(crate) fn create(delay: u32, seats: Vec<(u64, Seat)>) -> Result<u64, u32> {
     let rules = Grants::new(seats).ok_or(UC_INVALID)?;
     let mut p = PROCESS.lock().map_err(|_| UC_POISONED)?;
-    if p.registrar.is_some() {
-        return Err(UC_BUSY);
-    }
     let (tx, rx) = mpsc::sync_channel(UC_QUEUE_CAPACITY as usize);
     p.generation = p.generation.checked_add(1).ok_or(UC_INVALID)?;
-    p.registrar = Some(Arc::new(InProcess {
-        delay: delay.max(1).into(),
-        state: Mutex::new(State {
-            rules,
-            mode: None,
-            start: Instant::now(),
-            actors: BTreeSet::new(),
-            admitted: BTreeMap::new(),
-            tx,
-            rx,
-            waiting: VecDeque::new(),
-            outstanding: 0,
+    let token = p.generation;
+    p.registrars.insert(
+        token,
+        Arc::new(InProcess {
+            delay: delay.max(1).into(),
+            state: Mutex::new(State {
+                rules,
+                mode: None,
+                start: Instant::now(),
+                actors: BTreeSet::new(),
+                admitted: BTreeMap::new(),
+                tx,
+                rx,
+                waiting: VecDeque::new(),
+                outstanding: 0,
+            }),
         }),
-    }));
-    Ok(p.generation)
+    );
+    Ok(token)
 }
 
 pub(crate) fn destroy(token: u64) -> Result<(), u32> {
     let mut p = PROCESS.lock().map_err(|_| UC_POISONED)?;
-    let registrar = p
-        .registrar
-        .as_ref()
-        .filter(|_| p.generation == token)
-        .ok_or(UC_INVALID)?;
+    let registrar = p.registrars.get(&token).ok_or(UC_INVALID)?;
     if Arc::strong_count(registrar) != 1 {
         return Err(UC_BUSY);
     }
-    p.registrar = None;
+    p.registrars.remove(&token);
     Ok(())
+}
+
+pub(crate) fn add_seats(token: u64, seats: Vec<(u64, Seat)>) -> Result<(), u32> {
+    let registrar = PROCESS
+        .lock()
+        .map_err(|_| UC_POISONED)?
+        .registrars
+        .get(&token)
+        .ok_or(UC_INVALID)?
+        .clone();
+    registrar.add_seats(seats)
 }
 
 pub(crate) struct Binding {
@@ -300,12 +321,8 @@ impl Binding {
             };
         }
         let p = PROCESS.lock().map_err(|_| UC_POISONED)?;
-        let registrar = p
-            .registrar
-            .as_ref()
-            .filter(|_| p.generation == cfg.registrar)
-            .ok_or(UC_INVALID)?
-            .clone();
+        let registrar: Arc<dyn Registrar> =
+            p.registrars.get(&cfg.registrar).ok_or(UC_INVALID)?.clone();
         let origin = registrar.attach(cfg.actor, cfg.mode)?;
         Ok(Some(Self {
             registrar,

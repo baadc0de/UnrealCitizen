@@ -33,6 +33,16 @@
 
 #define UC_CAP_SCHEDULE 64
 
+/*
+ N5b: the UC_RENEW grant operation (a holder extends its lease under its fence).
+ */
+#define UC_CAP_RENEW 128
+
+/*
+ N5b: uc_registrar_seats adds seat mappings to a live registrar.
+ */
+#define UC_CAP_SEAT_CATALOG 256
+
 #define UC_SEAT 1
 
 #define UC_DOOR 2
@@ -48,6 +58,8 @@
 #define UC_POSE 7
 
 #define UC_USE 4
+
+#define UC_RENEW 5
 
 #define UC_WALKING 1
 
@@ -344,7 +356,7 @@ typedef struct UcCorpusTick {
 } UcCorpusTick;
 
 /*
- Immutable pack-supplied seat mapping, copied at registrar creation. Pilot is zero or one.
+ Pack-supplied seat mapping, copied at registrar creation or added later with uc_registrar_seats. Pilot is zero or one.
  */
 typedef struct UcSeatSpec {
   uint32_t size;
@@ -485,6 +497,7 @@ typedef struct UcApi {
                                uint32_t len,
                                struct UcSession **out);
   uint32_t (*schedule)(struct UcSession *session, struct UcSchedule *out);
+  uint32_t (*registrar_seats)(uint64_t token, const struct UcSeatSpec *seats, uint32_t count);
 } UcApi;
 
 #ifdef __cplusplus
@@ -659,7 +672,8 @@ uint32_t uc_run_corpus(struct UcSession *session,
                        uint32_t capacity);
 
 /*
- Create the process registrar and copy its immutable seat catalog. Delay is in ticks.
+ Create a process registrar and copy its seat catalog. Delay is in ticks. Several registrars may
+ live at once; each token names one.
  # Safety
  Supply count initialized seat records and a disjoint writable token.
  */
@@ -667,6 +681,15 @@ uint32_t uc_registrar_create(uint32_t delay_ticks,
                              const struct UcSeatSpec *seats,
                              uint32_t count,
                              uint64_t *out);
+
+/*
+ Add seat mappings to a live registrar (Phase 0: game instances register a ship's seats as it is
+ placed). The same mapping again succeeds. A zero id or ship, or a different mapping for a known
+ seat, returns UC_INVALID and adds none of the batch.
+ # Safety
+ Supply count initialized seat records.
+ */
+uint32_t uc_registrar_seats(uint64_t token, const struct UcSeatSpec *seats, uint32_t count);
 
 /*
  Retire the registrar after all attached sessions are destroyed. UC_BUSY leaves it live.
