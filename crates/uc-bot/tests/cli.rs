@@ -2,6 +2,31 @@
 use std::process::Command;
 
 #[test]
+fn default_run_includes_shared_registrar_traces() {
+    let run = Command::new(env!("CARGO_BIN_EXE_uc-bot")).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report = String::from_utf8(run.stdout).unwrap();
+    for name in [
+        "race-seat",
+        "race-pad",
+        "race-garage",
+        "dropped-ack",
+        "stale-handoff",
+    ] {
+        assert!(
+            report
+                .lines()
+                .any(|line| line.starts_with(&format!("{name} 1 "))),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn negative_control_exits_unsuccessfully_with_a_localized_difference() {
     let output = Command::new(env!("CARGO_BIN_EXE_uc-bot"))
         .arg("--perturbed")

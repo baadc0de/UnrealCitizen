@@ -30,7 +30,17 @@ fn run() -> Result<(), String> {
     if args.is_empty() && !golden.is_empty() {
         return Err(format!("unplayed cases: {:?}", golden.keys()));
     }
-    println!("PASS {} cases {total} ticks", cases.len());
+    let mut count = cases.len();
+    if args.is_empty() {
+        for (name, rows) in uc_conformance::arbitration::verify()? {
+            count += 1;
+            total += rows.len();
+            for (tick, state, receipts) in rows {
+                println!("{name} {tick} {state} {receipts}");
+            }
+        }
+    }
+    println!("PASS {count} cases {total} ticks");
     Ok(())
 }
 

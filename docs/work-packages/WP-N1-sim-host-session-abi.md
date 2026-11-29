@@ -69,6 +69,10 @@ pack, seed, tick, event watermark, canonical bodies, pending commands and admiss
 
 The [§4 register](../04-persistent-universe.md#4-orrery-code-and-its-assumptions) lists the provisional constants and their source files.
 
+N5a bumps the function table to ABI v2. The N1a contract above applies to the zero-registrar toy
+configuration. Shared sessions use the grant commands and registrar clock described in the
+[N5a registrar contract](WP-N5-fenced-grants.md#n5a-registrar-contract).
+
 ## Tests (failing first)
 
 - Rust: ABI round trips, buffer-too-small and cursor-expiry behaviour, receipts, panic poisoning, checkpoint/restore

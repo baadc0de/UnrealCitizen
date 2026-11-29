@@ -1,0 +1,63 @@
+[
+  {
+    "name": "race-seat", "kind": "seat",
+    "rounds": [
+      [
+        {"actor": 2, "id": 1, "op": "claim", "epoch": 0, "outcome": "granted", "terminal_epoch": 1, "effective_tick": 1},
+        {"actor": 1, "id": 1, "op": "claim", "epoch": 0, "outcome": "denied", "terminal_epoch": 1, "effective_tick": 1}
+      ]
+    ]
+  },
+  {
+    "name": "race-pad", "kind": "pad",
+    "rounds": [
+      [
+        {"actor": 2, "id": 1, "op": "claim", "epoch": 0, "outcome": "granted", "terminal_epoch": 1, "effective_tick": 1},
+        {"actor": 1, "id": 1, "op": "claim", "epoch": 0, "outcome": "denied", "terminal_epoch": 1, "effective_tick": 1}
+      ]
+    ]
+  },
+  {
+    "name": "race-garage", "kind": "garage",
+    "rounds": [
+      [
+        {"actor": 2, "id": 1, "op": "claim", "epoch": 0, "outcome": "granted", "terminal_epoch": 1, "effective_tick": 1},
+        {"actor": 1, "id": 1, "op": "claim", "epoch": 0, "outcome": "denied", "terminal_epoch": 1, "effective_tick": 1}
+      ]
+    ]
+  },
+  {
+    "name": "dropped-ack", "kind": "door",
+    "rounds": [
+      [
+        {"actor": 1, "id": 1, "op": "claim", "epoch": 0, "outcome": "granted", "terminal_epoch": 1, "effective_tick": 1, "drop_ack": true}
+      ],
+      [
+        {"actor": 1, "id": 2, "op": "release", "epoch": 1, "outcome": "granted", "terminal_epoch": 2, "effective_tick": 2}
+      ],
+      [
+        {"actor": 2, "id": 1, "op": "claim", "epoch": 2, "outcome": "granted", "terminal_epoch": 3, "effective_tick": 3},
+        {"actor": 1, "id": 1, "op": "claim", "epoch": 0, "outcome": "granted", "terminal_epoch": 1, "effective_tick": 1}
+      ]
+    ]
+  },
+  {
+    "name": "stale-handoff", "kind": "seat",
+    "rounds": [
+      [
+        {"actor": 1, "id": 1, "op": "claim", "epoch": 0, "outcome": "granted", "terminal_epoch": 1, "effective_tick": 1}
+      ],
+      [
+        {"actor": 1, "id": 2, "op": "use", "epoch": 1, "outcome": "granted", "terminal_epoch": 1, "effective_tick": 2, "target": "flight", "value": 44},
+        {"actor": 1, "id": 3, "op": "release", "epoch": 1, "outcome": "granted", "terminal_epoch": 2, "effective_tick": 2}
+      ],
+      [
+        {"actor": 2, "id": 1, "op": "claim", "epoch": 2, "outcome": "granted", "terminal_epoch": 3, "effective_tick": 3}
+      ],
+      [
+        {"actor": 1, "id": 4, "op": "use", "epoch": 1, "outcome": "denied", "terminal_epoch": 3, "effective_tick": 4, "target": "flight", "value": 99},
+        {"actor": 1, "id": 5, "op": "use", "epoch": 1, "outcome": "denied", "terminal_epoch": 3, "effective_tick": 4, "target": "pose", "value": 77}
+      ]
+    ]
+  }
+]
