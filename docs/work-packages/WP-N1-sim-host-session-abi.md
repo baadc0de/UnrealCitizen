@@ -73,6 +73,77 @@ N5a bumps the function table to ABI v2. The N1a contract above applies to the ze
 configuration. Shared sessions use the grant commands and registrar clock described in the
 [N5a registrar contract](WP-N5-fenced-grants.md#n5a-registrar-contract).
 
+N1b appends `uc_schedule` to the function table and advertises `UC_CAP_SCHEDULE`; the ABI stays v2. The new slot
+makes `UcApi` 288 bytes, and `UcSchedule` is 72 bytes. `uc_schedule` reports:
+
+- the sealed tick, and the first admissible target tick (`next_tick`, the tick after the sealed one) with its deadline;
+- the timeline origin `(origin_tick, origin_ns)`: tick T runs at `origin_ns + (T - origin_tick) × interval_ns` until
+  the next debt reset;
+- the count of debt resets.
+
+A suspension longer than the four-tick catch-up bound discards the wall-clock debt and restarts the timeline at the
+next tick. The scheduler writes the timeline while holding the host lock. `next_deadline_ns` is when `next_tick` is
+scheduled to be sealed. Admission is `UC_LATE` only once the target has actually been sealed, and the admission names
+the sealed tick. A delayed scheduler can still admit `next_tick` after that time. Offline sessions report zero deadlines and a zero
+origin.
+
+## N1b Unreal contract
+
+`game/scripts/build_ucsim.ps1` builds `ucsim.dll` the canonical way (locked, no default features,
+`x86_64-pc-windows-msvc`, `-Ctarget-cpu=x86-64`, release unless `-Debug`). It stages the DLL, its import library,
+the header and `ucsim.build.txt` in `game/Source/ThirdParty/UcSimLib`. `-CheckHeader` checks the header against cbindgen
+and the staged copy. The external module `UcSimLib` links the import library into the `UnrealCitizen` runtime module.
+UBT copies the DLL and the WP-N2/N5 corpus (`ucsim-corpus/`) beside the game binaries, so it ships with a packaged game.
+The viewer never loads it. A DLL or ABI replacement needs an editor restart.
+
+- **Session.** `UUCSimSubsystem` (a game-instance subsystem) creates one live toy session per game instance and destroys
+  it at `Deinitialize` (stop, then destroy, which joins the scheduler and the loopback sender). Commandlets and `-UCNoSim`
+  create none. Map travel keeps the session. Each PIE client owns one. `FUCSimSession` owns the handle. The game thread is
+  its only caller, so the destroy precondition holds. The session clock is estimated from the platform counter and
+  calibrated against `uc_status` at creation. Each open starts a new generation:
+  - request ids restart at one;
+  - a batch kept after a busy submit is discarded at close and at open;
+  - a deferred `/sim/wait` fails if the generation changes under it.
+- **Request history.** `FUCSimRequests` keeps the driver's batches and `/sim/submit` under one bound (8,192). At the bound
+  the oldest resolved requests go first: those with a terminal receipt, or never admitted. Unresolved requests are never
+  dropped. A history full of unresolved requests refuses new ones, and `/sim/submit` answers `history_full`.
+  A queued driver command keeps a reserved slot from the moment it is queued, so every admitted command has a record.
+  A batch held over by busy submits stops growing at `UC_QUEUE_CAPACITY`; further samples are counted as `batch_full`.
+  On `UC_RESYNC`, an admitted request whose target tick the baseline has passed lost its receipt with the skipped
+  publications. It is resolved as `outcome_unknown`, which can be evicted, and `/sim/wait` reports it as an error.
+  The first read of a session (a fresh cursor: the latest baseline) reconciles the same way, for commands submitted
+  right after the session opened whose receipts came before it. A request with an active `/sim/wait` is pinned: it is
+  not evicted, even resolved, until the wait answers. While an actor has an older command kept from a busy frame,
+  `/sim/submit` for that actor answers `UC_BUSY` without taking an id, so the kept command is admitted first.
+- **Tick hooks.** `plugins/SCBridge` adds `SCSimTickHooks.h`: a registry of `ISCSimTickHook`s and `USCSimTickSubsystem`,
+  created only in game and PIE worlds when a hook is registered. It adds two game-thread tick functions that also tick
+  while paused. *Latch* runs in `TG_PrePhysics` at high priority. Every `ASCVehicle` and every pawn depends on it,
+  together with the pawn's movement component, bound as they spawn or stream in. *Sample* runs in `TG_PostPhysics` and
+  depends on those ticks, including the character movement's deferred post-physics tick. The game registers one hook
+  that forwards to the world's game instance subsystem.
+- **Latch.** Each frame, the latch reads `uc_schedule` and records any new timeline. Tick lateness is then measured as
+  publication time minus the scheduler's deadline for that tick. Every publication since the cursor is copied into
+  reusable buffers. On `UC_TOO_SMALL` the buffers
+  grow and the read repeats. `UC_BUSY` defers the rest to the next frame. Each publication is checked for a torn view:
+  rows, `sample_tick`, entity order, epoch, the next serial, and ticks that never go back. The latch also resolves the
+  receipts of this game's requests and refreshes the `FUCSimView` view model once per publication (`OnPublication`).
+  It keeps 16 samples for display and drains the loopback sender's samples.
+- **Sample.** Records the local pawn's frame-relative pose in integer mm. The toy has no pose command, so this pose is
+  reported only. It then submits the frame's commands, including the input driver's one thrust per tick. Commands go
+  one call each, in array order, so a later command of an actor is never admitted before an earlier one.
+  Targets come from `uc_schedule`, never from elapsed time: the next tick, or the one after it when that tick's deadline
+  is within 1.5 ms. A late admission, where the scheduler sealed the tick in between, is retargeted (at most
+  twice) and admitted before the next command. A call that stays busy after 0.5 ms of retries leaves the rest for the
+  next frame.
+- **Debug view.** `AUCSimDebugActor` (`uc.Sim.Debug`, `/sim/debug`) places the two bodies at the session time two ticks
+  behind now. It interpolates linearly between the publications that bracket that time and never extrapolates.
+- **RPC.** The `/sim/*` routes are listed in [WP-H1](WP-H1-rpc-harness.md). `/sim/corpus` runs the corpus through the
+  DLL. Toy logs use `uc_run_corpus`, with the restore boundary going through `uc_checkpoint` and `uc_restore` in a fresh
+  session. Arbitration traces use the grant entry points with two clients and an observer, as `uc-conformance` does.
+  Lines are in uc-bot's format.
+- **Verification** is in `viewer/verification/WP-N1.md`: `game/scripts/sim-tests.ps1` (automation, PIE),
+  `game/scripts/rpc/sim-scheduling.ps1`, `sim-lifetime.ps1` and `sim-corpus.ps1`.
+
 ## Tests (failing first)
 
 - Rust: ABI round trips, buffer-too-small and cursor-expiry behaviour, receipts, panic poisoning, checkpoint/restore

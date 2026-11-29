@@ -1,0 +1,390 @@
+// WP-N1b: the game's side of the ucsim ABI without a world: negotiation, a live session ticking on its own scheduler and
+// joining its workers on destroy, repeated create / destroy with no surviving thread, reads that grow their buffers, a
+// cursor from another session resynchronising, the corpus through the DLL, and display interpolation.
+// PIE lifetime (repeated PIE, travel, two clients) is in UnrealCitizenEditor (UCSimPIETests.cpp).
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#include "HAL/PlatformMemory.h"
+#include "HAL/PlatformProcess.h"
+#include "HAL/PlatformTime.h"
+#include "Sim/UCSimCorpus.h"
+#include "Sim/UCSimInterp.h"
+#include "Sim/UCSimRequests.h"
+#include "Sim/UCSimSession.h"
+
+namespace
+{
+constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter;
+
+/** Wait until the live session's scheduler has published at least Ticks ticks (status), up to TimeoutS. */
+uint64 WaitTicks(FUCSimSession& S, uint64 Ticks, double TimeoutS = 5)
+{
+    const double End = FPlatformTime::Seconds() + TimeoutS;
+    UcStatus St;
+    while (FPlatformTime::Seconds() < End)
+    {
+        if (S.Status(St) == UC_OK && St.tick >= Ticks) return St.tick;
+        FPlatformProcess::SleepNoStats(0.005f);
+    }
+    return S.Status(St) == UC_OK ? St.tick : 0;
+}
+int32 SimThreads()
+{
+    int32 P = 0, S = 0;
+    UCSim::CountThreads(P, S);
+    return S;
+}
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimApiTest, "UnrealCitizen.Sim.Api", Flags)
+bool FUCSimApiTest::RunTest(const FString&)
+{
+    const UcApi* A = UCSim::Api();
+    if (!TestNotNull(TEXT("ABI v2 negotiated"), A)) return false;
+    TestEqual(TEXT("version"), A->version, uint32(UC_ABI_VERSION));
+    TestEqual(TEXT("whole table copied"), A->size, uint32(sizeof(UcApi)));
+    for (const uint64 Cap : {uint64(UC_CAP_OFFLINE), uint64(UC_CAP_LIVE), uint64(UC_CAP_LOOPBACK), uint64(UC_CAP_CORPUS)})
+        TestTrue(FString::Printf(TEXT("capability 0x%llx"), (unsigned long long)Cap), (A->capabilities & Cap) != 0);
+    TestEqual(TEXT("toy config record"), A->toy_config.size, uint32(sizeof(UcConfig)));
+    // An unknown major is refused before any record is exchanged.
+    UcApi Other;
+    TestEqual(TEXT("major 1 refused"), uc_get_api(1, sizeof(Other), &Other), uint32(UC_INCOMPATIBLE));
+    // A config with another rules digest is refused at creation.
+    UcConfig Bad = UCSim::ToyConfig(UC_OFFLINE);
+    Bad.rules_digest[0] ^= 1;
+    uint32 Code = 0;
+    TestNull(TEXT("incompatible rules refused"), FUCSimSession::Create(Bad, Code).Get());
+    TestEqual(TEXT("incompatible code"), Code, uint32(UC_INCOMPATIBLE));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimLiveTest, "UnrealCitizen.Sim.Session.Live", Flags)
+bool FUCSimLiveTest::RunTest(const FString&)
+{
+    const int32 Before = SimThreads();
+    const int32 SessionsBefore = UCSim::LiveSessions();
+    uint32 Code = 0;
+    TUniquePtr<FUCSimSession> S = FUCSimSession::Create(UC_LIVE, Code);
+    if (!TestNotNull(TEXT("live session"), S.Get())) return false;
+    TestEqual(TEXT("scheduler and loopback sender started"), SimThreads(), Before + 2);
+    // The scheduler ticks without being asked: 60 Hz for a quarter of a second.
+    const uint64 Tick = WaitTicks(*S, 12);
+    TestTrue(FString::Printf(TEXT("ticked on its own (%llu)"), (unsigned long long)Tick), Tick >= 12);
+    TestTrue(TEXT("clock estimate within 5 ms"), [&] {
+        UcStatus St;
+        const uint64 Mine = S->NowNs();
+        return S->Status(St) == UC_OK && FMath::Abs(double(St.now_ns) - double(Mine)) < 5e6;
+    }());
+    // Walk the publications from the latest baseline: every successor is the next serial, one tick on.
+    FUCSimPublication P;
+    TestEqual(TEXT("baseline"), S->Read(UCSim::FreshCursor(), P), uint32(UC_OK));
+    UcCursor C = P.Header.cursor;
+    uint64 LastTick = P.Header.tick;
+    int32 Walked = 0;
+    for (int32 I = 0; I < 200 && Walked < 10; ++I)
+    {
+        const uint32 Rc = S->Read(C, P);
+        if (Rc == UC_NO_DATA || Rc == UC_BUSY)
+        {
+            FPlatformProcess::SleepNoStats(0.004f);
+            continue;
+        }
+        TestEqual(TEXT("successor"), Rc, uint32(UC_OK));
+        TestEqual(TEXT("next serial"), P.Header.cursor.serial, C.serial + 1);
+        TestEqual(TEXT("next tick"), P.Header.tick, LastTick + 1);
+        TestEqual(TEXT("two bodies"), P.Entities.Num(), 2);
+        TestEqual(TEXT("entity sampled at the tick"), P.Entities[0].sample_tick, P.Header.tick);
+        C = P.Header.cursor;
+        LastTick = P.Header.tick;
+        ++Walked;
+    }
+    TestEqual(TEXT("walked ten publications"), Walked, 10);
+    // A thrust for the next tick is admitted now and applied at its tick.
+    const uint64 Target = LastTick + 3;
+    const UcCommand Cmd = UCSim::Command(UC_THRUST, 1, 1, 1, Target, 40, S->NowNs());
+    TArray<UcAdmission> A;
+    TestEqual(TEXT("submit"), S->Submit(TConstArrayView<UcCommand>(&Cmd, 1), A), uint32(UC_OK));
+    TestEqual(TEXT("accepted"), A[0].code, uint32(UC_ACCEPTED));
+    bool bApplied = false;
+    for (int32 I = 0; I < 400 && !bApplied; ++I)
+    {
+        const uint32 Rc = S->Read(C, P);
+        if (Rc != UC_OK && Rc != UC_RESYNC)
+        {
+            FPlatformProcess::SleepNoStats(0.004f);
+            continue;
+        }
+        C = P.Header.cursor;
+        for (const UcReceipt& R : P.Receipts)
+            if (R.entity == 1 && R.request_id == 1)
+            {
+                TestEqual(TEXT("applied"), R.code, uint32(UC_APPLIED));
+                TestEqual(TEXT("at its tick"), R.tick, Target);
+                bApplied = true;
+            }
+    }
+    TestTrue(TEXT("terminal receipt seen"), bApplied);
+    S.Reset();
+    TestEqual(TEXT("workers joined on destroy"), SimThreads(), Before);
+    TestEqual(TEXT("no session left"), UCSim::LiveSessions(), SessionsBefore);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimRepeatTest, "UnrealCitizen.Sim.Session.Repeated", Flags)
+bool FUCSimRepeatTest::RunTest(const FString&)
+{
+    const int32 Before = SimThreads();
+    int32 Process0 = 0, Sim0 = 0;
+    UCSim::CountThreads(Process0, Sim0);
+    const uint64 Peak0 = FPlatformMemory::GetStats().UsedPhysical;
+    uint64 High = Peak0;
+    TSet<uint64> Epochs;
+    for (int32 I = 0; I < 40; ++I)
+    {
+        uint32 Code = 0;
+        TUniquePtr<FUCSimSession> S = FUCSimSession::Create(UC_LIVE, Code);
+        if (!TestNotNull(TEXT("session"), S.Get())) return false;
+        WaitTicks(*S, 2);
+        FUCSimPublication P;
+        TestEqual(TEXT("baseline"), S->Read(UCSim::FreshCursor(), P), uint32(UC_OK));
+        TestFalse(TEXT("a new publication epoch each time"), Epochs.Contains(P.Header.cursor.epoch));
+        Epochs.Add(P.Header.cursor.epoch);
+        // Stop is idempotent; destroy (the destructor) joins.
+        TestEqual(TEXT("stop"), S->Stop(), uint32(UC_OK));
+        TestEqual(TEXT("stop again"), S->Stop(), uint32(UC_OK));
+        S.Reset();
+        TestEqual(FString::Printf(TEXT("no worker survives session %d"), I), SimThreads(), Before);
+        High = FMath::Max(High, uint64(FPlatformMemory::GetStats().UsedPhysical));
+    }
+    int32 Process1 = 0, Sim1 = 0;
+    UCSim::CountThreads(Process1, Sim1);
+    AddInfo(FString::Printf(TEXT("UCSIM_REPEAT sessions=40 threads %d -> %d ucsim %d -> %d used_mb %.1f high_mb %.1f"), Process0, Process1, Sim0, Sim1,
+                            double(Peak0) / 1048576.0, double(High) / 1048576.0));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimReadTest, "UnrealCitizen.Sim.Session.ReadBuffers", Flags)
+bool FUCSimReadTest::RunTest(const FString&)
+{
+    uint32 Code = 0;
+    TUniquePtr<FUCSimSession> A = FUCSimSession::Create(UC_OFFLINE, Code);
+    TUniquePtr<FUCSimSession> B = FUCSimSession::Create(UC_OFFLINE, Code);
+    if (!TestNotNull(TEXT("A"), A.Get()) || !TestNotNull(TEXT("B"), B.Get())) return false;
+    // Empty buffers: the first read grows them and repeats.
+    FUCSimPublication P;
+    TestEqual(TEXT("fresh read"), A->Read(UCSim::FreshCursor(), P), uint32(UC_OK));
+    TestTrue(TEXT("grew"), A->Grown > 0);
+    TestEqual(TEXT("baseline rows"), P.Entities.Num(), 2);
+    TestEqual(TEXT("tick zero"), P.Header.tick, uint64(0));
+    // Claims make receipts and events.
+    const UcCommand Claims[2] = {UCSim::Command(UC_CLAIM, 2, 1, 1, 1), UCSim::Command(UC_CLAIM, 1, 1, 1, 1)};
+    TArray<UcAdmission> Adm;
+    TestEqual(TEXT("submit"), A->Submit(Claims, Adm), uint32(UC_OK));
+    TestEqual(TEXT("step"), A->Step(1), uint32(UC_OK));
+    const UcCursor Base = P.Header.cursor;
+    TestEqual(TEXT("successor"), A->Read(Base, P), uint32(UC_OK));
+    TestEqual(TEXT("two receipts"), P.Receipts.Num(), 2);
+    TestEqual(TEXT("first claim granted"), P.Receipts[0].code, uint32(UC_GRANTED));
+    TestEqual(TEXT("second denied"), P.Receipts[1].code, uint32(UC_DENIED));
+    TestEqual(TEXT("caught up"), A->Read(P.Header.cursor, P), uint32(UC_NO_DATA));
+    // A cursor of another session resynchronises with that session's baseline.
+    FUCSimPublication Q;
+    TestEqual(TEXT("B baseline"), B->Read(UCSim::FreshCursor(), Q), uint32(UC_OK));
+    TestNotEqual(TEXT("distinct epochs"), Q.Header.cursor.epoch, Base.epoch);
+    TestEqual(TEXT("foreign cursor"), B->Read(Base, Q), uint32(UC_RESYNC));
+    TestEqual(TEXT("B's own baseline"), Q.Header.tick, uint64(0));
+    // History expiry: more steps than retained publications, then the old cursor resynchronises.
+    TestEqual(TEXT("step past history"), A->Step(UC_HISTORY_CAPACITY + 4), uint32(UC_OK));
+    TestEqual(TEXT("expired cursor"), A->Read(Base, P), uint32(UC_RESYNC));
+    TestEqual(TEXT("latest baseline"), P.Header.tick, uint64(UC_HISTORY_CAPACITY + 5));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimCorpusTest, "UnrealCitizen.Sim.Corpus", Flags)
+bool FUCSimCorpusTest::RunTest(const FString&)
+{
+    const int32 Before = UCSim::LiveSessions();
+    const FUCSimCorpusResult R = UCSimCorpus::Run(UCSimCorpus::DefaultDir());
+    for (const FString& E : R.Errors) AddError(E);
+    TestTrue(TEXT("corpus passes through the DLL"), R.bPass);
+    TestTrue(FString::Printf(TEXT("negative control named tick 2 (%s)"), *R.Perturbed), R.Perturbed.Contains(TEXT("tick=2")));
+    TestEqual(TEXT("eight cases (three toy logs, five arbitration traces)"), R.Cases, 8);
+    TestEqual(TEXT("sessions released"), UCSim::LiveSessions(), Before);
+    for (const FString& L : R.Lines) AddInfo(L);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimInterpTest, "UnrealCitizen.Sim.Interpolation", Flags)
+bool FUCSimInterpTest::RunTest(const FString&)
+{
+    TArray<FUCSimSample> H;
+    double X[2], T = 0;
+    TestFalse(TEXT("nothing to show"), UCSimInterp::At(H, 0, X, T));
+    for (uint64 Tick = 1; Tick <= 3; ++Tick)
+    {
+        FUCSimSample S;
+        S.Tick = Tick;
+        S.PublishedNs = Tick * 1000;
+        S.XMm[0] = int64(Tick) * 10;
+        S.XMm[1] = -int64(Tick) * 10;
+        H.Add(S);
+    }
+    TestTrue(TEXT("between"), UCSimInterp::At(H, 1500, X, T));
+    TestEqual(TEXT("halfway body 1"), X[0], 15.0);
+    TestEqual(TEXT("halfway body 2"), X[1], -15.0);
+    TestEqual(TEXT("fractional tick"), T, 1.5);
+    UCSimInterp::At(H, 100, X, T);
+    TestEqual(TEXT("before the oldest: the oldest"), X[0], 10.0);
+    UCSimInterp::At(H, 9000, X, T);
+    TestEqual(TEXT("after the newest: held, no extrapolation"), X[0], 30.0);
+    UCSimInterp::At(H, 2000, X, T);
+    TestEqual(TEXT("on a publication"), X[0], 20.0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimScheduleTest, "UnrealCitizen.Sim.Session.Schedule", Flags)
+bool FUCSimScheduleTest::RunTest(const FString&)
+{
+    // The scheduler's own timeline: the next tick follows the sealed one, its deadline lies on the reported origin, and
+    // a command for it is admitted and applied at that tick.
+    uint32 Code = 0;
+    TUniquePtr<FUCSimSession> S = FUCSimSession::Create(UC_LIVE, Code);
+    if (!TestNotNull(TEXT("live session"), S.Get())) return false;
+    WaitTicks(*S, 6);
+    UcSchedule Sch;
+    TestEqual(TEXT("schedule"), S->Schedule(Sch), uint32(UC_OK));
+    TestEqual(TEXT("next after sealed"), Sch.next_tick, Sch.sealed_tick + 1);
+    TestEqual(TEXT("interval"), Sch.interval_ns, UCSim::TickNanos);
+    TestEqual(TEXT("deadline on the timeline"), Sch.next_deadline_ns, Sch.origin_ns + (Sch.next_tick - Sch.origin_tick) * Sch.interval_ns);
+    TestEqual(TEXT("no debt discarded"), Sch.debt_resets, uint64(0));
+    const uint64 Target = Sch.next_deadline_ns > S->NowNs() + 1500000 ? Sch.next_tick : Sch.next_tick + 1;
+    const UcCommand Cmd = UCSim::Command(UC_THRUST, 1, 1, 1, Target, 3, S->NowNs());
+    TArray<UcAdmission> A;
+    TestEqual(TEXT("submit"), S->Submit(TConstArrayView<UcCommand>(&Cmd, 1), A), uint32(UC_OK));
+    TestEqual(TEXT("admitted for the reported tick"), A[0].code, uint32(UC_ACCEPTED));
+    uint32 Code2 = 0;
+    TUniquePtr<FUCSimSession> Off = FUCSimSession::Create(UC_OFFLINE, Code2);
+    UcSchedule O;
+    TestEqual(TEXT("offline schedule"), Off->Schedule(O), uint32(UC_OK));
+    TestEqual(TEXT("offline: no deadline"), O.next_deadline_ns, uint64(0));
+    TestEqual(TEXT("offline: next tick"), O.next_tick, uint64(1));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimRequestRetentionTest, "UnrealCitizen.Sim.RequestRetention", Flags)
+bool FUCSimRequestRetentionTest::RunTest(const FString&)
+{
+    // One bounded policy for every submission path: the oldest resolved go first; unresolved ones are kept, and a full
+    // history of them refuses the next.
+    FUCSimRequests R(8);
+    for (uint64 I = 1; I <= 40; ++I)
+    {
+        FUCSimRequest* Q = R.Add({1, I});
+        if (!TestNotNull(FString::Printf(TEXT("room for resolved history %llu"), (unsigned long long)I), Q)) return false;
+        Q->Admission = UC_ACCEPTED;
+        Q->Terminals = 1; // resolved
+        TestTrue(TEXT("bounded"), R.Num() <= 8);
+    }
+    TestNotNull(TEXT("the newest kept"), R.Find({1, 40}));
+    TestNull(TEXT("the oldest evicted"), R.Find({1, 1}));
+    // Unresolved requests are never evicted.
+    FUCSimRequests U(4);
+    for (uint64 I = 1; I <= 4; ++I) U.Add({2, I})->Admission = UC_ACCEPTED;
+    TestFalse(TEXT("full of unresolved: no room"), U.MakeRoom());
+    TestNull(TEXT("refused"), U.Add({2, 5}));
+    for (uint64 I = 1; I <= 4; ++I) TestNotNull(TEXT("unresolved kept"), U.Find({2, I}));
+    U.Find({2, 2})->Terminals = 1; // one resolves
+    FUCSimRequest* Next = U.Add({2, 5});
+    TestNotNull(TEXT("room once one resolved"), Next);
+    TestNull(TEXT("the resolved one made room"), U.Find({2, 2}));
+    TestNotNull(TEXT("the older unresolved kept"), U.Find({2, 1}));
+    // A request that was not admitted is resolved too.
+    FUCSimRequests N(1);
+    N.Add({1, 1})->Admission = UC_LATE;
+    TestNotNull(TEXT("an unadmitted request makes room"), N.Add({1, 2}));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimOrderedSubmitTest, "UnrealCitizen.Sim.Session.OrderedSubmit", Flags)
+bool FUCSimOrderedSubmitTest::RunTest(const FString&)
+{
+    // A batch with an older late command and a newer admissible one for the same actor. Submitted as one batch, the newer
+    // command raises the actor's watermark and the older one's retry is a duplicate. Submitted in order, the late one is
+    // retargeted and admitted first.
+    auto Batch = [] {
+        return TArray<UcCommand>{UCSim::Command(UC_THRUST, 1, 1, 1, 1, 5), UCSim::Command(UC_THRUST, 1, 2, 2, 10, 6)};
+    };
+    uint32 Code = 0;
+    TUniquePtr<FUCSimSession> Control = FUCSimSession::Create(UC_OFFLINE, Code);
+    TUniquePtr<FUCSimSession> S = FUCSimSession::Create(UC_OFFLINE, Code);
+    if (!TestNotNull(TEXT("sessions"), Control.Get()) || !TestNotNull(TEXT("sessions"), S.Get())) return false;
+    TestEqual(TEXT("seal three ticks"), Control->Step(3), uint32(UC_OK));
+    TestEqual(TEXT("seal three ticks"), S->Step(3), uint32(UC_OK));
+    TArray<UcCommand> C = Batch();
+    TArray<UcAdmission> A;
+    TestEqual(TEXT("control batch"), Control->Submit(C, A), uint32(UC_OK));
+    TestEqual(TEXT("control: the older is late"), A[0].code, uint32(UC_LATE));
+    TestEqual(TEXT("control: the newer is admitted"), A[1].code, uint32(UC_ACCEPTED));
+    C[0].header.target_tick = 4;
+    TestEqual(TEXT("control retry"), Control->Submit(TConstArrayView<UcCommand>(&C[0], 1), A), uint32(UC_OK));
+    TestEqual(TEXT("control: the retry is now a duplicate"), A[0].code, uint32(UC_DUPLICATE));
+    TArray<UcCommand> D = Batch();
+    uint32 Rc = 0;
+    int32 Retargeted = 0;
+    const int32 Done = S->SubmitInOrder(D, A, [&S] {
+        UcSchedule Sch;
+        return S->Schedule(Sch) == UC_OK ? Sch.next_tick : 0;
+    }, Rc, Retargeted);
+    TestEqual(TEXT("both submitted"), Done, 2);
+    TestEqual(TEXT("call code"), Rc, uint32(UC_OK));
+    TestEqual(TEXT("one retarget"), Retargeted, 1);
+    TestEqual(TEXT("the older admitted"), A[0].code, uint32(UC_ACCEPTED));
+    TestEqual(TEXT("at the next tick"), D[0].header.target_tick, uint64(4));
+    TestEqual(TEXT("the newer admitted after it"), A[1].code, uint32(UC_ACCEPTED));
+    // Both apply: the older at tick 4, the newer at tick 10.
+    TestEqual(TEXT("step"), S->Step(7), uint32(UC_OK));
+    UcStatus St;
+    TestEqual(TEXT("status"), S->Status(St), uint32(UC_OK));
+    TestEqual(TEXT("nothing pending"), St.pending, uint32(0));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimRequestReserveTest, "UnrealCitizen.Sim.RequestReserve", Flags)
+bool FUCSimRequestReserveTest::RunTest(const FString&)
+{
+    // Room for a whole queued batch: resolved requests are evicted for it, unresolved ones limit it.
+    FUCSimRequests R(8);
+    for (uint64 I = 1; I <= 5; ++I) R.Add({1, I})->Admission = UC_ACCEPTED; // unresolved
+    TestTrue(TEXT("three more fit"), R.MakeRoom(3));
+    TestFalse(TEXT("four do not"), R.MakeRoom(4));
+    R.Find({1, 1})->Terminals = 1;
+    R.Find({1, 2})->Terminals = 1;
+    TestTrue(TEXT("five fit once two resolved"), R.MakeRoom(5));
+    TestEqual(TEXT("the two resolved evicted for them"), R.Num(), 3);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimRequestPinnedTest, "UnrealCitizen.Sim.RequestPinned", Flags)
+bool FUCSimRequestPinnedTest::RunTest(const FString&)
+{
+    // A resolved request a waiter holds is not evicted at capacity; the next oldest resolved one goes instead.
+    FUCSimRequests R(3);
+    for (uint64 I = 1; I <= 3; ++I)
+    {
+        FUCSimRequest* Q = R.Add({1, I});
+        Q->Admission = UC_ACCEPTED;
+        Q->Terminals = 1;
+    }
+    R.Find({1, 1})->Waiters = 1;
+    TestNotNull(TEXT("room for a fourth"), R.Add({1, 4}));
+    TestNotNull(TEXT("the pinned oldest kept"), R.Find({1, 1}));
+    TestNull(TEXT("the next oldest evicted"), R.Find({1, 2}));
+    FUCSimRequests One(1);
+    One.Add({1, 1})->Terminals = 1;
+    One.Find({1, 1})->Waiters = 1;
+    TestFalse(TEXT("a pinned record is never evicted"), One.MakeRoom());
+    One.Find({1, 1})->Waiters = 0;
+    TestTrue(TEXT("released, it can go"), One.MakeRoom());
+    return true;
+}
+#endif

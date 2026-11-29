@@ -25,6 +25,8 @@ inherit for all Rust that touches the vendored crates).
 - `game/` — the UnrealCitizen Unreal project (`UnrealCitizen.uproject`): module `UnrealCitizen` (cargo, mobiGlas,
   Ship Link, Garage, music, their RPC routes; registers them with the shell), editor module `UnrealCitizenEditor`
   (cooking, Keep as assets), `Config/Cargo`, `scripts/` (cooks, packaging). Build target `UnrealCitizenEditor`.
+  The ucsim session (WP-N1b): `Source/ThirdParty/UcSimLib` (ucsim.dll, built and staged by `game/scripts/build_ucsim.ps1`;
+  replacing it needs an editor restart), `UnrealCitizen/…/Sim/` (one session per game instance, the tick hooks, `/sim` routes).
 - `docs/` — analysis, plan, UE design, `work-packages/` briefs.
 - `scripts/` — `starbreaker.sh` (build + run vendored CLI), `glbinfo.py`.
 - `out/` — exports (gitignored). Scratch belongs in the session scratchpad.

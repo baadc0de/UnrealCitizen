@@ -9,6 +9,9 @@ public class UnrealCitizen : ModuleRules
         // File-local helpers in anonymous namespaces, as in SCBridge: no unity batching.
         bUseUnity = false;
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "SCBridge" });
+        // WP-N1b: the simulation session library (ucsim.dll, game/Source/ThirdParty/UcSimLib); public: Sim/UCSimSession.h
+        // includes its header.
+        PublicDependencyModuleNames.Add("UcSimLib");
         PrivateDependencyModuleNames.AddRange(new[] { "Json", "RenderCore", "RHI", "PhysicsCore", "Chaos", "ChaosCore", "GeometryCore", "Slate", "SlateCore", "InputCore", "ApplicationCore", "Niagara", "AudioMixer", "AudioExtensions", "Synthesis", "AssetRegistry", "XmlParser", "NiagaraShader", "StaticMeshDescription", "MeshDescription", "ImageWrapper" });
         // Read at run time from Config (FSCCargoDroneArt, FSCCargoFx, the live-spawn default fleet, the effects' settings): staged
         // with a packaged build.

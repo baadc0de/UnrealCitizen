@@ -5,6 +5,7 @@ use uc_rules::Toy;
 pub const UC_ABI_VERSION: u32 = 2;
 pub const UC_CAP_GRANTS: u64 = 16;
 pub const UC_CAP_PACK: u64 = 32;
+pub const UC_CAP_SCHEDULE: u64 = 64;
 pub const UC_SEAT: u32 = 1;
 pub const UC_DOOR: u32 = 2;
 pub const UC_PAD: u32 = 3;
@@ -237,6 +238,25 @@ pub struct UcStatus {
     pub last_tick_lateness_ns: u64,
 }
 
+/// The live scheduler's own timeline. next_deadline_ns is when next_tick is scheduled to be sealed. Admission is LATE only
+/// once a target is actually sealed (a delayed scheduler can still admit next_tick after its deadline).
+/// Tick T is scheduled at origin_ns + (T - origin_tick) * interval_ns, for T from origin_tick until the next debt reset.
+/// Offline sessions report zero deadlines and origin. Times are session-clock nanoseconds.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcSchedule {
+    pub size: u32,
+    pub version: u32,
+    pub sealed_tick: u64,
+    pub next_tick: u64,
+    pub next_deadline_ns: u64,
+    pub origin_tick: u64,
+    pub origin_ns: u64,
+    pub interval_ns: u64,
+    pub debt_resets: u64,
+    pub now_ns: u64,
+}
+
 /// One dequeued loopback message. Byte count includes the publication header and all rows.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -357,6 +377,7 @@ zero_record!(
     UcPublication,
     UcBuffers,
     UcStatus,
+    UcSchedule,
     UcSendSample,
     UcCorpusTick
 );

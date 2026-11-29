@@ -1,0 +1,60 @@
+// WP-N1b: the game's tick hook and console commands for its ucsim sessions (UCSimGame.h).
+#include "Sim/UCSimGame.h"
+#include "Sim/UCSimCorpus.h"
+#include "Sim/UCSimSubsystem.h"
+#include "SCSimTickHooks.h"
+#include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogUCSimGame, Log, All);
+
+namespace
+{
+/** Both points of a world go to its game instance's session (each PIE client's world to its own). */
+class FUCSimTickHook final : public ISCSimTickHook
+{
+public:
+    void Latch(UWorld& World, float DeltaSeconds) override
+    {
+        if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->Latch(World, DeltaSeconds);
+    }
+    void Sample(UWorld& World, float DeltaSeconds) override
+    {
+        if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->Sample(World, DeltaSeconds);
+    }
+};
+
+FAutoConsoleCommandWithWorldAndArgs GSimDebug(TEXT("uc.Sim.Debug"), TEXT("uc.Sim.Debug [1|0] [scale]: the toy session's bodies in front of the view (WP-N1b)"),
+                                             FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+                                                 if (UUCSimSubsystem* S = UUCSimSubsystem::Get(World))
+                                                     S->SetDebug(Args.IsEmpty() || Args[0] != TEXT("0"), {}, Args.Num() > 1 ? FCString::Atod(*Args[1]) : 1.0);
+                                             }));
+FAutoConsoleCommandWithWorldAndArgs GSimStall(TEXT("uc.Sim.Stall"), TEXT("uc.Sim.Stall <ms> [count] [every_s]: game-thread-only stalls (WP-N1b Scheduling gate)"),
+                                             FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+                                                 if (UUCSimSubsystem* S = UUCSimSubsystem::Get(World); S && !Args.IsEmpty())
+                                                     S->ScheduleStalls(FCString::Atod(*Args[0]), Args.Num() > 1 ? FCString::Atoi(*Args[1]) : 1,
+                                                                       Args.Num() > 2 ? FCString::Atod(*Args[2]) : 1.0);
+                                             }));
+FAutoConsoleCommand GSimCorpus(TEXT("uc.Sim.Corpus"), TEXT("uc.Sim.Corpus: the WP-N2/N5 replay corpus through ucsim.dll; logs every line (WP-N1b)"),
+                               FConsoleCommandDelegate::CreateLambda([] {
+                                   const FUCSimCorpusResult R = UCSimCorpus::Run(UCSimCorpus::DefaultDir());
+                                   for (const FString& L : R.Lines) UE_LOG(LogUCSimGame, Display, TEXT("UCSIM_CORPUS %s"), *L);
+                                   for (const FString& E : R.Errors) UE_LOG(LogUCSimGame, Error, TEXT("UCSIM_CORPUS_ERROR %s"), *E);
+                                   UE_LOG(LogUCSimGame, Display, TEXT("UCSIM_CORPUS pass=%d cases=%d ticks=%d perturbed=\"%s\" build=\"%s\""), R.bPass, R.Cases, R.Ticks, *R.Perturbed,
+                                          *R.Build);
+                               }));
+} // namespace
+
+namespace UCSimGame
+{
+void Register()
+{
+    SCSimTickHooks::Add(TEXT("UCSim"), MakeShared<FUCSimTickHook>());
+    RegisterRpc();
+}
+void Unregister()
+{
+    UnregisterRpc();
+    SCSimTickHooks::Remove(TEXT("UCSim"));
+}
+} // namespace UCSimGame

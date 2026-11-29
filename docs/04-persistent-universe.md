@@ -1,6 +1,6 @@
 # Persistent universe — architecture and plan
 
-Status: **Phase 0 in progress** (2026-11-29). WP-N1a implements the local Rust simulation session. Decision record: D20 in `docs/02-implementation-plan.md`. Phase 0 work
+Status: **Phase 0 in progress** (2026-11-29). WP-N1a implements the local Rust simulation session; WP-N1b runs it in the UnrealCitizen game (`viewer/verification/WP-N1.md`). Decision record: D20 in `docs/02-implementation-plan.md`. Phase 0 work
 packages: WP-N1 … WP-N7 (`docs/work-packages/`).
 
 UnrealCitizen pivots from a single-player game to a **multiplayer persistent universe (PU)**. Parts of the owner's
@@ -117,6 +117,7 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
 | `uc_submit` | Non-blocking batch admission with per-command status; accepted records copied before return. |
 | `uc_read` | Copies one coherent publication since a cursor into Unreal-owned buffers. Too small: returns sizes, advances nothing. Cursor expired: resync with a full baseline. |
 | `uc_status` | Connection, tick, lease state, queue pressure, publication age, terminal error. |
+| `uc_schedule` | The live scheduler's timeline: sealed and next admissible tick, its deadline, the origin since the last discarded debt (N1b). |
 | `uc_stop` / `uc_destroy` | Stop is idempotent under saturation; destroy completes after readers detach and workers join. |
 | offline `uc_step` / `uc_checkpoint` / `uc_restore` | Exclusive, serialized offline ownership for tests and replay. |
 
@@ -131,7 +132,7 @@ into UObjects, Unreal mutating sim state, Chaos answering a canonical query, Unr
 allocators, or native C layout used as a signed network format.
 
 **Clock and frame.** One Rust scheduler owns ticks; transport has its own send deadlines; stale-input expiry, bounded
-catch-up and lease loss after suspension are defined. No fixed latency promise. Two tick hooks: latch one publication in
+catch-up and lease loss after suspension are defined. No fixed latency promise. Live deadlines sleep on the high-resolution timer, independent of the process's system timer resolution (N1b). Two tick hooks: latch one publication in
 `TG_PrePhysics` ahead of vehicle, seat, lift and character movement; sample the final frame-relative capsule pose in
 `TG_PostPhysics`, before the camera manager updates (`Engine/Source/Runtime/Engine/Private/LevelTick.cpp:1752-1849`).
 

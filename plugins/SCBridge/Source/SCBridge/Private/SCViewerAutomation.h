@@ -12,12 +12,37 @@
 #include "HAL/IConsoleManager.h"
 
 class USCViewerSubsystem;
+class UWorld;
 class FSCPathTracerProbe;
+
+/** Resolves, at each invocation of an sc.* command, the viewer it is for: the game instance of the world the console ran
+ *  it in, else the game viewport's world, else the newest live viewer. */
+struct FSCAutomationTarget
+{
+    USCViewerSubsystem* Get() const;
+    bool IsValid() const { return Get() != nullptr; }
+    USCViewerSubsystem* operator->() const { return Get(); }
+};
+
+/** The process-wide sc.* command set and the automation instances using it. */
+namespace SCViewerAutomationCommands
+{
+/** Count a user; true when the commands were already registered by an earlier one. */
+SCBRIDGE_API bool Acquire(USCViewerSubsystem& Owner);
+/** The last user unregisters them. */
+SCBRIDGE_API void Release(USCViewerSubsystem* Owner);
+SCBRIDGE_API int32 Users();
+/** The viewer a command run in World acts on. */
+SCBRIDGE_API USCViewerSubsystem* Resolve(UWorld* World);
+} // namespace SCViewerAutomationCommands
 
 class FSCViewerAutomation
 {
 public:
     explicit FSCViewerAutomation(USCViewerSubsystem& InOwner);
+    ~FSCViewerAutomation();
+    /** Register a command in the process-wide set; it runs with the invoking world set for FSCAutomationTarget. */
+    static void AddCommand(const TCHAR* Name, const TCHAR* Help, TFunction<void(const TArray<FString>&)> Body);
     void Tick();
     /** A -SCScript route that has not started is ended (its ship is not coming: the -SCLoad queue, or the scene's owner,
      *  ended without one). */
@@ -41,7 +66,7 @@ private:
     FString Camera, FlyView;
     bool bQuit = false, bQueued = false, bAllSucceeded = true, bCameraApplied = false, bWaiting = false;
     double Hold = 0, NextAt = 0;
-    TArray<TUniquePtr<FAutoConsoleCommand>> Commands;
+    bool bCommandUser = false; // counted in SCViewerAutomationCommands
     // -SCScript runner
     TArray<FStep> Script;
     int32 StepIndex = INDEX_NONE; // INDEX_NONE: not started; Script.Num(): done

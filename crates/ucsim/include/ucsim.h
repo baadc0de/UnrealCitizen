@@ -31,6 +31,8 @@
 
 #define UC_CAP_PACK 32
 
+#define UC_CAP_SCHEDULE 64
+
 #define UC_SEAT 1
 
 #define UC_DOOR 2
@@ -412,6 +414,25 @@ typedef struct UcGrantView {
 } UcGrantView;
 
 /*
+ The live scheduler's own timeline. next_deadline_ns is when next_tick is scheduled to be sealed. Admission is LATE only
+ once a target is actually sealed (a delayed scheduler can still admit next_tick after its deadline).
+ Tick T is scheduled at origin_ns + (T - origin_tick) * interval_ns, for T from origin_tick until the next debt reset.
+ Offline sessions report zero deadlines and origin. Times are session-clock nanoseconds.
+ */
+typedef struct UcSchedule {
+  uint32_t size;
+  uint32_t version;
+  uint64_t sealed_tick;
+  uint64_t next_tick;
+  uint64_t next_deadline_ns;
+  uint64_t origin_tick;
+  uint64_t origin_ns;
+  uint64_t interval_ns;
+  uint64_t debt_resets;
+  uint64_t now_ns;
+} UcSchedule;
+
+/*
  Negotiated bootstrap prefix followed by complete function pointer slots in declaration order.
  */
 typedef struct UcApi {
@@ -463,6 +484,7 @@ typedef struct UcApi {
                                const uint8_t *bytes,
                                uint32_t len,
                                struct UcSession **out);
+  uint32_t (*schedule)(struct UcSession *session, struct UcSchedule *out);
 } UcApi;
 
 #ifdef __cplusplus
@@ -547,6 +569,19 @@ uint32_t uc_read(struct UcSession *session,
  `out` must point to aligned storage exclusively writable for one `UcStatus`.
  */
 uint32_t uc_status(struct UcSession *session, struct UcStatus *out);
+
+/*
+ Read the scheduler's timeline: the sealed tick, the first admissible target tick and its deadline, and the
+ tick-to-time mapping since the last discarded wall-clock debt. next_deadline_ns is the scheduled sealing time of
+ next_tick. Admission returns UC_LATE when the target has actually been sealed, which is expected after that time
+ but not guaranteed by it: near the deadline, target a later tick. Retry UC_BUSY.
+
+ # Safety
+ Use a live handle from `uc_create`. No caller may destroy it during this call.
+ `out` must point to aligned storage exclusively writable for one `UcSchedule`.
+ */
+uint32_t uc_schedule(struct UcSession *session,
+                     struct UcSchedule *out);
 
 /*
  Stop scheduling and cancel queued requests in a final publication. Idempotent even under saturation or poison.
@@ -693,7 +728,8 @@ UCSIM_ASSERT(sizeof(struct UcBuffers) == 56, "UcBuffers size");
 UCSIM_ASSERT(sizeof(struct UcStatus) == 72, "UcStatus size");
 UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 80, "UcCorpusTick size");
-UCSIM_ASSERT(sizeof(struct UcApi) == 280, "UcApi size");
+UCSIM_ASSERT(sizeof(struct UcSchedule) == 72, "UcSchedule size");
+UCSIM_ASSERT(sizeof(struct UcApi) == 288, "UcApi size");
 UCSIM_ASSERT(offsetof(struct UcApi, create) == 144, "bootstrap prefix");
 UCSIM_ASSERT(offsetof(struct UcCommandHeader, entity) == 16, "command prefix");
 #undef UCSIM_ASSERT
