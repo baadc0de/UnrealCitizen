@@ -75,6 +75,7 @@ public:
             if (A.code != UC_ACCEPTED) O->SetStringField(TEXT("error"), FString::Printf(TEXT("not admitted: %s"), UCSim::DispositionName(A.code)));
             O->SetNumberField(TEXT("entity"), double(Entity));
             O->SetNumberField(TEXT("request_id"), double(Request));
+            O->SetNumberField(TEXT("generation"), double(S->Generation()));
             O->SetStringField(TEXT("admission"), UCSim::DispositionName(A.code));
             O->SetNumberField(TEXT("admission_tick"), double(A.tick));
             O->SetNumberField(TEXT("admitted_ns"), double(A.admitted_ns));
@@ -90,11 +91,16 @@ public:
             if (!Request && !Tick) return Reply(Fail(TEXT("request (+ entity) or tick is needed")));
             if (Request && !S->FindRequest(Entity, Request)) return Reply(Fail(TEXT("not a request of this game instance")));
             const double Start = FPlatformTime::Seconds();
+            // Tied to this session generation: after a restart the same ids name another session's requests.
+            const uint64 Generation = S->Generation();
             TWeakObjectPtr<UUCSimSubsystem> Weak = S;
             // A receipt or tick is seen at the latch of a later frame (the request was made at this one).
-            Host.Defer(TEXT("/sim/wait"), Num(B, TEXT("timeout_s"), 10), [Weak, Entity, Request, Tick, Start](bool bTimedOut) -> TSharedPtr<FJsonObject> {
+            Host.Defer(TEXT("/sim/wait"), Num(B, TEXT("timeout_s"), 10), [Weak, Entity, Request, Tick, Start, Generation](bool bTimedOut) -> TSharedPtr<FJsonObject> {
                 UUCSimSubsystem* Sim = Weak.Get();
                 if (!Sim) return Fail(TEXT("the session went away"));
+                if (Sim->Generation() != Generation)
+                    return Fail(FString::Printf(TEXT("the session was restarted (generation %llu, now %llu)"), (unsigned long long)Generation,
+                                                (unsigned long long)Sim->Generation()));
                 const FUCSimRequest* Q = Request ? Sim->FindRequest(Entity, Request) : nullptr;
                 const bool bReached = Request ? (Q && Q->Terminals > 0) : uint64(Sim->View().Tick) >= Tick;
                 if (!bReached && !bTimedOut) return nullptr;

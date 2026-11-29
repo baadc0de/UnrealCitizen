@@ -18,7 +18,6 @@ DEFINE_LOG_CATEGORY_STATIC(LogUCSimSession, Log, All);
 namespace
 {
 constexpr int32 SampleHistory = 16;
-constexpr int32 MaxRequests = 8192;
 using FReqKey = TPair<uint64, uint64>;
 
 double Percentile(const TArray<double>& Sorted, double P)
@@ -112,9 +111,15 @@ bool UUCSimSubsystem::Open()
     Terminal = 0;
     NextId[0] = NextId[1] = 0;
     DriverLastTarget = 0;
+    // A new generation: nothing of the previous session (its requests, a batch kept after a busy submit, its timeline)
+    // can reach this one, whose ids start again at one.
+    ++SessionGeneration;
     Requests.Reset();
-    RequestOrder.Reset();
     ResolvedThisFrame.Reset();
+    FrameCommands.Reset();
+    Admissions.Reset();
+    Timelines.Reset();
+    LastSchedule = UCSim::Record<UcSchedule>();
     Scratch = FUCSimPublication();
     Scratch.Frames.Reserve(4);
     Scratch.Entities.Reserve(8);
@@ -135,6 +140,8 @@ void UUCSimSubsystem::Close()
     Session->Stop();
     const uint64 Epoch = LastCursor.epoch;
     Session.Reset();
+    FrameCommands.Reset(); // never submitted to a later session
+    ResolvedThisFrame.Reset();
     int32 Threads = 0, SimThreads = 0;
     UCSim::CountThreads(Threads, SimThreads);
     UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION closed game_instance=%s epoch=%llu publications=%lld torn=%d resyncs=%d live_sessions=%d threads=%d ucsim_threads=%d"),
@@ -150,13 +157,65 @@ bool UUCSimSubsystem::Restart()
 
 double UUCSimSubsystem::Ms(uint64 Cycles) const { return FPlatformTime::ToMilliseconds64(Cycles); }
 
-uint64 UUCSimSubsystem::NextTargetTick() const
+bool UUCSimSubsystem::RefreshSchedule()
+{
+    if (!Session) return false;
+    UcSchedule S;
+    if (Session->Schedule(S, 8) != UC_OK) return false;
+    LastSchedule = S;
+    // A live session's timeline changes only at a debt reset; keep the recent ones for ticks read late.
+    if (S.interval_ns && (Timelines.IsEmpty() || Timelines.Last().Key != S.origin_tick || Timelines.Last().Value != S.origin_ns))
+    {
+        Timelines.Add({S.origin_tick, S.origin_ns});
+        if (Timelines.Num() > 8) Timelines.RemoveAt(0);
+    }
+    return true;
+}
+
+uint64 UUCSimSubsystem::DeadlineOf(uint64 Tick) const
+{
+    for (int32 I = Timelines.Num() - 1; I >= 0; --I)
+        if (Timelines[I].Key <= Tick) return Timelines[I].Value + (Tick - Timelines[I].Key) * UCSim::TickNanos;
+    return 0;
+}
+
+uint64 UUCSimSubsystem::NextTargetTick()
 {
     if (!Session) return 0;
-    // Tick T runs at T intervals after the session started, never early: the tick after the one whose deadline passed
-    // (with a millisecond of guard for the two clocks' reading) cannot have been sealed yet.
-    const uint64 Estimate = (Session->NowNs() + 1000000) / UCSim::TickNanos + 1;
-    return FMath::Max(Estimate, LastTick + 1);
+    RefreshSchedule();
+    // The scheduler's next tick, unless its deadline is within the guard (it may be sealed before the submit lands):
+    // then the one after. A late admission still comes back as UC_LATE with the sealed tick (SubmitRetargeting).
+    constexpr uint64 GuardNs = 1500000;
+    const UcSchedule& S = LastSchedule;
+    const uint64 Now = Session->NowNs();
+    const uint64 Next = S.next_deadline_ns > Now + GuardNs ? S.next_tick : S.next_tick + 1;
+    return FMath::Max(Next, LastTick + 1);
+}
+
+uint32 UUCSimSubsystem::SubmitRetargeting(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out)
+{
+    const uint32 Rc = Session->Submit(Commands, Out);
+    if (Rc != UC_OK) return Rc;
+    // The admission race: the scheduler sealed the target between the schedule read and the submit. Each late command is
+    // retargeted once to the tick after the sealed one it reports (same ids: a refused command raised no watermark).
+    TArray<UcCommand> Again;
+    TArray<int32> Where;
+    for (int32 I = 0; I < Commands.Num(); ++I)
+        if (Out[I].code == UC_LATE)
+        {
+            Commands[I].header.target_tick = FMath::Max(NextTargetTick(), Out[I].tick + 1);
+            Again.Add(Commands[I]);
+            Where.Add(I);
+        }
+    if (Again.IsEmpty()) return Rc;
+    TArray<UcAdmission> Second;
+    if (Session->Submit(Again, Second) != UC_OK) return Rc; // the first admissions (late) stand
+    for (int32 J = 0; J < Again.Num(); ++J)
+    {
+        Out[Where[J]] = Second[J];
+        ++Retargeted;
+    }
+    return Rc;
 }
 
 void UUCSimSubsystem::Latch(UWorld& World, float)
@@ -164,6 +223,7 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
     if (!Session) return;
     const uint64 C0 = FPlatformTime::Cycles64();
     FrameSampleNs = Session->NowNs(); // the frame's input sample time
+    RefreshSchedule(); // the timeline this frame's publications and targets use
     for (int32 I = 0; I < int32(UC_HISTORY_CAPACITY) + 2; ++I)
     {
         const uint32 Rc = Session->Read(bHaveCursor ? LastCursor : UCSim::FreshCursor(), Scratch);
@@ -237,10 +297,14 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
     const bool bNewTick = bFirst || H.tick > LastTick;
     if (!bFirst && bNewTick && Code == UC_OK)
     {
-        // The scheduler's deadline for tick T is T intervals after the session started.
-        const double Late = (double(H.published_ns) - double(H.tick) * double(UCSim::TickNanos)) / 1e6;
-        TickLateness.Add(Late);
-        if (Late > 3 && LateTicks.Num() < 4096) LateTicks.Add(FVector3d(double(H.tick), double(H.published_ns) / 1e6, Late));
+        // Against the scheduler's own deadline for the tick (the timeline that covered it, uc_schedule): after a debt
+        // reset the timeline restarts, which elapsed time alone would count as lateness.
+        if (const uint64 Deadline = DeadlineOf(H.tick))
+        {
+            const double Late = (double(H.published_ns) - double(Deadline)) / 1e6;
+            TickLateness.Add(Late);
+            if (Late > 3 && LateTicks.Num() < 4096) LateTicks.Add(FVector3d(double(H.tick), double(H.published_ns) / 1e6, Late));
+        }
         ++NewTicks;
     }
     for (const UcReceipt& R : Scratch.Receipts)
@@ -266,7 +330,7 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
         {
             ToPublication.Add((double(H.published_ns) - double(Q->SampleNs)) / 1e6);
             ToLatch.Add((LatchNs - double(Q->SampleNs)) / 1e6);
-            ApplyLead.Add((double(R.tick) * double(UCSim::TickNanos) - double(Q->SampleNs)) / 1e6);
+            if (const uint64 Deadline = DeadlineOf(R.tick)) ApplyLead.Add((double(Deadline) - double(Q->SampleNs)) / 1e6);
         }
     }
     if (bNewTick || Code == UC_RESYNC)
@@ -324,42 +388,43 @@ void UUCSimSubsystem::Sample(UWorld& World, float)
         const uint64 Target = NextTargetTick();
         if (Target > DriverLastTarget)
         {
-            DriverLastTarget = Target;
-            const uint64 Id = ++NextId[0];
-            FrameCommands.Add(UCSim::Command(UC_THRUST, 1, Id, Id, Target, DriverSign, FrameSampleNs));
-            DriverSign = -DriverSign;
+            if (Requests.MakeRoom())
+            {
+                DriverLastTarget = Target;
+                const uint64 Id = ++NextId[0];
+                FrameCommands.Add(UCSim::Command(UC_THRUST, 1, Id, Id, Target, DriverSign, FrameSampleNs));
+                DriverSign = -DriverSign;
+            }
+            else ++HistoryFullCount; // every retained request is still unresolved: no new sample this frame
         }
     }
     if (!FrameCommands.IsEmpty())
     {
-        const uint32 Rc = Session->Submit(FrameCommands, Admissions);
-        // UC_BUSY admitted nothing (the scheduler held the session through the retries): the batch goes again next frame,
+        uint32 Rc = UC_BUSY;
+        if (InjectedBusy > 0) --InjectedBusy; // tests: as if the scheduler held the session through the retries
+        else Rc = SubmitRetargeting(FrameCommands, Admissions);
+        // UC_BUSY admitted nothing: the batch goes again next frame (in this session only: Close and Open discard it),
         // where its admission says whether it is still in time.
         if (Rc == UC_BUSY) ++BusySubmits;
         for (int32 I = 0; I < FrameCommands.Num() && Rc != UC_BUSY; ++I)
         {
             const UcCommandHeader& C = FrameCommands[I].header;
-            const FReqKey Key(C.entity, C.request_id);
-            FUCSimRequest& Q = Requests.Add(Key);
-            Q.Entity = C.entity;
-            Q.Request = C.request_id;
-            Q.Kind = C.kind;
-            Q.TargetTick = C.target_tick;
-            Q.SampleNs = C.sample_ns;
-            Q.bDriver = true;
-            Q.Admission = Rc == UC_OK ? Admissions[I].code : 0;
-            Q.AdmittedNs = Rc == UC_OK ? Admissions[I].admitted_ns : 0;
+            FUCSimRequest* Q = Requests.Add(FReqKey(C.entity, C.request_id));
+            if (!Q)
+            {
+                ++HistoryFullCount;
+                continue;
+            }
+            Q->Kind = C.kind;
+            Q->TargetTick = C.target_tick;
+            Q->SampleNs = C.sample_ns;
+            Q->bDriver = true;
+            Q->Admission = Rc == UC_OK ? Admissions[I].code : 0;
+            Q->AdmittedNs = Rc == UC_OK ? Admissions[I].admitted_ns : 0;
             ++Dispositions.FindOrAdd(Rc == UC_OK ? Admissions[I].code : 0);
-            if (Rc == UC_OK && Q.SampleNs) ToAdmission.Add((double(Q.AdmittedNs) - double(Q.SampleNs)) / 1e6);
-            RequestOrder.Add(Key);
+            if (Rc == UC_OK && Q->SampleNs) ToAdmission.Add((double(Q->AdmittedNs) - double(Q->SampleNs)) / 1e6);
         }
         if (Rc != UC_BUSY) FrameCommands.Reset();
-        if (RequestOrder.Num() > MaxRequests)
-        {
-            const int32 Drop = RequestOrder.Num() - MaxRequests + 1024;
-            for (int32 I = 0; I < Drop; ++I) Requests.Remove(RequestOrder[I]);
-            RequestOrder.RemoveAt(0, Drop);
-        }
     }
     FrameSampleCycles += FPlatformTime::Cycles64() - C0;
     bFrameTouched = true;
@@ -370,26 +435,30 @@ uint32 UUCSimSubsystem::Submit(uint32 Kind, uint64 Entity, int64 DeltaVxMmS, uin
     OutRequest = 0;
     if (!Session) return UC_INVALID;
     if (Entity < 1 || Entity > 2) return UC_INVALID;
+    // The same retention as the driver's batches: refuse rather than drop an unresolved request.
+    if (!Requests.MakeRoom())
+    {
+        ++HistoryFullCount;
+        return UCSim::HistoryFull;
+    }
     const uint64 C0 = FPlatformTime::Cycles64();
     const uint64 Id = ++NextId[Entity - 1];
-    const uint64 Target = TargetTick ? TargetTick : NextTargetTick();
-    const UcCommand C = UCSim::Command(Kind, Entity, Id, Id, Target, DeltaVxMmS, Kind == UC_THRUST ? Session->NowNs() : 0);
+    TArray<UcCommand> C{UCSim::Command(Kind, Entity, Id, Id, TargetTick ? TargetTick : NextTargetTick(), DeltaVxMmS, Kind == UC_THRUST ? Session->NowNs() : 0)};
     TArray<UcAdmission> Out;
-    const uint32 Rc = Session->Submit(TConstArrayView<UcCommand>(&C, 1), Out);
+    // An explicit target is the caller's: only a defaulted one is retargeted after a late admission.
+    const uint32 Rc = TargetTick ? Session->Submit(C, Out) : SubmitRetargeting(C, Out);
     OutRequest = Id;
     if (Rc == UC_OK)
     {
         OutAdmission = Out[0];
-        const FReqKey Key(Entity, Id);
-        FUCSimRequest& Q = Requests.Add(Key);
-        Q.Entity = Entity;
-        Q.Request = Id;
-        Q.Kind = Kind;
-        Q.TargetTick = Target;
-        Q.SampleNs = C.header.sample_ns;
-        Q.Admission = Out[0].code;
-        Q.AdmittedNs = Out[0].admitted_ns;
-        RequestOrder.Add(Key);
+        if (FUCSimRequest* Q = Requests.Add(FReqKey(Entity, Id)))
+        {
+            Q->Kind = Kind;
+            Q->TargetTick = C[0].header.target_tick;
+            Q->SampleNs = C[0].header.sample_ns;
+            Q->Admission = Out[0].code;
+            Q->AdmittedNs = Out[0].admitted_ns;
+        }
     }
     FrameBridgeCycles += FPlatformTime::Cycles64() - C0;
     return Rc;
@@ -459,7 +528,7 @@ void UUCSimSubsystem::ResetMetrics()
     Dispositions.Reset();
     NewTicks = Sends = 0;
     PublicationCount = 0;
-    Torn = ResyncCount = SerialGaps = BusyFrames = BusySubmits = UnknownReceipts = Duplicates = StallsDone = 0;
+    Torn = ResyncCount = SerialGaps = BusyFrames = BusySubmits = Retargeted = HistoryFullCount = UnknownReceipts = Duplicates = StallsDone = 0;
     TornWhy.Reset();
     LastSendNs = 0;
     LastFrameEnd = 0;
@@ -508,6 +577,10 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
     C->SetNumberField(TEXT("torn"), Torn);
     C->SetNumberField(TEXT("busy_frames"), BusyFrames);
     C->SetNumberField(TEXT("busy_submits"), BusySubmits);
+    C->SetNumberField(TEXT("retargeted"), Retargeted);
+    C->SetNumberField(TEXT("history_full"), HistoryFullCount);
+    C->SetNumberField(TEXT("requests_retained"), Requests.Num());
+    C->SetNumberField(TEXT("debt_resets"), double(LastSchedule.debt_resets));
     C->SetNumberField(TEXT("sends"), double(Sends));
     C->SetNumberField(TEXT("driver_requests"), Driven);
     C->SetNumberField(TEXT("driver_resolved"), Resolved);
@@ -553,6 +626,7 @@ TSharedRef<FJsonObject> UUCSimSubsystem::StateJson()
     O->SetStringField(TEXT("api"), UCSim::CodeName(UCSim::ApiCode()));
     O->SetStringField(TEXT("build"), UCSim::BuildIdentity());
     O->SetStringField(TEXT("game_instance"), GetGameInstance()->GetName());
+    O->SetNumberField(TEXT("generation"), double(SessionGeneration));
     O->SetNumberField(TEXT("epoch"), double(LastCursor.epoch));
     O->SetNumberField(TEXT("revision"), double(LastCursor.revision));
     O->SetNumberField(TEXT("serial"), double(LastCursor.serial));
@@ -578,6 +652,19 @@ TSharedRef<FJsonObject> UUCSimSubsystem::StateJson()
     }
     O->SetArrayField(TEXT("bodies"), Bodies);
     O->SetObjectField(TEXT("status"), StatusJson(Session.Get()));
+    if (RefreshSchedule())
+    {
+        TSharedRef<FJsonObject> Sc = MakeShared<FJsonObject>();
+        Sc->SetNumberField(TEXT("sealed_tick"), double(LastSchedule.sealed_tick));
+        Sc->SetNumberField(TEXT("next_tick"), double(LastSchedule.next_tick));
+        Sc->SetNumberField(TEXT("next_deadline_ms"), double(LastSchedule.next_deadline_ns) / 1e6);
+        Sc->SetNumberField(TEXT("origin_tick"), double(LastSchedule.origin_tick));
+        Sc->SetNumberField(TEXT("origin_ms"), double(LastSchedule.origin_ns) / 1e6);
+        Sc->SetNumberField(TEXT("debt_resets"), double(LastSchedule.debt_resets));
+        Sc->SetNumberField(TEXT("now_ms"), double(LastSchedule.now_ns) / 1e6);
+        O->SetObjectField(TEXT("schedule"), Sc);
+    }
+    O->SetNumberField(TEXT("requests_retained"), Requests.Num());
     if (Pose.bValid)
     {
         TSharedRef<FJsonObject> P = MakeShared<FJsonObject>();

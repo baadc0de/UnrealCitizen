@@ -9,6 +9,7 @@
 #include "HAL/PlatformTime.h"
 #include "Sim/UCSimCorpus.h"
 #include "Sim/UCSimInterp.h"
+#include "Sim/UCSimRequests.h"
 #include "Sim/UCSimSession.h"
 
 namespace
@@ -238,6 +239,69 @@ bool FUCSimInterpTest::RunTest(const FString&)
     TestEqual(TEXT("after the newest: held, no extrapolation"), X[0], 30.0);
     UCSimInterp::At(H, 2000, X, T);
     TestEqual(TEXT("on a publication"), X[0], 20.0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimScheduleTest, "UnrealCitizen.Sim.Session.Schedule", Flags)
+bool FUCSimScheduleTest::RunTest(const FString&)
+{
+    // The scheduler's own timeline: the next tick follows the sealed one, its deadline lies on the reported origin, and
+    // a command for it is admitted and applied at that tick.
+    uint32 Code = 0;
+    TUniquePtr<FUCSimSession> S = FUCSimSession::Create(UC_LIVE, Code);
+    if (!TestNotNull(TEXT("live session"), S.Get())) return false;
+    WaitTicks(*S, 6);
+    UcSchedule Sch;
+    TestEqual(TEXT("schedule"), S->Schedule(Sch), uint32(UC_OK));
+    TestEqual(TEXT("next after sealed"), Sch.next_tick, Sch.sealed_tick + 1);
+    TestEqual(TEXT("interval"), Sch.interval_ns, UCSim::TickNanos);
+    TestEqual(TEXT("deadline on the timeline"), Sch.next_deadline_ns, Sch.origin_ns + (Sch.next_tick - Sch.origin_tick) * Sch.interval_ns);
+    TestEqual(TEXT("no debt discarded"), Sch.debt_resets, uint64(0));
+    const uint64 Target = Sch.next_deadline_ns > S->NowNs() + 1500000 ? Sch.next_tick : Sch.next_tick + 1;
+    const UcCommand Cmd = UCSim::Command(UC_THRUST, 1, 1, 1, Target, 3, S->NowNs());
+    TArray<UcAdmission> A;
+    TestEqual(TEXT("submit"), S->Submit(TConstArrayView<UcCommand>(&Cmd, 1), A), uint32(UC_OK));
+    TestEqual(TEXT("admitted for the reported tick"), A[0].code, uint32(UC_ACCEPTED));
+    uint32 Code2 = 0;
+    TUniquePtr<FUCSimSession> Off = FUCSimSession::Create(UC_OFFLINE, Code2);
+    UcSchedule O;
+    TestEqual(TEXT("offline schedule"), Off->Schedule(O), uint32(UC_OK));
+    TestEqual(TEXT("offline: no deadline"), O.next_deadline_ns, uint64(0));
+    TestEqual(TEXT("offline: next tick"), O.next_tick, uint64(1));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimRequestRetentionTest, "UnrealCitizen.Sim.RequestRetention", Flags)
+bool FUCSimRequestRetentionTest::RunTest(const FString&)
+{
+    // One bounded policy for every submission path: the oldest resolved go first; unresolved ones are kept, and a full
+    // history of them refuses the next.
+    FUCSimRequests R(8);
+    for (uint64 I = 1; I <= 40; ++I)
+    {
+        FUCSimRequest* Q = R.Add({1, I});
+        if (!TestNotNull(FString::Printf(TEXT("room for resolved history %llu"), (unsigned long long)I), Q)) return false;
+        Q->Admission = UC_ACCEPTED;
+        Q->Terminals = 1; // resolved
+        TestTrue(TEXT("bounded"), R.Num() <= 8);
+    }
+    TestNotNull(TEXT("the newest kept"), R.Find({1, 40}));
+    TestNull(TEXT("the oldest evicted"), R.Find({1, 1}));
+    // Unresolved requests are never evicted.
+    FUCSimRequests U(4);
+    for (uint64 I = 1; I <= 4; ++I) U.Add({2, I})->Admission = UC_ACCEPTED;
+    TestFalse(TEXT("full of unresolved: no room"), U.MakeRoom());
+    TestNull(TEXT("refused"), U.Add({2, 5}));
+    for (uint64 I = 1; I <= 4; ++I) TestNotNull(TEXT("unresolved kept"), U.Find({2, I}));
+    U.Find({2, 2})->Terminals = 1; // one resolves
+    FUCSimRequest* Next = U.Add({2, 5});
+    TestNotNull(TEXT("room once one resolved"), Next);
+    TestNull(TEXT("the resolved one made room"), U.Find({2, 2}));
+    TestNotNull(TEXT("the older unresolved kept"), U.Find({2, 1}));
+    // A request that was not admitted is resolved too.
+    FUCSimRequests N(1);
+    N.Add({1, 1})->Admission = UC_LATE;
+    TestNotNull(TEXT("an unadmitted request makes room"), N.Add({1, 2}));
     return true;
 }
 #endif

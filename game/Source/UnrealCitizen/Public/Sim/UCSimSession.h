@@ -20,6 +20,8 @@ UNREALCITIZEN_API const UcApi* Api();
 /** Why Api() is null (the negotiation's code), or UC_OK. */
 UNREALCITIZEN_API uint32 ApiCode();
 UNREALCITIZEN_API const TCHAR* CodeName(uint32 Code);
+/** A game-side result beside the ABI codes: the request history holds only unresolved requests (UCSimRequests.h). */
+constexpr uint32 HistoryFull = 0x100;
 /** Admission and receipt dispositions (UC_ACCEPTED .. UC_CANCELLED). */
 UNREALCITIZEN_API const TCHAR* DispositionName(uint32 Code);
 /** The table's toy configuration in the given mode (UC_LIVE / UC_OFFLINE), with registrar and actor. */
@@ -75,6 +77,8 @@ public:
      *  and the read is repeated. UC_BUSY is retried BusyRetries times (yielding), then returned. */
     uint32 Read(const UcCursor& Since, FUCSimPublication& Out, int32 BusyRetries = 2);
     uint32 Status(UcStatus& Out, int32 BusyRetries = 64);
+    /** The scheduler's timeline (uc_schedule): the first admissible tick, its deadline and the tick-to-time origin. */
+    uint32 Schedule(UcSchedule& Out, int32 BusyRetries = 64);
     uint32 Diagnostics(UcSendSample& Out);
     uint32 Stop();
     uint32 Step(uint32 Ticks);

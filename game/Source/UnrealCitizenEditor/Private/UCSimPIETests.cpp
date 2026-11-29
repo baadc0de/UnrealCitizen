@@ -34,6 +34,8 @@ void AUCSimOrderProbe::Tick(float DeltaSeconds)
 #include "SCSimTickHooks.h"
 #include "Settings/LevelEditorPlaySettings.h"
 #include "Sim/UCSimSubsystem.h"
+#include "SCViewerSubsystem.h"
+#include "HAL/IConsoleManager.h"
 #include "Tests/AutomationEditorCommon.h"
 
 namespace
@@ -310,6 +312,123 @@ bool FUCSimPIETwoClientsTest::RunTest(const FString&)
     });
     Do([] { GEditor->RequestEndPlayMap(); });
     ExpectClean(this, BaseSim, TEXT("two clients end"));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimPIERestartAfterBusyTest, "UnrealCitizen.Sim.PIE.RestartAfterBusy", Flags)
+bool FUCSimPIERestartAfterBusyTest::RunTest(const FString&)
+{
+    // A frame batch kept after busy submits must not reach the next session, whose request ids start again at one.
+    struct FState
+    {
+        TWeakObjectPtr<UWorld> World;
+        uint64 Generation = 0;
+    };
+    const TSharedRef<FState> St = MakeShared<FState>();
+    const TSharedRef<int32> BaseSim = MakeShared<int32>(0);
+    Do([BaseSim] {
+        int32 P = 0;
+        Threads(P, *BaseSim);
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    Do([] { StartPIE(1); });
+    Step(this, TEXT("session ticking"), 120, [St] {
+        const TArray<UWorld*> W = PieWorlds();
+        const UUCSimSubsystem* S = W.Num() == 1 ? SimOf(W[0]) : nullptr;
+        if (!S || S->View().Tick < 30) return false;
+        St->World = W[0];
+        return true;
+    });
+    Do([St] {
+        UUCSimSubsystem* S = SimOf(St->World.Get());
+        S->InjectBusySubmits(1000000);
+        S->SetDriver(true);
+    });
+    Step(this, TEXT("a batch kept by busy submits"), 30, [St] {
+        const UUCSimSubsystem* S = SimOf(St->World.Get());
+        return S && S->PendingFrameCommands() >= 5;
+    });
+    Do([this, St] {
+        UUCSimSubsystem* S = SimOf(St->World.Get());
+        if (!S) return;
+        const int32 Kept = S->PendingFrameCommands();
+        St->Generation = S->Generation();
+        TestEqual(TEXT("nothing recorded while busy"), S->RequestCount(), 0);
+        TestTrue(TEXT("restart"), S->Restart());
+        TestEqual(TEXT("the kept batch is discarded"), S->PendingFrameCommands(), 0);
+        TestEqual(TEXT("a new generation"), S->Generation(), St->Generation + 1);
+        S->InjectBusySubmits(0);
+        S->ResetMetrics();
+        AddInfo(FString::Printf(TEXT("UCSIM_RESTART kept=%d generation %llu -> %llu"), Kept, (unsigned long long)St->Generation,
+                                (unsigned long long)S->Generation()));
+    });
+    Step(this, TEXT("thirty new driver samples resolved"), 30, [St] {
+        const UUCSimSubsystem* S = SimOf(St->World.Get());
+        const FUCSimRequest* Q = S ? S->FindRequest(1, 30) : nullptr;
+        return Q && Q->Terminals > 0;
+    });
+    Do([this, St] {
+        UUCSimSubsystem* S = SimOf(St->World.Get());
+        if (!S) return;
+        S->SetDriver(false);
+        const FUCSimRequest* First = S->FindRequest(1, 1);
+        if (TestNotNull(TEXT("the new session's first request"), First))
+        {
+            TestEqual(TEXT("admitted"), First->Admission, uint32(UC_ACCEPTED));
+            TestEqual(TEXT("applied"), First->Terminal, uint32(UC_APPLIED));
+        }
+        const TSharedRef<FJsonObject> M = S->MetricsJson();
+        const TSharedPtr<FJsonObject> D = M->GetObjectField(TEXT("dispositions"));
+        TestFalse(TEXT("no duplicate admission"), D->HasField(TEXT("duplicate")));
+        TestEqual(TEXT("no receipt for an unknown request"), int32(M->GetObjectField(TEXT("counts"))->GetNumberField(TEXT("unknown_receipts"))), 0);
+        TestEqual(TEXT("no torn view"), S->TornViews(), 0);
+    });
+    Do([] { GEditor->RequestEndPlayMap(); });
+    ExpectClean(this, BaseSim, TEXT("restart after busy"));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimPIEConsoleRoutingTest, "UnrealCitizen.Sim.PIE.ConsoleRouting", Flags)
+bool FUCSimPIEConsoleRoutingTest::RunTest(const FString&)
+{
+    // The shared plugin's sc.* commands act on the viewer of the world the console runs them in (SCViewerAutomation).
+    struct FState
+    {
+        TWeakObjectPtr<UWorld> A, B;
+    };
+    const TSharedRef<FState> St = MakeShared<FState>();
+    const TSharedRef<int32> BaseSim = MakeShared<int32>(0);
+    auto Viewer = [](UWorld* W) { return W && W->GetGameInstance() ? W->GetGameInstance()->GetSubsystem<USCViewerSubsystem>() : nullptr; };
+    Do([BaseSim] {
+        int32 P = 0;
+        Threads(P, *BaseSim);
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    Do([] { StartPIE(2); });
+    Step(this, TEXT("two clients"), 180, [St, Viewer] {
+        const TArray<UWorld*> W = PieWorlds();
+        if (W.Num() != 2 || !Viewer(W[0]) || !Viewer(W[1])) return false;
+        St->A = W[0];
+        St->B = W[1];
+        return true;
+    });
+    Do([this, St, Viewer] {
+        USCViewerSubsystem* A = Viewer(St->A.Get());
+        USCViewerSubsystem* B = Viewer(St->B.Get());
+        if (!A || !B) return;
+        TestNotNull(TEXT("sc.Camera registered"), IConsoleManager::Get().FindConsoleObject(TEXT("sc.Camera"), false));
+        const ESCCameraMode A0 = A->GetCameraMode();
+        GEngine->Exec(St->B.Get(), TEXT("sc.Camera fly"));
+        TestEqual(TEXT("client B's viewer took the command"), B->GetCameraMode(), ESCCameraMode::Fly);
+        TestEqual(TEXT("client A's viewer did not"), A->GetCameraMode(), A0);
+        GEngine->Exec(St->A.Get(), TEXT("sc.Camera fly"));
+        GEngine->Exec(St->B.Get(), TEXT("sc.Camera orbit"));
+        TestEqual(TEXT("client A's viewer took its command"), A->GetCameraMode(), ESCCameraMode::Fly);
+        TestEqual(TEXT("client B's viewer took its own"), B->GetCameraMode(), ESCCameraMode::Orbit);
+    });
+    Do([] { GEditor->RequestEndPlayMap(); });
+    ExpectClean(this, BaseSim, TEXT("console routing end"));
+    Do([this] { TestNull(TEXT("unregistered with the last viewer"), IConsoleManager::Get().FindConsoleObject(TEXT("sc.Camera"), false)); });
     return true;
 }
 #endif

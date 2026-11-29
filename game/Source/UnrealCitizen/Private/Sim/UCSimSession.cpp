@@ -27,6 +27,7 @@ struct FApiTable
         Code = uc_get_api(UC_ABI_VERSION, sizeof(UcApi), &Table);
         // Every slot this game calls must have been copied (the table's prefix is negotiated).
         if (Code == UC_OK && (Table.version != UC_ABI_VERSION || Table.size < sizeof(UcApi))) Code = UC_INCOMPATIBLE;
+        if (Code == UC_OK && !(Table.capabilities & UC_CAP_SCHEDULE)) Code = UC_INCOMPATIBLE;
         UE_LOG(LogUCSim, Log, TEXT("UCSIM_API code=%s version=%u size=%u capabilities=0x%llx build=%s"), UCSim::CodeName(Code), Table.version,
                Table.size, (unsigned long long)Table.capabilities, *UCSim::BuildIdentity());
     }
@@ -84,6 +85,7 @@ const TCHAR* CodeName(uint32 Code)
     case UC_PANIC: return TEXT("panic");
     case UC_POISONED: return TEXT("poisoned");
     case UC_INCOMPATIBLE: return TEXT("incompatible");
+    case HistoryFull: return TEXT("history_full");
     default: return TEXT("unknown");
     }
 }
@@ -294,6 +296,12 @@ uint32 FUCSimSession::Status(UcStatus& Out, int32 BusyRetries)
 {
     Out = UCSim::Record<UcStatus>();
     return Retry(BusyRetries, BusyReturns, [&] { return UCSim::Api()->status(Session, &Out); });
+}
+
+uint32 FUCSimSession::Schedule(UcSchedule& Out, int32 BusyRetries)
+{
+    Out = UCSim::Record<UcSchedule>();
+    return Retry(BusyRetries, BusyReturns, [&] { return UCSim::Api()->schedule(Session, &Out); });
 }
 
 uint32 FUCSimSession::Diagnostics(UcSendSample& Out)

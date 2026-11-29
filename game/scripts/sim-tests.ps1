@@ -4,7 +4,7 @@
 # test green, close every session it opened, exit with 0 and leave no ucsim thread behind. Logs and the parsed summary
 # go to <OutDir> (default out/n1b/tests-<stamp>). From the repository root (the archive cache follows the working directory).
 #   powershell -ExecutionPolicy Bypass -File game/scripts/sim-tests.ps1 [-Runs 2] [-Filter UnrealCitizen.Sim]
-param([int]$Runs = 2, [string]$Filter = 'UnrealCitizen.Sim', [string]$OutDir = '',
+param([int]$Runs = 2, [string]$Filter = 'UnrealCitizen.Sim+SCBridge.Automation', [string]$OutDir = '',
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -28,7 +28,7 @@ try {
         }
         $opened = ([regex]::Matches($text, 'UCSIM_SESSION open ')).Count
         $closed = ([regex]::Matches($text, 'UCSIM_SESSION closed ')).Count
-        $lifetime = [regex]::Matches($text, 'UCSIM_(LIFETIME|REPEAT|TICK) [^\r\n]*') | ForEach-Object { $_.Value }
+        $lifetime = [regex]::Matches($text, 'UCSIM_(LIFETIME|REPEAT|TICK|RESTART) [^\r\n]*') | ForEach-Object { $_.Value }
         $ok = $p.ExitCode -eq 0 -and $tests.Count -gt 0 -and -not ($tests | Where-Object Result -ne 'Success') -and $opened -eq $closed
         if (-not $ok) { $failed = $true }
         $summary += [pscustomobject]@{

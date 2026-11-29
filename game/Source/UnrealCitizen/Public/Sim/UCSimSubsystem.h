@@ -13,6 +13,7 @@
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Sim/UCSimInterp.h"
+#include "Sim/UCSimRequests.h"
 #include "Sim/UCSimSession.h"
 #include "UCSimSubsystem.generated.h"
 
@@ -40,16 +41,6 @@ struct FUCSimView
     UPROPERTY(BlueprintReadOnly, Category = "UCSim") int64 Serial = 0;
     UPROPERTY(BlueprintReadOnly, Category = "UCSim") FString StateHash;
     UPROPERTY(BlueprintReadOnly, Category = "UCSim") TArray<FUCSimBodyView> Bodies;
-};
-
-/** A command this game submitted and its two receipts (admission now, terminal at its tick), with the Scheduling gate's
- *  timestamps on the session clock. */
-struct FUCSimRequest
-{
-    uint64 Entity = 0, Request = 0, TargetTick = 0;
-    uint32 Kind = 0, Admission = 0, Terminal = 0, Terminals = 0;
-    uint64 SampleNs = 0, AdmittedNs = 0, TerminalTick = 0, PublishedNs = 0, LatchNs = 0, FrameEndNs = 0;
-    bool bDriver = false;
 };
 
 /** A bounded series and its percentiles. */
@@ -85,9 +76,20 @@ public:
     /** Admit one toy command now (sequence and request from this game's per-actor counters). TargetTick 0: the next
      *  tick that cannot have been sealed. Returns the call's code; OutAdmission holds the immediate receipt. */
     uint32 Submit(uint32 Kind, uint64 Entity, int64 DeltaVxMmS, uint64 TargetTick, UcAdmission& OutAdmission, uint64& OutRequest);
-    const FUCSimRequest* FindRequest(uint64 Entity, uint64 Request) const { return Requests.Find(TPair<uint64, uint64>(Entity, Request)); }
-    /** The earliest tick a command admitted now can target. */
-    uint64 NextTargetTick() const;
+    const FUCSimRequest* FindRequest(uint64 Entity, uint64 Request) const { return Requests.Find(FUCSimRequests::FKey(Entity, Request)); }
+    int32 RequestCount() const { return Requests.Num(); }
+    /** The tick a command submitted now should target, from the scheduler's own timeline (uc_schedule): its next tick, or
+     *  the one after when that tick's deadline is within the guard. Never from elapsed time: a suspension discards debt. */
+    uint64 NextTargetTick();
+    /** The scheduler's deadline of Tick on the session clock (the timeline that covered it), 0 when unknown. */
+    uint64 DeadlineOf(uint64 Tick) const;
+    /** Incremented by each Open: requests, waits and frame batches belong to one generation. */
+    uint64 Generation() const { return SessionGeneration; }
+    /** Commands kept for the next frame after a busy submit. */
+    int32 PendingFrameCommands() const { return FrameCommands.Num(); }
+    /** Tests: the next N frame-batch submissions behave as UC_BUSY; the request history's capacity. */
+    void InjectBusySubmits(int32 N) { InjectedBusy = FMath::Max(0, N); }
+    void SetRequestCapacity(int32 N) { Requests.SetCapacity(N); }
 
     /** The Scheduling gate's input driver: one thrust sample per new target tick for body 1, submitted at the sample hook. */
     void SetDriver(bool bOn) { bDriver = bOn; }
@@ -131,9 +133,16 @@ private:
     uint64 LastSendNs = 0, DroppedAtReset = 0;
     TArray<FString> TornWhy;
 
-    // Requests and their receipts (bounded, oldest evicted)
-    TMap<TPair<uint64, uint64>, FUCSimRequest> Requests;
-    TArray<TPair<uint64, uint64>> RequestOrder;
+    // Requests and their receipts (one bounded retention policy, UCSimRequests.h)
+    FUCSimRequests Requests;
+    uint64 SessionGeneration = 0;
+    int32 InjectedBusy = 0, Retargeted = 0, HistoryFullCount = 0;
+    // The scheduler's timelines seen (origin tick, origin ns), oldest first, and its last schedule
+    TArray<TPair<uint64, uint64>> Timelines;
+    UcSchedule LastSchedule{};
+    bool RefreshSchedule();
+    /** Submit a batch; a late admission is retargeted once to the tick after the one it reports sealed. */
+    uint32 SubmitRetargeting(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out);
     TArray<TPair<uint64, uint64>> ResolvedThisFrame;
     uint64 NextId[2] = {0, 0};
     TArray<UcCommand> FrameCommands;
