@@ -196,7 +196,7 @@ Each phase ends at a measured gate; the next is not started until it passes.
 | 3. **Walking** | ≤ 1 cm p99 extra error against a stationary control; zero stale-epoch applications on the spike's scripted frame switch. **A documented failure is also a valid Phase 0 verdict**: it selects the Rust capsule motor, which becomes a Phase 1 work package. Slice 1 seats players while a ship is under way, so neither outcome blocks Phase 1 | WP-N4 |
 | 4. **Contact** | Zero disagreements between Unreal and Linux on scripted contact outcomes for two real assets | WP-N6 |
 | 5. **Lifetime** | Repeated PIE, travel and teardown leave no cross-session state, torn views or surviving workers; the packaged half runs when the owner asks for packaging | WP-N1 |
-| 6. **Authority** | Two clients racing for a seat, a pad and a Garage retrieval give one winner and one receipt each, through the shared test registrar; the arbitration corpus agrees on Linux | WP-N5 |
+| 6. **Authority** | Two clients racing for a seat, a pad and a Garage retrieval give exactly one winning grant per resource and, per request, an admission receipt plus exactly one terminal outcome (granted or denied); retries return the same outcome without a second grant; all through the shared test registrar; the arbitration corpus agrees on Linux | WP-N5 |
 | **Exit review** | Each provisional value in §4 has a recorded disposition (adopt, replace, defer) with its evidence, using WP-N3's data review; the owner signs off; WP-N3's station, body and ship choice is made | Orchestrator, owner |
 
 Phase 0 working rules (owner, 2026-11-29): the Linux side runs under WSL2 (`archlinux` distribution); prep runs freely,

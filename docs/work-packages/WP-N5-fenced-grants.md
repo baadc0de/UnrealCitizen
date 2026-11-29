@@ -34,8 +34,9 @@ served in Phase 0 by a **shared in-process test registrar**. Phase 0 of D20; gat
 
 ## Verification
 
-- **Authority gate:** two PIE clients race for one seat, one pad and one Garage retrieval: one winner and one receipt
-  each; a dropped acknowledgement and a replayed request give no second grant; an old-epoch command after a handoff
+- **Authority gate:** two PIE clients race for one seat, one pad and one Garage retrieval: exactly one winning grant per
+  contested resource; every request gets its admission receipt and exactly one terminal outcome (granted or denied);
+  a dropped acknowledgement and a retried request return the same outcome without a second grant; an old-epoch command after a handoff
   has no effect; the two clients' UI and an observer agree; the arbitration corpus gives the same receipts on Linux.
 - Existing seat, door and Garage automation still pass in single player.
 
