@@ -1,0 +1,51 @@
+{
+  "hull": "synthetic_hull",
+  "controller": "synthetic_controller",
+  "mass_g": 69217000,
+  "bounding_box_record_mm": [15500, 7000, 5000],
+  "ifcs": {
+    "scm_speed_mm_s": 203000,
+    "boost_forward_mm_s": 280000,
+    "boost_backward_mm_s": 210000,
+    "max_speed_mm_s": 1010000,
+    "max_angular_udeg_s": [140000000, 43000000, 43000000],
+    "profile_angular_udeg_s": [200000000, 60000000, 60000000],
+    "linear_max_accel_mm_s2": 400000,
+    "rotation_max_accel_udeg_s2": [400000000, 400000000, 400000000],
+    "afterburner": {
+      "accel_positive_ppm": [1550000, 1300000, 1300000],
+      "accel_negative_ppm": [1400000, 1300000, 1350000],
+      "speed_positive_ppm": [1000000, 1100000, 1200000],
+      "speed_negative_ppm": [1000000, 1100000, 1250000],
+      "angular_accel_ppm": [1200000, 1200000, 1200000],
+      "angular_velocity_ppm": [1200000, 1200000, 1200000],
+      "linear_time_to_full_ppm": [1000000, 1000000, 1000000],
+      "angular_time_to_full_ppm": [1000000, 1000000, 1000000]
+    },
+    "afterburner_new": null
+  },
+  "thrusters": [
+    {"port": "main", "item": "synthetic_main", "group": "Main", "capacity_mn": 3352000000, "capacity_new_mn": 0, "flags": "main rear uneditable", "axes": [], "retro": false, "main_rear": true},
+    {"port": "retro", "item": "synthetic_retro", "group": "Retro", "capacity_mn": 1305000000, "capacity_new_mn": 0, "flags": "-y retro uneditable", "axes": ["NegX"], "retro": true, "main_rear": false},
+    {"port": "right", "item": "synthetic_mav", "group": "Maneuver", "capacity_mn": 1745000000, "capacity_new_mn": 0, "flags": "+x uneditable", "axes": ["PosY"], "retro": false, "main_rear": false},
+    {"port": "left", "item": "synthetic_mav", "group": "Maneuver", "capacity_mn": 1745000000, "capacity_new_mn": 0, "flags": "-x uneditable", "axes": ["NegY"], "retro": false, "main_rear": false},
+    {"port": "up", "item": "synthetic_mav", "group": "Maneuver", "capacity_mn": 2029000000, "capacity_new_mn": 0, "flags": "+z uneditable", "axes": ["PosZ"], "retro": false, "main_rear": false},
+    {"port": "down", "item": "synthetic_mav", "group": "Maneuver", "capacity_mn": 1216000000, "capacity_new_mn": 0, "flags": "-z uneditable", "axes": ["NegZ"], "retro": false, "main_rear": false}
+  ],
+  "aero": {
+    "base_drag_ppm": 1200000,
+    "base_lift_ppm": 8000000,
+    "drag_multiplier_ppm": 5000000,
+    "lift_multiplier_ppm": 7000000,
+    "control_surface_min_lin_speed_mm_s": 30000,
+    "surfaces": []
+  },
+  "quantum": {
+    "drive": "synthetic_drive",
+    "tank": "synthetic_tank",
+    "params": {"drive_speed_mm_s": 219200000000, "engage_speed_mm_s": 1500000, "stage_one_accel_mm_s2": 10246910000, "stage_two_accel_mm_s2": 24495000000, "spool_up_us": 5300000, "cooldown_us": 14400000, "calibration_delay_us": 1500000},
+    "spline": {"drive_speed_mm_s": 219200000000, "engage_speed_mm_s": 1500000, "stage_one_accel_mm_s2": 10246910000, "stage_two_accel_mm_s2": 24495000000, "spool_up_us": 5300000, "cooldown_us": 14400000, "calibration_delay_us": 1500000},
+    "disconnect_range_mm": 20646000,
+    "tank_capacity_uscu": 1000000
+  }
+}
