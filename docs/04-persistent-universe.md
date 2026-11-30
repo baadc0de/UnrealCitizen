@@ -354,6 +354,17 @@ Decided after the exit review:
   provisional; how that applies to the Phase 1 gate is a working interpretation, reversible by the owner
   (WP-F0 decision 4).
 
+- **Phase 1 plan decisions 2, 5 and 6 (2026-11-30, as recommended; `docs/work-packages/WP-F0-phase1-plan.md`).**
+  - Where the data is silent (quantum braking and stages, atmospheric density, gravity decay), declared models are
+    allowed, labelled as declared in the §4 register with their source.
+  - The trip departs from Green Glade's exterior pad and arrives in a Lorville top hangar whose instance N3 traced to
+    its base landing area.
+  - Scope cuts:
+    - Hurston as the coarse mesh plus the hangar, no Lorville city geometry;
+    - no quantum fuel;
+    - the Gladius in the data-match tests and the flight-feel assessment (F9), the C2 in the data-match and clearance
+      tests (F7); neither flies the trip.
+
 Still open:
 
 - Asset distribution, IP exposure and minimum player uplink (before Phase 2's outside players).
