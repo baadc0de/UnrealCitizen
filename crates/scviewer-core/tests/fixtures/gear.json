@@ -1,0 +1,10 @@
+{
+  "version":2, "export_kind":"Decomposed",
+  "root_entity":{"entity_name":"lander","mesh_asset":"box.glb","animations":[
+    {"name":"a_retract_only","owner_entity":"lander","sidecar":"drop.json","fragments":[{"fragment":"Landing_Gear","frag_tags":["Retract"]}]},
+    {"name":"gear_extend","owner_entity":"lander","sidecar":"move.json","fragments":[{"fragment":"Landing_Gear","frag_tags":["Deploy"]},{"fragment":"Landing_Gear","frag_tags":["Retract"]}]},
+    {"name":"gear_extend","owner_entity":"lander_gear.cga","sidecar":"none.json","fragments":[{"fragment":"Landing_Gear","frag_tags":["Compress"]}]}
+  ]},
+  "children":[],
+  "interiors":[]
+}

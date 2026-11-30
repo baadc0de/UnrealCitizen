@@ -120,6 +120,15 @@ struct UNREALCITIZEN_API FUCPrepared
     static FString CargoLevelPath(const FString& Entity);
     FString Archive;          // the archive builds the levels were prepared from, comma-separated (information)
     FString PreparedAt;       // UTC, ISO 8601
+    /** WP-N6b: the content digests (BLAKE3, lowercase hex) of the simulation packs the prep step wrote for the vehicle and the
+     *  environment (SimPackFile beside each level; docs/pu/simulation-pack.md); empty: none written (a record from before). */
+    FString VehiclePackDigest;
+    FString EnvironmentPackDigest;
+    /** <level>.ucpack beside a prepared level's .umap: the simulation pack of the asset the level was prepared from. */
+    static FString SimPackFile(const FString& Level);
+    /** A pack file's content digest, checked against its trailer (the BLAKE3 of every byte before it), as lowercase hex;
+     *  false with Error when the file does not read, is not a v1 pack or its trailer disagrees. */
+    static bool SimPackDigest(const FString& File, FString& OutDigest, FString& Error);
 
     /** <level>.cookformat beside a prepared level's .umap (or asset's .uasset): the format it was prepared in, the archive
      *  build it was prepared from, an id new with each save (WP-O1-4b-2b) and, for the traversal clips, the ids of the levels

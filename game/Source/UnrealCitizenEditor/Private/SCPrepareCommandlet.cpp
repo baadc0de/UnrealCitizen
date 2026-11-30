@@ -234,6 +234,64 @@ public:
         return true;
     }
 
+    /** WP-N6b: the simulation pack of an asset (a vehicle entity or an environment SOCpak), written by the Rust writer through
+     *  its CLI (`scviewer sim-pack`, docs/pu/simulation-pack.md: the codec lives only in Rust), then checked against its
+     *  content digest and published beside the asset's level (FUCPrepared::SimPackFile). The CLI writes under the
+     *  repository's ./out/ (its destination rule); -SimPackCli=<scviewer.exe> runs a built CLI instead of `cargo run`. */
+    bool PrepareSimPack(const FString& Source, const FString& Level, const FString& Params, FString& OutDigest, FString& Error)
+    {
+        const double Start = FPlatformTime::Seconds();
+        const FString Root = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectDir(), TEXT("..")));
+        const FString Temp = FPaths::Combine(Root, TEXT("out/sim-packs"), FPackageName::GetShortName(Level) + TEXT(".ucpack"));
+        FString Cli, Args;
+        const FString Writer = FString::Printf(TEXT("sim-pack \"%s\" \"%s\""), *Source, *Temp);
+        if (FParse::Value(*Params, TEXT("SimPackCli="), Cli) && !Cli.IsEmpty()) Args = Writer;
+        else
+        {
+            // cargo from rustup's default home (the editor may not inherit a shell PATH that has it).
+            const FString Home = FPlatformMisc::GetEnvironmentVariable(TEXT("CARGO_HOME"));
+            Cli = FPaths::Combine(Home.IsEmpty() ? FPaths::Combine(FPlatformProcess::UserHomeDir(), TEXT(".cargo")) : Home, TEXT("bin/cargo.exe"));
+            if (!FPaths::FileExists(Cli)) Cli = TEXT("cargo");
+            Args = TEXT("run --locked -q -p scviewer-cli --bin scviewer -- ") + Writer;
+        }
+        IFileManager::Get().Delete(*Temp, false, true, true);
+        int32 Code = -1;
+        FString Out, Err;
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE sim_pack writing %s: %s %s"), *Source, *Cli, *Args);
+        // Through cmd with stdin from NUL: rustup's cargo proxy fails on the missing stdin handle of a piped child.
+        const FString Shell = FPlatformMisc::GetEnvironmentVariable(TEXT("ComSpec"));
+        const FString Command = FString::Printf(TEXT("/d /s /c \"\"%s\" %s <NUL\""), *Cli, *Args);
+        if (!FPlatformProcess::ExecProcess(Shell.IsEmpty() ? TEXT("cmd.exe") : *Shell, *Command, &Code, &Out, &Err, *Root) || Code != 0)
+        {
+            Error = FString::Printf(TEXT("simulation pack of %s: %s exited with %d: %s"), *Source, *Cli, Code, *Err.TrimStartAndEnd().Right(2000));
+            return false;
+        }
+        // "<path> <bytes> bytes <digest> <summary>" (scviewer-cli SimPack).
+        TArray<FString> Lines;
+        Out.ParseIntoArrayLines(Lines);
+        FString Left, Right, Printed;
+        if (Lines.IsEmpty() || !Lines.Last().Split(TEXT(" bytes "), &Left, &Right) || !Right.Split(TEXT(" "), &Printed, &Right))
+        {
+            Error = FString::Printf(TEXT("simulation pack of %s: unexpected writer output: %s"), *Source, *Out.Right(500));
+            return false;
+        }
+        if (!FUCPrepared::SimPackDigest(Temp, OutDigest, Error)) return false;
+        if (OutDigest != Printed)
+        {
+            Error = FString::Printf(TEXT("simulation pack of %s: the writer printed %s, the file holds %s"), *Source, *Printed, *OutDigest);
+            return false;
+        }
+        const FString File = FUCPrepared::SimPackFile(Level);
+        if (!IFileManager::Get().Move(*File, *Temp, true, true))
+        {
+            Error = FString::Printf(TEXT("cannot move %s to %s"), *Temp, *File);
+            return false;
+        }
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE sim_pack source=%s file=%s bytes=%lld digest=%s seconds=%.1f %s"), *Source, *File,
+               IFileManager::Get().FileSize(*File), *OutDigest, FPlatformTime::Seconds() - Start, *Right);
+        return true;
+    }
+
     bool PrepareEnvironment(const FString& Container, const FString& Level, FString& Error)
     {
         const TSharedPtr<FSCTarPackageSource> Source = Export(true, Container, Error);
@@ -890,6 +948,12 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     {
         return Failed(Id, Error);
     }
+    // WP-N6b: the simulation packs of the vehicle and the environment, beside their levels (written again by each run: the
+    // writer's export is not cached, and the same archive and writer give the same digest).
+    if (!Prepare.PrepareSimPack(Scenario.Vehicle, Record.VehicleLevel, Params, Record.VehiclePackDigest, Error)) return Failed(Id, Error);
+    if (!Scenario.Environment.IsEmpty() &&
+        !Prepare.PrepareSimPack(Scenario.Environment, Record.EnvironmentLevel, Params, Record.EnvironmentPackDigest, Error))
+        return Failed(Id, Error);
     // The archive builds the levels were prepared from (each level's stamp names its own).
     TArray<FString> Builds;
     TArray<FString> Prepared = {Record.EnvironmentLevel, Record.VehicleLevel, Record.PlayerLevel, Record.TraversalClips};
