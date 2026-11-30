@@ -13,8 +13,8 @@ The reference model verifies the networking core and the rules. It is not a fide
 model replaces it later (D21). R1–R3 and R7 check that the reference implementation reproduces record-derived limits.
 They do not establish live-game fidelity.
 
-Design review: Terra r1 (`out/review/f4-brief-terra.md`, 9 findings) and r2 (`out/review/f4-brief-terra2.md`, 9
-findings), answered below. **F4 is done only when PR 2 passes.**
+Design review: Terra r1 and r2, Astra r3 to r5 (`out/review/f4-brief-*.md`); r5's verdict was to implement. PR 1's
+verification is `viewer/verification/WP-F4.md`. **F4 is done only when PR 2 passes.**
 
 ## Deliverables, in order
 

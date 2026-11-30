@@ -29,6 +29,8 @@ struct FApiTable
         if (Code == UC_OK && (Table.version != UC_ABI_VERSION || Table.size < sizeof(UcApi))) Code = UC_INCOMPATIBLE;
         if (Code == UC_OK && !(Table.capabilities & UC_CAP_SCHEDULE)) Code = UC_INCOMPATIBLE;
         if (Code == UC_OK && (Table.capabilities & (UC_CAP_REGISTRY | UC_CAP_TOMBSTONES)) != (UC_CAP_REGISTRY | UC_CAP_TOMBSTONES)) Code = UC_INCOMPATIBLE;
+        // WP-F4: the v3.2 publication (motions, actuations), pilot and demand, created orientations.
+        if (Code == UC_OK && !(Table.capabilities & UC_CAP_FLIGHT)) Code = UC_INCOMPATIBLE;
         UE_LOG(LogUCSim, Log, TEXT("UCSIM_API code=%s version=%u size=%u capabilities=0x%llx build=%s"), UCSim::CodeName(Code), Table.version,
                Table.size, (unsigned long long)Table.capabilities, *UCSim::BuildIdentity());
     }
@@ -335,7 +337,7 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
     const UcApi* A = UCSim::Api();
     for (int32 Attempt = 0; Attempt < 4; ++Attempt)
     {
-        UcBuffers B = UCSim::Record<UcBuffers>(); // v3.1: with the tombstone array
+        UcBuffers B = UCSim::Record<UcBuffers>(); // v3.2: with the tombstone, motion and actuation arrays
         B.frames = Out.Frames.GetData();
         B.frame_capacity = uint32(Out.Frames.Max());
         B.frame_stride = sizeof(UcFrame);
@@ -351,6 +353,12 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
         B.tombstones = Out.Tombstones.GetData();
         B.tombstone_capacity = uint32(Out.Tombstones.Max());
         B.tombstone_stride = sizeof(UcTombstone);
+        B.motions = Out.Motions.GetData();
+        B.motion_capacity = uint32(Out.Motions.Max());
+        B.motion_stride = sizeof(UcMotion);
+        B.actuations = Out.Actuations.GetData();
+        B.actuation_capacity = uint32(Out.Actuations.Max());
+        B.actuation_stride = sizeof(UcActuation);
         UcPublication H = UCSim::Record<UcPublication>();
         const uint32 Rc = Retry(BusyRetries, BusyReturns, [&] { return A->read(Session, &Since, &B, &H); });
         if (Rc == UC_TOO_SMALL)
@@ -363,6 +371,8 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
             Grow(Out.Receipts, H.receipt_count);
             Grow(Out.Events, H.event_count);
             Grow(Out.Tombstones, H.tombstone_count);
+            Grow(Out.Motions, H.motion_count);
+            Grow(Out.Actuations, H.actuation_count);
             continue;
         }
         if (Rc == UC_OK || Rc == UC_RESYNC)
@@ -374,6 +384,8 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
             Out.Receipts.SetNumUninitialized(int32(H.receipt_count), EAllowShrinking::No);
             Out.Events.SetNumUninitialized(int32(H.event_count), EAllowShrinking::No);
             Out.Tombstones.SetNumUninitialized(int32(H.tombstone_count), EAllowShrinking::No);
+            Out.Motions.SetNumUninitialized(int32(H.motion_count), EAllowShrinking::No);
+            Out.Actuations.SetNumUninitialized(int32(H.actuation_count), EAllowShrinking::No);
         }
         return Rc;
     }

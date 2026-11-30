@@ -28,7 +28,8 @@ try {
 }
 if ($botExit -ne 0) { throw "uc-bot failed ($botExit)" }
 $witness = '^\S+ \d+ [0-9a-f]{64} [0-9a-f]{64}( [0-9a-f]{64})?$'
-$expected = @($bot[0]) + @($bot | Where-Object { $_ -cmatch $witness }) + @($bot | Where-Object { $_ -cmatch '^PASS ' })
+# The substitute flight model's witnesses (WP-F4) are compared across targets only: the game runs the reference model.
+$expected = @($bot[0]) + @($bot | Where-Object { $_ -cmatch $witness -and $_ -cnotmatch '^substitute/' }) + @($bot | Where-Object { $_ -cmatch '^PASS ' })
 
 $p = $null
 if (-not $NoStart) { $p = Start-SCViewer -Game -Log 'UCSimCorpus.log' }

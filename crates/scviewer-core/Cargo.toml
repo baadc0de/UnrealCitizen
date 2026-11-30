@@ -34,3 +34,5 @@ sha2 = "0.10"
 
 [dev-dependencies]
 uc-conformance = { path = "../uc-conformance" }
+uc-rules = { path = "../uc-rules" }
+uc-protocol = { path = "../uc-protocol" }

@@ -74,7 +74,9 @@ fn run() -> Result<(), String> {
     }
     let mut count = cases.len();
     if args.is_empty() {
-        // The same log under the substitute flight model (WP-F4 §5): the seam replays equally on both targets.
+        // The same log under the substitute flight model (WP-F4 §5): the seam replays equally on both targets. These
+        // lines are compared across targets (check_determinism.ps1); the game's library runs the reference model only,
+        // so they are not in the PASS count, which counts what every runner replays.
         let mut golden = expected_substitute();
         for case in &cases {
             let rows = replay_substitute(case)?;
@@ -84,8 +86,6 @@ fn run() -> Result<(), String> {
             for row in &rows {
                 println!("{name} {} {} {} {}", row.tick, row.state_hash, row.receipt_hash, row.admission_hash);
             }
-            count += 1;
-            total += rows.len();
         }
         println!("{}", uc_conformance::contact::fixture()?);
         for (name, rows) in uc_conformance::arbitration::verify()? {
