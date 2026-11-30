@@ -180,12 +180,23 @@ TArray<UcCommand> ToyContent(uint64 TargetTick)
             Create(ToySeatShip, UC_KIND_SHIP, 0, 0, {0, 0, 0}, {0, 0, 0}, 1, 1, TargetTick)};
 }
 
-bool RecoverCreate(uint32 LaneCode, const UcReceipt& Lane, uint64 Request, const UcEntityView* Baseline, uint32& OutTerminal)
+bool RecoverCreate(uint32 LaneCode, const UcReceipt& Lane, uint64 Request, uint64 TargetTick, const UcEntityView* Baseline, uint32& OutTerminal,
+                   uint64& OutTick)
 {
     if (LaneCode == UC_BUSY) return false;
-    if (LaneCode == UC_OK && Lane.request_id == Request) OutTerminal = Lane.code;
-    else if (LaneCode == UC_OK && Lane.request_id > Request) OutTerminal = Baseline && Baseline->generation == 1 ? uint32(UC_APPLIED) : OutcomeUnknown;
-    else OutTerminal = OutcomeUnknown;
+    OutTerminal = OutcomeUnknown;
+    OutTick = 0;
+    if (LaneCode == UC_OK && Lane.request_id == Request)
+    {
+        OutTerminal = Lane.code;
+        OutTick = Lane.tick;
+    }
+    else if (LaneCode == UC_OK && Lane.request_id > Request && Baseline && Baseline->generation == 1)
+    {
+        // A later request's receipt replaced the create's: its tick is that request's, not the create's.
+        OutTerminal = UC_APPLIED;
+        OutTick = TargetTick;
+    }
     return true;
 }
 

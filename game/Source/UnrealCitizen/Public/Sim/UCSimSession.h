@@ -47,8 +47,10 @@ UNREALCITIZEN_API UcCommand Create(uint64 Lane, uint32 Kind, uint32 Frame, uint3
  *  (uc_lane_receipt's code and record) and the baseline's entity of that id (or null). False while undecided: the
  *  lookup was busy, ask again. True with OutTerminal otherwise: the lane receipt's code when it is this request's; when a
  *  later request of the lane replaced it, UC_APPLIED if the baseline holds the id at generation one (the toy ids are
- *  created in a fresh session by this game alone); else UCSim::OutcomeUnknown. */
-UNREALCITIZEN_API bool RecoverCreate(uint32 LaneCode, const UcReceipt& Lane, uint64 Request, const UcEntityView* Baseline, uint32& OutTerminal);
+ *  created in a fresh session by this game alone); else UCSim::OutcomeUnknown. OutTick: the receipt's tick when it is
+ *  the create's, the create's own target tick when the baseline decides, zero when unknown. */
+UNREALCITIZEN_API bool RecoverCreate(uint32 LaneCode, const UcReceipt& Lane, uint64 Request, uint64 TargetTick, const UcEntityView* Baseline,
+                                     uint32& OutTerminal, uint64& OutTick);
 /** A u64 id as JSON carries it in this game's RPC (decimal string: JSON numbers lose ids above 2^53). */
 UNREALCITIZEN_API FString IdString(uint64 Id);
 /** An id from a decimal string, or from a JSON number (exact only up to 2^53); false when neither parses. */

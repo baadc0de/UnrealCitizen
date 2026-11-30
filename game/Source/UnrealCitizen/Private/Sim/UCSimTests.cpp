@@ -14,6 +14,8 @@
 #include "Sim/UCSimGame.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 namespace
 {
@@ -254,13 +256,18 @@ bool FUCSimIdTest::RunTest(const FString&)
     TestTrue(TEXT("high-bit string"), Parse([&](FJsonObject& B) { B.SetStringField(TEXT("entity"), UCSim::IdString(High)); }, Id, Error));
     TestEqual(TEXT("high-bit id exact through the route parser"), Id, High);
     TestTrue(TEXT("absent: the default"), Parse([](FJsonObject&) {}, Id, Error) && Id == 1);
-    TestTrue(TEXT("a whole number"), Parse([](FJsonObject& B) { B.SetNumberField(TEXT("entity"), 2); }, Id, Error) && Id == 2);
-    TestFalse(TEXT("a fraction refused"), Parse([](FJsonObject& B) { B.SetNumberField(TEXT("entity"), 1.5); }, Id, Error));
-    TestFalse(TEXT("a negative refused"), Parse([](FJsonObject& B) { B.SetNumberField(TEXT("entity"), -1); }, Id, Error));
-    TestFalse(TEXT("beyond 2^53 as a number refused"), Parse([&](FJsonObject& B) { B.SetNumberField(TEXT("entity"), double(High)); }, Id, Error));
-    TestFalse(TEXT("2^53 + 1 (parsed as 2^53) refused"), Parse([](FJsonObject& B) { B.SetNumberField(TEXT("entity"), 9007199254740993.0); }, Id, Error));
+    TestTrue(TEXT("a small id as a string"), Parse([](FJsonObject& B) { B.SetStringField(TEXT("entity"), TEXT("2")); }, Id, Error) && Id == 2);
+    TestFalse(TEXT("a number refused"), Parse([](FJsonObject& B) { B.SetNumberField(TEXT("entity"), 2); }, Id, Error));
     TestFalse(TEXT("null refused"), Parse([](FJsonObject& B) { B.SetField(TEXT("entity"), MakeShared<FJsonValueNull>()); }, Id, Error));
-    TestTrue(TEXT("u32 max as a number"), Parse([](FJsonObject& B) { B.SetNumberField(TEXT("entity"), 4294967295.0); }, Id, Error) && Id == MAX_uint32);
+    // The raw body as the route receives it: the parser rounds this token to 1.0, which must not select body 1.
+    {
+        TSharedPtr<FJsonObject> Raw;
+        const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(TEXT("{\"entity\": 1.00000000000000001}"));
+        if (TestTrue(TEXT("raw body parses"), FJsonSerializer::Deserialize(Reader, Raw) && Raw.IsValid()))
+            TestFalse(TEXT("a rounded fractional token refused"), UCSimGame::EntityId(Raw, TEXT("entity"), 1, Id, Error));
+        const TSharedRef<TJsonReader<>> High2 = TJsonReaderFactory<>::Create(TEXT("{\"entity\": \"9223372036854775813\"}"));
+        TestTrue(TEXT("raw high-bit string parses"), FJsonSerializer::Deserialize(High2, Raw) && UCSimGame::EntityId(Raw, TEXT("entity"), 1, Id, Error) && Id == High);
+    }
     TestFalse(TEXT("a word refused"), Parse([](FJsonObject& B) { B.SetStringField(TEXT("entity"), TEXT("body")); }, Id, Error));
     TestFalse(TEXT("an overflowing string refused"), Parse([](FJsonObject& B) { B.SetStringField(TEXT("entity"), TEXT("18446744073709551616")); }, Id, Error));
     return true;
@@ -270,25 +277,31 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimRecoverTest, "UnrealCitizen.Sim.RecoverCr
 bool FUCSimRecoverTest::RunTest(const FString&)
 {
     // A create whose receipt a baseline skipped: decided from its lane's latest receipt, or the baseline when a later
-    // request replaced it; a busy lookup decides nothing (asked again).
+    // request replaced it; a busy lookup decides nothing (asked again). The create targeted tick 7.
     UcReceipt Lane = UCSim::Record<UcReceipt>();
     UcEntityView Live = UCSim::Record<UcEntityView>();
     Live.entity = 2;
     Live.generation = 1;
     uint32 T = 0;
-    TestFalse(TEXT("busy: undecided"), UCSim::RecoverCreate(UC_BUSY, Lane, 1, &Live, T));
+    uint64 Tick = 0;
+    TestFalse(TEXT("busy: undecided"), UCSim::RecoverCreate(UC_BUSY, Lane, 1, 7, &Live, T, Tick));
     Lane.request_id = 1;
     Lane.code = UC_DENIED;
-    TestTrue(TEXT("its own receipt"), UCSim::RecoverCreate(UC_OK, Lane, 1, &Live, T));
+    Lane.tick = 7;
+    TestTrue(TEXT("its own receipt"), UCSim::RecoverCreate(UC_OK, Lane, 1, 7, &Live, T, Tick));
     TestEqual(TEXT("a denied create stays denied (the baseline's id does not override it)"), T, uint32(UC_DENIED));
+    TestEqual(TEXT("its own receipt's tick"), Tick, uint64(7));
     Lane.code = UC_APPLIED;
-    TestTrue(TEXT("applied"), UCSim::RecoverCreate(UC_OK, Lane, 1, nullptr, T) && T == UC_APPLIED);
-    Lane.request_id = 2; // a later request of the lane replaced it
-    TestTrue(TEXT("replaced, live at generation one"), UCSim::RecoverCreate(UC_OK, Lane, 1, &Live, T) && T == UC_APPLIED);
+    TestTrue(TEXT("applied"), UCSim::RecoverCreate(UC_OK, Lane, 1, 7, nullptr, T, Tick) && T == UC_APPLIED);
+    // A later request of the lane, executed at tick 12, replaced it: the create's tick is its own target, not 12.
+    Lane.request_id = 2;
+    Lane.tick = 12;
+    TestTrue(TEXT("replaced, live at generation one"), UCSim::RecoverCreate(UC_OK, Lane, 1, 7, &Live, T, Tick) && T == UC_APPLIED);
+    TestEqual(TEXT("the create's tick, not the later request's"), Tick, uint64(7));
     Live.generation = 2;
-    TestTrue(TEXT("replaced, another incarnation"), UCSim::RecoverCreate(UC_OK, Lane, 1, &Live, T) && T == UCSim::OutcomeUnknown);
-    TestTrue(TEXT("replaced, absent"), UCSim::RecoverCreate(UC_OK, Lane, 1, nullptr, T) && T == UCSim::OutcomeUnknown);
-    TestTrue(TEXT("no receipt on the lane"), UCSim::RecoverCreate(UC_NO_DATA, Lane, 1, &Live, T) && T == UCSim::OutcomeUnknown);
+    TestTrue(TEXT("replaced, another incarnation"), UCSim::RecoverCreate(UC_OK, Lane, 1, 7, &Live, T, Tick) && T == UCSim::OutcomeUnknown && Tick == 0);
+    TestTrue(TEXT("replaced, absent"), UCSim::RecoverCreate(UC_OK, Lane, 1, 7, nullptr, T, Tick) && T == UCSim::OutcomeUnknown);
+    TestTrue(TEXT("no receipt on the lane"), UCSim::RecoverCreate(UC_NO_DATA, Lane, 1, 7, &Live, T, Tick) && T == UCSim::OutcomeUnknown);
     return true;
 }
 

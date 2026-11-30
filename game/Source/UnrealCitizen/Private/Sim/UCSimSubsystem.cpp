@@ -213,10 +213,11 @@ void UUCSimSubsystem::Recover(double LatchNs)
         if (InjectedBusyLanes > 0) --InjectedBusyLanes; // tests: the scheduler holds the session
         else Rc = Session->LaneReceipt(Key.Key, Lane);
         uint32 Decided = 0;
-        if (!UCSim::RecoverCreate(Rc, Lane, Key.Value, Scratch.Find(Key.Key), Decided)) continue; // busy: next frame
+        uint64 DecidedTick = 0;
+        if (!UCSim::RecoverCreate(Rc, Lane, Key.Value, Q->TargetTick, Scratch.Find(Key.Key), Decided, DecidedTick)) continue; // busy: next frame
         Q->Terminal = Decided;
         Q->Terminals = 1;
-        Q->TerminalTick = Decided == UCSim::OutcomeUnknown ? 0 : Lane.tick;
+        Q->TerminalTick = DecidedTick;
         Q->PublishedNs = Scratch.Header.published_ns;
         Q->LatchNs = uint64(LatchNs);
         if (Decided == UCSim::OutcomeUnknown) ++OutcomeUnknownCount;
@@ -501,12 +502,17 @@ void UUCSimSubsystem::Sample(UWorld& World, float)
         if (InjectedBusy > 0) --InjectedBusy; // tests: as if the scheduler held the session through the retries
         else if (InjectedPartial)
         {
-            // Tests: the batch's first command goes, then the call returns the injected code.
+            // Tests: the batch's first command goes, then the call returns the injected code. A real busy call that
+            // submitted nothing leaves the injection armed for the next frame.
             TArray<UcCommand> First{FrameCommands[0]};
             Done = SubmitOrdered(First, Admissions, Rc);
             FrameCommands[0] = First[0]; // as retargeted
-            if (Rc == UC_OK) Rc = InjectedPartial;
-            InjectedPartial = 0;
+            if (Done == 1 && Rc == UC_OK)
+            {
+                Rc = InjectedPartial;
+                InjectedPartial = 0;
+                ++PartialFired;
+            }
         }
         else Done = SubmitOrdered(FrameCommands, Admissions, Rc);
         // A busy call leaves the rest for the next frame (in this session only: Close and Open discard it), where its

@@ -7,10 +7,9 @@ class FJsonObject;
 
 namespace UCSimGame
 {
-/** An entity id from an RPC body (WP-F1): a decimal string (exact for every u64), or a JSON number that is whole and at
- *  most 2^32 - 1 (beyond that a number may already have been rounded). Absent: Default. Present but anything else (null,
- *  a fraction, a negative, a larger number, a word, an overflow): false with Error, so an invalid id is refused rather
- *  than read as another entity. */
+/** An entity id from an RPC body (WP-F1): a decimal string, exact for every u64. Absent: Default. Present but anything
+ *  else (null, any JSON number, which the parser has already rounded, a word, an overflow): false with Error, so an
+ *  invalid id is refused rather than read as another entity. */
 bool EntityId(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, uint64 Default, uint64& Out, FString& Error);
 void Register();
 void Unregister();

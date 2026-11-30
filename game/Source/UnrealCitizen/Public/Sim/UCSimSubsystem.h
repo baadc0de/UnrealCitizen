@@ -104,6 +104,8 @@ public:
     /** Tests: the next frame batch submits only its first command, then returns Code (UC_BUSY keeps the rest; another code
      *  discards it); the next N lane-receipt lookups of create recovery return UC_BUSY. */
     void InjectPartialSubmit(uint32 Code) { InjectedPartial = Code; }
+    /** How many partial submits fired (each after exactly one command). */
+    int32 PartialSubmitsFired() const { return PartialFired; }
     void InjectBusyLaneReceipts(int32 N) { InjectedBusyLanes = FMath::Max(0, N); }
     /** Creates whose lost receipt is still being recovered (a busy lookup is asked again next frame). */
     int32 RecoveringCreates() const { return Recovering.Num(); }
@@ -142,7 +144,7 @@ private:
     void ToyFailure(uint64 Lane, const FString& Why);
     TArray<TPair<uint64, uint64>> Recovering;
     uint32 InjectedPartial = 0;
-    int32 InjectedBusyLanes = 0;
+    int32 InjectedBusyLanes = 0, PartialFired = 0;
     void EndFrame();
     bool TickStalls(float);
     double Ms(uint64 Cycles) const;

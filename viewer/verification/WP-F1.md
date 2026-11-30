@@ -79,6 +79,20 @@ refused, with a test.
 6. **Event identity.** Event witnesses now carry `authority_epoch` and `tick`. A test perturbs each event field and gets
    it reported.
 
+**Astra r3** (`out/review/f1-code-astra3.md`, fix first). Four findings, all fixed:
+1. **A fractional token rounded to a whole id.** The JSON parser rounds `1.00000000000000001` to `1.0` before any
+   check. RPC ids are therefore decimal strings only, and a JSON number is refused. The test parses raw bodies: the
+   rounded token is refused, and a high-bit string is exact.
+2. **A recovered create reported another request's tick.** When the baseline decides, the create's tick is its own
+   target tick, not the later request's (a unit test with the two on ticks 7 and 12).
+3. **The partial-submit hook could be used up without effect.** It stays armed through a busy call that submitted
+   nothing. `ToyContentPartial` asserts it fired after exactly one command in both scenarios.
+4. **`ToyContentPartial` could crash on a missing request.** Every lookup is now guarded with `TestNotNull`.
+
+The `tests-5` logs show the discards as `outcome=applied`. That was a logging fault, fixed before `tests-6`: return codes
+and receipt codes share numbers (7 is both `UC_STOPPED` and `UC_APPLIED`), and a discard was named with the receipt
+names. It now reads "discarded: the batch's submit returned stopped". After r3: `sim-tests.ps1 -Runs 2` (`out/f1/tests-7`) passes, 42 tests per run, and the only toy-content warnings are those two discards.
+
 After r2: `sim-tests.ps1 -Runs 2` (`out/f1/tests-5`) passes, 42 tests per run, 39 sessions opened and closed. The only
 `UCSIM_TOY_CONTENT` warnings are the two discards that `ToyContentPartial` provokes. The RPC corpus (`out/f1/corpus-3`)
 equals `uc-bot` on all 63 lines, and `check_determinism.ps1` is equal on both targets.
@@ -131,5 +145,5 @@ a hand computation or the script's intent.
   `UnrealCitizen.Sim.PIE.RestartAfterBusy` looks for requests 2 and 31.
 - **Tested in `uc-rules` and `ucsim` unit tests, not in the corpus:** exhaustion, churn and identity slots (`uc-rules`),
   and the lane limit (a `ucsim` unit test).
-- **RPC ids** are decimal strings in `/sim/submit`, `/sim/wait` and `/sim/state`. Numbers are still accepted.
+- **RPC ids** are decimal strings in `/sim/submit`, `/sim/wait` and `/sim/state`. A JSON number is refused (Astra r3).
   `UnrealCitizen.Sim.Ids` round-trips an id with the high bit set.

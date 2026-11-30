@@ -444,8 +444,13 @@ bool FUCSimPIEToyContentPartialTest::RunTest(const FString&)
     Do([this, St] {
         UUCSimSubsystem* S = SimOf(St->World.Get());
         if (!S) return;
+        TestEqual(TEXT("the busy partial submit fired after one command"), S->PartialSubmitsFired(), 1);
         for (uint64 Lane = 1; Lane <= 3; ++Lane)
-            TestEqual(FString::Printf(TEXT("create %llu applied"), (unsigned long long)Lane), S->FindRequest(Lane, 1)->Terminal, uint32(UC_APPLIED));
+        {
+            const FUCSimRequest* Q = S->FindRequest(Lane, 1);
+            if (TestNotNull(FString::Printf(TEXT("create %llu tracked"), (unsigned long long)Lane), Q))
+                TestEqual(FString::Printf(TEXT("create %llu applied"), (unsigned long long)Lane), Q->Terminal, uint32(UC_APPLIED));
+        }
         TestEqual(TEXT("no failure after a busy partial batch"), S->ToyContentFailures(), 0);
         S->InjectBusySubmits(1);
         S->InjectPartialSubmit(UC_STOPPED); // the next batch submits the first, then fails
@@ -458,6 +463,7 @@ bool FUCSimPIEToyContentPartialTest::RunTest(const FString&)
     Do([this, St] {
         UUCSimSubsystem* S = SimOf(St->World.Get());
         if (!S) return;
+        TestEqual(TEXT("the failing partial submit fired after one command"), S->PartialSubmitsFired(), 2);
         TestEqual(TEXT("each discarded create counted"), S->ToyContentFailures(), 2);
         TestNotNull(TEXT("the first create was submitted"), S->FindRequest(1, 1));
         TestNull(TEXT("the discarded creates never became requests"), S->FindRequest(3, 1));
