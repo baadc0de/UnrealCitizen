@@ -82,7 +82,7 @@ enum Command {
         #[command(flatten)]
         opts: Options,
     },
-    /// Build a canonical simulation pack (v2, one section) from a vehicle record or environment SOCpak.
+    /// Build a canonical simulation pack (v2) from a vehicle record (contact and flight sections) or environment SOCpak.
     SimPack {
         source: String,
         out: PathBuf,
@@ -206,8 +206,8 @@ pub(crate) fn main() -> Result<()> {
             .collect::<Result<Vec<_>>>()?;
         let pack = Bundle::merge(parts)?;
         let (digest, size) = sim_pack::publish(&destination, &cli.cache, &pack)?;
-        println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
         println!("{}", pack.summary()?);
+        println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
         return Ok(());
     }
     if let Command::Validate { dir } = &cli.command {
@@ -353,11 +353,12 @@ pub(crate) fn main() -> Result<()> {
         )?,
         Command::SimPack { source, out } => {
             let destination = scviewer_core::sim_pack::destination(&out, &cli.cache)?;
-            let section = scviewer_core::sim_pack::export(&session, &source)?;
-            let pack = scviewer_core::sim_pack::uc_pack::Bundle { sections: vec![section] };
+            let pack = scviewer_core::sim_pack::export_pack(&session, &source)?;
             let (digest, size) = scviewer_core::sim_pack::publish(&destination, &cli.cache, &pack)?;
-            // "<path> <bytes> bytes <digest> <summary>": the prep step reads the first four fields (SCPrepareCommandlet).
-            println!("{} {size} bytes {digest} {}", destination.display(), pack.summary()?);
+            // One line per section, then "<path> <bytes> bytes <digest> sections=<n>" last: the prep step reads the last
+            // line's digest (SCPrepareCommandlet PrepareSimPack).
+            println!("{}", pack.summary()?);
+            println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
         }
         Command::SimPackMerge { .. } => unreachable!(),
         Command::Validate { .. } => unreachable!(),

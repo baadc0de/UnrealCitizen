@@ -31,3 +31,35 @@ byte.
 
 `scripts/contact_gate.ps1` reads the digest from `uc-bot --pack`'s new first line (`pack-v2 digest=… sections=…`). It
 also resolves `-OutDir` as PowerShell does: like the Lifetime scripts (WP-N1c), it threw on its own absolute default.
+
+## PR 2 — the flight section (2026-11-30)
+
+| Check | Result |
+|---|---|
+| Archive test | **Pass.** `cargo test --locked -p scviewer-core --test flight_data -- --ignored --nocapture` reproduces every WP-N3 §1–2 witness for the C2, Golem and Gladius at N3's printed precision: hull mass and bounding box; the IFCS speeds, both angular-rate sets, the motion limits and the positive afterburner multipliers; every thruster item type with its count, group, both capacities, directions and retro / main-rear tags (28, 22 and 12 ports); the aerodynamic coefficients, the eight surfaces and the horizontal fuselage; both quantum profiles, the disconnect range and the tank. Each section round-trips through the codec. |
+| Codec (`uc-pack`) | **Pass.** A synthetic ship pack (vehicle then flight under one id) round-trips. The flight section is not a contact frame, so the vehicle lookup is unchanged. A repeated thruster port or zero mass is refused on write; a flight payload one byte longer (resealed) is refused on read. |
+| Cross-target | **Pass.** `uc-bot --pack` on the three ship packs prints identical section lines on Windows and in Arch (`out/f2/cross-target.txt`): flight section digests C2 `47741f83…`, Golem `ab0269c7…`, Gladius `511634d6…`. |
+| Prep and contact gate | **Pass.** Prep writes the C2's two-section pack (3,080,288 bytes, `d4f101c7…`, the same bytes as the CLI). `scripts/contact_gate.ps1 -Scenario c2_hangar -OutDir out\n6\gate-f2-flight` gives N6b's figures again (2,800 / 540 queries, 26 uncovered, zero disagreements). |
+| Tests | **Pass.** `cargo test --locked` on `uc-pack`, `ucsim`, `uc-conformance`, `uc-bot`, `scviewer-core` and `scviewer-cli`, no warnings. |
+
+**Found by the archive test.** The C2 authors its flag tokens in lower case (`-y retro uneditable`); the Golem and the
+Gladius in upper case. The first extraction read only upper case and gave the C2's retro ports no direction; tokens are
+now read in either case.
+
+**Join.** Roles come from each fitted item's authored `AttachDef.Type` (`FlightController`, `QuantumDrive`,
+`QuantumFuelTank`). Thrusters are joined exactly as N3's Appendix A: each port the vehicle XML types as a thruster, its
+top-level default loadout entry, and that item's `SCItemThrusterParams`. One unrelated Golem item exceeds the record
+reader's size limit; a failed read is skipped unless it is on a thruster port, and a missing controller, drive or tank
+is still an error.
+
+**R5 under the brief's declared port assignment** (the reference values in the brief's §3, for the owner's approval):
+
+```
+CRUS_Starlifter_C2 R5 PosX: 159142146 N / 2339240.06 kg = 68.0316 m/s^2
+CRUS_Starlifter_C2 R5 NegX: 13394246 N / 2339240.06 kg = 5.7259 m/s^2
+CRUS_Starlifter_C2 R5 PosY/NegY: 97458126 N = 41.6623 m/s^2; PosZ 103493296 N = 44.2423; NegZ 80165556 N = 34.2699
+DRAK_Golem R5 PosX 7462000 N = 107.8059; NegX 3370000 N = 48.6875; PosY/NegY 4506000 N = 65.0996; PosZ 5240000 N = 75.7039; NegZ 3140000 N = 45.3646
+AEGS_Gladius R5 PosX 4648004 N = 95.7324; NegX 192000 N = 3.9545; PosY/NegY 5250000 N = 108.1314; PosZ 3250000 N = 66.9385; NegZ 5250000 N = 108.1314
+```
+
+`scripts/check_determinism.ps1` after PR 2: Windows equals Arch on every line (exit 0).

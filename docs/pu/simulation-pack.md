@@ -1,6 +1,6 @@
 # Simulation pack v2
 
-A pack is a bundle of typed sections (v2, WP-F2: `docs/work-packages/WP-F2-flight-data.md`). A `vehicle` or `environment` section describes one ship or one environment in its own X-forward, Y-right, Z-up frame; the Rust writer bakes the decomposed package's mesh and instance transforms into that frame. The writer produces one section per asset; `sim-pack-merge` joins packs into one for a session that holds several. Queries need neither the archive nor Unreal.
+A pack is a bundle of typed sections (v2, WP-F2: `docs/work-packages/WP-F2-flight-data.md`). A `vehicle` or `environment` section describes one ship or one environment in its own X-forward, Y-right, Z-up frame; the Rust writer bakes the decomposed package's mesh and instance transforms into that frame. A `flight` section carries a ship's typed flight, aerodynamic and quantum records. The writer produces one pack per asset: an environment's has its contact section; a ship's has its contact section and then its flight section, under the same id. `sim-pack-merge` joins packs into one for a session that holds several. Queries need neither the archive nor Unreal.
 
 ## Produce and replay
 
@@ -15,7 +15,7 @@ cargo run --locked -p uc-bot -- --pack out/n6/c2_hangar.ucpack
 cargo run --locked -p uc-bot -- --landing out/n6/c2.ucpack out/n6/c2_hangar.ucpack
 ```
 
-The writer accepts the existing global `--p4k`, `--cache` and `--no-cache` options. Output must be a file under `./out/` or the selected cache. Publication replaces the destination after the complete pack has been encoded and written. The writer prints `<path> <bytes> bytes <digest> <summary>`; the summary has one `section=<kind> schema=<n> id=<source> section_digest=<digest> …` line per section.
+The writer accepts the existing global `--p4k`, `--cache` and `--no-cache` options. Output must be a file under `./out/` or the selected cache. Publication replaces the destination after the complete pack has been encoded and written. The writer prints one `section=<kind> schema=<n> id=<source> section_digest=<digest> …` line per section, then `<path> <bytes> bytes <digest> sections=<n>` last; the prep step reads that last line's digest. `sim-pack-merge` prints the same way.
 
 `cargo run --locked -p scviewer-cli --bin scviewer -- sim-pack-merge out/n6/c2_scenario.ucpack out/n6/c2.ucpack out/n6/c2_hangar.ucpack` concatenates packs in argument order (no archive needed). The same `(kind, id)` twice is refused. `uc-bot --landing` and `--contact-gate` take a pack's one vehicle section and one environment section, so a merged pack can be passed for both arguments; a pack with several sections of the wanted kind is refused rather than one being picked.
 
@@ -33,8 +33,20 @@ The payload is a sequence of sections (at least one). A section is `kind: u32, s
 |---|---:|---:|---|
 | `vehicle` | 1 | 1 | a contact frame (below) of a ship; id: the entity class as given to the writer |
 | `environment` | 2 | 1 | a contact frame of an environment; id: the `.socpak` path as given |
+| `flight` | 3 | 1 | a ship's flight records (`uc_pack::flight::Flight`, below); id: the entity class, as its `vehicle` section's |
 
-Versioning: the container version changes only with the container's layout. A new kind, or a new layout of a kind, is a new `(kind, schema)` pair (WP-F2 adds `flight`, WP-F3 `world`). The loader verifies the version, checksum, complete payload, every section's `(kind, schema)` and references; it refuses an unknown pair and a v1 file, since nothing in a pack may be skipped.
+Versioning: the container version changes only with the container's layout. A new kind, or a new layout of a kind, is a new `(kind, schema)` pair (WP-F3 adds `world`).
+
+A flight section (WP-F2, `crates/uc-pack/src/flight.rs`, written by `crates/scviewer-core/src/flight_data.rs`) holds:
+- the hull and its fitted flight controller, the root part mass and `maxBoundingBoxSize`;
+- the IFCS speeds, both angular-rate sets, the authored motion limits and both afterburner multiplier sets;
+- one thruster per port the vehicle XML types as a thruster and the default loadout fits: its item, group, both capacities, the authored flags and their axes;
+- the aerodynamic coefficients and every aero surface;
+- the fitted quantum drive's normal and spline profiles, its disconnect range, and the quantum tank's capacity.
+
+Roles are found by the items' authored `AttachDef.Type` (`FlightController`, `QuantumDrive`, `QuantumFuelTank`), never by name. Flag tokens are read in either case (the C2 authors `-y retro`).
+
+Values are fixed-point integers in the units their field names state (mm/s, mm/s², µdeg/s, µdeg/s², g, mN, mm, ppm, µs, µSCU), rounded half away from zero from the record value widened to f64. Vectors are in the pack frame: a record vector `(x, y, z)` (X right, Y forward, Z up) is stored as `(y, x, z)`, and an angular triple as its magnitudes about pack X, Y and Z. Fields named `_record` (the bounding box, aero surface offsets and orientations) keep the record's order, because their convention is not established. A missing field is an error naming the ship and the path. The loader verifies the version, checksum, complete payload, every section's `(kind, schema)` and references; it refuses an unknown pair and a v1 file, since nothing in a pack may be skipped.
 
 A contact frame contains the frame name, ordered collision objects, apertures, poses and support points; its layout is v1's pack unchanged. Each triangle holds three points, each point three i32 millimetre coordinates. Object and triangle ordinals break simultaneous-hit ties. An object records its source instance, node and physics part, its layer, its closed or static triangles and, where available, the aperture index and open triangles. The hull's enclosing axis-aligned sweep box is derived from its quantized vertices. Pose translations use millimetres and basis columns use signed parts per million. A moving pose includes both endpoints and its controlling aperture. The top-level pose is the local frame origin.
 
@@ -54,15 +66,16 @@ The v2 session ABI appends `create_with_pack` and advertises `UC_CAP_PACK`. Supp
 
 ## LIVE 4.10.2 Windows witnesses
 
-v2 packs (WP-F2), one section each unless stated. The contact content equals N6b's; the digests change with the container.
+v2 packs (WP-F2). A ship's pack holds its `vehicle` and `flight` sections; an environment's holds one section. The contact content equals N6b's; the digests change with the container. The flight sections decode to the same section lines on Windows and Arch (`viewer/verification/WP-F2.md`).
 
-| Asset | Bytes | Pack digest | Section digest | Hull / deck / grid triangles | Apertures with endpoints |
+| Asset | Bytes | Pack digest | Section digests (vehicle / flight) | Hull / deck / grid triangles | Apertures with endpoints |
 | --- | ---: | --- | --- | --- | ---: |
-| CRUS_Starlifter_C2 | 3,074,020 | `019f7d7e5ecad10e6d6d3a0f91fa061c9c77f966c5f0a3869313617ca258742c` | `96d7022e9eab838bb8698e125e7a40fc32a6793f8a17ae8498cad4c7310378e9` | 3,950 / 60,381 / 946 | 28 of 46 |
-| DRAK_Golem | 463,329 | `d91c84c13bb2f44250315d145af1f6a6efbf1ead1c9356cb26e4cdabecc03ab0` | `f1982fc147e9b3828509c8e1e0d7a156d2ad13933eb72a115da61e2a74d98c04` | 7,518 / 3,294 / 12 | 10 of 11 |
+| CRUS_Starlifter_C2 | 3,080,288 | `d4f101c761963a16347643dc28329fffd99dc4013d931a8cb079f5c1be89b106` | `96d7022e9eab838bb8698e125e7a40fc32a6793f8a17ae8498cad4c7310378e9` / `47741f83e104de6b1f127630b3001cbd33b8c176bb4c7f06644951eb61ddfa82` | 3,950 / 60,381 / 946 | 28 of 46 |
+| DRAK_Golem | 468,466 | `f926f548cdef428b7a3cdaeeef1d50ea2690f6f712d7631b686289a64dcc3e9d` | `f1982fc147e9b3828509c8e1e0d7a156d2ad13933eb72a115da61e2a74d98c04` / `ab0269c716e390bfee18abae98e737a7db506dee4e4f6ca26eec0c4dcf72a022` | 7,518 / 3,294 / 12 | 10 of 11 |
+| AEGS_Gladius | 4,701,415 | `c5b29e36ede878b05b12a50de61356830ed9fa9aa146e3ae18a1a1ce1e1f1e84` | `bf5ae272a7d8d610b78d0f61058cf1cccf720920d65ed1693430efc34221dc19` / `511634d64bc701bce76d77415bb026a761e4fa3abfebdc948ba5862012cd12f6` | 2,368 / 66,992 / 68 | — |
 | golem_showcase environment | 5,208,756 | `70fc7b3661b7706d141e0d802ad1720253f129c96cd3b9496b4c22936fe2d49d` | `9bbe0f79eff364725905e27dc347cf3a648d4da9a3cdf67eb1835ab6f925d2f6` | 0 / 112,012 / 0 | 10 of 10 |
 | c2_hangar environment | 17,058,120 | `9af03a292238e982d75c27a4acf0f7a579e53199daa9c23b5e17a65786818eff` | `78d35d0aef74143ff70263fa26116aa4438a391ee95cc39b3ff4cf287b7b0f6b` | 0 / 361,188 / 0 | 17 of 17 |
-| c2_hangar merged (C2 then hangar, `sim-pack-merge`) | 20,132,092 | `54484dc8693c8f5c12ea022012547538c736c2e7f356a77342606a752299d565` | the two above | — | — |
+| c2_hangar merged (WP-F2 PR 1: the C2's contact-only pack, then the hangar) | 20,132,092 | `54484dc8693c8f5c12ea022012547538c736c2e7f356a77342606a752299d565` | the two above | — | — |
 
 v1 packs (N6a, N6b), for the record:
 

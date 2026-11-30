@@ -17,6 +17,7 @@ mod cancellation;
 pub use cancellation::{CancelToken, Error};
 mod catalogue;
 mod datacore;
+pub mod flight_data;
 mod engine_textures;
 mod lights;
 mod items;

@@ -643,6 +643,25 @@ pub fn export(session: &Session, source: &str) -> Result<uc_pack::Section> {
     })
 }
 
+/// The pack the writer publishes for a source: its contact section, then, for a ship, its `flight` section under the
+/// same id (WP-F2, `crate::flight_data`).
+pub fn export_pack(session: &Session, source: &str) -> Result<uc_pack::Bundle> {
+    let contact = export(session, source)?;
+    let mut sections = Vec::new();
+    if matches!(contact.body, uc_pack::Body::Vehicle(_)) {
+        let hull = source.trim_start_matches("EntityClassDefinition.");
+        let flight = crate::flight_data::flight(session, hull)?;
+        sections.push(contact.clone());
+        sections.push(uc_pack::Section {
+            id: contact.id,
+            body: uc_pack::Body::Flight(flight),
+        });
+    } else {
+        sections.push(contact);
+    }
+    Ok(uc_pack::Bundle { sections })
+}
+
 /// Resolve existing ancestors (including symlinks) before creating any output directories.
 pub fn destination(path: &std::path::Path, cache: &std::path::Path) -> Result<std::path::PathBuf> {
     use std::path::{Component, Path, PathBuf};

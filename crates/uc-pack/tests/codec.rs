@@ -79,6 +79,135 @@ fn refuses_v1_and_unknown_sections() {
     assert_ne!(digest, Bundle::decode(&bytes).unwrap().1);
 }
 
+fn flight() -> uc_pack::Flight {
+    use uc_pack::flight::*;
+    let profile = QuantumProfile {
+        drive_speed_mm_s: 219_200_000_000,
+        engage_speed_mm_s: 1_500_000,
+        stage_one_accel_mm_s2: 10_246_910_000,
+        stage_two_accel_mm_s2: 24_495_000_000,
+        spool_up_us: 5_300_000,
+        cooldown_us: 14_400_000,
+        calibration_delay_us: 1_500_000,
+    };
+    let afterburner = Afterburner {
+        accel_positive_ppm: [1_550_000, 1_300_000, 1_300_000],
+        accel_negative_ppm: [1_400_000, 1_300_000, 1_350_000],
+    };
+    Flight {
+        hull: "synthetic_hull".into(),
+        controller: "synthetic_controller".into(),
+        mass_g: 69_217_000,
+        bounding_box_record_mm: [15_500, 7_000, 5_000],
+        ifcs: Ifcs {
+            scm_speed_mm_s: 203_000,
+            boost_forward_mm_s: 280_000,
+            boost_backward_mm_s: 210_000,
+            max_speed_mm_s: 1_010_000,
+            max_angular_udeg_s: [140_000_000, 43_000_000, 43_000_000],
+            profile_angular_udeg_s: [200_000_000, 60_000_000, 60_000_000],
+            linear_max_accel_mm_s2: 400_000,
+            rotation_max_accel_udeg_s2: [400_000_000; 3],
+            afterburner: afterburner.clone(),
+            afterburner_new: Some(afterburner),
+        },
+        thrusters: vec![
+            Thruster {
+                port: "main".into(),
+                item: "synthetic_main".into(),
+                group: "Main".into(),
+                capacity_mn: 3_352_000_000,
+                capacity_new_mn: 0,
+                flags: "main rear uneditable".into(),
+                axes: vec![],
+                retro: false,
+                main_rear: true,
+            },
+            Thruster {
+                port: "retro".into(),
+                item: "synthetic_retro".into(),
+                group: "Retro".into(),
+                capacity_mn: 1_305_000_000,
+                capacity_new_mn: 0,
+                flags: "-y retro uneditable".into(),
+                axes: vec![Direction::NegX],
+                retro: true,
+                main_rear: false,
+            },
+        ],
+        aero: Aero {
+            base_drag_ppm: 1_200_000,
+            base_lift_ppm: 8_000_000,
+            drag_multiplier_ppm: 5_000_000,
+            lift_multiplier_ppm: 7_000_000,
+            control_surface_min_lin_speed_mm_s: 30_000,
+            surfaces: vec![AeroSurface {
+                name: "HorizontalFuselage".into(),
+                size_mm: [4_500, 16_000],
+                offset_record_mm: [0; 3],
+                orientation_record_udeg: [0, 90_000_000, 0],
+                peak_lift_ppm: 1_100_000,
+                critical_angle_udeg: 16_000_000,
+                fully_stalled_angle_udeg: 20_000_000,
+                parent_part: String::new(),
+            }],
+        },
+        quantum: Quantum {
+            drive: "synthetic_drive".into(),
+            tank: "synthetic_tank".into(),
+            params: profile.clone(),
+            spline: profile,
+            disconnect_range_mm: 20_646_000,
+            tank_capacity_uscu: 1_000_000,
+        },
+    }
+}
+
+#[test]
+fn flight_sections_round_trip_and_validate() {
+    let ship = Bundle::merge([
+        Bundle::single("ship", Body::Vehicle(vehicle())),
+        Bundle::single("ship", Body::Flight(flight())),
+    ])
+    .unwrap();
+    let bytes = ship.encode().unwrap();
+    let (decoded, _) = Bundle::decode(&bytes).unwrap();
+    assert_eq!(decoded, ship);
+    assert_eq!(decoded.sections[1].body.kind(), Kind::Flight);
+    assert_eq!(Kind::Flight.code(), 3);
+    // A flight section is not a contact frame: the vehicle lookup still finds the one contact section.
+    assert!(decoded.sections[1].body.contact().is_none());
+    assert_eq!(decoded.contact(Kind::Vehicle).unwrap().0, "ship");
+    // Validation on write and read: a repeated port, no mass.
+    let mut repeated = flight();
+    repeated.thrusters[1].port = "main".into();
+    assert!(
+        Bundle::single("ship", Body::Flight(repeated))
+            .encode()
+            .is_err()
+    );
+    let mut massless = flight();
+    massless.mass_g = 0;
+    assert!(
+        Bundle::single("ship", Body::Flight(massless))
+            .encode()
+            .is_err()
+    );
+    // A flight payload is decoded completely: a byte more inside the section (resealed) is refused.
+    let single = Bundle::single("ship", Body::Flight(flight()))
+        .encode()
+        .unwrap();
+    let body = &single[..single.len() - 32];
+    // Layout: magic (8), count (8), kind (4), schema (4), id length (8) + "ship" (4), payload length (8), payload.
+    let len_at = 8 + 8 + 4 + 4 + 8 + 4;
+    let len = u64::from_le_bytes(body[len_at..len_at + 8].try_into().unwrap());
+    let mut longer = body[..len_at].to_vec();
+    longer.extend((len + 1).to_le_bytes());
+    longer.extend(&body[len_at + 8..]);
+    longer.push(0);
+    assert!(Bundle::decode(&resealed(longer)).is_err());
+}
+
 #[test]
 fn sections_are_unique_and_merge_in_order() {
     let room = Bundle::single("room", Body::Environment(platform()));
