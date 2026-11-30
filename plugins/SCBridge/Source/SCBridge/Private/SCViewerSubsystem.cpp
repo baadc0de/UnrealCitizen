@@ -975,16 +975,16 @@ bool USCViewerSubsystem::LoadEntity(const FString& Entity, USCViewOptions* InOpt
 {
     return StartLoad(Entity, InOptions, CookedShipLevel(Entity));
 }
-bool USCViewerSubsystem::LoadPreparedEntity(const FString& Entity, const FString& Level)
+bool USCViewerSubsystem::LoadPreparedEntity(const FString& Entity, const FString& Level, uint64 ShipIdentity)
 {
     if (Level.IsEmpty() || !FPackageName::DoesPackageExist(Level))
     {
         UE_LOG(LogSCViewer, Warning, TEXT("LoadPreparedEntity(%s) refused: no level %s"), *Entity, *Level);
         return false;
     }
-    return StartLoad(Entity, nullptr, Level);
+    return StartLoad(Entity, nullptr, Level, ShipIdentity);
 }
-bool USCViewerSubsystem::StartLoad(const FString& Entity, USCViewOptions* InOptions, const FString& Cooked)
+bool USCViewerSubsystem::StartLoad(const FString& Entity, USCViewOptions* InOptions, const FString& Cooked, uint64 ShipIdentity)
 {
     if (Entity.IsEmpty() || IsBusy() || (ArchiveState != ESCArchiveState::Ready && Cooked.IsEmpty()))
     {
@@ -995,6 +995,7 @@ bool USCViewerSubsystem::StartLoad(const FString& Entity, USCViewOptions* InOpti
     }
     LoadOptions->CopyFrom(InOptions ? InOptions : Options.Get());
     ++LoadSerial;
+    LoadShipIdentity = ShipIdentity; // WP-N5b: this request's identity only (an ordinary load: none)
     bLoadCancelRequested = false;
     Report = FSCLoadReport();
     Report.Entity = Entity;
@@ -1037,11 +1038,11 @@ bool USCViewerSubsystem::StartLoad(const FString& Entity, USCViewOptions* InOpti
     Phase = ESCLoadPhase::Exporting;
     return true;
 }
-bool USCViewerSubsystem::LoadGarageVehicle(const FString& Entity)
+bool USCViewerSubsystem::LoadGarageVehicle(const FString& Entity, uint64 ShipIdentity)
 {
     if (Vehicle.IsValid() || !CanLoadGarage(Entity)) return false;
     bGarageLoad = true;
-    if (StartLoad(Entity, GetOptions(), GarageShipLevel(Entity))) return true;
+    if (StartLoad(Entity, GetOptions(), GarageShipLevel(Entity), ShipIdentity)) return true;
     bGarageLoad = false;
     return false;
 }
@@ -1369,7 +1370,7 @@ void USCViewerSubsystem::StepLoad(bool bBlocking)
         if (Stage == ESCImportStage::Succeeded)
         {
             Vehicle = Result.Vehicle;
-            StampPlacementShipId(0, Vehicle.Get()); // WP-N5b: the placement's identity, consumed by its actor
+            StampLoadShipIdentity(Vehicle.Get()); // WP-N5b: the load request's identity, consumed by its actor
             USCPlacementLibrary::RestOnFloor(Vehicle.Get(), ViewerFloorZ);
             LoadedEntity = PendingEntity;
             LoadedShipLevel = PendingShipLevel;
@@ -1397,9 +1398,8 @@ void USCViewerSubsystem::StepLoad(bool bBlocking)
 
 void USCViewerSubsystem::FinishLoad(ESCLoadPhase Result, const FString& Error)
 {
-    // WP-N5b: a placement identity its load did not consume (failed, cancelled) is dropped: the next load of the slot is
-    // an ordinary, local one.
-    ClearPlacementShipId(0);
+    // WP-N5b: an identity its load did not consume (failed, cancelled) is dropped: the next load is an ordinary, local one.
+    LoadShipIdentity = 0;
     bGarageLoad = false;
     bRebuildProcessed = false;
     Phase = Result;
@@ -1485,7 +1485,7 @@ void USCViewerSubsystem::StepCookedShip()
     }
     // Runtime-only state the cook does not keep (as for a cooked environment): the light shadow policy, dirt parameters.
     Vehicle = Cooked;
-    StampPlacementShipId(0, Cooked); // WP-N5b: the placement's identity, consumed by its actor
+    StampLoadShipIdentity(Cooked); // WP-N5b: the load request's identity, consumed by its actor
     Cooked->RefreshLightShadowPolicy();
     FSCDirt::Push(GetViewerWorld());
     Report.ImportSeconds = FPlatformTime::Seconds() - ImportStart;
@@ -1979,6 +1979,16 @@ bool USCViewerSubsystem::ResolvePaint(const TArray<FSCPaintVariant>& Paints, con
 
 // ---------------------------------------------------------------- camera and inspection
 
+void USCViewerSubsystem::StampLoadShipIdentity(ASCVehicle* Actor)
+{
+    const uint64 Ship = LoadShipIdentity;
+    LoadShipIdentity = 0;
+    if (!Actor || !Ship) return;
+    Actor->GrantShipId = Ship;
+    Actor->bGrantLocal = false;
+    UE_LOG(LogTemp, Display, TEXT("GRANT_SHIP_ID ship=%016llx source=load local=0 entity=%s"), (unsigned long long)Ship, *Actor->Manifest.Root.EntityName);
+}
+
 void USCViewerSubsystem::StampPlacementShipId(int32 Id, ASCVehicle* Actor)
 {
     uint64 Ship = 0;
@@ -1993,7 +2003,7 @@ void USCViewerSubsystem::AdoptPackageVehicle(ASCVehicle* Imported)
 {
     if (!Imported || Imported->GetWorld() != GetViewerWorld()) return;
     Vehicle = Imported;
-    StampPlacementShipId(0, Imported); // WP-N5b: the placement's identity, consumed by its actor
+    StampLoadShipIdentity(Imported); // WP-N5b: the load request's identity (none for a package's adopted ship)
     LoadedEntity = EntityName(Imported->Manifest.Root.EntityName); // the manifest names the record; loads key the bare entity
     LoadedShipLevel.Empty();
     Report.Entity = LoadedEntity;

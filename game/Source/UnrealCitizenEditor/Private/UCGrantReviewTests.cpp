@@ -14,6 +14,10 @@
 //                                               (with the walking pose) when nothing is held.
 //   UnrealCitizen.Grants.PIE.SessionFailure     (round three) a terminal session error fails the session closed and answers
 //                                               every outstanding caller once (unknown); the other client goes on.
+//   UnrealCitizen.Grants.PIE.MidScanFailure     (round four) a good outcome read, then a poisoned one: the first is
+//                                               delivered as decided, the second unknown, each once.
+//   UnrealCitizen.Grants.PIE.AckPendingTeardown (round four) a claim whose acknowledgement was dropped, abandoned by its
+//                                               owner: retried, granted and released at once (not discarded).
 //   UnrealCitizen.Grants.PIE.FailClosed         grant sessions that fail to open refuse every exclusive action (the denying
 //                                               arbiter), never grant locally.
 #if WITH_DEV_AUTOMATION_TESTS
@@ -395,6 +399,75 @@ bool FUCGrantSessionFailureTest::RunTest(const FString&)
     });
     Wait(1.0);
     Do([this, S] { TestTrue(TEXT("still answered exactly once"), S->Out[TEXT("A")].Calls == 1 && S->Out[TEXT("A.door")].Calls == 1); });
+    End(this, S);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantMidScanFailureTest, "UnrealCitizen.Grants.PIE.MidScanFailure", Flags)
+bool FUCGrantMidScanFailureTest::RunTest(const FString&)
+{
+    // Round four (Astra, 3): a good first outcome read followed by a poisoned second read. The decision already read is
+    // delivered as decided (once); the rest is answered unknown (once); the session fails closed.
+    const TSharedRef<FPair> S = MakeShared<FPair>();
+    const FSCGrantKey P1{ESCGrantKind::Pad, SCGrants::PadId(TEXT("review"), TEXT("scan-1"))};
+    const FSCGrantKey P2{ESCGrantKind::Pad, SCGrants::PadId(TEXT("review"), TEXT("scan-2"))};
+    AddExpectedError(TEXT("UCGRANT_SESSION_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedError(TEXT("GRANTS_UNAVAILABLE"), EAutomationExpectedErrorFlags::Contains, 0);
+    Begin(this, S);
+    Do([S, P1, P2] {
+        S->G(0)->PauseLatch(true); // both admitted and decided before A reads either
+        S->Out[TEXT("first")].Request = S->G(0)->Claim(P1, S->Into(TEXT("first")));
+        S->Out[TEXT("second")].Request = S->G(0)->Claim(P2, S->Into(TEXT("second")));
+    });
+    Step(this, TEXT("both claims decided in the registrar"), 10, [S, P1, P2] {
+        return S->Observe(UC_PAD, P1.Id, S->G(0)->Actor(), S->Out[TEXT("first")].Request).terminal != 0 &&
+               S->Observe(UC_PAD, P2.Id, S->G(0)->Actor(), S->Out[TEXT("second")].Request).terminal != 0;
+    });
+    Do([S] {
+        S->G(0)->FailReadAfter(1); // the first outcome read succeeds, the second is poisoned
+        S->G(0)->PauseLatch(false);
+    });
+    Step(this, TEXT("both callers answered"), 10, [S] { return S->Out[TEXT("first")].bDone && S->Out[TEXT("second")].bDone; });
+    Wait(1.0);
+    Do([this, S, P1] {
+        const auto& A = S->Out[TEXT("first")];
+        const auto& B = S->Out[TEXT("second")];
+        TestTrue(TEXT("the decision read before the failure is delivered as decided (granted), once"), A.Calls == 1 && A.O.bGranted && !A.O.bUnknown);
+        TestTrue(TEXT("the one after it is answered unknown, once"), B.Calls == 1 && B.O.bUnknown && !B.O.bGranted);
+        TestTrue(TEXT("the session failed closed"), S->G(0)->HasFailed() && !S->G(0)->IsOpen());
+        TestEqual(TEXT("its held grant (the first pad) is lost with the session"), S->G(0)->Counts().Lost, 1);
+        int32 Refused = 0;
+        SCGrants::For(S->W[0].Get()).Claim(P1, [&Refused](const FSCGrantOutcome& O) { Refused += O.bUnknown && !O.bGranted; });
+        TestEqual(TEXT("a later claim is refused by the denying arbiter"), Refused, 1);
+        AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW mid_scan first_granted=%d first_calls=%d second_unknown=%d second_calls=%d lost=%d"), A.O.bGranted, A.Calls,
+                                B.O.bUnknown, B.Calls, S->G(0)->Counts().Lost));
+    });
+    End(this, S);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantAckPendingTeardownTest, "UnrealCitizen.Grants.PIE.AckPendingTeardown", Flags)
+bool FUCGrantAckPendingTeardownTest::RunTest(const FString&)
+{
+    // Round four (Astra, 9): a claim sent whose acknowledgement was dropped is abandoned by its owner's teardown. It is not
+    // discarded as "never sent": it is retried, admitted, decided, and the claim it grants is released at once.
+    const TSharedRef<FPair> S = MakeShared<FPair>();
+    const FSCGrantKey Pad{ESCGrantKind::Pad, SCGrants::PadId(TEXT("review"), TEXT("ack-pending"))};
+    Begin(this, S);
+    Do([S, Pad] {
+        S->G(0)->DropNextAcks(1);
+        S->Out[TEXT("A")].Request = S->G(0)->Claim(Pad, S->Into(TEXT("A")));
+        FSCGrantReleaser Release = S->G(0)->Releaser(); // the owner goes while the acknowledgement is pending
+        Release(Pad, {});
+    });
+    Step(this, TEXT("the claim granted, then released"), 10, [S, Pad] { return S->Observe(UC_PAD, Pad.Id).epoch == 2 && S->Observe(UC_PAD, Pad.Id).holder == 0; });
+    Do([this, S, Pad] {
+        TestEqual(TEXT("the abandoned claim's callback never ran"), S->Out[TEXT("A")].Calls, 0);
+        TestEqual(TEXT("its acknowledgement was dropped and the same request retried"), S->G(0)->Counts().RetriedSame, 1);
+        AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW ack_pending_teardown epoch=%llu holder=%llu retried_same=%d callbacks=%d"),
+                                (unsigned long long)S->Observe(UC_PAD, Pad.Id).epoch, (unsigned long long)S->Observe(UC_PAD, Pad.Id).holder,
+                                S->G(0)->Counts().RetriedSame, S->Out[TEXT("A")].Calls));
+    });
     End(this, S);
     return true;
 }

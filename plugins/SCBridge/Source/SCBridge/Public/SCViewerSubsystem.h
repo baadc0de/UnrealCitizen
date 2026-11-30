@@ -167,7 +167,8 @@ public:
     UFUNCTION(BlueprintCallable, Category = "SC|Viewer") void CancelLoad();
     UFUNCTION(BlueprintCallable, Category = "SC|Viewer") void Unload();
     /** Garage lifecycle for the primary slot. Extra vehicle instances stay where they are. */
-    bool LoadGarageVehicle(const FString& Entity);
+    /** ShipIdentity (WP-N5b): the fleet identity of this one load (0: an ordinary, local one), stamped from the request. */
+    bool LoadGarageVehicle(const FString& Entity, uint64 ShipIdentity = 0);
     /** Stores the loaded ship; the prepared level it came from (a scenario's paint) is kept as its stored level. */
     bool StoreGaragePrimary();
     /** The prepared level the Garage retrieves an entity from: the one it was stored from (its paint comes back with it;
@@ -283,7 +284,7 @@ public:
     static bool IsShipPaintLevel(const FString& Level);
     /** Load a prepared ship level (UnrealCitizen's scenario: its paint baked in) as the vehicle, archive or not; false
      *  (nothing started) as LoadEntity, or when the level does not exist. */
-    bool LoadPreparedEntity(const FString& Entity, const FString& Level);
+    bool LoadPreparedEntity(const FString& Entity, const FString& Level, uint64 ShipIdentity = 0);
     /** The paint a skin names among a vehicle's Paints (Manifest.Paints): "default" or empty (INDEX_NONE), an index, or the first
      *  paint whose label or palette id contains it. False when it names none. (-SCSkin, a scenario's skin.) */
     static bool ResolvePaint(const TArray<struct FSCPaintVariant>& Paints, const FString& Skin, int32& OutIndex);
@@ -410,14 +411,16 @@ public:
     TArray<FSCVehicleInstanceInfo> GetVehicleInstances() const;
     /** Id of a vehicle of the set (0 = the loaded one), INDEX_NONE for any other actor. */
     int32 GetVehicleInstanceId(const ASCVehicle* InVehicle) const;
-    /** WP-N5b: the persistent ship id a placer (the Garage, a scenario) gives the next placement of vehicle slot Id (0: the
-     *  loaded one) before it starts. It is bound to that placement: given to its actor when the actor is assigned
-     *  (StampPlacementShipId), and dropped when the placement fails or is cancelled (the next load of the slot is local). */
+    /** WP-N5b: the persistent ship id a placer (the Garage) gives the vehicle instance Id it has just requested (the loaded
+     *  ship's identity goes with its load request instead: LoadGarageVehicle, LoadPreparedEntity). It is given to the
+     *  instance's actor when the actor is assigned (StampPlacementShipId) and dropped if the instance fails. */
     void SetPlacementShipId(int32 Id, uint64 ShipId) { if (ShipId) PlacementShipIds.Add(Id, ShipId); else PlacementShipIds.Remove(Id); }
     uint64 GetPlacementShipId(int32 Id) const { return PlacementShipIds.FindRef(Id); }
     /** Give slot Id's pending placement identity to Actor (now assigned to it) and consume it. */
     void StampPlacementShipId(int32 Id, ASCVehicle* Actor);
     void ClearPlacementShipId(int32 Id) { PlacementShipIds.Remove(Id); }
+    /** The running load request's ship identity (0: none, or no load running). */
+    uint64 GetLoadShipIdentity() const { return LoadShipIdentity; }
     bool IsSpawningVehicles() const;
     /** Incremented whenever GetVehicles() changes (an instance ready or gone, the loaded vehicle changed, re-placement). */
     int32 GetVehiclesRevision() const;
@@ -428,7 +431,11 @@ public:
 private:
     bool Tick(float DeltaSeconds);
     /** LoadEntity's body: Cooked, when set, is the level streamed instead of an export from the archive. */
-    bool StartLoad(const FString& Entity, USCViewOptions* InOptions, const FString& Cooked);
+    bool StartLoad(const FString& Entity, USCViewOptions* InOptions, const FString& Cooked, uint64 ShipIdentity = 0);
+    /** WP-N5b: the accepted load request's ship identity (0: none), given to the actor it produces and then consumed. A
+     *  load that fails or is cancelled, or the next request, drops it: it never reaches another load. */
+    uint64 LoadShipIdentity = 0;
+    void StampLoadShipIdentity(ASCVehicle* Actor);
     void StepLoad(bool bBlocking);
     void StartImport();
     void FinishLoad(ESCLoadPhase Result, const FString& Error);

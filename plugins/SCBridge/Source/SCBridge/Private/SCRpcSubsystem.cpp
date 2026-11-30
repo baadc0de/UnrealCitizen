@@ -768,7 +768,7 @@ private:
                 bReached = true;
                 for (int32 I = 0; I < Vehicle->Lifts.Num(); ++I)
                     // WP-N5b: an input waiting for the lift's grant (one round trip) or a grant still held is not idle yet.
-                    if (LiftId < 0 || I == LiftId) bReached &= Vehicle->Lifts[I]->IsIdle() && !Vehicle->LiftGrants.Contains(I);
+                    if (LiftId < 0 || I == LiftId) bReached &= Vehicle->IsLiftSettled(I);
                 O->SetField(TEXT("lifts"), LiftsJson());
             }
             else if (Until == TEXT("idle") || Until == TEXT("settled")) bReached = Until == TEXT("idle") ? bIdle : bSettled;

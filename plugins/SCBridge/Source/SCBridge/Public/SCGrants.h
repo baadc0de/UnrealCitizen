@@ -80,8 +80,10 @@ using FSCGrantDone = TFunction<void(const FSCGrantOutcome&)>;
 using FSCGrantLost = TFunction<void()>;
 /** Releases a key through the arbiter that granted it, whatever object asked for it is gone by then, and reports the
  *  release's outcome to Done (may be empty) as Release does: the arbiter keeps the fence through the terminal. A claim
- *  still in flight is abandoned instead (Done: not granted, not seated). With the session gone, Done gets bUnknown. */
-using FSCGrantReleaser = TFunction<void(const FSCGrantKey&, FSCGrantDone)>;
+ *  still in flight is abandoned instead (Done: not granted, not seated). With the session gone, Done gets bUnknown.
+ *  Returns the release's request (0: decided inside the call), which the caller can abandon (Abandon) when it no longer
+ *  wants it: a release that was never sent is then never sent. */
+using FSCGrantReleaser = TFunction<uint64(const FSCGrantKey&, FSCGrantDone)>;
 
 class ISCArbiter
 {
@@ -137,6 +139,8 @@ SCBRIDGE_API bool IsLocal(const ASCVehicle& Ship);
 /** The application's arbiter per world (null: the immediate one for that world). Set at module startup. */
 SCBRIDGE_API void SetProvider(TFunction<ISCArbiter*(const UObject* WorldContext)> Provider);
 SCBRIDGE_API void ClearProvider();
+/** The provider now (tests put a fake one in front of it and restore it). */
+SCBRIDGE_API TFunction<ISCArbiter*(const UObject* WorldContext)> GetProvider();
 /** Grants everything inside the call: the viewer, commandlets and explicit opt-outs. */
 SCBRIDGE_API ISCArbiter& Immediate();
 /** Refuses everything inside the call (bUnknown): a game configured for shared grants whose session is not open. */
@@ -153,8 +157,9 @@ SCBRIDGE_API uint64 FleetShipId(FName Owner, const FString& Entity);
  *  actor name) never leaves this game instance. Later spawns, removals and ownership changes do not change an id. */
 SCBRIDGE_API uint64 ShipId(const ASCVehicle& Ship);
 SCBRIDGE_API uint64 SeatId(uint64 Ship, const FString& SeatPortKey);
-/** A door by its rig's port path (else its owner entity), fragment and joint on its ship. ShipIdHint: the ship's id when
- *  the caller has it (0: SCGrants::ShipId). */
+/** A door by its rig's port path (else its owner entity), fragment and joint on its ship; where several rigs share those,
+ *  also the rig's order among them in the ship's doors. ShipIdHint: the ship's id when the caller has it (0:
+ *  SCGrants::ShipId). */
 SCBRIDGE_API uint64 DoorId(const ASCVehicle& Ship, int32 Door, uint64 ShipIdHint = 0);
 /** A lift carriage by its entity id on its ship. */
 SCBRIDGE_API uint64 LiftId(const ASCVehicle& Ship, int32 Lift, uint64 ShipIdHint = 0);

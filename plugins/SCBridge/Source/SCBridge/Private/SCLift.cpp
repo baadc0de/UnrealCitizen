@@ -218,6 +218,13 @@ void FSCLift::Enqueue(int32 Stop, const FString& Source, FName Interaction)
 bool FSCLift::RequestStop(int32 Stop, const FString& Source, FName Interaction)
 {
     if (!Stops.IsValidIndex(Stop)) return false;
+    // WP-N5b: at most MaxQueuedStops requests wait (the lift's published state carries that many): another one is refused,
+    // visibly, rather than dropped from what other instances see.
+    if (Queue.Num() >= MaxQueuedStops && !Queue.ContainsByPredicate([&](const FSCLiftRequest& R) { return R.Stop == Stop; }))
+    {
+        UE_LOG(LogSCLift, Warning, TEXT("LIFT_QUEUE_FULL lift=%d stop=%d queued=%d source=%s: refused"), Id, Stop, Queue.Num(), *Source);
+        return false;
+    }
     Enqueue(Stop, Source, Interaction);
     return true;
 }

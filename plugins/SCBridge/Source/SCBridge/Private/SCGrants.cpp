@@ -37,7 +37,7 @@ public:
     void Abandon(uint64) override {}
     FSCGrantReleaser Releaser() override
     {
-        return [](const FSCGrantKey& Key, FSCGrantDone Done) { SCGrants::Immediate().Release(Key, MoveTemp(Done)); };
+        return [](const FSCGrantKey& Key, FSCGrantDone Done) { return SCGrants::Immediate().Release(Key, MoveTemp(Done)); };
     }
     bool Read(const FSCGrantKey&, FSCGrantView&) const override { return false; }
     void RegisterSeats(TConstArrayView<FSCGrantSeat>) override {}
@@ -71,7 +71,7 @@ public:
     void Abandon(uint64) override {}
     FSCGrantReleaser Releaser() override
     {
-        return [](const FSCGrantKey& Key, FSCGrantDone Done) { SCGrants::Denying().Release(Key, MoveTemp(Done)); };
+        return [](const FSCGrantKey& Key, FSCGrantDone Done) { return SCGrants::Denying().Release(Key, MoveTemp(Done)); };
     }
     bool Read(const FSCGrantKey&, FSCGrantView&) const override { return false; }
     void RegisterSeats(TConstArrayView<FSCGrantSeat>) override {}
@@ -133,6 +133,7 @@ bool IsLocal(const ASCVehicle& Ship)
 
 void SetProvider(TFunction<ISCArbiter*(const UObject* WorldContext)> InProvider) { Provider() = MoveTemp(InProvider); }
 void ClearProvider() { Provider() = nullptr; }
+TFunction<ISCArbiter*(const UObject*)> GetProvider() { return Provider(); }
 
 uint64 Id(const TCHAR* Kind, const FString& Key)
 {
@@ -190,15 +191,40 @@ uint64 ShipId(const ASCVehicle& Ship)
 
 uint64 SeatId(uint64 Ship, const FString& SeatPortKey) { return Id(TEXT("seat"), FString::Printf(TEXT("%016llx:%s"), (unsigned long long)Ship, *SeatPortKey)); }
 
-uint64 DoorId(const ASCVehicle& Ship, int32 Door, uint64 ShipIdHint)
+namespace
 {
-    if (!Ship.Doors.IsValidIndex(Door)) return 0;
+// A door rig's place on its ship: its port path, else its owner entity (the instance's entity name).
+FString DoorPlace(const ASCVehicle& Ship, int32 Door)
+{
     const FSCDoorInteraction& D = Ship.Doors[Door];
     FString Where;
     for (const auto& [Port, Rig] : Ship.PortRigs)
         if (D.Rig && Rig.Get() == D.Rig.Get() && (Where.IsEmpty() || Port < Where)) Where = Port;
     if (Where.IsEmpty()) Where = D.Rig ? D.Rig->OwnerEntity : FString::Printf(TEXT("#%d"), Door);
-    return Id(TEXT("door"), FString::Printf(TEXT("%016llx:%s:%s:%s"), (unsigned long long)(ShipIdHint ? ShipIdHint : ShipId(Ship)), *Where, *D.Fragment.ToString(), *D.Joint.ToString()));
+    return Where;
+}
+}
+
+uint64 DoorId(const ASCVehicle& Ship, int32 Door, uint64 ShipIdHint)
+{
+    if (!Ship.Doors.IsValidIndex(Door)) return 0;
+    const FSCDoorInteraction& D = Ship.Doors[Door];
+    const FString Where = DoorPlace(Ship, Door);
+    // Several instances of one door entity without a port (the C2's three corridor circle doors) share that place, fragment
+    // and joint: each distinct rig among them is told apart by its order in the ship's doors (the import's, the same in
+    // every game instance). Interactions of one rig keep one id; a door whose key is unique keeps the plain one.
+    TArray<const USCRigComponent*, TInlineAllocator<8>> Same;
+    if (D.Rig)
+        for (int32 I = 0; I < Ship.Doors.Num(); ++I)
+        {
+            const FSCDoorInteraction& O = Ship.Doors[I];
+            if (!O.Rig || Same.Contains(O.Rig.Get()) || O.Fragment != D.Fragment || O.Joint != D.Joint) continue;
+            if (O.Rig.Get() != D.Rig.Get() && (O.Rig->OwnerEntity != D.Rig->OwnerEntity || DoorPlace(Ship, I) != Where)) continue;
+            Same.Add(O.Rig.Get());
+        }
+    const int32 Nth = Same.IndexOfByKey(D.Rig.Get());
+    const FString Key = FString::Printf(TEXT("%016llx:%s:%s:%s"), (unsigned long long)(ShipIdHint ? ShipIdHint : ShipId(Ship)), *Where, *D.Fragment.ToString(), *D.Joint.ToString());
+    return Id(TEXT("door"), Same.Num() > 1 ? FString::Printf(TEXT("%s:%d"), *Key, Nth) : Key);
 }
 
 uint64 LiftId(const ASCVehicle& Ship, int32 Lift, uint64 ShipIdHint)
@@ -212,6 +238,8 @@ uint64 LiftId(const ASCVehicle& Ship, int32 Lift, uint64 ShipIdHint)
 uint64 PadId(const FString& Environment, const FString& Bay) { return Id(TEXT("pad"), Environment + TEXT(":") + Bay); }
 
 uint64 FleetId(FName Owner, const FString& Entity) { return Id(TEXT("fleet"), Owner.ToString() + TEXT(":") + USCViewerSubsystem::EntityName(Entity)); }
+
+static_assert(FSCLift::MaxQueuedStops <= LiftQueueMax, "a lift's queue must fit its published state");
 
 int64 LiftValue(const FSCLiftIntent& Intent)
 {

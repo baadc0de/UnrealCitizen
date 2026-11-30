@@ -106,6 +106,8 @@ public:
     int32 CountWritesAfter(uint64 Id, bool bGrantedOnly = false) const;
     /** Tests: the next grant reads report Rc (a terminal session error: the session fails closed at the next latch). */
     void InjectReadFailure(uint32 Rc) { PendingFailure = Rc; }
+    /** Tests: the outcome read after the next N successful ones in a latch's scan fails with UC_POISONED (-1: none). */
+    void FailReadAfter(int32 N) { FailReadsAfter = N; }
     /** Tests: the next grant sessions fail to open (the fail-closed path: SCGrants::Denying). */
     static void FailNextOpens(int32 N);
     /** Requests queued or in flight (tests wait for none before asserting totals). */
@@ -165,10 +167,6 @@ private:
     };
     TMap<FSCGrantKey, FHeld> Held;
     TSet<FSCGrantKey> Releasing;
-    // Doors: the epochs this actor's writes produced, and the last epoch seen per door.
-    TMap<uint64, TSet<uint64>> MyDoorEpochs;
-    TMap<uint64, uint64> SeenDoorEpoch;
-    TMap<uint64, int32> SeenPoseGeneration; // per ship: its doors are presented again after a pose reset
     TMap<uint64, int32> TerminalsById; // terminals handed out per request id (exactly one)
     uint64 FrameCount = 0;
     uint64 LastPoseTick = 0;
@@ -179,6 +177,7 @@ private:
     bool bLatchPaused = false;
     bool bWatchPaused = false;
     mutable uint32 PendingFailure = 0;
+    int32 FailReadsAfter = -1;
     TArray<TPair<FSCGrantKey, FSCGrantDone>> DeferredReleases; // uncached releases that found the registrar busy
     bool bOpenFailed = false;
     FCounts Count;

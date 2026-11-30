@@ -196,10 +196,14 @@ void UUCGrantSubsystem::Close()
     UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SESSION closed actor=%llu submitted=%d granted=%d denied=%d in_flight=%d queued=%d"), (unsigned long long)ActorId,
            Count.Submitted, Count.Granted, Count.Denied, InFlight.Num(), Queue.Num());
     // No decision will be read for what is still queued or in flight: its callers learn that (bUnknown) instead of waiting.
+    // Queued, in flight and deferred releases alike, each exactly once (taken out first: a callback may ask again, and
+    // is then answered at once by Enqueue).
     TArray<FUCGrantRecord> Undecided = MoveTemp(Queue);
     Undecided.Append(MoveTemp(InFlight));
+    TArray<TPair<FSCGrantKey, FSCGrantDone>> Deferred = MoveTemp(DeferredReleases);
     Queue.Reset();
     InFlight.Reset();
+    DeferredReleases.Reset();
     Held.Reset();
     for (FUCGrantRecord& U : Undecided)
         if (U.Done && !U.bAbandoned)
@@ -209,6 +213,14 @@ void UUCGrantSubsystem::Close()
             O.Request = U.Id;
             ++Count.Unknown;
             U.Done(O);
+        }
+    for (auto& [Key, Callback] : Deferred)
+        if (Callback)
+        {
+            FSCGrantOutcome O;
+            O.bUnknown = true;
+            ++Count.Unknown;
+            Callback(O);
         }
     if (--R.Users == 0 && R.Token)
     {
@@ -261,17 +273,14 @@ void UUCGrantSubsystem::FailSession(uint32 Rc, const TCHAR* Where)
     ++Count.SessionFailures;
     bOpenFailed = true; // the provider gives this instance's worlds the denying arbiter from now on
     PendingFailure = 0;
-    TArray<TPair<FSCGrantKey, FSCGrantDone>> Deferred = MoveTemp(DeferredReleases);
-    DeferredReleases.Reset();
-    Close(); // every queued or in-flight caller gets bUnknown once
-    for (auto& [Key, Callback] : Deferred)
-        if (Callback)
-        {
-            FSCGrantOutcome O;
-            O.bUnknown = true;
-            ++Count.Unknown;
-            Callback(O);
-        }
+    // Every held grant is lost with the session (a seated pilot stands up): their loss handlers run once the denying
+    // arbiter is in place, after Close has answered every undecided caller (bUnknown, once).
+    TArray<FSCGrantLost> Losses;
+    for (auto& [Key, H] : Held)
+        if (H.OnLost) Losses.Add(MoveTemp(H.OnLost));
+    Count.Lost += Held.Num();
+    Close();
+    for (const FSCGrantLost& Lost : Losses) Lost();
 }
 
 bool UUCGrantSubsystem::IsPending(const FSCGrantKey& Key) const
@@ -483,7 +492,7 @@ FSCGrantReleaser UUCGrantSubsystem::Releaser()
             FSCGrantOutcome O;
             O.bUnknown = true;
             if (InDone) InDone(O);
-            return;
+            return uint64(0);
         }
         // A claim still in flight: abandoned, released at once if it turns out granted.
         bool bInFlight = false;
@@ -499,10 +508,10 @@ FSCGrantReleaser UUCGrantSubsystem::Releaser()
             FSCGrantOutcome O; // not granted, not seated: the claim never took effect for its caller
             O.PoseEpoch = Self->MyPoseEpoch;
             if (InDone) InDone(O);
-            return;
+            return uint64(0);
         }
         // Released with its fence (the cached grant, else the registrar's when it shows this actor holding it).
-        Self->Release(Key, MoveTemp(InDone));
+        return Self->Release(Key, MoveTemp(InDone));
     };
 }
 
@@ -512,9 +521,11 @@ void UUCGrantSubsystem::Pump()
     while (!Queue.IsEmpty())
     {
         FUCGrantRecord& R = Queue[0];
-        if (R.bAbandoned && !R.bAdmitted)
+        if (R.bAbandoned && R.Submits == 0)
         {
-            // Abandoned before it was sent (its requester gone or its cause ended): never sent.
+            // Abandoned before it was ever sent (its requester gone or its cause ended): never sent. One already sent whose
+            // acknowledgement is pending (a dropped ack) goes on to its admission and terminal; an abandoned claim it grants
+            // is then released (Resolve).
             Queue.RemoveAt(0);
             continue;
         }
@@ -632,23 +643,8 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View)
         if (R.Operation == UC_RELEASE)
         {
             Releasing.Remove(R.Key);
-            // Refused although this actor still holds the resource (the fence it released under was not the current one):
-            // released again under the current fence, and the caller waits for that outcome instead.
-            if (!bRegistrarGranted && View.holder == ActorId && R.Retries < 2)
-            {
-                FUCGrantRecord Again;
-                Again.Key = R.Key;
-                Again.Kind = R.Kind;
-                Again.Resource = R.Resource;
-                Again.Operation = UC_RELEASE;
-                Again.Epoch = View.epoch;
-                Again.Retries = R.Retries + 1;
-                Again.Done = MoveTemp(R.Done);
-                ++Count.ReleaseRetries;
-                Releasing.Add(R.Key);
-                Enqueue(MoveTemp(Again));
-                break;
-            }
+            // A refused release is never retried here under the registrar's current fence: that fence can belong to a later
+            // claim of this same actor (a seat entered again). The caller decides from the authoritative pose it gets.
         }
         if (R.bAbandoned)
         {
@@ -659,11 +655,12 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View)
         if (R.Done) R.Done(O);
         break;
     case FUCGrantRecord::EPurpose::Write:
-        if (bRegistrarGranted && R.Kind == UC_DOOR) MyDoorEpochs.FindOrAdd(R.Resource).Add(View.terminal_epoch);
         if (R.Done && !R.bAbandoned) R.Done(O);
         break;
     case FUCGrantRecord::EPurpose::Renew:
-        if (FHeld* H = Held.Find(R.Key))
+        // Only a renewal of the lease held now speaks for it: one under an older fence (a renewal of an earlier occupancy of
+        // the same seat, sent late) is ignored.
+        if (FHeld* H = Held.Find(R.Key); H && R.Epoch == H->Epoch)
         {
             H->bRenewing = false;
             if (bRegistrarGranted && View.holder == ActorId && View.epoch == H->Epoch)
@@ -712,16 +709,18 @@ void UUCGrantSubsystem::Latch(UWorld& World)
     }
     // Outcomes: read every admitted request; those decided are handed out after the scan (a callback may submit more).
     TArray<TPair<FUCGrantRecord, UcGrantView>> Decided;
+    uint32 Terminal = 0;
     for (int32 I = 0; I < InFlight.Num();)
     {
         FUCGrantRecord& R = InFlight[I];
         UcGrantView V;
-        const uint32 Rc = Session->GrantRead(R.Kind, R.Resource, ActorId, R.Id, V);
+        uint32 Rc = Session->GrantRead(R.Kind, R.Resource, ActorId, R.Id, V);
+        if (FailReadsAfter >= 0 && FailReadsAfter-- == 0) Rc = UC_POISONED; // test: a later read of this scan fails
         if (IsTerminalCode(Rc))
         {
-            // Never retried forever: the session fails closed and every outstanding caller is answered once (unknown).
-            FailSession(Rc, TEXT("outcome"));
-            return;
+            // Never retried forever: the session fails closed below, once the decisions already read are delivered.
+            Terminal = Rc;
+            break;
         }
         if (Rc != UC_OK)
         {
@@ -738,7 +737,13 @@ void UUCGrantSubsystem::Latch(UWorld& World)
         Decided.Emplace(MoveTemp(R), V);
         InFlight.RemoveAt(I);
     }
+    // Decisions read before a terminal error are delivered as decided (each exactly once); then the session fails.
     for (auto& [R, V] : Decided) Resolve(R, V);
+    if (Terminal)
+    {
+        FailSession(Terminal, TEXT("outcome"));
+        return;
+    }
     if (!Session) return; // a callback closed it
     // Releases that found the registrar busy go again.
     TArray<TPair<FSCGrantKey, FSCGrantDone>> Deferred = MoveTemp(DeferredReleases);
@@ -853,31 +858,18 @@ void UUCGrantSubsystem::WatchDoors(UWorld& World)
         // A local ship (no persistent identity) has no shared resources to present.
         if (!V || (V->Doors.IsEmpty() && V->Lifts.IsEmpty()) || SCGrants::IsLocal(*V)) continue;
         const uint64 Ship = SCGrants::ShipId(*V);
-        // A reset pose put every door back at its authored rest: the granted states are presented again.
-        int32& Generation = SeenPoseGeneration.FindOrAdd(Ship, V->PoseGeneration);
-        const bool bReset = Generation != V->PoseGeneration;
-        Generation = V->PoseGeneration;
+        // State-driven: every written door presents the registrar's latest value whenever the door shows anything else (a
+        // pose reset, a refused presentation, a presentation-only event such as a following lift's arrival playing the
+        // hatch), not only once per epoch. While this client's own order for the door waits, its outcome does that.
         for (int32 I = 0; I < V->Doors.Num(); ++I)
         {
             const uint64 Id = SCGrants::DoorId(*V, I, Ship);
-            if (!Id) continue;
+            if (!Id || V->IsDoorGrantPending(I)) continue;
             UcGrantView View;
-            if (ReadView(UC_DOOR, Id, 0, View) != UC_OK || View.epoch == 0 || View.holder != 0) continue;
-            uint64& Seen = SeenDoorEpoch.FindOrAdd(Id, 0);
-            if (Seen == View.epoch && !bReset) continue;
-            const TSet<uint64>* Mine = MyDoorEpochs.Find(Id);
-            const bool bMine = Mine && Mine->Contains(View.epoch);
-            // While this client's own order for the door waits, its outcome presents the latest value.
-            if (V->IsDoorGrantPending(I)) continue;
             bool bOpen = false, bLocked = false;
-            if (!SCGrants::DecodeDoor(View.value, bOpen, bLocked))
-            {
-                Seen = View.epoch;
-                continue;
-            }
-            if ((!bMine || bReset) && V->ApplyGrantedDoorState(I, bOpen, bLocked)) ++Count.RemoteDoors;
-            // Acknowledged only once the door shows the granted state (a refused presentation is tried again).
-            if (V->IsDoorStateKnown(I) && V->IsDoorOpen(I) == bOpen && V->IsDoorLocked(I) == bLocked) Seen = View.epoch;
+            if (ReadView(UC_DOOR, Id, 0, View) != UC_OK || View.epoch == 0 || View.holder != 0 || !SCGrants::DecodeDoor(View.value, bOpen, bLocked)) continue;
+            if (V->IsDoorStateKnown(I) && V->IsDoorOpen(I) == bOpen && V->IsDoorLocked(I) == bLocked) continue;
+            if (V->ApplyGrantedDoorState(I, bOpen, bLocked)) ++Count.RemoteDoors;
         }
         // Lifts: another actor's authoritative lift state (its target, queued stops and stop) is reconciled locally; the
         // vehicle acknowledges a revision only once it applied it, and recovers a follower that diverged (ReconcileLift).

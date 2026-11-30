@@ -709,8 +709,7 @@ FSCGarageOrder USCGarageSubsystem::RetrieveGranted(const FString& Name, ESCGarag
     const uint64 ShipIdentity = SCGrants::FleetShipId(Link->GetPlayer(), Entity);
     if (At == ESCGaragePlacement::Bay && !V->GetVehicle())
     {
-        V->SetPlacementShipId(0, ShipIdentity);
-        if (!V->LoadGarageVehicle(Entity)) return Refuse(TEXT("Could not start retrieval"));
+        if (!V->LoadGarageVehicle(Entity, ShipIdentity)) return Refuse(TEXT("Could not start retrieval"));
         Result.Ship = 0;
     }
     else

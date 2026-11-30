@@ -117,6 +117,7 @@ private:
     // The ship whose arbiter granted the seat (its registrar view reconciles a release that stays undecided).
     TWeakObjectPtr<ASCVehicle> SeatShip;
     double ReleaseSubmittedAt = 0, NextBaselineCheck = 0;
+    uint64 ReleaseRequest = 0; // the release in flight (retired when a walking baseline is accepted)
     bool ConsumeClaim(ASCFirstPersonCharacter& Character);
     void CompleteExit(ASCFirstPersonCharacter& Character);
     FRotator RelativeView = FRotator::ZeroRotator;

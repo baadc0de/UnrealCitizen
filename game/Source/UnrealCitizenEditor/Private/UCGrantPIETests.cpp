@@ -461,6 +461,9 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         return true;
     }
     const TSharedRef<FGate> S = MakeShared<FGate>();
+    // The last case poisons one client's session: the failure surfaces as errors, as it must.
+    AddExpectedError(TEXT("UCGRANT_SESSION_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedError(TEXT("GRANTS_UNAVAILABLE"), EAutomationExpectedErrorFlags::Contains, 0);
     ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
     Do([] { StartPIE(2); });
     Step(this, TEXT("both clients' scenarios running"), 900, [S] {
@@ -795,6 +798,65 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         S->Notes += FString::Printf(TEXT(" correction_denied=%d fix0=\"%s\" door_epoch=%llu"), S->C2Of(0)->DoorCorrectionsDenied - S->CorrectionsDeniedBefore,
                                     *S->Said.FindRef(TEXT("d.fix0")), (unsigned long long)V.epoch);
     });
+    // Doors 4 (round four, 1): a lock order refused at grant time changes nothing. Client 0 closes the ramp and orders it
+    // locked; before the grant arrives its owner changes, so the lock is refused ("Owner access required"). The lock was
+    // checked before it changed, and the registrar is put back to the prior lock under the write's fence.
+    Do([Order] { Order(0, ESCShipDoorAction::Close, TEXT("d.close4")); });
+    Step(this, TEXT("doors: the ramp closed for the lock case"), 60, [S, Ramp, Settled] { return S->AllDone({TEXT("d.close4")}) && Settled(0) && !S->C2Of(0)->IsDoorOpen(Ramp()); });
+    Do([S, Ramp] {
+        S->EpochBefore = S->Observe(UC_DOOR, S->Door.Id).epoch;
+        S->CorrectionsDeniedBefore = S->C2Of(0)->DoorCorrections;
+        ASCVehicle* Ship = S->C2Of(0);
+        Ship->OrderShipDoor(Ramp(), ESCShipDoorAction::Lock, Ship->ShipLinkPlayer(), {}, S->Answer(TEXT("d.lock4")));
+        if (USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(S->W[0].Get())) Link->SetOwner(0, TEXT("somebody-else"));
+    });
+    Step(this, TEXT("doors: the lock order decided"), 30, [S] { return S->AllDone({TEXT("d.lock4")}); });
+    Do([this, S, Ramp] {
+        if (USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(S->W[0].Get())) Link->SetOwner(0, Link->GetPlayer());
+        const UcGrantView V = S->Observe(UC_DOOR, S->Door.Id);
+        TestEqual(TEXT("doors: the lock is refused at grant time"), S->Said.FindRef(TEXT("d.lock4")), FString(TEXT("Owner access required")));
+        TestFalse(TEXT("doors: client 0's door never locked"), S->C2Of(0)->IsDoorLocked(Ramp()));
+        TestTrue(TEXT("doors: the registrar is back to the prior lock (closed, unlocked): the write and its correction"),
+                 V.value == SCGrants::DoorValue(false, false) && V.epoch == S->EpochBefore + 2);
+        TestEqual(TEXT("doors: one correction"), S->C2Of(0)->DoorCorrections - S->CorrectionsDeniedBefore, 1);
+        S->Notes += FString::Printf(TEXT(" lock_refused=\"%s\" lock_value=%lld lock_epoch=%llu->%llu"), *S->Said.FindRef(TEXT("d.lock4")), (long long)V.value,
+                                    (unsigned long long)S->EpochBefore, (unsigned long long)V.epoch);
+    });
+    // Doors 5 (round four, 2): the owner's cargo open of a locked door is a two-bit transition in the registrar (open and
+    // unlocked), seen by the other client; the relock afterwards is the door's own lock order. Cargo is reported in the
+    // doorway meanwhile, so the relock waits until it is gone.
+    Do([Order] { Order(0, ESCShipDoorAction::Lock, TEXT("d.lock5")); });
+    Step(this, TEXT("doors: the ramp locked for the cargo case"), 30, [S] {
+        return S->AllDone({TEXT("d.lock5")}) && S->Observe(UC_DOOR, S->Door.Id).value == SCGrants::DoorValue(false, true);
+    });
+    Do([S, Ramp] {
+        const TWeakObjectPtr<ASCVehicle> Busy(S->C2Of(0));
+        const int32 Door = Ramp();
+        ASCVehicle::AddDoorUseQuery(TEXT("n5b_cargo"), [Busy, Door](const ASCVehicle& V, int32 D) {
+            return &V == Busy.Get() && D == Door ? FString(TEXT("Cargo moving (test)")) : FString();
+        });
+        ASCVehicle* Ship = S->C2Of(0);
+        Ship->FencedDoorPlay(Ramp(), true, Ship->ShipLinkPlayer(), true, 0.f, S->Answer(TEXT("d.cargo")));
+    });
+    Step(this, TEXT("doors: the cargo open decided"), 30, [S] { return S->AllDone({TEXT("d.cargo")}); });
+    Do([this, S, Ramp] {
+        const UcGrantView V = S->Observe(UC_DOOR, S->Door.Id);
+        TestEqual(TEXT("doors: the cargo open succeeded"), S->Said.FindRef(TEXT("d.cargo")), FString());
+        TestEqual(TEXT("doors: the registrar holds open and unlocked during the cargo access"), V.value, SCGrants::DoorValue(true, false));
+        TestTrue(TEXT("doors: client 0 arms the relock"), S->C2Of(0)->ShipDoors[Ramp()].bCargoRelock);
+        S->Notes += FString::Printf(TEXT(" cargo_value=%lld"), (long long)V.value);
+    });
+    Step(this, TEXT("doors: client 1 presents the cargo access (open, unlocked)"), 10, [S, Ramp] {
+        return S->C2Of(1)->IsDoorOpen(Ramp()) && !S->C2Of(1)->IsDoorLocked(Ramp());
+    });
+    Do([] { ASCVehicle::RemoveDoorUseQuery(TEXT("n5b_cargo")); });
+    Step(this, TEXT("doors: relocked after the cargo (registrar and client 1: closed, locked)"), 60, [S, Ramp] {
+        return S->Observe(UC_DOOR, S->Door.Id).value == SCGrants::DoorValue(false, true) && !S->C2Of(1)->IsDoorOpen(Ramp()) &&
+               S->C2Of(1)->IsDoorLocked(Ramp()) && !S->C2Of(0)->ShipDoors[Ramp()].bCargoRelock;
+    });
+    Do([Order] { Order(0, ESCShipDoorAction::Unlock, TEXT("d.unlock5")); });
+    Step(this, TEXT("doors: unlocked again"), 30, [S] { return S->AllDone({TEXT("d.unlock5")}); });
+    Do([S] { S->Notes += TEXT(" cargo_relocked=1"); });
     // Lifts 1: queued stops and a denial. Client 0 calls the lift down to stop 0 and, once it holds the lift, queues stop 1
     // as well; client 1 presses meanwhile and is denied (its input dropped). Every transition the holder makes is
     // published; both lifts end at the same stop.
@@ -850,6 +912,65 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         TestTrue(FString::Printf(TEXT("lifts: sent again after the block (%d recoveries)"), Recoveries), Recoveries >= 2);
         S->Notes += FString::Printf(TEXT(" lift_recoveries=%d"), Recoveries);
     });
+    // Lifts 2b (round four, 6): a stationary close with the follower one leg behind. Client 1's watch is paused while client
+    // 0 takes the lift to the other deck and then closes its doors there (a stationary transition). Client 1 then follows:
+    // it travels, its own arrival opens its doors, and the next watches close them to the published state.
+    Do([S] {
+        S->G(1)->PauseWatch(true);
+        S->LiftStop[0] = S->Lift(0).CurrentStop == 2 ? 1 : 2;
+        ASCVehicle* Ship = S->C2Of(0);
+        const int32 To = S->LiftStop[0];
+        Ship->LiftInput(0, [Ship, To] { return Ship->Lifts[0]->RequestStop(To, TEXT("test"), NAME_None); }, TEXT("test"));
+    });
+    Step(this, TEXT("lifts: client 0 arrived, released"), 120, [S, LiftKey] {
+        return S->Lift(0).IsIdle() && S->Lift(0).CurrentStop == S->LiftStop[0] && S->Observe(UC_LIFT, LiftKey()).holder == 0;
+    });
+    Do([S] {
+        ASCVehicle* Ship = S->C2Of(0);
+        Ship->LiftInput(0, [Ship] { return Ship->Lifts[0]->CloseDoors(); }, TEXT("test"));
+    });
+    Step(this, TEXT("lifts: client 0's doors closed and published, released"), 60, [S, LiftKey] {
+        FSCLiftIntent I;
+        const UcGrantView V = S->Observe(UC_LIFT, LiftKey());
+        return S->Lift(0).IsIdle() && S->Lift(0).State != ESCLiftState::Open && V.holder == 0 && SCGrants::DecodeLift(V.value, I) && !I.bDoorsOpen &&
+               I.At == S->LiftStop[0];
+    });
+    Do([S] {
+        S->DeniedBefore = S->C2Of(1)->LiftDoorFollows;
+        S->G(1)->PauseWatch(false);
+    });
+    Step(this, TEXT("lifts: the follower arrived one leg behind, its doors closed"), 120, [S] {
+        const FSCLift& L = S->Lift(1);
+        return L.CurrentStop == S->LiftStop[0] && L.TargetStop == INDEX_NONE && L.Queue.IsEmpty() && L.State != ESCLiftState::Open &&
+               L.State != ESCLiftState::Opening && L.State != ESCLiftState::Moving && S->C2Of(1)->LiftDoorFollows > S->DeniedBefore;
+    });
+    Do([this, S] {
+        const FSCLift& L = S->Lift(1);
+        const bool bGate = !L.Gate.IsEmpty() && S->C2Of(1)->IsRigOpen(L.Gate[0].Rig.Get());
+        TestFalse(TEXT("lifts: the follower's gate is closed, as published"), bGate);
+        S->Notes += FString::Printf(TEXT(" follower_doors_follow=%d follower_gate_open=%d"), S->C2Of(1)->LiftDoorFollows - S->DeniedBefore, bGate);
+    });
+    // Lifts 2c (round four, 10): the lift is not settled while its release is undecided. Client 0 takes the lift and its
+    // latch stalls: the carriage arrives and goes idle, its release is sent, and its outcome is not read. Not settled
+    // (what /wait lift_idle waits for) until the release is decided.
+    Do([S] {
+        ASCVehicle* Ship = S->C2Of(0);
+        const int32 To = S->Lift(0).CurrentStop == 2 ? 1 : 2;
+        Ship->LiftInput(0, [Ship, To] { return Ship->Lifts[0]->RequestStop(To, TEXT("test"), NAME_None); }, TEXT("test"));
+    });
+    Step(this, TEXT("lifts: client 0 holds the lift and moves (settle case)"), 60, [S, LiftKey] {
+        return S->Observe(UC_LIFT, LiftKey()).holder == S->G(0)->Actor() && S->Lift(0).State == ESCLiftState::Moving;
+    });
+    Do([S] { S->G(0)->PauseLatch(true); });
+    Step(this, TEXT("lifts: the carriage idle, its release undecided"), 60, [S] { return S->Lift(0).IsIdle() && !S->C2Of(0)->LiftGrants.Contains(0); });
+    Wait(1.0);
+    Do([this, S] {
+        TestTrue(TEXT("lifts: idle"), S->Lift(0).IsIdle());
+        TestFalse(TEXT("lifts: not settled while the release is undecided"), S->C2Of(0)->IsLiftSettled(0));
+        S->G(0)->PauseLatch(false);
+    });
+    Step(this, TEXT("lifts: settled once the release is decided"), 10, [S] { return S->C2Of(0)->IsLiftSettled(0); });
+    Do([S, LiftKey] { S->Notes += FString::Printf(TEXT(" settled_after_release=1 lift_holder_after=%llu"), (unsigned long long)S->Observe(UC_LIFT, LiftKey()).holder); });
     // Lifts 3: the holder lost while its carriage moves. Client 0 takes the lift between the decks (no hatch on the way) and
     // stalls (its queue and latch held: no renewal, no release). While it believes it still holds the lift, it keeps it
     // moving. Its lease expires; client 1 takes the lift. Client 0 resumes with its carriage moving: its control ends, its
@@ -961,6 +1082,51 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         TestEqual(TEXT("seats: walking only after the registrar freed the seat"), S->Observe(UC_SEAT, S->Seat.Id).holder, uint64(0));
         TestTrue(TEXT("seats: the authoritative pose is walking"), S->Observe(UC_SEAT, S->Seat.Id, S->G(0)->Actor()).movement == UC_WALKING);
         S->Notes += TEXT(" seat_live_change=released_first explore_twice=1");
+    });
+    // Seats (round four, 4): a stalled release, in this order: expiry, the walking baseline, re-entry into the same seat,
+    // then the old release's delayed completion. Client 0 sits; its queue is held and it is re-explored, so its release
+    // cannot go. The lease expires and the registrar shows it walking: it stands up on that baseline, and the old release
+    // is retired. It sits again in the same seat; the queue then resumes. The old release never acts on the new claim.
+    Do([S] {
+        GEngine->Exec(S->W[0].Get(), TEXT("sc.FP.Teleport 3530 0 -162"));
+        GEngine->Exec(S->W[0].Get(), TEXT("sc.FP.AimAt 3393 -72 -37"));
+    });
+    Wait(1.5);
+    Do([S] { USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->Interact(); });
+    Step(this, TEXT("stalled: client 0 seated"), 60, [S] {
+        return USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->GetOccupiedSeatRole() == ESCSeatRole::Driver;
+    });
+    Do([S] {
+        ASCFirstPersonCharacter* P = USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson();
+        S->Renewals0 = P->GetSeatGrant().ReleaseBaselines;
+        S->G(0)->HoldQueue(true);
+        P->Explore(S->C2Of(0)); // its release is queued and cannot go
+    });
+    Step(this, TEXT("stalled: the seat's lease expired"), 30, [S] { return S->Observe(UC_SEAT, S->Seat.Id).holder == 0; });
+    Step(this, TEXT("stalled: standing on the walking baseline"), 15, [S] { return !USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->IsSeatActive(); });
+    Do([this, S] {
+        ASCFirstPersonCharacter* P = USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson();
+        TestEqual(TEXT("stalled: one walking baseline accepted"), P->GetSeatGrant().ReleaseBaselines - S->Renewals0, 1);
+        GEngine->Exec(S->W[0].Get(), TEXT("sc.FP.Teleport 3530 0 -162"));
+        GEngine->Exec(S->W[0].Get(), TEXT("sc.FP.AimAt 3393 -72 -37"));
+    });
+    Wait(1.5);
+    Do([S] { USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->Interact(); }); // the same seat again, queue still held
+    Wait(1.0);
+    Do([S] { S->G(0)->HoldQueue(false); }); // the delayed completion: whatever the old release left goes now
+    Step(this, TEXT("stalled: client 0 seated again"), 60, [S] {
+        return USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->GetOccupiedSeatRole() == ESCSeatRole::Driver;
+    });
+    Wait(3.0);
+    Do([this, S] {
+        ASCFirstPersonCharacter* P = USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson();
+        TestTrue(TEXT("stalled: still seated 3 s after the queue resumed"), P->IsSeatActive() && P->GetSeatGrant().bHeld);
+        TestEqual(TEXT("stalled: the registrar shows the new claim held"), S->Observe(UC_SEAT, S->Seat.Id).holder, S->G(0)->Actor());
+        S->Notes += FString::Printf(TEXT(" stalled_reentry_held=%d"), S->Observe(UC_SEAT, S->Seat.Id).holder == S->G(0)->Actor());
+        P->Interact(); // stand up normally
+    });
+    Step(this, TEXT("stalled: walking again, the seat free"), 60, [S] {
+        return !USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->IsSeatActive() && S->Observe(UC_SEAT, S->Seat.Id).holder == 0;
     });
     // Lifts 4: the vehicle stored mid-leg. Client 0 takes the lift and, while its carriage moves, stores the ship. Its
     // teardown releases the lift (the handle kept with the grant): the lease is free well before an expiry would free it,
@@ -1113,8 +1279,14 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         const int32 W = S->Winner[2];
         USCViewerSubsystem* V = USCViewerSubsystem::Get(S->W[W].Get());
         TestFalse(TEXT("identity: no primary in that client"), V->GetVehicle() != nullptr);
-        TestEqual(TEXT("identity: no placement identity left for slot 0"), V->GetPlacementShipId(0), uint64(0));
+        TestEqual(TEXT("identity: no load identity left over"), V->GetLoadShipIdentity(), uint64(0));
+        // A fleet load that fails before it starts (as a scenario whose environment failed never reaches its vehicle load):
+        // its identity went with that request only, and nothing is left for the next load.
+        TestFalse(TEXT("identity: a failing fleet load is refused"),
+                  V->LoadPreparedEntity(Golem, TEXT("/Game/N5b/NoSuchLevel"), SCGrants::FleetShipId(TEXT("you"), C2)));
+        TestEqual(TEXT("identity: the failed request left no identity"), V->GetLoadShipIdentity(), uint64(0));
         TestTrue(TEXT("identity: an ordinary load starts"), V->LoadEntity(Golem, nullptr));
+        TestEqual(TEXT("identity: the ordinary load carries none"), V->GetLoadShipIdentity(), uint64(0));
     });
     Step(this, TEXT("identity: the ordinary primary loaded"), 600, [S] {
         const ASCVehicle* P = USCViewerSubsystem::Get(S->W[S->Winner[2]].Get())->GetVehicle();
@@ -1128,6 +1300,58 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         TestFalse(TEXT("identity: its arbiter is the immediate one"), SCGrants::For(P).IsShared());
         AddInfo(FString::Printf(TEXT("UCGRANT_GATE scenario identity slot0_reload_local=%d slot0_id=%016llx fleet_c2=%016llx"), SCGrants::IsLocal(*P),
                                 (unsigned long long)Id, (unsigned long long)SCGrants::FleetShipId(TEXT("you"), C2)));
+    });
+    // Session failure with a seated pilot (round four, 3): the client whose C2 is on the bay seats its first person in the
+    // pilot seat; its grant session is then poisoned. It fails closed, its held grants are lost with it, and the pilot
+    // stands up. That client's C2 is the one the Garage placed on the bay: first it is wanted in the hangar.
+    Step(this, TEXT("poison: the bay's C2 loaded"), 600, [S] {
+        const int32 P = 1 - S->Winner[2];
+        const TArray<FSCGarageRow> Rows = USCGarageSubsystem::Get(S->W[P].Get())->Rows(C2);
+        const USCViewerSubsystem* V = USCViewerSubsystem::Get(S->W[P].Get());
+        return !Rows.IsEmpty() && Rows[0].Status == ESCGarageStatus::InHangar && V->GetVehicle() && !V->IsBusy();
+    });
+    Do([S] {
+        const int32 P = 1 - S->Winner[2];
+        GEngine->Exec(S->W[P].Get(), TEXT("sc.FP.Spawn interior:0")); // enters first person aboard the C2
+    });
+    Step(this, TEXT("poison: first person aboard"), 30, [S] { return USCViewerSubsystem::Get(S->W[1 - S->Winner[2]].Get())->GetFirstPerson() != nullptr; });
+    Wait(2.0);
+    Do([S] {
+        const int32 P = 1 - S->Winner[2];
+        GEngine->Exec(S->W[P].Get(), TEXT("sc.FP.Teleport 3530 0 -162"));
+        GEngine->Exec(S->W[P].Get(), TEXT("sc.FP.AimAt 3393 -72 -37"));
+    });
+    Wait(1.5);
+    Do([S] {
+        if (ASCFirstPersonCharacter* F = USCViewerSubsystem::Get(S->W[1 - S->Winner[2]].Get())->GetFirstPerson()) F->Interact();
+    });
+    Step(this, TEXT("poison: the pilot seated"), 60, [S] {
+        const ASCFirstPersonCharacter* F = USCViewerSubsystem::Get(S->W[1 - S->Winner[2]].Get())->GetFirstPerson();
+        return F && F->GetOccupiedSeatRole() == ESCSeatRole::Driver;
+    });
+    Do([S] {
+        const int32 P = 1 - S->Winner[2];
+        const ASCFirstPersonCharacter* F = USCViewerSubsystem::Get(S->W[P].Get())->GetFirstPerson();
+        S->Renewals0 = F ? F->GetSeatGrant().Losses : 0;
+        S->G(P)->InjectReadFailure(UC_POISONED);
+    });
+    Step(this, TEXT("poison: the session failed and the pilot stood up"), 15, [S] {
+        const int32 P = 1 - S->Winner[2];
+        const ASCFirstPersonCharacter* F = USCViewerSubsystem::Get(S->W[P].Get())->GetFirstPerson();
+        return S->G(P)->HasFailed() && F && !F->IsSeatActive();
+    });
+    Do([this, S] {
+        const int32 P = 1 - S->Winner[2];
+        const ASCFirstPersonCharacter* F = USCViewerSubsystem::Get(S->W[P].Get())->GetFirstPerson();
+        if (!TestNotNull(TEXT("poison: the first person"), F)) return;
+        const FSCSeatGrantState G = F->GetSeatGrant();
+        TestEqual(TEXT("poison: the seat's lease counted lost"), G.Losses - S->Renewals0, 1);
+        TestFalse(TEXT("poison: no seat held"), G.bHeld);
+        TestTrue(TEXT("poison: the world's arbiter is the denying one"), &SCGrants::For(S->W[P].Get()) == &SCGrants::Denying());
+        int32 Refused = 0;
+        SCGrants::For(S->W[P].Get()).Claim(S->Seat, [&Refused](const FSCGrantOutcome& O) { Refused += O.bUnknown && !O.bGranted; });
+        TestEqual(TEXT("poison: a later claim is refused inside the call"), Refused, 1);
+        AddInfo(FString::Printf(TEXT("UCGRANT_GATE scenario poison pilot_stood=1 losses=%d failed=%d"), G.Losses - S->Renewals0, S->G(P)->HasFailed()));
     });
     Do([] { GEditor->RequestEndPlayMap(); });
     Step(this, TEXT("PIE ended, registrar destroyed"), 120,

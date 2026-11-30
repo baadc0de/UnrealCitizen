@@ -97,6 +97,7 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
                 return;
             }
             G->bHeld = true;
+            G->Fence = O.Epoch;
             for (const TFunction<bool()>& Input : Inputs) Input();
             Self->PublishHeldLifts(); // the first publish under this grant, whatever the previous holder left
             Self->UpdateTickEnabled();
@@ -198,18 +199,6 @@ bool ASCVehicle::ReconcileLift(int32 LiftIndex, const FSCGrantView& View)
             bAll &= bOk;
             bRequested |= bOk;
         }
-        // At rest at the published stop, the doors follow the published door state (open or closed) before the revision
-        // counts as applied.
-        if (bAll && Auth.Target == INDEX_NONE && Auth.Queue.IsEmpty() && L.CurrentStop == Auth.At && L.TargetStop == INDEX_NONE && L.Queue.IsEmpty())
-        {
-            const bool bOpenNow = L.State == ESCLiftState::Opening || L.State == ESCLiftState::Open;
-            if (bOpenNow != Auth.bDoorsOpen)
-            {
-                const bool bMoved = Auth.bDoorsOpen ? L.OpenDoors() : L.CloseDoors();
-                bAll &= bMoved;
-                bRequested |= bMoved;
-            }
-        }
         F.Epoch = View.Epoch;
         F.Value = View.Value;
         F.bApplied = bAll;
@@ -217,6 +206,19 @@ bool ASCVehicle::ReconcileLift(int32 LiftIndex, const FSCGrantView& View)
         UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_REMOTE lift=%d holder=%llu epoch=%llu revision=%u at=%d target=%d queued=%d doors_open=%d final=%d applied=%d requested=%d"),
                LiftIndex, (unsigned long long)View.Holder, (unsigned long long)View.Epoch, Auth.Revision, Auth.At, Auth.Target, Auth.Queue.Num(),
                Auth.bDoorsOpen, Auth.Final(), bAll, bRequested);
+    }
+    // State-driven, at every watch (not only for a new revision): a follower at rest at the published stop presents the
+    // published door state (a stationary close it received while still travelling, or doors its own arrival opened).
+    if (Auth.Target == INDEX_NONE && Auth.Queue.IsEmpty() && L.CurrentStop == Auth.At && L.TargetStop == INDEX_NONE && L.Queue.IsEmpty() &&
+        L.State != ESCLiftState::Moving && L.State != ESCLiftState::WaitingForGateway)
+    {
+        const bool bOpenNow = L.State == ESCLiftState::Opening || L.State == ESCLiftState::Open;
+        if (bOpenNow != Auth.bDoorsOpen && (Auth.bDoorsOpen ? L.OpenDoors() : L.CloseDoors()))
+        {
+            bRequested = true;
+            ++LiftDoorFollows;
+            UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_DOORS_FOLLOW lift=%d stop=%d open=%d"), LiftIndex, L.CurrentStop, Auth.bDoorsOpen);
+        }
     }
     // A follower idle away from the authoritative final stop (its leg was blocked and cancelled, it missed a revision, or
     // the holder went mid-trip) goes there again, at most every two seconds.
@@ -236,10 +238,16 @@ bool ASCVehicle::ReconcileLift(int32 LiftIndex, const FSCGrantView& View)
 
 bool ASCVehicle::OperatesLift(int32 LiftIndex) const
 {
-    ISCArbiter& Arbiter = SCGrants::For(this);
-    if (!Arbiter.IsShared()) return true;
+    if (!SCGrants::For(this).IsShared()) return true;
     const FLiftGrant* G = LiftGrants.Find(LiftIndex);
-    return G && G->bHeld && !G->bPending && Arbiter.Holds({ESCGrantKind::Lift, SCGrants::LiftId(*this, LiftIndex)});
+    // Held under its fence, read from the registrar now (a cached hold can outlive an expired lease).
+    return G && G->bHeld && !G->bPending && LiftAuthorityNow(LiftIndex, G->Fence);
+}
+
+bool ASCVehicle::IsLiftSettled(int32 LiftIndex) const
+{
+    return Lifts.IsValidIndex(LiftIndex) && Lifts[LiftIndex]->IsIdle() && !LiftGrants.Contains(LiftIndex) &&
+           !SCGrants::For(this).IsPending({ESCGrantKind::Lift, SCGrants::LiftId(*this, LiftIndex)});
 }
 
 void ASCVehicle::ReleaseLiftsOnTeardown()

@@ -512,6 +512,8 @@ public:
         TArray<TFunction<bool()>> Inputs;
         /** Releases the lift (or abandons its claim in flight) through the arbiter that granted it: the vehicle's teardown. */
         FSCGrantReleaser Release;
+        /** The lift lease's fence (its grant's terminal epoch). */
+        uint64 Fence = 0;
         /** The state last published under this grant (its revision counts every publish). */
         FSCLiftIntent Published;
         bool bPublished = false;
@@ -528,7 +530,7 @@ public:
     };
     TMap<int32, FLiftFollow> LiftFollows;
     /** Counts for the tests and /state: lift states published as holder, followers sent to the final stop again. */
-    int32 LiftPublishes = 0, LiftRecoveries = 0;
+    int32 LiftPublishes = 0, LiftRecoveries = 0, LiftDoorFollows = 0;
     /** The lift's state as its holder publishes it. */
     FSCLiftIntent LiftIntent(int32 LiftIndex) const;
     /** The holder lost the lift (lease expired, renewal denied, another holder seen) or was denied it: local control ends
@@ -543,6 +545,11 @@ public:
     /** WP-N5b: this instance operates lift LiftIndex under its grant (always with the immediate arbiter). A lift it does not
      *  operate only presents another actor's state: its arrivals and gateway doors change nothing shared. */
     bool OperatesLift(int32 LiftIndex) const;
+    /** Idle with nothing pending (/wait lift_idle): no request, no motion, no door in motion, no lift grant held or claimed,
+     *  and no request of the arbiter on the lift still undecided (a release in flight). */
+    bool IsLiftSettled(int32 LiftIndex) const;
+    /** Read from the registrar now: this actor holds lift LiftIndex under Fence (0: any of its fences), unexpired. */
+    bool LiftAuthorityNow(int32 LiftIndex, uint64 Fence) const;
     /** The lift whose own consequences (Host.Emit) are being delivered (INDEX_NONE: none). */
     int32 EmittingLift = INDEX_NONE;
     /** Lifts this instance stopped operating while their carriage was moving (tests). */
@@ -800,6 +807,12 @@ private:
         /** The lift whose own consequence this is (its arrival, its gateway), else INDEX_NONE; and the write's request. */
         int32 Lift = INDEX_NONE;
         uint64 Request = 0;
+        /** The lift fence it was issued under (a lift consequence goes only while the lift is held under it). */
+        uint64 LiftFence = 0;
+        /** A stable id: its outcome and its correction's complete this order only. */
+        uint64 OrderId = 0;
+        /** The owner's cargo open of a locked door: written as open and unlocked. */
+        bool bCargoUnlock = false;
         TArray<TFunction<void(const FString&)>> Waiters;
     };
     TMap<int32, TArray<FDoorGrant>> DoorGrants;
@@ -816,7 +829,10 @@ private:
     };
     /** One successfully decoded registrar read of the door (Key). False: unavailable, held, or not a door value. Never
      *  written: the authored rest (closed, unlocked) at its epoch, bWritten false. */
-    bool ReadDoorSnapshot(const FSCGrantKey& Key, FDoorSnapshot& Out) const;
+    bool ReadDoorSnapshot(int32 Index, const FSCGrantKey& Key, FDoorSnapshot& Out) const;
+    /** PlayDoor's owner cargo open (it unlocks a locked door for the cargo and arms the relock). */
+    bool IsOwnerCargoOpen(int32 Index, bool bOpen, bool bCargoAccess, FName Actor) const;
+    uint64 NextDoorOrderId = 0;
     /** The order itself once its door's target is granted: SetDoorLocked or PlayDoor (bCheck: the refusal again, with the
      *  lock bLockedNow when given: the granted one). */
     FString ExecuteDoorOrder(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse, bool bCheck,

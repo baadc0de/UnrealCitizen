@@ -300,7 +300,7 @@ void FSCSeatRuntime::SubmitRelease()
         return;
     }
     const TWeakPtr<FPendingGrant> Weak = SeatGrant;
-    Cleanup(Key, [Weak, Key](const FSCGrantOutcome& O) {
+    ReleaseRequest = Cleanup(Key, [Weak, Key](const FSCGrantOutcome& O) {
         if (!O.bImmediate)
             UE_LOG(LogSCSeat, Display, TEXT("SEAT_RELEASED seat=%016llx granted=%d seated=%d unknown=%d epoch=%llu tick=%llu pose_epoch=%llu"),
                    (unsigned long long)Key.Id, O.bGranted, O.bSeated, O.bUnknown, (unsigned long long)O.Epoch, (unsigned long long)O.Tick,
@@ -337,6 +337,10 @@ FSCSeatRuntime::EReleased FSCSeatRuntime::ResolveRelease()
         UE_LOG(LogSCSeat, Warning, TEXT("SEAT_RELEASE_BASELINE seat=%016llx holder=%llu pose_epoch=%llu: walking (the release is still undecided)"),
                (unsigned long long)GrantInfo.Seat, (unsigned long long)View.Holder, (unsigned long long)View.PoseEpoch);
         ++GrantInfo.ReleaseBaselines;
+        // The old release is retired: never sent if it is still queued, and its callback never runs if it is decided late,
+        // so it can never act on a later claim of this seat (the arbiter never retries a refused release either).
+        if (ReleaseRequest) Arbiter.Abandon(ReleaseRequest);
+        ReleaseRequest = 0;
         SeatGrant.Reset();
         GrantInfo.bHeld = false;
         GrantInfo.PoseEpoch = View.PoseEpoch;
