@@ -3,6 +3,33 @@
 // driver, stalls and metrics, the debug view, a session restart, and the replay corpus through the DLL.
 #include "Sim/UCSimGame.h"
 #include "SCRpcExtension.h"
+#include "Dom/JsonObject.h"
+#include "Sim/UCSimSession.h"
+
+bool UCSimGame::EntityId(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, uint64 Default, uint64& Out, FString& Error)
+{
+    const TSharedPtr<FJsonValue> V = Body ? Body->TryGetField(Key) : nullptr;
+    if (!V)
+    {
+        Out = Default;
+        return true;
+    }
+    if (V->IsNull())
+    {
+        Error = FString::Printf(TEXT("%s: null is not an id"), Key);
+        return false;
+    }
+    if (V->Type == EJson::String)
+    {
+        if (UCSim::ParseId(V->AsString(), Out)) return true;
+        Error = FString::Printf(TEXT("%s: not a decimal id (%s)"), Key, *V->AsString());
+        return false;
+    }
+    // A JSON number has already been rounded to a double by the parser (1.00000000000000001 arrives as 1.0): the token
+    // cannot be checked, so a number is never taken as an id.
+    Error = FString::Printf(TEXT("%s: an id is a decimal string (\"2\"), not a number"), Key);
+    return false;
+}
 
 #if SC_WITH_RPC
 #include "SCRpcJson.h"
@@ -66,14 +93,16 @@ public:
             if (!K) return Reply(Fail(TEXT("kind: thrust, claim or release")));
             UcAdmission A = UCSim::Record<UcAdmission>();
             uint64 Request = 0;
-            const uint64 Entity = uint64(Num(B, TEXT("entity"), 1));
+            uint64 Entity = 0;
+            FString IdError;
+            if (!UCSimGame::EntityId(B, TEXT("entity"), 1, Entity, IdError)) return Reply(Fail(IdError));
             const uint64 Target = uint64(Num(B, TEXT("target_tick"), 0));
             const uint32 Rc = S->Submit(K, Entity, int64(Num(B, TEXT("delta"), 0)), Target, A, Request);
             if (Rc != UC_OK) return Reply(Fail(FString::Printf(TEXT("uc_submit returned %s"), UCSim::CodeName(Rc))));
             TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
             O->SetBoolField(TEXT("ok"), A.code == UC_ACCEPTED);
             if (A.code != UC_ACCEPTED) O->SetStringField(TEXT("error"), FString::Printf(TEXT("not admitted: %s"), UCSim::DispositionName(A.code)));
-            O->SetNumberField(TEXT("entity"), double(Entity));
+            O->SetStringField(TEXT("entity"), UCSim::IdString(Entity));
             O->SetNumberField(TEXT("request_id"), double(Request));
             O->SetNumberField(TEXT("generation"), double(S->Generation()));
             O->SetStringField(TEXT("admission"), UCSim::DispositionName(A.code));
@@ -85,7 +114,9 @@ public:
         Out.Add(TEXT("/sim/wait"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
             if (!S || !S->HasSession()) return Reply(Fail(TEXT("no simulation session")));
-            const uint64 Entity = uint64(Num(B, TEXT("entity"), 1));
+            uint64 Entity = 0;
+            FString IdError;
+            if (!UCSimGame::EntityId(B, TEXT("entity"), 1, Entity, IdError)) return Reply(Fail(IdError));
             const uint64 Request = uint64(Num(B, TEXT("request"), 0));
             const uint64 Tick = uint64(Num(B, TEXT("tick"), 0));
             if (!Request && !Tick) return Reply(Fail(TEXT("request (+ entity) or tick is needed")));

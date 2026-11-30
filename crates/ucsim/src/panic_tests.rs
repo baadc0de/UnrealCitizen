@@ -51,25 +51,53 @@ fn worker_unwind_is_terminal_and_survives_status_polling() {
 fn live_expiry_uses_the_sample_clock_at_admission_and_at_apply() {
     let mut cfg = UcConfig::toy();
     cfg.mode = UC_LIVE;
-    let mut h = Host::new(cfg, 1);
-    let c = UcCommand {
-        header: UcCommandHeader {
-            entity: 1,
-            source_seq: 1,
-            request_id: 1,
-            kind: UC_THRUST,
-            target_tick: 1,
-            sample_ns: 10,
-            ..UcCommand::toy().header
-        },
-        thrust: UcThrust { delta_vx_mm_s: 90 },
+    let mut h = Host::new(cfg, crate::toy::content(), 1);
+    let mut create = UcCommand::new(UC_CREATE, 1);
+    create.header.source_seq = 1;
+    create.header.request_id = 1;
+    create.header.target_tick = 1;
+    create.payload.raw = crate::host::create_words(UC_KIND_BODY, 0, 0, [0; 3], [60, 0, 0]);
+    assert_eq!(h.admit(create, 0).code, UC_ACCEPTED);
+    h.step(0).unwrap();
+    let mut c = UcCommand::new(UC_THRUST, 1);
+    c.header.generation = 1;
+    c.header.frame_epoch = 1;
+    c.header.source_seq = 2;
+    c.header.request_id = 2;
+    c.header.target_tick = 2;
+    c.header.sample_ns = 10;
+    c.payload.thrust = UcThrust {
+        delta_v_mm_s: [90, 0, 0],
     };
     let expired = c.header.sample_ns + UC_INPUT_LIFETIME_NS + 1;
     assert_eq!(h.admit(c, expired).code, UC_STALE);
     assert_eq!(h.admit(c, c.header.sample_ns).code, UC_ACCEPTED);
     h.step(expired).unwrap();
     let p = h.latest();
-    assert_eq!(p.receipts[0].code, UC_STALE);
+    assert_eq!((p.receipts[0].code, p.receipts[0].generation), (UC_STALE, 1));
     assert!(p.events.is_empty());
-    assert_eq!(p.bodies[0].vx_mm_s, 60);
+    assert_eq!(p.entities[0].vel_mm_s, [60, 0, 0]);
+    // Expiry across a destroy and a re-create: the receipt names the generation at execution (2).
+    let mut destroy = UcCommand::new(UC_DESTROY, 1);
+    destroy.header.generation = 1;
+    destroy.header.frame_epoch = 1;
+    destroy.header.source_seq = 3;
+    destroy.header.request_id = 3;
+    destroy.header.target_tick = 3;
+    let mut again = create;
+    again.header.source_seq = 4;
+    again.header.request_id = 4;
+    again.header.target_tick = 3;
+    let mut late = c;
+    late.header.source_seq = 5;
+    late.header.request_id = 5;
+    late.header.target_tick = 4;
+    late.header.sample_ns = expired;
+    for command in [destroy, again, late] {
+        assert_eq!(h.admit(command, expired).code, UC_ACCEPTED);
+    }
+    h.step(expired).unwrap();
+    h.step(expired + UC_INPUT_LIFETIME_NS + 1).unwrap();
+    let p = h.latest();
+    assert_eq!((p.receipts[0].request_id, p.receipts[0].code, p.receipts[0].generation), (5, UC_STALE, 2));
 }

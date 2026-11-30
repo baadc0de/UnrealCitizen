@@ -34,14 +34,17 @@ fn receipt(s: *mut UcSession, entity: u64, request: u64, timeout: Duration) -> O
     while Instant::now() < until {
         let mut h = UcPublication::default();
         let mut b = UcBuffers::empty();
-        let mut frame = UcFrame::default();
-        let mut bodies = [UcEntityView::default(); 2];
+        let mut frames = [UcFrame::default(); 4];
+        let mut bodies = [UcEntityView::default(); 4];
         let mut receipts = [UcReceipt::default(); 16];
         let mut events = [UcEvent::default(); 16];
-        b.frames = &mut frame;
-        b.frame_capacity = 1;
+        let mut tombstones = [UcTombstone::default(); 4];
+        b.frames = frames.as_mut_ptr();
+        b.frame_capacity = 4;
         b.entities = bodies.as_mut_ptr();
-        b.entity_capacity = 2;
+        b.entity_capacity = 4;
+        b.tombstones = tombstones.as_mut_ptr();
+        b.tombstone_capacity = 4;
         b.receipts = receipts.as_mut_ptr();
         b.receipt_capacity = receipts.len() as u32;
         b.events = events.as_mut_ptr();
@@ -51,7 +54,7 @@ fn receipt(s: *mut UcSession, entity: u64, request: u64, timeout: Duration) -> O
                 cursor = h.cursor;
                 if let Some(r) = receipts[..h.receipt_count as usize]
                     .iter()
-                    .find(|r| r.entity == entity && r.request_id == request)
+                    .find(|r| r.lane == entity && r.request_id == request)
                 {
                     return Some(*r);
                 }
@@ -75,15 +78,27 @@ fn submit(s: *mut UcSession, cmd: &UcCommand) -> UcAdmission {
     }
 }
 
+/// A live thrust sample; its expiry is decided at admission and at execution, before the rules.
 fn thrust(entity: u64, id: u64, tick: u64, sample_ns: u64) -> UcCommand {
-    let mut c = UcCommand::toy();
-    c.header.kind = UC_THRUST;
-    c.header.entity = entity;
+    let mut c = UcCommand::new(UC_THRUST, entity);
+    c.header.generation = 1;
+    c.header.frame_epoch = 1;
     c.header.source_seq = id;
     c.header.request_id = id;
     c.header.target_tick = tick;
     c.header.sample_ns = sample_ns;
-    c.thrust.delta_vx_mm_s = 5;
+    c.payload.thrust = UcThrust {
+        delta_v_mm_s: [5, 0, 0],
+    };
+    c
+}
+/// A body created under a requested id: applied at its target tick.
+fn create(entity: u64, id: u64, tick: u64) -> UcCommand {
+    let mut c = UcCommand::new(UC_CREATE, entity);
+    c.header.source_seq = id;
+    c.header.request_id = id;
+    c.header.target_tick = tick;
+    c.payload.raw = crate::host::create_words(UC_KIND_BODY, 0, 0, [0; 3], [0; 3]);
     c
 }
 
@@ -146,7 +161,7 @@ fn a_suspension_restarts_the_timeline_and_the_reported_next_tick_applies_on_time
         after.next_tick + 1
     };
     let sent = Instant::now();
-    let a = submit(s, &thrust(1, 1, target, after.now_ns));
+    let a = submit(s, &create(1, 1, target));
     assert_eq!(a.code, UC_ACCEPTED, "{a:?}");
     let r = receipt(s, 1, 1, Duration::from_secs(1)).expect("terminal receipt");
     assert_eq!((r.code, r.tick), (UC_APPLIED, target));

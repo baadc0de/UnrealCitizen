@@ -28,6 +28,7 @@ struct FApiTable
         // Every slot this game calls must have been copied (the table's prefix is negotiated).
         if (Code == UC_OK && (Table.version != UC_ABI_VERSION || Table.size < sizeof(UcApi))) Code = UC_INCOMPATIBLE;
         if (Code == UC_OK && !(Table.capabilities & UC_CAP_SCHEDULE)) Code = UC_INCOMPATIBLE;
+        if (Code == UC_OK && (Table.capabilities & (UC_CAP_REGISTRY | UC_CAP_TOMBSTONES)) != (UC_CAP_REGISTRY | UC_CAP_TOMBSTONES)) Code = UC_INCOMPATIBLE;
         UE_LOG(LogUCSim, Log, TEXT("UCSIM_API code=%s version=%u size=%u capabilities=0x%llx build=%s"), UCSim::CodeName(Code), Table.version,
                Table.size, (unsigned long long)Table.capabilities, *UCSim::BuildIdentity());
     }
@@ -123,24 +124,98 @@ UcConfig ToyConfig(uint32 Mode, uint64 Registrar, uint64 Actor)
 
 UcCursor FreshCursor() { return Record<UcCursor>(); }
 
-UcCommand Command(uint32 Kind, uint64 Entity, uint64 Seq, uint64 Request, uint64 TargetTick, int64 DeltaVxMmS, uint64 SampleNs)
+namespace
+{
+UcCommand Blank(uint32 Kind, uint64 Lane, uint64 Seq, uint64 Request, uint64 TargetTick)
 {
     UcCommand C;
     FMemory::Memzero(C);
     C.header.size = sizeof(UcCommand);
     C.header.version = UC_ABI_VERSION;
     C.header.kind = Kind;
-    C.header.frame = 0;
-    C.header.entity = Entity;
-    C.header.generation = 1;
-    C.header.frame_epoch = 1;
+    C.header.entity = Lane;
     C.header.authority_epoch = 1;
     C.header.source_seq = Seq;
     C.header.request_id = Request;
     C.header.target_tick = TargetTick;
-    C.header.sample_ns = SampleNs;
-    C.thrust.delta_vx_mm_s = Kind == UC_THRUST ? DeltaVxMmS : 0;
     return C;
+}
+} // namespace
+
+UcCommand Command(uint32 Kind, uint64 Entity, uint64 Seq, uint64 Request, uint64 TargetTick, int64 DeltaVxMmS, uint64 SampleNs)
+{
+    UcCommand C = Blank(Kind, Entity, Seq, Request, TargetTick);
+    C.header.frame = 0;
+    C.header.generation = 1;
+    C.header.frame_epoch = 1;
+    C.header.sample_ns = SampleNs;
+    if (Kind == UC_THRUST) C.payload.thrust.delta_v_mm_s[0] = DeltaVxMmS;
+    if (Kind == UC_CLAIM || Kind == UC_RELEASE)
+    {
+        C.payload.seat.ship = ToySeatShip;
+        C.payload.seat.ship_generation = 1;
+    }
+    return C;
+}
+
+UcCommand Create(uint64 Lane, uint32 Kind, uint32 Frame, uint32 Content, const int64 (&PosMm)[3], const int64 (&VelMmS)[3], uint64 Seq, uint64 Request,
+                 uint64 TargetTick)
+{
+    UcCommand C = Blank(UC_CREATE, Lane, Seq, Request, TargetTick);
+    C.payload.create.kind = Kind;
+    C.payload.create.frame = Frame;
+    C.payload.create.content = Content;
+    for (int32 I = 0; I < 3; ++I)
+    {
+        C.payload.create.pos_mm[I] = PosMm[I];
+        C.payload.create.vel_mm_s[I] = VelMmS[I];
+    }
+    return C;
+}
+
+TArray<UcCommand> ToyContent(uint64 TargetTick)
+{
+    // The old toy fixture's motion: one millimetre per tick in opposite directions.
+    return {Create(1, UC_KIND_BODY, 0, 0, {0, 0, 0}, {60, 0, 0}, 1, 1, TargetTick), Create(2, UC_KIND_BODY, 0, 0, {0, 0, 0}, {-60, 0, 0}, 1, 1, TargetTick),
+            Create(ToySeatShip, UC_KIND_SHIP, 0, 0, {0, 0, 0}, {0, 0, 0}, 1, 1, TargetTick)};
+}
+
+bool RecoverCreate(uint32 LaneCode, const UcReceipt& Lane, uint64 Request, uint64 TargetTick, const UcEntityView* Baseline, uint32& OutTerminal,
+                   uint64& OutTick)
+{
+    if (LaneCode == UC_BUSY) return false;
+    OutTerminal = OutcomeUnknown;
+    OutTick = 0;
+    if (LaneCode == UC_OK && Lane.request_id == Request)
+    {
+        OutTerminal = Lane.code;
+        OutTick = Lane.tick;
+    }
+    else if (LaneCode == UC_OK && Lane.request_id > Request && Baseline && Baseline->generation == 1)
+    {
+        // A later request's receipt replaced the create's: its tick is that request's, not the create's.
+        OutTerminal = UC_APPLIED;
+        OutTick = TargetTick;
+    }
+    return true;
+}
+
+FString IdString(uint64 Id) { return FString::Printf(TEXT("%llu"), (unsigned long long)Id); }
+
+bool ParseId(const FString& Text, uint64& Out)
+{
+    const FString T = Text.TrimStartAndEnd();
+    if (T.IsEmpty()) return false;
+    uint64 V = 0;
+    for (const TCHAR Ch : T)
+    {
+        if (Ch < '0' || Ch > '9') return false;
+        const uint64 D = uint64(Ch - '0');
+        if (V > (MAX_uint64 - D) / 10) return false;
+        V = V * 10 + D;
+    }
+    Out = V;
+    return true;
 }
 
 FString Hex(const uint8* Bytes)
@@ -260,15 +335,22 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
     const UcApi* A = UCSim::Api();
     for (int32 Attempt = 0; Attempt < 4; ++Attempt)
     {
-        UcBuffers B = UCSim::Record<UcBuffers>();
+        UcBuffers B = UCSim::Record<UcBuffers>(); // v3.1: with the tombstone array
         B.frames = Out.Frames.GetData();
         B.frame_capacity = uint32(Out.Frames.Max());
+        B.frame_stride = sizeof(UcFrame);
         B.entities = Out.Entities.GetData();
         B.entity_capacity = uint32(Out.Entities.Max());
+        B.entity_stride = sizeof(UcEntityView);
         B.receipts = Out.Receipts.GetData();
         B.receipt_capacity = uint32(Out.Receipts.Max());
+        B.receipt_stride = sizeof(UcReceipt);
         B.events = Out.Events.GetData();
         B.event_capacity = uint32(Out.Events.Max());
+        B.event_stride = sizeof(UcEvent);
+        B.tombstones = Out.Tombstones.GetData();
+        B.tombstone_capacity = uint32(Out.Tombstones.Max());
+        B.tombstone_stride = sizeof(UcTombstone);
         UcPublication H = UCSim::Record<UcPublication>();
         const uint32 Rc = Retry(BusyRetries, BusyReturns, [&] { return A->read(Session, &Since, &B, &H); });
         if (Rc == UC_TOO_SMALL)
@@ -280,6 +362,7 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
             Grow(Out.Entities, H.entity_count);
             Grow(Out.Receipts, H.receipt_count);
             Grow(Out.Events, H.event_count);
+            Grow(Out.Tombstones, H.tombstone_count);
             continue;
         }
         if (Rc == UC_OK || Rc == UC_RESYNC)
@@ -290,6 +373,7 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
             Out.Entities.SetNumUninitialized(int32(H.entity_count), EAllowShrinking::No);
             Out.Receipts.SetNumUninitialized(int32(H.receipt_count), EAllowShrinking::No);
             Out.Events.SetNumUninitialized(int32(H.event_count), EAllowShrinking::No);
+            Out.Tombstones.SetNumUninitialized(int32(H.tombstone_count), EAllowShrinking::No);
         }
         return Rc;
     }
@@ -317,10 +401,16 @@ uint32 FUCSimSession::Diagnostics(UcSendSample& Out)
 uint32 FUCSimSession::Stop() { return UCSim::Api()->stop(Session); }
 uint32 FUCSimSession::Step(uint32 Ticks) { return UCSim::Api()->step(Session, Ticks); }
 
-uint32 FUCSimSession::RunCorpus(TConstArrayView<UcCommand> Commands, uint32 Ticks, TArray<UcCorpusTick>& Out)
+uint32 FUCSimSession::RunCorpus(TConstArrayView<UcCorpusCommand> Commands, uint32 Ticks, TArray<UcCorpusTick>& Out)
 {
     Out.Init(UCSim::Record<UcCorpusTick>(), int32(Ticks));
     return UCSim::Api()->run_corpus(Session, Commands.GetData(), uint32(Commands.Num()), Ticks, Out.GetData(), uint32(Out.Num()));
+}
+
+uint32 FUCSimSession::LaneReceipt(uint64 Lane, UcReceipt& Out)
+{
+    Out = UCSim::Record<UcReceipt>();
+    return UCSim::Api()->lane_receipt(Session, Lane, &Out);
 }
 
 uint32 FUCSimSession::Checkpoint(TArray<uint8>& Out)

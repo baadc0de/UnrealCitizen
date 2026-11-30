@@ -1,8 +1,8 @@
-//! Fixed-width, caller-owned Win64 ABI records.
+//! Fixed-width, caller-owned Win64 ABI v3 records (`docs/work-packages/WP-F1-entity-registry.md` §3).
+//! Records that may grow publish their sizes (`UC_*_SIZE_V3_*`); see the extension rule in `ucsim.h`.
 use uc_core::ruleset::Ruleset;
-use uc_rules::Toy;
 
-pub const UC_ABI_VERSION: u32 = 2;
+pub const UC_ABI_VERSION: u32 = 3;
 pub const UC_CAP_GRANTS: u64 = 16;
 pub const UC_CAP_PACK: u64 = 32;
 pub const UC_CAP_SCHEDULE: u64 = 64;
@@ -14,6 +14,10 @@ pub const UC_CAP_SEAT_CATALOG: u64 = 256;
 pub const UC_CAP_SET: u64 = 512;
 /// N5b review: UC_LIFT, a lift carriage as one claimable resource.
 pub const UC_CAP_LIFT: u64 = 1024;
+/// F1: the entity registry (create, destroy, reframe), three-axis motion, uc_lane_receipt.
+pub const UC_CAP_REGISTRY: u64 = 2048;
+/// F1: the tombstone array (UcBuffers and UcPublication v3.1).
+pub const UC_CAP_TOMBSTONES: u64 = 4096;
 pub const UC_SEAT: u32 = 1;
 pub const UC_DOOR: u32 = 2;
 pub const UC_PAD: u32 = 3;
@@ -50,9 +54,20 @@ pub const UC_POISONED: u32 = 9;
 pub const UC_INCOMPATIBLE: u32 = 10;
 pub const UC_OFFLINE: u32 = 0;
 pub const UC_LIVE: u32 = 1;
+/// Command kinds. Claim and release share their values with the grant operations.
 pub const UC_THRUST: u32 = 1;
 pub const UC_CLAIM: u32 = 2;
 pub const UC_RELEASE: u32 = 3;
+pub const UC_CREATE: u32 = 16;
+pub const UC_DESTROY: u32 = 17;
+pub const UC_REFRAME: u32 = 18;
+/// Entity kinds (UcCreate.kind, UcEntityView.kind).
+pub const UC_KIND_SHIP: u32 = 1;
+pub const UC_KIND_BODY: u32 = 2;
+/// Frame kinds (UcFrame.kind).
+pub const UC_FRAME_ROOT: u32 = 0;
+pub const UC_FRAME_CONTENT: u32 = 1;
+pub const UC_FRAME_SHIP: u32 = 2;
 pub const UC_ACCEPTED: u32 = 1;
 pub const UC_DUPLICATE: u32 = 2;
 pub const UC_STALE: u32 = 3;
@@ -63,10 +78,35 @@ pub const UC_APPLIED: u32 = 7;
 pub const UC_GRANTED: u32 = 8;
 pub const UC_DENIED: u32 = 9;
 pub const UC_RELEASED: u32 = 10;
+/// Defined, unused since v3: every thrust executes in log order (WP-F1 §2).
 pub const UC_SUPERSEDED: u32 = 11;
 pub const UC_CANCELLED: u32 = 12;
 
-/// Local session identity. Copy the bootstrap table's toy_config before changing mode or seed.
+/// Published sizes of the records under the extension rule (WP-F1 §3). A record grows only by a new published size.
+pub const UC_BUFFERS_SIZE_V3_0: u32 = 72;
+pub const UC_BUFFERS_SIZE_V3_1: u32 = 88;
+pub const UC_PUBLICATION_SIZE_V3_0: u32 = 112;
+pub const UC_PUBLICATION_SIZE_V3_1: u32 = 120;
+pub const UC_ADMISSION_SIZE_V3_0: u32 = 48;
+pub const UC_STATUS_SIZE_V3_0: u32 = 72;
+pub const UC_SCHEDULE_SIZE_V3_0: u32 = 72;
+pub const UC_SEND_SAMPLE_SIZE_V3_0: u32 = 32;
+pub const UC_GRANT_COMMAND_SIZE_V3_0: u32 = 48;
+pub const UC_GRANT_ADMISSION_SIZE_V3_0: u32 = 56;
+pub const UC_GRANT_VIEW_SIZE_V3_0: u32 = 136;
+pub const UC_SEAT_SPEC_SIZE_V3_0: u32 = 32;
+pub const UC_FRAME_SIZE_V3_0: u32 = 104;
+pub const UC_ENTITY_VIEW_SIZE_V3_0: u32 = 192;
+pub const UC_RECEIPT_SIZE_V3_0: u32 = 56;
+pub const UC_EVENT_SIZE_V3_0: u32 = 64;
+pub const UC_TOMBSTONE_SIZE_V3_0: u32 = 32;
+/// Frozen for v3 (embedded in UcPublication and the API table): their only size.
+pub const UC_CURSOR_SIZE_V3_0: u32 = 32;
+pub const UC_CONFIG_SIZE_V3_0: u32 = 128;
+/// The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
+pub const UC_CHECKPOINT_MAX_BYTES: u32 = 363_354_388;
+
+/// Local session identity. Copy the bootstrap table's toy_config before changing mode or seed. Frozen for v3.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcConfig {
@@ -82,7 +122,8 @@ pub struct UcConfig {
     pub actor: u64,
 }
 
-/// Header for one fixed-stride command. Size covers the entire UcCommand.
+/// Header for one fixed-stride command. Size covers the entire UcCommand. Entity is the command's lane: its subject,
+/// a create's requested id, or zero for a minted create.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcCommandHeader {
@@ -100,19 +141,58 @@ pub struct UcCommandHeader {
     pub sample_ns: u64,
 }
 
-/// One-tick velocity increment along frame X, in mm/s.
+/// UC_THRUST: one velocity increment in mm/s, in the subject's frame.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UcThrust {
-    pub delta_vx_mm_s: i64,
+    pub delta_v_mm_s: [i64; 3],
 }
 
-/// Fixed-stride tagged command. Claim and release use a zero payload.
+/// UC_CREATE: a ship's content is its zero-based vehicle ordinal; a body's is zero.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcCreate {
+    pub kind: u32,
+    pub frame: u32,
+    pub content: u32,
+    pub reserved: u32,
+    pub pos_mm: [i64; 3],
+    pub vel_mm_s: [i64; 3],
+}
+
+/// UC_REFRAME: the frame to move into.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcReframe {
+    pub frame: u32,
+    pub reserved: u32,
+}
+
+/// UC_CLAIM, UC_RELEASE: the ship whose test seat is claimed or released, and its generation.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcSeatTarget {
+    pub ship: u64,
+    pub ship_generation: u64,
+}
+
+/// The 96-byte command payload. Every byte a kind does not use must be zero.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union UcPayload {
+    pub thrust: UcThrust,
+    pub create: UcCreate,
+    pub reframe: UcReframe,
+    pub seat: UcSeatTarget,
+    pub raw: [u64; 12],
+}
+
+/// Fixed-stride tagged command.
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct UcCommand {
     pub header: UcCommandHeader,
-    pub thrust: UcThrust,
+    pub payload: UcPayload,
 }
 
 /// Immediate receipt, stamped at the last sealed tick and at admission on the session clock.
@@ -129,7 +209,8 @@ pub struct UcAdmission {
     pub admitted_ns: u64,
 }
 
-/// Pass an initial zero token for the latest baseline. Otherwise pass back the successful publication cursor.
+/// Pass an initial zero token for the latest baseline. Otherwise pass back the successful publication cursor. Frozen
+/// for v3 (embedded in UcPublication).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcCursor {
@@ -140,7 +221,8 @@ pub struct UcCursor {
     pub serial: u64,
 }
 
-/// Root frame is self-parented. Identity basis, no rotation, local integer millimetres.
+/// A frame: the root (self-parented), a content frame, or a ship's frame (its translation is its ship's position).
+/// Translation in the parent: floor millimetres plus sixtieths. Orientation is reserved (zero) until F4.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcFrame {
@@ -148,27 +230,41 @@ pub struct UcFrame {
     pub version: u32,
     pub frame: u32,
     pub parent: u32,
-    pub frame_epoch: u64,
+    pub kind: u32,
+    pub reserved: u32,
+    pub owner: u64,
+    pub epoch: u64,
+    pub pos_mm: [i64; 3],
+    pub sub_mm: [i64; 3],
+    pub orientation: [i32; 4],
 }
 
-/// Frame-local X and velocity along positive X in mm/s. Y and Z are zero. Seat owner zero means vacant.
+/// One entity in its frame. Exact position = pos_mm + sub_mm / 60. Orientation and angular velocity are reserved
+/// (zero) until F4. A vacant test seat has a zero holder.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcEntityView {
     pub size: u32,
     pub version: u32,
+    pub kind: u32,
     pub frame: u32,
-    pub reserved: u32,
     pub entity: u64,
     pub generation: u64,
+    pub membership_epoch: u64,
     pub authority_epoch: u64,
-    pub x_mm: i64,
-    pub vx_mm_s: i64,
-    pub seat_owner: u64,
+    pub content: u32,
+    pub reserved: u32,
+    pub pos_mm: [i64; 3],
+    pub sub_mm: [i64; 3],
+    pub vel_mm_s: [i64; 3],
+    pub orientation: [i32; 4],
+    pub angular_velocity: [i64; 3],
+    pub seat_holder: u64,
+    pub seat_holder_generation: u64,
     pub sample_tick: u64,
 }
 
-/// Terminal result for (entity, request_id) at its effective tick.
+/// Terminal result for (lane, request_id) at its tick. A create's result is its id and generation its generation.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcReceipt {
@@ -176,9 +272,11 @@ pub struct UcReceipt {
     pub version: u32,
     pub code: u32,
     pub reserved: u32,
-    pub entity: u64,
+    pub lane: u64,
     pub request_id: u64,
     pub tick: u64,
+    pub generation: u64,
+    pub result: u64,
 }
 
 /// Transition identified by publication epoch/revision and (emitter entity, generation, authority_epoch, tick, seq).
@@ -197,7 +295,19 @@ pub struct UcEvent {
     pub request_id: u64,
 }
 
+/// An entity destroyed in the publication's tick, with its last generation (UC_CAP_TOMBSTONES).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcTombstone {
+    pub size: u32,
+    pub version: u32,
+    pub entity: u64,
+    pub generation: u64,
+    pub tick: u64,
+}
+
 /// Full state at tick. Counts are required element counts on UC_TOO_SMALL. Only consume cursor on UC_OK or UC_RESYNC.
+/// Set size to a published size before the call. tombstone_count is v3.1.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcPublication {
@@ -212,9 +322,12 @@ pub struct UcPublication {
     pub entity_count: u32,
     pub receipt_count: u32,
     pub event_count: u32,
+    pub tombstone_count: u32,
+    pub reserved: u32,
 }
 
-/// Caller-owned output arrays. Set each capacity in elements. Null with zero capacity is a size query.
+/// Caller-owned output arrays. Capacities are elements; strides are bytes, multiples of 8, at least each element's
+/// v3.0 size. Null with zero capacity is a size query. The tombstone triple is v3.1.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct UcBuffers {
@@ -228,6 +341,13 @@ pub struct UcBuffers {
     pub entity_capacity: u32,
     pub receipt_capacity: u32,
     pub event_capacity: u32,
+    pub frame_stride: u32,
+    pub entity_stride: u32,
+    pub receipt_stride: u32,
+    pub event_stride: u32,
+    pub tombstones: *mut UcTombstone,
+    pub tombstone_capacity: u32,
+    pub tombstone_stride: u32,
 }
 
 /// Current local state. Age, send, admission, and publication timestamps use monotonic nanoseconds since session creation.
@@ -280,7 +400,16 @@ pub struct UcSendSample {
     pub sent_ns: u64,
 }
 
-/// Canonical per-tick results for cross-run comparison. Receipt hash covers every terminal receipt in publication order.
+/// One corpus command: submitted after tick admit_after is sealed (WP-F1 §5).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UcCorpusCommand {
+    pub admit_after: u64,
+    pub command: UcCommand,
+}
+
+/// Canonical per-tick results for cross-run comparison. The admission hash covers every admission submitted before the
+/// tick; the receipt hash every terminal receipt in publication order.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcCorpusTick {
@@ -289,6 +418,7 @@ pub struct UcCorpusTick {
     pub tick: u64,
     pub state_hash: [u8; 32],
     pub receipt_hash: [u8; 32],
+    pub admission_hash: [u8; 32],
 }
 
 /// Pack-supplied seat mapping, copied at registrar creation or added later with uc_registrar_seats. Pilot is zero or one.
@@ -385,6 +515,7 @@ zero_record!(
     UcEntityView,
     UcReceipt,
     UcEvent,
+    UcTombstone,
     UcPublication,
     UcBuffers,
     UcStatus,
@@ -393,34 +524,81 @@ zero_record!(
     UcCorpusTick
 );
 
+impl Default for UcPayload {
+    fn default() -> Self {
+        UcPayload { raw: [0; 12] }
+    }
+}
+impl UcPayload {
+    /// The payload's words; every bit pattern is a valid `[u64; 12]`.
+    pub fn words(&self) -> [u64; 12] {
+        // SAFETY: each variant is plain integers occupying a prefix of the 96 bytes; reading them as words is defined.
+        unsafe { self.raw }
+    }
+}
+impl std::fmt::Debug for UcPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("UcPayload").field(&self.words()).finish()
+    }
+}
+impl PartialEq for UcPayload {
+    fn eq(&self, other: &Self) -> bool {
+        self.words() == other.words()
+    }
+}
+impl Eq for UcPayload {}
+impl std::fmt::Debug for UcCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UcCommand")
+            .field("header", &self.header)
+            .field("payload", &self.payload)
+            .finish()
+    }
+}
+impl PartialEq for UcCommand {
+    fn eq(&self, other: &Self) -> bool {
+        self.header == other.header && self.payload == other.payload
+    }
+}
+impl Eq for UcCommand {}
+
 impl UcConfig {
+    /// The toy session: this build's rules and the synthetic toy content (`crate::toy`).
     pub fn toy() -> Self {
-        let id = Toy.id();
+        let id = uc_rules::Rules.id();
         Self {
             mode: UC_OFFLINE,
             rules_version: id.version,
             rules_digest: id.digest,
-            pack_digest: uc_rules::pack_digest(),
+            pack_digest: crate::toy::digest(),
             ..Self::default()
         }
     }
 }
 impl UcCommand {
-    pub fn toy() -> Self {
+    /// A zeroed command of `kind` on `lane`, with the v3 size and version.
+    pub fn new(kind: u32, lane: u64) -> Self {
         Self {
             header: UcCommandHeader {
                 size: size_of::<Self>() as u32,
-                generation: 1,
+                kind,
+                entity: lane,
                 authority_epoch: 1,
-                frame_epoch: 1,
                 ..Default::default()
             },
-            thrust: UcThrust::default(),
+            payload: UcPayload::default(),
         }
     }
 }
 impl UcBuffers {
     pub fn empty() -> Self {
-        Self::default()
+        Self {
+            frame_stride: size_of::<UcFrame>() as u32,
+            entity_stride: size_of::<UcEntityView>() as u32,
+            receipt_stride: size_of::<UcReceipt>() as u32,
+            event_stride: size_of::<UcEvent>() as u32,
+            tombstone_stride: size_of::<UcTombstone>() as u32,
+            ..Self::default()
+        }
     }
 }

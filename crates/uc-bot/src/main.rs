@@ -61,8 +61,8 @@ fn run() -> Result<(), String> {
         compare(&case.name, &baseline, &rows)?;
         for row in &rows {
             println!(
-                "{} {} {} {}",
-                case.name, row.tick, row.state_hash, row.receipt_hash
+                "{} {} {} {} {}",
+                case.name, row.tick, row.state_hash, row.receipt_hash, row.admission_hash
             );
         }
         total += rows.len();

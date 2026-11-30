@@ -122,6 +122,60 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
 | `uc_schedule` | The live scheduler's timeline: sealed and next admissible tick, its deadline, the origin since the last discarded debt (N1b). |
 | `uc_stop` / `uc_destroy` | Stop is idempotent under saturation; destroy completes after readers detach and workers join. |
 | offline `uc_step` / `uc_checkpoint` / `uc_restore` | Exclusive, serialized offline ownership for tests and replay. |
+| `uc_lane_receipt` | A lane's latest terminal receipt, kept with its duplicate marks and checkpointed with them: recovery of a receipt lost across a resync (F1). |
+| `uc_run_corpus` | Replays a corpus log through the live admission path: each command submitted after its `admit_after` tick is sealed (F1). |
+
+**Session ABI v3 (WP-F1, `docs/work-packages/WP-F1-entity-registry.md` §3).**
+- **Registry.** The session holds a registry of entities (ships and bodies) by persistent id, with generations,
+  tombstones and a frame tree. Every session starts empty; entities come from `Create` commands, under a requested id or
+  a minted one.
+- **Commands.**
+  - `UcCommand` is a 176-byte record: the 80-byte header and a 96-byte payload union (thrust, create, reframe, seat).
+  - The header's entity is the lane: the subject, a create's requested id, or zero to mint.
+  - Admission checks only shape, lanes and timing.
+  - Every precondition (live target, generation, frame, membership epoch, limits) is checked when the command executes,
+    in log order. Each accepted command ends in exactly one terminal receipt, which carries a generation and a result
+    (a create's id).
+- **Positions.** Exact, in sixtieths of a millimetre per axis, published as the floor millimetre plus the
+  sub-millimetre part. Orientation and angular velocity have reserved fields until F4.
+- **Extension rule.** Every record under the rule publishes its sizes in the header (`UC_*_SIZE_V3_*`). The
+  checkpoint ceiling is published as `UC_CHECKPOINT_MAX_BYTES`.
+  - Inputs accept a published size, or a larger one with a zero tail.
+  - Outputs take the caller's size and receive the largest published prefix that fits.
+  - Publication arrays carry aligned strides.
+  - An optional array (the tombstones are the first) is used only when both the buffers and the publication header
+    cover it.
+  - `UcCursor` and `UcConfig` are frozen for the major.
+- **Resync** delivers a full baseline: the client replaces its view and retires what is absent.
+
+**Registry encoding (the state hash; checkpoint v3).**
+- **Format.** Little-endian. A `u32` encoding version (1), then four parts in this order, each prefixed by its byte
+  length (`u64`). Rows are in ascending id order.
+  1. **Counters:** the mint cursor (`u64`) and the frame allocator (`u32`).
+  2. **Tombstones:** a `u32` count, then `(id u64, last generation u32)`.
+  3. **Frames:** a `u32` count, then each frame:
+     - its id, parent and kind (`u32` each: root 0, content 1, ship 2);
+     - its owner (`u64`, zero unless a ship frame);
+     - its epoch (`u64`);
+     - its translation (three `i128`, in sixtieths; zero for root and ship frames, whose translation is their owner's
+       position).
+  4. **Entities:** a `u32` count, then each entity:
+     - its id (`u64`), generation, kind (ship 1, body 2), content and frame (`u32` each);
+     - its membership epoch (`u64`);
+     - its position (three `i128`, in sixtieths) and velocity (three `i64`);
+     - for a ship, also: its own frame (`u32`), the seat holder `(id u64, generation u32)`, and the model state (tag
+       `u32`, length `u32`, bytes).
+- **The state hash** is BLAKE3 over this encoding. Diagnostics hash each part on its own.
+- **Golden test.** `crates/uc-rules/tests/world.rs` (`canonical_encoding_golden_bytes`) pins one registry's encoding
+  byte for byte, written from this specification rather than from the encoder.
+- **Witnesses.** The corpus records each part's hash, so a difference names its part (`a_change_names_its_part`).
+- **Restore.** A restore decodes within the session limits and validates before installing:
+  - frame chains reach the root without a cycle;
+  - ship frames have their ships;
+  - seat holders are live bodies of their generation;
+  - tombstones are disjoint from live ids;
+  - the counters are valid;
+  - the encoding is canonical.
 
 Records: `ApiInfo`, `Config`, `CommandHeader` + typed payloads, `Admission`, `PublicationHeader`, `Frame`, `EntityView`,
 `Receipt`, `Event`, `Cursor`, `BufferSet`, `Status`. Commands carry entity generation, source sequence, request id,
@@ -199,6 +253,11 @@ Values a later work package changes are re-registered here by that package.
 | Simulation pack geometry on the 1 mm lattice, `i32` per axis (±2,147 km per frame); pose bases in parts per million | N6a `uc-pack` (the position lattice above, applied to collision vertices and poses) | N6b Contact gate: rounding moves a face ≤ 0.87 mm, which is inside the gate's 2 mm tolerance at the C2 and hangar scale (`viewer/verification/WP-N6.md`). Gear contact agreed on the C2 and the pad. | **adopt**: Contact gate; per-frame range covers a ship, a station and a landing area, planets are frames of their own |
 | Contact gate tolerances: 2 mm on contact separation, hit-object radius and the boundary band; normal max(5°, atan(1.73 mm / h)) for a face of smallest altitude h | N6b `uc-conformance/src/gate.rs`, derived from the lattice above | Verification only, not a game rule. Registered before the first run. The boundary rule was widened once, declared in the record, to cover object-level grazes (a 1 mm band); after review every boundary case needs a witness that reproduces Unreal's contact. | adopted for the gate (N6b) |
 | Simulation pack `flight` section (WP-F2): storage units mm/s, mm/s², µdeg/s, µdeg/s², grams, millinewtons, mm, parts per million, µs and millionths of an SCU; round half away from zero from the record value widened to f64; vectors in the pack frame (record `(x, y, z)` → `(y, x, z)`) | WP-F2 `uc-pack/src/flight.rs`, `scviewer-core/src/flight_data.rs` (new, not Orrery) | The archive test reproduces every N3 §1–2 witness at its printed precision (`viewer/verification/WP-F2.md`); a storage format, not a lattice: the rules quantize as their own rows say | **adopt** (WP-F2, 2026-11-30) |
+| Frame ids `u32`, persistent ids `u64`, generations `u32`, membership and frame epochs `u64`; every counter checked, never wrapping (a denied operation instead) | WP-F1 `uc-rules/src/registry.rs`, `world.rs` (new, not Orrery) | The registry corpus and the exhaustion tests (`viewer/verification/WP-F1.md`) | **adopt** (WP-F1) |
+| Session limits: 65,536 live entities, frame depth 16, 1,048,576 identity slots (distinct ids ever created), 1,048,576 lanes, 65,536 content frames; they bound memory, checkpoints (a published byte ceiling), publications and reframe arithmetic | WP-F1 `uc-rules/src/registry.rs` `limits` (new) | Churn past the live limit, each limit's boundary, restore at the limits; to be re-measured with the interest mesh | **provisional** (WP-F1) → Phase 3; `persistd` replaces session-lifetime tombstones in Phase 2 |
+| Exact positions: sixtieths of a millimetre per axis (`i128`), the 1 mm lattice at the 60 Hz tick without rounding; published as the floor millimetre plus the sub-millimetre part | WP-F1 `uc-rules/src/position.rs` (new; replaces the toy's signed remainder) | Hand-computed frame changes in the corpus (boarding a moving ship, nested ships, crossings while the parent moves) | **adopt** (WP-F1) |
+| Minted ids: a cursor from 1 in one id space with requested ids (the game's full-width hashed ids among them), skipping live and tombstoned ids | WP-F1 `uc-rules/src/world.rs` (new) | Corpus `identity` case; a high requested id beside a cursor at 1 | **adopt for Phase 1**; Phase 2's `persistd` mints cluster ids |
+| Command payload 96 bytes (`UcCommand` 176); a command that needs more is a new ABI major | WP-F1 `ucsim/src/records.rs` (new) | F4's demand and F6's quantum orders must fit; layout asserts in Rust and C | **adopt** (WP-F1) |
 
 N5a reserves zero for a vacant holder, root frame, absent secondary fence and an unseen resource epoch. An
 actor starts walking at pose epoch one. Both fences advance by one per ownership or membership transition.

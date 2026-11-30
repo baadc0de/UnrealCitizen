@@ -1,104 +1,144 @@
-//! Offline log preflight, replay and per-tick witnesses shared by the C ABI and headless bot.
+//! Offline replay and per-tick witnesses shared by the C ABI and the headless bot (WP-F1 §5). Replay goes through the
+//! live path: each command is submitted through `admit` after its `admit_after` tick is sealed, refused admissions are
+//! witnesses, and every tick is stepped as the scheduler steps it.
 use crate::{UcSession, checkpoint, host::Host, records::*};
-use std::collections::BTreeMap;
-use uc_protocol::PersistId;
-use uc_rules::Body;
 
-pub(crate) fn run_validated(
+/// What one tick produced, beside its `UcCorpusTick` row: the admissions submitted before it, its receipts and events,
+/// the event watermark, the lanes' state (a hash of every lane's marks and latest receipt) and the world.
+pub struct Witness<'a> {
+    pub row: UcCorpusTick,
+    pub admissions: &'a [UcAdmission],
+    pub receipts: &'a [UcReceipt],
+    pub events: &'a [UcEvent],
+    pub watermark: u64,
+    pub lanes_hash: [u8; 32],
+    pub world: &'a uc_rules::World,
+}
+
+/// The seed every corpus session runs under: not zero, so a restore checks a real seed.
+pub const CORPUS_SEED: [u8; 32] = [0x5a; 32];
+
+fn lanes_hash(host: &Host) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    for (lane, l) in &host.lanes {
+        for x in [*lane, l.seq, l.request] {
+            hash.update(&x.to_le_bytes());
+        }
+        if let Some(r) = l.receipt {
+            hash.update(&[1]);
+            for x in [r.request_id, r.tick, r.generation, r.result] {
+                hash.update(&x.to_le_bytes());
+            }
+            hash.update(&r.code.to_le_bytes());
+        } else {
+            hash.update(&[0]);
+        }
+    }
+    *hash.finalize().as_bytes()
+}
+
+pub(crate) fn run(
     host: &mut Host,
-    log: &[UcCommand],
+    log: &[UcCorpusCommand],
     ticks: u32,
     mut clock: impl FnMut(u64) -> u64,
-    mut observe: impl FnMut(&Host, UcCorpusTick),
+    mut observe: impl FnMut(&Host, Witness<'_>),
 ) -> Result<(), u32> {
+    if log.windows(2).any(|w| w[0].admit_after > w[1].admit_after) {
+        return Err(UC_INVALID);
+    }
+    let end = host.tick.checked_add(u64::from(ticks)).ok_or(UC_INVALID)?;
+    if log.iter().any(|c| c.admit_after < host.tick || c.admit_after >= end) {
+        return Err(UC_INVALID);
+    }
     let mut commands = log.iter().peekable();
     for _ in 0..ticks {
         let tick = host.tick + 1;
         let now = clock(tick);
-        while let Some(command) = commands.next_if(|command| command.header.target_tick == tick) {
-            let admission = host.admit(*command, now);
-            if admission.code != UC_ACCEPTED {
-                return Err(UC_INVALID);
-            }
+        let mut admissions = Vec::new();
+        while let Some(c) = commands.next_if(|c| c.admit_after == host.tick) {
+            admissions.push(host.admit(c.command, now));
         }
         host.step(now)?;
-        let publication = host.latest();
+        let publication = host.latest().clone();
+        let row = UcCorpusTick {
+            tick,
+            state_hash: publication.header.state_hash,
+            receipt_hash: receipt_hash(&publication.receipts),
+            admission_hash: admission_hash(&admissions),
+            ..Default::default()
+        };
         observe(
             host,
-            UcCorpusTick {
-                tick,
-                state_hash: publication.header.state_hash,
-                receipt_hash: receipt_hash(&publication.receipts),
-                ..Default::default()
+            Witness {
+                row,
+                admissions: &admissions,
+                receipts: &publication.receipts,
+                events: &publication.events,
+                watermark: publication.header.event_watermark,
+                lanes_hash: lanes_hash(host),
+                world: &host.world,
             },
         );
     }
     Ok(())
 }
 
-/// Run a toy offline session with the caller's absolute-tick clock. Expose the
-/// canonical body fields, including fractional travel absent from the ABI view.
-/// A restore boundary installs the checkpoint in a fresh offline session.
+/// Run a toy offline session with the caller's absolute-tick clock. A restore boundary checkpoints after `restore_after`
+/// ticks and continues in a fresh offline session.
 pub fn replay_log(
-    log: &[UcCommand],
+    log: &[UcCorpusCommand],
     ticks: u32,
     restore_after: Option<u32>,
     mut clock: impl FnMut(u64) -> u64,
-    mut observe: impl FnMut(UcCorpusTick, &BTreeMap<PersistId, Body>, &[UcReceipt]),
+    mut observe: impl FnMut(Witness<'_>),
 ) -> Result<(), u32> {
-    let session = UcSession::new(UcConfig::toy())?;
+    // The whole log is checked before any tick is observed, across a restore boundary too.
+    if log.windows(2).any(|w| w[0].admit_after > w[1].admit_after)
+        || log.last().is_some_and(|c| c.admit_after >= u64::from(ticks))
+    {
+        return Err(UC_INVALID);
+    }
+    let config = UcConfig {
+        seed: CORPUS_SEED,
+        ..UcConfig::toy()
+    };
+    let session = UcSession::new(config, crate::toy::content())?;
     let mut host = session.shared.lock()?;
-    validate(&host, log, ticks)?;
-    let mut witness =
-        |host: &Host, row| observe(row, host.executor.states(), &host.latest().receipts);
+    let mut witness = |_: &Host, w: Witness<'_>| observe(w);
     let Some(split) = restore_after else {
-        return run_validated(&mut host, log, ticks, clock, witness);
+        return run(&mut host, log, ticks, clock, &mut witness);
     };
     if split == 0 || split >= ticks {
         return Err(UC_INVALID);
     }
-    let at = log.partition_point(|c| c.header.target_tick <= u64::from(split));
-    run_validated(&mut host, &log[..at], split, &mut clock, &mut witness)?;
+    let at = log.partition_point(|c| c.admit_after < u64::from(split));
+    run(&mut host, &log[..at], split, &mut clock, &mut witness)?;
     let bytes = checkpoint::encode(&host);
-    let fresh = UcSession::new(UcConfig::toy())?;
+    let fresh = UcSession::new(config, crate::toy::content())?;
     let mut restored = fresh.shared.lock()?;
     *restored = checkpoint::decode(&restored, &bytes, host.latest().header.published_ns)?;
-    run_validated(&mut restored, &log[at..], ticks - split, clock, witness)
+    run(&mut restored, &log[at..], ticks - split, clock, witness)
 }
 
-pub(crate) fn validate(host: &Host, log: &[UcCommand], ticks: u32) -> Result<(), u32> {
-    if !host.pending.is_empty() {
-        return Err(UC_INVALID);
-    }
-    let end = host.tick.checked_add(u64::from(ticks)).ok_or(UC_INVALID)?;
-    let mut high = host.high;
-    let mut last = host.tick;
-    let mut count = 0;
-    for command in log {
-        let tick = command.header.target_tick;
-        if tick <= host.tick || tick > end || tick < last {
-            return Err(UC_INVALID);
-        }
-        if tick != last {
-            count = 0;
-            last = tick;
-        }
-        if Host::admission_code(command, tick - 1, &high, count) != UC_ACCEPTED {
-            return Err(UC_INVALID);
-        }
-        high[(command.header.entity - 1) as usize] =
-            [command.header.source_seq, command.header.request_id];
-        count += 1;
-    }
-    Ok(())
-}
 fn receipt_hash(receipts: &[UcReceipt]) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     for r in receipts {
-        hash.update(&r.entity.to_le_bytes());
-        hash.update(&r.request_id.to_le_bytes());
-        hash.update(&r.tick.to_le_bytes());
+        for x in [r.lane, r.request_id, r.tick, r.generation, r.result] {
+            hash.update(&x.to_le_bytes());
+        }
         hash.update(&r.code.to_le_bytes());
+    }
+    *hash.finalize().as_bytes()
+}
+
+fn admission_hash(admissions: &[UcAdmission]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    for a in admissions {
+        for x in [a.entity, a.request_id, a.tick] {
+            hash.update(&x.to_le_bytes());
+        }
+        hash.update(&a.code.to_le_bytes());
     }
     *hash.finalize().as_bytes()
 }

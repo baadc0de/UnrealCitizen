@@ -97,8 +97,18 @@ public:
     uint64 Generation() const { return SessionGeneration; }
     /** Commands kept for the next frame after a busy submit. */
     int32 PendingFrameCommands() const { return FrameCommands.Num(); }
+    /** Toy content creates (WP-F1) that were not admitted or did not apply; zero in a healthy session. */
+    int32 ToyContentFailures() const { return ToyFailures; }
     /** Tests: the next N frame-batch submissions behave as UC_BUSY; the request history's capacity. */
     void InjectBusySubmits(int32 N) { InjectedBusy = FMath::Max(0, N); }
+    /** Tests: the next frame batch submits only its first command, then returns Code (UC_BUSY keeps the rest; another code
+     *  discards it); the next N lane-receipt lookups of create recovery return UC_BUSY. */
+    void InjectPartialSubmit(uint32 Code) { InjectedPartial = Code; }
+    /** How many partial submits fired (each after exactly one command). */
+    int32 PartialSubmitsFired() const { return PartialFired; }
+    void InjectBusyLaneReceipts(int32 N) { InjectedBusyLanes = FMath::Max(0, N); }
+    /** Creates whose lost receipt is still being recovered (a busy lookup is asked again next frame). */
+    int32 RecoveringCreates() const { return Recovering.Num(); }
     void SetRequestCapacity(int32 N) { Requests.SetCapacity(N); }
 
     /** The Scheduling gate's input driver: one thrust sample per new target tick for body 1, submitted at the sample hook. */
@@ -126,6 +136,15 @@ private:
     bool Open();
     void Close();
     void Consume(uint32 Code, double LatchNs);
+    /** Track a submitted command and its admission as a request (driver samples, toy creates). */
+    struct FUCSimRequest* Record(const UcCommand& Command, const UcAdmission& Admission);
+    /** Resolve the creates whose receipts a baseline skipped (RecoverCreate), each frame until decided. */
+    void Recover(double LatchNs);
+    /** A toy create that will not apply: counted and logged. */
+    void ToyFailure(uint64 Lane, const FString& Why);
+    TArray<TPair<uint64, uint64>> Recovering;
+    uint32 InjectedPartial = 0;
+    int32 InjectedBusyLanes = 0, PartialFired = 0;
     void EndFrame();
     bool TickStalls(float);
     double Ms(uint64 Cycles) const;
@@ -146,7 +165,7 @@ private:
     // Requests and their receipts (one bounded retention policy, UCSimRequests.h)
     FUCSimRequests Requests;
     uint64 SessionGeneration = 0;
-    int32 InjectedBusy = 0, Retargeted = 0, HistoryFullCount = 0, BatchFull = 0, OutcomeUnknownCount = 0;
+    int32 InjectedBusy = 0, Retargeted = 0, HistoryFullCount = 0, BatchFull = 0, OutcomeUnknownCount = 0, ToyFailures = 0;
     // The scheduler's timelines seen (origin tick, origin ns), oldest first, and its last schedule
     TArray<TPair<uint64, uint64>> Timelines;
     UcSchedule LastSchedule{};

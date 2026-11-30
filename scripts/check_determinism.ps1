@@ -38,7 +38,7 @@ try {
         }
         $record = $win
         if (!$record) { $record = $lin }
-        if ($record -match '^(\S+) (\d+) ([0-9a-f]{64}) ([0-9a-f]{64})$') {
+        if ($record -match '^(\S+) (\d+) ([0-9a-f]{64}) ([0-9a-f]{64})( [0-9a-f]{64})?$') {
             [pscustomobject]@{ Case=$Matches[1]; Tick=$Matches[2]; State=$Matches[3].Substring(0,12); Receipts=$Matches[4].Substring(0,12); Equal=$match }
         } else {
             $label = if ($i -eq 0) { 'identities' } else { $record }

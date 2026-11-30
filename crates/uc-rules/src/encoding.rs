@@ -1,0 +1,290 @@
+//! The registry's canonical encoding (WP-F1 §4; `docs/04-persistent-universe.md` §3): little-endian, every part
+//! prefixed by its byte length, rows in id order. The state hash is BLAKE3 over it; each part also has its own hash
+//! for diagnostics, so a differing witness names the part that differs.
+use crate::registry::{Entity, Frame, FrameKind, Holder, Kind, ModelState, Registry, ShipPart, limits};
+use std::collections::BTreeMap;
+use uc_core::ruleset::CodecError;
+use uc_protocol::PersistId;
+
+pub const VERSION: u32 = 1;
+pub const PARTS: [&str; 4] = ["counters", "tombstones", "frames", "entities"];
+
+/// The largest encoded entity row: id, fixed fields, the ship part with a full model-state slot.
+pub const ENTITY_ROW_MAX: usize = 8 + (4 + 4 + 4 + 4 + 8 + 3 * 16 + 3 * 8) + (4 + 8 + 4 + 4 + 4 + limits::MODEL_STATE_BYTES);
+pub const FRAME_ROW: usize = 4 + 4 + 4 + 8 + 8 + 3 * 16;
+pub const TOMBSTONE_ROW: usize = 8 + 4;
+/// The registry encoding's byte ceiling under the session limits.
+pub const MAX_BYTES: usize = 4
+    + 4 * 8
+    + (8 + 4)
+    + (4 + limits::IDENTITY_SLOTS * TOMBSTONE_ROW)
+    + (4 + limits::FRAMES * FRAME_ROW)
+    + (4 + limits::LIVE * ENTITY_ROW_MAX);
+
+pub(crate) fn entity_fields(e: &Entity, out: &mut Vec<u8>) {
+    out.extend(e.generation.to_le_bytes());
+    out.extend(e.kind.code().to_le_bytes());
+    out.extend(e.content.to_le_bytes());
+    out.extend(e.frame.to_le_bytes());
+    out.extend(e.membership.to_le_bytes());
+    for v in e.pos {
+        out.extend(v.to_le_bytes());
+    }
+    for v in e.vel {
+        out.extend(v.to_le_bytes());
+    }
+    if let Some(ship) = &e.ship {
+        out.extend(ship.frame.to_le_bytes());
+        out.extend(ship.seat.id.0.to_le_bytes());
+        out.extend(ship.seat.generation.to_le_bytes());
+        out.extend(ship.model.tag.to_le_bytes());
+        out.extend((ship.model.bytes.len() as u32).to_le_bytes());
+        out.extend(&ship.model.bytes);
+    }
+}
+
+pub(crate) fn read_entity_fields(r: &mut Reader<'_>) -> Result<Entity, CodecError> {
+    let generation = r.u32()?;
+    let kind = Kind::from_code(r.u32()?).ok_or(CodecError("unknown entity kind"))?;
+    let content = r.u32()?;
+    let frame = r.u32()?;
+    let membership = r.u64()?;
+    let pos = [r.i128()?, r.i128()?, r.i128()?];
+    let vel = [r.i64()?, r.i64()?, r.i64()?];
+    let ship = if kind == Kind::Ship {
+        let frame = r.u32()?;
+        let seat = Holder {
+            id: PersistId(r.u64()?),
+            generation: r.u32()?,
+        };
+        let tag = r.u32()?;
+        let len = r.u32()? as usize;
+        if len > limits::MODEL_STATE_BYTES {
+            return Err(CodecError("model state too large"));
+        }
+        let bytes = r.take(len)?.to_vec();
+        Some(ShipPart {
+            frame,
+            seat,
+            model: ModelState { tag, bytes },
+        })
+    } else {
+        None
+    };
+    Ok(Entity {
+        generation,
+        kind,
+        content,
+        frame,
+        membership,
+        pos,
+        vel,
+        ship,
+    })
+}
+
+fn part(out: &mut Vec<u8>, body: impl FnOnce(&mut Vec<u8>)) {
+    let at = out.len();
+    out.extend(0u64.to_le_bytes());
+    body(out);
+    let len = (out.len() - at - 8) as u64;
+    out[at..at + 8].copy_from_slice(&len.to_le_bytes());
+}
+
+/// Encode the registry: its counters, tombstones and frames, and the entities in id order.
+pub fn encode<'a>(
+    registry: &Registry,
+    entities: impl ExactSizeIterator<Item = (&'a PersistId, &'a Entity)>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend(VERSION.to_le_bytes());
+    part(&mut out, |o| {
+        o.extend(registry.mint.to_le_bytes());
+        o.extend(registry.next_frame.to_le_bytes());
+    });
+    part(&mut out, |o| {
+        o.extend((registry.tombstones.len() as u32).to_le_bytes());
+        for (id, generation) in &registry.tombstones {
+            o.extend(id.0.to_le_bytes());
+            o.extend(generation.to_le_bytes());
+        }
+    });
+    part(&mut out, |o| {
+        o.extend((registry.frames.len() as u32).to_le_bytes());
+        for (id, frame) in &registry.frames {
+            let (owner, translation) = match frame.kind {
+                FrameKind::Root => (0, [0; 3]),
+                FrameKind::Content { translation } => (0, translation),
+                FrameKind::Ship { owner } => (owner.0, [0; 3]),
+            };
+            o.extend(id.to_le_bytes());
+            o.extend(frame.parent.to_le_bytes());
+            o.extend(frame.kind.code().to_le_bytes());
+            o.extend(owner.to_le_bytes());
+            o.extend(frame.epoch.to_le_bytes());
+            for v in translation {
+                o.extend(v.to_le_bytes());
+            }
+        }
+    });
+    part(&mut out, |o| {
+        o.extend((entities.len() as u32).to_le_bytes());
+        for (id, entity) in entities {
+            o.extend(id.0.to_le_bytes());
+            entity_fields(entity, o);
+        }
+    });
+    out
+}
+
+/// Each part's BLAKE3, in `PARTS` order (diagnostics).
+pub fn part_hashes(encoded: &[u8]) -> Result<[[u8; 32]; 4], CodecError> {
+    let mut r = Reader::new(encoded);
+    if r.u32()? != VERSION {
+        return Err(CodecError("unknown registry encoding"));
+    }
+    let mut hashes = [[0; 32]; 4];
+    for hash in &mut hashes {
+        let len = usize::try_from(r.u64()?).map_err(|_| CodecError("part length"))?;
+        *hash = *blake3::hash(r.take(len)?).as_bytes();
+    }
+    r.finish()?;
+    Ok(hashes)
+}
+
+/// The registry as decoded: structure only. `World::restore` validates it against the content and the limits.
+pub struct Decoded {
+    pub registry: Registry,
+    pub entities: BTreeMap<PersistId, Entity>,
+}
+
+pub fn decode(bytes: &[u8]) -> Result<Decoded, CodecError> {
+    if bytes.len() > MAX_BYTES {
+        return Err(CodecError("registry encoding exceeds its ceiling"));
+    }
+    let mut r = Reader::new(bytes);
+    if r.u32()? != VERSION {
+        return Err(CodecError("unknown registry encoding"));
+    }
+    let mut parts = [&[][..]; 4];
+    for p in &mut parts {
+        let len = usize::try_from(r.u64()?).map_err(|_| CodecError("part length"))?;
+        *p = r.take(len)?;
+    }
+    r.finish()?;
+
+    let mut c = Reader::new(parts[0]);
+    let mint = c.u64()?;
+    let next_frame = c.u32()?;
+    c.finish()?;
+
+    let mut t = Reader::new(parts[1]);
+    let n = t.count(limits::IDENTITY_SLOTS)?;
+    let mut tombstones = BTreeMap::new();
+    let mut last = None;
+    for _ in 0..n {
+        let id = PersistId(t.u64()?);
+        if last.is_some_and(|l| l >= id) {
+            return Err(CodecError("tombstones out of order"));
+        }
+        last = Some(id);
+        tombstones.insert(id, t.u32()?);
+    }
+    t.finish()?;
+
+    let mut f = Reader::new(parts[2]);
+    let n = f.count(limits::FRAMES)?;
+    let mut frames = BTreeMap::new();
+    let mut last = None;
+    for _ in 0..n {
+        let id = f.u32()?;
+        if last.is_some_and(|l| l >= id) {
+            return Err(CodecError("frames out of order"));
+        }
+        last = Some(id);
+        let parent = f.u32()?;
+        let code = f.u32()?;
+        let owner = f.u64()?;
+        let epoch = f.u64()?;
+        let translation = [f.i128()?, f.i128()?, f.i128()?];
+        let kind = match (code, owner, translation) {
+            (0, 0, [0, 0, 0]) => FrameKind::Root,
+            (1, 0, translation) => FrameKind::Content { translation },
+            (2, owner, [0, 0, 0]) if owner != 0 => FrameKind::Ship {
+                owner: PersistId(owner),
+            },
+            _ => return Err(CodecError("malformed frame")),
+        };
+        frames.insert(id, Frame { parent, epoch, kind });
+    }
+    f.finish()?;
+
+    let mut e = Reader::new(parts[3]);
+    let n = e.count(limits::LIVE)?;
+    let mut entities = BTreeMap::new();
+    let mut last = None;
+    for _ in 0..n {
+        let id = PersistId(e.u64()?);
+        if id.0 == 0 || last.is_some_and(|l| l >= id) {
+            return Err(CodecError("entities out of order"));
+        }
+        last = Some(id);
+        entities.insert(id, read_entity_fields(&mut e)?);
+    }
+    e.finish()?;
+    Ok(Decoded {
+        registry: Registry {
+            mint,
+            next_frame,
+            tombstones,
+            frames,
+        },
+        entities,
+    })
+}
+
+/// A bounds-checked little-endian reader.
+pub struct Reader<'a>(&'a [u8]);
+impl<'a> Reader<'a> {
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Self(bytes)
+    }
+    pub fn take(&mut self, n: usize) -> Result<&'a [u8], CodecError> {
+        let (v, rest) = self
+            .0
+            .split_at_checked(n)
+            .ok_or(CodecError("truncated encoding"))?;
+        self.0 = rest;
+        Ok(v)
+    }
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], CodecError> {
+        Ok(self.take(N)?.try_into().unwrap())
+    }
+    pub fn u32(&mut self) -> Result<u32, CodecError> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+    pub fn u64(&mut self) -> Result<u64, CodecError> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+    pub fn i64(&mut self) -> Result<i64, CodecError> {
+        Ok(i64::from_le_bytes(self.array()?))
+    }
+    pub fn i128(&mut self) -> Result<i128, CodecError> {
+        Ok(i128::from_le_bytes(self.array()?))
+    }
+    /// A `u32` row count, refused above `max`.
+    pub fn count(&mut self, max: usize) -> Result<usize, CodecError> {
+        let n = self.u32()? as usize;
+        if n > max {
+            return Err(CodecError("row count exceeds its limit"));
+        }
+        Ok(n)
+    }
+    pub fn finish(&self) -> Result<(), CodecError> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(CodecError("trailing bytes"))
+        }
+    }
+}

@@ -1,7 +1,25 @@
-/* Win64 session ABI v2. All record sizes and capacities are fixed-width.
- * Initialize input size/version to sizeof(record)/UC_ABI_VERSION. A fresh
- * cursor has those fields and three zero token fields. Input arrays use the
- * exact v2 stride. CommandHeader.size is sizeof(UcCommand). Initialize config from UcApi.toy_config.
+/* Win64 session ABI v3 (docs/work-packages/WP-F1-entity-registry.md section 3).
+ * Records are little-endian, 8-byte aligned, with fixed-width fields. Every record
+ * carries size and version (UC_ABI_VERSION); a record of another version is refused.
+ * Extension rule. Records that may grow publish their sizes (UC_*_SIZE_V3_*).
+ *  Inputs: size is a published size, or larger with every extra byte zero; fields
+ *  beyond the caller's size read as zero. Outputs: set size (at least the v3.0 size)
+ *  before the call; the library writes the largest published prefix that fits,
+ *  zeroes the rest of the caller's size and sets size to the prefix. Publication
+ *  arrays have aligned bases and strides (multiples of 8, at least the element's
+ *  v3.0 size); each element is written like an output record. An optional array
+ *  is used when the selected prefixes of both UcBuffers and UcPublication cover it;
+ *  one without the other is UC_INVALID. UcCursor and UcConfig are frozen for v3.
+ *  Plain arrays (commands, admissions, seat specs, corpus records) have a fixed
+ *  stride for the whole major.
+ * Commands: UcCommand is 176 bytes; header entity is the lane (the subject, a
+ *  create's requested id, or zero to mint). Admission checks shape, lanes and
+ *  timing; every precondition is checked at execution and ends in one terminal
+ *  receipt. A create's receipt result is its id. UC_RESYNC delivers a full
+ *  baseline: replace the whole entity and frame view. uc_lane_receipt recovers a
+ *  lane's latest terminal receipt.
+ * Positions: pos_mm is the floor millimetre, sub_mm sixtieths (0..59). Frames are
+ *  X forward, Y right, Z up; orientation and angular velocity are reserved (zero).
  * Pointers address aligned, live, non-overlapping caller storage for one call.
  * Empty arrays may be NULL. Records are copied. No caller allocations escape.
  * Concurrent calls can return UC_BUSY. Only the live scheduler steps a live
@@ -9,8 +27,6 @@
  * UC_PANIC/UC_POISONED are terminal. Status, stop and destroy remain available.
  * Nanosecond timestamps are session-local. Grant admission, due, effective and
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
- * The toy frame is identity, X forward, Y right, Z up (left-handed).
- * No orientation payload: bodies have fixed identity orientation.
  */
 
 
@@ -25,7 +41,7 @@
 #include <stdlib.h>
 #include <stddef.h>
 
-#define UC_ABI_VERSION 2
+#define UC_ABI_VERSION 3
 
 #define UC_CAP_GRANTS 16
 
@@ -52,6 +68,16 @@
  N5b review: UC_LIFT, a lift carriage as one claimable resource.
  */
 #define UC_CAP_LIFT 1024
+
+/*
+ F1: the entity registry (create, destroy, reframe), three-axis motion, uc_lane_receipt.
+ */
+#define UC_CAP_REGISTRY 2048
+
+/*
+ F1: the tombstone array (UcBuffers and UcPublication v3.1).
+ */
+#define UC_CAP_TOMBSTONES 4096
 
 #define UC_SEAT 1
 
@@ -126,11 +152,36 @@
 
 #define UC_LIVE 1
 
+/*
+ Command kinds. Claim and release share their values with the grant operations.
+ */
 #define UC_THRUST 1
 
 #define UC_CLAIM 2
 
 #define UC_RELEASE 3
+
+#define UC_CREATE 16
+
+#define UC_DESTROY 17
+
+#define UC_REFRAME 18
+
+/*
+ Entity kinds (UcCreate.kind, UcEntityView.kind).
+ */
+#define UC_KIND_SHIP 1
+
+#define UC_KIND_BODY 2
+
+/*
+ Frame kinds (UcFrame.kind).
+ */
+#define UC_FRAME_ROOT 0
+
+#define UC_FRAME_CONTENT 1
+
+#define UC_FRAME_SHIP 2
 
 #define UC_ACCEPTED 1
 
@@ -152,9 +203,61 @@
 
 #define UC_RELEASED 10
 
+/*
+ Defined, unused since v3: every thrust executes in log order (WP-F1 §2).
+ */
 #define UC_SUPERSEDED 11
 
 #define UC_CANCELLED 12
+
+/*
+ Published sizes of the records under the extension rule (WP-F1 §3). A record grows only by a new published size.
+ */
+#define UC_BUFFERS_SIZE_V3_0 72
+
+#define UC_BUFFERS_SIZE_V3_1 88
+
+#define UC_PUBLICATION_SIZE_V3_0 112
+
+#define UC_PUBLICATION_SIZE_V3_1 120
+
+#define UC_ADMISSION_SIZE_V3_0 48
+
+#define UC_STATUS_SIZE_V3_0 72
+
+#define UC_SCHEDULE_SIZE_V3_0 72
+
+#define UC_SEND_SAMPLE_SIZE_V3_0 32
+
+#define UC_GRANT_COMMAND_SIZE_V3_0 48
+
+#define UC_GRANT_ADMISSION_SIZE_V3_0 56
+
+#define UC_GRANT_VIEW_SIZE_V3_0 136
+
+#define UC_SEAT_SPEC_SIZE_V3_0 32
+
+#define UC_FRAME_SIZE_V3_0 104
+
+#define UC_ENTITY_VIEW_SIZE_V3_0 192
+
+#define UC_RECEIPT_SIZE_V3_0 56
+
+#define UC_EVENT_SIZE_V3_0 64
+
+#define UC_TOMBSTONE_SIZE_V3_0 32
+
+/*
+ Frozen for v3 (embedded in UcPublication and the API table): their only size.
+ */
+#define UC_CURSOR_SIZE_V3_0 32
+
+#define UC_CONFIG_SIZE_V3_0 128
+
+/*
+ The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
+ */
+#define UC_CHECKPOINT_MAX_BYTES 363354388
 
 /*
  Opaque. The caller detaches all users before destroy.
@@ -162,7 +265,7 @@
 typedef struct UcSession UcSession;
 
 /*
- Local session identity. Copy the bootstrap table's toy_config before changing mode or seed.
+ Local session identity. Copy the bootstrap table's toy_config before changing mode or seed. Frozen for v3.
  */
 typedef struct UcConfig {
   uint32_t size;
@@ -180,7 +283,8 @@ typedef struct UcConfig {
 } UcConfig;
 
 /*
- Header for one fixed-stride command. Size covers the entire UcCommand.
+ Header for one fixed-stride command. Size covers the entire UcCommand. Entity is the command's lane: its subject,
+ a create's requested id, or zero for a minted create.
  */
 typedef struct UcCommandHeader {
   uint32_t size;
@@ -198,18 +302,57 @@ typedef struct UcCommandHeader {
 } UcCommandHeader;
 
 /*
- One-tick velocity increment along frame X, in mm/s.
+ UC_THRUST: one velocity increment in mm/s, in the subject's frame.
  */
 typedef struct UcThrust {
-  int64_t delta_vx_mm_s;
+  int64_t delta_v_mm_s[3];
 } UcThrust;
 
 /*
- Fixed-stride tagged command. Claim and release use a zero payload.
+ UC_CREATE: a ship's content is its zero-based vehicle ordinal; a body's is zero.
+ */
+typedef struct UcCreate {
+  uint32_t kind;
+  uint32_t frame;
+  uint32_t content;
+  uint32_t reserved;
+  int64_t pos_mm[3];
+  int64_t vel_mm_s[3];
+} UcCreate;
+
+/*
+ UC_REFRAME: the frame to move into.
+ */
+typedef struct UcReframe {
+  uint32_t frame;
+  uint32_t reserved;
+} UcReframe;
+
+/*
+ UC_CLAIM, UC_RELEASE: the ship whose test seat is claimed or released, and its generation.
+ */
+typedef struct UcSeatTarget {
+  uint64_t ship;
+  uint64_t ship_generation;
+} UcSeatTarget;
+
+/*
+ The 96-byte command payload. Every byte a kind does not use must be zero.
+ */
+typedef union UcPayload {
+  struct UcThrust thrust;
+  struct UcCreate create;
+  struct UcReframe reframe;
+  struct UcSeatTarget seat;
+  uint64_t raw[12];
+} UcPayload;
+
+/*
+ Fixed-stride tagged command.
  */
 typedef struct UcCommand {
   struct UcCommandHeader header;
-  struct UcThrust thrust;
+  union UcPayload payload;
 } UcCommand;
 
 /*
@@ -227,7 +370,8 @@ typedef struct UcAdmission {
 } UcAdmission;
 
 /*
- Pass an initial zero token for the latest baseline. Otherwise pass back the successful publication cursor.
+ Pass an initial zero token for the latest baseline. Otherwise pass back the successful publication cursor. Frozen
+ for v3 (embedded in UcPublication).
  */
 typedef struct UcCursor {
   uint32_t size;
@@ -238,44 +382,61 @@ typedef struct UcCursor {
 } UcCursor;
 
 /*
- Root frame is self-parented. Identity basis, no rotation, local integer millimetres.
+ A frame: the root (self-parented), a content frame, or a ship's frame (its translation is its ship's position).
+ Translation in the parent: floor millimetres plus sixtieths. Orientation is reserved (zero) until F4.
  */
 typedef struct UcFrame {
   uint32_t size;
   uint32_t version;
   uint32_t frame;
   uint32_t parent;
-  uint64_t frame_epoch;
+  uint32_t kind;
+  uint32_t reserved;
+  uint64_t owner;
+  uint64_t epoch;
+  int64_t pos_mm[3];
+  int64_t sub_mm[3];
+  int32_t orientation[4];
 } UcFrame;
 
 /*
- Frame-local X and velocity along positive X in mm/s. Y and Z are zero. Seat owner zero means vacant.
+ One entity in its frame. Exact position = pos_mm + sub_mm / 60. Orientation and angular velocity are reserved
+ (zero) until F4. A vacant test seat has a zero holder.
  */
 typedef struct UcEntityView {
   uint32_t size;
   uint32_t version;
+  uint32_t kind;
   uint32_t frame;
-  uint32_t reserved;
   uint64_t entity;
   uint64_t generation;
+  uint64_t membership_epoch;
   uint64_t authority_epoch;
-  int64_t x_mm;
-  int64_t vx_mm_s;
-  uint64_t seat_owner;
+  uint32_t content;
+  uint32_t reserved;
+  int64_t pos_mm[3];
+  int64_t sub_mm[3];
+  int64_t vel_mm_s[3];
+  int32_t orientation[4];
+  int64_t angular_velocity[3];
+  uint64_t seat_holder;
+  uint64_t seat_holder_generation;
   uint64_t sample_tick;
 } UcEntityView;
 
 /*
- Terminal result for (entity, request_id) at its effective tick.
+ Terminal result for (lane, request_id) at its tick. A create's result is its id and generation its generation.
  */
 typedef struct UcReceipt {
   uint32_t size;
   uint32_t version;
   uint32_t code;
   uint32_t reserved;
-  uint64_t entity;
+  uint64_t lane;
   uint64_t request_id;
   uint64_t tick;
+  uint64_t generation;
+  uint64_t result;
 } UcReceipt;
 
 /*
@@ -295,7 +456,19 @@ typedef struct UcEvent {
 } UcEvent;
 
 /*
- Caller-owned output arrays. Set each capacity in elements. Null with zero capacity is a size query.
+ An entity destroyed in the publication's tick, with its last generation (UC_CAP_TOMBSTONES).
+ */
+typedef struct UcTombstone {
+  uint32_t size;
+  uint32_t version;
+  uint64_t entity;
+  uint64_t generation;
+  uint64_t tick;
+} UcTombstone;
+
+/*
+ Caller-owned output arrays. Capacities are elements; strides are bytes, multiples of 8, at least each element's
+ v3.0 size. Null with zero capacity is a size query. The tombstone triple is v3.1.
  */
 typedef struct UcBuffers {
   uint32_t size;
@@ -308,10 +481,18 @@ typedef struct UcBuffers {
   uint32_t entity_capacity;
   uint32_t receipt_capacity;
   uint32_t event_capacity;
+  uint32_t frame_stride;
+  uint32_t entity_stride;
+  uint32_t receipt_stride;
+  uint32_t event_stride;
+  struct UcTombstone *tombstones;
+  uint32_t tombstone_capacity;
+  uint32_t tombstone_stride;
 } UcBuffers;
 
 /*
  Full state at tick. Counts are required element counts on UC_TOO_SMALL. Only consume cursor on UC_OK or UC_RESYNC.
+ Set size to a published size before the call. tombstone_count is v3.1.
  */
 typedef struct UcPublication {
   uint32_t size;
@@ -325,6 +506,8 @@ typedef struct UcPublication {
   uint32_t entity_count;
   uint32_t receipt_count;
   uint32_t event_count;
+  uint32_t tombstone_count;
+  uint32_t reserved;
 } UcPublication;
 
 /*
@@ -359,7 +542,16 @@ typedef struct UcSendSample {
 } UcSendSample;
 
 /*
- Canonical per-tick results for cross-run comparison. Receipt hash covers every terminal receipt in publication order.
+ One corpus command: submitted after tick admit_after is sealed (WP-F1 §5).
+ */
+typedef struct UcCorpusCommand {
+  uint64_t admit_after;
+  struct UcCommand command;
+} UcCorpusCommand;
+
+/*
+ Canonical per-tick results for cross-run comparison. The admission hash covers every admission submitted before the
+ tick; the receipt hash every terminal receipt in publication order.
  */
 typedef struct UcCorpusTick {
   uint32_t size;
@@ -367,6 +559,7 @@ typedef struct UcCorpusTick {
   uint64_t tick;
   uint8_t state_hash[32];
   uint8_t receipt_hash[32];
+  uint8_t admission_hash[32];
 } UcCorpusTick;
 
 /*
@@ -487,7 +680,7 @@ typedef struct UcApi {
   uint32_t (*restore)(struct UcSession *session, const uint8_t *bytes, uint32_t len);
   uint32_t (*diagnostics)(struct UcSession *session, struct UcSendSample *out);
   uint32_t (*run_corpus)(struct UcSession *session,
-                         const struct UcCommand *commands,
+                         const struct UcCorpusCommand *commands,
                          uint32_t count,
                          uint32_t ticks,
                          struct UcCorpusTick *out,
@@ -512,6 +705,7 @@ typedef struct UcApi {
                                struct UcSession **out);
   uint32_t (*schedule)(struct UcSession *session, struct UcSchedule *out);
   uint32_t (*registrar_seats)(uint64_t token, const struct UcSeatSpec *seats, uint32_t count);
+  uint32_t (*lane_receipt)(struct UcSession *session, uint64_t lane, struct UcReceipt *out);
 } UcApi;
 
 #ifdef __cplusplus
@@ -670,20 +864,33 @@ uint32_t uc_restore(struct UcSession *session,
 uint32_t uc_diagnostics(struct UcSession *session, struct UcSendSample *out);
 
 /*
- Run an ordered input log from an offline session with an empty queue. Records must be admissible in nondecreasing target tick order. Output requires one row per tick. An invalid log advances nothing.
+ Run a corpus log from an offline session through the live admission path (WP-F1 §5): each command is submitted
+ after its admit_after tick is sealed; refused admissions are witnessed, not errors. admit_after must not decrease
+ and lie within the run. Output requires one row per tick.
 
  # Safety
  Use a live handle from `uc_create`. No caller may destroy it during this call.
  For nonzero `count`, `commands` must be aligned and readable for `count`
- initialized commands throughout the call. For nonzero `capacity`, `out` must
+ initialized corpus commands throughout the call. For nonzero `capacity`, `out` must
  be a separate, aligned, exclusively writable array of `capacity` tick records.
  */
 uint32_t uc_run_corpus(struct UcSession *session,
-                       const struct UcCommand *commands,
+                       const struct UcCorpusCommand *commands,
                        uint32_t count,
                        uint32_t ticks,
                        struct UcCorpusTick *out,
                        uint32_t capacity);
+
+/*
+ The lane's latest terminal receipt (WP-F1 §3 recovery). UC_NO_DATA when the lane has none yet.
+
+ # Safety
+ Use a live handle from `uc_create`. No caller may destroy it during this call. `out` must point to aligned storage
+ for one UcReceipt whose size field is set.
+ */
+uint32_t uc_lane_receipt(struct UcSession *session,
+                         uint64_t lane,
+                         struct UcReceipt *out);
 
 /*
  Create a process registrar and copy its seat catalog. Delay is in ticks. Several registrars may
@@ -752,21 +959,41 @@ UCSIM_ASSERT(sizeof(struct UcGrantCommand) == 48, "UcGrantCommand size");
 UCSIM_ASSERT(sizeof(struct UcGrantAdmission) == 56, "UcGrantAdmission size");
 UCSIM_ASSERT(sizeof(struct UcGrantView) == 136, "UcGrantView size");
 UCSIM_ASSERT(sizeof(struct UcCommandHeader) == 80, "UcCommandHeader size");
-UCSIM_ASSERT(sizeof(struct UcThrust) == 8, "UcThrust size");
-UCSIM_ASSERT(sizeof(struct UcCommand) == 88, "UcCommand size");
+UCSIM_ASSERT(sizeof(union UcPayload) == 96, "UcPayload size");
+UCSIM_ASSERT(sizeof(struct UcCommand) == 176, "UcCommand size");
+UCSIM_ASSERT(offsetof(struct UcCommand, payload) == 80, "command payload");
+UCSIM_ASSERT(offsetof(struct UcCreate, pos_mm) == 16, "create position");
+UCSIM_ASSERT(offsetof(struct UcCreate, vel_mm_s) == 40, "create velocity");
 UCSIM_ASSERT(sizeof(struct UcAdmission) == 48, "UcAdmission size");
 UCSIM_ASSERT(sizeof(struct UcCursor) == 32, "UcCursor size");
-UCSIM_ASSERT(sizeof(struct UcFrame) == 24, "UcFrame size");
-UCSIM_ASSERT(sizeof(struct UcEntityView) == 72, "UcEntityView size");
-UCSIM_ASSERT(sizeof(struct UcReceipt) == 40, "UcReceipt size");
+UCSIM_ASSERT(sizeof(struct UcFrame) == 104, "UcFrame size");
+UCSIM_ASSERT(offsetof(struct UcFrame, owner) == 24, "frame owner");
+UCSIM_ASSERT(offsetof(struct UcFrame, pos_mm) == 40, "frame position");
+UCSIM_ASSERT(offsetof(struct UcFrame, orientation) == 88, "frame orientation");
+UCSIM_ASSERT(sizeof(struct UcEntityView) == 192, "UcEntityView size");
+UCSIM_ASSERT(offsetof(struct UcEntityView, content) == 48, "entity content");
+UCSIM_ASSERT(offsetof(struct UcEntityView, pos_mm) == 56, "entity position");
+UCSIM_ASSERT(offsetof(struct UcEntityView, sub_mm) == 80, "entity sub-millimetre");
+UCSIM_ASSERT(offsetof(struct UcEntityView, vel_mm_s) == 104, "entity velocity");
+UCSIM_ASSERT(offsetof(struct UcEntityView, orientation) == 128, "entity orientation");
+UCSIM_ASSERT(offsetof(struct UcEntityView, angular_velocity) == 144, "entity angular velocity");
+UCSIM_ASSERT(offsetof(struct UcEntityView, seat_holder) == 168, "entity seat holder");
+UCSIM_ASSERT(offsetof(struct UcEntityView, sample_tick) == 184, "entity sample tick");
+UCSIM_ASSERT(sizeof(struct UcReceipt) == 56, "UcReceipt size");
+UCSIM_ASSERT(offsetof(struct UcReceipt, lane) == 16, "receipt lane");
+UCSIM_ASSERT(offsetof(struct UcReceipt, result) == 48, "receipt result");
 UCSIM_ASSERT(sizeof(struct UcEvent) == 64, "UcEvent size");
-UCSIM_ASSERT(sizeof(struct UcPublication) == 112, "UcPublication size");
-UCSIM_ASSERT(sizeof(struct UcBuffers) == 56, "UcBuffers size");
+UCSIM_ASSERT(sizeof(struct UcTombstone) == 32, "UcTombstone size");
+UCSIM_ASSERT(sizeof(struct UcPublication) == 120, "UcPublication size");
+UCSIM_ASSERT(offsetof(struct UcPublication, tombstone_count) == 112, "publication v3.0 prefix");
+UCSIM_ASSERT(sizeof(struct UcBuffers) == 88, "UcBuffers size");
+UCSIM_ASSERT(offsetof(struct UcBuffers, tombstones) == 72, "buffers v3.0 prefix");
 UCSIM_ASSERT(sizeof(struct UcStatus) == 72, "UcStatus size");
 UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
-UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 80, "UcCorpusTick size");
+UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 112, "UcCorpusTick size");
+UCSIM_ASSERT(sizeof(struct UcCorpusCommand) == 184, "UcCorpusCommand size");
 UCSIM_ASSERT(sizeof(struct UcSchedule) == 72, "UcSchedule size");
-UCSIM_ASSERT(sizeof(struct UcApi) == 296, "UcApi size");
+UCSIM_ASSERT(sizeof(struct UcApi) == 304, "UcApi size");
 UCSIM_ASSERT(offsetof(struct UcApi, create) == 144, "bootstrap prefix");
 UCSIM_ASSERT(offsetof(struct UcCommandHeader, entity) == 16, "command prefix");
 #undef UCSIM_ASSERT

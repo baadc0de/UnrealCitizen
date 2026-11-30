@@ -27,7 +27,7 @@ public class UcSimLib : ModuleRules
         // The replay corpus of WP-N2/N5 (crates/uc-conformance/corpus), read by the DLL corpus runner (/sim/corpus):
         // copied beside the binaries from its single source, so the editor and a packaged game run the same logs.
         string Corpus = Path.GetFullPath(Path.Combine(ModuleDirectory, "..", "..", "..", "..", "crates", "uc-conformance", "corpus"));
-        foreach (string Name in new[] { "cases.json", "expected.json", "perturbed.json", "arbitration.json", "arbitration-expected.json" })
+        foreach (string Name in new[] { "log.json", "expected.json", "perturbed.json", "arbitration.json", "arbitration-expected.json" })
         {
             RuntimeDependencies.Add("$(BinaryOutputDir)/ucsim-corpus/" + Name, Path.Combine(Corpus, Name), StagedFileType.NonUFS);
         }

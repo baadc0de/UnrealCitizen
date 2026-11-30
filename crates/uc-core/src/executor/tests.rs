@@ -62,6 +62,7 @@ impl Ruleset for Kinematic {
     type CoreState = Body;
     type CoreInput = Nudge;
     type CoreEvent = (PersistId, Nudge);
+    type Content = ();
     fn id(&self) -> RulesetId {
         RulesetId {
             version: 1,
@@ -109,7 +110,7 @@ fn run(tick: u64, inputs: &[Nudge]) -> Body {
     let mut exec = executor();
     let id = PersistId(1);
     exec.insert(id, Body::default());
-    exec.step_entity(id, Tick(tick), inputs).unwrap();
+    exec.step_entity(id, Tick(tick), inputs, &()).unwrap();
     exec.states()[&id].clone()
 }
 
@@ -139,7 +140,7 @@ fn a_step_is_told_which_entity_it_is() {
     let mut exec = executor();
     for id in [PersistId(7), PersistId(9)] {
         exec.insert(id, Body::default());
-        let output = exec.step_entity(id, Tick(900), &[Nudge(0)]).unwrap();
+        let output = exec.step_entity(id, Tick(900), &[Nudge(0)], &()).unwrap();
         assert_eq!(output.events[0].0, id);
     }
 }
@@ -166,7 +167,7 @@ fn event_collection_follows_persist_id_then_emission_order() {
     for id in exec.states().keys().copied().collect::<Vec<_>>() {
         let first = id.0 as i64 * 10;
         let output = exec
-            .step_entity(id, Tick(900), &[Nudge(first), Nudge(first + 1)])
+            .step_entity(id, Tick(900), &[Nudge(first), Nudge(first + 1)], &())
             .unwrap();
         events.extend(output.events.into_iter().map(|(_, nudge)| nudge.0));
     }
@@ -186,10 +187,10 @@ fn stepping_an_entity_preserves_the_other_entitys_state() {
             ..Body::default()
         },
     );
-    exec.step_entity(second, Tick(1), &[Nudge(1)]).unwrap();
+    exec.step_entity(second, Tick(1), &[Nudge(1)], &()).unwrap();
     let before = exec.states()[&second].clone();
     assert_eq!(before.x_metres, 0.051);
-    exec.step_entity(first, Tick(1), &[Nudge(3)]).unwrap();
+    exec.step_entity(first, Tick(1), &[Nudge(3)], &()).unwrap();
     assert_eq!(exec.states()[&second], before);
 }
 
@@ -206,7 +207,7 @@ fn quantization_runs_after_each_step() {
     );
     // A half-mm step rounds up. The second tick starts at that snapped position.
     for (tick, expected) in [(900, 0.001), (901, 0.002)] {
-        exec.step_entity(id, Tick(tick), &[]).unwrap();
+        exec.step_entity(id, Tick(tick), &[], &()).unwrap();
         assert_eq!(exec.states()[&id].x_metres, expected);
     }
 }
@@ -215,7 +216,7 @@ fn quantization_runs_after_each_step() {
 fn an_absent_entity_steps_to_nothing() {
     assert!(
         executor()
-            .step_entity(PersistId(99), Tick(1), &[])
+            .step_entity(PersistId(99), Tick(1), &[], &())
             .is_none()
     );
 }

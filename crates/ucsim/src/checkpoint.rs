@@ -1,17 +1,33 @@
-//! Versioned little-endian checkpoints. Validate a replacement host before installing it.
-use crate::{host::Host, records::*};
-use uc_core::ruleset::CoreCodec;
-use uc_rules::{BODIES, Body, SEAT_BODY};
+//! Versioned little-endian checkpoints (WP-F1 §3). Identity is checked, the length is bounded before decoding, and the
+//! replacement host is validated completely before it is installed.
+use crate::{
+    host::{Host, Lane, admission_code},
+    records::*,
+};
+use std::collections::BTreeMap;
+use uc_protocol::UniverseSeed;
+use uc_rules::{World, encoding, limits};
 
-const MAGIC: &[u8; 8] = b"UCN1CP01";
-// Magic, rules version, three digests/seed, tick and event watermark,
-// one 32-byte body and two admission counters per entity, then command count.
-const PREFIX_BYTES: usize = 8 + 4 + 3 * 32 + 2 * 8 + BODIES.len() * (32 + 2 * 8) + 4;
-const COMMAND_BYTES: usize = 2 * 4 + 9 * 8;
-pub(crate) const MAX_BYTES: usize = PREFIX_BYTES + UC_QUEUE_CAPACITY as usize * COMMAND_BYTES;
+const MAGIC: &[u8; 8] = b"UCN1CP03";
+/// Magic, rules version, three digests/seed, tick, watermark, the registry's length prefix.
+const PREFIX_BYTES: usize = 8 + 4 + 3 * 32 + 2 * 8 + 8;
+/// Lane id, sequence, request, receipt flag and the receipt's code, request, tick, generation and result.
+const LANE_BYTES: usize = 3 * 8 + 1 + 4 + 4 * 8;
+/// Header (four u32 and eight u64) and twelve payload words.
+const COMMAND_BYTES: usize = 4 * 4 + 8 * 8 + 12 * 8;
+/// The published checkpoint ceiling.
+pub(crate) const MAX_BYTES: usize = PREFIX_BYTES
+    + encoding::MAX_BYTES
+    + 4
+    + limits::LANES * LANE_BYTES
+    + 4
+    + UC_QUEUE_CAPACITY as usize * COMMAND_BYTES;
 
 pub(crate) fn encode(host: &Host) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(PREFIX_BYTES + host.pending.len() * COMMAND_BYTES);
+    let registry = host.world.encode();
+    let mut bytes = Vec::with_capacity(
+        PREFIX_BYTES + registry.len() + host.lanes.len() * LANE_BYTES + host.pending.len() * COMMAND_BYTES + 8,
+    );
     bytes.extend(MAGIC);
     bytes.extend(host.config.rules_version.to_le_bytes());
     bytes.extend(host.config.rules_digest);
@@ -19,119 +35,273 @@ pub(crate) fn encode(host: &Host) -> Vec<u8> {
     bytes.extend(host.config.seed);
     bytes.extend(host.tick.to_le_bytes());
     bytes.extend(host.watermark.to_le_bytes());
-    for (id, high) in BODIES.into_iter().zip(host.high) {
-        host.executor.states()[&id].encode(&mut bytes);
-        for x in high {
+    bytes.extend((registry.len() as u64).to_le_bytes());
+    bytes.extend(&registry);
+    bytes.extend((host.lanes.len() as u32).to_le_bytes());
+    for (&id, lane) in &host.lanes {
+        for x in [id, lane.seq, lane.request] {
+            bytes.extend(x.to_le_bytes());
+        }
+        let r = lane.receipt.unwrap_or_default();
+        bytes.push(u8::from(lane.receipt.is_some()));
+        bytes.extend(r.code.to_le_bytes());
+        for x in [r.request_id, r.tick, r.generation, r.result] {
             bytes.extend(x.to_le_bytes());
         }
     }
     bytes.extend((host.pending.len() as u32).to_le_bytes());
-    for command in &host.pending {
-        bytes.extend(command.header.kind.to_le_bytes());
-        bytes.extend(command.header.frame.to_le_bytes());
+    for c in &host.pending {
+        let h = c.header;
+        for x in [h.size, h.version, h.kind, h.frame] {
+            bytes.extend(x.to_le_bytes());
+        }
         for x in [
-            command.header.entity,
-            command.header.generation,
-            command.header.frame_epoch,
-            command.header.authority_epoch,
-            command.header.source_seq,
-            command.header.request_id,
-            command.header.target_tick,
-            command.header.sample_ns,
-            command.thrust.delta_vx_mm_s as u64,
+            h.entity,
+            h.generation,
+            h.frame_epoch,
+            h.authority_epoch,
+            h.source_seq,
+            h.request_id,
+            h.target_tick,
+            h.sample_ns,
         ] {
             bytes.extend(x.to_le_bytes());
+        }
+        for w in c.payload.words() {
+            bytes.extend(w.to_le_bytes());
         }
     }
     bytes
 }
 
 struct Reader<'a>(&'a [u8]);
-impl Reader<'_> {
-    fn take<const N: usize>(&mut self) -> Result<[u8; N], u32> {
-        let (v, rest) = self.0.split_at_checked(N).ok_or(UC_INVALID)?;
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], u32> {
+        let (v, rest) = self.0.split_at_checked(n).ok_or(UC_INVALID)?;
         self.0 = rest;
-        Ok(v.try_into().unwrap())
+        Ok(v)
+    }
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], u32> {
+        Ok(self.take(N)?.try_into().unwrap())
+    }
+    fn u8(&mut self) -> Result<u8, u32> {
+        Ok(self.array::<1>()?[0])
     }
     fn u32(&mut self) -> Result<u32, u32> {
-        Ok(u32::from_le_bytes(self.take()?))
+        Ok(u32::from_le_bytes(self.array()?))
     }
     fn u64(&mut self) -> Result<u64, u32> {
-        Ok(u64::from_le_bytes(self.take()?))
+        Ok(u64::from_le_bytes(self.array()?))
     }
 }
 
 pub(crate) fn decode(old: &Host, bytes: &[u8], now: u64) -> Result<Host, u32> {
-    let mut reader = Reader(bytes);
-    if &reader.take::<8>()? != MAGIC {
+    if bytes.len() > MAX_BYTES {
+        return Err(UC_INVALID);
+    }
+    let mut r = Reader(bytes);
+    if r.array::<8>()? != *MAGIC {
         return Err(UC_INCOMPATIBLE);
     }
     let config = old.config;
-    if reader.u32()? != config.rules_version
-        || reader.take::<32>()? != config.rules_digest
-        || reader.take::<32>()? != config.pack_digest
-        || reader.take::<32>()? != config.seed
+    if r.u32()? != config.rules_version
+        || r.array::<32>()? != config.rules_digest
+        || r.array::<32>()? != config.pack_digest
+        || r.array::<32>()? != config.seed
     {
         return Err(UC_INCOMPATIBLE);
     }
-    let mut host = Host::new(config, old.cursor.epoch);
-    host.tick = reader.u64()?;
-    host.watermark = reader.u64()?;
-    if host.watermark > host.tick.saturating_mul(u64::from(UC_QUEUE_CAPACITY))
-        || host.watermark > u64::MAX - u64::from(UC_QUEUE_CAPACITY)
+    let tick = r.u64()?;
+    let watermark = r.u64()?;
+    if watermark > tick.saturating_mul(u64::from(UC_QUEUE_CAPACITY))
+        || watermark > u64::MAX - u64::from(UC_QUEUE_CAPACITY)
     {
         return Err(UC_INVALID);
     }
-    let mut saved_high = [[0; 2]; 2];
-    for (id, high) in BODIES.into_iter().zip(&mut saved_high) {
-        let body = Body::decode(&reader.take::<32>()?).map_err(|_| UC_INVALID)?;
-        if id != SEAT_BODY && body.seat_owner != 0 {
-            return Err(UC_INVALID);
-        }
-        host.executor.insert(id, body);
-        *high = [reader.u64()?, reader.u64()?];
-        if (high[0] == 0) != (high[1] == 0) {
-            return Err(UC_INVALID);
-        }
+    let registry_len = usize::try_from(r.u64()?).map_err(|_| UC_INVALID)?;
+    if registry_len > encoding::MAX_BYTES {
+        return Err(UC_INVALID);
     }
-    let n = reader.u32()?;
+    let world = World::restore(
+        old.world.content().clone(),
+        UniverseSeed(config.seed),
+        r.take(registry_len)?,
+    )
+    .map_err(|_| UC_INVALID)?;
+
+    let lane_count = r.u32()? as usize;
+    if lane_count > limits::LANES {
+        return Err(UC_INVALID);
+    }
+    let mut lanes = BTreeMap::new();
+    let mut last = None;
+    for _ in 0..lane_count {
+        let id = r.u64()?;
+        if last.is_some_and(|l| l >= id) {
+            return Err(UC_INVALID);
+        }
+        last = Some(id);
+        let (seq, request) = (r.u64()?, r.u64()?);
+        let present = r.u8()?;
+        let code = r.u32()?;
+        let receipt = UcReceipt {
+            lane: id,
+            code,
+            request_id: r.u64()?,
+            tick: r.u64()?,
+            generation: r.u64()?,
+            result: r.u64()?,
+            ..Default::default()
+        };
+        let receipt = match present {
+            0 if receipt == UcReceipt { lane: id, ..Default::default() } => None,
+            1 if receipt.request_id != 0
+                && receipt.request_id <= request
+                && receipt.tick <= tick
+                && terminal(&receipt) =>
+            {
+                Some(receipt)
+            }
+            _ => return Err(UC_INVALID),
+        };
+        if seq == 0 || request == 0 {
+            return Err(UC_INVALID);
+        }
+        lanes.insert(id, Lane { seq, request, receipt });
+    }
+
+    let n = r.u32()?;
     if n > UC_QUEUE_CAPACITY {
         return Err(UC_INVALID);
     }
+    let mut pending = Vec::with_capacity(n as usize);
+    let mut marks: BTreeMap<u64, Lane> = BTreeMap::new();
     for _ in 0..n {
-        let command = UcCommand {
-            header: UcCommandHeader {
-                kind: reader.u32()?,
-                frame: reader.u32()?,
-                entity: reader.u64()?,
-                generation: reader.u64()?,
-                frame_epoch: reader.u64()?,
-                authority_epoch: reader.u64()?,
-                source_seq: reader.u64()?,
-                request_id: reader.u64()?,
-                target_tick: reader.u64()?,
-                sample_ns: reader.u64()?,
-                size: size_of::<UcCommand>() as u32,
-                ..Default::default()
-            },
-            thrust: UcThrust {
-                delta_vx_mm_s: reader.u64()? as i64,
-            },
+        let header = UcCommandHeader {
+            size: r.u32()?,
+            version: r.u32()?,
+            kind: r.u32()?,
+            frame: r.u32()?,
+            entity: r.u64()?,
+            generation: r.u64()?,
+            frame_epoch: r.u64()?,
+            authority_epoch: r.u64()?,
+            source_seq: r.u64()?,
+            request_id: r.u64()?,
+            target_tick: r.u64()?,
+            sample_ns: r.u64()?,
         };
-        if host.admit(command, 0).code != UC_ACCEPTED {
+        let mut raw = [0u64; 12];
+        for w in &mut raw {
+            *w = r.u64()?;
+        }
+        let command = UcCommand {
+            header,
+            payload: UcPayload { raw },
+        };
+        // Admitted again in saved order against fresh marks: shape, per-lane order and timing, never entity state.
+        if admission_code(&command, tick, &marks, pending.len()) != UC_ACCEPTED {
             return Err(UC_INVALID);
         }
+        let lane = marks.entry(header.entity).or_default();
+        lane.seq = header.source_seq;
+        lane.request = header.request_id;
+        pending.push(command);
     }
-    if !reader.0.is_empty()
-        || host
-            .high
-            .iter()
-            .zip(saved_high)
-            .any(|(used, saved)| used[0] > saved[0] || used[1] > saved[1])
-    {
+    if !r.0.is_empty() {
         return Err(UC_INVALID);
     }
-    host.high = saved_high;
+    // The pending commands' marks may not exceed the saved ones.
+    for (id, mark) in &marks {
+        match lanes.get(id) {
+            Some(saved) if mark.seq <= saved.seq && mark.request <= saved.request => {}
+            _ => return Err(UC_INVALID),
+        }
+    }
+    let mut host = Host::new(config, old.world.content().clone(), old.cursor.epoch);
+    host.world = world;
+    host.tick = tick;
+    host.watermark = watermark;
+    host.lanes = lanes;
+    host.pending = pending;
     host.reset_history(old.cursor, now)?;
     Ok(host)
+}
+
+/// A terminal receipt as the host writes one: a terminal code; a generation within the canonical `u32`; a result only
+/// for an applied create, then with the new incarnation's generation (at least 1) and the lane's own id unless the create
+/// was minted; and lane 0 (minted creates only) applied only with the minted id.
+fn terminal(r: &UcReceipt) -> bool {
+    let code = matches!(
+        r.code,
+        UC_APPLIED | UC_GRANTED | UC_DENIED | UC_RELEASED | UC_STALE | UC_CANCELLED
+    );
+    let result = r.result == 0 || (r.code == UC_APPLIED && r.generation != 0 && (r.lane == 0 || r.result == r.lane));
+    let minted = r.lane != 0 || r.code != UC_APPLIED || r.result != 0;
+    code && r.generation <= u64::from(u32::MAX) && result && minted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::toy;
+
+    fn host() -> Host {
+        let mut h = Host::new(UcConfig::toy(), toy::content(), 1);
+        let mut c = UcCommand::new(UC_CREATE, 7);
+        c.header.source_seq = 1;
+        c.header.request_id = 1;
+        c.header.target_tick = 1;
+        c.payload.raw = crate::host::create_words(UC_KIND_BODY, 0, 0, [0; 3], [0; 3]);
+        assert_eq!(h.admit(c, 0).code, UC_ACCEPTED);
+        h.step(0).unwrap();
+        h
+    }
+
+    /// A lane receipt that is not terminal, or breaks the result invariants, is refused, and nothing is installed.
+    #[test]
+    fn restore_refuses_a_non_terminal_or_malformed_lane_receipt() {
+        let good = host();
+        let fresh = Host::new(UcConfig::toy(), toy::content(), 2);
+        assert!(decode(&fresh, &encode(&good), 0).is_ok());
+        let receipt = good.lanes[&7].receipt.unwrap();
+        assert_eq!((receipt.code, receipt.result, receipt.generation), (UC_APPLIED, 7, 1));
+        for bad in [
+            UcReceipt { code: UC_ACCEPTED, ..receipt },
+            UcReceipt { code: UC_FULL, ..receipt },
+            UcReceipt { code: 99, ..receipt },
+            UcReceipt { code: UC_DENIED, ..receipt },
+            UcReceipt { result: 8, ..receipt },
+            UcReceipt { generation: u64::from(u32::MAX) + 1, ..receipt },
+            UcReceipt { generation: 0, ..receipt },
+        ] {
+            let mut tampered = good.lanes.clone();
+            tampered.get_mut(&7).unwrap().receipt = Some(bad);
+            let mut h = host();
+            h.lanes = tampered;
+            assert_eq!(decode(&fresh, &encode(&h), 0).err(), Some(UC_INVALID), "{bad:?}");
+        }
+        // Lane 0 admits only minted creates: an applied receipt there names the minted id.
+        let mut h = host();
+        let lane0 = UcReceipt {
+            lane: 0,
+            request_id: 1,
+            tick: 1,
+            code: UC_APPLIED,
+            generation: 1,
+            result: 0,
+            ..Default::default()
+        };
+        h.lanes.insert(
+            0,
+            crate::host::Lane {
+                seq: 1,
+                request: 1,
+                receipt: Some(lane0),
+            },
+        );
+        assert_eq!(decode(&fresh, &encode(&h), 0).err(), Some(UC_INVALID));
+        h.lanes.get_mut(&0).unwrap().receipt = Some(UcReceipt { result: 3, ..lane0 });
+        assert!(decode(&fresh, &encode(&h), 0).is_ok());
+    }
 }

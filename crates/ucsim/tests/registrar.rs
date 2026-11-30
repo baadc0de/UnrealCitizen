@@ -109,8 +109,7 @@ fn shared_delay_retry_stop_and_late_join_through_the_abi() {
             (api.checkpoint)(first, ptr::null_mut(), 0, &mut needed),
             UC_UNSUPPORTED
         );
-        let mut legacy = UcCommand::toy();
-        legacy.header.kind = UC_CLAIM;
+        let legacy = UcCommand::new(UC_CLAIM, 1);
         let mut a = UcAdmission::default();
         assert_eq!((api.submit)(first, &legacy, 1, &mut a), UC_UNSUPPORTED);
         assert_eq!((api.registrar_destroy)(token), UC_BUSY);
