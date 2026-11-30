@@ -32,8 +32,8 @@ is designed and reviewed after this PR; F4 is done only when it passes.
 | Header | **Pass.** `cargo run -p ucsim --example header -- --check`; C `static_assert`s on the new records and offsets. |
 | Step cost | 1,000 ships flying and turning on every measured tick (the demand refreshed each tick and reversed every 300), 2,000 ticks, release, per-tick samples: Windows **0.29 µs** mean, **0.37 µs p99** per entity-tick; Arch **0.23 µs** mean, **0.26 µs p99**; against §2.4's 3 µs at p99. |
 | Game build | **Pass.** `UnrealCitizenEditor Win64 Development`; only the pre-existing `UCGrantSubsystem.cpp:421` C4701 warning. |
-| Game automation | Pending. |
-| RPC corpus in the game | Pending. |
+| Game automation | **Pass.** `game/scripts/sim-tests.ps1 -Runs 2` on the final library (`out/f4/tests-4`, source `24d36cf`): 42 tests per run, both green, 39 sessions opened and closed. The first run (`out/f4/tests-1`) found `UnrealCitizen.Sim.Corpus` still expecting F1's twelve cases; there are seventeen (twelve corpus logs, five arbitration traces). |
+| RPC corpus in the game | **Pass.** `game/scripts/rpc/sim-corpus.ps1` (`out/f4/corpus-2`, source `24d36cf`): the corpus through `ucsim.dll` in the running game equals `uc-bot` on all 329 lines; the negative control names `case=thrust tick=2 entity=2 field=vel_mm_s`. The substitute model's lines are compared across targets only. |
 
 ## Code review
 
@@ -41,13 +41,15 @@ is designed and reviewed after this PR; F4 is done only when it passes.
 |---|---|---|---|
 | 1 | Terra (`out/review/f4-pr1-terra.md`) | 8 | Fixed: trusted transitions outside the caller capacity; a re-created ship's registrar floor; overflow-free restore (`i64::MIN` rates), thrust and corner checks; the position in the seam's kinematics (a probe model reads it); data match and creep through the publications; the cost measured flying, as p99 |
 | 2 | Astra (`out/review/f4-pr1-astra2.md`) | 4 | Fixed: transitions in the one admission-ordered queue (log order kept), the floor read at the destroy tick, the p99 figures, an exact rounding check |
+| 3 | Astra (`out/review/f4-pr1-astra3.md`) | 4 | Fixed: the destroy floor read inside the registrar's locked advance (no other session's grant can fall between), system pilot payloads fully initialised, system events without an actor, `cancel` publishes only caller cancellations |
+| 4 | Astra (`out/review/f4-pr1-astra4.md`) | 1 comment | **Merge.** The `advance` comment corrected (it panics when poisoned, as before) |
 
 ## Decisions taken in implementation
 
 - **Registrar transitions are system commands.** The host queues each FlightControl transition in the admission-ordered
   queue, outside the caller capacity, one per ship, after the commands admitted before it was seen; it has no lane and
-  no receipt, only its event. When a ship is destroyed, the host reads the lease's epoch at that tick (waiting for the
-  registrar if busy), and the id's later incarnations adopt only newer transitions.
+  no receipt, only its event (actor zero). When a ship is destroyed, the host reads the lease's epoch in the same
+  locked registrar step that advances to that tick, and the id's later incarnations adopt only newer transitions.
 - **Bound sessions accept commands.** N5 refused `uc_submit` in a session bound to a registrar; the brief's trusted-input
   rules assume they accept it. They now do, with `UC_PILOT` from callers and the world's test-seat commands refused.
   Bound sessions still neither checkpoint nor run the corpus, so the host's own pilot transitions never enter a

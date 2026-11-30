@@ -18,7 +18,7 @@ pub trait Registrar: Send + Sync {
     fn submit(&self, request: Request) -> Result<UcGrantAdmission, u32>;
     fn observe(&self, target: Resource, actor: u64, request: u64) -> Result<UcGrantView, u32>;
     /// Advance to `tick` and return `read`'s leases under the same lock (the destroyed ships' FlightControl at the
-    /// destroy's tick, WP-F4 §3); empty when the registrar is poisoned.
+    /// destroy's tick, WP-F4 §3). Like every advance, it panics if the registrar is poisoned.
     fn advance(&self, tick: u64, read: &[Resource]) -> Vec<Lease>;
     /// A resource's current lease (holder, epoch), for the session's trusted pilot input (WP-F4 §3). Nonblocking:
     /// `None` when the registrar is busy, and the session asks again next tick.
