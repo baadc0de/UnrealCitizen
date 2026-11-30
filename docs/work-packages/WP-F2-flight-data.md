@@ -164,20 +164,25 @@ mass exceeds it.
 
 **Measurement and tolerances.**
 - Simulation rate: 60 Hz. Velocity lattice: 1 mm/s. Records: f32, about 7 significant digits.
-- **Steady state.** A rate is steady once it has stayed within one quantum for 1 s (60 ticks) while full demand is
-  held from rest. The gating speed and rate rows test the limit, not the approach, so their run has no time bound tied
-  to the provisional accelerations. It ends when the rate is steady and is judged by the steady value. A rate that has not
-  risen by one quantum in 60 s is steady by this definition too: a model that plateaus short of the limit fails the
-  row, while one still climbing, however slowly, keeps running. The provisional acceleration rows report how long the
-  approach took.
-- **Speeds (R1–R3):**
-  - Measurement: the steady value.
-  - Tolerance: one velocity quantum (1 mm/s) plus the record's f32 resolution at that magnitude, 2⁻²³ × v (0.12 mm/s
-    at 1,010 m/s, 0.06 mm/s at 520 m/s).
-- **Angular rates (R4):**
-  - Measurement: the steady value.
-  - Tolerance: one angular-rate quantum q_ω, which F4 sets in the register (§4 row "orientation and angular-rate
-    quanta"), plus the f32 resolution.
+- **Limit rows (R1–R4): the procedure.** The ship starts at rest and full demand is held on the axis, with the rate
+  sampled every tick. The *band* is the reference limit ± the row's tolerance; *q* is the row's quantum (1 mm/s, or
+  q_ω). The run ends at the first of:
+  1. **Overshoot.** A tick above the band fails the row.
+  2. **Hold.** After the first tick inside the band, the rate must stay inside it for the next 600 ticks (10 s). Any
+     tick outside fails the row; the full 600 ticks inside pass it.
+  3. **Stall.** Before the band is reached, 3,600 ticks (60 s) in which the rate has not risen by at least q fail the
+     row.
+
+  The run always ends: below the band the rate must rise by q each 60 s, so it reaches the band within
+  (limit ÷ q) × 60 s or stalls.
+  - These rows test the limit, not the approach. The stall bound only excludes a model that no longer climbs: one
+    quantum per minute is far below any acceleration in the table. The slowest derivable is 3.95 m/s², the Gladius
+    backward (2 × 96,000 N ÷ 48,552 kg).
+  - The provisional acceleration rows report how long the approach took.
+- **Speeds (R1–R3):** tolerance one velocity quantum (1 mm/s) plus the record's f32 resolution at that magnitude,
+  2⁻²³ × v (0.12 mm/s at 1,010 m/s, 0.06 mm/s at 520 m/s).
+- **Angular rates (R4):** tolerance one angular-rate quantum q_ω, which F4 sets in the register (§4 row "orientation
+  and angular-rate quanta"), plus the f32 resolution.
 - **Linear accelerations (R5, R6):**
   - Measurement: Δv / Δt from rest to the first tick at or above half the axis's top speed in that mode.
   - Tolerance: 2 mm/s ÷ Δt (one quantum of rounding at each end) plus 1 ppm of the reference (the fixed-point
