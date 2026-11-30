@@ -174,7 +174,8 @@ mass exceeds it.
      row.
 
   The run always ends: below the band the rate must rise by q each 60 s, so it reaches the band within
-  (limit ÷ q) × 60 s or stalls.
+  (limit ÷ q) × 60 s or stalls. A pass holds for its observed window (10 s in the band). No finite run proves more,
+  and none is claimed. A departure after that window, under continued demand, is outside what this row tests.
   - These rows test the limit, not the approach. The stall bound only excludes a model that no longer climbs: one
     quantum per minute is far below any acceleration in the table. The slowest derivable is 3.95 m/s², the Gladius
     backward (2 × 96,000 N ÷ 48,552 kg).
