@@ -505,7 +505,91 @@ what PR 1 built:
 - ties;
 - a quantified millimetre and normal error bound.
 
-The outline below is the scope, not the design.
+### Design (PR 2, written after PR 1 merged)
+
+**Where contact runs.** Stage 5 of each ship's step (`Rules::step`), after the integrator, from the ship's state at the
+start of stage 3 (pose `p₀`, `q₀`) and the integrated end of the tick (`p₁`, `q₁`, `v₁`, `ω₁`). It reads only the
+ship's own state and the session's immutable content, as every stage does. Bodies have no contact in F4 (walking is
+F8).
+
+**Which geometry.**
+- **Environment.** A content frame may name one `environment` section (its ordinal among the bundle's environment
+  sections; `ContentFrame.environment`, validated by `Content::new`). F3's world section fills it; F4's tests and the
+  toy session set it. The environment's pack coordinates are the content frame's coordinates in millimetres: content
+  frames are translations, so there is no environment transform beyond the frame's own. A ship has contact only
+  while its parent frame is such a content frame. In a ship frame or the root, it has none in F4 (ship against ship is
+  F7).
+- **Layers.** The environment's `Hull` and `Deck` layers: its root physics and its walls, floors, stairs and
+  equipment. **Not `Grid`.** Grid objects are closed membership volumes, not surfaces, and sweeping a ship against them
+  would bar it from every hangar. This corrects the scope list above, which named the grid layer.
+- **Apertures.** Each aperture has its pack's `initial_open` state, until door state reaches the rules (F7, F8). An
+  aperture with no authored initial state is closed (`contact.rs`'s rule).
+- **The ship.** The hull box of its vehicle section (`contact::hull_box`): centre `c` (millimetres, body frame,
+  offset from the pivot, which is the ship's position) and half extents `h`. It is decoded once per asset, beside the
+  model parameters. A vehicle with no hull collision has no contact.
+
+**Conservative margins**, per asset and per tick, in whole millimetres:
+- **Quantization, Q.** Q = 2 + ⌈2 × 10⁻⁶ × (‖c‖ + ‖h‖)⌉ mm, added to every half extent. It covers:
+  - the floor of the pivot to a millimetre (up to 1 mm);
+  - the centre offset's rotation (up to 3 × 2⁻³¹ × ‖c‖);
+  - the box axes in ppm (up to √3 × 5 × 10⁻⁷ × ‖h‖);
+  - the half-millimetre rounding of the reported distance.
+- **Rotation, δ.** δ = ⌈R × θ⌉ mm, where R = ‖c‖ + ‖h‖ is the largest distance of a box point from the pivot and
+  θ = ‖ω₁‖ × `RAD_PER_W_TICK` is the tick's turn. A point at distance R from the pivot moves at most R × θ along the
+  arc. So a box at `q₀` inflated by δ on every axis contains the box at every orientation between `q₀` and `q₁`. This
+  is the same `f64` path as the orientation's integration. The `ceil` is taken after the product.
+
+**The query, in order:**
+1. **Translation.** Sweep the box at `q₀` with half extents h + Q, from `p₀` to `p₁` (each the floor millimetre plus
+   `R(q₀)c`), against the layers above.
+2. **No hit.** The translation stands.
+3. **A hit at distance d mm** (travel length L mm, rounded) with normal n (ppm, facing against the travel). The
+   translation becomes `travel × max(0, d − 1) ÷ max(L, 1)`, with the ratio clamped to [0, 1], in `i128` s-units and
+   truncated toward zero (shorter). Then `p₁ = p₀ +` that translation. The 1 mm is the declared clearance. The
+   velocity loses its component into n when `v₁·n < 0`: `v₁ −= n (v₁·n) ÷ (n·n)`, half away, in `i128`. The
+   tangential component is kept.
+4. **Initial overlap** (a hit at d = 0 whose box already overlaps at `p₀`). The translation keeps only motion that
+   does not go into n: `travel −= n (travel·n) ÷ (n·n)` when `travel·n < 0`, and the velocity is projected the same
+   way. One contact is resolved per tick. Other overlaps resolve on later ticks, because the next sweep starts from
+   the new pose.
+5. **Rotation**, only when `ω₁ ≠ 0`. Sweep the box at `q₀` with half extents h + Q + δ along the accepted
+   translation. If it hits anywhere, the orientation stays `q₀` and `ω₁` becomes zero: the ship stops turning rather
+   than turning into the wall. Zero translation with rotation is this same test with zero travel, which
+   `contact.rs`'s box cast already answers as an overlap test.
+6. **Ties** follow `contact.rs`: the smallest time, then the lowest object index, then the lowest triangle index.
+
+**Determinism.** The sweep is `contact.rs`'s scalar `f64` with pinned `libm` and no fused multiply-add. Its inputs
+are integers and its outputs integers (millimetres, ppm). The stop point and the projections are integer arithmetic.
+Contact cases join the corpus and `check_determinism.ps1`.
+
+**Error bound.**
+- **Separation.** After a stop, the true hull box (at the exact pivot and the rational rotation of `q₀`) is at least
+  1 mm from the surface hit, measured along the travel. Q covers every rounding listed above.
+- **Overshoot.** A stop leaves at most 2Q + 1 mm unused before contact: the inflation, the truncation and the clamp.
+- **Normals.** The plane normal of the hit triangle, or a separating axis from the box's edges and faces. It is
+  quantized to ppm, within 10⁻⁶ rad per axis of the exact geometry's direction.
+- **Rotation.** Conservative by δ: a turn can stop up to δ + Q mm short of the surface. For the C2 (R ≈ 60 m) at its
+  18 °/s yaw limit (0.0052 rad per tick), δ is about 314 mm per tick.
+
+**Cost.** Each ship with contact sweeps every triangle of its environment's two layers after an axis-aligned cull. A
+broad phase is left to F7, where routes cross whole stations. F4's test environments are small; the 1,000-ship cost
+measurement is taken without contact and reported separately with it.
+
+**Tests** (each through the world, and the corpus ones through the session):
+- a maximum-speed approach into a pad (19.9 m per tick) does not tunnel, stops 1 to 2Q + 1 mm short, and loses only
+  its normal velocity;
+- a grazing pass keeps its tangential speed;
+- rotating in place next to a wall stops turning before the box would touch, and turns freely away from it;
+- a hull-box centre offset from the pivot (a long ship yawing near a wall);
+- an environment on a translated content frame, against the same scene at the origin;
+- several simultaneous hits, resolved by the tie order;
+- an initial overlap: motion into the surface removed, motion out allowed;
+- an aperture open and closed (its initial state);
+- a ship in the root or a ship frame has no contact;
+- corpus `contact` and `contact-turn` cases in the toy session, whose content frame 1 carries the platform
+  environment.
+
+### Scope as approved (before the design)
 
 **In F4** (F0: generic anti-tunnelling):
 - a ship's hull against static environment geometry in its own parent frame;
