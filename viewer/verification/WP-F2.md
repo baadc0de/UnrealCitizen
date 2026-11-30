@@ -74,7 +74,7 @@ unseen, and a second fitted one is still detected.
 6. **Cross-target wording.** The exit check now says what is compared: decoding and re-encoding on both targets, with
    extraction on Windows at prep.
 
-**R5 under the brief's declared port assignment** (the reference values in the brief's §3, for the owner's approval):
+**R5 under the brief's declared port assignment** (the reference values in the brief's §3, approved by the owner as provisional on 2026-11-30, D21):
 
 ```
 CRUS_Starlifter_C2 R5 PosX: 159142146 N / 2339240.06 kg = 68.0316 m/s^2

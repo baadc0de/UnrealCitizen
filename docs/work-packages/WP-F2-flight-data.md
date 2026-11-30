@@ -110,15 +110,25 @@ did (`docs/pu/data-inventory.md` §1–2). It writes:
 - Per port, an independent reimplementation of N3's Appendix A join must give the section's thrusters: port, item,
   group, both capacities, flags and axes.
 
-## 3. Data-match reference (decision 4) — for the owner's approval before F4 runs
+## 3. Data-match reference (decision 4) — approved as provisional
 
-The reference is fixed here, before any flight model exists, from record fields alone. F4's model must reproduce it
-within the tolerances below.
+The reference is fixed here, before any flight model exists, from record fields alone. F4's reference model must
+pass the gating rows within the tolerances below; the provisional rows are measured and reported.
+
+**Approved as provisional (owner, 2026-11-30; D21).** Our own atmospheric model will replace the flight model, and
+game data may verify the networking core and the rules. *Working interpretation, reversible by the owner* (WP-F0
+decision 4):
+- The reference verifies the rules on Phase 1's reference model. It is not a fidelity target; the replacement gets its
+  own acceptance.
+- The gating rows (R1–R3, R7) gate F4 and the Phase 1 gate, because no unsourced assumption enters them: R1–R3 read
+  scalar fields, and R7's three components are equal for each ship (400), so the angular axis mapping below cannot
+  change it. A ship with unequal components would have a provisional R7.
+- The provisional rows (R4–R6) stay reported. No in-game capture is planned to promote them.
 
 **Rows.**
 - A row whose every assumption has a source record **gates**.
-- A row resting on an assumption with no source record is **provisional**. It is reported, not gating, until the
-  owner's in-game reference capture confirms it (§8, `sc-reference-capture`).
+- A row resting on an assumption with no source record is **provisional**: reported, not gating. An in-game capture
+  could promote it (§8, `sc-reference-capture`), but none is planned (above).
 
 **Frame and load.**
 - **Axes.** The records use CryEngine ship axes: X right, Y forward, Z up. The pack frame (contact sections, and so the
@@ -210,7 +220,10 @@ its backward figure is rule 1 alone: both are the rows an in-game capture most n
   - Tolerance: 2 mm/s ÷ Δt (one quantum of rounding at each end) plus 1 ppm of the reference (the fixed-point
     rounding of mass and thrust).
 - **Angular acceleration (R7):**
-  - Measurement: Δω / Δt from rest to the first tick at or above half the axis's R4 limit.
+  - Measurement: Δω / Δt over the first tick of full demand from rest (Δt = 1/60 s). The window does not depend on R4:
+    the smallest authored angular rate of any of the three ships, in either set and on any axis, is 18 °/s (the C2,
+    N3 §1), and R7 × one tick is 6.67 °/s. So no rate limit can bind inside the window, whichever set or axis mapping
+    applies.
   - Tolerance: 2 q_ω ÷ Δt plus 1 ppm of the reference.
 - Tolerances come from these resolutions alone, never from a run.
 
@@ -218,14 +231,15 @@ its backward figure is rule 1 alone: both are the rows an in-game capture most n
 
 | Assumption | Source record |
 |---|---|
-| Field order is axis order (record x, y, z → pack Y, X, Z) | the writer's frame conversion for geometry; for angular fields none: R4 provisional |
+| Field order is axis order (record x, y, z → pack Y, X, Z) | the writer's frame conversion for geometry; for angular fields none: R4 provisional; R7 unaffected while its three components are equal |
 | Port assignment (flag sign is force direction; `retro` pushes backward) | none: R5 and R6 provisional |
 | Profile choice | none: R5 provisional for the Gladius in any case |
 | Root mass | V, but the flight mass is not established: R5 and R6 provisional |
 | The minimum rule | declared |
 
-An in-game capture of each provisional quantity promotes its row to gating. It is recorded in this brief, with the
-capture's provenance.
+If the owner asks for one, an in-game capture can test a provisional row's assumption. A capture that confirms it
+promotes the row to gating. One that disagrees keeps the row provisional, and the reference is revised. Either way it
+is recorded in this brief, with the capture's provenance.
 
 ## Register (§4)
 
