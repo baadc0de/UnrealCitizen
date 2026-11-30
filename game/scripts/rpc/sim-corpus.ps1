@@ -1,5 +1,5 @@
 # WP-N1b, Replay gate (DLL half): the WP-N2 / WP-N5 corpus through ucsim.dll in the running game (/sim/corpus) against
-# uc-bot on Windows, line for line: the identities line, every "<case> <tick> <state> <receipts>" witness and the PASS
+# uc-bot on Windows, line for line: the identities line, every "<case> <tick> <state> <receipts> [<admissions>]" witness and the PASS
 # line (uc-bot's contact-pack report has no ABI path and is not compared). uc-bot is built as check_determinism.ps1
 # builds it (the canonical flags of docs/04-persistent-universe.md section 3), so its witnesses equal Arch's by WP-N2.
 # Starts UnrealCitizen (editor target, -game) unless -NoStart. Writes <OutDir>/corpus.json. Exit 1 on any difference.
@@ -27,7 +27,7 @@ try {
     $env:CARGO_TARGET_DIR = $old.Dir
 }
 if ($botExit -ne 0) { throw "uc-bot failed ($botExit)" }
-$witness = '^\S+ \d+ [0-9a-f]{64} [0-9a-f]{64}$'
+$witness = '^\S+ \d+ [0-9a-f]{64} [0-9a-f]{64}( [0-9a-f]{64})?$'
 $expected = @($bot[0]) + @($bot | Where-Object { $_ -cmatch $witness }) + @($bot | Where-Object { $_ -cmatch '^PASS ' })
 
 $p = $null

@@ -89,13 +89,16 @@ impl UcSession {
     pub fn simulation_pack(&self) -> Option<&uc_pack::Bundle> {
         self.pack.as_ref()
     }
-    pub(crate) fn new(config: UcConfig) -> Result<Box<Self>, u32> {
+    pub(crate) fn new(
+        config: UcConfig,
+        content: Arc<uc_rules::Content>,
+    ) -> Result<Box<Self>, u32> {
         let epoch = NEXT_EPOCH
             .try_update(SeqCst, SeqCst, |n| n.checked_add(1))
             .map_err(|_| UC_INVALID)?;
         let shared = Arc::new(Shared {
             start: Instant::now(),
-            host: Mutex::new(Host::new(config, epoch)),
+            host: Mutex::new(Host::new(config, content, epoch)),
             binding: crate::registrar::Binding::open(config)?,
             mode: config.mode,
             stopped: AtomicBool::new(false),

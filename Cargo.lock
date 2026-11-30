@@ -2049,6 +2049,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "cbindgen",
+ "serde_json",
  "uc-core",
  "uc-pack",
  "uc-protocol",

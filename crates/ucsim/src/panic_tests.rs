@@ -51,18 +51,23 @@ fn worker_unwind_is_terminal_and_survives_status_polling() {
 fn live_expiry_uses_the_sample_clock_at_admission_and_at_apply() {
     let mut cfg = UcConfig::toy();
     cfg.mode = UC_LIVE;
-    let mut h = Host::new(cfg, 1);
-    let c = UcCommand {
-        header: UcCommandHeader {
-            entity: 1,
-            source_seq: 1,
-            request_id: 1,
-            kind: UC_THRUST,
-            target_tick: 1,
-            sample_ns: 10,
-            ..UcCommand::toy().header
-        },
-        thrust: UcThrust { delta_vx_mm_s: 90 },
+    let mut h = Host::new(cfg, crate::toy::content(), 1);
+    let mut create = UcCommand::new(UC_CREATE, 1);
+    create.header.source_seq = 1;
+    create.header.request_id = 1;
+    create.header.target_tick = 1;
+    create.payload.raw = crate::host::create_words(UC_KIND_BODY, 0, 0, [0; 3], [60, 0, 0]);
+    assert_eq!(h.admit(create, 0).code, UC_ACCEPTED);
+    h.step(0).unwrap();
+    let mut c = UcCommand::new(UC_THRUST, 1);
+    c.header.generation = 1;
+    c.header.frame_epoch = 1;
+    c.header.source_seq = 2;
+    c.header.request_id = 2;
+    c.header.target_tick = 2;
+    c.header.sample_ns = 10;
+    c.payload.thrust = UcThrust {
+        delta_v_mm_s: [90, 0, 0],
     };
     let expired = c.header.sample_ns + UC_INPUT_LIFETIME_NS + 1;
     assert_eq!(h.admit(c, expired).code, UC_STALE);
@@ -71,5 +76,5 @@ fn live_expiry_uses_the_sample_clock_at_admission_and_at_apply() {
     let p = h.latest();
     assert_eq!(p.receipts[0].code, UC_STALE);
     assert!(p.events.is_empty());
-    assert_eq!(p.bodies[0].vx_mm_s, 60);
+    assert_eq!(p.entities[0].vel_mm_s, [60, 0, 0]);
 }

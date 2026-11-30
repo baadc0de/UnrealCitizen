@@ -418,8 +418,16 @@ just before its tick. It cannot express early admission, pending commands or ref
 - **Control.** A test submits the same commands through `uc_submit` and `uc_step` on an offline session and gets the
   corpus's rows.
 
-**Cases** (`crates/uc-conformance/corpus/cases.json`; actions `create`, `destroy`, `reframe`, `thrust` (three axes),
-`claim`, `release`):
+**Authoring (as built).** The cases are scripts in Rust (`crates/uc-conformance/src/scripts.rs`), which name entities by
+id and frames by their ship. A resolver drives a toy session through the ABI and fills in each command's fence, frame
+and sequence numbers from the latest publication, as a client would.
+- The result is one explicit log, `corpus/log.json`. Its `u64` values are decimal strings.
+- Every runner replays that log: `uc-conformance`, `uc-bot` (both targets) and the game's corpus runner.
+- A test keeps `log.json`, `perturbed.json` and `expected.json` equal to what the scripts and the rules produce.
+  `UC_REBASELINE=1` rewrites them for review.
+- `cases.json` is gone.
+
+**Cases** (actions `create`, `destroy`, `reframe`, `thrust` (three axes), `claim`, `release`):
 - **Many entities.** At least 64 ships and bodies, created and destroyed over the run. Ids are re-requested after
   destruction (generation advance), and concurrent minted creates run on lane 0. A churn case passes the live-entity
   limit in total creations.
@@ -438,8 +446,16 @@ just before its tick. It cannot express early admission, pending commands or ref
   - A same-tick requested-id create, then a command on it.
 - **Admission.** Duplicate, late, full, a new lane at the lane limit, and malformed commands are refused. Stale and
   unknown targets get terminal receipts.
-- **Identity.** A collision of a requested id with a live minted id; exhaustion at each limit (from a crafted
-  checkpoint); a denied create consuming nothing.
+- **Identity.** A collision of a requested id with a live minted id.
+- **Not in the corpus (as built).** These run as `uc-rules` tests over crafted registries (`crates/uc-rules/tests/world.rs`),
+  because the corpus starts from an empty session and a log of 65,536 creations would dwarf it:
+  - exhaustion at each limit;
+  - a denied create consuming nothing;
+  - churn past the live limit;
+  - identity slots through destroy, re-create and restore;
+  - the depth limit.
+
+  The lane limit is a `ucsim` unit test of admission.
 - **Test seat.** A claim, the holder destroyed and re-created, then a delayed release by the old incarnation: `STALE`
   (its claimant generation no longer matches).
 - **Checkpoint and restore** in the middle of each case. Pending commands and a non-zero seed are included. Hashes,
@@ -459,8 +475,10 @@ just before its tick. It cannot express early admission, pending commands or ref
 - `UCSimSession` and `UCSimSubsystem` read variable, id-ordered entity and frame arrays at v3.1 sizes. The checks for
   exactly two ordered bodies (`UCSimSubsystem.cpp`) become checks of id order, sample tick and count limits.
 - On resync the view is replaced whole.
-- The toy session's debug content: at session open the subsystem creates the two debug bodies with `Create` (minted
-  ids) and moves them as today. The debug actor draws every entity.
+- The toy session's debug content (as built): at session open the subsystem creates bodies 1 and 2 (moving at +60 and
+  −60 mm/s along X, as the old fixture's bodies did) and ship 3, whose test seat the bodies claim, under requested ids
+  (`UCSim::ToyContent`). The claims and releases of the old toy keep their outcomes. The debug actor draws bodies 1 and
+  2.
 - The corpus runner (`UCSimCorpus.cpp`) feeds v3 corpus commands.
 - RPC routes carry ids as decimal strings, both ways (`UCSimRpc.cpp`): JSON numbers lose `u64` ids above 2⁵³. A test
   round-trips an id with the high bit set.

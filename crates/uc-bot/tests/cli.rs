@@ -35,7 +35,7 @@ fn negative_control_exits_unsuccessfully_with_a_localized_difference() {
     assert_eq!(output.status.code(), Some(1));
     let message = String::from_utf8(output.stderr).unwrap();
     assert!(
-        message.contains("case=thrust tick=2 entity=2 field=vx_mm_s"),
+        message.contains("case=thrust tick=2 entity=2 field=vel_mm_s"),
         "{message}"
     );
 }

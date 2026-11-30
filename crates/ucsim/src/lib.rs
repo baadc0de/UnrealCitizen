@@ -6,7 +6,9 @@ mod host;
 mod records;
 pub mod registrar;
 mod session;
-pub use corpus::replay_log;
+mod toy;
+pub use corpus::{Witness, replay_log};
+pub use host::create_words;
 pub use records::*;
 pub use session::UcSession;
 
@@ -68,16 +70,93 @@ fn offline(session: *mut UcSession, f: impl FnOnce(&mut Host, &UcSession) -> Cal
     })
 }
 
+/// The published sizes of a record that may grow (WP-F1 §3); every other record has one, its v3.0 size.
+trait Sizes: Copy + Default {
+    const SIZES: &'static [u32];
+}
+macro_rules! v30 {
+    ($($t:ty),*) => {$( impl Sizes for $t { const SIZES: &'static [u32] = &[size_of::<$t>() as u32]; } )*};
+}
+v30!(
+    UcConfig, UcCursor, UcGrantCommand, UcSeatSpec, UcStatus, UcSchedule, UcGrantView, UcGrantAdmission,
+    UcSendSample, UcReceipt, UcFrame, UcEntityView, UcEvent, UcTombstone
+);
+impl Sizes for UcBuffers {
+    const SIZES: &'static [u32] = &[UC_BUFFERS_SIZE_V3_0, UC_BUFFERS_SIZE_V3_1];
+}
+impl Sizes for UcPublication {
+    const SIZES: &'static [u32] = &[UC_PUBLICATION_SIZE_V3_0, UC_PUBLICATION_SIZE_V3_1];
+}
+/// The largest published size not above `size` (the selected prefix), if any.
+fn prefix(sizes: &[u32], size: u32) -> Option<u32> {
+    sizes.iter().copied().filter(|&s| s <= size).max()
+}
+
 // Pointers must refer to aligned, disjoint storage live for this call, as specified in ucsim.h.
-unsafe fn record<T: Copy>(p: *const T) -> Result<T, u32> {
-    if p.is_null() {
+/// An input record under the extension rule: a published size, or larger with a zero tail; fields beyond the caller's
+/// size read as zero. Returns the record and the selected prefix.
+unsafe fn record_sized<T: Sizes>(p: *const T) -> Result<(T, u32), u32> {
+    if p.is_null() || !(p as usize).is_multiple_of(align_of::<T>()) {
         return Err(UC_INVALID);
     }
-    let [size, version] = unsafe { p.cast::<[u32; 2]>().read_unaligned() };
-    if size != size_of::<T>() as u32 || version != UC_ABI_VERSION {
-        return Err(UC_INCOMPATIBLE);
+    let [size, version] = unsafe { p.cast::<[u32; 2]>().read() };
+    if version != UC_ABI_VERSION {
+        return Err(UC_INVALID);
     }
-    Ok(unsafe { p.read() })
+    let own = size_of::<T>() as u32;
+    let selected = if T::SIZES.contains(&size) {
+        size
+    } else if size > own {
+        let tail = unsafe { std::slice::from_raw_parts(p.cast::<u8>().add(own as usize), (size - own) as usize) };
+        if tail.iter().any(|&b| b != 0) {
+            return Err(UC_INVALID);
+        }
+        own
+    } else {
+        return Err(UC_INVALID);
+    };
+    let mut value = T::default();
+    unsafe {
+        ptr::copy_nonoverlapping(p.cast::<u8>(), (&raw mut value).cast::<u8>(), selected as usize);
+    }
+    Ok((value, selected))
+}
+unsafe fn record<T: Sizes>(p: *const T) -> Result<T, u32> {
+    Ok(unsafe { record_sized(p)? }.0)
+}
+/// An output record under the extension rule: the caller's `size` (at least the v3.0 size) bounds the write; the
+/// largest published prefix that fits is copied, the rest of the caller's size zeroed, and `size` set to the prefix.
+unsafe fn write_record<T: Sizes>(p: *mut T, v: T) -> CallResult {
+    if p.is_null() || !(p as usize).is_multiple_of(align_of::<T>()) {
+        return Err(UC_INVALID);
+    }
+    let size = unsafe { p.cast::<u32>().read() };
+    let selected = prefix(T::SIZES, size).ok_or(UC_INVALID)?;
+    unsafe { place(p.cast::<u8>(), size, selected, v) };
+    Ok(())
+}
+/// Copy `selected` bytes of `v`, zero to `extent`, and stamp the record's `size` with `selected`.
+unsafe fn place<T: Copy>(at: *mut u8, extent: u32, selected: u32, v: T) {
+    unsafe {
+        ptr::copy_nonoverlapping((&raw const v).cast::<u8>(), at, selected as usize);
+        ptr::write_bytes(at.add(selected as usize), 0, (extent - selected) as usize);
+        at.cast::<u32>().write(selected);
+    }
+}
+/// Check a strided output array: aligned base, stride a multiple of 8 and at least the v3.0 size.
+fn strided<T: Sizes>(p: *mut T, stride: u32, n: u32) -> CallResult {
+    output(p, n)?;
+    if stride % 8 != 0 || stride < T::SIZES[0] || (!p.is_null() && !(p as usize).is_multiple_of(8)) {
+        return Err(UC_INVALID);
+    }
+    Ok(())
+}
+/// Write elements at `stride`, each as an output record of that extent.
+unsafe fn write_strided<T: Sizes>(p: *mut T, stride: u32, values: &[T]) {
+    let selected = prefix(T::SIZES, stride).expect("strides are checked first");
+    for (i, v) in values.iter().enumerate() {
+        unsafe { place(p.cast::<u8>().add(i * stride as usize), stride, selected, *v) };
+    }
 }
 unsafe fn input<'a, T>(p: *const T, n: u32) -> Result<&'a [T], u32> {
     if n == 0 {
@@ -145,7 +224,7 @@ pub struct UcApi {
     pub diagnostics: unsafe extern "C" fn(session: *mut UcSession, out: *mut UcSendSample) -> u32,
     pub run_corpus: unsafe extern "C" fn(
         session: *mut UcSession,
-        commands: *const UcCommand,
+        commands: *const UcCorpusCommand,
         count: u32,
         ticks: u32,
         out: *mut UcCorpusTick,
@@ -180,6 +259,8 @@ pub struct UcApi {
     pub schedule: unsafe extern "C" fn(session: *mut UcSession, out: *mut UcSchedule) -> u32,
     pub registrar_seats:
         unsafe extern "C" fn(token: u64, seats: *const UcSeatSpec, count: u32) -> u32,
+    pub lane_receipt:
+        unsafe extern "C" fn(session: *mut UcSession, lane: u64, out: *mut UcReceipt) -> u32,
 }
 
 /// Negotiate UC_ABI_VERSION. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
@@ -218,7 +299,9 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
                 | UC_CAP_RENEW
                 | UC_CAP_SEAT_CATALOG
                 | UC_CAP_SET
-                | UC_CAP_LIFT,
+                | UC_CAP_LIFT
+                | UC_CAP_REGISTRY
+                | UC_CAP_TOMBSTONES,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,
@@ -239,6 +322,7 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
             create_with_pack: uc_create_with_pack,
             schedule: uc_schedule,
             registrar_seats: uc_registrar_seats,
+            lane_receipt: uc_lane_receipt,
         };
         unsafe {
             ptr::copy_nonoverlapping((&raw const api).cast::<u8>(), out.cast::<u8>(), size);
@@ -279,8 +363,24 @@ fn create_session(
     if !matches!(cfg.mode, UC_OFFLINE | UC_LIVE) {
         return Err(UC_UNSUPPORTED);
     }
-    let mut session = UcSession::new(cfg)?;
-    session.pack = content.map(|(p, _)| p);
+    // The ruleset's required sections are checked before any session exists (WP-F1 §1 "Content").
+    let (rules_content, pack) = match content {
+        None => (toy::content(), None),
+        Some((bundle, digest)) => (
+            std::sync::Arc::new(
+                uc_rules::Content::new(
+                    bundle.clone(),
+                    *digest.as_bytes(),
+                    &uc_rules::Requirements::rules(),
+                    Vec::new(),
+                )
+                .map_err(|_| UC_INCOMPATIBLE)?,
+            ),
+            Some(bundle),
+        ),
+    };
+    let mut session = UcSession::new(cfg, rules_content)?;
+    session.pack = pack;
     Ok(session)
 }
 
@@ -365,29 +465,52 @@ pub unsafe extern "C" fn uc_read(
     let mut result = UC_OK;
     let rc = session_call(session, Access::Read, |session_ref| unsafe {
         output(out, 1)?;
+        if !(out as usize).is_multiple_of(align_of::<UcPublication>()) {
+            return Err(UC_INVALID);
+        }
         let cursor = record(since)?;
-        let buffers_view = record(buffers)?;
+        let (b, buffers_prefix) = record_sized(buffers)?;
+        let out_prefix = prefix(UcPublication::SIZES, out.cast::<u32>().read()).ok_or(UC_INVALID)?;
+        // An optional array is used when both selected prefixes cover it; one without the other is invalid.
+        let tombstones = match (
+            buffers_prefix >= UC_BUFFERS_SIZE_V3_1,
+            out_prefix >= UC_PUBLICATION_SIZE_V3_1,
+        ) {
+            (true, true) => true,
+            (false, false) => false,
+            _ => return Err(UC_INVALID),
+        };
         let (code, p) = session_ref.shared.lock()?.read(cursor)?;
         let mut header = p.header;
-        if buffers_view.frame_capacity < header.frame_count
-            || buffers_view.entity_capacity < header.entity_count
-            || buffers_view.receipt_capacity < header.receipt_count
-            || buffers_view.event_capacity < header.event_count
+        if !tombstones {
+            header.tombstone_count = 0;
+        }
+        if b.frame_capacity < header.frame_count
+            || b.entity_capacity < header.entity_count
+            || b.receipt_capacity < header.receipt_count
+            || b.event_capacity < header.event_count
+            || (tombstones && b.tombstone_capacity < header.tombstone_count)
         {
             header.cursor = cursor;
-            out.write(header);
+            write_record(out, header)?;
             return Err(UC_TOO_SMALL);
         }
-        // Check every pointer before the first copy, including the last event buffer.
-        output(buffers_view.frames, header.frame_count)?;
-        output(buffers_view.entities, header.entity_count)?;
-        output(buffers_view.receipts, header.receipt_count)?;
-        output(buffers_view.events, header.event_count)?;
-        buffers_view.frames.write(p.frame);
-        copy(buffers_view.entities, &p.bodies);
-        copy(buffers_view.receipts, &p.receipts);
-        copy(buffers_view.events, &p.events);
-        out.write(header);
+        // Check every pointer and stride before the first copy.
+        strided(b.frames, b.frame_stride, header.frame_count)?;
+        strided(b.entities, b.entity_stride, header.entity_count)?;
+        strided(b.receipts, b.receipt_stride, header.receipt_count)?;
+        strided(b.events, b.event_stride, header.event_count)?;
+        if tombstones {
+            strided(b.tombstones, b.tombstone_stride, header.tombstone_count)?;
+        }
+        write_strided(b.frames, b.frame_stride, &p.frames);
+        write_strided(b.entities, b.entity_stride, &p.entities);
+        write_strided(b.receipts, b.receipt_stride, &p.receipts);
+        write_strided(b.events, b.event_stride, &p.events);
+        if tombstones {
+            write_strided(b.tombstones, b.tombstone_stride, &p.tombstones);
+        }
+        write_record(out, header)?;
         result = code;
         Ok(())
     });
@@ -410,7 +533,7 @@ pub unsafe extern "C" fn uc_status(session: *mut UcSession, out: *mut UcStatus) 
             Err(std::sync::TryLockError::WouldBlock) => return Err(UC_BUSY),
         };
         let now = shared.now();
-        write(
+        write_record(
             out,
             UcStatus {
                 mode: shared.mode,
@@ -447,7 +570,7 @@ pub unsafe extern "C" fn uc_schedule(session: *mut UcSession, out: *mut UcSchedu
         let host = shared.lock()?;
         let live = shared.mode == UC_LIVE;
         let pick = |v: &std::sync::atomic::AtomicU64| if live { v.load(SeqCst) } else { 0 };
-        write(
+        write_record(
             out,
             UcSchedule {
                 sealed_tick: host.tick,
@@ -572,21 +695,23 @@ pub unsafe extern "C" fn uc_restore(session: *mut UcSession, bytes: *const u8, l
 pub unsafe extern "C" fn uc_diagnostics(session: *mut UcSession, out: *mut UcSendSample) -> u32 {
     session_call(session, Access::Mutate, |session_ref| unsafe {
         output(out, 1)?;
-        write(out, session_ref.sample()?)
+        write_record(out, session_ref.sample()?)
     })
 }
 
-/// Run an ordered input log from an offline session with an empty queue. Records must be admissible in nondecreasing target tick order. Output requires one row per tick. An invalid log advances nothing.
+/// Run a corpus log from an offline session through the live admission path (WP-F1 §5): each command is submitted
+/// after its admit_after tick is sealed; refused admissions are witnessed, not errors. admit_after must not decrease
+/// and lie within the run. Output requires one row per tick.
 ///
 /// # Safety
 /// Use a live handle from `uc_create`. No caller may destroy it during this call.
 /// For nonzero `count`, `commands` must be aligned and readable for `count`
-/// initialized commands throughout the call. For nonzero `capacity`, `out` must
+/// initialized corpus commands throughout the call. For nonzero `capacity`, `out` must
 /// be a separate, aligned, exclusively writable array of `capacity` tick records.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_run_corpus(
     session: *mut UcSession,
-    commands: *const UcCommand,
+    commands: *const UcCorpusCommand,
     count: u32,
     ticks: u32,
     out: *mut UcCorpusTick,
@@ -601,18 +726,36 @@ pub unsafe extern "C" fn uc_run_corpus(
         }
         output(out, ticks)?;
         let commands = input(commands, count)?;
-        corpus::validate(host, commands, ticks)?;
         let mut index = 0;
-        corpus::run_validated(
+        corpus::run(
             host,
             commands,
             ticks,
             |_| session_ref.shared.now(),
-            |_, row| {
-                out.add(index).write(row);
+            |_, w| {
+                out.add(index).write(w.row);
                 index += 1;
             },
         )
+    })
+}
+
+/// The lane's latest terminal receipt (WP-F1 §3 recovery). UC_NO_DATA when the lane has none yet.
+///
+/// # Safety
+/// Use a live handle from `uc_create`. No caller may destroy it during this call. `out` must point to aligned storage
+/// for one UcReceipt whose size field is set.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_lane_receipt(session: *mut UcSession, lane: u64, out: *mut UcReceipt) -> u32 {
+    session_call(session, Access::Read, |session_ref| unsafe {
+        output(out, 1)?;
+        let host = session_ref.shared.lock()?;
+        let receipt = host
+            .lanes
+            .get(&lane)
+            .and_then(|l| l.receipt)
+            .ok_or(UC_NO_DATA)?;
+        write_record(out, receipt)
     })
 }
 
@@ -691,7 +834,7 @@ pub unsafe extern "C" fn uc_grant_submit(
         let request = registrar::decode(b.actor, record(command)?)?;
         let _host = s.shared.lock()?;
         s.shared.active()?;
-        write(out, b.registrar.submit(request)?)
+        write_record(out, b.registrar.submit(request)?)
     })
 }
 
@@ -710,7 +853,7 @@ pub unsafe extern "C" fn uc_grant_read(
 ) -> u32 {
     session_call(session, Access::Read, |s| unsafe {
         let b = s.shared.binding.as_ref().ok_or(UC_UNSUPPORTED)?;
-        write(
+        write_record(
             out,
             b.registrar
                 .observe(registrar::target(kind, resource)?, actor, request_id)?,
@@ -718,31 +861,48 @@ pub unsafe extern "C" fn uc_grant_read(
     })
 }
 
-// ABI v2 is defined for 64-bit targets. Keep both sides of the boundary pinned.
+// ABI v3 is defined for 64-bit targets. Keep both sides of the boundary pinned (WP-F1 §3 layout table).
 const _: () = {
+    use std::mem::offset_of;
     assert!(size_of::<UcConfig>() == 128);
     assert!(size_of::<UcSeatSpec>() == 32);
     assert!(size_of::<UcGrantCommand>() == 48);
     assert!(size_of::<UcGrantAdmission>() == 56);
     assert!(size_of::<UcGrantView>() == 136);
     assert!(size_of::<UcCommandHeader>() == 80);
-    assert!(size_of::<UcThrust>() == 8);
-    assert!(size_of::<UcCommand>() == 88);
+    assert!(size_of::<UcThrust>() == 24);
+    assert!(size_of::<UcCreate>() == 64);
+    assert!(size_of::<UcPayload>() == 96);
+    assert!(size_of::<UcCommand>() == 176);
+    assert!(offset_of!(UcCommand, payload) == 80);
+    assert!(offset_of!(UcCreate, pos_mm) == 16 && offset_of!(UcCreate, vel_mm_s) == 40);
     assert!(size_of::<UcAdmission>() == 48);
     assert!(size_of::<UcCursor>() == 32);
-    assert!(size_of::<UcFrame>() == 24);
-    assert!(size_of::<UcEntityView>() == 72);
-    assert!(size_of::<UcReceipt>() == 40);
+    assert!(size_of::<UcFrame>() == 104);
+    assert!(offset_of!(UcFrame, owner) == 24 && offset_of!(UcFrame, pos_mm) == 40);
+    assert!(offset_of!(UcFrame, sub_mm) == 64 && offset_of!(UcFrame, orientation) == 88);
+    assert!(size_of::<UcEntityView>() == 192);
+    assert!(offset_of!(UcEntityView, entity) == 16 && offset_of!(UcEntityView, content) == 48);
+    assert!(offset_of!(UcEntityView, pos_mm) == 56 && offset_of!(UcEntityView, sub_mm) == 80);
+    assert!(offset_of!(UcEntityView, vel_mm_s) == 104 && offset_of!(UcEntityView, orientation) == 128);
+    assert!(offset_of!(UcEntityView, angular_velocity) == 144 && offset_of!(UcEntityView, seat_holder) == 168);
+    assert!(offset_of!(UcEntityView, sample_tick) == 184);
+    assert!(size_of::<UcReceipt>() == 56);
+    assert!(offset_of!(UcReceipt, lane) == 16 && offset_of!(UcReceipt, result) == 48);
     assert!(size_of::<UcEvent>() == 64);
-    assert!(size_of::<UcPublication>() == 112);
-    assert!(size_of::<UcBuffers>() == 56);
+    assert!(size_of::<UcTombstone>() == 32);
+    assert!(size_of::<UcPublication>() == UC_PUBLICATION_SIZE_V3_1 as usize);
+    assert!(offset_of!(UcPublication, tombstone_count) == UC_PUBLICATION_SIZE_V3_0 as usize);
+    assert!(size_of::<UcBuffers>() == UC_BUFFERS_SIZE_V3_1 as usize);
+    assert!(offset_of!(UcBuffers, tombstones) == UC_BUFFERS_SIZE_V3_0 as usize);
     assert!(size_of::<UcStatus>() == 72);
     assert!(size_of::<UcSendSample>() == 32);
-    assert!(size_of::<UcCorpusTick>() == 80);
-    assert!(size_of::<UcApi>() == 296);
+    assert!(size_of::<UcCorpusTick>() == 112);
+    assert!(size_of::<UcCorpusCommand>() == 184);
+    assert!(size_of::<UcApi>() == 304);
     assert!(size_of::<UcSchedule>() == 72);
-    assert!(std::mem::offset_of!(UcApi, create) == 144);
-    assert!(std::mem::offset_of!(UcCommandHeader, entity) == 16);
+    assert!(offset_of!(UcApi, create) == 144);
+    assert!(offset_of!(UcCommandHeader, entity) == 16);
 };
 
 #[cfg(test)]

@@ -1,68 +1,116 @@
-//! The checked-in toy input logs and per-tick witnesses for both replay targets.
+//! The checked-in corpus logs and per-tick witnesses for both replay targets (WP-N2; v3 since WP-F1).
+//!
+//! The cases are authored in Rust (`scripts`) and resolved into one explicit command log (`corpus/log.json`): fences,
+//! frames and sequence numbers are filled in as a client would fill them from its latest publication. Every runner
+//! (this crate, `uc-bot`, the game's corpus runner) replays that log through the live admission path, and
+//! `corpus/expected.json` holds the reviewed witnesses. A test keeps both files equal to what the scripts produce;
+//! `UC_REBASELINE=1 cargo test -p uc-conformance --lib corpus_files` rewrites them for review.
 #[cfg(test)]
 mod abi_tests;
 pub mod arbitration;
 mod compare;
 pub mod contact;
 pub mod gate;
+pub mod scripts;
 pub use compare::compare;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use uc_core::executor::TICK_NANOS;
-use ucsim::{UC_CLAIM, UC_RELEASE, UC_THRUST, UcCommand, UcConfig};
+use ucsim::{UcCommand, UcCommandHeader, UcConfig, UcCorpusCommand, UcPayload};
 
 pub const BUILD: &str = env!("UC_BUILD");
 pub const FLAGS: &str = env!("UC_FLAGS");
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Case {
-    pub name: String,
-    ticks: u32,
-    pub restore_after: Option<u32>,
-    commands: Vec<Command>,
+/// A `u64` written as a decimal string: JSON numbers lose ids above 2^53 in most readers (the game's among them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Id(pub u64);
+impl Serialize for Id {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0.to_string())
+    }
 }
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Command {
-    tick: u64,
-    entity: u64,
-    request: u64,
-    action: Action,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Action {
-    Thrust(i64),
-    Claim,
-    Release,
-}
-
-impl Command {
-    fn to_abi(&self) -> UcCommand {
-        let mut command = UcCommand::toy();
-        command.header.kind = match self.action {
-            Action::Thrust(value) => {
-                command.thrust.delta_vx_mm_s = value;
-                UC_THRUST
-            }
-            Action::Claim => UC_CLAIM,
-            Action::Release => UC_RELEASE,
-        };
-        command.header.target_tick = self.tick;
-        command.header.entity = self.entity;
-        command.header.request_id = self.request;
-        command.header.source_seq = self.request;
-        command
+impl<'de> Deserialize<'de> for Id {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d)?
+            .parse()
+            .map(Id)
+            .map_err(serde::de::Error::custom)
     }
 }
 
-pub fn cases() -> Vec<Case> {
-    serde_json::from_str(include_str!("../corpus/cases.json")).expect("valid corpus logs")
+/// One explicit command of the log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Command {
+    pub admit_after: u64,
+    pub kind: u32,
+    pub lane: Id,
+    pub generation: Id,
+    pub frame: u32,
+    pub frame_epoch: Id,
+    pub seq: Id,
+    pub request: Id,
+    pub target_tick: u64,
+    pub payload: [Id; 12],
+    /// A raw size or version for malformed-record cases; absent means the v3 command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+}
+impl Command {
+    pub fn to_abi(&self) -> UcCorpusCommand {
+        let mut c = UcCommand::new(self.kind, self.lane.0);
+        c.header = UcCommandHeader {
+            generation: self.generation.0,
+            frame: self.frame,
+            frame_epoch: self.frame_epoch.0,
+            source_seq: self.seq.0,
+            request_id: self.request.0,
+            target_tick: self.target_tick,
+            version: self.version.unwrap_or(c.header.version),
+            ..c.header
+        };
+        c.payload = UcPayload {
+            raw: self.payload.map(|w| w.0),
+        };
+        UcCorpusCommand {
+            admit_after: self.admit_after,
+            command: c,
+        }
+    }
+    pub fn from_abi(c: &UcCorpusCommand) -> Self {
+        let h = c.command.header;
+        Self {
+            admit_after: c.admit_after,
+            kind: h.kind,
+            lane: Id(h.entity),
+            generation: Id(h.generation),
+            frame: h.frame,
+            frame_epoch: Id(h.frame_epoch),
+            seq: Id(h.source_seq),
+            request: Id(h.request_id),
+            target_tick: h.target_tick,
+            payload: c.command.payload.words().map(Id),
+            version: (h.version != ucsim::UC_ABI_VERSION).then_some(h.version),
+        }
+    }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Case {
+    pub name: String,
+    pub ticks: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_after: Option<u32>,
+    pub commands: Vec<Command>,
+}
+
+/// The resolved log, as checked in.
+pub fn cases() -> Vec<Case> {
+    serde_json::from_str(include_str!("../corpus/log.json")).expect("valid corpus log")
+}
+
+/// The negative control: a case whose input differs from its witnessed namesake.
 pub fn perturbed() -> Case {
     serde_json::from_str(include_str!("../corpus/perturbed.json")).expect("valid negative control")
 }
@@ -71,7 +119,7 @@ pub fn expected() -> BTreeMap<String, Vec<Tick>> {
     serde_json::from_str(include_str!("../corpus/expected.json")).expect("valid corpus witnesses")
 }
 
-fn hex(bytes: [u8; 32]) -> String {
+pub(crate) fn hex(bytes: [u8; 32]) -> String {
     blake3::Hash::from_bytes(bytes).to_hex().to_string()
 }
 
@@ -85,32 +133,50 @@ pub fn identities() -> String {
     )
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tick {
     pub tick: u64,
-    pub bodies: Vec<Body>,
+    pub entities: Vec<Entity>,
+    pub admissions: Vec<Admission>,
     pub receipts: Vec<Receipt>,
     pub state_hash: String,
     pub receipt_hash: String,
+    pub admission_hash: String,
 }
 
-#[derive(Clone, Deserialize)]
+/// The canonical entity fields, including the exact position (`floor` millimetres and sixtieths).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Body {
-    pub entity: u64,
-    pub x_mm: i64,
-    pub vx_mm_s: i64,
-    pub remainder: i64,
-    pub seat_owner: u64,
+pub struct Entity {
+    pub entity: Id,
+    pub generation: u32,
+    pub kind: u32,
+    pub frame: u32,
+    pub membership: Id,
+    pub pos_mm: [i64; 3],
+    pub sub_mm: [i64; 3],
+    pub vel_mm_s: [i64; 3],
+    pub seat_holder: Id,
+    pub seat_holder_generation: u32,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Admission {
+    pub lane: Id,
+    pub request: Id,
+    pub code: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Receipt {
-    pub entity: u64,
-    pub request_id: u64,
+    pub lane: Id,
+    pub request: Id,
     pub tick: u64,
+    pub generation: Id,
+    pub result: Id,
     pub code: u32,
 }
 
@@ -122,30 +188,53 @@ pub fn replay(case: &Case) -> Result<Vec<Tick>, String> {
         case.ticks,
         case.restore_after,
         |tick| tick * TICK_NANOS,
-        |row, states, receipts| {
+        |w| {
             ticks.push(Tick {
-                tick: row.tick,
-                bodies: states
+                tick: w.row.tick,
+                entities: w
+                    .world
+                    .entities()
                     .iter()
-                    .map(|(id, b)| Body {
-                        entity: id.0,
-                        x_mm: b.x_mm,
-                        vx_mm_s: b.vx_mm_s,
-                        remainder: b.remainder,
-                        seat_owner: b.seat_owner,
+                    .map(|(id, e)| {
+                        let seat = e.ship.as_ref().map(|s| s.seat).unwrap_or(uc_rules::Holder::VACANT);
+                        Entity {
+                            entity: Id(id.0),
+                            generation: e.generation,
+                            kind: e.kind.code(),
+                            frame: e.frame,
+                            membership: Id(e.membership),
+                            pos_mm: uc_rules::position::mm(e.pos),
+                            sub_mm: uc_rules::position::sub_mm(e.pos),
+                            vel_mm_s: e.vel,
+                            seat_holder: Id(seat.id.0),
+                            seat_holder_generation: seat.generation,
+                        }
                     })
                     .collect(),
-                receipts: receipts
+                admissions: w
+                    .admissions
+                    .iter()
+                    .map(|a| Admission {
+                        lane: Id(a.entity),
+                        request: Id(a.request_id),
+                        code: a.code,
+                    })
+                    .collect(),
+                receipts: w
+                    .receipts
                     .iter()
                     .map(|r| Receipt {
-                        entity: r.entity,
-                        request_id: r.request_id,
+                        lane: Id(r.lane),
+                        request: Id(r.request_id),
                         tick: r.tick,
+                        generation: Id(r.generation),
+                        result: Id(r.result),
                         code: r.code,
                     })
                     .collect(),
-                state_hash: hex(row.state_hash),
-                receipt_hash: hex(row.receipt_hash),
+                state_hash: hex(w.row.state_hash),
+                receipt_hash: hex(w.row.receipt_hash),
+                admission_hash: hex(w.row.admission_hash),
             });
         },
     )
@@ -156,4 +245,49 @@ pub fn replay(case: &Case) -> Result<Vec<Tick>, String> {
         )
     })?;
     Ok(ticks)
+}
+
+/// Serialize a corpus file: one case or row per line inside the array, so a review diff names what changed.
+pub fn to_lines<T: Serialize>(items: impl IntoIterator<Item = T>) -> String {
+    let lines: Vec<String> = items
+        .into_iter()
+        .map(|i| serde_json::to_string(&i).expect("serializable"))
+        .collect();
+    format!("[\n{}\n]\n", lines.join(",\n"))
+}
+
+#[cfg(test)]
+mod corpus_files {
+    use super::*;
+
+    fn check_or_write(path: &str, text: &str) {
+        let full = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        if std::env::var_os("UC_REBASELINE").is_some() {
+            std::fs::write(&full, text).unwrap();
+        } else {
+            let checked_in = std::fs::read_to_string(&full).unwrap().replace("\r\n", "\n");
+            assert!(checked_in == text, "{path} differs from the scripts; rebaseline and review");
+        }
+    }
+
+    /// The checked-in log and witnesses are exactly what the scripts and the rules produce.
+    #[test]
+    fn corpus_files() {
+        let cases = scripts::resolve_all();
+        check_or_write("corpus/log.json", &to_lines(&cases));
+        check_or_write("corpus/perturbed.json", &(serde_json::to_string(&scripts::perturbed()).unwrap() + "\n"));
+        let mut expected = BTreeMap::new();
+        for case in &cases {
+            expected.insert(case.name.clone(), replay(case).unwrap());
+        }
+        // One witness row per line, cases in name order.
+        let cases: Vec<String> = expected
+            .iter()
+            .map(|(name, rows)| {
+                let rows: Vec<String> = rows.iter().map(|r| serde_json::to_string(r).unwrap()).collect();
+                format!("{}: [\n{}\n]", serde_json::to_string(name).unwrap(), rows.join(",\n"))
+            })
+            .collect();
+        check_or_write("corpus/expected.json", &format!("{{\n{}\n}}\n", cases.join(",\n")));
+    }
 }

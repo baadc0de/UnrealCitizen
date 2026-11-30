@@ -40,15 +40,16 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimApiTest, "UnrealCitizen.Sim.Api", Flags)
 bool FUCSimApiTest::RunTest(const FString&)
 {
     const UcApi* A = UCSim::Api();
-    if (!TestNotNull(TEXT("ABI v2 negotiated"), A)) return false;
+    if (!TestNotNull(TEXT("ABI v3 negotiated"), A)) return false;
     TestEqual(TEXT("version"), A->version, uint32(UC_ABI_VERSION));
     TestEqual(TEXT("whole table copied"), A->size, uint32(sizeof(UcApi)));
-    for (const uint64 Cap : {uint64(UC_CAP_OFFLINE), uint64(UC_CAP_LIVE), uint64(UC_CAP_LOOPBACK), uint64(UC_CAP_CORPUS)})
+    for (const uint64 Cap : {uint64(UC_CAP_OFFLINE), uint64(UC_CAP_LIVE), uint64(UC_CAP_LOOPBACK), uint64(UC_CAP_CORPUS), uint64(UC_CAP_REGISTRY),
+                             uint64(UC_CAP_TOMBSTONES)})
         TestTrue(FString::Printf(TEXT("capability 0x%llx"), (unsigned long long)Cap), (A->capabilities & Cap) != 0);
     TestEqual(TEXT("toy config record"), A->toy_config.size, uint32(sizeof(UcConfig)));
-    // An unknown major is refused before any record is exchanged.
+    // An older major (the v2 game) is refused before any record is exchanged.
     UcApi Other;
-    TestEqual(TEXT("major 1 refused"), uc_get_api(1, sizeof(Other), &Other), uint32(UC_INCOMPATIBLE));
+    TestEqual(TEXT("major 2 refused"), uc_get_api(2, sizeof(Other), &Other), uint32(UC_INCOMPATIBLE));
     // A config with another rules digest is refused at creation.
     UcConfig Bad = UCSim::ToyConfig(UC_OFFLINE);
     Bad.rules_digest[0] ^= 1;
@@ -70,6 +71,13 @@ bool FUCSimLiveTest::RunTest(const FString&)
     // The scheduler ticks without being asked: 60 Hz for a quarter of a second.
     const uint64 Tick = WaitTicks(*S, 12);
     TestTrue(FString::Printf(TEXT("ticked on its own (%llu)"), (unsigned long long)Tick), Tick >= 12);
+    // The registry starts empty: create the toy content a few ticks ahead.
+    {
+        TArray<UcAdmission> Toy;
+        TestEqual(TEXT("toy content submitted"), S->Submit(UCSim::ToyContent(Tick + 4), Toy), uint32(UC_OK));
+        for (const UcAdmission& T : Toy) TestEqual(TEXT("toy content admitted"), T.code, uint32(UC_ACCEPTED));
+        WaitTicks(*S, Tick + 5);
+    }
     TestTrue(TEXT("clock estimate within 5 ms"), [&] {
         UcStatus St;
         const uint64 Mine = S->NowNs();
@@ -92,8 +100,8 @@ bool FUCSimLiveTest::RunTest(const FString&)
         TestEqual(TEXT("successor"), Rc, uint32(UC_OK));
         TestEqual(TEXT("next serial"), P.Header.cursor.serial, C.serial + 1);
         TestEqual(TEXT("next tick"), P.Header.tick, LastTick + 1);
-        TestEqual(TEXT("two bodies"), P.Entities.Num(), 2);
-        TestEqual(TEXT("entity sampled at the tick"), P.Entities[0].sample_tick, P.Header.tick);
+        TestEqual(TEXT("the toy content"), P.Entities.Num(), 3);
+        if (P.Entities.Num() > 0) TestEqual(TEXT("entity sampled at the tick"), P.Entities[0].sample_tick, P.Header.tick);
         C = P.Header.cursor;
         LastTick = P.Header.tick;
         ++Walked;
@@ -101,7 +109,7 @@ bool FUCSimLiveTest::RunTest(const FString&)
     TestEqual(TEXT("walked ten publications"), Walked, 10);
     // A thrust for the next tick is admitted now and applied at its tick.
     const uint64 Target = LastTick + 3;
-    const UcCommand Cmd = UCSim::Command(UC_THRUST, 1, 1, 1, Target, 40, S->NowNs());
+    const UcCommand Cmd = UCSim::Command(UC_THRUST, 1, 2, 2, Target, 40, S->NowNs());
     TArray<UcAdmission> A;
     TestEqual(TEXT("submit"), S->Submit(TConstArrayView<UcCommand>(&Cmd, 1), A), uint32(UC_OK));
     TestEqual(TEXT("accepted"), A[0].code, uint32(UC_ACCEPTED));
@@ -116,7 +124,7 @@ bool FUCSimLiveTest::RunTest(const FString&)
         }
         C = P.Header.cursor;
         for (const UcReceipt& R : P.Receipts)
-            if (R.entity == 1 && R.request_id == 1)
+            if (R.lane == 1 && R.request_id == 2)
             {
                 TestEqual(TEXT("applied"), R.code, uint32(UC_APPLIED));
                 TestEqual(TEXT("at its tick"), R.tick, Target);
@@ -174,15 +182,20 @@ bool FUCSimReadTest::RunTest(const FString&)
     FUCSimPublication P;
     TestEqual(TEXT("fresh read"), A->Read(UCSim::FreshCursor(), P), uint32(UC_OK));
     TestTrue(TEXT("grew"), A->Grown > 0);
-    TestEqual(TEXT("baseline rows"), P.Entities.Num(), 2);
+    TestEqual(TEXT("an empty registry"), P.Entities.Num(), 0);
+    TestEqual(TEXT("the root frame"), P.Frames.Num(), 1);
     TestEqual(TEXT("tick zero"), P.Header.tick, uint64(0));
-    // Claims make receipts and events.
-    const UcCommand Claims[2] = {UCSim::Command(UC_CLAIM, 2, 1, 1, 1), UCSim::Command(UC_CLAIM, 1, 1, 1, 1)};
+    // The toy content at tick 1; claims of the seat ship's test seat at tick 2 make receipts and events.
     TArray<UcAdmission> Adm;
+    TestEqual(TEXT("toy content"), A->Submit(UCSim::ToyContent(1), Adm), uint32(UC_OK));
+    const UcCommand Claims[2] = {UCSim::Command(UC_CLAIM, 2, 2, 2, 2), UCSim::Command(UC_CLAIM, 1, 2, 2, 2)};
     TestEqual(TEXT("submit"), A->Submit(Claims, Adm), uint32(UC_OK));
-    TestEqual(TEXT("step"), A->Step(1), uint32(UC_OK));
+    TestEqual(TEXT("step"), A->Step(2), uint32(UC_OK));
     const UcCursor Base = P.Header.cursor;
     TestEqual(TEXT("successor"), A->Read(Base, P), uint32(UC_OK));
+    TestEqual(TEXT("three created"), P.Entities.Num(), 3);
+    TestEqual(TEXT("the seat ship's frame"), P.Frames.Num(), 2);
+    TestEqual(TEXT("next successor"), A->Read(P.Header.cursor, P), uint32(UC_OK));
     TestEqual(TEXT("two receipts"), P.Receipts.Num(), 2);
     TestEqual(TEXT("first claim granted"), P.Receipts[0].code, uint32(UC_GRANTED));
     TestEqual(TEXT("second denied"), P.Receipts[1].code, uint32(UC_DENIED));
@@ -196,7 +209,7 @@ bool FUCSimReadTest::RunTest(const FString&)
     // History expiry: more steps than retained publications, then the old cursor resynchronises.
     TestEqual(TEXT("step past history"), A->Step(UC_HISTORY_CAPACITY + 4), uint32(UC_OK));
     TestEqual(TEXT("expired cursor"), A->Read(Base, P), uint32(UC_RESYNC));
-    TestEqual(TEXT("latest baseline"), P.Header.tick, uint64(UC_HISTORY_CAPACITY + 5));
+    TestEqual(TEXT("latest baseline"), P.Header.tick, uint64(UC_HISTORY_CAPACITY + 6));
     return true;
 }
 
@@ -208,9 +221,25 @@ bool FUCSimCorpusTest::RunTest(const FString&)
     for (const FString& E : R.Errors) AddError(E);
     TestTrue(TEXT("corpus passes through the DLL"), R.bPass);
     TestTrue(FString::Printf(TEXT("negative control named tick 2 (%s)"), *R.Perturbed), R.Perturbed.Contains(TEXT("tick=2")));
-    TestEqual(TEXT("eight cases (three toy logs, five arbitration traces)"), R.Cases, 8);
+    TestEqual(TEXT("twelve cases (seven corpus logs, five arbitration traces)"), R.Cases, 12);
     TestEqual(TEXT("sessions released"), UCSim::LiveSessions(), Before);
     for (const FString& L : R.Lines) AddInfo(L);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimIdTest, "UnrealCitizen.Sim.Ids", Flags)
+bool FUCSimIdTest::RunTest(const FString&)
+{
+    // RPC ids travel as decimal strings: a JSON number would lose an id with the high bit set.
+    const uint64 High = 0x8000000000000005ull;
+    uint64 Back = 0;
+    TestTrue(TEXT("parses"), UCSim::ParseId(UCSim::IdString(High), Back));
+    TestEqual(TEXT("round trip"), Back, High);
+    TestEqual(TEXT("decimal"), UCSim::IdString(High), FString(TEXT("9223372036854775813")));
+    TestTrue(TEXT("max"), UCSim::ParseId(TEXT("18446744073709551615"), Back) && Back == MAX_uint64);
+    TestFalse(TEXT("overflow refused"), UCSim::ParseId(TEXT("18446744073709551616"), Back));
+    TestFalse(TEXT("not a number"), UCSim::ParseId(TEXT("1.5"), Back));
+    TestNotEqual(TEXT("a double would lose it"), uint64(double(High) + 0.0) - High, uint64(0));
     return true;
 }
 

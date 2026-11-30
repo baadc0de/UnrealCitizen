@@ -15,7 +15,7 @@ namespace UCSim
 /** The fixed tick interval of the live scheduler (uc-core TICK_NANOS, 60 Hz). */
 constexpr uint64 TickNanos = 16666666;
 
-/** The function table negotiated once per process (ABI v2), or null when the library offers another ABI. */
+/** The function table negotiated once per process (ABI v3), or null when the library offers another ABI. */
 UNREALCITIZEN_API const UcApi* Api();
 /** Why Api() is null (the negotiation's code), or UC_OK. */
 UNREALCITIZEN_API uint32 ApiCode();
@@ -30,9 +30,23 @@ UNREALCITIZEN_API const TCHAR* DispositionName(uint32 Code);
 UNREALCITIZEN_API UcConfig ToyConfig(uint32 Mode, uint64 Registrar = 0, uint64 Actor = 0);
 /** A fresh cursor: the latest baseline. */
 UNREALCITIZEN_API UcCursor FreshCursor();
-/** A command on the root frame at generation and epochs one (the toy fixture). */
+/** The toy debug content (WP-F1): bodies 1 and 2 moving at +60 and -60 mm/s along X, and ship 3, whose test seat the
+ *  bodies claim. Created under requested ids at session start; never reframed, so their fence stays generation 1, the
+ *  root frame and membership 1. */
+constexpr uint64 ToySeatShip = 3;
+/** The three creates of the toy content, on lanes 1, 2 and 3 with sequence and request one, for TargetTick. */
+UNREALCITIZEN_API TArray<UcCommand> ToyContent(uint64 TargetTick);
+/** A command on a toy entity (fence: generation 1, root frame, membership 1): a thrust along X, or a claim or release of
+ *  the toy seat ship's test seat. */
 UNREALCITIZEN_API UcCommand Command(uint32 Kind, uint64 Entity, uint64 Seq, uint64 Request, uint64 TargetTick, int64 DeltaVxMmS = 0,
                                     uint64 SampleNs = 0);
+/** A create: Lane is the requested id, or zero to mint; Kind UC_KIND_SHIP / UC_KIND_BODY; Content a ship's vehicle ordinal. */
+UNREALCITIZEN_API UcCommand Create(uint64 Lane, uint32 Kind, uint32 Frame, uint32 Content, const int64 (&PosMm)[3], const int64 (&VelMmS)[3], uint64 Seq,
+                                   uint64 Request, uint64 TargetTick);
+/** A u64 id as JSON carries it in this game's RPC (decimal string: JSON numbers lose ids above 2^53). */
+UNREALCITIZEN_API FString IdString(uint64 Id);
+/** An id from a decimal string, or from a JSON number (exact only up to 2^53); false when neither parses. */
+UNREALCITIZEN_API bool ParseId(const FString& Text, uint64& Out);
 template <typename T> T Record()
 {
     T R;
@@ -61,6 +75,12 @@ struct FUCSimPublication
     TArray<UcEntityView> Entities;
     TArray<UcReceipt> Receipts;
     TArray<UcEvent> Events;
+    TArray<UcTombstone> Tombstones;
+    /** The entity with this id, or null (entities are in id order). */
+    const UcEntityView* Find(uint64 Entity) const
+    {
+        return Entities.FindByPredicate([Entity](const UcEntityView& E) { return E.entity == Entity; });
+    }
 };
 
 /** The owner of one session handle; every call from one thread. */
@@ -84,7 +104,9 @@ public:
     uint32 Diagnostics(UcSendSample& Out);
     uint32 Stop();
     uint32 Step(uint32 Ticks);
-    uint32 RunCorpus(TConstArrayView<UcCommand> Commands, uint32 Ticks, TArray<UcCorpusTick>& Out);
+    uint32 RunCorpus(TConstArrayView<UcCorpusCommand> Commands, uint32 Ticks, TArray<UcCorpusTick>& Out);
+    /** The lane's latest terminal receipt (uc_lane_receipt); UC_NO_DATA when it has none. */
+    uint32 LaneReceipt(uint64 Lane, UcReceipt& Out);
     uint32 Checkpoint(TArray<uint8>& Out);
     uint32 Restore(TConstArrayView<uint8> Bytes);
     /** Submit in array order, one command per call, so a later command of an actor is never admitted before an earlier

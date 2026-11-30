@@ -1,48 +1,133 @@
-//! Serialized command admission, canonical stepping and immutable publication history.
+//! Serialized command admission, canonical stepping and immutable publication history (WP-F1 §2–3). Admission checks
+//! shape, lanes and timing only; the world checks every precondition when the command executes.
 use crate::records::*;
-use std::{collections::VecDeque, sync::Arc};
-use uc_core::{executor::Executor, ruleset::CoreCodec};
-use uc_protocol::{GridId, PersistId, Tick, UniverseSeed};
-use uc_rules::{self as rules, Action, BODIES, Input, Outcome, SEAT_BODY, Toy};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
+use uc_protocol::{PersistId, Tick, UniverseSeed};
+use uc_rules::{Code, Content, Create, Fence, FrameKind, Kind, Op, Outcome, World, limits, position};
 
 #[derive(Clone)]
 pub(crate) struct Publication {
     pub header: UcPublication,
-    pub frame: UcFrame,
-    pub bodies: [UcEntityView; 2],
+    pub frames: Vec<UcFrame>,
+    pub entities: Vec<UcEntityView>,
     pub receipts: Vec<UcReceipt>,
     pub events: Vec<UcEvent>,
+    pub tombstones: Vec<UcTombstone>,
 }
 impl Publication {
     pub fn byte_len(&self) -> u32 {
         (size_of::<UcPublication>()
-            + size_of::<UcFrame>()
-            + size_of_val(&self.bodies)
+            + self.frames.len() * size_of::<UcFrame>()
+            + self.entities.len() * size_of::<UcEntityView>()
             + self.receipts.len() * size_of::<UcReceipt>()
-            + self.events.len() * size_of::<UcEvent>()) as u32
+            + self.events.len() * size_of::<UcEvent>()
+            + self.tombstones.len() * size_of::<UcTombstone>()) as u32
     }
+}
+
+/// A lane's duplicate marks and its latest terminal receipt (`uc_lane_receipt`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Lane {
+    pub seq: u64,
+    pub request: u64,
+    pub receipt: Option<UcReceipt>,
 }
 
 pub(crate) struct Host {
     pub config: UcConfig,
-    pub executor: Executor<Toy>,
+    pub world: World,
     pub tick: u64,
     pub watermark: u64,
     pub pending: Vec<UcCommand>,
-    /// Per actor, the last admitted source sequence and request ID.
-    pub high: [[u64; 2]; 2],
+    pub lanes: BTreeMap<u64, Lane>,
     pub cursor: UcCursor,
     history: VecDeque<Arc<Publication>>,
 }
+
+fn word(lo: u32, hi: u32) -> u64 {
+    u64::from(lo) | (u64::from(hi) << 32)
+}
+
+/// Whether the payload is well formed for its kind: known enum values, every unused byte and reserved field zero.
+fn payload_ok(c: &UcCommand) -> bool {
+    let w = c.payload.words();
+    let zero_from = |n: usize| w[n..].iter().all(|&x| x == 0);
+    match c.header.kind {
+        UC_THRUST => zero_from(3),
+        UC_CREATE => {
+            let kind = w[0] as u32;
+            (kind == UC_KIND_SHIP || kind == UC_KIND_BODY) && w[1] >> 32 == 0 && zero_from(8)
+        }
+        UC_DESTROY => zero_from(0),
+        UC_REFRAME => w[0] >> 32 == 0 && zero_from(1),
+        UC_CLAIM | UC_RELEASE => w[0] != 0 && zero_from(2),
+        _ => false,
+    }
+}
+
+/// The command as the rules see it. Only called on admitted commands.
+pub(crate) fn op(c: &UcCommand) -> Op {
+    let h = c.header;
+    let w = c.payload.words();
+    let fence = Fence {
+        entity: PersistId(h.entity),
+        generation: h.generation,
+        frame: h.frame,
+        membership: h.frame_epoch,
+    };
+    let triple = |at: usize| [w[at] as i64, w[at + 1] as i64, w[at + 2] as i64];
+    match h.kind {
+        UC_THRUST => Op::Thrust(fence, triple(0)),
+        UC_CREATE => Op::Create(Create {
+            id: (h.entity != 0).then_some(PersistId(h.entity)),
+            kind: if w[0] as u32 == UC_KIND_SHIP {
+                Kind::Ship
+            } else {
+                Kind::Body
+            },
+            frame: (w[0] >> 32) as u32,
+            content: w[1] as u32,
+            pos_mm: triple(2),
+            vel_mm_s: triple(5),
+        }),
+        UC_DESTROY => Op::Destroy(fence),
+        UC_REFRAME => Op::Reframe(fence, w[0] as u32),
+        UC_CLAIM => Op::Claim {
+            claimant: fence,
+            ship: PersistId(w[0]),
+            ship_generation: w[1],
+        },
+        UC_RELEASE => Op::Release {
+            claimant: fence,
+            ship: PersistId(w[0]),
+            ship_generation: w[1],
+        },
+        _ => unreachable!("only admitted commands reach execution"),
+    }
+}
+
+fn code(o: &Outcome) -> u32 {
+    match o.code {
+        Code::Applied => UC_APPLIED,
+        Code::Granted => UC_GRANTED,
+        Code::Released => UC_RELEASED,
+        Code::Denied => UC_DENIED,
+        Code::Stale => UC_STALE,
+    }
+}
+
 impl Host {
-    pub fn new(config: UcConfig, epoch: u64) -> Self {
+    pub fn new(config: UcConfig, content: Arc<Content>, epoch: u64) -> Self {
         let mut host = Self {
-            executor: rules::world(UniverseSeed(config.seed)),
+            world: World::new(content, UniverseSeed(config.seed)),
             config,
             tick: 0,
             watermark: 0,
             pending: Vec::new(),
-            high: [[0; 2]; 2],
+            lanes: BTreeMap::new(),
             cursor: UcCursor {
                 epoch,
                 revision: 1,
@@ -50,7 +135,7 @@ impl Host {
             },
             history: VecDeque::new(),
         };
-        host.publish(0, vec![], vec![]);
+        host.publish(0, vec![], vec![], vec![]);
         host
     }
     pub fn latest(&self) -> &Arc<Publication> {
@@ -75,7 +160,7 @@ impl Host {
         Ok((UC_RESYNC, self.latest().clone()))
     }
     pub fn admit(&mut self, mut command: UcCommand, now: u64) -> UcAdmission {
-        let mut code = Self::admission_code(&command, self.tick, &self.high, self.pending.len());
+        let mut code = admission_code(&command, self.tick, &self.lanes, self.pending.len());
         if code == UC_ACCEPTED && self.config.mode == UC_LIVE && command.header.kind == UC_THRUST {
             if command.header.sample_ns == 0 {
                 command.header.sample_ns = now;
@@ -85,8 +170,9 @@ impl Host {
             }
         }
         if code == UC_ACCEPTED {
-            self.high[(command.header.entity - 1) as usize] =
-                [command.header.source_seq, command.header.request_id];
+            let lane = self.lanes.entry(command.header.entity).or_default();
+            lane.seq = command.header.source_seq;
+            lane.request = command.header.request_id;
             self.pending.push(command);
         }
         UcAdmission {
@@ -98,141 +184,82 @@ impl Host {
             ..Default::default()
         }
     }
-    fn well_formed_command(command: &UcCommand) -> bool {
-        command.header.size == size_of::<UcCommand>() as u32
-            && command.header.version == UC_ABI_VERSION
-            && BODIES.contains(&PersistId(command.header.entity))
-            && command.header.source_seq != 0
-            && command.header.request_id != 0
-            && matches!(command.header.kind, UC_THRUST | UC_CLAIM | UC_RELEASE)
-            && (command.header.kind == UC_THRUST || command.thrust.delta_vx_mm_s == 0)
-    }
-    /// Pure admission checks shared with the offline log preflight.
-    pub fn admission_code(
-        command: &UcCommand,
-        sealed_tick: u64,
-        high: &[[u64; 2]; 2],
-        pending: usize,
-    ) -> u32 {
-        if !Self::well_formed_command(command) {
-            return UC_BAD_COMMAND;
-        }
-        if command.header.frame != GridId::ROOT.0
-            || command.header.generation != 1
-            || command.header.authority_epoch != 1
-            || command.header.frame_epoch != 1
-        {
-            return UC_STALE;
-        }
-        let [seq, request] = high[(command.header.entity - 1) as usize];
-        if command.header.source_seq <= seq || command.header.request_id <= request {
-            return UC_DUPLICATE;
-        }
-        if command.header.target_tick <= sealed_tick {
-            return UC_LATE;
-        }
-        if pending >= UC_QUEUE_CAPACITY as usize {
-            return UC_FULL;
-        }
-        UC_ACCEPTED
-    }
     pub fn step(&mut self, now: u64) -> Result<(), u32> {
         let tick = self.tick.checked_add(1).ok_or(UC_INVALID)?;
         let (due, later) = std::mem::take(&mut self.pending)
             .into_iter()
             .partition::<Vec<_>, _>(|command| command.header.target_tick == tick);
         self.pending = later;
-        let mut inputs: [Vec<Input>; 2] = Default::default();
         let mut receipts = Vec::new();
         let mut events = Vec::new();
-        // Each thrust is a sample for one target tick. Only the latest sample
-        // from that actor applies. Every displaced sample still gets a receipt.
-        let mut latest_thrust = [0; BODIES.len()];
-        for command in &due {
-            if command.header.kind == UC_THRUST {
-                latest_thrust[(command.header.entity - 1) as usize] = command.header.source_seq;
-            }
-        }
+        let mut tombstones = Vec::new();
+        // Stage 1: every command in admission (log) order, against the state the previous one left.
         for command in due {
-            let actor = PersistId(command.header.entity);
-            let slot = (command.header.entity - 1) as usize;
-            if command.header.kind == UC_THRUST {
-                let disposition = if latest_thrust[slot] != command.header.source_seq {
-                    Some(UC_SUPERSEDED)
-                } else if self.config.mode == UC_LIVE && expired(command.header.sample_ns, now) {
-                    Some(UC_STALE)
-                } else {
-                    None
-                };
-                if let Some(code) = disposition {
-                    receipts.push(receipt(
-                        command.header.entity,
-                        command.header.request_id,
-                        tick,
-                        code,
-                    ));
-                    continue;
-                }
+            let h = command.header;
+            if self.config.mode == UC_LIVE && h.kind == UC_THRUST && expired(h.sample_ns, now) {
+                receipts.push(self.receipt(h.entity, h.request_id, tick, UC_STALE, 0, 0));
+                continue;
             }
-            let (target, action) = match command.header.kind {
-                UC_THRUST => (actor, Action::Thrust(command.thrust.delta_vx_mm_s)),
-                UC_CLAIM => (SEAT_BODY, Action::Claim),
-                UC_RELEASE => (SEAT_BODY, Action::Release),
-                _ => unreachable!("only admitted commands reach a sealed tick"),
-            };
-            inputs[(target.0 - 1) as usize].push(Input {
-                actor,
-                request: command.header.request_id,
-                action,
+            let outcome = self.world.apply(&op(&command));
+            let code = code(&outcome);
+            receipts.push(self.receipt(
+                h.entity,
+                h.request_id,
+                tick,
+                code,
+                u64::from(outcome.generation),
+                outcome.result,
+            ));
+            events.push(UcEvent {
+                code,
+                seq: events.len() as u32,
+                entity: outcome.entity.0,
+                generation: u64::from(outcome.generation),
+                authority_epoch: 1,
+                tick,
+                actor: h.entity,
+                request_id: h.request_id,
+                ..Default::default()
             });
-        }
-        for (id, batch) in BODIES.into_iter().zip(inputs) {
-            let out = self
-                .executor
-                .step_entity(id, Tick(tick), &batch)
-                .expect("fixture body installed");
-            for (seq, e) in out.events.into_iter().enumerate() {
-                let code = match e.outcome {
-                    Outcome::Applied => UC_APPLIED,
-                    Outcome::Granted => UC_GRANTED,
-                    Outcome::Denied => UC_DENIED,
-                    Outcome::Released => UC_RELEASED,
-                };
-                receipts.push(receipt(e.actor.0, e.request, tick, code));
-                events.push(UcEvent {
-                    code,
-                    seq: seq as u32,
+            if let Some((id, generation)) = outcome.destroyed {
+                tombstones.push(UcTombstone {
                     entity: id.0,
-                    generation: 1,
-                    authority_epoch: 1,
+                    generation: u64::from(generation),
                     tick,
-                    actor: e.actor.0,
-                    request_id: e.request,
                     ..Default::default()
                 });
             }
         }
+        // Stages 2–6.
+        self.world.advance(Tick(tick));
         self.tick = tick;
-        self.publish(now, receipts, events);
+        self.publish(now, receipts, events, tombstones);
         Ok(())
+    }
+    /// A terminal receipt, also kept as its lane's latest.
+    fn receipt(&mut self, lane: u64, request_id: u64, tick: u64, code: u32, generation: u64, result: u64) -> UcReceipt {
+        let receipt = UcReceipt {
+            lane,
+            request_id,
+            tick,
+            code,
+            generation,
+            result,
+            ..Default::default()
+        };
+        self.lanes.entry(lane).or_default().receipt = Some(receipt);
+        receipt
     }
     pub fn cancel(&mut self, now: u64) {
         if self.pending.is_empty() {
             return;
         }
-        let receipts = self
-            .pending
-            .drain(..)
-            .map(|command| {
-                receipt(
-                    command.header.entity,
-                    command.header.request_id,
-                    self.tick,
-                    UC_CANCELLED,
-                )
-            })
+        let tick = self.tick;
+        let receipts = std::mem::take(&mut self.pending)
+            .into_iter()
+            .map(|c| self.receipt(c.header.entity, c.header.request_id, tick, UC_CANCELLED, 0, 0))
             .collect();
-        self.publish(now, receipts, vec![]);
+        self.publish(now, receipts, vec![], vec![]);
     }
     pub fn reset_history(&mut self, previous: UcCursor, now: u64) -> Result<(), u32> {
         self.cursor = UcCursor {
@@ -241,10 +268,16 @@ impl Host {
             ..Default::default()
         };
         self.history.clear();
-        self.publish(now, vec![], vec![]);
+        self.publish(now, vec![], vec![], vec![]);
         Ok(())
     }
-    fn publish(&mut self, now: u64, receipts: Vec<UcReceipt>, events: Vec<UcEvent>) {
+    fn publish(
+        &mut self,
+        now: u64,
+        receipts: Vec<UcReceipt>,
+        events: Vec<UcEvent>,
+        tombstones: Vec<UcTombstone>,
+    ) {
         self.cursor.serial = self
             .cursor
             .serial
@@ -254,39 +287,66 @@ impl Host {
             .watermark
             .checked_add(events.len() as u64)
             .expect("event watermark exhausted");
-        let mut hasher = blake3::Hasher::new();
-        let bodies = BODIES.map(|id| {
-            let body = &self.executor.states()[&id];
-            hasher.update(&id.0.to_le_bytes());
-            hasher.update(&body.to_canonical());
-            UcEntityView {
-                entity: id.0,
-                frame: GridId::ROOT.0,
-                generation: 1,
-                authority_epoch: 1,
-                sample_tick: self.tick,
-                x_mm: body.x_mm,
-                vx_mm_s: body.vx_mm_s,
-                seat_owner: body.seat_owner,
-                ..Default::default()
-            }
-        });
+        let world = &self.world;
+        let entities: Vec<UcEntityView> = world
+            .entities()
+            .iter()
+            .map(|(id, e)| {
+                let seat = e
+                    .ship
+                    .as_ref()
+                    .map_or((0, 0), |s| (s.seat.id.0, u64::from(s.seat.generation)));
+                UcEntityView {
+                    kind: e.kind.code(),
+                    frame: e.frame,
+                    entity: id.0,
+                    generation: u64::from(e.generation),
+                    membership_epoch: e.membership,
+                    authority_epoch: 1,
+                    content: e.content,
+                    pos_mm: position::mm(e.pos),
+                    sub_mm: position::sub_mm(e.pos),
+                    vel_mm_s: e.vel,
+                    seat_holder: seat.0,
+                    seat_holder_generation: seat.1,
+                    sample_tick: self.tick,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let frames: Vec<UcFrame> = world
+            .registry()
+            .frames
+            .iter()
+            .map(|(&id, f)| {
+                let (owner, translation) = match f.kind {
+                    FrameKind::Root => (0, [0; 3]),
+                    FrameKind::Content { translation } => (0, translation),
+                    FrameKind::Ship { owner } => (owner.0, world.entities()[&owner].pos),
+                };
+                UcFrame {
+                    frame: id,
+                    parent: f.parent,
+                    kind: f.kind.code(),
+                    owner,
+                    epoch: f.epoch,
+                    pos_mm: position::mm(translation),
+                    sub_mm: position::sub_mm(translation),
+                    ..Default::default()
+                }
+            })
+            .collect();
         let header = UcPublication {
             tick: self.tick,
             published_ns: now,
             cursor: self.cursor,
             event_watermark: self.watermark,
-            frame_count: 1,
-            entity_count: 2,
+            frame_count: frames.len() as u32,
+            entity_count: entities.len() as u32,
             receipt_count: receipts.len() as u32,
             event_count: events.len() as u32,
-            state_hash: *hasher.finalize().as_bytes(),
-            ..Default::default()
-        };
-        let frame = UcFrame {
-            frame: GridId::ROOT.0,
-            parent: GridId::ROOT.0,
-            frame_epoch: 1,
+            tombstone_count: tombstones.len() as u32,
+            state_hash: world.state_hash(),
             ..Default::default()
         };
         if self.history.len() == UC_HISTORY_CAPACITY as usize {
@@ -294,23 +354,95 @@ impl Host {
         }
         self.history.push_back(Arc::new(Publication {
             header,
-            bodies,
-            frame,
+            frames,
+            entities,
             receipts,
             events,
+            tombstones,
         }));
     }
 }
-fn receipt(entity: u64, request_id: u64, tick: u64, code: u32) -> UcReceipt {
-    UcReceipt {
-        entity,
-        request_id,
-        tick,
-        code,
-        ..Default::default()
+
+/// Admission (WP-F1 §2): shape, lanes and timing only. Shared with checkpoint validation.
+pub(crate) fn admission_code(
+    command: &UcCommand,
+    sealed_tick: u64,
+    lanes: &BTreeMap<u64, Lane>,
+    pending: usize,
+) -> u32 {
+    let h = &command.header;
+    let create = h.kind == UC_CREATE;
+    if h.size != size_of::<UcCommand>() as u32
+        || h.version != UC_ABI_VERSION
+        || h.source_seq == 0
+        || h.request_id == 0
+        || h.authority_epoch != 1
+        || !payload_ok(command)
+        || (create && (h.generation != 0 || h.frame != 0 || h.frame_epoch != 0))
+        || (!create && h.entity == 0)
+    {
+        return UC_BAD_COMMAND;
     }
+    match lanes.get(&h.entity) {
+        Some(lane) if h.source_seq <= lane.seq || h.request_id <= lane.request => {
+            return UC_DUPLICATE;
+        }
+        None if lanes.len() >= limits::LANES => return UC_FULL,
+        _ => {}
+    }
+    if h.target_tick <= sealed_tick {
+        return UC_LATE;
+    }
+    if pending >= UC_QUEUE_CAPACITY as usize {
+        return UC_FULL;
+    }
+    UC_ACCEPTED
 }
+
 fn expired(sample: u64, now: u64) -> bool {
     now.checked_sub(sample)
         .is_none_or(|age| age > UC_INPUT_LIFETIME_NS)
+}
+
+/// The payload of a create, for callers building commands.
+pub fn create_words(kind: u32, frame: u32, content: u32, pos_mm: [i64; 3], vel_mm_s: [i64; 3]) -> [u64; 12] {
+    let mut w = [0u64; 12];
+    w[0] = word(kind, frame);
+    w[1] = u64::from(content);
+    for i in 0..3 {
+        w[2 + i] = pos_mm[i] as u64;
+        w[5 + i] = vel_mm_s[i] as u64;
+    }
+    w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thrust_on(lane: u64, seq: u64) -> UcCommand {
+        let mut c = UcCommand::new(UC_THRUST, lane);
+        c.header.source_seq = seq;
+        c.header.request_id = seq;
+        c.header.target_tick = 1;
+        c
+    }
+
+    /// Lanes are session-lifetime state: at the limit a new lane is refused at admission, a known one is not.
+    #[test]
+    fn a_new_lane_at_the_lane_limit_is_refused() {
+        let lanes: BTreeMap<u64, Lane> = (1..=limits::LANES as u64)
+            .map(|id| (id, Lane { seq: 1, request: 1, receipt: None }))
+            .collect();
+        assert_eq!(admission_code(&thrust_on(limits::LANES as u64 + 1, 1), 0, &lanes, 0), UC_FULL);
+        assert_eq!(admission_code(&thrust_on(7, 2), 0, &lanes, 0), UC_ACCEPTED);
+    }
+
+    /// The checkpoint ceiling covers a registry at its limits, every lane and a full queue.
+    #[test]
+    fn the_checkpoint_ceiling_is_bounded_and_covers_the_limits() {
+        let ceiling = crate::checkpoint::MAX_BYTES;
+        assert!(ceiling > uc_rules::encoding::MAX_BYTES);
+        assert!(ceiling < u32::MAX as usize, "uc_restore takes a u32 length");
+    }
 }

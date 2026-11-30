@@ -1,5 +1,7 @@
 //! The `Ruleset` contract (docs/06 §3).
 //! Origin: orrery afc8eef crates/orrery_core/src/ruleset.rs (MIT, Copyright (c) 2026 Bojan Šernek).
+//! Changed in UnrealCitizen WP-F1: `step` reads the session's immutable content through
+//! `StateView::content` (the ruleset's associated `Content` type).
 //!
 //! A game implements this once; the same build links into peers, field hosts
 //! and `persistd`. Every method here is pure — no I/O, no clocks, no globals
@@ -50,11 +52,13 @@ impl core::fmt::Display for CodecError {
 
 impl core::error::Error for CodecError {}
 
-/// The only writable state for this entity's sealed tick.
-pub struct StateView<'a, S> {
+/// The only writable state for this entity's sealed tick, and the session's
+/// read-only content (the simulation pack the session was created with).
+pub struct StateView<'a, S, C = ()> {
     pub entity: PersistId,
     pub own: &'a mut S,
     pub tick: Tick,
+    pub content: &'a C,
 }
 /// This entity's inputs for this tick, in the total order the authority fixed
 /// (VC-2).
@@ -131,6 +135,10 @@ pub trait Ruleset: Send + Sync + 'static {
     /// A deterministic outcome event.
     type CoreEvent: CoreCodec;
 
+    /// The session's immutable content, identified by its digest before play.
+    /// Read-only in `step`; never written by the rules.
+    type Content: Sync + 'static;
+
     /// Whether integer overflow is part of this ruleset's canonical state.
     ///
     /// D43 clause (f)(3), as amended 2026-08-31 (#628): overflow-canonicity
@@ -162,7 +170,7 @@ pub trait Ruleset: Send + Sync + 'static {
     /// Advance the entity by exactly one fixed tick in sealed input order.
     fn step(
         &self,
-        view: &mut StateView<'_, Self::CoreState>,
+        view: &mut StateView<'_, Self::CoreState, Self::Content>,
         inputs: &OrderedInputs<'_, Self::CoreInput>,
         rng: &mut TickRng,
     ) -> StepOutput<Self::CoreEvent>;

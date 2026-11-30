@@ -56,31 +56,33 @@ FString Words(TConstArrayView<uint64> W)
     return UCSim::Hex(D.GetBytes());
 }
 
-// ------------------------------------------------------------------------------------------------ toy input logs
+// ------------------------------------------------------------------------------------------------ corpus logs (WP-F1)
+/** An id or other u64 written as a decimal string (crates/uc-conformance writes them so; JSON numbers lose them). */
+uint64 IdOf(const FObj& O, const TCHAR* Key)
+{
+    FString Text;
+    uint64 V = 0;
+    if (O && O->TryGetStringField(Key, Text) && UCSim::ParseId(Text, V)) return V;
+    return U64(O, Key);
+}
 struct FToyCase
 {
     FString Name;
     uint32 Ticks = 0;
     int32 RestoreAfter = 0; // 0: none
-    TArray<UcCommand> Commands;
+    TArray<UcCorpusCommand> Commands;
 };
-struct FToyBody
+struct FToyEntity
 {
-    uint64 Entity = 0;
-    int64 X = 0, Vx = 0;
-    uint64 Seat = 0;
-};
-struct FToyReceipt
-{
-    uint64 Entity = 0, Request = 0, Tick = 0;
-    uint32 Code = 0;
+    uint64 Entity = 0, Membership = 0, SeatHolder = 0;
+    uint32 Generation = 0, Kind = 0, Frame = 0, SeatHolderGeneration = 0;
+    int64 Pos[3] = {}, Sub[3] = {}, Vel[3] = {};
 };
 struct FToyTick
 {
     uint64 Tick = 0;
-    TArray<FToyBody> Bodies;
-    TArray<FToyReceipt> Receipts;
-    FString State, Receipt;
+    TArray<FToyEntity> Entities;
+    FString State, Receipt, Admission;
 };
 
 bool ParseCase(const FObj& O, FToyCase& Out)
@@ -94,20 +96,28 @@ bool ParseCase(const FObj& O, FToyCase& Out)
     for (const TSharedPtr<FJsonValue>& V : *Commands)
     {
         const FObj C = V->AsObject();
-        const uint64 Request = U64(C, TEXT("request"));
-        uint32 Kind = 0;
-        int64 Delta = 0;
-        const TSharedPtr<FJsonValue> Action = C->TryGetField(TEXT("action"));
-        if (!Action) return false;
-        if (Action->Type == EJson::String) Kind = Action->AsString() == TEXT("claim") ? UC_CLAIM : Action->AsString() == TEXT("release") ? UC_RELEASE : 0;
-        else if (const FObj A = Action->AsObject(); A && A->HasField(TEXT("thrust")))
+        const FArr* Payload = nullptr;
+        if (!C || !C->TryGetArrayField(TEXT("payload"), Payload) || Payload->Num() != 12) return false;
+        UcCorpusCommand& K = Out.Commands.AddZeroed_GetRef();
+        K.admit_after = U64(C, TEXT("admit_after"));
+        UcCommandHeader& H = K.command.header;
+        H.size = sizeof(UcCommand);
+        H.version = uint32(U64(C, TEXT("version"), UC_ABI_VERSION));
+        H.kind = uint32(U64(C, TEXT("kind")));
+        H.frame = uint32(U64(C, TEXT("frame")));
+        H.entity = IdOf(C, TEXT("lane"));
+        H.generation = IdOf(C, TEXT("generation"));
+        H.frame_epoch = IdOf(C, TEXT("frame_epoch"));
+        H.authority_epoch = 1;
+        H.source_seq = IdOf(C, TEXT("seq"));
+        H.request_id = IdOf(C, TEXT("request"));
+        H.target_tick = U64(C, TEXT("target_tick"));
+        for (int32 I = 0; I < 12; ++I)
         {
-            Kind = UC_THRUST;
-            Delta = I64(A, TEXT("thrust"));
+            uint64 W = 0;
+            if (!UCSim::ParseId((*Payload)[I]->AsString(), W)) return false;
+            K.command.payload.raw[I] = W;
         }
-        if (!Kind) return false;
-        // Each request is also its actor's source sequence (WP-N2 "Running the replay gate").
-        Out.Commands.Add(UCSim::Command(Kind, U64(C, TEXT("entity")), Request, Request, U64(C, TEXT("tick")), Delta));
     }
     return true;
 }
@@ -122,22 +132,36 @@ TArray<FToyTick> ParseExpected(const FArr& Rows)
         T.Tick = U64(R, TEXT("tick"));
         T.State = S(R, TEXT("state_hash"));
         T.Receipt = S(R, TEXT("receipt_hash"));
-        const FArr* Bodies = nullptr;
-        if (R->TryGetArrayField(TEXT("bodies"), Bodies))
-            for (const TSharedPtr<FJsonValue>& B : *Bodies)
-                T.Bodies.Add({U64(B->AsObject(), TEXT("entity")), I64(B->AsObject(), TEXT("x_mm")), I64(B->AsObject(), TEXT("vx_mm_s")),
-                              U64(B->AsObject(), TEXT("seat_owner"))});
-        const FArr* Receipts = nullptr;
-        if (R->TryGetArrayField(TEXT("receipts"), Receipts))
-            for (const TSharedPtr<FJsonValue>& X : *Receipts)
-                T.Receipts.Add({U64(X->AsObject(), TEXT("entity")), U64(X->AsObject(), TEXT("request_id")), U64(X->AsObject(), TEXT("tick")),
-                                uint32(U64(X->AsObject(), TEXT("code")))});
+        T.Admission = S(R, TEXT("admission_hash"));
+        const FArr* Entities = nullptr;
+        if (R->TryGetArrayField(TEXT("entities"), Entities))
+            for (const TSharedPtr<FJsonValue>& X : *Entities)
+            {
+                const FObj E = X->AsObject();
+                FToyEntity& G = T.Entities.AddDefaulted_GetRef();
+                G.Entity = IdOf(E, TEXT("entity"));
+                G.Generation = uint32(U64(E, TEXT("generation")));
+                G.Kind = uint32(U64(E, TEXT("kind")));
+                G.Frame = uint32(U64(E, TEXT("frame")));
+                G.Membership = IdOf(E, TEXT("membership"));
+                G.SeatHolder = IdOf(E, TEXT("seat_holder"));
+                G.SeatHolderGeneration = uint32(U64(E, TEXT("seat_holder_generation")));
+                auto Triple = [&](const TCHAR* Key, int64 (&Into)[3]) {
+                    const FArr* A = nullptr;
+                    if (E->TryGetArrayField(Key, A) && A->Num() == 3)
+                        for (int32 I = 0; I < 3; ++I) Into[I] = int64((*A)[I]->AsNumber());
+                };
+                // Positions near the i64 range are beyond a double's precision: the hashes are the exact check, these
+                // fields only name a difference.
+                Triple(TEXT("pos_mm"), G.Pos);
+                Triple(TEXT("sub_mm"), G.Sub);
+                Triple(TEXT("vel_mm_s"), G.Vel);
+            }
     }
     return Out;
 }
 
-/** One segment through uc_run_corpus; false with the code on failure. */
-bool RunSegment(FUCSimSession& Session, TConstArrayView<UcCommand> Commands, uint32 Ticks, TArray<UcCorpusTick>& Rows, FString& Error)
+bool RunSegment(FUCSimSession& Session, TConstArrayView<UcCorpusCommand> Commands, uint32 Ticks, TArray<UcCorpusTick>& Rows, FString& Error)
 {
     TArray<UcCorpusTick> Part;
     const uint32 Rc = Session.RunCorpus(Commands, Ticks, Part);
@@ -166,10 +190,10 @@ bool ReplayToy(const FToyCase& Case, TArray<UcCorpusTick>& Rows, FString& Error)
         Error = TEXT("restore boundary outside the log");
         return false;
     }
+    // Commands submitted before the boundary run in the first session; those still pending travel in the checkpoint.
     int32 At = 0;
-    while (At < Case.Commands.Num() && Case.Commands[At].header.target_tick <= Split) ++At;
-    if (!RunSegment(*First, TConstArrayView<UcCommand>(Case.Commands.GetData(), At), Split, Rows, Error)) return false;
-    // The restore boundary: after the named tick, before the next admission, in a fresh offline session.
+    while (At < Case.Commands.Num() && Case.Commands[At].admit_after < Split) ++At;
+    if (!RunSegment(*First, TConstArrayView<UcCorpusCommand>(Case.Commands.GetData(), At), Split, Rows, Error)) return false;
     TArray<uint8> Bytes;
     if (const uint32 Rc = First->Checkpoint(Bytes); Rc != UC_OK)
     {
@@ -188,11 +212,11 @@ bool ReplayToy(const FToyCase& Case, TArray<UcCorpusTick>& Rows, FString& Error)
         Error = FString::Printf(TEXT("uc_restore returned %s"), UCSim::CodeName(Rc));
         return false;
     }
-    return RunSegment(*Second, TConstArrayView<UcCommand>(Case.Commands.GetData() + At, Case.Commands.Num() - At), Case.Ticks - Split, Rows, Error);
+    return RunSegment(*Second, TConstArrayView<UcCorpusCommand>(Case.Commands.GetData() + At, Case.Commands.Num() - At), Case.Ticks - Split, Rows, Error);
 }
 
 /** After a digest mismatch: the same log one tick per call, reading each tick's publication, to name the first divergent
- *  entity and field the ABI view carries (the signed travel remainder is only in the digest). */
+ *  entity and field the ABI view carries. */
 FString Diagnose(const FToyCase& Case, const TArray<FToyTick>& Golden)
 {
     uint32 Code = 0;
@@ -202,38 +226,38 @@ FString Diagnose(const FToyCase& Case, const TArray<FToyTick>& Golden)
     int32 Next = 0;
     for (uint32 Tick = 1; Tick <= Case.Ticks && int32(Tick) <= Golden.Num(); ++Tick)
     {
-        TArray<UcCommand> Due;
-        while (Next < Case.Commands.Num() && Case.Commands[Next].header.target_tick == Tick) Due.Add(Case.Commands[Next++]);
+        TArray<UcCorpusCommand> Due;
+        while (Next < Case.Commands.Num() && Case.Commands[Next].admit_after == Tick - 1) Due.Add(Case.Commands[Next++]);
         TArray<UcCorpusTick> Row;
         if (Session->RunCorpus(Due, 1, Row) != UC_OK || Session->Read(UCSim::FreshCursor(), P) != UC_OK) return FString::Printf(TEXT("tick=%u field=abi"), Tick);
         const FToyTick& G = Golden[Tick - 1];
-        for (int32 I = 0; I < G.Bodies.Num() && I < P.Entities.Num(); ++I)
+        for (int32 I = 0; I < G.Entities.Num() && I < P.Entities.Num(); ++I)
         {
-            const FToyBody& B = G.Bodies[I];
+            const FToyEntity& W = G.Entities[I];
             const UcEntityView& E = P.Entities[I];
             auto Field = [&](const TCHAR* Name, int64 Want, int64 Got) {
-                return FString::Printf(TEXT("tick=%u entity=%llu field=%s expected=%lld actual=%lld"), Tick, (unsigned long long)B.Entity, Name, (long long)Want,
+                return FString::Printf(TEXT("tick=%u entity=%llu field=%s expected=%lld actual=%lld"), Tick, (unsigned long long)W.Entity, Name, (long long)Want,
                                        (long long)Got);
             };
-            if (B.Entity != E.entity) return Field(TEXT("entity"), int64(B.Entity), int64(E.entity));
-            if (B.X != E.x_mm) return Field(TEXT("x_mm"), B.X, E.x_mm);
-            if (B.Vx != E.vx_mm_s) return Field(TEXT("vx_mm_s"), B.Vx, E.vx_mm_s);
-            if (B.Seat != E.seat_owner) return Field(TEXT("seat_owner"), int64(B.Seat), int64(E.seat_owner));
+            if (W.Entity != E.entity) return Field(TEXT("entity"), int64(W.Entity), int64(E.entity));
+            if (W.Generation != E.generation) return Field(TEXT("generation"), W.Generation, int64(E.generation));
+            if (W.Frame != E.frame) return Field(TEXT("frame"), W.Frame, E.frame);
+            if (W.Membership != E.membership_epoch) return Field(TEXT("membership"), int64(W.Membership), int64(E.membership_epoch));
+            for (int32 A = 0; A < 3; ++A)
+                if (W.Vel[A] != E.vel_mm_s[A]) return Field(TEXT("vel_mm_s"), W.Vel[A], E.vel_mm_s[A]);
+            for (int32 A = 0; A < 3; ++A)
+                if (W.Sub[A] != E.sub_mm[A]) return Field(TEXT("sub_mm"), W.Sub[A], E.sub_mm[A]);
+            if (W.SeatHolder != E.seat_holder) return Field(TEXT("seat_holder"), int64(W.SeatHolder), int64(E.seat_holder));
         }
-        if (G.Receipts.Num() != P.Receipts.Num()) return FString::Printf(TEXT("tick=%u entity=all field=receipts expected=%d actual=%d"), Tick, G.Receipts.Num(), P.Receipts.Num());
-        for (int32 I = 0; I < G.Receipts.Num(); ++I)
-        {
-            const FToyReceipt& R = G.Receipts[I];
-            const UcReceipt& X = P.Receipts[I];
-            if (R.Entity != X.entity || R.Request != X.request_id || R.Tick != X.tick || R.Code != X.code)
-                return FString::Printf(TEXT("tick=%u entity=%llu field=receipt request=%llu expected_code=%u actual_code=%u"), Tick, (unsigned long long)R.Entity,
-                                       (unsigned long long)R.Request, R.Code, X.code);
-        }
+        if (G.Entities.Num() != P.Entities.Num())
+            return FString::Printf(TEXT("tick=%u entity=all field=entities expected=%d actual=%d"), Tick, G.Entities.Num(), P.Entities.Num());
+        const FString State = UCSim::Hex(P.Header.state_hash);
+        if (State != G.State) return FString::Printf(TEXT("tick=%u entity=all field=state_hash"), Tick);
     }
-    return TEXT("field=remainder (digest only)");
+    return TEXT("field=receipts_or_admissions (digest only)");
 }
 
-/** The first divergence of a toy case from its witnesses, or empty. */
+/** The first divergence of a case from its witnesses, or empty. */
 FString CompareToy(const FToyCase& Case, const TArray<UcCorpusTick>& Rows, const TArray<FToyTick>& Golden)
 {
     for (int32 I = 0; I < FMath::Max(Rows.Num(), Golden.Num()); ++I)
@@ -243,10 +267,10 @@ FString CompareToy(const FToyCase& Case, const TArray<UcCorpusTick>& Rows, const
         const UcCorpusTick& R = Rows[I];
         const FToyTick& G = Golden[I];
         if (R.tick != G.Tick) return FString::Printf(TEXT("tick=%llu entity=all field=tick expected=%llu"), (unsigned long long)R.tick, (unsigned long long)G.Tick);
-        const FString State = UCSim::Hex(R.state_hash), Receipt = UCSim::Hex(R.receipt_hash);
-        if (State != G.State || Receipt != G.Receipt)
-            return FString::Printf(TEXT("%s (state expected=%s actual=%s receipt expected=%s actual=%s)"), *Diagnose(Case, Golden), *G.State, *State, *G.Receipt,
-                                   *Receipt);
+        const FString State = UCSim::Hex(R.state_hash), Receipt = UCSim::Hex(R.receipt_hash), Admission = UCSim::Hex(R.admission_hash);
+        if (State != G.State || Receipt != G.Receipt || Admission != G.Admission)
+            return FString::Printf(TEXT("%s (state expected=%s actual=%s receipt expected=%s actual=%s admission expected=%s actual=%s)"), *Diagnose(Case, Golden),
+                                   *G.State, *State, *G.Receipt, *Receipt, *G.Admission, *Admission);
     }
     return FString();
 }
@@ -481,7 +505,7 @@ FUCSimCorpusResult Run(const FString& Dir)
     Out.Lines.Add(FString::Printf(TEXT("rules=%u rules_digest=%s pack_digest=%s"), Toy.rules_version, *UCSim::Hex(Toy.rules_digest), *UCSim::Hex(Toy.pack_digest)));
     TSharedPtr<FJsonValue> Cases, Expected, Perturbed, Arbitration, ArbitrationExpected;
     FString Error;
-    if (!Load(Dir / TEXT("cases.json"), Cases, Error) || !Load(Dir / TEXT("expected.json"), Expected, Error) ||
+    if (!Load(Dir / TEXT("log.json"), Cases, Error) || !Load(Dir / TEXT("expected.json"), Expected, Error) ||
         !Load(Dir / TEXT("perturbed.json"), Perturbed, Error) || !Load(Dir / TEXT("arbitration.json"), Arbitration, Error) ||
         !Load(Dir / TEXT("arbitration-expected.json"), ArbitrationExpected, Error))
     {
@@ -504,7 +528,8 @@ FUCSimCorpusResult Run(const FString& Dir)
         {
             Played.Add(Case.Name);
             for (const UcCorpusTick& R : Trace)
-                Lines->Add(FString::Printf(TEXT("%s %llu %s %s"), *Case.Name, (unsigned long long)R.tick, *UCSim::Hex(R.state_hash), *UCSim::Hex(R.receipt_hash)));
+                Lines->Add(FString::Printf(TEXT("%s %llu %s %s %s"), *Case.Name, (unsigned long long)R.tick, *UCSim::Hex(R.state_hash), *UCSim::Hex(R.receipt_hash),
+                                           *UCSim::Hex(R.admission_hash)));
             Out.Ticks += Trace.Num();
             ++Out.Cases;
         }

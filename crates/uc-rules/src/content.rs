@@ -1,0 +1,139 @@
+//! The session's content view (WP-F1 §1 "Content"): the simulation pack bundle under its digest, its vehicle assets
+//! in bundle order (a ship's content is the zero-based ordinal among them), the content frames, and the ruleset's
+//! required sections, checked when the session is created.
+use crate::{position::Exact, registry::limits};
+use std::collections::BTreeSet;
+use uc_pack::{Bundle, Kind as SectionKind};
+
+/// The `(kind, schema)` section pairs a ruleset requires.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Requirements {
+    /// Companions every ship asset needs beside its `vehicle` section (same section id).
+    pub ship: Vec<(SectionKind, u32)>,
+    /// Sections every session needs.
+    pub session: Vec<(SectionKind, u32)>,
+}
+impl Requirements {
+    /// F1: a ship needs its vehicle section only (F4 adds `flight`); a session needs nothing (F3 adds its world).
+    pub fn rules() -> Self {
+        Self {
+            ship: Vec::new(),
+            session: Vec::new(),
+        }
+    }
+}
+
+/// A content frame: a fixed translation (whole millimetres) in its parent. F3's world section supplies them; F1 tests
+/// give them directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContentFrame {
+    pub id: u32,
+    pub parent: u32,
+    pub translation_mm: [i64; 3],
+}
+impl ContentFrame {
+    pub fn translation(&self) -> Exact {
+        crate::position::from_mm(self.translation_mm)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Content {
+    bundle: Bundle,
+    digest: [u8; 32],
+    vehicles: Vec<String>,
+    frames: Vec<ContentFrame>,
+}
+
+impl Content {
+    /// Check the bundle against the requirements (WP-F1 §1): every vehicle asset has its companions at the required
+    /// schema, no companion section lacks its vehicle, and every session-level section is present.
+    pub fn new(
+        bundle: Bundle,
+        digest: [u8; 32],
+        requirements: &Requirements,
+        frames: Vec<ContentFrame>,
+    ) -> Result<Self, String> {
+        let present: BTreeSet<(SectionKind, u32, &str)> = bundle
+            .sections
+            .iter()
+            .map(|s| (s.body.kind(), s.body.kind().schema(), s.id.as_str()))
+            .collect();
+        let vehicles: Vec<String> = bundle
+            .sections
+            .iter()
+            .filter(|s| s.body.kind() == SectionKind::Vehicle)
+            .map(|s| s.id.clone())
+            .collect();
+        for id in &vehicles {
+            for &(kind, schema) in &requirements.ship {
+                if !present.contains(&(kind, schema, id.as_str())) {
+                    return Err(format!(
+                        "ship asset {id} lacks its {} section (schema {schema})",
+                        kind.name()
+                    ));
+                }
+            }
+        }
+        let assets: BTreeSet<&str> = vehicles.iter().map(String::as_str).collect();
+        for s in &bundle.sections {
+            let kind = s.body.kind();
+            if requirements.ship.iter().any(|&(k, _)| k == kind) || kind == SectionKind::Flight {
+                if !assets.contains(s.id.as_str()) {
+                    return Err(format!(
+                        "{} section {} has no vehicle section",
+                        kind.name(),
+                        s.id
+                    ));
+                }
+            }
+        }
+        for &(kind, schema) in &requirements.session {
+            if !present.iter().any(|&(k, sc, _)| k == kind && sc == schema) {
+                return Err(format!(
+                    "the session requires a {} section (schema {schema})",
+                    kind.name()
+                ));
+            }
+        }
+        if frames.len() > limits::CONTENT_FRAMES {
+            return Err("too many content frames".into());
+        }
+        // Parents come first, so each depth is its parent's plus one.
+        let mut depths = std::collections::BTreeMap::from([(crate::registry::ROOT, 0usize)]);
+        for f in &frames {
+            let Some(&depth) = depths.get(&f.parent) else {
+                return Err(format!("content frame {} must name an earlier frame as parent", f.id));
+            };
+            if f.id == crate::registry::ROOT
+                || f.id == u32::MAX
+                || depth + 1 > limits::DEPTH
+                || depths.insert(f.id, depth + 1).is_some()
+            {
+                return Err(format!("content frame {} is repeated, reserved or too deep", f.id));
+            }
+        }
+        Ok(Self {
+            bundle,
+            digest,
+            vehicles,
+            frames,
+        })
+    }
+    pub fn bundle(&self) -> &Bundle {
+        &self.bundle
+    }
+    pub fn digest(&self) -> [u8; 32] {
+        self.digest
+    }
+    /// The number of ship assets; a ship's content ordinal lies below it.
+    pub fn vehicles(&self) -> usize {
+        self.vehicles.len()
+    }
+    pub fn vehicle_id(&self, ordinal: u32) -> Option<&str> {
+        self.vehicles.get(ordinal as usize).map(String::as_str)
+    }
+    pub fn frames(&self) -> &[ContentFrame] {
+        &self.frames
+    }
+}

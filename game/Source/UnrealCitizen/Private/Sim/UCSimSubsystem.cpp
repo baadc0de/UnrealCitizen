@@ -126,10 +126,23 @@ bool UUCSimSubsystem::Open()
     Scratch.Entities.Reserve(8);
     Scratch.Receipts.Reserve(64);
     Scratch.Events.Reserve(64);
+    // The toy debug content (WP-F1): the session starts with an empty registry; its bodies and seat ship are created under
+    // requested ids 1, 2 and 3 at the first admissible tick. Each lane's first request is the create.
+    uint32 ToyCode = UC_OK;
+    if (Session)
+    {
+        TArray<UcCommand> Toy = UCSim::ToyContent(NextTargetTick());
+        TArray<UcAdmission> ToyAdmissions;
+        SubmitOrdered(Toy, ToyAdmissions, ToyCode);
+        for (const UcAdmission& A : ToyAdmissions)
+            if (A.code != UC_ACCEPTED) ToyCode = A.code;
+        NextId[0] = NextId[1] = 1;
+    }
     int32 Threads = 0, SimThreads = 0;
     UCSim::CountThreads(Threads, SimThreads);
-    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION open game_instance=%s code=%s live_sessions=%d threads=%d ucsim_threads=%d"), *GetGameInstance()->GetName(),
-           UCSim::CodeName(Code), UCSim::LiveSessions(), Threads, SimThreads);
+    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION open game_instance=%s code=%s toy_content=%s live_sessions=%d threads=%d ucsim_threads=%d"),
+           *GetGameInstance()->GetName(), UCSim::CodeName(Code), UCSim::DispositionName(ToyCode == UC_OK ? UC_ACCEPTED : ToyCode), UCSim::LiveSessions(), Threads,
+           SimThreads);
     return Session.IsValid();
 }
 
@@ -248,13 +261,20 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
 {
     const UcPublication& H = Scratch.Header;
     FString Why;
-    if (H.frame_count != 1 || Scratch.Frames.Num() != 1 || H.entity_count != 2 || Scratch.Entities.Num() != 2) Why = TEXT("rows");
+    // A coherent publication: the root frame first, frames and entities in id order, every entity sampled at the tick.
+    if (H.frame_count < 1 || uint32(Scratch.Frames.Num()) != H.frame_count || uint32(Scratch.Entities.Num()) != H.entity_count ||
+        Scratch.Frames[0].frame != 0)
+        Why = TEXT("rows");
     else
-        for (int32 I = 0; I < 2; ++I)
+    {
+        for (int32 I = 0; I < Scratch.Entities.Num(); ++I)
         {
             if (Scratch.Entities[I].sample_tick != H.tick) Why = TEXT("sample_tick");
-            if (Scratch.Entities[I].entity != uint64(I + 1)) Why = TEXT("entity_order");
+            if (I > 0 && Scratch.Entities[I].entity <= Scratch.Entities[I - 1].entity) Why = TEXT("entity_order");
         }
+        for (int32 I = 1; I < Scratch.Frames.Num(); ++I)
+            if (Scratch.Frames[I].frame <= Scratch.Frames[I - 1].frame) Why = TEXT("frame_order");
+    }
     const bool bFirst = !bHaveCursor;
     if (!bFirst)
     {
@@ -292,7 +312,7 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
     for (const UcReceipt& R : Scratch.Receipts)
     {
         ++Dispositions.FindOrAdd(R.code);
-        FUCSimRequest* Q = Requests.Find(FReqKey(R.entity, R.request_id));
+        FUCSimRequest* Q = Requests.Find(FReqKey(R.lane, R.request_id));
         if (!Q)
         {
             ++UnknownReceipts;
@@ -307,7 +327,7 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
         Q->TerminalTick = R.tick;
         Q->PublishedNs = H.published_ns;
         Q->LatchNs = uint64(LatchNs);
-        ResolvedThisFrame.Add(FReqKey(R.entity, R.request_id));
+        ResolvedThisFrame.Add(FReqKey(R.lane, R.request_id));
         if (Q->bDriver && Q->SampleNs)
         {
             ToPublication.Add((double(H.published_ns) - double(Q->SampleNs)) / 1e6);
@@ -337,12 +357,15 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
         FUCSimSample S;
         S.Tick = H.tick;
         S.PublishedNs = H.published_ns;
-        for (int32 I = 0; I < FMath::Min(2, Scratch.Entities.Num()); ++I)
-        {
-            S.XMm[I] = Scratch.Entities[I].x_mm;
-            S.VxMmS[I] = Scratch.Entities[I].vx_mm_s;
-            S.SeatOwner[I] = Scratch.Entities[I].seat_owner;
-        }
+        // The two toy bodies along X; the toy seat ship's holder.
+        const UcEntityView* Ship = Scratch.Find(UCSim::ToySeatShip);
+        for (int32 I = 0; I < 2; ++I)
+            if (const UcEntityView* E = Scratch.Find(uint64(I + 1)))
+            {
+                S.XMm[I] = E->pos_mm[0];
+                S.VxMmS[I] = E->vel_mm_s[0];
+                S.SeatOwner[I] = Ship ? Ship->seat_holder : 0;
+            }
         if (Samples.Num() >= SampleHistory) Samples.RemoveAt(0, 1, EAllowShrinking::No);
         Samples.Add(S);
     }
@@ -353,7 +376,7 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
     for (int32 I = 0; I < Scratch.Entities.Num(); ++I)
     {
         const UcEntityView& E = Scratch.Entities[I];
-        LatestView.Bodies[I] = {int64(E.entity), E.x_mm, E.vx_mm_s, int64(E.seat_owner), int64(E.sample_tick)};
+        LatestView.Bodies[I] = {int64(E.entity), E.pos_mm[0], E.vel_mm_s[0], int64(E.seat_holder), int64(E.sample_tick)};
     }
     LastCursor = H.cursor;
     bHaveCursor = true;
@@ -656,7 +679,7 @@ TSharedRef<FJsonObject> UUCSimSubsystem::StateJson()
     for (const FUCSimBodyView& B : LatestView.Bodies)
     {
         TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
-        J->SetNumberField(TEXT("entity"), double(B.Entity));
+        J->SetStringField(TEXT("entity"), UCSim::IdString(uint64(B.Entity)));
         J->SetNumberField(TEXT("x_mm"), double(B.XMm));
         J->SetNumberField(TEXT("vx_mm_s"), double(B.VxMmS));
         J->SetNumberField(TEXT("seat_owner"), double(B.SeatOwner));

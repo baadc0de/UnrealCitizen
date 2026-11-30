@@ -1,5 +1,7 @@
-//! Strict, ordered comparison of canonical body fields, terminal receipts and ABI digests.
+//! Strict, ordered comparison of canonical entity fields, admissions, terminal receipts and digests. The first
+//! difference is reported with its case, tick, entity and field, and the build that produced it.
 use crate::{BUILD, FLAGS, Tick};
+use std::fmt::Debug;
 
 pub fn compare(case: &str, expected: &[Tick], actual: &[Tick]) -> Result<(), String> {
     for index in 0..expected.len().max(actual.len()) {
@@ -15,63 +17,60 @@ pub fn compare(case: &str, expected: &[Tick], actual: &[Tick]) -> Result<(), Str
             return Err(difference(
                 None,
                 "tick",
-                format!(
-                    "expected_ticks={} actual_ticks={}",
-                    expected.len(),
-                    actual.len()
-                ),
+                format!("expected_ticks={} actual_ticks={}", expected.len(), actual.len()),
             ));
         };
-        macro_rules! check {
-            ($entity:expr, $field:expr, $a:expr, $b:expr) => {
-                if $a != $b {
-                    return Err(difference(
-                        $entity,
-                        $field,
-                        format!("expected={} actual={}", $a, $b),
-                    ));
-                }
-            };
+        fn check<T: PartialEq + Debug>(
+            diff: &dyn Fn(Option<u64>, &str, String) -> String,
+            entity: Option<u64>,
+            field: &str,
+            a: T,
+            b: T,
+        ) -> Result<(), String> {
+            if a == b {
+                Ok(())
+            } else {
+                Err(diff(entity, field, format!("expected={a:?} actual={b:?}")))
+            }
         }
-        check!(None, "tick", a.tick, b.tick);
-        for (x, y) in a.bodies.iter().zip(&b.bodies) {
-            let id = Some(x.entity);
-            check!(id, "entity", x.entity, y.entity);
-            check!(id, "x_mm", x.x_mm, y.x_mm);
-            check!(id, "vx_mm_s", x.vx_mm_s, y.vx_mm_s);
-            check!(id, "remainder", x.remainder, y.remainder);
-            check!(id, "seat_owner", x.seat_owner, y.seat_owner);
+        let d = &difference;
+        check(d, None, "tick", a.tick, b.tick)?;
+        for (x, y) in a.entities.iter().zip(&b.entities) {
+            let id = Some(x.entity.0);
+            check(d, id, "entity", x.entity, y.entity)?;
+            check(d, id, "generation", x.generation, y.generation)?;
+            check(d, id, "kind", x.kind, y.kind)?;
+            check(d, id, "frame", x.frame, y.frame)?;
+            check(d, id, "membership", x.membership, y.membership)?;
+            // Velocity before position: a changed increment shows first as its cause.
+            check(d, id, "vel_mm_s", x.vel_mm_s, y.vel_mm_s)?;
+            check(d, id, "pos_mm", x.pos_mm, y.pos_mm)?;
+            check(d, id, "sub_mm", x.sub_mm, y.sub_mm)?;
+            check(d, id, "seat_holder", x.seat_holder, y.seat_holder)?;
+            check(d, id, "seat_holder_generation", x.seat_holder_generation, y.seat_holder_generation)?;
         }
-        let common = a.bodies.len().min(b.bodies.len());
-        let unmatched = a.bodies.get(common).or(b.bodies.get(common));
-        check!(
-            unmatched.map(|b| b.entity),
-            "bodies.len",
-            a.bodies.len(),
-            b.bodies.len()
-        );
+        let common = a.entities.len().min(b.entities.len());
+        let unmatched = a.entities.get(common).or(b.entities.get(common));
+        check(d, unmatched.map(|e| e.entity.0), "entities.len", a.entities.len(), b.entities.len())?;
+        for (i, (x, y)) in a.admissions.iter().zip(&b.admissions).enumerate() {
+            check(d, Some(x.lane.0), &format!("admissions[{i}]"), x, y)?;
+        }
+        check(d, None, "admissions.len", a.admissions.len(), b.admissions.len())?;
         for (i, (x, y)) in a.receipts.iter().zip(&b.receipts).enumerate() {
-            let id = Some(x.entity);
-            check!(id, &format!("receipts[{i}].entity"), x.entity, y.entity);
-            check!(
-                id,
-                &format!("receipts[{i}].request_id"),
-                x.request_id,
-                y.request_id
-            );
-            check!(id, &format!("receipts[{i}].tick"), x.tick, y.tick);
-            check!(id, &format!("receipts[{i}].code"), x.code, y.code);
+            let id = Some(x.lane.0);
+            check(d, id, &format!("receipts[{i}].lane"), x.lane, y.lane)?;
+            check(d, id, &format!("receipts[{i}].request"), x.request, y.request)?;
+            check(d, id, &format!("receipts[{i}].tick"), x.tick, y.tick)?;
+            check(d, id, &format!("receipts[{i}].generation"), x.generation, y.generation)?;
+            check(d, id, &format!("receipts[{i}].result"), x.result, y.result)?;
+            check(d, id, &format!("receipts[{i}].code"), x.code, y.code)?;
         }
         let common = a.receipts.len().min(b.receipts.len());
         let unmatched = a.receipts.get(common).or(b.receipts.get(common));
-        check!(
-            unmatched.map(|r| r.entity),
-            "receipts.len",
-            a.receipts.len(),
-            b.receipts.len()
-        );
-        check!(None, "state_hash", a.state_hash, b.state_hash);
-        check!(None, "receipt_hash", a.receipt_hash, b.receipt_hash);
+        check(d, unmatched.map(|r| r.lane.0), "receipts.len", a.receipts.len(), b.receipts.len())?;
+        check(d, None, "state_hash", &a.state_hash, &b.state_hash)?;
+        check(d, None, "receipt_hash", &a.receipt_hash, &b.receipt_hash)?;
+        check(d, None, "admission_hash", &a.admission_hash, &b.admission_hash)?;
     }
     Ok(())
 }

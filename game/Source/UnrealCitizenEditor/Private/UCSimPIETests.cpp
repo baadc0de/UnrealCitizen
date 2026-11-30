@@ -369,14 +369,15 @@ bool FUCSimPIERestartAfterBusyTest::RunTest(const FString&)
     });
     Step(this, TEXT("thirty new driver samples resolved"), 30, [St] {
         const UUCSimSubsystem* S = SimOf(St->World.Get());
-        const FUCSimRequest* Q = S ? S->FindRequest(1, 30) : nullptr;
+        // Request 1 of lane 1 is the toy content's create (WP-F1); the driver's samples follow it.
+        const FUCSimRequest* Q = S ? S->FindRequest(1, 31) : nullptr;
         return Q && Q->Terminals > 0;
     });
     Do([this, St] {
         UUCSimSubsystem* S = SimOf(St->World.Get());
         if (!S) return;
         S->SetDriver(false);
-        const FUCSimRequest* First = S->FindRequest(1, 1);
+        const FUCSimRequest* First = S->FindRequest(1, 2); // the driver's first, after the toy content's create
         if (TestNotNull(TEXT("the new session's first request"), First))
         {
             TestEqual(TEXT("admitted"), First->Admission, uint32(UC_ACCEPTED));

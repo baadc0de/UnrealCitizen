@@ -35,6 +35,16 @@ double Num(const TSharedPtr<FJsonObject>& B, const TCHAR* Key, double Default)
     if (B && B->TryGetStringField(Key, S) && !S.IsEmpty()) return FCString::Atod(*S); // GET ?key=value
     return Default;
 }
+/** An entity id: a decimal string (exact for every u64), else a JSON number (exact up to 2^53). */
+uint64 IdField(const TSharedPtr<FJsonObject>& B, const TCHAR* Key, uint64 Default)
+{
+    FString S;
+    uint64 V = 0;
+    if (B && B->TryGetStringField(Key, S) && UCSim::ParseId(S, V)) return V;
+    double D = 0;
+    if (B && B->TryGetNumberField(Key, D) && D >= 0) return uint64(D);
+    return Default;
+}
 FString Str(const TSharedPtr<FJsonObject>& B, const TCHAR* Key, const FString& Default = FString())
 {
     FString S;
@@ -66,14 +76,14 @@ public:
             if (!K) return Reply(Fail(TEXT("kind: thrust, claim or release")));
             UcAdmission A = UCSim::Record<UcAdmission>();
             uint64 Request = 0;
-            const uint64 Entity = uint64(Num(B, TEXT("entity"), 1));
+            const uint64 Entity = IdField(B, TEXT("entity"), 1);
             const uint64 Target = uint64(Num(B, TEXT("target_tick"), 0));
             const uint32 Rc = S->Submit(K, Entity, int64(Num(B, TEXT("delta"), 0)), Target, A, Request);
             if (Rc != UC_OK) return Reply(Fail(FString::Printf(TEXT("uc_submit returned %s"), UCSim::CodeName(Rc))));
             TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
             O->SetBoolField(TEXT("ok"), A.code == UC_ACCEPTED);
             if (A.code != UC_ACCEPTED) O->SetStringField(TEXT("error"), FString::Printf(TEXT("not admitted: %s"), UCSim::DispositionName(A.code)));
-            O->SetNumberField(TEXT("entity"), double(Entity));
+            O->SetStringField(TEXT("entity"), UCSim::IdString(Entity));
             O->SetNumberField(TEXT("request_id"), double(Request));
             O->SetNumberField(TEXT("generation"), double(S->Generation()));
             O->SetStringField(TEXT("admission"), UCSim::DispositionName(A.code));
@@ -85,7 +95,7 @@ public:
         Out.Add(TEXT("/sim/wait"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
             if (!S || !S->HasSession()) return Reply(Fail(TEXT("no simulation session")));
-            const uint64 Entity = uint64(Num(B, TEXT("entity"), 1));
+            const uint64 Entity = IdField(B, TEXT("entity"), 1);
             const uint64 Request = uint64(Num(B, TEXT("request"), 0));
             const uint64 Tick = uint64(Num(B, TEXT("tick"), 0));
             if (!Request && !Tick) return Reply(Fail(TEXT("request (+ entity) or tick is needed")));
