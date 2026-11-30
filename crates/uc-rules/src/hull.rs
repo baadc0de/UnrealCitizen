@@ -282,6 +282,24 @@ fn plane_sep(env: &Env, t: &Tri, b: &BoxF, sigma: f64) -> f64 {
     (dot(u, b.c) - r - dot(u, tp[0])) / len
 }
 
+/// The response normal at a stop pose (ppm): the candidate axis with the largest separation of the box from the
+/// triangle there, oriented from the triangle toward the box. On a face that is its plane normal; at an edge or a vertex
+/// it is the direction of the contact. `None` when nothing separates (the pose then has no clear direction).
+fn contact_normal(env: &Env, t: &Tri, b: &BoxF) -> Option<[i64; 3]> {
+    let (tp, n) = tri_f(env, t);
+    let (ax, _) = axes(b, &tp, n);
+    let mut best: Option<(f64, [f64; 3])> = None;
+    for u in ax {
+        let (s, sign) = separation(u, b, &tp, 0.0, None);
+        if s > 0.0 && best.is_none_or(|(bs, _)| s > bs) {
+            best = Some((s, u.map(|x| -x * sign)));
+        }
+    }
+    let (_, u) = best?;
+    let len = libm::sqrt(len2(u));
+    Some(u.map(|v| libm::round(v / len * 1e6) as i64))
+}
+
 /// A unit normal quantized to ppm (i64), oriented by `sigma`.
 fn ppm(n: [i128; 3], sigma: i32) -> [i64; 3] {
     let f = n.map(|v| v as f64);
@@ -503,9 +521,8 @@ fn pass(env: &Env, hull: &HullBox, m: Motion) -> (Outcome, Slide) {
         Some((i, ti)) => {
             let pose = pose_at(i - 1);
             let mut normals = o_normals.clone();
-            let s = side(&env.tris[ti], hull, &pose);
-            if s != 0 {
-                normals.insert(0, ppm(env.tris[ti].n, s));
+            if let Some(n) = contact_normal(env, &env.tris[ti], &box_at(env, hull, &pose)) {
+                normals.insert(0, n);
                 let remaining = std::array::from_fn(|k| end.pos[k] - pose.pos[k]);
                 slide = Some((remaining, normals.clone()));
             }
