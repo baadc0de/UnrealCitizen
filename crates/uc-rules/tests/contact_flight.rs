@@ -460,8 +460,26 @@ fn an_unclassifiable_start_holds() {
     s.ship(1, [0, 0, 0], [0, 20, 0], [0; 4]);
     let p0 = s.e().pos;
     s.step(&[]);
-    // Either it holds (zero velocity, unchanged pose) or it moved without entering: never a crossing.
-    if s.e().pos == p0 {
-        assert_eq!((s.e().vel, s.e().angular), ([0; 3], [0; 3]));
-    }
+    // Its start cannot be classified safely (a skipped axis, no separation found): it holds, velocities zero.
+    assert_eq!((s.e().pos, s.e().vel, s.e().angular), (p0, [0; 3], [0; 3]));
+}
+
+/// PR 2 code review: the environment binding is canonical state, so a checkpoint is refused by content that binds the
+/// frame otherwise.
+#[test]
+fn a_checkpoint_is_refused_under_another_environment_binding() {
+    let (c, h) = ([0, 0, 0], [1000, 1000, 500]);
+    let mut s = Scene::new(c, h, pack(vec![deck(0, 50_000, false)], vec![]), [0; 3]);
+    s.ship(1, [0, 0, 2_000], [0; 3], [0; 4]);
+    s.step(&[]);
+    let bytes = s.w.encode();
+    let unbound = Content::new(
+        s.w.content().bundle().clone(),
+        s.w.content().digest(),
+        &Requirements::rules(),
+        vec![ContentFrame { id: 1, parent: 0, translation_mm: [0; 3], environment: None }],
+    )
+    .unwrap();
+    assert!(World::<uc_rules::Reference>::restore(Arc::new(unbound), s.w.seed(), &bytes).is_err());
+    assert!(World::<uc_rules::Reference>::restore(s.w.content().clone(), s.w.seed(), &bytes).is_ok());
 }

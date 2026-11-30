@@ -683,8 +683,11 @@ computed gaps already meet it.
   - the samples are the tick's own motion.
 
   Closer starts are bounded by the signed bound above.
-- **Normals.** The response normals are triangle plane normals from exact integer geometry, within
-  √3 × 0.5 × 10⁻⁶ + 10⁻¹⁵ rad of the exact plane normal. Separating axes are never response normals.
+- **Normals** (as amended in implementation, below). A block's response normal is the candidate axis with the largest
+  separation at the stop pose: a separating direction there, from the triangle toward the box, quantized to ppm
+  (within √3 × 0.5 × 10⁻⁶ rad of the computed direction). On a face it is the plane normal. An intersected plane's
+  normal is its exact integer normal, oriented by its certified side. No accuracy beyond quantization is claimed for an
+  edge or vertex direction.
 - **No slack bound is claimed.** Lower bounds can stop a ship short, for example when only a skipped near-parallel axis
   separates. The tests report the measured stopping distance; for a level pad approach it is one interval plus the
   floor.
@@ -765,7 +768,8 @@ pass runs the full procedure.
 
   With the plane normal at an edge contact (a ship settling on a wall's top edge), the velocity into the edge was never
   removed and grew without bound while the ship stood still. A stop pose with no separating axis gets no projection
-  and no slide.
+  and no slide. This replaces the original normal guarantee (see "Normals" under Bounds); the clearance, intersection
+  and tunnelling guarantees do not depend on the response normal.
 - **Collide and slide.** After a block, up to two further passes run from the stop pose. The rest of the displacement is
   projected against the response normals (and any intersected planes), with no turn. Each pass has its own classes and
   commit check, and starts from a pose that met the previous pass's floors. Without it, a ship flying along a deck while

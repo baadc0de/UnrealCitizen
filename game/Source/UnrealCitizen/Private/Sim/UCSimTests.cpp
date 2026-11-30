@@ -188,7 +188,7 @@ bool FUCSimReadTest::RunTest(const FString&)
     TestEqual(TEXT("fresh read"), A->Read(UCSim::FreshCursor(), P), uint32(UC_OK));
     TestTrue(TEXT("grew"), A->Grown > 0);
     TestEqual(TEXT("an empty registry"), P.Entities.Num(), 0);
-    TestEqual(TEXT("the root frame"), P.Frames.Num(), 1);
+    TestEqual(TEXT("the root and the toy content frame"), P.Frames.Num(), 2);
     TestEqual(TEXT("tick zero"), P.Header.tick, uint64(0));
     // The toy content at tick 1; claims of the seat ship's test seat at tick 2 make receipts and events.
     TArray<UcAdmission> Adm;
@@ -199,7 +199,7 @@ bool FUCSimReadTest::RunTest(const FString&)
     const UcCursor Base = P.Header.cursor;
     TestEqual(TEXT("successor"), A->Read(Base, P), uint32(UC_OK));
     TestEqual(TEXT("three created"), P.Entities.Num(), 3);
-    TestEqual(TEXT("the seat ship's frame"), P.Frames.Num(), 2);
+    TestEqual(TEXT("and the seat ship's frame"), P.Frames.Num(), 3);
     TestEqual(TEXT("next successor"), A->Read(P.Header.cursor, P), uint32(UC_OK));
     TestEqual(TEXT("two receipts"), P.Receipts.Num(), 2);
     TestEqual(TEXT("first claim granted"), P.Receipts[0].code, uint32(UC_GRANTED));
@@ -226,7 +226,7 @@ bool FUCSimCorpusTest::RunTest(const FString&)
     for (const FString& E : R.Errors) AddError(E);
     TestTrue(TEXT("corpus passes through the DLL"), R.bPass);
     TestTrue(FString::Printf(TEXT("negative control named tick 2 (%s)"), *R.Perturbed), R.Perturbed.Contains(TEXT("tick=2")));
-    TestEqual(TEXT("seventeen cases (twelve corpus logs, five arbitration traces)"), R.Cases, 17);
+    TestEqual(TEXT("twenty cases (fifteen corpus logs, five arbitration traces)"), R.Cases, 20);
     TestEqual(TEXT("sessions released"), UCSim::LiveSessions(), Before);
     for (const FString& L : R.Lines) AddInfo(L);
     return true;

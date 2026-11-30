@@ -660,3 +660,93 @@ mod tests {
         assert_eq!(side(&t, &hull, &pose), 0);
     }
 }
+
+/// Review witnesses through `contact` directly (WP-F4 §6, reviews r4–r6 and the PR 2 code review).
+#[cfg(test)]
+mod witnesses {
+    use super::*;
+    use uc_pack::Object;
+
+    fn tri_pack(tris: Vec<[[i32; 3]; 3]>) -> Pack {
+        Pack {
+            frame: "e".into(),
+            objects: vec![Object { id: "t".into(), layer: Layer::Deck, triangles: tris, aperture: None, open_triangles: None }],
+            apertures: vec![],
+            poses: vec![],
+            supports: vec![],
+        }
+    }
+    fn hull(half: [i64; 3]) -> HullBox {
+        let n = libm::sqrt(half.iter().map(|&h| (h * h) as f64).sum());
+        HullBox { centre: [0; 3], half, reach: libm::ceil(n) as i64 + 1 }
+    }
+    const MM: i128 = PER_MM;
+    fn mm(v: f64) -> i128 {
+        (v * MM as f64) as i128
+    }
+
+    /// Review r5's corrected yaw fixture: rule (b) passes on the start's X axis, but the fresh gap at the end falls
+    /// below the 3 mm floor, so the ship keeps its start pose with zero velocities.
+    #[test]
+    fn the_commit_check_falls_back_when_the_fresh_gap_falls_below_the_floor() {
+        let env = Env::of(&tri_pack(vec![[[4, 2, 0], [16, 14, 0], [40, -10, 0]]]));
+        let h = hull([1, 1, 1]);
+        let ang = [0, 0, -(0.1f64.to_degrees() * 1e6 * 3600.0) as i64];
+        let start = Pose { pos: [mm(-0.1), 0, 0], q: Quat::IDENTITY };
+        let end = Pose { pos: [mm(-0.2), 0, 0], q: Quat::IDENTITY.integrate(ang) };
+        let out = contact(&env, &h, Motion { start, end, vel: [-6_000, 0, 0], ang });
+        assert_eq!(out, Outcome::Changed { pose: start, vel: [0; 3], ang: [0; 3] });
+    }
+
+    /// Review r5's exit: a box confirmed in a large plane leaves it through shallow to clear, never holding.
+    #[test]
+    fn an_exit_passes_through_shallow_to_clear_without_holding() {
+        let env = Env::of(&tri_pack(vec![[[0, -100_000, -100_000], [0, 100_000, -100_000], [0, 0, 100_000]]]));
+        let h = hull([10, 10, 10]);
+        for (from, to) in [(1.0, 10.0), (10.0, 11.0), (11.0, 12.0)] {
+            let start = Pose { pos: [mm(from), 0, 0], q: Quat::IDENTITY };
+            let end = Pose { pos: [mm(to), 0, 0], q: Quat::IDENTITY };
+            let out = contact(&env, &h, Motion { start, end, vel: [60_000, 0, 0], ang: [0; 3] });
+            let pos = match out {
+                Outcome::Free => end.pos,
+                Outcome::Changed { pose, .. } => pose.pos,
+            };
+            assert_eq!(pos, end.pos, "{from} → {to}: {out:?}");
+        }
+    }
+
+    /// A crossing from beyond 2⁴¹ mm in one tick stops short of the wall (the exact far bound, then the narrow phase).
+    #[test]
+    fn a_crossing_from_far_away_is_stopped() {
+        let env = Env::of(&tri_pack(vec![[[1000, -100_000, -100_000], [1000, 100_000, -100_000], [1000, 0, 100_000]]]));
+        let h = hull([10, 10, 10]);
+        let start = Pose { pos: [(1i128 << 41) * MM, 0, 0], q: Quat::IDENTITY };
+        let end = Pose { pos: [0, 0, 0], q: Quat::IDENTITY };
+        let out = contact(&env, &h, Motion { start, end, vel: [i64::MIN / 2, 0, 0], ang: [0; 3] });
+        let Outcome::Changed { pose, vel, .. } = out else { panic!("{out:?}") };
+        let left = pose.pos[0] as f64 / MM as f64 - 10.0;
+        assert!(left >= 1000.0 + C, "the box reached x {left}");
+        assert!(vel[0] >= 0);
+    }
+
+    /// Review r6's witness: a start within Q of a surface keeps only its signed bound, the box overlapping by at most Q.
+    #[test]
+    fn a_start_within_q_keeps_its_signed_bound() {
+        let env = Env::of(&tri_pack(vec![[[0, -8192, 0], [0, 8192, 0], [0, 0, 8192]]]));
+        let h = hull([1, 13_005, 1]);
+        let q = Quat([0, 0, 2 * 297_802_400, 3 * 297_802_400]);
+        let start = Pose { pos: [mm(12_005.0) - 1, 0, mm(-1.0) - 1], q };
+        let end = Pose { pos: [mm(12_005.0) - 1, 0, 0], q };
+        let out = contact(&env, &h, Motion { start, end, vel: [0, 0, 60_000], ang: [0; 3] });
+        let pose = match out {
+            Outcome::Free => end,
+            Outcome::Changed { pose, .. } => pose,
+        };
+        // The exact rotation's X half-width of the box, and its lowest X.
+        let m = q.numerators();
+        let n = q.norm2() as f64;
+        let half: f64 = (0..3).map(|k| (m[0][k] as f64 / n).abs() * [1.0, 13_005.0, 1.0][k]).sum();
+        let low = pose.pos[0] as f64 / MM as f64 - half;
+        assert!(low >= -Q, "overlap {} mm beyond Q", -low);
+    }
+}

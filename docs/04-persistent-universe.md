@@ -164,7 +164,8 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
   2. **Tombstones:** a `u32` count, then `(id u64, last generation u32)`.
   3. **Frames:** a `u32` count, then each frame:
      - its id, parent and kind (`u32` each: root 0, content 1, ship 2);
-     - its owner (`u64`, zero unless a ship frame);
+     - its owner (`u64`): a ship frame's ship; for a content frame its environment section's ordinal + 1, zero for
+       none (WP-F4 §6, so content that binds a frame otherwise refuses the checkpoint); zero for the root;
      - its epoch (`u64`);
      - its translation (three `i128`, in s-units; zero for root and ship frames, whose translation is their owner's
        position).

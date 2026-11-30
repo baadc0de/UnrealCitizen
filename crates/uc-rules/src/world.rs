@@ -150,6 +150,7 @@ impl<M: FlightModel> World<M> {
                     epoch: 1,
                     kind: FrameKind::Content {
                         translation: f.translation(),
+                        environment: f.environment,
                     },
                 },
             );
@@ -401,7 +402,7 @@ impl<M: FlightModel> World<M> {
     fn link(&self, frame: u32) -> Option<Link> {
         Some(match self.registry.frames.get(&frame)?.kind {
             FrameKind::Root => Link::Static([0; 3]),
-            FrameKind::Content { translation } => Link::Static(translation),
+            FrameKind::Content { translation, .. } => Link::Static(translation),
             FrameKind::Ship { owner } => {
                 let e = self.exec.states().get(&owner)?;
                 Link::Ship {

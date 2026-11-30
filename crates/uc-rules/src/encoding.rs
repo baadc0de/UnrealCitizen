@@ -182,7 +182,8 @@ pub fn encode<'a>(
         for (id, frame) in &registry.frames {
             let (owner, translation) = match frame.kind {
                 FrameKind::Root => (0, [0; 3]),
-                FrameKind::Content { translation } => (0, translation),
+                // A content frame's owner field carries its environment, ordinal + 1 (zero: none).
+                FrameKind::Content { translation, environment } => (environment.map_or(0, |e| u64::from(e) + 1), translation),
                 FrameKind::Ship { owner } => (owner.0, [0; 3]),
             };
             o.extend(id.to_le_bytes());
@@ -277,7 +278,10 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, CodecError> {
         let translation = [f.i128()?, f.i128()?, f.i128()?];
         let kind = match (code, owner, translation) {
             (0, 0, [0, 0, 0]) => FrameKind::Root,
-            (1, 0, translation) => FrameKind::Content { translation },
+            (1, owner, translation) if owner <= u64::from(u32::MAX) => FrameKind::Content {
+                translation,
+                environment: owner.checked_sub(1).map(|e| e as u32),
+            },
             (2, owner, [0, 0, 0]) if owner != 0 => FrameKind::Ship {
                 owner: PersistId(owner),
             },

@@ -363,7 +363,7 @@ fn restore_refuses_malformed_registries() {
         uc_rules::Frame {
             parent: 0,
             epoch: 1,
-            kind: uc_rules::FrameKind::Content { translation: [0; 3] },
+            kind: uc_rules::FrameKind::Content { translation: [0; 3], environment: None },
         },
     );
     assert!(restore(&encoding::encode(&d.registry, d.entities.iter())).is_err());
