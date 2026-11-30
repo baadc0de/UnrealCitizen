@@ -54,7 +54,7 @@ plus a local file cache so repeat loads need no processing.
 | **M5 First-person exploration** | walk mode with collision against the imported geometry incl. interiors, doors via clips, spawn at entrance/seat, fly/noclip toggle, HUD | walk through Cutlass Black interior without falling through; ramps and doors work |
 | **M6 Standalone deliverable** | launcher (`scripts/run_viewer.sh` → chosen build path), settings persistence (p4k path, options), no editor UI, cold start < 20 s to model list, error dialogs | fresh shell → app → Gladius in under a minute |
 | **M7 Breadth** | characters (`.chf`), interiors as root entities (socpak), paints switching, "Keep as assets" in editor host, batch | Cutlass interior as a location; a character with a face idle |
-| **PU-0 Feasibility** (D20) | WP-N1 … WP-N7: `ucsim.dll` session ABI in the game, Windows/Linux determinism, data inventory, walking spike, fenced grants, simulation pack and contact comparison, planet-data spike | the six Phase 0 gates in `docs/04-persistent-universe.md` §6 |
+| **PU-0 Feasibility** (D20) | WP-N1 … WP-N7: `ucsim.dll` session ABI in the game, Windows/Linux determinism, data inventory, walking spike, fenced grants, simulation pack and contact comparison, planet-data spike | the six Phase 0 gates in `docs/04-persistent-universe.md` §6. **Done 2026-11-30** except the Shipping half of Lifetime (deferred to the next Shipping package; Phase 0 stays open on it, so Phase 1 is planned but starts on the owner's waiver or that package): five gates pass, Walking gave the documented failure verdict (Rust capsule motor in Phase 1); exit review signed off by the owner (route, touchdown on authored pads, frame-dependent interest, register dispositions: §4 and §8) |
 
 ## Work packages
 

@@ -159,9 +159,11 @@ FString Hex(const uint8* Bytes)
 FString LibraryDir()
 {
     // The modular editor loads the game module from game/Binaries/Win64 (UBT copies ucsim.dll beside it); a packaged
-    // game is one executable in its binaries directory.
+    // game is one executable in its binaries directory (monolithic: the module manager has no module file names there).
+#if !IS_MONOLITHIC
     const FString Module = FModuleManager::Get().GetModuleFilename(TEXT("UnrealCitizen"));
     if (!Module.IsEmpty()) return FPaths::GetPath(FPaths::ConvertRelativePathToFull(Module));
+#endif
     return FPaths::ConvertRelativePathToFull(FPlatformProcess::BaseDir());
 }
 

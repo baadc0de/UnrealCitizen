@@ -23,9 +23,9 @@ Earlier runs agree within run-to-run noise (`scheduling-c2`, `scheduling-c2-revi
 | --- | --- |
 | **Scheduling** (rendered `c2_hangar`) | **Pass.** Twenty-nine 100 ms and twenty-seven 250 ms game-thread-only stalls ran; each phase scheduled 30, and the last fell after its 60.5 s window. Every tick ran: 3,633, 3,631 and 3,632 per phase. Tick lateness against the scheduler's own deadlines was 0.72 ms p99 at most and 2.31 ms max. The 20 Hz loopback sender made 1,211 sends per phase, with intervals of 50.64 ms p99 and 51.05 ms max, and dropped none. The game-thread bridge cost 0.032 ms p99 and 0.31 ms max. No receipt was lost or duplicated, no view was torn, there were no resyncs, no late admission needed retargeting, and the scheduler discarded no debt. |
 | **Lifetime**, editor half | **Pass.** Coverage: three rounds of PIE with map travel and end PIE; two PIE clients in one process, with separate sessions and per-client console routing; a restart after injected busy submits; busy batches near the history's capacity and at the admission limit; a receipt lost across a publication-history gap; two editor processes; ten session restarts with travel in `-game`; and 40 create/destroy cycles. After each, no session or ucsim thread survived. There was no cross-session state and no torn view. Thread counts and memory high-water marks are recorded below. |
-| **Lifetime**, packaged half | **Pending.** It needs packaged Development and Shipping builds, and packaging happens only at the owner's request. |
+| **Lifetime**, packaged half | **Pass (Development); Shipping not run.** One packaged Development build of `c2_hangar` (owner request, 2026-11-30): ten session restarts, each with a travel there and back, then `/quit`. Every round had two live sessions (the game instance's sim session and its WP-N5b grant session) and four ucsim workers, no torn view and no terminal error; eleven sim sessions and one grant session opened and closed; exit 0; no rooted object at any world teardown. A separate run travels while the scenario's ship is still loading: the load ends `Cancelled` and three more rounds pass. Packaging found three defects, fixed in the Phase 0 close (below). The Shipping half was not run: the owner asked for one Development package. |
 | **Replay**, DLL half (editor target) | **Pass.** The WP-N2/N5 corpus through `ucsim.dll` in the game matches uc-bot's Windows output in all 24 compared lines. These are the identities line, 22 tick witnesses (three toy logs and five arbitration traces) and the `PASS 8 cases 22 ticks` line. The negative control is detected at tick 2. `check_determinism.ps1` shows Windows equal to Arch on this branch. |
-| **Replay**, packaged | **Pending.** It runs with the packaged builds. The corpus is staged beside the binaries and `/sim/corpus` exists in Development packages. |
+| **Replay**, packaged | **Pass.** `/sim/corpus` in the packaged Development game matches uc-bot's Windows output in all 24 compared lines (DLL `source=b778dd5`), on the first package and again on the final one; the negative control is detected at tick 2. |
 
 ## What was built
 
@@ -308,11 +308,104 @@ Every ordered line was equal on `x86_64-pc-windows-msvc` and `x86_64-unknown-lin
 `PASS 8 cases 22 ticks`, exit 0. So the DLL's witnesses equal Arch's too. The uc-bot contact-pack report has no ABI path
 and is not part of the DLL comparison.
 
+## Packaged halves (Phase 0 close, 2026-11-30)
+
+One packaged Development build of `c2_hangar` (`game/scripts/package_showcase.ps1 -Scenario c2_hangar -Config
+Development`, owner request). `ucsim.dll`, `ucsim.build.txt` and `ucsim-corpus/` are staged beside the game binaries.
+
+Final runs, on the package rebuilt after the second cross-review's fixes:
+
+```
+# Replay: start the package with -Scenario=c2_hangar -SCRpc=8770, then
+powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-corpus.ps1 -NoStart -KeepRunning -OutDir out/n1b/corpus-packaged8
+uc-bot lines compared: 24; differences: 0; DLL pass: True; perturbed: case=thrust tick=2 ...
+
+# Lifetime: -Exe starts the package; the grant session must be open (WP-N5b); each travel must reach the target map
+# under a new world id (/state world.id carries the object's serial number), and the session must publish there (the
+# publication serial and tick advance past their values on arrival). The package cooks only Viewer and the scenario
+# levels, so the travel goes Viewer -> Viewer (a new world each time). At exit the last session to close, sim or grant,
+# must report live_sessions=0 and ucsim_threads=0 (both close lines carry the process counts).
+powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-lifetime.ps1 -Exe out/win64/c2_hangar/UnrealCitizen.exe `
+  -ExeArgs '-Scenario=c2_hangar' -Cycles 10 -OutDir out/n1b/lifetime-packaged8
+scenario c2_hangar: running; ship CRUS_Starlifter_C2 Succeeded, hangar ready True
+round 10 epoch=12 tick=298 threads=119 ucsim=4 used=2522 MB peak=5296 MB resyncs=2
+quit: exit=0; sessions opened=11 closed=11; last: UCSIM_SESSION closed ... torn=0 resyncs=2 live_sessions=0 threads=115 ucsim_threads=0
+PASS lifetime            (lifetime.json: travels 20, grant sessions opened 1 closed 1)
+
+# Travel during a load: after the scenario has loaded, /unload and /load start a fresh C2 load (the scenario's own is
+# over before the harness answers), the script travels once the load phase is Exporting, Parsing or Importing, and the
+# load must end Cancelled
+powershell ... sim-lifetime.ps1 -Exe ... -ExeArgs '-Scenario=c2_hangar' -Cycles 3 -TravelDuringLoad -LoadEntity CRUS_Starlifter_C2 -OutDir out/n1b/lifetime-packaged-midload7
+travel during load: from phase Importing to Cancelled, live_sessions=2 ucsim=4
+quit: exit=0; sessions opened=4 closed=4; ... live_sessions=0 ... ucsim_threads=0
+PASS lifetime
+log: ENVIRONMENT cancelled: the world it was loading into was torn down
+     VIEWER_LOAD result=ESCLoadPhase::Cancelled entity=CRUS_Starlifter_C2 ... error="the world it was loading into was torn down"
+     UCGRANT_SESSION closed actor=1 submitted=3 granted=3 ... live_sessions=1 threads=119 ucsim_threads=2   (the grant session closes first;
+                                                                                       the sim session's close is last, at 0)
+```
+
+The same mid-load run in the editor game (`-LoadEntity CRUS_Starlifter_C2`, `out/n1b/lifetime-editor-midload7`)
+passes the same way. Rounds 1–10 of the packaged run held 119–122 process threads, four ucsim workers and about 2.5 GB
+used (5.3 GB high-water, set while the scenario loaded; 0 torn views, 2 resyncs over the start-up and travels). No
+`WORLD_TEARDOWN_ROOTED` line in any packaged log. The game's
+automation suite (`sim-tests.ps1 -Runs 1`) passes on the final code. The viewer starts with its default hangar shown
+(not cancelled at the placeholder world), travels and quits with exit 0; a viewer travel does not bring the hangar back
+(nothing asks for it again, as before).
+
+**Correction from the first cross-review.** The first packaged Lifetime pass (`lifetime-packaged3`) could not show that
+a travel happened: the script slept and read the session state. With the world id required to change, the next run
+failed every travel. The cause was the id, not the travel: it was the world's object index, which the next world of the
+same map reuses once the old one is collected. The id now adds the object's serial number. In the package the default
+away map, `Viewer_Space`, is not cooked (`ERROR: The map ... does not exist`), so the script now requires the target map
+and defaults the away travel to the home map for a package.
+
+**Defects packaging found, fixed in the Phase 0 close:**
+
+1. **Packaged builds did not compile.** `LibraryDir` called `FModuleManager::GetModuleFilename`, which exists only in
+   modular builds (`#if !IS_MONOLITHIC`). A monolithic game takes its binaries directory.
+2. **Travel crashed the packaged game** (`check(!IsRooted())` in `UWorld::MarkObjectsPendingKill`). The audio
+   subsystem's bus submixes are rooted while registered; from the game thread `UnregisterSoundSubmix` only queues the
+   unload for the audio thread, so they were still rooted when the world marked its objects. `Deinitialize` now waits
+   on an audio command fence after unregistering. SCBridge also logs `WORLD_TEARDOWN_ROOTED <object>` for any rooted
+   object left under a world the engine reports destroyed, since the assertion names none.
+3. **Travel during a load crashed the game and the viewer.** `USCViewerSubsystem` outlives the world, and a ship load
+   (cooked or imported), an environment import or the player kit went on building into the destroyed world (a null
+   import job in `StepLoad`; an access violation in the environment job's `BeginBuild`). On the viewer world's cleanup
+   each now ends as cancelled. A scenario whose ship was cancelled this way reports `SCENARIO_FAILED`. After the first
+   cross-review this covers every load stage (fetching from the archive and parsing as well as building), the player
+   kit and extra ship instances, and the bus submixes are created in the transient package, so a world teardown never
+   reaches them. After the second: from the viewer world's cleanup until the next world is initialized, world-bound
+   requests (a ship, a hangar, the player kit, extra ship instances) are refused, and listeners hear of the
+   cancellations only after all of them, so one that answers a cancellation by loading again cannot start in the
+   outgoing world. This path has no automated test: it needs a listener that reloads on cancellation.
+   **A regression the first fix introduced, found while checking the second:** at start-up a scenario (and the
+   viewer's default hangar) asks for its hangar and ship while the engine's placeholder world is the game instance's;
+   cleaning that world up at the first map load cancelled them, so the game started without the C2 and the hangar,
+   and the scenario dropped. No check looked at the scenario, so the round-1 packaged and editor runs passed without it.
+   Now a world that never played cancels only the work bound to it (an import, a streamed level, the kit's import,
+   instances); requests, exports and parses carry over to the first real world. "Played" is a world whose actors were
+   initialized for play (`OnWorldInitializedActors`), never the placeholder: `HasBegunPlay` cannot tell, since travel
+   ends play before the cleanup (final check, Astra). A travel during the Arrow's archive export in the editor game
+   ends that load `Cancelled` (`out/n1b/lifetime-editor-midexport`, from phase Exporting). The guard is set on every
+   cleanup of the viewer's world and cleared only when the viewer's own next world has its actors (not another PIE
+   instance's), and a completed ship's streaming level is dropped with the world. `sim-lifetime.ps1` with `-Scenario`
+   first requires the scenario `running` (ship, hangar and prepared cargo in).
+   **Audio with `au.RemoveSubmixesFromRoot=0`:** the mixer keeps every submix it loaded rooted, by design, and a device
+   created later loads every non-dynamic submix (`InitSoundSubmixes`), so another device may hold the buses: they are
+   not unrooted, and in that mode (not the default) each world's buses stay for the process lifetime. They are
+   transient, so a teardown never asserts on them. Known limitation of that mode (final check, Astra): a later device,
+   such as the next PIE session's, loads the earlier sessions' buses too and processes them silently, so they grow
+   with each session. No project config sets the variable; the engine default (1) frees them. Proper ownership (dynamic
+   submixes, or one bus set per process) is left for when that mode is needed.
+4. **Lifetime script false passes** (final check): an RPC transport error answers `{ok: false}`, whose missing fields
+   read as 0 and could satisfy a comparison, so every travel sample must carry its fields; the starting epoch counts as
+   used; an exit line with `threads=0` (a failed thread snapshot) fails.
+
+**Not run:** the Shipping half of Lifetime (the owner asked for one Development package). Shipping has no RPC; the
+check there is that the DLL loads and a clean exit closes the sessions (log `UCSIM_SESSION`).
+
 ## Pending
 
-- **Packaged Lifetime and Replay:** packaged Development and Shipping builds (`game/scripts/package_showcase.ps1`)
-  are made only on the owner's request.
-  - `ucsim.dll`, `ucsim.build.txt` and `ucsim-corpus/` are runtime dependencies of the game, so they are staged.
-  - Against a Development package: `/sim/corpus` and `sim-lifetime.ps1`.
-  - Shipping has no RPC. There the check is that the DLL loads and a clean exit closes the sessions (log `UCSIM_SESSION`).
 - Real network sends replace the loopback sender in Phase 2 and are re-measured there (§6).
+- The Shipping half of Lifetime, with the next Shipping package the owner asks for.
