@@ -2,8 +2,9 @@
 #[cfg(test)]
 mod abi_tests;
 pub mod arbitration;
-pub mod contact;
 mod compare;
+pub mod contact;
+pub mod gate;
 pub use compare::compare;
 use serde::Deserialize;
 use std::collections::BTreeMap;

@@ -5,6 +5,7 @@
 #include "Cargo/SCCargoScenario.h"
 #include "SCViewerSubsystem.h"
 #include "Dom/JsonObject.h"
+#include "Hash/Blake3.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -203,6 +204,35 @@ FString FUCPrepared::StampFile(const FString& Level)
 {
     return FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir() / Level.RightChop(FString(TEXT("/Game/")).Len()) + TEXT(".cookformat"));
 }
+FString FUCPrepared::SimPackFile(const FString& Level)
+{
+    return FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir() / Level.RightChop(FString(TEXT("/Game/")).Len()) + TEXT(".ucpack"));
+}
+bool FUCPrepared::SimPackDigest(const FString& File, FString& OutDigest, FString& Error)
+{
+    // The v1 wire contract: the magic `UCPACK\0\x01` (format version 1), the payload, and BLAKE3 over all preceding bytes.
+    static const uint8 Magic[8] = {'U', 'C', 'P', 'A', 'C', 'K', 0, 1};
+    TArray64<uint8> Bytes;
+    if (!FFileHelper::LoadFileToArray(Bytes, *File))
+    {
+        Error = TEXT("cannot read ") + File;
+        return false;
+    }
+    if (Bytes.Num() < int64(sizeof(Magic)) + 32 || FMemory::Memcmp(Bytes.GetData(), Magic, sizeof(Magic)) != 0)
+    {
+        Error = File + TEXT(": not a simulation pack v1");
+        return false;
+    }
+    const int64 Body = Bytes.Num() - 32;
+    const FBlake3Hash Hash = FBlake3::HashBuffer(Bytes.GetData(), uint64(Body));
+    if (FMemory::Memcmp(Hash.GetBytes(), Bytes.GetData() + Body, 32) != 0)
+    {
+        Error = File + TEXT(": the content digest does not match the pack");
+        return false;
+    }
+    OutDigest = BytesToHexLower(Hash.GetBytes(), 32);
+    return true;
+}
 bool FUCPrepared::IsLevelCurrent(const FString& Level)
 {
     if (Level.IsEmpty() || !FPackageName::DoesPackageExist(Level)) return false;
@@ -321,6 +351,8 @@ bool FUCPrepared::Parse(const FString& Json, FUCPrepared& Out, FString& Error)
             if (FString SaveId; Value && Value->TryGetString(SaveId)) Out.MusicWaveIds.Add(FString(Cue), SaveId);
     Root->TryGetStringField(TEXT("tractor_record"), Out.TractorRecordJson);
     Root->TryGetStringField(TEXT("cargo_fx"), Out.CargoFxJson);
+    Out.VehiclePackDigest = Str(Root, TEXT("vehicle_pack_digest"));
+    Out.EnvironmentPackDigest = Str(Root, TEXT("environment_pack_digest"));
     Out.Archive = Str(Root, TEXT("archive"));
     Out.PreparedAt = Str(Root, TEXT("prepared_at"));
     if (Out.Scenario.IsEmpty() || Out.Definition.IsEmpty() || Out.VehicleLevel.IsEmpty())
@@ -355,6 +387,8 @@ FString FUCPrepared::ToJson() const
     Root->SetObjectField(TEXT("music_wave_ids"), WaveIds);
     Root->SetStringField(TEXT("tractor_record"), TractorRecordJson);
     Root->SetStringField(TEXT("cargo_fx"), CargoFxJson);
+    Root->SetStringField(TEXT("vehicle_pack_digest"), VehiclePackDigest);
+    Root->SetStringField(TEXT("environment_pack_digest"), EnvironmentPackDigest);
     Root->SetStringField(TEXT("archive"), Archive);
     Root->SetStringField(TEXT("prepared_at"), PreparedAt);
     Root->SetStringField(TEXT("definition"), Definition);

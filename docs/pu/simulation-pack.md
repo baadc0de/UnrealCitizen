@@ -17,6 +17,10 @@ cargo run --locked -p uc-bot -- --landing out/n6/c2.ucpack out/n6/c2_hangar.ucpa
 
 The writer accepts the existing global `--p4k`, `--cache` and `--no-cache` options. Output must be a file under `./out/` or the selected cache. Publication replaces the destination after the complete pack has been encoded and written.
 
+## From the prep step (N6b)
+
+`UnrealCitizenEditor -run=SCPrepare -Scenario=<name>` writes the vehicle's and the environment's packs after their levels. It runs this writer through `cargo run --locked -q -p scviewer-cli --bin scviewer -- sim-pack <source> out/sim-packs/<level>.ucpack` from the repository root. With `-SimPackCli=<scviewer.exe>`, it runs a built CLI instead. It then checks the file's trailer against the digest the writer printed, using UE's `FBlake3` (`FUCPrepared::SimPackDigest`). Finally it moves the pack beside the level's `.umap` as `<level>.ucpack` (`FUCPrepared::SimPackFile`, under the gitignored `Content/SC`). The scenario record `Content/SCPrepared/<name>.json` carries `vehicle_pack_digest` and `environment_pack_digest`. Each prep run writes the packs again: the writer's entity export is not cached, and the same archive and writer give the same digest. The codec exists only in Rust; C++ reads only the magic and the trailer.
+
 ## Wire contract
 
 The first eight bytes are `55 43 50 41 43 4b 00 01`. The last 32 bytes are BLAKE3 over all preceding bytes, including the version. The payload between them uses the v1 `uc-pack` schema and fixed-width, little-endian bincode 1 encoding. Structures concatenate their fields in declaration order. Integers have their declared width, enum discriminants use u32, an option uses a one-byte 0/1 tag, and strings and sequences begin with a u64 byte or element count. Strings are UTF-8. Each triangle holds three points, each point three i32 millimetre coordinates. The loader verifies the version, checksum, complete payload and references. Format changes require a new version.
@@ -58,4 +62,14 @@ cargo run -q "${flags[@]}" -p uc-bot -- --pack ~/c2_hangar.ucpack
 cargo run -q "${flags[@]}" -p uc-bot -- --landing ~/c2.ucpack ~/c2_hangar.ucpack
 ```
 
-The ignored `scviewer-core` integration test reads the installed archive. Run `cargo test --locked -p scviewer-core --test sim_pack -- --ignored --nocapture` on Windows. V1 exposes the open and closed endpoints. The Unreal traces and the geometric tolerances for the Contact gate remain for N6b.
+The ignored `scviewer-core` integration test reads the installed archive. Run `cargo test --locked -p scviewer-core --test sim_pack -- --ignored --nocapture` on Windows. V1 exposes the open and closed endpoints.
+
+## Contact gate (N6b)
+
+`scripts/contact_gate.ps1 -Scenario c2_hangar` runs the gate against the prep-written packs. Its steps:
+1. `uc-bot --contact-gate VEHICLE ENVIRONMENT` (`uc_conformance::gate`) builds a deterministic script from pack data alone and prints the script with the rules' outcomes as one JSON document. The script covers deck drops, along-ship and hull sweeps, every aperture with endpoints at both endpoints, the most walkable aperture's deck with a stepwise walk, pad descents with gear support decisions, pad drops and seeded random sweeps.
+2. The script runs on Windows and in Arch, and the two outputs must be byte-identical. A pack with one flipped byte must be rejected on both.
+3. `UnrealCitizen.Contact.Gate` runs the same queries through Unreal collision in one PIE client of the prepared scenario (`-Scenario=<name> -UCContactRules=… -UCContactOut=…`). The doors are played to each query group's endpoints through the game's door path.
+4. `uc-bot --contact-compare VEHICLE ENVIRONMENT RULES UNREAL` applies the tolerances registered in `viewer/verification/WP-N6.md`.
+
+Pack millimetres map to the frame actor's local centimetres. Unreal queries the primitives that block `ECC_Pawn` in the frame's actor tree. Rider pawns and other vehicles are excluded, and part actors attached to the frame are included. `SCHullCollision` primitives form the hull set.

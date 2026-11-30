@@ -121,6 +121,8 @@ bool FUCPreparedTest::RunTest(const FString&)
     R.TractorRecordJson = TEXT("{\"record\": \"tractor\"}");
     R.CargoFxJson = TEXT("{\"box_group\": \"metal\"}");
     R.Archive = TEXT("build");
+    R.VehiclePackDigest = FString::ChrN(64, TEXT('a'));
+    R.EnvironmentPackDigest = FString::ChrN(64, TEXT('b'));
     R.PreparedAt = TEXT("2026-11-23T00:00:00.000Z");
 
     FUCPrepared Back;
@@ -132,6 +134,8 @@ bool FUCPreparedTest::RunTest(const FString&)
     TestEqual(TEXT("... its format"), Back.Format, R.Format);
     TestTrue(TEXT("... its tractor record as kept"), Back.TractorRecordJson.Equals(R.TractorRecordJson, ESearchCase::CaseSensitive));
     TestTrue(TEXT("... its cargo effects as kept"), Back.CargoFxJson.Equals(R.CargoFxJson, ESearchCase::CaseSensitive));
+    TestEqual(TEXT("... its simulation pack digests (WP-N6b)"), Back.VehiclePackDigest + Back.EnvironmentPackDigest, R.VehiclePackDigest + R.EnvironmentPackDigest);
+    TestTrue(TEXT("a level's simulation pack sits beside its .umap"), FUCPrepared::SimPackFile(R.VehicleLevel).EndsWith(TEXT("/Content/SC/Ships/Maps/CRUS_Starlifter_C2.ucpack")));
     TestTrue(TEXT("a box entity's level"), FUCPrepared::CargoLevelPath(TEXT("Carryable_TBO_FL_16SCU")).StartsWith(TEXT("/Game/SC/Cargo/Maps/Carryable_TBO_FL_16SCU_")));
     TestNotEqual(TEXT("... another entity whose name only differs in a character a level name drops"),
                  FUCPrepared::CargoLevelPath(TEXT("Carryable-TBO_FL_16SCU")), FUCPrepared::CargoLevelPath(TEXT("Carryable_TBO_FL_16SCU")));

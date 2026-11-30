@@ -16,12 +16,36 @@ fn run() -> Result<(), String> {
         println!("{}", uc_conformance::contact::pair(ship, station)?);
         return Ok(());
     }
+    // WP-N6b Contact gate: the script with the rules' outcomes (JSON), and its comparison with Unreal's outcomes.
+    if let [flag, ship, station] = args.as_slice()
+        && flag == "--contact-gate"
+    {
+        println!("{}", uc_conformance::gate::rules(ship, station)?);
+        return Ok(());
+    }
+    if let [flag, pack, digest] = args.as_slice()
+        && flag == "--session-pack"
+    {
+        println!("{}", uc_conformance::gate::session(pack, digest)?);
+        return Ok(());
+    }
+    if let [flag, ship, station, rules, unreal] = args.as_slice()
+        && flag == "--contact-compare"
+    {
+        let (report, pass) = uc_conformance::gate::compare_files(ship, station, rules, unreal)?;
+        println!("{report}");
+        return if pass {
+            Ok(())
+        } else {
+            Err("contact gate: disagreements".into())
+        };
+    }
     let cases = match args.as_slice() {
         [] => cases(),
         [arg] if arg == "--perturbed" => vec![perturbed()],
         _ => {
             return Err(
-                "usage: uc-bot [--perturbed | --pack FILE | --landing VEHICLE ENVIRONMENT]".into(),
+                "usage: uc-bot [--perturbed | --pack FILE | --landing VEHICLE ENVIRONMENT | --contact-gate VEHICLE ENVIRONMENT | --session-pack PACK DIGEST | --contact-compare VEHICLE ENVIRONMENT RULES UNREAL]".into(),
             );
         }
     };
