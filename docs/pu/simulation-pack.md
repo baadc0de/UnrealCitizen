@@ -1,6 +1,6 @@
-# Simulation pack v1
+# Simulation pack v2
 
-A pack describes one vehicle or one environment in its own X-forward, Y-right, Z-up frame. The Rust writer bakes the decomposed package's mesh and instance transforms into that frame. Queries need neither the archive nor Unreal.
+A pack is a bundle of typed sections (v2, WP-F2: `docs/work-packages/WP-F2-flight-data.md`). A `vehicle` or `environment` section describes one ship or one environment in its own X-forward, Y-right, Z-up frame; the Rust writer bakes the decomposed package's mesh and instance transforms into that frame. The writer produces one section per asset; `sim-pack-merge` joins packs into one for a session that holds several. Queries need neither the archive nor Unreal.
 
 ## Produce and replay
 
@@ -15,7 +15,9 @@ cargo run --locked -p uc-bot -- --pack out/n6/c2_hangar.ucpack
 cargo run --locked -p uc-bot -- --landing out/n6/c2.ucpack out/n6/c2_hangar.ucpack
 ```
 
-The writer accepts the existing global `--p4k`, `--cache` and `--no-cache` options. Output must be a file under `./out/` or the selected cache. Publication replaces the destination after the complete pack has been encoded and written.
+The writer accepts the existing global `--p4k`, `--cache` and `--no-cache` options. Output must be a file under `./out/` or the selected cache. Publication replaces the destination after the complete pack has been encoded and written. The writer prints `<path> <bytes> bytes <digest> <summary>`; the summary has one `section=<kind> schema=<n> id=<source> section_digest=<digest> …` line per section.
+
+`cargo run --locked -p scviewer-cli --bin scviewer -- sim-pack-merge out/n6/c2_scenario.ucpack out/n6/c2.ucpack out/n6/c2_hangar.ucpack` concatenates packs in argument order (no archive needed). The same `(kind, id)` twice is refused. `uc-bot --landing` and `--contact-gate` take a pack's one vehicle section and one environment section, so a merged pack can be passed for both arguments; a pack with several sections of the wanted kind is refused rather than one being picked.
 
 ## From the prep step (N6b)
 
@@ -23,11 +25,20 @@ The writer accepts the existing global `--p4k`, `--cache` and `--no-cache` optio
 
 ## Wire contract
 
-The first eight bytes are `55 43 50 41 43 4b 00 01`. The last 32 bytes are BLAKE3 over all preceding bytes, including the version. The payload between them uses the v1 `uc-pack` schema and fixed-width, little-endian bincode 1 encoding. Structures concatenate their fields in declaration order. Integers have their declared width, enum discriminants use u32, an option uses a one-byte 0/1 tag, and strings and sequences begin with a u64 byte or element count. Strings are UTF-8. Each triangle holds three points, each point three i32 millimetre coordinates. The loader verifies the version, checksum, complete payload and references. Format changes require a new version.
+The first eight bytes are `55 43 50 41 43 4b 00 02` (container version 2). The last 32 bytes are BLAKE3 over all preceding bytes, including the version: the **pack digest**, the session's content identity. Everything between uses fixed-width, little-endian bincode 1 encoding. Structures concatenate their fields in declaration order. Integers have their declared width, enum discriminants use u32, an option uses a one-byte 0/1 tag, and strings and sequences begin with a u64 byte or element count. Strings are UTF-8.
 
-The payload contains the frame name, ordered collision objects, apertures, poses and support points. Object and triangle ordinals break simultaneous-hit ties. An object records its source instance, node and physics part, its layer, its closed or static triangles and, where available, the aperture index and open triangles. The hull's enclosing axis-aligned sweep box is derived from its quantized vertices. Pose translations use millimetres and basis columns use signed parts per million. A moving pose includes both endpoints and its controlling aperture. The top-level pose is the local frame origin.
+The payload is a sequence of sections (at least one). A section is `kind: u32, schema: u32, id: string, payload: bytes`; its payload is that kind's structure at that schema version in the same encoding, decoded completely. `(kind, id)` is unique in a pack, and section order is part of the pack digest. A **section digest** is BLAKE3 of the section's encoding (kind, schema, id and payload), independent of its neighbours.
 
-The v2 session ABI appends `create_with_pack` and advertises `UC_CAP_PACK`. Supply the pack bytes and set `UcConfig.pack_digest` to the independently configured content digest. Creation checks that digest and the rules identity and owns the decoded content for the life of the session. Existing toy sessions still use `create`. Checkpoints carry the configured content identity.
+| Kind | Code | Schema | Payload |
+|---|---:|---:|---|
+| `vehicle` | 1 | 1 | a contact frame (below) of a ship; id: the entity class as given to the writer |
+| `environment` | 2 | 1 | a contact frame of an environment; id: the `.socpak` path as given |
+
+Versioning: the container version changes only with the container's layout. A new kind, or a new layout of a kind, is a new `(kind, schema)` pair (WP-F2 adds `flight`, WP-F3 `world`). The loader verifies the version, checksum, complete payload, every section's `(kind, schema)` and references; it refuses an unknown pair and a v1 file, since nothing in a pack may be skipped.
+
+A contact frame contains the frame name, ordered collision objects, apertures, poses and support points; its layout is v1's pack unchanged. Each triangle holds three points, each point three i32 millimetre coordinates. Object and triangle ordinals break simultaneous-hit ties. An object records its source instance, node and physics part, its layer, its closed or static triangles and, where available, the aperture index and open triangles. The hull's enclosing axis-aligned sweep box is derived from its quantized vertices. Pose translations use millimetres and basis columns use signed parts per million. A moving pose includes both endpoints and its controlling aperture. The top-level pose is the local frame origin.
+
+The v2 session ABI appends `create_with_pack` and advertises `UC_CAP_PACK`. Supply the pack bytes and set `UcConfig.pack_digest` to the independently configured content digest. Creation checks that digest and the rules identity and owns the decoded content (every section) for the life of the session. Existing toy sessions still use `create`. Checkpoints carry the configured content identity.
 
 ## Contact sources
 
@@ -42,6 +53,18 @@ The v2 session ABI appends `create_with_pack` and advertises `UC_CAP_PACK`. Supp
 - An empty seat rests as the seat runtime presents it (`SCSeatRuntime`): its `SeatState` fragment played to `Deploy` when its entrance's `enter.skip_state` is `SkipDeploy`, else to `Retract`. The entrances come from the seat access records, matched by port path. The clips are chosen as `ASCVehicle::PlayFragmentAt` chooses them (`motion::fragment_play`): the `SeatState` fragment only, the tag in its tags or fragment tags, a positive option weight, clips binding the seat, no aliases, and the seat's own clips when it has any. The runtime draws one option by weight from an actor-local stream, which a pack cannot reproduce, so the heaviest option is taken (ties by key). Each clip ends where its speed takes it: the last keys, or the first when played backwards.
 
 ## LIVE 4.10.2 Windows witnesses
+
+v2 packs (WP-F2), one section each unless stated. The contact content equals N6b's; the digests change with the container.
+
+| Asset | Bytes | Pack digest | Section digest | Hull / deck / grid triangles | Apertures with endpoints |
+| --- | ---: | --- | --- | --- | ---: |
+| CRUS_Starlifter_C2 | 3,074,020 | `019f7d7e5ecad10e6d6d3a0f91fa061c9c77f966c5f0a3869313617ca258742c` | `96d7022e9eab838bb8698e125e7a40fc32a6793f8a17ae8498cad4c7310378e9` | 3,950 / 60,381 / 946 | 28 of 46 |
+| DRAK_Golem | 463,329 | `d91c84c13bb2f44250315d145af1f6a6efbf1ead1c9356cb26e4cdabecc03ab0` | `f1982fc147e9b3828509c8e1e0d7a156d2ad13933eb72a115da61e2a74d98c04` | 7,518 / 3,294 / 12 | 10 of 11 |
+| golem_showcase environment | 5,208,756 | `70fc7b3661b7706d141e0d802ad1720253f129c96cd3b9496b4c22936fe2d49d` | `9bbe0f79eff364725905e27dc347cf3a648d4da9a3cdf67eb1835ab6f925d2f6` | 0 / 112,012 / 0 | 10 of 10 |
+| c2_hangar environment | 17,058,120 | `9af03a292238e982d75c27a4acf0f7a579e53199daa9c23b5e17a65786818eff` | `78d35d0aef74143ff70263fa26116aa4438a391ee95cc39b3ff4cf287b7b0f6b` | 0 / 361,188 / 0 | 17 of 17 |
+| c2_hangar merged (C2 then hangar, `sim-pack-merge`) | 20,132,092 | `54484dc8693c8f5c12ea022012547538c736c2e7f356a77342606a752299d565` | the two above | — | — |
+
+v1 packs (N6a, N6b), for the record:
 
 | Asset | Bytes | Content digest | Hull / deck / grid triangles | Apertures with endpoints |
 | --- | ---: | --- | --- | ---: |
@@ -70,7 +93,7 @@ cargo run -q "${flags[@]}" -p uc-bot -- --pack ~/c2_hangar.ucpack
 cargo run -q "${flags[@]}" -p uc-bot -- --landing ~/c2.ucpack ~/c2_hangar.ucpack
 ```
 
-The ignored `scviewer-core` integration test reads the installed archive. Run `cargo test --locked -p scviewer-core --test sim_pack -- --ignored --nocapture` on Windows. V1 exposes the open and closed endpoints.
+The ignored `scviewer-core` integration test reads the installed archive. Run `cargo test --locked -p scviewer-core --test sim_pack -- --ignored --nocapture` on Windows. Contact frames expose the open and closed endpoints.
 
 ## Contact gate (N6b)
 

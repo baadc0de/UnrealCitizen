@@ -34,17 +34,19 @@ fn publish_restricts_output_and_keeps_previous_pack_on_error() {
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("cache");
     let glb = synthetic_glb(include_str!("fixtures/box.gltf.json"));
-    let mut pack =
+    let room =
         sim_pack::from_files(include_bytes!("fixtures/room.json"), |_| Ok(glb.as_slice())).unwrap();
+    let mut pack = uc_pack::Bundle::single("room", uc_pack::Body::Environment(room));
     let outside = dir.path().join("elsewhere/room.ucpack");
     assert!(sim_pack::publish(&outside, &cache, &pack).is_err());
     assert!(!outside.parent().unwrap().exists());
     let path = cache.join("room.ucpack");
     let (digest, _) = sim_pack::publish(&path, &cache, &pack).unwrap();
-    pack.frame.clear();
+    let uc_pack::Body::Environment(room) = &mut pack.sections[0].body else { unreachable!() };
+    room.frame.clear();
     assert!(sim_pack::publish(&path, &cache, &pack).is_err());
     assert_eq!(
-        uc_pack::Pack::decode(&std::fs::read(path).unwrap())
+        uc_pack::Bundle::decode(&std::fs::read(path).unwrap())
             .unwrap()
             .1,
         digest
@@ -80,12 +82,14 @@ fn live_c2_hangar() {
         ("vehicle", "c2.ucpack"),
         ("environment", "c2_hangar.ucpack"),
     ] {
-        let pack = sim_pack::export(&session, scenario[key].as_str().unwrap()).unwrap();
-        let bytes = pack.encode().unwrap();
+        let section = sim_pack::export(&session, scenario[key].as_str().unwrap()).unwrap();
+        let bytes = uc_pack::Bundle { sections: vec![section] }.encode().unwrap();
         std::fs::write(out.join(file), &bytes).unwrap();
-        let (pack, digest) = uc_pack::Pack::decode(&bytes).unwrap();
+        let (bundle, digest) = uc_pack::Bundle::decode(&bytes).unwrap();
+        let kind = if key == "vehicle" { uc_pack::Kind::Vehicle } else { uc_pack::Kind::Environment };
+        let (_, pack) = bundle.contact(kind).unwrap();
         assert!(!pack.objects.is_empty());
-        println!("{file} {} bytes {} {}", bytes.len(), digest, pack.summary());
+        println!("{file} {} bytes {} {}", bytes.len(), digest, bundle.summary().unwrap());
         if key == "vehicle" {
             assert!(
                 pack.objects.iter().any(|o| o.layer == uc_pack::Layer::Hull)
@@ -100,7 +104,7 @@ fn live_c2_hangar() {
         } else {
             assert!(pack.poses.iter().any(|p| p.kind == uc_pack::PoseKind::Pad));
         }
-        let report = uc_conformance::contact::report(&pack, digest).unwrap();
+        let report = uc_conformance::contact::report(pack, digest).unwrap();
         println!("{report}");
     }
     let report = uc_conformance::contact::pair(

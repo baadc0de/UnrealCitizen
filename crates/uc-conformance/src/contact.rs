@@ -1,6 +1,6 @@
 //! Portable deterministic contact script. Probe sizes are test inputs in millimetres.
 use std::fmt::Write;
-use uc_pack::{Digest, Layer, Pack, Point, PoseKind, Triangle};
+use uc_pack::{Body, Bundle, Digest, Kind, Layer, Pack, Point, PoseKind, Triangle};
 use uc_rules::contact::{Hit, Shape, support, sweep};
 
 fn midpoint(t: Triangle) -> Point {
@@ -25,7 +25,7 @@ fn line(pack: &Pack, hit: Option<Hit>) -> String {
     .unwrap_or_else(|| "miss".into())
 }
 pub fn report(pack: &Pack, digest: Digest) -> Result<String, String> {
-    let mut rows = format!("contact-v1 digest={digest}");
+    let mut rows = format!("contact-v2 digest={digest}");
     for layer in [Layer::Hull, Layer::Deck] {
         let t = pack
             .objects
@@ -201,13 +201,38 @@ pub fn landing(ship: &Pack, station: &Pack) -> Result<String, String> {
     }
     Ok(rows.join("\n"))
 }
+/// Read a pack file and take its one contact section of `kind` (a merged bundle may be passed for both roles), with
+/// the bundle's digest: the content identity a session is configured with.
+pub fn read_contact(path: &str, kind: Kind) -> Result<(Pack, Digest), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let (bundle, digest) = Bundle::decode(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let (_, pack) = bundle.contact(kind).map_err(|e| format!("{path}: {e}"))?;
+    Ok((pack.clone(), digest))
+}
 pub fn fixture() -> Result<String, String> {
-    let fixture = |s: &str| -> Result<_, String> {
+    let fixture = |s: &str, id: &str, kind: Kind| -> Result<_, String> {
         let pack: Pack = serde_json::from_str(s).map_err(|e| e.to_string())?;
-        Pack::decode(&pack.encode().map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        let body = match kind {
+            Kind::Vehicle => Body::Vehicle(pack),
+            Kind::Environment => Body::Environment(pack),
+        };
+        let bytes = Bundle::single(id, body)
+            .encode()
+            .map_err(|e| e.to_string())?;
+        let (bundle, digest) = Bundle::decode(&bytes).map_err(|e| e.to_string())?;
+        let (_, pack) = bundle.contact(kind).map_err(|e| e.to_string())?;
+        Ok((pack.clone(), digest))
     };
-    let (room, rid) = fixture(include_str!("../../uc-pack/fixtures/platform.json"))?;
-    let (ship, sid) = fixture(include_str!("../../uc-pack/fixtures/vehicle.json"))?;
+    let (room, rid) = fixture(
+        include_str!("../../uc-pack/fixtures/platform.json"),
+        "platform",
+        Kind::Environment,
+    )?;
+    let (ship, sid) = fixture(
+        include_str!("../../uc-pack/fixtures/vehicle.json"),
+        "vehicle",
+        Kind::Vehicle,
+    )?;
     let actual = [
         report(&room, rid)?,
         report(&ship, sid)?,
@@ -221,19 +246,26 @@ pub fn fixture() -> Result<String, String> {
     Ok(actual)
 }
 pub fn pair(ship: &str, station: &str) -> Result<String, String> {
-    let read = |path: &str| {
-        Pack::decode(&std::fs::read(path).map_err(|e| format!("{path}: {e}"))?)
-            .map_err(|e| e.to_string())
-    };
-    let (ship, sid) = read(ship)?;
-    let (station, pid) = read(station)?;
+    let (ship, sid) = read_contact(ship, Kind::Vehicle)?;
+    let (station, pid) = read_contact(station, Kind::Environment)?;
     Ok(format!(
         "landing-v1 vehicle={sid} station={pid}\n{}",
         landing(&ship, &station)?
     ))
 }
+/// `uc-bot --pack FILE`: `pack-v2 digest=<bundle digest> sections=<n>` first (scripts read it), every section's
+/// summary, then each contact section's probe report.
 pub fn file(path: &str) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let (pack, digest) = Pack::decode(&bytes).map_err(|e| e.to_string())?;
-    report(&pack, digest)
+    let (bundle, digest) = Bundle::decode(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let mut out = vec![
+        format!("pack-v2 digest={digest} sections={}", bundle.sections.len()),
+        bundle.summary().map_err(|e| e.to_string())?,
+    ];
+    for section in &bundle.sections {
+        if let Some(pack) = section.body.contact() {
+            out.push(report(pack, digest)?);
+        }
+    }
+    Ok(out.join("\n"))
 }

@@ -1,10 +1,10 @@
-contact-v1 digest=d5960283517aee15f283fd3531c5db535e34f266d2bba5e3771bb6bc789538da
+contact-v2 digest=54f4415bfd7ac9b4a412c90c31090cc3dd71c10cd6c27f48a946141b6f5805ef
 Deck capsule [0, -333, 1000] -> [0, -333, -1000] blocked=true hit=shutter tri=0 clearance_mm=454 normal_ppm=[0, -894427, 447214]
 Deck box [0, -333, 1000] -> [0, -333, -1000] blocked=true hit=shutter tri=0 clearance_mm=466 normal_ppm=[0, -894427, 447214]
 aperture=shutter open=false [500, 0, 333] -> [-500, 0, 333] blocked=true hit=shutter tri=0 clearance_mm=480 normal_ppm=[1000000, 0, 0]
 aperture=shutter open=true [500, 0, 333] -> [-500, 0, 333] blocked=false miss
 support=bay from=[0, 0, 1000] reach_mm=2000 landed=true hit=platform tri=0 clearance_mm=1000 normal_ppm=[0, 0, 1000000]
-contact-v1 digest=85fac453cedea3e3ac243c996bb9bd89224c451ca443854c98040ac1e9ea8921
+contact-v2 digest=bfe71e5167f1604388f27480456bf0e724af828ee3fcdd3e9a79510cebf1d048
 Hull capsule [0, -33, 960] -> [0, -33, -1040] blocked=true hit=bottom tri=0 clearance_mm=850 normal_ppm=[0, 0, 1000000]
 Hull box [0, -33, 960] -> [0, -33, -1040] blocked=true hit=bottom tri=0 clearance_mm=900 normal_ppm=[0, 0, 1000000]
 hull_center=[0, 0, -40] half_mm=[100, 100, 0] axis_touches_grid=true

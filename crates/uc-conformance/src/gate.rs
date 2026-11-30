@@ -1634,14 +1634,13 @@ pub fn compare(
     Ok((summary.join("\n"), pass))
 }
 
-fn read(path: &str) -> Result<(Pack, Digest), String> {
-    Pack::decode(&std::fs::read(path).map_err(|e| format!("{path}: {e}"))?)
-        .map_err(|e| format!("{path}: {e}"))
+fn read(path: &str, kind: uc_pack::Kind) -> Result<(Pack, Digest), String> {
+    crate::contact::read_contact(path, kind)
 }
 /// `uc-bot --contact-gate VEHICLE ENVIRONMENT`: the script and the rules' outcomes as one JSON document.
 pub fn rules(ship: &str, station: &str) -> Result<String, String> {
-    let (ship, sid) = read(ship)?;
-    let (station, eid) = read(station)?;
+    let (ship, sid) = read(ship, uc_pack::Kind::Vehicle)?;
+    let (station, eid) = read(station, uc_pack::Kind::Environment)?;
     let s = script(&ship, sid, &station, eid)?;
     serde_json::to_string(&evaluate(&ship, &station, s)).map_err(|e| e.to_string())
 }
@@ -1690,8 +1689,8 @@ pub fn compare_files(
     rules: &str,
     unreal: &str,
 ) -> Result<(String, bool), String> {
-    let (ship, sid) = read(ship)?;
-    let (station, eid) = read(station)?;
+    let (ship, sid) = read(ship, uc_pack::Kind::Vehicle)?;
+    let (station, eid) = read(station, uc_pack::Kind::Environment)?;
     let r: Rules =
         serde_json::from_slice(&std::fs::read(rules).map_err(|e| format!("{rules}: {e}"))?)
             .map_err(|e| format!("{rules}: {e}"))?;
@@ -1718,9 +1717,28 @@ pub fn compare_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The pack as both roles in one v2 bundle: a test can pass one file as vehicle and environment.
+    fn both(pack: &Pack) -> uc_pack::Bundle {
+        uc_pack::Bundle::merge([
+            uc_pack::Bundle::single("fixture", uc_pack::Body::Vehicle(pack.clone())),
+            uc_pack::Bundle::single("fixture", uc_pack::Body::Environment(pack.clone())),
+        ])
+        .unwrap()
+    }
+    /// A contact frame through the v2 container, with that bundle's digest.
+    fn sealed(pack: Pack) -> (Pack, Digest) {
+        let (bundle, digest) = uc_pack::Bundle::decode(&both(&pack).encode().unwrap()).unwrap();
+        (
+            bundle
+                .contact(uc_pack::Kind::Environment)
+                .unwrap()
+                .1
+                .clone(),
+            digest,
+        )
+    }
     fn fixture(s: &str) -> (Pack, Digest) {
-        let pack: Pack = serde_json::from_str(s).unwrap();
-        Pack::decode(&pack.encode().unwrap()).unwrap()
+        sealed(serde_json::from_str(s).unwrap())
     }
     fn packs() -> ((Pack, Digest), (Pack, Digest)) {
         (
@@ -1859,7 +1877,7 @@ mod tests {
             poses: vec![],
             supports: vec![],
         };
-        let (pack, digest) = Pack::decode(&pack.encode().unwrap()).unwrap();
+        let (pack, digest) = sealed(pack);
         let script = Script {
             version: VERSION.into(),
             tolerance_mm: TOLERANCE_MM,
@@ -1992,7 +2010,8 @@ mod tests {
             std::fs::write(&p, bytes).unwrap();
             p.to_string_lossy().into_owned()
         };
-        let packf = write("p.ucpack", &pack.encode().unwrap());
+        // One file for both roles, the bundle whose digest the script names (`sealed`).
+        let packf = write("p.ucpack", &both(&pack).encode().unwrap());
         let rulesf = write("r.json", serde_json::to_string(&rules).unwrap().as_bytes());
         let mut u = unreal(&rules, wall_hit(1400., [1500., 0., 0.]));
         u.vehicle_digest = "0".repeat(64);

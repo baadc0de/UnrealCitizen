@@ -9,6 +9,8 @@ use glam::{DMat4 as M, DQuat as Q, DVec3 as V};
 use serde_json::Value as J;
 use std::{collections::BTreeMap, rc::Rc};
 use uc_pack::{Aperture, Layer, Object, Pack, Point, Pose, PoseKind, Support, Triangle};
+/// The pack codec, for callers that hold no dependency of their own on it (the CLI).
+pub use uc_pack;
 fn arr(v: &J) -> &[J] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
@@ -560,7 +562,10 @@ fn assemble<'a>(
     }
     Ok((b.pack, placed))
 }
-pub fn export(session: &Session, source: &str) -> Result<Pack> {
+/// One section for the source: its contact frame, as a `vehicle` (an entity record) or an `environment` (a `.socpak`),
+/// with the source as given as its id.
+pub fn export(session: &Session, source: &str) -> Result<uc_pack::Section> {
+    let id = source.to_string();
     let mut options = DecomposedOptions::default();
     options.geometry.materials = Materials::None;
     options.geometry.lights = false;
@@ -628,7 +633,14 @@ pub fn export(session: &Session, source: &str) -> Result<Pack> {
     if environment {
         metadata::pads(session, source, &mut pack, &placed)?;
     }
-    Ok(pack)
+    Ok(uc_pack::Section {
+        id,
+        body: if environment {
+            uc_pack::Body::Environment(pack)
+        } else {
+            uc_pack::Body::Vehicle(pack)
+        },
+    })
 }
 
 /// Resolve existing ancestors (including symlinks) before creating any output directories.
@@ -658,11 +670,11 @@ pub fn destination(path: &std::path::Path, cache: &std::path::Path) -> Result<st
     );
     Ok(path)
 }
-/// Atomically install the entire encoded pack under a game-derived output root.
+/// Atomically install the entire encoded pack (a v2 bundle) under a game-derived output root.
 pub fn publish(
     path: &std::path::Path,
     cache: &std::path::Path,
-    pack: &Pack,
+    pack: &uc_pack::Bundle,
 ) -> Result<(uc_pack::Digest, usize)> {
     use std::io::Write;
     let path = destination(path, cache)?;

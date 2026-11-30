@@ -263,7 +263,7 @@ pub unsafe extern "C" fn uc_create(config: *const UcConfig, out: *mut *mut UcSes
 
 fn create_session(
     cfg: UcConfig,
-    content: Option<(uc_pack::Pack, uc_pack::Digest)>,
+    content: Option<(uc_pack::Bundle, uc_pack::Digest)>,
 ) -> Result<Box<UcSession>, u32> {
     let toy = UcConfig::toy();
     let expected = content
@@ -298,7 +298,7 @@ pub unsafe extern "C" fn uc_create_with_pack(
     guard(|| unsafe {
         write(out, ptr::null_mut())?;
         let cfg = record(config)?;
-        let content = uc_pack::Pack::decode(input(bytes, len)?).map_err(|_| UC_INCOMPATIBLE)?;
+        let content = uc_pack::Bundle::decode(input(bytes, len)?).map_err(|_| UC_INCOMPATIBLE)?;
         write(out, Box::into_raw(create_session(cfg, Some(content))?))
     })
 }
