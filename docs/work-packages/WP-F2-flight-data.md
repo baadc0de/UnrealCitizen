@@ -101,9 +101,14 @@ did (`docs/pu/data-inventory.md` §1–2). It writes:
 - Nothing is defaulted: a missing record field is an error naming the ship and path.
 
 **Exit check (PR 2).**
-- Flight sections for the Golem, C2 and Gladius with equal section digests on Windows and Linux.
+- Flight sections for the Golem, C2 and Gladius with equal section digests on Windows and Linux. The writer reads the
+  archive, so it runs at prep, on Windows; Linux servers consume its packs. The check is therefore that both targets
+  decode each pack and re-encode every section to the same section digest.
 - An ignored archive test (`cargo test -p scviewer-core --test flight_data -- --ignored`) reproduces N3's §1–2 tables
-  field by field: every [verified] value in the hull, IFCS, thruster (Appendix A), aerodynamics and quantum tables.
+  exactly, field by field: every [verified] value in the hull, IFCS, thruster, aerodynamics and quantum tables. It
+  leaves out the quantum fuel and range rows, which decision 6 keeps out of the section.
+- Per port, an independent reimplementation of N3's Appendix A join must give the section's thrusters: port, item,
+  group, both capacities, flags and axes.
 
 ## 3. Data-match reference (decision 4) — for the owner's approval before F4 runs
 
@@ -123,8 +128,12 @@ within the tolerances below.
   - main thrust flagged record `+Y` pushes along pack `+X`;
   - a record `±X` flag maps to pack `±Y`;
   - `±Z` is unchanged.
-- **Flight section.** The section stores every vector in the pack frame, converted this way, so all sections share one
-  frame.
+- **Flight section.** The section stores its vectors in the pack frame, converted this way, so all sections share one
+  frame. Two exceptions keep the record's order (named `_record`):
+  - `maxBoundingBoxSize`: its axis convention is not established. Beside the contact hulls' extents, the C2's and the
+    Golem's resemble (forward, right, up) and the Gladius's (right, forward, up), which is suggestive only.
+  - The aero surfaces' `orientation` angles: their rotation order is not established, so they cannot be carried
+    through the reflection. F5 declares it.
 - **Angular quantities.** The swap is a reflection, so the sense of a rotation reverses. Only limit magnitudes are used
   here. A record angular triple `(x, y, z)` gives the limit about pack X (roll) = record y, pack Y (pitch) = record x,
   and pack Z (yaw) = record z.
@@ -139,7 +148,7 @@ within the tolerances below.
 | R3 | Top speed | maximum (`maxSpeed`) | `IFCSParams.maxSpeed` | — | **gating** (the limit only) |
 | R4 | Angular rate limit about pack X, Y, Z (roll, pitch, yaw) | SCM | `maxAngularVelocity`, mapped as above | Two angular sets exist (`speedProfile.angularVelocity` differs) and the selector is open: SCM uses `maxAngularVelocity` | provisional |
 | R5 | Linear acceleration along pack ±X, ±Y, ±Z | SCM | min(Σ thrust of the ports assigned to that direction ÷ root mass, `linearMaxAcceleration`) | See "Port assignment" below. The profile is `thrustCapacity` (the Gladius's `thrustCapacityNew` differs, N3 §4) | provisional |
-| R6 | Boost linear acceleration along pack ±X, ±Y, ±Z | boost | R5 × `afterburner.afterburnAccelMultiplierPositive` (its record axis mapped as above) | `afterburner`, not `afterburnerNew` | provisional |
+| R6 | Boost linear acceleration along pack ±X, ±Y, ±Z | boost | R5 × the afterburner multiplier of that axis and sign: `afterburnAccelMultiplierPositive` for a + direction, `…Negative` for a − direction (record axis mapped as above) | `afterburner`, not `afterburnerNew` | provisional |
 | R7 | Angular acceleration limit about pack X, Y, Z | SCM | `rotationMaxAcceleration`, mapped as above | Torque needs inertia the data lacks (decision 3: the envelope controller uses this limit directly) | **gating** as a limit; any torque-derived value is out of scope |
 
 **Port assignment** (declared; R5 and R6 are provisional on it). A port's thrust goes to the pack directions named
@@ -161,6 +170,18 @@ each of the six directions under these rules (rule 1 supplies the Gladius's back
 R5 against `linearMaxAcceleration`: the field reads 400 m/s² for all three ships, while the C2's forward thrust over
 mass is 68.03 m/s² (N3 §1). The declared rule (the minimum of the two) decides, so the cap binds only where thrust over
 mass exceeds it.
+
+**The R5 values these rules give** (m/s², from the flight sections; `cargo test -p scviewer-core --test flight_data --
+--ignored --nocapture`, `viewer/verification/WP-F2.md`). No direction reaches the 400 m/s² cap.
+
+| Ship | +X (forward) | −X (backward) | +Y (right) | −Y (left) | +Z (up) | −Z (down) |
+|---|---:|---:|---:|---:|---:|---:|
+| C2 | 68.0316 | 5.7259 | 41.6623 | 41.6623 | 44.2423 | 34.2699 |
+| Golem | 107.8059 | 48.6875 | 65.0996 | 65.0996 | 75.7039 | 45.3646 |
+| Gladius | 95.7324 | 3.9545 | 108.1314 | 108.1314 | 66.9385 | 108.1314 |
+
+The Gladius's lateral and downward figures include the record `+X −Z` style ports counted on both axes (rule 3), and
+its backward figure is rule 1 alone: both are the rows an in-game capture most needs to confirm.
 
 **Measurement and tolerances.**
 - Simulation rate: 60 Hz. Velocity lattice: 1 mm/s. Records: f32, about 7 significant digits.

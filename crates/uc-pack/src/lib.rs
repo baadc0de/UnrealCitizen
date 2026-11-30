@@ -4,6 +4,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use bincode::Options;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+pub mod flight;
+pub use flight::Flight;
 
 pub type Point = [i32; 3];
 pub type Triangle = [Point; 3];
@@ -151,25 +153,29 @@ pub enum Kind {
     Vehicle,
     /// An environment's contact frame ([`Pack`]).
     Environment,
+    /// A ship's typed flight, aerodynamic and quantum records ([`Flight`], WP-F2).
+    Flight,
 }
 impl Kind {
-    const ALL: [Kind; 2] = [Kind::Vehicle, Kind::Environment];
+    const ALL: [Kind; 3] = [Kind::Vehicle, Kind::Environment, Kind::Flight];
     pub fn code(self) -> u32 {
         match self {
             Kind::Vehicle => 1,
             Kind::Environment => 2,
+            Kind::Flight => 3,
         }
     }
     /// The schema this build writes and reads for the kind.
     pub fn schema(self) -> u32 {
         match self {
-            Kind::Vehicle | Kind::Environment => 1,
+            Kind::Vehicle | Kind::Environment | Kind::Flight => 1,
         }
     }
     pub fn name(self) -> &'static str {
         match self {
             Kind::Vehicle => "vehicle",
             Kind::Environment => "environment",
+            Kind::Flight => "flight",
         }
     }
 }
@@ -178,18 +184,21 @@ impl Kind {
 pub enum Body {
     Vehicle(Pack),
     Environment(Pack),
+    Flight(Flight),
 }
 impl Body {
     pub fn kind(&self) -> Kind {
         match self {
             Body::Vehicle(_) => Kind::Vehicle,
             Body::Environment(_) => Kind::Environment,
+            Body::Flight(_) => Kind::Flight,
         }
     }
     /// The contact frame of a `vehicle` or `environment` section.
     pub fn contact(&self) -> Option<&Pack> {
         match self {
             Body::Vehicle(p) | Body::Environment(p) => Some(p),
+            Body::Flight(_) => None,
         }
     }
 }
@@ -236,6 +245,11 @@ impl Section {
                     .with_context(|| format!("{} section {}", kind.name(), self.id))?;
                 options().serialize(p)?
             }
+            Body::Flight(f) => {
+                f.validate()
+                    .with_context(|| format!("flight section {}", self.id))?;
+                options().serialize(f)?
+            }
         };
         Ok(WireSection {
             kind: kind.code(),
@@ -269,6 +283,14 @@ impl Section {
                 } else {
                     Body::Environment(pack)
                 }
+            }
+            Kind::Flight => {
+                let flight: Flight =
+                    exact(&w.payload).with_context(|| format!("flight section {}", w.id))?;
+                flight
+                    .validate()
+                    .with_context(|| format!("flight section {}", w.id))?;
+                Body::Flight(flight)
             }
         };
         Ok(Section { id: w.id, body })
@@ -374,6 +396,7 @@ impl Bundle {
             let kind = s.body.kind();
             let content = match &s.body {
                 Body::Vehicle(p) | Body::Environment(p) => p.summary(),
+                Body::Flight(f) => f.summary(),
             };
             lines.push(format!(
                 "section={} schema={} id={} section_digest={} {content}",
