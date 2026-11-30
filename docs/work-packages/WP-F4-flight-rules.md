@@ -608,7 +608,8 @@ means no side.
 
 How the classes follow one another:
 - A ship that starts clear stays clear or stops: its committed poses keep `ĝ ≥ f_T` by the commit check.
-- A ship leaving an intersection straight out of a large plane passes from confirmed through shallow to clear.
+- A ship leaving an intersection straight out of a large plane can pass from confirmed through shallow to clear (one
+  tick can also go from confirmed straight to clear).
 - A hold can follow a placement, or an exit near a triangle's vertex or edge where the overlap stops being confirmed
   before it is shallow (review r6). The hold zeroes the velocities, and the ship stays until it is moved by other means.
 
@@ -671,10 +672,9 @@ computed gaps already meet it.
 - **Clearance.**
   - Over every accepted interval, for every clear triangle, the true separation along a certifying axis (or the true
     distance, under rule (a)) stays at least `f_T − Q`. Every committed pose meets the floor as recomputed.
-  - When `f_T > Q`, which covers every start at least `Q` from a surface and so all ordinary flight, that is a positive
-    distance: the box neither touches nor crosses the triangle.
-  - When `0 < f_T ≤ Q` (a start within Q of a surface), only the signed bound holds: the box may touch or overlap the
-    triangle by up to `Q − f_T` along that axis (review r6's witness).
+  - When `f_T > Q`, that is a positive distance: the box neither touches nor crosses the triangle.
+  - When `0 < f_T ≤ Q`, only the signed bound holds: the box may touch or overlap the triangle by up to `Q − f_T` along
+    that axis (review r6's witness).
 - **Intersection.** An intersection never deepens along its plane (exact integer check on a certified side). A shallow
   one stays within 2Q of it. A held start does not move.
 - **Tunnelling.** For triangles with `f_T > Q`, no crossing is lost:
