@@ -165,7 +165,8 @@ This package comes after Phase 1 and is not part of its gate. It starts with its
    *Recommendation:* DataCore-derived for the gate, with the reference fixed independently of the model before F4 runs:
    F2's brief states each ship's mode, load, the fields used, the derivation and the tolerance, and the owner approves
    it, so a model and a reference cannot agree by sharing an assumption. An in-game capture (the owner's
-   reference-capture route) is what promotes a provisional row (an assumption with no source record) to gating, and
+   reference-capture route) is what promotes a provisional row (an assumption with no source record) to gating, when
+   it confirms that assumption (one that disagrees keeps the row provisional and revises the reference, F2 §3), and
    a further check if the model and the game disagree in feel. Note that `linearMaxAcceleration` reads 400
    for all three ships while the C2's thrust over mass gives 68 m/s² (N3 §1), and N3 leaves the active profile open:
    the brief needs one declared rule for which value is the reference.
