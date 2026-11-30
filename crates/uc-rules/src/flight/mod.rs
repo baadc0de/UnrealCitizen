@@ -99,6 +99,8 @@ pub fn effective(ship: &ShipPart, tick: u64) -> Demand {
 /// The ship's motion as a model sees it: pose and velocity in its parent frame, body angular velocity.
 #[derive(Clone, Copy, Debug)]
 pub struct Kinematics {
+    /// s-units, parent frame (exact).
+    pub position: crate::position::Exact,
     pub orientation: Quat,
     /// `orientation`'s quantised matrix (row 5), body → parent.
     pub matrix: Mat,

@@ -132,7 +132,11 @@ fn a_bound_session_takes_its_pilot_from_the_registrar() {
         let r = read(s);
         assert!(r.motions[0].vel_v[0] > v);
         assert_eq!(r.actuations[0].pilot, 1);
-        // A release clears the pilot: the demand stops and the ship brakes.
+        // A release clears the pilot even with the caller queue full (review r1): the demand stops and the ship brakes.
+        for lane in 1000..1000 + u64::from(UC_QUEUE_CAPACITY) {
+            assert_eq!(submit(command(UC_THRUST, lane, 1, 100_000)), UC_ACCEPTED);
+        }
+        assert_eq!(submit(command(UC_THRUST, 999, 1, 100_000)), UC_FULL);
         grant(UC_RELEASE, 3, 1);
         assert_eq!(uc_step(s, 2), UC_OK);
         let r = read(s);
@@ -140,6 +144,76 @@ fn a_bound_session_takes_its_pilot_from_the_registrar() {
         assert!(r.actuations[0].applied[0] < 0, "{:?}", r.actuations[0]);
         // System commands leave no receipts.
         assert!(r.receipts.iter().all(|x| x.request_id != 0));
+        assert_eq!(uc_destroy(s), UC_OK);
+        assert_eq!(uc_registrar_destroy(token), UC_OK);
+    }
+}
+
+/// Review r1: a re-created ship never adopts the lease its destroyed predecessor's pilot still holds; it takes only
+/// transitions newer than that lease.
+#[test]
+fn a_recreated_ship_does_not_inherit_its_predecessors_pilot() {
+    unsafe {
+        let seat = UcSeatSpec {
+            seat: 17,
+            ship: 4,
+            pilot: 1,
+            ..Default::default()
+        };
+        let mut token = 0;
+        assert_eq!(uc_registrar_create(0, &seat, 1, &mut token), UC_OK);
+        let config = UcConfig {
+            registrar: token,
+            actor: 1,
+            ..UcConfig::toy()
+        };
+        let mut s = ptr::null_mut();
+        assert_eq!(uc_create(&config, &mut s), UC_OK);
+        let submit = |c: UcCommand| {
+            let mut a = UcAdmission::default();
+            assert_eq!(uc_submit(s, &c, 1, &mut a), UC_OK);
+            a.code
+        };
+        let grant = |operation: u32, id: u64, epoch: u64| {
+            let c = UcGrantCommand {
+                request_id: id,
+                operation,
+                kind: UC_SEAT,
+                resource: 17,
+                epoch,
+                ..Default::default()
+            };
+            let mut a = UcGrantAdmission::default();
+            assert_eq!(uc_grant_submit(s, &c, &mut a), UC_OK);
+        };
+        let ship = |seq: u64, tick: u64| {
+            let mut c = command(UC_CREATE, 4, seq, tick);
+            c.payload.raw = create_words(UC_KIND_SHIP, 0, 0, [0; 3], [0; 3]);
+            c
+        };
+        assert_eq!(submit(ship(1, 1)), UC_ACCEPTED);
+        assert_eq!(uc_step(s, 1), UC_OK);
+        grant(UC_CLAIM, 1, 0);
+        assert_eq!(uc_step(s, 3), UC_OK);
+        assert_eq!(read(s).actuations[0].pilot, 1);
+        // Destroy it while the pilot still holds FlightControl, then create the id again.
+        let mut destroy = command(UC_DESTROY, 4, 2, 5);
+        destroy.header.generation = 1;
+        destroy.header.frame_epoch = 1;
+        assert_eq!(submit(destroy), UC_ACCEPTED);
+        assert_eq!(uc_step(s, 1), UC_OK);
+        assert_eq!(submit(ship(3, 6)), UC_ACCEPTED);
+        assert_eq!(uc_step(s, 4), UC_OK);
+        let r = read(s);
+        assert_eq!(r.actuations.len(), 1);
+        assert_eq!((r.actuations[0].generation, r.actuations[0].pilot), (2, 0));
+        // The old pilot's release (newer than the floor) clears; a new grant reaches the new incarnation.
+        grant(UC_RELEASE, 2, 1);
+        assert_eq!(uc_step(s, 3), UC_OK);
+        assert_eq!(read(s).actuations[0].pilot, 0);
+        grant(UC_CLAIM, 3, 2);
+        assert_eq!(uc_step(s, 3), UC_OK);
+        assert_eq!((read(s).actuations[0].generation, read(s).actuations[0].pilot), (2, 1));
         assert_eq!(uc_destroy(s), UC_OK);
         assert_eq!(uc_registrar_destroy(token), UC_OK);
     }

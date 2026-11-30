@@ -173,15 +173,14 @@ impl Envelope {
         if v >= 0 { self.accel_pos[set][i] } else { self.accel_neg[set][i] }
     }
 
-    /// `hover_if_turned`: the box's largest corner reaches `|g|` (exact integers).
+    /// `hover_if_turned`: the box's largest corner reaches `|g|` (exact integers, `u128`: three squares of any `i64`
+    /// stay below 2¹²⁸).
     pub fn corner_reaches(&self, set: usize, g: [i64; 3]) -> bool {
-        let corner: i128 = (0..3)
-            .map(|i| {
-                let m = i128::from(self.accel_pos[set][i].max(self.accel_neg[set][i]));
-                m * m
-            })
+        let sq = |v: u64| u128::from(v) * u128::from(v);
+        let corner: u128 = (0..3)
+            .map(|i| sq(self.accel_pos[set][i].max(self.accel_neg[set][i]).unsigned_abs()))
             .sum();
-        let g2: i128 = g.iter().map(|&c| i128::from(c) * i128::from(c)).sum();
+        let g2: u128 = g.iter().map(|&c| sq(c.unsigned_abs())).sum();
         corner >= g2
     }
 }

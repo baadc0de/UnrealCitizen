@@ -300,6 +300,7 @@ fn targets_by_mode_and_the_cap() {
 
 fn kin(q: Quat) -> Kinematics {
     Kinematics {
+        position: [0; 3],
         orientation: q,
         matrix: q.matrix(),
         velocity: [0; 3],
@@ -746,6 +747,90 @@ fn the_substitute_model_runs_the_same_world_and_is_refused_by_the_other() {
 }
 
 #[test]
+fn extreme_inputs_neither_overflow_nor_wrap() {
+    // Review r1: i64::MIN angular velocity is out of range on restore, for a ship and for a body.
+    for kind in [Kind::Ship, Kind::Body] {
+        let mut s = Sim::<Reference>::new(synthetic());
+        s.step(&[create(1, kind, 0, [0; 3], [0; 3], [0; 4])]);
+        let mut d = encoding::decode(&s.w.encode()).unwrap();
+        d.entities.get_mut(&PersistId(1)).unwrap().angular = [i64::MIN, 0, 0];
+        let bytes = encoding::encode(&d.registry, d.entities.iter());
+        assert!(World::<Reference>::restore(s.w.content().clone(), s.w.seed(), &bytes).is_err(), "{kind:?}");
+    }
+    // Thrust converts and adds exactly, then clamps once.
+    let mut s = Sim::<Reference>::new(synthetic());
+    s.step(&[create(1, Kind::Body, 0, [0; 3], [0; 3], [0; 4])]);
+    s.edit(|d| d.entities.get_mut(&PersistId(1)).unwrap().vel = [i64::MIN, i64::MAX, 0]);
+    let big = i64::MAX / 60_000 + 7;
+    assert_eq!(s.w.apply(&Op::Thrust(s.fence(1), [big, -big, 1]), Tick(s.tick)).code, Code::Applied);
+    let expect = (i128::from(i64::MIN) + i128::from(big) * 60_000).clamp(i64::MIN.into(), i64::MAX.into()) as i64;
+    let down = (i128::from(i64::MAX) - i128::from(big) * 60_000) as i64;
+    assert_eq!(s.e(1).vel, [expect, down, 60_000]);
+    // Gravity at the i64 extremes: the corner test neither overflows nor wraps.
+    let p = envelope();
+    let g = Environment {
+        gravity: [i64::MIN; 3],
+        ..Default::default()
+    };
+    let c = <Reference as FlightModel>::capabilities(&p, &(), &kin(Quat::IDENTITY), Mode::Scm, &g);
+    assert!(!c.hover && !c.hover_if_turned);
+    let r = <Reference as FlightModel>::step(&p, &(), &kin(Quat::IDENTITY), &Demand::ZERO, &g);
+    assert!(matches!(r.linear, Linear::Change(_)));
+}
+
+/// A model that records what the seam hands it: the exact position among the kinematics (review r1).
+struct Probe;
+impl FlightModel for Probe {
+    const TAG: u32 = 0x5052_4f42;
+    type Params = ();
+    type State = [i128; 3];
+    fn required() -> &'static [(uc_pack::Kind, u32)] {
+        &[]
+    }
+    fn params(_: &Content, _: u32) -> Result<(), String> {
+        Ok(())
+    }
+    fn initial(_: &()) -> [i128; 3] {
+        [0; 3]
+    }
+    fn encode_state(s: &[i128; 3], out: &mut Vec<u8>) {
+        for v in s {
+            out.extend(v.to_le_bytes());
+        }
+    }
+    fn decode_state(b: &[u8]) -> Result<[i128; 3], uc_core::ruleset::CodecError> {
+        if b.len() != 48 {
+            return Err(uc_core::ruleset::CodecError("probe state"));
+        }
+        Ok([0, 1, 2].map(|i| i128::from_le_bytes(b[i * 16..i * 16 + 16].try_into().unwrap())))
+    }
+    fn step(_: &(), _: &[i128; 3], k: &Kinematics, _: &Demand, _: &Environment) -> uc_rules::flight::Step<[i128; 3]> {
+        uc_rules::flight::Step {
+            linear: Linear::Hold,
+            dw: [0; 3],
+            state: k.position,
+            actuation: Default::default(),
+        }
+    }
+    fn capabilities(_: &(), _: &[i128; 3], _: &Kinematics, _: Mode, _: &Environment) -> uc_rules::flight::Capabilities {
+        uc_rules::flight::Capabilities {
+            hover: true,
+            hover_if_turned: true,
+            min_flying_speed: 0,
+        }
+    }
+}
+
+#[test]
+fn a_model_sees_the_exact_position() {
+    let mut s = Sim::<Probe>::new(synthetic());
+    s.step(&[create(1, Kind::Ship, 0, [-5, 7, 1 << 40], [0; 3], [0; 4])]);
+    let e = s.e(1);
+    let seen = Probe::decode_state(&e.ship.as_ref().unwrap().model.bytes).unwrap();
+    assert_eq!(seen, e.pos);
+}
+
+#[test]
 fn content_outside_the_parameter_bounds_is_refused() {
     let mut f = synthetic();
     f.thrusters[0].capacity_mn = 1 << 41;
@@ -758,7 +843,8 @@ fn content_outside_the_parameter_bounds_is_refused() {
     assert!(Envelope::decode(&f).is_err());
 }
 
-/// WP-F4 §5 cost: stages 2–6 for 1,000 flying, turning ships, µs per entity-tick. Run in release:
+/// WP-F4 §5 cost: stages 2–6 for 1,000 flying, turning ships, µs per entity-tick, mean and p99 over ticks. The demand is
+/// refreshed every tick (stage 1, not timed), so every measured tick flies. Run in release:
 /// `cargo test --release -p uc-rules --test flight -- --ignored --nocapture step_cost`.
 #[test]
 #[ignore]
@@ -767,18 +853,37 @@ fn step_cost_with_1000_flying_ships() {
     for i in 0..1000u64 {
         s.step(&[create(i + 1, Kind::Ship, 0, [i as i64 * 100_000, 0, 0], [0; 3], raw([0.0, 0.0, 1.0], i as f64))]);
     }
-    let mut pilots: Vec<Op> = (1..=1000).map(|i| s.pilot(i, 7, 1)).collect();
+    let pilots: Vec<Op> = (1..=1000).map(|i| s.pilot(i, 7, 1)).collect();
     s.step(&pilots);
     let d = Demand {
         linear: [800_000, 200_000, -100_000],
         angular: [300_000, -200_000, 500_000],
         mode: Mode::Scm,
     };
-    pilots = (1..=1000).map(|i| s.demand(i, 7, 1, d, 600)).collect();
-    s.step(&pilots);
     let ticks = 2_000u64;
-    let start = std::time::Instant::now();
-    s.run(ticks);
-    let per = start.elapsed().as_secs_f64() * 1e6 / (ticks as f64 * 1000.0);
-    println!("UCRULES_FLIGHT_STEP_COST ships=1000 ticks={ticks} us_per_entity_tick={per:.4}");
+    let mut samples = Vec::with_capacity(ticks as usize);
+    for k in 0..ticks {
+        // Reversing every 300 ticks keeps the controller working (no steady hold).
+        let sign = if (k / 300) % 2 == 0 { 1 } else { -1 };
+        let dk = Demand {
+            linear: d.linear.map(|v| v * sign),
+            angular: d.angular.map(|v| v * sign as i32),
+            ..d
+        };
+        s.tick += 1;
+        let tick = Tick(s.tick);
+        for i in 1..=1000 {
+            let op = s.demand(i, 7, 1, dk, 1);
+            s.w.apply(&op, tick);
+        }
+        let start = std::time::Instant::now();
+        s.w.advance(tick);
+        samples.push(start.elapsed().as_secs_f64() * 1e6 / 1000.0);
+    }
+    let moving = (1..=1000).filter(|&i| s.e(i).vel != [0; 3] && s.e(i).angular != [0; 3]).count();
+    assert_eq!(moving, 1000, "every ship still flying and turning");
+    let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+    samples.sort_by(f64::total_cmp);
+    let p99 = samples[samples.len() * 99 / 100];
+    println!("UCRULES_FLIGHT_STEP_COST ships=1000 ticks={ticks} us_per_entity_tick mean={mean:.4} p99={p99:.4}");
 }

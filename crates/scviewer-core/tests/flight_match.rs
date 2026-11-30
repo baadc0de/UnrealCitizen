@@ -1,25 +1,23 @@
-//! WP-F4 §5 data match on the real flight sections: the C2, Golem and Gladius from the installed LIVE archive, flown
-//! by the rules' reference model from rest, measured with WP-F2 §3's procedure against values calculated independently
-//! from the record fields (`uc-rules/tests/support/data_match.rs`, shared with the synthetic CI test). Game-derived
-//! packs are not committed, so this runs at prep:
-//! `cargo test -p scviewer-core --test flight_match -- --ignored --nocapture`.
+//! WP-F4 §5 data match on the real flight sections: the C2, Golem and Gladius from the installed LIVE archive, each in a
+//! simulation pack loaded into a session (`uc_create_with_pack`) and flown by the reference model from rest. The
+//! measurement reads the session's publications (`UcMotion`, through `ucsim/tests/support/flight_session.rs`) with
+//! WP-F2 §3's procedure, against values calculated independently from the record fields
+//! (`uc-rules/tests/support/data_match.rs`, shared with the synthetic CI test). Game-derived packs are not committed, so
+//! this runs at prep: `cargo test -p scviewer-core --test flight_match -- --ignored --nocapture`.
 //!
 //! Gating rows (R1, R2 ±X, R3, R7) must pass; R4–R6 are reported.
 #[path = "../../uc-rules/tests/support/data_match.rs"]
 mod data_match;
+#[path = "../../ucsim/tests/support/flight_session.rs"]
+mod flight_session;
 
 use scviewer_core::flight_data::flight;
-use std::sync::Arc;
-use uc_pack::{Body, Bundle, Pack, Section, flight::Flight};
-use uc_protocol::{PersistId, Tick, UniverseSeed};
-use uc_rules::{
-    Content, Create, Incarnation, Kind, Op, Requirements, World,
-    flight::{Demand, Mode},
-};
+use uc_pack::{Body, Bundle, Pack};
 
 const HULLS: [&str; 3] = ["CRUS_Starlifter_C2", "DRAK_Golem", "AEGS_Gladius"];
 
-fn world(f: Flight) -> World {
+/// The ship's encoded simulation pack: an empty vehicle frame and the real flight section.
+fn pack(f: &uc_pack::flight::Flight) -> Vec<u8> {
     let empty = Pack {
         frame: "ship".into(),
         objects: vec![],
@@ -27,64 +25,12 @@ fn world(f: Flight) -> World {
         poses: vec![],
         supports: vec![],
     };
-    let bundle = Bundle {
-        sections: vec![
-            Section {
-                id: "ship".into(),
-                body: Body::Vehicle(empty),
-            },
-            Section {
-                id: "ship".into(),
-                body: Body::Flight(f),
-            },
-        ],
-    };
-    let content = Arc::new(Content::new(bundle, [0; 32], &Requirements::rules(), vec![]).unwrap());
-    World::new(content, UniverseSeed([1; 32])).expect("the section is within the parameter bounds")
-}
-
-/// A fresh ship at rest, piloted; each call applies one tick of the demand and samples the exact motion.
-fn fresh(f: &Flight) -> Box<dyn FnMut(data_match::Demand) -> data_match::Sample> {
-    let mut w = world(f.clone());
-    let ship = Incarnation {
-        entity: PersistId(1),
-        generation: 1,
-    };
-    let create = Op::Create(Create {
-        id: Some(PersistId(1)),
-        kind: Kind::Ship,
-        frame: 0,
-        content: 0,
-        pos_mm: [0; 3],
-        vel_mm_s: [0; 3],
-        orientation: [0; 4],
-    });
-    w.apply(&create, Tick(1));
-    w.apply(&Op::Pilot { ship, actor: 7, epoch: 1 }, Tick(1));
-    w.advance(Tick(1));
-    let mut tick = 1;
-    Box::new(move |d| {
-        tick += 1;
-        let demand = Demand {
-            linear: d.linear,
-            angular: d.angular,
-            mode: Mode::from_code(d.mode).unwrap(),
-        };
-        let op = Op::Demand {
-            ship,
-            pilot: 7,
-            epoch: 1,
-            demand,
-            hold: 1,
-        };
-        w.apply(&op, Tick(tick));
-        w.advance(Tick(tick));
-        let e = &w.entities()[&PersistId(1)];
-        data_match::Sample {
-            vel: e.vel,
-            ang: e.angular,
-        }
-    })
+    Bundle::merge([
+        Bundle::single("ship", Body::Vehicle(empty)),
+        Bundle::single("ship", Body::Flight(f.clone())),
+    ])
+    .and_then(|b| b.encode())
+    .unwrap()
 }
 
 #[test]
@@ -95,7 +41,17 @@ fn reference_model_matches_the_records() {
     let mut failed = Vec::new();
     for hull in HULLS {
         let f = flight(&session, hull).unwrap();
-        let rows = data_match::run(&f, &mut || fresh(&f));
+        let bytes = pack(&f);
+        let rows = data_match::run(&f, &mut || {
+            let mut d = flight_session::Driver::new(Some(&bytes), [0; 4]);
+            Box::new(move |dm: data_match::Demand| {
+                let (_, m) = d.tick(dm.linear, dm.angular, dm.mode);
+                data_match::Sample {
+                    vel: m.vel_v,
+                    ang: m.ang_w,
+                }
+            })
+        });
         println!("== {hull}");
         for r in &rows {
             println!("{r}");

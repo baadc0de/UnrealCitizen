@@ -203,6 +203,7 @@ impl<M: FlightModel> World<M> {
         let params = self.exec.ruleset().params(e.content)?;
         let state = M::decode_state(&part.model.bytes).ok()?;
         let kinematics = Kinematics {
+            position: e.pos,
             orientation: e.orientation,
             matrix: e.orientation.matrix(),
             velocity: e.vel,
@@ -235,7 +236,9 @@ impl<M: FlightModel> World<M> {
                     let generation = e.generation;
                     self.exec.update(f.entity, |e| {
                         for (v, d) in e.vel.iter_mut().zip(dv) {
-                            *v = v.saturating_add(d.saturating_mul(position::V_PER_MM_S));
+                            // Exact in i128 (an i64 times 60,000 plus an i64), then one clamp to the velocity range.
+                            let sum = i128::from(*v) + i128::from(d) * i128::from(position::V_PER_MM_S);
+                            *v = sum.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
                         }
                     });
                     Outcome::of(Code::Applied, f.entity, generation)
@@ -776,7 +779,7 @@ impl<M: FlightModel> World<M> {
                 || !world.registry.frames.contains_key(&e.frame)
                 || !position::in_range(e.pos)
                 || !e.orientation.is_canonical()
-                || e.angular.iter().any(|w| w.abs() > max)
+                || e.angular.iter().any(|w| !(-max..=max).contains(w))
             {
                 return bad("entity");
             }

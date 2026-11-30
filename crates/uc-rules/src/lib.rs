@@ -101,6 +101,7 @@ impl<M: FlightModel> Ruleset for Rules<M> {
             let params = &self.params[e.content as usize];
             let matrix = e.orientation.matrix();
             let kinematics = Kinematics {
+                position: e.pos,
                 orientation: e.orientation,
                 matrix,
                 velocity: e.vel,

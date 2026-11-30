@@ -1370,6 +1370,7 @@ dependencies = [
  "anyhow",
  "bcdec_rs",
  "bincode",
+ "blake3",
  "glam",
  "glob-match",
  "gltf",
@@ -1392,8 +1393,8 @@ dependencies = [
  "tempfile",
  "uc-conformance",
  "uc-pack",
- "uc-protocol",
  "uc-rules",
+ "ucsim",
 ]
 
 [[package]]
