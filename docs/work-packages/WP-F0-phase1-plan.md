@@ -155,7 +155,7 @@ This package comes after Phase 1 and is not part of its gate. It starts with its
    half passed the same day.
 2. **Declared models where the data is silent** (quantum braking and stage transitions, atmospheric density against
    altitude, the gravity decay law; N3 §4, `planet-data.md`). *Recommendation:* allow them, labelled as declared in the
-   register with their source, as N7 did for the surface.
+   register with their source, as N7 did for the surface. *Decided 2026-11-30 (owner, as recommended).*
 3. **Flight model.** An IFCS-envelope controller (the data gives speed, acceleration and angular limits) or rigid-body
    torque (needs a centre of mass and inertia the data does not have; N3 §4). *Recommendation:* the envelope controller.
    *Owner, 2026-11-30 (D21):* the flight model must be replaceable by our own atmospheric model. *Working
@@ -183,9 +183,11 @@ This package comes after Phase 1 and is not part of its gate. It starts with its
 5. **Departure and arrival places.** Green Glade's exterior pad (N3 M5) or an instanced hangar; which Lorville top
    hangar. *Recommendation:* the exterior pad (its pose is already matched) and a Lorville top hangar whose instance N3
    traced to its base landing area (M6); its placement in the city and on the body is F3's to establish.
+   *Decided 2026-11-30 (owner, as recommended).*
 6. **Scope cuts.** Hurston shown as the coarse mesh plus the hangar (no Lorville city geometry); quantum fuel left out
    (its conversion is unresolved, N3 §2); the Gladius in the data-match tests and the flight-feel assessment (F9),
    the C2 in the data-match and clearance tests (F7); neither flies the trip. *Recommendation:* all three.
+   *Decided 2026-11-30 (owner, all three as recommended).* Every WP-F0 decision is now settled.
 
 **Still open in the data, not answered by it.** N3 and N7 leave these unresolved: the active controller and thrust
 profile, physical thrust axes (mount flags give no thrust vectors), the unit and epoch of Hurston's rotation, the
