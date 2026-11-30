@@ -505,16 +505,16 @@ what PR 1 built:
 - ties;
 - a quantified millimetre and normal error bound.
 
-### Design (PR 2, written after PR 1 merged; r5 after design reviews r1–r4)
+### Design (PR 2, written after PR 1 merged; r6 after design reviews r1–r5)
 
-Reviews: Terra r1 and r2 (`out/review/f4b-design-terra.md`, `-terra2.md`), Astra r3 and r4 (`-astra3.md`, `-astra4.md`).
+Reviews: Terra r1 and r2 (`out/review/f4b-design-terra.md`, `-terra2.md`), Astra r3 to r5 (`-astra3.md` to `-astra5.md`).
 The design is
 **conservative advancement on lower bounds**:
 - every distance the rules use is a proven lower bound on the true distance;
 - every interval of the tick's motion is covered either by distance and the motion's Lipschitz bound, or by one fixed
   separating axis with a curvature bound;
-- a ship confirmed to intersect a surface may only translate out of or along it;
-- a ship whose start cannot be classified with certainty holds still for the tick;
+- a ship intersecting a surface, confirmed or shallowly, may only translate out of or along it;
+- a ship whose start cannot be classified safely holds still for the tick;
 - every committed pose is re-checked exactly as the next tick will see it, with the tick's start pose as the fallback.
 
 No upper bound on how short of a surface a ship stops is claimed (the tests report it).
@@ -579,32 +579,53 @@ Samples are the quantized poses at `τᵢ = i ÷ n`.
   `f64` axis `u` and its `libm` square root. Each of its at most 40 roundings is relative 2⁻⁵³ on magnitudes below
   2³⁶ mm·‖u‖. The total is below 0.001 mm, inside Q.
 
+**The side of a triangle** (needed by every class below):
+- **Value.** `s = n_T·(ĉ − t₀)` in `i128` s-units. Here `n_T` is the triangle's exact integer normal and `ĉ` is the box
+  centre rounded once per component: the pivot plus `round(M(q₀) c ÷ q₀·q₀)`, from the homogeneous numerators, so
+  within 0.5 s-unit of the exact rational centre.
+  - Products stay below 2¹²⁴.
+  - `ĉ` differs from the exact centre by at most 0.5 per component, so `|s − s_exact| ≤ ½ Σ|n_T,i|`.
+- **Sign.** The side `σ` is the sign of `s` only when `|s| > ½ Σ|n_T,i|`. Otherwise the side is **uncertain**, and the
+  triangle has none.
+
 **Classes at the tick's start** (sample 0):
-- **Clear:** `ĝ(T) > Q`. The true distance is positive. Its floor is `f_T = min(C + Q, ĝ(T))`.
-- **Intersecting (O), confirmed:** no candidate axis was skipped, and every candidate separation is below `−Q`. Then
-  every one of the 13 axes truly overlaps, and the box and the triangle truly intersect.
-  - Its side `σ` is the sign of `n_T·(centre − t₀)`. This is evaluated exactly in `i128` s-units, with the centre as
-    the pivot plus the rounded `R(q₀) c`; products stay below 2¹²⁴.
-  - A zero sign means no side.
-- **Uncertain:** anything else: `−Q ≤ ĝ(T) ≤ Q`, or a skipped axis with `ĝ(T) ≤ Q`. The ship **holds**: position,
-  orientation, velocity and angular velocity unchanged for the tick.
+- **Clear:** `ĝ(T) > 0`. Its floor is `f_T = min(C + Q, ĝ(T))`, a computed value. It is absolute (C + Q) away from
+  contact. Closer than that, it is the computed start gap, which the commit check below carries unchanged into the next
+  tick (no ratchet).
+  - When `ĝ(T) > Q` the true distance is positive.
+  - When `0 < ĝ(T) ≤ Q` it may not be. The rules below still never let the computed separation fall below the start
+    value, so the true separation along every certifying axis stays at least `ĝ(T) − Q`.
+- **Intersecting (O):** `ĝ(T) ≤ 0`, the side is certain, and either:
+  - **confirmed:** no candidate axis was skipped and every candidate separation is below `−Q`, so the two truly
+    intersect; or
+  - **shallow:** the box's computed separation from T's plane along `σ n_T` is at least `−Q`, so the true box
+    reaches at most 2Q beyond that plane.
+- **Hold:** any other triangle with `ĝ(T) ≤ 0` (an uncertain side, or a deep, unconfirmed overlap: a skipped axis, or a
+  box deep across the plane beside an edge). The ship **holds** for the tick: position and orientation unchanged,
+  velocity and angular velocity **zero**.
 
-  A ship that starts clear never becomes uncertain. Its committed poses keep `ĝ ≥ f_T > Q` by the commit check
-  below. So this arises only from a placement (a create, a reframe, content).
+How each class arises:
+- A ship that starts clear stays clear or stops: its committed poses keep `ĝ ≥ f_T` by the commit check.
+- A ship leaving an intersection passes from confirmed through shallow to clear: moving out of a plane keeps it
+  shallow.
+- A hold arises only from a placement (a create, a reframe, content) deep across a plane and in uncertain contact.
 
-**Confirmed intersection.** When any triangle is O (and none is uncertain):
+**Intersection.** When any triangle is O (and none holds):
 - the turn is stopped for the tick (`ω₁ = 0`, `q₁ = q₀`), so the motion is a pure translation and each plane
   separation is affine;
 - the displacement `d = p₁ − p₀` keeps only motion that does not go into any O triangle's `σ n_T`;
 - `d` is projected against each in order;
 - at commit, the **exact committed** displacement (integer s-units) is checked against every O triangle's exact integer
-  normal: `d·σ n_T ≥ 0` in `i128`. Any failure falls back to the start pose;
+  normal: `d·σ n_T ≥ 0`, in checked `i128` arithmetic. A failure, or an overflow, falls back to the start pose;
 - an O triangle without a side allows no translation;
 - the velocity is constrained the same way (below).
 
-A ship confirmed to intersect a surface may move out of it or along it, never deeper along any intersected plane.
-Moving along a plane can increase the overlapping area across that same triangle's edge; that is allowed, because the
-depth does not grow. A clear triangle near it is protected by its own rules.
+A ship intersecting a surface may move out of it or along it, never deeper along its plane.
+- A confirmed one keeps its depth.
+- A shallow one stays within 2Q of the plane.
+
+Moving along a plane can widen the overlap across that triangle's edge; that is allowed, because the depth does not
+grow. A clear triangle near it is protected by its own rules.
 
 **Each interval `[τᵢ₋₁, τᵢ]` is safe for a clear triangle T** when either:
 - **(a) Distance:** `ĝ_{i−1}(T) − ⌈M ÷ n⌉ ≥ f_T`. The start of the interval is far enough that no box point can come
@@ -624,9 +645,9 @@ boolean results.
 
 **The commit check.** Before a pose is committed (the end of the tick, or a block's sample `j`), `ĝ` is recomputed at
 that exact stored pose with the next tick's candidate axes, and it must be `≥ f_T` for every clear triangle. With it
-come the exact displacement checks above. On any failure the ship keeps its start pose (`p₀`, `q₀`), with zero
-angular velocity and the velocity response below. This is what makes the floor hold across ticks: the next tick starts
-from a pose whose computed gaps already meet it.
+come the exact displacement checks above. On any failure the ship keeps its start pose (`p₀`, `q₀`), with **zero**
+velocity and angular velocity. This is what makes the floor hold across ticks: the next tick starts from a pose whose
+computed gaps already meet it.
 
 **Response at a block at interval i** (`j = i − 1`):
 - **Position:** `p₀ + d × j ÷ n` per component in `i128` s-units, truncated toward `p₀`, where `d` is the possibly
@@ -648,8 +669,8 @@ from a pose whose computed gaps already meet it.
 - **Clearance.** Over every accepted interval, the true box stays at least `f_T − Q > 0` from every clear triangle.
   Away from contact that is at least `C`. Every committed pose meets the floor as recomputed. A clear start never
   becomes uncertain.
-- **Intersection.** A confirmed intersection never deepens along its plane (exact integer check). An uncertain start
-  does not move.
+- **Intersection.** An intersection never deepens along its plane (exact integer check on a certified side). A shallow
+  one stays within 2Q of it. A held start does not move.
 - **Tunnelling.** No crossing is lost:
   - the far-pose bound is exact;
   - (a) and (b) cover each interval completely;
@@ -662,7 +683,7 @@ from a pose whose computed gaps already meet it.
 - **Known limitations.**
   - A ship whose computed gap sits exactly at its floor cannot turn about an axis with `εᵤ > 0`, even away from the
     surface. It can always translate away, and can yaw about a level surface's normal.
-  - An uncertain placement holds the ship until a later command moves it by other means (a reframe).
+  - A held placement keeps the ship until a later command moves it by other means (a reframe).
   - F7's landing cases revisit both.
 
 **Determinism.** Integer inputs, rebased, and the exact far-pose bound. Scalar `f64` in a fixed operation order, with
@@ -690,10 +711,18 @@ cost on the platform pack.
   - the partial commit whose truncation turns a tangent displacement inward falls back (review r4's witness);
   - the centre in the plane allows no translation;
   - no turn that tick.
-- **Uncertain starts.** A tangent start, and review r3's near-parallel triangle with its skipped axis, both hold.
+- **Holds and shallow starts.**
+  - Review r3's near-parallel triangle with its skipped axis holds.
+  - A tangent start and a shallow overlap move out and along.
+  - Review r5's exit from a 10 mm half-extent box at x = 1 mm to x = 10 mm passes through shallow to clear over the
+    following ticks, without holding.
 - **Review r4's witnesses.**
   - The 1,000 m offset box spinning about body Z with body Z horizontal is stopped (the world turn axis).
-  - The yawing box whose fresh end gap falls below the floor keeps its start pose (the commit check).
+  - Review r5's corrected yaw fixture (last vertex (40, −10, 0)) keeps its start pose with zero velocity (the commit
+    check).
+- **Review r5's witnesses.**
+  - The rounded-centre side case (both windings) has an uncertain side, so it allows no normal motion.
+  - The overflowing displacement check falls back.
 - **Corners and simultaneous contacts.** A corner, and two new contacts in one interval, resolved by object and triangle
   order.
 - **Offset centre.** Rotating in place beside a wall with the centre offset from the pivot: toward it stops, away from it
