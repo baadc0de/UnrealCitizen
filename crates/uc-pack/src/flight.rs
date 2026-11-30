@@ -2,7 +2,8 @@
 //! prep from DataCore and the vehicle XML so rules hold no flight constants. Values are fixed-point integers in the
 //! units their names state. Vectors are in the pack frame (X forward, Y right, Z up): a record vector `(x, y, z)` (X
 //! right, Y forward, Z up) is stored as `(y, x, z)`; an angular triple as its magnitudes about pack X (roll), Y (pitch)
-//! and Z (yaw). Fields named `_record` keep the record's own order because their frame convention is not established.
+//! and Z (yaw). Fields named `_record` keep the record's own order: the bounding box and the aero-surface orientations, whose
+//! convention is not established.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -18,9 +19,15 @@ pub enum Direction {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Afterburner {
-    /// `afterburnAccelMultiplierPositive` / `Negative`, parts per million, pack axes.
+    /// `afterburnAccelMultiplierPositive` / `Negative`: linear acceleration, parts per million, pack axes.
     pub accel_positive_ppm: [i64; 3],
     pub accel_negative_ppm: [i64; 3],
+    /// `afterburnLinSpeedMultiplierPositive` / `Negative`: linear speed, parts per million, pack axes.
+    pub speed_positive_ppm: [i64; 3],
+    pub speed_negative_ppm: [i64; 3],
+    /// `afterburnAngAccelMultiplier` and `afterburnAngVelocityMultiplier`: about pack X, Y, Z, parts per million.
+    pub angular_accel_ppm: [i64; 3],
+    pub angular_velocity_ppm: [i64; 3],
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Ifcs {
@@ -61,7 +68,10 @@ pub struct AeroSurface {
     pub name: String,
     /// `size` (x, y), record order.
     pub size_mm: [i64; 2],
-    pub offset_record_mm: [i64; 3],
+    /// `offset`, pack frame.
+    pub offset_mm: [i64; 3],
+    /// `orientation` (degrees about record x, y, z), record order: the angles' rotation order is not established, so
+    /// they cannot be carried through the frame's reflection; F5 declares it.
     pub orientation_record_udeg: [i64; 3],
     pub peak_lift_ppm: i64,
     pub critical_angle_udeg: i64,
@@ -105,7 +115,9 @@ pub struct Flight {
     pub controller: String,
     /// The vehicle XML's root part mass.
     pub mass_g: i64,
-    /// `maxBoundingBoxSize`, record order (its axis convention is not established).
+    /// `maxBoundingBoxSize`, record order: its axis order is not consistent across ships. Against the contact hulls'
+    /// pack-frame extents, the C2's (94, 70, 23) and the Golem's (15.5, 7, 5) read (forward, right, up), the Gladius's
+    /// (17.5, 21, 5.5) against a 19.7 × 17.4 m hull reads (right, forward, up); no record says which.
     pub bounding_box_record_mm: [i64; 3],
     pub ifcs: Ifcs,
     pub thrusters: Vec<Thruster>,

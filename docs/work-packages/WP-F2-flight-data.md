@@ -101,9 +101,14 @@ did (`docs/pu/data-inventory.md` §1–2). It writes:
 - Nothing is defaulted: a missing record field is an error naming the ship and path.
 
 **Exit check (PR 2).**
-- Flight sections for the Golem, C2 and Gladius with equal section digests on Windows and Linux.
+- Flight sections for the Golem, C2 and Gladius with equal section digests on Windows and Linux. The writer reads the
+  archive, so it runs at prep, on Windows; Linux servers consume its packs. The check is therefore that both targets
+  decode each pack and re-encode every section to the same section digest.
 - An ignored archive test (`cargo test -p scviewer-core --test flight_data -- --ignored`) reproduces N3's §1–2 tables
-  field by field: every [verified] value in the hull, IFCS, thruster (Appendix A), aerodynamics and quantum tables.
+  exactly, field by field: every [verified] value in the hull, IFCS, thruster, aerodynamics and quantum tables. It
+  leaves out the quantum fuel and range rows, which decision 6 keeps out of the section.
+- Per port, an independent reimplementation of N3's Appendix A join must give the section's thrusters: port, item,
+  group, both capacities, flags and axes.
 
 ## 3. Data-match reference (decision 4) — for the owner's approval before F4 runs
 
@@ -123,8 +128,12 @@ within the tolerances below.
   - main thrust flagged record `+Y` pushes along pack `+X`;
   - a record `±X` flag maps to pack `±Y`;
   - `±Z` is unchanged.
-- **Flight section.** The section stores every vector in the pack frame, converted this way, so all sections share one
-  frame.
+- **Flight section.** The section stores its vectors in the pack frame, converted this way, so all sections share one
+  frame. Two exceptions keep the record's order (named `_record`):
+  - `maxBoundingBoxSize`: its axis order is not consistent across ships. Against the contact hulls' extents, the C2's
+    and the Golem's read (forward, right, up), and the Gladius's (right, forward, up).
+  - The aero surfaces' `orientation` angles: their rotation order is not established, so they cannot be carried
+    through the reflection. F5 declares it.
 - **Angular quantities.** The swap is a reflection, so the sense of a rotation reverses. Only limit magnitudes are used
   here. A record angular triple `(x, y, z)` gives the limit about pack X (roll) = record y, pack Y (pitch) = record x,
   and pack Z (yaw) = record z.

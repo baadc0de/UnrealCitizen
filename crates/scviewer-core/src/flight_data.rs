@@ -117,6 +117,10 @@ fn afterburner(a: &J, ctx: &str) -> Result<Afterburner> {
     Ok(Afterburner {
         accel_positive_ppm: pack3(a, "afterburnAccelMultiplierPositive", 1e6, ctx)?,
         accel_negative_ppm: pack3(a, "afterburnAccelMultiplierNegative", 1e6, ctx)?,
+        speed_positive_ppm: pack3(a, "afterburnLinSpeedMultiplierPositive", 1e6, ctx)?,
+        speed_negative_ppm: pack3(a, "afterburnLinSpeedMultiplierNegative", 1e6, ctx)?,
+        angular_accel_ppm: pack3(a, "afterburnAngAccelMultiplier", 1e6, ctx)?,
+        angular_velocity_ppm: pack3(a, "afterburnAngVelocityMultiplier", 1e6, ctx)?,
     })
 }
 
@@ -161,19 +165,36 @@ pub fn flight(session: &Session, hull: &str) -> Result<Flight> {
         .with_context(|| format!("{ctx}: root part has no mass"))?
         .parse()
         .with_context(|| format!("{ctx}: root part mass"))?;
-    // Ports whose types name a thruster, with their authored flags.
+    // Every port's accepted item types, and the ports whose types name a thruster with their authored flags.
+    let mut accepts = BTreeMap::<String, Vec<String>>::new();
     let mut ports = BTreeMap::new();
     for part in doc.descendants().filter(|n| n.has_tag_name("Part")) {
-        let Some(port) = part.children().find(|n| n.has_tag_name("ItemPort")) else {
+        let (Some(port), Some(name)) = (
+            part.children().find(|n| n.has_tag_name("ItemPort")),
+            part.attribute("name"),
+        ) else {
             continue;
         };
-        let thruster = port.descendants().any(|n| {
-            n.has_tag_name("Type") && n.attribute("type").is_some_and(|t| t.contains("Thruster"))
-        });
-        if let (true, Some(name)) = (thruster, part.attribute("name")) {
+        let types: Vec<String> = port
+            .descendants()
+            .filter(|n| n.has_tag_name("Type"))
+            .filter_map(|n| n.attribute("type").map(str::to_owned))
+            .collect();
+        if types.iter().any(|t| t.contains("Thruster")) {
             ports.insert(name.to_owned(), port.attribute("flags").unwrap_or_default().to_owned());
         }
+        accepts.insert(name.to_owned(), types);
     }
+    // A port could hold a flight role when the vehicle XML does not declare its types, or declares one of the roles'.
+    let role_port = |port: &str| {
+        accepts.get(port).is_none_or(|types| {
+            types.is_empty()
+                || types.iter().any(|t| {
+                    t.contains("Thruster")
+                        || matches!(t.as_str(), "FlightController" | "QuantumDrive" | "QuantumFuelTank")
+                })
+        })
+    };
     // The default loadout, by port name.
     let loadout = component(&record, "SEntityComponentDefaultLoadoutParams", ctx)?;
     let entries = at(loadout, "loadout.entries", ctx)?
@@ -186,12 +207,13 @@ pub fn flight(session: &Session, hull: &str) -> Result<Flight> {
     let mut tank = None;
     for entry in entries {
         let port = entry["itemPortName"].as_str().unwrap_or_default();
-        // An item that does not read (some unrelated items exceed the record reader's size limit) matters only on a
-        // thruster port; a controller, drive or tank that does not read is still missing below, by name.
+        // An item that does not read (the Golem's pilot dashboard exceeds the record reader's size limit) is passed
+        // over only on a port the vehicle XML declares for other item types (`SeatDashboard`); anywhere it could be a
+        // controller, drive, tank or thruster it is an error, so no fitted role goes unseen.
         let item = match fitted(session, entry, ctx) {
             Ok(Some(item)) => item,
             Ok(None) => continue,
-            Err(e) if ports.contains_key(port) => return Err(e),
+            Err(e) if role_port(port) => return Err(e),
             Err(_) => continue,
         };
         let kind = component(&item, "SAttachableComponentParams", ctx)
@@ -211,16 +233,14 @@ pub fn flight(session: &Session, hull: &str) -> Result<Flight> {
         }
         by_port.insert(port, item);
     }
-    // Thrusters as N3 joined them (Appendix A): each port the vehicle XML types as a thruster, its default loadout
-    // entry, and that item's thruster parameters; a port with no entry or an item without them is not a thruster here.
+    // Thrusters as N3 joined them (Appendix A): each port the vehicle XML types as a thruster and its default loadout
+    // entry. A port the loadout leaves empty has no thruster; a fitted item without thruster parameters is an error.
     let mut thrusters = Vec::new();
     for (port, flags) in &ports {
         let Some(item) = by_port.get(port.as_str()) else {
             continue;
         };
-        if component(item, "SCItemThrusterParams", ctx).is_ok() {
-            thrusters.push(thruster(port, flags, item, ctx)?);
-        }
+        thrusters.push(thruster(port, flags, item, ctx)?);
     }
     let controller = controller.with_context(|| format!("{ctx}: no flight controller fitted"))?;
     let drive = drive.with_context(|| format!("{ctx}: no quantum drive fitted"))?;
@@ -239,7 +259,7 @@ pub fn flight(session: &Session, hull: &str) -> Result<Flight> {
             Ok(AeroSurface {
                 name: name.to_owned(),
                 size_mm: [scaled(size, "x", 1e3, &sctx)?, scaled(size, "y", 1e3, &sctx)?],
-                offset_record_mm: vec3(s, "offset", 1e3, &sctx)?,
+                offset_mm: pack3(s, "offset", 1e3, &sctx)?,
                 orientation_record_udeg: vec3(s, "orientation", 1e6, &sctx)?,
                 peak_lift_ppm: scaled(s, "peakLift", 1e6, &sctx)?,
                 critical_angle_udeg: scaled(s, "criticalAngle", 1e6, &sctx)?,

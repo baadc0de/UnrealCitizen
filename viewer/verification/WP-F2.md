@@ -36,10 +36,10 @@ also resolves `-OutDir` as PowerShell does: like the Lifetime scripts (WP-N1c), 
 
 | Check | Result |
 |---|---|
-| Archive test | **Pass.** `cargo test --locked -p scviewer-core --test flight_data -- --ignored --nocapture` reproduces every WP-N3 §1–2 witness for the C2, Golem and Gladius at N3's printed precision: hull mass and bounding box; the IFCS speeds, both angular-rate sets, the motion limits and the positive afterburner multipliers; every thruster item type with its count, group, both capacities, directions and retro / main-rear tags (28, 22 and 12 ports); the aerodynamic coefficients, the eight surfaces and the horizontal fuselage; both quantum profiles, the disconnect range and the tank. Each section round-trips through the codec. |
+| Archive test | **Pass.** `cargo test --locked -p scviewer-core --test flight_data -- --ignored --nocapture` reproduces the WP-N3 §1–2 witnesses for the C2, Golem and Gladius **exactly**: each fixed-point value equals N3's printed value converted as the writer converts. It covers hull mass and bounding box; the IFCS speeds, both angular-rate sets, the motion limits and the positive afterburner multipliers; every thruster item type with its count, group, both capacities, directions and retro / main-rear tags (28, 22 and 12 ports); the aerodynamic coefficients, the eight surfaces and the horizontal fuselage; both quantum profiles, the disconnect range and the tank. It leaves out N3's quantum fuel and range rows, which decision 6 keeps out of the section. **Per port**, an independent reimplementation of N3's Appendix A join (XML `ItemPort/Types/Type`, top-level loadout entry, `SCItemThrusterParams`, its own token parser) gives the section's thrusters port for port: port, item, group, both capacities, raw flags, axes and tags. Each section round-trips through the codec. |
 | Codec (`uc-pack`) | **Pass.** A synthetic ship pack (vehicle then flight under one id) round-trips. The flight section is not a contact frame, so the vehicle lookup is unchanged. A repeated thruster port or zero mass is refused on write; a flight payload one byte longer (resealed) is refused on read. |
-| Cross-target | **Pass.** `uc-bot --pack` on the three ship packs prints identical section lines on Windows and in Arch (`out/f2/cross-target.txt`): flight section digests C2 `47741f83…`, Golem `ab0269c7…`, Gladius `511634d6…`. |
-| Prep and contact gate | **Pass.** Prep writes the C2's two-section pack (3,080,288 bytes, `d4f101c7…`, the same bytes as the CLI). `scripts/contact_gate.ps1 -Scenario c2_hangar -OutDir out\n6\gate-f2-flight` gives N6b's figures again (2,800 / 540 queries, 26 uncovered, zero disagreements). |
+| Cross-target | **Pass.** `uc-bot --pack` on the three ship packs prints identical section lines on Windows and in Arch (`out/f2/cross-target.txt`): flight section digests C2 `9a35533a…`, Golem `6848e7f6…`, Gladius `300733fa…`. The writer reads the archive, so it runs at prep, on Windows. Arch decodes each Windows-written pack and re-encodes every section to the same digest. Extraction itself is not run on Linux, and nothing claims it is. |
+| Prep and contact gate | **Pass.** Prep writes the C2's two-section pack, byte-identical to the CLI's (3,080,480 bytes, `ee2a18ed…`). `scripts/contact_gate.ps1 -Scenario c2_hangar -OutDir out\n6\gate-f2-flight2` gives N6b's figures again (2,800 / 540 queries, 26 uncovered, zero disagreements). |
 | Tests | **Pass.** `cargo test --locked` on `uc-pack`, `ucsim`, `uc-conformance`, `uc-bot`, `scviewer-core` and `scviewer-cli`, no warnings. |
 
 **Found by the archive test.** The C2 authors its flag tokens in lower case (`-y retro uneditable`); the Golem and the
@@ -48,9 +48,30 @@ now read in either case.
 
 **Join.** Roles come from each fitted item's authored `AttachDef.Type` (`FlightController`, `QuantumDrive`,
 `QuantumFuelTank`). Thrusters are joined exactly as N3's Appendix A: each port the vehicle XML types as a thruster, its
-top-level default loadout entry, and that item's `SCItemThrusterParams`. One unrelated Golem item exceeds the record
-reader's size limit; a failed read is skipped unless it is on a thruster port, and a missing controller, drive or tank
-is still an error.
+top-level default loadout entry, and that item's `SCItemThrusterParams`. A fitted item on a thruster-typed port without
+thruster parameters is an error. The Golem's pilot dashboard (`hardpoint_dashboard_pilot`) exceeds the record reader's
+size limit. A failed read is passed over only when the vehicle XML declares the port for item types that are none of
+the roles' (here `SeatDashboard`); anywhere else it is an error, so a controller, drive, tank or thruster cannot go
+unseen, and a second fitted one is still detected.
+
+### Review fixes (Terra, `out/review/f2b-terra.md`)
+
+1. **Frame.**
+   - Aero-surface offsets are now in the pack frame.
+   - The bounding box stays in record order, with evidence: against the contact hulls' extents (C2 94.35 × 70.40 ×
+     23.08 m, Golem 15.40 × 7.46 × 4.29 m, Gladius 19.67 × 17.40 × 5.14 m), the C2's and the Golem's boxes read
+     forward-first, the Gladius's right-first.
+   - The orientation angles stay in record order, because their rotation order is not established.
+   - The brief and the contract state these exceptions.
+2. **Afterburner.** Both sets now carry the linear speed multipliers (each sign) and the angular acceleration and
+   velocity multipliers, beside the linear acceleration ones.
+3. **Strict reads.** The rule is the one above: a failed read is skipped only on a port declared for other item types,
+   and an item without thruster parameters on a thruster port is an error.
+4. **Per-port test.** Added the independent Appendix A join. N3 records the join's procedure, not its per-port output,
+   so the reimplementation is the independent witness.
+5. **Exact values.** The half-quantum tolerance is gone; every compared value is exact.
+6. **Cross-target wording.** The exit check now says what is compared: decoding and re-encoding on both targets, with
+   extraction on Windows at prep.
 
 **R5 under the brief's declared port assignment** (the reference values in the brief's §3, for the owner's approval):
 

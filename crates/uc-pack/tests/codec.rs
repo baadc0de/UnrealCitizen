@@ -93,6 +93,10 @@ fn flight() -> uc_pack::Flight {
     let afterburner = Afterburner {
         accel_positive_ppm: [1_550_000, 1_300_000, 1_300_000],
         accel_negative_ppm: [1_400_000, 1_300_000, 1_350_000],
+        speed_positive_ppm: [1_000_000; 3],
+        speed_negative_ppm: [1_000_000; 3],
+        angular_accel_ppm: [1_200_000; 3],
+        angular_velocity_ppm: [1_200_000; 3],
     };
     Flight {
         hull: "synthetic_hull".into(),
@@ -144,7 +148,7 @@ fn flight() -> uc_pack::Flight {
             surfaces: vec![AeroSurface {
                 name: "HorizontalFuselage".into(),
                 size_mm: [4_500, 16_000],
-                offset_record_mm: [0; 3],
+                offset_mm: [0; 3],
                 orientation_record_udeg: [0, 90_000_000, 0],
                 peak_lift_ppm: 1_100_000,
                 critical_angle_udeg: 16_000_000,

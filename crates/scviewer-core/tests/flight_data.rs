@@ -1,19 +1,18 @@
 //! WP-F2: the flight sections of the C2, Golem and Gladius reproduce WP-N3's tables (`docs/pu/data-inventory.md` §1–2)
-//! field by field. Expected values are N3's [verified] witnesses as printed there; a value N3 printed rounded is
-//! compared to its printed precision. Vectors are checked in the pack frame (record `(x, y, z)` stored as
-//! `(y, x, z)`).
+//! field by field, exactly, except the quantum fuel and range rows that decision 6 leaves out of the section
+//! (`quantumFuelRequirement`, the consumption delta, `jumpRange`). Per port, an independent reimplementation of N3's
+//! Appendix A join (vehicle XML thruster ports → default loadout → `SCItemThrusterParams`) must give the section's
+//! thrusters port for port. Vectors are checked in the pack frame (record `(x, y, z)` stored as `(y, x, z)`).
 use scviewer_core::flight_data::flight;
 use std::collections::BTreeMap;
 use uc_pack::flight::{Direction, Flight};
 
-/// `actual` (fixed point at `scale`) equals N3's printed `expected` to its `decimals` printed decimal places.
-fn near(what: &str, actual: i64, scale: f64, expected: f64, decimals: i32) {
-    let value = actual as f64 / scale;
-    let half = 0.5 * 10f64.powi(-decimals) + 0.5 / scale;
-    assert!(
-        (value - expected).abs() <= half,
-        "{what}: {value} is not N3's {expected} (±{half})"
-    );
+/// `actual` (fixed point at `scale`) is N3's printed `expected` converted exactly as the writer converts (× scale,
+/// rounded half away from zero): every value checked here is printed by N3 to at least the storage quantum, so no
+/// tolerance is needed (the `decimals` argument only documents N3's printing).
+fn near(what: &str, actual: i64, scale: f64, expected: f64, _decimals: i32) {
+    let want = (expected * scale).round() as i64;
+    assert_eq!(actual, want, "{what}: {actual} is not N3's {expected} at scale {scale}");
 }
 fn near3(what: &str, actual: [i64; 3], scale: f64, record_xyz: [f64; 3], decimals: i32) {
     let [x, y, z] = record_xyz;
@@ -207,6 +206,101 @@ fn check(f: &Flight, s: &Ship) {
     }
 }
 
+/// N3's Appendix A, reimplemented apart from the writer: for each `Part` whose `ItemPort/Types/Type/@type` contains
+/// `Thruster`, its top-level default loadout entry and that item's `SCItemThrusterParams`. Rows: port, item record name,
+/// group, thrustCapacity, thrustCapacityNew, raw flags; sorted by port.
+fn appendix_a(session: &scviewer_core::Session, hull: &str) -> Vec<(String, String, String, f64, f64, String)> {
+    let comp = |r: &serde_json::Value, t: &str| -> serde_json::Value {
+        r["Components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["__type"] == t)
+            .cloned()
+            .unwrap_or_else(|| panic!("{hull}: no {t}"))
+    };
+    let record = session.datacore_record(&format!("EntityClassDefinition.{hull}")).unwrap();
+    let definition = comp(&record, "VehicleComponentParams")["vehicleDefinition"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let xml = session.p4k_read_xml(&format!("Data/{definition}")).unwrap();
+    let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}')).unwrap();
+    let entries = comp(&record, "SEntityComponentDefaultLoadoutParams")["loadout"]["entries"].clone();
+    let mut rows = Vec::new();
+    for part in doc.descendants().filter(|n| n.has_tag_name("Part")) {
+        let Some(port) = part.children().find(|n| n.has_tag_name("ItemPort")) else {
+            continue;
+        };
+        let typed = port
+            .children()
+            .filter(|n| n.has_tag_name("Types"))
+            .flat_map(|t| t.children().filter(|n| n.has_tag_name("Type")))
+            .any(|t| t.attribute("type").is_some_and(|t| t.contains("Thruster")));
+        let name = part.attribute("name").unwrap();
+        let Some(entry) = entries.as_array().unwrap().iter().find(|e| e["itemPortName"] == name) else {
+            continue;
+        };
+        if !typed {
+            continue;
+        }
+        let class = entry["entityClassName"].as_str().unwrap();
+        let id = if class.is_empty() {
+            entry["entityClassReference"].as_str().unwrap().to_owned()
+        } else {
+            format!("EntityClassDefinition.{class}")
+        };
+        let item = session.datacore_record(&id).unwrap();
+        let Some(t) = item["Components"].as_array().unwrap().iter().find(|c| c["__type"] == "SCItemThrusterParams") else {
+            continue;
+        };
+        rows.push((
+            name.to_owned(),
+            item["__record_name"].as_str().unwrap().trim_start_matches("EntityClassDefinition.").to_owned(),
+            t["thrusterType"].as_str().unwrap().to_owned(),
+            t["thrustCapacity"].as_f64().unwrap(),
+            t["thrustCapacityNew"].as_f64().unwrap(),
+            port.attribute("flags").unwrap_or_default().to_owned(),
+        ));
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows
+}
+/// A flag token as a pack direction, independently of the writer: `[+-][XYZ]` in either case, record → pack.
+fn token_direction(token: &str) -> Option<Direction> {
+    let t = token.to_ascii_uppercase();
+    let (sign, axis) = (t.chars().next()?, t.chars().nth(1)?);
+    if t.len() != 2 || !matches!(sign, '+' | '-') {
+        return None;
+    }
+    let plus = sign == '+';
+    Some(match (axis, plus) {
+        ('Y', true) => PosX,
+        ('Y', false) => NegX,
+        ('X', true) => PosY,
+        ('X', false) => NegY,
+        ('Z', true) => PosZ,
+        ('Z', false) => NegZ,
+        _ => return None,
+    })
+}
+fn per_port(f: &Flight, rows: &[(String, String, String, f64, f64, String)]) {
+    let h = &f.hull;
+    assert_eq!(f.thrusters.len(), rows.len(), "{h}: thruster ports against Appendix A");
+    for (t, (port, item, group, cap, cap_new, flags)) in f.thrusters.iter().zip(rows) {
+        let ctx = format!("{h} {port}");
+        assert_eq!((&t.port, &t.item, &t.group, &t.flags), (port, item, group, flags), "{ctx}");
+        near(&format!("{ctx} thrustCapacity"), t.capacity_mn, 1e3, *cap, 0);
+        near(&format!("{ctx} thrustCapacityNew"), t.capacity_new_mn, 1e3, *cap_new, 0);
+        let lower = flags.to_ascii_lowercase();
+        let tokens: Vec<&str> = lower.split_whitespace().collect();
+        let axes: Vec<Direction> = tokens.iter().filter_map(|t| token_direction(t)).collect();
+        assert_eq!(t.axes, axes, "{ctx} axes of {flags:?}");
+        assert_eq!(t.retro, tokens.contains(&"retro"), "{ctx} retro");
+        assert_eq!(t.main_rear, tokens.contains(&"main") && tokens.contains(&"rear"), "{ctx} main rear");
+    }
+}
+
 /// The brief's port assignment (§3, declared): `retro` → −X only; `main rear` → +X; otherwise each axis flag. Returns
 /// the summed `thrustCapacity` per pack direction, in newtons, and one line per port.
 fn assignment(f: &Flight) -> (BTreeMap<Direction, f64>, Vec<String>) {
@@ -236,6 +330,7 @@ fn flight_sections_reproduce_n3() {
     for ship in &SHIPS {
         let f = flight(&session, ship.hull).unwrap();
         check(&f, ship);
+        per_port(&f, &appendix_a(&session, ship.hull));
         // The R5 reference (SCM, thrustCapacity, root mass, capped by linearMaxAcceleration): every pack direction must
         // be reachable under the declared assignment, as the brief expects.
         let (sum, lines) = assignment(&f);
