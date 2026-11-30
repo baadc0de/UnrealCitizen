@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 use uc_core::executor::TICK_NANOS;
-use uc_rules::grants::{Action, Grants, Movement, Request, Resource, Seat};
+use uc_rules::grants::{Action, Grants, Lease, Movement, Request, Resource, Seat};
 
 /// Session-side boundary for the Phase 2 registrar. Admission and reads must be nonblocking.
 /// A successful send copies the request. A retry retrieves its first admission and terminal.
@@ -18,6 +18,9 @@ pub trait Registrar: Send + Sync {
     fn submit(&self, request: Request) -> Result<UcGrantAdmission, u32>;
     fn observe(&self, target: Resource, actor: u64, request: u64) -> Result<UcGrantView, u32>;
     fn advance(&self, tick: u64);
+    /// A resource's current lease (holder, epoch), for the session's trusted pilot input (WP-F4 §3). Nonblocking:
+    /// `None` when the registrar is busy, and the session asks again next tick.
+    fn lease(&self, target: Resource) -> Option<Lease>;
     fn stop(&self, actor: u64);
     fn detach(&self, actor: u64);
 }
@@ -218,6 +221,9 @@ impl Registrar for InProcess {
     }
     fn advance(&self, tick: u64) {
         self.state.lock().expect("registrar poisoned").advance(tick);
+    }
+    fn lease(&self, target: Resource) -> Option<Lease> {
+        self.try_state().ok().map(|s| s.rules.lease(target))
     }
     fn stop(&self, actor: u64) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());

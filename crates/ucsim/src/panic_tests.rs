@@ -51,7 +51,7 @@ fn worker_unwind_is_terminal_and_survives_status_polling() {
 fn live_expiry_uses_the_sample_clock_at_admission_and_at_apply() {
     let mut cfg = UcConfig::toy();
     cfg.mode = UC_LIVE;
-    let mut h = Host::new(cfg, crate::toy::content(), 1);
+    let mut h: Host = Host::new(cfg, crate::toy::content(), 1).unwrap();
     let mut create = UcCommand::new(UC_CREATE, 1);
     create.header.source_seq = 1;
     create.header.request_id = 1;

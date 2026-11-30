@@ -109,9 +109,18 @@ fn shared_delay_retry_stop_and_late_join_through_the_abi() {
             (api.checkpoint)(first, ptr::null_mut(), 0, &mut needed),
             UC_UNSUPPORTED
         );
-        let legacy = UcCommand::new(UC_CLAIM, 1);
+        // A bound session takes its seats from the registrar: the world's test-seat command is refused at admission.
+        let mut legacy = UcCommand::new(UC_CLAIM, 1);
+        legacy.header.source_seq = 1;
+        legacy.header.request_id = 1;
+        legacy.header.target_tick = 1_000;
+        legacy.payload.seat = UcSeatTarget {
+            ship: 4,
+            ship_generation: 1,
+        };
         let mut a = UcAdmission::default();
-        assert_eq!((api.submit)(first, &legacy, 1, &mut a), UC_UNSUPPORTED);
+        assert_eq!((api.submit)(first, &legacy, 1, &mut a), UC_OK);
+        assert_eq!(a.code, UC_BAD_COMMAND);
         assert_eq!((api.registrar_destroy)(token), UC_BUSY);
         for s in [first, second, observer] {
             assert_eq!((api.destroy)(s), UC_OK);

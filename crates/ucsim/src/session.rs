@@ -48,6 +48,23 @@ impl Shared {
             binding
                 .registrar
                 .advance(binding.origin.checked_add(host.tick).ok_or(UC_INVALID)?);
+            // Trusted pilot input (WP-F4 §3): a FlightControl transition newer than a ship's pilot epoch is submitted by
+            // the host for the next tick. A renewal keeps the epoch, so it submits nothing.
+            let ships: Vec<(u64, u64, u64)> = host
+                .world
+                .entities()
+                .iter()
+                .filter_map(|(id, e)| e.ship.as_ref().map(|s| (id.0, u64::from(e.generation), s.pilot.epoch)))
+                .collect();
+            for (ship, generation, epoch) in ships {
+                if let Some(lease) = binding
+                    .registrar
+                    .lease(uc_rules::grants::Resource::FlightControl(ship))
+                    && lease.epoch > epoch
+                {
+                    host.submit_pilot(ship, generation, lease.holder, lease.epoch);
+                }
+            }
         }
         Ok(())
     }
@@ -98,7 +115,7 @@ impl UcSession {
             .map_err(|_| UC_INVALID)?;
         let shared = Arc::new(Shared {
             start: Instant::now(),
-            host: Mutex::new(Host::new(config, content, epoch)),
+            host: Mutex::new(Host::new(config, content, epoch)?),
             binding: crate::registrar::Binding::open(config)?,
             mode: config.mode,
             stopped: AtomicBool::new(false),

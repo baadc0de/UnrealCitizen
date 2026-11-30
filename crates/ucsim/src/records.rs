@@ -1,6 +1,6 @@
-//! Fixed-width, caller-owned Win64 ABI v3 records (`docs/work-packages/WP-F1-entity-registry.md` §3).
+//! Fixed-width, caller-owned Win64 ABI v3 records (`docs/work-packages/WP-F1-entity-registry.md` §3; v3.2 in
+//! `WP-F4-flight-rules.md` §5: pilot and demand commands, create orientation, the motion and actuation arrays).
 //! Records that may grow publish their sizes (`UC_*_SIZE_V3_*`); see the extension rule in `ucsim.h`.
-use uc_core::ruleset::Ruleset;
 
 pub const UC_ABI_VERSION: u32 = 3;
 pub const UC_CAP_GRANTS: u64 = 16;
@@ -18,6 +18,9 @@ pub const UC_CAP_LIFT: u64 = 1024;
 pub const UC_CAP_REGISTRY: u64 = 2048;
 /// F1: the tombstone array (UcBuffers and UcPublication v3.1).
 pub const UC_CAP_TOMBSTONES: u64 = 4096;
+/// F4: flight (UC_PILOT, UC_DEMAND, UC_CREATE orientation, UcMotion and UcActuation in v3.2, filled orientation and
+/// angular velocity).
+pub const UC_CAP_FLIGHT: u64 = 8192;
 pub const UC_SEAT: u32 = 1;
 pub const UC_DOOR: u32 = 2;
 pub const UC_PAD: u32 = 3;
@@ -61,6 +64,17 @@ pub const UC_RELEASE: u32 = 3;
 pub const UC_CREATE: u32 = 16;
 pub const UC_DESTROY: u32 = 17;
 pub const UC_REFRAME: u32 = 18;
+/// F4: the registrar's post-transition pilot state; trusted (refused from callers of a bound session).
+pub const UC_PILOT: u32 = 19;
+/// F4: a pilot's demand, held for hold_ticks.
+pub const UC_DEMAND: u32 = 20;
+/// Flight modes (UcDemand.mode, UcActuation.mode).
+pub const UC_MODE_SCM: u32 = 0;
+pub const UC_MODE_BOOST: u32 = 1;
+pub const UC_MODE_MAXIMUM: u32 = 2;
+pub const UC_MODE_PRECISION: u32 = 3;
+/// The longest demand hold, in ticks.
+pub const UC_HOLD_MAX: u32 = 600;
 /// Entity kinds (UcCreate.kind, UcEntityView.kind).
 pub const UC_KIND_SHIP: u32 = 1;
 pub const UC_KIND_BODY: u32 = 2;
@@ -85,8 +99,10 @@ pub const UC_CANCELLED: u32 = 12;
 /// Published sizes of the records under the extension rule (WP-F1 §3). A record grows only by a new published size.
 pub const UC_BUFFERS_SIZE_V3_0: u32 = 72;
 pub const UC_BUFFERS_SIZE_V3_1: u32 = 88;
+pub const UC_BUFFERS_SIZE_V3_2: u32 = 120;
 pub const UC_PUBLICATION_SIZE_V3_0: u32 = 112;
 pub const UC_PUBLICATION_SIZE_V3_1: u32 = 120;
+pub const UC_PUBLICATION_SIZE_V3_2: u32 = 128;
 pub const UC_ADMISSION_SIZE_V3_0: u32 = 48;
 pub const UC_STATUS_SIZE_V3_0: u32 = 72;
 pub const UC_SCHEDULE_SIZE_V3_0: u32 = 72;
@@ -100,11 +116,13 @@ pub const UC_ENTITY_VIEW_SIZE_V3_0: u32 = 192;
 pub const UC_RECEIPT_SIZE_V3_0: u32 = 56;
 pub const UC_EVENT_SIZE_V3_0: u32 = 64;
 pub const UC_TOMBSTONE_SIZE_V3_0: u32 = 32;
+pub const UC_MOTION_SIZE_V3_0: u32 = 96;
+pub const UC_ACTUATION_SIZE_V3_0: u32 = 88;
 /// Frozen for v3 (embedded in UcPublication and the API table): their only size.
 pub const UC_CURSOR_SIZE_V3_0: u32 = 32;
 pub const UC_CONFIG_SIZE_V3_0: u32 = 128;
 /// The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
-pub const UC_CHECKPOINT_MAX_BYTES: u32 = 363_354_388;
+pub const UC_CHECKPOINT_MAX_BYTES: u32 = 374_888_728;
 
 /// Local session identity. Copy the bootstrap table's toy_config before changing mode or seed. Frozen for v3.
 #[repr(C)]
@@ -141,14 +159,15 @@ pub struct UcCommandHeader {
     pub sample_ns: u64,
 }
 
-/// UC_THRUST: one velocity increment in mm/s, in the subject's frame.
+/// UC_THRUST: one velocity increment in mm/s, in the subject's frame (a test and corpus input; F4 flies by demand).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UcThrust {
     pub delta_v_mm_s: [i64; 3],
 }
 
-/// UC_CREATE: a ship's content is its zero-based vehicle ordinal; a body's is zero.
+/// UC_CREATE: a ship's content is its zero-based vehicle ordinal; a body's is zero. Orientation `(x, y, z, w)`: all
+/// zeros is the identity, anything else is normalised (UC_CAP_FLIGHT; an older library refuses a non-zero one).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UcCreate {
@@ -158,6 +177,30 @@ pub struct UcCreate {
     pub reserved: u32,
     pub pos_mm: [i64; 3],
     pub vel_mm_s: [i64; 3],
+    pub orientation: [i32; 4],
+}
+
+/// UC_PILOT: the registrar's post-transition state of the ship's FlightControl (actor zero when vacant). Applied only
+/// when its epoch advances the ship's; the header's entity and generation name the ship incarnation.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcPilot {
+    pub actor: u64,
+    pub flight_epoch: u64,
+}
+
+/// UC_DEMAND: ppm of each axis limit (precision mode: v-units, 1/60 µm/s), angular ppm, the mode and the hold. Applied
+/// only when (pilot, flight_epoch) is the ship's occupied pilot; the header names the ship incarnation.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcDemand {
+    pub pilot: u64,
+    pub flight_epoch: u64,
+    pub linear: [i64; 3],
+    pub angular: [i32; 3],
+    pub mode: u32,
+    pub hold_ticks: u32,
+    pub reserved: u32,
 }
 
 /// UC_REFRAME: the frame to move into.
@@ -184,6 +227,8 @@ pub union UcPayload {
     pub create: UcCreate,
     pub reframe: UcReframe,
     pub seat: UcSeatTarget,
+    pub pilot: UcPilot,
+    pub demand: UcDemand,
     pub raw: [u64; 12],
 }
 
@@ -221,8 +266,8 @@ pub struct UcCursor {
     pub serial: u64,
 }
 
-/// A frame: the root (self-parented), a content frame, or a ship's frame (its translation is its ship's position).
-/// Translation in the parent: floor millimetres plus sixtieths. Orientation is reserved (zero) until F4.
+/// A frame: the root (self-parented), a content frame, or a ship's frame (its translation and orientation are its
+/// ship's). Translation in the parent: floor millimetres plus sixtieths. Orientation `(x, y, z, w)` scaled by 2^30.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcFrame {
@@ -239,8 +284,9 @@ pub struct UcFrame {
     pub orientation: [i32; 4],
 }
 
-/// One entity in its frame. Exact position = pos_mm + sub_mm / 60. Orientation and angular velocity are reserved
-/// (zero) until F4. A vacant test seat has a zero holder.
+/// One entity in its frame. Position = pos_mm + sub_mm / 60 (floor; UcMotion has the exact remainder); vel_mm_s is
+/// rounded half away. Orientation `(x, y, z, w)` scaled by 2^30; angular velocity µdeg/s about body X, Y, Z, rounded
+/// half away (UC_CAP_FLIGHT). A vacant test seat has a zero holder.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcEntityView {
@@ -306,8 +352,38 @@ pub struct UcTombstone {
     pub tick: u64,
 }
 
+/// An entity's exact motion (UC_CAP_FLIGHT, v3.2): exact position = pos_mm × 3,600,000 + s_um3600 in s-units
+/// (1/3,600 µm), velocity in v-units (1/60 µm/s), body angular velocity in w-units (1/60 µdeg/s). Entity id order.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcMotion {
+    pub size: u32,
+    pub version: u32,
+    pub entity: u64,
+    pub generation: u64,
+    pub s_um3600: [i64; 3],
+    pub vel_v: [i64; 3],
+    pub ang_w: [i64; 3],
+}
+
+/// A ship's actuation summary for the tick (UC_CAP_FLIGHT, v3.2): signed ppm demanded and applied on linear X, Y, Z
+/// then angular X, Y, Z, and the canonical pilot (zero when vacant). Entity id order.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcActuation {
+    pub size: u32,
+    pub version: u32,
+    pub entity: u64,
+    pub generation: u64,
+    pub mode: u32,
+    pub reserved: u32,
+    pub demanded: [i32; 6],
+    pub applied: [i32; 6],
+    pub pilot: u64,
+}
+
 /// Full state at tick. Counts are required element counts on UC_TOO_SMALL. Only consume cursor on UC_OK or UC_RESYNC.
-/// Set size to a published size before the call. tombstone_count is v3.1.
+/// Set size to a published size before the call. tombstone_count is v3.1; motion_count and actuation_count v3.2.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcPublication {
@@ -324,10 +400,13 @@ pub struct UcPublication {
     pub event_count: u32,
     pub tombstone_count: u32,
     pub reserved: u32,
+    pub motion_count: u32,
+    pub actuation_count: u32,
 }
 
 /// Caller-owned output arrays. Capacities are elements; strides are bytes, multiples of 8, at least each element's
-/// v3.0 size. Null with zero capacity is a size query. The tombstone triple is v3.1.
+/// v3.0 size. Null with zero capacity is a size query. The tombstone triple is v3.1; the motion and actuation triples
+/// are v3.2 and covered together.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct UcBuffers {
@@ -348,6 +427,12 @@ pub struct UcBuffers {
     pub tombstones: *mut UcTombstone,
     pub tombstone_capacity: u32,
     pub tombstone_stride: u32,
+    pub motions: *mut UcMotion,
+    pub motion_capacity: u32,
+    pub motion_stride: u32,
+    pub actuations: *mut UcActuation,
+    pub actuation_capacity: u32,
+    pub actuation_stride: u32,
 }
 
 /// Current local state. Age, send, admission, and publication timestamps use monotonic nanoseconds since session creation.
@@ -516,6 +601,8 @@ zero_record!(
     UcReceipt,
     UcEvent,
     UcTombstone,
+    UcMotion,
+    UcActuation,
     UcPublication,
     UcBuffers,
     UcStatus,
@@ -565,7 +652,7 @@ impl Eq for UcCommand {}
 impl UcConfig {
     /// The toy session: this build's rules and the synthetic toy content (`crate::toy`).
     pub fn toy() -> Self {
-        let id = uc_rules::Rules.id();
+        let id = uc_rules::rules_id();
         Self {
             mode: UC_OFFLINE,
             rules_version: id.version,
@@ -598,6 +685,8 @@ impl UcBuffers {
             receipt_stride: size_of::<UcReceipt>() as u32,
             event_stride: size_of::<UcEvent>() as u32,
             tombstone_stride: size_of::<UcTombstone>() as u32,
+            motion_stride: size_of::<UcMotion>() as u32,
+            actuation_stride: size_of::<UcActuation>() as u32,
             ..Self::default()
         }
     }

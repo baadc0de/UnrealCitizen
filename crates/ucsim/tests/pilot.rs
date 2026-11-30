@@ -1,0 +1,146 @@
+//! WP-F4 §3 trusted pilot input through the C ABI: in a session bound to a registrar, callers never submit UC_PILOT and
+//! a demand names the session's own actor; the host submits the registrar's FlightControl transitions itself (a claim,
+//! a release), a renewal keeps the epoch and submits nothing, and the latched demand follows the pilot.
+use std::ptr;
+use ucsim::*;
+
+struct Read {
+    actuations: Vec<UcActuation>,
+    motions: Vec<UcMotion>,
+    receipts: Vec<UcReceipt>,
+}
+
+unsafe fn read(s: *mut UcSession) -> Read {
+    let mut frames = vec![UcFrame::default(); 8];
+    let mut entities = vec![UcEntityView::default(); 8];
+    let mut receipts = vec![UcReceipt::default(); 32];
+    let mut events = vec![UcEvent::default(); 32];
+    let mut tombstones = vec![UcTombstone::default(); 8];
+    let mut motions = vec![UcMotion::default(); 8];
+    let mut actuations = vec![UcActuation::default(); 8];
+    let mut b = UcBuffers::empty();
+    b.frames = frames.as_mut_ptr();
+    b.frame_capacity = 8;
+    b.entities = entities.as_mut_ptr();
+    b.entity_capacity = 8;
+    b.receipts = receipts.as_mut_ptr();
+    b.receipt_capacity = 32;
+    b.events = events.as_mut_ptr();
+    b.event_capacity = 32;
+    b.tombstones = tombstones.as_mut_ptr();
+    b.tombstone_capacity = 8;
+    b.motions = motions.as_mut_ptr();
+    b.motion_capacity = 8;
+    b.actuations = actuations.as_mut_ptr();
+    b.actuation_capacity = 8;
+    let mut h = UcPublication::default();
+    assert_eq!(unsafe { uc_read(s, &UcCursor::default(), &b, &mut h) }, UC_OK);
+    actuations.truncate(h.actuation_count as usize);
+    motions.truncate(h.motion_count as usize);
+    receipts.truncate(h.receipt_count as usize);
+    Read {
+        actuations,
+        motions,
+        receipts,
+    }
+}
+
+fn command(kind: u32, lane: u64, seq: u64, tick: u64) -> UcCommand {
+    let mut c = UcCommand::new(kind, lane);
+    c.header.source_seq = seq;
+    c.header.request_id = seq;
+    c.header.target_tick = tick;
+    c
+}
+
+#[test]
+fn a_bound_session_takes_its_pilot_from_the_registrar() {
+    unsafe {
+        let seat = UcSeatSpec {
+            seat: 17,
+            ship: 4,
+            pilot: 1,
+            ..Default::default()
+        };
+        let mut token = 0;
+        assert_eq!(uc_registrar_create(0, &seat, 1, &mut token), UC_OK);
+        let config = UcConfig {
+            registrar: token,
+            actor: 1,
+            ..UcConfig::toy()
+        };
+        let mut s = ptr::null_mut();
+        assert_eq!(uc_create(&config, &mut s), UC_OK);
+        let submit = |c: UcCommand| {
+            let mut a = UcAdmission::default();
+            assert_eq!(uc_submit(s, &c, 1, &mut a), UC_OK);
+            a.code
+        };
+        let grant = |operation: u32, id: u64, epoch: u64| {
+            let c = UcGrantCommand {
+                request_id: id,
+                operation,
+                kind: UC_SEAT,
+                resource: 17,
+                epoch,
+                ..Default::default()
+            };
+            let mut a = UcGrantAdmission::default();
+            assert_eq!(uc_grant_submit(s, &c, &mut a), UC_OK);
+        };
+        // Ship 4 in the session (FlightControl(4) names it).
+        let mut create = command(UC_CREATE, 4, 1, 1);
+        create.payload.raw = create_words(UC_KIND_SHIP, 0, 0, [0; 3], [0; 3]);
+        assert_eq!(submit(create), UC_ACCEPTED);
+        assert_eq!(uc_step(s, 1), UC_OK);
+        // A caller's UC_PILOT is refused in a bound session.
+        let mut forged = command(UC_PILOT, 4, 2, 3);
+        forged.header.generation = 1;
+        forged.payload.pilot = UcPilot {
+            actor: 1,
+            flight_epoch: 9,
+        };
+        assert_eq!(submit(forged), UC_BAD_COMMAND);
+        // The registrar grants the pilot seat: the host submits the pilot, applied at the next ticks.
+        grant(UC_CLAIM, 1, 0);
+        assert_eq!(uc_step(s, 3), UC_OK);
+        let r = read(s);
+        assert_eq!((r.actuations[0].entity, r.actuations[0].pilot), (4, 1));
+        // A demand from the session's actor at the registrar's epoch applies; one naming another actor is refused.
+        let d = UcDemand {
+            pilot: 1,
+            flight_epoch: 1,
+            linear: [1_000_000, 0, 0],
+            mode: UC_MODE_SCM,
+            hold_ticks: UC_HOLD_MAX,
+            ..Default::default()
+        };
+        let mut other = command(UC_DEMAND, 4, 3, 6);
+        other.header.generation = 1;
+        other.payload.demand = UcDemand { pilot: 2, ..d };
+        assert_eq!(submit(other), UC_BAD_COMMAND);
+        let mut mine = command(UC_DEMAND, 4, 4, 6);
+        mine.header.generation = 1;
+        mine.payload.demand = d;
+        assert_eq!(submit(mine), UC_ACCEPTED);
+        assert_eq!(uc_step(s, 3), UC_OK);
+        let v = read(s).motions[0].vel_v[0];
+        assert!(v > 0);
+        // A renewal keeps the epoch: no pilot transition, the demand continues.
+        grant(UC_RENEW, 2, 1);
+        assert_eq!(uc_step(s, 3), UC_OK);
+        let r = read(s);
+        assert!(r.motions[0].vel_v[0] > v);
+        assert_eq!(r.actuations[0].pilot, 1);
+        // A release clears the pilot: the demand stops and the ship brakes.
+        grant(UC_RELEASE, 3, 1);
+        assert_eq!(uc_step(s, 2), UC_OK);
+        let r = read(s);
+        assert_eq!(r.actuations[0].pilot, 0);
+        assert!(r.actuations[0].applied[0] < 0, "{:?}", r.actuations[0]);
+        // System commands leave no receipts.
+        assert!(r.receipts.iter().all(|x| x.request_id != 0));
+        assert_eq!(uc_destroy(s), UC_OK);
+        assert_eq!(uc_registrar_destroy(token), UC_OK);
+    }
+}
