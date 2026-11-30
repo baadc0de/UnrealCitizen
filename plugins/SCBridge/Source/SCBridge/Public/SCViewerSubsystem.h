@@ -451,9 +451,12 @@ private:
     /** Flush rendering, collect garbage and count tracked objects that still exist (garbage-marked included). */
     static int32 CollectAndCount(const TArray<TWeakObjectPtr<UObject>>& Tracked);
     UWorld* GetViewerWorld() const;
+    /** The viewer's world is being cleaned up (travel, end of play): imports building into it end with it. */
+    void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
 
     TSharedPtr<ISCArchive, ESPMode::ThreadSafe> Client;
     FTSTicker::FDelegateHandle TickHandle;
+    FDelegateHandle WorldCleanupHandle;
     TSharedPtr<FSCViewerAutomation> Automation; // shared: type-erased deleter, the class stays private
     TSharedPtr<FSCVehicleInstances> VehicleInstances;
 

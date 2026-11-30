@@ -40,6 +40,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "UObject/UObjectHash.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/Texture2D.h"
@@ -106,6 +107,7 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
         GeometryStreaming = Importer->NewGeometryStreaming();
 #endif
     TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USCViewerSubsystem::Tick));
+    WorldCleanupHandle = FWorldDelegates::OnWorldCleanup.AddUObject(this, &USCViewerSubsystem::OnWorldCleanup);
     Automation = MakeShared<FSCViewerAutomation>(*this);
     VehicleInstances = MakeShared<FSCVehicleInstances>(*this);
     // The user's scalability levels are applied in PreInit (Scalability::LoadState): capped here, before the first frame of a
@@ -130,9 +132,39 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     FString EnvironmentArg;
     if (FParse::Value(FCommandLine::Get(), TEXT("SCEnvironment="), EnvironmentArg)) SetEnvironment(EnvironmentArg);
     else if (!FParse::Param(FCommandLine::Get(), TEXT("SCDefaults"))) SetEnvironment(USCViewerSettings::Get()->Environment, true);
+    // A rooted object nested under a world asserts in UWorld::MarkObjectsPendingKill when that world is torn down (travel,
+    // end of play: MarkAsGarbage checks !IsRooted), and the assertion does not name it. Name each one first: when the
+    // engine reports the world destroyed, after its cleanup (its subsystems have deinitialized) and right before the
+    // engine marks its objects (once per process; it runs only at teardown).
+    static const FDelegateHandle RootedAtTeardown = GEngine ? GEngine->OnWorldDestroyed().AddLambda([](UWorld* World) {
+        ForEachObjectWithOuter(World, [](UObject* O) {
+            if (O->IsRooted()) UE_LOG(LogSCViewer, Error, TEXT("WORLD_TEARDOWN_ROOTED %s"), *O->GetFullName());
+        }, true);
+    }) : FDelegateHandle();
 }
+void USCViewerSubsystem::OnWorldCleanup(UWorld* World, bool, bool)
+{
+    if (!World || World != GetViewerWorld()) return;
+    // This subsystem outlives the world; an import still building into it (its actor, components and streamed level are
+    // the world's) would go on into a destroyed world. Each ends here, as cancelled; a later request loads afresh.
+    if (Phase == ESCLoadPhase::Importing)
+    {
+        Job.Reset(); // destroys a partial actor if any
+        ShipLevel = nullptr;
+        FinishLoad(ESCLoadPhase::Cancelled, TEXT("the world it was loading into was torn down"));
+    }
+    if (EnvJob)
+    {
+        EnvJob.Reset();
+        EnvSource.Reset();
+        UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT cancelled: the world it was importing into was torn down"));
+    }
+    if (KitJob || KitState == EPlayerKitState::Streaming) FailPlayerKit(TEXT("the world it was loading into was torn down"));
+}
+
 void USCViewerSubsystem::Deinitialize()
 {
+    FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
     FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
     SCLook::EndRunQuality();
     Automation.Reset();

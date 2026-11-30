@@ -7,6 +7,7 @@
 #include "SCLights.h"
 #include "Sound/SoundWave.h"
 #include "AudioDevice.h"
+#include "AudioThread.h"
 #include "AudioMixerBlueprintLibrary.h"
 #include "Components/AudioComponent.h"
 #include "Dom/JsonObject.h"
@@ -708,6 +709,12 @@ void USCAudioSubsystem::Deinitialize()
         for (const auto& [Bus, Submix] : BusSubmixes) if (Submix) Order.Add(Submix);
         Order.Sort([&](USoundSubmix& A, USoundSubmix& B) { return Depth(&A) > Depth(&B); });
         for (USoundSubmix* Submix : Order) Device->UnregisterSoundSubmix(Submix, false);
+        // From the game thread the device only queues each unregister for the audio thread, and the submix leaves the
+        // root set when that runs. A world being torn down (travel, end of play) marks every object under it as garbage
+        // right after its subsystems deinitialize, which asserts on a submix still rooted: wait for the queued unloads.
+        FAudioCommandFence Fence;
+        Fence.BeginFence();
+        Fence.Wait();
     }
     BusSubmixes.Reset();
     for (auto& [Id, I] : Instances)
