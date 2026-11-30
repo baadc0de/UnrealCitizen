@@ -313,29 +313,44 @@ and is not part of the DLL comparison.
 One packaged Development build of `c2_hangar` (`game/scripts/package_showcase.ps1 -Scenario c2_hangar -Config
 Development`, owner request). `ucsim.dll`, `ucsim.build.txt` and `ucsim-corpus/` are staged beside the game binaries.
 
+Final runs, on the package rebuilt after the first cross-review's fixes:
+
 ```
 # Replay: start the package with -Scenario=c2_hangar -SCRpc=8770, then
-powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-corpus.ps1 -NoStart -KeepRunning -OutDir out/n1b/corpus-packaged3
-uc-bot lines compared: 24; differences: 0; DLL pass: True; perturbed: case=thrust tick=2 ... source=b778dd5
+powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-corpus.ps1 -NoStart -KeepRunning -OutDir out/n1b/corpus-packaged5
+uc-bot lines compared: 24; differences: 0; DLL pass: True; perturbed: case=thrust tick=2 ...
 
-# Lifetime (the script now starts a package with -Exe and counts the grant session since WP-N5b)
+# Lifetime: -Exe starts the package; the grant session must be open (WP-N5b); each travel must reach the target map
+# under a new world id (/state world.id carries the object's serial number). The package cooks only Viewer and the
+# scenario levels, so the travel goes Viewer -> Viewer (a new world each time).
 powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-lifetime.ps1 -Exe out/win64/c2_hangar/UnrealCitizen.exe `
-  -ExeArgs '-Scenario=c2_hangar' -Cycles 10 -TravelMap /Game/Maps/Viewer -HomeMap /Game/Maps/Viewer -OutDir out/n1b/lifetime-packaged3
-sessions per game instance: 2 (grant session open: True)
-round 10 epoch=12 tick=229 threads=121 ucsim=4 used=2171 MB peak=4750 MB resyncs=1
-quit: exit=0; sessions opened=11 closed=11; last: UCSIM_SESSION closed ... torn=0 resyncs=1 live_sessions=0 threads=116 ucsim_threads=0
-PASS lifetime
+  -ExeArgs '-Scenario=c2_hangar' -Cycles 10 -OutDir out/n1b/lifetime-packaged5
+round 10 epoch=12 tick=228 threads=120 ucsim=4 used=2122 MB peak=2298 MB resyncs=0
+quit: exit=0; sessions opened=11 closed=11; last: UCSIM_SESSION closed ... torn=0 resyncs=0 live_sessions=0 threads=116 ucsim_threads=0
+PASS lifetime            (lifetime.json: travels 20, grant sessions opened 1 closed 1)
 
-# Travel while the scenario's ship is still loading
-powershell ... sim-lifetime.ps1 -Exe ... -ExeArgs '-Scenario=c2_hangar' -Cycles 3 -TravelDuringLoad ... -OutDir out/n1b/lifetime-packaged-midload
-travel during load: phase Cancelled, live_sessions=2 ucsim=4
-quit: exit=0; sessions opened=4 closed=4
+# Travel during a load: /load starts the C2 (the scenario's own ship is in place before the first poll), the script
+# travels once the load phase is Exporting, Parsing or Importing, and the load must end Cancelled
+powershell ... sim-lifetime.ps1 -Exe ... -ExeArgs '-Scenario=c2_hangar' -Cycles 3 -TravelDuringLoad -LoadEntity CRUS_Starlifter_C2 -OutDir out/n1b/lifetime-packaged-midload4
+travel during load: from phase Importing to Cancelled, live_sessions=2 ucsim=4
+quit: exit=0; sessions opened=4 closed=4; ... live_sessions=0 ... ucsim_threads=0
 PASS lifetime
+log: ENVIRONMENT cancelled: the world it was loading into was torn down
+     VIEWER_LOAD result=ESCLoadPhase::Cancelled entity=CRUS_Starlifter_C2 ... error="the world it was loading into was torn down"
 ```
 
-Rounds 1–10 of the packaged run held 120–122 process threads, four ucsim workers and 2.2–2.8 GB used (4.75 GB
-high-water, set while the scenario loaded). The game's automation suite (`sim-tests.ps1 -Runs 1`) passes on the
-final code, and the viewer starts, travels twice and quits with exit 0.
+The same mid-load run in the editor game (`-LoadEntity CRUS_Starlifter_C2`, `out/n1b/lifetime-editor-midload3`)
+passes the same way. Rounds 1–10 of the packaged run held 120 process threads, four ucsim workers and about 2.1 GB used
+(2.3 GB high-water). No `WORLD_TEARDOWN_ROOTED` line in any packaged log. The game's automation suite
+(`sim-tests.ps1 -Runs 1`) passes on the final code, and the viewer travels during its hangar load (cancelled), travels
+again and quits with exit 0.
+
+**Correction from the first cross-review.** The first packaged Lifetime pass (`lifetime-packaged3`) could not show that
+a travel happened: the script slept and read the session state. With the world id required to change, the next run
+failed every travel. The cause was the id, not the travel: it was the world's object index, which the next world of the
+same map reuses once the old one is collected. The id now adds the object's serial number. In the package the default
+away map, `Viewer_Space`, is not cooked (`ERROR: The map ... does not exist`), so the script now requires the target map
+and defaults the away travel to the home map for a package.
 
 **Defects packaging found, fixed in the Phase 0 close:**
 
@@ -349,7 +364,10 @@ final code, and the viewer starts, travels twice and quits with exit 0.
 3. **Travel during a load crashed the game and the viewer.** `USCViewerSubsystem` outlives the world, and a ship load
    (cooked or imported), an environment import or the player kit went on building into the destroyed world (a null
    import job in `StepLoad`; an access violation in the environment job's `BeginBuild`). On the viewer world's cleanup
-   each now ends as cancelled. A scenario whose ship was cancelled this way reports `SCENARIO_FAILED`.
+   each now ends as cancelled. A scenario whose ship was cancelled this way reports `SCENARIO_FAILED`. After the first
+   cross-review this covers every load stage (fetching from the archive and parsing as well as building), the player
+   kit and extra ship instances, and the bus submixes are created in the transient package, so a world teardown never
+   reaches them.
 
 **Not run:** the Shipping half of Lifetime (the owner asked for one Development package). Shipping has no RPC; the
 check there is that the DLL loads and a clean exit closes the sessions (log `UCSIM_SESSION`).

@@ -710,8 +710,8 @@ void USCAudioSubsystem::Deinitialize()
         Order.Sort([&](USoundSubmix& A, USoundSubmix& B) { return Depth(&A) > Depth(&B); });
         for (USoundSubmix* Submix : Order) Device->UnregisterSoundSubmix(Submix, false);
         // From the game thread the device only queues each unregister for the audio thread, and the submix leaves the
-        // root set when that runs. A world being torn down (travel, end of play) marks every object under it as garbage
-        // right after its subsystems deinitialize, which asserts on a submix still rooted: wait for the queued unloads.
+        // root set when that runs: wait for the queued unloads, so the buses are unrooted (and collectable) once this
+        // subsystem is gone. They live in the transient package, so a world's teardown never marks them either way.
         FAudioCommandFence Fence;
         Fence.BeginFence();
         Fence.Wait();
@@ -811,7 +811,13 @@ USoundSubmix* USCAudioSubsystem::BusSubmix(FSCAudioScene& S, uint32 Bus)
     const FSCAudioBus* B = S.Manifest.Buses.Find(Bus);
     if (!B) return nullptr;
     USoundSubmix* Parent = BusSubmix(S, B->Parent); // the master's parent is the engine's main submix
-    USoundSubmix* Submix = NewObject<USoundSubmix>(this, *FString::Printf(TEXT("SCBus_%s"), B->Name.IsEmpty() ? *FString::Printf(TEXT("%u"), Bus) : *B->Name));
+    // Outside the world (the transient package): a registered submix is rooted until the audio device lets it go, which
+    // can outlast this world (another device's registration, au.RemoveSubmixesFromRoot=0), and a world being torn down
+    // asserts on any rooted object under it. BusSubmixes keeps it alive while this subsystem lives; a unique name per
+    // world (PIE clients each have their buses).
+    const FString SubmixName = FString::Printf(TEXT("SCBus_%s"), B->Name.IsEmpty() ? *FString::Printf(TEXT("%u"), Bus) : *B->Name);
+    USoundSubmix* Submix = NewObject<USoundSubmix>(GetTransientPackage(),
+        MakeUniqueObjectName(GetTransientPackage(), USoundSubmix::StaticClass(), FName(*SubmixName)));
     if (Parent)
     {
         Submix->ParentSubmix = Parent;

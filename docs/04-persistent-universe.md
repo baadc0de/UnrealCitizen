@@ -1,6 +1,7 @@
 # Persistent universe — architecture and plan
 
-Status: **Phase 0 complete; exit review signed off by the owner (2026-11-30).** WP-N1a implements the local Rust simulation session; WP-N1b runs it in the UnrealCitizen game (`viewer/verification/WP-N1.md`); WP-N5b routes seats, doors, pads and Garage retrieval through fenced grants in the game (`viewer/verification/WP-N5.md`); WP-N6b writes the simulation pack at prep and passes the Contact gate (`viewer/verification/WP-N6.md`). Decision record: D20 in `docs/02-implementation-plan.md`. Phase 0 work
+Status: **Phase 0 complete except the Shipping half of the Lifetime gate; exit review signed off by the owner
+(2026-11-30).** The owner chose one Development package, so that half is deferred to the next Shipping package (§6). WP-N1a implements the local Rust simulation session; WP-N1b runs it in the UnrealCitizen game (`viewer/verification/WP-N1.md`); WP-N5b routes seats, doors, pads and Garage retrieval through fenced grants in the game (`viewer/verification/WP-N5.md`); WP-N6b writes the simulation pack at prep and passes the Contact gate (`viewer/verification/WP-N6.md`). Decision record: D20 in `docs/02-implementation-plan.md`. Phase 0 work
 packages: WP-N1 … WP-N7 (`docs/work-packages/`). The exit review's dispositions are the Status column of §4; the owner's
 decisions are in §8.
 
@@ -249,7 +250,9 @@ Each phase ends at a measured gate; the next is not started until it passes.
 documented failure verdict, so the Rust capsule motor is a Phase 1 work package. The packaged halves of Replay and
 Lifetime pass on one packaged Development build of `c2_hangar` (owner request, 2026-11-30); packaging found three
 defects (a modular-only call, rooted audio submixes at travel, loads continuing into a destroyed world), fixed in the
-same close. The Shipping half of Lifetime waits for the next Shipping package (`viewer/verification/WP-N1.md`).
+same close. **Open: the Shipping half of Lifetime** (the DLL loads, a clean exit closes the sessions), deferred to the
+next Shipping package: the owner chose one Development package, which is not a waiver of that half. Phase 1 starts with
+it open (`viewer/verification/WP-N1.md`).
 
 Phase 0 working rules (owner, 2026-11-29): the Linux side runs under WSL2 (`archlinux` distribution); prep runs freely,
 packaging only on the owner's request; synthetic planet data is acceptable in Phase 0, followed by the planet-data

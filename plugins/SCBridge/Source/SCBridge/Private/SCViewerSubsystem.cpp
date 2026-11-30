@@ -136,30 +136,61 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     // end of play: MarkAsGarbage checks !IsRooted), and the assertion does not name it. Name each one first: when the
     // engine reports the world destroyed, after its cleanup (its subsystems have deinitialized) and right before the
     // engine marks its objects (once per process; it runs only at teardown).
+    // The engine marks the world and the worlds that own its levels and loaded streaming levels: each is inspected.
     static const FDelegateHandle RootedAtTeardown = GEngine ? GEngine->OnWorldDestroyed().AddLambda([](UWorld* World) {
-        ForEachObjectWithOuter(World, [](UObject* O) {
-            if (O->IsRooted()) UE_LOG(LogSCViewer, Error, TEXT("WORLD_TEARDOWN_ROOTED %s"), *O->GetFullName());
-        }, true);
+        if (!World) return;
+        TSet<UWorld*> Marked{World};
+        for (ULevel* Level : World->GetLevels())
+            if (Level) Marked.Add(Level->GetTypedOuter<UWorld>());
+        for (ULevelStreaming* Streaming : World->GetStreamingLevels())
+            if (Streaming && Streaming->GetLoadedLevel()) Marked.Add(Streaming->GetLoadedLevel()->GetTypedOuter<UWorld>());
+        for (UWorld* W : Marked)
+            if (W)
+                ForEachObjectWithOuter(W, [](UObject* O) {
+                    if (O->IsRooted()) UE_LOG(LogSCViewer, Error, TEXT("WORLD_TEARDOWN_ROOTED %s"), *O->GetFullName());
+                }, true);
     }) : FDelegateHandle();
 }
 void USCViewerSubsystem::OnWorldCleanup(UWorld* World, bool, bool)
 {
     if (!World || World != GetViewerWorld()) return;
-    // This subsystem outlives the world; an import still building into it (its actor, components and streamed level are
-    // the world's) would go on into a destroyed world. Each ends here, as cancelled; a later request loads afresh.
-    if (Phase == ESCLoadPhase::Importing)
+    // This subsystem outlives the world. A request made in it (a ship, its hangar, the player kit, extra ship instances)
+    // must not go on into the next world, in any phase: an export or a parse would create its import against the next
+    // world, an import or a streamed level is this world's. Each ends here, as cancelled; a later request loads afresh.
+    // Exports are told to stop and parses are dropped: their tasks finish on their own and touch no world.
+    static const TCHAR* TornDown = TEXT("the world it was loading into was torn down");
+    if (Phase == ESCLoadPhase::Exporting || Phase == ESCLoadPhase::Parsing || Phase == ESCLoadPhase::Importing)
     {
-        Job.Reset(); // destroys a partial actor if any
-        ShipLevel = nullptr;
-        FinishLoad(ESCLoadPhase::Cancelled, TEXT("the world it was loading into was torn down"));
+        if (ExportProgress) ExportProgress->RequestCancel();
+        ExportTask = {};
+        ParseTask = {};
+        Job.Reset(); // drains its workers and destroys a partial actor if any
+        ShipLevel = nullptr; // the world's streaming level, gone with it
+        FinishLoad(ESCLoadPhase::Cancelled, TornDown);
     }
-    if (EnvJob)
+    if (bEnvironmentPending || EnvJob || EnvExport.IsValid() || EnvParse.IsValid() || (EnvLevel && !Environment.IsValid()) ||
+        EnvPlaceInTicks > 0)
     {
+        if (EnvProgress) EnvProgress->RequestCancel();
+        EnvExport = {};
+        EnvParse = {};
         EnvJob.Reset();
         EnvSource.Reset();
-        UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT cancelled: the world it was importing into was torn down"));
+        bEnvironmentPending = false;
+        EnvPlaceInTicks = 0;
+        UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT cancelled: %s"), TornDown);
     }
-    if (KitJob || KitState == EPlayerKitState::Streaming) FailPlayerKit(TEXT("the world it was loading into was torn down"));
+    EnvLevel = nullptr; // a shown hangar's streaming level is the world's too
+    if (KitState == EPlayerKitState::Exporting || KitState == EPlayerKitState::Parsing || KitState == EPlayerKitState::Importing ||
+        KitState == EPlayerKitState::Clips || KitState == EPlayerKitState::Streaming)
+    {
+        if (KitProgress) KitProgress->RequestCancel();
+        KitExport = {};
+        KitParse = {};
+        KitLevel = nullptr;
+        FailPlayerKit(TornDown);
+    }
+    if (VehicleInstances) VehicleInstances->Reset(nullptr, /*bWorldAlive=*/false);
 }
 
 void USCViewerSubsystem::Deinitialize()
