@@ -115,16 +115,18 @@ did (`docs/pu/data-inventory.md` §1–2). It writes:
 The reference is fixed here, before any flight model exists, from record fields alone. F4's model must reproduce it
 within the tolerances below.
 
-**Approved as provisional (owner, 2026-11-30; D21).**
-- The reference verifies the networking core and the rules on Phase 1's reference model. It is not a fidelity target:
-  our own atmospheric model replaces the reference model later and gets its own acceptance.
-- The gating rows (R1–R3, R7) still gate F4, because they read record fields alone.
-- The provisional rows stay reported. No in-game capture is planned to promote them.
+**Approved as provisional (owner, 2026-11-30; D21).** Our own atmospheric model will replace the flight model, and
+game data may verify the networking core and the rules. *Working interpretation, reversible by the owner* (WP-F0
+decision 4):
+- The reference verifies the rules on Phase 1's reference model. It is not a fidelity target; the replacement gets its
+  own acceptance.
+- The gating rows (R1–R3, R7) gate F4 and the Phase 1 gate, because they read record fields alone.
+- The provisional rows (R4–R6) stay reported. No in-game capture is planned to promote them.
 
 **Rows.**
 - A row whose every assumption has a source record **gates**.
-- A row resting on an assumption with no source record is **provisional**. It is reported, not gating, until the
-  owner's in-game reference capture confirms it (§8, `sc-reference-capture`).
+- A row resting on an assumption with no source record is **provisional**: reported, not gating. An in-game capture
+  could promote it (§8, `sc-reference-capture`), but none is planned (above).
 
 **Frame and load.**
 - **Axes.** The records use CryEngine ship axes: X right, Y forward, Z up. The pack frame (contact sections, and so the
@@ -230,8 +232,8 @@ its backward figure is rule 1 alone: both are the rows an in-game capture most n
 | Root mass | V, but the flight mass is not established: R5 and R6 provisional |
 | The minimum rule | declared |
 
-An in-game capture of each provisional quantity promotes its row to gating. It is recorded in this brief, with the
-capture's provenance.
+If the owner asks for one, an in-game capture of a provisional quantity promotes its row to gating. It is recorded in
+this brief, with the capture's provenance.
 
 ## Register (§4)
 

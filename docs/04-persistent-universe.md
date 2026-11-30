@@ -229,7 +229,7 @@ Each phase ends at a measured gate; the next is not started until it passes.
 | Phase | Scope | Gate (summary) |
 | --- | --- | --- |
 | 0 | Feasibility: WP-N1 … WP-N7 | The six boundary gates below, the data inventory, the walking verdict, and the exit review |
-| 1 | Single player on the canonical core: entity registry by persistent id, typed flight data, 6-DOF space flight, pad spawn, quantum leg, atmosphere, landing on one body | Station → quantum → land → walk out; replay hashes equal on Windows and Linux; data-matched acceleration and top speed |
+| 1 | Single player on the canonical core: entity registry by persistent id, typed flight data, 6-DOF space flight, pad spawn, quantum leg, atmosphere, landing on one body | Station → quantum → land → walk out; replay hashes equal on Windows and Linux; data-matched top speeds and angular acceleration limit on the reference model (F2 R1–R3, R7), with linear accelerations and angular rates reported (R4–R6) |
 | 2 | First slice: ≤ 8 peers, persistent (`ucnet` session layer, `persistd` + one FDB, identity, coordinator, relay) | Full trip on mixed NATs; kill -9 keeps acknowledged events; one winner per contested seat or pad; frame crossings committed once; claim-to-grant p95 ≤ 150 ms |
 | 3 | 32 per area, interest mesh, witnessing in shadow, NPC bot swarm | 32 real-socket peers for an hour, p95 uplink ≤ 1 Mbit/s; ≥ 100 honest hours with zero false positives |
 | 4 | Hubs (relay/witness host), FDB triple redundancy, 1k–3k bots | 64/128/290 per hub at ≤ 1 core and ≤ 35 Mbit/s per 64 players; lose any NVMe host with zero acknowledged losses |
@@ -289,10 +289,11 @@ Decided after the exit review:
 
 - **Flight model (D21, 2026-11-30).** Star Citizen's flight data drives only a reference model, which verifies the
   networking core and the rules in Phase 1. A later atmospheric model of our own replaces it: no lift-free hovering
-  without VTOL capability, aerodynamics from shape and mass distribution, runways or magnetic slings for fighters, and
-  possibly a reduced atmospheric roster (the Golem may not qualify). The model is replaceable behind one seam
+  without VTOL capability, aerodynamics from shape and mass distribution; fighters will need runways or magnetic
+  slings, it may complicate the Golem, and some ships may leave the atmospheric roster. The model is replaceable behind one seam
   (`docs/work-packages/WP-F0-phase1-plan.md`, "Flight-model seam"). WP-F2's data-match reference is approved as
-  provisional on the same basis.
+  provisional; how that applies to the Phase 1 gate is a working interpretation, reversible by the owner
+  (WP-F0 decision 4).
 
 Still open:
 
