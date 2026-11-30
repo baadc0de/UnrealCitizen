@@ -4,6 +4,7 @@
 #include "SCMusicSubsystem.h"
 #include "SCVehicle.h"
 #include "SCViewerSubsystem.h"
+#include "SCGrants.h"
 #include "UCSettings.h"
 #include "Cargo/SCCargoSubsystem.h"
 #include "Engine/GameInstance.h"
@@ -215,7 +216,9 @@ bool UUCScenarioSubsystem::Tick(float)
                 Fail(FString::Printf(TEXT("the environment level %s did not load"), *Prepared.EnvironmentLevel));
                 return true;
             }
-            bVehicleRequested = Viewer->LoadPreparedEntity(Scenario.Vehicle, Prepared.VehicleLevel);
+            // WP-N5b: the scenario's ship is the player's fleet ship: its persistent identity (the same in every game
+            // instance) goes with this vehicle load request only.
+            bVehicleRequested = Viewer->LoadPreparedEntity(Scenario.Vehicle, Prepared.VehicleLevel, SCGrants::FleetShipId(TEXT("you"), Scenario.Vehicle));
             if (!bVehicleRequested) Fail(FString::Printf(TEXT("the vehicle level %s did not start loading"), *Prepared.VehicleLevel));
             // The player body's level streams alongside the vehicle's (WP-O1-4b-2): first person attaches it once it is in.
             else Viewer->RequestPlayerKit();

@@ -6,7 +6,10 @@ param(
     [string]$FloorEntity,
     [int]$TimeoutSeconds = 240,
     [switch]$Screenshots,
-    [switch]$CheckAboard
+    [switch]$CheckAboard,
+    # A prepared (cooked) ship carries the paint it was prepared with and cannot be repainted (ASCVehicle::SetPaint): skip
+    # the paint step for a prepared scenario such as c2_hangar.
+    [switch]$SkipPaint
 )
 
 $ErrorActionPreference = 'Stop'
@@ -62,7 +65,7 @@ if ($Screenshots) {
     Call /screenshot @{ name = 'garage-fleet'; ui = $true } | Select-Object path
     $null = Call /console @{ cmd = 'sc.MobiGlas 0' }
 }
-$paint = $bayRow.paints | Where-Object { $_ -ne $bayRow.paint } | Select-Object -First 1
+$paint = if ($SkipPaint) { $null } else { $bayRow.paints | Where-Object { $_ -ne $bayRow.paint } | Select-Object -First 1 }
 if ($paint) {
     $null = Call /garage/paint @{ ship = $bayRow.ship; paint = $paint }
     $repainted = Wait-ForRow $BayEntity 'In hangar'

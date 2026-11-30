@@ -2,6 +2,8 @@
 #include "Sim/UCSimGame.h"
 #include "Sim/UCSimCorpus.h"
 #include "Sim/UCSimSubsystem.h"
+#include "Sim/UCGrantSubsystem.h"
+#include "SCGrants.h"
 #include "SCSimTickHooks.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
@@ -17,10 +19,12 @@ public:
     void Latch(UWorld& World, float DeltaSeconds) override
     {
         if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->Latch(World, DeltaSeconds);
+        if (UUCGrantSubsystem* G = UUCGrantSubsystem::Get(&World)) G->Latch(World); // WP-N5b: outcomes before seats, doors and lifts move
     }
     void Sample(UWorld& World, float DeltaSeconds) override
     {
         if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->Sample(World, DeltaSeconds);
+        if (UUCGrantSubsystem* G = UUCGrantSubsystem::Get(&World)) G->Sample(World);
     }
 };
 
@@ -50,11 +54,21 @@ namespace UCSimGame
 void Register()
 {
     SCSimTickHooks::Add(TEXT("UCSim"), MakeShared<FUCSimTickHook>());
+    // WP-N5b: exclusive actions of every game instance with an open grant session go through its ucsim arbiter.
+    SCGrants::SetProvider([](const UObject* Context) -> ISCArbiter* {
+        UUCGrantSubsystem* G = UUCGrantSubsystem::Get(Context);
+        // Grants configured but the session is not open: fail closed (never the grant-everything arbiter).
+        if (!G) return nullptr; // -UCNoGrants, -UCNoSim, commandlets: the explicit opt-outs
+        return G->IsOpen() ? static_cast<ISCArbiter*>(G) : &SCGrants::Denying();
+    });
     RegisterRpc();
+    RegisterGrantRpc();
 }
 void Unregister()
 {
+    UnregisterGrantRpc();
     UnregisterRpc();
     SCSimTickHooks::Remove(TEXT("UCSim"));
+    SCGrants::ClearProvider();
 }
 } // namespace UCSimGame

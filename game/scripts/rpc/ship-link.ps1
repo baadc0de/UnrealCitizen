@@ -52,7 +52,8 @@ $owner = $pairing.actor
 Call '/ship/door' @{ ship = $Ship; door = $id; action = 'close'; as = $owner } | Out-Null
 Wait-State { param($s) $d = Get-Door $s $id; $d -and -not $d.open -and -not $d.moving } 'closed door' | Out-Null
 Call '/ship/door' @{ ship = $Ship; door = $id; action = 'lock'; as = $owner } | Out-Null
-$locked = Get-Door (Call '/ship/state').ship $id
+# WP-N5b: an order is decided one round trip later (its door grant); the lock is read once no grant is pending.
+$locked = Get-Door (Wait-State { param($s) $d = Get-Door $s $id; $d -and -not $d.grant_pending } 'lock decided') $id
 if (-not $locked.locked -or $locked.open -or $locked.moving) { throw 'Lock did not hold a closed, stationary door.' }
 if ($RequirePad -and !($locked.pads -match 'DoorLockState.DoorLocked')) {
     throw "Door $id has no pad showing its locked render: $($locked | ConvertTo-Json -Compress)"

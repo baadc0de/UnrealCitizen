@@ -200,6 +200,8 @@ public:
     void Restore(const FSCSavedLift& Saved);
     int32 StopOfNode(const FString& NodeId) const;
     /** Inputs (WP-P5 §6). Sources are the sending entity and interaction, for the events and logs. */
+    /** Requests waiting at most (WP-N5b: the lift's published state carries five queued stops). */
+    static constexpr int32 MaxQueuedStops = 5;
     bool RequestStop(int32 Stop, const FString& Source, FName Interaction);
     bool Call(int32 Stop, int32 Direction, const FString& Source, FName Interaction);
     bool OpenDoors();

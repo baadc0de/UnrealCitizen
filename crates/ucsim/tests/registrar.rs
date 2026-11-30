@@ -132,3 +132,172 @@ fn shared_delay_retry_stop_and_late_join_through_the_abi() {
         );
     }
 }
+
+#[test]
+fn independent_registrars_late_seats_and_renewal_through_the_abi() {
+    unsafe {
+        let mut storage = MaybeUninit::uninit();
+        assert_eq!(
+            uc_get_api(
+                UC_ABI_VERSION,
+                size_of::<UcApi>() as u32,
+                storage.as_mut_ptr()
+            ),
+            UC_OK
+        );
+        let api = storage.assume_init();
+        assert_eq!(api.size as usize, size_of::<UcApi>());
+        assert_ne!(api.capabilities & UC_CAP_RENEW, 0);
+        assert_ne!(api.capabilities & UC_CAP_SEAT_CATALOG, 0);
+        // Two registrars live at once (a game's and a corpus run's): each keeps its own leases.
+        let (mut game, mut corpus) = (0, 0);
+        assert_eq!((api.registrar_create)(1, ptr::null(), 0, &mut game), UC_OK);
+        assert_eq!(
+            (api.registrar_create)(1, ptr::null(), 0, &mut corpus),
+            UC_OK
+        );
+        assert_ne!(game, corpus);
+        let open = |token, actor| {
+            let config = UcConfig {
+                registrar: token,
+                actor,
+                ..api.toy_config
+            };
+            let mut s = ptr::null_mut();
+            assert_eq!((api.create)(&config, &mut s), UC_OK);
+            s
+        };
+        let a = open(game, 1);
+        let b = open(corpus, 1); // the same actor on another registrar
+        let command = |operation, id, epoch| UcGrantCommand {
+            operation,
+            kind: UC_SEAT,
+            resource: 17,
+            request_id: id,
+            epoch,
+            ..Default::default()
+        };
+        let submit = |s, c: UcGrantCommand| {
+            let mut out = UcGrantAdmission::default();
+            assert_eq!((api.grant_submit)(s, &c, &mut out), UC_OK);
+            out
+        };
+        let read = |s, id| {
+            let mut v = UcGrantView::default();
+            assert_eq!((api.grant_read)(s, UC_SEAT, 17, 1, id, &mut v), UC_OK);
+            v
+        };
+        // No seat yet: the claim is denied.
+        submit(a, command(UC_CLAIM, 1, 0));
+        assert_eq!((api.step)(a, 1), UC_OK);
+        assert_eq!(read(a, 1).terminal, UC_DENIED);
+        // The seat registered after creation, twice (two game instances); a conflicting mapping is refused.
+        let seat = UcSeatSpec {
+            seat: 17,
+            ship: 4,
+            pilot: 1,
+            ..Default::default()
+        };
+        assert_eq!((api.registrar_seats)(game, &seat, 1), UC_OK);
+        assert_eq!((api.registrar_seats)(game, &seat, 1), UC_OK);
+        let other = UcSeatSpec { ship: 5, ..seat };
+        assert_eq!((api.registrar_seats)(game, &other, 1), UC_INVALID);
+        assert_eq!((api.registrar_seats)(0, &seat, 1), UC_INVALID);
+        submit(a, command(UC_CLAIM, 2, 0));
+        assert_eq!((api.step)(a, 1), UC_OK);
+        let won = read(a, 2);
+        assert_eq!(
+            (won.terminal, won.holder, won.flight_ship),
+            (UC_GRANTED, 1, 4)
+        );
+        let expires = won.expires;
+        // The other registrar has no such seat and no lease.
+        submit(b, command(UC_CLAIM, 1, 0));
+        assert_eq!((api.step)(b, 1), UC_OK);
+        assert_eq!(read(b, 1).terminal, UC_DENIED);
+        // Renewal keeps the fence and moves the expiry; a renewal with a stale fence is denied.
+        assert_eq!((api.step)(a, 10), UC_OK);
+        submit(a, command(UC_RENEW, 3, won.epoch));
+        submit(a, command(UC_RENEW, 4, won.epoch - 1));
+        assert_eq!((api.step)(a, 1), UC_OK);
+        let renewed = read(a, 3);
+        assert_eq!((renewed.terminal, renewed.epoch), (UC_GRANTED, won.epoch));
+        assert!(renewed.expires > expires);
+        assert_eq!(read(a, 4).terminal, UC_DENIED);
+        let mut bad = UcGrantAdmission::default();
+        let valued = UcGrantCommand {
+            value: 1,
+            ..command(UC_RENEW, 5, won.epoch)
+        };
+        assert_eq!((api.grant_submit)(a, &valued, &mut bad), UC_INVALID);
+        for s in [a, b] {
+            assert_eq!((api.destroy)(s), UC_OK);
+        }
+        assert_eq!((api.registrar_destroy)(game), UC_OK);
+        assert_eq!((api.registrar_destroy)(corpus), UC_OK);
+        assert_eq!((api.registrar_seats)(game, &seat, 1), UC_INVALID);
+    }
+}
+
+#[test]
+fn atomic_set_and_lift_claims_through_the_abi() {
+    let mut token = 0;
+    assert_eq!(
+        unsafe { uc_registrar_create(1, ptr::null(), 0, &mut token) },
+        UC_OK
+    );
+    let open = |actor| {
+        let config = UcConfig {
+            registrar: token,
+            actor,
+            ..UcConfig::toy()
+        };
+        let mut s = ptr::null_mut();
+        assert_eq!(unsafe { uc_create(&config, &mut s) }, UC_OK);
+        s
+    };
+    let (a, b) = (open(1), open(2));
+    let submit = |s, operation, kind, id, epoch, value| {
+        let c = UcGrantCommand {
+            operation,
+            kind,
+            resource: 33,
+            request_id: id,
+            epoch,
+            value,
+            ..Default::default()
+        };
+        let mut out = UcGrantAdmission::default();
+        assert_eq!(unsafe { uc_grant_submit(s, &c, &mut out) }, UC_OK);
+    };
+    let read = |s, kind, actor, id| {
+        let mut v = UcGrantView::default();
+        assert_eq!(
+            unsafe { uc_grant_read(s, kind, 33, actor, id, &mut v) },
+            UC_OK
+        );
+        v
+    };
+    // Two writers at epoch 0: one atomic write wins, the other is stale; the value and epoch are the winner's.
+    submit(a, UC_SET, UC_DOOR, 1, 0, 2);
+    submit(b, UC_SET, UC_DOOR, 1, 0, 1);
+    assert_eq!(unsafe { uc_step(a, 1) }, UC_OK);
+    let won = read(a, UC_DOOR, 1, 1);
+    assert_eq!(
+        (won.terminal, won.terminal_epoch, won.holder, won.value),
+        (UC_GRANTED, 1, 0, 2)
+    );
+    assert_eq!(read(b, UC_DOOR, 2, 1).terminal, UC_DENIED);
+    // A lift: one claim wins, its holder sets the target stop, then releases.
+    submit(a, UC_CLAIM, UC_LIFT, 2, 0, 0);
+    submit(b, UC_CLAIM, UC_LIFT, 2, 0, 0);
+    submit(a, UC_USE, UC_LIFT, 3, 1, 4);
+    assert_eq!(unsafe { uc_step(a, 1) }, UC_OK);
+    let lift = read(b, UC_LIFT, 1, 3);
+    assert_eq!((lift.terminal, lift.holder, lift.value), (UC_GRANTED, 1, 4));
+    assert_eq!(read(b, UC_LIFT, 2, 2).terminal, UC_DENIED);
+    for s in [a, b] {
+        assert_eq!(unsafe { uc_destroy(s) }, UC_OK);
+    }
+    assert_eq!(uc_registrar_destroy(token), UC_OK);
+}

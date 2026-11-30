@@ -81,6 +81,11 @@ makes `UcApi` 288 bytes, and `UcSchedule` is 72 bytes. `uc_schedule` reports:
   the next debt reset;
 - the count of debt resets.
 
+N5b appends `uc_registrar_seats` (`UC_CAP_SEAT_CATALOG`) and adds the `UC_RENEW` operation (`UC_CAP_RENEW`). The ABI
+stays v2, and `UcApi` is 296 bytes. Several registrars may now live in one process. Each UnrealCitizen game instance
+holds a second live session, its grant session, attached to the shared registrar
+([N5b Unreal contract](WP-N5-fenced-grants.md#n5b-unreal-contract)). The N1b lifetime tests count both sessions.
+
 A suspension longer than the four-tick catch-up bound discards the wall-clock debt and restarts the timeline at the
 next tick. The scheduler writes the timeline while holding the host lock. `next_deadline_ns` is when `next_tick` is
 scheduled to be sealed. Admission is `UC_LATE` only once the target has actually been sealed, and the admission names

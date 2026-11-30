@@ -1,0 +1,211 @@
+// WP-N5b: exclusive actions go through an arbiter (docs/work-packages/WP-N5-fenced-grants.md, docs/04-persistent-universe.md
+// section 2.3). A seat, a door order, a lift input, a pad and a Garage retrieval are requested here and acted on when the
+// outcome arrives. The shared plugin knows no registrar. Without a provider (the viewer) the immediate arbiter grants every
+// request inside the call, so the viewer behaves exactly as before. UnrealCitizen provides a ucsim arbiter per game
+// instance (its shared test registrar), whose outcomes arrive one round trip later at the world's latch; a game whose grant
+// session failed to open gets the denying arbiter (fail closed), never the immediate one.
+//
+// Keys are persistent resource ids, never actor pointers or array indices: a ship's id is assigned once, at placement, and
+// kept for the actor's lifetime (ASCVehicle::GrantShipId); seats, doors and lifts derive theirs from it and from authored
+// data (port path, fragment, joint, entity id), so every game instance maps a resource to the same id. A ship without a
+// persistent identity (spawned ad hoc) is local: its resources never go to a shared arbiter (SCGrants::For(Ship)).
+#pragma once
+#include "CoreMinimal.h"
+
+class ASCVehicle;
+class UObject;
+
+/** The resource kinds of the grant model (numbered as ucsim's UC_SEAT .. UC_LIFT). */
+enum class ESCGrantKind : uint8
+{
+    Seat = 1,
+    Door = 2,
+    Pad = 3,
+    Garage = 4,
+    Lift = 8,
+};
+
+struct FSCGrantKey
+{
+    ESCGrantKind Kind = ESCGrantKind::Door;
+    /** Persistent resource id, never zero (SCGrants::Id). */
+    uint64 Id = 0;
+    bool operator==(const FSCGrantKey& O) const { return Kind == O.Kind && Id == O.Id; }
+    friend uint32 GetTypeHash(const FSCGrantKey& K) { return HashCombine(uint32(K.Kind), GetTypeHash(K.Id)); }
+};
+
+/** The terminal outcome of one request, as the arbiter decided it. */
+struct FSCGrantOutcome
+{
+    /** Granted and still current when it was read: a claim the requester holds under its terminal fence, a write no later
+     *  write has superseded. Act on it only when this is true. */
+    bool bGranted = false;
+    /** Decided inside the call (the immediate or the denying arbiter). */
+    bool bImmediate = false;
+    /** The registrar granted it, but by the time the outcome was read the resource had moved on (a claim expired and
+     *  another actor holds it, a later write won): bGranted is false, and the current state is in Holder / Value. */
+    bool bSuperseded = false;
+    /** No decision will come (the session closed, or grants are unavailable: the denying arbiter). */
+    bool bUnknown = false;
+    /** The requesting actor's pose after the decision (seat requests): seated or walking, and its epoch. */
+    bool bSeated = false;
+    /** The request (0 inside the call), the resource epoch it was decided at and the effective tick. */
+    uint64 Request = 0, Epoch = 0, Tick = 0;
+    /** The resource's current holder, epoch and value when the outcome was read. */
+    uint64 Holder = 0, CurrentEpoch = 0;
+    int64 Value = 0;
+    /** Seat requests: the requesting actor's pose epoch. A pilot claim: the ship and its flight-control fence. */
+    uint64 PoseEpoch = 0, FlightShip = 0, FlightEpoch = 0;
+};
+
+/** A resource's current state as the arbiter last saw it. */
+struct FSCGrantView
+{
+    uint64 Holder = 0, Epoch = 0, Expires = 0, Tick = 0;
+    int64 Value = 0;
+    bool bMine = false;
+    /** The reading actor's authoritative pose, from the same read (bPoseKnown: the arbiter reported it). */
+    bool bPoseKnown = false, bSeated = false;
+    uint64 PoseEpoch = 0;
+};
+
+/** A seat of the catalog: its persistent id, its ship's, and whether it is the pilot's (it carries flight control). */
+struct FSCGrantSeat
+{
+    uint64 Seat = 0, Ship = 0;
+    bool bPilot = false;
+};
+
+using FSCGrantDone = TFunction<void(const FSCGrantOutcome&)>;
+using FSCGrantLost = TFunction<void()>;
+/** Releases a key through the arbiter that granted it, whatever object asked for it is gone by then, and reports the
+ *  release's outcome to Done (may be empty) as Release does: the arbiter keeps the fence through the terminal. A claim
+ *  still in flight is abandoned instead (Done: not granted, not seated). With the session gone, Done gets bUnknown.
+ *  Returns the release's request (0: decided inside the call), which the caller can abandon (Abandon) when it no longer
+ *  wants it: a release that was never sent is then never sent. */
+using FSCGrantReleaser = TFunction<uint64(const FSCGrantKey&, FSCGrantDone)>;
+
+class ISCArbiter
+{
+public:
+    virtual ~ISCArbiter() = default;
+    /** Outcomes arrive later (a shared registrar) or are refused (the denying arbiter); false: granted inside the call. */
+    virtual bool IsShared() const = 0;
+    /** This game instance's persistent actor (0 for the immediate arbiter). */
+    virtual uint64 Actor() const = 0;
+    /** Claim Key. While it is held the arbiter renews it before it expires; OnLost runs once if it is lost anyway
+     *  (expiry, a denied renewal, another holder seen). A claim granted but superseded before it was read is delivered as
+     *  not granted (bSuperseded) and is never held. */
+    virtual uint64 Claim(const FSCGrantKey& Key, FSCGrantDone Done, FSCGrantLost OnLost = {}) = 0;
+    /** Release Key with its fence. Without a cached grant the registrar decides: a key it shows this actor holding is
+     *  released under the registrar's current fence; one this actor does not hold is answered not granted (never a success
+     *  for "nothing held"). Done's bSeated / PoseEpoch give the authoritative pose after a seat release (also when it was
+     *  denied because the lease had already gone). */
+    virtual uint64 Release(const FSCGrantKey& Key, FSCGrantDone Done = {}) = 0;
+    /** Set the value of a held Key (a lift's target stop) under its fence. */
+    virtual uint64 Use(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done = {}) = 0;
+    /** One atomic fenced write of Value to an unheld resource (a door's target) at the epoch observed now: denied when
+     *  another write came first; granted but bSuperseded when a later write had already won when it was read. */
+    virtual uint64 Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done) = 0;
+    /** The same write, conditional on the resource still being at ExpectedEpoch (an epoch read with Read, or a granted
+     *  write's terminal epoch): denied when any write came after it. */
+    virtual uint64 WriteAt(const FSCGrantKey& Key, int64 Value, uint64 ExpectedEpoch, FSCGrantDone Done) = 0;
+    /** Held as this arbiter last saw it (a cache between checks). */
+    virtual bool Holds(const FSCGrantKey& Key) const = 0;
+    /** Held now, read from the registrar: this actor is the holder under the fence it was granted (commit points). */
+    virtual bool Verify(const FSCGrantKey& Key) const = 0;
+    /** A request on Key not yet decided. */
+    virtual bool IsPending(const FSCGrantKey& Key) const = 0;
+    /** Forget a request still in flight: its Done never runs, and a claim it turns out to grant is released at once. */
+    virtual void Abandon(uint64 Request) = 0;
+    /** A handle that releases (or, for a claim in flight, abandons) a key through this arbiter while it lives. */
+    virtual FSCGrantReleaser Releaser() = 0;
+    /** The resource's state (false: unknown; the immediate arbiter knows none). */
+    virtual bool Read(const FSCGrantKey& Key, FSCGrantView& Out) const = 0;
+    /** Seats as a ship is placed (the same mapping again is harmless). */
+    virtual void RegisterSeats(TConstArrayView<FSCGrantSeat> Seats) = 0;
+};
+
+namespace SCGrants
+{
+/** The arbiter of the world WorldContext is in: the application's (SetProvider), else the immediate one. */
+SCBRIDGE_API ISCArbiter& For(const UObject* WorldContext);
+/** The arbiter of Ship's resources (seats, doors, lifts): its world's, unless the ship has no persistent identity (IsLocal):
+ *  then the immediate one, so a local ship never takes part in shared grants. */
+SCBRIDGE_API ISCArbiter& For(const ASCVehicle* Ship);
+/** A ship without a persistent identity: spawned ad hoc (no placer gave it an id), or a local tool's. Its seats, doors
+ *  and lifts are this game instance's alone (the immediate arbiter) and never derive shared keys. */
+SCBRIDGE_API bool IsLocal(const ASCVehicle& Ship);
+/** The application's arbiter per world (null: the immediate one for that world). Set at module startup. */
+SCBRIDGE_API void SetProvider(TFunction<ISCArbiter*(const UObject* WorldContext)> Provider);
+SCBRIDGE_API void ClearProvider();
+/** The provider now (tests put a fake one in front of it and restore it). */
+SCBRIDGE_API TFunction<ISCArbiter*(const UObject* WorldContext)> GetProvider();
+/** Grants everything inside the call: the viewer, commandlets and explicit opt-outs. */
+SCBRIDGE_API ISCArbiter& Immediate();
+/** Refuses everything inside the call (bUnknown): a game configured for shared grants whose session is not open. */
+SCBRIDGE_API ISCArbiter& Denying();
+
+/** A persistent id: 64-bit FNV-1a of "Kind:Key" (lower case, UTF-8), never zero. */
+SCBRIDGE_API uint64 Id(const TCHAR* Kind, const FString& Key);
+/** The persistent id of a fleet ship placed in the world (by the Garage or a scenario): its owner and entity, the same in
+ *  every game instance whatever else each has placed. */
+SCBRIDGE_API uint64 FleetShipId(FName Owner, const FString& Entity);
+/** A ship's persistent id, assigned once and kept for the actor's lifetime (ASCVehicle::GrantShipId): the id its placer
+ *  gave its instance (USCViewerSubsystem::SetPlacementShipId: the Garage, a scenario); an environment: its request. A ship
+ *  spawned ad hoc (no placer, a local tool) has no persistent identity: it is local (IsLocal), and its id (its entity and
+ *  actor name) never leaves this game instance. Later spawns, removals and ownership changes do not change an id. */
+SCBRIDGE_API uint64 ShipId(const ASCVehicle& Ship);
+SCBRIDGE_API uint64 SeatId(uint64 Ship, const FString& SeatPortKey);
+/** A door by its rig's port path (else its owner entity), fragment and joint on its ship; where several rigs share those,
+ *  also the rig's order among them in the ship's doors. ShipIdHint: the ship's id when the caller has it (0:
+ *  SCGrants::ShipId). */
+SCBRIDGE_API uint64 DoorId(const ASCVehicle& Ship, int32 Door, uint64 ShipIdHint = 0);
+/** A lift carriage by its entity id on its ship. */
+SCBRIDGE_API uint64 LiftId(const ASCVehicle& Ship, int32 Lift, uint64 ShipIdHint = 0);
+SCBRIDGE_API uint64 PadId(const FString& Environment, const FString& Bay);
+/** A fleet ship's Garage retrieval grant: its owner and entity. */
+SCBRIDGE_API uint64 FleetId(FName Owner, const FString& Entity);
+/** A door's granted state as a lease value (never zero once written) and back. */
+inline int64 DoorValue(bool bOpen, bool bLocked) { return 1 + (bOpen ? 1 : 0) + (bLocked ? 2 : 0); }
+inline bool DecodeDoor(int64 Value, bool& bOpen, bool& bLocked)
+{
+    if (Value < 1 || Value > 4) return false;
+    bOpen = ((Value - 1) & 1) != 0;
+    bLocked = ((Value - 1) & 2) != 0;
+    return true;
+}
+} // namespace SCGrants
+
+/** A lift's authoritative state as its holder publishes it: where the carriage is (or last stood), the stop its current
+ *  leg goes to (INDEX_NONE: none), the stops queued after it in order, and the holder's revision. */
+struct FSCLiftIntent
+{
+    int32 At = INDEX_NONE, Target = INDEX_NONE;
+    TArray<int32, TInlineAllocator<6>> Queue;
+    /** The carriage's doors at At are open or opening (a stationary sc.Lift.Doors close is a published transition too). */
+    bool bDoorsOpen = false;
+    uint32 Revision = 0;
+    /** Where the lift ends once it has served everything: the last queued stop, else the target, else where it is. */
+    int32 Final() const { return !Queue.IsEmpty() ? Queue.Last() : Target != INDEX_NONE ? Target : At; }
+    bool SameState(const FSCLiftIntent& O) const { return At == O.At && Target == O.Target && Queue == O.Queue && bDoorsOpen == O.bDoorsOpen; }
+};
+namespace SCGrants
+{
+/** Lift values: 6 bits each for At + 1, Target + 1 and up to LiftQueueMax queued stops + 1 (stops below 63), bit 42 the
+ *  doors, then 15 bits of revision from bit 48 (never zero). False: not a lift value (never written). */
+constexpr int32 LiftQueueMax = 5;
+SCBRIDGE_API int64 LiftValue(const FSCLiftIntent& Intent);
+SCBRIDGE_API bool DecodeLift(int64 Value, FSCLiftIntent& Out);
+SCBRIDGE_API const TCHAR* KindName(ESCGrantKind Kind);
+} // namespace SCGrants
+
+/** A character's seat grant (ASCFirstPersonCharacter::GetSeatGrant): the seat held (0: none), the pose epoch and the
+ *  flight-control fence its grant carried, its effective tick, and counts of claims, denials and lost leases. */
+struct FSCSeatGrantState
+{
+    uint64 Seat = 0, Ship = 0, PoseEpoch = 0, FlightShip = 0, FlightEpoch = 0, Tick = 0;
+    bool bHeld = false, bPilot = false;
+    FString Denied;
+    int32 Claims = 0, Denials = 0, Losses = 0, Abandoned = 0, ReleaseRetries = 0, ReleaseBaselines = 0;
+};

@@ -5,6 +5,7 @@
 #include "SCInteractionRecords.h"
 #include "SCPlayerAnimator.h"
 #include "SCSeatRecords.h"
+#include "SCGrants.h"
 #include "Engine/EngineTypes.h"
 
 class ASCFirstPersonCharacter;
@@ -18,18 +19,29 @@ public:
     void Setup(ASCVehicle& Vehicle);
     bool Interact(ASCFirstPersonCharacter& Character);
     void Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds);
+    /** Stand up. WP-N5b: a seat held under a shared arbiter while the vehicle and the character live is released first, and
+     *  the character stands up once that release is confirmed or the registrar shows it walking (phase Leave). */
     void Stop(ASCFirstPersonCharacter& Character);
+    /** Stand up now (the character or its vehicle going, the session closed); the cleanup handle releases the seat. */
+    void Teardown(ASCFirstPersonCharacter& Character);
     FString Prompt(const ASCFirstPersonCharacter& Character) const;
     ESCSeatRole OccupiedRole() const;
     bool OwnsMovement() const;
     bool IsActive() const { return Phase != EPhase::Walk; }
     bool ApplyLook(ASCFirstPersonCharacter& Character, FVector2D Pixels);
+    /** WP-N5b: the seat grant held, the pose epoch and flight-control fence it carried, and the last denial. */
+    using FGrantInfo = FSCSeatGrantState;
+    const FGrantInfo& Grant() const { return GrantInfo; }
+    /** The persistent seat ids of the vehicle's routes (SCGrants::SeatId), in route order. */
+    TArray<uint64> SeatIds() const;
+    /** The persistent id of the seat the character is focused on (0: none). */
+    uint64 FocusedSeat(const ASCFirstPersonCharacter& Character) const;
 
 private:
     enum class EPhase : uint8
     {
-        Walk, LoadClips, Holster, OpenForEnter, Enter, CloseOnEnter, Retract, Select, Seated,
-        Deselect, Deploy, OpenForExit, Exit, CloseOnExit
+        Walk, LoadClips, Holster, Claim, OpenForEnter, Enter, CloseOnEnter, Retract, Select, Seated,
+        Deselect, Deploy, OpenForExit, Exit, CloseOnExit, Release, Leave
     };
     struct FRoute
     {
@@ -44,6 +56,7 @@ private:
         FSCPointInteraction Press;
         FTransform PointFrame = FTransform::Identity;
         TMap<FName, FSCSeatAction> Actions;
+        uint64 SeatId = 0; // persistent (SCGrants::SeatId)
         bool IsValid() const;
         FTransform Socket() const;
     };
@@ -73,6 +86,40 @@ private:
     FName ActionState;
     float ActionClock = 0.f;
     TBitArray<> GatewayIssued;
+    TSharedPtr<TArray<FString>> GatewayErrors = MakeShared<TArray<FString>>();
+    // WP-N5b: the seat claim / release outcome, written by the arbiter's callback (inside the call with the immediate
+    // arbiter, at the world's latch with a shared one) and acted on in Tick.
+    struct FPendingGrant
+    {
+        bool bDone = false, bGranted = false, bLost = false;
+        FSCGrantOutcome Outcome;
+    };
+    TSharedPtr<FPendingGrant> SeatGrant;
+    // Releases (or abandons) the seat through the arbiter that granted it, independently of the vehicle and character.
+    FSCGrantReleaser Cleanup;
+    FGrantInfo GrantInfo;
+    void RequestSeat(ASCFirstPersonCharacter& Character);
+    /** The held seat's release through the cleanup handle; its outcome lands in SeatGrant. */
+    void SubmitRelease();
+    /** A release decided: walking (confirmed, or the registrar shows the actor walking), teardown (no decision will come),
+     *  or still waiting (in flight, or a denied release while still seated, retried). */
+    enum class EReleased : uint8 { Waiting, Walking, Teardown };
+    EReleased ResolveRelease();
+    void ReleaseOnTeardown();
+    void BeginLeave(ASCFirstPersonCharacter& Character);
+    void TickLeave(ASCFirstPersonCharacter& Character);
+    void StopNow(ASCFirstPersonCharacter& Character, const FTransform* Place = nullptr);
+    // Phase Leave: the ship stood up from and where; when a denied release goes again.
+    TWeakObjectPtr<ASCVehicle> LeaveHost;
+    FTransform LeaveSpawn = FTransform::Identity;
+    FVector LeaveFrom = FVector::ZeroVector;
+    double RetryAt = 0;
+    // The ship whose arbiter granted the seat (its registrar view reconciles a release that stays undecided).
+    TWeakObjectPtr<ASCVehicle> SeatShip;
+    double ReleaseSubmittedAt = 0, NextBaselineCheck = 0;
+    uint64 ReleaseRequest = 0; // the release in flight (retired when a walking baseline is accepted)
+    bool ConsumeClaim(ASCFirstPersonCharacter& Character);
+    void CompleteExit(ASCFirstPersonCharacter& Character);
     FRotator RelativeView = FRotator::ZeroRotator;
     ECollisionEnabled::Type SavedCollision = ECollisionEnabled::QueryAndPhysics;
     bool bSavedControllerYaw = false;

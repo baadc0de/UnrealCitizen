@@ -6,6 +6,7 @@
 #include "Camera/CameraComponent.h"
 #include "SCExploration.h"
 #include "SCSeatRecords.h"
+#include "SCGrants.h"
 #include "SCInteractionPrompt.h"
 #include "Templates/PimplPtr.h"
 #include "SCFirstPersonCharacter.generated.h"
@@ -148,6 +149,12 @@ public:
     UFUNCTION(BlueprintCallable, Category = "SC|Exploration") bool Interact();
     /** Role of the occupied cockpit seat, once its controls have been selected. */
     ESCSeatRole GetOccupiedSeatRole() const;
+    /** WP-N5b: the seat grant as the seat runtime holds it (SCGrants.h), and the persistent id of the seat under the
+     *  crosshair (0: none). */
+    FSCSeatGrantState GetSeatGrant() const;
+    uint64 GetFocusedSeatId() const;
+    /** The seat runtime has the character (entering, seated, leaving, or waiting for a seat grant). */
+    bool IsSeatActive() const;
     /** WP-P5: E on a lift panel under the crosshair sends an interaction through ASCVehicle::SendInteraction: on a floor
      *  panel (its stops drawn on its face) the option under the crosshair, nothing off the rows; on another lift panel
      *  (a call button) its primary interaction. The focused lift panel's entity id and that interaction (None: a floor

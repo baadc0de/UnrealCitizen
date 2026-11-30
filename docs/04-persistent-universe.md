@@ -1,6 +1,6 @@
 # Persistent universe — architecture and plan
 
-Status: **Phase 0 in progress** (2026-11-29). WP-N1a implements the local Rust simulation session; WP-N1b runs it in the UnrealCitizen game (`viewer/verification/WP-N1.md`). Decision record: D20 in `docs/02-implementation-plan.md`. Phase 0 work
+Status: **Phase 0 in progress** (2026-11-29). WP-N1a implements the local Rust simulation session; WP-N1b runs it in the UnrealCitizen game (`viewer/verification/WP-N1.md`); WP-N5b routes seats, doors, pads and Garage retrieval through fenced grants in the game (`viewer/verification/WP-N5.md`). Decision record: D20 in `docs/02-implementation-plan.md`. Phase 0 work
 packages: WP-N1 … WP-N7 (`docs/work-packages/`).
 
 UnrealCitizen pivots from a single-player game to a **multiplayer persistent universe (PU)**. Parts of the owner's
@@ -176,6 +176,8 @@ final disposition (adopt, replace or defer, with the evidence) at the Phase 0 ex
 | 27-cell neighbourhood, 24 high-rate entities, 1–4 Hz proxies | `orrery_spatial/src/config.rs:40-46` | Interest at station, space and planet scales | provisional (general) |
 | Strong lease TTL 10 s = 600 simulation ticks at 60 Hz, expires at the start of the deadline tick | `orrery_persistd/src/lease.rs` (`LEASE_TTL_MS`), N5a `uc-rules/src/grants.rs` | Pilot disconnect during descent, pad recovery, duration of seated play | provisional (N5a) |
 | Weak competing-unpark refuse window 150 ms (9 ticks), parked strong-owner grace 3 TTLs (30 s), heartbeat 2.5 s | Orrery `lease.rs` (`CLAIM_HERD_DAMPER_MS`, `STRONG_PARK_GRACE_MS`), ADR 0007 | N5a uses non-stealable strong grants until release/expiry. Expiry permits immediate competition with a fresh fence. Contact-group authority and lease renewal need separate review. | deferred (N5a), no timer implemented for these three values |
+| Lease renewal: the holder renews (`UC_RENEW`, same fence) when 300 of the 600 TTL ticks are left (every 5 s); a denied renewal or a lease seen held elsewhere is lost; the held check reads the registrar every 30 frames and at least every 0.25 s | N5b `UCGrantSubsystem.cpp` (`uc.Grants.RenewMarginTicks`, `HeldCheckSeconds`), `uc-rules/src/grants.rs` (`Action::Renew`) | Seated play for hours, pilot disconnect during descent (a stalled client loses its seat 5–10 s later), pad and fleet holds while a ship is out, a lift held while it moves | provisional (N5b) |
+| Walking samples 20 Hz (every 3 registrar ticks) on the pose epoch; door states read back at 10 Hz | N5b `UCGrantSubsystem.cpp` (`uc.Grants.PoseEveryTicks`) | Uplink budget, registrar retention (it keeps every admission for its lifetime) | provisional (N5b) |
 | Registrar delivery delay in ticks, minimum one seal even for zero delay. Shared pending capacity 128 (N1 queue bound) | New N5a test transport, `ucsim/src/registrar.rs` | Vary delay and contention across PIE sessions | provisional (N5a) |
 | ≤ 1 Mbit/s uplink per player | Orrery P1 criterion | Minimum player connection | owner |
 | Mesh ≤ 8, interest mesh ≤ 32, field host above | Orrery D6 | Crowd cap per hub | owner |

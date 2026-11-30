@@ -603,6 +603,7 @@ void ASCVehicle::ResetPose()
     for (USCRigComponent* Rig : Rigs)
         Rig->ResetPose();
     ApplyDoorRestPoses(); // every door back at its authored spawn state (C2 fixes)
+    ++PoseGeneration; // WP-N5b: the granted door states are presented again (the arbiter's door watch)
     // A lift whose doors were opening or open has them at rest now: it drives them open again (else it waits for them forever).
     for (const TSharedPtr<FSCLift>& Lift : Lifts) Lift->ReopenDoorsAfterReset();
     if (!ScreenFaces.IsEmpty()) RefreshPanelScreens(); // WP-I1 I1-3: every door is back at rest
@@ -614,6 +615,7 @@ void ASCVehicle::Tick(float DeltaSeconds)
     FSCLights::TickStyles(this);
     // Lifts first (pre-physics, before the riders' movement: FSCLift moves the carriage anchor, doors start here).
     for (const TSharedPtr<FSCLift>& Lift : Lifts) Lift->Tick(DeltaSeconds);
+    ReleaseIdleLifts(); // WP-N5b: an idle lift's grant goes back
     if (!FloorPanels.IsEmpty()) RefreshFloorPanels(); // WP-P5 floor panel: the lift's state on its panels
     // A targeted entry whose rig is gone poses nothing (it is not an untargeted layer for the rigs sharing its mesh).
     auto Orphaned = [](const FSCClipPlayback& P) { return P.bTargeted && !P.TargetRig.IsValid(); };
@@ -682,6 +684,7 @@ void ASCVehicle::BeginPlay()
 }
 void ASCVehicle::EndPlay(const EEndPlayReason::Type Reason)
 {
+    ReleaseLiftsOnTeardown(); // WP-N5b: no lift lease outlives its vehicle
     if (USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this)) Audio->RemoveScene(this);
     Super::EndPlay(Reason);
 }
@@ -748,7 +751,7 @@ void ASCVehicle::UpdateTickEnabled()
 {
     bool bLifts = false;
     for (const TSharedPtr<FSCLift>& Lift : Lifts) bLifts |= Lift->NeedsTick();
-    SetActorTickEnabled(ShipDoors.ContainsByPredicate([](const FShipDoor& Door) { return Door.bCargoRelock || Door.bSecurePending; }) || !Playback.IsEmpty() || bLifts ||
+    SetActorTickEnabled(ShipDoors.ContainsByPredicate([](const FShipDoor& Door) { return Door.bCargoRelock || Door.bSecurePending; }) || !Playback.IsEmpty() || bLifts || !LiftGrants.IsEmpty() ||
                         !LoopingLights.IsEmpty() || !DoorMotions.IsEmpty());
 }
 void ASCVehicle::EvaluateClips()

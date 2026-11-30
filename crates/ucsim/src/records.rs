@@ -6,6 +6,14 @@ pub const UC_ABI_VERSION: u32 = 2;
 pub const UC_CAP_GRANTS: u64 = 16;
 pub const UC_CAP_PACK: u64 = 32;
 pub const UC_CAP_SCHEDULE: u64 = 64;
+/// N5b: the UC_RENEW grant operation (a holder extends its lease under its fence).
+pub const UC_CAP_RENEW: u64 = 128;
+/// N5b: uc_registrar_seats adds seat mappings to a live registrar.
+pub const UC_CAP_SEAT_CATALOG: u64 = 256;
+/// N5b review: UC_SET, one atomic fenced write of an unheld resource's value (a door's target).
+pub const UC_CAP_SET: u64 = 512;
+/// N5b review: UC_LIFT, a lift carriage as one claimable resource.
+pub const UC_CAP_LIFT: u64 = 1024;
 pub const UC_SEAT: u32 = 1;
 pub const UC_DOOR: u32 = 2;
 pub const UC_PAD: u32 = 3;
@@ -13,7 +21,10 @@ pub const UC_GARAGE: u32 = 4;
 pub const UC_FLIGHT_CONTROL: u32 = 5;
 pub const UC_CONTACT_GROUP: u32 = 6;
 pub const UC_POSE: u32 = 7;
+pub const UC_LIFT: u32 = 8;
 pub const UC_USE: u32 = 4;
+pub const UC_RENEW: u32 = 5;
+pub const UC_SET: u32 = 6;
 pub const UC_WALKING: u32 = 1;
 pub const UC_SEATED: u32 = 2;
 pub const UC_CAP_OFFLINE: u64 = 1;
@@ -280,7 +291,7 @@ pub struct UcCorpusTick {
     pub receipt_hash: [u8; 32],
 }
 
-/// Immutable pack-supplied seat mapping, copied at registrar creation. Pilot is zero or one.
+/// Pack-supplied seat mapping, copied at registrar creation or added later with uc_registrar_seats. Pilot is zero or one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct UcSeatSpec {
