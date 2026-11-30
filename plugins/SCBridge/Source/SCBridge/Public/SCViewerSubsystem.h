@@ -453,17 +453,20 @@ private:
     UWorld* GetViewerWorld() const;
     /** The viewer's world is being cleaned up (travel, end of play): imports building into it end with it. */
     void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
-    /** Set when the viewer's world is cleaned up, cleared when the next world is initialized: world-bound requests (a ship,
-     *  a hangar, the player kit, extra ship instances) are refused in between, so a listener of a cancellation cannot
-     *  start one in the outgoing world. */
+    /** Set when the viewer's world is cleaned up, cleared when the viewer's next world has initialized its actors for play:
+     *  world-bound requests (a ship, a hangar, the player kit, extra ship instances) are refused in between, so a listener
+     *  of a cancellation cannot start one in the outgoing world. */
     bool bWorldTornDown = false;
+    /** The viewer's world whose actors were initialized for play (every map loaded to play; never the engine's start-up
+     *  placeholder world). World::HasBegunPlay cannot tell: travel ends play before the world is cleaned up. */
+    TWeakObjectPtr<UWorld> PlayedWorld;
     /** Logs and refuses a world-bound request while the viewer's world is torn down. */
     bool RefuseInTornDownWorld(const TCHAR* What) const;
 
     TSharedPtr<ISCArchive, ESPMode::ThreadSafe> Client;
     FTSTicker::FDelegateHandle TickHandle;
     FDelegateHandle WorldCleanupHandle;
-    FDelegateHandle WorldInitHandle;
+    FDelegateHandle WorldActorsHandle;
     TSharedPtr<FSCViewerAutomation> Automation; // shared: type-erased deleter, the class stays private
     TSharedPtr<FSCVehicleInstances> VehicleInstances;
 

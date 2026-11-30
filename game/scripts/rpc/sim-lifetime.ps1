@@ -62,11 +62,20 @@ function Check($state, [string]$what, [uint64]$epoch = 0) {
     if ($epoch -and [uint64]$state.epoch -ne $epoch) { $f += "$what epoch $($state.epoch) != $epoch" }
     $f
 }
+function Answered($o, [string[]]$fields) {
+    if (-not $o -or $o.ok -eq $false) { return $false }
+    foreach ($n in $fields) { if ($null -eq $o.$n) { return $false } }
+    $true
+}
 function Travel([string]$map) {
     # Proof of the travel: the state record's world is the target map under a new id (a travel to the same map
     # included; the id carries the object's serial number, never reused), then the session publishes again in the new
     # world. A refused command, a map that does not load (an uncooked one in a package) or a timeout fails the run.
-    $before = (Invoke-SC /state).world.id
+    # Every sample must be a real answer: Invoke-SC returns {ok: false} on a transport error, whose missing fields would
+    # read as null or 0 and could satisfy a comparison.
+    $st = Invoke-SC /state
+    if (-not (Answered $st 'world') -or -not $st.world.id) { $script:fail += "travel to ${map}: no world id before the travel"; return (Invoke-SC /sim/state) }
+    $before = $st.world.id
     $c = Invoke-SC /console @{ cmd = "open $map" }
     if (-not $c.ok -or -not $c.handled) { $script:fail += "travel to ${map}: the console did not take the command"; return (Invoke-SC /sim/state) }
     # Then the session must publish in that world: the game reads publications from the world's tick, so the publication
@@ -74,7 +83,9 @@ function Travel([string]$map) {
     $deadline = (Get-Date).AddSeconds(120); $w = $null; $s = $null; $arrived = $null; $published = $false
     do {
         Start-Sleep -Milliseconds 500
-        try { $w = (Invoke-SC /state -TimeoutSec 30).world; $s = Invoke-SC /sim/state -TimeoutSec 30 } catch { $w = $null; $s = $null }
+        try { $st = Invoke-SC /state -TimeoutSec 30; $s = Invoke-SC /sim/state -TimeoutSec 30 } catch { $st = $null; $s = $null }
+        $w = if (Answered $st 'world') { $st.world } else { $null }
+        if (-not (Answered $s 'serial', 'tick')) { $s = $null }
         $inNew = $w -and $w.id -ne $before -and $w.map -eq $map
         if ($inNew -and $s -and -not $arrived) { $arrived = $s }
         elseif ($inNew -and $s -and $arrived) { $published = [uint64]$s.serial -gt [uint64]$arrived.serial -and [uint64]$s.tick -gt [uint64]$arrived.tick }
@@ -92,11 +103,13 @@ try {
     # pass (the Phase 0 close once cancelled start-up requests at the engine's placeholder world, and nothing noticed).
     $scenario = [regex]::Match($ExeArgs, '-Scenario=(\S+)').Groups[1].Value
     if ($scenario) {
-        $deadline = (Get-Date).AddSeconds(300); $ld = $null
-        do { Start-Sleep -Milliseconds 500; try { $ld = (Invoke-SC /state -TimeoutSec 30).load } catch { $ld = $null } }
-        while ((Get-Date) -lt $deadline -and -not ($ld -and $ld.phase -eq 'Succeeded' -and $ld.environment_ready))
-        if (-not ($ld -and $ld.phase -eq 'Succeeded' -and $ld.environment_ready)) { $fail += "scenario ${scenario} did not load within 300 s (load: $($ld | ConvertTo-Json -Compress))" }
-        "scenario ${scenario}: ship $($ld.entity) $($ld.phase), hangar ready $($ld.environment_ready)"
+        # Running: the ship, the hangar and the prepared cargo are in (UCScenarioSubsystem).
+        $deadline = (Get-Date).AddSeconds(300); $st = $null
+        $ready = { $st -and (Answered $st 'load', 'scenario') -and $st.scenario.state -eq 'running' -and $st.load.phase -eq 'Succeeded' -and $st.load.environment_ready }
+        do { Start-Sleep -Milliseconds 500; try { $st = Invoke-SC /state -TimeoutSec 30 } catch { $st = $null } }
+        while ((Get-Date) -lt $deadline -and -not (& $ready))
+        if (-not (& $ready)) { $fail += "scenario ${scenario} did not run within 300 s (scenario: $($st.scenario | ConvertTo-Json -Compress); load: $($st.load | ConvertTo-Json -Compress))" }
+        "scenario ${scenario}: $($st.scenario.state); ship $($st.load.entity) $($st.load.phase), hangar ready $($st.load.environment_ready)"
     }
     if ($TravelDuringLoad) {
         # A travel while the scenario's ship is still loading into the world (WP-N0 Phase 0 close): the load ends as
@@ -126,7 +139,7 @@ try {
     }
     $first = Invoke-SC /sim/state
     $fail += Check $first 'start'
-    $epochs = @{}
+    $epochs = @{ ([string]$first.epoch) = $true } # a restart must not come back with the starting epoch either
     for ($i = 1; $i -le $Cycles; $i++) {
         if (-not $NoRestart) { $r = Invoke-SC /sim/restart }
         Start-Sleep -Milliseconds 500
@@ -161,7 +174,8 @@ if (-not $NoGrants -and ($grantOpened -ne 1 -or $grantClosed -ne 1)) { $fail += 
 # live session and no ucsim worker.
 $lastAny = [regex]::Matches($text, '(UCSIM|UCGRANT)_SESSION closed [^\r\n]*') | Select-Object -Last 1
 $lastText = "$lastAny"
-if (-not ($lastText -match 'live_sessions=0( |$)' -and $lastText -match 'ucsim_threads=0( |$)')) { $fail += "at exit: $(if ($lastText) { $lastText } else { 'no session closed' })" }
+# threads=0 is a failed thread snapshot (the process has at least the game thread), not proof: it fails too.
+if (-not ($lastText -match 'live_sessions=0( |$)' -and $lastText -match 'ucsim_threads=0( |$)' -and $lastText -match ' threads=[1-9]')) { $fail += "at exit: $(if ($lastText) { $lastText } else { 'no session closed' })" }
 $report = [ordered]@{ cycles = $Cycles; travels = $travels; rounds = $rounds; quit = $stop; sessions_opened = $opened; sessions_closed = $closed; last_close = $lastText
                       grant_sessions_opened = $grantOpened; grant_sessions_closed = $grantClosed; checks = if ($fail) { $fail } else { @('pass') } }
 $report | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 "$OutDir\lifetime.json"

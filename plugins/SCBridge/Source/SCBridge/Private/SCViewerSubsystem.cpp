@@ -108,8 +108,10 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 #endif
     TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USCViewerSubsystem::Tick));
     WorldCleanupHandle = FWorldDelegates::OnWorldCleanup.AddUObject(this, &USCViewerSubsystem::OnWorldCleanup);
-    WorldInitHandle = FWorldDelegates::OnPostWorldInitialization.AddWeakLambda(this, [this](UWorld* W, const UWorld::InitializationValues) {
-        if (W && W->IsGameWorld()) bWorldTornDown = false; // the next world: requests are its own
+    WorldActorsHandle = FWorldDelegates::OnWorldInitializedActors.AddWeakLambda(this, [this](const FActorsInitializedParams& P) {
+        if (!P.World || P.World != GetViewerWorld()) return; // another game instance's world (PIE clients) is not ours
+        PlayedWorld = P.World;
+        bWorldTornDown = false; // the next world: requests are its own
     });
     Automation = MakeShared<FSCViewerAutomation>(*this);
     VehicleInstances = MakeShared<FSCVehicleInstances>(*this);
@@ -163,7 +165,8 @@ void USCViewerSubsystem::OnWorldCleanup(UWorld* World, bool, bool)
     // next world); exports are told to stop and parses are dropped, their tasks finish on their own and touch no world.
     // A world that never played (the engine's placeholder before the first map; a scenario or the viewer's default hangar
     // asks from it at start-up): requests, exports and parses are for the first real world and carry over to it.
-    const bool bPlayed = World->HasBegunPlay();
+    // Played: its actors were initialized for play (HasBegunPlay is already false here: travel ends play first).
+    const bool bPlayed = PlayedWorld.Get() == World;
     static const TCHAR* TornDown = TEXT("the world it was loading into was torn down");
     const bool bShipCancelled = Phase == ESCLoadPhase::Importing ||
                                 (bPlayed && (Phase == ESCLoadPhase::Exporting || Phase == ESCLoadPhase::Parsing));
@@ -172,18 +175,20 @@ void USCViewerSubsystem::OnWorldCleanup(UWorld* World, bool, bool)
     const bool bKitCancelled = KitState == EPlayerKitState::Importing || KitState == EPlayerKitState::Clips ||
                                KitState == EPlayerKitState::Streaming ||
                                (bPlayed && (KitState == EPlayerKitState::Exporting || KitState == EPlayerKitState::Parsing));
-    // New world-bound requests are refused from here until the next world is initialized, and listeners hear of the
-    // cancellations only once everything is cancelled: one that answers by loading again is refused, not let into the
-    // outgoing world.
-    if (bPlayed || bShipCancelled || bEnvCancelled || bKitCancelled) bWorldTornDown = true;
+    // New world-bound requests are refused from here until the viewer's next world has its actors, and listeners hear of
+    // the cancellations (and of the instances going) only once everything is cancelled: one that answers by loading
+    // again is refused, not let into the outgoing world.
+    bWorldTornDown = true;
     if (bShipCancelled)
     {
         if (ExportProgress) ExportProgress->RequestCancel();
         ExportTask = {};
         ParseTask = {};
         Job.Reset(); // drains its workers and destroys a partial actor if any
-        ShipLevel = nullptr; // the world's streaming level, gone with it
     }
+    // The ship's streaming level is the world's, whether its load is cancelled here or completed earlier (a carried
+    // export must not find the outgoing level).
+    ShipLevel = nullptr;
     if (bEnvCancelled)
     {
         if (EnvProgress) EnvProgress->RequestCancel();
@@ -219,7 +224,7 @@ bool USCViewerSubsystem::RefuseInTornDownWorld(const TCHAR* What) const
 void USCViewerSubsystem::Deinitialize()
 {
     FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
-    FWorldDelegates::OnPostWorldInitialization.Remove(WorldInitHandle);
+    FWorldDelegates::OnWorldInitializedActors.Remove(WorldActorsHandle);
     FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
     SCLook::EndRunQuality();
     Automation.Reset();
