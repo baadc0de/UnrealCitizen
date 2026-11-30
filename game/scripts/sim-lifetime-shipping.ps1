@@ -10,10 +10,12 @@
 param([Parameter(Mandatory = $true)][string]$Exe, [string]$Scenario = 'c2_hangar', [int]$Rounds = 3, [int]$HoldSec = 30,
       [int]$StartSec = 300, [int]$ExitSec = 120, [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
+if ($Rounds -lt 1) { throw "-Rounds must be at least 1 (got $Rounds): no launch is no evidence" }
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $Exe = (Resolve-Path $Exe).Path
 if (-not $OutDir) { $OutDir = "$root\out\n1b\lifetime-shipping-$(Get-Date -Format yyyyMMdd-HHmmss)" }
-$OutDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutDir))
+if (-not [IO.Path]::IsPathRooted($OutDir)) { $OutDir = Join-Path (Get-Location).Path $OutDir }
+$OutDir = [IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 # The bootstrap (UnrealCitizen.exe) starts the game executable as its child and returns its exit code; the game's window
 # belongs to the child.
@@ -29,7 +31,8 @@ function Count([string]$Text, [string]$Pattern) { ([regex]::Matches($Text, $Patt
 $results = @(); $fail = @()
 for ($i = 1; $i -le $Rounds; $i++) {
     $log = Join-Path $OutDir "round$i.log"
-    $argv = @("-Scenario=$Scenario", '-windowed', '-resx=1920', '-resy=1080', '-nosplash', "-abslog=$log")
+    # Start-Process joins the arguments with spaces: quote the log path, which may contain them.
+    $argv = @("-Scenario=$Scenario", '-windowed', '-resx=1920', '-resy=1080', '-nosplash', "-abslog=`"$log`"")
     $boot = Start-Process -FilePath $Exe -ArgumentList $argv -PassThru
     $f = @(); $game = $null; $text = ''
     $ready = $false
@@ -72,9 +75,13 @@ for ($i = 1; $i -le $Rounds; $i++) {
     # thread snapshot (the process has at least the game thread), not proof.
     $lastAny = "$([regex]::Matches($text, '(UCSIM|UCGRANT)_SESSION closed [^\r\n]*') | Select-Object -Last 1)"
     if (-not ($lastAny -match 'live_sessions=0( |$)' -and $lastAny -match 'ucsim_threads=0( |$)' -and $lastAny -match ' threads=[1-9]')) { $f += "round ${i}: at exit: $(if ($lastAny) { $lastAny } else { 'no session closed' })" }
-    foreach ($bad in 'UCGRANT_SESSION_FAILED', 'UCGRANT_SESSION open failed', 'UCGRANT_SESSION unavailable', 'UCGRANT_SESSION attach failed', 'Fatal error', 'Unhandled Exception') {
+    foreach ($bad in 'UCSIM_TERMINAL', 'UCSIM_DESTROY failed', 'UCGRANT_SESSION_FAILED', 'UCGRANT_SESSION open failed', 'UCGRANT_SESSION unavailable', 'UCGRANT_SESSION attach failed', 'Fatal error', 'Unhandled Exception') {
         if ($text -match [regex]::Escape($bad)) { $f += "round ${i}: log has '$bad'" }
     }
+    # Any error the simulation's or the grants' log categories report (a terminal read, a failed destroy, a failed grant
+    # session), named above or not, fails the round.
+    $simErrors = [regex]::Matches($text, '(?m)Log(UCSim\w*|UCGrant): Error: [^\r\n]*')
+    if ($simErrors.Count) { $f += "round ${i}: $($simErrors.Count) sim or grant error(s), first: $($simErrors[0].Value)" }
     $line = { param($p) "$([regex]::Matches($text, $p + '[^\r\n]*') | Select-Object -First 1)" -replace '^\[[^\]]*\]\[[^\]]*\]', '' }
     $results += [pscustomobject]@{ round = $i; close = $stop; sim_opened = $simOpen; sim_closed = $simClosed; grant_opened = $grantOpen; grant_closed = $grantClosed
                                    scenario = (& $line 'SCENARIO running '); sim_open = (& $line 'UCSIM_SESSION open '); sim_close = ($simClose -replace '^\[[^\]]*\]\[[^\]]*\]', '')

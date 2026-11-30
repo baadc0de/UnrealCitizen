@@ -19,7 +19,8 @@ $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 Import-Module "$root\viewer\scripts\rpc\SCRpc.psm1" -Force
 Set-SCRpcPort $Port
 if (-not $OutDir) { $OutDir = "$root\out\n1b\lifetime-$(Get-Date -Format yyyyMMdd-HHmmss)" }
-$OutDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutDir))
+if (-not [IO.Path]::IsPathRooted($OutDir)) { $OutDir = Join-Path (Get-Location).Path $OutDir }
+$OutDir = [IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $logName = 'UCSimLifetime.log'
 $logDir = "$root\game\Saved\Logs"

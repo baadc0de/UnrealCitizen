@@ -439,6 +439,24 @@ The library is the same build as the Development package (`UCSIM_API code=ok ver
 session (`live_sessions=0 ucsim_threads=0`). Each sim session reports 1 or 2 resyncs over its run; the Development
 package's first session reported 2. Resyncs are recorded but are not a Lifetime check.
 
+Review fixes (Terra, `out/review/n1c-terra.md`). The script now:
+- fails a round on `UCSIM_TERMINAL`, and on any error in the sim or grant log categories;
+- quotes the `-abslog` path;
+- accepts an absolute or default `-OutDir`, a bug `sim-lifetime.ps1` shared;
+- refuses `-Rounds` below 1.
+
+Rerun after the fixes, on the same package:
+
+```
+sim-lifetime-shipping.ps1 ... -Rounds 0                              -> throws "-Rounds must be at least 1", exit 1
+sim-lifetime-shipping.ps1 ... -Rounds 3 -OutDir "out\n1b\lifetime shipping2"   (a path with a space)
+round 1 close=exit=0 sim=1/1 grant=1/1 publications=2206 last: UCSIM_SESSION closed ... torn=0 resyncs=1 live_sessions=0 threads=116 ucsim_threads=0
+round 2 close=exit=0 sim=1/1 grant=1/1 publications=2170 last: UCSIM_SESSION closed ... torn=0 resyncs=1 live_sessions=0 threads=116 ucsim_threads=0
+round 3 close=exit=0 sim=1/1 grant=1/1 publications=2171 last: UCSIM_SESSION closed ... torn=0 resyncs=1 live_sessions=0 threads=116 ucsim_threads=0
+PASS lifetime shipping
+sim-lifetime-shipping.ps1 ... -Rounds 1 -HoldSec 5                   (default -OutDir) -> PASS, publications=649
+```
+
 Negative control (`-Rounds 1 -HoldSec 5 -ExitSec 0`): the window close is given no time, so the game is killed. The
 script fails on six checks: the close was killed, sim and grant sessions opened 1 and closed 0, no sim close line
 (torn view, publications) and no session closed at exit.
