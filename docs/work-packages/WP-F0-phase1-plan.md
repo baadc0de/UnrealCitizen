@@ -111,8 +111,13 @@ takes them from Star Citizen's aero surfaces; the replacement derives them from 
 - A replacement model adds a section kind of its own, written at prep. The pack container, the vehicle (contact)
   section and the other sections are unchanged (`docs/pu/simulation-pack.md`: versioning is per kind and schema).
 - When the reference model is retired, quantum data moves to a kind of its own, schema-versioned, written by prep.
-  Packs, their digests and the prepared records are then re-written. A session holding an older pack refuses the new
-  ruleset by content digest, as it does today.
+  Packs, their digests and the prepared records are then re-written.
+- **Required sections.** A digest identifies a pack; it does not say that the pack holds what a ruleset needs. So the
+  ruleset declares the `(kind, schema)` pairs each entity kind requires (a ship: its vehicle section, its model's
+  flight data and its quantum data). They are checked when a session is created and when an entity is created from
+  content. A missing one is refused before play (`UC_INCOMPATIBLE` at creation, a denied `Create` after). F1 adds the
+  check; F4 and F6 declare their pairs. A test refuses an older pack (kind 3 only) against a ruleset that requires a
+  quantum kind.
 
 **Identity.** The model and its version are part of the ruleset version (`RulesetId`). A session refuses a peer or a
 checkpoint with another model or other content before play. Tests cover a mismatched model, mismatched content and a
@@ -168,8 +173,10 @@ This package comes after Phase 1 and is not part of its gate. It starts with its
    core and the rules, and our own model will replace the flight model (D21). *Working interpretation, reversible by
    the owner:*
    - The reference verifies the rules on the reference model; it is not a fidelity target.
-   - R1–R3 (top speeds) and R7 (the angular acceleration limit) gate F4 and the Phase 1 gate: they read record fields
-     alone, so they test that the rules do what the records say.
+   - R1–R3 (top speeds) and R7 (the angular acceleration limit) gate F4 and the Phase 1 gate, because no unsourced
+     assumption enters them. R1–R3 read scalar record fields. R7's three components are equal for each ship (400, N3
+     §1), so the unsourced angular axis mapping cannot change it; a ship whose components differ would have a
+     provisional R7. These rows test that the rules do what the records say.
    - R4–R6 (angular rates, linear accelerations) are reported, not gating.
    - No in-game capture is planned to promote them; the replacement gets its own acceptance.
 5. **Departure and arrival places.** Green Glade's exterior pad (N3 M5) or an instanced hangar; which Lorville top
