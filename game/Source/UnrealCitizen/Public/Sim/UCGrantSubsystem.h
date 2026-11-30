@@ -160,6 +160,7 @@ private:
     TMap<uint64, int32> TerminalsById; // terminals handed out per request id (exactly one)
     uint64 FrameCount = 0;
     uint64 LastPoseTick = 0;
+    double LastHeldCheck = 0;
     int32 DropAcks = 0;
     bool bPoseSamples = true;
     bool bHoldQueue = false;

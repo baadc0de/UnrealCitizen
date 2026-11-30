@@ -24,6 +24,7 @@ TAutoConsoleVariable<int32> CVarPoseTicks(TEXT("uc.Grants.PoseEveryTicks"), 3,
 constexpr int32 RecordHistory = 1024;
 constexpr int32 DoorWatchFrames = 6;
 constexpr int32 HeldCheckFrames = 30;
+constexpr double HeldCheckSeconds = 0.25;
 int32 GFailOpens = 0; // tests (FailNextOpens)
 
 /** The process registrar every game instance of this process shares (each PIE client is one). */
@@ -671,7 +672,11 @@ void UUCGrantSubsystem::Renew()
 {
     const uint64 Margin = uint64(FMath::Max(1, CVarRenewMargin.GetValueOnGameThread()));
     TArray<FSCGrantKey> Lost;
-    const bool bCheck = FrameCount % HeldCheckFrames == 0;
+    // The held check reads the registrar (its tick, each lease's holder and expiry) every 30 frames, and at least every
+    // quarter second: at a low frame rate (a ship being placed) 30 frames can outlast the renewal margin.
+    const double Now = FPlatformTime::Seconds();
+    const bool bCheck = FrameCount % HeldCheckFrames == 0 || Now - LastHeldCheck >= HeldCheckSeconds;
+    if (bCheck) LastHeldCheck = Now;
     for (auto& [Key, H] : Held)
     {
         if (bCheck)
