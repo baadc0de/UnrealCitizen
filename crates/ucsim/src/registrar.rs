@@ -18,9 +18,10 @@ pub trait Registrar: Send + Sync {
     fn submit(&self, request: Request) -> Result<UcGrantAdmission, u32>;
     fn observe(&self, target: Resource, actor: u64, request: u64) -> Result<UcGrantView, u32>;
     fn advance(&self, tick: u64);
-    /// A resource's current lease (holder, epoch), for the session's trusted pilot input (WP-F4 §3). Nonblocking:
-    /// `None` when the registrar is busy, and the session asks again next tick.
-    fn lease(&self, target: Resource) -> Option<Lease>;
+    /// A resource's current lease (holder, epoch), for the session's trusted pilot input (WP-F4 §3). Unless `wait`,
+    /// nonblocking: `None` when the registrar is busy, and the session asks again next tick. With `wait` it reads under
+    /// the registrar's lock, as `advance` does (`None` only when poisoned).
+    fn lease(&self, target: Resource, wait: bool) -> Option<Lease>;
     fn stop(&self, actor: u64);
     fn detach(&self, actor: u64);
 }
@@ -222,8 +223,12 @@ impl Registrar for InProcess {
     fn advance(&self, tick: u64) {
         self.state.lock().expect("registrar poisoned").advance(tick);
     }
-    fn lease(&self, target: Resource) -> Option<Lease> {
-        self.try_state().ok().map(|s| s.rules.lease(target))
+    fn lease(&self, target: Resource, wait: bool) -> Option<Lease> {
+        if wait {
+            self.state.lock().ok().map(|s| s.rules.lease(target))
+        } else {
+            self.try_state().ok().map(|s| s.rules.lease(target))
+        }
     }
     fn stop(&self, actor: u64) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());

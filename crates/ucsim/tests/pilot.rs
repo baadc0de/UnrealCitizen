@@ -218,3 +218,99 @@ fn a_recreated_ship_does_not_inherit_its_predecessors_pilot() {
         assert_eq!(uc_registrar_destroy(token), UC_OK);
     }
 }
+
+/// Review r2: a registrar transition takes its place in log order. A demand admitted before the release reaches the
+/// host applies, and the release then stops it in the same tick's stage 1; a demand admitted after it is stale.
+#[test]
+fn a_registrar_transition_keeps_log_order_with_caller_commands() {
+    unsafe {
+        let seat = UcSeatSpec {
+            seat: 17,
+            ship: 4,
+            pilot: 1,
+            ..Default::default()
+        };
+        let mut token = 0;
+        assert_eq!(uc_registrar_create(0, &seat, 1, &mut token), UC_OK);
+        let config = UcConfig {
+            registrar: token,
+            actor: 1,
+            ..UcConfig::toy()
+        };
+        let mut s = ptr::null_mut();
+        assert_eq!(uc_create(&config, &mut s), UC_OK);
+        let submit = |c: UcCommand| {
+            let mut a = UcAdmission::default();
+            assert_eq!(uc_submit(s, &c, 1, &mut a), UC_OK);
+            a.code
+        };
+        let grant = |operation: u32, id: u64, epoch: u64| {
+            let c = UcGrantCommand {
+                request_id: id,
+                operation,
+                kind: UC_SEAT,
+                resource: 17,
+                epoch,
+                ..Default::default()
+            };
+            let mut a = UcGrantAdmission::default();
+            assert_eq!(uc_grant_submit(s, &c, &mut a), UC_OK);
+        };
+        let tick = |s: *mut UcSession| {
+            let mut st = UcStatus::default();
+            assert_eq!(uc_status(s, &mut st), UC_OK);
+            st.tick
+        };
+        let demand = |seq: u64, target: u64, epoch: u64| {
+            let mut c = command(UC_DEMAND, 4, seq, target);
+            c.header.generation = 1;
+            c.payload.demand = UcDemand {
+                pilot: 1,
+                flight_epoch: epoch,
+                linear: [1_000_000, 0, 0],
+                mode: UC_MODE_SCM,
+                hold_ticks: 1,
+                ..Default::default()
+            };
+            c
+        };
+        // The receipt for request `seq` on lane 4, read after each single step.
+        let outcome = |seq: u64, steps: u32| {
+            for _ in 0..steps {
+                assert_eq!(uc_step(s, 1), UC_OK);
+                if let Some(r) = read(s).receipts.iter().find(|r| r.lane == 4 && r.request_id == seq) {
+                    return r.code;
+                }
+            }
+            panic!("no receipt for {seq}");
+        };
+        let mut create = command(UC_CREATE, 4, 1, 1);
+        create.payload.raw = create_words(UC_KIND_SHIP, 0, 0, [0; 3], [0; 3]);
+        assert_eq!(submit(create), UC_ACCEPTED);
+        assert_eq!(uc_step(s, 1), UC_OK);
+        grant(UC_CLAIM, 1, 0);
+        assert_eq!(uc_step(s, 3), UC_OK);
+        assert_eq!(read(s).actuations[0].pilot, 1);
+        // Demand first: admitted for the next two ticks, then the release; the registrar decides the release at the
+        // next step and the host queues the transition after the demand already admitted for the tick after that.
+        let t = tick(s);
+        assert_eq!(submit(demand(2, t + 2, 1)), UC_ACCEPTED);
+        grant(UC_RELEASE, 2, 1);
+        assert_eq!(uc_step(s, 1), UC_OK);
+        assert_eq!(outcome(2, 1), UC_APPLIED);
+        let r = read(s);
+        assert_eq!(r.actuations[0].pilot, 0, "the release follows the demand in the same tick");
+        assert!(r.actuations[0].applied[0] <= 0, "the stopped demand does not fly: {:?}", r.actuations[0]);
+        // Release first: a grant, then its release decided before the demand is admitted for that tick.
+        grant(UC_CLAIM, 3, 2);
+        assert_eq!(uc_step(s, 3), UC_OK);
+        assert_eq!(read(s).actuations[0].pilot, 1);
+        grant(UC_RELEASE, 4, 3);
+        assert_eq!(uc_step(s, 1), UC_OK);
+        let t = tick(s);
+        assert_eq!(submit(demand(3, t + 1, 3)), UC_ACCEPTED);
+        assert_eq!(outcome(3, 1), UC_STALE);
+        assert_eq!(uc_destroy(s), UC_OK);
+        assert_eq!(uc_registrar_destroy(token), UC_OK);
+    }
+}

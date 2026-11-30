@@ -14,6 +14,21 @@ fn synthetic() -> uc_pack::flight::Flight {
     serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json")).unwrap()
 }
 
+/// `v ÷ d` rounded half away from zero, written independently of the library.
+fn half_away(v: i64, d: i64) -> i64 {
+    let q = (2 * i128::from(v.unsigned_abs()) + i128::from(d)) / (2 * i128::from(d));
+    (if v < 0 { -q } else { q }) as i64
+}
+
+#[test]
+fn half_away_rounding_of_published_velocities() {
+    assert_eq!([30_000, -30_000, 29_999, -29_999, 89_999, -90_000].map(|v| half_away(v, 60_000)), [1, -1, 0, 0, 1, -2]);
+    // The library publishes exactly this rounding, ties included.
+    for v in [30_000i64, -30_000, 29_999, -29_999, 90_000, -90_000, 5_400_000] {
+        assert_eq!(uc_rules::position::velocity_mm_s([v, 0, 0])[0], half_away(v, 60_000), "{v}");
+    }
+}
+
 #[test]
 fn data_match_through_the_session() {
     let rows = data_match::run(&synthetic(), &mut || {
@@ -22,8 +37,7 @@ fn data_match_through_the_session() {
             let (view, m) = d.tick(dm.linear, dm.angular, dm.mode);
             // The published view agrees with the exact motion.
             for i in 0..3 {
-                let rounded = (m.vel_v[i] as f64 / 60_000.0).round() as i64;
-                assert!((view.vel_mm_s[i] - rounded).abs() <= 1);
+                assert_eq!(view.vel_mm_s[i], half_away(m.vel_v[i], 60_000));
                 assert_eq!(view.sub_mm[i], m.s_um3600[i] / 60_000);
             }
             data_match::Sample {

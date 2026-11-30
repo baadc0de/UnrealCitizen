@@ -50,16 +50,13 @@ impl Shared {
                 .advance(binding.origin.checked_add(host.tick).ok_or(UC_INVALID)?);
             // Trusted pilot input (WP-F4 §3): a FlightControl transition newer than a ship's pilot epoch, and newer than
             // the lease its destroyed predecessor held, is applied by the host at the next tick. A renewal keeps the
-            // epoch, so it submits nothing.
-            let lease = |id: u64| binding.registrar.lease(uc_rules::grants::Resource::FlightControl(id));
+            // epoch, so it submits nothing. The floor is read at the tick of the destroy, right after the registrar
+            // advanced to it, waiting for the registrar if it is busy (a rare event; the polls below do not wait).
+            let lease = |id: u64, wait: bool| binding.registrar.lease(uc_rules::grants::Resource::FlightControl(id), wait);
             let destroyed: Vec<u64> = host.latest().tombstones.iter().map(|t| t.entity).collect();
-            host.floor_unknown.extend(destroyed);
-            let unknown: Vec<u64> = host.floor_unknown.iter().copied().collect();
-            for id in unknown {
-                if let Some(l) = lease(id) {
-                    host.pilot_floor.insert(id, l.epoch);
-                    host.floor_unknown.remove(&id);
-                }
+            for id in destroyed {
+                let floor = lease(id, true).map_or(u64::MAX, |l| l.epoch);
+                host.pilot_floor.insert(id, floor);
             }
             let ships: Vec<(u64, u64, u64)> = host
                 .world
@@ -68,11 +65,8 @@ impl Shared {
                 .filter_map(|(id, e)| e.ship.as_ref().map(|s| (id.0, u64::from(e.generation), s.pilot.epoch)))
                 .collect();
             for (ship, generation, epoch) in ships {
-                if host.floor_unknown.contains(&ship) {
-                    continue;
-                }
                 let floor = host.pilot_floor.get(&ship).copied().unwrap_or(0);
-                if let Some(l) = lease(ship)
+                if let Some(l) = lease(ship, false)
                     && l.epoch > epoch
                     && l.epoch > floor
                 {

@@ -1,8 +1,9 @@
 //! Serialized command admission, canonical stepping and immutable publication history (WP-F1 §2–3). Admission checks
 //! shape, lanes and timing only; the world checks every precondition when the command executes. WP-F4: the host is
 //! generic over the flight model (production is the reference model), publishes the motion and actuation arrays, and
-//! applies the registrar's pilot transitions itself: queued apart from caller commands (so a full caller queue never
-//! starves a revocation), at the start of the next tick's stage 1, with no lane and no receipt.
+//! applies the registrar's pilot transitions itself as system commands: in the one admission-ordered queue (so stage 1
+//! keeps log order against caller commands), outside the caller capacity (so a full caller queue never starves a
+//! revocation), one per ship, with no lane and no receipt.
 use crate::records::*;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -56,13 +57,11 @@ pub(crate) struct Host<M: FlightModel = Reference> {
     pub lanes: BTreeMap<u64, Lane>,
     pub cursor: UcCursor,
     history: VecDeque<Arc<Publication>>,
-    /// Registrar pilot transitions for the next tick, by ship: `(generation, actor, epoch)`, the newest kept.
-    pilots: BTreeMap<u64, (u64, u64, u64)>,
-    /// Per ship id, the registrar's FlightControl epoch when its last incarnation was destroyed: a later incarnation
-    /// adopts only newer transitions, never the lease its predecessor held (bound sessions).
+    /// How many of `pending` are system commands (outside the caller capacity).
+    system: usize,
+    /// Per ship id, the registrar's FlightControl epoch read at the tick its last incarnation was destroyed: a later
+    /// incarnation adopts only newer transitions, never the lease its predecessor held (bound sessions).
     pub pilot_floor: BTreeMap<u64, u64>,
-    /// Destroyed ship ids whose floor the registrar has not yet reported (it was busy); their transitions wait.
-    pub floor_unknown: std::collections::BTreeSet<u64>,
 }
 
 fn word(lo: u32, hi: u32) -> u64 {
@@ -180,6 +179,12 @@ fn code(o: &Outcome) -> u32 {
     }
 }
 
+/// A system command: the host's own registrar pilot transition (sequence and request zero, never admissible from a
+/// caller).
+pub(crate) fn is_system(c: &UcCommand) -> bool {
+    c.header.kind == UC_PILOT && c.header.source_seq == 0 && c.header.request_id == 0
+}
+
 impl<M: FlightModel> Host<M> {
     /// A host over `content`; `UC_INCOMPATIBLE` when the flight model refuses it (parameter bounds).
     pub fn new(config: UcConfig, content: Arc<Content>, epoch: u64) -> Result<Self, u32> {
@@ -200,9 +205,8 @@ impl<M: FlightModel> Host<M> {
                 ..Default::default()
             },
             history: VecDeque::new(),
-            pilots: BTreeMap::new(),
+            system: 0,
             pilot_floor: BTreeMap::new(),
-            floor_unknown: Default::default(),
         };
         host.publish(0, vec![], vec![], vec![]);
         host
@@ -229,7 +233,7 @@ impl<M: FlightModel> Host<M> {
         Ok((UC_RESYNC, self.latest().clone()))
     }
     pub fn admit(&mut self, mut command: UcCommand, now: u64) -> UcAdmission {
-        let mut code = admission_code(&command, self.tick, &self.lanes, self.pending.len());
+        let mut code = admission_code(&command, self.tick, &self.lanes, self.pending.len() - self.system);
         if code == UC_ACCEPTED && !trusted_ok(&command, &self.config) {
             code = UC_BAD_COMMAND;
         }
@@ -257,13 +261,27 @@ impl<M: FlightModel> Host<M> {
         }
     }
     /// Queue a registrar pilot transition for the next tick (WP-F4 §3 "Trusted input"): `(actor or zero, epoch)` for
-    /// ship `entity`'s incarnation `generation`. One per ship, the newest epoch kept; at most one per live ship, apart
-    /// from the caller queue.
+    /// ship `entity`'s incarnation `generation`, after every command admitted so far. One per ship: a newer one
+    /// replaces a queued older one and takes its own place in the order.
     pub fn submit_pilot(&mut self, entity: u64, generation: u64, actor: u64, epoch: u64) {
-        let slot = self.pilots.entry(entity).or_insert((generation, actor, epoch));
-        if epoch >= slot.2 {
-            *slot = (generation, actor, epoch);
+        if let Some(i) = self.pending.iter().position(|c| is_system(c) && c.header.entity == entity) {
+            if self.pending[i].payload.words()[1] >= epoch {
+                return;
+            }
+            self.pending.remove(i);
+            self.system -= 1;
         }
+        let mut c = UcCommand::new(UC_PILOT, entity);
+        c.header.generation = generation;
+        c.header.target_tick = self.tick + 1;
+        c.payload = UcPayload {
+            pilot: UcPilot {
+                actor,
+                flight_epoch: epoch,
+            },
+        };
+        self.pending.push(c);
+        self.system += 1;
     }
     pub fn step(&mut self, now: u64) -> Result<(), u32> {
         let tick = self.tick.checked_add(1).ok_or(UC_INVALID)?;
@@ -271,31 +289,12 @@ impl<M: FlightModel> Host<M> {
             .into_iter()
             .partition::<Vec<_>, _>(|command| command.header.target_tick == tick);
         self.pending = later;
+        self.system = self.pending.iter().filter(|c| is_system(c)).count();
         let mut receipts = Vec::new();
         let mut events = Vec::new();
         let mut tombstones = Vec::new();
-        // Stage 1: the registrar's pilot transitions first, in ship order (events only: no lane, no receipt), then every
-        // command in admission (log) order, against the state the previous one left.
-        for (ship, (generation, actor, epoch)) in std::mem::take(&mut self.pilots) {
-            let op = Op::Pilot {
-                ship: Incarnation {
-                    entity: PersistId(ship),
-                    generation,
-                },
-                actor,
-                epoch,
-            };
-            let outcome = self.world.apply(&op, Tick(tick));
-            events.push(UcEvent {
-                code: code(&outcome),
-                seq: events.len() as u32,
-                entity: ship,
-                generation: u64::from(outcome.generation),
-                authority_epoch: 1,
-                tick,
-                ..Default::default()
-            });
-        }
+        // Stage 1: every command in admission (log) order, against the state the previous one left. A system command (a
+        // registrar pilot transition) emits its event but has no lane and no receipt.
         for command in due {
             let h = command.header;
             if self.config.mode == UC_LIVE && h.kind == UC_THRUST && expired(h.sample_ns, now) {
@@ -306,14 +305,16 @@ impl<M: FlightModel> Host<M> {
             }
             let outcome = self.world.apply(&op(&command), Tick(tick));
             let code = code(&outcome);
-            receipts.push(self.receipt(
-                h.entity,
-                h.request_id,
-                tick,
-                code,
-                u64::from(outcome.generation),
-                outcome.result,
-            ));
+            if !is_system(&command) {
+                receipts.push(self.receipt(
+                    h.entity,
+                    h.request_id,
+                    tick,
+                    code,
+                    u64::from(outcome.generation),
+                    outcome.result,
+                ));
+            }
             events.push(UcEvent {
                 code,
                 seq: events.len() as u32,
@@ -359,8 +360,10 @@ impl<M: FlightModel> Host<M> {
             return;
         }
         let tick = self.tick;
+        self.system = 0;
         let receipts = std::mem::take(&mut self.pending)
             .into_iter()
+            .filter(|c| !is_system(c))
             .map(|c| self.receipt(c.header.entity, c.header.request_id, tick, UC_CANCELLED, 0, 0))
             .collect();
         self.publish(now, receipts, vec![], vec![]);
