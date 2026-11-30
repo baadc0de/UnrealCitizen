@@ -14,8 +14,8 @@ if ($Rounds -lt 1) { throw "-Rounds must be at least 1 (got $Rounds): no launch 
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $Exe = (Resolve-Path $Exe).Path
 if (-not $OutDir) { $OutDir = "$root\out\n1b\lifetime-shipping-$(Get-Date -Format yyyyMMdd-HHmmss)" }
-if (-not [IO.Path]::IsPathRooted($OutDir)) { $OutDir = Join-Path (Get-Location).Path $OutDir }
-$OutDir = [IO.Path]::GetFullPath($OutDir)
+# Resolved as PowerShell does (relative, drive-relative or absolute, against the current location), not the process's.
+$OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 # The bootstrap (UnrealCitizen.exe) starts the game executable as its child and returns its exit code; the game's window
 # belongs to the child.
