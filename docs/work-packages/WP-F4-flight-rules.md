@@ -237,7 +237,7 @@ apply only when an entity changes frame.
 within the bound above.
 
 **Numerics of a link** (row 9).
-- Each link of the chain is applied in turn, so a chain of *n* links rounds *n* times. **Within a link** the order is:
+- Each link of the chain is applied in turn, and the following rounding sequence is applied once per link:
   1. `R_s r`, `R_s u` and `Ω_s = R_s ω_s` are each rounded to integers (row 9);
   2. the cross product uses those rounded `Ω_s` and `R_s r`, and is rounded once;
   3. the sums `p_s + R_s r` and `v_s + R_s u + Ω_s × (R_s r)` are exact.
