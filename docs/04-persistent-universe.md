@@ -1,7 +1,8 @@
 # Persistent universe — architecture and plan
 
-Status: **Phase 0 in progress** (2026-11-29). WP-N1a implements the local Rust simulation session; WP-N1b runs it in the UnrealCitizen game (`viewer/verification/WP-N1.md`); WP-N5b routes seats, doors, pads and Garage retrieval through fenced grants in the game (`viewer/verification/WP-N5.md`). Decision record: D20 in `docs/02-implementation-plan.md`. Phase 0 work
-packages: WP-N1 … WP-N7 (`docs/work-packages/`).
+Status: **Phase 0 complete; exit review signed off by the owner (2026-11-30).** WP-N1a implements the local Rust simulation session; WP-N1b runs it in the UnrealCitizen game (`viewer/verification/WP-N1.md`); WP-N5b routes seats, doors, pads and Garage retrieval through fenced grants in the game (`viewer/verification/WP-N5.md`); WP-N6b writes the simulation pack at prep and passes the Contact gate (`viewer/verification/WP-N6.md`). Decision record: D20 in `docs/02-implementation-plan.md`. Phase 0 work
+packages: WP-N1 … WP-N7 (`docs/work-packages/`). The exit review's dispositions are the Status column of §4; the owner's
+decisions are in §8.
 
 UnrealCitizen pivots from a single-player game to a **multiplayer persistent universe (PU)**. Parts of the owner's
 earlier Rust project **Orrery** (`github.com/baadc0de/orrery`, MIT, studied at commit `afc8eef`) are reused where they
@@ -165,32 +166,36 @@ Phase 0 (2026-11-29: "I accept provisional adoption of orrery assumptions", answ
 four named values carry that decision directly, the others the general acceptance. Every provisional value gets a
 final disposition (adopt, replace or defer, with the evidence) at the Phase 0 exit review (§6), signed off by the owner.
 
+**Exit review (owner sign-off 2026-11-30).** The Status column now carries each disposition. *Adopt* rests on a passed
+Phase 0 gate; *defer* names the phase and the measurement that decides the value; *replace* names its successor.
+Values a later work package changes are re-registered here by that package.
+
 | Orrery value | Where (Orrery) | Check against | Status |
 | --- | --- | --- | --- |
-| Position lattice 1 mm, `i64` per axis | `orrery_core/src/quantize.rs:14-40` | Range is ample; is 1 mm enough for gear contact and seat sockets? | provisional (named) |
-| Velocity lattice 1 mm/s | `quantize.rs:24` | Ship SCM/boost and quantum speeds from DataCore; slow docking | provisional (named) |
-| Orientation, angular rate quanta | interiors spike (yaw only) | Flight-controller angular limits; full 3-axis orientation | new design |
-| 60 Hz tick | Orrery R10 | Flight feel at the game's speeds | provisional (named) |
-| 20 Hz sends | Orrery D16 | Uplink budget; whether quantum and parked states need any rate | provisional (general) |
-| 128 m interest cells | `orrery_protocol/src/cell.rs:58` | Sized for a 1 km arena; ships cross a cell in under a second; **owner expects this to be the hardest fit** | provisional (named) |
-| 27-cell neighbourhood, 24 high-rate entities, 1–4 Hz proxies | `orrery_spatial/src/config.rs:40-46` | Interest at station, space and planet scales | provisional (general) |
-| Strong lease TTL 10 s = 600 simulation ticks at 60 Hz, expires at the start of the deadline tick | `orrery_persistd/src/lease.rs` (`LEASE_TTL_MS`), N5a `uc-rules/src/grants.rs` | Pilot disconnect during descent, pad recovery, duration of seated play | provisional (N5a) |
-| Weak competing-unpark refuse window 150 ms (9 ticks), parked strong-owner grace 3 TTLs (30 s), heartbeat 2.5 s | Orrery `lease.rs` (`CLAIM_HERD_DAMPER_MS`, `STRONG_PARK_GRACE_MS`), ADR 0007 | N5a uses non-stealable strong grants until release/expiry. Expiry permits immediate competition with a fresh fence. Contact-group authority and lease renewal need separate review. | deferred (N5a), no timer implemented for these three values |
-| Lease renewal: the holder renews (`UC_RENEW`, same fence) when 300 of the 600 TTL ticks are left (every 5 s); a denied renewal or a lease seen held elsewhere is lost; the held check reads the registrar every 30 frames and at least every 0.25 s | N5b `UCGrantSubsystem.cpp` (`uc.Grants.RenewMarginTicks`, `HeldCheckSeconds`), `uc-rules/src/grants.rs` (`Action::Renew`) | Seated play for hours, pilot disconnect during descent (a stalled client loses its seat 5–10 s later), pad and fleet holds while a ship is out, a lift held while it moves | provisional (N5b) |
-| Walking samples 20 Hz (every 3 registrar ticks) on the pose epoch; door states read back at 10 Hz | N5b `UCGrantSubsystem.cpp` (`uc.Grants.PoseEveryTicks`) | Uplink budget, registrar retention (it keeps every admission for its lifetime) | provisional (N5b) |
-| Registrar delivery delay in ticks, minimum one seal even for zero delay. Shared pending capacity 128 (N1 queue bound) | New N5a test transport, `ucsim/src/registrar.rs` | Vary delay and contention across PIE sessions | provisional (N5a) |
-| ≤ 1 Mbit/s uplink per player | Orrery P1 criterion | Minimum player connection | owner |
-| Mesh ≤ 8, interest mesh ≤ 32, field host above | Orrery D6 | Crowd cap per hub | owner |
+| Position lattice 1 mm, `i64` per axis | `orrery_core/src/quantize.rs:14-40` | Range is ample; is 1 mm enough for gear contact and seat sockets? | **adopt**: Contact gate, rounding moves a face ≤ 0.87 mm, inside 2 mm; gear contact agreed on the C2 and the pad |
+| Velocity lattice 1 mm/s | `quantize.rs:24` | Ship SCM/boost and quantum speeds from DataCore; slow docking | **adopt**, 64-bit (quantum cruise needs it, WP-N3); condition: the Phase 1 flight package tests slow docking creep (below ≈ 30 mm/s a tick advances less than half a quantum) |
+| Orientation, angular rate quanta | interiors spike (yaw only) | Flight-controller angular limits; full 3-axis orientation | new design, defined by the Phase 1 6-DOF flight package |
+| 60 Hz tick | Orrery R10 | Flight feel at the game's speeds | **adopt**: Scheduling gate; fast approach uses swept contact, quantum progress runs along a route; flight feel checked in Phase 1 |
+| 20 Hz sends | Orrery D16 | Uplink budget; whether quantum and parked states need any rate | **defer → Phase 2**: re-measured with real sockets and the uplink budget |
+| 128 m interest cells | `orrery_protocol/src/cell.rs:58` | Sized for a 1 km arena; ships cross a cell in under a second; **owner expects this to be the hardest fit** | **replace** with frame-dependent interest: 128 m membership with room, portal and pad membership in hangars and interiors; 512 m and 1,024 m trial edges for atmospheric and SCM traffic; quantum progress along the route with explicit arrival crossings; sizes measured in Phase 3 (WP-N3: a Gladius at boost crosses 128 m in 0.25 s) |
+| 27-cell neighbourhood, 24 high-rate entities, 1–4 Hz proxies | `orrery_spatial/src/config.rs:40-46` | Interest at station, space and planet scales | **defer → Phase 3**: tied to the replaced cell model; sized with the interest mesh and measured fan-out |
+| Strong lease TTL 10 s = 600 simulation ticks at 60 Hz, expires at the start of the deadline tick | `orrery_persistd/src/lease.rs` (`LEASE_TTL_MS`), N5a `uc-rules/src/grants.rs` | Pilot disconnect during descent, pad recovery, duration of seated play | **adopt for Phases 1–2**: Authority gate; re-checked in Phase 2 against pilot disconnect during descent |
+| Weak competing-unpark refuse window 150 ms (9 ticks), parked strong-owner grace 3 TTLs (30 s), heartbeat 2.5 s | Orrery `lease.rs` (`CLAIM_HERD_DAMPER_MS`, `STRONG_PARK_GRACE_MS`), ADR 0007 | N5a uses non-stealable strong grants until release/expiry. Expiry permits immediate competition with a fresh fence. Contact-group authority and lease renewal need separate review. | **defer → Phase 2** (no timer implemented for these three values) |
+| Lease renewal: the holder renews (`UC_RENEW`, same fence) when 300 of the 600 TTL ticks are left (every 5 s); a denied renewal or a lease seen held elsewhere is lost; the held check reads the registrar every 30 frames and at least every 0.25 s | N5b `UCGrantSubsystem.cpp` (`uc.Grants.RenewMarginTicks`, `HeldCheckSeconds`), `uc-rules/src/grants.rs` (`Action::Renew`) | Seated play for hours, pilot disconnect during descent (a stalled client loses its seat 5–10 s later), pad and fleet holds while a ship is out, a lift held while it moves | **adopt for Phases 1–2**: no refused renewal across the N5b runs; the 0.25 s floor fixed lease loss at ≈ 9 fps |
+| Walking samples 20 Hz (every 3 registrar ticks) on the pose epoch; door states read back at 10 Hz | N5b `UCGrantSubsystem.cpp` (`uc.Grants.PoseEveryTicks`) | Uplink budget, registrar retention (it keeps every admission for its lifetime) | **defer → Phase 1**: re-set by the Rust capsule motor package, with registrar retention |
+| Registrar delivery delay in ticks, minimum one seal even for zero delay. Shared pending capacity 128 (N1 queue bound) | New N5a test transport, `ucsim/src/registrar.rs` | Vary delay and contention across PIE sessions | **adopt for tests**; the test transport is replaced by `persistd` in Phase 2 |
+| ≤ 1 Mbit/s uplink per player | Orrery P1 criterion | Minimum player connection | owner: decided before Phase 2 brings in outside players (§8) |
+| Mesh ≤ 8, interest mesh ≤ 32, field host above | Orrery D6 | Crowd cap per hub | owner: crowd cap 32, then 128, raised only by measurement (§8) |
 | 4 hot entities, 10 diff records/s per player, 260 B | `docs/09-services-and-ops.md:317` | Replaced by the 5 s checkpoint model | replaced |
 | 4 vCPU per hot cell | `docs/09-services-and-ops.md:168` | Hub hosts relay instead of simulate | replaced |
-| Witness set K = 3, ≥ 5 non-party peers | Orrery D28 | Sparse space; sampled server replay | to review |
+| Witness set K = 3, ≥ 5 non-party peers | Orrery D28 | Sparse space; sampled server replay | **defer → Phase 3**: witnessing runs in shadow there |
 | Regolith / Skirmish craft rules | `orrery_games` | Not UnrealCitizen flight | rejected |
-| Root grid 0 (`u32`), persistent ID and absolute tick (`u64`) | `orrery_protocol/src/{grid,persist}.rs` | Frame ancestry and ID range | provisional (N1a) |
-| Rules version `u32` plus 32-byte digest, 32-byte universe seed | `orrery_protocol/src/verifiable.rs` | Rules/content negotiation and replay compatibility | provisional (N1a) |
-| Nearest quantum, ties away from zero; integer tick interval 16,666,666 ns | `orrery_core/src/{quantize,executor}.rs` | Contact precision and measured scheduler drift | provisional (N1a) |
-| ChaCha8 seeded by 32-byte keyed BLAKE3 of 8-byte entity and 8-byte tick (little-endian); 32-byte canonical BLAKE3 state hash | `orrery_core/src/{rng,ruleset}.rs` | Windows/Linux replay gate | provisional (N1a) |
+| Root grid 0 (`u32`), persistent ID and absolute tick (`u64`) | `orrery_protocol/src/{grid,persist}.rs` | Frame ancestry and ID range | **adopt**: Replay gate |
+| Rules version `u32` plus 32-byte digest, 32-byte universe seed | `orrery_protocol/src/verifiable.rs` | Rules/content negotiation and replay compatibility | **adopt**: incompatible versions and digests refused before play (Replay, Contact) |
+| Nearest quantum, ties away from zero; integer tick interval 16,666,666 ns | `orrery_core/src/{quantize,executor}.rs` | Contact precision and measured scheduler drift | **adopt**: Replay gate; drift measured in N1b |
+| ChaCha8 seeded by 32-byte keyed BLAKE3 of 8-byte entity and 8-byte tick (little-endian); 32-byte canonical BLAKE3 state hash | `orrery_core/src/{rng,ruleset}.rs` | Windows/Linux replay gate | **adopt**: Replay gate |
 | `overflow-checks = false` for canonical crates in dev and release (inherited by test and bench) | ADR 0043 (f)(1–2) | The behaviour probe in uc-core must wrap in both profiles. The toy declares overflow noncanonical. | adopted for N2 |
-| Simulation pack geometry on the 1 mm lattice, `i32` per axis (±2,147 km per frame); pose bases in parts per million | N6a `uc-pack` (the position lattice above, applied to collision vertices and poses) | N6b Contact gate: rounding moves a face ≤ 0.87 mm, which is inside the gate's 2 mm tolerance at the C2 and hangar scale (`viewer/verification/WP-N6.md`). Gear contact and seat sockets are still to be judged at the exit review. | provisional (N6b) |
+| Simulation pack geometry on the 1 mm lattice, `i32` per axis (±2,147 km per frame); pose bases in parts per million | N6a `uc-pack` (the position lattice above, applied to collision vertices and poses) | N6b Contact gate: rounding moves a face ≤ 0.87 mm, which is inside the gate's 2 mm tolerance at the C2 and hangar scale (`viewer/verification/WP-N6.md`). Gear contact agreed on the C2 and the pad. | **adopt**: Contact gate; per-frame range covers a ship, a station and a landing area, planets are frames of their own |
 | Contact gate tolerances: 2 mm on contact separation, hit-object radius and the boundary band; normal max(5°, atan(1.73 mm / h)) for a face of smallest altitude h | N6b `uc-conformance/src/gate.rs`, derived from the lattice above | Verification only, not a game rule. Registered before the first run. The boundary rule was widened once, declared in the record, to cover object-level grazes (a 1 mm band); after review every boundary case needs a witness that reproduces Unreal's contact. | adopted for the gate (N6b) |
 
 N5a reserves zero for a vacant holder, root frame, absent secondary fence and an unseen resource epoch. An
@@ -238,7 +243,13 @@ Each phase ends at a measured gate; the next is not started until it passes.
 | 4. **Contact** | Zero disagreements between Unreal and Linux on scripted contact outcomes for two real assets. **Passed** by N6b (C2 and the c2_hangar pad, `viewer/verification/WP-N6.md`) | WP-N6 |
 | 5. **Lifetime** | Repeated PIE, travel and teardown leave no cross-session state, torn views or surviving workers; the packaged half runs when the owner asks for packaging | WP-N1 |
 | 6. **Authority** | Two clients racing for a seat, a pad and a Garage retrieval give exactly one winning grant per resource and, per request, an admission receipt plus exactly one terminal outcome (granted or denied); retries return the same outcome without a second grant; all through the shared test registrar; the arbitration corpus agrees on Linux | WP-N5 |
-| **Exit review** | Each provisional value in §4 has a recorded disposition (adopt, replace, defer) with its evidence, using WP-N3's data review; the owner signs off; WP-N3's station, body and ship choice is made | Orchestrator, owner |
+| **Exit review** | Each provisional value in §4 has a recorded disposition (adopt, replace, defer) with its evidence, using WP-N3's data review; the owner signs off; WP-N3's station, body and ship choice is made. **Signed off 2026-11-30**: dispositions in §4, decisions in §8 | Orchestrator, owner |
+
+**Phase 0 result (2026-11-30).** Replay, Scheduling, Contact, Lifetime and Authority pass in the editor; Walking gave the
+documented failure verdict, so the Rust capsule motor is a Phase 1 work package. The packaged halves of Replay and
+Lifetime pass on one packaged Development build of `c2_hangar` (owner request, 2026-11-30); packaging found three
+defects (a modular-only call, rooted audio submixes at travel, loads continuing into a destroyed world), fixed in the
+same close. The Shipping half of Lifetime waits for the next Shipping package (`viewer/verification/WP-N1.md`).
 
 Phase 0 working rules (owner, 2026-11-29): the Linux side runs under WSL2 (`archlinux` distribution); prep runs freely,
 packaging only on the owner's request; synthetic planet data is acceptable in Phase 0, followed by the planet-data
@@ -254,10 +265,20 @@ does, and a scenario driver. Estimate (to calibrate with 1,000 bots): ≈ 0.55 %
 headroom on 4–6 extra machines outside the six; ≈ 9.6 M datagrams/s total; ≈ 10 % of pairs forced through relays; plus
 8–32 rendered clients and a real-NAT cohort in every test.
 
-## 8. Open owner decisions
+## 8. Owner decisions
 
-- Crowd cap per hub (plan: 32, then 128, raised only by measurement).
-- Trust model (default: invite-only until Phase 5).
+Decided at the Phase 0 exit review (owner, 2026-11-30, accepting the recommendations as proposed):
+
+- **Route and ships.** The Drake Golem from HUR-L1 Green Glade Station to Lorville on Hurston (authored pads and
+  instanced hangars, a quantum leg of ≈ 1.29 million km to the body, atmosphere, a named landing destination). The C2
+  for large-hangar clearance and the Gladius for fast local flight (WP-N3).
+- **Touchdown.** Landing on Lorville's authored pads in Phase 1, with the game-derived coarse elevation map for the
+  approach. Procedural metre-scale ground contact stays open as a later spike; no synthetic contact surface (WP-N7).
+- **Interest cells.** The single global 128 m cell is replaced by frame-dependent interest (§4).
+- **Packaging.** One packaged Development build of `c2_hangar` for the packaged halves of Replay and Lifetime.
+- **Register.** The §4 dispositions as proposed.
+- **Later defaults, confirmed.** Crowd cap per hub 32, then 128, raised only by measurement; invite-only until Phase 5.
+
+Still open:
+
 - Asset distribution, IP exposure and minimum player uplink (before Phase 2's outside players).
-- Station, body and three ships for the slice (WP-N3 proposes candidates).
-- A reconstructed or invented planet surface, only if WP-N7 finds the game's surface unreadable.
