@@ -72,12 +72,17 @@ arithmetic.
 |---|---:|---|
 | Live entities | 65,536 | `Create` denied |
 | Frame depth below the root | 16 | a create or reframe that would put any frame of the moved subtree deeper is denied |
-| Tombstones, session lifetime | 1,048,576 | `Destroy` denied (ids are never reused, so a tombstone is never evicted) |
+| Identity slots: distinct ids ever created, session lifetime | 1,048,576 | a `Create` of an id never created before is denied |
 | Lanes, session lifetime | 1,048,576 | a command on a new lane is refused at admission (`UC_FULL`) |
 | Content frames | 65,536 | the content is refused at session creation |
 
-A checkpoint's size follows from these limits and the queue capacity. It is bounded, and the bound is checked before
-decoding.
+- **Identity slots.** An id takes a slot at its first create and keeps it for the session, live or tombstoned.
+  - Destroy and re-create move the same slot between live and tombstoned, so neither is ever denied for this limit.
+    A failed placement can always be cleaned up.
+  - Tombstones are never evicted, so ids are never reused.
+- **Frames.** At most 131,073 exist: the root, 65,536 content frames and one per live ship.
+- **Checkpoint ceiling.** A checkpoint's byte ceiling is computed from the encoded row maxima of every part (§4), the
+  lane limit and the queue capacity. It is a published constant, and a restore checks it before decoding.
 
 **Registry operations.** Every operation is a command with a terminal receipt.
 - **`Create`** takes a kind, content (ships), frame, position (mm) and velocity. The id is requested or minted.
@@ -238,13 +243,16 @@ array of two goes. A receipt is correlated by `(lane, request_id)`.
 `UcCommandHeader` is unchanged (80 bytes): `size`, `version`, `kind`, `frame`, `entity`, `generation`, `frame_epoch`,
 `authority_epoch`, `source_seq`, `request_id`, `target_tick`, `sample_ns`. Then:
 
-| Record | Size | Fields (offset) |
+| Record | Size | Fields: name `C type` (offset) |
 |---|---:|---|
 | `UcCommand` | 176 | `header` (0), `payload` union of 96 bytes (80) |
-| `UcReceipt` | 56 | `size` (0), `version` (4), `code` (8), reserved `u32` (12), `lane` (16), `request_id` (24), `tick` (32), `generation` (40), `result` (48) |
-| `UcEntityView` | 192 | `size` (0), `version` (4), `kind` (8), `frame` (12), `entity` (16), `generation` (24), `membership_epoch` (32), `authority_epoch` (40), `content` `u32` (48), reserved `u32` (52), `pos_mm[3]` (56), `sub_mm[3]` (80), `vel_mm_s[3]` (104), reserved `orientation[4]` `i32` (128), reserved `angular_velocity[3]` (144), `seat_holder` (168), `seat_holder_generation` (176), `sample_tick` (184) |
-| `UcFrame` | 104 | `size` (0), `version` (4), `frame` (8), `parent` (12), `kind` (16), reserved `u32` (20), `owner` (24), `epoch` (32), `pos_mm[3]` (40), `sub_mm[3]` (64), reserved `orientation[4]` `i32` (88) |
-| `UcTombstone` | 32 | `size` (0), `version` (4), `entity` (8), `generation` (16), `tick` (24) |
+| `UcReceipt` | 56 | `size` `uint32_t` (0), `version` `uint32_t` (4), `code` `uint32_t` (8), reserved `uint32_t` (12), `lane` `uint64_t` (16), `request_id` `uint64_t` (24), `tick` `uint64_t` (32), `generation` `uint64_t` (40), `result` `uint64_t` (48) |
+| `UcEntityView` | 192 | `size` `uint32_t` (0), `version` `uint32_t` (4), `kind` `uint32_t` (8), `frame` `uint32_t` (12), `entity` `uint64_t` (16), `generation` `uint64_t` (24), `membership_epoch` `uint64_t` (32), `authority_epoch` `uint64_t` (40), `content` `uint32_t` (48), reserved `uint32_t` (52), `pos_mm[3]` `int64_t` (56), `sub_mm[3]` `int64_t` (80), `vel_mm_s[3]` `int64_t` (104), reserved `orientation[4]` `int32_t` (128), reserved `angular_velocity[3]` `int64_t` (144), `seat_holder` `uint64_t` (168), `seat_holder_generation` `uint64_t` (176), `sample_tick` `uint64_t` (184) |
+| `UcFrame` | 104 | `size` `uint32_t` (0), `version` `uint32_t` (4), `frame` `uint32_t` (8), `parent` `uint32_t` (12), `kind` `uint32_t` (16), reserved `uint32_t` (20), `owner` `uint64_t` (24), `epoch` `uint64_t` (32), `pos_mm[3]` `int64_t` (40), `sub_mm[3]` `int64_t` (64), reserved `orientation[4]` `int32_t` (88) |
+| `UcTombstone` | 32 | `size` `uint32_t` (0), `version` `uint32_t` (4), `entity` `uint64_t` (8), `generation` `uint64_t` (16), `tick` `uint64_t` (24) |
+
+**Generations on the wire** are `uint64_t`; canonical generations are `u32`. The library writes the `u32` widened. A
+command naming a generation above `u32::MAX` never matches, so it is `STALE`, or `DENIED` for a never-created target.
 
 **Command payloads.** Offsets are within the payload; every byte not listed must be zero.
 
@@ -285,11 +293,18 @@ array of two goes. A receipt is correlated by `(lane, request_id)`.
     anything else is `UC_INVALID`;
   - fields beyond the caller's size are taken as absent (zero).
 - **Outputs** (`UcPublication`, `UcStatus`, `UcSchedule`, `UcGrantView`, `UcGrantAdmission`):
-  - the caller sets `size` to a published size, or larger, before the call;
-  - the library writes `min(caller size, own size)` bytes, zero-fills the rest of the caller's size, sets `size` to
-    the bytes it wrote, and never writes past the caller's size.
-- **Publication arrays.** `UcBuffers` gives a stride per array, in bytes, at least the element's v3.0 size. The library
-  writes each element as an output record of that stride.
+  - the caller sets `size` to at least the record's v3.0 size before the call;
+  - the library writes the **largest published prefix** that fits the caller's size (complete fields only), zero-fills
+    the rest of the caller's size, and sets `size` to that prefix's length;
+  - it never writes past the caller's size.
+- **Publication arrays.**
+  - `UcBuffers` gives each array an aligned base and a stride in bytes. The stride is a multiple of 8 and at least the
+    element's v3.0 size, else `UC_INVALID`.
+  - Each element is written like an output record: the largest published prefix that fits the stride, then zeros to
+    the stride. Its own `size` field reports the prefix.
+- **Frozen in v3.** Records embedded in another keep their v3.0 footprint for the whole major, because growing them
+  would move their container's fields: `UcCursor` inside `UcPublication`, and `UcConfig` (the API table's
+  `toy_config`, before the function slots). The API table itself grows only by appending slots, as today.
 - **Optional arrays.** An optional array is used only when the caller's `UcBuffers` covers its triple **and** the
   caller's `UcPublication` covers its count. Exactly one of the two covered is `UC_INVALID`; neither means the array is
   absent, with no error.
@@ -303,7 +318,10 @@ array of two goes. A receipt is correlated by `(lane, request_id)`.
 - **Tests.**
   - **An old caller:** v3.0 `UcBuffers` and `UcPublication`, compiled as their own Rust structs. It sees no tombstones,
     and guard bytes after each output are untouched.
-  - **A new caller:** v3.1. It gets tombstones; several elements, larger strides and guard bytes.
+  - **A new caller:** v3.1. It gets tombstones, with at least two elements in every array, larger strides and guard
+    bytes. The returned `size` fields are checked.
+  - **A misaligned stride** (for example 193 for `UcEntityView`) is refused.
+  - **A batch of two commands** in one `uc_submit`, with guard bytes after the admissions.
   - **A caller newer than the library:** larger records, emulated through the library's internal size parameter.
     Zero tails are accepted; a non-zero tail is refused.
   - **Mixed coverage:** a v3.1 `UcBuffers` with a v3.0 `UcPublication` is refused.
@@ -317,8 +335,9 @@ array of two goes. A receipt is correlated by `(lane, request_id)`.
   - `uc_lane_receipt(session, lane, out)` returns the lane's latest terminal receipt, kept with the lane's duplicate
     marks and checkpointed with them.
   - With one outstanding request per lane, a client can always recover the outcome.
-  - Creates the client must be able to reconcile use a **requested id**: after a lost receipt, a baseline in which the
-    id is live at the expected generation shows the create succeeded.
+  - Creates the client must reconcile use a **requested id**, with one outstanding request per lane. After a lost
+    receipt, the lane receipt gives the outcome, and a baseline shows whether that incarnation is still live. The
+    baseline alone is not proof: a create denied for a live id leaves the id visible too.
   - Minted creates are for entities whose creator does not need to reconcile them (the debug bodies). Lane 0's latest
     receipt is still kept.
 - **Tests.** A destruction and a create receipt, each lost across history rollover and across a restore, are
@@ -333,18 +352,23 @@ array of two goes. A receipt is correlated by `(lane, request_id)`.
 - **State:**
   - the tick and the event watermark;
   - the registry encoding (§4);
-  - for each lane, in lane order: its duplicate marks and its latest terminal receipt;
+  - for each lane, in lane order: its duplicate marks and its latest terminal receipt, if it has one;
   - the pending commands as admitted, in admission order.
 - **The publication history is not checkpointed.** A restore starts a new history revision, as today, so a reader's
   cursor resyncs with a full baseline.
 - **Decoding is bounded and atomic.** The byte length and every count are checked against the limits before any
   allocation. The decoded state is validated before anything is installed:
-  - **Frames.** The graph is acyclic and within the depth limit. Every ship frame has its live ship. Frame ids lie below
+  - **Frames.** Frame 0 is the root and is its own parent. That edge is the only exemption: every other frame's parent
+    chain reaches 0 within the depth limit, without a cycle. Every ship frame has its live ship. Frame ids lie below
     the frame allocator, which lies above the content frames.
-  - **Entities.** Every member is in a live frame. Every test-seat holder is a live entity of that generation, or
-    vacant. Epochs and generations are at least 1.
-  - **Ids.** Tombstones are disjoint from live ids. The mint cursor is at least 1. Requested ids may lie anywhere,
-    above or below the cursor.
+  - **Entities.** Every member is in a live frame. Every test-seat holder is a live `Body` of the recorded generation,
+    or vacant; a checkpoint naming a `Ship` is refused. Epochs and generations are at least 1.
+  - **Ids.** Tombstones are disjoint from live ids, and together they are the identity slots, within their limit. The
+    mint cursor is at least 1. Requested ids may lie anywhere, above or below the cursor.
+  - **Lanes.**
+    - A lane's latest terminal receipt is optional: a lane whose only commands are still pending has none.
+    - When present, the receipt's lane is the lane, its request id is at most the lane's mark, and its tick is at
+      most the restored tick.
   - **Pending commands.** Each is checked structurally: target tick after the restored tick, queue limit. They are then
     admitted in their saved order against fresh temporary marks, and the resulting marks must not exceed the saved
     ones. Entity preconditions are not applied, since those belong to execution.
@@ -353,9 +377,9 @@ array of two goes. A receipt is correlated by `(lane, request_id)`.
 - A v2 checkpoint is refused (`UC_INCOMPATIBLE`), as are a mismatched seed, rules or content.
 - **Tests.**
   - A high requested id with the mint cursor at 1.
-  - Several pending commands on one lane.
-  - Each limit's boundary.
-  - Malformed graphs, holders and marks.
+  - Several pending commands on one lane, and a restore before a new lane's first execution (no receipt yet).
+  - Each limit's boundary, including identity slots through destroy, re-create and restore.
+  - Malformed graphs (a cycle away from the root), a `Ship` as a seat holder, receipts beyond their marks.
 
 **Header.** It is generated as today (`crates/ucsim/include/ucsim.h`) and staged into
 `game/Source/ThirdParty/UcSimLib/include/` by `game/scripts/build_ucsim.ps1`.
@@ -411,7 +435,8 @@ just before its tick. It cannot express early admission, pending commands or ref
   unknown targets get terminal receipts.
 - **Identity.** A collision of a requested id with a live minted id; exhaustion at each limit (from a crafted
   checkpoint); a denied create consuming nothing.
-- **Test seat.** A claim, the holder destroyed and re-created, then a delayed release by the old incarnation (denied).
+- **Test seat.** A claim, the holder destroyed and re-created, then a delayed release by the old incarnation: `STALE`
+  (its claimant generation no longer matches).
 - **Checkpoint and restore** in the middle of each case. Pending commands and a non-zero seed are included. Hashes,
   admissions, receipts, events, the watermark and lane receipts are compared with the uninterrupted run.
 
@@ -446,7 +471,12 @@ just before its tick. It cannot express early admission, pending commands or ref
   - The placement is usable only after the terminal receipt. `APPLIED` gives the generation, and the placement is
     stamped with `(id, generation)` (a new stamping path; `StampPlacementShipId` consumes an existing identity).
 - **Recovery.**
-  - A lost receipt is resolved from `uc_lane_receipt`, or from a baseline in which the id is live.
+  - Each lane has at most one outstanding request across all of the game's producers. The game serializes them.
+  - A placement is stamped, or cleaned up, only after its `(lane, request_id)` is matched to an `APPLIED` receipt.
+    The receipt comes from the publication or, if it was lost, from `uc_lane_receipt`. A baseline then confirms that
+    the returned incarnation `(id, generation)` is still live.
+  - The baseline alone is never taken as success: a create denied because its requested id was already live leaves
+    that id visible too.
   - A failed placement destroys the created entity.
   - Teardown destroys it after its members leave. A denied destroy is retried after they do.
   - No create is left live and unknown to the game.
@@ -457,7 +487,7 @@ just before its tick. It cannot express early admission, pending commands or ref
   - a real-pack Golem placed with an identity, with its seat claim through the registrar;
   - a failed placement;
   - a denied destroy and its retry;
-  - a lost receipt;
+  - a lost receipt, both an `APPLIED` and a `DENIED` for a requested id that was already live;
   - re-creation while a seat and a door are held, with delayed old-incarnation operations.
 
 ## Exit check
