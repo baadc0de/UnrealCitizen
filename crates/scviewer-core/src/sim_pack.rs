@@ -229,11 +229,22 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         let clip_apertures = std::mem::take(&mut self.clip_apertures);
         // An empty seat rests as the seat runtime presents it (SCSeatRuntime: its SeatState fragment played to Deploy when
         // the entrance skips deploying, else to Retract), at that clip's last keys.
-        let rest_clip = serde_json::to_string(&record["port_path"])
+        // The clips are chosen as the runtime chooses them (`motion::fragment_play`: the SeatState fragment only, the seat's
+        // own clips first, one option, each at the end its speed reaches).
+        let rest_tag = serde_json::to_string(&record["port_path"])
             .ok()
             .and_then(|port| self.seat_rest.get(&port))
-            .and_then(|tag| motion::clip(self.clips, owner, tag));
-        let none = motion::channels(rest_clip, &self.files, true)?;
+            .cloned();
+        let mut none = motion::Keys::new();
+        if let Some(tag) = rest_tag {
+            let binds = |c: &J| {
+                motion::channels(Some(c), &self.files, true)
+                    .is_ok_and(|keys| asset.nodes.iter().any(|n| keys.contains_key(&n.name)))
+            };
+            for (clip, last) in motion::fragment_play(self.clips, owner, "SeatState", &tag, binds) {
+                motion::layer(&mut none, motion::channels(Some(clip), &self.files, last)?);
+            }
+        }
         let base = if aperture.is_some() {
             Mount::fixed(anchor.initial())
         } else {

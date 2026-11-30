@@ -110,7 +110,15 @@ Unreal run `4fd400b923f84c188657987d51a8977a` answered all of them for the scrip
 - Six Unreal doors have no pack aperture (four modular locker doors and the two bridge component doors). Their regions
   are uncovered.
 
-The 26 uncovered queries are itemized in `compare.txt`.
+The 26 uncovered queries are itemized in `compare.txt`, one `UNCOVERED <query>: <reasons>` line each with every reason
+that applies (regenerated from this run's outputs after Terra's second review):
+
+| Reason | Queries |
+| --- | ---: |
+| The landing gear (`EntityClassDefinition.CRUS_Starlifter_C2/Landing_Gear`) wanted closed: never posed. These are `v/aperture/0/{closed,open}-face/closed/{ray,capsule,box}`. | 6 |
+| An aperture unposed in every group (no Unreal door): six of the 17 are met. `…/1216 …-011` 2, `…/1219 …-008` 2, `…/1221 …-009` 2, `…/1225 …-010` 1, `interior/5:modular_c2/222 …Breachable-001` 1, `interior/7:top_deck_c2_Add/0 …-000` 2 (`v/ramp/{closed,open}/drop/7-{0,2,5,7}/capsule`, `v/random/21`, `v/random/250`). | 10 |
+| Unreal modular locker doors with no pack aperture: `v/drop/{initial,open}/{5,7}-5/{capsule,box}` and `v/walk/{initial,open}/y/1`. Each meets two or three locker boxes, and every box is listed. The two bridge component doors meet no query. | 10 |
+| **Total** (each query has one reason class) | **26** |
 
 On the environment, every door was posed and verified by its clip state. The diagnostic box distance is large for
 three of them: the two cargo pads (4.5 m), the roof door (12 cm) and the ship elevator (7.3 cm). Their membership
@@ -158,6 +166,18 @@ differs from the pack's (parts riding their frames). All 302 pad hits on the shi
      than the launch.
    - The output must carry this run's id (`-UCContactRun`) and the record's pack digests. The comparator refuses
      outcomes whose digests differ from the script's.
+
+## Second review (Codex Terra, `out/review/n6b-terra-r2.md`)
+
+- **Empty-seat clip selection.** The lookup required neither the `SeatState` fragment nor the runtime's choice. It now
+  follows `ASCVehicle::PlayFragmentAt` (`motion::fragment_play`): the `SeatState` fragment only, a positive option
+  weight, clips binding the seat, no aliases, and the seat's own clips first. Of the options, the heaviest is taken,
+  ties by key. Each clip ends at its last keys, or its first when played backwards. Tests were written first and failed
+  first: `an_empty_seat_plays_only_its_seatstate_fragment` (competing same-tag fragments and a zero-weight option) and
+  `an_empty_seat_retracted_by_playing_backwards_rests_at_the_first_keys`. The writer output is **unchanged** for both
+  vehicles (C2 `ed09a612…`, Golem `1fa6aeb5…`), so the gate runs stand.
+- **The uncovered report.** Every uncovered query is now listed with all its reasons, and per-class totals are given
+  (table above; regression test `every_uncovered_query_is_listed_with_all_its_reasons`). The C2 report lists all 26.
 
 ## History before the review
 

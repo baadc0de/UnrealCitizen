@@ -1313,19 +1313,21 @@ pub fn compare(
     let ue: BTreeMap<&str, &UnrealOutcome> =
         unreal.outcomes.iter().map(|o| (o.id.as_str(), o)).collect();
     // A query near an aperture Unreal could not pose compares nothing (its state there is unknown).
-    let unposed: Vec<(Frame, [i64; 3], [i64; 3])> = unreal
+    let unposed: Vec<(Frame, String, [i64; 3], [i64; 3])> = unreal
         .unposed
         .iter()
         .filter_map(|u| {
             let pack = pack_of(u.frame, ship, station);
             let i = pack.apertures.iter().position(|a| a.id == u.aperture)?;
-            bounds(aperture_triangles(pack, i)).map(|(lo, hi)| (u.frame, lo, hi))
+            bounds(aperture_triangles(pack, i))
+                .map(|(lo, hi)| (u.frame, u.aperture.clone(), lo, hi))
         })
         .collect();
     let mut lines = vec![];
     let mut tally: BTreeMap<Frame, Tally> = BTreeMap::new();
     let mut boundary_ids = BTreeSet::new();
-    let mut uncovered_by: BTreeMap<String, usize> = BTreeMap::new();
+    let mut uncovered_by: BTreeMap<String, usize> = BTreeMap::new(); // reason class -> queries
+    let mut uncovered_lines: Vec<String> = vec![];
     let mut ue_support: BTreeMap<&str, Option<[f64; 3]>> = BTreeMap::new();
     for (q, r) in script.queries.iter().zip(&rules.outcomes) {
         if q.id != r.id {
@@ -1340,8 +1342,7 @@ pub fn compare(
         let ext = q.shape.extent();
         let qlo: [i64; 3] = std::array::from_fn(|k| i64::from(q.start[k].min(q.end[k])) - ext[k]);
         let qhi: [i64; 3] = std::array::from_fn(|k| i64::from(q.start[k].max(q.end[k])) + ext[k]);
-        // Per query too: the apertures its group could not pose to the query's state (no door, not reached, still
-        // mismatched after the retries).
+        // Coverage: every reason a query cannot be compared, all of them, by query.
         let meets = |frame: Frame, aperture: &str| {
             let pack = pack_of(frame, ship, station);
             pack.apertures
@@ -1350,19 +1351,52 @@ pub fn compare(
                 .and_then(|i| bounds(aperture_triangles(pack, i)))
                 .is_some_and(|(lo, hi)| (0..3).all(|k| lo[k] <= qhi[k] && hi[k] >= qlo[k]))
         };
-        if unposed
-            .iter()
-            .any(|(f, lo, hi)| *f == q.frame && (0..3).all(|k| lo[k] <= qhi[k] && hi[k] >= qlo[k]))
-            || u.unposed.iter().any(|a| meets(q.frame, a))
-            || unreal.unmatched.iter().any(|m| {
-                m.frame == q.frame
-                    && (0..3).all(|k| m.lo_mm[k] <= qhi[k] as f64 && m.hi_mm[k] >= qlo[k] as f64)
-            })
-        {
-            t.uncovered += 1;
-            for a in u.unposed.iter().filter(|a| meets(q.frame, a)) {
-                *uncovered_by.entry(a.clone()).or_default() += 1;
+        let mut reasons: Vec<String> = vec![];
+        for (f, id, lo, hi) in &unposed {
+            if *f == q.frame && (0..3).all(|k| lo[k] <= qhi[k] && hi[k] >= qlo[k]) {
+                reasons.push(format!(
+                    "aperture {id} unposed in every group (no Unreal door or clip of its own)"
+                ));
             }
+        }
+        for a in u.unposed.iter().filter(|a| meets(q.frame, a)) {
+            if unposed.iter().any(|(f, id, _, _)| *f == q.frame && id == a) {
+                continue;
+            }
+            // A clip aperture (`<frame>/<fragment>`) is only checked as presented; wanted closed, it is never posed.
+            let clip_aperture = a
+                .strip_prefix(pack.frame.as_str())
+                .is_some_and(|rest| rest.starts_with('/'));
+            if clip_aperture && !q.open.contains(a) {
+                reasons.push(format!(
+                    "clip aperture {a} wanted closed (never posed: the landing gear's closed state)"
+                ));
+            } else {
+                reasons.push(format!(
+                    "aperture {a} not established in its group (door state or clip endpoint)"
+                ));
+            }
+        }
+        for m in &unreal.unmatched {
+            if m.frame == q.frame
+                && (0..3).all(|k| m.lo_mm[k] <= qhi[k] as f64 && m.hi_mm[k] >= qlo[k] as f64)
+            {
+                reasons.push(format!(
+                    "Unreal door {} with no pack aperture (box [{:.0} {:.0} {:.0}]..[{:.0} {:.0} {:.0}] mm)",
+                    m.entity, m.lo_mm[0], m.lo_mm[1], m.lo_mm[2], m.hi_mm[0], m.hi_mm[1], m.hi_mm[2]
+                ));
+            }
+        }
+        if !reasons.is_empty() {
+            t.uncovered += 1;
+            let classes: BTreeSet<String> = reasons
+                .iter()
+                .map(|why| why.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+                .collect();
+            for class in classes {
+                *uncovered_by.entry(class).or_default() += 1;
+            }
+            uncovered_lines.push(format!("UNCOVERED {}: {}", q.id, reasons.join("; ")));
             continue;
         }
         t.compared += 1;
@@ -1592,11 +1626,10 @@ pub fn compare(
             m.frame, m.entity
         ));
     }
-    for (aperture, n) in &uncovered_by {
-        summary.push(format!(
-            "UNCOVERED {aperture} queries={n} (not posed in their group)"
-        ));
+    for (class, n) in &uncovered_by {
+        summary.push(format!("UNCOVERED-BY {class}: {n} queries"));
     }
+    summary.extend(uncovered_lines);
     summary.extend(lines);
     Ok((summary.join("\n"), pass))
 }
@@ -1970,6 +2003,28 @@ mod tests {
         let unrealf = write("u.json", text.as_bytes());
         let err = compare_files(&packf, &packf, &rulesf, &unrealf).unwrap_err();
         assert!(err.contains("another script"), "{err}");
+    }
+    #[test]
+    fn every_uncovered_query_is_listed_with_all_its_reasons() {
+        // Review r2: the report names each uncovered query and every reason, here an Unreal door with no pack aperture.
+        let (pack, rules) = graze_case(99, 2000);
+        let mut u = unreal(&rules, wall_hit(1400., [1500., 0., 0.]));
+        for entity in ["locker_a", "locker_b"] {
+            u.unmatched.push(Unmatched {
+                frame: Frame::Vehicle,
+                entity: entity.into(),
+                lo_mm: [900., -50., -50.],
+                hi_mm: [1000., 50., 50.],
+            });
+        }
+        let (report, pass) = compare(&pack, &pack, &rules, &u).unwrap();
+        assert!(!pass, "nothing compared: {report}");
+        assert!(
+            report.contains("UNCOVERED graze: Unreal door locker_a with no pack aperture")
+                && report.contains("; Unreal door locker_b with no pack aperture")
+                && report.contains("UNCOVERED-BY Unreal door: 1 queries"),
+            "{report}"
+        );
     }
     fn tempfile_dir() -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("uc-gate-{}", std::process::id()));

@@ -194,3 +194,34 @@ fn an_empty_seat_rests_as_the_seat_runtime_presents_it() {
     let top = |faces: &Vec<uc_pack::Triangle>| faces.iter().flatten().map(|v| v[2]).max().unwrap();
     assert_eq!(top(&seat.triangles), 6250);
 }
+fn seat_top(scene: &[u8]) -> i32 {
+    let glb = synthetic_glb(include_str!("fixtures/box.gltf.json"));
+    let pack = sim_pack::from_files(scene, |path| match path {
+        "box.glb" => Ok(&glb),
+        "move.json" => Ok(include_bytes!("fixtures/move.json")),
+        "drop.json" => Ok(include_bytes!("fixtures/drop.json")),
+        _ => anyhow::bail!("unexpected fixture path {path}"),
+    })
+    .unwrap();
+    pack.objects[1]
+        .triangles
+        .iter()
+        .flatten()
+        .map(|v| v[2])
+        .max()
+        .unwrap()
+}
+#[test]
+fn an_empty_seat_plays_only_its_seatstate_fragment() {
+    // Review r2: the seat runtime asks for the SeatState fragment. A clip of another fragment with the same tag (first
+    // by name) and a SeatState option of weight zero are never the empty pose.
+    assert_eq!(
+        seat_top(include_bytes!("fixtures/seat_competing.json")),
+        6250
+    );
+}
+#[test]
+fn an_empty_seat_retracted_by_playing_backwards_rests_at_the_first_keys() {
+    // The runtime plays a fragment's animation at its speed: Retract as Deploy at speed -1 ends on the first frame.
+    assert_eq!(seat_top(include_bytes!("fixtures/seat_reverse.json")), 5250);
+}

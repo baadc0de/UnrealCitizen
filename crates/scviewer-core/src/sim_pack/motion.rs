@@ -48,6 +48,95 @@ pub(super) fn fragment_names(clips: &[J], fragment: &str, tag: &str) -> Vec<Stri
 /// Channels by exact source node name: the game binds a bone by the CRC of its case-sensitive name
 /// (`FSCClipSampling::BoneHash`), so "body" never receives "Body". A name may carry one variant per source skeleton.
 pub(super) type Keys = BTreeMap<String, Vec<Key>>;
+/// The clips the runtime plays for one fragment and tag on one instance (`ASCVehicle::PlayFragmentAt`): fragments named
+/// `fragment` that carry `tag` (in tags or fragment tags) with a positive option weight, on clips that bind the instance,
+/// never an alias (a fragment naming another existing clip's animation); only the instance's own clips when it has any.
+/// The candidates group into options (`guid`, else the fragment itself); the runtime draws one by weight from an
+/// actor-local stream, which a pack cannot reproduce, so the heaviest option is taken (ties by key, the runtime's sort
+/// order). Each clip comes with whether it ends on its last keys (speed >= 0) or its first (played backwards).
+pub(super) fn fragment_play<'a>(
+    clips: &'a [J],
+    owner: &str,
+    fragment: &str,
+    tag: &str,
+    binds: impl Fn(&J) -> bool,
+) -> Vec<(&'a J, bool)> {
+    let own_path = |p: &str| {
+        let p = p.replace('\\', "/");
+        match p.get(..5) {
+            Some(prefix) if prefix.eq_ignore_ascii_case("Data/") => p[5..].to_ascii_lowercase(),
+            _ => p.to_ascii_lowercase(),
+        }
+    };
+    let target = own_path(owner);
+    let names: Vec<&str> = clips.iter().filter_map(name).collect();
+    fn animations(f: &J) -> Vec<&str> {
+        arr(&f["animations"])
+            .iter()
+            .filter_map(|a| a["name"].as_str())
+            .collect()
+    }
+    let matches = |c: &J, f: &J| {
+        let tagged = arr(&f["frag_tags"])
+            .iter()
+            .chain(arr(&f["tags"]))
+            .any(|v| v.as_str() == Some(tag));
+        let alias = name(c).is_some_and(|n| {
+            let anims = animations(f);
+            !anims.contains(&n) && anims.iter().any(|a| names.contains(a))
+        });
+        f["fragment"].as_str() == Some(fragment)
+            && f["option_weight"].as_f64().unwrap_or(1.) > 0.
+            && tagged
+            && !alias
+    };
+    let candidates: Vec<(&J, &J)> = clips
+        .iter()
+        .filter(|c| binds(c))
+        .flat_map(|c| {
+            arr(&c["fragments"])
+                .iter()
+                .filter(|f| matches(c, f))
+                .map(move |f| (c, f))
+        })
+        .collect();
+    let own = |c: &J| {
+        !target.is_empty()
+            && c["owner_entity"]
+                .as_str()
+                .is_some_and(|o| own_path(o) == target)
+    };
+    let only_own = candidates.iter().any(|(c, _)| own(c));
+    type Played<'c> = Vec<(&'c J, bool)>;
+    let mut options: BTreeMap<String, (f64, Played<'a>)> = BTreeMap::new();
+    for (c, f) in candidates.into_iter().filter(|(c, _)| !only_own || own(c)) {
+        let key = f["guid"]
+            .as_str()
+            .filter(|g| !g.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| f.to_string());
+        let speed = arr(&f["animations"])
+            .iter()
+            .find(|a| a["name"].as_str() == name(c))
+            .and_then(|a| a["speed"].as_f64())
+            .unwrap_or(1.);
+        let entry = options
+            .entry(key)
+            .or_insert((f["option_weight"].as_f64().unwrap_or(1.), vec![]));
+        entry.1.push((c, speed >= 0.));
+    }
+    options
+        .into_iter()
+        .fold(
+            None::<(f64, Vec<(&J, bool)>)>,
+            |best, (_, (w, clips))| match best {
+                Some((bw, _)) if bw >= w => best,
+                _ => Some((w, clips)),
+            },
+        )
+        .map(|(_, clips)| clips)
+        .unwrap_or_default()
+}
 /// A later clip layer over an earlier one: each channel the top layer keys replaces the same channel below (per source
 /// skeleton).
 pub(super) fn layer(base: &mut Keys, top: Keys) {
