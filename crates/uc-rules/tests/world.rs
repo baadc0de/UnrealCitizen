@@ -110,18 +110,41 @@ fn bundle(vehicles: &[&str]) -> Bundle {
     Bundle {
         sections: vehicles
             .iter()
-            .map(|id| uc_pack::Section {
-                id: (*id).into(),
-                body: Section::Vehicle(pack(id)),
+            .flat_map(|id| {
+                [
+                    uc_pack::Section {
+                        id: (*id).into(),
+                        body: Section::Vehicle(pack(id)),
+                    },
+                    uc_pack::Section {
+                        id: (*id).into(),
+                        body: Section::Flight(flight()),
+                    },
+                ]
             })
             .collect(),
+    }
+}
+/// Vehicle sections only, without their flight sections.
+fn bare(vehicles: &[&str]) -> Bundle {
+    let mut b = bundle(vehicles);
+    b.sections.retain(|s| s.body.kind() == SectionKind::Vehicle);
+    b
+}
+/// Stage 1 at tick 0 (these tests do not depend on the tick).
+trait ApplyNow {
+    fn apply0(&mut self, op: &Op) -> Outcome;
+}
+impl ApplyNow for World {
+    fn apply0(&mut self, op: &Op) -> Outcome {
+        self.apply(op, Tick(0))
     }
 }
 fn content(vehicles: &[&str]) -> Arc<Content> {
     Arc::new(Content::new(bundle(vehicles), [7; 32], &Requirements::rules(), vec![]).unwrap())
 }
 fn world() -> World {
-    World::new(content(&["a", "b", "c"]), UniverseSeed([3; 32]))
+    World::new(content(&["a", "b", "c"]), UniverseSeed([3; 32])).unwrap()
 }
 fn create(id: Option<u64>, kind: Kind, frame: u32, content: u32) -> Op {
     Op::Create(Create {
@@ -131,6 +154,7 @@ fn create(id: Option<u64>, kind: Kind, frame: u32, content: u32) -> Op {
         content,
         pos_mm: [0; 3],
         vel_mm_s: [0; 3],
+        orientation: [0; 4],
     })
 }
 fn fence(w: &World, id: u64) -> Fence {
@@ -154,10 +178,10 @@ fn applied(o: Outcome) -> Outcome {
 fn ordinals_name_vehicle_assets_first_to_last() {
     let mut w = world();
     for ordinal in 0..3 {
-        applied(w.apply(&create(None, Kind::Ship, 0, ordinal)));
+        applied(w.apply0(&create(None, Kind::Ship, 0, ordinal)));
     }
-    assert_eq!(w.apply(&create(None, Kind::Ship, 0, 3)).code, Code::Denied);
-    assert_eq!(w.apply(&create(None, Kind::Body, 0, 1)).code, Code::Denied);
+    assert_eq!(w.apply0(&create(None, Kind::Ship, 0, 3)).code, Code::Denied);
+    assert_eq!(w.apply0(&create(None, Kind::Body, 0, 1)).code, Code::Denied);
     assert_eq!(w.content().vehicle_id(2), Some("c"));
 }
 
@@ -172,12 +196,12 @@ fn required_sections_are_checked_by_asset_and_schema() {
         session: vec![],
     };
     // Both assets with their flight section: accepted.
-    let mut b = bundle(&["a", "b"]);
+    let mut b = bare(&["a", "b"]);
     b.sections.push(flight_for("a"));
     b.sections.push(flight_for("b"));
     assert!(Content::new(b.clone(), [0; 32], &needs_flight, vec![]).is_ok());
     // A missing companion.
-    let mut missing = bundle(&["a", "b"]);
+    let mut missing = bare(&["a", "b"]);
     missing.sections.push(flight_for("a"));
     assert!(Content::new(missing, [0; 32], &needs_flight, vec![]).unwrap_err().contains("ship asset b"));
     // A companion at another schema than required.
@@ -187,15 +211,18 @@ fn required_sections_are_checked_by_asset_and_schema() {
     };
     assert!(Content::new(b.clone(), [0; 32], &schema2, vec![]).is_err());
     // An orphan: a flight section for an asset with no vehicle section.
-    let mut orphan = bundle(&["a"]);
+    let mut orphan = bare(&["a"]);
     orphan.sections.push(flight_for("z"));
-    assert!(Content::new(orphan, [0; 32], &Requirements::rules(), vec![]).unwrap_err().contains("no vehicle"));
+    let none = Requirements { ship: vec![], session: vec![] };
+    assert!(Content::new(orphan, [0; 32], &none, vec![]).unwrap_err().contains("no vehicle"));
+    // The production rules require each ship's flight section (WP-F4 §1).
+    assert!(Content::new(bare(&["a"]), [0; 32], &Requirements::rules(), vec![]).unwrap_err().contains("flight"));
     // A session-level requirement.
     let session = Requirements {
         ship: vec![],
         session: vec![(SectionKind::Environment, 1)],
     };
-    assert!(Content::new(bundle(&["a"]), [0; 32], &session, vec![]).is_err());
+    assert!(Content::new(bare(&["a"]), [0; 32], &session, vec![]).is_err());
     // A reordered bundle is other content: the ordinals follow its order.
     let reordered = Content::new(bundle(&["b", "a"]), [1; 32], &Requirements::rules(), vec![]).unwrap();
     assert_eq!(reordered.vehicle_id(0), Some("b"));
@@ -207,33 +234,33 @@ fn depth_is_limited_for_the_whole_moved_subtree() {
     // A chain of 16 nested ships: each ship's own frame is one level deeper.
     let mut frame = 0;
     for id in 1..=limits::DEPTH as u64 {
-        applied(w.apply(&create(Some(id), Kind::Ship, frame, 0)));
+        applied(w.apply0(&create(Some(id), Kind::Ship, frame, 0)));
         frame = ship_frame(&w, id);
     }
     // A 17th ship would put its frame below the limit; a body there is fine.
-    assert_eq!(w.apply(&create(Some(99), Kind::Ship, frame, 0)).code, Code::Denied);
-    applied(w.apply(&create(Some(98), Kind::Body, frame, 0)));
+    assert_eq!(w.apply0(&create(Some(99), Kind::Ship, frame, 0)).code, Code::Denied);
+    applied(w.apply0(&create(Some(98), Kind::Body, frame, 0)));
     // Ship 2's frame is at depth 2 with 14 levels below it. One level deeper (into ship 50's frame, at depth 2) is
     // denied; up into the root it is allowed.
-    applied(w.apply(&create(Some(50), Kind::Ship, ship_frame(&w, 1), 0)));
+    applied(w.apply0(&create(Some(50), Kind::Ship, ship_frame(&w, 1), 0)));
     let deep = ship_frame(&w, 50);
-    assert_eq!(w.apply(&Op::Reframe(fence(&w, 2), deep)).code, Code::Denied);
-    applied(w.apply(&Op::Reframe(fence(&w, 2), 0)));
+    assert_eq!(w.apply0(&Op::Reframe(fence(&w, 2), deep)).code, Code::Denied);
+    applied(w.apply0(&Op::Reframe(fence(&w, 2), 0)));
     // A cycle: ship 3 (now under 2) into the frame of 5, which lies under 3.
-    assert_eq!(w.apply(&Op::Reframe(fence(&w, 3), ship_frame(&w, 5))).code, Code::Denied);
+    assert_eq!(w.apply0(&Op::Reframe(fence(&w, 3), ship_frame(&w, 5))).code, Code::Denied);
 }
 
 #[test]
 fn live_limit_and_churn_beyond_it() {
     let mut w = world();
     for _ in 0..limits::LIVE {
-        applied(w.apply(&create(None, Kind::Body, 0, 0)));
+        applied(w.apply0(&create(None, Kind::Body, 0, 0)));
     }
-    assert_eq!(w.apply(&create(None, Kind::Body, 0, 0)).code, Code::Denied);
+    assert_eq!(w.apply0(&create(None, Kind::Body, 0, 0)).code, Code::Denied);
     // Churn: destroy and create again, well past the live limit in total creations.
     for id in 1..=10_000u64 {
-        applied(w.apply(&Op::Destroy(fence(&w, id))));
-        applied(w.apply(&create(None, Kind::Body, 0, 0)));
+        applied(w.apply0(&Op::Destroy(fence(&w, id))));
+        applied(w.apply0(&create(None, Kind::Body, 0, 0)));
     }
     assert_eq!(w.entities().len(), limits::LIVE);
     assert_eq!(w.registry().tombstones.len(), 10_000);
@@ -244,8 +271,8 @@ fn exhaustion_denies_without_wrapping_or_consuming() {
     // Crafted registries, restored through the validated path.
     let base = {
         let mut w = world();
-        applied(w.apply(&create(Some(5), Kind::Ship, 0, 0)));
-        applied(w.apply(&Op::Destroy(fence(&w, 5))));
+        applied(w.apply0(&create(Some(5), Kind::Ship, 0, 0)));
+        applied(w.apply0(&Op::Destroy(fence(&w, 5))));
         w.encode()
     };
     let decoded = encoding::decode(&base).unwrap();
@@ -255,21 +282,21 @@ fn exhaustion_denies_without_wrapping_or_consuming() {
         registry.next_frame = next_frame;
         registry.tombstones.insert(PersistId(5), tomb_gen);
         let bytes = encoding::encode(&registry, decoded.entities.iter());
-        World::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), &bytes).unwrap()
+        <World>::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), &bytes).unwrap()
     };
     // The mint cursor at its end: no id is minted, and the cursor does not move.
     let mut w = rewrite(u64::MAX, 2, 1);
-    assert_eq!(w.apply(&create(None, Kind::Body, 0, 0)).code, Code::Denied);
+    assert_eq!(w.apply0(&create(None, Kind::Body, 0, 0)).code, Code::Denied);
     assert_eq!(w.registry().mint, u64::MAX);
-    applied(w.apply(&create(Some(77), Kind::Body, 0, 0)));
+    applied(w.apply0(&create(Some(77), Kind::Body, 0, 0)));
     // A generation at its end: the id cannot be re-created.
     let mut w = rewrite(1, 2, u32::MAX);
-    assert_eq!(w.apply(&create(Some(5), Kind::Ship, 0, 0)).code, Code::Denied);
+    assert_eq!(w.apply0(&create(Some(5), Kind::Ship, 0, 0)).code, Code::Denied);
     assert!(w.registry().tombstones.contains_key(&PersistId(5)));
     // The frame allocator at its end: no ship, but a body.
     let mut w = rewrite(1, u32::MAX, 1);
-    assert_eq!(w.apply(&create(Some(6), Kind::Ship, 0, 0)).code, Code::Denied);
-    applied(w.apply(&create(Some(6), Kind::Body, 0, 0)));
+    assert_eq!(w.apply0(&create(Some(6), Kind::Ship, 0, 0)).code, Code::Denied);
+    applied(w.apply0(&create(Some(6), Kind::Body, 0, 0)));
 }
 
 #[test]
@@ -284,32 +311,32 @@ fn identity_slots_survive_destroy_recreate_and_restore() {
         }
         encoding::encode(&registry, decoded.entities.iter())
     };
-    w = World::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), &crafted).unwrap();
-    applied(w.apply(&create(Some(1), Kind::Body, 0, 0)));
-    applied(w.apply(&create(Some(2), Kind::Body, 0, 0)));
+    w = <World>::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), &crafted).unwrap();
+    applied(w.apply0(&create(Some(1), Kind::Body, 0, 0)));
+    applied(w.apply0(&create(Some(2), Kind::Body, 0, 0)));
     // Every slot is taken: a new id is denied; a tombstoned one can come back; destroy is never denied.
-    assert_eq!(w.apply(&create(Some(3), Kind::Body, 0, 0)).code, Code::Denied);
-    applied(w.apply(&create(Some(1_000_000), Kind::Body, 0, 0)));
-    applied(w.apply(&Op::Destroy(fence(&w, 1))));
-    applied(w.apply(&create(Some(1), Kind::Body, 0, 0)));
-    let again = World::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), &w.encode()).unwrap();
+    assert_eq!(w.apply0(&create(Some(3), Kind::Body, 0, 0)).code, Code::Denied);
+    applied(w.apply0(&create(Some(1_000_000), Kind::Body, 0, 0)));
+    applied(w.apply0(&Op::Destroy(fence(&w, 1))));
+    applied(w.apply0(&create(Some(1), Kind::Body, 0, 0)));
+    let again = <World>::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), &w.encode()).unwrap();
     assert_eq!(again.state_hash(), w.state_hash());
 }
 
 #[test]
 fn restore_refuses_malformed_registries() {
     let mut w = world();
-    applied(w.apply(&create(Some(1), Kind::Ship, 0, 0)));
-    applied(w.apply(&create(Some(2), Kind::Ship, ship_frame(&w, 1), 0)));
-    applied(w.apply(&create(Some(3), Kind::Body, 0, 0)));
-    let claim = w.apply(&Op::Claim {
+    applied(w.apply0(&create(Some(1), Kind::Ship, 0, 0)));
+    applied(w.apply0(&create(Some(2), Kind::Ship, ship_frame(&w, 1), 0)));
+    applied(w.apply0(&create(Some(3), Kind::Body, 0, 0)));
+    let claim = w.apply0(&Op::Claim {
         claimant: fence(&w, 3),
         ship: PersistId(1),
         ship_generation: 1,
     });
     assert_eq!(claim.code, Code::Granted);
     let good = w.encode();
-    let restore = |bytes: &[u8]| World::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), bytes);
+    let restore = |bytes: &[u8]| <World>::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), bytes);
     assert_eq!(restore(&good).unwrap().state_hash(), w.state_hash());
     let decoded = || encoding::decode(&good).unwrap();
     // A cycle away from the root: ship 1's frame parented under ship 2's.
@@ -354,7 +381,7 @@ fn restore_refuses_malformed_registries() {
         )
         .unwrap(),
     );
-    assert!(World::restore(framed, UniverseSeed([3; 32]), &good).is_err());
+    assert!(<World>::restore(framed, UniverseSeed([3; 32]), &good).is_err());
     // Trailing bytes.
     let mut long = good.clone();
     long.push(0);
@@ -383,9 +410,9 @@ fn content_frames_carry_their_translation_through_a_reframe() {
         )
         .unwrap(),
     );
-    let mut w = World::new(framed, UniverseSeed([0; 32]));
-    applied(w.apply(&create(Some(1), Kind::Body, 0, 0)));
-    applied(w.apply(&Op::Reframe(fence(&w, 1), 2)));
+    let mut w: World = World::new(framed, UniverseSeed([0; 32])).unwrap();
+    applied(w.apply0(&create(Some(1), Kind::Body, 0, 0)));
+    applied(w.apply0(&Op::Reframe(fence(&w, 1), 2)));
     assert_eq!(uc_rules::position::mm(w.entities()[&PersistId(1)].pos), [-1000, 250, 0]);
     w.advance(Tick(1));
     // Content frames may not repeat, skip their parent or nest too deep.
@@ -405,17 +432,18 @@ fn content_frames_carry_their_translation_through_a_reframe() {
 #[test]
 fn canonical_encoding_golden_bytes() {
     let mut w = world();
-    applied(w.apply(&Op::Create(Create {
+    applied(w.apply0(&Op::Create(Create {
         id: Some(PersistId(9)),
         kind: Kind::Ship,
         frame: 0,
         content: 1,
         pos_mm: [-1, 2, 3],
         vel_mm_s: [30, 0, -1],
+        orientation: [0; 4],
     })));
-    applied(w.apply(&create(None, Kind::Body, ship_frame(&w, 9), 0)));
-    applied(w.apply(&create(Some(4), Kind::Body, 0, 0)));
-    applied(w.apply(&Op::Destroy(fence(&w, 4))));
+    applied(w.apply0(&create(None, Kind::Body, ship_frame(&w, 9), 0)));
+    applied(w.apply0(&create(Some(4), Kind::Body, 0, 0)));
+    applied(w.apply0(&Op::Destroy(fence(&w, 4))));
     w.advance(Tick(1));
     let bytes = w.encode();
     // The golden bytes, written from the specification (docs/04-persistent-universe.md §3), not from the encoder.
@@ -424,7 +452,7 @@ fn canonical_encoding_golden_bytes() {
         out.extend(body);
     }
     let cat = |fields: &[&[u8]]| fields.concat();
-    let mut golden = 1u32.to_le_bytes().to_vec();
+    let mut golden = 2u32.to_le_bytes().to_vec();
     // Counters: the mint cursor (one id minted) and the frame allocator (one ship frame given).
     part(&mut golden, cat(&[&2u64.to_le_bytes(), &2u32.to_le_bytes()]));
     // Tombstones: id 4 at generation 1.
@@ -439,26 +467,40 @@ fn canonical_encoding_golden_bytes() {
             &1u32.to_le_bytes(), &0u32.to_le_bytes(), &2u32.to_le_bytes(), &9u64.to_le_bytes(), &1u64.to_le_bytes(), &zero3,
         ]),
     );
-    // Entities in id order: body 1 (minted, aboard frame 1), then ship 9 after one tick: (-60, 120, 180) sixtieths
-    // moved by (30, 0, -1).
+    // Entities in id order: body 1 (minted, aboard frame 1, at rest, identity), then ship 9 after one tick of the
+    // reference model with no demand (SCM, target zero): (-1, 2, 3) mm at (30, 0, -1) mm/s. Its -X limit (row 1,
+    // retro only) brakes X to zero in one tick; it has no Z thrust, so Z keeps -1 mm/s; the position then moves by the
+    // new velocity.
     let i128s = |v: [i128; 3]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
     let i64s = |v: [i64; 3]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let i32s = |v: &[i32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let identity = i32s(&[0, 0, 0, 1 << 30]);
+    let (s, v) = (3_600_000i128, 60_000i64);
+    let a_neg_x = (1_305_000_000i128 * 1_000_000 * 2 + 69_217_000) / (2 * 69_217_000);
+    let applied_x = (-30 * i128::from(v) * 1_000_000 / a_neg_x) as i32;
     part(
         &mut golden,
         cat(&[
             &2u32.to_le_bytes(),
             &1u64.to_le_bytes(), &1u32.to_le_bytes(), &2u32.to_le_bytes(), &0u32.to_le_bytes(), &1u32.to_le_bytes(),
-            &1u64.to_le_bytes(), &i128s([0, 0, 0]), &i64s([0, 0, 0]),
+            &1u64.to_le_bytes(), &i128s([0, 0, 0]), &i64s([0, 0, 0]), &identity, &i64s([0, 0, 0]),
             &9u64.to_le_bytes(), &1u32.to_le_bytes(), &1u32.to_le_bytes(), &1u32.to_le_bytes(), &0u32.to_le_bytes(),
-            &1u64.to_le_bytes(), &i128s([-30, 120, 179]), &i64s([30, 0, -1]),
-            &1u32.to_le_bytes(), &0u64.to_le_bytes(), &0u32.to_le_bytes(), &0u32.to_le_bytes(), &0u32.to_le_bytes(),
+            &1u64.to_le_bytes(), &i128s([-s, 2 * s, 3 * s - i128::from(v)]), &i64s([0, 0, -v]), &identity,
+            &i64s([0, 0, 0]),
+            // Ship part: frame 1, vacant seat, vacant pilot at epoch 0, no latched demand.
+            &1u32.to_le_bytes(), &0u64.to_le_bytes(), &0u32.to_le_bytes(), &0u64.to_le_bytes(), &0u64.to_le_bytes(),
+            &0u32.to_le_bytes(),
+            // Actuation: SCM, nothing demanded, X braking at its -X limit's fraction.
+            &0u32.to_le_bytes(), &i32s(&[0; 6]), &i32s(&[applied_x, 0, 0, 0, 0, 0]),
+            // The reference model's tag and its empty state.
+            &0x5245_4601u32.to_le_bytes(), &0u32.to_le_bytes(),
         ]),
     );
     assert_eq!(bytes, golden, "the registry encoding differs from its specification");
-    assert_eq!(bytes.len(), 4 + 20 + 24 + 164 + 244);
+    assert_eq!(bytes.len(), 4 + 20 + 24 + 164 + 396);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "72c6ee1071ae7ae4eb8b5bbea4fe7d28b111589a4515cbf92beb9800eaefe51f"
+        "85514ca77fb046c83bfd5c42a3b7f74455c504ff36f6160559b553f24c1d3e7a"
     );
 }
 
@@ -467,9 +509,9 @@ fn canonical_encoding_golden_bytes() {
 fn a_change_names_its_part() {
     let base = {
         let mut w = world();
-        applied(w.apply(&create(Some(1), Kind::Ship, 0, 0)));
-        applied(w.apply(&create(Some(2), Kind::Body, 0, 0)));
-        applied(w.apply(&Op::Destroy(fence(&w, 2))));
+        applied(w.apply0(&create(Some(1), Kind::Ship, 0, 0)));
+        applied(w.apply0(&create(Some(2), Kind::Body, 0, 0)));
+        applied(w.apply0(&Op::Destroy(fence(&w, 2))));
         w
     };
     let before = encoding::part_hashes(&base.encode()).unwrap();
@@ -502,22 +544,24 @@ fn a_change_names_its_part() {
 fn step_cost_with_1000_entities() {
     let mut w = world();
     for i in 0..500u64 {
-        applied(w.apply(&Op::Create(Create {
+        applied(w.apply0(&Op::Create(Create {
             id: Some(PersistId(1 + 2 * i)),
             kind: Kind::Ship,
             frame: 0,
             content: 0,
             pos_mm: [i as i64 * 1000, 0, 0],
             vel_mm_s: [90, -45, 7],
+            orientation: [0; 4],
         })));
         let frame = ship_frame(&w, 1 + 2 * i);
-        applied(w.apply(&Op::Create(Create {
+        applied(w.apply0(&Op::Create(Create {
             id: Some(PersistId(2 + 2 * i)),
             kind: Kind::Body,
             frame,
             content: 0,
             pos_mm: [0, 500, 0],
             vel_mm_s: [-3, 1, 0],
+            orientation: [0; 4],
         })));
     }
     let ticks = 2_000u64;

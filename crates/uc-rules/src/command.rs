@@ -1,5 +1,6 @@
 //! Commands of the tick's first stage and their terminal outcomes (WP-F1 §2). Admission (the host) checks only shape,
 //! duplicates and timing; every precondition here is checked when the command executes.
+use crate::flight::Demand;
 use crate::registry::Kind;
 use uc_protocol::PersistId;
 
@@ -22,6 +23,15 @@ pub struct Create {
     pub content: u32,
     pub pos_mm: [i64; 3],
     pub vel_mm_s: [i64; 3],
+    /// `(x, y, z, w)`; all zeros is the identity, anything else is normalised (WP-F4 §2).
+    pub orientation: [i32; 4],
+}
+
+/// A ship incarnation: the subject of `UC_PILOT` and `UC_DEMAND` (its frame and membership are not fenced).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Incarnation {
+    pub entity: PersistId,
+    pub generation: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +49,20 @@ pub enum Op {
         claimant: Fence,
         ship: PersistId,
         ship_generation: u64,
+    },
+    /// The registrar's post-transition pilot state (WP-F4 §3): `actor` zero clears it.
+    Pilot {
+        ship: Incarnation,
+        actor: u64,
+        epoch: u64,
+    },
+    /// A pilot's demand, held for `hold` ticks.
+    Demand {
+        ship: Incarnation,
+        pilot: u64,
+        epoch: u64,
+        demand: Demand,
+        hold: u32,
     },
 }
 
