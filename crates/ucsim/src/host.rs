@@ -197,7 +197,9 @@ impl Host {
         for command in due {
             let h = command.header;
             if self.config.mode == UC_LIVE && h.kind == UC_THRUST && expired(h.sample_ns, now) {
-                receipts.push(self.receipt(h.entity, h.request_id, tick, UC_STALE, 0, 0));
+                // Expired before execution: still the subject's generation at execution, like any non-create receipt.
+                let generation = u64::from(self.world.generation_of(PersistId(h.entity)));
+                receipts.push(self.receipt(h.entity, h.request_id, tick, UC_STALE, generation, 0));
                 continue;
             }
             let outcome = self.world.apply(&op(&command));

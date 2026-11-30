@@ -74,7 +74,30 @@ fn live_expiry_uses_the_sample_clock_at_admission_and_at_apply() {
     assert_eq!(h.admit(c, c.header.sample_ns).code, UC_ACCEPTED);
     h.step(expired).unwrap();
     let p = h.latest();
-    assert_eq!(p.receipts[0].code, UC_STALE);
+    assert_eq!((p.receipts[0].code, p.receipts[0].generation), (UC_STALE, 1));
     assert!(p.events.is_empty());
     assert_eq!(p.entities[0].vel_mm_s, [60, 0, 0]);
+    // Expiry across a destroy and a re-create: the receipt names the generation at execution (2).
+    let mut destroy = UcCommand::new(UC_DESTROY, 1);
+    destroy.header.generation = 1;
+    destroy.header.frame_epoch = 1;
+    destroy.header.source_seq = 3;
+    destroy.header.request_id = 3;
+    destroy.header.target_tick = 3;
+    let mut again = create;
+    again.header.source_seq = 4;
+    again.header.request_id = 4;
+    again.header.target_tick = 3;
+    let mut late = c;
+    late.header.source_seq = 5;
+    late.header.request_id = 5;
+    late.header.target_tick = 4;
+    late.header.sample_ns = expired;
+    for command in [destroy, again, late] {
+        assert_eq!(h.admit(command, expired).code, UC_ACCEPTED);
+    }
+    h.step(expired).unwrap();
+    h.step(expired + UC_INPUT_LIFETIME_NS + 1).unwrap();
+    let p = h.latest();
+    assert_eq!((p.receipts[0].request_id, p.receipts[0].code, p.receipts[0].generation), (5, UC_STALE, 2));
 }

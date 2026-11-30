@@ -7,7 +7,7 @@ mod records;
 pub mod registrar;
 mod session;
 mod toy;
-pub use corpus::{Witness, replay_log};
+pub use corpus::{CORPUS_SEED, Witness, replay_log};
 pub use host::create_words;
 pub use records::*;
 pub use session::UcSession;
@@ -75,12 +75,28 @@ trait Sizes: Copy + Default {
     const SIZES: &'static [u32];
 }
 macro_rules! v30 {
-    ($($t:ty),*) => {$( impl Sizes for $t { const SIZES: &'static [u32] = &[size_of::<$t>() as u32]; } )*};
+    ($($t:ty = $size:expr),*) => {$(
+        impl Sizes for $t { const SIZES: &'static [u32] = &[$size]; }
+        const _: () = assert!(size_of::<$t>() == $size as usize);
+    )*};
 }
 v30!(
-    UcConfig, UcCursor, UcGrantCommand, UcSeatSpec, UcStatus, UcSchedule, UcGrantView, UcGrantAdmission,
-    UcSendSample, UcReceipt, UcFrame, UcEntityView, UcEvent, UcTombstone
+    UcConfig = UC_CONFIG_SIZE_V3_0,
+    UcCursor = UC_CURSOR_SIZE_V3_0,
+    UcGrantCommand = UC_GRANT_COMMAND_SIZE_V3_0,
+    UcSeatSpec = UC_SEAT_SPEC_SIZE_V3_0,
+    UcStatus = UC_STATUS_SIZE_V3_0,
+    UcSchedule = UC_SCHEDULE_SIZE_V3_0,
+    UcGrantView = UC_GRANT_VIEW_SIZE_V3_0,
+    UcGrantAdmission = UC_GRANT_ADMISSION_SIZE_V3_0,
+    UcSendSample = UC_SEND_SAMPLE_SIZE_V3_0,
+    UcReceipt = UC_RECEIPT_SIZE_V3_0,
+    UcFrame = UC_FRAME_SIZE_V3_0,
+    UcEntityView = UC_ENTITY_VIEW_SIZE_V3_0,
+    UcEvent = UC_EVENT_SIZE_V3_0,
+    UcTombstone = UC_TOMBSTONE_SIZE_V3_0
 );
+const _: () = assert!(UC_CHECKPOINT_MAX_BYTES as usize == checkpoint::MAX_BYTES);
 impl Sizes for UcBuffers {
     const SIZES: &'static [u32] = &[UC_BUFFERS_SIZE_V3_0, UC_BUFFERS_SIZE_V3_1];
 }
@@ -677,7 +693,7 @@ pub unsafe extern "C" fn uc_restore(session: *mut UcSession, bytes: *const u8, l
         if session_ref.shared.binding.is_some() {
             return Err(UC_UNSUPPORTED);
         }
-        if len as usize > checkpoint::MAX_BYTES {
+        if len > UC_CHECKPOINT_MAX_BYTES {
             return Err(UC_INVALID);
         }
         let replacement = checkpoint::decode(host, input(bytes, len)?, session_ref.shared.now())?;

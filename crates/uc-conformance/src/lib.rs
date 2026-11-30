@@ -140,9 +140,27 @@ pub struct Tick {
     pub entities: Vec<Entity>,
     pub admissions: Vec<Admission>,
     pub receipts: Vec<Receipt>,
+    pub events: Vec<Event>,
+    pub watermark: u64,
+    /// Every lane's marks and latest terminal receipt (`uc_lane_receipt`), hashed.
+    pub lanes_hash: String,
+    /// The registry encoding's parts, hashed one by one (counters, tombstones, frames, entities): a state difference
+    /// names its part.
+    pub parts: [String; 4],
     pub state_hash: String,
     pub receipt_hash: String,
     pub admission_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    pub code: u32,
+    pub seq: u32,
+    pub entity: Id,
+    pub generation: Id,
+    pub actor: Id,
+    pub request: Id,
 }
 
 /// The canonical entity fields, including the exact position (`floor` millimetres and sixtieths).
@@ -232,6 +250,23 @@ pub fn replay(case: &Case) -> Result<Vec<Tick>, String> {
                         code: r.code,
                     })
                     .collect(),
+                events: w
+                    .events
+                    .iter()
+                    .map(|e| Event {
+                        code: e.code,
+                        seq: e.seq,
+                        entity: Id(e.entity),
+                        generation: Id(e.generation),
+                        actor: Id(e.actor),
+                        request: Id(e.request_id),
+                    })
+                    .collect(),
+                watermark: w.watermark,
+                lanes_hash: hex(w.lanes_hash),
+                parts: uc_rules::encoding::part_hashes(&w.world.encode())
+                    .expect("the world's own encoding")
+                    .map(hex),
                 state_hash: hex(w.row.state_hash),
                 receipt_hash: hex(w.row.receipt_hash),
                 admission_hash: hex(w.row.admission_hash),

@@ -127,22 +127,29 @@ bool UUCSimSubsystem::Open()
     Scratch.Receipts.Reserve(64);
     Scratch.Events.Reserve(64);
     // The toy debug content (WP-F1): the session starts with an empty registry; its bodies and seat ship are created under
-    // requested ids 1, 2 and 3 at the first admissible tick. Each lane's first request is the create.
-    uint32 ToyCode = UC_OK;
+    // requested ids 1, 2 and 3 at the first admissible tick. Each lane's first request is the create. Whatever a busy
+    // session leaves unsubmitted goes with the next frame's batch, in order (Sample); every create is a tracked request,
+    // and one not admitted or not applied counts as a toy-content failure.
+    ToyFailures = 0;
+    int32 ToySubmitted = 0, ToyKept = 0;
     if (Session)
     {
         TArray<UcCommand> Toy = UCSim::ToyContent(NextTargetTick());
-        TArray<UcAdmission> ToyAdmissions;
-        SubmitOrdered(Toy, ToyAdmissions, ToyCode);
-        for (const UcAdmission& A : ToyAdmissions)
-            if (A.code != UC_ACCEPTED) ToyCode = A.code;
         NextId[0] = NextId[1] = 1;
+        uint32 Rc = UC_BUSY;
+        if (InjectedBusy > 0) --InjectedBusy; // tests: as if the scheduler held the session through the retries
+        else ToySubmitted = SubmitOrdered(Toy, Admissions, Rc);
+        for (int32 I = 0; I < ToySubmitted; ++I) Record(Toy[I], Admissions[I]);
+        if (Rc == UC_OK || Rc == UC_BUSY)
+            for (int32 I = ToySubmitted; I < Toy.Num(); ++I) FrameCommands.Add(Toy[I]);
+        else ToyFailures += Toy.Num() - ToySubmitted;
+        ToyKept = FrameCommands.Num();
     }
     int32 Threads = 0, SimThreads = 0;
     UCSim::CountThreads(Threads, SimThreads);
-    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION open game_instance=%s code=%s toy_content=%s live_sessions=%d threads=%d ucsim_threads=%d"),
-           *GetGameInstance()->GetName(), UCSim::CodeName(Code), UCSim::DispositionName(ToyCode == UC_OK ? UC_ACCEPTED : ToyCode), UCSim::LiveSessions(), Threads,
-           SimThreads);
+    UE_LOG(LogUCSimSession, Log,
+           TEXT("UCSIM_SESSION open game_instance=%s code=%s toy_content submitted=%d kept=%d failures=%d live_sessions=%d threads=%d ucsim_threads=%d"),
+           *GetGameInstance()->GetName(), UCSim::CodeName(Code), ToySubmitted, ToyKept, ToyFailures, UCSim::LiveSessions(), Threads, SimThreads);
     return Session.IsValid();
 }
 
@@ -160,6 +167,32 @@ void UUCSimSubsystem::Close()
     UCSim::CountThreads(Threads, SimThreads);
     UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION closed game_instance=%s epoch=%llu publications=%lld torn=%d resyncs=%d live_sessions=%d threads=%d ucsim_threads=%d"),
            *GetGameInstance()->GetName(), (unsigned long long)Epoch, (long long)PublicationCount, Torn, ResyncCount, UCSim::LiveSessions(), Threads, SimThreads);
+}
+
+FUCSimRequest* UUCSimSubsystem::Record(const UcCommand& Command, const UcAdmission& Admission)
+{
+    const UcCommandHeader& C = Command.header;
+    FUCSimRequest* Q = Requests.Add(FReqKey(C.entity, C.request_id));
+    if (!Q)
+    {
+        ++HistoryFullCount; // not reached: a slot is reserved before a command is queued or submitted
+        return nullptr;
+    }
+    Q->Kind = C.kind;
+    Q->TargetTick = C.target_tick;
+    Q->SampleNs = C.sample_ns;
+    Q->bDriver = C.kind == UC_THRUST;
+    Q->Admission = Admission.code;
+    Q->AdmittedNs = Admission.admitted_ns;
+    ++Dispositions.FindOrAdd(Admission.code);
+    if (Q->SampleNs) ToAdmission.Add((double(Q->AdmittedNs) - double(Q->SampleNs)) / 1e6);
+    if (C.kind == UC_CREATE && Admission.code != UC_ACCEPTED)
+    {
+        ++ToyFailures;
+        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_TOY_CONTENT create lane=%llu not admitted: %s"), (unsigned long long)C.entity,
+               UCSim::DispositionName(Admission.code));
+    }
+    return Q;
 }
 
 bool UUCSimSubsystem::Restart()
@@ -325,6 +358,11 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
         }
         Q->Terminal = R.code;
         Q->TerminalTick = R.tick;
+        if (Q->Kind == UC_CREATE && R.code != UC_APPLIED)
+        {
+            ++ToyFailures;
+            UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_TOY_CONTENT create lane=%llu terminal=%s"), (unsigned long long)R.lane, UCSim::DispositionName(R.code));
+        }
         Q->PublishedNs = H.published_ns;
         Q->LatchNs = uint64(LatchNs);
         ResolvedThisFrame.Add(FReqKey(R.lane, R.request_id));
@@ -346,10 +384,27 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
             if (Q.Admission == UC_ACCEPTED && Q.Terminals == 0 && Q.TargetTick <= H.tick)
             {
                 Q.Terminal = UCSim::OutcomeUnknown;
+                // A toy create's outcome is recovered from its lane's latest terminal receipt (uc_lane_receipt) when that
+                // receipt is this request's. When a later request of the lane has replaced it, the baseline decides: the
+                // toy ids are created in a fresh session by this game alone, so the id live at generation one is ours.
+                UcReceipt Lane = UCSim::Record<UcReceipt>();
+                if (Q.Kind == UC_CREATE && Session->LaneReceipt(Key.Key, Lane) == UC_OK && Lane.request_id == Key.Value) Q.Terminal = Lane.code;
+                else if (const UcEntityView* E = Q.Kind == UC_CREATE ? Scratch.Find(Key.Key) : nullptr; E && E->generation == 1)
+                {
+                    Q.Terminal = UC_APPLIED;
+                    Lane.tick = E->sample_tick;
+                }
+                else ++OutcomeUnknownCount;
                 Q.Terminals = 1;
+                Q.TerminalTick = Q.Terminal == UCSim::OutcomeUnknown ? 0 : Lane.tick;
                 Q.PublishedNs = H.published_ns;
                 Q.LatchNs = uint64(LatchNs);
-                ++OutcomeUnknownCount;
+                if (Q.Kind == UC_CREATE && Q.Terminal != UC_APPLIED)
+                {
+                    ++ToyFailures;
+                    UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_TOY_CONTENT create lane=%llu terminal=%s"), (unsigned long long)Key.Key,
+                           UCSim::DispositionName(Q.Terminal));
+                }
             }
     }
     if (bNewTick || Code == UC_RESYNC)
@@ -432,24 +487,7 @@ void UUCSimSubsystem::Sample(UWorld& World, float)
         // A busy call leaves the rest for the next frame (in this session only: Close and Open discard it), where its
         // admission says whether it is still in time.
         if (Rc == UC_BUSY) ++BusySubmits;
-        for (int32 I = 0; I < Done; ++I)
-        {
-            const UcCommandHeader& C = FrameCommands[I].header;
-            FUCSimRequest* Q = Requests.Add(FReqKey(C.entity, C.request_id));
-            if (!Q)
-            {
-                ++HistoryFullCount; // not reached: the slot was reserved when the command was queued
-                continue;
-            }
-            Q->Kind = C.kind;
-            Q->TargetTick = C.target_tick;
-            Q->SampleNs = C.sample_ns;
-            Q->bDriver = true;
-            Q->Admission = Admissions[I].code;
-            Q->AdmittedNs = Admissions[I].admitted_ns;
-            ++Dispositions.FindOrAdd(Admissions[I].code);
-            if (Q->SampleNs) ToAdmission.Add((double(Q->AdmittedNs) - double(Q->SampleNs)) / 1e6);
-        }
+        for (int32 I = 0; I < Done; ++I) Record(FrameCommands[I], Admissions[I]);
         FrameCommands.RemoveAt(0, Done);
         // Any other failure (stopped, poisoned) admits nothing now or later.
         if (Rc != UC_OK && Rc != UC_BUSY) FrameCommands.Reset();
@@ -615,6 +653,7 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
     C->SetNumberField(TEXT("history_full"), HistoryFullCount);
     C->SetNumberField(TEXT("batch_full"), BatchFull);
     C->SetNumberField(TEXT("outcome_unknown"), OutcomeUnknownCount);
+    C->SetNumberField(TEXT("toy_content_failures"), ToyFailures);
     C->SetNumberField(TEXT("requests_retained"), Requests.Num());
     C->SetNumberField(TEXT("debt_resets"), double(LastSchedule.debt_resets));
     C->SetNumberField(TEXT("sends"), double(Sends));

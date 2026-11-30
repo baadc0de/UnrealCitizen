@@ -23,9 +23,42 @@ registry encoding), §4 (register rows), `crates/ucsim/include/ucsim.h`.
 | Determinism | **Pass.** `scripts/check_determinism.ps1`: Windows equals Arch on every line (identities, both contact witnesses, every corpus and arbitration tick), exit 0, `PASS 12 cases 61 ticks`. |
 | Header | **Pass.** `game/scripts/build_ucsim.ps1 -CheckHeader`: generated and staged headers match. C `static_assert`s on every size and the layout table's offsets. |
 | Game build | **Pass.** `UnrealCitizenEditor Win64 Development`; only the pre-existing warnings (`UCGrantSubsystem.cpp:421` C4701, `SCCookLibrary.cpp` C4457). |
-| Game automation | **Pass.** `game/scripts/sim-tests.ps1 -Runs 2` (`out/f1/tests-2`): 40 tests per run (`UnrealCitizen.Sim.*`, `UnrealCitizen.Grants.*`, `SCBridge.Automation`), both runs green, exit 0. 36 sessions opened and 36 closed, `ucsim_threads=0` after every PIE Lifetime round, two clients and 40 repeated sessions. The first run found `RestartAfterBusy` still expecting the driver's first request to be request 1 of lane 1, which is now the toy create; fixed to requests 2 and 31. |
-| RPC corpus in the game | **Pass.** `game/scripts/rpc/sim-corpus.ps1` (`out/f1/corpus`): the corpus through `ucsim.dll` in the running game equals `uc-bot` on all 63 lines (identities, every corpus and arbitration tick, `PASS 12 cases 61 ticks`). The game's negative control names `case=thrust tick=2 entity=2 field=vel_mm_s`. |
+| Game automation | **Pass.** `game/scripts/sim-tests.ps1 -Runs 2` (`out/f1/tests-2`; after the code review `out/f1/tests-4`, with no `UCSIM_TOY_CONTENT` warning): 40 tests per run (`UnrealCitizen.Sim.*`, `UnrealCitizen.Grants.*`, `SCBridge.Automation`), both runs green, exit 0. 36 sessions opened and 36 closed, `ucsim_threads=0` after every PIE Lifetime round, two clients and 40 repeated sessions. The first run found `RestartAfterBusy` still expecting the driver's first request to be request 1 of lane 1, which is now the toy create; fixed to requests 2 and 31. |
+| RPC corpus in the game | **Pass.** `game/scripts/rpc/sim-corpus.ps1` (`out/f1/corpus`; after the code review `out/f1/corpus-2`): the corpus through `ucsim.dll` in the running game equals `uc-bot` on all 63 lines (identities, every corpus and arbitration tick, `PASS 12 cases 61 ticks`). The game's negative control names `case=thrust tick=2 entity=2 field=vel_mm_s`. |
 | Step cost (information) | 1,000 entities (500 ships, a body aboard each), 2,000 ticks, release: **0.076 µs** per entity-tick on Windows, **0.073 µs** on Arch. Integration only; F4 owns §2.4's 3 µs budget. |
+
+## Code review
+
+**Terra r1** (`out/review/f1-code-terra.md`, fix first). Seven findings, all fixed:
+1. **Lane receipts on restore.** A checkpoint could install a non-terminal code as a lane's latest receipt. Restore
+   now accepts only terminal codes, with their result and generation invariants. Tested: `ACCEPTED`, `FULL`, an
+   unknown code, a result on a `DENIED`, a foreign result and a generation beyond `u32`, each refused atomically.
+2. **Toy content at session open.** What a busy session leaves unsubmitted now goes with the next frame's batch, in
+   order. Every create is a tracked request. A lost create receipt is recovered with `uc_lane_receipt`. A create not
+   admitted or not applied counts as a toy-content failure, is logged (`UCSIM_TOY_CONTENT`) and is reported in the
+   metrics. `RestartAfterBusy` opens a session while busy: the three creates wait, then apply, with no failure. When a
+   later request of a toy lane has replaced the create's lane receipt (a test submits on body 2 before the first
+   latch), the baseline decides. In a fresh session only this game creates the toy ids, so the id live at generation 1
+   is the create's.
+3. **RPC ids.** An invalid id is refused, no longer read as body 1. A number must be whole and at most 2^53, larger ids
+   go as strings. `UnrealCitizen.Sim.Ids` exercises the routes' parser (`UCSimGame::EntityId`) with a high-bit id, a
+   fraction, a negative, a large number, a word and an overflow.
+4. **Expired live thrust.** Its `STALE` receipt now carries the subject's generation at execution, tested across a
+   destroy and a re-create (generation 2).
+5. **Restore witnesses.** Each witness row now also carries:
+   - the tick's events and the event watermark;
+   - a hash of every lane's marks and latest receipt;
+   - the four registry part hashes.
+
+   The corpus runs under a non-zero seed (`CORPUS_SEED`). A restore at **every boundary of every case** equals
+   uninterrupted play on all of these.
+6. **Golden bytes.** The registry encoding is pinned byte for byte, written from the specification. A change to each
+   part changes that part's hash alone. A comparison names `registry.<part>`.
+7. **Published constants.** Every record's v3.0 size and the checkpoint ceiling (`UC_CHECKPOINT_MAX_BYTES`,
+   363,354,388 bytes) are in the header, checked against `size_of` and the computed ceiling at compile time.
+
+Also found in the author's own pass: a restore accepted an extra content frame the content does not give. It is now
+refused, with a test.
 
 ## Corpus review (WP-N2: hashes reviewed with the rule change)
 

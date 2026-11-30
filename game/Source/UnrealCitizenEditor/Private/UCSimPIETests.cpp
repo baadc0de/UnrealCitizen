@@ -358,9 +358,11 @@ bool FUCSimPIERestartAfterBusyTest::RunTest(const FString&)
         if (!S) return;
         const int32 Kept = S->PendingFrameCommands();
         St->Generation = S->Generation();
-        TestEqual(TEXT("nothing recorded while busy"), S->RequestCount(), 0);
+        TestEqual(TEXT("nothing recorded while busy but the toy content's creates"), S->RequestCount(), 3);
         TestTrue(TEXT("restart"), S->Restart());
-        TestEqual(TEXT("the kept batch is discarded"), S->PendingFrameCommands(), 0);
+        // The old batch is discarded; the new session opened busy, so its toy content (three creates) waits for the next
+        // frame's batch instead of being lost (WP-F1).
+        TestEqual(TEXT("only the new session's toy content is kept"), S->PendingFrameCommands(), 3);
         TestEqual(TEXT("a new generation"), S->Generation(), St->Generation + 1);
         S->InjectBusySubmits(0);
         S->ResetMetrics();
@@ -377,6 +379,9 @@ bool FUCSimPIERestartAfterBusyTest::RunTest(const FString&)
         UUCSimSubsystem* S = SimOf(St->World.Get());
         if (!S) return;
         S->SetDriver(false);
+        const FUCSimRequest* Toy = S->FindRequest(1, 1);
+        if (TestNotNull(TEXT("the toy create, kept through the busy open"), Toy)) TestEqual(TEXT("the toy create applied"), Toy->Terminal, uint32(UC_APPLIED));
+        TestEqual(TEXT("no toy-content failure"), S->ToyContentFailures(), 0);
         const FUCSimRequest* First = S->FindRequest(1, 2); // the driver's first, after the toy content's create
         if (TestNotNull(TEXT("the new session's first request"), First))
         {

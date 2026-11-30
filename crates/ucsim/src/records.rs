@@ -82,11 +82,28 @@ pub const UC_RELEASED: u32 = 10;
 pub const UC_SUPERSEDED: u32 = 11;
 pub const UC_CANCELLED: u32 = 12;
 
-/// Published sizes of the records that may grow within v3 (WP-F1 §3, the extension rule).
+/// Published sizes of the records under the extension rule (WP-F1 §3). A record grows only by a new published size.
 pub const UC_BUFFERS_SIZE_V3_0: u32 = 72;
 pub const UC_BUFFERS_SIZE_V3_1: u32 = 88;
 pub const UC_PUBLICATION_SIZE_V3_0: u32 = 112;
 pub const UC_PUBLICATION_SIZE_V3_1: u32 = 120;
+pub const UC_STATUS_SIZE_V3_0: u32 = 72;
+pub const UC_SCHEDULE_SIZE_V3_0: u32 = 72;
+pub const UC_SEND_SAMPLE_SIZE_V3_0: u32 = 32;
+pub const UC_GRANT_COMMAND_SIZE_V3_0: u32 = 48;
+pub const UC_GRANT_ADMISSION_SIZE_V3_0: u32 = 56;
+pub const UC_GRANT_VIEW_SIZE_V3_0: u32 = 136;
+pub const UC_SEAT_SPEC_SIZE_V3_0: u32 = 32;
+pub const UC_FRAME_SIZE_V3_0: u32 = 104;
+pub const UC_ENTITY_VIEW_SIZE_V3_0: u32 = 192;
+pub const UC_RECEIPT_SIZE_V3_0: u32 = 56;
+pub const UC_EVENT_SIZE_V3_0: u32 = 64;
+pub const UC_TOMBSTONE_SIZE_V3_0: u32 = 32;
+/// Frozen for v3 (embedded in UcPublication and the API table): their only size.
+pub const UC_CURSOR_SIZE_V3_0: u32 = 32;
+pub const UC_CONFIG_SIZE_V3_0: u32 = 128;
+/// The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
+pub const UC_CHECKPOINT_MAX_BYTES: u32 = 363_354_388;
 
 /// Local session identity. Copy the bootstrap table's toy_config before changing mode or seed. Frozen for v3.
 #[repr(C)]

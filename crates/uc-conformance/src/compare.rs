@@ -68,6 +68,15 @@ pub fn compare(case: &str, expected: &[Tick], actual: &[Tick]) -> Result<(), Str
         let common = a.receipts.len().min(b.receipts.len());
         let unmatched = a.receipts.get(common).or(b.receipts.get(common));
         check(d, unmatched.map(|r| r.lane.0), "receipts.len", a.receipts.len(), b.receipts.len())?;
+        for (i, (x, y)) in a.events.iter().zip(&b.events).enumerate() {
+            check(d, Some(x.entity.0), &format!("events[{i}]"), x, y)?;
+        }
+        check(d, None, "events.len", a.events.len(), b.events.len())?;
+        check(d, None, "watermark", a.watermark, b.watermark)?;
+        check(d, None, "lanes_hash", &a.lanes_hash, &b.lanes_hash)?;
+        for (i, name) in uc_rules::encoding::PARTS.iter().enumerate() {
+            check(d, None, &format!("registry.{name}"), &a.parts[i], &b.parts[i])?;
+        }
         check(d, None, "state_hash", &a.state_hash, &b.state_hash)?;
         check(d, None, "receipt_hash", &a.receipt_hash, &b.receipt_hash)?;
         check(d, None, "admission_hash", &a.admission_hash, &b.admission_hash)?;

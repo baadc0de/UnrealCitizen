@@ -155,7 +155,11 @@ pub(crate) fn decode(old: &Host, bytes: &[u8], now: u64) -> Result<Host, u32> {
         };
         let receipt = match present {
             0 if receipt == UcReceipt { lane: id, ..Default::default() } => None,
-            1 if receipt.request_id != 0 && receipt.request_id <= request && receipt.tick <= tick => {
+            1 if receipt.request_id != 0
+                && receipt.request_id <= request
+                && receipt.tick <= tick
+                && terminal(&receipt) =>
+            {
                 Some(receipt)
             }
             _ => return Err(UC_INVALID),
@@ -222,4 +226,56 @@ pub(crate) fn decode(old: &Host, bytes: &[u8], now: u64) -> Result<Host, u32> {
     host.pending = pending;
     host.reset_history(old.cursor, now)?;
     Ok(host)
+}
+
+/// A terminal receipt as the host writes one: a terminal code; a result only for an applied create, and then the
+/// lane's own id unless the create was minted (lane 0); a generation within the canonical `u32`.
+fn terminal(r: &UcReceipt) -> bool {
+    matches!(
+        r.code,
+        UC_APPLIED | UC_GRANTED | UC_DENIED | UC_RELEASED | UC_STALE | UC_CANCELLED
+    ) && r.generation <= u64::from(u32::MAX)
+        && (r.result == 0 || (r.code == UC_APPLIED && (r.lane == 0 || r.result == r.lane)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::toy;
+
+    fn host() -> Host {
+        let mut h = Host::new(UcConfig::toy(), toy::content(), 1);
+        let mut c = UcCommand::new(UC_CREATE, 7);
+        c.header.source_seq = 1;
+        c.header.request_id = 1;
+        c.header.target_tick = 1;
+        c.payload.raw = crate::host::create_words(UC_KIND_BODY, 0, 0, [0; 3], [0; 3]);
+        assert_eq!(h.admit(c, 0).code, UC_ACCEPTED);
+        h.step(0).unwrap();
+        h
+    }
+
+    /// A lane receipt that is not terminal, or breaks the result invariants, is refused, and nothing is installed.
+    #[test]
+    fn restore_refuses_a_non_terminal_or_malformed_lane_receipt() {
+        let good = host();
+        let fresh = Host::new(UcConfig::toy(), toy::content(), 2);
+        assert!(decode(&fresh, &encode(&good), 0).is_ok());
+        let receipt = good.lanes[&7].receipt.unwrap();
+        assert_eq!((receipt.code, receipt.result, receipt.generation), (UC_APPLIED, 7, 1));
+        for bad in [
+            UcReceipt { code: UC_ACCEPTED, ..receipt },
+            UcReceipt { code: UC_FULL, ..receipt },
+            UcReceipt { code: 99, ..receipt },
+            UcReceipt { code: UC_DENIED, ..receipt },
+            UcReceipt { result: 8, ..receipt },
+            UcReceipt { generation: u64::from(u32::MAX) + 1, ..receipt },
+        ] {
+            let mut tampered = good.lanes.clone();
+            tampered.get_mut(&7).unwrap().receipt = Some(bad);
+            let mut h = host();
+            h.lanes = tampered;
+            assert_eq!(decode(&fresh, &encode(&h), 0).err(), Some(UC_INVALID), "{bad:?}");
+        }
+    }
 }

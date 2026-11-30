@@ -57,6 +57,15 @@ impl World {
     pub fn entities(&self) -> &BTreeMap<PersistId, Entity> {
         self.exec.states()
     }
+    /// An id's current generation: the live one, else its tombstone's, else zero (never created).
+    pub fn generation_of(&self, id: PersistId) -> u32 {
+        self.exec
+            .states()
+            .get(&id)
+            .map(|e| e.generation)
+            .or_else(|| self.registry.tombstones.get(&id).copied())
+            .unwrap_or(0)
+    }
     pub fn registry(&self) -> &Registry {
         &self.registry
     }
@@ -474,6 +483,10 @@ impl World {
             content,
         };
         for (&id, frame) in &world.registry.frames {
+            // Root and content frames are exactly the content's; nothing else may claim those kinds.
+            if !matches!(frame.kind, FrameKind::Ship { .. }) && fresh.registry.frames.get(&id) != Some(frame) {
+                return bad("a root or content frame the content does not give");
+            }
             if id == ROOT {
                 continue;
             }

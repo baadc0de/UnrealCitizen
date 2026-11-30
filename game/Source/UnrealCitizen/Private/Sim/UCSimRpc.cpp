@@ -3,6 +3,38 @@
 // driver, stalls and metrics, the debug view, a session restart, and the replay corpus through the DLL.
 #include "Sim/UCSimGame.h"
 #include "SCRpcExtension.h"
+#include "Dom/JsonObject.h"
+#include "Sim/UCSimSession.h"
+
+bool UCSimGame::EntityId(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, uint64 Default, uint64& Out, FString& Error)
+{
+    const TSharedPtr<FJsonValue> V = Body ? Body->TryGetField(Key) : nullptr;
+    if (!V || V->IsNull())
+    {
+        Out = Default;
+        return true;
+    }
+    if (V->Type == EJson::String)
+    {
+        if (UCSim::ParseId(V->AsString(), Out)) return true;
+        Error = FString::Printf(TEXT("%s: not a decimal id (%s)"), Key, *V->AsString());
+        return false;
+    }
+    if (V->Type == EJson::Number)
+    {
+        const double D = V->AsNumber();
+        constexpr double Exact = 9007199254740992.0; // 2^53
+        if (D >= 0 && D <= Exact && D == FMath::FloorToDouble(D))
+        {
+            Out = uint64(D);
+            return true;
+        }
+        Error = FString::Printf(TEXT("%s: a number id must be a whole number up to 2^53; send larger ids as decimal strings"), Key);
+        return false;
+    }
+    Error = FString::Printf(TEXT("%s: an id is a decimal string or a whole number"), Key);
+    return false;
+}
 
 #if SC_WITH_RPC
 #include "SCRpcJson.h"
@@ -33,16 +65,6 @@ double Num(const TSharedPtr<FJsonObject>& B, const TCHAR* Key, double Default)
     FString S;
     if (B && B->TryGetNumberField(Key, V)) return V;
     if (B && B->TryGetStringField(Key, S) && !S.IsEmpty()) return FCString::Atod(*S); // GET ?key=value
-    return Default;
-}
-/** An entity id: a decimal string (exact for every u64), else a JSON number (exact up to 2^53). */
-uint64 IdField(const TSharedPtr<FJsonObject>& B, const TCHAR* Key, uint64 Default)
-{
-    FString S;
-    uint64 V = 0;
-    if (B && B->TryGetStringField(Key, S) && UCSim::ParseId(S, V)) return V;
-    double D = 0;
-    if (B && B->TryGetNumberField(Key, D) && D >= 0) return uint64(D);
     return Default;
 }
 FString Str(const TSharedPtr<FJsonObject>& B, const TCHAR* Key, const FString& Default = FString())
@@ -76,7 +98,9 @@ public:
             if (!K) return Reply(Fail(TEXT("kind: thrust, claim or release")));
             UcAdmission A = UCSim::Record<UcAdmission>();
             uint64 Request = 0;
-            const uint64 Entity = IdField(B, TEXT("entity"), 1);
+            uint64 Entity = 0;
+            FString IdError;
+            if (!UCSimGame::EntityId(B, TEXT("entity"), 1, Entity, IdError)) return Reply(Fail(IdError));
             const uint64 Target = uint64(Num(B, TEXT("target_tick"), 0));
             const uint32 Rc = S->Submit(K, Entity, int64(Num(B, TEXT("delta"), 0)), Target, A, Request);
             if (Rc != UC_OK) return Reply(Fail(FString::Printf(TEXT("uc_submit returned %s"), UCSim::CodeName(Rc))));
@@ -95,7 +119,9 @@ public:
         Out.Add(TEXT("/sim/wait"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
             if (!S || !S->HasSession()) return Reply(Fail(TEXT("no simulation session")));
-            const uint64 Entity = IdField(B, TEXT("entity"), 1);
+            uint64 Entity = 0;
+            FString IdError;
+            if (!UCSimGame::EntityId(B, TEXT("entity"), 1, Entity, IdError)) return Reply(Fail(IdError));
             const uint64 Request = uint64(Num(B, TEXT("request"), 0));
             const uint64 Tick = uint64(Num(B, TEXT("tick"), 0));
             if (!Request && !Tick) return Reply(Fail(TEXT("request (+ entity) or tick is needed")));

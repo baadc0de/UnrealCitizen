@@ -329,6 +329,17 @@ fn restore_refuses_malformed_registries() {
     let mut d = decoded();
     d.registry.mint = 0;
     assert!(restore(&encoding::encode(&d.registry, d.entities.iter())).is_err());
+    // An extra content frame the content does not give.
+    let mut d = decoded();
+    d.registry.frames.insert(
+        999,
+        uc_rules::Frame {
+            parent: 0,
+            epoch: 1,
+            kind: uc_rules::FrameKind::Content { translation: [0; 3] },
+        },
+    );
+    assert!(restore(&encoding::encode(&d.registry, d.entities.iter())).is_err());
     // Other content frames than the content gives.
     let framed = Arc::new(
         Content::new(
@@ -407,15 +418,80 @@ fn canonical_encoding_golden_bytes() {
     applied(w.apply(&Op::Destroy(fence(&w, 4))));
     w.advance(Tick(1));
     let bytes = w.encode();
-    // Version, then each part with its length: counters 20, one tombstone 24, two frames 164, a ship and a body 244.
+    // The golden bytes, written from the specification (docs/04-persistent-universe.md §3), not from the encoder.
+    fn part(out: &mut Vec<u8>, body: Vec<u8>) {
+        out.extend((body.len() as u64).to_le_bytes());
+        out.extend(body);
+    }
+    let cat = |fields: &[&[u8]]| fields.concat();
+    let mut golden = 1u32.to_le_bytes().to_vec();
+    // Counters: the mint cursor (one id minted) and the frame allocator (one ship frame given).
+    part(&mut golden, cat(&[&2u64.to_le_bytes(), &2u32.to_le_bytes()]));
+    // Tombstones: id 4 at generation 1.
+    part(&mut golden, cat(&[&1u32.to_le_bytes(), &4u64.to_le_bytes(), &1u32.to_le_bytes()]));
+    // Frames: the root, then ship 9's frame 1.
+    let zero3 = [0u8; 48];
+    part(
+        &mut golden,
+        cat(&[
+            &2u32.to_le_bytes(),
+            &0u32.to_le_bytes(), &0u32.to_le_bytes(), &0u32.to_le_bytes(), &0u64.to_le_bytes(), &1u64.to_le_bytes(), &zero3,
+            &1u32.to_le_bytes(), &0u32.to_le_bytes(), &2u32.to_le_bytes(), &9u64.to_le_bytes(), &1u64.to_le_bytes(), &zero3,
+        ]),
+    );
+    // Entities in id order: body 1 (minted, aboard frame 1), then ship 9 after one tick: (-60, 120, 180) sixtieths
+    // moved by (30, 0, -1).
+    let i128s = |v: [i128; 3]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let i64s = |v: [i64; 3]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    part(
+        &mut golden,
+        cat(&[
+            &2u32.to_le_bytes(),
+            &1u64.to_le_bytes(), &1u32.to_le_bytes(), &2u32.to_le_bytes(), &0u32.to_le_bytes(), &1u32.to_le_bytes(),
+            &1u64.to_le_bytes(), &i128s([0, 0, 0]), &i64s([0, 0, 0]),
+            &9u64.to_le_bytes(), &1u32.to_le_bytes(), &1u32.to_le_bytes(), &1u32.to_le_bytes(), &0u32.to_le_bytes(),
+            &1u64.to_le_bytes(), &i128s([-30, 120, 179]), &i64s([30, 0, -1]),
+            &1u32.to_le_bytes(), &0u64.to_le_bytes(), &0u32.to_le_bytes(), &0u32.to_le_bytes(), &0u32.to_le_bytes(),
+        ]),
+    );
+    assert_eq!(bytes, golden, "the registry encoding differs from its specification");
     assert_eq!(bytes.len(), 4 + 20 + 24 + 164 + 244);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "72c6ee1071ae7ae4eb8b5bbea4fe7d28b111589a4515cbf92beb9800eaefe51f",
-        "the registry encoding changed; review and pin the new digest"
+        "72c6ee1071ae7ae4eb8b5bbea4fe7d28b111589a4515cbf92beb9800eaefe51f"
     );
-    let parts = encoding::part_hashes(&bytes).unwrap();
-    assert_eq!(parts.len(), encoding::PARTS.len());
+}
+
+/// Each part of the encoding has its own hash, and a change to one part changes that part's hash alone.
+#[test]
+fn a_change_names_its_part() {
+    let base = {
+        let mut w = world();
+        applied(w.apply(&create(Some(1), Kind::Ship, 0, 0)));
+        applied(w.apply(&create(Some(2), Kind::Body, 0, 0)));
+        applied(w.apply(&Op::Destroy(fence(&w, 2))));
+        w
+    };
+    let before = encoding::part_hashes(&base.encode()).unwrap();
+    let decoded = encoding::decode(&base.encode()).unwrap();
+    let changed = |edit: &dyn Fn(&mut encoding::Decoded)| {
+        let mut d = encoding::decode(&base.encode()).unwrap();
+        edit(&mut d);
+        encoding::part_hashes(&encoding::encode(&d.registry, d.entities.iter())).unwrap()
+    };
+    let cases: [(usize, Box<dyn Fn(&mut encoding::Decoded)>); 4] = [
+        (0, Box::new(|d| d.registry.mint += 1)),
+        (1, Box::new(|d| *d.registry.tombstones.get_mut(&PersistId(2)).unwrap() += 1)),
+        (2, Box::new(|d| d.registry.frames.get_mut(&1).unwrap().epoch += 1)),
+        (3, Box::new(|d| d.entities.get_mut(&PersistId(1)).unwrap().vel[0] += 1)),
+    ];
+    assert_eq!(decoded.entities.len(), 1);
+    for (index, edit) in cases {
+        let after = changed(&*edit);
+        for part in 0..4 {
+            assert_eq!(after[part] != before[part], part == index, "{} changed {}", encoding::PARTS[index], encoding::PARTS[part]);
+        }
+    }
 }
 
 /// A measurement, not a contract (WP-F1 exit check, for information; F4 owns the 3 µs budget of §2.4): stages 2–6 for

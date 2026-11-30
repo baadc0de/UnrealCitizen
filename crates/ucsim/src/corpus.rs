@@ -3,12 +3,38 @@
 //! witnesses, and every tick is stepped as the scheduler steps it.
 use crate::{UcSession, checkpoint, host::Host, records::*};
 
-/// What one tick produced, beside its `UcCorpusTick` row: the admissions submitted before it and its receipts.
+/// What one tick produced, beside its `UcCorpusTick` row: the admissions submitted before it, its receipts and events,
+/// the event watermark, the lanes' state (a hash of every lane's marks and latest receipt) and the world.
 pub struct Witness<'a> {
     pub row: UcCorpusTick,
     pub admissions: &'a [UcAdmission],
     pub receipts: &'a [UcReceipt],
+    pub events: &'a [UcEvent],
+    pub watermark: u64,
+    pub lanes_hash: [u8; 32],
     pub world: &'a uc_rules::World,
+}
+
+/// The seed every corpus session runs under: not zero, so a restore checks a real seed.
+pub const CORPUS_SEED: [u8; 32] = [0x5a; 32];
+
+fn lanes_hash(host: &Host) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    for (lane, l) in &host.lanes {
+        for x in [*lane, l.seq, l.request] {
+            hash.update(&x.to_le_bytes());
+        }
+        if let Some(r) = l.receipt {
+            hash.update(&[1]);
+            for x in [r.request_id, r.tick, r.generation, r.result] {
+                hash.update(&x.to_le_bytes());
+            }
+            hash.update(&r.code.to_le_bytes());
+        } else {
+            hash.update(&[0]);
+        }
+    }
+    *hash.finalize().as_bytes()
 }
 
 pub(crate) fn run(
@@ -48,6 +74,9 @@ pub(crate) fn run(
                 row,
                 admissions: &admissions,
                 receipts: &publication.receipts,
+                events: &publication.events,
+                watermark: publication.header.event_watermark,
+                lanes_hash: lanes_hash(host),
                 world: &host.world,
             },
         );
@@ -70,7 +99,11 @@ pub fn replay_log(
     {
         return Err(UC_INVALID);
     }
-    let session = UcSession::new(UcConfig::toy(), crate::toy::content())?;
+    let config = UcConfig {
+        seed: CORPUS_SEED,
+        ..UcConfig::toy()
+    };
+    let session = UcSession::new(config, crate::toy::content())?;
     let mut host = session.shared.lock()?;
     let mut witness = |_: &Host, w: Witness<'_>| observe(w);
     let Some(split) = restore_after else {
@@ -82,7 +115,7 @@ pub fn replay_log(
     let at = log.partition_point(|c| c.admit_after < u64::from(split));
     run(&mut host, &log[..at], split, &mut clock, &mut witness)?;
     let bytes = checkpoint::encode(&host);
-    let fresh = UcSession::new(UcConfig::toy(), crate::toy::content())?;
+    let fresh = UcSession::new(config, crate::toy::content())?;
     let mut restored = fresh.shared.lock()?;
     *restored = checkpoint::decode(&restored, &bytes, host.latest().header.published_ns)?;
     run(&mut restored, &log[at..], ticks - split, clock, witness)

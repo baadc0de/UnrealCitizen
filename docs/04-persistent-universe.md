@@ -138,7 +138,8 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
     (a create's id).
 - **Positions.** Exact, in sixtieths of a millimetre per axis, published as the floor millimetre plus the
   sub-millimetre part. Orientation and angular velocity have reserved fields until F4.
-- **Extension rule.** Records that may grow publish their sizes, as `UC_*_SIZE_V3_*` constants.
+- **Extension rule.** Every record under the rule publishes its sizes in the header (`UC_*_SIZE_V3_*`). The
+  checkpoint ceiling is published as `UC_CHECKPOINT_MAX_BYTES`.
   - Inputs accept a published size, or a larger one with a zero tail.
   - Outputs take the caller's size and receive the largest published prefix that fits.
   - Publication arrays carry aligned strides.
@@ -165,8 +166,9 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
      - for a ship, also: its own frame (`u32`), the seat holder `(id u64, generation u32)`, and the model state (tag
        `u32`, length `u32`, bytes).
 - **The state hash** is BLAKE3 over this encoding. Diagnostics hash each part on its own.
-- **Golden test.** `crates/uc-rules/tests/world.rs` (`canonical_encoding_golden_bytes`) pins one registry's encoding by
-  length and digest.
+- **Golden test.** `crates/uc-rules/tests/world.rs` (`canonical_encoding_golden_bytes`) pins one registry's encoding
+  byte for byte, written from this specification rather than from the encoder.
+- **Witnesses.** The corpus records each part's hash, so a difference names its part (`a_change_names_its_part`).
 - **Restore.** A restore decodes within the session limits and validates before installing:
   - frame chains reach the root without a cycle;
   - ship frames have their ships;

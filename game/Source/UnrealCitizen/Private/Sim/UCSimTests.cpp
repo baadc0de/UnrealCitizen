@@ -11,6 +11,8 @@
 #include "Sim/UCSimInterp.h"
 #include "Sim/UCSimRequests.h"
 #include "Sim/UCSimSession.h"
+#include "Sim/UCSimGame.h"
+#include "Dom/JsonObject.h"
 
 namespace
 {
@@ -240,6 +242,23 @@ bool FUCSimIdTest::RunTest(const FString&)
     TestFalse(TEXT("overflow refused"), UCSim::ParseId(TEXT("18446744073709551616"), Back));
     TestFalse(TEXT("not a number"), UCSim::ParseId(TEXT("1.5"), Back));
     TestNotEqual(TEXT("a double would lose it"), uint64(double(High) + 0.0) - High, uint64(0));
+    // The route's parser (/sim/submit, /sim/wait): a high-bit id as a string arrives exactly; invalid ids are refused.
+    auto Parse = [&](const TFunction<void(FJsonObject&)>& Fill, uint64& Out, FString& Error) {
+        TSharedPtr<FJsonObject> B = MakeShared<FJsonObject>();
+        Fill(*B);
+        return UCSimGame::EntityId(B, TEXT("entity"), 1, Out, Error);
+    };
+    uint64 Id = 0;
+    FString Error;
+    TestTrue(TEXT("high-bit string"), Parse([&](FJsonObject& B) { B.SetStringField(TEXT("entity"), UCSim::IdString(High)); }, Id, Error));
+    TestEqual(TEXT("high-bit id exact through the route parser"), Id, High);
+    TestTrue(TEXT("absent: the default"), Parse([](FJsonObject&) {}, Id, Error) && Id == 1);
+    TestTrue(TEXT("a whole number"), Parse([](FJsonObject& B) { B.SetNumberField(TEXT("entity"), 2); }, Id, Error) && Id == 2);
+    TestFalse(TEXT("a fraction refused"), Parse([](FJsonObject& B) { B.SetNumberField(TEXT("entity"), 1.5); }, Id, Error));
+    TestFalse(TEXT("a negative refused"), Parse([](FJsonObject& B) { B.SetNumberField(TEXT("entity"), -1); }, Id, Error));
+    TestFalse(TEXT("beyond 2^53 as a number refused"), Parse([&](FJsonObject& B) { B.SetNumberField(TEXT("entity"), double(High)); }, Id, Error));
+    TestFalse(TEXT("a word refused"), Parse([](FJsonObject& B) { B.SetStringField(TEXT("entity"), TEXT("body")); }, Id, Error));
+    TestFalse(TEXT("an overflowing string refused"), Parse([](FJsonObject& B) { B.SetStringField(TEXT("entity"), TEXT("18446744073709551616")); }, Id, Error));
     return true;
 }
 

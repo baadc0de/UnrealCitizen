@@ -29,7 +29,11 @@ fn abi_corpus_returns_every_golden_digest() {
         // The handle has one owner, and both arrays live across the complete call. The ABI runs without restore,
         // so its rows equal the witnesses only because restoring never changes them.
         unsafe {
-            assert_eq!(uc_create(&UcConfig::toy(), &mut session), UC_OK);
+            let config = UcConfig {
+                seed: ucsim::CORPUS_SEED,
+                ..UcConfig::toy()
+            };
+            assert_eq!(uc_create(&config, &mut session), UC_OK);
             let status = uc_run_corpus(
                 session,
                 commands.as_ptr(),

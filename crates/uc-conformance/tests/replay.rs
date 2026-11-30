@@ -34,12 +34,31 @@ fn reports_receipt_only_and_truncated_traces() {
     assert!(error.contains("tick=2"), "{error}");
 }
 
+/// A restore at every boundary of every case continues exactly as uninterrupted play: entities, admissions, receipts,
+/// events, the watermark, the lanes and every registry part (pending commands travel in the checkpoint).
 #[test]
-fn restoring_and_continuing_matches_uninterrupted_play() {
-    for mut case in cases().into_iter().filter(|c| c.restore_after.is_some()) {
-        let restored = replay(&case).unwrap();
+fn restoring_at_every_boundary_matches_uninterrupted_play() {
+    for mut case in cases() {
         case.restore_after = None;
         let uninterrupted = replay(&case).unwrap();
-        compare(&case.name, &uninterrupted, &restored).unwrap();
+        for boundary in 1..case.ticks {
+            case.restore_after = Some(boundary);
+            let restored = replay(&case).unwrap();
+            compare(&format!("{} restored after {boundary}", case.name), &uninterrupted, &restored).unwrap();
+        }
     }
+}
+
+#[test]
+fn a_registry_difference_names_its_part() {
+    let rows = &expected()["identity"];
+    for (i, name) in uc_rules::encoding::PARTS.iter().enumerate() {
+        let mut altered = rows.clone();
+        altered[2].parts[i] = "0".repeat(64);
+        let error = compare("identity", rows, &altered).unwrap_err();
+        assert!(error.contains(&format!("tick=3 entity=all field=registry.{name}")), "{error}");
+    }
+    let mut altered = rows.clone();
+    altered[2].watermark += 1;
+    assert!(compare("identity", rows, &altered).unwrap_err().contains("field=watermark"));
 }

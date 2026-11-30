@@ -211,7 +211,7 @@
 #define UC_CANCELLED 12
 
 /*
- Published sizes of the records that may grow within v3 (WP-F1 §3, the extension rule).
+ Published sizes of the records under the extension rule (WP-F1 §3). A record grows only by a new published size.
  */
 #define UC_BUFFERS_SIZE_V3_0 72
 
@@ -220,6 +220,42 @@
 #define UC_PUBLICATION_SIZE_V3_0 112
 
 #define UC_PUBLICATION_SIZE_V3_1 120
+
+#define UC_STATUS_SIZE_V3_0 72
+
+#define UC_SCHEDULE_SIZE_V3_0 72
+
+#define UC_SEND_SAMPLE_SIZE_V3_0 32
+
+#define UC_GRANT_COMMAND_SIZE_V3_0 48
+
+#define UC_GRANT_ADMISSION_SIZE_V3_0 56
+
+#define UC_GRANT_VIEW_SIZE_V3_0 136
+
+#define UC_SEAT_SPEC_SIZE_V3_0 32
+
+#define UC_FRAME_SIZE_V3_0 104
+
+#define UC_ENTITY_VIEW_SIZE_V3_0 192
+
+#define UC_RECEIPT_SIZE_V3_0 56
+
+#define UC_EVENT_SIZE_V3_0 64
+
+#define UC_TOMBSTONE_SIZE_V3_0 32
+
+/*
+ Frozen for v3 (embedded in UcPublication and the API table): their only size.
+ */
+#define UC_CURSOR_SIZE_V3_0 32
+
+#define UC_CONFIG_SIZE_V3_0 128
+
+/*
+ The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
+ */
+#define UC_CHECKPOINT_MAX_BYTES 363354388
 
 /*
  Opaque. The caller detaches all users before destroy.
