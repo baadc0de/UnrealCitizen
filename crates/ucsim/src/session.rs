@@ -81,12 +81,12 @@ impl Shared {
 /// Opaque. The caller detaches all users before destroy.
 pub struct UcSession {
     pub(crate) shared: Arc<Shared>,
-    pub(crate) pack: Option<uc_pack::Pack>,
+    pub(crate) pack: Option<uc_pack::Bundle>,
     workers: Vec<JoinHandle<()>>,
     rx: Mutex<Receiver<(u64, Publication)>>,
 }
 impl UcSession {
-    pub fn simulation_pack(&self) -> Option<&uc_pack::Pack> {
+    pub fn simulation_pack(&self) -> Option<&uc_pack::Bundle> {
         self.pack.as_ref()
     }
     pub(crate) fn new(config: UcConfig) -> Result<Box<Self>, u32> {

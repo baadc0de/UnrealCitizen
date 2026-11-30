@@ -13,7 +13,8 @@ param([string]$Scenario = 'c2_hangar', [string]$OutDir = '', [switch]$RulesOnly,
 $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $OutDir) { $OutDir = "$root\out\n6\gate-$Scenario-$(Get-Date -Format yyyyMMdd-HHmmss)" }
-$OutDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutDir))
+# Resolved as PowerShell does (relative, drive-relative or absolute, against the current location), not the process's.
+$OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 # A fresh directory per run: outcomes of an earlier run are never compared.
 if (Test-Path $OutDir) { if (Get-ChildItem -Force $OutDir | Select-Object -First 1) { throw "$OutDir exists and is not empty: give a new -OutDir" } }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
@@ -42,7 +43,8 @@ try {
     foreach ($pack in @(@($vehicle, $record.vehicle_pack_digest), @($environment, $record.environment_pack_digest))) {
         $report = @(& $bot --pack $pack[0])
         if ($LASTEXITCODE -ne 0) { throw "uc-bot could not load $($pack[0])" }
-        $digest = ($report[0] -replace '^contact-v1 digest=', '')
+        # uc-bot --pack: "pack-v2 digest=<bundle digest> sections=<n>" first (uc_conformance::contact::file).
+        $digest = ($report[0] -replace '^pack-v2 digest=(\S+).*$', '$1')
         $ok = $digest -eq $pack[1]
         $lines += "pack $($pack[0]) bytes=$((Get-Item $pack[0]).Length) digest=$digest record=$($pack[1]) match=$ok"
         if (-not $ok) { throw "pack digest $digest differs from the record's $($pack[1])" }

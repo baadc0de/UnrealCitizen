@@ -1,13 +1,16 @@
-//! UC contact pack v1. Geometry is baked into a single local X-forward, Y-right, Z-up frame.
+//! UC simulation pack v2: a bundle of typed sections, each versioned on its own (`docs/pu/simulation-pack.md`). The
+//! contact sections (`vehicle`, `environment`) carry geometry baked into one local X-forward, Y-right, Z-up frame.
 #![forbid(unsafe_code)]
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use bincode::Options;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub type Point = [i32; 3];
 pub type Triangle = [Point; 3];
 pub type Digest = blake3::Hash;
-const MAGIC: &[u8; 8] = b"UCPACK\0\x01";
+/// The container's version is the magic's last byte; a section's layout is versioned by its own `(kind, schema)`.
+const MAGIC: &[u8; 8] = b"UCPACK\0\x02";
+const MAGIC_V1: &[u8; 8] = b"UCPACK\0\x01";
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Layer {
@@ -62,6 +65,7 @@ pub struct Support {
     pub id: String,
     pub point: Point,
 }
+/// One contact frame: the payload of a `vehicle` or `environment` section (schema 1, v1's pack unchanged).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Pack {
     pub frame: String,
@@ -110,38 +114,6 @@ impl Pack {
         }
         Ok(())
     }
-    /// Fixed-width little-endian v1 schema. Digest covers both version and payload.
-    pub fn encode(&self) -> Result<Vec<u8>> {
-        self.validate()?;
-        let mut bytes = MAGIC.to_vec();
-        bincode::DefaultOptions::new()
-            .with_fixint_encoding()
-            .with_little_endian()
-            .serialize_into(&mut bytes, self)?;
-        let digest = blake3::hash(&bytes);
-        bytes.extend(digest.as_bytes());
-        Ok(bytes)
-    }
-    pub fn decode(bytes: &[u8]) -> Result<(Self, Digest)> {
-        ensure!(bytes.starts_with(MAGIC), "unknown simulation pack version");
-        let (body, trailer) = bytes
-            .split_at_checked(bytes.len().checked_sub(32).context("truncated digest")?)
-            .context("truncated pack")?;
-        let digest = blake3::hash(body);
-        ensure!(
-            digest.as_bytes() == trailer,
-            "simulation pack checksum mismatch"
-        );
-        let payload = body.get(MAGIC.len()..).context("truncated pack")?;
-        let pack: Self = bincode::DefaultOptions::new()
-            .with_fixint_encoding()
-            .with_little_endian()
-            .with_limit(payload.len() as u64)
-            .reject_trailing_bytes()
-            .deserialize(payload)?;
-        pack.validate()?;
-        Ok((pack, digest))
-    }
     pub fn summary(&self) -> String {
         let count = |layer| {
             self.objects
@@ -168,5 +140,249 @@ impl Pack {
             poses(PoseKind::Seat),
             poses(PoseKind::Pad)
         )
+    }
+}
+
+/// A section's kind. Its wire code and current schema are fixed per kind; a new layout is a new `(kind, schema)`
+/// pair, and a loader refuses any pair it does not know.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    /// A ship's contact frame ([`Pack`]).
+    Vehicle,
+    /// An environment's contact frame ([`Pack`]).
+    Environment,
+}
+impl Kind {
+    const ALL: [Kind; 2] = [Kind::Vehicle, Kind::Environment];
+    pub fn code(self) -> u32 {
+        match self {
+            Kind::Vehicle => 1,
+            Kind::Environment => 2,
+        }
+    }
+    /// The schema this build writes and reads for the kind.
+    pub fn schema(self) -> u32 {
+        match self {
+            Kind::Vehicle | Kind::Environment => 1,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Vehicle => "vehicle",
+            Kind::Environment => "environment",
+        }
+    }
+}
+/// A section's decoded content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Body {
+    Vehicle(Pack),
+    Environment(Pack),
+}
+impl Body {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Body::Vehicle(_) => Kind::Vehicle,
+            Body::Environment(_) => Kind::Environment,
+        }
+    }
+    /// The contact frame of a `vehicle` or `environment` section.
+    pub fn contact(&self) -> Option<&Pack> {
+        match self {
+            Body::Vehicle(p) | Body::Environment(p) => Some(p),
+        }
+    }
+}
+/// One section: the writer's source as its id (the entity class for a ship, the `.socpak` path for an environment).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Section {
+    pub id: String,
+    pub body: Body,
+}
+/// The pack file: one or more sections, unique by `(kind, id)`, in the writer's order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bundle {
+    pub sections: Vec<Section>,
+}
+#[derive(Deserialize, Serialize)]
+struct WireSection {
+    kind: u32,
+    schema: u32,
+    id: String,
+    payload: Vec<u8>,
+}
+#[derive(Deserialize, Serialize)]
+struct WireBundle {
+    sections: Vec<WireSection>,
+}
+fn options() -> impl Options {
+    bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .with_little_endian()
+}
+fn exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    Ok(options()
+        .with_limit(bytes.len() as u64)
+        .reject_trailing_bytes()
+        .deserialize(bytes)?)
+}
+impl Section {
+    fn wire(&self) -> Result<WireSection> {
+        ensure!(!self.id.is_empty(), "section without id");
+        let kind = self.body.kind();
+        let payload = match &self.body {
+            Body::Vehicle(p) | Body::Environment(p) => {
+                p.validate()
+                    .with_context(|| format!("{} section {}", kind.name(), self.id))?;
+                options().serialize(p)?
+            }
+        };
+        Ok(WireSection {
+            kind: kind.code(),
+            schema: kind.schema(),
+            id: self.id.clone(),
+            payload,
+        })
+    }
+    fn from_wire(w: WireSection) -> Result<Self> {
+        let kind = Kind::ALL
+            .into_iter()
+            .find(|k| k.code() == w.kind)
+            .with_context(|| format!("unknown section kind {} ({})", w.kind, w.id))?;
+        ensure!(
+            w.schema == kind.schema(),
+            "unknown {} section schema {} ({}); this build reads schema {}",
+            kind.name(),
+            w.schema,
+            w.id,
+            kind.schema()
+        );
+        ensure!(!w.id.is_empty(), "section without id");
+        let body = match kind {
+            Kind::Vehicle | Kind::Environment => {
+                let pack: Pack = exact(&w.payload)
+                    .with_context(|| format!("{} section {}", kind.name(), w.id))?;
+                pack.validate()
+                    .with_context(|| format!("{} section {}", kind.name(), w.id))?;
+                if kind == Kind::Vehicle {
+                    Body::Vehicle(pack)
+                } else {
+                    Body::Environment(pack)
+                }
+            }
+        };
+        Ok(Section { id: w.id, body })
+    }
+    /// BLAKE3 of the section's encoding (kind, schema, id, payload): its identity across targets.
+    pub fn digest(&self) -> Result<Digest> {
+        Ok(blake3::hash(&options().serialize(&self.wire()?)?))
+    }
+}
+impl Bundle {
+    pub fn single(id: impl Into<String>, body: Body) -> Self {
+        Bundle {
+            sections: vec![Section {
+                id: id.into(),
+                body,
+            }],
+        }
+    }
+    fn validate_ids(&self) -> Result<()> {
+        ensure!(!self.sections.is_empty(), "a pack has at least one section");
+        let mut seen = std::collections::BTreeSet::new();
+        for s in &self.sections {
+            ensure!(
+                seen.insert((s.body.kind(), s.id.as_str())),
+                "duplicate {} section {}",
+                s.body.kind().name(),
+                s.id
+            );
+        }
+        Ok(())
+    }
+    /// The v2 wire form: magic, the sections, BLAKE3 over all preceding bytes.
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        self.validate_ids()?;
+        let wire = WireBundle {
+            sections: self
+                .sections
+                .iter()
+                .map(Section::wire)
+                .collect::<Result<_>>()?,
+        };
+        let mut bytes = MAGIC.to_vec();
+        options().serialize_into(&mut bytes, &wire)?;
+        let digest = blake3::hash(&bytes);
+        bytes.extend(digest.as_bytes());
+        Ok(bytes)
+    }
+    /// Decode and verify a pack: version, checksum, complete payload, every section's kind and schema, references.
+    pub fn decode(bytes: &[u8]) -> Result<(Self, Digest)> {
+        if bytes.starts_with(MAGIC_V1) {
+            bail!("simulation pack v1: write it again with this writer (v2)");
+        }
+        ensure!(bytes.starts_with(MAGIC), "unknown simulation pack version");
+        let (body, trailer) = bytes
+            .split_at_checked(bytes.len().checked_sub(32).context("truncated digest")?)
+            .context("truncated pack")?;
+        let digest = blake3::hash(body);
+        ensure!(
+            digest.as_bytes() == trailer,
+            "simulation pack checksum mismatch"
+        );
+        let payload = body.get(MAGIC.len()..).context("truncated pack")?;
+        let wire: WireBundle = exact(payload)?;
+        let bundle = Bundle {
+            sections: wire
+                .sections
+                .into_iter()
+                .map(Section::from_wire)
+                .collect::<Result<_>>()?,
+        };
+        bundle.validate_ids()?;
+        Ok((bundle, digest))
+    }
+    /// Concatenate bundles in order; a `(kind, id)` present twice is refused.
+    pub fn merge(parts: impl IntoIterator<Item = Bundle>) -> Result<Self> {
+        let merged = Bundle {
+            sections: parts.into_iter().flat_map(|b| b.sections).collect(),
+        };
+        merged.validate_ids()?;
+        Ok(merged)
+    }
+    /// The one section of `kind`'s contact frame, with its id; none or several is an error.
+    pub fn contact(&self, kind: Kind) -> Result<(&str, &Pack)> {
+        let mut found = self
+            .sections
+            .iter()
+            .filter(|s| s.body.kind() == kind)
+            .filter_map(|s| s.body.contact().map(|p| (s.id.as_str(), p)));
+        let first = found
+            .next()
+            .with_context(|| format!("no {} section", kind.name()))?;
+        ensure!(
+            found.next().is_none(),
+            "several {} sections: name the one wanted",
+            kind.name()
+        );
+        Ok(first)
+    }
+    /// One line per section: kind, schema, id, section digest and the content's summary.
+    pub fn summary(&self) -> Result<String> {
+        let mut lines = Vec::new();
+        for s in &self.sections {
+            let kind = s.body.kind();
+            let content = match &s.body {
+                Body::Vehicle(p) | Body::Environment(p) => p.summary(),
+            };
+            lines.push(format!(
+                "section={} schema={} id={} section_digest={} {content}",
+                kind.name(),
+                kind.schema(),
+                s.id,
+                s.digest()?
+            ));
+        }
+        Ok(lines.join("\n"))
     }
 }

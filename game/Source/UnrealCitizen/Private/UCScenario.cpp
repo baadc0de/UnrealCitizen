@@ -210,8 +210,9 @@ FString FUCPrepared::SimPackFile(const FString& Level)
 }
 bool FUCPrepared::SimPackDigest(const FString& File, FString& OutDigest, FString& Error)
 {
-    // The v1 wire contract: the magic `UCPACK\0\x01` (format version 1), the payload, and BLAKE3 over all preceding bytes.
-    static const uint8 Magic[8] = {'U', 'C', 'P', 'A', 'C', 'K', 0, 1};
+    // The v2 wire contract (docs/pu/simulation-pack.md): the magic `UCPACK\0\x02` (container version 2), the sections, and
+    // BLAKE3 over all preceding bytes. A v1 pack is refused: prep writes it again.
+    static const uint8 Magic[8] = {'U', 'C', 'P', 'A', 'C', 'K', 0, 2};
     TArray64<uint8> Bytes;
     if (!FFileHelper::LoadFileToArray(Bytes, *File))
     {
@@ -220,7 +221,7 @@ bool FUCPrepared::SimPackDigest(const FString& File, FString& OutDigest, FString
     }
     if (Bytes.Num() < int64(sizeof(Magic)) + 32 || FMemory::Memcmp(Bytes.GetData(), Magic, sizeof(Magic)) != 0)
     {
-        Error = File + TEXT(": not a simulation pack v1");
+        Error = File + TEXT(": not a simulation pack v2 (an older pack: prepare the scenario again)");
         return false;
     }
     const int64 Body = Bytes.Num() - 32;

@@ -127,7 +127,7 @@ struct UNREALCITIZEN_API FUCPrepared
     /** <level>.ucpack beside a prepared level's .umap: the simulation pack of the asset the level was prepared from. */
     static FString SimPackFile(const FString& Level);
     /** A pack file's content digest, checked against its trailer (the BLAKE3 of every byte before it), as lowercase hex;
-     *  false with Error when the file does not read, is not a v1 pack or its trailer disagrees. */
+     *  false with Error when the file does not read, is not a v2 pack or its trailer disagrees. */
     static bool SimPackDigest(const FString& File, FString& OutDigest, FString& Error);
 
     /** <level>.cookformat beside a prepared level's .umap (or asset's .uasset): the format it was prepared in, the archive

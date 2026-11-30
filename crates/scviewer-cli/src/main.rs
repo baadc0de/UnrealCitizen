@@ -1,6 +1,6 @@
 //! Thin verification CLI for the UI-independent viewer core.
 mod member;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use scviewer_core::{DecomposedOptions, GlbOptions, Materials, Session};
 use std::{path::PathBuf, time::Instant};
@@ -82,10 +82,16 @@ enum Command {
         #[command(flatten)]
         opts: Options,
     },
-    /// Build a canonical simulation pack from a vehicle record or environment SOCpak.
+    /// Build a canonical simulation pack (v2, one section) from a vehicle record or environment SOCpak.
     SimPack {
         source: String,
         out: PathBuf,
+    },
+    /// Concatenate simulation packs into one, in argument order; the same (kind, id) twice is refused.
+    SimPackMerge {
+        out: PathBuf,
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
     },
     Validate {
         dir: PathBuf,
@@ -186,6 +192,23 @@ pub(crate) fn main() -> Result<()> {
     }
     if let Command::PlanetGrid(grid) = &cli.command {
         return grid.run(cli.p4k.as_deref());
+    }
+    if let Command::SimPackMerge { out, inputs } = &cli.command {
+        // No archive: the inputs are packs the writer already produced.
+        use scviewer_core::sim_pack::{self, uc_pack::Bundle};
+        let destination = sim_pack::destination(out, &cli.cache)?;
+        let parts = inputs
+            .iter()
+            .map(|p| {
+                let bytes = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+                Ok(Bundle::decode(&bytes).with_context(|| p.display().to_string())?.0)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let pack = Bundle::merge(parts)?;
+        let (digest, size) = sim_pack::publish(&destination, &cli.cache, &pack)?;
+        println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
+        println!("{}", pack.summary()?);
+        return Ok(());
     }
     if let Command::Validate { dir } = &cli.command {
         let report = scviewer_core::validate_decomposed_export(dir)?;
@@ -330,10 +353,13 @@ pub(crate) fn main() -> Result<()> {
         )?,
         Command::SimPack { source, out } => {
             let destination = scviewer_core::sim_pack::destination(&out, &cli.cache)?;
-            let pack = scviewer_core::sim_pack::export(&session, &source)?;
+            let section = scviewer_core::sim_pack::export(&session, &source)?;
+            let pack = scviewer_core::sim_pack::uc_pack::Bundle { sections: vec![section] };
             let (digest, size) = scviewer_core::sim_pack::publish(&destination, &cli.cache, &pack)?;
-            println!("{} {size} bytes {digest} {}", destination.display(), pack.summary());
+            // "<path> <bytes> bytes <digest> <summary>": the prep step reads the first four fields (SCPrepareCommandlet).
+            println!("{} {size} bytes {digest} {}", destination.display(), pack.summary()?);
         }
+        Command::SimPackMerge { .. } => unreachable!(),
         Command::Validate { .. } => unreachable!(),
     }
     eprintln!(
