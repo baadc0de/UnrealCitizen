@@ -60,6 +60,29 @@ registry encoding), §4 (register rows), `crates/ucsim/include/ucsim.h`.
 Also found in the author's own pass: a restore accepted an extra content frame the content does not give. It is now
 refused, with a test.
 
+**Terra r2** (`out/review/f1-code-terra2.md`, fix first). Six findings, all fixed:
+1. **A busy lane-receipt lookup decided a create.** Create recovery is now a pure decision, `UCSim::RecoverCreate`
+   (`UnrealCitizen.Sim.RecoverCreate`):
+   - a busy lookup decides nothing and is asked again next frame;
+   - the lane receipt decides when it is the create's own (a `DENIED` stays denied whatever the baseline shows);
+   - only a later request's receipt defers to the baseline.
+2. **Malformed successful receipts.** A result now needs a generation of at least 1, and an applied lane-0 receipt
+   needs its minted id. Both are tested with atomic refusals.
+3. **RPC ids.** `null` is refused, no longer treated as absent. A JSON number must be whole and at most 2^32 − 1: below
+   that a double still tells a fraction, and no token can round into the range. Tested: `null`, 2^53 + 1 (which parses
+   as 2^53), and 2^32 − 1 accepted.
+4. **A terminal batch error dropped toy creates uncounted.** Each discarded create is now counted and logged.
+   `UnrealCitizen.Sim.PIE.ToyContentPartial` opens a session busy, and its next batch submits partway:
+   - when the batch is then busy, the rest is kept and all three creates apply, with no failure;
+   - when it then fails, the two discarded creates are counted.
+5. **`UcAdmission`** publishes its size (`UC_ADMISSION_SIZE_V3_0`, 48), asserted against `size_of`.
+6. **Event identity.** Event witnesses now carry `authority_epoch` and `tick`. A test perturbs each event field and gets
+   it reported.
+
+After r2: `sim-tests.ps1 -Runs 2` (`out/f1/tests-5`) passes, 42 tests per run, 39 sessions opened and closed. The only
+`UCSIM_TOY_CONTENT` warnings are the two discards that `ToyContentPartial` provokes. The RPC corpus (`out/f1/corpus-3`)
+equals `uc-bot` on all 63 lines, and `check_determinism.ps1` is equal on both targets.
+
 ## Corpus review (WP-N2: hashes reviewed with the rule change)
 
 Every hash changes: the state is a new registry, and the old two-body cases are gone. The cases are authored in Rust

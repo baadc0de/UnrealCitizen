@@ -97,6 +97,8 @@ v30!(
     UcTombstone = UC_TOMBSTONE_SIZE_V3_0
 );
 const _: () = assert!(UC_CHECKPOINT_MAX_BYTES as usize == checkpoint::MAX_BYTES);
+// A plain array element (fixed for the major), published like the others.
+const _: () = assert!(size_of::<UcAdmission>() == UC_ADMISSION_SIZE_V3_0 as usize);
 impl Sizes for UcBuffers {
     const SIZES: &'static [u32] = &[UC_BUFFERS_SIZE_V3_0, UC_BUFFERS_SIZE_V3_1];
 }

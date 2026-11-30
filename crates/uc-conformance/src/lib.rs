@@ -159,6 +159,8 @@ pub struct Event {
     pub seq: u32,
     pub entity: Id,
     pub generation: Id,
+    pub authority_epoch: Id,
+    pub tick: u64,
     pub actor: Id,
     pub request: Id,
 }
@@ -258,6 +260,8 @@ pub fn replay(case: &Case) -> Result<Vec<Tick>, String> {
                         seq: e.seq,
                         entity: Id(e.entity),
                         generation: Id(e.generation),
+                        authority_epoch: Id(e.authority_epoch),
+                        tick: e.tick,
                         actor: Id(e.actor),
                         request: Id(e.request_id),
                     })

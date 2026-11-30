@@ -61,4 +61,17 @@ fn a_registry_difference_names_its_part() {
     let mut altered = rows.clone();
     altered[2].watermark += 1;
     assert!(compare("identity", rows, &altered).unwrap_err().contains("field=watermark"));
+    // Every field of an event's identity is compared.
+    let at = rows.iter().position(|r| !r.events.is_empty()).unwrap();
+    let edits: [fn(&mut uc_conformance::Event); 4] = [
+        |e| e.tick += 1,
+        |e| e.authority_epoch.0 += 1,
+        |e| e.generation.0 += 1,
+        |e| e.seq += 1,
+    ];
+    for edit in edits {
+        let mut altered = rows.clone();
+        edit(&mut altered[at].events[0]);
+        assert!(compare("identity", rows, &altered).unwrap_err().contains("field=events[0]"));
+    }
 }

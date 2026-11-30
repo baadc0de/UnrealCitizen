@@ -131,6 +131,7 @@ bool UUCSimSubsystem::Open()
     // session leaves unsubmitted goes with the next frame's batch, in order (Sample); every create is a tracked request,
     // and one not admitted or not applied counts as a toy-content failure.
     ToyFailures = 0;
+    Recovering.Reset();
     int32 ToySubmitted = 0, ToyKept = 0;
     if (Session)
     {
@@ -186,13 +187,42 @@ FUCSimRequest* UUCSimSubsystem::Record(const UcCommand& Command, const UcAdmissi
     Q->AdmittedNs = Admission.admitted_ns;
     ++Dispositions.FindOrAdd(Admission.code);
     if (Q->SampleNs) ToAdmission.Add((double(Q->AdmittedNs) - double(Q->SampleNs)) / 1e6);
-    if (C.kind == UC_CREATE && Admission.code != UC_ACCEPTED)
-    {
-        ++ToyFailures;
-        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_TOY_CONTENT create lane=%llu not admitted: %s"), (unsigned long long)C.entity,
-               UCSim::DispositionName(Admission.code));
-    }
+    if (C.kind == UC_CREATE && Admission.code != UC_ACCEPTED) ToyFailure(C.entity, FString(TEXT("not admitted: ")) + UCSim::DispositionName(Admission.code));
     return Q;
+}
+
+void UUCSimSubsystem::ToyFailure(uint64 Lane, const FString& Why)
+{
+    ++ToyFailures;
+    UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_TOY_CONTENT create lane=%llu %s"), (unsigned long long)Lane, *Why);
+}
+
+void UUCSimSubsystem::Recover(double LatchNs)
+{
+    for (int32 I = Recovering.Num() - 1; I >= 0; --I)
+    {
+        const TPair<uint64, uint64> Key = Recovering[I];
+        FUCSimRequest* Q = Requests.Find(Key);
+        if (!Q || Q->Terminals > 0)
+        {
+            Recovering.RemoveAt(I);
+            continue;
+        }
+        UcReceipt Lane = UCSim::Record<UcReceipt>();
+        uint32 Rc = UC_BUSY;
+        if (InjectedBusyLanes > 0) --InjectedBusyLanes; // tests: the scheduler holds the session
+        else Rc = Session->LaneReceipt(Key.Key, Lane);
+        uint32 Decided = 0;
+        if (!UCSim::RecoverCreate(Rc, Lane, Key.Value, Scratch.Find(Key.Key), Decided)) continue; // busy: next frame
+        Q->Terminal = Decided;
+        Q->Terminals = 1;
+        Q->TerminalTick = Decided == UCSim::OutcomeUnknown ? 0 : Lane.tick;
+        Q->PublishedNs = Scratch.Header.published_ns;
+        Q->LatchNs = uint64(LatchNs);
+        if (Decided == UCSim::OutcomeUnknown) ++OutcomeUnknownCount;
+        if (Decided != UC_APPLIED) ToyFailure(Key.Key, FString(TEXT("recovered outcome: ")) + UCSim::DispositionName(Decided));
+        Recovering.RemoveAt(I);
+    }
 }
 
 bool UUCSimSubsystem::Restart()
@@ -285,6 +315,7 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
         }
         LastSendNs = S.sent_ns;
     }
+    if (!Recovering.IsEmpty()) Recover(double(Session->NowNs()));
     FrameLatchCycles += FPlatformTime::Cycles64() - C0;
     bFrameTouched = true;
     if (bDebugWanted && !Debug.IsValid()) SetDebug(true, DebugAt, DebugScale);
@@ -358,11 +389,7 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
         }
         Q->Terminal = R.code;
         Q->TerminalTick = R.tick;
-        if (Q->Kind == UC_CREATE && R.code != UC_APPLIED)
-        {
-            ++ToyFailures;
-            UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_TOY_CONTENT create lane=%llu terminal=%s"), (unsigned long long)R.lane, UCSim::DispositionName(R.code));
-        }
+        if (Q->Kind == UC_CREATE && R.code != UC_APPLIED) ToyFailure(R.lane, FString(TEXT("outcome: ")) + UCSim::DispositionName(R.code));
         Q->PublishedNs = H.published_ns;
         Q->LatchNs = uint64(LatchNs);
         ResolvedThisFrame.Add(FReqKey(R.lane, R.request_id));
@@ -383,28 +410,17 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
         for (auto& [Key, Q] : Requests)
             if (Q.Admission == UC_ACCEPTED && Q.Terminals == 0 && Q.TargetTick <= H.tick)
             {
-                Q.Terminal = UCSim::OutcomeUnknown;
-                // A toy create's outcome is recovered from its lane's latest terminal receipt (uc_lane_receipt) when that
-                // receipt is this request's. When a later request of the lane has replaced it, the baseline decides: the
-                // toy ids are created in a fresh session by this game alone, so the id live at generation one is ours.
-                UcReceipt Lane = UCSim::Record<UcReceipt>();
-                if (Q.Kind == UC_CREATE && Session->LaneReceipt(Key.Key, Lane) == UC_OK && Lane.request_id == Key.Value) Q.Terminal = Lane.code;
-                else if (const UcEntityView* E = Q.Kind == UC_CREATE ? Scratch.Find(Key.Key) : nullptr; E && E->generation == 1)
+                // A create's outcome is recovered (Recover, at the end of this latch and of later ones while undecided).
+                if (Q.Kind == UC_CREATE)
                 {
-                    Q.Terminal = UC_APPLIED;
-                    Lane.tick = E->sample_tick;
+                    Recovering.AddUnique(Key);
+                    continue;
                 }
-                else ++OutcomeUnknownCount;
+                Q.Terminal = UCSim::OutcomeUnknown;
                 Q.Terminals = 1;
-                Q.TerminalTick = Q.Terminal == UCSim::OutcomeUnknown ? 0 : Lane.tick;
                 Q.PublishedNs = H.published_ns;
                 Q.LatchNs = uint64(LatchNs);
-                if (Q.Kind == UC_CREATE && Q.Terminal != UC_APPLIED)
-                {
-                    ++ToyFailures;
-                    UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_TOY_CONTENT create lane=%llu terminal=%s"), (unsigned long long)Key.Key,
-                           UCSim::DispositionName(Q.Terminal));
-                }
+                ++OutcomeUnknownCount;
             }
     }
     if (bNewTick || Code == UC_RESYNC)
@@ -483,14 +499,28 @@ void UUCSimSubsystem::Sample(UWorld& World, float)
         uint32 Rc = UC_BUSY;
         int32 Done = 0;
         if (InjectedBusy > 0) --InjectedBusy; // tests: as if the scheduler held the session through the retries
+        else if (InjectedPartial)
+        {
+            // Tests: the batch's first command goes, then the call returns the injected code.
+            TArray<UcCommand> First{FrameCommands[0]};
+            Done = SubmitOrdered(First, Admissions, Rc);
+            FrameCommands[0] = First[0]; // as retargeted
+            if (Rc == UC_OK) Rc = InjectedPartial;
+            InjectedPartial = 0;
+        }
         else Done = SubmitOrdered(FrameCommands, Admissions, Rc);
         // A busy call leaves the rest for the next frame (in this session only: Close and Open discard it), where its
         // admission says whether it is still in time.
         if (Rc == UC_BUSY) ++BusySubmits;
         for (int32 I = 0; I < Done; ++I) Record(FrameCommands[I], Admissions[I]);
         FrameCommands.RemoveAt(0, Done);
-        // Any other failure (stopped, poisoned) admits nothing now or later.
-        if (Rc != UC_OK && Rc != UC_BUSY) FrameCommands.Reset();
+        // Any other failure (stopped, poisoned) admits nothing now or later; a toy create among the rest will not apply.
+        if (Rc != UC_OK && Rc != UC_BUSY)
+        {
+            for (const UcCommand& K : FrameCommands)
+                if (K.header.kind == UC_CREATE) ToyFailure(K.header.entity, FString(TEXT("discarded: the batch's submit returned ")) + UCSim::CodeName(Rc));
+            FrameCommands.Reset();
+        }
     }
     FrameSampleCycles += FPlatformTime::Cycles64() - C0;
     bFrameTouched = true;

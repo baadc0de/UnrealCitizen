@@ -180,6 +180,15 @@ TArray<UcCommand> ToyContent(uint64 TargetTick)
             Create(ToySeatShip, UC_KIND_SHIP, 0, 0, {0, 0, 0}, {0, 0, 0}, 1, 1, TargetTick)};
 }
 
+bool RecoverCreate(uint32 LaneCode, const UcReceipt& Lane, uint64 Request, const UcEntityView* Baseline, uint32& OutTerminal)
+{
+    if (LaneCode == UC_BUSY) return false;
+    if (LaneCode == UC_OK && Lane.request_id == Request) OutTerminal = Lane.code;
+    else if (LaneCode == UC_OK && Lane.request_id > Request) OutTerminal = Baseline && Baseline->generation == 1 ? uint32(UC_APPLIED) : OutcomeUnknown;
+    else OutTerminal = OutcomeUnknown;
+    return true;
+}
+
 FString IdString(uint64 Id) { return FString::Printf(TEXT("%llu"), (unsigned long long)Id); }
 
 bool ParseId(const FString& Text, uint64& Out)

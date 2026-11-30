@@ -43,6 +43,12 @@ UNREALCITIZEN_API UcCommand Command(uint32 Kind, uint64 Entity, uint64 Seq, uint
 /** A create: Lane is the requested id, or zero to mint; Kind UC_KIND_SHIP / UC_KIND_BODY; Content a ship's vehicle ordinal. */
 UNREALCITIZEN_API UcCommand Create(uint64 Lane, uint32 Kind, uint32 Frame, uint32 Content, const int64 (&PosMm)[3], const int64 (&VelMmS)[3], uint64 Seq,
                                    uint64 Request, uint64 TargetTick);
+/** The outcome of a create whose terminal receipt was lost (WP-F1 recovery), from its lane's latest terminal receipt
+ *  (uc_lane_receipt's code and record) and the baseline's entity of that id (or null). False while undecided: the
+ *  lookup was busy, ask again. True with OutTerminal otherwise: the lane receipt's code when it is this request's; when a
+ *  later request of the lane replaced it, UC_APPLIED if the baseline holds the id at generation one (the toy ids are
+ *  created in a fresh session by this game alone); else UCSim::OutcomeUnknown. */
+UNREALCITIZEN_API bool RecoverCreate(uint32 LaneCode, const UcReceipt& Lane, uint64 Request, const UcEntityView* Baseline, uint32& OutTerminal);
 /** A u64 id as JSON carries it in this game's RPC (decimal string: JSON numbers lose ids above 2^53). */
 UNREALCITIZEN_API FString IdString(uint64 Id);
 /** An id from a decimal string, or from a JSON number (exact only up to 2^53); false when neither parses. */

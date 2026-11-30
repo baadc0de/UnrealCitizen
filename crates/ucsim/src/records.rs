@@ -87,6 +87,7 @@ pub const UC_BUFFERS_SIZE_V3_0: u32 = 72;
 pub const UC_BUFFERS_SIZE_V3_1: u32 = 88;
 pub const UC_PUBLICATION_SIZE_V3_0: u32 = 112;
 pub const UC_PUBLICATION_SIZE_V3_1: u32 = 120;
+pub const UC_ADMISSION_SIZE_V3_0: u32 = 48;
 pub const UC_STATUS_SIZE_V3_0: u32 = 72;
 pub const UC_SCHEDULE_SIZE_V3_0: u32 = 72;
 pub const UC_SEND_SAMPLE_SIZE_V3_0: u32 = 32;

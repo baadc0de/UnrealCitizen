@@ -228,14 +228,17 @@ pub(crate) fn decode(old: &Host, bytes: &[u8], now: u64) -> Result<Host, u32> {
     Ok(host)
 }
 
-/// A terminal receipt as the host writes one: a terminal code; a result only for an applied create, and then the
-/// lane's own id unless the create was minted (lane 0); a generation within the canonical `u32`.
+/// A terminal receipt as the host writes one: a terminal code; a generation within the canonical `u32`; a result only
+/// for an applied create, then with the new incarnation's generation (at least 1) and the lane's own id unless the create
+/// was minted; and lane 0 (minted creates only) applied only with the minted id.
 fn terminal(r: &UcReceipt) -> bool {
-    matches!(
+    let code = matches!(
         r.code,
         UC_APPLIED | UC_GRANTED | UC_DENIED | UC_RELEASED | UC_STALE | UC_CANCELLED
-    ) && r.generation <= u64::from(u32::MAX)
-        && (r.result == 0 || (r.code == UC_APPLIED && (r.lane == 0 || r.result == r.lane)))
+    );
+    let result = r.result == 0 || (r.code == UC_APPLIED && r.generation != 0 && (r.lane == 0 || r.result == r.lane));
+    let minted = r.lane != 0 || r.code != UC_APPLIED || r.result != 0;
+    code && r.generation <= u64::from(u32::MAX) && result && minted
 }
 
 #[cfg(test)]
@@ -270,6 +273,7 @@ mod tests {
             UcReceipt { code: UC_DENIED, ..receipt },
             UcReceipt { result: 8, ..receipt },
             UcReceipt { generation: u64::from(u32::MAX) + 1, ..receipt },
+            UcReceipt { generation: 0, ..receipt },
         ] {
             let mut tampered = good.lanes.clone();
             tampered.get_mut(&7).unwrap().receipt = Some(bad);
@@ -277,5 +281,27 @@ mod tests {
             h.lanes = tampered;
             assert_eq!(decode(&fresh, &encode(&h), 0).err(), Some(UC_INVALID), "{bad:?}");
         }
+        // Lane 0 admits only minted creates: an applied receipt there names the minted id.
+        let mut h = host();
+        let lane0 = UcReceipt {
+            lane: 0,
+            request_id: 1,
+            tick: 1,
+            code: UC_APPLIED,
+            generation: 1,
+            result: 0,
+            ..Default::default()
+        };
+        h.lanes.insert(
+            0,
+            crate::host::Lane {
+                seq: 1,
+                request: 1,
+                receipt: Some(lane0),
+            },
+        );
+        assert_eq!(decode(&fresh, &encode(&h), 0).err(), Some(UC_INVALID));
+        h.lanes.get_mut(&0).unwrap().receipt = Some(UcReceipt { result: 3, ..lane0 });
+        assert!(decode(&fresh, &encode(&h), 0).is_ok());
     }
 }

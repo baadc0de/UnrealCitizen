@@ -9,10 +9,15 @@
 bool UCSimGame::EntityId(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, uint64 Default, uint64& Out, FString& Error)
 {
     const TSharedPtr<FJsonValue> V = Body ? Body->TryGetField(Key) : nullptr;
-    if (!V || V->IsNull())
+    if (!V)
     {
         Out = Default;
         return true;
+    }
+    if (V->IsNull())
+    {
+        Error = FString::Printf(TEXT("%s: null is not an id"), Key);
+        return false;
     }
     if (V->Type == EJson::String)
     {
@@ -22,14 +27,15 @@ bool UCSimGame::EntityId(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, 
     }
     if (V->Type == EJson::Number)
     {
+        // A JSON number has already been rounded to a double. Up to 2^32 a double still tells a fraction from a whole
+        // number, and no token can round into the range from outside it; larger ids go as decimal strings.
         const double D = V->AsNumber();
-        constexpr double Exact = 9007199254740992.0; // 2^53
-        if (D >= 0 && D <= Exact && D == FMath::FloorToDouble(D))
+        if (D >= 0 && D <= double(MAX_uint32) && D == FMath::FloorToDouble(D))
         {
             Out = uint64(D);
             return true;
         }
-        Error = FString::Printf(TEXT("%s: a number id must be a whole number up to 2^53; send larger ids as decimal strings"), Key);
+        Error = FString::Printf(TEXT("%s: a number id must be a whole number up to 2^32 - 1; send larger ids as decimal strings"), Key);
         return false;
     }
     Error = FString::Printf(TEXT("%s: an id is a decimal string or a whole number"), Key);

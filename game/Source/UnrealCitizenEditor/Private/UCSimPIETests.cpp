@@ -399,6 +399,74 @@ bool FUCSimPIERestartAfterBusyTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimPIEToyContentPartialTest, "UnrealCitizen.Sim.PIE.ToyContentPartial", Flags)
+bool FUCSimPIEToyContentPartialTest::RunTest(const FString&)
+{
+    // WP-F1: the toy content of a session opened busy. A batch that submits partway and is then busy keeps the rest, and
+    // all three creates apply; one that submits partway and then fails discards the rest and counts each discarded create.
+    struct FState
+    {
+        TWeakObjectPtr<UWorld> World;
+    };
+    const TSharedRef<FState> St = MakeShared<FState>();
+    const TSharedRef<int32> BaseSim = MakeShared<int32>(0);
+    Do([BaseSim] {
+        int32 P = 0;
+        Threads(P, *BaseSim);
+    });
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    Do([] { StartPIE(1); });
+    Step(this, TEXT("session ticking"), 120, [St] {
+        const TArray<UWorld*> W = PieWorlds();
+        const UUCSimSubsystem* S = W.Num() == 1 ? SimOf(W[0]) : nullptr;
+        if (!S || S->View().Tick < 30) return false;
+        St->World = W[0];
+        return true;
+    });
+    Do([this, St] {
+        UUCSimSubsystem* S = SimOf(St->World.Get());
+        if (!S) return;
+        S->InjectBusySubmits(1);         // the open keeps all three creates
+        S->InjectPartialSubmit(UC_BUSY); // the next batch submits the first, then is busy
+        TestTrue(TEXT("restart"), S->Restart());
+        TestEqual(TEXT("three creates kept"), S->PendingFrameCommands(), 3);
+    });
+    Step(this, TEXT("all three toy creates resolved"), 30, [St] {
+        const UUCSimSubsystem* S = SimOf(St->World.Get());
+        if (!S || S->RecoveringCreates() > 0) return false;
+        for (uint64 Lane = 1; Lane <= 3; ++Lane)
+        {
+            const FUCSimRequest* Q = S->FindRequest(Lane, 1);
+            if (!Q || Q->Terminals == 0) return false;
+        }
+        return true;
+    });
+    Do([this, St] {
+        UUCSimSubsystem* S = SimOf(St->World.Get());
+        if (!S) return;
+        for (uint64 Lane = 1; Lane <= 3; ++Lane)
+            TestEqual(FString::Printf(TEXT("create %llu applied"), (unsigned long long)Lane), S->FindRequest(Lane, 1)->Terminal, uint32(UC_APPLIED));
+        TestEqual(TEXT("no failure after a busy partial batch"), S->ToyContentFailures(), 0);
+        S->InjectBusySubmits(1);
+        S->InjectPartialSubmit(UC_STOPPED); // the next batch submits the first, then fails
+        TestTrue(TEXT("restart"), S->Restart());
+    });
+    Step(this, TEXT("the rest discarded and counted"), 30, [St] {
+        const UUCSimSubsystem* S = SimOf(St->World.Get());
+        return S && S->PendingFrameCommands() == 0 && S->ToyContentFailures() >= 2;
+    });
+    Do([this, St] {
+        UUCSimSubsystem* S = SimOf(St->World.Get());
+        if (!S) return;
+        TestEqual(TEXT("each discarded create counted"), S->ToyContentFailures(), 2);
+        TestNotNull(TEXT("the first create was submitted"), S->FindRequest(1, 1));
+        TestNull(TEXT("the discarded creates never became requests"), S->FindRequest(3, 1));
+    });
+    Do([] { GEditor->RequestEndPlayMap(); });
+    ExpectClean(this, BaseSim, TEXT("toy content partial"));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimPIEConsoleRoutingTest, "UnrealCitizen.Sim.PIE.ConsoleRouting", Flags)
 bool FUCSimPIEConsoleRoutingTest::RunTest(const FString&)
 {
