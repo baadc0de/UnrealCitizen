@@ -105,8 +105,8 @@ behind `ucsim::registrar::Registrar`. The TTL and timing assumptions are in the 
 
 ## N5b Unreal contract
 
-Revised after Codex Terra's review of PR #84 (`out/review/n5b-terra.md`, "do not merge"). Each finding is answered in
-`viewer/verification/WP-N5.md`, "Review fixes".
+Revised after Codex Terra's two reviews of PR #84 (`out/review/n5b-terra.md` and `out/review/n5b-terra-r2.md`, both "do
+not merge"). Each finding is answered in `viewer/verification/WP-N5.md`, "Review fixes" and "Review fixes, round two".
 
 ### Extension point (shared plugin)
 
@@ -115,12 +115,12 @@ Revised after Codex Terra's review of PR #84 (`out/review/n5b-terra.md`, "do not
 | Call | Contract |
 | --- | --- |
 | `Claim` | Held once granted and renewed by the arbiter; `OnLost` runs once if the lease is lost anyway. |
-| `Release` | Releases with the held fence. The outcome carries the authoritative pose (`bSeated`, `PoseEpoch`), also for a release refused because the lease had already gone. |
-| `Use` | Sets a held resource's value under its fence (a lift's target stop). |
-| `Write` | One atomic fenced write of an unheld resource's value (`UC_SET`) at the epoch observed now (a door's target). |
+| `Release` | Releases with the held fence. Without a cached grant the registrar decides: a resource it shows this actor holding is released under its current fence; one not held is answered not granted, never a success for "nothing held". The outcome carries the authoritative pose (`bSeated`, `PoseEpoch`), also for a release refused because the lease had already gone. |
+| `Use` | Sets a held resource's value under its fence (a lift's published state). |
+| `Write` / `WriteAt` | One atomic fenced write of an unheld resource's value (`UC_SET`): at the epoch observed now, or conditional on an expected epoch (an epoch read with the value, a granted write's terminal epoch). Any write after that epoch makes it denied. |
 | `Holds` / `Verify` | `Holds` is the cached state. `Verify` reads the registrar now, for commit points. |
 | `IsPending`, `Read`, `RegisterSeats` | A request not yet decided; the resource's state; seat mappings as a ship is placed. |
-| `Abandon`, `Releaser` | Forget a request in flight (its callback never runs; a claim it grants is released at once). The releaser is a cleanup handle that releases or abandons a key through the arbiter that granted it, whatever object asked for it is gone by then. |
+| `Abandon`, `Releaser` | Forget a request in flight (its callback never runs; a claim it grants is released at once). The releaser is a cleanup handle that releases or abandons a key through the arbiter that granted it, whatever object asked for it is gone by then. It reports the release's outcome; the arbiter keeps the fence until the terminal. |
 
 An outcome is `bGranted` only when it is granted and still current when it is read:
 - **Claims.** The requester holds the resource under the terminal fence, not expired. Otherwise the outcome is
@@ -135,6 +135,9 @@ An outcome is `bGranted` only when it is granted and still current when it is re
 - otherwise (the viewer, commandlets, `-UCNoGrants`) the **immediate arbiter**, which grants inside the call. The viewer
   behaves as before N5b, in the same frame.
 
+`SCGrants::For(ship)` is the arbiter of a ship's seats, doors and lifts: its world's, except for a **local** ship
+(`SCGrants::IsLocal`, below), which always gets the immediate arbiter.
+
 The plugin knows no registrar and no game code.
 
 ### Persistent keys
@@ -144,15 +147,16 @@ placement**, and kept for the actor's lifetime (`ASCVehicle::GrantShipId`). Seat
 
 | Resource | Key |
 | --- | --- |
-| Ship (`ShipId`) | The id its placer gave its instance (`USCViewerSubsystem::SetPlacementShipId`). The Garage and a scenario give a fleet ship `FleetShipId(owner, entity)`, the same in every game instance. A ship spawned ad hoc gets its entity and ordinal when first asked (local to that instance's history). An environment uses its request path. Later spawns, removals and owner changes do not change an assigned id. |
+| Ship (`ShipId`) | The id its placer gave its instance (`USCViewerSubsystem::SetPlacementShipId`). The Garage and a scenario give a fleet ship `FleetShipId(owner, entity)`, the same in every game instance. An environment uses its request path. A ship without a placer (spawned ad hoc, a local tool) has no persistent identity: it is **local**, its id (entity and actor name) names it in its own instance only, and its resources never reach a shared arbiter, so two instances with different spawn histories cannot meet on its keys. Later spawns, removals and owner changes do not change an assigned id. |
 | Seat | Ship id and the seat's port path |
 | Door | Ship id, the door rig's port path (else its owner entity), fragment and joint |
 | Lift | Ship id, the lift's interior and entity id |
 | Pad | Environment request path and the ship elevator part's name (`FSCEnvironment::FindShipBay`) |
 | Garage (fleet ship) | Ship Link player and entity |
 
-Door values encode the granted state: `1 + open + 2 × locked`. Zero means never written. A lift's value is
-`1 + target stop`.
+Door values encode the granted state: `1 + open + 2 × locked`. Zero means never written. A lift's value is its
+holder's published state (`SCGrants::LiftValue`, `FSCLiftIntent`): 6 bits each for the stop it is at, its current
+target and up to six queued stops (each `stop + 1`, 0 for none), then a 15-bit revision that is never zero.
 
 ### Game arbiter
 
@@ -171,6 +175,8 @@ applies.
   - A claim or write whose registrar state has moved on is delivered as superseded.
   - A release refused while the actor still holds the resource is released again under the current fence.
   - Closing the session hands every undecided request's caller `bUnknown`.
+- **Watch.** At 10 Hz it reads the doors and lifts of the world's shared ships. A door's epoch is acknowledged only
+  once the door shows its value; a lift's state goes to `ASCVehicle::ReconcileLift` (below). Local ships are skipped.
 
 ucsim gains these for N5b. The ABI stays v2. `UcApi` is 296 bytes.
 - `UC_RENEW` (`UC_CAP_RENEW`): renewal.
@@ -189,22 +195,35 @@ ucsim gains these for N5b. The ABI stays v2. `UcApi` is 296 bytes.
   - **Denied or superseded.** The character stands back in walking (`SEAT_DENIED`).
   - **In-flight claim.** The cleanup handle is taken at the claim. If the entry stops, or the vehicle or the character
     goes, while the claim is in flight, it is abandoned and released if it turns out granted.
-  - **Exit.** The seat is released with its fence after the exit clip (phase `Release`). Walking resumes on a
-    confirmed release, or on a refused one whose authoritative pose is already walking (the lease had expired). A
-    refused release while still seated keeps the seated view and releases again. An unknown outcome is the teardown
-    path. Teardown (`Stop`) releases through the cleanup handle and does not wait.
-  - **Lost lease.** The character stands up (`SEAT_LEASE_LOST`).
+  - **Exit.** The seat is released through the cleanup handle with its fence after the exit clip (phase `Release`).
+    Walking resumes on a confirmed release, or on a refused one whose authoritative pose is already walking (the lease
+    had expired). A refused release while still seated keeps the seated view and goes again (every 0.5 s) through the
+    arbiter, which releases under the registrar's fence while the actor holds the seat; at worst the lease runs out,
+    and expiry is a walking baseline.
+  - **Stop while seated (`Stop`).** A vehicle or kit change, a new exploration, or an entry or exit that cannot go on,
+    with the vehicle and the character alive, waits the same way (phase `Leave`): the character stays seated until the
+    release is confirmed or the registrar shows it walking.
+  - **Teardown (`Teardown`).** Only when the character or its vehicle is going, or no decision will come (`bUnknown`),
+    does the character stand up at once; the cleanup handle releases.
+  - **Lost lease.** The character stands up (`SEAT_LEASE_LOST`): expiry installed walking.
   - **Pilot.** The driver-role grant carries the flight-control fence (`GetSeatGrant`).
   - **Taken seat.** A seat held by another actor shows *Seat occupied*.
 - **Walking samples.** The local first person's frame-local X in mm goes at 20 Hz (`uc.Grants.PoseEveryTicks`) on
   its pose epoch. A sample still queued under an older epoch is dropped. One in flight is denied.
-- **Doors (`ASCVehicle::OrderShipDoor`, `FencedDoorPlay`).** Every write of a door's state is one atomic `Write` of
-  its target, queued per door in order.
-  - **Orders** check their refusal when queued and again when granted.
+- **Doors (`ASCVehicle::OrderShipDoor`, `FencedDoorPlay`).** Orders and plays are queued per door, in order.
+  - **Resolution.** At the head of the queue an order is resolved against the registrar's value and epoch, read
+    together (`SyncDoorFromRegistrar`, which presents that value first). Already satisfied there, it succeeds without a
+    write. Otherwise its target is built from that value (both bits: an open keeps the registrar's lock, a lock keeps
+    its open) and written in one atomic `WriteAt` conditional on that epoch.
+  - **Orders** check their refusal when queued and, against the registrar's state, at the head and again when granted.
   - **Plays** are cargo and environment-access opens and closes, cargo relocks, doors an interaction delivers, and
     `sc.Doors.Play` in a shared game. They play when granted.
-  - **Denied or superseded.** The door does not move; it presents the latest granted value. A write granted but not
-    taken as written is corrected to what the door shows, at its own fence, so a later actor's write still wins.
+  - **Contention.** A write denied or superseded by another actor's does not move the door. The order is resolved again
+    against the newest value: satisfied by it, it succeeds; otherwise it answers "Door in use" (or "Door order
+    superseded").
+  - **Correction.** A write granted but not taken as written is corrected to what the door shows with a `WriteAt`
+    conditional on that write's terminal epoch. A later actor's write makes it denied, and the door presents that
+    value. The order behind waits for the correction.
   - **Covered:** first-person E, panels, door sensors and their timed close, seat gateways, Ship Link UI and RPC,
     secure-ship (the close, then the lock), cargo access opens (`SCEnvironmentAccess`), cargo closes and relocks
     (`RestoreCargoDoorLocks`), interaction deliveries, and the debug batch.
@@ -214,10 +233,17 @@ ucsim gains these for N5b. The ABI stays v2. `UcApi` is 296 bytes.
   console orders, act under the lift's grant.
   - **Holding.** While the instance holds the grant an input acts at once. Otherwise it is queued and the lift is
     claimed.
-  - **Denied.** The inputs are dropped, because another actor operates the lift.
-  - **Under the grant.** The carriage's moves and doors are consequences under the grant. The holder publishes its
-    target stop with `Use`, and the lift is released once it is idle.
-  - **Presentation.** Another actor's target stop is requested locally (`ApplyGrantedLiftTarget`).
+  - **Under the grant.** The carriage's moves and doors are consequences under the grant. The holder publishes every
+    change of its state (a stop queued, a leg chosen, an arrival) with `Use` (`PublishHeldLifts`), its final state before
+    it releases the lift once idle.
+  - **Denied, superseded or lost.** Local control ends (`EndLiftControl`): queued inputs are dropped, and the lift is
+    reconciled with the registrar's state at the next watch.
+  - **Following (`ReconcileLift`).** For a lift another actor operates, a new revision's target and queued stops are
+    requested locally and the local queued stops it does not hold are cancelled. The revision is acknowledged only once
+    applied (tried again otherwise), and never while this instance holds or claims the lift.
+  - **Recovery.** A follower idle away from the authoritative final stop (a blocked leg, a missed revision, a holder
+    gone mid-trip) is sent there again, at most every 2 s. The registrar keeps the last state after a release or an
+    expiry.
 - **Garage (`USCGarageSubsystem`).**
   - **Checks.** Retrieval runs its checks first; refusals and the occupant's confirmation need no grant.
   - **Bay occupant.** It is the ship this Garage put on the bay under the pad's grant, else the one whose occupied
@@ -241,18 +267,19 @@ ucsim gains these for N5b. The ABI stays v2. `UcApi` is 296 bytes.
 The arbiter renews a held lease with `UC_RENEW` when 300 ticks (`uc.Grants.RenewMarginTicks`) of its 600-tick TTL are
 left, so every 5 s, keeping the fence. This covers seats (a pilot's flight control with them), fleet ships, pads and
 lifts. A renewal that is denied or answered under another holder or epoch, or a lease seen held elsewhere at the
-30-frame check, is lost (`OnLost`). A game instance that stops renewing (closed, or stalled past 5 s) loses its leases
+held check, is lost (`OnLost`). The held check reads the registrar every 30 frames and at least every 0.25 s, so a low
+frame rate cannot outlast the renewal margin. A game instance that stops renewing (closed, or stalled past 5 s) loses its leases
 at expiry, as N5a specifies. A grant read after it expired is superseded and never acted on.
 
 ### Deferred, with the reason
 
 - **Linked leaves** (`item_port_links`). They move under the source door's grant. Remote instances reproduce them
   when they apply the source door's state.
-- **A lift's automatic return to its rest stop.** It runs on each instance from its own state (no input, no grant),
-  as the carriage's idling.
-- **Generic spawn and despawn RPC and scenario placement** (`/ship/spawn`, `/ship/despawn`, cargo scenarios). There
-  are no shared ship entities in Phase 0; an ad hoc spawn's identity is local to its instance. Scenario ownership is
-  not seeded as held; the first store claims it.
+- **A lift's idle power-down.** It is an event only (the carriage and its doors do not move) and runs on each instance
+  from its own clock, under no grant.
+- **A persistent identity for ad hoc ships** (`/ship/spawn`, `/ship/despawn`, cargo scenarios). There are no shared
+  ship entities in Phase 0. Such a ship is local (its resources use the immediate arbiter) until an authoritative
+  creation gives it an identity. Scenario ownership is not seeded as held; the first store claims it.
 - **Cargo transactions** (box and cell reservations). Future work; their door writes are fenced as ordinary door
   writes.
 - **Flight input under the flight-control fence.** There is no player flight integrator (Phase 1).
