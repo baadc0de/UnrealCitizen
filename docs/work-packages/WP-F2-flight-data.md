@@ -134,9 +134,9 @@ within the tolerances below.
 
 | # | Quantity, per ship | Mode | Derivation (fields) | Rule where the data is open | Status |
 |---|---|---|---|---|---|
-| R1 | Top forward (pack +X) speed | SCM | `IFCSParams.scmSpeed` | — | **gating** where R5 along +X is non-zero |
-| R2 | Top forward and backward (pack ±X) speed | boost | `boostSpeedForward`, `boostSpeedBackward` | — | **gating** where R6 along that direction is non-zero, else provisional |
-| R3 | Top speed | maximum (`maxSpeed`) | `IFCSParams.maxSpeed` | Reached under R5's accelerations (no afterburner in this mode) | **gating** where R5 along +X is non-zero |
+| R1 | Top forward (pack +X) speed | SCM | `IFCSParams.scmSpeed` | — | **gating** (the limit only, not how fast it is reached) |
+| R2 | Top forward and backward (pack ±X) speed | boost | `boostSpeedForward`, `boostSpeedBackward` | — | **gating** (the limit only) |
+| R3 | Top speed | maximum (`maxSpeed`) | `IFCSParams.maxSpeed` | — | **gating** (the limit only) |
 | R4 | Angular rate limit about pack X, Y, Z (roll, pitch, yaw) | SCM | `maxAngularVelocity`, mapped as above | Two angular sets exist (`speedProfile.angularVelocity` differs) and the selector is open: SCM uses `maxAngularVelocity` | provisional |
 | R5 | Linear acceleration along pack ±X, ±Y, ±Z | SCM | min(Σ thrust of the ports assigned to that direction ÷ root mass, `linearMaxAcceleration`) | See "Port assignment" below. The profile is `thrustCapacity` (the Gladius's `thrustCapacityNew` differs, N3 §4) | provisional |
 | R6 | Boost linear acceleration along pack ±X, ±Y, ±Z | boost | R5 × `afterburner.afterburnAccelMultiplierPositive` (its record axis mapped as above) | `afterburner`, not `afterburnerNew` | provisional |
@@ -145,14 +145,17 @@ within the tolerances below.
 **Port assignment** (declared; R5 and R6 are provisional on it). A port's thrust goes to the pack directions named
 below, at full capacity, with the direction from its record flags mapped to the pack frame:
 
-1. A port flagged `retro` pushes pack −X (backward), whatever its axis flags. On a retro port the axis flags name the
-   nozzle's mounting, not the force: the Gladius's retro ports carry only `+X` / `−X` (record), and the Golem's `−Y`.
+1. A port flagged `retro` is counted for pack −X (backward) only, whatever its axis flags. This is a declared choice,
+   not a reading of the data: the records do not say what a retro port's axis flags mean. The Gladius's retro ports
+   carry only record `+X` / `−X`, so counting flags alone would give it no backward thrust at all; the Golem's carry
+   `−Y`, which agrees. If the flags mean lateral force, the in-game capture of the Gladius's backward and lateral
+   acceleration shows it, and the rule changes before those rows gate.
 2. A port flagged `main rear` pushes pack +X.
 3. Any other port pushes along each of its axis flags: `+Y` (record) maps to pack +X, `±X` (record) to pack ±Y, and
    `±Z` stays. A port with two axis flags (record `+X −Z`) contributes its full capacity to each.
 
 A pack direction that no port reaches under these rules has **no reference acceleration**: its R5 and R6 rows read 0
-and are reported as not derivable, and the speed rows along it are provisional. N3's tables give every ship a port for
+and are reported as not derivable. N3's tables give every ship a port for
 each of the six directions under these rules (rule 1 supplies the Gladius's backward thrust), so none is expected. The flight section's test lists the assignment per ship.
 
 R5 against `linearMaxAcceleration`: the field reads 400 m/s² for all three ships, while the C2's forward thrust over
@@ -162,9 +165,11 @@ mass exceeds it.
 **Measurement and tolerances.**
 - Simulation rate: 60 Hz. Velocity lattice: 1 mm/s. Records: f32, about 7 significant digits.
 - **Steady state.** A rate is steady once it has stayed within one quantum for 1 s (60 ticks) while full demand is
-  held. A row not steady within 300 s of simulated time from rest fails. With 3.95 m/s² as the slowest derivable
-  acceleration (the Gladius backward: 2 × 96,000 N ÷ 48,552 kg), every speed in the table is reached well inside that
-  bound.
+  held from rest. The gating speed and rate rows test the limit, not the approach, so their run has no time bound tied
+  to the provisional accelerations. It ends when the rate is steady and is judged by the steady value. A rate that has not
+  risen by one quantum in 60 s is steady by this definition too: a model that plateaus short of the limit fails the
+  row, while one still climbing, however slowly, keeps running. The provisional acceleration rows report how long the
+  approach took.
 - **Speeds (R1–R3):**
   - Measurement: the steady value.
   - Tolerance: one velocity quantum (1 mm/s) plus the record's f32 resolution at that magnitude, 2⁻²³ × v (0.12 mm/s
