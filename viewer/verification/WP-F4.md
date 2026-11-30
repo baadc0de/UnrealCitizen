@@ -1,4 +1,4 @@
-# WP-F4 verification — the flight-model seam and the reference model (PR 1)
+# WP-F4 verification — the flight-model seam and the reference model (PR 1), swept contact (PR 2)
 
 Brief: `docs/work-packages/WP-F4-flight-rules.md`. Contract: `docs/04-persistent-universe.md` §3 (session ABI v3.2,
 registry encoding version 2, checkpoint v4) and §4 (register rows), `crates/ucsim/include/ucsim.h`. PR 2 (swept contact)
@@ -43,6 +43,30 @@ is designed and reviewed after this PR; F4 is done only when it passes.
 | 2 | Astra (`out/review/f4-pr1-astra2.md`) | 4 | Fixed: transitions in the one admission-ordered queue (log order kept), the floor read at the destroy tick, the p99 figures, an exact rounding check |
 | 3 | Astra (`out/review/f4-pr1-astra3.md`) | 4 | Fixed: the destroy floor read inside the registrar's locked advance (no other session's grant can fall between), system pilot payloads fully initialised, system events without an actor, `cancel` publishes only caller cancellations |
 | 4 | Astra (`out/review/f4-pr1-astra4.md`) | 1 comment | **Merge.** The `advance` comment corrected (it panics when poisoned, as before) |
+
+## PR 2: swept contact
+
+**Design review** (before implementation; `docs/work-packages/WP-F4-flight-rules.md` §6):
+
+| Round | Reviewer | Findings | Outcome |
+|---|---|---|---|
+| 1 | Terra (`out/review/f4b-design-terra.md`) | 6 | Replaced the time-of-impact sweep (no outward normal in overlap, no angle-independent bound, `i32` query) |
+| 2 | Terra (`-terra2.md`) | 6 | The plane rule was unsound beside an edge; Q budget and slack corrected |
+| 3 | Astra (`-astra3.md`) | 6 | Interval coverage from the start gap; true-intersection class; per-axis curvature |
+| 4 | Astra (`-astra4.md`) | 5 | World turn axis; commit check with start-pose fallback; certified classes |
+| 5 | Astra (`-astra5.md`) | 4 | Certified side from the exact centre; checked arithmetic; zero velocities on fallback |
+| 6 | Astra (`-astra6.md`) | 3 | Guarantees scoped to the floor; narrow-phase side |
+| 7–8 | Astra (`-astra7.md`, `-astra8.md`) | wording | **Implement** |
+
+**Checks:**
+
+| Check | Result |
+|---|---|
+| `uc-rules` contact (`tests/contact_flight.rs`, 15 tests, and `hull.rs` unit tests) | **Pass.** A 1,010 m/s descent stops 22 mm above the deck, never below C while the pilot pushes down, and rests at 7.5 mm. A grazing pass keeps exactly 50 m/s along the deck for every tick at speed (308 m travelled) while pressing in. Resting contact: slide, yaw about the deck normal and lift-off proceed; pushing in does not. A box 1 mm beside a wall's edge cannot slide into it (both windings). Turning toward a wall with an offset centre stops at 0.6°; away turns freely to 84°. Initial intersection: in is removed, along and out proceed, out ends clear (both windings). A translated environment gives identical results. A closed aperture blocks; an open one does not. No contact in the root frame or against grid volumes. A hull box beyond admission is refused. Checkpoint and replay across contact are identical. Review r4's spin witness is stopped. A corner keeps clear of both surfaces. A 298° turn through a wall stops short of it. Review r3's near-parallel start holds or never crosses. The zero-velocity fallback, the parallel versus near-parallel crosses, and the far-side overflow are covered. |
+| Corpus | **Re-baselined and reviewed.** The toy content gains frame 1, carrying the platform environment, so ship frames start at 2 and the `frames` case's same-tick frame id is 5. New cases, each checked by hand: `contact` (a ship lands from 3 m at speed, rests 5 mm above the deck, then slides along it at 300 mm/s while pressing in; a second ship settles on the shutter's top edge with zero velocity), `contact-turn` (a turn beside the closed shutter stops before the corner reaches it), and `contact-overlap` (a ship straddling the shutter refuses to move in, moves along, then out). |
+| Determinism | Pending. |
+| Cost (release, Windows) | One ship with contact on the platform pack: **2.8 µs** per tick, stage 1 included. 1,000 ships without contact: 0.30 µs mean, 0.32 µs p99 per entity-tick (unchanged). A broad phase within an environment is F7's. |
+| Game | Pending. |
 
 ## Decisions taken in implementation
 

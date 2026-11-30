@@ -751,6 +751,26 @@ cost on the platform pack.
 - **Corpus.** `contact`, `contact-turn` and `contact-overlap` cases (toy content frame 1 carries the platform
   environment), equal on Windows and Arch.
 
+### Changes made in implementation (PR 2)
+
+Each follows from a test that failed against the approved design. Each keeps every stated guarantee, because each
+pass runs the full procedure.
+- **Exactly parallel edges.** An edge cross that is exactly zero (parallel edges, as an axis-aligned box over an
+  axis-aligned deck gives) is no candidate: the face normals cover that pair. Only a nonzero near-parallel cross counts
+  as skipped. Without this, every confirmed overlap of axis-aligned geometry would hold.
+- **The response normal.** At a block, the response normal is the candidate axis with the largest separation of the box
+  from the blocking triangle at the stop pose, oriented from the triangle toward the box.
+  - On a face it is the plane normal, as approved.
+  - At an edge or a vertex it is the contact's direction.
+
+  With the plane normal at an edge contact (a ship settling on a wall's top edge), the velocity into the edge was never
+  removed and grew without bound while the ship stood still. A stop pose with no separating axis gets no projection
+  and no slide.
+- **Collide and slide.** After a block, up to two further passes run from the stop pose. The rest of the displacement is
+  projected against the response normals (and any intersected planes), with no turn. Each pass has its own classes and
+  commit check, and starts from a pose that met the previous pass's floors. Without it, a ship flying along a deck while
+  pressing gently into it was blocked at its first interval every tick: its speed was kept but it never advanced.
+
 ### Scope as approved (before the design)
 
 **In F4** (F0: generic anti-tunnelling):
@@ -794,7 +814,9 @@ environments.
 - **Angular rate:** 1/60 µdeg/s (the w-unit); angular acceleration 1 µdeg/s².
 - **Rounding:** the table of §2, which lists every operation that rounds.
 - **Demand hold:** at most 600 ticks.
-- **Contact clearance:** 1 mm (declared, PR 2).
+- **Contact (PR 2):** clearance C = 1 mm (declared); evaluation bound Q = 2 mm; sample spacing 100 mm, at most 256
+  samples, curvature target 0.05 mm; far bound D = 2²⁴ mm; at most two slide passes; hull boxes admitted up to
+  ‖c‖ + 3‖h‖ ≤ 2²⁸ mm. Layers `Hull` and `Deck`; apertures at their pack's initial state until F7 and F8.
 - **Declared rules:** the boost box, carried children (no inertial terms inside a ship frame), the rotating-link offset bound (2⁵² s-units).
 - **Reference-model parameters:** each one cited to a record field or to an F2 §3 declared rule.
 
