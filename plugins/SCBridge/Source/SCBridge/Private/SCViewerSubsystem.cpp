@@ -108,6 +108,9 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 #endif
     TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &USCViewerSubsystem::Tick));
     WorldCleanupHandle = FWorldDelegates::OnWorldCleanup.AddUObject(this, &USCViewerSubsystem::OnWorldCleanup);
+    WorldInitHandle = FWorldDelegates::OnPostWorldInitialization.AddWeakLambda(this, [this](UWorld* W, const UWorld::InitializationValues) {
+        if (W && W->IsGameWorld()) bWorldTornDown = false; // the next world: requests are its own
+    });
     Automation = MakeShared<FSCViewerAutomation>(*this);
     VehicleInstances = MakeShared<FSCVehicleInstances>(*this);
     // The user's scalability levels are applied in PreInit (Scalability::LoadState): capped here, before the first frame of a
@@ -154,22 +157,34 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 void USCViewerSubsystem::OnWorldCleanup(UWorld* World, bool, bool)
 {
     if (!World || World != GetViewerWorld()) return;
-    // This subsystem outlives the world. A request made in it (a ship, its hangar, the player kit, extra ship instances)
-    // must not go on into the next world, in any phase: an export or a parse would create its import against the next
-    // world, an import or a streamed level is this world's. Each ends here, as cancelled; a later request loads afresh.
-    // Exports are told to stop and parses are dropped: their tasks finish on their own and touch no world.
+    // This subsystem outlives the world. Work bound to it (an import building actors, a streamed ship or hangar level,
+    // the player kit's import, clips and level, extra ship instances) ends here, as cancelled.
+    // A world that played: everything ends, the requests, exports and parses too (they would otherwise build into the
+    // next world); exports are told to stop and parses are dropped, their tasks finish on their own and touch no world.
+    // A world that never played (the engine's placeholder before the first map; a scenario or the viewer's default hangar
+    // asks from it at start-up): requests, exports and parses are for the first real world and carry over to it.
+    const bool bPlayed = World->HasBegunPlay();
     static const TCHAR* TornDown = TEXT("the world it was loading into was torn down");
-    if (Phase == ESCLoadPhase::Exporting || Phase == ESCLoadPhase::Parsing || Phase == ESCLoadPhase::Importing)
+    const bool bShipCancelled = Phase == ESCLoadPhase::Importing ||
+                                (bPlayed && (Phase == ESCLoadPhase::Exporting || Phase == ESCLoadPhase::Parsing));
+    const bool bEnvBound = EnvJob.IsValid() || (EnvLevel && !Environment.IsValid()) || EnvPlaceInTicks > 0;
+    const bool bEnvCancelled = bEnvBound || (bPlayed && (bEnvironmentPending || EnvExport.IsValid() || EnvParse.IsValid()));
+    const bool bKitCancelled = KitState == EPlayerKitState::Importing || KitState == EPlayerKitState::Clips ||
+                               KitState == EPlayerKitState::Streaming ||
+                               (bPlayed && (KitState == EPlayerKitState::Exporting || KitState == EPlayerKitState::Parsing));
+    // New world-bound requests are refused from here until the next world is initialized, and listeners hear of the
+    // cancellations only once everything is cancelled: one that answers by loading again is refused, not let into the
+    // outgoing world.
+    if (bPlayed || bShipCancelled || bEnvCancelled || bKitCancelled) bWorldTornDown = true;
+    if (bShipCancelled)
     {
         if (ExportProgress) ExportProgress->RequestCancel();
         ExportTask = {};
         ParseTask = {};
         Job.Reset(); // drains its workers and destroys a partial actor if any
         ShipLevel = nullptr; // the world's streaming level, gone with it
-        FinishLoad(ESCLoadPhase::Cancelled, TornDown);
     }
-    if (bEnvironmentPending || EnvJob || EnvExport.IsValid() || EnvParse.IsValid() || (EnvLevel && !Environment.IsValid()) ||
-        EnvPlaceInTicks > 0)
+    if (bEnvCancelled)
     {
         if (EnvProgress) EnvProgress->RequestCancel();
         EnvExport = {};
@@ -181,21 +196,30 @@ void USCViewerSubsystem::OnWorldCleanup(UWorld* World, bool, bool)
         UE_LOG(LogSCViewer, Display, TEXT("ENVIRONMENT cancelled: %s"), TornDown);
     }
     EnvLevel = nullptr; // a shown hangar's streaming level is the world's too
-    if (KitState == EPlayerKitState::Exporting || KitState == EPlayerKitState::Parsing || KitState == EPlayerKitState::Importing ||
-        KitState == EPlayerKitState::Clips || KitState == EPlayerKitState::Streaming)
+    if (bKitCancelled)
     {
         if (KitProgress) KitProgress->RequestCancel();
         KitExport = {};
         KitParse = {};
         KitLevel = nullptr;
-        FailPlayerKit(TornDown);
     }
     if (VehicleInstances) VehicleInstances->Reset(nullptr, /*bWorldAlive=*/false);
+    // Everything is cancelled: now the reports (FinishLoad broadcasts OnLoadFinished).
+    if (bKitCancelled) FailPlayerKit(TornDown);
+    if (bShipCancelled) FinishLoad(ESCLoadPhase::Cancelled, TornDown);
+}
+
+bool USCViewerSubsystem::RefuseInTornDownWorld(const TCHAR* What) const
+{
+    if (!bWorldTornDown) return false;
+    UE_LOG(LogSCViewer, Warning, TEXT("%s refused: the viewer's world is being torn down"), What);
+    return true;
 }
 
 void USCViewerSubsystem::Deinitialize()
 {
     FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
+    FWorldDelegates::OnPostWorldInitialization.Remove(WorldInitHandle);
     FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
     SCLook::EndRunQuality();
     Automation.Reset();
@@ -380,7 +404,7 @@ void USCViewerSubsystem::CompleteSearches(bool bBlocking)
 
 bool USCViewerSubsystem::IsBusy() const
 {
-    return Phase == ESCLoadPhase::Exporting || Phase == ESCLoadPhase::Parsing || Phase == ESCLoadPhase::Importing ||
+    return bWorldTornDown || Phase == ESCLoadPhase::Exporting || Phase == ESCLoadPhase::Parsing || Phase == ESCLoadPhase::Importing ||
            (bEnvironmentPending && !EnvironmentAwaitsArchive()) || EnvJob.IsValid() || EnvExport.IsValid() || EnvParse.IsValid() ||
            EnvPlaceInTicks > 0 || (EnvLevel && !Environment.IsValid());
 }
@@ -558,6 +582,7 @@ void USCViewerSubsystem::CancelEnvironmentWork()
 
 void USCViewerSubsystem::RequestEnvironment(const FString& Folder)
 {
+    if (RefuseInTornDownWorld(TEXT("RequestEnvironment"))) return;
     if (EnvProgress) EnvProgress->RequestCancel();
     if (EnvExport.IsValid()) EnvExport.Wait();
     if (EnvParse.IsValid()) EnvParse.Wait();
@@ -1698,6 +1723,7 @@ void USCViewerSubsystem::LogPhaseChange()
 
 bool USCViewerSubsystem::RequestPlayerKit()
 {
+    if (RefuseInTornDownWorld(TEXT("RequestPlayerKit"))) return false;
     if (KitState != EPlayerKitState::None && KitState != EPlayerKitState::Failed) return true; // running or ready
     KitError.Empty();
     KitStart = FPlatformTime::Seconds();
@@ -1796,12 +1822,12 @@ FString USCViewerSubsystem::GetPlayerKitStatus() const
     case EPlayerKitState::Exporting:
     {
         const FString Step = KitProgress ? KitProgress->GetPhase() : FString();
-        return TEXT("Preparing your character…") + (Step.IsEmpty() ? FString() : TEXT(" (") + Step + TEXT(")"));
+        return TEXT("Preparing your characterâ€¦") + (Step.IsEmpty() ? FString() : TEXT(" (") + Step + TEXT(")"));
     }
-    case EPlayerKitState::Parsing: return TEXT("Preparing your character…");
-    case EPlayerKitState::Importing: return TEXT("Preparing your character…") + (KitJob ? TEXT(" (") + KitJob->GetPhase() + TEXT(")") : FString());
-    case EPlayerKitState::Clips: return TEXT("Preparing your character… (animations)");
-    case EPlayerKitState::Streaming: return TEXT("Preparing your character…");
+    case EPlayerKitState::Parsing: return TEXT("Preparing your characterâ€¦");
+    case EPlayerKitState::Importing: return TEXT("Preparing your characterâ€¦") + (KitJob ? TEXT(" (") + KitJob->GetPhase() + TEXT(")") : FString());
+    case EPlayerKitState::Clips: return TEXT("Preparing your characterâ€¦ (animations)");
+    case EPlayerKitState::Streaming: return TEXT("Preparing your characterâ€¦");
     case EPlayerKitState::Ready: return TEXT("Character ready");
     case EPlayerKitState::Failed: return TEXT("Your character could not be prepared; you walk without one: ") + KitError;
     default: return FString();
@@ -2080,10 +2106,12 @@ void USCViewerSubsystem::AdoptPackageVehicle(ASCVehicle* Imported)
 
 int32 USCViewerSubsystem::SpawnVehicleInstance(const FString& Entity)
 {
+    if (RefuseInTornDownWorld(TEXT("SpawnVehicleInstance"))) return INDEX_NONE;
     return VehicleInstances ? VehicleInstances->Spawn(Entity, true, FTransform::Identity, true) : INDEX_NONE;
 }
 int32 USCViewerSubsystem::SpawnVehicleInstance(const FString& Entity, const FTransform& World, bool bRest, const FString& Level)
 {
+    if (RefuseInTornDownWorld(TEXT("SpawnVehicleInstance"))) return INDEX_NONE;
     return VehicleInstances ? VehicleInstances->Spawn(Entity, false, World, bRest, false, Level) : INDEX_NONE;
 }
 bool USCViewerSubsystem::DestroyVehicleInstance(int32 Id) { return VehicleInstances && VehicleInstances->Destroy(Id); }

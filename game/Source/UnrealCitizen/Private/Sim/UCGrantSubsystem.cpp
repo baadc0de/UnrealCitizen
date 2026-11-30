@@ -193,8 +193,13 @@ void UUCGrantSubsystem::Close()
     // Stop seals this actor's queued requests as denied; held leases stay fenced until release or expiry (N5a contract).
     Session.Reset();
     R.Actors.Remove(ActorId);
-    UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SESSION closed actor=%llu submitted=%d granted=%d denied=%d in_flight=%d queued=%d"), (unsigned long long)ActorId,
-           Count.Submitted, Count.Granted, Count.Denied, InFlight.Num(), Queue.Num());
+    // The process's sessions and ucsim workers after this one is gone (its workers joined): the Lifetime gate's
+    // at-exit check reads them when this is the last session to close.
+    int32 Threads = 0, SimThreads = 0;
+    UCSim::CountThreads(Threads, SimThreads);
+    UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SESSION closed actor=%llu submitted=%d granted=%d denied=%d in_flight=%d queued=%d live_sessions=%d threads=%d ucsim_threads=%d"),
+           (unsigned long long)ActorId, Count.Submitted, Count.Granted, Count.Denied, InFlight.Num(), Queue.Num(), UCSim::LiveSessions(),
+           Threads, SimThreads);
     // No decision will be read for what is still queued or in flight: its callers learn that (bUnknown) instead of waiting.
     // Queued, in flight and deferred releases alike, each exactly once (taken out first: a callback may ask again, and
     // is then answered at once by Enqueue).

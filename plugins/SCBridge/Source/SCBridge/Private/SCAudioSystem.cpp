@@ -715,6 +715,14 @@ void USCAudioSubsystem::Deinitialize()
         FAudioCommandFence Fence;
         Fence.BeginFence();
         Fence.Wait();
+        // With au.RemoveSubmixesFromRoot=0 the mixer roots a submix when a device loads it and never unroots it. These
+        // buses are this subsystem's own (unique, transient) and only this world's device loaded them, just unloaded
+        // above (fenced), so no device holds them: unroot them, or each travel would leave its buses behind. With the
+        // default (1) the load ref count already unrooted them.
+        static const IConsoleVariable* RemoveFromRoot = IConsoleManager::Get().FindConsoleVariable(TEXT("au.RemoveSubmixesFromRoot"));
+        if (RemoveFromRoot && RemoveFromRoot->GetInt() == 0)
+            for (USoundSubmix* Submix : Order)
+                if (Submix->IsRooted()) Submix->RemoveFromRoot();
     }
     BusSubmixes.Reset();
     for (auto& [Id, I] : Instances)

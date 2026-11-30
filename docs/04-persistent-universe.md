@@ -251,8 +251,9 @@ documented failure verdict, so the Rust capsule motor is a Phase 1 work package.
 Lifetime pass on one packaged Development build of `c2_hangar` (owner request, 2026-11-30); packaging found three
 defects (a modular-only call, rooted audio submixes at travel, loads continuing into a destroyed world), fixed in the
 same close. **Open: the Shipping half of Lifetime** (the DLL loads, a clean exit closes the sessions), deferred to the
-next Shipping package: the owner chose one Development package, which is not a waiver of that half. Phase 1 starts with
-it open (`viewer/verification/WP-N1.md`).
+next Shipping package: the owner chose one Development package, which is not a waiver of that half. By the rule above
+Phase 0 is not closed while it is open: Phase 1 work packages are planned now and start once the owner waives that half
+or a Shipping package runs it (asked 2026-11-30; `viewer/verification/WP-N1.md`).
 
 Phase 0 working rules (owner, 2026-11-29): the Linux side runs under WSL2 (`archlinux` distribution); prep runs freely,
 packaging only on the owner's request; synthetic planet data is acceptable in Phase 0, followed by the planet-data

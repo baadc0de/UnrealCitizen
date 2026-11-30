@@ -11,7 +11,7 @@
 param([int]$Port = 8770, [int]$Cycles = 10, [string]$OutDir = '', [string]$TravelMap = '/Game/Maps/Presets/Viewer_Space', [string]$HomeMap = '/Game/Maps/Viewer',
       [switch]$NoRestart, # the travel-only control: the same travels with one session throughout
       [string]$Exe = '', [string]$ExeArgs = '',
-      [switch]$TravelDuringLoad, # first travel while a ship is still loading (the scenario's at start, or -LoadEntity's)
+      [switch]$TravelDuringLoad, # first travel while a ship is still loading (needs -LoadEntity, or a load already running)
       [string]$LoadEntity = '', # with -TravelDuringLoad: start this load over /load, e.g. CRUS_Starlifter_C2
       [switch]$NoGrants) # run with -UCNoGrants: one session per game instance; otherwise the grant session must be open
 $ErrorActionPreference = 'Stop'
@@ -69,12 +69,18 @@ function Travel([string]$map) {
     $before = (Invoke-SC /state).world.id
     $c = Invoke-SC /console @{ cmd = "open $map" }
     if (-not $c.ok -or -not $c.handled) { $script:fail += "travel to ${map}: the console did not take the command"; return (Invoke-SC /sim/state) }
-    $deadline = (Get-Date).AddSeconds(120); $w = $null; $s = $null
+    # Then the session must publish in that world: the game reads publications from the world's tick, so the publication
+    # serial (and the tick) must advance past their values when the new world was first seen.
+    $deadline = (Get-Date).AddSeconds(120); $w = $null; $s = $null; $arrived = $null; $published = $false
     do {
         Start-Sleep -Milliseconds 500
-        try { $w = (Invoke-SC /state -TimeoutSec 30).world; $s = Invoke-SC /sim/state -TimeoutSec 30 } catch { $s = $null }
-    } while ((Get-Date) -lt $deadline -and -not ($w -and $w.id -ne $before -and $w.map -eq $map -and $s -and $s.tick -gt 0))
-    if (-not $w -or $w.id -eq $before -or $w.map -ne $map) { $script:fail += "travel to ${map}: not in a new world of that map within 120 s (before $before, now $($w.map) $($w.id))" }
+        try { $w = (Invoke-SC /state -TimeoutSec 30).world; $s = Invoke-SC /sim/state -TimeoutSec 30 } catch { $w = $null; $s = $null }
+        $inNew = $w -and $w.id -ne $before -and $w.map -eq $map
+        if ($inNew -and $s -and -not $arrived) { $arrived = $s }
+        elseif ($inNew -and $s -and $arrived) { $published = [uint64]$s.serial -gt [uint64]$arrived.serial -and [uint64]$s.tick -gt [uint64]$arrived.tick }
+    } while ((Get-Date) -lt $deadline -and -not $published)
+    if (-not $arrived) { $script:fail += "travel to ${map}: not in a new world of that map within 120 s (before $before, now $($w.map) $($w.id))" }
+    elseif (-not $published) { $script:fail += "travel to ${map}: the session did not publish in the new world within 120 s (serial $($arrived.serial) -> $($s.serial), tick $($arrived.tick) -> $($s.tick))" }
     $script:travels++
     Start-Sleep -Seconds 1
     Invoke-SC /sim/state
@@ -82,15 +88,28 @@ function Travel([string]$map) {
 $travels = 0
 try {
     Start-Sleep -Seconds 1
+    # A scenario run first proves the scenario loaded (its ship and its hangar): a game that starts without them must not
+    # pass (the Phase 0 close once cancelled start-up requests at the engine's placeholder world, and nothing noticed).
+    $scenario = [regex]::Match($ExeArgs, '-Scenario=(\S+)').Groups[1].Value
+    if ($scenario) {
+        $deadline = (Get-Date).AddSeconds(300); $ld = $null
+        do { Start-Sleep -Milliseconds 500; try { $ld = (Invoke-SC /state -TimeoutSec 30).load } catch { $ld = $null } }
+        while ((Get-Date) -lt $deadline -and -not ($ld -and $ld.phase -eq 'Succeeded' -and $ld.environment_ready))
+        if (-not ($ld -and $ld.phase -eq 'Succeeded' -and $ld.environment_ready)) { $fail += "scenario ${scenario} did not load within 300 s (load: $($ld | ConvertTo-Json -Compress))" }
+        "scenario ${scenario}: ship $($ld.entity) $($ld.phase), hangar ready $($ld.environment_ready)"
+    }
     if ($TravelDuringLoad) {
         # A travel while the scenario's ship is still loading into the world (WP-N0 Phase 0 close): the load ends as
         # cancelled and the process, its sessions and the next world stay sound.
         # Any phase of a load in progress (fetching from the archive, parsing or building into the world): the world's
         # cleanup cancels each.
         $loading = @('Exporting', 'Parsing', 'Importing')
-        # -LoadEntity starts a load of its own (/load): in the editor the scenario's prepared ship is in place before the
-        # first poll, so its start-up load cannot be caught.
+        # -LoadEntity starts a load of its own (/load), after the scenario's: the scenario's start-up load is over before
+        # the harness answers, so it cannot be caught.
         if ($LoadEntity) {
+            # Unloaded first: a load of the ship in the scene reuses it, with no load phase to travel in.
+            Invoke-SC /unload | Out-Null
+            Start-Sleep -Seconds 2
             $l = Invoke-SC /load @{ entity = $LoadEntity }
             if (-not $l.ok) { $fail += "travel during load: /load $LoadEntity refused ($($l | ConvertTo-Json -Compress))" }
         }
@@ -138,13 +157,11 @@ if ($opened -ne $closed -or $opened -ne $expectOpened) { $fail += "sessions open
 $grantOpened = ([regex]::Matches($text, 'UCGRANT_SESSION open ')).Count
 $grantClosed = ([regex]::Matches($text, 'UCGRANT_SESSION closed ')).Count
 if (-not $NoGrants -and ($grantOpened -ne 1 -or $grantClosed -ne 1)) { $fail += "grant sessions opened=$grantOpened closed=$grantClosed (expected 1)" }
-# Nothing left at exit: the last sim session closes with no live session and no worker, or with only the grant session
-# left, which then closes after it.
-$lastText = "$last"
-$grantAfter = $last -and ([regex]::Match($text.Substring($last.Index), 'UCGRANT_SESSION closed ')).Success
-$zero = $lastText -match 'live_sessions=0 ' -and $lastText -match 'ucsim_threads=0'
-$grantLeft = -not $NoGrants -and $lastText -match 'live_sessions=1 ' -and $lastText -match 'ucsim_threads=2' -and $grantAfter
-if (-not ($zero -or $grantLeft)) { $fail += "at exit: $lastText" }
+# Nothing left at exit: the last session to close (sim or grant; both log the process's counts after closing) reports no
+# live session and no ucsim worker.
+$lastAny = [regex]::Matches($text, '(UCSIM|UCGRANT)_SESSION closed [^\r\n]*') | Select-Object -Last 1
+$lastText = "$lastAny"
+if (-not ($lastText -match 'live_sessions=0( |$)' -and $lastText -match 'ucsim_threads=0( |$)')) { $fail += "at exit: $(if ($lastText) { $lastText } else { 'no session closed' })" }
 $report = [ordered]@{ cycles = $Cycles; travels = $travels; rounds = $rounds; quit = $stop; sessions_opened = $opened; sessions_closed = $closed; last_close = $lastText
                       grant_sessions_opened = $grantOpened; grant_sessions_closed = $grantClosed; checks = if ($fail) { $fail } else { @('pass') } }
 $report | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 "$OutDir\lifetime.json"
