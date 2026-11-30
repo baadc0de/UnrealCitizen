@@ -377,6 +377,7 @@ fn restore_refuses_malformed_registries() {
                 id: 1,
                 parent: 0,
                 translation_mm: [1, 2, 3],
+                environment: None,
             }],
         )
         .unwrap(),
@@ -400,11 +401,13 @@ fn content_frames_carry_their_translation_through_a_reframe() {
                     id: 1,
                     parent: 0,
                     translation_mm: [1000, 0, 0],
+                    environment: None,
                 },
                 ContentFrame {
                     id: 2,
                     parent: 1,
                     translation_mm: [0, -250, 0],
+                    environment: None,
                 },
             ],
         )
@@ -417,13 +420,13 @@ fn content_frames_carry_their_translation_through_a_reframe() {
     w.advance(Tick(1));
     // Content frames may not repeat, skip their parent or nest too deep.
     let bad = |frames| Content::new(bundle(&["a"]), [0; 32], &Requirements::rules(), frames).is_err();
-    assert!(bad(vec![ContentFrame { id: 1, parent: 5, translation_mm: [0; 3] }]));
+    assert!(bad(vec![ContentFrame { id: 1, parent: 5, translation_mm: [0; 3], environment: None }]));
     assert!(bad(vec![
-        ContentFrame { id: 1, parent: 0, translation_mm: [0; 3] },
-        ContentFrame { id: 1, parent: 0, translation_mm: [0; 3] },
+        ContentFrame { id: 1, parent: 0, translation_mm: [0; 3], environment: None },
+        ContentFrame { id: 1, parent: 0, translation_mm: [0; 3], environment: None },
     ]));
     let chain: Vec<_> = (1..=limits::DEPTH as u32 + 1)
-        .map(|id| ContentFrame { id, parent: id - 1, translation_mm: [0; 3] })
+        .map(|id| ContentFrame { id, parent: id - 1, translation_mm: [0; 3], environment: None })
         .collect();
     assert!(bad(chain));
 }

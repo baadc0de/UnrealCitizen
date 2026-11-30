@@ -95,12 +95,18 @@ impl Quat {
     /// One tick of body angular velocity `w` (w-units), row 8: `q ⊗ (cos(θ/2), sin(θ/2) ω̂)` with `θ = |ω| Δt`,
     /// normalised. A zero rate leaves the orientation untouched.
     pub fn integrate(self, w: [i64; 3]) -> Quat {
+        self.integrate_fraction(w, 1.0)
+    }
+
+    /// The fraction `t` of one tick of `w` (WP-F4 §6: the tick's turn sampled at τ = t). At `t = 1` it is `integrate`
+    /// exactly (the angle is multiplied by 1.0, which is exact).
+    pub fn integrate_fraction(self, w: [i64; 3], t: f64) -> Quat {
         if w == [0; 3] {
             return self;
         }
         let wf = w.map(|v| v as f64);
         let mag = libm::sqrt(wf[0] * wf[0] + wf[1] * wf[1] + wf[2] * wf[2]);
-        let half = mag * RAD_PER_W_TICK * 0.5;
+        let half = mag * RAD_PER_W_TICK * 0.5 * t;
         let s = libm::sin(half) / mag;
         let r = [wf[0] * s, wf[1] * s, wf[2] * s, libm::cos(half)];
         let q = self.f64s();
