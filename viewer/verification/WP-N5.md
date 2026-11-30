@@ -8,16 +8,17 @@ development machine: Ryzen 9 9950X3D (32 threads) and RTX 4090, Windows 11. The 
 `rustc 1.100.0 x86_64-pc-windows-msvc release flags=-Ctarget-cpu=x86-64 features=none source=b778dd5`.
 The registrar delay is one tick (`uc.Grants.DelayTicks`).
 
-This record replaces the earlier ones after three reviews of PR #84: Codex Terra's two
-(`out/review/n5b-terra.md`, `out/review/n5b-terra-r2.md`, both "do not merge") and Codex Astra's third
-(`out/review/n5b-astra-r3.md`, "merge after fixes"). "Review fixes", "Review fixes, round two" and "Review fixes, round
-three" answer each round's findings. Every number below is from the runs after the round-three fixes (2026-11-30, code at
-e88b8be):
-- `out/n5b/r8-all`: the suite, twice;
-- `out/n5b/r8-scenario`: the scenario races and the cases of rounds two and three on the real C2;
-- `out/n5b/r8-game` and `out/n5b/r6-viewer`: the regressions (`out/n5b/r6-game` and `r7-game` are the runs that found
-  round three, 8);
-- `out/n5b/r6-determinism.txt`: the corpus on Windows and Arch;
+This record replaces the earlier ones after four reviews of PR #84: Codex Terra's two
+(`out/review/n5b-terra.md`, `out/review/n5b-terra-r2.md`, both "do not merge") and Codex Astra's third and fourth
+(`out/review/n5b-astra-r3.md`, `out/review/n5b-astra-r4.md`, both "merge after fixes"). "Review fixes" and rounds two to
+four answer each round's findings. Every number below is from the runs after the round-four fixes (2026-11-30, code at 28c8c96), with
+the door-id fix that round's game regression found:
+- `out/n5b/r10-all`: the suite, twice (38 tests; `out/n5b/r9-all`, before the door-id fix: 37/37 twice);
+- `out/n5b/r10-scenario`: the scenario races and the cases of rounds two to four on the real C2 (`out/n5b/r9-scenario3`
+  passed before the door-id fix; `r9-scenario1` and `r9-scenario2` stopped in the new poison block, on the test's own
+  first-person setup, fixed);
+- `out/n5b/r10-game` and `out/n5b/r10-viewer`: the regressions (`out/n5b/r9-game` is the run that found the door ids);
+- `out/n5b/r9-determinism.txt`: the corpus on Windows and Arch (no Rust change in round four);
 - `out/n5b/garage-cmp-main` and `out/n5b/garage-cmp-branch`: the Garage floor retrieval on `main` and on the branch
   (round two).
 
@@ -32,6 +33,85 @@ e88b8be):
 | Both clients' UI and an observer agree | **Pass.** For each resource, both clients and an observer session on the same registrar saw the same holder and epoch. The losing client's Garage row reads "Out in another session" with `held_by`, and its prompt reads "Seat occupied". The losing client presented the winning ramp state and followed the holder's lift state. Round two: a follower acknowledges a lift revision only once applied, recovers from a blocked leg, and follows a new holder after the old one lost the lift mid-trip; both lifts end at the same stop in every case. Round three: the lift's door state is published and followed; a holder that loses the lift while its carriage moves sends nothing shared afterwards, and both carriages end at the new holder's stop with the same gate. |
 | The arbitration corpus on Windows and Arch | **Pass.** `scripts/check_determinism.ps1` exits 0 on the rules digest of the first round's fixes (the lift kind and `Set`; round two changes no Rust): every ordered line is equal on `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu` (Arch, WSL2), ending `PASS 8 cases 22 ticks` (`out/n5b/r3-determinism.txt`, again in `out/n5b/r6-determinism.txt`). |
 | Existing seat, door, lift and Garage automation | See "Single player and the viewer". |
+
+## Review fixes, round four (Astra, `out/review/n5b-astra-r4.md`)
+
+Astra's fourth round ("merge after fixes") found round three's blockers 2 and 7 resolved and the rest partly resolved,
+and ten new blockers in the delta. Each is fixed as follows; where more event replay would have been needed, the fix
+presents from the latest registrar state instead (the coordinator's convergence rule).
+
+1. **A refused lock changes nothing.** A lock order granted by the registrar runs its access check before the lock
+   changes (`ExecuteDoorOrder` with the granted lock). Refused, the door keeps its lock and the registrar is corrected
+   back to the prior lock under the write's fence (`WriteAt(…, O.Epoch)`).
+   - **Test (scenario, "Doors 4").** Client 0 orders the closed ramp locked and its owner changes before the grant:
+     "Owner access required", the door never locked, the registrar back at (closed, unlocked) two epochs on (the write
+     and its correction), one correction.
+2. **The owner's cargo open is two bits.** The owner's open of a locked door for cargo is resolved as one transition
+   (open and unlocked, `FDoorGrant::bCargoUnlock`) and written so; the relock afterwards is the door's own lock order
+   (`RestoreCargoDoorLocks`).
+   - **Test (scenario, "Doors 5").** During the cargo access the registrar holds (open, unlocked) and client 1 presents
+     it; once the cargo has gone the door is relocked in the registrar and on client 1.
+3. **Terminal failure, everything once.** `Latch` stages the decisions it reads. A terminal error later in the scan
+   stops the scan; what was read is delivered as decided, then `FailSession` answers every queued, in-flight and
+   deferred caller once with `bUnknown`. The ordinary `Close` drains the deferred releases too. On a live failure the
+   denying arbiter is installed first, then every held grant's loss handler runs.
+   - **Test `Grants.PIE.MidScanFailure`.** The first outcome read succeeds and the second is poisoned: the first claim
+     is delivered granted once, the second unknown once, the held pad is lost with the session (`lost=1`), and a later
+     claim is refused by the denying arbiter.
+   - **Test (scenario, poison).** The client whose C2 the Garage placed on the bay seats its pilot; its session is
+     poisoned. The pilot stands up, the seat's lease counts lost, and the world's arbiter is the denying one.
+4. **A stalled release is retired.** Once a walking baseline is accepted, the old release is abandoned
+   (`ISCArbiter::Abandon`: never sent if still queued, its callback never run if it is decided late), so it cannot act
+   on a later claim of the seat.
+   - **Test (scenario, "Seats, round four").** In this order: expiry, the walking baseline, re-entry into the same seat
+     with the queue still held, then the queue resumes (the old release's delayed completion). The new claim is still
+     held 3 s later, in the registrar too.
+5. **Lift consequences carry their lift and fence.** Each lift-generated door order carries its lift and the lift's
+   fence (`FDoorGrant::Lift`, `LiftFence`) and a stable order id (`OrderId`) that survives a correction: only the
+   order with that id is completed by its outcome. Lift authority is read from the registrar at issue and at grant
+   (`LiftAuthorityNow`: holder, fence, unexpired), never from the cached hold. Without it, the order is dropped before
+   it is written ("Lift control ended") or put back after (corrected to the snapshot). Orders coalesce only with the
+   same lift and fence.
+6. **Followers present the published state.** A follower at rest at the published stop presents the published door
+   state at every watch, whatever the revision (`LIFT_DOORS_FOLLOW`). Ordinary shared doors are presented from the
+   registrar whenever they show anything else (the door watch is state-driven; see the contract).
+   - **Test (scenario, "Lifts 2b").** Client 1's watch is paused while client 0 rides to the other deck and closes its
+     doors there. Client 1 follows one leg behind; its own arrival opens its doors, and the next watch closes them, as
+     published.
+7. **Unwritten doors start at their authored state.** A door the registrar has no value for is at `bStartsOpen`.
+   - **Test `Grants.UnwrittenRest`.** A first lock of a door that starts open writes (open, locked).
+8. **Fleet identity goes with the load request.** The scenario and the Garage pass the fleet identity into the one
+   vehicle-load request they make (`LoadPreparedEntity`, `LoadGarageVehicle`). The actor that request assigns is
+   stamped from it (`StampLoadShipIdentity`), and `FinishLoad` drops it. Nothing is installed before the environment
+   loads.
+   - **Test (scenario, identity).** A fleet load that fails before it starts leaves no identity; the ordinary load that
+     follows is local, with the immediate arbiter.
+9. **Teardown after a dropped acknowledgement.** An abandoned request is discarded only if it was never submitted. One
+   whose acknowledgement is pending is retried; a claim it grants is released at once.
+   - **Test `Grants.PIE.AckPendingTeardown`.** The claim's acknowledgement is dropped and its owner goes: the same
+     request is retried (`retried_same=1`), granted and released (epoch 2, free), and its callback never runs.
+10. **`/wait lift_idle` waits for the release.** A lift is settled only when idle, with no lift grant held or claimed and
+    no request of the arbiter on it undecided (`IsLiftSettled`).
+    - **Test (scenario, "Lifts 2c").** With client 0's latch paused after its ride, the carriage is idle but not settled;
+      it is settled once the release is decided.
+
+**Queue limit.** A lift queues at most five stops (`FSCLift::MaxQueuedStops`, what its published state carries); a
+sixth is refused at input (`LIFT_QUEUE_FULL`). **Test `Grants.LiftQueueLimit`:** five accepted, the sixth refused.
+
+**Found by this round's game regression: door ids.** Instances of one door entity without a port shared one door id
+(the rig's owner entity is the instance's entity name, the same for each). On the C2 these are the three corridor
+circle doors (14–16) and the four 4 m door components (26–29). With the state-driven watch, a single-player run
+presented door 14's state on doors 15 and 16, and door 26's on 27–29 (`out/n5b/r9-game`: 28 of its 33
+`DOOR_REMOTE` lines, on doors never written; the other 5 are the Garage-retrieved C2 taking its doors' last state). Two players would also have contended for one resource
+for different doors. Where several rigs share the place, fragment and joint, each now also carries its order among
+them in the ship's doors (`SCGrants::DoorId`); interactions of one rig keep one id, and a door with a unique key keeps
+its id.
+- **Test `Grants.DoorIds`.** Three rigs of one entity and a unique one: four ids, the two interactions of one rig
+  share theirs, another instance of the ship has the same ids, and the unique door keeps the plain id.
+- **The rerun** (`out/n5b/r10-game`): see "Single player and the viewer".
+
+Deferred, as the round allows: retry backoff for a persistently obstructed follower; the Garage floor retrieval
+(pre-existing, below).
 
 ## Review fixes, round three (Astra, `out/review/n5b-astra-r3.md`)
 
@@ -378,14 +458,16 @@ index. Its sensor phases pass (below).
 
 ## Authority gate, arbiters (`UnrealCitizen.Grants.PIE.Authority`)
 
-`powershell -ExecutionPolicy Bypass -File game/scripts/sim-tests.ps1 -Runs 2 -OutDir out/n5b/r8-all`. It runs 33 tests
+`powershell -ExecutionPolicy Bypass -File game/scripts/sim-tests.ps1 -Runs 2 -OutDir out/n5b/r10-all`. It runs 38 tests
 per run in fresh editor processes: the N1b `UnrealCitizen.Sim.*`, `SCBridge.Automation.*` and `UnrealCitizen.Grants.*`.
 Round two adds `UnrealCitizen.Grants.PIE.Conditional`; round three adds `UnrealCitizen.Grants.PIE.SessionFailure` and
-`UnrealCitizen.Grants.ImmediateUnlock`. Both runs had 33/33 green, exit 0, and 30 toy sessions opened and closed (101 s
-each). The same suite on the build before round three, 8 (`out/n5b/r6-all`), was also 33/33 in both runs.
+`UnrealCitizen.Grants.ImmediateUnlock`; round four adds `UnrealCitizen.Grants.PIE.MidScanFailure`,
+`UnrealCitizen.Grants.PIE.AckPendingTeardown`, `UnrealCitizen.Grants.UnwrittenRest` and
+`UnrealCitizen.Grants.LiftQueueLimit`, and its game regression `UnrealCitizen.Grants.DoorIds`. Both runs had 38/38
+green, exit 0, and 34 toy sessions opened and closed (106 s each).
 
 ```
-UCGRANT_GATE race requests=6 admitted=6 terminals=6 granted=3 denied=3 winners seat=0 pad=1 garage=0 latency_ms min=6.95 max=7.17 loser_row="Out in another session"
+UCGRANT_GATE race requests=6 admitted=6 terminals=6 granted=3 denied=3 winners seat=0 pad=1 garage=0 latency_ms min=7.06 max=7.31 loser_row="Out in another session"
 UCGRANT_GATE actor=1 submitted=13 admitted=12 granted=7 denied=5 duplicate_terminals=0 dropped_acks=1 retried_same=1 renewals=1 stale_dropped=1 stale_denied=1 busy=0 full=0
 UCGRANT_GATE actor=2 submitted=8 admitted=8 granted=6 denied=2 duplicate_terminals=0 dropped_acks=0 retried_same=0 renewals=2 stale_dropped=0 stale_denied=0 busy=0 full=0
 ```
@@ -393,7 +475,7 @@ UCGRANT_GATE actor=2 submitted=8 admitted=8 granted=6 denied=2 duplicate_termina
 Actor 1 submitted 13 and had 12 admitted. The one not admitted is the walking sample dropped from the queue under the
 old pose epoch, by design. Its 12 admitted requests are 7 granted plus 5 denied.
 
-The second run had the same counts and winners, with latency 7.15–7.50 ms. Latency is one registrar tick plus the next
+The second run had the same counts and winners, with latency 14.90–15.23 ms. Latency is one registrar tick plus the next
 latch of the `-nullrhi` editor, so it follows that run's frame pacing.
 
 The decision sequence (as in the first round's record, `out/n5b/r2-all/run1.log`; unchanged in round two):
@@ -427,8 +509,16 @@ UCGRANT_REVIEW pie_stop answered=1 unknown=1 granted=0
 UCGRANT_REVIEW correction a_epoch=1 b_epoch=2 fix_granted=0 value=1 epoch=2
 UCGRANT_REVIEW release registrar_releases=2 not_held=2 not_held_granted=0 seated=0
 UCGRANT_REVIEW fail_closed refusals=2 registrar=0 live_sessions=2
-UCGRANT_REVIEW session_failure calls=1,1 unknown=1,1 failed=1 denying=1 b_granted=1     (run 2: b_granted=0)
+UCGRANT_REVIEW session_failure calls=1,1 unknown=1,1 failed=1 denying=1 b_granted=B     (B is 0 or 1 by run)
+UCGRANT_REVIEW mid_scan first_granted=1 first_calls=1 second_unknown=1 second_calls=1 lost=1
+UCGRANT_REVIEW ack_pending_teardown epoch=2 holder=0 retried_same=1 callbacks=0
+UCGRANT_REVIEW unwritten_rest starts_open_lock=4 starts_closed_lock=3
+UCGRANT_REVIEW lift_queue accepted=5 sixth_refused=1 queued=5
+UCGRANT_REVIEW door_ids distinct=4 shared_rig=1 same_across_instances=1
 ```
+
+Door values are `1 + open + 2 × locked` (0 is never written): `unwritten_rest` wrote (open, locked) = 4 for the door
+that starts open and (closed, locked) = 3 for the one that starts closed.
 
 In SessionFailure, A's claim was admitted before A's session broke. Whether the registrar granted it first decides B's
 outcome (`b_granted` 0 or 1). A granted lease of a closed session stays fenced until its expiry, as N5a specifies.
@@ -438,21 +528,24 @@ The FailClosed test expects the failure's error lines (`UCGRANT_SESSION open fai
 
 ## Authority gate, real paths (`UnrealCitizen.Grants.PIE.Scenario`)
 
-`powershell -ExecutionPolicy Bypass -File game/scripts/sim-tests.ps1 -Runs 1 -Filter UnrealCitizen.Grants.PIE.Scenario -Extra -Scenario=c2_hangar -OutDir out/n5b/r8-scenario`:
-pass, exit 0. Both PIE clients run the prepared `c2_hangar` scenario. `out/n5b/r6-scenario` passed too, on the build
-before round three, 8. Earlier, `out/n5b/r6-scenario1` had failed two assertions, both fixed by test changes:
-- the test's local pending secure locked the ramp afterwards;
-- the slot-0 load ran before the Golem row was read.
+`powershell -ExecutionPolicy Bypass -File game/scripts/sim-tests.ps1 -Runs 1 -Filter UnrealCitizen.Grants.PIE.Scenario -Extra -Scenario=c2_hangar -OutDir out/n5b/r10-scenario`:
+pass, exit 0. Both PIE clients run the prepared `c2_hangar` scenario. `out/n5b/r9-scenario3`, before the door-id fix,
+passed with the same case results (actor 1 there: `submitted=372 admitted=366 remote_doors=0`; actor 2:
+`remote_doors=10`). The two runs before it stopped in the new poison block, both on
+the test's own setup: `r9-scenario1` drove first person on a client not in it, and `r9-scenario2` drove it before the
+Garage's C2 had loaded on that client. The block now waits for that C2 and enters first person itself.
 
 ```
-UCGRANT_GATE scenario actor=1 submitted=263 admitted=258 granted=256 denied=2 duplicate_terminals=0 pose=191 pose_granted=191 ... remote_doors=2 seats=6
-UCGRANT_GATE scenario actor=2 submitted=128 admitted=128 granted=122 denied=6 duplicate_terminals=0 pose=101 pose_granted=101 ... remote_doors=4 seats=2
-UCGRANT_GATE scenario seat_winner=0 pose_epoch=2 flight_epoch=1 loser_prompt="…Seat occupied" ramp.0="" ramp.1="" ramp_open=1 ramp_epoch=1 ramp_denied=1 extra_local=1 extra_shared=0 ship_id=5aed7251c35cfdb6 extra_id=2bbf5c8bdf7ce45c occupant=0 confirm_store=1 lift_holder=1 lift_epoch=1 remote_lifts=1 stale_noop_epoch=2->3 kept_lock=1 correction_denied=1 fix0="Cargo in the doorway (test)" door_epoch=11 lift_queue_end=1 lift_publishes=8 lift_recoveries=2 lift_loss_end=2,2 lift_loss_moving=1 gate=1,1 old_writes=0 seat_live_change=released_first explore_twice=1 teardown_release_ticks=24 garage_winner=0 loser_row="Out in another session" pad_holder=2 golem_row="The bay is reserved in another session"
+UCGRANT_GATE scenario actor=1 submitted=375 admitted=369 granted=366 denied=3 duplicate_terminals=0 pose=270 pose_granted=269 stale_dropped=0 stale_denied=1 remote_doors=2 seats=8
+UCGRANT_GATE scenario actor=2 submitted=127 admitted=127 granted=121 denied=6 duplicate_terminals=0 pose=100 pose_granted=100 stale_dropped=0 stale_denied=0 remote_doors=7 seats=2
+UCGRANT_GATE scenario seat_winner=0 pose_epoch=2 flight_epoch=1 loser_prompt="…Seat occupied" ramp.0="" ramp.1="" ramp_open=1 ramp_epoch=1 ramp_denied=1 remote_doors=0 extra_local=1 extra_shared=0 ship_id=5aed7251c35cfdb6 extra_id=2bbf5c8bdf7ce45c occupant=0 confirm_store=1 lift_holder=1 lift_epoch=1 remote_lifts=1 stale_noop_epoch=2->3 kept_lock=1 correction_denied=1 fix0="Cargo in the doorway (test)" door_epoch=11 lock_refused="Owner access required" lock_value=1 lock_epoch=12->14 cargo_value=2 cargo_relocked=1 lift_queue_end=1 lift_publishes=9 lift_recoveries=2 follower_doors_follow=1 follower_gate_open=0 settled_after_release=1 lift_holder_after=0 lift_loss_end=2,2 lift_loss_moving=1 gate=1,1 old_writes=0 seat_live_change=released_first explore_twice=1 stalled_reentry_held=1 teardown_release_ticks=24 garage_winner=0 loser_row="Out in another session" pad_holder=2 golem_row="The bay is reserved in another session"
 UCGRANT_GATE scenario identity slot0_reload_local=1 slot0_id=2bbf5c8bdf7ce45c fleet_c2=5aed7251c35cfdb6
+UCGRANT_GATE scenario poison pilot_stood=1 losses=1 failed=1
 ```
 
-Actor 1 submitted 263 and had 258 admitted. The 5 not admitted are the lift values queued under the lease lost in the
-handoff (dropped on loss, never sent). Its 258 admitted are 256 granted plus 2 denied.
+Actor 1 submitted 375 and had 369 admitted. The 6 not admitted were dropped before they were sent: the 5 lift values
+queued under the lease lost in the handoff, and the stalled seat release retired on its walking baseline. Its 369
+admitted are 366 granted plus 3 denied (one a stale walking sample).
 
 1. **Seat.** Both first persons pressed E at the pilot seat in one frame. One was granted (`SEAT_GRANTED … pose_epoch=2
    flight_epoch=1`), and the other was denied and stayed walking, prompt "Seat occupied". The winner stood up; the
@@ -483,6 +576,15 @@ handoff (dropped on loss, never sent). Its 258 admitted are 256 granted plus 2 d
    - **Lift teardown.** Storing the ship mid-leg freed the lift 24 ticks later, and client 1 claimed it.
    - **Seat.** Two explorations while the release was pending: the character stayed seated through both.
    - **Slot 0.** An ordinary load after the fleet primaries is local (`slot0_reload_local=1`, not the C2's fleet id).
+   - **Round four** (see "Review fixes, round four"):
+     - **Refused lock.** `lock_epoch=12->14`: the write, then its correction back to closed and unlocked.
+     - **Cargo.** The cargo open was written as (open, unlocked) (`cargo_value=2`), then relocked.
+     - **Follower.** A follower one leg behind closed its doors to the published state (`follower_doors_follow=1
+       follower_gate_open=0`).
+     - **Lift settled.** The lift was settled only once its release was decided.
+     - **Stalled release.** It was retired (`stalled_reentry_held=1`).
+     - **Identity.** The failing fleet load left no identity.
+     - **Poisoned session.** A seated pilot stood up when the session was poisoned (`pilot_stood=1 losses=1`).
 8. **Garage.** Each client stored its C2, then both retrieved it to the bay in one frame. Client 0 got the fleet grant
    and the pad; client 1 was denied both, and its row names the holder. Client 0's C2 was in its hangar.
 9. **Pad.** Client 0 stored the C2. Client 1 then retrieved the C2 to the bay while client 0 retrieved the Golem to it.
@@ -497,8 +599,8 @@ The repository's automation ran in two setups:
 - **The viewer.** No ucsim (the immediate arbiter), with the C2 loaded from the archive into `hangar_xltop_001` and the
   camera in first person.
 
-Session scratch drivers ran the scripts in the order below on the final build (`out/n5b/r8-game`,
-`out/n5b/r6-viewer`).
+Session scratch drivers ran the scripts in the order below on the final build (`out/n5b/r10-game`,
+`out/n5b/r10-viewer`). `out/n5b/r9-game`, before the door-id fix, had the same results.
 
 | Automation | UnrealCitizen (`-game`, ucsim) | Viewer (immediate) |
 | --- | --- | --- |
@@ -510,10 +612,13 @@ Session scratch drivers ran the scripts in the order below on the final build (`
 | Pilot seat (`sc.FP.Teleport 3530 0 -162`, `sc.FP.AimAt`, E, E) | Prompt `E: Enter Pilot Seat`, `role=driver`, then `none` (in the traversal checks) | Prompt `E: Enter Pilot Seat`, `role=driver`, then `none` |
 
 The grant counts of the game run (doors, lift, traversal, Ship Link, Garage and the scenario's play):
-`submitted=999 admitted=999 granted=998 denied=0 duplicate_terminals=0 busy=3 renewals=35 renew_denied=0 lost=0 superseded=0 abandoned=0 unknown=0 pose_samples=804 pose_granted=804 seats_registered=4 remote_lifts=1 registrar_releases=0 releases_not_held=0 session_failures=0`.
-The `/grants/state` snapshot was taken with one request still in flight (998 decided). The busy submits were kept and
-admitted on the next frame. The one remote lift is the C2 retrieved by the Garage reconciling its new lift with the
-registrar's last state (its doors open at stop 1).
+`submitted=1006 admitted=1006 granted=1005 denied=0 duplicate_terminals=0 busy=1 renewals=35 renew_denied=0 lost=0 superseded=0 abandoned=0 unknown=0 pose_samples=807 pose_granted=807 remote_doors=3 seats_registered=4 remote_lifts=0 registrar_releases=0 releases_not_held=0 session_failures=0`.
+The `/grants/state` snapshot was taken with one request still in flight (1005 decided). The busy submit was kept and
+admitted on the next frame. The door watch's presentations (`DOOR_REMOTE`, five lines; the counter has 3)
+are all the C2 retrieved by the Garage taking its doors' last registrar state (the rear ramp, front doors and front
+ramp as Ship Link left them on the C2 it stored). Before the door-id fix (`out/n5b/r9-game`)
+the same run had `remote_doors=33`, 28 of them doors 15, 16 and 27–29 following doors 14 and 26 (round four, "door
+ids").
 
 Script changes from the accepted round trip of latency (first round):
 - `ship-link.ps1` reads the lock once no grant is pending.
@@ -531,4 +636,4 @@ frames and at least every 0.25 s (round two, 6).
 ## Pending
 
 - Packaged builds (WP-N1's pending items) are made only on the owner's request. N5b adds nothing to package.
-- Astra's review of the round-three fixes.
+- The coordinator's check of the round-four fixes and the last narrow review of them.
