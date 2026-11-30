@@ -505,9 +505,9 @@ what PR 1 built:
 - ties;
 - a quantified millimetre and normal error bound.
 
-### Design (PR 2, written after PR 1 merged; r6 after design reviews r1–r5)
+### Design (PR 2, written after PR 1 merged; r7 after design reviews r1–r6)
 
-Reviews: Terra r1 and r2 (`out/review/f4b-design-terra.md`, `-terra2.md`), Astra r3 to r5 (`-astra3.md` to `-astra5.md`).
+Reviews: Terra r1 and r2 (`out/review/f4b-design-terra.md`, `-terra2.md`), Astra r3 to r6 (`-astra3.md` to `-astra6.md`).
 The design is
 **conservative advancement on lower bounds**:
 - every distance the rules use is a proven lower bound on the true distance;
@@ -579,7 +579,9 @@ Samples are the quantized poses at `τᵢ = i ÷ n`.
   `f64` axis `u` and its `libm` square root. Each of its at most 40 roundings is relative 2⁻⁵³ on magnitudes below
   2³⁶ mm·‖u‖. The total is below 0.001 mm, inside Q.
 
-**The side of a triangle** (needed by every class below):
+**The side of a triangle.** It is computed only in the narrow phase: after the far-pose test, for triangles within D,
+where the bounds below hold. Any side a response needs outside that range uses checked arithmetic, and an overflow
+means no side.
 - **Value.** `s = n_T·(ĉ − t₀)` in `i128` s-units. Here `n_T` is the triangle's exact integer normal and `ĉ` is the box
   centre rounded once per component: the pivot plus `round(M(q₀) c ÷ q₀·q₀)`, from the homogeneous numerators, so
   within 0.5 s-unit of the exact rational centre.
@@ -604,11 +606,11 @@ Samples are the quantized poses at `τᵢ = i ÷ n`.
   box deep across the plane beside an edge). The ship **holds** for the tick: position and orientation unchanged,
   velocity and angular velocity **zero**.
 
-How each class arises:
+How the classes follow one another:
 - A ship that starts clear stays clear or stops: its committed poses keep `ĝ ≥ f_T` by the commit check.
-- A ship leaving an intersection passes from confirmed through shallow to clear: moving out of a plane keeps it
-  shallow.
-- A hold arises only from a placement (a create, a reframe, content) deep across a plane and in uncertain contact.
+- A ship leaving an intersection straight out of a large plane passes from confirmed through shallow to clear.
+- A hold can follow a placement, or an exit near a triangle's vertex or edge where the overlap stops being confirmed
+  before it is shallow (review r6). The hold zeroes the velocities, and the ship stays until it is moved by other means.
 
 **Intersection.** When any triangle is O (and none holds):
 - the turn is stopped for the tick (`ω₁ = 0`, `q₁ = q₀`), so the motion is a pure translation and each plane
@@ -666,15 +668,21 @@ computed gaps already meet it.
 - **No block:** the end of the tick stands (with the initial-intersection projections, if any).
 
 **Guarantees.**
-- **Clearance.** Over every accepted interval, the true box stays at least `f_T − Q > 0` from every clear triangle.
-  Away from contact that is at least `C`. Every committed pose meets the floor as recomputed. A clear start never
-  becomes uncertain.
+- **Clearance.**
+  - Over every accepted interval, for every clear triangle, the true separation along a certifying axis (or the true
+    distance, under rule (a)) stays at least `f_T − Q`. Every committed pose meets the floor as recomputed.
+  - When `f_T > Q`, which covers every start at least `Q` from a surface and so all ordinary flight, that is a positive
+    distance: the box neither touches nor crosses the triangle.
+  - When `0 < f_T ≤ Q` (a start within Q of a surface), only the signed bound holds: the box may touch or overlap the
+    triangle by up to `Q − f_T` along that axis (review r6's witness).
 - **Intersection.** An intersection never deepens along its plane (exact integer check on a certified side). A shallow
   one stays within 2Q of it. A held start does not move.
-- **Tunnelling.** No crossing is lost:
+- **Tunnelling.** For triangles with `f_T > Q`, no crossing is lost:
   - the far-pose bound is exact;
   - (a) and (b) cover each interval completely;
   - the samples are the tick's own motion.
+
+  Closer starts are bounded by the signed bound above.
 - **Normals.** The response normals are triangle plane normals from exact integer geometry, within
   √3 × 0.5 × 10⁻⁶ + 10⁻¹⁵ rad of the exact plane normal. Separating axes are never response normals.
 - **No slack bound is claimed.** Lower bounds can stop a ship short, for example when only a skipped near-parallel axis
@@ -720,6 +728,10 @@ cost on the platform pack.
   - The 1,000 m offset box spinning about body Z with body Z horizontal is stopped (the world turn axis).
   - Review r5's corrected yaw fixture (last vertex (40, −10, 0)) keeps its start pose with zero velocity (the commit
     check).
+- **Review r6's witnesses.**
+  - The 12,005 mm box crossing by one s-unit (a clear start within Q) stays within its signed bound.
+  - The side of a far triangle is not computed (no overflow).
+  - The exit near a vertex holds on the next tick, with zero velocities.
 - **Review r5's witnesses.**
   - The rounded-centre side case (both windings) has an uncertain side, so it allows no normal motion.
   - The overflowing displacement check falls back.
