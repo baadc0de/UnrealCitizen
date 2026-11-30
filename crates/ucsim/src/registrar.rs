@@ -9,7 +9,7 @@ use std::{
     time::Instant,
 };
 use uc_core::executor::TICK_NANOS;
-use uc_rules::grants::{Action, Grants, Movement, Request, Resource, Seat};
+use uc_rules::grants::{Action, Grants, Lease, Movement, Request, Resource, Seat};
 
 /// Session-side boundary for the Phase 2 registrar. Admission and reads must be nonblocking.
 /// A successful send copies the request. A retry retrieves its first admission and terminal.
@@ -17,7 +17,12 @@ pub trait Registrar: Send + Sync {
     fn attach(&self, actor: u64, mode: u32) -> Result<u64, u32>;
     fn submit(&self, request: Request) -> Result<UcGrantAdmission, u32>;
     fn observe(&self, target: Resource, actor: u64, request: u64) -> Result<UcGrantView, u32>;
-    fn advance(&self, tick: u64);
+    /// Advance to `tick` and return `read`'s leases under the same lock (the destroyed ships' FlightControl at the
+    /// destroy's tick, WP-F4 §3). Like every advance, it panics if the registrar is poisoned.
+    fn advance(&self, tick: u64, read: &[Resource]) -> Vec<Lease>;
+    /// A resource's current lease (holder, epoch), for the session's trusted pilot input (WP-F4 §3). Nonblocking:
+    /// `None` when the registrar is busy, and the session asks again next tick.
+    fn lease(&self, target: Resource) -> Option<Lease>;
     fn stop(&self, actor: u64);
     fn detach(&self, actor: u64);
 }
@@ -216,8 +221,13 @@ impl Registrar for InProcess {
         }
         Ok(view)
     }
-    fn advance(&self, tick: u64) {
-        self.state.lock().expect("registrar poisoned").advance(tick);
+    fn advance(&self, tick: u64, read: &[Resource]) -> Vec<Lease> {
+        let mut s = self.state.lock().expect("registrar poisoned");
+        s.advance(tick);
+        read.iter().map(|&r| s.rules.lease(r)).collect()
+    }
+    fn lease(&self, target: Resource) -> Option<Lease> {
+        self.try_state().ok().map(|s| s.rules.lease(target))
     }
     fn stop(&self, actor: u64) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());

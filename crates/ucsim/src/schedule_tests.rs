@@ -39,6 +39,12 @@ fn receipt(s: *mut UcSession, entity: u64, request: u64, timeout: Duration) -> O
         let mut receipts = [UcReceipt::default(); 16];
         let mut events = [UcEvent::default(); 16];
         let mut tombstones = [UcTombstone::default(); 4];
+        let mut motions = [UcMotion::default(); 4];
+        let mut actuations = [UcActuation::default(); 4];
+        b.motions = motions.as_mut_ptr();
+        b.motion_capacity = 4;
+        b.actuations = actuations.as_mut_ptr();
+        b.actuation_capacity = 4;
         b.frames = frames.as_mut_ptr();
         b.frame_capacity = 4;
         b.entities = bodies.as_mut_ptr();

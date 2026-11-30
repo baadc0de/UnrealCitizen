@@ -1,16 +1,18 @@
 //! Versioned little-endian checkpoints (WP-F1 §3). Identity is checked, the length is bounded before decoding, and the
-//! replacement host is validated completely before it is installed.
+//! replacement host is validated completely before it is installed. Version 4 (WP-F4) carries the flight model's tag
+//! after the rules version and the registry encoding version 2. Only unbound sessions checkpoint, so a checkpoint never
+//! holds the host's own pilot transitions (system commands).
 use crate::{
-    host::{Host, Lane, admission_code},
+    host::{Host, Lane, admission_code, trusted_ok},
     records::*,
 };
 use std::collections::BTreeMap;
 use uc_protocol::UniverseSeed;
-use uc_rules::{World, encoding, limits};
+use uc_rules::{FlightModel, World, encoding, limits};
 
-const MAGIC: &[u8; 8] = b"UCN1CP03";
-/// Magic, rules version, three digests/seed, tick, watermark, the registry's length prefix.
-const PREFIX_BYTES: usize = 8 + 4 + 3 * 32 + 2 * 8 + 8;
+const MAGIC: &[u8; 8] = b"UCN1CP04";
+/// Magic, rules version, model tag, three digests/seed, tick, watermark, the registry's length prefix.
+const PREFIX_BYTES: usize = 8 + 4 + 4 + 3 * 32 + 2 * 8 + 8;
 /// Lane id, sequence, request, receipt flag and the receipt's code, request, tick, generation and result.
 const LANE_BYTES: usize = 3 * 8 + 1 + 4 + 4 * 8;
 /// Header (four u32 and eight u64) and twelve payload words.
@@ -23,13 +25,14 @@ pub(crate) const MAX_BYTES: usize = PREFIX_BYTES
     + 4
     + UC_QUEUE_CAPACITY as usize * COMMAND_BYTES;
 
-pub(crate) fn encode(host: &Host) -> Vec<u8> {
+pub(crate) fn encode<M: FlightModel>(host: &Host<M>) -> Vec<u8> {
     let registry = host.world.encode();
     let mut bytes = Vec::with_capacity(
         PREFIX_BYTES + registry.len() + host.lanes.len() * LANE_BYTES + host.pending.len() * COMMAND_BYTES + 8,
     );
     bytes.extend(MAGIC);
     bytes.extend(host.config.rules_version.to_le_bytes());
+    bytes.extend(M::TAG.to_le_bytes());
     bytes.extend(host.config.rules_digest);
     bytes.extend(host.config.pack_digest);
     bytes.extend(host.config.seed);
@@ -95,7 +98,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub(crate) fn decode(old: &Host, bytes: &[u8], now: u64) -> Result<Host, u32> {
+pub(crate) fn decode<M: FlightModel>(old: &Host<M>, bytes: &[u8], now: u64) -> Result<Host<M>, u32> {
     if bytes.len() > MAX_BYTES {
         return Err(UC_INVALID);
     }
@@ -105,6 +108,7 @@ pub(crate) fn decode(old: &Host, bytes: &[u8], now: u64) -> Result<Host, u32> {
     }
     let config = old.config;
     if r.u32()? != config.rules_version
+        || r.u32()? != M::TAG
         || r.array::<32>()? != config.rules_digest
         || r.array::<32>()? != config.pack_digest
         || r.array::<32>()? != config.seed
@@ -200,7 +204,7 @@ pub(crate) fn decode(old: &Host, bytes: &[u8], now: u64) -> Result<Host, u32> {
             payload: UcPayload { raw },
         };
         // Admitted again in saved order against fresh marks: shape, per-lane order and timing, never entity state.
-        if admission_code(&command, tick, &marks, pending.len()) != UC_ACCEPTED {
+        if admission_code(&command, tick, &marks, pending.len()) != UC_ACCEPTED || !trusted_ok(&command, &config) {
             return Err(UC_INVALID);
         }
         let lane = marks.entry(header.entity).or_default();
@@ -218,8 +222,7 @@ pub(crate) fn decode(old: &Host, bytes: &[u8], now: u64) -> Result<Host, u32> {
             _ => return Err(UC_INVALID),
         }
     }
-    let mut host = Host::new(config, old.world.content().clone(), old.cursor.epoch);
-    host.world = world;
+    let mut host = Host::with_world(config, world, old.cursor.epoch);
     host.tick = tick;
     host.watermark = watermark;
     host.lanes = lanes;
@@ -247,7 +250,7 @@ mod tests {
     use crate::toy;
 
     fn host() -> Host {
-        let mut h = Host::new(UcConfig::toy(), toy::content(), 1);
+        let mut h = Host::new(UcConfig::toy(), toy::content(), 1).unwrap();
         let mut c = UcCommand::new(UC_CREATE, 7);
         c.header.source_seq = 1;
         c.header.request_id = 1;
@@ -262,7 +265,7 @@ mod tests {
     #[test]
     fn restore_refuses_a_non_terminal_or_malformed_lane_receipt() {
         let good = host();
-        let fresh = Host::new(UcConfig::toy(), toy::content(), 2);
+        let fresh: Host = Host::new(UcConfig::toy(), toy::content(), 2).unwrap();
         assert!(decode(&fresh, &encode(&good), 0).is_ok());
         let receipt = good.lanes[&7].receipt.unwrap();
         assert_eq!((receipt.code, receipt.result, receipt.generation), (UC_APPLIED, 7, 1));

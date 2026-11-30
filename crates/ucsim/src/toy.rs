@@ -1,5 +1,6 @@
 //! The toy session's synthetic content (WP-F1 §1): the `uc-pack` fixtures' vehicle and platform frames as one bundle,
-//! so corpus ships reference a real vehicle section. Its digest is the toy pack digest.
+//! so corpus ships reference a real vehicle section, and the synthetic flight section the reference model requires
+//! (WP-F4). Its digest is the toy pack digest.
 use std::sync::{Arc, OnceLock};
 use uc_pack::{Body, Bundle, Pack};
 use uc_rules::{Content, Requirements};
@@ -16,6 +17,13 @@ pub fn encoded() -> &'static [u8] {
             Bundle::single(
                 "vehicle",
                 Body::Vehicle(fixture(include_str!("../../uc-pack/fixtures/vehicle.json"))),
+            ),
+            Bundle::single(
+                "vehicle",
+                Body::Flight(
+                    serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json"))
+                        .expect("the uc-pack flight fixture parses"),
+                ),
             ),
             Bundle::single(
                 "platform",

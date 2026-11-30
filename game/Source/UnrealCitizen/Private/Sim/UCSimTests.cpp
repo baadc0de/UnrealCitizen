@@ -49,7 +49,7 @@ bool FUCSimApiTest::RunTest(const FString&)
     TestEqual(TEXT("version"), A->version, uint32(UC_ABI_VERSION));
     TestEqual(TEXT("whole table copied"), A->size, uint32(sizeof(UcApi)));
     for (const uint64 Cap : {uint64(UC_CAP_OFFLINE), uint64(UC_CAP_LIVE), uint64(UC_CAP_LOOPBACK), uint64(UC_CAP_CORPUS), uint64(UC_CAP_REGISTRY),
-                             uint64(UC_CAP_TOMBSTONES)})
+                             uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT)})
         TestTrue(FString::Printf(TEXT("capability 0x%llx"), (unsigned long long)Cap), (A->capabilities & Cap) != 0);
     TestEqual(TEXT("toy config record"), A->toy_config.size, uint32(sizeof(UcConfig)));
     // An older major (the v2 game) is refused before any record is exchanged.
@@ -226,7 +226,7 @@ bool FUCSimCorpusTest::RunTest(const FString&)
     for (const FString& E : R.Errors) AddError(E);
     TestTrue(TEXT("corpus passes through the DLL"), R.bPass);
     TestTrue(FString::Printf(TEXT("negative control named tick 2 (%s)"), *R.Perturbed), R.Perturbed.Contains(TEXT("tick=2")));
-    TestEqual(TEXT("twelve cases (seven corpus logs, five arbitration traces)"), R.Cases, 12);
+    TestEqual(TEXT("seventeen cases (twelve corpus logs, five arbitration traces)"), R.Cases, 17);
     TestEqual(TEXT("sessions released"), UCSim::LiveSessions(), Before);
     for (const FString& L : R.Lines) AddInfo(L);
     return true;

@@ -1,6 +1,9 @@
 //! The corpus cases, authored as scripts and resolved into explicit commands (WP-F1 §5). A script names entities by
 //! id and frames by their ship; the resolver drives a toy session through the ABI and fills each command's fence
 //! (generation, frame, membership epoch), frame and sequence numbers from the latest publication, as a client would.
+//! WP-F4 adds pilot and demand commands, created orientations, and the flight cases: pilot authority, modes, a turn,
+//! rotating-frame reframes and a short docking creep. Ships without a pilot brake to rest under the reference model,
+//! so F1's cases keep their scripts while their moving ships' witnesses change.
 use crate::{Case, Command};
 use std::{collections::BTreeMap, ptr};
 use ucsim::*;
@@ -23,12 +26,38 @@ pub enum Action {
         content: u32,
         pos: [i64; 3],
         vel: [i64; 3],
+        orientation: [i32; 4],
     },
     Destroy,
     Reframe(FrameRef),
     Thrust([i64; 3]),
     Claim(u64),
     Release(u64),
+    /// UC_PILOT: actor (zero clears) and epoch.
+    Pilot(u64, u64),
+    /// UC_DEMAND.
+    Demand(Demand),
+}
+
+/// A demand's payload fields.
+#[derive(Clone, Copy, Debug)]
+pub struct Demand {
+    pub pilot: u64,
+    pub epoch: u64,
+    pub linear: [i64; 3],
+    pub angular: [i32; 3],
+    pub mode: u32,
+    pub hold: u32,
+}
+fn demand(pilot: u64, epoch: u64, linear: [i64; 3], angular: [i32; 3], mode: u32, hold: u32) -> Action {
+    Action::Demand(Demand {
+        pilot,
+        epoch,
+        linear,
+        angular,
+        mode,
+        hold,
+    })
 }
 
 /// How the subject's fence is written.
@@ -95,12 +124,16 @@ impl Script {
 }
 
 fn ship(frame: FrameRef, pos: [i64; 3], vel: [i64; 3]) -> Action {
+    oriented(frame, pos, vel, [0; 4])
+}
+fn oriented(frame: FrameRef, pos: [i64; 3], vel: [i64; 3], orientation: [i32; 4]) -> Action {
     Action::Create {
         kind: UC_KIND_SHIP,
         frame,
         content: 0,
         pos,
         vel,
+        orientation,
     }
 }
 fn body(frame: FrameRef, pos: [i64; 3], vel: [i64; 3]) -> Action {
@@ -110,8 +143,16 @@ fn body(frame: FrameRef, pos: [i64; 3], vel: [i64; 3]) -> Action {
         content: 0,
         pos,
         vel,
+        orientation: [0; 4],
     }
 }
+/// An orientation about a unit axis, as `UC_CREATE` carries it (scaled by 2³⁰, rounded once here).
+fn turned(axis: [f64; 3], deg: f64) -> [i32; 4] {
+    let h = deg.to_radians() / 2.0;
+    let s = (1u64 << 30) as f64;
+    [axis[0] * h.sin() * s, axis[1] * h.sin() * s, axis[2] * h.sin() * s, h.cos() * s].map(|v| v.round() as i32)
+}
+const FULL: i64 = 1_000_000;
 const ROOT: FrameRef = FrameRef::Root;
 const STILL: [i64; 3] = [0; 3];
 
@@ -240,6 +281,67 @@ pub fn scripts() -> Vec<Script> {
     s.at(8, 1, Action::Destroy);
     out.push(s);
 
+    // Pilot authority (WP-F4 §3): epoch fences, delayed copies, a vacant pilot keeps its epoch across a restore, a
+    // handoff stops the old demand, a zero pilot is refused at admission, and a re-created ship has no pilot.
+    let mut s = Script::new("pilot", 16, Some(6));
+    s.at(1, 1, ship(ROOT, STILL, STILL));
+    s.at(2, 1, Action::Pilot(7, 1));
+    s.at(3, 1, Action::Pilot(7, 1)); // a delayed copy: stale
+    s.at(3, 1, demand(7, 1, [FULL, 0, 0], [0; 3], UC_MODE_SCM, 3));
+    s.at(4, 1, Action::Pilot(0, 2)); // cleared: the demand stops
+    s.at(5, 1, Action::Pilot(7, 1)); // a delayed grant: stale, the ship stays vacant
+    s.at(5, 1, demand(7, 1, [FULL, 0, 0], [0; 3], UC_MODE_SCM, 10)); // vacant: stale
+    s.at(7, 1, Action::Pilot(0, 2)); // after the restore: still stale
+    s.at(7, 1, Action::Pilot(8, 3));
+    s.at(7, 1, demand(8, 3, [0, FULL, 0], [0; 3], UC_MODE_SCM, 600));
+    s.at(8, 1, demand(0, 3, [0, FULL, 0], [0; 3], UC_MODE_SCM, 600)); // a zero pilot: refused at admission
+    s.at(8, 1, demand(8, 2, [0, FULL, 0], [0; 3], UC_MODE_SCM, 600)); // an old epoch: stale
+    s.at(10, 1, Action::Pilot(9, 4)); // a handoff: the held demand stops at this tick
+    s.at(12, 1, Action::Destroy);
+    s.at(13, 1, ship(ROOT, STILL, STILL));
+    s.at(14, 1, Action::Pilot(9, 5)).fence = FenceSpec::Generation(1); // the old incarnation: stale
+    s.at(14, 1, Action::Pilot(9, 1)); // a new incarnation starts at epoch zero
+    out.push(s);
+
+    // Modes: SCM, boost, maximum and precision demands, a diagonal under the cap, and expiry without refresh.
+    let mut s = Script::new("modes", 40, Some(20));
+    s.at(1, 1, ship(ROOT, STILL, STILL));
+    s.at(2, 1, Action::Pilot(7, 1));
+    s.at(2, 1, demand(7, 1, [FULL, FULL, FULL], [0; 3], UC_MODE_SCM, 8));
+    s.at(10, 1, demand(7, 1, [-FULL, FULL, -FULL], [0; 3], UC_MODE_BOOST, 8));
+    s.at(18, 1, demand(7, 1, [FULL, 0, 0], [0; 3], UC_MODE_MAXIMUM, 8));
+    s.at(26, 1, demand(7, 1, [60_000, -7 * 60_000, i64::MAX], [0; 3], UC_MODE_PRECISION, 6));
+    out.push(s);
+
+    // A turn: an oriented ship yaws and rolls under demand, then brakes its rates to an exact zero after expiry.
+    let mut s = Script::new("turn", 60, Some(25));
+    s.at(1, 1, oriented(ROOT, [100, -200, 300], STILL, turned([0.0, 0.0, 1.0], 30.0)));
+    s.at(2, 1, Action::Pilot(7, 1));
+    s.at(2, 1, demand(7, 1, [500_000, 0, 0], [400_000, 0, -1_000_000], UC_MODE_SCM, 30));
+    out.push(s);
+
+    // Rotating frames: a body aboard a spinning ship leaves it with the ship's velocity, ω × r included, and boards
+    // again; a body at an offset beyond the rotating-link bound cannot leave.
+    let mut s = Script::new("rotating", 30, Some(12));
+    s.at(1, 1, ship(ROOT, [5_000, 0, 0], STILL)); // frame 1
+    s.at(2, 1, Action::Pilot(7, 1));
+    s.at(2, 1, demand(7, 1, [0; 3], [0, 0, 1_000_000], UC_MODE_SCM, 600));
+    s.at(2, 2, body(FrameRef::ShipOf(1), [1_000, 0, 0], STILL));
+    s.at(2, 3, body(FrameRef::ShipOf(1), [1_300_000_000, 0, 0], STILL));
+    s.at(8, 2, Action::Reframe(ROOT));
+    s.at(8, 3, Action::Reframe(ROOT)); // denied: |r| above 2⁵² s-units in a rotating link
+    s.at(16, 2, Action::Reframe(FrameRef::ShipOf(1)));
+    out.push(s);
+
+    // A short docking creep: precision demands of 1, 7 and 30 mm/s on an oriented ship, reversing.
+    let mut s = Script::new("creep", 120, Some(60));
+    let q = turned([0.0, 0.0, 1.0], 30.0);
+    s.at(1, 1, oriented(ROOT, STILL, STILL, q));
+    s.at(2, 1, Action::Pilot(7, 1));
+    s.at(2, 1, demand(7, 1, [60_000, 7 * 60_000, 30 * 60_000], [0; 3], UC_MODE_PRECISION, 50));
+    s.at(52, 1, demand(7, 1, [-60_000, -7 * 60_000, -30 * 60_000], [0; 3], UC_MODE_PRECISION, 60));
+    out.push(s);
+
     out
 }
 
@@ -272,7 +374,13 @@ impl Session {
         let mut receipts = vec![UcReceipt::default(); h.receipt_count as usize];
         let mut events = vec![UcEvent::default(); h.event_count as usize];
         let mut tombstones = vec![UcTombstone::default(); h.tombstone_count as usize];
+        let mut motions = vec![UcMotion::default(); h.motion_count as usize];
+        let mut actuations = vec![UcActuation::default(); h.actuation_count as usize];
         let mut b = UcBuffers::empty();
+        b.motions = motions.as_mut_ptr();
+        b.motion_capacity = motions.len() as u32;
+        b.actuations = actuations.as_mut_ptr();
+        b.actuation_capacity = actuations.len() as u32;
         b.entities = entities.as_mut_ptr();
         b.entity_capacity = entities.len() as u32;
         b.frames = frames.as_mut_ptr();
@@ -316,7 +424,14 @@ pub fn resolve(script: &Script) -> Case {
                     content,
                     pos,
                     vel,
-                } => (UC_CREATE, create_words(kind, frame_of(frame), content, pos, vel)),
+                    orientation,
+                } => {
+                    let mut w = create_words(kind, frame_of(frame), content, pos, vel);
+                    let word = |a: i32, b: i32| u64::from(a as u32) | (u64::from(b as u32) << 32);
+                    w[8] = word(orientation[0], orientation[1]);
+                    w[9] = word(orientation[2], orientation[3]);
+                    (UC_CREATE, w)
+                }
                 Action::Destroy => (UC_DESTROY, [0; 12]),
                 Action::Reframe(frame) => {
                     let mut w = [0; 12];
@@ -337,6 +452,25 @@ pub fn resolve(script: &Script) -> Case {
                     let kind = if matches!(p.action, Action::Claim(_)) { UC_CLAIM } else { UC_RELEASE };
                     (kind, w)
                 }
+                Action::Pilot(actor, epoch) => {
+                    let mut w = [0; 12];
+                    w[0] = actor;
+                    w[1] = epoch;
+                    (UC_PILOT, w)
+                }
+                Action::Demand(d) => {
+                    let mut c = UcCommand::new(UC_DEMAND, 0);
+                    c.payload.demand = UcDemand {
+                        pilot: d.pilot,
+                        flight_epoch: d.epoch,
+                        linear: d.linear,
+                        angular: d.angular,
+                        mode: d.mode,
+                        hold_ticks: d.hold,
+                        ..Default::default()
+                    };
+                    (UC_DEMAND, c.payload.words())
+                }
             };
             let current = live(p.lane).map_or((0, 0, 0), |e| (e.generation, e.frame, e.membership_epoch));
             let (generation, frame, membership) = if kind == UC_CREATE {
@@ -349,6 +483,8 @@ pub fn resolve(script: &Script) -> Case {
                     FenceSpec::Generation(g) => (g, current.1, current.2),
                 }
             };
+            // Pilot and demand name the ship incarnation only: no frame or membership fence.
+            let (frame, membership) = if matches!(kind, UC_PILOT | UC_DEMAND) { (0, 0) } else { (frame, membership) };
             let seq = match p.seq {
                 Some(seq) => seq,
                 None => {

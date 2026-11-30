@@ -1,5 +1,7 @@
 //! The entity registry's canonical state (WP-F1 §1): entities by persistent id with generations, the frame tree,
-//! tombstones, the mint cursor and the frame allocator, and the session limits that bound all of them.
+//! tombstones, the mint cursor and the frame allocator, and the session limits that bound all of them. WP-F4 adds each
+//! entity's orientation and angular velocity, and each ship's canonical pilot, latched demand and actuation summary.
+use crate::flight::{Actuation, Demand, Quat};
 use crate::position::Exact;
 use std::collections::BTreeMap;
 use uc_core::{
@@ -22,7 +24,7 @@ pub mod limits {
     pub const CONTENT_FRAMES: usize = 65_536;
     /// Every frame that can exist: the root, the content frames and one per live ship.
     pub const FRAMES: usize = 1 + CONTENT_FRAMES + LIVE;
-    /// The flight model's state slot, per ship (F4 fills it; empty in F1).
+    /// The flight model's state slot, per ship.
     pub const MODEL_STATE_BYTES: usize = 4096;
 }
 
@@ -69,12 +71,33 @@ pub struct ModelState {
     pub bytes: Vec<u8>,
 }
 
+/// A ship's canonical pilot (WP-F4 §3): the holder (zero when vacant) and the latest registrar epoch seen for its
+/// `FlightControl`. A vacant pilot keeps its epoch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pilot {
+    pub holder: u64,
+    pub epoch: u64,
+}
+
+/// An applied demand, with the `(pilot, epoch)` that authorised it and the tick it stops at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Latched {
+    pub pilot: u64,
+    pub epoch: u64,
+    pub demand: Demand,
+    pub expires: u64,
+}
+
 /// What only a ship has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShipPart {
     /// The ship's own frame.
     pub frame: u32,
     pub seat: Holder,
+    pub pilot: Pilot,
+    pub demand: Option<Latched>,
+    /// The last step's actuation summary (published as `UcActuation`).
+    pub actuation: Actuation,
     pub model: ModelState,
 }
 
@@ -87,10 +110,14 @@ pub struct Entity {
     pub content: u32,
     pub frame: u32,
     pub membership: u64,
-    /// Sixtieths of a millimetre in the entity's frame.
+    /// s-units in the entity's frame.
     pub pos: Exact,
-    /// mm/s in the entity's frame.
+    /// v-units in the entity's frame.
     pub vel: [i64; 3],
+    /// The orientation in the entity's frame.
+    pub orientation: Quat,
+    /// Body angular velocity relative to the frame, w-units.
+    pub angular: [i64; 3],
     /// Present exactly when `kind` is `Ship`.
     pub ship: Option<ShipPart>,
 }
@@ -103,7 +130,7 @@ impl Quantized for Entity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameKind {
     Root,
-    /// A content frame (F3's world section): a fixed translation in its parent, in sixtieths.
+    /// A content frame (F3's world section): a fixed translation in its parent, in s-units.
     Content { translation: Exact },
     /// A ship's frame: its translation is its owner's position.
     Ship { owner: PersistId },

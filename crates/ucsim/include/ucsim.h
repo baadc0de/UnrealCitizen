@@ -1,4 +1,5 @@
-/* Win64 session ABI v3 (docs/work-packages/WP-F1-entity-registry.md section 3).
+/* Win64 session ABI v3 (docs/work-packages/WP-F1-entity-registry.md section 3; v3.2 in
+ * docs/work-packages/WP-F4-flight-rules.md section 5).
  * Records are little-endian, 8-byte aligned, with fixed-width fields. Every record
  * carries size and version (UC_ABI_VERSION); a record of another version is refused.
  * Extension rule. Records that may grow publish their sizes (UC_*_SIZE_V3_*).
@@ -19,7 +20,12 @@
  *  baseline: replace the whole entity and frame view. uc_lane_receipt recovers a
  *  lane's latest terminal receipt.
  * Positions: pos_mm is the floor millimetre, sub_mm sixtieths (0..59). Frames are
- *  X forward, Y right, Z up; orientation and angular velocity are reserved (zero).
+ *  X forward, Y right, Z up. Orientation (x, y, z, w) is scaled by 2^30; angular
+ *  velocity is about body X (roll), Y (pitch), Z (yaw). UcMotion (v3.2) carries the
+ *  exact lattice: s-units (1/3,600 um), v-units (1/60 um/s), w-units (1/60 udeg/s).
+ * Flight (UC_CAP_FLIGHT): UC_PILOT is trusted input (refused from callers of a
+ *  session bound to a registrar, whose host submits the registrar's transitions);
+ *  UC_DEMAND names the ship's current pilot and epoch and holds for hold_ticks.
  * Pointers address aligned, live, non-overlapping caller storage for one call.
  * Empty arrays may be NULL. Records are copied. No caller allocations escape.
  * Concurrent calls can return UC_BUSY. Only the live scheduler steps a live
@@ -78,6 +84,12 @@
  F1: the tombstone array (UcBuffers and UcPublication v3.1).
  */
 #define UC_CAP_TOMBSTONES 4096
+
+/*
+ F4: flight (UC_PILOT, UC_DEMAND, UC_CREATE orientation, UcMotion and UcActuation in v3.2, filled orientation and
+ angular velocity).
+ */
+#define UC_CAP_FLIGHT 8192
 
 #define UC_SEAT 1
 
@@ -168,6 +180,32 @@
 #define UC_REFRAME 18
 
 /*
+ F4: the registrar's post-transition pilot state; trusted (refused from callers of a bound session).
+ */
+#define UC_PILOT 19
+
+/*
+ F4: a pilot's demand, held for hold_ticks.
+ */
+#define UC_DEMAND 20
+
+/*
+ Flight modes (UcDemand.mode, UcActuation.mode).
+ */
+#define UC_MODE_SCM 0
+
+#define UC_MODE_BOOST 1
+
+#define UC_MODE_MAXIMUM 2
+
+#define UC_MODE_PRECISION 3
+
+/*
+ The longest demand hold, in ticks.
+ */
+#define UC_HOLD_MAX 600
+
+/*
  Entity kinds (UcCreate.kind, UcEntityView.kind).
  */
 #define UC_KIND_SHIP 1
@@ -217,9 +255,13 @@
 
 #define UC_BUFFERS_SIZE_V3_1 88
 
+#define UC_BUFFERS_SIZE_V3_2 120
+
 #define UC_PUBLICATION_SIZE_V3_0 112
 
 #define UC_PUBLICATION_SIZE_V3_1 120
+
+#define UC_PUBLICATION_SIZE_V3_2 128
 
 #define UC_ADMISSION_SIZE_V3_0 48
 
@@ -247,6 +289,10 @@
 
 #define UC_TOMBSTONE_SIZE_V3_0 32
 
+#define UC_MOTION_SIZE_V3_0 96
+
+#define UC_ACTUATION_SIZE_V3_0 88
+
 /*
  Frozen for v3 (embedded in UcPublication and the API table): their only size.
  */
@@ -257,7 +303,7 @@
 /*
  The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
  */
-#define UC_CHECKPOINT_MAX_BYTES 363354388
+#define UC_CHECKPOINT_MAX_BYTES 374888728
 
 /*
  Opaque. The caller detaches all users before destroy.
@@ -302,14 +348,15 @@ typedef struct UcCommandHeader {
 } UcCommandHeader;
 
 /*
- UC_THRUST: one velocity increment in mm/s, in the subject's frame.
+ UC_THRUST: one velocity increment in mm/s, in the subject's frame (a test and corpus input; F4 flies by demand).
  */
 typedef struct UcThrust {
   int64_t delta_v_mm_s[3];
 } UcThrust;
 
 /*
- UC_CREATE: a ship's content is its zero-based vehicle ordinal; a body's is zero.
+ UC_CREATE: a ship's content is its zero-based vehicle ordinal; a body's is zero. Orientation `(x, y, z, w)`: all
+ zeros is the identity, anything else is normalised (UC_CAP_FLIGHT; an older library refuses a non-zero one).
  */
 typedef struct UcCreate {
   uint32_t kind;
@@ -318,6 +365,7 @@ typedef struct UcCreate {
   uint32_t reserved;
   int64_t pos_mm[3];
   int64_t vel_mm_s[3];
+  int32_t orientation[4];
 } UcCreate;
 
 /*
@@ -337,6 +385,29 @@ typedef struct UcSeatTarget {
 } UcSeatTarget;
 
 /*
+ UC_PILOT: the registrar's post-transition state of the ship's FlightControl (actor zero when vacant). Applied only
+ when its epoch advances the ship's; the header's entity and generation name the ship incarnation.
+ */
+typedef struct UcPilot {
+  uint64_t actor;
+  uint64_t flight_epoch;
+} UcPilot;
+
+/*
+ UC_DEMAND: ppm of each axis limit (precision mode: v-units, 1/60 µm/s), angular ppm, the mode and the hold. Applied
+ only when (pilot, flight_epoch) is the ship's occupied pilot; the header names the ship incarnation.
+ */
+typedef struct UcDemand {
+  uint64_t pilot;
+  uint64_t flight_epoch;
+  int64_t linear[3];
+  int32_t angular[3];
+  uint32_t mode;
+  uint32_t hold_ticks;
+  uint32_t reserved;
+} UcDemand;
+
+/*
  The 96-byte command payload. Every byte a kind does not use must be zero.
  */
 typedef union UcPayload {
@@ -344,6 +415,8 @@ typedef union UcPayload {
   struct UcCreate create;
   struct UcReframe reframe;
   struct UcSeatTarget seat;
+  struct UcPilot pilot;
+  struct UcDemand demand;
   uint64_t raw[12];
 } UcPayload;
 
@@ -382,8 +455,8 @@ typedef struct UcCursor {
 } UcCursor;
 
 /*
- A frame: the root (self-parented), a content frame, or a ship's frame (its translation is its ship's position).
- Translation in the parent: floor millimetres plus sixtieths. Orientation is reserved (zero) until F4.
+ A frame: the root (self-parented), a content frame, or a ship's frame (its translation and orientation are its
+ ship's). Translation in the parent: floor millimetres plus sixtieths. Orientation `(x, y, z, w)` scaled by 2^30.
  */
 typedef struct UcFrame {
   uint32_t size;
@@ -400,8 +473,9 @@ typedef struct UcFrame {
 } UcFrame;
 
 /*
- One entity in its frame. Exact position = pos_mm + sub_mm / 60. Orientation and angular velocity are reserved
- (zero) until F4. A vacant test seat has a zero holder.
+ One entity in its frame. Position = pos_mm + sub_mm / 60 (floor; UcMotion has the exact remainder); vel_mm_s is
+ rounded half away. Orientation `(x, y, z, w)` scaled by 2^30; angular velocity µdeg/s about body X, Y, Z, rounded
+ half away (UC_CAP_FLIGHT). A vacant test seat has a zero holder.
  */
 typedef struct UcEntityView {
   uint32_t size;
@@ -467,8 +541,39 @@ typedef struct UcTombstone {
 } UcTombstone;
 
 /*
+ An entity's exact motion (UC_CAP_FLIGHT, v3.2): exact position = pos_mm × 3,600,000 + s_um3600 in s-units
+ (1/3,600 µm), velocity in v-units (1/60 µm/s), body angular velocity in w-units (1/60 µdeg/s). Entity id order.
+ */
+typedef struct UcMotion {
+  uint32_t size;
+  uint32_t version;
+  uint64_t entity;
+  uint64_t generation;
+  int64_t s_um3600[3];
+  int64_t vel_v[3];
+  int64_t ang_w[3];
+} UcMotion;
+
+/*
+ A ship's actuation summary for the tick (UC_CAP_FLIGHT, v3.2): signed ppm demanded and applied on linear X, Y, Z
+ then angular X, Y, Z, and the canonical pilot (zero when vacant). Entity id order.
+ */
+typedef struct UcActuation {
+  uint32_t size;
+  uint32_t version;
+  uint64_t entity;
+  uint64_t generation;
+  uint32_t mode;
+  uint32_t reserved;
+  int32_t demanded[6];
+  int32_t applied[6];
+  uint64_t pilot;
+} UcActuation;
+
+/*
  Caller-owned output arrays. Capacities are elements; strides are bytes, multiples of 8, at least each element's
- v3.0 size. Null with zero capacity is a size query. The tombstone triple is v3.1.
+ v3.0 size. Null with zero capacity is a size query. The tombstone triple is v3.1; the motion and actuation triples
+ are v3.2 and covered together.
  */
 typedef struct UcBuffers {
   uint32_t size;
@@ -488,11 +593,17 @@ typedef struct UcBuffers {
   struct UcTombstone *tombstones;
   uint32_t tombstone_capacity;
   uint32_t tombstone_stride;
+  struct UcMotion *motions;
+  uint32_t motion_capacity;
+  uint32_t motion_stride;
+  struct UcActuation *actuations;
+  uint32_t actuation_capacity;
+  uint32_t actuation_stride;
 } UcBuffers;
 
 /*
  Full state at tick. Counts are required element counts on UC_TOO_SMALL. Only consume cursor on UC_OK or UC_RESYNC.
- Set size to a published size before the call. tombstone_count is v3.1.
+ Set size to a published size before the call. tombstone_count is v3.1; motion_count and actuation_count v3.2.
  */
 typedef struct UcPublication {
   uint32_t size;
@@ -508,6 +619,8 @@ typedef struct UcPublication {
   uint32_t event_count;
   uint32_t tombstone_count;
   uint32_t reserved;
+  uint32_t motion_count;
+  uint32_t actuation_count;
 } UcPublication;
 
 /*
@@ -964,6 +1077,13 @@ UCSIM_ASSERT(sizeof(struct UcCommand) == 176, "UcCommand size");
 UCSIM_ASSERT(offsetof(struct UcCommand, payload) == 80, "command payload");
 UCSIM_ASSERT(offsetof(struct UcCreate, pos_mm) == 16, "create position");
 UCSIM_ASSERT(offsetof(struct UcCreate, vel_mm_s) == 40, "create velocity");
+UCSIM_ASSERT(offsetof(struct UcCreate, orientation) == 64, "create orientation");
+UCSIM_ASSERT(sizeof(struct UcPilot) == 16, "UcPilot size");
+UCSIM_ASSERT(sizeof(struct UcDemand) == 64, "UcDemand size");
+UCSIM_ASSERT(offsetof(struct UcDemand, linear) == 16, "demand linear");
+UCSIM_ASSERT(offsetof(struct UcDemand, angular) == 40, "demand angular");
+UCSIM_ASSERT(offsetof(struct UcDemand, mode) == 52, "demand mode");
+UCSIM_ASSERT(offsetof(struct UcDemand, hold_ticks) == 56, "demand hold");
 UCSIM_ASSERT(sizeof(struct UcAdmission) == 48, "UcAdmission size");
 UCSIM_ASSERT(sizeof(struct UcCursor) == 32, "UcCursor size");
 UCSIM_ASSERT(sizeof(struct UcFrame) == 104, "UcFrame size");
@@ -984,10 +1104,24 @@ UCSIM_ASSERT(offsetof(struct UcReceipt, lane) == 16, "receipt lane");
 UCSIM_ASSERT(offsetof(struct UcReceipt, result) == 48, "receipt result");
 UCSIM_ASSERT(sizeof(struct UcEvent) == 64, "UcEvent size");
 UCSIM_ASSERT(sizeof(struct UcTombstone) == 32, "UcTombstone size");
-UCSIM_ASSERT(sizeof(struct UcPublication) == 120, "UcPublication size");
+UCSIM_ASSERT(sizeof(struct UcMotion) == 96, "UcMotion size");
+UCSIM_ASSERT(offsetof(struct UcMotion, s_um3600) == 24, "motion remainder");
+UCSIM_ASSERT(offsetof(struct UcMotion, vel_v) == 48, "motion velocity");
+UCSIM_ASSERT(offsetof(struct UcMotion, ang_w) == 72, "motion angular velocity");
+UCSIM_ASSERT(sizeof(struct UcActuation) == 88, "UcActuation size");
+UCSIM_ASSERT(offsetof(struct UcActuation, mode) == 24, "actuation mode");
+UCSIM_ASSERT(offsetof(struct UcActuation, demanded) == 32, "actuation demanded");
+UCSIM_ASSERT(offsetof(struct UcActuation, applied) == 56, "actuation applied");
+UCSIM_ASSERT(offsetof(struct UcActuation, pilot) == 80, "actuation pilot");
+UCSIM_ASSERT(sizeof(struct UcPublication) == 128, "UcPublication size");
 UCSIM_ASSERT(offsetof(struct UcPublication, tombstone_count) == 112, "publication v3.0 prefix");
-UCSIM_ASSERT(sizeof(struct UcBuffers) == 88, "UcBuffers size");
+UCSIM_ASSERT(offsetof(struct UcPublication, motion_count) == 120, "publication v3.1 prefix");
+UCSIM_ASSERT(offsetof(struct UcPublication, actuation_count) == 124, "publication actuation count");
+UCSIM_ASSERT(sizeof(struct UcBuffers) == 120, "UcBuffers size");
 UCSIM_ASSERT(offsetof(struct UcBuffers, tombstones) == 72, "buffers v3.0 prefix");
+UCSIM_ASSERT(offsetof(struct UcBuffers, motions) == 88, "buffers v3.1 prefix");
+UCSIM_ASSERT(offsetof(struct UcBuffers, actuations) == 104, "buffers actuations");
+UCSIM_ASSERT(offsetof(struct UcBuffers, actuation_stride) == 116, "buffers actuation stride");
 UCSIM_ASSERT(sizeof(struct UcStatus) == 72, "UcStatus size");
 UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 112, "UcCorpusTick size");

@@ -5,6 +5,9 @@
 //! (this crate, `uc-bot`, the game's corpus runner) replays that log through the live admission path, and
 //! `corpus/expected.json` holds the reviewed witnesses. A test keeps both files equal to what the scripts produce;
 //! `UC_REBASELINE=1 cargo test -p uc-conformance --lib corpus_files` rewrites them for review.
+//!
+//! Flight-dependent witnesses are named per model (WP-F4 §5): `expected.json` under the reference model, which the
+//! library and the game run, and `expected-substitute.json` under the substitute model, which exercises the seam.
 #[cfg(test)]
 mod abi_tests;
 pub mod arbitration;
@@ -119,6 +122,11 @@ pub fn expected() -> BTreeMap<String, Vec<Tick>> {
     serde_json::from_str(include_str!("../corpus/expected.json")).expect("valid corpus witnesses")
 }
 
+/// The witnesses under the substitute flight model.
+pub fn expected_substitute() -> BTreeMap<String, Vec<Tick>> {
+    serde_json::from_str(include_str!("../corpus/expected-substitute.json")).expect("valid substitute witnesses")
+}
+
 pub(crate) fn hex(bytes: [u8; 32]) -> String {
     blake3::Hash::from_bytes(bytes).to_hex().to_string()
 }
@@ -165,7 +173,9 @@ pub struct Event {
     pub request: Id,
 }
 
-/// The canonical entity fields, including the exact position (`floor` millimetres and sixtieths).
+/// The canonical entity fields: the published position (`floor` millimetres and sixtieths) and velocity (mm/s, half
+/// away) as `UcEntityView` carries them, and the exact lattice as `UcMotion` carries it (WP-F4): the position's
+/// remainder in s-units, the velocity in v-units, the orientation, the body rates in w-units, and a ship's pilot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entity {
@@ -177,8 +187,14 @@ pub struct Entity {
     pub pos_mm: [i64; 3],
     pub sub_mm: [i64; 3],
     pub vel_mm_s: [i64; 3],
+    pub s_um3600: [i64; 3],
+    pub vel_v: [i64; 3],
+    pub orientation: [i32; 4],
+    pub ang_w: [i64; 3],
     pub seat_holder: Id,
     pub seat_holder_generation: u32,
+    pub pilot: Id,
+    pub pilot_epoch: Id,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,9 +217,19 @@ pub struct Receipt {
 }
 
 pub fn replay(case: &Case) -> Result<Vec<Tick>, String> {
+    replay_model::<uc_rules::Reference>(case)
+}
+
+/// `replay` under the substitute flight model (WP-F4 §5 "Seam").
+pub fn replay_substitute(case: &Case) -> Result<Vec<Tick>, String> {
+    replay_model::<uc_rules::Substitute>(case)
+}
+
+/// `replay` under flight model `M`.
+pub fn replay_model<M: uc_rules::FlightModel>(case: &Case) -> Result<Vec<Tick>, String> {
     let commands: Vec<_> = case.commands.iter().map(Command::to_abi).collect();
     let mut ticks = Vec::new();
-    ucsim::replay_log(
+    ucsim::replay_log_model::<M>(
         &commands,
         case.ticks,
         case.restore_after,
@@ -217,6 +243,7 @@ pub fn replay(case: &Case) -> Result<Vec<Tick>, String> {
                     .iter()
                     .map(|(id, e)| {
                         let seat = e.ship.as_ref().map(|s| s.seat).unwrap_or(uc_rules::Holder::VACANT);
+                        let pilot = e.ship.as_ref().map(|s| s.pilot).unwrap_or_default();
                         Entity {
                             entity: Id(id.0),
                             generation: e.generation,
@@ -225,9 +252,15 @@ pub fn replay(case: &Case) -> Result<Vec<Tick>, String> {
                             membership: Id(e.membership),
                             pos_mm: uc_rules::position::mm(e.pos),
                             sub_mm: uc_rules::position::sub_mm(e.pos),
-                            vel_mm_s: e.vel,
+                            vel_mm_s: uc_rules::position::velocity_mm_s(e.vel),
+                            s_um3600: uc_rules::position::remainder(e.pos),
+                            vel_v: e.vel,
+                            orientation: e.orientation.0,
+                            ang_w: e.angular,
                             seat_holder: Id(seat.id.0),
                             seat_holder_generation: seat.generation,
+                            pilot: Id(pilot.holder),
+                            pilot_epoch: Id(pilot.epoch),
                         }
                     })
                     .collect(),
@@ -279,8 +312,9 @@ pub fn replay(case: &Case) -> Result<Vec<Tick>, String> {
     )
     .map_err(|code| {
         format!(
-            "case={} offline replay returned {code} build={BUILD} flags={FLAGS:?}",
-            case.name
+            "case={} model={:08x} offline replay returned {code} build={BUILD} flags={FLAGS:?}",
+            case.name,
+            M::TAG
         )
     })?;
     Ok(ticks)
@@ -315,9 +349,14 @@ mod corpus_files {
         let cases = scripts::resolve_all();
         check_or_write("corpus/log.json", &to_lines(&cases));
         check_or_write("corpus/perturbed.json", &(serde_json::to_string(&scripts::perturbed()).unwrap() + "\n"));
+        witnesses("corpus/expected.json", &cases, replay);
+        witnesses("corpus/expected-substitute.json", &cases, replay_model::<uc_rules::Substitute>);
+    }
+
+    fn witnesses(path: &str, cases: &[Case], run: fn(&Case) -> Result<Vec<Tick>, String>) {
         let mut expected = BTreeMap::new();
-        for case in &cases {
-            expected.insert(case.name.clone(), replay(case).unwrap());
+        for case in cases {
+            expected.insert(case.name.clone(), run(case).unwrap());
         }
         // One witness row per line, cases in name order.
         let cases: Vec<String> = expected
@@ -327,6 +366,6 @@ mod corpus_files {
                 format!("{}: [\n{}\n]", serde_json::to_string(name).unwrap(), rows.join(",\n"))
             })
             .collect();
-        check_or_write("corpus/expected.json", &format!("{{\n{}\n}}\n", cases.join(",\n")));
+        check_or_write(path, &format!("{{\n{}\n}}\n", cases.join(",\n")));
     }
 }

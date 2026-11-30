@@ -136,35 +136,50 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
   - Every precondition (live target, generation, frame, membership epoch, limits) is checked when the command executes,
     in log order. Each accepted command ends in exactly one terminal receipt, which carries a generation and a result
     (a create's id).
-- **Positions.** Exact, in sixtieths of a millimetre per axis, published as the floor millimetre plus the
-  sub-millimetre part. Orientation and angular velocity have reserved fields until F4.
+- **Positions.** Exact on the motion lattice (WP-F4): s-units (1/3,600 µm) per axis, published as the floor millimetre
+  plus the sub-millimetre part in sixtieths; `UcMotion` carries the exact remainder.
+- **Flight (v3.2, WP-F4 §5, `UC_CAP_FLIGHT`).**
+  - `UC_PILOT` (19) carries the registrar's post-transition pilot state and applies only when its epoch advances the
+    ship's. It is trusted input: a session bound to a registrar refuses it from callers and submits the registrar's
+    FlightControl transitions itself (no lane, no receipt). Bound sessions accept commands, but not the world's
+    test-seat claims.
+  - `UC_DEMAND` (20) names the ship's occupied pilot and epoch, a mode and a hold of 1 to 600 ticks.
+  - `UC_CREATE` carries an orientation; entity views fill orientation and angular velocity.
+  - `UcMotion` (96 bytes; exact remainder, v-units, w-units) and `UcActuation` (88 bytes) arrive with `UcBuffers` v3.2
+    (120 bytes) and `UcPublication` v3.2 (128 bytes), covered together.
 - **Extension rule.** Every record under the rule publishes its sizes in the header (`UC_*_SIZE_V3_*`). The
   checkpoint ceiling is published as `UC_CHECKPOINT_MAX_BYTES`.
   - Inputs accept a published size, or a larger one with a zero tail.
   - Outputs take the caller's size and receive the largest published prefix that fits.
   - Publication arrays carry aligned strides.
-  - An optional array (the tombstones are the first) is used only when both the buffers and the publication header
-    cover it.
+  - An optional array (the tombstones are the first, v3.1; the motions and actuations, v3.2) is used only when both the
+    buffers and the publication header cover it; mixed coverage is `UC_INVALID`.
   - `UcCursor` and `UcConfig` are frozen for the major.
 - **Resync** delivers a full baseline: the client replaces its view and retires what is absent.
 
-**Registry encoding (the state hash; checkpoint v3).**
-- **Format.** Little-endian. A `u32` encoding version (1), then four parts in this order, each prefixed by its byte
-  length (`u64`). Rows are in ascending id order.
+**Registry encoding (the state hash; checkpoint v4).**
+- **Format.** Little-endian. A `u32` encoding version (2, WP-F4), then four parts in this order, each prefixed by its
+  byte length (`u64`). Rows are in ascending id order.
   1. **Counters:** the mint cursor (`u64`) and the frame allocator (`u32`).
   2. **Tombstones:** a `u32` count, then `(id u64, last generation u32)`.
   3. **Frames:** a `u32` count, then each frame:
      - its id, parent and kind (`u32` each: root 0, content 1, ship 2);
      - its owner (`u64`, zero unless a ship frame);
      - its epoch (`u64`);
-     - its translation (three `i128`, in sixtieths; zero for root and ship frames, whose translation is their owner's
+     - its translation (three `i128`, in s-units; zero for root and ship frames, whose translation is their owner's
        position).
   4. **Entities:** a `u32` count, then each entity:
      - its id (`u64`), generation, kind (ship 1, body 2), content and frame (`u32` each);
      - its membership epoch (`u64`);
-     - its position (three `i128`, in sixtieths) and velocity (three `i64`);
-     - for a ship, also: its own frame (`u32`), the seat holder `(id u64, generation u32)`, and the model state (tag
-       `u32`, length `u32`, bytes).
+     - its position (three `i128`, in s-units) and velocity (three `i64`, in v-units);
+     - its orientation (four `i32`, `(x, y, z, w)` scaled by 2³⁰) and body angular velocity (three `i64`, in w-units);
+     - for a ship, also:
+       - its own frame (`u32`) and the seat holder `(id u64, generation u32)`;
+       - its pilot `(holder u64, epoch u64)`;
+       - its latched demand: a `u32` flag (0 none, 1 present), and when present the authorising pilot and epoch
+         (`u64` each), linear (three `i64`), angular (three `i32`), mode (`u32`) and expiry tick (`u64`);
+       - its last actuation summary: mode (`u32`), demanded and applied (six `i32` each);
+       - the model state: tag (`u32`), length (`u32`), bytes.
 - **The state hash** is BLAKE3 over this encoding. Diagnostics hash each part on its own.
 - **Golden test.** `crates/uc-rules/tests/world.rs` (`canonical_encoding_golden_bytes`) pins one registry's encoding
   byte for byte, written from this specification rather than from the encoder.
@@ -173,6 +188,9 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
   - frame chains reach the root without a cycle;
   - ship frames have their ships;
   - seat holders are live bodies of their generation;
+  - orientations are canonical, angular velocities within ±2⁴⁰ w-units, positions within the admitted range;
+  - each ship's model tag is the build's model and its state decodes; latched demands and actuation summaries are in
+    range;
   - tombstones are disjoint from live ids;
   - the counters are valid;
   - the encoding is canonical.
@@ -228,7 +246,7 @@ Values a later work package changes are re-registered here by that package.
 | Orrery value | Where (Orrery) | Check against | Status |
 | --- | --- | --- | --- |
 | Position lattice 1 mm, `i64` per axis | `orrery_core/src/quantize.rs:14-40` | Range is ample; is 1 mm enough for gear contact and seat sockets? | **adopt**: Contact gate, rounding moves a face ≤ 0.87 mm, inside 2 mm; gear contact agreed on the C2 and the pad |
-| Velocity lattice 1 mm/s | `quantize.rs:24` | Ship SCM/boost and quantum speeds from DataCore; slow docking | **adopt**, 64-bit (quantum cruise needs it, WP-N3); condition: the Phase 1 flight package tests slow docking creep (below ≈ 30 mm/s a tick advances less than half a quantum) |
+| Velocity lattice 1 mm/s | `quantize.rs:24` | Ship SCM/boost and quantum speeds from DataCore; slow docking | **re-registered by WP-F4**: the docking-creep condition failed on it (a 1 mm/s creep while yawed 30° is unrepresentable), so the motion lattice below replaces it, still 64-bit |
 | Orientation, angular rate quanta | interiors spike (yaw only) | Flight-controller angular limits; full 3-axis orientation | new design, defined by the Phase 1 6-DOF flight package |
 | 60 Hz tick | Orrery R10 | Flight feel at the game's speeds | **adopt**: Scheduling gate; fast approach uses swept contact, quantum progress runs along a route; flight feel checked in Phase 1 |
 | 20 Hz sends | Orrery D16 | Uplink budget; whether quantum and parked states need any rate | **defer → Phase 2**: re-measured with real sockets and the uplink budget |
@@ -255,9 +273,16 @@ Values a later work package changes are re-registered here by that package.
 | Simulation pack `flight` section (WP-F2): storage units mm/s, mm/s², µdeg/s, µdeg/s², grams, millinewtons, mm, parts per million, µs and millionths of an SCU; round half away from zero from the record value widened to f64; vectors in the pack frame (record `(x, y, z)` → `(y, x, z)`) | WP-F2 `uc-pack/src/flight.rs`, `scviewer-core/src/flight_data.rs` (new, not Orrery) | The archive test reproduces every N3 §1–2 witness at its printed precision (`viewer/verification/WP-F2.md`); a storage format, not a lattice: the rules quantize as their own rows say | **adopt** (WP-F2, 2026-11-30) |
 | Frame ids `u32`, persistent ids `u64`, generations `u32`, membership and frame epochs `u64`; every counter checked, never wrapping (a denied operation instead) | WP-F1 `uc-rules/src/registry.rs`, `world.rs` (new, not Orrery) | The registry corpus and the exhaustion tests (`viewer/verification/WP-F1.md`) | **adopt** (WP-F1) |
 | Session limits: 65,536 live entities, frame depth 16, 1,048,576 identity slots (distinct ids ever created), 1,048,576 lanes, 65,536 content frames; they bound memory, checkpoints (a published byte ceiling), publications and reframe arithmetic | WP-F1 `uc-rules/src/registry.rs` `limits` (new) | Churn past the live limit, each limit's boundary, restore at the limits; to be re-measured with the interest mesh | **provisional** (WP-F1) → Phase 3; `persistd` replaces session-lifetime tombstones in Phase 2 |
-| Exact positions: sixtieths of a millimetre per axis (`i128`), the 1 mm lattice at the 60 Hz tick without rounding; published as the floor millimetre plus the sub-millimetre part | WP-F1 `uc-rules/src/position.rs` (new; replaces the toy's signed remainder) | Hand-computed frame changes in the corpus (boarding a moving ship, nested ships, crossings while the parent moves) | **adopt** (WP-F1) |
+| ~~Exact positions: sixtieths of a millimetre per axis~~ (replaced by WP-F4's motion lattice, next row) | WP-F1 `uc-rules/src/position.rs` (new; replaces the toy's signed remainder) | Hand-computed frame changes in the corpus (boarding a moving ship, nested ships, crossings while the parent moves) | **adopt** (WP-F1) |
 | Minted ids: a cursor from 1 in one id space with requested ids (the game's full-width hashed ids among them), skipping live and tombstoned ids | WP-F1 `uc-rules/src/world.rs` (new) | Corpus `identity` case; a high requested id beside a cursor at 1 | **adopt for Phase 1**; Phase 2's `persistd` mints cluster ids |
 | Command payload 96 bytes (`UcCommand` 176); a command that needs more is a new ABI major | WP-F1 `ucsim/src/records.rs` (new) | F4's demand and F6's quantum orders must fit; layout asserts in Rust and C | **adopt** (WP-F1) |
+| Motion lattice: acceleration 1 µm/s², velocity 1/60 µm/s (v-unit, `i64`), position 1/3,600 µm (s-unit, `i128`), admitted exactly where the published millimetre fits an `i64`; integer acceleration is exact at the 60 Hz tick | WP-F4 `uc-rules/src/position.rs` (new; replaces the 1 mm/s velocity lattice and F1's sixtieths) | Docking creep at 1 mm/s while yawed 30° (unrepresentable on the 1 mm/s lattice, error up to 0.5 mm per second); measured 0.00007 mm worst over 10 minutes against a 0.026 mm budget | **adopt** (WP-F4) |
+| Orientation: an `i32` quaternion `(x, y, z, w)` scaled by 2³⁰, canonical sign, unit within 2⁶⁰ ± 2³⁴; angular velocity 1/60 µdeg/s (w-unit), within ±2⁴⁰; angular acceleration 1 µdeg/s² | WP-F4 `uc-rules/src/flight/rotation.rs` (new) | Rotation round trips within the Euclidean recurrence; a stationary pose bit-identical for 10 minutes | **adopt** (WP-F4) |
+| Rounding: every operation that rounds is in WP-F4 §2's table (half away, truncate, or floor), with its bounds; rotation matrices divided by the stored quaternion's `q·q`; the only `f64` path is orientation normalisation and integration | WP-F4 brief §2 | Determinism vectors on both targets (`check_determinism.ps1`) | **adopt** (WP-F4) |
+| Parameter bounds: every speed, acceleration and angular limit at most 2⁴⁰ of its unit, summed thrust at most 2⁴⁰ mN; content outside them refused at session creation | WP-F4 `flight/envelope.rs` | Keeps targets below 2⁶⁰ and the cap's square sum below 2¹²² | **adopt** (WP-F4) |
+| Demand hold at most 600 ticks (the lease TTL); a demand counts as zero once expired or when its pilot tuple is no longer the ship's (an unpiloted ship brakes to rest) | WP-F4 §3 | Pilot corpus case; handoff stops the old demand at the handoff tick | **adopt** (WP-F4) |
+| Rotating-link bounds: `|r| ≤ 2⁵²` s-units (about 1,250 km) and `|Ω| ≤ 2⁴⁰` w-units in a rotating link; the cross-term coefficient 22,358,085 at 2⁶² (radians per tick of one w-unit) | WP-F4 §2 | A reframe beyond them is denied (`rotating` corpus case); 1 m at 1 °/s gives 0.0174533 m/s | **adopt** (WP-F4) |
+| Declared rules: the boost box (no diagonal cap in boost), carried children (no inertial terms inside a ship frame), the reference model's parameters each a record field or a WP-F2 §3 declared rule | WP-F4 §4 | Data match on the synthetic section (all rows) | **adopt** (WP-F4); the contact clearance (1 mm) is PR 2's |
 
 N5a reserves zero for a vacant holder, root frame, absent secondary fence and an unseen resource epoch. An
 actor starts walking at pose epoch one. Both fences advance by one per ownership or membership transition.

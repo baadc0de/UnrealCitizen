@@ -1,16 +1,24 @@
 //! The registry's canonical encoding (WP-F1 §4; `docs/04-persistent-universe.md` §3): little-endian, every part
 //! prefixed by its byte length, rows in id order. The state hash is BLAKE3 over it; each part also has its own hash
-//! for diagnostics, so a differing witness names the part that differs.
-use crate::registry::{Entity, Frame, FrameKind, Holder, Kind, ModelState, Registry, ShipPart, limits};
+//! for diagnostics, so a differing witness names the part that differs. Version 2 (WP-F4) adds each entity's
+//! orientation and angular velocity and each ship's pilot, latched demand and actuation summary.
+use crate::flight::{Actuation, Demand, Mode, Quat};
+use crate::registry::{Entity, Frame, FrameKind, Holder, Kind, Latched, ModelState, Pilot, Registry, ShipPart, limits};
 use std::collections::BTreeMap;
 use uc_core::ruleset::CodecError;
 use uc_protocol::PersistId;
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const PARTS: [&str; 4] = ["counters", "tombstones", "frames", "entities"];
 
-/// The largest encoded entity row: id, fixed fields, the ship part with a full model-state slot.
-pub const ENTITY_ROW_MAX: usize = 8 + (4 + 4 + 4 + 4 + 8 + 3 * 16 + 3 * 8) + (4 + 8 + 4 + 4 + 4 + limits::MODEL_STATE_BYTES);
+/// A latched demand's encoding: pilot, epoch, linear, angular, mode, expiry.
+const LATCHED: usize = 8 + 8 + 3 * 8 + 3 * 4 + 4 + 8;
+/// An actuation summary's encoding: mode, demanded, applied.
+const ACTUATION: usize = 4 + 6 * 4 + 6 * 4;
+/// The largest encoded entity row: id, fixed fields, the ship part with a latched demand and a full model-state slot.
+pub const ENTITY_ROW_MAX: usize = 8
+    + (4 + 4 + 4 + 4 + 8 + 3 * 16 + 3 * 8 + 4 * 4 + 3 * 8)
+    + (4 + 8 + 4 + 8 + 8 + 4 + LATCHED + ACTUATION + 4 + 4 + limits::MODEL_STATE_BYTES);
 pub const FRAME_ROW: usize = 4 + 4 + 4 + 8 + 8 + 3 * 16;
 pub const TOMBSTONE_ROW: usize = 8 + 4;
 /// The registry encoding's byte ceiling under the session limits.
@@ -33,10 +41,38 @@ pub(crate) fn entity_fields(e: &Entity, out: &mut Vec<u8>) {
     for v in e.vel {
         out.extend(v.to_le_bytes());
     }
+    for v in e.orientation.0 {
+        out.extend(v.to_le_bytes());
+    }
+    for v in e.angular {
+        out.extend(v.to_le_bytes());
+    }
     if let Some(ship) = &e.ship {
         out.extend(ship.frame.to_le_bytes());
         out.extend(ship.seat.id.0.to_le_bytes());
         out.extend(ship.seat.generation.to_le_bytes());
+        out.extend(ship.pilot.holder.to_le_bytes());
+        out.extend(ship.pilot.epoch.to_le_bytes());
+        match &ship.demand {
+            None => out.extend(0u32.to_le_bytes()),
+            Some(l) => {
+                out.extend(1u32.to_le_bytes());
+                out.extend(l.pilot.to_le_bytes());
+                out.extend(l.epoch.to_le_bytes());
+                for v in l.demand.linear {
+                    out.extend(v.to_le_bytes());
+                }
+                for v in l.demand.angular {
+                    out.extend(v.to_le_bytes());
+                }
+                out.extend(l.demand.mode.code().to_le_bytes());
+                out.extend(l.expires.to_le_bytes());
+            }
+        }
+        out.extend(ship.actuation.mode.to_le_bytes());
+        for v in ship.actuation.demanded.iter().chain(&ship.actuation.applied) {
+            out.extend(v.to_le_bytes());
+        }
         out.extend(ship.model.tag.to_le_bytes());
         out.extend((ship.model.bytes.len() as u32).to_le_bytes());
         out.extend(&ship.model.bytes);
@@ -51,12 +87,39 @@ pub(crate) fn read_entity_fields(r: &mut Reader<'_>) -> Result<Entity, CodecErro
     let membership = r.u64()?;
     let pos = [r.i128()?, r.i128()?, r.i128()?];
     let vel = [r.i64()?, r.i64()?, r.i64()?];
+    let orientation = Quat([r.i32()?, r.i32()?, r.i32()?, r.i32()?]);
+    let angular = [r.i64()?, r.i64()?, r.i64()?];
     let ship = if kind == Kind::Ship {
         let frame = r.u32()?;
         let seat = Holder {
             id: PersistId(r.u64()?),
             generation: r.u32()?,
         };
+        let pilot = Pilot {
+            holder: r.u64()?,
+            epoch: r.u64()?,
+        };
+        let demand = match r.u32()? {
+            0 => None,
+            1 => Some(Latched {
+                pilot: r.u64()?,
+                epoch: r.u64()?,
+                demand: Demand {
+                    linear: [r.i64()?, r.i64()?, r.i64()?],
+                    angular: [r.i32()?, r.i32()?, r.i32()?],
+                    mode: Mode::from_code(r.u32()?).ok_or(CodecError("unknown flight mode"))?,
+                },
+                expires: r.u64()?,
+            }),
+            _ => return Err(CodecError("malformed latched demand")),
+        };
+        let mut actuation = Actuation {
+            mode: r.u32()?,
+            ..Default::default()
+        };
+        for v in actuation.demanded.iter_mut().chain(actuation.applied.iter_mut()) {
+            *v = r.i32()?;
+        }
         let tag = r.u32()?;
         let len = r.u32()? as usize;
         if len > limits::MODEL_STATE_BYTES {
@@ -66,6 +129,9 @@ pub(crate) fn read_entity_fields(r: &mut Reader<'_>) -> Result<Entity, CodecErro
         Some(ShipPart {
             frame,
             seat,
+            pilot,
+            demand,
+            actuation,
             model: ModelState { tag, bytes },
         })
     } else {
@@ -79,6 +145,8 @@ pub(crate) fn read_entity_fields(r: &mut Reader<'_>) -> Result<Entity, CodecErro
         membership,
         pos,
         vel,
+        orientation,
+        angular,
         ship,
     })
 }
@@ -265,6 +333,9 @@ impl<'a> Reader<'a> {
     }
     pub fn u64(&mut self) -> Result<u64, CodecError> {
         Ok(u64::from_le_bytes(self.array()?))
+    }
+    pub fn i32(&mut self) -> Result<i32, CodecError> {
+        Ok(i32::from_le_bytes(self.array()?))
     }
     pub fn i64(&mut self) -> Result<i64, CodecError> {
         Ok(i64::from_le_bytes(self.array()?))

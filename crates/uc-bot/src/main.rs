@@ -1,6 +1,8 @@
 //! Headless fixed-clock replay gate for the two approved targets.
 use std::{env, process::ExitCode};
-use uc_conformance::{BUILD, FLAGS, cases, compare, expected, identities, perturbed, replay};
+use uc_conformance::{
+    BUILD, FLAGS, cases, compare, expected, expected_substitute, identities, perturbed, replay, replay_substitute,
+};
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -72,6 +74,19 @@ fn run() -> Result<(), String> {
     }
     let mut count = cases.len();
     if args.is_empty() {
+        // The same log under the substitute flight model (WP-F4 §5): the seam replays equally on both targets. These
+        // lines are compared across targets (check_determinism.ps1); the game's library runs the reference model only,
+        // so they are not in the PASS count, which counts what every runner replays.
+        let mut golden = expected_substitute();
+        for case in &cases {
+            let rows = replay_substitute(case)?;
+            let name = format!("substitute/{}", case.name);
+            let baseline = golden.remove(&case.name).ok_or_else(|| format!("missing case {name}"))?;
+            compare(&name, &baseline, &rows)?;
+            for row in &rows {
+                println!("{name} {} {} {} {}", row.tick, row.state_hash, row.receipt_hash, row.admission_hash);
+            }
+        }
         println!("{}", uc_conformance::contact::fixture()?);
         for (name, rows) in uc_conformance::arbitration::verify()? {
             count += 1;

@@ -1,12 +1,20 @@
 //! Serialized command admission, canonical stepping and immutable publication history (WP-F1 §2–3). Admission checks
-//! shape, lanes and timing only; the world checks every precondition when the command executes.
+//! shape, lanes and timing only; the world checks every precondition when the command executes. WP-F4: the host is
+//! generic over the flight model (production is the reference model), publishes the motion and actuation arrays, and
+//! applies the registrar's pilot transitions itself as system commands: in the one admission-ordered queue (so stage 1
+//! keeps log order against caller commands), outside the caller capacity (so a full caller queue never starves a
+//! revocation), one per ship, with no lane and no receipt.
 use crate::records::*;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
 };
 use uc_protocol::{PersistId, Tick, UniverseSeed};
-use uc_rules::{Code, Content, Create, Fence, FrameKind, Kind, Op, Outcome, World, limits, position};
+use uc_rules::{
+    Code, Content, Create, Fence, FlightModel, FrameKind, Incarnation, Kind, Op, Outcome, Reference, World,
+    flight::{Demand, Mode, Quat},
+    limits, position,
+};
 
 #[derive(Clone)]
 pub(crate) struct Publication {
@@ -16,6 +24,8 @@ pub(crate) struct Publication {
     pub receipts: Vec<UcReceipt>,
     pub events: Vec<UcEvent>,
     pub tombstones: Vec<UcTombstone>,
+    pub motions: Vec<UcMotion>,
+    pub actuations: Vec<UcActuation>,
 }
 impl Publication {
     pub fn byte_len(&self) -> u32 {
@@ -24,7 +34,9 @@ impl Publication {
             + self.entities.len() * size_of::<UcEntityView>()
             + self.receipts.len() * size_of::<UcReceipt>()
             + self.events.len() * size_of::<UcEvent>()
-            + self.tombstones.len() * size_of::<UcTombstone>()) as u32
+            + self.tombstones.len() * size_of::<UcTombstone>()
+            + self.motions.len() * size_of::<UcMotion>()
+            + self.actuations.len() * size_of::<UcActuation>()) as u32
     }
 }
 
@@ -36,15 +48,20 @@ pub(crate) struct Lane {
     pub receipt: Option<UcReceipt>,
 }
 
-pub(crate) struct Host {
+pub(crate) struct Host<M: FlightModel = Reference> {
     pub config: UcConfig,
-    pub world: World,
+    pub world: World<M>,
     pub tick: u64,
     pub watermark: u64,
     pub pending: Vec<UcCommand>,
     pub lanes: BTreeMap<u64, Lane>,
     pub cursor: UcCursor,
     history: VecDeque<Arc<Publication>>,
+    /// How many of `pending` are system commands (outside the caller capacity).
+    system: usize,
+    /// Per ship id, the registrar's FlightControl epoch read at the tick its last incarnation was destroyed: a later
+    /// incarnation adopts only newer transitions, never the lease its predecessor held (bound sessions).
+    pub pilot_floor: BTreeMap<u64, u64>,
 }
 
 fn word(lo: u32, hi: u32) -> u64 {
@@ -59,13 +76,36 @@ fn payload_ok(c: &UcCommand) -> bool {
         UC_THRUST => zero_from(3),
         UC_CREATE => {
             let kind = w[0] as u32;
-            (kind == UC_KIND_SHIP || kind == UC_KIND_BODY) && w[1] >> 32 == 0 && zero_from(8)
+            (kind == UC_KIND_SHIP || kind == UC_KIND_BODY) && w[1] >> 32 == 0 && zero_from(10)
         }
+        UC_PILOT => zero_from(2),
+        UC_DEMAND => demand(c).is_some(),
         UC_DESTROY => zero_from(0),
         UC_REFRAME => w[0] >> 32 == 0 && zero_from(1),
         UC_CLAIM | UC_RELEASE => w[0] != 0 && zero_from(2),
         _ => false,
     }
+}
+
+/// A demand payload's values, when they are in range: a non-zero pilot, a known mode, ppm within ±10⁶ (linear in
+/// v-units in precision mode), a hold of 1 to 600 ticks, and every other byte zero.
+fn demand(c: &UcCommand) -> Option<(u64, u64, Demand, u32)> {
+    let w = c.payload.words();
+    let lo = |x: u64| x as u32;
+    let hi = |x: u64| (x >> 32) as u32;
+    let mode = Mode::from_code(hi(w[6]))?;
+    let hold = lo(w[7]);
+    let d = Demand {
+        linear: [w[2] as i64, w[3] as i64, w[4] as i64],
+        angular: [lo(w[5]) as i32, hi(w[5]) as i32, lo(w[6]) as i32],
+        mode,
+    };
+    let ok = w[0] != 0
+        && d.valid()
+        && (1..=UC_HOLD_MAX).contains(&hold)
+        && hi(w[7]) == 0
+        && w[8..].iter().all(|&x| x == 0);
+    ok.then_some((w[0], w[1], d, hold))
 }
 
 /// The command as the rules see it. Only called on admitted commands.
@@ -79,6 +119,10 @@ pub(crate) fn op(c: &UcCommand) -> Op {
         membership: h.frame_epoch,
     };
     let triple = |at: usize| [w[at] as i64, w[at + 1] as i64, w[at + 2] as i64];
+    let ship = Incarnation {
+        entity: PersistId(h.entity),
+        generation: h.generation,
+    };
     match h.kind {
         UC_THRUST => Op::Thrust(fence, triple(0)),
         UC_CREATE => Op::Create(Create {
@@ -92,7 +136,23 @@ pub(crate) fn op(c: &UcCommand) -> Op {
             content: w[1] as u32,
             pos_mm: triple(2),
             vel_mm_s: triple(5),
+            orientation: [w[8] as u32 as i32, (w[8] >> 32) as u32 as i32, w[9] as u32 as i32, (w[9] >> 32) as u32 as i32],
         }),
+        UC_PILOT => Op::Pilot {
+            ship,
+            actor: w[0],
+            epoch: w[1],
+        },
+        UC_DEMAND => {
+            let (pilot, epoch, demand, hold) = demand(c).expect("admitted demands are well formed");
+            Op::Demand {
+                ship,
+                pilot,
+                epoch,
+                demand,
+                hold,
+            }
+        }
         UC_DESTROY => Op::Destroy(fence),
         UC_REFRAME => Op::Reframe(fence, w[0] as u32),
         UC_CLAIM => Op::Claim {
@@ -119,10 +179,21 @@ fn code(o: &Outcome) -> u32 {
     }
 }
 
-impl Host {
-    pub fn new(config: UcConfig, content: Arc<Content>, epoch: u64) -> Self {
+/// A system command: the host's own registrar pilot transition (sequence and request zero, never admissible from a
+/// caller).
+pub(crate) fn is_system(c: &UcCommand) -> bool {
+    c.header.kind == UC_PILOT && c.header.source_seq == 0 && c.header.request_id == 0
+}
+
+impl<M: FlightModel> Host<M> {
+    /// A host over `content`; `UC_INCOMPATIBLE` when the flight model refuses it (parameter bounds).
+    pub fn new(config: UcConfig, content: Arc<Content>, epoch: u64) -> Result<Self, u32> {
+        let world = World::new(content, UniverseSeed(config.seed)).map_err(|_| UC_INCOMPATIBLE)?;
+        Ok(Self::with_world(config, world, epoch))
+    }
+    pub fn with_world(config: UcConfig, world: World<M>, epoch: u64) -> Self {
         let mut host = Self {
-            world: World::new(content, UniverseSeed(config.seed)),
+            world,
             config,
             tick: 0,
             watermark: 0,
@@ -134,6 +205,8 @@ impl Host {
                 ..Default::default()
             },
             history: VecDeque::new(),
+            system: 0,
+            pilot_floor: BTreeMap::new(),
         };
         host.publish(0, vec![], vec![], vec![]);
         host
@@ -160,7 +233,10 @@ impl Host {
         Ok((UC_RESYNC, self.latest().clone()))
     }
     pub fn admit(&mut self, mut command: UcCommand, now: u64) -> UcAdmission {
-        let mut code = admission_code(&command, self.tick, &self.lanes, self.pending.len());
+        let mut code = admission_code(&command, self.tick, &self.lanes, self.pending.len() - self.system);
+        if code == UC_ACCEPTED && !trusted_ok(&command, &self.config) {
+            code = UC_BAD_COMMAND;
+        }
         if code == UC_ACCEPTED && self.config.mode == UC_LIVE && command.header.kind == UC_THRUST {
             if command.header.sample_ns == 0 {
                 command.header.sample_ns = now;
@@ -184,16 +260,40 @@ impl Host {
             ..Default::default()
         }
     }
+    /// Queue a registrar pilot transition for the next tick (WP-F4 §3 "Trusted input"): `(actor or zero, epoch)` for
+    /// ship `entity`'s incarnation `generation`, after every command admitted so far. One per ship: a newer one
+    /// replaces a queued older one and takes its own place in the order.
+    pub fn submit_pilot(&mut self, entity: u64, generation: u64, actor: u64, epoch: u64) {
+        if let Some(i) = self.pending.iter().position(|c| is_system(c) && c.header.entity == entity) {
+            if self.pending[i].payload.words()[1] >= epoch {
+                return;
+            }
+            self.pending.remove(i);
+            self.system -= 1;
+        }
+        let mut c = UcCommand::new(UC_PILOT, entity);
+        c.header.generation = generation;
+        c.header.target_tick = self.tick + 1;
+        // A field assignment keeps the zeroed tail `UcCommand::new` wrote: every payload word stays initialised.
+        c.payload.pilot = UcPilot {
+            actor,
+            flight_epoch: epoch,
+        };
+        self.pending.push(c);
+        self.system += 1;
+    }
     pub fn step(&mut self, now: u64) -> Result<(), u32> {
         let tick = self.tick.checked_add(1).ok_or(UC_INVALID)?;
         let (due, later) = std::mem::take(&mut self.pending)
             .into_iter()
             .partition::<Vec<_>, _>(|command| command.header.target_tick == tick);
         self.pending = later;
+        self.system = self.pending.iter().filter(|c| is_system(c)).count();
         let mut receipts = Vec::new();
         let mut events = Vec::new();
         let mut tombstones = Vec::new();
-        // Stage 1: every command in admission (log) order, against the state the previous one left.
+        // Stage 1: every command in admission (log) order, against the state the previous one left. A system command (a
+        // registrar pilot transition) emits its event but has no lane and no receipt.
         for command in due {
             let h = command.header;
             if self.config.mode == UC_LIVE && h.kind == UC_THRUST && expired(h.sample_ns, now) {
@@ -202,16 +302,18 @@ impl Host {
                 receipts.push(self.receipt(h.entity, h.request_id, tick, UC_STALE, generation, 0));
                 continue;
             }
-            let outcome = self.world.apply(&op(&command));
+            let outcome = self.world.apply(&op(&command), Tick(tick));
             let code = code(&outcome);
-            receipts.push(self.receipt(
-                h.entity,
-                h.request_id,
-                tick,
-                code,
-                u64::from(outcome.generation),
-                outcome.result,
-            ));
+            if !is_system(&command) {
+                receipts.push(self.receipt(
+                    h.entity,
+                    h.request_id,
+                    tick,
+                    code,
+                    u64::from(outcome.generation),
+                    outcome.result,
+                ));
+            }
             events.push(UcEvent {
                 code,
                 seq: events.len() as u32,
@@ -219,7 +321,8 @@ impl Host {
                 generation: u64::from(outcome.generation),
                 authority_epoch: 1,
                 tick,
-                actor: h.entity,
+                // A system command has no submitting actor (its request id is zero too).
+                actor: if is_system(&command) { 0 } else { h.entity },
                 request_id: h.request_id,
                 ..Default::default()
             });
@@ -257,11 +360,16 @@ impl Host {
             return;
         }
         let tick = self.tick;
-        let receipts = std::mem::take(&mut self.pending)
+        self.system = 0;
+        let receipts: Vec<UcReceipt> = std::mem::take(&mut self.pending)
             .into_iter()
+            .filter(|c| !is_system(c))
             .map(|c| self.receipt(c.header.entity, c.header.request_id, tick, UC_CANCELLED, 0, 0))
             .collect();
-        self.publish(now, receipts, vec![], vec![]);
+        // Dropped system commands need no receipt: publish only when a caller's command was cancelled.
+        if !receipts.is_empty() {
+            self.publish(now, receipts, vec![], vec![]);
+        }
     }
     pub fn reset_history(&mut self, previous: UcCursor, now: u64) -> Result<(), u32> {
         self.cursor = UcCursor {
@@ -308,7 +416,11 @@ impl Host {
                     content: e.content,
                     pos_mm: position::mm(e.pos),
                     sub_mm: position::sub_mm(e.pos),
-                    vel_mm_s: e.vel,
+                    vel_mm_s: position::velocity_mm_s(e.vel),
+                    orientation: e.orientation.0,
+                    angular_velocity: e
+                        .angular
+                        .map(|w| uc_rules::flight::num::div_half_away(i128::from(w), 60) as i64),
                     seat_holder: seat.0,
                     seat_holder_generation: seat.1,
                     sample_tick: self.tick,
@@ -321,10 +433,13 @@ impl Host {
             .frames
             .iter()
             .map(|(&id, f)| {
-                let (owner, translation) = match f.kind {
-                    FrameKind::Root => (0, [0; 3]),
-                    FrameKind::Content { translation } => (0, translation),
-                    FrameKind::Ship { owner } => (owner.0, world.entities()[&owner].pos),
+                let (owner, translation, orientation) = match f.kind {
+                    FrameKind::Root => (0, [0; 3], Quat::IDENTITY),
+                    FrameKind::Content { translation } => (0, translation, Quat::IDENTITY),
+                    FrameKind::Ship { owner } => {
+                        let e = &world.entities()[&owner];
+                        (owner.0, e.pos, e.orientation)
+                    }
                 };
                 UcFrame {
                     frame: id,
@@ -334,8 +449,37 @@ impl Host {
                     epoch: f.epoch,
                     pos_mm: position::mm(translation),
                     sub_mm: position::sub_mm(translation),
+                    orientation: orientation.0,
                     ..Default::default()
                 }
+            })
+            .collect();
+        let motions: Vec<UcMotion> = world
+            .entities()
+            .iter()
+            .map(|(id, e)| UcMotion {
+                entity: id.0,
+                generation: u64::from(e.generation),
+                s_um3600: position::remainder(e.pos),
+                vel_v: e.vel,
+                ang_w: e.angular,
+                ..Default::default()
+            })
+            .collect();
+        let actuations: Vec<UcActuation> = world
+            .entities()
+            .iter()
+            .filter_map(|(id, e)| {
+                let s = e.ship.as_ref()?;
+                Some(UcActuation {
+                    entity: id.0,
+                    generation: u64::from(e.generation),
+                    mode: s.actuation.mode,
+                    demanded: s.actuation.demanded,
+                    applied: s.actuation.applied,
+                    pilot: s.pilot.holder,
+                    ..Default::default()
+                })
             })
             .collect();
         let header = UcPublication {
@@ -348,6 +492,8 @@ impl Host {
             receipt_count: receipts.len() as u32,
             event_count: events.len() as u32,
             tombstone_count: tombstones.len() as u32,
+            motion_count: motions.len() as u32,
+            actuation_count: actuations.len() as u32,
             state_hash: world.state_hash(),
             ..Default::default()
         };
@@ -361,7 +507,23 @@ impl Host {
             receipts,
             events,
             tombstones,
+            motions,
+            actuations,
         }));
+    }
+}
+
+/// The trusted-input rules of a bound session (WP-F4 §3): callers never submit `UC_PILOT`, and a demand names the
+/// session's own actor; its seats come from the registrar, so the world's test-seat commands are refused too. An
+/// unbound session (offline, toy, corpus) accepts all of them from its caller.
+pub(crate) fn trusted_ok(c: &UcCommand, config: &UcConfig) -> bool {
+    if config.registrar == 0 {
+        return true;
+    }
+    match c.header.kind {
+        UC_PILOT | UC_CLAIM | UC_RELEASE => false,
+        UC_DEMAND => c.payload.words()[0] == config.actor,
+        _ => true,
     }
 }
 
@@ -381,6 +543,7 @@ pub(crate) fn admission_code(
         || h.authority_epoch != 1
         || !payload_ok(command)
         || (create && (h.generation != 0 || h.frame != 0 || h.frame_epoch != 0))
+        || (matches!(h.kind, UC_PILOT | UC_DEMAND) && (h.frame != 0 || h.frame_epoch != 0))
         || (!create && h.entity == 0)
     {
         return UC_BAD_COMMAND;

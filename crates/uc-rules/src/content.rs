@@ -14,10 +14,15 @@ pub struct Requirements {
     pub session: Vec<(SectionKind, u32)>,
 }
 impl Requirements {
-    /// F1: a ship needs its vehicle section only (F4 adds `flight`); a session needs nothing (F3 adds its world).
+    /// The production rules' requirements: the reference flight model's (a ship needs its `flight` section, schema 1);
+    /// a session needs nothing (F3 adds its world).
     pub fn rules() -> Self {
+        Self::of::<crate::flight::Reference>()
+    }
+    /// The requirements under flight model `M` (WP-F4 §1 "Required sections").
+    pub fn of<M: crate::flight::FlightModel>() -> Self {
         Self {
-            ship: Vec::new(),
+            ship: M::required().to_vec(),
             session: Vec::new(),
         }
     }
@@ -132,6 +137,14 @@ impl Content {
     }
     pub fn vehicle_id(&self, ordinal: u32) -> Option<&str> {
         self.vehicles.get(ordinal as usize).map(String::as_str)
+    }
+    /// A ship asset's flight section, if the bundle has one.
+    pub fn flight(&self, ordinal: u32) -> Option<&uc_pack::flight::Flight> {
+        let id = self.vehicle_id(ordinal)?;
+        self.bundle.sections.iter().find_map(|s| match &s.body {
+            uc_pack::Body::Flight(f) if s.id == id => Some(f),
+            _ => None,
+        })
     }
     pub fn frames(&self) -> &[ContentFrame] {
         &self.frames

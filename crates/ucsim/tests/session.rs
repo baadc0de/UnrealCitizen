@@ -1,4 +1,4 @@
-//! Consumer-side contract tests exercise only the exported C ABI (v3, WP-F1).
+//! Consumer-side contract tests exercise only the exported C ABI (v3, WP-F1; v3.2, WP-F4).
 use std::{ptr, thread, time::Duration};
 use ucsim::*;
 
@@ -14,6 +14,8 @@ struct Read {
     receipts: Vec<UcReceipt>,
     events: Vec<UcEvent>,
     tombstones: Vec<UcTombstone>,
+    motions: Vec<UcMotion>,
+    actuations: Vec<UcActuation>,
 }
 
 impl Session {
@@ -35,7 +37,7 @@ impl Session {
     fn step(&self, n: u32) {
         assert_eq!(unsafe { uc_step(self.0, n) }, UC_OK);
     }
-    /// Probe sizes, then read; the v3.1 layout with tombstones.
+    /// Probe sizes, then read; the v3.2 layout with tombstones, motions and actuations.
     fn read(&self, cursor: UcCursor) -> Read {
         let mut h = UcPublication::default();
         let probe = UcBuffers::empty();
@@ -46,6 +48,8 @@ impl Session {
             receipts: vec![UcReceipt::default(); h.receipt_count as usize],
             events: vec![UcEvent::default(); h.event_count as usize],
             tombstones: vec![UcTombstone::default(); h.tombstone_count as usize],
+            motions: vec![UcMotion::default(); h.motion_count as usize],
+            actuations: vec![UcActuation::default(); h.actuation_count as usize],
             ..Default::default()
         };
         if rc == UC_OK || rc == UC_RESYNC {
@@ -66,6 +70,10 @@ impl Session {
         b.event_capacity = r.events.len() as u32;
         b.tombstones = r.tombstones.as_mut_ptr();
         b.tombstone_capacity = r.tombstones.len() as u32;
+        b.motions = r.motions.as_mut_ptr();
+        b.motion_capacity = r.motions.len() as u32;
+        b.actuations = r.actuations.as_mut_ptr();
+        b.actuation_capacity = r.actuations.len() as u32;
         let mut h = UcPublication::default();
         r.rc = unsafe { uc_read(self.0, &cursor, &b, &mut h) };
         assert!(matches!(r.rc, UC_OK | UC_RESYNC), "{}", r.rc);
@@ -123,6 +131,25 @@ fn on(e: &UcEntityView, kind: u32, seq: u64, tick: u64) -> UcCommand {
 fn thrust(e: &UcEntityView, seq: u64, tick: u64, dv: [i64; 3]) -> UcCommand {
     let mut c = on(e, UC_THRUST, seq, tick);
     c.payload.thrust = UcThrust { delta_v_mm_s: dv };
+    c
+}
+/// UC_PILOT on a ship incarnation (an unbound session accepts it from its caller).
+fn pilot(ship: u64, generation: u64, seq: u64, tick: u64, actor: u64, epoch: u64) -> UcCommand {
+    let mut c = UcCommand::new(UC_PILOT, ship);
+    header(&mut c, seq, tick);
+    c.header.generation = generation;
+    c.payload.pilot = UcPilot {
+        actor,
+        flight_epoch: epoch,
+    };
+    c
+}
+/// UC_DEMAND on a ship incarnation.
+fn demand(ship: u64, generation: u64, seq: u64, tick: u64, d: UcDemand) -> UcCommand {
+    let mut c = UcCommand::new(UC_DEMAND, ship);
+    header(&mut c, seq, tick);
+    c.header.generation = generation;
+    c.payload.demand = d;
     c
 }
 fn reframe(e: &UcEntityView, seq: u64, tick: u64, frame: u32) -> UcCommand {
@@ -190,18 +217,36 @@ fn a_body_boards_a_moving_ship_rides_it_and_leaves_exactly() {
     let s = Session::new(UC_OFFLINE);
     let baseline = s.read(UcCursor::default());
     assert_eq!((baseline.frames.len(), baseline.entities.len()), (1, 0));
-    // A ship moving at 90 mm/s along X (1.5 mm per tick), a body at rest beside it, both requested ids.
+    // A ship moving at 90 mm/s along X (1.5 mm per tick), a body at rest beside it, both requested ids. The ship is
+    // piloted and holds a precision demand of exactly its velocity (WP-F4: an unpiloted ship brakes to rest).
+    let cruise = UcDemand {
+        pilot: 7,
+        flight_epoch: 1,
+        linear: [90 * 60_000, 0, 0],
+        mode: UC_MODE_PRECISION,
+        hold_ticks: UC_HOLD_MAX,
+        ..Default::default()
+    };
     s.submit(&[
         create(10, 1, 1, UC_KIND_SHIP, 0, [1000, 0, 0], [90, 0, 0]),
         create(20, 1, 1, UC_KIND_BODY, 0, [1000, 500, 0], [0, 0, 0]),
+        pilot(10, 1, 2, 1, 7, 1),
+        demand(10, 1, 3, 1, cruise),
     ]);
     s.step(1);
     let r = s.read(UcCursor::default());
-    assert_eq!(codes(&r.receipts), [UC_APPLIED, UC_APPLIED]);
+    assert_eq!(codes(&r.receipts), [UC_APPLIED; 4]);
     assert_eq!(
         r.receipts.iter().map(|r| (r.lane, r.result, r.generation)).collect::<Vec<_>>(),
-        [(10, 10, 1), (20, 20, 1)]
+        [(10, 10, 1), (20, 20, 1), (10, 0, 1), (10, 0, 1)]
     );
+    // The v3.2 arrays: exact motion for both, the ship's actuation (holding: nothing applied) and its pilot.
+    assert_eq!(r.motions.iter().map(|m| (m.entity, m.vel_v)).collect::<Vec<_>>(), [(10, [5_400_000, 0, 0]), (20, [0; 3])]);
+    assert_eq!(r.motions[0].s_um3600, [1_800_000, 0, 0]);
+    assert_eq!(r.actuations.len(), 1);
+    let a = r.actuations[0];
+    assert_eq!((a.entity, a.mode, a.pilot, a.applied), (10, UC_MODE_PRECISION, 7, [0; 6]));
+    assert_eq!(a.demanded[0], (5_400_000i64 * 1_000_000 / (203_000 * 60_000)) as i32);
     let ship = r.entities[0];
     let body = r.entities[1];
     let ship_frame = r.frames.iter().find(|f| f.kind == UC_FRAME_SHIP).unwrap();
@@ -598,7 +643,12 @@ fn a_new_caller_gets_tombstones_at_larger_strides() {
     b.tombstones = tomb_words.as_mut_ptr().cast();
     b.tombstone_capacity = 2;
     b.tombstone_stride = 40;
-    let mut h = UcPublication::default();
+    // A v3.1 caller: both selected prefixes cover the tombstones, neither the flight arrays.
+    b.size = UC_BUFFERS_SIZE_V3_1;
+    let mut h = UcPublication {
+        size: UC_PUBLICATION_SIZE_V3_1,
+        ..Default::default()
+    };
     assert_eq!(unsafe { uc_read(s.0, &cursor, &b, &mut h) }, UC_OK);
     assert_eq!((h.size, h.entity_count, h.tombstone_count), (UC_PUBLICATION_SIZE_V3_1, 4, 1));
     for (dst, w) in entities.chunks_mut(8).zip(&entity_words) {
@@ -646,10 +696,20 @@ fn mismatched_coverage_misaligned_strides_and_dirty_tails_are_refused() {
     let mut receipts = vec![UcReceipt::default(); 8];
     let mut events = vec![UcEvent::default(); 8];
     let mut tombs = vec![UcTombstone::default(); 8];
+    let mut motions = vec![UcMotion::default(); 8];
+    let mut actuations = vec![UcActuation::default(); 8];
     b.frames = frames.as_mut_ptr();
     b.receipts = receipts.as_mut_ptr();
     b.events = events.as_mut_ptr();
     b.tombstones = tombs.as_mut_ptr();
+    b.motions = motions.as_mut_ptr();
+    b.motion_capacity = 8;
+    b.actuations = actuations.as_mut_ptr();
+    b.actuation_capacity = 8;
+    // v3.1 buffers with a v3.2 publication: mixed coverage.
+    let mut b31 = b;
+    b31.size = UC_BUFFERS_SIZE_V3_1;
+    assert_eq!(read(&b31, &mut h), UC_INVALID);
     b.entities = entities.as_mut_ptr().cast();
     b.entity_capacity = 4;
     b.entity_stride = 193;
@@ -667,7 +727,7 @@ fn mismatched_coverage_misaligned_strides_and_dirty_tails_are_refused() {
     assert_eq!(read((&raw const larger).cast(), &mut h), UC_OK);
     larger.tail[1] = 1;
     assert_eq!(read((&raw const larger).cast(), &mut h), UC_INVALID);
-    // A publication larger than the library knows: the v3.1 prefix is written, the rest zeroed.
+    // A publication larger than the library knows: the v3.2 prefix is written, the rest zeroed.
     #[repr(C)]
     struct BigOut {
         h: UcPublication,
@@ -680,7 +740,7 @@ fn mismatched_coverage_misaligned_strides_and_dirty_tails_are_refused() {
     big.h.size = size_of::<BigOut>() as u32;
     larger.tail[1] = 0;
     assert_eq!(read((&raw const larger).cast(), (&raw mut big).cast()), UC_OK);
-    assert_eq!((big.h.size, big.tail), (UC_PUBLICATION_SIZE_V3_1, [0, 0]));
+    assert_eq!((big.h.size, big.tail), (UC_PUBLICATION_SIZE_V3_2, [0, 0]));
 }
 
 #[test]

@@ -1,27 +1,139 @@
-//! The world (WP-F1 §1–2): the executor's entities, the registry, and the session's content. `apply` is the tick's
-//! first stage, one command at a time in log order against the state the previous command left; `advance` runs stages
-//! 2–6 per entity in persistent-id order. Every precondition is checked here, at execution.
+//! The world (WP-F1 §1–2, WP-F4): the executor's entities, the registry, and the session's content, under one flight
+//! model. `apply` is the tick's first stage, one command at a time in log order against the state the previous command
+//! left; `advance` runs stages 2–6 per entity in persistent-id order. Every precondition is checked here, at execution.
+//!
+//! Reframes carry an entity's pose, velocity, orientation and rates link by link through the frame tree (WP-F4 §2
+//! "Rotating frames"): up from its frame to the common ancestor, then down to the target. Ship frames rotate with their
+//! owner; content frames are static translations.
 use crate::{
     Never, Rules,
-    command::{Code, Create, Fence, Op, Outcome},
+    command::{Code, Create, Fence, Incarnation, Op, Outcome},
     content::Content,
     encoding,
+    flight::{
+        self, Capabilities, Demand, Environment, FlightModel, HOLD_MAX, Kinematics, Mat, Quat, Reference,
+        rotation::cross_term,
+    },
     position::{self, Exact},
-    registry::{Entity, Frame, FrameKind, Holder, Kind, ModelState, ROOT, Registry, ShipPart, limits},
+    registry::{Entity, Frame, FrameKind, Holder, Kind, Latched, ModelState, Pilot, ROOT, Registry, ShipPart, limits},
 };
 use std::{collections::BTreeMap, sync::Arc};
 use uc_core::{executor::Executor, ruleset::CodecError};
 use uc_protocol::{PersistId, Tick, UniverseSeed};
 
-pub struct World {
-    exec: Executor<Rules>,
+/// The rotating-link bounds (WP-F4 §2): `|r| ≤ 2⁵²` s-units and `|Ω| ≤ 2⁴⁰` w-units when the link rotates.
+const LINK_OFFSET: i128 = 1 << 52;
+const LINK_RATE: i128 = 1 << 40;
+/// An intermediate velocity's bound between links, v-units (rotations need `|v| < 2⁸⁶`).
+const VEL_WIDE: i128 = 1 << 66;
+
+pub struct World<M: FlightModel = Reference> {
+    exec: Executor<Rules<M>>,
     registry: Registry,
     content: Arc<Content>,
 }
 
-impl World {
-    /// An empty registry: the root frame and the content frames.
-    pub fn new(content: Arc<Content>, seed: UniverseSeed) -> Self {
+/// An entity's motion in some frame, during a reframe.
+#[derive(Clone, Copy, Debug)]
+struct Motion {
+    pos: Exact,
+    vel: [i128; 3],
+    q: Quat,
+    /// Body angular velocity, w-units.
+    w: [i128; 3],
+}
+
+/// One frame's transform in its parent.
+enum Link {
+    Static(Exact),
+    Ship {
+        p: Exact,
+        m: Mat,
+        q: Quat,
+        v: [i64; 3],
+        w: [i64; 3],
+    },
+}
+
+fn sq_norm_within(v: [i128; 3], bound: i128) -> bool {
+    v.iter().all(|c| c.abs() <= bound) && v.iter().map(|c| c * c).sum::<i128>() <= bound * bound
+}
+
+impl Link {
+    /// `Ω = R_s ω_s` (rounded, row 9), checked against the rotating-link bound.
+    fn omega(m: &Mat, w: [i64; 3]) -> Option<[i64; 3]> {
+        let o = m.rotate(w.map(i128::from));
+        sq_norm_within(o, LINK_RATE).then(|| o.map(|c| c as i64))
+    }
+    /// `Ω × d`, zero when the link does not rotate; `None` beyond the offset bound.
+    fn cross(omega: [i64; 3], d: [i128; 3]) -> Option<[i128; 3]> {
+        if omega == [0; 3] {
+            return Some([0; 3]);
+        }
+        sq_norm_within(d, LINK_OFFSET).then(|| cross_term(omega, d))
+    }
+
+    /// Child to parent: `r' = p + R r`, `u' = v + R u + Ω × (R r)`, `Q' = Q_s Q`, `ω' = ω + Q⁻¹ ω_s`.
+    fn up(&self, m: Motion) -> Option<Motion> {
+        match *self {
+            Link::Static(t) => Some(Motion {
+                pos: position::add(m.pos, t)?,
+                ..m
+            }),
+            Link::Ship { p, m: r, q, v, w } => {
+                let rr = r.rotate(m.pos);
+                let ru = r.rotate(m.vel);
+                let omega = Self::omega(&r, w)?;
+                let cross = Self::cross(omega, rr)?;
+                let into_body = m.q.matrix().rotate_t(w.map(i128::from));
+                Some(Motion {
+                    pos: position::add(p, rr)?,
+                    vel: std::array::from_fn(|i| i128::from(v[i]) + ru[i] + cross[i]),
+                    q: q.compose(m.q),
+                    w: std::array::from_fn(|i| m.w[i] + into_body[i]),
+                })
+            }
+        }
+    }
+
+    /// Parent to child, the inverse through the transposed matrix: `r = Rᵀ(r' − p)`,
+    /// `u = Rᵀ(u' − v − Ω × (r' − p))`, `Q = Q_s⁻¹ Q'`, `ω = ω' − Q⁻¹ ω_s`.
+    fn down(&self, m: Motion) -> Option<Motion> {
+        match *self {
+            Link::Static(t) => Some(Motion {
+                pos: position::sub(m.pos, t)?,
+                ..m
+            }),
+            Link::Ship { p, m: r, q, v, w } => {
+                let d = position::sub(m.pos, p)?;
+                let omega = Self::omega(&r, w)?;
+                let cross = Self::cross(omega, d)?;
+                let rel: [i128; 3] = std::array::from_fn(|i| m.vel[i] - i128::from(v[i]) - cross[i]);
+                let q_child = q.conjugate().compose(m.q);
+                let into_body = q_child.matrix().rotate_t(w.map(i128::from));
+                Some(Motion {
+                    pos: r.rotate_t(d),
+                    vel: r.rotate_t(rel),
+                    q: q_child,
+                    w: std::array::from_fn(|i| m.w[i] - into_body[i]),
+                })
+            }
+        }
+    }
+}
+
+/// Whether an intermediate motion stays where the next link's arithmetic is defined.
+fn bounded(m: &Motion) -> bool {
+    position::in_range(m.pos)
+        && m.vel.iter().all(|v| v.abs() <= VEL_WIDE)
+        && m.w.iter().all(|w| w.abs() <= 4 * i128::from(flight::ANGULAR_MAX))
+}
+
+impl<M: FlightModel> World<M> {
+    /// An empty registry: the root frame and the content frames. Content outside the model's parameter bounds, or
+    /// without its required sections, is refused.
+    pub fn new(content: Arc<Content>, seed: UniverseSeed) -> Result<Self, String> {
+        let rules = Rules::<M>::new(&content)?;
         let mut frames = BTreeMap::from([(
             ROOT,
             Frame {
@@ -43,8 +155,8 @@ impl World {
             );
         }
         let next_frame = frames.keys().next_back().map_or(1, |&id| id.saturating_add(1));
-        Self {
-            exec: Executor::new(Rules, seed),
+        Ok(Self {
+            exec: Executor::new(rules, seed),
             registry: Registry {
                 mint: 1,
                 next_frame,
@@ -52,7 +164,7 @@ impl World {
                 frames,
             },
             content,
-        }
+        })
     }
     pub fn entities(&self) -> &BTreeMap<PersistId, Entity> {
         self.exec.states()
@@ -75,7 +187,7 @@ impl World {
     pub fn seed(&self) -> UniverseSeed {
         self.exec.seed()
     }
-    /// The canonical encoding (WP-F1 §4).
+    /// The canonical encoding (WP-F1 §4, version 2 from WP-F4).
     pub fn encode(&self) -> Vec<u8> {
         encoding::encode(&self.registry, self.exec.states().iter())
     }
@@ -83,7 +195,25 @@ impl World {
         *blake3::hash(&self.encode()).as_bytes()
     }
 
-    /// Stages 2–6 for every entity, in persistent-id order. In F1 only integration acts.
+    /// The capability query (WP-F4 §1) for a ship at `tick`, in the effective mode of its demand, against a stage-2
+    /// sample. `None` for an id that is not a live ship.
+    pub fn capabilities(&self, ship: PersistId, tick: u64, env: &Environment) -> Option<Capabilities> {
+        let e = self.exec.states().get(&ship)?;
+        let part = e.ship.as_ref()?;
+        let params = self.exec.ruleset().params(e.content)?;
+        let state = M::decode_state(&part.model.bytes).ok()?;
+        let kinematics = Kinematics {
+            position: e.pos,
+            orientation: e.orientation,
+            matrix: e.orientation.matrix(),
+            velocity: e.vel,
+            angular: e.angular,
+        };
+        let mode = flight::effective(part, tick).mode;
+        Some(M::capabilities(params, &state, &kinematics, mode, env))
+    }
+
+    /// Stages 2–6 for every entity, in persistent-id order. Each reads only its own state.
     pub fn advance(&mut self, tick: Tick) {
         let ids: Vec<PersistId> = self.exec.states().keys().copied().collect();
         let content = &*self.content;
@@ -94,8 +224,8 @@ impl World {
         }
     }
 
-    /// Stage 1: one command, applied completely.
-    pub fn apply(&mut self, op: &Op) -> Outcome {
+    /// Stage 1 of `tick`: one command, applied completely.
+    pub fn apply(&mut self, op: &Op, tick: Tick) -> Outcome {
         match *op {
             Op::Create(c) => self.create(c),
             Op::Destroy(f) => self.destroy(f),
@@ -106,7 +236,9 @@ impl World {
                     let generation = e.generation;
                     self.exec.update(f.entity, |e| {
                         for (v, d) in e.vel.iter_mut().zip(dv) {
-                            *v = v.saturating_add(d);
+                            // Exact in i128 (an i64 times 60,000 plus an i64), then one clamp to the velocity range.
+                            let sum = i128::from(*v) + i128::from(d) * i128::from(position::V_PER_MM_S);
+                            *v = sum.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
                         }
                     });
                     Outcome::of(Code::Applied, f.entity, generation)
@@ -122,6 +254,14 @@ impl World {
                 ship,
                 ship_generation,
             } => self.seat(claimant, ship, ship_generation, false),
+            Op::Pilot { ship, actor, epoch } => self.pilot(ship, actor, epoch),
+            Op::Demand {
+                ship,
+                pilot,
+                epoch,
+                demand,
+                hold,
+            } => self.demand(ship, pilot, epoch, demand, hold, tick.0),
         }
     }
 
@@ -146,6 +286,53 @@ impl World {
                 None => Outcome::of(Code::Denied, id, 0),
             }),
         }
+    }
+
+    /// A live ship incarnation, or the outcome that refuses it (`DENIED` for a body).
+    fn ship(&self, s: Incarnation) -> Result<(u32, &ShipPart), Outcome> {
+        let e = self.incarnation(s.entity, s.generation)?;
+        match &e.ship {
+            Some(part) => Ok((e.generation, part)),
+            None => Err(Outcome::of(Code::Denied, s.entity, e.generation)),
+        }
+    }
+
+    /// `UC_PILOT` (WP-F4 §3): applied only when its epoch advances the ship's; a delayed copy is `STALE`.
+    fn pilot(&mut self, s: Incarnation, actor: u64, epoch: u64) -> Outcome {
+        let (generation, part) = match self.ship(s) {
+            Ok(v) => v,
+            Err(o) => return o,
+        };
+        if epoch <= part.pilot.epoch {
+            return Outcome::of(Code::Stale, s.entity, generation);
+        }
+        self.exec.update(s.entity, |e| {
+            e.ship.as_mut().expect("a ship").pilot = Pilot { holder: actor, epoch };
+        });
+        Outcome::of(Code::Applied, s.entity, generation)
+    }
+
+    /// `UC_DEMAND` (WP-F4 §3): latched only when the ship's pilot is occupied and `(pilot, epoch)` is its own.
+    fn demand(&mut self, s: Incarnation, pilot: u64, epoch: u64, demand: Demand, hold: u32, tick: u64) -> Outcome {
+        let (generation, part) = match self.ship(s) {
+            Ok(v) => v,
+            Err(o) => return o,
+        };
+        if pilot == 0 || !demand.valid() || !(1..=HOLD_MAX).contains(&hold) {
+            return Outcome::of(Code::Denied, s.entity, generation);
+        }
+        if part.pilot.holder == 0 || (pilot, epoch) != (part.pilot.holder, part.pilot.epoch) {
+            return Outcome::of(Code::Stale, s.entity, generation);
+        }
+        let latched = Latched {
+            pilot,
+            epoch,
+            demand,
+            expires: tick.saturating_add(u64::from(hold)),
+        };
+        self.exec
+            .update(s.entity, |e| e.ship.as_mut().expect("a ship").demand = Some(latched));
+        Outcome::of(Code::Applied, s.entity, generation)
     }
 
     fn depth(&self, mut frame: u32) -> Option<usize> {
@@ -197,25 +384,58 @@ impl World {
         height
     }
 
-    /// A frame's origin and velocity relative to the root: the sum of its chain's translations (sixtieths) and of its
-    /// ship frames' velocities (content frames do not move in F1).
-    fn chain(&self, mut frame: u32) -> Option<(Exact, [i128; 3])> {
-        let mut pos = [0i128; 3];
-        let mut vel = [0i128; 3];
+    /// A frame's chain to the root, the frame first (the root excluded).
+    fn chain(&self, mut frame: u32) -> Option<Vec<u32>> {
+        let mut out = Vec::new();
         while frame != ROOT {
-            let f = self.registry.frames.get(&frame)?;
-            match f.kind {
-                FrameKind::Ship { owner } => {
-                    let e = self.exec.states().get(&owner)?;
-                    pos = position::add(pos, e.pos)?;
-                    vel = position::add(vel, e.vel.map(i128::from))?;
-                }
-                FrameKind::Content { translation } => pos = position::add(pos, translation)?,
-                FrameKind::Root => {}
+            out.push(frame);
+            frame = self.registry.frames.get(&frame)?.parent;
+            if out.len() > limits::DEPTH + 1 {
+                return None;
             }
-            frame = f.parent;
         }
-        Some((pos, vel))
+        Some(out)
+    }
+
+    /// A frame's transform in its parent.
+    fn link(&self, frame: u32) -> Option<Link> {
+        Some(match self.registry.frames.get(&frame)?.kind {
+            FrameKind::Root => Link::Static([0; 3]),
+            FrameKind::Content { translation } => Link::Static(translation),
+            FrameKind::Ship { owner } => {
+                let e = self.exec.states().get(&owner)?;
+                Link::Ship {
+                    p: e.pos,
+                    m: e.orientation.matrix(),
+                    q: e.orientation,
+                    v: e.vel,
+                    w: e.angular,
+                }
+            }
+        })
+    }
+
+    /// An entity's motion carried from frame `from` to frame `to`, link by link through their common ancestor.
+    fn carry(&self, m: Motion, from: u32, to: u32) -> Option<Motion> {
+        let up = self.chain(from)?;
+        let down = self.chain(to)?;
+        // The common ancestor: the first frame of `to`'s chain (or the root) that is on `from`'s.
+        let common = down.iter().copied().find(|f| up.contains(f)).unwrap_or(ROOT);
+        let mut m = m;
+        for &f in up.iter().take_while(|&&f| f != common) {
+            m = self.link(f)?.up(m)?;
+            if !bounded(&m) {
+                return None;
+            }
+        }
+        let below: Vec<u32> = down.iter().copied().take_while(|&f| f != common).collect();
+        for &f in below.iter().rev() {
+            m = self.link(f)?.down(m)?;
+            if !bounded(&m) {
+                return None;
+            }
+        }
+        Some(m)
     }
 
     fn slots(&self) -> usize {
@@ -225,6 +445,10 @@ impl World {
     fn create(&mut self, c: Create) -> Outcome {
         let denied = |id: Option<PersistId>| Outcome::of(Code::Denied, id.unwrap_or(PersistId(0)), 0);
         let Some(depth) = self.depth(c.frame) else {
+            return denied(c.id);
+        };
+        let (Some(orientation), Some(vel)) = (Quat::from_raw(c.orientation), position::velocity_from_mm_s(c.vel_mm_s))
+        else {
             return denied(c.id);
         };
         let ship_frame = match c.kind {
@@ -288,7 +512,13 @@ impl World {
             self.registry.mint = id.0 + 1;
         }
         self.registry.tombstones.remove(&id);
-        let ship = ship_frame.map(|frame| {
+        let model = ship_frame.map(|_| ModelState {
+            tag: M::TAG,
+            bytes: flight::initial_bytes::<M>(
+                self.exec.ruleset().params(c.content).expect("the content ordinal was checked"),
+            ),
+        });
+        let ship = ship_frame.zip(model).map(|(frame, model)| {
             self.registry.frames.insert(
                 frame,
                 Frame {
@@ -301,7 +531,10 @@ impl World {
             ShipPart {
                 frame,
                 seat: Holder::VACANT,
-                model: ModelState::default(),
+                pilot: Pilot::default(),
+                demand: None,
+                actuation: Default::default(),
+                model,
             }
         });
         self.exec.insert(
@@ -313,7 +546,9 @@ impl World {
                 frame: c.frame,
                 membership: 1,
                 pos: position::from_mm(c.pos_mm),
-                vel: c.vel_mm_s,
+                vel,
+                orientation,
+                angular: [0; 3],
                 ship,
             },
         );
@@ -381,26 +616,27 @@ impl World {
                 return denied;
             }
         }
-        let (Some((from_pos, from_vel)), Some((to_pos, to_vel))) = (self.chain(e.frame), self.chain(to))
-        else {
+        let start = Motion {
+            pos: e.pos,
+            vel: e.vel.map(i128::from),
+            q: e.orientation,
+            w: e.angular.map(i128::from),
+        };
+        let Some(m) = self.carry(start, e.frame, to) else {
             return denied;
         };
-        let Some(pos) = position::add(e.pos, from_pos).and_then(|root| position::sub(root, to_pos)) else {
-            return denied;
-        };
-        if !position::in_range(pos) {
+        let max = i128::from(flight::ANGULAR_MAX);
+        if !position::in_range(m.pos) || m.w.iter().any(|w| w.abs() > max) {
             return denied;
         }
         let mut vel = [0i64; 3];
-        for i in 0..3 {
-            let v = i128::from(e.vel[i])
-                .checked_add(from_vel[i])
-                .and_then(|v| v.checked_sub(to_vel[i]));
-            match v.and_then(|v| i64::try_from(v).ok()) {
-                Some(v) => vel[i] = v,
-                None => return denied,
+        for (out, &v) in vel.iter_mut().zip(&m.vel) {
+            match i64::try_from(v) {
+                Ok(v) => *out = v,
+                Err(_) => return denied,
             }
         }
+        let angular = m.w.map(|w| w as i64);
         let Some(membership) = e.membership.checked_add(1) else {
             return denied;
         };
@@ -419,8 +655,10 @@ impl World {
         self.exec.update(f.entity, |e| {
             e.frame = to;
             e.membership = membership;
-            e.pos = pos;
+            e.pos = m.pos;
             e.vel = vel;
+            e.orientation = m.q;
+            e.angular = angular;
         });
         Outcome::of(Code::Applied, f.entity, e.generation)
     }
@@ -457,10 +695,11 @@ impl World {
         Outcome::of(code, claimant.entity, generation)
     }
 
-    /// Install a decoded registry after validating it against the content and the limits (WP-F1 §3 checkpoint).
+    /// Install a decoded registry after validating it against the content, the model and the limits (WP-F1 §3
+    /// checkpoint, WP-F4 §2).
     pub fn restore(content: Arc<Content>, seed: UniverseSeed, bytes: &[u8]) -> Result<Self, CodecError> {
         let decoded = encoding::decode(bytes)?;
-        let fresh = World::new(content.clone(), seed);
+        let fresh = World::<M>::new(content.clone(), seed).map_err(|_| CodecError("content refused by the rules"))?;
         let (registry, entities) = (decoded.registry, decoded.entities);
         let bad = |what: &'static str| Err(CodecError(what));
 
@@ -478,7 +717,7 @@ impl World {
             return bad("frame allocator below the content frames");
         }
         let mut world = World {
-            exec: Executor::new(Rules, seed),
+            exec: fresh.exec,
             registry,
             content,
         };
@@ -515,13 +754,17 @@ impl World {
                 return bad("tombstone");
             }
         }
+        let max = flight::ANGULAR_MAX;
         for (id, e) in &entities {
             let ship_ok = match (&e.kind, &e.ship) {
                 (Kind::Ship, Some(p)) => {
                     (e.content as usize) < world.content.vehicles()
                         && world.registry.frames.get(&p.frame).map(|f| f.kind)
                             == Some(FrameKind::Ship { owner: *id })
-                        && p.model == ModelState::default()
+                        && p.model.tag == M::TAG
+                        && M::decode_state(&p.model.bytes).is_ok()
+                        && p.demand.is_none_or(|l| l.demand.valid())
+                        && p.actuation.valid()
                         && (p.seat == Holder::VACANT
                             || entities.get(&p.seat.id).is_some_and(|h| {
                                 h.kind == Kind::Body && h.generation == p.seat.generation
@@ -535,6 +778,8 @@ impl World {
                 || e.membership == 0
                 || !world.registry.frames.contains_key(&e.frame)
                 || !position::in_range(e.pos)
+                || !e.orientation.is_canonical()
+                || e.angular.iter().any(|w| !(-max..=max).contains(w))
             {
                 return bad("entity");
             }
@@ -555,6 +800,6 @@ impl uc_core::ruleset::CoreCodec for Never {
         match *self {}
     }
     fn decode(_: &[u8]) -> Result<Self, CodecError> {
-        Err(CodecError("no per-entity inputs or events in F1"))
+        Err(CodecError("no per-entity inputs or events"))
     }
 }

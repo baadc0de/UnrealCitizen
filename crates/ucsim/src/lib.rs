@@ -7,7 +7,7 @@ mod records;
 pub mod registrar;
 mod session;
 mod toy;
-pub use corpus::{CORPUS_SEED, Witness, replay_log};
+pub use corpus::{CORPUS_SEED, Witness, replay_log, replay_log_model};
 pub use host::create_words;
 pub use records::*;
 pub use session::UcSession;
@@ -94,16 +94,18 @@ v30!(
     UcFrame = UC_FRAME_SIZE_V3_0,
     UcEntityView = UC_ENTITY_VIEW_SIZE_V3_0,
     UcEvent = UC_EVENT_SIZE_V3_0,
-    UcTombstone = UC_TOMBSTONE_SIZE_V3_0
+    UcTombstone = UC_TOMBSTONE_SIZE_V3_0,
+    UcMotion = UC_MOTION_SIZE_V3_0,
+    UcActuation = UC_ACTUATION_SIZE_V3_0
 );
 const _: () = assert!(UC_CHECKPOINT_MAX_BYTES as usize == checkpoint::MAX_BYTES);
 // A plain array element (fixed for the major), published like the others.
 const _: () = assert!(size_of::<UcAdmission>() == UC_ADMISSION_SIZE_V3_0 as usize);
 impl Sizes for UcBuffers {
-    const SIZES: &'static [u32] = &[UC_BUFFERS_SIZE_V3_0, UC_BUFFERS_SIZE_V3_1];
+    const SIZES: &'static [u32] = &[UC_BUFFERS_SIZE_V3_0, UC_BUFFERS_SIZE_V3_1, UC_BUFFERS_SIZE_V3_2];
 }
 impl Sizes for UcPublication {
-    const SIZES: &'static [u32] = &[UC_PUBLICATION_SIZE_V3_0, UC_PUBLICATION_SIZE_V3_1];
+    const SIZES: &'static [u32] = &[UC_PUBLICATION_SIZE_V3_0, UC_PUBLICATION_SIZE_V3_1, UC_PUBLICATION_SIZE_V3_2];
 }
 /// The largest published size not above `size` (the selected prefix), if any.
 fn prefix(sizes: &[u32], size: u32) -> Option<u32> {
@@ -319,7 +321,8 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
                 | UC_CAP_SET
                 | UC_CAP_LIFT
                 | UC_CAP_REGISTRY
-                | UC_CAP_TOMBSTONES,
+                | UC_CAP_TOMBSTONES
+                | UC_CAP_FLIGHT,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,
@@ -447,9 +450,6 @@ pub unsafe extern "C" fn uc_submit(
     out: *mut UcAdmission,
 ) -> u32 {
     session_call(session, Access::Mutate, |session_ref| unsafe {
-        if session_ref.shared.binding.is_some() {
-            return Err(UC_UNSUPPORTED);
-        }
         if count > UC_QUEUE_CAPACITY {
             return Err(UC_INVALID);
         }
@@ -489,25 +489,35 @@ pub unsafe extern "C" fn uc_read(
         let cursor = record(since)?;
         let (b, buffers_prefix) = record_sized(buffers)?;
         let out_prefix = prefix(UcPublication::SIZES, out.cast::<u32>().read()).ok_or(UC_INVALID)?;
-        // An optional array is used when both selected prefixes cover it; one without the other is invalid.
-        let tombstones = match (
-            buffers_prefix >= UC_BUFFERS_SIZE_V3_1,
-            out_prefix >= UC_PUBLICATION_SIZE_V3_1,
-        ) {
-            (true, true) => true,
-            (false, false) => false,
-            _ => return Err(UC_INVALID),
+        // An optional array is used when both selected prefixes cover it; mixed coverage is invalid. The prefixes are
+        // tiered: v3.1 adds the tombstones, v3.2 the motions and actuations.
+        let tier = |sizes: &[u32], selected: u32| sizes.iter().position(|&s| s == selected);
+        let (Some(buffers_tier), Some(out_tier)) = (
+            tier(UcBuffers::SIZES, buffers_prefix),
+            tier(UcPublication::SIZES, out_prefix),
+        ) else {
+            return Err(UC_INVALID);
         };
+        if buffers_tier != out_tier {
+            return Err(UC_INVALID);
+        }
+        let tombstones = out_tier >= 1;
+        let flight = out_tier >= 2;
         let (code, p) = session_ref.shared.lock()?.read(cursor)?;
         let mut header = p.header;
         if !tombstones {
             header.tombstone_count = 0;
+        }
+        if !flight {
+            header.motion_count = 0;
+            header.actuation_count = 0;
         }
         if b.frame_capacity < header.frame_count
             || b.entity_capacity < header.entity_count
             || b.receipt_capacity < header.receipt_count
             || b.event_capacity < header.event_count
             || (tombstones && b.tombstone_capacity < header.tombstone_count)
+            || (flight && (b.motion_capacity < header.motion_count || b.actuation_capacity < header.actuation_count))
         {
             header.cursor = cursor;
             write_record(out, header)?;
@@ -521,12 +531,20 @@ pub unsafe extern "C" fn uc_read(
         if tombstones {
             strided(b.tombstones, b.tombstone_stride, header.tombstone_count)?;
         }
+        if flight {
+            strided(b.motions, b.motion_stride, header.motion_count)?;
+            strided(b.actuations, b.actuation_stride, header.actuation_count)?;
+        }
         write_strided(b.frames, b.frame_stride, &p.frames);
         write_strided(b.entities, b.entity_stride, &p.entities);
         write_strided(b.receipts, b.receipt_stride, &p.receipts);
         write_strided(b.events, b.event_stride, &p.events);
         if tombstones {
             write_strided(b.tombstones, b.tombstone_stride, &p.tombstones);
+        }
+        if flight {
+            write_strided(b.motions, b.motion_stride, &p.motions);
+            write_strided(b.actuations, b.actuation_stride, &p.actuations);
         }
         write_record(out, header)?;
         result = code;
@@ -889,7 +907,16 @@ const _: () = {
     assert!(size_of::<UcGrantView>() == 136);
     assert!(size_of::<UcCommandHeader>() == 80);
     assert!(size_of::<UcThrust>() == 24);
-    assert!(size_of::<UcCreate>() == 64);
+    assert!(size_of::<UcCreate>() == 80 && offset_of!(UcCreate, orientation) == 64);
+    assert!(size_of::<UcPilot>() == 16);
+    assert!(size_of::<UcDemand>() == 64);
+    assert!(offset_of!(UcDemand, linear) == 16 && offset_of!(UcDemand, angular) == 40);
+    assert!(offset_of!(UcDemand, mode) == 52 && offset_of!(UcDemand, hold_ticks) == 56);
+    assert!(size_of::<UcMotion>() == 96);
+    assert!(offset_of!(UcMotion, s_um3600) == 24 && offset_of!(UcMotion, vel_v) == 48 && offset_of!(UcMotion, ang_w) == 72);
+    assert!(size_of::<UcActuation>() == 88);
+    assert!(offset_of!(UcActuation, mode) == 24 && offset_of!(UcActuation, demanded) == 32);
+    assert!(offset_of!(UcActuation, applied) == 56 && offset_of!(UcActuation, pilot) == 80);
     assert!(size_of::<UcPayload>() == 96);
     assert!(size_of::<UcCommand>() == 176);
     assert!(offset_of!(UcCommand, payload) == 80);
@@ -909,10 +936,16 @@ const _: () = {
     assert!(offset_of!(UcReceipt, lane) == 16 && offset_of!(UcReceipt, result) == 48);
     assert!(size_of::<UcEvent>() == 64);
     assert!(size_of::<UcTombstone>() == 32);
-    assert!(size_of::<UcPublication>() == UC_PUBLICATION_SIZE_V3_1 as usize);
+    assert!(size_of::<UcPublication>() == UC_PUBLICATION_SIZE_V3_2 as usize);
     assert!(offset_of!(UcPublication, tombstone_count) == UC_PUBLICATION_SIZE_V3_0 as usize);
-    assert!(size_of::<UcBuffers>() == UC_BUFFERS_SIZE_V3_1 as usize);
+    assert!(offset_of!(UcPublication, motion_count) == UC_PUBLICATION_SIZE_V3_1 as usize);
+    assert!(offset_of!(UcPublication, actuation_count) == 124);
+    assert!(size_of::<UcBuffers>() == UC_BUFFERS_SIZE_V3_2 as usize);
     assert!(offset_of!(UcBuffers, tombstones) == UC_BUFFERS_SIZE_V3_0 as usize);
+    assert!(offset_of!(UcBuffers, motions) == UC_BUFFERS_SIZE_V3_1 as usize);
+    assert!(offset_of!(UcBuffers, motion_capacity) == 96 && offset_of!(UcBuffers, motion_stride) == 100);
+    assert!(offset_of!(UcBuffers, actuations) == 104 && offset_of!(UcBuffers, actuation_capacity) == 112);
+    assert!(offset_of!(UcBuffers, actuation_stride) == 116);
     assert!(size_of::<UcStatus>() == 72);
     assert!(size_of::<UcSendSample>() == 32);
     assert!(size_of::<UcCorpusTick>() == 112);

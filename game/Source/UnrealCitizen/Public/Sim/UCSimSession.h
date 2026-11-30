@@ -84,6 +84,9 @@ struct FUCSimPublication
     TArray<UcReceipt> Receipts;
     TArray<UcEvent> Events;
     TArray<UcTombstone> Tombstones;
+    /** WP-F4: every entity's exact motion (s-units, v-units, w-units) and every ship's actuation summary, id order. */
+    TArray<UcMotion> Motions;
+    TArray<UcActuation> Actuations;
     /** The entity with this id, or null (entities are in id order). */
     const UcEntityView* Find(uint64 Entity) const
     {

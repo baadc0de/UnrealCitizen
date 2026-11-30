@@ -45,9 +45,35 @@ impl Shared {
     pub fn step(&self, host: &mut Host) -> Result<(), u32> {
         host.step(self.now())?;
         if let Some(binding) = &self.binding {
-            binding
+            // Trusted pilot input (WP-F4 §3): a FlightControl transition newer than a ship's pilot epoch, and newer than
+            // the lease its destroyed predecessor held, is applied by the host at the next tick. A renewal keeps the
+            // epoch, so it submits nothing. The floor is read in the same locked step that advances the registrar to the
+            // destroy's tick, so no other session's grant can fall between them.
+            use uc_rules::grants::Resource::FlightControl;
+            let destroyed: Vec<u64> = host.latest().tombstones.iter().map(|t| t.entity).collect();
+            let reads: Vec<_> = destroyed.iter().map(|&id| FlightControl(id)).collect();
+            let floors = binding
                 .registrar
-                .advance(binding.origin.checked_add(host.tick).ok_or(UC_INVALID)?);
+                .advance(binding.origin.checked_add(host.tick).ok_or(UC_INVALID)?, &reads);
+            for (i, id) in destroyed.into_iter().enumerate() {
+                host.pilot_floor.insert(id, floors.get(i).map_or(u64::MAX, |l| l.epoch));
+            }
+            let lease = |id: u64| binding.registrar.lease(FlightControl(id));
+            let ships: Vec<(u64, u64, u64)> = host
+                .world
+                .entities()
+                .iter()
+                .filter_map(|(id, e)| e.ship.as_ref().map(|s| (id.0, u64::from(e.generation), s.pilot.epoch)))
+                .collect();
+            for (ship, generation, epoch) in ships {
+                let floor = host.pilot_floor.get(&ship).copied().unwrap_or(0);
+                if let Some(l) = lease(ship)
+                    && l.epoch > epoch
+                    && l.epoch > floor
+                {
+                    host.submit_pilot(ship, generation, l.holder, l.epoch);
+                }
+            }
         }
         Ok(())
     }
@@ -98,7 +124,7 @@ impl UcSession {
             .map_err(|_| UC_INVALID)?;
         let shared = Arc::new(Shared {
             start: Instant::now(),
-            host: Mutex::new(Host::new(config, content, epoch)),
+            host: Mutex::new(Host::new(config, content, epoch)?),
             binding: crate::registrar::Binding::open(config)?,
             mode: config.mode,
             stopped: AtomicBool::new(false),
