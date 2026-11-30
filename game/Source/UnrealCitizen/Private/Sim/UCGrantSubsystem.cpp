@@ -200,10 +200,11 @@ void UUCGrantSubsystem::Close()
     // is then answered at once by Enqueue).
     TArray<FUCGrantRecord> Undecided = MoveTemp(Queue);
     Undecided.Append(MoveTemp(InFlight));
-    TArray<TPair<FSCGrantKey, FSCGrantDone>> Deferred = MoveTemp(DeferredReleases);
+    TArray<FDeferredRelease> Deferred = MoveTemp(DeferredReleases);
     Queue.Reset();
     InFlight.Reset();
     DeferredReleases.Reset();
+    DeferredSubmitted.Reset();
     Held.Reset();
     for (FUCGrantRecord& U : Undecided)
         if (U.Done && !U.bAbandoned)
@@ -214,13 +215,13 @@ void UUCGrantSubsystem::Close()
             ++Count.Unknown;
             U.Done(O);
         }
-    for (auto& [Key, Callback] : Deferred)
-        if (Callback)
+    for (FDeferredRelease& D : Deferred)
+        if (D.Done)
         {
             FSCGrantOutcome O;
             O.bUnknown = true;
             ++Count.Unknown;
-            Callback(O);
+            D.Done(O);
         }
     if (--R.Users == 0 && R.Token)
     {
@@ -355,25 +356,41 @@ uint64 UUCGrantSubsystem::Claim(const FSCGrantKey& Key, FSCGrantDone InDone, FSC
     return Enqueue(MoveTemp(R));
 }
 
-uint64 UUCGrantSubsystem::Release(const FSCGrantKey& Key, FSCGrantDone InDone)
+uint64 UUCGrantSubsystem::Release(const FSCGrantKey& Key, FSCGrantDone InDone) { return ReleaseBound(Key, 0, 0, MoveTemp(InDone)); }
+
+uint64 UUCGrantSubsystem::ReleaseBound(const FSCGrantKey& Key, uint64 Bound, uint64 Handle, FSCGrantDone InDone)
 {
-    FHeld H;
     uint64 Fence = 0;
-    if (Held.RemoveAndCopyValue(Key, H)) Fence = H.Epoch;
+    const FHeld* Cached = Held.Find(Key);
+    if (Cached && (!Bound || Cached->Epoch == Bound))
+    {
+        Fence = Cached->Epoch;
+        Held.Remove(Key);
+    }
     else
     {
-        // No cached grant (a release retried after a denial, a handle releasing after the cache dropped the entry): the
-        // registrar decides. Held by this actor there: released under its current fence. Not held: answered not granted
-        // with the authoritative pose, never a success for "nothing held".
+        // No cached grant of that occupancy (a release retried after a denial, a handle releasing after the cache dropped
+        // the entry, a deferred release serviced after a later claim of the same key): the registrar decides, bound to
+        // the occupancy the release was asked for (the last claim this actor was granted, when it was asked). Held by this
+        // actor there under that fence: released under it. Anything else (not held, or held under a later claim's fence) is
+        // answered not granted with the authoritative pose, never a success for "nothing held".
+        const uint64 Want = Bound ? Bound : LastGranted.FindRef(Key);
         UcGrantView V;
-        const uint32 Rc = ReadView(uint32(Key.Kind), Key.Id, 0, V);
+        uint32 Rc = UC_BUSY;
+        if (BusyReleaseReads > 0) --BusyReleaseReads; // test: the registrar busy for this read
+        else Rc = ReadView(uint32(Key.Kind), Key.Id, 0, V);
         if (Rc != UC_OK)
         {
             if (Session && !IsTerminalCode(Rc))
             {
-                // Busy (or not yet readable): nothing is decided; the release goes again at the next latch.
-                DeferredReleases.Emplace(Key, MoveTemp(InDone));
-                return 0;
+                // Busy (or not yet readable): nothing is decided; the release goes again at the next latch, still bound to
+                // its occupancy (MAX_uint64: none known, so it can release no later one), and keeps its cancellation handle.
+                if (!Handle) Handle = DeferredHandleBit | ++NextDeferredHandle;
+                DeferredReleases.Add(FDeferredRelease{Key, Want ? Want : MAX_uint64, Handle, MoveTemp(InDone)});
+                ++Count.DeferredReleases;
+                UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_RELEASE_DEFERRED actor=%llu %s %s fence=%llu handle=%llx (%s)"), (unsigned long long)ActorId,
+                       SCGrants::KindName(Key.Kind), *Hex(Key.Id), (unsigned long long)Want, (unsigned long long)Handle, UCSim::CodeName(Rc));
+                return Handle;
             }
             FSCGrantOutcome O; // the session cannot answer: no decision will come
             O.bUnknown = true;
@@ -381,7 +398,7 @@ uint64 UUCGrantSubsystem::Release(const FSCGrantKey& Key, FSCGrantDone InDone)
             if (InDone) InDone(O);
             return 0;
         }
-        if (V.holder == ActorId)
+        if (V.holder == ActorId && (!Want || V.epoch == Want))
         {
             Fence = V.epoch;
             ++Count.RegistrarReleases;
@@ -399,8 +416,8 @@ uint64 UUCGrantSubsystem::Release(const FSCGrantKey& Key, FSCGrantDone InDone)
             O.bSeated = V.movement == UC_SEATED;
             O.PoseEpoch = V.pose_epoch ? V.pose_epoch : MyPoseEpoch;
             if (V.pose_epoch) MyPoseEpoch = V.pose_epoch;
-            UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_RELEASE_NOT_HELD actor=%llu %s %s holder=%llu seated=%d"), (unsigned long long)ActorId,
-                   SCGrants::KindName(Key.Kind), *Hex(Key.Id), (unsigned long long)V.holder, O.bSeated);
+            UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_RELEASE_NOT_HELD actor=%llu %s %s holder=%llu epoch=%llu fence=%llu seated=%d"), (unsigned long long)ActorId,
+                   SCGrants::KindName(Key.Kind), *Hex(Key.Id), (unsigned long long)V.holder, (unsigned long long)V.epoch, (unsigned long long)Want, O.bSeated);
             if (InDone) InDone(O);
             return 0;
         }
@@ -413,7 +430,10 @@ uint64 UUCGrantSubsystem::Release(const FSCGrantKey& Key, FSCGrantDone InDone)
     R.Epoch = Fence;
     R.Done = MoveTemp(InDone);
     Releasing.Add(Key);
-    return Enqueue(MoveTemp(R));
+    const uint64 Id = Enqueue(MoveTemp(R));
+    if (!Handle) return Id;
+    DeferredSubmitted.Add(Handle, Id); // the handle the caller holds still cancels it (never sent, or its callback never run)
+    return Handle;
 }
 
 uint64 UUCGrantSubsystem::Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone InDone)
@@ -468,6 +488,17 @@ bool UUCGrantSubsystem::Verify(const FSCGrantKey& Key) const
 void UUCGrantSubsystem::Abandon(uint64 Request)
 {
     if (!Request) return;
+    if (Request & DeferredHandleBit)
+    {
+        // A deferred release: retired while it waits (never serviced, its callback never run), or, once submitted, as its
+        // request.
+        const int32 Removed = DeferredReleases.RemoveAll([Request](const FDeferredRelease& D) { return D.Handle == Request; });
+        Count.Abandoned += Removed;
+        Count.DeferredAbandoned += Removed;
+        uint64 Submitted = 0;
+        if (DeferredSubmitted.RemoveAndCopyValue(Request, Submitted)) Abandon(Submitted);
+        return;
+    }
     auto Mark = [&](TArray<FUCGrantRecord>& List) {
         for (FUCGrantRecord& R : List)
             if (R.Id == Request)
@@ -639,7 +670,11 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View)
     switch (R.Purpose)
     {
     case FUCGrantRecord::EPurpose::Request:
-        if (R.Operation == UC_CLAIM && O.bGranted) Held.Add(R.Key, FHeld{View.terminal_epoch, View.expires, false, MoveTemp(R.OnLost)});
+        if (R.Operation == UC_CLAIM && O.bGranted)
+        {
+            Held.Add(R.Key, FHeld{View.terminal_epoch, View.expires, false, MoveTemp(R.OnLost)});
+            LastGranted.Add(R.Key, View.terminal_epoch);
+        }
         if (R.Operation == UC_RELEASE)
         {
             Releasing.Remove(R.Key);
@@ -745,10 +780,14 @@ void UUCGrantSubsystem::Latch(UWorld& World)
         return;
     }
     if (!Session) return; // a callback closed it
-    // Releases that found the registrar busy go again.
-    TArray<TPair<FSCGrantKey, FSCGrantDone>> Deferred = MoveTemp(DeferredReleases);
-    DeferredReleases.Reset();
-    for (auto& [Key, Callback] : Deferred) Release(Key, MoveTemp(Callback));
+    // Releases that found the registrar busy go again, each bound to its occupancy and keeping its handle: one serviced
+    // after a later claim of the same key (installed above) can never release that later hold.
+    if (!bHoldDeferred)
+    {
+        TArray<FDeferredRelease> Deferred = MoveTemp(DeferredReleases);
+        DeferredReleases.Reset();
+        for (FDeferredRelease& D : Deferred) ReleaseBound(D.Key, D.Fence, D.Handle, MoveTemp(D.Done));
+    }
     Renew();
     if (PendingFailure)
     {

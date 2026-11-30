@@ -118,6 +118,14 @@ public:
     bool HasFailed() const { return bOpenFailed; }
     /** Tests: hold the queue (nothing is submitted while held), and queue one walking sample at an explicit pose epoch. */
     void HoldQueue(bool bHold) { bHoldQueue = bHold; if (!bHold) Pump(); }
+    /** Tests: the next N registrar reads of uncached releases report UC_BUSY (the release is deferred). */
+    void BusyNextReleaseReads(int32 N) { BusyReleaseReads = FMath::Max(0, N); }
+    /** Tests: deferred releases are not serviced while held (they wait past a later claim of the same key). */
+    void HoldDeferredReleases(bool bHold) { bHoldDeferred = bHold; }
+    /** Tests: forget the cached hold of Key, as when the cache dropped the entry (its release then reads the registrar). */
+    void ForgetHeld(const FSCGrantKey& Key) { Held.Remove(Key); }
+    /** Releases deferred (the registrar was busy), waiting for a later latch. */
+    int32 DeferredReleaseCount() const { return DeferredReleases.Num(); }
     uint64 QueuePoseSample(uint64 Epoch, int64 XMm);
     const FUCGrantRecord* FindRecord(uint64 Id) const;
     TSharedRef<FJsonObject> StateJson() const;
@@ -129,7 +137,7 @@ public:
         int32 DroppedAcks = 0, RetriedSame = 0, RetriedDiffer = 0, Renewals = 0, RenewDenied = 0, Lost = 0;
         int32 PoseSamples = 0, PoseGranted = 0, StaleSamplesDropped = 0, StaleSamplesDenied = 0, RemoteDoors = 0, SeatsRegistered = 0;
         int32 Superseded = 0, Abandoned = 0, Unknown = 0, ReleaseRetries = 0, RemoteLifts = 0, OpenFailures = 0;
-        int32 RegistrarReleases = 0, ReleasesNotHeld = 0, SessionFailures = 0;
+        int32 RegistrarReleases = 0, ReleasesNotHeld = 0, SessionFailures = 0, DeferredReleases = 0, DeferredAbandoned = 0;
     };
     const FCounts& Counts() const { return Count; }
 
@@ -150,6 +158,10 @@ private:
     void FailSession(uint32 Rc, const TCHAR* Where);
     /** Queued, not yet submitted uses of Key (after its lease was lost): dropped, their callers answered not granted. */
     int32 DropQueuedUses(const FSCGrantKey& Key);
+    /** Release Key, bound to one occupancy: Fence, the epoch it was granted at (0: the one held now, else the last this
+     *  actor was granted; MAX_uint64: none). A hold under any other epoch (a later claim of the same key) is never released.
+     *  Handle: the cancellation handle a deferred release keeps through its retries (0: none yet). */
+    uint64 ReleaseBound(const FSCGrantKey& Key, uint64 Fence, uint64 Handle, FSCGrantDone InDone);
 
     TUniquePtr<FUCSimSession> Session;
     uint64 ActorId = 0;
@@ -178,7 +190,21 @@ private:
     bool bWatchPaused = false;
     mutable uint32 PendingFailure = 0;
     int32 FailReadsAfter = -1;
-    TArray<TPair<FSCGrantKey, FSCGrantDone>> DeferredReleases; // uncached releases that found the registrar busy
+    // Uncached releases that found the registrar busy: each bound to the occupancy it was asked for (its fence) and
+    // carrying a handle (DeferredHandleBit set) that Abandon accepts through its retries and once it is submitted.
+    struct FDeferredRelease
+    {
+        FSCGrantKey Key;
+        uint64 Fence = 0, Handle = 0;
+        FSCGrantDone Done;
+    };
+    static constexpr uint64 DeferredHandleBit = 1ull << 63;
+    TArray<FDeferredRelease> DeferredReleases;
+    TMap<uint64, uint64> DeferredSubmitted; // a deferred release's handle -> the request it was submitted as
+    TMap<FSCGrantKey, uint64> LastGranted;  // the epoch of the last claim granted to this actor, per key
+    uint64 NextDeferredHandle = 0;
+    int32 BusyReleaseReads = 0;
+    bool bHoldDeferred = false;
     bool bOpenFailed = false;
     FCounts Count;
 };

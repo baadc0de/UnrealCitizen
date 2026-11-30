@@ -104,6 +104,7 @@ struct FPair
         FSCGrantOutcome O;
     };
     TMap<FString, FOut> Out;
+    uint64 EpochAfterClaim = 0;
     UUCGrantSubsystem* G(int32 I) const { return GrantsOf(W[I].Get()); }
     FSCGrantDone Into(const FString& Name)
     {
@@ -441,6 +442,64 @@ bool FUCGrantMidScanFailureTest::RunTest(const FString&)
         TestEqual(TEXT("a later claim is refused by the denying arbiter"), Refused, 1);
         AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW mid_scan first_granted=%d first_calls=%d second_unknown=%d second_calls=%d lost=%d"), A.O.bGranted, A.Calls,
                                 B.O.bUnknown, B.Calls, S->G(0)->Counts().Lost));
+    });
+    End(this, S);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantDeferredReleaseTest, "UnrealCitizen.Grants.PIE.DeferredRelease", Flags)
+bool FUCGrantDeferredReleaseTest::RunTest(const FString&)
+{
+    // Round five (Astra, 4): an uncached release that found the registrar busy is deferred bound to the occupancy it was
+    // asked for. Serviced after a later claim of the same key by the same actor, it never releases that later hold. Its
+    // handle cancels it while it waits.
+    const TSharedRef<FPair> S = MakeShared<FPair>();
+    const FSCGrantKey Pad{ESCGrantKind::Pad, SCGrants::PadId(TEXT("review"), TEXT("deferred-release"))};
+    Begin(this, S);
+    Do([S, Pad] { S->G(0)->Claim(Pad, S->Into(TEXT("c1"))); });
+    Step(this, TEXT("the first occupancy granted"), 10, [S] { return S->Out[TEXT("c1")].bDone; });
+    Do([S, Pad] { S->G(0)->Release(Pad, S->Into(TEXT("r1"))); });
+    Step(this, TEXT("the first occupancy released"), 10, [S] { return S->Out[TEXT("r1")].bDone; });
+    Do([this, S, Pad] {
+        // A release of that occupancy again, uncached (the cache no longer has it) and with the registrar busy: deferred.
+        S->G(0)->BusyNextReleaseReads(1);
+        S->G(0)->HoldDeferredReleases(true);
+        S->Out.Add(TEXT("old"));
+        S->Out[TEXT("old")].Request = S->G(0)->Release(Pad, S->Into(TEXT("old")));
+        TestEqual(TEXT("the release is deferred"), S->G(0)->DeferredReleaseCount(), 1);
+        TestTrue(TEXT("with a cancellation handle"), S->Out[TEXT("old")].Request != 0);
+        S->G(0)->Claim(Pad, S->Into(TEXT("c2"))); // the same actor claims the same key again
+    });
+    Step(this, TEXT("the second occupancy granted"), 10, [S] { return S->Out[TEXT("c2")].bDone; });
+    Do([this, S] {
+        TestTrue(TEXT("the second occupancy is held"), S->Out[TEXT("c2")].O.bGranted);
+        S->EpochAfterClaim = S->Out[TEXT("c2")].O.Epoch;
+        S->G(0)->HoldDeferredReleases(false); // the deferred release is serviced now
+    });
+    Step(this, TEXT("the deferred release answered"), 10, [S] { return S->Out[TEXT("old")].bDone; });
+    Wait(1.0);
+    Do([this, S, Pad] {
+        const UcGrantView V = S->Observe(UC_PAD, Pad.Id);
+        TestFalse(TEXT("the deferred release did not release the later hold"), S->Out[TEXT("old")].O.bGranted);
+        TestTrue(TEXT("the later hold survives (cached)"), S->G(0)->Holds(Pad));
+        TestTrue(TEXT("the later hold survives (registrar)"), V.holder == S->G(0)->Actor() && V.epoch == S->EpochAfterClaim);
+        // A second deferred release, retired by its handle while it waits: never serviced, its callback never run.
+        S->G(0)->BusyNextReleaseReads(1);
+        S->G(0)->HoldDeferredReleases(true);
+        S->G(0)->ForgetHeld(Pad);
+        S->Out.Add(TEXT("retired"));
+        const uint64 Handle = S->G(0)->Release(Pad, S->Into(TEXT("retired")));
+        S->G(0)->Abandon(Handle);
+        TestEqual(TEXT("the retired release is no longer deferred"), S->G(0)->DeferredReleaseCount(), 0);
+        S->G(0)->HoldDeferredReleases(false);
+        AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW deferred_release old_granted=%d holder_is_a=%d epoch=%llu deferred=%d deferred_abandoned=%d"),
+                                S->Out[TEXT("old")].O.bGranted, V.holder == S->G(0)->Actor(), (unsigned long long)V.epoch, S->G(0)->Counts().DeferredReleases,
+                                S->G(0)->Counts().DeferredAbandoned));
+    });
+    Wait(1.0);
+    Do([this, S, Pad] {
+        TestEqual(TEXT("the retired release's callback never ran"), S->Out[TEXT("retired")].Calls, 0);
+        TestEqual(TEXT("the registrar still shows the later hold"), S->Observe(UC_PAD, Pad.Id).holder, S->G(0)->Actor());
     });
     End(this, S);
     return true;

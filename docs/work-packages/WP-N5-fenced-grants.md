@@ -116,7 +116,7 @@ after fixes"). Each finding is answered in `viewer/verification/WP-N5.md`, under
 | Call | Contract |
 | --- | --- |
 | `Claim` | Held once granted and renewed by the arbiter; `OnLost` runs once if the lease is lost anyway. |
-| `Release` | Releases with the held fence. Without a cached grant the registrar decides from one successful view (holder, fence and the actor's pose read together): a resource it shows this actor holding is released under its current fence; one not held is answered not granted, never a success for "nothing held". A busy registrar keeps the release pending (it goes again at the next latch). The outcome carries the authoritative pose (`bSeated`, `PoseEpoch`), also for a release refused because the lease had already gone. |
+| `Release` | Releases with the held fence. Without a cached grant the registrar decides from one successful view (holder, fence and the actor's pose read together), bound to the occupancy the release was asked for (the last claim this actor was granted for the key): a resource it shows this actor holding under that fence is released under it; one not held, or held under a later claim's fence, is answered not granted, never a success for "nothing held". A busy registrar defers the release to the next latch, still bound to that occupancy, so it can never release a later hold of the same key; the release returns a handle that `Abandon` accepts while it is deferred and after it is submitted (a seat's walking baseline retires it). The outcome carries the authoritative pose (`bSeated`, `PoseEpoch`), also for a release refused because the lease had already gone. |
 | `Use` | Sets a held resource's value under its fence (a lift's published state). |
 | `Write` / `WriteAt` | One atomic fenced write of an unheld resource's value (`UC_SET`): at the epoch observed now, or conditional on an expected epoch (an epoch read with the value, a granted write's terminal epoch). Any write after that epoch makes it denied. |
 | `Holds` / `Verify` | `Holds` is the cached state. `Verify` reads the registrar now, for commit points. |
@@ -329,6 +329,7 @@ at expiry, as N5a specifies. A grant read after it expired is superseded and nev
 
 - **Linked leaves** (`item_port_links`). They move under the source door's grant. Remote instances reproduce them
   when they apply the source door's state.
+- **Lift consequences already admitted** (round four, 5): a lift-generated door write already admitted commits against the door's epoch alone, and its callback can be abandoned on lift loss before it checks the lift fence.
 - **Retry backoff for a persistently obstructed follower.** A follower whose leg stays blocked is sent to the final
   stop again every 2 s, without growing backoff. It writes nothing shared, so this is noise, not divergence.
 - **The Garage floor retrieval's placement search** (pre-existing on `main`; see `viewer/verification/WP-N5.md`). The

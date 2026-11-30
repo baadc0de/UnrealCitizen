@@ -1128,6 +1128,60 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     Step(this, TEXT("stalled: walking again, the seat free"), 60, [S] {
         return !USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->IsSeatActive() && S->Observe(UC_SEAT, S->Seat.Id).holder == 0;
     });
+    // Seats (round five, 4): a deferred release, in this order: the release is uncached and finds the registrar busy, so
+    // it is deferred; the lease expires and the walking baseline is accepted (it retires the deferred release by its
+    // handle); client 0 enters the same seat again; then deferred releases are serviced. The new hold survives.
+    Do([S] {
+        GEngine->Exec(S->W[0].Get(), TEXT("sc.FP.Teleport 3530 0 -162"));
+        GEngine->Exec(S->W[0].Get(), TEXT("sc.FP.AimAt 3393 -72 -37"));
+    });
+    Wait(1.5);
+    Do([S] { USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->Interact(); });
+    Step(this, TEXT("deferred: client 0 seated"), 60, [S] {
+        return USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->GetOccupiedSeatRole() == ESCSeatRole::Driver;
+    });
+    Do([this, S] {
+        ASCFirstPersonCharacter* P = USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson();
+        S->Renewals0 = P->GetSeatGrant().ReleaseBaselines;
+        S->DeniedBefore = S->G(0)->Counts().DeferredAbandoned;
+        S->G(0)->ForgetHeld(S->Seat); // the cache dropped the entry: the release reads the registrar (and no renewal goes)
+        S->G(0)->BusyNextReleaseReads(1);
+        S->G(0)->HoldDeferredReleases(true);
+        P->Explore(S->C2Of(0)); // the release: uncached, the registrar busy, deferred
+        TestEqual(TEXT("deferred: the release is deferred"), S->G(0)->DeferredReleaseCount(), 1);
+    });
+    Step(this, TEXT("deferred: the seat's lease expired"), 30, [S] { return S->Observe(UC_SEAT, S->Seat.Id).holder == 0; });
+    Step(this, TEXT("deferred: standing on the walking baseline"), 15, [S] { return !USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->IsSeatActive(); });
+    Do([this, S] {
+        ASCFirstPersonCharacter* P = USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson();
+        TestEqual(TEXT("deferred: one walking baseline accepted"), P->GetSeatGrant().ReleaseBaselines - S->Renewals0, 1);
+        TestEqual(TEXT("deferred: the baseline retired the deferred release"), S->G(0)->Counts().DeferredAbandoned - S->DeniedBefore, 1);
+        GEngine->Exec(S->W[0].Get(), TEXT("sc.FP.Teleport 3530 0 -162"));
+        GEngine->Exec(S->W[0].Get(), TEXT("sc.FP.AimAt 3393 -72 -37"));
+    });
+    Wait(1.5);
+    Do([S] { USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->Interact(); }); // the same seat again
+    Step(this, TEXT("deferred: client 0 seated again"), 60, [S] {
+        return USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->GetOccupiedSeatRole() == ESCSeatRole::Driver;
+    });
+    Do([S] {
+        S->EpochBefore = S->Observe(UC_SEAT, S->Seat.Id).epoch;
+        S->G(0)->HoldDeferredReleases(false); // deferred releases are serviced from now on
+    });
+    Wait(3.0);
+    Do([this, S] {
+        ASCFirstPersonCharacter* P = USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson();
+        const UcGrantView V = S->Observe(UC_SEAT, S->Seat.Id);
+        TestTrue(TEXT("deferred: still seated 3 s after deferred releases resumed"), P->IsSeatActive() && P->GetSeatGrant().bHeld);
+        TestTrue(TEXT("deferred: the registrar shows the new hold, under its own fence"), V.holder == S->G(0)->Actor() && V.epoch == S->EpochBefore);
+        TestEqual(TEXT("deferred: nothing deferred is left"), S->G(0)->DeferredReleaseCount(), 0);
+        S->Notes += FString::Printf(TEXT(" deferred_retired=%d deferred_reentry_held=%d"), S->G(0)->Counts().DeferredAbandoned - S->DeniedBefore,
+                                    V.holder == S->G(0)->Actor() && V.epoch == S->EpochBefore);
+        P->Interact(); // stand up normally
+    });
+    Step(this, TEXT("deferred: walking again, the seat free"), 60, [S] {
+        return !USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->IsSeatActive() && S->Observe(UC_SEAT, S->Seat.Id).holder == 0;
+    });
     // Lifts 4: the vehicle stored mid-leg. Client 0 takes the lift and, while its carriage moves, stores the ship. Its
     // teardown releases the lift (the handle kept with the grant): the lease is free well before an expiry would free it,
     // and client 1 claims the lift.
