@@ -116,19 +116,44 @@ within the tolerances below.
   owner's in-game reference capture confirms it (§8, `sc-reference-capture`).
 
 **Frame and load.**
-- Ship axes: X right, Y forward, Z up (the records' order).
+- **Axes.** The records use CryEngine ship axes: X right, Y forward, Z up. The pack frame (contact sections, and so the
+  rules) is X forward, Y right, Z up.
+- **The writer's conversion** (`sim_pack.rs` `cry()` then `canonical()`) maps a record vector `(x, y, z)` to pack
+  `(y, x, z)`:
+  - main thrust flagged record `+Y` pushes along pack `+X`;
+  - a record `±X` flag maps to pack `±Y`;
+  - `±Z` is unchanged.
+- **Flight section.** The section stores every vector in the pack frame, converted this way, so all sections share one
+  frame.
+- **Angular quantities.** The swap is a reflection, so the sense of a rotation reverses. Only limit magnitudes are used
+  here. A record angular triple `(x, y, z)` gives the limit about pack X (roll) = record y, pack Y (pitch) = record x,
+  and pack Z (yaw) = record z.
+- **Rows** below name pack axes.
 - Load is the root part mass (`V /Vehicle/Parts/Part[@mass]`) alone: no cargo, fuel or crew, no loadout mass, full
   power, no damage, no spool. The records give no loaded mass (N3 §1), so every row that uses mass is provisional.
 
 | # | Quantity, per ship | Mode | Derivation (fields) | Rule where the data is open | Status |
 |---|---|---|---|---|---|
-| R1 | Top forward speed | SCM | `IFCSParams.scmSpeed` | — | **gating** |
-| R2 | Top forward and backward speed | boost | `boostSpeedForward`, `boostSpeedBackward` | — | **gating** |
-| R3 | Top speed | maximum (`maxSpeed`) | `IFCSParams.maxSpeed` | — | **gating** |
-| R4 | Angular rate limit about X, Y, Z (pitch, roll, yaw) | SCM | `maxAngularVelocity` | Two angular sets exist (`speedProfile.angularVelocity` differs) and the selector is open: SCM uses `maxAngularVelocity` | provisional |
-| R5 | Linear acceleration along ±X, ±Y, ±Z | SCM | min(Σ thrust of the ports whose parsed mount axis is that direction ÷ root mass, `linearMaxAcceleration`) | A mount flag names the force direction on the ship (`+Y` main pushes forward, `−Y retro` pushes back); `main rear` is `+Y`. A port with two axis flags (`+X −Z`) contributes its full capacity to each. The profile is `thrustCapacity` (the Gladius's `thrustCapacityNew` differs, N3 §4) | provisional |
-| R6 | Boost linear acceleration along ±X, ±Y, ±Z | boost | R5 × `afterburner.afterburnAccelMultiplierPositive` (per axis) | `afterburner`, not `afterburnerNew` | provisional |
-| R7 | Angular acceleration limit | SCM | `rotationMaxAcceleration` | Torque needs inertia the data lacks (decision 3: the envelope controller uses this limit directly) | **gating** as a limit; any torque-derived value is out of scope |
+| R1 | Top forward (pack +X) speed | SCM | `IFCSParams.scmSpeed` | — | **gating** where R5 along +X is non-zero |
+| R2 | Top forward and backward (pack ±X) speed | boost | `boostSpeedForward`, `boostSpeedBackward` | — | **gating** where R6 along that direction is non-zero, else provisional |
+| R3 | Top speed | maximum (`maxSpeed`) | `IFCSParams.maxSpeed` | Reached under R5's accelerations (no afterburner in this mode) | **gating** where R5 along +X is non-zero |
+| R4 | Angular rate limit about pack X, Y, Z (roll, pitch, yaw) | SCM | `maxAngularVelocity`, mapped as above | Two angular sets exist (`speedProfile.angularVelocity` differs) and the selector is open: SCM uses `maxAngularVelocity` | provisional |
+| R5 | Linear acceleration along pack ±X, ±Y, ±Z | SCM | min(Σ thrust of the ports assigned to that direction ÷ root mass, `linearMaxAcceleration`) | See "Port assignment" below. The profile is `thrustCapacity` (the Gladius's `thrustCapacityNew` differs, N3 §4) | provisional |
+| R6 | Boost linear acceleration along pack ±X, ±Y, ±Z | boost | R5 × `afterburner.afterburnAccelMultiplierPositive` (its record axis mapped as above) | `afterburner`, not `afterburnerNew` | provisional |
+| R7 | Angular acceleration limit about pack X, Y, Z | SCM | `rotationMaxAcceleration`, mapped as above | Torque needs inertia the data lacks (decision 3: the envelope controller uses this limit directly) | **gating** as a limit; any torque-derived value is out of scope |
+
+**Port assignment** (declared; R5 and R6 are provisional on it). A port's thrust goes to the pack directions named
+below, at full capacity, with the direction from its record flags mapped to the pack frame:
+
+1. A port flagged `retro` pushes pack −X (backward), whatever its axis flags. On a retro port the axis flags name the
+   nozzle's mounting, not the force: the Gladius's retro ports carry only `+X` / `−X` (record), and the Golem's `−Y`.
+2. A port flagged `main rear` pushes pack +X.
+3. Any other port pushes along each of its axis flags: `+Y` (record) maps to pack +X, `±X` (record) to pack ±Y, and
+   `±Z` stays. A port with two axis flags (record `+X −Z`) contributes its full capacity to each.
+
+A pack direction that no port reaches under these rules has **no reference acceleration**: its R5 and R6 rows read 0
+and are reported as not derivable, and the speed rows along it are provisional. N3's tables give every ship a port for
+each of the six directions under these rules (rule 1 supplies the Gladius's backward thrust), so none is expected. The flight section's test lists the assignment per ship.
 
 R5 against `linearMaxAcceleration`: the field reads 400 m/s² for all three ships, while the C2's forward thrust over
 mass is 68.03 m/s² (N3 §1). The declared rule (the minimum of the two) decides, so the cap binds only where thrust over
@@ -136,26 +161,33 @@ mass exceeds it.
 
 **Measurement and tolerances.**
 - Simulation rate: 60 Hz. Velocity lattice: 1 mm/s. Records: f32, about 7 significant digits.
+- **Steady state.** A rate is steady once it has stayed within one quantum for 1 s (60 ticks) while full demand is
+  held. A row not steady within 300 s of simulated time from rest fails. With 3.95 m/s² as the slowest derivable
+  acceleration (the Gladius backward: 2 × 96,000 N ÷ 48,552 kg), every speed in the table is reached well inside that
+  bound.
 - **Speeds (R1–R3):**
-  - Measurement: the steady value after the ship has held full demand for 10 s on the axis.
+  - Measurement: the steady value.
   - Tolerance: one velocity quantum (1 mm/s) plus the record's f32 resolution at that magnitude, 2⁻²³ × v (0.12 mm/s
     at 1,010 m/s, 0.06 mm/s at 520 m/s).
 - **Angular rates (R4):**
-  - Measurement: the steady value after the ship has held full demand for 10 s on the axis.
-  - Tolerance: the angular-rate quantum, which F4 sets in the register (§4 row "orientation and angular-rate
+  - Measurement: the steady value.
+  - Tolerance: one angular-rate quantum q_ω, which F4 sets in the register (§4 row "orientation and angular-rate
     quanta"), plus the f32 resolution.
-- **Accelerations (R5, R6, R7):**
-  - Measurement: Δv / Δt from rest to the first tick at or above half the axis's top speed.
+- **Linear accelerations (R5, R6):**
+  - Measurement: Δv / Δt from rest to the first tick at or above half the axis's top speed in that mode.
   - Tolerance: 2 mm/s ÷ Δt (one quantum of rounding at each end) plus 1 ppm of the reference (the fixed-point
     rounding of mass and thrust).
+- **Angular acceleration (R7):**
+  - Measurement: Δω / Δt from rest to the first tick at or above half the axis's R4 limit.
+  - Tolerance: 2 q_ω ÷ Δt plus 1 ppm of the reference.
 - Tolerances come from these resolutions alone, never from a run.
 
 **Shared assumptions.** The F4 model and this reference share:
 
 | Assumption | Source record |
 |---|---|
-| Field order is axis order | none: R4 provisional |
-| Flag sign is force direction | none: R5 and R6 provisional |
+| Field order is axis order (record x, y, z → pack Y, X, Z) | the writer's frame conversion for geometry; for angular fields none: R4 provisional |
+| Port assignment (flag sign is force direction; `retro` pushes backward) | none: R5 and R6 provisional |
 | Profile choice | none: R5 provisional for the Gladius in any case |
 | Root mass | V, but the flight mass is not established: R5 and R6 provisional |
 | The minimum rule | declared |
