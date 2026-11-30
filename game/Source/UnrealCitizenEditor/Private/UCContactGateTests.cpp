@@ -6,9 +6,13 @@
 // A query sees the collision class the pack represents: the primitives of the frame's actor tree (its attached part
 // actors, not riders or other vehicles) that block the pawn channel; the hull set is the root colliders
 // (SCHullCollision), the deck set the others, the walk set the pawn rule (the deck, plus the hull outside the physics
-// grid). Pack millimetres map to the frame actor's local centimetres (the same X-forward, Y-right, Z-up axes). Each
-// aperture's doors (by placement entity name, the nearest of that name) are played to the query's state through the
-// game's own door path before its queries run. Skipped (with a note) without a scenario or a script.
+// grid). Pack millimetres map to the frame actor's local centimetres (the same X-forward, Y-right, Z-up axes).
+// Each door goes to an aperture by placement entity name, else by geometry: the aperture whose closed collision centre
+// lies within 25 cm of the centre of the door's own collision. Before its queries run, each group's doors are played
+// to the query's state through the game's door path (fenced, WP-N5b). WP-G1's gangway ground stop is held off, because
+// the pack carries the authored endpoint. The landing gear (a clip aperture without a door) stays as presented when
+// open. When closed, its clips are snapped to their first frames on their owners' rigs, and those groups run last.
+// Skipped (with a note) without a scenario or a script.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Components/PrimitiveComponent.h"
@@ -21,6 +25,8 @@
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
+#include "SCClipCatalog.h"
+#include "SCEnvironment.h"
 #include "SCRigComponent.h"
 #include "SCVehicle.h"
 #include "SCViewerSubsystem.h"
@@ -39,6 +45,7 @@ const TCHAR* Map = TEXT("/Game/Maps/Viewer");
 constexpr float DoorSpeed = 8.f;  // clip-rate scale for posing (the endpoint, not the motion, is compared)
 constexpr int32 SettleFrames = 3; // frames after the last door stops before the queries run
 constexpr int32 MaxRounds = 4;    // posing rounds per group (a door's item-port links can move another door)
+constexpr double MatchCm = 25.0; // a SOC placement door: the aperture whose closed collision centre is within this of its own
 
 UWorld* PieWorld()
 {
@@ -124,10 +131,13 @@ struct FGateFrame
                 Classes.FindOrAdd(FString::Printf(TEXT("%s/%s%s"), *Actors[I]->GetClass()->GetName(), *C->GetClass()->GetName(),
                                                   C->ComponentHasTag(TEXT("SCGameCollision")) ? TEXT("+game") : TEXT("")))++;
             });
+            // The frame's own part actors (plain actors a prepared level attaches); riders, other vehicles, cargo, docks are not
+            // this frame's collision.
             TArray<AActor*> Attached;
             Actors[I]->GetAttachedActors(Attached, false);
             for (const AActor* A : Attached)
-                if (A && !A->IsA<APawn>() && !A->IsA<ASCVehicle>()) Actors.AddUnique(A); // riders and other vehicles are not this frame
+                if (A && A->GetClass() == AActor::StaticClass()) Actors.AddUnique(A);
+                else if (A) Classes.FindOrAdd(TEXT("excluded ") + A->GetClass()->GetName())++;
         }
         Log += FString::Printf(TEXT("UCCONTACT_FRAME %s actor=%s actors=%d primitives=%d transform=%s\n"), *Name, *Actor->GetName(), Actors.Num(),
                                Prims.Num(), *Actor->GetActorTransform().ToString());
@@ -143,6 +153,12 @@ struct FGateFrame
         {
             const USCRigComponent* Rig = V->Doors[D].Rig;
             if (!Rig) continue;
+            // Distances from the centre of the door's own pawn-blocking collision (the primitives its rig carries), the
+            // same colliders whose closed box gives the aperture's centre.
+            FBox Own(ForceInit);
+            for (const FPrim& P : Prims)
+                if (const UPrimitiveComponent* C = P.C.Get(); C && C->IsAttachedTo(Rig)) Own += C->Bounds.GetBox();
+            const FVector Joint = Own.IsValid ? Own.GetCenter() : Rig->GetSocketLocation(V->Doors[D].Joint);
             FString Best;
             double BestDist = TNumericLimits<double>::Max();
             for (const TSharedPtr<FJsonValue>& A : Apertures)
@@ -150,8 +166,18 @@ struct FGateFrame
                 const TSharedPtr<FJsonObject> O = A->AsObject();
                 if (!O->GetStringField(TEXT("name")).Equals(Rig->OwnerEntity, ESearchCase::IgnoreCase)) continue;
                 const TSharedPtr<FJsonValue> Center = O->TryGetField(TEXT("center_mm"));
-                const double Dist = Center && !Center->IsNull() ? FVector::Dist(TM.TransformPosition(Vec(Center) / 10.0), Rig->Bounds.Origin) : 0.0;
+                const double Dist = Center && !Center->IsNull() ? FVector::Dist(TM.TransformPosition(Vec(Center) / 10.0), Joint) : 0.0;
                 if (Dist < BestDist) { BestDist = Dist; Best = O->GetStringField(TEXT("id")); }
+            }
+            // A SOC placement's rig names its geometry (its clip owner), not the placement: then the aperture whose closed
+            // collision centre is nearest its own, within MatchCm.
+            for (const TSharedPtr<FJsonValue>& A : Best.IsEmpty() ? Apertures : TArray<TSharedPtr<FJsonValue>>())
+            {
+                const TSharedPtr<FJsonObject> O = A->AsObject();
+                const TSharedPtr<FJsonValue> Center = O->TryGetField(TEXT("center_mm"));
+                if (!Center || Center->IsNull()) continue;
+                const double Dist = FVector::Dist(TM.TransformPosition(Vec(Center) / 10.0), Joint);
+                if (Dist <= MatchCm && Dist < BestDist) { BestDist = Dist; Best = O->GetStringField(TEXT("id")); }
             }
             if (Best.IsEmpty())
             {
@@ -163,12 +189,27 @@ struct FGateFrame
                                    BestDist, V->IsDoorOpen(D));
         }
         for (const TSharedPtr<FJsonValue>& A : Apertures)
-            if (const FString Id = A->AsObject()->GetStringField(TEXT("id")); !ApertureDoors.Contains(Id))
+        {
+            const TSharedPtr<FJsonObject> O = A->AsObject();
+            const FString Id = O->GetStringField(TEXT("id"));
+            if (ApertureDoors.Contains(Id)) continue;
+            // A clip-driven aperture without a door (the landing gear): the clips its open tag names.
+            FString Tag;
+            if (O->TryGetStringField(TEXT("open_tag"), Tag) && V->ClipCatalog)
+                for (int32 ClipIndex = 0; ClipIndex < V->ClipCatalog->Clips.Num(); ++ClipIndex)
+                    if (const FSCImportedClip& Clip = V->ClipCatalog->Clips[ClipIndex]; !Clip.Bindings.IsEmpty() && Clip.Fragments.ContainsByPredicate([&](const FSCClipFragment& F) { return F.FragmentTags.Contains(FName(*Tag)); }))
+                        ApertureClips.FindOrAdd(Id).Add(ClipIndex);
+            if (const TArray<int32>* Clips = ApertureClips.Find(Id))
             {
-                Unposed.Add(Id);
-                Log += FString::Printf(TEXT("UCCONTACT_APERTURE %s %s no door\n"), *Name, *Id);
+                Log += FString::Printf(TEXT("UCCONTACT_APERTURE %s %s clips=%d (tag %s)\n"), *Name, *Id, Clips->Num(), *Tag);
+                continue;
             }
+            Unposed.Add(Id);
+            Log += FString::Printf(TEXT("UCCONTACT_APERTURE %s %s no door\n"), *Name, *Id);
+        }
     }
+    TMap<FString, TArray<int32>> ApertureClips; // clip-driven aperture -> the clips (catalog indices) that pose it
+    TMap<FString, bool> ClipState;              // its state as last posed
     /** Plays each door not yet at its target (every door once, to land on its clip's endpoint); true while any plays. */
     bool Pose(const TSet<FString>& Open, bool bAll, FString& Log)
     {
@@ -179,8 +220,11 @@ struct FGateFrame
             const bool bWant = Open.Contains(Aperture);
             for (const int32 D : Doors)
             {
-                if (!bAll && Played.Contains(D) && V->IsDoorOpen(D) == bWant) continue;
-                if (!V->PlayDoor(D, bWant, DoorSpeed))
+                const bool bThere = V->IsDoorOpen(D) == bWant;
+                if (!bAll && Played.Contains(D) && bThere) continue;
+                // A door already in the target state is played locally to its clip's endpoint (the registrar's value stays
+                // true); a change goes through the door's fence (WP-N5b), else the registrar presents its own value back.
+                if (!(bThere ? V->PlayDoor(D, bWant, DoorSpeed) : V->FencedDoorPlay(D, bWant, NAME_None, false, DoorSpeed)))
                 {
                     Unposed.Add(Aperture);
                     Log += FString::Printf(TEXT("UCCONTACT_APERTURE %s %s door %d did not play\n"), *Name, *Aperture, D);
@@ -189,6 +233,24 @@ struct FGateFrame
                 Played.Add(D);
             }
         }
+        // The landing gear: open is its clips' last frames with the game's landed rest over them (ASCVehicle::
+        // RestOnLandingGear, the prep step's presentation); closed is their first frames.
+        for (const auto& [Aperture, Clips] : ApertureClips)
+        {
+            const bool bWant = Open.Contains(Aperture);
+            const bool* Now = ClipState.Find(Aperture);
+            if (Now ? *Now == bWant : bWant) // the prepared ship is presented landed: open needs no pose until it closed
+            {
+                ClipState.Add(Aperture, bWant);
+                continue;
+            }
+            // Each clip on the rigs of its owner entity (FSCEnvironment::ClipRigs): bound by bone name alone, a clip reaches
+            // other entities' generic bones.
+            for (const int32 Clip : Clips)
+                for (USCRigComponent* Rig : FSCEnvironment::ClipRigs(V, Clip)) V->SnapClipAt(Clip, Rig, bWant);
+            if (bWant) V->RestOnLandingGear();
+            ClipState.Add(Aperture, bWant);
+        }
         return Playing();
     }
     bool Playing() const
@@ -196,8 +258,24 @@ struct FGateFrame
         const ASCVehicle* V = Actor.Get();
         for (const auto& [Aperture, Doors] : ApertureDoors)
             for (const int32 D : Doors)
-                if (V->IsDoorPlaying(D)) return true;
+                if (V->IsDoorPlaying(D) || V->IsDoorGrantPending(D)) return true;
         return false;
+    }
+    /** WP-G1 stops an opening gangway where it meets the ground; the pack carries the authored endpoint, so the stop is held
+     *  off while the gate poses this frame's doors (restored afterwards). */
+    TMap<int32, TArray<FSCShipDoorGroundProbes>> HeldProbes;
+    void HoldGroundStops()
+    {
+        ASCVehicle* V = Actor.Get();
+        for (int32 I = 0; I < V->ShipDoors.Num(); ++I)
+            if (!V->ShipDoors[I].GroundProbes.IsEmpty()) HeldProbes.Add(I, MoveTemp(V->ShipDoors[I].GroundProbes));
+    }
+    void RestoreGroundStops()
+    {
+        if (ASCVehicle* V = Actor.Get())
+            for (auto& [I, Probes] : HeldProbes)
+                if (V->ShipDoors.IsValidIndex(I)) V->ShipDoors[I].GroundProbes = MoveTemp(Probes);
+        HeldProbes.Reset();
     }
     int32 Mismatched(const TSet<FString>& Open) const
     {
@@ -220,6 +298,7 @@ struct FGate
     {
         int32 Frame = 0;
         TSet<FString> Open;
+        bool bClosesClip = false;
         TArray<TSharedPtr<FJsonObject>> Queries;
     };
     TArray<FGroup> Groups;
@@ -359,8 +438,11 @@ struct FGate
         H->SetArrayField(TEXT("normal"), Arr(N));
         H->SetArrayField(TEXT("impact_mm"), Arr(TM.InverseTransformPosition(FVector(Best.ImpactPoint)) * 10.0));
         H->SetBoolField(TEXT("start_penetrating"), Best.bStartPenetrating);
-        H->SetStringField(TEXT("component"), FString::Printf(TEXT("%s@%s%s"), *BestC->GetName(), *GetNameSafe(BestC->GetOwner()),
-                                                            BestC->ComponentHasTag(TEXT("SCHullCollision")) ? TEXT("#hull") : TEXT("")));
+        // The component, its owner, its mesh asset (the import's first tag) and the socket it rides.
+        H->SetStringField(TEXT("component"), FString::Printf(TEXT("%s@%s%s[%s|%s]"), *BestC->GetName(), *GetNameSafe(BestC->GetOwner()),
+                                                            BestC->ComponentHasTag(TEXT("SCHullCollision")) ? TEXT("#hull") : TEXT(""),
+                                                            BestC->ComponentTags.IsEmpty() ? TEXT("-") : *BestC->ComponentTags[0].ToString(),
+                                                            *BestC->GetAttachSocketName().ToString()));
         H->SetNumberField(TEXT("face"), Best.FaceIndex);
         Out->SetObjectField(TEXT("hit"), H);
         return Out;
@@ -438,11 +520,20 @@ bool FUCContactGateTest::RunTest(const FString&)
         {
             F.Collect(S->Log);
             F.MapDoors(Apertures->GetArrayField(F.Name), S->Log);
+            F.HoldGroundStops();
         }
+        // Groups that close a clip-driven aperture (the landed gear) run last in their frame: reopening it by its clips is
+        // not the presented pose (UE's snap of the deploy clip also moves other entities' generic bones).
+        for (FGate::FGroup& G : S->Groups)
+        {
+            for (const auto& [Aperture, Clips] : S->Frames[G.Frame].ApertureClips) G.bClosesClip |= !G.Open.Contains(Aperture);
+        }
+        S->Groups.StableSort([](const FGate::FGroup& A, const FGate::FGroup& B) { return A.Frame != B.Frame ? A.Frame < B.Frame : A.bClosesClip < B.bClosesClip; });
     });
     Step(this, TEXT("every query group posed and run"), 3600, [S] { return S->Advance(); });
     Do([this, S] {
         FString Error;
+        for (FGateFrame& F : S->Frames) F.RestoreGroundStops();
         TestTrue(TEXT("Unreal outcomes written"), S->Write(Error));
         if (!Error.IsEmpty()) AddError(Error);
         TArray<FString> Lines;

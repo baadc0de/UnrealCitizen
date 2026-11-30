@@ -35,12 +35,16 @@ The v2 session ABI appends `create_with_pack` and advertises `UC_CAP_PACK`. Supp
 - The exporter has already classified CryPhysics shapes. Interaction, tires-only, grid-volume and no-surface shapes, SDFs and damage records are excluded from pawn obstacles. All physics part indices are eligible. Assets with no physics records use the instanced render triangles as P3's fallback, tagged `#render`. The separate root physics-grid proxy supplies closed membership volumes. The primitive tessellation uses P3's 16 radial segments and four rings per hemisphere.
 - DataCore's landing system supplies each spring attachment, offset, orientation and target length. The support point represents its target-length endpoint in the authored helper frame. Spring compression under load is a separate simulation decision. Seat poses use the seat attachment bone. Pads come from the placed `LandingArea` SOC records of the source hierarchy, including their instance dimensions when exported by the game.
 - Doors and ramps use authored transition or open/close tags, clip ownership and node channels. The pack bakes first/last open keys for a reversible transition, or the final states of separate open and close clips. Frame and seat attachment helpers inherit their controlling aperture. A nested independently driven door uses its parent's initial pose. A missing open endpoint leaves rest collision in use and the probe reports an unresolved aperture.
+- The landing gear is one more aperture (N6b), `<frame>/landing_gear`, when the root animations hold a `Landing_Gear` fragment with a `Deploy` tag. Closed is that reversible clip's first keys (retracted). Open is its last keys with the `Compress` clip's last keys layered over them. That is how the prep step presents a parked ship (`ASCVehicle::RestOnLandingGear`), so the aperture starts open. A vehicle-wide clip binds every instance's nodes by name: bones by exact (case-sensitive) name, as the game hashes them. Where a name has several source skeletons, the variant is the one whose path best matches the receiving asset's path (`FSCAnimImporter::ProvenanceScore`). A door instance keeps its own aperture.
 
 ## LIVE 4.10.2 Windows witnesses
 
 | Asset | Bytes | Content digest | Hull / deck / grid triangles | Apertures with endpoints |
 | --- | ---: | --- | --- | ---: |
-| CRUS_Starlifter_C2 | 2,988,089 | `30ef3b07719ee7d1e02e7063119ac9ca1e3986341ec515f20a9fe0b1ce32a2bc` | 3,950 / 60,381 / 946 | 27 of 45 |
+| CRUS_Starlifter_C2 (N6b, with the landing gear) | 5,214,703 | `60066d30b3f8d4accaaaada0dfc5b56d27523627bcacb04bc25b3da93aa25962` | 3,950 / 60,381 / 946 | 28 of 46 |
+| CRUS_Starlifter_C2 (N6a) | 2,988,089 | `30ef3b07719ee7d1e02e7063119ac9ca1e3986341ec515f20a9fe0b1ce32a2bc` | 3,950 / 60,381 / 946 | 27 of 45 |
+| DRAK_Golem (N6b) | 798,150 | `b0b81c764e15cb50051b0cd459be458e913a9ab357b7f5323bf36b85acaebcc7` | 7,518 / 3,294 / 12 | 4 of 4 |
+| golem_showcase environment | 5,208,642 | `ca1d2c09efe73bc90c1ebd8d2b10fac05a4869923b554f6649d604477fc128e2` | 0 / 112,012 / 0 | 10 of 10 |
 | c2_hangar environment | 17,058,007 | `cd353faddfab8e17cf143e4a87eb080ffbebfc62d0287ce498be1913ccbb7bc0` | 0 / 361,188 / 0 | 17 of 17 |
 
 The rear ramp stopped the closed-state capsule after 434 mm. The open-state sweep cleared the same segment. The paired hull sweep cleared the hangar while all three gear rays hit the ship elevator deck. Front, left and right travel measured 219, 204 and 204 mm. The pad-origin probe and the three gear probes start at different positions and can legitimately hit different objects.

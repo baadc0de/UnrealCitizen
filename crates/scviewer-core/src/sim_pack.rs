@@ -126,11 +126,14 @@ impl Instance {
             .unwrap_or((self.anchor, false))
     }
 }
+/// The landing gear's aperture: its index, the retracted (closed) and landed (open) channels.
+type Gear = (u32, motion::Keys, motion::Keys);
 struct Builder<'a, F> {
     files: F,
     clips: &'a [J],
     assets: BTreeMap<String, Rc<Asset>>,
     pack: Pack,
+    gear: Option<Gear>,
 }
 impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
     fn place(
@@ -207,12 +210,23 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         };
         let closed = motion::channels(close_clip.or(clip), &self.files, close_clip.is_some())?;
         let mut worlds: Vec<Mount> = Vec::new();
-        let driven = aperture.filter(|_| {
-            asset
-                .nodes
-                .iter()
-                .any(|node| open.contains_key(&node.name.to_ascii_lowercase()))
-        });
+        let binds =
+            |keys: &motion::Keys| asset.nodes.iter().any(|node| keys.contains_key(&node.name));
+        let driven = aperture.filter(|_| binds(&open));
+        // An instance without a door of its own whose nodes the landing gear's clip binds follows the gear aperture.
+        let gear = self.gear.take();
+        let geared = gear
+            .as_ref()
+            .filter(|(_, _, landed)| aperture.is_none() && binds(landed));
+        let (driven, open, closed, starts_open) = match geared {
+            Some((index, retracted, landed)) => (Some(*index), landed, retracted, true),
+            None => (
+                driven,
+                &open,
+                &closed,
+                door["is_opened"].as_bool() == Some(true),
+            ),
+        };
         let base = if aperture.is_some() {
             Mount::fixed(anchor.initial())
         } else {
@@ -220,18 +234,19 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         };
         for node in &asset.nodes {
             let parent = node.parent.map(|i| worlds[i]).unwrap_or(base);
-            let closed_m = parent.closed * motion::local(node, &closed)?;
+            let closed_m = parent.closed * motion::local(node, closed, path)?;
             let mount = if let Some(index) = driven {
                 Mount {
                     closed: closed_m,
                     open: Some((
                         index,
-                        parent.open.map_or(parent.closed, |(_, m)| m) * motion::local(node, &open)?,
+                        parent.open.map_or(parent.closed, |(_, m)| m)
+                            * motion::local(node, open, path)?,
                     )),
-                    starts_open: door["is_opened"].as_bool() == Some(true),
+                    starts_open,
                 }
             } else {
-                parent.then(motion::local(node, &closed)?)
+                parent.then(motion::local(node, closed, path)?)
             };
             worlds.push(mount);
             instance
@@ -255,6 +270,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
                 });
             }
         }
+        self.gear = gear;
         if let Some(bone) = record.pointer("/seat/attachment/bone").and_then(J::as_str)
             && let Some(m) = instance.helpers.get(&bone.to_ascii_lowercase())
         {
@@ -296,7 +312,29 @@ fn assemble<'a>(
             poses: vec![pose(name.into(), PoseKind::Frame, Mount::fixed(cry()))?],
             supports: vec![],
         },
+        gear: None,
     };
+    // The landing gear as an aperture (N6b): retracted at its reversible Deploy clip's first keys, landed at its last
+    // keys with the Compress clip's last keys over them, as the prep step presents a parked ship (ASCVehicle::
+    // RestOnLandingGear). A parked ship starts landed.
+    if let Some(deploy) = motion::fragment_clip(b.clips, "Landing_Gear", "Deploy") {
+        let retracted = motion::channels(Some(deploy), &b.files, false)?;
+        let mut landed = motion::channels(Some(deploy), &b.files, true)?;
+        if let Some(compress) = motion::fragment_clip(b.clips, "Landing_Gear", "Compress") {
+            motion::layer(
+                &mut landed,
+                motion::channels(Some(compress), &b.files, true)?,
+            );
+        }
+        let index = b.pack.apertures.len().try_into()?;
+        b.pack.apertures.push(Aperture {
+            id: format!("{name}/landing_gear"),
+            initial_open: Some(true),
+            open_tag: Some("Deploy".into()),
+            close_tag: Some("Retract".into()),
+        });
+        b.gear = Some((index, retracted, landed));
+    }
     let root_instance = b.place(
         name.into(),
         root,

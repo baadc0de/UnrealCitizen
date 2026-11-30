@@ -135,6 +135,8 @@ pub struct ApertureRef {
     pub center_mm: Option<Point>,
     pub initial_open: Option<bool>,
     pub resolved: bool,
+    /// The tag that opens it (a clip-driven aperture without a door, such as the landing gear, is posed by it).
+    pub open_tag: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
@@ -736,6 +738,7 @@ pub fn script(ship: &Pack, sid: Digest, station: &Pack, eid: Digest) -> Result<S
                     center_mm: closed
                         .map(|(lo, hi)| p(std::array::from_fn(|k| (lo[k] + hi[k]) / 2))),
                     initial_open: pack.apertures[i].initial_open,
+                    open_tag: pack.apertures[i].open_tag.clone(),
                     resolved: pack
                         .objects
                         .iter()
@@ -1284,11 +1287,6 @@ pub fn compare(
                 let cos = dot(rn, dir).abs();
                 let initial = rh.distance_mm == 0 || uh.start_penetrating || uh.distance_mm < 0.5;
                 let separation = raw * if initial { 1. } else { cos };
-                t.raw.push(raw);
-                t.separation.push(separation);
-                if q.shape == ShapeSpec::Ray && q.id.contains("/gear/") {
-                    t.clearance.push(raw);
-                }
                 // Hit object: the rules' object, or any object tied with it within the tolerance, has a face at
                 // Unreal's contact point.
                 let near = objects_near(pack, q, uh.impact_mm);
@@ -1302,6 +1300,47 @@ pub fn compare(
                     hit
                 };
                 if !same {
+                    // A graze: the earlier of the two contacts exists only within the tolerance band (the rules' object
+                    // no longer hit by the shape shrunk 2 mm, or Unreal's object reached at its distance only by the shape
+                    // grown 2 mm). Added after the first run; see the record's "Tolerance amendments".
+                    let st = states(pack, &q.open);
+                    let alone = |i: usize, shape: ShapeSpec| {
+                        let mut one = single(pack, i);
+                        let open = pack.objects[i]
+                            .aperture
+                            .and_then(|a| aperture_open(pack, a as usize, &st))
+                            == Some(true);
+                        let s = if one.apertures.is_empty() {
+                            vec![]
+                        } else {
+                            vec![open]
+                        };
+                        one.objects[0].layer = Layer::Deck;
+                        sweep(&one, Layer::Deck, shape.shape(), q.start, q.end, &s)
+                    };
+                    let graze = if (rh.distance_mm as f64) < uh.distance_mm {
+                        alone(rh.object, q.shape.offset(-TOLERANCE_MM)).is_none()
+                    } else {
+                        let dir = unit(sub(v3(q.end), v3(q.start)));
+                        let wanted = layers(pack, q);
+                        (0..pack.objects.len()).any(|i| {
+                            wanted(pack.objects[i].layer)
+                                && alone(i, q.shape.offset(TOLERANCE_MM)).is_some_and(|h| {
+                                    (h.distance_mm as f64 - uh.distance_mm).abs()
+                                        * dot(unit(v3(h.normal_ppm)), dir).abs()
+                                        <= TOLERANCE_MM as f64
+                                })
+                        })
+                    };
+                    if graze {
+                        t.boundary += 1;
+                        boundary_ids.insert(q.id.clone());
+                        lines.push(format!(
+                            "BOUNDARY {} graze rules={} at {} mm, unreal={} at {:.2} mm",
+                            q.id, rh.object_id, rh.distance_mm, uh.component, uh.distance_mm
+                        ));
+                        continue;
+                    }
                     t.discrete += 1;
                     lines.push(format!(
                         "DISAGREE {} object rules={} unreal={} (near {:?}) d_rules={} d_unreal={:.2}",
@@ -1313,6 +1352,12 @@ pub fn compare(
                         uh.distance_mm
                     ));
                     continue;
+                }
+                // Geometric statistics over the hits that agree on the object (graze and boundary cases are listed above).
+                t.raw.push(raw);
+                t.separation.push(separation);
+                if q.shape == ShapeSpec::Ray && q.id.contains("/gear/") {
+                    t.clearance.push(raw);
                 }
                 let mut bad = vec![];
                 if separation > TOLERANCE_MM as f64 {

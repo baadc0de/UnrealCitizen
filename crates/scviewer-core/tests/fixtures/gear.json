@@ -1,0 +1,8 @@
+{
+  "version":2, "export_kind":"Decomposed",
+  "root_entity":{"entity_name":"lander","mesh_asset":"box.glb","animations":[
+    {"name":"gear_extend","owner_entity":"lander","sidecar":"move.json","fragments":[{"fragment":"Landing_Gear","frag_tags":["Deploy"]},{"fragment":"Landing_Gear","frag_tags":["Retract"]}]}
+  ]},
+  "children":[],
+  "interiors":[]
+}

@@ -18,8 +18,49 @@ pub(super) fn clip<'a>(clips: &'a [J], owner: &str, tag: &str) -> Option<&'a J> 
         })
         .min_by_key(|c| c["name"].as_str())
 }
+/// The first clip (by name) with a fragment named `fragment` that carries `tag` among its fragment tags, whatever its
+/// owner: a vehicle-wide clip binds its bones by name across the root and its items (the landing gear).
+pub(super) fn fragment_clip<'a>(clips: &'a [J], fragment: &str, tag: &str) -> Option<&'a J> {
+    clips
+        .iter()
+        .filter(|c| {
+            arr(&c["fragments"]).iter().any(|f| {
+                f["fragment"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(fragment))
+                    && arr(&f["frag_tags"])
+                        .iter()
+                        .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(tag)))
+            })
+        })
+        .min_by_key(|c| c["name"].as_str().or(c["id"].as_str()))
+}
+/// Channels by exact source node name: the game binds a bone by the CRC of its case-sensitive name
+/// (`FSCClipSampling::BoneHash`), so "body" never receives "Body". A name may carry one variant per source skeleton.
+pub(super) type Keys = BTreeMap<String, Vec<Key>>;
+/// A later clip layer over an earlier one: each channel the top layer keys replaces the same channel below (per source
+/// skeleton).
+pub(super) fn layer(base: &mut Keys, top: Keys) {
+    for (name, keys) in top {
+        let variants = base.entry(name).or_default();
+        for key in keys {
+            if let Some(below) = variants.iter_mut().find(|k| k.source == key.source) {
+                if key.position.is_some() {
+                    below.position = key.position;
+                }
+                if key.rotation.is_some() {
+                    below.rotation = key.rotation;
+                    below.anchor = key.anchor;
+                }
+            } else {
+                variants.push(key);
+            }
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Key {
+    source: String,
     position: Option<V>,
     rotation: Option<Q>,
     anchor: Option<Q>,
@@ -34,8 +75,8 @@ pub(super) fn channels<'a>(
     clip: Option<&J>,
     files: &impl Fn(&str) -> Result<&'a [u8]>,
     last: bool,
-) -> Result<BTreeMap<String, Key>> {
-    let mut keys = BTreeMap::new();
+) -> Result<Keys> {
+    let mut keys = Keys::new();
     let Some(clip) = clip else { return Ok(keys) };
     let sidecar: J = serde_json::from_slice(files(string(clip, "sidecar")?)?)?;
     for value in sidecar["bones"]
@@ -55,7 +96,13 @@ pub(super) fn channels<'a>(
                 let a = arr(&c[field]);
                 if last { a.last() } else { a.first() }
             };
-            let mut key = Key::default();
+            let mut key = Key {
+                source: c["source_skeleton_path"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                ..Key::default()
+            };
             if c["has_position"] != false
                 && let Some(p) = sample("position")
             {
@@ -74,13 +121,40 @@ pub(super) fn channels<'a>(
                     key.anchor = Some(rotation(&source["start_rotation"])?);
                 }
             }
-            keys.insert(name.to_ascii_lowercase(), key);
+            keys.entry(name.to_owned()).or_default().push(key);
         }
     }
     Ok(keys)
 }
-pub(super) fn local(node: &geometry::Node, keys: &BTreeMap<String, Key>) -> Result<M> {
-    let Some(key) = keys.get(&node.name.to_ascii_lowercase()) else {
+fn tokens(path: &str) -> std::collections::BTreeSet<String> {
+    path.to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+/// The variant the game binds to a receiving asset (`FSCAnimImporter::ProvenanceScore`): shared path tokens score 4
+/// each, a front/rear/back/left/right on one side only costs 20; ties take the smaller source path.
+fn variant<'k>(keys: &'k [Key], receiver: &str) -> Option<&'k Key> {
+    let a = tokens(receiver);
+    let score = |k: &Key| {
+        let b = tokens(&k.source);
+        let shared = a.intersection(&b).count() as i64 * 4;
+        let sided = ["front", "rear", "back", "left", "right"]
+            .iter()
+            .filter(|d| a.contains(**d) != b.contains(**d))
+            .count() as i64
+            * 20;
+        shared - sided
+    };
+    keys.iter().min_by(|x, y| {
+        score(y)
+            .cmp(&score(x))
+            .then_with(|| x.source.cmp(&y.source))
+    })
+}
+pub(super) fn local(node: &geometry::Node, keys: &Keys, receiver: &str) -> Result<M> {
+    let Some(key) = keys.get(&node.name).and_then(|v| variant(v, receiver)) else {
         return Ok(node.local);
     };
     let (scale, bind, p) = node.local.to_scale_rotation_translation();

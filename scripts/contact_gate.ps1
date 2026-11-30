@@ -9,7 +9,8 @@
 [CmdletBinding()]
 param([string]$Scenario = 'c2_hangar', [string]$OutDir = '', [switch]$RulesOnly,
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
-$ErrorActionPreference = 'Stop'
+# Native tools report through their exit codes (checked below); Windows PowerShell would stop on their stderr lines.
+$ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $OutDir) { $OutDir = "$root\out\n6\gate-$Scenario-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 $OutDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutDir))
@@ -55,7 +56,7 @@ try {
     $text = (& $bot --contact-gate $vehicle $environment) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw 'uc-bot --contact-gate failed on Windows' }
     [System.IO.File]::WriteAllText($windowsRules, $text, $utf8)
-    $flipped = & $bot --pack $bad 2>&1
+    $flipped = &$bot --pack $bad 2>&1 | ForEach-Object { "$_" }
     $lines += "windows flipped pack exit=$LASTEXITCODE $flipped"
     if ($LASTEXITCODE -eq 0) { throw 'Windows accepted a flipped pack' }
 
@@ -68,7 +69,7 @@ try {
     $text = (& $wsl "--contact-gate '$(& $lp $vehicle)' '$(& $lp $environment)'" 2>$null) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw 'uc-bot --contact-gate failed in Arch' }
     [System.IO.File]::WriteAllText($linuxRules, $text, $utf8)
-    $flippedLinux = & $wsl "--pack '$(& $lp $bad)'" 2>&1 | Select-Object -Last 1
+    $flippedLinux = & $wsl "--pack '$(& $lp $bad)'" 2>&1 | ForEach-Object { "$_" } | Select-Object -Last 1
     $lines += "linux flipped pack exit=$LASTEXITCODE $flippedLinux"
     if ($LASTEXITCODE -eq 0) { throw 'Arch accepted a flipped pack' }
     # The session loads each pack under its recorded digest and refuses a mismatched digest or a flipped byte.
@@ -88,7 +89,10 @@ try {
 
     # 3. Unreal's outcomes for the same script, and the comparison.
     $unreal = "$OutDir\unreal.json"
-    & powershell -ExecutionPolicy Bypass -File "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Contact.Gate -OutDir "$OutDir\editor" -Engine $Engine `
+    # sim-tests.ps1 takes its output directory relative to the working directory (the repository root).
+    if (-not $OutDir.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) { throw "-OutDir must lie under $root" }
+    $editorDir = "$OutDir\editor".Substring($root.Length + 1)
+    & powershell -ExecutionPolicy Bypass -File "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Contact.Gate -OutDir $editorDir -Engine $Engine `
         -Extra "-Scenario=$Scenario -UCContactRules=$linuxRules -UCContactOut=$unreal" | Out-Host
     if (-not (Test-Path $unreal)) { throw "the editor wrote no Unreal outcomes (see $OutDir\editor)" }
     $report = & $bot --contact-compare $vehicle $environment $linuxRules $unreal

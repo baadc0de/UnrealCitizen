@@ -110,3 +110,25 @@ fn live_c2_hangar() {
     .unwrap();
     println!("{report}");
 }
+#[test]
+fn landing_gear_clip_is_an_aperture_that_starts_landed() {
+    // N6b: the prepared ship rests on its gear (Deploy's last keys); the pack carried only the rest pose.
+    let glb = synthetic_glb(include_str!("fixtures/box.gltf.json"));
+    let pack = sim_pack::from_files(include_bytes!("fixtures/gear.json"), |path| match path {
+        "box.glb" => Ok(&glb),
+        "move.json" => Ok(include_bytes!("fixtures/move.json")),
+        _ => anyhow::bail!("unexpected fixture path {path}"),
+    })
+    .unwrap();
+    assert_eq!(pack.apertures.len(), 1);
+    assert_eq!(pack.apertures[0].id, "lander/landing_gear");
+    assert_eq!(pack.apertures[0].initial_open, Some(true));
+    let hull = &pack.objects[0];
+    assert_eq!(hull.layer, uc_pack::Layer::Hull);
+    assert_eq!(hull.aperture, Some(0));
+    let top = |faces: &Vec<uc_pack::Triangle>| faces.iter().flatten().map(|v| v[2]).max().unwrap();
+    assert_eq!(
+        top(hull.open_triangles.as_ref().unwrap()) - top(&hull.triangles),
+        1000
+    );
+}
