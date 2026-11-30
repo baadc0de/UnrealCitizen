@@ -360,9 +360,10 @@ Decided after the exit review:
   - The trip departs from Green Glade's exterior pad and arrives in a Lorville top hangar whose instance N3 traced to
     its base landing area.
   - Scope cuts:
-    - Hurston as the coarse mesh plus the hangar;
+    - Hurston as the coarse mesh plus the hangar, no Lorville city geometry;
     - no quantum fuel;
-    - the Gladius and the C2 in the tests only.
+    - the Gladius in the data-match tests and the flight-feel assessment (F9), the C2 in the data-match and clearance
+      tests (F7); neither flies the trip.
 
 Still open:
 

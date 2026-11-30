@@ -187,7 +187,7 @@ This package comes after Phase 1 and is not part of its gate. It starts with its
 6. **Scope cuts.** Hurston shown as the coarse mesh plus the hangar (no Lorville city geometry); quantum fuel left out
    (its conversion is unresolved, N3 §2); the Gladius in the data-match tests and the flight-feel assessment (F9),
    the C2 in the data-match and clearance tests (F7); neither flies the trip. *Recommendation:* all three.
-   *Decided 2026-11-30 (owner, all three as recommended).* Every WP-F0 decision is now settled.
+   *Decided 2026-11-30 (owner, all three as recommended).*
 
 **Still open in the data, not answered by it.** N3 and N7 leave these unresolved: the active controller and thrust
 profile, physical thrust axes (mount flags give no thrust vectors), the unit and epoch of Hurston's rotation, the
