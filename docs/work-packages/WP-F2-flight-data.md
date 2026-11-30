@@ -220,7 +220,7 @@ its backward figure is rule 1 alone: both are the rows an in-game capture most n
   - Tolerance: 2 mm/s ÷ Δt (one quantum of rounding at each end) plus 1 ppm of the reference (the fixed-point
     rounding of mass and thrust).
 - **Angular acceleration (R7):**
-  - Measurement: Δω over the first tick of full demand from rest (Δt = 1/60 s). The window does not depend on R4:
+  - Measurement: Δω / Δt over the first tick of full demand from rest (Δt = 1/60 s). The window does not depend on R4:
     the smallest authored angular rate of any of the three ships, in either set and on any axis, is 18 °/s (the C2,
     N3 §1), and R7 × one tick is 6.67 °/s. So no rate limit can bind inside the window, whichever set or axis mapping
     applies.
