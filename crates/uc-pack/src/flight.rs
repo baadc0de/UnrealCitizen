@@ -28,6 +28,10 @@ pub struct Afterburner {
     /// `afterburnAngAccelMultiplier` and `afterburnAngVelocityMultiplier`: about pack X, Y, Z, parts per million.
     pub angular_accel_ppm: [i64; 3],
     pub angular_velocity_ppm: [i64; 3],
+    /// `afterburnLinTimeToFullAccelerationMultiplier` (pack axes) and `afterburnAngTimeToFullAccelerationMultiplier`
+    /// (about pack X, Y, Z), parts per million.
+    pub linear_time_to_full_ppm: [i64; 3],
+    pub angular_time_to_full_ppm: [i64; 3],
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Ifcs {
@@ -115,9 +119,9 @@ pub struct Flight {
     pub controller: String,
     /// The vehicle XML's root part mass.
     pub mass_g: i64,
-    /// `maxBoundingBoxSize`, record order: its axis order is not consistent across ships. Against the contact hulls'
-    /// pack-frame extents, the C2's (94, 70, 23) and the Golem's (15.5, 7, 5) read (forward, right, up), the Gladius's
-    /// (17.5, 21, 5.5) against a 19.7 × 17.4 m hull reads (right, forward, up); no record says which.
+    /// `maxBoundingBoxSize`, record order: its axis convention is not established. Beside the contact hulls' pack-frame
+    /// extents, the C2's (94, 70, 23) and the Golem's (15.5, 7, 5) resemble (forward, right, up) and the Gladius's
+    /// (17.5, 21, 5.5) against a 19.7 × 17.4 m hull resembles (right, forward, up); that is suggestive, not established.
     pub bounding_box_record_mm: [i64; 3],
     pub ifcs: Ifcs,
     pub thrusters: Vec<Thruster>,

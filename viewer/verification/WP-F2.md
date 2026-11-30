@@ -38,8 +38,8 @@ also resolves `-OutDir` as PowerShell does: like the Lifetime scripts (WP-N1c), 
 |---|---|
 | Archive test | **Pass.** `cargo test --locked -p scviewer-core --test flight_data -- --ignored --nocapture` reproduces the WP-N3 §1–2 witnesses for the C2, Golem and Gladius **exactly**: each fixed-point value equals N3's printed value converted as the writer converts. It covers hull mass and bounding box; the IFCS speeds, both angular-rate sets, the motion limits and the positive afterburner multipliers; every thruster item type with its count, group, both capacities, directions and retro / main-rear tags (28, 22 and 12 ports); the aerodynamic coefficients, the eight surfaces and the horizontal fuselage; both quantum profiles, the disconnect range and the tank. It leaves out N3's quantum fuel and range rows, which decision 6 keeps out of the section. **Per port**, an independent reimplementation of N3's Appendix A join (XML `ItemPort/Types/Type`, top-level loadout entry, `SCItemThrusterParams`, its own token parser) gives the section's thrusters port for port: port, item, group, both capacities, raw flags, axes and tags. Each section round-trips through the codec. |
 | Codec (`uc-pack`) | **Pass.** A synthetic ship pack (vehicle then flight under one id) round-trips. The flight section is not a contact frame, so the vehicle lookup is unchanged. A repeated thruster port or zero mass is refused on write; a flight payload one byte longer (resealed) is refused on read. |
-| Cross-target | **Pass.** `uc-bot --pack` on the three ship packs prints identical section lines on Windows and in Arch (`out/f2/cross-target.txt`): flight section digests C2 `9a35533a…`, Golem `6848e7f6…`, Gladius `300733fa…`. The writer reads the archive, so it runs at prep, on Windows. Arch decodes each Windows-written pack and re-encodes every section to the same digest. Extraction itself is not run on Linux, and nothing claims it is. |
-| Prep and contact gate | **Pass.** Prep writes the C2's two-section pack, byte-identical to the CLI's (3,080,480 bytes, `ee2a18ed…`). `scripts/contact_gate.ps1 -Scenario c2_hangar -OutDir out\n6\gate-f2-flight2` gives N6b's figures again (2,800 / 540 queries, 26 uncovered, zero disagreements). |
+| Cross-target | **Pass.** `uc-bot --pack` on the three ship packs prints identical section lines on Windows and in Arch (`out/f2/cross-target.txt`): flight section digests C2 `b51301d5…`, Golem `0c5c0e18…`, Gladius `7394fe29…`. The writer reads the archive, so it runs at prep, on Windows. Arch decodes each Windows-written pack and re-encodes every section to the same digest. Extraction itself is not run on Linux, and nothing claims it is. |
+| Prep and contact gate | **Pass.** Prep writes the C2's two-section pack, byte-identical to the CLI's (3,080,576 bytes, `27415aac…`). `scripts/contact_gate.ps1 -Scenario c2_hangar -OutDir out\n6\gate-f2-flight3` gives N6b's figures again (2,800 / 540 queries, 26 uncovered, zero disagreements). |
 | Tests | **Pass.** `cargo test --locked` on `uc-pack`, `ucsim`, `uc-conformance`, `uc-bot`, `scviewer-core` and `scviewer-cli`, no warnings. |
 
 **Found by the archive test.** The C2 authors its flag tokens in lower case (`-y retro uneditable`); the Golem and the
@@ -58,13 +58,14 @@ unseen, and a second fitted one is still detected.
 
 1. **Frame.**
    - Aero-surface offsets are now in the pack frame.
-   - The bounding box stays in record order, with evidence: against the contact hulls' extents (C2 94.35 × 70.40 ×
-     23.08 m, Golem 15.40 × 7.46 × 4.29 m, Gladius 19.67 × 17.40 × 5.14 m), the C2's and the Golem's boxes read
-     forward-first, the Gladius's right-first.
+   - The bounding box stays in record order: its convention is not established. Beside the contact hulls' extents
+     (C2 94.35 × 70.40 × 23.08 m, Golem 15.40 × 7.46 × 4.29 m, Gladius 19.67 × 17.40 × 5.14 m), the C2's and the
+     Golem's boxes resemble forward-first and the Gladius's right-first; that is suggestive only (Terra r2).
    - The orientation angles stay in record order, because their rotation order is not established.
    - The brief and the contract state these exceptions.
 2. **Afterburner.** Both sets now carry the linear speed multipliers (each sign) and the angular acceleration and
-   velocity multipliers, beside the linear acceleration ones.
+   velocity multipliers, beside the linear acceleration ones. After r2, also the linear and angular time-to-full-acceleration
+   multipliers: all eight multiplier triples of each set.
 3. **Strict reads.** The rule is the one above: a failed read is skipped only on a port declared for other item types,
    and an item without thruster parameters on a thruster port is an error.
 4. **Per-port test.** Added the independent Appendix A join. N3 records the join's procedure, not its per-port output,

@@ -130,8 +130,8 @@ within the tolerances below.
   - `±Z` is unchanged.
 - **Flight section.** The section stores its vectors in the pack frame, converted this way, so all sections share one
   frame. Two exceptions keep the record's order (named `_record`):
-  - `maxBoundingBoxSize`: its axis order is not consistent across ships. Against the contact hulls' extents, the C2's
-    and the Golem's read (forward, right, up), and the Gladius's (right, forward, up).
+  - `maxBoundingBoxSize`: its axis convention is not established. Beside the contact hulls' extents, the C2's and the
+    Golem's resemble (forward, right, up) and the Gladius's (right, forward, up), which is suggestive only.
   - The aero surfaces' `orientation` angles: their rotation order is not established, so they cannot be carried
     through the reflection. F5 declares it.
 - **Angular quantities.** The swap is a reflection, so the sense of a rotation reverses. Only limit magnitudes are used

@@ -121,6 +121,8 @@ fn afterburner(a: &J, ctx: &str) -> Result<Afterburner> {
         speed_negative_ppm: pack3(a, "afterburnLinSpeedMultiplierNegative", 1e6, ctx)?,
         angular_accel_ppm: pack3(a, "afterburnAngAccelMultiplier", 1e6, ctx)?,
         angular_velocity_ppm: pack3(a, "afterburnAngVelocityMultiplier", 1e6, ctx)?,
+        linear_time_to_full_ppm: pack3(a, "afterburnLinTimeToFullAccelerationMultiplier", 1e6, ctx)?,
+        angular_time_to_full_ppm: pack3(a, "afterburnAngTimeToFullAccelerationMultiplier", 1e6, ctx)?,
     })
 }
 

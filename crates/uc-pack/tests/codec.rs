@@ -97,6 +97,8 @@ fn flight() -> uc_pack::Flight {
         speed_negative_ppm: [1_000_000; 3],
         angular_accel_ppm: [1_200_000; 3],
         angular_velocity_ppm: [1_200_000; 3],
+        linear_time_to_full_ppm: [1_000_000; 3],
+        angular_time_to_full_ppm: [1_000_000; 3],
     };
     Flight {
         hull: "synthetic_hull".into(),
