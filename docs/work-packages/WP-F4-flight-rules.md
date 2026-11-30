@@ -40,7 +40,7 @@ trait FlightModel {
     fn params(content, vehicle ordinal) -> Result<Params>
     fn initial(&Params) -> State
     fn step(&Params, &State, &Kinematics, &Control, &Environment) -> Step { linear: Hold | Change(dv_body), dw_body, state, actuation }
-    fn capabilities(&Params, &State, &Kinematics, &Environment) -> Capabilities
+    fn capabilities(&Params, &State, &Kinematics, Mode, &Environment) -> Capabilities
 }
 ```
 
@@ -77,17 +77,19 @@ section.
 **Required sections.** `M::required()` joins F1's per-kind requirements; the reference model requires `flight` schema 1.
 Checked at session creation for every asset and at `Create`.
 
-**Capabilities**, given the model's state, the ship's pose and the environment:
+**Capabilities**, given the model's state, the ship's pose, the effective mode and the environment. The effective
+mode is the latched demand's while it is live (§3), and SCM once it has expired or lost its pilot.
 - `hover`: whether the ship can hold position at zero airspeed.
 - `min_flying_speed`, in µm/s.
 
 For the reference model:
 - The controller's feasible thrust set is the box of per-direction limits in the body frame.
-- The box is the latched mode's: SCM limits for SCM, maximum and precision; boost limits for boost.
-- `hover` is true when, for the ship's **current** orientation, the unrounded `−g_b` lies inside that box. This is
-  the same test as the control law's hold.
-- `hover_if_turned` is true when `hover` is, or when the box's largest corner magnitude² `Σ max(a⁺_i, a⁻_i)²` is at
-  least `|g|²` (exact integers). By construction it is never false while `hover` is true.
+- The box is the effective mode's: SCM limits for SCM, maximum and precision; boost limits for boost.
+- `hover` is true when, for the ship's **current** orientation, `−g_b` lies inside that box by the **exact gravity
+  test** of §4. This is the same test as the control law's hold.
+- `hover_if_turned` is true when the box's largest corner magnitude² `Σ max(a⁺_i, a⁻_i)²` is at least `|g|²` (exact
+  integers). Because the exact test uses the exact rotation the stored quaternion represents, which preserves `|g|`,
+  `hover` implies `hover_if_turned`; a test checks it on the counterexamples of review r4.
 - `min_flying_speed` is zero.
 
 With F4's zero gravity every ship hovers, as F0's seam states. With F5's gravity the answers come from the thrust
@@ -135,7 +137,7 @@ divisions after checked `i128` products, in the order written.
 | # | Operation | When | Rounding | Bound / overflow |
 |---|---|---|---|---|
 | 1 | Thrust (mN, the **sum** over a direction's assigned ports) ÷ mass (g) → µm/s²: `thrust × 10⁶ ÷ mass` | once per asset | half away | sum ≤ 2⁴⁰ mN, else the content is refused: product < 2⁶⁰ |
-| 1b | Afterburner multipliers: `limit × multiplier_ppm ÷ 10⁶`, for each boost speed, acceleration and angular limit | once per asset | half away | result ≤ 2⁴⁰ |
+| 1b | Afterburner multipliers: `limit × multiplier_ppm ÷ 10⁶`, for each boost speed, acceleration and angular limit, applied to the limit already in canonical units (rows 1, 2) | once per asset | half away | result ≤ 2⁴⁰ |
 | 2 | Record speeds and rates → v- and w-units: `mm/s × 60,000`, `µdeg/s × 60` | once per asset | exact | |
 | 3 | Demand ppm × limit (v- or w-units) ÷ 10⁶; precision-mode `i64` targets are clamped to the SCM limit first | every tick in stage 3, from the latched demand and the current mode's limit | truncate (never above the limit) | < 2⁶⁰ |
 | 4 | Magnitude cap (§4) | every tick in stage 3 | truncate | squares of values < 2⁶⁰: sum < 2¹²² |
@@ -189,18 +191,21 @@ values, never positions, and it follows §3's no-FMA contract.
 - A rotation matrix is derived from a canonical quaternion with the homogeneous formula, each entry divided by the
   quaternion's actual `q·q`: for example `R₁₁ = (w² + x² − y² − z²) ÷ (q·q)`. The numerators are in `i128` and the
   entry is rounded half away at scale 2³⁰. The matrix is then within 2⁻³¹ per entry of the exact rotation that the
-  stored quaternion represents, whatever the accepted norm error. Restored `(2³⁰ + 7, 0, 0, 0)` gives the identity.
+  stored quaternion represents, whatever the accepted norm error. In the declared `(x, y, z, w)` order, a restored
+  `(0, 0, 0, 2³⁰ + 7)` gives the identity exactly and `(2³⁰ + 7, 0, 0, 0)` gives `diag(1, −1, −1)` exactly.
 - Rotating a vector multiplies in `i128` and divides by 2³⁰, rounding half away from zero.
 - With positions at most 2⁸⁵ s-units and a matrix entry at most 2³⁰, every product stays below 2¹¹⁶ and a row sum below
   2¹¹⁸.
 - No position ever goes through `f64`.
 - **Not an exact inverse.** Quantised `R` and `R⁻¹` (the transpose of the quantised matrix) are not exact inverses.
-  - **One rotation** errs by at most 3 × 2⁻³¹ × ‖r‖∞ + ½ units per component; a round trip by twice that.
-  - **A link** (rotation, translation, then the cross term) errs by the rotation's bound plus the cross term's ½ unit plus
-    its coefficient error (below).
-  - **A chain of n links** errs by the sum over its links. Each link's input error is carried through the next
-    rotation unchanged in size, because rotation preserves length.
-  - Tests check these bounds, including the restored-norm case above.
+  - Bounds are **Euclidean** (‖·‖₂), never per component. Let ε = 3 × 2⁻³¹, the Frobenius norm of the matrix's entry
+    error.
+  - **One rotation** of an input `x` that already carries an error `e_in` gives
+    `e_out ≤ (1 + ε) e_in + ε ‖x‖₂ + √3 ⁄ 2`, the last term being the three half-away roundings.
+  - **A round trip**, a link and a chain apply this recurrence step by step, in the order the code rounds; translation
+    adds no error. The bound is the recurrence's value, not a closed form, and tests compute it per case.
+  - Tests check it on random quaternions, on the review r4 counterexample (`q = (619984878, −133462019, −766999440,
+    403038466)`, `r = 2⁴²(1, 1, −1)`) and on the restored-norm cases above.
 
 ### Rotating frames, and the tick snapshot
 
@@ -232,8 +237,13 @@ apply only when an entity changes frame.
 within the bound above.
 
 **Numerics of a link** (row 9).
-- Each link of the chain is applied in turn and rounded at the end of that link, so a chain of *n* links rounds *n*
-  times.
+- Each link of the chain is applied in turn, so a chain of *n* links rounds *n* times. **Within a link** the order is:
+  1. `R_s r`, `R_s u` and `Ω_s = R_s ω_s` are each rounded to integers (row 9);
+  2. the cross product uses those rounded `Ω_s` and `R_s r`, and is rounded once;
+  3. the sums `p_s + R_s r` and `v_s + R_s u + Ω_s × (R_s r)` are exact.
+- **The cross term's error** is `k (‖Ω‖ e_Rr + ‖R r‖ e_Ω + e_Ω e_Rr) + δ_k k ‖Ω‖ ‖R r‖ + √3 ⁄ 2`, where `k` is the
+  coefficient, `δ_k` its relative error, and `e_Rr`, `e_Ω` the rotation errors from the recurrence. It joins the
+  velocity's recurrence for the next link.
 - **The cross product** `Ω × (R r)` must come out in v-units: s-units per tick. It multiplies `Ω` in w-units by the
   radians per tick of one w-unit, π ÷ (180 × 3,600 × 10⁶), at scale 2⁶². That constant is 22,358,085: an `i64` in the
   code, derived and checked by a test, with relative error below 2⁻²⁴.
@@ -263,13 +273,14 @@ vacant pilot keeps its epoch.
 - **Payload:** `actor` (`u64`, zero to clear), `flight_epoch` (`u64`). The header's subject fence names the ship
   incarnation.
 - **A transition carries the registrar's post-transition state**: `(holder or zero, epoch)`. The registrar advances
-  the epoch on every grant, renewal, release, expiry and handoff (`grants.rs`). It applies only when its epoch is
+  the epoch on every grant, release, expiry and handoff (`grants.rs`); a renewal only extends the lease and keeps the
+  epoch, so it emits no `UC_PILOT` and a latched demand stays valid across it. A transition applies only when its epoch is
   greater than the stored one, and then replaces the state. A delayed copy of any earlier transition (epoch ≤ stored)
   is a terminal `STALE`. So a delayed grant never revives a released ship, and a delayed release never clears a newer
   grant.
 - **Trusted input.** When the session is bound to a registrar, `uc_submit` refuses `UC_PILOT` from callers
-  (`UC_BAD_COMMAND`). The host submits it itself whenever the registrar grants, renews into a new epoch, releases,
-  expires or hands off `FlightControl` for a ship of this session. It goes into the log like any command, so replay
+  (`UC_BAD_COMMAND`). The host submits it itself whenever the registrar grants, releases,
+  expires or hands off `FlightControl` for a ship of this session, never on a renewal. It goes into the log like any command, so replay
   sees the same authority changes at the same ticks.
 - An unbound session (offline, toy, corpus) accepts `UC_PILOT` from its caller.
 - Destroying or re-creating the ship clears it (a new incarnation has no pilot).
@@ -288,11 +299,12 @@ vacant pilot keeps its epoch.
 - Every other byte is zero; values out of range are `UC_BAD_COMMAND` at admission.
 - In a bound session the host also requires `pilot` to be the session's own actor (`UcConfig.actor`), so a demand is
   bound to the authenticated actor.
-- Executed in log order, it is applied only when `(pilot, flight_epoch)` equals the ship's canonical pilot; otherwise
-  it is a terminal `STALE`.
+- `pilot` must be non-zero (`UC_BAD_COMMAND` at admission).
+- Executed in log order, it is applied only when the ship's pilot is occupied and `(pilot, flight_epoch)` equals its
+  `(holder, epoch)`; otherwise it is a terminal `STALE`.
 - An applied demand is latched with its authorising `(pilot, flight_epoch)` and `expires = tick + hold_ticks`.
-- At the start of stage 3 the latched demand counts as zero unless it has not expired **and** its authorising tuple
-  still equals the ship's current pilot.
+- At the start of stage 3 the latched demand counts as zero unless it has not expired, the pilot is occupied, **and**
+  its authorising tuple still equals the ship's `(holder, epoch)`.
 - So a released lease, a handoff to a new pilot or epoch, and a disconnect (no refresh) each stop the old demand at the
   tick the change executes, or within its hold.
 - The game sends a demand every frame with a short hold (§4 of F9). Tests may hold up to 600 ticks, the lease TTL.
@@ -306,6 +318,8 @@ endpoints of `i64` and SCM limits above 35.8 m/s (beyond any `i32`).
 - A handoff before the old demand expires: it stops at the handoff tick.
 - A delayed clear after a newer grant (`STALE`, the new grant kept); a delayed grant after a newer one.
 - Grant, clear, then a delayed copy of the grant: `STALE`, the ship stays vacant; the same with a restore while vacant.
+- A renewal while a demand is held: the demand continues, and no `UC_PILOT` is logged.
+- A demand with `pilot` zero: refused at admission, including after a clear and after a restore while vacant.
 - `UC_PILOT` refused from callers of a bound session; a demand naming another actor refused.
 - A lease lost without a replacement command (`UC_PILOT` clear).
 - A handoff.
@@ -348,9 +362,11 @@ module header; no code constants.
 - **Error.** `e = t − u`, where `u` is the parent velocity rotated into the body frame (row 6; used only to decide,
   never stored).
 - **Gravity.** `g_b` is the parent gravity rotated into the body frame (row 6). Gravity in µm/s² is v-units per tick.
-- **Gravity in the box.** The tests use the **unrounded** body gravity: `(Rᵀ g)` at scale 2³⁰, before the division, is
-  compared with each limit × 2³⁰ in `i128`. Hold and `hover` share that one test.
-- **Hold.** If every `|e_i| ≤ 1` and the unrounded `−g_b` lies within the box, the step returns `Hold`. The
+- **The exact gravity test.** Hold and `hover` decide whether `−g_b` lies in the box without the quantised matrix.
+  The homogeneous matrix's integer numerators `M` (row 5, before division by `q·q`) give `n = −Mᵀ g` in `i128`, and
+  each `n_i` is compared with the signed limit × `q·q`: `−a⁻_i × q·q ≤ n_i ≤ a⁺_i × q·q`. With `|q|² < 2⁶²`, `|g| ≤ 2⁴⁰`
+  and limits ≤ 2⁴⁰, every term stays below 2¹⁰⁴. The rounded `g_b` (row 6) is still what the control law subtracts.
+- **Hold.** If every `|e_i| ≤ 1` and the exact gravity test passes, the step returns `Hold`. The
   integrator leaves the velocity exactly as it is and applies neither gravity nor thrust. A reached target, with
   gravity the ship can bear, therefore never drifts. With F4's zero gravity every reached target is a hold. During a
   hold the actuation summary reports the compensating thrust, `−g_b` (row 6) as ppm of each direction's limit.
@@ -361,7 +377,9 @@ module header; no code constants.
     `g + R·dv`, where `dv` is the clamped thrust.
 
 **Angular control** (per body axis, w-units).
-- The target is `demand_i × max_angular_i` (R4; the SCM set; row 3), × `angular_velocity` multiplier in boost.
+- The limit is the record's angular rate in w-units (row 2); in boost it is multiplied by the `angular_velocity`
+  afterburner multiplier once, at admission (row 1b). Per tick the target is `demand_i × limit_i ÷ 10⁶`, truncated
+  (row 3). No multiplier is applied after row 3.
 - The change is `clamp(target − ω, ±rotation_max_accel_i)`. An angular acceleration in µdeg/s² is w-units per tick, so
   the limit applies exactly for any record value.
 - The model keeps no state.
@@ -396,15 +414,18 @@ applied fraction is `dv_i / a_dir,i` in ppm.
   the parent frame.
   - **Rotation.** The ship's accepted integer quaternion `q` defines the rational rotation (the homogeneous matrix
     divided by `q·q`), so the 30° and 45° poses are exact rationals, not irrational ideals.
-  - **Velocity.** Each tick, the velocity first moves toward the rotated target at the exact direction limits.
-  - **Position.** Then the position moves by the new velocity, in the integrator's order, with no lattice.
+  - **Velocity.** Each tick `v_next = v + R · clamp(t − Rᵀ v, −a⁻, +a⁺)`, the clamp in body axes, all in exact
+    rationals, with `R` the rational rotation and `t` the accepted demand's target.
+  - **Position.** Then `p_next = p + v_next`, the integrator's order, with no lattice.
 - **The error budget, predicted before the run:**
   - row 6 (the decision's rotation, at most 1 v-unit per axis, which can delay arrival by one tick);
   - row 7 (each non-zero `dv` rotation, at most 1 v-unit per axis, only during the transient ticks after each
     reversal);
   - row 5 (matrix quantisation, 2⁻³⁰ relative);
-  - the velocity error kept on **every hold tick**: up to 1 v-unit per axis, persisting; at most 0.01 mm per component
-    over 600 s;
+  - the velocity error kept on **every hold tick**, in the parent frame: a hold allows `|e_i| ≤ 1` on the **rounded**
+    body velocity, so the true body error is at most 1.5 v-units per component plus the matrix error `ε ‖v‖₂`. Rotated
+    into the parent frame that is at most `√3 (1.5 + ε ‖v‖₂)` v-units, Euclidean, accumulated on every hold tick
+    (about 0.026 mm over 600 s at docking speeds);
   - row 10 (the published floor, up to 1 mm).
 
   The PR reports the predicted budget and the measured error side by side.
