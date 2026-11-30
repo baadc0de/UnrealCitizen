@@ -126,14 +126,22 @@ impl Instance {
             .unwrap_or((self.anchor, false))
     }
 }
-/// The landing gear's aperture: its index, the retracted (closed) and landed (open) channels.
-type Gear = (u32, motion::Keys, motion::Keys);
+/// A vehicle-wide clip aperture (the landing gear, a door or panel of the root itself): its index, its closed and open
+/// channels (bound to every instance's nodes by name) and whether it starts open.
+struct ClipAperture {
+    index: u32,
+    closed: motion::Keys,
+    open: motion::Keys,
+    starts_open: bool,
+}
 struct Builder<'a, F> {
     files: F,
     clips: &'a [J],
     assets: BTreeMap<String, Rc<Asset>>,
     pack: Pack,
-    gear: Option<Gear>,
+    clip_apertures: Vec<ClipAperture>,
+    /// A seat's port path (JSON) -> the SeatState tag its empty pose plays (Deploy or Retract).
+    seat_rest: BTreeMap<String, String>,
 }
 impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
     fn place(
@@ -203,30 +211,29 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
             None
         };
         let open = motion::channels(clip, &self.files, true)?;
+        // One reversible clip can carry both Open and Close: the game closes it by playing it backwards to its first frame.
         let close_clip = if door["transition_tag"].is_null() {
-            close_tag.and_then(|tag| motion::clip(self.clips, owner, tag))
+            close_tag
+                .and_then(|tag| motion::clip(self.clips, owner, tag))
+                .filter(|c| !clip.is_some_and(|open| std::ptr::eq(open, *c)))
         } else {
             None
         };
         let closed = motion::channels(close_clip.or(clip), &self.files, close_clip.is_some())?;
         let mut worlds: Vec<Mount> = Vec::new();
-        let binds =
-            |keys: &motion::Keys| asset.nodes.iter().any(|node| keys.contains_key(&node.name));
-        let driven = aperture.filter(|_| binds(&open));
-        // An instance without a door of its own whose nodes the landing gear's clip binds follows the gear aperture.
-        let gear = self.gear.take();
-        let geared = gear
-            .as_ref()
-            .filter(|(_, _, landed)| aperture.is_none() && binds(landed));
-        let (driven, open, closed, starts_open) = match geared {
-            Some((index, retracted, landed)) => (Some(*index), landed, retracted, true),
-            None => (
-                driven,
-                &open,
-                &closed,
-                door["is_opened"].as_bool() == Some(true),
-            ),
-        };
+        let driven =
+            aperture.filter(|_| asset.nodes.iter().any(|node| open.contains_key(&node.name)));
+        let starts_open = door["is_opened"].as_bool() == Some(true);
+        // Without a door of its own, an instance's nodes follow the vehicle-wide clip apertures (the landing gear, the
+        // root's own doors and panels) that key them, node by node; an unkeyed node rides its parent.
+        let clip_apertures = std::mem::take(&mut self.clip_apertures);
+        // An empty seat rests as the seat runtime presents it (SCSeatRuntime: its SeatState fragment played to Deploy when
+        // the entrance skips deploying, else to Retract), at that clip's last keys.
+        let rest_clip = serde_json::to_string(&record["port_path"])
+            .ok()
+            .and_then(|port| self.seat_rest.get(&port))
+            .and_then(|tag| motion::clip(self.clips, owner, tag));
+        let none = motion::channels(rest_clip, &self.files, true)?;
         let base = if aperture.is_some() {
             Mount::fixed(anchor.initial())
         } else {
@@ -234,19 +241,28 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         };
         for node in &asset.nodes {
             let parent = node.parent.map(|i| worlds[i]).unwrap_or(base);
-            let closed_m = parent.closed * motion::local(node, closed, path)?;
-            let mount = if let Some(index) = driven {
+            let own = clip_apertures
+                .iter()
+                .filter(|_| aperture.is_none())
+                .find(|c| c.open.contains_key(&node.name));
+            let (closed_keys, mount_open) = match (driven, own) {
+                (Some(index), _) => (&closed, Some((index, &open, starts_open))),
+                (None, Some(c)) => (&c.closed, Some((c.index, &c.open, c.starts_open))),
+                (None, None) => (if aperture.is_some() { &closed } else { &none }, None),
+            };
+            let closed_m = parent.closed * motion::local(node, closed_keys, path)?;
+            let mount = if let Some((index, keys, starts_open)) = mount_open {
                 Mount {
                     closed: closed_m,
                     open: Some((
                         index,
                         parent.open.map_or(parent.closed, |(_, m)| m)
-                            * motion::local(node, open, path)?,
+                            * motion::local(node, keys, path)?,
                     )),
                     starts_open,
                 }
             } else {
-                parent.then(motion::local(node, closed, path)?)
+                parent.then(motion::local(node, closed_keys, path)?)
             };
             worlds.push(mount);
             instance
@@ -270,7 +286,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
                 });
             }
         }
-        self.gear = gear;
+        self.clip_apertures = clip_apertures;
         if let Some(bone) = record.pointer("/seat/attachment/bone").and_then(J::as_str)
             && let Some(m) = instance.helpers.get(&bone.to_ascii_lowercase())
         {
@@ -312,28 +328,104 @@ fn assemble<'a>(
             poses: vec![pose(name.into(), PoseKind::Frame, Mount::fixed(cry()))?],
             supports: vec![],
         },
-        gear: None,
+        clip_apertures: vec![],
+        seat_rest: BTreeMap::new(),
     };
-    // The landing gear as an aperture (N6b): retracted at its reversible Deploy clip's first keys, landed at its last
-    // keys with the Compress clip's last keys over them, as the prep step presents a parked ship (ASCVehicle::
-    // RestOnLandingGear). A parked ship starts landed.
-    if let Some(deploy) = motion::fragment_clip(b.clips, "Landing_Gear", "Deploy") {
-        let retracted = motion::channels(Some(deploy), &b.files, false)?;
-        let mut landed = motion::channels(Some(deploy), &b.files, true)?;
-        if let Some(compress) = motion::fragment_clip(b.clips, "Landing_Gear", "Compress") {
-            motion::layer(
-                &mut landed,
-                motion::channels(Some(compress), &b.files, true)?,
-            );
+    // The landing gear as an aperture (N6b), open as the prep step presents a parked ship (ASCVehicle::RestOnLandingGear):
+    // every clip whose Landing_Gear fragment carries Compress, merged by name as the importer merges clips, at its last
+    // keys, layered in order. Closed is the rest pose. A parked ship starts landed.
+    let gear_clips = motion::fragment_names(b.clips, "Landing_Gear", "Compress");
+    if !gear_clips.is_empty() {
+        let mut landed = motion::Keys::new();
+        for clip_name in &gear_clips {
+            for clip in b
+                .clips
+                .iter()
+                .filter(|c| motion::name(c) == Some(clip_name.as_str()))
+            {
+                motion::layer(&mut landed, motion::channels(Some(clip), &b.files, true)?);
+            }
         }
         let index = b.pack.apertures.len().try_into()?;
         b.pack.apertures.push(Aperture {
-            id: format!("{name}/landing_gear"),
+            id: format!("{name}/Landing_Gear"),
             initial_open: Some(true),
-            open_tag: Some("Deploy".into()),
-            close_tag: Some("Retract".into()),
+            open_tag: Some("Compress".into()),
+            close_tag: None,
         });
-        b.gear = Some((index, retracted, landed));
+        b.clip_apertures.push(ClipAperture {
+            index,
+            closed: motion::Keys::new(),
+            open: landed,
+            starts_open: true,
+        });
+    }
+    // The root's own doors and panels (N6b, the Golem's entry door and component panels): each fragment of a clip the
+    // root entity owns that carries Open is an aperture `<root>/<fragment>`. Open is that clip's last keys; closed is a
+    // separate Close clip's last keys, or the same clip's first keys when it carries both (played backwards to close).
+    // They start closed, as the game spawns a door without data.
+    // The root's own clips carry no owner in the decomposed scene (the importer gives them the root entity), or name it.
+    let root_owned = |c: &J| {
+        c["owner_entity"].as_str().is_none_or(|o| {
+            o.is_empty()
+                || o.eq_ignore_ascii_case(name)
+                || name
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|n| o.eq_ignore_ascii_case(n))
+        })
+    };
+    let root_clips: Vec<&J> = b.clips.iter().filter(|c| root_owned(c)).collect();
+    let tagged = |c: &J, fragment: &str, tag: &str| {
+        arr(&c["fragments"]).iter().any(|f| {
+            f["fragment"].as_str() == Some(fragment)
+                && arr(&f["frag_tags"])
+                    .iter()
+                    .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(tag)))
+        })
+    };
+    let mut fragments: Vec<&str> = vec![];
+    for c in &root_clips {
+        for f in arr(&c["fragments"]) {
+            if let Some(fragment) = f["fragment"].as_str()
+                && fragment != "Landing_Gear"
+                && tagged(c, fragment, "Open")
+                && !fragments.contains(&fragment)
+            {
+                fragments.push(fragment);
+            }
+        }
+    }
+    for fragment in fragments {
+        let Some(open_clip) = root_clips
+            .iter()
+            .copied()
+            .find(|c| tagged(c, fragment, "Open"))
+        else {
+            continue;
+        };
+        let close_clip = root_clips
+            .iter()
+            .copied()
+            .find(|c| tagged(c, fragment, "Close") && !std::ptr::eq(*c, open_clip));
+        let open = motion::channels(Some(open_clip), &b.files, true)?;
+        let closed = match close_clip {
+            Some(c) => motion::channels(Some(c), &b.files, true)?,
+            None => motion::channels(Some(open_clip), &b.files, false)?,
+        };
+        let index = b.pack.apertures.len().try_into()?;
+        b.pack.apertures.push(Aperture {
+            id: format!("{name}/{fragment}"),
+            initial_open: None,
+            open_tag: Some("Open".into()),
+            close_tag: close_clip.map(|_| "Close".into()),
+        });
+        b.clip_apertures.push(ClipAperture {
+            index,
+            closed,
+            open,
+            starts_open: false,
+        });
     }
     let root_instance = b.place(
         name.into(),
@@ -360,6 +452,19 @@ fn assemble<'a>(
     entities.insert(String::new(), root_instance.clone());
     let mut ports = BTreeMap::new();
     let mut placed = Placed::new();
+    // The seats' empty poses, from the seat access entrances that name them by port path.
+    for c in arr(&scene["children"]) {
+        for e in arr(&c["seat_access"]["entrances"]) {
+            let skip = e.pointer("/enter/skip_state").and_then(J::as_str);
+            let tag = if skip == Some("SkipDeploy") {
+                "Deploy"
+            } else {
+                "Retract"
+            };
+            b.seat_rest
+                .insert(serde_json::to_string(&e["seat_port_path"])?, tag.to_owned());
+        }
+    }
     for (i, c) in arr(&scene["children"]).iter().enumerate() {
         let path = arr(&c["port_path"]);
         let parent_path = path

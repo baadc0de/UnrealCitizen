@@ -35,15 +35,19 @@ The v2 session ABI appends `create_with_pack` and advertises `UC_CAP_PACK`. Supp
 - The exporter has already classified CryPhysics shapes. Interaction, tires-only, grid-volume and no-surface shapes, SDFs and damage records are excluded from pawn obstacles. All physics part indices are eligible. Assets with no physics records use the instanced render triangles as P3's fallback, tagged `#render`. The separate root physics-grid proxy supplies closed membership volumes. The primitive tessellation uses P3's 16 radial segments and four rings per hemisphere.
 - DataCore's landing system supplies each spring attachment, offset, orientation and target length. The support point represents its target-length endpoint in the authored helper frame. Spring compression under load is a separate simulation decision. Seat poses use the seat attachment bone. Pads come from the placed `LandingArea` SOC records of the source hierarchy, including their instance dimensions when exported by the game.
 - Doors and ramps use authored transition or open/close tags, clip ownership and node channels. The pack bakes first/last open keys for a reversible transition, or the final states of separate open and close clips. Frame and seat attachment helpers inherit their controlling aperture. A nested independently driven door uses its parent's initial pose. A missing open endpoint leaves rest collision in use and the probe reports an unresolved aperture.
-- The landing gear is one more aperture (N6b), `<frame>/landing_gear`, when the root animations hold a `Landing_Gear` fragment with a `Deploy` tag. Closed is that reversible clip's first keys (retracted). Open is its last keys with the `Compress` clip's last keys layered over them. That is how the prep step presents a parked ship (`ASCVehicle::RestOnLandingGear`), so the aperture starts open. A vehicle-wide clip binds every instance's nodes by name: bones by exact (case-sensitive) name, as the game hashes them. Where a name has several source skeletons, the variant is the one whose path best matches the receiving asset's path (`FSCAnimImporter::ProvenanceScore`). A door instance keeps its own aperture.
+- Vehicle-wide clip apertures (N6b) are named `<root entity>/<fragment>`. A clip binds every instance's nodes by exact, case-sensitive name, as the game hashes bones. Where a name has several source skeletons, the variant is the one whose path best matches the receiving asset's path (`FSCAnimImporter::ProvenanceScore`). A node keyed by such a clip follows its aperture; an unkeyed node rides its parent. A door instance keeps its own aperture.
+  - **Landing gear** (`<root>/Landing_Gear`): open is every clip whose `Landing_Gear` fragment carries `Compress`, merged by name as the importer merges clips, at its last keys and layered in order. Closed is the rest pose. That is how the prep step presents a parked ship (`ASCVehicle::RestOnLandingGear`), so it starts open.
+  - **The root's own doors and panels** (`<root>/<fragment>`, for example the Golem's entry door and component panels): the root's clips carry no owner in the decomposed scene. For each fragment with an `Open` tag, open is that clip's last keys. Closed is a separate `Close` clip's last keys, or the same clip's first keys when it carries both tags (played backwards). They start closed.
+- A door clip tagged both `Open` and `Close` closes at its first keys, not its last (the Golem's weapon racks).
+- An empty seat rests as the seat runtime presents it (`SCSeatRuntime`): its `SeatState` clip played to `Deploy` when its entrance's `enter.skip_state` is `SkipDeploy`, else to `Retract`, at that clip's last keys. The entrances come from the seat access records, matched by port path.
 
 ## LIVE 4.10.2 Windows witnesses
 
 | Asset | Bytes | Content digest | Hull / deck / grid triangles | Apertures with endpoints |
 | --- | ---: | --- | --- | ---: |
-| CRUS_Starlifter_C2 (N6b, with the landing gear) | 5,214,703 | `60066d30b3f8d4accaaaada0dfc5b56d27523627bcacb04bc25b3da93aa25962` | 3,950 / 60,381 / 946 | 28 of 46 |
+| CRUS_Starlifter_C2 (N6b) | 3,073,970 | `ed09a612fabca303b8488726db55ad3cb9cdb2206f19bc2c079c605caaded2a6` | 3,950 / 60,381 / 946 | 28 of 46 |
 | CRUS_Starlifter_C2 (N6a) | 2,988,089 | `30ef3b07719ee7d1e02e7063119ac9ca1e3986341ec515f20a9fe0b1ce32a2bc` | 3,950 / 60,381 / 946 | 27 of 45 |
-| DRAK_Golem (N6b) | 798,150 | `b0b81c764e15cb50051b0cd459be458e913a9ab357b7f5323bf36b85acaebcc7` | 7,518 / 3,294 / 12 | 4 of 4 |
+| DRAK_Golem (N6b) | 463,287 | `1fa6aeb5029ec6ffa5aaabb5e3920b7a9481922232f8217884ad1fc9ef1c85a6` | 7,518 / 3,294 / 12 | 10 of 11 |
 | golem_showcase environment | 5,208,642 | `ca1d2c09efe73bc90c1ebd8d2b10fac05a4869923b554f6649d604477fc128e2` | 0 / 112,012 / 0 | 10 of 10 |
 | c2_hangar environment | 17,058,007 | `cd353faddfab8e17cf143e4a87eb080ffbebfc62d0287ce498be1913ccbb7bc0` | 0 / 361,188 / 0 | 17 of 17 |
 
@@ -77,3 +81,20 @@ The ignored `scviewer-core` integration test reads the installed archive. Run `c
 4. `uc-bot --contact-compare VEHICLE ENVIRONMENT RULES UNREAL` applies the tolerances registered in `viewer/verification/WP-N6.md`.
 
 Pack millimetres map to the frame actor's local centimetres. Unreal queries the primitives that block `ECC_Pawn` in the frame's actor tree. Rider pawns and other vehicles are excluded, and part actors attached to the frame are included. `SCHullCollision` primitives form the hull set.
+
+**Coverage.** Unreal reports, per query group, the apertures whose state it cannot establish. These are:
+- apertures with no door and no clip of their own;
+- doors that did not play;
+- doors still mismatched after the retries;
+- doors whose driving clip layer has not stopped at its end;
+- a clip aperture wanted closed. A clip aperture is only ever checked as presented, never posed.
+
+Unreal also reports the collision boxes of its doors that have no pack aperture. Queries meeting any of these are counted *uncovered*, itemized, and kept out of the comparison.
+
+The outcomes carry the run id and the script's pack digests. The comparison refuses outcomes for another script. `contact_gate.ps1` requires a fresh output directory and a successful editor run.
+
+**Boundary witnesses.** A discrete difference counts as a boundary case only if one perturbation within 2 mm (shape grown or shrunk, end moved, probe moved across) makes the rules' first contact match Unreal's:
+- no contact, where Unreal missed;
+- otherwise Unreal's contact: the object at Unreal's contact point, the separation within 2 mm plus the perturbation's own 2 mm, and the normal within its limit.
+
+The report prints each witness.

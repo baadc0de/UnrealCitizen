@@ -58,91 +58,139 @@ The constants live in `crates/uc-conformance/src/gate.rs` (`TOLERANCE_MM`, `NORM
 The runs are from 2026-11-30 on the development machine: Ryzen 9 9950X3D and RTX 4090, Windows 11. The editor is the
 SCViewer fork of UE 5.9 (`scviewer/5.9`), running the UnrealCitizen editor target with `-nullrhi`. Arch is the WSL2
 `archlinux` distribution with Rust 1.100.0, `x86_64-unknown-linux-gnu`, `-Ctarget-cpu=x86-64`. The archive is LIVE
-4.10.2.
+4.10.2. These numbers are from the run after Codex Terra's review (`out/review/n6b-terra.md`, "merge after fixes").
+Its four findings and their fixes are listed below; the earlier numbers are superseded.
 
 | Item | Result |
 | --- | --- |
-| Prep writes the packs | **Pass.** `-run=SCPrepare -Scenario=c2_hangar` and `-Scenario=golem_showcase` write `<level>.ucpack` beside each prepared vehicle and environment level. Each trailer is checked in C++ against the digest the writer printed, and the record carries both digests (below). |
-| Windows and Arch load the prep-written packs with identical digests | **Pass.** `uc-bot --pack` reads the record's digest from every pack on both. The full rules output (script plus 3,388 outcomes) is byte-identical: SHA-256 `2DA11099…C922AE` on both for `c2_hangar`. |
-| A mismatched digest is refused | **Pass**, on both targets. A pack with one byte flipped fails to decode with "simulation pack checksum mismatch". Through `uc_create_with_pack`, each real pack is accepted under its recorded digest (`UC_OK`). It is refused (`UC_INCOMPATIBLE`, 10) under that digest with one bit flipped, and with one pack byte flipped. |
-| **Contact gate** (C2 deck with its ramp and doors at both endpoints; the hangar's landing pad) | **Pass.** There are zero discrete disagreements across 3,388 queries and 10 support decisions. Every geometric value is within the registered tolerances. Four boundary cases are listed below. |
+| Prep writes the packs | **Pass.** `-run=SCPrepare -Scenario=c2_hangar` and `-Scenario=golem_showcase` write `<level>.ucpack` beside each prepared vehicle and environment level, checked in C++ against the digest the writer printed. The scenario record carries both digests. |
+| Windows and Arch load the prep-written packs with identical digests | **Pass.** `uc-bot --pack` reads the record's digest from every pack on both. The full rules output is byte-identical on both: SHA-256 `6C9F7059…23599E` for `c2_hangar`, `669B9E40…FC14D` for `golem_showcase`. |
+| A mismatched digest is refused | **Pass**, on both targets. A pack with one byte flipped fails ("simulation pack checksum mismatch"). `uc_create_with_pack` accepts each pack under its recorded digest (`UC_OK`) and refuses it (`UC_INCOMPATIBLE`) with one digest bit or one pack byte flipped. |
+| **Contact gate** (C2 deck with its rear ramp and doors at both endpoints; the hangar's landing pad) | **Pass.** Coverage: 2,774 of the C2's 2,800 queries and all 540 pad queries are compared, and 26 are uncovered (itemized below). Among the compared queries there are zero discrete disagreements, 10 of 10 support decisions agree, and every geometric value is within the registered tolerances. Two witnessed boundary cases are listed. |
 
 ## The packs from prep
 
 | Scenario | Asset | Pack beside the level | Bytes | Content digest |
 | --- | --- | --- | ---: | --- |
-| `c2_hangar` | `CRUS_Starlifter_C2` | `Content/SC/Ships/Maps/CRUS_Starlifter_C2.ucpack` | 5,214,703 | `60066d30b3f8d4accaaaada0dfc5b56d27523627bcacb04bc25b3da93aa25962` |
+| `c2_hangar` | `CRUS_Starlifter_C2` | `Content/SC/Ships/Maps/CRUS_Starlifter_C2.ucpack` | 3,073,970 | `ed09a612fabca303b8488726db55ad3cb9cdb2206f19bc2c079c605caaded2a6` |
 | `c2_hangar` | `hangar_xltop_001.socpak` | `Content/SC/Hangars/Maps/hightech_a_hangar_xltop_001_7a0f83b0.ucpack` | 17,058,007 | `cd353faddfab8e17cf143e4a87eb080ffbebfc62d0287ce498be1913ccbb7bc0` |
-| `golem_showcase` | `DRAK_Golem` | `Content/SC/Ships/Maps/DRAK_Golem.ucpack` | 798,150 | `b0b81c764e15cb50051b0cd459be458e913a9ab357b7f5323bf36b85acaebcc7` |
+| `golem_showcase` | `DRAK_Golem` | `Content/SC/Ships/Maps/DRAK_Golem.ucpack` | 463,287 | `1fa6aeb5029ec6ffa5aaabb5e3920b7a9481922232f8217884ad1fc9ef1c85a6` |
 | `golem_showcase` | `hangar_smltop_001.socpak` | `Content/SC/Hangars/Maps/hightech_a_hangar_smltop_001_23097751.ucpack` | 5,208,642 | `ca1d2c09efe73bc90c1ebd8d2b10fac05a4869923b554f6649d604477fc128e2` |
 
-The writer added 15.2 s (C2) and 5.6 s (hangar) to a prep run whose levels were current (`out/n6/prep3-*.log`). The
-environment digests equal N6a's witnesses. The C2 and Golem digests changed with the landing-gear fix below.
+The writer added about 15 s (C2) and 3 s (Golem) to a prep run whose levels were current (`out/n6/prep7-*.log`). The
+environment digests equal N6a's witnesses. The vehicle digests changed with the writer fixes below.
 
-## Contact gate (`scripts/contact_gate.ps1 -Scenario c2_hangar`, `out/n6/gate-c2-final`)
+## Contact gate (`scripts/contact_gate.ps1 -Scenario c2_hangar`, `out/n6/gate-c2-final2`)
 
-The script holds 2,848 vehicle queries in 29 aperture-state groups and 540 environment queries in one group (the
-hangar's initial door states). The vehicle queries are deck drops (16 × 8 × 3 shapes), along-ship sweeps (6 × 5 × 2
-directions × 3 shapes) and hull approaches from six sides (3 × 3 × 3 shapes). Each of those sets runs twice, at the
-initial apertures and with every aperture with endpoints open. Then come 28 apertures with endpoints probed through
-their largest closed and open faces at both endpoints, the rear ramp's deck (8 × 8 drops at both endpoints), and a
-pawn walking the ramp in 500 mm steps at three heights. Last are the pawn rule along and across the ship and 400 seeded
-random sweeps. The environment set has 10 scripted descents onto the pad (five offsets × two heights, a hull box and
-three gear rays each, with an all-gear-supported decision), 10 × 10 × 2 pad drops and 300 seeded random sweeps. Unreal
-ran all of them in 0.30 s of game-thread time.
+The script holds 2,800 vehicle queries and 540 environment queries:
+- **Deck drops, along-ship sweeps and hull approaches**, each at the initial apertures and with every aperture with
+  endpoints open.
+- **Aperture probes:** 28 apertures with endpoints, probed through their largest closed and open faces at both
+  endpoints.
+- **The rear ramp:** its deck (the aperture with the largest walkable *moving* surface, `child/61 … Rear_Ramp`) at both
+  endpoints, and a pawn walking it in 500 mm steps.
+- **The pawn rule** along and across the ship.
+- **Pad queries:** 10 scripted descents onto the pad with all-gear-supported decisions, and pad drops.
+- **Seeded random sweeps.**
 
-| Frame | Queries | Compared | Uncovered | Both hit | Both miss | Discrete disagreements | Boundary | Ties | Outside tolerance | Decisions (disagree) | Raw Δd max / p99 | Separation max / p99 | Normal max / p99 | Gear clearance max |
+Unreal run `4fd400b923f84c188657987d51a8977a` answered all of them for the script's packs.
+
+| Frame | Queries | Compared | Uncovered | Both hit | Both miss | Discrete disagreements | Boundary (witnessed) | Ties | Outside tolerance | Decisions (disagree) | Raw Δd max / p99 | Separation max / p99 | Normal max / p99 | Gear clearance max |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- | --- |
-| Vehicle (C2) | 2,848 | 2,848 | 0 | 902 | 1,944 | **0** | 4 | 25 | 0 | — | 7.69 / 2.19 mm | 1.01 / 0.81 mm | 0.32° / 0.16° | — |
+| Vehicle (C2) | 2,800 | 2,774 | 26 | 1,019 | 1,755 | **0** | 2 | 14 | 0 | — | 7.69 / 2.19 mm | 0.89 / 0.77 mm | 4.88° / 0.16° | — |
 | Environment (hangar pad) | 540 | 540 | 0 | 302 | 238 | **0** | 0 | 0 | 0 | 10 (**0**) | 0.53 / 0.49 mm | 0.52 / 0.39 mm | 0.00° / 0.00° | 0.02 mm |
 
-The four boundary cases are two queries in two states each:
-- `v/walk/*/y/0`: the pawn capsule grazes the C2's `Tail_Right` collider. The rules touch it at radius 300 mm and miss it
-  at 299 mm, a 1 mm band. Unreal passes it and hits `Body` 15.9 m later. This case needs the amendment below.
-- `v/ramp/*/walk/2/58`: a pawn capsule slides along the hull's top. Its bottom is 0.4 mm above Unreal's surface, at a
-  4.4° incidence. Unreal touches at 112 mm, and the rules miss at radius 300 and touch at 302. This is a hit/miss
-  boundary under the registered rule.
+**Coverage.** Of the C2's 46 apertures:
+- 28 have endpoints and a door, posed and verified in every group. This includes the rear ramp, the front ramp and
+  doors, the elevator doors and the interior doors. Each door was at its state with its driving clip layer stopped at
+  its end. The diagnostic distance between each door's own collision box and the pack's endpoint box is at most 1.1 mm.
+- The landing gear is checked as presented, open. Its 6 closed-state probes are uncovered.
+- 17 apertures have no Unreal door. They are interior doors and lockers the pack keeps at rest, and they are reported
+  unposed for every group.
+- Six Unreal doors have no pack aperture (four modular locker doors and the two bridge component doors). Their regions
+  are uncovered.
 
-The raw Δd maximum of 7.69 mm is a grazing contact. Its separation along the normal is within 1.01 mm.
+The 26 uncovered queries are itemized in `compare.txt`.
 
-## What the comparison found, and the fixes
+On the environment, every door was posed and verified by its clip state. The diagnostic box distance is large for
+three of them: the two cargo pads (4.5 m), the roof door (12 cm) and the ship elevator (7.3 cm). Their membership
+differs from the pack's (parts riding their frames). All 302 pad hits on the ship elevator's deck still agree within
+0.53 mm.
 
-| Run | Discrete (vehicle) | Cause | Fix |
-| --- | ---: | --- | --- |
-| r1 | 141, 303 uncovered | (1) The open rear ramp stopped short in Unreal: WP-G1 stops an opening gangway where it meets the ground, and the pack carries the authored endpoint. (2) The front doors would not close: the shared registrar kept presenting its open value against a local `PlayDoor`. (3) 37 interior doors were unmatched: a SOC placement's rig names its geometry (`.cga`), not its placement. | (1) The harness holds the ground stop off while it poses doors. The stop is a simulation decision the pack does not carry, so it is deferred. (2) Changes go through `FencedDoorPlay` (WP-N5b). (3) Doors are matched by geometry. Plain attached part actors only (cargo containers and the drone dock were in the hangar's tree). The environment frame already agreed: 0 disagreements, 0.53 mm. |
-| r2 | 21 | **The pack carried the C2's landing gear retracted.** The prepared ship rests on deployed, compressed gear, so the hull queries passed through open gear-bay doors in Unreal and hit `LGearBayDoorFront_L/R` in the rules. | **Writer fix** (`sim_pack.rs`, `motion.rs`, test first, `landing_gear_clip_is_an_aperture_that_starts_landed`). The landing gear is an aperture built from the `Landing_Gear` Deploy and Compress clips, starting open as presented. Clip channels bind bones by exact name, as the game hashes them, with the game's provenance choice between source skeletons. |
-| r3–r5 | 80 → 26 | The harness snapped the deploy clip unnarrowed. In Unreal that moved both BEHR S5 turrets by about 1.45 m through generic bone names (`Point129…`), which the prepared, presented ship does not show. Geometric door matching from joints mis-mapped a few interior doors. | The harness leaves the landed gear as presented. It snaps the gear clips only on their owners' rigs (`FSCEnvironment::ClipRigs`) to close it, and runs those groups last. Doors are matched by the centre of their own collision within 25 cm. |
-| r6 / final | 0 (4 boundary) | — | — |
+**The two boundary cases**, with their witnesses as saved:
+- `v/walk/initial/y/0` and `v/walk/open/y/0`. The pawn capsule grazes `Tail_Right` within its 1 mm band; the rules miss
+  it at radius 299 mm. Unreal passes it and hits `Body` at 30,241.56 mm. Witness: the capsule shrunk by 2 mm gives
+  `Body` at 30,252 mm with normal (−0.402, 0.226, −0.887), Unreal's object and normal.
 
-**Tolerance amendments (after the first run).** The registered values are unchanged. Two rule changes were made:
-1. *Object-level graze, a declared widening of the boundary rule's scope.* The registered rule tested only the query's
-   overall hit or miss. A capsule that grazes one object and then hits another farther on is the same geometric
-   situation: the earlier contact exists only inside the 2 mm band. The comparator now treats an object difference as
-   boundary when the earlier of the two contacts disappears with the shape shrunk by 2 mm, or appears at the other
-   side's distance only with it grown by 2 mm. Asset scale justifies this: the lattice moves a face by up to 0.87 mm,
-   and the one case is a 1 mm band (`Tail_Right`). Without the amendment, the result is 2 discrete disagreements.
-2. *A stricter variant was tried and withdrawn.* It required a perturbed hit to agree with Unreal's distance. It
-   removed false boundaries while the ramp was mis-posed, but rejected the grazing hull-top case by 0.24 mm. The final
-   comparison uses the registered rule.
-3. The geometric statistics are taken over hits that agree on the object. Before this, boundary cases were included.
+## Review fixes (Codex Terra, `out/review/n6b-terra.md`)
 
-## Not part of the gate: `golem_showcase` (`out/n6/gate-golem-final`)
+1. **Aperture coverage.** Previously, any catalog clip with an aperture's open tag could pose an unmatched aperture,
+   and doors mismatched after the retries still counted.
+   - Clip apertures are now bound to their owner and fragment (`<owner>/<fragment>`).
+   - A door's endpoint is verified (state, and its driving clip layer stopped at its end).
+   - Unmatched or unestablished apertures, doors mismatched after the retries, and Unreal doors without a pack aperture
+     make their queries uncovered. Uncovered queries are itemized and excluded from the pass count.
+   - The aperture region is its *moving* objects, because the gear's root keys tag static parts too. The rear ramp
+     selection uses the same measure.
+   - Coverage on the C2 stays at 2,774 of 2,800, the rear ramp included, so this is still the "C2 deck with an
+     animated ramp or door".
+2. **Boundary rule.** A boundary case now needs a witness: a perturbation whose first contact is what Unreal reports.
+   That is no contact where Unreal missed, or else the object at Unreal's contact point, the separation within the
+   tolerance plus the perturbation's own 2 mm, and the normal within its limit.
+   - Hit/miss flips must reach Unreal's contact point.
+   - Regression tests (`gate.rs`): a valid graze with Unreal's later contact as its witness is a boundary case; the
+     same graze with a later contact 60 mm late, or at no pack face, is a disagreement; a hit/miss flip elsewhere along
+     the sweep is a disagreement; outcomes for another script are refused.
+   - The witnesses are printed in `compare.txt`. The hull-top case of the previous run no longer occurs (the pack
+     changed), and no new disagreement appeared.
+3. **Golem pack.** Real fix, not marking: the writer now derives the presented poses.
+   - The landing gear is open as `RestOnLandingGear` shows it: every `Landing_Gear` clip carrying `Compress`, merged by
+     name. The Golem's legs were at rest before.
+   - Reversible door clips tagged both `Open` and `Close` close at their first keys (the weapon racks).
+   - The root's own doors and panels are apertures `<root>/<fragment>` (entry door, component panels, fuel port,
+     personal storage). The harness had mapped those seven Unreal doors to the gear and opened them.
+   - An empty seat rests as the seat runtime presents it (its `SeatState` Retract or Deploy clip).
+   - Regression tests in `crates/scviewer-core/tests/sim_pack.rs`, one per rule.
+   - The repeated Golem comparison is below.
+4. **`contact_gate.ps1`.**
+   - The output directory must be new or empty.
+   - Unreal's output must not exist before the run, the editor test run must exit 0, and the output must be newer
+     than the launch.
+   - The output must carry this run's id (`-UCContactRun`) and the record's pack digests. The comparator refuses
+     outcomes whose digests differ from the script's.
 
-The small hangar's pad agrees: 540 queries with 0 disagreements, 10 support decisions agreeing, separation within 0.78
-mm. The Golem itself does **not**: 56 discrete disagreements and 2 normals outside tolerance in 2,380 queries. They
-concentrate on its rear landing-gear legs (feet and pistons about 0.4–0.8 m apart) and its two weapon racks. The
-Deploy-plus-Compress composition does not reproduce the Golem's presented gear pose. The gate's two assets are the C2
-and a landing surface, so this does not block it, but it is the first follow-up.
+## History before the review
+
+- **r1:** 141 disagreements. Causes: the gangway ground stop (held off at the authored endpoint), the registrar
+  re-presenting the front doors (fenced door path), and unmatched interior doors.
+- **r2:** 21 disagreements. The C2's landing gear was retracted in the pack.
+- **r3–r5:** the harness's clip snaps moved the C2's turrets.
+- **r6:** 0 disagreements under the first amended rule, which the review replaced with the witness rule.
+
+The object-level graze remains a declared widening of the registered boundary rule's scope. The witness now ties it to
+Unreal's contact. The registered tolerance values are unchanged.
+
+## `golem_showcase` (`out/n6/gate-golem-final2`, not a gate asset)
+
+- **Coverage:** 2,290 of 2,296 Golem queries compared. The 6 uncovered are the landing gear's closed state.
+- **Discrete:** 0 disagreements, down from 60 before the writer fixes.
+- **Geometric:** separation within 0.91 mm. One query in two states is **outside tolerance**:
+  `v/hull/*/2-1/0-0/ray` has a normal 26.75° off.
+  - The ray meets the `m_body_rear` face at a 0.14° incidence.
+  - Unreal hits the neighbouring face. A ray grown by 2 mm reproduces Unreal's face exactly: normal (−0.334, −0.893,
+    −0.303) at 3,359 mm.
+  - It is a grazing case the registered normal rule does not cover, and it is reported as outside, not reclassified.
+- **The small hangar's pad agrees:** 540 queries, separation within 0.78 mm, 10 of 10 decisions.
 
 ## Deferred
 
-- **Intermediate ramp and door poses.** Pack v1 carries only the closed and open endpoints, and the gate compares at
-  those. Sampling mid-stroke needs keyed motion in the pack, which is a format change.
-- **Gangway ground stop** (WP-G1). It is not in the pack; the canonical rule needs it from pack data.
-- **Golem landing gear and weapon racks** (above).
-- **18 of the C2's 46 apertures have no open endpoint.** Both sides keep them at rest, so the gate compares them only
-  closed.
-- **An RPC route.** The Unreal half is an editor automation test, not a `/sim` route.
+- **Intermediate ramp and door poses.** Pack v1 carries the endpoints only; mid-stroke needs keyed motion, which is a
+  format change.
+- **Gangway ground stop** (WP-G1). The canonical rule needs it from pack data.
+- **The closed (retracted) landing gear in Unreal.** It is never posed, so its probes are uncovered.
+- **17 C2 apertures without an Unreal door, and six Unreal doors without a pack aperture.** Both are uncovered.
+- **Grazing-ray normals** (the Golem case above).
+- **An RPC route.** The Unreal half is an editor automation test.
 - **Packaged builds.** Packaging happens only at the owner's request.
 
 ## Commands
@@ -150,8 +198,8 @@ and a landing surface, so this does not block it, but it is the first follow-up.
 ```powershell
 UnrealEditor-Cmd game/UnrealCitizen.uproject -run=SCPrepare -Scenario=c2_hangar -AllowCommandletRendering -unattended
 UnrealEditor-Cmd game/UnrealCitizen.uproject -run=SCPrepare -Scenario=golem_showcase -AllowCommandletRendering -unattended
-powershell -ExecutionPolicy Bypass -File scripts/contact_gate.ps1 -Scenario c2_hangar -OutDir out/n6/gate-c2-final
-powershell -ExecutionPolicy Bypass -File scripts/contact_gate.ps1 -Scenario golem_showcase -OutDir out/n6/gate-golem-final
+powershell -ExecutionPolicy Bypass -File scripts/contact_gate.ps1 -Scenario c2_hangar -OutDir out/n6/gate-c2-final2
+powershell -ExecutionPolicy Bypass -File scripts/contact_gate.ps1 -Scenario golem_showcase -OutDir out/n6/gate-golem-final2
 powershell -ExecutionPolicy Bypass -File scripts/check_determinism.ps1     # PASS 8 cases 22 ticks, Windows = Arch
 powershell -ExecutionPolicy Bypass -File game/scripts/sim-tests.ps1 -Runs 1 -Filter "SCBridge.Scenario+UnrealCitizen.Contact"
 cargo test --locked -p uc-pack -p uc-rules -p uc-conformance -p uc-bot

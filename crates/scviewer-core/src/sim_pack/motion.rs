@@ -18,22 +18,32 @@ pub(super) fn clip<'a>(clips: &'a [J], owner: &str, tag: &str) -> Option<&'a J> 
         })
         .min_by_key(|c| c["name"].as_str())
 }
-/// The first clip (by name) with a fragment named `fragment` that carries `tag` among its fragment tags, whatever its
-/// owner: a vehicle-wide clip binds its bones by name across the root and its items (the landing gear).
-pub(super) fn fragment_clip<'a>(clips: &'a [J], fragment: &str, tag: &str) -> Option<&'a J> {
-    clips
-        .iter()
-        .filter(|c| {
-            arr(&c["fragments"]).iter().any(|f| {
-                f["fragment"]
-                    .as_str()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(fragment))
-                    && arr(&f["frag_tags"])
-                        .iter()
-                        .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(tag)))
-            })
-        })
-        .min_by_key(|c| c["name"].as_str().or(c["id"].as_str()))
+/// A clip's name (`name`, else `id`).
+pub(super) fn name(c: &J) -> Option<&str> {
+    c["name"].as_str().or(c["id"].as_str())
+}
+/// The names, in first-appearance order, of the clips with a fragment named `fragment` that carries `tag` among its
+/// fragment tags, whatever their owner. The importer merges the clips of one name (`FSCImportedClip`), so a name
+/// selected here takes every entry of that name: a vehicle-wide clip binds its bones by name across the root and its
+/// items (the landing gear).
+pub(super) fn fragment_names(clips: &[J], fragment: &str, tag: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for c in clips {
+        let tagged = arr(&c["fragments"]).iter().any(|f| {
+            f["fragment"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(fragment))
+                && arr(&f["frag_tags"])
+                    .iter()
+                    .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case(tag)))
+        });
+        if let Some(n) = name(c).filter(|_| tagged)
+            && !out.iter().any(|o| o == n)
+        {
+            out.push(n.to_owned());
+        }
+    }
+    out
 }
 /// Channels by exact source node name: the game binds a bone by the CRC of its case-sensitive name
 /// (`FSCClipSampling::BoneHash`), so "body" never receives "Body". A name may carry one variant per source skeleton.

@@ -133,6 +133,8 @@ pub struct ApertureRef {
     pub id: String,
     pub name: String,
     pub center_mm: Option<Point>,
+    /// The centre of its collision at the open endpoint (the closed collision where an object has no open endpoint).
+    pub open_center_mm: Option<Point>,
     pub initial_open: Option<bool>,
     pub resolved: bool,
     /// The tag that opens it (a clip-driven aperture without a door, such as the landing gear, is posed by it).
@@ -258,16 +260,26 @@ fn bounds(tris: impl Iterator<Item = Triangle>) -> Option<([i64; 3], [i64; 3])> 
     }
     any.then_some((lo, hi))
 }
-fn aperture_triangles(pack: &Pack, index: usize) -> impl Iterator<Item = Triangle> + '_ {
+/// An aperture's moving objects: those whose open geometry differs from their closed geometry. Static parts carry the
+/// aperture's index only by riding its frame (the landing gear's root keys reach most of a ship); an aperture with no
+/// moving object (no open endpoint) keeps all its objects.
+fn moving(pack: &Pack, index: usize) -> impl Iterator<Item = &uc_pack::Object> + '_ {
+    let own = move |o: &&uc_pack::Object| o.aperture == Some(index as u32);
+    let moves = |o: &&uc_pack::Object| o.open_triangles.as_ref().is_some_and(|t| *t != o.triangles);
+    let any = pack.objects.iter().filter(own).any(|o| moves(&o));
     pack.objects
         .iter()
-        .filter(move |o| o.aperture == Some(index as u32))
-        .flat_map(|o| {
-            o.triangles
-                .iter()
-                .chain(o.open_triangles.iter().flatten())
-                .copied()
-        })
+        .filter(own)
+        .filter(move |o| !any || moves(o))
+}
+/// The closed and open triangles of an aperture's moving objects (`moving`).
+fn aperture_triangles(pack: &Pack, index: usize) -> impl Iterator<Item = Triangle> + '_ {
+    moving(pack, index).flat_map(|o| {
+        o.triangles
+            .iter()
+            .chain(o.open_triangles.iter().flatten())
+            .copied()
+    })
 }
 
 struct Builder {
@@ -478,9 +490,7 @@ fn vehicle(b: &mut Builder, ship: &Pack) -> Result<(), String> {
     }
     // The aperture with the largest walkable open surface (a ramp): its deck at both endpoints, and a walk across it.
     let walkable = |i: usize| -> i128 {
-        ship.objects
-            .iter()
-            .filter(|o| o.aperture == Some(i as u32))
+        moving(ship, i)
             .flat_map(|o| o.open_triangles.iter().flatten())
             .map(|t| {
                 let n = cross(t);
@@ -737,6 +747,19 @@ pub fn script(ship: &Pack, sid: Digest, station: &Pack, eid: Digest) -> Result<S
                     name: id.rsplit(':').next().unwrap_or_default().to_owned(),
                     center_mm: closed
                         .map(|(lo, hi)| p(std::array::from_fn(|k| (lo[k] + hi[k]) / 2))),
+                    open_center_mm: bounds(
+                        pack.objects
+                            .iter()
+                            .filter(|o| o.aperture == Some(i as u32))
+                            .flat_map(|o| {
+                                o.open_triangles
+                                    .as_ref()
+                                    .unwrap_or(&o.triangles)
+                                    .iter()
+                                    .copied()
+                            }),
+                    )
+                    .map(|(lo, hi)| p(std::array::from_fn(|k| (lo[k] + hi[k]) / 2))),
                     initial_open: pack.apertures[i].initial_open,
                     open_tag: pack.apertures[i].open_tag.clone(),
                     resolved: pack
@@ -885,6 +908,18 @@ pub struct UnrealOutcome {
     pub hit: Option<UnrealHit>,
     #[serde(default)]
     pub in_grid: Option<bool>,
+    /// Apertures of the frame that Unreal could not pose to this query's state.
+    #[serde(default)]
+    pub unposed: Vec<String>,
+}
+/// A door Unreal has with no aperture in the pack: its own collision box (frame mm). Queries meeting it are uncovered.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Unmatched {
+    pub frame: Frame,
+    #[serde(default)]
+    pub entity: String,
+    pub lo_mm: [f64; 3],
+    pub hi_mm: [f64; 3],
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct Unposed {
@@ -896,6 +931,15 @@ pub struct Unreal {
     pub outcomes: Vec<UnrealOutcome>,
     #[serde(default)]
     pub unposed: Vec<Unposed>,
+    #[serde(default)]
+    pub unmatched: Vec<Unmatched>,
+    /// The run identity: the script's pack digests as Unreal read them, and the run's id.
+    #[serde(default)]
+    pub vehicle_digest: String,
+    #[serde(default)]
+    pub environment_digest: String,
+    #[serde(default)]
+    pub run: String,
 }
 
 fn v3(p: Point) -> [f64; 3] {
@@ -1087,20 +1131,12 @@ fn ties(pack: &Pack, q: &Query, best: i64, faces: bool) -> Vec<(usize, Point)> {
     }
     out
 }
-/// The rules decide differently for inputs within the tolerance: the shape grown or shrunk by it, or the probe moved
-/// by it across or along its travel.
-fn boundary(pack: &Pack, q: &Query, blocked: bool) -> bool {
+/// The perturbations of the boundary rule: the shape grown or shrunk by the tolerance, the end moved by it along the
+/// travel, the probe moved by it across the travel. Each is named for the report.
+fn perturbations(q: &Query) -> Vec<(String, ShapeSpec, Point, Point)> {
     let t = TOLERANCE_MM;
     let travel = [0, 1, 2].map(|k| i64::from(q.end[k]) - i64::from(q.start[k]));
     let major = (0..3).max_by_key(|&k| travel[k].abs()).unwrap();
-    let mut moves: Vec<[i64; 3]> = vec![];
-    for k in (0..3).filter(|&k| k != major) {
-        for s in [-t, t] {
-            let mut m = [0; 3];
-            m[k] = s;
-            moves.push(m);
-        }
-    }
     let shift = |p: Point, m: [i64; 3]| std::array::from_fn(|k| clamp(i64::from(p[k]) + m[k]));
     let along = |s: i64| {
         let l = (travel.iter().map(|v| (v * v) as f64).sum::<f64>())
@@ -1108,18 +1144,95 @@ fn boundary(pack: &Pack, q: &Query, blocked: bool) -> bool {
             .max(1.);
         travel.map(|v| (v as f64 * s as f64 / l).round() as i64)
     };
-    let mut trials: Vec<(ShapeSpec, Point, Point)> = vec![
-        (q.shape.offset(t), q.start, q.end),
-        (q.shape.offset(-t), q.start, q.end),
-        (q.shape, q.start, shift(q.end, along(t))),
-        (q.shape, q.start, shift(q.end, along(-t))),
+    let mut out = vec![
+        (format!("grown {t} mm"), q.shape.offset(t), q.start, q.end),
+        (format!("shrunk {t} mm"), q.shape.offset(-t), q.start, q.end),
+        (
+            format!("end +{t} mm"),
+            q.shape,
+            q.start,
+            shift(q.end, along(t)),
+        ),
+        (
+            format!("end -{t} mm"),
+            q.shape,
+            q.start,
+            shift(q.end, along(-t)),
+        ),
     ];
-    for m in moves {
-        trials.push((q.shape, shift(q.start, m), shift(q.end, m)));
+    for k in (0..3).filter(|&k| k != major) {
+        for s in [-t, t] {
+            let mut m = [0; 3];
+            m[k] = s;
+            out.push((
+                format!("moved {s:+} mm on {}", ["x", "y", "z"][k]),
+                q.shape,
+                shift(q.start, m),
+                shift(q.end, m),
+            ));
+        }
     }
-    trials
-        .into_iter()
-        .any(|(shape, s, e)| first(pack, q, shape, s, e).is_some() != blocked)
+    out
+}
+/// A rules contact agrees with Unreal's: its object has a face within the tolerance of Unreal's contact point, its
+/// separation from Unreal's contact along its normal is within the tolerance plus `offset_mm` (how far the perturbation
+/// itself moves the contact), and, away from zero travel, its normal is within the face's limit. The reason when not.
+fn agrees(pack: &Pack, q: &Query, h: &Hit, uh: &UnrealHit, offset_mm: f64) -> Result<(), String> {
+    if !objects_near(pack, q, uh.impact_mm).contains(&h.object) {
+        return Err(format!(
+            "{} has no face at Unreal's contact point",
+            pack.objects[h.object].id
+        ));
+    }
+    let dir = unit(sub(v3(q.end), v3(q.start)));
+    let n = unit(v3(h.normal_ppm));
+    let initial = h.distance_mm == 0 || uh.start_penetrating || uh.distance_mm < 0.5;
+    let raw = (h.distance_mm as f64 - uh.distance_mm).abs();
+    let separation = raw * if initial { 1. } else { dot(n, dir).abs() };
+    if separation > TOLERANCE_MM as f64 + offset_mm {
+        return Err(format!(
+            "separation {separation:.2} mm from Unreal's contact"
+        ));
+    }
+    if !initial {
+        let st = states(pack, &q.open);
+        let limit = normal_limit(&object_triangles(pack, h.object, &st)[h.triangle]);
+        let angle = angle_deg(uh.normal, n);
+        if angle > limit {
+            return Err(format!("normal {angle:.2}° from Unreal's"));
+        }
+    }
+    Ok(())
+}
+fn describe(pack: &Pack, hit: &Option<Hit>) -> String {
+    hit.map(|h| {
+        format!(
+            "{} at {} mm normal_ppm={:?}",
+            pack.objects[h.object].id, h.distance_mm, h.normal_ppm
+        )
+    })
+    .unwrap_or_else(|| "no contact".into())
+}
+/// The boundary rule with its witness. A discrete difference is a boundary case only if a perturbation within the
+/// tolerance makes the rules' first contact what Unreal reports: no contact where Unreal missed, or a contact that
+/// agrees with Unreal's object, contact point, distance and normal (`agrees`) where Unreal hit. Returns the witness
+/// (the perturbation and its contact) or, when none exists, the closest attempt's reasons.
+fn witness(pack: &Pack, q: &Query, unreal: Option<&UnrealHit>) -> Result<String, String> {
+    let mut reasons = vec![];
+    for (name, shape, s, e) in perturbations(q) {
+        let hit = first(pack, q, shape, s, e);
+        let offset = TOLERANCE_MM as f64; // every perturbation moves the probe's surface by at most the tolerance
+        match (unreal, &hit) {
+            (None, None) => return Ok(format!("witness: {name} -> no contact")),
+            (Some(uh), Some(h)) => match agrees(pack, q, h, uh, offset) {
+                Ok(()) => return Ok(format!("witness: {name} -> {}", describe(pack, &hit))),
+                Err(why) => reasons.push(format!("{name}: {why}")),
+            },
+            (None, Some(_)) => reasons.push(format!("{name}: {}", describe(pack, &hit))),
+            (Some(_), None) => reasons.push(format!("{name}: no contact")),
+        }
+    }
+    Err(format!("no witness ({})", reasons.join("; ")))
 }
 fn grid_boundary(pack: &Pack, q: &Query, inside: bool) -> bool {
     let half = match q.shape {
@@ -1212,6 +1325,7 @@ pub fn compare(
     let mut lines = vec![];
     let mut tally: BTreeMap<Frame, Tally> = BTreeMap::new();
     let mut boundary_ids = BTreeSet::new();
+    let mut uncovered_by: BTreeMap<String, usize> = BTreeMap::new();
     let mut ue_support: BTreeMap<&str, Option<[f64; 3]>> = BTreeMap::new();
     for (q, r) in script.queries.iter().zip(&rules.outcomes) {
         if q.id != r.id {
@@ -1226,11 +1340,29 @@ pub fn compare(
         let ext = q.shape.extent();
         let qlo: [i64; 3] = std::array::from_fn(|k| i64::from(q.start[k].min(q.end[k])) - ext[k]);
         let qhi: [i64; 3] = std::array::from_fn(|k| i64::from(q.start[k].max(q.end[k])) + ext[k]);
+        // Per query too: the apertures its group could not pose to the query's state (no door, not reached, still
+        // mismatched after the retries).
+        let meets = |frame: Frame, aperture: &str| {
+            let pack = pack_of(frame, ship, station);
+            pack.apertures
+                .iter()
+                .position(|a| a.id == aperture)
+                .and_then(|i| bounds(aperture_triangles(pack, i)))
+                .is_some_and(|(lo, hi)| (0..3).all(|k| lo[k] <= qhi[k] && hi[k] >= qlo[k]))
+        };
         if unposed
             .iter()
             .any(|(f, lo, hi)| *f == q.frame && (0..3).all(|k| lo[k] <= qhi[k] && hi[k] >= qlo[k]))
+            || u.unposed.iter().any(|a| meets(q.frame, a))
+            || unreal.unmatched.iter().any(|m| {
+                m.frame == q.frame
+                    && (0..3).all(|k| m.lo_mm[k] <= qhi[k] as f64 && m.hi_mm[k] >= qlo[k] as f64)
+            })
         {
             t.uncovered += 1;
+            for a in u.unposed.iter().filter(|a| meets(q.frame, a)) {
+                *uncovered_by.entry(a.clone()).or_default() += 1;
+            }
             continue;
         }
         t.compared += 1;
@@ -1252,7 +1384,6 @@ pub fn compare(
         match (&r.hit, &u.hit) {
             (None, None) => t.both_miss += 1,
             (Some(_), None) | (None, Some(_)) => {
-                let blocked = r.hit.is_some();
                 let what = match (&r.hit, &u.hit) {
                     (Some(h), _) => format!(
                         "rules hit {} at {} mm, Unreal missed",
@@ -1269,13 +1400,16 @@ pub fn compare(
                     ),
                     _ => unreachable!(),
                 };
-                if boundary(pack, q, blocked) {
-                    t.boundary += 1;
-                    boundary_ids.insert(q.id.clone());
-                    lines.push(format!("BOUNDARY {} {what}", q.id));
-                } else {
-                    t.discrete += 1;
-                    lines.push(format!("DISAGREE {} {what}", q.id));
+                match witness(pack, q, u.hit.as_ref()) {
+                    Ok(w) => {
+                        t.boundary += 1;
+                        boundary_ids.insert(q.id.clone());
+                        lines.push(format!("BOUNDARY {} {what}; {w}", q.id));
+                    }
+                    Err(why) => {
+                        t.discrete += 1;
+                        lines.push(format!("DISAGREE {} {what}; {why}", q.id));
+                    }
                 }
             }
             (Some(rh), Some(uh)) => {
@@ -1300,57 +1434,30 @@ pub fn compare(
                     hit
                 };
                 if !same {
-                    // A graze: the earlier of the two contacts exists only within the tolerance band (the rules' object
-                    // no longer hit by the shape shrunk 2 mm, or Unreal's object reached at its distance only by the shape
-                    // grown 2 mm). Added after the first run; see the record's "Tolerance amendments".
-                    let st = states(pack, &q.open);
-                    let alone = |i: usize, shape: ShapeSpec| {
-                        let mut one = single(pack, i);
-                        let open = pack.objects[i]
-                            .aperture
-                            .and_then(|a| aperture_open(pack, a as usize, &st))
-                            == Some(true);
-                        let s = if one.apertures.is_empty() {
-                            vec![]
-                        } else {
-                            vec![open]
-                        };
-                        one.objects[0].layer = Layer::Deck;
-                        sweep(&one, Layer::Deck, shape.shape(), q.start, q.end, &s)
-                    };
-                    let graze = if (rh.distance_mm as f64) < uh.distance_mm {
-                        alone(rh.object, q.shape.offset(-TOLERANCE_MM)).is_none()
-                    } else {
-                        let dir = unit(sub(v3(q.end), v3(q.start)));
-                        let wanted = layers(pack, q);
-                        (0..pack.objects.len()).any(|i| {
-                            wanted(pack.objects[i].layer)
-                                && alone(i, q.shape.offset(TOLERANCE_MM)).is_some_and(|h| {
-                                    (h.distance_mm as f64 - uh.distance_mm).abs()
-                                        * dot(unit(v3(h.normal_ppm)), dir).abs()
-                                        <= TOLERANCE_MM as f64
-                                })
-                        })
-                    };
-                    if graze {
-                        t.boundary += 1;
-                        boundary_ids.insert(q.id.clone());
-                        lines.push(format!(
-                            "BOUNDARY {} graze rules={} at {} mm, unreal={} at {:.2} mm",
-                            q.id, rh.object_id, rh.distance_mm, uh.component, uh.distance_mm
-                        ));
-                        continue;
-                    }
-                    t.discrete += 1;
-                    lines.push(format!(
-                        "DISAGREE {} object rules={} unreal={} (near {:?}) d_rules={} d_unreal={:.2}",
-                        q.id,
+                    // A graze: the earlier of the two contacts exists only within the tolerance band. It is a boundary
+                    // case only with a witness: a perturbation whose first contact is Unreal's (object at Unreal's
+                    // contact point, distance and normal), so a graze cannot hide a second, unrelated difference.
+                    let what = format!(
+                        "object rules={} at {} mm, unreal={} at {:.2} mm (near {:?})",
                         rh.object_id,
-                        uh.component,
-                        near.iter().map(|&i| pack.objects[i].id.as_str()).collect::<Vec<_>>(),
                         rh.distance_mm,
-                        uh.distance_mm
-                    ));
+                        uh.component,
+                        uh.distance_mm,
+                        near.iter()
+                            .map(|&i| pack.objects[i].id.as_str())
+                            .collect::<Vec<_>>()
+                    );
+                    match witness(pack, q, Some(uh)) {
+                        Ok(w) => {
+                            t.boundary += 1;
+                            boundary_ids.insert(q.id.clone());
+                            lines.push(format!("BOUNDARY {} graze {what}; {w}", q.id));
+                        }
+                        Err(why) => {
+                            t.discrete += 1;
+                            lines.push(format!("DISAGREE {} {what}; {why}", q.id));
+                        }
+                    }
                     continue;
                 }
                 // Geometric statistics over the hits that agree on the object (graze and boundary cases are listed above).
@@ -1383,9 +1490,15 @@ pub fn compare(
                     }
                     t.angle.push(angle);
                     if angle > limit {
+                        // Reported with the perturbation evidence (informational: it does not change the count).
+                        let evidence = witness(pack, q, Some(uh)).unwrap_or_else(|why| why);
                         bad.push(format!(
-                            "normal {angle:.2}° rules={:?} unreal=[{:.4}, {:.4}, {:.4}]",
-                            rh.normal_ppm, uh.normal[0], uh.normal[1], uh.normal[2]
+                            "normal {angle:.2}° rules={:?} unreal=[{:.4}, {:.4}, {:.4}] incidence={:.2}°; {evidence}",
+                            rh.normal_ppm,
+                            uh.normal[0],
+                            uh.normal[1],
+                            uh.normal[2],
+                            90. - angle_deg(rn, dir).min(180. - angle_deg(rn, dir))
                         ));
                     }
                 }
@@ -1467,6 +1580,23 @@ pub fn compare(
         ));
     }
     summary.push(if pass { "PASS".into() } else { "FAIL".into() });
+    for u in &unreal.unposed {
+        summary.push(format!(
+            "UNPOSED {:?} {} (every group)",
+            u.frame, u.aperture
+        ));
+    }
+    for m in &unreal.unmatched {
+        summary.push(format!(
+            "UNMATCHED {:?} door {} (no aperture in the pack: its region is uncovered)",
+            m.frame, m.entity
+        ));
+    }
+    for (aperture, n) in &uncovered_by {
+        summary.push(format!(
+            "UNCOVERED {aperture} queries={n} (not posed in their group)"
+        ));
+    }
     summary.extend(lines);
     Ok((summary.join("\n"), pass))
 }
@@ -1540,6 +1670,15 @@ pub fn compare_files(
     let u: Unreal =
         serde_json::from_slice(&std::fs::read(unreal).map_err(|e| format!("{unreal}: {e}"))?)
             .map_err(|e| format!("{unreal}: {e}"))?;
+    // The Unreal outcomes must answer this script: the packs it names, as Unreal read them.
+    if u.vehicle_digest != r.script.vehicle.digest
+        || u.environment_digest != r.script.environment.digest
+    {
+        return Err(format!(
+            "the Unreal outcomes answer another script (vehicle {}, environment {})",
+            u.vehicle_digest, u.environment_digest
+        ));
+    }
     compare(&ship, &station, &r, &u)
 }
 
@@ -1589,12 +1728,17 @@ mod tests {
                     id: q.id.clone(),
                     hit,
                     in_grid: r.in_grid,
+                    unposed: vec![],
                 }
             })
             .collect();
         Unreal {
             outcomes,
             unposed: vec![],
+            unmatched: vec![],
+            vehicle_digest: rules.script.vehicle.digest.clone(),
+            environment_digest: rules.script.environment.digest.clone(),
+            run: "test".into(),
         }
     }
     #[test]
@@ -1645,6 +1789,192 @@ mod tests {
     }
     fn unreal_index(rules: &Rules, id: &str) -> usize {
         rules.outcomes.iter().position(|o| o.id == id).unwrap()
+    }
+    /// A capsule (radius 100 mm) along +X past a plate 99 mm to its side (x 500..700) towards a wall at x = 1500.
+    fn graze_case(plate_y: i32, end_x: i32) -> (Pack, Rules) {
+        let rect = |a: Point, b: Point, c: Point, d: Point| vec![[a, b, c], [a, c, d]];
+        let object = |id: &str, triangles| uc_pack::Object {
+            id: id.into(),
+            layer: Layer::Deck,
+            triangles,
+            aperture: None,
+            open_triangles: None,
+        };
+        let pack = Pack {
+            frame: "graze".into(),
+            objects: vec![
+                object(
+                    "plate",
+                    rect(
+                        [500, plate_y, -500],
+                        [700, plate_y, -500],
+                        [700, plate_y, 500],
+                        [500, plate_y, 500],
+                    ),
+                ),
+                object(
+                    "wall",
+                    rect(
+                        [1500, -500, -500],
+                        [1500, 500, -500],
+                        [1500, 500, 500],
+                        [1500, -500, 500],
+                    ),
+                ),
+            ],
+            apertures: vec![],
+            poses: vec![],
+            supports: vec![],
+        };
+        let (pack, digest) = Pack::decode(&pack.encode().unwrap()).unwrap();
+        let script = Script {
+            version: VERSION.into(),
+            tolerance_mm: TOLERANCE_MM,
+            normal_deg: NORMAL_DEG,
+            vehicle: Source {
+                frame: pack.frame.clone(),
+                digest: digest.to_hex().to_string(),
+            },
+            environment: Source {
+                frame: pack.frame.clone(),
+                digest: digest.to_hex().to_string(),
+            },
+            apertures: BTreeMap::new(),
+            queries: vec![Query {
+                id: "graze".into(),
+                frame: Frame::Vehicle,
+                set: Set::Deck,
+                shape: ShapeSpec::Capsule {
+                    radius: 100,
+                    half_segment: 0,
+                },
+                start: [0, 0, 0],
+                end: [end_x, 0, 0],
+                open: vec![],
+            }],
+            decisions: vec![],
+        };
+        let rules = evaluate(&pack, &pack, script);
+        (pack, rules)
+    }
+    fn unreal(rules: &Rules, hit: Option<UnrealHit>) -> Unreal {
+        Unreal {
+            outcomes: vec![UnrealOutcome {
+                id: "graze".into(),
+                hit,
+                in_grid: None,
+                unposed: vec![],
+            }],
+            unposed: vec![],
+            unmatched: vec![],
+            vehicle_digest: rules.script.vehicle.digest.clone(),
+            environment_digest: rules.script.environment.digest.clone(),
+            run: "test".into(),
+        }
+    }
+    fn wall_hit(distance_mm: f64, impact_mm: [f64; 3]) -> Option<UnrealHit> {
+        Some(UnrealHit {
+            distance_mm,
+            normal: [-1., 0., 0.],
+            impact_mm,
+            start_penetrating: false,
+            component: "wall".into(),
+        })
+    }
+    #[test]
+    fn a_graze_with_unreals_later_contact_as_its_witness_is_a_boundary_case() {
+        let (pack, rules) = graze_case(99, 2000);
+        // The rules graze the plate (99 mm < 100 mm); shrunk by 2 mm the capsule reaches the wall at 1402 mm.
+        assert_eq!(rules.outcomes[0].hit.as_ref().unwrap().object_id, "plate");
+        let (report, pass) = compare(
+            &pack,
+            &pack,
+            &rules,
+            &unreal(&rules, wall_hit(1400., [1500., 0., 0.])),
+        )
+        .unwrap();
+        assert!(
+            pass && report.contains("BOUNDARY graze")
+                && report.contains("witness: shrunk 2 mm -> wall at 1402 mm"),
+            "{report}"
+        );
+    }
+    #[test]
+    fn a_graze_followed_by_a_wrong_later_contact_is_a_disagreement() {
+        let (pack, rules) = graze_case(99, 2000);
+        // The same graze, but Unreal's later contact is 60 mm late on the wall, or on no pack face at all.
+        for hit in [
+            wall_hit(1460., [1500., 0., 0.]),
+            wall_hit(1400., [1500., 0., 900.]),
+        ] {
+            let (report, pass) = compare(&pack, &pack, &rules, &unreal(&rules, hit)).unwrap();
+            assert!(
+                !pass && report.contains("DISAGREE graze") && report.contains("no witness"),
+                "{report}"
+            );
+        }
+    }
+    #[test]
+    fn a_hit_miss_flip_must_reach_unreals_contact_point() {
+        // The rules miss a plate 101 mm to the side (grown by 2 mm they touch it) and stop before the wall.
+        let (pack, rules) = graze_case(101, 1000);
+        assert!(rules.outcomes[0].hit.is_none());
+        // Unreal touches the plate's near edge (its face 1.5 mm closer): the normal points from that edge to the axis.
+        let plate = |distance_mm, impact_mm| {
+            Some(UnrealHit {
+                distance_mm,
+                normal: [-0.0998, -0.995, 0.],
+                impact_mm,
+                start_penetrating: false,
+                component: "plate".into(),
+            })
+        };
+        let (report, pass) = compare(
+            &pack,
+            &pack,
+            &rules,
+            &unreal(&rules, plate(490., [500., 99.5, 0.])),
+        )
+        .unwrap();
+        assert!(
+            pass && report.contains("witness: grown 2 mm -> plate"),
+            "{report}"
+        );
+        // A contact elsewhere along the sweep is not that flip.
+        let (report, pass) = compare(
+            &pack,
+            &pack,
+            &rules,
+            &unreal(&rules, plate(900., [900., 99.5, 0.])),
+        )
+        .unwrap();
+        assert!(!pass && report.contains("DISAGREE graze"), "{report}");
+    }
+    #[test]
+    fn unreal_outcomes_for_another_script_are_refused() {
+        let (pack, rules) = graze_case(99, 2000);
+        let dir = tempfile_dir();
+        let write = |name: &str, bytes: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let packf = write("p.ucpack", &pack.encode().unwrap());
+        let rulesf = write("r.json", serde_json::to_string(&rules).unwrap().as_bytes());
+        let mut u = unreal(&rules, wall_hit(1400., [1500., 0., 0.]));
+        u.vehicle_digest = "0".repeat(64);
+        let text = format!(
+            "{{\"outcomes\":[],\"vehicle_digest\":\"{}\",\"environment_digest\":\"{}\"}}",
+            u.vehicle_digest, u.environment_digest
+        );
+        let unrealf = write("u.json", text.as_bytes());
+        let err = compare_files(&packf, &packf, &rulesf, &unrealf).unwrap_err();
+        assert!(err.contains("another script"), "{err}");
+    }
+    fn tempfile_dir() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("uc-gate-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
     }
     #[test]
     fn a_missed_face_is_a_discrete_disagreement() {

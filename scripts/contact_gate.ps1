@@ -4,7 +4,7 @@
 #      a pack with one byte flipped must be rejected on both;
 #   3. (unless -RulesOnly) the same script through Unreal collision on the prepared levels (UnrealCitizen.Contact.Gate in the
 #      editor, one PIE client) and the comparison under the registered tolerances (viewer/verification/WP-N6.md).
-# Output goes to <OutDir> (default out/n6/gate-<scenario>-<stamp>).
+# Output goes to <OutDir> (default out/n6/gate-<scenario>-<stamp>), which must not exist yet or be empty.
 #   powershell -ExecutionPolicy Bypass -File scripts/contact_gate.ps1 [-Scenario c2_hangar] [-RulesOnly]
 [CmdletBinding()]
 param([string]$Scenario = 'c2_hangar', [string]$OutDir = '', [switch]$RulesOnly,
@@ -14,6 +14,8 @@ $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $OutDir) { $OutDir = "$root\out\n6\gate-$Scenario-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 $OutDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutDir))
+# A fresh directory per run: outcomes of an earlier run are never compared.
+if (Test-Path $OutDir) { if (Get-ChildItem -Force $OutDir | Select-Object -First 1) { throw "$OutDir exists and is not empty: give a new -OutDir" } }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
@@ -92,9 +94,23 @@ try {
     # sim-tests.ps1 takes its output directory relative to the working directory (the repository root).
     if (-not $OutDir.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) { throw "-OutDir must lie under $root" }
     $editorDir = "$OutDir\editor".Substring($root.Length + 1)
+    # The run's identity: Unreal writes it back with the script's pack digests; only this run's outcomes are compared.
+    $run = [guid]::NewGuid().ToString('N')
+    if (Test-Path $unreal) { throw "$unreal exists before the run" }
+    $launched = Get-Date
     & powershell -ExecutionPolicy Bypass -File "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Contact.Gate -OutDir $editorDir -Engine $Engine `
-        -Extra "-Scenario=$Scenario -UCContactRules=$linuxRules -UCContactOut=$unreal" | Out-Host
+        -Extra "-Scenario=$Scenario -UCContactRules=$linuxRules -UCContactOut=$unreal -UCContactRun=$run" | Out-Host
+    $testExit = $LASTEXITCODE
+    if ($testExit -ne 0) { throw "the editor test run failed (exit $testExit, see $OutDir\editor)" }
     if (-not (Test-Path $unreal)) { throw "the editor wrote no Unreal outcomes (see $OutDir\editor)" }
+    if ((Get-Item $unreal).LastWriteTime -lt $launched) { throw "$unreal predates this run" }
+    $identity = Get-Content $unreal -Raw | ConvertFrom-Json
+    if ($identity.run -ne $run -or $identity.vehicle_digest -ne $record.vehicle_pack_digest -or
+        $identity.environment_digest -ne $record.environment_pack_digest) {
+        throw "the Unreal outcomes are not this run's (run $($identity.run), packs $($identity.vehicle_digest) / $($identity.environment_digest))"
+    }
+    "unreal run=$run vehicle=$($identity.vehicle_digest) environment=$($identity.environment_digest) worst_endpoint_cm=$($identity.worst_endpoint_cm)" |
+        Tee-Object -FilePath "$OutDir\packs.txt" -Append
     $report = & $bot --contact-compare $vehicle $environment $linuxRules $unreal
     $exit = $LASTEXITCODE
     $report | Set-Content -Encoding utf8 "$OutDir\compare.txt"
