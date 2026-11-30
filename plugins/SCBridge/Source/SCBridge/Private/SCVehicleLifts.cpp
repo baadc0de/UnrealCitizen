@@ -472,7 +472,8 @@ FSCLiftHost::ELeg ASCVehicle::SweepLiftLeg(int32 LiftIndex, int32 From, int32 To
         Seen.Add(Rig);
         const FVector Origin = Frame.InverseTransformPosition(Rig->GetComponentLocation());
         if (!Path.IsInside(Origin) || Here.IsInside(Origin)) continue;
-        if (IsRigPlaying(Rig)) { Result = FSCLiftHost::ELeg::Wait; OutBy = Rig->OwnerEntity; continue; }
+        // Moving, or its fenced open still waiting for the grant (WP-N5b: the gateway's open is a door write): waited for.
+        if (IsRigPlaying(Rig) || IsDoorGrantPending(DoorForRig(Rig))) { Result = FSCLiftHost::ELeg::Wait; OutBy = Rig->OwnerEntity; continue; }
         if (IsRigOpen(Rig)) continue;
         OutBy = FString::Printf(TEXT("%s (closed) at %s"), *Rig->OwnerEntity, *Origin.ToCompactString());
         return FSCLiftHost::ELeg::Blocked;
@@ -615,7 +616,10 @@ void SCVehicleLifts::BindLift(ASCVehicle* V, FSCLift& Lift)
     TWeakObjectPtr<ASCVehicle> Weak = V;
     Lift.Host.PlayDoor = [Weak](USCRigComponent* Rig, bool bOpen, float Speed) { return Weak.IsValid() && Weak->PlayDoorRig(Rig, bOpen, Speed); };
     Lift.Host.IsDoorOpen = [Weak](const USCRigComponent* Rig) { return Weak.IsValid() && Weak->IsRigOpen(Rig); };
-    Lift.Host.IsDoorMoving = [Weak](const USCRigComponent* Rig) { return Weak.IsValid() && Weak->IsRigPlaying(Rig); };
+    // A door whose fenced write is still waiting for its grant counts as moving (WP-N5b): the lift waits for it.
+    Lift.Host.IsDoorMoving = [Weak](const USCRigComponent* Rig) {
+        return Weak.IsValid() && (Weak->IsRigPlaying(Rig) || Weak->IsDoorGrantPending(Weak->DoorForRig(Rig)));
+    };
     const int32 LinkInterior = Lift.Interior;
     const int32 LiftId = Lift.Id;
     Lift.Host.Emit = [Weak, LinkInterior, LiftId](const FString& Entity, FName Interaction) {

@@ -474,6 +474,11 @@ bool ASCVehicle::DoorGrantSatisfied(const FDoorGrant& Grant, const FDoorBits& Ba
 
 TOptional<FString> ASCVehicle::EnqueueDoorGrant(int32 Index, FDoorGrant&& Grant)
 {
+    if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig)
+    {
+        for (const TFunction<void(const FString&)>& W : Grant.Waiters) W(TEXT("No such door"));
+        return FString(TEXT("No such door"));
+    }
     // Behind a pending one it waits its turn (the same kind of order as the last queued joins it).
     if (TArray<FDoorGrant>* Queue = DoorGrants.Find(Index))
     {
