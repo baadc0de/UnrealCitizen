@@ -253,7 +253,8 @@ defects (a modular-only call, rooted audio submixes at travel, loads continuing 
 same close. **Open: the Shipping half of Lifetime** (the DLL loads, a clean exit closes the sessions), deferred to the
 next Shipping package: the owner chose one Development package, which is not a waiver of that half. By the rule above
 Phase 0 is not closed while it is open: Phase 1 work packages are planned now and start once the owner waives that half
-or a Shipping package runs it (asked 2026-11-30; `viewer/verification/WP-N1.md`).
+or a Shipping package runs it (asked 2026-11-30; `viewer/verification/WP-N1.md`). The Phase 1 plan, its packages
+WP-F1 … WP-F11 and the owner decisions it needs: `docs/work-packages/WP-F0-phase1-plan.md`.
 
 Phase 0 working rules (owner, 2026-11-29): the Linux side runs under WSL2 (`archlinux` distribution); prep runs freely,
 packaging only on the owner's request; synthetic planet data is acceptable in Phase 0, followed by the planet-data

@@ -1,0 +1,93 @@
+# WP-F0 — Phase 1 plan: single player on the canonical core
+
+Phase 1 of the persistent universe (`docs/04-persistent-universe.md` §6): entity registry by persistent id, typed flight
+data, 6-DOF space flight, pad spawn, quantum leg, atmosphere, landing on one body. **Gate:** station → quantum → land →
+walk out; replay hashes equal on Windows and Linux; data-matched acceleration and top speed.
+
+**Start condition.** Phase 0 is open on the Shipping half of Lifetime (§6). These packages start when the owner waives
+that half or a Shipping package runs it. Until then this plan and the briefs are the only Phase 1 work.
+
+The route and ships are the owner's (§8): the Drake Golem from HUR-L1 Green Glade Station to Lorville on Hurston,
+touching down on Lorville's authored pads with the game-derived coarse elevation map for the approach. The C2 is the
+large-hangar clearance case (§8; the large station hangar and the Lorville XL top hangar, `docs/pu/data-inventory.md`
+"Flight selection": its 94 m axis exceeds the medium exterior pad's 88 m, so approach, door, gear and elevator clearance
+need a swept-geometry test). The Gladius and the C2 also serve the data-match tests.
+
+Each package gets its own brief (`WP-F<n>-<slug>.md`) when it starts, its own branch and PR, and cross-review as usual.
+Every constant a package brings in is settled in the §4 register; game values come from DataCore or the archive, never
+from code.
+
+## Packages
+
+| WP | Goal | Scope | Needs | Register (§4) | Exit check |
+| --- | --- | --- | --- | --- | --- |
+| **F1** Entity registry, ABI v3 | Replace the fixture's two bodies (`uc-rules/src/lib.rs:15`) with a registry keyed by persistent id with generations, a frame tree and full poses; the ABI is one-dimensional today (`ucsim/src/records.rs:107,165`: `delta_vx_mm_s`, `x_mm`) | `uc-protocol`, `uc-core` (executor, quantize), `uc-rules` dispatch skeleton with empty modules for F4–F8, `ucsim` (records, session, checkpoint), `game/…/Sim/`; a read-only content view into `step`; an authoritative create command (closes WP-N5's open item: ad hoc ships have no identity) | — | frame and id widths: adopt; orientation slot reserved for F4 | Corpus re-baselined with many entities, frame changes and checkpoint/restore; `scripts/check_determinism.ps1` equal on both targets; an ABI v2 client is refused before play |
+| **F2** Typed flight data and pack schema | Prep extracts typed flight, aero-surface and quantum-drive records into a versioned flight section of the simulation pack; game code holds no constants. F2 **owns the pack schema, writer and the prep's simulation-pack step**: a new wire version (`docs/pu/simulation-pack.md`) with several vehicle and environment sections and a world section, landed first so F3 and F10 build on it | `crates/scviewer-core/src/flight_data.rs`, `crates/uc-pack/` (format, writer, `flight.rs`), the prep's simulation-pack step (`SCPrepareCommandlet.cpp`) | WP-N3 (`docs/pu/data-inventory.md` §1–2) | — | Pack sections for the Golem, C2 and Gladius: equal digests on both targets; an archive test reproduces N3's tables field by field. **The data-match reference** (decision 4): for each ship, the mode (SCM, boost, afterburner profile), load, the record fields used and the derivation of acceleration and top speed, with the acceptance tolerance, written in F2's brief and approved by the owner before F4 runs; where N3 leaves the active profile or the achievable acceleration open, the brief says which declared rule decides. Every assumption the reference shares with the model is listed with its source record; one without a source makes its rows **provisional** (reported, not gating) until an independent check (the owner's in-game reference capture) confirms it. Each tolerance is justified from the data's own resolution (the lattice quantum, the records' precision, unit uncertainty), not chosen to fit a run |
+| **F3** World pack | Frame chain (star → Hurston → Lorville, star → L1 → Green Glade), body parameters, placed landing areas, quantum destinations, the coarse elevation map; investigates what N3/N7 leave open (Hurston's rotation unit and epoch, the atmospheric pressure unit, gravity outside Green Glade, the Lorville quantum marker and arrival geometry, the full Lorville hangar → city → body placement chain, of which N3 M6 traces only the hangar to its base landing area); what stays unknown becomes a declared model (decision 2) or an owner question | A StarBreaker reader for `LandingArea` / `PlanetAreaEntity` (skipped today, `socpak.rs`; on a `scviewer/<topic>` branch, upstreamed under WP-D1), `crates/uc-pack/src/world.rs` on F2's schema, `scviewer-core` world pack | F2's schema, N3 (M1–M6), WP-N7 (`docs/pu/planet-data.md`) | pack geometry is `i32` per frame (±2,147 km): frame placements need `i64` (Hurston lies ≈ 12.85 million km out) | Equal digests on both targets; Green Glade's pad pose equals N3 M5; the elevation registration reproduces N7's controls (r 0.9631 / 0.9793) |
+| **F4** 6-DOF flight rules | A 6-DOF flight model in `uc-rules`, driven by pilot demand under the `FlightControl` fence (`uc-rules/src/grants.rs`), limits from F2 | `crates/uc-rules/src/flight.rs`; swept fast-approach contact on `contact.rs` | F1, F2 | orientation and angular-rate quanta (new design); the 1 mm/s velocity lattice's docking-creep condition; flight feel at 60 Hz | Docking creep: 1–30 mm/s per axis, rotated, slow reversals, 10 minutes, within one quantum of exact travel and never stalled; acceleration and top speed of all three ships equal F2's references within F2's tolerances (gating rows must pass; provisional rows, such as a Gladius thrust profile N3 could not settle, are reported until confirmed); corpus equal on both targets; µs per entity-tick recorded against §2.4's 3 µs |
+| **F5** Gravity, atmosphere, body frame | Hurston's gravity, spin, atmosphere boundary and drag/lift from the ship's aero surfaces (the flight controller's, extracted by F2); the station hangar's artificial gravity; frame transitions from space into the rotating body frame | `crates/uc-rules/src/environment.rs` | F1, F2 (aero contract), F3 | — | Free fall and terminal speed match the declared laws; a body-fixed pad returns to its pose after one rotation; each frame crossing committed once in the corpus |
+| **F6** Quantum leg | Spool, calibration, acceleration stages, cruise, braking, cooldown; progress along a route identity, not through cells | `crates/uc-rules/src/quantum.rs` | F3, F4 | quantum progress along a route (row 179); the 27-cell neighbourhood stays deferred | Green Glade → Hurston arrival reproducible to the tick; the arrival crossing evented once; no per-cell work in transit |
+| **F7** Pad spawn, departure, approach, touchdown, C2 clearance | The Golem spawned on a Green Glade pad under the Pad grant; departure; approach clear of the coarse elevation map; touchdown in an authored Lorville landing area on the gear support points (`docs/pu/simulation-pack.md`). The C2's swept approach, door, gear and elevator clearance in the large station hangar and the Lorville XL top hangar | `crates/uc-rules/src/landing.rs`; the contact gate (`uc-conformance/src/gate.rs`) extended | F3, F4, F5; F10 (the clearance content) | Contact-gate tolerances kept | `scripts/contact_gate.ps1`: zero disagreements, **with route coverage named**: the queries that cover the Green Glade departure pad and the selected Lorville landing area are listed and counted as covered (the comparison leaves uncovered queries out, `docs/pu/simulation-pack.md`, `viewer/verification/WP-N6.md`, so zero disagreements alone proves nothing about them). End-to-end rule outcomes on the route: the Pad grant acquired before spawn and touchdown and released after; the approach corridor's clearance margin over the elevation map recorded; the gear-support decision on the selected pad. The C2: swept clearance through approach, door, gear and elevator in both hangars, reported per obstacle with its margin |
+| **F8** Rust capsule motor | Walking aboard moves from CharacterMovement to a frame-local Rust capsule; walking samples carry velocity (WP-N4's recommendation, `viewer/verification/WP-N4.md`) | `crates/uc-rules/src/walk.rs` (`contact.rs` capsule); Unreal: first person, lifts, ladders, seats, the grant subsystem | F1 | walking samples (deferred to Phase 1): rate re-set; registrar retention bounded (`ucsim/src/registrar.rs` keeps every admission) | Lift, ladder, door and seat automation green; ship → hangar frame switch with zero stale-epoch applications; observer within 50 mm; registrar memory bounded over an hour |
+| **F9** Presentation and input | Flight and quantum input become commands; publications drive the ship, thruster effects (WP-M4) and the HUD; Unreal's origin follows the player's frame; nothing flows back into simulation state (§3) | `game/Source/UnrealCitizen/Private/Flight/` (new), the sim subsystem and tick hooks | F1 (ABI), then F4–F7 | 60 Hz tick: the flight-feel check its adoption is conditional on (§4) | The trip flyable in PIE; game-thread bridge cost ≤ 1 ms p99; frame time recorded against the N4 control; **flight feel at 60 Hz** assessed by the owner on the Golem and the Gladius (hover, slow docking, boost, a hard turn), with the 60 Hz disposition updated in §4 |
+| **F10** Scenario and content | A scenario across environments: the Green Glade exterior, a Lorville top hangar, a Hurston surface mesh from the elevation map (today every scenario has one environment). For F7's clearance test, the C2 in the large station hangar (`Hangar_LargeFront_RestStop`, N3 M5/M6) and in the Lorville XL top hangar (`Hangar_XLTop_Lorville`), prepared with their packs; the existing `c2_hangar` scenario uses a high-tech XL hangar, not these | `game/Config/Scenarios/`, the scenario subsystem, the prep commandlet's level and prepared-record steps (not its simulation-pack step, which F2 owns) | F2's schema, N3, N7 | — | Prep writes every level and pack; their digests recorded in the scenario's prepared record |
+| **F11** Phase 1 gate | The scripted trip end to end in the corpus, in `uc-bot` on Windows and Linux, and in the game through `/sim` routes and an RPC driver | `scripts/check_determinism.ps1`, `scripts/build_linux.ps1` (its crate list grows), `game/scripts/rpc/`, `viewer/verification/WP-F11.md` | all | — | **The Phase 1 gate**: station → quantum → land → walk out; equal hashes and receipts on both targets; the acceleration and top-speed table against F2's references |
+
+## Order
+
+- **Wave 1:** F1 and F2 in parallel (F1 owns the ABI, `uc-rules` and `ucsim`; F2 owns the pack format, the writer and
+  the prep's simulation-pack step). F2 lands its schema and writer change first, as its own PR. F11's runner skeleton
+  and the Linux crate list start here.
+- **Wave 1b:** F3 and F10 once F2's schema has landed: F3 adds the world section on it, F10 the levels and prepared
+  records; neither edits the pack format or the simulation-pack step.
+- **Wave 2:** F4 (F1, F2), F5 (F1, F2, F3) and F8 (F1) in parallel, each in its own `uc-rules` module and corpus files
+  (F1 lands the dispatch skeleton). F9 starts once F1's ABI exists.
+- **Wave 3:** F6 (F3, F4) and F7 (F3, F4, F5, F10).
+- **Last:** F11 runs the gate.
+
+Cargo builds stay one at a time across agents, so the parallel packages share that lock; UE builds are the second lock.
+
+## Owner decisions (with recommendations)
+
+1. **Start condition.** Waive the Shipping half of Lifetime, or run a Shipping package first. *Recommendation:* a
+   Shipping package of `c2_hangar` when convenient; it is one run, and the waiver costs the only Shipping evidence.
+2. **Declared models where the data is silent** (quantum braking and stage transitions, atmospheric density against
+   altitude, the gravity decay law; N3 §4, `planet-data.md`). *Recommendation:* allow them, labelled as declared in the
+   register with their source, as N7 did for the surface.
+3. **Flight model.** An IFCS-envelope controller (the data gives speed, acceleration and angular limits) or rigid-body
+   torque (needs a centre of mass and inertia the data does not have; N3 §4). *Recommendation:* the envelope controller.
+4. **What "data-matched" means.** Values derived from DataCore records, or measured in the live game.
+   *Recommendation:* DataCore-derived for the gate, with the reference fixed independently of the model before F4 runs:
+   F2's brief states each ship's mode, load, the fields used, the derivation and the tolerance, and the owner approves
+   it, so a model and a reference cannot agree by sharing an assumption. An in-game capture (the owner's
+   reference-capture route) is what promotes a provisional row (an assumption with no source record) to gating, and
+   a further check if the model and the game disagree in feel. Note that `linearMaxAcceleration` reads 400
+   for all three ships while the C2's thrust over mass gives 68 m/s² (N3 §1), and N3 leaves the active profile open:
+   the brief needs one declared rule for which value is the reference.
+5. **Departure and arrival places.** Green Glade's exterior pad (N3 M5) or an instanced hangar; which Lorville top
+   hangar. *Recommendation:* the exterior pad (its pose is already matched) and a Lorville top hangar whose instance N3
+   traced to its base landing area (M6); its placement in the city and on the body is F3's to establish.
+6. **Scope cuts.** Hurston shown as the coarse mesh plus the hangar (no Lorville city geometry); quantum fuel left out
+   (its conversion is unresolved, N3 §2); the Gladius in the data-match tests and the flight-feel assessment (F9),
+   the C2 in the data-match and clearance tests (F7); neither flies the trip. *Recommendation:* all three.
+
+**Still open in the data, not answered by it.** N3 and N7 leave these unresolved: the active controller and thrust
+profile, physical thrust axes (mount flags give no thrust vectors), the unit and epoch of Hurston's rotation, the
+atmospheric pressure unit, gravity outside Green Glade, the Lorville quantum marker and arrival geometry, and the full
+Lorville hangar → city → body placement chain (`docs/pu/data-inventory.md` §4, M6; `docs/pu/planet-data.md`). F2 and F3
+investigate them; whatever stays unknown becomes a declared model under decision 2 or an owner question, never a
+silent game value.
+
+## Risks
+
+- **The ABI change touches everything.** It is one-dimensional today, so every consumer and every corpus hash changes
+  in F1; WP-N2 requires hashes reviewed together with the rule change.
+- **"Data-matched" is partly a modelling claim** (decision 4): inertia, the active profile and quantum braking are open.
+- **Approach clearance is coarse.** Elevation texels are about 5 × 3 km with 146–219 m RMS residuals (N7); with no
+  metre-scale ground (§8) the corridor needs a wide margin, and touchdown relies on the authored landing area.
+- **Presentation cost.** Moving the exterior cost +20–22 % p99 frame time over terrain (§2.2); collidable exterior
+  content about 4.7 µs per body.
+- **Floating-point in the rules.** `contact.rs` already uses f64 with libm; orientation, drag and gravity add
+  transcendental maths under §3's no-FMA contract, checked by the determinism script.
+- **Unbounded registrar retention** (F8): the N1 gate run already held 6,376–7,237 requests.
+- **Disk.** About 55 GB free; a multi-environment scenario adds prepared levels.
