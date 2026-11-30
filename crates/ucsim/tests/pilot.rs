@@ -5,6 +5,7 @@ use std::ptr;
 use ucsim::*;
 
 struct Read {
+    events: Vec<UcEvent>,
     actuations: Vec<UcActuation>,
     motions: Vec<UcMotion>,
     receipts: Vec<UcReceipt>,
@@ -38,7 +39,9 @@ unsafe fn read(s: *mut UcSession) -> Read {
     actuations.truncate(h.actuation_count as usize);
     motions.truncate(h.motion_count as usize);
     receipts.truncate(h.receipt_count as usize);
+    events.truncate(h.event_count as usize);
     Read {
+        events,
         actuations,
         motions,
         receipts,
@@ -300,6 +303,9 @@ fn a_registrar_transition_keeps_log_order_with_caller_commands() {
         assert_eq!(outcome(2, 1), UC_APPLIED);
         let r = read(s);
         assert_eq!(r.actuations[0].pilot, 0, "the release follows the demand in the same tick");
+        // The release's event: the ship, no submitting actor, no request.
+        let system: Vec<_> = r.events.iter().filter(|e| e.request_id == 0).map(|e| (e.entity, e.actor, e.code)).collect();
+        assert_eq!(system, [(4, 0, UC_APPLIED)]);
         assert!(r.actuations[0].applied[0] <= 0, "the stopped demand does not fly: {:?}", r.actuations[0]);
         // Release first: a grant, then its release decided before the demand is admitted for that tick.
         grant(UC_CLAIM, 3, 2);

@@ -274,11 +274,10 @@ impl<M: FlightModel> Host<M> {
         let mut c = UcCommand::new(UC_PILOT, entity);
         c.header.generation = generation;
         c.header.target_tick = self.tick + 1;
-        c.payload = UcPayload {
-            pilot: UcPilot {
-                actor,
-                flight_epoch: epoch,
-            },
+        // A field assignment keeps the zeroed tail `UcCommand::new` wrote: every payload word stays initialised.
+        c.payload.pilot = UcPilot {
+            actor,
+            flight_epoch: epoch,
         };
         self.pending.push(c);
         self.system += 1;
@@ -322,7 +321,8 @@ impl<M: FlightModel> Host<M> {
                 generation: u64::from(outcome.generation),
                 authority_epoch: 1,
                 tick,
-                actor: h.entity,
+                // A system command has no submitting actor (its request id is zero too).
+                actor: if is_system(&command) { 0 } else { h.entity },
                 request_id: h.request_id,
                 ..Default::default()
             });
@@ -361,12 +361,15 @@ impl<M: FlightModel> Host<M> {
         }
         let tick = self.tick;
         self.system = 0;
-        let receipts = std::mem::take(&mut self.pending)
+        let receipts: Vec<UcReceipt> = std::mem::take(&mut self.pending)
             .into_iter()
             .filter(|c| !is_system(c))
             .map(|c| self.receipt(c.header.entity, c.header.request_id, tick, UC_CANCELLED, 0, 0))
             .collect();
-        self.publish(now, receipts, vec![], vec![]);
+        // Dropped system commands need no receipt: publish only when a caller's command was cancelled.
+        if !receipts.is_empty() {
+            self.publish(now, receipts, vec![], vec![]);
+        }
     }
     pub fn reset_history(&mut self, previous: UcCursor, now: u64) -> Result<(), u32> {
         self.cursor = UcCursor {
