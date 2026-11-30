@@ -13,7 +13,8 @@ The reference model verifies the networking core and the rules. It is not a fide
 model replaces it later (D21). R1–R3 and R7 check that the reference implementation reproduces record-derived limits.
 They do not establish live-game fidelity.
 
-Design review: Terra r1 (`out/review/f4-brief-terra.md`, 9 findings), answered below.
+Design review: Terra r1 (`out/review/f4-brief-terra.md`, 9 findings) and r2 (`out/review/f4-brief-terra2.md`, 9
+findings), answered below. **F4 is done only when PR 2 passes.**
 
 ## Deliverables, in order
 
@@ -78,9 +79,15 @@ Checked at session creation for every asset and at `Create`.
 - `hover`: whether the ship can hold position at zero airspeed.
 - `min_flying_speed`, in µm/s.
 
-For the reference model, `hover` is true when its largest directional acceleration limit, over the six body directions,
-is at least the gravity magnitude (the ship may turn to use it), and `min_flying_speed` is zero. With F4's zero gravity
-every ship hovers, as F0's seam states. With F5's gravity the answer comes from the thrust records.
+For the reference model:
+- The controller's feasible thrust set is the box of per-direction limits in the body frame.
+- `hover` is true when, for the ship's **current** orientation, `−g_b` lies inside that box. This is the same test as
+  the control law's hold.
+- `hover_if_turned` is true when the box's largest corner magnitude, `√(Σ max(a⁺_i, a⁻_i)²)`, is at least `|g|`.
+- `min_flying_speed` is zero.
+
+With F4's zero gravity every ship hovers, as F0's seam states. With F5's gravity the answers come from the thrust
+records. Tests cover gravity below, at and above the available thrust, a rotated ship and a direction with zero thrust.
 
 **Actuation summary** (model-independent, §4 for the reference model's numbers). For each ship and tick:
 - the mode;
@@ -102,29 +109,44 @@ F9 repeat their exits with the substitute model (F0 seam).
 |---|---|---|---|
 | Acceleration | 1 µm/s² | `i64` | |
 | Velocity | 1/60 µm/s (the *v-unit*) | `i64` | ±1.5 × 10¹¹ m/s; quantum cruise is 2.2 × 10⁸ m/s |
-| Position | 1/3,600 µm (the *s-unit*) | `i128` | the published millimetre still spans `i64` |
+| Position | 1/3,600 µm (the *s-unit*) | `i128` | admitted: \|component\| ≤ 2⁸⁵ s-units (the `i64` published millimetre) |
+| Angular acceleration | 1 µdeg/s² | `i64` | |
+| Angular velocity | 1/60 µdeg/s (the *w-unit*) | `i64` | admitted: \|component\| ≤ 2⁴⁰ w-units (5 × 10⁶ °/s) |
 
-- A tick adds an acceleration `a` µm/s² to a velocity as exactly `a` v-units (a × 1/60 s).
-- It adds a velocity `v` v-units to a position as exactly `v` s-units.
-- Integration is therefore exact on any integer acceleration, and the only roundings are those listed below.
+- **Exact:** a tick adds an acceleration `a` µm/s² to a velocity as exactly `a` v-units (a × 1/60 s), and a velocity
+  `v` v-units to a position as exactly `v` s-units. An angular acceleration `α` µdeg/s² changes an angular velocity
+  by exactly `α` w-units. These checked integer additions are the only operations called exact.
+- Everything else (rotations, controller decisions, conversions, publication) rounds as the table below states.
 - F1's position in sixtieths of a millimetre becomes s-units (× 60,000).
 - F1's velocity in mm/s becomes v-units (× 60,000). `UC_THRUST`'s mm/s payload is converted the same way.
 - The register row "velocity lattice 1 mm/s" is re-registered. Its creep condition is what forced the change: at
   1 mm/s, a ship creeping at 1 mm/s while yawed 30° has a parent velocity that cannot be represented, and the error
   grows by up to 0.5 mm per second.
 
-### Rounding points (all half away from zero, ties included; the complete list)
+### Every operation that rounds
 
-1. Thrust ÷ mass → µm/s², once per asset (parameters, §4).
-2. Demand ppm × limit → v-units, once per command (§3).
-3. A body-frame `dv` rotated into the parent frame (integer rotation, below), once per tick per ship.
-4. Rotation of position, velocity and orientation at a rotated frame change, once per reframe.
-5. Orientation integration and normalisation, once per tick per rotating ship.
-6. The magnitude caps of §4: an integer square root (`isqrt`, floor) and a scaled division.
+"Half away" rounds to the nearest integer, ties away from zero. "Truncate" rounds toward zero. Divisions are `i128`
+divisions after checked `i128` products, in the order written.
 
-Nothing else rounds. In particular a steady velocity is never rotated and re-rounded (rule 3 applies to `dv` only), so
-it cannot drift. All intermediate products are `i128` and checked. An overflow saturates the velocity at its range for
-integration, or denies a reframe (F1's rule).
+| # | Operation | When | Rounding | Bound / overflow |
+|---|---|---|---|---|
+| 1 | Thrust (mN) ÷ mass (g) → µm/s²: `thrust × 10⁶ ÷ mass` | once per asset | half away | thrust ≤ 2⁴⁰ mN: product < 2⁶⁰ |
+| 2 | Record speeds and rates → v- and w-units: `mm/s × 60,000`, `µdeg/s × 60` | once per asset | exact | |
+| 3 | Demand ppm × limit (v- or w-units) ÷ 10⁶ | every tick in stage 3, from the latched demand and the current mode's limit | truncate (never above the limit) | < 2⁶⁰ |
+| 4 | Magnitude cap (§4) | every tick in stage 3 | truncate | squares of values < 2⁶⁰: sum < 2¹²² |
+| 5 | Rotation matrix from a quaternion (`i128`, 2⁶⁰ scale) → 2³⁰ scale | once per tick per ship, at the snapshot | half away | |
+| 6 | Parent → body rotation of the velocity and of gravity, for the controller's decision only | stage 3 | half away | velocities ≤ 2⁶³ × 2³⁰ < 2⁹⁴ |
+| 7 | Body → parent rotation of `dv` | stage 4, only when `dv ≠ 0` | half away | as 6 |
+| 8 | Orientation integration and normalisation (`f64`, `libm`) | stage 4, only when ω ≠ 0 | half away, then canonical sign | unit-scale values only |
+| 9 | Rotated reframe: each link's rotation of position, velocity, orientation and rates (below) | once per link per reframe | half away | positions ≤ 2⁸⁵, offsets in rotating links ≤ 2⁵² |
+| 10 | Publication to `vel_mm_s`, `angular_velocity` (µdeg/s) and `sub_mm` | each publication | half away for rates; floor for `sub_mm` | |
+| 11 | Actuation fractions (ppm) | each publication | truncate | a zero limit gives 0 demanded and 0 applied |
+
+- A steady velocity is never rotated and re-rounded: row 7 applies to `dv` only, and a hold (§4) applies nothing.
+- **Overflow.**
+  - The integrator saturates position at ±2⁸⁵ s-units and velocities at the `i64` range.
+  - A create, a reframe or a restore that would exceed an admitted bound is denied or refused.
+  - Parameters that would overflow refuse the content at session creation.
 
 ### Orientation
 
@@ -136,10 +158,10 @@ parent frame.
 - `|q|²` within 2⁶⁰ ± 2³⁴, which means unit length to about 1 × 10⁻⁸.
 
 **Validation.** A `UC_CREATE` orientation of all zeros is the identity. Anything else is normalised and canonicalised,
-or the create is denied when it is zero-length after the `i32` read. A restore with a non-canonical quaternion is
-refused.
+or the create is denied when it is zero-length after the `i32` read. The same normalisation and canonical sign apply
+after a reframe (row 9). A restore with a non-canonical quaternion is refused.
 
-**Normalisation** (rounding point 5). Convert to `f64`, divide by the `libm` square root of the sum of squares, scale by
+**Normalisation** (row 8). Convert to `f64`, divide by the `libm` square root of the sum of squares, scale by
 2³⁰, round, then canonicalise the sign. This is the only `f64` path on orientation. Its inputs are bounded unit-scale
 values, never positions, and it follows §3's no-FMA contract.
 
@@ -148,16 +170,19 @@ values, never positions, and it follows §3's no-FMA contract.
 - Otherwise `q' = normalise(q ⊗ (cos(θ/2), sin(θ/2) · ω̂))` with `θ = |ω| Δt`, computed in `f64` with `libm` from the
   quantized values.
 
-**Angular velocity.** Body rates about X (roll), Y (pitch) and Z (yaw) relative to the parent frame, in µdeg/s (`i64`,
-the flight section's unit); `q_ω` = 1 µdeg/s. A tick adds `dw_body`, an integer.
+**Angular velocity.** Body rates about X (roll), Y (pitch) and Z (yaw) relative to the parent frame, in w-units
+(1/60 µdeg/s, `i64`); `q_ω` = 1 w-unit. A tick adds `dw_body` exactly. The ABI publishes µdeg/s (row 10).
 
 ### Integer rotation
 
 - A rotation matrix is derived from a canonical quaternion with integer formulas in `i128`, at scale 2⁶⁰, and rounded
   to scale 2³⁰.
 - Rotating a vector multiplies in `i128` and divides by 2³⁰, rounding half away from zero.
-- With positions below 2⁸⁰ s-units (±3.4 × 10¹¹ km), every product stays below 2¹¹¹.
-- Inside a frame, no position ever goes through `f64`.
+- With positions at most 2⁸⁵ s-units and a matrix entry at most 2³⁰, every product stays below 2¹¹⁶ and a row sum below
+  2¹¹⁸.
+- No position ever goes through `f64`.
+- **Not an exact inverse.** Quantised `R` and `R⁻¹` (the transpose of the quantised matrix) are not exact inverses.
+  A round trip errs by at most 3 × 2⁻³⁰ × |r| + 2 units per component. Tests check this bound.
 
 ### Rotating frames, and the tick snapshot
 
@@ -174,15 +199,35 @@ the flight section's unit); `q_ω` = 1 µdeg/s. A tick adds `dw_body`, an intege
 `v_s` and body angular velocity `ω_s` (rotated to the parent: `Ω_s = R_s ω_s`). Content frames are static (identity,
 zero motion) until F3/F5 give them rotation.
 
+**Ordinary ticks: children are carried.** An entity in a ship frame keeps its frame-relative position and velocity
+while the ship moves, accelerates or turns. No frame acceleration, centrifugal or Coriolis terms act on it. This is a
+declared rule: the ship's interior is its own world, as walking aboard requires (F8). The rotating-frame terms below
+apply only when an entity changes frame.
+
 **Child to parent**, for a point at `r`, velocity `u` and orientation `Q` in a ship frame:
 - `r' = p_s + R_s r`
 - `u' = v_s + R_s u + Ω_s × (R_s r)`
 - `Q' = R_s Q`
 - body angular velocity `ω'_body = ω_body + Q⁻¹ R_s⁻¹ Ω_s`
 
-**Parent to child** is the exact inverse. A reframe composes these through the chain. It rounds once at the end for
-each quantity (rounding point 4), with `i128` intermediates. Angular velocities convert from µdeg/s to rad for the
-cross product: rounding point 4 covers that conversion and its inverse, in `f64` on bounded rates, never positions.
+**Parent to child** is the inverse of these equations, using the transposed quantised matrix: an approximate inverse,
+within the bound above.
+
+**Numerics of a link** (row 9).
+- Each link of the chain is applied in turn and rounded at the end of that link, so a chain of *n* links rounds *n*
+  times.
+- **The cross product** `Ω × (R r)` uses a fixed-point rate: `Ω` in w-units times the constant π ÷ (180 × 60 × 10⁶) at
+  scale 2⁶² (an `i64` written in the code, derived and checked by a test). Then `(Ω_fixed × r) ÷ 2⁶²` in `i128`, half
+  away.
+- `|r|` in a rotating link must be at most 2⁵² s-units (about 1,250 km), and `|Ω|` at most 2⁴⁰ w-units. The product
+  then stays below 2¹²⁶. A reframe that would exceed this is denied. Ships are far smaller; F5's rotating body frames
+  stay within it at Hurston's radius.
+- The body-rate term `Q⁻¹ R_s⁻¹ Ω_s` uses the integer rotations of row 5.
+- **Tests.**
+  - Large offsets up to the bound.
+  - Maximum rates.
+  - Nested chains of three rotating ships.
+  - Round trips within the stated bound.
 
 **Contact** changes no angular velocity (PR 2 may revisit).
 
@@ -192,38 +237,50 @@ with swapped ids. A body leaving a rotating ship keeps its inertial velocity, `�
 ## 3. Pilot authority and demand
 
 **Pilot (`UC_PILOT`).** Ships gain a canonical pilot: `(actor, flight_epoch)`, or vacant.
-- `UC_PILOT` sets or clears it; its subject is the ship.
-- When the session is bound to a registrar, the **host** submits it when the registrar grants, renews into a new epoch,
-  releases, expires or hands off `FlightControl` for a ship of this session. It goes into the log like any command, so
-  replay sees the same authority changes at the same ticks.
-- An unbound session (offline, toy, corpus) submits it itself.
+- **Payload:** `actor` (`u64`, zero to clear), `flight_epoch` (`u64`). The header's subject fence names the ship
+  incarnation.
+- **Set:** applies only when `flight_epoch` is greater than the ship's current pilot epoch, so a delayed grant never
+  replaces a newer one. **Clear:** applies only when `flight_epoch` equals the current pilot epoch, so a delayed release
+  or expiry never clears a newer grant. Otherwise the outcome is a terminal `STALE`.
+- **Trusted input.** When the session is bound to a registrar, `uc_submit` refuses `UC_PILOT` from callers
+  (`UC_BAD_COMMAND`). The host submits it itself whenever the registrar grants, renews into a new epoch, releases,
+  expires or hands off `FlightControl` for a ship of this session. It goes into the log like any command, so replay
+  sees the same authority changes at the same ticks.
+- An unbound session (offline, toy, corpus) accepts `UC_PILOT` from its caller.
 - Destroying or re-creating the ship clears it (a new incarnation has no pilot).
 
 **Demand (`UC_DEMAND`).** Its subject is the ship.
 
 | Payload field | Type | Meaning |
 |---|---|---|
-| `pilot` | `u64` | actor id |
-| `flight_epoch` | `u64` | the pilot's epoch |
-| `linear[3]` | `i32` | ppm of the axis limit in that direction; in **precision mode**, v-units directly |
-| `angular[3]` | `i32` | ppm |
-| `mode` | `u32` | SCM 0, boost 1, maximum 2, precision 3 |
-| `hold_ticks` | `u32` | how long the demand holds, 1 to 600 |
+| `pilot` | `u64` (offset 0) | actor id |
+| `flight_epoch` | `u64` (8) | the pilot's epoch |
+| `linear[3]` | `i64` (16) | ppm of the axis limit in that direction (−10⁶ to 10⁶); in **precision mode**, v-units directly |
+| `angular[3]` | `i32` (40) | ppm |
+| `mode` | `u32` (52) | SCM 0, boost 1, maximum 2, precision 3 |
+| `hold_ticks` | `u32` (56) | how long the demand holds, 1 to 600 |
 
-- Every other byte is zero.
+- Every other byte is zero; values out of range are `UC_BAD_COMMAND` at admission.
+- In a bound session the host also requires `pilot` to be the session's own actor (`UcConfig.actor`), so a demand is
+  bound to the authenticated actor.
 - Executed in log order, it is applied only when `(pilot, flight_epoch)` equals the ship's canonical pilot; otherwise
   it is a terminal `STALE`.
-- An applied demand is latched with `expires = tick + hold_ticks`. At the start of stage 3, an expired or pilot-less
-  demand is zero.
-- So a released lease (via `UC_PILOT`), a disconnect (no refresh) and a handoff (a new pilot's epoch) each stop the old
-  demand deterministically, within its hold.
+- An applied demand is latched with its authorising `(pilot, flight_epoch)` and `expires = tick + hold_ticks`.
+- At the start of stage 3 the latched demand counts as zero unless it has not expired **and** its authorising tuple
+  still equals the ship's current pilot.
+- So a released lease, a handoff to a new pilot or epoch, and a disconnect (no refresh) each stop the old demand at the
+  tick the change executes, or within its hold.
 - The game sends a demand every frame with a short hold (§4 of F9). Tests may hold up to 600 ticks, the lease TTL.
 
-**Precision mode** carries the linear target directly in v-units, each axis clamped to the SCM limit. A docking demand
-of 1 mm/s is then exactly 60,000 v-units, not a ppm of a 203 m/s limit.
+**Precision mode** carries the linear target directly in v-units (`i64`), each axis clamped to ±the SCM limit. A
+docking demand of 1 mm/s is then exactly 60,000 v-units, not a ppm of a 203 m/s limit. Tests cover both signed
+endpoints of `i64` and SCM limits above 35.8 m/s (beyond any `i32`).
 
 **Tests.**
 - Delayed demands across a pilot change.
+- A handoff before the old demand expires: it stops at the handoff tick.
+- A delayed clear after a newer grant (`STALE`, the new grant kept); a delayed grant after a newer one.
+- `UC_PILOT` refused from callers of a bound session; a demand naming another actor refused.
 - A lease lost without a replacement command (`UC_PILOT` clear).
 - A handoff.
 - A ship re-created under the same id.
@@ -256,25 +313,29 @@ module header; no code constants.
     rule.
 - **Maximum:** `t_i = demand_i × max_speed`; if `|t| > max_speed`, scale `t` to `max_speed`.
 - **Precision:** `t_i = linear_i`, each clamped to ±`scm_speed`.
-- The scaling multiplies by the cap and divides by `isqrt(|t|²)` (rounding point 6).
+- **The cap never overshoots.**
+  - Let `L = ⌈√(Σ t_i²)⌉`: the floor integer square root, plus one unless its square is exact.
+  - When `L > cap`, each `t_i` becomes `t_i × cap ÷ L`, truncated toward zero. Then `|t'| ≤ |t| · cap ÷ L ≤ cap`.
+  - Tests cover diagonals, the cap boundary, and `cap = 1` with `t = (1, 1, 0)` (giving `(0, 0, 0)`).
 
-**Control law** (per tick, per body axis).
-- **Error.** `e_i = t_i − u_i`, where `u` is the parent velocity rotated into the body frame (rounded; used only to
-  decide, never stored).
-- **Gravity.** The body-frame gravity `g_b` adds a per-tick change of `g_b,i` v-units: gravity in µm/s² is v-units per
-  tick.
-- **Change.** The controller asks for `dv_i = e_i − g_b,i`, clamped to `[−a⁻_i, +a⁺_i]` v-units per tick. These are the
-  axis's direction limits in µm/s², which are v-units per tick.
-- **Within one v-unit** of the target, `dv_i = −g_b,i` (hold), so a reached target produces no motion change.
-- **The integrator** applies `R dv + g`. Gravity acts in the parent frame; the controller compensated it in the body
-  frame.
+**Control law** (per tick).
+- **Error.** `e = t − u`, where `u` is the parent velocity rotated into the body frame (row 6; used only to decide,
+  never stored).
+- **Gravity.** `g_b` is the parent gravity rotated into the body frame (row 6). Gravity in µm/s² is v-units per tick.
+- **Hold.** If every `|e_i| ≤ 1` and every `−g_b,i` lies within `[−a⁻_i, +a⁺_i]`, the tick is a hold: the
+  integrator leaves the velocity exactly as it is, and applies neither gravity nor thrust. A reached target, with
+  gravity the ship can bear, therefore never drifts. With F4's zero gravity every reached target is a hold.
+- **Otherwise:**
+  - the controller asks `dv_i = clamp(e_i − g_b,i, −a⁻_i, +a⁺_i)`;
+  - the integrator applies `R dv` (row 7) plus the parent gravity `g`, exactly;
+  - saturation is decided after the hold test, so gravity beyond thrust is never hidden: the ship sinks at
+    `g − R·(clamped thrust)`.
 
-**Angular control** (per body axis, µdeg/s).
-- The target is `demand_i × max_angular_i` (R4; the SCM set), × `angular_velocity` multiplier in boost.
-- The change is clamped to `± rotation_max_accel_i / 60` µdeg/s per tick. The division is exact when the record is a
-  multiple of 60 µdeg/s², as all three ships' 400 °/s² is.
-- A record that is not a multiple of 60 keeps the per-tick remainder in the model state. The reference model then
-  becomes stateful for that ship.
+**Angular control** (per body axis, w-units).
+- The target is `demand_i × max_angular_i` (R4; the SCM set; row 3), × `angular_velocity` multiplier in boost.
+- The change is `clamp(target − ω, ±rotation_max_accel_i)`. An angular acceleration in µdeg/s² is w-units per tick, so
+  the limit applies exactly for any record value.
+- The model keeps no state.
 
 **Aerodynamics:** zero in F4. F5 adds them in their own file behind the seam.
 
@@ -301,13 +362,25 @@ applied fraction is `dv_i / a_dir,i` in ppm.
 **Docking creep.**
 - **The run.** Precision demands of 1, 7 and 30 mm/s per axis, ship yawed 30° and rolled 45°, reversals every 20 s,
   10 minutes, through the session.
-- **Exact travel:** the integral of the controller's own expected velocity profile, computed independently in exact
-  rational arithmetic from the accepted demands and the acceleration limits.
-- **Acceptance:** the published position within one published quantum (1 mm) of exact travel, never stalled.
-- The PR reports the error budget (rounding points 3 and 5) and the observed error separately.
+- **The oracle.** The travel the accepted demands command, computed independently in exact rational arithmetic, in
+  the parent frame. Each demand's target, rotated exactly (real rotation of the commanded body vector by the exact
+  orientation), is reached at the exact direction limits, with no lattice and no quantised rotation.
+- **The error budget, predicted before the run:**
+  - row 6 (the decision's rotation, at most 1 v-unit per axis, which can delay arrival by one tick);
+  - row 7 (each non-zero `dv` rotation, at most 1 v-unit per axis, only during the transient ticks after each
+    reversal);
+  - row 5 (matrix quantisation, 2⁻³⁰ relative);
+  - row 10 (the published floor, up to 1 mm).
+
+  The PR reports the predicted budget and the measured error side by side.
+- **Acceptance:**
+  - the internal position (s-units) within the predicted budget of the oracle;
+  - the published position within one published quantum (1 mm), which is how this brief reads F0's "within one
+    quantum" now that the lattice is finer;
+  - never stalled.
 
 **Determinism vectors** (both targets):
-- ties at every rounding point;
+- ties at every row of the rounding table;
 - negative values;
 - large coordinates (2⁷⁰ s-units);
 - antipodal and half-turn quaternions;
@@ -328,7 +401,7 @@ applied fraction is `dv_i / a_dir,i` in ppm.
 - `scripts/check_determinism.ps1` is equal on both targets.
 
 **ABI v3.2** (capability `UC_CAP_FLIGHT` covers all of it).
-- New commands: `UC_PILOT` (19) and `UC_DEMAND` (20).
+- Capability `UC_CAP_FLIGHT` = 8192. New commands: `UC_PILOT` (19) and `UC_DEMAND` (20). Record versions stay 3.
 - `UC_CREATE` gains its orientation: `orientation[4]` (`int32_t`) at payload offset 64. An old library refuses a
   non-zero one, so callers check the capability.
 - `UcEntityView.orientation` and `.angular_velocity` are filled.
@@ -342,10 +415,18 @@ applied fraction is `dv_i / a_dir,i` in ppm.
 - `UcMotion` covers every entity. With `pos_mm`, the exact position is `pos_mm × 3,600,000 + s_um3600`, negative
   positions included (the floor convention). Ship frames take their translation from their owner's row.
 - `UcActuation` covers every ship. Both arrays are in entity id order.
-- **Prefixes.** `UcBuffers` v3.2 (120 bytes) adds both triples after the tombstones; `UcPublication` v3.2 (128) adds
-  `motion_count` and `actuation_count`. The two arrays are covered together by one prefix, per F1's rule; v3.1 callers
-  get neither.
-- `UC_TOO_SMALL` and resync as in F1.
+- **Prefixes.**
+  - `UcBuffers` v3.2 is 120 bytes. It adds `motions` (pointer, 88), `motion_capacity` (`uint32_t`, 96),
+    `motion_stride` (100), `actuations` (pointer, 104), `actuation_capacity` (112) and `actuation_stride` (116).
+  - `UcPublication` v3.2 is 128 bytes. It adds `motion_count` (`uint32_t`, 120) and `actuation_count` (124).
+  - The two arrays are covered together by one prefix, per F1's rule; v3.1 callers get neither.
+- **Legacy fields.**
+  - `sub_mm` = `floor(s_um3600 ÷ 60,000)`.
+  - `vel_mm_s` = `v ÷ 60,000`, half away.
+  - `angular_velocity` = `ω ÷ 60` µdeg/s, half away.
+- Every publication is a full baseline: both arrays are in each one, resyncs included.
+- `UC_TOO_SMALL` writes only the header with all counts, and consumes no cursor; mixed coverage is `UC_INVALID`. As in
+  F1, tested for both arrays.
 - **Checkpoint.** The registry encoding goes to version 2 (orientation, angular velocity, pilot, latched demand). The
   checkpoint ceiling is recomputed and published.
 - **Tests:** v3.1 and v3.2 callers, a library emulated as older, guard bytes, negative positions, mixed coverage
@@ -355,7 +436,20 @@ applied fraction is `dv_i / a_dir,i` in ppm.
 **Cost.** µs per entity-tick with 1,000 flying, turning ships, on Windows and Arch, against §2.4's 3 µs at p99. A miss
 is reported and investigated before PR 2.
 
-## 6. Swept contact (PR 2): scope fixed now, detail reviewed before it starts
+## 6. Swept contact (PR 2): scope fixed now, design reviewed before it starts
+
+F4 is not done until PR 2 passes. Before PR 2 starts, its design is written into this section and reviewed, against
+what PR 1 built:
+- the conservative rotational query and its response (whether the orientation stops, or the tick is subdivided);
+- the pivot offset of the hull-box centre;
+- zero translation with rotation;
+- initial overlap;
+- the layer selection;
+- environment transforms;
+- ties;
+- a quantified millimetre and normal error bound.
+
+The outline below is the scope, not the design.
 
 **In F4** (F0: generic anti-tunnelling):
 - a ship's hull against static environment geometry in its own parent frame;
@@ -365,15 +459,16 @@ is reported and investigated before PR 2.
 the environment's hull, deck and grid layers, with apertures in their current state. `contact.rs` already runs this,
 in millimetres.
 
-**Rotation.** Covered conservatively: the box is inflated by the largest displacement any hull corner makes under the
-tick's rotation (half-diagonal × |Δθ|). A rotating ship therefore cannot pass into geometry in the tick it turns.
+**Rotation.** Must be covered conservatively, including a ship turning in place with no translation, and with the hull
+box's centre offset from the pivot. `contact::sweep_hull` today sweeps a box at fixed orientation against the deck
+layer only, so PR 2 extends it.
 
 **Response.**
 - The position stops at the first contact along the sweep less a **declared clearance of 1 mm**. This is a game rule,
   separate from the contact gate's 2 mm verification tolerance.
 - The velocity component into the hit normal becomes zero; the tangential component is kept.
 - The first hit is ordered by distance, then object index, then triangle index.
-- Zero travel is skipped. A ship already overlapping may only move out (motion into the overlap is removed).
+- A ship already overlapping may only move out (motion into the overlap is removed).
 
 **Precision.** `contact.rs` reports millimetres and ppm normals. PR 2 states the error bound this gives on the lattice
 and quantizes the stop point to it.
@@ -394,11 +489,11 @@ environments.
 - **Motion lattice:** acceleration 1 µm/s², velocity 1/60 µm/s, position 1/3,600 µm. Replaces 1 mm/s and F1's
   sixtieths of a millimetre, with the creep evidence.
 - **Orientation:** an `i32` quaternion scaled by 2³⁰, canonical sign, unit within 2⁶⁰ ± 2³⁴.
-- **Angular rate:** 1 µdeg/s.
-- **Rounding points:** the six of §2, and only those.
+- **Angular rate:** 1/60 µdeg/s (the w-unit); angular acceleration 1 µdeg/s².
+- **Rounding:** the table of §2, which lists every operation that rounds.
 - **Demand hold:** at most 600 ticks.
 - **Contact clearance:** 1 mm (declared, PR 2).
-- **Declared rules:** the boost box and the angular remainder.
+- **Declared rules:** the boost box, carried children (no inertial terms inside a ship frame), the rotating-link offset bound (2⁵² s-units).
 - **Reference-model parameters:** each one cited to a record field or to an F2 §3 declared rule.
 
 ## Not in F4
