@@ -394,7 +394,10 @@ and defaults the away travel to the home map for a package.
    **Audio with `au.RemoveSubmixesFromRoot=0`:** the mixer keeps every submix it loaded rooted, by design, and a device
    created later loads every non-dynamic submix (`InitSoundSubmixes`), so another device may hold the buses: they are
    not unrooted, and in that mode (not the default) each world's buses stay for the process lifetime. They are
-   transient, so a teardown never asserts on them.
+   transient, so a teardown never asserts on them. Known limitation of that mode (final check, Astra): a later device,
+   such as the next PIE session's, loads the earlier sessions' buses too and processes them silently, so they grow
+   with each session. No project config sets the variable; the engine default (1) frees them. Proper ownership (dynamic
+   submixes, or one bus set per process) is left for when that mode is needed.
 4. **Lifetime script false passes** (final check): an RPC transport error answers `{ok: false}`, whose missing fields
    read as 0 and could satisfy a comparison, so every travel sample must carry its fields; the starting epoch counts as
    used; an exit line with `threads=0` (a failed thread snapshot) fails.
