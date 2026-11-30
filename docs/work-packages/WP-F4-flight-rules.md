@@ -505,89 +505,143 @@ what PR 1 built:
 - ties;
 - a quantified millimetre and normal error bound.
 
-### Design (PR 2, written after PR 1 merged)
+### Design (PR 2, written after PR 1 merged; r2 after Terra's design review)
 
-**Where contact runs.** Stage 5 of each ship's step (`Rules::step`), after the integrator, from the ship's state at the
-start of stage 3 (pose `p₀`, `q₀`) and the integrated end of the tick (`p₁`, `q₁`, `v₁`, `ω₁`). It reads only the
-ship's own state and the session's immutable content, as every stage does. Bodies have no contact in F4 (walking is
-F8).
+Review r1 (`out/review/f4b-design-terra.md`) found that a time-of-impact sweep has no dependable outward normal when
+the ship starts in overlap, and no angle-independent error bound. It also found that an inflated rotation envelope
+bars turning away from a wall, and that the `i32` query can miss crossings. This design replaces the sweep with
+**conservative advancement**:
+- the tick's motion is sampled densely enough, with each sample's box inflated to cover the gap to the next;
+- an exact plane-separation rule handles contact already present at the start.
+
+**Where contact runs.** Stage 5 of each ship's step (`Rules::step`), after the integrator. It uses:
+- the ship's state at the start of stage 3: pose `p₀`, `q₀`;
+- the integrated end of the tick: `p₁`, `q₁ = q₀.integrate(ω₁)`, `v₁`, `ω₁`.
+
+It reads only the ship's own state and the session's immutable content. Bodies have no contact in F4 (walking is F8).
 
 **Which geometry.**
-- **Environment.** A content frame may name one `environment` section (its ordinal among the bundle's environment
-  sections; `ContentFrame.environment`, validated by `Content::new`). F3's world section fills it; F4's tests and the
-  toy session set it. The environment's pack coordinates are the content frame's coordinates in millimetres: content
-  frames are translations, so there is no environment transform beyond the frame's own. A ship has contact only
-  while its parent frame is such a content frame. In a ship frame or the root, it has none in F4 (ship against ship is
-  F7).
-- **Layers.** The environment's `Hull` and `Deck` layers: its root physics and its walls, floors, stairs and
-  equipment. **Not `Grid`.** Grid objects are closed membership volumes, not surfaces, and sweeping a ship against them
-  would bar it from every hangar. This corrects the scope list above, which named the grid layer.
-- **Apertures.** Each aperture has its pack's `initial_open` state, until door state reaches the rules (F7, F8). An
-  aperture with no authored initial state is closed (`contact.rs`'s rule).
-- **The ship.** The hull box of its vehicle section (`contact::hull_box`): centre `c` (millimetres, body frame,
-  offset from the pivot, which is the ship's position) and half extents `h`. It is decoded once per asset, beside the
-  model parameters. A vehicle with no hull collision has no contact.
+- **Environment.** A content frame may name one `environment` section (`ContentFrame.environment`: its ordinal among
+  the bundle's environment sections, validated by `Content::new`).
+  - F3's world section fills it; F4's tests and the toy session set it.
+  - The environment's pack millimetres are the content frame's coordinates. Content frames are translations, so
+    there is no other transform.
+  - A ship has contact only while its parent frame is such a content frame: none in a ship frame or the root (ship
+    against ship is F7).
+- **Layers.** `Hull` and `Deck`, in one traversal in object order. **Not `Grid`**: grid objects are closed membership
+  volumes (`docs/pu/simulation-pack.md`), not surfaces. The scope list below named the grid layer; this corrects it.
+- **Apertures.** Each has its pack's `initial_open` state until door state reaches the rules (F7, F8). An aperture with
+  no authored state, or no open geometry, keeps its rest triangles.
+- **Degenerate triangles** (zero integer cross product) are skipped.
+- **The ship.** The hull box of its vehicle section (`contact::hull_box`), decoded once per asset beside the model
+  parameters: centre `c` (body frame, mm, offset from the pivot, which is the ship's position) and half extents `h`.
+  A vehicle with no hull collision has no contact.
 
-**Conservative margins**, per asset and per tick, in whole millimetres:
-- **Quantization, Q.** Q = 2 + ⌈2 × 10⁻⁶ × (‖c‖ + ‖h‖)⌉ mm, added to every half extent. It covers:
-  - the floor of the pivot to a millimetre (up to 1 mm);
-  - the centre offset's rotation (up to 3 × 2⁻³¹ × ‖c‖);
-  - the box axes in ppm (up to √3 × 5 × 10⁻⁷ × ‖h‖);
-  - the half-millimetre rounding of the reported distance.
-- **Rotation, δ.** δ = ⌈R × θ⌉ mm, where R = ‖c‖ + ‖h‖ is the largest distance of a box point from the pivot and
-  θ = ‖ω₁‖ × `RAD_PER_W_TICK` is the tick's turn. A point at distance R from the pivot moves at most R × θ along the
-  arc. So a box at `q₀` inflated by δ on every axis contains the box at every orientation between `q₀` and `q₁`. This
-  is the same `f64` path as the orientation's integration. The `ceil` is taken after the product.
+**The tick's motion**, for `τ` in [0, 1]:
+- position `p(τ) = p₀ + τ (p₁ − p₀)`;
+- orientation `q(τ) = q₀.integrate_fraction(ω₁, τ)`, the integrator's own formula with the angle scaled by `τ`: a turn
+  about `ω̂₁` at constant rate, with `q(1) = q₁` exactly.
 
-**The query, in order:**
-1. **Translation.** Sweep the box at `q₀` with half extents h + Q, from `p₀` to `p₁` (each the floor millimetre plus
-   `R(q₀)c`), against the layers above.
-2. **No hit.** The translation stands.
-3. **A hit at distance d mm** (travel length L mm, rounded) with normal n (ppm, facing against the travel). The
-   translation becomes `travel × max(0, d − 1) ÷ max(L, 1)`, with the ratio clamped to [0, 1], in `i128` s-units and
-   truncated toward zero (shorter). Then `p₁ = p₀ +` that translation. The 1 mm is the declared clearance. The
-   velocity loses its component into n when `v₁·n < 0`: `v₁ −= n (v₁·n) ÷ (n·n)`, half away, in `i128`. The
-   tangential component is kept.
-4. **Initial overlap** (a hit at d = 0 whose box already overlaps at `p₀`). The translation keeps only motion that
-   does not go into n: `travel −= n (travel·n) ÷ (n·n)` when `travel·n < 0`, and the velocity is projected the same
-   way. One contact is resolved per tick. Other overlaps resolve on later ticks, because the next sweep starts from
-   the new pose.
-5. **Rotation**, only when `ω₁ ≠ 0`. Sweep the box at `q₀` with half extents h + Q + δ along the accepted
-   translation. If it hits anywhere, the orientation stays `q₀` and `ω₁` becomes zero: the ship stops turning rather
-   than turning into the wall. Zero translation with rotation is this same test with zero travel, which
-   `contact.rs`'s box cast already answers as an overlap test.
-6. **Ties** follow `contact.rs`: the smallest time, then the lowest object index, then the lowest triangle index.
+**Samples and inflation.**
+- **The motion bound.** `M = ⌈‖p₁ − p₀‖⌉ + ⌈R θ⌉` mm, where:
+  - `R = ⌈‖c‖ + ‖h‖⌉` is the farthest a box point lies from the pivot;
+  - `θ = ‖ω₁‖ × RAD_PER_W_TICK`.
 
-**Determinism.** The sweep is `contact.rs`'s scalar `f64` with pinned `libm` and no fused multiply-add. Its inputs
-are integers and its outputs integers (millimetres, ppm). The stop point and the projections are integer arithmetic.
-Contact cases join the corpus and `check_determinism.ps1`.
+  No box point moves more than M during the tick.
+- **Samples.** `n = clamp(⌈M ÷ S⌉, 1, 256)`, with sample spacing S = 100 mm. Sample `i` is `τ = i ÷ n`.
+- **Inflation.** `e = ⌈M ÷ (2n)⌉ + Q + C`, added to every half extent of every tested sample:
+  - **C**, the declared clearance (1 mm);
+  - **Q**, quantization (1 mm). It is stated below.
+- **Why e is enough.**
+  - Between two consecutive samples, every box point is within `M ÷ (2n)` of the nearer sample's point.
+  - A box whose half extents are inflated by x contains every point within Euclidean distance x of the box.
+  - So a sample whose inflated box overlaps nothing is at Euclidean distance at least `Q + C` from every surface
+    tested, together with the half-interval on each side of it.
 
-**Error bound.**
-- **Separation.** After a stop, the true hull box (at the exact pivot and the rational rotation of `q₀`) is at least
-  1 mm from the surface hit, measured along the travel. Q covers every rounding listed above.
-- **Overshoot.** A stop leaves at most 2Q + 1 mm unused before contact: the inflation, the truncation and the clamp.
-- **Normals.** The plane normal of the hit triangle, or a separating axis from the box's edges and faces. It is
-  quantized to ppm, within 10⁻⁶ rad per axis of the exact geometry's direction.
-- **Rotation.** Conservative by δ: a turn can stop up to δ + Q mm short of the surface. For the C2 (R ≈ 60 m) at its
-  18 °/s yaw limit (0.0052 rad per tick), δ is about 314 mm per tick.
+**The test** (all `f64` from integers, scalar, `libm`, no fused multiply-add):
+- **Overlap.** Box against triangle by the 13 separating axes: the triangle normal, 3 box faces and 9 edge
+  crosses. Each axis is computed from the sample's quantized matrix (`q(τ)` normalised and canonicalised, as every
+  stored orientation is), the pivot in millimetres (`p(τ)` in s-units ÷ 3,600,000), `R(q) c`, and the inflated
+  half extents.
+- **Reach of the query.** A broad check skips the environment when the AABB of the whole tick's motion (both
+  endpoints, ± (R + e)) misses the environment's AABB. Nothing outside the environment's AABB can be hit, so this loses
+  no crossing.
+  - Within it, every coordinate is below 2³¹ + R + e mm, far inside `f64`'s exact integers.
+  - No position is narrowed to `i32`.
+- **The plane-separation rule.** For a triangle T with integer normal `n_T` (the `i128` cross product of its edges,
+  converted to `f64` once):
+  - `m_T(τ) = n_T·(centre(τ) − t₀) − Σₖ hₖ |n_T·aₖ(τ)|` is the box's signed separation from T's plane, scaled by
+    `‖n_T‖`, with the real (uninflated) extents.
+  - `n_T` is oriented so that `m_T(0) ≥ 0` (towards the ship's side at the start).
+  - When the centre lies exactly in T's plane at the start, T has no side and blocks any sample it overlaps.
+- **Sample 0** is not a motion. Its overlap set `S₀` (with inflation e) names the triangles already within the envelope
+  at the start: a resting contact, a stop left by an earlier tick, or an initial overlap.
+- **Sample i, from 1 to n, blocks when it overlaps a triangle T and either:**
+  - T is not in `S₀` (a new contact); or
+  - T is in `S₀` and `m_T(i ÷ n) < m_T((i − 1) ÷ n)` (the box closes on T's plane).
 
-**Cost.** Each ship with contact sweeps every triangle of its environment's two layers after an axis-aligned cull. A
-broad phase is left to F7, where routes cross whole stations. F4's test environments are small; the 1,000-ship cost
-measurement is taken without contact and reported separately with it.
+  Moving parallel to the plane, away from it, or turning away from it never blocks. This is what "a ship already
+  overlapping may only move out" means here, and it is the same rule for resting contact.
+- **The first blocking sample**, and within it the first blocking triangle in object order, then triangle order,
+  decides. There are no time ties: each sample's result is a set of boolean overlaps.
 
-**Tests** (each through the world, and the corpus ones through the session):
-- a maximum-speed approach into a pad (19.9 m per tick) does not tunnel, stops 1 to 2Q + 1 mm short, and loses only
-  its normal velocity;
-- a grazing pass keeps its tangential speed;
-- rotating in place next to a wall stops turning before the box would touch, and turns freely away from it;
-- a hull-box centre offset from the pivot (a long ship yawing near a wall);
-- an environment on a translated content frame, against the same scene at the origin;
-- several simultaneous hits, resolved by the tie order;
-- an initial overlap: motion into the surface removed, motion out allowed;
+**Response at a block at sample i** (`j = i − 1`, the last clear sample):
+- **Position:** `p₀ + (p₁ − p₀) × j ÷ n`, per component in `i128` s-units, truncated toward `p₀` (within one s-unit of the
+  tested sample, inside Q).
+- **Orientation:** the tested `q(j ÷ n)`; at `j = 0` it stays `q₀`.
+- **Angular velocity:** `ω₁` becomes zero (the turn stops with the motion).
+- **Velocity.** `n` is the blocking triangle's unit normal (oriented as above), quantized to ppm. When `v₁·n < 0`, each
+  component of the correction `−n (v₁·n) ÷ (n·n)` is rounded away from zero in the direction of `nᵢ` (`i128`). Then:
+  - the result has `v′·n ≥ 0` exactly;
+  - each component differs from the real projection by less than 1 v-unit;
+  - it saturates at the `i64` range, as the integrator does.
+
+  The tangential velocity is kept to within that unit. With no side (centre in the plane), the velocity is not
+  projected.
+- **No block:** the integrated end of the tick stands.
+
+**Bounds** (Euclidean distances between the true hull box, at the exact pivot and the rational rotation of the stored
+quaternion, and the surface; none along travel):
+- **Clearance.** Every accepted pose is at least C = 1 mm from every triangle not in `S₀`. To a triangle in `S₀`, its
+  separation from that triangle's plane is no smaller than at the tick's start.
+- **Slack.** A stop leaves the box at most `M ÷ n + e + Q` from the blocking triangle (one sample spacing plus the
+  envelope), so at most about 2S ÷ 2 + 2Q + C ≈ 103 mm at speed and `⌈M ÷ 2⌉ + 3` mm when M < S (slow docking).
+- **Q = 1 mm covers:**
+  - the matrix's entry error (2⁻³¹ per entry, so ‖R c − R̂ c‖ + Σ hₖ ‖aₖ − âₖ‖ ≤ 3 × 2⁻³¹ (‖c‖ + 3‖h‖));
+  - the s-unit to millimetre division (relative 2⁻⁵³);
+  - the truncation of the response position (1/3,600 µm).
+
+  With ‖c‖ + 3‖h‖ < 2³⁰ mm (1,070 km; content admission refuses larger hull boxes), this is below 0.003 mm.
+- **Normals.** The response normal is a triangle plane normal from exact integer geometry, normalised in `f64` and
+  quantized to ppm: within √3 × 0.5 × 10⁻⁶ rad of the exact plane normal. The test uses separating axes; the
+  response never uses an edge-cross axis.
+- **Rotation.** Conservative by the sampled envelope only. Turning away from a nearby surface is never blocked by the
+  rule above; turning toward one stops within the slack bound.
+
+**Determinism.** Integer inputs, scalar `f64` in a fixed operation order, `libm` for the square roots and the
+trigonometry, no fused multiply-add, integer outputs. The corpus cases and the `check_determinism.ps1` witnesses
+include contact (below).
+
+**Cost.** Up to 256 samples, each against the culled triangles of the two layers. A broad phase is F7's. F4 reports
+the 1,000-ship cost without contact (the existing measurement) and a contact cost on the platform pack.
+
+**Tests** (through the world; the corpus ones also through the session):
+- a maximum-speed descent into the platform's pad (16.8 m per tick at 1,010 m/s) does not tunnel, ends within the slack
+  bound, and keeps zero velocity into the deck;
+- a grazing pass along the deck keeps its tangential speed (within 1 v-unit per component per stop);
+- resting on the deck, then sliding along it, lifting off and turning away all proceed; pushing into it does not;
+- a ship started overlapping, with each triangle winding: motion out is accepted, motion in is removed;
+- a corner (two triangles in `S₀`) and two simultaneous new contacts, resolved by object and triangle order;
+- rotating in place beside a wall, toward it (stops) and away from it (turns), with the hull-box centre offset from the
+  pivot;
+- an environment on a translated content frame gives the same result as the scene at the origin;
 - an aperture open and closed (its initial state);
+- the AABB cull at and beyond the `i32` range, and a velocity at the `i64` limit (saturating, no panic);
 - a ship in the root or a ship frame has no contact;
-- corpus `contact` and `contact-turn` cases in the toy session, whose content frame 1 carries the platform
-  environment.
+- grid volumes do not block;
+- checkpoint and replay across a contact;
+- corpus `contact`, `contact-turn` and `contact-overlap` cases (toy content frame 1 carries the platform environment),
+  equal on Windows and Arch.
 
 ### Scope as approved (before the design)
 
