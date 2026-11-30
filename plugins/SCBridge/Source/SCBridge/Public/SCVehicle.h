@@ -273,6 +273,9 @@ public:
      *  last queued joins it, another waits behind it. */
     FString OrderShipDoor(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse = {},
                           TFunction<void(const FString& Result)> OnOutcome = {});
+    /** OrderShipDoor without its refusal (bCheck false: a secure-ship lock, a cargo relock) or with it. */
+    FString RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
+                             TFunction<void(const FString&)> OnOutcome, bool bCheck);
     /** A door order of this vehicle is waiting for its grant. */
     bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index); }
     /** Corrective door writes (a granted write the door did not take as written) and those denied because a later write won. */
@@ -495,6 +498,11 @@ public:
     void PublishHeldLifts();
     /** Release the lift grants of idle lifts (the vehicle tick). */
     void ReleaseIdleLifts();
+    /** The vehicle's teardown: held lifts released, claims in flight abandoned (their retained handles). */
+    void ReleaseLiftsOnTeardown();
+    /** Lift LiftIndex's control ended: its consequences still queued as door writes (and one in flight, abandoned before it is
+     *  sent) are dropped, answered "Lift control ended". */
+    void DropLiftDoorWrites(int32 LiftIndex);
     /** Nesting of SendInteractionIn (a lift's own events are sent while a delivery runs); bounds link cycles in the data. */
     int32 SendDepth = 0;
     bool bLiftGrantedSend = false; // WP-N5b: the replay of a send whose lifts were granted
@@ -502,6 +510,8 @@ public:
     {
         bool bPending = false, bHeld = false;
         TArray<TFunction<bool()>> Inputs;
+        /** Releases the lift (or abandons its claim in flight) through the arbiter that granted it: the vehicle's teardown. */
+        FSCGrantReleaser Release;
         /** The state last published under this grant (its revision counts every publish). */
         FSCLiftIntent Published;
         bool bPublished = false;
@@ -529,7 +539,14 @@ public:
     /** WP-P5 section 5 step 3: which door stands in lift LiftIndex's leg From -> To (a sweep of the carriage's collision box). */
     FSCLiftHost::ELeg SweepLiftLeg(int32 LiftIndex, int32 From, int32 To, FString& OutBy);
     /** Deliver again the opening door deliveries of a source's interaction (a queued request's gateway); returns the doors started. */
-    int32 RedeliverDoorLinks(int32 Interior, const FString& SourceEntityId, FName Interaction);
+    int32 RedeliverDoorLinks(int32 Interior, const FString& SourceEntityId, FName Interaction, int32 LiftIndex = INDEX_NONE);
+    /** WP-N5b: this instance operates lift LiftIndex under its grant (always with the immediate arbiter). A lift it does not
+     *  operate only presents another actor's state: its arrivals and gateway doors change nothing shared. */
+    bool OperatesLift(int32 LiftIndex) const;
+    /** The lift whose own consequences (Host.Emit) are being delivered (INDEX_NONE: none). */
+    int32 EmittingLift = INDEX_NONE;
+    /** Lifts this instance stopped operating while their carriage was moving (tests). */
+    int32 LiftLossesWhileMoving = 0;
     /** The lift whose carriage carries component C (C or an ancestor is its anchor), INDEX_NONE otherwise. */
     int32 LiftCarrying(const USceneComponent* C) const;
     /** C2 fixes (rider retention): the lift whose moving carriage carries a capsule whose feet are at Bottom: its movement
@@ -780,25 +797,44 @@ private:
         bool bPlay = false, bPlayOpen = false, bCargoAccess = false;
         float Speed = 0.f;
         bool bInFlight = false;
+        /** The lift whose own consequence this is (its arrival, its gateway), else INDEX_NONE; and the write's request. */
+        int32 Lift = INDEX_NONE;
+        uint64 Request = 0;
         TArray<TFunction<void(const FString&)>> Waiters;
     };
     TMap<int32, TArray<FDoorGrant>> DoorGrants;
-    /** The order itself once its door's target is granted: SetDoorLocked or PlayDoor (bCheck: DoorOrderRefusal again). */
-    FString ExecuteDoorOrder(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse, bool bCheck);
-    FString RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
-                             TFunction<void(const FString&)> OnOutcome, bool bCheck);
+    /** A door's two bits (open, locked) and a registrar snapshot of them: the bits and the epoch from one read. */
+    struct FDoorBits
+    {
+        bool bOpen = false, bLocked = false;
+    };
+    struct FDoorSnapshot
+    {
+        FDoorBits Bits;
+        uint64 Epoch = 0;
+        bool bWritten = false;
+    };
+    /** One successfully decoded registrar read of the door (Key). False: unavailable, held, or not a door value. Never
+     *  written: the authored rest (closed, unlocked) at its epoch, bWritten false. */
+    bool ReadDoorSnapshot(const FSCGrantKey& Key, FDoorSnapshot& Out) const;
+    /** The order itself once its door's target is granted: SetDoorLocked or PlayDoor (bCheck: the refusal again, with the
+     *  lock bLockedNow when given: the granted one). */
+    FString ExecuteDoorOrder(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse, bool bCheck,
+                             TOptional<bool> bLockedNow = {});
+    /** DoorOrderRefusal with the lock given (the registrar's bit for a shared order). */
+    FString DoorOrderRefusalAt(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse, bool bLocked) const;
     /** Write the target of the door's first queued order; the result when it was decided inside the call. */
     TOptional<FString> IssueDoorGrant(int32 Index);
     /** Present a granted door value (decoded), whatever is queued locally. */
     bool PresentDoorValue(int32 Index, int64 Value);
-    /** Present the registrar's value of the door now (Key: its grant key) and return the epoch it was read at, the fence an
-     *  order's write is conditional on (0: never written, or the immediate arbiter, whose local state is the truth). */
-    uint64 SyncDoorFromRegistrar(int32 Index, const FSCGrantKey& Key, bool* bOutKnown = nullptr);
+    /** Present the registrar's value of the door now (presentation only). False: unavailable or never written. */
+    bool SyncDoorFromRegistrar(int32 Index, const FSCGrantKey& Key);
     /** Queue a door grant behind the door's pending ones (joining the last when it is the same), or issue it now. */
     TOptional<FString> EnqueueDoorGrant(int32 Index, FDoorGrant&& Grant);
-    /** What a queued grant wants of the door (open, locked), and whether the door is there already. */
-    void DoorGrantTarget(int32 Index, const FDoorGrant& Grant, bool& bOpen, bool& bLocked) const;
-    bool DoorGrantSatisfied(int32 Index, const FDoorGrant& Grant) const;
+    /** What a queued grant wants of the door from Base (its own bit; the other one Base's), and whether Base is there. */
+    static bool IsLockOrder(const FDoorGrant& Grant);
+    static FDoorBits DoorGrantTarget(const FDoorGrant& Grant, const FDoorBits& Base);
+    static bool DoorGrantSatisfied(const FDoorGrant& Grant, const FDoorBits& Base);
     struct FPendingSpawn
     {
         FName Kind;

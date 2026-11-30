@@ -12,6 +12,8 @@
 //                                               a later write of the other client; a release without a cached grant goes
 //                                               through the registrar's fence when held there, and is answered not granted
 //                                               (with the walking pose) when nothing is held.
+//   UnrealCitizen.Grants.PIE.SessionFailure     (round three) a terminal session error fails the session closed and answers
+//                                               every outstanding caller once (unknown); the other client goes on.
 //   UnrealCitizen.Grants.PIE.FailClosed         grant sessions that fail to open refuse every exclusive action (the denying
 //                                               arbiter), never grant locally.
 #if WITH_DEV_AUTOMATION_TESTS
@@ -73,6 +75,15 @@ void Do(TFunction<void()> F)
     ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([F]() {
         F();
         return true;
+    }));
+}
+
+void Wait(double Seconds)
+{
+    const TSharedRef<double> Until = MakeShared<double>(-1.0);
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([Until, Seconds]() {
+        if (*Until < 0) *Until = FPlatformTime::Seconds() + Seconds;
+        return FPlatformTime::Seconds() >= *Until;
     }));
 }
 
@@ -336,6 +347,54 @@ bool FUCGrantConditionalTest::RunTest(const FString&)
         AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW release registrar_releases=%d not_held=%d not_held_granted=%d seated=%d"), S->G(0)->Counts().RegistrarReleases,
                                 S->G(0)->Counts().ReleasesNotHeld, P.O.bGranted || Q.O.bGranted, Q.O.bSeated));
     });
+    End(this, S);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantSessionFailureTest, "UnrealCitizen.Grants.PIE.SessionFailure", Flags)
+bool FUCGrantSessionFailureTest::RunTest(const FString&)
+{
+    // Round three (Astra, blocker 6): a terminal session error (UC_POISONED) is handled once, centrally: the session fails
+    // closed, every outstanding caller is answered exactly once with an unknown outcome, nothing is retried forever, and
+    // the other client keeps arbitrating.
+    const TSharedRef<FPair> S = MakeShared<FPair>();
+    const FSCGrantKey Pad{ESCGrantKind::Pad, SCGrants::PadId(TEXT("review"), TEXT("poisoned"))};
+    AddExpectedError(TEXT("UCGRANT_SESSION_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedError(TEXT("GRANTS_UNAVAILABLE"), EAutomationExpectedErrorFlags::Contains, 0);
+    Begin(this, S);
+    Do([S, Pad] {
+        S->G(0)->PauseLatch(true); // the claim is admitted but its outcome not yet read when the session breaks
+        S->Out[TEXT("A")].Request = S->G(0)->Claim(Pad, S->Into(TEXT("A")));
+        S->Out[TEXT("A.door")].Request = S->G(0)->Write({ESCGrantKind::Door, SCGrants::Id(TEXT("door"), TEXT("review:poisoned"))},
+                                                       SCGrants::DoorValue(true, false), S->Into(TEXT("A.door")));
+    });
+    Step(this, TEXT("A's requests admitted"), 10, [S] { return S->G(0)->Outstanding() > 0; });
+    Do([S] {
+        S->G(0)->InjectReadFailure(UC_POISONED);
+        S->G(0)->PauseLatch(false);
+    });
+    Step(this, TEXT("A's callers answered"), 10, [S] { return S->Out[TEXT("A")].bDone && S->Out[TEXT("A.door")].bDone; });
+    Do([S, Pad] { S->Out[TEXT("B")].Request = S->G(1)->Claim(Pad, S->Into(TEXT("B"))); });
+    Step(this, TEXT("B still arbitrates"), 10, [S] { return S->Out[TEXT("B")].bDone; });
+    Do([this, S, Pad] {
+        const auto& A = S->Out[TEXT("A")];
+        const auto& D = S->Out[TEXT("A.door")];
+        TestTrue(TEXT("A's claim answered once, unknown"), A.Calls == 1 && A.O.bUnknown && !A.O.bGranted);
+        TestTrue(TEXT("A's write answered once, unknown"), D.Calls == 1 && D.O.bUnknown && !D.O.bGranted);
+        TestTrue(TEXT("A's session failed closed"), !S->G(0)->IsOpen() && S->G(0)->HasFailed() && S->G(0)->Counts().SessionFailures == 1);
+        ISCArbiter& Arbiter = SCGrants::For(S->W[0].Get());
+        TestTrue(TEXT("A's worlds now use the denying arbiter"), &Arbiter == &SCGrants::Denying());
+        int32 Later = 0;
+        Arbiter.Claim(Pad, [&Later](const FSCGrantOutcome& O) { Later += O.bUnknown && !O.bGranted; });
+        TestEqual(TEXT("a later request is refused inside the call"), Later, 1);
+        TestTrue(TEXT("B's claim was decided by the registrar"), S->Out[TEXT("B")].O.bGranted || S->Out[TEXT("B")].O.Holder != 0);
+        TestEqual(TEXT("nothing left outstanding in A"), S->G(0)->Outstanding(), 0);
+        AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW session_failure calls=%d,%d unknown=%d,%d failed=%d denying=%d b_granted=%d"), A.Calls, D.Calls, A.O.bUnknown,
+                                D.O.bUnknown, S->G(0)->HasFailed(), &Arbiter == &SCGrants::Denying(), S->Out[TEXT("B")].O.bGranted));
+        S->G(1)->Release(Pad);
+    });
+    Wait(1.0);
+    Do([this, S] { TestTrue(TEXT("still answered exactly once"), S->Out[TEXT("A")].Calls == 1 && S->Out[TEXT("A.door")].Calls == 1); });
     End(this, S);
     return true;
 }

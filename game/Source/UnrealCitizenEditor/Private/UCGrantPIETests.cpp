@@ -749,39 +749,49 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         return S->AllDone({TEXT("d.close3")}) && Settled(0) && Settled(1) && !S->C2Of(0)->IsDoorOpen(Ramp()) && !S->C2Of(1)->IsDoorOpen(Ramp()) &&
                !S->C2Of(1)->IsDoorLocked(Ramp());
     });
-    // Doors 3: the correction race. Client 0's open is granted but refused when it comes to move (its door was locked
-    // locally meanwhile), so it corrects the registrar to what its door shows. Before that correction is submitted, client
-    // 1's close lands. The correction is conditional on client 0's write's terminal epoch: it is denied, client 1's value
-    // stands, and client 0 presents it.
+    // Doors 3: the correction race. With the ramp open, client 0's close is granted but refused when it comes to move (a
+    // local access check: cargo reported in the doorway after the order was queued), so it corrects the registrar to what
+    // its door shows. Before that correction is submitted, client 1's open lands. The correction is conditional on client
+    // 0's write's terminal epoch: it is denied, client 1's value stands, and client 0 presents it.
+    Do([Order] { Order(0, ESCShipDoorAction::Open, TEXT("d.open3")); });
+    Step(this, TEXT("doors: the ramp open in both clients again"), 60, [S, Ramp, Settled] {
+        return S->AllDone({TEXT("d.open3")}) && Settled(0) && Settled(1) && S->C2Of(0)->IsDoorOpen(Ramp()) && S->C2Of(1)->IsDoorOpen(Ramp());
+    });
     Do([S, Ramp] {
         S->CorrectionsDeniedBefore = S->C2Of(0)->DoorCorrectionsDenied;
         ASCVehicle::DoorCorrectionTestHook = [S](TFunction<void()> Submit) { S->HeldCorrection = MoveTemp(Submit); };
         ASCVehicle* Ship = S->C2Of(0);
-        Ship->OrderShipDoor(Ramp(), ESCShipDoorAction::Open, Ship->ShipLinkPlayer(), {}, S->Answer(TEXT("d.fix0")));
-        Ship->SetDoorLocked(Ramp(), true); // local only: the move is refused when the grant arrives
+        Ship->OrderShipDoor(Ramp(), ESCShipDoorAction::Close, Ship->ShipLinkPlayer(), {}, S->Answer(TEXT("d.fix0")));
+        // Queued (and its head check passed); from now on client 0's ship reports cargo in the ramp's doorway.
+        const TWeakObjectPtr<ASCVehicle> Blocked(Ship);
+        const int32 Door = Ramp();
+        ASCVehicle::AddDoorUseQuery(TEXT("n5b_review"), [Blocked, Door](const ASCVehicle& V, int32 D) {
+            return &V == Blocked.Get() && D == Door ? FString(TEXT("Cargo in the doorway (test)")) : FString();
+        });
     });
     Step(this, TEXT("doors: client 0's write granted, its correction held"), 30, [S] { return bool(S->HeldCorrection); });
     Do([this, S, Order] {
-        TestTrue(TEXT("doors: client 0's write stands for now (open)"), S->Observe(UC_DOOR, S->Door.Id).value == SCGrants::DoorValue(true, false));
+        TestTrue(TEXT("doors: client 0's write stands for now (closed)"), S->Observe(UC_DOOR, S->Door.Id).value == SCGrants::DoorValue(false, false));
         S->EpochBefore = S->Observe(UC_DOOR, S->Door.Id).epoch;
-        Order(1, ESCShipDoorAction::Close, TEXT("d.close1"));
+        Order(1, ESCShipDoorAction::Open, TEXT("d.open1b"));
     });
-    Step(this, TEXT("doors: client 1's later close decided"), 30, [S] { return S->AllDone({TEXT("d.close1")}); });
+    Step(this, TEXT("doors: client 1's later open decided"), 30, [S] { return S->AllDone({TEXT("d.open1b")}); });
     Do([this, S] {
-        TestTrue(TEXT("doors: client 1's close written after it"), S->Observe(UC_DOOR, S->Door.Id).epoch == S->EpochBefore + 1);
+        TestTrue(TEXT("doors: client 1's open written after it"), S->Observe(UC_DOOR, S->Door.Id).epoch == S->EpochBefore + 1);
         TFunction<void()> Submit = MoveTemp(S->HeldCorrection);
         ASCVehicle::DoorCorrectionTestHook = nullptr;
         Submit();
     });
     Step(this, TEXT("doors: client 0's order (and its correction) decided"), 30, [S] { return S->AllDone({TEXT("d.fix0")}); });
+    Do([] { ASCVehicle::RemoveDoorUseQuery(TEXT("n5b_review")); });
     Step(this, TEXT("doors: client 0 presents client 1's value"), 30, [S, Ramp, Settled] {
-        return Settled(0) && !S->C2Of(0)->IsDoorOpen(Ramp()) && !S->C2Of(0)->IsDoorLocked(Ramp());
+        return Settled(0) && S->C2Of(0)->IsDoorOpen(Ramp()) && !S->C2Of(0)->IsDoorLocked(Ramp());
     });
     Do([this, S] {
         const UcGrantView V = S->Observe(UC_DOOR, S->Door.Id);
         TestEqual(TEXT("doors: its correction was denied"), S->C2Of(0)->DoorCorrectionsDenied - S->CorrectionsDeniedBefore, 1);
-        TestTrue(TEXT("doors: client 1's value stands (closed, unlocked), nothing after it"),
-                 V.value == SCGrants::DoorValue(false, false) && V.epoch == S->EpochBefore + 1);
+        TestTrue(TEXT("doors: client 1's value stands (open, unlocked), nothing after it"),
+                 V.value == SCGrants::DoorValue(true, false) && V.epoch == S->EpochBefore + 1);
         S->Notes += FString::Printf(TEXT(" correction_denied=%d fix0=\"%s\" door_epoch=%llu"), S->C2Of(0)->DoorCorrectionsDenied - S->CorrectionsDeniedBefore,
                                     *S->Said.FindRef(TEXT("d.fix0")), (unsigned long long)V.epoch);
     });
@@ -840,42 +850,82 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         TestTrue(FString::Printf(TEXT("lifts: sent again after the block (%d recoveries)"), Recoveries), Recoveries >= 2);
         S->Notes += FString::Printf(TEXT(" lift_recoveries=%d"), Recoveries);
     });
-    // Lifts 3: the holder lost mid-trip. Client 0 takes the lift to another stop and stalls (its queue and latch held: no
-    // renewal, no release). Its lease expires; client 1 then takes the lift to a third stop. Client 0 resumes, finds its
-    // control gone and follows client 1's state: both end at client 1's stop.
-    Do([S] {
-        S->LiftStop[0] = S->Lift(0).CurrentStop == 0 ? 2 : 0;
+    // Lifts 3: the holder lost while its carriage moves. Client 0 takes the lift between the decks (no hatch on the way) and
+    // stalls (its queue and latch held: no renewal, no release). While it believes it still holds the lift, it keeps it
+    // moving. Its lease expires; client 1 takes the lift. Client 0 resumes with its carriage moving: its control ends, its
+    // queued lift values are dropped, it sends no shared write, and it follows client 1's state. Both end at client 1's
+    // stop with the same gate state.
+    auto Other = [](int32 Stop) { return Stop == 2 ? 1 : 2; };
+    Do([S, Other] {
+        S->LiftStop[0] = Other(S->Lift(0).CurrentStop);
         ASCVehicle* Ship = S->C2Of(0);
         const int32 To = S->LiftStop[0];
         Ship->LiftInput(0, [Ship, To] { return Ship->Lifts[0]->RequestStop(To, TEXT("test"), NAME_None); }, TEXT("test"));
     });
-    Step(this, TEXT("lifts: client 0 holds the lift and it moves"), 30, [S, LiftKey] {
-        return S->Observe(UC_LIFT, LiftKey()).holder == S->G(0)->Actor() && !S->Lift(0).IsIdle();
+    Step(this, TEXT("lifts: client 0 holds the lift and its carriage moves"), 60, [S, LiftKey] {
+        return S->Observe(UC_LIFT, LiftKey()).holder == S->G(0)->Actor() && S->Lift(0).State == ESCLiftState::Moving;
     });
     Do([S] {
         S->G(0)->HoldQueue(true);
         S->G(0)->PauseLatch(true);
+        S->EpochBefore = S->G(0)->LastRequestId(); // client 0's writes from here on are counted
     });
-    Step(this, TEXT("lifts: client 0's lease expired"), 30, [S, LiftKey] { return S->Observe(UC_LIFT, LiftKey()).holder == 0; });
-    Step(this, TEXT("lifts: client 1 idle (it followed the trip)"), 120, [S] { return S->Lift(1).IsIdle(); });
+    // Client 0 keeps its carriage moving between the decks while it believes it holds the lift (its cache says so).
+    auto KeepMoving = [S, Other] {
+        FSCLift& L = S->Lift(0);
+        ASCVehicle* Ship = S->C2Of(0);
+        if (L.State != ESCLiftState::Moving && L.TargetStop == INDEX_NONE && L.Queue.IsEmpty() && Ship->LiftGrants.Contains(0))
+        {
+            const int32 To = Other(L.CurrentStop);
+            Ship->LiftInput(0, [Ship, To] { return Ship->Lifts[0]->RequestStop(To, TEXT("test"), NAME_None); }, TEXT("test"));
+        }
+    };
+    Step(this, TEXT("lifts: client 0's lease expired"), 30, [S, LiftKey, KeepMoving] {
+        KeepMoving();
+        return S->Observe(UC_LIFT, LiftKey()).holder == 0;
+    });
     Do([S] {
-        S->LiftStop[1] = 1;
+        S->LiftStop[1] = S->Lift(1).CurrentStop == 1 ? 2 : 1;
         ASCVehicle* Ship = S->C2Of(1);
-        Ship->LiftInput(0, [Ship] { return Ship->Lifts[0]->RequestStop(1, TEXT("test"), NAME_None); }, TEXT("test"));
+        const int32 To = S->LiftStop[1];
+        Ship->LiftInput(0, [Ship, To] { return Ship->Lifts[0]->RequestStop(To, TEXT("test"), NAME_None); }, TEXT("test"));
     });
-    Step(this, TEXT("lifts: client 1 holds the lift"), 30, [S, LiftKey] { return S->Observe(UC_LIFT, LiftKey()).holder == S->G(1)->Actor(); });
-    Do([S] {
-        S->G(0)->PauseLatch(false);
+    Step(this, TEXT("lifts: client 1 holds the lift, client 0's carriage moving"), 60, [S, LiftKey, KeepMoving] {
+        KeepMoving();
+        return S->Observe(UC_LIFT, LiftKey()).holder == S->G(1)->Actor() && S->Lift(0).State == ESCLiftState::Moving;
+    });
+    Do([this, S] {
+        S->Renewals0 = S->C2Of(0)->LiftLossesWhileMoving;
+        TestTrue(TEXT("lifts: client 0's carriage is moving when it resumes"), S->Lift(0).State == ESCLiftState::Moving);
+        S->G(0)->PauseLatch(false); // its next latch finds the lease gone (its queue still held: nothing goes out yet)
+    });
+    Step(this, TEXT("lifts: client 0's control ended while moving"), 10, [S] { return !S->C2Of(0)->LiftGrants.Contains(0); });
+    Do([this, S] {
+        TestEqual(TEXT("lifts: it ended while the carriage moved"), S->C2Of(0)->LiftLossesWhileMoving - S->Renewals0, 1);
         S->G(0)->HoldQueue(false);
     });
-    Step(this, TEXT("lifts: both at client 1's stop, released"), 180, [S, LiftIdle] { return LiftIdle() && S->Lift(0).CurrentStop == 1 && S->Lift(1).CurrentStop == 1; });
+    Step(this, TEXT("lifts: both at client 1's stop, released"), 180, [S, LiftIdle] {
+        return LiftIdle() && S->Lift(0).CurrentStop == S->LiftStop[1] && S->Lift(1).CurrentStop == S->LiftStop[1];
+    });
+    // Both carriages present the same doors.
+    Wait(2.0);
     Do([this, S] {
+        const FSCLift& A = S->Lift(0);
+        const FSCLift& B = S->Lift(1);
+        const bool bGateA = !A.Gate.IsEmpty() && S->C2Of(0)->IsRigOpen(A.Gate[0].Rig.Get());
+        const bool bGateB = !B.Gate.IsEmpty() && S->C2Of(1)->IsRigOpen(B.Gate[0].Rig.Get());
+        TestEqual(TEXT("lifts: the same stop"), A.CurrentStop, B.CurrentStop);
+        TestEqual(TEXT("lifts: the same door state at it"), int32(A.DoorState(A.CurrentStop)), int32(B.DoorState(B.CurrentStop)));
+        TestEqual(TEXT("lifts: the same gate (open or closed)"), bGateA, bGateB);
+        const int32 Writes = S->G(0)->CountWritesAfter(S->EpochBefore, true);
+        TestEqual(TEXT("lifts: no shared write of client 0 took effect after its stall (its queued values dropped on loss)"), Writes, 0);
         TestFalse(TEXT("lifts: client 0's control ended"), S->C2Of(0)->LiftGrants.Contains(0));
-        S->Notes += FString::Printf(TEXT(" lift_loss_end=%d,%d"), S->Lift(0).CurrentStop, S->Lift(1).CurrentStop);
+        S->Notes += FString::Printf(TEXT(" lift_loss_end=%d,%d lift_loss_moving=1 gate=%d,%d old_writes=%d"), A.CurrentStop, B.CurrentStop, bGateA, bGateB,
+                                    Writes);
     });
     // Seats: a live change waits for the release. Client 0's first person sits in the pilot seat; with its queue held it is
-    // re-explored on the same ship (a live vehicle change): it stays seated while its release cannot go, and stands up only
-    // once the registrar shows the seat free.
+    // re-explored on the same ship twice (live vehicle changes): it stays seated while its release cannot go, and stands
+    // up only once the registrar shows the seat free.
     Do([S] {
         GEngine->Exec(S->W[0].Get(), TEXT("sc.FP.Teleport 3530 0 -162"));
         GEngine->Exec(S->W[0].Get(), TEXT("sc.FP.AimAt 3393 -72 -37"));
@@ -896,13 +946,57 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     Do([this, S] {
         ASCFirstPersonCharacter* P = USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson();
         TestTrue(TEXT("seats: a second later, still seated (the release cannot go)"), P->IsSeatActive());
+        P->Explore(S->C2Of(0)); // a second live change while the release is pending: the same wait goes on
+        TestTrue(TEXT("seats: after a second exploration, still seated"), P->IsSeatActive() && P->GetSeatGrant().bHeld);
+    });
+    Wait(1.0);
+    Do([this, S] {
+        ASCFirstPersonCharacter* P = USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson();
+        TestTrue(TEXT("seats: still seated a second after the second exploration"), P->IsSeatActive());
+        TestEqual(TEXT("seats: the registrar still shows it seated"), S->Observe(UC_SEAT, S->Seat.Id).holder, S->G(0)->Actor());
         S->G(0)->HoldQueue(false);
     });
     Step(this, TEXT("seats: standing again"), 30, [S] { return !USCViewerSubsystem::Get(S->W[0].Get())->GetFirstPerson()->IsSeatActive(); });
     Do([this, S] {
         TestEqual(TEXT("seats: walking only after the registrar freed the seat"), S->Observe(UC_SEAT, S->Seat.Id).holder, uint64(0));
         TestTrue(TEXT("seats: the authoritative pose is walking"), S->Observe(UC_SEAT, S->Seat.Id, S->G(0)->Actor()).movement == UC_WALKING);
-        S->Notes += TEXT(" seat_live_change=released_first");
+        S->Notes += TEXT(" seat_live_change=released_first explore_twice=1");
+    });
+    // Lifts 4: the vehicle stored mid-leg. Client 0 takes the lift and, while its carriage moves, stores the ship. Its
+    // teardown releases the lift (the handle kept with the grant): the lease is free well before an expiry would free it,
+    // and client 1 claims the lift.
+    Do([S, Other] {
+        GEngine->Exec(S->W[0].Get(), TEXT("sc.Camera orbit")); // nobody aboard
+        ASCVehicle* Ship = S->C2Of(0);
+        const int32 To = Other(S->Lift(0).CurrentStop);
+        Ship->LiftInput(0, [Ship, To] { return Ship->Lifts[0]->RequestStop(To, TEXT("test"), NAME_None); }, TEXT("test"));
+    });
+    Step(this, TEXT("teardown: client 0 holds the lift and its carriage moves"), 60, [S, LiftKey] {
+        return S->Observe(UC_LIFT, LiftKey()).holder == S->G(0)->Actor() && S->Lift(0).State == ESCLiftState::Moving;
+    });
+    Do([this, S] {
+        S->Out.FindOrAdd(TEXT("stored_at")).O.Tick = S->Observe(UC_LIFT, SCGrants::LiftId(*S->C2Of(1), 0)).tick;
+        USCGarageSubsystem* G = USCGarageSubsystem::Get(S->W[0].Get());
+        const TArray<FSCGarageRow> Rows = G->Rows(C2);
+        const FString Why = Rows.IsEmpty() ? FString(TEXT("no C2 in the hangar")) : G->Store(Rows[0].Ship);
+        TestTrue(FString::Printf(TEXT("teardown: client 0 stores its C2 mid-leg (\"%s\")"), *Why), Why.IsEmpty());
+    });
+    Step(this, TEXT("teardown: the stored ship's lift lease released"), 30, [S] {
+        return S->Observe(UC_LIFT, SCGrants::LiftId(*S->C2Of(1), 0)).holder == 0;
+    });
+    Do([this, S] {
+        const uint64 Ticks = S->Observe(UC_LIFT, SCGrants::LiftId(*S->C2Of(1), 0)).tick - S->Out[TEXT("stored_at")].O.Tick;
+        TestTrue(FString::Printf(TEXT("teardown: released, not expired (%llu ticks after the store; a lease runs 600)"), (unsigned long long)Ticks), Ticks < 300);
+        S->Notes += FString::Printf(TEXT(" teardown_release_ticks=%llu"), (unsigned long long)Ticks);
+        ASCVehicle* Ship = S->C2Of(1);
+        const int32 To = S->Lift(1).CurrentStop == 1 ? 2 : 1;
+        Ship->LiftInput(0, [Ship, To] { return Ship->Lifts[0]->RequestStop(To, TEXT("test"), NAME_None); }, TEXT("test"));
+    });
+    Step(this, TEXT("teardown: client 1 claims the lift"), 30, [S] {
+        return S->Observe(UC_LIFT, SCGrants::LiftId(*S->C2Of(1), 0)).holder == S->G(1)->Actor();
+    });
+    Step(this, TEXT("teardown: client 1's lift idle and released"), 120, [S] {
+        return S->Lift(1).IsIdle() && S->Observe(UC_LIFT, SCGrants::LiftId(*S->C2Of(1), 0)).holder == 0;
     });
     // The Garage race: each client stores its C2 (one after the other), then both retrieve it to the bay in one frame.
     for (int32 I = 0; I < 2; ++I)
@@ -911,6 +1005,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
             GEngine->Exec(S->W[I].Get(), TEXT("sc.Camera orbit")); // nobody aboard
             USCGarageSubsystem* G = USCGarageSubsystem::Get(S->W[I].Get());
             const TArray<FSCGarageRow> Rows = G->Rows(C2);
+            if (!Rows.IsEmpty() && Rows[0].Status == ESCGarageStatus::Stored) return; // stored already (the teardown case)
             const int32 Ship = Rows.IsEmpty() ? INDEX_NONE : Rows[0].Ship;
             const FString Why = Ship == INDEX_NONE ? FString(TEXT("no C2 in the hangar")) : G->Store(Ship);
             TestTrue(FString::Printf(TEXT("client %d stores its C2 (\"%s\")"), I, *Why), Why.IsEmpty());
@@ -1010,6 +1105,29 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         }
         AddInfo(TEXT("UCGRANT_GATE scenario") + S->Notes);
         S->Observer.Reset();
+    });
+    // Identity of slot 0 (round three, blocker 5): the scenario's and the Garage's primaries were given the C2's fleet
+    // identity for their placement only. The client whose C2 is stored now loads a ship into slot 0 the ordinary way
+    // (/load: LoadEntity): it has no placement identity, so it is local and can never address the fleet ship's keys.
+    Do([this, S] {
+        const int32 W = S->Winner[2];
+        USCViewerSubsystem* V = USCViewerSubsystem::Get(S->W[W].Get());
+        TestFalse(TEXT("identity: no primary in that client"), V->GetVehicle() != nullptr);
+        TestEqual(TEXT("identity: no placement identity left for slot 0"), V->GetPlacementShipId(0), uint64(0));
+        TestTrue(TEXT("identity: an ordinary load starts"), V->LoadEntity(Golem, nullptr));
+    });
+    Step(this, TEXT("identity: the ordinary primary loaded"), 600, [S] {
+        const ASCVehicle* P = USCViewerSubsystem::Get(S->W[S->Winner[2]].Get())->GetVehicle();
+        return P && !USCViewerSubsystem::Get(S->W[S->Winner[2]].Get())->IsBusy();
+    });
+    Do([this, S] {
+        ASCVehicle* P = USCViewerSubsystem::Get(S->W[S->Winner[2]].Get())->GetVehicle();
+        const uint64 Id = SCGrants::ShipId(*P);
+        TestTrue(TEXT("identity: the ordinary primary is local"), SCGrants::IsLocal(*P));
+        TestNotEqual(TEXT("identity: it does not take the C2's fleet identity"), Id, SCGrants::FleetShipId(TEXT("you"), C2));
+        TestFalse(TEXT("identity: its arbiter is the immediate one"), SCGrants::For(P).IsShared());
+        AddInfo(FString::Printf(TEXT("UCGRANT_GATE scenario identity slot0_reload_local=%d slot0_id=%016llx fleet_c2=%016llx"), SCGrants::IsLocal(*P),
+                                (unsigned long long)Id, (unsigned long long)SCGrants::FleetShipId(TEXT("you"), C2)));
     });
     Do([] { GEditor->RequestEndPlayMap(); });
     Step(this, TEXT("PIE ended, registrar destroyed"), 120,

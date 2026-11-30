@@ -6,7 +6,11 @@
 //                                   player as before WP-N5b).
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+#include "Engine/World.h"
 #include "SCGrants.h"
+#include "SCRigComponent.h"
+#include "SCVehicle.h"
 
 namespace
 {
@@ -39,11 +43,12 @@ bool FUCGrantIdsTest::RunTest(const FString&)
     Lift.At = 0;
     Lift.Target = 2;
     Lift.Queue = {1, 3, 0};
+    Lift.bDoorsOpen = true;
     Lift.Revision = 41;
     const int64 LV = SCGrants::LiftValue(Lift);
     FSCLiftIntent Back;
     TestTrue(TEXT("lift value decodes"), LV > 0 && SCGrants::DecodeLift(LV, Back));
-    TestTrue(TEXT("lift state round-trips"), Back.SameState(Lift) && Back.Final() == 0);
+    TestTrue(TEXT("lift state round-trips (the doors with it)"), Back.SameState(Lift) && Back.bDoorsOpen && Back.Final() == 0);
     FSCLiftIntent Idle;
     Idle.At = 3;
     TestTrue(TEXT("an idle lift: no target, nothing queued, final is where it stands"),
@@ -81,6 +86,29 @@ bool FUCGrantImmediateTest::RunTest(const FString&)
     TestFalse(TEXT("released"), A.Holds(Seat));
     FSCGrantView V;
     TestFalse(TEXT("no view: the immediate arbiter keeps no state"), A.Read(Seat, V));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantImmediateUnlockTest, "UnrealCitizen.Grants.ImmediateUnlock", Flags)
+bool FUCGrantImmediateUnlockTest::RunTest(const FString&)
+{
+    // Round three (Astra, blocker 7): with the immediate arbiter an unlock of a door already unlocked is accepted without a
+    // write, and still cancels a pending secure (as on main): the door does not lock when its secure close finishes.
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    ASCVehicle* Ship = World->SpawnActor<ASCVehicle>();
+    USCRigComponent* Rig = NewObject<USCRigComponent>(Ship);
+    Rig->SetupAttachment(Ship->GetRootComponent());
+    Rig->RegisterComponent();
+    Ship->Doors.AddDefaulted_GetRef().Rig = Rig;
+    Ship->BuildShipDoors();
+    TestFalse(TEXT("the test world's ship uses the immediate arbiter"), SCGrants::For(Ship).IsShared());
+    Ship->ShipDoors[0].bSecurePending = true;
+    TestFalse(TEXT("the door is unlocked"), Ship->IsDoorLocked(0));
+    const FString Result = Ship->RequestDoorGrant(0, ESCShipDoorAction::Unlock, NAME_None, {}, {}, false);
+    TestEqual(TEXT("the unlock is accepted inside the call"), Result, FString());
+    TestFalse(TEXT("and it cancels the pending secure"), Ship->ShipDoors[0].bSecurePending);
+    TestFalse(TEXT("nothing is pending"), Ship->IsDoorGrantPending(0));
     return true;
 }
 #endif

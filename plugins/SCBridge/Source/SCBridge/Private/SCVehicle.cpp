@@ -684,6 +684,7 @@ void ASCVehicle::BeginPlay()
 }
 void ASCVehicle::EndPlay(const EEndPlayReason::Type Reason)
 {
+    ReleaseLiftsOnTeardown(); // WP-N5b: no lift lease outlives its vehicle
     if (USCAudioSubsystem* Audio = USCAudioSubsystem::Get(this)) Audio->RemoveScene(this);
     Super::EndPlay(Reason);
 }

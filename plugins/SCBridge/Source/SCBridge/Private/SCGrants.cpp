@@ -167,7 +167,6 @@ uint64 ShipId(const ASCVehicle& Ship)
     {
         const TArray<FSCVehicleInstanceInfo> Instances = Viewer->GetVehicleInstances();
         const FSCVehicleInstanceInfo* Mine = Instances.FindByPredicate([&](const FSCVehicleInstanceInfo& I) { return I.Actor.Get() == &Ship; });
-        if (Mine && (Assigned = Viewer->GetPlacementShipId(Mine->Id))) Source = FString::Printf(TEXT("placement:%d"), Mine->Id);
         // Not registered as an instance yet (still being imported or placed): its placer may still give it an identity.
         // Local for now, and nothing is kept.
         if (!Mine) return Id(TEXT("ship"), TEXT("local:") + Ship.Manifest.Root.EntityName + TEXT(":") + Ship.GetName());
@@ -219,6 +218,7 @@ int64 LiftValue(const FSCLiftIntent& Intent)
     auto Field = [](int32 Stop) -> uint64 { return Stop >= 0 && Stop < 63 ? uint64(Stop + 1) : 0; };
     uint64 V = Field(Intent.At) | Field(Intent.Target) << 6;
     for (int32 I = 0; I < Intent.Queue.Num() && I < LiftQueueMax; ++I) V |= Field(Intent.Queue[I]) << (12 + 6 * I);
+    if (Intent.bDoorsOpen) V |= uint64(1) << 42;
     const uint64 Revision = Intent.Revision % 32767 + 1; // 1..32767: a written value is never zero
     return int64(V | Revision << 48);
 }
@@ -236,6 +236,7 @@ bool DecodeLift(int64 Value, FSCLiftIntent& Out)
         if (Stop < 0) break;
         Out.Queue.Add(Stop);
     }
+    Out.bDoorsOpen = (V >> 42 & 1) != 0;
     Out.Revision = uint32(V >> 48 & 32767);
     return true;
 }

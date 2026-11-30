@@ -410,10 +410,14 @@ public:
     TArray<FSCVehicleInstanceInfo> GetVehicleInstances() const;
     /** Id of a vehicle of the set (0 = the loaded one), INDEX_NONE for any other actor. */
     int32 GetVehicleInstanceId(const ASCVehicle* InVehicle) const;
-    /** WP-N5b: the persistent ship id a placer (the Garage, a scenario) gives the vehicle instance Id before it is placed;
-     *  SCGrants::ShipId assigns it to the actor (0: none given). */
+    /** WP-N5b: the persistent ship id a placer (the Garage, a scenario) gives the next placement of vehicle slot Id (0: the
+     *  loaded one) before it starts. It is bound to that placement: given to its actor when the actor is assigned
+     *  (StampPlacementShipId), and dropped when the placement fails or is cancelled (the next load of the slot is local). */
     void SetPlacementShipId(int32 Id, uint64 ShipId) { if (ShipId) PlacementShipIds.Add(Id, ShipId); else PlacementShipIds.Remove(Id); }
     uint64 GetPlacementShipId(int32 Id) const { return PlacementShipIds.FindRef(Id); }
+    /** Give slot Id's pending placement identity to Actor (now assigned to it) and consume it. */
+    void StampPlacementShipId(int32 Id, ASCVehicle* Actor);
+    void ClearPlacementShipId(int32 Id) { PlacementShipIds.Remove(Id); }
     bool IsSpawningVehicles() const;
     /** Incremented whenever GetVehicles() changes (an instance ready or gone, the loaded vehicle changed, re-placement). */
     int32 GetVehiclesRevision() const;

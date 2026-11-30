@@ -101,6 +101,11 @@ public:
     void PauseLatch(bool bPause) { bLatchPaused = bPause; }
     /** Tests: the 10 Hz watch of doors and lifts paused (this client's presentation goes stale). */
     void PauseWatch(bool bPause) { bWatchPaused = bPause; }
+    /** Tests: the last request id this actor submitted, and its value writes (set, use) with a later id (not pose samples). */
+    uint64 LastRequestId() const;
+    int32 CountWritesAfter(uint64 Id, bool bGrantedOnly = false) const;
+    /** Tests: the next grant reads report Rc (a terminal session error: the session fails closed at the next latch). */
+    void InjectReadFailure(uint32 Rc) { PendingFailure = Rc; }
     /** Tests: the next grant sessions fail to open (the fail-closed path: SCGrants::Denying). */
     static void FailNextOpens(int32 N);
     /** Requests queued or in flight (tests wait for none before asserting totals). */
@@ -122,7 +127,7 @@ public:
         int32 DroppedAcks = 0, RetriedSame = 0, RetriedDiffer = 0, Renewals = 0, RenewDenied = 0, Lost = 0;
         int32 PoseSamples = 0, PoseGranted = 0, StaleSamplesDropped = 0, StaleSamplesDenied = 0, RemoteDoors = 0, SeatsRegistered = 0;
         int32 Superseded = 0, Abandoned = 0, Unknown = 0, ReleaseRetries = 0, RemoteLifts = 0, OpenFailures = 0;
-        int32 RegistrarReleases = 0, ReleasesNotHeld = 0;
+        int32 RegistrarReleases = 0, ReleasesNotHeld = 0, SessionFailures = 0;
     };
     const FCounts& Counts() const { return Count; }
 
@@ -136,6 +141,13 @@ private:
     void WatchDoors(UWorld& World);
     void SamplePose(UWorld& World);
     uint64 ObservedEpoch(const FSCGrantKey& Key) const;
+    /** One grant read (UC_BUSY retried); a terminal code is kept to fail the session at the next latch. */
+    uint32 ReadView(uint32 Kind, uint64 Resource, uint64 Request, UcGrantView& V) const;
+    /** A terminal session error: the session closes (every undecided caller gets bUnknown once) and the instance fails
+     *  closed (the denying arbiter). */
+    void FailSession(uint32 Rc, const TCHAR* Where);
+    /** Queued, not yet submitted uses of Key (after its lease was lost): dropped, their callers answered not granted. */
+    int32 DropQueuedUses(const FSCGrantKey& Key);
 
     TUniquePtr<FUCSimSession> Session;
     uint64 ActorId = 0;
@@ -166,6 +178,8 @@ private:
     bool bHoldQueue = false;
     bool bLatchPaused = false;
     bool bWatchPaused = false;
+    mutable uint32 PendingFailure = 0;
+    TArray<TPair<FSCGrantKey, FSCGrantDone>> DeferredReleases; // uncached releases that found the registrar busy
     bool bOpenFailed = false;
     FCounts Count;
 };

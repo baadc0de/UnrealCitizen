@@ -377,6 +377,13 @@ FName ASCVehicle::ShipLinkPlayer() const
 
 FString ASCVehicle::DoorOrderRefusal(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse) const
 {
+    return DoorOrderRefusalAt(Index, Action, Actor, LocalUse, IsDoorLocked(Index));
+}
+
+FString ASCVehicle::DoorOrderRefusalAt(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse, bool bLocked) const
+{
+    // Access checks (role, cargo, an occupied doorway, a pending secure) are this instance's; the lock is the caller's: the
+    // registrar's bit for a shared order, the door's own otherwise.
     if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig) return TEXT("No such door");
     const FShipDoor* Info = ShipDoors.IsValidIndex(Index) ? &ShipDoors[Index] : nullptr;
     if (IsLiftDriven(Doors[Index].Rig.Get())) return TEXT("Lift-controlled door");
@@ -391,14 +398,15 @@ FString ASCVehicle::DoorOrderRefusal(int32 Index, ESCShipDoorAction Action, FNam
     if (Action == ESCShipDoorAction::Close)
         if (const FString Why = DoorInUse(Index); !Why.IsEmpty()) return Why;
     if (Info && Info->bSecurePending && Action == ESCShipDoorAction::Open) return TEXT("Securing");
-    return FSCShipDoorPolicy::Refusal(ActorRole, Action, IsDoorLocked(Index),
-        Info ? Info->Group : ESCShipDoorGroup::Other, bLocalInside);
+    return FSCShipDoorPolicy::Refusal(ActorRole, Action, bLocked, Info ? Info->Group : ESCShipDoorGroup::Other, bLocalInside);
 }
 
-FString ASCVehicle::ExecuteDoorOrder(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse, bool bCheck)
+FString ASCVehicle::ExecuteDoorOrder(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse, bool bCheck,
+                                     TOptional<bool> bLockedNow)
 {
     if (bCheck)
-        if (const FString Refusal = DoorOrderRefusal(Index, Action, Actor, LocalUse); !Refusal.IsEmpty()) return Refusal;
+        if (const FString Refusal = DoorOrderRefusalAt(Index, Action, Actor, LocalUse, bLockedNow.Get(IsDoorLocked(Index))); !Refusal.IsEmpty())
+            return Refusal;
     if (Action == ESCShipDoorAction::Lock || Action == ESCShipDoorAction::Unlock)
         return SetDoorLocked(Index, Action == ESCShipDoorAction::Lock) ? FString() : FString(TEXT("Lock unavailable"));
     const bool bOpen = Action == ESCShipDoorAction::Open;
@@ -409,14 +417,8 @@ FString ASCVehicle::ExecuteDoorOrder(int32 Index, ESCShipDoorAction Action, FNam
 FString ASCVehicle::OrderShipDoor(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
                                   TFunction<void(const FString& Result)> OnOutcome)
 {
-    // An order behind a pending one is checked when its turn comes, against the state the orders before it leave (an
-    // open after an unlock).
-    if (!DoorGrants.Contains(Index))
-        if (const FString Refusal = DoorOrderRefusal(Index, Action, Actor, LocalUse); !Refusal.IsEmpty())
-        {
-            if (OnOutcome) OnOutcome(Refusal);
-            return Refusal;
-        }
+    // Refusals are checked at the head of the door's queue, against the state the orders before it leave (an open after an
+    // unlock) and, for a shared order, the registrar's bits: nothing is refused here from the local door.
     return RequestDoorGrant(Index, Action, Actor, LocalUse, MoveTemp(OnOutcome), true);
 }
 
@@ -444,24 +446,30 @@ bool ASCVehicle::FencedDoorPlay(int32 Index, bool bOpen, FName Actor, bool bCarg
     Grant.bPlayOpen = bOpen;
     Grant.bCargoAccess = bCargoAccess;
     Grant.Speed = Speed;
+    Grant.Lift = EmittingLift; // a lift's own consequence: dropped if that lift's control ends first
     if (OnOutcome) Grant.Waiters.Add(MoveTemp(OnOutcome));
     const TOptional<FString> Inline = EnqueueDoorGrant(Index, MoveTemp(Grant));
     return !Inline.IsSet() || Inline->IsEmpty();
 }
 
-void ASCVehicle::DoorGrantTarget(int32 Index, const FDoorGrant& Grant, bool& bOpen, bool& bLocked) const
+bool ASCVehicle::IsLockOrder(const FDoorGrant& Grant)
 {
-    const bool bLockOrder = !Grant.bPlay && (Grant.Action == ESCShipDoorAction::Lock || Grant.Action == ESCShipDoorAction::Unlock);
-    bOpen = bLockOrder ? IsDoorOpen(Index) : Grant.bPlay ? Grant.bPlayOpen : Grant.Action == ESCShipDoorAction::Open;
-    bLocked = bLockOrder ? Grant.Action == ESCShipDoorAction::Lock : IsDoorLocked(Index);
+    return !Grant.bPlay && (Grant.Action == ESCShipDoorAction::Lock || Grant.Action == ESCShipDoorAction::Unlock);
 }
 
-bool ASCVehicle::DoorGrantSatisfied(int32 Index, const FDoorGrant& Grant) const
+ASCVehicle::FDoorBits ASCVehicle::DoorGrantTarget(const FDoorGrant& Grant, const FDoorBits& Base)
 {
-    bool bOpen = false, bLocked = false;
-    DoorGrantTarget(Index, Grant, bOpen, bLocked);
-    const bool bLockOrder = !Grant.bPlay && (Grant.Action == ESCShipDoorAction::Lock || Grant.Action == ESCShipDoorAction::Unlock);
-    return bLockOrder ? IsDoorLocked(Index) == bLocked : IsDoorOpen(Index) == bOpen;
+    // The order's own bit; the other one from Base (the registrar's snapshot, or the local door with the immediate arbiter).
+    FDoorBits Out = Base;
+    if (IsLockOrder(Grant)) Out.bLocked = Grant.Action == ESCShipDoorAction::Lock;
+    else Out.bOpen = Grant.bPlay ? Grant.bPlayOpen : Grant.Action == ESCShipDoorAction::Open;
+    return Out;
+}
+
+bool ASCVehicle::DoorGrantSatisfied(const FDoorGrant& Grant, const FDoorBits& Base)
+{
+    const FDoorBits Want = DoorGrantTarget(Grant, Base);
+    return IsLockOrder(Grant) ? Base.bLocked == Want.bLocked : Base.bOpen == Want.bOpen;
 }
 
 TOptional<FString> ASCVehicle::EnqueueDoorGrant(int32 Index, FDoorGrant&& Grant)
@@ -478,7 +486,7 @@ TOptional<FString> ASCVehicle::EnqueueDoorGrant(int32 Index, FDoorGrant&& Grant)
         Queue->Add(MoveTemp(Grant));
         return {};
     }
-    // Every order, a no-op included, is resolved at the head of the queue against the registrar's value (IssueDoorGrant).
+    // Every order, a no-op included, is resolved at the head of the queue (IssueDoorGrant).
     DoorGrants.Add(Index).Add(MoveTemp(Grant));
     // The immediate arbiter decides inside the call: the order's own result is the call's.
     return IssueDoorGrant(Index);
@@ -496,17 +504,27 @@ bool ASCVehicle::PresentDoorValue(int32 Index, int64 Value)
     return bChanged;
 }
 
-uint64 ASCVehicle::SyncDoorFromRegistrar(int32 Index, const FSCGrantKey& Key, bool* bOutKnown)
+bool ASCVehicle::ReadDoorSnapshot(const FSCGrantKey& Key, FDoorSnapshot& Out) const
 {
-    // The registrar's value and epoch, read together now: the door presents that value before an order is resolved, so an
-    // order is satisfied, refused or written from the authoritative state, not from a presentation the 10 Hz watch has not
-    // caught up with. The immediate arbiter knows no state: the local one is the truth.
+    // One read of the registrar gives the value and the epoch together. False: unavailable (no session, the denying
+    // arbiter, a failed read), held (doors are never claimed), or a value that is no door state.
     FSCGrantView View;
-    const bool bKnown = SCGrants::For(this).Read(Key, View);
-    if (bOutKnown) *bOutKnown = bKnown;
-    if (!bKnown) return 0;
-    if (View.Value && !View.Holder) PresentDoorValue(Index, View.Value);
-    return View.Epoch;
+    if (!SCGrants::For(this).Read(Key, View) || View.Holder) return false;
+    Out.Epoch = View.Epoch;
+    Out.bWritten = View.Value != 0;
+    // Never written: every instance's door is at its authored rest, which is closed and unlocked (IsDoorOpen reads an
+    // unknown state as closed); the first write establishes the registrar's value.
+    Out.Bits = FDoorBits();
+    return !Out.bWritten || SCGrants::DecodeDoor(View.Value, Out.Bits.bOpen, Out.Bits.bLocked);
+}
+
+bool ASCVehicle::SyncDoorFromRegistrar(int32 Index, const FSCGrantKey& Key)
+{
+    // Presentation only: the door shows the registrar's value (a refused presentation is tried again by the watch).
+    FDoorSnapshot Snap;
+    if (!ReadDoorSnapshot(Key, Snap) || !Snap.bWritten) return false;
+    PresentDoorValue(Index, SCGrants::DoorValue(Snap.Bits.bOpen, Snap.Bits.bLocked));
+    return true;
 }
 
 TFunction<void(TFunction<void()> Submit)> ASCVehicle::DoorCorrectionTestHook;
@@ -515,35 +533,55 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
 {
     TArray<FDoorGrant>* Queue = DoorGrants.Find(Index);
     TOptional<FString> First; // the result of the first order handled here, when it is decided inside this call
+    if (!Queue || Queue->IsEmpty() || (*Queue)[0].bInFlight) return First;
+    ISCArbiter& Arbiter = SCGrants::For(this);
+    const bool bShared = Arbiter.IsShared();
     const FSCGrantKey Key{ESCGrantKind::Door, SCGrants::DoorId(*this, Index)};
-    uint64 Epoch = 0;
-    if (Queue && !Queue->IsEmpty() && !(*Queue)[0].bInFlight) Epoch = SyncDoorFromRegistrar(Index, Key);
-    // Orders refused or already satisfied by the authoritative state (and the state the earlier ones left) are answered
-    // without a write: a no-op success is one against the registrar's value at Epoch.
-    while (Queue && !Queue->IsEmpty() && !(*Queue)[0].bInFlight)
-    {
-        const FDoorGrant& Head = (*Queue)[0];
-        FString Answer = Head.bCheck ? DoorOrderRefusal(Index, Head.Action, Head.Actor, Head.LocalUse) : FString();
-        if (Answer.IsEmpty() && !DoorGrantSatisfied(Index, Head)) break;
-        const FDoorGrant Done = Head;
+    auto AnswerHead = [&](const FString& Answer) {
+        const FDoorGrant Done = (*Queue)[0];
         Queue->RemoveAt(0);
         if (!First.IsSet()) First = Answer;
         if (Queue->IsEmpty()) DoorGrants.Remove(Index);
         for (const TFunction<void(const FString&)>& W : Done.Waiters) W(Answer);
         Queue = DoorGrants.Find(Index);
+    };
+    // The state every order is resolved from. Shared: one successfully decoded registrar snapshot (both bits and the
+    // epoch), never the local door. A read that fails refuses the queued orders (no write at a guessed epoch, no no-op
+    // success). The immediate arbiter: the local door, as before N5b.
+    FDoorSnapshot Snap;
+    if (!bShared)
+    {
+        Snap.Bits = FDoorBits{IsDoorOpen(Index), IsDoorLocked(Index)};
+        Snap.bWritten = true;
+    }
+    else if (!ReadDoorSnapshot(Key, Snap))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("DOOR_GRANT door=%d id=%016llx: the registrar's state is unavailable; %d order(s) refused"), Index,
+               (unsigned long long)Key.Id, Queue->Num());
+        while (Queue && !Queue->IsEmpty() && !(*Queue)[0].bInFlight) AnswerHead(TEXT("Grant service unavailable"));
+        return First;
+    }
+    else if (Snap.bWritten) PresentDoorValue(Index, SCGrants::DoorValue(Snap.Bits.bOpen, Snap.Bits.bLocked)); // presentation only
+    // Orders refused or already satisfied by that state are answered without a write. Shared, a door never written always
+    // takes its first write. A satisfied lock order still clears a pending secure close (an unlock accepted while it plays).
+    while (Queue && !Queue->IsEmpty() && !(*Queue)[0].bInFlight)
+    {
+        const FDoorGrant& Head = (*Queue)[0];
+        const FString Answer = Head.bCheck ? DoorOrderRefusalAt(Index, Head.Action, Head.Actor, Head.LocalUse, Snap.Bits.bLocked) : FString();
+        if (Answer.IsEmpty() && !(Snap.bWritten && DoorGrantSatisfied(Head, Snap.Bits))) break;
+        if (Answer.IsEmpty() && IsLockOrder(Head) && ShipDoors.IsValidIndex(Index)) ShipDoors[Index].bSecurePending = false;
+        AnswerHead(Answer);
     }
     if (!Queue || Queue->IsEmpty() || (*Queue)[0].bInFlight) return First;
     (*Queue)[0].bInFlight = true;
-    // The target from the authoritative state (both bits: an open keeps the registrar's lock, a lock keeps its open) and the
-    // orders before it, written in one atomic write conditional on the epoch that state was read at: any write that came
-    // after it wins, and this one is denied.
-    bool bOpen = false, bLocked = false;
-    DoorGrantTarget(Index, (*Queue)[0], bOpen, bLocked);
-    const int64 Written = SCGrants::DoorValue(bOpen, bLocked);
+    // The target: the order's bit, the other from the snapshot (an open keeps the registrar's lock, a lock keeps its open),
+    // written in one atomic write conditional on the snapshot's epoch: any write after it wins, and this one is denied.
+    const FDoorBits Target = DoorGrantTarget((*Queue)[0], Snap.Bits);
+    const int64 Written = SCGrants::DoorValue(Target.bOpen, Target.bLocked);
     const TSharedRef<TOptional<FString>> Inline = MakeShared<TOptional<FString>>();
     const TSharedRef<bool> bReturned = MakeShared<bool>(false);
     const TWeakObjectPtr<ASCVehicle> Weak(this);
-    // Answers the head order, then the next one is resolved from the state this one left.
+    // Answers the head order, then the next one is resolved from a new snapshot.
     auto Finish = [Weak, Index, Inline, bReturned](const FString& Result, const FSCGrantOutcome& O) {
         ASCVehicle* Self = Weak.Get();
         TArray<FDoorGrant>* Q = Self ? Self->DoorGrants.Find(Index) : nullptr;
@@ -560,11 +598,11 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         for (const TFunction<void(const FString&)>& W : Done.Waiters) W(Result);
         if (Self->DoorGrants.Contains(Index)) Self->IssueDoorGrant(Index);
     };
-    SCGrants::For(this).WriteAt(Key, Written, Epoch, [Weak, Index, Key, Written, Finish](const FSCGrantOutcome& O) {
+    const uint64 Request = Arbiter.WriteAt(Key, Written, Snap.Epoch, [Weak, Index, Key, Target, Written, Finish](const FSCGrantOutcome& O) {
         ASCVehicle* Self = Weak.Get();
         TArray<FDoorGrant>* Q = Self ? Self->DoorGrants.Find(Index) : nullptr;
         if (!Q || Q->IsEmpty()) return;
-        const FDoorGrant Head = (*Q)[0]; // a copy: presenting the newest value below may play the door
+        const FDoorGrant Head = (*Q)[0]; // a copy: presenting a value below may play the door
         if (O.bUnknown)
         {
             Finish(TEXT("Grant service unavailable"), O);
@@ -573,23 +611,32 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         if (!O.bGranted)
         {
             // Contention: another actor's write came first (denied) or won after this one (superseded). This one does not
-            // move the door; the order is resolved again against the registrar's newest value: satisfied by it, it succeeds.
-            Self->SyncDoorFromRegistrar(Index, Key);
-            const bool bSatisfied = (!Head.bCheck || Self->DoorOrderRefusal(Index, Head.Action, Head.Actor, Head.LocalUse).IsEmpty()) && Self->DoorGrantSatisfied(Index, Head);
-            Finish(bSatisfied ? FString() : FString(O.bSuperseded ? TEXT("Door order superseded") : TEXT("Door in use")), O);
+            // move the door; the order is resolved again against a new snapshot: satisfied by it, it succeeds.
+            FDoorSnapshot Now;
+            const bool bRead = Self->ReadDoorSnapshot(Key, Now);
+            if (bRead && Now.bWritten) Self->PresentDoorValue(Index, SCGrants::DoorValue(Now.Bits.bOpen, Now.Bits.bLocked));
+            const bool bSatisfied = bRead && Now.bWritten && DoorGrantSatisfied(Head, Now.Bits) &&
+                (!Head.bCheck || Self->DoorOrderRefusalAt(Index, Head.Action, Head.Actor, Head.LocalUse, Now.Bits.bLocked).IsEmpty());
+            Finish(bSatisfied ? FString() : FString(!bRead ? TEXT("Grant service unavailable") : O.bSuperseded ? TEXT("Door order superseded") : TEXT("Door in use")), O);
             return;
         }
+        // Granted: the written lock is presented, then the order moves the door (its access checks are this instance's).
+        if (!O.bImmediate && Self->IsDoorLocked(Index) != Target.bLocked) Self->SetDoorLocked(Index, Target.bLocked);
         const FString Result = Head.bPlay
             ? (Self->PlayDoor(Index, Head.bPlayOpen, Head.Speed, 0, Head.Actor, {}, Head.bCargoAccess) ? FString() : FString(TEXT("Door cannot move")))
-            : Self->ExecuteDoorOrder(Index, Head.Action, Head.Actor, Head.LocalUse, Head.bCheck);
-        const int64 Shown = SCGrants::DoorValue(Self->IsDoorOpen(Index), Self->IsDoorLocked(Index));
+            : Self->ExecuteDoorOrder(Index, Head.Action, Head.Actor, Head.LocalUse, Head.bCheck, Target.bLocked);
+        // What the door took of the order: its own bit as the door shows it, the other bit as written (never a stale local one).
+        FDoorBits Taken = Target;
+        if (IsLockOrder(Head)) Taken.bLocked = Self->IsDoorLocked(Index);
+        else Taken.bOpen = Self->IsDoorOpen(Index);
+        const int64 Shown = SCGrants::DoorValue(Taken.bOpen, Taken.bLocked);
         if (O.bImmediate || Shown == Written)
         {
             Finish(Result, O);
             return;
         }
         // Granted but not taken as written (refused or changed when it came to move): the resource is corrected to what the
-        // door shows, conditional on the epoch this write left (its terminal fence). A write of another actor after it wins:
+        // door took, conditional on the epoch this write left (its terminal fence). A write of another actor after it wins:
         // the correction is denied and the door presents that newer value. The order behind waits for the correction.
         auto Submit = [Weak, Index, Key, Shown, Result, O, Finish] {
             ASCVehicle* S = Weak.Get();
@@ -611,8 +658,42 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         if (DoorCorrectionTestHook) DoorCorrectionTestHook(MoveTemp(Submit));
         else Submit();
     });
+    // The write's request (a shared one is decided later): a lift's consequence still unsent can be abandoned.
+    if (TArray<FDoorGrant>* Q = DoorGrants.Find(Index); Request && Q && !Q->IsEmpty() && (*Q)[0].bInFlight && !(*Q)[0].Request) (*Q)[0].Request = Request;
     *bReturned = true;
     return First.IsSet() ? First : *Inline;
+}
+
+void ASCVehicle::DropLiftDoorWrites(int32 LiftIndex)
+{
+    TArray<int32> Queued;
+    DoorGrants.GetKeys(Queued);
+    for (const int32 Index : Queued)
+    {
+        TArray<FDoorGrant>* Q = DoorGrants.Find(Index);
+        if (!Q) continue;
+        TArray<FDoorGrant> Dropped;
+        bool bHeadDropped = false;
+        for (int32 I = Q->Num() - 1; I >= 0; --I)
+        {
+            FDoorGrant& G = (*Q)[I];
+            if (G.Lift != LiftIndex) continue;
+            if (G.bInFlight)
+            {
+                // Abandoned before it is sent (an admitted one is decided as it is, and its callback no longer runs).
+                if (G.Request) SCGrants::For(this).Abandon(G.Request);
+                bHeadDropped = true;
+            }
+            Dropped.Add(MoveTemp(G));
+            Q->RemoveAt(I);
+        }
+        if (Q->IsEmpty()) DoorGrants.Remove(Index);
+        for (const FDoorGrant& G : Dropped)
+            for (const TFunction<void(const FString&)>& W : G.Waiters) W(TEXT("Lift control ended"));
+        if (!Dropped.IsEmpty())
+            UE_LOG(LogTemp, Display, TEXT("DOOR_GRANT door=%d dropped=%d in_flight=%d: lift %d's control ended"), Index, Dropped.Num(), bHeadDropped, LiftIndex);
+        if (bHeadDropped && DoorGrants.Contains(Index)) IssueDoorGrant(Index);
+    }
 }
 
 bool ASCVehicle::ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked)

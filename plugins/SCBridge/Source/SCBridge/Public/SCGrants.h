@@ -64,6 +64,9 @@ struct FSCGrantView
     uint64 Holder = 0, Epoch = 0, Expires = 0, Tick = 0;
     int64 Value = 0;
     bool bMine = false;
+    /** The reading actor's authoritative pose, from the same read (bPoseKnown: the arbiter reported it). */
+    bool bPoseKnown = false, bSeated = false;
+    uint64 PoseEpoch = 0;
 };
 
 /** A seat of the catalog: its persistent id, its ship's, and whether it is the pilot's (it carries flight control). */
@@ -175,16 +178,18 @@ struct FSCLiftIntent
 {
     int32 At = INDEX_NONE, Target = INDEX_NONE;
     TArray<int32, TInlineAllocator<6>> Queue;
+    /** The carriage's doors at At are open or opening (a stationary sc.Lift.Doors close is a published transition too). */
+    bool bDoorsOpen = false;
     uint32 Revision = 0;
     /** Where the lift ends once it has served everything: the last queued stop, else the target, else where it is. */
     int32 Final() const { return !Queue.IsEmpty() ? Queue.Last() : Target != INDEX_NONE ? Target : At; }
-    bool SameState(const FSCLiftIntent& O) const { return At == O.At && Target == O.Target && Queue == O.Queue; }
+    bool SameState(const FSCLiftIntent& O) const { return At == O.At && Target == O.Target && Queue == O.Queue && bDoorsOpen == O.bDoorsOpen; }
 };
 namespace SCGrants
 {
-/** Lift values: 6 bits each for At + 1, Target + 1 and up to LiftQueueMax queued stops + 1 (stops below 63), then 15 bits of
- *  revision (never zero). False: not a lift value (never written). */
-constexpr int32 LiftQueueMax = 6;
+/** Lift values: 6 bits each for At + 1, Target + 1 and up to LiftQueueMax queued stops + 1 (stops below 63), bit 42 the
+ *  doors, then 15 bits of revision from bit 48 (never zero). False: not a lift value (never written). */
+constexpr int32 LiftQueueMax = 5;
 SCBRIDGE_API int64 LiftValue(const FSCLiftIntent& Intent);
 SCBRIDGE_API bool DecodeLift(int64 Value, FSCLiftIntent& Out);
 SCBRIDGE_API const TCHAR* KindName(ESCGrantKind Kind);
@@ -197,5 +202,5 @@ struct FSCSeatGrantState
     uint64 Seat = 0, Ship = 0, PoseEpoch = 0, FlightShip = 0, FlightEpoch = 0, Tick = 0;
     bool bHeld = false, bPilot = false;
     FString Denied;
-    int32 Claims = 0, Denials = 0, Losses = 0, Abandoned = 0, ReleaseRetries = 0;
+    int32 Claims = 0, Denials = 0, Losses = 0, Abandoned = 0, ReleaseRetries = 0, ReleaseBaselines = 0;
 };

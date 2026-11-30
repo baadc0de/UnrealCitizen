@@ -797,6 +797,7 @@ void FSCVehicleInstances::StepRunning()
 
 void FSCVehicleInstances::Fail(FInstance& I, const FString& Error)
 {
+    Viewer.ClearPlacementShipId(I.Info.Id); // WP-N5b: a placement identity it did not consume is dropped
     UnloadLevel(I); // a prepared instance's level goes with it
     I.Info.State = ESCVehicleInstanceState::Failed;
     I.Info.Error = Error;
@@ -894,6 +895,7 @@ void FSCVehicleInstances::Finish(FInstance& I, ASCVehicle* Actor)
         return;
     }
     I.Info.Actor = Actor;
+    Viewer.StampPlacementShipId(I.Info.Id, Actor); // WP-N5b: the placement's identity, consumed by its actor
     Actor->SetActorHiddenInGame(true); // never drawn before it is placed
     const double PlaceStart = FPlatformTime::Seconds();
     FString Error;

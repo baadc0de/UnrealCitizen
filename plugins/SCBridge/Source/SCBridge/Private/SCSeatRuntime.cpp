@@ -216,6 +216,7 @@ void FSCSeatRuntime::RequestSeat(ASCFirstPersonCharacter& Character)
            Route.Definition.Role == ESCSeatRole::Driver);
     // The ship's arbiter: its world's, or the immediate one for a local ship (no persistent identity).
     ISCArbiter& Arbiter = SCGrants::For(Host.Get());
+    SeatShip = Host;
     // The cleanup handle outlives the vehicle and the character: whatever goes first, a grant this runtime no longer wants
     // goes back through the arbiter that made it, which keeps its fence until the release's terminal.
     Cleanup = Arbiter.Releaser();
@@ -290,6 +291,8 @@ void FSCSeatRuntime::SubmitRelease()
     // else the registrar's when it still shows this actor holding it; never a success for "nothing held").
     const FSCGrantKey Key{ESCGrantKind::Seat, GrantInfo.Seat};
     SeatGrant = MakeShared<FPendingGrant>();
+    ReleaseSubmittedAt = FPlatformTime::Seconds();
+    NextBaselineCheck = 0;
     if (!Cleanup)
     {
         SeatGrant->bDone = true;
@@ -319,7 +322,26 @@ FSCSeatRuntime::EReleased FSCSeatRuntime::ResolveRelease()
         if (FPlatformTime::Seconds() < RetryAt) return EReleased::Waiting;
         SubmitRelease();
     }
-    if (!SeatGrant->bDone) return EReleased::Waiting;
+    if (!SeatGrant->bDone)
+    {
+        // A release that stays undecided (a stalled queue or session) is reconciled against the registrar: one successful
+        // read showing the seat no longer this actor's and the actor walking is a walking baseline. Anything else waits.
+        const double Now = FPlatformTime::Seconds();
+        if (Now - ReleaseSubmittedAt < 2.0 || Now < NextBaselineCheck) return EReleased::Waiting;
+        NextBaselineCheck = Now + 0.5;
+        ISCArbiter& Arbiter = SCGrants::For(SeatShip.Get());
+        FSCGrantView View;
+        if (!SeatShip.IsValid() || !Arbiter.IsShared() || !Arbiter.Read({ESCGrantKind::Seat, GrantInfo.Seat}, View) || !View.bPoseKnown ||
+            View.Holder == Arbiter.Actor() || View.bSeated)
+            return EReleased::Waiting;
+        UE_LOG(LogSCSeat, Warning, TEXT("SEAT_RELEASE_BASELINE seat=%016llx holder=%llu pose_epoch=%llu: walking (the release is still undecided)"),
+               (unsigned long long)GrantInfo.Seat, (unsigned long long)View.Holder, (unsigned long long)View.PoseEpoch);
+        ++GrantInfo.ReleaseBaselines;
+        SeatGrant.Reset();
+        GrantInfo.bHeld = false;
+        GrantInfo.PoseEpoch = View.PoseEpoch;
+        return EReleased::Walking;
+    }
     const FSCGrantOutcome O = SeatGrant->Outcome;
     SeatGrant.Reset();
     // No decision will come (the session closed): the teardown path.
@@ -540,7 +562,9 @@ bool FSCSeatRuntime::UpdateGateways(ASCFirstPersonCharacter& Character, const FR
         const float Delay = bOpen ? (bEnter ? Gate.OpenEnter : Gate.OpenExit) : (bEnter ? Gate.CloseEnter : Gate.CloseExit);
         if (!GatewayIssued[Index] && ActionClock >= Delay)
         {
-            if (Host->IsDoorOpen(Door) != bOpen)
+            // Shared, every gateway order goes to the arbiter (resolved against the registrar, a no-op included); the
+            // local door decides only with the immediate arbiter, as before N5b.
+            if (SCGrants::For(Host.Get()).IsShared() || Host->IsDoorOpen(Door) != bOpen)
             {
                 // WP-N5b: the gateway's door grant; a refusal or a lost grant arrives here (inside the call with the
                 // immediate arbiter) and is acted on below.
@@ -562,7 +586,7 @@ bool FSCSeatRuntime::UpdateGateways(ASCFirstPersonCharacter& Character, const FR
             else ReturnToSeat(Character, Route);
             return false;
         }
-        bReady &= GatewayIssued[Index] && (!bOpen || (Host->IsDoorOpen(Door) && !Host->IsDoorPlaying(Door)));
+        bReady &= GatewayIssued[Index] && !Host->IsDoorGrantPending(Door) && (!bOpen || (Host->IsDoorOpen(Door) && !Host->IsDoorPlaying(Door)));
     }
     return bReady;
 }
@@ -670,10 +694,12 @@ void FSCSeatRuntime::Restore(ASCFirstPersonCharacter& Character)
 void FSCSeatRuntime::Stop(ASCFirstPersonCharacter& Character)
 {
     Request.Cancel();
+    // Already waiting for its release (a second exploration, another change): the same wait goes on. Only Teardown ends it.
+    if (Phase == EPhase::Leave) return;
     // WP-N5b: a seat held under a shared arbiter while the vehicle and the character live (a vehicle or kit change, an entry
     // or exit that cannot go on) is released first: the character stands up once the release is confirmed or the registrar
     // shows it walking (BeginLeave). Anything else stands up now.
-    if (Phase != EPhase::Leave && GrantInfo.bHeld && Host.IsValid() && !Host->IsActorBeingDestroyed() && !Character.IsActorBeingDestroyed() &&
+    if (GrantInfo.bHeld && Host.IsValid() && !Host->IsActorBeingDestroyed() && !Character.IsActorBeingDestroyed() &&
         SCGrants::For(Host.Get()).IsShared())
     {
         BeginLeave(Character);
