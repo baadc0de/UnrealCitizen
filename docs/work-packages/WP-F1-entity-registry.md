@@ -259,7 +259,7 @@ command naming a generation above `u32::MAX` never matches, so it is `STALE`, or
 | Kind | Header `entity` / `generation` / `frame` / `frame_epoch` | Payload |
 |---|---|---|
 | `UC_THRUST` | subject, its generation, frame, membership epoch | `delta_v_mm_s[3]` `i64` (0) |
-| `UC_CREATE` | requested id or 0; 0; 0; 0 | `kind` `u32` (0), `frame` `u32` (4), `content` `u32` (8), reserved `u32` (12), `pos_mm[3]` (16), `vel_mm_s[3]` (40) |
+| `UC_CREATE` | requested id or 0; 0; 0; 0 | `kind` `uint32_t` (0), `frame` `uint32_t` (4), `content` `uint32_t` (8), reserved `uint32_t` (12), `pos_mm[3]` `int64_t` (16), `vel_mm_s[3]` `int64_t` (40) |
 | `UC_DESTROY` | subject, generation, frame, membership epoch | none |
 | `UC_REFRAME` | subject, generation, frame, membership epoch | `frame` `u32` (0), reserved `u32` (4) |
 | `UC_CLAIM`, `UC_RELEASE` | claimant, generation, frame, membership epoch | `ship` `u64` (0), `ship_generation` `u64` (8) |
@@ -305,9 +305,12 @@ command naming a generation above `u32::MAX` never matches, so it is `STALE`, or
 - **Frozen in v3.** Records embedded in another keep their v3.0 footprint for the whole major, because growing them
   would move their container's fields: `UcCursor` inside `UcPublication`, and `UcConfig` (the API table's
   `toy_config`, before the function slots). The API table itself grows only by appending slots, as today.
-- **Optional arrays.** An optional array is used only when the caller's `UcBuffers` covers its triple **and** the
-  caller's `UcPublication` covers its count. Exactly one of the two covered is `UC_INVALID`; neither means the array is
-  absent, with no error.
+- **Optional arrays.** Coverage is judged by the **selected published prefix** of each record, not by its raw size.
+  For example, a 116-byte `UcPublication` selects the 112-byte v3.0 prefix, which does not cover `tombstone_count`.
+  - An optional array is used only when the selected prefix of the caller's `UcBuffers` covers its triple **and** the
+    selected prefix of the caller's `UcPublication` covers its count.
+  - Exactly one of the two covered is `UC_INVALID`.
+  - Neither covered means the array is absent, with no error.
 - **`UC_TOO_SMALL`.** The library writes only the publication header (within the caller's size) with the required
   counts. It writes no array element and does not advance the cursor, as today.
 - **Plain input and output arrays** (the commands, admissions, seat specifications, corpus commands and corpus ticks)
@@ -316,8 +319,10 @@ command naming a generation above `u32::MAX` never matches, so it is `STALE`, or
 - **First extension.** It is in F1, so the rule is tested with a real array: tombstones, under capability bit
   `UC_CAP_TOMBSTONES` (v3.1 of `UcBuffers` and `UcPublication`).
 - **Tests.**
-  - **An old caller:** v3.0 `UcBuffers` and `UcPublication`, compiled as their own Rust structs. It sees no tombstones,
-    and guard bytes after each output are untouched.
+  - **An old caller:** v3.0 `UcBuffers` and `UcPublication`, compiled as their own Rust structs, with at least two
+    elements in every array. It sees no tombstones, the returned `size` fields are checked, and guard bytes after each
+    output are untouched.
+  - **A 116-byte `UcPublication`** with a v3.1 `UcBuffers` is refused: the selected prefix is v3.0.
   - **A new caller:** v3.1. It gets tombstones, with at least two elements in every array, larger strides and guard
     bytes. The returned `size` fields are checked.
   - **A misaligned stride** (for example 193 for `UcEntityView`) is refused.
