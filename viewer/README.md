@@ -59,7 +59,7 @@ game/UnrealCitizen.uproject -run=SCPrepare -Scenario=golem_showcase -AllowComman
 resolution), then `powershell -File game/scripts/package_showcase.ps1 -Scenario golem_showcase -Config Shipping` writes
 `out/win64/<scenario>`: run `Play_UnrealCitizen.bat` there (a Windows build does not read the staged
 `UECommandLine.txt`, so the launcher passes `-Scenario`, `-SCShowcase` and `-SCMaxQuality`; `UnrealCitizen.exe` alone
-starts the game without a scenario). Preparing and packaging happen only on the owner's request. Shipping keeps no log: `-SCQualityReport=<file>` writes the effective settings,
+starts the game without a scenario). Preparing and packaging happen only on the owner's request. Shipping keeps its log (`%LOCALAPPDATA%\UnrealCitizen\Saved\Logs`, or `-abslog=<file>`; `game/Source/UnrealCitizen.Target.cs`), and `-SCQualityReport=<file>` writes the effective settings,
 and `viewer/scripts/routes/showcase-max-quality.txt` takes a shot with and without hit lighting (`-SCScript=... -SCShotDir=...`).
 Golem, small hightech hangar (2026-11-14, RTX 4090, Shipping): 1.7 GB of content; the report reads
 `gi=4 reflections=4 lumen_hwrt=1 lighting_mode=1 hit_shadow_mode=2 probe_downsample=8 nanite=1 dlss=1 screen_percentage=100`.

@@ -4,8 +4,8 @@ Phase 1 of the persistent universe (`docs/04-persistent-universe.md` §6): entit
 data, 6-DOF space flight, pad spawn, quantum leg, atmosphere, landing on one body. **Gate:** station → quantum → land →
 walk out; replay hashes equal on Windows and Linux; data-matched acceleration and top speed.
 
-**Start condition.** Phase 0 is open on the Shipping half of Lifetime (§6). These packages start when the owner waives
-that half or a Shipping package runs it. Until then this plan and the briefs are the only Phase 1 work.
+**Start condition.** Met 2026-11-30: the Shipping half of Lifetime passed on a Shipping package of `c2_hangar` (§6,
+`viewer/verification/WP-N1.md`), which closes Phase 0.
 
 The route and ships are the owner's (§8): the Drake Golem from HUR-L1 Green Glade Station to Lorville on Hurston,
 touching down on Lorville's authored pads with the game-derived coarse elevation map for the approach. The C2 is the
@@ -49,8 +49,8 @@ Cargo builds stay one at a time across agents, so the parallel packages share th
 
 ## Owner decisions (with recommendations)
 
-1. **Start condition.** Waive the Shipping half of Lifetime, or run a Shipping package first. *Recommendation:* a
-   Shipping package of `c2_hangar` when convenient; it is one run, and the waiver costs the only Shipping evidence.
+1. **Start condition.** *Decided 2026-11-30:* the owner asked for the Shipping package of `c2_hangar`; its Lifetime
+   half passed the same day.
 2. **Declared models where the data is silent** (quantum braking and stage transitions, atmospheric density against
    altitude, the gravity decay law; N3 §4, `planet-data.md`). *Recommendation:* allow them, labelled as declared in the
    register with their source, as N7 did for the surface.

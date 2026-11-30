@@ -23,7 +23,7 @@ Earlier runs agree within run-to-run noise (`scheduling-c2`, `scheduling-c2-revi
 | --- | --- |
 | **Scheduling** (rendered `c2_hangar`) | **Pass.** Twenty-nine 100 ms and twenty-seven 250 ms game-thread-only stalls ran; each phase scheduled 30, and the last fell after its 60.5 s window. Every tick ran: 3,633, 3,631 and 3,632 per phase. Tick lateness against the scheduler's own deadlines was 0.72 ms p99 at most and 2.31 ms max. The 20 Hz loopback sender made 1,211 sends per phase, with intervals of 50.64 ms p99 and 51.05 ms max, and dropped none. The game-thread bridge cost 0.032 ms p99 and 0.31 ms max. No receipt was lost or duplicated, no view was torn, there were no resyncs, no late admission needed retargeting, and the scheduler discarded no debt. |
 | **Lifetime**, editor half | **Pass.** Coverage: three rounds of PIE with map travel and end PIE; two PIE clients in one process, with separate sessions and per-client console routing; a restart after injected busy submits; busy batches near the history's capacity and at the admission limit; a receipt lost across a publication-history gap; two editor processes; ten session restarts with travel in `-game`; and 40 create/destroy cycles. After each, no session or ucsim thread survived. There was no cross-session state and no torn view. Thread counts and memory high-water marks are recorded below. |
-| **Lifetime**, packaged half | **Pass (Development); Shipping not run.** One packaged Development build of `c2_hangar` (owner request, 2026-11-30): ten session restarts, each with a travel there and back, then `/quit`. Every round had two live sessions (the game instance's sim session and its WP-N5b grant session) and four ucsim workers, no torn view and no terminal error; eleven sim sessions and one grant session opened and closed; exit 0; no rooted object at any world teardown. A separate run travels while the scenario's ship is still loading: the load ends `Cancelled` and three more rounds pass. Packaging found three defects, fixed in the Phase 0 close (below). The Shipping half was not run: the owner asked for one Development package. |
+| **Lifetime**, packaged half | **Pass (Development and Shipping).** One packaged Development build of `c2_hangar` (owner request, 2026-11-30): ten session restarts, each with a travel there and back, then `/quit`. Every round had two live sessions (the game instance's sim session and its WP-N5b grant session) and four ucsim workers, no torn view and no terminal error; eleven sim sessions and one grant session opened and closed; exit 0; no rooted object at any world teardown. A separate run travels while the scenario's ship is still loading: the load ends `Cancelled` and three more rounds pass. Packaging found three defects, fixed in the Phase 0 close (below). Shipping (a Shipping package of `c2_hangar`, owner request, 2026-11-30; no RPC, so the check reads the log): three launches, each with the scenario running and both sessions open with the library loaded (`code=ok`), then closed by closing the window; exit 0; each log closes one sim and one grant session, the last close reporting no live session and no ucsim worker (below). |
 | **Replay**, DLL half (editor target) | **Pass.** The WP-N2/N5 corpus through `ucsim.dll` in the game matches uc-bot's Windows output in all 24 compared lines. These are the identities line, 22 tick witnesses (three toy logs and five arbitration traces) and the `PASS 8 cases 22 ticks` line. The negative control is detected at tick 2. `check_determinism.ps1` shows Windows equal to Arch on this branch. |
 | **Replay**, packaged | **Pass.** `/sim/corpus` in the packaged Development game matches uc-bot's Windows output in all 24 compared lines (DLL `source=b778dd5`), on the first package and again on the final one; the negative control is detected at tick 2. |
 
@@ -402,10 +402,51 @@ and defaults the away travel to the home map for a package.
    read as 0 and could satisfy a comparison, so every travel sample must carry its fields; the starting epoch counts as
    used; an exit line with `threads=0` (a failed thread snapshot) fails.
 
-**Not run:** the Shipping half of Lifetime (the owner asked for one Development package). Shipping has no RPC; the
-check there is that the DLL loads and a clean exit closes the sessions (log `UCSIM_SESSION`).
+## Shipping half of Lifetime (2026-11-30)
+
+The owner asked for the Shipping package. Shipping has no RPC harness, and a Shipping build kept no log, so the game
+target now keeps its log in Shipping (`game/Source/UnrealCitizen.Target.cs`: `bUseLoggingInShipping` with a build
+environment of its own, Shipping only; Development keeps the shared one). The viewer's Shipping release already did
+(WP-S1).
+
+```
+powershell -File game/scripts/package_showcase.ps1 -Scenario c2_hangar -Config Shipping -Out out\win64\c2_hangar-shipping
+  BUILD SUCCESSFUL (BuildCookRun 671.82 s); PACKAGED ...\out\win64\c2_hangar-shipping
+powershell -ExecutionPolicy Bypass -File game\scripts\sim-lifetime-shipping.ps1 -Exe out\win64\c2_hangar-shipping\UnrealCitizen.exe -Rounds 3 -OutDir out\n1b\lifetime-shipping1
+round 1 close=exit=0 sim=1/1 grant=1/1 publications=2208 last: UCSIM_SESSION closed game_instance=GameInstance_2147482530 epoch=2 publications=2208 torn=0 resyncs=2 live_sessions=0 threads=117 ucsim_threads=0
+round 2 close=exit=0 sim=1/1 grant=1/1 publications=2226 last: UCSIM_SESSION closed game_instance=GameInstance_2147482530 epoch=2 publications=2226 torn=0 resyncs=1 live_sessions=0 threads=116 ucsim_threads=0
+round 3 close=exit=0 sim=1/1 grant=1/1 publications=2226 last: UCSIM_SESSION closed game_instance=GameInstance_2147482530 epoch=2 publications=2226 torn=0 resyncs=1 live_sessions=0 threads=116 ucsim_threads=0
+PASS lifetime shipping
+```
+
+`sim-lifetime-shipping.ps1` starts the packaged game on its scenario with `-abslog=`. It waits until the log shows all
+of the following, and the game has a window:
+
+- the scenario running (`SCENARIO running id=c2_hangar`);
+- the sim session open with the library loaded (`UCSIM_SESSION open ... code=ok`) and its first publication;
+- the grant session open.
+
+Each launch holds 30 s, then closes the game's window (WM_CLOSE, the way a player quits). The bootstrap must exit with
+0 within 120 s. The log must then show:
+
+- one sim session and one grant session, each opened and closed;
+- the sim close with `torn=0` and a publication count above zero;
+- the last close with `live_sessions=0`, `ucsim_threads=0` and a non-zero thread count;
+- no grant failure, fatal error or unhandled exception.
+
+The library is the same build as the Development package (`UCSIM_API code=ok version=2 size=296 capabilities=0x7ff
+... source=b778dd5`). In each round the grant session closes first (`live_sessions=1 ucsim_threads=2`), then the sim
+session (`live_sessions=0 ucsim_threads=0`). Each sim session reports 1 or 2 resyncs over its run; the Development
+package's first session reported 2. Resyncs are recorded but are not a Lifetime check.
+
+Negative control (`-Rounds 1 -HoldSec 5 -ExitSec 0`): the window close is given no time, so the game is killed. The
+script fails on six checks: the close was killed, sim and grant sessions opened 1 and closed 0, no sim close line
+(torn view, publications) and no session closed at exit.
+
+The Shipping compile reported C4701 (a possibly uninitialized `UcGrantView V`) at `UCGrantSubsystem.cpp:421`, in the
+release fallback. It is a false positive: `V` is read only when `Rc == UC_OK`, and only `ReadView`, which writes `V`
+first, sets that.
 
 ## Pending
 
 - Real network sends replace the loopback sender in Phase 2 and are re-measured there (§6).
-- The Shipping half of Lifetime, with the next Shipping package the owner asks for.
