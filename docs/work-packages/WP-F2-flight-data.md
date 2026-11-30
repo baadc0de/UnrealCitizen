@@ -110,10 +110,16 @@ did (`docs/pu/data-inventory.md` §1–2). It writes:
 - Per port, an independent reimplementation of N3's Appendix A join must give the section's thrusters: port, item,
   group, both capacities, flags and axes.
 
-## 3. Data-match reference (decision 4) — for the owner's approval before F4 runs
+## 3. Data-match reference (decision 4) — approved as provisional
 
 The reference is fixed here, before any flight model exists, from record fields alone. F4's model must reproduce it
 within the tolerances below.
+
+**Approved as provisional (owner, 2026-11-30; D21).**
+- The reference verifies the networking core and the rules on Phase 1's reference model. It is not a fidelity target:
+  our own atmospheric model replaces the reference model later and gets its own acceptance.
+- The gating rows (R1–R3, R7) still gate F4, because they read record fields alone.
+- The provisional rows stay reported. No in-game capture is planned to promote them.
 
 **Rows.**
 - A row whose every assumption has a source record **gates**.

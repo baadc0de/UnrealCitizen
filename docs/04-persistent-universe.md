@@ -285,6 +285,15 @@ Decided at the Phase 0 exit review (owner, 2026-11-30, accepting the recommendat
 - **Register.** The §4 dispositions as proposed.
 - **Later defaults, confirmed.** Crowd cap per hub 32, then 128, raised only by measurement; invite-only until Phase 5.
 
+Decided after the exit review:
+
+- **Flight model (D21, 2026-11-30).** Star Citizen's flight data drives only a reference model, which verifies the
+  networking core and the rules in Phase 1. A later atmospheric model of our own replaces it: no lift-free hovering
+  without VTOL capability, aerodynamics from shape and mass distribution, runways or magnetic slings for fighters, and
+  possibly a reduced atmospheric roster (the Golem may not qualify). The model is replaceable behind one seam
+  (`docs/work-packages/WP-F0-phase1-plan.md`, "Flight-model seam"). WP-F2's data-match reference is approved as
+  provisional on the same basis.
+
 Still open:
 
 - Asset distribution, IP exposure and minimum player uplink (before Phase 2's outside players).
