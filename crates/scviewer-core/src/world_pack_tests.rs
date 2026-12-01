@@ -11,6 +11,7 @@ struct Mem {
     socs: BTreeMap<String, Vec<(String, Vec<String>)>>,
     hierarchies: BTreeMap<String, Vec<(String, String)>>,
     records: BTreeMap<String, J>,
+    files: BTreeMap<String, Vec<u8>>,
 }
 impl Mem {
     fn manifest(self, socpak: &str, xml: &str) -> Self {
@@ -27,6 +28,10 @@ impl Mem {
     fn hierarchy(mut self, socpak: &str, nodes: &[(&str, &str)]) -> Self {
         self.hierarchies
             .insert(socpak.to_ascii_lowercase(), nodes.iter().map(|(n, p)| (n.to_string(), p.to_string())).collect());
+        self
+    }
+    fn file(mut self, path: &str, bytes: Vec<u8>) -> Self {
+        self.files.insert(path.to_ascii_lowercase(), bytes);
         self
     }
     fn record(mut self, id: &str, j: J) -> Self {
@@ -57,6 +62,9 @@ impl Source for Mem {
     }
     fn record(&self, id: &str) -> Result<J> {
         self.records.get(id).cloned().with_context(|| format!("no record {id}"))
+    }
+    fn file(&self, path: &str) -> Result<Vec<u8>> {
+        self.files.get(&path.to_ascii_lowercase()).cloned().with_context(|| format!("no file {path}"))
     }
 }
 fn c(name: &str) -> Segment {
@@ -627,6 +635,54 @@ fn the_phase1_route_parses() {
          "guid": "g", "kind": "Station"}
     ]});
     assert!(Route::parse(&mid.to_string()).is_err());
+}
+
+/// A legacy DDS of one tightly packed 16-bit red plane, `w × h`, the given samples (little endian).
+fn r16_dds(w: u32, h: u32, samples: &[u16]) -> Vec<u8> {
+    let mut b = b"DDS ".to_vec();
+    let mut header = [0u32; 31];
+    header[0] = 124; // size
+    header[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x1000; // caps, height, width, pitch, pixel format
+    header[2] = h;
+    header[3] = w;
+    header[4] = 2 * w; // pitch
+    header[18] = 32; // pixel format size
+    header[19] = 0x40; // RGB
+    header[21] = 16; // bits
+    header[22] = 0xffff; // red mask
+    header[26] = 0x1000; // caps: texture
+    for v in header {
+        b.extend(v.to_le_bytes());
+    }
+    for s in samples {
+        b.extend(s.to_le_bytes());
+    }
+    b
+}
+
+/// WP-F3 PR 2: the material's elevation slot names the map; its source's stem with `.dds` is read as one 16-bit plane,
+/// row-major from row 0.
+#[test]
+fn the_elevation_map_follows_the_material_slot() {
+    let mtl = r#"<Material Shader="PlanetTerrain"><Textures>
+        <Texture Map="TexSlot3" File="textures/planets/p/p_splat.tif"/>
+        <Texture Map="TexSlot8" File="textures/planets/p.v2/p_global_elev.tif"/></Textures></Material>"#;
+    let mem = Mem::default()
+        .file("Data/Textures/planets/p/p.mtl", mtl.as_bytes().to_vec())
+        .file("Data/textures/planets/p.v2/p_global_elev.dds", r16_dds(3, 2, &[0, 1, 2, 65_535, 30_245, 7]));
+    let m = elevation_map(&mem, "Data/Textures/planets/p/p.mtl").unwrap();
+    assert_eq!((m.width, m.height, m.samples.as_slice()), (3, 2, &[0, 1, 2, 65_535, 30_245, 7][..]));
+    assert_eq!(m.dds, "Data/textures/planets/p.v2/p_global_elev.dds");
+    assert_eq!(data_path("data\\Textures/x.mtl"), "Data/Textures/x.mtl");
+    // A payload that disagrees with the header, a second slot, or none, are refused.
+    let short = Mem::default()
+        .file("m.mtl", mtl.as_bytes().to_vec())
+        .file("Data/textures/planets/p.v2/p_global_elev.dds", r16_dds(3, 2, &[0, 1, 2]));
+    assert!(elevation_map(&short, "m.mtl").is_err());
+    let two = r#"<Material><Texture Map="TexSlot8" File="a.tif"/><Texture Map="TexSlot8" File="b.tif"/></Material>"#;
+    assert!(elevation_map(&Mem::default().file("m.mtl", two.as_bytes().to_vec()), "m.mtl").is_err());
+    let none = r#"<Material><Texture Map="TexSlot3" File="a.tif"/></Material>"#;
+    assert!(elevation_map(&Mem::default().file("m.mtl", none.as_bytes().to_vec()), "m.mtl").is_err());
 }
 
 #[test]

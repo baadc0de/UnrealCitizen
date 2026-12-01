@@ -716,6 +716,27 @@ every stated guarantee.
   consistent was not checked, and F3's gate pad (Green Glade's, at the root mount) does not use that path. F7's
   clearance work must check it.
 
+## Amendments from PR 2 (terrain)
+
+- **The route** lists its terrain bodies (`terrain`: body paths below the system root, each a kept `Body` frame);
+  `world-pack --terrain` adds one `terrain` section per body.
+- **The map.** The body's ALE `data.General.tSphere.sMaterialTerrainPlanet` names the terrain material; its
+  `Texture[@Map="TexSlot8"]` (the `PlanetTerrain` shader's elevation slot, as N7 found) names the source `.tif`, shipped
+  as the `.dds` at the same stem. Exactly one such texture is required. The map must be one tightly packed 16-bit red
+  plane (StarBreaker's `GlobalElevation`, N7's reader); Hurston's is 1024 × 1024, samples 141 to 65,535.
+- **The values.** `fNegativeOffsetWorld` and `fScaleH` are kept as their ALE text (`0.25`, `4096`) under the
+  `Fraction` and `Metres` models, Declared with N7's inference as the note; the projection is Declared too.
+- **The rules.** `uc_rules::terrain` holds the containing-texel sampler and the exact height formula; `bundle_frames`
+  refuses a terrain whose body path is not a body frame of the world section, a second terrain for one body (also
+  impossible on the wire: the id is the body path), and a terrain without a world section. `Content::terrain(frame)`
+  finds a body's terrain by its content frame.
+- **Cross-target.** A `terrain` witness line (51 directions on four map sizes, through the seam, both poles, the
+  octants and Lorville's direction; 32 heights) joins `check_determinism.ps1`; `uc-bot --pack` decodes the pack with
+  the terrain section on both targets. Extraction reads the archive on Windows, as in PR 1.
+- **N7's controls, reproduced.** Through the section alone: 19 spring nodes, r 0.9631, RMS 219.09 m; 173
+  `RastarLocationEntity` children, r 0.9793, RMS 145.91 m. Lorville's pivot selects texel (700, 313), sample 30,245,
+  866.341344 m.
+
 ## 9. Out of scope
 
 - Gravity, atmosphere and spin laws (F5).

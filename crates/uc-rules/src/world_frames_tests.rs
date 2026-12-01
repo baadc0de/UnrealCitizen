@@ -319,6 +319,53 @@ fn encoding_v3_round_trips_and_refuses_other_words() {
 }
 
 /// The shape checks on caller-given frames (reachable only here): a repeated id and a parent that is not earlier.
+/// A small terrain on a body path: 2 × 1 samples.
+fn terrain_on(body: Vec<uc_pack::world::Segment>) -> Section {
+    use uc_pack::world::{Field, Interpreted, Model, Provenance, Raw};
+    let raw = |s: &str| Raw::parse_decimal(s).unwrap();
+    let t = uc_pack::Terrain {
+        body,
+        width: 2,
+        height: 1,
+        samples: vec![16_384, 65_535],
+        negative_offset: Interpreted::new(Field::TerrainOffset, raw("0.25"), Model::Fraction, Provenance::Declared, 0).unwrap(),
+        scale_h: Interpreted::new(Field::TerrainScale, raw("4096"), Model::Metres, Provenance::Declared, 0).unwrap(),
+        projection: uc_pack::terrain::Projection::N7ContainingTexel,
+        projection_provenance: Provenance::Declared,
+        projection_note: 0,
+        notes: vec!["test".into()],
+    };
+    Section { id: uc_pack::world::path_id(&t.body), body: Body::Terrain(t) }
+}
+
+/// WP-F3 §6 (PR 2): a terrain names a body frame of the world section, one per body, and the content finds it by
+/// content frame.
+#[test]
+fn terrain_sections_are_checked_against_the_world() {
+    let w = world_section();
+    let body = w.frames[2].path.clone();
+    let mut b = bundle_with(w.clone());
+    b.sections.push(terrain_on(body.clone()));
+    let c = content(b).unwrap();
+    // World frame 2 is content frame 3.
+    let t = c.terrain(3).unwrap();
+    assert_eq!(t.body, body);
+    assert!(c.terrain(4).is_none() && c.terrain(0).is_none());
+    // The containing texel of Cry +X (pack +Y) is column 0: sample 16,384, 0.0156 m above the reference sphere.
+    assert_eq!(crate::terrain::sample(t, [0.0, 1.0, 0.0]), Some((16_384, 15_625)));
+    // A lagrange point is not a body; an unknown path; a terrain without a world.
+    let mut b = bundle_with(w.clone());
+    b.sections.push(terrain_on(w.frames[3].path.clone()));
+    assert!(content(b).unwrap_err().contains("not a body"));
+    let mut b = bundle_with(w.clone());
+    b.sections.push(terrain_on(vec![uc_pack::world::Segment::container("nowhere")]));
+    assert!(content(b).unwrap_err().contains("no such world frame"));
+    let mut b = bundle_with(w);
+    b.sections.retain(|s| s.body.kind() != uc_pack::Kind::World);
+    b.sections.push(terrain_on(body));
+    assert!(content(b).unwrap_err().contains("needs the world section"));
+}
+
 #[test]
 fn caller_frames_are_checked_for_shape() {
     let f = |id, parent| ContentFrame { id, parent, ..ContentFrame::default() };

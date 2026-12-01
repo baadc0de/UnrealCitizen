@@ -20,6 +20,7 @@ pub mod placement;
 pub mod position;
 pub mod quantum;
 pub mod registry;
+pub mod terrain;
 pub mod walk;
 pub mod world;
 

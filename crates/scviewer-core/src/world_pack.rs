@@ -36,6 +36,7 @@ use uc_pack::world::{
     Body, Destination, Extent, Field, Frame, FrameKind, Grid, Interpreted, LandingArea, Link, Model, Provenance, Raw,
     Recorded, Segment, SegmentKind, World, path_id,
 };
+use uc_pack::terrain::{Projection, Terrain};
 use uc_rules::flight::Quat;
 use uc_rules::placement::{self, Step};
 use uc_world_walk::{
@@ -61,6 +62,9 @@ pub struct Route {
     pub landing_areas: Vec<RouteLanding>,
     #[serde(default)]
     pub destinations: Vec<RouteDestination>,
+    /// Body frames (paths below the system root) whose elevation map `world-pack --terrain` adds (WP-F3 §3, PR 2).
+    #[serde(default)]
+    pub terrain: Vec<Vec<Segment>>,
     /// Free text for readers of the file; not extracted.
     #[serde(default)]
     pub comment: Option<String>,
@@ -131,6 +135,13 @@ impl Route {
                 );
             }
         }
+        for t in &route.terrain {
+            ensure!(
+                !t.is_empty() && t.iter().all(|s| s.kind == SegmentKind::Container),
+                "terrain {}: a body is a container path",
+                path_id(t)
+            );
+        }
         Ok(route)
     }
 }
@@ -146,6 +157,8 @@ pub(crate) trait Source: Tree {
     /// first): each node's name and socpak path. Node `i` is the writer's frame `interior/<i>:<name>`.
     fn hierarchy(&self, socpak: &str) -> Result<Vec<(String, String)>>;
     fn record(&self, id: &str) -> Result<J>;
+    /// An archive file by its path (`Data/…`, either slash style, any case).
+    fn file(&self, path: &str) -> Result<Vec<u8>>;
 }
 struct Archive<'s> {
     session: &'s Session,
@@ -203,6 +216,9 @@ impl Source for Archive<'_> {
     }
     fn record(&self, id: &str) -> Result<J> {
         self.session.datacore_record(id)
+    }
+    fn file(&self, path: &str) -> Result<Vec<u8>> {
+        self.session.p4k_read(path)
     }
 }
 impl Tree for Archive<'_> {
@@ -400,6 +416,13 @@ struct AleSphere {
     radius: Box<RawValue>,
     #[serde(rename = "physProperties")]
     phys: AlePhys,
+    #[serde(rename = "fNegativeOffsetWorld")]
+    negative_offset: Box<RawValue>,
+    #[serde(rename = "fScaleH")]
+    scale_h: Box<RawValue>,
+    /// The terrain material's archive path, without `Data/`.
+    #[serde(rename = "sMaterialTerrainPlanet")]
+    material: String,
 }
 #[derive(Deserialize)]
 struct AlePhys {
@@ -626,11 +649,124 @@ impl Extractor<'_> {
     }
 }
 
-/// Extract the route's world from a session's archive.
-pub fn export_world(session: &Session, route: &Route) -> Result<uc_pack::Bundle> {
+/// Extract the route's world from a session's archive; with `terrain`, also each route terrain body's elevation map.
+pub fn export_world(session: &Session, route: &Route, terrain: bool) -> Result<uc_pack::Bundle> {
     let src = Archive { session, last: RefCell::new(None) };
     let world = extract(&src, route)?;
-    Ok(uc_pack::Bundle { sections: vec![uc_pack::Section { id: route.name.clone(), body: uc_pack::Body::World(world) }] })
+    let terrains = if terrain { extract_terrain(&src, route, &world)? } else { vec![] };
+    let mut sections = vec![uc_pack::Section { id: route.name.clone(), body: uc_pack::Body::World(world) }];
+    sections.extend(
+        terrains.into_iter().map(|t| uc_pack::Section { id: path_id(&t.body), body: uc_pack::Body::Terrain(t) }),
+    );
+    Ok(uc_pack::Bundle { sections })
+}
+
+/// The material slot that names a `PlanetTerrain` material's global elevation map (WP-F3 §3; N7 found that the file it
+/// names is the 16-bit elevation map, `docs/pu/planet-data.md`). A shader binding, not an asset name.
+const ELEVATION_SLOT: &str = "TexSlot8";
+
+/// An archive path under `Data/` for a path written with or without that prefix.
+fn data_path(p: &str) -> String {
+    let p = p.trim().replace('\\', "/");
+    match p.get(..5) {
+        Some(head) if head.eq_ignore_ascii_case("data/") => format!("Data/{}", &p[5..]),
+        _ => format!("Data/{p}"),
+    }
+}
+
+/// A material's elevation map: the slot's source name, the shipped `.dds` and its samples, row-major, row 0 first.
+pub(crate) struct ElevationMap {
+    pub source: String,
+    pub dds: String,
+    pub width: u32,
+    pub height: u32,
+    pub samples: Vec<u16>,
+}
+/// The elevation map a terrain material names in [`ELEVATION_SLOT`]: exactly one such texture; its file's stem with
+/// `.dds`; one tightly packed 16-bit red plane.
+pub(crate) fn elevation_map(src: &dyn Source, material: &str) -> Result<ElevationMap> {
+    let mtl = Element::parse(&xml_text(src.file(material)?, material)?).with_context(|| material.to_owned())?;
+    let mut all = vec![&mtl];
+    uc_world_walk::descendants(&mtl, &mut all);
+    let slots: Vec<&str> = all
+        .iter()
+        .filter(|e| e.tag == "Texture" && e.attr("Map") == Some(ELEVATION_SLOT))
+        .filter_map(|e| e.attr("File"))
+        .collect();
+    let [source] = slots.as_slice() else {
+        bail!("{material} has {} {ELEVATION_SLOT} textures, expected one", slots.len())
+    };
+    let file = source.rsplit(['/', '\\']).next().unwrap_or(source);
+    let stem_len = source.len() - file.len() + file.rfind('.').unwrap_or(file.len());
+    let dds = data_path(&format!("{}.dds", &source[..stem_len]));
+    let bytes = src.file(&dds)?;
+    let map = starbreaker_3d::planet::GlobalElevation::from_dds(&bytes).map_err(|e| anyhow::anyhow!("{dds}: {e}"))?;
+    let (width, height) = map.dimensions();
+    let mut samples = Vec::with_capacity(width as usize * height as usize);
+    for row in 0..height {
+        for col in 0..width {
+            samples.push(map.sample(col, row).context("a sample inside the map")?);
+        }
+    }
+    Ok(ElevationMap { source: (*source).to_owned(), dds, width, height, samples })
+}
+
+/// Each route terrain body's elevation map (WP-F3 §3): the body's ALE gives the terrain material and the two height
+/// values; the material's elevation slot names the map (its `.tif` source is shipped as the `.dds` at the same stem);
+/// the map must be one tightly packed 16-bit red plane (StarBreaker's `GlobalElevation`). The projection is N7's,
+/// declared.
+pub(crate) fn extract_terrain(src: &dyn Source, route: &Route, world: &World) -> Result<Vec<Terrain>> {
+    let walker = Walker::new(src, &route.system);
+    let root = walker.root_segment()?;
+    let mut out = Vec::new();
+    for body in &route.terrain {
+        let mut path = vec![root.clone()];
+        path.extend(body.iter().cloned());
+        let what = path_id(&path);
+        let frame =
+            world.frames.iter().find(|f| f.path == path).with_context(|| format!("terrain {what}: not a kept frame"))?;
+        ensure!(frame.kind == FrameKind::Body, "terrain {what}: the frame is not a body");
+        let socpak = walker.walk(body)?.last().context("a terrain body below the root")?.socpak.clone();
+        let st = stem(&socpak)?.to_owned();
+        let ale_path = format!("{st}.ale");
+        let a = ale(&src.member(&socpak, ".ale")?, &ale_path)?;
+        let sphere = &a.data.general.sphere;
+        let material = data_path(&sphere.material);
+        let ElevationMap { source, dds, width, height, samples } =
+            elevation_map(src, &material).with_context(|| format!("terrain {what}"))?;
+        let mut notes = Notes::default();
+        let height_note = notes.add(format!(
+            "{ale_path} data.General.tSphere.fNegativeOffsetWorld and .fScaleH: N7's trial conversion              (sample/65535 − fNegativeOffsetWorld) × fScaleH metres above the reference sphere, inferred              (docs/pu/planet-data.md), so declared"
+        ));
+        let projection_note = notes.add(format!(
+            "N7's containing-texel projection, inferred (docs/pu/planet-data.md), so declared: in the body's Cry axes              (Z north, the seam at +X) u = atan2(y, x)/2π mod 1, v = 0.5 − atan2(z, hypot(x, y))/π; column wrapped,              row clamped. The map: {material} Texture[@Map={ELEVATION_SLOT}]/@File {source}, shipped as {dds}              ({width}×{height}, 16-bit unsigned red)"
+        ));
+        out.push(Terrain {
+            body: path,
+            width,
+            height,
+            samples,
+            negative_offset: Interpreted::new(
+                Field::TerrainOffset,
+                raw_text(&sphere.negative_offset)?,
+                Model::Fraction,
+                Provenance::Declared,
+                height_note,
+            )?,
+            scale_h: Interpreted::new(
+                Field::TerrainScale,
+                raw_text(&sphere.scale_h)?,
+                Model::Metres,
+                Provenance::Declared,
+                height_note,
+            )?,
+            projection: Projection::N7ContainingTexel,
+            projection_provenance: Provenance::Declared,
+            projection_note,
+            notes: notes.0,
+        });
+    }
+    Ok(out)
 }
 
 /// The rules' cross-section validation of a merged bundle (WP-F3 §6, run by `sim-pack-merge`): with a `world`

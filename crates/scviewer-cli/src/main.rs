@@ -91,6 +91,9 @@ enum Command {
     WorldPack {
         #[arg(long)]
         route: PathBuf,
+        /// Also write each route terrain body's elevation map as a `terrain` section (WP-F3 PR 2).
+        #[arg(long)]
+        terrain: bool,
         out: PathBuf,
     },
     /// Concatenate simulation packs into one, in argument order; the same (kind, id) twice is refused.
@@ -368,11 +371,11 @@ pub(crate) fn main() -> Result<()> {
             println!("{}", pack.summary()?);
             println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
         }
-        Command::WorldPack { route, out } => {
+        Command::WorldPack { route, terrain, out } => {
             let destination = scviewer_core::sim_pack::destination(&out, &cli.cache)?;
             let text = std::fs::read_to_string(&route).with_context(|| format!("reading {}", route.display()))?;
             let route = scviewer_core::world_pack::Route::parse(&text)?;
-            let pack = scviewer_core::world_pack::export_world(&session, &route)?;
+            let pack = scviewer_core::world_pack::export_world(&session, &route, terrain)?;
             let (digest, size) = scviewer_core::sim_pack::publish(&destination, &cli.cache, &pack)?;
             // As sim-pack: one line per section, then "<path> <bytes> bytes <digest> sections=<n>" last.
             println!("{}", pack.summary()?);

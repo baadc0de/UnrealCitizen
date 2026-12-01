@@ -46,7 +46,7 @@ fn live_phase1_world() {
         world_pack::Route::parse(&std::fs::read_to_string(root.join("game/Config/World/phase1-route.json")).unwrap())
             .unwrap();
     let started = std::time::Instant::now();
-    let pack = world_pack::export_world(&session, &route).unwrap();
+    let pack = world_pack::export_world(&session, &route, true).unwrap();
     println!("extracted in {:.1} s", started.elapsed().as_secs_f64());
     let Body::World(w) = &pack.sections[0].body else { panic!("not a world section") };
     assert_eq!(pack.sections[0].id, "phase1");
@@ -275,10 +275,121 @@ fn live_phase1_world() {
     assert_eq!(frames.len(), 8);
     let content = Content::new(decoded, *digest.as_bytes(), &Requirements::rules()).unwrap();
     assert_eq!(content.frames(), frames.as_slice());
+    // Hurston's terrain is found by its content frame (world frame k is content frame k + 1).
+    let t = content.terrain(hurston as u32 + 1).expect("Hurston's terrain section");
+    assert_eq!(t.body, w.frames[hurston].path);
+    assert!(content.terrain(city as u32 + 1).is_none());
     println!("content: {} frames, {} environments, digest {digest}", content.frames().len(), content.environments().len());
     std::fs::create_dir_all(root.join("out/f3")).unwrap();
     std::fs::write(root.join("out/f3/phase1-bundle.pack"), &encoded).unwrap();
     println!("{}", bundle.summary().unwrap());
+}
+
+/// WP-F3 PR 2's archive test: N7's two control sets, reconstructed here from the archive independently of the
+/// extractor (the body's own ALE JSON and manifest), sampled through the `terrain` section alone.
+#[test]
+#[ignore = "reads the installed LIVE archive"]
+fn live_hurston_terrain_reproduces_n7() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let session = scviewer_core::Session::open(None, Some(&root.join("cache"))).unwrap();
+    let route =
+        world_pack::Route::parse(&std::fs::read_to_string(root.join("game/Config/World/phase1-route.json")).unwrap())
+            .unwrap();
+    let started = std::time::Instant::now();
+    let pack = world_pack::export_world(&session, &route, true).unwrap();
+    println!("extracted with terrain in {:.1} s", started.elapsed().as_secs_f64());
+    let terrains: Vec<&uc_pack::Terrain> = pack
+        .sections
+        .iter()
+        .filter_map(|s| match &s.body {
+            Body::Terrain(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    let [t] = terrains.as_slice() else { panic!("one terrain section") };
+    assert_eq!(path_id(&t.body), "c13:stantonsystem@0;c11:OOC_Stanton@0;c21:OOC_Stanton_1_Hurston@0;");
+    assert_eq!((t.width, t.height), (1024, 1024));
+    assert_eq!((t.negative_offset.si, t.scale_h.si), (250_000, 4_096_000_000));
+    assert_eq!((t.negative_offset.provenance, t.scale_h.provenance, t.projection_provenance), (Provenance::Declared, Provenance::Declared, Provenance::Declared));
+    println!("{}", pack.summary().unwrap().lines().last().unwrap());
+    // The section round-trips through the codec.
+    let (decoded, _) = Bundle::decode(&pack.encode().unwrap()).unwrap();
+    assert_eq!(decoded, pack);
+
+    // ---- The independent reads: the body socpak's ALE JSON chunk and its manifest ----
+    let socpak = session.p4k_read("Data/ObjectContainers/PU/system/stanton/stanton1.socpak").unwrap();
+    let zip = starbreaker_p4k::P4kArchive::from_bytes(&socpak).unwrap();
+    let member = |name: &str| {
+        let e = zip.entries().iter().find(|e| e.name.replace('\\', "/").eq_ignore_ascii_case(name)).unwrap();
+        zip.read(e).unwrap()
+    };
+    let ale_bytes = member("stanton1.ale");
+    let starbreaker_chunks::ChunkFile::CrCh(chunks) = starbreaker_chunks::ChunkFile::from_bytes(&ale_bytes).unwrap() else {
+        panic!("the ALE is a CrCh file")
+    };
+    let ale: serde_json::Value = chunks
+        .chunks()
+        .iter()
+        .find_map(|c| {
+            let text = std::str::from_utf8(chunks.chunk_data(c)).ok()?.trim_start_matches('\u{feff}').trim_end_matches('\0');
+            text.trim_start().starts_with('{').then(|| serde_json::from_str(text).unwrap())
+        })
+        .unwrap();
+    let data = &ale["data"];
+    let radius = data["General"]["tSphere"]["fPlanetTerrainRadius"].as_f64().unwrap();
+    let manifest_text = String::from_utf8(member("stanton1.xml")).unwrap();
+    let manifest = roxmltree::Document::parse(manifest_text.trim_start_matches('\u{feff}')).unwrap();
+
+    // Sample a Cry body-frame position through the section: the pack direction is K of it.
+    let height_m = |cry: [f64; 3]| -> f64 {
+        let (_, um) = uc_rules::terrain::sample(t, [cry[1], cry[0], cry[2]]).expect("a sample");
+        um as f64 / 1e6
+    };
+    let springs: Vec<(f64, f64)> = data["riverParams"]["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let node = &r["value"]["nodes"][0];
+            let p: Vec<f64> = node["position"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+            (height_m([p[0], p[1], p[2]]), node["height"].as_f64().unwrap())
+        })
+        .collect();
+    let root_el = manifest.root_element();
+    let places: Vec<(f64, f64)> = root_el
+        .children()
+        .filter(|n| n.has_tag_name("ChildObjectContainers"))
+        .flat_map(|c| c.children().filter(|n| n.has_tag_name("Child")))
+        .filter(|n| n.attribute("class") == Some("RastarLocationEntity"))
+        .map(|n| {
+            let p: Vec<f64> = n.attribute("pos").unwrap().split(',').map(|v| v.trim().parse().unwrap()).collect();
+            (height_m([p[0], p[1], p[2]]), (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - radius)
+        })
+        .collect();
+    let stats = |pairs: &[(f64, f64)]| -> (usize, f64, f64) {
+        let n = pairs.len() as f64;
+        let (a, b) = (pairs.iter().map(|p| p.0).sum::<f64>() / n, pairs.iter().map(|p| p.1).sum::<f64>() / n);
+        let (mut xx, mut yy, mut xy, mut ss) = (0.0, 0.0, 0.0, 0.0);
+        for &(x, y) in pairs {
+            xx += (x - a) * (x - a);
+            yy += (y - b) * (y - b);
+            xy += (x - a) * (y - b);
+            ss += (x - y) * (x - y);
+        }
+        (pairs.len(), xy / (xx * yy).sqrt(), (ss / n).sqrt())
+    };
+    let (n1, r1, rms1) = stats(&springs);
+    let (n2, r2, rms2) = stats(&places);
+    println!("springs n={n1} r={r1:.6} RMS={rms1:.4} m; placements n={n2} r={r2:.6} RMS={rms2:.4} m");
+    // N7 (docs/pu/planet-data.md): 19 springs, r 0.9631, RMS 219.09 m; 173 placements, r 0.9793, RMS 145.91 m.
+    assert_eq!((n1, n2), (19, 173));
+    assert_eq!(((r1 * 1e4).round(), (r2 * 1e4).round()), (9631.0, 9793.0));
+    assert_eq!(((rms1 * 100.0).round(), (rms2 * 100.0).round()), (21909.0, 14591.0));
+    // Lorville's pivot selects N7's centre texel, sample 30,245 (866.34 m).
+    let lorville = [-328_989.165_269, -752_434.615_701, 572_120.273_853];
+    let (col, row) = uc_rules::terrain::texel(t.width, t.height, [lorville[1], lorville[0], lorville[2]]).unwrap();
+    assert_eq!((col, row), (700, 313));
+    assert_eq!(uc_rules::terrain::sample(t, [lorville[1], lorville[0], lorville[2]]).unwrap(), (30_245, 866_341_344));
 }
 
 fn print_world(w: &World) {

@@ -55,6 +55,7 @@ fn run() -> Result<(), String> {
     eprintln!("build={BUILD} flags={FLAGS:?}");
     println!("{}", identities());
     println!("{}", uc_conformance::world::witness());
+    println!("{}", uc_conformance::terrain::witness());
     let mut total = 0;
     for case in &cases {
         let rows = replay(case)?;
