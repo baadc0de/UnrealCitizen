@@ -360,6 +360,23 @@ fn terrain_sections_are_checked_against_the_world() {
     let mut b = bundle_with(w.clone());
     b.sections.push(terrain_on(vec![uc_pack::world::Segment::container("nowhere")]));
     assert!(content(b).unwrap_err().contains("no such world frame"));
+    // A malformed terrain built directly, not decoded, is refused by its own contract (review r1).
+    let mut bad_id = terrain_on(body.clone());
+    bad_id.id = "Hurston".into();
+    let mut bad_dims = terrain_on(body.clone());
+    if let Body::Terrain(t) = &mut bad_dims.body {
+        t.samples.pop();
+    }
+    let mut bad_value = terrain_on(body.clone());
+    if let Body::Terrain(t) = &mut bad_value.body {
+        t.scale_h.si += 1;
+    }
+    for (bad, why) in [(bad_id, "canonical form"), (bad_dims, "samples"), (bad_value, "")] {
+        let mut b = bundle_with(w.clone());
+        b.sections.push(bad);
+        let e = content(b).unwrap_err();
+        assert!(e.starts_with("terrain section") && e.contains(why), "{e}");
+    }
     let mut b = bundle_with(w);
     b.sections.retain(|s| s.body.kind() != uc_pack::Kind::World);
     b.sections.push(terrain_on(body));

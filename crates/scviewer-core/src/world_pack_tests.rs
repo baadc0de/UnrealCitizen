@@ -683,6 +683,33 @@ fn the_elevation_map_follows_the_material_slot() {
     assert!(elevation_map(&Mem::default().file("m.mtl", two.as_bytes().to_vec()), "m.mtl").is_err());
     let none = r#"<Material><Texture Map="TexSlot3" File="a.tif"/></Material>"#;
     assert!(elevation_map(&Mem::default().file("m.mtl", none.as_bytes().to_vec()), "m.mtl").is_err());
+    // A second slot without a file still makes two (review r1); a lone slot without a file is refused too.
+    let fileless = r#"<Material><Texture Map="TexSlot8" File="textures/planets/p.v2/p_global_elev.tif"/><Texture Map="TexSlot8"/></Material>"#;
+    let mem2 = Mem::default()
+        .file("m.mtl", fileless.as_bytes().to_vec())
+        .file("Data/textures/planets/p.v2/p_global_elev.dds", r16_dds(3, 2, &[0, 1, 2, 65_535, 30_245, 7]));
+    let e = format!("{:#}", elevation_map(&mem2, "m.mtl").unwrap_err());
+    assert!(e.contains("2 TexSlot8 textures"), "{e}");
+    let lone = r#"<Material><Texture Map="TexSlot8" File=""/></Material>"#;
+    assert!(elevation_map(&Mem::default().file("m.mtl", lone.as_bytes().to_vec()), "m.mtl").is_err());
+}
+
+/// Review r1: a body ALE without the terrain-only fields still serves a world export.
+#[test]
+fn the_world_does_not_need_terrain_fields() {
+    let sphere: AleSphere = serde_json::from_str(
+        r#"{"fPlanetTerrainRadius": 1000000, "physProperties": {"fGravity": -9.81000042,
+            "fGravityDecayAltitude": 10000, "fInteriorGridRadius": 2000000}}"#,
+    )
+    .unwrap();
+    assert!(sphere.negative_offset.is_none() && sphere.scale_h.is_none() && sphere.material.is_none());
+    let full: AleSphere = serde_json::from_str(
+        r#"{"fPlanetTerrainRadius": 1000000, "physProperties": {"fGravity": -9.81000042,
+            "fGravityDecayAltitude": 10000, "fInteriorGridRadius": 2000000},
+            "fNegativeOffsetWorld": 0.25, "fScaleH": 4096, "sMaterialTerrainPlanet": "Textures/p.mtl"}"#,
+    )
+    .unwrap();
+    assert_eq!(raw_text(full.scale_h.as_deref().unwrap()).unwrap(), Raw::Decimal { digits: 4096, scale: 0 });
 }
 
 #[test]

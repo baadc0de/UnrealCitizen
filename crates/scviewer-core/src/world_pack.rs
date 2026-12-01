@@ -416,13 +416,14 @@ struct AleSphere {
     radius: Box<RawValue>,
     #[serde(rename = "physProperties")]
     phys: AlePhys,
-    #[serde(rename = "fNegativeOffsetWorld")]
-    negative_offset: Box<RawValue>,
-    #[serde(rename = "fScaleH")]
-    scale_h: Box<RawValue>,
+    // Terrain-only fields (review r1): a world export never needs them; `extract_terrain` requires them.
+    #[serde(rename = "fNegativeOffsetWorld", default)]
+    negative_offset: Option<Box<RawValue>>,
+    #[serde(rename = "fScaleH", default)]
+    scale_h: Option<Box<RawValue>>,
     /// The terrain material's archive path, without `Data/`.
-    #[serde(rename = "sMaterialTerrainPlanet")]
-    material: String,
+    #[serde(rename = "sMaterialTerrainPlanet", default)]
+    material: Option<String>,
 }
 #[derive(Deserialize)]
 struct AlePhys {
@@ -675,6 +676,7 @@ fn data_path(p: &str) -> String {
 }
 
 /// A material's elevation map: the slot's source name, the shipped `.dds` and its samples, row-major, row 0 first.
+#[derive(Debug)]
 pub(crate) struct ElevationMap {
     pub source: String,
     pub dds: String,
@@ -688,14 +690,12 @@ pub(crate) fn elevation_map(src: &dyn Source, material: &str) -> Result<Elevatio
     let mtl = Element::parse(&xml_text(src.file(material)?, material)?).with_context(|| material.to_owned())?;
     let mut all = vec![&mtl];
     uc_world_walk::descendants(&mtl, &mut all);
-    let slots: Vec<&str> = all
-        .iter()
-        .filter(|e| e.tag == "Texture" && e.attr("Map") == Some(ELEVATION_SLOT))
-        .filter_map(|e| e.attr("File"))
-        .collect();
-    let [source] = slots.as_slice() else {
+    // Every texture in the slot counts, with or without a file (review r1); exactly one, then its file.
+    let slots: Vec<&&Element> = all.iter().filter(|e| e.tag == "Texture" && e.attr("Map") == Some(ELEVATION_SLOT)).collect();
+    let [slot] = slots.as_slice() else {
         bail!("{material} has {} {ELEVATION_SLOT} textures, expected one", slots.len())
     };
+    let source = slot.attr("File").filter(|f| !f.trim().is_empty()).with_context(|| format!("{material}: the {ELEVATION_SLOT} texture has no File"))?;
     let file = source.rsplit(['/', '\\']).next().unwrap_or(source);
     let stem_len = source.len() - file.len() + file.rfind('.').unwrap_or(file.len());
     let dds = data_path(&format!("{}.dds", &source[..stem_len]));
@@ -708,7 +708,7 @@ pub(crate) fn elevation_map(src: &dyn Source, material: &str) -> Result<Elevatio
             samples.push(map.sample(col, row).context("a sample inside the map")?);
         }
     }
-    Ok(ElevationMap { source: (*source).to_owned(), dds, width, height, samples })
+    Ok(ElevationMap { source: source.to_owned(), dds, width, height, samples })
 }
 
 /// Each route terrain body's elevation map (WP-F3 §3): the body's ALE gives the terrain material and the two height
@@ -731,7 +731,10 @@ pub(crate) fn extract_terrain(src: &dyn Source, route: &Route, world: &World) ->
         let ale_path = format!("{st}.ale");
         let a = ale(&src.member(&socpak, ".ale")?, &ale_path)?;
         let sphere = &a.data.general.sphere;
-        let material = data_path(&sphere.material);
+        let need = |f: &str| format!("terrain {what}: {ale_path} has no data.General.tSphere.{f}");
+        let material = data_path(sphere.material.as_deref().with_context(|| need("sMaterialTerrainPlanet"))?);
+        let negative_offset = sphere.negative_offset.as_deref().with_context(|| need("fNegativeOffsetWorld"))?;
+        let scale_h = sphere.scale_h.as_deref().with_context(|| need("fScaleH"))?;
         let ElevationMap { source, dds, width, height, samples } =
             elevation_map(src, &material).with_context(|| format!("terrain {what}"))?;
         let mut notes = Notes::default();
@@ -748,14 +751,14 @@ pub(crate) fn extract_terrain(src: &dyn Source, route: &Route, world: &World) ->
             samples,
             negative_offset: Interpreted::new(
                 Field::TerrainOffset,
-                raw_text(&sphere.negative_offset)?,
+                raw_text(negative_offset)?,
                 Model::Fraction,
                 Provenance::Declared,
                 height_note,
             )?,
             scale_h: Interpreted::new(
                 Field::TerrainScale,
-                raw_text(&sphere.scale_h)?,
+                raw_text(scale_h)?,
                 Model::Metres,
                 Provenance::Declared,
                 height_note,

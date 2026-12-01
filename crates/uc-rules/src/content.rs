@@ -97,6 +97,12 @@ pub fn bundle_frames(bundle: &Bundle) -> Result<Vec<ContentFrame>, String> {
             _ => None,
         })
         .collect();
+    // A bundle need not come from the decoder (review r1): each terrain's own contract, with its section id, first.
+    for s in &bundle.sections {
+        if let uc_pack::Body::Terrain(t) = &s.body {
+            t.validate(&s.id).map_err(|e| format!("terrain section {}: {e:#}", s.id))?;
+        }
+    }
     match world {
         Some(w) => {
             let frames = world_frames(bundle, w)?;

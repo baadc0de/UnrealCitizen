@@ -57,9 +57,14 @@ mod tests {
         assert_eq!(h(65_535), 3_072_000_000);
         // 16,384/65,535 − 0.25 = 0.25000381…: 4096 m × that − 1024 m = 0.0156252…m.
         assert_eq!(h(16_384), 15_625);
-        // Half away from zero, both signs.
+        // Exact quotients, both signs.
         assert_eq!(height_um(1, 0, 131_070), Some(2));
         assert_eq!(height_um(0, 1, 131_070_000_000), Some(-131_070));
+        // Ties go half away from zero, both signs: ±0.5 µm.
+        assert_eq!(height_um(65_535, 500_000, 1), Some(1));
+        assert_eq!(height_um(0, 500_000, 1), Some(-1));
+        // Just inside a tie rounds toward it.
+        assert_eq!(height_um(65_534, 500_000, 1), Some(0));
         assert_eq!(height_um(0, 0, i64::MAX), Some(0));
     }
 
