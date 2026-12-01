@@ -1,11 +1,12 @@
 # WP-F10 PR 2 §8, the writer checks of a terrain record that need the commandlet and the packaging script
 # (docs/work-packages/WP-F10-scenario.md §4), from the repository root, on a prepared scenario with terrain_mesh:
-#   1. A genuinely rebuilt writer: target/debug/scviewer.exe (the record's provenance.writer) kept aside, the CLI's main.rs
-#      touched and `cargo build -p scviewer-cli --bin scviewer` run (a relink: another BLAKE3), that build kept aside too,
-#      and the original put back with a current time (cargo then holds it fresh, so the next `cargo build` keeps it).
+#   1. A genuinely rebuilt writer: target/debug/scviewer.exe (the record's provenance.writer) kept aside, and
+#      `cargo build -p scviewer-cli --bin scviewer` run in a separate target directory (another executable: another
+#      BLAKE3); the repository's target/ is never touched (review r1).
 #   2. -Check -SimPackCli=<rebuilt> is refused ("the writer changed") without regenerating: the log has no terrain-mesh and
 #      no scenario-verify child. -Check -SimPackCli=<prep's writer> and a plain -Check pass.
-#   3. package_showcase.ps1 -ListOnly -SimPackCli <prep's writer> passes; with the rebuilt one it fails.
+#   3. package_showcase.ps1 -ListOnly -SimPackCli <prep's writer> passes; with the rebuilt one it fails, and so does a file
+#      that would report the recorded digest (the engine hashes the bytes, SCPrepare -WriterDigest).
 # Every command's exit and the line it printed go to <OutDir>\checks.txt; any unexpected result fails the script.
 #   powershell -ExecutionPolicy Bypass -File game/scripts/f10_terrain_checks.ps1 [-Scenario phase1_route] [-OutDir out/f10pr2/terrain-checks]
 param([string]$Scenario = 'phase1_route', [string]$OutDir = '',
@@ -52,19 +53,19 @@ try {
     $rebuilt = "$OutDir\writer-rebuilt.exe"
     Copy-Item $writer $prepWriter -Force
     Expect "target/debug/scviewer.exe is the record's writer" ((Digest $prepWriter) -ceq $provenance) "provenance.writer=$provenance"
-    # --- 1. A genuinely rebuilt writer ---
-    $main = "$root\crates\scviewer-cli\src\main.rs"
-    (Get-Item $main).LastWriteTime = Get-Date
-    $env:CARGO_TARGET_DIR = "$root\target"
-    & cargo build --locked -q -p scviewer-cli --bin scviewer
-    Expect 'cargo build after touching main.rs' ($LASTEXITCODE -eq 0) "exit $LASTEXITCODE"
-    Copy-Item $writer $rebuilt -Force
-    Copy-Item $prepWriter $writer -Force
-    # Newer than every source (Copy-Item keeps the old time, and the file is the hard link cargo checks): cargo keeps it.
-    (Get-Item $writer).LastWriteTime = Get-Date
+    # --- 1. A genuinely rebuilt writer, in its own target directory (review r1): the repository's target/ and its
+    # fingerprints are never touched, so nothing needs restoring after an interruption.
+    $rebuildTarget = "$OutDir\target-rebuilt"
+    $savedTarget = $env:CARGO_TARGET_DIR
+    try {
+        $env:CARGO_TARGET_DIR = $rebuildTarget
+        & cargo build --locked -q -p scviewer-cli --bin scviewer
+        Expect 'cargo build in a separate target directory' ($LASTEXITCODE -eq 0) "exit $LASTEXITCODE"
+        Copy-Item "$rebuildTarget\debug\scviewer.exe" $rebuilt -Force
+    } finally { $env:CARGO_TARGET_DIR = $savedTarget }
     $rebuiltDigest = Digest $rebuilt
     Expect 'the rebuilt writer is another identity' ($rebuiltDigest -cne $provenance) "rebuilt=$rebuiltDigest"
-    Expect "the prep's writer is back in target/debug" ((Digest $writer) -ceq $provenance) $writer
+    Expect "target/debug still holds the prep's writer" ((Digest $writer) -ceq $provenance) $writer
     # --- 2. -Check ---
     $r = Check 'rebuilt-writer' @("-SimPackCli=$rebuilt")
     Expect '-Check with the rebuilt writer is refused' ($r.Exit -ne 0 -and $r.Line -match 'the writer changed') "$($r.Line) ($($r.Seconds) s)"
@@ -72,12 +73,17 @@ try {
     $r = Check 'prep-writer' @("-SimPackCli=$prepWriter")
     Expect "-Check with the prep's writer passes" ($r.Exit -eq 0 -and $r.Line -match 'current') "$($r.Line) ($($r.Seconds) s; children: $($r.Children -join ', '))"
     $r = Check 'plain' @()
-    Expect '-Check with the built target (cargo keeps the restored writer) passes' ($r.Exit -eq 0 -and $r.Line -match 'current') "$($r.Line) ($($r.Seconds) s)"
+    Expect '-Check with the built target (untouched) passes' ($r.Exit -eq 0 -and $r.Line -match 'current') "$($r.Line) ($($r.Seconds) s)"
     # --- 3. package_showcase.ps1 -ListOnly ---
     $l = List $prepWriter
     Expect "-ListOnly -SimPackCli <the prep's writer> passes" ($l.Exit -eq 0 -and $l.Listed) "$($l.Writer) $($l.Listed)"
     $l = List $rebuilt
     Expect '-ListOnly -SimPackCli <a rebuilt writer> fails' ($l.Exit -ne 0 -and $l.Writer -match 'writer changed|CHANGED') $l.Writer
+    # A file that would claim the recorded digest if asked (review r1): -ListOnly never asks it, it hashes the bytes.
+    $liar = "$OutDir\writer-liar.cmd"
+    [System.IO.File]::WriteAllText($liar, "@echo $provenance %2`r`n")
+    $l = List $liar
+    Expect '-ListOnly -SimPackCli <a file that reports the recorded digest> fails' ($l.Exit -ne 0 -and $l.Writer -match 'writer changed|CHANGED') $l.Writer
 } finally { Pop-Location }
 Note "failures=$($script:failures)"
 if ($script:failures) { exit 1 }

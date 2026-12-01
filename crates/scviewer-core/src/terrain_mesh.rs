@@ -222,7 +222,12 @@ pub fn patch(bundle: &Bundle, frame_below_root: &[Segment], texels: u32) -> Resu
             let h_um = uc_rules::terrain::height_um(sample, terrain.negative_offset.si, terrain.scale_h.si)
                 .context("a height out of range")?;
             let d = texel_direction(w, h, c, r);
-            let s = (radius_um + h_um) as f64;
+            // A radius the pack's ranges allow can still overflow with its height (review r1): checked, and positive.
+            let r_um = radius_um
+                .checked_add(h_um)
+                .filter(|&r| r > 0)
+                .with_context(|| format!("texel ({c}, {r}): the surface radius {radius_um} + {h_um} µm is not a positive i64"))?;
+            let s = r_um as f64;
             let p_body = d.map(|v| s * v);
             let p = body_from_frame.inverse_point(p_body).map(|v| v / 1e6);
             if (c, r) == (c0, r0) {

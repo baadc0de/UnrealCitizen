@@ -336,3 +336,18 @@ fn the_frame_argument_is_strict() {
     assert!(parse_frame(r#"[{"kind":"Folder","name":"star","occurrence":0}]"#).is_err());
     assert!(parse_frame("[]").is_err());
 }
+
+/// Review r1: a radius the pack allows that overflows, or ends non-positive, with a texel's height is refused, never
+/// wrapped or panicked on.
+#[test]
+fn an_unrepresentable_surface_radius_is_refused() {
+    let mut w = world_at(10.0, 40.0);
+    w.bodies[0].terrain_radius_um = i64::MAX - 1;
+    let e = patch(&bundle(w, true), &city(), 1).unwrap_err().to_string();
+    assert!(e.contains("not a positive i64"), "{e}");
+    // Heights reach −1,024 m (sample 0 at offset 0.25 and scale 4096 m): a 1 µm radius ends non-positive.
+    let mut w = world_at(10.0, 40.0);
+    w.bodies[0].terrain_radius_um = 1;
+    let e = patch(&bundle(w, true), &city(), 1).unwrap_err().to_string();
+    assert!(e.contains("not a positive i64"), "{e}");
+}

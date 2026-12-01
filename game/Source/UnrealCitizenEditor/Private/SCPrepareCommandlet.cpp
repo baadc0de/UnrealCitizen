@@ -915,6 +915,19 @@ USCPrepareCommandlet::USCPrepareCommandlet()
 
 int32 USCPrepareCommandlet::Main(const FString& Params)
 {
+    // -WriterDigest=<exe>: the engine's BLAKE3 of a pack writer's bytes, for package_showcase.ps1 -ListOnly (WP-F10 PR 2
+    // review r1): a writer never attests to its own identity.
+    if (FString WriterPath; FParse::Value(*Params, TEXT("WriterDigest="), WriterPath))
+    {
+        FString Digest, DigestError;
+        if (!SCPrepareDeep::FileDigest(WriterPath, Digest, DigestError))
+        {
+            UE_LOG(LogSCPrepare, Error, TEXT("SC_WRITER_DIGEST_FAILED %s"), *DigestError);
+            return 1;
+        }
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_WRITER_DIGEST %s %s"), *Digest, *WriterPath);
+        return 0;
+    }
     FString Id;
     if (!FParse::Value(*Params, TEXT("Scenario="), Id) || Id.IsEmpty())
     {

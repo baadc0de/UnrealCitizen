@@ -117,9 +117,16 @@ if ((Get-StampLine $Record.traversal_clips 3) -cne $Sources) { throw "The traver
 # another identity whatever its output would be, and -Check refuses it without regenerating (SCPrepareTerrain).
 if ($Record.terrain_level -and $SimPackCli) {
     $Cli = (Resolve-Path $SimPackCli).Path
-    $Line = @(& $Cli digest $Cli) | Select-Object -Last 1
-    if ($LASTEXITCODE -ne 0 -or -not $Line) { throw "$Cli digest failed" }
-    $WriterDigest = ($Line -split ' ')[0]
+    # The digest is the engine's BLAKE3 of the file's bytes (SCPrepare -WriterDigest), never the writer's own report: a
+    # changed executable could print the recorded digest (WP-F10 PR 2 review r1).
+    $DigestLog = Join-Path ([System.IO.Path]::GetTempPath()) ("sc-writer-digest-{0}.log" -f [guid]::NewGuid().ToString('N'))
+    $DigestEditor = Join-Path $Engine 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
+    & $DigestEditor $Project -run=SCPrepare "-WriterDigest=$Cli" -unattended -nosplash -nopause "-abslog=$DigestLog" | Out-Null
+    $DigestExit = $LASTEXITCODE
+    $Line = if (Test-Path $DigestLog) { (Select-String -Path $DigestLog -Pattern 'SC_WRITER_DIGEST ([0-9a-f]{64}) ' | Select-Object -Last 1) } else { $null }
+    Remove-Item $DigestLog -ErrorAction SilentlyContinue
+    if ($DigestExit -ne 0 -or -not $Line) { throw "SCPrepare -WriterDigest=$Cli failed (exit $DigestExit)" }
+    $WriterDigest = $Line.Matches[0].Groups[1].Value
     $Want = [string]$Record.provenance.writer
     Write-Output ("WRITER {0} {1} digest={2} provenance={3}" -f $(if ($WriterDigest -ceq $Want) { 'ok' } else { 'CHANGED' }), $Cli, $WriterDigest, $Want)
     if ($WriterDigest -cne $Want) { throw "The writer changed ($Cli is $WriterDigest, the record's provenance.writer $Want): prepare again: run $Prepare" }

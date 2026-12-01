@@ -670,3 +670,10 @@ city's own ground at hangar scale is not in it (presentation only, §7).
   checked; the cook itself is not run.
 - **F9's placement** of the terrain level at the frame's position in the running game: F9's. The editor check places it
   in the editor from the record and the world links only.
+
+### PR 2 code review
+
+| Round | Reviewer | Findings | Outcome |
+|---|---|---|---|
+| 1 | Terra (`out/review/f10-pr2-terra.md`) | 3 (2 P2, 1 P3), fix first; the executable BLAKE3 judged a sound writer identity | Fixed: `f10_terrain_checks.ps1` builds the rebuilt writer in its own target directory (`target/` never touched, nothing to restore); `package_showcase.ps1 -ListOnly` takes the writer's digest from the engine (`SCPrepare -WriterDigest=<exe>`), never from the writer, and a file that would report the recorded digest is refused; `terrain-mesh` adds radius and height checked, a non-positive or overflowing sum refused (two Rust tests; 12/12 `terrain_mesh` tests). The radius fix changed the CLI's source, so `phase1_route` was prepared again with the new writer (`abc47788…`, 568 s; every pack digest and the bundle `433149c9…` unchanged), then `f10_terrain_checks.ps1`: 11/11 (`out/f10pr2/writer-checks-r1b.txt`) |
+| 2 | Terra (`out/review/f10-pr2-terra2.md`) | TERRA2 | TERRA2_OUTCOME |
