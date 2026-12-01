@@ -325,23 +325,14 @@ record, which its deep check then reports stale where outputs changed. Order:
    ship bay (the data's own evidence of a hangar), and not otherwise. The station exterior's branch and translation go
    in the verification record.
    **Alignment witnesses**, each environment, after the full transform (they run at step 7, once their inputs exist):
-   - **Pads.** Every `Pad` pose of the environment's pack, mapped as above. A pad attached to a platform
-     (`ParentEntityCryGUID` and `AttachmentTarget` in its SOC) is compared with the imported helper **composed with
-     the SOC's own `ParentOffsetPos` / `ParentOffsetRot` / `ParentOffsetScale`** (read independently of the writer;
-     the scale a scalar or three components, 1 when absent). **Fixed or driven.** Whether the helper is driven is decided
-     from the imported level, independently of the pack: the helper's bone belongs to a rig with a clip that moves
-     it (its transform differs between the clip's ends). A fixed helper's pad must have no `motion` in the pack, and
-     its `initial` is compared with the helper composed with the SOC offset; a driven helper's pad must have `motion`.
-     **Which transform** (driven helpers): before saving, prep poses each controlling rig at its open endpoint **by
-     the pack aperture's own identity** (the aperture `motion.aperture` names, its `open_tag` and the clip the writer
-     resolved for it, `sim_pack.rs:192`), not by the presentation's clip naming (`SCEnvironment.cpp:49` selects clips
-     whose id contains `open`/`opened` and skips failed snaps), and fails if the rig cannot reach it. The reloaded
-     level's helper is then compared with the pack pose's `motion.open` transform; the pose's `initial`
-     transform (what the contact probes use, `gate.rs:622`) is compared with the same composition at the endpoint the
-     authored starting state selects (`sim_pack.rs:96`): `motion.open` when the platform starts open, otherwise the
-     helper posed at its closed endpoint (the level's rig posed there for the check). Position within 2 cm, axes within
-     0.1° (the large-front pad's authored offset is
-     about 10 cm, so the helper alone is not the reference). A fixed pad (no attachment) is compared with its own
+   - **Pads.** Every `Pad` pose of the environment's pack, mapped as above.
+     **Attached pads** (`ParentEntityCryGUID` and `AttachmentTarget` in the SOC: a pad on a platform helper; both
+     hangar pads) are checked structurally only: present exactly once (step 7's expected set). Their pose against the
+     posed platform is **F7's**: F3 recorded the attachment path as a risk for F7's clearance work
+     (`WP-F3-world-pack.md`, "A risk for F7"), and checking it needs the rig posed by the aperture binding the writer
+     resolved, which the pack does not record. F10 saves levels with presentation unchanged and does not pose rigs for
+     the witness; the verification record lists the attached pads as F7's.
+     A fixed pad (no attachment) is compared with its own
      LandingArea entity's `Pos` / `Rotate`, parsed by the test from the SOC independently of the writer (exact
      decimals, `K`, millimetres), composed with the **observed** mount: the environment actor's transform in the saved
      level for the root mount, or the imported sub-container's placement for a child mount. Position within 2 cm and
@@ -350,7 +341,7 @@ record, which its deep check then reports stale where outputs changed. Order:
      pad's authored pose in the station SOC, so the authored entity itself is the reference.) The witness is shown to
      catch a 5 cm in-plane shift, a 0.5° yaw, a 0.5° roll and a scale (one basis column doubled) injected into a copy
      of the pack's pose. **Basis.** The wire stores scale in the basis columns, and probes are placed through them
-     (`Transform::point`, `gate.rs:622`), so every pad, attached or fixed, is also compared at the three unit-axis
+     (`Transform::point`, `gate.rs:622`), so every fixed pad is also compared at the three unit-axis
      endpoints (origin plus 1 m along each basis column, mapped) against the independently composed authored
      transform, within 2 cm each. Every pad: a downward trace from 1 m above the mapped origin hits collision within 2 cm of its
      plane.
@@ -505,11 +496,7 @@ hangar's link from the city, composed by the command's library, then the inverse
   the two preps, since saves are not bit-reproducible; the record of each run verifies against its own levels.)
 - **Alignment witnesses** (§6) on all three environments, results in the verification record. The PIE contact run
   for a non-start environment of `phase1_route` with **no published record** (first prep) passes its package checks
-  and probes. A pad on a fixed (undriven) helper passes with no `motion` and is refused with one; a driven helper whose open clip
-  is tagged but whose id falls outside the `open`/`opened` naming still reaches its open endpoint before the save and
-  passes. An attached pad with a non-unit `ParentOffsetScale` passes as authored and fails when only the packed scale changes;
-  a platform with distinct open and closed positions passes, and fails when only its pad's `initial` transform is
-  corrupted. A pack carrying one authored pad twice (a copy with a valid trailer, the bundle rebuilt and the candidate's digests
+  and probes. A pack carrying one authored pad twice (a copy with a valid trailer, the bundle rebuilt and the candidate's digests
   matching, so only the pad check can refuse it) blocks publication. A pack missing one authored pad (removed from a copy) blocks publication even where the route names no landing area
   in that environment. A valid scenario with a bound environment that has no pads prepares and publishes (structural checks
   only).
@@ -539,6 +526,8 @@ each deep-checked; §7's tests; `phase1_route` with
 - Loading several environments at once, the session loading the bundle, Unreal's origin following the player, staging
   packs for packaged builds (F9).
 - Pad spawn, the resting pose, touchdown and clearance (F7): F10 provides the placements and the bundle.
+- The pose of pads attached to platform helpers against the posed platform (F7, as F3 recorded): F10 checks those pads
+  exist exactly once.
 - Packaging the scenario (the owner's request only).
 - Metre-scale terrain, and collision from the mesh.
 
@@ -547,6 +536,7 @@ each deep-checked; §7's tests; `phase1_route` with
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
 | 1 | Terra (`out/review/f10-brief-terra.md`) | 11 | Revised: exact required sets and `Problem`'s two depths; level digests over the level and its dependencies; packaged runtime reads no pack; the presentation offset recorded with an alignment witness; the mesh resolved from the world section and a named frame; placements recorded with ids and a pilot; `start_environment`; the readers table; the mesh equations, frame composition and precision; ordering, reproducibility, atomic outputs and resources |
+| 13 | Astra (`-astra13.md`) | 3 | Rescoped: the pose witness for pads attached to platform helpers moves to F7, where F3 already placed that risk (it needs the rig posed by a binding the pack does not record); F10 keeps their structural check and the full witness on fixed pads, so no rig posing, pre-save pack generation or level migration is introduced |
 | 12 | Astra (`-astra12.md`) | 2 | Revised: fixed or driven decided from the imported rig, fixed helpers compared on `initial` with no motion; driven rigs posed at the open endpoint by the aperture's own identity before saving, with a tagged-clip fixture outside the naming convention |
 | 11 | Astra (`-astra11.md`) | 2 | Revised: the attachment's `ParentOffsetScale` in the reference; the saved open helper against `motion.open`, and `initial` against the authored starting endpoint, with fixtures |
 | 10 | Astra (`-astra10.md`) | 3 | Revised: exactly one `Pad` per authored pair, a duplicate fixture; the unit-axis endpoint comparison and a scale perturbation; the music-wave branch described as it is |
