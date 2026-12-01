@@ -3,6 +3,7 @@
 //   UnrealCitizen.Prepare.LevelManifest   two synthetic prepared levels sharing one asset, each with its loose audio
 //   UnrealCitizen.Prepare.DeepPaint       PaintProblem with a stand-in resolver (no archive)
 //   UnrealCitizen.Prepare.DeepRefusals    -UCDeepScenario=<id> (default golem_showcase): the record passes, then each change
+//                                         (with a world: also the route file, a moved placement, the world section renamed)
 //                                         is refused and the restored files pass again
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
@@ -14,6 +15,9 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "Components/StaticMeshComponent.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "HAL/FileManager.h"
 #include "Hash/Blake3.h"
 #include "LevelEditorSubsystem.h"
@@ -349,6 +353,45 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
         Route.Append({'\n'});
         Refused(TEXT("a changed route file"), Deep(Record), TEXT("changed since it was prepared"));
         TestTrue(TEXT("restored"), Route.Restore());
+        // The world section renamed (the route file unchanged): in the world pack and in the bundle, where it is the first
+        // section, one character of its id changed in place (same layout), both trailers recomputed, the record's world,
+        // bundle and input digests updated: everything but the route-name binding agrees (§4).
+        if (Record.Bundle)
+        {
+            FString RouteJson, RouteName;
+            TSharedPtr<FJsonObject> RouteObject;
+            FFileHelper::LoadFileToString(RouteJson, *Route.File);
+            if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(RouteJson), RouteObject) && RouteObject) RouteObject->TryGetStringField(TEXT("name"), RouteName);
+            const FString Content = ContentDir();
+            const FChanged WorldPack(Content + Record.World->Pack), BundlePack(Content + Record.Bundle->Pack);
+            // magic (8) | section count u64 | kind u32 | schema u32 | id: u64 length, bytes | ... | BLAKE3 trailer (32).
+            auto Rename = [&](const FChanged& F, FString& Digest) {
+                TArray<uint8> B = F.Original;
+                const FTCHARToUTF8 Name(*RouteName);
+                if (RouteName.IsEmpty() || B.Num() < 32 + Name.Length() + 32) return false;
+                uint32 Kind = 0;
+                uint64 Length = 0;
+                FMemory::Memcpy(&Kind, B.GetData() + 16, 4);
+                FMemory::Memcpy(&Length, B.GetData() + 24, 8);
+                if (Kind != 4 || Length != uint64(Name.Length()) || FMemory::Memcmp(B.GetData() + 32, Name.Get(), Name.Length()) != 0) return false;
+                B[32] = B[32] == 'x' ? 'y' : 'x';
+                const FBlake3Hash Hash = FBlake3::HashBuffer(B.GetData(), uint64(B.Num() - 32));
+                FMemory::Memcpy(B.GetData() + B.Num() - 32, Hash.GetBytes(), 32);
+                Digest = BytesToHexLower(Hash.GetBytes(), sizeof(FBlake3Hash::ByteArray));
+                return FFileHelper::SaveArrayToFile(B, *F.File);
+            };
+            FUCPrepared R = Record;
+            if (TestTrue(TEXT("the world section renamed in the world pack and the bundle (route name ") + RouteName + TEXT(")"),
+                         Rename(WorldPack, R.World->PackDigest) && Rename(BundlePack, R.Bundle->Digest) && !R.Bundle->Inputs.IsEmpty()))
+            {
+                R.Bundle->Inputs[0] = R.World->PackDigest;
+                const FString Copy = RecordFile + TEXT(".f10test");
+                FFileHelper::SaveStringToFile(R.ToJson(), *Copy, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+                ON_SCOPE_EXIT { IFileManager::Get().Delete(*Copy, false, true, true); };
+                Refused(TEXT("the world section renamed, its digests recorded"), Deep(R, Copy), TEXT("the route's name is \"") + RouteName + TEXT("\""));
+            }
+            TestTrue(TEXT("restored"), WorldPack.Restore() && BundlePack.Restore());
+        }
         // A placement moved to another environment with its index and pad mount (consistent in the record, wrong against
         // the world): the shallow check accepts it, scenario-verify refuses it.
         for (int32 P = 0; P < Record.Placements.Num(); ++P)

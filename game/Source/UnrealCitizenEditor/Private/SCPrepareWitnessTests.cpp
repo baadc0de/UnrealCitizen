@@ -6,9 +6,19 @@
 //   level, taken back to station coordinates through the inverse of level_from_authored: 2 cm and 0.1°. Its parent must
 //   be the station frame and its link's last factor the declared identity join. With a zero recorded translation the
 //   witness repeats on the level moved by a non-zero translation, and a missing or doubled inverse must fail.
+// - Pads (§6 step 1 "Pads"): each fixed (unattached) pad of each environment, its own authored Pos / Rotate in its
+//   mount's frame as `scviewer pad-set` parses it from the SOC (`local=`; the archive build it read must be the record's),
+//   composed with the OBSERVED mount in the saved level: the environment actor's transform for the root mount
+//   (interior/0), the imported sub-container's anchor (ASCVehicle::InteriorAnchors, by its scene interior index) for a
+//   child mount; never the pack's own frame. Compared with the pack's Pad pose (`scviewer pack-json --part pads`) mapped
+//   through the record's level_from_authored: position 2 cm, full orientation 0.1°, the three unit-axis endpoints (origin
+//   plus 1 m along each basis column) 2 cm each. A fixed pad whose mount is not observed (no anchor, or one hanging from a
+//   helper frame, whose basis this witness does not compose) is not witnessed: a failure. On a copy of each pack pose a
+//   5 cm in-plane shift, a 0.5° yaw, a 0.5° roll and one doubled basis column must each fail.
 // The floor witness at the fixed pads is the PIE contact gate's (UCContactGateTests.cpp, -UCContactPads), where the
 // environment's collision is live.
-// The world section comes from `scviewer pack-json` (archive-free).
+// The world section and the pads come from `scviewer pack-json` (archive-free); the authored pads from `scviewer pad-set`
+// (the archive, auto-discovered).
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "SCPrepareDeep.h"
@@ -69,6 +79,125 @@ double AngleBetween(const FMatrix& A, const FMatrix& B)
 FMatrix Basis(const FQuat& Q)
 {
     return FMatrix(Q.GetAxisX(), Q.GetAxisY(), Q.GetAxisZ(), FVector::ZeroVector);
+}
+/** A pad's pose as an affine map in the level: origin (cm) and the three basis columns (scale included: a rigid pose has
+ *  unit columns). */
+struct FPadPose
+{
+    FVector Origin = FVector::ZeroVector;
+    FVector Axes[3] = {FVector::XAxisVector, FVector::YAxisVector, FVector::ZAxisVector};
+    FVector Endpoint(int32 K) const { return Origin + Axes[K] * 100.0; }
+};
+/** The pack's pose (origin in pack millimetres, axes in ppm) before mapping. */
+struct FPackPose
+{
+    FVector OriginMm = FVector::ZeroVector;
+    FVector Axes[3];
+    /** Mapped through level_from_authored, as the contact gate maps a pack point: the transform applied to mm ÷ 10. */
+    FPadPose Mapped(const FTransform& LevelFromAuthored) const
+    {
+        FPadPose P;
+        P.Origin = LevelFromAuthored.TransformPosition(OriginMm / 10.0);
+        for (int32 K = 0; K < 3; ++K) P.Axes[K] = LevelFromAuthored.TransformVector(Axes[K]);
+        return P;
+    }
+};
+bool ReadPackPose(const TSharedPtr<FJsonObject>& Pad, FPackPose& Out)
+{
+    const TSharedPtr<FJsonObject>* Initial = nullptr;
+    const TArray<TSharedPtr<FJsonValue>>* Origin = nullptr;
+    const TArray<TSharedPtr<FJsonValue>>* Axes = nullptr;
+    if (!Pad->TryGetObjectField(TEXT("initial"), Initial) || !(*Initial)->TryGetArrayField(TEXT("origin"), Origin) ||
+        !(*Initial)->TryGetArrayField(TEXT("axes"), Axes) || Origin->Num() != 3 || Axes->Num() != 3)
+        return false;
+    Out.OriginMm = Vec(*Origin, 1.0);
+    for (int32 K = 0; K < 3; ++K) Out.Axes[K] = Vec((*Axes)[K]->AsArray(), 1.0e-6);
+    return true;
+}
+/** One fixed pad of `scviewer pad-set`: `<mount> <guid> 0 local=<t_um>;<q at 2^30> [mount=…]`. */
+struct FAuthoredPad
+{
+    FString Mount, Guid;
+    int32 Interior = INDEX_NONE;
+    FVector LocalUm = FVector::ZeroVector;
+    FMatrix LocalBasis = FMatrix::Identity;
+    FString Id() const { return Mount + TEXT("/") + Guid; }
+};
+bool ParsePadSet(const FString& Out, TArray<FAuthoredPad>& Fixed, int32& Attached, FString& Build, FString& Error)
+{
+    TArray<FString> Lines;
+    Out.ParseIntoArrayLines(Lines);
+    for (const FString& Raw : Lines)
+    {
+        const FString Line = Raw.TrimStartAndEnd();
+        TArray<FString> T;
+        Line.ParseIntoArray(T, TEXT(" "));
+        if (Line.StartsWith(TEXT("pads=")))
+        {
+            Build = SCPrepareDeep::Token(Line, TEXT("archive"));
+            continue;
+        }
+        if (T.Num() < 3 || !T[0].StartsWith(TEXT("interior/"))) continue;
+        if (T[2] == TEXT("1"))
+        {
+            ++Attached;
+            continue;
+        }
+        FAuthoredPad P;
+        P.Mount = T[0];
+        P.Guid = T[1];
+        FString Index, Name;
+        if (!T[0].RightChop(9).Split(TEXT(":"), &Index, &Name)) Index.Reset();
+        P.Interior = Index.IsNumeric() ? FCString::Atoi(*Index) : INDEX_NONE;
+        const FString Local = SCPrepareDeep::Token(Line, TEXT("local"));
+        TArray<FString> Parts, Tv, Qv;
+        Local.ParseIntoArray(Parts, TEXT(";"));
+        if (Parts.Num() == 2)
+        {
+            Parts[0].ParseIntoArray(Tv, TEXT(","));
+            Parts[1].ParseIntoArray(Qv, TEXT(","));
+        }
+        if (P.Interior == INDEX_NONE || Tv.Num() != 3 || Qv.Num() != 4)
+        {
+            Error = TEXT("pad-set printed a fixed pad without its own pose: ") + Line;
+            return false;
+        }
+        P.LocalUm = FVector(FCString::Atod(*Tv[0]), FCString::Atod(*Tv[1]), FCString::Atod(*Tv[2]));
+        TArray<TSharedPtr<FJsonValue>> Q;
+        for (const FString& C : Qv) Q.Add(MakeShared<FJsonValueNumber>(FCString::Atod(*C)));
+        P.LocalBasis = QuatMatrix(Q);
+        Fixed.Add(P);
+    }
+    if (Build.IsEmpty()) Error = TEXT("pad-set printed no archive build");
+    return !Build.IsEmpty();
+}
+/** The authored pad composed with its observed mount (a level transform): the pad's own pose in the mount's frame (pack
+ *  micrometres, pack basis = the level actor's local axes) carried by the mount. */
+FPadPose Authored(const FTransform& Mount, const FAuthoredPad& Pad)
+{
+    FPadPose P;
+    P.Origin = Mount.TransformPosition(Pad.LocalUm * 1.0e-4);
+    for (int32 K = 0; K < 3; ++K) P.Axes[K] = Mount.TransformVector(Pad.LocalBasis.GetScaledAxis(EAxis::Type(K + 1)));
+    return P;
+}
+/** The witness's comparison: one line per excess (empty: within 2 cm, 0.1° and 2 cm at each unit-axis endpoint). */
+TArray<FString> ComparePad(const FPadPose& Pack, const FPadPose& Auth, double& OutCm, double& OutDeg, double& OutEndCm)
+{
+    TArray<FString> Out;
+    OutCm = FVector::Dist(Pack.Origin, Auth.Origin);
+    if (!(OutCm <= PositionCm)) Out.Add(FString::Printf(TEXT("position %.3f cm"), OutCm));
+    const FMatrix A(Pack.Axes[0].GetSafeNormal(), Pack.Axes[1].GetSafeNormal(), Pack.Axes[2].GetSafeNormal(), FVector::ZeroVector);
+    const FMatrix B(Auth.Axes[0].GetSafeNormal(), Auth.Axes[1].GetSafeNormal(), Auth.Axes[2].GetSafeNormal(), FVector::ZeroVector);
+    OutDeg = AngleBetween(A, B);
+    if (!(OutDeg <= AngleDeg)) Out.Add(FString::Printf(TEXT("orientation %.4f deg"), OutDeg));
+    OutEndCm = 0;
+    for (int32 K = 0; K < 3; ++K)
+    {
+        const double D = FVector::Dist(Pack.Endpoint(K), Auth.Endpoint(K));
+        OutEndCm = FMath::Max(OutEndCm, D);
+        if (!(D <= PositionCm)) Out.Add(FString::Printf(TEXT("+%c unit-axis endpoint %.3f cm"), TEXT("xyz")[K], D));
+    }
+    return Out;
 }
 ASCVehicle* LoadEnvironment(const FString& Level, FString& Error)
 {
@@ -189,6 +318,93 @@ bool FSCPrepareWitnessTest::RunTest(const FString&)
             }
         }
     }
+    // --- Pads: each fixed pad against its authored pose on the observed mount ---
+    int32 Witnessed = 0;
+    for (int32 I = 0; I < Record.Environments.Num(); ++I)
+    {
+        const FUCPrepared::FEnvironmentEntry& E = Record.Environments[I];
+        const TSharedPtr<FJsonObject> Pads = PackJson(Writer, Content / E.Pack, TEXT("pads"), Error);
+        if (!TestNotNull(FString::Printf(TEXT("environments[%d]'s pads: %s"), I, *Error), Pads.Get())) continue;
+        // The section id (the route's spelling of the source) names the socpak pad-set reads.
+        const FString Section = Pads->GetStringField(TEXT("id"));
+        FString Out;
+        double Seconds = 0;
+        if (!TestTrue(FString::Printf(TEXT("pad-set %s: %s"), *Section, *Error),
+                      SCPrepareDeep::RunWriter(Writer, FString::Printf(TEXT("pad-set \"%s\""), *Section), Out, Seconds, Error)))
+            continue;
+        TArray<FAuthoredPad> Fixed;
+        int32 Attached = 0;
+        FString Build;
+        if (!TestTrue(TEXT("pad-set's output reads: ") + Error, ParsePadSet(Out, Fixed, Attached, Build, Error))) continue;
+        TestEqual(FString::Printf(TEXT("environments[%d]: pad-set read the record's archive build"), I), Build, Record.ProvenanceArchive);
+        AddInfo(FString::Printf(TEXT("UCWITNESS pads environments[%d] %s fixed=%d attached=%d (attached: F7's pose) archive=%s"), I, *Section, Fixed.Num(),
+                                Attached, *Build));
+        if (Fixed.IsEmpty()) continue;
+        ASCVehicle* Env = LoadEnvironment(E.Level, Error);
+        if (!TestNotNull(FString::Printf(TEXT("environments[%d]'s level: %s"), I, *Error), Env)) continue;
+        const FTransform LevelFromAuthored(FQuat::Identity, E.TranslationCm);
+        const TArray<TSharedPtr<FJsonValue>>& PackPads = Pads->GetArrayField(TEXT("pads"));
+        for (const FAuthoredPad& Pad : Fixed)
+        {
+            const FString PadId = Pad.Id();
+            // The observed mount: the actor for the root, else the imported sub-container's anchor (its scene interior index).
+            FTransform Mount;
+            FString MountWhat, NotWitnessed;
+            if (Pad.Interior == 0)
+            {
+                Mount = Env->GetActorTransform();
+                MountWhat = TEXT("actor ") + Env->GetName();
+            }
+            else
+            {
+                const int32 K = Env->InteriorSceneIndex.IndexOfByKey(Pad.Interior);
+                const USceneComponent* Anchor = Env->InteriorAnchors.IsValidIndex(K) ? Env->InteriorAnchors[K].Get() : nullptr;
+                if (!Anchor) NotWitnessed = TEXT("its mount has no imported sub-container anchor in the saved level");
+                else if (Env->InteriorHelperFrames.IsValidIndex(K) && Env->InteriorHelperFrames[K])
+                    NotWitnessed = TEXT("its mount's anchor hangs from a helper frame (not composed by this witness)");
+                else
+                {
+                    Mount = Anchor->GetComponentTransform();
+                    MountWhat = TEXT("anchor ") + Anchor->GetName();
+                }
+            }
+            if (!TestTrue(FString::Printf(TEXT("pad %s is witnessed (%s)"), *PadId, *NotWitnessed), NotWitnessed.IsEmpty())) continue;
+            const TSharedPtr<FJsonValue>* Found = PackPads.FindByPredicate([&](const TSharedPtr<FJsonValue>& V) {
+                return V->AsObject()->GetStringField(TEXT("id")) == PadId;
+            });
+            FPackPose PackPose;
+            if (!TestTrue(TEXT("its Pad pose in the pack: ") + PadId, Found && ReadPackPose((*Found)->AsObject(), PackPose))) continue;
+            const FPadPose Auth = Authored(Mount, Pad);
+            double Cm = 0, Deg = 0, EndCm = 0;
+            const TArray<FString> Excess = ComparePad(PackPose.Mapped(LevelFromAuthored), Auth, Cm, Deg, EndCm);
+            AddInfo(FString::Printf(TEXT("UCWITNESS pad %s mount=%s mount_cm=%s authored_cm=%s pack_cm=%s position_cm=%.4f angle_deg=%.5f endpoint_cm=%.4f %s"), *PadId,
+                                    *MountWhat, *Mount.GetLocation().ToString(), *Auth.Origin.ToString(), *PackPose.Mapped(LevelFromAuthored).Origin.ToString(), Cm,
+                                    Deg, EndCm, Excess.IsEmpty() ? TEXT("pass") : *FString::Join(Excess, TEXT("; "))));
+            if (TestTrue(TEXT("pad ") + PadId + TEXT(" within 2 cm, 0.1 degrees and 2 cm at its unit-axis endpoints"), Excess.IsEmpty())) ++Witnessed;
+            // Injected into a copy of the pack's pose (pack units), each must fail.
+            const FVector X = PackPose.Axes[0].GetSafeNormal(), Z = PackPose.Axes[2].GetSafeNormal();
+            auto Rotated = [&](const FVector& Axis, double Degrees) {
+                FPackPose P = PackPose;
+                const FQuat R(Axis, FMath::DegreesToRadians(Degrees));
+                for (FVector& A : P.Axes) A = R.RotateVector(A);
+                return P;
+            };
+            FPackPose Shifted = PackPose, Scaled = PackPose;
+            Shifted.OriginMm += X * 50.0; // 5 cm in the pad's plane, along its own x
+            Scaled.Axes[1] *= 2.0;         // one basis column doubled
+            const TPair<const TCHAR*, FPackPose> Injected[] = {{TEXT("5 cm in-plane shift"), Shifted},
+                                                               {TEXT("0.5 degree yaw"), Rotated(Z, 0.5)},
+                                                               {TEXT("0.5 degree roll"), Rotated(X, 0.5)},
+                                                               {TEXT("doubled basis column"), Scaled}};
+            for (const auto& [What, Copy] : Injected)
+            {
+                const TArray<FString> Caught = ComparePad(Copy.Mapped(LevelFromAuthored), Auth, Cm, Deg, EndCm);
+                AddInfo(FString::Printf(TEXT("UCWITNESS pad %s injected %s: %s"), *PadId, What, Caught.IsEmpty() ? TEXT("NOT CAUGHT") : *FString::Join(Caught, TEXT("; "))));
+                TestFalse(FString::Printf(TEXT("pad %s: an injected %s is caught"), *PadId, What), Caught.IsEmpty());
+            }
+        }
+    }
+    AddInfo(FString::Printf(TEXT("UCWITNESS pads witnessed=%d"), Witnessed));
     // The floor witness at the fixed pads runs in PIE with the contact gate (scripts/contact_gate.ps1, -UCContactPads): the
     // editor world of a loaded level creates no bodies for its saved collision, a run's world does.
     GEditor->NewMap(false);

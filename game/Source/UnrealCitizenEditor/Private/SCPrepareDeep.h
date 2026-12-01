@@ -53,7 +53,7 @@ FString PaintProblem(const FUCPrepared& Record, const FUCScenario& Source, FPain
  *  provenance.archive and to every stamped package's build (levels, traversal clips, music waves), the paint key
  *  (PaintProblem), every level digest recomputed, each environment's recorded presentation equal to its saved level's,
  *  with "world" the route file's BLAKE3 and CheckWorld, and last `scviewer scenario-verify --scenario <id> --record
- *  <RecordFile>` with Writer (its FAIL lines in the answer). Empty: none. */
+ *  <RecordFile> [--route-name <the route file's name>]` with Writer (its FAIL lines in the answer). Empty: none. */
 FString Problem(const FUCPrepared& Record, const FUCScenario& Source, const FString& RecordFile, const FString& ArchiveBuild,
                 const FString& Writer, FPaintResolver ResolvePaint);
 } // namespace SCPrepareDeep

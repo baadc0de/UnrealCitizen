@@ -191,6 +191,14 @@ bool FUCScenario::Parse(const FString& Id, const FString& Json, const FString& C
         Error = TEXT("invalid JSON");
         return false;
     }
+    // The singular fields typed as written (strict types, WP-F10 §2): the reader's TryGetStringField would read an object or a
+    // list as empty (a definition without the environment its author meant) and convert a number or a boolean.
+    for (const TCHAR* Field : {TEXT("name"), TEXT("environment"), TEXT("vehicle"), TEXT("skin"), TEXT("cargo"), TEXT("music")})
+        if (const TSharedPtr<FJsonValue> Value = Root->TryGetField(Field); Value && Value->Type != EJson::String)
+        {
+            Error = FString::Printf(TEXT("\"%s\" is no string"), Field);
+            return false;
+        }
     Out.Title = Str(Root, TEXT("name"));
     Out.Environment = NormalPath(Str(Root, TEXT("environment")));
     Out.Vehicle = Str(Root, TEXT("vehicle"));

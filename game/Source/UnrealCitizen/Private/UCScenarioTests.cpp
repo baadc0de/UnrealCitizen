@@ -609,6 +609,13 @@ bool FUCScenarioV2Test::RunTest(const FString&)
     Refused(TEXT("start_environment with an empty environments list"), TEXT("{\"vehicle\": \"V\", \"environments\": [], \"start_environment\": 0}"));
     Refused(TEXT("an environment that is no object container"), TEXT("{\"vehicle\": \"V\", \"environments\": [\"out/hangars/x\"]}"));
     Refused(TEXT("an environment that is no string"), TEXT("{\"vehicle\": \"V\", \"environments\": [3]}"));
+    // The singular string fields typed as written: an object, a list, a number or a boolean is refused, never read as
+    // empty (no environment) or converted.
+    for (const TCHAR* Field : {TEXT("environment"), TEXT("vehicle"), TEXT("skin"), TEXT("name"), TEXT("cargo"), TEXT("music")})
+        for (const TCHAR* Value : {TEXT("{\"path\": \"Data/ObjectContainers/x.socpak\"}"), TEXT("[\"Data/ObjectContainers/x.socpak\"]"), TEXT("3"), TEXT("true")})
+            Refused(*FString::Printf(TEXT("\"%s\": %s"), Field, Value),
+                    FCString::Strcmp(Field, TEXT("vehicle")) == 0 ? FString::Printf(TEXT("{\"vehicle\": %s}"), Value)
+                                                                  : FString::Printf(TEXT("{\"vehicle\": \"V\", \"%s\": %s}"), Field, Value));
     Refused(TEXT("start_environment out of range"),
             FString::Printf(TEXT("{\"vehicle\": \"V\", \"environments\": [\"%s\", \"%s\"], \"start_environment\": 2}"), EnvA, EnvB));
     Refused(TEXT("start_environment without environments"), TEXT("{\"vehicle\": \"V\", \"start_environment\": 0}"));

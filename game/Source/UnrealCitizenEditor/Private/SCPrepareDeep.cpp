@@ -15,6 +15,9 @@
 #include "Misc/PackageName.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #if PLATFORM_WINDOWS
 #include "Windows/AllowWindowsPlatformTypes.h"
 #include <psapi.h>
@@ -425,7 +428,9 @@ FString SCPrepareDeep::Problem(const FUCPrepared& Record, const FUCScenario& Sou
             return FString::Printf(TEXT("scenario %s: environments[%d] records the ship bay \"%s\", its level has \"%s\"%s"), *Record.Scenario, I, *E.ShipBay,
                                    *Bay, *Fix);
     }
-    // The route: its bytes as recorded, and the definition's checks against it.
+    // The route: its bytes as recorded, and the definition's checks against it. Its `name` identifies the world section
+    // (§4): scenario-verify requires the world pack's section id to equal it exactly.
+    FString RouteName;
     if (!Source.World.IsEmpty())
     {
         FString Digest, Error, RouteJson;
@@ -435,11 +440,17 @@ FString SCPrepareDeep::Problem(const FUCPrepared& Record, const FUCScenario& Sou
         if (!Record.World || Digest != Record.World->RouteDigest)
             return FString::Printf(TEXT("scenario %s: the route %s changed since it was prepared%s"), *Record.Scenario, *Source.World, *Fix);
         if (!Source.CheckWorld(RouteJson, Error)) return FString::Printf(TEXT("scenario %s: %s"), *Record.Scenario, *Error);
+        TSharedPtr<FJsonObject> Route;
+        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(RouteJson), Route) || !Route || !Route->HasTypedField<EJson::String>(TEXT("name")) ||
+            (RouteName = Route->GetStringField(TEXT("name"))).IsEmpty() || RouteName.Contains(TEXT("\"")))
+            return FString::Printf(TEXT("scenario %s: the route %s has no usable \"name\" (a non-empty string without quotes)"), *Record.Scenario, *Source.World);
     }
     // The packs, in Rust.
     FString Out, Error;
     double Seconds = 0;
-    if (!RunWriter(Writer, FString::Printf(TEXT("scenario-verify --scenario %s --record \"%s\""), *Record.Scenario, *RecordFile), Out, Seconds, Error))
+    const FString Args = FString::Printf(TEXT("scenario-verify --scenario %s --record \"%s\"%s"), *Record.Scenario, *RecordFile,
+                                         RouteName.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" --route-name \"%s\""), *RouteName));
+    if (!RunWriter(Writer, Args, Out, Seconds, Error))
     {
         TArray<FString> Lines, Fails;
         Out.ParseIntoArrayLines(Lines);
