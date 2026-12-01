@@ -559,7 +559,8 @@ holds).
 
 **Evaluation** (row F5-10; `f64` under §6's contract):
 - **Once per body at admission:** `p₀` and `T_base` from their raw `F32` bits (exact in `f64`); `top` from its `si`
-  in µm; then `H = top_m ÷ libm::log(p₀ ÷ 1e-4)`, and the surface density `ρ₀ = p₀ · 101,325 ÷ (287.058 · T_base)`.
+  in µm; then, in binary64 and in this order, `top_m = top_µm ÷ 1,000,000.0`, `H = top_m ÷ libm::log(p₀ ÷ 1e-4)`,
+  and the surface density `ρ₀ = (p₀ × 101,325.0) ÷ (287.058 × T_base)`.
   Both must be finite and positive, else the content is refused (they are, under the ranges below).
 - **Per sample:**
   1. **Per-axis rejection, before any squaring.** The walk's position `p` in the body frame, in s-units (admitted:
@@ -573,7 +574,8 @@ holds).
   3. Only inside it: the radius from the same s-unit norm, rounded once to µm as §3.2 step 2 does (rows F5-1, F5-2),
      then `r̂ = min(r̂, R_out)`.
   4. `h` from the integer µm altitude (`r̂ − R`, floored at 0; the offset is 0), converted exactly. Here `h ≤ top`.
-  5. `ρ = ρ₀ · libm::exp(−h ÷ H)`, rounded half away once to mg/m³, `in_atmosphere` true.
+  5. in binary64, `h_m = h_µm ÷ 1,000,000.0` and `ρ_mg = (ρ₀ × libm::exp(−(h_m ÷ H))) × 1,000,000.0`, rounded half
+     away once (`libm::round`) to mg/m³; `in_atmosphere` true.
   6. Only now the air's velocity (§4.4).
 
   The operation order is fixed as written. **Tests:**
@@ -601,13 +603,14 @@ outside these is refused, never evaluated:
 | Atmosphere height | `Kilometres` on a decimal raw | `0 < top`, and `R_out ≤ 2⁴⁸` µm (§3.2) | `H > 0` |
 | `t` | `Fraction` on an `F32` raw | exactly 0 | see above |
 
-- **The density bound.** `ρ ≤ ρ₀ ≤ 1,000 × 101,325 ÷ (287.058 × 1)` = 352,975 kg/m³ = 3.53 × 10¹¹ mg/m³, below 2⁴⁰
-  (row F5-10). Hurston uses 983,072 mg/m³.
+- **The density bound.** `ρ ≤ ρ₀ ≤ 1,000 × 101,325 ÷ (287.058 × 1)` = 352,977.447066… kg/m³ (review r10, finding
+  2), which F5-10 gives as 352,977,447,066 mg/m³, below 2⁴⁰ (row F5-10). The bound is reached, and admitted, at the
+  1,000 atm, 1 K surface, and that fixture asserts the value. Hurston uses 983,072 mg/m³.
 - **Finite intermediates.** `H` is finite and positive by the pressure and height ranges. `exp` of a value in
   `[−top ÷ H, 0]` = `[−ln(p₀ ÷ 10⁻⁴), 0]` lies in `[10⁻⁴ ÷ p₀, 1]`. No `f64` intermediate can be infinite or NaN.
 - **Tests:** each refusal at its boundary (pressure exactly 10⁻⁴ atm and the next float above it, `T_base` 1 K and just
   below, height 0 with a nonzero pressure as an airless body, `t` the smallest positive float, `Bar` and `Pascals` on a
-  body with an atmosphere), an airless body's vacuum, and the density bound at the admitted extremes.
+  body with an atmosphere), an airless body's vacuum, and the density bound at the admitted extremes (352,977,447,066 mg/m³ at the datum of a 1,000 atm, 1 K body).
 
 ### 4.3 World schema 2 (kind 4, PR 1)
 
@@ -978,12 +981,30 @@ box, as it compensates gravity. F4's seam and integrator are unchanged.
 **Evaluation: the one order** (`f64` under §6's contract; review r6, finding 2). Once per asset, the coefficients and
 curve points from their ppm integers, and the mass in kg from grams. Per tick in atmosphere, in this order:
 1. the lattice airflow `u` (v-units, body axes, `i128`, row 6), then its mm/s form (half away, capped; row F5-7);
-2. in `f64`: `u` in m/s, `ρ` in kg/m³, and `q`;
-3. `α`, `β` by `libm::atan2`, then `α̂`, `β̂`;
-4. the five curve values (row F5-11);
-5. `C_L`, the lift force `L`, and the drag force `D` with its bracket clamped at 0, as written above;
-6. **the mass conversion,** per term and per body axis: the lift acceleration `L ÷ m` along +Z and the drag
-   acceleration `−(D ÷ m) · ûᵢ`, each in m/s², then × 10⁶ into µm/s² (v-units per tick);
+2.–6. **in binary64, exactly these expressions, each operation in the order written** (left to right within an
+   expression; review r10, finding 1). F5-8 and the per-step oracle both use them:
+   - **conversions,** each a division and never a multiplication by a reciprocal: a ppm integer `c` is
+     `c as f64 ÷ 1,000,000.0`; the mass is `m = grams as f64 ÷ 1,000.0`; the density is
+     `ρ = mg as f64 ÷ 1,000,000.0`; each airflow component is `uᵢ = mmᵢ as f64 ÷ 1,000.0` (m/s). Every integer here
+     is below 2⁵³, so its conversion is exact;
+   - **the speed:** `s2 = (u_x × u_x + u_y × u_y) + u_z × u_z`; `q = (0.5 × ρ) × s2`; `s = libm::sqrt(s2)`;
+     `ûᵢ = uᵢ ÷ s` (not reached when `s2 = 0`, §5.3);
+   - **the angles:** `α = −libm::atan2(u_z, u_x)`, `β = −libm::atan2(u_y, u_x)`;
+     `α̂ = clamp(α ÷ FRAC_PI_2, −1.0, 1.0)`, `β̂` likewise;
+   - **a curve** at `x` (§5.3's evaluator): its points converted as above; in the bracketing segment with control
+     points `v₀ … v₃` (knot, out-handle, in-handle, knot), `lo = 0.0`, `hi = 1.0`, then 52 times
+     `t = (lo + hi) × 0.5`, and `lo = t` if `B_x(t) < x`, else `hi = t`; then `t = (lo + hi) × 0.5` and the value is
+     `B_y(t)`. Here `B(t)`, with `n = 1.0 − t`, is `((n × n × n) × v₀ + (3.0 × (n × n × t)) × v₁) +
+     (3.0 × (n × t × t)) × v₂ + (t × t × t) × v₃`, summed left to right;
+   - **the coefficients:** `σ = 1.0` if `α̂ > 0`, `−1.0` if `α̂ < 0`, `0.0` otherwise;
+     `C_L = ((libm::cos(α) × libm::cos(β)) × baseLift + (σ × P) × maxPitchLift) + Y × maxYawLift`;
+     `L = (C_L × q) × liftMultiplier`; `cl = C_L × liftMultiplier`;
+     `induced = ((cl × cl) × q) ÷ (k × k)`;
+     `bracket = max(((baseDrag × q + induced) + (P_d × maxPitchDrag) × q) + (Y_d × maxYawDrag) × q, 0.0)`;
+     `D = bracket × dragMultiplier`;
+   - **the mass conversion (step 6),** per term and per body axis: the lift acceleration along +Z
+     `ℓ_z = (L ÷ m) × 1,000,000.0` (zero on X and Y), and the drag acceleration
+     `δᵢ = −(((D ÷ m) × 1,000,000.0) × ûᵢ)`, both in µm/s² (v-units per tick);
 7. **each term rounded on its own,** half away from zero in `f64` (`libm::round`), then converted to an integer
    **saturating** (review r7, finding 3): the drag term to `i128` (`f64 as i128` saturates, and no NaN can occur by
    §5.3's bounds) and the lift term to `i128` the same way, **with no clamp of its own** (review r8, finding 1). By
@@ -1362,8 +1383,13 @@ deterministic.
     (the lattice airflow), and stops the body X airflow at exactly 0, with no overflow on either target;
   - **binary64 rounding in the oracle** (review r9, finding 1): §5.4's 5 g witness gives −4 v-units in F5-8 and in
     the oracle;
+  - **the unit conversion's rounding** (review r10, finding 1): a 1 kg ship moving forward at 9 mm/s in 1 kg/m³ air,
+    with unit base drag and drag multiplier and zero lift and curve drag. `9.0 ÷ 1,000.0` gives a drag acceleration
+    of 40.499999999999993 µm/s² (multiplying by 0.001 would give 40.500000000000007). The lattice airflow is
+    540,000 v-units, so the clamp keeps it, and the result is **−40 v-units**, in F5-8 and in the oracle;
   - **the largest lift** (review r9, finding 2): §5.4's 1,000 atm, 1 K extreme gives 1.04322 × 10³² µm/s², below
-    2¹⁰⁷, converted without saturation and summed exactly;
+    2¹⁰⁷, converted without saturation and summed exactly; its datum density is asserted as 352,977,447,066 mg/m³
+    (F5-10; review r10, finding 2);
   - **opposing lift and drag** (review r8, finding 1): an admitted 1 kg ship moving up at 100 km/s in 1 kg/m³ air,
     with `C_L` = 1 and unit lift and drag multipliers and induced-drag factor. The force uses the capped airspeed and
     gives about +1.41 × 10¹⁴ v-units of lift; the signed drag clamp, on the lattice airflow, gives −6 × 10¹². Their
@@ -1409,7 +1435,7 @@ consequence). §12 lists the declared ones again, as the review inventory.
 | Altitude | `max(0, |p − C| − R − offset)`, offset 0 | formula **Sourced** (`sub_142674580`); offset **Declared** 0 |
 | Pressure profile | `p₀ · exp(−h ÷ H)`, `H = top ÷ ln(p₀ ÷ 10⁻⁴)`; admitted only with `t = 0` | terms **Sourced** (`sub_142674580`, `class_1483bd990__vf4_off72`, `class_1483bd990__vf254`); the incoming value `= p₀` and the `t = 0` restriction **Declared** |
 | `PressureLinearFalloffInterpolation` | the pivot's override, else its class's (0.0 for Hurston) | value **Sourced** (DataCore); that the client reads this field **Declared** (inferred from its offset) |
-| Atmosphere boundary and admission | `in_atmosphere` to `top`, vacuum above; airless when the pressure raw is 0; `Atmospheres` on `F32`, `10⁻⁴ < p₀ ≤ 1,000` atm, `1 ≤ T_base ≤ 10,000` K; density ≤ 3.53 × 10¹¹ mg/m³ | **Declared** |
+| Atmosphere boundary and admission | `in_atmosphere` to `top`, vacuum above; airless when the pressure raw is 0; `Atmospheres` on `F32`, `10⁻⁴ < p₀ ≤ 1,000` atm, `1 ≤ T_base ≤ 10,000` K; density ≤ 352,977,447,066 mg/m³ (reached at 1,000 atm, 1 K) | **Declared** |
 | Pressure unit | atmospheres | **Sourced** (`sub_143e71390`; previously declared, WP-F3) |
 | Density | `ρ = p · 101,325 ÷ (287.058 · T_base)`; composition and humidity unused | **Sourced** (`sub_143e71390`) |
 | Speed of sound | `√(1.4 · 287.058 · T_base)` m/s; not used by F5 | **Sourced** (`sub_1447e7630`) |
@@ -1665,3 +1691,4 @@ the record schema both ways.
 | 7 | Astra (`out/review/f5-brief-astra7.md`) | 5 (4 P2, 1 P3) | Revised: the tilted-hold test with its wind and density, asserting the integrated change and labelling the standalone residual; the claimed recovery to the deadband replaced by the tracker's stated cycle, tested; the residual bound by projection onto the thrust box, with a tight-box case; oversized drag rounded in `f64`, converted saturating and clamped signed, with the minimum-factor extreme; PR 2's baselines split between the PR 1 run, F4 and new expected results; F5-8 for the per-step witnesses and an unquantised free-fall oracle; the register row scoped to body axes |
 | 8 | Astra (`out/review/f5-brief-astra8.md`) | 4 (2 P2, 2 P3) | Revised: no intermediate lift clamp, lift added exactly to the clamped drag before saturation, with the opposing-force case saturating to +2⁴⁰; the combined-rotation gap at one v-unit per component (`√3` Euclidean), and the cycle asserted from tick 5; the projection bound kept unexpanded (`2⁻²⁷` remainder under §3.1's bound); tag-only ticks compared byte for byte after normalising the expected tags, with receipts |
 | 9 | Astra (`out/review/f5-brief-astra9.md`) | 2 (1 P2, 1 P3) | Revised: the per-step oracle reproduces F5-8's binary64 operations bit for bit, with the 5 g witness at −4 v-units, while the free-fall oracle stays unquantised; the lift bound is 2¹⁰⁷ µm/s² throughout, with the 1,000 atm, 1 K extreme |
+| 10 | Astra (`out/review/f5-brief-astra10.md`) | 2 (1 P2, 1 P3) | Revised: the binary64 expressions of steps 2–6 written out (conversions by division, the order of the squared-speed sum, the Bézier evaluation, the coefficients and the mass conversion) for F5-8 and the oracle, with the 9 mm/s witness at −40 v-units; the density bound corrected to 352,977.447… kg/m³ and asserted as 352,977,447,066 mg/m³; §4.2's density evaluation in binary64 too |
