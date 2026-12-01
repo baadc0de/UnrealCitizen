@@ -54,6 +54,7 @@ fn run() -> Result<(), String> {
     let mut golden = expected();
     eprintln!("build={BUILD} flags={FLAGS:?}");
     println!("{}", identities());
+    println!("{}", uc_conformance::world::witness());
     let mut total = 0;
     for case in &cases {
         let rows = replay(case)?;
