@@ -144,9 +144,13 @@ unknown key is refused.
   `EntityClassDefinition.` qualifier, as `__record_name` gives it); definition references (`vehicle`, each
   placement's `vehicle`) are compared with it **case-insensitively**, everywhere (shallow, deep, Rust). So
   `crus_starlifter_c2` and `CRUS_Starlifter_C2` are one vehicle entry. One entry each, in that order. Each entry's
-  `level` is `ShipLevelPath` of its class and paint (`SCPrepareCommandlet.cpp:361`): the scenario's `skin` for the
-  pilot's class, `default` for every other class. So a vehicle entry cannot name another ship's level while verifying,
-  and packaging cooks every ship's map.
+  `level` is `ShipLevelPath` of its class and its **resolved variant key** `paint_key` (recorded in the entry; empty
+  for the default paint). Prep resolves the selector (the scenario's `skin`, an index or a name substring,
+  `UCScenario.h:16`, for the pilot's class; `default` for every other class) to the key `SCPrepareCommandlet.cpp:62`
+  builds from the manifest (palette id, subgeometry tag, display name). Shallow verification derives the level from
+  class and key, with no manifest; deep verification resolves the selector again and compares keys. So a vehicle
+  entry cannot name another ship's level, or another paint of the same ship, while verifying, and packaging cooks
+  every ship's map.
 - **Section ids.** An environment pack is written with the route's exact environment id (the string the world section
   names), not the definition's spelling, so a spelling that `same_container` accepts still merges; without `world`,
   with the definition's source. A vehicle pack's `vehicle` and `flight` sections are named by the bare class name
@@ -163,6 +167,10 @@ unknown key is refused.
   environment's section.
 - `level_digests`: exactly the set of levels the record names anywhere (environments, vehicles, `vehicle_level`,
   `environment_level`, `player_level`, cargo and obstacle levels, `terrain_level`), each once, shared levels included.
+- `player_level` equals the parsed definition's `PlayerLevel()` (`UCScenario.cpp:158`), and `traversal_clips` equals
+  the path derived from that player level, the pilot's vehicle level and the start environment
+  (`TraversalSources`, `UCScenario.cpp:258`); both shallow, so another scenario's body cannot be substituted with its
+  own valid digest.
 - `provenance`: the archive build (as `archive` today), the pack writer's identity and the level stamp format. The
   writer is the BLAKE3 of the `scviewer` executable prep actually ran (prep builds it once, then invokes that file
   for every pack; `-SimPackCli` names it directly), so a rebuilt writer is a different identity whatever its version
@@ -229,11 +237,15 @@ installed archive's build.
   end of prep, and in the editor's scenario tests. In C++:
   - every level digest recomputed equals `level_digests`;
   - each environment's `presentation.level_from_authored` equals its saved level's environment actor transform
-    (the level is loaded, the actor read; reused levels included), and `ship_bay` the bay that level records, so a
-    recorded translation F9 would invert cannot differ from the level's;
+    (the level is loaded, the actor read; reused levels included), so a recorded translation F9 would invert cannot
+    differ from the level's; and `ship_bay` equals the part `FindShipBay` returns on that loaded actor in its saved
+    pose (empty when it finds none: no saved field is trusted, format-34 levels included);
   - for **every** scenario: the resolved archive's build equals `provenance.archive`;
-  - with `world`: the route file's BLAKE3 equals `route_digest` (an edited route makes the record stale), and the
-    source checks of §2 hold;
+  - with `world`: `world.route` equals the definition's `world`; the route file's BLAKE3 equals `route_digest` (an
+    edited route makes the record stale); and the source checks of §2 hold. At prep, `world-pack` prints the BLAKE3
+    of the exact route bytes it parsed (`route=<blake3>`), and prep refuses it unless it equals the requested file's,
+    before the candidate is written: a route with the same `name`, bindings and landing areas but another destination
+    cannot stand in.
   - the definition and cargo copies equal the source files (as today).
 
   The pack checks run in Rust, through a new archive-free CLI command the commandlet calls as it calls `sim-pack`
@@ -251,7 +263,10 @@ installed archive's build.
   - From PR 2: `terrain_level.frame` equals the definition's `terrain_mesh.frame`. The terrain level's stamp records,
     at save time, the BLAKE3 of the glb **actually imported**, the bundle digest, the structured frame, `texels` and
     the writer digest. Each must equal the record's (`mesh_digest`, `bundle.digest`, `frame`, the definition's
-    `texels`, `provenance.writer`), and the glb `terrain-mesh` writes again now must hash to `mesh_digest`. So a
+    `texels`, `provenance.writer`), and the glb `terrain-mesh` writes again now must hash to `mesh_digest`. The
+    regeneration runs the executable prep's resolution names (`-SimPackCli`, or the built `scviewer` target); its
+    BLAKE3 must equal `provenance.writer`, otherwise `-Check` refuses ("the writer changed: prepare again") without
+    regenerating. So a
     changed bundle, writer, frame or `texels` makes the level stale even when the glb's bytes would not change, and a
     changed glb makes it stale even when the inputs did not (§7).
 - **Packaging.** `package_showcase.ps1` cooks every level the record names (`level_digests`' keys: all environments,
@@ -299,7 +314,7 @@ record, which its deep check then reports stale where outputs changed. Order:
    part `PlaceOnFloor` used (empty when it fell back to the floor trace). Hangar capacity is recorded when it found a
    ship bay (the data's own evidence of a hangar), and not otherwise. The station exterior's branch and translation go
    in the verification record.
-   **Alignment witnesses**, each environment, after the full transform:
+   **Alignment witnesses**, each environment, after the full transform (they run at step 7, once their inputs exist):
    - **Pads.** Every `Pad` pose of the environment's pack, mapped as above. A pad attached to a platform
      (`ParentEntityCryGUID` and `AttachmentTarget` in its SOC) is compared with the imported helper **composed with
      the SOC's own `ParentOffsetPos` / `ParentOffsetRot`** (read independently of the writer), both in the `open` rig
@@ -331,7 +346,10 @@ record, which its deep check then reports stale where outputs changed. Order:
    it); the record's `placements` are written from the definition, the world section and the packs. F10 computes no
    ship pose: F7 owns the spawn on a pad (the resting pose from the vehicle's gear supports).
 5. **Terrain level** (PR 2, §7).
-6. **Level digests**, the candidate record, **`Problem(Deep)`** on it, then the replace.
+6. **Level digests**, then the candidate record.
+7. **Witnesses** (step 1's pads, contact and gateway), now that the current packs and level digests exist, run
+   against the **candidate** record (the contact gate is given it explicitly, never the previous `<id>.json`).
+8. **`Problem(Deep)`** on the candidate, then the replace.
 
 **Resources.** Prep logs wall time and peak working set per step, for the editor and for each CLI child (the merge
 reads all inputs: about 420 MB for this scenario). If the editor cannot hold the three environments in one run, prep
@@ -412,11 +430,18 @@ hangar's link from the city, composed by the command's library, then the inverse
   `Problem(Deep)` refuses: a replaced level, a replaced asset it uses, or a changed loose audio file only (digest); a
   changed route file; a record from another archive build (also on `c2_hangar`, which has no `world`); a placement
   moved to another environment together with its index and pad mount (consistent in the record, wrong against the
-  world); a pack built from another archive (a second `--p4k` in the test); a record whose
+  world); a pack **file** replaced after prep by one built from another archive (its recorded digest unchanged, so the
+  file's digest differs); a record whose
   `level_from_authored.translation_cm` alone was changed; a vehicle entry pointing at another ship's level (the Golem
   entry at the C2 map, its digest key removed).
-  **Archive:** prep with auto-discovery records the discovered path's build; a child deliberately given another
-  `--p4k` is refused before the candidate record is written. `scenario-verify` (Rust unit tests on synthetic packs) refuses: a missing pack, a corrupt
+  **Archive (prep stage):** prep with auto-discovery records the discovered path's build; a child deliberately given
+  another `--p4k` is refused before the candidate record is written. A pack from another archive whose own digest was
+  recorded cannot be told apart afterwards (a pack does not name its archive), so this prep-stage check is the only
+  guard for that case, and the test says so. **Route:** a `world-pack` child given a route with the same `name` and
+  bindings but another destination is refused before the candidate. **Paint:** a vehicle entry naming another paint
+  of the same ship is refused (shallow), and `c2_hangar` re-prepared with a non-default `skin` starts record-only.
+  **Player:** another scenario's `player_level` and traversal clips, with their valid digests, are refused (shallow).
+  **Bay:** a record with only `ship_bay` changed is refused (deep). `scenario-verify` (Rust unit tests on synthetic packs) refuses: a missing pack, a corrupt
   trailer, a valid pack substituted for another, an input with an extra, missing or misnamed section, a bundle with an
   input dropped, added or reordered, a placement whose pad is another landing area's, or whose landing area resolves to
   another environment. Prep: a first prep (no previous record) and a prep whose candidate fails verification (the
@@ -441,7 +466,9 @@ hangar's link from the city, composed by the command's library, then the inverse
 
 **PR 2:** the parser and record tests for `terrain_mesh` / `terrain_level` (`terrain_mesh` without `world` refused, an
 unknown key inside it refused); a change of `texels` on the same archive, a changed mesh writer with identical
-inputs, and a substituted `terrain_level.frame` each make the terrain level stale or the record refused; the same
+inputs, and a substituted `terrain_level.frame` each make the terrain level stale or the record refused; **input
+identity:** a bundle with only a vehicle section changed regenerates a byte-identical glb, and the old terrain
+stamp is still refused (its bundle digest differs); `-Check` with a rebuilt writer refuses without regenerating; the same
 route with a non-empty `terrain` list prepared both without and with `terrain_mesh` (zero and one terrain sections),
 each deep-checked; §7's tests; `phase1_route` with
 `terrain_mesh` re-prepared, its bundle carrying the terrain section, the deep check passing; the editor check.
@@ -459,6 +486,7 @@ each deep-checked; §7's tests; `phase1_route` with
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
 | 1 | Terra (`out/review/f10-brief-terra.md`) | 11 | Revised: exact required sets and `Problem`'s two depths; level digests over the level and its dependencies; packaged runtime reads no pack; the presentation offset recorded with an alignment witness; the mesh resolved from the world section and a named frame; placements recorded with ids and a pilot; `start_environment`; the readers table; the mesh equations, frame composition and precision; ordering, reproducibility, atomic outputs and resources |
+| 6 | Astra (`-astra6.md`) | 7 | Revised: the resolved paint key recorded and derived; the route the world pack parsed reported and compared; archive tests split by stage, the unrecoverable case stated; `ship_bay` recomputed with `FindShipBay`; the terrain input-identity test and `-Check`'s writer; `player_level` and traversal derived from the definition; witnesses after their inputs, against the candidate |
 | 5 | Astra (`-astra5.md`) | 9 | Revised: the archive path from the session through the FFI, children report their build; the recorded presentation transform checked against the saved actor; vehicle levels bound to class and paint; the terrain stamp keeps its inputs and the imported glb; the gateway from the interior frame's own pose; fixed pads against their own authored entity and the observed mount, with injected errors; `IsLevelCurrent` unchanged; the v2 pack baseline, v1 as migration; two-level manifest fixture with the interiors sidecar |
 | 4 | Astra (`-astra4.md`) | 9 | Revised: one archive resolved and passed to every child, its build checked for every scenario; terrain sections conditional on `terrain_mesh`; the terrain level bound to the glb it imported; environment levels derived from their sources; one vehicle rule (bare class name, case-insensitive references); the gateway witness from the world link through the inverse; pads against the helper with the SOC offset, fixed pads by an authored counterpart or reported; the record-only test without archive or packs, the build check prep-only; the manifest's encoding and a hand-enumerated fixture; the pack digest boundary |
 | 3 | Astra (`-astra3.md`) | 12 | Revised: the glTF mapping `C⁻¹` with an import witness; packs always regenerated by one hashed executable; deep-only placement authority; exact contents per input, the terrain bound to its glb and parameters; section ids from the route and record names from DataCore; loose audio files in the level digest; the contact gate's environment selector; pad and gateway witnesses against imported parts; the record-only startup override; the candidate record; PR-boundary tests; `SCPacks` ignored |
