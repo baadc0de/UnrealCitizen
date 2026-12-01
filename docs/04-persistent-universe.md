@@ -157,8 +157,8 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
   - `UcCursor` and `UcConfig` are frozen for the major.
 - **Resync** delivers a full baseline: the client replaces its view and retires what is absent.
 
-**Registry encoding (the state hash; checkpoint v4).**
-- **Format.** Little-endian. A `u32` encoding version (2, WP-F4), then four parts in this order, each prefixed by its
+**Registry encoding (the state hash; checkpoint v5, magic `UCN1CP05`).**
+- **Format.** Little-endian. A `u32` encoding version (3, WP-F3), then four parts in this order, each prefixed by its
   byte length (`u64`). Rows are in ascending id order.
   1. **Counters:** the mint cursor (`u64`) and the frame allocator (`u32`).
   2. **Tombstones:** a `u32` count, then `(id u64, last generation u32)`.
@@ -166,11 +166,16 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
      - its id, parent and kind (`u32` each: root 0, content 1, ship 2);
      - its owner (`u64`): a ship frame's ship; for a content frame its environment section's ordinal + 1 (up to
        2³²), zero for none (WP-F4 §6, so content that binds a frame otherwise refuses the checkpoint); zero for the root.
-       A session's content frames follow from its bundle: environment section i is content frame i + 1, at the root's
-       origin (`uc_rules::content::environment_frames`), so the pack digest identifies the bindings;
+       A session's content frames follow from its bundle (`uc_rules::content::bundle_frames`), so the pack digest
+       identifies them: its `world` section's frames (world frame k is content frame k + 1, WP-F3 §6), or without one,
+       one per environment section at the root's origin (environment section i is content frame i + 1);
      - its epoch (`u64`);
      - its translation (three `i128`, in s-units; zero for root and ship frames, whose translation is their owner's
-       position).
+       position);
+     - its orientation (four `i32`, `(x, y, z, w)` scaled by 2³⁰, v3): a content frame's canonical quaternion
+       (canonical sign, `|q·q − 2⁶⁰| ≤ 2³⁴`); exactly `Quat::IDENTITY` for the root and ship frames (a ship frame's
+       orientation is its ship's). Any other words are a malformed row. A content link is the rigid transform
+       `p = T + Rq(c)` with F4's quantised matrix; reframes through it are within the error bound of WP-F3 §6.
   4. **Entities:** a `u32` count, then each entity:
      - its id (`u64`), generation, kind (ship 1, body 2), content and frame (`u32` each);
      - its membership epoch (`u64`);

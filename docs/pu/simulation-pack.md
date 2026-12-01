@@ -34,8 +34,11 @@ The payload is a sequence of sections (at least one). A section is `kind: u32, s
 | `vehicle` | 1 | 1 | a contact frame (below) of a ship; id: the entity class as given to the writer |
 | `environment` | 2 | 1 | a contact frame of an environment; id: the `.socpak` path as given |
 | `flight` | 3 | 1 | a ship's flight records (`uc_pack::flight::Flight`, below); id: the entity class, as its `vehicle` section's |
+| `world` | 4 | 1 | the route's frames, bodies, landing areas and quantum destinations (`uc_pack::world::World`, WP-F3 §2); id: the route file's `name`; at most one per pack |
 
-Versioning: the container version changes only with the container's layout. A new kind, or a new layout of a kind, is a new `(kind, schema)` pair (WP-F3 adds `world`).
+Versioning: the container version changes only with the container's layout. A new kind, or a new layout of a kind, is a new `(kind, schema)` pair (WP-F3 added `world`; its PR 2 adds `terrain`).
+
+A world section (WP-F3, `crates/uc-pack/src/world.rs`) is in the contact sections' basis. Placements are `i64` micrometres parsed exactly from the containers' decimal strings, and orientations F4's canonical quaternion. Placement identities are structured paths (`@name` and occurrence per segment); `path_id` gives their injective text form. Every value whose unit, epoch or meaning prep had to decide is an `Interpreted` value: the raw evidence (a decimal, or a DataCore float's bits), the field's interpretation model, the result rounded once exactly, and its provenance (sourced or declared) with a note; decode recomputes the result and refuses a model the field does not allow. Frame links, grid extents and frame kinds carry their provenance the same way. A landing area names its environment section, the pinned mount and the pad's GUID; the pad id must be `mount/GUID`. Cross-section references (environments, pads, a frame binding its landing area's environment) are checked when a session's content is built (`uc_rules::content::bundle_frames`).
 
 A flight section (WP-F2, `crates/uc-pack/src/flight.rs`, written by `crates/scviewer-core/src/flight_data.rs`) holds:
 - the hull and its fitted flight controller, the root part mass and `maxBoundingBoxSize`;
