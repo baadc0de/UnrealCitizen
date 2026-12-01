@@ -911,9 +911,13 @@ role (forward, right, up), so `K`'s swap of forward and right changes nothing.
      - after **50** steps without an exact zero, the y at the final midpoint is returned.
 
      Fifty steps leave a bracket of 2⁻⁵⁰, the parameter tolerance §8 requires; the returned midpoint is within
-     2⁻⁵¹ of the root. An exact zero at a dyadic parameter is found exactly: the segment (0, −1), (1, −1), (0, 1),
-     (1, 1), where `x(t) = 0.5 + 4(t − 0.5)³`, returns y = 0 at x = 0.5 on the first midpoint. A root at a
-     non-dyadic parameter is approached to that tolerance: the segment (7/16, −1), (5/8, 0), (1/4, 1), (1, 2), where
+     2⁻⁵¹ of the root. **Equality is detected only at a tested midpoint** (review r14, finding 2): a root that
+     falls on one of the up to 50 midpoints is returned exactly, and every other root, dyadic or not, gets the
+     final midpoint's bound. The segment (0, −1), (1, −1), (0, 1), (1, 1), where `x(t) = 0.5 + 4(t − 0.5)³`,
+     returns y = 0 at x = 0.5 on the first midpoint. A dyadic root deeper than the tested midpoints gets the
+     bound: on the linear segment with x controls (0, ¼, ½, ¾), the query `3 · 2⁻⁵⁴` has its root at
+     `t = 2⁻⁵²`, and the search returns `t = 2⁻⁵¹`, within 2⁻⁵¹ of it. A root at a non-dyadic parameter is
+     approached to the same tolerance: the segment (7/16, −1), (5/8, 0), (1/4, 1), (1, 2), where
      `x(t) = 1/2 + (3t − 1)³/16` and `y(t) = 3t − 1`, has its root at `t = 1/3`. A floating tolerance stopped there
      at step 15, at `t = 0.333343505859375`, and gave a lift of +31 v-units. The exact rule returns
      `t = 0.3333333333333335` and `y ≈ 4.4 × 10⁻¹⁶`, so the lift rounds to 0.
@@ -1005,7 +1009,10 @@ box, as it compensates gravity. F4's seam and integrator are unchanged.
 curve points from their ppm integers, and the mass in kg from grams. Per tick in atmosphere, in this order:
 1. the lattice airflow `u` (v-units, body axes, `i128`, row 6), then its mm/s form (half away, capped; row F5-7);
 2.–6. **in binary64, exactly these expressions, each operation in the order written** (left to right within an
-   expression; review r10, finding 1). F5-8 and the per-step oracle both use them:
+   expression; review r10, finding 1), **with one exception: inside a curve segment, every comparison of `x` is an
+   exact rational comparison made from the curve's original admitted ppm integers, never from their binary64
+   conversions** (the curve item below; review r14, finding 1). Binary64 is used for a curve only to compare `x`
+   with its knots and to evaluate `B_y`. F5-8 and the per-step oracle both follow this:
    - **conversions,** each a division and never a multiplication by a reciprocal: a ppm integer `c` is
      `c as f64 ÷ 1,000,000.0`; the mass is `m = grams as f64 ÷ 1,000.0`; the density is
      `ρ = mg as f64 ÷ 1,000,000.0`; each airflow component is `uᵢ = mmᵢ as f64 ÷ 1,000.0` (m/s). The ppm, mg/m³ and
@@ -1050,9 +1057,10 @@ curve points from their ppm integers, and the mass in kg from grams. Per tick in
        decision is exact, and the only floating-point work is `B_y` at the chosen dyadic parameter. An
        implementation may add a floating filter for speed only if a filter that cannot prove the sign defers to
        this exact computation, so that the result is always the exact rule's;
-     - **knots and the exact range:** knots are compared in binary64. If `x` lies just outside a segment's exact x
-       range (possible only within one binary64 rounding of a knot), every sign agrees, and the bisection converges
-       to that end and returns its y to within 2⁻⁵¹ in `t`;
+     - **knots in binary64 are enough** (review r14, finding 2): each knot's binary64 value is the nearest
+       representable value to its exact ppm value, so a binary64 query strictly between two adjacent binary64
+       knots is also strictly between their exact values. The bisection's root therefore always lies inside the
+       segment;
    - **the coefficients:** `σ = 1.0` if `α̂ > 0`, `−1.0` if `α̂ < 0`, `0.0` otherwise;
      `C_L = ((libm::cos(α) × libm::cos(β)) × baseLift + (σ × P) × maxPitchLift) + Y × maxYawLift`;
      `L = (C_L × q) × liftMultiplier`; `cl = C_L × liftMultiplier`;
@@ -1081,7 +1089,11 @@ This order is row F5-8, the only evaluation. **The per-step canonical witnesses*
 half-mm/s cases, the mixed witness, the extremes) reproduce it **bit for bit** (review r9, finding 1). Their oracle
 is independent code, but it performs steps 2–6 as the same binary64 operations, in the same order, each rounded as
 IEEE-754 rounds it (for example `q ÷ m × 10⁶`, as F5-8 evaluates it, not the exact quotient), and then applies
-steps 7–10 as written. An exact-arithmetic oracle would reject a correct result. **Witness:** a 5 g ship moving
+steps 7–10 as written. An exact-arithmetic oracle would reject a correct result. **The one exception is the curve
+bisection** (review r14, finding 1): there the oracle, like F5-8, decides every interior comparison of `x` exactly,
+as a rational comparison from the original ppm integers, and uses binary64 only for the knot comparisons and for
+`B_y` at the chosen dyadic parameter. An oracle that converted the control points to binary64 first and then
+compared exactly would find a different root (§8's witness gives −9 v-units against the correct 0). **Witness:** a 5 g ship moving
 straight up with a lattice airflow of 28,147,497,671,065,600 v-units, at 1 kg/m³, `C_L` = 1, base drag 1, and unit
 multipliers and induced-drag factor. At the airspeed cap exact arithmetic makes the lift equal to that airflow,
 and the signed drag clamp cancels it to 0. The binary64 sequence gives a lift of 28,147,497,671,065,596, so F5-8
@@ -1214,7 +1226,7 @@ deterministic.
 | Spin quaternion | once per spinning body per tick | F4's canonical quaternion (row 8) |
 | `H = top ÷ ln(p₀ ÷ 10⁻⁴)` | once per body at admission | used only inside the density path |
 | Density | per sample in atmosphere | mg/m³ (F5-10) |
-| Aero coefficients and curves | per tick in atmosphere | µm/s² per component (F5-8) |
+| Aero coefficients and curves (the curve bisection's interior comparisons excepted: exact integers, §5.4) | per tick in atmosphere | µm/s² per component (F5-8) |
 
 **Witnesses** (`scripts/check_determinism.ps1`, both targets, a `uc-conformance` line each):
 - spin quaternions at ticks 0, 1, a quarter, half and three quarters of a revolution, `P_ticks − 1`, `P_ticks` and 2⁴⁰;
@@ -1240,7 +1252,7 @@ deterministic.
 | F5-8 | aerodynamic acceleration: lift and drag each converted by the mass and rounded to µm/s² on their own, the drag clamped against the lattice airflow, then summed exactly and saturated (§5.4's order, steps 6–10) | stage 3, in atmosphere | half away, per term | ≤ 2⁴⁰ per component |
 | F5-9 | the U fields' `f32` bits (§5.2) → ppm | once per asset, at session creation in `uc-rules` | half away, from the exact `f32` value | admitted ranges of §5.3 |
 | F5-10 | density → mg/m³ | stage 2 | half away, once | ≥ 0, ≤ 2⁴⁰ |
-| F5-11 | curve evaluation: an exact-sign bisection of at most 50 steps in 256-bit integers, then `B_y` in binary64 at the dyadic parameter | stage 3 | the decision none (exact); `B_y` binary64, inside F5-8 | admitted curves only (§5.3); numerator below 2¹⁷¹, every comparison below 2²⁵⁵ |
+| F5-11 | curve evaluation: knot comparisons in binary64; inside the segment, an exact-sign bisection of at most 50 steps in 256-bit integers from the original ppm integers (never their binary64 conversions); then `B_y` in binary64 at the dyadic parameter | stage 3 | the decision none (exact); `B_y` binary64, inside F5-8 | admitted curves only (§5.3); numerator below 2¹⁷¹, every comparison below 2²⁵⁵ |
 | F5-12 | the air's velocity carried down from the body frame (§4.4) | stage 2, per ship link | F4 row 9 | F4's link bounds; refused carry → vacuum |
 
 ## 8. Tests and exit checks
@@ -1475,6 +1487,13 @@ deterministic.
     exactly x = 0.1875: the returned parameter is within 2⁻⁵¹ of an exact rational oracle's root, inside the 2⁻⁵⁰
     tolerance (the floating tolerance missed it by 2.12 × 10⁻¹⁵);
   - **an exact dyadic zero:** the round-12 segment, zero on the first step;
+  - **exact comparisons from the ppm integers, not their binary64 conversions** (review r14, finding 1): x controls
+    (490000, 520000, 460000, 580000) ppm, y controls (−1, 0, 1, 2), query 0.5, with the unit-force fixture. The exact
+    ppm curve has its root at t = 1/3, and the result must be **0 v-units**. Converting the x controls to binary64
+    first and then comparing exactly finds t ≈ 0.33333021035 and gives −9 v-units; this test tells the two
+    interpretations apart;
+  - **a deep dyadic root** (review r14, finding 2): the linear segment with x controls (0, ¼, ½, ¾) at the query
+    `3 · 2⁻⁵⁴`: the exact root is `t = 2⁻⁵²`, and the returned parameter is `2⁻⁵¹`, within the 2⁻⁵¹ bound;
   - **the integer ranges:** a segment with every control at ±2 × 10⁶ ppm, with `x` at 1, at the smallest
     subnormal, and at 0, exercising each of the three cases for `c`; the 256-bit computation never overflows.
 - **The hold in air.** The Golem at its SCM target in level flight through Hurston's air holds exactly for 600 ticks,
@@ -1773,3 +1792,4 @@ the record schema both ways.
 | 11 | Astra (`out/review/f5-brief-astra11.md`) | 3 (1 P2, 2 P3) | Revised: the curve evaluator returns a knot's stored y on equality with any knot before choosing a segment, bisecting only strictly between knots, with the three-knot witness (0, not +11); the mass cast's round-to-nearest-even above 2⁵³ stated in §5.4 and §6, with the 2⁵³ + 1 g witness; the pressure-floor fixtures as raw bits and the zero-height and zero-pressure outcomes matching the admission table |
 | 12 | Astra (`out/review/f5-brief-astra12.md`) | 1 (P2) | Revised: the bisection returns `B_y(t)` at once when `B_x(t) − x` is within its stated binary64 rounding bound (exact equality included), and otherwise steps by the certain sign, in §5.3 and §5.4; Astra's segment is a per-step witness expecting 0 v-units on both targets |
 | 13 | Astra (`out/review/f5-brief-astra13.md`) | 2 (1 P2, 1 P3) | Revised: the floating tolerance removed. Every bisection step is decided by the exact sign of `x(t) − x` in 256-bit integers, from the ppm control points, the dyadic parameter and the query's exact bits; an exact zero returns at once, otherwise 50 steps (a 2⁻⁵⁰ bracket, §8's tolerance) and `B_y` at the final dyadic midpoint. The `2⁻⁴⁹ S` bound and its "ulps" explanation removed. The non-dyadic-root witness (lift 0, not +31) and the Golem `yawLift` case at x = 0.1875 required in §8 |
+| 14 | Astra (`out/review/f5-brief-astra14.md`) | 2 (1 P2, 1 P3) | Revised: steps 2–6 and the oracle now say every interior curve comparison is exact, from the original ppm integers, with binary64 only for knot comparisons and `B_y` (F5-11 and §6 match), with the (490000, 520000, 460000, 580000) witness at 0 v-units (−9 under binary64-converted controls); equality detected only at a tested midpoint, every other root given the final-midpoint bound, with the `3 · 2⁻⁵⁴` linear witness; the outside-range case removed, since correctly rounded knots keep the query inside the exact segment |
