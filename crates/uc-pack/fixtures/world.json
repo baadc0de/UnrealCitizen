@@ -1,0 +1,438 @@
+{
+ "frames": [
+  {
+   "path": [
+    {
+     "name": "system",
+     "occurrence": 0
+    }
+   ],
+   "guid": "",
+   "parent": null,
+   "translation_um": [
+    0,
+    0,
+    0
+   ],
+   "orientation": [
+    0,
+    0,
+    0,
+    1073741824
+   ],
+   "kind": "System",
+   "kind_provenance": "Sourced",
+   "environment": null,
+   "link": {
+    "factors": [
+     "Sourced"
+    ],
+    "note": 0
+   },
+   "grid": null
+  },
+  {
+   "path": [
+    {
+     "name": "system",
+     "occurrence": 0
+    },
+    {
+     "name": "star",
+     "occurrence": 0
+    }
+   ],
+   "guid": "",
+   "parent": 0,
+   "translation_um": [
+    0,
+    0,
+    0
+   ],
+   "orientation": [
+    0,
+    0,
+    0,
+    1073741824
+   ],
+   "kind": "Star",
+   "kind_provenance": "Sourced",
+   "environment": null,
+   "link": {
+    "factors": [
+     "Sourced"
+    ],
+    "note": 0
+   },
+   "grid": null
+  },
+  {
+   "path": [
+    {
+     "name": "system",
+     "occurrence": 0
+    },
+    {
+     "name": "star",
+     "occurrence": 0
+    },
+    {
+     "name": "planet",
+     "occurrence": 0
+    }
+   ],
+   "guid": "",
+   "parent": 1,
+   "translation_um": [
+    12850457093000000,
+    0,
+    0
+   ],
+   "orientation": [
+    0,
+    0,
+    0,
+    1073741824
+   ],
+   "kind": "Body",
+   "kind_provenance": "Sourced",
+   "environment": null,
+   "link": {
+    "factors": [
+     "Sourced"
+    ],
+    "note": 0
+   },
+   "grid": {
+    "id": "planet-grid",
+    "gravity_um_s2": [
+     0,
+     0,
+     0
+    ],
+    "inherit_gravity": true,
+    "extent": {
+     "Sphere": {
+      "radius_um": 2000000000000
+     }
+    },
+    "extent_provenance": "Sourced",
+    "note": 0
+   }
+  },
+  {
+   "path": [
+    {
+     "name": "system",
+     "occurrence": 0
+    },
+    {
+     "name": "star",
+     "occurrence": 0
+    },
+    {
+     "name": "l1",
+     "occurrence": 0
+    }
+   ],
+   "guid": "",
+   "parent": 1,
+   "translation_um": [
+    11565411328000000,
+    0,
+    0
+   ],
+   "orientation": [
+    0,
+    0,
+    0,
+    1073741824
+   ],
+   "kind": "LagrangePoint",
+   "kind_provenance": "Declared",
+   "environment": null,
+   "link": {
+    "factors": [
+     "Sourced"
+    ],
+    "note": 0
+   },
+   "grid": {
+    "id": "l1-grid",
+    "gravity_um_s2": [
+     0,
+     0,
+     0
+    ],
+    "inherit_gravity": true,
+    "extent": {
+     "Sphere": {
+      "radius_um": 41000000000000
+     }
+    },
+    "extent_provenance": "Sourced",
+    "note": 0
+   }
+  },
+  {
+   "path": [
+    {
+     "name": "system",
+     "occurrence": 0
+    },
+    {
+     "name": "star",
+     "occurrence": 0
+    },
+    {
+     "name": "l1",
+     "occurrence": 0
+    },
+    {
+     "name": "station",
+     "occurrence": 0
+    }
+   ],
+   "guid": "",
+   "parent": 3,
+   "translation_um": [
+    -3998772246343,
+    -262923203070,
+    -484614272233
+   ],
+   "orientation": [
+    0,
+    0,
+    759250125,
+    759250125
+   ],
+   "kind": "Station",
+   "kind_provenance": "Sourced",
+   "environment": "env/station.socpak",
+   "link": {
+    "factors": [
+     "Sourced"
+    ],
+    "note": 0
+   },
+   "grid": {
+    "id": "station-grid",
+    "gravity_um_s2": [
+     0,
+     0,
+     0
+    ],
+    "inherit_gravity": true,
+    "extent": {
+     "Box": {
+      "min_um": [
+       -500000000,
+       -500000000,
+       -500000000
+      ],
+      "max_um": [
+       500000000,
+       500000000,
+       500000000
+      ]
+     }
+    },
+    "extent_provenance": "Sourced",
+    "note": 0
+   }
+  },
+  {
+   "path": [
+    {
+     "name": "system",
+     "occurrence": 0
+    },
+    {
+     "name": "star",
+     "occurrence": 0
+    },
+    {
+     "name": "l1",
+     "occurrence": 0
+    },
+    {
+     "name": "station",
+     "occurrence": 0
+    },
+    {
+     "name": "hangar",
+     "occurrence": 0
+    }
+   ],
+   "guid": "",
+   "parent": 4,
+   "translation_um": [
+    100000000,
+    0,
+    -5000000
+   ],
+   "orientation": [
+    0,
+    0,
+    0,
+    1073741824
+   ],
+   "kind": "Interior",
+   "kind_provenance": "Sourced",
+   "environment": "env/hangar.socpak",
+   "link": {
+    "factors": [
+     "Sourced",
+     "Declared"
+    ],
+    "note": 1
+   },
+   "grid": {
+    "id": "hangar-grid",
+    "gravity_um_s2": [
+     0,
+     0,
+     -9810000
+    ],
+    "inherit_gravity": false,
+    "extent": "WholeFrame",
+    "extent_provenance": "Declared",
+    "note": 2
+   }
+  }
+ ],
+ "collapsed": [
+  {
+   "path": [
+    {
+     "name": "system",
+     "occurrence": 0
+    },
+    {
+     "name": "wrapper",
+     "occurrence": 0
+    }
+   ],
+   "target": 0
+  }
+ ],
+ "bodies": [
+  {
+   "frame": 2,
+   "terrain_radius_um": 1000000000000,
+   "surface_gravity": {
+    "raw": {
+     "Decimal": {
+      "digits": -981,
+      "scale": 2
+     }
+    },
+    "model": "MetresPerSecondSquared",
+    "si": -9810000,
+    "provenance": "Declared",
+    "note": 0
+   },
+   "gravity_decay_altitude": {
+    "raw": {
+     "Decimal": {
+      "digits": 10000,
+      "scale": 0
+     }
+    },
+    "model": "Metres",
+    "si": 10000000000,
+    "provenance": "Declared",
+    "note": 0
+   },
+   "surface_pressure": {
+    "raw": {
+     "F32": {
+      "bits": 1063675494
+     }
+    },
+    "model": "Atmospheres",
+    "si": 91192,
+    "provenance": "Declared",
+    "note": 0
+   },
+   "atmosphere": [
+    {
+     "path": "atmosphere/temperature",
+     "raw": {
+      "Decimal": {
+       "digits": 32315,
+       "scale": 2
+      }
+     }
+    }
+   ],
+   "spin_axis": [
+    0,
+    0,
+    1000000
+   ],
+   "rotation_period": {
+    "raw": {
+     "Decimal": {
+      "digits": 248000002,
+      "scale": 8
+     }
+    },
+    "model": "HoursPerRevolution",
+    "si": 8928000,
+    "provenance": "Declared",
+    "note": 0
+   },
+   "rotation_phase_at_epoch": {
+    "raw": null,
+    "model": "DeclaredConstant",
+    "si": 0,
+    "provenance": "Declared",
+    "note": 0
+   }
+  }
+ ],
+ "landing_areas": [
+  {
+   "frame": 5,
+   "environment": "env/hangar.socpak",
+   "mount": "interior/0:a1",
+   "guid": "pad-guid",
+   "pad": "interior/0:a1/pad-guid",
+   "docking": [
+    {
+     "path": "landingarea/size",
+     "raw": {
+      "Decimal": {
+       "digits": 6,
+       "scale": 0
+      }
+     }
+    }
+   ]
+  }
+ ],
+ "destinations": [
+  {
+   "frame": 2,
+   "marker_um": [
+    0,
+    0,
+    0
+   ],
+   "marker_provenance": "Declared",
+   "record": "StarMapObject.Planet",
+   "record_guid": "planet-guid",
+   "adoption_radius_um": 0,
+   "arrival_radius_um": 20000000000,
+   "obstruction_radius_um": 0,
+   "detection_offset_um": 10000000000,
+   "note": 0
+  }
+ ],
+ "notes": [
+  "synthetic fixture",
+  "gateway join without a transform: declared identity",
+  "hangar vis-area: declared WholeFrame"
+ ]
+}

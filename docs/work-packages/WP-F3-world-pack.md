@@ -89,8 +89,9 @@ A bundle holds at most one `world` section. Its id is the route file's `name` fi
        type identifies a lagrange point. L1 is therefore a declared lagrange point. A mapped type that contradicts the
        route's kind is an extraction error. The mapping from type records to kinds is a table in the
        extractor, keyed by the referenced `StarMapObjectType` record's **GUID**, never by a name.
-       `StarMapObjectType` has only a string `name` and a `facingMode` enumeration, and `facingMode` is `Default` for
-       both the star and the planet type, so the GUID is the only key. The archive gate asserts all three joins and
+       The GUID is the referenced record's identity. The type records also carry a `facingMode` (`Default` for both the
+       star and the planet type) and a localisation key in `classification` (`@Markers_Subtext_Star`,
+       `@Markers_Subtext_Planet`); neither is used, because a display string is not an identity. The archive gate asserts all three joins and
        their provenance: the star (Sourced), Hurston (Sourced) and L1 (Declared).
 
     A placement on the route that none of these classifies is an extraction error. The archive gate asserts
@@ -188,8 +189,10 @@ A bundle holds at most one `world` section. Its id is the route file's `name` fi
     - **For `DeclaredConstant`,** `si` is the declaration itself. Decode checks only its range, and the note must say
       what was declared.
     - **`F32`, exponent-aware.** The value is `m · 2ᵉ` (`m < 2²⁴`), so `m · factor < 2⁴⁶`:
-      - For `e ≥ 0`, the magnitude is decided before any shift: if `bitlen(m · factor) + e > 63`, the value exceeds
-        the signed `i64` output and is refused. Only otherwise is it shifted, and that shift cannot lose bits. A
+      - For `e ≥ 0`, the magnitude is decided before any shift: if `bitlen(m · factor) + e > 64`, the value exceeds
+        any `i64` and is refused; otherwise the shift is done in `i128` and the sign-dependent limit applies (`2⁶³` for
+        a negative value, `2⁶³ − 1` for a positive one), so `F32(−2⁶³)` under `Pascals` converts to `i64::MIN` before
+        the field's range refuses it. Both signs are tested at the limit. Only otherwise is it shifted, and that shift cannot lose bits. A
         bare `checked_shl` would not do: it can return `Some(0)` for a shift count that fits. Test: `2¹²²` under
         `MetresPerSecondSquared` (magnitude 15,625 × 2¹²⁸) is refused.
       - For `e < 0`, it is divided by `2⁻ᵉ`, half away from zero. When `−e > 47`, the result is decided at once:
@@ -625,6 +628,7 @@ Each item has a procedure, run in PR 1, and a complete fallback if the procedure
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
 | 1 | Terra (`out/review/f3-brief-terra.md`) | 12 | Revised: one basis (`K`) with witnesses; F4's quantised link algebra with bounds and a stated error; the M5 gate at the pack's own precision; route file and hierarchical identities; interpreted fields with provenance; grid fields for the gravity fallback; the interior chain link by link, both hangars; canonical v3 rows; N7's full sampling, declared; extraction on both targets |
+| 6 | Astra (`out/review/f3-brief-astra6.md`) | 2 (P3) | Fixed: the sign-dependent `i64` limit for a float shift; the type records' fields described as they are. **Implement** |
 | 5 | Astra (`out/review/f3-brief-astra5.md`) | 6 | Revised: kinds keyed by the type record's GUID; OutOfRange in the gravity walk, and the star in Green Glade's walk; `E₂₀₀` for 100 trips; the inclusive 2⁶⁶ velocity bound and the sibling fixture; the magnitude check before a float shift; the period-rounding and terrain-collision fixtures |
 | 4 | Astra (`out/review/f3-brief-astra4.md`) | 11 | Revised: sphere cap 2⁵⁰ µm (L1's 41,000 km grid); route-stated kinds with type-record provenance (L1 declared); the star kind (`OOC_Stanton` kept); a terminated terrain id; exponent-aware float conversion; zero period only for a zero raw; declared interpretations of sourced raws; a stored `mount` checked against the pad id; the closed-form drift bound; per-link admission as F4; the vis-area boundary fixture |
 | 3 | Astra (`out/review/f3-brief-astra3.md`) | 12 | Revised: `Raw` keeps DataCore floats as their bits with one exact final rounding (Hurston 91,192 Pa); a per-field model table; the landing mount and the gateway pinned in the route; `WholeFrame` (declared) for the hangar's vis-area grid; one ordered gravity table with per-ancestor coordinates and overflow-safe containment; the wide down path, `Code::Denied`, F4's velocity bound; a drift bound for repeated trips; terrain id in an injective text form and an exact height formula; frame kind from the `StarMapObject` type; collapse only for pure wrappers |

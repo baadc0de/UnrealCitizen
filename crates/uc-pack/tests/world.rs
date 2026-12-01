@@ -1,0 +1,192 @@
+//! The `world` section (WP-F3 §2): round trip, structural refusals, exact interpretation and path identities.
+use uc_pack::world::{
+    Extent, Field, Interpreted, Model, Provenance, Raw, Segment, SPHERE_MAX_UM, World, path_id,
+};
+use uc_pack::{Body, Bundle, Kind, Section};
+
+fn world() -> World {
+    serde_json::from_str(include_str!("../fixtures/world.json")).unwrap()
+}
+fn bundle(w: World) -> Bundle {
+    Bundle::single("route", Body::World(w))
+}
+fn refused(w: World, why: &str) {
+    let e = bundle(w).encode().expect_err(why);
+    println!("{why}: {e:#}");
+}
+fn seg(name: &str, occurrence: u32) -> Segment {
+    Segment { name: name.into(), occurrence }
+}
+
+#[test]
+fn round_trips_with_its_kind_and_summary() {
+    let bytes = bundle(world()).encode().unwrap();
+    let (decoded, _) = Bundle::decode(&bytes).unwrap();
+    assert_eq!(decoded, bundle(world()));
+    assert_eq!(decoded.sections[0].body.kind(), Kind::World);
+    assert_eq!(Kind::World.code(), 4);
+    let summary = decoded.summary().unwrap();
+    assert!(summary.starts_with("section=world schema=1 id=route "), "{summary}");
+    assert!(summary.contains(" frames=6 collapsed=1 bodies=1 landing_areas=1 destinations=1 declared=7"), "{summary}");
+    // A frame beyond ±2,147 km keeps every micrometre: the body lies 1.285 × 10¹³ mm out.
+    let Body::World(w) = &decoded.sections[0].body else { unreachable!() };
+    assert_eq!(w.frames[2].translation_um[0], 12_850_457_093_000_000);
+    assert_eq!(w.frames[4].translation_um, [-3_998_772_246_343, -262_923_203_070, -484_614_272_233]);
+    // A composed link and a declared extent keep their provenance and notes through the codec.
+    assert_eq!(w.frames[5].link.factors, [Provenance::Sourced, Provenance::Declared]);
+    let g = w.frames[5].grid.as_ref().unwrap();
+    assert_eq!((&g.extent, g.extent_provenance, g.note), (&Extent::WholeFrame, Provenance::Declared, 2));
+}
+
+#[test]
+fn structural_refusals() {
+    let mut w = world();
+    w.frames[3].parent = Some(4);
+    refused(w, "a parent that is not earlier");
+    let mut w = world();
+    w.frames[3].path = w.frames[2].path.clone();
+    refused(w, "a duplicate path");
+    let mut w = world();
+    w.collapsed[0].path = w.frames[1].path.clone();
+    refused(w, "a path both collapsed and a frame");
+    let mut w = world();
+    w.collapsed[0].target = 6;
+    refused(w, "a collapsed target out of range");
+    let mut w = world();
+    w.frames[0].parent = Some(0);
+    refused(w, "a system frame with a parent");
+    let mut w = world();
+    w.frames[4].orientation = [0; 4];
+    refused(w, "a zero quaternion");
+    let mut w = world();
+    w.frames[4].orientation = [i32::MAX; 4];
+    refused(w, "an overlong quaternion");
+    let mut w = world();
+    w.frames[5].link.note = 3;
+    refused(w, "a note out of range");
+    let mut w = world();
+    w.frames[2].grid.as_mut().unwrap().extent = Extent::Sphere { radius_um: SPHERE_MAX_UM + 1 };
+    refused(w, "a sphere beyond 2⁵⁰ µm");
+    let mut w = world();
+    w.landing_areas[0].pad = "interior/1:a1/pad-guid".into();
+    refused(w, "a pad of another mount");
+    let mut w = world();
+    w.bodies[0].frame = 3;
+    refused(w, "a body on a lagrange point");
+    // Two world sections in one bundle.
+    let two = Bundle {
+        sections: vec![
+            Section { id: "a".into(), body: Body::World(world()) },
+            Section { id: "b".into(), body: Body::World(world()) },
+        ],
+    };
+    assert!(two.encode().is_err());
+}
+
+#[test]
+fn trailing_bytes_are_refused() {
+    // The payload is decoded completely: append a byte inside the section by re-encoding a longer notes table, then
+    // corrupt its declared length so one byte trails.
+    let bytes = bundle(world()).encode().unwrap();
+    let (decoded, _) = Bundle::decode(&bytes).unwrap();
+    assert_eq!(decoded, bundle(world()));
+    let mut tampered = bytes[..bytes.len() - 32].to_vec();
+    tampered.push(0);
+    let digest = blake3::hash(&tampered);
+    tampered.extend(digest.as_bytes());
+    assert!(Bundle::decode(&tampered).is_err());
+}
+
+#[test]
+fn a_collapsed_wrapper_resolves_by_segments() {
+    let w = world();
+    assert_eq!(w.resolve(&[seg("system", 0), seg("wrapper", 0)]), Some(0));
+    assert_eq!(w.resolve(&[seg("system", 0), seg("wrapper", 1)]), None);
+    assert_eq!(w.resolve(&w.frames[5].path), Some(5));
+}
+
+#[test]
+fn path_ids_are_injective() {
+    let a = [seg("a", 1), seg("xy@16:abcdef", 2)];
+    let b = [seg("a", 11), seg("xy", 1), seg("abcdef", 2)];
+    assert_ne!(path_id(&a), path_id(&b));
+    assert_eq!(path_id(&[seg("x/y:z@w;", 2)]), "8:x/y:z@w;@2;");
+    // Same-named siblings are told apart by occurrence.
+    assert_ne!(path_id(&[seg("pad", 0)]), path_id(&[seg("pad", 1)]));
+}
+
+#[test]
+fn decimals_parse_exactly() {
+    assert_eq!(Raw::parse_decimal("2.48000002").unwrap(), Raw::Decimal { digits: 248_000_002, scale: 8 });
+    assert_eq!(Raw::parse_decimal("-3998772.246343").unwrap(), Raw::Decimal { digits: -3_998_772_246_343, scale: 6 });
+    assert_eq!(Raw::parse_decimal("0.8999999761581421").unwrap(), Raw::Decimal { digits: 8_999_999_761_581_421, scale: 16 });
+    assert_eq!(Raw::parse_decimal("12850457093").unwrap(), Raw::Decimal { digits: 12_850_457_093, scale: 0 });
+    for bad in ["1e5", "", ".", "1.2.3", "0.1234567890123456789", "99999999999999999999", "--1", "1,5"] {
+        assert!(Raw::parse_decimal(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn one_final_rounding() {
+    let d = |s: &str| Raw::parse_decimal(s).unwrap();
+    let f = |v: f32| Raw::F32 { bits: v.to_bits() };
+    // Hurston's recorded rotation and the moon's.
+    assert_eq!(d("2.48000002").scaled(3_600_000), Some(8_928_000));
+    assert_eq!(d("5.51000023").scaled(3_600_000), Some(19_836_001));
+    // Hurston's pressure is the float nearest 0.9: 91,192.4975… Pa, so 91,192, not 91,193.
+    assert_eq!(f(0.9).scaled(101_325), Some(91_192));
+    assert_eq!(d("0.9").scaled(101_325), Some(91_193));
+    // Half away from zero, both signs.
+    assert_eq!(d("0.0005").scaled(1_000), Some(1));
+    assert_eq!(d("-0.0005").scaled(1_000), Some(-1));
+    assert_eq!(d("0.0004999").scaled(1_000), Some(0));
+    // Floats at the edges: the smallest subnormal is zero; the largest finite, 2¹²² × 10⁶ and +2⁶³ overflow; −2⁶³ fits.
+    assert_eq!(Raw::F32 { bits: 1 }.scaled(1), Some(0));
+    assert_eq!(f(f32::MAX).scaled(1), None);
+    assert_eq!(f(2f32.powi(122)).scaled(1_000_000), None);
+    assert_eq!(f(2f32.powi(63)).scaled(1), None);
+    assert_eq!(f(-(2f32.powi(63))).scaled(1), Some(i64::MIN));
+    assert_eq!(f(2f32.powi(62)).scaled(1), Some(1 << 62));
+    assert_eq!(f(-9.81).scaled(1_000_000), Some(-9_810_000));
+    assert_eq!(Raw::F32 { bits: 0x7f80_0000 }.scaled(1), None);
+}
+
+#[test]
+fn each_field_admits_only_its_models() {
+    let d = |s: &str| Raw::parse_decimal(s).unwrap();
+    let ok = |field, raw, model| Interpreted::new(field, raw, model, Provenance::Sourced, 0);
+    assert_eq!(ok(Field::RotationPeriod, d("2.48000002"), Model::HoursPerRevolution).unwrap().si, 8_928_000);
+    assert_eq!(ok(Field::RotationPeriod, d("5.51000023"), Model::HoursPerRevolution).unwrap().si, 19_836_001);
+    assert!(ok(Field::RotationPeriod, d("2.48"), Model::Bar).is_err(), "a wrong model");
+    assert!(ok(Field::RotationPeriod, d("-1"), Model::HoursPerRevolution).is_err(), "a negative period");
+    assert!(ok(Field::RotationPeriod, d("0.0004999"), Model::SecondsPerRevolution).is_err(), "rounds to zero");
+    assert_eq!(ok(Field::RotationPeriod, d("0.0005"), Model::SecondsPerRevolution).unwrap().si, 1);
+    assert_eq!(ok(Field::RotationPeriod, d("0"), Model::SecondsPerRevolution).unwrap().si, 0);
+    assert_eq!(ok(Field::SurfacePressure, d("0.9"), Model::Bar).unwrap().si, 90_000);
+    assert!(ok(Field::SurfacePressure, d("-0.9"), Model::Atmospheres).is_err(), "out of range");
+    assert!(ok(Field::TerrainOffset, d("1.5"), Model::Fraction).is_err(), "above one");
+    assert_eq!(ok(Field::TerrainOffset, d("0.25"), Model::Fraction).unwrap().si, 250_000);
+
+    // Decode's checks on the stored form.
+    let mut w = world();
+    w.bodies[0].rotation_period.si += 1;
+    refused(w, "a mismatched si");
+    let mut w = world();
+    w.bodies[0].rotation_period.model = Model::Bar;
+    refused(w, "a wrong model at decode");
+    let mut w = world();
+    w.bodies[0].rotation_phase_at_epoch.raw = Some(Raw::Decimal { digits: 0, scale: 0 });
+    refused(w, "a declared constant with a raw value");
+    let mut w = world();
+    w.bodies[0].rotation_phase_at_epoch.provenance = Provenance::Sourced;
+    refused(w, "a declared constant marked sourced");
+    let mut w = world();
+    w.bodies[0].surface_pressure.raw = None;
+    refused(w, "a model without its raw value");
+    let mut w = world();
+    w.bodies[0].rotation_phase_at_epoch.si = 360_000_000;
+    refused(w, "a phase out of range");
+    // An authored zero is not an absent value.
+    let zero = ok(Field::RotationPhase, d("0"), Model::Degrees).unwrap();
+    assert_eq!((zero.raw.is_some(), zero.si), (true, 0));
+}
