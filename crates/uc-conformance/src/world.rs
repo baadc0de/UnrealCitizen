@@ -196,7 +196,8 @@ pub fn witness() -> String {
     for s in DECIMALS {
         let raw = Raw::parse_decimal(s).expect("synthetic decimal");
         h.update(format!("{raw:?}").as_bytes());
-        for factor in [1_000_000, 3_600_000, 101_325] {
+        // WP-F5 adds the Kilometres (10⁹) and Kelvin (1,000) factors of world schema 2.
+        for factor in [1_000_000, 3_600_000, 101_325, 1_000_000_000, 1_000] {
             h.update(&raw.scaled(factor).unwrap_or(i64::MIN).to_le_bytes());
         }
     }

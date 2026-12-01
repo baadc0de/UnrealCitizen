@@ -487,3 +487,68 @@ fn every_boundary_restores_equally_and_ids_do_not_matter() {
     let _ = encoding::decode(&s.w.encode()).unwrap();
     let _: Option<Tick> = None;
 }
+
+#[test]
+fn an_exit_from_the_range_edge_is_decided_per_axis() {
+    // End to end through a restored entity at (MAX, MAX, MAX) in a static body at the star's origin: the walk stays in
+    // range, the exit band is decided by the per-axis step (no squaring), and the exit commits.
+    let spec = BodySpec { period_ms: 0, ..BodySpec::default() };
+    let mut s = Sim::<Reference>::on(content(&[F::at(0, [0; 3]), F::at(0, [0; 3]), F::body(1, [0; 3], spec)]));
+    s.now(moving(1, 3, [0; 3], [0; 3]));
+    s.place(1, [position::MAX; 3], [0; 3]);
+    s.step(&[]);
+    assert_eq!((s.e(1).frame, s.e(1).membership, s.e(1).pos), (2, 2, [position::MAX; 3]));
+}
+
+/// Run `setup` then `ticks` empty ticks; restored at every boundary, the rest replays to the same state hashes.
+fn restores_everywhere(c: Arc<Content>, setup: impl Fn(&mut Sim), ticks: u64) {
+    let mut s = Sim::<Reference>::on(c.clone());
+    setup(&mut s);
+    let mut encodings = vec![s.w.encode()];
+    let mut hashes = vec![];
+    for _ in 0..ticks {
+        s.step(&[]);
+        encodings.push(s.w.encode());
+        hashes.push(s.w.state_hash());
+    }
+    for b in 0..ticks {
+        let mut r = Sim::<Reference>::on(c.clone());
+        r.w = World::restore(c.clone(), r.w.seed(), &encodings[b as usize]).unwrap();
+        r.tick = b;
+        while r.tick < ticks {
+            r.step(&[]);
+            assert_eq!(r.w.state_hash(), hashes[r.tick as usize - 1], "restored at {b}");
+        }
+    }
+}
+
+#[test]
+fn refused_steps_replay_equally_from_every_boundary() {
+    let moon = BodySpec { terrain_um: 50 * KM, grid_um: 200 * KM, period_ms: 0, ..BodySpec::default() };
+    // The second exit refused by its velocity: the first committed, the second retried.
+    let c = content(&[
+        F::at(0, [0; 3]),
+        F::at(0, [0; 3]),
+        F::body(1, [0; 3], BodySpec::default()),
+        F::body(2, [1_000 * KM, 0, 0], moon),
+    ]);
+    restores_everywhere(
+        c,
+        |s| {
+            s.now(moving(1, 4, [0; 3], [0; 3]));
+            s.place(1, [0, 3_600 * 2_500 * i128::from(KM), 0], [i64::MAX, 0, 0]);
+        },
+        4,
+    );
+    // An exit beyond Hurston's link limit, retried each tick, and an entity at the exhausted epoch.
+    restores_everywhere(
+        content(&route()),
+        |s| {
+            s.now(moving(1, HURSTON, [0; 3], [0; 3]));
+            s.place(1, [3_000_000_000_000_000_000_000, 0, 0], [0; 3]);
+            s.now(moving(2, STAR, [12_850_457_093_000 + 1_500_000_000, 0, 0], [0; 3]));
+            s.edit(|d| d.entities.get_mut(&PersistId(2)).unwrap().membership = u64::MAX);
+        },
+        4,
+    );
+}
