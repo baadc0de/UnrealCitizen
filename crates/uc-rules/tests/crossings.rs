@@ -6,15 +6,17 @@
 mod bodies;
 #[path = "support/sim.rs"]
 mod sim;
+#[path = "support/acceptance.rs"]
+mod acceptance;
 
 use bodies::*;
 use sim::*;
 use std::sync::Arc;
-use uc_protocol::{PersistId, Tick, UniverseSeed};
+use uc_protocol::{PersistId, Tick};
 use uc_rules::{
-    Code, Content, GravitySource, Incarnation, Kind, Op, World, encoding,
+    Code, Content, GravitySource, Kind, Op, World, encoding,
     environment::{BodyRule, link_product_admitted},
-    flight::{ANGULAR_MAX, Demand, FlightModel, Kinematics, Linear, Mode, Quat, Reference},
+    flight::{ANGULAR_MAX, Demand, FlightModel, Kinematics, Linear, Mode, Reference},
     position::{self, Exact},
 };
 
@@ -138,94 +140,17 @@ fn two_levels_enter_outermost_first_and_exit_innermost_first() {
     assert_eq!((s.e(1).frame, s.e(1).membership), (STAR, 5), "the moon, then the planet");
 }
 
-// ---- The Golem across Hurston's grid edge (flight-dependent, reference model) ----
-
-fn demand(id: u64, x: i64) -> Op {
-    Op::Demand {
-        ship: Incarnation { entity: PersistId(id), generation: 1 },
-        pilot: 7,
-        epoch: 1,
-        demand: Demand { linear: [x, 0, 0], angular: [0; 3], mode: Mode::Maximum },
-        hold: 1,
-    }
-}
+// ---- A ship across Hurston's grid edge (flight-dependent, reference model) ----
+//
+// Always on, synthetic: the synthetic flight section from the 1,050 km arrival radius out to 2,100 km and back. The
+// real Golem, extracted from the archive, flies the same `acceptance::round_trip` in
+// `scviewer-core/tests/environment_live.rs` (archive-gated).
 
 #[test]
-fn the_golem_leaves_hurstons_grid_and_returns_once_each_way() {
-    let c = content(&route());
-    let probe = World::<Reference>::new(c.clone(), UniverseSeed([0; 32])).unwrap();
-    let mut s = Sim::<Reference>::on(c);
-    s.step(&[ship(1, HURSTON, [1_050_000_000, 0, 0], [0; 4])]);
-    s.step(&[Op::Pilot { ship: Incarnation { entity: PersistId(1), generation: 1 }, actor: 7, epoch: 1 }]);
-    let centre = position::from_um(HURSTON_UM);
-    let omega = 2.0 * core::f64::consts::PI / 8_928.0; // rad/s, about −Z in the pack
-    let theta = |t: u64| -2.0 * core::f64::consts::PI * ((1_000 * t) % 535_680_000) as f64 / 535_680_000.0;
-    let rot = |t: u64, v: [f64; 3]| {
-        let (c, s) = (theta(t).cos(), theta(t).sin());
-        [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]]
-    };
-    // Ω × d in v-units per tick from s-units: (0, 0, −ω) × d ÷ 60.
-    let cross = |d: [f64; 3]| [omega * d[1] / 60.0, -omega * d[0] / 60.0, 0.0];
-    let bound = 11_000.0; // §2.4: about 0.18 mm/s at 2,000 km, once per crossing
-    // Out to 2,100 km.
-    let (mut prev, mut before) = (s.e(1).clone(), s.e(1).clone());
-    let mut crossings = vec![];
-    loop {
-        let op = demand(1, 1_000_000);
-        s.step(&[op]);
-        let e = s.e(1).clone();
-        if e.membership != prev.membership {
-            crossings.push(s.tick);
-            assert_eq!((e.frame, e.membership), (STAR, 2), "an exit to the star");
-            // The exit carries the body-frame motion up at q(k): R u + Ω × (R p), against the exact rotation.
-            assert_eq!(prev.vel, before.vel, "holding its speed");
-            let p: [f64; 3] = std::array::from_fn(|i| (prev.pos[i] + i128::from(prev.vel[i])) as f64);
-            let d = rot(s.tick, p);
-            let (u, x) = (rot(s.tick, prev.vel.map(|v| v as f64)), cross(d));
-            for i in 0..3 {
-                assert!((e.vel[i] as f64 - (u[i] + x[i])).abs() <= bound, "exit [{i}]: {} vs {}", e.vel[i], u[i] + x[i]);
-            }
-        }
-        if e.frame == STAR {
-            let r: f64 = (0..3).map(|i| ((e.pos[i] - centre[i]) as f64).powi(2)).sum::<f64>().sqrt();
-            if r > 3_600.0 * 2_100.0 * KM as f64 {
-                break;
-            }
-        }
-        (before, prev) = (prev, e);
-        assert!(s.tick < 200_000);
-    }
-    // And back, until it enters again.
-    let (mut prev, mut before) = (s.e(1).clone(), s.e(1).clone());
-    loop {
-        let op = demand(1, -1_000_000);
-        s.step(&[op]);
-        let e = s.e(1).clone();
-        if e.membership != prev.membership {
-            crossings.push(s.tick);
-            assert_eq!((e.frame, e.membership), (HURSTON, 3), "an entry");
-            assert_eq!(prev.vel, before.vel, "holding its speed");
-            // u = Rᵀ(V − Ω × d) at q(k), d the star-frame offset from the centre.
-            let d: [f64; 3] = std::array::from_fn(|i| (prev.pos[i] + i128::from(prev.vel[i]) - centre[i]) as f64);
-            let x = cross(d);
-            let rel: [f64; 3] = std::array::from_fn(|i| prev.vel[i] as f64 - x[i]);
-            let back = |t: u64, v: [f64; 3]| {
-                let (c, s) = (theta(t).cos(), theta(t).sin());
-                [c * v[0] + s * v[1], -s * v[0] + c * v[1], v[2]]
-            };
-            let u = back(s.tick, rel);
-            for i in 0..3 {
-                assert!((e.vel[i] as f64 - u[i]).abs() <= bound, "entry [{i}]: {} vs {}", e.vel[i], u[i]);
-            }
-            let q = probe.content_orientation(HURSTON, s.tick).unwrap();
-            assert!(q != Quat::IDENTITY);
-            break;
-        }
-        (before, prev) = (prev, e);
-        assert!(s.tick < 400_000);
-    }
-    assert_eq!(crossings.len(), 2);
-    println!("UCRULES_F5_GOLEM exit_tick={} entry_tick={}", crossings[0], crossings[1]);
+fn a_ship_leaves_hurstons_grid_and_returns_once_each_way() {
+    let (exit, entry) = acceptance::round_trip(content(&route()), 0, HURSTON, STAR, [1_050_000_000, 0, 0], 2_100 * KM);
+    println!("UCRULES_F5_ROUND_TRIP synthetic exit_tick={exit} entry_tick={entry}");
+    assert!(exit < entry);
 }
 
 // ---- Refusal paths ----

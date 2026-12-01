@@ -16,6 +16,8 @@ use uc_rules::{
 #[path = "support/sim.rs"]
 mod sim;
 use sim::*;
+#[path = "support/acceptance.rs"]
+mod acceptance;
 
 const R_MM: i64 = 1_000_000_000;
 /// Lorville's pivot height above the reference sphere (N7: 856–866 m).
@@ -25,33 +27,19 @@ fn hurston_centre() -> Exact {
 }
 
 // ---- The pad returns (F0 acceptance) ----
-
-/// The star-frame pose of the XL pad (the hangar's origin) carried up hangar → city → Hurston → star in the state
-/// labelled `label` (a command reframe at tick `label + 1`).
-fn pad_in_star(c: &Arc<Content>, label: u64) -> (Exact, Quat) {
-    let mut s = Sim::<Reference>::on(c.clone());
-    assert_eq!(s.now(body(1, HANGAR, [0; 3])), Code::Applied);
-    assert_eq!(s.w.apply(&Op::Reframe(s.fence(1), STAR), Tick(label + 1)).code, Code::Applied);
-    (s.e(1).pos, s.e(1).orientation)
-}
+//
+// Always on, synthetic: a pad off the hangar's origin and turned, carried hangar → city → Hurston → star. The real XL
+// pad's pose, from the archive, runs the same check in `scviewer-core/tests/environment_live.rs` (archive-gated).
 
 #[test]
 fn the_pad_returns_after_one_rotation() {
     let c = content(&route());
-    let zero = pad_in_star(&c, 0);
-    assert_eq!(pad_in_star(&c, REVOLUTION), zero, "bit-identical after one revolution");
-    assert_eq!(pad_in_star(&c, 3 * REVOLUTION), zero);
-    // A quarter revolution turns the pad by −90° about pack +Z, within F3 §6's chain bound.
-    let (quarter, _) = pad_in_star(&c, REVOLUTION / 4);
-    let centre = hurston_centre();
-    let d0: [i128; 3] = std::array::from_fn(|i| zero.0[i] - centre[i]);
-    let dq: [i128; 3] = std::array::from_fn(|i| quarter[i] - centre[i]);
-    let norm = d0.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt();
-    let bound = 4.0 * (3.0 * 2f64.powi(-31) * norm + 1.0);
-    let want = [d0[1], -d0[0], d0[2]];
-    for i in 0..3 {
-        assert!(((dq[i] - want[i]) as f64).abs() <= bound, "[{i}] {} vs {}", dq[i], want[i]);
-    }
+    let pad = position::from_mm([12_345, -6_789, 1_234]);
+    let q = raw([0.2, -0.4, 0.9], 63.0);
+    let zero = acceptance::pad_returns(&c, HANGAR, HURSTON, STAR, pad, q);
+    assert_ne!(zero.1, Quat::IDENTITY);
+    // The hangar's origin too (the pad at the frame's own pose).
+    acceptance::pad_returns(&c, HANGAR, HURSTON, STAR, [0; 3], [0; 4]);
     // A body whose epoch is turned 30° about X turns about its own +Z: that column is fixed at every tick (up to the
     // matrix's quantisation), and the pad returns for it too.
     let mut frames = route();
@@ -67,43 +55,28 @@ fn the_pad_returns_after_one_rotation() {
         }
     }
     assert_ne!(w.content_orientation(HURSTON, 1), Some(q_epoch));
-    assert_eq!(pad_in_star(&turned, REVOLUTION), pad_in_star(&turned, 0));
+    acceptance::pad_returns(&turned, HANGAR, HURSTON, STAR, pad, q);
 }
 
 // ---- A body-fixed entity stays fixed; hover within the lattice ----
-
-fn hover_fraction(a: i64) -> i32 {
-    num::fraction_ppm(9_810_000, a)
-}
+//
+// Always on, synthetic: three ships of the synthetic flight section. The real Golem, C2 and Gladius, extracted from
+// the archive, run the same `acceptance` checks in `scviewer-core/tests/environment_live.rs` (archive-gated).
 
 fn hover_for<M: FlightModel>(ticks: u64) {
     let c = content(&route());
-    let mut s = Sim::<M>::on(c);
-    // Above Lorville on the spin axis (a body source along −Z), the XL hangar and Green Glade's (grid sources), and a
-    // body entity at rest in Hurston's frame.
-    let ops = [
-        ship(1, HURSTON, [0, 0, R_MM + PIVOT_MM], [0; 4]),
-        ship(2, HANGAR, [0, 0, 10_000], [0; 4]),
-        ship(3, GG_HANGAR, [1_000, -2_000, 10_000], [0; 4]),
-        body(4, HURSTON, [123_456_789, -987_654_321, 345_678_901]),
+    // Above Lorville's pivot on the spin axis (a body source along −Z), the XL hangar and Green Glade's (grid sources),
+    // and a body entity at rest in Hurston's frame.
+    let ships = [
+        acceptance::Ship { id: 1, ordinal: 0, frame: HURSTON, pos_mm: [0, 0, R_MM + PIVOT_MM], q: [0; 4] },
+        acceptance::Ship { id: 2, ordinal: 0, frame: HANGAR, pos_mm: [0, 0, 10_000], q: [0; 4] },
+        acceptance::Ship { id: 3, ordinal: 0, frame: GG_HANGAR, pos_mm: [1_000, -2_000, 10_000], q: [0; 4] },
     ];
-    assert!(s.step(&ops).iter().all(|&c| c == Code::Applied));
-    let start: Vec<_> = (1..=4).map(|i| (s.e(i).pos, s.e(i).orientation, s.e(i).frame, s.e(i).membership)).collect();
-    for id in 1..=3 {
-        assert_eq!(s.env(id).gravity, [0, 0, -9_810_000], "ship {id}'s sample");
-    }
+    let g = acceptance::hold::<M>(c, &ships, &[body(4, HURSTON, [123_456_789, -987_654_321, 345_678_901])], ticks);
+    assert_eq!(g, [[0, 0, -9_810_000]; 3]);
+    // The +Z fraction is g ÷ a⁺_z, truncated.
     let a = Envelope::decode(&flight()).unwrap().accel_pos[0][2];
-    for _ in 0..ticks {
-        s.step(&[]);
-        for (i, id) in (1..=4).enumerate() {
-            let e = s.e(id);
-            assert_eq!((e.pos, e.orientation, e.frame, e.membership), start[i], "entity {id} at tick {}", s.tick);
-            assert_eq!(e.vel, [0; 3], "entity {id} at tick {}", s.tick);
-            if let Some(ship) = &e.ship {
-                assert_eq!(ship.actuation.applied[2], hover_fraction(a), "ship {id}");
-            }
-        }
-    }
+    assert_eq!(num::fraction_ppm(9_810_000, a), (9_810_000_000_000 / i128::from(a)) as i32);
 }
 
 #[test]
@@ -112,41 +85,14 @@ fn body_fixed_entities_hold_for_ten_minutes_under_both_models() {
     hover_for::<Substitute>(36_000);
 }
 
-/// The 24 axis-aligned orientations, generated from quarter turns.
-fn axis_aligned() -> Vec<Quat> {
-    let quarter = |a: [f64; 3]| {
-        let h = core::f64::consts::FRAC_PI_4;
-        Quat::normalise([a[0] * h.sin(), a[1] * h.sin(), a[2] * h.sin(), h.cos()]).unwrap()
-    };
-    let gens = [quarter([1.0, 0.0, 0.0]), quarter([0.0, 1.0, 0.0]), quarter([0.0, 0.0, 1.0])];
-    let mut out = vec![Quat::IDENTITY];
-    let mut i = 0;
-    while i < out.len() {
-        for g in gens {
-            let q = g.compose(out[i]);
-            if !out.iter().any(|p| p.matrix() == q.matrix()) {
-                out.push(q);
-            }
-        }
-        i += 1;
-    }
-    out
-}
-
 #[test]
 fn every_axis_aligned_orientation_holds_at_the_arrival_radius() {
-    let qs = axis_aligned();
-    assert_eq!(qs.len(), 24);
-    let mut s = Sim::<Reference>::on(content(&route()));
-    let ops: Vec<Op> =
-        qs.iter().enumerate().map(|(i, q)| ship(i as u64 + 1, HURSTON, [1_050_000_000, 0, 0], q.0)).collect();
-    assert!(s.step(&ops).iter().all(|&c| c == Code::Applied));
     // 1,050 km: 9.81 × (30/70)² = 1.8018 m/s², along −X in Hurston's frame, rotated into each body.
-    assert_eq!(s.env(1).gravity, [-1_801_837, 0, 0]);
-    let start: Vec<Exact> = (1..=24).map(|i| s.e(i).pos).collect();
-    s.run(600);
-    for i in 1..=24u64 {
-        assert_eq!((s.e(i).pos, s.e(i).vel), (start[i as usize - 1], [0; 3]), "orientation {:?}", qs[i as usize - 1]);
+    for g in [
+        acceptance::every_orientation_holds::<Reference>(content(&route()), 0, HURSTON, [1_050_000_000, 0, 0], 600),
+        acceptance::every_orientation_holds::<Substitute>(content(&route()), 0, HURSTON, [1_050_000_000, 0, 0], 600),
+    ] {
+        assert_eq!(g, [-1_801_837, 0, 0]);
     }
 }
 
@@ -277,6 +223,7 @@ fn a_crossing_composes_with_the_published_orientation() {
     // inertial line by at most ω|u|Δt² + ω²|d|Δt²/2 per tick beyond the link bound.
     s.step(&[]);
     hashes.push(s.w.state_hash());
+    encodings.push(s.w.encode());
     let u = s.e(1).vel.iter().map(|&c| (c as f64).powi(2)).sum::<f64>().sqrt() * 60.0; // s-units per second
     let omega = 2.0 * core::f64::consts::PI / 8_928.0;
     let drift = omega * u / 3_600.0 + omega * omega * 7.2e15 / 7_200.0;
@@ -284,12 +231,14 @@ fn a_crossing_composes_with_the_published_orientation() {
     for i in 0..3 {
         assert!(((at_k1[i] - line(k + 1)[i]) as f64).abs() <= 2.0 * link + drift, "k + 1: {at_k1:?}");
     }
-    // A checkpoint at k − 1, k and k + 1 around the crossing, restored and stepped, equals the uninterrupted run.
+    // The rules' own encoding at k − 1, k and k + 1 around the crossing (the label after each tick; `encodings[i]` is
+    // the state after tick i + 1), restored and stepped, gives the uninterrupted run's state hashes. The host's
+    // checkpoints and publications, the published q(t) included, are compared in `ucsim/tests/environment.rs`.
     for _ in 0..2 {
         s.step(&[]);
         hashes.push(s.w.state_hash());
     }
-    for b in [k - 1, k] {
+    for b in [k - 1, k, k + 1] {
         let mut r = Sim::<Reference>::on(c.clone());
         r.w = World::restore(c.clone(), r.w.seed(), &encodings[b as usize - 1]).unwrap();
         r.tick = b;

@@ -1,0 +1,260 @@
+//! WP-F5 §8 PR 1's acceptance runs, shared by the always-on synthetic tests in uc-rules and the archive-gated runs on
+//! the real Golem, C2 and Gladius and Lorville's XL pad (`scviewer-core/tests/environment_live.rs`), so both assert
+//! the same things: hover within the lattice, every axis-aligned orientation at the arrival radius, a ship flown
+//! across a spinning body's grid edge and back, and a pad's return after one rotation. Needs `sim` at the crate root.
+#![allow(dead_code)]
+use crate::sim::*;
+use std::sync::Arc;
+use uc_protocol::{PersistId, Tick};
+use uc_rules::{
+    Code, Content, Create, Incarnation, Kind, Op,
+    flight::{Demand, FlightModel, Mode, Quat, envelope::Envelope, num},
+    position::Exact,
+};
+
+/// A ship to create at rest.
+#[derive(Clone, Copy, Debug)]
+pub struct Ship {
+    pub id: u64,
+    /// The vehicle ordinal (the ship asset).
+    pub ordinal: u32,
+    pub frame: u32,
+    pub pos_mm: [i64; 3],
+    pub q: [i32; 4],
+}
+pub fn create_ship(s: &Ship) -> Op {
+    Op::Create(Create {
+        id: Some(PersistId(s.id)),
+        kind: Kind::Ship,
+        frame: s.frame,
+        content: s.ordinal,
+        pos_mm: s.pos_mm,
+        vel_mm_s: [0; 3],
+        orientation: s.q,
+    })
+}
+
+/// Every entity created by `ops` holds for `ticks`: frame-local pose, frame and membership bit-identical, velocity
+/// exactly zero. Every ship's linear applied fractions are the hold's compensation of its sample's gravity in its body
+/// frame, `−g_b ÷ limit` truncated (WP-F4 §4), the limit read from its own flight section. Returns each ship's sample.
+pub fn hold<M: FlightModel>(c: Arc<Content>, ships: &[Ship], bodies: &[Op], ticks: u64) -> Vec<[i64; 3]> {
+    let mut s = Sim::<M>::on(c.clone());
+    let mut ops: Vec<Op> = ships.iter().map(create_ship).collect();
+    ops.extend_from_slice(bodies);
+    assert!(s.step(&ops).iter().all(|&code| code == Code::Applied));
+    let ids: Vec<u64> = s.w.entities().keys().map(|id| id.0).collect();
+    let start: Vec<_> = ids.iter().map(|&i| (s.e(i).pos, s.e(i).orientation, s.e(i).frame, s.e(i).membership)).collect();
+    let mut samples = vec![];
+    let mut expected = vec![];
+    for ship in ships {
+        let g = s.env(ship.id).gravity;
+        assert_ne!(g, [0; 3], "ship {} feels gravity", ship.id);
+        let gb = s.e(ship.id).orientation.matrix().rotate_t(g.map(i128::from));
+        let p = Envelope::decode(c.flight(ship.ordinal).expect("a flight section")).unwrap();
+        expected.push(std::array::from_fn::<i32, 3, _>(|i| num::fraction_ppm(-gb[i], p.limit(0, i, -gb[i]))));
+        samples.push(g);
+    }
+    for _ in 0..ticks {
+        s.step(&[]);
+        for (k, &id) in ids.iter().enumerate() {
+            let e = s.e(id);
+            assert_eq!((e.pos, e.orientation, e.frame, e.membership), start[k], "entity {id} at tick {}", s.tick);
+            assert_eq!(e.vel, [0; 3], "entity {id} at tick {}", s.tick);
+        }
+        for (ship, want) in ships.iter().zip(&expected) {
+            let applied = s.e(ship.id).ship.as_ref().unwrap().actuation.applied;
+            assert_eq!(applied[..3], want[..], "ship {} at tick {}", ship.id, s.tick);
+        }
+    }
+    samples
+}
+
+/// The 24 axis-aligned orientations, generated from quarter turns.
+pub fn axis_aligned() -> Vec<Quat> {
+    let quarter = |a: [f64; 3]| {
+        let h = core::f64::consts::FRAC_PI_4;
+        Quat::normalise([a[0] * h.sin(), a[1] * h.sin(), a[2] * h.sin(), h.cos()]).unwrap()
+    };
+    let gens = [quarter([1.0, 0.0, 0.0]), quarter([0.0, 1.0, 0.0]), quarter([0.0, 0.0, 1.0])];
+    let mut out = vec![Quat::IDENTITY];
+    let mut i = 0;
+    while i < out.len() {
+        for g in gens {
+            let q = g.compose(out[i]);
+            if !out.iter().any(|p| p.matrix() == q.matrix()) {
+                out.push(q);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Ship asset `ordinal` holds in each of the 24 axis-aligned orientations at `pos_mm` in `frame` for `ticks`, with
+/// exactly zero velocity and the hold's compensation applied. Returns the sample's gravity.
+pub fn every_orientation_holds<M: FlightModel>(c: Arc<Content>, ordinal: u32, frame: u32, pos_mm: [i64; 3], ticks: u64) -> [i64; 3] {
+    let qs = axis_aligned();
+    assert_eq!(qs.len(), 24);
+    let ships: Vec<Ship> =
+        qs.iter().enumerate().map(|(i, q)| Ship { id: i as u64 + 1, ordinal, frame, pos_mm, q: q.0 }).collect();
+    hold::<M>(c, &ships, &[], ticks)[0]
+}
+
+/// The f64 rotation matrix a stored quaternion represents.
+pub fn rot(q: Quat) -> [[f64; 3]; 3] {
+    let n = q.norm2() as f64;
+    q.numerators().map(|r| r.map(|v| v as f64 / n))
+}
+pub fn mul(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+pub fn apply(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| (0..3).map(|j| m[i][j] * v[j]).sum())
+}
+fn transpose(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    std::array::from_fn(|i| std::array::from_fn(|j| m[j][i]))
+}
+
+/// One revolution of a body of period `period_ms`, in ticks: `D ÷ gcd(1,000, D)` with `D = 60 P` (WP-F5 §2.1).
+pub fn revolution(period_ms: i64) -> u64 {
+    let d = 60 * period_ms as u64;
+    let (mut a, mut b) = (1_000u64, d);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    d / a
+}
+
+/// The star-frame pose of a pad (an entity at `pos` with orientation `q` in `pad_frame`) carried up the frame chain
+/// to `star` in the state labelled `label` (a command reframe at tick `label + 1` reads `q(label)`).
+pub fn pad_in_star(c: &Arc<Content>, pad_frame: u32, star: u32, pos: Exact, q: [i32; 4], label: u64) -> (Exact, Quat) {
+    let mut s = Sim::<uc_rules::Reference>::on(c.clone());
+    let create = Op::Create(Create {
+        id: Some(PersistId(1)),
+        kind: Kind::Body,
+        frame: pad_frame,
+        content: 0,
+        pos_mm: [0; 3],
+        vel_mm_s: [0; 3],
+        orientation: q,
+    });
+    assert_eq!(s.now(create), Code::Applied);
+    s.place(1, pos, [0; 3]);
+    assert_eq!(s.w.apply(&Op::Reframe(s.fence(1), star), Tick(label + 1)).code, Code::Applied);
+    (s.e(1).pos, s.e(1).orientation)
+}
+
+/// F0's acceptance: the pad returns to its star-frame pose, bit-identical in s-units and orientation, after one
+/// revolution of `body`; at a quarter revolution its pose is turned by −90° about the body's own +Z (in the star frame,
+/// `R_epoch R_z(−90°) R_epochᵀ`), its position within the chain's bound and its orientation within 10⁻⁷ per matrix
+/// entry. Returns the pose at label 0.
+pub fn pad_returns(c: &Arc<Content>, pad_frame: u32, body: u32, star: u32, pos: Exact, q: [i32; 4]) -> (Exact, Quat) {
+    let b = c.frame(body).expect("the body frame");
+    let rule = b.body.expect("a body");
+    let p = revolution(rule.period_ms);
+    let zero = pad_in_star(c, pad_frame, star, pos, q, 0);
+    assert_eq!(pad_in_star(c, pad_frame, star, pos, q, p), zero, "bit-identical after one revolution");
+    assert_eq!(pad_in_star(c, pad_frame, star, pos, q, 2 * p), zero);
+    assert_eq!(p % 4, 0, "a whole-tick quarter revolution");
+    let quarter = pad_in_star(c, pad_frame, star, pos, q, p / 4);
+    let e = rot(b.orientation);
+    let rz = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]; // −90° about +Z
+    let turn = mul(mul(e, rz), transpose(e));
+    let centre = b.translation();
+    let d0: [f64; 3] = std::array::from_fn(|i| (zero.0[i] - centre[i]) as f64);
+    let want = apply(turn, d0);
+    let norm = d0.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let bound = 4.0 * (3.0 * 2f64.powi(-31) * norm + 1.0) + 1e-15 * norm;
+    for i in 0..3 {
+        let got = (quarter.0[i] - centre[i]) as f64;
+        assert!((got - want[i]).abs() <= bound, "position [{i}]: {got} vs {}", want[i]);
+    }
+    let (m0, mq) = (rot(zero.1), rot(quarter.1));
+    let m_want = mul(turn, m0);
+    for i in 0..3 {
+        for j in 0..3 {
+            assert!((mq[i][j] - m_want[i][j]).abs() <= 1e-7, "orientation [{i}][{j}]: {} vs {}", mq[i][j], m_want[i][j]);
+        }
+    }
+    zero
+}
+
+fn demand(id: u64, x: i64) -> Op {
+    Op::Demand {
+        ship: Incarnation { entity: PersistId(id), generation: 1 },
+        pilot: 7,
+        epoch: 1,
+        demand: Demand { linear: [x, 0, 0], angular: [0; 3], mode: Mode::Maximum },
+        hold: 1,
+    }
+}
+
+/// Ship asset `ordinal`, at rest at `start_mm` in the spinning body frame `body` with identity orientation, flies out
+/// along its +X at full maximum-mode demand until it is `out_um` from the body's centre in `star` (the body's parent),
+/// then back along −X until it enters again. Exactly one exit and one entry; each crossing's velocity, carried at q(k),
+/// is within §2.4's bound (about 0.18 mm/s, 11,000 v-units) of the exact rotation and rate applied to the motion of
+/// the tick before, which holds its speed. Returns the exit and entry ticks.
+pub fn round_trip(c: Arc<Content>, ordinal: u32, body: u32, star: u32, start_mm: [i64; 3], out_um: i64) -> (u64, u64) {
+    let b = c.frame(body).expect("the body frame");
+    let rule = b.body.expect("a body");
+    assert_eq!(b.orientation, Quat::IDENTITY, "the oracle below assumes an identity epoch");
+    let centre = b.translation();
+    let d = 60.0 * rule.period_ms as f64;
+    let omega = 2.0 * core::f64::consts::PI / (rule.period_ms as f64 / 1_000.0); // rad/s, about −Z
+    let theta = |t: u64| -2.0 * core::f64::consts::PI * ((1_000 * t) as f64 % d) / d;
+    let turn = |t: u64, v: [f64; 3], sign: f64| {
+        let (c, s) = (theta(t).cos(), sign * theta(t).sin());
+        [c * v[0] - s * v[1], s * v[0] + c * v[1], v[2]]
+    };
+    let cross = |d: [f64; 3]| [omega * d[1] / 60.0, -omega * d[0] / 60.0, 0.0];
+    let bound = 11_000.0;
+    let mut s = Sim::<uc_rules::Reference>::on(c);
+    s.step(&[create_ship(&Ship { id: 1, ordinal, frame: body, pos_mm: start_mm, q: [0; 4] })]);
+    s.step(&[Op::Pilot { ship: Incarnation { entity: PersistId(1), generation: 1 }, actor: 7, epoch: 1 }]);
+    let mut crossings = vec![];
+    let (mut prev, mut before) = (s.e(1).clone(), s.e(1).clone());
+    loop {
+        s.step(&[demand(1, 1_000_000)]);
+        let e = s.e(1).clone();
+        if e.membership != prev.membership {
+            crossings.push(s.tick);
+            assert_eq!((e.frame, e.membership), (star, 2), "an exit to the parent");
+            assert_eq!(prev.vel, before.vel, "holding its speed");
+            let p: [f64; 3] = std::array::from_fn(|i| (prev.pos[i] + i128::from(prev.vel[i])) as f64);
+            let (u, x) = (turn(s.tick, prev.vel.map(|v| v as f64), 1.0), cross(turn(s.tick, p, 1.0)));
+            for i in 0..3 {
+                assert!((e.vel[i] as f64 - (u[i] + x[i])).abs() <= bound, "exit [{i}]: {} vs {}", e.vel[i], u[i] + x[i]);
+            }
+        }
+        if e.frame == star {
+            let r: f64 = (0..3).map(|i| ((e.pos[i] - centre[i]) as f64).powi(2)).sum::<f64>().sqrt();
+            if r > 3_600.0 * out_um as f64 {
+                break;
+            }
+        }
+        (before, prev) = (prev, e);
+        assert!(s.tick < 400_000, "never left");
+    }
+    let (mut prev, mut before) = (s.e(1).clone(), s.e(1).clone());
+    loop {
+        s.step(&[demand(1, -1_000_000)]);
+        let e = s.e(1).clone();
+        if e.membership != prev.membership {
+            crossings.push(s.tick);
+            assert_eq!((e.frame, e.membership), (body, 3), "an entry");
+            assert_eq!(prev.vel, before.vel, "holding its speed");
+            let d: [f64; 3] = std::array::from_fn(|i| (prev.pos[i] + i128::from(prev.vel[i]) - centre[i]) as f64);
+            let x = cross(d);
+            let rel: [f64; 3] = std::array::from_fn(|i| prev.vel[i] as f64 - x[i]);
+            let u = turn(s.tick, rel, -1.0);
+            for i in 0..3 {
+                assert!((e.vel[i] as f64 - u[i]).abs() <= bound, "entry [{i}]: {} vs {}", e.vel[i], u[i]);
+            }
+            break;
+        }
+        (before, prev) = (prev, e);
+        assert!(s.tick < 800_000, "never returned");
+    }
+    assert_eq!(crossings.len(), 2);
+    (crossings[0], crossings[1])
+}

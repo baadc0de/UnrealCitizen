@@ -1394,6 +1394,7 @@ dependencies = [
  "tempfile",
  "uc-conformance",
  "uc-pack",
+ "uc-protocol",
  "uc-rules",
  "uc-world-walk",
  "ucsim",
