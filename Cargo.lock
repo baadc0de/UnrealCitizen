@@ -1394,6 +1394,7 @@ dependencies = [
  "uc-conformance",
  "uc-pack",
  "uc-rules",
+ "uc-world-walk",
  "ucsim",
 ]
 
@@ -1995,12 +1996,14 @@ dependencies = [
 name = "uc-conformance"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "blake3",
  "serde",
  "serde_json",
  "uc-core",
  "uc-pack",
  "uc-rules",
+ "uc-world-walk",
  "ucsim",
 ]
 
@@ -2044,6 +2047,16 @@ dependencies = [
  "uc-core",
  "uc-pack",
  "uc-protocol",
+]
+
+[[package]]
+name = "uc-world-walk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "roxmltree",
+ "uc-pack",
+ "uc-rules",
 ]
 
 [[package]]

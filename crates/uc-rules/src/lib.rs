@@ -16,6 +16,7 @@ pub mod flight;
 pub mod grants;
 pub mod hull;
 pub mod landing;
+pub mod placement;
 pub mod position;
 pub mod quantum;
 pub mod registry;
@@ -26,7 +27,7 @@ pub use command::{Code, Create, Fence, Incarnation, Op, Outcome};
 pub use content::{Content, ContentFrame, Requirements};
 pub use flight::{FlightModel, Reference, Substitute};
 pub use registry::{Entity, Frame, FrameKind, Holder, Kind, Registry, limits};
-pub use world::World;
+pub use world::{GravitySource, World};
 
 use flight::{ANGULAR_MAX, Environment, Kinematics, Linear};
 use uc_core::{

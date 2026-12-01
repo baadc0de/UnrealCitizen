@@ -20,6 +20,14 @@ pub const MAX: i128 = i64::MAX as i128 * PER_MM + (PER_MM - 1);
 
 pub type Exact = [i128; 3];
 
+/// s-units per micrometre.
+pub const PER_UM: i128 = PER_MM / 1000;
+
+/// The exact position of whole micrometres (WP-F3: world placements).
+pub fn from_um(um: [i64; 3]) -> Exact {
+    um.map(|v| i128::from(v) * PER_UM)
+}
+
 /// The exact position of whole millimetres.
 pub fn from_mm(mm: [i64; 3]) -> Exact {
     mm.map(|v| i128::from(v) * PER_MM)

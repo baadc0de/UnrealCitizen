@@ -122,7 +122,7 @@ pub const UC_ACTUATION_SIZE_V3_0: u32 = 88;
 pub const UC_CURSOR_SIZE_V3_0: u32 = 32;
 pub const UC_CONFIG_SIZE_V3_0: u32 = 128;
 /// The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
-pub const UC_CHECKPOINT_MAX_BYTES: u32 = 374_888_728;
+pub const UC_CHECKPOINT_MAX_BYTES: u32 = 376_985_896;
 
 /// Local session identity. Copy the bootstrap table's toy_config before changing mode or seed. Frozen for v3.
 #[repr(C)]

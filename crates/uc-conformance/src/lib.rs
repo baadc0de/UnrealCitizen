@@ -15,6 +15,7 @@ mod compare;
 pub mod contact;
 pub mod gate;
 pub mod scripts;
+pub mod world;
 pub use compare::compare;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;

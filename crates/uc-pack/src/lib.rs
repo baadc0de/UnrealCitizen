@@ -5,7 +5,9 @@ use anyhow::{Context, Result, bail, ensure};
 use bincode::Options;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub mod flight;
+pub mod world;
 pub use flight::Flight;
+pub use world::World;
 
 pub type Point = [i32; 3];
 pub type Triangle = [Point; 3];
@@ -155,20 +157,23 @@ pub enum Kind {
     Environment,
     /// A ship's typed flight, aerodynamic and quantum records ([`Flight`], WP-F2).
     Flight,
+    /// The route's frames, bodies, landing areas and destinations ([`World`], WP-F3); at most one per bundle.
+    World,
 }
 impl Kind {
-    const ALL: [Kind; 3] = [Kind::Vehicle, Kind::Environment, Kind::Flight];
+    const ALL: [Kind; 4] = [Kind::Vehicle, Kind::Environment, Kind::Flight, Kind::World];
     pub fn code(self) -> u32 {
         match self {
             Kind::Vehicle => 1,
             Kind::Environment => 2,
             Kind::Flight => 3,
+            Kind::World => 4,
         }
     }
     /// The schema this build writes and reads for the kind.
     pub fn schema(self) -> u32 {
         match self {
-            Kind::Vehicle | Kind::Environment | Kind::Flight => 1,
+            Kind::Vehicle | Kind::Environment | Kind::Flight | Kind::World => 1,
         }
     }
     pub fn name(self) -> &'static str {
@@ -176,6 +181,7 @@ impl Kind {
             Kind::Vehicle => "vehicle",
             Kind::Environment => "environment",
             Kind::Flight => "flight",
+            Kind::World => "world",
         }
     }
 }
@@ -185,6 +191,7 @@ pub enum Body {
     Vehicle(Pack),
     Environment(Pack),
     Flight(Flight),
+    World(World),
 }
 impl Body {
     pub fn kind(&self) -> Kind {
@@ -192,13 +199,14 @@ impl Body {
             Body::Vehicle(_) => Kind::Vehicle,
             Body::Environment(_) => Kind::Environment,
             Body::Flight(_) => Kind::Flight,
+            Body::World(_) => Kind::World,
         }
     }
     /// The contact frame of a `vehicle` or `environment` section.
     pub fn contact(&self) -> Option<&Pack> {
         match self {
             Body::Vehicle(p) | Body::Environment(p) => Some(p),
-            Body::Flight(_) => None,
+            Body::Flight(_) | Body::World(_) => None,
         }
     }
 }
@@ -250,6 +258,11 @@ impl Section {
                     .with_context(|| format!("flight section {}", self.id))?;
                 options().serialize(f)?
             }
+            Body::World(w) => {
+                w.validate()
+                    .with_context(|| format!("world section {}", self.id))?;
+                options().serialize(w)?
+            }
         };
         Ok(WireSection {
             kind: kind.code(),
@@ -292,6 +305,14 @@ impl Section {
                     .with_context(|| format!("flight section {}", w.id))?;
                 Body::Flight(flight)
             }
+            Kind::World => {
+                let world: World =
+                    exact(&w.payload).with_context(|| format!("world section {}", w.id))?;
+                world
+                    .validate()
+                    .with_context(|| format!("world section {}", w.id))?;
+                Body::World(world)
+            }
         };
         Ok(Section { id: w.id, body })
     }
@@ -320,6 +341,10 @@ impl Bundle {
                 s.id
             );
         }
+        ensure!(
+            self.sections.iter().filter(|s| s.body.kind() == Kind::World).count() <= 1,
+            "a pack has at most one world section"
+        );
         Ok(())
     }
     /// The v2 wire form: magic, the sections, BLAKE3 over all preceding bytes.
@@ -397,6 +422,7 @@ impl Bundle {
             let content = match &s.body {
                 Body::Vehicle(p) | Body::Environment(p) => p.summary(),
                 Body::Flight(f) => f.summary(),
+                Body::World(w) => w.summary(),
             };
             lines.push(format!(
                 "section={} schema={} id={} section_digest={} {content}",

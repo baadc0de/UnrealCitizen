@@ -303,7 +303,7 @@
 /*
  The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
  */
-#define UC_CHECKPOINT_MAX_BYTES 374888728
+#define UC_CHECKPOINT_MAX_BYTES 376985896
 
 /*
  Opaque. The caller detaches all users before destroy.

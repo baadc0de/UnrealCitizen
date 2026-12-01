@@ -4,7 +4,7 @@
 //! pack's), so corpus ships in it have hull contact (WP-F4 §6). Its digest is the toy pack digest.
 use std::sync::{Arc, OnceLock};
 use uc_pack::{Body, Bundle, Pack};
-use uc_rules::{Content, Requirements, content::environment_frames};
+use uc_rules::{Content, Requirements};
 
 fn fixture(json: &str) -> Pack {
     serde_json::from_str(json).expect("the uc-pack fixtures parse")
@@ -46,9 +46,8 @@ pub fn content() -> Arc<Content> {
     CONTENT
         .get_or_init(|| {
             let (bundle, digest) = Bundle::decode(encoded()).expect("the toy bundle decodes");
-            let frames = environment_frames(&bundle);
             Arc::new(
-                Content::new(bundle, *digest.as_bytes(), &Requirements::rules(), frames)
+                Content::new(bundle, *digest.as_bytes(), &Requirements::rules())
                 .expect("the toy content meets the requirements"),
             )
         })

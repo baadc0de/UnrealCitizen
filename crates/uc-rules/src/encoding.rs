@@ -1,14 +1,16 @@
 //! The registry's canonical encoding (WP-F1 §4; `docs/04-persistent-universe.md` §3): little-endian, every part
 //! prefixed by its byte length, rows in id order. The state hash is BLAKE3 over it; each part also has its own hash
 //! for diagnostics, so a differing witness names the part that differs. Version 2 (WP-F4) adds each entity's
-//! orientation and angular velocity and each ship's pilot, latched demand and actuation summary.
+//! orientation and angular velocity and each ship's pilot, latched demand and actuation summary. Version 3 (WP-F3)
+//! adds each frame row's orientation: a content frame's canonical quaternion, `Quat::IDENTITY` for the root and ship
+//! frames (a ship frame's orientation is its ship's), anything else refused.
 use crate::flight::{Actuation, Demand, Mode, Quat};
 use crate::registry::{Entity, Frame, FrameKind, Holder, Kind, Latched, ModelState, Pilot, Registry, ShipPart, limits};
 use std::collections::BTreeMap;
 use uc_core::ruleset::CodecError;
 use uc_protocol::PersistId;
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const PARTS: [&str; 4] = ["counters", "tombstones", "frames", "entities"];
 
 /// A latched demand's encoding: pilot, epoch, linear, angular, mode, expiry.
@@ -19,7 +21,7 @@ const ACTUATION: usize = 4 + 6 * 4 + 6 * 4;
 pub const ENTITY_ROW_MAX: usize = 8
     + (4 + 4 + 4 + 4 + 8 + 3 * 16 + 3 * 8 + 4 * 4 + 3 * 8)
     + (4 + 8 + 4 + 8 + 8 + 4 + LATCHED + ACTUATION + 4 + 4 + limits::MODEL_STATE_BYTES);
-pub const FRAME_ROW: usize = 4 + 4 + 4 + 8 + 8 + 3 * 16;
+pub const FRAME_ROW: usize = 4 + 4 + 4 + 8 + 8 + 3 * 16 + 4 * 4;
 pub const TOMBSTONE_ROW: usize = 8 + 4;
 /// The registry encoding's byte ceiling under the session limits.
 pub const MAX_BYTES: usize = 4
@@ -180,11 +182,13 @@ pub fn encode<'a>(
     part(&mut out, |o| {
         o.extend((registry.frames.len() as u32).to_le_bytes());
         for (id, frame) in &registry.frames {
-            let (owner, translation) = match frame.kind {
-                FrameKind::Root => (0, [0; 3]),
+            let (owner, translation, orientation) = match frame.kind {
+                FrameKind::Root => (0, [0; 3], Quat::IDENTITY),
                 // A content frame's owner field carries its environment, ordinal + 1 (zero: none).
-                FrameKind::Content { translation, environment } => (environment.map_or(0, |e| u64::from(e) + 1), translation),
-                FrameKind::Ship { owner } => (owner.0, [0; 3]),
+                FrameKind::Content { translation, orientation, environment } => {
+                    (environment.map_or(0, |e| u64::from(e) + 1), translation, orientation)
+                }
+                FrameKind::Ship { owner } => (owner.0, [0; 3], Quat::IDENTITY),
             };
             o.extend(id.to_le_bytes());
             o.extend(frame.parent.to_le_bytes());
@@ -192,6 +196,9 @@ pub fn encode<'a>(
             o.extend(owner.to_le_bytes());
             o.extend(frame.epoch.to_le_bytes());
             for v in translation {
+                o.extend(v.to_le_bytes());
+            }
+            for v in orientation.0 {
                 o.extend(v.to_le_bytes());
             }
         }
@@ -276,13 +283,17 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, CodecError> {
         let owner = f.u64()?;
         let epoch = f.u64()?;
         let translation = [f.i128()?, f.i128()?, f.i128()?];
+        let orientation = Quat([f.i32()?, f.i32()?, f.i32()?, f.i32()?]);
         let kind = match (code, owner, translation) {
-            (0, 0, [0, 0, 0]) => FrameKind::Root,
-            (1, owner, translation) if owner <= u64::from(u32::MAX) + 1 => FrameKind::Content {
-                translation,
-                environment: owner.checked_sub(1).map(|e| e as u32),
-            },
-            (2, owner, [0, 0, 0]) if owner != 0 => FrameKind::Ship {
+            (0, 0, [0, 0, 0]) if orientation == Quat::IDENTITY => FrameKind::Root,
+            (1, owner, translation) if owner <= u64::from(u32::MAX) + 1 && orientation.is_canonical() => {
+                FrameKind::Content {
+                    translation,
+                    orientation,
+                    environment: owner.checked_sub(1).map(|e| e as u32),
+                }
+            }
+            (2, owner, [0, 0, 0]) if owner != 0 && orientation == Quat::IDENTITY => FrameKind::Ship {
                 owner: PersistId(owner),
             },
             _ => return Err(CodecError("malformed frame")),

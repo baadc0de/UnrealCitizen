@@ -43,7 +43,7 @@ fn content(flight: Flight) -> Arc<Content> {
             },
         ],
     };
-    Arc::new(Content::new(bundle, [5; 32], &Requirements::rules(), vec![]).unwrap())
+    Arc::new(Content::new(bundle, [5; 32], &Requirements::rules()).unwrap())
 }
 
 /// A world and its tick: each `step` applies its commands at the next tick, then advances it.
@@ -741,7 +741,7 @@ fn the_substitute_model_runs_the_same_world_and_is_refused_by_the_other() {
         ship: vec![],
         session: vec![],
     };
-    let c = Arc::new(Content::new(bare, [1; 32], &none, vec![]).unwrap());
+    let c = Arc::new(Content::new(bare, [1; 32], &none).unwrap());
     assert!(World::<Reference>::new(c.clone(), UniverseSeed([0; 32])).is_err());
     assert!(World::<Substitute>::new(c, UniverseSeed([0; 32])).is_err());
 }

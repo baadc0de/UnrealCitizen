@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+anyhow.workspace = true
 blake3 = "1.8"
 serde.workspace = true
 serde_json.workspace = true
@@ -11,3 +12,4 @@ uc-core = { path = "../uc-core" }
 ucsim = { path = "../ucsim" }
 uc-rules = { path = "../uc-rules" }
 uc-pack = { path = "../uc-pack" }
+uc-world-walk = { path = "../uc-world-walk" }

@@ -87,6 +87,12 @@ enum Command {
         source: String,
         out: PathBuf,
     },
+    /// Build the route's `world` section (WP-F3) from a route file (`game/Config/World/phase1-route.json`).
+    WorldPack {
+        #[arg(long)]
+        route: PathBuf,
+        out: PathBuf,
+    },
     /// Concatenate simulation packs into one, in argument order; the same (kind, id) twice is refused.
     SimPackMerge {
         out: PathBuf,
@@ -205,6 +211,8 @@ pub(crate) fn main() -> Result<()> {
             })
             .collect::<Result<Vec<_>>>()?;
         let pack = Bundle::merge(parts)?;
+        // The rules' cross-section checks (WP-F3 §6): a world section's environments and landing pads must resolve.
+        scviewer_core::world_pack::check_bundle(&pack)?;
         let (digest, size) = sim_pack::publish(&destination, &cli.cache, &pack)?;
         println!("{}", pack.summary()?);
         println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
@@ -357,6 +365,16 @@ pub(crate) fn main() -> Result<()> {
             let (digest, size) = scviewer_core::sim_pack::publish(&destination, &cli.cache, &pack)?;
             // One line per section, then "<path> <bytes> bytes <digest> sections=<n>" last: the prep step reads the last
             // line's digest (SCPrepareCommandlet PrepareSimPack).
+            println!("{}", pack.summary()?);
+            println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
+        }
+        Command::WorldPack { route, out } => {
+            let destination = scviewer_core::sim_pack::destination(&out, &cli.cache)?;
+            let text = std::fs::read_to_string(&route).with_context(|| format!("reading {}", route.display()))?;
+            let route = scviewer_core::world_pack::Route::parse(&text)?;
+            let pack = scviewer_core::world_pack::export_world(&session, &route)?;
+            let (digest, size) = scviewer_core::sim_pack::publish(&destination, &cli.cache, &pack)?;
+            // As sim-pack: one line per section, then "<path> <bytes> bytes <digest> sections=<n>" last.
             println!("{}", pack.summary()?);
             println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
         }

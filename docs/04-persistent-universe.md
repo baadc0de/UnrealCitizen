@@ -157,8 +157,8 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
   - `UcCursor` and `UcConfig` are frozen for the major.
 - **Resync** delivers a full baseline: the client replaces its view and retires what is absent.
 
-**Registry encoding (the state hash; checkpoint v4).**
-- **Format.** Little-endian. A `u32` encoding version (2, WP-F4), then four parts in this order, each prefixed by its
+**Registry encoding (the state hash; checkpoint v5, magic `UCN1CP05`).**
+- **Format.** Little-endian. A `u32` encoding version (3, WP-F3), then four parts in this order, each prefixed by its
   byte length (`u64`). Rows are in ascending id order.
   1. **Counters:** the mint cursor (`u64`) and the frame allocator (`u32`).
   2. **Tombstones:** a `u32` count, then `(id u64, last generation u32)`.
@@ -166,11 +166,16 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
      - its id, parent and kind (`u32` each: root 0, content 1, ship 2);
      - its owner (`u64`): a ship frame's ship; for a content frame its environment section's ordinal + 1 (up to
        2³²), zero for none (WP-F4 §6, so content that binds a frame otherwise refuses the checkpoint); zero for the root.
-       A session's content frames follow from its bundle: environment section i is content frame i + 1, at the root's
-       origin (`uc_rules::content::environment_frames`), so the pack digest identifies the bindings;
+       A session's content frames follow from its bundle (`uc_rules::content::bundle_frames`), so the pack digest
+       identifies them: its `world` section's frames (world frame k is content frame k + 1, WP-F3 §6), or without one,
+       one per environment section at the root's origin (environment section i is content frame i + 1);
      - its epoch (`u64`);
      - its translation (three `i128`, in s-units; zero for root and ship frames, whose translation is their owner's
-       position).
+       position);
+     - its orientation (four `i32`, `(x, y, z, w)` scaled by 2³⁰, v3): a content frame's canonical quaternion
+       (canonical sign, `|q·q − 2⁶⁰| ≤ 2³⁴`); exactly `Quat::IDENTITY` for the root and ship frames (a ship frame's
+       orientation is its ship's). Any other words are a malformed row. A content link is the rigid transform
+       `p = T + Rq(c)` with F4's quantised matrix; reframes through it are within the error bound of WP-F3 §6.
   4. **Entities:** a `u32` count, then each entity:
      - its id (`u64`), generation, kind (ship 1, body 2), content and frame (`u32` each);
      - its membership epoch (`u64`);
@@ -286,6 +291,17 @@ Values a later work package changes are re-registered here by that package.
 | Demand hold at most 600 ticks (the lease TTL); a demand counts as zero once expired or when its pilot tuple is no longer the ship's (an unpiloted ship brakes to rest) | WP-F4 §3 | Pilot corpus case; handoff stops the old demand at the handoff tick | **adopt** (WP-F4) |
 | Rotating-link bounds: `|r| ≤ 2⁵²` s-units (about 1,250 km) and `|Ω| ≤ 2⁴⁰` w-units in a rotating link; the cross-term coefficient 22,358,085 at 2⁶² (radians per tick of one w-unit) | WP-F4 §2 | A reframe beyond them is denied (`rotating` corpus case); 1 m at 1 °/s gives 0.0174533 m/s | **adopt** (WP-F4) |
 | Declared rules: the boost box (no diagonal cap in boost), carried children (no inertial terms inside a ship frame), the reference model's parameters each a record field or a WP-F2 §3 declared rule | WP-F4 §4 | Data match on the synthetic section (all rows) | **adopt** (WP-F4); the contact clearance (1 mm) is PR 2's |
+| World basis: the environment pack's `K` (Cry (x, y, z) → pack (y, x, z), det −1); quaternions Cry (w, x, y, z) → pack (w, −y, −x, −z) | WP-F3 §1, `scviewer-core/src/world_pack.rs` (new) | Green Glade's rotation witness; the M5 gate (Green Glade's gate pad through the world frame equals the environment writer's, exactly) | established (F2/N6); **adopt** (WP-F3) |
+| World placement width: `i64` micrometres in the pack, parsed exactly from the decimal text (exponents folded, half away from zero once); exact to s-units in the rules | WP-F3 §1–2, `uc-pack/src/world.rs` | M1–M3 to the micrometre in the archive gate; Hurston 1.285 × 10¹⁶ µm out | declared; **adopt** (WP-F3) |
+| Content-frame orientation: F4's `i32` quaternion at 2³⁰, canonical, never normalised on restore; reframe error per WP-F3 §6 (27.9 µm round trip at 10 km; 100 round trips within 2.80 mm) | WP-F3 §6, `uc-rules/src/content.rs` | Exact and 256-bit oracles, round-trip and drift bounds | declared; **adopt** (WP-F3) |
+| Hurston rotation: `fRotationSpeed` as hours per revolution (2.48000002 → 8,928,000 ms); phase 0 µdeg at tick 0 | WP-F3 §5.1; `StarCitizen.exe 4.10.201.48085 sub_1406878d0` (the ALE field's own description) | Degrees per second (a 145 s period) rejected; the runtime epoch was not traced | unit **sourced**; epoch **declared** |
+| Atmospheric pressure unit: atmospheres on the f32 bits (0.8999999761581421 → 91,192 Pa) | WP-F3 §5.2 | Room states use 1.0 for habitable (rules out Pa, kPa); bar is 1.3 % away and indistinguishable | **declared** |
+| Gravity outside grids: zero, by the frame-membership walk (`gravity_source`) | WP-F3 §5.3 | Green Glade's exterior has no grid, L1 inherits a zero vector, star and system have none; the engine's field outside grids is unknown | **declared** |
+| Lorville quantum marker: the city container's pivot | WP-F3 §5.4 | No marker or map reference in any of `lorville.socpak`'s 5,191 members | **declared** |
+| Interior placement links: city ← `lorville_sp_ext` ← gateway -000 ← interior `[Sourced, Sourced, Declared]`; station ← gateway `_005` ← interior `[Sourced, Declared]`; the join is the declared identity | WP-F3 §4 and amendments | No join transform exists in the gateway class, interior record or instance manifests | sourced placements, **declared** join; **owner question**: which gateway (Lorville has three XL top gateways, Green Glade six size-5 ones; pinned in the route pending the choice) |
+| Terrain projection and scale: N7's containing-texel projection; raw ALE `fNegativeOffsetWorld` and `fScaleH` | WP-F3 §3 | N7's controls (PR 2) | declared interpretation (inferred by N7); **pending** WP-F3 PR 2 |
+| Body gravity and decay units: m/s² and m on the raw ALE text (decay *starts* at that altitude, `sub_140639170`) | WP-F3 §2, amendments | N7: inferred | raw **sourced**; interpretation **declared** until verified |
+| Frame kinds: `StarMapObjectType` record GUID → kind (Star, Planet → body, LandingZone → city); L1 a lagrange point and Green Glade a station by the route | WP-F3 §2, `game/Config/World/phase1-route.json` | A mapped type contradicting the route is an extraction error | star, Hurston, Lorville **sourced**; L1, Green Glade **declared** |
 
 N5a reserves zero for a vacant holder, root frame, absent secondary fence and an unseen resource epoch. An
 actor starts walking at pose epoch one. Both fences advance by one per ownership or membership transition.
