@@ -327,23 +327,76 @@ fn bodies_outside_the_bounds_are_refused_at_session_creation() {
 }
 
 #[test]
-fn the_grid_gravity_bound_fits_sixteen_rotated_links() {
-    // A grid of exactly 2³⁰ on every axis is admitted; its vector rotated down to a sixteen-deep ship fits i64.
-    let mut frames = route();
-    let g = [1 << 30, -(1 << 30), 1 << 30];
-    frames[4].grid.as_mut().unwrap().gravity_um_s2 = g;
-    let mut s = Sim::<Reference>::on(admitted(&frames));
-    let mut frame = HANGAR;
-    // The hangar is at depth 5 (system, star, Hurston, city, hangar): ships to depth 16.
-    for id in 1..=11u64 {
-        assert_eq!(s.now(ship(id, frame, [0; 3], raw([1.0, 2.0, 3.0], 37.0 * id as f64))), Code::Applied, "{id}");
+fn gravity_from_the_shallowest_frame_reaches_the_deepest_frame_link_by_link() {
+    // Code review r5: the source is the shallowest content frame (the system, depth 1, a grid of exactly 2³⁰ on every
+    // axis); three rotated content frames (depths 2–4) and twelve rotated ships (their frames at depths 5–16) lie below;
+    // a body entity in the deepest legal frame (depth 16) is sampled. Its gravity is the authored vector rotated down all
+    // fifteen links: bit-identical to the oracle applied link by link (a quantised matrix re-derived from each
+    // quaternion's words), and within the chain bound of the exact rotations.
+    let g = [1i64 << 30, -(1 << 30), 1 << 30];
+    let q = |c: [f64; 4]| Quat::normalise(c).unwrap().0;
+    let frames = vec![
+        F::hangar(0, [0; 3], g),
+        F::at(0, [1_000, -2_000, 3_000]).turned(q([0.43397915, -0.17366207, -0.61993325, 0.63022727])),
+        F::at(1, [-5_000, 7_000, 0]).turned(q([0.15411597, -0.12298997, 0.18156298, 0.96340883])),
+        F::at(2, [0, 0, -11_000]).turned(q([0.0, 0.0, -0.38268477, 0.92387897])),
+    ];
+    let c = admitted(&frames);
+    let mut s = Sim::<Reference>::on(c.clone());
+    let mut frame = 4;
+    let mut links: Vec<Quat> = (2..=4).map(|f| c.frame(f).unwrap().orientation).collect();
+    for id in 1..=12u64 {
+        let axis = [1.0 + id as f64, 2.0 - id as f64, 3.0];
+        assert_eq!(s.now(ship(id, frame, [0; 3], raw(axis, 29.0 * id as f64))), Code::Applied, "{id}");
+        links.push(s.e(id).orientation);
         frame = s.e(id).ship.as_ref().unwrap().frame;
     }
-    assert_eq!(s.now(ship(12, frame, [0; 3], [0; 4])), Code::Denied, "the depth limit");
-    let deepest = s.env(11).gravity;
-    let norm = deepest.iter().map(|&c| (c as f64).powi(2)).sum::<f64>().sqrt();
-    assert!((norm - 3f64.sqrt() * (1u64 << 30) as f64).abs() < 64.0, "{deepest:?}");
-    assert!(deepest.iter().all(|c| c.unsigned_abs() < 1 << 31));
+    assert_eq!(s.now(ship(13, frame, [0; 3], [0; 4])), Code::Denied, "depth 16: no ship frame below");
+    assert_eq!(s.now(body(14, frame, [0; 3])), Code::Applied, "a body entity in the deepest frame");
+    assert_eq!(links.len(), 15);
+    assert_eq!(s.w.gravity_source(frame, s.e(14).pos, s.tick), GravitySource::Grid { frame: 1, gravity_um_s2: g });
+    let got = s.env(14).gravity;
+    // The oracle, link by link from the source down.
+    let oracle = links.iter().fold(g, |v, &q| oracle_rotate_t(q, v));
+    assert_eq!(got, oracle);
+    // The exact rotations in binary64, and the chain bound: each link's quantised matrix (spectral norm at most
+    // 1 + 3 · 2⁻³¹) adds at most 3 · 2⁻³¹ |g| + √3/2.
+    let mut want = g.map(|v| v as f64);
+    let mut bound = 0.0;
+    for &q in &links {
+        let r = acceptance::rot(q);
+        want = std::array::from_fn(|j| (0..3).map(|i| r[i][j] * want[i]).sum());
+        let norm = want.iter().map(|v| v * v).sum::<f64>().sqrt();
+        bound = bound * (1.0 + 3.0 * 2f64.powi(-31)) + 3.0 * 2f64.powi(-31) * norm + 3f64.sqrt() / 2.0;
+    }
+    let err = (0..3).map(|i| (got[i] as f64 - want[i]).powi(2)).sum::<f64>().sqrt();
+    assert!(err <= bound + 1e-6, "{got:?} vs {want:?}: {err} > {bound}");
+    assert!(got.iter().all(|c| c.unsigned_abs() < 1 << 31));
+}
+
+#[test]
+fn the_grid_gravity_bound_fits_sixteen_rotated_links() {
+    // The brief's arithmetic bound (WP-F5 §3.1, "Authored grid gravity is bounded"): a vector of components up to 2³⁰ in
+    // magnitude, rotated down sixteen quantised matrices, stays within (1 + 3 · 2⁻³¹)¹⁶ √3 · 2³⁰ + 16 · √3/2 in norm,
+    // so below 2³¹ per component. Every sign pattern of the corner vector, through sixteen-link chains of varied
+    // rotations (row 6's `rotate_t`, as the walk applies it).
+    let limit = 3f64.sqrt() * (1u64 << 30) as f64 * (1.0 + 3.0 * 2f64.powi(-31)).powi(16) + 16.0 * 3f64.sqrt() / 2.0;
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+    };
+    for chain in 0..64 {
+        let links: Vec<Quat> =
+            (0..16).map(|_| Quat::from_raw(raw([next(), next(), next() + 1e-3], 360.0 * next())).unwrap()).collect();
+        for signs in 0..8 {
+            let g: [i64; 3] = std::array::from_fn(|i| if signs >> i & 1 == 1 { -(1 << 30) } else { 1 << 30 });
+            let v = links.iter().fold(g.map(i128::from), |v, q| q.matrix().rotate_t(v));
+            let norm = v.iter().map(|&c| (c as f64).powi(2)).sum::<f64>().sqrt();
+            assert!(norm <= limit, "chain {chain}, signs {signs}: {v:?}");
+            assert!(v.iter().all(|c| c.unsigned_abs() < 1 << 31), "chain {chain}: {v:?}");
+        }
+    }
 }
 
 #[test]
@@ -425,6 +478,29 @@ fn atmosphere_admission_follows_its_table() {
     // Zero pressure with a positive height is an airless body: admitted.
     let airless = with(&|b| set_p(b, 0)).unwrap();
     assert!(airless.body(HURSTON).unwrap().atmosphere.is_none());
+    // Code review r5: sampled, off-centre inside the atmosphere height (1,032 km from the centre, in the body frame),
+    // and riding in a ship that moves at 100 m/s there (where air would be wind). The airless body gives the vacuum:
+    // no atmosphere, density and wind 0, with its gravity; the same points with air are in the atmosphere, the rider
+    // in wind.
+    let at = |c: Arc<Content>| {
+        let mut s = Sim::<Reference>::on(c);
+        let p = [600_000_000, 800_000_000, 255_000_000];
+        assert_eq!(s.now(body(1, HURSTON, p)), Code::Applied);
+        assert_eq!(s.now(create(2, Kind::Ship, HURSTON, p, [0, 100_000, 0], [0, 0, 0, 1 << 30])), Code::Applied);
+        let cabin = s.e(2).ship.as_ref().unwrap().frame;
+        assert_eq!(s.now(body(3, cabin, [0; 3])), Code::Applied);
+        assert!(matches!(s.w.gravity_source(HURSTON, s.e(1).pos, s.tick), GravitySource::Body { frame: HURSTON, .. }));
+        (s.env(1), s.env(3))
+    };
+    for e in <[Environment; 2]>::from(at(airless.clone())) {
+        assert!(!e.in_atmosphere, "{e:?}");
+        assert_eq!((e.density, e.wind), (0, [0; 3]));
+        assert_ne!(e.gravity, [0; 3]);
+    }
+    let (air, rider) = at(admitted(&route()));
+    assert!(air.in_atmosphere && rider.in_atmosphere);
+    assert_ne!(rider.wind, [0; 3], "the same ride with air is in wind");
+    assert_eq!(air.gravity, at(airless.clone()).0.gravity);
     // T_base at 1 K admitted, the float just below refused.
     let set_t = |b: &mut uc_pack::world::Body, v: f32| {
         let t = b.base_temperature.as_mut().unwrap();

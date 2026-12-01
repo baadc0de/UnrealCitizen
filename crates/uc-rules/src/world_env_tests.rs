@@ -155,10 +155,10 @@ fn a_body_fixed_point_follows_the_rotation_in_the_star_frame() {
         // one-link bound for the quantised matrix of the stored quaternion, 3 · 2⁻³¹ |d| + √3/2. Together
         // 11 · 2⁻³¹ |d| + √3/2, plus f64's own error at these magnitudes.
         let bound = 11.0 * 2f64.powi(-31) * norm + 3f64.sqrt() / 2.0 + 1e-15 * norm;
-        for i in 0..3 {
-            let got = (star[i] - c[i]) as f64;
-            assert!((got - want[i]).abs() <= bound, "tick {tick} [{i}]: {got} vs {}", want[i]);
-        }
+        // The Euclidean norm of the error, which the bound is (code review r5), not each coordinate on its own.
+        let got: [f64; 3] = std::array::from_fn(|i| (star[i] - c[i]) as f64);
+        let err = (0..3).map(|i| (got[i] - want[i]).powi(2)).sum::<f64>().sqrt();
+        assert!(err <= bound, "tick {tick}: |{got:?} − {want:?}| = {err} > {bound}");
         if tick % 535_680 == 0 {
             assert_eq!(star, w.carry(still(p, [0; 3]), HURSTON, STAR, &w.spins(0)).unwrap().pos);
         }

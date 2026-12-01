@@ -412,4 +412,31 @@ mod crossing_witnesses {
             assert_eq!(timeline(rows, 1)[3..6], [(3, 1), (2, 2), (2, 2)]);
         }
     }
+
+    /// WP-F5 §8 (code review r5): `body-spin`'s ship flies across its reframes. Under both models it leaves the city
+    /// for the star at tick 5, stage 6 brings it into the body at q(5), and it returns to the city at tick 8; its motion
+    /// differs between the models from the reframe on, so the case is flight-dependent.
+    #[test]
+    fn the_body_spin_ship_steps_its_flight_model_across_the_reframes() {
+        let (reference, substitute) = (expected(), expected_substitute());
+        let (a, b) = (&reference["body-spin"], &substitute["body-spin"]);
+        for rows in [a, b] {
+            let frames: Vec<u32> = timeline(rows, 4).iter().map(|&(f, _)| f).collect();
+            assert_eq!(frames[..9], [4, 4, 4, 4, 3, 3, 3, 4, 4]);
+            let epochs: Vec<u64> = timeline(rows, 4).iter().map(|&(_, m)| m).collect();
+            assert_eq!(epochs[..9], [1, 1, 1, 1, 3, 3, 3, 4, 4], "two reframes and one entry");
+        }
+        let motion = |rows: &[Tick], t: usize| {
+            let e = rows[t].entities.iter().find(|e| e.entity.0 == 4).unwrap();
+            (e.s_um3600, e.vel_v, e.orientation, e.ang_w)
+        };
+        // Before the reframe the two models agree on this straight demand; from the reframe on (rotated into the body
+        // frame, then the city's) they differ every tick.
+        for t in 0..4 {
+            assert_eq!(motion(a, t), motion(b, t), "tick {}", t + 1);
+        }
+        for t in 4..30 {
+            assert_ne!(motion(a, t), motion(b, t), "tick {}", t + 1);
+        }
+    }
 }

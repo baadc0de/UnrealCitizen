@@ -222,7 +222,8 @@ pub(crate) fn decode<M: FlightModel>(old: &Host<M>, bytes: &[u8], now: u64) -> R
             _ => return Err(UC_INVALID),
         }
     }
-    let mut host = Host::with_world(config, world, old.cursor.epoch);
+    // Published once, at the restored tick (WP-F5 row F5-6; code review r5).
+    let mut host = Host::unpublished(config, world, old.cursor.epoch);
     host.tick = tick;
     host.watermark = watermark;
     host.lanes = lanes;
@@ -259,6 +260,55 @@ mod tests {
         assert_eq!(h.admit(c, 0).code, UC_ACCEPTED);
         h.step(0).unwrap();
         h
+    }
+
+    /// The world toy with a second spinning body: the body fixture's body copied 10,000 km along −X in the star frame.
+    fn two_bodies() -> std::sync::Arc<uc_rules::Content> {
+        let mut w: serde_json::Value = serde_json::from_str(include_str!("../../uc-pack/fixtures/body.json")).unwrap();
+        let mut moon = w["frames"][2].clone();
+        moon["path"][2]["name"] = "moon".into();
+        moon["grid"]["id"] = "moon-grid".into();
+        moon["translation_um"][0] = (moon["translation_um"][0].as_i64().unwrap() - 10_000_000_000_000).into();
+        let frame = w["frames"].as_array().unwrap().len();
+        w["frames"].as_array_mut().unwrap().push(moon);
+        let mut body = w["bodies"][0].clone();
+        body["frame"] = frame.into();
+        w["bodies"].as_array_mut().unwrap().push(body);
+        let world = uc_pack::Body::World(serde_json::from_value(w).unwrap());
+        let bundle = uc_pack::Bundle::merge([toy::bundle(), uc_pack::Bundle::single("body-route", world)]).unwrap();
+        toy::checked(&bundle.encode().unwrap())
+    }
+
+    /// Code review r5 (WP-F5 row F5-6): a fresh host's publication, a restored host's publication and the steps after
+    /// each evaluate every spinning body exactly once per label: the published label is pinned before its frames are
+    /// read, the next step reuses it, and a restore publishes only at the restored tick.
+    #[test]
+    fn publications_evaluate_each_spinning_body_once_per_label() {
+        let content = two_bodies();
+        let bodies = content.spinning().count() as u64;
+        assert_eq!(bodies, 2);
+        let mut h: Host = Host::new(UcConfig::toy(), content.clone(), 1).unwrap();
+        assert_eq!(h.world.spin_evaluations(), bodies, "creation publishes label 0");
+        // A body entity in the first spinning body's frame, 1,050 km above its centre: stage 2 samples it.
+        let mut c = UcCommand::new(UC_CREATE, 7);
+        c.header.source_seq = 1;
+        c.header.request_id = 1;
+        c.header.target_tick = 1;
+        c.payload.raw = crate::host::create_words(UC_KIND_BODY, 3, 0, [0, 0, 1_050_000_000], [0; 3]);
+        assert_eq!(h.admit(c, 0).code, UC_ACCEPTED);
+        for t in 1..=3 {
+            h.step(0).unwrap();
+            assert_eq!(h.world.spin_evaluations(), bodies * (t + 1), "label {t} once; label {} reused", t - 1);
+        }
+        assert_eq!(h.world.entities()[&uc_protocol::PersistId(7)].frame, 3);
+        let fresh: Host = Host::new(UcConfig::toy(), content, 2).unwrap();
+        let mut r = decode(&fresh, &encode(&h), 0).unwrap();
+        assert_eq!(r.world.spin_evaluations(), bodies, "a restore publishes label 3 only");
+        assert_eq!(r.latest().header.tick, 3);
+        r.step(0).unwrap();
+        assert_eq!(r.world.spin_evaluations(), 2 * bodies, "label 4 once; label 3 reused");
+        h.step(0).unwrap();
+        assert_eq!((r.latest().header.state_hash, &r.latest().frames), (h.latest().header.state_hash, &h.latest().frames));
     }
 
     /// A lane receipt that is not terminal, or breaks the result invariants, is refused, and nothing is installed.

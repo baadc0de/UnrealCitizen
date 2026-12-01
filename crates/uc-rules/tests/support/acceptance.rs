@@ -313,23 +313,63 @@ pub fn does_not_hold<M: FlightModel>(c: Arc<Content>, ship: &Ship, ticks: u64) -
     v
 }
 
-/// For a point `pos` fixed in a spinning body frame, its position in the body's parent at label `tick` derived from the
-/// published orientation (the quantised matrix of q(tick), exactly as a link applies it) against the analytic spin
-/// `R_epoch R_z(−θ)` in binary64: within `11 · 2⁻³¹ |d| + √3/2` (WP-F5 §2.4: the stored q(t) is within 2⁻²⁸ rad of the
-/// analytic rotation, two normalisations of 2⁻²⁹ each, plus F3 §6's one-link bound). A frame that does not spin is
-/// skipped.
+/// A point `pos` of content frame `frame` at label `tick`, carried by the rules ([`uc_rules::World::carry_position`])
+/// through every content frame up to the parent of the outermost spinning body on its chain (for a hangar: city, then
+/// the body, into the star frame), against an independent analytic composition in binary64: each spinning link's
+/// `R_epoch R_z(−θ)` and each other link's exact rotation of its stored quaternion, with the translations between.
+/// Compared relative to that body's centre, the Euclidean error is within the chain bound (code review r5):
+/// - a spinning link, `11 · 2⁻³¹ |d| + √3/2` (WP-F5 §2.4: the stored q(t) within 2⁻²⁸ rad of the analytic rotation, then
+///   F3 §6's one-link bound for its quantised matrix);
+/// - a rotated static link, F3 §6's `3 · 2⁻³¹ |d| + √3/2`; an unrotated one, exact;
+/// - an error already made grows by at most the quantised matrix's norm, `1 + 3 · 2⁻³¹`, through each later link;
+///
+/// with `d` the vector the link rotates, plus binary64's own error (`10⁻¹⁵ |d|` per link). A chain without a spinning
+/// body is skipped.
 pub fn spin_trajectory<M: FlightModel>(c: &Content, w: &uc_rules::World<M>, frame: u32, pos: Exact, tick: u64) {
-    let Some(f) = c.frame(frame) else { return };
-    let Some(rule) = f.body.filter(|r| r.period_ms != 0) else { return };
-    let q = w.content_orientation(frame, tick).unwrap();
-    let got = q.matrix().rotate(pos);
-    let d = 60.0 * rule.period_ms as f64;
-    let theta = -2.0 * core::f64::consts::PI * ((1_000 * u128::from(tick)) % (d as u128)) as f64 / d;
-    let rz = [[theta.cos(), -theta.sin(), 0.0], [theta.sin(), theta.cos(), 0.0], [0.0, 0.0, 1.0]];
-    let want = apply(mul(rot(f.orientation), rz), pos.map(|v| v as f64));
-    let norm = pos.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt();
-    let bound = 11.0 * 2f64.powi(-31) * norm + 3f64.sqrt() / 2.0 + 1e-15 * norm;
-    for i in 0..3 {
-        assert!((got[i] as f64 - want[i]).abs() <= bound, "frame {frame} tick {tick} [{i}]: {} vs {}", got[i], want[i]);
+    let mut chain = vec![];
+    let mut outer = None;
+    let mut f = frame;
+    while let Some(cf) = c.frame(f) {
+        if chain.contains(&f) {
+            break;
+        }
+        chain.push(f);
+        if cf.body.is_some_and(|r| r.period_ms != 0) {
+            outer = Some(chain.len());
+        }
+        f = cf.parent;
     }
+    let Some(n) = outer else { return };
+    let body = c.frame(chain[n - 1]).unwrap();
+    let carried = w.carry_position(frame, pos, body.parent, tick).expect("the chain carries the point");
+    let centre = body.translation();
+    let got: [f64; 3] = std::array::from_fn(|i| (carried[i] - centre[i]) as f64);
+    let norm = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let mut want = pos.map(|v| v as f64);
+    let (mut bound, mut slack) = (0.0, 0.0);
+    for (k, &f) in chain[..n].iter().enumerate() {
+        let cf = c.frame(f).unwrap();
+        let d = norm(want);
+        let r = match cf.body.filter(|r| r.period_ms != 0) {
+            Some(rule) => {
+                let p = 60 * u128::from(rule.period_ms as u64);
+                let theta = -2.0 * core::f64::consts::PI * ((1_000 * u128::from(tick)) % p) as f64 / p as f64;
+                let rz = [[theta.cos(), -theta.sin(), 0.0], [theta.sin(), theta.cos(), 0.0], [0.0, 0.0, 1.0]];
+                bound = bound * (1.0 + 3.0 * 2f64.powi(-31)) + 11.0 * 2f64.powi(-31) * d + 3f64.sqrt() / 2.0;
+                mul(rot(cf.orientation), rz)
+            }
+            None if cf.orientation == Quat::IDENTITY => rot(cf.orientation),
+            None => {
+                bound = bound * (1.0 + 3.0 * 2f64.powi(-31)) + 3.0 * 2f64.powi(-31) * d + 3f64.sqrt() / 2.0;
+                rot(cf.orientation)
+            }
+        };
+        slack += 1e-15 * d;
+        let turned = apply(r, want);
+        // The outermost body's own translation is the centre the comparison is relative to.
+        let t = if k + 1 == n { [0; 3] } else { cf.translation() };
+        want = std::array::from_fn(|i| t[i] as f64 + turned[i]);
+    }
+    let err = norm(std::array::from_fn(|i| got[i] - want[i]));
+    assert!(err <= bound + slack, "frame {frame} tick {tick}: |{got:?} − {want:?}| = {err} > {bound} + {slack}");
 }

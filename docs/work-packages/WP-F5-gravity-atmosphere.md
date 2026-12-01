@@ -118,7 +118,9 @@ client's sense (§2.2). This one form is used everywhere below, in the register 
   §6 proves it identical on both targets.
   The simulation keeps the two labels a tick uses (`k − 1` and `k`) and only it replaces them; a query for any other
   label (`content_orientation`, `environment`, `gravity_source`) is evaluated without entering that cache, so it never
-  costs the simulation a second evaluation.
+  costs the simulation a second evaluation. A host pins the label it publishes before reading its frames, so a fresh or
+  restored session's first publication evaluates each body once and the next step reuses it; a restore publishes only
+  at the restored tick (code review r5).
 - **A body with period zero** (raw exactly zero, F3 §2) does not spin: `q(t) = q_epoch`, a static link as today.
 
 Because `q(t)` depends only on content and the tick, a body's spin adds nothing to the state, the checkpoint or the
@@ -1286,7 +1288,10 @@ deterministic.
   - `q(t + 535,680) = q(t)` exactly at random ticks; for a synthetic 19,836,001 ms period, after 59,508,003 ticks.
 - **A body-fixed entity stays fixed.** A Golem holding in the Lorville hangar frame (grid gravity), and a body entity at
   rest in Hurston's frame, for 36,000 ticks: the frame-local pose is bit-identical and the velocity exactly zero. Their
-  star-frame position, derived through the chain at each tick, follows the rotation within the bound.
+  star-frame position, carried by the rules through the chain at each tick (the hangar through the city and Hurston),
+  is within the chain bound, in Euclidean norm, of an independent analytic composition: per spinning link
+  `11 · 2⁻³¹ |d| + √3/2` (§2.4), per rotated static link `3 · 2⁻³¹ |d| + √3/2`, an earlier error grown by at most
+  `1 + 3 · 2⁻³¹` per later link (code review r5).
 - **Hover within the lattice.**
   - The Golem, C2 and Gladius level above Lorville (body +Z along the local radial; body source), on Hurston's axis,
     in the city frame and in both hangars (grid source) hold every tick for 36,000 ticks, with zero velocity and each
@@ -1414,6 +1419,9 @@ deterministic.
 - **Admission.** A body grid above 2⁴⁸ µm (spinning or not), a body grid that is a box or `WholeFrame`, overlapping
   sibling body grids, an out-of-range period and an authored grid gravity component of 2³⁰ + 1 µm/s² are each refused
   at session creation; a grid component of exactly 2³⁰ is admitted, and its vector rotated down 16 links fits `i64`.
+  (Code review r5: sourced on the system frame and sampled by a body entity in a depth-16 frame, fifteen links down,
+  bit-identical to a per-link oracle; the sixteen-link arithmetic bound on its own, every sign pattern through varied
+  chains.)
   **A zero-period body** (review r3, finding 2) is admitted as a static body: its frame's orientation is `q_epoch` at
   every tick, it has no `Ω` (its link has no cross term and no `D_b` condition), and its crossings, gravity and
   atmosphere behave as a spinning body's at `θ = 0`. A moon whose grid with its exit band reaches one µm beyond its planet's grid
@@ -1424,7 +1432,9 @@ deterministic.
   static words; `UC_CAP_ENVIRONMENT` is set. The game builds, and its corpus run equals `uc-bot`.
 - **Seam.** The hover and crossing cases run with the substitute model.
 - **Corpus.**
-  - New flight-dependent cases per model: `hover-body`, `hover-grid`, `body-spin` and `grid-crossing`.
+  - New flight-dependent cases per model: `hover-body`, `hover-grid`, `body-spin` and `grid-crossing`. `body-spin`
+    flies a ship across its command reframes (code review r5), so its goldens differ between the models from the
+    reframe on.
   - The model-independent `crossing`, on a synthetic world fixture (a body with a grid, a city, a hangar) committed in
     `uc-pack`'s fixtures.
   - `scripts/check_determinism.ps1` equal on both targets.

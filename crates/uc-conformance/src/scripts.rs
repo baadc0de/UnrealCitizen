@@ -424,13 +424,20 @@ pub fn scripts() -> Vec<Script> {
 
     // The spinning frame (WP-F5 §2.1, §2.4): body entities at rest on the equator and in the city keep their local pose;
     // one in the star frame inside the sphere enters at tick 1; a command reframe to the star at tick 5 reads q(4), and
-    // stage 6 brings it back at q(5); at tick 8 it returns to the city.
+    // stage 6 brings it back at q(5); at tick 8 it returns to the city. Code review r5: a ship 10 m above the city flies
+    // along its +Y at full maximum-mode demand from tick 2 and takes the same reframes, so its flight model steps before,
+    // across and after them (flight-dependent: the two models' goldens differ).
     let mut s = Script::on_world("body-spin", 30, Some(15));
     s.at(1, 1, body(BODY, [PIVOT, 0, 0], STILL));
     s.at(1, 2, body(CITY, [5_000, 0, 0], STILL));
     s.at(1, 3, body(STAR, [C + PIVOT, 0, 0], STILL));
     s.at(5, 2, Action::Reframe(STAR));
     s.at(8, 2, Action::Reframe(CITY));
+    s.at(1, 4, ship(CITY, [0, 0, 10_000], STILL));
+    s.at(2, 4, Action::Pilot(9, 1));
+    s.at(2, 4, demand(9, 1, [0, FULL, 0], [0; 3], UC_MODE_MAXIMUM, 600));
+    s.at(5, 4, Action::Reframe(STAR));
+    s.at(8, 4, Action::Reframe(CITY));
     out.push(s);
 
     // A flown exit and entry at the grid's edge (flight-dependent): a ship 5 m inside the sphere flies out at full

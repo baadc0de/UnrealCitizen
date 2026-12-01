@@ -610,6 +610,14 @@ impl<M: FlightModel> World<M> {
         s
     }
 
+    /// Pin the label of the state a host publishes (WP-F5 §2.6): the simulation's current label, which the next
+    /// tick's stages 1 and 2 read. A host calls it once before its publication reads each frame's
+    /// [`World::content_orientation`], so a fresh or restored world evaluates each spinning body once for that label
+    /// and the next step reuses it (code review r5).
+    pub fn pin_label(&self, tick: u64) {
+        self.spins(tick);
+    }
+
     /// The links for a public query at any label (`content_orientation`, `environment`, `gravity_source`): a pinned
     /// simulation label is shared; any other label is evaluated without entering the cache, so a query never evicts
     /// the simulation's labels (code review r4).
@@ -731,6 +739,14 @@ impl<M: FlightModel> World<M> {
     /// Which gravity source governs a point of `frame` in the state labelled `tick` (WP-F3 §5.3, WP-F5 §3.1).
     pub fn gravity_source(&self, frame: u32, pos: Exact, tick: u64) -> GravitySource {
         self.walk(frame, pos, &self.queried_spins(tick)).source
+    }
+
+    /// A point of `frame` carried link by link into frame `to` in the state labelled `tick`, exactly as a reframe
+    /// carries an entity at rest there (WP-F1, WP-F5 §2.4); `None` where a link refuses it. For F7's rules, the bots and
+    /// the star-frame trajectory checks (code review r5).
+    pub fn carry_position(&self, frame: u32, pos: Exact, to: u32, tick: u64) -> Option<Exact> {
+        let m = Motion { pos, vel: [0; 3], q: Quat::IDENTITY, w: [0; 3] };
+        self.carry(m, frame, to, &self.queried_spins(tick)).map(|m| m.pos)
     }
 
     /// The environment sample of `entity` in the state labelled `tick` (WP-F5 §3.1): what stage 2 hands its flight

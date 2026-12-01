@@ -14,7 +14,7 @@ fn fixture(json: &str) -> Pack {
     serde_json::from_str(json).expect("the uc-pack fixtures parse")
 }
 
-fn bundle() -> Bundle {
+pub(crate) fn bundle() -> Bundle {
     Bundle::merge([
         Bundle::single("vehicle", Body::Vehicle(fixture(include_str!("../../uc-pack/fixtures/vehicle.json")))),
         Bundle::single(
@@ -60,7 +60,7 @@ pub fn world_digest() -> [u8; 32] {
     digest_of(world_encoded())
 }
 
-fn checked(bytes: &[u8]) -> Arc<Content> {
+pub(crate) fn checked(bytes: &[u8]) -> Arc<Content> {
     let (bundle, digest) = Bundle::decode(bytes).expect("a built-in bundle decodes");
     Arc::new(
         Content::new(bundle, *digest.as_bytes(), &Requirements::rules())
