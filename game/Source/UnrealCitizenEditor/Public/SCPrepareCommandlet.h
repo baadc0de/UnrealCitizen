@@ -1,7 +1,16 @@
 // WP-O1-4: UnrealCitizen's prep step (it replaces game/scripts/cook_ships.py, cook_hangars.py and cook_audio.py).
 //
 //   UnrealEditor-Cmd game/UnrealCitizen.uproject -run=SCPrepare -Scenario=<name> -AllowCommandletRendering -unattended
-//       [-Force]
+//       [-Force] [-SimPackCli=<scviewer.exe>] [-Check]
+//
+// WP-F10 (docs/work-packages/WP-F10-scenario.md §3, §6): every environment of the definition (list order) and every
+// vehicle class (the scenario's, then the placements'), each reused only when its stamp names the resolved archive's
+// build (FUCPrepared::IsLevelBuiltFrom). The archive is resolved once (the path the Rust session opened, the viewer's
+// GetArchivePath, and its build); the pack writer is the repository's scviewer built once (or -SimPackCli), run with
+// --p4k <that archive> for every pack, its BLAKE3 recorded as provenance.writer. Packs (always regenerated) go to
+// Content/SCPacks/<name>/ (env-<i>, vehicle-<i>, with "world" also world and the merged bundle); the record is written
+// as <name>.json.candidate, checked deeply (SCPrepareDeep::Problem, `scviewer scenario-verify` included), then moved over
+// <name>.json. -Check runs that deep check on the published record (it opens the archive and resolves the writer).
 //
 // Reads Config/Scenarios/<name>.json (UCScenario.h), exports its environment and vehicle from the archive (Data.p4k,
 // auto-discovered, through the bridge), imports each into a new level, presents it as the game shows it (the hangar's

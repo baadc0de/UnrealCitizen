@@ -277,9 +277,10 @@ bool FUCScenario::Parse(const FString& Id, const FString& Json, const FString& C
             Error = TEXT("\"environment\" and \"environments\" together (\"environment\" is a one-item list)");
             return false;
         }
-        if (List->Type != EJson::Array || List->AsArray().IsEmpty())
+        // An empty list is no environment, as neither field is (the map's own hangar, or space for a cargo setup).
+        if (List->Type != EJson::Array)
         {
-            Error = TEXT("\"environments\" is no non-empty list of object container paths");
+            Error = TEXT("\"environments\" is no list of object container paths");
             return false;
         }
         for (const TSharedPtr<FJsonValue>& Item : List->AsArray())

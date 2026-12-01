@@ -179,6 +179,18 @@ fn archive_build_id_clears_output_on_error() {
 }
 
 #[test]
+fn archive_path_clears_output_on_error() {
+    let mut value = ptr::dangling_mut();
+    unsafe {
+        assert_eq!(
+            sc_archive_path(ptr::null_mut(), &mut value),
+            sc_status::SC_STATUS_INVALID_ARGUMENT
+        );
+    }
+    assert!(value.is_null());
+}
+
+#[test]
 fn live_cache_stats_recovers_broken_manifest_and_handles_missing_manifest() {
     let Ok(found) = starbreaker_common::discover::find_p4k() else {
         eprintln!("skip: no Data.p4k installed");
@@ -200,6 +212,13 @@ fn live_cache_stats_recovers_broken_manifest_and_handles_missing_manifest() {
             (*h).session.build_id()
         );
         sc_free_string(build_id);
+        let mut archive = ptr::null_mut();
+        assert_eq!(sc_archive_path(h, &mut archive), sc_status::SC_STATUS_OK);
+        assert_eq!(
+            std::path::Path::new(CStr::from_ptr(archive).to_str().unwrap()),
+            (*h).session.p4k_path()
+        );
+        sc_free_string(archive);
         let mut stats = sc_cache_info::default();
         assert_eq!(sc_cache_stats(h, &mut stats), sc_status::SC_STATUS_OK);
         let bytes = stats.bytes;

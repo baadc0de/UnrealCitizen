@@ -141,6 +141,8 @@ public:
     UFUNCTION(BlueprintPure, Category = "SC|Viewer") FString GetCacheDir() const { return CacheDir; }
     /** The open archive's build id (empty before it is open). */
     FString GetArchiveBuildId() const { return ArchiveBuildId; }
+    /** The path of the archive the session opened, auto-discovered or not (empty before it is open). */
+    FString GetArchivePath() const { return OpenedArchivePath; }
     FSCCacheStats GetProcessedCacheStats() const;
     void ConfigureProcessedImport(FSCImportOptions& Options, bool bFolderPackage = false) const;
     bool PrepareGeometryForCapture();
@@ -476,6 +478,7 @@ private:
     FText ArchiveError;
     FString ArchivePath, CacheDir;
     FString ArchiveBuildId;
+    FString OpenedArchivePath; // the open session's archive (ArchivePath is the one asked for; empty: discovered)
     UE::Tasks::TTask<FSCOpenResult> OpenTask;
     double OpenSeconds = 0;
     FSCCacheStats CacheStats;

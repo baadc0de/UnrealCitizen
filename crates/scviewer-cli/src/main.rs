@@ -96,6 +96,15 @@ enum Command {
         terrain: bool,
         out: PathBuf,
     },
+    /// An environment's authored pads (WP-F10 §6 step 7): every LandingArea in every SOC of every mount of the
+    /// socpak's own hierarchy, one line `<mount> <guid> <attached 0|1> [pose=env|mount:<t_um>;<quat>]`; with
+    /// `--pack`, the environment pack checked against them (`FAIL` lines, exit 1). Last line `archive=<build>`.
+    PadSet {
+        socpak: String,
+        /// The environment pack to check (exactly one Pad pose per authored pad, fixed pads at their authored pose).
+        #[arg(long)]
+        pack: Option<PathBuf>,
+    },
     /// Check a prepared scenario record's packs (WP-F10 §4), archive-free: one line per failure, exit 1 on any.
     ScenarioVerify {
         /// The scenario id the record must be for.
@@ -428,6 +437,21 @@ pub(crate) fn main() -> Result<()> {
                 pack.sections.len(),
                 session.build_id()
             );
+        }
+        Command::PadSet { socpak, pack } => {
+            let pads = scviewer_core::pad_set::from_archive(&session, &socpak)?;
+            for pad in &pads {
+                println!("{}", pad.line()?);
+            }
+            if let Some(pack) = pack {
+                let failures = scviewer_core::pad_set::check_file(&pads, &pack)?;
+                for f in &failures {
+                    println!("FAIL {f}");
+                }
+                ensure!(failures.is_empty(), "{} pad check(s) failed for {socpak}", failures.len());
+            }
+            // Last: the build of the archive this run read (prep refuses another).
+            println!("pads={} archive={}", pads.len(), session.build_id());
         }
         Command::SimPackMerge { .. } | Command::ScenarioVerify { .. } => unreachable!(),
         Command::Validate { .. } => unreachable!(),

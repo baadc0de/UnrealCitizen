@@ -587,7 +587,10 @@ bool FUCScenarioV2Test::RunTest(const FString&)
     Refused(TEXT("environments twice, by same_container (case, Data/, backslashes)"),
             V2(FString(), FString::Printf(TEXT("\"%s\", \"%s\", \"objectcontainers\\\\t\\\\a\\\\ENV_A.socpak\""), EnvA, EnvB)));
     Refused(TEXT("environments that are no list"), FString::Printf(TEXT("{\"vehicle\": \"V\", \"environments\": \"%s\"}"), EnvA));
-    Refused(TEXT("an empty environments list"), TEXT("{\"vehicle\": \"V\", \"environments\": []}"));
+    TestTrue(TEXT("an empty environments list: none, as neither field"),
+             FUCScenario::Parse(TEXT("t"), TEXT("{\"vehicle\": \"V\", \"environments\": []}"), FString(), S, Error) && S.Environments.IsEmpty() &&
+                 S.Environment.IsEmpty());
+    Refused(TEXT("start_environment with an empty environments list"), TEXT("{\"vehicle\": \"V\", \"environments\": [], \"start_environment\": 0}"));
     Refused(TEXT("an environment that is no object container"), TEXT("{\"vehicle\": \"V\", \"environments\": [\"out/hangars/x\"]}"));
     Refused(TEXT("an environment that is no string"), TEXT("{\"vehicle\": \"V\", \"environments\": [3]}"));
     Refused(TEXT("start_environment out of range"),
@@ -920,6 +923,19 @@ bool FUCPrepared35Test::RunTest(const FString&)
         X = Single;
         X.Environments[0].Pack = FUCPrepared::EnvironmentPackPath(TEXT("v2"), 0);
         Refused(TEXT("its pack under another scenario's id"), X);
+    }
+
+    // A definition with no environment (the map's own hangar, or a cargo setup in space): an empty environments list.
+    FUCScenario None;
+    TestTrue(TEXT("a definition with an empty environments list"),
+             FUCScenario::Parse(TEXT("none"), TEXT("{\"vehicle\": \"CRUS_Starlifter_C2\", \"environments\": []}"), FString(), None, Error));
+    {
+        const FUCPrepared Bare = Complete(None, TEXT("none"));
+        FUCPrepared BareBack;
+        TestTrue(TEXT("... its record round-trips with no environment entry: ") + Error,
+                 FUCPrepared::Parse(Bare.ToJson(), BareBack, Error) && BareBack.Environments.IsEmpty() && BareBack.EnvironmentLevel.IsEmpty() &&
+                     BareBack.EnvironmentPackDigest.IsEmpty());
+        TestEqual(TEXT("... and runs"), BareBack.Problem(nullptr, All), FString());
     }
 
     // The record is the requested scenario's (FUCPrepared::Load), even with an identical definition.

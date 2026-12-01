@@ -650,6 +650,12 @@ impl Extractor<'_> {
     }
 }
 
+/// The session's archive as the walk reads it (manifests and SOC chunk texts), for other archive-reading checks
+/// (`pad_set`).
+pub(crate) fn archive_tree(session: &Session) -> impl Tree + '_ {
+    Archive { session, last: RefCell::new(None) }
+}
+
 /// Extract the route's world from a session's archive; with `terrain`, also each route terrain body's elevation map.
 pub fn export_world(session: &Session, route: &Route, terrain: bool) -> Result<uc_pack::Bundle> {
     let src = Archive { session, last: RefCell::new(None) };

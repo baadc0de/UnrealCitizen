@@ -1676,6 +1676,7 @@ bool USCViewerSubsystem::Tick(float)
         OpenSeconds = Result.Seconds;
         ArchiveState = Result.bOK ? ESCArchiveState::Ready : ESCArchiveState::Failed;
         ArchiveBuildId = Result.ArchiveBuildId;
+        OpenedArchivePath = Result.ArchivePath;
         ArchiveError = Result.Error;
         Catalog.Error = Result.bOK ? FString() : Result.Error.ToString(); // nothing will list after a failure: that is the answer
         if (Result.bOK)
