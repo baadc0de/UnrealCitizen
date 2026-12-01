@@ -1,0 +1,129 @@
+{
+  "comment": "WP-F3 route: what the world pack extracts, by identity (paths by entityName or EntityCryGUID, pinned GUIDs, map types by record GUID). The extractor never branches on these names; a path that does not resolve exactly once is an error.",
+  "name": "phase1",
+  "system": "Data/ObjectContainers/PU/system/stanton/stantonsystem.socpak",
+  "kind_types": {
+    "80846bb9-e389-411f-b50f-f65f3b639b1d": "Star",
+    "73efbf7b-a595-49df-b99f-f3fe75558d8a": "Body",
+    "d68b137c-28c4-4c14-8a29-19e83a586b6d": "City"
+  },
+  "frames": [
+    {
+      "path": [
+        { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 }
+      ],
+      "guid": "4a269932-183e-362d-aacc-188e7debbea9",
+      "star_map_record": "34ff378f-faee-47bb-b5fe-f505e665c5ca",
+      "kind": "Star"
+    },
+    {
+      "path": [
+        { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+        { "kind": "Container", "name": "OOC_Stanton_1_Hurston", "occurrence": 0 }
+      ],
+      "guid": "4c557c37-9273-c18e-8f84-cae53ad44d82",
+      "star_map_record": "551af60b-7727-4936-acc7-763d25d7a1de",
+      "kind": "Body"
+    },
+    {
+      "path": [
+        { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+        { "kind": "Container", "name": "OOC_Stanton_1_Hurston", "occurrence": 0 },
+        { "kind": "Container", "name": "ObjectContainer_Lorville_City", "occurrence": 0 }
+      ],
+      "guid": "429326c0-8f4c-fccc-29d7-b9210ce989be",
+      "star_map_record": "f1759f46-e3c0-4dc1-94bc-c94488b58913",
+      "kind": "City"
+    },
+    {
+      "path": [
+        { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+        { "kind": "Container", "name": "OOC_Stanton_1_Hurston", "occurrence": 0 },
+        { "kind": "Container", "name": "ObjectContainer_Lorville_City", "occurrence": 0 },
+        { "kind": "Container", "name": "lorville_sp_ext", "occurrence": 0 },
+        { "kind": "Entity", "name": "4b02b14a-dfae-b58f-c25f-701fde9b74b1", "occurrence": 0 }
+      ],
+      "guid": "4b02b14a-dfae-b58f-c25f-701fde9b74b1",
+      "kind": "Interior",
+      "interior": "6e5b53cb-26d2-4c8e-abcf-d01d673ac6b7",
+      "environment": "Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_xltop_001_lorville.socpak",
+      "note": "gateway pinned pending the owner's choice: Lorville has three XL top gateways (-000, -001, -003), equally valid by the data; -000 is pinned (WP-F3 amendments, owner question)"
+    },
+    {
+      "path": [
+        { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+        { "kind": "Container", "name": "OOC_Stanton1_L1", "occurrence": 0 }
+      ],
+      "guid": "4c1f75f5-55e2-58da-4d5c-8089c8a0f1a4",
+      "star_map_record": "4644d97d-9eb6-4cb5-9f44-ca52872e8aec",
+      "kind": "LagrangePoint"
+    },
+    {
+      "path": [
+        { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+        { "kind": "Container", "name": "OOC_Stanton1_L1", "occurrence": 0 },
+        { "kind": "Container", "name": "LOC_RR_S1_L1", "occurrence": 0 }
+      ],
+      "guid": "4a60b468-368e-a5dd-5290-14a8e1c56da5",
+      "star_map_record": "689ff011-e2e9-4f6e-b5a3-7cea4bbc86c7",
+      "kind": "Station",
+      "environment": "Data/ObjectContainers/PU/loc/mod/stanton/station/ser/reststop_ext/rs_ext_hur-l1.socpak"
+    },
+    {
+      "path": [
+        { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+        { "kind": "Container", "name": "OOC_Stanton1_L1", "occurrence": 0 },
+        { "kind": "Container", "name": "LOC_RR_S1_L1", "occurrence": 0 },
+        { "kind": "Entity", "name": "44f4f4af-5187-b4e5-1803-d07493c99cbe", "occurrence": 0 }
+      ],
+      "guid": "44f4f4af-5187-b4e5-1803-d07493c99cbe",
+      "kind": "Interior",
+      "interior": "9eee0c31-10c5-48bc-a801-92e5b2ee876c",
+      "environment": "Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_lrgfrnt_001_rest_occu.socpak",
+      "note": "gateway pinned pending the owner's choice: Green Glade has six size-5 gateways for its large hangar, equally valid by the data; _005 is pinned, which shares its exact pose with HangarDoor_LargeFront-005 (WP-F3 amendments, owner question)"
+    }
+  ],
+  "landing_areas": [
+    {
+      "frame": [
+        { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+        { "kind": "Container", "name": "OOC_Stanton1_L1", "occurrence": 0 },
+        { "kind": "Container", "name": "LOC_RR_S1_L1", "occurrence": 0 }
+      ],
+      "environment": "Data/ObjectContainers/PU/loc/mod/stanton/station/ser/reststop_ext/rs_ext_hur-l1.socpak",
+      "mount": "interior/0:rs_ext_hur-l1",
+      "guid": "46d590e9-f0bf-7437-7d9d-5db8525235b6"
+    }
+  ],
+  "destinations": [
+    {
+      "frame": [
+        { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+        { "kind": "Container", "name": "OOC_Stanton_1_Hurston", "occurrence": 0 }
+      ],
+      "record": "551af60b-7727-4936-acc7-763d25d7a1de",
+      "marker_provenance": "Sourced",
+      "note": "the body's own map record; the body frame's origin is its centre"
+    },
+    {
+      "frame": [
+        { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+        { "kind": "Container", "name": "OOC_Stanton_1_Hurston", "occurrence": 0 },
+        { "kind": "Container", "name": "ObjectContainer_Lorville_City", "occurrence": 0 }
+      ],
+      "record": "f1759f46-e3c0-4dc1-94bc-c94488b58913",
+      "marker_provenance": "Declared",
+      "note": "declared: the city container's pivot; no QuantumTravelMarker, starMapRecord or StarMapObject reference exists in any of lorville.socpak's members (WP-F3 §5.4)"
+    },
+    {
+      "frame": [
+        { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+        { "kind": "Container", "name": "OOC_Stanton1_L1", "occurrence": 0 },
+        { "kind": "Container", "name": "LOC_RR_S1_L1", "occurrence": 0 }
+      ],
+      "record": "689ff011-e2e9-4f6e-b5a3-7cea4bbc86c7",
+      "marker_provenance": "Sourced",
+      "note": "the station's own map record, placed on the station container's pivot"
+    }
+  ]
+}
