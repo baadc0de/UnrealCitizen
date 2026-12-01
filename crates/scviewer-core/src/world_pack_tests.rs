@@ -803,3 +803,39 @@ fn a_pivot_override_wins_and_is_named() {
     let bad = pivot(r#"<Atmosphere PressureLinearFalloffInterpolation="x"/>"#);
     assert!(pressure_falloff(&src, &bad, "p").is_err());
 }
+
+#[test]
+fn bundle_checks_refuse_the_body_layouts_sessions_refuse() {
+    // WP-F5 §2.4 (code review r4): sim-pack-merge and scenario-verify run `check_bundle`, which must refuse what
+    // `Content::new` refuses: sibling bodies whose exit bands meet, and a nested body that leaves its parent's grid.
+    let base: World = serde_json::from_str(include_str!("../../uc-pack/fixtures/body.json")).unwrap();
+    let body = base.frames[2].clone();
+    let record = base.bodies[0].clone();
+    let with_second = |parent: u32, t: [i64; 3], grid_um: i64| {
+        let mut w = base.clone();
+        let mut f = body.clone();
+        f.path.push(Segment::container("second"));
+        f.parent = Some(parent);
+        f.translation_um = t;
+        if let Some(Extent::Sphere { radius_um }) = f.grid.as_mut().map(|g| &mut g.extent) {
+            *radius_um = grid_um;
+        }
+        w.frames.push(f);
+        let mut b = record.clone();
+        b.frame = w.frames.len() as u32 - 1;
+        b.terrain_radius_um = 10_000_000_000;
+        b.atmosphere_height = Some(Interpreted { si: 10_000_000_000, raw: Some(Raw::Decimal { digits: 10, scale: 0 }), ..b.atmosphere_height.unwrap() });
+        b.gravity_decay_altitude = Interpreted { si: 0, raw: Some(Raw::Decimal { digits: 0, scale: 0 }), ..b.gravity_decay_altitude };
+        w.bodies.push(b);
+        uc_pack::Bundle::single("body-route", uc_pack::Body::World(w))
+    };
+    // Siblings at one centre: each body is valid alone, together they overlap.
+    let siblings = with_second(1, body.translation_um, 50_000_000_000);
+    let e = check_bundle(&siblings).unwrap_err();
+    assert!(format!("{e}").contains("overlapping exit bands"), "{e}");
+    // A moon whose grid leaves its planet's (|c| + r + h > r_P), and one well inside.
+    let outside = with_second(2, [1_990_000_000_000, 0, 0], 50_000_000_000);
+    assert!(format!("{}", check_bundle(&outside).unwrap_err()).contains("leave its parent body"));
+    let inside = with_second(2, [1_000_000_000_000, 0, 0], 50_000_000_000);
+    assert_eq!(check_bundle(&inside).unwrap(), 6);
+}

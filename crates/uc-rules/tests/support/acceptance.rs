@@ -65,6 +65,9 @@ pub fn hold<M: FlightModel>(c: Arc<Content>, ships: &[Ship], bodies: &[Op], tick
             let applied = s.e(ship.id).ship.as_ref().unwrap().actuation.applied;
             assert_eq!(applied[..3], want[..], "ship {} at tick {}", ship.id, s.tick);
         }
+        for &id in &ids {
+            spin_trajectory(&c, &s.w, s.e(id).frame, s.e(id).pos, s.tick);
+        }
     }
     samples
 }
@@ -308,4 +311,25 @@ pub fn does_not_hold<M: FlightModel>(c: Arc<Content>, ship: &Ship, ticks: u64) -
     let v = s.e(ship.id).vel;
     assert_ne!(v, [0; 3], "ship {} cannot bear its gravity, so it moves", ship.id);
     v
+}
+
+/// For a point `pos` fixed in a spinning body frame, its position in the body's parent at label `tick` derived from the
+/// published orientation (the quantised matrix of q(tick), exactly as a link applies it) against the analytic spin
+/// `R_epoch R_z(−θ)` in binary64: within `11 · 2⁻³¹ |d| + √3/2` (WP-F5 §2.4: the stored q(t) is within 2⁻²⁸ rad of the
+/// analytic rotation, two normalisations of 2⁻²⁹ each, plus F3 §6's one-link bound). A frame that does not spin is
+/// skipped.
+pub fn spin_trajectory<M: FlightModel>(c: &Content, w: &uc_rules::World<M>, frame: u32, pos: Exact, tick: u64) {
+    let Some(f) = c.frame(frame) else { return };
+    let Some(rule) = f.body.filter(|r| r.period_ms != 0) else { return };
+    let q = w.content_orientation(frame, tick).unwrap();
+    let got = q.matrix().rotate(pos);
+    let d = 60.0 * rule.period_ms as f64;
+    let theta = -2.0 * core::f64::consts::PI * ((1_000 * u128::from(tick)) % (d as u128)) as f64 / d;
+    let rz = [[theta.cos(), -theta.sin(), 0.0], [theta.sin(), theta.cos(), 0.0], [0.0, 0.0, 1.0]];
+    let want = apply(mul(rot(f.orientation), rz), pos.map(|v| v as f64));
+    let norm = pos.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt();
+    let bound = 11.0 * 2f64.powi(-31) * norm + 3f64.sqrt() / 2.0 + 1e-15 * norm;
+    for i in 0..3 {
+        assert!((got[i] as f64 - want[i]).abs() <= bound, "frame {frame} tick {tick} [{i}]: {} vs {}", got[i], want[i]);
+    }
 }

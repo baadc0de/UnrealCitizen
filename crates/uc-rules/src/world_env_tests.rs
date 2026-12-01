@@ -134,17 +134,27 @@ fn a_body_link_round_trip_stays_within_its_velocity_bound() {
 #[test]
 fn a_body_fixed_point_follows_the_rotation_in_the_star_frame() {
     let w = world();
-    // Lorville's pivot direction, 1,000.866 km out, off the spin axis.
-    let p: Exact = [-752_434_615_701 * 3_600, -328_989_165_269 * 3_600, 572_120_273_853 * 3_600];
     let c = position::from_um(C_UM);
-    for tick in [0u64, 1, 60, 36_000, 133_920, 267_840, 401_760, 535_679, 535_680] {
+    // Lorville's pivot direction, 1,000.866 km out, and the hover test's body entity (1,047 km, mostly along −Y).
+    for p in [
+        [-752_434_615_701i128 * 3_600, -328_989_165_269 * 3_600, 572_120_273_853 * 3_600],
+        position::from_mm([123_456_789, -987_654_321, 345_678_901]),
+    ] {
+    // Tick 30,489 publishes q = (0, 0, −190972477, 1056622457), where the one-link bound alone is exceeded (code review
+    // r4); and every tick of a ten-minute hold.
+    assert_eq!(w.content_orientation(HURSTON, 30_489), Some(Quat([0, 0, -190_972_477, 1_056_622_457])));
+    let ticks = [0u64, 1, 60, 30_489, 36_000, 133_920, 267_840, 401_760, 535_679, 535_680].into_iter().chain(0..36_000);
+    for tick in ticks {
         let star = w.carry(still(p, [0; 3]), HURSTON, STAR, &w.spins(tick)).unwrap().pos;
         let theta = -2.0 * core::f64::consts::PI * ((1_000 * tick) % 535_680_000) as f64 / 535_680_000.0;
         let (co, si) = (theta.cos(), theta.sin());
         let want = [co * p[0] as f64 - si * p[1] as f64, si * p[0] as f64 + co * p[1] as f64, p[2] as f64];
         let norm = p.iter().map(|&x| (x as f64).powi(2)).sum::<f64>().sqrt();
-        // F3 §6's chain bound for one rotated link, plus f64's own error at these magnitudes.
-        let bound = 3.0 * 2f64.powi(-31) * norm + 3f64.sqrt() / 2.0 + 1e-15 * norm;
+        // Against the analytic spin (code review r4; WP-F5 §2.4): the stored q(t) is two normalisations (row 8) from
+        // R_epoch R_z(−θ), each turning the represented rotation by at most 2⁻²⁹ rad, so 2⁻²⁸ rad; then F3 §6's
+        // one-link bound for the quantised matrix of the stored quaternion, 3 · 2⁻³¹ |d| + √3/2. Together
+        // 11 · 2⁻³¹ |d| + √3/2, plus f64's own error at these magnitudes.
+        let bound = 11.0 * 2f64.powi(-31) * norm + 3f64.sqrt() / 2.0 + 1e-15 * norm;
         for i in 0..3 {
             let got = (star[i] - c[i]) as f64;
             assert!((got - want[i]).abs() <= bound, "tick {tick} [{i}]: {got} vs {}", want[i]);
@@ -152,5 +162,29 @@ fn a_body_fixed_point_follows_the_rotation_in_the_star_frame() {
         if tick % 535_680 == 0 {
             assert_eq!(star, w.carry(still(p, [0; 3]), HURSTON, STAR, &w.spins(0)).unwrap().pos);
         }
+    }
+    }
+}
+
+#[test]
+fn an_entry_commits_the_position_its_containment_test_computed() {
+    // Code review r4 (WP-F5 §2.5): an entry carries the candidate its containment test computed, not a recomputed
+    // position. The candidate's position is what the carried motion holds, and the carry is otherwise `Link::down`'s.
+    let w = world();
+    let r = 3_600 * 1_500 * KM as i128;
+    let p = [r * 3 / 5, -r * 4 / 5, 7_000];
+    let v = [11_000_000_000i128, -7_000_000_000, 3_000_000_000];
+    for tick in [0u64, 1, 30_489, 133_920] {
+        let spins = w.spins(tick);
+        let link = w.link(HURSTON, &spins).unwrap();
+        let c = link.down_candidate(p).unwrap();
+        let m = Motion { pos: p, vel: v, q: Quat::IDENTITY, w: [5, -3, 1] };
+        let from = link.down_from(m, c).unwrap();
+        let down = link.down(m).unwrap();
+        assert_eq!(from.pos, c.pos, "tick {tick}: the tested position is the committed one");
+        assert_eq!((from.pos, from.vel, from.q, from.w), (down.pos, down.vel, down.q, down.w), "tick {tick}");
+        // A different candidate is committed as given: nothing recomputes it.
+        let moved = Candidate { pos: [c.pos[0] + 1, c.pos[1], c.pos[2]], ..c };
+        assert_eq!(link.down_from(m, moved).unwrap().pos, moved.pos);
     }
 }

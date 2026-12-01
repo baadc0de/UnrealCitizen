@@ -360,6 +360,9 @@ fn siblings_and_nested_bodies_are_laid_out_exactly() {
         ]
     };
     refused(&pair(0), "sibling exit bands that touch");
+    let frames_of = |f: &[F]| uc_rules::content::bundle_frames(&uc_pack::Bundle::single("route", uc_pack::Body::World(section(f))));
+    assert!(frames_of(&pair(0)).unwrap_err().contains("overlapping exit bands"), "bundle_frames refuses it too");
+    assert!(frames_of(&pair(1)).is_ok());
     admitted(&pair(1));
     // A moon whose grid and band reach one µm beyond its planet's grid is refused; at r_P exactly it is admitted.
     let moon = BodySpec { terrain_um: 50 * KM, grid_um: 200 * KM, period_ms: 0, ..BodySpec::default() };
@@ -373,6 +376,8 @@ fn siblings_and_nested_bodies_are_laid_out_exactly() {
     };
     admitted(&nested(2_000 * KM - 200 * KM - h));
     refused(&nested(2_000 * KM - 200 * KM - h + 1), "a moon one µm beyond its planet's grid");
+    assert!(frames_of(&nested(2_000 * KM - 200 * KM - h + 1)).unwrap_err().contains("leave its parent body"));
+    assert!(frames_of(&nested(2_000 * KM - 200 * KM - h)).is_ok());
     // A zero-period body is static: its orientation is q_epoch at every tick, and it carries no Ω term.
     let c = admitted(&hurston_with(|b| b.period_ms = 0));
     let w = World::<Reference>::new(c.clone(), UniverseSeed([0; 32])).unwrap();
@@ -654,4 +659,93 @@ fn each_spinning_body_is_evaluated_once_per_state_label() {
         assert_eq!(now - last, 2, "tick {}", s.tick);
         last = now;
     }
+    // Code review r4: queries for other labels evaluate (uncached), but never evict the simulation's labels: two
+    // future labels, each query uncached (two queries × two labels × two bodies), then a tick still costs exactly one per body.
+    for future in [s.tick + 5, s.tick + 9] {
+        s.w.content_orientation(HURSTON, future).unwrap();
+        s.w.environment(PersistId(1), future).unwrap();
+    }
+    assert_eq!(s.w.spin_evaluations() - last, 8, "an off-tick query evaluates uncached");
+    let last = s.w.spin_evaluations();
+    let ops = vec![Op::Reframe(s.fence(1), if s.e(1).frame == STAR { HANGAR } else { STAR })];
+    s.step(&ops);
+    for id in 1..=5 {
+        s.env(id);
+    }
+    publish(&s);
+    assert_eq!(s.w.spin_evaluations() - last, 2, "the active labels were not evicted");
+}
+
+#[test]
+fn an_out_of_range_walk_skips_stage_6_that_tick_only() {
+    // Code review r4: a static body translated +1 µm (3,600 s-units) on X; an entity at local position::MAX on X
+    // moving inward 3,600 s-units this tick. Stage 2's walk carries MAX + 3,600 up: out of range, so stage 6 skips the
+    // entity this tick, although its end position (MAX − 3,600, beyond the band) could exit. The next tick's walk is in
+    // range, and the exit commits then.
+    let spec = BodySpec { period_ms: 0, ..BodySpec::default() };
+    let mut s = Sim::<Reference>::on(content(&[F::at(0, [0; 3]), F::at(0, [0; 3]), F::body(1, [1, 0, 0], spec)]));
+    s.now(body(1, 3, [0; 3]));
+    s.place(1, [position::MAX, 0, 0], [-3_600, 0, 0]);
+    assert_eq!(s.env(1), Environment::default(), "the vacuum: the walk leaves the range");
+    s.step(&[]);
+    assert_eq!((s.e(1).frame, s.e(1).membership, s.e(1).pos), (3, 1, [position::MAX - 3_600, 0, 0]), "skipped");
+    s.step(&[]);
+    assert_eq!((s.e(1).frame, s.e(1).membership), (2, 2), "exits on the next tick");
+    assert_eq!(s.e(1).pos, [position::MAX - 3_600 + 3_600 - 3_600, 0, 0]);
+}
+
+/// A model that holds its velocity and rates and records the `Environment` the seam hands it, as its state.
+struct Recorder;
+impl FlightModel for Recorder {
+    const TAG: u32 = 0x5245_4344;
+    type Params = ();
+    type State = Environment;
+    fn required() -> &'static [(uc_pack::Kind, u32)] {
+        &[]
+    }
+    fn params(_: &Content, _: u32) -> Result<(), String> {
+        Ok(())
+    }
+    fn initial(_: &()) -> Environment {
+        Environment::default()
+    }
+    fn encode_state(s: &Environment, out: &mut Vec<u8>) {
+        uc_core::ruleset::CoreCodec::encode(s, out);
+    }
+    fn decode_state(b: &[u8]) -> Result<Environment, uc_core::ruleset::CodecError> {
+        <Environment as uc_core::ruleset::CoreCodec>::decode(b)
+    }
+    fn step(_: &(), _: &Environment, _: &uc_rules::flight::Kinematics, _: &uc_rules::flight::Demand, env: &Environment) -> uc_rules::flight::Step<Environment> {
+        uc_rules::flight::Step { linear: uc_rules::flight::Linear::Hold, dw: [0; 3], state: *env, actuation: Default::default() }
+    }
+    fn capabilities(_: &(), _: &Environment, _: &uc_rules::flight::Kinematics, _: uc_rules::flight::Mode, _: &Environment) -> uc_rules::flight::Capabilities {
+        uc_rules::flight::Capabilities { hover: true, hover_if_turned: true, min_flying_speed: 0 }
+    }
+}
+
+#[test]
+fn the_passenger_receives_the_stage_1_sample_whichever_id_steps_first() {
+    // Code review r4: a carrier 5 km up flying at 100 m/s and turning at 10 °/s moves and turns during the tick; its
+    // passenger, 20 m off its axis, must receive gravity and wind from the carrier's stage-1 pose and motion, whichever
+    // of the two steps first.
+    let c = content(&route());
+    let delivered = |carrier: u64, passenger: u64| {
+        let mut s = Sim::<Recorder>::on(c.clone());
+        s.now(create(carrier, Kind::Ship, HURSTON, [0, 0, R_MM + 5_000_000], [100_000, 0, 0], raw([0.0, 0.0, 1.0], 30.0)));
+        s.edit(|d| d.entities.get_mut(&PersistId(carrier)).unwrap().angular = [0, 0, 600_000_000]);
+        let f = s.e(carrier).ship.as_ref().unwrap().frame;
+        s.now(ship(passenger, f, [20_000, 0, 0], [0; 4]));
+        let before = s.env(passenger);
+        s.step(&[]);
+        let got = Recorder::decode_state(&s.e(passenger).ship.as_ref().unwrap().model.bytes).unwrap();
+        let after = s.env(passenger);
+        (before, got, after)
+    };
+    for (carrier, passenger) in [(1, 2), (2, 1)] {
+        let (before, got, after) = delivered(carrier, passenger);
+        assert!(got.in_atmosphere && got.wind != [0; 3], "{got:?}");
+        assert_eq!(got, before, "the stage-1 sample, carrier {carrier}, passenger {passenger}");
+        assert_ne!((after.gravity, after.wind), (before.gravity, before.wind), "the carrier moved and turned during the tick");
+    }
+    assert_eq!(delivered(1, 2).1, delivered(2, 1).1);
 }

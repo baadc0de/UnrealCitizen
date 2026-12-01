@@ -116,6 +116,9 @@ client's sense (§2.2). This one form is used everywhere below, in the register 
   4. `Quat::compose` with `q_epoch`.
 
   §6 proves it identical on both targets.
+  The simulation keeps the two labels a tick uses (`k − 1` and `k`) and only it replaces them; a query for any other
+  label (`content_orientation`, `environment`, `gravity_source`) is evaluated without entering that cache, so it never
+  costs the simulation a second evaluation.
 - **A body with period zero** (raw exactly zero, F3 §2) does not spin: `q(t) = q_epoch`, a static link as today.
 
 Because `q(t)` depends only on content and the tick, a body's spin adds nothing to the state, the checkpoint or the
@@ -189,6 +192,15 @@ In a frame that moves relative to the body (a ship frame), the air is not at res
 - **Error of a body-link reframe.**
   - Position: F4's recurrence. One direction at 2,000 km is at most `3 · 2⁻³¹ · 7.2 × 10¹⁵ + √3/2` s-units, about
     2.8 mm.
+  - **Against the analytic spin** (code review r4). The bound above is relative to the rotation the stored q(t)
+    represents. The stored q(t) is itself two normalisations (row 8) from `R_epoch R_z(−θ)`: `spin(+Z, −θ)` rounded,
+    then its composition with `q_epoch` rounded. Each rounds the components to 2⁻³¹ (a vector of norm at most 2⁻³⁰),
+    which turns the represented rotation by at most 2⁻²⁹ rad, so q(t) is within 2⁻²⁸ rad of the analytic rotation, and
+    a body-fixed point at `|d|` lies within `(2⁻²⁸ + 3 · 2⁻³¹) |d| + √3/2 = 11 · 2⁻³¹ |d| + √3/2` s-units of its
+    analytic position per spinning link (about 5.1 mm at Hurston's 1,047 km; tick 30,489 is a measured case at
+    5,444,261 s-units, above the one-link 5.3 × 10⁶). The tests compare every tick of a ten-minute hold with this bound.
+    `D_b` (below) keeps the stored-rotation bound: an exit's offset is the rules' own arithmetic through the stored
+    q(t), which the analytic deviation does not enter.
   - Velocity: besides F4's terms, the rounded `omega` (relative 6.6 × 10⁻⁸ for Hurston) and the cross constant (below
     2⁻²⁴). At 2,000 km, where `Ωr` = 1,407.5 m/s, that is about 0.18 mm/s, once per crossing.
   - A unit test evaluates the bound per case.
@@ -1255,7 +1267,7 @@ deterministic.
 | F5-3 | the gravity magnitude `g₀ (R_out − r_c)² ÷ (R_out − r₁)²`, then each component `g · sᵢ ÷ ρ_s` in s-units | stage 2 | half away | below 2¹²⁶ and 2⁹⁰; `|g| ≤ |g₀|` by the clamp |
 | F5-4 | a gravity vector rotated down a link (`rotate_t`) | stage 2, per link | half away (F4 row 6) | `|g| ≤ 2³¹` |
 | F5-5 | a body's Ω in w-units | once per body | half away | `|Ω| ≤ 2⁴⁰` |
-| F5-6 | the spin quaternion | once per body per tick | F4 row 8 | unit scale |
+| F5-6 | the spin quaternion | once per body per tick | F4 row 8, twice (the spin, then its composition with `q_epoch`) | unit scale; within 2⁻²⁸ rad of the analytic `R_epoch R_z(−θ)` (§2.4) |
 | F5-7 | airspeed → mm/s, then the 2²⁴ mm/s cap | stage 3, in atmosphere | half away; the cap truncates (F4 row 4) | |
 | F5-8 | aerodynamic acceleration: lift and drag each converted by the mass and rounded to µm/s² on their own, the drag clamped against the lattice airflow, then summed exactly and saturated (§5.4's order, steps 6–10) | stage 3, in atmosphere | half away, per term | ≤ 2⁴⁰ per component |
 | F5-9 | the U fields' `f32` bits (§5.2) → ppm | once per asset, at session creation in `uc-rules` | half away, from the exact `f32` value | admitted ranges of §5.3 |

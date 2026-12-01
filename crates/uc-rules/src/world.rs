@@ -57,6 +57,14 @@ struct Motion {
     w: [i128; 3],
 }
 
+/// A position carried down a link once (WP-F5 §2.5): its parent-frame offset from the link's origin and the admitted
+/// child position. An entry tests the position for containment and commits that same value.
+#[derive(Clone, Copy, Debug)]
+struct Candidate {
+    d: Exact,
+    pos: Exact,
+}
+
 /// One frame's transform in its parent.
 enum Link {
     Static(Exact),
@@ -155,14 +163,42 @@ impl Link {
         }
     }
 
-    /// A position alone, parent to child: exactly the position [`Link::down`] gives, admitted or `None`.
-    fn down_position(&self, pos: Exact) -> Option<Exact> {
+    /// A position alone, parent to child: exactly the position [`Link::down`] gives, admitted or `None`, with the offset
+    /// from the link's origin it came from. An entry tests it (WP-F5 §2.5) and [`Link::down_from`] commits it.
+    fn down_candidate(&self, pos: Exact) -> Option<Candidate> {
         let d = position::sub(pos, self.origin())?;
         let p = match *self {
             Link::Static(_) => d,
             Link::Rigid { m: r, .. } | Link::Spin { m: r, .. } | Link::Ship { m: r, .. } => r.rotate_t(d),
         };
-        position::in_range(p).then_some(p)
+        position::in_range(p).then_some(Candidate { d, pos: p })
+    }
+
+    /// [`Link::down`] with the position already carried: the candidate's position is the result's, and its offset
+    /// gives the rate term; velocity, orientation and angular rate follow `down`'s formulas and checks.
+    fn down_from(&self, m: Motion, c: Candidate) -> Option<Motion> {
+        match *self {
+            Link::Static(_) => Some(Motion { pos: c.pos, ..m }),
+            Link::Rigid { m: r, q, .. } => Some(Motion {
+                pos: c.pos,
+                vel: r.rotate_t(m.vel),
+                q: q.conjugate().compose(m.q),
+                w: m.w,
+            }),
+            Link::Ship { .. } | Link::Spin { .. } => {
+                let (r, q, v, omega, w) = self.rotating()??;
+                let cross = Self::cross(omega, c.d)?;
+                let rel: [i128; 3] = std::array::from_fn(|i| m.vel[i] - i128::from(v[i]) - cross[i]);
+                let q_child = q.conjugate().compose(m.q);
+                let into_body = q_child.matrix().rotate_t(w.map(i128::from));
+                Some(Motion {
+                    pos: c.pos,
+                    vel: r.rotate_t(rel),
+                    q: q_child,
+                    w: std::array::from_fn(|i| m.w[i] - into_body[i]),
+                })
+            }
+        }
     }
 
     /// A vector carried down this link: rotated by the transposed matrix (row 6, WP-F5 row F5-4), no translation and no
@@ -213,19 +249,9 @@ impl Link {
                     w: m.w,
                 })
             }
-            Link::Ship { .. } | Link::Spin { .. } => {
-                let (r, q, v, omega, w) = self.rotating()??;
+            Link::Ship { m: r, .. } | Link::Spin { m: r, .. } => {
                 let d = position::sub(m.pos, self.origin())?;
-                let cross = Self::cross(omega, d)?;
-                let rel: [i128; 3] = std::array::from_fn(|i| m.vel[i] - i128::from(v[i]) - cross[i]);
-                let q_child = q.conjugate().compose(m.q);
-                let into_body = q_child.matrix().rotate_t(w.map(i128::from));
-                Some(Motion {
-                    pos: r.rotate_t(d),
-                    vel: r.rotate_t(rel),
-                    q: q_child,
-                    w: std::array::from_fn(|i| m.w[i] - into_body[i]),
-                })
+                self.down_from(m, Candidate { d, pos: r.rotate_t(d) })
             }
         }
     }
@@ -262,6 +288,16 @@ fn contains(extent: Extent, p: Exact) -> bool {
 }
 
 /// Whether an intermediate motion stays where the next link's arithmetic is defined.
+/// An entity's motion as a carry's start.
+fn motion_of(e: &Entity) -> Motion {
+    Motion {
+        pos: e.pos,
+        vel: e.vel.map(i128::from),
+        q: e.orientation,
+        w: e.angular.map(i128::from),
+    }
+}
+
 fn bounded(m: &Motion) -> bool {
     // Inclusive bounds (WP-F3 §6): |v| ≤ 2⁶⁶ between links.
     position::in_range(m.pos)
@@ -557,21 +593,29 @@ impl<M: FlightModel> World<M> {
         Some(out)
     }
 
-    /// The spinning bodies' links for the state labelled `tick` (WP-F5 §2.1, §2.4, row F5-6): computed once per label
-    /// and kept for the two latest labels, so a tick's commands, samples, crossings and publication share them.
+    /// The spinning bodies' links for a label the simulation steps through (WP-F5 §2.1, §2.4, row F5-6): tick `k`'s
+    /// stage 1 and stage 2 use `k − 1`, its stage 6 and publication `k`. Computed once per label and pinned: the cache
+    /// holds the two latest simulation labels, which only the simulation replaces, so a tick's commands, samples,
+    /// crossings and publication share them.
     pub(crate) fn spins(&self, tick: u64) -> Arc<Spins> {
         let mut cache = self.spin_cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, s)) = cache.iter().find(|(t, _)| *t == tick) {
             return s.clone();
         }
         let s = Arc::new(self.evaluate_spins(tick));
-        let n = s.frames.len() as u64;
-        self.spin_evaluations.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
         if cache.len() == 2 {
             cache.remove(0);
         }
         cache.push((tick, s.clone()));
         s
+    }
+
+    /// The links for a public query at any label (`content_orientation`, `environment`, `gravity_source`): a pinned
+    /// simulation label is shared; any other label is evaluated without entering the cache, so a query never evicts
+    /// the simulation's labels (code review r4).
+    fn queried_spins(&self, tick: u64) -> Arc<Spins> {
+        let cached = self.spin_cache.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(t, _)| *t == tick).map(|(_, s)| s.clone());
+        cached.unwrap_or_else(|| Arc::new(self.evaluate_spins(tick)))
     }
 
     /// How many times a spinning body's orientation has been evaluated (one per body per new state label).
@@ -580,6 +624,8 @@ impl<M: FlightModel> World<M> {
     }
 
     fn evaluate_spins(&self, tick: u64) -> Spins {
+        let n = self.content.spinning().count() as u64;
+        self.spin_evaluations.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
         let frames = self
             .content
             .spinning()
@@ -600,7 +646,7 @@ impl<M: FlightModel> World<M> {
     pub fn content_orientation(&self, frame: u32, tick: u64) -> Option<Quat> {
         let f = self.content.frame(frame)?;
         Some(match f.body {
-            Some(b) if b.period_ms != 0 => self.spins(tick).frames[&frame].0,
+            Some(b) if b.period_ms != 0 => self.queried_spins(tick).frames[&frame].0,
             _ => f.orientation,
         })
     }
@@ -684,14 +730,14 @@ impl<M: FlightModel> World<M> {
 
     /// Which gravity source governs a point of `frame` in the state labelled `tick` (WP-F3 §5.3, WP-F5 §3.1).
     pub fn gravity_source(&self, frame: u32, pos: Exact, tick: u64) -> GravitySource {
-        self.walk(frame, pos, &self.spins(tick)).source
+        self.walk(frame, pos, &self.queried_spins(tick)).source
     }
 
     /// The environment sample of `entity` in the state labelled `tick` (WP-F5 §3.1): what stage 2 hands its flight
     /// model, and what F7's rules and the bots ask. During tick `k`'s stages 2–5 the state is labelled `k − 1`.
     pub fn environment(&self, entity: PersistId, tick: u64) -> Option<Environment> {
         let e = self.exec.states().get(&entity)?;
-        Some(self.sample(e, &self.spins(tick)).0)
+        Some(self.sample(e, &self.queried_spins(tick)).0)
     }
 
     /// Stage 2 for one entity (WP-F5 §3.1, §4.1, §4.4), and whether stage 6 skips it (an `OutOfRange` walk).
@@ -779,14 +825,15 @@ impl<M: FlightModel> World<M> {
         }
         for _ in 0..=limits::DEPTH {
             let e = self.exec.states()[&id].clone();
-            let into = self.content.child_bodies(e.frame).iter().copied().find(|&b| {
+            // The containment test's candidate is the position committed (code review r4): carried once.
+            let into = self.content.child_bodies(e.frame).iter().copied().find_map(|b| {
                 let rule = self.content.body(b).expect("a child body");
-                self.link(b, spins)
-                    .and_then(|l| l.down_position(e.pos))
-                    .is_some_and(|p| contains(Extent::Sphere(rule.grid_radius()), p))
+                let link = self.link(b, spins)?;
+                let c = link.down_candidate(e.pos)?;
+                contains(Extent::Sphere(rule.grid_radius()), c.pos).then_some((b, link, c))
             });
-            let Some(into) = into else { break };
-            if !self.relocate(id, &e, into, spins) {
+            let Some((into, link, c)) = into else { break };
+            if !self.enter(id, &e, into, &link, c) {
                 return;
             }
         }
@@ -990,26 +1037,44 @@ impl<M: FlightModel> World<M> {
     /// depth limit, a cycle, a carry the links refuse, a result beyond the admitted range or the angular bound, an
     /// exhausted membership or own-frame epoch.
     fn relocate(&mut self, id: PersistId, e: &Entity, to: u32, spins: &Spins) -> bool {
+        if !self.may_move(e, to) {
+            return false;
+        }
+        let Some(m) = self.carry(motion_of(e), e.frame, to, spins) else {
+            return false;
+        };
+        self.commit(id, e, to, m)
+    }
+
+    /// A stage-6 entry into the child body `to` of the entity's frame (WP-F5 §2.5): the one-link carry from the
+    /// candidate its containment test computed, then [`World::relocate`]'s checks and commit.
+    fn enter(&mut self, id: PersistId, e: &Entity, to: u32, link: &Link, c: Candidate) -> bool {
+        if !self.may_move(e, to) {
+            return false;
+        }
+        match link.down_from(motion_of(e), c) {
+            Some(m) if bounded(&m) => self.commit(id, e, to, m),
+            _ => false,
+        }
+    }
+
+    /// The frame checks of a move to `to`: the depth limit, the same frame, a ship into its own subtree.
+    fn may_move(&self, e: &Entity, to: u32) -> bool {
         let Some(depth) = self.depth(to) else {
             return false;
         };
         if to == e.frame {
             return false;
         }
-        if let Some(ship) = &e.ship {
-            if self.within(to, ship.frame) || depth + 1 + self.height(ship.frame) > limits::DEPTH {
-                return false;
-            }
+        match &e.ship {
+            Some(ship) => !self.within(to, ship.frame) && depth + 1 + self.height(ship.frame) <= limits::DEPTH,
+            None => true,
         }
-        let start = Motion {
-            pos: e.pos,
-            vel: e.vel.map(i128::from),
-            q: e.orientation,
-            w: e.angular.map(i128::from),
-        };
-        let Some(m) = self.carry(start, e.frame, to, spins) else {
-            return false;
-        };
+    }
+
+    /// Commit a carried motion to `to`, or refuse it untouched: the admitted range, the angular bound, the velocity
+    /// width, an exhausted membership or own-frame epoch.
+    fn commit(&mut self, id: PersistId, e: &Entity, to: u32, m: Motion) -> bool {
         let max = i128::from(flight::ANGULAR_MAX);
         if !position::in_range(m.pos) || m.w.iter().any(|w| w.abs() > max) {
             return false;

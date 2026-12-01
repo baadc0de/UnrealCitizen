@@ -251,6 +251,9 @@ fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>
             _ => return Err(format!("landing area {}: pad {} is not unique", l.guid, l.pad)),
         }
     }
+    // The layout across bodies, here in the shared derivation, so every bundle check (sim-pack-merge,
+    // scenario-verify) refuses what session creation refuses (WP-F5 §2.4; code review r4).
+    body_layout(&frames).map_err(|e| format!("world section: {e} (WP-F5 §2.4)"))?;
     Ok(frames)
 }
 

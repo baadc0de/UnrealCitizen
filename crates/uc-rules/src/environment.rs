@@ -199,6 +199,11 @@ impl BodyRule {
     /// ceiling of that whole expression, decided exactly (code review r3): with `a = 3 · 3,600 (r + h) = q · 2³¹ + m`,
     /// `ε` lies in `(q, q + 2)`, and it is at most `q + 1` exactly when `m ÷ 2³¹ + √3/2 ≤ 1`, that is when
     /// `(2³¹ − m)² ≥ 3 · 2⁶⁰` (equality cannot occur: √3 is irrational).
+    ///
+    /// The stored-rotation bound is the sound one here (code review r4): an exit's offset is computed by the rules'
+    /// own reframe through the link's stored q(t) and its quantised matrix, so only that arithmetic's error enters
+    /// `D_b`. How far q(t) lies from the analytic spin (2⁻²⁸ rad, §2.4) changes where the body is, not the offset the
+    /// reframe computes from the entity's stored position.
     pub fn exit_offset_bound(grid_radius_um: i64) -> u128 {
         let edge = 3_600u128 * (grid_radius_um as u128 + EXIT_MARGIN_UM as u128);
         let a = 3 * edge;
