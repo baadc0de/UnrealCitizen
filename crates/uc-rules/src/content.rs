@@ -112,6 +112,8 @@ pub fn environment_frames(bundle: &Bundle) -> Vec<ContentFrame> {
 /// their section ordinal; every cross-section reference checked.
 fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>, String> {
     use uc_pack::world::{Extent as E, FrameKind as K};
+    // A bundle need not come from the decoder: the section's own contract first, so every index below is in range.
+    w.validate().map_err(|e| format!("world section: {e:#}"))?;
     let envs: Vec<(&str, &uc_pack::Pack)> = bundle
         .sections
         .iter()
@@ -164,7 +166,7 @@ fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>
         });
     }
     for l in &w.landing_areas {
-        let frame = &frames[l.frame as usize];
+        let frame = frames.get(l.frame as usize).ok_or_else(|| format!("landing area {}: no frame {}", l.guid, l.frame))?;
         let o = ordinal(&l.environment)?;
         if frame.environment != Some(o) {
             return Err(format!("landing area {}: its frame does not bind {}", l.guid, l.environment));
@@ -195,12 +197,21 @@ impl Content {
     /// never the caller's, so one pack digest always gives one set of frames.
     pub fn new(bundle: Bundle, digest: [u8; 32], requirements: &Requirements) -> Result<Self, String> {
         let frames = bundle_frames(&bundle)?;
-        Self::with_frames(bundle, digest, requirements, frames)
+        Self::checked(bundle, digest, requirements, frames)
     }
-    /// **Tests only:** content with frames the caller gives, checked for shape (ids, parents, depth, canonical
-    /// orientation, environment ordinals) but not derived from the bundle. Production code uses [`Content::new`].
-    #[doc(hidden)]
+    /// **Tests only** (this crate's unit tests, or a build with the `test-frames` feature, which only uc-rules' own
+    /// dev-dependency enables): content with frames the caller gives, checked for shape (ids, parents, depth,
+    /// canonical orientation, environment ordinals) but not derived from the bundle. Production code cannot reach it.
+    #[cfg(any(test, feature = "test-frames"))]
     pub fn with_frames(
+        bundle: Bundle,
+        digest: [u8; 32],
+        requirements: &Requirements,
+        frames: Vec<ContentFrame>,
+    ) -> Result<Self, String> {
+        Self::checked(bundle, digest, requirements, frames)
+    }
+    fn checked(
         bundle: Bundle,
         digest: [u8; 32],
         requirements: &Requirements,

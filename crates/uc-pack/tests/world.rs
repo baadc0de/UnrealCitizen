@@ -14,6 +14,18 @@ fn refused(w: World, why: &str) {
     let e = bundle(w).encode().expect_err(why);
     println!("{why}: {e:#}");
 }
+/// Replace `from` (once) in an encoded pack and re-seal its checksum: a payload only the decoder's own validation
+/// can refuse.
+fn patched(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let at = bytes.windows(from.len()).position(|w| w == from).expect("marker in the payload");
+    assert!(bytes[at + 1..].windows(from.len()).all(|w| w != from), "the marker is unique");
+    let mut out = bytes.to_vec();
+    out[at..at + to.len()].copy_from_slice(to);
+    let body = out.len() - 32;
+    let digest = blake3::hash(&out[..body]);
+    out[body..].copy_from_slice(digest.as_bytes());
+    out
+}
 fn seg(name: &str, occurrence: u32) -> Segment {
     Segment { kind: SegmentKind::Container, name: name.into(), occurrence }
 }
@@ -85,6 +97,23 @@ fn structural_refusals() {
     let mut w = world();
     w.landing_areas[0].docking[0].raw = Raw::Decimal { digits: 1, scale: 61 };
     refused(w, "a recorded scale beyond 60");
+    // The decoder refuses the same evidence in a checksum-valid payload (review r2).
+    let mut w = world();
+    w.bodies[0].atmosphere[0].raw = Raw::F32 { bits: 0x1234_5679 };
+    let bytes = bundle(w).encode().unwrap();
+    let nan = patched(&bytes, &0x1234_5679u32.to_le_bytes(), &0x7fc0_0000u32.to_le_bytes());
+    let e = Bundle::decode(&nan).expect_err("a recorded NaN on decode");
+    assert!(format!("{e:#}").contains("not finite"), "{e:#}");
+    let mut w = world();
+    let digits = 0x0123_4567_89ab_cdef_i64;
+    w.landing_areas[0].docking[0].raw = Raw::Decimal { digits, scale: 60 };
+    let bytes = bundle(w).encode().unwrap();
+    let mut from = digits.to_le_bytes().to_vec();
+    from.push(60);
+    let mut to = from.clone();
+    *to.last_mut().unwrap() = 61;
+    let e = Bundle::decode(&patched(&bytes, &from, &to)).expect_err("a recorded scale 61 on decode");
+    assert!(format!("{e:#}").contains("more than 60"), "{e:#}");
     // Two world sections in one bundle.
     let two = Bundle {
         sections: vec![
@@ -146,6 +175,10 @@ fn decimals_parse_exactly() {
     assert_eq!(Raw::parse_decimal("1e-40").unwrap().scaled(1_000_000), Some(0));
     // Extreme exponents are decided at once: no overflow, no long expansion.
     assert_eq!(Raw::parse_decimal("0e2147483647").unwrap(), Raw::Decimal { digits: 0, scale: 0 });
+    // A zero keeps its written scale, and the scale bound applies to it too (review r2).
+    assert_eq!(Raw::parse_decimal("0.00").unwrap(), Raw::Decimal { digits: 0, scale: 2 });
+    assert_eq!(Raw::parse_decimal("0e-60").unwrap(), Raw::Decimal { digits: 0, scale: 60 });
+    assert!(Raw::parse_decimal("0e-61").is_err());
     assert!(Raw::parse_decimal("1e-2147483648").is_err());
     assert!(Raw::parse_decimal("1e2147483647").is_err());
     for bad in ["", ".", "1.2.3", "99999999999999999999", "--1", "1,5", "1e", "1e19", "1e-61"] {

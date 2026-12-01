@@ -156,10 +156,11 @@ impl Raw {
         }
         // The scale in a wide checked type, decided before any expansion (review r1).
         let mut scale = i64::try_from(frac.len()).unwrap_or(i64::MAX) - i64::from(exp);
-        if v == 0 {
+        ensure!(scale <= 60, "more than 60 fractional digits: {s:?}");
+        // Zero with a positive net exponent is zero at scale 0; a zero's own fractional digits keep their scale.
+        if v == 0 && scale < 0 {
             scale = 0;
         }
-        ensure!(scale <= 60, "more than 60 fractional digits: {s:?}");
         // i64 digits have at most 19 digits: a larger expansion always overflows.
         ensure!(scale >= -19, "decimal overflows: {s:?}");
         while scale < 0 {
@@ -405,7 +406,9 @@ pub struct World {
     pub notes: Vec<String>,
 }
 impl World {
-    pub(crate) fn validate(&self) -> Result<()> {
+    /// The section's structural contract (WP-F3 §2): the codec runs it on encode and decode, and the rules run it
+    /// before deriving content frames from a bundle they did not decode.
+    pub fn validate(&self) -> Result<()> {
         let n = self.frames.len();
         let notes = self.notes.len();
         let note = |id: u16, what: &str| -> Result<()> {

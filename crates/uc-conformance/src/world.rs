@@ -4,7 +4,10 @@
 //! F4's quaternion rounding, segment matching over inline and manifest children, the traversal order with a container
 //! and an entity at one index, nearest kept ancestors, and integer composition through a rotated unkept container.
 //! Extraction itself reads the archive and runs at prep, on Windows; its pack is compared across targets by
-//! `uc-bot --pack` (decode and re-encode to the same section digests).
+//! `uc-bot --pack` (decode and re-encode to the same section digests). The witness's own walk over the tree is tied to
+//! the extractor's: `scviewer-core`'s `the_walker_agrees_with_the_cross_target_witness` runs the production walker over
+//! the same tree written as archive XML ([`synthetic_archive`]) and requires the steps and placements of
+//! [`synthetic_walks`].
 use uc_pack::world::{Field, Interpreted, Model, Provenance, Raw, Segment, SegmentKind, path_id};
 use uc_rules::placement::{self, Rigid, Step};
 
@@ -73,6 +76,65 @@ const KEPT: &[&[&str]] = &[
     &["Star", "Body"],
     &["Star", "Wrap", "e:44f4f4af-5187-b4e5-1803-d07493c99cbe"],
 ];
+/// A container's socpak in the synthetic archive.
+fn socpak(n: &Node) -> String {
+    format!("{}.socpak", n.name.unwrap_or("anon").to_ascii_lowercase())
+}
+/// A `ChildObjectContainers/Child` element, with its inline children nested in it.
+fn child_xml(n: &Node, out: &mut String) {
+    out.push_str(&format!("<Child name=\"{}\" guid=\"g-{}\" pos=\"{}\" rot=\"{}\"", socpak(n), n.name.unwrap_or("anon"), n.pos, n.rot));
+    if let Some(name) = n.name {
+        out.push_str(&format!(" entityName=\"{name}\""));
+    }
+    out.push('>');
+    if !n.inline.is_empty() {
+        out.push_str("<ChildObjectContainers>");
+        for c in &n.inline {
+            child_xml(c, out);
+        }
+        out.push_str("</ChildObjectContainers>");
+    }
+    out.push_str("</Child>");
+}
+fn archive_of(n: &Node, manifests: &mut Vec<(String, String)>, socs: &mut Vec<(String, String, String)>) {
+    let mut xml = format!("<ObjectContainer name=\"{}\"><ChildObjectContainers>", n.name.unwrap_or("anon"));
+    for c in &n.manifest {
+        child_xml(c, &mut xml);
+    }
+    xml.push_str("</ChildObjectContainers></ObjectContainer>");
+    manifests.push((socpak(n), xml));
+    if !n.entities.is_empty() {
+        let mut soc = String::from("<Entities>");
+        for (guid, pos, rot) in &n.entities {
+            soc.push_str(&format!("<Entity EntityClass=\"X\" EntityCryGUID=\"{guid}\" Pos=\"{pos}\" Rotate=\"{rot}\"/>"));
+        }
+        soc.push_str("</Entities>");
+        let stem = socpak(n).trim_end_matches(".socpak").to_owned();
+        socs.push((socpak(n), format!("{stem}.soc"), soc));
+    }
+    for c in n.inline.iter().chain(&n.manifest) {
+        archive_of(c, manifests, socs);
+    }
+}
+/// The synthetic tree as archive members: the system's socpak, each container's manifest `(socpak, XML)` and each
+/// SOC `(socpak, member, XML)`.
+pub fn synthetic_archive() -> (String, Vec<(String, String)>, Vec<(String, String, String)>) {
+    let root = system();
+    let (mut manifests, mut socs) = (vec![], vec![]);
+    archive_of(&root, &mut manifests, &mut socs);
+    (socpak(&root), manifests, socs)
+}
+/// Each kept frame's path with the steps and placements the witness's walk resolves.
+pub fn synthetic_walks() -> Vec<(Vec<Segment>, Vec<Step>, Vec<Rigid>)> {
+    let root = system();
+    KEPT.iter()
+        .map(|p| {
+            let path = path(p);
+            let (steps, rigids) = walk(&root, &path);
+            (path, steps, rigids)
+        })
+        .collect()
+}
 fn path(names: &[&str]) -> Vec<Segment> {
     names
         .iter()

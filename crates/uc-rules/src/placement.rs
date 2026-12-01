@@ -126,7 +126,8 @@ pub fn order(frames: &[(&[Segment], &[Step])]) -> Result<Vec<(usize, Option<usiz
     let mut out: Vec<(usize, Option<usize>)> = Vec::with_capacity(frames.len());
     for (pos, &i) in sorted.iter().enumerate() {
         let path = frames[i].0;
-        if pos > 0 && frames[sorted[pos - 1]].0 == path {
+        // One placement twice, however its path was spelled (review r2): equal resolved steps are one node.
+        if pos > 0 && frames[sorted[pos - 1]].1 == frames[i].1 {
             return Err(format!("the route lists {} twice", path_id(path)));
         }
         // The nearest kept ancestor: the longest proper prefix of the segment list that is a kept frame.
@@ -178,6 +179,10 @@ mod tests {
         let p = [c("P")];
         let s0 = Step { kind: SegmentKind::Container, index: 0 };
         assert!(order(&[(&p, &[s0]), (&p, &[s0])]).is_err());
+        // Two spellings of one gateway GUID resolve to one entity: refused, never ordered by the route.
+        let (lo, up) = ([c("P"), e("4b02b14a")], [c("P"), e("4B02B14A")]);
+        let k = [s0, Step { kind: SegmentKind::Entity, index: 0 }];
+        assert!(order(&[(&p, &[s0]), (&lo, &k), (&up, &k)]).is_err());
         assert!(order(&[(&p, &[Step { kind: SegmentKind::Entity, index: 0 }])]).is_err());
         assert!(order(&[(&p, &[s0, s0])]).is_err());
     }

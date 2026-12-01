@@ -675,22 +675,30 @@ every stated guarantee.
   - **The route.** The system root's segment is the root manifest's own name (`stantonsystem`). The route lists every
     kept frame. Frames are written depth first, in source order: each step's key is its segment kind, then its source
     index (containers over the inline children, then the child manifest's; entities in SOC order), so a container
-    and an entity at one index never collide. A frame's parent is its nearest kept ancestor by segment list.
+    and an entity at one index never collide. A frame's parent is its nearest kept ancestor by segment list. Two
+    route entries that resolve to the same steps are one placement listed twice, an error. An entity segment is
+    spelled as the archive spells its GUID, so one placement has one path.
   - **No collapsing.** An unkept container between two kept frames is composed into the link, so `collapsed` stays
-    empty on this route. An unkept container with anything composition would drop (a physics grid, a
-    `starMapRecord`, an environment the route binds) is refused with its path; the route must keep it as a frame.
+    empty on this route. An unkept container with anything composition would drop (an authored physics grid, a
+    `starMapRecord`, body evidence: an ALE, whose interior grid radius is a body grid) is refused with its path; the
+    route must keep it as a frame. An environment binding belongs to the kept frame the route binds it at (whose own
+    container must be the environment), so an unkept placement of the same socpak is composed like any other.
   - **The shared seam.** Decimal and basis conversion, segment matching, ordering, ancestry and integer composition
     are `uc_rules::placement`, called by the extractor and run over synthetic inputs by `uc-conformance`'s world
-    witness on both targets.
+    witness on both targets. A Windows test runs the production walker over the witness's tree, written as archive
+    XML, and requires the witness's steps and placements, so the witness hashes what the extractor does.
   - **Landing areas.** A pinned mount `interior/<i>:<name>` is node `i` of the environment writer's own hierarchy
     (`inspect_socpak_hierarchy`, depth first), whose name must match. The pad must exist once among the LandingArea
     entities of every SOC of that node's socpak (as the writer reads them), and its `landingarea.xml` is that
-    socpak's. The route lists all three landing areas.
-  - **Destination markers.** The route only selects a destination (its frame and record). The extractor writes the
-    frame origin as **Sourced** when the record is the frame placement's own `@starMapRecord`, no child placement
-    references it, and the record's map type is not `onParentSurface`; otherwise the frame origin is the declared
-    fallback with its reason. Hurston and Green Glade are Sourced; Lorville (a `LandingZone`, on its parent's surface)
-    is Declared.
+    socpak's. The route must spell the mount as the writer does (`interior/1:base`, never `interior/01:base`), and
+    the pad id is built from that mount and the GUID as authored. The route lists all three landing areas.
+  - **Destination markers.** The route only selects a destination (its frame and record). The extractor searches the
+    frame container's own SOCs for marker evidence: a `QuantumTravelMarker` entity, or an entity that references the
+    record. One is the marker, **Sourced** at its authored position; several are an error for the route's owner. Without
+    one, the extractor writes the frame origin as **Sourced** when the record is the frame placement's own
+    `@starMapRecord`, no child placement references it, and the record's map type is not `onParentSurface`; otherwise
+    the frame origin is the declared fallback with its reason. No destination on the phase 1 route has a marker entity;
+    Hurston and Green Glade are Sourced; Lorville (a `LandingZone`, on its parent's surface) is Declared.
   - **No repeated names.** A repeated `@entityName` is an extraction error, not resolved by order, so every
     occurrence is 0.
   - **Grid ids.** The placement GUID (L1), the body entity GUID (Hurston's declared sphere), and the interior class

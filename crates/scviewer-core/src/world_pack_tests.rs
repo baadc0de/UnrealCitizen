@@ -41,6 +41,9 @@ impl Source for Mem {
             .cloned()
             .with_context(|| format!("no {socpak} {suffix}"))
     }
+    fn has_member(&self, socpak: &str, suffix: &str) -> Result<bool> {
+        Ok(self.members.contains_key(&(socpak.to_ascii_lowercase(), suffix.into())))
+    }
     fn socs(&self, socpak: &str) -> Result<Vec<(String, Vec<String>)>> {
         Ok(self.socs.get(&socpak.to_ascii_lowercase()).cloned().unwrap_or_default())
     }
@@ -158,8 +161,18 @@ fn tree() -> Mem {
             r#"<ObjectContainer name="star"><ChildObjectContainers>
                  <Child name="L1" entityName="Outer" guid="g-outer" pos="7,0,0" rot="1,0,0,0"/>
                  <Child name="wrap.socpak" entityName="Wrap" guid="g-wrap" pos="10,0,0" rot="0.70710678,0.70710678,0,0"/>
+                 <Child name="wrap.socpak" entityName="Wrap2" guid="g-wrap2" pos="20,0,0" rot="1,0,0,0"/>
+                 <Child name="body.socpak" entityName="Moon" guid="g-moon" pos="30,0,0" rot="1,0,0,0"/>
                </ChildObjectContainers></ObjectContainer>"#,
         )
+        // An unkept body would lose its ALE's grid: no PhysicsGrid in its manifest, only the ALE.
+        .manifest(
+            "body.socpak",
+            r#"<ObjectContainer name="body"><ChildObjectContainers>
+                 <Child name="inner.socpak" entityName="Base" guid="g-base" pos="0,0,1" rot="1,0,0,0"/>
+               </ChildObjectContainers></ObjectContainer>"#,
+        )
+        .member("body.socpak", ".ale", "ale")
         // A rotated container with nothing to lose (no grid, map record or binding), holding one child.
         .manifest(
             "wrap.socpak",
@@ -370,11 +383,23 @@ fn an_unkept_container_with_semantics_is_refused() {
     let e = format!("{:#}", extract(&mem, &r).unwrap_err());
     assert!(e.contains("c2:L1@0;") && e.contains("starMapRecord r-l1") && e.contains("a physics grid"), "{e}");
     assert!(e.contains("must keep it as a frame"), "{e}");
-    // A container the route binds as an environment is not composed away either.
-    let mut inner = rf(&["Star", "Wrap", "Inner"], "g-inner", "Station");
-    inner["environment"] = "wrap.socpak".into();
-    let e = format!("{:#}", extract(&mem, &route(serde_json::json!([rf(&["Star"], "g-star", "Star"), inner]))).unwrap_err());
-    assert!(e.contains("Wrap") && e.contains("an environment binding"), "{e}");
+    // A body known only by its ALE (its grid is the ALE's interior grid radius) is not composed away either.
+    let moon = route(serde_json::json!([rf(&["Star"], "g-star", "Star"), rf(&["Star", "Moon", "Base"], "g-base", "Station")]));
+    let e = format!("{:#}", extract(&mem, &moon).unwrap_err());
+    assert!(e.contains("c4:Moon@0;") && e.contains("body evidence"), "{e}");
+    // A binding belongs to its placement (review r2): Wrap2 binds wrap.socpak, and the unbound placement of the same
+    // socpak (Wrap) is still composed into Inner's link.
+    let mut wrap2 = rf(&["Star", "Wrap2"], "g-wrap2", "Station");
+    wrap2["environment"] = "wrap.socpak".into();
+    let both = route(serde_json::json!([
+        rf(&["Star"], "g-star", "Star"),
+        wrap2,
+        rf(&["Star", "Wrap", "Inner"], "g-inner", "Station"),
+    ]));
+    let w = extract(&mem, &both).unwrap();
+    let inner = w.frames.iter().find(|f| f.guid == "g-inner").unwrap();
+    assert_eq!((inner.parent, inner.link.factors.len()), (Some(1), 2));
+    assert_eq!(w.frames.iter().find(|f| f.guid == "g-wrap2").unwrap().environment.as_deref(), Some("wrap.socpak"));
     // Kept, L1 is a frame of its own and the station's link is one placement.
     let kept = route(serde_json::json!([
         rf(&["Star"], "g-star", "Star"),
@@ -421,8 +446,14 @@ fn landing_areas_resolve_their_mount_through_the_writers_hierarchy() {
     let class = l.docking.iter().find(|d| d.path.ends_with("/@shipDockingClass")).unwrap();
     assert!(class.path.starts_with("base/metadata/landingarea.xml"), "{}", class.path);
     assert_eq!(class.raw, Raw::Decimal { digits: 6, scale: 0 });
-    // The root mount has no such pad; a mount whose name disagrees with the writer's node is refused.
-    for bad in ["interior/0:hab", "interior/1:other", "interior/2:base", "child/1:base"] {
+    // The GUID is stored as authored, whatever the route's case.
+    let upper = serde_json::json!({"landing_areas": [{"frame": segs(&["Star", "e:e-gw"]),
+        "environment": "Data/ObjectContainers/hab.socpak", "mount": "interior/1:base", "guid": "P-1"}]});
+    let w = extract(&mem, &route_with(frames.clone(), upper).unwrap()).unwrap();
+    assert_eq!((w.landing_areas[0].guid.as_str(), w.landing_areas[0].pad.as_str()), ("p-1", "interior/1:base/p-1"));
+    // The root mount has no such pad; a mount whose name disagrees with the writer's node, or that the writer would
+    // spell otherwise, is refused (review r2).
+    for bad in ["interior/0:hab", "interior/1:other", "interior/2:base", "child/1:base", "interior/01:base", "interior/1:BASE"] {
         assert!(extract(&mem, &route_with(frames.clone(), landing(bad)).unwrap()).is_err(), "{bad}");
     }
     // A frame that does not bind the landing area's environment is refused.
@@ -483,18 +514,71 @@ fn kinds_from_map_types() {
 
 #[test]
 fn the_pad_id_follows_the_pinned_mount() {
-    let mut l = RouteLanding {
-        frame: vec![c("Station")],
-        environment: "env.socpak".into(),
-        mount: "interior/0:env".into(),
-        guid: "46d590e9-f0bf-7437-7d9d-5db8525235b6".into(),
-    };
-    let a = landing_area(3, &l, vec![]);
+    let guid = "46d590e9-f0bf-7437-7d9d-5db8525235b6";
+    let a = landing_area(3, "env.socpak", "interior/0:env", guid, vec![]);
     assert_eq!(a.pad, "interior/0:env/46d590e9-f0bf-7437-7d9d-5db8525235b6");
-    l.mount = "interior/7:env".into();
-    let b = landing_area(3, &l, vec![]);
+    let b = landing_area(3, "env.socpak", "interior/7:env", guid, vec![]);
     assert_eq!(b.pad, "interior/7:env/46d590e9-f0bf-7437-7d9d-5db8525235b6");
     assert_eq!((b.mount.as_str(), b.guid.as_str(), b.frame), ("interior/7:env", a.guid.as_str(), 3));
+}
+
+/// Review r2: an entity segment is spelled as the archive spells the GUID, so one placement has one path.
+#[test]
+fn an_entity_segment_keeps_the_archives_spelling() {
+    let mem = tree();
+    let mut gw = gateway();
+    gw["path"] = segs(&["Star", "e:E-GW"]);
+    let e = format!("{:#}", extract(&mem, &route(serde_json::json!([rf(&["Star"], "g-star", "Star"), gw]))).unwrap_err());
+    assert!(e.contains("spells this GUID e-gw"), "{e}");
+}
+
+/// Review r2: a marker entity in the destination's own SOCs is the marker, at its position; two are refused.
+#[test]
+fn a_marker_entity_is_the_marker() {
+    let marker = r#"<Entities>
+        <Entity Name="gw" EntityClass="Gw" EntityClassGUID="c-gw" EntityCryGUID="e-gw" Pos="0,3,0" Rotate="0,0,0,1"/>
+        <Entity Name="qt" EntityClass="QuantumTravelMarker" EntityCryGUID="e-qt" Pos="1,2,3"/></Entities>"#;
+    let frames = serde_json::json!([rf(&["Star"], "g-star", "Star")]);
+    let dest = serde_json::json!({"destinations": [{"frame": segs(&["Star"]), "record": "r-star"}]});
+    let mut mem = tree();
+    mem.socs.clear();
+    let mem = mem.soc("star.socpak", "star.soc", marker);
+    let w = extract(&mem, &route_with(frames.clone(), dest.clone()).unwrap()).unwrap();
+    let d = &w.destinations[0];
+    // Cry (1, 2, 3) m in the star's frame: pack (2, 1, 3) m.
+    assert_eq!((d.marker_um, d.marker_provenance), ([2_000_000, 1_000_000, 3_000_000], Provenance::Sourced));
+    assert!(w.notes[d.note as usize].contains("e-qt"));
+    // An entity that references the record counts as well; with the marker, that is two.
+    let two = r#"<Entities>
+        <Entity Name="qt" EntityClass="QuantumTravelMarker" EntityCryGUID="e-qt" Pos="1,2,3"/>
+        <Entity Name="ref" EntityClass="Other" EntityCryGUID="e-ref" Pos="0,0,0"><Props record="R-STAR"/></Entity></Entities>"#;
+    let mut mem = tree();
+    mem.socs.clear();
+    let mem = mem.soc("star.socpak", "star.soc", two);
+    let e = format!("{:#}", extract(&mem, &route_with(frames, dest).unwrap()).unwrap_err());
+    assert!(e.contains("2 marker entities"), "{e}");
+}
+
+/// Review r2: the production walker over the cross-target witness's synthetic tree resolves the same steps and
+/// placements as the witness's own walk, so the witness hashes what the extractor does.
+#[test]
+fn the_walker_agrees_with_the_cross_target_witness() {
+    let (system, manifests, socs) = uc_conformance::world::synthetic_archive();
+    let mut mem = Mem::default();
+    for (socpak, xml) in &manifests {
+        mem = mem.manifest(socpak, xml);
+    }
+    for (socpak, member, xml) in &socs {
+        mem = mem.soc(socpak, member, xml);
+    }
+    let walker = Walker::new(&mem, &system);
+    let walks = uc_conformance::world::synthetic_walks();
+    assert_eq!(walks.len(), 6);
+    for (path, steps, rigids) in walks {
+        let placed = walker.walk(&path).unwrap();
+        assert_eq!(placed.iter().map(|p| p.step).collect::<Vec<_>>(), steps, "{}", path_id(&path));
+        assert_eq!(placed.iter().map(|p| p.rigid().unwrap()).collect::<Vec<_>>(), rigids, "{}", path_id(&path));
+    }
 }
 
 #[test]

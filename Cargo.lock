@@ -2044,6 +2044,7 @@ dependencies = [
  "uc-core",
  "uc-pack",
  "uc-protocol",
+ "uc-rules",
 ]
 
 [[package]]

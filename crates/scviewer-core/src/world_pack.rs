@@ -137,6 +137,8 @@ impl Route {
 pub(crate) trait Source {
     /// The member `<stem><suffix>` of the socpak at `socpak` (`<stem>` is the socpak's file stem), any case.
     fn member(&self, socpak: &str, suffix: &str) -> Result<Vec<u8>>;
+    /// Whether the socpak has exactly one member `<stem><suffix>` (several is an error).
+    fn has_member(&self, socpak: &str, suffix: &str) -> Result<bool>;
     /// Every `.soc` member of the socpak, as its name (forward slashes) and the text XML of each CryXmlB chunk.
     fn socs(&self, socpak: &str) -> Result<Vec<(String, Vec<String>)>>;
     /// The socpak's mounts as the environment writer walks them (`starbreaker_3d::inspect_socpak_hierarchy`, depth
@@ -181,6 +183,16 @@ impl Source for Archive<'_> {
         match found.as_slice() {
             [e] => Ok(zip.read(e)?),
             [] => bail!("{socpak} has no member {want}"),
+            _ => bail!("{socpak} has several members {want}"),
+        }
+    }
+    fn has_member(&self, socpak: &str, suffix: &str) -> Result<bool> {
+        let bytes = self.bytes(socpak)?;
+        let zip = starbreaker_p4k::P4kArchive::from_bytes(&bytes)?;
+        let want = format!("{}{suffix}", stem(socpak)?);
+        match zip.entries().iter().filter(|e| e.name.replace('\\', "/").eq_ignore_ascii_case(&want)).count() {
+            0 => Ok(false),
+            1 => Ok(true),
             _ => bail!("{socpak} has several members {want}"),
         }
     }
@@ -382,6 +394,9 @@ impl<'a> Walker<'a> {
                     let step = seam(placement::select_entity(seg, &guids))
                         .with_context(|| format!("{} in {socpak}", at()))?;
                     let e = &entities[step.index as usize];
+                    // One spelling per placement (review r2): the pack's path is the archive's GUID text.
+                    let authored = attr(e, "EntityCryGUID")?;
+                    ensure!(authored == seg.name, "{}: the archive spells this GUID {authored}", at());
                     out.push(Placement {
                         step,
                         socpak: String::new(),
@@ -431,14 +446,15 @@ pub(crate) fn resolve_kind(
         None => Ok(Provenance::Declared),
     }
 }
-/// The pad id the environment writer gives a landing area: `<mount>/<EntityCryGUID>`.
-pub(crate) fn landing_area(frame: u32, route: &RouteLanding, docking: Vec<Recorded>) -> LandingArea {
+/// The pad id the environment writer gives a landing area: `<mount>/<EntityCryGUID>`, from the writer's own mount id
+/// and the GUID as authored (never the route's spelling).
+pub(crate) fn landing_area(frame: u32, environment: &str, mount: &str, guid: &str, docking: Vec<Recorded>) -> LandingArea {
     LandingArea {
         frame,
-        environment: route.environment.clone(),
-        mount: route.mount.clone(),
-        guid: route.guid.clone(),
-        pad: format!("{}/{}", route.mount, route.guid),
+        environment: environment.to_owned(),
+        mount: mount.to_owned(),
+        guid: guid.to_owned(),
+        pad: format!("{mount}/{guid}"),
         docking,
     }
 }
@@ -813,14 +829,6 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
         kept.push(Kept { route: Some(rf), path, steps: steps.clone() });
         parents.push(parent.map_or(0, |p| p + 1));
     }
-    // Every environment the route binds, for the unkept-container check.
-    let environments: Vec<&str> = route
-        .frames
-        .iter()
-        .filter_map(|f| f.environment.as_deref())
-        .chain(route.landing_areas.iter().map(|l| l.environment.as_str()))
-        .collect();
-
     let mut frames: Vec<Frame> = Vec::new();
     let mut bodies = Vec::new();
     let root_note = x.notes.add(format!("the route's root container {} (identity)", route.system));
@@ -844,7 +852,10 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
         let parent = parents[i];
         let from = kept[parent].steps.len();
         // An unkept container between the parent and this frame is composed into the link. It may carry nothing the
-        // composition would drop (WP-F3 §2 "Collapsed links"): no grid, no map record, no environment binding.
+        // composition would drop (WP-F3 §2 "Collapsed links"): no authored grid, no body evidence (an ALE, whose
+        // interior grid radius is a body grid), no map record. An environment binding belongs to a kept frame (the
+        // route binds it there, and that frame's own container must be the environment), so an unkept placement never
+        // carries one, even where another placement of the same socpak is bound (review r2).
         for (n, s) in f.steps[from..f.steps.len() - 1].iter().enumerate() {
             let at = path_id(&f.path[..from + n + 2]);
             let mut why = Vec::new();
@@ -855,8 +866,8 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
             if child(&m, "PhysicsGrid").is_some() || child(&m, "PhysicsGridPart").is_some() {
                 why.push("a physics grid".to_string());
             }
-            if environments.iter().any(|e| same_container(e, &s.socpak)) {
-                why.push("an environment binding".to_string());
+            if x.src.has_member(&s.socpak, ".ale")? {
+                why.push("body evidence (an ALE with an interior grid radius)".to_string());
             }
             ensure!(
                 why.is_empty(),
@@ -1006,18 +1017,23 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
             l.guid,
             l.mount
         );
+        // The writer's own frame id (`sim_pack`: `interior/<i>:<name>`); the route must spell it so (review r2).
+        let mount = format!("interior/{index}:{node}");
+        ensure!(l.mount == mount, "landing area {}: mount {} is the environment writer's {mount}", l.guid, l.mount);
         // The writer places a pad for every LandingArea in every SOC of the mount's socpak.
-        let mut found = 0;
+        let mut found = Vec::new();
         for (_, texts) in x.src.socs(socpak)? {
-            found += soc_entities(&texts)?
-                .iter()
-                .filter(|e| {
-                    e.attr("EntityClass") == Some("LandingArea")
-                        && e.attr("EntityCryGUID").is_some_and(|g| g.eq_ignore_ascii_case(&l.guid))
-                })
-                .count();
+            for e in soc_entities(&texts)? {
+                if e.attr("EntityClass") == Some("LandingArea")
+                    && let Some(g) = e.attr("EntityCryGUID").filter(|g| g.eq_ignore_ascii_case(&l.guid))
+                {
+                    found.push(g.to_owned());
+                }
+            }
         }
-        ensure!(found == 1, "landing area {}: {found} LandingArea entities in mount {} ({socpak})", l.guid, l.mount);
+        let [guid] = found.as_slice() else {
+            bail!("landing area {}: {} LandingArea entities in mount {} ({socpak})", l.guid, found.len(), l.mount);
+        };
         let meta = xml(x.src, socpak, "/metadata/landingarea.xml")?;
         let entries: Vec<&Element> = meta
             .children_named("Entity")
@@ -1035,7 +1051,7 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
                 raw: Raw::parse_decimal(value).with_context(|| format!("{base}/@{name}: {value:?}"))?,
             });
         }
-        landing_areas.push(landing_area(frame, l, docking));
+        landing_areas.push(landing_area(frame, &l.environment, &mount, guid, docking));
     }
 
     let mut destinations = Vec::new();
@@ -1065,23 +1081,57 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
         let on_surface = x.src.record(type_guid)?["onParentSurface"]
             .as_bool()
             .with_context(|| format!("map type {type_guid} has no onParentSurface"))?;
+        // Marker evidence in the container's own SOCs (WP-F3 §5.4, review r2): a QuantumTravelMarker entity, or an
+        // entity that references the record. One is the marker, at its authored position in this frame; several are
+        // an extraction error, for the route's owner to settle.
+        let mut markers: Vec<(String, String)> = Vec::new();
+        if last.step.kind == SegmentKind::Container {
+            for (member, texts) in x.src.socs(&last.socpak)? {
+                for e in soc_entities(&texts)? {
+                    let mut all = vec![&e];
+                    descendants(&e, &mut all);
+                    let refers = all.iter().any(|n| n.attrs.iter().any(|(_, v)| v.eq_ignore_ascii_case(&d.record)));
+                    if refers || e.attr("EntityClass").is_some_and(|c| c.eq_ignore_ascii_case("QuantumTravelMarker")) {
+                        let guid = e.attr("EntityCryGUID").unwrap_or_default();
+                        markers.push((format!("{member} Entity[@EntityCryGUID={guid}]"), e.attr("Pos").unwrap_or("0,0,0").to_owned()));
+                    }
+                }
+            }
+        }
+        ensure!(
+            markers.len() <= 1,
+            "destination {}: {} marker entities in {} ({}); the route's owner must settle which",
+            d.record,
+            markers.len(),
+            last.socpak,
+            markers.iter().map(|m| m.0.as_str()).collect::<Vec<_>>().join(", ")
+        );
         // The extractor decides the marker's provenance from the evidence; the route only selects destinations.
-        let (marker_provenance, why) = if on_surface {
+        let (marker_um, marker_provenance, why) = if let Some((source, pos)) = markers.first() {
             (
+                seam(placement::position_um(pos)).with_context(|| format!("destination {}: {source}", d.record))?,
+                Provenance::Sourced,
+                format!("the marker entity {source} @Pos, in the frame's container"),
+            )
+        } else if on_surface {
+            (
+                [0; 3],
                 Provenance::Declared,
                 format!(
                     "declared: the frame origin (the container pivot); the record's map type {type_guid} is on its \
                      parent's surface (onParentSurface), so its placement's pivot is not evidently the arrival marker, \
-                     and no child placement of {} references the record (WP-F3 §5.4)",
+                     and neither a child placement of {} nor a marker entity in its SOCs references the record (WP-F3 \
+                     §5.4)",
                     last.source
                 ),
             )
         } else {
             (
+                [0; 3],
                 Provenance::Sourced,
                 format!(
-                    "the frame origin: the record's own placement is this frame ({}), and its map type {type_guid} is \
-                     not on its parent's surface",
+                    "the frame origin: the record's own placement is this frame ({}), its map type {type_guid} is \
+                     not on its parent's surface, and no marker entity is in its SOCs",
                     last.source
                 ),
             )
@@ -1101,7 +1151,7 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
         let note = x.notes.add(text);
         destinations.push(Destination {
             frame,
-            marker_um: [0; 3],
+            marker_um,
             marker_provenance,
             record: name.clone(),
             record_guid: d.record.clone(),
