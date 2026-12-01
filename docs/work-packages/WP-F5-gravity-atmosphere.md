@@ -219,11 +219,16 @@ In a frame that moves relative to the body (a ship frame), the air is not at res
     `|c| + r + h ≤ r_P`, checked the same way. Then an entity leaving the child's exit band ends, in `P`'s frame, at most
     `3,600 (|c| + r + h) + ⌈ε⌉ + 2⁶⁴ ≤ D_b(P)` from `P`'s centre (since `ε < 0.39 m < h`). So the second step of a
     two-level exit is within `P`'s bound too, and the proof covers every exit the loop of §2.5 can ask for.
-- **The case the bound does not cover:** an entity in a body frame beyond `D_b`, however it got there: a create, a
-  restore, or a stage-1 command reframe that passed the link check at its own position on a slowly turning body (review
-  r3, finding 3). If its exit reframe fails the link check, it is **not committed**: the entity stays in the body
-  frame, outside its grid, where the walk already gives it its parent's gravity source and the atmosphere is vacuum
-  (§4.2). The exit is tested again each tick. This is the defined outcome; it is tested.
+- **Beyond `D_b`, only the link check decides** (review r4, finding 2). An entity can be in a body frame beyond
+  `D_b`, however it got there: a create, a restore, or a stage-1 command reframe on a slowly turning body. `D_b`
+  guarantees nothing there either way:
+  - its exit may still pass the link's exact check (a slowly turning body, or a point near the spin axis), and then it
+    commits like any exit;
+  - if the check fails, the exit is **not committed**. The entity stays in the body frame, outside its grid, where the
+    walk already gives it its parent's gravity source and the atmosphere is vacuum (§4.2), and the exit is tested again
+    each tick.
+
+  Both outcomes are tested.
 
 ### 2.5 Grid crossings (stage 6, rule-generated)
 
@@ -249,29 +254,36 @@ star and get no gravity. So a body's grid decides membership, at stage 6, for ev
      disjoint (§2.4), so at most one child qualifies.
 
   An exit and a re-entry into the same body cannot both happen, since one needs `|p| > r + h` and the other `|p| ≤ r`.
-  The loop is bounded by the frame depth (16, F1's limit). Each step is its own committed crossing, in that order.
+  Each step is its own committed crossing, in that order.
+  **The loop's bound** (review r4, finding 4): each phase is bounded on its own by the frame depth (16, F1's limit), so
+  one tick makes at most 16 exits and then at most 16 entries. A transfer between two sibling branches (out of nine
+  nested bodies, into nine others) takes 18 steps in one tick, and the implementation must not cap the two phases
+  together at 16.
 - **Bodies only.** Lagrange-point, station and interior grids are not crossed by this rule; quantum arrival is F6's.
 - **Refusals.** A step is one ordinary `reframe` (`world.rs`), and **every denial that reframe can give refuses the
   step** (review r3, finding 3):
   - the carried position or velocity would leave the admitted range;
-  - the link check fails (an exit beyond `D_b`, §2.4);
+  - the link check fails (possible only beyond `D_b`, §2.4);
+  - the final body angular rate exceeds `ANGULAR_MAX` (`world.rs`'s reframe checks it after the carry; review r4,
+    finding 3);
   - the depth limit: a ship whose own subtree (ships carried in its frame) would make the tree deeper than 16;
   - an exhausted counter: the entity's membership epoch, or its own frame's epoch, cannot increment.
 
-  An entity whose walk is `OutOfRange` (§3.1) tries no step that tick.
+  A refused step changes nothing: neither epoch moves. An entity whose walk is `OutOfRange` (§3.1) **skips** stage 6
+  that tick: no step is tried.
 
   Each step commits on its own; **the loop stops at the first refused step**, keeping every step already committed,
   and the next tick tries again from there. In a two-level exit whose second step is refused, the entity stays in the
   parent body's frame, outside its grid, with one crossing committed. A carrier refused entry by the depth limit stays
   in the body's parent frame, inside the grid sphere, and so gets no body gravity until it can enter.
 - **What is guaranteed: membership by end state** (review r1, finding 4; review r2, finding 2). After stage 6 of every
-  tick, for every entity none of whose steps was refused:
+  tick, for every entity that was not skipped (an `OutOfRange` walk) and none of whose steps was refused:
   - its frame is the one the rules above give for its **end position** (with the exit margin's hysteresis);
   - every frame change stage 6 made for it is exactly one committed crossing per level, made only where the end
     position's membership differed from its frame.
 
-  An entity with a refused step keeps the frame of its last committed step, and is outside the guarantee until a later
-  tick commits the rest. Each refusal path is tested.
+  An entity with a refused step keeps the frame of its last committed step, and a skipped entity keeps its frame; both
+  are outside the guarantee until a later tick commits the rest. Each refusal path, and the skip, is tested.
 - **Endpoint sampling is a declared policy** (review r2, finding 3). Crossings are decided on end positions, never on
   the path within a tick:
   - **A chord within one tick** (outside → through the sphere → outside, both endpoints outside) is **intentionally
@@ -289,8 +301,8 @@ star and get no gravity. So a body's grid decides membership, at stage 6, for ev
   - **F6's arrival** commits its own frame change and does not rely on this rule.
 - **Commit.** Each crossing is an ordinary reframe (F1, F4's `carry`):
   - the membership epoch increments, and a ship's own frame follows with its epoch;
-  - an entry always passes the link bound (it ends inside `r`), and an exit passes it within `D_b` (§2.4); beyond
-    `D_b`, the exit is not committed (§2.4's defined outcome);
+  - an entry always passes the link check (it ends inside `r`), and an exit within `D_b` always passes it (§2.4);
+    beyond `D_b` the link's exact check alone decides, and a failed exit is not committed;
   - a reframe that would leave the admitted range is not committed: the entity stays in its frame, and the next tick
     tests again;
   - a crossing is visible in the publication as the entity's frame and membership epoch. F5 adds no event record; F6
@@ -410,15 +422,38 @@ grid sphere (F3's containment: per axis, then squares), so every s-unit componen
 1. **The region, in s-units, before any rounding:** `Σ sᵢ²` (below 3 · 2¹²⁰) against `(3,600 r₁)²` and
    `(3,600 R_out)²`, exactly, in `i128`. Beyond `R_out` the magnitude is 0 and nothing else is computed (and §3.1's
    row 2 passes the walk on).
-2. The position rounded half away from s-units to µm: `pᵢ`; `r² = Σ pᵢ²`; `r̂ = min(⌊√r²⌋, R_out)` (`u128::isqrt`).
-3. The magnitude: `g₀` in the first region; `round(g₀ · (R_out − r̂)² ÷ (R_out − r₁)²)` in the second. At `r̂ = r₁`
-   the second formula gives exactly `g₀`, so the law is continuous in the integers too.
-4. Each component: `round(g · pᵢ ÷ r̂)`, half away. It is zero at `r̂ = 0`.
+2. **The radius, from the same norm, rounded once** (review r4, finding 1). `S = Σ sᵢ²` is already exact.
+   `ρ_s = ⌊√S⌋` in s-units (`u128::isqrt`), then the radius in µm `r̂ = ⌊(ρ_s + 1,800) ÷ 3,600⌋`. Because 3,600 is an
+   integer, that equals `⌊√S ÷ 3,600 + ½⌋`: the exact radius rounded once (half up), never through rounded components.
+3. **The magnitude.** `g₀` in the first region. In the second, the interpolation radius is clamped,
+   `r_c = clamp(r̂, r₁, R_out)`, then `g = round(g₀ · (R_out − r_c)² ÷ (R_out − r₁)²)`, half away. So the falloff factor
+   lies in [0, 1] and `|g| ≤ |g₀|`, whatever the rounding. At `r_c = r₁` it gives exactly `g₀`: the law is continuous in
+   the integers too.
+4. **The direction, in s-units:** each component `round(g · sᵢ ÷ ρ_s)`, half away, zero at `ρ_s = 0`. The
+   components are never rounded to µm first.
 
-All in µm and µm/s², from the `si` values. Within 1 µm/s² of the exact law whenever `r̂ ≥ |g₀|` µm (beyond 9.81 m of
-Hurston's centre).
+All in µm, s-units and µm/s², from the `si` values; F5-1 is not used for gravity.
 
-**Bounds** (admission): `|g₀| ≤ 2³⁰` µm/s² and `R_out ≤ 2⁴⁸` µm, so `g₀ · (R_out − r̂)² < 2¹²⁶`.
+**Accuracy budget.**
+- **The radius:** `r̂` is within `½ + 1/3,600` µm of the exact radius (the floor square root, then one rounding), and
+  the clamp only moves it toward the exact value's region.
+- **The magnitude:** in the falloff, the law's slope is at most `2 |g₀| ÷ (R_out − r₁)` per µm, so its error is at
+  most `|g₀| (1 + 2/3,600) ÷ (R_out − r₁) + ½` µm/s². For Hurston (`R_out − r₁` = 70 km) that is below 1 µm/s². In a
+  thin shell it is large: with `r₁` = 4 µm and `R_out` = 5 µm it can reach about `|g₀|`. That is the lattice's
+  limit, stated and tested, and it never exceeds `|g₀|`. In the constant region the magnitude is exact.
+- **The direction:** each component is within `|g| ÷ ρ_s + ½` µm/s² of `g · sᵢ ÷ √S`. That is below 1 µm/s² beyond
+  `|g|` s-units from the centre (for Hurston, beyond 2.7 mm).
+
+**Bounds** (admission): `|g₀| ≤ 2³⁰` µm/s² and `R_out ≤ 2⁴⁸` µm, so `g₀ · (R_out − r_c)² < 2¹²⁶` and
+`g · sᵢ < 2⁹⁰`.
+
+**The thin-shell test** (review r4, finding 1). A synthetic body with `r₁` = 4 µm and `R_out` = 5 µm, sampled at
+(3.4, 2.4, 0) µm = (12,240, 8,640, 0) s-units:
+- `S` = 224,467,200, so the falloff region; `ρ_s` = 14,982, so `r̂ = 4` and `r_c = 4`;
+- the magnitude is exactly `g₀`, not the `4 g₀` that component rounding gave;
+- it is within the budget of the exact `g₀ (5 − 4.1617)² = 0.703 g₀`.
+
+Its direction is checked against the exact unit vector within the budget, on both targets.
 
 **What it settles downstream.**
 - **F7:** touchdown and the whole Lorville approach are below 10 km, so they see exactly `g₀`.
@@ -532,7 +567,8 @@ holds).
      < 2⁶⁰, so `Σ pᵢ²` (below 3 · 2¹²⁰) and `(3,600 · R_out)²` fit `i128`. If `Σ pᵢ² > (3,600 · R_out)²`: the vacuum,
      as in step 1. The sphere of radius `R_out = R + top` is the atmosphere's, and the boundary is the same in every
      direction.
-  3. Only inside it: the position rounded to µm (F5-1), and `r̂ = min(⌊√Σ pᵢ²⌋, R_out)` in µm (F5-2).
+  3. Only inside it: the radius from the same s-unit norm, rounded once to µm as §3.2 step 2 does (rows F5-1, F5-2),
+     then `r̂ = min(r̂, R_out)`.
   4. `h` from the integer µm altitude (`r̂ − R`, floored at 0; the offset is 0), converted exactly. Here `h ≤ top`.
   5. `ρ = ρ₀ · libm::exp(−h ÷ H)`, rounded half away once to mg/m³, `in_atmosphere` true.
   6. Only now the air's velocity (§4.4).
@@ -910,23 +946,35 @@ It reads the same sample: gravity as today, and density through a trivial linear
 test proves that the atmosphere crosses the seam to a second model. It keeps no aerodynamics of its own, and requires
 `(flight, 2)` like the reference model.
 
-**The damping, exactly** (review r3, finding 7):
+**The damping, exactly** (review r3, finding 7; review r4, finding 5):
 - **The velocity:** `u_air`, the air-relative velocity **in the body frame**, in v-units, as `i128`: the parent-frame
-  velocity minus the sample's wind, rotated by row 6. Both are `i64`, so the difference is below 2⁶⁴ and its rotation
+  velocity minus the sample's wind, rotated by row 6. Both are `i64`, so the difference is below 2⁶⁴, and its rotation
   below 2⁶⁵.
-- **The product:** per axis, `d_i = −(density × u_air,i) ÷ 2³⁰`, truncated, in `i128`. With density at most 2⁴⁰ mg/m³
-  (§4.2) the product is below 2¹⁰⁵.
-- **Its bounds:**
-  - `|d_i| ≤ |u_air,i|`: the damping never reverses the airflow (at the admitted maximum density the factor is about
-    329, so this clamp binds);
-  - `|d_i| ≤ 2⁴⁰` v-units, like the model's other parameters.
-- **The result:** the controller's own change (each component within its acceleration box, at most 2⁴⁰) plus `d`, so
-  each component of the returned `Linear::Change` is at most 2⁴¹, inside `i64` with no further check.
+- **The controller's change first:** `c`, the substitute's own F4 step (its tracker's change, gravity compensation
+  included), each component within its acceleration box (at most 2⁴⁰).
+- **The airflow the damping acts on** is what the controller leaves: `w_i = u_air,i + c_i` (below 2⁶⁶).
+- **The impulse:** per axis, `d_i = −(density × w_i) ÷ 2³⁰`, truncated, in `i128`. With density at most 2⁴⁰ mg/m³ (§4.2)
+  the product is below 2¹⁰⁶.
+- **Its clamps,** applied in this order:
+  1. against `w_i` only: `d_i` lies between `−w_i` and 0, so `w_i + d_i` keeps the sign of `w_i` or is zero (at the
+     admitted maximum density the factor is about 329, so this clamp binds);
+  2. `|d_i| ≤ 2⁴⁰` v-units, like the model's other parameters.
+- **What "no reversal" means:** for the whole model step, the damping never reverses the airflow the controller
+  leaves. The controller itself may reverse the airflow, when its target is the other way, and gravity, which the
+  integrator applies, is outside this claim.
+- **The result:** `Linear::Change(c + d)`. Each component is at most 2⁴¹, inside `i64` with no further check.
 - **With the hold:** the substitute holds only when its F4 hold condition holds **and** every `d_i` is zero (zero
-  density, or an airspeed too small to give a damping quantum). Otherwise it returns `Change`, so a hold never hides
+  density, or an airflow too small to give a damping quantum). Otherwise it returns `Change`, so a hold never hides
   damping.
-- **Tests:** the maximum density with `u_air` at `±(2⁶³ − 1)` on each axis (clamped, no overflow, no reversal); a high
-  relative velocity in a moving carrier's frame; zero density holding exactly as F4's substitute does; both targets.
+- **Tests:**
+  - identity orientation, zero wind and gravity, target zero, `u_air = +10`, at high density: the tracker's `c = −5`,
+    the impulse `d = −5` (clamped from about −1,645), and the combined change `−10`, which leaves the airflow at 0, not
+    `−5`;
+  - a controller change that itself reverses the airflow: the damping opposes the new direction and stops at zero;
+  - the maximum density with `u_air` at `±(2⁶³ − 1)` on each axis: no overflow, the impulse at its 2⁴⁰ cap;
+  - a high relative velocity in a moving carrier's frame;
+  - zero density, which holds exactly as F4's substitute does;
+  - both targets.
 
 ## 6. Determinism
 
@@ -974,9 +1022,9 @@ deterministic.
 
 | # | Operation | When | Rounding | Bound / overflow |
 |---|---|---|---|---|
-| F5-1 | s-units → µm for the gravity law and the altitude (`÷ 3,600`) | stage 2, in a body frame | half away | only after the exact s-unit tests: inside the body's sphere grid (≤ 2⁴⁸ µm, per axis then squares) and within `R_out` (squares, §3.2 step 1) for gravity; within `R_out` per axis and then by squares for the atmosphere (§4.2 steps 1–2); each component then ≤ 2⁴⁸ µm |
-| F5-2 | `r̂ = ⌊√(Σ pᵢ²)⌋` | stage 2 | floor (`u128::isqrt`) | `Σ pᵢ² ≤ 3 · 2⁹⁶`, by F5-1's precondition |
-| F5-3 | the gravity magnitude, then each component `g · pᵢ ÷ r̂` | stage 2 | half away | below 2¹²⁶ |
+| F5-1 | the radius: `ρ_s = ⌊√S⌋` in s-units from the exact `S = Σ sᵢ²` | stage 2, in a body frame | floor (`u128::isqrt`) | only after the exact s-unit tests (inside the body's sphere grid, ≤ 2⁴⁸ µm, per axis then squares, and within `R_out` by squares, for gravity; within `R_out` per axis then by squares for the atmosphere); `S < 3 · 2¹²⁰` |
+| F5-2 | the radius in µm, `r̂ = ⌊(ρ_s + 1,800) ÷ 3,600⌋` (the exact radius rounded once); in the falloff clamped to `[r₁, R_out]` | stage 2 | half up, once | `r̂ ≤ 2⁴⁸` |
+| F5-3 | the gravity magnitude `g₀ (R_out − r_c)² ÷ (R_out − r₁)²`, then each component `g · sᵢ ÷ ρ_s` in s-units | stage 2 | half away | below 2¹²⁶ and 2⁹⁰; `|g| ≤ |g₀|` by the clamp |
 | F5-4 | a gravity vector rotated down a link (`rotate_t`) | stage 2, per link | half away (F4 row 6) | `|g| ≤ 2³¹` |
 | F5-5 | a body's Ω in w-units | once per body | half away | `|Ω| ≤ 2⁴⁰` |
 | F5-6 | the spin quaternion | once per body per tick | F4 row 8 | unit scale |
@@ -1036,9 +1084,10 @@ deterministic.
     state hashes identical to the uninterrupted run.
 - **Link bound** (§2.4; review r1, finding 3).
   - Every link F4 admitted is admitted (F4's tests unchanged); so is a body link at 2,000 km.
-  - At the boundary: `max |Ωᵢ| · max |dᵢ|` exactly 2⁹² admitted and 2⁹² + 1 refused, with the largest operands
-    (`|Ωᵢ|` = 2⁴⁰ against `|dᵢ|` = 2⁵², and `|Ωᵢ|` = 1 against `|dᵢ|` = 2⁸⁶ − 1); `Ω = 0` with `d` at the admitted
-    maximum; both targets.
+  - **The full link, with legal operands either side of its threshold** (review r4, finding 6): `Ω = (0, 0, 2⁴⁰)` w-units
+    (`‖Ω‖` at its bound) with an offset of `2⁵²` s-units on one axis is admitted, and `2⁵² + 1` is refused;
+    `Ω = (0, 0, 1)` with an offset of `position::MAX − position::MIN` (the widest a difference of admitted positions
+    can be) is admitted; `Ω = 0` with the same offset is admitted with no cross term. Both targets.
   - A body-link round trip's velocity error is within the stated bound.
 - **Combined boundary bound** (§2.4; review r1, finding 5; review r3, finding 1).
   - For an admitted spinning radius, `2⁶⁴ < D_b < 2⁶⁵`, so no integer rate makes `max |Ωᵢ| · D_b` exactly 2⁹². The
@@ -1046,12 +1095,17 @@ deterministic.
     milliseconds whose rounded rate (row F5-5) passes, so its rate is at most `⌊2⁹² ÷ D_b⌋`. The body with `P*` is
     admitted, and an exit at the band's edge plus one tick's largest displacement commits; the body with `P* − 1` ms is
     refused.
-  - The product predicate itself has a unit test at exactly 2⁹² (admitted) and 2⁹² + 1 (refused), with abstract
-    operands (2⁴⁰ × 2⁵², and 2⁴⁶ × 2⁴⁶).
-  - The exit test's exact comparison at `b` and `b + 1` s-units on an axis and off it, and at `(2⁶⁴, 0, 0)`, `(2⁸⁵, 2⁸⁵,
-    2⁸⁵)` and the admitted maximum (the per-axis step, no squaring).
-  - An entity beyond the link limit stays in the body frame with its parent's gravity source and retries each tick (the
-    defined outcome). Overlapping sibling exit bands are refused.
+  - **The product predicate alone** (a helper-only unit test; its operands need not be legal positions or rates):
+    `(2⁴⁰, 2⁵²)` and `(1, 2⁹²)` admitted, `(1, 2⁹² + 1)` and `(2⁴⁰, 2⁵² + 1)` refused.
+  - **The exit test's exact comparison:** at `b` and `b + 1` s-units, on an axis and off it; at `(2⁶⁴, 0, 0)`; and,
+    end to end through a restored entity, at `(position::MAX, position::MAX, position::MAX)` (the per-axis step, no
+    squaring). Wider inputs appear only in helper-only tests.
+  - **Beyond `D_b`, both outcomes** (review r4, finding 2):
+    - a successful exit beyond `D_b`: a synthetic body turning at `‖Ω‖` = 1 w-unit about `+Z`, with an entity on the
+      spin axis at `D_b + 1` s-units; the link check passes, the cross velocity is zero, and the exit commits;
+    - a failed one: an entity beyond the link limit stays in the body frame with its parent's gravity source, and
+      retries each tick.
+  - Overlapping sibling exit bands are refused.
 - **The air in carriers** (§4.4; review r1, finding 2).
   - A Golem at rest in the frame of a C2 flying at 100 m/s through Hurston's air: its wind is the C2's velocity
     negated, rotated into the C2 frame.
@@ -1085,6 +1139,15 @@ deterministic.
       inside the sphere (no body gravity), and it enters on the first tick after the chain shrinks;
     - **an exhausted epoch**: an entity whose membership epoch is `u64::MAX` (restored) is refused entry, and so is a
       ship whose own frame's epoch is `u64::MAX`;
+    - **only the angular rate** (review r4, finding 3): a ship in Hurston's star-frame neighbourhood whose body rate is
+      within one w-unit of `ANGULAR_MAX` on the axis the body's `Q⁻¹ R⁻¹ Ω` term adds to. Its entry passes the
+      position, velocity, link, depth and epoch checks, and fails only the final rate. Neither the membership epoch nor
+      its own frame's epoch changes, and it retries each tick;
+    - **a skipped entity**: an `OutOfRange` walk skips stage 6, keeps its frame, and is outside the guarantee;
+    - **more than 16 crossings in one tick** (review r4, finding 4): two sibling branches of nine nested synthetic bodies
+      under one star. An entity in the innermost body of one branch whose end position lies outside all nine and inside
+      all nine of the other branch makes 9 exits and 9 entries in one tick, 18 crossings, and ends in the other branch's
+      innermost frame;
     - **a command reframe, then a refused exit**: on a slowly turning synthetic body, a stage-1 command reframe places
       an entity beyond `D_b` but within the link check; it then moves outward, and its automatic exit fails the link
       check: the exit is not committed, retried each tick.
@@ -1170,7 +1233,7 @@ consequence). §12 lists the declared ones again, as the review inventory.
 | Carried in body frames | no centrifugal or Coriolis terms inside a body frame | **Declared** |
 | Rotating-link bound | `‖Ω‖ ≤ 2⁴⁰` and `max |Ωᵢ| · max |dᵢ| ≤ 2⁹²` (replaces F4's `‖d‖ ≤ 2⁵²`), one exact `u128` product | **Declared** (re-registered from WP-F4) |
 | Body admission | every body grid a sphere ≤ 2⁴⁸ µm (box, `WholeFrame` and larger spheres refused); authored grid gravity ≤ 2³⁰ µm/s² per component; `max |Ωᵢ| · D_b ≤ 2⁹²`; sibling body grids disjoint by `2h`; a nested body grid inside its parent's (`|c| + r + h ≤ r_P`); `|g₀| ≤ 2³⁰` µm/s²; checked `R + decay`, `R + height`; `R_out ≤ 2⁴⁸` µm and within the body grid; atmosphere height > 0 | **Declared** |
-| Grid crossings | stage 6, by end position; entry inside the closed sphere, exit beyond `r + 1 m`; repeated to a fixed point (exits, then entries), stopping at the first refused step; bodies only | **Declared** |
+| Grid crossings | stage 6, by end position; entry inside the closed sphere, exit beyond `r + 1 m`; repeated to a fixed point (at most 16 exits, then at most 16 entries), stopping at the first refused step; bodies only | **Declared** |
 | Endpoint sampling | a chord through a grid within one tick is not a crossing (no membership change, no reframe, no gravity inside) | **Declared** policy; amends WP-F0's F5 acceptance |
 | Gravity: grid rule | a grid's own nonzero, non-inheriting gravity overrides; otherwise the parent's, rotated in; never added | **Sourced** (`class_148c51ff8__vf121`, `class_148c4d120__vf3`); amends WP-F3 §5.3 rows 4–5 |
 | Gravity: the body grid's rows | the body law inside the grid within `R_out`; beyond it, the parent's; zero past the root | **Declared** |
@@ -1242,9 +1305,9 @@ unless the row says so.
 | Spin tick convention | 2.4 | always | none beyond the host's own convention; restore needs no stored orientation |
 | Carried in body frames | 2.3 | any flight in a body frame | no centrifugal (Hurston 0.495 m/s², 5 % of g at the surface) or Coriolis (0.28 m/s² at 200 m/s) acceleration |
 | Max-norm link bound | 2.4 | a link with a large rate and offset | on diagonals it admits up to 3 × the Euclidean product 2⁹² (the cross product's arithmetic still fits); every link F4 admitted stays admitted |
-| Body admission bounds, crossing margin 1 m | 2.4, 2.5 | a body beyond them | refused at session creation; an entity restored beyond `D_b` stays in the body frame |
+| Body admission bounds, crossing margin 1 m | 2.4, 2.5 | a body beyond them | refused at session creation; beyond `D_b` an exit is decided by the link's exact check alone, and one it refuses stays in the body frame |
 | Crossings by end position (endpoint sampling) | 2.5 | a chord through a grid within one tick | no crossing committed: a path rule would commit two, with two epoch increments, two reframe roundings (up to about 2.8 mm and 0.18 mm/s each at Hurston's edge) and gravity for the part inside; on the route nothing, since gravity is zero there |
-| Refused crossing steps | 2.5 | any `reframe` denial (the admitted range, the link check, the depth limit, an exhausted epoch), or an `OutOfRange` walk | the entity keeps its last committed frame and is retried each tick; outside the membership guarantee meanwhile |
+| Refused crossing steps | 2.5 | any `reframe` denial (the admitted range, the link check, the final angular rate, the depth limit, an exhausted epoch), or an `OutOfRange` walk, which skips stage 6 | the entity keeps its last committed frame and is retried each tick; outside the membership guarantee meanwhile |
 | Nested body grids inside their parent's | 2.4 | a moon whose grid and exit band reach beyond its planet's grid | refused at session creation |
 | Body grid rows 1–2, zero past the root | 3.1 | a body whose parent frame has gravity | beyond `R_out`, the parent's gravity, not the planet's zero; on the route the parent has none |
 | Near-centre test omitted | 3.2 | a point within about `√R_out` m of a body's centre (1,039 m for Hurston, 999 km under the terrain) | the client may differ there; nothing flies there |
@@ -1425,3 +1488,4 @@ the record schema both ways.
 | 1 | Terra (`out/review/f5-brief-terra.md`) | 11 (4 P1, 6 P2, 1 P3) | Revised: the body orientation tied to the host's advance-then-publish tick; the air's velocity carried into moving parent frames; an exact max-norm product bound in one `u128` product; crossings by end position to a fixed point, with chords defined; the combined boundary bound at admission; atmosphere cases, ranges and the density bound; curve admission with exact monotonicity; only `t = 0` admitted; `spin(+Z, −θ)` throughout and nonzero phases refused; contract amendments per PR and a trigger-and-consequence inventory; the speed of sound's units |
 | 2 | Terra (`out/review/f5-brief-terra2.md`) | 5 (1 P1, 4 P2) | Revised: the atmosphere sample rejects positions per axis against `R_out` before squaring (vacuum outside); nested body grids must lie inside their parent's, and every refusal path of the crossing loop is defined and outside the guarantee; endpoint sampling declared as a policy with its omitted effects, F0's acceptance amended in PR 1; an exhaustive flight-field inventory (Appendix A) checked both ways by the archive test; every field type's encoding (raw `f32` bits for new fields, record order for triples), units, signedness and the checks at extraction and at decode |
 | 3 | Astra (`out/review/f5-brief-astra3.md`) | 9 (2 P1, 5 P2, 2 P3) | Revised: `D_b` an admission bound on the max-norm only, the exit test exact (per axis, then `i128` squares), adjacent realisable bodies in place of an unreachable equality, the product predicate unit-tested at 2⁹²; every body grid a sphere ≤ 2⁴⁸ µm and a zero-period body tested; every `reframe` denial (depth, epochs) refuses a step, the `D_b` outcome however the entity got there; authored grid gravity bounded, a checked wind conversion with an atmospheric-vacuum fallback that keeps gravity; the inventory walk's terminal and expanding paths; archive equality by encoding with a lossy S1 witness; the substitute's damping in the body frame, `i128`, clamped and never hidden by a hold; the atmosphere and gravity spheres decided on s-unit squares before rounding; the induced-drag factor in metres |
+| 4 | Astra (`out/review/f5-brief-astra4.md`) | 6 (1 P1, 4 P2, 1 P3) | Revised: the falloff radius from the exact s-unit norm rounded once and clamped to `[r₁, R_out]`, the direction in s-units, a slope term in the accuracy budget and the thin-shell test; one exit policy, the link's exact check alone beyond `D_b`, with a successful exit on the spin axis; the final angular-rate refusal and the `OutOfRange` skip outside the guarantee; exits and entries bounded separately, with an 18-crossing transfer; the substitute's damping clamped against the airflow the controller leaves; fixtures with legal operands, a helper-only predicate test and `position::MAX` |
