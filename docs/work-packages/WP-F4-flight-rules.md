@@ -505,11 +505,289 @@ what PR 1 built:
 - ties;
 - a quantified millimetre and normal error bound.
 
-The outline below is the scope, not the design.
+### Design (PR 2, written after PR 1 merged; r7 after design reviews r1–r6)
+
+Reviews: Terra r1 and r2 (`out/review/f4b-design-terra.md`, `-terra2.md`), Astra r3 to r6 (`-astra3.md` to `-astra6.md`).
+The design is
+**conservative advancement on lower bounds**:
+- every distance the rules use is a proven lower bound on the true distance;
+- every interval of the tick's motion is covered either by distance and the motion's Lipschitz bound, or by one fixed
+  separating axis with a curvature bound;
+- a ship intersecting a surface, confirmed or shallowly, may only translate out of or along it;
+- a ship whose start cannot be classified safely holds still for the tick;
+- every committed pose is re-checked exactly as the next tick will see it, with the tick's start pose as the fallback.
+
+No upper bound on how short of a surface a ship stops is claimed (the tests report it).
+
+**Where contact runs.** Stage 5 of each ship's step (`Rules::step`), after the integrator. It uses:
+- the ship's state at the start of stage 3: pose `p₀`, `q₀`;
+- the integrated end of the tick: `p₁`, `q₁ = q₀.integrate(ω₁)`, `v₁`, `ω₁`.
+
+It reads only the ship's own state and the session's immutable content. Bodies have no contact in F4 (walking is F8).
+
+**Geometry** (unchanged from r1–r3, which the reviews accepted):
+- **Environment.** A content frame may name one environment section (`ContentFrame.environment`, an ordinal among
+  the bundle's environment sections, validated by `Content::new`). Its pack millimetres are the content frame's
+  coordinates. A ship has contact only while its parent frame is such a frame. A session derives its content frames
+  from its bundle (as amended in implementation, below).
+- **Layers.** `Hull` and `Deck`, in one traversal in object order; not `Grid`.
+- **Apertures.** Their pack's `initial_open` state (rest triangles without open geometry).
+- **Degenerate triangles** are skipped.
+- **The ship.** The hull box of its vehicle section, decoded once per asset: centre `c` (offset from the pivot) and
+  half extents `h`. No hull collision means no contact.
+- **Admission.** `‖c‖ + 3‖h‖ ≤ 2²⁸` mm; content beyond it is refused.
+
+**The tick's motion**, for `τ` in [0, 1]:
+- `p(τ) = p₀ + τ (p₁ − p₀)`;
+- `q(τ) = q₀.integrate_fraction(ω₁, τ)`, a turn about `ω̂₁` at constant rate, with `q(1) = q₁` exactly.
+
+Samples are the quantized poses at `τᵢ = i ÷ n`.
+
+**Constants and bounds.**
+- **M**, the motion bound: `⌈‖p₁ − p₀‖⌉ + ⌈R θ⌉` mm, rounded up, with `R = ⌈‖c‖ + ‖h‖⌉` and
+  `θ = ‖ω₁‖ × RAD_PER_W_TICK`. No box point moves more than `M ÷ n` within one interval.
+- **The world turn axis.** `ω₁` is body rates, so the turn's world axis is `k = R(q₀) ω̂₁`. Under the turn about `k`,
+  a box point at offset `r` from the pivot has projected acceleration `−θ² u·(r − k(k·r))`, of magnitude at most
+  `R θ² |u × k|`.
+- **Curvature along an axis.** For a fixed oriented world unit axis `u`, `εᵤ = R θ² |u × k| ÷ (8 n²)` mm, rounded up to
+  10⁻³ mm. Within an interval a box point's projection rises at most `εᵤ` above its chord. The box's support (a maximum
+  over its points) inherits that bound. A rotation about `u` itself (a yaw about a level deck's normal) costs nothing.
+- **n**, the number of samples: `clamp(max(⌈M ÷ S⌉, ⌈θ √(R ÷ (8 ε_max))⌉), 1, 256)`, with spacing S = 100 mm and
+  ε_max = 0.05 mm.
+- **C**, the declared clearance: 1 mm.
+- **Q = 2 mm**, the evaluation error bound.
+  - It bounds the difference between a computed separation and the true one, for poses within the narrow-phase region
+    below.
+  - It covers the matrix's entry error (≤ 0.375 mm under admission) and a sample's quaternion against the ideal path
+    (≤ 0.5 mm).
+  - It covers `f64` evaluation of coordinates below 2³⁴ mm after rebasing (each operation's relative error 2⁻⁵³ on
+    values below 2³⁶, at most 40 operations per separation: below 0.01 mm).
+  - It covers the response position's truncation (≤ √3 ÷ 3,600 µm). Total below 0.9 mm.
+
+**Gaps (lower bounds).** For a pose and a triangle T:
+- **Narrow phase.** `ĝ(T)` is the largest computed separation over the candidate axes: the triangle normal (exact
+  `i128` cross product of integer edges, then `f64`), the box's three face axes, and the nine edge crosses.
+  - An edge cross is skipped when its squared length is at most 2⁻⁴⁰ × the product of its factors' squared lengths.
+    Skipping an axis can only lower `ĝ`, so the bound stays sound.
+  - A separation is `(min over T of u·t − max over the box of u·x) ÷ ‖u‖` on the side where it is positive, and the
+    true distance is at least `ĝ − Q`.
+  - `ĝ ≤ 0` means the computation found no separating axis.
+- **Far poses.** When the outward-rounded integer AABBs of the box (pivot ± R) and of the environment have a per-axis
+  gap above `D = 2²⁴` mm on some axis, `ĝ` is the largest per-axis gap. That is an exact integer lower bound on the
+  distance, and no `f64` is evaluated; rule (b) is not used at a far endpoint. Within D, coordinates are rebased on the
+  environment AABB's integer centre, and every value stays below 2³² mm.
+- **Evaluation.** Each separation is evaluated as `(min_t u·t − u·centre − Σₖ hₖ |u·aₖ|) ÷ ‖u‖` with an unnormalised
+  `f64` axis `u` and its `libm` square root. Each of its at most 40 roundings is relative 2⁻⁵³ on magnitudes below
+  2³⁶ mm·‖u‖. The total is below 0.001 mm, inside Q.
+
+**The side of a triangle.** It is computed only in the narrow phase: after the far-pose test, for triangles within D,
+where the bounds below hold. Any side a response needs outside that range uses checked arithmetic, and an overflow
+means no side.
+- **Value.** `s = n_T·(ĉ − t₀)` in `i128` s-units. Here `n_T` is the triangle's exact integer normal and `ĉ` is the box
+  centre rounded once per component: the pivot plus `round(M(q₀) c ÷ q₀·q₀)`, from the homogeneous numerators, so
+  within 0.5 s-unit of the exact rational centre.
+  - Products stay below 2¹²⁴.
+  - `ĉ` differs from the exact centre by at most 0.5 per component, so `|s − s_exact| ≤ ½ Σ|n_T,i|`.
+- **Sign.** The side `σ` is the sign of `s` only when `|s| > ½ Σ|n_T,i|`. Otherwise the side is **uncertain**, and the
+  triangle has none.
+
+**Classes at the tick's start** (sample 0):
+- **Clear:** `ĝ(T) > 0`. Its floor is `f_T = min(C + Q, ĝ(T))`, a computed value. It is absolute (C + Q) away from
+  contact. Closer than that, it is the computed start gap, which the commit check below carries unchanged into the next
+  tick (no ratchet).
+  - When `ĝ(T) > Q` the true distance is positive.
+  - When `0 < ĝ(T) ≤ Q` it may not be. The rules below still never let the computed separation fall below the start
+    value, so the true separation along every certifying axis stays at least `ĝ(T) − Q`.
+- **Intersecting (O):** `ĝ(T) ≤ 0`, the side is certain, and either:
+  - **confirmed:** no candidate axis was skipped and every candidate separation is below `−Q`, so the two truly
+    intersect; or
+  - **shallow:** the box's computed separation from T's plane along `σ n_T` is at least `−Q`, so the true box
+    reaches at most 2Q beyond that plane.
+- **Hold:** any other triangle with `ĝ(T) ≤ 0` (an uncertain side, or a deep, unconfirmed overlap: a skipped axis, or a
+  box deep across the plane beside an edge). The ship **holds** for the tick: position and orientation unchanged,
+  velocity and angular velocity **zero**.
+
+How the classes follow one another:
+- A ship that starts clear stays clear or stops: its committed poses keep `ĝ ≥ f_T` by the commit check.
+- A ship leaving an intersection straight out of a large plane can pass from confirmed through shallow to clear (one
+  tick can also go from confirmed straight to clear).
+- A hold can follow a placement, or an exit near a triangle's vertex or edge where the overlap stops being confirmed
+  before it is shallow (review r6). The hold zeroes the velocities, and the ship stays until it is moved by other means.
+
+**Intersection.** When any triangle is O (and none holds):
+- the turn is stopped for the tick (`ω₁ = 0`, `q₁ = q₀`), so the motion is a pure translation and each plane
+  separation is affine;
+- the displacement `d = p₁ − p₀` keeps only motion that does not go into any O triangle's `σ n_T`;
+- `d` is projected against each in order;
+- at commit, the **exact committed** displacement (integer s-units) is checked against every O triangle's exact integer
+  normal: `d·σ n_T ≥ 0`, in checked `i128` arithmetic. A failure, or an overflow, falls back to the start pose;
+- an O triangle without a side allows no translation;
+- the velocity is constrained the same way (below).
+
+A ship intersecting a surface may move out of it or along it, never deeper along its plane.
+- A confirmed one keeps its depth.
+- A shallow one stays within 2Q of the plane.
+
+Moving along a plane can widen the overlap across that triangle's edge; that is allowed, because the depth does not
+grow. A clear triangle near it is protected by its own rules.
+
+**Each interval `[τᵢ₋₁, τᵢ]` is safe for a clear triangle T** when either:
+- **(a) Distance:** `ĝ_{i−1}(T) − ⌈M ÷ n⌉ ≥ f_T`. The start of the interval is far enough that no box point can come
+  within `f_T − Q` of T during it.
+- **(b) Axis certificate** (both ends within D): a candidate axis `u` of T, taken at `τᵢ₋₁` and held as the same fixed
+  oriented unit vector in the world at both ends, satisfies `min(sᵤ(τᵢ₋₁), sᵤ(τᵢ)) − εᵤ ≥ f_T`. Here `sᵤ` is the
+  computed separation along that same `u` at each end. Along a fixed
+  axis the translation's contribution is affine and the turn's lies within `εᵤ` of its chord. So the true separation
+  along `u`, a lower bound on the distance, stays at least `f_T − Q` over the whole interval.
+
+(a) covers open space. (b) covers resting contact, sliding along a surface, lifting off and turning away. A box beside a
+triangle's edge (clear, certified only by an axis that truly separates it) that slides into the triangle loses every
+certificate and fails (a), so it is stopped.
+
+The tick **blocks** at the first interval unsafe for some clear triangle: object order, then triangle order, over
+boolean results.
+
+**The commit check.** Before a pose is committed (the end of the tick, or a block's sample `j`), `ĝ` is recomputed at
+that exact stored pose with the next tick's candidate axes, and it must be `≥ f_T` for every clear triangle. With it
+come the exact displacement checks above. On any failure the ship keeps its start pose (`p₀`, `q₀`), with **zero**
+velocity and angular velocity. This is what makes the floor hold across ticks: the next tick starts from a pose whose
+computed gaps already meet it.
+
+**Response at a block at interval i** (`j = i − 1`):
+- **Position:** `p₀ + d × j ÷ n` per component in `i128` s-units, truncated toward `p₀`, where `d` is the possibly
+  projected displacement.
+- **Orientation:** the tested `q(τⱼ)`.
+- **Angular velocity:** zero.
+- **Velocity** (as amended in implementation, below). The active constraints are the blocking triangle's response
+  normal at the stop pose (the candidate axis with the largest computed separation there, oriented from the triangle
+  toward the box; none if no axis has a positive computed separation) and every O triangle's `σ n_T`. Each is normalised in `f64` and quantized
+  to ppm.
+  - `v₁` is projected against each in order: each component of a correction is rounded away from zero in the direction
+    of the normal's component, in `i128`.
+  - The result is then checked against all of them, in ppm. The safety-critical check is the displacement's, against
+    exact normals; the velocity's ppm check only keeps it from pointing visibly inward.
+  - If any `v′·n < 0` remains, or any component leaves the `i64` range, the velocity becomes **zero**.
+  - A single representable projection is within 1 v-unit per component of the real one.
+- **No block:** the end of the tick stands (with the initial-intersection projections, if any).
+
+**Guarantees.**
+- **Clearance.**
+  - Over every accepted interval, for every clear triangle, the true separation along a certifying axis (or the true
+    distance, under rule (a)) stays at least `f_T − Q`. Every committed pose meets the floor as recomputed.
+  - When `f_T > Q`, that is a positive distance: the box neither touches nor crosses the triangle.
+  - When `0 < f_T ≤ Q`, only the signed bound holds: the box may touch or overlap the triangle by up to `Q − f_T` along
+    that axis (review r6's witness).
+- **Intersection.** An intersection never deepens along its plane (exact integer check on a certified side). A shallow
+  one stays within 2Q of it. A held start does not move.
+- **Tunnelling.** For triangles with `f_T > Q`, no crossing is lost:
+  - the far-pose bound is exact;
+  - (a) and (b) cover each interval completely;
+  - the samples are the tick's own motion.
+
+  Closer starts are bounded by the signed bound above.
+- **Normals** (as amended in implementation, below). A block's response normal is the candidate axis with the largest
+  computed separation at the stop pose, from the triangle toward the box, quantized to ppm (within √3 × 0.5 × 10⁻⁶ rad
+  of the computed direction). Its computed separation is positive, which places the box within Q of separating along
+  it, not necessarily clear: in review r6's witness the computed X separation is positive while the exact box crosses
+  the plane by one s-unit. On a face it is the plane normal. An intersected plane's
+  normal is its exact integer normal, oriented by its certified side. No accuracy beyond quantization is claimed for an
+  edge or vertex direction.
+- **No slack bound is claimed.** Lower bounds can stop a ship short, for example when only a skipped near-parallel axis
+  separates. The tests report the measured stopping distance; for a level pad approach it is one interval plus the
+  floor.
+- **Known limitations.**
+  - A ship whose computed gap sits exactly at its floor cannot turn about an axis with `εᵤ > 0`, even away from the
+    surface. It can always translate away, and can yaw about a level surface's normal.
+  - A held placement keeps the ship until a later command moves it by other means (a reframe).
+  - F7's landing cases revisit both.
+
+**Determinism.** Integer inputs, rebased, and the exact far-pose bound. Scalar `f64` in a fixed operation order, with
+`libm` for square roots and trigonometry and no fused multiply-add. Strict comparisons as written: a separation must be
+strictly positive to count, and the near-parallel skip is defined above. Integer outputs, and a tie order over boolean
+results. The corpus and `check_determinism.ps1` witnesses include contact.
+
+**Cost.** Up to 256 samples per ship per tick, each against the AABB-culled triangles of the two layers. A broad phase
+within an environment is F7's. F4 reports the 1,000-ship cost without contact (the existing measurement) and a contact
+cost on the platform pack.
+
+**Tests** (through the world; the corpus ones also through the session):
+- **Speed.** A maximum-speed descent into the platform's pad does not tunnel. It ends at least C from the deck with no
+  velocity into it, and the measured stopping distance is reported.
+- **Grazing.** A grazing pass along the deck keeps its tangential speed (within 1 v-unit per component).
+- **Resting contact.**
+  - At rest on the deck, a slide along it, a lift-off and a yaw about the deck normal all proceed.
+  - Pushing into the deck and pitching into it stop.
+- **Beside an edge.** A box 1 mm beside a wall's edge, straddling its plane, slides into the wall and is stopped (both
+  windings).
+- **The near-full turn.** A small offset box turning almost a full revolution past a wall in one tick is stopped.
+- **Confirmed intersection**, with both windings:
+  - out and along are accepted, in is removed;
+  - the corner case where ordered projection would restore an inward component falls back;
+  - the partial commit whose truncation turns a tangent displacement inward falls back (review r4's witness);
+  - the centre in the plane allows no translation;
+  - no turn that tick.
+- **Holds and shallow starts.**
+  - Review r3's near-parallel triangle with its skipped axis holds.
+  - A tangent start and a shallow overlap move out and along.
+  - Review r5's exit from a 10 mm half-extent box at x = 1 mm to x = 10 mm passes through shallow to clear over the
+    following ticks, without holding.
+- **Review r4's witnesses.**
+  - The 1,000 m offset box spinning about body Z with body Z horizontal is stopped (the world turn axis).
+  - Review r5's corrected yaw fixture (last vertex (40, −10, 0)) keeps its start pose with zero velocity (the commit
+    check).
+- **Review r6's witnesses.**
+  - The 12,005 mm box crossing by one s-unit (a clear start within Q) stays within its signed bound.
+  - The side of a far triangle is not computed (no overflow).
+  - The exit near a vertex holds on the next tick, with zero velocities.
+- **Review r5's witnesses.**
+  - The rounded-centre side case (both windings) has an uncertain side, so it allows no normal motion.
+  - The overflowing displacement check falls back.
+- **Corners and simultaneous contacts.** A corner, and two new contacts in one interval, resolved by object and triangle
+  order.
+- **Offset centre.** Rotating in place beside a wall with the centre offset from the pivot: toward it stops, away from it
+  turns.
+- **Transformed environment.** An environment on a translated content frame gives the same result as at the origin.
+- **Apertures.** An aperture open and closed.
+- **Geometry edge cases.**
+  - The skipped near-parallel axis case (stops conservatively).
+  - Values at the ceilings of M, n and ε.
+  - Negative and large coordinates: the far-pose bound at, inside and beyond D, and a crossing from beyond 2⁴¹ mm.
+- **Velocity.** Oblique projection rounding with negative components; the saturating example giving zero.
+- **No contact.** A ship in the root or a ship frame; grid volumes do not block; a hull box beyond admission is refused.
+- **Checkpoint and replay** across a contact.
+- **Corpus.** `contact`, `contact-turn` and `contact-overlap` cases (toy content frame 1 carries the platform
+  environment), equal on Windows and Arch.
+
+### Changes made in implementation (PR 2)
+
+Each follows from a test that failed against the approved design. Each keeps every stated guarantee, because each
+pass runs the full procedure.
+- **Exactly parallel edges.** An edge cross that is exactly zero (parallel edges, as an axis-aligned box over an
+  axis-aligned deck gives) is no candidate: the face normals cover that pair. Only a nonzero near-parallel cross counts
+  as skipped. Without this, every confirmed overlap of axis-aligned geometry would hold.
+- **The response normal.** At a block, the response normal is the candidate axis with the largest separation of the box
+  from the blocking triangle at the stop pose, oriented from the triangle toward the box.
+  - On a face it is the plane normal, as approved.
+  - At an edge or a vertex it is the contact's direction.
+
+  With the plane normal at an edge contact (a ship settling on a wall's top edge), the velocity into the edge was never
+  removed and grew without bound while the ship stood still. A stop pose with no separating axis gets no projection
+  and no slide. This replaces the original normal guarantee (see "Normals" under Bounds); the clearance, intersection
+  and tunnelling guarantees do not depend on the response normal.
+- **Content frames from the bundle.** A session's content frames follow from its bundle: environment section i, in
+  bundle order, is content frame i + 1, a child of the root at its origin (`content::environment_frames`). So the pack
+  digest identifies the bindings, and `uc_create` and `uc_create_with_pack` install the same frames for the same
+  bundle (PR 2 review r2). F3's world section will place them.
+- **Collide and slide.** After a block, up to two further passes run from the stop pose. The rest of the displacement is
+  projected against the response normals (and any intersected planes), with no turn. Each pass has its own classes and
+  commit check, and starts from a pose that met the previous pass's floors. Without it, a ship flying along a deck while
+  pressing gently into it was blocked at its first interval every tick: its speed was kept but it never advanced.
+
+### Scope as approved (before the design)
 
 **In F4** (F0: generic anti-tunnelling):
 - a ship's hull against static environment geometry in its own parent frame;
-- environment sections attached to content frames (a field F3 fills; tests set it).
+- environment sections attached to content frames (derived from the bundle in PR 2; F3 places them; tests set them).
 
 **Translation.** A swept hull box (`contact::hull_box` of the vehicle section), at the tick's start orientation, against
 the environment's hull, deck and grid layers, with apertures in their current state (PR 2 extends `contact.rs`, which
@@ -548,7 +826,9 @@ environments.
 - **Angular rate:** 1/60 µdeg/s (the w-unit); angular acceleration 1 µdeg/s².
 - **Rounding:** the table of §2, which lists every operation that rounds.
 - **Demand hold:** at most 600 ticks.
-- **Contact clearance:** 1 mm (declared, PR 2).
+- **Contact (PR 2):** clearance C = 1 mm (declared); evaluation bound Q = 2 mm; sample spacing 100 mm, at most 256
+  samples, curvature target 0.05 mm; far bound D = 2²⁴ mm; at most two slide passes; hull boxes admitted up to
+  ‖c‖ + 3‖h‖ ≤ 2²⁸ mm. Layers `Hull` and `Deck`; apertures at their pack's initial state until F7 and F8.
 - **Declared rules:** the boost box, carried children (no inertial terms inside a ship frame), the rotating-link offset bound (2⁵² s-units).
 - **Reference-model parameters:** each one cited to a record field or to an F2 §3 declared rule.
 

@@ -2,6 +2,7 @@
 //! - The entity registry, its frame tree and the tick dispatch (WP-F1): `world`, `registry`, `command`, `content`,
 //!   `position`, `encoding`.
 //! - The flight-model seam, the reference and substitute models, orientation and the motion lattice (WP-F4): `flight`.
+//! - Hull contact against a content frame's environment, stage 5 (WP-F4 PR 2): `hull`.
 //! - The stage modules F5–F8 fill: `environment`, `quantum`, `landing`, `walk`.
 //! - Contact queries against the simulation pack (WP-N6): `contact`.
 //! - The fenced-grant fixture behind the test registrar (WP-N5): `grants`.
@@ -13,6 +14,7 @@ pub mod encoding;
 pub mod environment;
 pub mod flight;
 pub mod grants;
+pub mod hull;
 pub mod landing;
 pub mod position;
 pub mod quantum;
@@ -60,17 +62,36 @@ pub fn rules_id() -> RulesetId {
 }
 
 /// The ruleset: stages 2–6 of one entity's tick (WP-F4 §1 tick order), generic over the flight model. It holds each
-/// vehicle asset's decoded parameters, in content order.
+/// vehicle asset's decoded parameters and hull box, in content order, each environment's contact geometry, and which
+/// content frame carries which environment.
 pub struct Rules<M: FlightModel = Reference> {
     params: Vec<M::Params>,
+    hulls: Vec<Option<hull::HullBox>>,
+    envs: Vec<hull::Env>,
+    frame_env: std::collections::BTreeMap<u32, usize>,
 }
 impl<M: FlightModel> Rules<M> {
-    /// Decode every vehicle asset's parameters; content outside the model's bounds is refused.
+    /// Decode every vehicle asset's parameters and hull box, and every environment's geometry; content outside the
+    /// model's bounds, or a hull box beyond contact admission, is refused.
     pub fn new(content: &Content) -> Result<Self, String> {
         let params = (0..content.vehicles() as u32)
             .map(|i| M::params(content, i))
             .collect::<Result<_, _>>()?;
-        Ok(Self { params })
+        let hulls = (0..content.vehicles() as u32)
+            .map(|i| content.vehicle(i).map_or(Ok(None), hull::HullBox::of))
+            .collect::<Result<_, _>>()?;
+        let envs = content.environments().into_iter().map(hull::Env::of).collect();
+        let frame_env = content
+            .frames()
+            .iter()
+            .filter_map(|f| f.environment.map(|e| (f.id, e as usize)))
+            .collect();
+        Ok(Self {
+            params,
+            hulls,
+            envs,
+            frame_env,
+        })
     }
     pub fn params(&self, ordinal: u32) -> Option<&M::Params> {
         self.params.get(ordinal as usize)
@@ -94,6 +115,10 @@ impl<M: FlightModel> Ruleset for Rules<M> {
     ) -> StepOutput<Never> {
         let tick = view.tick.0;
         let e = &mut *view.own;
+        let start = hull::Pose {
+            pos: e.pos,
+            q: e.orientation,
+        };
         // 2. Environment sample: zero in F4 (F5).
         let env = Environment::default();
         if let Some(ship) = &mut e.ship {
@@ -132,7 +157,28 @@ impl<M: FlightModel> Ruleset for Rules<M> {
         // 4. Then the pose, by the new rates.
         e.orientation = e.orientation.integrate(e.angular);
         e.pos = position::advance(e.pos, e.vel);
-        // 5. Contact (PR 2, F7). 6. Rule-generated frame transitions (F7, F8): none in F4.
+        // 5. Contact: a ship's hull box against its content frame's environment (WP-F4 §6).
+        if e.ship.is_some()
+            && let Some(&env) = self.frame_env.get(&e.frame)
+            && let Some(Some(hull)) = self.hulls.get(e.content as usize)
+        {
+            let motion = hull::Motion {
+                start,
+                end: hull::Pose {
+                    pos: e.pos,
+                    q: e.orientation,
+                },
+                vel: e.vel,
+                ang: e.angular,
+            };
+            if let hull::Outcome::Changed { pose, vel, ang } = hull::contact(&self.envs[env], hull, motion) {
+                e.pos = pose.pos;
+                e.orientation = pose.q;
+                e.vel = vel;
+                e.angular = ang;
+            }
+        }
+        // 6. Rule-generated frame transitions (F7, F8): none in F4.
         StepOutput::default()
     }
 }

@@ -184,10 +184,10 @@ pub fn scripts() -> Vec<Script> {
     s.at(2, 20, Action::Reframe(FrameRef::ShipOf(10)));
     s.at(3, 11, ship(FrameRef::ShipOf(10), [200, 0, 0], [30, 0, 0])); // frame 3, nested in 10
     s.at(4, 20, Action::Reframe(FrameRef::ShipOf(11)));
-    // A ship created and entered in the same tick: its frame (4) is not published yet.
-    s.at(5, 40, ship(ROOT, [0, 0, 1000], [0, 0, -60])); // frame 4
+    // A ship created and entered in the same tick: its frame (5, after the toy's content frame 1) is not published yet.
+    s.at(5, 40, ship(ROOT, [0, 0, 1000], [0, 0, -60])); // frame 5
     s.at(5, 50, body(ROOT, [0, 0, 1000], STILL));
-    s.at(5, 50, Action::Reframe(FrameRef::Id(4))).fence = FenceSpec::Explicit(1, 0, 1);
+    s.at(5, 50, Action::Reframe(FrameRef::Id(5))).fence = FenceSpec::Explicit(1, 0, 1);
     // A parent reframed, then its child, in one tick: 10 into 30's frame, then 20 (in 11, in 10) to the root.
     s.at(7, 10, Action::Reframe(FrameRef::ShipOf(30)));
     s.at(7, 20, Action::Reframe(ROOT));
@@ -331,6 +331,34 @@ pub fn scripts() -> Vec<Script> {
     s.at(8, 2, Action::Reframe(ROOT));
     s.at(8, 3, Action::Reframe(ROOT)); // denied: |r| above 2⁵² s-units in a rotating link
     s.at(16, 2, Action::Reframe(FrameRef::ShipOf(1)));
+    out.push(s);
+
+    // Contact (WP-F4 §6): a ship in content frame 1 (the platform environment) descends onto the deck at speed and
+    // rests on it, then slides along it; a second ship lands on the closed shutter's top edge.
+    const PAD: FrameRef = FrameRef::Id(1);
+    let mut s = Script::new("contact", 60, Some(30));
+    s.at(1, 1, ship(PAD, [300, -600, 3_000], [0, 0, -20_000]));
+    s.at(1, 2, ship(PAD, [0, 0, 1_500], [0, 0, -5_000]));
+    s.at(2, 1, Action::Pilot(7, 1));
+    s.at(2, 1, demand(7, 1, [0, 0, -FULL], [0; 3], UC_MODE_SCM, 40));
+    s.at(42, 1, demand(7, 1, [300 * 60_000, 0, -60_000], [0; 3], UC_MODE_PRECISION, 18));
+    out.push(s);
+
+    // A turn beside the closed shutter (the plane x = 0): the box's corner would swing into it, so the turn stops.
+    let mut s = Script::new("contact-turn", 40, Some(20));
+    s.at(1, 1, ship(PAD, [-110, 0, 500], STILL));
+    s.at(2, 1, Action::Pilot(7, 1));
+    s.at(2, 1, demand(7, 1, [0; 3], [0, 0, FULL as i32], UC_MODE_SCM, 38));
+    out.push(s);
+
+    // An initial intersection: created straddling the closed shutter (the plane x = 0), it may move along and out
+    // (+X, its centre's side), never in.
+    let mut s = Script::new("contact-overlap", 40, Some(20));
+    s.at(1, 1, ship(PAD, [50, 0, 500], STILL));
+    s.at(2, 1, Action::Pilot(7, 1));
+    s.at(2, 1, demand(7, 1, [-100 * 60_000, 0, 0], [0; 3], UC_MODE_PRECISION, 10));
+    s.at(12, 1, demand(7, 1, [0, 0, 20 * 60_000], [0; 3], UC_MODE_PRECISION, 10));
+    s.at(22, 1, demand(7, 1, [200 * 60_000, 0, 0], [0; 3], UC_MODE_PRECISION, 18));
     out.push(s);
 
     // A short docking creep: precision demands of 1, 7 and 30 mm/s on an oriented ship, reversing.

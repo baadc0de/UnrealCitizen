@@ -216,7 +216,8 @@ fn bootstrap_negotiates_complete_slots_and_rejects_v2_and_incompatible_identity(
 fn a_body_boards_a_moving_ship_rides_it_and_leaves_exactly() {
     let s = Session::new(UC_OFFLINE);
     let baseline = s.read(UcCursor::default());
-    assert_eq!((baseline.frames.len(), baseline.entities.len()), (1, 0));
+    // The root and the toy content frame 1 (WP-F4: it carries the platform environment).
+    assert_eq!((baseline.frames.len(), baseline.entities.len()), (2, 0));
     // A ship moving at 90 mm/s along X (1.5 mm per tick), a body at rest beside it, both requested ids. The ship is
     // piloted and holds a precision demand of exactly its velocity (WP-F4: an unpiloted ship brakes to rest).
     let cruise = UcDemand {
@@ -554,7 +555,7 @@ struct PublicationV30 {
     counts: [u32; 4],
 }
 
-/// A session at tick 2: two ships and two bodies, one body destroyed in tick 2 (a tombstone), several receipts.
+/// A session at tick 2 (the root, the toy content frame and two ship frames): two ships and two bodies, one body destroyed in tick 2 (a tombstone), several receipts.
 fn populated() -> (Session, UcCursor) {
     let s = Session::new(UC_OFFLINE);
     s.submit(&[
@@ -583,7 +584,7 @@ fn bytes_of(words: &[u64]) -> Vec<u8> {
 #[test]
 fn an_old_caller_reads_v30_records_without_tombstones() {
     let (s, cursor) = populated();
-    let mut frames = guarded(4 * 104);
+    let mut frames = guarded(5 * 104);
     let mut entities = guarded(5 * 192);
     let mut receipts = guarded(3 * 56);
     let mut events = guarded(3 * 64);
@@ -594,7 +595,7 @@ fn an_old_caller_reads_v30_records_without_tombstones() {
         entities: entities.as_mut_ptr().cast(),
         receipts: receipts.as_mut_ptr().cast(),
         events: events.as_mut_ptr().cast(),
-        capacities: [3, 4, 2, 2],
+        capacities: [4, 4, 2, 2],
         strides: [104, 192, 56, 64],
     };
     #[repr(C, align(8))]
@@ -605,11 +606,11 @@ fn an_old_caller_reads_v30_records_without_tombstones() {
     assert_eq!(rc, UC_OK);
     let p = unsafe { out.0.as_ptr().cast::<PublicationV30>().read() };
     assert_eq!(p.size, UC_PUBLICATION_SIZE_V3_0);
-    assert_eq!(p.counts, [3, 4, 2, 2]);
+    assert_eq!(p.counts, [4, 4, 2, 2]);
     assert!(out.0[112..].iter().all(|&g| g == GUARD), "nothing past the v3.0 publication");
     // Stride 104 frames packed back to back; the bytes past the last element are untouched.
     let flat = bytes_of(&frames);
-    assert!(flat[3 * 104..].iter().all(|&g| g == GUARD));
+    assert!(flat[4 * 104..].iter().all(|&g| g == GUARD));
     assert!(bytes_of(&receipts)[2 * 56..].iter().all(|&g| g == GUARD));
     assert!(bytes_of(&events)[2 * 64..].iter().all(|&g| g == GUARD));
     let entity_bytes = bytes_of(&entities);
@@ -624,12 +625,12 @@ fn a_new_caller_gets_tombstones_at_larger_strides() {
     let stride = 200u32;
     let mut entities = vec![GUARD; 5 * stride as usize];
     let mut tombstones = vec![GUARD; 3 * 40];
-    let mut frames = vec![UcFrame::default(); 3];
+    let mut frames = vec![UcFrame::default(); 4];
     let mut receipts = vec![UcReceipt::default(); 2];
     let mut events = vec![UcEvent::default(); 2];
     let mut b = UcBuffers::empty();
     b.frames = frames.as_mut_ptr();
-    b.frame_capacity = 3;
+    b.frame_capacity = 4;
     b.receipts = receipts.as_mut_ptr();
     b.receipt_capacity = 2;
     b.events = events.as_mut_ptr();

@@ -435,7 +435,7 @@ impl<M: FlightModel> Host<M> {
             .map(|(&id, f)| {
                 let (owner, translation, orientation) = match f.kind {
                     FrameKind::Root => (0, [0; 3], Quat::IDENTITY),
-                    FrameKind::Content { translation } => (0, translation, Quat::IDENTITY),
+                    FrameKind::Content { translation, .. } => (0, translation, Quat::IDENTITY),
                     FrameKind::Ship { owner } => {
                         let e = &world.entities()[&owner];
                         (owner.0, e.pos, e.orientation)

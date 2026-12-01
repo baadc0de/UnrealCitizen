@@ -28,13 +28,17 @@ impl Requirements {
     }
 }
 
-/// A content frame: a fixed translation (whole millimetres) in its parent. F3's world section supplies them; F1 tests
-/// give them directly.
+/// A content frame: a fixed translation (whole millimetres) in its parent, and optionally the environment whose pack
+/// millimetres are its coordinates (WP-F4 §6: ships in it have contact). A session derives them from its bundle
+/// ([`environment_frames`]), so the pack digest identifies them; F3's world section will place them. Tests give them
+/// directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContentFrame {
     pub id: u32,
     pub parent: u32,
     pub translation_mm: [i64; 3],
+    /// The ordinal among the bundle's environment sections.
+    pub environment: Option<u32>,
 }
 impl ContentFrame {
     pub fn translation(&self) -> Exact {
@@ -42,11 +46,30 @@ impl ContentFrame {
     }
 }
 
+/// The content frames a bundle defines (WP-F4 §6): environment section i, in bundle order, is content frame i + 1, a
+/// child of the root at its origin. They follow from the authenticated bundle alone, so two sessions under one pack
+/// digest bind their frames alike.
+pub fn environment_frames(bundle: &Bundle) -> Vec<ContentFrame> {
+    bundle
+        .sections
+        .iter()
+        .filter(|s| s.body.kind() == SectionKind::Environment)
+        .enumerate()
+        .map(|(i, _)| ContentFrame {
+            id: i as u32 + 1,
+            parent: crate::registry::ROOT,
+            translation_mm: [0; 3],
+            environment: Some(i as u32),
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct Content {
     bundle: Bundle,
     digest: [u8; 32],
     vehicles: Vec<String>,
+    environments: Vec<String>,
     frames: Vec<ContentFrame>,
 }
 
@@ -101,6 +124,15 @@ impl Content {
                 ));
             }
         }
+        let environments: Vec<String> = bundle
+            .sections
+            .iter()
+            .filter(|s| s.body.kind() == SectionKind::Environment)
+            .map(|s| s.id.clone())
+            .collect();
+        if let Some(f) = frames.iter().find(|f| f.environment.is_some_and(|e| e as usize >= environments.len())) {
+            return Err(format!("content frame {} names an environment the bundle lacks", f.id));
+        }
         if frames.len() > limits::CONTENT_FRAMES {
             return Err("too many content frames".into());
         }
@@ -122,6 +154,7 @@ impl Content {
             bundle,
             digest,
             vehicles,
+            environments,
             frames,
         })
     }
@@ -137,6 +170,26 @@ impl Content {
     }
     pub fn vehicle_id(&self, ordinal: u32) -> Option<&str> {
         self.vehicles.get(ordinal as usize).map(String::as_str)
+    }
+    /// The environment sections' contact packs, in bundle order (a content frame's `environment` ordinal).
+    pub fn environments(&self) -> Vec<&uc_pack::Pack> {
+        self.environments
+            .iter()
+            .filter_map(|id| {
+                self.bundle.sections.iter().find_map(|s| match &s.body {
+                    uc_pack::Body::Environment(p) if &s.id == id => Some(p),
+                    _ => None,
+                })
+            })
+            .collect()
+    }
+    /// A ship asset's vehicle (contact) section.
+    pub fn vehicle(&self, ordinal: u32) -> Option<&uc_pack::Pack> {
+        let id = self.vehicle_id(ordinal)?;
+        self.bundle.sections.iter().find_map(|s| match &s.body {
+            uc_pack::Body::Vehicle(p) if s.id == id => Some(p),
+            _ => None,
+        })
     }
     /// A ship asset's flight section, if the bundle has one.
     pub fn flight(&self, ordinal: u32) -> Option<&uc_pack::flight::Flight> {
