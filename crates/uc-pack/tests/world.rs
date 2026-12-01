@@ -1,6 +1,6 @@
 //! The `world` section (WP-F3 §2): round trip, structural refusals, exact interpretation and path identities.
 use uc_pack::world::{
-    Extent, Field, Interpreted, Model, Provenance, Raw, Segment, SPHERE_MAX_UM, World, path_id,
+    Extent, Field, Interpreted, Model, Provenance, Raw, Segment, SegmentKind, SPHERE_MAX_UM, World, path_id,
 };
 use uc_pack::{Body, Bundle, Kind, Section};
 
@@ -15,7 +15,7 @@ fn refused(w: World, why: &str) {
     println!("{why}: {e:#}");
 }
 fn seg(name: &str, occurrence: u32) -> Segment {
-    Segment { name: name.into(), occurrence }
+    Segment { kind: SegmentKind::Container, name: name.into(), occurrence }
 }
 
 #[test]
@@ -110,7 +110,9 @@ fn path_ids_are_injective() {
     let a = [seg("a", 1), seg("xy@16:abcdef", 2)];
     let b = [seg("a", 11), seg("xy", 1), seg("abcdef", 2)];
     assert_ne!(path_id(&a), path_id(&b));
-    assert_eq!(path_id(&[seg("x/y:z@w;", 2)]), "8:x/y:z@w;@2;");
+    assert_eq!(path_id(&[seg("x/y:z@w;", 2)]), "c8:x/y:z@w;@2;");
+    // A container and an entity of the same name differ.
+    assert_ne!(path_id(&[seg("4b02b14a", 0)]), path_id(&[Segment::entity("4b02b14a")]));
     // Same-named siblings are told apart by occurrence.
     assert_ne!(path_id(&[seg("pad", 0)]), path_id(&[seg("pad", 1)]));
 }
@@ -121,7 +123,16 @@ fn decimals_parse_exactly() {
     assert_eq!(Raw::parse_decimal("-3998772.246343").unwrap(), Raw::Decimal { digits: -3_998_772_246_343, scale: 6 });
     assert_eq!(Raw::parse_decimal("0.8999999761581421").unwrap(), Raw::Decimal { digits: 8_999_999_761_581_421, scale: 16 });
     assert_eq!(Raw::parse_decimal("12850457093").unwrap(), Raw::Decimal { digits: 12_850_457_093, scale: 0 });
-    for bad in ["1e5", "", ".", "1.2.3", "0.1234567890123456789", "99999999999999999999", "--1", "1,5"] {
+    // Float text as the containers write it: long fractions and exponents.
+    assert_eq!(Raw::parse_decimal("-3998772.2463429999").unwrap(), Raw::Decimal { digits: -39_987_722_463_429_999, scale: 10 });
+    assert_eq!(Raw::parse_decimal("-0.00077375167529680766").unwrap(), Raw::Decimal { digits: -77_375_167_529_680_766, scale: 20 });
+    assert_eq!(Raw::parse_decimal("-1.110223e-16").unwrap(), Raw::Decimal { digits: -1_110_223, scale: 22 });
+    assert_eq!(Raw::parse_decimal("1.5e3").unwrap(), Raw::Decimal { digits: 1500, scale: 0 });
+    // To the micrometre: Green Glade's x, and exponents far below one.
+    assert_eq!(Raw::parse_decimal("-3998772.2463429999").unwrap().scaled(1_000_000), Some(-3_998_772_246_343));
+    assert_eq!(Raw::parse_decimal("-1.110223e-16").unwrap().scaled(1_000_000), Some(0));
+    assert_eq!(Raw::parse_decimal("1e-40").unwrap().scaled(1_000_000), Some(0));
+    for bad in ["", ".", "1.2.3", "99999999999999999999", "--1", "1,5", "1e", "1e19", "1e-61"] {
         assert!(Raw::parse_decimal(bad).is_err(), "{bad}");
     }
 }

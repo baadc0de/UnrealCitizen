@@ -3,6 +3,7 @@
   {
    "path": [
     {
+     "kind": "Container",
      "name": "system",
      "occurrence": 0
     }
@@ -34,10 +35,12 @@
   {
    "path": [
     {
+     "kind": "Container",
      "name": "system",
      "occurrence": 0
     },
     {
+     "kind": "Container",
      "name": "star",
      "occurrence": 0
     }
@@ -69,14 +72,17 @@
   {
    "path": [
     {
+     "kind": "Container",
      "name": "system",
      "occurrence": 0
     },
     {
+     "kind": "Container",
      "name": "star",
      "occurrence": 0
     },
     {
+     "kind": "Container",
      "name": "planet",
      "occurrence": 0
     }
@@ -123,14 +129,17 @@
   {
    "path": [
     {
+     "kind": "Container",
      "name": "system",
      "occurrence": 0
     },
     {
+     "kind": "Container",
      "name": "star",
      "occurrence": 0
     },
     {
+     "kind": "Container",
      "name": "l1",
      "occurrence": 0
     }
@@ -177,18 +186,22 @@
   {
    "path": [
     {
+     "kind": "Container",
      "name": "system",
      "occurrence": 0
     },
     {
+     "kind": "Container",
      "name": "star",
      "occurrence": 0
     },
     {
+     "kind": "Container",
      "name": "l1",
      "occurrence": 0
     },
     {
+     "kind": "Container",
      "name": "station",
      "occurrence": 0
     }
@@ -244,22 +257,27 @@
   {
    "path": [
     {
+     "kind": "Container",
      "name": "system",
      "occurrence": 0
     },
     {
+     "kind": "Container",
      "name": "star",
      "occurrence": 0
     },
     {
+     "kind": "Container",
      "name": "l1",
      "occurrence": 0
     },
     {
+     "kind": "Container",
      "name": "station",
      "occurrence": 0
     },
     {
+     "kind": "Container",
      "name": "hangar",
      "occurrence": 0
     }
@@ -305,10 +323,12 @@
   {
    "path": [
     {
+     "kind": "Container",
      "name": "system",
      "occurrence": 0
     },
     {
+     "kind": "Container",
      "name": "wrapper",
      "occurrence": 0
     }

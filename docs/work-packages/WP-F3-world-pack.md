@@ -614,6 +614,64 @@ Each item has a procedure, run in PR 1, and a complete fallback if the procedure
 | Body gravity and decay units | raw sourced | declared interpretation until verified (N7: inferred) |
 | Frame kinds | `StarMapObjectType` where it maps; L1 a lagrange point by the route | sourced, or declared |
 
+## Amendments from the investigation (PR 1)
+
+The archive investigation (`out/f3/investigation.md`, evidence in `out/f3/evidence/`, gitignored) found three
+places where the data differs from this design's assumptions, and settled several §5 items. Each amendment keeps
+every stated guarantee.
+
+- **Path segments.**
+  - A segment is `{kind, name, occurrence}`. A container segment's name is the child's `@entityName`, not
+    `@name`: `@name` is the socpak path and repeats among siblings (3,947 of Hurston's 4,999 children), while
+    `@entityName` is unique among siblings in every manifest read.
+  - A placed SOC entity (an instanced-interior gateway) is an entity segment named by its `EntityCryGUID`.
+  - `path_id` prefixes each segment with `c` or `e`.
+- **Decimals.** `@pos` and `@rot` are float text: up to 17 significant digits, up to 20 fractional digits, and
+  exponents (`-1.110223e-16`).
+  - The parser accepts an exponent and folds it into the scale. `digits` must still fit `i64` (17 significant
+    digits do).
+  - `scale` may go up to 60. Since `|digits × factor| < 2⁸⁵ < 10²⁶`, a scale of 27 or more rounds to zero
+    without a wider type.
+  - A positive exponent that makes `digits` overflow is an error.
+- **Instanced interiors: one composed link.** The Lorville XL gateways are entities in the city's child container
+  `lorville_sp_ext`. An interior frame's parent is therefore the city (or the station), and its link composes the
+  container placements on the way, then the gateway, then the join:
+
+  ```
+  T(city←interior) = T(city←sp_ext) ∘ T(sp_ext←gateway) ∘ T(gateway←interior)
+  ```
+
+  With provenance `[Sourced, Sourced, Declared]`.
+  - Green Glade's gateways are in the station's root SOC, so its chain is `[Sourced, Declared]`.
+  - No join transform exists anywhere in the data (gateway class, interior, instance manifests), so
+    `T(gateway←interior)` is the declared identity in both chains.
+  - The join is the gateway class's `instance` field (Green Glade is not in `InstancedInteriorLocationMap`).
+- **Which gateway (owner question).** Lorville has three XL top gateways (`-000`, `-001`, `-003`). Green Glade
+  has six size-5 gateways for its large hangar. All are equally valid by the data. The route file pins one of each,
+  marked as pending the owner's choice: Lorville `-000` (`4b02b14a…`), and Green Glade `_005` (`44f4f4af…`),
+  which shares its exact pose with `HangarDoor_LargeFront-005`. F7 depends on the choice; F3's gates do not.
+- **Settled items (§5).**
+
+  | Item | Result | Provenance |
+  |---|---|---|
+  | Rotation unit | Hours per revolution | **Sourced**: the client's own field description, `StarCitizen.exe 4.10.201.48085 sub_1406878d0` (the ALE `General` serializer), "time for a full planet rotation in hours" |
+  | Epoch | Phase 0 at tick 0 | Declared (the runtime consumer was not traced) |
+  | Pressure | `Atmospheres` | Declared. Room states use 1.0 for habitable, which rules out Pa and kPa, but atmospheres and bar are 1.3 % apart and the data cannot tell them apart |
+  | Gravity outside grids | Zero, by the walk | Declared. The data matches: Green Glade's exterior has no grid, L1 inherits a zero vector, the star and system have none |
+  | Lorville marker | The city pivot | Declared. No marker or map reference exists in any of `lorville.socpak`'s 5,191 members |
+  | Gravity and decay units | m/s² and m (decay *starts* at that altitude, `sub_140639170`) | Declared units |
+  | Atmosphere heights | Kilometres (`sub_1406863d0`) | Kept raw (F5) |
+
+- **Hurston's grid.** It has no `PhysicsGrid` element; only the ALE's `fInteriorGridRadius` (2,000 km). Its
+  `Sphere` extent is therefore **Declared**.
+- **Frame kinds.** The kind table is keyed by type GUID: Star `80846bb9…`, Planet `73efbf7b…`, LandingZone
+  `d68b137c…` → city. Green Glade (`Manmade_VisibleOnInteraction`) and L1 (`Asteroid`) are declared station and
+  lagrange point by the route.
+- **A risk for F7, not F3.** Both hangar pads are attached to a platform bone. The environment writer composes the
+  attachment offset in the helper's frame without the `K` conjugation (`metadata.rs:182-191`). Whether that is
+  consistent was not checked, and F3's gate pad (Green Glade's, at the root mount) does not use that path. F7's
+  clearance work must check it.
+
 ## 9. Out of scope
 
 - Gravity, atmosphere and spin laws (F5).

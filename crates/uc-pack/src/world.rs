@@ -8,21 +8,44 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// One step of a placement path: the placement's `@name`, verbatim, and its zero-based occurrence among same-named
+/// What a path segment names (WP-F3, amendments): a child object container, or a placed SOC entity.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+pub enum SegmentKind {
+    /// A `Child` container, named by its `@entityName`.
+    Container,
+    /// A placed entity, named by its `EntityCryGUID`.
+    Entity,
+}
+/// One step of a placement path: what it names, the name verbatim, and its zero-based occurrence among same-named
 /// siblings in source order.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 pub struct Segment {
+    pub kind: SegmentKind,
     pub name: String,
     pub occurrence: u32,
+}
+impl Segment {
+    pub fn container(name: impl Into<String>) -> Self {
+        Segment { kind: SegmentKind::Container, name: name.into(), occurrence: 0 }
+    }
+    pub fn entity(guid: impl Into<String>) -> Self {
+        Segment { kind: SegmentKind::Entity, name: guid.into(), occurrence: 0 }
+    }
 }
 /// A placement's identity from the system root (§2): compared segment by segment, never as joined text.
 pub type Path = Vec<Segment>;
 
-/// The canonical text form of a path (§3): `<byte length>:<name>@<occurrence>;` per segment. Injective: the length
-/// bounds the name and `;` ends the occurrence.
+/// The canonical text form of a path (§3): `<c|e><byte length>:<name>@<occurrence>;` per segment. Injective: the
+/// kind letter and the length bound the name, and `;` ends the occurrence.
 pub fn path_id(path: &[Segment]) -> String {
     path.iter()
-        .map(|s| format!("{}:{}@{};", s.name.len(), s.name, s.occurrence))
+        .map(|s| {
+            let k = match s.kind {
+                SegmentKind::Container => 'c',
+                SegmentKind::Entity => 'e',
+            };
+            format!("{k}{}:{}@{};", s.name.len(), s.name, s.occurrence)
+        })
         .collect()
 }
 
@@ -96,26 +119,34 @@ pub struct Collapsed {
 /// The source's evidence, exactly as held.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Raw {
-    /// A text value: `digits × 10^−scale`, `scale ≤ 18`.
+    /// A text value: `digits × 10^−scale`, `scale ≤ 60`.
     Decimal { digits: i64, scale: u8 },
     /// A DataCore single-precision field's IEEE bits (finite).
     F32 { bits: u32 },
 }
 impl Raw {
-    /// Parse a decimal string exactly: an optional sign, digits, an optional point and at most 18 fractional digits.
+    /// Parse float text exactly (WP-F3, amendments): an optional sign, digits, an optional point and an optional
+    /// exponent, as the containers write `@pos` and `@rot`. The exponent is folded into the scale (at most 60); the
+    /// significant digits must fit `i64`.
     pub fn parse_decimal(s: &str) -> Result<Raw> {
         let t = s.trim();
-        let (neg, body) = match t.strip_prefix('-') {
+        let (mantissa, exp) = match t.find(['e', 'E']) {
+            Some(i) => {
+                let e: i32 = t[i + 1..].parse().with_context(|| format!("bad exponent: {s:?}"))?;
+                (&t[..i], e)
+            }
+            None => (t, 0),
+        };
+        let (neg, body) = match mantissa.strip_prefix('-') {
             Some(b) => (true, b),
-            None => (false, t.strip_prefix('+').unwrap_or(t)),
+            None => (false, mantissa.strip_prefix('+').unwrap_or(mantissa)),
         };
         let (int, frac) = body.split_once('.').unwrap_or((body, ""));
         ensure!(
             !(int.is_empty() && frac.is_empty())
                 && int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit()),
-            "not a plain decimal: {s:?}"
+            "not a decimal: {s:?}"
         );
-        ensure!(frac.len() <= 18, "more than 18 fractional digits: {s:?}");
         let mut v: i128 = 0;
         for b in int.bytes().chain(frac.bytes()) {
             v = v
@@ -123,12 +154,15 @@ impl Raw {
                 .and_then(|v| v.checked_add(i128::from(b - b'0')))
                 .with_context(|| format!("decimal overflows: {s:?}"))?;
         }
+        let mut scale = frac.len() as i32 - exp;
+        while scale < 0 {
+            v = v.checked_mul(10).with_context(|| format!("decimal overflows: {s:?}"))?;
+            scale += 1;
+        }
+        ensure!(scale <= 60, "more than 60 fractional digits: {s:?}");
         let v = if neg { -v } else { v };
         let digits = i64::try_from(v).with_context(|| format!("decimal overflows i64 digits: {s:?}"))?;
-        Ok(Raw::Decimal {
-            digits,
-            scale: frac.len() as u8,
-        })
+        Ok(Raw::Decimal { digits, scale: scale as u8 })
     }
     fn is_zero(self) -> bool {
         match self {
@@ -147,10 +181,14 @@ impl Raw {
     pub fn scaled(self, factor: i64) -> Option<i64> {
         match self {
             Raw::Decimal { digits, scale } => {
-                if scale > 18 {
+                if scale > 60 {
                     return None;
                 }
                 let num = i128::from(digits) * i128::from(factor);
+                // |num| < 2⁸⁵ < 10²⁶: from scale 27 the value is below one half.
+                if scale >= 27 {
+                    return Some(0);
+                }
                 i64::try_from(div_half_away(num, 10i128.pow(u32::from(scale)))).ok()
             }
             Raw::F32 { bits } => {
