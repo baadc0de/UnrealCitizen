@@ -121,8 +121,11 @@ if ($Record.terrain_level -and $SimPackCli) {
     # changed executable could print the recorded digest (WP-F10 PR 2 review r1).
     $DigestLog = Join-Path ([System.IO.Path]::GetTempPath()) ("sc-writer-digest-{0}.log" -f [guid]::NewGuid().ToString('N'))
     $DigestEditor = Join-Path $Engine 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
-    & $DigestEditor $Project -run=SCPrepare "-WriterDigest=$Cli" -unattended -nosplash -nopause "-abslog=$DigestLog" | Out-Null
-    $DigestExit = $LASTEXITCODE
+    # One command line written out, the quote right after '=' as Unreal's FParse::Value reads a quoted value (a path with
+    # spaces would otherwise be cut at the first space; review r2).
+    $DigestArgs = "`"$Project`" -run=SCPrepare -WriterDigest=`"$Cli`" -unattended -nosplash -nopause -abslog=`"$DigestLog`""
+    $DigestProcess = Start-Process -FilePath $DigestEditor -ArgumentList $DigestArgs -NoNewWindow -Wait -PassThru
+    $DigestExit = $DigestProcess.ExitCode
     $Line = if (Test-Path $DigestLog) { (Select-String -Path $DigestLog -Pattern 'SC_WRITER_DIGEST ([0-9a-f]{64}) ' | Select-Object -Last 1) } else { $null }
     Remove-Item $DigestLog -ErrorAction SilentlyContinue
     if ($DigestExit -ne 0 -or -not $Line) { throw "SCPrepare -WriterDigest=$Cli failed (exit $DigestExit)" }

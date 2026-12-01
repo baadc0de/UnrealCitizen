@@ -84,6 +84,12 @@ try {
     [System.IO.File]::WriteAllText($liar, "@echo $provenance %2`r`n")
     $l = List $liar
     Expect '-ListOnly -SimPackCli <a file that reports the recorded digest> fails' ($l.Exit -ne 0 -and $l.Writer -match 'writer changed|CHANGED') $l.Writer
+    # The prep's writer under a path with spaces (review r2): -WriterDigest="<path>" reaches the engine whole.
+    $spaced = "$OutDir\writer path with spaces"
+    New-Item -ItemType Directory -Force $spaced | Out-Null
+    Copy-Item $prepWriter "$spaced\writer prep.exe" -Force
+    $l = List "$spaced\writer prep.exe"
+    Expect "-ListOnly -SimPackCli <the prep's writer under a path with spaces> passes" ($l.Exit -eq 0 -and $l.Listed -and $l.Writer -match '^WRITER ok') "$($l.Writer) $($l.Listed)"
 } finally { Pop-Location }
 Note "failures=$($script:failures)"
 if ($script:failures) { exit 1 }
