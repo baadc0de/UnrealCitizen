@@ -232,6 +232,42 @@ bool FUCSimCorpusTest::RunTest(const FString&)
     return true;
 }
 
+/** WP-F5 §2.6: on the world toy, the published frames (the JSON the /sim snapshot carries) show the spinning body's
+ *  quaternion words change between consecutive ticks, and the city's stay its stored words. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimSpinPublicationTest, "UnrealCitizen.Sim.SpinPublication", Flags)
+bool FUCSimSpinPublicationTest::RunTest(const FString&)
+{
+    UcConfig Config;
+    FString Error;
+    if (!TestTrue(FString::Printf(TEXT("the world toy's config (%s)"), *Error), UCSimCorpus::WorldToyConfig(UCSimCorpus::DefaultDir(), Config, Error))) return false;
+    uint32 Code = 0;
+    TUniquePtr<FUCSimSession> S = FUCSimSession::Create(Config, Code);
+    if (!TestNotNull(FString::Printf(TEXT("uc_create (%s)"), UCSim::CodeName(Code)), S.Get())) return false;
+    // Frame 3 is the spinning body, 4 the city on its pole (uc-pack's body fixture: world frame k is content frame k + 1).
+    auto Words = [](const TArray<TSharedPtr<FJsonValue>>& Frames, int32 Id) {
+        TArray<int32> Out;
+        for (const TSharedPtr<FJsonValue>& V : Frames)
+            if (const TSharedPtr<FJsonObject> F = V->AsObject(); F && int32(F->GetNumberField(TEXT("frame"))) == Id)
+                for (const TSharedPtr<FJsonValue>& W : F->GetArrayField(TEXT("orientation"))) Out.Add(int32(W->AsNumber()));
+        return Out;
+    };
+    TArray<TArray<int32>> Body;
+    for (int32 Tick = 0; Tick <= 3; ++Tick)
+    {
+        if (Tick > 0) TestEqual(TEXT("step"), S->Step(1), uint32(UC_OK));
+        FUCSimPublication P;
+        TestEqual(TEXT("read"), S->Read(UCSim::FreshCursor(), P), uint32(UC_OK));
+        TestEqual(TEXT("tick"), P.Header.tick, uint64(Tick));
+        const TArray<TSharedPtr<FJsonValue>> Frames = UCSim::FramesJson(P.Frames);
+        Body.Add(Words(Frames, 3));
+        TestEqual(TEXT("the city keeps its stored words"), Words(Frames, 4), TArray<int32>({0, 0, 0, 1 << 30}));
+        AddInfo(FString::Printf(TEXT("tick %d frame 3 orientation [%s]"), Tick, *FString::JoinBy(Body.Last(), TEXT(","), [](int32 W) { return FString::FromInt(W); })));
+    }
+    TestEqual(TEXT("q(0) is the epoch"), Body[0], TArray<int32>({0, 0, 0, 1 << 30}));
+    for (int32 I = 1; I < Body.Num(); ++I) TestTrue(FString::Printf(TEXT("the body turns between ticks %d and %d"), I - 1, I), Body[I].Num() == 4 && Body[I] != Body[I - 1]);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimIdTest, "UnrealCitizen.Sim.Ids", Flags)
 bool FUCSimIdTest::RunTest(const FString&)
 {

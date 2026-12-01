@@ -41,6 +41,8 @@ struct FUCSimView
     UPROPERTY(BlueprintReadOnly, Category = "UCSim") int64 Serial = 0;
     UPROPERTY(BlueprintReadOnly, Category = "UCSim") FString StateHash;
     UPROPERTY(BlueprintReadOnly, Category = "UCSim") TArray<FUCSimBodyView> Bodies;
+    /** WP-F5 §2.6: every published frame (a spinning body's orientation at the publication's tick among them). */
+    TArray<UcFrame> Frames;
 };
 
 /** A bounded series and its percentiles. */

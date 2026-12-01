@@ -65,15 +65,23 @@ fn the_pad_returns_after_one_rotation() {
 
 fn hover_for<M: FlightModel>(ticks: u64) {
     let c = content(&route());
+    let above_pivot = acceptance::above(route()[3].translation_um, 100_000);
     // Above Lorville's pivot on the spin axis (a body source along −Z), the XL hangar and Green Glade's (grid sources),
     // and a body entity at rest in Hurston's frame.
     let ships = [
         acceptance::Ship { id: 1, ordinal: 0, frame: HURSTON, pos_mm: [0, 0, R_MM + PIVOT_MM], q: [0; 4] },
         acceptance::Ship { id: 2, ordinal: 0, frame: HANGAR, pos_mm: [0, 0, 10_000], q: [0; 4] },
         acceptance::Ship { id: 3, ordinal: 0, frame: GG_HANGAR, pos_mm: [1_000, -2_000, 10_000], q: [0; 4] },
+        // Off the axis: 100 m above the city's pivot, identity in Hurston's frame (gravity on all three axes).
+        acceptance::Ship { id: 5, ordinal: 0, frame: HURSTON, pos_mm: above_pivot, q: [0; 4] },
+        // And level there (body +Z along the local radial).
+        acceptance::Ship { id: 6, ordinal: 0, frame: HURSTON, pos_mm: above_pivot, q: acceptance::level(above_pivot) },
     ];
     let g = acceptance::hold::<M>(c, &ships, &[body(4, HURSTON, [123_456_789, -987_654_321, 345_678_901])], ticks);
-    assert_eq!(g, [[0, 0, -9_810_000]; 3]);
+    assert_eq!(g[..3], [[0, 0, -9_810_000]; 3]);
+    acceptance::assert_radial(g[3], above_pivot, -9_810_000);
+    assert_eq!(g[4], g[3]);
+    assert!(acceptance::bears(&content(&route()), 0, [0; 4], g[3]));
     // The +Z fraction is g ÷ a⁺_z, truncated.
     let a = Envelope::decode(&flight()).unwrap().accel_pos[0][2];
     assert_eq!(num::fraction_ppm(9_810_000, a), (9_810_000_000_000 / i128::from(a)) as i32);

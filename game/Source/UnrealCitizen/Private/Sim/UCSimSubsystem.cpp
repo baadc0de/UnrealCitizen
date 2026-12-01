@@ -444,6 +444,7 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
     LatestView.Tick = int64(H.tick);
     LatestView.Serial = int64(H.cursor.serial);
     LatestView.StateHash = UCSim::Hex(H.state_hash);
+    LatestView.Frames = Scratch.Frames;
     LatestView.Bodies.SetNum(Scratch.Entities.Num());
     for (int32 I = 0; I < Scratch.Entities.Num(); ++I)
     {
@@ -762,6 +763,7 @@ TSharedRef<FJsonObject> UUCSimSubsystem::StateJson()
         Bodies.Add(MakeShared<FJsonValueObject>(J));
     }
     O->SetArrayField(TEXT("bodies"), Bodies);
+    O->SetArrayField(TEXT("frames"), UCSim::FramesJson(LatestView.Frames));
     O->SetObjectField(TEXT("status"), StatusJson(Session.Get()));
     if (RefreshSchedule())
     {

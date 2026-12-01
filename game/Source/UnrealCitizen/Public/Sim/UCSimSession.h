@@ -65,6 +65,9 @@ template <typename T> T Record()
 }
 /** Lower-case hex of a 32-byte digest (the BLAKE3 hashes of the ABI and corpus). */
 UNREALCITIZEN_API FString Hex(const uint8* Bytes32);
+/** WP-F5 §2.6: each published frame as JSON: `frame`, `parent`, `kind`, `epoch` and `orientation`, the four published
+ *  quaternion words (x, y, z, w) at 2^30, so a spinning body's turn between publications is visible. */
+UNREALCITIZEN_API TArray<TSharedPtr<class FJsonValue>> FramesJson(TConstArrayView<UcFrame> Frames);
 /** The library's build identity (ucsim.build.txt beside it), or empty. */
 UNREALCITIZEN_API FString BuildIdentity();
 /** The directory the game module and ucsim.dll live in (editor: game/Binaries/Win64; packaged: the executable's). */

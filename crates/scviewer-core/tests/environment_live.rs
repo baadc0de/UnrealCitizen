@@ -5,7 +5,8 @@
 //! from `world_pack::export_world`, and Lorville's XL top hangar from `sim_pack::export`; nothing game-derived is
 //! committed. The checks are uc-rules' shared acceptance runs (`uc-rules/tests/support/acceptance.rs`), which the
 //! always-on synthetic tests in uc-rules also use:
-//! - hover within the lattice: each ship above Lorville's pivot on Hurston's axis (a body source along −Z), in
+//! - hover within the lattice: each ship 100 m above the extracted Lorville pivot at identity in Hurston's frame (a
+//!   body source with three components), on Hurston's axis at the pivot's height (along −Z), in
 //!   Lorville's city frame, and in both hangars (grid sources), for 36,000 ticks under the reference and the
 //!   substitute model: pose bit-identical, velocity exactly zero, the hold's compensation applied;
 //! - each ship in the 24 axis-aligned orientations at Hurston's quantum arrival radius (1,050 km);
@@ -84,18 +85,48 @@ fn live_ships_hover_hold_turned_and_the_golem_crosses() {
     let c = Arc::new(Content::new(bundle, *digest.as_bytes(), &Requirements::rules()).unwrap());
     let (hurston, city, xl, gg) = (frame(&w, HURSTON), frame(&w, CITY), frame(&w, XL), frame(&w, GG_HANGAR));
     let r_mm = c.body(hurston).unwrap().terrain_radius_um / 1_000;
+    // Above Lorville: the extracted city pivot's position in Hurston's frame (the city frame's translation), pushed
+    // 100 m radially outward. Off the spin axis, so the sample has three components.
+    let pivot_um = c.frame(city).unwrap().translation_um;
+    let above_lorville = acceptance::above(pivot_um, 100_000);
+    println!("Lorville pivot in Hurston's frame {pivot_um:?} um; the hover point 100 m above it {above_lorville:?} mm");
+    // Two orientations there: level (body +Z along the local radial, WP-F5 §3.3's sense of identity: the +Z limit
+    // bears g), and identity in Hurston's frame, which leans ~35° (Lorville's latitude) and puts 7.38 m/s² on the
+    // body's −X. A ship whose −X limit is smaller (the C2's 5.73 m/s², §3.2) cannot bear that: the exact gravity test
+    // refuses the hold, and it is checked to move instead.
+    let level = acceptance::level(above_lorville);
     for (ordinal, hull) in HULLS.iter().enumerate() {
         let o = ordinal as u32;
-        let ships = [
+        let mut ships = vec![
             Ship { id: 1, ordinal: o, frame: hurston, pos_mm: [0, 0, r_mm + 866_000], q: [0; 4] },
             Ship { id: 2, ordinal: o, frame: city, pos_mm: [0, 0, 100_000], q: [0; 4] },
             Ship { id: 3, ordinal: o, frame: xl, pos_mm: [0, 0, 10_000], q: [0; 4] },
             Ship { id: 4, ordinal: o, frame: gg, pos_mm: [0, 0, 10_000], q: [0; 4] },
+            Ship { id: 5, ordinal: o, frame: hurston, pos_mm: above_lorville, q: level },
         ];
+        let tilted = Ship { id: 6, ordinal: o, frame: hurston, pos_mm: above_lorville, q: [0; 4] };
+        let g_above = {
+            let probe = acceptance::hold::<Reference>(c.clone(), &ships[4..5], &[], 1);
+            probe[0]
+        };
+        acceptance::assert_radial(g_above, above_lorville, -9_810_000);
+        let identity_holds = acceptance::bears(&c, o, [0; 4], g_above);
+        if identity_holds {
+            ships.push(tilted);
+        } else {
+            let v = acceptance::does_not_hold::<Reference>(c.clone(), &tilted, 60);
+            println!("{hull}: at identity in Hurston's frame above Lorville it cannot bear g; after 60 ticks it moves at {v:?} v-units");
+        }
         let g = acceptance::hold::<Reference>(c.clone(), &ships, &[], 36_000);
         assert_eq!((g[0], g[2], g[3]), ([0, 0, -9_810_000], [0, 0, -9_810_000], [0, 0, -9_810_000]));
+        assert_eq!(g[4], g_above);
         acceptance::hold::<Substitute>(c.clone(), &ships, &[], 36_000);
-        println!("{hull}: holds 36,000 ticks above Lorville, in its city frame and both hangars (city sample {:?})", g[1]);
+        println!(
+            "{hull}: holds 36,000 ticks, all axes' fractions checked: 100 m above Lorville's pivot level{} (sample {:?}), on Hurston's axis, in the city frame (sample {:?}) and both hangars",
+            if identity_holds { " and at identity" } else { "" },
+            g[4],
+            g[1]
+        );
         let g = acceptance::every_orientation_holds::<Reference>(c.clone(), o, hurston, [1_050_000_000, 0, 0], 600);
         assert_eq!(g, [-1_801_837, 0, 0]);
         println!("{hull}: holds in all 24 axis-aligned orientations at 1,050 km ({g:?} µm/s²)");

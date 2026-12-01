@@ -258,3 +258,54 @@ pub fn round_trip(c: Arc<Content>, ordinal: u32, body: u32, star: u32, start_mm:
     assert_eq!(crossings.len(), 2);
     (crossings[0], crossings[1])
 }
+
+/// A point `height_mm` radially outward from `centre_um` (a body-frame position, µm), in whole mm: above a pivot.
+pub fn above(centre_um: [i64; 3], height_mm: i64) -> [i64; 3] {
+    let c = centre_um.map(|v| v as f64 / 1_000.0);
+    let r = c.iter().map(|v| v * v).sum::<f64>().sqrt();
+    c.map(|v| (v * (1.0 + height_mm as f64 / r)).round() as i64)
+}
+
+/// The sample at a point above an off-axis pivot is the full body gravity pointing at the centre: every component
+/// nonzero, the magnitude `|g₀|` within the direction's rounding (one µm/s² per component), anti-parallel to `pos_mm`.
+pub fn assert_radial(g: [i64; 3], pos_mm: [i64; 3], g0: i64) {
+    assert!(g.iter().all(|&c| c != 0), "three components: {g:?}");
+    let n = g.iter().map(|&c| (c as f64).powi(2)).sum::<f64>().sqrt();
+    assert!((n - g0.unsigned_abs() as f64).abs() <= 2.0, "|g| {n} vs {g0}");
+    let p = pos_mm.map(|v| v as f64);
+    let pn = p.iter().map(|v| v * v).sum::<f64>().sqrt();
+    for i in 0..3 {
+        assert!((g[i] as f64 + n * p[i] / pn).abs() <= 2.0, "radial [{i}]: {g:?} at {pos_mm:?}");
+    }
+}
+
+/// The level orientation at a body-frame point: the shortest rotation of body +Z onto the local radial (up), as
+/// `UC_CREATE` words. WP-F5 §3.3's hover "at identity orientation" is level in this sense (its +Z limits bear g).
+pub fn level(pos_mm: [i64; 3]) -> [i32; 4] {
+    let p = pos_mm.map(|v| v as f64);
+    let n = p.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let up = p.map(|v| v / n);
+    let axis = [-up[1], up[0], 0.0]; // +Z × up
+    let s = (axis[0] * axis[0] + axis[1] * axis[1]).sqrt();
+    let half = up[2].clamp(-1.0, 1.0).acos() / 2.0;
+    let k = if s > 0.0 { half.sin() / s } else { 0.0 };
+    Quat::normalise([axis[0] * k, axis[1] * k, 0.0, half.cos()]).unwrap().0
+}
+
+/// Whether ship asset `ordinal` can bear gravity `g` (parent frame) in orientation `q`: WP-F4 §4's exact test on its
+/// SCM box, the same the hold and the capability query use.
+pub fn bears(c: &Content, ordinal: u32, q: [i32; 4], g: [i64; 3]) -> bool {
+    let p = Envelope::decode(c.flight(ordinal).expect("a flight section")).unwrap();
+    let q = Quat::from_raw(q).unwrap();
+    uc_rules::flight::rotation::compensation_in_box(q, g, p.accel_pos[0], p.accel_neg[0])
+}
+
+/// A lone ship at rest that cannot bear its gravity does not hold: after `ticks` its velocity is not zero.
+pub fn does_not_hold<M: FlightModel>(c: Arc<Content>, ship: &Ship, ticks: u64) -> [i64; 3] {
+    let mut s = Sim::<M>::on(c);
+    assert_eq!(s.step(&[create_ship(ship)]), [Code::Applied]);
+    s.run(ticks);
+    let v = s.e(ship.id).vel;
+    assert_ne!(v, [0; 3], "ship {} cannot bear its gravity, so it moves", ship.id);
+    v
+}

@@ -1,5 +1,7 @@
 // WP-N1b: FUCSimSession and the ABI helpers (UCSimSession.h).
 #include "Sim/UCSimSession.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/FileHelper.h"
@@ -218,6 +220,24 @@ bool ParseId(const FString& Text, uint64& Out)
     }
     Out = V;
     return true;
+}
+
+TArray<TSharedPtr<FJsonValue>> FramesJson(TConstArrayView<UcFrame> Frames)
+{
+    TArray<TSharedPtr<FJsonValue>> Out;
+    for (const UcFrame& F : Frames)
+    {
+        TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+        J->SetNumberField(TEXT("frame"), F.frame);
+        J->SetNumberField(TEXT("parent"), F.parent);
+        J->SetNumberField(TEXT("kind"), F.kind);
+        J->SetNumberField(TEXT("epoch"), double(F.epoch));
+        TArray<TSharedPtr<FJsonValue>> Q;
+        for (const int32 W : F.orientation) Q.Add(MakeShared<FJsonValueNumber>(W));
+        J->SetArrayField(TEXT("orientation"), Q);
+        Out.Add(MakeShared<FJsonValueObject>(J));
+    }
+    return Out;
 }
 
 FString Hex(const uint8* Bytes)

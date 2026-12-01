@@ -85,8 +85,62 @@ pub fn witness() -> String {
     )
 }
 
+/// The published spin orientation (WP-F5 §2.6), through the session ABI on the world toy: each spinning content frame's
+/// id, parent and `UcFrame.orientation` words at ticks 0 to 3, one `published` line per frame. A caller sees the frame
+/// turn between publications; a frame that does not spin is not listed.
+pub fn published() -> Vec<String> {
+    use ucsim::*;
+    let config = UcConfig { pack_digest: toy::world_digest(), ..UcConfig::toy() };
+    let mut session = std::ptr::null_mut();
+    assert_eq!(unsafe { uc_create(&config, &mut session) }, UC_OK);
+    let frames = |session: *mut UcSession| {
+        let mut h = UcPublication::default();
+        let probe = UcBuffers::empty();
+        let rc = unsafe { uc_read(session, &UcCursor::default(), &probe, &mut h) };
+        assert!(matches!(rc, UC_TOO_SMALL | UC_OK), "{rc}");
+        let mut frames = vec![UcFrame::default(); h.frame_count as usize];
+        let mut b = UcBuffers::empty();
+        b.frames = frames.as_mut_ptr();
+        b.frame_capacity = frames.len() as u32;
+        assert_eq!(unsafe { uc_read(session, &UcCursor::default(), &b, &mut h) }, UC_OK);
+        frames
+    };
+    let mut ticks = vec![frames(session)];
+    for _ in 0..3 {
+        assert_eq!(unsafe { uc_step(session, 1) }, UC_OK);
+        ticks.push(frames(session));
+    }
+    assert_eq!(unsafe { uc_destroy(session) }, UC_OK);
+    let content = toy::world_content();
+    content
+        .spinning()
+        .map(|f| {
+            let words: Vec<String> = ticks
+                .iter()
+                .enumerate()
+                .map(|(t, fs)| {
+                    let p = fs.iter().find(|p| p.frame == f.id).expect("a published content frame");
+                    let [x, y, z, w] = p.orientation;
+                    format!("tick{t}=[{x},{y},{z},{w}]")
+                })
+                .collect();
+            format!("published frame={} parent={} {}", f.id, f.parent, words.join(" "))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn consecutive_publications_expose_the_turn() {
+        let lines = super::published();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let words: Vec<&str> = lines[0].split(' ').skip(3).collect();
+        assert_eq!(words.len(), 4);
+        assert!(lines[0].starts_with("published frame=3 parent=2 tick0=[0,0,0,1073741824] "), "{}", lines[0]);
+        assert!(words.windows(2).all(|w| w[0][6..] != w[1][6..]), "{}", lines[0]);
+    }
+
     #[test]
     fn the_witness_finds_the_vacuum_everywhere_outside() {
         let line = super::witness();

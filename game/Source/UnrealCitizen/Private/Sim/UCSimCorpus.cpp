@@ -519,6 +519,23 @@ namespace UCSimCorpus
 {
 FString DefaultDir() { return UCSim::LibraryDir() / TEXT("ucsim-corpus"); }
 
+bool WorldToyConfig(const FString& Dir, UcConfig& Out, FString& Error)
+{
+    TSharedPtr<FJsonValue> Cases;
+    if (!Load(Dir / TEXT("log.json"), Cases, Error)) return false;
+    for (const TSharedPtr<FJsonValue>& V : Cases->AsArray())
+    {
+        FToyCase Case;
+        if (ParseCase(V->AsObject(), Case) && Case.bPack)
+        {
+            Out = CaseConfig(Case);
+            return true;
+        }
+    }
+    Error = TEXT("no corpus case names a built-in pack");
+    return false;
+}
+
 FUCSimCorpusResult Run(const FString& Dir)
 {
     FUCSimCorpusResult Out;

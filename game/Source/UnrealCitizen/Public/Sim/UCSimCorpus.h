@@ -6,6 +6,7 @@
 // compare them with uc-bot's stdout line for line.
 #pragma once
 #include "CoreMinimal.h"
+#include "Sim/UCSimSession.h"
 
 struct FUCSimCorpusResult
 {
@@ -26,4 +27,7 @@ namespace UCSimCorpus
 /** Beside the binaries (UBT stages the corpus there with ucsim.dll). */
 UNREALCITIZEN_API FString DefaultDir();
 UNREALCITIZEN_API FUCSimCorpusResult Run(const FString& Dir);
+/** WP-F5: the offline config naming the world toy (a built-in content: a spinning body, its city and hangar), by the
+ *  pack digest the corpus log's environment cases carry. */
+UNREALCITIZEN_API bool WorldToyConfig(const FString& Dir, UcConfig& Out, FString& Error);
 } // namespace UCSimCorpus
