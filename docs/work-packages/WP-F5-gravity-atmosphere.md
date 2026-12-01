@@ -900,8 +900,18 @@ role (forward, right, up), so `K`'s swap of forward and right changes nothing.
      finding 1). Bisection never approaches a knot from inside a segment, so an authored knot value is returned
      exactly;
    - otherwise `x` lies **strictly between** two adjacent knots, and the cubic Bézier `(knot_k, out_k, in_{k+1},
-     knot_{k+1})` of that segment is used. Its parameter is found by 52 bisection steps on its x component, keeping
-     the half where `x(s) < x` changes. Then the y at that parameter.
+     knot_{k+1})` of that segment is used. Its parameter is found by at most 52 bisection steps on its x component
+     (review r12, finding 1). At each midpoint `t` the difference `d = x(t) − x` is compared with its own rounding
+     bound `e` (§5.4):
+     - `|d| ≤ e`, exact equality included: the midpoint already reaches `x` within the evaluation's rounding, so
+       the y at `t` is returned **at once**;
+     - otherwise the sign of `d` is certain, and the half that keeps the root is kept (`d < 0` raises `lo`,
+       `d > 0` lowers `hi`).
+
+     After 52 steps without an early return, the y at the final midpoint. So a step never goes the wrong way on a
+     rounding error, and an exact zero strictly between knots is found: the segment (0, −1), (1, −1), (0, 1),
+     (1, 1), where `x(t) = 0.5 + 4(t − 0.5)³`, returns y = 0 at x = 0.5 on the first midpoint. Continuing past an
+     equality would have returned y ≈ −0.0000072.
 
    Any such evaluator passes through the knots. So every case evaluated at a knot (the free fall below) does not depend
    on this choice. `useLUT` (false on all five) is recorded.
@@ -1005,10 +1015,18 @@ curve points from their ppm integers, and the mass in kg from grams. Per tick in
      `α̂ = clamp(α ÷ FRAC_PI_2, −1.0, 1.0)`, `β̂` likewise;
    - **a curve** at `x` (§5.3's evaluator): its points converted as above; the end clamps and the knot equality
      first, comparing `x` with each knot's converted x; only strictly between knots, in that segment with control
-     points `v₀ … v₃` (knot, out-handle, in-handle, knot), `lo = 0.0`, `hi = 1.0`, then 52 times
-     `t = (lo + hi) × 0.5`, and `lo = t` if `B_x(t) < x`, else `hi = t`; then `t = (lo + hi) × 0.5` and the value is
-     `B_y(t)`. Here `B(t)`, with `n = 1.0 − t`, is `((n × n × n) × v₀ + (3.0 × (n × n × t)) × v₁) +
-     (3.0 × (n × t × t)) × v₂ + (t × t × t) × v₃`, summed left to right;
+     points `v₀ … v₃` (knot, out-handle, in-handle, knot), `lo = 0.0`, `hi = 1.0`, then up to 52 times:
+     1. `t = (lo + hi) × 0.5`;
+     2. `d = B_x(t) − x`, one subtraction after `B_x(t)`;
+     3. `S = (((|b₀ × v₀| + |b₁ × v₁|) + |b₂ × v₂|) + |b₃ × v₃|) + |x|`, from the same weights `bₖ` and products as
+        `B_x(t)`, and `e = 2⁻⁴⁹ × S` (sixteen units in the last place of `S`, which exceeds the binary64 error of
+        the eleven operations `d` is made of);
+     4. if `|d| ≤ e`, the value is `B_y(t)`, **returned at once** (exact equality, `d = 0.0`, included);
+     5. else `lo = t` if `d < 0.0`, and `hi = t` if `d > 0.0`.
+
+     If no step returned: `t = (lo + hi) × 0.5` and the value is `B_y(t)`. Here `B(t)`, with `n = 1.0 − t`, is
+     `((b₀ × v₀ + b₁ × v₁) + b₂ × v₂) + b₃ × v₃` with `b₀ = n × n × n`, `b₁ = 3.0 × (n × n × t)`,
+     `b₂ = 3.0 × (n × t × t)`, `b₃ = t × t × t`, summed left to right;
    - **the coefficients:** `σ = 1.0` if `α̂ > 0`, `−1.0` if `α̂ < 0`, `0.0` otherwise;
      `C_L = ((libm::cos(α) × libm::cos(β)) × baseLift + (σ × P) × maxPitchLift) + Y × maxYawLift`;
      `L = (C_L × q) × liftMultiplier`; `cl = C_L × liftMultiplier`;
@@ -1396,6 +1414,10 @@ deterministic.
     (the lattice airflow), and stops the body X airflow at exactly 0, with no overflow on either target;
   - **binary64 rounding in the oracle** (review r9, finding 1): §5.4's 5 g witness gives −4 v-units in F5-8 and in
     the oracle;
+  - **an exact zero strictly between knots** (review r12, finding 1): the segment with controls (0, −1), (1, −1),
+    (0, 1), (1, 1), at exactly x = 0.5, with the interior-knot witness's unit pressure, mass, pitch-lift coefficient
+    and multiplier. The first midpoint gives `d = 0.0`, the evaluator returns y = 0, and the lift is **0 v-units** on
+    both targets; continuing the bisection past the equality would have given −7;
   - **an interior knot** (review r11, finding 1): a three-knot curve whose first segment has the controls (0, 0),
     (0.5, 1), (0.5, 1), (0.5, 0) and whose last knot is at x = 1, evaluated at exactly x = 0.5, with `q` = 1 Pa, a
     1 kg ship, unit pitch-lift coefficient and multiplier, and every other force zero. The evaluator returns the
@@ -1713,3 +1735,4 @@ the record schema both ways.
 | 9 | Astra (`out/review/f5-brief-astra9.md`) | 2 (1 P2, 1 P3) | Revised: the per-step oracle reproduces F5-8's binary64 operations bit for bit, with the 5 g witness at −4 v-units, while the free-fall oracle stays unquantised; the lift bound is 2¹⁰⁷ µm/s² throughout, with the 1,000 atm, 1 K extreme |
 | 10 | Astra (`out/review/f5-brief-astra10.md`) | 2 (1 P2, 1 P3) | Revised: the binary64 expressions of steps 2–6 written out (conversions by division, the order of the squared-speed sum, the Bézier evaluation, the coefficients and the mass conversion) for F5-8 and the oracle, with the 9 mm/s witness at −40 v-units; the density bound corrected to 352,977.447… kg/m³ and asserted as 352,977,447,066 mg/m³; §4.2's density evaluation in binary64 too |
 | 11 | Astra (`out/review/f5-brief-astra11.md`) | 3 (1 P2, 2 P3) | Revised: the curve evaluator returns a knot's stored y on equality with any knot before choosing a segment, bisecting only strictly between knots, with the three-knot witness (0, not +11); the mass cast's round-to-nearest-even above 2⁵³ stated in §5.4 and §6, with the 2⁵³ + 1 g witness; the pressure-floor fixtures as raw bits and the zero-height and zero-pressure outcomes matching the admission table |
+| 12 | Astra (`out/review/f5-brief-astra12.md`) | 1 (P2) | Revised: the bisection returns `B_y(t)` at once when `B_x(t) − x` is within its stated binary64 rounding bound (exact equality included), and otherwise steps by the certain sign, in §5.3 and §5.4; Astra's segment is a per-step witness expecting 0 v-units on both targets |
