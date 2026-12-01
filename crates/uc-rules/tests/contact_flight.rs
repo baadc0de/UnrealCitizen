@@ -458,15 +458,19 @@ fn an_unclassifiable_start_holds() {
     let (c, h) = ([0, 0, 0], [80_000_000, 1, 1]);
     let tri = obj("t", Layer::Deck, vec![[[-70_000_000, -15, -35], [70_000_000, 55, 35], [0, 25, 0]]]);
     for (env, holds) in [(pack(vec![], vec![]), false), (pack(vec![tri], vec![]), true)] {
+        // From rest, so only the demand can move it.
         let mut s = Scene::new(c, h, env, [0; 3]);
-        s.ship(1, [0, 0, 0], [0, 20 * V, 0], [0; 4]);
+        s.ship(1, [0, 0, 0], [0; 3], [0; 4]);
         let p0 = s.e().pos;
-        s.fly([0, 100 * V, 0], [0; 3], Mode::Precision);
-        if holds {
-            // A skipped axis and no separation found: it holds, velocities zero.
-            assert_eq!((s.e().pos, s.e().vel, s.e().angular), (p0, [0; 3], [0; 3]));
-        } else {
-            assert!(s.e().pos[1] > p0[1], "the demand moves it without the triangle");
+        for _ in 0..2 {
+            s.fly([0, 100 * V, 0], [0; 3], Mode::Precision);
+            if holds {
+                // A skipped axis and no separation found: it holds, velocities zero, every tick.
+                assert_eq!((s.e().pos, s.e().vel, s.e().angular), (p0, [0; 3], [0; 3]));
+            }
+        }
+        if !holds {
+            assert!(s.e().pos[1] > p0[1] && s.e().vel[1] > 0, "the demand moves it without the triangle");
         }
     }
 }
