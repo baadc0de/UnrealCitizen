@@ -31,7 +31,7 @@ fn abi_corpus_returns_every_golden_digest() {
         unsafe {
             let config = UcConfig {
                 seed: ucsim::CORPUS_SEED,
-                pack_digest: case.pack_digest(),
+                pack_digest: case.pack_digest().unwrap(),
                 ..UcConfig::toy()
             };
             assert_eq!(uc_create(&config, &mut session), UC_OK);

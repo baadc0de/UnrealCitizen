@@ -273,10 +273,7 @@ fn scaled3(text: &str, factor: i64) -> Result<[i64; 3]> {
     seam(placement::scaled3(text, factor))
 }
 fn f32_raw(v: &J, what: &str) -> Result<Raw> {
-    let x = v.as_f64().with_context(|| format!("{what}: not a number"))?;
-    let f = x as f32;
-    ensure!(f.is_finite() && f64::from(f) == x, "{what}: {x} is not a DataCore f32");
-    Ok(Raw::F32 { bits: f.to_bits() })
+    uc_world_walk::atmosphere::datacore_f32(v, what)
 }
 fn raw_text(v: &RawValue) -> Result<Raw> {
     Raw::parse_decimal(v.get())
@@ -582,37 +579,16 @@ impl Extractor<'_> {
             "{state_name} state.pressure (f32): Atmospheres (101,325 Pa), sourced: the client converts the template's \
              pressure as atmospheres ({CLIENT} sub_143e71390; WP-F5 §4.2)"
         ));
-        let surface_pressure = Interpreted::new(
-            Field::SurfacePressure,
-            f32_raw(&state["state"]["pressure"], "pressure")?,
-            Model::Atmospheres,
-            Provenance::Sourced,
-            pressure_note,
-        )?;
         let temperature_note = self.notes.add(format!(
             "{state_name} state.temperature (f32): Kelvin, sourced: the client's density divides by it as the base \
              temperature ({CLIENT} sub_143e71390; WP-F5 §4.2)"
         ));
-        let base_temperature = Interpreted::new(
-            Field::BaseTemperature,
-            f32_raw(&state["state"]["temperature"], "temperature")?,
-            Model::Kelvin,
-            Provenance::Sourced,
-            temperature_note,
-        )?;
         let (falloff_raw, falloff_source) = pressure_falloff(self.src, &pivot, &format!("{st}/pivot.entxml"))?;
         let falloff_note = self.notes.add(format!(
             "{falloff_source}: the value is DataCore's; that the client's pressure factor reads this field is inferred \
              from its offset in the planet's parameters ({CLIENT} sub_142674580, class_1483bd990__vf254), declared \
              (WP-F5 §4.2–4.3)"
         ));
-        let pressure_linear_falloff = Interpreted::new(
-            Field::PressureLinearFalloff,
-            falloff_raw,
-            Model::Fraction,
-            Provenance::Sourced,
-            falloff_note,
-        )?;
         let mut atmosphere = Vec::new();
         atmosphere.push(Recorded {
             path: format!("{state_name} state.humidity"),
@@ -638,12 +614,18 @@ impl Extractor<'_> {
             "{ale_path} data.atmoParams.General.AtmoHeight: kilometres, sourced: R_out = R + 1,000 · AtmoHeight m ends \
              the client's gravity ({CLIENT} sub_142713e00) and its pressure profile's top ({CLIENT} sub_142674580)"
         ));
-        let atmosphere_height = Interpreted::new(
-            Field::AtmosphereHeight,
-            raw_text(&atmo.general.height)?,
-            Model::Kilometres,
-            Provenance::Sourced,
-            height_note,
+        // The four schema-2 fields, by the shared archive-free extraction (uc-world-walk; code review r6). The notes are
+        // added above in the order the table had them before.
+        let fields = uc_world_walk::atmosphere::atmosphere_fields(
+            &state,
+            atmo.general.height.get(),
+            falloff_raw,
+            uc_world_walk::atmosphere::AtmosphereNotes {
+                pressure: pressure_note,
+                temperature: temperature_note,
+                falloff: falloff_note,
+                height: height_note,
+            },
         )?;
         for (path, v) in [
             ("data.atmoParams.Rayleigh.HeightScale", &atmo.rayleigh.height_scale),
@@ -674,61 +656,27 @@ impl Extractor<'_> {
                 terrain_radius_um,
                 surface_gravity,
                 gravity_decay_altitude,
-                surface_pressure,
+                surface_pressure: fields.surface_pressure,
                 atmosphere,
                 spin_axis,
                 rotation_period,
                 rotation_phase_at_epoch,
-                atmosphere_height: Some(atmosphere_height),
-                base_temperature: Some(base_temperature),
-                pressure_linear_falloff: Some(pressure_linear_falloff),
+                atmosphere_height: Some(fields.atmosphere_height),
+                base_temperature: Some(fields.base_temperature),
+                pressure_linear_falloff: Some(fields.pressure_linear_falloff),
             },
             grid,
         ))
     }
 }
 
-/// The record type whose `Atmosphere.PressureLinearFalloffInterpolation` WP-F5 §4.2 reads: a component type, matched by
-/// the component's declared `__type`, never by an asset name.
-const PROCEDURAL_PARAMS: &str = "ProceduralEntityParams";
-
 /// A body's `ProceduralEntityParams.Atmosphere.PressureLinearFalloffInterpolation` (WP-F5 §4.3) as a raw `F32`, and
 /// where it came from: the pivot's own component override when it sets the field (its `.entxml` path and component),
 /// else the pivot's entity class, found through the pivot's own `EntityClassGUID`.
 pub(crate) fn pressure_falloff(src: &dyn Source, pivot: &Element, what: &str) -> Result<(Raw, String)> {
-    let components: Vec<&Element> = pivot
-        .children_named("PropertiesDataCore")
-        .flat_map(|p| p.children.iter())
-        .filter(|c| c.attr("__type") == Some(PROCEDURAL_PARAMS))
-        .collect();
-    ensure!(components.len() <= 1, "{what}: several {PROCEDURAL_PARAMS} components");
-    let field = "PressureLinearFalloffInterpolation";
-    if let Some(c) = components.first()
-        && let Some(atmosphere) = child(c, "Atmosphere")
-        && let Some(text) = atmosphere.attr(field)
-    {
-        let v: f32 = text.trim().parse().with_context(|| format!("{what}: {field} {text:?} is not a float"))?;
-        ensure!(v.is_finite(), "{what}: {field} is not finite");
-        return Ok((
-            Raw::F32 { bits: v.to_bits() },
-            format!("{what} PropertiesDataCore/{} ({PROCEDURAL_PARAMS}) Atmosphere@{field}: the pivot's override", c.tag),
-        ));
-    }
-    let class = attr(pivot, "EntityClassGUID")?;
-    let record = src.record(class)?;
-    let name = record["__record_name"].as_str().unwrap_or_default().to_owned();
-    let found: Vec<&J> = record["Components"]
-        .as_array()
-        .with_context(|| format!("{name} ({class}): no Components"))?
-        .iter()
-        .filter(|c| c["__type"] == PROCEDURAL_PARAMS)
-        .collect();
-    let [params] = found.as_slice() else { bail!("{name} ({class}): not exactly one {PROCEDURAL_PARAMS} component") };
-    let raw = f32_raw(&params["Atmosphere"][field], field).with_context(|| format!("{name} ({class})"))?;
-    Ok((
-        raw,
-        format!("{name} ({class}) Components[{PROCEDURAL_PARAMS}].Atmosphere.{field}: the pivot's entity class ({what} sets no override)"),
-    ))
+    // The selection itself is uc-world-walk's (code review r6), so both targets' witness runs it; the archive reads here.
+    let f = uc_world_walk::atmosphere::pressure_falloff(pivot, what, &|class| src.record(class))?;
+    Ok((f.raw, f.described))
 }
 
 /// The session's archive as the walk reads it (manifests and SOC chunk texts), for other archive-reading checks

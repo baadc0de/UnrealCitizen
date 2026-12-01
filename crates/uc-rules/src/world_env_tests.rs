@@ -188,3 +188,20 @@ fn an_entry_commits_the_position_its_containment_test_computed() {
         assert_eq!(link.down_from(m, moved).unwrap().pos, moved.pos);
     }
 }
+
+#[test]
+fn carry_position_refuses_an_inadmissible_input() {
+    // Code review r6: the input is checked before any link. The same frame (zero links) at MAX + 1 is refused, MAX is
+    // carried unchanged; down the rotated body link, an input far beyond the range (whose rotation would overflow
+    // `i128`) is refused rather than computed, and MIN − 1 likewise.
+    let w = world();
+    assert_eq!(w.carry_position(HURSTON, [position::MAX, 0, 0], HURSTON, 7), Some([position::MAX, 0, 0]));
+    assert_eq!(w.carry_position(HURSTON, [position::MAX + 1, 0, 0], HURSTON, 7), None);
+    assert_eq!(w.carry_position(STAR, [0, position::MIN - 1, 0], STAR, 7), None);
+    for huge in [position::MAX + 1, i128::MAX / 2, i128::MAX] {
+        assert_eq!(w.carry_position(HURSTON, [huge, huge, 0], STAR, 30_489), None, "{huge}");
+        assert_eq!(w.carry_position(STAR, [huge, -huge, 0], HURSTON, 30_489), None, "{huge}");
+    }
+    let p = [3_600 * 1_000 * KM as i128, 0, 0];
+    assert!(w.carry_position(HURSTON, p, STAR, 30_489).is_some());
+}

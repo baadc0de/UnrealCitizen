@@ -115,11 +115,14 @@ pub struct Case {
     pub commands: Vec<Command>,
 }
 impl Case {
-    /// The pack digest the case's session is created with.
-    pub fn pack_digest(&self) -> [u8; 32] {
+    /// The pack digest the case's session is created with: the toy's when `pack` is absent; a present `pack` must be
+    /// 64 hex digits, else the case's parse error (code review r6: an empty one is not the toy).
+    pub fn pack_digest(&self) -> Result<[u8; 32], String> {
         match &self.pack {
-            None => ucsim::toy::digest(),
-            Some(hex) => *blake3::Hash::from_hex(hex).expect("a pack digest in hex").as_bytes(),
+            None => Ok(ucsim::toy::digest()),
+            Some(hex) => blake3::Hash::from_hex(hex)
+                .map(|h| *h.as_bytes())
+                .map_err(|e| format!("case {}: pack {hex:?} is not a 64-hex-digit digest ({e})", self.name)),
         }
     }
 }
@@ -246,7 +249,7 @@ pub fn replay_model<M: uc_rules::FlightModel>(case: &Case) -> Result<Vec<Tick>, 
     let commands: Vec<_> = case.commands.iter().map(Command::to_abi).collect();
     let mut ticks = Vec::new();
     ucsim::replay_log_on::<M>(
-        case.pack_digest(),
+        case.pack_digest()?,
         &commands,
         case.ticks,
         case.restore_after,
@@ -384,6 +387,32 @@ mod corpus_files {
             })
             .collect();
         check_or_write(path, &format!("{{\n{}\n}}\n", cases.join(",\n")));
+    }
+}
+
+#[cfg(test)]
+mod case_pack {
+    use super::*;
+
+    /// Code review r6: an absent `pack` is the toy; a present one must be a digest. An empty or malformed one is the
+    /// case's parse error, returned by the replay (never a panic, never the toy).
+    #[test]
+    fn an_absent_pack_is_the_toy_and_an_invalid_one_is_a_case_error() {
+        let base = cases().into_iter().find(|c| c.name == "thrust").unwrap();
+        assert_eq!(base.pack, None);
+        assert_eq!(base.pack_digest(), Ok(ucsim::toy::digest()));
+        let parsed: Case = serde_json::from_str(&serde_json::to_string(&base).unwrap().replacen("{", "{\"pack\":\"\",", 1))
+            .expect("an empty pack field parses as a case");
+        assert_eq!(parsed.pack.as_deref(), Some(""));
+        for bad in ["", "zz", &"0".repeat(63), &"g".repeat(64)] {
+            let case = Case { pack: Some(bad.to_string()), ..base.clone() };
+            let e = case.pack_digest().unwrap_err();
+            assert!(e.contains("case thrust") && e.contains("pack"), "{e}");
+            assert_eq!(replay(&case).unwrap_err(), e);
+            assert_eq!(replay_substitute(&case).unwrap_err(), e);
+        }
+        let world = Case { pack: Some(hex(ucsim::toy::world_digest())), ..base };
+        assert_eq!(world.pack_digest(), Ok(ucsim::toy::world_digest()));
     }
 }
 

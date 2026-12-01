@@ -2058,6 +2058,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "roxmltree",
+ "serde_json",
  "uc-pack",
  "uc-rules",
 ]

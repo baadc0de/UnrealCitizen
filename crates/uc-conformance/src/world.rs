@@ -4,9 +4,11 @@
 //! synthetic container tree written as archive XML, and the shared seam (`uc_rules::placement`): exact decimals, the
 //! basis change `K`, F4's quaternion rounding, XML parsing, segment matching over inline and manifest children, the
 //! traversal order with a container and an entity at one index, nearest kept ancestors, and integer composition
-//! through a rotated unkept container. Extraction itself reads the archive and runs at prep, on Windows; its pack is
-//! compared across targets by `uc-bot --pack` (decode and re-encode to the same section digests). The unit test checks
-//! the walker against an independent walk of the same tree.
+//! through a rotated unkept container; and WP-F5's schema-2 atmosphere fields through the production extraction
+//! (`uc_world_walk::atmosphere`: the falloff's override or class, the `F32` and decimal conversions). Extraction
+//! itself reads the archive and runs at prep, on Windows; its pack is compared across targets by `uc-bot --pack`
+//! (decode and re-encode to the same section digests). The unit test checks the walker against an independent walk of
+//! the same tree.
 #[cfg(test)]
 use uc_pack::world::SegmentKind;
 use uc_pack::world::{Field, Interpreted, Model, Provenance, Raw, Segment, path_id};
@@ -190,14 +192,74 @@ fn walk(root: &Node, path: &[Segment]) -> (Vec<Step>, Vec<Rigid>) {
     (steps, rigids)
 }
 
-/// One line: `world <digest> decimals=<n> quats=<n> frames=<n>`.
+/// The synthetic atmosphere inputs (WP-F5 §4.2–4.3) through `uc_world_walk::atmosphere`, as the extractor runs it: a
+/// state template (pressure 0.9 atm and 323.15 K as DataCore `f32`s), an `AtmoHeight` of 80 km, and a class whose
+/// `ProceduralEntityParams` falloff is 0, read by a pivot without an override (the class) and by one whose component
+/// overrides it with 0.25. Several temperatures through the Kelvin model. One part per field: `raw/si`, raw as the
+/// `F32` bits in hex or the decimal's digits and scale.
+fn atmosphere() -> String {
+    use uc_world_walk::Element;
+    use uc_world_walk::atmosphere::{AtmosphereNotes, atmosphere_fields, pressure_falloff};
+    let class = serde_json::json!({"__record_name": "EntityClassDefinition.Synthetic", "Components": [
+        {"__type": "SEntityComponentRoomParams"},
+        {"__type": "ProceduralEntityParams", "Atmosphere": {"PressureLinearFalloffInterpolation": 0.0, "__type": "PlanetAtmosphereParams"}}
+    ]});
+    let record = |id: &str| -> anyhow::Result<serde_json::Value> {
+        anyhow::ensure!(id == "c-proc", "no record {id}");
+        Ok(class.clone())
+    };
+    let pivot = |inner: &str| {
+        Element::parse(&format!(
+            r#"<Entity EntityClassGUID="c-proc"><PropertiesDataCore>{inner}</PropertiesDataCore></Entity>"#
+        ))
+        .expect("synthetic pivot")
+    };
+    let state = serde_json::json!({"state": {"pressure": f64::from(0.9f32), "temperature": f64::from(323.15f32)}});
+    let notes = AtmosphereNotes { pressure: 0, temperature: 1, falloff: 2, height: 3 };
+    let raw = |r: &Option<Raw>| match r {
+        Some(Raw::F32 { bits }) => format!("{bits:08x}"),
+        Some(Raw::Decimal { digits, scale }) => format!("{digits}e-{scale}"),
+        other => format!("{other:?}"),
+    };
+    let part = |i: &Interpreted| format!("{}/{}", raw(&i.raw), i.si);
+    let mut out = vec![];
+    for (inner, label) in [
+        (r#"<Weather __type="PlanetWeatherParams"/>"#, "plain"),
+        (
+            r#"<ProceduralEntity __type="ProceduralEntityParams"><Atmosphere __type="PlanetAtmosphereParams" PressureLinearFalloffInterpolation="0.25"/></ProceduralEntity>"#,
+            "overridden",
+        ),
+    ] {
+        let f = pressure_falloff(&pivot(inner), label, &record).expect("synthetic falloff");
+        let fields = atmosphere_fields(&state, "80", f.raw, notes).expect("synthetic fields");
+        out.push(format!("{label}={}:{}", f.source.name(), part(&fields.pressure_linear_falloff)));
+        if label == "plain" {
+            out.push(format!("pressure={}", part(&fields.surface_pressure)));
+            out.push(format!("temperature={}", part(&fields.base_temperature)));
+            out.push(format!("height={}", part(&fields.atmosphere_height)));
+        }
+    }
+    let kelvin: Vec<String> = [1.0f32, 1.0000001, 273.15, 10_000.0]
+        .iter()
+        .map(|t| {
+            let i = Interpreted::new(Field::BaseTemperature, Raw::F32 { bits: t.to_bits() }, Model::Kelvin, Provenance::Sourced, 0)
+                .expect("synthetic temperature");
+            part(&i)
+        })
+        .collect();
+    out.push(format!("kelvin={}", kelvin.join(",")));
+    out.join(" ")
+}
+
+/// One line: `world <digest> decimals=<n> quats=<n> frames=<n> <atmosphere parts>` (see [`atmosphere`]).
 pub fn witness() -> String {
     let mut h = blake3::Hasher::new();
     for s in DECIMALS {
         let raw = Raw::parse_decimal(s).expect("synthetic decimal");
         h.update(format!("{raw:?}").as_bytes());
-        // WP-F5 adds the Kilometres (10⁹) and Kelvin (1,000) factors of world schema 2.
-        for factor in [1_000_000, 3_600_000, 101_325, 1_000_000_000, 1_000] {
+        // WP-F5 adds the Kilometres factor (10⁹) of world schema 2; its Kelvin factor applies to `F32` temperatures only,
+        // which the atmosphere fields below carry (code review r6).
+        for factor in [1_000_000, 3_600_000, 101_325, 1_000_000_000] {
             h.update(&raw.scaled(factor).unwrap_or(i64::MIN).to_le_bytes());
         }
     }
@@ -247,7 +309,17 @@ pub fn witness() -> String {
     )
     .expect("pressure");
     h.update(&pressure.si.to_le_bytes());
-    format!("world {} decimals={} quats={} frames={}", h.finalize(), DECIMALS.len(), QUATS.len(), order.len())
+    // WP-F5 §4.2–4.3 through the production field extraction (code review r6): the falloff selected from a pivot's
+    // override and from its class, and the four schema-2 fields, each with its raw bits, `si` and source in the line.
+    let atmosphere = atmosphere();
+    h.update(atmosphere.as_bytes());
+    format!(
+        "world {} decimals={} quats={} frames={} {atmosphere}",
+        h.finalize(),
+        DECIMALS.len(),
+        QUATS.len(),
+        order.len()
+    )
 }
 
 #[cfg(test)]
@@ -282,6 +354,11 @@ mod tests {
         // Inner composes Wrap (rotated, unkept) and its own placement: two factors.
         let inner = order.iter().position(|(i, _)| *i == 0).unwrap();
         assert_eq!(walked[order[inner].0].1[1..].len(), 2);
-        assert!(witness().starts_with("world ") && witness().ends_with(" frames=6"));
+        assert!(witness().starts_with("world ") && witness().contains(" frames=6 "));
+        // The atmosphere parts: the class without an override, the override when set (code review r6).
+        let a = atmosphere();
+        assert!(a.starts_with("plain=class:00000000/0 pressure=3f666666/91192 "), "{a}");
+        assert!(a.contains(" overridden=override:3e800000/250000 "), "{a}");
+        assert!(a.contains(" height=80e-0/80000000000 "), "{a}");
     }
 }

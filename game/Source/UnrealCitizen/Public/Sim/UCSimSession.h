@@ -19,6 +19,9 @@ constexpr uint64 TickNanos = 16666666;
 UNREALCITIZEN_API const UcApi* Api();
 /** Why Api() is null (the negotiation's code), or UC_OK. */
 UNREALCITIZEN_API uint32 ApiCode();
+/** The negotiation's verdict on a copied table: `Code` (uc_get_api's) unless the version, size or a capability this game
+ * needs is missing (schedule, registry and tombstones, WP-F4's flight, WP-F5's environment), then UC_INCOMPATIBLE. */
+UNREALCITIZEN_API uint32 CheckApi(uint32 Code, const UcApi& Table);
 UNREALCITIZEN_API const TCHAR* CodeName(uint32 Code);
 /** A game-side result beside the ABI codes: the request history holds only unresolved requests (UCSimRequests.h). */
 constexpr uint32 HistoryFull = 0x100;

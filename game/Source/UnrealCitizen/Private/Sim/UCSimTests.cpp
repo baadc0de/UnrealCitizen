@@ -49,8 +49,19 @@ bool FUCSimApiTest::RunTest(const FString&)
     TestEqual(TEXT("version"), A->version, uint32(UC_ABI_VERSION));
     TestEqual(TEXT("whole table copied"), A->size, uint32(sizeof(UcApi)));
     for (const uint64 Cap : {uint64(UC_CAP_OFFLINE), uint64(UC_CAP_LIVE), uint64(UC_CAP_LOOPBACK), uint64(UC_CAP_CORPUS), uint64(UC_CAP_REGISTRY),
-                             uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT)})
+                             uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT), uint64(UC_CAP_ENVIRONMENT)})
         TestTrue(FString::Printf(TEXT("capability 0x%llx"), (unsigned long long)Cap), (A->capabilities & Cap) != 0);
+    // Code review r6: the negotiation accepts this table, and refuses it without any capability the game needs (an F4
+    // library lacks UC_CAP_ENVIRONMENT and runs the old rotating-link rule).
+    TestEqual(TEXT("this table accepted"), UCSim::CheckApi(UC_OK, *A), uint32(UC_OK));
+    for (const uint64 Cap : {uint64(UC_CAP_SCHEDULE), uint64(UC_CAP_REGISTRY), uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT),
+                             uint64(UC_CAP_ENVIRONMENT)})
+    {
+        UcApi Older = *A;
+        Older.capabilities &= ~Cap;
+        TestEqual(FString::Printf(TEXT("refused without 0x%llx"), (unsigned long long)Cap), UCSim::CheckApi(UC_OK, Older),
+                  uint32(UC_INCOMPATIBLE));
+    }
     TestEqual(TEXT("toy config record"), A->toy_config.size, uint32(sizeof(UcConfig)));
     // An older major (the v2 game) is refused before any record is exchanged.
     UcApi Other;
@@ -229,6 +240,36 @@ bool FUCSimCorpusTest::RunTest(const FString&)
     TestEqual(TEXT("twenty-five cases (twenty corpus logs, five on the WP-F5 world toy among them; five arbitration traces)"), R.Cases, 25);
     TestEqual(TEXT("sessions released"), UCSim::LiveSessions(), Before);
     for (const FString& L : R.Lines) AddInfo(L);
+    return true;
+}
+
+/** Code review r6: a case's `pack` read as the Rust reader reads it. Absent or null: the toy's config; the world toy's
+ *  digest: that config; empty, short or not hex: the case's parse error, never the toy. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimCasePackTest, "UnrealCitizen.Sim.CasePack", Flags)
+bool FUCSimCasePackTest::RunTest(const FString&)
+{
+    const UcConfig Toy = UCSim::ToyConfig(UC_OFFLINE);
+    UcConfig World;
+    FString Error;
+    if (!TestTrue(FString::Printf(TEXT("the world toy's config (%s)"), *Error), UCSimCorpus::WorldToyConfig(UCSimCorpus::DefaultDir(), World, Error))) return false;
+    const FString Body = TEXT("\"name\":\"probe\",\"ticks\":1,\"commands\":[]");
+    for (const FString& Absent : {FString::Printf(TEXT("{%s}"), *Body), FString::Printf(TEXT("{%s,\"pack\":null}"), *Body)})
+    {
+        UcConfig C;
+        TestTrue(FString::Printf(TEXT("absent pack read (%s)"), *Error), UCSimCorpus::ConfigOfCase(Absent, C, Error));
+        TestTrue(TEXT("absent pack is the toy"), FMemory::Memcmp(C.pack_digest, Toy.pack_digest, 32) == 0);
+    }
+    UcConfig C;
+    const FString Named = FString::Printf(TEXT("{%s,\"pack\":\"%s\"}"), *Body, *UCSim::Hex(World.pack_digest));
+    TestTrue(FString::Printf(TEXT("world pack read (%s)"), *Error), UCSimCorpus::ConfigOfCase(Named, C, Error));
+    TestTrue(TEXT("the named digest"), FMemory::Memcmp(C.pack_digest, World.pack_digest, 32) == 0);
+    for (const TCHAR* Bad : {TEXT("\"\""), TEXT("\"zz\""), TEXT("\"0123\""), TEXT("7")})
+    {
+        Error.Reset();
+        const FString Json = FString::Printf(TEXT("{%s,\"pack\":%s}"), *Body, Bad);
+        TestFalse(FString::Printf(TEXT("pack %s refused"), Bad), UCSimCorpus::ConfigOfCase(Json, C, Error));
+        TestTrue(FString::Printf(TEXT("the error names the case and its pack (%s)"), *Error), Error.Contains(TEXT("case=probe")) && Error.Contains(TEXT("pack")));
+    }
     return true;
 }
 

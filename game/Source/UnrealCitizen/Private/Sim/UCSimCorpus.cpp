@@ -110,24 +110,28 @@ struct FToyTick
     FString State, Receipt, Admission;
 };
 
-bool ParseCase(const FObj& O, FToyCase& Out)
+/** A case of the corpus log, or why it is unreadable (Error names the case). `pack` absent (or null) is the toy; a present
+ *  `pack` must be a 64-hex-digit digest: an empty one is an error, as in the Rust reader (code review r6). */
+bool ParseCase(const FObj& O, FToyCase& Out, FString& Error)
 {
-    if (!O) return false;
+    if (!O) return (Error = TEXT("unreadable case: not an object")), false;
     Out.Name = S(O, TEXT("name"));
     Out.Ticks = uint32(U64(O, TEXT("ticks")));
     Out.RestoreAfter = int32(U64(O, TEXT("restore_after")));
-    if (const FString Pack = S(O, TEXT("pack")); !Pack.IsEmpty())
+    if (O->HasField(TEXT("pack")) && !O->HasTypedField<EJson::Null>(TEXT("pack")))
     {
-        if (!ParseDigest(Pack, Out.Pack)) return false;
+        FString Pack;
+        if (!O->TryGetStringField(TEXT("pack"), Pack) || !ParseDigest(Pack, Out.Pack))
+            return (Error = FString::Printf(TEXT("case=%s pack '%s' is not a 64-hex-digit digest"), *Out.Name, *Pack)), false;
         Out.bPack = true;
     }
     const FArr* Commands = nullptr;
-    if (!O->TryGetArrayField(TEXT("commands"), Commands)) return false;
+    if (!O->TryGetArrayField(TEXT("commands"), Commands)) return (Error = FString::Printf(TEXT("case=%s has no commands"), *Out.Name)), false;
     for (const TSharedPtr<FJsonValue>& V : *Commands)
     {
         const FObj C = V->AsObject();
         const FArr* Payload = nullptr;
-        if (!C || !C->TryGetArrayField(TEXT("payload"), Payload) || Payload->Num() != 12) return false;
+        if (!C || !C->TryGetArrayField(TEXT("payload"), Payload) || Payload->Num() != 12) return (Error = FString::Printf(TEXT("case=%s unreadable command"), *Out.Name)), false;
         UcCorpusCommand& K = Out.Commands.AddZeroed_GetRef();
         K.admit_after = U64(C, TEXT("admit_after"));
         UcCommandHeader& H = K.command.header;
@@ -145,7 +149,7 @@ bool ParseCase(const FObj& O, FToyCase& Out)
         for (int32 I = 0; I < 12; ++I)
         {
             uint64 W = 0;
-            if (!UCSim::ParseId((*Payload)[I]->AsString(), W)) return false;
+            if (!UCSim::ParseId((*Payload)[I]->AsString(), W)) return (Error = FString::Printf(TEXT("case=%s unreadable payload word"), *Out.Name)), false;
             K.command.payload.raw[I] = W;
         }
     }
@@ -519,6 +523,16 @@ namespace UCSimCorpus
 {
 FString DefaultDir() { return UCSim::LibraryDir() / TEXT("ucsim-corpus"); }
 
+bool ConfigOfCase(const FString& CaseJson, UcConfig& Out, FString& Error)
+{
+    TSharedPtr<FJsonObject> O;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(CaseJson), O) || !O) return (Error = TEXT("a case is a JSON object")), false;
+    FToyCase Case;
+    if (!ParseCase(O, Case, Error)) return false;
+    Out = CaseConfig(Case);
+    return true;
+}
+
 bool WorldToyConfig(const FString& Dir, UcConfig& Out, FString& Error)
 {
     TSharedPtr<FJsonValue> Cases;
@@ -526,7 +540,8 @@ bool WorldToyConfig(const FString& Dir, UcConfig& Out, FString& Error)
     for (const TSharedPtr<FJsonValue>& V : Cases->AsArray())
     {
         FToyCase Case;
-        if (ParseCase(V->AsObject(), Case) && Case.bPack)
+        if (!ParseCase(V->AsObject(), Case, Error)) return false;
+        if (Case.bPack)
         {
             Out = CaseConfig(Case);
             return true;
@@ -563,7 +578,7 @@ FUCSimCorpusResult Run(const FString& Dir)
     TSet<FString> Played;
     auto Toy1 = [&](const FObj& CaseObj, FString& OutError, TArray<FString>* Lines) -> bool {
         FToyCase Case;
-        if (!ParseCase(CaseObj, Case)) return (OutError = TEXT("unreadable case")), false;
+        if (!ParseCase(CaseObj, Case, OutError)) return false;
         const FArr* Rows = nullptr;
         if (!Golden->TryGetArrayField(Case.Name, Rows)) return (OutError = FString::Printf(TEXT("case=%s missing witnesses"), *Case.Name)), false;
         const TArray<FToyTick> G = ParseExpected(*Rows);

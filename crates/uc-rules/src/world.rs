@@ -743,8 +743,13 @@ impl<M: FlightModel> World<M> {
 
     /// A point of `frame` carried link by link into frame `to` in the state labelled `tick`, exactly as a reframe
     /// carries an entity at rest there (WP-F1, WP-F5 §2.4); `None` where a link refuses it. For F7's rules, the bots and
-    /// the star-frame trajectory checks (code review r5).
+    /// the star-frame trajectory checks (code review r5); `None` for an input outside the admitted range (r6).
     pub fn carry_position(&self, frame: u32, pos: Exact, to: u32, tick: u64) -> Option<Exact> {
+        // The input is admitted first (code review r6): a same-frame query crosses no link, and a link's products are
+        // bounded only for admitted operands.
+        if !position::in_range(pos) {
+            return None;
+        }
         let m = Motion { pos, vel: [0; 3], q: Quat::IDENTITY, w: [0; 3] };
         self.carry(m, frame, to, &self.queried_spins(tick)).map(|m| m.pos)
     }

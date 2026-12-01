@@ -825,3 +825,22 @@ fn the_passenger_receives_the_stage_1_sample_whichever_id_steps_first() {
     }
     assert_eq!(delivered(1, 2).1, delivered(2, 1).1);
 }
+
+#[test]
+fn a_bundle_with_two_world_sections_is_refused_in_either_order() {
+    // Code review r6: the wire decoder refuses a second world section; a bundle built in memory meets the same rule at
+    // the shared admission entry point, whichever world comes first (schema 2 then 1, and 1 then 2).
+    let mut w = section(&[F::at(0, [0; 3]), F::at(0, [0; 3])]);
+    w.bodies.clear();
+    let world = |id: &str, schema: u32| uc_pack::Section { id: id.into(), schema, body: uc_pack::Body::World(w.clone()) };
+    let none = uc_rules::Requirements { ship: vec![], session: vec![] };
+    for (a, b) in [(world("a", 2), world("b", 1)), (world("a", 1), world("b", 2)), (world("a", 2), world("b", 2))] {
+        let bundle = uc_pack::Bundle { sections: vec![a, b] };
+        let e = uc_rules::content::bundle_frames(&bundle).unwrap_err();
+        assert!(e.contains("at most one world section"), "{e}");
+        let e = Content::new(bundle, [0; 32], &none).unwrap_err();
+        assert!(e.contains("at most one world section"), "{e}");
+    }
+    let one = uc_pack::Bundle { sections: vec![world("a", 2)] };
+    assert!(Content::new(one, [0; 32], &none).is_ok());
+}

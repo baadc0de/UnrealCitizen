@@ -1258,6 +1258,9 @@ deterministic.
 - aero accelerations at 13 airflow directions (each axis both ways, the diagonals, a near-zero speed and the cap), and
   each curve at its knots, its ends and between;
 - the crossing corpus;
+- the schema-2 field extraction (`uc_world_walk::atmosphere`, code review r6): the falloff from a synthetic pivot's
+  override and from its class, the pressure, temperature and height, each as raw bits, `si` and the selected source, in
+  the `world` line;
 - a free fall's final state hash.
 
 ## 7. Rounding rows added to F4's table
@@ -1415,7 +1418,9 @@ deterministic.
     across the chord tick and across each refused step; swapped ids give the same result.
 - **World schema 2.** `uc-pack` round trip and refusals (each new model with two raw values, a wrong model, an `si` out
   of range). The archive test reproduces Hurston's three new fields and the Sourced notes. The parser fixtures pass
-  on both targets, and schema 1 still decodes.
+  on both targets, and schema 1 still decodes. The production field selection and conversion (`uc-world-walk`, which the Linux
+  gate builds) runs in the cross-target witness; the archive reading stays in `scviewer-core` (code review r6). A
+  bundle with two world sections is refused in either order, as the wire decoder refuses it.
 - **Admission.** A body grid above 2⁴⁸ µm (spinning or not), a body grid that is a box or `WholeFrame`, overlapping
   sibling body grids, an out-of-range period and an authored grid gravity component of 2³⁰ + 1 µm/s² are each refused
   at session creation; a grid component of exactly 2³⁰ is admitted, and its vector rotated down 16 links fits `i64`.
