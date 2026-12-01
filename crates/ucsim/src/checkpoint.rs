@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use uc_protocol::UniverseSeed;
 use uc_rules::{FlightModel, World, encoding, limits};
 
-const MAGIC: &[u8; 8] = b"UCN1CP04";
+const MAGIC: &[u8; 8] = b"UCN1CP05";
 /// Magic, rules version, model tag, three digests/seed, tick, watermark, the registry's length prefix.
 const PREFIX_BYTES: usize = 8 + 4 + 4 + 3 * 32 + 2 * 8 + 8;
 /// Lane id, sequence, request, receipt flag and the receipt's code, request, tick, generation and result.

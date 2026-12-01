@@ -46,6 +46,8 @@ struct Motion {
 /// One frame's transform in its parent.
 enum Link {
     Static(Exact),
+    /// A rotated content frame (WP-F3 §6): rotation then translation, no motion.
+    Rigid { t: Exact, m: Mat, q: Quat },
     Ship {
         p: Exact,
         m: Mat,
@@ -80,6 +82,12 @@ impl Link {
                 pos: position::add(m.pos, t)?,
                 ..m
             }),
+            Link::Rigid { t, m: r, q } => Some(Motion {
+                pos: position::add(t, r.rotate(m.pos))?,
+                vel: r.rotate(m.vel),
+                q: q.compose(m.q),
+                w: m.w,
+            }),
             Link::Ship { p, m: r, q, v, w } => {
                 let rr = r.rotate(m.pos);
                 let ru = r.rotate(m.vel);
@@ -104,6 +112,17 @@ impl Link {
                 pos: position::sub(m.pos, t)?,
                 ..m
             }),
+            Link::Rigid { t, m: r, q } => {
+                // The difference is rotated wide (< 2⁸⁷, row sums < 2¹¹⁹); only the result is admitted (WP-F3 §6).
+                let d: [i128; 3] = std::array::from_fn(|i| m.pos[i] - t[i]);
+                let pos = r.rotate_t(d);
+                position::in_range(pos).then(|| Motion {
+                    pos,
+                    vel: r.rotate_t(m.vel),
+                    q: q.conjugate().compose(m.q),
+                    w: m.w,
+                })
+            }
             Link::Ship { p, m: r, q, v, w } => {
                 let d = position::sub(m.pos, p)?;
                 let omega = Self::omega(&r, w)?;
@@ -150,6 +169,7 @@ impl<M: FlightModel> World<M> {
                     epoch: 1,
                     kind: FrameKind::Content {
                         translation: f.translation(),
+                        orientation: f.orientation,
                         environment: f.environment,
                     },
                 },
@@ -402,7 +422,14 @@ impl<M: FlightModel> World<M> {
     fn link(&self, frame: u32) -> Option<Link> {
         Some(match self.registry.frames.get(&frame)?.kind {
             FrameKind::Root => Link::Static([0; 3]),
-            FrameKind::Content { translation, .. } => Link::Static(translation),
+            FrameKind::Content { translation, orientation, .. } if orientation == Quat::IDENTITY => {
+                Link::Static(translation)
+            }
+            FrameKind::Content { translation, orientation, .. } => Link::Rigid {
+                t: translation,
+                m: orientation.matrix(),
+                q: orientation,
+            },
             FrameKind::Ship { owner } => {
                 let e = self.exec.states().get(&owner)?;
                 Link::Ship {

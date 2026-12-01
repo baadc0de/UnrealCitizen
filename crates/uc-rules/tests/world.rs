@@ -363,7 +363,7 @@ fn restore_refuses_malformed_registries() {
         uc_rules::Frame {
             parent: 0,
             epoch: 1,
-            kind: uc_rules::FrameKind::Content { translation: [0; 3], environment: None },
+            kind: uc_rules::FrameKind::Content { translation: [0; 3], orientation: uc_rules::flight::Quat::IDENTITY, environment: None },
         },
     );
     assert!(restore(&encoding::encode(&d.registry, d.entities.iter())).is_err());
@@ -376,8 +376,9 @@ fn restore_refuses_malformed_registries() {
             vec![ContentFrame {
                 id: 1,
                 parent: 0,
-                translation_mm: [1, 2, 3],
+                translation_um: uc_rules::content::um([1, 2, 3]),
                 environment: None,
+            ..ContentFrame::default()
             }],
         )
         .unwrap(),
@@ -400,14 +401,16 @@ fn content_frames_carry_their_translation_through_a_reframe() {
                 ContentFrame {
                     id: 1,
                     parent: 0,
-                    translation_mm: [1000, 0, 0],
+                    translation_um: uc_rules::content::um([1000, 0, 0]),
                     environment: None,
+                ..ContentFrame::default()
                 },
                 ContentFrame {
                     id: 2,
                     parent: 1,
-                    translation_mm: [0, -250, 0],
+                    translation_um: uc_rules::content::um([0, -250, 0]),
                     environment: None,
+                ..ContentFrame::default()
                 },
             ],
         )
@@ -420,13 +423,13 @@ fn content_frames_carry_their_translation_through_a_reframe() {
     w.advance(Tick(1));
     // Content frames may not repeat, skip their parent or nest too deep.
     let bad = |frames| Content::new(bundle(&["a"]), [0; 32], &Requirements::rules(), frames).is_err();
-    assert!(bad(vec![ContentFrame { id: 1, parent: 5, translation_mm: [0; 3], environment: None }]));
+    assert!(bad(vec![ContentFrame { id: 1, parent: 5, translation_um: uc_rules::content::um([0; 3]), environment: None, ..ContentFrame::default() }]));
     assert!(bad(vec![
-        ContentFrame { id: 1, parent: 0, translation_mm: [0; 3], environment: None },
-        ContentFrame { id: 1, parent: 0, translation_mm: [0; 3], environment: None },
+        ContentFrame { id: 1, parent: 0, translation_um: uc_rules::content::um([0; 3]), environment: None, ..ContentFrame::default() },
+        ContentFrame { id: 1, parent: 0, translation_um: uc_rules::content::um([0; 3]), environment: None, ..ContentFrame::default() },
     ]));
     let chain: Vec<_> = (1..=limits::DEPTH as u32 + 1)
-        .map(|id| ContentFrame { id, parent: id - 1, translation_mm: [0; 3], environment: None })
+        .map(|id| ContentFrame { id, parent: id - 1, translation_um: uc_rules::content::um([0; 3]), environment: None, ..ContentFrame::default() })
         .collect();
     assert!(bad(chain));
 }
@@ -455,19 +458,20 @@ fn canonical_encoding_golden_bytes() {
         out.extend(body);
     }
     let cat = |fields: &[&[u8]]| fields.concat();
-    let mut golden = 2u32.to_le_bytes().to_vec();
+    let mut golden = 3u32.to_le_bytes().to_vec();
     // Counters: the mint cursor (one id minted) and the frame allocator (one ship frame given).
     part(&mut golden, cat(&[&2u64.to_le_bytes(), &2u32.to_le_bytes()]));
     // Tombstones: id 4 at generation 1.
     part(&mut golden, cat(&[&1u32.to_le_bytes(), &4u64.to_le_bytes(), &1u32.to_le_bytes()]));
-    // Frames: the root, then ship 9's frame 1.
+    // Frames: the root, then ship 9's frame 1, each with the identity orientation words (encoding v3, WP-F3).
     let zero3 = [0u8; 48];
+    let identity: Vec<u8> = [0i32, 0, 0, 1 << 30].iter().flat_map(|x| x.to_le_bytes()).collect();
     part(
         &mut golden,
         cat(&[
             &2u32.to_le_bytes(),
-            &0u32.to_le_bytes(), &0u32.to_le_bytes(), &0u32.to_le_bytes(), &0u64.to_le_bytes(), &1u64.to_le_bytes(), &zero3,
-            &1u32.to_le_bytes(), &0u32.to_le_bytes(), &2u32.to_le_bytes(), &9u64.to_le_bytes(), &1u64.to_le_bytes(), &zero3,
+            &0u32.to_le_bytes(), &0u32.to_le_bytes(), &0u32.to_le_bytes(), &0u64.to_le_bytes(), &1u64.to_le_bytes(), &zero3, &identity,
+            &1u32.to_le_bytes(), &0u32.to_le_bytes(), &2u32.to_le_bytes(), &9u64.to_le_bytes(), &1u64.to_le_bytes(), &zero3, &identity,
         ]),
     );
     // Entities in id order: body 1 (minted, aboard frame 1, at rest, identity), then ship 9 after one tick of the
@@ -500,10 +504,10 @@ fn canonical_encoding_golden_bytes() {
         ]),
     );
     assert_eq!(bytes, golden, "the registry encoding differs from its specification");
-    assert_eq!(bytes.len(), 4 + 20 + 24 + 164 + 396);
+    assert_eq!(bytes.len(), 4 + 20 + 24 + 196 + 396);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "85514ca77fb046c83bfd5c42a3b7f74455c504ff36f6160559b553f24c1d3e7a"
+        "e7870e91f8b910bc6c2d9612632c325c5db476dff31667f95486b7d5c3a1ad7a"
     );
 }
 

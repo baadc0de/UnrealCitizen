@@ -130,10 +130,10 @@ impl Quantized for Entity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameKind {
     Root,
-    /// A content frame (F3's world section): a fixed translation in its parent, in s-units.
-    /// Its environment (an ordinal among the bundle's environment sections) is part of the canonical state, so a
-    /// checkpoint is refused by content that binds the frame otherwise (WP-F4 §6).
-    Content { translation: Exact, environment: Option<u32> },
+    /// A content frame (F3's world section): a fixed rigid transform in its parent, translation in s-units and a
+    /// canonical orientation (WP-F3 §6). Its environment (an ordinal among the bundle's environment sections) is part
+    /// of the canonical state, so a checkpoint is refused by content that binds the frame otherwise (WP-F4 §6).
+    Content { translation: Exact, orientation: crate::flight::Quat, environment: Option<u32> },
     /// A ship's frame: its translation is its owner's position.
     Ship { owner: PersistId },
 }

@@ -66,7 +66,7 @@ impl Scene {
                 Section { id: "env".into(), body: Body::Environment(env) },
             ],
         };
-        let frames = vec![ContentFrame { id: 1, parent: 0, translation_mm: offset, environment: Some(0) }];
+        let frames = vec![ContentFrame { id: 1, parent: 0, translation_um: uc_rules::content::um(offset), environment: Some(0), ..ContentFrame::default() }];
         let content = Arc::new(Content::new(bundle, [3; 32], &Requirements::rules(), frames).unwrap());
         Self { w: World::new(content, UniverseSeed([1; 32])).unwrap(), tick: 0 }
     }
@@ -505,7 +505,7 @@ fn a_checkpoint_is_refused_under_another_environment_binding() {
         s.w.content().bundle().clone(),
         s.w.content().digest(),
         &Requirements::rules(),
-        vec![ContentFrame { id: 1, parent: 0, translation_mm: [0; 3], environment: None }],
+        vec![ContentFrame { id: 1, parent: 0, translation_um: uc_rules::content::um([0; 3]), environment: None, ..ContentFrame::default() }],
     )
     .unwrap();
     assert!(World::<uc_rules::Reference>::restore(Arc::new(unbound), s.w.seed(), &bytes).is_err());

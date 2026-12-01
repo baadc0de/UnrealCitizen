@@ -393,7 +393,7 @@ fn create_session(
                     bundle.clone(),
                     *digest.as_bytes(),
                     &uc_rules::Requirements::rules(),
-                    uc_rules::content::environment_frames(&bundle),
+                    uc_rules::content::bundle_frames(&bundle).map_err(|_| UC_INCOMPATIBLE)?,
                 )
                 .map_err(|_| UC_INCOMPATIBLE)?,
             ),
@@ -982,7 +982,7 @@ mod identity_tests {
         assert_eq!(unsafe { uc_create_with_pack(&cfg, bytes.as_ptr(), bytes.len() as u32, &mut b) }, UC_OK);
         let (ca, cb) = (checkpoint(a), checkpoint(b));
         assert_eq!(ca, cb);
-        let frames = uc_rules::content::environment_frames(&uc_pack::Bundle::decode(bytes).unwrap().0);
+        let frames = uc_rules::content::bundle_frames(&uc_pack::Bundle::decode(bytes).unwrap().0).unwrap();
         assert_eq!(frames.len(), 1);
         assert_eq!((frames[0].id, frames[0].environment), (1, Some(0)));
         for s in [a, b] {
