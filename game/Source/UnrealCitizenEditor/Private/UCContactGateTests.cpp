@@ -459,7 +459,9 @@ struct FGate
             const TSharedPtr<FJsonObject> P = V->AsObject();
             const FVector Origin = TM.TransformPosition(Vec(P->TryGetField(TEXT("origin_mm"))) / 10.0);
             const FVector Up = TM.TransformVectorNoScale(Vec(P->TryGetField(TEXT("up_ppm")))).GetSafeNormal();
-            const FVector Start = Origin + Up * 100.0, End = Origin - Up * 100.0;
+            // From 1 m above the pad to past the deepest floor pad-set accepts (DEPTH_M, 1 m below the plane) plus the
+            // witness's 2 cm tolerance (review r2), so a valid floor at that depth is hit, not missed.
+            const FVector Start = Origin + Up * 100.0, End = Origin - Up * (100.0 + 2.0 + 1.0);
             double Best = TNumericLimits<double>::Max();
             const UPrimitiveComponent* BestC = nullptr;
             int32 BestItem = INDEX_NONE;

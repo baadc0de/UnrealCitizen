@@ -227,3 +227,20 @@ fn the_unreal_outcomes_parse() {
     let (pads, f) = recess();
     assert!(witness(&pads, &[f], &t).1.is_empty());
 }
+
+/// Review r2: a placement coordinate that is not a finite number is refused, never matched as a NaN distance.
+#[test]
+fn a_malformed_placement_coordinate_is_refused() {
+    for bad in [serde_json::json!([0.0, "x", -50.0]), serde_json::json!([0.0, 3000.0]), serde_json::json!("0,0,0")] {
+        let json = serde_json::json!({"pad_floor": [{"id": "interior/0:env/g-pad", "hit": true, "below_plane_cm": 5.0,
+            "component": "Instanced_71", "tags": ["Data/Objects/deck/tile_a_LOD0.glb"], "placement_mm": bad}]});
+        assert!(traces(&json).is_err(), "{bad}");
+    }
+    // A trace built in code with a NaN origin fails the witness rather than passing it.
+    let (pads, f) = recess();
+    let json = serde_json::json!({"pad_floor": [{"id": "interior/0:env/g-pad", "hit": true, "below_plane_cm": 5.0,
+        "component": "Instanced_71", "tags": ["Data/Objects/deck/tile_a_LOD0.glb"], "placement_mm": [0.0, 3000.0, -50.0]}]});
+    let mut t = traces(&json).unwrap();
+    t[0].placement_mm = Some([f64::NAN, 3000.0, -50.0]);
+    assert!(!witness(&pads, &[f], &t).1.is_empty());
+}

@@ -302,9 +302,20 @@ pub fn traces(unreal: &serde_json::Value) -> Result<Vec<Trace>> {
     list.iter()
         .map(|t| {
             let id = t["id"].as_str().context("a pad_floor trace without id")?.to_owned();
-            let placement_mm = match t["placement_mm"].as_array() {
-                Some(a) if a.len() == 3 => Some(std::array::from_fn(|i| a[i].as_f64().unwrap_or(f64::NAN))),
-                _ => None,
+            // A coordinate that is not a finite number is refused (review r2): it could not be matched to a placement.
+            let placement_mm = match &t["placement_mm"] {
+                serde_json::Value::Null => None,
+                serde_json::Value::Array(a) if a.len() == 3 => {
+                    let mut o = [0.0; 3];
+                    for (i, v) in a.iter().enumerate() {
+                        o[i] = v
+                            .as_f64()
+                            .filter(|x| x.is_finite())
+                            .with_context(|| format!("trace {id}: placement_mm[{i}] is not a finite number"))?;
+                    }
+                    Some(o)
+                }
+                other => anyhow::bail!("trace {id}: placement_mm is not three numbers: {other}"),
             };
             Ok(Trace {
                 hit: t["hit"].as_bool().with_context(|| format!("trace {id} without hit"))?,
@@ -379,7 +390,8 @@ pub fn witness(pads: &[AuthoredPad], floors: &[PadFloor], traces: &[Trace]) -> (
         match best {
             None if t.hit => why.push(format!("the hit component {} ({}) is none of the named floor placements", t.component, t.tags.join(", "))),
             Some((f, None)) => why.push(format!("the hit component {} has no placement origin to match {}", t.component, f.id)),
-            Some((f, Some(off))) if off > limit_mm => {
+            // Not "off > limit": a non-finite distance must fail, not pass.
+            Some((f, Some(off))) if !(off <= limit_mm) => {
                 why.push(format!("the hit instance of {} lies {off:.3} mm from the named placement {} (limit {limit_mm} mm)", t.component, f.id))
             }
             _ => {}

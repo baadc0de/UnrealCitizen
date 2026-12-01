@@ -293,7 +293,9 @@ env 1 run read `phase1_route.json.candidate` through `-ScenarioRecord=` with the
 
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
-| 1 | Terra (`out/review/f10-pr1-terra.md`) | 6 (5 P2, 1 P3), fix first | Fixed (below); the floor witness at the two medium pads stays failing, authored in the archive: an owner decision |
+| 1 | Terra (`out/review/f10-pr1-terra.md`) | 6 (5 P2, 1 P3), fix first | Fixed (below); the floor witness at the two medium pads stays failing, authored in the archive: an owner decision (then the authored recess, below) |
+| 2 | Terra (`out/review/f10-pr1-terra2.md`) | 3 (1 P2, 2 P3), fix first | Fixed: the contact gate binds both `pad-set` runs' archive build to the record's `provenance.archive` (`pad-set` prints it first too, so a failing run still names it; a record copy naming another build is refused, `out/f10r3/gate-other-archive5.txt`); a `placement_mm` that is not three finite numbers is refused and a non-finite distance never passes (Rust tests); the floor trace reaches 1 m + 2 cm + 1 cm below the pad, past the deepest accepted floor and its tolerance. Reruns: `pad_` Rust tests 18/18, the editor build clean, `contact_gate.ps1 -Scenario phase1_route -Environment 0` exit 0, floor witness 4/4 (the medium pads 49.998 mm against 50.004 mm, the small 0.005 mm against 0), 800/800 pad queries covered (`out/f10r3/gate-env0.txt`) |
+| 3 | Astra (`out/review/f10-pr1-astra3.md`) | ASTRA3 | ASTRA3_OUTCOME |
 
 ### Round 1 fixes
 

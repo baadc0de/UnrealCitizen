@@ -133,6 +133,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "pack-json could not read $envPack" }
     $padSet = @(& $writer pad-set $packPads.id --pack $envPack 2>&1 | ForEach-Object { "$_" })
     if ($LASTEXITCODE -ne 0) { throw "pad-set refused the environment pack: $($padSet -join ' | ')" }
+    # The archive pad-set read must be the one the record was prepared from (review r2): a game update or another install
+    # would judge the prepared level against another build's floors.
+    function Assert-RecordArchive([string[]]$Lines, [string]$What, [string]$Expected) {
+        $line = @($Lines | Where-Object { $_ -match '(^| )archive=([^ ]+)' }) | Select-Object -Last 1
+        if (-not $line -or $line -notmatch '(^| )archive=([^ ]+)') { throw "$What reported no archive build" }
+        $build = $Matches[2]
+        if (-not $Expected) { throw "the record names no provenance.archive" }
+        if ($build -cne $Expected) { throw "$What read archive build $build, the record was prepared from $Expected" }
+    }
+    Assert-RecordArchive $padSet 'pad-set' ([string]$record.provenance.archive)
     $attached = @($padSet | Where-Object { $_ -match '^interior/\S+ \S+ 1' } | ForEach-Object { $p = $_ -split ' '; "$($p[0])/$($p[1])" })
     # The expected fixed pads are the authored ones (pad-set, from the SOC), not the pack's: pad-set --pack has already
     # required exactly one Pad pose per authored pad.
@@ -168,6 +178,7 @@ try {
     $floor = @($identity.pad_floor)
     $witness = @(& $writer pad-set $packPads.id --pack $envPack --floor-witness $unreal 2>&1 | ForEach-Object { "$_" })
     $witnessExit = $LASTEXITCODE
+    Assert-RecordArchive $witness 'pad-set --floor-witness' ([string]$record.provenance.archive)
     $witness | Where-Object { $_ -match '^(floor |floor-witness |FAIL )' } | Tee-Object -FilePath "$OutDir\environment.txt" -Append
     $floorFailures = @($witness | Where-Object { $_ -match '^floor-witness ' -and $_ -notmatch ' pass=true$' } | ForEach-Object { ($_ -replace '^floor-witness pad=(\S+).*$', '$1') })
     if ($witnessExit -ne 0 -and -not $floorFailures.Count) { $floorFailures = @("pad-set exit $($witnessExit): $($witness | Select-Object -Last 3)") }

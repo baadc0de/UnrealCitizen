@@ -483,6 +483,9 @@ pub(crate) fn main() -> Result<()> {
         }
         Command::PadSet { socpak, pack, floor_witness } => {
             let (pads, floors) = scviewer_core::pad_set::from_archive_with_floors(&session, &socpak)?;
+            // The archive's build first as well, so a run that fails below still names it (the contact gate binds it to
+            // the record, review r2); the last line repeats it.
+            println!("archive={}", session.build_id());
             for pad in &pads {
                 match floors.iter().find(|f| f.pad == pad.id()) {
                     Some(floor) => {
