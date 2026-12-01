@@ -1,10 +1,10 @@
-# WP-F10 verification — scenario and content (PR 1: multi-environment scenarios)
+# WP-F10 verification — scenario and content (PR 1: multi-environment scenarios; PR 2: the Hurston surface mesh)
 
 Brief: `docs/work-packages/WP-F10-scenario.md`. Contracts: `docs/pu/simulation-pack.md` (the scenario bundle,
 `scenario-verify`, `pad-set`, `pack-json`) and the record (`game/Source/UnrealCitizen/Public/UCScenario.h`:
 `FUCPrepared`, record format 35, stamp format 34). Archive: LIVE `4.10.201.48085`, build
 `80cee23f-e14a-4ecd-8ed8-3b32b208fcd0`, auto-discovered (the LIVE install's `Data.p4k`).
-Logs: `out/f10/` (slices A and B) and `out/f10c/` (slice C), gitignored.
+Logs: `out/f10/` (slices A and B), `out/f10c/` (slice C), `out/f10r1`–`out/f10r3` (PR 1 review) and `out/f10pr2/` (PR 2), gitignored.
 
 ## Design review (before implementation)
 
@@ -439,3 +439,234 @@ with another mesh (`addon_landingpad_underneath_a`): FAIL "none of the named flo
 Logs `out/f10r2/gate-*/` (`environment.txt`, `compare.txt`, `unreal.json`) and `out/f10r2/gate-*.log`. Every run's
 pad queries are all covered (800, 200, 200, 200). The env-0 gate, which exited 1 on the floor witness alone in round 1,
 now exits 0.
+
+## PR 2: the Hurston surface mesh
+
+Branch `wp/F10-terrain-mesh` (from `main` after #98): `8d84a32` the `terrain-mesh` command and `scenario-verify`'s
+terrain checks (Rust), `3d9bd47` `terrain_mesh` / `terrain_level`, prep step 5, the deep checks and the tests (C++),
+`411d314` `phase1_route` with `terrain_mesh`, and the verification and docs after them. Brief §2 (`terrain_mesh`), §3
+(`terrain_level`), §4 (the terrain deep checks), §6 step 5, §7 and §8 PR 2.
+
+### What PR 2 adds
+
+- **`scviewer terrain-mesh --pack <bundle> --frame <path> --texels <n> <out.glb>`** (`scviewer-core` `terrain_mesh`,
+  archive-free; `docs/pu/simulation-pack.md`). The frame (the definition's structured path below the system root; the
+  world section's root segment prepended) must be a world-section frame whose parent chain, itself included, holds
+  exactly one `Body` frame with a `terrain` section; the radius is that body's `terrain_radius_um`. Centre: the texel
+  containing the frame origin's direction (`uc_rules::terrain::texel`). The `(2n+1)²` vertices are the texel centres'
+  exact inverse projection at `R + height_um(sample)`, composed into the frame in `f64` (`p_frame = R_totalᵀ (p_body −
+  T_total)`, subtracted first) and written as `p_gltf = C⁻¹ p_pack = (p_y, p_z, −p_x)` in `f32`; two triangles per quad,
+  wound counter-clockwise from outside the body in glTF coordinates (decided per triangle on the reference sphere, after
+  the mapping); per-vertex normals averaged from the adjacent faces. A window whose rows leave `[0, H)` is refused; the
+  columns wrap for the sample and stay unwrapped for the geometry. `--basis-witness` writes the three-marker witness with
+  the same glTF writer. Also `world-link` (the link between two world frames, for the editor check) and `digest`.
+- **`scenario-verify`**: with `--route <file>` (C++ passes it with `--route-name`), the world pack must hold exactly the
+  `terrain` sections of the route's terrain bodies, in route order, when the record's definition has `terrain_mesh`, and
+  none otherwise; `terrain_level` exactly then, its `frame` the definition's.
+- **Definition** (`FUCScenario::TerrainMesh`): `terrain_mesh {frame, texels}`, requires `world`, `texels` a whole number
+  1–64, unknown keys inside it and inside a segment refused; `CheckWorld`: the frame is a kept route frame with exactly one
+  body frame listed under the route's `terrain` on its chain (itself included).
+- **Record** (`FUCPrepared::TerrainLevel`): `terrain_level {level, frame, mesh_digest}`, round-tripped; `level` is
+  `TerrainLevelPath(frame, texels)` (`/Game/SC/Terrain/Maps/<last segment>_t<texels>_<CRC of the frame's canonical form and
+  texels>`, derived, never chosen by a name's meaning); it is among `NamedLevels` (so in `level_digests`, the build check
+  and packaging). The shallow check: present exactly with `terrain_mesh`, its frame the definition's, its level the derived
+  one, a digest, the level current.
+- **Prep step 5** (`SCPrepareCommandlet.cpp`, `SCPrepareTerrain`): `world-pack --terrain` when the definition has
+  `terrain_mesh`; after the bundle, `terrain-mesh` by the resolved writer on `bundle.ucpack` (its `bundle=` must be the
+  recorded bundle digest, its printed BLAKE3 the file's); the glb imported by the environments' importer
+  (`FSCMeshImporter::Derive`, `FSCMeshes::Instantiate`; source model kept, saved as `/Game/SC/Terrain/<level>/TerrainMesh`),
+  one static mesh actor at the identity without collision, the level saved, then stamped with `mesh=`, `bundle=`,
+  `frame=`, `texels=`, `writer=` after the format, build and save id. A level is kept only when its stamp records exactly
+  this glb, bundle, frame, texels and writer (and the build).
+- **`Problem(Deep)`**: before any child runs, the writer's BLAKE3 must be `provenance.writer` ("the writer changed:
+  prepare again", nothing regenerated); after `scenario-verify`, the terrain stamp must equal the record (`mesh_digest`,
+  `bundle.digest`, `frame`, the definition's `texels`, `provenance.writer`) and the glb `terrain-mesh` writes again must
+  hash to `mesh_digest`.
+- **Packaging**: the terrain level is one of `level_digests`' keys, so `package_showcase.ps1` cooks and stamp-checks it;
+  with `-SimPackCli`, a terrain record's writer must be that file (its BLAKE3 by `scviewer digest`), also with `-ListOnly`.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Build | **Pass.** `Build.bat UnrealCitizenEditor Win64 Development -Project=<abs uproject> -WaitMutex` (`out/f10pr2/ue-build-1..3.txt`): succeeded; the only warnings are the pre-existing `SCViewerSubsystem.cpp:156` C4996 and `UCGrantSubsystem.cpp:421` C4701. |
+| Rust | **Pass.** `cargo test --locked -p scviewer-core -p scviewer-cli` (`out/f10pr2/rust-tests.txt`, 2 min 11 s): 138 passed, 0 failed, 8 ignored. New: `terrain_mesh_tests.rs` 10 tests, `scenario_verify_tests.rs` 2 tests (below). |
+| Rust, archive (ignored) | **Pass.** `cargo test --locked -p scviewer-core --test terrain_mesh -- --ignored --nocapture` (`out/f10pr2/archive-test.txt`, `vehicle-change-test.txt`): 2 passed (Lorville; the vehicle change). |
+| Editor tests | **Pass.** `sim-tests.ps1 -Runs 1 -Filter "SCBridge.Scenario+SCBridge.Prepare+UnrealCitizen.Prepare" -ExtraArgs @('-UCWitnessDoor=HangarDoor_LargeFront-005')` (`out/f10pr2/tests-final`): 25 of 25 green in 55 s (`UCWITNESS pads witnessed=4`; `TerrainView` skips without `-UCTerrainView`). `-Filter UnrealCitizen.Prepare.DeepRefusals -ExtraArgs @('-UCDeepScenario=phase1_route')` (`out/f10pr2/tests-deep-phase1`): green, 311 s, every PR 1 and PR 2 case refused with its reason, then restored. |
+| Prep `phase1_route` | **Pass**, exit 0: 682 s, editor peak 13,867 MB (table below). |
+| `-Check` | **Pass.** Before the definition changed: the PR 1 record (no `terrain_mesh`) under PR 2's code, its world pack with zero terrain sections: current, 74 s (`out/f10pr2/check-phase1-without-terrain.log`). After the prep: current, 49 s, `scenario_verify OK` 1.5 s, `terrain regenerated 2826d9ab… = mesh_digest` (`out/f10pr2/check-phase1_route.log`). |
+| Writer checks | **Pass**, 10 of 10 (`game/scripts/f10_terrain_checks.ps1`, `out/f10pr2/terrain-checks/checks.txt`; below). |
+| Contact gates | **Pass**, 4 of 4: `phase1_route` env 0, 1, 2 and `c2_hangar`, exit 0 each (table below). |
+| `sim-tests.ps1 -Runs 2` | **Pass** (`out/f10pr2/game-tests`): 42 tests per run, both green (292 s and 121 s), 39 sessions opened and closed in each. |
+| Editor check | **Done**: `UnrealCitizen.Prepare.TerrainView`, two screenshots (below). |
+
+### The Lorville mesh (`phase1_route`, `n` = 16)
+
+The ignored archive test (`live_lorville_terrain_mesh`, from the world pack with its terrain as `world-pack --terrain`
+writes it) and the prep's own `terrain-mesh` run on the scenario bundle print the same values:
+
+| Value | |
+|---|---|
+| Frame | `c13:stantonsystem@0;c11:OOC_Stanton@0;c21:OOC_Stanton_1_Hurston@0;c29:ObjectContainer_Lorville_City@0;` (world frame 3) |
+| Body | `…OOC_Stanton_1_Hurston@0;` (world frame 2), raster 1024 × 1024, `terrain_radius_um` 1,000,000,000,000 |
+| Vertices, triangles | 33 × 33 = 1,089; 2,048 |
+| Centre texel | (700, 313), sample 30,245, `height_um` 866,341,344 |
+| Centre vertex in the city frame (pack basis) | (1,313.305745, 1,090.902630, 4.432569) m |
+| Its distance from the body centre, recomputed through the links | 1,000,866.341344 m: **866.341344 m** above the 1,000 km sphere |
+| City origin in the body frame | (−752,434.615701, −328,989.165269, 572,120.273853) m, 1,000,856.298 m from the centre (856.298 m above the sphere), in texel (700, 313) |
+| City origin to the centre vertex, along the sphere | 1,705.8 m; the texel is 5,034.6 m by 3,068.0 m there (half diagonal 2,947.9 m): within one texel's footprint |
+| Largest coordinate in the patch | 96,113.9 m (the corner; inside `f32`'s ±200 km at 1.6 cm; the brief's "about 85 km" is the edge) |
+| glb | 51,552 bytes, BLAKE3 `2826d9abd64d3ce5181bca96c7d2997d3aca92973b3da3eb4d80152f782c89fc` (= the record's `mesh_digest`) |
+| Imported mesh bounds (level cm) | X −8,997,616 … 9,611,388, Y −7,427,700 … 7,833,770, Z −596,481 … 123,626 |
+
+### The tests
+
+- **Rust** (`terrain_mesh_tests.rs`), on a synthetic world (the fixture with a city 600 m above a 1,000 km planet,
+  rotated, and an entity frame below it, rotated again) and a 96 × 48 terrain: every vertex equals an independent
+  computation (Hamilton products `q⁻¹ v q` frame by frame, the projection inverted from its definition, the height in
+  `f64`) within 1 µm, at `n` = 4 on the city and 3 on the entity frame, and the centre is the texel the angles give; a
+  window centred on column 0 is contiguous across the seam (neighbours one texel apart, the vertex at unwrapped column −1
+  sampled from column W−1); a window reaching row −1 (latitude 80°) or row 48 (−80°) is refused, one row less is accepted;
+  every triangle's normal and every vertex normal point away from the body centre (three places, one at longitude
+  359.5°); a frame under a lagrange point ("has no body frame"), a body without terrain, an unknown frame, `texels` 0 or 65
+  and a bundle without a world are refused; the glb parses (`gltf` crate) with `POSITION`, `NORMAL` and `u32` indices equal
+  to `(p_y, p_z, −p_x)` in `f32`; the basis witness's markers map back by `C` to pack `+X`, `+Y`, `+Z` at 1 m; a bundle with
+  only a vehicle section changed gives a byte-identical glb (also after encode and decode); the link composes outermost
+  first, inverts, and is refused upward; `--frame` refuses unknown keys, unknown kinds and an empty path.
+  `scenario_verify_tests.rs`: with `terrain_mesh`, the route's one terrain body passes; the same route without
+  `terrain_mesh` passes with zero terrain sections; a terrain section the definition did not ask for, a world pack without
+  terrain (PR 1's), another body's terrain and a missing `--route` list are refused; a substituted `terrain_level.frame`,
+  a missing or stray `terrain_level`, a malformed digest and an unknown key inside `terrain_mesh` are refused.
+- **Archive (ignored)**: `live_lorville_terrain_mesh` (the table above); `phase1_bundle_with_a_vehicle_section_changed`
+  (after the prep): the Golem's pack with one object of its `vehicle` section removed, the bundle merged again from the
+  recorded inputs (`433149c9…` → `fbc5d9a7…`): the glb is byte-identical (`2826d9ab…`, the recorded `mesh_digest`); the two
+  packs are written to `out/f10pr2/vehicle-change/` for the editor case below.
+- **`SCBridge.Scenario.TerrainMesh`**: parse, `FrameId` (WP-F3's `path_id`), `FrameJson`, `CheckWorld` against a route
+  with structured paths. Refused: `terrain_mesh` without `world` ("\"terrain_mesh\" without \"world\""), an unknown key
+  inside it ("has the unknown key \"lod\""), an unknown key in a segment, another kind, a segment without its occurrence,
+  an empty frame, `texels` 0, 65, 1.5, "16", −1 and absent, a non-object; against the route: a frame with no body on its
+  chain ("has 0 body frames …"), a body the route lists no terrain for, a frame the route does not keep, another case; the
+  body frame itself is accepted. The record: round trip, the terrain level among the named levels; shallow refusals: no
+  `terrain_level`, a substituted frame ("names the terrain frame c1:S@0;c1:B@0;, its definition …"), the level of another
+  `texels` ("names the terrain level …C_t8_…, not …C_t16_…"), a malformed digest, no level digest, a missing level, a
+  `terrain_level` the definition does not name. `SCBridge.Scenario.ProjectFiles` reads `phase1_route`'s `terrain_mesh`.
+- **`UnrealCitizen.Prepare.TerrainBasis`** (the basis witness through the actual import): `terrain-mesh --basis-witness`
+  imported by `SCPrepareTerrain::ImportMesh`; in the saved asset's source description the pack `+X`, `+Y`, `+Z` markers
+  are at (100.000, 0, 0), (0, 100.000, 0), (0, 0, 100.000) cm, 0.0000 cm off each: the contact gate's mapping (pack
+  millimetres ÷ 10 in the level's axes). Also the stamp lines, `QuoteArg` (MSVC rules) and a frame argument with spaces
+  and quotes reaching the child whole.
+- **`UnrealCitizen.Prepare.DeepRefusals -UCDeepScenario=phase1_route`**, the PR 2 cases (each refused, then restored):
+
+  | Change | Refusal |
+  |---|---|
+  | the stamp's `texels` alone (16 → 8): a change of texels on the same archive | "was made from texels 8, the record's is 16" |
+  | the stamp's `writer` alone: a changed mesh writer with identical inputs | "was made from the writer 0000…, the record's is f666748a…" |
+  | the stamp's `mesh`, `bundle`, `frame` alone | "was made from the glb …", "… the bundle …", "… the frame [two segments]" |
+  | a substituted `terrain_level.frame` (the body's) | "the record names the terrain frame c11:OOC_Stanton@0;c21:OOC_Stanton_1_Hurston@0;, its definition …" |
+  | another `texels` in the definition | "scenario phase1_route changed since it was prepared" |
+  | a rebuilt writer (the writer with one byte appended) | "the writer changed (… is 48d98b01…, the record's provenance.writer f666748a…)", and no writer child ran (the log captured during the call has no `SC_PREPARE writer` line) |
+  | **input identity**: the bundle with only the Golem's vehicle section changed (`fbc5d9a7…`; the record's vehicle and bundle digests and input updated, so `scenario-verify` passes) | the glb regenerated from it is `2826d9ab…`, byte-identical to the recorded one; the old stamp is refused: "was made from the bundle 433149c9…, the record's is fbc5d9a7…" |
+
+### `phase1_route` prep with the terrain (LIVE 4.10.2)
+
+`UnrealEditor-Cmd "<abs uproject>" -run=SCPrepare -Scenario=phase1_route -AllowCommandletRendering -unattended` from the
+repository root (`out/f10pr2/prep-phase1_route.log`): exit 0, **682 s**, editor peak working set **13,867 MB**; every level
+from PR 1 kept (stamp format 34, build `80cee23f…`), the terrain level new.
+
+| Step | Wall time | Children (wall time, own peak working set) |
+|---|---|---|
+| resolve (archive, writer `cargo build`) | 14.9 s | — |
+| environments, vehicles, player, traversal (all kept) | 1.8 s | — |
+| presentation | 26.6 s | — |
+| packs | 561.4 s | `env-0` 248.6 s, 18,627 MB; `env-1` 79.7 s, 9,162 MB; `env-2` 61.1 s, 9,718 MB; `vehicle-0` 157.5 s, 8,265 MB; `vehicle-1` 9.1 s, 2,954 MB; `world-pack --terrain` 3.8 s, 1,126 MB; merge 1.4 s, 719 MB |
+| terrain level | 3.0 s | `terrain-mesh` 0.7 s, 665 MB; import and save 2.3 s (2,048 triangles, Nanite) |
+| level digests (7 levels) | 7.2 s | — |
+| pad check | 8.8 s | `pad-set` 4.3 s, 2.3 s, 2.2 s |
+| deep check of the candidate | 36.3 s | `scenario-verify` 1.4 s, 905 MB; `terrain-mesh` (regeneration) 0.7 s, 665 MB |
+
+**Record** (`game/Content/SCPrepared/phase1_route.json`): the environment and vehicle packs are PR 1's, digest for digest
+(`env-0` `18e00fa1…`, `env-1` `317bba44…`, `env-2` `7fee320c…`, `vehicle-0` `27415aac…`, `vehicle-1` `81f69f5a…`); the world
+pack now carries Hurston's terrain: 2,112,468 bytes, `1687a9982a0f08abe3b3b929a4e935a79ba4ad3b286bcec27c0217d0fc5add0b`
+(F3 PR 2's world-and-terrain pack, digest for digest); the bundle 227,037,023 bytes, 9 sections,
+`433149c99769346681fd80c8199f8eb8b9448da4a386557c4d3910fbd57fdb12`. `terrain_level`: level
+`/Game/SC/Terrain/Maps/ObjectContainer_Lorville_City_t16_996232d0` (level digest `7dbb7311…`, its manifest the level and
+its mesh), the three-segment frame, `mesh_digest` `2826d9ab…`. Provenance: archive `80cee23f…`, writer
+`f666748afdd1c046521b5d162935a73365407b2dd906199684c75362537af563`, stamp format 34. The terrain level's stamp:
+
+```
+34
+80cee23f-e14a-4ecd-8ed8-3b32b208fcd0
+3BCDBA1345EA1939390A5284A589361D
+mesh=2826d9abd64d3ce5181bca96c7d2997d3aca92973b3da3eb4d80152f782c89fc
+bundle=433149c99769346681fd80c8199f8eb8b9448da4a386557c4d3910fbd57fdb12
+frame=[{"kind":"Container","name":"OOC_Stanton","occurrence":0},{"kind":"Container","name":"OOC_Stanton_1_Hurston","occurrence":0},{"kind":"Container","name":"ObjectContainer_Lorville_City","occurrence":0}]
+texels=16
+writer=f666748afdd1c046521b5d162935a73365407b2dd906199684c75362537af563
+```
+
+**Zero and one terrain sections** (§8 PR 2): the same route (its `terrain` list non-empty) prepared without
+`terrain_mesh` (PR 1's record, deep-checked under PR 2's code before the definition changed: world pack `58c14109…`, the
+world section alone, current) and with it (this record: world pack `1687a998…`, the world section and one terrain section,
+current).
+
+### Writer checks (`f10_terrain_checks.ps1`)
+
+`out/f10pr2/terrain-checks/checks.txt`, 10 of 10: the record's writer is `target/debug/scviewer.exe` (`f666748a…`); a
+genuinely rebuilt writer (the CLI's `main.rs` touched, `cargo build -p scviewer-cli --bin scviewer`: `fe828638…`), then
+the prep's writer put back with a current time (cargo keeps it); `-Check -SimPackCli=<rebuilt>`: **refused** "the writer
+changed (… fe828638…, the record's provenance.writer f666748a…): prepare again" in 41 s **with no writer child** (no
+`SC_PREPARE_CHILD` line: neither `terrain-mesh` nor `scenario-verify` ran); `-Check -SimPackCli=<prep's writer>`: current
+(45 s; children `scenario-verify`, `terrain-mesh`); a plain `-Check`: current (47 s);
+`package_showcase.ps1 -ListOnly -SimPackCli <prep's writer>`: passes (`WRITER ok`, 7 levels and the traversal clips, stamp
+format 34, build `80cee23f…`); with the rebuilt one: fails (`WRITER CHANGED … digest=fe828638…`). A first run of the script
+failed its plain `-Check` step: the restore kept the copied file's old time, so cargo relinked the target; the script now
+sets the time (`out/f10pr2/terrain-checks-1/`).
+
+**Operational note.** The writer's identity is the file's BLAKE3, and cargo relinks `scviewer.exe` (a new BLAKE3) whenever
+it rebuilds the binary: after a source change, and also when it is built from an environment whose build fingerprint
+differs from the last build's (observed: a build from Git Bash after one from the editor's `cmd`, and `cargo test -p
+scviewer-cli`, which builds the binary for its tests). After such a rebuild a plain `-Check` (which builds the target)
+refuses `phase1_route` until it is prepared again, as §4 intends; a record prepared with `-SimPackCli=<a kept copy>` is
+checked with that copy.
+
+### Contact gates
+
+`scripts/contact_gate.ps1` on the new records (`out/f10pr2/gate-*/`, `out/f10pr2/gate-*.log`), rules identical on
+Windows and in Arch:
+
+| Run | Environment frame: queries / compared / uncovered / disagreements | Vehicle frame (the C2) | Fixed pads: floor | Pad queries covered | Exit | Time |
+|---|---|---|---|---|---|---|
+| `phase1_route` env 0 (Green Glade) | 2,160 / 2,160 / 0 / 0 | 2,800 / 2,774 / 26 / 0 | 4 of 4 pass (49.998 mm on the medium pads against their 50.004 mm recess, −0.005 mm on the small) | 800 / 800 | **0** | 426 s |
+| `phase1_route` env 1 (Lorville) | 540 / 540 / 0 / 0 | 2,800 / 2,774 / 26 / 0 | none (1 attached), PASS | 200 / 200 | **0** | 112 s |
+| `phase1_route` env 2 (the large hangar, start) | 540 / 530 / 10 / 0 | 2,800 / 2,774 / 26 / 0 | none (1 attached), PASS | 200 / 200 | **0** | 105 s |
+| `c2_hangar` (env 0) | 540 / 540 / 0 / 0 | 2,800 / 2,774 / 26 / 0 | none (1 attached), PASS | 200 / 200 | **0** | 127 s |
+
+The same numbers as PR 1's runs (the environment and vehicle packs and levels are PR 1's; level digests `cc0e6531…`,
+`e1118fc6…`, `78cf1b95…`, `013753f4…`). The gate builds `scviewer-cli` itself (`contact_gate.ps1`, from its own
+environment), and that build relinked `target/debug/scviewer.exe` (`99413feb…`): the prep's writer `f666748a…` was put
+back afterwards (copied with a current time; `cargo build` from the editor's `cmd` then reports it fresh and keeps it),
+which the operational note above describes.
+
+### Editor check (§7)
+
+`UnrealEditor-Cmd "<abs uproject>" -ExecCmds="Automation RunTests UnrealCitizen.Prepare.TerrainView" -TestExit="Automation Test Queue Empty" -unattended -nosplash -nopause -nosound -UCTerrainView=<repo>/out/f10pr2/view/terrain.png`
+(D3D12, RTX 4090; `out/f10pr2/view/run.log`, 40 s, green). The test loads the record's terrain level, finds every
+environment frame of the world section below the terrain frame (one: Lorville's XL top hangar interior,
+`…/lorville_sp_ext/4b02b14a…`, bound to `hangar_xltop_001_lorville.socpak`), takes its link from the city frame from
+`scviewer world-link` (the command's library: translation (−119.5258, −7,975.4675, 187.6875) m, a 180° turn about Z), and
+streams `environments[1].level` in at that link composed with the inverse of its `level_from_authored` ((−16,000.008, 0,
+11,542.979) cm): level transform yaw 180°, translation `t − R·t_level`. Transient lights (a sun with a sky atmosphere and a
+real-time sky light) and two scene captures, saved as PNG; nothing is saved to the levels. The nearest terrain vertex to
+the hangar frame's origin is 1,417.1 m away horizontally and 100.0 m below it: the mesh is the 5 km × 3 km raster, so the
+city's own ground at hangar scale is not in it (presentation only, §7).
+
+![The terrain level with the Lorville XL hangar placed through the world links, 25 km out](wp-f10/terrain-wide.png)
+
+![Closer: the hangar level above the terrain mesh](wp-f10/terrain-near.png)
+
+### Not verified in PR 2
+
+- **A cooked run with the terrain level** (packaging only on the owner's request): `-ListOnly` lists it, its stamp
+  checked; the cook itself is not run.
+- **F9's placement** of the terrain level at the frame's position in the running game: F9's. The editor check places it
+  in the editor from the record and the world links only.

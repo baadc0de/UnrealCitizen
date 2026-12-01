@@ -27,6 +27,8 @@
 #include "Engine/SceneCapture2D.h"
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
@@ -189,6 +191,27 @@ bool FSCTerrainViewTest::RunTest(const FString&)
         Focus = Translation;
     }
     TestTrue(TEXT("at least one environment below the terrain frame"), Placed > 0);
+    // The terrain under the placed environment: the mesh vertex nearest its origin's horizontal position (the levels share
+    // the pack axes, Z up in the city frame).
+    for (AActor* Actor : EditorWorld->PersistentLevel->Actors)
+        if (const AStaticMeshActor* Ground = Cast<AStaticMeshActor>(Actor); Ground && Ground->GetStaticMeshComponent()->GetStaticMesh())
+            if (const FMeshDescription* Description = Ground->GetStaticMeshComponent()->GetStaticMesh()->GetMeshDescription(0))
+            {
+                const auto Positions = FStaticMeshConstAttributes(*Description).GetVertexPositions();
+                FVector Nearest = FVector::ZeroVector;
+                double Best = TNumericLimits<double>::Max();
+                for (const FVertexID V : Description->Vertices().GetElementIDs())
+                {
+                    const FVector P(Positions[V]);
+                    if (const double D = FVector::DistSquared2D(P, Focus); D < Best)
+                    {
+                        Best = D;
+                        Nearest = P;
+                    }
+                }
+                AddInfo(FString::Printf(TEXT("UCTERRAIN under the environment origin %s: the nearest terrain vertex %s (%.1f m away horizontally, %.1f m below)"),
+                                        *Focus.ToString(), *Nearest.ToString(), FMath::Sqrt(Best) / 100.0, (Focus.Z - Nearest.Z) / 100.0));
+            }
     // Light and a capture: transient actors, the levels never saved.
     FActorSpawnParameters Transient;
     Transient.ObjectFlags = RF_Transient;
@@ -208,7 +231,7 @@ bool FSCTerrainViewTest::RunTest(const FString&)
     IStreamingManager::Get().StreamAllResources(10.0f);
     int32 Saved = 0;
     // A wide view from above the environment, and one closer: the environment on the surface around it.
-    const TPair<FVector, const TCHAR*> Views[] = {{FVector(-2000000.0, -1500000.0, 600000.0), TEXT("wide")}, {FVector(-50000.0, -38000.0, 30000.0), TEXT("near")}};
+    const TPair<FVector, const TCHAR*> Views[] = {{FVector(-2000000.0, -1500000.0, 600000.0), TEXT("wide")}, {FVector(-250000.0, -180000.0, 90000.0), TEXT("near")}};
     for (const auto& [Offset, Name] : Views)
     {
         UTextureRenderTarget2D* Target = NewObject<UTextureRenderTarget2D>(GetTransientPackage());

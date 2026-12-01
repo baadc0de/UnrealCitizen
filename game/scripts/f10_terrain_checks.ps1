@@ -2,7 +2,7 @@
 # (docs/work-packages/WP-F10-scenario.md §4), from the repository root, on a prepared scenario with terrain_mesh:
 #   1. A genuinely rebuilt writer: target/debug/scviewer.exe (the record's provenance.writer) kept aside, the CLI's main.rs
 #      touched and `cargo build -p scviewer-cli --bin scviewer` run (a relink: another BLAKE3), that build kept aside too,
-#      and the original put back (cargo's fingerprints hold the rebuilt state, so the next `cargo build` keeps it).
+#      and the original put back with a current time (cargo then holds it fresh, so the next `cargo build` keeps it).
 #   2. -Check -SimPackCli=<rebuilt> is refused ("the writer changed") without regenerating: the log has no terrain-mesh and
 #      no scenario-verify child. -Check -SimPackCli=<prep's writer> and a plain -Check pass.
 #   3. package_showcase.ps1 -ListOnly -SimPackCli <prep's writer> passes; with the rebuilt one it fails.
@@ -20,7 +20,7 @@ $project = "$root\game\UnrealCitizen.uproject"
 $writer = "$root\target\debug\scviewer.exe"
 $report = "$OutDir\checks.txt"
 $script:failures = 0
-function Note([string]$Line) { $Line | Tee-Object -FilePath $report -Append | Out-Host }
+function Note([string]$Line) { $Line | Out-File -FilePath $report -Append -Encoding utf8; $Line | Out-Host }
 function Expect([string]$What, [bool]$Ok, [string]$Detail) {
     Note ("{0} {1}: {2}" -f $(if ($Ok) { 'PASS' } else { 'FAIL' }), $What, $Detail)
     if (-not $Ok) { $script:failures++ }
@@ -60,6 +60,8 @@ try {
     Expect 'cargo build after touching main.rs' ($LASTEXITCODE -eq 0) "exit $LASTEXITCODE"
     Copy-Item $writer $rebuilt -Force
     Copy-Item $prepWriter $writer -Force
+    # Newer than every source (Copy-Item keeps the old time, and the file is the hard link cargo checks): cargo keeps it.
+    (Get-Item $writer).LastWriteTime = Get-Date
     $rebuiltDigest = Digest $rebuilt
     Expect 'the rebuilt writer is another identity' ($rebuiltDigest -cne $provenance) "rebuilt=$rebuiltDigest"
     Expect "the prep's writer is back in target/debug" ((Digest $writer) -ceq $provenance) $writer
