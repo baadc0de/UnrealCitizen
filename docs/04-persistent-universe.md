@@ -399,6 +399,18 @@ Decided after the exit review:
   provisional; how that applies to the Phase 1 gate is a working interpretation, reversible by the owner
   (WP-F0 decision 4).
 
+- **The flight model's data and direction (2026-12-01, beside D21; `docs/work-packages/WP-F5-gravity-atmosphere.md`
+  §5.2, §10).**
+  - The reference model stays faithful to the client's data for now. Taking in the ship fields is confirmed: whatever
+    data it needs goes into the simulation pack now, grandfathered. Flight schema 2 carries every flight-model field
+    the client's model reads from the ship records, not only the aerodynamics. Fields the reference model does not use
+    yet are still extracted and validated, so a later model needs no format change.
+  - Our own flight model will be iterated independently, once a harness exists that can be played for feel and
+    evaluated for efficiency and options in NPC fights.
+  - The intended direction is a more restrictive model: less rotating on the spot, and no levitation without VTOL, to
+    make air combat, ground delivery and air support more strategic.
+  - The seam stays where it is, so that the later model replaces the reference model without touching the rules.
+
 - **Phase 1 plan decisions 2, 5 and 6 (2026-11-30, as recommended; `docs/work-packages/WP-F0-phase1-plan.md`).**
   - Where the data is silent (quantum braking and stages, atmospheric density, gravity decay), declared models are
     allowed, labelled as declared in the §4 register with their source.

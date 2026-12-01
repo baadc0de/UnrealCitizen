@@ -585,35 +585,90 @@ of the Golem, C2 and Gladius has at most one non-zero angle: (0, 0, 0) for both 
 and the horizontal tail; (0, 90, 0) for the vertical fuselage and tails; (90, 0, 0) for `drag`. A later model that uses
 them declares the order then.
 
-### 5.2 Flight schema 2 (kind 3; decided)
+### 5.2 Flight schema 2 (kind 3): every flight-model field (owner decision)
 
-*Decided by the coordinator as the owner's delegate, 2026-12-01; the owner may object.* The reference aerodynamics follow
-the client from data. So F5 adds **flight schema 2**, a new `(kind, schema)` pair in F2's format:
-- **Contents:** everything in schema 1, plus the controller's
-  `IFCSParams.atmosphericFlightParams.aerodynamicsParams` fields that §5.3's law reads:
-  - `baseLiftCoefficient`, `baseDragCoefficient`;
-  - `maxPitchLiftCoefficient`, `maxYawLiftCoefficient`, `maxPitchDragCoefficient`, `maxYawDragCoefficient`;
-  - `liftInducedDragReductionFactor`, `landingGearDragCoefficient`, `stallSpeedModifier`;
-  - the curves `pitchLiftCoefficient`, `invertedPitchLiftCoefficient`, `yawLiftCoefficient`, `pitchDragCoefficient` and
-    `yawDragCoefficient`, each as its point list in record order;
-  - plus the controller's `liftMultiplier` and `dragMultiplier` (already in schema 1).
-- **Encoding (F2's rules):**
-  - coefficients and multipliers in ppm, curve points as `(x, y)` ppm pairs, rounded half away from the record's
-    `f32` widened to `f64`;
-  - each field keeps its record path;
-  - nothing is defaulted: a missing field is an error naming the ship and the path.
-- **Not carried:** the torque and stability fields (`maxControlTorqueCoefficient`, `torqueCoefficient`,
-  `stabilityTorqueDerivative`, `dampingTorqueDerivative`, `yawInducedRollCoefficient`, `maxInducedRollCoefficient`), the
-  thrust modifiers, turbulence and effects. The reference model has no torque (§5.4).
-- **Who changes what:** the writer (`scviewer-core/src/flight_data.rs`) and `uc-pack/src/flight.rs` gain the schema.
-  Prep re-writes the three ships' packs, the prepared records and their digests.
-- **Requirements:** the reference model (and the substitute) require `(flight, 2)` instead of `(flight, 1)`. A
-  schema-1 pack is refused before play. The reference model's tag becomes `REF` version 2, so its checkpoints and
-  rules identity change.
-- **Tests:** the archive test reproduces every carried field against the records, and the cross-target decode
-  re-encodes to equal section digests (F2 §2's exit, extended).
+*Owner, 2026-12-01 (§10):* the reference model stays faithful to the client's data, and every field the client's
+flight model reads from the ship records goes into the format now, grandfathered. So flight schema 2, a new
+`(kind, schema)` pair in F2's format, carries **all of them**, not only the aerodynamics. Fields the reference model
+does not use yet are still extracted and validated, so a later model needs no format change. They are listed below as
+**carried, unused**.
 
-**The Golem's values** (`EntityClassDefinition.Controller_Flight_DRAK_Golem`), for orientation:
+**Where the fields are.** The client's flight controller reads its ship data from three records, whose layouts it
+declares field by field. The extraction follows those layouts, cited by structure:
+
+| Record and structure | Layout in the client |
+|---|---|
+| The flight controller's `IFCSParams` (top level, `accelerationData`, `damageHandling`, `noFuelParams`, `fuelUsageParams`, `partDamageParams`, `turbulenceParams`, `ifcsCoreParams`, `formationModeParams`) | `StarCitizen.exe 4.10.201.48085 sub_1447ff5c0` |
+| `aerodynamicsParams` | `sub_1447fc6a0`; evaluated by `sub_1447ebed0` |
+| `aeroSurfaces[]` | `sub_1447fc2b0` |
+| `authoredMotionLimits`, `jerkProfile`, `commandControlParams`, `thrusterEfficiencyParams`, `ifcsCoreParams` members | `sub_1447f8030` |
+| `afterburner`, `afterburnerNew` (with their capacitor fields) | `sub_1447fcd20` |
+| `positiveLinearScale` / `negativeLinearScale` / `…AngularScale` | `sub_1447fe990` |
+| `speedProfile` (limiters, time to full speed, rotation modifiers, proximity assist) | `sub_144800730` |
+| Each fitted thruster's `SCItemThrusterParams` | `sub_1447fd840` |
+| The hull's root part mass (vehicle XML) | F2 §2, unchanged |
+
+**What schema 2 carries, by group.** Every field below is a record field with its path. For each group, the table
+says what the reference model uses; everything else is carried, unused.
+
+| Group | Fields | Used by the reference model |
+|---|---|---|
+| Speeds and modes | `scmSpeed`, `boostSpeedForward`, `boostSpeedBackward`, `maxSpeed`, `scmMaxDragMultiplier`, `maxSpeedPrecisionModeFullProximityAssist`, `maxSpeedPrecisionModeZeroProximityAssist`, `precisionMinDistance`, `precisionMaxDistance`, `precisionLandingMultiplier`, `precisionAccelCurve` | the four speeds (F4) |
+| Angular limits | `maxAngularVelocity`, `speedProfile.angularVelocity`, `authoredMotionLimits.rotationMaxAcceleration`, `commandControlParams.maxAngularVelocityGoal`, `angularTrimLimits`, `angularTrimLimitsTransitionBuffer`, `gLimiterCurvePower` | `maxAngularVelocity`, `rotationMaxAcceleration` (F4) |
+| Linear limits and shaping | `authoredMotionLimits.linearMaxAcceleration`, `linearLimiterType`, `pitchYawLimiterType`, `linearAccelDecay`, `angularAccelDecay`, the four top-level scales, `accelerationData` (limiters, scales, the two thrust power-assignment curves), `jerkProfile` (decays, jerk times) | `linearMaxAcceleration` (F4) |
+| Speed profile | `speedProfile`: velocity limiters, `positive`/`negativeLinearTimeToFullSpeed`, the four rotation modifiers (enabled, mapping curve, smoothing), `proximityAssist` (its numeric fields and curves) | — |
+| Afterburner | `afterburner` and `afterburnerNew`: every multiplier, ramp up, ramp down and pre-delay times, the ramp mapping curve, the capacitor (`capacitorMax`, regen rate and delay, idle, linear and angular costs, threshold ratio, angular capacitor scaling and its curve), and the three capacitor assignment curves (§ below) | `afterburner`'s multipliers (F4) |
+| Aerodynamics | every `aerodynamicsParams` field: §5.3's coefficients and curves; `angularThrustModifier`, `linearThrustModifier`, `stabilityTorqueDerivative`, `dampingTorqueDerivative`, `maxControlTorqueCoefficient`, `torqueCoefficient`, `maxInducedRollCoefficient`, `yawInducedRollCoefficient`, `controlSurfaceMinLinSpeed`, `thrusterControlSurfaceMixRatioLerpTime`, `stallSpeedModifier`, and its `turbulence` block; plus `liftMultiplier`, `dragMultiplier`, and the eight `aeroSurfaces` with every field (`flatPlateSurface`, `flatPlateMultiplier`, `minLift`, `liftLevelFlight`, `negativeAoAMultiplier`, `torqueMultiplier`, …) | §5.3's fields |
+| Thruster efficiency, fuel, no fuel | `thrusterEfficiencyParams`, `legacyThrusterEfficiencyParams` (atmospheric efficiency curve, maximum), `fuelUsageParams` (atmospheric modifier curve and multiplier, costs per 10 kN and idle, no-fuel threshold), `noFuelParams`, `noFuelParamsLegacy` | — |
+| Damage and imbalance | `damageHandling` thrust thresholds, `partDamageParams` (lift and drag decrease, influence curves, roll and yaw torque), `torqueImbalanceMultiplier`, `torqueDistanceThreshold`, `thrusterTypesForAngularControl` | — |
+| Core and turbulence | `ifcsCoreParams` (boot wait, spool up, stun threshold), `turbulenceParams` (cloud and wind mappings, amplitudes, ground turbulence and its noise) | — |
+| Formation | `formationModeParams` hand-over times | — |
+| Thrusters (per fitted port) | F2's fields, plus `minHealthThrustMultiplier`, `thrusterStrengthSmoothing`, `onlyActiveInVTOL`, `fuelBurnRatePer10KNewton` (and its resource-unit form), `noFuelThresholdRatio`, `shipIntegrityLossModifierCurve`, and the gimbal (`isFlex`; per axis the angle range, speed and acceleration) | F2's capacity, type and flags (F4) |
+
+**Not carried** (presentation, interface text, or another system's data), each listed so it is a decision, not an
+omission:
+- `hudMessages`, `thrusterImbalanceMessage`, `formationModeParams.formationHudMessages`, `proximityAssistActiveMessage`
+  (localisation keys);
+- `aerodynamicFXParams` and `surfaceAnimations` (effects and animation variable names), the thrusters'
+  `thrusterAnimDriver`, `nozzleAnimation` and gimbal joint and animation names (presentation);
+- the thrusters' backwash fields and `signatureEmitterParams` (ground effects and signatures, not the ship's motion);
+- `intoxicationModifierRef` (the pilot's state, not the ship's);
+- `modifiers` and `modifiersLegacy`: zero references on all three ships. A nonzero one is an extraction error, until its
+  record is understood.
+
+**Encoding** (F2's rules, extended):
+- coefficients, multipliers, ratios and scales in ppm; speeds in mm/s; angular rates in µdeg/s; accelerations in
+  mm/s² and µdeg/s²; times in µs; distances in mm; forces in mN; all rounded half away from the record's `f32` widened
+  to `f64`; vectors in the pack frame, angular triples mapped as F2 §3 maps them;
+- curves as `(x, y)` ppm pairs in record order (an empty curve is allowed and kept empty);
+- enumerations (`linearLimiterType`, `angularAccelerationLimiter`, `thrusterType`, …) as their record value's code from
+  a closed table keyed by the enumeration's values in the record schema; an unknown value is an extraction error;
+- booleans as `u8` (0 or 1);
+- a reference to another record is never carried as a bare GUID. The three capacitor assignment references
+  (`CapacitorAssignmentInputOutputDef` records) are carried as the referenced record's curve, with its GUID kept for
+  audit;
+- each field keeps its record path, and nothing is defaulted: a missing field is an error naming the ship and the
+  path.
+
+**Validation** (at decode, in `uc-pack`, for every carried field, used or not): finite values; the unit ranges of the
+encoding (every value fits its integer, and times, rates, capacities and multipliers are non-negative); curves at most
+63 points; enumeration codes known; the three ships' records reproduced by the archive test. The evaluation-level
+admission of a curve (§5.3: triples, increasing knots, monotone segments) applies to the curves a model evaluates.
+A later model that evaluates more curves adds their admission, without a format change.
+
+**Who changes what:** the writer (`scviewer-core/src/flight_data.rs`) and `uc-pack/src/flight.rs` gain the schema.
+Prep re-writes the three ships' packs, the prepared records and their digests.
+
+**Requirements:** the reference model (and the substitute) require `(flight, 2)` instead of `(flight, 1)`. A schema-1
+pack is refused before play. The reference model's tag becomes `REF` version 2, so its checkpoints and rules identity
+change.
+
+**Tests:** the archive test reproduces every carried field of the three ships against their records, and lists the
+not-carried fields it skipped. The cross-target decode re-encodes to equal section digests (F2 §2's exit, extended).
+Refusals: a missing field, an unknown enumeration value, a nonzero `modifiers` reference, a curve of 64 points, a
+non-finite value.
+
+**The Golem's aerodynamic values** (`EntityClassDefinition.Controller_Flight_DRAK_Golem`), for orientation:
 
 | Field | Value |
 |---|---|
@@ -692,8 +747,11 @@ role (forward, right, up), so `K`'s swap of forward and right changes nothing.
    at zero airspeed, and it needs no value for `ε`.
 4. **The gear** is retracted: F5 has no gear state, so `gear` = 0. F7 may add gear state, and with it this term.
 5. **The mass** is the root part mass F2 carries (provisional in F2 §3). The client divides by the ship's physics mass.
-6. **`stallSpeedModifier`** is carried, and unused by this law. Trigger: a ship whose value is not 1 (all three route
-   ships hold 1). Consequence: if the client applies it elsewhere (stall onset), that effect is missing here.
+6. **Carried, unused.** `stallSpeedModifier` and every field §5.2 lists as unused are carried and validated, and not
+   read by this law. Trigger: a ship whose unused fields would change the client's motion (for `stallSpeedModifier`, a
+   value other than 1; the three route ships hold 1). Consequence: that behaviour (stall onset, jerk shaping, the
+   capacitor, proximity assist, damage, fuel) is missing from the reference model, and a later model can add it
+   without a format change.
 7. **Drag is never negative.** A drag curve may evaluate slightly below zero between knots (the Golem's
    `pitchDragCoefficient` passes from 0.003 to 0 to 1), so the drag bracket is clamped at 0 before
    `dragMultiplier`. Drag therefore never pushes along the airflow.
@@ -986,17 +1044,31 @@ consequence). §12 lists the declared ones again, as the review inventory.
 | Aerodynamics: whole ship, not surfaces | the reference model reads the controller's law; F2's aero surfaces are carried and unused | **Sourced** law; the scope change amends WP-F0 and WP-F2 (§13) |
 | Aero declared parts | lift along local +Z; the Bézier evaluator and curve admission; the induced-drag guard by cancellation; drag bracket ≥ 0; gear retracted; root mass; `stallSpeedModifier` unused; coefficient bounds | **Declared** (each in §12) |
 | Aero structure | linear only, no torque; compensated in the thrust box; zero in vacuum; 2²⁴ mm/s input cap; drag never reverses the airflow | **Declared** (no torque agrees with the client's function) |
-| Flight schema 2 | `AerodynamicsParams` coefficients and curves in ppm | storage units (WP-F2's rules); **decided** by the owner's delegate |
+| Flight schema 2 | every flight-model field of the controller's `IFCSParams` and the fitted thrusters' `SCItemThrusterParams` (§5.2), presentation fields excluded by list; units per §5.2 | storage units (WP-F2's rules); layouts **Sourced** (`sub_1447ff5c0`, `sub_1447fc6a0`, `sub_1447fc2b0`, `sub_1447f8030`, `sub_1447fcd20`, `sub_1447fe990`, `sub_144800730`, `sub_1447fd840`); **owner decision** 2026-12-01 |
+| Carried, unused | every §5.2 field the reference model does not read, extracted and validated | **owner decision** 2026-12-01 (grandfathered for a later model) |
 | Determinism | `libm` `f64` for `exp`, `ln`, `atan2`, `sin`, `cos`, each quantised once | **Declared** (F4's contract) |
 | Rounding | rows F5-1 to F5-12 | **Declared** |
 
-## 10. Owner questions
+## 10. Owner decisions and questions
 
-None open.
-- **Flight schema 2** (the draft's question 1) was decided by the coordinator as the owner's delegate: the reference
-  aerodynamics follow the client from data (§5.2). The owner may object.
-- The declared items in §12 are choices the data cannot make. None of them changes F6's or F7's acceptance on the
-  route.
+**Owner decision, 2026-12-01: the flight model's data and direction** (recorded beside D21 in
+`docs/04-persistent-universe.md` §8):
+- **Taking in the ship fields is confirmed.** Whatever data the reference flight model needs goes into the format now,
+  grandfathered: flight schema 2 carries every flight-model field the client's model reads from the ship records, not
+  only the aerodynamics (§5.2). Fields the reference model does not use yet are extracted and validated all the same,
+  and listed as carried, unused.
+- **The reference model stays faithful to the client's data** for now.
+- **Our own flight model is iterated independently,** once a harness exists that can be played for feel and evaluated
+  for efficiency and options in NPC fights.
+- **The intended direction is a more restrictive model:** less rotating on the spot, and no levitation without VTOL, to
+  make air combat, ground delivery and air support more strategic.
+- **The seam stays where it is,** so that the later model replaces the reference model without touching the rules.
+
+This confirms and widens the coordinator's earlier delegate decision on flight schema 2, which covered the
+aerodynamics only.
+
+**Owner questions:** none open. The declared items in §12 are choices the data cannot make; none of them changes F6's
+or F7's acceptance on the route.
 
 ## 11. Out of scope
 
@@ -1040,7 +1112,7 @@ unless the row says so.
 | Drag bracket clamped at 0 | 5.3 | a drag curve below zero between knots | no drag instead of a small thrust |
 | Gear retracted | 5.3 | a ship with its gear down in air | no gear drag (the Golem's 300 × q × 5 would be large); F7 adds gear state |
 | Root part mass | 5.3 | always | accelerations use the root mass, not the loaded physics mass (as F2 §3's provisional rows) |
-| `stallSpeedModifier` unused | 5.3 | a ship whose value is not 1 (the three route ships hold 1) | a stall effect the client applies elsewhere is missing |
+| Carried, unused (`stallSpeedModifier` and every unused field of §5.2) | 5.2, 5.3 | a ship whose unused fields would change the client's motion (`stallSpeedModifier` ≠ 1: none on the route) | that behaviour is missing from the reference model; a later model adds it without a format change |
 | Coefficient and curve bounds | 5.3 | a record beyond them | the ship is refused at session creation |
 | No torque; drag non-reversal; 2²⁴ mm/s input cap | 5.4 | always; very light ships at high speed; airspeeds above 16.8 km/s | angular control stays the records' envelope; drag cannot overshoot; force of the cap above it |
 | `libm` determinism; rounding rows | 6, 7 | always | identical on both targets; results differ from the client's `f32` in the last digits |
@@ -1056,7 +1128,8 @@ Each PR updates the documents whose contract it changes (review r1, finding 10).
 | 1 | `WP-F4-flight-rules.md` §2 "Numerics of a link" and its register row | the max-norm product bound replaces `‖d‖ ≤ 2⁵²`; body links as a rotating link |
 | 1 | `docs/04-persistent-universe.md` §4 | PR 1's rows of §9 |
 | 2 | `WP-F0-phase1-plan.md` row F5 and "Flight-model seam" ("Aerodynamics belong to the model") | the reference model's lift and drag come from the flight controller's `AerodynamicsParams` (the client's whole-ship law, flight schema 2), not from its aero surfaces |
-| 2 | `WP-F2-flight-data.md` §2 ("the F5 contract") and §1's kinds | the aero surfaces stay carried and are not F5's input; flight schema 2 is added, with its fields and its archive test |
+| 2 | `WP-F2-flight-data.md` §2 ("the F5 contract") and §1's kinds | the aero surfaces stay carried and are not F5's input; flight schema 2 is added with every flight-model field (§5.2), its carried-unused list and its archive test |
+| 2 | `WP-F0-phase1-plan.md` "Later: our own atmospheric flight model" | the owner's 2026-12-01 direction (§10), and that its data is already in flight schema 2 |
 | 2 | `docs/pu/simulation-pack.md` | flight schema 2 |
 | 2 | `docs/04-persistent-universe.md` §4 | PR 2's rows of §9 |
 
