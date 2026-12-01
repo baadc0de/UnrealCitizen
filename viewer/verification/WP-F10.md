@@ -49,7 +49,7 @@ The branch `wp/F10-scenario` delivers PR 1 in three slices:
 | `-run=SCPrepare -Check` | **Pass.** `phase1_route` current (45–60 s, `scenario-verify` 1.6 s), `c2_hangar` current, `golem_showcase` current (`out/f10c/check-*.log`). |
 | Prep `phase1_route` | **Pass** (record published, deep check passing; process exit 1 from two importer errors, see the prep section): 2,779 s, editor peak 33,982 MB. |
 | Reproducibility | **Pass.** A second prep after deleting `Content/SCPacks/phase1_route/` and `out/sim-packs/phase1_route/` (every level kept; `out/f10c/prep-phase1_route-2.log`, 588 s of packs and checks, exit 0) wrote all seven packs with the **same digests** (`env-0` `18e00fa1…`, `env-1` `317bba44…`, `env-2` `7fee320c…`, `vehicle-0` `27415aac…`, `vehicle-1` `81f69f5a…`, `world` `58c14109…`, `bundle` `224f6f8f…`), with a rebuilt writer (`59e96611…` → `9cada509…`, the CLI gained `pack-json`). `scviewer sim-pack-merge out/f10c/bundle-remerge.ucpack world env-0 env-1 env-2 vehicle-0 vehicle-1` of the recorded inputs: 224,938,774 bytes, `224f6f8f4a466ed1c6ddd52cced762bba2576fb091f88cfab2df81843ff0cff1`, the recorded bundle digest, 2.6 s. Level digests equal except `DRAK_Golem` (`e6d51dc3…` → `7366f4f2…`): the currency check rebuilt that shared level in between, and the second prep re-hashed it. |
-| Witnesses | Gateway **pass** (0.003 cm, 0.0008°); fixed-pad pose on the observed mount **pass**, 4 of 4 (≤ 0.059 cm, 0.00002°; review round 1); floor **2 of 4** fixed pads within 2 cm (the two medium pads at 5.000 cm, authored in the archive), so since round 1 the env-0 gate **fails**; contact comparison zero disagreements on all four runs. See "Acceptance witnesses" and "Code review". |
+| Witnesses | Gateway **pass** (0.003 cm, 0.0008°); fixed-pad pose on the observed mount **pass**, 4 of 4 (≤ 0.059 cm, 0.00002°; review round 1); floor **pass**, 4 of 4 against the authored floor under each pad (owner decision 2026-12-01: the two medium pads' 5 cm recess is authored and allowed; before it, 2 of 4 against the pad plane and the env-0 gate failed); contact comparison zero disagreements on all four runs. See "Acceptance witnesses", "Code review" and "Owner decision (2026-12-01)". |
 | Record-only startup | **Pass.** `game/scripts/record_only_startup.ps1` (`out/f10c/record-only`, 1 min 3 s): `c2_hangar` and `phase1_route`, each with its definition renamed away, its packs moved away and `-ScenarioRecordOnly -SCNoArchive`, reach Running in 13.6 s with the archive closed (`archive_state=0`), the streamed environment package equal to the record's `environment_level` (`hightech_a_hangar_xltop_001_7a0f83b0`; `util_a_hangar_lrgfrnt_001_rest_occu_ebefb759`) and the vehicle's to `vehicle_level`; both restored. |
 | Record refusals (commandlet) | **Pass**, 16 of 16 (`game/scripts/f10_record_checks.ps1`, `out/f10c/record-checks/checks.txt`, 2 min 38 s). Two byte-identical twin definitions (copies of `golem_showcase.json`) prepared and current; their vehicle packs byte-identical. A's `vehicles[0].pack` set to B's copy: refused by `-Check` ("the record names the pack SCPacks/f10_twin_b/vehicle-0.ucpack for vehicles[0], not SCPacks/f10_twin_a/…") and by `scenario-verify`. B's whole record as `f10_twin_a.json`: refused by `-Check -Scenario=f10_twin_a` at the shallow load ("is the record of scenario f10_twin_b") and by `scviewer scenario-verify --scenario f10_twin_a --record f10_twin_a.json` ("the record is scenario \"f10_twin_b\""). Restored, A passes. **Currency:** `DRAK_Golem`'s stamp with only its second line edited: refused by `-Check` ("was prepared from archive build 00000000-…") and by `package_showcase.ps1 -ListOnly` (`LEVEL STALE … build=00000000-…`); the next ordinary prep rebuilt it (no "kept"), then `-Check` and `-ListOnly` pass. |
 | Packaging list | **Pass.** `package_showcase.ps1 -ListOnly`: `phase1_route` 6 levels and the traversal clips, `c2_hangar` 6 levels (three cargo boxes) and its clips, each listed once from `level_digests`, every stamp format 34 and build `80cee23f…` (the record's `provenance.archive`); no packaging. |
@@ -187,7 +187,7 @@ mapped pad origin down its up axis against the exterior's pawn-blocking collisio
 levels' saved collision had no bodies (none of the exterior's 34,951 query-enabled primitives had a physics state, also
 after `RecreatePhysicsState`), so the witness runs in the contact gate's PIE world, where the collision is live:
 
-| Pad (`interior/0:rs_ext_hur-l1/…`) | First hit below the pad plane | Within 2 cm |
+| Pad (`interior/0:rs_ext_hur-l1/…`) | First hit below the pad plane | Within 2 cm of the pad plane (the criterion before 2026-12-01) |
 |---|---|---|
 | `46d590e9…` (the Golem's gate pad) | 5.000 cm | **no** |
 | `4e31e085…` | 5.000 cm | **no** |
@@ -199,7 +199,9 @@ four pad poses are the authored ones on the observed mount (above); the gateway 
 0.003 cm. The contact gate's 800 pad queries on this environment agree with the rules (both hit the same deck). The
 witness's 2 cm limit is not met at those two pads, and since review round 1 the gate **fails** on them (it exits 1);
 the investigation below finds the 5 cm authored in the archive. Lorville's and the large hangar's pads are attached
-(F7's; no trace).
+(F7's; no trace). Since the owner decision of 2026-12-01 the witness measures each pad against the authored floor
+under it, and all four pass (the medium pads against their 50.004 mm recess, the small pads level): "Owner decision
+(2026-12-01)" at the end of this record.
 
 **The two 5 cm pads: investigation (review round 1, finding 2).** The witness and the criterion are unchanged: the gate
 now fails on these pads (see "Code review"). What lies at and under each fixed pad origin:
@@ -243,7 +245,11 @@ now fails on these pads (see "Code review"). What lies at and under each fixed p
 5 cm lower (−36.050 m), in the render geometry and the collision alike. A ship resting on the collision at a medium pad
 therefore sits 5 cm below that pad's `LandingArea` plane. Whether F7 rests ships on the authored pad plane or on the
 deck under it, and whether the floor criterion should allow an authored recess, is the owner's decision; the 2 cm
-criterion is unchanged and the gate fails on these two pads until then.
+criterion is unchanged and the gate fails on these two pads until then. **Decided 2026-12-01: the recess is allowed**
+(below, "Owner decision (2026-12-01)"). One correction from the data-derived rule: the 32×32 tile placement under each
+medium pad's origin is not the one named above by its origin's distance (18.4 m), but the neighbouring recessed tile
+(`rs_ext_hur-l1.soc#284` and `#1930`, their origins 31.3 m from the pad origins): the tile's model bounds run from its
+origin to (32, 32) m, so its origin is a corner. The PIE hit instance confirms it (within 0.05 mm of that placement).
 
 **Contact gate** (`scripts/contact_gate.ps1`, the record's packs, rules identical on Windows and in Arch, the PIE run's
 streamed packages equal to the record's levels before any probe):
@@ -275,8 +281,11 @@ env 1 run read `phase1_route.json.candidate` through `-ScenarioRecord=` with the
   What is verified instead is the editor's record-only startup above (the cooked path selected by `-ScenarioRecordOnly`,
   no archive, no definitions, no packs).
 - **The pose of the attached pads** against the posed platform: F7's.
-- **The floor witness at Green Glade's two medium pads** (above): 5.000 cm, not within 2 cm, authored so in the archive;
-  the gate fails on them. Accepting an authored recess (or resting F7's ships on the deck) is the owner's decision.
+- **Where F7 rests a ship on a recessed pad** (on the pad plane or on the deck 5 cm under it): F7's. The floor witness
+  now accepts the authored recess (owner decision 2026-12-01) and passes at all four Green Glade pads.
+- **The floor rule's limits**: whether a candidate placement has collision is not read archive-side (a placement
+  without collision at the floor height would be named, and the witness would then fail rather than pass); the
+  `pad-extent` fallback (no model bounds in the archive) did not occur in these environments.
 - The pad-set fixtures (a duplicated or missing pad, a padless environment) are slice B's Rust and prep checks
   (`pad_set_tests.rs`); they were not re-run as separate editor cases.
 
@@ -365,3 +374,65 @@ The env-0 gate exits 1 on the floor witness alone (`gate contact_compare_exit=0 
 witness at interior/0:rs_ext_hur-l1/46d590e9-…, interior/0:rs_ext_hur-l1/4e31e085-…`), as it must while the two medium
 pads' 5 cm recess (authored, above) stands against the 2 cm criterion. The other three runs pass both parts (logs
 `out/f10r1/gate*/`, `out/f10r1/*.txt`).
+
+## Owner decision (2026-12-01): the authored recess
+
+**Decision.** An authored recess under a pad is allowed: the floor witness measures each fixed pad against the authored
+height of the floor under it, not the pad plane; the 2 cm tolerance is kept. Implemented data-derived, never by asset
+name or pad size (brief §6 step 1, `docs/pu/simulation-pack.md` "pad-set"; commit `bff38f7`).
+
+**The rule** (`scviewer-core` `pad_floor.rs`; `scviewer pad-set` prints it). From the environment's SOCs, parsed
+independently of the writer, in the pack basis and `pad-set`'s mount composition (mounts whose placement the hierarchy
+gives): the placed geometry is every IncludedObjects brush (chunk 0x10, `starbreaker_3d::IncludedObjects`: geometry path,
+3×4 transform in the container's Cry frame, `K A K`) and every CryXML entity with a `Geometry@path` (its `Pos` / `Rotate`
+parsed exactly, `Scale`). A placement qualifies for a fixed pad when its origin lies at most 1 mm above and at most 1 m
+below the pad plane (along the pad's up axis) and its footprint contains the pad origin's horizontal position: **rule
+`bounds`** (used for every candidate here): the line through the pad origin along its up axis meets the geometry's
+model bounding box, read from the archive (the IVO mesh info of the `.cgfm` / `.cgam` companion or the file,
+`starbreaker_3d::parse_skin`), placed by the placement's transform; only when the archive does not give the bounds,
+rule `pad-extent`: the origin within the pad's own `dimensions` x/y extent (reported with the reason; not used here).
+`floor_drop_mm` is the pad plane's height above the highest candidate's origin; every candidate is printed
+(`floor <pad> drop_mm=… named=… rule=… origin_um=… geometry=… id=<mount>/<soc member>#<object index>`), those within 1 mm
+of the highest are named. **The verdict** (`pad-set --floor-witness <unreal.json>`, the gate's floor verdict since
+`bff38f7`): exactly one PIE trace per expected fixed pad, a hit within 2 cm of `pad plane − floor_drop`, on a named
+placement: one of the hit component's tags names its geometry (the importer's mesh-asset tag, the source path with
+`_LOD<n>` and another extension) and the hit instance's origin (the PIE run now records the hit component's tags and
+the instance's origin in pack millimetres, `placement_mm`) lies within 2 cm of the placement's. A pad without an
+authored floor, a missed, doubled or stray trace fails.
+
+**Green Glade** (`phase1_route` env 0, `rs_ext_hur-l1.socpak`; `pad-set` 4.2 s, `out/f10r2/pad-set-env0.txt`; the PIE
+run `out/f10r2/gate-phase1-env0/`):
+
+| Pad (`interior/0:rs_ext_hur-l1/…`) | Authored floor (named; `rs_ext_hur-l1.soc#…`, all `ext_landingpad_floor_center_32x32x02_b.cgf`, rule `bounds`) | `floor_drop_mm` | Other candidate (not named) | PIE hit below the plane | Hit (component, instance, tags) | Placement offset | Verdict |
+|---|---|---|---|---|---|---|---|
+| `46d590e9…` (MedB, the Golem's) | `#284`, origin z −36.050003 m | **50.004** | `#1308` `addon_landingpad_underneath_c`, 1000.000 | 49.998 mm | `Instanced_71` item 1, `…_32x32x02_b_LOD0.glb` + `SCGameCollision` | 0.045 mm | **pass** (−0.006 mm) |
+| `4e31e085…` (MedB-001) | `#1930`, −36.050003 m | **50.004** | `#2258` `…underneath_c`, 1000.000 | 49.998 mm | `Instanced_71` item 11, same tags | 0.004 mm | **pass** (−0.006 mm) |
+| `4c4efaeb…` (SmlB) | `#1412`, −35.999999 m | **0.000** | `#1613` `…underneath_a`, 1000.000 | −0.005 mm | `Instanced_71` item 8, same tags | 0.015 mm | **pass** (−0.005 mm) |
+| `4ec53383…` (SmlB-001) | `#2344`, −35.999999 m | **0.000** | `#2548` `…underneath_a`, 1000.000 | −0.005 mm | `Instanced_71` item 18, same tags | 0.011 mm | **pass** (−0.005 mm) |
+
+The decal at +3.125 cm and the tiles' marking layer are not candidates (above the plane, or part of the tile's own
+mesh). **Injected** into copies of this run's Unreal outcomes (`out/f10r2/inject*.json`, `inject.txt`): unchanged,
+exit 0; `46d590e9…` hit 3 cm lower (79.998 mm against 50.004): FAIL "+29.994 mm, limit 20 mm", exit 1; `4e31e085…` hit at
+the pad plane (the old criterion's pass): FAIL "−50.004 mm", exit 1; `4c4efaeb…`'s hit instance 32 m away (another
+instance of the same mesh): FAIL "lies 32000.000 mm from the named placement", exit 1; `4ec53383…`'s hit component tagged
+with another mesh (`addon_landingpad_underneath_a`): FAIL "none of the named floor placements", exit 1.
+
+**Runs** (2026-12-01, after `bff38f7`):
+
+| Check | Result |
+|---|---|
+| Build | **Pass.** `Build.bat UnrealCitizenEditor Win64 Development -Project=<abs uproject> -WaitMutex` (`out/f10r2/ue-build-1.txt`): succeeded, no compiler warnings. `cargo build --locked -p scviewer-cli --bin scviewer`. |
+| Rust | **Pass.** `cargo test --locked -p scviewer-core -p scviewer-cli` (`out/f10r2/rust-tests.txt`): 125 passed, 0 failed, 7 ignored. New: `pad_floor_tests.rs`, 11 tests: a level floor (drop 0), a recessed tile whose origin lies off the pad but whose bounds cover it (drop 50 mm, a deeper structure reported not named, a tile beside the pad and one 2 m down excluded), a decal-like entity 3.125 cm above the plane ignored (at the plane it would count, by its GUID), no floor (none), the `pad-extent` fallback, the tag matching; the verdict: the authored recess passes, a 3 cm discrepancy fails (against the recess, at the pad plane, and on a level floor), another geometry or another instance or no instance origin fails, no floor / no trace / two traces / a miss / a stray trace fail, and the Unreal outcome parses. |
+| Editor tests | **Pass.** `sim-tests.ps1 -Runs 1 -Filter "SCBridge.Scenario+SCBridge.Prepare+UnrealCitizen.Prepare" -ExtraArgs @('-UCWitnessDoor=HangarDoor_LargeFront-005')` (`out/f10r2/tests-final`): 22 of 22 green, 61 s (`UCWITNESS pads witnessed=4`). |
+| `-run=SCPrepare -Check` | **Pass.** `phase1_route` current (45 s, `scenario-verify --route-name phase1` 1.6 s), `c2_hangar` current (16 s), `golem_showcase` current (16 s) (`out/f10r2/check-*.log`). |
+
+| Contact gate | Environment frame: queries / compared / uncovered / disagreements | Vehicle frame (the C2) | Fixed pads: floor | Exit | Time |
+|---|---|---|---|---|---|
+| `phase1_route` env 0 (Green Glade) | 2,160 / 2,160 / 0 / 0 | 2,800 / 2,774 / 26 / 0 | 4 of 4 pass (table above), `floor_witness … verdict=PASS` | **0** | 444 s |
+| `phase1_route` env 1 (Lorville) | 540 / 540 / 0 / 0 | 2,800 / 2,774 / 26 / 0 | none (1 attached), PASS | **0** | 113 s |
+| `phase1_route` env 2 (the large hangar, start) | 540 / 530 / 10 / 0 | 2,800 / 2,774 / 26 / 0 | none (1 attached), PASS | **0** | 99 s |
+| `c2_hangar` (env 0) | 540 / 540 / 0 / 0 | 2,800 / 2,774 / 26 / 0 | none (1 attached), PASS | **0** | 125 s |
+
+Logs `out/f10r2/gate-*/` (`environment.txt`, `compare.txt`, `unreal.json`) and `out/f10r2/gate-*.log`. Every run's
+pad queries are all covered (800, 200, 200, 200). The env-0 gate, which exited 1 on the floor witness alone in round 1,
+now exits 0.
