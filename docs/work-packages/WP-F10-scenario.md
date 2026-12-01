@@ -328,8 +328,15 @@ record, which its deep check then reports stale where outputs changed. Order:
    - **Pads.** Every `Pad` pose of the environment's pack, mapped as above. A pad attached to a platform
      (`ParentEntityCryGUID` and `AttachmentTarget` in its SOC) is compared with the imported helper **composed with
      the SOC's own `ParentOffsetPos` / `ParentOffsetRot` / `ParentOffsetScale`** (read independently of the writer;
-     the scale a scalar or three components, 1 when absent). **Which transform:** the level is saved with rigs
-     `open`, so the saved helper is compared with the pack pose's `motion.open` transform; the pose's `initial`
+     the scale a scalar or three components, 1 when absent). **Fixed or driven.** Whether the helper is driven is decided
+     from the imported level, independently of the pack: the helper's bone belongs to a rig with a clip that moves
+     it (its transform differs between the clip's ends). A fixed helper's pad must have no `motion` in the pack, and
+     its `initial` is compared with the helper composed with the SOC offset; a driven helper's pad must have `motion`.
+     **Which transform** (driven helpers): before saving, prep poses each controlling rig at its open endpoint **by
+     the pack aperture's own identity** (the aperture `motion.aperture` names, its `open_tag` and the clip the writer
+     resolved for it, `sim_pack.rs:192`), not by the presentation's clip naming (`SCEnvironment.cpp:49` selects clips
+     whose id contains `open`/`opened` and skips failed snaps), and fails if the rig cannot reach it. The reloaded
+     level's helper is then compared with the pack pose's `motion.open` transform; the pose's `initial`
      transform (what the contact probes use, `gate.rs:622`) is compared with the same composition at the endpoint the
      authored starting state selects (`sim_pack.rs:96`): `motion.open` when the platform starts open, otherwise the
      helper posed at its closed endpoint (the level's rig posed there for the check). Position within 2 cm, axes within
@@ -498,7 +505,9 @@ hangar's link from the city, composed by the command's library, then the inverse
   the two preps, since saves are not bit-reproducible; the record of each run verifies against its own levels.)
 - **Alignment witnesses** (§6) on all three environments, results in the verification record. The PIE contact run
   for a non-start environment of `phase1_route` with **no published record** (first prep) passes its package checks
-  and probes. An attached pad with a non-unit `ParentOffsetScale` passes as authored and fails when only the packed scale changes;
+  and probes. A pad on a fixed (undriven) helper passes with no `motion` and is refused with one; a driven helper whose open clip
+  is tagged but whose id falls outside the `open`/`opened` naming still reaches its open endpoint before the save and
+  passes. An attached pad with a non-unit `ParentOffsetScale` passes as authored and fails when only the packed scale changes;
   a platform with distinct open and closed positions passes, and fails when only its pad's `initial` transform is
   corrupted. A pack carrying one authored pad twice (a copy with a valid trailer, the bundle rebuilt and the candidate's digests
   matching, so only the pad check can refuse it) blocks publication. A pack missing one authored pad (removed from a copy) blocks publication even where the route names no landing area
@@ -538,6 +547,7 @@ each deep-checked; §7's tests; `phase1_route` with
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
 | 1 | Terra (`out/review/f10-brief-terra.md`) | 11 | Revised: exact required sets and `Problem`'s two depths; level digests over the level and its dependencies; packaged runtime reads no pack; the presentation offset recorded with an alignment witness; the mesh resolved from the world section and a named frame; placements recorded with ids and a pilot; `start_environment`; the readers table; the mesh equations, frame composition and precision; ordering, reproducibility, atomic outputs and resources |
+| 12 | Astra (`-astra12.md`) | 2 | Revised: fixed or driven decided from the imported rig, fixed helpers compared on `initial` with no motion; driven rigs posed at the open endpoint by the aperture's own identity before saving, with a tagged-clip fixture outside the naming convention |
 | 11 | Astra (`-astra11.md`) | 2 | Revised: the attachment's `ParentOffsetScale` in the reference; the saved open helper against `motion.open`, and `initial` against the authored starting endpoint, with fixtures |
 | 10 | Astra (`-astra10.md`) | 3 | Revised: exactly one `Pad` per authored pair, a duplicate fixture; the unit-axis endpoint comparison and a scale perturbation; the music-wave branch described as it is |
 | 9 | Astra (`-astra9.md`) | 3 | Revised: every stamped package reused only from the resolved build, so prep recovers by itself; the expected pad set enumerated from the hierarchy and compared before the witnesses; the fixed-pad witness on the full orientation, with a roll perturbation |
