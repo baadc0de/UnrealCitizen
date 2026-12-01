@@ -208,7 +208,10 @@ say) then never overwrite each other's pack, whose section id keeps each definit
 a pack from the record, never by deriving a file name; the old packs beside levels are no longer written. Each
 recorded `pack` path must be exactly the one its place determines, `SCPacks/<id>/env-<i>.ucpack`,
 `vehicle-<i>.ucpack`, `world.ucpack` or `bundle.ucpack` for this scenario's id and that list index (checked shallowly
-and by `scenario-verify`), so a record cannot verify against another scenario's byte-identical copy.
+and by `scenario-verify`), so a record cannot verify against another scenario's byte-identical copy. The record's
+embedded `scenario` must equal the requested id (`FUCPrepared::Load(Id)` today accepts whatever id the file holds)
+before any path is checked, and `scenario-verify` takes the expected id explicitly (`--scenario <id>`), so a whole
+record copied from another scenario with an identical definition is refused too.
 
 **Formats.** The record format becomes 35. Level stamps keep their own format, split from the record's
 (`FUCPrepared::StampFormat` stays 34, `RecordFormat` becomes 35), because a level's content does not change with the
@@ -504,7 +507,8 @@ hangar's link from the city, composed by the command's library, then the inverse
   and probes. A hangar whose saved platform and packed initial pad pose sit at different heights publishes in one ordinary prep
   with its attached pad present once, and is refused with that pad missing or duplicated. Two scenarios whose
   definitions name one environment in different case, prepared one after the other, both still pass `-Check`; changing
-  only A's `vehicles[0].pack` to B's (byte-identical) copy is refused.
+  only A's `vehicles[0].pack` to B's (byte-identical) copy is refused; B's whole record copied over `A.json` is refused
+  by shallow loading and by `-Check -Scenario=A`.
   A pack carrying one authored pad twice (a copy with a valid trailer, the bundle rebuilt and the candidate's digests
   matching, so only the pad check can refuse it) blocks publication. A pack missing one authored pad (removed from a copy) blocks publication even where the route names no landing area
   in that environment. A valid scenario with a bound environment that has no pads prepares and publishes (structural checks
@@ -545,6 +549,7 @@ each deep-checked; §7's tests; `phase1_route` with
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
 | 1 | Terra (`out/review/f10-brief-terra.md`) | 11 | Revised: exact required sets and `Problem`'s two depths; level digests over the level and its dependencies; packaged runtime reads no pack; the presentation offset recorded with an alignment witness; the mesh resolved from the world section and a named frame; placements recorded with ids and a pilot; `start_environment`; the readers table; the mesh equations, frame composition and precision; ordering, reproducibility, atomic outputs and resources |
+| 16 | Astra (`-astra16.md`) | 1 | Revised: the embedded scenario id must equal the requested one, `scenario-verify --scenario` |
 | 15 | Astra (`-astra15.md`) | 1 | Revised: each pack path fixed by the scenario id, kind and index |
 | 14 | Astra (`-astra14.md`) | 2 | Revised (the F7 handoff judged sound): the floor trace for fixed pads only; every format-35 scenario's packs under `Content/SCPacks/<id>/` |
 | 13 | Astra (`-astra13.md`) | 3 | Rescoped: the pose witness for pads attached to platform helpers moves to F7, where F3 already placed that risk (it needs the rig posed by a binding the pack does not record); F10 keeps their structural check and the full witness on fixed pads, so no rig posing, pre-save pack generation or level migration is introduced |
