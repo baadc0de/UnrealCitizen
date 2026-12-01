@@ -226,7 +226,7 @@ bool FUCSimCorpusTest::RunTest(const FString&)
     for (const FString& E : R.Errors) AddError(E);
     TestTrue(TEXT("corpus passes through the DLL"), R.bPass);
     TestTrue(FString::Printf(TEXT("negative control named tick 2 (%s)"), *R.Perturbed), R.Perturbed.Contains(TEXT("tick=2")));
-    TestEqual(TEXT("twenty cases (fifteen corpus logs, five arbitration traces)"), R.Cases, 20);
+    TestEqual(TEXT("twenty-five cases (twenty corpus logs, five on the WP-F5 world toy among them; five arbitration traces)"), R.Cases, 25);
     TestEqual(TEXT("sessions released"), UCSim::LiveSessions(), Before);
     for (const FString& L : R.Lines) AddInfo(L);
     return true;
