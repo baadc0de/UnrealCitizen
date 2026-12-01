@@ -6,8 +6,8 @@ mod host;
 mod records;
 pub mod registrar;
 mod session;
-mod toy;
-pub use corpus::{CORPUS_SEED, Witness, replay_log, replay_log_model};
+pub mod toy;
+pub use corpus::{CORPUS_SEED, Witness, replay_log, replay_log_model, replay_log_on};
 pub use host::create_words;
 pub use records::*;
 pub use session::UcSession;
@@ -322,7 +322,8 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
                 | UC_CAP_LIFT
                 | UC_CAP_REGISTRY
                 | UC_CAP_TOMBSTONES
-                | UC_CAP_FLIGHT,
+                | UC_CAP_FLIGHT
+                | UC_CAP_ENVIRONMENT,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,
@@ -371,14 +372,12 @@ fn create_session(
     content: Option<(uc_pack::Bundle, uc_pack::Digest)>,
 ) -> Result<Box<UcSession>, u32> {
     let toy = UcConfig::toy();
-    let expected = content
-        .as_ref()
-        .map(|(_, d)| *d.as_bytes())
-        .unwrap_or(toy.pack_digest);
-    if cfg.rules_version != toy.rules_version
-        || cfg.rules_digest != toy.rules_digest
-        || cfg.pack_digest != expected
-    {
+    // Without a pack the config names a built-in content by its digest: the toy's, or the world toy's (WP-F5).
+    let digest_ok = match &content {
+        Some((_, d)) => cfg.pack_digest == *d.as_bytes(),
+        None => toy::built_in(&cfg.pack_digest).is_some(),
+    };
+    if cfg.rules_version != toy.rules_version || cfg.rules_digest != toy.rules_digest || !digest_ok {
         return Err(UC_INCOMPATIBLE);
     }
     if !matches!(cfg.mode, UC_OFFLINE | UC_LIVE) {
@@ -386,7 +385,7 @@ fn create_session(
     }
     // The ruleset's required sections are checked before any session exists (WP-F1 §1 "Content").
     let (rules_content, pack) = match content {
-        None => (toy::content(), None),
+        None => (toy::built_in(&cfg.pack_digest).expect("checked above"), None),
         Some((bundle, digest)) => (
             std::sync::Arc::new(
                 uc_rules::Content::new(

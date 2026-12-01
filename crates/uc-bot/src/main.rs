@@ -56,6 +56,7 @@ fn run() -> Result<(), String> {
     println!("{}", identities());
     println!("{}", uc_conformance::world::witness());
     println!("{}", uc_conformance::terrain::witness());
+    println!("{}", uc_conformance::environment::witness());
     let mut total = 0;
     for case in &cases {
         let rows = replay(case)?;

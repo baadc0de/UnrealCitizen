@@ -2003,6 +2003,7 @@ dependencies = [
  "serde_json",
  "uc-core",
  "uc-pack",
+ "uc-protocol",
  "uc-rules",
  "uc-world-walk",
  "ucsim",

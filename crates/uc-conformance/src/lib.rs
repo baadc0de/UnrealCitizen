@@ -13,6 +13,7 @@ mod abi_tests;
 pub mod arbitration;
 mod compare;
 pub mod contact;
+pub mod environment;
 pub mod gate;
 pub mod scripts;
 pub mod terrain;
@@ -107,7 +108,20 @@ pub struct Case {
     pub ticks: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_after: Option<u32>,
+    /// The built-in content the case runs on, by its pack digest (hex): absent for the toy, the world toy's for the
+    /// environment cases (WP-F5). A runner sets its session config's `pack_digest` to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
     pub commands: Vec<Command>,
+}
+impl Case {
+    /// The pack digest the case's session is created with.
+    pub fn pack_digest(&self) -> [u8; 32] {
+        match &self.pack {
+            None => ucsim::toy::digest(),
+            Some(hex) => *blake3::Hash::from_hex(hex).expect("a pack digest in hex").as_bytes(),
+        }
+    }
 }
 
 /// The resolved log, as checked in.
@@ -231,7 +245,8 @@ pub fn replay_substitute(case: &Case) -> Result<Vec<Tick>, String> {
 pub fn replay_model<M: uc_rules::FlightModel>(case: &Case) -> Result<Vec<Tick>, String> {
     let commands: Vec<_> = case.commands.iter().map(Command::to_abi).collect();
     let mut ticks = Vec::new();
-    ucsim::replay_log_model::<M>(
+    ucsim::replay_log_on::<M>(
+        case.pack_digest(),
         &commands,
         case.ticks,
         case.restore_after,

@@ -103,6 +103,19 @@ pub fn replay_log_model<M: FlightModel>(
     log: &[UcCorpusCommand],
     ticks: u32,
     restore_after: Option<u32>,
+    clock: impl FnMut(u64) -> u64,
+    observe: impl FnMut(Witness<'_, M>),
+) -> Result<(), u32> {
+    replay_log_on::<M>(crate::toy::digest(), log, ticks, restore_after, clock, observe)
+}
+
+/// `replay_log_model` on the built-in content `pack_digest` names (the toy or the world toy, WP-F5); any other digest
+/// is `UC_INCOMPATIBLE`.
+pub fn replay_log_on<M: FlightModel>(
+    pack_digest: [u8; 32],
+    log: &[UcCorpusCommand],
+    ticks: u32,
+    restore_after: Option<u32>,
     mut clock: impl FnMut(u64) -> u64,
     mut observe: impl FnMut(Witness<'_, M>),
 ) -> Result<(), u32> {
@@ -117,9 +130,11 @@ pub fn replay_log_model<M: FlightModel>(
         seed: CORPUS_SEED,
         rules_version: id.version,
         rules_digest: id.digest,
+        pack_digest,
         ..UcConfig::toy()
     };
-    let mut host = Host::<M>::new(config, crate::toy::content(), 1)?;
+    let content = crate::toy::built_in(&pack_digest).ok_or(UC_INCOMPATIBLE)?;
+    let mut host = Host::<M>::new(config, content.clone(), 1)?;
     let mut witness = |_: &Host<M>, w: Witness<'_, M>| observe(w);
     let Some(split) = restore_after else {
         return run(&mut host, log, ticks, clock, &mut witness);
@@ -130,7 +145,7 @@ pub fn replay_log_model<M: FlightModel>(
     let at = log.partition_point(|c| c.admit_after < u64::from(split));
     run(&mut host, &log[..at], split, &mut clock, &mut witness)?;
     let bytes = checkpoint::encode(&host);
-    let fresh = Host::<M>::new(config, crate::toy::content(), 2)?;
+    let fresh = Host::<M>::new(config, content, 2)?;
     let mut restored = checkpoint::decode(&fresh, &bytes, host.latest().header.published_ns)?;
     run(&mut restored, &log[at..], ticks - split, clock, witness)
 }

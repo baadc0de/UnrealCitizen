@@ -435,7 +435,10 @@ impl<M: FlightModel> Host<M> {
             .map(|(&id, f)| {
                 let (owner, translation, orientation) = match f.kind {
                     FrameKind::Root => (0, [0; 3], Quat::IDENTITY),
-                    FrameKind::Content { translation, orientation, .. } => (0, translation, orientation),
+                    // A spinning body's orientation at the publication's tick, q(k): the one stage 6 used (WP-F5 §2.6).
+                    FrameKind::Content { translation, orientation, .. } => {
+                        (0, translation, world.content_orientation(id, self.tick).unwrap_or(orientation))
+                    }
                     FrameKind::Ship { owner } => {
                         let e = &world.entities()[&owner];
                         (owner.0, e.pos, e.orientation)

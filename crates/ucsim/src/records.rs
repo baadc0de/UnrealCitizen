@@ -21,6 +21,10 @@ pub const UC_CAP_TOMBSTONES: u64 = 4096;
 /// F4: flight (UC_PILOT, UC_DEMAND, UC_CREATE orientation, UcMotion and UcActuation in v3.2, filled orientation and
 /// angular velocity).
 pub const UC_CAP_FLIGHT: u64 = 8192;
+/// F5: the environment (WP-F5 §2.6): content frames may turn between publications (a spinning body's
+/// `UcFrame.orientation` is its orientation at the publication's tick), and stage 6 may reframe entities across a body's
+/// grid (visible as their frame and membership epoch).
+pub const UC_CAP_ENVIRONMENT: u64 = 16384;
 pub const UC_SEAT: u32 = 1;
 pub const UC_DOOR: u32 = 2;
 pub const UC_PAD: u32 = 3;

@@ -71,7 +71,32 @@ struct FToyCase
     uint32 Ticks = 0;
     int32 RestoreAfter = 0; // 0: none
     TArray<UcCorpusCommand> Commands;
+    /** The built-in content the case runs on, by pack digest (WP-F5: the world toy); absent: the toy. */
+    bool bPack = false;
+    uint8 Pack[32] = {};
 };
+
+/** A 64-digit lowercase hex digest. */
+bool ParseDigest(const FString& Text, uint8 (&Out)[32])
+{
+    if (Text.Len() != 64) return false;
+    auto Nibble = [](TCHAR C) -> int32 { return C >= TEXT('0') && C <= TEXT('9') ? C - TEXT('0') : C >= TEXT('a') && C <= TEXT('f') ? C - TEXT('a') + 10 : -1; };
+    for (int32 I = 0; I < 32; ++I)
+    {
+        const int32 Hi = Nibble(Text[2 * I]), Lo = Nibble(Text[2 * I + 1]);
+        if (Hi < 0 || Lo < 0) return false;
+        Out[I] = uint8(Hi << 4 | Lo);
+    }
+    return true;
+}
+
+/** The case's session config: the offline toy config, with the case's pack digest when it names one. */
+UcConfig CaseConfig(const FToyCase& Case)
+{
+    UcConfig Config = UCSim::ToyConfig(UC_OFFLINE);
+    if (Case.bPack) FMemory::Memcpy(Config.pack_digest, Case.Pack, sizeof(Case.Pack));
+    return Config;
+}
 struct FToyEntity
 {
     uint64 Entity = 0, Membership = 0, SeatHolder = 0;
@@ -91,6 +116,11 @@ bool ParseCase(const FObj& O, FToyCase& Out)
     Out.Name = S(O, TEXT("name"));
     Out.Ticks = uint32(U64(O, TEXT("ticks")));
     Out.RestoreAfter = int32(U64(O, TEXT("restore_after")));
+    if (const FString Pack = S(O, TEXT("pack")); !Pack.IsEmpty())
+    {
+        if (!ParseDigest(Pack, Out.Pack)) return false;
+        Out.bPack = true;
+    }
     const FArr* Commands = nullptr;
     if (!O->TryGetArrayField(TEXT("commands"), Commands)) return false;
     for (const TSharedPtr<FJsonValue>& V : *Commands)
@@ -177,7 +207,7 @@ bool RunSegment(FUCSimSession& Session, TConstArrayView<UcCorpusCommand> Command
 bool ReplayToy(const FToyCase& Case, TArray<UcCorpusTick>& Rows, FString& Error)
 {
     uint32 Code = 0;
-    TUniquePtr<FUCSimSession> First = FUCSimSession::Create(UC_OFFLINE, Code);
+    TUniquePtr<FUCSimSession> First = FUCSimSession::Create(CaseConfig(Case), Code);
     if (!First)
     {
         Error = FString::Printf(TEXT("uc_create returned %s"), UCSim::CodeName(Code));
@@ -201,7 +231,7 @@ bool ReplayToy(const FToyCase& Case, TArray<UcCorpusTick>& Rows, FString& Error)
         return false;
     }
     First.Reset();
-    TUniquePtr<FUCSimSession> Second = FUCSimSession::Create(UC_OFFLINE, Code);
+    TUniquePtr<FUCSimSession> Second = FUCSimSession::Create(CaseConfig(Case), Code);
     if (!Second)
     {
         Error = FString::Printf(TEXT("uc_create returned %s"), UCSim::CodeName(Code));
@@ -220,7 +250,7 @@ bool ReplayToy(const FToyCase& Case, TArray<UcCorpusTick>& Rows, FString& Error)
 FString Diagnose(const FToyCase& Case, const TArray<FToyTick>& Golden)
 {
     uint32 Code = 0;
-    TUniquePtr<FUCSimSession> Session = FUCSimSession::Create(UC_OFFLINE, Code);
+    TUniquePtr<FUCSimSession> Session = FUCSimSession::Create(CaseConfig(Case), Code);
     if (!Session) return TEXT("field=create");
     FUCSimPublication P;
     int32 Next = 0;
