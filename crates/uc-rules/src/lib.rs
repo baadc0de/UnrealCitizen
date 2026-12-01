@@ -3,7 +3,8 @@
 //!   `position`, `encoding`.
 //! - The flight-model seam, the reference and substitute models, orientation and the motion lattice (WP-F4): `flight`.
 //! - Hull contact against a content frame's environment, stage 5 (WP-F4 PR 2): `hull`.
-//! - The stage modules F5–F8 fill: `environment`, `quantum`, `landing`, `walk`.
+//! - Stage 2, gravity and the body frames' laws (WP-F5): `environment`. The stage modules F6–F8 fill: `quantum`,
+//!   `landing`, `walk`.
 //! - Contact queries against the simulation pack (WP-N6): `contact`.
 //! - The fenced-grant fixture behind the test registrar (WP-N5): `grants`.
 #![forbid(unsafe_code)]
@@ -102,7 +103,9 @@ impl<M: FlightModel> Rules<M> {
 
 impl<M: FlightModel> Ruleset for Rules<M> {
     type CoreState = Entity;
-    type CoreInput = Never;
+    /// Stage 2's environment sample (WP-F5 §3.1): derived from state and content by `World::advance`, never logged;
+    /// replay recomputes it.
+    type CoreInput = Environment;
     type CoreEvent = Never;
     type Content = Content;
     const OVERFLOW_IS_CANONICAL: bool = false;
@@ -112,7 +115,7 @@ impl<M: FlightModel> Ruleset for Rules<M> {
     fn step(
         &self,
         view: &mut StateView<'_, Entity, Content>,
-        _inputs: &OrderedInputs<'_, Never>,
+        inputs: &OrderedInputs<'_, Environment>,
         _rng: &mut TickRng,
     ) -> StepOutput<Never> {
         let tick = view.tick.0;
@@ -121,8 +124,9 @@ impl<M: FlightModel> Ruleset for Rules<M> {
             pos: e.pos,
             q: e.orientation,
         };
-        // 2. Environment sample: zero in F4 (F5).
-        let env = Environment::default();
+        // 2. The environment sample, from the stage-1 snapshot (WP-F5 §3.1): the world computes it for every entity
+        // before any steps, and hands it in as this entity's one input.
+        let env = inputs.iter().next().copied().unwrap_or_default();
         if let Some(ship) = &mut e.ship {
             // 3. Model step, from the state stage 1 left.
             let params = &self.params[e.content as usize];
@@ -180,7 +184,8 @@ impl<M: FlightModel> Ruleset for Rules<M> {
                 e.angular = ang;
             }
         }
-        // 6. Rule-generated frame transitions (F7, F8): none in F4.
+        // 6. Rule-generated frame transitions: the grid crossings run in `World::advance` once every entity has
+        // completed stages 2–5 (WP-F5 §2.5); F7 and F8 add theirs.
         StepOutput::default()
     }
 }

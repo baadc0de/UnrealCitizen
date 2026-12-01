@@ -114,14 +114,8 @@ fn bundle(vehicles: &[&str]) -> Bundle {
             .iter()
             .flat_map(|id| {
                 [
-                    uc_pack::Section {
-                        id: (*id).into(),
-                        body: Section::Vehicle(pack(id)),
-                    },
-                    uc_pack::Section {
-                        id: (*id).into(),
-                        body: Section::Flight(flight()),
-                    },
+                    uc_pack::Section::new(*id, Section::Vehicle(pack(id))),
+                    uc_pack::Section::new(*id, Section::Flight(flight())),
                 ]
             })
             .collect(),
@@ -194,10 +188,7 @@ fn ordinals_name_vehicle_assets_first_to_last() {
 
 #[test]
 fn required_sections_are_checked_by_asset_and_schema() {
-    let flight_for = |id: &str| uc_pack::Section {
-        id: id.into(),
-        body: Section::Flight(flight()),
-    };
+    let flight_for = |id: &str| uc_pack::Section::new(id, Section::Flight(flight()));
     let needs_flight = Requirements {
         ship: vec![(SectionKind::Flight, 1)],
         session: vec![],

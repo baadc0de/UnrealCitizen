@@ -1,0 +1,620 @@
+//! WP-F5 PR 1 at the rules level (`docs/work-packages/WP-F5-gravity-atmosphere.md` §8 "PR 1"): the pad's return after
+//! one rotation, body-fixed entities, hover within the lattice, the grid rule, spin, which tick, admission, the air in
+//! carriers and the atmosphere outside its sphere. The crossings are in `crossings.rs`.
+#[path = "support/bodies.rs"]
+mod bodies;
+
+use bodies::*;
+use std::sync::Arc;
+use uc_protocol::{PersistId, Tick, UniverseSeed};
+use uc_rules::{
+    Code, Content, GravitySource, Kind, Op, World,
+    flight::{Environment, FlightModel, Quat, Reference, Substitute, envelope::Envelope, num},
+    position::{self, Exact},
+};
+
+#[path = "support/sim.rs"]
+mod sim;
+use sim::*;
+
+const R_MM: i64 = 1_000_000_000;
+/// Lorville's pivot height above the reference sphere (N7: 856–866 m).
+const PIVOT_MM: i64 = 866_000;
+fn hurston_centre() -> Exact {
+    position::from_um(HURSTON_UM)
+}
+
+// ---- The pad returns (F0 acceptance) ----
+
+/// The star-frame pose of the XL pad (the hangar's origin) carried up hangar → city → Hurston → star in the state
+/// labelled `label` (a command reframe at tick `label + 1`).
+fn pad_in_star(c: &Arc<Content>, label: u64) -> (Exact, Quat) {
+    let mut s = Sim::<Reference>::on(c.clone());
+    assert_eq!(s.now(body(1, HANGAR, [0; 3])), Code::Applied);
+    assert_eq!(s.w.apply(&Op::Reframe(s.fence(1), STAR), Tick(label + 1)).code, Code::Applied);
+    (s.e(1).pos, s.e(1).orientation)
+}
+
+#[test]
+fn the_pad_returns_after_one_rotation() {
+    let c = content(&route());
+    let zero = pad_in_star(&c, 0);
+    assert_eq!(pad_in_star(&c, REVOLUTION), zero, "bit-identical after one revolution");
+    assert_eq!(pad_in_star(&c, 3 * REVOLUTION), zero);
+    // A quarter revolution turns the pad by −90° about pack +Z, within F3 §6's chain bound.
+    let (quarter, _) = pad_in_star(&c, REVOLUTION / 4);
+    let centre = hurston_centre();
+    let d0: [i128; 3] = std::array::from_fn(|i| zero.0[i] - centre[i]);
+    let dq: [i128; 3] = std::array::from_fn(|i| quarter[i] - centre[i]);
+    let norm = d0.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt();
+    let bound = 4.0 * (3.0 * 2f64.powi(-31) * norm + 1.0);
+    let want = [d0[1], -d0[0], d0[2]];
+    for i in 0..3 {
+        assert!(((dq[i] - want[i]) as f64).abs() <= bound, "[{i}] {} vs {}", dq[i], want[i]);
+    }
+    // A body whose epoch is turned 30° about X turns about its own +Z: that column is fixed at every tick (up to the
+    // matrix's quantisation), and the pad returns for it too.
+    let mut frames = route();
+    let q_epoch = Quat::normalise([0.2588190451, 0.0, 0.0, 0.9659258263]).unwrap();
+    frames[2].orientation = q_epoch.0;
+    let turned = content(&frames);
+    let w = World::<Reference>::new(turned.clone(), UniverseSeed([1; 32])).unwrap();
+    let z = |q: Quat| q.matrix().0.map(|row| row[2]);
+    for t in [0, 1, 60, 133_920, 300_000, 535_679] {
+        let q = w.content_orientation(HURSTON, t).unwrap();
+        for (a, b) in z(q).iter().zip(z(q_epoch)) {
+            assert!((a - b).abs() <= 2, "tick {t}: {:?} vs {:?}", z(q), z(q_epoch));
+        }
+    }
+    assert_ne!(w.content_orientation(HURSTON, 1), Some(q_epoch));
+    assert_eq!(pad_in_star(&turned, REVOLUTION), pad_in_star(&turned, 0));
+}
+
+// ---- A body-fixed entity stays fixed; hover within the lattice ----
+
+fn hover_fraction(a: i64) -> i32 {
+    num::fraction_ppm(9_810_000, a)
+}
+
+fn hover_for<M: FlightModel>(ticks: u64) {
+    let c = content(&route());
+    let mut s = Sim::<M>::on(c);
+    // Above Lorville on the spin axis (a body source along −Z), the XL hangar and Green Glade's (grid sources), and a
+    // body entity at rest in Hurston's frame.
+    let ops = [
+        ship(1, HURSTON, [0, 0, R_MM + PIVOT_MM], [0; 4]),
+        ship(2, HANGAR, [0, 0, 10_000], [0; 4]),
+        ship(3, GG_HANGAR, [1_000, -2_000, 10_000], [0; 4]),
+        body(4, HURSTON, [123_456_789, -987_654_321, 345_678_901]),
+    ];
+    assert!(s.step(&ops).iter().all(|&c| c == Code::Applied));
+    let start: Vec<_> = (1..=4).map(|i| (s.e(i).pos, s.e(i).orientation, s.e(i).frame, s.e(i).membership)).collect();
+    for id in 1..=3 {
+        assert_eq!(s.env(id).gravity, [0, 0, -9_810_000], "ship {id}'s sample");
+    }
+    let a = Envelope::decode(&flight()).unwrap().accel_pos[0][2];
+    for _ in 0..ticks {
+        s.step(&[]);
+        for (i, id) in (1..=4).enumerate() {
+            let e = s.e(id);
+            assert_eq!((e.pos, e.orientation, e.frame, e.membership), start[i], "entity {id} at tick {}", s.tick);
+            assert_eq!(e.vel, [0; 3], "entity {id} at tick {}", s.tick);
+            if let Some(ship) = &e.ship {
+                assert_eq!(ship.actuation.applied[2], hover_fraction(a), "ship {id}");
+            }
+        }
+    }
+}
+
+#[test]
+fn body_fixed_entities_hold_for_ten_minutes_under_both_models() {
+    hover_for::<Reference>(36_000);
+    hover_for::<Substitute>(36_000);
+}
+
+/// The 24 axis-aligned orientations, generated from quarter turns.
+fn axis_aligned() -> Vec<Quat> {
+    let quarter = |a: [f64; 3]| {
+        let h = core::f64::consts::FRAC_PI_4;
+        Quat::normalise([a[0] * h.sin(), a[1] * h.sin(), a[2] * h.sin(), h.cos()]).unwrap()
+    };
+    let gens = [quarter([1.0, 0.0, 0.0]), quarter([0.0, 1.0, 0.0]), quarter([0.0, 0.0, 1.0])];
+    let mut out = vec![Quat::IDENTITY];
+    let mut i = 0;
+    while i < out.len() {
+        for g in gens {
+            let q = g.compose(out[i]);
+            if !out.iter().any(|p| p.matrix() == q.matrix()) {
+                out.push(q);
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+#[test]
+fn every_axis_aligned_orientation_holds_at_the_arrival_radius() {
+    let qs = axis_aligned();
+    assert_eq!(qs.len(), 24);
+    let mut s = Sim::<Reference>::on(content(&route()));
+    let ops: Vec<Op> =
+        qs.iter().enumerate().map(|(i, q)| ship(i as u64 + 1, HURSTON, [1_050_000_000, 0, 0], q.0)).collect();
+    assert!(s.step(&ops).iter().all(|&c| c == Code::Applied));
+    // 1,050 km: 9.81 × (30/70)² = 1.8018 m/s², along −X in Hurston's frame, rotated into each body.
+    assert_eq!(s.env(1).gravity, [-1_801_837, 0, 0]);
+    let start: Vec<Exact> = (1..=24).map(|i| s.e(i).pos).collect();
+    s.run(600);
+    for i in 1..=24u64 {
+        assert_eq!((s.e(i).pos, s.e(i).vel), (start[i as usize - 1], [0; 3]), "orientation {:?}", qs[i as usize - 1]);
+    }
+}
+
+#[test]
+fn the_hold_edge_is_exact() {
+    // A 1 t ship whose +Z thrust gives exactly 9.81 m/s² holds above Lorville; one µm/s² less descends by exactly one
+    // v-unit per tick (g − a⁺).
+    for (capacity, expect) in [(9_810_000, 0i64), (9_809_999, -1)] {
+        let mut f = flight();
+        f.mass_g = 1_000_000;
+        f.thrusters.iter_mut().find(|t| t.port == "up").unwrap().capacity_mn = capacity;
+        assert_eq!(Envelope::decode(&f).unwrap().accel_pos[0][2], capacity);
+        let mut s = Sim::<Reference>::on(content_with(section(&route()), f).unwrap());
+        s.step(&[ship(1, HURSTON, [0, 0, R_MM + PIVOT_MM], [0; 4])]);
+        let v0 = s.e(1).vel[2];
+        for k in 1..=600 {
+            s.step(&[]);
+            assert_eq!(s.e(1).vel, [0, 0, v0 + expect * k], "capacity {capacity} tick {k}");
+        }
+    }
+}
+
+// ---- The grid rule (§3.1) ----
+
+#[test]
+fn grid_gravity_is_rotated_into_a_ship_frame_from_the_snapshot() {
+    let c = content(&route());
+    let mut s = Sim::<Reference>::on(c.clone());
+    let q = raw([0.3, -0.5, 0.8], 40.0);
+    s.step(&[ship(1, HANGAR, [1_000, 2_000, 3_000], q)]);
+    let carrier = s.e(1).ship.as_ref().unwrap().frame;
+    s.step(&[ship(2, carrier, [500, 0, 0], [0; 4])]);
+    let want = oracle_rotate_t(s.e(1).orientation, [0, 0, -9_810_000]);
+    assert_eq!(s.env(2).gravity, want);
+    // The sample is in the parent frame: the carrier, in the hangar, sees the authored vector.
+    assert_eq!(s.env(1).gravity, [0, 0, -9_810_000]);
+    // A passenger's sample is the same whichever id steps first: a turning carrier and a passenger, ids swapped.
+    let scene = |carrier_id: u64, passenger_id: u64| {
+        let mut s = Sim::<Reference>::on(c.clone());
+        s.step(&[ship(carrier_id, HANGAR, [0; 3], q)]);
+        let f = s.e(carrier_id).ship.as_ref().unwrap().frame;
+        s.step(&[ship(passenger_id, f, [7_000, 0, 0], [0; 4])]);
+        s.edit(|d| d.entities.get_mut(&PersistId(carrier_id)).unwrap().angular = [300_000_000, 0, 600_000_000]);
+        s.run(3);
+        (s.e(carrier_id).clone(), s.e(passenger_id).clone())
+    };
+    let (a_carrier, a_passenger) = scene(1, 2);
+    let (b_carrier, b_passenger) = scene(2, 1);
+    assert_eq!((a_carrier.pos, a_carrier.vel, a_carrier.orientation), (b_carrier.pos, b_carrier.vel, b_carrier.orientation));
+    assert_eq!((a_passenger.pos, a_passenger.vel), (b_passenger.pos, b_passenger.vel));
+}
+
+#[test]
+fn an_out_of_range_walk_is_the_vacuum_and_skips_stage_6() {
+    let mut s = Sim::<Reference>::on(content(&route()));
+    s.step(&[body(1, HURSTON, [0; 3])]);
+    s.place(1, [position::MAX; 3], [0; 3]);
+    assert_eq!(s.w.gravity_source(HURSTON, [position::MAX; 3], s.tick), GravitySource::OutOfRange);
+    assert_eq!(s.env(1), Environment::default());
+    let before = s.e(1).clone();
+    s.run(3);
+    assert_eq!((s.e(1).frame, s.e(1).membership), (before.frame, before.membership), "no crossing is tried");
+}
+
+// ---- Which tick (§2.4) ----
+
+#[test]
+fn a_command_reframe_reads_the_previous_label() {
+    let c = content(&route());
+    let p = [-752_434_615_701i128 * 3_600, 1_234, 572_120_273_853 * 3_600];
+    for k in [1u64, 2, 1_000, 133_921] {
+        let mut s = Sim::<Reference>::on(c.clone());
+        s.now(body(1, HURSTON, [0; 3]));
+        s.place(1, p, [0; 3]);
+        assert_eq!(s.w.apply(&Op::Reframe(s.fence(1), STAR), Tick(k)).code, Code::Applied);
+        let at = |label: u64| -> Exact {
+            let r = s.w.content_orientation(HURSTON, label).unwrap().matrix().rotate(p);
+            std::array::from_fn(|i| hurston_centre()[i] + r[i])
+        };
+        assert_eq!(s.e(1).pos, at(k - 1), "tick {k} reads q({})", k - 1);
+        assert_ne!(s.e(1).pos, at(k));
+    }
+    // A fresh session's first tick reads q(0) at stages 1–5: a body entity created in Hurston's frame and reframed in
+    // tick 1 lands exactly where q(0) = q_epoch puts it.
+    let mut s = Sim::<Reference>::on(c);
+    s.now(body(1, HURSTON, [0; 3]));
+    s.place(1, p, [0; 3]);
+    // Stage 1 of tick 1 only: advancing would re-enter Hurston at stage 6, at q(1).
+    assert_eq!(s.w.apply(&Op::Reframe(s.fence(1), STAR), Tick(1)).code, Code::Applied);
+    let r = s.w.content_orientation(HURSTON, 0).unwrap().matrix().rotate(p);
+    assert_eq!(s.e(1).pos, std::array::from_fn(|i| hurston_centre()[i] + r[i]));
+}
+
+#[test]
+fn a_crossing_composes_with_the_published_orientation() {
+    // A body entity falling radially at 1 km/s from just outside the grid, in the star frame (no gravity there).
+    let c = content(&route());
+    let mut s = Sim::<Reference>::on(c.clone());
+    let start_mm = [12_850_457_093_000 + 2_000_000_000 + 60_000, 0, 0];
+    s.step(&[create(1, Kind::Body, STAR, start_mm, [-1_000_000, 0, 0], [0; 4])]);
+    let p0 = s.e(1).pos;
+    let v = s.e(1).vel;
+    let mut hashes = vec![s.w.state_hash()];
+    let mut encodings = vec![s.w.encode()];
+    let mut k = 0;
+    while s.e(1).frame == STAR {
+        s.step(&[]);
+        hashes.push(s.w.state_hash());
+        encodings.push(s.w.encode());
+        k = s.tick;
+        assert!(k < 100);
+    }
+    assert_eq!(s.e(1).frame, HURSTON);
+    assert_eq!(s.e(1).membership, 2, "one crossing");
+    let probe = World::<Reference>::new(c.clone(), UniverseSeed([0; 32])).unwrap();
+    let compose = |e: &uc_rules::Entity, label: u64| -> Exact {
+        let r = probe.content_orientation(HURSTON, label).unwrap().matrix().rotate(e.pos);
+        std::array::from_fn(|i| hurston_centre()[i] + r[i])
+    };
+    let line = |t: u64| -> Exact { std::array::from_fn(|i| p0[i] + i128::from(v[i]) * i128::from(t - 1)) };
+    // At k: the published body-frame pose with the published q(k) is the star-frame pose the integrator reached.
+    let link = 3.0 * 2f64.powi(-31) * 3_600.0 * 2.0e12 + 2.0;
+    let at_k = compose(s.e(1), k);
+    for i in 0..3 {
+        assert!(((at_k[i] - line(k)[i]) as f64).abs() <= link, "k: {at_k:?} vs {:?}", line(k));
+    }
+    // At k + 1: the carried motion omits the rotating-frame terms (declared), so the composition departs from the
+    // inertial line by at most ω|u|Δt² + ω²|d|Δt²/2 per tick beyond the link bound.
+    s.step(&[]);
+    hashes.push(s.w.state_hash());
+    let u = s.e(1).vel.iter().map(|&c| (c as f64).powi(2)).sum::<f64>().sqrt() * 60.0; // s-units per second
+    let omega = 2.0 * core::f64::consts::PI / 8_928.0;
+    let drift = omega * u / 3_600.0 + omega * omega * 7.2e15 / 7_200.0;
+    let at_k1 = compose(s.e(1), k + 1);
+    for i in 0..3 {
+        assert!(((at_k1[i] - line(k + 1)[i]) as f64).abs() <= 2.0 * link + drift, "k + 1: {at_k1:?}");
+    }
+    // A checkpoint at k − 1, k and k + 1 around the crossing, restored and stepped, equals the uninterrupted run.
+    for _ in 0..2 {
+        s.step(&[]);
+        hashes.push(s.w.state_hash());
+    }
+    for b in [k - 1, k] {
+        let mut r = Sim::<Reference>::on(c.clone());
+        r.w = World::restore(c.clone(), r.w.seed(), &encodings[b as usize - 1]).unwrap();
+        r.tick = b;
+        while r.tick < s.tick {
+            r.step(&[]);
+            assert_eq!(r.w.state_hash(), hashes[r.tick as usize - 1], "restored at {b}, tick {}", r.tick);
+        }
+    }
+}
+
+// ---- Admission (§2.4, §3.1, §3.2, §4.2, §4.3) ----
+
+fn refused(frames: &[F], why: &str) -> String {
+    let e = content_with(section(frames), flight()).expect_err(why);
+    println!("{why}: {e}");
+    e
+}
+fn admitted(frames: &[F]) -> Arc<Content> {
+    content_with(section(frames), flight()).unwrap()
+}
+/// The route with Hurston's spec changed.
+fn hurston_with(f: impl FnOnce(&mut BodySpec)) -> Vec<F> {
+    let mut frames = route();
+    let mut spec = frames[2].body.unwrap();
+    f(&mut spec);
+    frames[2] = F::body(1, HURSTON_UM, spec);
+    frames
+}
+
+#[test]
+fn bodies_outside_the_bounds_are_refused_at_session_creation() {
+    // R_out beyond the body grid; atmosphere height zero; a grid above 2⁴⁸ µm, spinning or not; a box or WholeFrame.
+    assert!(refused(&hurston_with(|b| b.grid_um = 1_050 * KM), "R_out beyond the grid").contains("beyond its grid"));
+    refused(&hurston_with(|b| b.height_um = 0), "atmosphere height zero");
+    for period in [PERIOD_MS, 0] {
+        refused(&hurston_with(|b| (b.grid_um, b.period_ms) = ((1 << 48) + 1, period)), "a grid above 2⁴⁸ µm");
+    }
+    admitted(&hurston_with(|b| b.grid_um = 1 << 48));
+    for extent in [uc_pack::world::Extent::Box { min_um: [-1; 3], max_um: [1; 3] }, uc_pack::world::Extent::WholeFrame] {
+        let mut frames = route();
+        frames[2].grid.as_mut().unwrap().extent = extent.clone();
+        refused(&frames, "a body grid that is not a sphere");
+    }
+    // Out-of-range periods: a rate above 2⁴⁰ w-units (19 ms); the shortest admitted period for the grid's D_b.
+    refused(&hurston_with(|b| b.period_ms = 19), "a rate above 2⁴⁰");
+    let d_b = uc_rules::environment::BodyRule::exit_offset_bound(2_000 * KM);
+    let rate = |p: i64| num::div_half_away(21_600_000_000_000, i128::from(p)) as u128;
+    let star = (20..i64::MAX).find(|&p| uc_rules::environment::link_product_admitted(rate(p), d_b)).unwrap();
+    admitted(&hurston_with(|b| b.period_ms = star));
+    refused(&hurston_with(|b| b.period_ms = star - 1), "P* − 1 ms");
+    // Surface gravity beyond 2³⁰ µm/s²; an authored grid component of 2³⁰ + 1 (2³⁰ is admitted below).
+    refused(&hurston_with(|b| b.gravity_um_s2 = -(1 << 30) - 1), "surface gravity above 2³⁰");
+    let mut frames = route();
+    frames[4].grid.as_mut().unwrap().gravity_um_s2 = [0, (1 << 30) + 1, 0];
+    refused(&frames, "grid gravity above 2³⁰");
+    // The spin axis must be the frame's +Z; a stored phase of 1 µdeg is refused (DeclaredConstant 0 is admitted).
+    let mut w = section(&route());
+    w.bodies[0].spin_axis = [0, 1_000_000, 0];
+    assert!(content_with(w, flight()).unwrap_err().contains("spin axis"));
+    let mut w = section(&route());
+    w.bodies[0].rotation_phase_at_epoch = uc_pack::world::Interpreted::new(
+        uc_pack::world::Field::RotationPhase,
+        uc_pack::world::Raw::parse_decimal("0.000001").unwrap(),
+        uc_pack::world::Model::Degrees,
+        uc_pack::world::Provenance::Sourced,
+        0,
+    )
+    .unwrap();
+    assert_eq!(w.bodies[0].rotation_phase_at_epoch.si, 1);
+    assert!(content_with(w, flight()).unwrap_err().contains("phase"));
+    // A nonzero PressureLinearFalloffInterpolation is refused with the body's path (only t = 0 is admitted).
+    let mut w = section(&route());
+    let raw = uc_pack::world::Raw::F32 { bits: 0.25f32.to_bits() };
+    w.bodies[0].pressure_linear_falloff =
+        Some(uc_pack::world::Interpreted { raw: Some(raw), si: 250_000, ..w.bodies[0].pressure_linear_falloff.unwrap() });
+    let e = content_with(w, flight()).unwrap_err();
+    assert!(e.contains("body c6:frame2@0;") && e.contains("t = 0"), "{e}");
+}
+
+#[test]
+fn the_grid_gravity_bound_fits_sixteen_rotated_links() {
+    // A grid of exactly 2³⁰ on every axis is admitted; its vector rotated down to a sixteen-deep ship fits i64.
+    let mut frames = route();
+    let g = [1 << 30, -(1 << 30), 1 << 30];
+    frames[4].grid.as_mut().unwrap().gravity_um_s2 = g;
+    let mut s = Sim::<Reference>::on(admitted(&frames));
+    let mut frame = HANGAR;
+    // The hangar is at depth 5 (system, star, Hurston, city, hangar): ships to depth 16.
+    for id in 1..=11u64 {
+        assert_eq!(s.now(ship(id, frame, [0; 3], raw([1.0, 2.0, 3.0], 37.0 * id as f64))), Code::Applied, "{id}");
+        frame = s.e(id).ship.as_ref().unwrap().frame;
+    }
+    assert_eq!(s.now(ship(12, frame, [0; 3], [0; 4])), Code::Denied, "the depth limit");
+    let deepest = s.env(11).gravity;
+    let norm = deepest.iter().map(|&c| (c as f64).powi(2)).sum::<f64>().sqrt();
+    assert!((norm - 3f64.sqrt() * (1u64 << 30) as f64).abs() < 64.0, "{deepest:?}");
+    assert!(deepest.iter().all(|c| c.unsigned_abs() < 1 << 31));
+}
+
+#[test]
+fn siblings_and_nested_bodies_are_laid_out_exactly() {
+    let h = 1_000_000i64;
+    let small = BodySpec { terrain_um: 100 * KM, grid_um: 500 * KM, period_ms: 0, ..BodySpec::default() };
+    // Two siblings in the star: |c₁ − c₂| must exceed r₁ + r₂ + 2h.
+    let pair = |gap: i64| {
+        vec![
+            F::at(0, [0; 3]),
+            F::at(0, [0; 3]),
+            F::body(1, [0; 3], small),
+            F::body(1, [1_000 * KM + 2 * h + gap, 0, 0], small),
+        ]
+    };
+    refused(&pair(0), "sibling exit bands that touch");
+    admitted(&pair(1));
+    // A moon whose grid and band reach one µm beyond its planet's grid is refused; at r_P exactly it is admitted.
+    let moon = BodySpec { terrain_um: 50 * KM, grid_um: 200 * KM, period_ms: 0, ..BodySpec::default() };
+    let nested = |c: i64| {
+        vec![
+            F::at(0, [0; 3]),
+            F::at(0, [0; 3]),
+            F::body(1, [0; 3], BodySpec::default()),
+            F::body(2, [c, 0, 0], moon),
+        ]
+    };
+    admitted(&nested(2_000 * KM - 200 * KM - h));
+    refused(&nested(2_000 * KM - 200 * KM - h + 1), "a moon one µm beyond its planet's grid");
+    // A zero-period body is static: its orientation is q_epoch at every tick, and it carries no Ω term.
+    let c = admitted(&hurston_with(|b| b.period_ms = 0));
+    let w = World::<Reference>::new(c.clone(), UniverseSeed([0; 32])).unwrap();
+    assert_eq!(w.content().body(HURSTON).unwrap().omega, [0; 3]);
+    for t in [0, 1, 133_920] {
+        assert_eq!(w.content_orientation(HURSTON, t), Some(Quat::IDENTITY));
+    }
+    let mut s = Sim::<Reference>::on(c);
+    s.now(body(1, HURSTON, [R_MM, 0, 0]));
+    assert_eq!(s.w.apply(&Op::Reframe(s.fence(1), STAR), Tick(1)).code, Code::Applied);
+    assert_eq!(s.e(1).vel, [0; 3], "no ω × r from a static body");
+}
+
+#[test]
+fn a_world_of_schema_1_is_refused_and_named() {
+    let mut w = section(&[F::at(0, [0; 3]), F::at(0, [0; 3])]);
+    w.bodies.clear();
+    let bundle = |schema: u32, w: uc_pack::world::World| uc_pack::Bundle {
+        sections: vec![uc_pack::Section { id: "route".into(), schema, body: uc_pack::Body::World(w) }],
+    };
+    let none = uc_rules::Requirements { ship: vec![], session: vec![] };
+    let (decoded, digest) = uc_pack::Bundle::decode(&bundle(1, w.clone()).encode().unwrap()).unwrap();
+    assert_eq!(decoded.sections[0].schema, 1);
+    let e = Content::new(decoded, *digest.as_bytes(), &none).unwrap_err();
+    assert!(e.contains("world section route") && e.contains("schema 1"), "{e}");
+    let (decoded, digest) = uc_pack::Bundle::decode(&bundle(2, w).encode().unwrap()).unwrap();
+    assert!(Content::new(decoded, *digest.as_bytes(), &none).is_ok());
+}
+
+#[test]
+fn atmosphere_admission_follows_its_table() {
+    let with = |f: &dyn Fn(&mut uc_pack::world::Body)| {
+        let mut w = section(&route());
+        f(&mut w.bodies[0]);
+        content_with(w, flight())
+    };
+    let f32raw = |bits: u32| uc_pack::world::Raw::F32 { bits };
+    let set_p = |b: &mut uc_pack::world::Body, bits: u32| {
+        b.surface_pressure.raw = Some(f32raw(bits));
+        b.surface_pressure.si = f32raw(bits).scaled(101_325).unwrap();
+    };
+    // The pressure floor: no f32 is exactly 10⁻⁴ atm; just below is refused, just above admitted.
+    assert!(with(&|b| set_p(b, 0x38D1_B717)).is_err());
+    assert!(with(&|b| set_p(b, 0x38D1_B718)).is_ok());
+    // Zero pressure with a positive height is an airless body: admitted.
+    let airless = with(&|b| set_p(b, 0)).unwrap();
+    assert!(airless.body(HURSTON).unwrap().atmosphere.is_none());
+    // T_base at 1 K admitted, the float just below refused.
+    let set_t = |b: &mut uc_pack::world::Body, v: f32| {
+        let t = b.base_temperature.as_mut().unwrap();
+        t.raw = Some(f32raw(v.to_bits()));
+        t.si = f32raw(v.to_bits()).scaled(1_000).unwrap();
+    };
+    assert!(with(&|b| set_t(b, 1.0)).is_ok());
+    assert!(with(&|b| set_t(b, f32::from_bits(1.0f32.to_bits() - 1))).is_err());
+    // t at the smallest positive float (0 ppm) is refused; Bar and Pascals are refused for a body with air.
+    assert!(with(&|b| b.pressure_linear_falloff.as_mut().unwrap().raw = Some(f32raw(1))).is_err());
+    for (model, factor) in [(uc_pack::world::Model::Bar, 100_000), (uc_pack::world::Model::Pascals, 1)] {
+        assert!(
+            with(&|b| {
+                b.surface_pressure.model = model;
+                b.surface_pressure.si = b.surface_pressure.raw.unwrap().scaled(factor).unwrap();
+            })
+            .is_err()
+        );
+    }
+    // The density bound is reached, and admitted, at 1,000 atm and 1 K: ρ₀ = 352,977.447… kg/m³.
+    let c = with(&|b| {
+        set_p(b, 1_000f32.to_bits());
+        set_t(b, 1.0);
+    })
+    .unwrap();
+    let rho = c.body(HURSTON).unwrap().atmosphere.unwrap().surface_density();
+    assert_eq!(libm::round(rho * 1_000_000.0) as i64, 352_977_447_066);
+    // Hurston: ρ₀ = 0.98307 kg/m³ and H = 8,786.40 m.
+    let hurston = admitted(&route()).body(HURSTON).unwrap().atmosphere.unwrap();
+    assert_eq!(libm::round(hurston.surface_density() * 1_000_000.0) as i64, 983_072);
+    assert!((hurston.scale_height_m() - 8_786.40).abs() < 0.01);
+}
+
+// ---- The air in carriers (§4.4) and the atmosphere outside its sphere (§4.2 step 1) ----
+
+#[test]
+fn the_air_is_carried_down_into_moving_frames() {
+    let c = content(&route());
+    let mut s = Sim::<Reference>::on(c.clone());
+    // A C2 flying at 100 m/s, yawed 30 degrees, 5 km up; a Golem at rest in its frame.
+    let up = R_MM + 5_000_000;
+    s.now(create(1, Kind::Ship, HURSTON, [0, 0, up], [100_000, 0, 0], raw([0.0, 0.0, 1.0], 30.0)));
+    let f = s.e(1).ship.as_ref().unwrap().frame;
+    s.now(ship(2, f, [3_000, 0, 0], [0; 4]));
+    let env = s.env(2);
+    assert!(env.in_atmosphere);
+    let v = s.e(1).vel;
+    assert_eq!(env.wind, oracle_rotate_t(s.e(1).orientation, v.map(|c| -c)), "the carrier velocity negated, rotated in");
+    // In Hurston's, the city's and the hangar's frames the air is exactly at rest.
+    s.now(ship(3, HURSTON, [0, 0, up], [0; 4]));
+    s.now(ship(4, CITY, [0, 0, 1_000], [0; 4]));
+    s.now(ship(5, HANGAR, [0, 0, 1_000], [0; 4]));
+    for id in 3..=5 {
+        assert_eq!((s.env(id).in_atmosphere, s.env(id).wind), (true, [0; 3]), "{id}");
+    }
+    // Green Glade has no body ancestor: vacuum.
+    s.now(ship(6, GG_HANGAR, [0, 0, 1_000], [0; 4]));
+    assert_eq!((s.env(6).in_atmosphere, s.env(6).gravity), (false, [0, 0, -9_810_000]));
+    // A carrier yawing at 10 deg/s with the Golem 20 m off its axis: the wind includes Ω × r.
+    s.now(ship(7, HURSTON, [0, 0, up], [0; 4]));
+    s.edit(|d| d.entities.get_mut(&PersistId(7)).unwrap().angular = [0, 0, 600_000_000]);
+    let g = s.e(7).ship.as_ref().unwrap().frame;
+    s.now(ship(8, g, [20_000, 0, 0], [0; 4]));
+    // −(ω × r) in the carrier's axes: ω = 10 deg/s about Z, r = 20 m along X: (0, −3.4907 m/s, 0).
+    let wind = s.env(8).wind;
+    let want = -(10f64.to_radians() * 20.0 * 1e6 * 60.0);
+    assert!(wind[0].abs() <= 2 && (wind[1] as f64 - want).abs() <= 4.0 && wind[2] == 0, "{wind:?} vs {want}");
+    // The same motion on either side of a frame change: the air-relative velocity agrees within the carry bound.
+    let before = s.env(2).wind.map(|w| -w); // the Golem at rest in the C2: u_air = 0 − wind, in the C2's axes
+    let q = s.e(1).orientation;
+    s.now(Op::Reframe(s.fence(2), HURSTON));
+    let after = s.e(2).vel; // in Hurston's frame, where the air is at rest: u_air = vel
+    let rotated = q.matrix().rotate(before.map(i128::from));
+    for i in 0..3 {
+        assert!((rotated[i] - i128::from(after[i])).abs() <= 3, "{rotated:?} vs {after:?}");
+    }
+    assert_eq!(s.env(2).wind, [0; 3]);
+}
+
+#[test]
+fn a_refused_carry_or_an_unrepresentable_wind_is_the_atmospheric_vacuum() {
+    let c = content(&route());
+    let mut s = Sim::<Reference>::on(c);
+    // A carrier 500 km from Hurston's centre turning at 2⁴⁰ w-units, identity orientation; a Golem at an offset of
+    // exactly 2⁵² s-units (the product 2⁹²: admitted) and one s-unit more (refused).
+    s.now(ship(1, HURSTON, [-500_000_000, 0, 0], [0; 4]));
+    s.edit(|d| d.entities.get_mut(&PersistId(1)).unwrap().angular = [0, 0, 1 << 40]);
+    let f = s.e(1).ship.as_ref().unwrap().frame;
+    s.now(ship(2, f, [0; 3], [0; 4]));
+    s.now(ship(3, f, [0; 3], [0; 4]));
+    s.place(2, [1 << 52, 0, 0], [0; 3]);
+    s.place(3, [(1 << 52) + 1, 0, 0], [0; 3]);
+    let at = s.env(2);
+    assert!(at.in_atmosphere && at.wind[1] != 0, "{at:?}");
+    let beyond = s.env(3);
+    assert_eq!((beyond.in_atmosphere, beyond.wind, beyond.density), (false, [0; 3], 0));
+    assert_ne!(beyond.gravity, [0; 3], "gravity is kept");
+    // A carrier at an extreme velocity: the wind does not fit i64.
+    s.now(ship(4, HURSTON, [0, 0, R_MM], [0; 4]));
+    s.edit(|d| d.entities.get_mut(&PersistId(4)).unwrap().vel = [i64::MIN, 0, 0]);
+    let g = s.e(4).ship.as_ref().unwrap().frame;
+    s.now(ship(5, g, [0; 3], [0; 4]));
+    let e = s.env(5);
+    assert_eq!((e.in_atmosphere, e.wind), (false, [0; 3]));
+    assert_eq!(e.gravity, [0, 0, -9_810_000]);
+}
+
+#[test]
+fn positions_outside_the_atmosphere_sphere_are_the_vacuum() {
+    let c = content(&route());
+    let mut s = Sim::<Reference>::on(c);
+    let r_out = 3_600 * 1_080 * i128::from(KM);
+    let cases: [Exact; 4] = [[1 << 80, 0, 0], [0, r_out + 1, 0], [r_out, 3_600, 0], [r_out, 0, 0]];
+    for (i, p) in cases.iter().enumerate() {
+        let id = i as u64 + 1;
+        s.now(body(id, HURSTON, [0; 3]));
+        s.place(id, *p, [0; 3]);
+    }
+    let vacuum = |e: Environment| !e.in_atmosphere && e.wind == [0; 3] && e.density == 0;
+    assert!(vacuum(s.env(1)), "restored at 2⁸⁰ s-units");
+    assert!(vacuum(s.env(2)), "one s-unit beyond on one axis");
+    assert!(vacuum(s.env(3)), "(R_out, 1, 0) µm: the per-axis test passes, the squares do not");
+    assert!(s.env(4).in_atmosphere, "R_out on the axis is inside");
+    // A Golem in the frame of a C2 10⁵ km from Hurston, still below it in the frame tree.
+    s.now(ship(5, HURSTON, [100_000_000_000, 0, 0], [0; 4]));
+    let f = s.e(5).ship.as_ref().unwrap().frame;
+    s.now(ship(6, f, [0; 3], [0; 4]));
+    assert!(vacuum(s.env(6)));
+    assert_eq!(s.env(6).gravity, [0; 3]);
+}
+
+/// WP-F5 §8 "Cost": stages 2–6 for 1,000 ships hovering in Hurston's frame, with gravity, µs per entity-tick, mean
+/// and p99. Run in release on each target:
+/// `cargo test --release -p uc-rules --test environment -- --ignored --nocapture step_cost`.
+#[test]
+#[ignore]
+fn step_cost_with_1000_ships_in_hurstons_frame() {
+    let mut s = Sim::<Reference>::on(content(&route()));
+    let ops: Vec<Op> = (0..1000u64)
+        .map(|i| ship(i + 1, HURSTON, [i as i64 * 100_000, 0, R_MM + PIVOT_MM], raw([0.0, 0.0, 1.0], i as f64)))
+        .collect();
+    s.step(&ops);
+    let mut samples = Vec::with_capacity(2_000);
+    for _ in 0..2_000 {
+        s.tick += 1;
+        let start = std::time::Instant::now();
+        s.w.advance(Tick(s.tick));
+        samples.push(start.elapsed().as_secs_f64() * 1e6 / 1000.0);
+    }
+    assert!((1..=1000).all(|i| s.e(i).vel == [0; 3]), "every ship holds under gravity");
+    let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+    samples.sort_by(f64::total_cmp);
+    let p99 = samples[samples.len() * 99 / 100];
+    println!("UCRULES_F5_STEP_COST ships=1000 ticks=2000 us_per_entity_tick mean={mean:.4} p99={p99:.4}");
+}

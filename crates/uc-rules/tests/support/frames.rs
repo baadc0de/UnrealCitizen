@@ -35,5 +35,5 @@ pub fn world(frames: &[F]) -> Section {
         destinations: vec![],
         notes: vec!["a synthetic test frame".into()],
     };
-    Section { id: "world".into(), body: Body::World(w) }
+    Section::new("world", Body::World(w))
 }

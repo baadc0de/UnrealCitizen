@@ -1,7 +1,12 @@
 //! The session's content view (WP-F1 §1 "Content"): the simulation pack bundle under its digest, its vehicle assets
 //! in bundle order (a ship's content is the zero-based ordinal among them), the content frames, and the ruleset's
 //! required sections, checked when the session is created.
-use crate::{flight::Quat, position::{Exact, PER_UM}, registry::limits};
+use crate::{
+    environment::{BodyRule, EXIT_MARGIN_UM, GRAVITY_MAX_UM_S2},
+    flight::Quat,
+    position::{Exact, PER_UM},
+    registry::limits,
+};
 use std::collections::BTreeSet;
 use uc_pack::{Bundle, Kind as SectionKind};
 
@@ -42,6 +47,8 @@ pub struct ContentFrame {
     /// The ordinal among the bundle's environment sections.
     pub environment: Option<u32>,
     pub grid: Option<GridRule>,
+    /// A body frame's parameters (WP-F5 §4.5), admitted at session creation; `orientation` is its `q_epoch`.
+    pub body: Option<BodyRule>,
 }
 impl Default for ContentFrame {
     fn default() -> Self {
@@ -52,6 +59,7 @@ impl Default for ContentFrame {
             orientation: Quat::IDENTITY,
             environment: None,
             grid: None,
+            body: None,
         }
     }
 }
@@ -86,9 +94,21 @@ pub struct GridRule {
 /// they follow from the authenticated bundle alone, so two sessions under one pack digest bind their frames alike.
 pub fn bundle_frames(bundle: &Bundle) -> Result<Vec<ContentFrame>, String> {
     let world = bundle.sections.iter().find_map(|s| match &s.body {
-        uc_pack::Body::World(w) => Some(w),
+        uc_pack::Body::World(w) => Some((s, w)),
         _ => None,
     });
+    // WP-F5 §4.5: a session does not require a world section, but one it has must be schema 2, checked against the
+    // section's decoded schema (never the writer's current one).
+    let world = match world {
+        Some((s, _)) if s.schema != WORLD_SCHEMA => {
+            return Err(format!(
+                "world section {}: schema {} is refused; the rules require world schema {WORLD_SCHEMA}",
+                s.id, s.schema
+            ));
+        }
+        Some((_, w)) => Some(w),
+        None => None,
+    };
     let terrains: Vec<&uc_pack::Terrain> = bundle
         .sections
         .iter()
@@ -150,7 +170,7 @@ pub fn environment_frames(bundle: &Bundle) -> Vec<ContentFrame> {
 fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>, String> {
     use uc_pack::world::{Extent as E, FrameKind as K};
     // A bundle need not come from the decoder: the section's own contract first, so every index below is in range.
-    w.validate().map_err(|e| format!("world section: {e:#}"))?;
+    w.validate(WORLD_SCHEMA).map_err(|e| format!("world section: {e:#}"))?;
     let envs: Vec<(&str, &uc_pack::Pack)> = bundle
         .sections
         .iter()
@@ -183,6 +203,20 @@ fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>
             }
         };
         let body = w.bodies.iter().find(|b| b.frame as usize == k);
+        if let Some(g) = &f.grid
+            && g.gravity_um_s2.iter().any(|c| c.unsigned_abs() > GRAVITY_MAX_UM_S2 as u64)
+        {
+            return Err(format!(
+                "world frame {}: an authored grid gravity component exceeds 2³⁰ µm/s² (WP-F5 §3.1)",
+                uc_pack::world::path_id(&f.path)
+            ));
+        }
+        let body_rule = match (f.kind, body, &f.grid) {
+            (K::Body, Some(b), Some(g)) => Some(BodyRule::admit(b, g, orientation).map_err(|e| {
+                format!("body {}: {e} (WP-F5 admission)", uc_pack::world::path_id(&f.path))
+            })?),
+            _ => None,
+        };
         let grid = f.grid.as_ref().map(|g| GridRule {
             gravity_um_s2: g.gravity_um_s2,
             inherit: g.inherit_gravity,
@@ -200,6 +234,7 @@ fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>
             orientation,
             environment,
             grid,
+            body: body_rule,
         });
     }
     for l in &w.landing_areas {
@@ -219,6 +254,52 @@ fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>
     Ok(frames)
 }
 
+/// The world schema the rules require of a bundle's world section (WP-F5 §4.3).
+pub const WORLD_SCHEMA: u32 = 2;
+
+/// WP-F5 §2.4's admission across bodies, on frames whose parents come first:
+/// - sibling body grids in one parent are disjoint with their exit bands: `|c₁ − c₂| > r₁ + r₂ + 2h`;
+/// - a body grid with its exit band lies inside its nearest body ancestor's grid: `|c| + r + h ≤ r_P`, with `c` its
+///   centre carried up the static content links into the ancestor's frame.
+///
+/// Both exactly: per axis first, then `i128` squares.
+fn body_layout(frames: &[ContentFrame]) -> Result<(), String> {
+    let by_id: std::collections::BTreeMap<u32, &ContentFrame> = frames.iter().map(|f| (f.id, f)).collect();
+    let h = i128::from(EXIT_MARGIN_UM);
+    let bodies: Vec<&ContentFrame> = frames.iter().filter(|f| f.body.is_some()).collect();
+    for (i, a) in bodies.iter().enumerate() {
+        let ra = i128::from(a.body.unwrap().grid_radius_um);
+        for b in bodies[i + 1..].iter().filter(|b| b.parent == a.parent) {
+            let rb = i128::from(b.body.unwrap().grid_radius_um);
+            let gap = ra + rb + 2 * h;
+            let d: [i128; 3] = std::array::from_fn(|k| i128::from(a.translation_um[k]) - i128::from(b.translation_um[k]));
+            let apart = d.iter().any(|c| c.abs() > gap) || d.iter().map(|c| c * c).sum::<i128>() > gap * gap;
+            if !apart {
+                return Err(format!("sibling body frames {} and {} have overlapping exit bands", a.id, b.id));
+            }
+        }
+        // The nearest body ancestor, carrying the centre up through the static frames between.
+        let mut c = a.translation();
+        let mut f = a.parent;
+        while let Some(p) = by_id.get(&f) {
+            if let Some(rule) = p.body {
+                let room = 3_600 * (i128::from(rule.grid_radius_um) - ra - h);
+                let inside = room >= 0
+                    && c.iter().all(|v| v.abs() <= room)
+                    && c.iter().map(|v| v * v).sum::<i128>() <= room * room;
+                if !inside {
+                    return Err(format!("body frame {}'s grid and exit band leave its parent body {}'s grid", a.id, p.id));
+                }
+                break;
+            }
+            let r = p.orientation.matrix().rotate(c);
+            c = crate::position::add(p.translation(), r).ok_or("a body centre leaves the admitted range")?;
+            f = p.parent;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 pub struct Content {
     bundle: Bundle,
@@ -226,6 +307,8 @@ pub struct Content {
     vehicles: Vec<String>,
     environments: Vec<String>,
     frames: Vec<ContentFrame>,
+    index: std::collections::BTreeMap<u32, usize>,
+    child_bodies: std::collections::BTreeMap<u32, Vec<u32>>,
 }
 
 impl Content {
@@ -257,7 +340,7 @@ impl Content {
         let present: BTreeSet<(SectionKind, u32, &str)> = bundle
             .sections
             .iter()
-            .map(|s| (s.body.kind(), s.body.kind().schema(), s.id.as_str()))
+            .map(|s| (s.body.kind(), s.schema, s.id.as_str()))
             .collect();
         let vehicles: Vec<String> = bundle
             .sections
@@ -325,13 +408,37 @@ impl Content {
                 return Err(format!("content frame {} is repeated, reserved or too deep", f.id));
             }
         }
+        body_layout(&frames).map_err(|e| format!("content frames: {e} (WP-F5 §2.4)"))?;
+        let index = frames.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+        let mut child_bodies = std::collections::BTreeMap::<u32, Vec<u32>>::new();
+        for f in frames.iter().filter(|f| f.body.is_some()) {
+            child_bodies.entry(f.parent).or_default().push(f.id);
+        }
         Ok(Self {
             bundle,
             digest,
             vehicles,
             environments,
             frames,
+            index,
+            child_bodies,
         })
+    }
+    /// A content frame by id.
+    pub fn frame(&self, id: u32) -> Option<&ContentFrame> {
+        self.index.get(&id).map(|&i| &self.frames[i])
+    }
+    /// A body frame's rule.
+    pub fn body(&self, id: u32) -> Option<&BodyRule> {
+        self.frame(id)?.body.as_ref()
+    }
+    /// The body frames whose parent is `frame`, in id order (WP-F5 §2.5's entries).
+    pub fn child_bodies(&self, frame: u32) -> &[u32] {
+        self.child_bodies.get(&frame).map_or(&[], Vec::as_slice)
+    }
+    /// Whether any content frame spins.
+    pub fn spinning(&self) -> impl Iterator<Item = &ContentFrame> {
+        self.frames.iter().filter(|f| f.body.is_some_and(|b| b.period_ms != 0))
     }
     /// The terrain section of a body's content frame (world frame k is content frame k + 1), if the bundle has one.
     pub fn terrain(&self, frame: u32) -> Option<&uc_pack::Terrain> {

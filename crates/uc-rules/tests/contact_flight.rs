@@ -63,9 +63,9 @@ impl Scene {
     fn new(c: P, h: P, env: Pack, offset: [i64; 3]) -> Self {
         let bundle = Bundle {
             sections: vec![
-                Section { id: "ship".into(), body: Body::Vehicle(vehicle(c, h)) },
-                Section { id: "ship".into(), body: Body::Flight(synthetic()) },
-                Section { id: "env".into(), body: Body::Environment(env) },
+                Section::new("ship", Body::Vehicle(vehicle(c, h))),
+                Section::new("ship", Body::Flight(synthetic())),
+                Section::new("env", Body::Environment(env)),
                 frames::world(&[frames::F {
                     parent: None,
                     translation_um: uc_rules::content::um(offset),
@@ -335,8 +335,8 @@ fn a_hull_box_beyond_admission_is_refused() {
     let big = 1 << 27;
     let bundle = Bundle {
         sections: vec![
-            Section { id: "ship".into(), body: Body::Vehicle(vehicle([0, 0, 0], [big, big, 0])) },
-            Section { id: "ship".into(), body: Body::Flight(synthetic()) },
+            Section::new("ship", Body::Vehicle(vehicle([0, 0, 0], [big, big, 0]))),
+            Section::new("ship", Body::Flight(synthetic())),
         ],
     };
     let content = Arc::new(Content::new(bundle, [3; 32], &Requirements::rules()).unwrap());

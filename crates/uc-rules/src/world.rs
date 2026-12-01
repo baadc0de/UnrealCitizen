@@ -1,15 +1,19 @@
-//! The world (WP-F1 §1–2, WP-F4): the executor's entities, the registry, and the session's content, under one flight
-//! model. `apply` is the tick's first stage, one command at a time in log order against the state the previous command
-//! left; `advance` runs stages 2–6 per entity in persistent-id order. Every precondition is checked here, at execution.
+//! The world (WP-F1 §1–2, WP-F4, WP-F5): the executor's entities, the registry, and the session's content, under one
+//! flight model. `apply` is the tick's first stage, one command at a time in log order against the state the previous
+//! command left; `advance` runs stage 2 for every entity from the stage-1 snapshot, stages 3–5 per entity in
+//! persistent-id order, then stage 6's grid crossings. Every precondition is checked here, at execution.
 //!
 //! Reframes carry an entity's pose, velocity, orientation and rates link by link through the frame tree (WP-F4 §2
 //! "Rotating frames"): up from its frame to the common ancestor, then down to the target. Ship frames rotate with their
-//! owner; content frames are static rigid transforms (WP-F3 §6), exact translations and F4's quantised rotation.
+//! owner; content frames are static rigid transforms (WP-F3 §6), exact translations and F4's quantised rotation, except
+//! a spinning body frame, whose orientation is a function of the tick (WP-F5 §2): the state labelled tick `k` uses
+//! `q(k)`, so tick `k`'s stages 1–5 read `q(k − 1)` and its stage 6 `q(k)`.
 use crate::{
     Never, Rules,
     command::{Code, Create, Fence, Incarnation, Op, Outcome},
     content::{Content, Extent},
     encoding,
+    environment::{LINK_RATE_MAX, link_product_admitted, max_abs},
     flight::{
         self, Capabilities, Demand, Environment, FlightModel, HOLD_MAX, Kinematics, Mat, Quat, Reference,
         rotation::cross_term,
@@ -21,11 +25,15 @@ use std::{collections::BTreeMap, sync::Arc};
 use uc_core::{executor::Executor, ruleset::CodecError};
 use uc_protocol::{PersistId, Tick, UniverseSeed};
 
-/// The rotating-link bounds (WP-F4 §2): `|r| ≤ 2⁵²` s-units and `|Ω| ≤ 2⁴⁰` w-units when the link rotates.
-const LINK_OFFSET: i128 = 1 << 52;
-const LINK_RATE: i128 = 1 << 40;
 /// An intermediate velocity's bound between links, v-units (rotations need `|v| < 2⁸⁶`).
 const VEL_WIDE: i128 = 1 << 66;
+
+/// Each spinning body's link for one state label, computed once per body per tick (WP-F5 §2.1): its orientation, the
+/// quantised matrix (row 5) and its rate in its own axes `R⁻¹ Ω` (row 6).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Spins {
+    frames: BTreeMap<u32, (Quat, Mat, [i64; 3])>,
+}
 
 pub struct World<M: FlightModel = Reference> {
     exec: Executor<Rules<M>>,
@@ -55,6 +63,15 @@ enum Link {
         v: [i64; 3],
         w: [i64; 3],
     },
+    /// A spinning body frame (WP-F5 §2.4): `q = q(tick)`, `Ω` its fixed parent-frame rate (row F5-5) and `w = R⁻¹ Ω`
+    /// its rate in its own axes; F4's ship-link equations with zero translation velocity.
+    Spin {
+        t: Exact,
+        m: Mat,
+        q: Quat,
+        omega: [i64; 3],
+        w: [i64; 3],
+    },
 }
 
 fn sq_norm_within(v: [i128; 3], bound: i128) -> bool {
@@ -62,17 +79,35 @@ fn sq_norm_within(v: [i128; 3], bound: i128) -> bool {
 }
 
 impl Link {
-    /// `Ω = R_s ω_s` (rounded, row 9), checked against the rotating-link bound.
+    /// `Ω = R_s ω_s` (rounded, row 9), checked against the rotating-link rate bound `‖Ω‖ ≤ 2⁴⁰`.
     fn omega(m: &Mat, w: [i64; 3]) -> Option<[i64; 3]> {
         let o = m.rotate(w.map(i128::from));
-        sq_norm_within(o, LINK_RATE).then(|| o.map(|c| c as i64))
+        sq_norm_within(o, LINK_RATE_MAX).then(|| o.map(|c| c as i64))
     }
-    /// `Ω × d`, zero when the link does not rotate; `None` beyond the offset bound.
+    /// `Ω × d`, zero when the link does not rotate; `None` beyond the product bound (WP-F5 §2.4, replacing F4's
+    /// `‖d‖ ≤ 2⁵²`): `max |Ωᵢ| · max |dᵢ| ≤ 2⁹²`, one exact `u128` product. `Ω` has passed the rate check, so its
+    /// largest component is at most 2⁴⁰, and `d` is a difference of admitted positions (below 2⁸⁷).
     fn cross(omega: [i64; 3], d: [i128; 3]) -> Option<[i128; 3]> {
         if omega == [0; 3] {
             return Some([0; 3]);
         }
-        sq_norm_within(d, LINK_OFFSET).then(|| cross_term(omega, d))
+        link_product_admitted(max_abs(omega.map(i128::from)), max_abs(d)).then(|| cross_term(omega, d))
+    }
+
+    /// The rotating part of a link: its matrix, orientation, translation velocity, parent-frame rate and own-axes
+    /// rate; `None` for a link that does not rotate, `Some(None)` when a ship's rate fails the rate check.
+    fn rotating(&self) -> Option<Option<(Mat, Quat, [i64; 3], [i64; 3], [i64; 3])>> {
+        match *self {
+            Link::Static(_) | Link::Rigid { .. } => None,
+            Link::Ship { m, q, v, w, .. } => Some(Self::omega(&m, w).map(|omega| (m, q, v, omega, w))),
+            Link::Spin { m, q, omega, w, .. } => Some(Some((m, q, [0; 3], omega, w))),
+        }
+    }
+    fn origin(&self) -> Exact {
+        match *self {
+            Link::Static(t) | Link::Rigid { t, .. } | Link::Spin { t, .. } => t,
+            Link::Ship { p, .. } => p,
+        }
     }
 
     /// Child to parent: `r' = p + R r`, `u' = v + R u + Ω × (R r)`, `Q' = Q_s Q`, `ω' = ω + Q⁻¹ ω_s`.
@@ -88,14 +123,14 @@ impl Link {
                 q: q.compose(m.q),
                 w: m.w,
             }),
-            Link::Ship { p, m: r, q, v, w } => {
+            Link::Ship { .. } | Link::Spin { .. } => {
+                let (r, q, v, omega, w) = self.rotating()??;
                 let rr = r.rotate(m.pos);
                 let ru = r.rotate(m.vel);
-                let omega = Self::omega(&r, w)?;
                 let cross = Self::cross(omega, rr)?;
                 let into_body = m.q.matrix().rotate_t(w.map(i128::from));
                 Some(Motion {
-                    pos: position::add(p, rr)?,
+                    pos: position::add(self.origin(), rr)?,
                     vel: std::array::from_fn(|i| i128::from(v[i]) + ru[i] + cross[i]),
                     q: q.compose(m.q),
                     w: std::array::from_fn(|i| m.w[i] + into_body[i]),
@@ -105,12 +140,31 @@ impl Link {
     }
 
     /// A position alone, child to parent (WP-F3 §5.3's walk): no velocity, rate or offset bound is involved, so a
-    /// rotating ship frame never decides a gravity query.
+    /// rotating frame never decides a gravity query.
     fn up_position(&self, pos: Exact) -> Option<Exact> {
         match *self {
             Link::Static(t) => position::add(pos, t),
-            Link::Rigid { t, m: r, .. } => position::add(t, r.rotate(pos)),
+            Link::Rigid { t, m: r, .. } | Link::Spin { t, m: r, .. } => position::add(t, r.rotate(pos)),
             Link::Ship { p, m: r, .. } => position::add(p, r.rotate(pos)),
+        }
+    }
+
+    /// A position alone, parent to child: exactly the position [`Link::down`] gives, admitted or `None`.
+    fn down_position(&self, pos: Exact) -> Option<Exact> {
+        let d = position::sub(pos, self.origin())?;
+        let p = match *self {
+            Link::Static(_) => d,
+            Link::Rigid { m: r, .. } | Link::Spin { m: r, .. } | Link::Ship { m: r, .. } => r.rotate_t(d),
+        };
+        position::in_range(p).then_some(p)
+    }
+
+    /// A vector carried down this link: rotated by the transposed matrix (row 6, WP-F5 row F5-4), no translation and no
+    /// rate term.
+    fn rotate_down(&self, v: [i128; 3]) -> [i128; 3] {
+        match *self {
+            Link::Static(_) => v,
+            Link::Rigid { m, .. } | Link::Spin { m, .. } | Link::Ship { m, .. } => m.rotate_t(v),
         }
     }
 
@@ -133,9 +187,9 @@ impl Link {
                     w: m.w,
                 })
             }
-            Link::Ship { p, m: r, q, v, w } => {
-                let d = position::sub(m.pos, p)?;
-                let omega = Self::omega(&r, w)?;
+            Link::Ship { .. } | Link::Spin { .. } => {
+                let (r, q, v, omega, w) = self.rotating()??;
+                let d = position::sub(m.pos, self.origin())?;
                 let cross = Self::cross(omega, d)?;
                 let rel: [i128; 3] = std::array::from_fn(|i| m.vel[i] - i128::from(v[i]) - cross[i]);
                 let q_child = q.conjugate().compose(m.q);
@@ -151,17 +205,25 @@ impl Link {
     }
 }
 
-/// The gravity source at a point (WP-F3 §5.3): the source only; F5 implements the law.
+/// The gravity source at a point (WP-F3 §5.3 as WP-F5 §3.1 amends it to the client's grid rule).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GravitySource {
-    /// A body's gravity, inside its body grid (row 1).
+    /// A body's gravity: inside its body grid and within its gravity range `R_out` (row 1).
     Body { frame: u32, surface_um_s2: i64 },
-    /// A grid's authored vector, in that frame's coordinates (row 4).
+    /// A grid's own authored vector, nonzero and not inheriting, in that frame's coordinates (row 4).
     Grid { frame: u32, gravity_um_s2: [i64; 3] },
-    /// No gravity: a non-inheriting zero grid (row 5) or past the system root (row 8).
+    /// No gravity: past the system root (row 7).
     Zero,
-    /// The walk left the admitted range at some step (F5 treats it like a refused reframe).
+    /// The walk left the admitted range at some step: the sample is the vacuum and stage 6 skips the entity.
     OutOfRange,
+}
+
+/// A walk's result: the source, the frames whose links it climbed (the entity's frame first), and the position in the
+/// source frame.
+struct Walk {
+    source: GravitySource,
+    climbed: Vec<u32>,
+    at: Exact,
 }
 
 /// Closed containment in a grid's extent (WP-F3 §5.3): per axis first, so the sphere's squares stay within `i128`.
@@ -267,23 +329,39 @@ impl<M: FlightModel> World<M> {
         Some(M::capabilities(params, &state, &kinematics, mode, env))
     }
 
-    /// Stages 2–6 for every entity, in persistent-id order. Each reads only its own state.
+    /// Stages 2–6 of tick `k` (WP-F5 §2.4, §3.1):
+    /// - stage 2 for every entity first, from the state stage 1 left (the stage-1 snapshot) and the state label
+    ///   `k − 1`, so a passenger's sample never depends on which entity steps first;
+    /// - stages 3–5 per entity in persistent-id order, each with its own sample as its one input;
+    /// - stage 6, the rule-generated grid crossings at `q(k)`, in persistent-id order, each reading only its own state
+    ///   and the content frames.
     pub fn advance(&mut self, tick: Tick) {
         let ids: Vec<PersistId> = self.exec.states().keys().copied().collect();
+        let before = self.spins(tick.0.saturating_sub(1));
+        let samples: Vec<(Environment, bool)> = ids
+            .iter()
+            .map(|id| self.sample(&self.exec.states()[id], &before))
+            .collect();
         let content = &*self.content;
-        for id in ids {
+        for (id, (env, _)) in ids.iter().zip(&samples) {
             self.exec
-                .step_entity(id, tick, &[], content)
+                .step_entity(*id, tick, &[*env], content)
                 .expect("a listed entity steps");
+        }
+        let after = self.spins(tick.0);
+        for (id, (_, skip)) in ids.iter().zip(&samples) {
+            if !skip {
+                self.crossings(*id, &after);
+            }
         }
     }
 
-    /// Stage 1 of `tick`: one command, applied completely.
+    /// Stage 1 of `tick`: one command, applied completely. A reframe reads the state labelled `tick − 1`.
     pub fn apply(&mut self, op: &Op, tick: Tick) -> Outcome {
         match *op {
             Op::Create(c) => self.create(c),
             Op::Destroy(f) => self.destroy(f),
-            Op::Reframe(f, frame) => self.reframe(f, frame),
+            Op::Reframe(f, frame) => self.reframe(f, frame, &self.spins(tick.0.saturating_sub(1))),
             Op::Thrust(f, dv) => match self.fence(&f) {
                 Err(o) => o,
                 Ok(e) => {
@@ -451,10 +529,43 @@ impl<M: FlightModel> World<M> {
         Some(out)
     }
 
-    /// A frame's transform in its parent.
-    fn link(&self, frame: u32) -> Option<Link> {
+    /// The spinning bodies' links for the state labelled `tick` (WP-F5 §2.1, §2.4): each body's orientation computed
+    /// once.
+    pub(crate) fn spins(&self, tick: u64) -> Spins {
+        let frames = self
+            .content
+            .spinning()
+            .map(|f| {
+                let body = f.body.expect("a spinning frame is a body");
+                let q = body.orientation(f.orientation, tick);
+                let m = q.matrix();
+                let w = m.rotate_t(body.omega.map(i128::from)).map(|c| c as i64);
+                (f.id, (q, m, w))
+            })
+            .collect();
+        Spins { frames }
+    }
+
+    /// A content frame's orientation in its parent for the state labelled `tick`: `q(tick)` for a spinning body, its
+    /// stored words otherwise (WP-F5 §2.6: what `UcFrame.orientation` publishes). `None` for a frame that is not a
+    /// content frame.
+    pub fn content_orientation(&self, frame: u32, tick: u64) -> Option<Quat> {
+        let f = self.content.frame(frame)?;
+        Some(match f.body {
+            Some(b) => b.orientation(f.orientation, tick),
+            None => f.orientation,
+        })
+    }
+
+    /// A frame's transform in its parent, for the state the spins were computed for.
+    fn link(&self, frame: u32, spins: &Spins) -> Option<Link> {
         Some(match self.registry.frames.get(&frame)?.kind {
             FrameKind::Root => Link::Static([0; 3]),
+            FrameKind::Content { translation, .. } if spins.frames.contains_key(&frame) => {
+                let (q, m, w) = spins.frames[&frame];
+                let omega = self.content.body(frame).expect("a spinning frame is a body").omega;
+                Link::Spin { t: translation, m, q, omega, w }
+            }
             FrameKind::Content { translation, orientation, .. } if orientation == Quat::IDENTITY => {
                 Link::Static(translation)
             }
@@ -476,55 +587,172 @@ impl<M: FlightModel> World<M> {
         })
     }
 
-    /// Which gravity source governs a point (WP-F3 §5.3, declared): walk from `frame` up through its ancestors,
-    /// nearest first, carrying the position into each one's coordinates; at each frame the first matching row of the
-    /// decision table decides. Ship frames and frames without a grid pass the walk on.
-    pub fn gravity_source(&self, frame: u32, pos: Exact) -> GravitySource {
-        let grid = |f: u32| self.content.frames().iter().find(|c| c.id == f).and_then(|c| c.grid);
-        let mut f = frame;
-        let mut p = pos;
+    /// The gravity walk (WP-F3 §5.3 as WP-F5 §3.1 amends it): from `frame` up through its ancestors, nearest first,
+    /// carrying the position into each one's coordinates (positions only, so no rate or offset bound decides it); at
+    /// each frame the first matching row decides:
+    /// 1. a body frame, inside its grid and within `R_out`: **Body**;
+    /// 2. a body frame otherwise: continue to the parent;
+    /// 3. another frame with a grid, outside its extent: continue;
+    /// 4. inside, with a nonzero vector that does not inherit: **Grid** (the client's grid rule, Sourced);
+    /// 5. inside, with a zero vector or inheriting: continue to the parent (the parent's gravity, rotated in, never
+    ///    added);
+    /// 6. a frame without a grid: continue;
+    /// 7. past the system root: **Zero**.
+    fn walk(&self, frame: u32, pos: Exact, spins: &Spins) -> Walk {
+        let out = |climbed| Walk { source: GravitySource::OutOfRange, climbed, at: [0; 3] };
         if !position::in_range(pos) || !self.registry.frames.contains_key(&frame) {
-            return GravitySource::OutOfRange;
+            return out(vec![]);
         }
+        let mut climbed = Vec::new();
+        let (mut f, mut p) = (frame, pos);
         loop {
-            if let Some(g) = grid(f) {
-                let inside = contains(g.extent, p);
-                match (g.body_gravity_um_s2, inside) {
-                    (Some(surface_um_s2), true) => return GravitySource::Body { frame: f, surface_um_s2 },
-                    (None, true) if g.gravity_um_s2 != [0; 3] => {
-                        return GravitySource::Grid { frame: f, gravity_um_s2: g.gravity_um_s2 };
+            if let Some(c) = self.content.frame(f) {
+                match (c.body, c.grid) {
+                    (Some(b), Some(g)) => {
+                        if contains(g.extent, p) && !b.beyond_atmosphere(p) {
+                            let source = GravitySource::Body { frame: f, surface_um_s2: b.surface_gravity_um_s2 };
+                            return Walk { source, climbed, at: p };
+                        }
                     }
-                    (None, true) if !g.inherit => return GravitySource::Zero,
+                    (None, Some(g)) if contains(g.extent, p) && g.gravity_um_s2 != [0; 3] && !g.inherit => {
+                        let source = GravitySource::Grid { frame: f, gravity_um_s2: g.gravity_um_s2 };
+                        return Walk { source, climbed, at: p };
+                    }
                     _ => {}
                 }
             }
             if f == ROOT {
-                return GravitySource::Zero;
+                return Walk { source: GravitySource::Zero, climbed, at: p };
             }
-            let Some(next) = self.link(f).and_then(|l| l.up_position(p)).filter(|&q| position::in_range(q)) else {
-                return GravitySource::OutOfRange;
+            let Some(next) = self.link(f, spins).and_then(|l| l.up_position(p)).filter(|&q| position::in_range(q))
+            else {
+                return out(climbed);
             };
+            climbed.push(f);
             p = next;
             f = self.registry.frames[&f].parent;
         }
     }
 
+    /// Which gravity source governs a point of `frame` in the state labelled `tick` (WP-F3 §5.3, WP-F5 §3.1).
+    pub fn gravity_source(&self, frame: u32, pos: Exact, tick: u64) -> GravitySource {
+        self.walk(frame, pos, &self.spins(tick)).source
+    }
+
+    /// The environment sample of `entity` in the state labelled `tick` (WP-F5 §3.1): what stage 2 hands its flight
+    /// model, and what F7's rules and the bots ask. During tick `k`'s stages 2–5 the state is labelled `k − 1`.
+    pub fn environment(&self, entity: PersistId, tick: u64) -> Option<Environment> {
+        let e = self.exec.states().get(&entity)?;
+        Some(self.sample(e, &self.spins(tick)).0)
+    }
+
+    /// Stage 2 for one entity (WP-F5 §3.1, §4.1, §4.4), and whether stage 6 skips it (an `OutOfRange` walk).
+    /// - **Gravity:** the walk's source; a body's law at the walk's position in the body frame, or a grid's authored
+    ///   vector; carried down each climbed link with `rotate_t` (row F5-4), no translation and no rate term.
+    /// - **Atmosphere:** the nearest body ancestor's, decided by position: outside its `R_out` sphere (per axis first),
+    ///   an airless body, or a position that cannot be carried up is the vacuum. Inside, the air at rest in the body
+    ///   frame carried down to the entity's frame with F4's link algebra is the wind (exactly zero through content
+    ///   links); a refused carry or a wind beyond `i64` is the atmospheric vacuum, gravity kept. The density law is
+    ///   PR 2's (§4.2 steps 3–5): `density` stays zero here.
+    fn sample(&self, e: &Entity, spins: &Spins) -> (Environment, bool) {
+        let walk = self.walk(e.frame, e.pos, spins);
+        let vector = match walk.source {
+            GravitySource::OutOfRange => return (Environment::default(), true),
+            GravitySource::Zero => None,
+            GravitySource::Body { frame, .. } => {
+                let b = self.content.body(frame).expect("a body source is a body frame");
+                Some(b.gravity(walk.at).map(i128::from))
+            }
+            GravitySource::Grid { gravity_um_s2, .. } => Some(gravity_um_s2.map(i128::from)),
+        };
+        let mut env = Environment::default();
+        if let Some(mut g) = vector {
+            for &f in walk.climbed.iter().rev() {
+                g = self.link(f, spins).expect("a climbed frame has a link").rotate_down(g);
+            }
+            // Bounded below 2³¹ by admission (§3.1): authored components ≤ 2³⁰, sixteen quantised rotations.
+            env.gravity = g.map(|c| c as i64);
+        }
+        self.atmosphere(e, spins, &mut env);
+        (env, false)
+    }
+
+    /// §4.1–4.4: the atmosphere's membership and the air's velocity in the entity's frame.
+    fn atmosphere(&self, e: &Entity, spins: &Spins, env: &mut Environment) {
+        let Some(chain) = self.chain(e.frame) else { return };
+        let Some(depth) = chain.iter().position(|&f| self.content.body(f).is_some()) else { return };
+        let body_frame = chain[depth];
+        let rule = self.content.body(body_frame).expect("a body frame");
+        let mut p = e.pos;
+        for &f in &chain[..depth] {
+            match self.link(f, spins).and_then(|l| l.up_position(p)).filter(|&q| position::in_range(q)) {
+                Some(next) => p = next,
+                None => return,
+            }
+        }
+        if rule.atmosphere.is_none() || rule.beyond_atmosphere(p) {
+            return;
+        }
+        let still = Motion { pos: p, vel: [0; 3], q: Quat::IDENTITY, w: [0; 3] };
+        let Some(air) = self.carry(still, body_frame, e.frame, spins) else { return };
+        let mut wind = [0i64; 3];
+        for (out, v) in wind.iter_mut().zip(air.vel) {
+            match i64::try_from(v) {
+                Ok(v) => *out = v,
+                Err(_) => return,
+            }
+        }
+        env.in_atmosphere = true;
+        env.wind = wind;
+    }
+
+    /// Stage 6 for one entity (WP-F5 §2.5): exits first, while its frame is a body frame and its position lies beyond
+    /// `r + h`; then entries, while a child body of its frame contains its position carried down that body's link.
+    /// Each step is one ordinary reframe at `q(k)`, committed on its own; the first refused step ends the loop. Each
+    /// phase is bounded by the frame depth on its own.
+    fn crossings(&mut self, id: PersistId, spins: &Spins) {
+        for _ in 0..=limits::DEPTH {
+            let e = self.exec.states()[&id].clone();
+            let Some(rule) = self.content.body(e.frame) else { break };
+            if !rule.beyond_exit_band(e.pos) {
+                break;
+            }
+            let parent = self.registry.frames[&e.frame].parent;
+            if !self.relocate(id, &e, parent, spins) {
+                return;
+            }
+        }
+        for _ in 0..=limits::DEPTH {
+            let e = self.exec.states()[&id].clone();
+            let into = self.content.child_bodies(e.frame).iter().copied().find(|&b| {
+                let rule = self.content.body(b).expect("a child body");
+                self.link(b, spins)
+                    .and_then(|l| l.down_position(e.pos))
+                    .is_some_and(|p| contains(Extent::Sphere(rule.grid_radius()), p))
+            });
+            let Some(into) = into else { break };
+            if !self.relocate(id, &e, into, spins) {
+                return;
+            }
+        }
+    }
+
     /// An entity's motion carried from frame `from` to frame `to`, link by link through their common ancestor.
-    fn carry(&self, m: Motion, from: u32, to: u32) -> Option<Motion> {
+    fn carry(&self, m: Motion, from: u32, to: u32, spins: &Spins) -> Option<Motion> {
         let up = self.chain(from)?;
         let down = self.chain(to)?;
         // The common ancestor: the first frame of `to`'s chain (or the root) that is on `from`'s.
         let common = down.iter().copied().find(|f| up.contains(f)).unwrap_or(ROOT);
         let mut m = m;
         for &f in up.iter().take_while(|&&f| f != common) {
-            m = self.link(f)?.up(m)?;
+            m = self.link(f, spins)?.up(m)?;
             if !bounded(&m) {
                 return None;
             }
         }
         let below: Vec<u32> = down.iter().copied().take_while(|&f| f != common).collect();
         for &f in below.iter().rev() {
-            m = self.link(f)?.down(m)?;
+            m = self.link(f, spins)?.down(m)?;
             if !bounded(&m) {
                 return None;
             }
@@ -693,21 +921,29 @@ impl<M: FlightModel> World<M> {
         }
     }
 
-    fn reframe(&mut self, f: Fence, to: u32) -> Outcome {
+    fn reframe(&mut self, f: Fence, to: u32, spins: &Spins) -> Outcome {
         let e = match self.fence(&f) {
             Err(o) => return o,
             Ok(e) => e.clone(),
         };
-        let denied = Outcome::of(Code::Denied, f.entity, e.generation);
+        let code = if self.relocate(f.entity, &e, to, spins) { Code::Applied } else { Code::Denied };
+        Outcome::of(code, f.entity, e.generation)
+    }
+
+    /// Move an entity into frame `to`, carrying its motion link by link at the spins' state: the one rule behind a
+    /// command reframe (WP-F1) and a stage-6 crossing (WP-F5 §2.5). Every denial leaves the state untouched: the
+    /// depth limit, a cycle, a carry the links refuse, a result beyond the admitted range or the angular bound, an
+    /// exhausted membership or own-frame epoch.
+    fn relocate(&mut self, id: PersistId, e: &Entity, to: u32, spins: &Spins) -> bool {
         let Some(depth) = self.depth(to) else {
-            return denied;
+            return false;
         };
         if to == e.frame {
-            return denied;
+            return false;
         }
         if let Some(ship) = &e.ship {
             if self.within(to, ship.frame) || depth + 1 + self.height(ship.frame) > limits::DEPTH {
-                return denied;
+                return false;
             }
         }
         let start = Motion {
@@ -716,28 +952,28 @@ impl<M: FlightModel> World<M> {
             q: e.orientation,
             w: e.angular.map(i128::from),
         };
-        let Some(m) = self.carry(start, e.frame, to) else {
-            return denied;
+        let Some(m) = self.carry(start, e.frame, to, spins) else {
+            return false;
         };
         let max = i128::from(flight::ANGULAR_MAX);
         if !position::in_range(m.pos) || m.w.iter().any(|w| w.abs() > max) {
-            return denied;
+            return false;
         }
         let mut vel = [0i64; 3];
         for (out, &v) in vel.iter_mut().zip(&m.vel) {
             match i64::try_from(v) {
                 Ok(v) => *out = v,
-                Err(_) => return denied,
+                Err(_) => return false,
             }
         }
         let angular = m.w.map(|w| w as i64);
         let Some(membership) = e.membership.checked_add(1) else {
-            return denied;
+            return false;
         };
         let own_epoch = match &e.ship {
             Some(ship) => match self.registry.frames[&ship.frame].epoch.checked_add(1) {
                 Some(epoch) => Some((ship.frame, epoch)),
-                None => return denied,
+                None => return false,
             },
             None => None,
         };
@@ -746,7 +982,7 @@ impl<M: FlightModel> World<M> {
             frame.parent = to;
             frame.epoch = epoch;
         }
-        self.exec.update(f.entity, |e| {
+        self.exec.update(id, |e| {
             e.frame = to;
             e.membership = membership;
             e.pos = m.pos;
@@ -754,7 +990,7 @@ impl<M: FlightModel> World<M> {
             e.orientation = m.q;
             e.angular = angular;
         });
-        Outcome::of(Code::Applied, f.entity, e.generation)
+        true
     }
 
     fn seat(&mut self, claimant: Fence, ship: PersistId, ship_generation: u64, claim: bool) -> Outcome {
@@ -901,3 +1137,7 @@ impl uc_core::ruleset::CoreCodec for Never {
 #[cfg(test)]
 #[path = "world_frames_tests.rs"]
 mod frames_tests;
+
+#[cfg(test)]
+#[path = "world_env_tests.rs"]
+mod env_tests;

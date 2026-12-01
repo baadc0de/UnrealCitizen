@@ -12,7 +12,8 @@ use uc_protocol::{PersistId, Tick, UniverseSeed};
 use uc_rules::{
     Code, Content, Create, Fence, Incarnation, Kind, Op, Outcome, Requirements, World, encoding,
     flight::{
-        Demand, Environment, FlightModel, Kinematics, Linear, Mode, Quat, Reference, Substitute, envelope::Envelope,
+        ANGULAR_MAX, Demand, Environment, FlightModel, Kinematics, Linear, Mode, Quat, Reference, Substitute,
+        envelope::Envelope,
         rotation,
     },
     position,
@@ -33,14 +34,8 @@ fn pack(frame: &str) -> Pack {
 fn content(flight: Flight) -> Arc<Content> {
     let bundle = Bundle {
         sections: vec![
-            Section {
-                id: "ship".into(),
-                body: Body::Vehicle(pack("ship")),
-            },
-            Section {
-                id: "ship".into(),
-                body: Body::Flight(flight),
-            },
+            Section::new("ship", Body::Vehicle(pack("ship"))),
+            Section::new("ship", Body::Flight(flight)),
         ],
     };
     Arc::new(Content::new(bundle, [5; 32], &Requirements::rules()).unwrap())
@@ -504,16 +499,23 @@ fn nested_rotating_chains_match_an_independent_calculation() {
 
 #[test]
 fn a_rotating_link_bounds_its_offset() {
+    // WP-F5 §2.4 re-registers F4's bound: `max |Ωᵢ| · max |dᵢ| ≤ 2⁹²` in place of `‖d‖ ≤ 2⁵²`.
     let mut s = Sim::<Reference>::new(synthetic());
     spinning(&mut s, 1, 0, [0; 3], [0; 4], [0, 0, 60_000_000]);
     let f = s.frame_of(1);
-    // 2⁵² s-units is about 1,251 km: a body 1,300 km out in a rotating frame cannot leave it.
+    // 1,300 km out at 1 °/s: 6 × 10⁷ × 4.68 × 10¹⁵ ≈ 2.8 × 10²³, below 2⁹², so the body now leaves (F4 denied it).
     now(&mut s, create(2, Kind::Body, f, [1_300_000_000, 0, 0], [0; 3], [0; 4]));
-    assert_eq!(s.w.apply(&Op::Reframe(s.fence(2), 0), Tick(s.tick)).code, Code::Denied);
-    // Within the bound it leaves; in a frame that does not rotate, the larger offset is fine.
-    now(&mut s, create(5, Kind::Body, f, [1_200_000_000, 0, 0], [0; 3], [0; 4]));
+    assert_eq!(s.w.apply(&Op::Reframe(s.fence(2), 0), Tick(s.tick)).code, Code::Applied);
+    // A denial above the new threshold: the same offset at ANGULAR_MAX (2⁴⁰ w-units; product ≈ 5.15 × 10²⁷ > 2⁹²).
+    spinning(&mut s, 6, 0, [0; 3], [0; 4], [0, 0, ANGULAR_MAX]);
+    let fast = s.frame_of(6);
+    now(&mut s, create(7, Kind::Body, fast, [1_300_000_000, 0, 0], [0; 3], [0; 4]));
+    assert_eq!(s.w.apply(&Op::Reframe(s.fence(7), 0), Tick(s.tick)).code, Code::Denied);
+    // 1,200 km at that rate: 2⁴⁰ × 4.32 × 10¹⁵ ≈ 4.75 × 10²⁷, below 2⁹²: it leaves.
+    now(&mut s, create(5, Kind::Body, fast, [1_200_000_000, 0, 0], [0; 3], [0; 4]));
     let leave = Op::Reframe(s.fence(5), 0);
     now(&mut s, leave);
+    // In a frame that does not rotate, the larger offset is fine.
     now(&mut s, create(3, Kind::Ship, 0, [0; 3], [0; 3], [0; 4]));
     let g = s.frame_of(3);
     now(&mut s, create(4, Kind::Body, g, [1_300_000_000, 0, 0], [0; 3], [0; 4]));
@@ -732,10 +734,7 @@ fn the_substitute_model_runs_the_same_world_and_is_refused_by_the_other() {
     // The identities differ; content without the flight section is refused by both.
     assert_ne!(uc_rules::rules_id_of::<Reference>(), uc_rules::rules_id_of::<Substitute>());
     let bare = Bundle {
-        sections: vec![Section {
-            id: "ship".into(),
-            body: Body::Vehicle(pack("ship")),
-        }],
+        sections: vec![Section::new("ship", Body::Vehicle(pack("ship")))],
     };
     let none = Requirements {
         ship: vec![],

@@ -23,14 +23,11 @@ fn bundle_with(w: WorldSection) -> Bundle {
     });
     Bundle {
         sections: vec![
-            Section { id: "ship".into(), body: Body::Vehicle(pack(include_str!("../../uc-pack/fixtures/vehicle.json"))) },
-            Section {
-                id: "ship".into(),
-                body: Body::Flight(serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json")).unwrap()),
-            },
-            Section { id: "env/station.socpak".into(), body: Body::Environment(pack(include_str!("../../uc-pack/fixtures/platform.json"))) },
-            Section { id: "env/hangar.socpak".into(), body: Body::Environment(hangar) },
-            Section { id: "route".into(), body: Body::World(w) },
+            Section::new("ship", Body::Vehicle(pack(include_str!("../../uc-pack/fixtures/vehicle.json")))),
+            Section::new("ship", Body::Flight(serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json")).unwrap())),
+            Section::new("env/station.socpak", Body::Environment(pack(include_str!("../../uc-pack/fixtures/platform.json")))),
+            Section::new("env/hangar.socpak", Body::Environment(hangar)),
+            Section::new("route", Body::World(w)),
         ],
     }
 }
@@ -197,7 +194,7 @@ fn the_rotated_link_matches_both_oracles() {
     cases.push([(1 << 85) - 1, -(1 << 85) + 1, 1 << 84]);
     for c in cases {
         let vel: [i128; 3] = std::array::from_fn(|i| c[i] >> 30);
-        let Some(up) = w.carry(still(c, vel), STATION, L1) else {
+        let Some(up) = w.carry(still(c, vel), STATION, L1, &w.spins(0)) else {
             // Only a result beyond the admitted range is refused.
             let r = oracle_rotate(&m, c);
             assert!(!position::in_range(std::array::from_fn(|i| r[i] + t[i])), "refused in range: {c:?}");
@@ -214,7 +211,7 @@ fn the_rotated_link_matches_both_oracles() {
             assert!(err <= eps(c) + 1.0, "component {i}: {err} > ε {}", eps(c));
         }
         // Down again: within the round-trip bound.
-        let back = w.carry(up, L1, STATION).unwrap();
+        let back = w.carry(up, L1, STATION, &w.spins(0)).unwrap();
         let bound = 6.0 * 2f64.powi(-31) * (eps(c) + c.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt()) + 3f64.sqrt() + 1.0;
         for i in 0..3 {
             assert!(((back.pos[i] - c[i]).abs() as f64) <= bound, "round trip {c:?}: {:?}", back.pos);
@@ -233,8 +230,8 @@ fn repeated_round_trips_stay_within_the_closed_form() {
     let l = 10_000_000.0 * 3_600_000.0;
     let mut m = still(c0, [0; 3]);
     for _ in 0..100 {
-        m = w.carry(m, STATION, L1).unwrap();
-        m = w.carry(m, L1, STATION).unwrap();
+        m = w.carry(m, STATION, L1, &w.spins(0)).unwrap();
+        m = w.carry(m, L1, STATION, &w.spins(0)).unwrap();
     }
     let e200 = ((1.0 + a).powi(200) - 1.0) * (l + b / a);
     let drift = (0..3).map(|i| ((m.pos[i] - c0[i]) as f64).powi(2)).sum::<f64>().sqrt();
@@ -256,7 +253,7 @@ fn a_wide_down_path_that_rotates_into_range_succeeds() {
     let p: Exact = [position::MAX, 0, 0];
     let t = w.content().frames()[0].translation();
     assert!(p[0] - t[0] > position::MAX);
-    let local = w.carry(still(p, [0; 3]), ROOT, 1).expect("the rotated result is admitted");
+    let local = w.carry(still(p, [0; 3]), ROOT, 1, &w.spins(0)).expect("the rotated result is admitted");
     assert!(position::in_range(local.pos));
     assert_eq!(local.pos, oracle_rotate_t(&oracle_matrix(q), [p[0] - t[0], 0, 0]));
 }
@@ -274,12 +271,12 @@ fn every_link_is_admitted_not_only_the_destination() {
     let c = Arc::new(Content::with_frames(b, [7; 32], &Requirements::rules(), frames).unwrap());
     let w = World::<Reference>::new(c, UniverseSeed([2; 32])).unwrap();
     let m = still([position::MAX, 0, 0], [0; 3]);
-    assert!(w.carry(m, 1, 2).is_none(), "refused at the parent");
+    assert!(w.carry(m, 1, 2, &w.spins(0)).is_none(), "refused at the parent");
     // A velocity component at exactly 2⁶⁶ is inside the inclusive bound.
     let v = still([0; 3], [1 << 66, 0, 0]);
-    assert!(w.carry(v, 1, 2).is_some());
+    assert!(w.carry(v, 1, 2, &w.spins(0)).is_some());
     let v = still([0; 3], [(1 << 66) + 1, 0, 0]);
-    assert!(w.carry(v, 1, 2).is_none());
+    assert!(w.carry(v, 1, 2, &w.spins(0)).is_none());
 }
 
 #[test]
@@ -335,7 +332,7 @@ fn terrain_on(body: Vec<uc_pack::world::Segment>) -> Section {
         projection_note: 0,
         notes: vec!["test".into()],
     };
-    Section { id: uc_pack::world::path_id(&t.body), body: Body::Terrain(t) }
+    Section::new(uc_pack::world::path_id(&t.body), Body::Terrain(t))
 }
 
 /// WP-F3 §6 (PR 2): a terrain names a body frame of the world section, one per body, and the content finds it by
@@ -414,63 +411,76 @@ fn a_rotating_ship_frame_does_not_decide_gravity() {
     let bytes = encoding::encode(&d.registry, d.entities.iter());
     let w = World::<Reference>::restore(w.content().clone(), w.seed(), &bytes).unwrap();
     // Beyond the rotating-link offset bound (2⁵² s-units), yet in range: the walk continues to the station's chain.
-    assert_eq!(w.gravity_source(ship_frame, [(1 << 52) + 1, 0, 0]), GravitySource::Zero);
+    assert_eq!(w.gravity_source(ship_frame, [(1 << 52) + 1, 0, 0], 0), GravitySource::Zero);
 }
 
 #[test]
 fn the_gravity_source_follows_the_decision_table() {
+    // WP-F3 §5.3 as WP-F5 §3.1 amends it: rows 1–2 add "within R_out"; rows 4–5 follow the client's grid rule.
     let w = world();
     let um = |v: [i64; 3]| position::from_um(v);
-    // The hangar's declared WholeFrame grid governs anywhere in the hangar frame, even beyond any box.
+    // Row 4: the hangar's declared WholeFrame grid, nonzero and not inheriting, governs anywhere in the hangar frame.
     assert_eq!(
-        w.gravity_source(HANGAR, um([9_000_000_000, 0, 0])),
+        w.gravity_source(HANGAR, um([9_000_000_000, 0, 0]), 0),
         GravitySource::Grid { frame: HANGAR, gravity_um_s2: [0, 0, -9_810_000] }
     );
-    // The station's zero inheriting box passes the walk on: L1's zero inheriting sphere, the star, the system: Zero.
-    assert_eq!(w.gravity_source(STATION, [0; 3]), GravitySource::Zero);
-    // The body: inside its sphere it is Body (row 1) although its grid's vector is zero and inherits.
+    // Row 5: the station's zero inheriting box passes the walk on: L1's zero inheriting sphere, the star, the system:
+    // Zero (row 7).
+    assert_eq!(w.gravity_source(STATION, [0; 3], 0), GravitySource::Zero);
+    // Row 1: inside the body grid and within R_out (1,080 km): Body, although its grid's vector is zero and inherits.
     assert_eq!(
-        w.gravity_source(3, um([1_999_999_999_999, 0, 0])),
+        w.gravity_source(3, um([1_079_999_999_999, 0, 0]), 0),
         GravitySource::Body { frame: 3, surface_um_s2: -9_810_000 }
     );
-    // On the sphere's boundary: inside. One s-unit beyond: outside (Zero up the chain).
+    let r_out = 1_080_000_000_000i128 * 3_600;
+    assert!(matches!(w.gravity_source(3, [r_out, 0, 0], 0), GravitySource::Body { .. }));
+    // Row 2: inside the grid but beyond R_out, and outside the grid: the parent's source (Zero up the chain).
+    assert_eq!(w.gravity_source(3, [r_out + 1, 0, 0], 0), GravitySource::Zero);
+    assert_eq!(w.gravity_source(3, um([1_999_999_999_999, 0, 0]), 0), GravitySource::Zero);
     let r = 2_000_000_000_000i128 * 3_600;
-    assert!(matches!(w.gravity_source(3, [r, 0, 0]), GravitySource::Body { .. }));
-    assert_eq!(w.gravity_source(3, [r + 1, 0, 0]), GravitySource::Zero);
+    assert_eq!(w.gravity_source(3, [r + 1, 0, 0], 0), GravitySource::Zero);
     // A distant admitted point, 2⁸⁰ s-units out: decided per axis, no overflow.
-    assert_eq!(w.gravity_source(3, [1 << 80, 1 << 80, 1 << 80]), GravitySource::Zero);
-    // A box face is inside: the station box is ±500 m and zero/inheriting, so the walk continues to Zero either way;
-    // a point on the face of a non-inheriting box is checked through a modified world below.
-    // A non-inheriting zero box under an L1 with an authored vector: its face is inside (Zero, row 5); one µm beyond
-    // it the walk reaches L1 (Grid, row 4).
+    assert_eq!(w.gravity_source(3, [1 << 80, 1 << 80, 1 << 80], 0), GravitySource::Zero);
+    // Row 5 changed (WP-F5): a zero, non-inheriting box no longer gives Zero; it takes its parent's gravity. Under an L1
+    // with an authored, non-inheriting vector the station's face and one µm beyond both reach L1 (row 4).
     let mut ws = world_section();
     ws.frames[4].grid.as_mut().unwrap().inherit_gravity = false;
-    ws.frames[3].grid.as_mut().unwrap().gravity_um_s2 = [0, 0, -1];
+    let l1 = ws.frames[3].grid.as_mut().unwrap();
+    l1.gravity_um_s2 = [0, 0, -1];
+    l1.inherit_gravity = false;
     let w2 = World::<Reference>::new(content(bundle_with(ws)).unwrap(), UniverseSeed([2; 32])).unwrap();
-    assert_eq!(w2.gravity_source(STATION, um([500_000_000, 0, 0])), GravitySource::Zero);
-    assert_eq!(
-        w2.gravity_source(STATION, um([500_000_001, 0, 0])),
-        GravitySource::Grid { frame: L1, gravity_um_s2: [0, 0, -1] }
-    );
-    // An inheriting zero grid under a nonzero one: give L1 an authored vector; the station inherits it.
+    let l1_grid = GravitySource::Grid { frame: L1, gravity_um_s2: [0, 0, -1] };
+    assert_eq!(w2.gravity_source(STATION, um([500_000_000, 0, 0]), 0), l1_grid);
+    assert_eq!(w2.gravity_source(STATION, um([500_000_001, 0, 0]), 0), l1_grid);
+    // A nonzero, inheriting grid takes its parent's: L1 inherits, so its own vector is passed over to Zero.
     let mut ws = world_section();
     ws.frames[3].grid.as_mut().unwrap().gravity_um_s2 = [0, 0, -1];
     let w3 = World::<Reference>::new(content(bundle_with(ws)).unwrap(), UniverseSeed([2; 32])).unwrap();
-    assert_eq!(w3.gravity_source(STATION, [0; 3]), GravitySource::Grid { frame: L1, gravity_um_s2: [0, 0, -1] });
-    // A rotated, translated child inside a body grid: put the station under the body; its origin lies within the
-    // body's sphere only if the walk carries the position into the body's coordinates.
+    assert_eq!(w3.gravity_source(STATION, [0; 3], 0), GravitySource::Zero);
+    // A nonzero, non-inheriting grid overrides its parent's: the station's own vector wins over L1's.
+    let mut ws = world_section();
+    let station = ws.frames[4].grid.as_mut().unwrap();
+    station.gravity_um_s2 = [0, 0, -2];
+    station.inherit_gravity = false;
+    let l1 = ws.frames[3].grid.as_mut().unwrap();
+    l1.gravity_um_s2 = [0, 0, -1];
+    l1.inherit_gravity = false;
+    let w3b = World::<Reference>::new(content(bundle_with(ws)).unwrap(), UniverseSeed([2; 32])).unwrap();
+    assert_eq!(w3b.gravity_source(STATION, [0; 3], 0), GravitySource::Grid { frame: STATION, gravity_um_s2: [0, 0, -2] });
+    // A rotated, translated child inside a body grid: put the station under the body, 1,000 km out (below R_out);
+    // its origin lies within the body's range only if the walk carries the position into the body's coordinates.
     let mut ws = world_section();
     ws.frames[4].parent = Some(2);
     ws.frames[4].translation_um = [1_000_000_000_000, 0, 0];
     let w4 = World::<Reference>::new(content(bundle_with(ws)).unwrap(), UniverseSeed([2; 32])).unwrap();
-    assert!(matches!(w4.gravity_source(STATION, [0; 3]), GravitySource::Body { frame: 3, .. }));
-    // 999 km along the station's rotated local x stays within 1,999 km of the body's centre: still inside.
-    assert!(matches!(w4.gravity_source(STATION, um([999_000_000_000, 0, 0])), GravitySource::Body { .. }));
+    assert!(matches!(w4.gravity_source(STATION, [0; 3], 0), GravitySource::Body { frame: 3, .. }));
+    // 999 km along the station's rotated local x leaves R_out from the body's centre: the body passes the walk on.
+    assert_eq!(w4.gravity_source(STATION, um([999_000_000_000, 0, 0]), 0), GravitySource::Zero);
     // Out of range at some step.
     let mut b = bundle_with(world_section());
     b.sections.pop();
     let frames = vec![ContentFrame { id: 1, translation_um: [1, 0, 0], ..ContentFrame::default() }];
     let c = Arc::new(Content::with_frames(b, [7; 32], &Requirements::rules(), frames).unwrap());
     let w5 = World::<Reference>::new(c, UniverseSeed([2; 32])).unwrap();
-    assert_eq!(w5.gravity_source(1, [position::MAX, 0, 0]), GravitySource::OutOfRange);
+    assert_eq!(w5.gravity_source(1, [position::MAX, 0, 0], 0), GravitySource::OutOfRange);
 }
