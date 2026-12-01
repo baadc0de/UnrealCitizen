@@ -900,18 +900,23 @@ role (forward, right, up), so `K`'s swap of forward and right changes nothing.
      finding 1). Bisection never approaches a knot from inside a segment, so an authored knot value is returned
      exactly;
    - otherwise `x` lies **strictly between** two adjacent knots, and the cubic Bézier `(knot_k, out_k, in_{k+1},
-     knot_{k+1})` of that segment is used. Its parameter is found by at most 52 bisection steps on its x component
-     (review r12, finding 1). At each midpoint `t` the difference `d = x(t) − x` is compared with its own rounding
-     bound `e` (§5.4):
-     - `|d| ≤ e`, exact equality included: the midpoint already reaches `x` within the evaluation's rounding, so
-       the y at `t` is returned **at once**;
-     - otherwise the sign of `d` is certain, and the half that keeps the root is kept (`d < 0` raises `lo`,
-       `d > 0` lowers `hi`).
+     knot_{k+1})` of that segment is used. Its parameter is found by bisection on its x component, **every step
+     decided by the exact sign** of `x(t) − x` (review r12, finding 1; review r13, finding 1). No floating
+     tolerance ends or steers the search:
+     - the control points' x values are the curve's admitted ppm integers (§5.2, row F5-9), each midpoint `t` is a
+       dyadic rational, and the query `x` is a binary64 value. So `x(t) − x`, scaled by a known power of two and
+       10⁶, is an integer, and its sign is computed exactly in 256-bit integers (§5.4);
+     - **exactly zero:** the y at `t` is returned at once;
+     - otherwise the half that keeps the root is kept (a negative sign raises `lo`, a positive one lowers `hi`);
+     - after **50** steps without an exact zero, the y at the final midpoint is returned.
 
-     After 52 steps without an early return, the y at the final midpoint. So a step never goes the wrong way on a
-     rounding error, and an exact zero strictly between knots is found: the segment (0, −1), (1, −1), (0, 1),
-     (1, 1), where `x(t) = 0.5 + 4(t − 0.5)³`, returns y = 0 at x = 0.5 on the first midpoint. Continuing past an
-     equality would have returned y ≈ −0.0000072.
+     Fifty steps leave a bracket of 2⁻⁵⁰, the parameter tolerance §8 requires; the returned midpoint is within
+     2⁻⁵¹ of the root. An exact zero at a dyadic parameter is found exactly: the segment (0, −1), (1, −1), (0, 1),
+     (1, 1), where `x(t) = 0.5 + 4(t − 0.5)³`, returns y = 0 at x = 0.5 on the first midpoint. A root at a
+     non-dyadic parameter is approached to that tolerance: the segment (7/16, −1), (5/8, 0), (1/4, 1), (1, 2), where
+     `x(t) = 1/2 + (3t − 1)³/16` and `y(t) = 3t − 1`, has its root at `t = 1/3`. A floating tolerance stopped there
+     at step 15, at `t = 0.333343505859375`, and gave a lift of +31 v-units. The exact rule returns
+     `t = 0.3333333333333335` and `y ≈ 4.4 × 10⁻¹⁶`, so the lift rounds to 0.
 
    Any such evaluator passes through the knots. So every case evaluated at a knot (the free fall below) does not depend
    on this choice. `useLUT` (false on all five) is recorded.
@@ -1013,20 +1018,41 @@ curve points from their ppm integers, and the mass in kg from grams. Per tick in
      `ûᵢ = uᵢ ÷ s` (not reached when `s2 = 0`, §5.3);
    - **the angles:** `α = −libm::atan2(u_z, u_x)`, `β = −libm::atan2(u_y, u_x)`;
      `α̂ = clamp(α ÷ FRAC_PI_2, −1.0, 1.0)`, `β̂` likewise;
-   - **a curve** at `x` (§5.3's evaluator): its points converted as above; the end clamps and the knot equality
-     first, comparing `x` with each knot's converted x; only strictly between knots, in that segment with control
-     points `v₀ … v₃` (knot, out-handle, in-handle, knot), `lo = 0.0`, `hi = 1.0`, then up to 52 times:
-     1. `t = (lo + hi) × 0.5`;
-     2. `d = B_x(t) − x`, one subtraction after `B_x(t)`;
-     3. `S = (((|b₀ × v₀| + |b₁ × v₁|) + |b₂ × v₂|) + |b₃ × v₃|) + |x|`, from the same weights `bₖ` and products as
-        `B_x(t)`, and `e = 2⁻⁴⁹ × S` (sixteen units in the last place of `S`, which exceeds the binary64 error of
-        the eleven operations `d` is made of);
-     4. if `|d| ≤ e`, the value is `B_y(t)`, **returned at once** (exact equality, `d = 0.0`, included);
-     5. else `lo = t` if `d < 0.0`, and `hi = t` if `d > 0.0`.
+   - **a curve** at `x` (§5.3's evaluator; `x` is `|α̂|` or `|β̂|`, so `0 ≤ x ≤ 1`): its points converted as above;
+     the end clamps and the knot equality first, comparing `x` with each knot's converted x in binary64; only
+     strictly between two knots, in that segment, the **exact bisection** (review r13, findings 1–2):
+     - **its inputs:** the segment's four control x values as their ppm integers `P₀ … P₃` (`|Pₖ| ≤ 2 × 10⁶`,
+       below 2²¹, by curve admission), and `x` decoded exactly from its bits as `x = M · 2ᴱ` (`M` the integer
+       significand, below 2⁵³; `E` from −1074 up);
+     - **the parameter** is kept as an integer pair: after step `i` the bracket is `[lo, hi] / 2ⁱ`, starting from
+       `lo = 0`, `hi = 1` at `i = 0`. Step `i` (1 to 50) doubles both and tests the midpoint `j = (lo + hi) / 2`,
+       that is `t = j / 2ⁱ`, with `m = 2ⁱ − j`;
+     - **the exact numerator:** `N = m³ P₀ + 3 m² j P₁ + 3 m j² P₂ + j³ P₃`, so that `x(t) = N ÷ (10⁶ · 2³ⁱ)`.
+       Since `m + j = 2ⁱ`, `|N| ≤ 2³ⁱ · max |Pₖ| < 2¹⁷¹`;
+     - **the exact sign** of `x(t) − x`, with `c = 3i + E`:
+       - if `c ≥ 0`, the sign of `N − M · 10⁶ · 2ᶜ`. Because `x ≤ 1`, the second term is at most `10⁶ · 2³ⁱ`,
+         below 2¹⁷⁰;
+       - if `−75 ≤ c < 0`, the sign of `N · 2⁻ᶜ − M · 10⁶`, with `|N · 2⁻ᶜ| < 2²⁴⁶` and `M · 10⁶ < 2⁷³`;
+       - if `c < −75`, `M · 10⁶ < 2⁷³ < 2⁻ᶜ⁻²`, so the sign is that of `N` when `N ≠ 0`, and that of `−M` (zero
+         for `x = 0`) when `N = 0`.
 
-     If no step returned: `t = (lo + hi) × 0.5` and the value is `B_y(t)`. Here `B(t)`, with `n = 1.0 − t`, is
-     `((b₀ × v₀ + b₁ × v₁) + b₂ × v₂) + b₃ × v₃` with `b₀ = n × n × n`, `b₁ = 3.0 × (n × n × t)`,
-     `b₂ = 3.0 × (n × t × t)`, `b₃ = t × t × t`, summed left to right;
+       Every value fits a **256-bit signed integer** (four 64-bit limbs); no floating-point operation is involved;
+     - **zero:** the value is `B_y(j / 2ⁱ)`, returned at once; **negative:** `lo = j`; **positive:** `hi = j`;
+     - **after step 50** with no zero: the value is `B_y(t)` at `t = (lo + hi) / 2⁵¹`.
+
+     `t = j / 2ⁱ` with `i ≤ 51` and `0 < j < 2ⁱ` is exact in binary64, so `B_y` is evaluated at exactly the
+     parameter the integers name. `B_y(t)`, with `n = 1.0 − t` (exact), is `((b₀ × y₀ + b₁ × y₁) + b₂ × y₂) +
+     b₃ × y₃`, with `b₀ = n × n × n`, `b₁ = 3.0 × (n × n × t)`, `b₂ = 3.0 × (n × t × t)`, `b₃ = t × t × t`, summed
+     left to right, the y values converted as above;
+     - **why 50:** each step halves the bracket, so 50 steps reach 2⁻⁵⁰, the parameter tolerance §8 requires. The
+       root lies in the final bracket, and its midpoint is within 2⁻⁵¹ of it;
+     - **no rounding bound remains:** the earlier tolerance `e = 2⁻⁴⁹ S` is gone (review r13, finding 2). The
+       decision is exact, and the only floating-point work is `B_y` at the chosen dyadic parameter. An
+       implementation may add a floating filter for speed only if a filter that cannot prove the sign defers to
+       this exact computation, so that the result is always the exact rule's;
+     - **knots and the exact range:** knots are compared in binary64. If `x` lies just outside a segment's exact x
+       range (possible only within one binary64 rounding of a knot), every sign agrees, and the bisection converges
+       to that end and returns its y to within 2⁻⁵¹ in `t`;
    - **the coefficients:** `σ = 1.0` if `α̂ > 0`, `−1.0` if `α̂ < 0`, `0.0` otherwise;
      `C_L = ((libm::cos(α) × libm::cos(β)) × baseLift + (σ × P) × maxPitchLift) + Y × maxYawLift`;
      `L = (C_L × q) × liftMultiplier`; `cl = C_L × liftMultiplier`;
@@ -1164,7 +1190,7 @@ Everything that enters state is an exact integer, or F4's quantised arithmetic, 
 `f64` result is quantised to an integer before it enters state.
 
 **Integer throughout:** the gravity law and sources (§3), the spin phase (§2.1), crossings (§2.5), containment, the hold
-test, the controller and the integrator.
+test, the controller and the integrator, and every bisection step of the curve evaluator (§5.4, 256-bit integers).
 
 **`f64` with `libm`, for the transcendental functions:** `exp`, `ln` (density), `atan2`, `cos` (aero), `sin`, `cos`
 (spin).
@@ -1214,7 +1240,7 @@ deterministic.
 | F5-8 | aerodynamic acceleration: lift and drag each converted by the mass and rounded to µm/s² on their own, the drag clamped against the lattice airflow, then summed exactly and saturated (§5.4's order, steps 6–10) | stage 3, in atmosphere | half away, per term | ≤ 2⁴⁰ per component |
 | F5-9 | the U fields' `f32` bits (§5.2) → ppm | once per asset, at session creation in `uc-rules` | half away, from the exact `f32` value | admitted ranges of §5.3 |
 | F5-10 | density → mg/m³ | stage 2 | half away, once | ≥ 0, ≤ 2⁴⁰ |
-| F5-11 | curve evaluation (52 bisection steps) | stage 3 | none of its own; `f64` inside F5-8 | admitted curves only (§5.3) |
+| F5-11 | curve evaluation: an exact-sign bisection of at most 50 steps in 256-bit integers, then `B_y` in binary64 at the dyadic parameter | stage 3 | the decision none (exact); `B_y` binary64, inside F5-8 | admitted curves only (§5.3); numerator below 2¹⁷¹, every comparison below 2²⁵⁵ |
 | F5-12 | the air's velocity carried down from the body frame (§4.4) | stage 2, per ship link | F4 row 9 | F4's link bounds; refused carry → vacuum |
 
 ## 8. Tests and exit checks
@@ -1439,8 +1465,18 @@ deterministic.
 - **Curve and coefficient admission** (§5.3; review r1, finding 7). Each refused at `Content::new` with the ship's
   name and the curve's path: no points; 7 points; 66 points; a knot repeated in x; knots reversed; a segment with
   `b² = a c + 1` (and `b² = a c` admitted); `a = −1`; an x or y one ppm out of its domain; a coefficient one ppm above
-  10¹⁰; a zero `liftInducedDragReductionFactor`. A single-triple curve evaluates as a constant. Bisection on a
-  segment with crossed handles (the Golem's `yawLift`) matches an exact rational oracle within 2⁻⁵⁰ in `s`.
+  10¹⁰; a zero `liftInducedDragReductionFactor`. A single-triple curve evaluates as a constant.
+- **The exact bisection** (§5.4; review r13, finding 1), each required, on both targets:
+  - **a root at a non-dyadic parameter:** the segment (7/16, −1), (5/8, 0), (1/4, 1), (1, 2) at exactly x = 0.5,
+    with the interior-knot witness's unit pressure, mass, pitch-lift coefficient and multiplier. The root is at
+    t = 1/3; the evaluator returns t = 0.3333333333333335 after 50 steps, `y` ≈ 4.4 × 10⁻¹⁶, and the lift is
+    **0 v-units** (a floating tolerance gave +31);
+  - **the Golem's first `yawLift` segment** (crossed handles; controls at x = 0, 0.195, 0.133, 0.221 as ppm) at
+    exactly x = 0.1875: the returned parameter is within 2⁻⁵¹ of an exact rational oracle's root, inside the 2⁻⁵⁰
+    tolerance (the floating tolerance missed it by 2.12 × 10⁻¹⁵);
+  - **an exact dyadic zero:** the round-12 segment, zero on the first step;
+  - **the integer ranges:** a segment with every control at ±2 × 10⁶ ppm, with `x` at 1, at the smallest
+    subnormal, and at 0, exercising each of the three cases for `c`; the 256-bit computation never overflows.
 - **The hold in air.** The Golem at its SCM target in level flight through Hurston's air holds exactly for 600 ticks,
   with the applied fractions equal to the aero compensation. With drag above its thrust, it slows by exactly the
   excess.
@@ -1736,3 +1772,4 @@ the record schema both ways.
 | 10 | Astra (`out/review/f5-brief-astra10.md`) | 2 (1 P2, 1 P3) | Revised: the binary64 expressions of steps 2–6 written out (conversions by division, the order of the squared-speed sum, the Bézier evaluation, the coefficients and the mass conversion) for F5-8 and the oracle, with the 9 mm/s witness at −40 v-units; the density bound corrected to 352,977.447… kg/m³ and asserted as 352,977,447,066 mg/m³; §4.2's density evaluation in binary64 too |
 | 11 | Astra (`out/review/f5-brief-astra11.md`) | 3 (1 P2, 2 P3) | Revised: the curve evaluator returns a knot's stored y on equality with any knot before choosing a segment, bisecting only strictly between knots, with the three-knot witness (0, not +11); the mass cast's round-to-nearest-even above 2⁵³ stated in §5.4 and §6, with the 2⁵³ + 1 g witness; the pressure-floor fixtures as raw bits and the zero-height and zero-pressure outcomes matching the admission table |
 | 12 | Astra (`out/review/f5-brief-astra12.md`) | 1 (P2) | Revised: the bisection returns `B_y(t)` at once when `B_x(t) − x` is within its stated binary64 rounding bound (exact equality included), and otherwise steps by the certain sign, in §5.3 and §5.4; Astra's segment is a per-step witness expecting 0 v-units on both targets |
+| 13 | Astra (`out/review/f5-brief-astra13.md`) | 2 (1 P2, 1 P3) | Revised: the floating tolerance removed. Every bisection step is decided by the exact sign of `x(t) − x` in 256-bit integers, from the ppm control points, the dyadic parameter and the query's exact bits; an exact zero returns at once, otherwise 50 steps (a 2⁻⁵⁰ bracket, §8's tolerance) and `B_y` at the final dyadic midpoint. The `2⁻⁴⁹ S` bound and its "ulps" explanation removed. The non-dyadic-root witness (lift 0, not +31) and the Golem `yawLift` case at x = 0.1875 required in §8 |
