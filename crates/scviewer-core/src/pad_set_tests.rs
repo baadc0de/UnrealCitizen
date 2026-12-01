@@ -38,15 +38,22 @@ fn tree() -> MountNode {
     node("env", "d/env.socpak", vec![node("a", "d/a.socpak", vec![node("c", "d/c.socpak", vec![])]), node("b", "d/b.socpak", vec![])])
 }
 /// The root's fixed pad at Cry (1, 2, 3) yawed 90° about Cry z; `a` placed at Cry (10, 0, 0) with a fixed pad at its
-/// origin; `b` with an attached pad; `c`'s manifest does not list it under `a` (its placement is not given).
+/// origin; `b` with an attached pad; `c` at `a`'s origin with a fixed pad 1 m up.
 fn archive() -> Mem {
+    archive_with(r#"<C name="d/a.socpak"><ChildObjectContainers><Child name="d/c.socpak" pos="0,0,0" rot="1,0,0,0"/></ChildObjectContainers></C>"#)
+}
+/// As [`archive`], but `a`'s manifest does not list `c` (its placement is not given).
+fn unplaced_archive() -> Mem {
+    archive_with(r#"<C name="d/a.socpak"/>"#)
+}
+fn archive_with(a_manifest: &str) -> Mem {
     let yaw = "0.70710678118654757,0,0,0.70710678118654757";
     Mem::default()
         .manifest(
             "d/env.socpak",
             r#"<C name="d/env.socpak"><ChildObjectContainers><Child name="Data/d/A.socpak" pos="10,0,0" rot="1,0,0,0"/><Child name="d/b.socpak" pos="0,5,0" rot="1,0,0,0"/></ChildObjectContainers></C>"#,
         )
-        .manifest("d/a.socpak", r#"<C name="d/a.socpak"/>"#)
+        .manifest("d/a.socpak", a_manifest)
         .soc(
             "d/env.socpak",
             &format!(r#"<Entities><Entity Name="p" EntityClass="LandingArea" EntityCryGUID="g-root" Pos="1,2,3" Rotate="{yaw}"/><Entity Name="o" EntityClass="Other" EntityCryGUID="x"/></Entities>"#),
@@ -102,14 +109,33 @@ fn the_expected_set_follows_the_writers_walk() {
     let root = pads[0].in_environment().unwrap().unwrap();
     assert_eq!(root.t, [2_000_000, 1_000_000, 3_000_000]);
     assert_eq!(root.q, uc_rules::placement::orientation("0.70710678118654757,0,0,0.70710678118654757").unwrap());
-    // `a` through its Child element (same container across spellings): Cry (10, 0, 0) → pack (0, 10, 0).
+    // `a` through its Child element (same container across spellings): Cry (10, 0, 0) → pack (0, 10, 0); `c` through
+    // `a`'s.
     assert_eq!(pads[1].in_environment().unwrap().unwrap().t, [0, 10_000_000, 0]);
-    // `c`: `a`'s manifest lists no children, so its placement is not given: the pose stays in its mount's frame.
-    assert!(pads[2].mount_pose.is_none() && pads[2].local.unwrap().t == [0, 0, 1_000_000]);
-    assert!(pads[2].line().unwrap().ends_with("pose=mount:0,0,1000000;0,0,0,1073741824"));
+    assert_eq!(pads[2].in_environment().unwrap().unwrap().t, [0, 10_000_000, 1_000_000]);
+    // The line carries the pad's own authored pose in its mount's frame (`local=`, what the Unreal witness composes with
+    // the observed mount) and, where the hierarchy gives it, the mount's placement (`mount=`).
+    assert_eq!(pads[2].line().unwrap(), "interior/2:c g-c 0 local=0,0,1000000;0,0,0,1073741824 mount=0,10000000,0;0,0,0,1073741824");
+    let root = pads[0].line().unwrap();
+    assert!(root.starts_with("interior/0:env g-root 0 local=2000000,1000000,3000000;") && root.ends_with(" mount=0,0,0;0,0,0,1073741824"), "{root}");
     // Attached: no pose.
     assert_eq!(pads[3].line().unwrap(), "interior/3:b g-b 1");
-    assert_eq!(pads[0].line().unwrap().split(' ').nth(3).unwrap().split(':').next(), Some("pose=env"));
+    // Without `c`'s placement: its own pose only.
+    let pads = expected(&unplaced_archive(), &tree()).unwrap();
+    assert!(pads[2].mount_pose.is_none() && pads[2].local.unwrap().t == [0, 0, 1_000_000]);
+    assert_eq!(pads[2].line().unwrap(), "interior/2:c g-c 0 local=0,0,1000000;0,0,0,1073741824");
+}
+
+#[test]
+fn a_pad_on_a_mount_without_a_placement_is_not_witnessed() {
+    // The pack's own frame is no reference (it is what is checked): such a pad fails, wherever that frame is.
+    let pads = expected(&unplaced_archive(), &tree()).unwrap();
+    for frame in [[0., 10., 0.], [0., 10.1, 0.], [5., 5., 5.]] {
+        let mut p = good_pack();
+        p.poses.iter_mut().find(|p| p.id == "interior/2:c" && p.kind == PoseKind::Frame).unwrap().initial = transform(frame, I);
+        let f = check(&pads, &bundle(p));
+        assert!(f.len() == 1 && f[0].contains("interior/2:c/g-c: not witnessed"), "{f:?}");
+    }
 }
 
 #[test]
@@ -178,9 +204,9 @@ fn a_perturbed_fixed_pad_fails() {
     let mut p = good_pack();
     p.poses.iter_mut().find(|p| p.id == "interior/3:b/g-b").unwrap().initial = transform([100.; 3], I);
     assert!(check(&pads, &bundle(p)).is_empty());
-    // A mount without a given placement is composed with the pack's frame: moving that frame moves the expectation.
+    // A pad on a child mount, through the mount's placement the hierarchy gives: shifted 5 cm, it fails.
     let mut p = good_pack();
-    p.poses.iter_mut().find(|p| p.id == "interior/2:c" && p.kind == PoseKind::Frame).unwrap().initial = transform([0., 10.1, 0.], I);
+    p.poses.iter_mut().find(|p| p.id == "interior/2:c/g-c").unwrap().initial.origin[1] += 50;
     let f = check(&pads, &bundle(p));
     assert!(f.iter().any(|m| m.contains("interior/2:c/g-c: position")), "{f:?}");
 }

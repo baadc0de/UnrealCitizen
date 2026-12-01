@@ -6,15 +6,18 @@
 //! names `ParentEntityCryGUID` and `AttachmentTarget` (it rides a platform helper; its pose is F7's, so it is checked
 //! structurally only). For a **fixed** pad the authored pose is computed here independently of the writer: the entity's
 //! `Pos` / `Rotate` text, parsed exactly (`uc_rules::placement`: decimal micrometres, then the basis `K`), in its mount's
-//! frame, and composed with the mount's own placement where the hierarchy gives it (the root mount is the environment's
-//! own frame; a child mount's `Child` element in its parent's manifest when the parent's top-level children are exactly
-//! the hierarchy's children, in order).
+//! frame (printed as `local=`), and composed with the mount's own placement where the hierarchy gives it (the root
+//! mount is the environment's own frame; a child mount's `Child` element in its parent's manifest when the parent's
+//! top-level children are exactly the hierarchy's children, in order; printed as `mount=`).
 //!
 //! **Check** ([`check`], archive-free): the environment pack carries exactly one `Pad` pose `<mount>/<guid>` per
 //! expected pair and no other `Pad` pose; each fixed pad's pack pose agrees with its authored pose within 2 cm in
 //! position, 0.1° in full orientation, and 2 cm at each of the three unit-axis endpoints (origin plus 1 m along each
 //! pack basis column, so a scaled column shows). A fixed pad on a mount whose placement the hierarchy does not give is
-//! composed with the pack's own `Frame` pose for that mount (only the pad's own pose is then independent).
+//! **not witnessed**, a failure: the pack's own `Frame` pose for that mount is what is checked, never a reference.
+//! This check compares in pack coordinates; the observed witness (the pad's own pose, `local=`, composed with the
+//! environment actor or the imported sub-container in the saved level) is the Unreal side's
+//! (`UnrealCitizen.Prepare.Witnesses`).
 use crate::world_pack::same_container;
 use anyhow::{Context, Result, ensure};
 use uc_pack::{Bundle, Kind, PoseKind, Transform};
@@ -59,19 +62,22 @@ impl AuthoredPad {
     pub fn in_environment(&self) -> Option<Result<Rigid>> {
         Some(self.mount_pose?.then(self.local?).map_err(anyhow::Error::msg))
     }
-    /// One output line: `<mount> <guid> <attached 0|1>`, and for a fixed pad its authored pose as
-    /// `pose=env:<tx>,<ty>,<tz>;<qx>,<qy>,<qz>,<qw>` (environment frame) or `pose=mount:…` (the mount's frame; the
-    /// hierarchy does not give the mount's placement). Translations in pack micrometres, quaternions F4's (2³⁰).
+    /// One output line: `<mount> <guid> <attached 0|1>`, and for a fixed pad its own authored pose in its mount's frame,
+    /// `local=<tx>,<ty>,<tz>;<qx>,<qy>,<qz>,<qw>` (what a witness composes with the **observed** mount), then the
+    /// mount's placement in the environment where the hierarchy gives it, `mount=…` (the same form). Translations in
+    /// pack micrometres (pack basis), quaternions F4's (2³⁰).
     pub fn line(&self) -> Result<String> {
         let head = format!("{} {} {}", self.mount, self.guid, u8::from(self.attached));
         let Some(local) = self.local else { return Ok(head) };
-        let (frame, r) = match self.in_environment() {
-            Some(r) => ("env", r?),
-            None => ("mount", local),
+        let form = |r: &Rigid| {
+            let [x, y, z] = r.t;
+            let [qx, qy, qz, qw] = r.q.0;
+            format!("{x},{y},{z};{qx},{qy},{qz},{qw}")
         };
-        let [x, y, z] = r.t;
-        let [qx, qy, qz, qw] = r.q.0;
-        Ok(format!("{head} pose={frame}:{x},{y},{z};{qx},{qy},{qz},{qw}"))
+        Ok(match &self.mount_pose {
+            Some(m) => format!("{head} local={} mount={}", form(&local), form(m)),
+            None => format!("{head} local={}", form(&local)),
+        })
     }
 }
 
@@ -158,10 +164,6 @@ impl Affine {
     fn point(&self, p: [f64; 3]) -> [f64; 3] {
         std::array::from_fn(|i| self.origin[i] + (0..3).map(|j| self.axes[j][i] * p[j]).sum::<f64>())
     }
-    fn then(&self, o: &Affine) -> Affine {
-        let lin = |v: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| (0..3).map(|j| self.axes[j][i] * v[j]).sum()) };
-        Affine { origin: self.point(o.origin), axes: o.axes.map(lin) }
-    }
 }
 fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
@@ -220,7 +222,9 @@ pub fn check(pads: &[AuthoredPad], pack: &Bundle) -> Vec<String> {
             failures.push(format!("pad {id}: {} Pad poses in the pack, expected exactly one", found.len()));
             continue;
         };
-        let Some(local) = pad.local else { continue }; // attached: structural only (F7's pose)
+        if pad.local.is_none() {
+            continue; // attached: structural only (F7's pose)
+        }
         let authored = match pad.in_environment() {
             Some(Ok(r)) => Affine::rigid(&r),
             Some(Err(e)) => {
@@ -228,13 +232,12 @@ pub fn check(pads: &[AuthoredPad], pack: &Bundle) -> Vec<String> {
                 continue;
             }
             None => {
-                // The mount's placement from the pack's own frame pose (the hierarchy does not give it).
-                let frames: Vec<_> = contact.poses.iter().filter(|p| p.kind == PoseKind::Frame && p.id == pad.mount).collect();
-                let [frame] = frames.as_slice() else {
-                    failures.push(format!("pad {id}: {} Frame poses {} in the pack, expected one", frames.len(), pad.mount));
-                    continue;
-                };
-                Affine::pack(&frame.initial).then(&Affine::rigid(&local))
+                // The pack's own frame for that mount is what is being checked, never a reference.
+                failures.push(format!(
+                    "pad {id}: not witnessed: the hierarchy does not give the placement of its mount {} (the pack's own frame is no reference)",
+                    pad.mount
+                ));
+                continue;
             }
         };
         failures.extend(compare_affine(&id, &Affine::pack(&pose.initial), &authored));

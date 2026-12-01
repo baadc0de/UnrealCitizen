@@ -7,7 +7,8 @@
 //! - every pack file exists, decodes, and its digest (the BLAKE3 trailer) is the recorded one;
 //! - each input's exact contents: an environment pack is one `environment` section named by the route's environment
 //!   id (without a world, the definition's source); a vehicle pack is exactly its `vehicle` and `flight` sections
-//!   under the bare class name; the world pack is exactly one `world` section (and, from PR 2, the selected terrain);
+//!   under the bare class name; the world pack is exactly one `world` section whose id is the route's `name` (given by
+//!   the caller from the route file, `--route-name`), and, from PR 2, the selected terrain;
 //! - the bundle is exactly the concatenation of its inputs' sections in `inputs` order, and passes `check_bundle`;
 //! - each placement against the bundle's world section and environment sections.
 use crate::sim_pack::uc_pack::{self, Body, Bundle, Kind, PoseKind, Section};
@@ -89,19 +90,25 @@ fn load(content: &Path, rel: &str, recorded: &str, what: &str) -> Result<Loaded>
     Ok(Loaded { bundle })
 }
 
-/// Run every check; one line per failure, in a stable order. An empty list is a pass.
-pub fn verify(scenario: &str, record: &Record, content: &Path) -> Vec<String> {
+/// Run every check; one line per failure, in a stable order. An empty list is a pass. `route_name` is the `name` of the
+/// route file the definition's `world` names, as the caller read it (`--route-name`): required exactly when the record
+/// has a world, whose section id must equal it.
+pub fn verify(scenario: &str, route_name: Option<&str>, record: &Record, content: &Path) -> Vec<String> {
     let mut failures = Vec::new();
-    if let Err(e) = verify_inner(scenario, record, content, &mut failures) {
+    if let Err(e) = verify_inner(scenario, route_name, record, content, &mut failures) {
         failures.push(format!("{e:#}"));
     }
     failures
 }
 
-fn verify_inner(scenario: &str, r: &Record, content: &Path, failures: &mut Vec<String>) -> Result<()> {
+fn verify_inner(scenario: &str, route_name: Option<&str>, r: &Record, content: &Path, failures: &mut Vec<String>) -> Result<()> {
     ensure!(r.format == FORMAT, "record format {} is not {FORMAT}", r.format);
     ensure!(r.scenario == scenario, "the record is scenario {:?}, not the requested {scenario:?}", r.scenario);
-
+    match (&r.world, route_name) {
+        (Some(_), None) => failures.push("the record has a world, but no route name was given (--route-name)".into()),
+        (None, Some(name)) => failures.push(format!("a route name ({name:?}) was given, but the record has no world")),
+        _ => {}
+    }
 
     // ---- Paths fixed by place ----
     for (i, e) in r.environments.iter().enumerate() {
@@ -151,6 +158,11 @@ fn verify_inner(scenario: &str, r: &Record, content: &Path, failures: &mut Vec<S
             );
             // PR 1 records carry no terrain mesh, so their world pack carries no terrain section.
             ensure!(terrains == 0, "world pack: {terrains} terrain sections, but the record has no terrain mesh");
+            // The route's world section, identified by the route's `name` (§4), compared exactly.
+            let name = route_name.unwrap_or_default();
+            if worlds[0].id != name {
+                failures.push(format!("world pack: the world section is {:?}, the route's name is {name:?}", worlds[0].id));
+            }
             match &worlds[0].body {
                 Body::World(w) => Some(w.clone()),
                 _ => unreachable!(),

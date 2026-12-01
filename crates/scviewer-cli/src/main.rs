@@ -97,8 +97,10 @@ enum Command {
         out: PathBuf,
     },
     /// An environment's authored pads (WP-F10 §6 step 7): every LandingArea in every SOC of every mount of the
-    /// socpak's own hierarchy, one line `<mount> <guid> <attached 0|1> [pose=env|mount:<t_um>;<quat>]`; with
-    /// `--pack`, the environment pack checked against them (`FAIL` lines, exit 1). Last line `archive=<build>`.
+    /// socpak's own hierarchy, one line `<mount> <guid> <attached 0|1> [local=<t_um>;<quat> [mount=<t_um>;<quat>]]`
+    /// (a fixed pad's own pose in its mount's frame, and the mount's placement where the hierarchy gives it); with
+    /// `--pack`, the environment pack checked against them (`FAIL` lines, exit 1; a fixed pad whose mount placement is
+    /// not given is not witnessed, a failure). Last line `pads=<n> archive=<build>`.
     PadSet {
         socpak: String,
         /// The environment pack to check (exactly one Pad pose per authored pad, fixed pads at their authored pose).
@@ -116,6 +118,10 @@ enum Command {
         /// The game's `Content/` directory pack paths are relative to (default: the record's grandparent).
         #[arg(long)]
         content: Option<PathBuf>,
+        /// The `name` of the route file the definition's `world` names (the caller reads it from that file): required
+        /// for a record with a world, whose section id must equal it exactly.
+        #[arg(long)]
+        route_name: Option<String>,
     },
     /// Print one part of a pack as JSON, archive-free (WP-F10's acceptance witnesses read it): `world`, the world
     /// section as decoded; `pads`, the environment section's id and its `Pad` poses (id, initial transform: origin in
@@ -271,7 +277,7 @@ pub(crate) fn main() -> Result<()> {
         println!("{}", serde_json::to_string(&value)?);
         return Ok(());
     }
-    if let Command::ScenarioVerify { scenario, record, content } = &cli.command {
+    if let Command::ScenarioVerify { scenario, record, content, route_name } = &cli.command {
         // No archive: the record and the packs it names.
         let text = std::fs::read_to_string(record).with_context(|| format!("reading {}", record.display()))?;
         let parsed: scviewer_core::scenario_verify::Record =
@@ -284,7 +290,7 @@ pub(crate) fn main() -> Result<()> {
                 .map(std::path::Path::to_path_buf)
                 .context("the record has no Content/ grandparent; pass --content")?,
         };
-        let failures = scviewer_core::scenario_verify::verify(scenario, &parsed, &content);
+        let failures = scviewer_core::scenario_verify::verify(scenario, route_name.as_deref(), &parsed, &content);
         for f in &failures {
             println!("FAIL {f}");
         }

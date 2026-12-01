@@ -38,8 +38,12 @@ impl Case {
         self.dir.join("Content")
     }
     fn verify(&self, scenario: &str) -> Vec<String> {
+        self.verify_route(scenario, Some("route"))
+    }
+    /// With the expected route name as the caller reads it from the route file (`--route-name`).
+    fn verify_route(&self, scenario: &str, route_name: Option<&str>) -> Vec<String> {
         let record: Record = serde_json::from_value(self.record.clone()).unwrap();
-        verify(scenario, &record, &self.content())
+        verify(scenario, route_name, &record, &self.content())
     }
 }
 impl Drop for Case {
@@ -105,6 +109,43 @@ fn identity_and_paths_are_bound_to_the_requested_scenario() {
     let mut c = case("bundle-world");
     c.record["world"] = serde_json::Value::Null;
     refused(&c, "a", "exactly when it has a world");
+}
+
+#[test]
+fn the_world_section_is_the_routes_by_name() {
+    // A world pack whose section was renamed, rebuilt with the bundle and every digest recorded consistently: only the
+    // name binding can refuse it (WP-F10 §4: the world section's id is the route's `name`).
+    let mut c = case("renamed");
+    let world = Bundle::single("renamed", Body::World(fixture("world.json")));
+    let dw = write(&c.content(), "SCPacks/a/world.ucpack", &world);
+    let station = Bundle::single("env/station.socpak", Body::Environment(fixture("platform.json")));
+    let hangar = Bundle::single("env/hangar.socpak", Body::Environment(hangar()));
+    let ship = Bundle {
+        sections: vec![
+            section("ship", Body::Vehicle(fixture("vehicle.json"))),
+            section("ship", Body::Flight(fixture("flight.json"))),
+        ],
+    };
+    let db = write(&c.content(), "SCPacks/a/bundle.ucpack", &Bundle::merge([world, station, hangar, ship]).unwrap());
+    c.record["world"]["pack_digest"] = dw.clone().into();
+    c.record["bundle"]["digest"] = db.into();
+    c.record["bundle"]["inputs"][0] = dw.into();
+    refused(&c, "a", "the world section is \"renamed\", the route's name is \"route\"");
+    // The same pack passes only against a route of that name (the comparison is exact).
+    assert_eq!(c.verify_route("a", Some("renamed")), Vec::<String>::new());
+    let c = case("route-case");
+    let f = c.verify_route("a", Some("Route"));
+    assert!(f.iter().any(|l| l.contains("the route's name is \"Route\"")), "{f:#?}");
+    // A record with a world needs the route's name; one without a world takes none.
+    let c = case("no-name");
+    let f = c.verify_route("a", None);
+    assert!(f.iter().any(|l| l.contains("no route name was given")), "{f:#?}");
+    let mut c = case("no-world");
+    c.record["world"] = serde_json::Value::Null;
+    c.record["bundle"] = serde_json::Value::Null;
+    c.record["placements"] = serde_json::json!([]);
+    let f = c.verify_route("a", Some("route"));
+    assert!(f.iter().any(|l| l.contains("has no world")), "{f:#?}");
 }
 
 #[test]
