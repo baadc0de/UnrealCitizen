@@ -32,18 +32,28 @@ bool ReadPresentation(const FString& Level, FVector& OutTranslationCm, FString& 
 /** The pack writer: -SimPackCli=<exe> when given, else the repository's scviewer built once (`cargo build -p
  *  scviewer-cli`, CARGO_TARGET_DIR=<root>/target) and that executable. */
 bool ResolveWriter(const FString& Params, FString& OutExe, FString& Error);
-/** Run the writer with Args from the repository root; Out is its standard output. False with Error on a non-zero exit. */
-bool RunWriter(const FString& Exe, const FString& Args, FString& Out, double& OutSeconds, FString& Error);
+/** Run the writer with Args from the repository root (stdin from NUL); Out is its standard output. Logs the child's wall time
+ *  and its own peak working set (SC_PREPARE_CHILD; OutPeakMb). False with Error on a non-zero exit. */
+bool RunWriter(const FString& Exe, const FString& Args, FString& Out, double& OutSeconds, FString& Error, double* OutPeakMb = nullptr);
 /** The value of `<Key>=` among a line's space-separated tokens (empty: none). */
 FString Token(const FString& Line, const FString& Key);
 /** The last non-empty line of a child's output. */
 FString LastLine(const FString& Out);
 
+/** Resolves a vehicle class's "skin" selector (an index or a name substring, USCViewerSubsystem::ResolvePaint) to its paint
+ *  key (FUCPrepared::PaintKey; empty: the default paint) against the paints the class's package lists, as prep does. */
+using FPaintResolver = TFunctionRef<bool(const FString& Class, const FString& Skin, FString& OutKey, FString& Error)>;
+/** The deep paint check (§3 "vehicles"): the scenario vehicle's entry (vehicles[0]) carries the key its skin resolves to
+ *  now (Resolve is asked only for a non-default skin; the other entries' default paint is the shallow check's). A coordinated
+ *  substitution of another valid paint (key, level, alias, digest and traversal path changed together) passes the shallow
+ *  check and is refused here. Empty: none. */
+FString PaintProblem(const FUCPrepared& Record, const FUCScenario& Source, FPaintResolver Resolve);
+
 /** Problem(Deep) (§4): the shallow check against the source definition, then the resolved archive build equal to
- *  provenance.archive and to every stamped package's build (levels, traversal clips, music waves), every level digest
- *  recomputed, each environment's recorded presentation equal to its saved level's, with "world" the route file's
- *  BLAKE3 and CheckWorld, and last `scviewer scenario-verify --scenario <id> --record <RecordFile>` with Writer (its FAIL
- *  lines in the answer). Empty: none. */
+ *  provenance.archive and to every stamped package's build (levels, traversal clips, music waves), the paint key
+ *  (PaintProblem), every level digest recomputed, each environment's recorded presentation equal to its saved level's,
+ *  with "world" the route file's BLAKE3 and CheckWorld, and last `scviewer scenario-verify --scenario <id> --record
+ *  <RecordFile>` with Writer (its FAIL lines in the answer). Empty: none. */
 FString Problem(const FUCPrepared& Record, const FUCScenario& Source, const FString& RecordFile, const FString& ArchiveBuild,
-                const FString& Writer);
+                const FString& Writer, FPaintResolver ResolvePaint);
 } // namespace SCPrepareDeep

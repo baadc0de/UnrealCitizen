@@ -251,8 +251,8 @@ public:
         IFileManager::Get().Delete(*Temp, false, true, true);
         const FString Full = bArchive ? FString::Printf(TEXT("--p4k \"%s\" %s"), *ArchivePath, *Args) : Args;
         FString Out;
-        double Seconds = 0;
-        if (!SCPrepareDeep::RunWriter(Writer, Full, Out, Seconds, Error)) return false;
+        double Seconds = 0, PeakMb = 0;
+        if (!SCPrepareDeep::RunWriter(Writer, Full, Out, Seconds, Error, &PeakMb)) return false;
         // "<path> <bytes> bytes <digest> sections=<n> [archive=<build>] [route=<blake3>]" (scviewer-cli).
         OutLast = SCPrepareDeep::LastLine(Out);
         FString Left, Right, Printed;
@@ -273,8 +273,8 @@ public:
             Error = FString::Printf(TEXT("scviewer %s: the writer printed %s, the file holds %s"), *Args, *Printed, *OutDigest);
             return false;
         }
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE pack %s bytes=%lld digest=%s seconds=%.1f peak_editor_mb=%.0f"), *Temp, IFileManager::Get().FileSize(*Temp),
-               *OutDigest, Seconds, FPlatformMemory::GetStats().PeakUsedPhysical / 1048576.0);
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE pack %s bytes=%lld digest=%s seconds=%.1f peak_child_mb=%.0f peak_editor_mb=%.0f"), *Temp,
+               IFileManager::Get().FileSize(*Temp), *OutDigest, Seconds, PeakMb, FPlatformMemory::GetStats().PeakUsedPhysical / 1048576.0);
         return true;
     }
 
@@ -338,34 +338,58 @@ public:
 
     /** A vehicle class's level with a paint (Skin, as the scenario's "skin" reads; the variant names it); Level and its
      *  paint key are decided once the package lists its paints. Kept when prepared from the resolved build. */
-    bool PrepareVehicle(const FString& Class, const FString& Skin, FString& Level, FString& OutPaintKey, FString& Error)
+    /** A vehicle class's package and the paint a skin names in it (INDEX_NONE: the default), as the import reads its
+     *  paints (FSCPackageReader leaves out a variant whose files are unavailable): a skin names the same paint here as
+     *  -SCSkin does on the imported vehicle. */
+    bool ReadPaint(const FString& Class, const FString& Skin, TSharedPtr<FSCTarPackageSource>& OutSource, FString& OutScene,
+                   TArray<FSCPaintVariant>& OutPaints, int32& OutPaint, FString& Error)
     {
-        const TSharedPtr<FSCTarPackageSource> Source = Export(false, Class, Error);
-        if (!Source) return false;
-        const FString Scene = FSCPlayerKit::FindRootScene(*Source);
-        if (Scene.IsEmpty())
+        OutSource = Export(false, Class, Error);
+        if (!OutSource) return false;
+        OutScene = FSCPlayerKit::FindRootScene(*OutSource);
+        if (OutScene.IsEmpty())
         {
             Error = Class + TEXT(": no single root scene.json in the export");
             return false;
         }
-        // The paints as the import reads them (FSCPackageReader leaves out a variant whose files are unavailable): a skin
-        // names the same paint here as -SCSkin does on the imported vehicle.
         FSCSceneManifest Manifest;
-        if (!FSCPackageReader::Read(*Source, Manifest, Error, Scene))
+        if (!FSCPackageReader::Read(*OutSource, Manifest, Error, OutScene))
         {
             Error = Class + TEXT(": ") + Error;
             return false;
         }
-        const TArray<FSCPaintVariant>& Paints = Manifest.Paints;
-        int32 Paint = INDEX_NONE;
-        if (!USCViewerSubsystem::ResolvePaint(Paints, Skin, Paint))
+        OutPaints = Manifest.Paints;
+        OutPaint = INDEX_NONE;
+        if (!USCViewerSubsystem::ResolvePaint(OutPaints, Skin, OutPaint))
         {
             TArray<FString> Names;
-            for (const FSCPaintVariant& P : Paints) Names.Add(FString::Printf(TEXT("%s (%s)"), *P.Label(), *P.PaletteId));
+            for (const FSCPaintVariant& P : OutPaints) Names.Add(FString::Printf(TEXT("%s (%s)"), *P.Label(), *P.PaletteId));
             Error = FString::Printf(TEXT("%s has no paint \"%s\"; its paints: %s"), *Class, *Skin,
                                     Names.IsEmpty() ? TEXT("none") : *FString::Join(Names, TEXT(", ")));
             return false;
         }
+        return true;
+    }
+    /** The deep check's paint resolver (SCPrepareDeep::FPaintResolver): the key a skin resolves to in the class's package
+     *  now. */
+    bool ResolvePaintKey(const FString& Class, const FString& Skin, FString& OutKey, FString& Error)
+    {
+        TSharedPtr<FSCTarPackageSource> Source;
+        FString Scene;
+        TArray<FSCPaintVariant> Paints;
+        int32 Paint = INDEX_NONE;
+        if (!ReadPaint(Class, Skin, Source, Scene, Paints, Paint, Error)) return false;
+        OutKey = Paint == INDEX_NONE ? FString() : FUCPrepared::PaintKey(Paints[Paint]);
+        return true;
+    }
+
+    bool PrepareVehicle(const FString& Class, const FString& Skin, FString& Level, FString& OutPaintKey, FString& Error)
+    {
+        TSharedPtr<FSCTarPackageSource> Source;
+        FString Scene;
+        TArray<FSCPaintVariant> Paints;
+        int32 Paint = INDEX_NONE;
+        if (!ReadPaint(Class, Skin, Source, Scene, Paints, Paint, Error)) return false;
         // The paint's key and the level derived from class and key alone (shallow verification derives it the same way).
         OutPaintKey = Paint == INDEX_NONE ? FString() : FUCPrepared::PaintKey(Paints[Paint]);
         Level = FUCPrepared::VehicleLevelPath(Class, OutPaintKey);
@@ -896,6 +920,10 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE archive=%s build=%s writer=%s"), *Prepare.ArchivePath, *Prepare.ArchiveBuild, *Prepare.Writer);
         return true;
     };
+    // The deep check resolves the scenario vehicle's skin against its package again (SCPrepareDeep::PaintProblem).
+    auto PaintResolver = [&Prepare](const FString& Class, const FString& Skin, FString& Key, FString& Why) {
+        return Prepare.ResolvePaintKey(Class, Skin, Key, Why);
+    };
     // -Check: whether the prepared record runs and is current, deeply (WP-F10 §4: levels, stamps, presentation, the route
     // and, in Rust, the packs); the packaging asks it (WP-O1-4b-3c).
     if (FParse::Param(*Params, TEXT("Check")))
@@ -904,7 +932,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         FString Why;
         if (!FUCPrepared::Load(Id, Prepared, Why)) Why += TEXT(": run ") + FUCPrepared::PrepareCommand(Id);
         else if (!Resolve(Why)) Why = TEXT("cannot check deeply: ") + Why;
-        else Why = SCPrepareDeep::Problem(Prepared, Scenario, FUCPrepared::File(Id), Prepare.ArchiveBuild, Prepare.Writer);
+        else Why = SCPrepareDeep::Problem(Prepared, Scenario, FUCPrepared::File(Id), Prepare.ArchiveBuild, Prepare.Writer, PaintResolver);
         if (!Why.IsEmpty())
         {
             UE_LOG(LogSCPrepare, Error, TEXT("SC_PREPARE_CHECK scenario=%s stale: %s"), *Id, *Why);
@@ -955,7 +983,16 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         E.Level = USCViewerSubsystem::EnvironmentLevelPath(E.Source);
         E.Pack = FUCPrepared::EnvironmentPackPath(Id, I);
         E.Rigs = TEXT("open"); // PrepareEnvironment's presentation state
-        if (!Prepare.Kept(E.Level) && !Prepare.PrepareEnvironment(E.Source, E.Level, Error)) return Failed(Id, Error);
+        if (!Prepare.Kept(E.Level))
+        {
+            if (!Prepare.PrepareEnvironment(E.Source, E.Level, Error)) return Failed(Id, Error);
+            // The saved level is not held while the next one imports (WP-F10 §6 "Resources"): an empty editor world in its
+            // place, then a full collection.
+            GEditor->NewMap(/*bIsPartitionedWorld*/ false);
+            CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
+            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE environments[%d] saved and unloaded used_editor_mb=%.0f peak_editor_mb=%.0f"), I,
+                   FPlatformMemory::GetStats().UsedPhysical / 1048576.0, FPlatformMemory::GetStats().PeakUsedPhysical / 1048576.0);
+        }
         Record.Environments.Add(E);
     }
     Record.EnvironmentLevel = Record.Environments.IsValidIndex(Scenario.StartEnvironment) ? Record.Environments[Scenario.StartEnvironment].Level : FString();
@@ -1158,7 +1195,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     const FString Final = FUCPrepared::File(Id), Candidate = Final + TEXT(".candidate");
     if (!FFileHelper::SaveStringToFile(Record.ToJson(), *Candidate, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
         return Failed(Id, TEXT("cannot write ") + Candidate);
-    if (const FString Why = SCPrepareDeep::Problem(Record, Scenario, Candidate, Prepare.ArchiveBuild, Prepare.Writer); !Why.IsEmpty())
+    if (const FString Why = SCPrepareDeep::Problem(Record, Scenario, Candidate, Prepare.ArchiveBuild, Prepare.Writer, PaintResolver); !Why.IsEmpty())
         return Failed(Id, TEXT("the candidate record ") + Candidate + TEXT(" fails its deep check: ") + Why);
     if (!IFileManager::Get().Move(*Final, *Candidate, true, true)) return Failed(Id, FString::Printf(TEXT("cannot move %s to %s"), *Candidate, *Final));
     Step(TEXT("deep check"));

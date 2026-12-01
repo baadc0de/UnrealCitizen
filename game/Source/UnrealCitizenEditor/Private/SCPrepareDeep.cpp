@@ -15,6 +15,11 @@
 #include "Misc/PackageName.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#if PLATFORM_WINDOWS
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <psapi.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCPrepareDeep, Log, All);
 
@@ -243,17 +248,100 @@ bool SCPrepareDeep::ResolveWriter(const FString& Params, FString& OutExe, FStrin
     return true;
 }
 
-bool SCPrepareDeep::RunWriter(const FString& Exe, const FString& Args, FString& Out, double& OutSeconds, FString& Error)
+namespace
+{
+/** Runs Exe with Args in Directory, stdin from NUL, stdout and stderr captured apart, and reports the child's own peak
+ *  working set (§6 "Resources": the child itself, not a shell around it). False when it could not start. */
+bool RunChild(const FString& Exe, const FString& Args, const FString& Directory, FString& Out, FString& Err, int32& Code, uint64& PeakBytes)
+{
+    Out.Reset();
+    Err.Reset();
+    Code = -1;
+    PeakBytes = 0;
+#if PLATFORM_WINDOWS
+    SECURITY_ATTRIBUTES Inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, 1};
+    HANDLE OutRead = nullptr, OutWrite = nullptr, ErrRead = nullptr, ErrWrite = nullptr;
+    if (!::CreatePipe(&OutRead, &OutWrite, &Inherit, 0)) return false;
+    if (!::CreatePipe(&ErrRead, &ErrWrite, &Inherit, 0))
+    {
+        ::CloseHandle(OutRead);
+        ::CloseHandle(OutWrite);
+        return false;
+    }
+    ::SetHandleInformation(OutRead, HANDLE_FLAG_INHERIT, 0);
+    ::SetHandleInformation(ErrRead, HANDLE_FLAG_INHERIT, 0);
+    HANDLE Nul = ::CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &Inherit, OPEN_EXISTING, 0, nullptr);
+    STARTUPINFOW Startup{};
+    Startup.cb = sizeof(Startup);
+    Startup.dwFlags = STARTF_USESTDHANDLES;
+    Startup.hStdInput = Nul;
+    Startup.hStdOutput = OutWrite;
+    Startup.hStdError = ErrWrite;
+    PROCESS_INFORMATION Process{};
+    FString CommandLine = FString::Printf(TEXT("\"%s\" %s"), *Exe, *Args);
+    TArray<TCHAR> Mutable(*CommandLine, CommandLine.Len() + 1);
+    const BOOL bStarted = ::CreateProcessW(nullptr, Mutable.GetData(), nullptr, nullptr, 1, CREATE_NO_WINDOW, nullptr, *Directory, &Startup, &Process);
+    ::CloseHandle(OutWrite);
+    ::CloseHandle(ErrWrite);
+    if (Nul != INVALID_HANDLE_VALUE) ::CloseHandle(Nul);
+    if (!bStarted)
+    {
+        ::CloseHandle(OutRead);
+        ::CloseHandle(ErrRead);
+        return false;
+    }
+    TArray<uint8> OutBytes, ErrBytes;
+    // Both pipes drained while the child runs (a full pipe would stall it), then to their ends.
+    auto Drain = [](HANDLE Pipe, TArray<uint8>& Into) {
+        DWORD Available = 0;
+        while (::PeekNamedPipe(Pipe, nullptr, 0, nullptr, &Available, nullptr) && Available > 0)
+        {
+            uint8 Chunk[65536];
+            DWORD Read = 0;
+            if (!::ReadFile(Pipe, Chunk, FMath::Min<DWORD>(Available, sizeof(Chunk)), &Read, nullptr) || Read == 0) break;
+            Into.Append(Chunk, Read);
+        }
+    };
+    for (bool bDone = false; !bDone;)
+    {
+        bDone = ::WaitForSingleObject(Process.hProcess, 20) == WAIT_OBJECT_0;
+        Drain(OutRead, OutBytes);
+        Drain(ErrRead, ErrBytes);
+    }
+    DWORD Exit = 0;
+    ::GetExitCodeProcess(Process.hProcess, &Exit);
+    Code = int32(Exit);
+    PROCESS_MEMORY_COUNTERS Memory{};
+    if (::GetProcessMemoryInfo(Process.hProcess, &Memory, sizeof(Memory))) PeakBytes = Memory.PeakWorkingSetSize;
+    ::CloseHandle(Process.hThread);
+    ::CloseHandle(Process.hProcess);
+    ::CloseHandle(OutRead);
+    ::CloseHandle(ErrRead);
+    auto Text = [](const TArray<uint8>& Bytes) {
+        const FUTF8ToTCHAR Converted(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), Bytes.Num());
+        return FString::ConstructFromPtrSize(Converted.Get(), Converted.Length());
+    };
+    Out = Text(OutBytes);
+    Err = Text(ErrBytes);
+    return true;
+#else
+    return FPlatformProcess::ExecProcess(*Exe, *Args, &Code, &Out, &Err, *Directory);
+#endif
+}
+} // namespace
+
+bool SCPrepareDeep::RunWriter(const FString& Exe, const FString& Args, FString& Out, double& OutSeconds, FString& Error, double* OutPeakMb)
 {
     const double Start = FPlatformTime::Seconds();
-    const FString Shell = FPlatformMisc::GetEnvironmentVariable(TEXT("ComSpec"));
-    const FString Command = FString::Printf(TEXT("/d /s /c \"\"%s\" %s <NUL\""), *Exe, *Args);
     int32 Code = -1;
+    uint64 Peak = 0;
     FString Err;
-    Out.Reset();
     UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE writer %s"), *Args);
-    const bool bRan = FPlatformProcess::ExecProcess(Shell.IsEmpty() ? TEXT("cmd.exe") : *Shell, *Command, &Code, &Out, &Err, *RepositoryRoot());
+    const bool bRan = RunChild(Exe, Args, RepositoryRoot(), Out, Err, Code, Peak);
     OutSeconds = FPlatformTime::Seconds() - Start;
+    if (OutPeakMb) *OutPeakMb = double(Peak) / 1048576.0;
+    // Every child's wall time and peak working set (WP-F10 §6 "Resources").
+    UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE_CHILD %s seconds=%.1f peak_child_mb=%.0f exit=%d"), *Args.Left(160), OutSeconds, double(Peak) / 1048576.0, Code);
     if (!bRan || Code != 0)
     {
         Error = FString::Printf(TEXT("scviewer %s exited with %d: %s %s"), *Args.Left(200), Code, *Out.TrimStartAndEnd().Right(1500), *Err.TrimStartAndEnd().Right(1500));
@@ -281,8 +369,21 @@ FString SCPrepareDeep::LastLine(const FString& Out)
     return FString();
 }
 
+FString SCPrepareDeep::PaintProblem(const FUCPrepared& Record, const FUCScenario& Source, FPaintResolver Resolve)
+{
+    if (Record.Vehicles.IsEmpty() || Source.HasDefaultSkin()) return FString();
+    const FUCPrepared::FVehicleEntry& V = Record.Vehicles[0];
+    FString Key, Error;
+    if (!Resolve(V.Record, Source.Skin, Key, Error))
+        return FString::Printf(TEXT("scenario %s: the skin \"%s\" of %s does not resolve: %s"), *Record.Scenario, *Source.Skin, *V.Record, *Error);
+    if (!Key.Equals(V.PaintKey, ESearchCase::CaseSensitive))
+        return FString::Printf(TEXT("scenario %s: vehicles[0] (%s) records the paint key \"%s\", its skin \"%s\" resolves to \"%s\": run %s"), *Record.Scenario,
+                               *V.Record, *V.PaintKey, *Source.Skin, *Key, *FUCPrepared::PrepareCommand(Record.Scenario));
+    return FString();
+}
+
 FString SCPrepareDeep::Problem(const FUCPrepared& Record, const FUCScenario& Source, const FString& RecordFile, const FString& ArchiveBuild,
-                               const FString& Writer)
+                               const FString& Writer, FPaintResolver ResolvePaint)
 {
     const FString Fix = TEXT(": run ") + FUCPrepared::PrepareCommand(Record.Scenario);
     // The shallow check first, against the definition and cargo setup on disk (their copies equal the sources).
@@ -299,6 +400,8 @@ FString SCPrepareDeep::Problem(const FUCPrepared& Record, const FUCScenario& Sou
         if (const FString Build = FUCPrepared::LevelBuild(Package); Build != ArchiveBuild)
             return FString::Printf(TEXT("scenario %s: %s was prepared from archive build %s, not %s%s"), *Record.Scenario, *Package,
                                    Build.IsEmpty() ? TEXT("(none)") : *Build, *ArchiveBuild, *Fix);
+    // The paint the skin resolves to now (the shallow check binds level and key, not key and skin).
+    if (FString Why = PaintProblem(Record, Source, ResolvePaint); !Why.IsEmpty()) return Why;
     // Each level as saved.
     for (const FString& Level : Record.NamedLevels())
     {
