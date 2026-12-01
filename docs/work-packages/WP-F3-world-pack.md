@@ -667,6 +667,26 @@ every stated guarantee.
 - **Frame kinds.** The kind table is keyed by type GUID: Star `80846bb9…`, Planet `73efbf7b…`, LandingZone
   `d68b137c…` → city. Green Glade (`Manmade_VisibleOnInteraction`) and L1 (`Asteroid`) are declared station and
   lagrange point by the route.
+- **Decided in the extractor.**
+  - **Interiors.** An interior binds its hangar's environment, so a session bundle holds the world, the station's
+    environment and both hangars' environments. Without them, `bundle_frames` refuses the bundle.
+  - **Environment ids.** They are compared with the interior record's container path regardless of the `Data/`
+    prefix, case and slash style; the record omits `Data/`.
+  - **The route.** The system root's segment is the root manifest's own name (`stantonsystem`). The route lists every
+    kept frame. Frames are written depth first, in source order.
+  - **No collapsing.** An unkept container between two kept frames is composed into the link, so `collapsed` stays
+    empty on this route.
+  - **No repeated names.** A repeated `@entityName` is an extraction error, not resolved by order, so every
+    occurrence is 0.
+  - **Grid ids.** The placement GUID (L1), the body entity GUID (Hurston's declared sphere), and the interior class
+    GUID (the hangars).
+  - **The identity join** is written as no composition, so it cannot move a quantum.
+  - **Merging.** `sim-pack-merge` runs the cross-section checks (§6) on a bundle with a world section.
+  - **Mounts and pad ids.** The station's root mount is `interior/0:rs_ext_hur-l1`. The hangar pad ids are
+    `interior/1:hangar_xltop_001/49ea16e7…` and `interior/3:hangar_lrgfrnt_001/4cb68bf3…`, for F7.
+- **A risk for F5: the spin sense.** `K` is a reflection. The spin axis is mapped by `K` as a direction, so a
+  rotation about it in the pack basis has the opposite sense, as `K` does to quaternions. F5 must apply the period
+  about `K · axis` with the reflected sense.
 - **A risk for F7, not F3.** Both hangar pads are attached to a platform bone. The environment writer composes the
   attachment offset in the helper's frame without the `K` conjugation (`metadata.rs:182-191`). Whether that is
   consistent was not checked, and F3's gate pad (Green Glade's, at the root mount) does not use that path. F7's
