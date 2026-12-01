@@ -22,10 +22,13 @@ Sources: the survey of the scenario pipeline (§1, from the code at `8ffa0b0`), 
 ## Deliverables, in order
 
 1. **PR 1 — multi-environment scenarios.** Definition v2, record format 35 with level and pack digests, prep of every
-   environment, vehicle, the world, terrain and the merged bundle, `Problem`'s two depths, every single-environment
-   reader updated or declared start-only, the `phase1_route` scenario.
-2. **PR 2 — the Hurston surface mesh.** A presentation mesh built in Rust from the bundle's world and terrain
-   sections, placed in a frame the scenario names, prepared as its own level.
+   environment, vehicle, the world and the merged bundle, `Problem`'s two depths, every single-environment reader
+   updated or declared start-only, the `phase1_route` scenario **without** `terrain_mesh` (its bundle carries no
+   terrain section yet). PR 1's acceptance is that scenario prepared and deep-checked.
+2. **PR 2 — the Hurston surface mesh.** `terrain_mesh` in the definition and `terrain_level` in the record (both
+   introduced here, so PR 1's records never carry them), the `terrain-mesh` command, the terrain level; `phase1_route`
+   gains `terrain_mesh`, its bundle the terrain section. PR 2's acceptance is the same scenario re-prepared and
+   deep-checked with the terrain.
 
 ## 1. What exists (from the code)
 
@@ -63,7 +66,14 @@ A definition keeps every field it has. New fields:
   ],
   "start_environment": 2,
   "world": "World/phase1-route.json",
-  "terrain_mesh": { "frame": ["OOC_Stanton", "OOC_Stanton_1_Hurston", "ObjectContainer_Lorville_City"], "texels": 16 },
+  "terrain_mesh": {
+    "frame": [
+      { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+      { "kind": "Container", "name": "OOC_Stanton_1_Hurston", "occurrence": 0 },
+      { "kind": "Container", "name": "ObjectContainer_Lorville_City", "occurrence": 0 }
+    ],
+    "texels": 16
+  },
   "placements": [
     { "vehicle": "CRUS_Starlifter_C2", "landing_area": "4cb68bf3-6880-25e8-97ab-1cdc2d3404bf", "pilot": true },
     { "vehicle": "CRUS_Starlifter_C2", "landing_area": "49ea16e7-82ef-cbb7-ef8d-e8e70507e488" },
@@ -72,7 +82,13 @@ A definition keeps every field it has. New fields:
 }
 ```
 
-**Types and absence.** Strict JSON types; an unknown field is refused, as today.
+**Version.** There is no version field. A definition is version 2 when it uses any new field (`environments`,
+`start_environment`, `world`, `terrain_mesh`, `placements`); otherwise it is read exactly as today. Existing
+definitions are unversioned and keep their meaning (tests parse both existing files to today's values).
+
+**Types and absence.** Strict JSON types. Top-level unknown fields stay tolerated as today (`FUCScenario::Parse`
+does not refuse them, and F10 does not change that); inside the new objects (`terrain_mesh`, each placement) an
+unknown key is refused.
 - **`environment`** (string) and **`environments`** (array of strings) are exclusive. Neither: no environment, as
   today (the viewer map's hangar, or space). `environment` is a one-item list. Items are unique under F3's
   `same_container` comparison.
@@ -82,8 +98,9 @@ A definition keeps every field it has. New fields:
   §5 keep their behaviour.
 - **`world`** (string, a route file under `game/Config/`). Checked at source load and prep (never at runtime, §4):
   every environment a route frame binds is in `environments`, and every listed environment is bound by a route frame.
-- **`terrain_mesh`** (object, requires `world`): `frame`, a kept frame's path below the system root, whose ancestors
-  include a body frame with a route `terrain` entry; `texels`, an integer 1 to 64. Prep then writes the route's terrain
+- **`terrain_mesh`** (object, requires `world`; PR 2): `frame`, a kept frame's path below the system root as
+  structured segments (`kind`, `name`, `occurrence`, the route file's own form, compared segment by segment), whose
+  ancestors include a body frame with a route `terrain` entry; `texels`, an integer 1 to 64. Prep then writes the route's terrain
   sections and the mesh (§6). The body is found by walking the world section's parents from `frame`, never by name.
 - **`placements`** (array, requires `world`): each `{vehicle, landing_area, pilot?}`. The landing area is a route
   landing-area GUID whose environment is listed. **Rules:** a landing area at most once; a vehicle class any number of
@@ -103,26 +120,37 @@ A definition keeps every field it has. New fields:
   "vehicle_level": "<the pilot ship's level>",
   "vehicle_pack_digest": "<its pack digest>",
   "environments": [
-    { "source": "<socpak>", "level": "<level>", "level_digest": "<blake3>", "pack": "<file>", "pack_digest": "<blake3>",
-      "presentation": { "offset_cm": [0.0, 0.0, 0.0], "rigs": "open", "ship_bay": "<part name or empty>" } }
+    { "source": "<socpak>", "level": "<level>", "pack": "<file>", "pack_digest": "<blake3>",
+      "presentation": { "level_from_authored": { "translation_cm": [0.0, 0.0, 0.0] }, "rigs": "open", "ship_bay": "<part name or empty>" } }
   ],
-  "vehicles": [ { "record": "<class>", "level": "<level>", "level_digest": "<blake3>", "pack": "<file>", "pack_digest": "<blake3>" } ],
+  "vehicles": [ { "record": "<class>", "level": "<level>", "pack": "<file>", "pack_digest": "<blake3>" } ],
   "world": { "route": "World/phase1-route.json", "route_digest": "<blake3 of the route file>", "pack": "<file>", "pack_digest": "<blake3>" },
   "bundle": { "pack": "<file>", "digest": "<blake3>", "inputs": ["<pack digest>", "…"] },
-  "placements": [ { "id": 0, "vehicle": "<class>", "vehicle_index": 1, "landing_area": "<guid>", "environment_index": 2, "pad": "<mount>/<guid>", "pilot": true } ],
-  "terrain_level": { "level": "<level>", "level_digest": "<blake3>", "frame": ["…"], "mesh_digest": "<blake3 of the glb>" }
+  "placements": [ { "id": 0, "vehicle": "<class>", "vehicle_index": 0, "landing_area": "<guid>", "environment": "<socpak>", "environment_index": 2, "pad": "<mount>/<guid>", "pilot": true } ],
+  "level_digests": { "<every level the record names>": "<blake3>" },
+  "provenance": { "archive": "<build>", "writer": "<scviewer --version>", "stamp_format": 34 },
+  "terrain_level": { "level": "<level>", "frame": ["…"], "mesh_digest": "<blake3 of the glb>" }
 }
 ```
+
+(`terrain_level` exists from PR 2 on.)
 
 **Required sets** (derived from the record's definition copy, so they hold without `game/Config`):
 - `environments`: exactly the definition's list, in order, one entry each.
 - `vehicles`: the scenario's `vehicle` first, then each placement's vehicle in definition order, deduplicated by exact
   class name (DataCore record names are case-sensitive identities). One entry each, in that order.
 - `world` and `bundle`: present exactly when `world` is set. `terrain_level` exactly when `terrain_mesh` is set.
-- `placements`: one per definition placement, in order; `id` is its index; `vehicle_index` and `environment_index`
-  point into the lists; `pad` is the world section's `<mount>/<guid>`.
-- The singular fields equal the start environment's and the pilot ship's entries (or, without `vehicles` lists in a
-  scenario with no placements, the scenario vehicle's).
+- `placements`: one per definition placement, in order; `id` is its index; `vehicle`, `landing_area` and `pilot`
+  equal the definition's; `vehicles[vehicle_index].record` equals `vehicle`; `environments[environment_index].source`
+  equals `environment` (`same_container`); `pad` ends in `/<landing_area>`. These are checked shallowly. Deeply, each
+  is checked against the bundle (§4): the landing-area GUID names exactly one world landing area, whose environment is
+  `environment` and whose pad id is `pad`, and that pad is one `Pad` pose of that environment's section.
+- `level_digests`: exactly the set of levels the record names anywhere (environments, vehicles, `vehicle_level`,
+  `environment_level`, `player_level`, cargo and obstacle levels, `terrain_level`), each once, shared levels included.
+- `provenance`: the archive build (as `archive` today), the pack writer's identity (`scviewer --version`: crate
+  version and git commit) and the level stamp format.
+- The singular fields equal the start environment's and the pilot ship's entries (or, without placements, the
+  scenario vehicle's, `vehicles[0]`).
 
 **Level digest.** BLAKE3 over a canonical listing: for the level package and every package it depends on under
 `/Game/SC/` (the asset registry's hard and soft package dependencies, recursively), sorted by package name, one line
@@ -136,14 +164,24 @@ replaces it, the earlier record's `level_digest` no longer matches and its deep 
 vehicle pack (list order). The bundle is `sim-pack-merge` of exactly those files; merge runs F3's cross-section checks
 (`check_bundle`), so a recorded bundle always derives its content frames.
 
-**Files.** A format-35 scenario's packs live under `Content/SCPrepared/<id>/` (`env-<i>.ucpack`, `vehicle-<i>.ucpack`,
-`world.ucpack`, `bundle.ucpack`; `pack` fields are paths relative to `Content/`). Single-environment scenarios keep
-their packs beside their levels, recorded by path in the same lists, so every reader resolves a pack from the record,
-never by deriving a file name.
+**Files.** A format-35 scenario's packs live under `Content/SCPacks/<id>/` (`env-<i>.ucpack`, `vehicle-<i>.ucpack`,
+`world.ucpack`, `bundle.ucpack`; `pack` fields are paths relative to `Content/`). Not under `SCPrepared`, which
+`game/Config/DefaultGame.ini` stages as UFS: `SCPacks` is not staged, and loose files under `Content/` are not cooked,
+so a packaged build carries no pack until F9 adds their staging. Single-environment scenarios keep their packs beside
+their levels, recorded by path in the same lists, so every reader resolves a pack from the record, never by deriving a
+file name.
 
-**Formats.** The record format becomes 35; level stamps keep their own format, split from the record's
-(`FUCPrepared::StampFormat` stays 34), because a level's content does not change with the record's schema. So
-existing levels are reused; only the records are rewritten.
+**Formats.** The record format becomes 35. Level stamps keep their own format, split from the record's
+(`FUCPrepared::StampFormat` stays 34, `RecordFormat` becomes 35), because a level's content does not change with the
+record's schema: existing levels are reused, and only the records are rewritten. Every stamp reader
+(`IsLevelCurrent`, `package_showcase.ps1`) compares stamps with `StampFormat`.
+
+**Currency and provenance.** A level is reused only when its stamp's format equals `StampFormat` **and** its archive
+build equals the current archive's (today `IsLevelCurrent` checks only that a build is present; F10 makes it compare).
+A change of level writer is a `StampFormat` change, as the format's history already records. Packs are regenerated on
+every prep (as today, `SCPrepareCommandlet.cpp:951`), so each pack comes from the current archive and the current
+writer, both recorded in `provenance`; the deep check refuses a record whose `provenance.archive` differs from the
+installed archive's build.
 
 ## 4. Verification depths
 
@@ -152,18 +190,26 @@ existing levels are reused; only the records are rewritten.
   pack and no `game/Config` file: packs are not staged in a packaged game until F9 loads them, and the definition copy
   carries every binding.
 - **`Problem(Deep)`**, in `-run=SCPrepare -Check` (which `package_showcase.ps1` already runs before cooking), at the
-  end of prep, and in the editor's scenario tests:
-  - every pack file exists, its BLAKE3 trailer is valid (`SimPackDigest`), and it equals the recorded digest;
-  - every level digest recomputed equals the record;
-  - the bundle's sections are byte-for-byte the concatenation of its inputs' sections, in order (the wire is
-    `magic, bincode(Vec<{kind u32, schema u32, id string, payload bytes}>), BLAKE3`, fixint little endian, read in C++);
-    an input not in `inputs`, a missing one, or another order fails;
+  end of prep, and in the editor's scenario tests. In C++:
+  - every level digest recomputed equals `level_digests`;
   - with `world`: the route file's BLAKE3 equals `route_digest` (an edited route makes the record stale), and the
-    source checks of §2 hold;
+    source checks of §2 hold; the installed archive's build equals `provenance.archive`;
   - the definition and cargo copies equal the source files (as today).
-- **Packaging.** `package_showcase.ps1` cooks every environment level and the terrain level of a format-35 record, not
-  only the singular ones; it stages no `.ucpack` (F9 adds that with loading). Its `-Check` run gives the packaged build
-  the same integrity guarantee the deep check gives prep.
+
+  The pack checks run in Rust, through a new archive-free CLI command the commandlet calls as it calls `sim-pack`
+  (`scviewer scenario-verify --record <file>`, exit status and one line per failure):
+  - every pack file exists, its trailer is valid, and its BLAKE3 equals the recorded digest;
+  - the bundle's sections are exactly the concatenation of its inputs' sections, in `inputs` order (decoded with
+    `uc-pack`; an input dropped, added or reordered fails), and `check_bundle` passes;
+  - each placement against the bundle (§3's deep placement checks), and each vehicle's `vehicle`, `flight` sections
+    present under its record name.
+- **Packaging.** `package_showcase.ps1` cooks every level the record names (`level_digests`' keys: all environments,
+  all vehicles, player, cargo, obstacles, terrain), compares stamps with `StampFormat`, and stages no `.ucpack`.
+  A `-ListOnly` switch prints the levels and stamp results and stops, for tests (no packaging). The cooked game runs
+  `Problem(Shallow)` on the staged record, as today. **Not verified in F10:** a cooked, archive-free run of a
+  format-35 scenario, because packaging happens only on the owner's request (AGENTS.md); the shallow path it would
+  exercise is tested in the editor with `game/Config` unavailable, and the next requested packaging records the
+  cooked run.
 
 ## 5. Readers
 
@@ -174,7 +220,8 @@ existing levels are reused; only the records are rewritten.
 | `SCCargoScenarioApply.cpp` | Start-only: the loaded environment |
 | RPC snapshot (`UCRpcRoutes.cpp:305`) | Keeps `environment_level`; adds `environments` (levels) and `bundle` (digest) |
 | `scripts/contact_gate.ps1` | Reads the start environment's and the pilot vehicle's `pack` paths from the record (no derived names) |
-| `game/scripts/package_showcase.ps1` | Cooks every level of the record (§4) |
+| `game/scripts/package_showcase.ps1` | Cooks every level of the record, stamps against `StampFormat` (§4) |
+| `FUCPrepared::IsLevelCurrent` | Compares the stamp's format with `StampFormat` and its build with the archive's |
 | Scenario tests | Cover both record shapes (§8) |
 
 ## 6. Prep (PR 1)
@@ -183,15 +230,25 @@ For each step, outputs are written to a temporary name and moved into place; the
 prep leaves the previous record (which its deep check then reports stale where outputs changed). Order:
 
 1. **Each environment**, list order: its level (`EnvironmentLevelPath`, reused if its stamp is current unless
-   `-Force`). **Presentation** is unchanged (rigs `open`, `PlaceOnFloor` at −5) and is recorded: `offset_cm` is the
-   translation `PlaceOnFloor` added (the environment actor's saved location; it was imported at the origin),
-   `ship_bay` the bay part it used (empty for the floor trace). The authored frame is the level's frame minus
-   `offset_cm`; F9 places an environment at its world frame through that inverse. Hangar capacity is recorded when
-   `PlaceOnFloor` found a ship bay (the data's own evidence of a hangar), and not otherwise. The station exterior's
-   result (which branch, which offset) is recorded in the verification record.
-   **Alignment witness:** for each environment, one pad of its pack, mapped from pack millimetres to the level by the
-   contact gate's mapping (`UCContactGateTests.cpp:658-663`) and `offset_cm`, lands on the imported placement of the
-   same `EntityCryGUID` in the level, within 1 cm.
+   `-Force`). **Presentation** is unchanged (rigs `open`, `PlaceOnFloor` at −5) and is recorded once, as one
+   transform: `level_from_authored` is the environment actor's saved transform in the level. The import places the
+   actor at the identity, and `PlaceOnFloor` adds only a world translation (`SCEnvironment.cpp:196-237`), so prep
+   asserts identity rotation and unit scale and records the translation. A pack point `p_mm` is at
+   `level_from_authored.TransformPosition(p_mm / 10)` in the level: exactly the contact gate's mapping
+   (`UCContactGateTests.cpp:496`, the actor transform applied to millimetres ÷ 10), so no offset is ever added a second
+   time. F9 places an environment at its world frame through the inverse of this transform. `ship_bay` is the bay
+   part `PlaceOnFloor` used (empty when it fell back to the floor trace). Hangar capacity is recorded when it found a
+   ship bay (the data's own evidence of a hangar), and not otherwise. The station exterior's branch and translation go
+   in the verification record.
+   **Alignment witnesses**, each environment, after the full transform:
+   - **Pads.** Every `Pad` pose of the environment's pack, mapped as above: a downward trace from 1 m above the mapped
+     origin hits the level's collision within 2 cm of the pad's plane (the pad is authored on a floor; LandingArea
+     entities themselves are not imported, so the floor is the observable counterpart).
+   - **Contact.** The contact gate's probe set for the environment, through the same transform, gives zero
+     disagreements (the existing gate, now run on every environment, `scripts/contact_gate.ps1`).
+   - **Gateways.** A gateway is placed in another environment's level only by F9 (an interior through its world
+     link); F10's witness for it is numerical: the interior's pad, composed through the world links and the station's
+     `level_from_authored`, equals F3's composition (the archive gate's 134 µm agreement) mapped the same way.
 2. **Each vehicle**, in record order, once per class (as today).
 3. **Packs**, in the record's order: `sim-pack` per environment and vehicle (cached as today: reused when its level
    was reused and its file's digest still verifies), then `world-pack --route` (`--terrain` with `terrain_mesh`), then
@@ -233,11 +290,15 @@ scviewer terrain-mesh --pack <bundle.ucpack> --frame <path> --texels <n> <out.gl
 - **Into the frame.** Compose the world links from the body down to `frame` (each `p_parent = T + R(q) p_child`, F3
   §6), as `f64` from the exact `i64` translations and the canonical quaternions; `p_frame = R_totalᵀ (p_body −
   T_total)`, subtracting in `f64` before rotating, so vertices are small numbers near the frame origin.
-- **To glTF.** Pack metres to glTF by the same matrix the environment exporter uses for its glb (named in PR 2 from
-  the exporter's code, with a witness: an environment pad's pack pose and its glb node agree), then `f32`.
-  **Precision:** within ±200 km of the origin, `f32` keeps 1.6 cm; the patch edge at `n` = 16 is about 85 km.
-- **Triangles.** Two per quad, diagonal from `(c, r)` to `(c+1, r+1)`, wound counter-clockwise seen from outside the
-  body (outward normal); per-vertex normals averaged from adjacent faces.
+- **To glTF.** The environment packs come from glTF by `p_pack = C⁻¹ p_gltf` with `C = canonical()`
+  (`sim_pack.rs:38-40`, columns `(Y, Z, −X)`), so the mesh is written as `p_gltf = C p_pack = (−p_z, p_x, p_y)`,
+  then `f32`. `det C = −1` (the pack basis is `K` of Cry, a reflection): the winding is decided after the mapping.
+  **Witness:** an environment pad's pack pose and the same pad's node in that environment's glb export agree through
+  `C` (as `sim_pack` composes them). **Precision:** within ±200 km of the origin, `f32` keeps 1.6 cm; the patch edge
+  at `n` = 16 is about 85 km.
+- **Triangles.** Two per quad, diagonal from `(c, r)` to `(c+1, r+1)`, ordered so that in glTF coordinates each
+  triangle is counter-clockwise seen from outside the body (glTF's front face; its normal points away from the body
+  centre); per-vertex normals averaged from adjacent faces.
 - **Prep** imports the glb as a static mesh into its own level, records `terrain_level` (with its level digest, the
   frame and the glb's digest). F9 places it at the frame's position, like an environment.
 
@@ -260,22 +321,32 @@ verification record.
   or not in the start environment, refused; a route frame binding an unlisted environment refused, and the reverse; a
   cargo setup for a listed but unloaded environment refused; both existing scenarios parse to their one environment
   (or none).
-- **Record:** format 35 round trip; `Problem(Shallow)` refuses an omitted, extra or reordered environment or vehicle,
-  a singular field inconsistent with its list, an index out of range, a missing level, all with `game/Config`
-  unavailable; `Problem(Deep)` refuses a missing pack, a corrupt trailer, a valid pack substituted for another, a
-  changed route file, a replaced level (digest), a bundle with an input dropped, added or reordered.
-- **Prep** (`-run=SCPrepare -Scenario=phase1_route`): every level and pack written, the record complete, the deep check
-  passing; per-step times and peak memory recorded. **Reproducibility:** a second prep from clean outputs gives equal
-  pack and bundle digests (levels' digests differ only by the save GUID's packages, recorded); the CLI's own
-  `sim-pack-merge` of the recorded inputs gives the recorded bundle digest.
+- **Record:** format 35 round trip. `Problem(Shallow)`, with `game/Config` unavailable, refuses: an omitted, extra or
+  reordered environment or vehicle; a singular field inconsistent with its list; an index out of range; a placement
+  whose vehicle, landing area, pilot flag, environment or pad disagrees with the definition or the lists, though in
+  range; a `level_digests` key set that differs from the levels named; a missing level.
+  `Problem(Deep)` refuses: a replaced level or a replaced asset it uses (digest); a changed route file; a record from
+  another archive build. `scenario-verify` (Rust unit tests on synthetic packs) refuses: a missing pack, a corrupt
+  trailer, a valid pack substituted for another, a bundle with an input dropped, added or reordered, a placement whose
+  pad is another landing area's, or whose landing area resolves to another environment.
+- **Currency:** a level whose stamp names another archive build is rebuilt (stamp edited in the test); a record
+  prepared by another writer (`provenance.writer` edited) is re-prepared with regenerated packs.
+- **Prep** (`-run=SCPrepare -Scenario=phase1_route`, PR 1's definition without `terrain_mesh`): every level and pack
+  written, the record complete, the deep check passing; per-step wall time and peak working set of the editor and of
+  each CLI child recorded. **Reproducibility:** a second prep from deleted outputs gives equal pack and bundle digests;
+  the CLI's own `sim-pack-merge` of the recorded inputs gives the recorded bundle digest. (Level digests differ between
+  the two preps, since saves are not bit-reproducible; the record of each run verifies against its own levels.)
+- **Alignment witnesses** (§6) on all three environments, results in the verification record.
 - **Existing scenarios:** `c2_hangar` and `golem_showcase` re-prepared to format 35: their levels reused (stamp format
-  34 unchanged), their pack digests unchanged.
-- **Readers:** the contact gate run on `c2_hangar`'s new record; `package_showcase.ps1 -WhatIf`-style level listing on
-  both records (no packaging run); the RPC snapshot; traversal and cargo on `c2_hangar` unchanged.
+  34, same archive build), their pack digests unchanged.
+- **Readers:** the contact gate on `c2_hangar`'s new record and on each `phase1_route` environment;
+  `package_showcase.ps1 -ListOnly` on both records (every level listed once, stamps checked against `StampFormat`);
+  the RPC snapshot; traversal and cargo on `c2_hangar` unchanged.
 - **Game:** `sim-tests.ps1 -Runs 2`, the scenario tests, and the game launched on `phase1_route` reaching Running in
   the large station hangar with the C2.
 
-**PR 2:** §7's tests; the terrain level prepared and the editor check.
+**PR 2:** the parser and record tests for `terrain_mesh` / `terrain_level`; §7's tests; `phase1_route` with
+`terrain_mesh` re-prepared, its bundle carrying the terrain section, the deep check passing; the editor check.
 
 ## 9. Out of scope
 
@@ -290,3 +361,4 @@ verification record.
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
 | 1 | Terra (`out/review/f10-brief-terra.md`) | 11 | Revised: exact required sets and `Problem`'s two depths; level digests over the level and its dependencies; packaged runtime reads no pack; the presentation offset recorded with an alignment witness; the mesh resolved from the world section and a named frame; placements recorded with ids and a pilot; `start_environment`; the readers table; the mesh equations, frame composition and precision; ordering, reproducibility, atomic outputs and resources |
+| 2 | Terra (`-terra2.md`) | 9 | Revised: the terrain staged into PR 2 with each PR's acceptance; `level_digests` for every level the record names; currency by archive build and stamp format, packs always regenerated, writer identity recorded; placements checked semantically, shallow and against the bundle (`scenario-verify` in Rust); packaging enumerates every level and checks `StampFormat`, `-ListOnly`; packs under the unstaged `Content/SCPacks/`, the cooked run recorded at the next requested packaging; one presentation transform, the contact gate's own mapping, pad floor traces, the contact gate per environment, a numerical gateway witness; `C = canonical()` and the winding after it, structured frame paths; the implicit version and the unknown-field policy |
