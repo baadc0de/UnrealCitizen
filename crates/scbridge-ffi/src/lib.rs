@@ -84,6 +84,21 @@ pub unsafe extern "C" fn sc_archive_build_id(h: *mut sc_handle, out: *mut *mut c
     }
 }
 
+/// Return the path of the archive the session opened (also when it was auto-discovered), UTF-8, owned by the caller.
+/// Free a successful result with sc_free_string. On failure *out is NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sc_archive_path(h: *mut sc_handle, out: *mut *mut c_char) -> sc_status {
+    unsafe {
+        run(h, || {
+            let out = output(out, ptr::null_mut())?;
+            let path = handle(h)?.session.p4k_path();
+            let text = path.to_str().ok_or_else(|| anyhow::anyhow!("the archive path is not UTF-8: {}", path.display()))?;
+            *out = cstring(text).into_raw();
+            Ok(())
+        })
+    }
+}
+
 /// Fill defaults from the core (LOD 0, mip 2, textures, attachments/interior/lights/
 /// animations enabled, shields/default pose disabled). NULL export options uses these too.
 #[unsafe(no_mangle)]

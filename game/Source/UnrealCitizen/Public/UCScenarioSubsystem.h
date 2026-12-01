@@ -27,6 +27,12 @@ public:
     /** The command line's automation puts the camera (-SCCamera=, -SCScript=, -SCPlayerDemo): the scenario then sets neither
      *  its camera nor its start, so the two never switch the view under each other (a route starts once a vehicle is in). */
     static bool AutomationOwnsCamera(const TCHAR* CommandLine);
+    /** The cooked path (the record's definition copy and Problem(Shallow), no source definition read): a packaged game, or
+     *  -ScenarioRecordOnly in an editor build (WP-F10 §4, the record-only startup test). */
+    static bool RecordOnly(const TCHAR* CommandLine);
+    /** The record a run reads: -ScenarioRecord=<path> in an editor build (a prep's candidate, WP-F10 §6 step 7), else
+     *  FUCPrepared::File(Id). */
+    static FString RecordPath(const TCHAR* CommandLine, const FString& Id);
 
     virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;

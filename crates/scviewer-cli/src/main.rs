@@ -1,6 +1,6 @@
 //! Thin verification CLI for the UI-independent viewer core.
 mod member;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use scviewer_core::{DecomposedOptions, GlbOptions, Materials, Session};
 use std::{path::PathBuf, time::Instant};
@@ -95,6 +95,49 @@ enum Command {
         #[arg(long)]
         terrain: bool,
         out: PathBuf,
+    },
+    /// An environment's authored pads (WP-F10 §6 step 7): every LandingArea in every SOC of every mount of the
+    /// socpak's own hierarchy, one line `<mount> <guid> <attached 0|1> [local=<t_um>;<quat> [mount=<t_um>;<quat>]]`
+    /// (a fixed pad's own pose in its mount's frame, and the mount's placement where the hierarchy gives it); with
+    /// `--pack`, the environment pack checked against them (`FAIL` lines, exit 1; a fixed pad whose mount placement is
+    /// not given is not witnessed, a failure). A fixed pad's line ends with `floor_drop_mm=<mm|none>`, the authored
+    /// floor under it (owner decision 2026-12-01, `scviewer_core::pad_floor`), followed by one `floor <pad> drop_mm=…
+    /// named=<0|1> rule=… origin_um=… geometry=… id=…` line per candidate placement. With `--floor-witness`, the
+    /// contact gate's PIE floor traces judged against those floors (`floor-witness …` lines, `FAIL` lines, exit 1).
+    /// Last line `pads=<n> archive=<build>`.
+    PadSet {
+        socpak: String,
+        /// The environment pack to check (exactly one Pad pose per authored pad, fixed pads at their authored pose).
+        #[arg(long)]
+        pack: Option<PathBuf>,
+        /// The contact gate's Unreal outcomes (`pad_floor`): each fixed pad's trace must hit the named authored floor
+        /// within 2 cm of `pad plane − floor_drop`.
+        #[arg(long)]
+        floor_witness: Option<PathBuf>,
+    },
+    /// Check a prepared scenario record's packs (WP-F10 §4), archive-free: one line per failure, exit 1 on any.
+    ScenarioVerify {
+        /// The scenario id the record must be for.
+        #[arg(long)]
+        scenario: String,
+        /// The record (`Content/SCPrepared/<id>.json` or its candidate).
+        #[arg(long)]
+        record: PathBuf,
+        /// The game's `Content/` directory pack paths are relative to (default: the record's grandparent).
+        #[arg(long)]
+        content: Option<PathBuf>,
+        /// The `name` of the route file the definition's `world` names (the caller reads it from that file): required
+        /// for a record with a world, whose section id must equal it exactly.
+        #[arg(long)]
+        route_name: Option<String>,
+    },
+    /// Print one part of a pack as JSON, archive-free (WP-F10's acceptance witnesses read it): `world`, the world
+    /// section as decoded; `pads`, the environment section's id and its `Pad` poses (id, initial transform: origin in
+    /// pack millimetres, axes in parts per million).
+    PackJson {
+        pack: PathBuf,
+        #[arg(long, value_parser = ["world", "pads"])]
+        part: String,
     },
     /// Concatenate simulation packs into one, in argument order; the same (kind, id) twice is refused.
     SimPackMerge {
@@ -219,6 +262,48 @@ pub(crate) fn main() -> Result<()> {
         let (digest, size) = sim_pack::publish(&destination, &cli.cache, &pack)?;
         println!("{}", pack.summary()?);
         println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
+        return Ok(());
+    }
+    if let Command::PackJson { pack, part } = &cli.command {
+        use scviewer_core::sim_pack::uc_pack::{Body, Bundle, PoseKind};
+        let bytes = std::fs::read(pack).with_context(|| format!("reading {}", pack.display()))?;
+        let (bundle, digest) = Bundle::decode(&bytes).with_context(|| pack.display().to_string())?;
+        let value = match part.as_str() {
+            "world" => {
+                let worlds: Vec<_> = bundle.sections.iter().filter_map(|s| if let Body::World(w) = &s.body { Some((s, w)) } else { None }).collect();
+                let [(section, world)] = worlds.as_slice() else { bail!("{}: {} world sections, not one", pack.display(), worlds.len()) };
+                serde_json::json!({ "digest": digest.to_hex().as_str(), "id": section.id, "world": world })
+            }
+            _ => {
+                let envs: Vec<_> = bundle.sections.iter().filter(|s| matches!(s.body, Body::Environment(_))).collect();
+                let [section] = envs.as_slice() else { bail!("{}: {} environment sections, not one", pack.display(), envs.len()) };
+                let contact = section.body.contact().expect("an environment section is a contact pack");
+                let pads: Vec<_> = contact.poses.iter().filter(|p| p.kind == PoseKind::Pad).map(|p| serde_json::json!({ "id": p.id, "initial": p.initial })).collect();
+                serde_json::json!({ "digest": digest.to_hex().as_str(), "id": section.id, "pads": pads })
+            }
+        };
+        println!("{}", serde_json::to_string(&value)?);
+        return Ok(());
+    }
+    if let Command::ScenarioVerify { scenario, record, content, route_name } = &cli.command {
+        // No archive: the record and the packs it names.
+        let text = std::fs::read_to_string(record).with_context(|| format!("reading {}", record.display()))?;
+        let parsed: scviewer_core::scenario_verify::Record =
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", record.display()))?;
+        let content = match content {
+            Some(c) => c.clone(),
+            None => record
+                .parent()
+                .and_then(std::path::Path::parent)
+                .map(std::path::Path::to_path_buf)
+                .context("the record has no Content/ grandparent; pass --content")?,
+        };
+        let failures = scviewer_core::scenario_verify::verify(scenario, route_name.as_deref(), &parsed, &content);
+        for f in &failures {
+            println!("FAIL {f}");
+        }
+        ensure!(failures.is_empty(), "{} pack check(s) failed for scenario {scenario}", failures.len());
+        println!("OK scenario={scenario} environments={} vehicles={} bundle={}", parsed.environments.len(), parsed.vehicles.len(), parsed.bundle.is_some());
         return Ok(());
     }
     if let Command::Validate { dir } = &cli.command {
@@ -366,22 +451,76 @@ pub(crate) fn main() -> Result<()> {
             let destination = scviewer_core::sim_pack::destination(&out, &cli.cache)?;
             let pack = scviewer_core::sim_pack::export_pack(&session, &source)?;
             let (digest, size) = scviewer_core::sim_pack::publish(&destination, &cli.cache, &pack)?;
-            // One line per section, then "<path> <bytes> bytes <digest> sections=<n>" last: the prep step reads the last
-            // line's digest (SCPrepareCommandlet PrepareSimPack).
+            // One line per section, then "<path> <bytes> bytes <digest> sections=<n> archive=<build>" last: the prep
+            // step reads the last line's digest and the build of the archive this run read (SCPrepareCommandlet
+            // PrepareSimPack; WP-F10 §3, a pack's bytes do not name their archive).
             println!("{}", pack.summary()?);
-            println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
+            println!(
+                "{} {size} bytes {digest} sections={} archive={}",
+                destination.display(),
+                pack.sections.len(),
+                session.build_id()
+            );
         }
         Command::WorldPack { route, terrain, out } => {
             let destination = scviewer_core::sim_pack::destination(&out, &cli.cache)?;
-            let text = std::fs::read_to_string(&route).with_context(|| format!("reading {}", route.display()))?;
+            let bytes = std::fs::read(&route).with_context(|| format!("reading {}", route.display()))?;
+            // The exact route bytes this run parsed (WP-F10 §4): prep compares it with the file it asked for.
+            let route_digest = blake3::hash(&bytes);
+            let text = String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8", route.display()))?;
             let route = scviewer_core::world_pack::Route::parse(&text)?;
             let pack = scviewer_core::world_pack::export_world(&session, &route, terrain)?;
             let (digest, size) = scviewer_core::sim_pack::publish(&destination, &cli.cache, &pack)?;
-            // As sim-pack: one line per section, then "<path> <bytes> bytes <digest> sections=<n>" last.
+            // As sim-pack, with the route's digest: "<path> <bytes> bytes <digest> sections=<n> archive=<build>
+            // route=<blake3>" last.
             println!("{}", pack.summary()?);
-            println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
+            println!(
+                "{} {size} bytes {digest} sections={} archive={} route={route_digest}",
+                destination.display(),
+                pack.sections.len(),
+                session.build_id()
+            );
         }
-        Command::SimPackMerge { .. } => unreachable!(),
+        Command::PadSet { socpak, pack, floor_witness } => {
+            let (pads, floors) = scviewer_core::pad_set::from_archive_with_floors(&session, &socpak)?;
+            // The archive's build first as well, so a run that fails below still names it (the contact gate binds it to
+            // the record, review r2); the last line repeats it.
+            println!("archive={}", session.build_id());
+            for pad in &pads {
+                match floors.iter().find(|f| f.pad == pad.id()) {
+                    Some(floor) => {
+                        println!("{} {}", pad.line()?, floor.token());
+                        for line in floor.lines() {
+                            println!("{line}");
+                        }
+                    }
+                    None => println!("{}", pad.line()?),
+                }
+            }
+            if let Some(pack) = pack {
+                let failures = scviewer_core::pad_set::check_file(&pads, &pack)?;
+                for f in &failures {
+                    println!("FAIL {f}");
+                }
+                ensure!(failures.is_empty(), "{} pad check(s) failed for {socpak}", failures.len());
+            }
+            if let Some(path) = floor_witness {
+                let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+                let unreal: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("{} is not JSON", path.display()))?;
+                let traces = scviewer_core::pad_floor::traces(&unreal)?;
+                let (lines, failures) = scviewer_core::pad_floor::witness(&pads, &floors, &traces);
+                for l in &lines {
+                    println!("{l}");
+                }
+                for f in &failures {
+                    println!("FAIL {f}");
+                }
+                ensure!(failures.is_empty(), "the floor witness failed at {} pad(s) of {socpak}", failures.len());
+            }
+            // Last: the build of the archive this run read (prep refuses another).
+            println!("pads={} archive={}", pads.len(), session.build_id());
+        }
+        Command::SimPackMerge { .. } | Command::ScenarioVerify { .. } | Command::PackJson { .. } => unreachable!(),
         Command::Validate { .. } => unreachable!(),
     }
     eprintln!(

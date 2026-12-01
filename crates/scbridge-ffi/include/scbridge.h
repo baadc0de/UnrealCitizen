@@ -156,6 +156,13 @@ enum sc_status sc_open(const char *p4k_or_null,
 enum sc_status sc_archive_build_id(struct sc_handle *h, char **out);
 
 /*
+ Return the path of the archive the session opened (also when it was auto-discovered), UTF-8, owned by the caller.
+ Free a successful result with sc_free_string. On failure *out is NULL.
+ */
+enum sc_status sc_archive_path(struct sc_handle *h,
+                               char **out);
+
+/*
  Fill defaults from the core (LOD 0, mip 2, textures, attachments/interior/lights/
  animations enabled, shields/default pose disabled). NULL export options uses these too.
  */

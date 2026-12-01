@@ -3,15 +3,38 @@
 // scenario's levels are prepared as assets. The game runs a scenario only from its record (UUCScenarioSubsystem).
 #pragma once
 #include "CoreMinimal.h"
+#include "Misc/Optional.h"
 
-/** A scenario definition: Config/Scenarios/<id>.json. */
+struct FSCPaintVariant;
+
+/** A scenario definition: Config/Scenarios/<id>.json. Version 2 (WP-F10, docs/work-packages/WP-F10-scenario.md §2) is a
+ *  definition using any of "environments", "start_environment", "world" or "placements"; there is no version field, and a
+ *  definition without them reads exactly as before. Top-level unknown fields are tolerated; inside a placement an unknown
+ *  key is refused. */
 struct UNREALCITIZEN_API FUCScenario
 {
     FString Id;          // the file's base name
     FString Title;       // "name"
-    /** "environment": an object container path (*.socpak); empty: the map's own hangar (or none, when the cargo setup
-     *  is in space). */
+    /** "environments": object container paths (*.socpak), unique under SameContainer; "environment" (exclusive with it) is
+     *  a one-item list. Empty: the map's own hangar (or none, when the cargo setup is in space). */
+    TArray<FString> Environments;
+    /** "start_environment": the index into Environments the game loads (default 0; refused without environments or out of
+     *  range). Not "player.start" (Start). */
+    int32 StartEnvironment = 0;
+    /** Environments[StartEnvironment], or empty: the environment the game loads (the start-only readers keep reading it). */
     FString Environment;
+    /** "world": a route file under Config (e.g. World/phase1-route.json), slashes normalised; empty: none. Its route frames
+     *  bind exactly Environments (CheckWorld, at source load and prep, never at runtime). */
+    FString World;
+    /** "placements": ships on the route's landing areas (requires "world"). Each landing area at most once, exactly one
+     *  pilot, whose vehicle is the scenario's Vehicle (ignoring case) and whose landing area is in the start environment. */
+    struct FPlacement
+    {
+        FString Vehicle;     // an entity class (compared ignoring case)
+        FString LandingArea; // a route landing area's GUID
+        bool bPilot = false;
+    };
+    TArray<FPlacement> Placements;
     FString Vehicle;     // "vehicle": the entity class (required)
     /** "skin": "default" or empty, an index into the vehicle's paints, or a part of a paint's name or palette id
      *  (USCViewerSubsystem::ResolvePaint). The prep step bakes it into the vehicle's level. */
@@ -33,13 +56,32 @@ struct UNREALCITIZEN_API FUCScenario
     FString Json;        // the definition as read
     FString CargoJson;   // the cargo setup's file as read (empty without one)
 
+    /** "skin" names the default paint (empty or "default", as USCViewerSubsystem::ResolvePaint reads it). */
+    bool HasDefaultSkin() const;
+    /** The vehicle classes a prepared record lists (FUCPrepared::Vehicles), in order: Vehicle first, then each placement's,
+     *  without repeats (classes compared ignoring case; the first spelling kept). */
+    TArray<FString> VehicleClasses() const;
+    /** The index of the pilot's placement; INDEX_NONE without placements. */
+    int32 PilotPlacement() const;
+    /** WP-F3's same_container: two object container paths name one container (slashes normalised, a leading Data/ dropped,
+     *  case ignored). */
+    static bool SameContainer(const FString& A, const FString& B);
+
     /** <project>/Config/Scenarios. */
     static FString Directory();
     /** Parse a definition (Id names it); CargoJson, when the definition names a cargo setup, is that setup's file: its ship
-     *  and environment, when it names them, must be the scenario's, and a setup in space takes no environment. */
+     *  and environment, when it names them, must be the scenario's loaded (start) environment, and a setup in space takes
+     *  no environment. Reads no other file (the route's checks are CheckWorld's). */
     static bool Parse(const FString& Id, const FString& Json, const FString& CargoJson, FUCScenario& Out, FString& Error);
-    /** Read Config/Scenarios/<Id>.json and the cargo setup it names (Config/Cargo/<cargo>.json). */
+    /** Read Config/Scenarios/<Id>.json and the cargo setup it names (Config/Cargo/<cargo>.json); with "world", the route
+     *  file too (WorldFile), checked by CheckWorld. */
     static bool Load(const FString& Id, FUCScenario& Out, FString& Error);
+    /** <project>/Config/<World>. */
+    static FString WorldFile(const FString& World);
+    /** The definition against its route (the route file's text, game/Config/World/*.json): every environment a route frame
+     *  binds is listed and every listed environment is bound by a route frame; each placement's landing area is exactly one
+     *  of the route's landing areas, in a listed environment; the pilot's is in the start environment. */
+    bool CheckWorld(const FString& RouteJson, FString& Error) const;
     /** The definition file is there (a packaged game has none: it runs from the record alone). */
     static bool Exists(const FString& Id);
 };
@@ -47,9 +89,9 @@ struct UNREALCITIZEN_API FUCScenario
 /** What the prep step prepared for a scenario: Content/SCPrepared/<id>.json, staged with a packaged game. */
 struct UNREALCITIZEN_API FUCPrepared
 {
-    /** Version of what the prep step writes: its levels (pooled meshes and textures, constant materials, the staged audio
-     *  beside them) and this record. Each prepared level carries it too (<level>.cookformat beside the .umap); a level or
-     *  a record with another version is stale. History (it was USCCookLibrary::FormatVersion):
+    /** Version of the levels the prep step writes (pooled meshes and textures, constant materials, the staged audio beside
+     *  them). Each prepared level carries it (<level>.cookformat beside the .umap); a level with another version is stale.
+     *  Until record format 35 the record carried it too. History (it was USCCookLibrary::FormatVersion):
      *  2: WP-I1 review (screens: M_SC_Screen / _Translucent masters and per-face panel images; pooled meshes keyed by
      *  their section topology). 3: WP-I1 I1-5 (panel renders at their face aspect with owner values). 4, 5: WP-I1 fix
      *  passes (screen emission; panel renders' layout, glyphs, styles). 6: WP-A1 (the level's package audio staged beside
@@ -83,7 +125,11 @@ struct UNREALCITIZEN_API FUCPrepared
      *  loadout doors and their helper frames saved). 33: WP-A1 hangar doors (a socpak's animated placements are doors:
      *  their identity kept, their clips with Mannequin fragments). 34: a wildcard-only chrparams' loose CAFs are clips (the
      *  player kit's sniper fire clips). */
-    static constexpr int32 FormatVersion = 34;
+    static constexpr int32 StampFormat = 34;
+    /** Version of this record's schema (split from StampFormat: a level's content does not change with the record's
+     *  schema). 34 and before: StampFormat's number. 35: WP-F10 (the scenario's environments, vehicles, world and bundle
+     *  with their packs under Content/SCPacks/<id>/, placements, level digests, provenance). */
+    static constexpr int32 RecordFormat = 35;
 
     int32 Format = 0;
     FString Scenario;        // the scenario's id
@@ -124,6 +170,82 @@ struct UNREALCITIZEN_API FUCPrepared
      *  environment (SimPackFile beside each level; docs/pu/simulation-pack.md); empty: none written (a record from before). */
     FString VehiclePackDigest;
     FString EnvironmentPackDigest;
+
+    /** WP-F10, record format 35 (docs/work-packages/WP-F10-scenario.md §3). The singular fields above are the start
+     *  environment's and the pilot ship's entries. Every list is derived from the record's definition copy (Problem). */
+    struct FEnvironmentEntry
+    {
+        FString Source;     // the definition's object container path, as listed
+        FString Level;      // USCViewerSubsystem::EnvironmentLevelPath(Source)
+        FString Pack;       // EnvironmentPackPath(scenario, index), relative to Content/
+        FString PackDigest; // the pack's BLAKE3 trailer, lowercase hex
+        /** "presentation": the environment actor's saved transform in its level (a translation only), the rigs' state
+         *  and the ship bay part PlaceOnFloor used (empty: none). */
+        FVector TranslationCm = FVector::ZeroVector;
+        FString Rigs;
+        FString ShipBay;
+    };
+    struct FVehicleEntry
+    {
+        FString Record;     // the archive's bare class name
+        FString PaintKey;   // the resolved paint variant key (PaintKey), empty for the default paint
+        FString Level;      // VehicleLevelPath(Record, PaintKey)
+        FString Pack;       // VehiclePackPath(scenario, index)
+        FString PackDigest;
+    };
+    struct FWorldEntry
+    {
+        FString Route;       // the definition's "world"
+        FString RouteDigest; // BLAKE3 of the route file
+        FString Pack;        // WorldPackPath(scenario)
+        FString PackDigest;
+    };
+    struct FBundleEntry
+    {
+        FString Pack;           // BundlePackPath(scenario)
+        FString Digest;
+        TArray<FString> Inputs; // the pack digests merged, in order: world, environments, vehicles
+    };
+    struct FPlacementEntry
+    {
+        int32 Id = 0;               // its index in the definition's placements
+        FString Vehicle;            // the definition's
+        int32 VehicleIndex = 0;     // into Vehicles
+        FString LandingArea;        // the definition's
+        FString Environment;        // the landing area's environment (an Environments source)
+        int32 EnvironmentIndex = 0; // into Environments
+        FString Pad;                // <mount>/<landing area>
+        bool bPilot = false;
+    };
+    TArray<FEnvironmentEntry> Environments;
+    TArray<FVehicleEntry> Vehicles;
+    TOptional<FWorldEntry> World;   // exactly when the definition has "world"
+    TOptional<FBundleEntry> Bundle; // likewise
+    TArray<FPlacementEntry> Placements;
+    /** Every level the record names (NamedLevels) -> its level digest (BLAKE3 over the level's canonical listing). */
+    TMap<FString, FString> LevelDigests;
+    /** "provenance": the archive build the packs and levels came from, the BLAKE3 of the pack writer prep ran and the
+     *  level stamp format. */
+    FString ProvenanceArchive;
+    FString ProvenanceWriter;
+    int32 ProvenanceStampFormat = 0;
+
+    /** Where a format-35 scenario's packs live, relative to Content/: SCPacks/<scenario>/env-<i>.ucpack,
+     *  vehicle-<i>.ucpack, world.ucpack, bundle.ucpack. */
+    static FString EnvironmentPackPath(const FString& Scenario, int32 Index);
+    static FString VehiclePackPath(const FString& Scenario, int32 Index);
+    static FString WorldPackPath(const FString& Scenario);
+    static FString BundlePackPath(const FString& Scenario);
+    /** A paint's level variant key (the paint's palette id, else its subgeometry tag, else its name, and a hash of all
+     *  three), as the prep step resolves a skin to; recorded as a vehicle entry's paint_key. */
+    static FString PaintKey(const FSCPaintVariant& Paint);
+    /** The prepared level of a vehicle class with a paint key (empty: the default paint): ShipLevelPath, derived from the
+     *  record alone (no manifest), so shallow verification binds a vehicle entry's level to its class and paint. */
+    static FString VehicleLevelPath(const FString& Class, const FString& PaintKey);
+    /** Every level the record names, each once, in a stable order: the environments', the vehicles', the singular vehicle,
+     *  environment and player levels, the cargo boxes' and the obstacles' (the key set of LevelDigests). */
+    TArray<FString> NamedLevels() const;
+
     /** <level>.ucpack beside a prepared level's .umap: the simulation pack of the asset the level was prepared from. */
     static FString SimPackFile(const FString& Level);
     /** A pack file's content digest, checked against its trailer (the BLAKE3 of every byte before it), as lowercase hex;
@@ -144,20 +266,30 @@ struct UNREALCITIZEN_API FUCPrepared
      *  scenario's prep or another's sharing it) makes them stale. */
     FString TraversalSources() const;
     static FString RecordedSources(const FString& TraversalClips);
-    /** The level exists and was prepared in this format, its stamp complete (format, build, the save's id) (a packaged game,
-     *  which has no stamps, only checks it exists: the packaging refuses unstamped levels). */
+    /** The level exists and was prepared in StampFormat, its stamp complete (format, build, the save's id) (a packaged
+     *  game, which has no stamps, only checks it exists: the packaging refuses unstamped levels). Reads no archive. */
     static bool IsLevelCurrent(const FString& Level);
+    /** Prep only (WP-F10 §3): the level is current and its stamp names the archive build Build (a level from another
+     *  build is prepared again). */
+    static bool IsLevelBuiltFrom(const FString& Level, const FString& Build);
     /** <project>/Content/SCPrepared, and the record of a scenario in it. */
     static FString Directory();
     static FString File(const FString& Id);
     static bool Parse(const FString& Json, FUCPrepared& Out, FString& Error);
     FString ToJson() const;
-    /** False with Error when the scenario has no record (not prepared) or it does not read. */
+    /** False with Error when the scenario has no record (not prepared), it does not read, or it is another scenario's
+     *  (its embedded "scenario" is not Id). */
     static bool Load(const FString& Id, FUCPrepared& Out, FString& Error);
+    /** As Load, from RecordFile (WP-F10: -ScenarioRecord=<path>, a candidate record beside the published one): the same id
+     *  check. */
+    static bool LoadFrom(const FString& Id, const FString& RecordFile, FUCPrepared& Out, FString& Error);
     bool Save(FString& Error) const;
-    /** Why the game cannot run the scenario from this record (empty: it can): another format, a level that is not current
-     *  (missing, or a preparation that did not finish: no stamp), or — when Source (the definition on disk) is given — a
-     *  definition or cargo setup changed since it was prepared. Each answer ends with what to do. */
+    /** Why the game cannot run the scenario from this record (empty: it can), the shallow check (WP-F10 §4): another record
+     *  format; the record's lists not exactly those its definition copy requires (environments, vehicles, world, bundle,
+     *  placements, their pack paths and levels, the singular fields, the player level and traversal clips, the level
+     *  digests' key set); a level that is not current (missing, or a preparation that did not finish: no stamp); or — when
+     *  Source (the definition on disk) is given — a definition or cargo setup changed since it was prepared. Reads no pack
+     *  and no Config file. Each answer ends with what to do. */
     FString Problem(const FUCScenario* Source, TFunctionRef<bool(const FString& Level)> LevelCurrent,
                     TFunctionRef<bool(const FString& Ship, bool bFleetShip)> HasGarageDetails) const;
     /** As above, the Garage details taken as prepared (tests of the other rules). */

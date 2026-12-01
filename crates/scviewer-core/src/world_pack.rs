@@ -326,7 +326,7 @@ pub(crate) fn landing_area(frame: u32, environment: &str, mount: &str, guid: &st
         docking,
     }
 }
-fn same_container(a: &str, b: &str) -> bool {
+pub(crate) fn same_container(a: &str, b: &str) -> bool {
     let norm = |s: &str| {
         let s = s.trim().replace('\\', "/").to_ascii_lowercase();
         s.strip_prefix("data/").map(str::to_owned).unwrap_or(s)
@@ -650,6 +650,12 @@ impl Extractor<'_> {
     }
 }
 
+/// The session's archive as the walk reads it (manifests and SOC chunk texts), for other archive-reading checks
+/// (`pad_set`).
+pub(crate) fn archive_tree(session: &Session) -> impl Tree + '_ {
+    Archive { session, last: RefCell::new(None) }
+}
+
 /// Extract the route's world from a session's archive; with `terrain`, also each route terrain body's elevation map.
 pub fn export_world(session: &Session, route: &Route, terrain: bool) -> Result<uc_pack::Bundle> {
     let src = Archive { session, last: RefCell::new(None) };
@@ -667,7 +673,7 @@ pub fn export_world(session: &Session, route: &Route, terrain: bool) -> Result<u
 const ELEVATION_SLOT: &str = "TexSlot8";
 
 /// An archive path under `Data/` for a path written with or without that prefix.
-fn data_path(p: &str) -> String {
+pub(crate) fn data_path(p: &str) -> String {
     let p = p.trim().replace('\\', "/");
     match p.get(..5) {
         Some(head) if head.eq_ignore_ascii_case("data/") => format!("Data/{}", &p[5..]),

@@ -3,6 +3,7 @@
 #include "SCMusicSubsystem.h"
 #include "SCGarageSubsystem.h"
 #include "Cargo/SCCargoScenario.h"
+#include "SCSceneManifest.h"
 #include "SCViewerSubsystem.h"
 #include "Dom/JsonObject.h"
 #include "Hash/Blake3.h"
@@ -31,7 +32,148 @@ FString Comparable(const FString& Text)
 {
     return Text.Replace(TEXT("\r\n"), TEXT("\n"), ESearchCase::CaseSensitive);
 }
+/** A JSON number that is a whole, non-negative int32. */
+bool WholeIndex(const TSharedPtr<FJsonValue>& Value, int32& Out)
+{
+    if (!Value || Value->Type != EJson::Number) return false;
+    const double D = Value->AsNumber();
+    if (!(D >= 0.0) || D > double(MAX_int32) || D != FMath::FloorToDouble(D)) return false;
+    Out = int32(D);
+    return true;
+}
+/** A BLAKE3 digest as the record writes it: 64 lowercase hex digits. */
+bool IsDigest(const FString& Text)
+{
+    if (Text.Len() != 64) return false;
+    for (const TCHAR C : Text)
+        if (!((C >= TEXT('0') && C <= TEXT('9')) || (C >= TEXT('a') && C <= TEXT('f')))) return false;
+    return true;
+}
+/** WP-F3's same_container key (crates/scviewer-core/src/world_pack.rs). */
+FString ContainerKey(const FString& Path)
+{
+    FString Key = Path.TrimStartAndEnd().Replace(TEXT("\\"), TEXT("/")).ToLower();
+    if (Key.StartsWith(TEXT("data/"), ESearchCase::CaseSensitive)) Key.RightChopInline(5);
+    return Key;
+}
 } // namespace
+
+bool FUCScenario::SameContainer(const FString& A, const FString& B)
+{
+    return ContainerKey(A).Equals(ContainerKey(B), ESearchCase::CaseSensitive);
+}
+
+bool FUCScenario::HasDefaultSkin() const
+{
+    const FString S = Skin.TrimStartAndEnd();
+    return S.IsEmpty() || S.Equals(TEXT("default"), ESearchCase::IgnoreCase);
+}
+
+TArray<FString> FUCScenario::VehicleClasses() const
+{
+    TArray<FString> Classes;
+    auto Add = [&Classes](const FString& Class) {
+        if (!Classes.ContainsByPredicate([&](const FString& C) { return C.Equals(Class, ESearchCase::IgnoreCase); })) Classes.Add(Class);
+    };
+    Add(Vehicle);
+    for (const FPlacement& P : Placements) Add(P.Vehicle);
+    return Classes;
+}
+
+int32 FUCScenario::PilotPlacement() const
+{
+    return Placements.IndexOfByPredicate([](const FPlacement& P) { return P.bPilot; });
+}
+
+FString FUCScenario::WorldFile(const FString& InWorld)
+{
+    return FPaths::Combine(FPaths::ProjectConfigDir(), InWorld);
+}
+
+bool FUCScenario::CheckWorld(const FString& RouteJson, FString& Error) const
+{
+    TSharedPtr<FJsonObject> Route;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(RouteJson), Route) || !Route)
+    {
+        Error = FString::Printf(TEXT("the route %s is no JSON object"), *World);
+        return false;
+    }
+    const TArray<TSharedPtr<FJsonValue>>* Frames = nullptr;
+    if (!Route->TryGetArrayField(TEXT("frames"), Frames))
+    {
+        Error = FString::Printf(TEXT("the route %s has no \"frames\" list"), *World);
+        return false;
+    }
+    // The environments the route's frames bind.
+    TArray<FString> Bound;
+    for (const TSharedPtr<FJsonValue>& Value : *Frames)
+    {
+        const TSharedPtr<FJsonObject> Frame = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
+        if (!Frame)
+        {
+            Error = FString::Printf(TEXT("the route %s has a frame that is no object"), *World);
+            return false;
+        }
+        if (const TSharedPtr<FJsonValue> Env = Frame->TryGetField(TEXT("environment")))
+        {
+            if (Env->Type != EJson::String)
+            {
+                Error = FString::Printf(TEXT("the route %s has a frame whose \"environment\" is no string"), *World);
+                return false;
+            }
+            Bound.Add(Env->AsString());
+        }
+    }
+    for (const FString& Env : Bound)
+        if (!Environments.ContainsByPredicate([&](const FString& E) { return SameContainer(E, Env); }))
+        {
+            Error = FString::Printf(TEXT("the route %s binds the environment %s, which \"environments\" does not list"), *World, *Env);
+            return false;
+        }
+    for (const FString& Env : Environments)
+        if (!Bound.ContainsByPredicate([&](const FString& B) { return SameContainer(B, Env); }))
+        {
+            Error = FString::Printf(TEXT("\"environments\" lists %s, which no frame of the route %s binds"), *Env, *World);
+            return false;
+        }
+    // Each placement's landing area: exactly one of the route's, in a listed environment; the pilot's in the start one.
+    const TArray<TSharedPtr<FJsonValue>>* Areas = nullptr;
+    Route->TryGetArrayField(TEXT("landing_areas"), Areas);
+    for (const FPlacement& P : Placements)
+    {
+        TArray<FString> Found;
+        if (Areas)
+            for (const TSharedPtr<FJsonValue>& Value : *Areas)
+            {
+                const TSharedPtr<FJsonObject> Area = Value && Value->Type == EJson::Object ? Value->AsObject() : nullptr;
+                FString Guid, Env;
+                if (Area && Area->TryGetStringField(TEXT("guid"), Guid) && Guid.TrimStartAndEnd().Equals(P.LandingArea, ESearchCase::IgnoreCase))
+                {
+                    Area->TryGetStringField(TEXT("environment"), Env);
+                    Found.Add(Env);
+                }
+            }
+        if (Found.Num() != 1)
+        {
+            Error = FString::Printf(TEXT("the placement on %s: the route %s has %d landing areas with that id, not one"), *P.LandingArea, *World, Found.Num());
+            return false;
+        }
+        const int32 Index = Environments.IndexOfByPredicate([&](const FString& E) { return SameContainer(E, Found[0]); });
+        if (Index == INDEX_NONE)
+        {
+            Error = FString::Printf(TEXT("the placement on %s: its landing area is in %s, which \"environments\" does not list"), *P.LandingArea,
+                                    Found[0].IsEmpty() ? TEXT("no environment") : *Found[0]);
+            return false;
+        }
+        if (P.bPilot && Index != StartEnvironment)
+        {
+            Error = FString::Printf(TEXT("the pilot's landing area %s is in %s, not the start environment %s"), *P.LandingArea, *Environments[Index],
+                                    *Environments[StartEnvironment]);
+            return false;
+        }
+    }
+    return true;
+}
 
 FString FUCScenario::Directory()
 {
@@ -49,6 +191,14 @@ bool FUCScenario::Parse(const FString& Id, const FString& Json, const FString& C
         Error = TEXT("invalid JSON");
         return false;
     }
+    // The singular fields typed as written (strict types, WP-F10 §2): the reader's TryGetStringField would read an object or a
+    // list as empty (a definition without the environment its author meant) and convert a number or a boolean.
+    for (const TCHAR* Field : {TEXT("name"), TEXT("environment"), TEXT("vehicle"), TEXT("skin"), TEXT("cargo"), TEXT("music")})
+        if (const TSharedPtr<FJsonValue> Value = Root->TryGetField(Field); Value && Value->Type != EJson::String)
+        {
+            Error = FString::Printf(TEXT("\"%s\" is no string"), Field);
+            return false;
+        }
     Out.Title = Str(Root, TEXT("name"));
     Out.Environment = NormalPath(Str(Root, TEXT("environment")));
     Out.Vehicle = Str(Root, TEXT("vehicle"));
@@ -126,6 +276,120 @@ bool FUCScenario::Parse(const FString& Id, const FString& Json, const FString& C
         Error = TEXT("\"player.start\" needs the first-person camera");
         return false;
     }
+    // WP-F10 definition v2: the environments, the one the game loads, the route and the placements on it.
+    if (!Out.Environment.IsEmpty()) Out.Environments.Add(Out.Environment);
+    if (const TSharedPtr<FJsonValue> List = Root->TryGetField(TEXT("environments")))
+    {
+        if (Root->HasField(TEXT("environment")))
+        {
+            Error = TEXT("\"environment\" and \"environments\" together (\"environment\" is a one-item list)");
+            return false;
+        }
+        // An empty list is no environment, as neither field is (the map's own hangar, or space for a cargo setup).
+        if (List->Type != EJson::Array)
+        {
+            Error = TEXT("\"environments\" is no list of object container paths");
+            return false;
+        }
+        for (const TSharedPtr<FJsonValue>& Item : List->AsArray())
+        {
+            const FString Path = Item && Item->Type == EJson::String ? NormalPath(Item->AsString()) : FString();
+            if (!Path.EndsWith(TEXT(".socpak"), ESearchCase::IgnoreCase))
+            {
+                Error = TEXT("\"environments\" holds something other than an object container path (*.socpak)");
+                return false;
+            }
+            if (Out.Environments.ContainsByPredicate([&](const FString& E) { return SameContainer(E, Path); }))
+            {
+                Error = FString::Printf(TEXT("\"environments\" lists %s twice"), *Path);
+                return false;
+            }
+            Out.Environments.Add(Path);
+        }
+    }
+    if (const TSharedPtr<FJsonValue> StartValue = Root->TryGetField(TEXT("start_environment")))
+    {
+        if (!WholeIndex(StartValue, Out.StartEnvironment))
+        {
+            Error = TEXT("\"start_environment\" is no index (a whole number from 0)");
+            return false;
+        }
+        if (!Out.Environments.IsValidIndex(Out.StartEnvironment))
+        {
+            Error = Out.Environments.IsEmpty() ? FString(TEXT("\"start_environment\" without environments"))
+                                               : FString::Printf(TEXT("\"start_environment\" %d is past the %d environments"), Out.StartEnvironment,
+                                                                 Out.Environments.Num());
+            return false;
+        }
+    }
+    Out.Environment = Out.Environments.IsValidIndex(Out.StartEnvironment) ? Out.Environments[Out.StartEnvironment] : FString();
+    if (const TSharedPtr<FJsonValue> WorldValue = Root->TryGetField(TEXT("world")))
+    {
+        Out.World = WorldValue->Type == EJson::String ? NormalPath(WorldValue->AsString()) : FString();
+        if (Out.World.IsEmpty() || !FPaths::IsRelative(Out.World) || Out.World.StartsWith(TEXT("/")) || Out.World.Contains(TEXT("..")) ||
+            Out.World.Contains(TEXT(":")))
+        {
+            Error = TEXT("\"world\" is no route file under Config (a relative path, e.g. World/phase1-route.json)");
+            return false;
+        }
+    }
+    if (const TSharedPtr<FJsonValue> List = Root->TryGetField(TEXT("placements")))
+    {
+        if (Out.World.IsEmpty())
+        {
+            Error = TEXT("\"placements\" without \"world\" (landing areas are the route's)");
+            return false;
+        }
+        if (List->Type != EJson::Array)
+        {
+            Error = TEXT("\"placements\" is no list");
+            return false;
+        }
+        for (const TSharedPtr<FJsonValue>& Item : List->AsArray())
+        {
+            const TSharedPtr<FJsonObject> Object = Item && Item->Type == EJson::Object ? Item->AsObject() : nullptr;
+            if (!Object)
+            {
+                Error = TEXT("\"placements\" holds something other than an object");
+                return false;
+            }
+            FPlacement P;
+            for (const auto& [SharedKey, Value] : Object->Values)
+            {
+                const FString Key(SharedKey);
+                if (Key.Equals(TEXT("vehicle"), ESearchCase::CaseSensitive) && Value && Value->Type == EJson::String) P.Vehicle = Value->AsString().TrimStartAndEnd();
+                else if (Key.Equals(TEXT("landing_area"), ESearchCase::CaseSensitive) && Value && Value->Type == EJson::String) P.LandingArea = Value->AsString().TrimStartAndEnd();
+                else if (Key.Equals(TEXT("pilot"), ESearchCase::CaseSensitive) && Value && Value->Type == EJson::Boolean) P.bPilot = Value->AsBool();
+                else
+                {
+                    Error = FString::Printf(TEXT("a placement's \"%s\" is unknown or of the wrong type (vehicle: string, landing_area: string, pilot: true or false)"), *Key);
+                    return false;
+                }
+            }
+            if (P.Vehicle.IsEmpty() || P.LandingArea.IsEmpty())
+            {
+                Error = TEXT("a placement without \"vehicle\" or \"landing_area\"");
+                return false;
+            }
+            if (Out.Placements.ContainsByPredicate([&](const FPlacement& Q) { return Q.LandingArea.Equals(P.LandingArea, ESearchCase::IgnoreCase); }))
+            {
+                Error = FString::Printf(TEXT("the landing area %s is placed twice"), *P.LandingArea);
+                return false;
+            }
+            Out.Placements.Add(P);
+        }
+        const int32 Pilots = Out.Placements.FilterByPredicate([](const FPlacement& P) { return P.bPilot; }).Num();
+        if (Pilots != 1)
+        {
+            Error = FString::Printf(TEXT("%d placements are the pilot's, not exactly one"), Pilots);
+            return false;
+        }
+        if (const FPlacement& Pilot = Out.Placements[Out.PilotPlacement()]; !Pilot.Vehicle.Equals(Out.Vehicle, ESearchCase::IgnoreCase))
+        {
+            Error = FString::Printf(TEXT("the pilot's placement is a %s, not the scenario's vehicle %s"), *Pilot.Vehicle, *Out.Vehicle);
+            return false;
+        }
+    }
     if (Out.Cargo.IsEmpty()) return true;
     Out.CargoJson = CargoJson;
     FSCCargoScenario Cargo;
@@ -197,6 +461,21 @@ bool FUCScenario::Load(const FString& Id, FUCScenario& Out, FString& Error)
         Error = File + TEXT(": ") + Error;
         return false;
     }
+    // WP-F10: the route it names, checked at source load (and so at prep), never at runtime (a packaged game has no Config).
+    if (!Out.World.IsEmpty())
+    {
+        FString RouteJson;
+        if (!FFileHelper::LoadFileToString(RouteJson, *WorldFile(Out.World)))
+        {
+            Error = FString::Printf(TEXT("%s: no route %s"), *File, *WorldFile(Out.World));
+            return false;
+        }
+        if (!Out.CheckWorld(RouteJson, Error))
+        {
+            Error = File + TEXT(": ") + Error;
+            return false;
+        }
+    }
     return true;
 }
 
@@ -241,7 +520,56 @@ bool FUCPrepared::IsLevelCurrent(const FString& Level)
     // A complete stamp: the format on its first line, the archive build on its second and the save's id on its third.
     TArray<FString> Lines;
     return FFileHelper::LoadFileToStringArray(Lines, *StampFile(Level)) && Lines.Num() >= 3 && Lines[0].TrimStartAndEnd().IsNumeric() &&
-           FCString::Atoi(*Lines[0]) == FormatVersion && !Lines[1].TrimStartAndEnd().IsEmpty() && !Lines[2].TrimStartAndEnd().IsEmpty();
+           FCString::Atoi(*Lines[0]) == StampFormat && !Lines[1].TrimStartAndEnd().IsEmpty() && !Lines[2].TrimStartAndEnd().IsEmpty();
+}
+bool FUCPrepared::IsLevelBuiltFrom(const FString& Level, const FString& Build)
+{
+    // Archive builds are compared as the stamp writes them (the viewer's build id, exactly).
+    return !Build.TrimStartAndEnd().IsEmpty() && IsLevelCurrent(Level) &&
+           LevelBuild(Level).Equals(Build.TrimStartAndEnd(), ESearchCase::CaseSensitive);
+}
+FString FUCPrepared::EnvironmentPackPath(const FString& Scenario, int32 Index)
+{
+    return FString::Printf(TEXT("SCPacks/%s/env-%d.ucpack"), *Scenario, Index);
+}
+FString FUCPrepared::VehiclePackPath(const FString& Scenario, int32 Index)
+{
+    return FString::Printf(TEXT("SCPacks/%s/vehicle-%d.ucpack"), *Scenario, Index);
+}
+FString FUCPrepared::WorldPackPath(const FString& Scenario)
+{
+    return FString::Printf(TEXT("SCPacks/%s/world.ucpack"), *Scenario);
+}
+FString FUCPrepared::BundlePackPath(const FString& Scenario)
+{
+    return FString::Printf(TEXT("SCPacks/%s/bundle.ucpack"), *Scenario);
+}
+FString FUCPrepared::PaintKey(const FSCPaintVariant& Paint)
+{
+    // Readable from the palette id (else the subgeometry tag, else the name), told apart by a hash of all three, so variants
+    // whose names differ only in characters a level name drops stay apart (USCViewerSubsystem::ShipLevelPath).
+    const FString Name = !Paint.PaletteId.IsEmpty() ? Paint.PaletteId : !Paint.SubgeometryTag.IsEmpty() ? Paint.SubgeometryTag : Paint.DisplayName;
+    const uint32 Hash = FCrc::StrCrc32(*(Paint.PaletteId + TEXT("|") + Paint.SubgeometryTag + TEXT("|") + Paint.DisplayName));
+    return FString::Printf(TEXT("%s_%08x"), *Name, Hash);
+}
+FString FUCPrepared::VehicleLevelPath(const FString& Class, const FString& Key)
+{
+    return USCViewerSubsystem::ShipLevelPath(Class, Key);
+}
+TArray<FString> FUCPrepared::NamedLevels() const
+{
+    TArray<FString> Levels;
+    auto Add = [&Levels](const FString& Level) {
+        if (!Level.IsEmpty()) Levels.AddUnique(Level);
+    };
+    for (const FEnvironmentEntry& E : Environments) Add(E.Level);
+    for (const FVehicleEntry& V : Vehicles) Add(V.Level);
+    Add(VehicleLevel);
+    Add(EnvironmentLevel);
+    Add(PlayerLevel);
+    for (const auto& [Entity, Level] : CargoLevels) Add(Level);
+    for (const auto& [Entity, Level] : ObstacleLevels) Add(Level);
+    return Levels;
 }
 FString FUCPrepared::LevelBuild(const FString& Level)
 {
@@ -314,6 +642,279 @@ FString FUCPrepared::PrepareCommand(const FString& Id)
                            *FPaths::ConvertRelativePathToFull(FPaths::GetProjectFilePath()), *Id);
 }
 
+namespace
+{
+/** A strict reader of one object of the record's format-35 fields: a required field missing, or any field of another type,
+ *  fails with Error naming it. */
+struct FEntryReader
+{
+    const FJsonObject& Object;
+    FString What;
+    FString& Error;
+
+    bool Fail(const TCHAR* Field, const TCHAR* Expected) const
+    {
+        Error = FString::Printf(TEXT("%s.%s is no %s"), *What, Field, Expected);
+        return false;
+    }
+    bool String(const TCHAR* Field, FString& Out) const
+    {
+        const TSharedPtr<FJsonValue> V = Object.TryGetField(Field);
+        if (!V || V->Type != EJson::String) return Fail(Field, TEXT("string"));
+        Out = V->AsString();
+        return true;
+    }
+    bool Index(const TCHAR* Field, int32& Out) const
+    {
+        return WholeIndex(Object.TryGetField(Field), Out) || Fail(Field, TEXT("index (a whole number from 0)"));
+    }
+    bool OptionalBool(const TCHAR* Field, bool& Out) const
+    {
+        const TSharedPtr<FJsonValue> V = Object.TryGetField(Field);
+        if (!V) return true;
+        if (V->Type != EJson::Boolean) return Fail(Field, TEXT("true or false"));
+        Out = V->AsBool();
+        return true;
+    }
+    TSharedPtr<FJsonObject> Child(const TCHAR* Field) const
+    {
+        const TSharedPtr<FJsonValue> V = Object.TryGetField(Field);
+        if (!V || V->Type != EJson::Object)
+        {
+            Fail(Field, TEXT("object"));
+            return nullptr;
+        }
+        return V->AsObject();
+    }
+};
+/** A list of objects (absent: none), each read by Read(reader, index). */
+template <typename FRead>
+bool ReadList(const FJsonObject& Root, const TCHAR* Field, FString& Error, FRead&& Read)
+{
+    const TSharedPtr<FJsonValue> V = Root.TryGetField(Field);
+    if (!V) return true;
+    if (V->Type != EJson::Array)
+    {
+        Error = FString::Printf(TEXT("%s is no list"), Field);
+        return false;
+    }
+    const TArray<TSharedPtr<FJsonValue>>& Items = V->AsArray();
+    for (int32 I = 0; I < Items.Num(); ++I)
+    {
+        const FString What = FString::Printf(TEXT("%s[%d]"), Field, I);
+        if (!Items[I] || Items[I]->Type != EJson::Object)
+        {
+            Error = What + TEXT(" is no object");
+            return false;
+        }
+        if (!Read(FEntryReader{*Items[I]->AsObject(), What, Error})) return false;
+    }
+    return true;
+}
+/** An object present and not null (an absent or null "world" / "bundle" is none). */
+TSharedPtr<FJsonObject> PresentObject(const FJsonObject& Root, const TCHAR* Field, bool& bBad)
+{
+    const TSharedPtr<FJsonValue> V = Root.TryGetField(Field);
+    if (!V || V->Type == EJson::Null) return nullptr;
+    if (V->Type != EJson::Object) bBad = true;
+    return V->Type == EJson::Object ? V->AsObject() : nullptr;
+}
+
+bool ParseFormat35(const FJsonObject& Root, FUCPrepared& Out, FString& Error)
+{
+    if (!ReadList(Root, TEXT("environments"), Error, [&](const FEntryReader& R) {
+            FUCPrepared::FEnvironmentEntry E;
+            if (!R.String(TEXT("source"), E.Source) || !R.String(TEXT("level"), E.Level) || !R.String(TEXT("pack"), E.Pack) ||
+                !R.String(TEXT("pack_digest"), E.PackDigest))
+                return false;
+            const TSharedPtr<FJsonObject> Presentation = R.Child(TEXT("presentation"));
+            if (!Presentation) return false;
+            const FEntryReader P{*Presentation, R.What + TEXT(".presentation"), Error};
+            const TSharedPtr<FJsonObject> FromAuthored = P.Child(TEXT("level_from_authored"));
+            if (!FromAuthored || !P.String(TEXT("rigs"), E.Rigs) || !P.String(TEXT("ship_bay"), E.ShipBay)) return false;
+            const TSharedPtr<FJsonValue> T = FromAuthored->TryGetField(TEXT("translation_cm"));
+            if (!T || T->Type != EJson::Array || T->AsArray().Num() != 3 ||
+                T->AsArray().ContainsByPredicate([](const TSharedPtr<FJsonValue>& C) { return !C || C->Type != EJson::Number; }))
+            {
+                Error = R.What + TEXT(".presentation.level_from_authored.translation_cm is no list of three numbers");
+                return false;
+            }
+            E.TranslationCm = FVector(T->AsArray()[0]->AsNumber(), T->AsArray()[1]->AsNumber(), T->AsArray()[2]->AsNumber());
+            Out.Environments.Add(E);
+            return true;
+        }))
+        return false;
+    if (!ReadList(Root, TEXT("vehicles"), Error, [&](const FEntryReader& R) {
+            FUCPrepared::FVehicleEntry V;
+            if (!R.String(TEXT("record"), V.Record) || !R.String(TEXT("paint_key"), V.PaintKey) || !R.String(TEXT("level"), V.Level) ||
+                !R.String(TEXT("pack"), V.Pack) || !R.String(TEXT("pack_digest"), V.PackDigest))
+                return false;
+            Out.Vehicles.Add(V);
+            return true;
+        }))
+        return false;
+    if (!ReadList(Root, TEXT("placements"), Error, [&](const FEntryReader& R) {
+            FUCPrepared::FPlacementEntry P;
+            if (!R.Index(TEXT("id"), P.Id) || !R.String(TEXT("vehicle"), P.Vehicle) || !R.Index(TEXT("vehicle_index"), P.VehicleIndex) ||
+                !R.String(TEXT("landing_area"), P.LandingArea) || !R.String(TEXT("environment"), P.Environment) ||
+                !R.Index(TEXT("environment_index"), P.EnvironmentIndex) || !R.String(TEXT("pad"), P.Pad) || !R.OptionalBool(TEXT("pilot"), P.bPilot))
+                return false;
+            Out.Placements.Add(P);
+            return true;
+        }))
+        return false;
+    bool bBad = false;
+    if (const TSharedPtr<FJsonObject> World = PresentObject(Root, TEXT("world"), bBad))
+    {
+        const FEntryReader R{*World, TEXT("world"), Error};
+        FUCPrepared::FWorldEntry W;
+        if (!R.String(TEXT("route"), W.Route) || !R.String(TEXT("route_digest"), W.RouteDigest) || !R.String(TEXT("pack"), W.Pack) ||
+            !R.String(TEXT("pack_digest"), W.PackDigest))
+            return false;
+        Out.World = W;
+    }
+    if (const TSharedPtr<FJsonObject> Bundle = PresentObject(Root, TEXT("bundle"), bBad))
+    {
+        const FEntryReader R{*Bundle, TEXT("bundle"), Error};
+        FUCPrepared::FBundleEntry B;
+        if (!R.String(TEXT("pack"), B.Pack) || !R.String(TEXT("digest"), B.Digest)) return false;
+        const TSharedPtr<FJsonValue> Inputs = Bundle->TryGetField(TEXT("inputs"));
+        if (!Inputs || Inputs->Type != EJson::Array)
+        {
+            Error = TEXT("bundle.inputs is no list");
+            return false;
+        }
+        for (const TSharedPtr<FJsonValue>& Input : Inputs->AsArray())
+        {
+            if (!Input || Input->Type != EJson::String)
+            {
+                Error = TEXT("bundle.inputs holds something other than a digest");
+                return false;
+            }
+            B.Inputs.Add(Input->AsString());
+        }
+        Out.Bundle = B;
+    }
+    if (bBad)
+    {
+        Error = TEXT("world or bundle is no object");
+        return false;
+    }
+    if (const TSharedPtr<FJsonValue> Digests = Root.TryGetField(TEXT("level_digests")))
+    {
+        if (Digests->Type != EJson::Object)
+        {
+            Error = TEXT("level_digests is no object");
+            return false;
+        }
+        for (const auto& [SharedLevel, Value] : Digests->AsObject()->Values)
+        {
+            const FString Level(SharedLevel);
+            if (!Value || Value->Type != EJson::String)
+            {
+                Error = FString::Printf(TEXT("level_digests[%s] is no string"), *Level);
+                return false;
+            }
+            Out.LevelDigests.Add(Level, Value->AsString());
+        }
+    }
+    if (const TSharedPtr<FJsonValue> Provenance = Root.TryGetField(TEXT("provenance")))
+    {
+        if (Provenance->Type != EJson::Object)
+        {
+            Error = TEXT("provenance is no object");
+            return false;
+        }
+        const FEntryReader R{*Provenance->AsObject(), TEXT("provenance"), Error};
+        if (!R.String(TEXT("archive"), Out.ProvenanceArchive) || !R.String(TEXT("writer"), Out.ProvenanceWriter) ||
+            !R.Index(TEXT("stamp_format"), Out.ProvenanceStampFormat))
+            return false;
+    }
+    return true;
+}
+
+void WriteFormat35(const FUCPrepared& In, FJsonObject& Root)
+{
+    TArray<TSharedPtr<FJsonValue>> Environments;
+    for (const FUCPrepared::FEnvironmentEntry& E : In.Environments)
+    {
+        const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+        O->SetStringField(TEXT("source"), E.Source);
+        O->SetStringField(TEXT("level"), E.Level);
+        O->SetStringField(TEXT("pack"), E.Pack);
+        O->SetStringField(TEXT("pack_digest"), E.PackDigest);
+        const TSharedRef<FJsonObject> FromAuthored = MakeShared<FJsonObject>();
+        TArray<TSharedPtr<FJsonValue>> Translation;
+        for (int32 Axis = 0; Axis < 3; ++Axis) Translation.Add(MakeShared<FJsonValueNumber>(E.TranslationCm[Axis]));
+        FromAuthored->SetArrayField(TEXT("translation_cm"), Translation);
+        const TSharedRef<FJsonObject> Presentation = MakeShared<FJsonObject>();
+        Presentation->SetObjectField(TEXT("level_from_authored"), FromAuthored);
+        Presentation->SetStringField(TEXT("rigs"), E.Rigs);
+        Presentation->SetStringField(TEXT("ship_bay"), E.ShipBay);
+        O->SetObjectField(TEXT("presentation"), Presentation);
+        Environments.Add(MakeShared<FJsonValueObject>(O));
+    }
+    Root.SetArrayField(TEXT("environments"), Environments);
+    TArray<TSharedPtr<FJsonValue>> Vehicles;
+    for (const FUCPrepared::FVehicleEntry& V : In.Vehicles)
+    {
+        const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+        O->SetStringField(TEXT("record"), V.Record);
+        O->SetStringField(TEXT("paint_key"), V.PaintKey);
+        O->SetStringField(TEXT("level"), V.Level);
+        O->SetStringField(TEXT("pack"), V.Pack);
+        O->SetStringField(TEXT("pack_digest"), V.PackDigest);
+        Vehicles.Add(MakeShared<FJsonValueObject>(O));
+    }
+    Root.SetArrayField(TEXT("vehicles"), Vehicles);
+    if (In.World)
+    {
+        const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+        O->SetStringField(TEXT("route"), In.World->Route);
+        O->SetStringField(TEXT("route_digest"), In.World->RouteDigest);
+        O->SetStringField(TEXT("pack"), In.World->Pack);
+        O->SetStringField(TEXT("pack_digest"), In.World->PackDigest);
+        Root.SetObjectField(TEXT("world"), O);
+    }
+    if (In.Bundle)
+    {
+        const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+        O->SetStringField(TEXT("pack"), In.Bundle->Pack);
+        O->SetStringField(TEXT("digest"), In.Bundle->Digest);
+        TArray<TSharedPtr<FJsonValue>> Inputs;
+        for (const FString& Input : In.Bundle->Inputs) Inputs.Add(MakeShared<FJsonValueString>(Input));
+        O->SetArrayField(TEXT("inputs"), Inputs);
+        Root.SetObjectField(TEXT("bundle"), O);
+    }
+    TArray<TSharedPtr<FJsonValue>> Placements;
+    for (const FUCPrepared::FPlacementEntry& P : In.Placements)
+    {
+        const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+        O->SetNumberField(TEXT("id"), P.Id);
+        O->SetStringField(TEXT("vehicle"), P.Vehicle);
+        O->SetNumberField(TEXT("vehicle_index"), P.VehicleIndex);
+        O->SetStringField(TEXT("landing_area"), P.LandingArea);
+        O->SetStringField(TEXT("environment"), P.Environment);
+        O->SetNumberField(TEXT("environment_index"), P.EnvironmentIndex);
+        O->SetStringField(TEXT("pad"), P.Pad);
+        O->SetBoolField(TEXT("pilot"), P.bPilot);
+        Placements.Add(MakeShared<FJsonValueObject>(O));
+    }
+    Root.SetArrayField(TEXT("placements"), Placements);
+    const TSharedRef<FJsonObject> Digests = MakeShared<FJsonObject>();
+    for (const FString& Level : In.NamedLevels())
+        if (const FString* Digest = In.LevelDigests.Find(Level)) Digests->SetStringField(Level, *Digest);
+    for (const auto& [Level, Digest] : In.LevelDigests)
+        if (!Digests->HasField(Level)) Digests->SetStringField(Level, Digest); // kept as recorded, also a key no level names
+    Root.SetObjectField(TEXT("level_digests"), Digests);
+    const TSharedRef<FJsonObject> Provenance = MakeShared<FJsonObject>();
+    Provenance->SetStringField(TEXT("archive"), In.ProvenanceArchive);
+    Provenance->SetStringField(TEXT("writer"), In.ProvenanceWriter);
+    Provenance->SetNumberField(TEXT("stamp_format"), In.ProvenanceStampFormat);
+    Root.SetObjectField(TEXT("provenance"), Provenance);
+}
+} // namespace
+
 bool FUCPrepared::Parse(const FString& Json, FUCPrepared& Out, FString& Error)
 {
     Out = FUCPrepared();
@@ -361,6 +962,11 @@ bool FUCPrepared::Parse(const FString& Json, FUCPrepared& Out, FString& Error)
         Error = TEXT("not a prepared-scenario record (no scenario, definition or vehicle level)");
         return false;
     }
+    if (!ParseFormat35(*Root, Out, Error))
+    {
+        Error = TEXT("the record's format-35 fields do not read: ") + Error;
+        return false;
+    }
     return true;
 }
 
@@ -394,6 +1000,7 @@ FString FUCPrepared::ToJson() const
     Root->SetStringField(TEXT("prepared_at"), PreparedAt);
     Root->SetStringField(TEXT("definition"), Definition);
     Root->SetStringField(TEXT("cargo_definition"), CargoDefinition);
+    WriteFormat35(*this, *Root);
     FString Out;
     const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Out);
     FJsonSerializer::Serialize(Root, Writer);
@@ -402,15 +1009,27 @@ FString FUCPrepared::ToJson() const
 
 bool FUCPrepared::Load(const FString& Id, FUCPrepared& Out, FString& Error)
 {
+    return LoadFrom(Id, File(Id), Out, Error);
+}
+
+bool FUCPrepared::LoadFrom(const FString& Id, const FString& RecordFile, FUCPrepared& Out, FString& Error)
+{
     FString Json;
-    if (!FFileHelper::LoadFileToString(Json, *File(Id)))
+    if (!FFileHelper::LoadFileToString(Json, *RecordFile))
     {
-        Error = FString::Printf(TEXT("scenario %s is not prepared (no %s): run %s"), *Id, *File(Id), *PrepareCommand(Id));
+        Error = FString::Printf(TEXT("scenario %s is not prepared (no %s): run %s"), *Id, *RecordFile, *PrepareCommand(Id));
         return false;
     }
     if (!Parse(Json, Out, Error))
     {
-        Error = FString::Printf(TEXT("%s: %s: run %s"), *File(Id), *Error, *PrepareCommand(Id));
+        Error = FString::Printf(TEXT("%s: %s: run %s"), *RecordFile, *Error, *PrepareCommand(Id));
+        return false;
+    }
+    // WP-F10 §3: the record must be this scenario's (a record copied from another scenario, even with an identical
+    // definition, is refused before any path in it is checked).
+    if (!Out.Scenario.Equals(Id, ESearchCase::CaseSensitive))
+    {
+        Error = FString::Printf(TEXT("%s is the record of scenario %s, not %s: run %s"), *RecordFile, *Out.Scenario, *Id, *PrepareCommand(Id));
         return false;
     }
     return true;
@@ -434,8 +1053,118 @@ FString FUCPrepared::Problem(const FUCScenario* Source, TFunctionRef<bool(const 
                              TFunctionRef<bool(const FString& Ship, bool bFleetShip)> HasGarageDetails) const
 {
     const FString Fix = TEXT(": run ") + PrepareCommand(Scenario);
-    if (Format != FormatVersion)
-        return FString::Printf(TEXT("scenario %s was prepared with format %d, the game reads %d%s"), *Scenario, Format, FormatVersion, *Fix);
+    if (Format != RecordFormat)
+        return FString::Printf(TEXT("scenario %s was prepared with format %d, the game reads %d%s"), *Scenario, Format, RecordFormat, *Fix);
+    // WP-F10 §3/§4, the shallow check: every list exactly what the record's definition copy requires (so it holds without
+    // Config), its paths those its place determines, the singular fields its start environment's and pilot ship's.
+    FUCScenario Defined;
+    {
+        FString DefinitionError;
+        if (!FUCScenario::Parse(Scenario, Definition, CargoDefinition, Defined, DefinitionError))
+            return FString::Printf(TEXT("scenario %s: the prepared definition does not read (%s)%s"), *Scenario, *DefinitionError, *Fix);
+    }
+    auto Bad = [&](const FString& Why) { return FString::Printf(TEXT("scenario %s: the record %s%s"), *Scenario, *Why, *Fix); };
+    if (Environments.Num() != Defined.Environments.Num())
+        return Bad(FString::Printf(TEXT("lists %d environments, its definition %d"), Environments.Num(), Defined.Environments.Num()));
+    for (int32 I = 0; I < Environments.Num(); ++I)
+    {
+        const FEnvironmentEntry& E = Environments[I];
+        if (!E.Source.Equals(Defined.Environments[I], ESearchCase::CaseSensitive))
+            return Bad(FString::Printf(TEXT("lists the environment %s at %d, its definition %s"), *E.Source, I, *Defined.Environments[I]));
+        if (E.Level != USCViewerSubsystem::EnvironmentLevelPath(E.Source))
+            return Bad(FString::Printf(TEXT("names %s for the environment %s, not its level %s"), *E.Level, *E.Source,
+                                       *USCViewerSubsystem::EnvironmentLevelPath(E.Source)));
+        if (!E.Pack.Equals(EnvironmentPackPath(Scenario, I), ESearchCase::CaseSensitive))
+            return Bad(FString::Printf(TEXT("names the pack %s for environments[%d], not %s"), *E.Pack, I, *EnvironmentPackPath(Scenario, I)));
+        if (!IsDigest(E.PackDigest)) return Bad(FString::Printf(TEXT("has no pack digest for environments[%d]"), I));
+    }
+    const TArray<FString> Classes = Defined.VehicleClasses();
+    if (Vehicles.Num() != Classes.Num())
+        return Bad(FString::Printf(TEXT("lists %d vehicles, its definition %d"), Vehicles.Num(), Classes.Num()));
+    for (int32 I = 0; I < Vehicles.Num(); ++I)
+    {
+        const FVehicleEntry& V = Vehicles[I];
+        if (V.Record.IsEmpty() || !V.Record.Equals(Classes[I], ESearchCase::IgnoreCase))
+            return Bad(FString::Printf(TEXT("lists the vehicle %s at %d, its definition %s"), *V.Record, I, *Classes[I]));
+        // The scenario's skin for its own vehicle (the default paint: no key), the default paint for every other class.
+        if (V.PaintKey.IsEmpty() != (I > 0 || Defined.HasDefaultSkin()))
+            return Bad(FString::Printf(TEXT("gives the vehicle %s the paint key \"%s\", not the one its skin \"%s\" resolves to"), *V.Record, *V.PaintKey,
+                                       I > 0 ? TEXT("default") : *Defined.Skin));
+        if (V.Level != VehicleLevelPath(V.Record, V.PaintKey))
+            return Bad(FString::Printf(TEXT("names %s for the vehicle %s with paint key \"%s\", not its level %s"), *V.Level, *V.Record, *V.PaintKey,
+                                       *VehicleLevelPath(V.Record, V.PaintKey)));
+        if (!V.Pack.Equals(VehiclePackPath(Scenario, I), ESearchCase::CaseSensitive))
+            return Bad(FString::Printf(TEXT("names the pack %s for vehicles[%d], not %s"), *V.Pack, I, *VehiclePackPath(Scenario, I)));
+        if (!IsDigest(V.PackDigest)) return Bad(FString::Printf(TEXT("has no pack digest for vehicles[%d]"), I));
+    }
+    const bool bWorld = !Defined.World.IsEmpty();
+    if (World.IsSet() != bWorld || Bundle.IsSet() != bWorld)
+        return Bad(bWorld ? TEXT("has no world or bundle, though its definition names a world") : TEXT("has a world or bundle its definition does not name"));
+    if (bWorld)
+    {
+        if (!World->Route.Equals(Defined.World, ESearchCase::CaseSensitive))
+            return Bad(FString::Printf(TEXT("names the route %s, its definition %s"), *World->Route, *Defined.World));
+        if (!World->Pack.Equals(WorldPackPath(Scenario), ESearchCase::CaseSensitive))
+            return Bad(FString::Printf(TEXT("names the world pack %s, not %s"), *World->Pack, *WorldPackPath(Scenario)));
+        if (!IsDigest(World->PackDigest) || !IsDigest(World->RouteDigest)) return Bad(TEXT("has no world pack or route digest"));
+        if (!Bundle->Pack.Equals(BundlePackPath(Scenario), ESearchCase::CaseSensitive))
+            return Bad(FString::Printf(TEXT("names the bundle %s, not %s"), *Bundle->Pack, *BundlePackPath(Scenario)));
+        if (!IsDigest(Bundle->Digest)) return Bad(TEXT("has no bundle digest"));
+        // The bundle's inputs: the world pack, each environment pack, each vehicle pack, in that order.
+        TArray<FString> Inputs = {World->PackDigest};
+        for (const FEnvironmentEntry& E : Environments) Inputs.Add(E.PackDigest);
+        for (const FVehicleEntry& V : Vehicles) Inputs.Add(V.PackDigest);
+        if (Bundle->Inputs != Inputs) return Bad(TEXT("merges other inputs than its world, environment and vehicle packs, in order"));
+    }
+    if (Placements.Num() != Defined.Placements.Num())
+        return Bad(FString::Printf(TEXT("lists %d placements, its definition %d"), Placements.Num(), Defined.Placements.Num()));
+    for (int32 I = 0; I < Placements.Num(); ++I)
+    {
+        const FPlacementEntry& P = Placements[I];
+        const FUCScenario::FPlacement& D = Defined.Placements[I];
+        const FString What = FString::Printf(TEXT("placements[%d]"), I);
+        if (P.Id != I) return Bad(FString::Printf(TEXT("numbers %s %d"), *What, P.Id));
+        if (!P.Vehicle.Equals(D.Vehicle, ESearchCase::IgnoreCase) || !P.LandingArea.Equals(D.LandingArea, ESearchCase::IgnoreCase) || P.bPilot != D.bPilot)
+            return Bad(FString::Printf(TEXT("places %s on %s%s, its definition %s on %s%s"), *P.Vehicle, *P.LandingArea, P.bPilot ? TEXT(" (pilot)") : TEXT(""),
+                                       *D.Vehicle, *D.LandingArea, D.bPilot ? TEXT(" (pilot)") : TEXT("")));
+        if (!Vehicles.IsValidIndex(P.VehicleIndex) || !Vehicles[P.VehicleIndex].Record.Equals(P.Vehicle, ESearchCase::IgnoreCase))
+            return Bad(FString::Printf(TEXT("gives %s the vehicle_index %d, which is not its vehicle %s"), *What, P.VehicleIndex, *P.Vehicle));
+        if (!Environments.IsValidIndex(P.EnvironmentIndex) || !FUCScenario::SameContainer(Environments[P.EnvironmentIndex].Source, P.Environment))
+            return Bad(FString::Printf(TEXT("gives %s the environment_index %d, which is not its environment %s"), *What, P.EnvironmentIndex, *P.Environment));
+        if (P.bPilot && P.EnvironmentIndex != Defined.StartEnvironment)
+            return Bad(FString::Printf(TEXT("puts the pilot's %s in environments[%d], not the start environment %d"), *What, P.EnvironmentIndex,
+                                       Defined.StartEnvironment));
+        if (!P.Pad.EndsWith(TEXT("/") + P.LandingArea, ESearchCase::IgnoreCase) || P.Pad.Len() <= P.LandingArea.Len() + 1)
+            return Bad(FString::Printf(TEXT("gives %s the pad %s, which is not <mount>/%s"), *What, *P.Pad, *P.LandingArea));
+    }
+    // The singular fields: the start environment's entry (none without environments) and the pilot ship's (the scenario's
+    // vehicle, vehicles[0]).
+    const FEnvironmentEntry* Start = Environments.IsValidIndex(Defined.StartEnvironment) ? &Environments[Defined.StartEnvironment] : nullptr;
+    if (EnvironmentLevel != (Start ? Start->Level : FString()))
+        return Bad(FString::Printf(TEXT("names the environment level %s, not its start environment's %s"),
+                                   EnvironmentLevel.IsEmpty() ? TEXT("(none)") : *EnvironmentLevel, Start ? *Start->Level : TEXT("(none)")));
+    if (EnvironmentPackDigest != (Start ? Start->PackDigest : FString()))
+        return Bad(TEXT("names another environment pack digest than its start environment's"));
+    if (VehicleLevel != Vehicles[0].Level)
+        return Bad(FString::Printf(TEXT("names the vehicle level %s, not its pilot ship's %s"), *VehicleLevel, *Vehicles[0].Level));
+    if (VehiclePackDigest != Vehicles[0].PackDigest) return Bad(TEXT("names another vehicle pack digest than its pilot ship's"));
+    // The player body the definition names (another scenario's body, with its own valid digest, cannot stand in), and the
+    // traversal clips read for that body, the pilot ship and the start environment.
+    if (PlayerLevel != Defined.PlayerLevel())
+        return FString::Printf(TEXT("scenario %s: the prepared player body level %s is not its definition's %s%s"), *Scenario,
+                               PlayerLevel.IsEmpty() ? TEXT("(none named)") : *PlayerLevel, *Defined.PlayerLevel(), *Fix);
+    if (const FString Clips = USCViewerSubsystem::TraversalClipsPath(PlayerLevel, VehicleLevel, EnvironmentLevel); TraversalClips != Clips)
+        return FString::Printf(TEXT("scenario %s: the prepared traversal clips %s are not those of its body, ship and environment (%s)%s"), *Scenario,
+                               TraversalClips.IsEmpty() ? TEXT("(none named)") : *TraversalClips, *Clips, *Fix);
+    if (ProvenanceStampFormat != StampFormat || ProvenanceArchive.IsEmpty() || ProvenanceWriter.IsEmpty())
+        return Bad(FString::Printf(TEXT("has no provenance in stamp format %d (archive, writer)"), StampFormat));
+
+    for (const FEnvironmentEntry& E : Environments)
+        if (!LevelCurrent(E.Level))
+            return FString::Printf(TEXT("scenario %s: the prepared environment level %s is missing or not finished%s"), *Scenario, *E.Level, *Fix);
+    for (const FVehicleEntry& V : Vehicles)
+        if (!LevelCurrent(V.Level))
+            return FString::Printf(TEXT("scenario %s: the prepared vehicle level %s is missing or not finished%s"), *Scenario, *V.Level, *Fix);
     if (!LevelCurrent(VehicleLevel))
         return FString::Printf(TEXT("scenario %s: the prepared vehicle level %s is missing or not finished%s"), *Scenario, *VehicleLevel, *Fix);
     if (!EnvironmentLevel.IsEmpty() && !LevelCurrent(EnvironmentLevel))
@@ -480,12 +1209,9 @@ FString FUCPrepared::Problem(const FUCScenario* Source, TFunctionRef<bool(const 
     // The scenario's music (WP-O1-4b-3c): named in the definition, its cue saved (a record from before has none). And its
     // ships' Garage details in the shared table (the vehicle's, the obstacles').
     {
-        FUCScenario Defined;
-        FString DefinitionError;
-        const bool bDefined = FUCScenario::Parse(Scenario, Definition, CargoDefinition, Defined, DefinitionError);
-        const bool bMusic = bDefined && !Defined.Music.IsEmpty();
+        const bool bMusic = !Defined.Music.IsEmpty();
         // The vehicle's row a fleet ship's (another scenario's obstacle row for it would leave it out of the Garage).
-        if (bDefined && !HasGarageDetails(Defined.Vehicle, true))
+        if (!HasGarageDetails(Defined.Vehicle, true))
             return FString::Printf(TEXT("scenario %s: the Garage details of %s are not prepared%s"), *Scenario, *Defined.Vehicle, *Fix);
         for (const auto& [Entity, Level] : ObstacleLevels)
             if (!HasGarageDetails(Entity, false))
@@ -506,6 +1232,16 @@ FString FUCPrepared::Problem(const FUCScenario* Source, TFunctionRef<bool(const 
         for (const auto& [Cue, Wave] : MusicWaves)
             if (!LevelCurrent(Wave))
                 return FString::Printf(TEXT("scenario %s: the prepared music %s (%s) is missing or not finished%s"), *Scenario, *Wave, *Cue, *Fix);
+    }
+    // A digest for exactly the levels the record names (its deep check recomputes them; packaging cooks these).
+    {
+        const TArray<FString> Named = NamedLevels();
+        for (const FString& Level : Named)
+            if (!IsDigest(LevelDigests.FindRef(Level)))
+                return Bad(FString::Printf(TEXT("has no level digest for %s"), *Level));
+        for (const auto& [Level, Digest] : LevelDigests)
+            if (!Named.Contains(Level))
+                return Bad(FString::Printf(TEXT("has a level digest for %s, which it does not name"), *Level));
     }
     if (TraversalClips.IsEmpty() || !LevelCurrent(TraversalClips))
         return FString::Printf(TEXT("scenario %s: the prepared traversal clips %s are missing or not finished%s"), *Scenario,

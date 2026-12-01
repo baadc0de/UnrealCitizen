@@ -1,13 +1,22 @@
 # WP-N6b Contact gate (docs/04-persistent-universe.md section 6) for a prepared scenario, from the repository root:
-#   1. the simulation packs the prep step wrote beside the scenario's levels (their digests checked against its record);
+#   1. the simulation packs the record names (WP-F10 section 5: environments[i].pack, default i the start environment, and
+#      the pilot ship's vehicle pack; their digests checked against the record);
 #   2. the contact script and the rules' outcomes from uc-bot on Windows and in Arch (WSL2), which must be byte-identical;
 #      a pack with one byte flipped must be rejected on both;
 #   3. (unless -RulesOnly) the same script through Unreal collision on the prepared levels (UnrealCitizen.Contact.Gate in the
 #      editor, one PIE client) and the comparison under the registered tolerances (viewer/verification/WP-N6.md).
 # Output goes to <OutDir> (default out/n6/gate-<scenario>-<stamp>), which must not exist yet or be empty.
-#   powershell -ExecutionPolicy Bypass -File scripts/contact_gate.ps1 [-Scenario c2_hangar] [-RulesOnly]
+# The record is Content/SCPrepared/<scenario>.json unless -ScenarioRecord names another (a prep's candidate); the PIE test
+# runs that record (-ScenarioRecord=) and loads environments[i].level (-UCContactEnvironment=). Each run records the
+# environment's source, level and level digest, the pad queries covered and the floor witness at its fixed pads (a trace
+# from 1 m above each mapped pad origin, in PIE, against the live collision: within 2 cm of the authored floor under the pad,
+# and on that floor placement; owner decision 2026-12-01) in environment.txt.
+# The gate exits non-zero unless the comparison passes AND every expected fixed pad (pad-set: authored, not attached) has
+# exactly one floor trace that hit its named authored floor within 2 cm of (pad plane - floor_drop) (pad-set --floor-witness).
+# Paths may contain spaces (the editor arguments are passed whole).
+#   powershell -ExecutionPolicy Bypass -File scripts/contact_gate.ps1 [-Scenario c2_hangar] [-Environment <i>] [-ScenarioRecord <path>] [-RulesOnly]
 [CmdletBinding()]
-param([string]$Scenario = 'c2_hangar', [string]$OutDir = '', [switch]$RulesOnly,
+param([string]$Scenario = 'c2_hangar', [int]$Environment = -1, [string]$ScenarioRecord = '', [string]$OutDir = '', [switch]$RulesOnly,
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
 # Native tools report through their exit codes (checked below); Windows PowerShell would stop on their stderr lines.
 $ErrorActionPreference = 'Continue'
@@ -20,14 +29,30 @@ if (Test-Path $OutDir) { if (Get-ChildItem -Force $OutDir | Select-Object -First
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
-function Pack-File([string]$Level) {
-    # FUCPrepared::SimPackFile: <level>.ucpack beside the level's .umap.
-    Join-Path "$root\game\Content" ($Level.Substring('/Game/'.Length) + '.ucpack')
-}
-$record = Get-Content "$root\game\Content\SCPrepared\$Scenario.json" -Raw | ConvertFrom-Json
-if (-not $record.vehicle_pack_digest -or -not $record.environment_pack_digest) { throw "$Scenario was prepared without simulation packs: run the prep step" }
-$vehicle = Pack-File $record.vehicle_level
-$environment = Pack-File $record.environment_level
+if (-not $ScenarioRecord) { $ScenarioRecord = "$root\game\Content\SCPrepared\$Scenario.json" }
+$ScenarioRecord = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ScenarioRecord)
+$record = Get-Content $ScenarioRecord -Raw | ConvertFrom-Json
+if ($record.scenario -cne $Scenario) { throw "$ScenarioRecord is the record of scenario $($record.scenario), not $Scenario" }
+# Every reader resolves a pack from the record (WP-F10 section 3 "Files"), never by deriving a file name.
+if ($record.format -lt 35 -or -not $record.environments) { throw "$ScenarioRecord is no format-35 record with environments: run the prep step" }
+$start = 0
+$definition = $record.definition | ConvertFrom-Json
+if ($null -ne $definition.start_environment) { $start = [int]$definition.start_environment }
+if ($Environment -lt 0) { $Environment = $start }
+if ($Environment -ge @($record.environments).Count) { throw "$ScenarioRecord has no environments[$Environment]" }
+$envEntry = @($record.environments)[$Environment]
+# The pilot ship's vehicle (its placement's vehicle_index; without placements the scenario vehicle, vehicles[0]).
+$pilot = @($record.placements | Where-Object { $_.pilot })
+$vehicleIndex = if ($pilot.Count -eq 1) { [int]$pilot[0].vehicle_index } else { 0 }
+$vehEntry = @($record.vehicles)[$vehicleIndex]
+if ($vehEntry.level -ne $record.vehicle_level) { throw "the pilot's vehicle entry ($($vehEntry.level)) is not the record's vehicle_level ($($record.vehicle_level))" }
+$vehicle = Join-Path "$root\game\Content" $vehEntry.pack
+$envPack = Join-Path "$root\game\Content" $envEntry.pack
+$vehicleDigest = $vehEntry.pack_digest
+$environmentDigest = $envEntry.pack_digest
+$levelDigest = $record.level_digests.($envEntry.level)
+"record $ScenarioRecord environment=$Environment (start $start) source=$($envEntry.source) level=$($envEntry.level) level_digest=$levelDigest pack=$($envEntry.pack) vehicle=$($vehEntry.record) vehicle_level=$($vehEntry.level) vehicle_pack=$($vehEntry.pack)" |
+    Tee-Object -FilePath "$OutDir\environment.txt"
 Push-Location $root
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
@@ -40,7 +65,7 @@ try {
 
     # 1. The packs load and carry the digests the prep step recorded.
     $lines = @()
-    foreach ($pack in @(@($vehicle, $record.vehicle_pack_digest), @($environment, $record.environment_pack_digest))) {
+    foreach ($pack in @(@($vehicle, $vehicleDigest), @($envPack, $environmentDigest))) {
         $report = @(& $bot --pack $pack[0])
         if ($LASTEXITCODE -ne 0) { throw "uc-bot could not load $($pack[0])" }
         # uc-bot --pack: "pack-v2 digest=<bundle digest> sections=<n>" first (uc_conformance::contact::file).
@@ -57,7 +82,7 @@ try {
 
     # 2. The rules' outcomes on Windows and in Arch.
     $windowsRules = "$OutDir\rules-windows.json"
-    $text = (& $bot --contact-gate $vehicle $environment) -join "`n"
+    $text = (& $bot --contact-gate $vehicle $envPack) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw 'uc-bot --contact-gate failed on Windows' }
     [System.IO.File]::WriteAllText($windowsRules, $text, $utf8)
     $flipped = &$bot --pack $bad 2>&1 | ForEach-Object { "$_" }
@@ -70,14 +95,14 @@ try {
              & wsl.exe -d archlinux -u root --cd $root -- bash -lc "${only}exec bash scripts/build_linux.sh $a" }
     $lp = { param($p) '/mnt/' + $p.Substring(0, 1).ToLower() + ($p.Substring(2) -replace '\\', '/') }
     $linuxRules = "$OutDir\rules-linux.json"
-    $text = (& $wsl "--contact-gate '$(& $lp $vehicle)' '$(& $lp $environment)'" 2>$null) -join "`n"
+    $text = (& $wsl "--contact-gate '$(& $lp $vehicle)' '$(& $lp $envPack)'" 2>$null) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw 'uc-bot --contact-gate failed in Arch' }
     [System.IO.File]::WriteAllText($linuxRules, $text, $utf8)
     $flippedLinux = & $wsl "--pack '$(& $lp $bad)'" 2>&1 | ForEach-Object { "$_" } | Select-Object -Last 1
     $lines += "linux flipped pack exit=$LASTEXITCODE $flippedLinux"
     if ($LASTEXITCODE -eq 0) { throw 'Arch accepted a flipped pack' }
     # The session loads each pack under its recorded digest and refuses a mismatched digest or a flipped byte.
-    foreach ($pack in @(@($vehicle, $record.vehicle_pack_digest), @($environment, $record.environment_pack_digest))) {
+    foreach ($pack in @(@($vehicle, $vehicleDigest), @($envPack, $environmentDigest))) {
         $win = & $bot --session-pack $pack[0] $pack[1]
         if ($LASTEXITCODE -ne 0) { throw "Windows session check failed: $win" }
         $lin = & $wsl "--session-pack '$(& $lp $pack[0])' $($pack[1])" 2>$null
@@ -99,26 +124,81 @@ try {
     # The run's identity: Unreal writes it back with the script's pack digests; only this run's outcomes are compared.
     $run = [guid]::NewGuid().ToString('N')
     if (Test-Path $unreal) { throw "$unreal exists before the run" }
+    # The floor witness (WP-F10 section 6 step 1): the environment's fixed pads (scviewer pad-set: not attached), their
+    # pack origin and up axis; the PIE run traces each from 1 m above its mapped origin against the live collision.
+    & cargo build -q --locked -p scviewer-cli --bin scviewer
+    if ($LASTEXITCODE -ne 0) { throw 'scviewer build failed' }
+    $writer = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR 'debug\scviewer.exe' } else { "$root\target\debug\scviewer.exe" }
+    $packPads = (& $writer pack-json $envPack --part pads) | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw "pack-json could not read $envPack" }
+    $padSet = @(& $writer pad-set $packPads.id --pack $envPack 2>&1 | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -ne 0) { throw "pad-set refused the environment pack: $($padSet -join ' | ')" }
+    # The archive pad-set read must be the one the record was prepared from (review r2): a game update or another install
+    # would judge the prepared level against another build's floors.
+    function Assert-RecordArchive([string[]]$Lines, [string]$What, [string]$Expected) {
+        $line = @($Lines | Where-Object { $_ -match '(^| )archive=([^ ]+)' }) | Select-Object -Last 1
+        if (-not $line -or $line -notmatch '(^| )archive=([^ ]+)') { throw "$What reported no archive build" }
+        $build = $Matches[2]
+        if (-not $Expected) { throw "the record names no provenance.archive" }
+        if ($build -cne $Expected) { throw "$What read archive build $build, the record was prepared from $Expected" }
+    }
+    Assert-RecordArchive $padSet 'pad-set' ([string]$record.provenance.archive)
+    $attached = @($padSet | Where-Object { $_ -match '^interior/\S+ \S+ 1' } | ForEach-Object { $p = $_ -split ' '; "$($p[0])/$($p[1])" })
+    # The expected fixed pads are the authored ones (pad-set, from the SOC), not the pack's: pad-set --pack has already
+    # required exactly one Pad pose per authored pad.
+    $expectedFixed = @($padSet | Where-Object { $_ -match '^interior/\S+ \S+ 0( |$)' } | ForEach-Object { $p = $_ -split ' '; "$($p[0])/$($p[1])" })
+    $fixed = @($packPads.pads | Where-Object { $expectedFixed -contains $_.id } | ForEach-Object { [ordered]@{ id = $_.id; origin_mm = $_.initial.origin; up_ppm = $_.initial.axes[2] } })
+    $padsFile = "$OutDir\pads.json"
+    [System.IO.File]::WriteAllText($padsFile, (@{ pads = $fixed } | ConvertTo-Json -Depth 6), $utf8)
+    "pads pack=$(@($packPads.pads).Count) fixed=$($expectedFixed.Count) attached=$($attached.Count) $($attached -join ' ')" | Tee-Object -FilePath "$OutDir\environment.txt" -Append
     $launched = Get-Date
-    & powershell -ExecutionPolicy Bypass -File "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Contact.Gate -OutDir $editorDir -Engine $Engine `
-        -Extra "-Scenario=$Scenario -UCContactRules=$linuxRules -UCContactOut=$unreal -UCContactRun=$run" | Out-Host
+    # In-process, one editor argument per element (sim-tests quotes a value with spaces): paths with spaces stay whole.
+    $global:LASTEXITCODE = 0
+    & "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Contact.Gate -OutDir $editorDir -Engine $Engine -ExtraArgs @(
+        "-Scenario=$Scenario", "-ScenarioRecord=$ScenarioRecord", "-UCContactEnvironment=$Environment", "-UCContactRules=$linuxRules",
+        "-UCContactOut=$unreal", "-UCContactRun=$run", "-UCContactPads=$padsFile") | Out-Host
     $testExit = $LASTEXITCODE
     if ($testExit -ne 0) { throw "the editor test run failed (exit $testExit, see $OutDir\editor)" }
     if (-not (Test-Path $unreal)) { throw "the editor wrote no Unreal outcomes (see $OutDir\editor)" }
     if ((Get-Item $unreal).LastWriteTime -lt $launched) { throw "$unreal predates this run" }
     $identity = Get-Content $unreal -Raw | ConvertFrom-Json
-    if ($identity.run -ne $run -or $identity.vehicle_digest -ne $record.vehicle_pack_digest -or
-        $identity.environment_digest -ne $record.environment_pack_digest) {
+    if ($identity.run -ne $run -or $identity.vehicle_digest -ne $vehicleDigest -or $identity.environment_digest -ne $environmentDigest -or
+        $identity.environment.level -ne $envEntry.level -or $identity.environment.streamed_package -ne $envEntry.level -or
+        $identity.vehicle.streamed_package -ne $vehEntry.level) {
         throw "the Unreal outcomes are not this run's (run $($identity.run), packs $($identity.vehicle_digest) / $($identity.environment_digest))"
     }
     "unreal run=$run vehicle=$($identity.vehicle_digest) environment=$($identity.environment_digest) worst_endpoint_cm=$($identity.worst_endpoint_cm)" |
         Tee-Object -FilePath "$OutDir\packs.txt" -Append
-    $report = & $bot --contact-compare $vehicle $environment $linuxRules $unreal
+    # The floor witness (WP-F10 section 6 step 1), part of the gate's verdict. Owner decision (2026-12-01): each expected
+    # fixed pad is measured against the authored floor under it (pad-set: the highest placement under the pad origin,
+    # its floor_drop_mm below the pad plane), not the pad plane. pad-set --floor-witness passes a pad when it has exactly
+    # one trace, the trace hit within 2 cm of (pad plane - floor_drop), and the component it hit is the named authored
+    # floor placement (a tag naming its geometry, the hit instance's origin within 2 cm of the placement's); a pad with
+    # no authored floor, or a trace of any other pad, fails.
+    $floor = @($identity.pad_floor)
+    $witness = @(& $writer pad-set $packPads.id --pack $envPack --floor-witness $unreal 2>&1 | ForEach-Object { "$_" })
+    $witnessExit = $LASTEXITCODE
+    Assert-RecordArchive $witness 'pad-set --floor-witness' ([string]$record.provenance.archive)
+    $witness | Where-Object { $_ -match '^(floor |floor-witness |FAIL )' } | Tee-Object -FilePath "$OutDir\environment.txt" -Append
+    $floorFailures = @($witness | Where-Object { $_ -match '^floor-witness ' -and $_ -notmatch ' pass=true$' } | ForEach-Object { ($_ -replace '^floor-witness pad=(\S+).*$', '$1') })
+    if ($witnessExit -ne 0 -and -not $floorFailures.Count) { $floorFailures = @("pad-set exit $($witnessExit): $($witness | Select-Object -Last 3)") }
+    $floorVerdict = if ($witnessExit -eq 0 -and -not $floorFailures.Count) { 'PASS' } else { 'FAIL' }
+    "floor_witness expected_fixed=$($expectedFixed.Count) traced=$($floor.Count) passed=$(@($witness | Where-Object { $_ -match '^floor-witness .* pass=true$' }).Count) verdict=$floorVerdict $($floorFailures -join ' ')" |
+        Tee-Object -FilePath "$OutDir\environment.txt" -Append
+    $report = & $bot --contact-compare $vehicle $envPack $linuxRules $unreal
     $exit = $LASTEXITCODE
     $report | Set-Content -Encoding utf8 "$OutDir\compare.txt"
     $report | Select-Object -First 8 | Out-Host
+    # The pad queries (e/pad/...) of the script and how many of them were compared (not uncovered).
+    $rules = Get-Content $linuxRules -Raw | ConvertFrom-Json
+    $padQueries = @($rules.script.queries | Where-Object { $_.id -like 'e/pad/*' }).Count
+    $padUncovered = @($report | Where-Object { $_ -like 'UNCOVERED e/pad/*' }).Count
+    "run environment=$Environment source=$($envEntry.source) level=$($envEntry.level) level_digest=$levelDigest streamed=$($identity.environment.streamed_package) pad_queries=$padQueries covered=$($padQueries - $padUncovered) compare_exit=$exit" |
+        Tee-Object -FilePath "$OutDir\environment.txt" -Append
     "full report: $OutDir\compare.txt"
+    "gate contact_compare_exit=$exit floor_witness=$floorVerdict" | Tee-Object -FilePath "$OutDir\environment.txt" -Append
     if ($exit -ne 0) { exit 1 }
+    if ($floorFailures.Count) { "FAIL the floor witness at $($floorFailures -join ', ') (see $OutDir\environment.txt)"; exit 1 }
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
     Pop-Location

@@ -9,14 +9,20 @@
 # loadout, the weapons kept (entity class names) and whether their spare magazines are carried on the armour.
 # The engine is the SCViewer fork of UE 5.9 built from source (plan D17): -Engine, else $env:UE_ENGINE_ROOT, else
 # %USERPROFILE%\UnrealEngine-5.9-src.
+# Every level the record names is cooked (WP-F10: its level_digests' keys: all environments, all vehicles, the player,
+# cargo and obstacles), each stamp checked against StampFormat and the record's provenance.archive; no simulation pack
+# (.ucpack) is staged. -ListOnly prints the levels and their stamp results and stops (no FX check, no -Check, no
+# packaging); -SimPackCli <exe> is forwarded to the SCPrepare -Check run (a record prepared with an explicit writer).
 # Usage: game/scripts/package_showcase.ps1 -Scenario golem_showcase
-#        [-Config Development|Shipping] [-Out <dir>] [-Engine <UE 5.9 source fork>]
+#        [-Config Development|Shipping] [-Out <dir>] [-Engine <UE 5.9 source fork>] [-ListOnly] [-SimPackCli <exe>]
 param(
     [ValidateSet('Win64')][string]$Platform = 'Win64',
     [Parameter(Mandatory = $true)][string]$Scenario,
     [string]$Out = '',
     [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }),
-    [string]$Config = 'Development'
+    [string]$Config = 'Development',
+    [switch]$ListOnly,
+    [string]$SimPackCli = ''
 )
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -34,17 +40,20 @@ if (-not (Test-Path (Join-Path $Root 'plugins\NVIDIA\DLSS'))) {
     Write-Warning 'NVIDIA DLSS is not installed (scripts/install_dlss.ps1): the build anti-aliases with TSR instead of DLAA.'
 }
 
-# The scenario's record (FUCPrepared, Content/SCPrepared/<name>.json) names its prepared levels; it and each level carry the
-# prep format (FUCPrepared::FormatVersion; a level's <level>.cookformat beside its .umap). An older preparation keeps
-# outdated screens and pooled meshes, so it is refused rather than packaged.
+# The scenario's record (FUCPrepared, Content/SCPrepared/<name>.json) names its prepared levels. The record carries its
+# format (FUCPrepared::RecordFormat), each level its stamp format (FUCPrepared::StampFormat, in <level>.cookformat beside
+# its .umap; split from the record's in WP-F10). An older preparation keeps outdated screens and pooled meshes, so it is
+# refused rather than packaged.
 $Prepare = "UnrealEditor-Cmd game\UnrealCitizen.uproject -run=SCPrepare -Scenario=$Scenario -AllowCommandletRendering -unattended"
 $Header = Join-Path $Root 'game\Source\UnrealCitizen\Public\UCScenario.h'
-$Format = [int]([regex]::Match((Get-Content -Raw $Header), 'FormatVersion = (\d+);').Groups[1].Value)
-if (-not $Format) { throw "No FormatVersion in $Header" }
+$HeaderText = Get-Content -Raw $Header
+$RecordFormat = [int]([regex]::Match($HeaderText, 'RecordFormat = (\d+);').Groups[1].Value)
+$StampFormat = [int]([regex]::Match($HeaderText, 'StampFormat = (\d+);').Groups[1].Value)
+if (-not $RecordFormat -or -not $StampFormat) { throw "No RecordFormat or StampFormat in $Header" }
 $RecordFile = Join-Path $Root "game\Content\SCPrepared\$Scenario.json"
 if (-not (Test-Path $RecordFile)) { throw "Scenario $Scenario is not prepared (no $RecordFile): run $Prepare" }
 $Record = [IO.File]::ReadAllText($RecordFile) | ConvertFrom-Json
-if ([int]$Record.format -ne $Format) { throw "Scenario $Scenario was prepared with format $($Record.format), current $Format`: run $Prepare" }
+if ([int]$Record.format -ne $RecordFormat) { throw "Scenario $Scenario was prepared with format $($Record.format), current $RecordFormat`: run $Prepare" }
 $Definition = Join-Path $Root "game\Config\Scenarios\$Scenario.json"
 if (-not (Test-Path $Definition)) { throw "No scenario $Definition" }
 # Character for character, line ends aside (a checkout can turn LF into CRLF), as the game compares (FUCPrepared::Problem).
@@ -61,27 +70,37 @@ if ($CargoName) {
 if ((ConvertTo-Comparable $CargoText) -cne (ConvertTo-Comparable ([string]$Record.cargo_definition))) { throw "The cargo setup of scenario $Scenario changed since it was prepared: run $Prepare" }
 if (-not $Record.player_level) { throw "Scenario $Scenario's record names no player body level: run $Prepare" }
 if (-not $Record.traversal_clips) { throw "Scenario $Scenario's record names no traversal clips: run $Prepare" }
-$Levels = @($Record.vehicle_level, $Record.player_level) + @($Record.environment_level | Where-Object { $_ })
-# The cargo setup's prepared boxes (WP-O1-4b-3): a level per box entity, streamed as the box's template.
-if ($Record.cargo_levels) { $Levels += @($Record.cargo_levels.PSObject.Properties | ForEach-Object { $_.Value }) }
-# Its obstacles' prepared levels (WP-O1-4b-3c): streamed as extra instances.
-if ($Record.obstacle_levels) { $Levels += @($Record.obstacle_levels.PSObject.Properties | ForEach-Object { $_.Value }) | Where-Object { $Levels -notcontains $_ } }
+# Every level the record names (WP-F10 section 3: level_digests holds exactly them, each once: the environments, the
+# vehicles, the player body, the cargo boxes and the obstacles; the shallow check refuses another key set).
+if (-not $Record.level_digests) { throw "Scenario $Scenario's record names no level digests: run $Prepare" }
+$Levels = @($Record.level_digests.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object -Unique)
+foreach ($Named in @($Record.vehicle_level, $Record.player_level, $Record.environment_level) | Where-Object { $_ }) {
+    if ($Levels -notcontains $Named) { throw "Scenario $Scenario's level_digests leave out $Named`: run $Prepare" }
+}
+$Build = [string]$Record.provenance.archive
+if (-not $Build) { throw "Scenario $Scenario's record names no provenance.archive: run $Prepare" }
 # The levels are cooked as maps; the traversal clips (an asset under /Game/SC/Players/Traversal, always cooked) and the music
 # waves (assets under /Game/SC/Music, always cooked; WP-O1-4b-3c) are checked alike.
 $Assets = @($Record.traversal_clips)
 if ($Record.music_waves) { $Assets += @($Record.music_waves.PSObject.Properties | ForEach-Object { $_.Value }) }
+$Stale = @()
 foreach ($Level in $Levels + $Assets) {
     $Extension = if ($Assets -contains $Level) { '.uasset' } else { '.umap' }
     $File = Join-Path $Root ('game\Content' + $Level.Substring(5).Replace('/', '\') + $Extension)
-    if (-not (Test-Path $File)) { throw "$Level is not prepared ($File): run $Prepare" }
     $Stamp = [IO.Path]::ChangeExtension($File, '.cookformat')
-    # A complete stamp (FUCPrepared::IsLevelCurrent): the format on line 1, the archive build on line 2, the save's id on line 3.
+    # A complete stamp (FUCPrepared::IsLevelCurrent): the format on line 1, the archive build on line 2, the save's id on
+    # line 3; the build must be the record's provenance.archive (WP-F10 section 4: a stamp from another build is refused).
     $Lines = if (Test-Path $Stamp) { @(Get-Content $Stamp) } else { @() }
     $Have = if ($Lines.Count -ge 1 -and $Lines[0].Trim() -match '^\d+$') { [int]$Lines[0].Trim() } else { 0 }
-    if ($Have -ne $Format -or $Lines.Count -lt 3 -or -not $Lines[1].Trim() -or -not $Lines[2].Trim()) {
-        throw "$Level is stale or not finished (stamp format $Have, current $Format): run $Prepare -Force"
-    }
+    $StampBuild = if ($Lines.Count -ge 2) { $Lines[1].Trim() } else { '' }
+    $Why = if (-not (Test-Path $File)) { "not prepared ($File)" }
+           elseif ($Have -ne $StampFormat -or $Lines.Count -lt 3 -or -not $StampBuild -or -not $Lines[2].Trim()) { "stale or not finished (stamp format $Have, current $StampFormat)" }
+           elseif ($StampBuild -cne $Build) { "prepared from archive build $StampBuild, the record's is $Build" }
+           else { '' }
+    Write-Output ("LEVEL {0} {1} stamp_format={2} build={3}{4}" -f $(if ($Why) { 'STALE' } else { 'ok' }), $Level, $Have, $StampBuild, $(if ($Why) { ": $Why" } else { '' }))
+    if ($Why) { $Stale += "$Level is $Why" }
 }
+if ($Stale) { throw "$($Stale[0]) ($($Stale.Count) stale): run $Prepare" }
 # The traversal clips were read from these very levels (FUCPrepared::TraversalSources): their stamp's fourth line names the
 # ids (third lines) of the body, vehicle and environment levels; a level saved again since makes them stale.
 function Get-StampLine([string]$Package, [int]$Index) {
@@ -92,6 +111,8 @@ function Get-StampLine([string]$Package, [int]$Index) {
 }
 $Sources = (Get-StampLine $Record.player_level 2) + '|' + (Get-StampLine $Record.vehicle_level 2) + '|' + (Get-StampLine $Record.environment_level 2)
 if ((Get-StampLine $Record.traversal_clips 3) -cne $Sources) { throw "The traversal clips $($Record.traversal_clips) were read from other levels than the record's: run $Prepare" }
+Write-Output "LISTED scenario=$Scenario levels=$($Levels.Count) assets=$($Assets.Count) stamp_format=$StampFormat build=$Build"
+if ($ListOnly) { return }
 $Maps = '/Game/Maps/Viewer+' + ($Levels -join '+')
 $Extra = ' -SCMaxQuality'
 
@@ -101,7 +122,9 @@ $Editor = Join-Path $Engine 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 & $Editor $Project -run=SCFxBuild -VerifyContract -unattended -nosplash -nopause
 if ($LASTEXITCODE -ne 0) { throw "Stale FX under /Game/SC/FX (SC_FX_STALE in the log): rebuild them with -run=SCFxBuild first." }
 # The record runs as the game decides it (FUCPrepared::Problem: every level, box, obstacle, music wave and Garage detail).
-& $Editor $Project -run=SCPrepare "-Scenario=$Scenario" -Check -unattended -nosplash -nopause
+$CheckArgs = @($Project, '-run=SCPrepare', "-Scenario=$Scenario", '-Check', '-unattended', '-nosplash', '-nopause')
+if ($SimPackCli) { $CheckArgs += "-SimPackCli=$((Resolve-Path $SimPackCli).Path)" }
+& $Editor @CheckArgs
 if ($LASTEXITCODE -ne 0) { throw "Scenario $Scenario's prepared record is stale (SC_PREPARE_CHECK in the log): run $Prepare" }
 
 & (Join-Path $Engine 'Engine\Build\BatchFiles\RunUAT.bat') BuildCookRun "-project=$Project" "-platform=$Platform" "-clientconfig=$Config" `
@@ -115,6 +138,9 @@ foreach ($Stale in 'scbridge.dll', 'scbridge.pdb') {
     $Path = Join-Path $ArchiveDir "UnrealCitizen\Binaries\Win64\$Stale"
     if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force; Write-Output "REMOVED_STALE $Path" }
 }
+# No simulation pack is staged (WP-F10 section 3 "Files": SCPacks is not staged until F9).
+$Packs = @(Get-ChildItem -LiteralPath $ArchiveDir -Recurse -Filter '*.ucpack' -ErrorAction SilentlyContinue)
+if ($Packs) { throw "The package stages simulation packs: $($Packs[0].FullName)" }
 # A Windows build does not read the staged command line (UECommandLine.txt): the launcher passes it.
 $Launcher = "@echo off`r`nrem UnrealCitizen showcase: scenario $Scenario ($Config).`r`nstart `"`" `"%~dp0UnrealCitizen.exe`" -Scenario=$Scenario$Extra -SCShowcase %*`r`n"
 [IO.File]::WriteAllText((Join-Path $ArchiveDir 'Play_UnrealCitizen.bat'), $Launcher)

@@ -234,7 +234,7 @@ bool USCCookLibrary::CookEnvironment(ASCVehicle* Environment, const FString& Roo
             for (const FSCImportedClip& Clip : Catalog->Clips)
                 for (const FSCClipBinding& Binding : Clip.Bindings)
                     if (USkeletalMesh* Mesh = Binding.Mesh.Get()) Meshes.AddUnique(Mesh);
-            if (USkeletalMesh* Root = Catalog->RootMesh.Get()) Meshes.AddUnique(Root);
+            if (USkeletalMesh* CatalogRoot = Catalog->RootMesh.Get()) Meshes.AddUnique(CatalogRoot);
         }
         for (const USCRigComponent* Rig : Environment->Rigs)
             if (USkeletalMesh* Mesh = Rig ? Rig->GetSkeletalMeshAsset() : nullptr) Meshes.AddUnique(Mesh);
@@ -265,8 +265,8 @@ bool USCCookLibrary::CookEnvironment(ASCVehicle* Environment, const FString& Roo
             for (FSCImportedClip& Clip : Catalog->Clips)
                 for (FSCClipBinding& Binding : Clip.Bindings)
                     if (USkeletalMesh** Copy = Copies.Find(Binding.Mesh.Get())) Binding.Mesh = *Copy;
-            USkeletalMesh** Root = Copies.Find(Catalog->RootMesh.Get());
-            Catalog->RootMesh = Root ? *Root : nullptr;
+            USkeletalMesh** RootCopy = Copies.Find(Catalog->RootMesh.Get());
+            Catalog->RootMesh = RootCopy ? *RootCopy : nullptr;
         }
         // Each rig on its copy, in the pose it holds (LocalPose); a soft rig of an import that built collision has a body:
         // again in the copy's vertex order, also when the import's own rig collision failed, so a saved rig never lacks it.

@@ -141,6 +141,8 @@ public:
     UFUNCTION(BlueprintPure, Category = "SC|Viewer") FString GetCacheDir() const { return CacheDir; }
     /** The open archive's build id (empty before it is open). */
     FString GetArchiveBuildId() const { return ArchiveBuildId; }
+    /** The path of the archive the session opened, auto-discovered or not (empty before it is open). */
+    FString GetArchivePath() const { return OpenedArchivePath; }
     FSCCacheStats GetProcessedCacheStats() const;
     void ConfigureProcessedImport(FSCImportOptions& Options, bool bFolderPackage = false) const;
     bool PrepareGeometryForCapture();
@@ -288,6 +290,9 @@ public:
     /** The paint a skin names among a vehicle's Paints (Manifest.Paints): "default" or empty (INDEX_NONE), an index, or the first
      *  paint whose label or palette id contains it. False when it names none. (-SCSkin, a scenario's skin.) */
     static bool ResolvePaint(const TArray<struct FSCPaintVariant>& Paints, const FString& Skin, int32& OutIndex);
+    /** -SCNoArchive (UnrealCitizen's record-only startup test, WP-F10 §4): the initialisation opens no archive (as the
+     *  -SCPackage harness), so a run shows prepared levels only, as a packaged game does. */
+    static bool NoArchive();
     /** LoadEntity can run now: the archive is open, or the entity has a cooked level. */
     bool CanLoad(const FString& Entity) const;
     float GetEnvironmentProgress() const;      // 0..1 over export, parse, import and placement
@@ -476,6 +481,7 @@ private:
     FText ArchiveError;
     FString ArchivePath, CacheDir;
     FString ArchiveBuildId;
+    FString OpenedArchivePath; // the open session's archive (ArchivePath is the one asked for; empty: discovered)
     UE::Tasks::TTask<FSCOpenResult> OpenTask;
     double OpenSeconds = 0;
     FSCCacheStats CacheStats;

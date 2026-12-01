@@ -13,6 +13,7 @@ name = "scviewer-cli"
 path = "src/compat.rs"
 
 [dependencies]
+blake3 = "1.8"
 starbreaker-p4k.workspace = true
 starbreaker-3d.workspace = true
 starbreaker-chunks = { path = "../../vendor/StarBreaker/crates/starbreaker-chunks" }
