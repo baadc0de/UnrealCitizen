@@ -89,10 +89,47 @@ pub fn bundle_frames(bundle: &Bundle) -> Result<Vec<ContentFrame>, String> {
         uc_pack::Body::World(w) => Some(w),
         _ => None,
     });
+    let terrains: Vec<&uc_pack::Terrain> = bundle
+        .sections
+        .iter()
+        .filter_map(|s| match &s.body {
+            uc_pack::Body::Terrain(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    // A bundle need not come from the decoder (review r1): each terrain's own contract, with its section id, first.
+    for s in &bundle.sections {
+        if let uc_pack::Body::Terrain(t) = &s.body {
+            t.validate(&s.id).map_err(|e| format!("terrain section {}: {e:#}", s.id))?;
+        }
+    }
     match world {
-        Some(w) => world_frames(bundle, w),
+        Some(w) => {
+            let frames = world_frames(bundle, w)?;
+            terrain_bodies(w, &terrains)?;
+            Ok(frames)
+        }
+        None if !terrains.is_empty() => Err("a terrain section needs the world section that holds its body".into()),
         None => Ok(environment_frames(bundle)),
     }
+}
+/// WP-F3 §6: each terrain section's body path names a body frame of the world section, one terrain per body. Returns
+/// each terrain's world frame index.
+fn terrain_bodies(w: &uc_pack::World, terrains: &[&uc_pack::Terrain]) -> Result<Vec<u32>, String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(terrains.len());
+    for t in terrains {
+        let what = uc_pack::world::path_id(&t.body);
+        let k = w.resolve(&t.body).ok_or_else(|| format!("terrain {what}: no such world frame"))?;
+        if w.frames[k as usize].kind != uc_pack::world::FrameKind::Body {
+            return Err(format!("terrain {what}: its frame is not a body"));
+        }
+        if !seen.insert(k) {
+            return Err(format!("terrain {what}: a second terrain for one body"));
+        }
+        out.push(k);
+    }
+    Ok(out)
 }
 /// WP-F4's derivation for a bundle without a world section.
 pub fn environment_frames(bundle: &Bundle) -> Vec<ContentFrame> {
@@ -294,6 +331,18 @@ impl Content {
             vehicles,
             environments,
             frames,
+        })
+    }
+    /// The terrain section of a body's content frame (world frame k is content frame k + 1), if the bundle has one.
+    pub fn terrain(&self, frame: u32) -> Option<&uc_pack::Terrain> {
+        let w = self.bundle.sections.iter().find_map(|s| match &s.body {
+            uc_pack::Body::World(w) => Some(w),
+            _ => None,
+        })?;
+        let k = frame.checked_sub(1)?;
+        self.bundle.sections.iter().find_map(|s| match &s.body {
+            uc_pack::Body::Terrain(t) if w.resolve(&t.body) == Some(k) => Some(t),
+            _ => None,
         })
     }
     pub fn bundle(&self) -> &Bundle {

@@ -143,5 +143,11 @@
       ],
       "record": "689ff011-e2e9-4f6e-b5a3-7cea4bbc86c7"
     }
+  ],
+  "terrain": [
+    [
+      { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+      { "kind": "Container", "name": "OOC_Stanton_1_Hurston", "occurrence": 0 }
+    ]
   ]
 }

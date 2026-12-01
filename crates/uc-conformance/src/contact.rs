@@ -215,7 +215,7 @@ pub fn fixture() -> Result<String, String> {
         let body = match kind {
             Kind::Vehicle => Body::Vehicle(pack),
             Kind::Environment => Body::Environment(pack),
-            Kind::Flight | Kind::World => return Err("a contact fixture is a vehicle or an environment".into()),
+            Kind::Flight | Kind::World | Kind::Terrain => return Err("a contact fixture is a vehicle or an environment".into()),
         };
         let bytes = Bundle::single(id, body)
             .encode()
