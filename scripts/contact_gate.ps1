@@ -10,6 +10,8 @@
 # runs that record (-ScenarioRecord=) and loads environments[i].level (-UCContactEnvironment=). Each run records the
 # environment's source, level and level digest, the pad queries covered and the floor witness at its fixed pads (a trace
 # from 1 m above each mapped pad origin, in PIE, against the live collision: within 2 cm of the pad plane) in environment.txt.
+# The gate exits non-zero unless the comparison passes AND every expected fixed pad (pad-set: authored, not attached) has
+# exactly one floor trace that hit within 2 cm. Paths may contain spaces (the editor arguments are passed whole).
 #   powershell -ExecutionPolicy Bypass -File scripts/contact_gate.ps1 [-Scenario c2_hangar] [-Environment <i>] [-ScenarioRecord <path>] [-RulesOnly]
 [CmdletBinding()]
 param([string]$Scenario = 'c2_hangar', [int]$Environment = -1, [string]$ScenarioRecord = '', [string]$OutDir = '', [switch]$RulesOnly,
@@ -130,13 +132,19 @@ try {
     $padSet = @(& $writer pad-set $packPads.id --pack $envPack 2>&1 | ForEach-Object { "$_" })
     if ($LASTEXITCODE -ne 0) { throw "pad-set refused the environment pack: $($padSet -join ' | ')" }
     $attached = @($padSet | Where-Object { $_ -match '^interior/\S+ \S+ 1' } | ForEach-Object { $p = $_ -split ' '; "$($p[0])/$($p[1])" })
-    $fixed = @($packPads.pads | Where-Object { $attached -notcontains $_.id } | ForEach-Object { [ordered]@{ id = $_.id; origin_mm = $_.initial.origin; up_ppm = $_.initial.axes[2] } })
+    # The expected fixed pads are the authored ones (pad-set, from the SOC), not the pack's: pad-set --pack has already
+    # required exactly one Pad pose per authored pad.
+    $expectedFixed = @($padSet | Where-Object { $_ -match '^interior/\S+ \S+ 0( |$)' } | ForEach-Object { $p = $_ -split ' '; "$($p[0])/$($p[1])" })
+    $fixed = @($packPads.pads | Where-Object { $expectedFixed -contains $_.id } | ForEach-Object { [ordered]@{ id = $_.id; origin_mm = $_.initial.origin; up_ppm = $_.initial.axes[2] } })
     $padsFile = "$OutDir\pads.json"
     [System.IO.File]::WriteAllText($padsFile, (@{ pads = $fixed } | ConvertTo-Json -Depth 6), $utf8)
-    "pads pack=$(@($packPads.pads).Count) fixed=$($fixed.Count) attached=$($attached.Count) $($attached -join ' ')" | Tee-Object -FilePath "$OutDir\environment.txt" -Append
+    "pads pack=$(@($packPads.pads).Count) fixed=$($expectedFixed.Count) attached=$($attached.Count) $($attached -join ' ')" | Tee-Object -FilePath "$OutDir\environment.txt" -Append
     $launched = Get-Date
-    & powershell -ExecutionPolicy Bypass -File "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Contact.Gate -OutDir $editorDir -Engine $Engine `
-        -Extra "-Scenario=$Scenario -ScenarioRecord=$ScenarioRecord -UCContactEnvironment=$Environment -UCContactRules=$linuxRules -UCContactOut=$unreal -UCContactRun=$run -UCContactPads=$padsFile" | Out-Host
+    # In-process, one editor argument per element (sim-tests quotes a value with spaces): paths with spaces stay whole.
+    $global:LASTEXITCODE = 0
+    & "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Contact.Gate -OutDir $editorDir -Engine $Engine -ExtraArgs @(
+        "-Scenario=$Scenario", "-ScenarioRecord=$ScenarioRecord", "-UCContactEnvironment=$Environment", "-UCContactRules=$linuxRules",
+        "-UCContactOut=$unreal", "-UCContactRun=$run", "-UCContactPads=$padsFile") | Out-Host
     $testExit = $LASTEXITCODE
     if ($testExit -ne 0) { throw "the editor test run failed (exit $testExit, see $OutDir\editor)" }
     if (-not (Test-Path $unreal)) { throw "the editor wrote no Unreal outcomes (see $OutDir\editor)" }
@@ -149,15 +157,24 @@ try {
     }
     "unreal run=$run vehicle=$($identity.vehicle_digest) environment=$($identity.environment_digest) worst_endpoint_cm=$($identity.worst_endpoint_cm)" |
         Tee-Object -FilePath "$OutDir\packs.txt" -Append
-    # The floor witness's results: each fixed pad's first collision below its plane, within 2 cm.
+    # The floor witness (WP-F10 section 6 step 1), part of the gate's verdict: every expected fixed pad has exactly one
+    # trace, it hit, and its first collision is within 2 cm of the pad plane; no trace for any other pad.
     $floor = @($identity.pad_floor)
-    $floorPassed = 0
-    foreach ($p in $floor) {
-        $ok = [bool]$p.hit -and [math]::Abs([double]$p.below_plane_cm) -le 2.0
-        if ($ok) { $floorPassed++ }
-        "floor pad=$($p.id) hit=$($p.hit) below_plane_cm=$($p.below_plane_cm) component=$($p.component) pass=$ok" | Tee-Object -FilePath "$OutDir\environment.txt" -Append
+    $floorFailures = @()
+    foreach ($id in $expectedFixed) {
+        $traces = @($floor | Where-Object { $_.id -eq $id })
+        $ok = $traces.Count -eq 1 -and [bool]$traces[0].hit -and [math]::Abs([double]$traces[0].below_plane_cm) -le 2.0
+        if (-not $ok) { $floorFailures += $id }
+        $t = if ($traces.Count -eq 1) { $traces[0] } else { $null }
+        "floor pad=$id traces=$($traces.Count) hit=$($t.hit) below_plane_cm=$($t.below_plane_cm) component=$($t.component) pass=$ok" | Tee-Object -FilePath "$OutDir\environment.txt" -Append
     }
-    "floor_witness fixed=$($fixed.Count) traced=$($floor.Count) passed=$floorPassed" | Tee-Object -FilePath "$OutDir\environment.txt" -Append
+    foreach ($p in @($floor | Where-Object { $expectedFixed -notcontains $_.id })) {
+        $floorFailures += $p.id
+        "floor pad=$($p.id) traced but is no expected fixed pad pass=False" | Tee-Object -FilePath "$OutDir\environment.txt" -Append
+    }
+    $floorVerdict = if ($floorFailures.Count) { 'FAIL' } else { 'PASS' }
+    "floor_witness expected_fixed=$($expectedFixed.Count) traced=$($floor.Count) passed=$($expectedFixed.Count - @($floorFailures | Where-Object { $expectedFixed -contains $_ }).Count) verdict=$floorVerdict $($floorFailures -join ' ')" |
+        Tee-Object -FilePath "$OutDir\environment.txt" -Append
     $report = & $bot --contact-compare $vehicle $envPack $linuxRules $unreal
     $exit = $LASTEXITCODE
     $report | Set-Content -Encoding utf8 "$OutDir\compare.txt"
@@ -169,7 +186,9 @@ try {
     "run environment=$Environment source=$($envEntry.source) level=$($envEntry.level) level_digest=$levelDigest streamed=$($identity.environment.streamed_package) pad_queries=$padQueries covered=$($padQueries - $padUncovered) compare_exit=$exit" |
         Tee-Object -FilePath "$OutDir\environment.txt" -Append
     "full report: $OutDir\compare.txt"
+    "gate contact_compare_exit=$exit floor_witness=$floorVerdict" | Tee-Object -FilePath "$OutDir\environment.txt" -Append
     if ($exit -ne 0) { exit 1 }
+    if ($floorFailures.Count) { "FAIL the floor witness at $($floorFailures -join ', ') (see $OutDir\environment.txt)"; exit 1 }
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
     Pop-Location

@@ -5,9 +5,21 @@
 # go to <OutDir> (default out/n1b/tests-<stamp>). From the repository root (the archive cache follows the working directory).
 #   powershell -ExecutionPolicy Bypass -File game/scripts/sim-tests.ps1 [-Runs 2] [-Filter UnrealCitizen.Sim]
 #   WP-N5b scenario races: -Filter UnrealCitizen.Grants.PIE.Scenario -Extra -Scenario=c2_hangar
+# -Extra is split on spaces (switches without spaces). -ExtraArgs takes one editor argument per element, kept whole: a value
+# with spaces is quoted (-Key="C:\a b\c.json"), so paths with spaces survive (call the script in-process to pass an array:
+# & game/scripts/sim-tests.ps1 -ExtraArgs @('-ScenarioRecord=C:\a b\c.json')).
 param([int]$Runs = 2, [string]$Filter = 'UnrealCitizen.Sim+UnrealCitizen.Grants+SCBridge.Automation', [string]$OutDir = '', [string]$Extra = '',
+      [string[]]$ExtraArgs = @(),
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
 $ErrorActionPreference = 'Stop'
+# One editor argument per element: Start-Process joins its argument list with spaces and quotes nothing.
+function Format-EditorArg([string]$Arg) {
+    if ($Arg -match '"') { throw "an editor argument with a double quote cannot be passed whole: $Arg" }
+    if ($Arg -notmatch '\s') { return $Arg }
+    if ($Arg -match '^(-[^=\s]+=)(.*)$') { return "$($Matches[1])`"$($Matches[2])`"" }
+    return "`"$Arg`""
+}
+$extraArgv = @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 if (-not $OutDir) { $OutDir = "$root\out\n1b\tests-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 $OutDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutDir))
@@ -22,7 +34,7 @@ try {
         $start = Get-Date
         $argv = @(
             "`"$root\game\UnrealCitizen.uproject`"", "-ExecCmds=`"Automation RunTests $Filter`"", '-TestExit="Automation Test Queue Empty"',
-            '-unattended', '-nullrhi', '-nosplash', '-nopause', '-nosound', "-abslog=`"$log`"") + @($Extra -split ' ' | Where-Object { $_ })
+            '-unattended', '-nullrhi', '-nosplash', '-nopause', '-nosound', "-abslog=`"$log`"") + $extraArgv
         $p = Start-Process -FilePath $editor -PassThru -NoNewWindow -Wait -ArgumentList $argv
         $text = Get-Content $log -Raw
         # An array even for one test (Windows PowerShell gives a single object no Count).
@@ -47,3 +59,4 @@ try {
 $summary | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 "$OutDir\summary.json"
 if ($failed) { "FAIL (see $OutDir)"; exit 1 }
 "PASS $Runs runs ($OutDir)"
+exit 0
