@@ -440,6 +440,35 @@ fn siblings_and_nested_bodies_are_laid_out_exactly() {
     }
     let mut s = Sim::<Reference>::on(c);
     s.now(body(1, HURSTON, [R_MM, 0, 0]));
+    // Code review r8: its gravity and atmosphere are a spinning body's at θ = 0. Entities inside R_out (the one above
+    // on the terrain's X axis, and one off every axis 1,032 km out) sample, at tick 0, exactly what the same body
+    // spinning samples: nonzero radial gravity, in the atmosphere, no wind. The same with a nonidentity q_epoch.
+    let (h30, h40) = (15f64.to_radians(), 20f64.to_radians());
+    let turned = Quat::normalise([h30.sin() * h40.cos(), h30.sin() * h40.sin(), h30.cos() * h40.sin(), h30.cos() * h40.cos()]).unwrap();
+    for epoch in [Quat::IDENTITY, turned] {
+        let sample = |period: Option<i64>| {
+            let mut frames = match period {
+                Some(p) => hurston_with(|b| b.period_ms = p),
+                None => route(),
+            };
+            frames[2] = frames[2].clone().turned(epoch.0);
+            let mut s = Sim::<Reference>::on(admitted(&frames));
+            s.now(body(1, HURSTON, [R_MM, 0, 0]));
+            s.now(body(2, HURSTON, [600_000_000, 800_000_000, 255_000_000]));
+            [1, 2].map(|id| (s.e(id).pos, s.env(id)))
+        };
+        let (fixed, spinning) = (sample(Some(0)), sample(None));
+        assert_eq!(fixed, spinning, "epoch {epoch:?}");
+        for (pos, env) in fixed {
+            assert!(env.in_atmosphere && env.wind == [0; 3], "{env:?}");
+            let (g, p) = (env.gravity.map(|c| c as f64), pos.map(|c| c as f64));
+            let gn = g.iter().map(|c| c * c).sum::<f64>().sqrt();
+            let pn = p.iter().map(|c| c * c).sum::<f64>().sqrt();
+            assert!(gn > 1_000_000.0, "nonzero (full or in the falloff): {g:?}");
+            let cos = (0..3).map(|i| g[i] * p[i]).sum::<f64>() / (gn * pn);
+            assert!(cos < -1.0 + 1e-12, "radial, toward the centre: {g:?} at {p:?}");
+        }
+    }
     assert_eq!(s.w.apply(&Op::Reframe(s.fence(1), STAR), Tick(1)).code, Code::Applied);
     assert_eq!(s.e(1).vel, [0; 3], "no ω × r from a static body");
     // Code review r7: the same with a nonidentity q_epoch (30° about X, then 40° about Z): the orientation a host
@@ -905,6 +934,34 @@ fn an_in_memory_bundle_meets_the_codecs_section_checks() {
     let mut all = vec![vehicle(), flight_at(&heavy, 1), uc_pack::Section::new("route", uc_pack::Body::World(world.clone()))];
     let c = Content::new(uc_pack::Bundle { sections: std::mem::take(&mut all) }, [3; 32], &uc_rules::Requirements::rules()).unwrap();
     assert_eq!(c.flight(0).unwrap().mass_g, heavy.mass_g);
+    // Code review r8: the codec's payload rules too, per kind (`Section::validate`, shared with encode and decode).
+    // Each bundle below is one the encoder refuses; admission refuses it with the same section-named reason.
+    let refused = |sections: Vec<uc_pack::Section>, why: &str| {
+        let bundle = uc_pack::Bundle { sections };
+        let wire = bundle.encode().unwrap_err();
+        assert!(format!("{wire:#}").contains(why), "encode: {wire:#}");
+        let e = Content::new(bundle, [3; 32], &uc_rules::Requirements::rules()).unwrap_err();
+        assert!(e.contains(why), "admission: {e}");
+    };
+    let route = || uc_pack::Section::new("route", uc_pack::Body::World(world.clone()));
+    // A flight section with its `up` thruster twice (the reference model would sum both).
+    let mut doubled = flight();
+    let up = doubled.thrusters.iter().find(|t| t.port == "up").unwrap().clone();
+    doubled.thrusters.push(up);
+    refused(vec![vehicle(), flight_at(&doubled, 1), route()], "flight section ship: thruster port empty or repeated: up");
+    // A vehicle contact frame without its frame name.
+    let mut nameless = vehicle();
+    if let uc_pack::Body::Vehicle(p) = &mut nameless.body {
+        p.frame.clear();
+    }
+    refused(vec![nameless, flight_at(&flight(), 1), route()], "vehicle section ship: missing frame");
+    // A world whose frame link cites a note the world does not have.
+    let mut w = world.clone();
+    w.frames[1].link.note = u16::MAX;
+    refused(
+        vec![vehicle(), flight_at(&flight(), 1), uc_pack::Section::new("route", uc_pack::Body::World(w))],
+        "world section route",
+    );
 }
 
 #[test]
