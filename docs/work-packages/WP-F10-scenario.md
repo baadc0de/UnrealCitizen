@@ -242,8 +242,10 @@ installed archive's build.
     differ from the level's; and `ship_bay` equals the part `FindShipBay` returns on that loaded actor in its saved
     pose (empty when it finds none: no saved field is trusted, format-34 levels included);
   - for **every** scenario: the resolved archive's build equals `provenance.archive`, and so does the stamp build
-    (`LevelBuild`) of **every** level the record names (the level digest excludes the stamp, and `IsLevelCurrent`
-    accepts any build, so this is where a stamp from another build is refused);
+    (`LevelBuild`) of **every stamped package** the record names: every level, the traversal clips and every music
+    wave (the set `package_showcase.ps1` checks stamps for). The level digest excludes stamps, and `IsLevelCurrent`
+    accepts any build, so this is where a stamp from another build is refused; `-ListOnly` applies the same
+    comparison;
   - with `world`: `world.route` equals the definition's `world`; the route file's BLAKE3 equals `route_digest` (an
     edited route makes the record stale); and the source checks of §2 hold. At prep, `world-pack` prints the BLAKE3
     of the exact route bytes it parsed (`route=<blake3>`), and prep refuses it unless it equals the requested file's,
@@ -352,17 +354,23 @@ record, which its deep check then reports stale where outputs changed. Order:
    ship pose: F7 owns the spawn on a pad (the resting pose from the vehicle's gear supports).
 5. **Terrain level** (PR 2, §7).
 6. **Level digests**, then the candidate record.
-7. **Witnesses**, now that the current packs and level digests exist, against the **candidate** record, for a
-   scenario with `world` only:
-   - pads, for every environment;
-   - the gateway, for each interior frame of the route whose parent is a listed environment's frame (the pinned
-     Green Glade gateway in `phase1_route`);
-   - the contact gate, for every environment. The candidate's path is passed through to the PIE test
+7. **Structural checks**, mandatory for every prep, against the **candidate** record: the pack, bundle and placement
+   checks of §4 and, for a scenario with `world`, the pad witnesses for every environment that has pads (an
+   environment without pads is valid and has none to check).
+   **Acceptance witnesses**, not part of every prep: they run for the cases §8 names, and gate F10's acceptance,
+   not publication:
+   - the gateway witness, for `phase1_route`'s pinned Green Glade gateway (the observed door is that route's
+     evidence, F3);
+   - the contact gate for `c2_hangar` and for each of `phase1_route`'s three environments. The candidate's path is
+     passed through to the PIE test
      (`-ScenarioRecord=<path>`, read by the scenario subsystem in editor builds instead of `SCPrepared/<id>.json`), which
-     loads the candidate's pilot level and the selected environment's level and asserts both actors' package names
-     before any probe; the script reads the same candidate's packs.
-   A scenario without `world` (`c2_hangar`, `golem_showcase`) runs no witness at prep: its acceptance is its level and
-   pack checks. Its contact gate stays the existing, separate run (§8 names which runs gate F10).
+     loads the candidate's pilot level and the selected environment's level. Before any probe it identifies, for each
+     probed actor, the streaming level whose `GetLoadedLevel()` is the actor's level and compares that streaming
+     level's `PackageNameToLoad` with the candidate's pilot or selected environment path (the loaded package itself
+     carries the PIE prefix and a `_LevelInstance_<n>` suffix, `LevelStreaming.cpp:2789-2829`, so it is not
+     compared). The script reads the same candidate's packs.
+   A scenario without `world` (`c2_hangar`, `golem_showcase`) has no pad witness at prep; `c2_hangar`'s contact run is
+   one of §8's acceptance runs.
 8. **`Problem(Deep)`** on the candidate, then the replace.
 
 **Resources.** Prep logs wall time and peak working set per step, for the editor and for each CLI child (the merge
@@ -462,8 +470,8 @@ hangar's link from the city, composed by the command's library, then the inverse
   input dropped, added or reordered, a placement whose pad is another landing area's, or whose landing area resolves to
   another environment. Prep: a first prep (no previous record) and a prep whose candidate fails verification (the
   previous record left in place).
-- **Currency:** a level whose stamp names another archive build (only its second line edited) is refused by `-Check`
-  first, then rebuilt by the next prep; a re-prep with a rebuilt writer and every level reused writes new
+- **Currency:** a level, and separately a music wave, whose stamp names another archive build (only its second line
+  edited) is refused by `-Check` and by `package_showcase.ps1 -ListOnly` first, then rebuilt by the next prep; a re-prep with a rebuilt writer and every level reused writes new
   `provenance.writer` and regenerates every pack. `package_showcase.ps1 -ListOnly -SimPackCli <exe>` on a terrain
   record (PR 2) passes with the matching executable and fails with a rebuilt one.
 - **Prep** (`-run=SCPrepare -Scenario=phase1_route`, PR 1's definition without `terrain_mesh`): every level and pack
@@ -471,7 +479,10 @@ hangar's link from the city, composed by the command's library, then the inverse
   each CLI child recorded. **Reproducibility:** a second prep from deleted outputs gives equal pack and bundle digests;
   the CLI's own `sim-pack-merge` of the recorded inputs gives the recorded bundle digest. (Level digests differ between
   the two preps, since saves are not bit-reproducible; the record of each run verifies against its own levels.)
-- **Alignment witnesses** (§6) on all three environments, results in the verification record.
+- **Alignment witnesses** (§6) on all three environments, results in the verification record. The PIE contact run
+  for a non-start environment of `phase1_route` with **no published record** (first prep) passes its package checks
+  and probes. A valid scenario with a bound environment that has no pads prepares and publishes (structural checks
+  only).
 - **Existing scenarios:** `c2_hangar` and `golem_showcase` re-prepared to format 35, their levels reused (stamp format
   34, same archive build). **Pack baseline:** the pre-F10 v2 writer (`main` at `8ffa0b0`) run on the same archive for
   both scenarios' sources; F10's packs equal it digest for digest. The local `golem_showcase` packs are v1 (pre-F2,
@@ -506,6 +517,7 @@ each deep-checked; §7's tests; `phase1_route` with
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
 | 1 | Terra (`out/review/f10-brief-terra.md`) | 11 | Revised: exact required sets and `Problem`'s two depths; level digests over the level and its dependencies; packaged runtime reads no pack; the presentation offset recorded with an alignment witness; the mesh resolved from the world section and a named frame; placements recorded with ids and a pilot; `start_environment`; the readers table; the mesh equations, frame composition and precision; ordering, reproducibility, atomic outputs and resources |
+| 8 | Astra (`-astra8.md`) | 3 | Revised: the PIE check compares each actor's streaming level's `PackageNameToLoad`; structural checks gate publication, the gateway and contact witnesses gate acceptance for named cases only, a padless environment publishes; the archive build checked for every stamped package, music waves and traversal included |
 | 7 | Astra (`-astra7.md`) | 5 | Revised: the candidate passed into the PIE gate, both actors asserted; witnesses scoped to `world` scenarios, the gating contact runs named, the Golem migrated on its checks; the paint acceptance split by depth, `paint_key` in the example; every level's stamp build checked deeply; `-SimPackCli` through packaging |
 | 6 | Astra (`-astra6.md`) | 7 | Revised: the resolved paint key recorded and derived; the route the world pack parsed reported and compared; archive tests split by stage, the unrecoverable case stated; `ship_bay` recomputed with `FindShipBay`; the terrain input-identity test and `-Check`'s writer; `player_level` and traversal derived from the definition; witnesses after their inputs, against the candidate |
 | 5 | Astra (`-astra5.md`) | 9 | Revised: the archive path from the session through the FFI, children report their build; the recorded presentation transform checked against the saved actor; vehicle levels bound to class and paint; the terrain stamp keeps its inputs and the imported glb; the gateway from the interior frame's own pose; fixed pads against their own authored entity and the observed mount, with injected errors; `IsLevelCurrent` unchanged; the v2 pack baseline, v1 as migration; two-level manifest fixture with the interiors sidecar |
