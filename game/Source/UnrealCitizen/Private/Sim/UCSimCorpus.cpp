@@ -122,6 +122,165 @@ struct FToyTick
     FString State, Receipt, Admission;
 };
 
+/** JSON's own syntax (RFC 8259), checked before Unreal's tokenizer reads the text (code review r12), because that
+ *  tokenizer is lenient where serde_json is not: it takes `NULL`, `True` and `FALSE` as literals, NaN and Inf as
+ *  numbers, raw control characters in strings, and lone UTF-16 surrogates from \u escapes. Here: whitespace is space,
+ *  tab, line feed or carriage return; literals are `null`, `true` and `false` exactly; a number is
+ *  `-?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?`; a string is double-quoted, without characters below U+0020, with
+ *  the escapes \" \\ \/ \b \f \n \r \t \uXXXX, a high surrogate escape followed by a low one and no lone surrogate;
+ *  objects and arrays have no trailing comma; one value, then only whitespace. */
+class FStrictJson
+{
+public:
+    static bool Check(const FString& Text, FString& Error)
+    {
+        FStrictJson J(Text);
+        J.Space();
+        if (!J.Value(0)) return (Error = FString::Printf(TEXT("not JSON at character %d"), J.At)), false;
+        J.Space();
+        if (J.At != Text.Len()) return (Error = FString::Printf(TEXT("text after the value at character %d"), J.At)), false;
+        return true;
+    }
+
+private:
+    const FString& T;
+    int32 At;
+
+    explicit FStrictJson(const FString& InText) : T(InText), At(0) {}
+
+    /** serde_json's recursion limit. */
+    static constexpr int32 MaxDepth = 128;
+
+    TCHAR Peek() const { return At < T.Len() ? T[At] : TEXT('\0'); }
+    bool Eat(TCHAR C)
+    {
+        if (At < T.Len() && T[At] == C) return ++At, true;
+        return false;
+    }
+    void Space()
+    {
+        while (At < T.Len() && (T[At] == TEXT(' ') || T[At] == TEXT('\t') || T[At] == TEXT('\n') || T[At] == TEXT('\r'))) ++At;
+    }
+    static bool Digit(TCHAR C) { return C >= TEXT('0') && C <= TEXT('9'); }
+    bool Literal(const TCHAR* Word)
+    {
+        const int32 N = FCString::Strlen(Word);
+        if (At + N > T.Len() || FCString::Strncmp(*T + At, Word, N) != 0) return false; // case-sensitive
+        At += N;
+        return true;
+    }
+    bool Number()
+    {
+        Eat(TEXT('-'));
+        if (!Eat(TEXT('0')))
+        {
+            if (!Digit(Peek())) return false; // 1-9 here: a leading 0 was eaten above
+            while (Digit(Peek())) ++At;
+        }
+        if (Eat(TEXT('.')))
+        {
+            if (!Digit(Peek())) return false;
+            while (Digit(Peek())) ++At;
+        }
+        if (Eat(TEXT('e')) || Eat(TEXT('E')))
+        {
+            if (!Eat(TEXT('+'))) Eat(TEXT('-'));
+            if (!Digit(Peek())) return false;
+            while (Digit(Peek())) ++At;
+        }
+        return true;
+    }
+    bool Hex4(uint32& Out)
+    {
+        Out = 0;
+        for (int32 I = 0; I < 4; ++I)
+        {
+            const TCHAR C = Peek();
+            const int32 D = Digit(C) ? C - TEXT('0') : (C >= TEXT('a') && C <= TEXT('f')) ? C - TEXT('a') + 10 : (C >= TEXT('A') && C <= TEXT('F')) ? C - TEXT('A') + 10 : -1;
+            if (D < 0) return false;
+            Out = Out * 16 + uint32(D);
+            ++At;
+        }
+        return true;
+    }
+    bool String()
+    {
+        if (!Eat(TEXT('"'))) return false;
+        while (true)
+        {
+            if (At >= T.Len()) return false;
+            const TCHAR C = T[At++];
+            if (C == TEXT('"')) return true;
+            if (uint32(C) < 0x20) return false;
+            if (C != TEXT('\\')) continue;
+            const TCHAR E = Peek();
+            ++At;
+            switch (E)
+            {
+            case TEXT('"'): case TEXT('\\'): case TEXT('/'): case TEXT('b'): case TEXT('f'): case TEXT('n'): case TEXT('r'): case TEXT('t'): break;
+            case TEXT('u'):
+            {
+                uint32 U = 0;
+                if (!Hex4(U)) return false;
+                if (U >= 0xDC00 && U <= 0xDFFF) return false; // a lone trailing surrogate
+                if (U >= 0xD800 && U <= 0xDBFF)
+                {
+                    uint32 L = 0;
+                    if (!Eat(TEXT('\\')) || !Eat(TEXT('u')) || !Hex4(L) || L < 0xDC00 || L > 0xDFFF) return false;
+                }
+                break;
+            }
+            default: return false;
+            }
+        }
+    }
+    bool Value(int32 Depth)
+    {
+        switch (Peek())
+        {
+        case TEXT('{'):
+        {
+            if (Depth >= MaxDepth) return false;
+            ++At;
+            Space();
+            if (Eat(TEXT('}'))) return true;
+            while (true)
+            {
+                Space();
+                if (!String()) return false;
+                Space();
+                if (!Eat(TEXT(':'))) return false;
+                Space();
+                if (!Value(Depth + 1)) return false;
+                Space();
+                if (Eat(TEXT('}'))) return true;
+                if (!Eat(TEXT(','))) return false;
+            }
+        }
+        case TEXT('['):
+        {
+            if (Depth >= MaxDepth) return false;
+            ++At;
+            Space();
+            if (Eat(TEXT(']'))) return true;
+            while (true)
+            {
+                Space();
+                if (!Value(Depth + 1)) return false;
+                Space();
+                if (Eat(TEXT(']'))) return true;
+                if (!Eat(TEXT(','))) return false;
+            }
+        }
+        case TEXT('"'): return String();
+        case TEXT('n'): return Literal(TEXT("null"));
+        case TEXT('t'): return Literal(TEXT("true"));
+        case TEXT('f'): return Literal(TEXT("false"));
+        default: return Number();
+        }
+    }
+};
+
 /** The corpus log's cases read as the Rust runner reads them (uc-conformance `Case` and `Command`, serde with
  *  deny_unknown_fields; code review r11), token by token, so the two runners accept and refuse the same texts
  *  (`case-parsing.json` lists them with Rust's verdicts; `UnrealCitizen.Sim.CaseParsing` replays each here):
@@ -130,16 +289,18 @@ struct FToyTick
  *  - an unsigned field is an integer literal within its type (no fraction, exponent or sign: -0 is refused), read
  *    from its text, so a u64 above 2^53 keeps its value;
  *  - an Option (`restore_after`, `pack`, `version`) is absent or null for none;
- *  - exactly twelve payload words. */
+ *  - exactly twelve payload words.
+ *  The text is JSON by RFC 8259 first ([`FStrictJson`]); Unreal's tokenizer then reads it. */
 class FCaseReader
 {
 public:
-    explicit FCaseReader(const FString& Text) : R(TJsonReaderFactory<>::Create(Text)) {}
+    explicit FCaseReader(const FString& InText) : Text(InText), R(TJsonReaderFactory<>::Create(InText)) {}
 
     /** One case object (the text's root), then the end of the text. */
     bool One(FToyCase& Out, FString& Error)
     {
         EJsonNotation N;
+        if (!FStrictJson::Check(Text, Error)) return false;
         if (!Next(N, Error) || N != EJsonNotation::ObjectStart) return Fail(Error, TEXT("a case is a JSON object"));
         return Case(Out, Error) && End(Error);
     }
@@ -147,6 +308,7 @@ public:
     bool All(TArray<FToyCase>& Out, FString& Error)
     {
         EJsonNotation N;
+        if (!FStrictJson::Check(Text, Error)) return false;
         if (!Next(N, Error) || N != EJsonNotation::ArrayStart) return Fail(Error, TEXT("a corpus log is a JSON array"));
         while (true)
         {
@@ -159,6 +321,7 @@ public:
     }
 
 private:
+    const FString Text;
     TSharedRef<TJsonReader<>> R;
 
     static bool Fail(FString& Error, const FString& Why)

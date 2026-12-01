@@ -100,6 +100,40 @@ fn inputs() -> Vec<(&'static str, String)> {
         ("a trailing comma", probe("").replacen("}]}", "}],}", 1)),
         ("text after the case", probe("") + " x"),
         ("not an object", "5".into()),
+        // Code review r12: objects only (serde's derive also reads a struct as a positional array), and JSON's own
+        // syntax: lowercase literals, double-quoted strings, no NaN or Infinity, no '+' or leading zero on a number.
+        ("a positional case", r#"["probe",1,null,null,[]]"#.into()),
+        (
+            "a positional command",
+            case(r#""name":"probe","ticks":4,"commands":[[0,16,"1","0",0,"0","1","1",1,["2","0","0","0","0","7","18446744073709551615","0","0","0","0","0"],null]]"#),
+        ),
+        ("a NULL pack", probe(r#""pack":NULL,"#)),
+        ("a Null pack", probe(r#""pack":Null,"#)),
+        ("a TRUE value", probe(r#""pack":TRUE,"#)),
+        ("a nul pack", probe(r#""pack":nul,"#)),
+        ("a nulls pack", probe(r#""pack":nulls,"#)),
+        ("a single-quoted name", case(&format!(r#"'name':"probe","ticks":4,"commands":[{COMMAND}]"#))),
+        ("a single-quoted value", case(&format!(r#""name":'probe',"ticks":4,"commands":[{COMMAND}]"#))),
+        ("ticks NaN", case(&format!(r#""name":"probe","ticks":NaN,"commands":[{COMMAND}]"#))),
+        ("ticks Infinity", case(&format!(r#""name":"probe","ticks":Infinity,"commands":[{COMMAND}]"#))),
+        ("ticks +4", case(&format!(r#""name":"probe","ticks":+4,"commands":[{COMMAND}]"#))),
+        ("ticks 4.", case(&format!(r#""name":"probe","ticks":4.,"commands":[{COMMAND}]"#))),
+        ("ticks .4", case(&format!(r#""name":"probe","ticks":.4,"commands":[{COMMAND}]"#))),
+        ("a trailing comma in a command", case(&format!(r#""name":"probe","ticks":4,"commands":[{}]"#, COMMAND.replacen(r#""0"]}"#, r#""0"],}"#, 1)))),
+        ("a trailing comma in the payload", command(r#""0","0"]}"#, r#""0","0",]}"#)),
+        ("a trailing comma in the log", case(&format!(r#""name":"probe","ticks":4,"commands":[{COMMAND},]"#))),
+        ("an unquoted key", case(&format!(r#"name:"probe","ticks":4,"commands":[{COMMAND}]"#))),
+        ("a comment", case(&format!(r#""name":"probe", /* c */ "ticks":4,"commands":[{COMMAND}]"#))),
+        ("an escaped name", case(&format!(r#""name":"probe","ticks":4,"commands":[{COMMAND}]"#))),
+        ("an escaped key", case(&format!(r#""name":"probe","ticks":4,"commands":[{COMMAND}]"#))),
+        ("a raw tab in a name", case(&format!("\"name\":\"pr\tobe\",\"ticks\":4,\"commands\":[{COMMAND}]"))),
+        ("a bad escape in a name", case(&format!(r#""name":"pr\qobe","ticks":4,"commands":[{COMMAND}]"#))),
+        ("a lone leading surrogate in a name", case(&format!(r#""name":"pr\ud800obe","ticks":4,"commands":[{COMMAND}]"#))),
+        ("a lone trailing surrogate in a name", case(&format!(r#""name":"pr\udc00obe","ticks":4,"commands":[{COMMAND}]"#))),
+        ("an escaped surrogate pair in a name", case(&format!(r#""name":"pr😀obe","ticks":4,"commands":[{COMMAND}]"#))),
+        ("a vertical tab between tokens", case(&format!("\"name\":\"probe\",\u{b}\"ticks\":4,\"commands\":[{COMMAND}]"))),
+        ("a false pack", probe(r#""pack":false,"#)),
+        ("a true restore", probe(r#""restore_after":true,"#)),
     ]
 }
 
@@ -133,7 +167,7 @@ fn the_case_parsing_contract_is_current() {
         let checked_in = std::fs::read_to_string(&full).unwrap().replace("\r\n", "\n");
         assert!(checked_in == text, "corpus/case-parsing.json differs from the templates; rebaseline and review");
     }
-    // The verdicts the review rounds named (r6, r7, r10, r11), so a change in serde's reading cannot pass silently.
+    // The verdicts the review rounds named (r6, r7, r10, r11, r12), so a change in serde's reading cannot pass silently.
     let of = |why: &str| entries.iter().find(|e| e.why == why).unwrap().accept;
     for (why, accept) in [
         ("the probe", true),
@@ -148,6 +182,9 @@ fn the_case_parsing_contract_is_current() {
         ("restore after 0", false),
         ("a numeric lane", false),
         ("a lane with a space", false),
+        ("a positional case", false),
+        ("a positional command", false),
+        ("a NULL pack", false),
     ] {
         assert_eq!(of(why), accept, "{why}");
     }

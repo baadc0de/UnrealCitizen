@@ -1445,9 +1445,11 @@ deterministic.
   - The model-independent `crossing`, on a synthetic world fixture (a body with a grid, a city, a hangar) committed in
     `uc-pack`'s fixtures.
   - `scripts/check_determinism.ps1` equal on both targets.
-  - **The case reader's contract** (code review r6, r10, r11): `uc-conformance/corpus/case-parsing.json` lists case
+  - **The case reader's contract** (code review r6, r10, r11, r12): `uc-conformance/corpus/case-parsing.json` lists case
     texts (missing, null, repeated, unknown and miscased keys; wrong JSON types; number spellings and ranges; id texts;
-    the payload's length; the restore boundary; the log's order) with the Rust runner's verdict (serde, then the
+    the payload's length; the restore boundary; the log's order; positional
+    arrays for objects; JSON's own syntax: literal case, quotes, NaN and Infinity, number spellings, trailing commas,
+    comments, control characters and lone surrogates in strings) with the Rust runner's verdict (serde, then the
     replay); the game's reader (`UnrealCitizen.Sim.CaseParsing`) reaches the same verdict on each.
 - **Regression.** F4's data-match rows (R1–R7, synthetic in CI and real at prep), creep and contact pass unchanged:
   their environments are zero. Every other F4 test and corpus case passes unchanged, except the two the link rule

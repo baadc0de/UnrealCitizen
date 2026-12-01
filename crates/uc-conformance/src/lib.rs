@@ -44,9 +44,41 @@ impl<'de> Deserialize<'de> for Id {
     }
 }
 
-/// One explicit command of the log.
+/// serde's derived reading also takes a struct as a positional array (`["probe", 1, null, null, []]`); the corpus logs
+/// are read as objects only, as the game's reader reads them (code review r12). The derive is `remote = "Self"`, so its
+/// reading and writing are inherent functions; the trait impls here read through `deserialize_map` (an array is
+/// refused before the derive sees it) and write unchanged. `deny_unknown_fields` and the duplicate-field check stay
+/// the derive's.
+macro_rules! object_only {
+    ($t:ident, $what:literal) => {
+        impl<'de> Deserialize<'de> for $t {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct Object;
+                impl<'de> serde::de::Visitor<'de> for Object {
+                    type Value = $t;
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str($what)
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<$t, A::Error> {
+                        $t::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    }
+                }
+                d.deserialize_map(Object)
+            }
+        }
+        impl Serialize for $t {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                $t::serialize(self, s)
+            }
+        }
+    };
+}
+object_only!(Command, "a command object");
+object_only!(Case, "a case object");
+
+/// One explicit command of the log: a JSON object only (see [`object_only!`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Command {
     pub admit_after: u64,
     pub kind: u32,
@@ -101,8 +133,9 @@ impl Command {
     }
 }
 
+/// One case of the log: a JSON object only (see [`object_only!`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Case {
     pub name: String,
     pub ticks: u32,
