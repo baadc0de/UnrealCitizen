@@ -118,16 +118,18 @@ fn a_body_link_round_trip_stays_within_its_velocity_bound() {
         let d = rot(p.map(|x| x as f64));
         let cross = exact_cross(d);
         let rv = rot(v.map(|x| x as f64));
-        for i in 0..3 {
-            let exact = rv[i] + cross[i];
-            assert!((up.vel[i] as f64 - exact).abs() <= 11_000.0, "tick {tick} [{i}]: {} vs {exact}", up.vel[i]);
-        }
+        // Euclidean norms against the bounds (code review r9), not each component on its own.
+        let norm = |v: [f64; 3]| v.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let exact: [f64; 3] = std::array::from_fn(|i| rv[i] + cross[i]);
+        let err = norm(std::array::from_fn(|i| up.vel[i] as f64 - exact[i]));
+        assert!(err <= 11_000.0, "tick {tick}: |{:?} − {exact:?}| = {err}", up.vel);
         // There and back: the rotation's bound twice, and the cross term's rounding twice.
         let back = link.down(up).unwrap();
-        for i in 0..3 {
-            assert!((back.vel[i] - v[i]).abs() <= 64, "tick {tick}: {:?} vs {v:?}", back.vel);
-            assert!((back.pos[i] - p[i]).abs() <= 3 * 2 * (r >> 31) + 2, "tick {tick}: {:?}", back.pos);
-        }
+        let dv = norm(std::array::from_fn(|i| (back.vel[i] - v[i]) as f64));
+        let dp = norm(std::array::from_fn(|i| (back.pos[i] - p[i]) as f64));
+        assert!(dv <= 64.0, "tick {tick}: {:?} vs {v:?}: {dv}", back.vel);
+        // One way 3 · 2⁻³¹ |d| + √3/2 (F3 §6), twice.
+        assert!(dp <= 6.0 * 2f64.powi(-31) * norm(p.map(|c| c as f64)) + 3f64.sqrt(), "tick {tick}: {:?}: {dp}", back.pos);
     }
 }
 

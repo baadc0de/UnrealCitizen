@@ -225,9 +225,10 @@ pub fn round_trip(c: Arc<Content>, ordinal: u32, body: u32, star: u32, start_mm:
             assert_eq!(prev.vel, before.vel, "holding its speed");
             let p: [f64; 3] = std::array::from_fn(|i| (prev.pos[i] + i128::from(prev.vel[i])) as f64);
             let (u, x) = (turn(s.tick, prev.vel.map(|v| v as f64), 1.0), cross(turn(s.tick, p, 1.0)));
-            for i in 0..3 {
-                assert!((e.vel[i] as f64 - (u[i] + x[i])).abs() <= bound, "exit [{i}]: {} vs {}", e.vel[i], u[i] + x[i]);
-            }
+            // The Euclidean norm of the error against §2.4's bound (code review r9), not each component on its own.
+            let want: [f64; 3] = std::array::from_fn(|i| u[i] + x[i]);
+            let err = (0..3).map(|i| (e.vel[i] as f64 - want[i]).powi(2)).sum::<f64>().sqrt();
+            assert!(err <= bound, "exit: |{:?} − {want:?}| = {err}", e.vel);
         }
         if e.frame == star {
             let r: f64 = (0..3).map(|i| ((e.pos[i] - centre[i]) as f64).powi(2)).sum::<f64>().sqrt();
@@ -250,9 +251,8 @@ pub fn round_trip(c: Arc<Content>, ordinal: u32, body: u32, star: u32, start_mm:
             let x = cross(d);
             let rel: [f64; 3] = std::array::from_fn(|i| prev.vel[i] as f64 - x[i]);
             let u = turn(s.tick, rel, -1.0);
-            for i in 0..3 {
-                assert!((e.vel[i] as f64 - u[i]).abs() <= bound, "entry [{i}]: {} vs {}", e.vel[i], u[i]);
-            }
+            let err = (0..3).map(|i| (e.vel[i] as f64 - u[i]).powi(2)).sum::<f64>().sqrt();
+            assert!(err <= bound, "entry: |{:?} − {u:?}| = {err}", e.vel);
             break;
         }
         (before, prev) = (prev, e);

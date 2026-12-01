@@ -10,6 +10,9 @@ THIRD_PARTY_INCLUDES_START
 #include "ucsim.h"
 THIRD_PARTY_INCLUDES_END
 
+// At global scope: an elaborated `class FJsonValue` inside the namespace would declare UCSim::FJsonValue (code review r9).
+class FJsonValue;
+
 namespace UCSim
 {
 /** The fixed tick interval of the live scheduler (uc-core TICK_NANOS, 60 Hz). */
@@ -71,7 +74,7 @@ UNREALCITIZEN_API FString Hex(const uint8* Bytes32);
 /** WP-F5 §2.6: each published frame as JSON: `frame`, `parent`, `kind`, `epoch` and `orientation`, the four published
  *  quaternion words (x, y, z, w) at 2^30, so a spinning body's turn between publications is visible. The u64 epoch is
  *  decimal text (a double would merge 2^53 and 2^53 + 1). */
-UNREALCITIZEN_API TArray<TSharedPtr<class FJsonValue>> FramesJson(TConstArrayView<UcFrame> Frames);
+UNREALCITIZEN_API TArray<TSharedPtr<FJsonValue>> FramesJson(TConstArrayView<UcFrame> Frames);
 /** The library's build identity (ucsim.build.txt beside it), or empty. */
 UNREALCITIZEN_API FString BuildIdentity();
 /** The directory the game module and ucsim.dll live in (editor: game/Binaries/Win64; packaged: the executable's). */
