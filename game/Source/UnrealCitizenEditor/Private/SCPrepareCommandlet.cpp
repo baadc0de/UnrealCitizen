@@ -57,14 +57,6 @@ bool SamePaint(const FSCPaintVariant& A, const FSCPaintVariant& B)
 {
     return A.PaletteId == B.PaletteId && A.SubgeometryTag == B.SubgeometryTag && A.DisplayName == B.DisplayName;
 }
-/** A paint's level variant: its palette id (else its subgeometry tag, else its name) for reading, and a hash of all three,
- *  so variants whose names differ only in characters a level name drops stay apart (USCViewerSubsystem::ShipLevelPath). */
-FString PaintVariant(const FSCPaintVariant& Paint)
-{
-    const FString Name = !Paint.PaletteId.IsEmpty() ? Paint.PaletteId : !Paint.SubgeometryTag.IsEmpty() ? Paint.SubgeometryTag : Paint.DisplayName;
-    const uint32 Hash = FCrc::StrCrc32(*(Paint.PaletteId + TEXT("|") + Paint.SubgeometryTag + TEXT("|") + Paint.DisplayName));
-    return FString::Printf(TEXT("%s_%08x"), *Name, Hash);
-}
 
 class FPrepare
 {
@@ -210,7 +202,7 @@ public:
             return false;
         }
         if (!WriteStamp(Level, Viewer->GetArchiveBuildId(), FString(), Error)) return false;
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE saved level=%s audio_files=%d audio_media=%d format=%d"), *Level, AudioFiles, Actor->CookedAudioMedia.Num(), FUCPrepared::FormatVersion);
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE saved level=%s audio_files=%d audio_media=%d format=%d"), *Level, AudioFiles, Actor->CookedAudioMedia.Num(), FUCPrepared::StampFormat);
         return true;
     }
     /** The stamp is published whole: written beside it first, then moved into place (a level or asset counts as current only
@@ -220,7 +212,7 @@ public:
     {
         const FString Stamp = StampFile(Package), Partial = Stamp + TEXT(".partial");
         IFileManager& Files = IFileManager::Get();
-        const FString Text = FString::Printf(TEXT("%d\n%s\n%s\n"), FUCPrepared::FormatVersion, Build.IsEmpty() ? TEXT("unknown") : *Build,
+        const FString Text = FString::Printf(TEXT("%d\n%s\n%s\n"), FUCPrepared::StampFormat, Build.IsEmpty() ? TEXT("unknown") : *Build,
                                              *FGuid::NewGuid().ToString(EGuidFormats::Digits)) +
             (Sources.IsEmpty() ? FString() : Sources + TEXT("\n"));
         if (!FFileHelper::SaveStringToFile(Text, *Partial) ||
@@ -354,10 +346,11 @@ public:
                                     Names.IsEmpty() ? TEXT("none") : *FString::Join(Names, TEXT(", ")));
             return false;
         }
-        Level = USCViewerSubsystem::ShipLevelPath(Scenario.Vehicle, Paint == INDEX_NONE ? FString() : PaintVariant(Paints[Paint]));
+        // The paint's key and the level derived from class and key alone (shallow verification derives it the same way).
+        Level = FUCPrepared::VehicleLevelPath(Scenario.Vehicle, Paint == INDEX_NONE ? FString() : FUCPrepared::PaintKey(Paints[Paint]));
         if (Current(Level) && !bForce)
         {
-            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Level, FUCPrepared::FormatVersion);
+            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Level, FUCPrepared::StampFormat);
             return true;
         }
         const FString Name = FPackageName::GetShortName(Level);
@@ -652,7 +645,7 @@ public:
         // recording under the same id).
         if (Current(Path) && !bForce && FUCPrepared::LevelBuild(Path) == Viewer->GetArchiveBuildId())
         {
-            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Path, FUCPrepared::FormatVersion);
+            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Path, FUCPrepared::StampFormat);
         }
         else
         {
@@ -785,7 +778,7 @@ public:
         // The archive build of the export, or (nothing asked of it) the body's.
         if (!WriteStamp(Path, Viewer ? Viewer->GetArchiveBuildId() : FUCPrepared::LevelBuild(Record.PlayerLevel), Record.TraversalSources(), Error)) return false;
         UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE saved traversal=%s names=%d clips=%d left_out=%d gender=%s format=%d"), *Path, Names.Num(),
-               Data->Clips->Num(), Skipped.Num(), *Gender, FUCPrepared::FormatVersion);
+               Data->Clips->Num(), Skipped.Num(), *Gender, FUCPrepared::StampFormat);
         return true;
     }
 };
@@ -844,7 +837,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     Prepare.bForce = FParse::Param(*Params, TEXT("Force"));
 
     FUCPrepared Record;
-    Record.Format = FUCPrepared::FormatVersion;
+    Record.Format = FUCPrepared::RecordFormat;
     Record.Scenario = Id;
     Record.Definition = Scenario.Json;
     Record.CargoDefinition = Scenario.CargoJson;
@@ -854,7 +847,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         Record.EnvironmentLevel = USCViewerSubsystem::EnvironmentLevelPath(Scenario.Environment);
         if (Current(Record.EnvironmentLevel) && !Prepare.bForce)
         {
-            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Record.EnvironmentLevel, FUCPrepared::FormatVersion);
+            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Record.EnvironmentLevel, FUCPrepared::StampFormat);
         }
         else if (!Prepare.PrepareEnvironment(Scenario.Environment, Record.EnvironmentLevel, Error))
         {
@@ -867,7 +860,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     if (Current(Known) && !Prepare.bForce)
     {
         Record.VehicleLevel = Known;
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Known, FUCPrepared::FormatVersion);
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Known, FUCPrepared::StampFormat);
     }
     else if (!Prepare.PrepareVehicle(Scenario, Record.VehicleLevel, Error))
     {
@@ -877,7 +870,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     Record.PlayerLevel = Scenario.PlayerLevel();
     if (Current(Record.PlayerLevel) && !Prepare.bForce)
     {
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Record.PlayerLevel, FUCPrepared::FormatVersion);
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Record.PlayerLevel, FUCPrepared::StampFormat);
     }
     else if (!Prepare.PreparePlayer(Scenario, Record.PlayerLevel, Error))
     {
@@ -895,7 +888,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
             Record.CargoLevels.Add(Entity, Level);
             if (Current(Level) && !Prepare.bForce)
             {
-                UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Level, FUCPrepared::FormatVersion);
+                UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Level, FUCPrepared::StampFormat);
             }
             else if (!Prepare.PrepareBox(Entity, Level, Error))
             {
@@ -914,7 +907,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
             FString Level = USCViewerSubsystem::ShipLevelPath(O.Entity);
             if (Current(Level) && !Prepare.bForce)
             {
-                UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Level, FUCPrepared::FormatVersion);
+                UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Level, FUCPrepared::StampFormat);
             }
             else if (!Prepare.PrepareVehicle(Obstacle, Level, Error))
             {
@@ -942,7 +935,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     if (Current(Record.TraversalClips) && !Prepare.bForce && !Record.TraversalSources().IsEmpty() &&
         FUCPrepared::RecordedSources(Record.TraversalClips) == Record.TraversalSources())
     {
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Record.TraversalClips, FUCPrepared::FormatVersion);
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE kept %s (prepared in format %d)"), *Record.TraversalClips, FUCPrepared::StampFormat);
     }
     else if (!Prepare.PrepareTraversal(Record, Error))
     {

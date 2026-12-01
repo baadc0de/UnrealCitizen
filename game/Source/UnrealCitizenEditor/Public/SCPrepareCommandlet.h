@@ -7,7 +7,7 @@
 // auto-discovered, through the bridge), imports each into a new level, presents it as the game shows it (the hangar's
 // mechanisms open and the ship elevator under the origin; the ship on its landing gear on the floor, the scenario's paint
 // on), stages its audio beside the level (SCPrepareAudio.h) and makes the level persistent with pooled meshes and textures
-// and constant materials (USCCookLibrary::CookEnvironment). Each level is stamped with FUCPrepared::FormatVersion
+// and constant materials (USCCookLibrary::CookEnvironment). Each level is stamped with FUCPrepared::StampFormat
 // (<level>.cookformat); a level already prepared in this format is kept, -Force prepares it again (an older level is
 // deleted with its materials first; the shared pools stay). Last it writes the
 // scenario's record, Content/SCPrepared/<name>.json, which the game runs from (UUCScenarioSubsystem).

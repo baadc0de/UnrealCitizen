@@ -34,17 +34,20 @@ if (-not (Test-Path (Join-Path $Root 'plugins\NVIDIA\DLSS'))) {
     Write-Warning 'NVIDIA DLSS is not installed (scripts/install_dlss.ps1): the build anti-aliases with TSR instead of DLAA.'
 }
 
-# The scenario's record (FUCPrepared, Content/SCPrepared/<name>.json) names its prepared levels; it and each level carry the
-# prep format (FUCPrepared::FormatVersion; a level's <level>.cookformat beside its .umap). An older preparation keeps
-# outdated screens and pooled meshes, so it is refused rather than packaged.
+# The scenario's record (FUCPrepared, Content/SCPrepared/<name>.json) names its prepared levels. The record carries its
+# format (FUCPrepared::RecordFormat), each level its stamp format (FUCPrepared::StampFormat, in <level>.cookformat beside
+# its .umap; split from the record's in WP-F10). An older preparation keeps outdated screens and pooled meshes, so it is
+# refused rather than packaged.
 $Prepare = "UnrealEditor-Cmd game\UnrealCitizen.uproject -run=SCPrepare -Scenario=$Scenario -AllowCommandletRendering -unattended"
 $Header = Join-Path $Root 'game\Source\UnrealCitizen\Public\UCScenario.h'
-$Format = [int]([regex]::Match((Get-Content -Raw $Header), 'FormatVersion = (\d+);').Groups[1].Value)
-if (-not $Format) { throw "No FormatVersion in $Header" }
+$HeaderText = Get-Content -Raw $Header
+$RecordFormat = [int]([regex]::Match($HeaderText, 'RecordFormat = (\d+);').Groups[1].Value)
+$StampFormat = [int]([regex]::Match($HeaderText, 'StampFormat = (\d+);').Groups[1].Value)
+if (-not $RecordFormat -or -not $StampFormat) { throw "No RecordFormat or StampFormat in $Header" }
 $RecordFile = Join-Path $Root "game\Content\SCPrepared\$Scenario.json"
 if (-not (Test-Path $RecordFile)) { throw "Scenario $Scenario is not prepared (no $RecordFile): run $Prepare" }
 $Record = [IO.File]::ReadAllText($RecordFile) | ConvertFrom-Json
-if ([int]$Record.format -ne $Format) { throw "Scenario $Scenario was prepared with format $($Record.format), current $Format`: run $Prepare" }
+if ([int]$Record.format -ne $RecordFormat) { throw "Scenario $Scenario was prepared with format $($Record.format), current $RecordFormat`: run $Prepare" }
 $Definition = Join-Path $Root "game\Config\Scenarios\$Scenario.json"
 if (-not (Test-Path $Definition)) { throw "No scenario $Definition" }
 # Character for character, line ends aside (a checkout can turn LF into CRLF), as the game compares (FUCPrepared::Problem).
@@ -78,8 +81,8 @@ foreach ($Level in $Levels + $Assets) {
     # A complete stamp (FUCPrepared::IsLevelCurrent): the format on line 1, the archive build on line 2, the save's id on line 3.
     $Lines = if (Test-Path $Stamp) { @(Get-Content $Stamp) } else { @() }
     $Have = if ($Lines.Count -ge 1 -and $Lines[0].Trim() -match '^\d+$') { [int]$Lines[0].Trim() } else { 0 }
-    if ($Have -ne $Format -or $Lines.Count -lt 3 -or -not $Lines[1].Trim() -or -not $Lines[2].Trim()) {
-        throw "$Level is stale or not finished (stamp format $Have, current $Format): run $Prepare -Force"
+    if ($Have -ne $StampFormat -or $Lines.Count -lt 3 -or -not $Lines[1].Trim() -or -not $Lines[2].Trim()) {
+        throw "$Level is stale or not finished (stamp format $Have, current $StampFormat): run $Prepare -Force"
     }
 }
 # The traversal clips were read from these very levels (FUCPrepared::TraversalSources): their stamp's fourth line names the
