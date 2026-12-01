@@ -38,7 +38,7 @@ fn round_trips_with_its_kind_and_summary() {
     assert_eq!(decoded.sections[0].body.kind(), Kind::World);
     assert_eq!(Kind::World.code(), 4);
     let summary = decoded.summary().unwrap();
-    assert!(summary.starts_with("section=world schema=1 id=route "), "{summary}");
+    assert!(summary.starts_with("section=world schema=2 id=route "), "{summary}");
     assert!(summary.contains(" frames=6 collapsed=1 bodies=1 landing_areas=1 destinations=1 declared=7"), "{summary}");
     // A frame beyond ±2,147 km keeps every micrometre: the body lies 1.285 × 10¹³ mm out.
     let Body::World(w) = &decoded.sections[0].body else { unreachable!() };
@@ -117,8 +117,8 @@ fn structural_refusals() {
     // Two world sections in one bundle.
     let two = Bundle {
         sections: vec![
-            Section { id: "a".into(), body: Body::World(world()) },
-            Section { id: "b".into(), body: Body::World(world()) },
+            Section::new("a", Body::World(world())),
+            Section::new("b", Body::World(world())),
         ],
     };
     assert!(two.encode().is_err());
@@ -249,4 +249,106 @@ fn each_field_admits_only_its_models() {
     // An authored zero is not an absent value.
     let zero = ok(Field::RotationPhase, d("0"), Model::Degrees).unwrap();
     assert_eq!((zero.raw.is_some(), zero.si), (true, 0));
+}
+
+// ---- WP-F5 §4.3: world schema 2 ----
+
+/// The fixture's body as a schema-1 body: the schema-2 fields removed.
+fn schema1(mut w: World) -> World {
+    for b in &mut w.bodies {
+        b.atmosphere_height = None;
+        b.base_temperature = None;
+        b.pressure_linear_falloff = None;
+    }
+    w
+}
+fn section(schema: u32, w: World) -> Bundle {
+    Bundle { sections: vec![Section { id: "route".into(), schema, body: Body::World(w) }] }
+}
+
+#[test]
+fn schema_2_round_trips_its_new_fields() {
+    let w = world();
+    let b = &w.bodies[0];
+    // Hurston's values in the fixture: 80 km, 323.15 K (the f32 nearest), t = 0.
+    assert_eq!(b.atmosphere_height.unwrap().si, 80_000_000_000);
+    assert_eq!(b.base_temperature.unwrap().si, 323_150);
+    assert_eq!(b.pressure_linear_falloff.unwrap().si, 0);
+    let bytes = bundle(w.clone()).encode().unwrap();
+    let (decoded, _) = Bundle::decode(&bytes).unwrap();
+    assert_eq!(decoded.sections[0].schema, 2);
+    assert_eq!(decoded, bundle(w));
+    assert_eq!(Kind::World.schema(), 2);
+    assert_eq!(Kind::World.schemas(), [1, 2]);
+}
+
+#[test]
+fn schema_1_still_decodes_and_keeps_its_version() {
+    // With a body (no schema-2 field) and without bodies (WP-F5 §4.3's test: nothing in the payload reveals it).
+    let mut bodiless = schema1(world());
+    bodiless.bodies.clear();
+    for f in &mut bodiless.frames {
+        if f.kind == uc_pack::world::FrameKind::Body {
+            f.kind = uc_pack::world::FrameKind::Station;
+        }
+    }
+    bodiless.destinations.clear();
+    for w in [schema1(world()), bodiless] {
+        let old = section(1, w);
+        let bytes = old.encode().unwrap();
+        let (decoded, _) = Bundle::decode(&bytes).unwrap();
+        assert_eq!(decoded.sections[0].schema, 1, "the decoded section keeps its wire schema");
+        assert_eq!(decoded, old);
+        // Re-encoded to the same section digest and the same bytes.
+        assert_eq!(decoded.sections[0].digest().unwrap(), old.sections[0].digest().unwrap());
+        assert_eq!(decoded.encode().unwrap(), bytes);
+        assert!(decoded.summary().unwrap().starts_with("section=world schema=1 "));
+    }
+    // A schema-1 payload is not a schema-2 one: relabelling the wire schema fails to decode (trailing or short bytes).
+    let bytes = section(1, schema1(world())).encode().unwrap();
+    let (old, _) = Bundle::decode(&bytes).unwrap();
+    let relabelled = Bundle { sections: vec![Section { schema: 2, ..old.sections[0].clone() }] };
+    assert!(relabelled.encode().is_err(), "a schema-2 body lacks its fields");
+    // Each schema holds exactly its own body fields.
+    assert!(section(1, world()).encode().is_err(), "a schema-1 body with schema-2 fields");
+    let mut w = world();
+    w.bodies[0].base_temperature = None;
+    assert!(bundle(w).encode().is_err(), "a schema-2 body without a field");
+    // An unknown schema is refused on both sides.
+    assert!(section(3, world()).encode().is_err());
+}
+
+#[test]
+fn schema_2_fields_admit_only_their_models() {
+    let d = |s: &str| Raw::parse_decimal(s).unwrap();
+    let f = |v: f32| Raw::F32 { bits: v.to_bits() };
+    let ok = |field, raw, model| Interpreted::new(field, raw, model, Provenance::Sourced, 0);
+    // Each new model with two raw values.
+    assert_eq!(ok(Field::AtmosphereHeight, d("80"), Model::Kilometres).unwrap().si, 80_000_000_000);
+    assert_eq!(ok(Field::AtmosphereHeight, d("0.0000005"), Model::Kilometres).unwrap().si, 500);
+    assert_eq!(ok(Field::AtmosphereHeight, f(80.0), Model::Kilometres).unwrap().si, 80_000_000_000);
+    assert_eq!(ok(Field::BaseTemperature, f(323.15), Model::Kelvin).unwrap().si, 323_150);
+    assert_eq!(ok(Field::BaseTemperature, d("1.0005"), Model::Kelvin).unwrap().si, 1_001);
+    assert_eq!(ok(Field::PressureLinearFalloff, f(0.0), Model::Fraction).unwrap().si, 0);
+    assert_eq!(ok(Field::PressureLinearFalloff, f(0.25), Model::Fraction).unwrap().si, 250_000);
+    // A wrong model.
+    assert!(ok(Field::AtmosphereHeight, d("80"), Model::Metres).is_err());
+    assert!(ok(Field::BaseTemperature, d("323"), Model::Fraction).is_err());
+    assert!(ok(Field::PressureLinearFalloff, d("0"), Model::Kelvin).is_err());
+    // An si out of range.
+    assert!(ok(Field::AtmosphereHeight, d("-1"), Model::Kilometres).is_err());
+    assert!(ok(Field::AtmosphereHeight, d("10000000000"), Model::Kilometres).is_err(), "beyond i64 µm");
+    assert!(ok(Field::BaseTemperature, f(-1.0), Model::Kelvin).is_err());
+    assert!(ok(Field::PressureLinearFalloff, f(1.5), Model::Fraction).is_err());
+    assert!(ok(Field::PressureLinearFalloff, f(-0.25), Model::Fraction).is_err());
+    // Decode's checks on the stored form.
+    let mut w = world();
+    w.bodies[0].atmosphere_height.as_mut().unwrap().si += 1;
+    refused(w, "a mismatched atmosphere height");
+    let mut w = world();
+    w.bodies[0].base_temperature.as_mut().unwrap().model = Model::Kilometres;
+    refused(w, "a wrong temperature model");
+    let mut w = world();
+    w.bodies[0].pressure_linear_falloff.as_mut().unwrap().note = 9;
+    refused(w, "a note out of range");
 }

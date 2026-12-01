@@ -409,6 +409,40 @@
     "si": 0,
     "provenance": "Declared",
     "note": 0
+   },
+   "atmosphere_height": {
+    "raw": {
+     "Decimal": {
+      "digits": 80,
+      "scale": 0
+     }
+    },
+    "model": "Kilometres",
+    "si": 80000000000,
+    "provenance": "Sourced",
+    "note": 0
+   },
+   "base_temperature": {
+    "raw": {
+     "F32": {
+      "bits": 1134662451
+     }
+    },
+    "model": "Kelvin",
+    "si": 323150,
+    "provenance": "Sourced",
+    "note": 0
+   },
+   "pressure_linear_falloff": {
+    "raw": {
+     "F32": {
+      "bits": 0
+     }
+    },
+    "model": "Fraction",
+    "si": 0,
+    "provenance": "Sourced",
+    "note": 0
    }
   }
  ],

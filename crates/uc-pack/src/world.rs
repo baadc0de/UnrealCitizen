@@ -1,10 +1,15 @@
-//! The `world` section (kind 4, schema 1; WP-F3 §2): the route's frames, bodies, landing areas and quantum
-//! destinations, in the contact sections' basis (X forward, Y right, Z up). Placements are micrometres in `i64` and
-//! quaternions F4's `(x, y, z, w)` at 2³⁰. Every value whose unit, epoch or meaning prep had to decide is an
-//! [`Interpreted`]: the source's raw evidence, the rule that converts it, the result, and whether the interpretation is
-//! sourced or declared (F0 decision 2). Structural checks live here; checks that need F4's rotation rules or other
-//! sections are the rules' (`uc_rules::content`).
+//! The `world` section (kind 4; WP-F3 §2): the route's frames, bodies, landing areas and quantum destinations, in the
+//! contact sections' basis (X forward, Y right, Z up). Placements are micrometres in `i64` and quaternions F4's
+//! `(x, y, z, w)` at 2³⁰. Every value whose unit, epoch or meaning prep had to decide is an [`Interpreted`]: the source's
+//! raw evidence, the rule that converts it, the result, and whether the interpretation is sourced or declared (F0
+//! decision 2). Structural checks live here; checks that need F4's rotation rules or other sections are the rules'
+//! (`uc_rules::content`).
+//!
+//! Schema 1 is WP-F3's. Schema 2 (WP-F5 §4.3) gives each body three more `Interpreted` fields, appended to the body's
+//! wire layout: `atmosphere_height`, `base_temperature` and `pressure_linear_falloff`. Both schemas decode; a body
+//! holds the three exactly in schema 2 ([`World::validate`]).
 use anyhow::{Context, Result, bail, ensure};
+use bincode::Options;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -257,10 +262,14 @@ pub enum Model {
     MetresPerSecondSquared,
     Metres,
     Fraction,
+    /// Kilometres to micrometres (WP-F5 §4.3: the ALE's `AtmoHeight`).
+    Kilometres,
+    /// Kelvin to millikelvin (WP-F5 §4.3: the atmosphere state's base temperature).
+    Kelvin,
 }
 impl Model {
     /// The factor from the raw value to the field's unit; `None` for `DeclaredConstant`.
-    fn factor(self) -> Option<i64> {
+    pub fn factor(self) -> Option<i64> {
         Some(match self {
             Model::HoursPerRevolution => 3_600_000,
             Model::SecondsPerRevolution => 1_000,
@@ -270,6 +279,8 @@ impl Model {
             Model::Bar => 100_000,
             Model::Pascals => 1,
             Model::MetresPerSecondSquared | Model::Metres | Model::Fraction => 1_000_000,
+            Model::Kilometres => 1_000_000_000,
+            Model::Kelvin => 1_000,
         })
     }
 }
@@ -302,6 +313,12 @@ pub enum Field {
     GravityDecayAltitude,
     TerrainOffset,
     TerrainScale,
+    /// µm: the ALE's `atmoParams.General.AtmoHeight` (schema 2).
+    AtmosphereHeight,
+    /// mK: the atmosphere state template's temperature (schema 2).
+    BaseTemperature,
+    /// ppm: `ProceduralEntityParams.Atmosphere.PressureLinearFalloffInterpolation` (schema 2).
+    PressureLinearFalloff,
 }
 impl Field {
     fn models(self) -> &'static [Model] {
@@ -312,7 +329,9 @@ impl Field {
             Field::SurfacePressure => &[Atmospheres, Bar, Pascals],
             Field::SurfaceGravity => &[MetresPerSecondSquared],
             Field::GravityDecayAltitude | Field::TerrainScale => &[Metres],
-            Field::TerrainOffset => &[Fraction],
+            Field::TerrainOffset | Field::PressureLinearFalloff => &[Fraction],
+            Field::AtmosphereHeight => &[Kilometres],
+            Field::BaseTemperature => &[Kelvin],
         }
     }
     fn range(self, si: i64) -> bool {
@@ -321,8 +340,9 @@ impl Field {
             Field::RotationPhase => (0..360_000_000).contains(&si),
             Field::SurfacePressure | Field::GravityDecayAltitude => si >= 0,
             Field::SurfaceGravity => true,
-            Field::TerrainOffset => (0..=1_000_000).contains(&si),
+            Field::TerrainOffset | Field::PressureLinearFalloff => (0..=1_000_000).contains(&si),
             Field::TerrainScale => si > 0,
+            Field::AtmosphereHeight | Field::BaseTemperature => si >= 0,
         }
     }
     /// Decode's check: model, raw presence, provenance, the recomputed `si`, its range and the note.
@@ -369,6 +389,88 @@ pub struct Body {
     pub spin_axis: [i32; 3],
     pub rotation_period: Interpreted,
     pub rotation_phase_at_epoch: Interpreted,
+    /// Schema 2 (WP-F5 §4.3), present exactly then: the atmosphere's height above the terrain radius (µm).
+    #[serde(default)]
+    pub atmosphere_height: Option<Interpreted>,
+    /// Schema 2: the atmosphere state template's base temperature (mK).
+    #[serde(default)]
+    pub base_temperature: Option<Interpreted>,
+    /// Schema 2: the pressure profile's linear-falloff interpolation (ppm), its source in the note.
+    #[serde(default)]
+    pub pressure_linear_falloff: Option<Interpreted>,
+}
+impl Body {
+    /// The schema-2 fields with their [`Field`]s.
+    fn schema2(&self) -> [(Field, Option<&Interpreted>); 3] {
+        [
+            (Field::AtmosphereHeight, self.atmosphere_height.as_ref()),
+            (Field::BaseTemperature, self.base_temperature.as_ref()),
+            (Field::PressureLinearFalloff, self.pressure_linear_falloff.as_ref()),
+        ]
+    }
+}
+/// A body as schema 1 lays it out on the wire.
+#[derive(Deserialize, Serialize)]
+struct BodyV1 {
+    frame: u32,
+    terrain_radius_um: i64,
+    surface_gravity: Interpreted,
+    gravity_decay_altitude: Interpreted,
+    surface_pressure: Interpreted,
+    atmosphere: Vec<Recorded>,
+    spin_axis: [i32; 3],
+    rotation_period: Interpreted,
+    rotation_phase_at_epoch: Interpreted,
+}
+/// A body as schema 2 lays it out: schema 1's fields, then the three new ones.
+#[derive(Deserialize, Serialize)]
+struct BodyV2 {
+    v1: BodyV1,
+    atmosphere_height: Interpreted,
+    base_temperature: Interpreted,
+    pressure_linear_falloff: Interpreted,
+}
+/// The section's wire layout, generic over the body layout.
+#[derive(Deserialize, Serialize)]
+struct WireWorld<B> {
+    frames: Vec<Frame>,
+    collapsed: Vec<Collapsed>,
+    bodies: Vec<B>,
+    landing_areas: Vec<LandingArea>,
+    destinations: Vec<Destination>,
+    notes: Vec<String>,
+}
+impl BodyV1 {
+    fn of(b: &Body) -> Self {
+        BodyV1 {
+            frame: b.frame,
+            terrain_radius_um: b.terrain_radius_um,
+            surface_gravity: b.surface_gravity,
+            gravity_decay_altitude: b.gravity_decay_altitude,
+            surface_pressure: b.surface_pressure,
+            atmosphere: b.atmosphere.clone(),
+            spin_axis: b.spin_axis,
+            rotation_period: b.rotation_period,
+            rotation_phase_at_epoch: b.rotation_phase_at_epoch,
+        }
+    }
+    fn body(self, schema2: Option<[Interpreted; 3]>) -> Body {
+        let [h, t, f] = schema2.map_or([None; 3], |v| v.map(Some));
+        Body {
+            frame: self.frame,
+            terrain_radius_um: self.terrain_radius_um,
+            surface_gravity: self.surface_gravity,
+            gravity_decay_altitude: self.gravity_decay_altitude,
+            surface_pressure: self.surface_pressure,
+            atmosphere: self.atmosphere,
+            spin_axis: self.spin_axis,
+            rotation_period: self.rotation_period,
+            rotation_phase_at_epoch: self.rotation_phase_at_epoch,
+            atmosphere_height: h,
+            base_temperature: t,
+            pressure_linear_falloff: f,
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct LandingArea {
@@ -406,9 +508,62 @@ pub struct World {
     pub notes: Vec<String>,
 }
 impl World {
-    /// The section's structural contract (WP-F3 §2): the codec runs it on encode and decode, and the rules run it
-    /// before deriving content frames from a bundle they did not decode.
-    pub fn validate(&self) -> Result<()> {
+    /// The payload of a section of `schema` (WP-F5 §4.3: schema 1 omits the schema-2 body fields).
+    pub(crate) fn wire(&self, schema: u32) -> Result<Vec<u8>> {
+        fn wire<B>(w: &World, bodies: Vec<B>) -> WireWorld<B> {
+            WireWorld {
+                frames: w.frames.clone(),
+                collapsed: w.collapsed.clone(),
+                bodies,
+                landing_areas: w.landing_areas.clone(),
+                destinations: w.destinations.clone(),
+                notes: w.notes.clone(),
+            }
+        }
+        Ok(match schema {
+            1 => crate::options().serialize(&wire(self, self.bodies.iter().map(BodyV1::of).collect()))?,
+            2 => {
+                let mut bodies = Vec::with_capacity(self.bodies.len());
+                for b in &self.bodies {
+                    let need = |v: Option<Interpreted>| v.context("a schema-2 body lacks a schema-2 field");
+                    bodies.push(BodyV2 {
+                        v1: BodyV1::of(b),
+                        atmosphere_height: need(b.atmosphere_height)?,
+                        base_temperature: need(b.base_temperature)?,
+                        pressure_linear_falloff: need(b.pressure_linear_falloff)?,
+                    });
+                }
+                crate::options().serialize(&wire(self, bodies))?
+            }
+            other => bail!("world schema {other} is unknown"),
+        })
+    }
+    /// Decode a payload of `schema` exactly (no trailing bytes).
+    pub(crate) fn from_wire(payload: &[u8], schema: u32) -> Result<Self> {
+        fn world<B>(w: WireWorld<B>, body: impl Fn(B) -> Body) -> World {
+            World {
+                frames: w.frames,
+                collapsed: w.collapsed,
+                bodies: w.bodies.into_iter().map(body).collect(),
+                landing_areas: w.landing_areas,
+                destinations: w.destinations,
+                notes: w.notes,
+            }
+        }
+        Ok(match schema {
+            1 => world(crate::exact::<WireWorld<BodyV1>>(payload)?, |b| b.body(None)),
+            2 => world(crate::exact::<WireWorld<BodyV2>>(payload)?, |b| {
+                b.v1.body(Some([b.atmosphere_height, b.base_temperature, b.pressure_linear_falloff]))
+            }),
+            other => bail!("world schema {other} is unknown"),
+        })
+    }
+
+    /// The section's structural contract (WP-F3 §2) for a section of `schema`: the codec runs it on encode and
+    /// decode, and the rules run it before deriving content frames from a bundle they did not decode. A schema-2 body
+    /// holds the three schema-2 fields, each checked by its [`Field`]; a schema-1 body holds none of them.
+    pub fn validate(&self, schema: u32) -> Result<()> {
+        ensure!(matches!(schema, 1 | 2), "world schema {schema} is unknown");
         let n = self.frames.len();
         let notes = self.notes.len();
         let note = |id: u16, what: &str| -> Result<()> {
@@ -486,6 +641,14 @@ impl World {
             Field::SurfacePressure.check(&b.surface_pressure, notes)?;
             Field::RotationPeriod.check(&b.rotation_period, notes)?;
             Field::RotationPhase.check(&b.rotation_phase_at_epoch, notes)?;
+            for (field, value) in b.schema2() {
+                match (schema, value) {
+                    (2, Some(v)) => field.check(v, notes)?,
+                    (2, None) => bail!("a schema-2 body lacks {field:?}"),
+                    (_, Some(_)) => bail!("a schema-1 body holds {field:?}"),
+                    (_, None) => {}
+                }
+            }
         }
         for l in &self.landing_areas {
             ensure!((l.frame as usize) < n, "landing area {}: frame out of range", l.guid);
@@ -530,13 +693,17 @@ impl World {
                 .iter()
                 .flat_map(|b| {
                     [
-                        &b.surface_gravity,
-                        &b.gravity_decay_altitude,
-                        &b.surface_pressure,
-                        &b.rotation_period,
-                        &b.rotation_phase_at_epoch,
+                        Some(&b.surface_gravity),
+                        Some(&b.gravity_decay_altitude),
+                        Some(&b.surface_pressure),
+                        Some(&b.rotation_period),
+                        Some(&b.rotation_phase_at_epoch),
+                        b.atmosphere_height.as_ref(),
+                        b.base_temperature.as_ref(),
+                        b.pressure_linear_falloff.as_ref(),
                     ]
                 })
+                .flatten()
                 .filter(|v| v.provenance == Provenance::Declared)
                 .count();
         format!(
