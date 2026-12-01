@@ -203,12 +203,17 @@ In a frame that moves relative to the body (a ship frame), the air is not at res
     Admission requires `max |Ωᵢ| · D_b ≤ 2⁹²` exactly (`u128`). Hurston: 2,419,355 × (7.2 × 10¹⁵ + 3.6 × 10⁹ + 1.4 ×
     10⁶ + 2⁶⁴) < 2⁸⁶;
   - sibling body grids in one parent are disjoint: `|c₁ − c₂| > r₁ + r₂ + 2h`, checked exactly, per axis first and then
-    in `i128` squares, as F3 §5.3 contains a point (the margin keeps one body's exit band out of its sibling's sphere).
+    in `i128` squares, as F3 §5.3 contains a point (the margin keeps one body's exit band out of its sibling's sphere);
+  - **a nested body grid lies inside its parent body's grid** (review r2, finding 2): for a body frame whose nearest
+    body ancestor is `P`, with `c` its centre in `P`'s frame (a static translation in `P`, which `P`'s spin carries),
+    `|c| + r + h ≤ r_P`, checked the same way. Then an entity leaving the child's exit band ends, in `P`'s frame, at most
+    `3,600 (|c| + r + h) + ⌈ε⌉ + 2⁶⁴ ≤ D_b(P)` from `P`'s centre (since `ε < 0.39 m < h`). So the second step of a
+    two-level exit is within `P`'s bound too, and the proof covers every exit the loop of §2.5 can ask for.
 - **The one case the bound does not cover:** an entity placed in a body frame beyond `D_b` by a create or a restore
   (a command reframe there is already denied by the link bound). Its exit reframe would be refused, so it is **not
   committed**: the entity stays in the body frame, outside its grid, where the walk already gives it its parent's
-  gravity source and the atmosphere is vacuum beyond the top. The exit is tested again each tick. This is the defined
-  outcome; it is tested.
+  gravity source and the atmosphere is vacuum (§4.2's per-axis rejection). The exit is tested again each tick. This is
+  the defined outcome; it is tested.
 
 ### 2.5 Grid crossings (stage 6, rule-generated)
 
@@ -233,19 +238,31 @@ star and get no gravity. So a body's grid decides membership, at stage 6, for ev
   An exit and a re-entry into the same body cannot both happen, since one needs `|p| > r + h` and the other `|p| ≤ r`.
   The loop is bounded by the frame depth (16, F1's limit). Each step is its own committed crossing, in that order.
 - **Bodies only.** Lagrange-point, station and interior grids are not crossed by this rule; quantum arrival is F6's.
-- **What is guaranteed: membership by end state** (review r1, finding 4). After stage 6 of every tick:
-  - every entity's frame is the one the rules above give for its **end position** (with the exit margin's
-    hysteresis);
-  - every frame change stage 6 makes is exactly one committed crossing per level, and it makes one only when the end
-    position's membership differs from the entity's frame.
+- **Refusals.** A step of the loop is refused when its reframe would leave the admitted range, when an exit lies
+  beyond `D_b` (only after a create or restore, §2.4), or when the entity's walk is `OutOfRange` (§3.1; no step is
+  tried). Each step commits on its own; **the loop stops at the first refused step**, keeping every step already
+  committed, and the next tick tries again from there. In a two-level exit whose second step is refused, the entity
+  stays in the parent body's frame, outside its grid, with one crossing committed.
+- **What is guaranteed: membership by end state** (review r1, finding 4; review r2, finding 2). After stage 6 of every
+  tick, for every entity none of whose steps was refused:
+  - its frame is the one the rules above give for its **end position** (with the exit margin's hysteresis);
+  - every frame change stage 6 made for it is exactly one committed crossing per level, made only where the end
+    position's membership differed from its frame.
 
-  Crossings are decided on end positions, not on the path within a tick:
-  - **A chord within one tick** (outside → through the sphere → outside, both endpoints outside) changes no membership,
-    so it commits nothing. No state of the rules would differ if it were detected: the tick's gravity was sampled at
-    its start, and the entity ends where it would have ended anyway. A swept test would only produce an event, and F5
-    adds none.
+  An entity with a refused step keeps the frame of its last committed step, and is outside the guarantee until a later
+  tick commits the rest. Each refusal path is tested.
+- **Endpoint sampling is a declared policy** (review r2, finding 3). Crossings are decided on end positions, never on
+  the path within a tick:
+  - **A chord within one tick** (outside → through the sphere → outside, both endpoints outside) is **intentionally
+    ignored**: it changes no membership and commits nothing. A swept rule would instead commit an entry and an exit:
+    two membership-epoch increments, and the reframe algebra applied twice, whose roundings can change the quantised
+    position, velocity, orientation and rates (up to about 2.8 mm and 0.18 mm/s per crossing at Hurston's grid edge,
+    §2.4). It would also apply the body's gravity for the part of the tick inside the grid, which this rule never does.
+    So the policy is not equivalent to path detection; it is declared, with a register row. On the route it changes
+    nothing in practice: Hurston's gravity is zero beyond 1,080 km, inside the grid's 2,000 km edge.
   - **A fast entry or exit** (one tick from far outside to inside, or from inside to far beyond `r + h`) commits its
     crossing on that tick, because only the end position decides.
+  - PR 1 amends F0's F5 acceptance to say so (§13).
   - **Gravity lags by one tick at most:** an entity that enters at stage 6 of tick `k` is sampled with the body's
     gravity from tick `k + 1`. At Hurston's grid edge that gravity is zero anyway (§3.2).
   - **F6's arrival** commits its own frame change and does not rely on this rule.
@@ -397,6 +414,10 @@ test). F5 changes nothing in it for gravity alone; PR 2 adds the aero term (§5.
 - An entity with no body ancestor (Green Glade, its hangar, L1, the star) is in **vacuum** for flight. Pressurised
   rooms and their life-support atmospheres are not aerodynamics, and stay out of F5.
 - The altitude is the client's (§4.2), from the walk's position in the body frame.
+- **Ancestry selects the body; position decides the air** (review r2, finding 1). An entity can be far from its body
+  while still below it in the frame tree: after a refused exit, or in a ship frame whose carrier is far away. So
+  before any squaring, the sample rejects positions outside the body's atmosphere sphere per axis (§4.2, step 1), and
+  gives them the vacuum.
 
 Register row.
 
@@ -474,11 +495,20 @@ holds).
   in µm; then `H = top_m ÷ libm::log(p₀ ÷ 1e-4)`, and the surface density `ρ₀ = p₀ · 101,325 ÷ (287.058 · T_base)`.
   Both must be finite and positive, else the content is refused (they are, under the ranges below).
 - **Per sample:**
-  1. `h` from the integer µm altitude (`r̂ − R`, floored at 0; the offset is 0), converted exactly;
-  2. if `h > top`: density 0, `in_atmosphere` false;
-  3. otherwise `ρ = ρ₀ · libm::exp(−h ÷ H)`, rounded half away once to mg/m³, `in_atmosphere` true.
+  1. **Per-axis rejection, before any squaring.** The walk's position `p` in the body frame, in s-units (admitted:
+     `|pᵢ| < 2⁸⁶`). If the walk to the body frame was `OutOfRange`, or any `|pᵢ| > 3,600 · R_out` (an exact `i128`
+     comparison; `R_out ≤ 2⁴⁸` µm, so the bound is below 2⁶⁰), the sample is the **vacuum**: density 0,
+     `in_atmosphere` false, wind 0, and nothing else is computed.
+  2. Otherwise each `|pᵢ| ≤ 3,600 · R_out`, so after F5-1 each µm component is at most `R_out ≤ 2⁴⁸` and
+     `Σ pᵢ² ≤ 3 · 2⁹⁶`; then `r̂` (F5-2).
+  3. If `r̂ > R_out`: the vacuum, as in step 1 (the sphere of radius `R_out = R + top` is the atmosphere's).
+  4. `h` from the integer µm altitude (`r̂ − R`, floored at 0; the offset is 0), converted exactly. Here `h ≤ top`.
+  5. `ρ = ρ₀ · libm::exp(−h ÷ H)`, rounded half away once to mg/m³, `in_atmosphere` true.
+  6. Only now the air's velocity (§4.4).
 
-  The operation order is fixed as written.
+  The operation order is fixed as written. Tests: an entity restored in Hurston's frame at 2⁸⁰ s-units, and at one
+  s-unit beyond `3,600 · R_out` on one axis only; a Golem in the frame of a C2 that is 10⁵ km from Hurston but still
+  below it in the frame tree; each gives the vacuum without overflow, on both targets (a witness line).
 
 **Which bodies have an atmosphere, and what is admitted** (review r1, finding 6). Checked at `Content::new`; a body
 outside these is refused, never evaluated:
@@ -538,7 +568,7 @@ in Phase 1. Register row.
 
 **Wind in the sample is the air's velocity in the entity's parent frame**, which is not zero when that frame moves
 relative to the body. A ship parked in a carrier's frame while the carrier flies through the air has airspeed. So stage
-2 computes, from the stage-1 snapshot:
+2 computes, from the stage-1 snapshot, and only for a position §4.2's steps 1–3 found inside the atmosphere sphere:
 1. the entity's position carried **up** from its parent frame `P` to its nearest body frame `B` (the walk already does
    this, link by link);
 2. that point, with **zero velocity** in `B`, carried **down** from `B` to `P` with F4's link algebra (`Link::down`:
@@ -593,8 +623,8 @@ flight model reads from the ship records goes into the format now, grandfathered
 does not use yet are still extracted and validated, so a later model needs no format change. They are listed below as
 **carried, unused**.
 
-**Where the fields are.** The client's flight controller reads its ship data from three records, whose layouts it
-declares field by field. The extraction follows those layouts, cited by structure:
+**Where the fields are.** The client's flight controller reads its ship data from the controller, its thrusters, the
+records they reference and the hull, whose layouts it declares field by field. The extraction follows those layouts, cited by structure:
 
 | Record and structure | Layout in the client |
 |---|---|
@@ -608,65 +638,74 @@ declares field by field. The extraction follows those layouts, cited by structur
 | Each fitted thruster's `SCItemThrusterParams` | `sub_1447fd840` |
 | The hull's root part mass (vehicle XML) | F2 §2, unchanged |
 
-**What schema 2 carries, by group.** Every field below is a record field with its path. For each group, the table
-says what the reference model uses; everything else is carried, unused.
+**What schema 2 carries: the exhaustive inventory** (review r2, finding 4). Appendix A lists every leaf field of the four
+record types the flight model reads, recursively:
+- the controller's `IFCSParams`;
+- its `AeroSurface` entries;
+- each fitted thruster's `SCItemThrusterParams`;
+- the `CapacitorAssignmentInputOutputDef` records the afterburner references.
 
-| Group | Fields | Used by the reference model |
-|---|---|---|
-| Speeds and modes | `scmSpeed`, `boostSpeedForward`, `boostSpeedBackward`, `maxSpeed`, `scmMaxDragMultiplier`, `maxSpeedPrecisionModeFullProximityAssist`, `maxSpeedPrecisionModeZeroProximityAssist`, `precisionMinDistance`, `precisionMaxDistance`, `precisionLandingMultiplier`, `precisionAccelCurve` | the four speeds (F4) |
-| Angular limits | `maxAngularVelocity`, `speedProfile.angularVelocity`, `authoredMotionLimits.rotationMaxAcceleration`, `commandControlParams.maxAngularVelocityGoal`, `angularTrimLimits`, `angularTrimLimitsTransitionBuffer`, `gLimiterCurvePower` | `maxAngularVelocity`, `rotationMaxAcceleration` (F4) |
-| Linear limits and shaping | `authoredMotionLimits.linearMaxAcceleration`, `linearLimiterType`, `pitchYawLimiterType`, `linearAccelDecay`, `angularAccelDecay`, the four top-level scales, `accelerationData` (limiters, scales, the two thrust power-assignment curves), `jerkProfile` (decays, jerk times) | `linearMaxAcceleration` (F4) |
-| Speed profile | `speedProfile`: velocity limiters, `positive`/`negativeLinearTimeToFullSpeed`, the four rotation modifiers (enabled, mapping curve, smoothing), `proximityAssist` (its numeric fields and curves) | — |
-| Afterburner | `afterburner` and `afterburnerNew`: every multiplier, ramp up, ramp down and pre-delay times, the ramp mapping curve, the capacitor (`capacitorMax`, regen rate and delay, idle, linear and angular costs, threshold ratio, angular capacitor scaling and its curve), and the three capacitor assignment curves (§ below) | `afterburner`'s multipliers (F4) |
-| Aerodynamics | every `aerodynamicsParams` field: §5.3's coefficients and curves; `angularThrustModifier`, `linearThrustModifier`, `stabilityTorqueDerivative`, `dampingTorqueDerivative`, `maxControlTorqueCoefficient`, `torqueCoefficient`, `maxInducedRollCoefficient`, `yawInducedRollCoefficient`, `controlSurfaceMinLinSpeed`, `thrusterControlSurfaceMixRatioLerpTime`, `stallSpeedModifier`, and its `turbulence` block; plus `liftMultiplier`, `dragMultiplier`, and the eight `aeroSurfaces` with every field (`flatPlateSurface`, `flatPlateMultiplier`, `minLift`, `liftLevelFlight`, `negativeAoAMultiplier`, `torqueMultiplier`, …) | §5.3's fields |
-| Thruster efficiency, fuel, no fuel | `thrusterEfficiencyParams`, `legacyThrusterEfficiencyParams` (atmospheric efficiency curve, maximum), `fuelUsageParams` (atmospheric modifier curve and multiplier, costs per 10 kN and idle, no-fuel threshold), `noFuelParams`, `noFuelParamsLegacy` | — |
-| Damage and imbalance | `damageHandling` thrust thresholds, `partDamageParams` (lift and drag decrease, influence curves, roll and yaw torque), `torqueImbalanceMultiplier`, `torqueDistanceThreshold`, `thrusterTypesForAngularControl` | — |
-| Core and turbulence | `ifcsCoreParams` (boot wait, spool up, stun threshold), `turbulenceParams` (cloud and wind mappings, amplitudes, ground turbulence and its noise) | — |
-| Formation | `formationModeParams` hand-over times | — |
-| Thrusters (per fitted port) | F2's fields, plus `minHealthThrustMultiplier`, `thrusterStrengthSmoothing`, `onlyActiveInVTOL`, `fuelBurnRatePer10KNewton` (and its resource-unit form), `noFuelThresholdRatio`, `shipIntegrityLossModifierCurve`, and the gimbal (`isFlex`; per axis the angle range, speed and acceleration) | F2's capacity, type and flags (F4) |
+The leaves are taken from the cited layouts and from the DataCore record schema. Each leaf has one class:
+- **S1:** already in schema 1 (F2), kept exactly as schema 1 encodes it;
+- **U:** new, used by the reference model (§5.3's aerodynamics);
+- **C:** carried, unused;
+- **X:** not carried, with its reason;
+- **Z:** checked at extraction and not stored (must be empty or a zero reference).
 
-**Not carried** (presentation, interface text, or another system's data), each listed so it is a decision, not an
-omission:
-- `hudMessages`, `thrusterImbalanceMessage`, `formationModeParams.formationHudMessages`, `proximityAssistActiveMessage`
-  (localisation keys);
-- `aerodynamicFXParams` and `surfaceAnimations` (effects and animation variable names), the thrusters'
-  `thrusterAnimDriver`, `nozzleAnimation` and gimbal joint and animation names (presentation);
-- the thrusters' backwash fields and `signatureEmitterParams` (ground effects and signatures, not the ship's motion);
-- `intoxicationModifierRef` (the pilot's state, not the ship's);
-- `modifiers` and `modifiersLegacy`: zero references on all three ships. A nonzero one is an extraction error, until its
-  record is understood.
+The reference model uses the S1 fields F4 reads, plus the U fields. **The inventory is a committed file**
+(`crates/scviewer-core/src/flight_inventory.rs`, PR 2), and Appendix A is its text. **The archive test** walks each
+record type's schema recursively, through nested structures, arrays, references and polymorphic members, and compares
+the walk with the inventory both ways. A schema leaf the inventory does not classify fails the test, and so does an
+inventory leaf the schema lacks. So a game update that adds a field cannot be silently dropped.
 
-**Encoding** (F2's rules, extended):
-- coefficients, multipliers, ratios and scales in ppm; speeds in mm/s; angular rates in µdeg/s; accelerations in
-  mm/s² and µdeg/s²; times in µs; distances in mm; forces in mN; all rounded half away from the record's `f32` widened
-  to `f64`; vectors in the pack frame, angular triples mapped as F2 §3 maps them;
-- curves as `(x, y)` ppm pairs in record order (an empty curve is allowed and kept empty);
-- enumerations (`linearLimiterType`, `angularAccelerationLimiter`, `thrusterType`, …) as their record value's code from
-  a closed table keyed by the enumeration's values in the record schema; an unknown value is an extraction error;
-- booleans as `u8` (0 or 1);
-- a reference to another record is never carried as a bare GUID. The three capacitor assignment references
-  (`CapacitorAssignmentInputOutputDef` records) are carried as the referenced record's curve, with its GUID kept for
-  audit;
-- each field keeps its record path, and nothing is defaulted: a missing field is an error naming the ship and the
-  path.
+**Encoding** (review r2, finding 5). Schema 2 is schema 1's structure unchanged, plus an `ifcs` extension holding every
+U and C leaf. Every U and C leaf has one of these types:
 
-**Validation** (at decode, in `uc-pack`, for every carried field, used or not): finite values; the unit ranges of the
-encoding (every value fits its integer, and times, rates, capacities and multipliers are non-negative); curves at most
-63 points; enumeration codes known; the three ships' records reproduced by the archive test. The evaluation-level
-admission of a curve (§5.3: triples, increasing knots, monotone segments) applies to the curves a model evaluates.
-A later model that evaluates more curves adds their admission, without a format change.
+| Type | Stored as | Unit | Coordinates | Checked at extraction | Checked at decode |
+|---|---|---|---|---|---|
+| `Scalar(sign)` | the record's `f32` bits (`u32`), exactly; never pre-quantised | as authored, per leaf in Appendix A (s, m, m/s, m/s², deg, deg/s, deg/s², N, G, a coefficient or multiplier, standard resource units); a unit Appendix A marks as inferred is not established | — | present; finite | finite; the sign rule (`NonNeg`: `≥ 0`, and −0 allowed; `Signed`: any finite) |
+| `Triple(sign)` | three `f32` bits, **in record order (x, y, z)**, never mapped to the pack frame (their axis meaning is not established, as F2 keeps the aero surfaces' orientations) | as authored | record axes | present; finite | finite; sign per component |
+| `Pair(sign)` | two `f32` bits, record order | as authored | record order | as `Triple` | as `Triple` |
+| `Int(range)` | `i64` | a count | — | present; integral; in range | in range |
+| `Flag` | `u8` | — | — | present | 0 or 1 |
+| `Enum(table)` | `u32` code into a closed table of the DataCore enumeration's values, the table committed with its value strings | — | — | a known value, else an extraction error | code below the table's length |
+| `Curve` | `use_lut` (`Flag`), then a point count (`u32`, at most 63) and `(x, y)` `f32` bits per point, in record order; empty allowed | x and y as authored (per curve in Appendix A where known) | — | present; finite; ≤ 63 points | finite; count ≤ 63 |
+| `Name` | a UTF-8 string, as authored (a part name) | — | — | present | valid UTF-8 |
+| `Ref(T)` | the referenced record's leaves inline, as type `T` of Appendix A, with its GUID string for audit; never a bare GUID | — | — | resolves; its leaves as their types | its leaves as their types |
+| `List(T)` | a count (`u32`), then the items | — | — | each item as `T` | each item as `T` |
 
-**Who changes what:** the writer (`scviewer-core/src/flight_data.rs`) and `uc-pack/src/flight.rs` gain the schema.
-Prep re-writes the three ships' packs, the prepared records and their digests.
+- **Why the raw bits.** Unused fields keep the source value exactly, so a later model chooses its own fixed-point
+  units without a format change. And the decoder can check finiteness and sign on its own from the bits, which a
+  quantised integer would not allow.
+- **What only extraction can check:** that a field exists in the record, that a reference resolves, the Z
+  constraints, and an `Int`'s integrality. **The decoder** checks everything in its column, plus F2's container rules
+  (no trailing bytes, the BLAKE3 digests).
+- **Units** are documentation for C fields: neither side can check them.
+- **The U fields** (§5.3's coefficients and curves) are converted by `uc-rules` at session creation, from their bits
+  to ppm, half away (row F5-9). §5.3's admission then applies to those ppm values. The S1 fields keep F2's fixed-point
+  units and its pack-frame mapping.
+- Each leaf keeps its record path, and nothing is defaulted: a missing leaf is an error naming the ship and the path.
+
+**Who changes what:** the writer (`scviewer-core/src/flight_data.rs`), the inventory, and `uc-pack/src/flight.rs` gain
+the schema. Prep re-writes the three ships' packs, the prepared records and their digests.
 
 **Requirements:** the reference model (and the substitute) require `(flight, 2)` instead of `(flight, 1)`. A schema-1
 pack is refused before play. The reference model's tag becomes `REF` version 2, so its checkpoints and rules identity
 change.
 
-**Tests:** the archive test reproduces every carried field of the three ships against their records, and lists the
-not-carried fields it skipped. The cross-target decode re-encodes to equal section digests (F2 §2's exit, extended).
-Refusals: a missing field, an unknown enumeration value, a nonzero `modifiers` reference, a curve of 64 points, a
-non-finite value.
+**Tests.**
+- **The archive test:**
+  - the inventory comparison, both ways, for the three ships' records and their thrusters' and capacitor records;
+  - every S1, U and C leaf reproduced from the record (bits equal to the record's `f32`);
+  - the X and Z leaves listed with their reasons.
+- **Cross-target:** the decode re-encodes to equal section digests (F2 §2's exit, extended).
+- **Unused fields:** C leaves round-trip bit for bit, including −0.0 and a subnormal. Changing one C leaf changes the
+  section digest but no rules outcome: the reference model's corpus is unchanged under it.
+- **Malformed input at extraction:** a missing leaf; an unclassified leaf in a synthetic schema; a non-finite source
+  float; an unknown enumeration value; a nonzero `modifiers` reference; a non-empty `gimbalInteractionStateOverrides`;
+  a curve of 64 points; an unresolved reference.
+- **Malformed input at decode:** NaN and infinity bits; a negative `NonNeg` value; a flag of 2; an enumeration code at
+  the table's length; a curve count of 64; a truncated extension; invalid UTF-8.
 
 **The Golem's aerodynamic values** (`EntityClassDefinition.Controller_Flight_DRAK_Golem`), for orientation:
 
@@ -856,15 +895,15 @@ deterministic.
 
 | # | Operation | When | Rounding | Bound / overflow |
 |---|---|---|---|---|
-| F5-1 | s-units → µm for the gravity law and the altitude (`÷ 3,600`) | stage 2, in a body frame | half away | inside a grid of ≤ 2⁴⁸ µm: below 2⁴⁹ |
-| F5-2 | `r̂ = ⌊√(Σ pᵢ²)⌋` | stage 2 | floor (`u128::isqrt`) | `Σ pᵢ² < 2¹⁰⁰` |
+| F5-1 | s-units → µm for the gravity law and the altitude (`÷ 3,600`) | stage 2, in a body frame | half away | only after a per-axis test: inside the body grid (F3 §5.3's containment) for gravity, within `3,600 · R_out` for the atmosphere (§4.2 step 1); each component then ≤ 2⁴⁸ µm |
+| F5-2 | `r̂ = ⌊√(Σ pᵢ²)⌋` | stage 2 | floor (`u128::isqrt`) | `Σ pᵢ² ≤ 3 · 2⁹⁶`, by F5-1's precondition |
 | F5-3 | the gravity magnitude, then each component `g · pᵢ ÷ r̂` | stage 2 | half away | below 2¹²⁶ |
 | F5-4 | a gravity vector rotated down a link (`rotate_t`) | stage 2, per link | half away (F4 row 6) | `|g| ≤ 2³¹` |
 | F5-5 | a body's Ω in w-units | once per body | half away | `|Ω| ≤ 2⁴⁰` |
 | F5-6 | the spin quaternion | once per body per tick | F4 row 8 | unit scale |
 | F5-7 | airspeed → mm/s, then the 2²⁴ mm/s cap | stage 3, in atmosphere | half away; the cap truncates (F4 row 4) | |
 | F5-8 | aerodynamic acceleration → µm/s², after the non-reversal clamp | stage 3, in atmosphere | half away | ≤ 2⁴⁰ per component |
-| F5-9 | flight schema 2 coefficients and curve points → ppm | at prep | half away (F2's rule) | |
+| F5-9 | the U fields' `f32` bits (§5.2) → ppm | once per asset, at session creation in `uc-rules` | half away, from the exact `f32` value | admitted ranges of §5.3 |
 | F5-10 | density → mg/m³ | stage 2 | half away, once | ≥ 0, ≤ 2⁴⁰ |
 | F5-11 | curve evaluation (52 bisection steps) | stage 3 | none of its own; `f64` inside F5-8 | admitted curves only (§5.3) |
 | F5-12 | the air's velocity carried down from the body frame (§4.4) | stage 2, per ship link | F4 row 9 | F4's link bounds; refused carry → vacuum |
@@ -948,13 +987,22 @@ deterministic.
     - a tangent path ending exactly on the sphere enters (closed containment); one ending one s-unit outside does not;
     - a two-level case (a synthetic moon's grid inside a planet's) enters both in one tick, as two crossings, outermost
       first, and exits both in one tick, innermost first.
-  - A reframe that would leave the range is not committed. Checkpoint and replay in the band, across each crossing and
-    across the chord tick; swapped ids give the same result.
+  - **Refusal paths** (review r2, finding 2), each with the entity's frame, membership epoch and crossing count checked:
+    - an entity restored in the moon's frame beyond the moon's `D_b`: no step committed, retried each tick;
+    - a two-level exit whose second step would leave the admitted range: the first step committed, the entity left in
+      the planet's frame outside its grid, the second retried on later ticks;
+    - an entity restored in the planet's frame beyond its `D_b`: no step committed;
+    - an entity whose walk is `OutOfRange`: no step tried, the vacuum sampled.
+  - A reframe that would leave the range is not committed. Checkpoint and replay in the band, across each crossing,
+    across the chord tick and across each refused step; swapped ids give the same result.
 - **World schema 2.** `uc-pack` round trip and refusals (each new model with two raw values, a wrong model, an `si` out
   of range). The archive test reproduces Hurston's three new fields and the Sourced notes. The parser fixtures pass
   on both targets, and schema 1 still decodes.
 - **Admission.** A spinning grid above 2⁴⁸ µm, overlapping sibling body grids and an out-of-range period are each
-  refused at session creation.
+  refused at session creation. A moon whose grid with its exit band reaches one µm beyond its planet's grid
+  (`|c| + r + h = r_P + 1`) is refused; at `r_P` exactly it is admitted.
+- **Atmosphere outside the sphere** (§4.2 step 1; review r2, finding 1): the far-out cases of §4.2 on both targets,
+  as a witness line.
 - **Publication.** `UcFrame.orientation` of Hurston at two ticks differs as `q(t)`; a body without spin publishes its
   static words; `UC_CAP_ENVIRONMENT` is set. The game builds, and its corpus run equals `uc-bot`.
 - **Seam.** The hover and crossing cases run with the substitute model.
@@ -1022,14 +1070,15 @@ consequence). §12 lists the declared ones again, as the review inventory.
 | Spin axis | the body frame's local +Z; `planetAxis` must agree | **Sourced** (`sub_14270b070`); the agreement check declared |
 | Carried in body frames | no centrifugal or Coriolis terms inside a body frame | **Declared** |
 | Rotating-link bound | `‖Ω‖ ≤ 2⁴⁰` and `max |Ωᵢ| · max |dᵢ| ≤ 2⁹²` (replaces F4's `‖d‖ ≤ 2⁵²`), one exact `u128` product | **Declared** (re-registered from WP-F4) |
-| Body admission | spinning grid ≤ 2⁴⁸ µm; `max |Ωᵢ| · D_b ≤ 2⁹²`; sibling body grids disjoint by `2h`; `|g₀| ≤ 2³⁰` µm/s²; checked `R + decay`, `R + height`; `R_out ≤ 2⁴⁸` µm and within the body grid; atmosphere height > 0 | **Declared** |
-| Grid crossings | stage 6, by end position; entry inside the closed sphere, exit beyond `r + 1 m`; repeated to a fixed point (exits, then entries); bodies only | **Declared** |
+| Body admission | spinning grid ≤ 2⁴⁸ µm; `max |Ωᵢ| · D_b ≤ 2⁹²`; sibling body grids disjoint by `2h`; a nested body grid inside its parent's (`|c| + r + h ≤ r_P`); `|g₀| ≤ 2³⁰` µm/s²; checked `R + decay`, `R + height`; `R_out ≤ 2⁴⁸` µm and within the body grid; atmosphere height > 0 | **Declared** |
+| Grid crossings | stage 6, by end position; entry inside the closed sphere, exit beyond `r + 1 m`; repeated to a fixed point (exits, then entries), stopping at the first refused step; bodies only | **Declared** |
+| Endpoint sampling | a chord through a grid within one tick is not a crossing (no membership change, no reframe, no gravity inside) | **Declared** policy; amends WP-F0's F5 acceptance |
 | Gravity: grid rule | a grid's own nonzero, non-inheriting gravity overrides; otherwise the parent's, rotated in; never added | **Sourced** (`class_148c51ff8__vf121`, `class_148c4d120__vf3`); amends WP-F3 §5.3 rows 4–5 |
 | Gravity: the body grid's rows | the body law inside the grid within `R_out`; beyond it, the parent's; zero past the root | **Declared** |
 | Body gravity law | full `fGravity` to `r₁ = min(R + decay altitude, R + 1,000 AtmoHeight)`, then `((R_out − r) ÷ (R_out − r₁))²` to zero at `R_out`; falloff on | **Sourced**: `sub_142713e00`, `sub_14667f2f0`, `sub_14665de20`, `class_148c4ab80__vf5`; falloff default `sub_1426ec3f0` |
 | Body gravity: the near-centre test | omitted | **Declared** (separate row; see §12) |
 | Body gravity and decay units | m/s² and m | **Sourced** (the law; previously declared, WP-F3) |
-| Atmosphere membership | the nearest body ancestor's, through grids and interiors; no body ancestor is vacuum | **Declared** |
+| Atmosphere membership | the nearest body ancestor's, through grids and interiors; no body ancestor is vacuum; outside `R_out` (per axis first) vacuum | **Declared** |
 | Altitude | `max(0, |p − C| − R − offset)`, offset 0 | formula **Sourced** (`sub_142674580`); offset **Declared** 0 |
 | Pressure profile | `p₀ · exp(−h ÷ H)`, `H = top ÷ ln(p₀ ÷ 10⁻⁴)`; admitted only with `t = 0` | terms **Sourced** (`sub_142674580`, `class_1483bd990__vf4_off72`, `class_1483bd990__vf254`); the incoming value `= p₀` and the `t = 0` restriction **Declared** |
 | `PressureLinearFalloffInterpolation` | the pivot's override, else its class's (0.0 for Hurston) | value **Sourced** (DataCore); that the client reads this field **Declared** (inferred from its offset) |
@@ -1044,7 +1093,7 @@ consequence). §12 lists the declared ones again, as the review inventory.
 | Aerodynamics: whole ship, not surfaces | the reference model reads the controller's law; F2's aero surfaces are carried and unused | **Sourced** law; the scope change amends WP-F0 and WP-F2 (§13) |
 | Aero declared parts | lift along local +Z; the Bézier evaluator and curve admission; the induced-drag guard by cancellation; drag bracket ≥ 0; gear retracted; root mass; `stallSpeedModifier` unused; coefficient bounds | **Declared** (each in §12) |
 | Aero structure | linear only, no torque; compensated in the thrust box; zero in vacuum; 2²⁴ mm/s input cap; drag never reverses the airflow | **Declared** (no torque agrees with the client's function) |
-| Flight schema 2 | every flight-model field of the controller's `IFCSParams` and the fitted thrusters' `SCItemThrusterParams` (§5.2), presentation fields excluded by list; units per §5.2 | storage units (WP-F2's rules); layouts **Sourced** (`sub_1447ff5c0`, `sub_1447fc6a0`, `sub_1447fc2b0`, `sub_1447f8030`, `sub_1447fcd20`, `sub_1447fe990`, `sub_144800730`, `sub_1447fd840`); **owner decision** 2026-12-01 |
+| Flight schema 2 | every leaf of `IFCSParams`, `AeroSurface`, `SCItemThrusterParams` and `CapacitorAssignmentInputOutputDef`, classified in Appendix A (checked both ways by the archive test); new fields as raw `f32` bits, triples in record order; types of §5.2 | storage units (WP-F2's rules); layouts **Sourced** (`sub_1447ff5c0`, `sub_1447fc6a0`, `sub_1447fc2b0`, `sub_1447f8030`, `sub_1447fcd20`, `sub_1447fe990`, `sub_144800730`, `sub_1447fd840`); **owner decision** 2026-12-01 |
 | Carried, unused | every §5.2 field the reference model does not read, extracted and validated | **owner decision** 2026-12-01 (grandfathered for a later model) |
 | Determinism | `libm` `f64` for `exp`, `ln`, `atan2`, `sin`, `cos`, each quantised once | **Declared** (F4's contract) |
 | Rounding | rows F5-1 to F5-12 | **Declared** |
@@ -1095,7 +1144,9 @@ unless the row says so.
 | Carried in body frames | 2.3 | any flight in a body frame | no centrifugal (Hurston 0.495 m/s², 5 % of g at the surface) or Coriolis (0.28 m/s² at 200 m/s) acceleration |
 | Max-norm link bound | 2.4 | a link with a large rate and offset | on diagonals it admits up to 3 × the Euclidean product 2⁹² (the cross product's arithmetic still fits); every link F4 admitted stays admitted |
 | Body admission bounds, crossing margin 1 m | 2.4, 2.5 | a body beyond them | refused at session creation; an entity restored beyond `D_b` stays in the body frame |
-| Crossings by end position | 2.5 | a chord through a grid within one tick | no crossing committed; no rules state differs |
+| Crossings by end position (endpoint sampling) | 2.5 | a chord through a grid within one tick | no crossing committed: a path rule would commit two, with two epoch increments, two reframe roundings (up to about 2.8 mm and 0.18 mm/s each at Hurston's edge) and gravity for the part inside; on the route nothing, since gravity is zero there |
+| Refused crossing steps | 2.5 | a step beyond the admitted range or beyond `D_b`, or an `OutOfRange` walk | the entity keeps its last committed frame and is retried each tick; outside the membership guarantee meanwhile |
+| Nested body grids inside their parent's | 2.4 | a moon whose grid and exit band reach beyond its planet's grid | refused at session creation |
 | Body grid rows 1–2, zero past the root | 3.1 | a body whose parent frame has gravity | beyond `R_out`, the parent's gravity, not the planet's zero; on the route the parent has none |
 | Near-centre test omitted | 3.2 | a point within about `√R_out` m of a body's centre (1,039 m for Hurston, 999 km under the terrain) | the client may differ there; nothing flies there |
 | Atmosphere height 0 refused | 4.2 | a body with no atmosphere height | refused until a route needs one (the client's law would end its gravity at the surface) |
@@ -1112,6 +1163,7 @@ unless the row says so.
 | Drag bracket clamped at 0 | 5.3 | a drag curve below zero between knots | no drag instead of a small thrust |
 | Gear retracted | 5.3 | a ship with its gear down in air | no gear drag (the Golem's 300 × q × 5 would be large); F7 adds gear state |
 | Root part mass | 5.3 | always | accelerations use the root mass, not the loaded physics mass (as F2 §3's provisional rows) |
+| New fields as raw `f32` bits, triples in record order | 5.2 | a later model reading them | it chooses its units and axis mapping then; nothing is pre-quantised or mapped now |
 | Carried, unused (`stallSpeedModifier` and every unused field of §5.2) | 5.2, 5.3 | a ship whose unused fields would change the client's motion (`stallSpeedModifier` ≠ 1: none on the route) | that behaviour is missing from the reference model; a later model adds it without a format change |
 | Coefficient and curve bounds | 5.3 | a record beyond them | the ship is refused at session creation |
 | No torque; drag non-reversal; 2²⁴ mm/s input cap | 5.4 | always; very light ships at high speed; airspeeds above 16.8 km/s | angular control stays the records' envelope; drag cannot overshoot; force of the cap above it |
@@ -1126,6 +1178,7 @@ Each PR updates the documents whose contract it changes (review r1, finding 10).
 | 1 | `WP-F3-world-pack.md` §5.3 and its register row "Gravity outside grids" | rows 1–2 gain "within `R_out`"; rows 4–5 follow the client's grid rule; a zero non-inheriting grid no longer gives Zero; provenance Sourced with the citations; a note under "Amendments" |
 | 1 | `WP-F3-world-pack.md` §2 (`Interpreted` models), `docs/pu/simulation-pack.md` | world schema 2: the three fields, the `Kilometres` and `Kelvin` models; the unit rows for gravity, decay and pressure become Sourced |
 | 1 | `WP-F4-flight-rules.md` §2 "Numerics of a link" and its register row | the max-norm product bound replaces `‖d‖ ≤ 2⁵²`; body links as a rotating link |
+| 1 | `WP-F0-phase1-plan.md` row F5, exit check | "each frame crossing committed once in the corpus" gains: "crossings are decided by each tick's end position; a chord through a grid within one tick is not a crossing (WP-F5 §2.5, declared)" |
 | 1 | `docs/04-persistent-universe.md` §4 | PR 1's rows of §9 |
 | 2 | `WP-F0-phase1-plan.md` row F5 and "Flight-model seam" ("Aerodynamics belong to the model") | the reference model's lift and drag come from the flight controller's `AerodynamicsParams` (the client's whole-ship law, flight schema 2), not from its aero surfaces |
 | 2 | `WP-F2-flight-data.md` §2 ("the F5 contract") and §1's kinds | the aero surfaces stay carried and are not F5's input; flight schema 2 is added with every flight-model field (§5.2), its carried-unused list and its archive test |
@@ -1133,8 +1186,139 @@ Each PR updates the documents whose contract it changes (review r1, finding 10).
 | 2 | `docs/pu/simulation-pack.md` | flight schema 2 |
 | 2 | `docs/04-persistent-universe.md` §4 | PR 2's rows of §9 |
 
+## Appendix A — the flight schema 2 inventory
+
+Every leaf of the four record types, by path. Classes and types are those of §5.2; "NN" is `NonNeg`; units are as
+authored and, unless marked, inferred from the field's name and its use. The archive test compares this list with
+the record schema both ways.
+
+### `IFCSParams` (the flight controller; layout `StarCitizen.exe 4.10.201.48085 sub_1447ff5c0` and the members cited below)
+
+| Path | Class | Type | Unit |
+|---|---|---|---|
+| `scmSpeed`, `boostSpeedForward`, `boostSpeedBackward`, `maxSpeed` | S1 | — | m/s |
+| `maxAngularVelocity` | S1 | — | deg/s |
+| `speedProfile.angularVelocity` | S1 | — | deg/s |
+| `authoredMotionLimits.linearMaxAcceleration`, `authoredMotionLimits.rotationMaxAcceleration` (`sub_1447f8030`) | S1 | — | m/s², deg/s² |
+| `afterburner.` and `afterburnerNew.`: `afterburnAccelMultiplierPositive`, `afterburnAccelMultiplierNegative`, `afterburnAngAccelMultiplier`, `afterburnAngVelocityMultiplier`, `afterburnLinSpeedMultiplierPositive`, `afterburnLinSpeedMultiplierNegative`, `afterburnLinTimeToFullAccelerationMultiplier`, `afterburnAngTimeToFullAccelerationMultiplier` (`sub_1447fcd20`) | S1 | — | multipliers |
+| `afterburner.` and `afterburnerNew.`: `afterburnerAngCapacitorScaling` | C | `Flag` | — |
+| `afterburner.` and `afterburnerNew.`: `afterburnerAngCapacitorScalingCurve`, `afterburnerRampMapping` | C | `Curve` | x, y as authored |
+| `afterburner.` and `afterburnerNew.`: `afterburnerCapacitorThresholdRatio`, `capacitorAfterburnerAngularCost`, `capacitorAfterburnerIdleCost`, `capacitorAfterburnerLinearCost`, `capacitorMax`, `capacitorRegenPerSec` | C | `Scalar(NN)` | capacitor units (and per second) |
+| `afterburner.` and `afterburnerNew.`: `afterburnerPreDelayTime`, `afterburnerRampDownTime`, `afterburnerRampUpTime`, `capacitorRegenDelayAfterUse` | C | `Scalar(NN)` | s |
+| `afterburner.` and `afterburnerNew.`: `capacitorAssignmentInputOutputRegen`, `capacitorAssignmentInputOutputRegenNavMode`, `capacitorAssignmentInputOutputUsage` | C | `Ref(CapacitorAssignmentInputOutputDef)` | — |
+| `accelerationData.angularAccelerationLimiter`, `accelerationData.linearAccelerationLimiterDefault` | C | `Enum` | — |
+| `accelerationData.angularThrustPowerAssignmentModifier`, `accelerationData.linearThrustPowerAssignmentModifier` | C | `Curve` | as authored |
+| `accelerationData.positiveLinearScale`, `.negativeLinearScale`, `.positiveAngularScale`, `.negativeAngularScale` (`sub_1447fe990`) | C | `Triple(NN)` | multipliers |
+| `positiveLinearScale`, `negativeLinearScale`, `positiveAngularScale`, `negativeAngularScale` (top level, `sub_1447fe990`) | C | `Triple(NN)` | multipliers |
+| `linearLimiterType`, `pitchYawLimiterType` | C | `Enum` | — |
+| `linearAccelDecay`, `angularAccelDecay` | C | `Scalar(NN)` | per second (inferred) |
+| `jerkProfile.angAccelerationDecay`, `jerkProfile.linAccelerationDecay` (`sub_1447f8030`) | C | `Scalar(NN)` | per second (inferred) |
+| `jerkProfile.angJerkTime`, `jerkProfile.linJerkTime` | C | `Triple(NN)` | s |
+| `liftMultiplier`, `dragMultiplier` | S1 | — | multipliers |
+| `scmMaxDragMultiplier`, `precisionLandingMultiplier`, `torqueImbalanceMultiplier` | C | `Scalar(NN)` | multipliers |
+| `maxSpeedPrecisionModeFullProximityAssist`, `maxSpeedPrecisionModeZeroProximityAssist` | C | `Scalar(NN)` | m/s |
+| `precisionMinDistance`, `precisionMaxDistance` | C | `Scalar(NN)` | m |
+| `precisionAccelCurve` | C | `Curve` | as authored |
+| `torqueDistanceThreshold` | C | `Scalar(Signed)` | m (−1 on the Golem: a sentinel, meaning not established) |
+| `thrusterTypesForAngularControl` | C | `List(Flag)` | — |
+| `refreshCachesOnLandingMode` | C | `Flag` | — |
+| `atmosphericFlightParams` | — | a container: its members are the rows below | — |
+| `atmosphericFlightParams.aerodynamicFXParams.aoaVapourTrailFXMaxGs`, `.aoaVapourTrailFXStrength`, `.machConeFXFalloff`, `.machConeFXStart` | X | — | visual effects (F9) |
+| `atmosphericFlightParams.aerodynamicsParams.baseDragCoefficient`, `.baseLiftCoefficient`, `.controlSurfaceMinLinSpeed` (`sub_1447fc6a0`) | S1 | — | coefficients; m/s |
+| `…aerodynamicsParams.maxPitchLiftCoefficient`, `.maxYawLiftCoefficient`, `.maxPitchDragCoefficient`, `.maxYawDragCoefficient`, `.liftInducedDragReductionFactor`, `.landingGearDragCoefficient` | U | `Scalar(NN)` | m² (coefficients that include the area, §5.3) |
+| `…aerodynamicsParams.pitchLiftCoefficient`, `.invertedPitchLiftCoefficient`, `.yawLiftCoefficient`, `.pitchDragCoefficient`, `.yawDragCoefficient` | U | `Curve` | x: normalised angle (§5.3); y: fraction of the max coefficient |
+| `…aerodynamicsParams.stallSpeedModifier`, `.maxInducedRollCoefficient` | C | `Scalar(NN)` | multiplier; coefficient |
+| `…aerodynamicsParams.thrusterControlSurfaceMixRatioLerpTime` | C | `Scalar(NN)` | s |
+| `…aerodynamicsParams.angularThrustModifier`, `.linearThrustModifier`, `.stabilityTorqueDerivative`, `.dampingTorqueDerivative`, `.maxControlTorqueCoefficient` | C | `Triple(NN)` | as authored |
+| `…aerodynamicsParams.torqueCoefficient`, `.yawInducedRollCoefficient` | C | `Curve` | as authored |
+| `…aerodynamicsParams.turbulence.groundTurbulenceEnabled`, `.windTurbulenceEnabled` | C | `Flag` | — |
+| `…aerodynamicsParams.turbulence.groundTurbulenceAltitudeMax`, `.groundTurbulenceAltitudeMin` | C | `Scalar(NN)` | m |
+| `…aerodynamicsParams.turbulence.groundTurbulenceSpeedMax`, `.groundTurbulenceSpeedMin`, `.windTurbulenceSpeedMax`, `.windTurbulenceSpeedMin` | C | `Scalar(NN)` | m/s |
+| `…aerodynamicsParams.turbulence.groundTurbulenceAmplitude`, `.windTurbulenceAmplitude`, `.windTurbulenceCloudDensityModifier` | C | `Scalar(NN)` | as authored |
+| `…aerodynamicsParams.surfaceAnimations.pitchAddRollVariable`, `.pitchAddYawVariable`, `.pitchMinusRollVariable`, `.pitchMinusYawVariable`, `.pitchVariable`, `.rollVariable`, `.yawVariable` | X | — | animation variable names (presentation) |
+| `atmosphericFlightParams.commandControlParams.angularTrimLimits` (`sub_1447f8030`) | C | `Pair(NN)` | deg |
+| `…commandControlParams.angularTrimLimitsTransitionBuffer` | C | `Scalar(NN)` | deg |
+| `…commandControlParams.gLimiterCurvePower` | C | `Scalar(NN)` | exponent |
+| `…commandControlParams.maxAngularVelocityGoal` | C | `Triple(NN)` | deg/s |
+| `aeroSurfaces` | — | `List(AeroSurface)`, below | — |
+| `damageHandling.thrustThresholdAngNeg`, `.thrustThresholdAngPos`, `.thrustThresholdLinNeg`, `.thrustThresholdLinPos` | C | `Triple(NN)` | as authored |
+| `formationModeParams.handoverTimeAngularControl`, `.handoverTimeLinearControl` | C | `Scalar(NN)` | s |
+| `formationModeParams.formationHudMessages` | X | — | localisation keys (interface) |
+| `fuelUsageParams.atmosphericCurveMultiplier`, `.noFuelThresholdRatio` | C | `Scalar(NN)` | multiplier; ratio |
+| `fuelUsageParams.atmosphericModifier` | C | `Curve` | as authored |
+| `fuelUsageParams.fuelCostPer10KNewton.standardResourceUnits`, `.idleCost.standardResourceUnits` | C | `Scalar(NN)` | standard resource units (per 10 kN; per second, inferred) |
+| `noFuelParams.` and `noFuelParamsLegacy.`: `angularAccelerationModifier`, `angularVelocityModifier`, `linearAccelerationModifier` | C | `Scalar(NN)` | multipliers |
+| `noFuelParamsLegacy.linearMaxSpeed` | C | `Scalar(NN)` | m/s |
+| `thrusterEfficiencyParams.` and `legacyThrusterEfficiencyParams.`: `atmosphericEfficiencyCurve` | C | `Curve` | as authored |
+| `thrusterEfficiencyParams.` and `legacyThrusterEfficiencyParams.`: `maxSupportedAtmosphericEfficiency` (`sub_1447f8030`) | C | `Scalar(NN)` | ratio |
+| `partDamageParams.dragDecreaseCoefficient`, `.liftDecreaseCoefficient`, `.rollTorqueCoefficient`, `.yawTorqueCoefficient` | C | `Scalar(NN)` | as authored |
+| `partDamageParams.dragInfluenceMapping`, `.liftInfluenceMapping` | C | `Curve` | as authored |
+| `ifcsCoreParams.bootWaitTime`, `.spoolUpTime` (`sub_1447f8030`) | C | `Scalar(NN)` | s |
+| `ifcsCoreParams.stunThresholdGs` | C | `Scalar(NN)` | G |
+| `speedProfile.angularVelocityLimiter`, `.linearVelocityLimiter` (`sub_144800730`) | C | `Enum` | — |
+| `speedProfile.positiveLinearTimeToFullSpeed`, `.negativeLinearTimeToFullSpeed` | C | `Triple(NN)` | s |
+| `speedProfile.` `coreOffRotationModifier`, `linearAccelerationRotationModifier`, `linearSpeedRotationModifier`, `powerAssignmentRotationModifier`: each `.enabled` | C | `Flag` | — |
+| the same four: each `.mapping` | C | `Curve` | as authored |
+| the same four: each `.smoothing` | C | `Scalar(NN)` | as authored |
+| `speedProfile.proximityAssist.activationMappedRayRatioThreshold`, `.activationTime`, `.assignedSplineActivationTime` | C | `Scalar(NN)` | ratio; s; s |
+| `speedProfile.proximityAssist.activationRotationSpeedThreshold` | C | `Triple(NN)` | deg/s |
+| `speedProfile.proximityAssist.activationSpeedThreshold`, `.deactivationSpeedThreshold`, `.assignedSplineMinSpeed`, `.sphereTestMinSpeed`, `.targetTestMinSpeed`, `.targetTestSpeedThreshold`, `.velocityTestMinSpeed` | C | `Scalar(NN)` | m/s |
+| `speedProfile.proximityAssist.assignedSplineMinDistance`, `.sphereTestMaxDistance`, `.sphereTestMinDistance`, `.targetTestMaxDistance`, `.targetTestMinDistance` | C | `Scalar(NN)` | m |
+| `speedProfile.proximityAssist.sphereTestNumberOfClosestRays` | C | `Int(0..=2³¹ − 1)` | count |
+| `speedProfile.proximityAssist.sphereTestDistanceSpeedMapping`, `.sphereTestMappingRayCount`, `.targetTestDistanceMapping` | C | `Curve` | as authored |
+| `speedProfile.proximityAssist.proximityAssistActiveMessage` | X | — | localisation key |
+| `turbulenceParams.groundTurbulenceEnabled`, `.windSpeedTurbulenceEnabled` | C | `Flag` | — |
+| `turbulenceParams.cloudDensityMapping`, `.windSpeedMapping` | C | `Curve` | as authored |
+| `turbulenceParams.cloudDensityTurbulenceAmplitude`, `.windSpeedTurbulenceAmplitude`, `.groundTurbulenceMaxAngAcceleration` | C | `Scalar(NN)` | as authored |
+| `turbulenceParams.groundTurbulenceAltitudeMax`, `.groundTurbulenceAltitudeMin` | C | `Scalar(NN)` | m |
+| `turbulenceParams.groundTurbulenceSpeedMax`, `.groundTurbulenceSpeedMin`, `.windSpeedMax`, `.windSpeedMin` | C | `Scalar(NN)` | m/s |
+| `turbulenceParams.groundTurbulenceNoise.frequencies` | C | `Triple(NN)` | Hz (inferred) |
+| `turbulenceParams.groundTurbulenceNoise.hurstIndex`, `.multiplier` | C | `Scalar(NN)` | dimensionless |
+| `turbulenceParams.groundTurbulenceNoise.threshold` | C | `Scalar(Signed)` | as authored |
+| `hudMessages.coreBooting`, `.coreOff`, `.coreOnline`, `.flightTestActive`, `.gForceResistance`, `.thrusterImbalance`, `.thrustersOffline`, `thrusterImbalanceMessage` | X | — | localisation keys (interface) |
+| `hudMessages.coreOnlineTime`, `hudMessages.gForceResistanceTime` | X | — | how long a HUD message shows (interface) |
+| `intoxicationModifierRef` | X | — | the pilot's state (an actor effect), not the ship's |
+| `modifiers`, `modifiersLegacy` | Z | — | must be the zero reference (all three ships); otherwise an extraction error until the referenced record is understood |
+
+### `AeroSurface` (each of `IFCSParams.aeroSurfaces`; layout `sub_1447fc2b0`)
+
+| Path | Class | Type | Unit |
+|---|---|---|---|
+| `name`, `size`, `offset`, `orientation`, `peakLift`, `criticalAngle`, `fullyStalledAngle`, `transformParentPartName` | S1 | — | as F2 (orientation in record order) |
+| `detachParentPartName` | C | `Name` | — |
+| `flatPlateSurface` | C | `Flag` | — |
+| `flatPlateMultiplier`, `minLift`, `liftLevelFlight`, `negativeAoAMultiplier` | C | `Scalar(NN)` | multipliers; coefficients |
+| `torqueMultiplier` | C | `Triple(NN)` | multipliers |
+
+### `SCItemThrusterParams` (each fitted thruster; layout `sub_1447fd840`)
+
+| Path | Class | Type | Unit |
+|---|---|---|---|
+| `thrustCapacity`, `thrustCapacityNew`, `thrusterType` | S1 | — | N; group |
+| `minHealthThrustMultiplier`, `noFuelThresholdRatio` | C | `Scalar(NN)` | multiplier; ratio |
+| `thrusterStrengthSmoothing` | C | `Scalar(NN)` | s (inferred) |
+| `fuelBurnRatePer10KNewton` | C | `Scalar(NN)` | as authored (unit not established) |
+| `fuelBurnRatePer10KNewtonRN.standardResourceUnits` | C | `Scalar(NN)` | standard resource units per 10 kN |
+| `onlyActiveInVTOL` | C | `Flag` | — |
+| `shipIntegrityLossModifierCurve` | C | `Curve` | as authored |
+| `gimbal.isFlex` | C | `Flag` | — |
+| `gimbal.pitchAxis.` and `gimbal.yawAxis.`: `angleMin`, `angleMax` | C | `Scalar(Signed)` | deg, about the axis the field names (its frame not established) |
+| `gimbal.pitchAxis.` and `gimbal.yawAxis.`: `speed`, `accel` | C | `Scalar(NN)` | deg/s; deg/s² |
+| `gimbal.pitchAxis.` and `gimbal.yawAxis.`: `jointName`, `animation` | X | — | geometry joint and animation names; the pack has no joints, and the gimbal's frame is not established |
+| `gimbalInteractionStateOverrides` | Z | — | must be empty (all three ships' thrusters); its element type is not classified, so a non-empty one is an extraction error until it is |
+| `thrusterAnimDriver`, `nozzleAnimation` | X | — | presentation |
+| `automateBackwashSize`, `toggleThrusterBackwash`, `thrusterBackwashAfterburnerMultiplier`, `thrusterBackwashMaxDensity`, `thrusterBackwashMaxResistance`, `thrusterBackwashMaxSpeed`, `thrusterBackwashSize` | X | — | the exhaust's effect on the surroundings, not the ship's motion |
+| `signatureEmitterParams.activeSignature`, `.fullDecayTime` | X | — | detection signatures, not motion |
+
+### `CapacitorAssignmentInputOutputDef` (referenced by the afterburner)
+
+| Path | Class | Type | Unit |
+|---|---|---|---|
+| `inputOutputMapping` | C | `Curve` | as authored (`useLUT` true on the record read) |
+
 ## Design review
 
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
 | 1 | Terra (`out/review/f5-brief-terra.md`) | 11 (4 P1, 6 P2, 1 P3) | Revised: the body orientation tied to the host's advance-then-publish tick; the air's velocity carried into moving parent frames; an exact max-norm product bound in one `u128` product; crossings by end position to a fixed point, with chords defined; the combined boundary bound at admission; atmosphere cases, ranges and the density bound; curve admission with exact monotonicity; only `t = 0` admitted; `spin(+Z, −θ)` throughout and nonzero phases refused; contract amendments per PR and a trigger-and-consequence inventory; the speed of sound's units |
+| 2 | Terra (`out/review/f5-brief-terra2.md`) | 5 (1 P1, 4 P2) | Revised: the atmosphere sample rejects positions per axis against `R_out` before squaring (vacuum outside); nested body grids must lie inside their parent's, and every refusal path of the crossing loop is defined and outside the guarantee; endpoint sampling declared as a policy with its omitted effects, F0's acceptance amended in PR 1; an exhaustive flight-field inventory (Appendix A) checked both ways by the archive test; every field type's encoding (raw `f32` bits for new fields, record order for triples), units, signedness and the checks at extraction and at decode |
