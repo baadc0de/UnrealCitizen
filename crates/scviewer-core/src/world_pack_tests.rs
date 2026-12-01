@@ -569,8 +569,17 @@ fn a_marker_entity_is_the_marker() {
     let mut mem = tree();
     mem.socs.clear();
     let mem = mem.soc("star.socpak", "star.soc", two);
-    let e = format!("{:#}", extract(&mem, &route_with(frames, dest).unwrap()).unwrap_err());
+    let e = format!("{:#}", extract(&mem, &route_with(frames.clone(), dest.clone()).unwrap()).unwrap_err());
     assert!(e.contains("2 marker entities"), "{e}");
+    // A reference inside a nested Entity is that entity's alone: one marker, at the nested entity's position.
+    let nested = r#"<Entities><Entity EntityClass="Group" Pos="9,9,9">
+        <Entity EntityClass="Other" EntityCryGUID="e-in" Pos="1,2,3"><Props record="r-star"/></Entity></Entity></Entities>"#;
+    let mut mem = tree();
+    mem.socs.clear();
+    let mem = mem.soc("star.socpak", "star.soc", nested);
+    let w = extract(&mem, &route_with(frames.clone(), dest.clone()).unwrap()).unwrap();
+    assert_eq!(w.destinations[0].marker_um, [2_000_000, 1_000_000, 3_000_000]);
+    assert!(w.notes[w.destinations[0].note as usize].contains("e-in"));
 }
 
 #[test]

@@ -7,7 +7,9 @@
 //! through a rotated unkept container. Extraction itself reads the archive and runs at prep, on Windows; its pack is
 //! compared across targets by `uc-bot --pack` (decode and re-encode to the same section digests). The unit test checks
 //! the walker against an independent walk of the same tree.
-use uc_pack::world::{Field, Interpreted, Model, Provenance, Raw, Segment, SegmentKind, path_id};
+#[cfg(test)]
+use uc_pack::world::SegmentKind;
+use uc_pack::world::{Field, Interpreted, Model, Provenance, Raw, Segment, path_id};
 use std::collections::BTreeMap;
 use uc_rules::placement::{self, Rigid, Step};
 use uc_world_walk::{Tree, Walker};

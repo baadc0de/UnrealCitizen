@@ -39,7 +39,7 @@ use uc_pack::world::{
 use uc_rules::flight::Quat;
 use uc_rules::placement::{self, Step};
 use uc_world_walk::{
-    Element, Placement, Tree, Walker, attr, child, children, descendants, soc_all_entities, soc_entities, stem,
+    Element, Placement, Tree, Walker, attr, child, children, soc_all_entities, soc_entities, stem,
 };
 
 /// The client build the notes cite.
@@ -235,6 +235,17 @@ impl Tree for Archive<'_> {
 fn xml(src: &dyn Source, socpak: &str, suffix: &str) -> Result<Element> {
     let what = format!("{socpak}::{}{suffix}", stem(socpak)?);
     Element::parse(&xml_text(src.member(socpak, suffix)?, &what)?).with_context(|| what)
+}
+/// An entity element and its descendants, not descending into nested `Entity` elements.
+fn own_elements(e: &Element) -> Vec<&Element> {
+    let mut out = vec![e];
+    let mut i = 0;
+    while i < out.len() {
+        let n = out[i];
+        out.extend(n.children.iter().filter(|c| c.tag != "Entity"));
+        i += 1;
+    }
+    out
 }
 // ---- Exact conversions: the shared seam (`uc_rules::placement`) ---------------------------------------------------
 
@@ -931,9 +942,8 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
             for (member, texts) in x.src.socs(&last.socpak)? {
                 // Every Entity element, with or without an identity (review r3): evidence is matched first.
                 for (i, e) in soc_all_entities(&texts)?.iter().enumerate() {
-                    let mut all = vec![e];
-                    descendants(e, &mut all);
-                    let refers = all.iter().any(|n| n.attrs.iter().any(|(_, v)| v.eq_ignore_ascii_case(&d.record)));
+                    // The entity's own elements only: a nested Entity is scanned as itself (review r4).
+                    let refers = own_elements(e).iter().any(|n| n.attrs.iter().any(|(_, v)| v.eq_ignore_ascii_case(&d.record)));
                     if refers || e.attr("EntityClass").is_some_and(|c| c.eq_ignore_ascii_case("QuantumTravelMarker")) {
                         let which = match e.attr("EntityCryGUID") {
                             Some(g) => format!("[@EntityCryGUID={g}]"),
