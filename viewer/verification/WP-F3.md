@@ -98,10 +98,11 @@ landing_areas=3 destinations=3 declared=8` in about 1.2 s. The test converts N3'
 | Archive test (`live_hurston_terrain_reproduces_n7`, ignored, at prep; `out/f3/gate-pr2.txt`) | **Pass.** Hurston's map 1024 × 1024 (samples 141 to 65,535), offset 250,000 ppm and scale 4,096 m, all Declared. N7's control sets, rebuilt from the body's own ALE JSON and manifest and sampled through the section alone: **19 springs, r 0.9631, RMS 219.09 m; 173 `RastarLocationEntity` placements, r 0.9793, RMS 145.91 m** (0.963112 / 219.0893 m and 0.979286 / 145.9102 m). Lorville's pivot selects texel (700, 313), sample 30,245, 866,341,344 µm. The PR 1 gate passes with the terrain in the bundle: `Content::terrain` finds Hurston's by its content frame; content digest `4f3e14ef…`. |
 | Determinism (`out/f3/pr2/determinism.txt`) | **Pass.** Windows equals Arch on every line, `PASS 20 cases 467 ticks`; the new `terrain` line `edabeadd…` (`directions=51 heights=32`) and the `world` line `4c5d5e9b…` equal. |
 | Cross-target pack (`out/f3/pr2/`) | **Pass.** `world-pack --terrain` writes bundle `1687a998…` (world `d1dc05aa…`, terrain `c8083d58…`); Arch decodes and re-encodes it to the same digests. |
-| Game | GAME_PR2 |
+| Game | **Pass**, on PR 2's source (which includes all of PR 1's review fixes; `out/f3/pr2/game`): `game/scripts/build_ucsim.ps1` and `UnrealCitizenEditor Win64 Development` (only the pre-existing `UCGrantSubsystem.cpp:421` C4701); `sim-tests.ps1 -Runs 2`, 42 tests per run, both green, 39 sessions opened and closed; `sim-corpus.ps1`, the corpus through `ucsim.dll` in the running game equals `uc-bot` on all 469 lines. The toy content has no world or terrain section. |
 
 ### Code review (PR 2)
 
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
-| 1 | Terra (`out/review/f3-pr2-terra.md`) | TERRA1 | TERRA1_OUTCOME |
+| 1 | Terra (`out/review/f3-pr2-terra.md`) | 4 | Fixed (`c4e548f`): each terrain section validated with its id when content is built (a bundle need not be decoded); the terrain-only ALE fields optional for a world export and required for a terrain; every elevation-slot texture counted before its file is read; real rounding ties tested both ways. After the fixes: 342 tests, the archive tests unchanged (`out/f3/gate-pr2-r1.txt`), the pack digest unchanged |
+| 2 | Terra (`out/review/f3-pr2-terra2.md`) | 0 | **Merge** |
