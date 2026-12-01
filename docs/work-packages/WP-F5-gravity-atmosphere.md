@@ -608,9 +608,14 @@ outside these is refused, never evaluated:
   1,000 atm, 1 K surface, and that fixture asserts the value. Hurston uses 983,072 mg/m³.
 - **Finite intermediates.** `H` is finite and positive by the pressure and height ranges. `exp` of a value in
   `[−top ÷ H, 0]` = `[−ln(p₀ ÷ 10⁻⁴), 0]` lies in `[10⁻⁴ ÷ p₀, 1]`. No `f64` intermediate can be infinite or NaN.
-- **Tests:** each refusal at its boundary (pressure exactly 10⁻⁴ atm and the next float above it, `T_base` 1 K and just
-  below, height 0 with a nonzero pressure as an airless body, `t` the smallest positive float, `Bar` and `Pascals` on a
-  body with an atmosphere), an airless body's vacuum, and the density bound at the admitted extremes (352,977,447,066 mg/m³ at the datum of a 1,000 atm, 1 K body).
+- **Tests** (review r11, finding 3):
+  - **the pressure floor:** no `F32` is exactly 10⁻⁴ atm, so the fixtures use the adjacent raw bits: `0x38D1B717`
+    (just below 10⁻⁴) is **refused**, and `0x38D1B718` (just above) is **admitted**;
+  - **`T_base`** at 1 K admitted, and the float just below refused;
+  - **zero atmosphere height with a positive pressure** is **refused** (the admission table's "Refused" row);
+  - **zero pressure with a positive height** is an airless body: admitted, and every sample is the vacuum;
+  - **`t`** at the smallest positive float refused; **`Bar` and `Pascals`** on a body with an atmosphere refused;
+  - the density bound at the admitted extremes (352,977,447,066 mg/m³ at the datum of a 1,000 atm, 1 K body).
 
 ### 4.3 World schema 2 (kind 4, PR 1)
 
@@ -891,9 +896,12 @@ role (forward, right, up), so `K`'s swap of forward and right changes nothing.
    `(in-handle, knot, out-handle)`: 15, 15, 9, 6 and 6 points on the Golem's five curves. F5 evaluates it as
    follows, on curves admitted by the contract below:
    - at `x` at or below the first knot's x, the first knot's y; at or above the last knot's x, the last knot's y;
-   - otherwise, in the first segment whose knots bracket `x`, the cubic Bézier `(knot_k, out_k, in_{k+1},
-     knot_{k+1})`. Its parameter is found by 52 bisection steps on its x component, keeping the half where
-     `x(s) < x` changes. Then the y at that parameter.
+   - **at `x` equal to any knot's x, that knot's stored y**, decided before any segment is chosen (review r11,
+     finding 1). Bisection never approaches a knot from inside a segment, so an authored knot value is returned
+     exactly;
+   - otherwise `x` lies **strictly between** two adjacent knots, and the cubic Bézier `(knot_k, out_k, in_{k+1},
+     knot_{k+1})` of that segment is used. Its parameter is found by 52 bisection steps on its x component, keeping
+     the half where `x(s) < x` changes. Then the y at that parameter.
 
    Any such evaluator passes through the knots. So every case evaluated at a knot (the free fall below) does not depend
    on this choice. `useLUT` (false on all five) is recorded.
@@ -985,13 +993,18 @@ curve points from their ppm integers, and the mass in kg from grams. Per tick in
    expression; review r10, finding 1). F5-8 and the per-step oracle both use them:
    - **conversions,** each a division and never a multiplication by a reciprocal: a ppm integer `c` is
      `c as f64 ÷ 1,000,000.0`; the mass is `m = grams as f64 ÷ 1,000.0`; the density is
-     `ρ = mg as f64 ÷ 1,000,000.0`; each airflow component is `uᵢ = mmᵢ as f64 ÷ 1,000.0` (m/s). Every integer here
-     is below 2⁵³, so its conversion is exact;
+     `ρ = mg as f64 ÷ 1,000,000.0`; each airflow component is `uᵢ = mmᵢ as f64 ÷ 1,000.0` (m/s). The ppm, mg/m³ and
+     mm/s integers are below 2⁵³ by their admission bounds, so their conversion is exact. **The mass is not**
+     (review r11, finding 2): the pack and `Envelope::decode` admit any positive `i64` number of grams, and
+     `grams as f64` rounds to the nearest binary64, ties to even, above 2⁵³. The cast and the division stay as
+     written; the rounding is deterministic, and it is part of the specified result. Witness: a mass of
+     2⁵³ + 1 g converts to 2⁵³ g;
    - **the speed:** `s2 = (u_x × u_x + u_y × u_y) + u_z × u_z`; `q = (0.5 × ρ) × s2`; `s = libm::sqrt(s2)`;
      `ûᵢ = uᵢ ÷ s` (not reached when `s2 = 0`, §5.3);
    - **the angles:** `α = −libm::atan2(u_z, u_x)`, `β = −libm::atan2(u_y, u_x)`;
      `α̂ = clamp(α ÷ FRAC_PI_2, −1.0, 1.0)`, `β̂` likewise;
-   - **a curve** at `x` (§5.3's evaluator): its points converted as above; in the bracketing segment with control
+   - **a curve** at `x` (§5.3's evaluator): its points converted as above; the end clamps and the knot equality
+     first, comparing `x` with each knot's converted x; only strictly between knots, in that segment with control
      points `v₀ … v₃` (knot, out-handle, in-handle, knot), `lo = 0.0`, `hi = 1.0`, then 52 times
      `t = (lo + hi) × 0.5`, and `lo = t` if `B_x(t) < x`, else `hi = t`; then `t = (lo + hi) × 0.5` and the value is
      `B_y(t)`. Here `B(t)`, with `n = 1.0 − t`, is `((n × n × n) × v₀ + (3.0 × (n × n × t)) × v₁) +
@@ -1144,8 +1157,8 @@ would need its own error proof and would follow the client's laws less closely, 
 deterministic.
 
 **Why these paths give the same bits on Windows and Linux:**
-- Their inputs are integers converted exactly (all below 2⁵³; `n(t)` and `D` are rounded once by IEEE round-to-nearest),
-  or raw `F32` bits widened exactly.
+- Their inputs are integers converted exactly (below 2⁵³), or rounded once by IEEE round-to-nearest-even (`n(t)` and
+  `D`, and a ship mass above 2⁵³ g, §5.4), or raw `F32` bits widened exactly.
 - The operation order is fixed and written (§2.1, §4.2, §5.4).
 - `+ − × ÷ √` are correctly rounded IEEE-754 binary64 on both x86-64 targets (SSE2, no x87).
 - `libm` is pure Rust, compiled from the same source for both.
@@ -1383,6 +1396,13 @@ deterministic.
     (the lattice airflow), and stops the body X airflow at exactly 0, with no overflow on either target;
   - **binary64 rounding in the oracle** (review r9, finding 1): §5.4's 5 g witness gives −4 v-units in F5-8 and in
     the oracle;
+  - **an interior knot** (review r11, finding 1): a three-knot curve whose first segment has the controls (0, 0),
+    (0.5, 1), (0.5, 1), (0.5, 0) and whose last knot is at x = 1, evaluated at exactly x = 0.5, with `q` = 1 Pa, a
+    1 kg ship, unit pitch-lift coefficient and multiplier, and every other force zero. The evaluator returns the
+    knot's y = 0, so the lift is **0 v-units**; bisection inside the segment would have given t ≈ 0.999996181,
+    y ≈ 0.000011457 and +11;
+  - **the mass conversion** (review r11, finding 2): a ship of 2⁵³ + 1 g, whose `grams as f64` is 2⁵³, gives the
+    same result in F5-8 and in the oracle;
   - **the unit conversion's rounding** (review r10, finding 1): a 1 kg ship moving forward at 9 mm/s in 1 kg/m³ air,
     with unit base drag and drag multiplier and zero lift and curve drag. `9.0 ÷ 1,000.0` gives a drag acceleration
     of 40.499999999999993 µm/s² (multiplying by 0.001 would give 40.500000000000007). The lattice airflow is
@@ -1692,3 +1712,4 @@ the record schema both ways.
 | 8 | Astra (`out/review/f5-brief-astra8.md`) | 4 (2 P2, 2 P3) | Revised: no intermediate lift clamp, lift added exactly to the clamped drag before saturation, with the opposing-force case saturating to +2⁴⁰; the combined-rotation gap at one v-unit per component (`√3` Euclidean), and the cycle asserted from tick 5; the projection bound kept unexpanded (`2⁻²⁷` remainder under §3.1's bound); tag-only ticks compared byte for byte after normalising the expected tags, with receipts |
 | 9 | Astra (`out/review/f5-brief-astra9.md`) | 2 (1 P2, 1 P3) | Revised: the per-step oracle reproduces F5-8's binary64 operations bit for bit, with the 5 g witness at −4 v-units, while the free-fall oracle stays unquantised; the lift bound is 2¹⁰⁷ µm/s² throughout, with the 1,000 atm, 1 K extreme |
 | 10 | Astra (`out/review/f5-brief-astra10.md`) | 2 (1 P2, 1 P3) | Revised: the binary64 expressions of steps 2–6 written out (conversions by division, the order of the squared-speed sum, the Bézier evaluation, the coefficients and the mass conversion) for F5-8 and the oracle, with the 9 mm/s witness at −40 v-units; the density bound corrected to 352,977.447… kg/m³ and asserted as 352,977,447,066 mg/m³; §4.2's density evaluation in binary64 too |
+| 11 | Astra (`out/review/f5-brief-astra11.md`) | 3 (1 P2, 2 P3) | Revised: the curve evaluator returns a knot's stored y on equality with any knot before choosing a segment, bisecting only strictly between knots, with the three-knot witness (0, not +11); the mass cast's round-to-nearest-even above 2⁵³ stated in §5.4 and §6, with the 2⁵³ + 1 g witness; the pressure-floor fixtures as raw bits and the zero-height and zero-pressure outcomes matching the admission table |
