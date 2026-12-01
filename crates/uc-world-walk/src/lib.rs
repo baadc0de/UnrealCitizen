@@ -4,6 +4,8 @@
 //! `scviewer-core::world_pack` gives it the archive's members (CryXmlB already converted), and `uc-conformance`'s world
 //! witness gives it a synthetic tree on Windows and Linux, so both targets run the production traversal. Matching,
 //! ordering and the exact conversions are `uc_rules::placement`'s.
+pub mod atmosphere;
+
 use anyhow::{Context, Result, bail, ensure};
 use std::cell::RefCell;
 use std::collections::BTreeMap;

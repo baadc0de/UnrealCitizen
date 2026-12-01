@@ -93,6 +93,8 @@ pub struct Script {
     pub ticks: u32,
     pub restore_after: Option<u32>,
     pub plan: Vec<Planned>,
+    /// Whether the case runs on the world toy (WP-F5: a spinning body, its city and hangar) instead of the toy.
+    pub world: bool,
 }
 
 impl Script {
@@ -102,7 +104,11 @@ impl Script {
             ticks,
             restore_after,
             plan: Vec::new(),
+            world: false,
         }
+    }
+    fn on_world(name: &'static str, ticks: u32, restore_after: Option<u32>) -> Self {
+        Self { world: true, ..Self::new(name, ticks, restore_after) }
     }
     /// A command submitted after `target - 1` is sealed.
     fn at(&mut self, target: u64, lane: u64, action: Action) -> &mut Planned {
@@ -321,15 +327,17 @@ pub fn scripts() -> Vec<Script> {
     out.push(s);
 
     // Rotating frames: a body aboard a spinning ship leaves it with the ship's velocity, ω × r included, and boards
-    // again; a body at an offset beyond the rotating-link bound cannot leave.
+    // again; a body at an offset beyond the rotating-link bound cannot leave. WP-F5 §2.4 re-registers the bound as
+    // max |Ωᵢ| · max |dᵢ| ≤ 2⁹²: at the ship's rate at tick 8 (2.4 × 10⁹ w-units, the substitute's 2.29 × 10⁹) the
+    // threshold is about 600,000 km, so the third body sits 1,000,000 km out (F4 had 1,300 km under ‖d‖ ≤ 2⁵²).
     let mut s = Script::new("rotating", 30, Some(12));
     s.at(1, 1, ship(ROOT, [5_000, 0, 0], STILL)); // frame 1
     s.at(2, 1, Action::Pilot(7, 1));
     s.at(2, 1, demand(7, 1, [0; 3], [0, 0, 1_000_000], UC_MODE_SCM, 600));
     s.at(2, 2, body(FrameRef::ShipOf(1), [1_000, 0, 0], STILL));
-    s.at(2, 3, body(FrameRef::ShipOf(1), [1_300_000_000, 0, 0], STILL));
+    s.at(2, 3, body(FrameRef::ShipOf(1), [1_000_000_000_000, 0, 0], STILL));
     s.at(8, 2, Action::Reframe(ROOT));
-    s.at(8, 3, Action::Reframe(ROOT)); // denied: |r| above 2⁵² s-units in a rotating link
+    s.at(8, 3, Action::Reframe(ROOT)); // denied: max |Ω| · max |d| above 2⁹² in a rotating link
     s.at(16, 2, Action::Reframe(FrameRef::ShipOf(1)));
     out.push(s);
 
@@ -368,6 +376,79 @@ pub fn scripts() -> Vec<Script> {
     s.at(2, 1, Action::Pilot(7, 1));
     s.at(2, 1, demand(7, 1, [60_000, 7 * 60_000, 30 * 60_000], [0; 3], UC_MODE_PRECISION, 50));
     s.at(52, 1, demand(7, 1, [-60_000, -7 * 60_000, -30 * 60_000], [0; 3], UC_MODE_PRECISION, 60));
+    out.push(s);
+
+    // WP-F5, on the world toy (`uc-pack/fixtures/body.json`): content frames system 1, star 2, the spinning body 3
+    // (Hurston's values, its grid 2,000 km), a city 4 on its +Z pole (866 m up) and a hangar 5 (−9.81 m/s² along −Z).
+    const STAR: FrameRef = FrameRef::Id(2);
+    const BODY: FrameRef = FrameRef::Id(3);
+    const CITY: FrameRef = FrameRef::Id(4);
+    const HANGAR: FrameRef = FrameRef::Id(5);
+    // The body's centre in the star frame, its grid radius and its pole's pivot height above the centre, mm.
+    const C: i64 = 12_850_457_093_000;
+    const R: i64 = 2_000_000_000;
+    const PIVOT: i64 = 1_000_866_000;
+
+    // Grid crossings of body entities (model-independent, WP-F5 §2.5): out through the 1 m band (a dwell at r + 0.5 and
+    // r + 1 m, the exit at r + 1.5 m); in from the star frame, entering at exactly r; a chord through the sphere within
+    // one tick (nothing committed); a fast pass in and out (from 3,000 km to 500 km in one tick, then out in one).
+    // Code review r3 adds, in the body frame: a tangential pass (from 200 m before the tangent point at 100 m per tick,
+    // inside the band; it leaves once y² > 2rh + h², at tick 23) and an oscillation of ±0.5 m about r (never beyond
+    // r + h: no crossing, membership 1 throughout).
+    let mut s = Script::on_world("crossing", 30, Some(10));
+    s.at(1, 1, body(BODY, [R - 1_000, 0, 0], [30_000, 0, 0]));
+    s.at(1, 2, body(STAR, [C + R + 2_000, 0, 0], [-60_000, 0, 0]));
+    s.at(1, 3, body(STAR, [C - R - 1_000_000, 0, 0], [(2 * R + 2_000_000) * 60, 0, 0]));
+    s.at(1, 4, body(STAR, [C + 3_000_000_000, 0, 0], [-2_500_000_000 * 60, 0, 0]));
+    s.at(2, 4, Action::Thrust([5_000_000_000 * 60, 0, 0]));
+    s.at(1, 5, body(BODY, [R, -200_000, 0], [0, 6_000_000, 0]));
+    s.at(1, 6, body(BODY, [R - 500, 0, 0], [60_000, 0, 0]));
+    for t in 2..=30 {
+        s.at(t, 6, Action::Thrust([if t % 2 == 0 { -120_000 } else { 120_000 }, 0, 0]));
+    }
+    out.push(s);
+
+    // Hover under a body's gravity (WP-F5 §3.3): above the pole's pivot in the body frame, in the city frame, and turned
+    // 90° about X (gravity on the body's Y axis).
+    let mut s = Script::on_world("hover-body", 30, Some(15));
+    s.at(1, 1, ship(BODY, [0, 0, PIVOT], STILL));
+    s.at(1, 2, ship(CITY, [0, 0, 10_000], STILL));
+    s.at(1, 3, oriented(BODY, [0, 0, PIVOT + 50_000], STILL, turned([1.0, 0.0, 0.0], 90.0)));
+    out.push(s);
+
+    // Hover under a hangar's grid gravity, level and yawed 45°.
+    let mut s = Script::on_world("hover-grid", 30, Some(15));
+    s.at(1, 1, ship(HANGAR, [0, 0, 10_000], STILL));
+    s.at(1, 2, oriented(HANGAR, [20_000, 0, 10_000], STILL, turned([0.0, 0.0, 1.0], 45.0)));
+    out.push(s);
+
+    // The spinning frame (WP-F5 §2.1, §2.4): body entities at rest on the equator and in the city keep their local pose;
+    // one in the star frame inside the sphere enters at tick 1; a command reframe to the star at tick 5 reads q(4), and
+    // stage 6 brings it back at q(5); at tick 8 it returns to the city. Code review r5: a ship 10 m above the city flies
+    // along its +Y at full maximum-mode demand from tick 2 and takes the same reframes, so its flight model steps before,
+    // across and after them (flight-dependent: the two models' goldens differ).
+    let mut s = Script::on_world("body-spin", 30, Some(15));
+    s.at(1, 1, body(BODY, [PIVOT, 0, 0], STILL));
+    s.at(1, 2, body(CITY, [5_000, 0, 0], STILL));
+    s.at(1, 3, body(STAR, [C + PIVOT, 0, 0], STILL));
+    s.at(5, 2, Action::Reframe(STAR));
+    s.at(8, 2, Action::Reframe(CITY));
+    s.at(1, 4, ship(CITY, [0, 0, 10_000], STILL));
+    s.at(2, 4, Action::Pilot(9, 1));
+    s.at(2, 4, demand(9, 1, [0, FULL, 0], [0; 3], UC_MODE_MAXIMUM, 600));
+    s.at(5, 4, Action::Reframe(STAR));
+    s.at(8, 4, Action::Reframe(CITY));
+    out.push(s);
+
+    // A flown exit and entry at the grid's edge (flight-dependent): a ship 5 m inside the sphere flies out at full
+    // maximum-mode demand; a ship 10 m outside, in the star frame, flies in.
+    let mut s = Script::on_world("grid-crossing", 70, Some(35));
+    s.at(1, 1, ship(BODY, [R - 5_000, 0, 0], STILL));
+    s.at(1, 2, ship(STAR, [C + R + 10_000, 0, 0], STILL));
+    s.at(2, 1, Action::Pilot(7, 1));
+    s.at(2, 1, demand(7, 1, [FULL, 0, 0], [0; 3], UC_MODE_MAXIMUM, 600));
+    s.at(2, 2, Action::Pilot(8, 1));
+    s.at(2, 2, demand(8, 1, [-FULL, 0, 0], [0; 3], UC_MODE_MAXIMUM, 600));
     out.push(s);
 
     out
@@ -428,7 +509,9 @@ impl Session {
 /// Drive a toy session through the script, filling each command from the latest publication.
 pub fn resolve(script: &Script) -> Case {
     let mut handle = ptr::null_mut();
-    assert_eq!(unsafe { uc_create(&UcConfig::toy(), &mut handle) }, UC_OK);
+    let pack = script.world.then(toy::world_digest);
+    let config = UcConfig { pack_digest: pack.unwrap_or_else(toy::digest), ..UcConfig::toy() };
+    assert_eq!(unsafe { uc_create(&config, &mut handle) }, UC_OK);
     let session = Session(handle);
     let mut seqs: BTreeMap<u64, u64> = BTreeMap::new();
     let mut commands = Vec::new();
@@ -555,6 +638,7 @@ pub fn resolve(script: &Script) -> Case {
         name: script.name.to_owned(),
         ticks: script.ticks,
         restore_after: script.restore_after,
+        pack: pack.map(|d| blake3::Hash::from_bytes(d).to_hex().to_string()),
         commands,
     }
 }

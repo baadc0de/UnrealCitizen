@@ -38,7 +38,7 @@ fn round_trips_with_its_kind_and_summary() {
     assert_eq!(decoded.sections[0].body.kind(), Kind::World);
     assert_eq!(Kind::World.code(), 4);
     let summary = decoded.summary().unwrap();
-    assert!(summary.starts_with("section=world schema=1 id=route "), "{summary}");
+    assert!(summary.starts_with("section=world schema=2 id=route "), "{summary}");
     assert!(summary.contains(" frames=6 collapsed=1 bodies=1 landing_areas=1 destinations=1 declared=7"), "{summary}");
     // A frame beyond ±2,147 km keeps every micrometre: the body lies 1.285 × 10¹³ mm out.
     let Body::World(w) = &decoded.sections[0].body else { unreachable!() };
@@ -117,8 +117,8 @@ fn structural_refusals() {
     // Two world sections in one bundle.
     let two = Bundle {
         sections: vec![
-            Section { id: "a".into(), body: Body::World(world()) },
-            Section { id: "b".into(), body: Body::World(world()) },
+            Section::new("a", Body::World(world())),
+            Section::new("b", Body::World(world())),
         ],
     };
     assert!(two.encode().is_err());
@@ -249,4 +249,159 @@ fn each_field_admits_only_its_models() {
     // An authored zero is not an absent value.
     let zero = ok(Field::RotationPhase, d("0"), Model::Degrees).unwrap();
     assert_eq!((zero.raw.is_some(), zero.si), (true, 0));
+}
+
+// ---- WP-F5 §4.3: world schema 2 ----
+
+/// The fixture's body as a schema-1 body: the schema-2 fields removed.
+fn schema1(mut w: World) -> World {
+    for b in &mut w.bodies {
+        b.atmosphere_height = None;
+        b.base_temperature = None;
+        b.pressure_linear_falloff = None;
+    }
+    w
+}
+fn section(schema: u32, w: World) -> Bundle {
+    Bundle { sections: vec![Section { id: "route".into(), schema, body: Body::World(w) }] }
+}
+
+#[test]
+fn schema_2_round_trips_its_new_fields() {
+    let w = world();
+    let b = &w.bodies[0];
+    // Hurston's values in the fixture: 80 km, 323.15 K (the f32 nearest), t = 0.
+    assert_eq!(b.atmosphere_height.unwrap().si, 80_000_000_000);
+    assert_eq!(b.base_temperature.unwrap().si, 323_150);
+    assert_eq!(b.pressure_linear_falloff.unwrap().si, 0);
+    let bytes = bundle(w.clone()).encode().unwrap();
+    let (decoded, _) = Bundle::decode(&bytes).unwrap();
+    assert_eq!(decoded.sections[0].schema, 2);
+    assert_eq!(decoded, bundle(w));
+    assert_eq!(Kind::World.schema(), 2);
+    assert_eq!(Kind::World.schemas(), [1, 2]);
+}
+
+#[test]
+fn schema_1_still_decodes_and_keeps_its_version() {
+    // With a body (no schema-2 field) and without bodies (WP-F5 §4.3's test: nothing in the payload reveals it).
+    let mut bodiless = schema1(world());
+    bodiless.bodies.clear();
+    for f in &mut bodiless.frames {
+        if f.kind == uc_pack::world::FrameKind::Body {
+            f.kind = uc_pack::world::FrameKind::Station;
+        }
+    }
+    bodiless.destinations.clear();
+    for w in [schema1(world()), bodiless] {
+        let old = section(1, w);
+        let bytes = old.encode().unwrap();
+        let (decoded, _) = Bundle::decode(&bytes).unwrap();
+        assert_eq!(decoded.sections[0].schema, 1, "the decoded section keeps its wire schema");
+        assert_eq!(decoded, old);
+        // Re-encoded to the same section digest and the same bytes.
+        assert_eq!(decoded.sections[0].digest().unwrap(), old.sections[0].digest().unwrap());
+        assert_eq!(decoded.encode().unwrap(), bytes);
+        assert!(decoded.summary().unwrap().starts_with("section=world schema=1 "));
+    }
+    // A schema-1 payload is not a schema-2 one: relabelling the wire schema fails to decode (trailing or short bytes).
+    let bytes = section(1, schema1(world())).encode().unwrap();
+    let (old, _) = Bundle::decode(&bytes).unwrap();
+    let relabelled = Bundle { sections: vec![Section { schema: 2, ..old.sections[0].clone() }] };
+    assert!(relabelled.encode().is_err(), "a schema-2 body lacks its fields");
+    // Each schema holds exactly its own body fields.
+    assert!(section(1, world()).encode().is_err(), "a schema-1 body with schema-2 fields");
+    let mut w = world();
+    w.bodies[0].base_temperature = None;
+    assert!(bundle(w).encode().is_err(), "a schema-2 body without a field");
+    // An unknown schema is refused on both sides.
+    assert!(section(3, world()).encode().is_err());
+}
+
+#[test]
+fn schema_2_fields_admit_only_their_models() {
+    let d = |s: &str| Raw::parse_decimal(s).unwrap();
+    let f = |v: f32| Raw::F32 { bits: v.to_bits() };
+    let ok = |field, raw, model| Interpreted::new(field, raw, model, Provenance::Sourced, 0);
+    // Each new model with two raw values.
+    assert_eq!(ok(Field::AtmosphereHeight, d("80"), Model::Kilometres).unwrap().si, 80_000_000_000);
+    assert_eq!(ok(Field::AtmosphereHeight, d("0.0000005"), Model::Kilometres).unwrap().si, 500);
+    // §4.3's raw encodings (review r3): the height is ALE text (a decimal), the temperature and t DataCore floats.
+    assert!(ok(Field::AtmosphereHeight, f(80.0), Model::Kilometres).is_err(), "an F32 height");
+    assert_eq!(ok(Field::BaseTemperature, f(323.15), Model::Kelvin).unwrap().si, 323_150);
+    assert_eq!(ok(Field::BaseTemperature, f(2.5), Model::Kelvin).unwrap().si, 2_500);
+    assert!(ok(Field::BaseTemperature, d("323.15"), Model::Kelvin).is_err(), "a decimal temperature");
+    assert!(ok(Field::PressureLinearFalloff, d("0"), Model::Fraction).is_err(), "a decimal t");
+    assert_eq!(ok(Field::PressureLinearFalloff, f(0.0), Model::Fraction).unwrap().si, 0);
+    assert_eq!(ok(Field::PressureLinearFalloff, f(0.25), Model::Fraction).unwrap().si, 250_000);
+    // A wrong model.
+    assert!(ok(Field::AtmosphereHeight, d("80"), Model::Metres).is_err());
+    assert!(ok(Field::BaseTemperature, d("323"), Model::Fraction).is_err());
+    assert!(ok(Field::PressureLinearFalloff, d("0"), Model::Kelvin).is_err());
+    // An si out of range.
+    assert!(ok(Field::AtmosphereHeight, d("-1"), Model::Kilometres).is_err());
+    assert!(ok(Field::AtmosphereHeight, d("10000000000"), Model::Kilometres).is_err(), "beyond i64 µm");
+    assert!(ok(Field::BaseTemperature, f(-1.0), Model::Kelvin).is_err());
+    assert!(ok(Field::PressureLinearFalloff, f(1.5), Model::Fraction).is_err());
+    assert!(ok(Field::PressureLinearFalloff, f(-0.25), Model::Fraction).is_err());
+    // Decode's checks on the stored form.
+    let mut w = world();
+    w.bodies[0].atmosphere_height.as_mut().unwrap().si += 1;
+    refused(w, "a mismatched atmosphere height");
+    let mut w = world();
+    w.bodies[0].base_temperature.as_mut().unwrap().model = Model::Kilometres;
+    refused(w, "a wrong temperature model");
+    let mut w = world();
+    w.bodies[0].pressure_linear_falloff.as_mut().unwrap().note = 9;
+    refused(w, "a note out of range");
+}
+
+#[test]
+fn a_large_numerator_at_a_large_scale_keeps_its_micrometre() {
+    // Astra r3: with the Kilometres factor (10⁹), 10¹⁸ × 10⁻²⁷ km is exactly 1 µm. A shortcut on the scale alone
+    // returned 0; both spellings convert to 1 µm and are admitted.
+    let long = Raw::Decimal { digits: 1_000_000_000_000_000_000, scale: 27 };
+    let short = Raw::parse_decimal("1e-9").unwrap();
+    assert_eq!(short, Raw::Decimal { digits: 1, scale: 9 });
+    for raw in [long, short] {
+        assert_eq!(raw.scaled(1_000_000_000), Some(1), "{raw:?}");
+        let v = Interpreted::new(Field::AtmosphereHeight, raw, Model::Kilometres, Provenance::Sourced, 0).unwrap();
+        assert_eq!(v.si, 1);
+    }
+    // Half away at the large scales: 5 × 10¹⁷ × 10⁻²⁷ km is half a µm (1), just below it 0; −1 for the negative.
+    assert_eq!(Raw::Decimal { digits: 500_000_000_000_000_000, scale: 27 }.scaled(1_000_000_000), Some(1));
+    assert_eq!(Raw::Decimal { digits: 499_999_999_999_999_999, scale: 27 }.scaled(1_000_000_000), Some(0));
+    assert_eq!(Raw::Decimal { digits: -500_000_000_000_000_000, scale: 27 }.scaled(1_000_000_000), Some(-1));
+    // At scale 28 with the largest digits and factor, still exact; from scale 39 every product is below one half.
+    assert_eq!(Raw::Decimal { digits: i64::MAX, scale: 28 }.scaled(1_000_000_000), Some(1));
+    assert_eq!(Raw::Decimal { digits: i64::MAX, scale: 38 }.scaled(i64::MAX), Some(1));
+    assert_eq!(Raw::Decimal { digits: i64::MAX, scale: 39 }.scaled(i64::MAX), Some(0));
+}
+
+#[test]
+fn the_schema_2_raw_encodings_are_refused_at_decode_even_for_an_airless_body() {
+    // An airless body (pressure raw 0), whose rules never read the temperature or t, still must carry §4.3's
+    // encodings: a decimal height and f32 temperature and t (review r3).
+    let airless = |w: &mut World| {
+        let p = &mut w.bodies[0].surface_pressure;
+        p.raw = Some(Raw::F32 { bits: 0 });
+        p.si = 0;
+    };
+    let mut w = world();
+    airless(&mut w);
+    assert!(bundle(w).encode().is_ok());
+    let mut w = world();
+    airless(&mut w);
+    let h = w.bodies[0].atmosphere_height.as_mut().unwrap();
+    h.raw = Some(Raw::F32 { bits: 80f32.to_bits() });
+    refused(w, "an f32 height on an airless body");
+    let mut w = world();
+    airless(&mut w);
+    let t = w.bodies[0].base_temperature.as_mut().unwrap();
+    (t.raw, t.si) = (Some(Raw::Decimal { digits: 32_315, scale: 2 }), 323_150);
+    refused(w, "a decimal temperature on an airless body");
+    let mut w = world();
+    airless(&mut w);
+    w.bodies[0].pressure_linear_falloff.as_mut().unwrap().raw = Some(Raw::Decimal { digits: 0, scale: 0 });
+    refused(w, "a decimal t on an airless body");
 }

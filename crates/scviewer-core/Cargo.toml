@@ -35,6 +35,7 @@ tempfile = "3"
 sha2 = "0.10"
 
 [dev-dependencies]
+uc-protocol = { path = "../uc-protocol" }
 uc-conformance = { path = "../uc-conformance" }
 ucsim = { path = "../ucsim" }
 blake3 = "1.8"

@@ -10,6 +10,9 @@ THIRD_PARTY_INCLUDES_START
 #include "ucsim.h"
 THIRD_PARTY_INCLUDES_END
 
+// At global scope: an elaborated `class FJsonValue` inside the namespace would declare UCSim::FJsonValue (code review r9).
+class FJsonValue;
+
 namespace UCSim
 {
 /** The fixed tick interval of the live scheduler (uc-core TICK_NANOS, 60 Hz). */
@@ -19,6 +22,9 @@ constexpr uint64 TickNanos = 16666666;
 UNREALCITIZEN_API const UcApi* Api();
 /** Why Api() is null (the negotiation's code), or UC_OK. */
 UNREALCITIZEN_API uint32 ApiCode();
+/** The negotiation's verdict on a copied table: `Code` (uc_get_api's) unless the version, size or a capability this game
+ * needs is missing (schedule, registry and tombstones, WP-F4's flight, WP-F5's environment), then UC_INCOMPATIBLE. */
+UNREALCITIZEN_API uint32 CheckApi(uint32 Code, const UcApi& Table);
 UNREALCITIZEN_API const TCHAR* CodeName(uint32 Code);
 /** A game-side result beside the ABI codes: the request history holds only unresolved requests (UCSimRequests.h). */
 constexpr uint32 HistoryFull = 0x100;
@@ -65,6 +71,10 @@ template <typename T> T Record()
 }
 /** Lower-case hex of a 32-byte digest (the BLAKE3 hashes of the ABI and corpus). */
 UNREALCITIZEN_API FString Hex(const uint8* Bytes32);
+/** WP-F5 §2.6: each published frame as JSON: `frame`, `parent`, `kind`, `epoch` and `orientation`, the four published
+ *  quaternion words (x, y, z, w) at 2^30, so a spinning body's turn between publications is visible. The u64 epoch is
+ *  decimal text (a double would merge 2^53 and 2^53 + 1). */
+UNREALCITIZEN_API TArray<TSharedPtr<FJsonValue>> FramesJson(TConstArrayView<UcFrame> Frames);
 /** The library's build identity (ucsim.build.txt beside it), or empty. */
 UNREALCITIZEN_API FString BuildIdentity();
 /** The directory the game module and ucsim.dll live in (editor: game/Binaries/Win64; packaged: the executable's). */

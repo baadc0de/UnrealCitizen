@@ -725,3 +725,117 @@ fn ale_numbers_keep_their_text() {
     assert_eq!(p.scaled(101_325), Some(91_192));
     assert!(f32_raw(&serde_json::json!(0.9), "p").is_err());
 }
+
+// ---- WP-F5 §4.3: the pressure falloff's source ----
+
+/// A pivot of entity class `c-proc` with `override_xml` inside its `ProceduralEntityParams` component.
+fn pivot(override_xml: &str) -> Element {
+    Element::parse(&format!(
+        r#"<Entity Name="planet" EntityClass="ProceduralEntity" EntityClassGUID="c-proc" EntityCryGUID="e-planet">
+             <PropertiesDataCore>
+               <EntityComponentAtmosphereContainer __type="SEntityComponentAtmosphereContainerParams"/>
+               <ProceduralEntity __type="ProceduralEntityParams">{override_xml}</ProceduralEntity>
+             </PropertiesDataCore>
+           </Entity>"#
+    ))
+    .unwrap()
+}
+fn class_source(t: f64) -> Mem {
+    Mem::default().record(
+        "c-proc",
+        serde_json::json!({"__record_name": "EntityClassDefinition.ProceduralEntity", "Components": [
+            {"__type": "SEntityComponentRoomParams"},
+            {"__type": "ProceduralEntityParams", "Atmosphere": {"PressureLinearFalloffInterpolation": t, "__type": "PlanetAtmosphereParams"}}
+        ]}),
+    )
+}
+
+#[test]
+fn the_falloff_comes_from_the_class_without_an_override() {
+    let (raw, source) = pressure_falloff(&class_source(0.0), &pivot(r#"<Weather __type="PlanetWeatherParams"/>"#), "p/pivot.entxml")
+        .unwrap();
+    assert_eq!(raw, Raw::F32 { bits: 0 });
+    // The note names the class, found through the pivot's own EntityClassGUID.
+    assert!(source.starts_with("EntityClassDefinition.ProceduralEntity (c-proc) Components[ProceduralEntityParams]"), "{source}");
+    assert!(source.contains("no override"), "{source}");
+}
+
+#[test]
+fn a_pivot_override_wins_and_is_named() {
+    let src = class_source(0.0);
+    let p = pivot(r#"<Atmosphere __type="PlanetAtmosphereParams" PressureLinearFalloffInterpolation="0.25"/>"#);
+    let (raw, source) = pressure_falloff(&src, &p, "p/pivot.entxml").unwrap();
+    assert_eq!(raw, Raw::F32 { bits: 0.25f32.to_bits() });
+    assert!(source.starts_with("p/pivot.entxml PropertiesDataCore/ProceduralEntity (ProceduralEntityParams)"), "{source}");
+    // Written by the extractor as an Interpreted ppm value, then refused by the rules with the body's path: only t = 0
+    // is admitted (WP-F5 §4.2).
+    let t = Interpreted::new(Field::PressureLinearFalloff, raw, Model::Fraction, Provenance::Sourced, 0).unwrap();
+    assert_eq!(t.si, 250_000);
+    let mut w: World = serde_json::from_str(include_str!("../../uc-pack/fixtures/world.json")).unwrap();
+    w.bodies[0].pressure_linear_falloff = Some(t);
+    let mut hangar: uc_pack::Pack = serde_json::from_str(include_str!("../../uc-pack/fixtures/platform.json")).unwrap();
+    hangar.poses.push(uc_pack::Pose {
+        id: "interior/0:a1/pad-guid".into(),
+        kind: uc_pack::PoseKind::Pad,
+        initial: uc_pack::Transform { origin: [0; 3], axes: [[1_000_000, 0, 0], [0, 1_000_000, 0], [0, 0, 1_000_000]] },
+        motion: None,
+        dimensions_mm: Some([30_000, 30_000, 10_000]),
+    });
+    let platform: uc_pack::Pack = serde_json::from_str(include_str!("../../uc-pack/fixtures/platform.json")).unwrap();
+    let bundle = uc_pack::Bundle {
+        sections: vec![
+            uc_pack::Section::new("env/station.socpak", uc_pack::Body::Environment(platform)),
+            uc_pack::Section::new("env/hangar.socpak", uc_pack::Body::Environment(hangar)),
+            uc_pack::Section::new("route", uc_pack::Body::World(w)),
+        ],
+    };
+    let none = uc_rules::Requirements { ship: vec![], session: vec![] };
+    let e = uc_rules::Content::new(bundle, [0; 32], &none).unwrap_err();
+    assert!(e.contains("body c6:system@0;c4:star@0;c6:planet@0;") && e.contains("t = 0"), "{e}");
+    // Two ProceduralEntityParams components are an error; a malformed override value too.
+    let two = Element::parse(
+        r#"<Entity EntityClassGUID="c-proc"><PropertiesDataCore>
+             <A __type="ProceduralEntityParams"/><B __type="ProceduralEntityParams"/>
+           </PropertiesDataCore></Entity>"#,
+    )
+    .unwrap();
+    assert!(pressure_falloff(&src, &two, "p").is_err());
+    let bad = pivot(r#"<Atmosphere PressureLinearFalloffInterpolation="x"/>"#);
+    assert!(pressure_falloff(&src, &bad, "p").is_err());
+}
+
+#[test]
+fn bundle_checks_refuse_the_body_layouts_sessions_refuse() {
+    // WP-F5 §2.4 (code review r4): sim-pack-merge and scenario-verify run `check_bundle`, which must refuse what
+    // `Content::new` refuses: sibling bodies whose exit bands meet, and a nested body that leaves its parent's grid.
+    let base: World = serde_json::from_str(include_str!("../../uc-pack/fixtures/body.json")).unwrap();
+    let body = base.frames[2].clone();
+    let record = base.bodies[0].clone();
+    let with_second = |parent: u32, t: [i64; 3], grid_um: i64| {
+        let mut w = base.clone();
+        let mut f = body.clone();
+        f.path.push(Segment::container("second"));
+        f.parent = Some(parent);
+        f.translation_um = t;
+        if let Some(Extent::Sphere { radius_um }) = f.grid.as_mut().map(|g| &mut g.extent) {
+            *radius_um = grid_um;
+        }
+        w.frames.push(f);
+        let mut b = record.clone();
+        b.frame = w.frames.len() as u32 - 1;
+        b.terrain_radius_um = 10_000_000_000;
+        b.atmosphere_height = Some(Interpreted { si: 10_000_000_000, raw: Some(Raw::Decimal { digits: 10, scale: 0 }), ..b.atmosphere_height.unwrap() });
+        b.gravity_decay_altitude = Interpreted { si: 0, raw: Some(Raw::Decimal { digits: 0, scale: 0 }), ..b.gravity_decay_altitude };
+        w.bodies.push(b);
+        uc_pack::Bundle::single("body-route", uc_pack::Body::World(w))
+    };
+    // Siblings at one centre: each body is valid alone, together they overlap.
+    let siblings = with_second(1, body.translation_um, 50_000_000_000);
+    let e = check_bundle(&siblings).unwrap_err();
+    assert!(format!("{e}").contains("overlapping exit bands"), "{e}");
+    // A moon whose grid leaves its planet's (|c| + r + h > r_P), and one well inside.
+    let outside = with_second(2, [1_990_000_000_000, 0, 0], 50_000_000_000);
+    assert!(format!("{}", check_bundle(&outside).unwrap_err()).contains("leave its parent body"));
+    let inside = with_second(2, [1_000_000_000_000, 0, 0], 50_000_000_000);
+    assert_eq!(check_bundle(&inside).unwrap(), 6);
+}

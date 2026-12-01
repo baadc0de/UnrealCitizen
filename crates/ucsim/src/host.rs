@@ -192,7 +192,14 @@ impl<M: FlightModel> Host<M> {
         Ok(Self::with_world(config, world, epoch))
     }
     pub fn with_world(config: UcConfig, world: World<M>, epoch: u64) -> Self {
-        let mut host = Self {
+        let mut host = Self::unpublished(config, world, epoch);
+        host.publish(0, vec![], vec![], vec![]);
+        host
+    }
+    /// A host at tick 0 with no publication yet: a restore sets its state, then publishes once at the restored tick
+    /// (code review r5: a tick-0 publication would evaluate a label no step reads).
+    pub(crate) fn unpublished(config: UcConfig, world: World<M>, epoch: u64) -> Self {
+        Self {
             world,
             config,
             tick: 0,
@@ -207,9 +214,7 @@ impl<M: FlightModel> Host<M> {
             history: VecDeque::new(),
             system: 0,
             pilot_floor: BTreeMap::new(),
-        };
-        host.publish(0, vec![], vec![], vec![]);
-        host
+        }
     }
     pub fn latest(&self) -> &Arc<Publication> {
         self.history.back().unwrap()
@@ -398,6 +403,9 @@ impl<M: FlightModel> Host<M> {
             .checked_add(events.len() as u64)
             .expect("event watermark exhausted");
         let world = &self.world;
+        // The published label is the simulation's current one: pinned once, so the frames below share one evaluation
+        // per spinning body and the next step reuses it (WP-F5 row F5-6; code review r5).
+        world.pin_label(self.tick);
         let entities: Vec<UcEntityView> = world
             .entities()
             .iter()
@@ -435,7 +443,10 @@ impl<M: FlightModel> Host<M> {
             .map(|(&id, f)| {
                 let (owner, translation, orientation) = match f.kind {
                     FrameKind::Root => (0, [0; 3], Quat::IDENTITY),
-                    FrameKind::Content { translation, orientation, .. } => (0, translation, orientation),
+                    // A spinning body's orientation at the publication's tick, q(k): the one stage 6 used (WP-F5 §2.6).
+                    FrameKind::Content { translation, orientation, .. } => {
+                        (0, translation, world.content_orientation(id, self.tick).unwrap_or(orientation))
+                    }
                     FrameKind::Ship { owner } => {
                         let e = &world.entities()[&owner];
                         (owner.0, e.pos, e.orientation)

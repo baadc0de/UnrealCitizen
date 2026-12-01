@@ -1394,6 +1394,7 @@ dependencies = [
  "tempfile",
  "uc-conformance",
  "uc-pack",
+ "uc-protocol",
  "uc-rules",
  "uc-world-walk",
  "ucsim",
@@ -2003,6 +2004,7 @@ dependencies = [
  "serde_json",
  "uc-core",
  "uc-pack",
+ "uc-protocol",
  "uc-rules",
  "uc-world-walk",
  "ucsim",
@@ -2056,6 +2058,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "roxmltree",
+ "serde_json",
  "uc-pack",
  "uc-rules",
 ]

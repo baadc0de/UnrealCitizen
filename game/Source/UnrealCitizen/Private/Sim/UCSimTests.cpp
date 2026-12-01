@@ -4,6 +4,7 @@
 // PIE lifetime (repeated PIE, travel, two clients) is in UnrealCitizenEditor (UCSimPIETests.cpp).
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Misc/FileHelper.h"
 #include "HAL/PlatformMemory.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
@@ -49,8 +50,19 @@ bool FUCSimApiTest::RunTest(const FString&)
     TestEqual(TEXT("version"), A->version, uint32(UC_ABI_VERSION));
     TestEqual(TEXT("whole table copied"), A->size, uint32(sizeof(UcApi)));
     for (const uint64 Cap : {uint64(UC_CAP_OFFLINE), uint64(UC_CAP_LIVE), uint64(UC_CAP_LOOPBACK), uint64(UC_CAP_CORPUS), uint64(UC_CAP_REGISTRY),
-                             uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT)})
+                             uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT), uint64(UC_CAP_ENVIRONMENT)})
         TestTrue(FString::Printf(TEXT("capability 0x%llx"), (unsigned long long)Cap), (A->capabilities & Cap) != 0);
+    // Code review r6: the negotiation accepts this table, and refuses it without any capability the game needs (an F4
+    // library lacks UC_CAP_ENVIRONMENT and runs the old rotating-link rule).
+    TestEqual(TEXT("this table accepted"), UCSim::CheckApi(UC_OK, *A), uint32(UC_OK));
+    for (const uint64 Cap : {uint64(UC_CAP_SCHEDULE), uint64(UC_CAP_REGISTRY), uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT),
+                             uint64(UC_CAP_ENVIRONMENT)})
+    {
+        UcApi Older = *A;
+        Older.capabilities &= ~Cap;
+        TestEqual(FString::Printf(TEXT("refused without 0x%llx"), (unsigned long long)Cap), UCSim::CheckApi(UC_OK, Older),
+                  uint32(UC_INCOMPATIBLE));
+    }
     TestEqual(TEXT("toy config record"), A->toy_config.size, uint32(sizeof(UcConfig)));
     // An older major (the v2 game) is refused before any record is exchanged.
     UcApi Other;
@@ -226,9 +238,148 @@ bool FUCSimCorpusTest::RunTest(const FString&)
     for (const FString& E : R.Errors) AddError(E);
     TestTrue(TEXT("corpus passes through the DLL"), R.bPass);
     TestTrue(FString::Printf(TEXT("negative control named tick 2 (%s)"), *R.Perturbed), R.Perturbed.Contains(TEXT("tick=2")));
-    TestEqual(TEXT("twenty cases (fifteen corpus logs, five arbitration traces)"), R.Cases, 20);
+    TestEqual(TEXT("twenty-five cases (twenty corpus logs, five on the WP-F5 world toy among them; five arbitration traces)"), R.Cases, 25);
     TestEqual(TEXT("sessions released"), UCSim::LiveSessions(), Before);
     for (const FString& L : R.Lines) AddInfo(L);
+    return true;
+}
+
+/** Code review r6: a case's `pack` read as the Rust reader reads it. Absent or null: the toy's config; the world toy's
+ *  digest: that config; empty, short or not hex: the case's parse error, never the toy. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimCasePackTest, "UnrealCitizen.Sim.CasePack", Flags)
+bool FUCSimCasePackTest::RunTest(const FString&)
+{
+    const UcConfig Toy = UCSim::ToyConfig(UC_OFFLINE);
+    UcConfig World;
+    FString Error;
+    if (!TestTrue(FString::Printf(TEXT("the world toy's config (%s)"), *Error), UCSimCorpus::WorldToyConfig(UCSimCorpus::DefaultDir(), World, Error))) return false;
+    const FString Body = TEXT("\"name\":\"probe\",\"ticks\":1,\"commands\":[]");
+    for (const FString& Absent : {FString::Printf(TEXT("{%s}"), *Body), FString::Printf(TEXT("{%s,\"pack\":null}"), *Body)})
+    {
+        UcConfig C;
+        TestTrue(FString::Printf(TEXT("absent pack read (%s)"), *Error), UCSimCorpus::ConfigOfCase(Absent, C, Error));
+        TestTrue(TEXT("absent pack is the toy"), FMemory::Memcmp(C.pack_digest, Toy.pack_digest, 32) == 0);
+    }
+    UcConfig C;
+    const FString Named = FString::Printf(TEXT("{%s,\"pack\":\"%s\"}"), *Body, *UCSim::Hex(World.pack_digest));
+    TestTrue(FString::Printf(TEXT("world pack read (%s)"), *Error), UCSimCorpus::ConfigOfCase(Named, C, Error));
+    TestTrue(TEXT("the named digest"), FMemory::Memcmp(C.pack_digest, World.pack_digest, 32) == 0);
+    // Code review r7: the same digest with every other hex digit uppercased (as uc-conformance's case_pack test writes
+    // it) names the same bytes.
+    FString Mixed = UCSim::Hex(World.pack_digest);
+    for (int32 I = 0; I < Mixed.Len(); I += 2) Mixed[I] = FChar::ToUpper(Mixed[I]);
+    TestFalse(TEXT("mixed case differs"), Mixed.Equals(UCSim::Hex(World.pack_digest), ESearchCase::CaseSensitive));
+    UcConfig M;
+    TestTrue(FString::Printf(TEXT("mixed-case pack read (%s)"), *Error),
+             UCSimCorpus::ConfigOfCase(FString::Printf(TEXT("{%s,\"pack\":\"%s\"}"), *Body, *Mixed), M, Error));
+    TestTrue(TEXT("mixed case: the same digest"), FMemory::Memcmp(M.pack_digest, World.pack_digest, 32) == 0);
+    for (const TCHAR* Bad : {TEXT("\"\""), TEXT("\"zz\""), TEXT("\"0123\""), TEXT("7"), TEXT("2e63")})
+    {
+        Error.Reset();
+        const FString Json = FString::Printf(TEXT("{%s,\"pack\":%s}"), *Body, Bad);
+        TestFalse(FString::Printf(TEXT("pack %s refused"), Bad), UCSimCorpus::ConfigOfCase(Json, C, Error));
+        TestTrue(FString::Printf(TEXT("the error names the case and its pack (%s)"), *Error), Error.Contains(TEXT("case=probe")) && Error.Contains(TEXT("pack")));
+    }
+    // Code review r10: the key is spelled exactly, as Rust's Case (deny_unknown_fields) requires: "Pack" with the world
+    // toy's digest is an unknown field, never the world toy.
+    Error.Reset();
+    const FString Capital = FString::Printf(TEXT("{%s,\"Pack\":\"%s\"}"), *Body, *UCSim::Hex(World.pack_digest));
+    TestFalse(TEXT("\"Pack\" refused"), UCSimCorpus::ConfigOfCase(Capital, C, Error));
+    TestTrue(FString::Printf(TEXT("the error names the field (%s)"), *Error), Error.Contains(TEXT("unknown field 'Pack'"), ESearchCase::CaseSensitive));
+    // Code review r11: a repeated pack (null, then the world's) is refused, never the last value.
+    Error.Reset();
+    const FString Twice = FString::Printf(TEXT("{%s,\"pack\":null,\"pack\":\"%s\"}"), *Body, *UCSim::Hex(World.pack_digest));
+    TestFalse(TEXT("a repeated pack refused"), UCSimCorpus::ConfigOfCase(Twice, C, Error));
+    TestTrue(FString::Printf(TEXT("the error names the duplicate (%s)"), *Error), Error.Contains(TEXT("duplicate field 'pack'"), ESearchCase::CaseSensitive));
+    return true;
+}
+
+/** Code review r11: the case reader's contract shared with the Rust runner. `case-parsing.json` (generated by
+ *  uc-conformance's case_parsing test from serde's reading and the Rust replay) lists case texts with Rust's verdict;
+ *  each is read and replayed here, and the verdicts must agree. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimCaseParsingTest, "UnrealCitizen.Sim.CaseParsing", Flags)
+bool FUCSimCaseParsingTest::RunTest(const FString&)
+{
+    const int32 Before = UCSim::LiveSessions();
+    FString Text;
+    const FString Path = UCSimCorpus::DefaultDir() / TEXT("case-parsing.json");
+    if (!TestTrue(FString::Printf(TEXT("read %s"), *Path), FFileHelper::LoadFileToString(Text, *Path))) return false;
+    TArray<TSharedPtr<FJsonValue>> Entries;
+    if (!TestTrue(TEXT("the contract is a JSON array"), FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Entries))) return false;
+    int32 Accepted = 0;
+    for (const TSharedPtr<FJsonValue>& V : Entries)
+    {
+        const TSharedPtr<FJsonObject> E = V->AsObject();
+        const FString Why = E->GetStringField(TEXT("why"));
+        const bool bAccept = E->GetBoolField(TEXT("accept"));
+        FString Error;
+        const bool bGot = UCSimCorpus::ReplayCaseJson(E->GetStringField(TEXT("input")), Error);
+        TestEqual(FString::Printf(TEXT("%s (%s)"), *Why, *Error), bGot, bAccept);
+        Accepted += bGot;
+    }
+    TestTrue(TEXT("the contract has inputs"), Entries.Num() > 60);
+    AddInfo(FString::Printf(TEXT("UCSIM_CASE_PARSING inputs=%d accepted=%d"), Entries.Num(), Accepted));
+    TestEqual(TEXT("sessions released"), UCSim::LiveSessions(), Before);
+    return true;
+}
+
+/** WP-F5 §2.6: on the world toy, the published frames (the JSON the /sim snapshot carries) show the spinning body's
+ *  quaternion words change between consecutive ticks, and the city's stay its stored words. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimSpinPublicationTest, "UnrealCitizen.Sim.SpinPublication", Flags)
+bool FUCSimSpinPublicationTest::RunTest(const FString&)
+{
+    UcConfig Config;
+    FString Error;
+    if (!TestTrue(FString::Printf(TEXT("the world toy's config (%s)"), *Error), UCSimCorpus::WorldToyConfig(UCSimCorpus::DefaultDir(), Config, Error))) return false;
+    uint32 Code = 0;
+    TUniquePtr<FUCSimSession> S = FUCSimSession::Create(Config, Code);
+    if (!TestNotNull(FString::Printf(TEXT("uc_create (%s)"), UCSim::CodeName(Code)), S.Get())) return false;
+    // Frame 3 is the spinning body, 4 the city on its pole (uc-pack's body fixture: world frame k is content frame k + 1).
+    auto Words = [](const TArray<TSharedPtr<FJsonValue>>& Frames, int32 Id) {
+        TArray<int32> Out;
+        for (const TSharedPtr<FJsonValue>& V : Frames)
+            if (const TSharedPtr<FJsonObject> F = V->AsObject(); F && int32(F->GetNumberField(TEXT("frame"))) == Id)
+                for (const TSharedPtr<FJsonValue>& W : F->GetArrayField(TEXT("orientation"))) Out.Add(int32(W->AsNumber()));
+        return Out;
+    };
+    TArray<TArray<int32>> Body;
+    for (int32 Tick = 0; Tick <= 3; ++Tick)
+    {
+        if (Tick > 0) TestEqual(TEXT("step"), S->Step(1), uint32(UC_OK));
+        FUCSimPublication P;
+        TestEqual(TEXT("read"), S->Read(UCSim::FreshCursor(), P), uint32(UC_OK));
+        TestEqual(TEXT("tick"), P.Header.tick, uint64(Tick));
+        const TArray<TSharedPtr<FJsonValue>> Frames = UCSim::FramesJson(P.Frames);
+        Body.Add(Words(Frames, 3));
+        TestEqual(TEXT("the city keeps its stored words"), Words(Frames, 4), TArray<int32>({0, 0, 0, 1 << 30}));
+        AddInfo(FString::Printf(TEXT("tick %d frame 3 orientation [%s]"), Tick, *FString::JoinBy(Body.Last(), TEXT(","), [](int32 W) { return FString::FromInt(W); })));
+    }
+    TestEqual(TEXT("q(0) is the epoch"), Body[0], TArray<int32>({0, 0, 0, 1 << 30}));
+    for (int32 I = 1; I < Body.Num(); ++I) TestTrue(FString::Printf(TEXT("the body turns between ticks %d and %d"), I - 1, I), Body[I].Num() == 4 && Body[I] != Body[I - 1]);
+    return true;
+}
+
+/** WP-F5 code review r3: a frame's u64 epoch reaches the /sim snapshot as decimal text, so adjacent epochs above 2^53
+ *  (which a double merges) stay distinct. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimFramesJsonTest, "UnrealCitizen.Sim.FramesJson", Flags)
+bool FUCSimFramesJsonTest::RunTest(const FString&)
+{
+    TArray<UcFrame> Frames;
+    for (const uint64 Epoch : {uint64(1) << 53, (uint64(1) << 53) + 1, ~uint64(0)})
+    {
+        UcFrame& F = Frames.AddZeroed_GetRef();
+        F.frame = 7;
+        F.parent = 3;
+        F.epoch = Epoch;
+        F.orientation[3] = 1 << 30;
+    }
+    const TArray<TSharedPtr<FJsonValue>> J = UCSim::FramesJson(Frames);
+    auto Epoch = [&](int32 I) { return J[I]->AsObject()->GetStringField(TEXT("epoch")); };
+    TestEqual(TEXT("2^53"), Epoch(0), FString(TEXT("9007199254740992")));
+    TestEqual(TEXT("2^53 + 1"), Epoch(1), FString(TEXT("9007199254740993")));
+    TestEqual(TEXT("u64::MAX"), Epoch(2), FString(TEXT("18446744073709551615")));
+    TestNotEqual(TEXT("adjacent epochs stay distinct"), Epoch(0), Epoch(1));
+    TestEqual(TEXT("frame id"), int32(J[0]->AsObject()->GetNumberField(TEXT("frame"))), 7);
     return true;
 }
 

@@ -69,8 +69,8 @@ fn the_id_is_the_body_paths_canonical_form() {
     // Two terrain sections for one body cannot share a bundle (one id per body).
     let two = Bundle {
         sections: vec![
-            Section { id: path_id(&hurston()), body: Body::Terrain(terrain(hurston())) },
-            Section { id: path_id(&hurston()), body: Body::Terrain(terrain(hurston())) },
+            Section::new(path_id(&hurston()), Body::Terrain(terrain(hurston()))),
+            Section::new(path_id(&hurston()), Body::Terrain(terrain(hurston()))),
         ],
     };
     assert!(two.encode().is_err());

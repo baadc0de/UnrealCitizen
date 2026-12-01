@@ -13,6 +13,7 @@ mod abi_tests;
 pub mod arbitration;
 mod compare;
 pub mod contact;
+pub mod environment;
 pub mod gate;
 pub mod scripts;
 pub mod terrain;
@@ -43,9 +44,41 @@ impl<'de> Deserialize<'de> for Id {
     }
 }
 
-/// One explicit command of the log.
+/// serde's derived reading also takes a struct as a positional array (`["probe", 1, null, null, []]`); the corpus logs
+/// are read as objects only, as the game's reader reads them (code review r12). The derive is `remote = "Self"`, so its
+/// reading and writing are inherent functions; the trait impls here read through `deserialize_map` (an array is
+/// refused before the derive sees it) and write unchanged. `deny_unknown_fields` and the duplicate-field check stay
+/// the derive's.
+macro_rules! object_only {
+    ($t:ident, $what:literal) => {
+        impl<'de> Deserialize<'de> for $t {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct Object;
+                impl<'de> serde::de::Visitor<'de> for Object {
+                    type Value = $t;
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str($what)
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<$t, A::Error> {
+                        $t::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    }
+                }
+                d.deserialize_map(Object)
+            }
+        }
+        impl Serialize for $t {
+            fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                $t::serialize(self, s)
+            }
+        }
+    };
+}
+object_only!(Command, "a command object");
+object_only!(Case, "a case object");
+
+/// One explicit command of the log: a JSON object only (see [`object_only!`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Command {
     pub admit_after: u64,
     pub kind: u32,
@@ -100,14 +133,31 @@ impl Command {
     }
 }
 
+/// One case of the log: a JSON object only (see [`object_only!`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct Case {
     pub name: String,
     pub ticks: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_after: Option<u32>,
+    /// The built-in content the case runs on, by its pack digest (hex): absent for the toy, the world toy's for the
+    /// environment cases (WP-F5). A runner sets its session config's `pack_digest` to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
     pub commands: Vec<Command>,
+}
+impl Case {
+    /// The pack digest the case's session is created with: the toy's when `pack` is absent; a present `pack` must be
+    /// 64 hex digits, else the case's parse error (code review r6: an empty one is not the toy).
+    pub fn pack_digest(&self) -> Result<[u8; 32], String> {
+        match &self.pack {
+            None => Ok(ucsim::toy::digest()),
+            Some(hex) => blake3::Hash::from_hex(hex)
+                .map(|h| *h.as_bytes())
+                .map_err(|e| format!("case {}: pack {hex:?} is not a 64-hex-digit digest ({e})", self.name)),
+        }
+    }
 }
 
 /// The resolved log, as checked in.
@@ -231,7 +281,8 @@ pub fn replay_substitute(case: &Case) -> Result<Vec<Tick>, String> {
 pub fn replay_model<M: uc_rules::FlightModel>(case: &Case) -> Result<Vec<Tick>, String> {
     let commands: Vec<_> = case.commands.iter().map(Command::to_abi).collect();
     let mut ticks = Vec::new();
-    ucsim::replay_log_model::<M>(
+    ucsim::replay_log_on::<M>(
+        case.pack_digest()?,
         &commands,
         case.ticks,
         case.restore_after,
@@ -369,5 +420,103 @@ mod corpus_files {
             })
             .collect();
         check_or_write(path, &format!("{{\n{}\n}}\n", cases.join(",\n")));
+    }
+}
+
+#[cfg(test)]
+mod case_parsing;
+
+#[cfg(test)]
+mod case_pack {
+    use super::*;
+
+    /// Code review r6: an absent `pack` is the toy; a present one must be a digest. An empty or malformed one is the
+    /// case's parse error, returned by the replay (never a panic, never the toy).
+    #[test]
+    fn an_absent_pack_is_the_toy_and_an_invalid_one_is_a_case_error() {
+        let base = cases().into_iter().find(|c| c.name == "thrust").unwrap();
+        assert_eq!(base.pack, None);
+        assert_eq!(base.pack_digest(), Ok(ucsim::toy::digest()));
+        let parsed: Case = serde_json::from_str(&serde_json::to_string(&base).unwrap().replacen("{", "{\"pack\":\"\",", 1))
+            .expect("an empty pack field parses as a case");
+        assert_eq!(parsed.pack.as_deref(), Some(""));
+        // Code review r10 (the Unreal runner refuses the same two): the key spelled "Pack" is an unknown field, and a
+        // number is not a pack, even one whose decimal text has 64 digits.
+        let json = serde_json::to_string(&base).unwrap();
+        let capital = json.replacen("{", &format!("{{\"Pack\":\"{}\",", hex(ucsim::toy::world_digest())), 1);
+        let e = serde_json::from_str::<Case>(&capital).unwrap_err().to_string();
+        assert!(e.contains("unknown field `Pack`"), "{e}");
+        let number = json.replacen("{", "{\"pack\":2e63,", 1);
+        assert!(serde_json::from_str::<Case>(&number).is_err());
+        for bad in ["", "zz", &"0".repeat(63), &"g".repeat(64)] {
+            let case = Case { pack: Some(bad.to_string()), ..base.clone() };
+            let e = case.pack_digest().unwrap_err();
+            assert!(e.contains("case thrust") && e.contains("pack"), "{e}");
+            assert_eq!(replay(&case).unwrap_err(), e);
+            assert_eq!(replay_substitute(&case).unwrap_err(), e);
+        }
+        let world = Case { pack: Some(hex(ucsim::toy::world_digest())), ..base };
+        assert_eq!(world.pack_digest(), Ok(ucsim::toy::world_digest()));
+        // Hex digits in either case name the same bytes (code review r7; the Unreal runner reads the same mixed-case text).
+        let mixed: String =
+            hex(ucsim::toy::world_digest()).chars().enumerate().map(|(i, c)| if i % 2 == 0 { c.to_ascii_uppercase() } else { c }).collect();
+        assert_ne!(mixed, hex(ucsim::toy::world_digest()));
+        let world = Case { pack: Some(mixed), ..world };
+        assert_eq!(world.pack_digest(), Ok(ucsim::toy::world_digest()));
+        assert_eq!(replay(&world).unwrap().len(), world.ticks as usize);
+    }
+}
+
+#[cfg(test)]
+mod crossing_witnesses {
+    use super::*;
+
+    /// Entity `id`'s (frame, membership epoch) at each tick of the `crossing` case.
+    fn timeline(rows: &[Tick], id: u64) -> Vec<(u32, u64)> {
+        rows.iter()
+            .map(|r| r.entities.iter().find(|e| e.entity.0 == id).map_or((0, 0), |e| (e.frame, e.membership.0)))
+            .collect()
+    }
+
+    /// WP-F5 §8 (code review r3): the checked-in `crossing` witnesses record the tangent pass's single exit (tick 23)
+    /// and the ±0.5 m oscillation's absence of any crossing, with the same epochs under both models.
+    #[test]
+    fn the_crossing_case_records_the_tangent_and_the_oscillation() {
+        for golden in [expected(), expected_substitute()] {
+            let rows = &golden["crossing"];
+            assert_eq!(rows.len(), 30);
+            let tangent: Vec<_> = (1..=30).map(|t| if t < 23 { (3, 1) } else { (2, 2) }).collect();
+            assert_eq!(timeline(rows, 5), tangent);
+            assert_eq!(timeline(rows, 6), vec![(3, 1); 30]);
+            // The radial entity's single exit at r + 1.5 m (tick 5), as before.
+            assert_eq!(timeline(rows, 1)[3..6], [(3, 1), (2, 2), (2, 2)]);
+        }
+    }
+
+    /// WP-F5 §8 (code review r5): `body-spin`'s ship flies across its reframes. Under both models it leaves the city
+    /// for the star at tick 5, stage 6 brings it into the body at q(5), and it returns to the city at tick 8; its motion
+    /// differs between the models from the reframe on, so the case is flight-dependent.
+    #[test]
+    fn the_body_spin_ship_steps_its_flight_model_across_the_reframes() {
+        let (reference, substitute) = (expected(), expected_substitute());
+        let (a, b) = (&reference["body-spin"], &substitute["body-spin"]);
+        for rows in [a, b] {
+            let frames: Vec<u32> = timeline(rows, 4).iter().map(|&(f, _)| f).collect();
+            assert_eq!(frames[..9], [4, 4, 4, 4, 3, 3, 3, 4, 4]);
+            let epochs: Vec<u64> = timeline(rows, 4).iter().map(|&(_, m)| m).collect();
+            assert_eq!(epochs[..9], [1, 1, 1, 1, 3, 3, 3, 4, 4], "two reframes and one entry");
+        }
+        let motion = |rows: &[Tick], t: usize| {
+            let e = rows[t].entities.iter().find(|e| e.entity.0 == 4).unwrap();
+            (e.s_um3600, e.vel_v, e.orientation, e.ang_w)
+        };
+        // Before the reframe the two models agree on this straight demand; from the reframe on (rotated into the body
+        // frame, then the city's) they differ every tick.
+        for t in 0..4 {
+            assert_eq!(motion(a, t), motion(b, t), "tick {}", t + 1);
+        }
+        for t in 4..30 {
+            assert_ne!(motion(a, t), motion(b, t), "tick {}", t + 1);
+        }
     }
 }

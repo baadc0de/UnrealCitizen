@@ -42,7 +42,7 @@ fn world_at(lat: f64, lon: f64) -> World {
     pad.orientation = quat([-0.1, 0.7, 0.05, 0.6]);
     pad.kind = FrameKind::Interior;
     w.frames.push(pad);
-    w.validate().unwrap();
+    w.validate(uc_pack::Kind::World.schema()).unwrap();
     w
 }
 /// A 96 × 48 terrain on the planet, Hurston's height values, deterministic samples.
@@ -65,9 +65,9 @@ fn terrain(w: &World) -> uc_pack::Terrain {
 }
 fn bundle(w: World, with_terrain: bool) -> Bundle {
     let t = terrain(&w);
-    let mut sections = vec![Section { id: "route".into(), body: SectionBody::World(w) }];
+    let mut sections = vec![Section::new("route", SectionBody::World(w))];
     if with_terrain {
-        sections.push(Section { id: path_id(&t.body), body: SectionBody::Terrain(t) });
+        sections.push(Section::new(path_id(&t.body), SectionBody::Terrain(t)));
     }
     Bundle { sections }
 }
@@ -297,8 +297,8 @@ fn a_bundle_with_only_a_vehicle_section_changed_gives_the_same_glb() {
     let vehicle: Pack = fixture("vehicle.json");
     let mut changed = vehicle.clone();
     assert!(changed.objects.pop().is_some());
-    a.sections.push(Section { id: "ship".into(), body: SectionBody::Vehicle(vehicle) });
-    b.sections.push(Section { id: "ship".into(), body: SectionBody::Vehicle(changed) });
+    a.sections.push(Section::new("ship", SectionBody::Vehicle(vehicle)));
+    b.sections.push(Section::new("ship", SectionBody::Vehicle(changed)));
     assert_ne!(a.encode().unwrap(), b.encode().unwrap());
     assert_eq!(glb(&patch(&a, &city(), 6).unwrap()).unwrap(), glb(&patch(&b, &city(), 6).unwrap()).unwrap());
     // And the encoded bundle decodes to the same mesh.

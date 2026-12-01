@@ -19,10 +19,11 @@ class UStaticMeshComponent;
 class UMaterialInterface;
 
 struct FUCWalkSpikeRun;
+class FJsonObject;
 namespace UCWalkSpike
 {
 /** The summary of the last finished run (null before one finished). */
-TSharedPtr<class FJsonObject> LastResult();
+TSharedPtr<FJsonObject> LastResult();
 /** uc.WalkSpike.Enable: the spike's commands and routes refuse unless it is 1 (-UCWalkSpike sets it). */
 bool IsEnabled();
 /** Starts a run (the fixture is spawned for it); false with Error when the spike is off or a run is already going. */

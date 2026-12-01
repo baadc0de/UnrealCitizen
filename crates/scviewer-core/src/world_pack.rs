@@ -273,10 +273,7 @@ fn scaled3(text: &str, factor: i64) -> Result<[i64; 3]> {
     seam(placement::scaled3(text, factor))
 }
 fn f32_raw(v: &J, what: &str) -> Result<Raw> {
-    let x = v.as_f64().with_context(|| format!("{what}: not a number"))?;
-    let f = x as f32;
-    ensure!(f.is_finite() && f64::from(f) == x, "{what}: {x} is not a DataCore f32");
-    Ok(Raw::F32 { bits: f.to_bits() })
+    uc_world_walk::atmosphere::datacore_f32(v, what)
 }
 fn raw_text(v: &RawValue) -> Result<Raw> {
     Raw::parse_decimal(v.get())
@@ -540,27 +537,31 @@ impl Extractor<'_> {
             provenance: Provenance::Declared,
             note: phase_note,
         };
+        // WP-F5 §3.2: the client's body law combines the terrain radius, the decay altitude and AtmoHeight × 1,000 as
+        // metres and returns fGravity as an acceleration, which settles these units.
+        let law = format!(
+            "{CLIENT} sub_142713e00, sub_14667f2f0, sub_14665de20, class_148c4ab80__vf5 (the body gravity law, WP-F5 §3.2)"
+        );
         let gravity_note = self.notes.add(format!(
-            "{}: declared m/s² (unit inferred by N7; the client labels the field gravity, {CLIENT} sub_140639170)",
+            "{}: m/s², sourced: the client's body gravity law returns it as an acceleration ({law})",
             ale_note("tSphere.physProperties.fGravity")
         ));
         let surface_gravity = Interpreted::new(
             Field::SurfaceGravity,
             raw_text(&phys.gravity)?,
             Model::MetresPerSecondSquared,
-            Provenance::Declared,
+            Provenance::Sourced,
             gravity_note,
         )?;
         let decay_note = self.notes.add(format!(
-            "{}: declared metres; gravity is constant up to this altitude, then decays (Gravity Decay Start, {CLIENT} \
-             sub_140639170); the decay law is F5's",
+            "{}: metres, sourced: full gravity to R + this altitude, then the squared falloff to R_out ({law})",
             ale_note("tSphere.physProperties.fGravityDecayAltitude")
         ));
         let gravity_decay_altitude = Interpreted::new(
             Field::GravityDecayAltitude,
             raw_text(&phys.decay)?,
             Model::Metres,
-            Provenance::Declared,
+            Provenance::Sourced,
             decay_note,
         )?;
         let terrain_radius_um = raw_text(&general.sphere.radius)?.scaled(1_000_000).context("terrain radius out of range")?;
@@ -575,24 +576,24 @@ impl Extractor<'_> {
         let state = self.src.record(template)?;
         let state_name = self.record_name(&state);
         let pressure_note = self.notes.add(format!(
-            "{state_name} state.pressure (f32): declared Atmospheres (101,325 Pa); room states use 1.0 for habitable, \
-             ruling out Pa and kPa; bar is 1.3 % away and the data cannot tell them apart; the client registers the \
-             field without a unit ({CLIENT} sub_141defd00)"
+            "{state_name} state.pressure (f32): Atmospheres (101,325 Pa), sourced: the client converts the template's \
+             pressure as atmospheres ({CLIENT} sub_143e71390; WP-F5 §4.2)"
         ));
-        let surface_pressure = Interpreted::new(
-            Field::SurfacePressure,
-            f32_raw(&state["state"]["pressure"], "pressure")?,
-            Model::Atmospheres,
-            Provenance::Declared,
-            pressure_note,
-        )?;
+        let temperature_note = self.notes.add(format!(
+            "{state_name} state.temperature (f32): Kelvin, sourced: the client's density divides by it as the base \
+             temperature ({CLIENT} sub_143e71390; WP-F5 §4.2)"
+        ));
+        let (falloff_raw, falloff_source) = pressure_falloff(self.src, &pivot, &format!("{st}/pivot.entxml"))?;
+        let falloff_note = self.notes.add(format!(
+            "{falloff_source}: the value is DataCore's; that the client's pressure factor reads this field is inferred \
+             from its offset in the planet's parameters ({CLIENT} sub_142674580, class_1483bd990__vf254), declared \
+             (WP-F5 §4.2–4.3)"
+        ));
         let mut atmosphere = Vec::new();
-        for field in ["temperature", "humidity"] {
-            atmosphere.push(Recorded {
-                path: format!("{state_name} state.{field}"),
-                raw: f32_raw(&state["state"][field], field)?,
-            });
-        }
+        atmosphere.push(Recorded {
+            path: format!("{state_name} state.humidity"),
+            raw: f32_raw(&state["state"]["humidity"], "humidity")?,
+        });
         let composition_id = attr(
             child(container, "atmosphericComposition").context("atmosphere without composition")?,
             "compositionRecord",
@@ -609,8 +610,24 @@ impl Extractor<'_> {
             });
         }
         let atmo = &a.data.atmo;
+        let height_note = self.notes.add(format!(
+            "{ale_path} data.atmoParams.General.AtmoHeight: kilometres, sourced: R_out = R + 1,000 · AtmoHeight m ends \
+             the client's gravity ({CLIENT} sub_142713e00) and its pressure profile's top ({CLIENT} sub_142674580)"
+        ));
+        // The four schema-2 fields, by the shared archive-free extraction (uc-world-walk; code review r6). The notes are
+        // added above in the order the table had them before.
+        let fields = uc_world_walk::atmosphere::atmosphere_fields(
+            &state,
+            atmo.general.height.get(),
+            falloff_raw,
+            uc_world_walk::atmosphere::AtmosphereNotes {
+                pressure: pressure_note,
+                temperature: temperature_note,
+                falloff: falloff_note,
+                height: height_note,
+            },
+        )?;
         for (path, v) in [
-            ("data.atmoParams.General.AtmoHeight", &atmo.general.height),
             ("data.atmoParams.Rayleigh.HeightScale", &atmo.rayleigh.height_scale),
             ("data.atmoParams.Mie.HeightScale", &atmo.mie.height_scale),
         ] {
@@ -639,15 +656,27 @@ impl Extractor<'_> {
                 terrain_radius_um,
                 surface_gravity,
                 gravity_decay_altitude,
-                surface_pressure,
+                surface_pressure: fields.surface_pressure,
                 atmosphere,
                 spin_axis,
                 rotation_period,
                 rotation_phase_at_epoch,
+                atmosphere_height: Some(fields.atmosphere_height),
+                base_temperature: Some(fields.base_temperature),
+                pressure_linear_falloff: Some(fields.pressure_linear_falloff),
             },
             grid,
         ))
     }
+}
+
+/// A body's `ProceduralEntityParams.Atmosphere.PressureLinearFalloffInterpolation` (WP-F5 §4.3) as a raw `F32`, and
+/// where it came from: the pivot's own component override when it sets the field (its `.entxml` path and component),
+/// else the pivot's entity class, found through the pivot's own `EntityClassGUID`.
+pub(crate) fn pressure_falloff(src: &dyn Source, pivot: &Element, what: &str) -> Result<(Raw, String)> {
+    // The selection itself is uc-world-walk's (code review r6), so both targets' witness runs it; the archive reads here.
+    let f = uc_world_walk::atmosphere::pressure_falloff(pivot, what, &|class| src.record(class))?;
+    Ok((f.raw, f.described))
 }
 
 /// The session's archive as the walk reads it (manifests and SOC chunk texts), for other archive-reading checks
@@ -661,9 +690,9 @@ pub fn export_world(session: &Session, route: &Route, terrain: bool) -> Result<u
     let src = Archive { session, last: RefCell::new(None) };
     let world = extract(&src, route)?;
     let terrains = if terrain { extract_terrain(&src, route, &world)? } else { vec![] };
-    let mut sections = vec![uc_pack::Section { id: route.name.clone(), body: uc_pack::Body::World(world) }];
+    let mut sections = vec![uc_pack::Section::new(route.name.clone(), uc_pack::Body::World(world))];
     sections.extend(
-        terrains.into_iter().map(|t| uc_pack::Section { id: path_id(&t.body), body: uc_pack::Body::Terrain(t) }),
+        terrains.into_iter().map(|t| uc_pack::Section::new(path_id(&t.body), uc_pack::Body::Terrain(t))),
     );
     Ok(uc_pack::Bundle { sections })
 }

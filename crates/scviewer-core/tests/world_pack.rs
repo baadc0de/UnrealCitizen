@@ -151,11 +151,26 @@ fn live_phase1_world() {
     assert_eq!(b.terrain_radius_um, 1_000_000_000_000);
     assert_eq!((b.rotation_period.si, b.rotation_period.provenance), (8_928_000, Sourced));
     assert_eq!((b.rotation_phase_at_epoch.si, b.rotation_phase_at_epoch.provenance), (0, Declared));
-    assert_eq!((b.surface_pressure.si, b.surface_pressure.provenance), (91_192, Declared));
-    assert_eq!((b.surface_gravity.si, b.surface_gravity.provenance), (-9_810_000, Declared));
-    assert_eq!((b.gravity_decay_altitude.si, b.gravity_decay_altitude.provenance), (10_000_000_000, Declared));
+    // WP-F5 §3.2 and §4.2: the client's laws settle these units, so their provenance is Sourced.
+    assert_eq!((b.surface_pressure.si, b.surface_pressure.provenance), (91_192, Sourced));
+    assert_eq!((b.surface_gravity.si, b.surface_gravity.provenance), (-9_810_000, Sourced));
+    assert_eq!((b.gravity_decay_altitude.si, b.gravity_decay_altitude.provenance), (10_000_000_000, Sourced));
+    for v in [&b.surface_pressure, &b.surface_gravity, &b.gravity_decay_altitude] {
+        assert!(w.notes[v.note as usize].contains("sourced"), "{}", w.notes[v.note as usize]);
+    }
     assert_eq!(b.spin_axis, [0, 0, 1_000_000]);
-    assert_eq!(b.atmosphere.len(), 2 + 5 + 3);
+    // World schema 2 (WP-F5 §4.3): AtmoHeight "80.0" km (its text kept), the state template's 323.15 K, and t from the class.
+    let height = b.atmosphere_height.unwrap();
+    assert_eq!((height.si, height.raw, height.provenance), (80_000_000_000, Some(uc_pack::world::Raw::Decimal { digits: 800, scale: 1 }), Sourced));
+    let t_base = b.base_temperature.unwrap();
+    assert_eq!((t_base.si, t_base.raw, t_base.provenance), (323_150, Some(uc_pack::world::Raw::F32 { bits: 323.15f32.to_bits() }), Sourced));
+    let t = b.pressure_linear_falloff.unwrap();
+    assert_eq!((t.si, t.raw), (0, Some(uc_pack::world::Raw::F32 { bits: 0 })));
+    let source = &w.notes[t.note as usize];
+    assert!(source.starts_with("EntityClassDefinition.ProceduralEntity (091a3431-4336-4724-b520-ea422ddb3382)"), "{source}");
+    println!("WP-F5 PressureLinearFalloffInterpolation = {} ppm from: {source}", t.si);
+    // Humidity, five gases and the two optical heights stay recorded.
+    assert_eq!(b.atmosphere.len(), 1 + 5 + 2);
 
     // ---- Destinations (M4 / investigation §8) ----
     let dest = |guid: &str| w.destinations.iter().find(|d| d.record_guid == guid).unwrap();

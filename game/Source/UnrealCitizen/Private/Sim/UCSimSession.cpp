@@ -1,5 +1,7 @@
 // WP-N1b: FUCSimSession and the ABI helpers (UCSimSession.h).
 #include "Sim/UCSimSession.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/FileHelper.h"
@@ -24,13 +26,7 @@ struct FApiTable
     uint32 Code = UC_INVALID;
     FApiTable()
     {
-        Code = uc_get_api(UC_ABI_VERSION, sizeof(UcApi), &Table);
-        // Every slot this game calls must have been copied (the table's prefix is negotiated).
-        if (Code == UC_OK && (Table.version != UC_ABI_VERSION || Table.size < sizeof(UcApi))) Code = UC_INCOMPATIBLE;
-        if (Code == UC_OK && !(Table.capabilities & UC_CAP_SCHEDULE)) Code = UC_INCOMPATIBLE;
-        if (Code == UC_OK && (Table.capabilities & (UC_CAP_REGISTRY | UC_CAP_TOMBSTONES)) != (UC_CAP_REGISTRY | UC_CAP_TOMBSTONES)) Code = UC_INCOMPATIBLE;
-        // WP-F4: the v3.2 publication (motions, actuations), pilot and demand, created orientations.
-        if (Code == UC_OK && !(Table.capabilities & UC_CAP_FLIGHT)) Code = UC_INCOMPATIBLE;
+        Code = UCSim::CheckApi(uc_get_api(UC_ABI_VERSION, sizeof(UcApi), &Table), Table);
         UE_LOG(LogUCSim, Log, TEXT("UCSIM_API code=%s version=%u size=%u capabilities=0x%llx build=%s"), UCSim::CodeName(Code), Table.version,
                Table.size, (unsigned long long)Table.capabilities, *UCSim::BuildIdentity());
     }
@@ -68,6 +64,18 @@ uint32 RetryFor(double Seconds, int32& Busy, TFunctionRef<uint32()> Call)
 
 namespace UCSim
 {
+uint32 CheckApi(uint32 Code, const UcApi& Table)
+{
+    // Every slot this game calls must have been copied (the table's prefix is negotiated).
+    if (Code == UC_OK && (Table.version != UC_ABI_VERSION || Table.size < sizeof(UcApi))) Code = UC_INCOMPATIBLE;
+    if (Code == UC_OK && !(Table.capabilities & UC_CAP_SCHEDULE)) Code = UC_INCOMPATIBLE;
+    if (Code == UC_OK && (Table.capabilities & (UC_CAP_REGISTRY | UC_CAP_TOMBSTONES)) != (UC_CAP_REGISTRY | UC_CAP_TOMBSTONES)) Code = UC_INCOMPATIBLE;
+    // WP-F4: the v3.2 publication (motions, actuations), pilot and demand, created orientations.
+    if (Code == UC_OK && !(Table.capabilities & UC_CAP_FLIGHT)) Code = UC_INCOMPATIBLE;
+    // WP-F5: the body frame, gravity and the rotating-link rule (an F4 library would deny reframes F5 admits).
+    if (Code == UC_OK && !(Table.capabilities & UC_CAP_ENVIRONMENT)) Code = UC_INCOMPATIBLE;
+    return Code;
+}
 const UcApi* Api() { return Table().Code == UC_OK ? &Table().Table : nullptr; }
 uint32 ApiCode() { return Table().Code; }
 
@@ -218,6 +226,24 @@ bool ParseId(const FString& Text, uint64& Out)
     }
     Out = V;
     return true;
+}
+
+TArray<TSharedPtr<FJsonValue>> FramesJson(TConstArrayView<UcFrame> Frames)
+{
+    TArray<TSharedPtr<FJsonValue>> Out;
+    for (const UcFrame& F : Frames)
+    {
+        TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+        J->SetNumberField(TEXT("frame"), F.frame);
+        J->SetNumberField(TEXT("parent"), F.parent);
+        J->SetNumberField(TEXT("kind"), F.kind);
+        J->SetStringField(TEXT("epoch"), IdString(F.epoch)); // a u64: decimal text, never a double (review r3)
+        TArray<TSharedPtr<FJsonValue>> Q;
+        for (const int32 W : F.orientation) Q.Add(MakeShared<FJsonValueNumber>(W));
+        J->SetArrayField(TEXT("orientation"), Q);
+        Out.Add(MakeShared<FJsonValueObject>(J));
+    }
+    return Out;
 }
 
 FString Hex(const uint8* Bytes)

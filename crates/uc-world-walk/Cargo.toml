@@ -6,5 +6,6 @@ edition = "2024"
 [dependencies]
 anyhow.workspace = true
 roxmltree = "0.21"
+serde_json.workspace = true
 uc-pack = { path = "../uc-pack" }
 uc-rules = { path = "../uc-rules" }

@@ -91,6 +91,13 @@
  */
 #define UC_CAP_FLIGHT 8192
 
+/*
+ F5: the environment (WP-F5 §2.6): content frames may turn between publications (a spinning body's
+ `UcFrame.orientation` is its orientation at the publication's tick), and stage 6 may reframe entities across a body's
+ grid (visible as their frame and membership epoch).
+ */
+#define UC_CAP_ENVIRONMENT 16384
+
 #define UC_SEAT 1
 
 #define UC_DOOR 2

@@ -53,9 +53,15 @@ The same `K` maps spin axes, marker positions, and terrain directions (§3).
   (F4's rounding). scviewer-core gains uc-rules as a normal dependency (today a dev-dependency). That makes no cycle,
 because uc-rules depends only on uc-pack. uc-pack does not depend on uc-rules, and keeps it that way.
 
-## 2. `world` schema 1 (kind 4)
+## 2. `world` schema 1 (kind 4), and schema 2 (WP-F5)
 
 A bundle holds at most one `world` section. Its id is the route file's `name` field (§4).
+
+**Schema 2** (WP-F5 §4.3, PR 1) gives each body three more `Interpreted` fields, appended to the body's wire layout:
+`atmosphere_height` (`Kilometres`), `base_temperature` (`Kelvin`) and `pressure_linear_falloff` (`Fraction`; its note
+names the pivot's override or the entity class it came from). The temperature and `AtmoHeight` leave the recorded
+fields; humidity, the composition and the optical heights stay recorded. Schema 1 still decodes, and the decoded
+section keeps its schema (`uc_pack::Section::schema`); the rules require schema 2 of a world section.
 
 - **Placement identity: a structured path, never a joined string.** A path is a list of segments
   `{name: string, occurrence: u32}`:
@@ -175,9 +181,12 @@ A bundle holds at most one `world` section. Its id is the route file's `name` fi
     |---|---|---|---|---|
     | `rotation_period` | ms, 0 ≤ si ≤ 2⁵³; `si = 0` only for a raw exactly zero (a positive raw that rounds to 0 is refused) | `HoursPerRevolution` (3,600,000), `SecondsPerRevolution` (1,000) | required, ≥ 0 | either |
     | `rotation_phase_at_epoch` | µdeg, 0 ≤ si < 360 × 10⁶ | `Degrees` (10⁶) with raw; `DeclaredConstant` without | as the model says | `Declared` for `DeclaredConstant` |
-    | `surface_pressure` | Pa, ≥ 0 | `Atmospheres` (101,325), `Bar` (100,000), `Pascals` (1) | required | either |
-    | `surface_gravity` | µm/s² | `MetresPerSecondSquared` (10⁶) | required | either (N7: unit inferred, so **Declared** until verified) |
+    | `surface_pressure` | Pa, ≥ 0 | `Atmospheres` (101,325), `Bar` (100,000), `Pascals` (1) | required | either (WP-F5 §4.2: atmospheres **Sourced**, `sub_143e71390`) |
+    | `surface_gravity` | µm/s² | `MetresPerSecondSquared` (10⁶) | required | either (N7 inferred the unit; WP-F5 §3.2 makes it **Sourced** by the client's body law) |
     | `gravity_decay_altitude` | µm, ≥ 0 | `Metres` (10⁶) | required | either (as above) |
+    | `atmosphere_height` (schema 2) | µm, ≥ 0 | `Kilometres` (10⁹) | required | either (WP-F5 §4.3: ALE `atmoParams.General.AtmoHeight`, **Sourced**) |
+    | `base_temperature` (schema 2) | mK, ≥ 0 | `Kelvin` (1,000) | required | either (WP-F5 §4.3: the state template's temperature, **Sourced**) |
+    | `pressure_linear_falloff` (schema 2) | ppm, 0 ≤ si ≤ 10⁶ | `Fraction` (10⁶) | required | either (WP-F5 §4.3: the value Sourced from DataCore; that the client reads it is declared in the note) |
     | terrain `negative_offset` | ppm, 0 ≤ si ≤ 10⁶ | `Fraction` (10⁶) | required | either (N7: interpretation inferred, so **Declared**) |
     | terrain `scale_h` | µm, > 0 | `Metres` (10⁶) | required | either (as above) |
 
@@ -377,16 +386,20 @@ Each item has a procedure, run in PR 1, and a complete fallback if the procedure
        Grid and Zero, and F5 treats it like a refused reframe. Tested.
      - **The decision.** At each frame, the first matching row decides:
 
-       | # | Frame | Condition | Result |
-       |---|---|---|---|
-       | 1 | a body frame | inside its body grid's extent | **Body** (that body's gravity, whatever its grid's vector or flag) |
-       | 2 | a body frame | outside its extent | continue to the parent |
-       | 3 | any other frame with a grid | outside its extent | continue to the parent |
-       | 4 | any other frame with a grid | inside; nonzero vector | **Grid** (that vector, such as the station hangar's −9.81 Z) |
-       | 5 | any other frame with a grid | inside; zero vector, `inheritGravity` false | **Zero** |
-       | 6 | any other frame with a grid | inside; zero vector, `inheritGravity` true | continue to the parent |
-       | 7 | a frame without a grid | — | continue to the parent |
-       | 8 | past the system root | — | **Zero** |
+       *Amended by WP-F5 §3.1 (PR 1) to the client's grid rule (`StarCitizen.exe 4.10.201.48085
+       class_148c51ff8__vf121`, `class_148c4d120__vf3`): a grid's own gravity overrides its parent's; a grid that
+       inherits, or has no gravity of its own, takes its parent's, evaluated in the parent's frame and rotated in; the
+       two are never added.*
+
+       | # | Frame | Condition | Result | Provenance |
+       |---|---|---|---|---|
+       | 1 | a body frame | inside its body grid's extent **and within the body's gravity range `R_out`** (WP-F5 §3.2) | **Body** (that body's gravity, whatever its grid's vector or flag) | Declared (WP-F5) |
+       | 2 | a body frame | outside its extent, **or beyond `R_out`** | continue to the parent | Declared (WP-F5) |
+       | 3 | any other frame with a grid | outside its extent | continue to the parent | — |
+       | 4 | any other frame with a grid | inside; nonzero vector, **`inheritGravity` false** | **Grid** (that vector, such as the station hangar's −9.81 Z) | Sourced (the client's grid rule) |
+       | 5 | any other frame with a grid | inside; zero vector, **or `inheritGravity` true** | continue to the parent (**no longer Zero** for a zero, non-inheriting grid) | Sourced (the client's grid rule) |
+       | 6 | a frame without a grid | — | continue to the parent | — |
+       | 7 | past the system root | — | **Zero** | Declared |
 
      - **Containment.** It is closed: the boundary is inside.
        - **A box:** compare per axis, exactly.
@@ -398,16 +411,16 @@ Each item has a procedure, run in PR 1, and a complete fallback if the procedure
          A distant admitted point, such as 2⁸⁰ s-units out, is therefore decided by the per-axis step without
          overflow.
        - **`WholeFrame`:** always inside.
-     - **Green Glade's exterior** walks Green Glade → L1 → the star → system, which ends at zero (row 8), 1.29 million km from
+     - **Green Glade's exterior** walks Green Glade → L1 → the star → system, which ends at zero (row 7), 1.29 million km from
        Hurston.
 
      Tests:
      - a point on a sphere's boundary, one s-unit outside it, and one 2⁸⁰ s-units out; L1's authored radius
        (41,000 km) decodes, and a point one s-unit beyond it is outside;
      - a box face;
-     - a body grid with a zero inheriting vector (row 1, not row 6);
-     - a non-inheriting zero grid;
-     - an inheriting zero grid under a nonzero one;
+     - a body grid with a zero inheriting vector (row 1, not row 5), and a point inside the grid beyond `R_out` (row 2);
+     - a non-inheriting zero grid, which takes its parent's gravity (row 5, WP-F5);
+     - a nonzero, inheriting grid, which takes its parent's; a nonzero, non-inheriting one, which overrides it;
      - a rotated, translated child frame inside a body grid;
      - a nested hangar inside a station;
      - the declared vis-area approximation. A point beyond the hangar manifest's AABB (`minBounds`/`maxBounds`),
@@ -607,11 +620,11 @@ Each item has a procedure, run in PR 1, and a complete fallback if the procedure
 | Content-frame orientation | `i32` quaternion, 2⁻³⁰ (F4's); reframe error bound per §6 | declared |
 | Hurston rotation unit and epoch | per §5.1 | sourced or declared |
 | Atmospheric pressure unit | per §5.2 | sourced or declared |
-| Gravity outside grids | per §5.3 | sourced or declared |
+| Gravity outside grids | per §5.3 as WP-F5 §3.1 amends it: the client's grid rule (rows 4–5), the body rows within `R_out` (1–2) | rows 4–5 **Sourced** (`StarCitizen.exe 4.10.201.48085 class_148c51ff8__vf121`, `class_148c4d120__vf3`); rows 1–2 and 7 declared (WP-F5 §9) |
 | Lorville quantum marker | per §5.4 | sourced or declared |
 | Interior placement links | per §4, link by link | sourced, or declared plus an owner question |
 | Terrain projection and scale | N7's (§3); raw ALE values sourced | declared interpretation (inferred by N7) |
-| Body gravity and decay units | raw sourced | declared interpretation until verified (N7: inferred) |
+| Body gravity and decay units | m/s² and m (WP-F5 §3.2) | **Sourced** by the client's body law (`StarCitizen.exe 4.10.201.48085 sub_142713e00`, `sub_14667f2f0`, `sub_14665de20`, `class_148c4ab80__vf5`); WP-F5 amends it |
 | Frame kinds | `StarMapObjectType` where it maps; L1 a lagrange point by the route | sourced, or declared |
 
 ## Amendments from the investigation (PR 1)
@@ -630,8 +643,9 @@ every stated guarantee.
   exponents (`-1.110223e-16`).
   - The parser accepts an exponent and folds it into the scale. `digits` must still fit `i64` (17 significant
     digits do).
-  - `scale` may go up to 60. Since `|digits × factor| < 2⁸⁵ < 10²⁶`, a scale of 27 or more rounds to zero
-    without a wider type.
+  - `scale` may go up to 60. Since `|digits × factor| ≤ 2⁶³ · 2⁶³ = 2¹²⁶ < ½ · 10³⁹` for any `i64` factor (the
+    `Kilometres` factor of WP-F5 is 10⁹), a scale of 39 or more rounds to zero; up to 38 the division is exact in
+    `i128` (WP-F5 code review r3: the earlier bound of 27 assumed factors below 2²², and dropped 10¹⁸ × 10⁻²⁷ km = 1 µm).
   - A positive exponent that makes `digits` overflow is an error.
 - **Instanced interiors: one composed link.** The Lorville XL gateways are entities in the city's child container
   `lorville_sp_ext`. An interior frame's parent is therefore the city (or the station), and its link composes the
@@ -715,6 +729,25 @@ every stated guarantee.
   attachment offset in the helper's frame without the `K` conjugation (`metadata.rs:182-191`). Whether that is
   consistent was not checked, and F3's gate pad (Green Glade's, at the root mount) does not use that path. F7's
   clearance work must check it.
+
+## Amendments from WP-F5 PR 1
+
+- **The gravity walk** (§5.3) follows the client's grid rule: a grid's own nonzero, non-inheriting vector overrides its
+  parent's, and a grid that inherits or has a zero vector takes its parent's (rows 4–5, Sourced:
+  `StarCitizen.exe 4.10.201.48085 class_148c51ff8__vf121`, `class_148c4d120__vf3`). A zero, non-inheriting grid no
+  longer gives Zero. A body frame gives **Body** only within its gravity range `R_out` (rows 1–2, declared), beyond
+  which its parent's source applies. On the route, no outcome changes in the authored non-body grids (L1 inherits and
+  gets its parent's, as before; the hangars' own vectors override). One outcome does change: the shell of Hurston's
+  frame between `R_out` (1,080 km) and its grid's edge (2,000 km) gave **Body** under F3 and gives the parent's source
+  under F5, which is **Zero** because the star has no gravity (for example at 1,500 km; code review r7, pinned by
+  `uc-rules` `the_shell_between_r_out_and_the_grid_edge_changed_source`). `gravity_source` takes the state's tick, since
+  a spinning body's link turns (WP-F5 §2).
+- **Units settled by the client's laws** (WP-F5 §3.2, §4.2): surface gravity in m/s² and the decay altitude in m
+  (the body law), the template's pressure in atmospheres (the density law). Their notes now cite the client and their
+  provenance is Sourced.
+- **World schema 2** (§2, WP-F5 §4.3): `atmosphere_height`, `base_temperature`, `pressure_linear_falloff`; the
+  `Kilometres` and `Kelvin` models. The archive test reproduces Hurston's `80.0` km (its text kept), 323.15 K and
+  `t` = 0 from `EntityClassDefinition.ProceduralEntity`.
 
 ## Amendments from PR 2 (terrain)
 

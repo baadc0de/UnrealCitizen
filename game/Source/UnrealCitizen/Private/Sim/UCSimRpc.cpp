@@ -226,6 +226,8 @@ public:
         O->SetNumberField(TEXT("torn"), S->TornViews());
         O->SetNumberField(TEXT("resyncs"), S->Resyncs());
         O->SetStringField(TEXT("terminal_error"), UCSim::CodeName(S->TerminalError()));
+        // WP-F5 §2.6: frame ids and the published quaternion words (a spinning body turns between publications).
+        O->SetArrayField(TEXT("frames"), UCSim::FramesJson(S->View().Frames));
         State.SetObjectField(TEXT("sim"), O);
     }
     void Scan(UWorld* World, const FJsonObject&, TSet<FString>& Found) const override

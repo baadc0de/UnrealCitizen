@@ -145,7 +145,7 @@ divisions after checked `i128` products, in the order written.
 | 6 | Parent → body rotation of the velocity and of gravity, for the controller's decision only | stage 3 | half away | velocities ≤ 2⁶³ × 2³⁰ < 2⁹⁴ |
 | 7 | Body → parent rotation of `dv` | stage 4, only when `dv ≠ 0` | half away | as 6 |
 | 8 | Orientation integration and normalisation (`f64`, `libm`) | stage 4, only when ω ≠ 0 | half away, then canonical sign | unit-scale values only |
-| 9 | Rotated reframe: each link's rotation of position, velocity, orientation and rates (below) | once per link per reframe | half away | positions ≤ 2⁸⁵, offsets in rotating links ≤ 2⁵² |
+| 9 | Rotated reframe: each link's rotation of position, velocity, orientation and rates (below) | once per link per reframe | half away | positions ≤ 2⁸⁵; a rotating link needs `max |Ωᵢ| · max |dᵢ| ≤ 2⁹²` (WP-F5 §2.4, replacing `‖d‖ ≤ 2⁵²`) |
 | 10 | Publication to `vel_mm_s`, `angular_velocity` (µdeg/s) and `sub_mm` | each publication | half away for rates; floor for `sub_mm` | |
 | 11 | Actuation fractions (ppm) | each publication | truncate | a zero limit gives 0 demanded and 0 applied |
 
@@ -251,8 +251,18 @@ within the bound above.
     half away once per component.
   - Each product stays below 2¹¹⁷, and the cross-product difference below 2¹¹⁸.
   - **Test:** a perpendicular offset of 1 m at 1 °/s contributes 0.0174533 m/s.
-- `|r|` in a rotating link must be at most 2⁵² s-units (about 1,250 km), and `|Ω|` at most 2⁴⁰ w-units. A reframe that would exceed this is denied. Ships are far smaller; F5's rotating body frames
-  stay within it at Hurston's radius.
+- **The rotating-link bound** (re-registered by WP-F5 §2.4, PR 1; it replaces F4's `‖d‖ ≤ 2⁵²`, about 1,251 km):
+  - `‖Ω‖ ≤ 2⁴⁰` w-units (unchanged, per component and in squares), checked first; a link with `Ω = 0` has no cross term
+    and no further check;
+  - then **`max |Ωᵢ| · max |dᵢ| ≤ 2⁹²`**, one exact `u128` product (equality admitted), where `d` is the offset the
+    cross term uses (`R r` going up, `r' − p` going down). That is what the cross product's arithmetic needs: each
+    `Ω_j d_k` is at most 2⁹², their difference 2⁹³, and its product with the constant below 2¹¹⁸.
+  - Every link F4 admitted stays admitted (its max-norms multiply to at most 2⁹²); on diagonals the max-norm form
+    admits up to 3 × the Euclidean product, which the arithmetic still fits. The error terms above keep F4's Euclidean
+    norms.
+  - A reframe that fails the bound is denied. **Body links** (WP-F5 §2.4) are rotating links under the same rule: a
+    spinning body frame's link is these equations with the body's `t`, `m`, `q(tick)` and fixed `Ω`, and zero
+    translation velocity.
 - The body-rate term `Q⁻¹ R_s⁻¹ Ω_s` uses the integer rotations of row 5.
 - **Tests.**
   - Large offsets up to the bound.
@@ -829,7 +839,7 @@ environments.
 - **Contact (PR 2):** clearance C = 1 mm (declared); evaluation bound Q = 2 mm; sample spacing 100 mm, at most 256
   samples, curvature target 0.05 mm; far bound D = 2²⁴ mm; at most two slide passes; hull boxes admitted up to
   ‖c‖ + 3‖h‖ ≤ 2²⁸ mm. Layers `Hull` and `Deck`; apertures at their pack's initial state until F7 and F8.
-- **Declared rules:** the boost box, carried children (no inertial terms inside a ship frame), the rotating-link offset bound (2⁵² s-units).
+- **Declared rules:** the boost box, carried children (no inertial terms inside a ship frame), the rotating-link bound (`‖Ω‖ ≤ 2⁴⁰`, and since WP-F5 `max |Ωᵢ| · max |dᵢ| ≤ 2⁹²` in place of F4's `‖d‖ ≤ 2⁵²`).
 - **Reference-model parameters:** each one cited to a record field or to an F2 §3 declared rule.
 
 ## Not in F4

@@ -175,10 +175,20 @@ impl Kind {
             Kind::Terrain => 5,
         }
     }
-    /// The schema this build writes and reads for the kind.
+    /// The schema this build **writes** for the kind (its current version). A reader checks a decoded section's own
+    /// [`Section::schema`], never this (WP-F5 §4.3).
     pub fn schema(self) -> u32 {
         match self {
-            Kind::Vehicle | Kind::Environment | Kind::Flight | Kind::World | Kind::Terrain => 1,
+            Kind::Vehicle | Kind::Environment | Kind::Flight | Kind::Terrain => 1,
+            // WP-F5 PR 1: world schema 2 adds the bodies' atmosphere height, base temperature and pressure falloff.
+            Kind::World => 2,
+        }
+    }
+    /// Every schema this build decodes for the kind: the `(kind, schema)` pairs it knows.
+    pub fn schemas(self) -> &'static [u32] {
+        match self {
+            Kind::Vehicle | Kind::Environment | Kind::Flight | Kind::Terrain => &[1],
+            Kind::World => &[1, 2],
         }
     }
     pub fn name(self) -> &'static str {
@@ -218,10 +228,13 @@ impl Body {
         }
     }
 }
-/// One section: the writer's source as its id (the entity class for a ship, the `.socpak` path for an environment).
+/// One section: the writer's source as its id (the entity class for a ship, the `.socpak` path for an environment),
+/// and its schema. A decoded section keeps the schema its wire form named (WP-F5 §4.3), so a reader that accepts two
+/// schemas of one kind never labels an old section as the new one; requirements are checked against this field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
     pub id: String,
+    pub schema: u32,
     pub body: Body,
 }
 /// The pack file: one or more sections, unique by `(kind, id)`, in the writer's order.
@@ -240,46 +253,55 @@ struct WireSection {
 struct WireBundle {
     sections: Vec<WireSection>,
 }
-fn options() -> impl Options {
+pub(crate) fn options() -> impl Options {
     bincode::DefaultOptions::new()
         .with_fixint_encoding()
         .with_little_endian()
 }
-fn exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+pub(crate) fn exact<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     Ok(options()
         .with_limit(bytes.len() as u64)
         .reject_trailing_bytes()
         .deserialize(bytes)?)
 }
 impl Section {
-    fn wire(&self) -> Result<WireSection> {
+    /// A section of `body` at its kind's current schema (the writer's).
+    pub fn new(id: impl Into<String>, body: Body) -> Self {
+        Section { id: id.into(), schema: body.kind().schema(), body }
+    }
+    /// The codec's rules for one section, shared by `encode`, `decode` and in-memory admission
+    /// ([`Bundle::check_sections`]; code review r8): a non-empty id, a schema this build knows for the kind, and the
+    /// kind's own payload rules (a contact frame's, a flight section's, a world's at its schema, a terrain's).
+    pub fn validate(&self) -> Result<()> {
         ensure!(!self.id.is_empty(), "section without id");
         let kind = self.body.kind();
+        ensure!(
+            kind.schemas().contains(&self.schema),
+            "{} section {}: schema {} is not one this build knows",
+            kind.name(),
+            self.id,
+            self.schema
+        );
+        let context = || format!("{} section {}", kind.name(), self.id);
+        match &self.body {
+            Body::Vehicle(p) | Body::Environment(p) => p.validate().with_context(context),
+            Body::Flight(f) => f.validate().with_context(context),
+            Body::World(w) => w.validate(self.schema).with_context(context),
+            Body::Terrain(t) => t.validate(&self.id).with_context(context),
+        }
+    }
+    fn wire(&self) -> Result<WireSection> {
+        self.validate()?;
+        let kind = self.body.kind();
         let payload = match &self.body {
-            Body::Vehicle(p) | Body::Environment(p) => {
-                p.validate()
-                    .with_context(|| format!("{} section {}", kind.name(), self.id))?;
-                options().serialize(p)?
-            }
-            Body::Flight(f) => {
-                f.validate()
-                    .with_context(|| format!("flight section {}", self.id))?;
-                options().serialize(f)?
-            }
-            Body::World(w) => {
-                w.validate()
-                    .with_context(|| format!("world section {}", self.id))?;
-                options().serialize(w)?
-            }
-            Body::Terrain(t) => {
-                t.validate(&self.id)
-                    .with_context(|| format!("terrain section {}", self.id))?;
-                options().serialize(t)?
-            }
+            Body::Vehicle(p) | Body::Environment(p) => options().serialize(p)?,
+            Body::Flight(f) => options().serialize(f)?,
+            Body::World(w) => w.wire(self.schema)?,
+            Body::Terrain(t) => options().serialize(t)?,
         };
         Ok(WireSection {
             kind: kind.code(),
-            schema: kind.schema(),
+            schema: self.schema,
             id: self.id.clone(),
             payload,
         })
@@ -290,19 +312,17 @@ impl Section {
             .find(|k| k.code() == w.kind)
             .with_context(|| format!("unknown section kind {} ({})", w.kind, w.id))?;
         ensure!(
-            w.schema == kind.schema(),
-            "unknown {} section schema {} ({}); this build reads schema {}",
+            kind.schemas().contains(&w.schema),
+            "unknown {} section schema {} ({}); this build reads schemas {:?}",
             kind.name(),
             w.schema,
             w.id,
-            kind.schema()
+            kind.schemas()
         );
         ensure!(!w.id.is_empty(), "section without id");
         let body = match kind {
             Kind::Vehicle | Kind::Environment => {
                 let pack: Pack = exact(&w.payload)
-                    .with_context(|| format!("{} section {}", kind.name(), w.id))?;
-                pack.validate()
                     .with_context(|| format!("{} section {}", kind.name(), w.id))?;
                 if kind == Kind::Vehicle {
                     Body::Vehicle(pack)
@@ -313,29 +333,22 @@ impl Section {
             Kind::Flight => {
                 let flight: Flight =
                     exact(&w.payload).with_context(|| format!("flight section {}", w.id))?;
-                flight
-                    .validate()
-                    .with_context(|| format!("flight section {}", w.id))?;
                 Body::Flight(flight)
             }
             Kind::World => {
-                let world: World =
-                    exact(&w.payload).with_context(|| format!("world section {}", w.id))?;
-                world
-                    .validate()
+                let world = World::from_wire(&w.payload, w.schema)
                     .with_context(|| format!("world section {}", w.id))?;
                 Body::World(world)
             }
             Kind::Terrain => {
                 let terrain: Terrain =
                     exact(&w.payload).with_context(|| format!("terrain section {}", w.id))?;
-                terrain
-                    .validate(&w.id)
-                    .with_context(|| format!("terrain section {}", w.id))?;
                 Body::Terrain(terrain)
             }
         };
-        Ok(Section { id: w.id, body })
+        let section = Section { id: w.id, schema: w.schema, body };
+        section.validate()?;
+        Ok(section)
     }
     /// BLAKE3 of the section's encoding (kind, schema, id, payload): its identity across targets.
     pub fn digest(&self) -> Result<Digest> {
@@ -345,11 +358,18 @@ impl Section {
 impl Bundle {
     pub fn single(id: impl Into<String>, body: Body) -> Self {
         Bundle {
-            sections: vec![Section {
-                id: id.into(),
-                body,
-            }],
+            sections: vec![Section::new(id, body)],
         }
+    }
+    /// The codec's section checks for a bundle built in memory (WP-F5; code review r7, r8): every section's
+    /// [`Section::validate`] (its id, a schema this build knows, its kind's payload rules); one section per
+    /// `(kind, id)`; at most one world section. `decode` and `encode` apply the same rules, so an admitted bundle is
+    /// one the wire could carry.
+    pub fn check_sections(&self) -> Result<()> {
+        for s in &self.sections {
+            s.validate()?;
+        }
+        self.validate_ids()
     }
     fn validate_ids(&self) -> Result<()> {
         ensure!(!self.sections.is_empty(), "a pack has at least one section");
@@ -449,7 +469,7 @@ impl Bundle {
             lines.push(format!(
                 "section={} schema={} id={} section_digest={} {content}",
                 kind.name(),
-                kind.schema(),
+                s.schema,
                 s.id,
                 s.digest()?
             ));
