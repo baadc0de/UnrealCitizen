@@ -4,11 +4,11 @@
 //!
 //! Reframes carry an entity's pose, velocity, orientation and rates link by link through the frame tree (WP-F4 §2
 //! "Rotating frames"): up from its frame to the common ancestor, then down to the target. Ship frames rotate with their
-//! owner; content frames are static translations.
+//! owner; content frames are static rigid transforms (WP-F3 §6), exact translations and F4's quantised rotation.
 use crate::{
     Never, Rules,
     command::{Code, Create, Fence, Incarnation, Op, Outcome},
-    content::Content,
+    content::{Content, Extent},
     encoding,
     flight::{
         self, Capabilities, Demand, Environment, FlightModel, HOLD_MAX, Kinematics, Mat, Quat, Reference,
@@ -141,8 +141,31 @@ impl Link {
     }
 }
 
+/// The gravity source at a point (WP-F3 §5.3): the source only; F5 implements the law.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GravitySource {
+    /// A body's gravity, inside its body grid (row 1).
+    Body { frame: u32, surface_um_s2: i64 },
+    /// A grid's authored vector, in that frame's coordinates (row 4).
+    Grid { frame: u32, gravity_um_s2: [i64; 3] },
+    /// No gravity: a non-inheriting zero grid (row 5) or past the system root (row 8).
+    Zero,
+    /// The walk left the admitted range at some step (F5 treats it like a refused reframe).
+    OutOfRange,
+}
+
+/// Closed containment in a grid's extent (WP-F3 §5.3): per axis first, so the sphere's squares stay within `i128`.
+fn contains(extent: Extent, p: Exact) -> bool {
+    match extent {
+        Extent::WholeFrame => true,
+        Extent::Box(lo, hi) => (0..3).all(|k| lo[k] <= p[k] && p[k] <= hi[k]),
+        Extent::Sphere(r) => p.iter().all(|c| c.abs() <= r) && p.iter().map(|c| c * c).sum::<i128>() <= r * r,
+    }
+}
+
 /// Whether an intermediate motion stays where the next link's arithmetic is defined.
 fn bounded(m: &Motion) -> bool {
+    // Inclusive bounds (WP-F3 §6): |v| ≤ 2⁶⁶ between links.
     position::in_range(m.pos)
         && m.vel.iter().all(|v| v.abs() <= VEL_WIDE)
         && m.w.iter().all(|w| w.abs() <= 4 * i128::from(flight::ANGULAR_MAX))
@@ -441,6 +464,44 @@ impl<M: FlightModel> World<M> {
                 }
             }
         })
+    }
+
+    /// Which gravity source governs a point (WP-F3 §5.3, declared): walk from `frame` up through its ancestors,
+    /// nearest first, carrying the position into each one's coordinates; at each frame the first matching row of the
+    /// decision table decides. Ship frames and frames without a grid pass the walk on.
+    pub fn gravity_source(&self, frame: u32, pos: Exact) -> GravitySource {
+        let grid = |f: u32| self.content.frames().iter().find(|c| c.id == f).and_then(|c| c.grid);
+        let mut f = frame;
+        let mut m = Motion {
+            pos,
+            vel: [0; 3],
+            q: Quat::IDENTITY,
+            w: [0; 3],
+        };
+        if !position::in_range(pos) || !self.registry.frames.contains_key(&frame) {
+            return GravitySource::OutOfRange;
+        }
+        loop {
+            if let Some(g) = grid(f) {
+                let inside = contains(g.extent, m.pos);
+                match (g.body_gravity_um_s2, inside) {
+                    (Some(surface_um_s2), true) => return GravitySource::Body { frame: f, surface_um_s2 },
+                    (None, true) if g.gravity_um_s2 != [0; 3] => {
+                        return GravitySource::Grid { frame: f, gravity_um_s2: g.gravity_um_s2 };
+                    }
+                    (None, true) if !g.inherit => return GravitySource::Zero,
+                    _ => {}
+                }
+            }
+            if f == ROOT {
+                return GravitySource::Zero;
+            }
+            let Some(next) = self.link(f).and_then(|l| l.up(m)).filter(bounded) else {
+                return GravitySource::OutOfRange;
+            };
+            m = next;
+            f = self.registry.frames[&f].parent;
+        }
     }
 
     /// An entity's motion carried from frame `from` to frame `to`, link by link through their common ancestor.
@@ -831,3 +892,7 @@ impl uc_core::ruleset::CoreCodec for Never {
         Err(CodecError("no per-entity inputs or events"))
     }
 }
+
+#[cfg(test)]
+#[path = "world_frames_tests.rs"]
+mod frames_tests;

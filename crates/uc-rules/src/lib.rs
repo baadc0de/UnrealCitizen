@@ -26,7 +26,7 @@ pub use command::{Code, Create, Fence, Incarnation, Op, Outcome};
 pub use content::{Content, ContentFrame, Requirements};
 pub use flight::{FlightModel, Reference, Substitute};
 pub use registry::{Entity, Frame, FrameKind, Holder, Kind, Registry, limits};
-pub use world::World;
+pub use world::{GravitySource, World};
 
 use flight::{ANGULAR_MAX, Environment, Kinematics, Linear};
 use uc_core::{

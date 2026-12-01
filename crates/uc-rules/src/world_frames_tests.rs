@@ -1,0 +1,362 @@
+//! WP-F3 §6–7: content frames from the world section, the rigid link algebra against independent oracles, the error
+//! bounds, per-link admission, cross-section validation and the gravity source (§5.3).
+use super::*;
+use crate::content::{ContentFrame, Requirements, bundle_frames};
+use uc_pack::{Body, Bundle, Pack, Pose, PoseKind, Section, Transform, world::World as WorldSection};
+
+fn pack(json: &str) -> Pack {
+    serde_json::from_str(json).unwrap()
+}
+fn world_section() -> WorldSection {
+    serde_json::from_str(include_str!("../../uc-pack/fixtures/world.json")).unwrap()
+}
+/// The fixture bundle: a ship asset, the station and hangar environments (the hangar with the landing area's pad),
+/// and the world section.
+fn bundle_with(w: WorldSection) -> Bundle {
+    let mut hangar = pack(include_str!("../../uc-pack/fixtures/platform.json"));
+    hangar.poses.push(Pose {
+        id: "interior/0:a1/pad-guid".into(),
+        kind: PoseKind::Pad,
+        initial: Transform { origin: [0; 3], axes: [[1_000_000, 0, 0], [0, 1_000_000, 0], [0, 0, 1_000_000]] },
+        motion: None,
+        dimensions_mm: Some([30_000, 30_000, 10_000]),
+    });
+    Bundle {
+        sections: vec![
+            Section { id: "ship".into(), body: Body::Vehicle(pack(include_str!("../../uc-pack/fixtures/vehicle.json"))) },
+            Section {
+                id: "ship".into(),
+                body: Body::Flight(serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json")).unwrap()),
+            },
+            Section { id: "env/station.socpak".into(), body: Body::Environment(pack(include_str!("../../uc-pack/fixtures/platform.json"))) },
+            Section { id: "env/hangar.socpak".into(), body: Body::Environment(hangar) },
+            Section { id: "route".into(), body: Body::World(w) },
+        ],
+    }
+}
+fn content(b: Bundle) -> Result<Arc<Content>, String> {
+    let frames = bundle_frames(&b)?;
+    Content::new(b, [7; 32], &Requirements::rules(), frames).map(Arc::new)
+}
+fn world() -> World {
+    World::new(content(bundle_with(world_section())).unwrap(), UniverseSeed([2; 32])).unwrap()
+}
+/// World frame k is content frame k + 1.
+const STATION: u32 = 5;
+const L1: u32 = 4;
+const HANGAR: u32 = 6;
+
+fn rng(seed: &mut u64) -> u64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    *seed
+}
+fn signed(seed: &mut u64, bits: u32) -> i128 {
+    let v = i128::from(rng(seed)) << 64 | i128::from(rng(seed));
+    (v >> (128 - bits)) * if rng(seed) & 1 == 0 { 1 } else { -1 }
+}
+fn still(pos: Exact, vel: [i128; 3]) -> Motion {
+    Motion { pos, vel, q: Quat::IDENTITY, w: [0; 3] }
+}
+
+#[test]
+fn frames_follow_the_world_section() {
+    let w = world();
+    let frames = w.content().frames();
+    assert_eq!(frames.len(), 6);
+    assert_eq!((frames[0].id, frames[0].parent), (1, ROOT));
+    assert_eq!((frames[4].id, frames[4].parent), (STATION, L1));
+    // Exact: µm × 3,600 s-units, beyond ±2,147 km.
+    assert_eq!(frames[2].translation(), [12_850_457_093_000_000 * 3_600, 0, 0]);
+    assert_eq!(frames[4].translation(), [-3_998_772_246_343 * 3_600, -262_923_203_070 * 3_600, -484_614_272_233 * 3_600]);
+    assert_eq!(frames[4].orientation, Quat([132_059_478, -165_480_767, -194_951_770, 1_034_452_378]));
+    // Environments resolve to their section ordinals (station 0, hangar 1).
+    assert_eq!((frames[4].environment, frames[5].environment), (Some(0), Some(1)));
+    // The registry rows carry the orientation; a bundle without a world keeps F4's frames.
+    assert!(matches!(
+        w.registry().frames[&STATION].kind,
+        FrameKind::Content { orientation, .. } if orientation == frames[4].orientation
+    ));
+    let mut plain = bundle_with(world_section());
+    plain.sections.pop();
+    let f = bundle_frames(&plain).unwrap();
+    assert_eq!(f.iter().map(|c| (c.id, c.environment)).collect::<Vec<_>>(), [(1, Some(0)), (2, Some(1))]);
+}
+
+#[test]
+fn cross_section_references_are_checked() {
+    let refuse = |w: WorldSection, why: &str| {
+        let e = content(bundle_with(w)).expect_err(why);
+        println!("{why}: {e}");
+    };
+    let mut w = world_section();
+    w.frames[4].environment = Some("env/missing.socpak".into());
+    refuse(w, "a missing environment");
+    let mut w = world_section();
+    w.frames[4].environment = Some("ship".into());
+    refuse(w, "an id of another kind");
+    let mut w = world_section();
+    w.frames[4].environment = Some("env/hangar.socpak".into());
+    refuse(w, "an environment bound twice");
+    let mut w = world_section();
+    w.landing_areas[0].frame = 4;
+    refuse(w, "a landing area whose frame binds another environment");
+    let mut w = world_section();
+    w.landing_areas[0].mount = "interior/1:a1".into();
+    w.landing_areas[0].pad = "interior/1:a1/pad-guid".into();
+    refuse(w, "the pad of another mount");
+    let mut w = world_section();
+    w.landing_areas[0].guid = "other".into();
+    w.landing_areas[0].pad = "interior/0:a1/other".into();
+    refuse(w, "a GUID with no pad");
+    // A non-canonical orientation is refused, never normalised: a negative w, a norm beyond 2⁶⁰ ± 2³⁴.
+    let mut w = world_section();
+    w.frames[4].orientation = [-132_059_478, 165_480_767, 194_951_770, -1_034_452_378];
+    refuse(w, "a non-canonical sign");
+    let mut w = world_section();
+    w.frames[4].orientation = [132_059_478, -165_480_767, -194_951_770, 1_034_552_378];
+    refuse(w, "a norm off unit");
+    // Given frames get the same check.
+    let b = bundle_with(world_section());
+    let bad = vec![ContentFrame { id: 1, orientation: Quat([0, 0, 0, 1 << 29]), ..ContentFrame::default() }];
+    assert!(Content::new(b, [7; 32], &Requirements::rules(), bad).is_err());
+}
+
+/// The quantised matrix, re-derived from the stored words with the test's own half-away division.
+fn oracle_matrix(q: Quat) -> [[i128; 3]; 3] {
+    let n = q.norm2();
+    let half = |num: i128, d: i128| {
+        let (quo, rem) = (num.div_euclid(d), num.rem_euclid(d));
+        if 2 * rem >= d { quo + 1 } else { quo }
+    };
+    q.numerators().map(|row| {
+        row.map(|v| {
+            let a = half(v.abs() * (1 << 30), n);
+            if v < 0 { -a } else { a }
+        })
+    })
+}
+fn oracle_rotate(m: &[[i128; 3]; 3], c: Exact) -> Exact {
+    std::array::from_fn(|i| {
+        let s: i128 = (0..3).map(|j| m[i][j] * c[j]).sum();
+        let (q, r) = (s.div_euclid(1 << 30), s.rem_euclid(1 << 30));
+        if 2 * r > 1 << 30 || (2 * r == 1 << 30 && s > 0) { q + 1 } else { q }
+    })
+}
+/// ⌊(N c)ᵢ ÷ q·q⌋, exactly, without a 2¹⁴⁶ product: c split at 2⁴⁰ into limbs.
+fn oracle_rotate_t(m: &[[i128; 3]; 3], c: Exact) -> Exact {
+    let t = std::array::from_fn(|i| std::array::from_fn(|j| m[j][i]));
+    oracle_rotate(&t, c)
+}
+fn exact_floor(q: Quat, c: Exact) -> Exact {
+    let n = q.norm2();
+    let num = q.numerators();
+    std::array::from_fn(|i| {
+        let (hi, lo): (Vec<i128>, Vec<i128>) = c.iter().map(|&v| (v.div_euclid(1 << 40), v.rem_euclid(1 << 40))).unzip();
+        let a: i128 = (0..3).map(|j| num[i][j] * hi[j]).sum();
+        let b: i128 = (0..3).map(|j| num[i][j] * lo[j]).sum();
+        let (aq, ar) = (a.div_euclid(n), a.rem_euclid(n));
+        aq * (1 << 40) + (ar * (1 << 40) + b).div_euclid(n)
+    })
+}
+fn eps(c: Exact) -> f64 {
+    3f64.sqrt() * 2f64.powi(-31) * c.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>().sqrt() + 0.5
+}
+
+#[test]
+fn the_rotated_link_matches_both_oracles() {
+    let w = world();
+    let q = Quat([132_059_478, -165_480_767, -194_951_770, 1_034_452_378]);
+    let t = w.content().frames()[4].translation();
+    let m = oracle_matrix(q);
+    let mut seed = 0x5eed_f3u64;
+    let mut cases: Vec<Exact> = (0..1000)
+        .map(|k| {
+            let bits = [20, 40, 60, 85][k % 4];
+            std::array::from_fn(|_| signed(&mut seed, bits))
+        })
+        .collect();
+    // The route's own offsets: a hangar 10 km out, and a point near the admitted edge.
+    cases.push([10_000_000 * 3_600_000, -2_000 * 3_600_000, 500 * 3_600_000]);
+    cases.push([(1 << 85) - 1, -(1 << 85) + 1, 1 << 84]);
+    for c in cases {
+        let vel: [i128; 3] = std::array::from_fn(|i| c[i] >> 30);
+        let Some(up) = w.carry(still(c, vel), STATION, L1) else {
+            // Only a result beyond the admitted range is refused.
+            let r = oracle_rotate(&m, c);
+            assert!(!position::in_range(std::array::from_fn(|i| r[i] + t[i])), "refused in range: {c:?}");
+            continue;
+        };
+        // Exactly the quantised matrix's result.
+        let r = oracle_rotate(&m, c);
+        assert_eq!(up.pos, std::array::from_fn(|i| r[i] + t[i]), "position {c:?}");
+        assert_eq!(up.vel, oracle_rotate(&m, vel), "velocity {vel:?}");
+        // Within ε(c) of the exact rotation.
+        let exact = exact_floor(q, c);
+        for i in 0..3 {
+            let err = (r[i] - exact[i]).abs() as f64;
+            assert!(err <= eps(c) + 1.0, "component {i}: {err} > ε {}", eps(c));
+        }
+        // Down again: within the round-trip bound.
+        let back = w.carry(up, L1, STATION).unwrap();
+        let bound = 6.0 * 2f64.powi(-31) * (eps(c) + c.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt()) + 3f64.sqrt() + 1.0;
+        for i in 0..3 {
+            assert!(((back.pos[i] - c[i]).abs() as f64) <= bound, "round trip {c:?}: {:?}", back.pos);
+        }
+        // Orientation composes; body rates are unchanged.
+        assert_eq!(up.q, q.compose(Quat::IDENTITY));
+        assert_eq!(up.w, [0; 3]);
+    }
+}
+
+#[test]
+fn repeated_round_trips_stay_within_the_closed_form() {
+    let w = world();
+    let c0: Exact = [10_000_000 * 3_600_000, 0, 0];
+    let (a, b) = (3.0 * 2f64.powi(-31), 3f64.sqrt() / 2.0);
+    let l = 10_000_000.0 * 3_600_000.0;
+    let mut m = still(c0, [0; 3]);
+    for _ in 0..100 {
+        m = w.carry(m, STATION, L1).unwrap();
+        m = w.carry(m, L1, STATION).unwrap();
+    }
+    let e200 = ((1.0 + a).powi(200) - 1.0) * (l + b / a);
+    let drift = (0..3).map(|i| ((m.pos[i] - c0[i]) as f64).powi(2)).sum::<f64>().sqrt();
+    println!("UCRULES_F3_DRIFT trips=100 drift_um={:.3} bound_um={:.3}", drift / 3600.0, e200 / 3600.0);
+    assert!(drift <= e200 && e200 / 3_600_000.0 <= 2.80);
+}
+
+#[test]
+fn a_wide_down_path_that_rotates_into_range_succeeds() {
+    // A frame 1,000 km along −x, turned 45° about Z. From the root at x = MAX, the difference exceeds the admitted
+    // range on x, but the 45° turn spreads it over x and y, each about MAX ÷ √2: admitted.
+    let mut b = bundle_with(world_section());
+    b.sections.pop();
+    let half = std::f64::consts::FRAC_PI_8;
+    let q = Quat::normalise([0.0, 0.0, half.sin(), half.cos()]).unwrap();
+    let frames = vec![ContentFrame { id: 1, translation_um: [-1_000_000_000_000, 0, 0], orientation: q, ..ContentFrame::default() }];
+    let c = Arc::new(Content::new(b, [7; 32], &Requirements::rules(), frames).unwrap());
+    let w = World::<Reference>::new(c, UniverseSeed([2; 32])).unwrap();
+    let p: Exact = [position::MAX, 0, 0];
+    let t = w.content().frames()[0].translation();
+    assert!(p[0] - t[0] > position::MAX);
+    let local = w.carry(still(p, [0; 3]), ROOT, 1).expect("the rotated result is admitted");
+    assert!(position::in_range(local.pos));
+    assert_eq!(local.pos, oracle_rotate_t(&oracle_matrix(q), [p[0] - t[0], 0, 0]));
+}
+
+#[test]
+fn every_link_is_admitted_not_only_the_destination() {
+    // Two identity-oriented siblings, each translated +1 µm from the root: from one to the other at MAX, the parent
+    // step exceeds the range although the destination would fit.
+    let mut b = bundle_with(world_section());
+    b.sections.pop();
+    let frames = vec![
+        ContentFrame { id: 1, translation_um: [1, 0, 0], ..ContentFrame::default() },
+        ContentFrame { id: 2, translation_um: [1, 0, 0], ..ContentFrame::default() },
+    ];
+    let c = Arc::new(Content::new(b, [7; 32], &Requirements::rules(), frames).unwrap());
+    let w = World::<Reference>::new(c, UniverseSeed([2; 32])).unwrap();
+    let m = still([position::MAX, 0, 0], [0; 3]);
+    assert!(w.carry(m, 1, 2).is_none(), "refused at the parent");
+    // A velocity component at exactly 2⁶⁶ is inside the inclusive bound.
+    let v = still([0; 3], [1 << 66, 0, 0]);
+    assert!(w.carry(v, 1, 2).is_some());
+    let v = still([0; 3], [(1 << 66) + 1, 0, 0]);
+    assert!(w.carry(v, 1, 2).is_none());
+}
+
+#[test]
+fn encoding_v3_round_trips_and_refuses_other_words() {
+    let w = world();
+    let bytes = w.encode();
+    let d = encoding::decode(&bytes).unwrap();
+    assert_eq!(d.registry.frames, w.registry().frames);
+    assert!(World::<Reference>::restore(w.content().clone(), w.seed(), &bytes).is_ok());
+    // Change one content frame's orientation by one quantum: the words stay valid, but the content refuses them.
+    let mut r = d.registry.clone();
+    if let FrameKind::Content { orientation, .. } = &mut r.frames.get_mut(&STATION).unwrap().kind {
+        orientation.0[3] += 1;
+    }
+    let one = encoding::encode(&r, d.entities.iter());
+    assert!(encoding::decode(&one).is_ok());
+    assert!(World::<Reference>::restore(w.content().clone(), w.seed(), &one).is_err());
+    // A root with a non-identity word, and a non-canonical content orientation, are malformed rows.
+    let tamper = |frame: u32, words: [i32; 4]| {
+        let mut r = d.registry.clone();
+        match &mut r.frames.get_mut(&frame).unwrap().kind {
+            FrameKind::Content { orientation, .. } => orientation.0 = words,
+            _ => unreachable!(),
+        }
+        encoding::encode(&r, d.entities.iter())
+    };
+    assert!(encoding::decode(&tamper(STATION, [-132_059_478, 165_480_767, 194_951_770, -1_034_452_378])).is_err());
+    assert!(encoding::decode(&tamper(STATION, [0; 4])).is_err());
+    // The root row's words sit after its translation: byte-patch them.
+    let mut root = bytes.clone();
+    let at = root
+        .windows(16)
+        .position(|win| win == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64])
+        .unwrap();
+    root[at] = 1;
+    assert!(encoding::decode(&root).is_err());
+}
+
+#[test]
+fn the_gravity_source_follows_the_decision_table() {
+    let w = world();
+    let um = |v: [i64; 3]| position::from_um(v);
+    // The hangar's declared WholeFrame grid governs anywhere in the hangar frame, even beyond any box.
+    assert_eq!(
+        w.gravity_source(HANGAR, um([9_000_000_000, 0, 0])),
+        GravitySource::Grid { frame: HANGAR, gravity_um_s2: [0, 0, -9_810_000] }
+    );
+    // The station's zero inheriting box passes the walk on: L1's zero inheriting sphere, the star, the system: Zero.
+    assert_eq!(w.gravity_source(STATION, [0; 3]), GravitySource::Zero);
+    // The body: inside its sphere it is Body (row 1) although its grid's vector is zero and inherits.
+    assert_eq!(
+        w.gravity_source(3, um([1_999_999_999_999, 0, 0])),
+        GravitySource::Body { frame: 3, surface_um_s2: -9_810_000 }
+    );
+    // On the sphere's boundary: inside. One s-unit beyond: outside (Zero up the chain).
+    let r = 2_000_000_000_000i128 * 3_600;
+    assert!(matches!(w.gravity_source(3, [r, 0, 0]), GravitySource::Body { .. }));
+    assert_eq!(w.gravity_source(3, [r + 1, 0, 0]), GravitySource::Zero);
+    // A distant admitted point, 2⁸⁰ s-units out: decided per axis, no overflow.
+    assert_eq!(w.gravity_source(3, [1 << 80, 1 << 80, 1 << 80]), GravitySource::Zero);
+    // A box face is inside: the station box is ±500 m and zero/inheriting, so the walk continues to Zero either way;
+    // a point on the face of a non-inheriting box is checked through a modified world below.
+    // A non-inheriting zero box under an L1 with an authored vector: its face is inside (Zero, row 5); one µm beyond
+    // it the walk reaches L1 (Grid, row 4).
+    let mut ws = world_section();
+    ws.frames[4].grid.as_mut().unwrap().inherit_gravity = false;
+    ws.frames[3].grid.as_mut().unwrap().gravity_um_s2 = [0, 0, -1];
+    let w2 = World::<Reference>::new(content(bundle_with(ws)).unwrap(), UniverseSeed([2; 32])).unwrap();
+    assert_eq!(w2.gravity_source(STATION, um([500_000_000, 0, 0])), GravitySource::Zero);
+    assert_eq!(
+        w2.gravity_source(STATION, um([500_000_001, 0, 0])),
+        GravitySource::Grid { frame: L1, gravity_um_s2: [0, 0, -1] }
+    );
+    // An inheriting zero grid under a nonzero one: give L1 an authored vector; the station inherits it.
+    let mut ws = world_section();
+    ws.frames[3].grid.as_mut().unwrap().gravity_um_s2 = [0, 0, -1];
+    let w3 = World::<Reference>::new(content(bundle_with(ws)).unwrap(), UniverseSeed([2; 32])).unwrap();
+    assert_eq!(w3.gravity_source(STATION, [0; 3]), GravitySource::Grid { frame: L1, gravity_um_s2: [0, 0, -1] });
+    // A rotated, translated child inside a body grid: put the station under the body; its origin lies within the
+    // body's sphere only if the walk carries the position into the body's coordinates.
+    let mut ws = world_section();
+    ws.frames[4].parent = Some(2);
+    ws.frames[4].translation_um = [1_000_000_000_000, 0, 0];
+    let w4 = World::<Reference>::new(content(bundle_with(ws)).unwrap(), UniverseSeed([2; 32])).unwrap();
+    assert!(matches!(w4.gravity_source(STATION, [0; 3]), GravitySource::Body { frame: 3, .. }));
+    // 999 km along the station's rotated local x stays within 1,999 km of the body's centre: still inside.
+    assert!(matches!(w4.gravity_source(STATION, um([999_000_000_000, 0, 0])), GravitySource::Body { .. }));
+    // Out of range at some step.
+    let mut b = bundle_with(world_section());
+    b.sections.pop();
+    let frames = vec![ContentFrame { id: 1, translation_um: [1, 0, 0], ..ContentFrame::default() }];
+    let c = Arc::new(Content::new(b, [7; 32], &Requirements::rules(), frames).unwrap());
+    let w5 = World::<Reference>::new(c, UniverseSeed([2; 32])).unwrap();
+    assert_eq!(w5.gravity_source(1, [position::MAX, 0, 0]), GravitySource::OutOfRange);
+}
