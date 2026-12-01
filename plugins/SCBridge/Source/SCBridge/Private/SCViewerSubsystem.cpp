@@ -122,10 +122,12 @@ void USCViewerSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     SCLook::ApplyBasicLighting(); // also before the first frame: its MegaLights notice would show on it
     bMaxQualityPending = FParse::Param(FCommandLine::Get(), TEXT("SCMaxQuality"));
     bShowcase = FParse::Param(FCommandLine::Get(), TEXT("SCShowcase"));
-    // The -SCPackage folder harness (WP-U1..U3 review runs) imports from disk and needs no archive.
+    // The -SCPackage folder harness (WP-U1..U3 review runs) imports from disk and needs no archive; -SCNoArchive (WP-F10's
+    // record-only startup test) runs from prepared levels alone, as a packaged game does.
     FString HarnessPackage;
     const bool bHarness = FParse::Value(FCommandLine::Get(), TEXT("SCPackage="), HarnessPackage);
-    if (!bHarness && Client) OpenArchive(FString());
+    if (!bHarness && !NoArchive() && Client) OpenArchive(FString());
+    else if (NoArchive()) UE_LOG(LogSCViewer, Display, TEXT("ARCHIVE not opened (-SCNoArchive)"));
     if (bHarness && !Importer)
     {
         // The harness is the importer plugin's: without it nothing would import, verify or exit.
@@ -624,6 +626,10 @@ FString LevelName(FString Name)
     return Name;
 }
 } // namespace
+bool USCViewerSubsystem::NoArchive()
+{
+    return FParse::Param(FCommandLine::Get(), TEXT("SCNoArchive"));
+}
 FString USCViewerSubsystem::EnvironmentLevelPath(const FString& Folder)
 {
     const FString Path = Folder.Replace(TEXT("\\"), TEXT("/")).TrimStartAndEnd();
@@ -906,11 +912,12 @@ void USCViewerSubsystem::StepEnvironment()
         }
         if (EnvironmentFolder.EndsWith(TEXT(".socpak"), ESearchCase::IgnoreCase))
         {
-            if (!Client)
+            if (!Client || NoArchive())
             {
-                // No archive reader in this build (a packaged game): only a prepared environment can show; nothing to wait for.
+                // No archive reader in this build (a packaged game), or none opened (-SCNoArchive): only a prepared
+                // environment can show; nothing to wait for.
                 bEnvironmentPending = false;
-                UE_LOG(LogSCViewer, Error, TEXT("ENVIRONMENT failed: %s is not prepared and this build has no archive reader"), *EnvironmentFolder);
+                UE_LOG(LogSCViewer, Error, TEXT("ENVIRONMENT failed: %s is not prepared and this run has no archive reader"), *EnvironmentFolder);
                 return;
             }
             if (ArchiveState != ESCArchiveState::Ready) return; // wait for the archive

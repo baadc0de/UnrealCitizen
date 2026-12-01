@@ -225,6 +225,13 @@ bool FUCScenarioFilesTest::RunTest(const FString&)
     TestTrue(TEXT("... its vehicle and body"), S.Vehicle == TEXT("DRAK_Golem") && S.Skin.IsEmpty() &&
                                                    S.PlayerLoadout == TEXT("Data/Scripts/Loadouts/Player/DefaultLoadouts/StarMarine_Marine.xml") &&
                                                    FString::Join(S.PlayerWeapons, TEXT(",")) == TEXT("behr_rifle_ballistic_01"));
+    // WP-F10 PR 1: the route scenario (definition v2, its route checked at load), without terrain_mesh.
+    TestTrue(TEXT("phase1_route: ") + Error, FUCScenario::Load(TEXT("phase1_route"), S, Error));
+    TestTrue(TEXT("... three environments, started in the third"), S.Environments.Num() == 3 && S.StartEnvironment == 2 && S.Environment == S.Environments[2]);
+    TestEqual(TEXT("... its world"), S.World, FString(TEXT("World/phase1-route.json")));
+    TestTrue(TEXT("... three placements, the first the pilot"), S.Placements.Num() == 3 && S.PilotPlacement() == 0);
+    TestEqual(TEXT("... two vehicle classes (the C2 once)"), FString::Join(S.VehicleClasses(), TEXT(",")), FString(TEXT("CRUS_Starlifter_C2,DRAK_Golem")));
+    TestTrue(TEXT("... no cargo, the default skin, first person"), S.Cargo.IsEmpty() && S.HasDefaultSkin() && S.Camera == TEXT("first"));
     TestFalse(TEXT("a name with a path is refused"), FUCScenario::Load(TEXT("../Cargo/fleet"), S, Error));
     TestFalse(TEXT("a missing scenario"), FUCScenario::Load(TEXT("no_such_scenario"), S, Error));
     return true;
@@ -539,6 +546,15 @@ bool FUCScenarioSwitchesTest::RunTest(const FString&)
     TestEqual(TEXT("-SCPlayerLoadout: the body is the scenario's"), S::ConflictingSwitch(TEXT("-Scenario=x -SCPlayerLoadout=Data/L.xml")), FString(TEXT("-SCPlayerLoadout")));
     TestEqual(TEXT("-SCPlayerWeapons"), S::ConflictingSwitch(TEXT("-Scenario=x -SCPlayerWeapons=a,b")), FString(TEXT("-SCPlayerWeapons")));
     TestEqual(TEXT("-SCPlayerPackage"), S::ConflictingSwitch(TEXT("-Scenario=x -SCPlayerPackage=kit.tar")), FString(TEXT("-SCPlayerPackage")));
+    // WP-F10: the record a run reads and the record-only path (editor builds; a packaged game is always record-only).
+    TestEqual(TEXT("the published record by default"), S::RecordPath(TEXT("-Scenario=x"), TEXT("x")), FUCPrepared::File(TEXT("x")));
+#if WITH_EDITOR
+    TestEqual(TEXT("-ScenarioRecord names another (a candidate)"), S::RecordPath(TEXT("-Scenario=x -ScenarioRecord=C:/r/x.json.candidate"), TEXT("x")),
+              FString(TEXT("C:/r/x.json.candidate")));
+    TestTrue(TEXT("-ScenarioRecordOnly takes the cooked path"), S::RecordOnly(TEXT("-Scenario=x -ScenarioRecordOnly")));
+#endif
+    TestEqual(TEXT("... not without it"), S::RecordOnly(TEXT("-Scenario=x")), FPlatformProperties::RequiresCookedData());
+    TestEqual(TEXT("-SCNoArchive is no conflicting switch"), S::ConflictingSwitch(TEXT("-Scenario=x -SCNoArchive -ScenarioRecordOnly")), FString());
     // Automation that puts the camera: the scenario leaves the camera and the start to it.
     TestFalse(TEXT("a scenario alone puts its camera"), S::AutomationOwnsCamera(TEXT("-Scenario=x -SCShowcase")));
     TestTrue(TEXT("-SCCamera"), S::AutomationOwnsCamera(TEXT("-Scenario=x -SCCamera=orbit")));

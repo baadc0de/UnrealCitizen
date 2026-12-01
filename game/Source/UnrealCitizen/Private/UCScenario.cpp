@@ -1001,22 +1001,27 @@ FString FUCPrepared::ToJson() const
 
 bool FUCPrepared::Load(const FString& Id, FUCPrepared& Out, FString& Error)
 {
+    return LoadFrom(Id, File(Id), Out, Error);
+}
+
+bool FUCPrepared::LoadFrom(const FString& Id, const FString& RecordFile, FUCPrepared& Out, FString& Error)
+{
     FString Json;
-    if (!FFileHelper::LoadFileToString(Json, *File(Id)))
+    if (!FFileHelper::LoadFileToString(Json, *RecordFile))
     {
-        Error = FString::Printf(TEXT("scenario %s is not prepared (no %s): run %s"), *Id, *File(Id), *PrepareCommand(Id));
+        Error = FString::Printf(TEXT("scenario %s is not prepared (no %s): run %s"), *Id, *RecordFile, *PrepareCommand(Id));
         return false;
     }
     if (!Parse(Json, Out, Error))
     {
-        Error = FString::Printf(TEXT("%s: %s: run %s"), *File(Id), *Error, *PrepareCommand(Id));
+        Error = FString::Printf(TEXT("%s: %s: run %s"), *RecordFile, *Error, *PrepareCommand(Id));
         return false;
     }
     // WP-F10 §3: the record must be this scenario's (a record copied from another scenario, even with an identical
     // definition, is refused before any path in it is checked).
     if (!Out.Scenario.Equals(Id, ESearchCase::CaseSensitive))
     {
-        Error = FString::Printf(TEXT("%s is the record of scenario %s, not %s: run %s"), *File(Id), *Out.Scenario, *Id, *PrepareCommand(Id));
+        Error = FString::Printf(TEXT("%s is the record of scenario %s, not %s: run %s"), *RecordFile, *Out.Scenario, *Id, *PrepareCommand(Id));
         return false;
     }
     return true;

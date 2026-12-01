@@ -280,6 +280,9 @@ struct UNREALCITIZEN_API FUCPrepared
     /** False with Error when the scenario has no record (not prepared), it does not read, or it is another scenario's
      *  (its embedded "scenario" is not Id). */
     static bool Load(const FString& Id, FUCPrepared& Out, FString& Error);
+    /** As Load, from RecordFile (WP-F10: -ScenarioRecord=<path>, a candidate record beside the published one): the same id
+     *  check. */
+    static bool LoadFrom(const FString& Id, const FString& RecordFile, FUCPrepared& Out, FString& Error);
     bool Save(FString& Error) const;
     /** Why the game cannot run the scenario from this record (empty: it can), the shallow check (WP-F10 §4): another record
      *  format; the record's lists not exactly those its definition copy requires (environments, vehicles, world, bundle,

@@ -1,6 +1,6 @@
 //! Thin verification CLI for the UI-independent viewer core.
 mod member;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use scviewer_core::{DecomposedOptions, GlbOptions, Materials, Session};
 use std::{path::PathBuf, time::Instant};
@@ -116,6 +116,14 @@ enum Command {
         /// The game's `Content/` directory pack paths are relative to (default: the record's grandparent).
         #[arg(long)]
         content: Option<PathBuf>,
+    },
+    /// Print one part of a pack as JSON, archive-free (WP-F10's acceptance witnesses read it): `world`, the world
+    /// section as decoded; `pads`, the environment section's id and its `Pad` poses (id, initial transform: origin in
+    /// pack millimetres, axes in parts per million).
+    PackJson {
+        pack: PathBuf,
+        #[arg(long, value_parser = ["world", "pads"])]
+        part: String,
     },
     /// Concatenate simulation packs into one, in argument order; the same (kind, id) twice is refused.
     SimPackMerge {
@@ -240,6 +248,27 @@ pub(crate) fn main() -> Result<()> {
         let (digest, size) = sim_pack::publish(&destination, &cli.cache, &pack)?;
         println!("{}", pack.summary()?);
         println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
+        return Ok(());
+    }
+    if let Command::PackJson { pack, part } = &cli.command {
+        use scviewer_core::sim_pack::uc_pack::{Body, Bundle, PoseKind};
+        let bytes = std::fs::read(pack).with_context(|| format!("reading {}", pack.display()))?;
+        let (bundle, digest) = Bundle::decode(&bytes).with_context(|| pack.display().to_string())?;
+        let value = match part.as_str() {
+            "world" => {
+                let worlds: Vec<_> = bundle.sections.iter().filter_map(|s| if let Body::World(w) = &s.body { Some((s, w)) } else { None }).collect();
+                let [(section, world)] = worlds.as_slice() else { bail!("{}: {} world sections, not one", pack.display(), worlds.len()) };
+                serde_json::json!({ "digest": digest.to_hex().as_str(), "id": section.id, "world": world })
+            }
+            _ => {
+                let envs: Vec<_> = bundle.sections.iter().filter(|s| matches!(s.body, Body::Environment(_))).collect();
+                let [section] = envs.as_slice() else { bail!("{}: {} environment sections, not one", pack.display(), envs.len()) };
+                let contact = section.body.contact().expect("an environment section is a contact pack");
+                let pads: Vec<_> = contact.poses.iter().filter(|p| p.kind == PoseKind::Pad).map(|p| serde_json::json!({ "id": p.id, "initial": p.initial })).collect();
+                serde_json::json!({ "digest": digest.to_hex().as_str(), "id": section.id, "pads": pads })
+            }
+        };
+        println!("{}", serde_json::to_string(&value)?);
         return Ok(());
     }
     if let Command::ScenarioVerify { scenario, record, content } = &cli.command {
@@ -453,7 +482,7 @@ pub(crate) fn main() -> Result<()> {
             // Last: the build of the archive this run read (prep refuses another).
             println!("pads={} archive={}", pads.len(), session.build_id());
         }
-        Command::SimPackMerge { .. } | Command::ScenarioVerify { .. } => unreachable!(),
+        Command::SimPackMerge { .. } | Command::ScenarioVerify { .. } | Command::PackJson { .. } => unreachable!(),
         Command::Validate { .. } => unreachable!(),
     }
     eprintln!(

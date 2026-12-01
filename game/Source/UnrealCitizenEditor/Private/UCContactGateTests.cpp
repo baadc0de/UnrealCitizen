@@ -4,6 +4,12 @@
 // `uc-bot --contact-compare`:
 //   UnrealCitizen.Contact.Gate   -UCContactRules=<rules.json> -UCContactOut=<unreal.json> -UCContactRun=<id>
 // The output names the run id and the script's pack digests (the comparison refuses outcomes for another script).
+// WP-F10 §5: -ScenarioRecord=<record> (read by the scenario subsystem) and -UCContactEnvironment=<i> (default the record's
+// start) pick the record and its environment: a non-start environment's level is loaded in place of the start one. Before
+// any probe each frame's streaming level must have loaded the record's package (the pilot's level, environments[i].level);
+// the output records the record, the environment's source, level and level digest and the streamed packages. With
+// -UCContactPads=<file> (the fixed pads: id, pack origin mm, up ppm) each is traced from 1 m above its mapped origin down
+// its up axis against the environment frame's pawn-blocking primitives (the floor witness, WP-F10 §6 step 1): pad_floor.
 // A query sees the collision class the pack represents: the primitives of the frame's actor tree (its attached part
 // actors, not riders or other vehicles) that block the pawn channel; the hull set is the root colliders
 // (SCHullCollision), the deck set the others, the walk set the pawn rule (the deck, plus the hull outside the physics
@@ -43,6 +49,7 @@
 #include "Tests/AutomationEditorCommon.h"
 #include "UCScenarioSubsystem.h"
 #include "UCSettings.h"
+#include "UCStreamedLevel.h"
 
 namespace
 {
@@ -424,6 +431,55 @@ struct FGate
     TSet<FString> GroupUnposed;     // this group's apertures whose state is not established (its queries near them: uncovered)
     double WorstEndpointCm = 0;     // the largest endpoint offset among the apertures that were established
     FString RunId;
+    /** WP-F10 §5: the record's environment the gate probes (-UCContactEnvironment=<i>, default the start), its source and
+     *  level, the level digest the record holds, and the packages the two frames' streaming levels loaded. */
+    int32 EnvironmentIndex = INDEX_NONE;
+    FString EnvironmentSource, EnvironmentLevel, EnvironmentDigest, VehicleLevel, VehicleDigest, RecordFile;
+    FString StreamedPackages[2];
+    /** WP-F10 §6 step 1, the floor witness (-UCContactPads=<file>: the environment's fixed pads, their pack origin in
+     *  millimetres and up axis in ppm): a trace from 1 m above each mapped origin down its up axis against the
+     *  environment frame's pawn-blocking primitives; the distance of the first hit below the pad plane. */
+    FString PadsPath;
+    TArray<TSharedPtr<FJsonValue>> PadFloor;
+    void FloorWitness(FString& OutLog)
+    {
+        FString Text;
+        TSharedPtr<FJsonObject> Root;
+        const FGateFrame& F = Frames[1];
+        if (PadsPath.IsEmpty() || !F.Actor.IsValid() || !FFileHelper::LoadFileToString(Text, *PadsPath) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root)
+            return;
+        const FTransform TM = F.Actor->GetActorTransform();
+        FCollisionQueryParams Params(SCENE_QUERY_STAT(UCContactFloor), true);
+        for (const TSharedPtr<FJsonValue>& V : Root->GetArrayField(TEXT("pads")))
+        {
+            const TSharedPtr<FJsonObject> P = V->AsObject();
+            const FVector Origin = TM.TransformPosition(Vec(P->TryGetField(TEXT("origin_mm"))) / 10.0);
+            const FVector Up = TM.TransformVectorNoScale(Vec(P->TryGetField(TEXT("up_ppm")))).GetSafeNormal();
+            const FVector Start = Origin + Up * 100.0, End = Origin - Up * 100.0;
+            double Best = TNumericLimits<double>::Max();
+            const UPrimitiveComponent* BestC = nullptr;
+            for (const FGateFrame::FPrim& Prim : F.Prims)
+            {
+                UPrimitiveComponent* C = Prim.C.Get();
+                FHitResult Hit;
+                if (C && C->LineTraceComponent(Hit, Start, End, Params) && Hit.Distance < Best)
+                {
+                    Best = Hit.Distance;
+                    BestC = C;
+                }
+            }
+            const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+            O->SetStringField(TEXT("id"), P->GetStringField(TEXT("id")));
+            O->SetBoolField(TEXT("hit"), BestC != nullptr);
+            O->SetNumberField(TEXT("below_plane_cm"), BestC ? Best - 100.0 : 0.0);
+            O->SetStringField(TEXT("component"), GetNameSafe(BestC));
+            O->SetArrayField(TEXT("origin_cm"), Arr(Origin));
+            PadFloor.Add(MakeShared<FJsonValueObject>(O));
+            OutLog += FString::Printf(TEXT("UCCONTACT_PAD_FLOOR %s origin_cm=%s hit=%d below_plane_cm=%.3f component=%s\n"), *P->GetStringField(TEXT("id")),
+                                      *Origin.ToString(), BestC != nullptr, BestC ? Best - 100.0 : 0.0, *GetNameSafe(BestC));
+        }
+    }
     TArray<TSharedPtr<FJsonValue>> Outcomes;
     double QuerySeconds = 0;
     int32 Hits = 0;
@@ -587,6 +643,22 @@ struct FGate
         Root->SetStringField(TEXT("vehicle_digest"), Script->GetObjectField(TEXT("vehicle"))->GetStringField(TEXT("digest")));
         Root->SetStringField(TEXT("environment_digest"), Script->GetObjectField(TEXT("environment"))->GetStringField(TEXT("digest")));
         Root->SetNumberField(TEXT("worst_endpoint_cm"), WorstEndpointCm);
+        // WP-F10 §5: what this run probed, from the record it ran (each frame's expected level and the package its
+        // streaming level loaded, checked equal before any probe).
+        Root->SetStringField(TEXT("record"), RecordFile);
+        const TSharedRef<FJsonObject> Env = MakeShared<FJsonObject>();
+        Env->SetNumberField(TEXT("index"), EnvironmentIndex);
+        Env->SetStringField(TEXT("source"), EnvironmentSource);
+        Env->SetStringField(TEXT("level"), EnvironmentLevel);
+        Env->SetStringField(TEXT("level_digest"), EnvironmentDigest);
+        Env->SetStringField(TEXT("streamed_package"), StreamedPackages[1]);
+        Root->SetObjectField(TEXT("environment"), Env);
+        const TSharedRef<FJsonObject> Veh = MakeShared<FJsonObject>();
+        Veh->SetStringField(TEXT("level"), VehicleLevel);
+        Veh->SetStringField(TEXT("level_digest"), VehicleDigest);
+        Veh->SetStringField(TEXT("streamed_package"), StreamedPackages[0]);
+        Root->SetObjectField(TEXT("vehicle"), Veh);
+        Root->SetArrayField(TEXT("pad_floor"), PadFloor);
         TArray<TSharedPtr<FJsonValue>> Unposed;
         for (int32 I = 0; I < 2; ++I)
             for (const FString& A : Frames[I].Unposed)
@@ -640,7 +712,8 @@ bool FUCContactGateTest::RunTest(const FString&)
     FParse::Value(FCommandLine::Get(), TEXT("UCContactRun="), S->RunId);
     if (UUCSettings::Get()->ResolveScenario().IsEmpty() || S->RulesPath.IsEmpty() || S->OutPath.IsEmpty())
     {
-        AddInfo(TEXT("UCCONTACT skipped: start the editor with -Scenario=c2_hangar -UCContactRules=<rules.json> -UCContactOut=<unreal.json>"));
+        AddInfo(TEXT("UCCONTACT skipped: start the editor with -Scenario=c2_hangar -UCContactRules=<rules.json> -UCContactOut=<unreal.json> ")
+                TEXT("[-ScenarioRecord=<record> -UCContactEnvironment=<i>]"));
         return true;
     }
     FString Error;
@@ -649,13 +722,50 @@ bool FUCContactGateTest::RunTest(const FString&)
         AddError(Error);
         return false;
     }
+    FParse::Value(FCommandLine::Get(), TEXT("UCContactEnvironment="), S->EnvironmentIndex);
+    FParse::Value(FCommandLine::Get(), TEXT("UCContactPads="), S->PadsPath);
     ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
     Do([] { StartPIE(); });
-    Step(this, TEXT("the scenario running with its vehicle and environment"), 900, [S] {
+    // The scenario runs from its record (-ScenarioRecord=<path>: a prep's candidate) with its start environment and the pilot
+    // ship; the gate's environment is the record's entry it names (WP-F10 §5), loaded in place of the start one when it is
+    // another.
+    const TSharedRef<bool> bSwitched = MakeShared<bool>(false);
+    Step(this, TEXT("the scenario running with its vehicle and the gate's environment"), 900, [this, S, bSwitched] {
         UWorld* W = PieWorld();
         const UUCScenarioSubsystem* Sc = W ? UUCScenarioSubsystem::Get(W) : nullptr;
-        const USCViewerSubsystem* V = W ? USCViewerSubsystem::Get(W) : nullptr;
-        if (!Sc || Sc->GetState() != UUCScenarioSubsystem::EState::Running || !V || !V->GetVehicle() || !V->GetEnvironment()) return false;
+        USCViewerSubsystem* V = W ? USCViewerSubsystem::Get(W) : nullptr;
+        if (Sc && (Sc->GetState() == UUCScenarioSubsystem::EState::Refused || Sc->GetState() == UUCScenarioSubsystem::EState::Failed))
+        {
+            AddError(FString::Printf(TEXT("the scenario did not run: %s"), *Sc->GetProblem()));
+            return true;
+        }
+        if (!Sc || Sc->GetState() != UUCScenarioSubsystem::EState::Running || !V || !V->GetVehicle()) return false;
+        const FUCPrepared& Record = Sc->GetPrepared();
+        if (!*bSwitched)
+        {
+            *bSwitched = true;
+            S->RecordFile = UUCScenarioSubsystem::RecordPath(FCommandLine::Get(), Sc->GetId());
+            const int32 Start = Sc->GetScenario().StartEnvironment;
+            if (S->EnvironmentIndex == INDEX_NONE) S->EnvironmentIndex = Start;
+            if (!Record.Environments.IsValidIndex(S->EnvironmentIndex))
+            {
+                AddError(FString::Printf(TEXT("the record %s has no environments[%d]"), *S->RecordFile, S->EnvironmentIndex));
+                return true;
+            }
+            const FUCPrepared::FEnvironmentEntry& E = Record.Environments[S->EnvironmentIndex];
+            S->EnvironmentSource = E.Source;
+            S->EnvironmentLevel = E.Level;
+            S->EnvironmentDigest = Record.LevelDigests.FindRef(E.Level);
+            S->VehicleLevel = Record.VehicleLevel;
+            S->VehicleDigest = Record.LevelDigests.FindRef(Record.VehicleLevel);
+            if (S->EnvironmentIndex != Start)
+            {
+                AddInfo(FString::Printf(TEXT("UCCONTACT environment %d (%s) in place of the start %d"), S->EnvironmentIndex, *E.Source, Start));
+                V->SetEnvironment(E.Source);
+                return false;
+            }
+        }
+        if (V->IsBusy() || !V->GetEnvironment()) return false;
         S->World = W;
         S->Frames[0].Name = TEXT("vehicle");
         S->Frames[0].Actor = V->GetVehicle();
@@ -663,15 +773,34 @@ bool FUCContactGateTest::RunTest(const FString&)
         S->Frames[1].Actor = V->GetEnvironment();
         return true;
     });
+    // Before any probe: each probed actor's streaming level loaded exactly the record's package (the pilot's level and the
+    // selected environment's), not an import or another level.
+    Do([this, S] {
+        const FString Expected[2] = {S->VehicleLevel, S->EnvironmentLevel};
+        for (int32 I = 0; I < 2; ++I)
+        {
+            S->StreamedPackages[I] = UCStreamedLevel::PackageOf(S->World.Get(), S->Frames[I].Actor.Get());
+            AddInfo(FString::Printf(TEXT("UCCONTACT_LEVEL %s expected=%s streamed=%s digest=%s"), *S->Frames[I].Name, *Expected[I], *S->StreamedPackages[I],
+                                    I == 0 ? *S->VehicleDigest : *S->EnvironmentDigest));
+            if (Expected[I].IsEmpty() || S->StreamedPackages[I] != Expected[I])
+            {
+                AddError(FString::Printf(TEXT("the %s frame's streaming level loaded \"%s\", the record names %s: no probe runs"), *S->Frames[I].Name,
+                                         *S->StreamedPackages[I], *Expected[I]));
+                S->Groups.Reset(); // no query runs against another level
+            }
+        }
+    });
     Wait(5.0);
     Do([S] {
         const TSharedPtr<FJsonObject> Apertures = S->Script->GetObjectField(TEXT("apertures"));
         for (FGateFrame& F : S->Frames)
         {
+            if (!F.Actor.IsValid()) continue; // the run did not reach its frames (reported)
             F.Collect(S->Log);
             F.MapDoors(Apertures->GetArrayField(F.Name), S->Log);
             F.HoldGroundStops();
         }
+        S->FloorWitness(S->Log); // before any door is posed: the level as presented
     });
     Step(this, TEXT("every query group posed and run"), 3600, [S] { return S->Advance(); });
     Do([this, S] {
