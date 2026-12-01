@@ -18,7 +18,7 @@ fn hangar() -> Pack {
     p
 }
 fn section(id: &str, body: Body) -> Section {
-    Section { id: id.into(), body }
+    Section::new(id, body)
 }
 /// Write a pack under `Content/` and return its digest.
 fn write(content: &Path, rel: &str, b: &Bundle) -> String {

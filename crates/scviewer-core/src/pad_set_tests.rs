@@ -96,7 +96,7 @@ fn good_pack() -> Pack {
     p
 }
 fn bundle(p: Pack) -> Bundle {
-    Bundle { sections: vec![Section { id: "d/env.socpak".into(), body: Body::Environment(p) }] }
+    Bundle { sections: vec![Section::new("d/env.socpak", Body::Environment(p))] }
 }
 
 #[test]

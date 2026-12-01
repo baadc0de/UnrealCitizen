@@ -633,14 +633,7 @@ pub fn export(session: &Session, source: &str) -> Result<uc_pack::Section> {
     if environment {
         metadata::pads(session, source, &mut pack, &placed)?;
     }
-    Ok(uc_pack::Section {
-        id,
-        body: if environment {
-            uc_pack::Body::Environment(pack)
-        } else {
-            uc_pack::Body::Vehicle(pack)
-        },
-    })
+    Ok(uc_pack::Section::new(id, if environment { uc_pack::Body::Environment(pack) } else { uc_pack::Body::Vehicle(pack) }))
 }
 
 /// The pack the writer publishes for a source: its contact section, then, for a ship, its `flight` section under the
@@ -652,10 +645,7 @@ pub fn export_pack(session: &Session, source: &str) -> Result<uc_pack::Bundle> {
         let hull = source.trim_start_matches("EntityClassDefinition.");
         let flight = crate::flight_data::flight(session, hull)?;
         sections.push(contact.clone());
-        sections.push(uc_pack::Section {
-            id: contact.id,
-            body: uc_pack::Body::Flight(flight),
-        });
+        sections.push(uc_pack::Section::new(contact.id, uc_pack::Body::Flight(flight)));
     } else {
         sections.push(contact);
     }
