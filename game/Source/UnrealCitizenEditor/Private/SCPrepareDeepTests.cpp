@@ -4,10 +4,14 @@
 //   UnrealCitizen.Prepare.DeepPaint       PaintProblem with a stand-in resolver (no archive)
 //   UnrealCitizen.Prepare.DeepRefusals    -UCDeepScenario=<id> (default golem_showcase): the record passes, then each change
 //                                         (with a world: also the route file, a moved placement, the world section renamed)
-//                                         is refused and the restored files pass again
+//                                         is refused and the restored files pass again; with a terrain level (PR 2) each
+//                                         terrain stamp value, a substituted frame, another texels, a rebuilt writer (which
+//                                         runs nothing) and, given out/f10pr2/vehicle-change/, a bundle with only a vehicle
+//                                         section changed (the glb byte-identical, the old stamp refused)
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "SCPrepareDeep.h"
+#include "SCPrepareTerrain.h"
 #include "UCScenario.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Editor.h"
@@ -219,7 +223,9 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
 {
     FString Id = TEXT("golem_showcase");
     FParse::Value(FCommandLine::Get(), TEXT("UCDeepScenario="), Id);
-    const FString Writer = FPaths::Combine(SCPrepareDeep::RepositoryRoot(), TEXT("target/debug/scviewer.exe"));
+    // The writer prep ran (-SimPackCli=<exe> when the record was prepared with an explicit one), else the built target.
+    FString Writer = FPaths::Combine(SCPrepareDeep::RepositoryRoot(), TEXT("target/debug/scviewer.exe"));
+    if (FString Cli; FParse::Value(FCommandLine::Get(), TEXT("SimPackCli="), Cli) && !Cli.IsEmpty()) Writer = FPaths::ConvertRelativePathToFull(Cli);
     FUCScenario Source;
     FUCPrepared Record;
     FString Error;
@@ -418,6 +424,131 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
             R.LevelDigests.Remove(R.Vehicles[1].Level);
             R.Vehicles[1].Level = R.Vehicles[0].Level;
             Refused(TEXT("vehicles[1] pointing at vehicles[0]'s level"), Deep(R), TEXT("names ") + R.Vehicles[0].Level);
+        }
+    }
+    if (Record.TerrainLevel && Source.TerrainMesh && Record.Bundle)
+    {
+        // WP-F10 PR 2 (§4, §8): the terrain level's stamp records the glb it imported, the bundle, the frame, texels and the
+        // writer; each edited alone (one stamp line) makes the level stale.
+        const FChanged Stamp(FUCPrepared::StampFile(Record.TerrainLevel->Level));
+        FString Text;
+        FFileHelper::LoadFileToString(Text, *Stamp.File);
+        TArray<FString> StampLines;
+        Text.ParseIntoArrayLines(StampLines, false);
+        auto WithLine = [&](const FString& Key, const FString& Value) {
+            TArray<FString> Changed = StampLines;
+            int32 Found = 0;
+            for (FString& Line : Changed)
+                if (Line.StartsWith(Key + TEXT("=")))
+                {
+                    Line = Key + TEXT("=") + Value;
+                    ++Found;
+                }
+            return Found == 1 && Stamp.Write(FString::Join(Changed, TEXT("\n")) + TEXT("\n"));
+        };
+        TArray<FUCScenario::FFrameSegment> Body = Record.TerrainLevel->Frame;
+        Body.Pop();
+        const FString Other = FString::ChrN(64, TEXT('0'));
+        const TPair<FString, FString> StampEdits[] = {
+            {TEXT("texels"), FString::FromInt(Source.TerrainMesh->Texels / 2)}, // a change of texels on the same archive
+            {TEXT("writer"), Other},                                            // a changed mesh writer, identical inputs
+            {TEXT("mesh"), Other},                                              // another glb imported
+            {TEXT("bundle"), Other},                                            // another bundle
+            {TEXT("frame"), FUCScenario::FrameJson(Body)},                      // another frame
+        };
+        for (const auto& [Key, Value] : StampEdits)
+        {
+            if (!TestTrue(TEXT("the terrain stamp's ") + Key + TEXT(" line edited"), WithLine(Key, Value))) continue;
+            Refused(TEXT("the terrain stamp's ") + Key + TEXT(" alone"), Deep(Record), TEXT("was made from"));
+            TestTrue(TEXT("restored"), Stamp.Restore());
+        }
+        // A substituted terrain_level.frame (the body's), the rest unchanged: refused by the record's own check.
+        {
+            FUCPrepared R = Record;
+            R.TerrainLevel->Frame = Body;
+            Refused(TEXT("a substituted terrain_level.frame"), Deep(R), TEXT("names the terrain frame"));
+        }
+        // Another texels in the definition: the record is refused (its definition changed, and its level is another's).
+        {
+            const FChanged Definition(FPaths::Combine(FUCScenario::Directory(), Id + TEXT(".json")));
+            FString Json;
+            FFileHelper::LoadFileToString(Json, *Definition.File);
+            const FString Was = FString::Printf(TEXT("\"texels\": %d"), Source.TerrainMesh->Texels);
+            if (TestTrue(TEXT("the definition names its texels as ") + Was, Json.Contains(Was)))
+            {
+                Definition.Write(Json.Replace(*Was, *FString::Printf(TEXT("\"texels\": %d"), Source.TerrainMesh->Texels / 2)));
+                FUCScenario Changed;
+                FString Why;
+                if (TestTrue(TEXT("the changed definition loads: ") + Why, FUCScenario::Load(Id, Changed, Why)))
+                    Refused(TEXT("another texels in the definition"),
+                            SCPrepareDeep::Problem(Record, Changed, RecordFile, Build, Writer, Resolver), TEXT("changed since it was prepared"));
+                TestTrue(TEXT("restored"), Definition.Restore());
+            }
+        }
+        // A rebuilt writer (a copy with one byte appended: it still runs, its BLAKE3 differs): refused before any child runs,
+        // so nothing is regenerated by it.
+        {
+            const FString Rebuilt = FPaths::Combine(SCPrepareDeep::RepositoryRoot(), TEXT("out/f10pr2/tests/scviewer-rebuilt.exe"));
+            TArray<uint8> Bytes;
+            FFileHelper::LoadFileToArray(Bytes, *Writer);
+            Bytes.Add(0);
+            if (TestTrue(TEXT("a rebuilt writer written"), FFileHelper::SaveArrayToFile(Bytes, *Rebuilt)))
+            {
+                struct FCapture : FOutputDevice
+                {
+                    TArray<FString> Lines;
+                    void Serialize(const TCHAR* V, ELogVerbosity::Type, const FName&) override { Lines.Add(V); }
+                } Capture;
+                GLog->AddOutputDevice(&Capture);
+                const FString Why = SCPrepareDeep::Problem(Record, Source, RecordFile, Build, Rebuilt, Resolver);
+                GLog->RemoveOutputDevice(&Capture);
+                Refused(TEXT("a rebuilt writer"), Why, TEXT("the writer changed"));
+                const int32 Ran = Capture.Lines.FilterByPredicate([](const FString& L) { return L.Contains(TEXT("SC_PREPARE writer ")); }).Num();
+                TestEqual(TEXT("... and it ran nothing (no terrain-mesh, no scenario-verify)"), Ran, 0);
+                IFileManager::Get().Delete(*Rebuilt, false, true, true);
+            }
+        }
+        // Input identity: a bundle with only a vehicle section changed (made by the ignored Rust test
+        // phase1_bundle_with_a_vehicle_section_changed into out/f10pr2/vehicle-change/): the glb regenerates byte-identical,
+        // and the old terrain stamp is refused for its bundle digest. The record's digests follow the new packs.
+        const FString ChangeDir = FPaths::Combine(SCPrepareDeep::RepositoryRoot(), TEXT("out/f10pr2/vehicle-change"));
+        int32 Changed = INDEX_NONE;
+        for (int32 V = 0; V < Record.Vehicles.Num(); ++V)
+            if (FPaths::FileExists(FPaths::Combine(ChangeDir, FString::Printf(TEXT("vehicle-%d.ucpack"), V)))) Changed = V;
+        if (Changed == INDEX_NONE || !FPaths::FileExists(FPaths::Combine(ChangeDir, TEXT("bundle.ucpack"))))
+        {
+            AddWarning(TEXT("UCDEEP the vehicle-change input-identity case skipped: no packs in ") + ChangeDir);
+        }
+        else
+        {
+            const FString Content = ContentDir();
+            const FChanged VehiclePack(Content + Record.Vehicles[Changed].Pack), BundlePack(Content + Record.Bundle->Pack);
+            FUCPrepared R = Record;
+            FString Why;
+            TArray<uint8> NewVehicle, NewBundle;
+            const bool bRead = FFileHelper::LoadFileToArray(NewVehicle, *FPaths::Combine(ChangeDir, FString::Printf(TEXT("vehicle-%d.ucpack"), Changed))) &&
+                               FFileHelper::LoadFileToArray(NewBundle, *FPaths::Combine(ChangeDir, TEXT("bundle.ucpack"))) &&
+                               FFileHelper::SaveArrayToFile(NewVehicle, *VehiclePack.File) && FFileHelper::SaveArrayToFile(NewBundle, *BundlePack.File) &&
+                               FUCPrepared::SimPackDigest(VehiclePack.File, R.Vehicles[Changed].PackDigest, Why) &&
+                               FUCPrepared::SimPackDigest(BundlePack.File, R.Bundle->Digest, Why);
+            if (TestTrue(TEXT("the vehicle-change packs in place: ") + Why, bRead && R.Bundle->Digest != Record.Bundle->Digest))
+            {
+                R.Bundle->Inputs[1 + R.Environments.Num() + Changed] = R.Vehicles[Changed].PackDigest;
+                if (Changed == 0) R.VehiclePackDigest = R.Vehicles[0].PackDigest;
+                const FString Copy = RecordFile + TEXT(".f10test");
+                FFileHelper::SaveStringToFile(R.ToJson(), *Copy, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+                ON_SCOPE_EXIT { IFileManager::Get().Delete(*Copy, false, true, true); };
+                FString Digest, Read, Last;
+                const FString Glb = FPaths::Combine(SCPrepareDeep::RepositoryRoot(), TEXT("out/f10pr2/tests/vehicle-change.glb"));
+                TestTrue(TEXT("the glb from the changed bundle: ") + Why,
+                         SCPrepareTerrain::WriteMesh(Writer, BundlePack.File, Record.TerrainLevel->Frame, Source.TerrainMesh->Texels, Glb, Digest, Read, Last, Why));
+                AddInfo(FString::Printf(TEXT("UCDEEP vehicle change: bundle %s -> %s, glb %s (recorded %s)"), *Record.Bundle->Digest, *R.Bundle->Digest, *Digest,
+                                        *Record.TerrainLevel->MeshDigest));
+                TestEqual(TEXT("... is byte-identical to the recorded one"), Digest, Record.TerrainLevel->MeshDigest);
+                TestEqual(TEXT("... read from the changed bundle"), Read, R.Bundle->Digest);
+                Refused(TEXT("the old terrain stamp with a bundle whose vehicle section changed"), Deep(R, Copy), TEXT("was made from the bundle"));
+            }
+            TestTrue(TEXT("restored"), VehiclePack.Restore() && BundlePack.Restore());
         }
     }
     TestEqual(TEXT("every file restored: the record passes again"), Deep(Record), FString());

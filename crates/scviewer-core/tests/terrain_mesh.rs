@@ -62,3 +62,54 @@ fn live_lorville_terrain_mesh() {
     println!("largest coordinate {extent:.1} m");
     assert!(extent < 200_000.0);
 }
+
+/// Input identity (WP-F10 §8 PR 2), on the prepared `phase1_route` (ignored: reads its game-derived packs, run after its
+/// prep): its last vehicle pack with one object of its `vehicle` section removed, the bundle merged again from the recorded
+/// inputs with it, gives a byte-identical glb. The two packs go to `out/f10pr2/vehicle-change/` for the editor's
+/// `UnrealCitizen.Prepare.DeepRefusals`, which shows the old terrain stamp refused for its bundle digest.
+#[test]
+#[ignore = "reads the prepared phase1_route packs (game-derived) and writes out/f10pr2/vehicle-change"]
+fn phase1_bundle_with_a_vehicle_section_changed() {
+    use uc_pack::{Body, Bundle};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let content = root.join("game/Content");
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(content.join("SCPrepared/phase1_route.json")).unwrap()).unwrap();
+    let mesh = scviewer_core::scenario_verify::definition_terrain_mesh(record["definition"].as_str().unwrap()).unwrap().expect("terrain_mesh");
+    let read = |rel: &str| Bundle::decode(&std::fs::read(content.join(rel)).unwrap()).unwrap();
+    let mut inputs = vec![read(record["world"]["pack"].as_str().unwrap()).0];
+    for e in record["environments"].as_array().unwrap() {
+        inputs.push(read(e["pack"].as_str().unwrap()).0);
+    }
+    let vehicles = record["vehicles"].as_array().unwrap();
+    for v in vehicles {
+        inputs.push(read(v["pack"].as_str().unwrap()).0);
+    }
+    let (bundle, digest) = read(record["bundle"]["pack"].as_str().unwrap());
+    assert_eq!(digest.to_hex().as_str(), record["bundle"]["digest"].as_str().unwrap());
+    // The changed vehicle: the last one, one object of its vehicle section removed.
+    let last = vehicles.len() - 1;
+    let changed = inputs.last_mut().unwrap();
+    let section = changed.sections.iter_mut().find(|s| matches!(s.body, Body::Vehicle(_))).unwrap();
+    let Body::Vehicle(pack) = &mut section.body else { unreachable!() };
+    assert!(pack.objects.pop().is_some());
+    let vehicle_bytes = changed.encode().unwrap();
+    let merged = Bundle::merge(inputs).unwrap();
+    scviewer_core::world_pack::check_bundle(&merged).unwrap();
+    let merged_bytes = merged.encode().unwrap();
+    let (_, merged_digest) = Bundle::decode(&merged_bytes).unwrap();
+    assert_ne!(merged_digest, digest);
+    let a = tm::glb(&tm::patch(&bundle, &mesh.path(), mesh.texels).unwrap()).unwrap();
+    let b = tm::glb(&tm::patch(&merged, &mesh.path(), mesh.texels).unwrap()).unwrap();
+    assert_eq!(a, b, "the glb depends on the world and terrain sections only");
+    assert_eq!(blake3::hash(&a).to_hex().as_str(), record["terrain_level"]["mesh_digest"].as_str().unwrap());
+    let out = root.join("out/f10pr2/vehicle-change");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join(format!("vehicle-{last}.ucpack")), &vehicle_bytes).unwrap();
+    std::fs::write(out.join("bundle.ucpack"), &merged_bytes).unwrap();
+    println!(
+        "vehicles[{last}] changed: bundle {digest} -> {merged_digest}; glb {} bytes {} (equal, = mesh_digest)",
+        a.len(),
+        blake3::hash(&a).to_hex()
+    );
+}

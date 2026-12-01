@@ -13,6 +13,7 @@
 #include "SCPlayerKitData.h"
 #include "SCPrepareAudio.h"
 #include "SCPrepareDeep.h"
+#include "SCPrepareTerrain.h"
 #include "SCRigComponent.h"
 #include "SCVehicle.h"
 #include "SCViewOptions.h"
@@ -370,6 +371,31 @@ public:
         }
         return true;
     }
+    /** The terrain level (WP-F10 PR 2): a new level holding the glb as one static mesh (SCPrepareTerrain::ImportMesh, the
+     *  environments' importer path) at the identity, saved, then stamped with the glb's digest, the bundle, the frame,
+     *  texels and the writer (the stamp is written only once the level saved). */
+    bool PrepareTerrain(const FString& Glb, const FString& Level, const SCPrepareTerrain::FStamp& Stamp, FString& Error)
+    {
+        const FString Name = FPackageName::GetShortName(Level);
+        const FString Root = TEXT("/Game/SC/Terrain/") + Name;
+        UWorld* World = NewLevel(Level, Root, Error);
+        if (!World) return false;
+        UStaticMesh* Mesh = SCPrepareTerrain::ImportMesh(Glb, Root / TEXT("TerrainMesh"), Error);
+        if (!Mesh || !SCPrepareTerrain::PlaceMesh(World, Mesh, TEXT("Terrain ") + Name, Error)) return false;
+        ULevelEditorSubsystem* Levels = GEditor->GetEditorSubsystem<ULevelEditorSubsystem>();
+        if (!Levels->SaveCurrentLevel())
+        {
+            Error = TEXT("cannot save ") + Level;
+            return false;
+        }
+        if (!WriteStamp(Level, ArchiveBuild, SCPrepareTerrain::StampLines(Stamp), Error)) return false;
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE saved terrain level=%s mesh=%s bundle=%s texels=%d format=%d"), *Level, *Stamp.Mesh, *Stamp.Bundle, Stamp.Texels,
+               FUCPrepared::StampFormat);
+        // Not held while the deep check loads the environment levels.
+        GEditor->NewMap(/*bIsPartitionedWorld*/ false);
+        return true;
+    }
+
     /** The deep check's paint resolver (SCPrepareDeep::FPaintResolver): the key a skin resolves to in the class's package
      *  now. */
     bool ResolvePaintKey(const FString& Class, const FString& Skin, FString& OutKey, FString& Error)
@@ -1104,7 +1130,9 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         W.Pack = FUCPrepared::WorldPackPath(Id);
         if (!SCPrepareDeep::FileDigest(RouteFile, W.RouteDigest, Error)) return Failed(Id, Error);
         const FString File = FPaths::Combine(Temp, FPaths::GetCleanFilename(W.Pack));
-        if (!Prepare.WritePack(FString::Printf(TEXT("world-pack --route \"%s\" \"%s\""), *RouteFile, *File), true, File, W.PackDigest, Last, Error))
+        // The route's terrain sections only when the definition asks for the surface mesh (WP-F10 §6 step 3).
+        if (!Prepare.WritePack(FString::Printf(TEXT("world-pack --route \"%s\"%s \"%s\""), *RouteFile, Scenario.TerrainMesh ? TEXT(" --terrain") : TEXT(""), *File),
+                               true, File, W.PackDigest, Last, Error))
             return Failed(Id, Error);
         // The route bytes the child parsed are the requested file's (WP-F10 §4).
         if (SCPrepareDeep::Token(Last, TEXT("route")) != W.RouteDigest)
@@ -1155,6 +1183,32 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         P.Environment = Record.Environments[P.EnvironmentIndex].Source;
         P.Pad = Mount + TEXT("/") + Guid;
         Record.Placements.Add(P);
+    }
+    // 5. The terrain level (PR 2, §7): the glb terrain-mesh writes from the bundle, imported into its own level, stamped with
+    // what it was made from; kept only when its stamp records exactly these inputs, this writer and this glb.
+    if (Scenario.TerrainMesh)
+    {
+        if (!Record.Bundle) return Failed(Id, TEXT("terrain_mesh without a bundle"));
+        FUCPrepared::FTerrainLevelEntry T;
+        T.Frame = Scenario.TerrainMesh->Frame;
+        T.Level = FUCPrepared::TerrainLevelPath(T.Frame, Scenario.TerrainMesh->Texels);
+        const FString Glb = FPaths::Combine(Temp, TEXT("terrain"), FPackageName::GetShortName(T.Level) + TEXT(".glb"));
+        FString Read;
+        if (!SCPrepareTerrain::WriteMesh(Prepare.Writer, FPaths::Combine(Content, Record.Bundle->Pack), T.Frame, Scenario.TerrainMesh->Texels, Glb, T.MeshDigest,
+                                         Read, Last, Error))
+            return Failed(Id, Error);
+        if (Read != Record.Bundle->Digest)
+            return Failed(Id, FString::Printf(TEXT("terrain-mesh read the bundle %s, the record's is %s"), *Read, *Record.Bundle->Digest));
+        const SCPrepareTerrain::FStamp Stamp{T.MeshDigest, Record.Bundle->Digest, FUCScenario::FrameJson(T.Frame), WriterDigest, Scenario.TerrainMesh->Texels};
+        SCPrepareTerrain::FStamp Saved;
+        if (Prepare.Kept(T.Level) && SCPrepareTerrain::ReadStamp(T.Level, Saved) && Saved == Stamp)
+        {
+            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE terrain kept %s (its stamp records this glb, bundle, frame, texels and writer)"), *T.Level);
+        }
+        else if (!Prepare.PrepareTerrain(Glb, T.Level, Stamp, Error))
+            return Failed(Id, Error);
+        Record.TerrainLevel = T;
+        Step(TEXT("terrain level"));
     }
     // 6. The level digests of every level the record names.
     for (const FString& Level : Record.NamedLevels())
