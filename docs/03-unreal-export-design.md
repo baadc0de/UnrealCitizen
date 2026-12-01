@@ -350,6 +350,19 @@ void sc_free_blob(sc_blob *);
 void sc_close(sc_handle *);
 ```
 
+The archive's identity is read with two more entry points (both return a string owned by the caller, freed with
+`sc_free_string`; on failure `*out` is NULL):
+
+```c
+sc_status sc_archive_build_id(sc_handle *, char **out); /* the opened archive's build id */
+sc_status sc_archive_path(sc_handle *, char **out);     /* the path it opened, also when auto-discovered (WP-F10) */
+```
+
+`sc_archive_path` (WP-F10 §3) lets the prep step pass the exact archive the editor opened to every
+archive-reading CLI child (`--p4k`), so levels and packs come from one archive even when the install was
+auto-discovered; the host reads it as `USCViewerSubsystem::GetArchivePath()`. The generated header carries it in both
+copies (`crates/scbridge-ffi/include/scbridge.h` and the plugin's `SCBridgeLib/include/scbridge.h`).
+
 All strings, including explicit p4k and cache paths, must be NUL-terminated UTF-8.
 NULL p4k auto-discovers the install; NULL cache disables persistence. The host
 resolves its launch-directory cache setting to an **absolute path** before UE
