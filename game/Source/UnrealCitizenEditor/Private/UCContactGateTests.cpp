@@ -60,6 +60,16 @@ constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAu
 const TCHAR* Map = TEXT("/Game/Maps/Viewer");
 constexpr float DoorSpeed = 8.f;  // clip-rate scale for posing (the endpoint, not the motion, is compared)
 constexpr int32 SettleFrames = 3; // frames after the last door stops before the queries run
+/** The floor witness's trace (WP-F10 §6, review r2/r3), in centimetres along the pad's up axis: from 1 m above the pad
+ *  origin to past the deepest floor pad-set accepts (`pad_floor::DEPTH_M`, 1 m below the plane), plus the witness's
+ *  2 cm tolerance and a 1 cm margin, so a valid floor at that depth is hit, not missed. */
+constexpr double FloorTraceAboveCm = 100.0;
+constexpr double FloorTraceBelowCm = 100.0 + 2.0 + 1.0;
+void FloorTraceSegment(const FVector& Origin, const FVector& Up, FVector& Start, FVector& End)
+{
+    Start = Origin + Up * FloorTraceAboveCm;
+    End = Origin - Up * FloorTraceBelowCm;
+}
 constexpr int32 MaxRounds = 4;    // posing rounds per group (a door's item-port links can move another door)
 constexpr double MatchCm = 25.0; // a SOC placement door: the aperture whose closed collision centre is within this of its own
 
@@ -459,9 +469,8 @@ struct FGate
             const TSharedPtr<FJsonObject> P = V->AsObject();
             const FVector Origin = TM.TransformPosition(Vec(P->TryGetField(TEXT("origin_mm"))) / 10.0);
             const FVector Up = TM.TransformVectorNoScale(Vec(P->TryGetField(TEXT("up_ppm")))).GetSafeNormal();
-            // From 1 m above the pad to past the deepest floor pad-set accepts (DEPTH_M, 1 m below the plane) plus the
-            // witness's 2 cm tolerance (review r2), so a valid floor at that depth is hit, not missed.
-            const FVector Start = Origin + Up * 100.0, End = Origin - Up * (100.0 + 2.0 + 1.0);
+            FVector Start, End;
+            FloorTraceSegment(Origin, Up, Start, End);
             double Best = TNumericLimits<double>::Max();
             const UPrimitiveComponent* BestC = nullptr;
             int32 BestItem = INDEX_NONE;
@@ -732,6 +741,31 @@ struct FGate
     }
 };
 } // namespace
+
+/** Review r3: the floor trace reaches a floor at the deepest accepted depth. A floor authored 100 cm below the pad (the
+ *  deepest pad-set accepts) with its collision 2 cm under that (the witness's tolerance), at 102 cm, is crossed by the
+ *  segment, on an upright and on a tilted pad; the old 100 cm segment would stop short of it. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCContactFloorTraceDepthTest, "UnrealCitizen.Contact.FloorTraceDepth", Flags)
+bool FUCContactFloorTraceDepthTest::RunTest(const FString&)
+{
+    for (const FVector& Up : {FVector::UpVector, FVector(0.2, -0.1, 1.0).GetSafeNormal()})
+    {
+        const FVector Origin(1234.5, -678.0, 90.0);
+        FVector Start, End;
+        FloorTraceSegment(Origin, Up, Start, End);
+        // A floor slab 1 m across, normal to the pad's up axis, its top 102 cm below the pad origin.
+        const FVector FloorTop = Origin - Up * 102.0;
+        const FPlane Floor(FloorTop, Up);
+        const double DStart = Floor.PlaneDot(Start), DEnd = Floor.PlaneDot(End);
+        TestTrue(TEXT("the segment starts above the floor"), DStart > 0.0);
+        TestTrue(TEXT("the segment ends below a floor 102 cm down"), DEnd < 0.0);
+        const FVector Hit = FMath::LinePlaneIntersection(Start, End, Floor);
+        TestTrue(TEXT("the hit lies on the floor under the pad"), FVector::Dist(Hit, FloorTop) < 0.01);
+        // The old endpoint (100 cm below) would have missed it.
+        TestTrue(TEXT("a 100 cm segment stops short"), Floor.PlaneDot(Origin - Up * 100.0) > 0.0);
+    }
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCContactGateTest, "UnrealCitizen.Contact.Gate", Flags)
 bool FUCContactGateTest::RunTest(const FString&)
