@@ -219,9 +219,10 @@ archive-reading CLI child (`sim-pack`, `world-pack`), and each child prints the 
 writing the candidate record, since a pack's bytes do not name their archive. `provenance.archive` is that build.
 
 **Currency and provenance.** Prep reuses a level, the traversal clips or a music wave only when its stamp's format
-equals `StampFormat` **and** its archive build equals the resolved archive's (the traversal reuse condition,
-`SCPrepareCommandlet.cpp:942`, and the wave reuse condition, `:653`, gain the build comparison), so an ordinary prep
-never keeps a package its own deep check would refuse. The build comparison is a prep-only function
+equals `StampFormat` **and** its archive build equals the resolved archive's. Music waves already compare the build
+(`SCPrepareCommandlet.cpp:653`, `LevelBuild` against the viewer's build), kept as is; levels and the traversal clips
+(`:942`, which keeps its source-id check) gain the comparison. So an ordinary prep never keeps a package its own deep
+check would refuse. The build comparison is a prep-only function
 (`FUCPrepared::IsLevelBuiltFrom(Level, Build)`); `IsLevelCurrent`, which the viewer also calls while streaming
 prepared levels (`UnrealCitizen.cpp:84`), keeps today's archive-free check, so a record-only run never needs the
 archive.
@@ -335,7 +336,11 @@ record, which its deep check then reports stale where outputs changed. Order:
      the **full orientation** within 0.1° (yaw, and the pad's up axis: the contact probes orient the hull by the
      pad's whole basis and judge gear support by its up axis, `gate.rs:641, 667`). (No other entity shares a fixed
      pad's authored pose in the station SOC, so the authored entity itself is the reference.) The witness is shown to
-     catch a 5 cm in-plane shift, a 0.5° yaw and a 0.5° roll injected into a copy of the pack's pose. Every pad: a downward trace from 1 m above the mapped origin hits collision within 2 cm of its
+     catch a 5 cm in-plane shift, a 0.5° yaw, a 0.5° roll and a scale (one basis column doubled) injected into a copy
+     of the pack's pose. **Basis.** The wire stores scale in the basis columns, and probes are placed through them
+     (`Transform::point`, `gate.rs:622`), so every pad, attached or fixed, is also compared at the three unit-axis
+     endpoints (origin plus 1 m along each basis column, mapped) against the independently composed authored
+     transform, within 2 cm each. Every pad: a downward trace from 1 m above the mapped origin hits collision within 2 cm of its
      plane.
    - **Contact.** The contact gate's probe set for **each** environment, through the same transform, gives zero
      disagreements; the gate takes an environment selector (§5) that picks both the pack and the level it loads.
@@ -360,8 +365,8 @@ record, which its deep check then reports stale where outputs changed. Order:
 7. **Structural checks**, mandatory for every prep, against the **candidate** record: the pack, bundle and placement
    checks of §4 and, for a scenario with `world`, for every environment: the **expected pad set** first, the
    `(mount, GUID)` pairs of every `LandingArea` entity in every SOC of every mount of the environment's own hierarchy
-   (`inspect_socpak_hierarchy`, enumerated by the check, not by the writer), which must equal the set of `Pad` pose
-   ids the pack carries; then the pad witnesses for those pads. An environment whose expected set is empty is valid
+   (`inspect_socpak_hierarchy`, enumerated by the check, not by the writer): the pack must carry **exactly one** `Pad`
+   pose per expected pair and no other `Pad` pose (a duplicate id, which the decoder permits, is refused here); then the pad witnesses for those pads. An environment whose expected set is empty is valid
    and has no pad witness; a pack that omits an authored pad blocks publication.
    **Acceptance witnesses**, not part of every prep: they run for the cases §8 names, and gate F10's acceptance,
    not publication:
@@ -488,7 +493,8 @@ hangar's link from the city, composed by the command's library, then the inverse
   the two preps, since saves are not bit-reproducible; the record of each run verifies against its own levels.)
 - **Alignment witnesses** (§6) on all three environments, results in the verification record. The PIE contact run
   for a non-start environment of `phase1_route` with **no published record** (first prep) passes its package checks
-  and probes. A pack missing one authored pad (removed from a copy) blocks publication even where the route names no landing area
+  and probes. A pack carrying one authored pad twice (a copy with a valid trailer, the bundle rebuilt and the candidate's digests
+  matching, so only the pad check can refuse it) blocks publication. A pack missing one authored pad (removed from a copy) blocks publication even where the route names no landing area
   in that environment. A valid scenario with a bound environment that has no pads prepares and publishes (structural checks
   only).
 - **Existing scenarios:** `c2_hangar` and `golem_showcase` re-prepared to format 35, their levels reused (stamp format
@@ -525,6 +531,7 @@ each deep-checked; §7's tests; `phase1_route` with
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
 | 1 | Terra (`out/review/f10-brief-terra.md`) | 11 | Revised: exact required sets and `Problem`'s two depths; level digests over the level and its dependencies; packaged runtime reads no pack; the presentation offset recorded with an alignment witness; the mesh resolved from the world section and a named frame; placements recorded with ids and a pilot; `start_environment`; the readers table; the mesh equations, frame composition and precision; ordering, reproducibility, atomic outputs and resources |
+| 10 | Astra (`-astra10.md`) | 3 | Revised: exactly one `Pad` per authored pair, a duplicate fixture; the unit-axis endpoint comparison and a scale perturbation; the music-wave branch described as it is |
 | 9 | Astra (`-astra9.md`) | 3 | Revised: every stamped package reused only from the resolved build, so prep recovers by itself; the expected pad set enumerated from the hierarchy and compared before the witnesses; the fixed-pad witness on the full orientation, with a roll perturbation |
 | 8 | Astra (`-astra8.md`) | 3 | Revised: the PIE check compares each actor's streaming level's `PackageNameToLoad`; structural checks gate publication, the gateway and contact witnesses gate acceptance for named cases only, a padless environment publishes; the archive build checked for every stamped package, music waves and traversal included |
 | 7 | Astra (`-astra7.md`) | 5 | Revised: the candidate passed into the PIE gate, both actors asserted; witnesses scoped to `world` scenarios, the gating contact runs named, the Golem migrated on its checks; the paint acceptance split by depth, `paint_key` in the example; every level's stamp build checked deeply; `-SimPackCli` through packaging |
