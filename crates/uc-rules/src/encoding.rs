@@ -278,7 +278,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, CodecError> {
         let translation = [f.i128()?, f.i128()?, f.i128()?];
         let kind = match (code, owner, translation) {
             (0, 0, [0, 0, 0]) => FrameKind::Root,
-            (1, owner, translation) if owner <= u64::from(u32::MAX) => FrameKind::Content {
+            (1, owner, translation) if owner <= u64::from(u32::MAX) + 1 => FrameKind::Content {
                 translation,
                 environment: owner.checked_sub(1).map(|e| e as u32),
             },

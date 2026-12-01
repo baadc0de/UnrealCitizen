@@ -451,17 +451,41 @@ fn a_near_full_turn_past_a_wall_is_stopped() {
     assert!(cy > 0.0, "it stopped on the wall's near side, before passing it");
 }
 
-/// Review r3's near-parallel triangle with a skipped axis, at a start the rules cannot classify safely: the ship holds.
+/// Review r3's near-parallel triangle with a skipped axis, at a start the rules cannot classify safely: the ship holds
+/// under a sustained demand that moves it on the same tick without the triangle.
 #[test]
 fn an_unclassifiable_start_holds() {
     let (c, h) = ([0, 0, 0], [80_000_000, 1, 1]);
     let tri = obj("t", Layer::Deck, vec![[[-70_000_000, -15, -35], [70_000_000, 55, 35], [0, 25, 0]]]);
-    let mut s = Scene::new(c, h, pack(vec![tri], vec![]), [0; 3]);
-    s.ship(1, [0, 0, 0], [0, 20, 0], [0; 4]);
-    let p0 = s.e().pos;
-    s.step(&[]);
-    // Its start cannot be classified safely (a skipped axis, no separation found): it holds, velocities zero.
-    assert_eq!((s.e().pos, s.e().vel, s.e().angular), (p0, [0; 3], [0; 3]));
+    for (env, holds) in [(pack(vec![], vec![]), false), (pack(vec![tri], vec![]), true)] {
+        let mut s = Scene::new(c, h, env, [0; 3]);
+        s.ship(1, [0, 0, 0], [0, 20 * V, 0], [0; 4]);
+        let p0 = s.e().pos;
+        s.fly([0, 100 * V, 0], [0; 3], Mode::Precision);
+        if holds {
+            // A skipped axis and no separation found: it holds, velocities zero.
+            assert_eq!((s.e().pos, s.e().vel, s.e().angular), (p0, [0; 3], [0; 3]));
+        } else {
+            assert!(s.e().pos[1] > p0[1], "the demand moves it without the triangle");
+        }
+    }
+}
+
+/// PR 2 review r2: a content frame's environment ordinal round-trips through the frame row's owner field, up to
+/// `u32::MAX` (owner 2³²).
+#[test]
+fn an_environment_ordinal_round_trips_through_the_frame_row() {
+    let s = Scene::new([0; 3], [1000, 1000, 500], pack(vec![deck(0, 50_000, false)], vec![]), [0; 3]);
+    let mut d = uc_rules::encoding::decode(&s.w.encode()).unwrap();
+    for env in [None, Some(0), Some(7), Some(u32::MAX)] {
+        let uc_rules::FrameKind::Content { environment, .. } = &mut d.registry.frames.get_mut(&1).unwrap().kind else {
+            panic!("frame 1 is a content frame")
+        };
+        *environment = env;
+        let bytes = uc_rules::encoding::encode(&d.registry, d.entities.iter());
+        let back = uc_rules::encoding::decode(&bytes).unwrap();
+        assert_eq!(format!("{:?}", back.registry.frames[&1]), format!("{:?}", d.registry.frames[&1]), "{env:?}");
+    }
 }
 
 /// PR 2 code review: the environment binding is canonical state, so a checkpoint is refused by content that binds the

@@ -528,7 +528,8 @@ It reads only the ship's own state and the session's immutable content. Bodies h
 **Geometry** (unchanged from r1–r3, which the reviews accepted):
 - **Environment.** A content frame may name one environment section (`ContentFrame.environment`, an ordinal among
   the bundle's environment sections, validated by `Content::new`). Its pack millimetres are the content frame's
-  coordinates. A ship has contact only while its parent frame is such a frame.
+  coordinates. A ship has contact only while its parent frame is such a frame. A session derives its content frames
+  from its bundle (as amended in implementation, below).
 - **Layers.** `Hull` and `Deck`, in one traversal in object order; not `Grid`.
 - **Apertures.** Their pack's `initial_open` state (rest triangles without open geometry).
 - **Degenerate triangles** are skipped.
@@ -657,8 +658,9 @@ computed gaps already meet it.
   projected displacement.
 - **Orientation:** the tested `q(τⱼ)`.
 - **Angular velocity:** zero.
-- **Velocity.** The active constraints are the blocking triangle's plane normal (oriented to the centre's side at
-  `τⱼ`; none if the centre is in its plane) and every O triangle's `σ n_T`. Each is normalised in `f64` and quantized
+- **Velocity** (as amended in implementation, below). The active constraints are the blocking triangle's response
+  normal at the stop pose (the candidate axis with the largest computed separation there, oriented from the triangle
+  toward the box; none if no axis has a positive computed separation) and every O triangle's `σ n_T`. Each is normalised in `f64` and quantized
   to ppm.
   - `v₁` is projected against each in order: each component of a correction is rounded away from zero in the direction
     of the normal's component, in `i128`.
@@ -684,8 +686,10 @@ computed gaps already meet it.
 
   Closer starts are bounded by the signed bound above.
 - **Normals** (as amended in implementation, below). A block's response normal is the candidate axis with the largest
-  separation at the stop pose: a separating direction there, from the triangle toward the box, quantized to ppm
-  (within √3 × 0.5 × 10⁻⁶ rad of the computed direction). On a face it is the plane normal. An intersected plane's
+  computed separation at the stop pose, from the triangle toward the box, quantized to ppm (within √3 × 0.5 × 10⁻⁶ rad
+  of the computed direction). Its computed separation is positive, which places the box within Q of separating along
+  it, not necessarily clear: in review r6's witness the computed X separation is positive while the exact box crosses
+  the plane by one s-unit. On a face it is the plane normal. An intersected plane's
   normal is its exact integer normal, oriented by its certified side. No accuracy beyond quantization is claimed for an
   edge or vertex direction.
 - **No slack bound is claimed.** Lower bounds can stop a ship short, for example when only a skipped near-parallel axis
@@ -770,6 +774,10 @@ pass runs the full procedure.
   removed and grew without bound while the ship stood still. A stop pose with no separating axis gets no projection
   and no slide. This replaces the original normal guarantee (see "Normals" under Bounds); the clearance, intersection
   and tunnelling guarantees do not depend on the response normal.
+- **Content frames from the bundle.** A session's content frames follow from its bundle: environment section i, in
+  bundle order, is content frame i + 1, a child of the root at its origin (`content::environment_frames`). So the pack
+  digest identifies the bindings, and `uc_create` and `uc_create_with_pack` install the same frames for the same
+  bundle (PR 2 review r2). F3's world section will place them.
 - **Collide and slide.** After a block, up to two further passes run from the stop pose. The rest of the displacement is
   projected against the response normals (and any intersected planes), with no turn. Each pass has its own classes and
   commit check, and starts from a pose that met the previous pass's floors. Without it, a ship flying along a deck while
@@ -779,7 +787,7 @@ pass runs the full procedure.
 
 **In F4** (F0: generic anti-tunnelling):
 - a ship's hull against static environment geometry in its own parent frame;
-- environment sections attached to content frames (a field F3 fills; tests set it).
+- environment sections attached to content frames (derived from the bundle in PR 2; F3 places them; tests set them).
 
 **Translation.** A swept hull box (`contact::hull_box` of the vehicle section), at the tick's start orientation, against
 the environment's hull, deck and grid layers, with apertures in their current state (PR 2 extends `contact.rs`, which

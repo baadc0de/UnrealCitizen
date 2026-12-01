@@ -29,8 +29,9 @@ impl Requirements {
 }
 
 /// A content frame: a fixed translation (whole millimetres) in its parent, and optionally the environment whose pack
-/// millimetres are its coordinates (WP-F4 §6: ships in it have contact). F3's world section supplies them; tests and
-/// the toy session give them directly.
+/// millimetres are its coordinates (WP-F4 §6: ships in it have contact). A session derives them from its bundle
+/// ([`environment_frames`]), so the pack digest identifies them; F3's world section will place them. Tests give them
+/// directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContentFrame {
     pub id: u32,
@@ -43,6 +44,24 @@ impl ContentFrame {
     pub fn translation(&self) -> Exact {
         crate::position::from_mm(self.translation_mm)
     }
+}
+
+/// The content frames a bundle defines (WP-F4 §6): environment section i, in bundle order, is content frame i + 1, a
+/// child of the root at its origin. They follow from the authenticated bundle alone, so two sessions under one pack
+/// digest bind their frames alike.
+pub fn environment_frames(bundle: &Bundle) -> Vec<ContentFrame> {
+    bundle
+        .sections
+        .iter()
+        .filter(|s| s.body.kind() == SectionKind::Environment)
+        .enumerate()
+        .map(|(i, _)| ContentFrame {
+            id: i as u32 + 1,
+            parent: crate::registry::ROOT,
+            translation_mm: [0; 3],
+            environment: Some(i as u32),
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug)]

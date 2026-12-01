@@ -715,38 +715,110 @@ mod witnesses {
         }
     }
 
-    /// A crossing from beyond 2⁴¹ mm in one tick stops short of the wall (the exact far bound, then the narrow phase).
+    /// A crossing in one tick from a gap beyond 2⁴¹ mm travels nearly all the way (the exact far bound) and stops
+    /// short of the wall (the narrow phase).
     #[test]
     fn a_crossing_from_far_away_is_stopped() {
         let env = Env::of(&tri_pack(vec![[[1000, -100_000, -100_000], [1000, 100_000, -100_000], [1000, 0, 100_000]]]));
         let h = hull([10, 10, 10]);
-        let start = Pose { pos: [(1i128 << 41) * MM, 0, 0], q: Quat::IDENTITY };
+        // The box's near face starts 2⁴¹ + 1,000 mm beyond the wall.
+        let from = (1i128 << 41) + 2_010;
+        let start = Pose { pos: [from * MM, 0, 0], q: Quat::IDENTITY };
         let end = Pose { pos: [0, 0, 0], q: Quat::IDENTITY };
         let out = contact(&env, &h, Motion { start, end, vel: [i64::MIN / 2, 0, 0], ang: [0; 3] });
         let Outcome::Changed { pose, vel, .. } = out else { panic!("{out:?}") };
         let left = pose.pos[0] as f64 / MM as f64 - 10.0;
         assert!(left >= 1000.0 + C, "the box reached x {left}");
+        // Samples are 1/256 of the way apart: it stops within a few of them of the wall.
+        assert!(left <= 1000.0 + from as f64 / 64.0, "it stopped at x {left}, too early");
         assert!(vel[0] >= 0);
     }
 
-    /// Review r6's witness: a start within Q of a surface keeps only its signed bound, the box overlapping by at most Q.
+    /// Review r6's witness: the box's exact lowest X is one s-unit through the plane x = 0 while its computed gap is
+    /// positive, so the triangle is clear with a floor f_T within Q. The committed pose keeps the signed bound f_T − Q.
     #[test]
     fn a_start_within_q_keeps_its_signed_bound() {
         let env = Env::of(&tri_pack(vec![[[0, -8192, 0], [0, 8192, 0], [0, 0, 8192]]]));
         let h = hull([1, 13_005, 1]);
         let q = Quat([0, 0, 2 * 297_802_400, 3 * 297_802_400]);
         let start = Pose { pos: [mm(12_005.0) - 1, 0, mm(-1.0) - 1], q };
-        let end = Pose { pos: [mm(12_005.0) - 1, 0, 0], q };
-        let out = contact(&env, &h, Motion { start, end, vel: [0, 0, 60_000], ang: [0; 3] });
-        let pose = match out {
-            Outcome::Free => end,
-            Outcome::Changed { pose, .. } => pose,
-        };
-        // The exact rotation's X half-width of the box, and its lowest X.
+        // The exact lowest X, in s-units × q·q: the X half-width is (5 × 1 + 12 × 13,005) ÷ 13 = 12,005 mm.
         let m = q.numerators();
-        let n = q.norm2() as f64;
-        let half: f64 = (0..3).map(|k| (m[0][k] as f64 / n).abs() * [1.0, 13_005.0, 1.0][k]).sum();
-        let low = pose.pos[0] as f64 / MM as f64 - half;
-        assert!(low >= -Q, "overlap {} mm beyond Q", -low);
+        let n2 = q.norm2() as i128;
+        let half: i128 = (0..3).map(|k| (m[0][k] as i128).abs() * i128::from(h.half[k])).sum::<i128>() * MM;
+        let low = |p: &Pose| p.pos[0] * n2 - half;
+        assert_eq!(low(&start), -n2, "one s-unit through the plane");
+        let f_t = (C + Q).min(gap(&env, &env.tris[0], &box_at(&env, &h, &start)).0);
+        assert!(f_t > 0.0 && f_t <= Q, "a clear start within Q (f_T = {f_t})");
+        // Along the plane (Z, into the triangle's span): the whole motion commits, keeping the one-s-unit overlap.
+        let end = Pose { pos: [start.pos[0], 0, 0], q };
+        assert_eq!(contact(&env, &h, Motion { start, end, vel: [0, 0, 60_000], ang: [0; 3] }), Outcome::Free);
+        let low_mm = low(&end) as f64 / n2 as f64 / MM as f64;
+        assert!(low_mm >= f_t - Q, "overlap {} mm beyond f_T − Q", -low_mm);
+        // Into the plane by 5 mm: stopped, the committed pose within the same bound.
+        let into = Pose { pos: [start.pos[0] - mm(5.0), 0, 0], q };
+        let out = contact(&env, &h, Motion { start, end: into, vel: [-300_000, 0, 0], ang: [0; 3] });
+        let Outcome::Changed { pose, .. } = out else { panic!("{out:?}") };
+        let low_mm = low(&pose) as f64 / n2 as f64 / MM as f64;
+        assert!(low_mm >= f_t - Q, "overlap {} mm beyond f_T − Q", -low_mm);
+        assert!(pose.pos[0] > into.pos[0], "the motion into the plane is stopped");
+    }
+
+    /// A confirmed corner: a box in a floor and a sloped ceiling whose oriented normals make an obtuse angle. Moving into
+    /// the wedge, the ceiling's projection restores a downward component the floor's removed, so the ordered
+    /// projection fails its check and the ship keeps its start pose with zero velocities. Along the crease it moves.
+    #[test]
+    fn an_ordered_projection_that_restores_an_inward_component_falls_back() {
+        let floor = [[-100_000, -100_000, -5], [100_000, -100_000, -5], [0, 100_000, -5]];
+        // The plane x + z = 5.
+        let ceiling = [[-100_000, -100_000, 100_005], [-100_000, 100_000, 100_005], [100_005, 0, -100_000]];
+        let env = Env::of(&tri_pack(vec![floor, ceiling]));
+        let h = hull([10, 10, 10]);
+        let start = Pose { pos: [0; 3], q: Quat::IDENTITY };
+        let along = Pose { pos: [0, mm(50.0), 0], q: Quat::IDENTITY };
+        let out = contact(&env, &h, Motion { start, end: along, vel: [0, 3_000_000, 0], ang: [0; 3] });
+        assert!(matches!(out, Outcome::Changed { pose, .. } if pose == along), "{out:?}");
+        let into = Pose { pos: [mm(50.0), 0, 0], q: Quat::IDENTITY };
+        let out = contact(&env, &h, Motion { start, end: into, vel: [3_000_000, 0, 0], ang: [0; 3] });
+        assert_eq!(out, Outcome::Changed { pose: start, vel: [0; 3], ang: [0; 3] });
+    }
+
+    /// Review r4's partial-commit witness: a box confirmed in the plane 3x + 2y = −13 moves exactly along it,
+    /// d = k (2, −3, 0), toward a clear wall that blocks it at its second interval of eleven. The stop pose p₀ + d ÷ 11
+    /// truncates each component toward p₀: for k ≡ 0 (mod 11) that is exact and commits; for k ≡ 10 (mod 11) it turns
+    /// the tangent displacement inward, and the commit check falls back to the start pose.
+    #[test]
+    fn a_partial_commit_truncated_inward_falls_back() {
+        let plane = [[-20_003, 29_998, -50_000], [19_997, -30_002, -50_000], [-3, -2, 50_000]];
+        // The plane 2x − 3y = 555, about 154 mm ahead.
+        let wall = [[-8_721, -5_999, -20_000], [9_279, 6_001, -20_000], [279, 1, 20_000]];
+        let env = Env::of(&tri_pack(vec![plane, wall]));
+        let h = hull([10, 10, 10]);
+        let start = Pose { pos: [0; 3], q: Quat::IDENTITY };
+        let run = |k: i128| {
+            let end = Pose { pos: [2 * k, -3 * k, 0], q: Quat::IDENTITY };
+            pass(&env, &h, Motion { start, end, vel: [0; 3], ang: [0; 3] }).0
+        };
+        // About 1,000 mm: eleven samples.
+        let base = 90_769_000 * 11;
+        let Outcome::Changed { pose, .. } = run(base) else { panic!("the wall blocks") };
+        assert_eq!(pose.pos, [2 * base / 11, -3 * base / 11, 0], "the aligned block commits its first sample");
+        assert_eq!(run(base + 10), Outcome::Changed { pose: start, vel: [0; 3], ang: [0; 3] });
+    }
+
+    /// The response normal at an edge (PR 2's implementation change): a box straddling a wall's plane drops onto its top
+    /// edge. The vertical separates there, so the velocity into the edge is removed; the wall's plane normal (±X) would
+    /// keep it.
+    #[test]
+    fn an_edge_contact_responds_along_the_contact_direction() {
+        let env = Env::of(&tri_pack(vec![[[0, -1_000, 0], [0, 1_000, 0], [0, 0, -2_000]]]));
+        let h = hull([10, 10, 10]);
+        let start = Pose { pos: [mm(3.0), 0, mm(510.0)], q: Quat::IDENTITY };
+        let end = Pose { pos: [mm(3.0), 0, mm(-490.0)], q: Quat::IDENTITY };
+        let out = contact(&env, &h, Motion { start, end, vel: [0, 0, -3_600_000_000], ang: [0; 3] });
+        let Outcome::Changed { pose, vel, ang } = out else { panic!("{out:?}") };
+        assert_eq!((vel, ang), ([0; 3], [0; 3]));
+        assert!(pose.pos[2] as f64 / MM as f64 - 10.0 >= C);
+        assert!(pose.pos[2] < start.pos[2], "it descends to the edge");
     }
 }

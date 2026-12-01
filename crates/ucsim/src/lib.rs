@@ -393,7 +393,7 @@ fn create_session(
                     bundle.clone(),
                     *digest.as_bytes(),
                     &uc_rules::Requirements::rules(),
-                    Vec::new(),
+                    uc_rules::content::environment_frames(&bundle),
                 )
                 .map_err(|_| UC_INCOMPATIBLE)?,
             ),
@@ -961,3 +961,33 @@ mod panic_tests;
 
 #[cfg(test)]
 mod schedule_tests;
+
+/// PR 2 review r2: one configured identity installs one set of content frames, whichever call creates the session.
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+    fn checkpoint(s: *mut UcSession) -> Vec<u8> {
+        let mut len = 0;
+        assert_eq!(unsafe { uc_checkpoint(s, ptr::null_mut(), 0, &mut len) }, UC_TOO_SMALL);
+        let mut bytes = vec![0; len as usize];
+        assert_eq!(unsafe { uc_checkpoint(s, bytes.as_mut_ptr(), len, &mut len) }, UC_OK);
+        bytes
+    }
+    #[test]
+    fn the_toy_bundle_binds_its_frames_alike_through_either_create() {
+        let cfg = UcConfig::toy();
+        let bytes = toy::encoded();
+        let (mut a, mut b) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(unsafe { uc_create(&cfg, &mut a) }, UC_OK);
+        assert_eq!(unsafe { uc_create_with_pack(&cfg, bytes.as_ptr(), bytes.len() as u32, &mut b) }, UC_OK);
+        let (ca, cb) = (checkpoint(a), checkpoint(b));
+        assert_eq!(ca, cb);
+        let frames = uc_rules::content::environment_frames(&uc_pack::Bundle::decode(bytes).unwrap().0);
+        assert_eq!(frames.len(), 1);
+        assert_eq!((frames[0].id, frames[0].environment), (1, Some(0)));
+        for s in [a, b] {
+            assert_eq!(unsafe { uc_stop(s) }, UC_OK);
+            assert_eq!(unsafe { uc_destroy(s) }, UC_OK);
+        }
+    }
+}
