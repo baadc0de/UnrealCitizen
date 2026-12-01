@@ -351,9 +351,24 @@ record, which its deep check then reports stale where outputs changed. Order:
      of the pack's pose. **Basis.** The wire stores scale in the basis columns, and probes are placed through them
      (`Transform::point`, `gate.rs:622`), so every fixed pad is also compared at the three unit-axis
      endpoints (origin plus 1 m along each basis column, mapped) against the independently composed authored
-     transform, within 2 cm each. Every fixed pad: a downward trace from 1 m above the mapped origin hits collision
-     within 2 cm of its plane. (Attached pads get no trace: a platform saved open can sit at another height than the
-     pack's initial pose, and their pose is F7's.)
+     transform, within 2 cm each. Every fixed pad, **the floor witness**: a downward trace from 1 m above the mapped
+     origin (in PIE, against the live collision; `scripts/contact_gate.ps1`) hits collision within 2 cm of
+     **`pad plane − floor_drop`**, and what it hits is **the authored floor placement** `scviewer pad-set` names. The
+     authored floor (`scviewer-core` `pad_floor`) is read from the environment's SOCs independently of the writer, in
+     the pack basis and `pad-set`'s mount composition: of the placed geometry (IncludedObjects brushes, CryXML entities
+     with a geometry resource), the placements whose origin lies at most 1 mm above the pad plane and at most 1 m
+     below it, and whose footprint contains the pad origin's horizontal position (the vertical line through it meets
+     the geometry's model bounds from the archive, placed by the placement's transform; only when the archive does not
+     give the bounds, the placement's origin within the pad's own `dimensions` x/y extent, reported as such). The
+     highest is the pad's floor: `floor_drop_mm` is the pad plane's height above its authored origin (0 when level);
+     every candidate is reported, those within 1 mm of the highest are named. The hit is that placement when one of the
+     hit component's tags names its geometry (the importer's mesh-asset tag) and the hit instance's origin lies within
+     2 cm of the placement's. A pad with no authored floor fails. (Attached pads get no trace: a platform saved open can
+     sit at another height than the pack's initial pose, and their pose is F7's.)
+     **Owner decision (2026-12-01):** an authored recess under a pad is allowed. Green Glade's two medium pads stand
+     5 cm above the central deck tiles under them, authored so in the archive (the verification record, "The two 5 cm
+     pads"); the witness measures each fixed pad against the authored height of the floor under it rather than the pad
+     plane, with the 2 cm tolerance kept, and never by asset name or pad size.
    - **Contact.** The contact gate's probe set for **each** environment, through the same transform, gives zero
      disagreements; the gate takes an environment selector (§5) that picks both the pack and the level it loads.
    - **Gateway** (after step 3, from the current world pack). Expected: the interior frame's `translation_um` and

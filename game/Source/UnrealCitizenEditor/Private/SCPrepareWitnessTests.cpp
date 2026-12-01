@@ -15,7 +15,8 @@
 //   plus 1 m along each basis column) 2 cm each. A fixed pad whose mount is not observed (no anchor, or one hanging from a
 //   helper frame, whose basis this witness does not compose) is not witnessed: a failure. On a copy of each pack pose a
 //   5 cm in-plane shift, a 0.5° yaw, a 0.5° roll and one doubled basis column must each fail.
-// The floor witness at the fixed pads is the PIE contact gate's (UCContactGateTests.cpp, -UCContactPads), where the
+// The floor witness at the fixed pads is the PIE contact gate's (UCContactGateTests.cpp, -UCContactPads; judged against the
+// authored floor under each pad by `scviewer pad-set --floor-witness`, owner decision 2026-12-01), where the
 // environment's collision is live.
 // The world section and the pads come from `scviewer pack-json` (archive-free); the authored pads from `scviewer pad-set`
 // (the archive, auto-discovered).

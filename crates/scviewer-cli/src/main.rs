@@ -100,12 +100,20 @@ enum Command {
     /// socpak's own hierarchy, one line `<mount> <guid> <attached 0|1> [local=<t_um>;<quat> [mount=<t_um>;<quat>]]`
     /// (a fixed pad's own pose in its mount's frame, and the mount's placement where the hierarchy gives it); with
     /// `--pack`, the environment pack checked against them (`FAIL` lines, exit 1; a fixed pad whose mount placement is
-    /// not given is not witnessed, a failure). Last line `pads=<n> archive=<build>`.
+    /// not given is not witnessed, a failure). A fixed pad's line ends with `floor_drop_mm=<mm|none>`, the authored
+    /// floor under it (owner decision 2026-12-01, `scviewer_core::pad_floor`), followed by one `floor <pad> drop_mm=…
+    /// named=<0|1> rule=… origin_um=… geometry=… id=…` line per candidate placement. With `--floor-witness`, the
+    /// contact gate's PIE floor traces judged against those floors (`floor-witness …` lines, `FAIL` lines, exit 1).
+    /// Last line `pads=<n> archive=<build>`.
     PadSet {
         socpak: String,
         /// The environment pack to check (exactly one Pad pose per authored pad, fixed pads at their authored pose).
         #[arg(long)]
         pack: Option<PathBuf>,
+        /// The contact gate's Unreal outcomes (`pad_floor`): each fixed pad's trace must hit the named authored floor
+        /// within 2 cm of `pad plane − floor_drop`.
+        #[arg(long)]
+        floor_witness: Option<PathBuf>,
     },
     /// Check a prepared scenario record's packs (WP-F10 §4), archive-free: one line per failure, exit 1 on any.
     ScenarioVerify {
@@ -473,10 +481,18 @@ pub(crate) fn main() -> Result<()> {
                 session.build_id()
             );
         }
-        Command::PadSet { socpak, pack } => {
-            let pads = scviewer_core::pad_set::from_archive(&session, &socpak)?;
+        Command::PadSet { socpak, pack, floor_witness } => {
+            let (pads, floors) = scviewer_core::pad_set::from_archive_with_floors(&session, &socpak)?;
             for pad in &pads {
-                println!("{}", pad.line()?);
+                match floors.iter().find(|f| f.pad == pad.id()) {
+                    Some(floor) => {
+                        println!("{} {}", pad.line()?, floor.token());
+                        for line in floor.lines() {
+                            println!("{line}");
+                        }
+                    }
+                    None => println!("{}", pad.line()?),
+                }
             }
             if let Some(pack) = pack {
                 let failures = scviewer_core::pad_set::check_file(&pads, &pack)?;
@@ -484,6 +500,19 @@ pub(crate) fn main() -> Result<()> {
                     println!("FAIL {f}");
                 }
                 ensure!(failures.is_empty(), "{} pad check(s) failed for {socpak}", failures.len());
+            }
+            if let Some(path) = floor_witness {
+                let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+                let unreal: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("{} is not JSON", path.display()))?;
+                let traces = scviewer_core::pad_floor::traces(&unreal)?;
+                let (lines, failures) = scviewer_core::pad_floor::witness(&pads, &floors, &traces);
+                for l in &lines {
+                    println!("{l}");
+                }
+                for f in &failures {
+                    println!("FAIL {f}");
+                }
+                ensure!(failures.is_empty(), "the floor witness failed at {} pad(s) of {socpak}", failures.len());
             }
             // Last: the build of the archive this run read (prep refuses another).
             println!("pads={} archive={}", pads.len(), session.build_id());

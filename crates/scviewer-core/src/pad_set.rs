@@ -18,6 +18,10 @@
 //! This check compares in pack coordinates; the observed witness (the pad's own pose, `local=`, composed with the
 //! environment actor or the imported sub-container in the saved level) is the Unreal side's
 //! (`UnrealCitizen.Prepare.Witnesses`).
+//!
+//! **The floor under each fixed pad** ([`from_archive_with_floors`]) and the floor witness's verdict are `pad_floor`'s
+//! (owner decision 2026-12-01: an authored recess under a pad is allowed); a pad's `dimensions` are kept here for its
+//! fallback rule.
 use crate::world_pack::same_container;
 use anyhow::{Context, Result, ensure};
 use uc_pack::{Bundle, Kind, PoseKind, Transform};
@@ -52,6 +56,9 @@ pub struct AuthoredPad {
     pub local: Option<Rigid>,
     /// The mount's placement in the environment where the hierarchy gives it (identity for the root mount).
     pub mount_pose: Option<Rigid>,
+    /// The `LandingArea`'s `dimensions` (pack basis, micrometres) where authored: the floor rule's fallback extent
+    /// (`pad_floor`).
+    pub dimensions_um: Option<[i64; 3]>,
 }
 impl AuthoredPad {
     /// `<mount>/<guid>`: the pack's `Pad` pose id.
@@ -83,7 +90,7 @@ impl AuthoredPad {
 
 /// The hierarchy as the writer walks it: depth first, children in order; node `i` is `interior/<i>:<name>`. Each node
 /// with its placement in the environment where the hierarchy gives it.
-fn walk<'a>(src: &dyn Tree, root: &'a MountNode) -> Result<Vec<(String, &'a MountNode, Option<Rigid>)>> {
+pub(crate) fn walk<'a>(src: &dyn Tree, root: &'a MountNode) -> Result<Vec<(String, &'a MountNode, Option<Rigid>)>> {
     let mut out = Vec::new();
     let mut stack: Vec<(&MountNode, Option<Rigid>)> = vec![(root, Some(Rigid::IDENTITY))];
     while let Some((node, pose)) = stack.pop() {
@@ -138,7 +145,19 @@ pub fn expected(src: &dyn Tree, root: &MountNode) -> Result<Vec<AuthoredPad>> {
                         let (pos, rot) = (e.attr("Pos").unwrap_or("0,0,0"), e.attr("Rotate").unwrap_or("1,0,0,0"));
                         Some(Rigid::authored(pos, rot).map_err(anyhow::Error::msg).with_context(|| format!("landing area {guid}"))?)
                     };
-                    pads.push(AuthoredPad { mount: mount.clone(), guid: guid.to_owned(), attached, local, mount_pose });
+                    let mut own = vec![e];
+                    descendants(e, &mut own);
+                    let dimensions_um = match own.iter().find(|d| d.tag == "dimensions") {
+                        Some(d) => {
+                            let (x, y, z) = (d.attr("x").unwrap_or("0"), d.attr("y").unwrap_or("0"), d.attr("z").unwrap_or("0"));
+                            let cry = uc_rules::placement::scaled3(&format!("{x},{y},{z}"), 1_000_000)
+                                .map_err(anyhow::Error::msg)
+                                .with_context(|| format!("landing area {guid}: dimensions"))?;
+                            Some(uc_rules::placement::k(cry))
+                        }
+                        None => None,
+                    };
+                    pads.push(AuthoredPad { mount: mount.clone(), guid: guid.to_owned(), attached, local, mount_pose, dimensions_um });
                 }
             }
         }
@@ -149,19 +168,19 @@ pub fn expected(src: &dyn Tree, root: &MountNode) -> Result<Vec<AuthoredPad>> {
 /// A pack transform as a column-major affine map in metres: origin (mm) and the three basis columns (parts per
 /// million of a metre, scale included).
 #[derive(Clone, Copy, Debug)]
-struct Affine {
-    origin: [f64; 3],
-    axes: [[f64; 3]; 3],
+pub(crate) struct Affine {
+    pub(crate) origin: [f64; 3],
+    pub(crate) axes: [[f64; 3]; 3],
 }
 impl Affine {
-    fn pack(t: &Transform) -> Self {
+    pub(crate) fn pack(t: &Transform) -> Self {
         Affine { origin: t.origin.map(|c| f64::from(c) / 1e3), axes: t.axes.map(|a| a.map(|c| f64::from(c) / 1e6)) }
     }
-    fn rigid(r: &Rigid) -> Self {
+    pub(crate) fn rigid(r: &Rigid) -> Self {
         let m = r.q.matrix().0.map(|row| row.map(|v| v as f64 / (1u64 << 30) as f64));
         Affine { origin: r.t.map(|c| c as f64 / 1e6), axes: [0, 1, 2].map(|j| [m[0][j], m[1][j], m[2][j]]) }
     }
-    fn point(&self, p: [f64; 3]) -> [f64; 3] {
+    pub(crate) fn point(&self, p: [f64; 3]) -> [f64; 3] {
         std::array::from_fn(|i| self.origin[i] + (0..3).map(|j| self.axes[j][i] * p[j]).sum::<f64>())
     }
 }
@@ -255,6 +274,16 @@ pub fn from_archive(session: &crate::Session, socpak: &str) -> Result<Vec<Author
     let tree = starbreaker_3d::inspect_socpak_hierarchy(&session.loaded()?.p4k, socpak)?;
     let src = crate::world_pack::archive_tree(session);
     expected(&src, &tree.into())
+}
+
+/// The expected pads of an environment in the session's archive and the authored floor under each fixed pad
+/// (`pad_floor`, owner decision 2026-12-01).
+pub fn from_archive_with_floors(session: &crate::Session, socpak: &str) -> Result<(Vec<AuthoredPad>, Vec<crate::pad_floor::PadFloor>)> {
+    let tree: MountNode = starbreaker_3d::inspect_socpak_hierarchy(&session.loaded()?.p4k, socpak)?.into();
+    let src = crate::world_pack::archive_tree(session);
+    let pads = expected(&src, &tree)?;
+    let floors = crate::pad_floor::under_pads(&src, &crate::pad_floor::ArchiveFloors { session }, &tree, &pads)?;
+    Ok((pads, floors))
 }
 
 /// Read an environment pack and check it (archive-free).

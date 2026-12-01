@@ -673,7 +673,7 @@ pub fn export_world(session: &Session, route: &Route, terrain: bool) -> Result<u
 const ELEVATION_SLOT: &str = "TexSlot8";
 
 /// An archive path under `Data/` for a path written with or without that prefix.
-fn data_path(p: &str) -> String {
+pub(crate) fn data_path(p: &str) -> String {
     let p = p.trim().replace('\\', "/");
     match p.get(..5) {
         Some(head) if head.eq_ignore_ascii_case("data/") => format!("Data/{}", &p[5..]),

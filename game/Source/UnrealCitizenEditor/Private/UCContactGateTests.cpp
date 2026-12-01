@@ -9,7 +9,9 @@
 // any probe each frame's streaming level must have loaded the record's package (the pilot's level, environments[i].level);
 // the output records the record, the environment's source, level and level digest and the streamed packages. With
 // -UCContactPads=<file> (the fixed pads: id, pack origin mm, up ppm) each is traced from 1 m above its mapped origin down
-// its up axis against the environment frame's pawn-blocking primitives (the floor witness, WP-F10 §6 step 1): pad_floor.
+// its up axis against the environment frame's pawn-blocking primitives (the floor witness, WP-F10 §6 step 1): pad_floor,
+// each with the hit component, its tags and the hit placement's origin (an instance's for an instanced component) in pack
+// millimetres; `scviewer pad-set --floor-witness` judges them against the authored floor under each pad.
 // A query sees the collision class the pack represents: the primitives of the frame's actor tree (its attached part
 // actors, not riders or other vehicles) that block the pawn channel; the hull set is the root colliders
 // (SCHullCollision), the deck set the others, the walk set the pawn rule (the deck, plus the hull outside the physics
@@ -27,6 +29,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Chaos/TriangleMeshImplicitObject.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "Dom/JsonObject.h"
@@ -459,6 +462,7 @@ struct FGate
             const FVector Start = Origin + Up * 100.0, End = Origin - Up * 100.0;
             double Best = TNumericLimits<double>::Max();
             const UPrimitiveComponent* BestC = nullptr;
+            int32 BestItem = INDEX_NONE;
             for (const FGateFrame::FPrim& Prim : F.Prims)
             {
                 UPrimitiveComponent* C = Prim.C.Get();
@@ -467,17 +471,41 @@ struct FGate
                 {
                     Best = Hit.Distance;
                     BestC = C;
+                    BestItem = Hit.Item;
                 }
+            }
+            // The hit primitive as the importer keeps its source placement (owner decision 2026-12-01: the verdict,
+            // `scviewer pad-set --floor-witness`, names the authored floor it must be): its tags (the mesh asset) and its
+            // placement origin in the environment's frame (pack millimetres), an instanced component's hit instance's.
+            TArray<TSharedPtr<FJsonValue>> Tags;
+            bool bPlaced = false;
+            FVector PlacedMm = FVector::ZeroVector;
+            if (BestC)
+            {
+                for (const FName& Tag : BestC->ComponentTags) Tags.Add(MakeShared<FJsonValueString>(Tag.ToString()));
+                FTransform Placement;
+                if (const auto* ISM = Cast<UInstancedStaticMeshComponent>(BestC))
+                    bPlaced = BestItem != INDEX_NONE && ISM->GetInstanceTransform(BestItem, Placement, /*bWorldSpace*/ true);
+                else
+                {
+                    Placement = BestC->GetComponentTransform();
+                    bPlaced = true;
+                }
+                if (bPlaced) PlacedMm = TM.InverseTransformPosition(Placement.GetLocation()) * 10.0;
             }
             const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
             O->SetStringField(TEXT("id"), P->GetStringField(TEXT("id")));
             O->SetBoolField(TEXT("hit"), BestC != nullptr);
             O->SetNumberField(TEXT("below_plane_cm"), BestC ? Best - 100.0 : 0.0);
             O->SetStringField(TEXT("component"), GetNameSafe(BestC));
+            O->SetArrayField(TEXT("tags"), Tags);
+            O->SetNumberField(TEXT("item"), BestItem);
+            if (bPlaced) O->SetArrayField(TEXT("placement_mm"), Arr(PlacedMm));
             O->SetArrayField(TEXT("origin_cm"), Arr(Origin));
             PadFloor.Add(MakeShared<FJsonValueObject>(O));
-            OutLog += FString::Printf(TEXT("UCCONTACT_PAD_FLOOR %s origin_cm=%s hit=%d below_plane_cm=%.3f component=%s\n"), *P->GetStringField(TEXT("id")),
-                                      *Origin.ToString(), BestC != nullptr, BestC ? Best - 100.0 : 0.0, *GetNameSafe(BestC));
+            OutLog += FString::Printf(TEXT("UCCONTACT_PAD_FLOOR %s origin_cm=%s hit=%d below_plane_cm=%.3f component=%s item=%d placement_mm=%s\n"),
+                                      *P->GetStringField(TEXT("id")), *Origin.ToString(), BestC != nullptr, BestC ? Best - 100.0 : 0.0,
+                                      *GetNameSafe(BestC), BestItem, bPlaced ? *PlacedMm.ToString() : TEXT("none"));
         }
     }
     TArray<TSharedPtr<FJsonValue>> Outcomes;
