@@ -218,8 +218,10 @@ archive-reading CLI child (`sim-pack`, `world-pack`), and each child prints the 
 (`archive=<build>`) beside its output digest. Prep refuses a child whose build differs from the session's before
 writing the candidate record, since a pack's bytes do not name their archive. `provenance.archive` is that build.
 
-**Currency and provenance.** Prep reuses a level only when its stamp's format equals `StampFormat` **and** its
-archive build equals the resolved archive's. The build comparison is a prep-only function
+**Currency and provenance.** Prep reuses a level, the traversal clips or a music wave only when its stamp's format
+equals `StampFormat` **and** its archive build equals the resolved archive's (the traversal reuse condition,
+`SCPrepareCommandlet.cpp:942`, and the wave reuse condition, `:653`, gain the build comparison), so an ordinary prep
+never keeps a package its own deep check would refuse. The build comparison is a prep-only function
 (`FUCPrepared::IsLevelBuiltFrom(Level, Build)`); `IsLevelCurrent`, which the viewer also calls while streaming
 prepared levels (`UnrealCitizen.cpp:84`), keeps today's archive-free check, so a record-only run never needs the
 archive.
@@ -330,9 +332,10 @@ record, which its deep check then reports stale where outputs changed. Order:
      LandingArea entity's `Pos` / `Rotate`, parsed by the test from the SOC independently of the writer (exact
      decimals, `K`, millimetres), composed with the **observed** mount: the environment actor's transform in the saved
      level for the root mount, or the imported sub-container's placement for a child mount. Position within 2 cm and
-     yaw within 0.1°. (No other entity shares a fixed pad's authored pose in the station SOC, so the authored entity
-     itself is the reference.) The witness is shown to catch a 5 cm in-plane shift and a 0.5° yaw injected into a
-     copy of the pack's pose. Every pad: a downward trace from 1 m above the mapped origin hits collision within 2 cm of its
+     the **full orientation** within 0.1° (yaw, and the pad's up axis: the contact probes orient the hull by the
+     pad's whole basis and judge gear support by its up axis, `gate.rs:641, 667`). (No other entity shares a fixed
+     pad's authored pose in the station SOC, so the authored entity itself is the reference.) The witness is shown to
+     catch a 5 cm in-plane shift, a 0.5° yaw and a 0.5° roll injected into a copy of the pack's pose. Every pad: a downward trace from 1 m above the mapped origin hits collision within 2 cm of its
      plane.
    - **Contact.** The contact gate's probe set for **each** environment, through the same transform, gives zero
      disagreements; the gate takes an environment selector (§5) that picks both the pack and the level it loads.
@@ -355,8 +358,11 @@ record, which its deep check then reports stale where outputs changed. Order:
 5. **Terrain level** (PR 2, §7).
 6. **Level digests**, then the candidate record.
 7. **Structural checks**, mandatory for every prep, against the **candidate** record: the pack, bundle and placement
-   checks of §4 and, for a scenario with `world`, the pad witnesses for every environment that has pads (an
-   environment without pads is valid and has none to check).
+   checks of §4 and, for a scenario with `world`, for every environment: the **expected pad set** first, the
+   `(mount, GUID)` pairs of every `LandingArea` entity in every SOC of every mount of the environment's own hierarchy
+   (`inspect_socpak_hierarchy`, enumerated by the check, not by the writer), which must equal the set of `Pad` pose
+   ids the pack carries; then the pad witnesses for those pads. An environment whose expected set is empty is valid
+   and has no pad witness; a pack that omits an authored pad blocks publication.
    **Acceptance witnesses**, not part of every prep: they run for the cases §8 names, and gate F10's acceptance,
    not publication:
    - the gateway witness, for `phase1_route`'s pinned Green Glade gateway (the observed door is that route's
@@ -471,7 +477,8 @@ hangar's link from the city, composed by the command's library, then the inverse
   another environment. Prep: a first prep (no previous record) and a prep whose candidate fails verification (the
   previous record left in place).
 - **Currency:** a level, and separately a music wave, whose stamp names another archive build (only its second line
-  edited) is refused by `-Check` and by `package_showcase.ps1 -ListOnly` first, then rebuilt by the next prep; a re-prep with a rebuilt writer and every level reused writes new
+  edited) is refused by `-Check` and by `package_showcase.ps1 -ListOnly` first, then rebuilt by the next prep; the
+  same for the traversal clips, after which that one ordinary prep publishes successfully; a re-prep with a rebuilt writer and every level reused writes new
   `provenance.writer` and regenerates every pack. `package_showcase.ps1 -ListOnly -SimPackCli <exe>` on a terrain
   record (PR 2) passes with the matching executable and fails with a rebuilt one.
 - **Prep** (`-run=SCPrepare -Scenario=phase1_route`, PR 1's definition without `terrain_mesh`): every level and pack
@@ -481,7 +488,8 @@ hangar's link from the city, composed by the command's library, then the inverse
   the two preps, since saves are not bit-reproducible; the record of each run verifies against its own levels.)
 - **Alignment witnesses** (§6) on all three environments, results in the verification record. The PIE contact run
   for a non-start environment of `phase1_route` with **no published record** (first prep) passes its package checks
-  and probes. A valid scenario with a bound environment that has no pads prepares and publishes (structural checks
+  and probes. A pack missing one authored pad (removed from a copy) blocks publication even where the route names no landing area
+  in that environment. A valid scenario with a bound environment that has no pads prepares and publishes (structural checks
   only).
 - **Existing scenarios:** `c2_hangar` and `golem_showcase` re-prepared to format 35, their levels reused (stamp format
   34, same archive build). **Pack baseline:** the pre-F10 v2 writer (`main` at `8ffa0b0`) run on the same archive for
@@ -517,6 +525,7 @@ each deep-checked; §7's tests; `phase1_route` with
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
 | 1 | Terra (`out/review/f10-brief-terra.md`) | 11 | Revised: exact required sets and `Problem`'s two depths; level digests over the level and its dependencies; packaged runtime reads no pack; the presentation offset recorded with an alignment witness; the mesh resolved from the world section and a named frame; placements recorded with ids and a pilot; `start_environment`; the readers table; the mesh equations, frame composition and precision; ordering, reproducibility, atomic outputs and resources |
+| 9 | Astra (`-astra9.md`) | 3 | Revised: every stamped package reused only from the resolved build, so prep recovers by itself; the expected pad set enumerated from the hierarchy and compared before the witnesses; the fixed-pad witness on the full orientation, with a roll perturbation |
 | 8 | Astra (`-astra8.md`) | 3 | Revised: the PIE check compares each actor's streaming level's `PackageNameToLoad`; structural checks gate publication, the gateway and contact witnesses gate acceptance for named cases only, a padless environment publishes; the archive build checked for every stamped package, music waves and traversal included |
 | 7 | Astra (`-astra7.md`) | 5 | Revised: the candidate passed into the PIE gate, both actors asserted; witnesses scoped to `world` scenarios, the gating contact runs named, the Golem migrated on its checks; the paint acceptance split by depth, `paint_key` in the example; every level's stamp build checked deeply; `-SimPackCli` through packaging |
 | 6 | Astra (`-astra6.md`) | 7 | Revised: the resolved paint key recorded and derived; the route the world pack parsed reported and compared; archive tests split by stage, the unrecoverable case stated; `ship_bay` recomputed with `FindShipBay`; the terrain input-identity test and `-Check`'s writer; `player_level` and traversal derived from the definition; witnesses after their inputs, against the candidate |
