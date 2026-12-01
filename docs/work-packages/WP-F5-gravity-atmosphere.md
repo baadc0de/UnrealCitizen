@@ -432,7 +432,8 @@ grid sphere (F3's containment: per axis, then squares), so every s-unit componen
 4. **The direction, in s-units:** each component `round(g · sᵢ ÷ ρ_s)`, half away, zero at `ρ_s = 0`. The
    components are never rounded to µm first.
 
-All in µm, s-units and µm/s², from the `si` values; F5-1 is not used for gravity.
+All in µm, s-units and µm/s², from the `si` values. Gravity uses rows F5-1 (the square root of the exact norm), F5-2
+(the one rounding to µm) and F5-3; it never rounds a position component to µm.
 
 **Accuracy budget.**
 - **The radius:** `r̂` is within `½ + 1/3,600` µm of the exact radius (the floor square root, then one rounding), and
@@ -441,8 +442,10 @@ All in µm, s-units and µm/s², from the `si` values; F5-1 is not used for grav
   most `|g₀| (1 + 2/3,600) ÷ (R_out − r₁) + ½` µm/s². For Hurston (`R_out − r₁` = 70 km) that is below 1 µm/s². In a
   thin shell it is large: with `r₁` = 4 µm and `R_out` = 5 µm it can reach about `|g₀|`. That is the lattice's
   limit, stated and tested, and it never exceeds `|g₀|`. In the constant region the magnitude is exact.
-- **The direction:** each component is within `|g| ÷ ρ_s + ½` µm/s² of `g · sᵢ ÷ √S`. That is below 1 µm/s² beyond
-  `|g|` s-units from the centre (for Hurston, beyond 2.7 mm).
+- **The direction:** each component is within `|g| ÷ ρ_s + ½` µm/s² of `g · sᵢ ÷ √S`. That is strictly below 1 µm/s²
+  when `ρ_s > 2 |g|` s-units (for Hurston, beyond about 5.45 mm from the centre; review r5, finding 6). Closer in, the
+  bound itself is the guarantee: with `g = 15` at (19, 11, 0) s-units, `ρ_s = 21` and the x component is 14 against the
+  exact 12.98, within `15/21 + ½`.
 
 **Bounds** (admission): `|g₀| ≤ 2³⁰` µm/s² and `R_out ≤ 2⁴⁸` µm, so `g₀ · (R_out − r_c)² < 2¹²⁶` and
 `g · sᵢ < 2⁹⁰`.
@@ -920,8 +923,14 @@ box, as it compensates gravity. F4's seam and integrator are unchanged.
   corpus) is unchanged.
 - **Linear only:** the client's lift and drag are forces without torque. The envelope controller has no inertia (F0
   decision 3), so angular control stays the records' rate envelope.
-- **Drag never reverses the airflow** (Declared): per tick, the drag term's change of velocity along `u` is clamped to
-  at most `|u|`, so explicit integration cannot overshoot. Lift is not clamped.
+- **Drag never reverses the airflow** (Declared; review r5, finding 3). The drag term's change of velocity, per body
+  axis, after its rounding to µm/s² (v-units per tick), is clamped against the **original lattice airflow** `u_i` in
+  v-units, never the mm/s value the force was computed from: it has the sign opposite `u_i` or is zero, and its
+  magnitude is at most `|u_i|`. Rounding the input cannot make it reverse: `u_i` = +30,001 v-units is 1 mm/s (60,000
+  v-units) for the force, and the drag change is clamped to −30,001. Lift is not clamped. Like the substitute's
+  damping (§5.5), the guarantee is on the body axes before the integrator's rotation (row 7), which can leave a
+  reversal per parent axis of at most `√3 + 6 · 2⁻³¹ · ‖u‖₂` v-units (§5.5); with an axis-aligned orientation there
+  is none.
 - **Input and output bounds:**
   - the airspeed input is `u` (velocity minus wind, §4.4) rounded half away to mm/s (row F5-7), capped at 2²⁴ mm/s
     (16.8 km/s) by F4's never-overshooting cap; above the cap, the force is that of the cap;
@@ -946,33 +955,54 @@ It reads the same sample: gravity as today, and density through a trivial linear
 test proves that the atmosphere crosses the seam to a second model. It keeps no aerodynamics of its own, and requires
 `(flight, 2)` like the reference model.
 
-**The damping, exactly** (review r3, finding 7; review r4, finding 5):
+**The damping, exactly** (review r3, finding 7; review r4, finding 5; review r5, findings 1–2):
 - **The velocity:** `u_air`, the air-relative velocity **in the body frame**, in v-units, as `i128`: the parent-frame
   velocity minus the sample's wind, rotated by row 6. Both are `i64`, so the difference is below 2⁶⁴, and its rotation
   below 2⁶⁵.
-- **The controller's change first:** `c`, the substitute's own F4 step (its tracker's change, gravity compensation
-  included), each component within its acceleration box (at most 2⁴⁰).
-- **The airflow the damping acts on** is what the controller leaves: `w_i = u_air,i + c_i` (below 2⁶⁶).
-- **The impulse:** per axis, `d_i = −(density × w_i) ÷ 2³⁰`, truncated, in `i128`. With density at most 2⁴⁰ mg/m³ (§4.2)
-  the product is below 2¹⁰⁶.
-- **Its clamps,** applied in this order:
-  1. against `w_i` only: `d_i` lies between `−w_i` and 0, so `w_i + d_i` keeps the sign of `w_i` or is zero (at the
+- **Two branches, as F4's substitute has** (`substitute.rs`: the hold test first, then the tracker):
+  - **The hold branch** (F4's hold condition: every `|e_i| ≤ 1`, and the exact gravity test passes). A hold keeps the
+    velocity as it is, so the airflow the damping acts on is the one the hold keeps: `w = u_air`.
+    - If every `d_i` (below) is zero, the step is `Linear::Hold`, as in F4. **A ship hovering in still air holds:**
+      at rest with zero wind, `w = 0`, so `d = 0`, whatever the density.
+    - Otherwise (moving air: a nonzero wind, or a held velocity through air), the step is
+      `Linear::Change(k + d)`. Here `k` is the hold's own compensation, `−g_b` (row 6) clamped to the box: the thrust
+      the hold reports in its actuation. The integrator then applies `R(k + d) + g`. `R k + g` is only the rotation
+      residual (at most 2 v-units per axis), and the tracker removes it on the following ticks, as F4's reference
+      model does after a `Change`.
+  - **The tracker branch:** `c`, F4's tracker change, gravity compensation included, each component within the box (at
+    most 2⁴⁰). The airflow left after the step's thrust and gravity, in body axes, is `w = u_air + c + g_b` (below 2⁶⁶).
+- **The impulse:** per axis, `d_i = −(density × w_i) ÷ 2³⁰`, truncated, in `i128`. With density at most 2⁴⁰ mg/m³
+  (§4.2) the product is below 2¹⁰⁷.
+- **Its clamps,** in this order:
+  1. against `w_i`: `d_i` lies between `−w_i` and 0, so `w_i + d_i` keeps the sign of `w_i` or is zero (at the
      admitted maximum density the factor is about 329, so this clamp binds);
-  2. `|d_i| ≤ 2⁴⁰` v-units, like the model's other parameters.
-- **What "no reversal" means:** for the whole model step, the damping never reverses the airflow the controller
-  leaves. The controller itself may reverse the airflow, when its target is the other way, and gravity, which the
-  integrator applies, is outside this claim.
-- **The result:** `Linear::Change(c + d)`. Each component is at most 2⁴¹, inside `i64` with no further check.
-- **With the hold:** the substitute holds only when its F4 hold condition holds **and** every `d_i` is zero (zero
-  density, or an airflow too small to give a damping quantum). Otherwise it returns `Change`, so a hold never hides
-  damping.
-- **Tests:**
-  - identity orientation, zero wind and gravity, target zero, `u_air = +10`, at high density: the tracker's `c = −5`,
-    the impulse `d = −5` (clamped from about −1,645), and the combined change `−10`, which leaves the airflow at 0, not
-    `−5`;
+  2. `|d_i| ≤ 2⁴⁰` v-units.
+- **The result:** `Linear::Change(c + d)` or `Linear::Change(k + d)`. Each component is at most 2⁴¹, inside `i64` with no
+  further check.
+- **What "no reversal" means: on the body axes, before the integrator's rotation** (review r5, finding 2).
+  - For the whole model step, `w_i + d_i` never has the opposite sign of `w_i`.
+  - The integrator rotates the body-frame change into the parent frame (row 7), and the body velocity was itself
+    rounded (row 6). Those two roundings can leave a reversal on a parent axis of at most
+    `√3 + 6 · 2⁻³¹ · ‖u_air‖₂` v-units (F4's one-rotation bound, applied twice): 2 v-units (about 0.03 µm/s) at low
+    airspeed, and a relative 2.8 × 10⁻⁹ of the airspeed above it.
+  - **Why it is scoped, not enforced in the parent frame.** The seam gives the model a body-frame change, and the
+    integrator owns the rotation (F4 §1). Enforcing the rule on the parent-frame velocity would make the model predict
+    row 7's rounding, coupling it to the integrator. The residual is two lattice quanta, and the substitute is a seam
+    test model. With an axis-aligned orientation the residual is zero.
+  - The controller itself may reverse the airflow, when its target is the other way.
+- **Tests,** each through the integrator:
+  - **still-air hover:** identity orientation, `g = (0, 0, −9,810,000)` µm/s², Hurston's datum density, zero velocity
+    and wind. The step is `Hold` on every one of 600 ticks, and the velocity is exactly zero;
+  - **hover in moving air:** the same ship at rest in a carrier's frame, with a wind of 10 m/s along X. The first step is
+    `Change(k + d)`, its vertical velocity changes only by the rotation residual (no descent at gravity's rate), and
+    its X velocity moves toward the wind's without passing it;
+  - **identity orientation:** zero wind and gravity, target zero, `u_air = +10` at high density. The tracker's
+    `c = −5`, the impulse `d = −5` (clamped from about −1,645), the combined change `−10`, and the airflow ends at 0;
+  - **45° yaw:** the same with parent velocity `(5, 0, 0)`. Its body velocity rounds to `(4, −4, 0)`, the combined
+    change is `(−4, 4, 0)`, and after rotation the parent velocity is `(−1, 0, 0)`: the documented residual, within
+    2 v-units;
   - a controller change that itself reverses the airflow: the damping opposes the new direction and stops at zero;
   - the maximum density with `u_air` at `±(2⁶³ − 1)` on each axis: no overflow, the impulse at its 2⁴⁰ cap;
-  - a high relative velocity in a moving carrier's frame;
   - zero density, which holds exactly as F4's substitute does;
   - both targets.
 
@@ -1083,11 +1113,23 @@ deterministic.
   - A checkpoint at ticks `k − 1`, `k` and `k + 1` around a crossing, restored and stepped, gives publications and
     state hashes identical to the uninterrupted run.
 - **Link bound** (§2.4; review r1, finding 3).
-  - Every link F4 admitted is admitted (F4's tests unchanged); so is a body link at 2,000 km.
+  - Every link F4 admitted is admitted; so is a body link at 2,000 km.
+  - **F4's tests the rule changes** (review r5, finding 4). The new bound admits links F4 denied, so PR 1 updates, in the
+    same PR as the rule:
+    - `a_rotating_link_bounds_its_offset` (`crates/uc-rules/tests/flight.rs`): its body 1,300 km out in a frame turning at
+      60,000,000 w-units (1 °/s) has a product of about 2.8 × 10²³, below 2⁹², so it now **leaves**. The test asserts
+      that, and keeps a denial above the new threshold: the same offset at `ANGULAR_MAX` (2⁴⁰ w-units, product above
+      2⁹²) is denied, and 1,200 km at that rate (below 2⁹²) leaves;
+    - the `rotating` corpus case (`crates/uc-conformance/src/scripts.rs`): its third body moves beyond the new threshold
+      for the case's own spin rate, so its reframe is still denied, and the case is re-baselined with the rule change
+      (WP-N2).
   - **The full link, with legal operands either side of its threshold** (review r4, finding 6): `Ω = (0, 0, 2⁴⁰)` w-units
-    (`‖Ω‖` at its bound) with an offset of `2⁵²` s-units on one axis is admitted, and `2⁵² + 1` is refused;
-    `Ω = (0, 0, 1)` with an offset of `position::MAX − position::MIN` (the widest a difference of admitted positions
-    can be) is admitted; `Ω = 0` with the same offset is admitted with no cross term. Both targets.
+    (`‖Ω‖` at its bound) with an offset of `2⁵²` s-units on the X axis is admitted, and `2⁵² + 1` is refused;
+    `Ω = (0, 0, 1)` with an axial offset of `position::MAX` and an identity orientation completes the full reframe
+    (review r5, finding 5). Both targets.
+  - **The widest offset is a predicate test only:** `position::MAX − position::MIN` on one axis passes the product
+    predicate with `Ω = (0, 0, 1)`, but the full carry is **expected to be denied**, because the transformed position
+    leaves the admitted range (`World::carry` checks it after every link, spinning or not).
   - A body-link round trip's velocity error is within the stated bound.
 - **Combined boundary bound** (§2.4; review r1, finding 5; review r3, finding 1).
   - For an admitted spinning radius, `2⁶⁴ < D_b < 2⁶⁵`, so no integer rate makes `max |Ωᵢ| · D_b` exactly 2⁹². The
@@ -1174,7 +1216,8 @@ deterministic.
     `uc-pack`'s fixtures.
   - `scripts/check_determinism.ps1` equal on both targets.
 - **Regression.** F4's data-match rows (R1–R7, synthetic in CI and real at prep), creep and contact pass unchanged:
-  their environments are zero.
+  their environments are zero. Every other F4 test and corpus case passes unchanged, except the two the link rule
+  changes (above).
 - **Cost.** µs per entity-tick with 1,000 ships in Hurston's frame, with gravity, on Windows and Arch, against §2.4's
   3 µs at p99, beside F4's figure.
 
@@ -1200,6 +1243,10 @@ deterministic.
   - each curve between knots, at its ends and beyond them;
   - zero density gives exactly zero, and so does zero airspeed;
   - the 2²⁴ mm/s cap; the non-reversal clamp on a light synthetic ship;
+  - **the half-mm/s boundary, after integration** (review r5, finding 3): a light synthetic ship with zero lift, thrust
+    and gravity, identity orientation, at airspeeds of 29,999, 30,000 and 30,001 v-units along X. The first rounds to
+    0 mm/s and gets no drag; the other two round to 1 mm/s (60,000 v-units), their drag change is clamped to the
+    lattice airflow (−30,000 and −30,001), and each ends at exactly 0, never at −29,999;
   - near-zero dynamic pressure (1 mm/s at the top's density) gives a finite force that rounds to zero;
   - the admitted extremes (every coefficient 10⁴, curves at ±10, density at its bound, the airspeed cap) stay finite
     and saturate at ±2⁴⁰ µm/s²; a drag curve dipping below zero gives zero drag, not thrust.
@@ -1319,7 +1366,8 @@ unless the row says so.
 | Boundary at the top; admission ranges | 4.2 | flight above the top | vacuum, where the client keeps 10⁻⁴ atm and below (109 mg/m³ at Hurston's top) |
 | No wind map; no shielding by carriers | 4.4 | wind in the client; a ship parked in a moving carrier's hold in air | no wind; that ship feels the airflow past the carrier |
 | Air carry refused or unrepresentable → atmospheric vacuum, gravity kept | 4.4 | a carrier beyond the link check, or a wind beyond `i64` | the entity sees no air that tick, but is still held by gravity |
-| The substitute's damping | 5.5 | the substitute model only | a declared seam-test rule: clamped, never reversing, and never hidden by a hold |
+| The substitute's damping | 5.5 | the substitute model only | a declared seam-test rule: clamped, never reversing on the body axes, never hidden by a hold, and a hold in still air kept |
+| Non-reversal on body axes only | 5.4, 5.5 | a non-axis-aligned orientation | the integrator's rotation (row 7) can leave a reversal per parent axis of at most `√3 + 6 · 2⁻³¹ · ‖u‖₂` v-units (2 v-units, about 0.03 µm/s, at low airspeed) |
 | Whole-ship aerodynamics, surfaces unused | 5.1 | always (a scope change from F0's row and F2's surface contract) | the reference model's force comes from the controller's law; F0 and F2 amended (§13) |
 | Lift along local +Z | 5.3 | the client's constant axis is another | lift points the wrong way in the ship frame (the client's axis is "most likely" +Z) |
 | Bézier evaluator and curve admission | 5.3 | a value between knots; a curve that fails admission | values between knots may differ from the client's; a failing curve refuses the ship |
@@ -1342,6 +1390,7 @@ Each PR updates the documents whose contract it changes (review r1, finding 10).
 | 1 | `WP-F3-world-pack.md` §5.3 and its register row "Gravity outside grids" | rows 1–2 gain "within `R_out`"; rows 4–5 follow the client's grid rule; a zero non-inheriting grid no longer gives Zero; provenance Sourced with the citations; a note under "Amendments" |
 | 1 | `WP-F3-world-pack.md` §2 (`Interpreted` models), `docs/pu/simulation-pack.md` | world schema 2: the three fields, the `Kilometres` and `Kelvin` models; the unit rows for gravity, decay and pressure become Sourced |
 | 1 | `WP-F4-flight-rules.md` §2 "Numerics of a link" and its register row | the max-norm product bound replaces `‖d‖ ≤ 2⁵²`; body links as a rotating link |
+| 1 | `crates/uc-rules/tests/flight.rs` (`a_rotating_link_bounds_its_offset`) and the `rotating` corpus case | updated to the new bound, each keeping a denial above it; the corpus re-baselined (§8) |
 | 1 | `WP-F0-phase1-plan.md` row F5, exit check | "each frame crossing committed once in the corpus" gains: "crossings are decided by each tick's end position; a chord through a grid within one tick is not a crossing (WP-F5 §2.5, declared)" |
 | 1 | `docs/04-persistent-universe.md` §4 | PR 1's rows of §9 |
 | 2 | `WP-F0-phase1-plan.md` row F5 and "Flight-model seam" ("Aerodynamics belong to the model") | the reference model's lift and drag come from the flight controller's `AerodynamicsParams` (the client's whole-ship law, flight schema 2), not from its aero surfaces |
@@ -1489,3 +1538,4 @@ the record schema both ways.
 | 2 | Terra (`out/review/f5-brief-terra2.md`) | 5 (1 P1, 4 P2) | Revised: the atmosphere sample rejects positions per axis against `R_out` before squaring (vacuum outside); nested body grids must lie inside their parent's, and every refusal path of the crossing loop is defined and outside the guarantee; endpoint sampling declared as a policy with its omitted effects, F0's acceptance amended in PR 1; an exhaustive flight-field inventory (Appendix A) checked both ways by the archive test; every field type's encoding (raw `f32` bits for new fields, record order for triples), units, signedness and the checks at extraction and at decode |
 | 3 | Astra (`out/review/f5-brief-astra3.md`) | 9 (2 P1, 5 P2, 2 P3) | Revised: `D_b` an admission bound on the max-norm only, the exit test exact (per axis, then `i128` squares), adjacent realisable bodies in place of an unreachable equality, the product predicate unit-tested at 2⁹²; every body grid a sphere ≤ 2⁴⁸ µm and a zero-period body tested; every `reframe` denial (depth, epochs) refuses a step, the `D_b` outcome however the entity got there; authored grid gravity bounded, a checked wind conversion with an atmospheric-vacuum fallback that keeps gravity; the inventory walk's terminal and expanding paths; archive equality by encoding with a lossy S1 witness; the substitute's damping in the body frame, `i128`, clamped and never hidden by a hold; the atmosphere and gravity spheres decided on s-unit squares before rounding; the induced-drag factor in metres |
 | 4 | Astra (`out/review/f5-brief-astra4.md`) | 6 (1 P1, 4 P2, 1 P3) | Revised: the falloff radius from the exact s-unit norm rounded once and clamped to `[r₁, R_out]`, the direction in s-units, a slope term in the accuracy budget and the thin-shell test; one exit policy, the link's exact check alone beyond `D_b`, with a successful exit on the spin axis; the final angular-rate refusal and the `OutOfRange` skip outside the guarantee; exits and entries bounded separately, with an 18-crossing transfer; the substitute's damping clamped against the airflow the controller leaves; fixtures with legal operands, a helper-only predicate test and `position::MAX` |
+| 5 | Astra (`out/review/f5-brief-astra5.md`) | 6 (1 P1, 4 P2, 1 P3) | Revised: the substitute's hold branch damps the airflow the hold keeps, so still-air hover holds, and moving air returns the hold's compensation with the impulse; non-reversal scoped to the body axes, with the rotation residual bounded and the 45° yaw case; the reference drag clamp against the lattice airflow, with the half-mm/s cases; F4's rotating-link test and corpus case updated in PR 1, keeping a denial; the widest offset a predicate-only fixture, the full link at `position::MAX` axially; the direction threshold `ρ_s > 2|g|` and gravity's use of F5-1 |
