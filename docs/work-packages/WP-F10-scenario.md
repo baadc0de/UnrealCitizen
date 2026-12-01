@@ -202,9 +202,10 @@ vehicle pack (list order). The bundle is `sim-pack-merge` of exactly those files
 **Files.** A format-35 scenario's packs live under `Content/SCPacks/<id>/` (`env-<i>.ucpack`, `vehicle-<i>.ucpack`,
 `world.ucpack`, `bundle.ucpack`; `pack` fields are paths relative to `Content/`). Not under `SCPrepared`, which
 `game/Config/DefaultGame.ini` stages as UFS: `SCPacks` is not staged, and loose files under `Content/` are not cooked,
-so a packaged build carries no pack until F9 adds their staging. Single-environment scenarios keep their packs beside
-their levels, recorded by path in the same lists, so every reader resolves a pack from the record, never by deriving a
-file name.
+so a packaged build carries no pack until F9 adds their staging. **Every** format-35 scenario keeps its packs there,
+single-environment ones included: two scenarios that share a level (definitions differing only in a source's case,
+say) then never overwrite each other's pack, whose section id keeps each definition's spelling. Every reader resolves
+a pack from the record, never by deriving a file name; the old packs beside levels are no longer written.
 
 **Formats.** The record format becomes 35. Level stamps keep their own format, split from the record's
 (`FUCPrepared::StampFormat` stays 34, `RecordFormat` becomes 35), because a level's content does not change with the
@@ -343,8 +344,9 @@ record, which its deep check then reports stale where outputs changed. Order:
      of the pack's pose. **Basis.** The wire stores scale in the basis columns, and probes are placed through them
      (`Transform::point`, `gate.rs:622`), so every fixed pad is also compared at the three unit-axis
      endpoints (origin plus 1 m along each basis column, mapped) against the independently composed authored
-     transform, within 2 cm each. Every pad: a downward trace from 1 m above the mapped origin hits collision within 2 cm of its
-     plane.
+     transform, within 2 cm each. Every fixed pad: a downward trace from 1 m above the mapped origin hits collision
+     within 2 cm of its plane. (Attached pads get no trace: a platform saved open can sit at another height than the
+     pack's initial pose, and their pose is F7's.)
    - **Contact.** The contact gate's probe set for **each** environment, through the same transform, gives zero
      disagreements; the gate takes an environment selector (§5) that picks both the pack and the level it loads.
    - **Gateway** (after step 3, from the current world pack). Expected: the interior frame's `translation_um` and
@@ -496,7 +498,10 @@ hangar's link from the city, composed by the command's library, then the inverse
   the two preps, since saves are not bit-reproducible; the record of each run verifies against its own levels.)
 - **Alignment witnesses** (§6) on all three environments, results in the verification record. The PIE contact run
   for a non-start environment of `phase1_route` with **no published record** (first prep) passes its package checks
-  and probes. A pack carrying one authored pad twice (a copy with a valid trailer, the bundle rebuilt and the candidate's digests
+  and probes. A hangar whose saved platform and packed initial pad pose sit at different heights publishes in one ordinary prep
+  with its attached pad present once, and is refused with that pad missing or duplicated. Two scenarios whose
+  definitions name one environment in different case, prepared one after the other, both still pass `-Check`.
+  A pack carrying one authored pad twice (a copy with a valid trailer, the bundle rebuilt and the candidate's digests
   matching, so only the pad check can refuse it) blocks publication. A pack missing one authored pad (removed from a copy) blocks publication even where the route names no landing area
   in that environment. A valid scenario with a bound environment that has no pads prepares and publishes (structural checks
   only).
@@ -536,6 +541,7 @@ each deep-checked; §7's tests; `phase1_route` with
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
 | 1 | Terra (`out/review/f10-brief-terra.md`) | 11 | Revised: exact required sets and `Problem`'s two depths; level digests over the level and its dependencies; packaged runtime reads no pack; the presentation offset recorded with an alignment witness; the mesh resolved from the world section and a named frame; placements recorded with ids and a pilot; `start_environment`; the readers table; the mesh equations, frame composition and precision; ordering, reproducibility, atomic outputs and resources |
+| 14 | Astra (`-astra14.md`) | 2 | Revised (the F7 handoff judged sound): the floor trace for fixed pads only; every format-35 scenario's packs under `Content/SCPacks/<id>/` |
 | 13 | Astra (`-astra13.md`) | 3 | Rescoped: the pose witness for pads attached to platform helpers moves to F7, where F3 already placed that risk (it needs the rig posed by a binding the pack does not record); F10 keeps their structural check and the full witness on fixed pads, so no rig posing, pre-save pack generation or level migration is introduced |
 | 12 | Astra (`-astra12.md`) | 2 | Revised: fixed or driven decided from the imported rig, fixed helpers compared on `initial` with no motion; driven rigs posed at the open endpoint by the aperture's own identity before saving, with a tagged-clip fixture outside the naming convention |
 | 11 | Astra (`-astra11.md`) | 2 | Revised: the attachment's `ParentOffsetScale` in the reference; the saved open helper against `motion.open`, and `initial` against the authored starting endpoint, with fixtures |
