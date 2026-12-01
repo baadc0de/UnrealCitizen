@@ -199,11 +199,11 @@ impl Content {
         let frames = bundle_frames(&bundle)?;
         Self::checked(bundle, digest, requirements, frames)
     }
-    /// **Tests only** (this crate's unit tests, or a build with the `test-frames` feature, which only uc-rules' own
-    /// dev-dependency enables): content with frames the caller gives, checked for shape (ids, parents, depth,
-    /// canonical orientation, environment ordinals) but not derived from the bundle. Production code cannot reach it.
-    #[cfg(any(test, feature = "test-frames"))]
-    pub fn with_frames(
+    /// **uc-rules' unit tests only** (review r3): content with frames the caller gives, checked for shape (ids,
+    /// parents, depth, canonical orientation, environment ordinals) but not derived from the bundle. No build of the
+    /// crate exposes it; integration tests give their frames as a world section.
+    #[cfg(test)]
+    pub(crate) fn with_frames(
         bundle: Bundle,
         digest: [u8; 32],
         requirements: &Requirements,

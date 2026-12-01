@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 uc-pack = { path = "../uc-pack" }
 uc-rules = { path = "../uc-rules" }
+uc-world-walk = { path = "../uc-world-walk" }
 glam = "0.34.3"
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "extras", "names"] }
 starbreaker-chunks = { path = "../../vendor/StarBreaker/crates/starbreaker-chunks" }

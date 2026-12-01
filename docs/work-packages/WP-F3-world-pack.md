@@ -685,16 +685,17 @@ every stated guarantee.
     container must be the environment), so an unkept placement of the same socpak is composed like any other.
   - **The shared seam.** Decimal and basis conversion, segment matching, ordering, ancestry and integer composition
     are `uc_rules::placement`, called by the extractor and run over synthetic inputs by `uc-conformance`'s world
-    witness on both targets. A Windows test runs the production walker over the witness's tree, written as archive
-    XML, and requires the witness's steps and placements, so the witness hashes what the extractor does.
+    witness on both targets. The traversal itself (the XML tree, manifest children, SOC entities and the walk) is the
+    archive-independent crate `uc-world-walk`: the extractor gives it the archive's members, and the witness gives it
+    a synthetic tree written as archive XML, on Windows and Linux, so both targets run the production traversal.
   - **Landing areas.** A pinned mount `interior/<i>:<name>` is node `i` of the environment writer's own hierarchy
     (`inspect_socpak_hierarchy`, depth first), whose name must match. The pad must exist once among the LandingArea
     entities of every SOC of that node's socpak (as the writer reads them), and its `landingarea.xml` is that
     socpak's. The route must spell the mount as the writer does (`interior/1:base`, never `interior/01:base`), and
-    the pad id is built from that mount and the GUID as authored. The route lists all three landing areas.
+    the pad id and the docking evidence paths are built from that mount and the GUIDs as authored. The route lists all three landing areas.
   - **Destination markers.** The route only selects a destination (its frame and record). The extractor searches the
-    frame container's own SOCs for marker evidence: a `QuantumTravelMarker` entity, or an entity that references the
-    record. One is the marker, **Sourced** at its authored position; several are an error for the route's owner. Without
+    frame container's own SOCs for marker evidence, over every `Entity` element whether or not it has an
+    `EntityCryGUID`: a `QuantumTravelMarker` entity, or an entity that references the record. One is the marker, **Sourced** at its authored position; several are an error for the route's owner. Without
     one, the extractor writes the frame origin as **Sourced** when the record is the frame placement's own
     `@starMapRecord`, no child placement references it, and the record's map type is not `onParentSurface`; otherwise
     the frame origin is the declared fallback with its reason. No destination on the phase 1 route has a marker entity;

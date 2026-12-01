@@ -1,10 +1,12 @@
 //! WP-F4 PR 2: hull contact against a content frame's environment (§6). Scenes are built in code: a hull box of chosen
 //! extents (from two hull triangles spanning it) and environments of decks and walls.
+#[path = "support/frames.rs"]
+mod frames;
 use std::sync::Arc;
 use uc_pack::{Aperture, Body, Bundle, Layer, Object, Pack, Section, flight::Flight};
 use uc_protocol::{PersistId, Tick, UniverseSeed};
 use uc_rules::{
-    Code, Content, ContentFrame, Create, Fence, Incarnation, Kind, Op, Requirements, World,
+    Code, Content, Create, Fence, Incarnation, Kind, Op, Requirements, World,
     flight::{Demand, Mode, Quat},
     hull, position,
 };
@@ -64,10 +66,14 @@ impl Scene {
                 Section { id: "ship".into(), body: Body::Vehicle(vehicle(c, h)) },
                 Section { id: "ship".into(), body: Body::Flight(synthetic()) },
                 Section { id: "env".into(), body: Body::Environment(env) },
+                frames::world(&[frames::F {
+                    parent: None,
+                    translation_um: uc_rules::content::um(offset),
+                    environment: Some("env"),
+                }]),
             ],
         };
-        let frames = vec![ContentFrame { id: 1, parent: 0, translation_um: uc_rules::content::um(offset), environment: Some(0), ..ContentFrame::default() }];
-        let content = Arc::new(Content::with_frames(bundle, [3; 32], &Requirements::rules(), frames).unwrap());
+        let content = Arc::new(Content::new(bundle, [3; 32], &Requirements::rules()).unwrap());
         Self { w: World::new(content, UniverseSeed([1; 32])).unwrap(), tick: 0 }
     }
     fn step(&mut self, ops: &[Op]) {
@@ -333,7 +339,7 @@ fn a_hull_box_beyond_admission_is_refused() {
             Section { id: "ship".into(), body: Body::Flight(synthetic()) },
         ],
     };
-    let content = Arc::new(Content::with_frames(bundle, [3; 32], &Requirements::rules(), vec![]).unwrap());
+    let content = Arc::new(Content::new(bundle, [3; 32], &Requirements::rules()).unwrap());
     assert!(World::<uc_rules::Reference>::new(content, UniverseSeed([1; 32])).is_err());
 }
 
@@ -501,13 +507,11 @@ fn a_checkpoint_is_refused_under_another_environment_binding() {
     s.ship(1, [0, 0, 2_000], [0; 3], [0; 4]);
     s.step(&[]);
     let bytes = s.w.encode();
-    let unbound = Content::with_frames(
-        s.w.content().bundle().clone(),
-        s.w.content().digest(),
-        &Requirements::rules(),
-        vec![ContentFrame { id: 1, parent: 0, translation_um: uc_rules::content::um([0; 3]), environment: None, ..ContentFrame::default() }],
-    )
-    .unwrap();
+    // The same bundle with its frame unbound: frames always come from the bundle.
+    let mut bundle = s.w.content().bundle().clone();
+    let at = bundle.sections.iter().position(|x| x.body.kind() == uc_pack::Kind::World).unwrap();
+    bundle.sections[at] = frames::world(&[frames::F { parent: None, translation_um: [0; 3], environment: None }]);
+    let unbound = Content::new(bundle, s.w.content().digest(), &Requirements::rules()).unwrap();
     assert!(World::<uc_rules::Reference>::restore(Arc::new(unbound), s.w.seed(), &bytes).is_err());
     assert!(World::<uc_rules::Reference>::restore(s.w.content().clone(), s.w.seed(), &bytes).is_ok());
 }

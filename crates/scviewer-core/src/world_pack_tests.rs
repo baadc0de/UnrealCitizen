@@ -2,7 +2,7 @@
 //! integer link composition, kinds, grids, landing pad ids and the route file.
 use super::*;
 use uc_pack::world::SegmentKind;
-use uc_rules::placement::{orientation, pack_quat_f64, position_um};
+use uc_rules::placement::{Rigid, orientation, pack_quat_f64, position_um};
 
 /// An in-memory archive: `(socpak, suffix)` members, SOC chunk texts, mount hierarchies and records by GUID.
 #[derive(Default)]
@@ -34,6 +34,14 @@ impl Mem {
         self
     }
 }
+impl Tree for Mem {
+    fn manifest_text(&self, socpak: &str) -> Result<String> {
+        Ok(String::from_utf8(self.member(socpak, ".xml")?)?)
+    }
+    fn socs(&self, socpak: &str) -> Result<Vec<(String, Vec<String>)>> {
+        Ok(self.socs.get(&socpak.to_ascii_lowercase()).cloned().unwrap_or_default())
+    }
+}
 impl Source for Mem {
     fn member(&self, socpak: &str, suffix: &str) -> Result<Vec<u8>> {
         self.members
@@ -43,9 +51,6 @@ impl Source for Mem {
     }
     fn has_member(&self, socpak: &str, suffix: &str) -> Result<bool> {
         Ok(self.members.contains_key(&(socpak.to_ascii_lowercase(), suffix.into())))
-    }
-    fn socs(&self, socpak: &str) -> Result<Vec<(String, Vec<String>)>> {
-        Ok(self.socs.get(&socpak.to_ascii_lowercase()).cloned().unwrap_or_default())
     }
     fn hierarchy(&self, socpak: &str) -> Result<Vec<(String, String)>> {
         self.hierarchies.get(&socpak.to_ascii_lowercase()).cloned().with_context(|| format!("no hierarchy {socpak}"))
@@ -449,8 +454,9 @@ fn landing_areas_resolve_their_mount_through_the_writers_hierarchy() {
     // The GUID is stored as authored, whatever the route's case.
     let upper = serde_json::json!({"landing_areas": [{"frame": segs(&["Star", "e:e-gw"]),
         "environment": "Data/ObjectContainers/hab.socpak", "mount": "interior/1:base", "guid": "P-1"}]});
-    let w = extract(&mem, &route_with(frames.clone(), upper).unwrap()).unwrap();
-    assert_eq!((w.landing_areas[0].guid.as_str(), w.landing_areas[0].pad.as_str()), ("p-1", "interior/1:base/p-1"));
+    let u = extract(&mem, &route_with(frames.clone(), upper).unwrap()).unwrap();
+    assert_eq!((u.landing_areas[0].guid.as_str(), u.landing_areas[0].pad.as_str()), ("p-1", "interior/1:base/p-1"));
+    assert_eq!(u.landing_areas[0].docking, w.landing_areas[0].docking);
     // The root mount has no such pad; a mount whose name disagrees with the writer's node, or that the writer would
     // spell otherwise, is refused (review r2).
     for bad in ["interior/0:hab", "interior/1:other", "interior/2:base", "child/1:base", "interior/01:base", "interior/1:BASE"] {
@@ -548,6 +554,14 @@ fn a_marker_entity_is_the_marker() {
     // Cry (1, 2, 3) m in the star's frame: pack (2, 1, 3) m.
     assert_eq!((d.marker_um, d.marker_provenance), ([2_000_000, 1_000_000, 3_000_000], Provenance::Sourced));
     assert!(w.notes[d.note as usize].contains("e-qt"));
+    // A marker entity with no EntityCryGUID is still the marker (review r3).
+    let anonymous = r#"<Entities><Entity EntityClass="QuantumTravelMarker" Pos="1,2,3"/></Entities>"#;
+    let mut mem = tree();
+    mem.socs.clear();
+    let mem = mem.soc("star.socpak", "star.soc", anonymous);
+    let w = extract(&mem, &route_with(frames.clone(), dest.clone()).unwrap()).unwrap();
+    assert_eq!((w.destinations[0].marker_um, w.destinations[0].marker_provenance), ([2_000_000, 1_000_000, 3_000_000], Provenance::Sourced));
+    assert!(w.notes[w.destinations[0].note as usize].contains("no EntityCryGUID"));
     // An entity that references the record counts as well; with the marker, that is two.
     let two = r#"<Entities>
         <Entity Name="qt" EntityClass="QuantumTravelMarker" EntityCryGUID="e-qt" Pos="1,2,3"/>
@@ -557,28 +571,6 @@ fn a_marker_entity_is_the_marker() {
     let mem = mem.soc("star.socpak", "star.soc", two);
     let e = format!("{:#}", extract(&mem, &route_with(frames, dest).unwrap()).unwrap_err());
     assert!(e.contains("2 marker entities"), "{e}");
-}
-
-/// Review r2: the production walker over the cross-target witness's synthetic tree resolves the same steps and
-/// placements as the witness's own walk, so the witness hashes what the extractor does.
-#[test]
-fn the_walker_agrees_with_the_cross_target_witness() {
-    let (system, manifests, socs) = uc_conformance::world::synthetic_archive();
-    let mut mem = Mem::default();
-    for (socpak, xml) in &manifests {
-        mem = mem.manifest(socpak, xml);
-    }
-    for (socpak, member, xml) in &socs {
-        mem = mem.soc(socpak, member, xml);
-    }
-    let walker = Walker::new(&mem, &system);
-    let walks = uc_conformance::world::synthetic_walks();
-    assert_eq!(walks.len(), 6);
-    for (path, steps, rigids) in walks {
-        let placed = walker.walk(&path).unwrap();
-        assert_eq!(placed.iter().map(|p| p.step).collect::<Vec<_>>(), steps, "{}", path_id(&path));
-        assert_eq!(placed.iter().map(|p| p.rigid().unwrap()).collect::<Vec<_>>(), rigids, "{}", path_id(&path));
-    }
 }
 
 #[test]

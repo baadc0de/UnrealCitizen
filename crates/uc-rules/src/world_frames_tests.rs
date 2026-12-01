@@ -318,6 +318,17 @@ fn encoding_v3_round_trips_and_refuses_other_words() {
     assert!(encoding::decode(&root).is_err());
 }
 
+/// The shape checks on caller-given frames (reachable only here): a repeated id and a parent that is not earlier.
+#[test]
+fn caller_frames_are_checked_for_shape() {
+    let f = |id, parent| ContentFrame { id, parent, ..ContentFrame::default() };
+    let b = || Bundle { sections: vec![] };
+    let rules = Requirements { ship: vec![], session: vec![] };
+    assert!(Content::with_frames(b(), [0; 32], &rules, vec![f(1, 0), f(2, 1)]).is_ok());
+    assert!(Content::with_frames(b(), [0; 32], &rules, vec![f(1, 0), f(1, 0)]).is_err());
+    assert!(Content::with_frames(b(), [0; 32], &rules, vec![f(1, 5)]).is_err());
+}
+
 /// Review r1: the gravity walk is position-only, so a rotating ship's rate never makes a query out of range.
 #[test]
 fn a_rotating_ship_frame_does_not_decide_gravity() {

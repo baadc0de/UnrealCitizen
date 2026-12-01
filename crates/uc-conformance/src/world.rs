@@ -1,15 +1,16 @@
 //! WP-F3 cross-target witness (`docs/work-packages/WP-F3-world-pack.md` §7): the world extractor's archive-independent
-//! seam (`uc_rules::placement`, which `scviewer-core::world_pack` calls) over synthetic inputs, hashed into one line
-//! that `scripts/check_determinism.ps1` compares between Windows and Linux: exact decimals, the basis change `K`,
-//! F4's quaternion rounding, segment matching over inline and manifest children, the traversal order with a container
-//! and an entity at one index, nearest kept ancestors, and integer composition through a rotated unkept container.
-//! Extraction itself reads the archive and runs at prep, on Windows; its pack is compared across targets by
-//! `uc-bot --pack` (decode and re-encode to the same section digests). The witness's own walk over the tree is tied to
-//! the extractor's: `scviewer-core`'s `the_walker_agrees_with_the_cross_target_witness` runs the production walker over
-//! the same tree written as archive XML ([`synthetic_archive`]) and requires the steps and placements of
-//! [`synthetic_walks`].
+//! code over synthetic inputs, hashed into one line that `scripts/check_determinism.ps1` compares between Windows and
+//! Linux. It runs the production traversal (`uc_world_walk::Walker`, which `scviewer-core::world_pack` uses) over a
+//! synthetic container tree written as archive XML, and the shared seam (`uc_rules::placement`): exact decimals, the
+//! basis change `K`, F4's quaternion rounding, XML parsing, segment matching over inline and manifest children, the
+//! traversal order with a container and an entity at one index, nearest kept ancestors, and integer composition
+//! through a rotated unkept container. Extraction itself reads the archive and runs at prep, on Windows; its pack is
+//! compared across targets by `uc-bot --pack` (decode and re-encode to the same section digests). The unit test checks
+//! the walker against an independent walk of the same tree.
 use uc_pack::world::{Field, Interpreted, Model, Provenance, Raw, Segment, SegmentKind, path_id};
+use std::collections::BTreeMap;
 use uc_rules::placement::{self, Rigid, Step};
+use uc_world_walk::{Tree, Walker};
 
 /// Float text as object containers write it: long fractions, exponents, signs, integers.
 const DECIMALS: &[&str] = &[
@@ -116,22 +117,39 @@ fn archive_of(n: &Node, manifests: &mut Vec<(String, String)>, socs: &mut Vec<(S
         archive_of(c, manifests, socs);
     }
 }
-/// The synthetic tree as archive members: the system's socpak, each container's manifest `(socpak, XML)` and each
-/// SOC `(socpak, member, XML)`.
-pub fn synthetic_archive() -> (String, Vec<(String, String)>, Vec<(String, String, String)>) {
-    let root = system();
-    let (mut manifests, mut socs) = (vec![], vec![]);
-    archive_of(&root, &mut manifests, &mut socs);
-    (socpak(&root), manifests, socs)
+/// The synthetic tree as archive text: manifests and SOCs by socpak.
+struct Synthetic {
+    manifests: BTreeMap<String, String>,
+    socs: BTreeMap<String, Vec<(String, Vec<String>)>>,
 }
-/// Each kept frame's path with the steps and placements the witness's walk resolves.
-pub fn synthetic_walks() -> Vec<(Vec<Segment>, Vec<Step>, Vec<Rigid>)> {
-    let root = system();
-    KEPT.iter()
+impl Synthetic {
+    fn new(root: &Node) -> Self {
+        let (mut manifests, mut socs) = (vec![], vec![]);
+        archive_of(root, &mut manifests, &mut socs);
+        let mut s = Synthetic { manifests: manifests.into_iter().collect(), socs: BTreeMap::new() };
+        for (socpak, member, xml) in socs {
+            s.socs.entry(socpak).or_default().push((member, vec![xml]));
+        }
+        s
+    }
+}
+impl Tree for Synthetic {
+    fn manifest_text(&self, socpak: &str) -> anyhow::Result<String> {
+        self.manifests.get(socpak).cloned().ok_or_else(|| anyhow::anyhow!("no manifest {socpak}"))
+    }
+    fn socs(&self, socpak: &str) -> anyhow::Result<Vec<(String, Vec<String>)>> {
+        Ok(self.socs.get(socpak).cloned().unwrap_or_default())
+    }
+}
+/// The production walk of each kept path: its steps and placements.
+fn walked(root: &Node, paths: &[Vec<Segment>]) -> Vec<(Vec<Step>, Vec<Rigid>)> {
+    let tree = Synthetic::new(root);
+    let walker = Walker::new(&tree, &socpak(root));
+    paths
+        .iter()
         .map(|p| {
-            let path = path(p);
-            let (steps, rigids) = walk(&root, &path);
-            (path, steps, rigids)
+            let placed = walker.walk(p).expect("synthetic walk");
+            (placed.iter().map(|x| x.step).collect(), placed.iter().map(|x| x.rigid().expect("synthetic")).collect())
         })
         .collect()
 }
@@ -144,7 +162,8 @@ fn path(names: &[&str]) -> Vec<Segment> {
         })
         .collect()
 }
-/// Follow a path as the extractor does: each segment's step and its placement.
+/// An independent walk over the `Node` tree, for the unit test: each segment's step and its placement.
+#[cfg(test)]
 fn walk(root: &Node, path: &[Segment]) -> (Vec<Step>, Vec<Rigid>) {
     let (mut steps, mut rigids) = (vec![], vec![]);
     let mut at = root;
@@ -192,10 +211,11 @@ pub fn witness() -> String {
             }
         }
     }
-    // The placement seam: paths, the traversal order, nearest kept ancestors and the composed links.
+    // The production traversal and the placement seam: paths, the traversal order, nearest kept ancestors and the
+    // composed links.
     let root = system();
     let paths: Vec<Vec<Segment>> = KEPT.iter().map(|p| path(p)).collect();
-    let walked: Vec<(Vec<Step>, Vec<Rigid>)> = paths.iter().map(|p| walk(&root, p)).collect();
+    let walked = walked(&root, &paths);
     let input: Vec<(&[Segment], &[Step])> = paths.iter().zip(&walked).map(|(p, w)| (p.as_slice(), w.0.as_slice())).collect();
     let order = placement::order(&input).expect("synthetic order");
     for &(i, parent) in &order {
@@ -235,7 +255,10 @@ mod tests {
     fn the_synthetic_route_orders_and_composes() {
         let root = system();
         let paths: Vec<Vec<Segment>> = KEPT.iter().map(|p| path(p)).collect();
-        let walked: Vec<_> = paths.iter().map(|p| walk(&root, p)).collect();
+        // The production walker agrees with an independent walk of the same tree (review r2, r3).
+        let hand: Vec<_> = paths.iter().map(|p| walk(&root, p)).collect();
+        let walked = walked(&root, &paths);
+        assert_eq!(walked, hand);
         let input: Vec<(&[Segment], &[Step])> =
             paths.iter().zip(&walked).map(|(p, w)| (p.as_slice(), w.0.as_slice())).collect();
         let order = placement::order(&input).unwrap();

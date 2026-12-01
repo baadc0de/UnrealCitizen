@@ -1,9 +1,11 @@
 //! The registry's limits, exhaustion, restore validation, the canonical encoding and the content checks (WP-F1 §1–4).
+#[path = "support/frames.rs"]
+mod frames;
 use std::sync::Arc;
 use uc_pack::{Body as Section, Bundle, Kind as SectionKind, Pack};
 use uc_protocol::{PersistId, Tick, UniverseSeed};
 use uc_rules::{
-    Code, Content, ContentFrame, Create, Fence, Kind, Op, Outcome, Requirements, World, encoding, limits,
+    Code, Content, Create, Fence, Kind, Op, Outcome, Requirements, World, encoding, limits,
 };
 
 /// A synthetic flight section (the uc-pack codec test's).
@@ -126,6 +128,11 @@ fn bundle(vehicles: &[&str]) -> Bundle {
     }
 }
 /// Vehicle sections only, without their flight sections.
+/// The bundle with a synthetic world section giving these content frames.
+fn with_world(mut b: Bundle, f: &[frames::F]) -> Bundle {
+    b.sections.push(frames::world(f));
+    b
+}
 fn bare(vehicles: &[&str]) -> Bundle {
     let mut b = bundle(vehicles);
     b.sections.retain(|s| s.body.kind() == SectionKind::Vehicle);
@@ -141,7 +148,7 @@ impl ApplyNow for World {
     }
 }
 fn content(vehicles: &[&str]) -> Arc<Content> {
-    Arc::new(Content::with_frames(bundle(vehicles), [7; 32], &Requirements::rules(), vec![]).unwrap())
+    Arc::new(Content::new(bundle(vehicles), [7; 32], &Requirements::rules()).unwrap())
 }
 fn world() -> World {
     World::new(content(&["a", "b", "c"]), UniverseSeed([3; 32])).unwrap()
@@ -199,32 +206,32 @@ fn required_sections_are_checked_by_asset_and_schema() {
     let mut b = bare(&["a", "b"]);
     b.sections.push(flight_for("a"));
     b.sections.push(flight_for("b"));
-    assert!(Content::with_frames(b.clone(), [0; 32], &needs_flight, vec![]).is_ok());
+    assert!(Content::new(b.clone(), [0; 32], &needs_flight).is_ok());
     // A missing companion.
     let mut missing = bare(&["a", "b"]);
     missing.sections.push(flight_for("a"));
-    assert!(Content::with_frames(missing, [0; 32], &needs_flight, vec![]).unwrap_err().contains("ship asset b"));
+    assert!(Content::new(missing, [0; 32], &needs_flight).unwrap_err().contains("ship asset b"));
     // A companion at another schema than required.
     let schema2 = Requirements {
         ship: vec![(SectionKind::Flight, 2)],
         session: vec![],
     };
-    assert!(Content::with_frames(b.clone(), [0; 32], &schema2, vec![]).is_err());
+    assert!(Content::new(b.clone(), [0; 32], &schema2).is_err());
     // An orphan: a flight section for an asset with no vehicle section.
     let mut orphan = bare(&["a"]);
     orphan.sections.push(flight_for("z"));
     let none = Requirements { ship: vec![], session: vec![] };
-    assert!(Content::with_frames(orphan, [0; 32], &none, vec![]).unwrap_err().contains("no vehicle"));
+    assert!(Content::new(orphan, [0; 32], &none).unwrap_err().contains("no vehicle"));
     // The production rules require each ship's flight section (WP-F4 §1).
-    assert!(Content::with_frames(bare(&["a"]), [0; 32], &Requirements::rules(), vec![]).unwrap_err().contains("flight"));
+    assert!(Content::new(bare(&["a"]), [0; 32], &Requirements::rules()).unwrap_err().contains("flight"));
     // A session-level requirement.
     let session = Requirements {
         ship: vec![],
         session: vec![(SectionKind::Environment, 1)],
     };
-    assert!(Content::with_frames(bare(&["a"]), [0; 32], &session, vec![]).is_err());
+    assert!(Content::new(bare(&["a"]), [0; 32], &session).is_err());
     // A reordered bundle is other content: the ordinals follow its order.
-    let reordered = Content::with_frames(bundle(&["b", "a"]), [1; 32], &Requirements::rules(), vec![]).unwrap();
+    let reordered = Content::new(bundle(&["b", "a"]), [1; 32], &Requirements::rules()).unwrap();
     assert_eq!(reordered.vehicle_id(0), Some("b"));
 }
 
@@ -369,17 +376,10 @@ fn restore_refuses_malformed_registries() {
     assert!(restore(&encoding::encode(&d.registry, d.entities.iter())).is_err());
     // Other content frames than the content gives.
     let framed = Arc::new(
-        Content::with_frames(
-            bundle(&["a", "b", "c"]),
+        Content::new(
+            with_world(bundle(&["a", "b", "c"]), &[frames::F { parent: None, translation_um: uc_rules::content::um([1, 2, 3]), environment: None }]),
             [7; 32],
             &Requirements::rules(),
-            vec![ContentFrame {
-                id: 1,
-                parent: 0,
-                translation_um: uc_rules::content::um([1, 2, 3]),
-                environment: None,
-            ..ContentFrame::default()
-            }],
         )
         .unwrap(),
     );
@@ -393,26 +393,16 @@ fn restore_refuses_malformed_registries() {
 #[test]
 fn content_frames_carry_their_translation_through_a_reframe() {
     let framed = Arc::new(
-        Content::with_frames(
-            bundle(&["a"]),
+        Content::new(
+            with_world(
+                bundle(&["a"]),
+                &[
+                    frames::F { parent: None, translation_um: uc_rules::content::um([1000, 0, 0]), environment: None },
+                    frames::F { parent: Some(0), translation_um: uc_rules::content::um([0, -250, 0]), environment: None },
+                ],
+            ),
             [7; 32],
             &Requirements::rules(),
-            vec![
-                ContentFrame {
-                    id: 1,
-                    parent: 0,
-                    translation_um: uc_rules::content::um([1000, 0, 0]),
-                    environment: None,
-                ..ContentFrame::default()
-                },
-                ContentFrame {
-                    id: 2,
-                    parent: 1,
-                    translation_um: uc_rules::content::um([0, -250, 0]),
-                    environment: None,
-                ..ContentFrame::default()
-                },
-            ],
         )
         .unwrap(),
     );
@@ -421,17 +411,18 @@ fn content_frames_carry_their_translation_through_a_reframe() {
     applied(w.apply0(&Op::Reframe(fence(&w, 1), 2)));
     assert_eq!(uc_rules::position::mm(w.entities()[&PersistId(1)].pos), [-1000, 250, 0]);
     w.advance(Tick(1));
-    // Content frames may not repeat, skip their parent or nest too deep.
-    let bad = |frames| Content::with_frames(bundle(&["a"]), [0; 32], &Requirements::rules(), frames).is_err();
-    assert!(bad(vec![ContentFrame { id: 1, parent: 5, translation_um: uc_rules::content::um([0; 3]), environment: None, ..ContentFrame::default() }]));
-    assert!(bad(vec![
-        ContentFrame { id: 1, parent: 0, translation_um: uc_rules::content::um([0; 3]), environment: None, ..ContentFrame::default() },
-        ContentFrame { id: 1, parent: 0, translation_um: uc_rules::content::um([0; 3]), environment: None, ..ContentFrame::default() },
+    // Content frames may not skip their parent or nest too deep (repeated ids cannot arise from a world section; the
+    // shape checks on caller frames are uc-rules' unit tests).
+    let bad = |f: &[frames::F]| Content::new(with_world(bundle(&["a"]), f), [0; 32], &Requirements::rules()).is_err();
+    assert!(bad(&[
+        frames::F { parent: None, translation_um: [0; 3], environment: None },
+        frames::F { parent: Some(5), translation_um: [0; 3], environment: None },
     ]));
-    let chain: Vec<_> = (1..=limits::DEPTH as u32 + 1)
-        .map(|id| ContentFrame { id, parent: id - 1, translation_um: uc_rules::content::um([0; 3]), environment: None, ..ContentFrame::default() })
+    let chain: Vec<_> = (0..=limits::DEPTH as u32)
+        .map(|i| frames::F { parent: i.checked_sub(1), translation_um: [0; 3], environment: None })
         .collect();
-    assert!(bad(chain));
+    assert!(bad(&chain));
+    assert!(!bad(&chain[..limits::DEPTH]));
 }
 
 /// The canonical encoding, pinned: a change to it is a reviewed change to every state hash.
