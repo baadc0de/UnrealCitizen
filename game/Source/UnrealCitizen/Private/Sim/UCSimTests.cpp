@@ -272,13 +272,19 @@ bool FUCSimCasePackTest::RunTest(const FString&)
     TestTrue(FString::Printf(TEXT("mixed-case pack read (%s)"), *Error),
              UCSimCorpus::ConfigOfCase(FString::Printf(TEXT("{%s,\"pack\":\"%s\"}"), *Body, *Mixed), M, Error));
     TestTrue(TEXT("mixed case: the same digest"), FMemory::Memcmp(M.pack_digest, World.pack_digest, 32) == 0);
-    for (const TCHAR* Bad : {TEXT("\"\""), TEXT("\"zz\""), TEXT("\"0123\""), TEXT("7")})
+    for (const TCHAR* Bad : {TEXT("\"\""), TEXT("\"zz\""), TEXT("\"0123\""), TEXT("7"), TEXT("2e63")})
     {
         Error.Reset();
         const FString Json = FString::Printf(TEXT("{%s,\"pack\":%s}"), *Body, Bad);
         TestFalse(FString::Printf(TEXT("pack %s refused"), Bad), UCSimCorpus::ConfigOfCase(Json, C, Error));
         TestTrue(FString::Printf(TEXT("the error names the case and its pack (%s)"), *Error), Error.Contains(TEXT("case=probe")) && Error.Contains(TEXT("pack")));
     }
+    // Code review r10: the key is spelled exactly, as Rust's Case (deny_unknown_fields) requires: "Pack" with the world
+    // toy's digest is an unknown field, never the world toy.
+    Error.Reset();
+    const FString Capital = FString::Printf(TEXT("{%s,\"Pack\":\"%s\"}"), *Body, *UCSim::Hex(World.pack_digest));
+    TestFalse(TEXT("\"Pack\" refused"), UCSimCorpus::ConfigOfCase(Capital, C, Error));
+    TestTrue(FString::Printf(TEXT("the error names the field (%s)"), *Error), Error.Contains(TEXT("unknown field 'Pack'"), ESearchCase::CaseSensitive));
     return true;
 }
 

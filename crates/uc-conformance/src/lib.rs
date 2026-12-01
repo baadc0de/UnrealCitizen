@@ -404,6 +404,14 @@ mod case_pack {
         let parsed: Case = serde_json::from_str(&serde_json::to_string(&base).unwrap().replacen("{", "{\"pack\":\"\",", 1))
             .expect("an empty pack field parses as a case");
         assert_eq!(parsed.pack.as_deref(), Some(""));
+        // Code review r10 (the Unreal runner refuses the same two): the key spelled "Pack" is an unknown field, and a
+        // number is not a pack, even one whose decimal text has 64 digits.
+        let json = serde_json::to_string(&base).unwrap();
+        let capital = json.replacen("{", &format!("{{\"Pack\":\"{}\",", hex(ucsim::toy::world_digest())), 1);
+        let e = serde_json::from_str::<Case>(&capital).unwrap_err().to_string();
+        assert!(e.contains("unknown field `Pack`"), "{e}");
+        let number = json.replacen("{", "{\"pack\":2e63,", 1);
+        assert!(serde_json::from_str::<Case>(&number).is_err());
         for bad in ["", "zz", &"0".repeat(63), &"g".repeat(64)] {
             let case = Case { pack: Some(bad.to_string()), ..base.clone() };
             let e = case.pack_digest().unwrap_err();

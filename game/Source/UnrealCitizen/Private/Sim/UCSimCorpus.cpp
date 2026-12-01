@@ -2,6 +2,7 @@
 // step for step (its submit, terminal, baseline and witness words), so both produce the same digests from the same ABI.
 #include "Sim/UCSimCorpus.h"
 #include "Sim/UCSimSession.h"
+#include "Algo/AnyOf.h"
 #include "Dom/JsonObject.h"
 #include "HAL/PlatformTime.h"
 #include "Hash/Blake3.h"
@@ -122,11 +123,22 @@ bool ParseCase(const FObj& O, FToyCase& Out, FString& Error)
 {
     if (!O) return (Error = TEXT("unreadable case: not an object")), false;
     Out.Name = S(O, TEXT("name"));
+    // The Rust reader's Case (deny_unknown_fields): exactly these keys, spelled exactly. FJsonObject's lookups ignore
+    // case, so a key is compared here as written (code review r10: "Pack" is not "pack").
+    for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : O->Values)
+    {
+        static const TCHAR* Known[] = {TEXT("name"), TEXT("ticks"), TEXT("restore_after"), TEXT("pack"), TEXT("commands")};
+        if (!Algo::AnyOf(Known, [&](const TCHAR* K) { return Field.Key.Equals(K, ESearchCase::CaseSensitive); }))
+            return (Error = FString::Printf(TEXT("case=%s unknown field '%s'"), *Out.Name, *Field.Key)), false;
+    }
     Out.Ticks = uint32(U64(O, TEXT("ticks")));
     Out.RestoreAfter = int32(U64(O, TEXT("restore_after")));
     if (O->HasField(TEXT("pack")) && !O->HasTypedField<EJson::Null>(TEXT("pack")))
     {
+        // A JSON string only: TryGetStringField would turn a number into its decimal text.
         FString Pack;
+        if (!O->HasTypedField<EJson::String>(TEXT("pack")))
+            return (Error = FString::Printf(TEXT("case=%s pack is not a JSON string"), *Out.Name)), false;
         if (!O->TryGetStringField(TEXT("pack"), Pack) || !ParseDigest(Pack, Out.Pack))
             return (Error = FString::Printf(TEXT("case=%s pack '%s' is not a 64-hex-digit digest"), *Out.Name, *Pack)), false;
         Out.bPack = true;

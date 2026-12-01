@@ -200,7 +200,11 @@ fn a_crossing_composes_with_the_published_orientation() {
     let c = content(&route());
     let mut s = Sim::<Reference>::on(c.clone());
     let start_mm = [12_850_457_093_000 + 2_000_000_000 + 60_000, 0, 0];
-    s.step(&[create(1, Kind::Body, STAR, start_mm, [-1_000_000, 0, 0], [0; 4])]);
+    // Turned 37° about X, which does not commute with the spin about Z (code review r10): an entry that composed its
+    // orientation in the wrong order would publish a different pose.
+    let q0 = Quat::from_raw(raw([1.0, 0.0, 0.0], 37.0)).unwrap();
+    s.step(&[create(1, Kind::Body, STAR, start_mm, [-1_000_000, 0, 0], q0.0)]);
+    assert_eq!(s.e(1).orientation, q0);
     let p0 = s.e(1).pos;
     let v = s.e(1).vel;
     let mut hashes = vec![s.w.state_hash()];
@@ -216,17 +220,44 @@ fn a_crossing_composes_with_the_published_orientation() {
     assert_eq!(s.e(1).frame, HURSTON);
     assert_eq!(s.e(1).membership, 2, "one crossing");
     let probe = World::<Reference>::new(c.clone(), UniverseSeed([0; 32])).unwrap();
-    let compose = |e: &uc_rules::Entity, label: u64| -> Exact {
-        let r = probe.content_orientation(HURSTON, label).unwrap().matrix().rotate(e.pos);
-        std::array::from_fn(|i| hurston_centre()[i] + r[i])
+    // The published pose in the star frame: an entity in the star as it is; one in Hurston's frame composed with the
+    // published q(label), position and orientation (`q(label) ⊗ q_entity`).
+    let compose = |e: &uc_rules::Entity, label: u64| -> (Exact, Quat) {
+        if e.frame == STAR {
+            return (e.pos, e.orientation);
+        }
+        let q = probe.content_orientation(HURSTON, label).unwrap();
+        let r = q.matrix().rotate(e.pos);
+        (std::array::from_fn(|i| hurston_centre()[i] + r[i]), q.compose(e.orientation))
     };
+    // The rotation angle between two orientations: for unit quaternions with a non-negative dot product, |a − b| is
+    // 2 sin(φ/4).
+    let angle = |a: Quat, b: Quat| -> f64 {
+        let unit = |q: Quat| {
+            let n = (q.norm2() as f64).sqrt();
+            q.0.map(|w| f64::from(w) / n)
+        };
+        let (a, b) = (unit(a), unit(b));
+        let sign = if (0..4).map(|i| a[i] * b[i]).sum::<f64>() < 0.0 { -1.0 } else { 1.0 };
+        let d = (0..4).map(|i| (a[i] - sign * b[i]).powi(2)).sum::<f64>().sqrt();
+        4.0 * (d / 2.0).asin()
+    };
+    let norm = |p: Exact, q: Exact| (0..3).map(|i| ((p[i] - q[i]) as f64).powi(2)).sum::<f64>().sqrt();
     let line = |t: u64| -> Exact { std::array::from_fn(|i| p0[i] + i128::from(v[i]) * i128::from(t - 1)) };
-    // At k: the published body-frame pose with the published q(k) is the star-frame pose the integrator reached.
+    // At k − 1 the entity is in the star frame: the inertial pose exactly (no gravity there, no rotation).
+    let before = World::<Reference>::restore(c.clone(), s.w.seed(), &encodings[k as usize - 2]).unwrap();
+    let e = &before.entities()[&PersistId(1)];
+    assert_eq!(e.frame, STAR);
+    assert_eq!(compose(e, k - 1), (line(k - 1), q0), "k − 1");
+    // At k: the published body-frame pose with the published q(k) is the star-frame pose the integrator reached, within
+    // the link bound (position, Euclidean: F3 §6's one link, 3 · 2⁻³¹ |d| + √3/2) and orientation (the entry's
+    // composition and this one, each a row-8 rounding of at most 2⁻²⁹ rad: 2⁻²⁸).
     let link = 3.0 * 2f64.powi(-31) * 3_600.0 * 2.0e12 + 2.0;
-    let at_k = compose(s.e(1), k);
-    for i in 0..3 {
-        assert!(((at_k[i] - line(k)[i]) as f64).abs() <= link, "k: {at_k:?} vs {:?}", line(k));
-    }
+    let turn = 2f64.powi(-28) + 1e-12;
+    let (at_k, q_k) = compose(s.e(1), k);
+    assert!(norm(at_k, line(k)) <= link, "k: {at_k:?} vs {:?}", line(k));
+    assert!(angle(q_k, q0) <= turn, "k: {q_k:?} vs {q0:?}: {} rad", angle(q_k, q0));
+    assert_ne!(s.e(1).orientation, q0, "the body-frame orientation is not the star one");
     // At k + 1: the carried motion omits the rotating-frame terms (declared), so the composition departs from the
     // inertial line by at most ω|u|Δt² + ω²|d|Δt²/2 per tick beyond the link bound.
     s.step(&[]);
@@ -235,10 +266,12 @@ fn a_crossing_composes_with_the_published_orientation() {
     let u = s.e(1).vel.iter().map(|&c| (c as f64).powi(2)).sum::<f64>().sqrt() * 60.0; // s-units per second
     let omega = 2.0 * core::f64::consts::PI / 8_928.0;
     let drift = omega * u / 3_600.0 + omega * omega * 7.2e15 / 7_200.0;
-    let at_k1 = compose(s.e(1), k + 1);
-    for i in 0..3 {
-        assert!(((at_k1[i] - line(k + 1)[i]) as f64).abs() <= 2.0 * link + drift, "k + 1: {at_k1:?}");
-    }
+    let (at_k1, q_k1) = compose(s.e(1), k + 1);
+    assert!(norm(at_k1, line(k + 1)) <= 2.0 * link + drift, "k + 1: {at_k1:?}");
+    // One tick in the body frame turns the entity at −Ω (the carried rate, rounded to w-units) through one more row-8
+    // rounding: within 2⁻²⁸ + 2⁻²⁹ of the inertial orientation, plus the rate's rounding over the tick.
+    let rate = 0.5 * 1e-6f64.to_radians() / 60.0 * 3f64.sqrt() / 60.0;
+    assert!(angle(q_k1, q0) <= 3.0 * 2f64.powi(-29) + rate + 1e-12, "k + 1: {q_k1:?}: {} rad", angle(q_k1, q0));
     // The rules' own encoding at k − 1, k and k + 1 around the crossing (the label after each tick; `encodings[i]` is
     // the state after tick i + 1), restored and stepped, gives the uninterrupted run's state hashes. The host's
     // checkpoints and publications, the published q(t) included, are compared in `ucsim/tests/environment.rs`.
