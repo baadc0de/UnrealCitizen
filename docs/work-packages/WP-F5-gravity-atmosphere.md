@@ -1268,8 +1268,11 @@ deterministic.
   rest in Hurston's frame, for 36,000 ticks: the frame-local pose is bit-identical and the velocity exactly zero. Their
   star-frame position, derived through the chain at each tick, follows the rotation within the bound.
 - **Hover within the lattice.**
-  - The Golem, C2 and Gladius at identity orientation above Lorville (body source) and in both hangars (grid source)
-    hold every tick for 36,000 ticks, with zero velocity and the applied +Z fraction equal to `g_b ÷ a⁺_z`, truncated.
+  - The Golem, C2 and Gladius level above Lorville (body +Z along the local radial; body source), on Hurston's axis,
+    in the city frame and in both hangars (grid source) hold every tick for 36,000 ticks, with zero velocity and each
+    axis's applied fraction equal to the hold's compensation of the sampled gravity, truncated. (Code review r2: at
+    identity orientation in Hurston's frame, Lorville's latitude puts 7.38 m/s² on body −X, beyond the C2's and the
+    Gladius's −X limits; there the hold is refused and the ship moves, which the test asserts. The Golem holds there.)
   - At the quantum arrival radius (1.802 m/s²) they hold in any of the 24 axis-aligned orientations.
   - Edges: a synthetic +Z limit equal to `|g_b|` holds; one µm/s² less descends by exactly one v-unit per tick, the
     exact `g − a⁺`.
