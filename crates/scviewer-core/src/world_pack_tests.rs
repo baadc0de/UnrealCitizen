@@ -2,16 +2,31 @@
 //! integer link composition, kinds, grids, landing pad ids and the route file.
 use super::*;
 use uc_pack::world::SegmentKind;
+use uc_rules::placement::{orientation, pack_quat_f64, position_um};
 
-/// An in-memory archive: `(socpak, suffix)` members and records by GUID.
+/// An in-memory archive: `(socpak, suffix)` members, SOC chunk texts, mount hierarchies and records by GUID.
 #[derive(Default)]
 struct Mem {
     members: BTreeMap<(String, String), Vec<u8>>,
+    socs: BTreeMap<String, Vec<(String, Vec<String>)>>,
+    hierarchies: BTreeMap<String, Vec<(String, String)>>,
     records: BTreeMap<String, J>,
 }
 impl Mem {
-    fn manifest(mut self, socpak: &str, xml: &str) -> Self {
-        self.members.insert((socpak.to_ascii_lowercase(), ".xml".into()), xml.as_bytes().to_vec());
+    fn manifest(self, socpak: &str, xml: &str) -> Self {
+        self.member(socpak, ".xml", xml)
+    }
+    fn member(mut self, socpak: &str, suffix: &str, text: &str) -> Self {
+        self.members.insert((socpak.to_ascii_lowercase(), suffix.into()), text.as_bytes().to_vec());
+        self
+    }
+    fn soc(mut self, socpak: &str, member: &str, xml: &str) -> Self {
+        self.socs.entry(socpak.to_ascii_lowercase()).or_default().push((member.into(), vec![xml.into()]));
+        self
+    }
+    fn hierarchy(mut self, socpak: &str, nodes: &[(&str, &str)]) -> Self {
+        self.hierarchies
+            .insert(socpak.to_ascii_lowercase(), nodes.iter().map(|(n, p)| (n.to_string(), p.to_string())).collect());
         self
     }
     fn record(mut self, id: &str, j: J) -> Self {
@@ -25,6 +40,12 @@ impl Source for Mem {
             .get(&(socpak.to_ascii_lowercase(), suffix.into()))
             .cloned()
             .with_context(|| format!("no {socpak} {suffix}"))
+    }
+    fn socs(&self, socpak: &str) -> Result<Vec<(String, Vec<String>)>> {
+        Ok(self.socs.get(&socpak.to_ascii_lowercase()).cloned().unwrap_or_default())
+    }
+    fn hierarchy(&self, socpak: &str) -> Result<Vec<(String, String)>> {
+        self.hierarchies.get(&socpak.to_ascii_lowercase()).cloned().with_context(|| format!("no hierarchy {socpak}"))
     }
     fn record(&self, id: &str) -> Result<J> {
         self.records.get(id).cloned().with_context(|| format!("no record {id}"))
@@ -136,8 +157,42 @@ fn tree() -> Mem {
             "star.socpak",
             r#"<ObjectContainer name="star"><ChildObjectContainers>
                  <Child name="L1" entityName="Outer" guid="g-outer" pos="7,0,0" rot="1,0,0,0"/>
+                 <Child name="wrap.socpak" entityName="Wrap" guid="g-wrap" pos="10,0,0" rot="0.70710678,0.70710678,0,0"/>
                </ChildObjectContainers></ObjectContainer>"#,
         )
+        // A rotated container with nothing to lose (no grid, map record or binding), holding one child.
+        .manifest(
+            "wrap.socpak",
+            r#"<ObjectContainer name="wrap"><ChildObjectContainers>
+                 <Child name="inner.socpak" entityName="Inner" guid="g-inner" pos="0,1,0" rot="1,0,0,0"/>
+               </ChildObjectContainers></ObjectContainer>"#,
+        )
+        .manifest("inner.socpak", r#"<ObjectContainer name="inner"/>"#)
+        // Star's SOC: a gateway entity at SOC index 0 (Planet is the container at index 0 under Star).
+        .soc(
+            "star.socpak",
+            "star.soc",
+            r#"<Entities><Entity Name="gw" EntityClass="Gw" EntityClassGUID="c-gw" EntityCryGUID="e-gw" Pos="0,3,0" Rotate="0,0,0,1"/></Entities>"#,
+        )
+        .record(
+            "c-gw",
+            serde_json::json!({"__record_name": "EntityClassDefinition.Gw",
+                "Components": [{"__type": "SInstancedInteriorGatewayParams", "gatewaySize": 5, "instance": "i-hab"}]}),
+        )
+        .record(
+            "i-hab",
+            serde_json::json!({"__record_name": "EntityClassDefinition.Hab",
+                "Components": [{"__type": "SObjectContainerComponentParams", "objectContainer": "ObjectContainers/hab.socpak"}]}),
+        )
+        .manifest(
+            "Data/ObjectContainers/hab.socpak",
+            r#"<ObjectContainer name="hab">
+                 <PhysicsGridPart shape="visarea"><AABB min="-1,-1,-1" max="1,1,1"/></PhysicsGridPart>
+                 <PhysicsGrid inheritGravity="0" gravity="0,0,-9.8100004"/>
+               </ObjectContainer>"#,
+        )
+        .record("t-star", serde_json::json!({"onParentSurface": false}))
+        .record("t-city", serde_json::json!({"onParentSurface": true}))
         .manifest(
             "dup.socpak",
             r#"<ObjectContainer name="dup">
@@ -154,8 +209,8 @@ fn tree() -> Mem {
                  <PhysicsGrid inheritGravity="0" gravity="0.5,0,-9.8100004"/>
                </ObjectContainer>"#,
         )
-        .record("r-star", serde_json::json!({"__record_name": "StarMapObject.Star", "type": "t-star"}))
-        .record("r-planet", serde_json::json!({"__record_name": "StarMapObject.Planet", "type": "t-city"}))
+        .record("r-star", serde_json::json!({"__record_name": "StarMapObject.Star", "type": "t-star", "quantumTravelData": qt()}))
+        .record("r-planet", serde_json::json!({"__record_name": "StarMapObject.Planet", "type": "t-city", "quantumTravelData": qt()}))
         .record("r-l1", serde_json::json!({"__record_name": "StarMapObject.L1", "type": "t-asteroid"}))
         .record("r-station", serde_json::json!({"__record_name": "StarMapObject.Station", "type": "t-manmade"}))
 }
@@ -167,9 +222,9 @@ fn container_segments_match_entity_names_inline_and_in_the_child_manifest() {
     assert_eq!(w.root_segment().unwrap(), c("sys"));
     // Inline children (nested under Star in the system manifest) come first, then Star's own manifest's.
     let l1 = w.walk(&[c("Star"), c("L1")]).unwrap();
-    assert_eq!((l1[1].index, l1[1].guid.as_str(), l1[1].socpak.as_str()), (1, "g-l1", "dup.socpak"));
+    assert_eq!((l1[1].step.index, l1[1].guid.as_str(), l1[1].socpak.as_str()), (1, "g-l1", "dup.socpak"));
     let outer = w.walk(&[c("Star"), c("Outer")]).unwrap();
-    assert_eq!((outer[1].index, outer[1].guid.as_str()), (2, "g-outer"));
+    assert_eq!((outer[1].step.index, outer[1].guid.as_str()), (2, "g-outer"));
     // @name is never matched: two siblings share "dup.socpak", and "L1" is only Outer's @name.
     assert!(w.walk(&[c("Star"), c("dup.socpak")]).is_err());
     let l1_by_name = w.walk(&[c("Star"), c("L1")]).unwrap();
@@ -206,6 +261,37 @@ fn route(frames: serde_json::Value) -> Route {
         .to_string(),
     )
     .unwrap()
+}
+/// A route with frames plus other top-level fields (landing areas, destinations).
+fn route_with(frames: serde_json::Value, extra: serde_json::Value) -> Result<Route> {
+    let mut r = serde_json::json!({
+        "name": "t",
+        "system": "sys.socpak",
+        "kind_types": {"t-star": "Star", "t-city": "City"},
+        "frames": frames,
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        r[k] = v.clone();
+    }
+    Route::parse(&r.to_string())
+}
+/// Quantum travel radii as DataCore f32 values.
+fn qt() -> serde_json::Value {
+    serde_json::json!({"adoptionRadius": 25000.0, "arrivalRadius": 24000.0, "obstructionRadius": 8000.0,
+        "arrivalPointDetectionOffset": 10000.0})
+}
+fn segs(path: &[&str]) -> serde_json::Value {
+    path.iter()
+        .map(|n| match n.strip_prefix("e:") {
+            Some(g) => serde_json::json!({"kind": "Entity", "name": g, "occurrence": 0}),
+            None => serde_json::json!({"kind": "Container", "name": n, "occurrence": 0}),
+        })
+        .collect()
+}
+/// The gateway under Star as a kept interior.
+fn gateway() -> serde_json::Value {
+    serde_json::json!({"path": segs(&["Star", "e:e-gw"]), "guid": "e-gw", "kind": "Interior", "interior": "i-hab",
+        "environment": "Data/ObjectContainers/hab.socpak"})
 }
 fn rf(path: &[&str], guid: &str, kind: &str) -> serde_json::Value {
     serde_json::json!({
@@ -262,15 +348,111 @@ fn an_unkept_container_is_composed_into_the_link() {
     let mem = tree();
     let r = route(serde_json::json!([
         rf(&["Star"], "g-star", "Star"),
-        rf(&["Star", "L1", "Station"], "g-station", "Station"),
+        rf(&["Star", "Wrap", "Inner"], "g-inner", "Station"),
     ]));
     let w = extract(&mem, &r).unwrap();
     let s = &w.frames[2];
     assert_eq!(s.parent, Some(1));
     assert_eq!(s.link.factors, [Provenance::Sourced, Provenance::Sourced]);
-    // L1 (identity rotation) at (0, 50, 0) m plus the station at (2, 1, 3) m, exactly.
-    assert_eq!(s.translation_um, [2_000_000, 51_000_000, 3_000_000]);
-    assert_eq!(s.orientation, orientation("0.70710678,0,0,0.70710678").unwrap().0);
+    // Wrap: 90° about Cry x at Cry (10, 0, 0) m; Inner at Cry (0, 1, 0) m in it, so Cry (10, 0, 1) m: pack (0, 10, 1).
+    assert_eq!(s.translation_um, [0, 10_000_000, 1_000_000]);
+    assert_eq!(s.orientation, orientation("0.70710678,0.70710678,0,0").unwrap().0);
+}
+
+#[test]
+fn an_unkept_container_with_semantics_is_refused() {
+    let mem = tree();
+    // L1 has a physics grid and a map record: composing it away would drop both.
+    let r = route(serde_json::json!([
+        rf(&["Star"], "g-star", "Star"),
+        rf(&["Star", "L1", "Station"], "g-station", "Station"),
+    ]));
+    let e = format!("{:#}", extract(&mem, &r).unwrap_err());
+    assert!(e.contains("c2:L1@0;") && e.contains("starMapRecord r-l1") && e.contains("a physics grid"), "{e}");
+    assert!(e.contains("must keep it as a frame"), "{e}");
+    // A container the route binds as an environment is not composed away either.
+    let mut inner = rf(&["Star", "Wrap", "Inner"], "g-inner", "Station");
+    inner["environment"] = "wrap.socpak".into();
+    let e = format!("{:#}", extract(&mem, &route(serde_json::json!([rf(&["Star"], "g-star", "Star"), inner]))).unwrap_err());
+    assert!(e.contains("Wrap") && e.contains("an environment binding"), "{e}");
+    // Kept, L1 is a frame of its own and the station's link is one placement.
+    let kept = route(serde_json::json!([
+        rf(&["Star"], "g-star", "Star"),
+        rf(&["Star", "L1"], "g-l1", "LagrangePoint"),
+        rf(&["Star", "L1", "Station"], "g-station", "Station"),
+    ]));
+    let w = extract(&mem, &kept).unwrap();
+    assert_eq!(w.frames[3].link.factors, [Provenance::Sourced]);
+}
+
+#[test]
+fn a_kept_container_and_a_kept_entity_at_index_zero_under_one_parent() {
+    let mem = tree();
+    // Planet is Star's container child at index 0; the gateway is the entity at index 0 of Star's SOC.
+    let r = route(serde_json::json!([gateway(), rf(&["Star", "Planet"], "g-planet", "City"), rf(&["Star"], "g-star", "Star")]));
+    let w = extract(&mem, &r).unwrap();
+    let names: Vec<&str> = w.frames.iter().map(|f| f.path.last().unwrap().name.as_str()).collect();
+    assert_eq!(names, ["sys", "Star", "Planet", "e-gw"]);
+    assert_eq!(w.frames.iter().map(|f| f.parent).collect::<Vec<_>>(), [None, Some(0), Some(1), Some(1)]);
+    let g = &w.frames[3];
+    assert_eq!((g.kind, g.kind_provenance), (FrameKind::Interior, Provenance::Sourced));
+    assert_eq!(g.link.factors, [Provenance::Sourced, Provenance::Declared]);
+    // Cry (0, 3, 0) m → pack (3, 0, 0); 180° about z.
+    assert_eq!((g.translation_um, g.orientation), ([3_000_000, 0, 0], [0, 0, 1 << 30, 0]));
+    assert_eq!(g.grid.as_ref().unwrap().extent, Extent::WholeFrame);
+}
+
+#[test]
+fn landing_areas_resolve_their_mount_through_the_writers_hierarchy() {
+    let pad = r#"<Entities><Entity Name="pad" EntityClass="LandingArea" EntityCryGUID="p-1" Pos="1,2,3"/></Entities>"#;
+    let meta = r#"<LandingArea><Entity Name="pad" shipDockingClass="6" AutoRegister="1" CryGUID="p-1"/></LandingArea>"#;
+    let mem = tree()
+        .hierarchy("Data/ObjectContainers/hab.socpak", &[("hab", "Data/ObjectContainers/hab.socpak"), ("base", "base.socpak")])
+        .soc("base.socpak", "base.soc", pad)
+        .member("base.socpak", "/metadata/landingarea.xml", meta);
+    let landing = |mount: &str| {
+        serde_json::json!({"landing_areas": [{"frame": segs(&["Star", "e:e-gw"]),
+            "environment": "Data/ObjectContainers/hab.socpak", "mount": mount, "guid": "p-1"}]})
+    };
+    let frames = serde_json::json!([rf(&["Star"], "g-star", "Star"), gateway()]);
+    let w = extract(&mem, &route_with(frames.clone(), landing("interior/1:base")).unwrap()).unwrap();
+    let l = &w.landing_areas[0];
+    assert_eq!((l.frame, l.pad.as_str()), (2, "interior/1:base/p-1"));
+    let class = l.docking.iter().find(|d| d.path.ends_with("/@shipDockingClass")).unwrap();
+    assert!(class.path.starts_with("base/metadata/landingarea.xml"), "{}", class.path);
+    assert_eq!(class.raw, Raw::Decimal { digits: 6, scale: 0 });
+    // The root mount has no such pad; a mount whose name disagrees with the writer's node is refused.
+    for bad in ["interior/0:hab", "interior/1:other", "interior/2:base", "child/1:base"] {
+        assert!(extract(&mem, &route_with(frames.clone(), landing(bad)).unwrap()).is_err(), "{bad}");
+    }
+    // A frame that does not bind the landing area's environment is refused.
+    let star_only = serde_json::json!({"landing_areas": [{"frame": segs(&["Star"]),
+        "environment": "Data/ObjectContainers/hab.socpak", "mount": "interior/1:base", "guid": "p-1"}]});
+    assert!(extract(&mem, &route_with(frames, star_only).unwrap()).is_err());
+}
+
+#[test]
+fn the_extractor_decides_marker_provenance() {
+    let mem = tree();
+    let frames = serde_json::json!([rf(&["Star"], "g-star", "Star"), rf(&["Star", "Planet"], "g-planet", "City")]);
+    let dest = serde_json::json!({"destinations": [
+        {"frame": segs(&["Star"]), "record": "r-star"},
+        {"frame": segs(&["Star", "Planet"]), "record": "r-planet", "note": "extra"}
+    ]});
+    let w = extract(&mem, &route_with(frames.clone(), dest).unwrap()).unwrap();
+    // The star's record is placed on the star frame and its type is not on a parent's surface: Sourced.
+    let (s, p) = (&w.destinations[0], &w.destinations[1]);
+    assert_eq!((s.frame, s.marker_um, s.marker_provenance), (1, [0; 3], Provenance::Sourced));
+    assert_eq!(s.arrival_radius_um, 24_000_000_000);
+    // The planet's type is on its parent's surface: the pivot is only the declared fallback, with its reason.
+    assert_eq!((p.frame, p.marker_provenance), (2, Provenance::Declared));
+    let note = &w.notes[p.note as usize];
+    assert!(note.contains("declared") && note.contains("onParentSurface") && note.ends_with("; extra"), "{note}");
+    // The route cannot claim a provenance, and a record that is not the frame's own is refused.
+    let claim = serde_json::json!({"destinations": [{"frame": segs(&["Star"]), "record": "r-star", "marker_provenance": "Sourced"}]});
+    assert!(route_with(frames.clone(), claim).is_err());
+    let other = serde_json::json!({"destinations": [{"frame": segs(&["Star"]), "record": "r-planet"}]});
+    assert!(extract(&mem, &route_with(frames, other).unwrap()).is_err());
 }
 
 #[test]
@@ -345,7 +527,8 @@ fn the_phase1_route_parses() {
         assert_eq!(i.path.last().unwrap().name, i.guid);
         assert!(i.note.as_deref().unwrap().contains("pending the owner's choice"));
     }
-    assert_eq!(r.landing_areas[0].mount, "interior/0:rs_ext_hur-l1");
+    let mounts: Vec<&str> = r.landing_areas.iter().map(|l| l.mount.as_str()).collect();
+    assert_eq!(mounts, ["interior/0:rs_ext_hur-l1", "interior/1:hangar_xltop_001", "interior/3:hangar_lrgfrnt_001"]);
     assert_eq!(r.destinations.len(), 3);
     assert_eq!(r.kind_types.len(), 3);
     // Unknown fields, interiors without a gateway entity and entity segments mid-path are refused.

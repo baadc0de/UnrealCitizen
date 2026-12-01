@@ -37,6 +37,7 @@ use uc_pack::world::{
     Recorded, Segment, SegmentKind, World, path_id,
 };
 use uc_rules::flight::Quat;
+use uc_rules::placement::{self, Step};
 
 /// The client build the notes cite.
 const CLIENT: &str = "StarCitizen.exe 4.10.201.48085";
@@ -98,8 +99,11 @@ pub struct RouteDestination {
     pub frame: Vec<Segment>,
     /// The `StarMapObject` record GUID; it must be the frame placement's own `@starMapRecord`.
     pub record: String,
-    pub marker_provenance: Provenance,
-    pub note: String,
+    /// Free text appended to the destination's note. The marker and its provenance are the extractor's, from the
+    /// evidence (a record placed on the frame itself, its map type not on its parent's surface); the route cannot claim
+    /// them.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 impl Route {
     pub fn parse(text: &str) -> Result<Route> {
@@ -128,10 +132,16 @@ impl Route {
     }
 }
 
-/// What the extractor reads: socpak members and DataCore records. A session in production, maps in tests.
+/// What the extractor reads: socpak members, the environment writer's mount hierarchy and DataCore records. A session
+/// in production, maps in tests.
 pub(crate) trait Source {
-    /// The member `<base><suffix>` of the socpak at `socpak` (`<base>` is the socpak's file stem), any case.
+    /// The member `<stem><suffix>` of the socpak at `socpak` (`<stem>` is the socpak's file stem), any case.
     fn member(&self, socpak: &str, suffix: &str) -> Result<Vec<u8>>;
+    /// Every `.soc` member of the socpak, as its name (forward slashes) and the text XML of each CryXmlB chunk.
+    fn socs(&self, socpak: &str) -> Result<Vec<(String, Vec<String>)>>;
+    /// The socpak's mounts as the environment writer walks them (`starbreaker_3d::inspect_socpak_hierarchy`, depth
+    /// first): each node's name and socpak path. Node `i` is the writer's frame `interior/<i>:<name>`.
+    fn hierarchy(&self, socpak: &str) -> Result<Vec<(String, String)>>;
     fn record(&self, id: &str) -> Result<J>;
 }
 /// The socpak's file stem: members are `<stem>.xml`, `<stem>.soc`, `<stem>/…`.
@@ -145,21 +155,22 @@ struct Archive<'s> {
     session: &'s Session,
     last: RefCell<Option<(String, Rc<Vec<u8>>)>>,
 }
+impl Archive<'_> {
+    fn bytes(&self, socpak: &str) -> Result<Rc<Vec<u8>>> {
+        let key = socpak.to_ascii_lowercase();
+        if let Some((k, b)) = &*self.last.borrow()
+            && *k == key
+        {
+            return Ok(b.clone());
+        }
+        let b = Rc::new(self.session.p4k_read(socpak)?);
+        *self.last.borrow_mut() = Some((key, b.clone()));
+        Ok(b)
+    }
+}
 impl Source for Archive<'_> {
     fn member(&self, socpak: &str, suffix: &str) -> Result<Vec<u8>> {
-        let key = socpak.to_ascii_lowercase();
-        let bytes = match &*self.last.borrow() {
-            Some((k, b)) if *k == key => Some(b.clone()),
-            _ => None,
-        };
-        let bytes = match bytes {
-            Some(b) => b,
-            None => {
-                let b = Rc::new(self.session.p4k_read(socpak)?);
-                *self.last.borrow_mut() = Some((key, b.clone()));
-                b
-            }
-        };
+        let bytes = self.bytes(socpak)?;
         let zip = starbreaker_p4k::P4kArchive::from_bytes(&bytes)?;
         let want = format!("{}{suffix}", stem(socpak)?);
         let found: Vec<_> = zip
@@ -172,6 +183,37 @@ impl Source for Archive<'_> {
             [] => bail!("{socpak} has no member {want}"),
             _ => bail!("{socpak} has several members {want}"),
         }
+    }
+    fn socs(&self, socpak: &str) -> Result<Vec<(String, Vec<String>)>> {
+        let bytes = self.bytes(socpak)?;
+        let zip = starbreaker_p4k::P4kArchive::from_bytes(&bytes)?;
+        let mut out = Vec::new();
+        for e in zip.entries().iter().filter(|e| e.name.to_ascii_lowercase().ends_with(".soc")) {
+            let raw = zip.read(e)?;
+            let starbreaker_chunks::ChunkFile::CrCh(chunks) = starbreaker_chunks::ChunkFile::from_bytes(&raw)? else {
+                continue;
+            };
+            let mut texts = Vec::new();
+            for chunk in chunks.chunks() {
+                let payload = chunks.chunk_data(chunk);
+                if starbreaker_cryxml::is_cryxmlb(payload) {
+                    texts.push(starbreaker_cryxml::from_bytes(payload)?.to_string());
+                }
+            }
+            out.push((e.name.replace('\\', "/"), texts));
+        }
+        Ok(out)
+    }
+    fn hierarchy(&self, socpak: &str) -> Result<Vec<(String, String)>> {
+        let tree = starbreaker_3d::inspect_socpak_hierarchy(&self.session.loaded()?.p4k, socpak)?;
+        // The writer's order (`sim_pack::metadata::pads`): a stack, children pushed in reverse, so depth first.
+        let mut stack = vec![tree];
+        let mut out = Vec::new();
+        while let Some(node) = stack.pop() {
+            out.push((node.name, node.path));
+            stack.extend(node.children.into_iter().rev());
+        }
+        Ok(out)
     }
     fn record(&self, id: &str) -> Result<J> {
         self.session.datacore_record(id)
@@ -199,57 +241,26 @@ fn descendants<'a>(e: &'a Element, out: &mut Vec<&'a Element>) {
         descendants(c, out);
     }
 }
-
-// ---- Exact conversions -------------------------------------------------------------------------------------------
-
-/// `Cry (x, y, z) → pack (y, x, z)`.
-pub(crate) fn k<T: Copy>(v: [T; 3]) -> [T; 3] {
-    [v[1], v[0], v[2]]
-}
-fn split3(text: &str) -> Result<[&str; 3]> {
-    let parts: Vec<&str> = text.split(',').map(str::trim).collect();
-    parts.try_into().map_err(|_| anyhow::anyhow!("expected three components: {text:?}"))
-}
-/// Each component of a decimal triple times `factor`, rounded once, in the Cry basis.
-fn scaled3(text: &str, factor: i64) -> Result<[i64; 3]> {
-    let mut out = [0; 3];
-    for (o, s) in out.iter_mut().zip(split3(text)?) {
-        *o = Raw::parse_decimal(s)?.scaled(factor).with_context(|| format!("{s} out of range"))?;
+/// The placed entities (elements with an `EntityCryGUID`) of SOC chunk texts, in document order.
+fn soc_entities(texts: &[String]) -> Result<Vec<Element>> {
+    let mut out = Vec::new();
+    for text in texts {
+        let doc = Element::parse(text)?;
+        let mut all = vec![&doc];
+        descendants(&doc, &mut all);
+        out.extend(all.into_iter().filter(|e| e.tag == "Entity" && e.attr("EntityCryGUID").is_some()).cloned());
     }
     Ok(out)
 }
-/// An authored `@pos` as pack micrometres: exact decimal, half away from zero, then `K`.
-pub(crate) fn position_um(text: &str) -> Result<[i64; 3]> {
-    Ok(k(scaled3(text, 1_000_000)?))
+
+// ---- Exact conversions: the shared seam (`uc_rules::placement`) ---------------------------------------------------
+
+fn seam<T>(r: std::result::Result<T, String>) -> Result<T> {
+    r.map_err(anyhow::Error::msg)
 }
-/// An authored `(w, x, y, z)` quaternion as F4's `(x, y, z, w)` in the pack basis, before normalisation:
-/// `[−y, −x, −z, w]` (`K R K⁻¹`).
-pub(crate) fn pack_quat_f64(text: &str) -> Result<[f64; 4]> {
-    let c: Vec<f64> = text.split(',').map(|v| v.trim().parse::<f64>()).collect::<Result<_, _>>()?;
-    let [w, x, y, z]: [f64; 4] = c.try_into().map_err(|_| anyhow::anyhow!("expected four components: {text:?}"))?;
-    Ok([-y, -x, -z, w])
-}
-/// An authored rotation as F4's canonical quaternion in the pack basis.
-pub(crate) fn orientation(text: &str) -> Result<Quat> {
-    Quat::normalise(pack_quat_f64(text)?).with_context(|| format!("degenerate rotation {text:?}"))
-}
-/// A rigid transform in its parent: pack micrometres and F4's quaternion.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Rigid {
-    pub t: [i64; 3],
-    pub q: Quat,
-}
-impl Rigid {
-    pub const IDENTITY: Rigid = Rigid { t: [0; 3], q: Quat::IDENTITY };
-    /// `self ∘ other`: `other` maps C into B, `self` maps B into A; the result maps C into A.
-    pub fn then(self, other: Rigid) -> Result<Rigid> {
-        let r = self.q.matrix().rotate(other.t.map(i128::from));
-        let mut t = [0; 3];
-        for i in 0..3 {
-            t[i] = i64::try_from(i128::from(self.t[i]) + r[i]).context("composed translation overflows")?;
-        }
-        Ok(Rigid { t, q: self.q.compose(other.q) })
-    }
+pub(crate) use placement::{Rigid, k};
+fn scaled3(text: &str, factor: i64) -> Result<[i64; 3]> {
+    seam(placement::scaled3(text, factor))
 }
 fn f32_raw(v: &J, what: &str) -> Result<Raw> {
     let x = v.as_f64().with_context(|| format!("{what}: not a number"))?;
@@ -266,9 +277,8 @@ fn raw_text(v: &RawValue) -> Result<Raw> {
 /// One placement on a walk: a container child or a placed SOC entity, with its authored text.
 #[derive(Clone, Debug)]
 pub(crate) struct Placement {
-    pub kind: SegmentKind,
-    /// The source order among the parent's candidates (inline children first, then the child manifest's).
-    pub index: usize,
+    /// Its kind and source index in its parent (the ordering key's step).
+    pub step: Step,
     /// A container's `@name` (its socpak path); empty for an entity.
     pub socpak: String,
     pub guid: String,
@@ -284,7 +294,7 @@ pub(crate) struct Placement {
 }
 impl Placement {
     pub fn rigid(&self) -> Result<Rigid> {
-        Ok(Rigid { t: position_um(&self.pos)?, q: orientation(&self.rot)? })
+        seam(Rigid::authored(&self.pos, &self.rot))
     }
 }
 
@@ -308,28 +318,17 @@ impl<'a> Walker<'a> {
         self.manifests.borrow_mut().insert(key, m.clone());
         Ok(m)
     }
-    /// Every placed entity of the container's SOC (`<stem>.soc`, all CryXmlB chunks), in document order.
+    /// Every placed entity of the container's own SOC (`<stem>.soc`, all CryXmlB chunks), in document order.
     fn entities(&self, socpak: &str) -> Result<Rc<Vec<Element>>> {
         let key = socpak.to_ascii_lowercase();
         if let Some(m) = self.socs.borrow().get(&key) {
             return Ok(m.clone());
         }
-        let raw = self.src.member(socpak, ".soc")?;
-        let starbreaker_chunks::ChunkFile::CrCh(chunks) = starbreaker_chunks::ChunkFile::from_bytes(&raw)? else {
-            bail!("{socpak}: the SOC is not a CrCh chunk file");
-        };
-        let mut out = Vec::new();
-        for chunk in chunks.chunks() {
-            let payload = chunks.chunk_data(chunk);
-            if !starbreaker_cryxml::is_cryxmlb(payload) {
-                continue;
-            }
-            let doc = Element::parse(&starbreaker_cryxml::from_bytes(payload)?.to_string())?;
-            let mut all = vec![&doc];
-            descendants(&doc, &mut all);
-            out.extend(all.into_iter().filter(|e| e.tag == "Entity" && e.attr("EntityCryGUID").is_some()).cloned());
-        }
-        let out = Rc::new(out);
+        let want = format!("{}.soc", stem(socpak)?);
+        let socs = self.src.socs(socpak)?;
+        let own: Vec<&(String, Vec<String>)> = socs.iter().filter(|(n, _)| n.eq_ignore_ascii_case(&want)).collect();
+        let [(_, texts)] = own.as_slice() else { bail!("{socpak}: {} members {want}", own.len()) };
+        let out = Rc::new(soc_entities(texts)?);
         self.socs.borrow_mut().insert(key, out.clone());
         Ok(out)
     }
@@ -338,7 +337,8 @@ impl<'a> Walker<'a> {
         let root = self.manifest(&self.system)?;
         Ok(Segment::container(attr(&root, "name")?))
     }
-    /// Follow `path` from the system root; one placement per segment.
+    /// Follow `path` from the system root; one placement per segment. Matching is the seam's
+    /// (`uc_rules::placement::select_container`, `select_entity`).
     fn walk(&self, path: &[Segment]) -> Result<Vec<Placement>> {
         let mut socpak = self.system.clone();
         let mut inline: Vec<Element> = Vec::new();
@@ -349,21 +349,15 @@ impl<'a> Walker<'a> {
                 SegmentKind::Container => {
                     let manifest = self.manifest(&socpak)?;
                     let own = children(&manifest);
-                    let candidates: Vec<&Element> = inline.iter().chain(own.iter()).collect();
-                    let matches: Vec<(usize, &Element)> = candidates
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, c)| c.attr("entityName") == Some(seg.name.as_str()))
-                        .map(|(i, c)| (i, *c))
-                        .collect();
-                    let [(index, c)] = matches.as_slice() else {
-                        bail!("{}: {} children named {:?} under {socpak}, expected exactly one", at(), matches.len(), seg.name);
-                    };
-                    ensure!(seg.occurrence == 0, "{}: occurrence {} of a unique entityName", at(), seg.occurrence);
+                    fn names(v: &[Element]) -> Vec<Option<&str>> {
+                        v.iter().map(|c| c.attr("entityName")).collect()
+                    }
+                    let step = seam(placement::select_container(seg, &names(&inline), &names(&own)))
+                        .with_context(|| format!("{} under {socpak}", at()))?;
+                    let c = inline.iter().chain(own.iter()).nth(step.index as usize).unwrap();
                     let name = attr(c, "name")?.to_owned();
                     let p = Placement {
-                        kind: SegmentKind::Container,
-                        index: *index,
+                        step,
                         guid: attr(c, "guid")?.to_owned(),
                         pos: attr(c, "pos")?.to_owned(),
                         rot: attr(c, "rot")?.to_owned(),
@@ -384,18 +378,12 @@ impl<'a> Walker<'a> {
                 SegmentKind::Entity => {
                     ensure!(depth + 1 == path.len(), "{}: an entity segment ends a path", at());
                     let entities = self.entities(&socpak)?;
-                    let matches: Vec<(usize, &Element)> = entities
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, e)| e.attr("EntityCryGUID").is_some_and(|g| g.eq_ignore_ascii_case(&seg.name)))
-                        .collect();
-                    let [(index, e)] = matches.as_slice() else {
-                        bail!("{}: {} entities {} in {socpak}, expected exactly one", at(), matches.len(), seg.name);
-                    };
-                    ensure!(seg.occurrence == 0, "{}: occurrence {} of a unique entity GUID", at(), seg.occurrence);
+                    let guids: Vec<&str> = entities.iter().filter_map(|e| e.attr("EntityCryGUID")).collect();
+                    let step = seam(placement::select_entity(seg, &guids))
+                        .with_context(|| format!("{} in {socpak}", at()))?;
+                    let e = &entities[step.index as usize];
                     out.push(Placement {
-                        kind: SegmentKind::Entity,
-                        index: *index,
+                        step,
                         socpak: String::new(),
                         guid: attr(e, "EntityCryGUID")?.to_owned(),
                         pos: e.attr("Pos").unwrap_or("0,0,0").to_owned(),
@@ -411,6 +399,7 @@ impl<'a> Walker<'a> {
         Ok(out)
     }
 }
+
 
 // ---- Extraction --------------------------------------------------------------------------------------------------
 
@@ -598,7 +587,6 @@ struct Kept<'r> {
     route: Option<&'r RouteFrame>,
     path: Vec<Segment>,
     steps: Vec<Placement>,
-    key: Vec<usize>,
 }
 
 impl Extractor<'_> {
@@ -789,8 +777,9 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
     let mut x = Extractor { src, walker: Walker::new(src, &route.system), notes: Notes::default() };
     let root = x.walker.root_segment()?;
 
-    // Walk every kept frame, then order them depth first, children in source order.
-    let mut kept = vec![Kept { route: None, path: vec![root.clone()], steps: vec![], key: vec![] }];
+    // Walk every kept frame; the seam orders them (kind and index per step) and finds each one's nearest kept
+    // ancestor by structured path.
+    let mut walked: Vec<(&RouteFrame, Vec<Placement>)> = Vec::new();
     for rf in &route.frames {
         let steps = x.walker.walk(&rf.path).with_context(|| path_id(&rf.path))?;
         let last = steps.last().unwrap();
@@ -809,15 +798,28 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
                 last.star_map_record
             );
         }
+        walked.push((rf, steps));
+    }
+    let keys: Vec<Vec<Step>> = walked.iter().map(|(_, s)| s.iter().map(|p| p.step).collect()).collect();
+    let input: Vec<(&[Segment], &[Step])> =
+        walked.iter().zip(&keys).map(|((rf, _), k)| (rf.path.as_slice(), k.as_slice())).collect();
+    let order = seam(placement::order(&input))?;
+    let mut kept = vec![Kept { route: None, path: vec![root.clone()], steps: vec![] }];
+    let mut parents: Vec<usize> = vec![0];
+    for (i, parent) in order {
+        let (rf, steps) = &walked[i];
         let mut path = vec![root.clone()];
         path.extend(rf.path.iter().cloned());
-        let key = steps.iter().map(|s| s.index).collect();
-        kept.push(Kept { route: Some(rf), path, steps, key });
+        kept.push(Kept { route: Some(rf), path, steps: steps.clone() });
+        parents.push(parent.map_or(0, |p| p + 1));
     }
-    kept.sort_by(|a, b| a.key.cmp(&b.key));
-    for w in kept.windows(2) {
-        ensure!(w[0].key != w[1].key, "the route lists {} twice", path_id(&w[1].path));
-    }
+    // Every environment the route binds, for the unkept-container check.
+    let environments: Vec<&str> = route
+        .frames
+        .iter()
+        .filter_map(|f| f.environment.as_deref())
+        .chain(route.landing_areas.iter().map(|l| l.environment.as_str()))
+        .collect();
 
     let mut frames: Vec<Frame> = Vec::new();
     let mut bodies = Vec::new();
@@ -839,24 +841,42 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
     for (i, f) in kept.iter().enumerate().skip(1) {
         let rf = f.route.unwrap();
         let what = path_id(&f.path);
-        // The nearest kept ancestor (a proper prefix of the key).
-        let parent = (0..i)
-            .rev()
-            .find(|&j| kept[j].key.len() < f.key.len() && f.key.starts_with(&kept[j].key))
-            .context("no parent")?;
+        let parent = parents[i];
         let from = kept[parent].steps.len();
-        let mut link = Rigid::IDENTITY;
+        // An unkept container between the parent and this frame is composed into the link. It may carry nothing the
+        // composition would drop (WP-F3 §2 "Collapsed links"): no grid, no map record, no environment binding.
+        for (n, s) in f.steps[from..f.steps.len() - 1].iter().enumerate() {
+            let at = path_id(&f.path[..from + n + 2]);
+            let mut why = Vec::new();
+            if let Some(r) = &s.star_map_record {
+                why.push(format!("starMapRecord {r}"));
+            }
+            let m = x.walker.manifest(&s.socpak)?;
+            if child(&m, "PhysicsGrid").is_some() || child(&m, "PhysicsGridPart").is_some() {
+                why.push("a physics grid".to_string());
+            }
+            if environments.iter().any(|e| same_container(e, &s.socpak)) {
+                why.push("an environment binding".to_string());
+            }
+            ensure!(
+                why.is_empty(),
+                "{what}: the unkept container {at} ({}) has {}; the route must keep it as a frame",
+                s.socpak,
+                why.join(" and ")
+            );
+        }
         let mut factors = Vec::new();
         let mut sources = Vec::new();
-        for (n, s) in f.steps[from..].iter().enumerate() {
-            let r = s.rigid().with_context(|| format!("{what}: {}", s.source))?;
-            link = if n == 0 { r } else { link.then(r)? };
+        let mut rigids = Vec::new();
+        for s in &f.steps[from..] {
+            rigids.push(s.rigid().with_context(|| format!("{what}: {}", s.source))?);
             factors.push(Provenance::Sourced);
-            sources.push(match s.kind {
+            sources.push(match s.step.kind {
                 SegmentKind::Container => format!("{} @pos/@rot", s.source),
                 SegmentKind::Entity => format!("{} @Pos/@Rotate", s.source),
             });
         }
+        let link = seam(placement::compose(&rigids))?;
         let last = f.steps.last().unwrap();
         let star_map = match &last.star_map_record {
             Some(id) => Some(x.src.record(id)?),
@@ -969,28 +989,42 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
             l.guid,
             l.environment
         );
+        // The pinned mount through the environment writer's own hierarchy: node `i` is its frame `interior/<i>:<name>`.
+        let (index, name) = l
+            .mount
+            .strip_prefix("interior/")
+            .and_then(|m| m.split_once(':'))
+            .and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n)))
+            .with_context(|| format!("landing area {}: mount {} is not an environment frame id", l.guid, l.mount))?;
+        let nodes = x.src.hierarchy(&l.environment)?;
+        let (node, socpak) = nodes
+            .get(index)
+            .with_context(|| format!("landing area {}: {} has no mount {index}", l.guid, l.environment))?;
         ensure!(
-            l.mount.starts_with("interior/") && !l.mount.contains("//"),
-            "landing area {}: mount {} is not an environment frame id",
+            node.eq_ignore_ascii_case(name),
+            "landing area {}: mount {} names {name}, but the environment writer's node {index} is {node}",
             l.guid,
             l.mount
         );
-        let entities = x.walker.entities(&l.environment)?;
-        let found = entities
-            .iter()
-            .filter(|e| {
-                e.attr("EntityClass") == Some("LandingArea")
-                    && e.attr("EntityCryGUID").is_some_and(|g| g.eq_ignore_ascii_case(&l.guid))
-            })
-            .count();
-        ensure!(found == 1, "landing area {}: {found} LandingArea entities in {}", l.guid, l.environment);
-        let meta = xml(x.src, &l.environment, "/metadata/landingarea.xml")?;
+        // The writer places a pad for every LandingArea in every SOC of the mount's socpak.
+        let mut found = 0;
+        for (_, texts) in x.src.socs(socpak)? {
+            found += soc_entities(&texts)?
+                .iter()
+                .filter(|e| {
+                    e.attr("EntityClass") == Some("LandingArea")
+                        && e.attr("EntityCryGUID").is_some_and(|g| g.eq_ignore_ascii_case(&l.guid))
+                })
+                .count();
+        }
+        ensure!(found == 1, "landing area {}: {found} LandingArea entities in mount {} ({socpak})", l.guid, l.mount);
+        let meta = xml(x.src, socpak, "/metadata/landingarea.xml")?;
         let entries: Vec<&Element> = meta
             .children_named("Entity")
             .filter(|e| e.attr("CryGUID").is_some_and(|g| g.eq_ignore_ascii_case(&l.guid)))
             .collect();
         let [entry] = entries.as_slice() else { bail!("landing area {}: not once in landingarea.xml", l.guid) };
-        let base = format!("{}/metadata/landingarea.xml Entity[@CryGUID={}]", stem(&l.environment)?, l.guid);
+        let base = format!("{}/metadata/landingarea.xml Entity[@CryGUID={}]", stem(socpak)?, l.guid);
         let mut docking = Vec::new();
         for (name, value) in &entry.attrs {
             if name == "Name" || name == "CryGUID" {
@@ -1008,27 +1042,67 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
     for d in &route.destinations {
         let frame = frame_of(&d.frame)?;
         let k = &kept[frame as usize];
-        let own = k.steps.last().and_then(|s| s.star_map_record.as_deref());
+        let last = k.steps.last().context("the system root is not a destination")?;
+        let own = last.star_map_record.as_deref();
         ensure!(
             own.is_some_and(|o| o.eq_ignore_ascii_case(&d.record)),
             "destination {}: not the frame's own map record {own:?}",
             d.record
         );
+        // A child placement that references the record would be the marker's evidence: the route must select it.
+        if last.step.kind == SegmentKind::Container {
+            let manifest = x.walker.manifest(&last.socpak)?;
+            let nested = last
+                .inline
+                .iter()
+                .chain(children(&manifest).iter())
+                .any(|c| c.attr("starMapRecord").is_some_and(|r| r.eq_ignore_ascii_case(&d.record)));
+            ensure!(!nested, "destination {}: a child of {} references it; select that placement", d.record, path_id(&k.path));
+        }
         let r = x.src.record(&d.record)?;
         let name = x.record_name(&r);
+        let type_guid = r["type"].as_str().with_context(|| format!("{name} has no map type"))?;
+        let on_surface = x.src.record(type_guid)?["onParentSurface"]
+            .as_bool()
+            .with_context(|| format!("map type {type_guid} has no onParentSurface"))?;
+        // The extractor decides the marker's provenance from the evidence; the route only selects destinations.
+        let (marker_provenance, why) = if on_surface {
+            (
+                Provenance::Declared,
+                format!(
+                    "declared: the frame origin (the container pivot); the record's map type {type_guid} is on its \
+                     parent's surface (onParentSurface), so its placement's pivot is not evidently the arrival marker, \
+                     and no child placement of {} references the record (WP-F3 §5.4)",
+                    last.source
+                ),
+            )
+        } else {
+            (
+                Provenance::Sourced,
+                format!(
+                    "the frame origin: the record's own placement is this frame ({}), and its map type {type_guid} is \
+                     not on its parent's surface",
+                    last.source
+                ),
+            )
+        };
         let q = &r["quantumTravelData"];
         let um = |field: &str| -> Result<i64> {
             f32_raw(&q[field], field)?.scaled(1_000_000).with_context(|| format!("{name} {field} out of range"))
         };
-        let note = x.notes.add(format!(
+        let mut text = format!(
             "{name} quantumTravelData (f32 metres): adoption, arrival and obstruction radii and the arrival point \
-             detection offset; marker at the frame origin: {}",
-            d.note
-        ));
+             detection offset; marker at {why}"
+        );
+        if let Some(n) = &d.note {
+            text.push_str("; ");
+            text.push_str(n);
+        }
+        let note = x.notes.add(text);
         destinations.push(Destination {
             frame,
             marker_um: [0; 3],
-            marker_provenance: d.marker_provenance,
+            marker_provenance,
             record: name.clone(),
             record_guid: d.record.clone(),
             adoption_radius_um: um("adoptionRadius")?,
@@ -1041,7 +1115,6 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
 
     Ok(World { frames, collapsed: vec![], bodies, landing_areas, destinations, notes: x.notes.0 })
 }
-
 #[cfg(test)]
 #[path = "world_pack_tests.rs"]
 mod tests;

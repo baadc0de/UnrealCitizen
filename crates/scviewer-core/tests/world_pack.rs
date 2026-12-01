@@ -228,8 +228,32 @@ fn live_phase1_world() {
     assert_eq!(pad.initial.axes, axes);
     assert_eq!(pad.dimensions_mm, Some([88_000, 58_000, 32_000])); // M5 dimensions x=58 y=88 z=32 m, through K
     assert_eq!(l.pad, format!("{}/{}", l.mount, l.guid));
-    let class = l.docking.iter().find(|d| d.path.ends_with("/@shipDockingClass")).unwrap();
-    assert_eq!(class.raw, uc_pack::world::Raw::Decimal { digits: 4, scale: 0 });
+    // All three landing areas (investigation §7): each pad exists once as a Pad pose in its frame's environment,
+    // with its docking class from the mount's landingarea.xml.
+    assert_eq!(w.landing_areas.len(), 3);
+    for (guid, frame, mount, class) in [
+        ("46d590e9-f0bf-7437-7d9d-5db8525235b6", gg, "interior/0:rs_ext_hur-l1", 4),
+        ("49ea16e7-82ef-cbb7-ef8d-e8e70507e488", xl, "interior/1:hangar_xltop_001", 6),
+        ("4cb68bf3-6880-25e8-97ab-1cdc2d3404bf", gg_hangar, "interior/3:hangar_lrgfrnt_001", 5),
+    ] {
+        let a = w.landing_areas.iter().find(|a| a.guid == guid).unwrap();
+        assert_eq!((a.frame as usize, a.mount.as_str()), (frame, mount));
+        assert_eq!(w.frames[frame].environment.as_deref(), Some(a.environment.as_str()));
+        let env = bundle
+            .sections
+            .iter()
+            .find_map(|s| match &s.body {
+                Body::Environment(p) if s.id == a.environment => Some(p),
+                _ => None,
+            })
+            .unwrap();
+        let poses: Vec<_> = env.poses.iter().filter(|p| p.id == a.pad).collect();
+        assert_eq!(poses.len(), 1, "{}", a.pad);
+        assert_eq!(poses[0].kind, PoseKind::Pad);
+        let c = a.docking.iter().find(|d| d.path.ends_with("/@shipDockingClass")).unwrap();
+        assert_eq!(c.raw, uc_pack::world::Raw::Decimal { digits: class, scale: 0 }, "{guid}");
+        println!("landing area {} in {}: Pad pose, shipDockingClass {class}", a.pad, a.environment);
+    }
     // The pad in L1 through the world frame: t + R·pad agrees with the f64 composition of M2 and M5
     // (investigation §9: Cry (−3,997,772.636824, −263,327.229907, −484,362.336995) m) within the pad's millimetre.
     let f = &w.frames[gg];

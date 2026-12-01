@@ -93,6 +93,29 @@
       "environment": "Data/ObjectContainers/PU/loc/mod/stanton/station/ser/reststop_ext/rs_ext_hur-l1.socpak",
       "mount": "interior/0:rs_ext_hur-l1",
       "guid": "46d590e9-f0bf-7437-7d9d-5db8525235b6"
+    },
+    {
+      "frame": [
+        { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+        { "kind": "Container", "name": "OOC_Stanton_1_Hurston", "occurrence": 0 },
+        { "kind": "Container", "name": "ObjectContainer_Lorville_City", "occurrence": 0 },
+        { "kind": "Container", "name": "lorville_sp_ext", "occurrence": 0 },
+        { "kind": "Entity", "name": "4b02b14a-dfae-b58f-c25f-701fde9b74b1", "occurrence": 0 }
+      ],
+      "environment": "Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_xltop_001_lorville.socpak",
+      "mount": "interior/1:hangar_xltop_001",
+      "guid": "49ea16e7-82ef-cbb7-ef8d-e8e70507e488"
+    },
+    {
+      "frame": [
+        { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+        { "kind": "Container", "name": "OOC_Stanton1_L1", "occurrence": 0 },
+        { "kind": "Container", "name": "LOC_RR_S1_L1", "occurrence": 0 },
+        { "kind": "Entity", "name": "44f4f4af-5187-b4e5-1803-d07493c99cbe", "occurrence": 0 }
+      ],
+      "environment": "Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_lrgfrnt_001_rest_occu.socpak",
+      "mount": "interior/3:hangar_lrgfrnt_001",
+      "guid": "4cb68bf3-6880-25e8-97ab-1cdc2d3404bf"
     }
   ],
   "destinations": [
@@ -101,9 +124,7 @@
         { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
         { "kind": "Container", "name": "OOC_Stanton_1_Hurston", "occurrence": 0 }
       ],
-      "record": "551af60b-7727-4936-acc7-763d25d7a1de",
-      "marker_provenance": "Sourced",
-      "note": "the body's own map record; the body frame's origin is its centre"
+      "record": "551af60b-7727-4936-acc7-763d25d7a1de"
     },
     {
       "frame": [
@@ -112,8 +133,7 @@
         { "kind": "Container", "name": "ObjectContainer_Lorville_City", "occurrence": 0 }
       ],
       "record": "f1759f46-e3c0-4dc1-94bc-c94488b58913",
-      "marker_provenance": "Declared",
-      "note": "declared: the city container's pivot; no QuantumTravelMarker, starMapRecord or StarMapObject reference exists in any of lorville.socpak's members (WP-F3 §5.4)"
+      "note": "the investigation found no QuantumTravelMarker, starMapRecord or StarMapObject reference in any of lorville.socpak's members"
     },
     {
       "frame": [
@@ -121,9 +141,7 @@
         { "kind": "Container", "name": "OOC_Stanton1_L1", "occurrence": 0 },
         { "kind": "Container", "name": "LOC_RR_S1_L1", "occurrence": 0 }
       ],
-      "record": "689ff011-e2e9-4f6e-b5a3-7cea4bbc86c7",
-      "marker_provenance": "Sourced",
-      "note": "the station's own map record, placed on the station container's pivot"
+      "record": "689ff011-e2e9-4f6e-b5a3-7cea4bbc86c7"
     }
   ]
 }

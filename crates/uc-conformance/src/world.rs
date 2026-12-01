@@ -1,9 +1,12 @@
-//! WP-F3 cross-target witness (`docs/work-packages/WP-F3-world-pack.md` §7): the steps of world extraction that use
-//! floating point or exact rounding, over synthetic inputs, hashed into one line that `scripts/check_determinism.ps1`
-//! compares between Windows and Linux. Extraction itself reads the archive and runs at prep, on Windows; its pack is
-//! compared across targets by `uc-bot --pack` (decode and re-encode to the same section digests).
-use uc_pack::world::{Field, Interpreted, Model, Provenance, Raw};
-use uc_rules::flight::Quat;
+//! WP-F3 cross-target witness (`docs/work-packages/WP-F3-world-pack.md` §7): the world extractor's archive-independent
+//! seam (`uc_rules::placement`, which `scviewer-core::world_pack` calls) over synthetic inputs, hashed into one line
+//! that `scripts/check_determinism.ps1` compares between Windows and Linux: exact decimals, the basis change `K`,
+//! F4's quaternion rounding, segment matching over inline and manifest children, the traversal order with a container
+//! and an entity at one index, nearest kept ancestors, and integer composition through a rotated unkept container.
+//! Extraction itself reads the archive and runs at prep, on Windows; its pack is compared across targets by
+//! `uc-bot --pack` (decode and re-encode to the same section digests).
+use uc_pack::world::{Field, Interpreted, Model, Provenance, Raw, Segment, SegmentKind, path_id};
+use uc_rules::placement::{self, Rigid, Step};
 
 /// Float text as object containers write it: long fractions, exponents, signs, integers.
 const DECIMALS: &[&str] = &[
@@ -19,22 +22,92 @@ const DECIMALS: &[&str] = &[
     "9.81000042",
 ];
 /// Rotations as written, `(w, x, y, z)` text.
-const QUATS: &[[&str; 4]] = &[
-    ["0.96340883", "0.12298997", "-0.15411597", "-0.18156298"],
-    ["0.63022727", "0.17366207", "-0.43397915", "0.61993325"],
-    ["1", "0", "0", "-1.110223e-16"],
-    ["0", "0", "0", "1"],
-    ["0.9961946", "0", "0", "-0.087156631"],
-    ["0.38268343", "0.5", "-0.5", "0.59238"],
+const QUATS: &[&str] = &[
+    "0.96340883,0.12298997,-0.15411597,-0.18156298",
+    "0.63022727,0.17366207,-0.43397915,0.61993325",
+    "1,0,0,-1.110223e-16",
+    "0,0,0,1",
+    "0.9961946,0,0,-0.087156631",
+    "0.38268343,0.5,-0.5,0.59238",
 ];
 
-/// The basis change `K` (Cry `(w, x, y, z)` to pack `(w, −y, −x, −z)`, F4's `(x, y, z, w)` order), canonicalised.
-fn pack_quat(q: &[&str; 4]) -> [i32; 4] {
-    let [w, x, y, z] = q.map(|s| s.parse::<f64>().expect("synthetic quaternion"));
-    Quat::normalise([-y, -x, -z, w]).expect("non-zero").0
+/// A synthetic container: its `@entityName`, placement text, the children nested under it in its parent's manifest
+/// (inline), its own manifest's children and its SOC's entities (`EntityCryGUID`, `Pos`, `Rotate`).
+struct Node {
+    name: Option<&'static str>,
+    pos: &'static str,
+    rot: &'static str,
+    inline: Vec<Node>,
+    manifest: Vec<Node>,
+    entities: Vec<(&'static str, &'static str, &'static str)>,
+}
+fn node(name: Option<&'static str>, pos: &'static str, rot: &'static str) -> Node {
+    Node { name, pos, rot, inline: vec![], manifest: vec![], entities: vec![] }
+}
+/// A system with an orbital tree inline, a body's own manifest children, a rotated unkept wrapper and a SOC whose
+/// first entity sits at the same index as the first container child.
+fn system() -> Node {
+    let mut star = node(Some("Star"), "0,0,0", "1,0,0,0");
+    star.inline = vec![
+        node(Some("Body"), "12850457093,0,0", "1,0,0,0"),
+        node(Some("Lagrange"), "11565411328,0,0", "1,0,0,0"),
+    ];
+    let mut wrap = node(Some("Wrap"), "-7167.4588388972334,704.47257491329219,192.00058927270584", "0.70710678,0.70710678,0,0");
+    wrap.manifest = vec![node(Some("Inner"), "-3998772.2463429999,-262923.20306999999,-484614.27223299997", "0.96340883,0.12298997,-0.15411597,-0.18156298")];
+    wrap.entities = vec![("44f4f4af-5187-b4e5-1803-d07493c99cbe", "1714.8656193061088,2054.9585196432181,-105", "0.92387897,0,0,0.38268477")];
+    star.manifest = vec![node(None, "1,1,1", "1,0,0,0"), wrap];
+    star.entities = vec![
+        ("4b02b14a-dfae-b58f-c25f-701fde9b74b1", "-808.00863416554512,-823.99837670644422,-4.313102352200076", "0,0,0,1"),
+        ("492cc41b-0a65-15cc-29d6-4af9fcf195bb", "-520.00861916554516,-823.99837670644422,-4.313102352200076", "0,0,0,1"),
+    ];
+    let mut root = node(Some("sys"), "0,0,0", "1,0,0,0");
+    root.manifest = vec![star, node(Some("Skybox"), "0,0,0", "1,0,0,0")];
+    root
+}
+/// The kept frames, listed out of order (paths below the root; `e:` marks an entity segment).
+const KEPT: &[&[&str]] = &[
+    &["Star", "Wrap", "Inner"],
+    &["Star", "e:4b02b14a-dfae-b58f-c25f-701fde9b74b1"],
+    &["Star"],
+    &["Star", "Lagrange"],
+    &["Star", "Body"],
+    &["Star", "Wrap", "e:44f4f4af-5187-b4e5-1803-d07493c99cbe"],
+];
+fn path(names: &[&str]) -> Vec<Segment> {
+    names
+        .iter()
+        .map(|n| match n.strip_prefix("e:") {
+            Some(g) => Segment::entity(g),
+            None => Segment::container(*n),
+        })
+        .collect()
+}
+/// Follow a path as the extractor does: each segment's step and its placement.
+fn walk(root: &Node, path: &[Segment]) -> (Vec<Step>, Vec<Rigid>) {
+    let (mut steps, mut rigids) = (vec![], vec![]);
+    let mut at = root;
+    for seg in path {
+        match seg.kind {
+            SegmentKind::Container => {
+                let names = |v: &[Node]| v.iter().map(|n| n.name).collect::<Vec<_>>();
+                let step = placement::select_container(seg, &names(&at.inline), &names(&at.manifest)).expect("synthetic");
+                at = at.inline.iter().chain(&at.manifest).nth(step.index as usize).unwrap();
+                rigids.push(Rigid::authored(at.pos, at.rot).expect("synthetic"));
+                steps.push(step);
+            }
+            SegmentKind::Entity => {
+                let guids: Vec<&str> = at.entities.iter().map(|e| e.0).collect();
+                let step = placement::select_entity(seg, &guids).expect("synthetic");
+                let (_, pos, rot) = at.entities[step.index as usize];
+                rigids.push(Rigid::authored(pos, rot).expect("synthetic"));
+                steps.push(step);
+            }
+        }
+    }
+    (steps, rigids)
 }
 
-/// One line: `world <digest> decimals=<n> quats=<n>`.
+/// One line: `world <digest> decimals=<n> quats=<n> frames=<n>`.
 pub fn witness() -> String {
     let mut h = blake3::Hasher::new();
     for s in DECIMALS {
@@ -44,9 +117,9 @@ pub fn witness() -> String {
             h.update(&raw.scaled(factor).unwrap_or(i64::MIN).to_le_bytes());
         }
     }
-    let mut chain = Quat::IDENTITY;
+    let mut chain = uc_rules::flight::Quat::IDENTITY;
     for q in QUATS {
-        let p = Quat(pack_quat(q));
+        let p = placement::orientation(q).expect("synthetic rotation");
         chain = chain.compose(p);
         for word in p.0.iter().chain(chain.0.iter()) {
             h.update(&word.to_le_bytes());
@@ -55,6 +128,28 @@ pub fn witness() -> String {
             for m in row {
                 h.update(&m.to_le_bytes());
             }
+        }
+    }
+    // The placement seam: paths, the traversal order, nearest kept ancestors and the composed links.
+    let root = system();
+    let paths: Vec<Vec<Segment>> = KEPT.iter().map(|p| path(p)).collect();
+    let walked: Vec<(Vec<Step>, Vec<Rigid>)> = paths.iter().map(|p| walk(&root, p)).collect();
+    let input: Vec<(&[Segment], &[Step])> = paths.iter().zip(&walked).map(|(p, w)| (p.as_slice(), w.0.as_slice())).collect();
+    let order = placement::order(&input).expect("synthetic order");
+    for &(i, parent) in &order {
+        let from = parent.map_or(0, |p| paths[order[p].0].len());
+        let link = placement::compose(&walked[i].1[from..]).expect("synthetic link");
+        h.update(path_id(&paths[i]).as_bytes());
+        h.update(&(parent.map_or(u64::MAX, |p| p as u64)).to_le_bytes());
+        for s in &walked[i].0 {
+            h.update(&[s.kind as u8]);
+            h.update(&s.index.to_le_bytes());
+        }
+        for v in link.t {
+            h.update(&v.to_le_bytes());
+        }
+        for w in link.q.0 {
+            h.update(&w.to_le_bytes());
         }
     }
     // A DataCore float through one exact rounding.
@@ -67,5 +162,38 @@ pub fn witness() -> String {
     )
     .expect("pressure");
     h.update(&pressure.si.to_le_bytes());
-    format!("world {} decimals={} quats={}", h.finalize(), DECIMALS.len(), QUATS.len())
+    format!("world {} decimals={} quats={} frames={}", h.finalize(), DECIMALS.len(), QUATS.len(), order.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_synthetic_route_orders_and_composes() {
+        let root = system();
+        let paths: Vec<Vec<Segment>> = KEPT.iter().map(|p| path(p)).collect();
+        let walked: Vec<_> = paths.iter().map(|p| walk(&root, p)).collect();
+        let input: Vec<(&[Segment], &[Step])> =
+            paths.iter().zip(&walked).map(|(p, w)| (p.as_slice(), w.0.as_slice())).collect();
+        let order = placement::order(&input).unwrap();
+        let names: Vec<String> = order.iter().map(|(i, _)| path_id(&paths[*i])).collect();
+        // Star; its inline children (Body, Lagrange) before its manifest's (Wrap's subtree); then its entity at index 0.
+        assert_eq!(
+            names,
+            [
+                "c4:Star@0;",
+                "c4:Star@0;c4:Body@0;",
+                "c4:Star@0;c8:Lagrange@0;",
+                "c4:Star@0;c4:Wrap@0;c5:Inner@0;",
+                "c4:Star@0;c4:Wrap@0;e36:44f4f4af-5187-b4e5-1803-d07493c99cbe@0;",
+                "c4:Star@0;e36:4b02b14a-dfae-b58f-c25f-701fde9b74b1@0;",
+            ]
+        );
+        assert!(order[1..].iter().all(|(_, p)| *p == Some(0)));
+        // Inner composes Wrap (rotated, unkept) and its own placement: two factors.
+        let inner = order.iter().position(|(i, _)| *i == 0).unwrap();
+        assert_eq!(walked[order[inner].0].1[1..].len(), 2);
+        assert!(witness().starts_with("world ") && witness().ends_with(" frames=6"));
+    }
 }

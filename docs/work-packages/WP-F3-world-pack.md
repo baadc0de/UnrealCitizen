@@ -673,9 +673,24 @@ every stated guarantee.
   - **Environment ids.** They are compared with the interior record's container path regardless of the `Data/`
     prefix, case and slash style; the record omits `Data/`.
   - **The route.** The system root's segment is the root manifest's own name (`stantonsystem`). The route lists every
-    kept frame. Frames are written depth first, in source order.
+    kept frame. Frames are written depth first, in source order: each step's key is its segment kind, then its source
+    index (containers over the inline children, then the child manifest's; entities in SOC order), so a container
+    and an entity at one index never collide. A frame's parent is its nearest kept ancestor by segment list.
   - **No collapsing.** An unkept container between two kept frames is composed into the link, so `collapsed` stays
-    empty on this route.
+    empty on this route. An unkept container with anything composition would drop (a physics grid, a
+    `starMapRecord`, an environment the route binds) is refused with its path; the route must keep it as a frame.
+  - **The shared seam.** Decimal and basis conversion, segment matching, ordering, ancestry and integer composition
+    are `uc_rules::placement`, called by the extractor and run over synthetic inputs by `uc-conformance`'s world
+    witness on both targets.
+  - **Landing areas.** A pinned mount `interior/<i>:<name>` is node `i` of the environment writer's own hierarchy
+    (`inspect_socpak_hierarchy`, depth first), whose name must match. The pad must exist once among the LandingArea
+    entities of every SOC of that node's socpak (as the writer reads them), and its `landingarea.xml` is that
+    socpak's. The route lists all three landing areas.
+  - **Destination markers.** The route only selects a destination (its frame and record). The extractor writes the
+    frame origin as **Sourced** when the record is the frame placement's own `@starMapRecord`, no child placement
+    references it, and the record's map type is not `onParentSurface`; otherwise the frame origin is the declared
+    fallback with its reason. Hurston and Green Glade are Sourced; Lorville (a `LandingZone`, on its parent's surface)
+    is Declared.
   - **No repeated names.** A repeated `@entityName` is an extraction error, not resolved by order, so every
     occurrence is 0.
   - **Grid ids.** The placement GUID (L1), the body entity GUID (Hurston's declared sphere), and the interior class

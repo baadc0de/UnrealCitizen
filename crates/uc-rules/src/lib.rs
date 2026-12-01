@@ -16,6 +16,7 @@ pub mod flight;
 pub mod grants;
 pub mod hull;
 pub mod landing;
+pub mod placement;
 pub mod position;
 pub mod quantum;
 pub mod registry;
