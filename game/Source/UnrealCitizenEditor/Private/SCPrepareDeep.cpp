@@ -1,6 +1,7 @@
 // SCPrepareDeep (SCPrepareDeep.h): level digests, saved presentation, the pack writer and Problem(Deep) (WP-F10 §3, §4).
 #include "SCPrepareDeep.h"
 #include "SCEnvironment.h"
+#include "SCPrepareTerrain.h"
 #include "SCVehicle.h"
 #include "UCScenario.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -445,11 +446,16 @@ FString SCPrepareDeep::Problem(const FUCPrepared& Record, const FUCScenario& Sou
             (RouteName = Route->GetStringField(TEXT("name"))).IsEmpty() || RouteName.Contains(TEXT("\"")))
             return FString::Printf(TEXT("scenario %s: the route %s has no usable \"name\" (a non-empty string without quotes)"), *Record.Scenario, *Source.World);
     }
-    // The packs, in Rust.
+    // The terrain level (PR 2): the writer's identity first (a rebuilt writer is refused before it runs anything).
+    if (FString Why = SCPrepareTerrain::WriterProblem(Record, Writer); !Why.IsEmpty()) return Why;
+    // The packs, in Rust. With a world, the route file too: its terrain list selects the world pack's terrain sections when
+    // the definition has terrain_mesh.
     FString Out, Error;
     double Seconds = 0;
-    const FString Args = FString::Printf(TEXT("scenario-verify --scenario %s --record \"%s\"%s"), *Record.Scenario, *RecordFile,
-                                         RouteName.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" --route-name \"%s\""), *RouteName));
+    const FString RouteArgs = RouteName.IsEmpty() ? FString()
+                                                  : FString::Printf(TEXT(" --route-name \"%s\" --route \"%s\""), *RouteName,
+                                                                    *FPaths::ConvertRelativePathToFull(FUCScenario::WorldFile(Source.World)));
+    const FString Args = FString::Printf(TEXT("scenario-verify --scenario %s --record \"%s\"%s"), *Record.Scenario, *RecordFile, *RouteArgs);
     if (!RunWriter(Writer, Args, Out, Seconds, Error))
     {
         TArray<FString> Lines, Fails;
@@ -460,5 +466,9 @@ FString SCPrepareDeep::Problem(const FUCPrepared& Record, const FUCScenario& Sou
                                Fails.IsEmpty() ? *Error : *FString::Join(Fails, TEXT("; ")), *Fix);
     }
     UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE scenario_verify %s seconds=%.1f"), *LastLine(Out), Seconds);
+    // The terrain level's stamp: made from this glb, bundle, frame, texels and writer; then the glb terrain-mesh writes now
+    // hashes to the recorded mesh digest.
+    if (FString Why = SCPrepareTerrain::StampProblem(Record, Source); !Why.IsEmpty()) return Why;
+    if (FString Why = SCPrepareTerrain::RegenerationProblem(Record, Source, Writer); !Why.IsEmpty()) return Why;
     return FString();
 }

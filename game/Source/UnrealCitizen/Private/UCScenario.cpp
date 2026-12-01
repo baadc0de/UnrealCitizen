@@ -63,6 +63,86 @@ bool FUCScenario::SameContainer(const FString& A, const FString& B)
     return ContainerKey(A).Equals(ContainerKey(B), ESearchCase::CaseSensitive);
 }
 
+FString FUCScenario::FrameJson(const TArray<FFrameSegment>& Frame)
+{
+    TArray<TSharedPtr<FJsonValue>> Items;
+    for (const FFrameSegment& S : Frame)
+    {
+        const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+        O->SetStringField(TEXT("kind"), S.Kind);
+        O->SetStringField(TEXT("name"), S.Name);
+        O->SetNumberField(TEXT("occurrence"), S.Occurrence);
+        Items.Add(MakeShared<FJsonValueObject>(O));
+    }
+    FString Out;
+    const TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Out);
+    FJsonSerializer::Serialize(Items, Writer);
+    return Out;
+}
+
+FString FUCScenario::FrameId(const TArray<FFrameSegment>& Frame)
+{
+    FString Out;
+    for (const FFrameSegment& S : Frame)
+    {
+        const FTCHARToUTF8 Utf8(*S.Name);
+        Out += FString::Printf(TEXT("%s%d:%s@%d;"), S.Kind == TEXT("Entity") ? TEXT("e") : TEXT("c"), Utf8.Length(), *S.Name, S.Occurrence);
+    }
+    return Out;
+}
+
+bool FUCScenario::ReadFrame(const TSharedPtr<FJsonValue>& Value, TArray<FFrameSegment>& Out, FString& Error)
+{
+    Out.Reset();
+    if (!Value || Value->Type != EJson::Array || Value->AsArray().IsEmpty())
+    {
+        Error = TEXT("a frame is no non-empty list of segments");
+        return false;
+    }
+    for (const TSharedPtr<FJsonValue>& Item : Value->AsArray())
+    {
+        const TSharedPtr<FJsonObject> Object = Item && Item->Type == EJson::Object ? Item->AsObject() : nullptr;
+        if (!Object)
+        {
+            Error = TEXT("a frame segment is no object");
+            return false;
+        }
+        FFrameSegment S;
+        bool bKind = false, bName = false, bOccurrence = false;
+        for (const auto& [SharedKey, Field] : Object->Values)
+        {
+            const FString Key(SharedKey);
+            if (Key.Equals(TEXT("kind"), ESearchCase::CaseSensitive) && Field && Field->Type == EJson::String &&
+                (Field->AsString() == TEXT("Container") || Field->AsString() == TEXT("Entity")))
+            {
+                S.Kind = Field->AsString();
+                bKind = true;
+            }
+            else if (Key.Equals(TEXT("name"), ESearchCase::CaseSensitive) && Field && Field->Type == EJson::String && !Field->AsString().IsEmpty())
+            {
+                S.Name = Field->AsString();
+                bName = true;
+            }
+            else if (Key.Equals(TEXT("occurrence"), ESearchCase::CaseSensitive) && WholeIndex(Field, S.Occurrence))
+            {
+                bOccurrence = true;
+            }
+            else
+            {
+                Error = FString::Printf(TEXT("a frame segment's \"%s\" is unknown or of the wrong type (kind: Container or Entity, name: a non-empty string, occurrence: a whole number from 0)"), *Key);
+                return false;
+            }
+        }
+        if (!bKind || !bName || !bOccurrence)
+        {
+            Error = TEXT("a frame segment without \"kind\", \"name\" or \"occurrence\"");
+            return false;
+        }
+        Out.Add(S);
+    }
+    return true;
+}
+
 bool FUCScenario::HasDefaultSkin() const
 {
     const FString S = Skin.TrimStartAndEnd();
@@ -136,6 +216,63 @@ bool FUCScenario::CheckWorld(const FString& RouteJson, FString& Error) const
             Error = FString::Printf(TEXT("\"environments\" lists %s, which no frame of the route %s binds"), *Env, *World);
             return false;
         }
+    // The terrain mesh's frame (PR 2): a kept route frame whose parent chain (itself included) holds a body frame the route
+    // lists under "terrain" (segment by segment, exactly; the mesh command checks the same against the world section).
+    if (TerrainMesh)
+    {
+        TArray<TPair<TArray<FFrameSegment>, FString>> Kept; // path, kind
+        for (const TSharedPtr<FJsonValue>& Value : *Frames)
+        {
+            const TSharedPtr<FJsonObject> Frame = Value->AsObject();
+            TArray<FFrameSegment> Path;
+            FString Kind, PathError;
+            if (!ReadFrame(Frame->TryGetField(TEXT("path")), Path, PathError) || !Frame->TryGetStringField(TEXT("kind"), Kind))
+            {
+                Error = FString::Printf(TEXT("the route %s has a frame without a readable path or kind (%s)"), *World, *PathError);
+                return false;
+            }
+            Kept.Emplace(MoveTemp(Path), Kind);
+        }
+        TArray<TArray<FFrameSegment>> Terrain;
+        if (const TSharedPtr<FJsonValue> List = Route->TryGetField(TEXT("terrain")))
+        {
+            if (List->Type != EJson::Array)
+            {
+                Error = FString::Printf(TEXT("the route %s's \"terrain\" is no list"), *World);
+                return false;
+            }
+            for (const TSharedPtr<FJsonValue>& Body : List->AsArray())
+            {
+                TArray<FFrameSegment> Path;
+                FString PathError;
+                if (!ReadFrame(Body, Path, PathError))
+                {
+                    Error = FString::Printf(TEXT("the route %s's \"terrain\": %s"), *World, *PathError);
+                    return false;
+                }
+                Terrain.Add(MoveTemp(Path));
+            }
+        }
+        const TArray<FFrameSegment>& Wanted = TerrainMesh->Frame;
+        if (!Kept.ContainsByPredicate([&](const auto& K) { return K.Key == Wanted; }))
+        {
+            Error = FString::Printf(TEXT("\"terrain_mesh.frame\" %s is no frame of the route %s"), *FrameId(Wanted), *World);
+            return false;
+        }
+        int32 Bodies = 0;
+        for (int32 Length = Wanted.Num(); Length >= 1; --Length)
+        {
+            const TArray<FFrameSegment> Prefix(Wanted.GetData(), Length);
+            const bool bBody = Kept.ContainsByPredicate([&](const auto& K) { return K.Key == Prefix && K.Value == TEXT("Body"); });
+            if (bBody && Terrain.Contains(Prefix)) ++Bodies;
+        }
+        if (Bodies != 1)
+        {
+            Error = FString::Printf(TEXT("\"terrain_mesh.frame\" %s has %d body frames with a route \"terrain\" entry on its parent chain, not one"),
+                                    *FrameId(Wanted), Bodies);
+            return false;
+        }
+    }
     // Each placement's landing area: exactly one of the route's, in a listed environment; the pilot's in the start one.
     const TArray<TSharedPtr<FJsonValue>>* Areas = nullptr;
     Route->TryGetArrayField(TEXT("landing_areas"), Areas);
@@ -332,6 +469,56 @@ bool FUCScenario::Parse(const FString& Id, const FString& Json, const FString& C
             Error = TEXT("\"world\" is no route file under Config (a relative path, e.g. World/phase1-route.json)");
             return false;
         }
+    }
+    // WP-F10 PR 2: the surface mesh around a route frame (its body and terrain are CheckWorld's, against the route).
+    if (const TSharedPtr<FJsonValue> MeshValue = Root->TryGetField(TEXT("terrain_mesh")))
+    {
+        if (Out.World.IsEmpty())
+        {
+            Error = TEXT("\"terrain_mesh\" without \"world\" (its frame and terrain are the route's)");
+            return false;
+        }
+        if (MeshValue->Type != EJson::Object)
+        {
+            Error = TEXT("\"terrain_mesh\" is no object");
+            return false;
+        }
+        FTerrainMesh Mesh;
+        bool bFrame = false, bTexels = false;
+        for (const auto& [SharedKey, Value] : MeshValue->AsObject()->Values)
+        {
+            const FString Key(SharedKey);
+            if (Key.Equals(TEXT("frame"), ESearchCase::CaseSensitive))
+            {
+                FString FrameError;
+                if (!ReadFrame(Value, Mesh.Frame, FrameError))
+                {
+                    Error = TEXT("\"terrain_mesh.frame\": ") + FrameError;
+                    return false;
+                }
+                bFrame = true;
+            }
+            else if (Key.Equals(TEXT("texels"), ESearchCase::CaseSensitive))
+            {
+                if (!WholeIndex(Value, Mesh.Texels) || Mesh.Texels < 1 || Mesh.Texels > 64)
+                {
+                    Error = TEXT("\"terrain_mesh.texels\" is no whole number from 1 to 64");
+                    return false;
+                }
+                bTexels = true;
+            }
+            else
+            {
+                Error = FString::Printf(TEXT("\"terrain_mesh\" has the unknown key \"%s\" (frame, texels)"), *Key);
+                return false;
+            }
+        }
+        if (!bFrame || !bTexels)
+        {
+            Error = TEXT("\"terrain_mesh\" without \"frame\" or \"texels\"");
+            return false;
+        }
+        Out.TerrainMesh = Mesh;
     }
     if (const TSharedPtr<FJsonValue> List = Root->TryGetField(TEXT("placements")))
     {
@@ -569,7 +756,17 @@ TArray<FString> FUCPrepared::NamedLevels() const
     Add(PlayerLevel);
     for (const auto& [Entity, Level] : CargoLevels) Add(Level);
     for (const auto& [Entity, Level] : ObstacleLevels) Add(Level);
+    if (TerrainLevel) Add(TerrainLevel->Level);
     return Levels;
+}
+FString FUCPrepared::TerrainLevelPath(const TArray<FUCScenario::FFrameSegment>& Frame, int32 Texels)
+{
+    // Readable from the frame's last segment, told apart by a hash of the frame's canonical form and the window.
+    FString Name = Frame.IsEmpty() ? FString() : Frame.Last().Name.TrimStartAndEnd();
+    for (TCHAR& C : Name)
+        if (!FChar::IsAlnum(C) && C != TEXT('_')) C = TEXT('_');
+    const FString Key = FString::Printf(TEXT("%s|%d"), *FUCScenario::FrameId(Frame), Texels);
+    return Name.IsEmpty() ? FString() : FString::Printf(TEXT("/Game/SC/Terrain/Maps/%s_t%d_%08x"), *Name.Left(60), Texels, FCrc::StrCrc32(*Key));
 }
 FString FUCPrepared::LevelBuild(const FString& Level)
 {
@@ -795,9 +992,22 @@ bool ParseFormat35(const FJsonObject& Root, FUCPrepared& Out, FString& Error)
         }
         Out.Bundle = B;
     }
+    if (const TSharedPtr<FJsonObject> Terrain = PresentObject(Root, TEXT("terrain_level"), bBad))
+    {
+        const FEntryReader R{*Terrain, TEXT("terrain_level"), Error};
+        FUCPrepared::FTerrainLevelEntry T;
+        if (!R.String(TEXT("level"), T.Level) || !R.String(TEXT("mesh_digest"), T.MeshDigest)) return false;
+        FString FrameError;
+        if (!FUCScenario::ReadFrame(Terrain->TryGetField(TEXT("frame")), T.Frame, FrameError))
+        {
+            Error = TEXT("terrain_level.frame: ") + FrameError;
+            return false;
+        }
+        Out.TerrainLevel = T;
+    }
     if (bBad)
     {
-        Error = TEXT("world or bundle is no object");
+        Error = TEXT("world, bundle or terrain_level is no object");
         return false;
     }
     if (const TSharedPtr<FJsonValue> Digests = Root.TryGetField(TEXT("level_digests")))
@@ -885,6 +1095,16 @@ void WriteFormat35(const FUCPrepared& In, FJsonObject& Root)
         for (const FString& Input : In.Bundle->Inputs) Inputs.Add(MakeShared<FJsonValueString>(Input));
         O->SetArrayField(TEXT("inputs"), Inputs);
         Root.SetObjectField(TEXT("bundle"), O);
+    }
+    if (In.TerrainLevel)
+    {
+        const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+        O->SetStringField(TEXT("level"), In.TerrainLevel->Level);
+        TArray<TSharedPtr<FJsonValue>> Frame;
+        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(FUCScenario::FrameJson(In.TerrainLevel->Frame)), Frame);
+        O->SetArrayField(TEXT("frame"), Frame);
+        O->SetStringField(TEXT("mesh_digest"), In.TerrainLevel->MeshDigest);
+        Root.SetObjectField(TEXT("terrain_level"), O);
     }
     TArray<TSharedPtr<FJsonValue>> Placements;
     for (const FUCPrepared::FPlacementEntry& P : In.Placements)
@@ -1116,6 +1336,19 @@ FString FUCPrepared::Problem(const FUCScenario* Source, TFunctionRef<bool(const 
         for (const FVehicleEntry& V : Vehicles) Inputs.Add(V.PackDigest);
         if (Bundle->Inputs != Inputs) return Bad(TEXT("merges other inputs than its world, environment and vehicle packs, in order"));
     }
+    // The terrain level (PR 2): exactly with "terrain_mesh", for its frame, at the level its frame and window determine.
+    if (TerrainLevel.IsSet() != Defined.TerrainMesh.IsSet())
+        return Bad(Defined.TerrainMesh ? TEXT("has no terrain_level, though its definition names a terrain_mesh")
+                                       : TEXT("has a terrain_level its definition does not name"));
+    if (TerrainLevel)
+    {
+        if (TerrainLevel->Frame != Defined.TerrainMesh->Frame)
+            return Bad(FString::Printf(TEXT("names the terrain frame %s, its definition %s"), *FUCScenario::FrameId(TerrainLevel->Frame),
+                                       *FUCScenario::FrameId(Defined.TerrainMesh->Frame)));
+        const FString Want = TerrainLevelPath(Defined.TerrainMesh->Frame, Defined.TerrainMesh->Texels);
+        if (TerrainLevel->Level != Want) return Bad(FString::Printf(TEXT("names the terrain level %s, not %s"), *TerrainLevel->Level, *Want));
+        if (!IsDigest(TerrainLevel->MeshDigest)) return Bad(TEXT("has no terrain mesh digest"));
+    }
     if (Placements.Num() != Defined.Placements.Num())
         return Bad(FString::Printf(TEXT("lists %d placements, its definition %d"), Placements.Num(), Defined.Placements.Num()));
     for (int32 I = 0; I < Placements.Num(); ++I)
@@ -1172,6 +1405,8 @@ FString FUCPrepared::Problem(const FUCScenario* Source, TFunctionRef<bool(const 
     if (PlayerLevel.IsEmpty() || !LevelCurrent(PlayerLevel))
         return FString::Printf(TEXT("scenario %s: the prepared player body level %s is missing or not finished%s"), *Scenario,
                                PlayerLevel.IsEmpty() ? TEXT("(none named)") : *PlayerLevel, *Fix);
+    if (TerrainLevel && !LevelCurrent(TerrainLevel->Level))
+        return FString::Printf(TEXT("scenario %s: the prepared terrain level %s is missing or not finished%s"), *Scenario, *TerrainLevel->Level, *Fix);
     // Every box entity of the prepared cargo setup has its level (a record missing one would send those boxes to the archive).
     if (!CargoDefinition.IsEmpty())
     {

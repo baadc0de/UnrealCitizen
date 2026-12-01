@@ -10,9 +10,10 @@
 # The engine is the SCViewer fork of UE 5.9 built from source (plan D17): -Engine, else $env:UE_ENGINE_ROOT, else
 # %USERPROFILE%\UnrealEngine-5.9-src.
 # Every level the record names is cooked (WP-F10: its level_digests' keys: all environments, all vehicles, the player,
-# cargo and obstacles), each stamp checked against StampFormat and the record's provenance.archive; no simulation pack
+# cargo, obstacles and the terrain level), each stamp checked against StampFormat and the record's provenance.archive; no simulation pack
 # (.ucpack) is staged. -ListOnly prints the levels and their stamp results and stops (no FX check, no -Check, no
-# packaging); -SimPackCli <exe> is forwarded to the SCPrepare -Check run (a record prepared with an explicit writer).
+# packaging); -SimPackCli <exe> is forwarded to the SCPrepare -Check run (a record prepared with an explicit writer) and, for a
+# record with a terrain level, must be the writer provenance.writer names (its BLAKE3; checked also with -ListOnly).
 # Usage: game/scripts/package_showcase.ps1 -Scenario golem_showcase
 #        [-Config Development|Shipping] [-Out <dir>] [-Engine <UE 5.9 source fork>] [-ListOnly] [-SimPackCli <exe>]
 param(
@@ -111,6 +112,28 @@ function Get-StampLine([string]$Package, [int]$Index) {
 }
 $Sources = (Get-StampLine $Record.player_level 2) + '|' + (Get-StampLine $Record.vehicle_level 2) + '|' + (Get-StampLine $Record.environment_level 2)
 if ((Get-StampLine $Record.traversal_clips 3) -cne $Sources) { throw "The traversal clips $($Record.traversal_clips) were read from other levels than the record's: run $Prepare" }
+# WP-F10 PR 2: a record with a terrain level was made by one writer (provenance.writer, the BLAKE3 of the executable prep
+# ran; the terrain level's stamp records it too). An explicit -SimPackCli must be that very file: a rebuilt writer is
+# another identity whatever its output would be, and -Check refuses it without regenerating (SCPrepareTerrain).
+if ($Record.terrain_level -and $SimPackCli) {
+    $Cli = (Resolve-Path $SimPackCli).Path
+    # The digest is the engine's BLAKE3 of the file's bytes (SCPrepare -WriterDigest), never the writer's own report: a
+    # changed executable could print the recorded digest (WP-F10 PR 2 review r1).
+    $DigestLog = Join-Path ([System.IO.Path]::GetTempPath()) ("sc-writer-digest-{0}.log" -f [guid]::NewGuid().ToString('N'))
+    $DigestEditor = Join-Path $Engine 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
+    # One command line written out, the quote right after '=' as Unreal's FParse::Value reads a quoted value (a path with
+    # spaces would otherwise be cut at the first space; review r2).
+    $DigestArgs = "`"$Project`" -run=SCPrepare -WriterDigest=`"$Cli`" -unattended -nosplash -nopause -abslog=`"$DigestLog`""
+    $DigestProcess = Start-Process -FilePath $DigestEditor -ArgumentList $DigestArgs -NoNewWindow -Wait -PassThru
+    $DigestExit = $DigestProcess.ExitCode
+    $Line = if (Test-Path $DigestLog) { (Select-String -Path $DigestLog -Pattern 'SC_WRITER_DIGEST ([0-9a-f]{64}) ' | Select-Object -Last 1) } else { $null }
+    Remove-Item $DigestLog -ErrorAction SilentlyContinue
+    if ($DigestExit -ne 0 -or -not $Line) { throw "SCPrepare -WriterDigest=$Cli failed (exit $DigestExit)" }
+    $WriterDigest = $Line.Matches[0].Groups[1].Value
+    $Want = [string]$Record.provenance.writer
+    Write-Output ("WRITER {0} {1} digest={2} provenance={3}" -f $(if ($WriterDigest -ceq $Want) { 'ok' } else { 'CHANGED' }), $Cli, $WriterDigest, $Want)
+    if ($WriterDigest -cne $Want) { throw "The writer changed ($Cli is $WriterDigest, the record's provenance.writer $Want): prepare again: run $Prepare" }
+}
 Write-Output "LISTED scenario=$Scenario levels=$($Levels.Count) assets=$($Assets.Count) stamp_format=$StampFormat build=$Build"
 if ($ListOnly) { return }
 $Maps = '/Game/Maps/Viewer+' + ($Levels -join '+')

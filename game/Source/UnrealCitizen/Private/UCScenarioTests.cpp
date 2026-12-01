@@ -138,10 +138,148 @@ FUCPrepared Complete(const FUCScenario& S, const FString& Id, const TMap<FString
     R.ProvenanceWriter = DigestOf(TEXT("scviewer.exe"));
     R.ProvenanceStampFormat = FUCPrepared::StampFormat;
     R.PreparedAt = TEXT("2026-12-01T00:00:00.000Z");
+    if (S.TerrainMesh)
+        R.TerrainLevel = FUCPrepared::FTerrainLevelEntry{FUCPrepared::TerrainLevelPath(S.TerrainMesh->Frame, S.TerrainMesh->Texels), S.TerrainMesh->Frame,
+                                                         DigestOf(TEXT("terrain.glb"))};
     Digest(R);
     return R;
 }
+
+// WP-F10 PR 2: a route with structured frame paths (star S, body S/B with a terrain entry, city S/B/C binding A, a station
+// S/X binding B and its interior S/X/Y binding C), the landing areas of Route().
+FString Seg(const TCHAR* Name, const TCHAR* Kind = TEXT("Container"))
+{
+    return FString::Printf(TEXT("{\"kind\": \"%s\", \"name\": \"%s\", \"occurrence\": 0}"), Kind, Name);
+}
+FString TerrainRoute(bool bTerrain = true)
+{
+    const FString S = Seg(TEXT("S")), B = Seg(TEXT("B")), C = Seg(TEXT("C")), X = Seg(TEXT("X")), Y = Seg(TEXT("y-guid"), TEXT("Entity"));
+    return FString::Printf(TEXT("{\"name\": \"r\", \"frames\": [{\"path\": [%s], \"kind\": \"Star\"}, {\"path\": [%s, %s], \"kind\": \"Body\"}, ")
+                           TEXT("{\"path\": [%s, %s, %s], \"kind\": \"City\", \"environment\": \"%s\"}, {\"path\": [%s, %s], \"kind\": \"Station\", \"environment\": \"%s\"}, ")
+                           TEXT("{\"path\": [%s, %s, %s], \"kind\": \"Interior\", \"environment\": \"%s\"}], ")
+                           TEXT("\"landing_areas\": [{\"environment\": \"%s\", \"guid\": \"aaaa-1\"}, {\"environment\": \"%s\", \"guid\": \"bbbb-1\"}, ")
+                           TEXT("{\"environment\": \"%s\", \"guid\": \"cccc-1\"}]%s}"),
+                           *S, *S, *B, *S, *B, *C, EnvA, *S, *X, EnvB, *S, *X, *Y, EnvC, EnvA, EnvB, EnvC,
+                           bTerrain ? *FString::Printf(TEXT(", \"terrain\": [[%s, %s]]"), *S, *B) : TEXT(""));
+}
+FString TerrainMesh(const FString& Frame, const FString& Rest = TEXT(", \"texels\": 16"))
+{
+    return FString::Printf(TEXT(", \"terrain_mesh\": {\"frame\": [%s]%s}"), *Frame, *Rest);
+}
 } // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCScenarioTerrainTest, "SCBridge.Scenario.TerrainMesh",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FUCScenarioTerrainTest::RunTest(const FString&)
+{
+    // WP-F10 PR 2 (§2, §3, §8): "terrain_mesh" in the definition, "terrain_level" in the record.
+    const FString City = Seg(TEXT("S")) + TEXT(", ") + Seg(TEXT("B")) + TEXT(", ") + Seg(TEXT("C"));
+    const FString Pilot = Placements(PilotC2);
+    FUCScenario S;
+    FString Error;
+    if (!TestTrue(TEXT("a definition with terrain_mesh: ") + Error, FUCScenario::Parse(TEXT("t"), V2(Pilot + TerrainMesh(City)), FString(), S, Error))) return false;
+    TestTrue(TEXT("... its frame and texels"), S.TerrainMesh && S.TerrainMesh->Frame.Num() == 3 && S.TerrainMesh->Frame[2].Name == TEXT("C") &&
+                                                   S.TerrainMesh->Frame[2].Kind == TEXT("Container") && S.TerrainMesh->Texels == 16);
+    TestEqual(TEXT("... its canonical form (WP-F3's path_id)"), FUCScenario::FrameId(S.TerrainMesh->Frame), FString(TEXT("c1:S@0;c1:B@0;c1:C@0;")));
+    TestEqual(TEXT("... its --frame JSON"), FUCScenario::FrameJson(S.TerrainMesh->Frame),
+              FString(TEXT("[{\"kind\":\"Container\",\"name\":\"S\",\"occurrence\":0},{\"kind\":\"Container\",\"name\":\"B\",\"occurrence\":0},{\"kind\":\"Container\",\"name\":\"C\",\"occurrence\":0}]")));
+    TestTrue(TEXT("... checked against its route: ") + Error, S.CheckWorld(TerrainRoute(), Error));
+    FUCScenario Plain;
+    TestTrue(TEXT("the same definition without terrain_mesh has none"), FUCScenario::Parse(TEXT("t"), V2(Pilot), FString(), Plain, Error) && !Plain.TerrainMesh);
+
+    // Refused definitions.
+    auto Refused = [&](const TCHAR* What, const FString& Json) {
+        FUCScenario X;
+        FString Why;
+        const bool bRead = FUCScenario::Parse(TEXT("t"), Json, FString(), X, Why);
+        TestFalse(FString(What) + TEXT(" is refused"), bRead);
+        if (!bRead) AddInfo(FString(What) + TEXT(": ") + Why);
+    };
+    Refused(TEXT("terrain_mesh without world"), Definition(TerrainMesh(City)));
+    Refused(TEXT("an unknown key inside terrain_mesh"), V2(Pilot + TerrainMesh(City, TEXT(", \"texels\": 16, \"lod\": 2"))));
+    Refused(TEXT("an unknown key inside a frame segment"),
+            V2(Pilot + TerrainMesh(Seg(TEXT("S")) + TEXT(", {\"kind\": \"Container\", \"name\": \"B\", \"occurrence\": 0, \"guid\": \"x\"}"))));
+    Refused(TEXT("a segment kind that is neither Container nor Entity"), V2(Pilot + TerrainMesh(Seg(TEXT("S"), TEXT("Folder")))));
+    Refused(TEXT("a segment without its occurrence"), V2(Pilot + TerrainMesh(TEXT("{\"kind\": \"Container\", \"name\": \"S\"}"))));
+    Refused(TEXT("an empty frame"), V2(Pilot + TerrainMesh(FString())));
+    for (const TCHAR* Texels : {TEXT("0"), TEXT("65"), TEXT("1.5"), TEXT("\"16\""), TEXT("-1")})
+        Refused(*FString::Printf(TEXT("texels %s"), Texels), V2(Pilot + TerrainMesh(City, FString::Printf(TEXT(", \"texels\": %s"), Texels))));
+    Refused(TEXT("terrain_mesh without texels"), V2(Pilot + TerrainMesh(City, FString())));
+    Refused(TEXT("terrain_mesh that is no object"), V2(Pilot + TEXT(", \"terrain_mesh\": [1]")));
+    TestTrue(TEXT("texels 1 and 64 read"), FUCScenario::Parse(TEXT("t"), V2(Pilot + TerrainMesh(City, TEXT(", \"texels\": 1"))), FString(), Plain, Error) &&
+                                              FUCScenario::Parse(TEXT("t"), V2(Pilot + TerrainMesh(City, TEXT(", \"texels\": 64"))), FString(), Plain, Error));
+
+    // Against the route: the frame is a kept route frame with exactly one terrain body on its parent chain.
+    auto RouteRefused = [&](const TCHAR* What, const FString& Frame, const FString& Route) {
+        FUCScenario X;
+        FString Why;
+        if (!TestTrue(FString(What) + TEXT(" parses: ") + Why, FUCScenario::Parse(TEXT("t"), V2(Pilot + TerrainMesh(Frame)), FString(), X, Why))) return;
+        const bool bOk = X.CheckWorld(Route, Why);
+        TestFalse(FString(What) + TEXT(" is refused by the route"), bOk);
+        if (!bOk) AddInfo(FString(What) + TEXT(": ") + Why);
+    };
+    RouteRefused(TEXT("a frame with no body on its chain (the station)"), Seg(TEXT("S")) + TEXT(", ") + Seg(TEXT("X")), TerrainRoute());
+    RouteRefused(TEXT("a body the route lists no terrain for"), City, TerrainRoute(false));
+    RouteRefused(TEXT("a frame the route does not keep"), Seg(TEXT("S")) + TEXT(", ") + Seg(TEXT("B")) + TEXT(", ") + Seg(TEXT("Q")), TerrainRoute());
+    RouteRefused(TEXT("a frame in another case"), Seg(TEXT("S")) + TEXT(", ") + Seg(TEXT("b")) + TEXT(", ") + Seg(TEXT("C")), TerrainRoute());
+    {
+        FUCScenario Body;
+        TestTrue(TEXT("the body frame itself is its own terrain body: ") + Error,
+                 FUCScenario::Parse(TEXT("t"), V2(Pilot + TerrainMesh(Seg(TEXT("S")) + TEXT(", ") + Seg(TEXT("B")))), FString(), Body, Error) &&
+                     Body.CheckWorld(TerrainRoute(), Error));
+    }
+
+    // The record: terrain_level exactly with terrain_mesh, round trip, the shallow refusals.
+    const FUCPrepared R = Complete(S, TEXT("t"), {{TEXT("bbbb-1"), 1}});
+    auto All = [](const FString&) { return true; };
+    TestEqual(TEXT("a complete terrain record runs"), R.Problem(nullptr, All), FString());
+    TestTrue(TEXT("... names the terrain level among its levels"), R.TerrainLevel && R.NamedLevels().Contains(R.TerrainLevel->Level) &&
+                                                                      R.LevelDigests.Contains(R.TerrainLevel->Level));
+    TestTrue(TEXT("... a level path from the frame and texels: ") + R.TerrainLevel->Level,
+             R.TerrainLevel->Level.StartsWith(TEXT("/Game/SC/Terrain/Maps/C_t16_")) &&
+                 R.TerrainLevel->Level != FUCPrepared::TerrainLevelPath(S.TerrainMesh->Frame, 8) &&
+                 R.TerrainLevel->Level != FUCPrepared::TerrainLevelPath({S.TerrainMesh->Frame[0], S.TerrainMesh->Frame[1]}, 16));
+    FUCPrepared Back;
+    TestTrue(TEXT("the record round-trips: ") + Error, FUCPrepared::Parse(R.ToJson(), Back, Error));
+    TestEqual(TEXT("... as written"), Back.ToJson(), R.ToJson());
+    TestTrue(TEXT("... its terrain level"), Back.TerrainLevel && Back.TerrainLevel->Level == R.TerrainLevel->Level &&
+                                                Back.TerrainLevel->Frame == S.TerrainMesh->Frame && Back.TerrainLevel->MeshDigest == R.TerrainLevel->MeshDigest);
+    TestEqual(TEXT("... it still runs"), Back.Problem(nullptr, All), FString());
+    auto ShallowRefused = [&](const TCHAR* What, FUCPrepared Changed, bool bDigest = true) {
+        if (bDigest) Digest(Changed);
+        const FString Why = Changed.Problem(nullptr, All);
+        TestFalse(FString(What) + TEXT(" is refused"), Why.IsEmpty());
+        if (!Why.IsEmpty()) AddInfo(FString(What) + TEXT(": ") + Why);
+    };
+    {
+        FUCPrepared X = R;
+        X.TerrainLevel.Reset();
+        ShallowRefused(TEXT("no terrain_level though the definition names a terrain_mesh"), X);
+        X = R;
+        X.TerrainLevel->Frame.Pop();
+        ShallowRefused(TEXT("a substituted terrain_level.frame (the body's)"), X);
+        X = R;
+        X.TerrainLevel->Level = FUCPrepared::TerrainLevelPath(S.TerrainMesh->Frame, 8);
+        ShallowRefused(TEXT("the terrain level of another texels"), X);
+        X = R;
+        X.TerrainLevel->MeshDigest = TEXT("not-a-digest");
+        ShallowRefused(TEXT("a mesh digest that is none"), X);
+        X = R;
+        X.LevelDigests.Remove(X.TerrainLevel->Level);
+        ShallowRefused(TEXT("no level digest for the terrain level"), X, false);
+        TestTrue(TEXT("a missing terrain level"), R.Problem(nullptr, [&](const FString& L) { return L != R.TerrainLevel->Level; }).Contains(R.TerrainLevel->Level));
+        // The definition copy without terrain_mesh, its record keeping a terrain level.
+        FUCScenario Without;
+        TestTrue(TEXT("the definition without its terrain_mesh"), FUCScenario::Parse(TEXT("t"), V2(Pilot), FString(), Without, Error));
+        X = Complete(Without, TEXT("t"), {{TEXT("bbbb-1"), 1}});
+        TestEqual(TEXT("... runs without a terrain level"), X.Problem(nullptr, All), FString());
+        X.TerrainLevel = R.TerrainLevel;
+        ShallowRefused(TEXT("a terrain_level the definition does not name"), X);
+    }
+    TestFalse(TEXT("a terrain_level whose frame segment has an unknown key does not read"),
+              FUCPrepared::Parse(R.ToJson().Replace(TEXT("\"occurrence\": 0"), TEXT("\"occurrence\": 0, \"x\": 1")), Back, Error));
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCScenarioParseTest, "SCBridge.Scenario.Parse",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -232,6 +370,8 @@ bool FUCScenarioFilesTest::RunTest(const FString&)
     TestTrue(TEXT("... three placements, the first the pilot"), S.Placements.Num() == 3 && S.PilotPlacement() == 0);
     TestEqual(TEXT("... two vehicle classes (the C2 once)"), FString::Join(S.VehicleClasses(), TEXT(",")), FString(TEXT("CRUS_Starlifter_C2,DRAK_Golem")));
     TestTrue(TEXT("... no cargo, the default skin, first person"), S.Cargo.IsEmpty() && S.HasDefaultSkin() && S.Camera == TEXT("first"));
+    TestTrue(TEXT("... its terrain mesh around Lorville, 16 texels (PR 2)"), S.TerrainMesh && S.TerrainMesh->Texels == 16 && S.TerrainMesh->Frame.Num() == 3 &&
+                                                                         S.TerrainMesh->Frame.Last().Name == TEXT("ObjectContainer_Lorville_City"));
     TestFalse(TEXT("a name with a path is refused"), FUCScenario::Load(TEXT("../Cargo/fleet"), S, Error));
     TestFalse(TEXT("a missing scenario"), FUCScenario::Load(TEXT("no_such_scenario"), S, Error));
     return true;

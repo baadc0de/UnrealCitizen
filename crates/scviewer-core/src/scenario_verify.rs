@@ -8,13 +8,17 @@
 //! - each input's exact contents: an environment pack is one `environment` section named by the route's environment
 //!   id (without a world, the definition's source); a vehicle pack is exactly its `vehicle` and `flight` sections
 //!   under the bare class name; the world pack is exactly one `world` section whose id is the route's `name` (given by
-//!   the caller from the route file, `--route-name`), and, from PR 2, the selected terrain;
+//!   the caller from the route file, `--route-name`), and, from PR 2, exactly the `terrain` sections of the route's
+//!   terrain bodies (`--route`, the route file's `terrain` list) when the record's definition has `terrain_mesh`, and
+//!   none otherwise;
+//! - from PR 2, `terrain_level` exactly when the definition has `terrain_mesh`, its `frame` the definition's;
 //! - the bundle is exactly the concatenation of its inputs' sections in `inputs` order, and passes `check_bundle`;
 //! - each placement against the bundle's world section and environment sections.
 use crate::sim_pack::uc_pack::{self, Body, Bundle, Kind, PoseKind, Section};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use uc_pack::world::{Segment, SegmentKind, path_id};
 
 /// The record fields this check reads (the record has more; they are the C++ side's).
 #[derive(Debug, Deserialize)]
@@ -31,6 +35,48 @@ pub struct Record {
     pub bundle: Option<BundleEntry>,
     #[serde(default)]
     pub placements: Vec<Placement>,
+    /// The definition as prepared (its `terrain_mesh` decides the terrain checks); empty in records without one.
+    #[serde(default)]
+    pub definition: String,
+    /// From PR 2: the terrain level, exactly when the definition has `terrain_mesh`.
+    #[serde(default)]
+    pub terrain_level: Option<TerrainLevel>,
+}
+#[derive(Debug, Deserialize)]
+pub struct TerrainLevel {
+    pub level: String,
+    pub frame: Vec<Segment>,
+    pub mesh_digest: String,
+}
+/// A definition's `terrain_mesh` (WP-F10 §2): unknown keys refused.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerrainMesh {
+    pub frame: Vec<FrameSegment>,
+    pub texels: u32,
+}
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrameSegment {
+    pub kind: SegmentKind,
+    pub name: String,
+    pub occurrence: u32,
+}
+impl TerrainMesh {
+    pub fn path(&self) -> Vec<Segment> {
+        self.frame.iter().map(|s| Segment { kind: s.kind, name: s.name.clone(), occurrence: s.occurrence }).collect()
+    }
+}
+/// The `terrain_mesh` of a definition's text (`None` without one, or for an empty definition).
+pub fn definition_terrain_mesh(definition: &str) -> Result<Option<TerrainMesh>> {
+    if definition.trim().is_empty() {
+        return Ok(None);
+    }
+    let v: serde_json::Value = serde_json::from_str(definition).context("the record's definition is not JSON")?;
+    match v.get("terrain_mesh") {
+        None => Ok(None),
+        Some(t) => Ok(Some(serde_json::from_value(t.clone()).context("the definition's terrain_mesh does not read")?)),
+    }
 }
 #[derive(Debug, Deserialize)]
 pub struct Environment {
@@ -94,20 +140,63 @@ fn load(content: &Path, rel: &str, recorded: &str, what: &str) -> Result<Loaded>
 /// route file the definition's `world` names, as the caller read it (`--route-name`): required exactly when the record
 /// has a world, whose section id must equal it.
 pub fn verify(scenario: &str, route_name: Option<&str>, record: &Record, content: &Path) -> Vec<String> {
+    verify_with_terrain(scenario, route_name, None, record, content)
+}
+/// As [`verify`], with the route file's `terrain` list (body paths below the system root, `--route`): required when the
+/// record's definition has `terrain_mesh`, whose world pack must hold exactly those bodies' terrain sections.
+pub fn verify_with_terrain(
+    scenario: &str,
+    route_name: Option<&str>,
+    route_terrain: Option<&[Vec<Segment>]>,
+    record: &Record,
+    content: &Path,
+) -> Vec<String> {
     let mut failures = Vec::new();
-    if let Err(e) = verify_inner(scenario, route_name, record, content, &mut failures) {
+    if let Err(e) = verify_inner(scenario, route_name, route_terrain, record, content, &mut failures) {
         failures.push(format!("{e:#}"));
     }
     failures
 }
 
-fn verify_inner(scenario: &str, route_name: Option<&str>, r: &Record, content: &Path, failures: &mut Vec<String>) -> Result<()> {
+fn verify_inner(
+    scenario: &str,
+    route_name: Option<&str>,
+    route_terrain: Option<&[Vec<Segment>]>,
+    r: &Record,
+    content: &Path,
+    failures: &mut Vec<String>,
+) -> Result<()> {
     ensure!(r.format == FORMAT, "record format {} is not {FORMAT}", r.format);
     ensure!(r.scenario == scenario, "the record is scenario {:?}, not the requested {scenario:?}", r.scenario);
     match (&r.world, route_name) {
         (Some(_), None) => failures.push("the record has a world, but no route name was given (--route-name)".into()),
         (None, Some(name)) => failures.push(format!("a route name ({name:?}) was given, but the record has no world")),
         _ => {}
+    }
+    // PR 2: the terrain level exactly when the definition has a terrain mesh, for the definition's frame.
+    let terrain_mesh = definition_terrain_mesh(&r.definition)?;
+    match (&terrain_mesh, &r.terrain_level) {
+        (Some(_), None) => failures.push("the definition has terrain_mesh, but the record has no terrain_level".into()),
+        (None, Some(_)) => failures.push("the record has a terrain_level, but its definition has no terrain_mesh".into()),
+        (Some(m), Some(t)) => {
+            if t.frame != m.path() {
+                failures.push(format!(
+                    "terrain_level.frame {} is not the definition's terrain_mesh.frame {}",
+                    path_id(&t.frame),
+                    path_id(&m.path())
+                ));
+            }
+            if t.mesh_digest.len() != 64 || !t.mesh_digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                failures.push(format!("terrain_level.mesh_digest {:?} is not a BLAKE3 digest", t.mesh_digest));
+            }
+            if r.world.is_none() {
+                failures.push("terrain_mesh without a world".into());
+            }
+        }
+        (None, None) => {}
+    }
+    if terrain_mesh.is_some() && route_terrain.is_none() && r.world.is_some() {
+        failures.push("the definition has terrain_mesh, but no route terrain list was given (--route)".into());
     }
 
     // ---- Paths fixed by place ----
@@ -156,17 +245,41 @@ fn verify_inner(scenario: &str, route_name: Option<&str>, r: &Record, content: &
                 "world pack: expected exactly one world section (and terrain sections), found {} sections",
                 l.bundle.sections.len()
             );
-            // PR 1 records carry no terrain mesh, so their world pack carries no terrain section.
-            ensure!(terrains == 0, "world pack: {terrains} terrain sections, but the record has no terrain mesh");
             // The route's world section, identified by the route's `name` (§4), compared exactly.
             let name = route_name.unwrap_or_default();
             if worlds[0].id != name {
                 failures.push(format!("world pack: the world section is {:?}, the route's name is {name:?}", worlds[0].id));
             }
-            match &worlds[0].body {
-                Body::World(w) => Some(w.clone()),
+            let world = match &worlds[0].body {
+                Body::World(w) => w.clone(),
                 _ => unreachable!(),
+            };
+            // The terrain sections (PR 2): exactly the route's terrain bodies, in the route's order, when the definition
+            // has a terrain mesh; none otherwise (a PR 1 record, or a definition without one).
+            let got: Vec<&str> = l.bundle.sections.iter().filter(|s| s.body.kind() == Kind::Terrain).map(|s| s.id.as_str()).collect();
+            match (&terrain_mesh, route_terrain) {
+                (None, _) => {
+                    if terrains != 0 {
+                        failures.push(format!("world pack: {terrains} terrain sections, but the definition has no terrain_mesh"));
+                    }
+                }
+                (Some(_), Some(bodies)) => {
+                    let root = world.frames.first().map(|f| f.path.clone()).unwrap_or_default();
+                    let want: Vec<String> = bodies
+                        .iter()
+                        .map(|b| {
+                            let mut p = root.clone();
+                            p.extend(b.iter().cloned());
+                            path_id(&p)
+                        })
+                        .collect();
+                    if got != want {
+                        failures.push(format!("world pack: terrain sections {got:?}, the route's terrain bodies are {want:?}"));
+                    }
+                }
+                (Some(_), None) => {}
             }
+            Some(world)
         }
         None => None,
     };

@@ -8,8 +8,8 @@
 struct FSCPaintVariant;
 
 /** A scenario definition: Config/Scenarios/<id>.json. Version 2 (WP-F10, docs/work-packages/WP-F10-scenario.md §2) is a
- *  definition using any of "environments", "start_environment", "world" or "placements"; there is no version field, and a
- *  definition without them reads exactly as before. Top-level unknown fields are tolerated; inside a placement an unknown
+ *  definition using any of "environments", "start_environment", "world", "terrain_mesh" or "placements"; there is no version field, and a
+ *  definition without them reads exactly as before. Top-level unknown fields are tolerated; inside a placement or "terrain_mesh" an unknown
  *  key is refused. */
 struct UNREALCITIZEN_API FUCScenario
 {
@@ -35,6 +35,33 @@ struct UNREALCITIZEN_API FUCScenario
         bool bPilot = false;
     };
     TArray<FPlacement> Placements;
+    /** One segment of a structured frame path below the system root (WP-F3's route form): "kind" (Container or Entity),
+     *  "name" verbatim, "occurrence" among same-named siblings. Compared segment by segment, exactly. */
+    struct FFrameSegment
+    {
+        FString Kind;
+        FString Name;
+        int32 Occurrence = 0;
+        bool operator==(const FFrameSegment& O) const
+        {
+            return Kind.Equals(O.Kind, ESearchCase::CaseSensitive) && Name.Equals(O.Name, ESearchCase::CaseSensitive) && Occurrence == O.Occurrence;
+        }
+    };
+    /** "terrain_mesh" (WP-F10 PR 2, requires "world"): the Hurston surface mesh around a kept route frame ("frame", whose
+     *  parent chain includes a body frame with a route "terrain" entry, CheckWorld) of "texels" (1 to 64) texels each way
+     *  from its centre. Unknown keys inside it (and inside a segment) are refused. */
+    struct FTerrainMesh
+    {
+        TArray<FFrameSegment> Frame;
+        int32 Texels = 0;
+    };
+    TOptional<FTerrainMesh> TerrainMesh;
+    /** A frame path as the CLI's --frame takes it: compact JSON, [{"kind":…,"name":…,"occurrence":…}, …]. */
+    static FString FrameJson(const TArray<FFrameSegment>& Frame);
+    /** WP-F3's canonical text form (uc_pack::world::path_id): `<c|e><UTF-8 byte length>:<name>@<occurrence>;` per segment. */
+    static FString FrameId(const TArray<FFrameSegment>& Frame);
+    /** Read a frame path (a non-empty list of segment objects, each exactly kind/name/occurrence). */
+    static bool ReadFrame(const TSharedPtr<class FJsonValue>& Value, TArray<FFrameSegment>& Out, FString& Error);
     FString Vehicle;     // "vehicle": the entity class (required)
     /** "skin": "default" or empty, an index into the vehicle's paints, or a part of a paint's name or palette id
      *  (USCViewerSubsystem::ResolvePaint). The prep step bakes it into the vehicle's level. */
@@ -217,10 +244,23 @@ struct UNREALCITIZEN_API FUCPrepared
         FString Pad;                // <mount>/<landing area>
         bool bPilot = false;
     };
+    /** WP-F10 PR 2: the terrain level (the "terrain_mesh" glb imported as a static mesh into its own level). Its stamp
+     *  records, at save time, the imported glb's BLAKE3, the bundle digest, the frame, texels and the writer digest
+     *  (SCPrepareTerrain); the deep check compares them with this entry, the bundle, the definition and provenance. */
+    struct FTerrainLevelEntry
+    {
+        FString Level;                                // TerrainLevelPath(frame, texels)
+        TArray<FUCScenario::FFrameSegment> Frame;     // the definition's terrain_mesh.frame
+        FString MeshDigest;                           // BLAKE3 of the glb the level imported
+    };
     TArray<FEnvironmentEntry> Environments;
     TArray<FVehicleEntry> Vehicles;
     TOptional<FWorldEntry> World;   // exactly when the definition has "world"
     TOptional<FBundleEntry> Bundle; // likewise
+    TOptional<FTerrainLevelEntry> TerrainLevel; // exactly when the definition has "terrain_mesh"
+    /** The terrain level of a frame and a window (derived from the frame's canonical form and texels, never from a name's
+     *  meaning): /Game/SC/Terrain/Maps/<last segment's name, sanitised>_t<texels>_<CRC of FrameId|texels>. */
+    static FString TerrainLevelPath(const TArray<FUCScenario::FFrameSegment>& Frame, int32 Texels);
     TArray<FPlacementEntry> Placements;
     /** Every level the record names (NamedLevels) -> its level digest (BLAKE3 over the level's canonical listing). */
     TMap<FString, FString> LevelDigests;
@@ -243,7 +283,7 @@ struct UNREALCITIZEN_API FUCPrepared
      *  record alone (no manifest), so shallow verification binds a vehicle entry's level to its class and paint. */
     static FString VehicleLevelPath(const FString& Class, const FString& PaintKey);
     /** Every level the record names, each once, in a stable order: the environments', the vehicles', the singular vehicle,
-     *  environment and player levels, the cargo boxes' and the obstacles' (the key set of LevelDigests). */
+     *  environment and player levels, the cargo boxes' and the obstacles', the terrain level (the key set of LevelDigests). */
     TArray<FString> NamedLevels() const;
 
     /** <level>.ucpack beside a prepared level's .umap: the simulation pack of the asset the level was prepared from. */

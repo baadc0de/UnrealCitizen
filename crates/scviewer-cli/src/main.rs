@@ -130,6 +130,42 @@ enum Command {
         /// for a record with a world, whose section id must equal it exactly.
         #[arg(long)]
         route_name: Option<String>,
+        /// The route file itself (WP-F10 PR 2): its `terrain` list is the set of terrain sections the world pack must
+        /// hold when the record's definition has `terrain_mesh` (its `name` must equal `--route-name`).
+        #[arg(long)]
+        route: Option<PathBuf>,
+    },
+    /// The Hurston surface mesh (WP-F10 §7), archive-free: the elevation map of the body above `--frame` (a structured
+    /// path below the system root, JSON as in the scenario definition), `(2n+1)²` vertices around the frame origin's
+    /// texel, in the frame's coordinates, written as binary glTF. Last line `<out> <bytes> bytes <blake3 of the glb>
+    /// vertices=<n> triangles=<n> bundle=<the pack's digest>`. `--basis-witness` writes the three-marker basis witness
+    /// (pack +X, +Y, +Z at 1 m) with the same writer instead.
+    TerrainMesh {
+        #[arg(long, required_unless_present = "basis_witness")]
+        pack: Option<PathBuf>,
+        #[arg(long, required_unless_present = "basis_witness")]
+        frame: Option<String>,
+        #[arg(long, required_unless_present = "basis_witness")]
+        texels: Option<u32>,
+        #[arg(long, conflicts_with_all = ["pack", "frame", "texels"])]
+        basis_witness: bool,
+        out: PathBuf,
+    },
+    /// The world link between two frames of a pack's world section (WP-F10 §7's editor check), archive-free:
+    /// `p_from = t + R p_to` composed by the terrain mesh's library, one JSON line (`translation_um`, `rotation` rows,
+    /// `quaternion_xyzw`). `--from` must be an ancestor of `--to`; both structured paths below the system root.
+    WorldLink {
+        #[arg(long)]
+        pack: PathBuf,
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+    },
+    /// BLAKE3 of files, one line `<lowercase hex> <path>` each (archive-free; WP-F10's writer identity).
+    Digest {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
     },
     /// Print one part of a pack as JSON, archive-free (WP-F10's acceptance witnesses read it): `world`, the world
     /// section as decoded; `pads`, the environment section's id and its `Pad` poses (id, initial transform: origin in
@@ -285,7 +321,63 @@ pub(crate) fn main() -> Result<()> {
         println!("{}", serde_json::to_string(&value)?);
         return Ok(());
     }
-    if let Command::ScenarioVerify { scenario, record, content, route_name } = &cli.command {
+    if let Command::TerrainMesh { pack, frame, texels, basis_witness, out } = &cli.command {
+        // No archive: the bundle's world and terrain sections.
+        use scviewer_core::sim_pack::uc_pack::Bundle;
+        use scviewer_core::terrain_mesh as tm;
+        let (bytes, detail) = if *basis_witness {
+            (tm::basis_witness()?, "basis_witness=1".to_owned())
+        } else {
+            let (pack, frame, texels) = (pack.as_ref().unwrap(), frame.as_deref().unwrap(), texels.unwrap());
+            let input = std::fs::read(pack).with_context(|| format!("reading {}", pack.display()))?;
+            let (bundle, digest) = Bundle::decode(&input).with_context(|| pack.display().to_string())?;
+            let path = tm::parse_frame(frame)?;
+            let patch = tm::patch(&bundle, &path, texels)?;
+            let i = &patch.info;
+            let [x, y, z] = i.centre_vertex_m;
+            let [ox, oy, oz] = i.frame_origin_body_m;
+            println!(
+                "terrain body={} size={}x{} radius_um={} texels={} centre={},{} sample={} height_um={} centre_vertex_m={x:.6},{y:.6},{z:.6} centre_distance_m={:.6} frame_origin_body_m={ox:.6},{oy:.6},{oz:.6}",
+                i.body_id, i.width, i.height, i.radius_um, i.texels, i.centre.0, i.centre.1, i.centre_sample, i.centre_height_um,
+                i.centre_distance_m
+            );
+            (
+                tm::glb(&patch)?,
+                format!("vertices={} triangles={} bundle={}", patch.positions_m.len(), patch.triangles.len(), digest.to_hex()),
+            )
+        };
+        if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        // Published whole: written beside the destination, then moved over it.
+        let partial = out.with_extension("glb.partial");
+        std::fs::write(&partial, &bytes).with_context(|| format!("writing {}", partial.display()))?;
+        std::fs::rename(&partial, out).with_context(|| format!("moving {} to {}", partial.display(), out.display()))?;
+        println!("{} {} bytes {} {detail}", out.display(), bytes.len(), blake3::hash(&bytes).to_hex());
+        return Ok(());
+    }
+    if let Command::WorldLink { pack, from, to } = &cli.command {
+        use scviewer_core::sim_pack::uc_pack::Bundle;
+        use scviewer_core::terrain_mesh as tm;
+        let input = std::fs::read(pack).with_context(|| format!("reading {}", pack.display()))?;
+        let (bundle, digest) = Bundle::decode(&input).with_context(|| pack.display().to_string())?;
+        let world = tm::world_of(&bundle)?;
+        let (a, b) = (tm::frame_index(world, &tm::parse_frame(from)?)?, tm::frame_index(world, &tm::parse_frame(to)?)?);
+        let l = tm::link(world, a, b)?;
+        println!(
+            "{}",
+            serde_json::json!({ "bundle": digest.to_hex().as_str(), "from": a, "to": b, "translation_um": l.t_um, "rotation": l.r, "quaternion_xyzw": l.quaternion() })
+        );
+        return Ok(());
+    }
+    if let Command::Digest { files } = &cli.command {
+        for f in files {
+            let bytes = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
+            println!("{} {}", blake3::hash(&bytes).to_hex(), f.display());
+        }
+        return Ok(());
+    }
+    if let Command::ScenarioVerify { scenario, record, content, route_name, route } = &cli.command {
         // No archive: the record and the packs it names.
         let text = std::fs::read_to_string(record).with_context(|| format!("reading {}", record.display()))?;
         let parsed: scviewer_core::scenario_verify::Record =
@@ -298,7 +390,29 @@ pub(crate) fn main() -> Result<()> {
                 .map(std::path::Path::to_path_buf)
                 .context("the record has no Content/ grandparent; pass --content")?,
         };
-        let failures = scviewer_core::scenario_verify::verify(scenario, route_name.as_deref(), &parsed, &content);
+        // The route file's terrain list (PR 2); its name must be the one given.
+        let route = match route {
+            Some(file) => {
+                let text = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+                let parsed = scviewer_core::world_pack::Route::parse(&text)?;
+                ensure!(
+                    route_name.as_deref() == Some(parsed.name.as_str()),
+                    "--route {} is named {:?}, --route-name says {:?}",
+                    file.display(),
+                    parsed.name,
+                    route_name
+                );
+                Some(parsed)
+            }
+            None => None,
+        };
+        let failures = scviewer_core::scenario_verify::verify_with_terrain(
+            scenario,
+            route_name.as_deref(),
+            route.as_ref().map(|r| r.terrain.as_slice()),
+            &parsed,
+            &content,
+        );
         for f in &failures {
             println!("FAIL {f}");
         }
@@ -520,7 +634,12 @@ pub(crate) fn main() -> Result<()> {
             // Last: the build of the archive this run read (prep refuses another).
             println!("pads={} archive={}", pads.len(), session.build_id());
         }
-        Command::SimPackMerge { .. } | Command::ScenarioVerify { .. } | Command::PackJson { .. } => unreachable!(),
+        Command::SimPackMerge { .. }
+        | Command::ScenarioVerify { .. }
+        | Command::PackJson { .. }
+        | Command::TerrainMesh { .. }
+        | Command::WorldLink { .. }
+        | Command::Digest { .. } => unreachable!(),
         Command::Validate { .. } => unreachable!(),
     }
     eprintln!(
