@@ -927,7 +927,7 @@ role (forward, right, up), so `K`'s swap of forward and right changes nothing.
    `dragMultiplier`. Drag therefore never pushes along the airflow.
 
 **Finite intermediates.** Under the admission bounds, the density bound (§4.2) and the 2²⁴ mm/s cap: `q` is at most
-5 × 10¹³ Pa; `|C_L|` at most 2.1 × 10⁵; lift at most about 10²³ N; and induced drag at most about 10⁴⁴ N (with the
+5 × 10¹³ Pa; `|C_L|` at most 2.1 × 10⁵; the lift acceleration below 2¹⁰⁷ µm/s² (1.6 × 10³²); and induced drag at most about 10⁴⁴ N (with the
 factor at its 10⁻⁶ minimum). The mass is at least 1 g. Every `f64` value stays below 10⁶⁰, far from overflow. At zero
 airspeed the aero term is zero without evaluating `û` or the angles (no 0 ÷ 0). A purely vertical or purely lateral
 airflow reaches `atan2(±0, 0)`, which `libm` defines (±0, or ±π for a negative zero x; `β = 0` in the free-fall
@@ -987,9 +987,11 @@ curve points from their ppm integers, and the mass in kg from grams. Per tick in
 7. **each term rounded on its own,** half away from zero in `f64` (`libm::round`), then converted to an integer
    **saturating** (review r7, finding 3): the drag term to `i128` (`f64 as i128` saturates, and no NaN can occur by
    §5.3's bounds) and the lift term to `i128` the same way, **with no clamp of its own** (review r8, finding 1). By
-   §5.3's bounds (lift at most about 10²³ N, a mass of at least 1 g) the rounded lift is below 10³² µm/s², about
-   2¹⁰⁶, so its conversion never saturates. An admitted extreme can make the drag term about 5 × 10⁴⁴ µm/s², beyond
-   `i128`, before the clamp brings it back;
+   §5.3's bounds (a mass of at least 1 g) the rounded lift is below 2¹⁰⁷ µm/s² (review r9, finding 2), so its
+   conversion never saturates. The admitted extreme comes close: 1,000 atm at 1 K, a 1 g ship, an airflow of
+   `(2²⁴ − 1, 0, −1)` mm/s, base lift, both maximum lift coefficients and `liftMultiplier` at 10⁴, and both lift
+   curves constant at 10 give `C_L` near 210,000 and a lift of 1.04322 × 10³² µm/s². An admitted extreme can make the
+   drag term about 5 × 10⁴⁴ µm/s², beyond `i128`, before the clamp brings it back;
 8. **the drag clamp, signed:** if `uᵢ > 0`, `δᵢ = clamp(δᵢ, −uᵢ, 0)`; if `uᵢ < 0`, `δᵢ = clamp(δᵢ, 0, −uᵢ)`; if
    `uᵢ = 0`, `δᵢ = 0`. `uᵢ` is below 2⁶⁵ in magnitude, so `−uᵢ` is exact, and no absolute value of `i128::MIN` is
    ever taken;
@@ -998,8 +1000,14 @@ curve points from their ppm integers, and the mass in kg from grams. Per tick in
 10. **the saturation** at ±2⁴⁰ per component.
 
 This order is row F5-8, the only evaluation. **The per-step canonical witnesses** (the drag and lift cases, the
-half-mm/s cases, the mixed witness, the extremes) reproduce it: their oracle computes steps 2–6 exactly or in wide
-floating point, then applies steps 7–10 as written. **The free-fall trajectory oracle does not** (review r7, finding
+half-mm/s cases, the mixed witness, the extremes) reproduce it **bit for bit** (review r9, finding 1). Their oracle
+is independent code, but it performs steps 2–6 as the same binary64 operations, in the same order, each rounded as
+IEEE-754 rounds it (for example `q ÷ m × 10⁶`, as F5-8 evaluates it, not the exact quotient), and then applies
+steps 7–10 as written. An exact-arithmetic oracle would reject a correct result. **Witness:** a 5 g ship moving
+straight up with a lattice airflow of 28,147,497,671,065,600 v-units, at 1 kg/m³, `C_L` = 1, base drag 1, and unit
+multipliers and induced-drag factor. At the airspeed cap exact arithmetic makes the lift equal to that airflow,
+and the signed drag clamp cancels it to 0. The binary64 sequence gives a lift of 28,147,497,671,065,596, so F5-8
+gives **−4 v-units**, and the oracle must give −4 too. **The free-fall trajectory oracle does not** (review r7, finding
 5): it integrates the laws with no lattice and no F5-8, so that its difference from the run measures the accumulated
 lattice error against the predicted budget (§8). **Witness:** on one axis, a drag of −0.6
 and a lift of +1.2 v-units round to −1 and +1, which sum to 0. Rounding their sum once would give +1; that is not
@@ -1352,6 +1360,10 @@ deterministic.
     air, with the base lift and both multipliers at 10⁴ and `liftInducedDragReductionFactor` at its **minimum** (10⁻⁶).
     The forward drag term is about 5 × 10⁴⁴ µm/s², converts saturating to `i128`, is clamped to −6 × 10⁹ v-units
     (the lattice airflow), and stops the body X airflow at exactly 0, with no overflow on either target;
+  - **binary64 rounding in the oracle** (review r9, finding 1): §5.4's 5 g witness gives −4 v-units in F5-8 and in
+    the oracle;
+  - **the largest lift** (review r9, finding 2): §5.4's 1,000 atm, 1 K extreme gives 1.04322 × 10³² µm/s², below
+    2¹⁰⁷, converted without saturation and summed exactly;
   - **opposing lift and drag** (review r8, finding 1): an admitted 1 kg ship moving up at 100 km/s in 1 kg/m³ air,
     with `C_L` = 1 and unit lift and drag multipliers and induced-drag factor. The force uses the capped airspeed and
     gives about +1.41 × 10¹⁴ v-units of lift; the signed drag clamp, on the lattice airflow, gives −6 × 10¹². Their
@@ -1652,3 +1664,4 @@ the record schema both ways.
 | 6 | Astra (`out/review/f5-brief-astra6.md`) | 5 (all P2) | Revised: the parent-axis reversal bound removed and the body-axis guarantee kept, with the 30° yaw drag case and a one-axis cap case; one aerodynamic evaluation order (mass conversion, each term rounded, drag clamped, exact sum, saturation) in F5-8 and the oracle, with the −0.6/+1.2 witness; the moving-air hold residual derived from the gravity norm and F4's rotation error, with the tilted case; PR 2 re-baselines the reference witnesses for the `REF` 2 tag and compares behaviour against F4; `Section` keeps its decoded schema, and a body-free schema-1 world is refused at admission |
 | 7 | Astra (`out/review/f5-brief-astra7.md`) | 5 (4 P2, 1 P3) | Revised: the tilted-hold test with its wind and density, asserting the integrated change and labelling the standalone residual; the claimed recovery to the deadband replaced by the tracker's stated cycle, tested; the residual bound by projection onto the thrust box, with a tight-box case; oversized drag rounded in `f64`, converted saturating and clamped signed, with the minimum-factor extreme; PR 2's baselines split between the PR 1 run, F4 and new expected results; F5-8 for the per-step witnesses and an unquantised free-fall oracle; the register row scoped to body axes |
 | 8 | Astra (`out/review/f5-brief-astra8.md`) | 4 (2 P2, 2 P3) | Revised: no intermediate lift clamp, lift added exactly to the clamped drag before saturation, with the opposing-force case saturating to +2⁴⁰; the combined-rotation gap at one v-unit per component (`√3` Euclidean), and the cycle asserted from tick 5; the projection bound kept unexpanded (`2⁻²⁷` remainder under §3.1's bound); tag-only ticks compared byte for byte after normalising the expected tags, with receipts |
+| 9 | Astra (`out/review/f5-brief-astra9.md`) | 2 (1 P2, 1 P3) | Revised: the per-step oracle reproduces F5-8's binary64 operations bit for bit, with the 5 g witness at −4 v-units, while the free-fall oracle stays unquantised; the lift bound is 2¹⁰⁷ µm/s² throughout, with the 1,000 atm, 1 K extreme |
