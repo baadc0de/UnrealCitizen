@@ -38,9 +38,10 @@ declared item.
    (§2); grid crossings at stage 6; the hold and capability query under gravity; the publication of spinning frames;
    the corpus. Acceptance: the pad returns to its pose after one rotation, crossings committed once, hover within the
    lattice, both targets equal.
+   It amends F3's and F4's contracts (§13).
 2. **PR 2 — atmosphere and aerodynamics.** Pressure and density (§4); flight schema 2 (§5.2); `flight/aero.rs` folded
    into the reference model's step; the substitute model's use of the sample. Acceptance: free fall and terminal speed
-   match the laws, the aero cases, the seam's exits, both targets equal.
+   match the laws, the aero cases, the seam's exits, both targets equal. It amends F0's and F2's contracts (§13).
 
 ## 1. What exists (from the code)
 
@@ -85,11 +86,14 @@ Its angle is universe time divided by the universe time scale (`t_universeTimeSc
 rotation is `(sin(θ/2) · axis, cos(θ/2))` with `θ` increasing: right-handed about local +Z in the Cry basis. The client
 stores no phase.
 
-**In the rules**, a body frame's orientation in its parent at universe tick `t` is
+**In the rules**, a body frame's orientation in its parent, for the state labelled tick `t` (§2.4 "Which tick"), is
 
 ```
-q(t) = q_epoch ⊗ spin(+Z, θ(t))
+q(t) = q_epoch ⊗ spin(+Z, −θ(t))
 ```
+
+`spin(a, φ)` is the right-handed rotation by `φ` about `a` in the pack basis; the minus sign is the reflection of the
+client's sense (§2.2). This one form is used everywhere below, in the register and in the tests.
 
 - `q_epoch` is the frame's stored content orientation (F3 §6, canonical words; identity for Hurston). The registry row
   keeps it, so restore and the state hash are unchanged: no checkpoint field and no encoding version is added.
@@ -107,7 +111,7 @@ q(t) = q_epoch ⊗ spin(+Z, θ(t))
 - **The quaternion** is computed once per body per tick, in `f64`, from the exact fraction:
   1. `h = π · n(t) ÷ D`: the integers `n(t)` and `D` converted to `f64`, then one multiplication and one division, in
      that order;
-  2. the components `(0, 0, −sin h, cos h)` with `libm` (the pack sense, §2.2);
+  2. the components `(0, 0, −sin h, cos h)` with `libm`, which is `spin(+Z, −θ)` in F4's `(x, y, z, w)` order;
   3. F4's `Quat::normalise` (row 8: half away, canonical sign);
   4. `Quat::compose` with `q_epoch`.
 
@@ -125,13 +129,17 @@ corpus encoding. Everything that reads a body link reads it at a stated tick (§
   "risk for F5: the spin sense". A unit test checks it against F3's quaternion map (Cry `(w, x, y, z)` → pack
   `(w, −y, −x, −z)`): the client's `(cos h, 0, 0, sin h)` becomes `(cos h, 0, 0, −sin h)`.
 - **Epoch: Declared.** The client has no stored phase: its angle follows its own universe clock (a debug setting can
-  fix `θ`). Our universe time is our own, so phase 0 at universe tick 0 is declared. F3's
-  `rotation_phase_at_epoch` (`DeclaredConstant` 0) already says so. Register row.
+  fix `θ`). Our universe time is our own, so phase 0 at tick 0 is declared. F3's `rotation_phase_at_epoch`
+  (`DeclaredConstant` 0) already says so. Register row.
+- **A nonzero stored phase is refused.** F3's schema admits a phase from 0 to 360° (`Degrees` with a raw value).
+  The client has no stored phase to source one from, so no conversion is defined: `Content::new` refuses a body
+  whose `rotation_phase_at_epoch.si` is not 0. A route that needs one brings its source and its conversion.
 
 ### 2.3 Inside the body frame: carried, no inertial terms (declared)
 
 An entity in a spinning body frame, or in any frame below it (the city, the hangar), moves in the body's coordinates.
-No centrifugal or Coriolis term acts on it. The air co-rotates with the body (wind is zero in the body frame, §4.4).
+No centrifugal or Coriolis term acts on it. The air co-rotates with the body: it is at rest in the body frame (§4.4).
+In a frame that moves relative to the body (a ship frame), the air is not at rest; §4.4 carries its velocity there.
 - This extends F4's declared rule for ship frames ("carried children") to body frames. The client's grids likewise
   evaluate gravity in the grid's own frame (§3.1).
 - **What it leaves out, for Hurston:** the centrifugal acceleration at the reference sphere is `Ω² R` = 0.495 m/s²
@@ -148,17 +156,36 @@ No centrifugal or Coriolis term acts on it. The air co-rotates with the body (wi
 - **Up and down** are F4's `Link::Ship` equations with the body's `t`, `m`, `q` and `omega` and zero translation
   velocity: `r' = t + R r`, `u' = R u + Ω × (R r)`, `Q' = q ⊗ Q`. An entity changing frame gains `Q⁻¹ R⁻¹ Ω` in its
   body rates, exactly as through a ship link (F4 §2, row 9).
-- **Which tick.**
-  - Stage 1 commands at tick `t`, and the stage-2 walk, use `q(t)`.
-  - Stage 6 (§2.5) commits the state the next tick starts from, so it uses `q(t + 1)`.
-  - Publications at tick `t` publish `q(t)` (§2.6).
-- **The rotating-link bound, re-registered.** F4 bounds a rotating link by `|Ω| ≤ 2⁴⁰` and `|d| ≤ 2⁵²` separately
+- **Which tick: the host's convention.** `Host::step` (`crates/ucsim/src/host.rs:285-341`) takes `k` = the previous
+  tick + 1, runs stage 1 with `Tick(k)`, then `World::advance(Tick(k))` (stages 2–6), then sets the host's tick to `k`
+  and publishes. A checkpoint stores that tick (`checkpoint.rs`), and a restored session's next step is `k + 1`. So the
+  state published as tick `k` is the state **after** tick `k`, and F5 labels it time `k`:
+  - **During tick `k`,** stage 1 (commands, including reframes through a body link) and stages 2–5 (the walk, the
+    sample, the air's carry, the model step) read the state labelled `k − 1`, with `q(k − 1)`.
+  - **Stage 6 of tick `k`** decides and commits crossings on the state labelled `k`, with `q(k)`.
+  - **The publication of tick `k`** shows `q(k)`, the same orientation stage 6 used, so every committed reframe and the
+    published frame agree.
+  - **A fresh session** starts at the state labelled 0 (`q(0)`), so its first tick reads `q(0)`. **A restore** at tick
+    `k` resumes with tick `k + 1`, which reads `q(k)`. No orientation is stored: each follows from the tick alone.
+  - The tick is the one the rules receive (`Tick` in `World::apply` and `World::advance`). The universe clock that
+    supplies it across sessions is Phase 2's (persistence); F5's spin is a function of it.
+- **The rotating-link bound, re-registered.** F4 bounds a rotating link by `‖Ω‖ ≤ 2⁴⁰` and `‖d‖ ≤ 2⁵²` separately
   (about 1,251 km). Hurston's grid reaches 2,000 km (7.2 × 10¹⁵ s-units, above 2⁵²), and a ship must be able to leave it.
-  - What the arithmetic needs is the product: `cross_term` multiplies `Ω × d` (below 2⁹² when both bounds hold) by the
-    constant 22,358,085 (below 2²⁵), keeping each product below 2¹¹⁷.
-  - So F5 replaces the two bounds with **`‖Ω‖ · ‖d‖ ≤ 2⁹²` and `|Ω| ≤ 2⁴⁰`**, Euclidean, checked in `i128` squares as
-    `sq_norm_within` does, for ship and body links alike.
-  - Every link F4 admitted stays admitted. Hurston at 2,000 km uses 2⁷³·⁹ of the 2⁹².
+  - **What the arithmetic needs.** `cross_term` forms `Ω_j d_k − Ω_k d_j` and multiplies it by 22,358,085 (below 2²⁵).
+    With `max |Ωᵢ| · max |dᵢ| ≤ 2⁹²`, each product `Ω_j d_k` is at most 2⁹², their difference at most 2⁹³, and its
+    product with the constant below 2¹¹⁸, inside `i128`. That is F4's own budget.
+  - **The bound:** F4's `‖Ω‖ ≤ 2⁴⁰` (unchanged, `sq_norm_within` on components of at most 2⁴⁰), and
+    **`max |Ωᵢ| · max |dᵢ| ≤ 2⁹²`** in place of `‖d‖ ≤ 2⁵²`, for ship and body links alike.
+  - **The check is exact and cannot overflow.** First F4's rate check. If `Ω = 0` the link does not rotate and has no
+    cross term (no further check). Otherwise `max |Ωᵢ| ≤ 2⁴⁰`, and `d` is the difference of two admitted positions, so
+    `max |dᵢ| < 2⁸⁷`: the product of the two maxima is below 2¹²⁷, one `u128` multiplication compared with 2⁹²,
+    equality admitted.
+  - **Why max-norms, not the Euclidean product.** The Euclidean form would need `‖Ω‖² · ‖d‖² ≤ 2¹⁸⁴`, beyond `i128`
+    (review r1, finding 3). The max-norm form is what the cross product's arithmetic actually requires.
+  - **Every link F4 admitted stays admitted**, because `‖Ω‖ ≤ 2⁴⁰` and `‖d‖ ≤ 2⁵²` give max-norms whose product is
+    at most 2⁹². Hurston at 2,000 km uses below 2⁷⁵ of the 2⁹².
+  - **The error terms** of F4's cross-term recurrence use Euclidean norms and stay as F4 states them; only the
+    admission test changes.
 - **Error of a body-link reframe.**
   - Position: F4's recurrence. One direction at 2,000 km is at most `3 · 2⁻³¹ · 7.2 × 10¹⁵ + √3/2` s-units, about
     2.8 mm.
@@ -166,19 +193,30 @@ No centrifugal or Coriolis term acts on it. The air co-rotates with the body (wi
     2⁻²⁴). At 2,000 km, where `Ωr` = 1,407.5 m/s, that is about 0.18 mm/s, once per crossing.
   - A unit test evaluates the bound per case.
 - **Admission.** Content outside these bounds is refused at session creation:
-  - a spinning body's grid radius is at most 2⁴⁸ µm (281,475 km), so its one-way reframe error is below 0.39 m, inside
-    the crossing margin of §2.5;
+  - a spinning body's grid radius is at most 2⁴⁸ µm (281,475 km), so its one-way reframe error `ε` is below 0.39 m,
+    inside the crossing margin of §2.5;
   - its period is positive and at most 2⁵³ ms (F3's range);
-  - sibling body grids in one parent are disjoint: `|c₁ − c₂| > r₁ + r₂`, checked exactly, per axis first and then in
-    `i128` squares, as F3 §5.3 contains a point.
+  - **the combined boundary bound** (review r1, finding 5): every reframe §2.5 can ask for must pass the link bound. An
+    exit happens on the first tick whose end position is beyond `r + h`, and that tick started at most `r + h` from
+    the centre, so its end is at most `D_b = 3,600 (r + h) + ⌈ε⌉ + 2⁶⁴` s-units from it (in s-units, with `r` and `h`
+    in µm; 2⁶⁴ exceeds any one tick's displacement, `√3 · 2⁶³` for an `i64` velocity). An entry ends inside `r`.
+    Admission requires `max |Ωᵢ| · D_b ≤ 2⁹²` exactly (`u128`). Hurston: 2,419,355 × (7.2 × 10¹⁵ + 3.6 × 10⁹ + 1.4 ×
+    10⁶ + 2⁶⁴) < 2⁸⁶;
+  - sibling body grids in one parent are disjoint: `|c₁ − c₂| > r₁ + r₂ + 2h`, checked exactly, per axis first and then
+    in `i128` squares, as F3 §5.3 contains a point (the margin keeps one body's exit band out of its sibling's sphere).
+- **The one case the bound does not cover:** an entity placed in a body frame beyond `D_b` by a create or a restore
+  (a command reframe there is already denied by the link bound). Its exit reframe would be refused, so it is **not
+  committed**: the entity stays in the body frame, outside its grid, where the walk already gives it its parent's
+  gravity source and the atmosphere is vacuum beyond the top. The exit is tested again each tick. This is the defined
+  outcome; it is tested.
 
 ### 2.5 Grid crossings (stage 6, rule-generated)
 
 Gravity follows frame membership (§3.1): a ship in the star frame inside Hurston's grid sphere would walk up past the
 star and get no gravity. So a body's grid decides membership, at stage 6, for every entity kind:
-- **Entry.** An entity whose frame is the parent of a body frame `B` enters `B` when its position, carried down `B`'s
-  link at `q(t + 1)`, lies in `B`'s grid sphere (closed; F3 §5.3's containment). The test's carried position is the
-  reframe's result, computed once, so an entity that enters is inside `B` by the same arithmetic.
+- **Entry.** An entity whose frame is the parent of a body frame `B` enters `B` when its end position, carried down
+  `B`'s link at `q(k)` (§2.4), lies in `B`'s grid sphere (closed; F3 §5.3's containment). The test's carried position
+  is the reframe's result, computed once, so an entity that enters is inside `B` by the same arithmetic.
 - **Exit.** An entity in `B` leaves to `B`'s parent when its position is outside the sphere by more than
   **h = 1 m (declared)**: `|p| > r + h`, decided exactly in `i128` squares.
   - The margin exceeds the round trip's error bound for any admitted grid: 2 × 0.39 m at the 2⁴⁸ µm cap, 5.6 mm for
@@ -186,17 +224,41 @@ star and get no gravity. So a body's grid decides membership, at stage 6, for ev
     no crossing chatters.
   - Hurston's gravity is zero beyond 1,080 km (§3.2), well inside the 2,000 km grid. So the band
     `r < |p| ≤ r + h` and the crossing itself see no gravity on either side.
-- **One level per tick, bodies only.** Each tick tests at most one entry or one exit per entity: entry into a child
-  body of the entity's frame, or exit from the body frame it is in. Lagrange-point, station and interior grids are not
-  crossed by this rule; quantum arrival is F6's.
+- **Several crossings in one tick.** Stage 6 repeats, for one entity, until nothing changes:
+  1. **exits first:** while the entity's frame is a body frame and its position is beyond `r + h`, it exits to the
+     parent (a moon's frame to its planet's, then the planet's to the star's);
+  2. **then entries:** while a child body of the entity's frame contains its position, it enters it. Sibling grids are
+     disjoint (§2.4), so at most one child qualifies.
+
+  An exit and a re-entry into the same body cannot both happen, since one needs `|p| > r + h` and the other `|p| ≤ r`.
+  The loop is bounded by the frame depth (16, F1's limit). Each step is its own committed crossing, in that order.
+- **Bodies only.** Lagrange-point, station and interior grids are not crossed by this rule; quantum arrival is F6's.
+- **What is guaranteed: membership by end state** (review r1, finding 4). After stage 6 of every tick:
+  - every entity's frame is the one the rules above give for its **end position** (with the exit margin's
+    hysteresis);
+  - every frame change stage 6 makes is exactly one committed crossing per level, and it makes one only when the end
+    position's membership differs from the entity's frame.
+
+  Crossings are decided on end positions, not on the path within a tick:
+  - **A chord within one tick** (outside → through the sphere → outside, both endpoints outside) changes no membership,
+    so it commits nothing. No state of the rules would differ if it were detected: the tick's gravity was sampled at
+    its start, and the entity ends where it would have ended anyway. A swept test would only produce an event, and F5
+    adds none.
+  - **A fast entry or exit** (one tick from far outside to inside, or from inside to far beyond `r + h`) commits its
+    crossing on that tick, because only the end position decides.
+  - **Gravity lags by one tick at most:** an entity that enters at stage 6 of tick `k` is sampled with the body's
+    gravity from tick `k + 1`. At Hurston's grid edge that gravity is zero anyway (§3.2).
+  - **F6's arrival** commits its own frame change and does not rely on this rule.
 - **Commit.** Each crossing is an ordinary reframe (F1, F4's `carry`):
   - the membership epoch increments, and a ship's own frame follows with its epoch;
+  - an entry always passes the link bound (it ends inside `r`), and an exit passes it within `D_b` (§2.4); beyond
+    `D_b`, the exit is not committed (§2.4's defined outcome);
   - a reframe that would leave the admitted range is not committed: the entity stays in its frame, and the next tick
     tests again;
   - a crossing is visible in the publication as the entity's frame and membership epoch. F5 adds no event record; F6
     and F9 may add one.
 - **Order.** Stage 6 runs in `World::advance` after every entity has completed stages 2–5. Each test reads only the
-  entity's own state and content frames at tick `t + 1`, never another entity's, so the result does not depend on
+  entity's own state and content frames at tick `k`, never another entity's, so the result does not depend on
   entity ids. Crossings are applied in persistent-id order.
 
 ### 2.6 Publication of a spinning frame
@@ -211,7 +273,8 @@ reframe entities. The game places the body from each publication (F9). The RPC s
 
 - **When.** `World::advance` computes every entity's environment sample first, from the state at the end of stage 1,
   then steps each entity with its sample. That is the stage-1 snapshot F4 §2 requires: a passenger in a carrier ship
-  rotates its gravity by the carrier's stage-1 orientation, whichever steps first.
+  rotates its gravity, and receives the air's velocity (§4.4), by the carrier's stage-1 pose and motion, whichever
+  steps first.
 - **How it reaches the model.** `Rules<M>::CoreInput` becomes the environment sample. It is derived from state and
   content, never logged: replay recomputes it. `Rules::step` reads its single input at stage 2 instead of
   `Environment::default()`.
@@ -292,6 +355,11 @@ g(r) = 0                                              for r > R_out
   height, which mixes units. That test can only matter within about `√R_out` metres of the centre (about 1,039 m for
   Hurston, 999 km below the terrain). F5 leaves it out. Register row.
 
+**The radii, checked** (at admission, in `i64` µm): `r₀ = R + decay altitude` and `R_out = R + atmosphere height`,
+each by `checked_add` (an overflow refuses the content) before any clamp; then `r₁ = min(r₀, R_out)`. `R > 0`, the
+decay altitude and the atmosphere height `≥ 0` (F3's ranges and §4.3's). When `r₁ = R_out` the falloff branch is
+empty, so `R_out − r₁` is never a divisor at zero.
+
 **Integer form** (no `f64`; rows F5-1 to F5-3):
 1. The walk's position in the body frame, rounded half away from s-units to µm: `pᵢ`.
 2. `r² = Σ pᵢ²` in `i128`.
@@ -343,26 +411,28 @@ Register row.
 - **The scale height** is `H = top ÷ ln(p₀ ÷ 10⁻⁴)`: the pressure falls to 10⁻⁴ atm at the top. Hurston:
   80,000 ÷ ln 9,000 = 8,786.40 m.
 - **The factor** is `e + (p₀ · lin − e) · t`, with `e = exp(−h ÷ H)` and `lin = max(0, 1 − h ÷ top)`.
-- **`t`** is `ProceduralEntityParams.Atmosphere.PressureLinearFalloffInterpolation` (DataCore; the client reads it at
-  that field's offset, an inferred mapping; a console setting can override it). The
-  `EntityClassDefinition.ProceduralEntity` class holds **0.0**. The extractor also reads Hurston's pivot for an
-  instance override, and records which value applies.
-- **The caller** multiplies an incoming pressure value by this factor.
+- **`t`** is `ProceduralEntityParams.Atmosphere.PressureLinearFalloffInterpolation` (DataCore). The value is data; that
+  the client's factor reads this field is inferred from the field's offset in its parameters, and a console setting can
+  override it. The `EntityClassDefinition.ProceduralEntity` class holds **0.0**. The extractor also reads Hurston's
+  pivot for an instance override of that component, and records which value applies and where it came from (§4.3).
+- **The caller** multiplies an incoming pressure value by this factor. That value's source was not found statically.
 
-**Interpretation: Declared.** Two things are open. The exponential term lacks `p₀`, and the source of the incoming value
-was not found statically. F5 adopts
+**Admitted only where the client's law is resolved: `t = 0`** (review r1, finding 8). With a nonzero `t` the formula
+is ambiguous: its exponential term lacks `p₀`, so the result depends on the unresolved incoming value. So
+`Content::new` **refuses a body whose `t` is not 0**, until the incoming value is traced. With `t = 0` the factor is
+`e`, and F5 adopts
 
 ```
-p(h) = p₀ · ((1 − t) · e + t · lin)      (atm), for h ≤ top
+p(h) = p₀ · exp(−h ÷ H)      (atm), for h ≤ top
 ```
 
-- This is the client's formula with its exponential term scaled by `p₀` and an incoming value of 1 atm.
-- It gives exactly `p₀` at `h = 0` for every `t`, is continuous in `t`, and reaches `10⁻⁴ (1 − t)` atm at the top:
-  10⁻⁴ atm when `t = 0`, the level `H` is defined for.
-- **The literal reading,** the documented alternative, is `p_in · (e + (p₀ · lin − e) · t)`. With `p_in = p₀` it gives
-  `p₀ (1 + (p₀ − 1) t)` at the surface, not `p₀`, whenever `t ≠ 0` and `p₀ ≠ 1`.
-- **For Hurston,** with `t` = 0, both readings give `p₀ · e`. The difference is therefore not exercised unless an
-  instance override is found.
+- **Declared, narrowly:** the incoming value is the state template's pressure `p₀`. That is the only reading that gives
+  the template's pressure at the surface, and it reaches exactly 10⁻⁴ atm at the top, the level `H` is defined for.
+- **What it would change:** if the incoming value turned out to be another quantity, every density in this brief would
+  scale by its ratio to `p₀`. The register row names this trigger.
+- **The general formula, rejected for now:** `p₀ · ((1 − t) e + t · lin)`, which keeps `p₀` at the surface for any
+  `t`, is a plausible rule but not the client's established one. It is recorded as the candidate if a route body needs
+  a nonzero `t`.
 
 Register row.
 
@@ -378,8 +448,9 @@ there (`R_out`). Register row.
 
 - `T_base` is the state template's base temperature (Hurston 323.15 K).
 - Composition and humidity do not enter; they stay recorded and unused.
-- The speed of sound, `√(1.4 · p ÷ ρ)` (`sub_1447e7630`), is not used by the reference model's law (§5.3). It is listed
-  so a later model has it.
+- The speed of sound, `c = √(1.4 · p_atm · 101,325 ÷ ρ)` m/s with `ρ` in kg/m³, which equals `√(1.4 · 287.058 ·
+  T_base)` (`sub_1447e7630`), is not used by the reference model's law (§5.3). It is listed so a later model has it.
+  Hurston: 360.4 m/s at every altitude (the atmosphere is isothermal).
 - **Hurston:** 0.98307 kg/m³ at the datum, 0.89080 at Lorville's 866 m, 0.31500 at 10 km, and 1.0923 × 10⁻⁴
   (109 mg/m³) at the top.
 
@@ -399,16 +470,39 @@ The optical Rayleigh and Mie scale heights are not used by the client's law. The
 holds).
 
 **Evaluation** (row F5-10; `f64` under §6's contract):
-- **Once per body at admission:** `p₀`, `T_base` and `t` from their raw `F32` bits (exact in `f64`); `top` from its `si`
-  in µm; then `H = top_m ÷ libm::log(p₀ ÷ 1e-4)`.
+- **Once per body at admission:** `p₀` and `T_base` from their raw `F32` bits (exact in `f64`); `top` from its `si`
+  in µm; then `H = top_m ÷ libm::log(p₀ ÷ 1e-4)`, and the surface density `ρ₀ = p₀ · 101,325 ÷ (287.058 · T_base)`.
+  Both must be finite and positive, else the content is refused (they are, under the ranges below).
 - **Per sample:**
-  1. `h` from the integer µm altitude (`r̂ − R`, floored at 0), converted exactly;
-  2. `e = libm::exp(−h ÷ H)` and `lin = max(0, 1 − h ÷ top)`;
-  3. `p = p₀ · ((1 − t) · e + t · lin)`;
-  4. `ρ = p · 101,325 ÷ (287.058 · T_base)`;
-  5. one half-away rounding to mg/m³.
+  1. `h` from the integer µm altitude (`r̂ − R`, floored at 0; the offset is 0), converted exactly;
+  2. if `h > top`: density 0, `in_atmosphere` false;
+  3. otherwise `ρ = ρ₀ · libm::exp(−h ÷ H)`, rounded half away once to mg/m³, `in_atmosphere` true.
 
   The operation order is fixed as written.
+
+**Which bodies have an atmosphere, and what is admitted** (review r1, finding 6). Checked at `Content::new`; a body
+outside these is refused, never evaluated:
+
+| Case | Condition | Sample |
+|---|---|---|
+| **Airless body** | surface pressure raw exactly zero (F3 allows it), with a positive atmosphere height | vacuum everywhere: density 0, `in_atmosphere` false; temperature and `t` not read |
+| **Refused** | atmosphere height `si` 0 | the client's gravity law would end at the surface (`R_out = R`, §3.2); no route body has it, so it is refused until one does |
+| **Atmosphere** | all of the rows below | §4.2's law |
+
+| Field | Accepted model and raw | Range | Why |
+|---|---|---|---|
+| Surface pressure | `Atmospheres` on an `F32` raw only (the client reads atmospheres from the template's float); `Bar` and `Pascals`, which F3 allows, are refused for a body with an atmosphere | `10⁻⁴ < p₀ ≤ 1,000` atm | `ln(p₀ ÷ 10⁻⁴) > 0`; bounds the density |
+| Base temperature | `Kelvin` on an `F32` raw | `1 ≤ T_base ≤ 10,000` K | no division by zero; bounds the density |
+| Atmosphere height | `Kilometres` on a decimal raw | `0 < top`, and `R_out ≤ 2⁴⁸` µm (§3.2) | `H > 0` |
+| `t` | `Fraction` on an `F32` raw | exactly 0 | see above |
+
+- **The density bound.** `ρ ≤ ρ₀ ≤ 1,000 × 101,325 ÷ (287.058 × 1)` = 352,975 kg/m³ = 3.53 × 10¹¹ mg/m³, below 2⁴⁰
+  (row F5-10). Hurston uses 983,072 mg/m³.
+- **Finite intermediates.** `H` is finite and positive by the pressure and height ranges. `exp` of a value in
+  `[−top ÷ H, 0]` = `[−ln(p₀ ÷ 10⁻⁴), 0]` lies in `[10⁻⁴ ÷ p₀, 1]`. No `f64` intermediate can be infinite or NaN.
+- **Tests:** each refusal at its boundary (pressure exactly 10⁻⁴ atm and the next float above it, `T_base` 1 K and just
+  below, height 0 with a nonzero pressure as an airless body, `t` the smallest positive float, `Bar` and `Pascals` on a
+  body with an atmosphere), an airless body's vacuum, and the density bound at the admitted extremes.
 
 ### 4.3 World schema 2 (kind 4, PR 1)
 
@@ -420,7 +514,14 @@ F2's rules. `Body` gains, as `Interpreted` values with their record paths:
 |---|---|---|---|
 | `atmosphere_height` | `Kilometres` (10⁹) → µm | ALE `atmoParams.General.AtmoHeight` (decimal) | Sourced (`sub_142713e00`, `sub_142674580`) |
 | `base_temperature` | `Kelvin` (1,000) → mK | `AtmosphereStateTemplate` state temperature (`F32`) | Sourced (`sub_143e71390`) |
-| `pressure_linear_falloff` | `Fraction` (10⁶) → ppm, 0 ≤ si ≤ 10⁶ | `ProceduralEntityParams.Atmosphere.PressureLinearFalloffInterpolation` (`F32`), with its record and, if found, the instance override | Sourced (`sub_142674580`) |
+| `pressure_linear_falloff` | `Fraction` (10⁶) → ppm, 0 ≤ si ≤ 10⁶ (F5's rules admit only 0, §4.2) | `ProceduralEntityParams.Atmosphere.PressureLinearFalloffInterpolation` (`F32`), from the body pivot's component override when it has one, else from its entity class | value Sourced (DataCore); that the client's factor reads this field is inferred, so the note says so and the register row is Declared |
+
+- **The override path.** The note records which source supplied `t`: the pivot entity's override (its `.entxml` path
+  and component) or the class (`EntityClassDefinition.ProceduralEntity`, `091a3431-…`). The extractor finds the class
+  through the pivot's own entity class, never by name.
+- **Its tests:** an extractor fixture with the class value only (the note names the class); one with a pivot override
+  (the override wins and the note names it); one whose override is nonzero (written by the extractor, then refused by
+  `Content::new` with the body's path); and the archive test printing Hurston's source and value.
 
 - The surface pressure, surface gravity and decay altitude keep their fields. Their provenance notes change to
   Sourced, citing §3.2 and §4.2, which re-writes the world section and its digest.
@@ -430,10 +531,30 @@ F2's rules. `Body` gains, as `Interpreted` values with their record paths:
 - **Tests:** the `Interpreted` model table gains `Kilometres` and `Kelvin`. The archive test, the parser fixtures and
   F3 §7's cross-target extraction cover the new fields.
 
-### 4.4 Wind (Declared)
+### 4.4 The air's velocity in the entity's frame (review r1, finding 2)
 
-Zero. The body pivot binds a wind map (N7), recorded and unused in Phase 1. F0's seam carries wind "if one is
-declared"; none is. Register row.
+**No wind (Declared).** The air is at rest in the body frame. The body pivot binds a wind map (N7), recorded and unused
+in Phase 1. Register row.
+
+**Wind in the sample is the air's velocity in the entity's parent frame**, which is not zero when that frame moves
+relative to the body. A ship parked in a carrier's frame while the carrier flies through the air has airspeed. So stage
+2 computes, from the stage-1 snapshot:
+1. the entity's position carried **up** from its parent frame `P` to its nearest body frame `B` (the walk already does
+   this, link by link);
+2. that point, with **zero velocity** in `B`, carried **down** from `B` to `P` with F4's link algebra (`Link::down`:
+   each ship link subtracts its `v_s` and its `Ω_s × (r' − p_s)` and rotates by `R_sᵀ`; content links rotate only);
+3. the resulting velocity, in v-units in `P`, is `Environment.wind`.
+
+- **Exact where it can be:** when every link between `B` and `P` is a content link (the city, the hangar), the result
+  is exactly zero, because content links below a body carry no motion.
+- **Error:** F4's recurrence for a down path (rows 9, F5-12), stated per case in the tests.
+- **Bounds:** the down path is F4's `carry`, with the same per-link admission (the product bound of §2.4). A carry
+  that would be refused (a ship link beyond the bound) gives the **vacuum** for that entity on that tick:
+  deterministic, and tested.
+- **The model** uses `u_air = u − wind`, both in `P`, rotated into the body frame (row 6) (§5.3).
+- **No shielding (Declared):** an entity inside a carrier's frame feels the air that flows past the carrier. Trigger:
+  a ship parked in a moving carrier's hold in atmosphere. Consequence: its controller compensates that airflow's force,
+  and with too little thrust it drifts in the hold. Shielding a hold is F7's or F8's decision. Register row.
 
 ### 4.5 The body's own parameters in the rules
 
@@ -510,8 +631,8 @@ the client from data. So F5 adds **flight schema 2**, a new `(kind, schema)` pai
 pressure `sub_1447e7630`; the airflow frame `sub_1447b2cf0`). In the ship's local frame, written in pack axes: `x`
 forward, `y` right, `z` up. The client's local frame is Cry's, with forward +Y. The law reads velocity components by
 role (forward, right, up), so `K`'s swap of forward and right changes nothing.
-- **Airflow.** `u` is the air-relative velocity in the ship's frame: velocity minus wind, and wind is zero (§4.4).
-  `q = ½ ρ |u|²`.
+- **Airflow.** `u` is the air-relative velocity in the ship's frame: its velocity minus the sample's wind, both in its
+  parent frame (§4.4), rotated into the body frame (row 6). `q = ½ ρ |u|²`.
 - **Angles.** `α = −atan2(u_z, u_x)` and `β = −atan2(u_y, u_x)`, in radians. Their normalised forms are
   `α̂ = clamp(α ÷ (π/2), −1, 1)` and `β̂ = clamp(β ÷ (π/2), −1, 1)`. The cosines take the radians; the curves take the
   normalised values.
@@ -540,20 +661,49 @@ role (forward, right, up), so `K`'s swap of forward and right changes nothing.
 1. **The lift axis** is local +Z (pack +Z), which the client's constant axis most likely is.
 2. **The curve evaluator.** The client's `BezierCurve` evaluator was not traced. The data shows each curve as triples
    `(in-handle, knot, out-handle)`: 15, 15, 9, 6 and 6 points on the Golem's five curves. F5 evaluates it as
-   follows:
-   - a curve whose point count is not a multiple of 3 is refused at admission;
+   follows, on curves admitted by the contract below:
    - at `x` at or below the first knot's x, the first knot's y; at or above the last knot's x, the last knot's y;
    - otherwise, in the first segment whose knots bracket `x`, the cubic Bézier `(knot_k, out_k, in_{k+1},
-     knot_{k+1})`, whose parameter is found by 52 bisection steps on its x component, and the y at that parameter.
+     knot_{k+1})`. Its parameter is found by 52 bisection steps on its x component, keeping the half where
+     `x(s) < x` changes. Then the y at that parameter.
 
    Any such evaluator passes through the knots. So every case evaluated at a knot (the free fall below) does not depend
    on this choice. `useLUT` (false on all five) is recorded.
+
+   **Curve admission** (review r1, finding 7), in exact integers on the ppm points, at `Content::new`. A curve
+   failing any rule refuses the content, so the evaluator never meets an undefined case at run time:
+   - **non-empty:** at least one triple, and a point count that is a multiple of 3, at most 63 points (21 knots);
+     a single triple is a constant curve (its knot's y);
+   - **domain:** every point's x within `[−2 × 10⁶, 2 × 10⁶]` ppm and every y within `[−10⁷, 10⁷]` ppm;
+   - **knots strictly increasing in x;**
+   - **every segment monotone in x.** With `a = x(out_k) − x(knot_k)`, `b = x(in_{k+1}) − x(out_k)` and
+     `c = x(knot_{k+1}) − x(in_{k+1})`, the derivative of `x(s)` is `3(a(1 − s)² + 2b s(1 − s) + c s²)`. That is
+     non-negative on [0, 1] exactly when `a ≥ 0`, `c ≥ 0`, and `b ≥ 0` or `b² ≤ a c` (`i128`). With strictly
+     increasing knots, `x(s)` is then strictly increasing, the parameter for each `x` is unique, and bisection finds
+     it. The Golem's five curves pass. Two of its segments rely on the `b² ≤ a c` case: `invertedPitchLift`'s first
+     and `yawLift`'s first, whose handles cross. The archive test checks the C2's and the Gladius's. A route ship whose
+     curves fail is refused at prep, and this brief is revisited.
+
+   **Coefficient admission:** every coefficient and multiplier (base, max, `liftMultiplier`, `dragMultiplier`,
+   `landingGearDragCoefficient`) in `[0, 10¹⁰]` ppm (0 to 10,000); `liftInducedDragReductionFactor` in
+   `[1, 10¹⁰]` ppm (a zero factor is refused). The Golem's largest is 500.
 3. **The induced-drag guard.** `L² ÷ (k² q)` with `L = C_L · q · liftMultiplier` is computed as
    `(C_L · liftMultiplier)² · q ÷ k²`. It equals the client's term wherever its guard `ε` is inactive, it is exactly 0
-   at zero airspeed, and it needs no value for `ε`. A `liftInducedDragReductionFactor` of zero is refused.
+   at zero airspeed, and it needs no value for `ε`.
 4. **The gear** is retracted: F5 has no gear state, so `gear` = 0. F7 may add gear state, and with it this term.
 5. **The mass** is the root part mass F2 carries (provisional in F2 §3). The client divides by the ship's physics mass.
-6. **`stallSpeedModifier`** is carried, and unused by this law.
+6. **`stallSpeedModifier`** is carried, and unused by this law. Trigger: a ship whose value is not 1 (all three route
+   ships hold 1). Consequence: if the client applies it elsewhere (stall onset), that effect is missing here.
+7. **Drag is never negative.** A drag curve may evaluate slightly below zero between knots (the Golem's
+   `pitchDragCoefficient` passes from 0.003 to 0 to 1), so the drag bracket is clamped at 0 before
+   `dragMultiplier`. Drag therefore never pushes along the airflow.
+
+**Finite intermediates.** Under the admission bounds, the density bound (§4.2) and the 2²⁴ mm/s cap: `q` is at most
+5 × 10¹³ Pa; `|C_L|` at most 2.1 × 10⁵; lift at most about 10²³ N; and induced drag at most about 10⁴⁴ N (with the
+factor at its 10⁻⁶ minimum). The mass is at least 1 g. Every `f64` value stays below 10⁶⁰, far from overflow. At zero
+airspeed the aero term is zero without evaluating `û` or the angles (no 0 ÷ 0). A purely vertical or purely lateral
+airflow reaches `atan2(±0, 0)`, which `libm` defines (±0, or ±π for a negative zero x; `β = 0` in the free-fall
+example). So no intermediate is infinite or NaN, and the result saturates at ±2⁴⁰ µm/s² (row F5-8).
 
 **An example the tests use: the Golem falling level.**
 - `u = (0, 0, −v)`, so `α = π/2` and `α̂ = 1`, and `β = 0`.
@@ -579,8 +729,8 @@ box, as it compensates gravity. F4's seam and integrator are unchanged.
 - **Drag never reverses the airflow** (Declared): per tick, the drag term's change of velocity along `u` is clamped to
   at most `|u|`, so explicit integration cannot overshoot. Lift is not clamped.
 - **Input and output bounds:**
-  - the airspeed input is `u` rounded half away to mm/s (row F5-7), capped at 2²⁴ mm/s (16.8 km/s) by F4's
-    never-overshooting cap; above the cap, the force is that of the cap;
+  - the airspeed input is `u` (velocity minus wind, §4.4) rounded half away to mm/s (row F5-7), capped at 2²⁴ mm/s
+    (16.8 km/s) by F4's never-overshooting cap; above the cap, the force is that of the cap;
   - each output component is rounded half away to µm/s² and saturated at ±2⁴⁰ (row F5-8).
 - **Actuation:** the applied fraction includes the aero compensation.
 - **Capabilities** are unchanged: at zero airspeed there is no aero force, so `hover` remains the gravity test, and
@@ -658,7 +808,8 @@ deterministic.
 | F5-8 | aerodynamic acceleration → µm/s², after the non-reversal clamp | stage 3, in atmosphere | half away | ≤ 2⁴⁰ per component |
 | F5-9 | flight schema 2 coefficients and curve points → ppm | at prep | half away (F2's rule) | |
 | F5-10 | density → mg/m³ | stage 2 | half away, once | ≥ 0, ≤ 2⁴⁰ |
-| F5-11 | curve evaluation (52 bisection steps) | stage 3 | none of its own; `f64` inside F5-8 | |
+| F5-11 | curve evaluation (52 bisection steps) | stage 3 | none of its own; `f64` inside F5-8 | admitted curves only (§5.3) |
+| F5-12 | the air's velocity carried down from the body frame (§4.4) | stage 2, per ship link | F4 row 9 | F4's link bounds; refused carry → vacuum |
 
 ## 8. Tests and exit checks
 
@@ -694,18 +845,53 @@ deterministic.
   - a passenger's sample is the same whichever entity id steps first (the snapshot);
   - `OutOfRange` gives the vacuum;
   - admission refuses `R_out` beyond the body grid.
-- **Spin.** The reflection identity of §2.2 on random axes and angles. The client's Cry quaternion maps to the pack's
-  `−θ`. A body whose `spin_axis` is not +Z is refused.
-- **Link bound.** The product bound admits every link F4 admitted (F4's tests unchanged) and a body link at 2,000 km. It
-  refuses `‖Ω‖‖d‖` one above 2⁹². A body-link round trip's velocity error is within the stated bound.
+- **Spin.**
+  - The reflection identity of §2.2 on random axes and angles; the client's Cry quaternion maps to `spin(+Z, −θ)`.
+  - A body frame with a non-identity `q_epoch` (a rotated synthetic body) turns about its own +Z: its `+Z` column is
+    fixed at every tick, and the pad test above passes for it too.
+  - A body whose `spin_axis` is not +Z is refused; a body whose stored phase is 1 µdeg (`Degrees`) is refused, and
+    one with `DeclaredConstant` 0 is admitted.
+- **Which tick** (§2.4; review r1, finding 1).
+  - A fresh session's first tick reads `q(0)` at stages 1–5 and publishes `q(1)`.
+  - For a crossing committed at tick `k`: the published body-frame pose composed with the published `q(k)` equals the
+    star-frame pose the integrator reached, within the link bound. The same holds at ticks `k − 1` and `k + 1`.
+  - A command reframe into the body frame at tick `k` uses `q(k − 1)`.
+  - A checkpoint at ticks `k − 1`, `k` and `k + 1` around a crossing, restored and stepped, gives publications and
+    state hashes identical to the uninterrupted run.
+- **Link bound** (§2.4; review r1, finding 3).
+  - Every link F4 admitted is admitted (F4's tests unchanged); so is a body link at 2,000 km.
+  - At the boundary: `max |Ωᵢ| · max |dᵢ|` exactly 2⁹² admitted and 2⁹² + 1 refused, with the largest operands
+    (`|Ωᵢ|` = 2⁴⁰ against `|dᵢ|` = 2⁵², and `|Ωᵢ|` = 1 against `|dᵢ|` = 2⁸⁶ − 1); `Ω = 0` with `d` at the admitted
+    maximum; both targets.
+  - A body-link round trip's velocity error is within the stated bound.
+- **Combined boundary bound** (§2.4; review r1, finding 5). A synthetic body with `max |Ωᵢ| · D_b` exactly 2⁹² is
+  admitted, and its exit at `D_b` commits; one more w-unit of rate is refused. An entity restored beyond `D_b` stays in
+  the body frame with its parent's gravity source and retries each tick (the defined outcome). Overlapping sibling exit
+  bands are refused.
+- **The air in carriers** (§4.4; review r1, finding 2).
+  - A Golem at rest in the frame of a C2 flying at 100 m/s through Hurston's air: its wind is the C2's velocity
+    negated, rotated into the C2 frame.
+  - A rotating carrier (yawing at 10 °/s) with the Golem 20 m off its axis: the wind includes the `Ω × r` term.
+  - Swapped entity ids give the same sample (the snapshot).
+  - The same motion expressed on either side of a frame change (the Golem in the C2 frame, then reframed to the body
+    frame with the same world motion) gives the same air-relative velocity within the carry bound.
+  - In the city and hangar frames the wind is exactly zero; a carry refused by the link bound gives the vacuum.
 - **Crossings** (F0 acceptance: "each frame crossing committed once").
   - **Model-independent** (scripted motion, a body entity): radial in through the sphere, a dwell in the 1 m band,
     out; a tangential pass along the boundary; an oscillation of ±0.5 m about `r`. Each crossing increments the
     membership epoch exactly once, the entity is never reframed twice in a row, and the corpus records the count.
   - **Flight-dependent** (the Golem, reference model): from the 1,050 km arrival radius out to 2,100 km and back. One
     exit and one entry, with the velocity across each within the bound.
-  - A reframe that would leave the range is not committed. Checkpoint and restore in the band and across each crossing;
-    swapped ids give the same result.
+  - **End-state membership** (review r1, finding 4):
+    - an outside-to-outside chord through the sphere within one tick commits nothing, and the corpus records zero
+      crossings;
+    - a high-speed entry (from 3,000 km out to inside in one tick) and exit (from inside to 3,000 km) commit one
+      crossing each, on that tick;
+    - a tangent path ending exactly on the sphere enters (closed containment); one ending one s-unit outside does not;
+    - a two-level case (a synthetic moon's grid inside a planet's) enters both in one tick, as two crossings, outermost
+      first, and exits both in one tick, innermost first.
+  - A reframe that would leave the range is not committed. Checkpoint and replay in the band, across each crossing and
+    across the chord tick; swapped ids give the same result.
 - **World schema 2.** `uc-pack` round trip and refusals (each new model with two raw values, a wrong model, an `si` out
   of range). The archive test reproduces Hurston's three new fields and the Sourced notes. The parser fixtures pass
   on both targets, and schema 1 still decodes.
@@ -726,9 +912,9 @@ deterministic.
 
 ### PR 2
 
-- **Density.** The values at the datum, Lorville, 10 km and the top against an independent oracle, with `t` = 0 and with
-  a synthetic `t` = 0.5. At `h = 0` the result is exactly `p₀` for every `t`. Above the top it is 0 and
-  `in_atmosphere` is false. Below the datum it is clamped to the datum.
+- **Density.** The values at the datum, Lorville, 10 km and the top against an independent oracle. At `h = 0` the
+  result is exactly `ρ₀` rounded. At the top it is the 10⁻⁴ atm density; one µm above, 0 with `in_atmosphere` false.
+  Below the datum it is clamped to the datum. §4.2's admission tests, and §4.3's override-path tests for `t`.
 - **Free fall** (F0 acceptance). A ship with the Golem's flight schema 2 records and zero thrust (a synthetic flight
   section, so the controller can apply nothing) starts level, at rest, 1 km above Hurston's datum, and falls to the
   datum.
@@ -746,7 +932,14 @@ deterministic.
   - each curve between knots, at its ends and beyond them;
   - zero density gives exactly zero, and so does zero airspeed;
   - the 2²⁴ mm/s cap; the non-reversal clamp on a light synthetic ship;
-  - a curve of 7 points, and a zero `liftInducedDragReductionFactor`, are refused.
+  - near-zero dynamic pressure (1 mm/s at the top's density) gives a finite force that rounds to zero;
+  - the admitted extremes (every coefficient 10⁴, curves at ±10, density at its bound, the airspeed cap) stay finite
+    and saturate at ±2⁴⁰ µm/s²; a drag curve dipping below zero gives zero drag, not thrust.
+- **Curve and coefficient admission** (§5.3; review r1, finding 7). Each refused at `Content::new` with the ship's
+  name and the curve's path: no points; 7 points; 66 points; a knot repeated in x; knots reversed; a segment with
+  `b² = a c + 1` (and `b² = a c` admitted); `a = −1`; an x or y one ppm out of its domain; a coefficient one ppm above
+  10¹⁰; a zero `liftInducedDragReductionFactor`. A single-triple curve evaluates as a constant. Bisection on a
+  segment with crossed handles (the Golem's `yawLift`) matches an exact rational oracle within 2⁻⁵⁰ in `s`.
 - **The hold in air.** The Golem at its SCM target in level flight through Hurston's air holds exactly for 600 ticks,
   with the applied fractions equal to the aero compensation. With drag above its thrust, it slows by exactly the
   excess.
@@ -760,36 +953,42 @@ deterministic.
 
 ## 9. Register rows (`docs/04-persistent-universe.md` §4)
 
+Sourced rows cite the client; declared rows say when the choice matters (its trigger) and what follows (its
+consequence). §12 lists the declared ones again, as the review inventory.
+
 | Row | Value | Provenance |
 |---|---|---|
-| Body spin | `q(t) = q_epoch ⊗ spin(+Z, θ)`, exact phase `1,000 t mod 60P`; one turn per `fRotationSpeed` real hours; a function of content and tick (no state) | **Sourced**: law, axis and sense `StarCitizen.exe 4.10.201.48085 sub_14270b070`, rate `class_1483bd990__vf252`; pack sense −θ by the reflection |
-| Spin epoch | phase 0 at universe tick 0 | **Declared** (the client keeps no phase; our universe time is our own) |
+| Body spin | `q(t) = q_epoch ⊗ spin(+Z, −θ(t))`, `θ = 2π (1,000 t mod 60P) ÷ 60P`; one turn per `fRotationSpeed` real hours; a function of content and tick (no state) | **Sourced**: law, axis and sense `StarCitizen.exe 4.10.201.48085 sub_14270b070`, rate `class_1483bd990__vf252`; `−θ` in the pack basis by the reflection |
+| Spin tick | the state published as tick `k` uses `q(k)`; tick `k`'s stages 1–5 read `q(k − 1)`, stage 6 `q(k)` | **Declared**, from the host's convention (`host.rs:285-341`) |
+| Spin epoch | phase 0 at tick 0; a nonzero stored phase refused | **Declared** (the client keeps no phase) |
 | Spin axis | the body frame's local +Z; `planetAxis` must agree | **Sourced** (`sub_14270b070`); the agreement check declared |
-| Carried in body frames | no centrifugal or Coriolis terms inside a body frame (Hurston: 0.495 m/s², and 0.28 m/s² at 200 m/s, left out) | **Declared** |
-| Rotating-link bound | `‖Ω‖ · ‖d‖ ≤ 2⁹²`, `|Ω| ≤ 2⁴⁰` (replaces F4's separate 2⁵² offset bound) | **Declared** (re-registered from WP-F4) |
-| Body admission | spinning grid ≤ 2⁴⁸ µm; sibling body grids disjoint; `|g₀| ≤ 2³⁰` µm/s²; `R_out ≤ 2⁴⁸` µm and within the body grid | **Declared** |
-| Grid crossings | stage 6; entry inside the closed sphere, exit beyond `r + 1 m`; bodies only; one level per tick | **Declared** |
+| Carried in body frames | no centrifugal or Coriolis terms inside a body frame | **Declared** |
+| Rotating-link bound | `‖Ω‖ ≤ 2⁴⁰` and `max |Ωᵢ| · max |dᵢ| ≤ 2⁹²` (replaces F4's `‖d‖ ≤ 2⁵²`), one exact `u128` product | **Declared** (re-registered from WP-F4) |
+| Body admission | spinning grid ≤ 2⁴⁸ µm; `max |Ωᵢ| · D_b ≤ 2⁹²`; sibling body grids disjoint by `2h`; `|g₀| ≤ 2³⁰` µm/s²; checked `R + decay`, `R + height`; `R_out ≤ 2⁴⁸` µm and within the body grid; atmosphere height > 0 | **Declared** |
+| Grid crossings | stage 6, by end position; entry inside the closed sphere, exit beyond `r + 1 m`; repeated to a fixed point (exits, then entries); bodies only | **Declared** |
 | Gravity: grid rule | a grid's own nonzero, non-inheriting gravity overrides; otherwise the parent's, rotated in; never added | **Sourced** (`class_148c51ff8__vf121`, `class_148c4d120__vf3`); amends WP-F3 §5.3 rows 4–5 |
 | Gravity: the body grid's rows | the body law inside the grid within `R_out`; beyond it, the parent's; zero past the root | **Declared** |
-| Body gravity law | full `fGravity` to `r₁ = min(R + decay altitude, R + AtmoHeight)`, then `((R_out − r) ÷ (R_out − r₁))²` to zero at `R_out`; falloff on | **Sourced**: `sub_142713e00`, `sub_14667f2f0`, `sub_14665de20`, `class_148c4ab80__vf5`; falloff default `sub_1426ec3f0` |
-| Body gravity and decay units | m/s² and m | **Sourced** (the law above; previously declared, WP-F3) |
-| Near-centre test | the client's `|d|²` against half its box height, not reproduced (only within about `√R_out` m of the centre) | **Declared** |
+| Body gravity law | full `fGravity` to `r₁ = min(R + decay altitude, R + 1,000 AtmoHeight)`, then `((R_out − r) ÷ (R_out − r₁))²` to zero at `R_out`; falloff on | **Sourced**: `sub_142713e00`, `sub_14667f2f0`, `sub_14665de20`, `class_148c4ab80__vf5`; falloff default `sub_1426ec3f0` |
+| Body gravity: the near-centre test | omitted | **Declared** (separate row; see §12) |
+| Body gravity and decay units | m/s² and m | **Sourced** (the law; previously declared, WP-F3) |
 | Atmosphere membership | the nearest body ancestor's, through grids and interiors; no body ancestor is vacuum | **Declared** |
-| Altitude | `max(0, |p − C| − R − offset)`, offset 0 | formula **Sourced** (`sub_142674580`); offset **Declared** 0 (`sub_1426744e0`'s flagged ±12 km field not found in data) |
-| Pressure profile | `p₀ · ((1 − t) e + t · lin)`, `H = top ÷ ln(p₀ ÷ 10⁻⁴)`, `t` from DataCore (0.0) | terms **Sourced** (`sub_142674580`, `class_1483bd990__vf4_off72`, `class_1483bd990__vf254`); the interpretation **Declared** (the literal `p_in (e + (p₀ lin − e) t)` documented) |
-| Atmosphere boundary | `in_atmosphere` up to `top`, vacuum above | **Declared** |
+| Altitude | `max(0, |p − C| − R − offset)`, offset 0 | formula **Sourced** (`sub_142674580`); offset **Declared** 0 |
+| Pressure profile | `p₀ · exp(−h ÷ H)`, `H = top ÷ ln(p₀ ÷ 10⁻⁴)`; admitted only with `t = 0` | terms **Sourced** (`sub_142674580`, `class_1483bd990__vf4_off72`, `class_1483bd990__vf254`); the incoming value `= p₀` and the `t = 0` restriction **Declared** |
+| `PressureLinearFalloffInterpolation` | the pivot's override, else its class's (0.0 for Hurston) | value **Sourced** (DataCore); that the client reads this field **Declared** (inferred from its offset) |
+| Atmosphere boundary and admission | `in_atmosphere` to `top`, vacuum above; airless when the pressure raw is 0; `Atmospheres` on `F32`, `10⁻⁴ < p₀ ≤ 1,000` atm, `1 ≤ T_base ≤ 10,000` K; density ≤ 3.53 × 10¹¹ mg/m³ | **Declared** |
 | Pressure unit | atmospheres | **Sourced** (`sub_143e71390`; previously declared, WP-F3) |
 | Density | `ρ = p · 101,325 ÷ (287.058 · T_base)`; composition and humidity unused | **Sourced** (`sub_143e71390`) |
+| Speed of sound | `√(1.4 · 287.058 · T_base)` m/s; not used by F5 | **Sourced** (`sub_1447e7630`) |
 | Client constants | 10⁻⁴ atm at the top; 101,325 Pa/atm; 287.058 J/(kg·K); γ 1.4 | client constants, cited (`sub_142674580`, `sub_143e71390`, `sub_1447e7630`) |
-| Wind | zero (the wind map recorded, unused) | **Declared** |
-| World schema 2 | `atmosphere_height` (km), `base_temperature` (K), `pressure_linear_falloff` (fraction) | **Sourced** fields |
+| Air velocity | at rest in the body frame (no wind map); carried down to the entity's parent frame from the stage-1 snapshot; no shielding by carriers | **Declared** |
+| World schema 2 | `atmosphere_height` (km), `base_temperature` (K), `pressure_linear_falloff` (fraction, with its source) | **Sourced** fields (the last one's reading declared) |
 | Aerodynamics law | `q`, `α`, `β`, `C_L`, lift, drag with induced, pitch and yaw terms, from `AerodynamicsParams` | **Sourced** (`sub_1447ebed0`, `sub_1447fc6a0`, `sub_1447e7630`, `sub_1447b2cf0`) |
-| Aero declared parts | lift along local +Z; the Bézier evaluator; the induced-drag guard by cancellation; gear retracted; root mass; `stallSpeedModifier` unused | **Declared** |
+| Aerodynamics: whole ship, not surfaces | the reference model reads the controller's law; F2's aero surfaces are carried and unused | **Sourced** law; the scope change amends WP-F0 and WP-F2 (§13) |
+| Aero declared parts | lift along local +Z; the Bézier evaluator and curve admission; the induced-drag guard by cancellation; drag bracket ≥ 0; gear retracted; root mass; `stallSpeedModifier` unused; coefficient bounds | **Declared** (each in §12) |
 | Aero structure | linear only, no torque; compensated in the thrust box; zero in vacuum; 2²⁴ mm/s input cap; drag never reverses the airflow | **Declared** (no torque agrees with the client's function) |
 | Flight schema 2 | `AerodynamicsParams` coefficients and curves in ppm | storage units (WP-F2's rules); **decided** by the owner's delegate |
-| Aero surfaces | carried in the flight section, unused by the reference model; rotation order moot (≤ 1 non-zero angle on all 24) | — |
 | Determinism | `libm` `f64` for `exp`, `ln`, `atan2`, `sin`, `cos`, each quantised once | **Declared** (F4's contract) |
-| Rounding | rows F5-1 to F5-11 | **Declared** |
+| Rounding | rows F5-1 to F5-12 | **Declared** |
 
 ## 10. Owner questions
 
@@ -805,31 +1004,64 @@ None open.
 - The aero surfaces' use, and their rotation order (a later model's).
 - The quantum leg, including whether gravity acts in transit, and its arrival frame (F6). F5's crossing rule is ready
   for an arrival inside the grid.
-- Pad spawn, approach, touchdown and gear state (F7); gravity on walking bodies and the capsule motor (F8).
+- Pad spawn, approach, touchdown and gear state (F7); gravity on walking bodies and the capsule motor (F8); shielding
+  in carriers' holds (F7, F8).
 - Presentation: the HUD's altitude and atmosphere readouts, Mach effects, and the other effects (F9).
 - Pressurised rooms, weather, turbulence and wind maps.
 - Terrain-relative altitude (the coarse map is F7's, for clearance).
-- Events for frame crossings (F6, F9, Phase 2).
+- Events for frame crossings, and swept transit events (F6, F9, Phase 2).
 
 ## 12. What stays Declared
 
-| Item | Section | Why the data cannot decide it |
+Each approximation, when it matters (trigger) and what follows (consequence). None is triggered by a route value
+unless the row says so.
+
+| Item | § | Trigger | Consequence |
+|---|---|---|---|
+| Spin epoch: phase 0 at tick 0; nonzero phase refused | 2.2 | always (the phase is ours) | the body's phase differs from any live server's; content with a stored phase is refused |
+| Spin tick convention | 2.4 | always | none beyond the host's own convention; restore needs no stored orientation |
+| Carried in body frames | 2.3 | any flight in a body frame | no centrifugal (Hurston 0.495 m/s², 5 % of g at the surface) or Coriolis (0.28 m/s² at 200 m/s) acceleration |
+| Max-norm link bound | 2.4 | a link with a large rate and offset | on diagonals it admits up to 3 × the Euclidean product 2⁹² (the cross product's arithmetic still fits); every link F4 admitted stays admitted |
+| Body admission bounds, crossing margin 1 m | 2.4, 2.5 | a body beyond them | refused at session creation; an entity restored beyond `D_b` stays in the body frame |
+| Crossings by end position | 2.5 | a chord through a grid within one tick | no crossing committed; no rules state differs |
+| Body grid rows 1–2, zero past the root | 3.1 | a body whose parent frame has gravity | beyond `R_out`, the parent's gravity, not the planet's zero; on the route the parent has none |
+| Near-centre test omitted | 3.2 | a point within about `√R_out` m of a body's centre (1,039 m for Hurston, 999 km under the terrain) | the client may differ there; nothing flies there |
+| Atmosphere height 0 refused | 4.2 | a body with no atmosphere height | refused until a route needs one (the client's law would end its gravity at the surface) |
+| Atmosphere membership through interiors; stations vacuum | 4.1 | an entity in a hangar or station | hangar under a body: that body's air; station interiors: vacuum for flight |
+| Altitude offset 0 | 4.2 | a body whose client flag applies its ±12 km offset | its atmosphere would sit up to 12 km off; the field was not found in data |
+| Incoming pressure `= p₀`; `t = 0` only | 4.2 | the incoming value is something else; a body with nonzero `t` | every density would scale by that value's ratio to `p₀`; a body with nonzero `t` is refused |
+| Inferred `PressureLinearFalloffInterpolation` mapping | 4.3 | the client reads another field | `t` might not be the client's; only `t = 0` is admitted, so a mismatch shows as a refusal or as no difference |
+| Boundary at the top; admission ranges | 4.2 | flight above the top | vacuum, where the client keeps 10⁻⁴ atm and below (109 mg/m³ at Hurston's top) |
+| No wind map; no shielding by carriers | 4.4 | wind in the client; a ship parked in a moving carrier's hold in air | no wind; that ship feels the airflow past the carrier |
+| Whole-ship aerodynamics, surfaces unused | 5.1 | always (a scope change from F0's row and F2's surface contract) | the reference model's force comes from the controller's law; F0 and F2 amended (§13) |
+| Lift along local +Z | 5.3 | the client's constant axis is another | lift points the wrong way in the ship frame (the client's axis is "most likely" +Z) |
+| Bézier evaluator and curve admission | 5.3 | a value between knots; a curve that fails admission | values between knots may differ from the client's; a failing curve refuses the ship |
+| Induced-drag guard by cancellation | 5.3 | airspeed so low that the client's `ε` binds | the client's induced drag is smaller there; both are near zero |
+| Drag bracket clamped at 0 | 5.3 | a drag curve below zero between knots | no drag instead of a small thrust |
+| Gear retracted | 5.3 | a ship with its gear down in air | no gear drag (the Golem's 300 × q × 5 would be large); F7 adds gear state |
+| Root part mass | 5.3 | always | accelerations use the root mass, not the loaded physics mass (as F2 §3's provisional rows) |
+| `stallSpeedModifier` unused | 5.3 | a ship whose value is not 1 (the three route ships hold 1) | a stall effect the client applies elsewhere is missing |
+| Coefficient and curve bounds | 5.3 | a record beyond them | the ship is refused at session creation |
+| No torque; drag non-reversal; 2²⁴ mm/s input cap | 5.4 | always; very light ships at high speed; airspeeds above 16.8 km/s | angular control stays the records' envelope; drag cannot overshoot; force of the cap above it |
+| `libm` determinism; rounding rows | 6, 7 | always | identical on both targets; results differ from the client's `f32` in the last digits |
+
+## 13. Contracts this package amends, per PR
+
+Each PR updates the documents whose contract it changes (review r1, finding 10).
+
+| PR | Document | Change |
 |---|---|---|
-| The spin epoch (phase 0 at tick 0) | §2.2 | the client keeps no phase; our universe clock is our own |
-| Carried in body frames | §2.3 | a rules choice, as F4's for ship frames |
-| The product link bound, admission bounds, the crossing margin | §2.4, §2.5 | properties of our lattice |
-| The body grid's rows 1–2 and gravity past the root | §3.1 | how the planet's area maps onto F3's body grid |
-| The near-centre test, left out | §3.2 | a units mismatch in the client, irrelevant where ships fly |
-| Atmosphere membership through interiors | §4.1 | a rules choice |
-| The altitude offset (0) | §4.2 | the flagged ±12 km field was not found in data |
-| The pressure interpretation | §4.2 | the client's exponential term lacks `p₀`, and its incoming value was not found; identical to the literal reading on Hurston (`t` = 0) |
-| The atmosphere boundary at the top | §4.2 | the exponential continues above it in the client |
-| Wind zero | §4.4 | the wind map is out of Phase 1 |
-| The lift axis, the Bézier evaluator, the induced-drag guard, the gear, the mass | §5.3 | not traced, or no state for it in F5 |
-| No torque, drag non-reversal, input cap | §5.4 | the envelope controller; numerical safety |
+| 1 | `WP-F3-world-pack.md` §5.3 and its register row "Gravity outside grids" | rows 1–2 gain "within `R_out`"; rows 4–5 follow the client's grid rule; a zero non-inheriting grid no longer gives Zero; provenance Sourced with the citations; a note under "Amendments" |
+| 1 | `WP-F3-world-pack.md` §2 (`Interpreted` models), `docs/pu/simulation-pack.md` | world schema 2: the three fields, the `Kilometres` and `Kelvin` models; the unit rows for gravity, decay and pressure become Sourced |
+| 1 | `WP-F4-flight-rules.md` §2 "Numerics of a link" and its register row | the max-norm product bound replaces `‖d‖ ≤ 2⁵²`; body links as a rotating link |
+| 1 | `docs/04-persistent-universe.md` §4 | PR 1's rows of §9 |
+| 2 | `WP-F0-phase1-plan.md` row F5 and "Flight-model seam" ("Aerodynamics belong to the model") | the reference model's lift and drag come from the flight controller's `AerodynamicsParams` (the client's whole-ship law, flight schema 2), not from its aero surfaces |
+| 2 | `WP-F2-flight-data.md` §2 ("the F5 contract") and §1's kinds | the aero surfaces stay carried and are not F5's input; flight schema 2 is added, with its fields and its archive test |
+| 2 | `docs/pu/simulation-pack.md` | flight schema 2 |
+| 2 | `docs/04-persistent-universe.md` §4 | PR 2's rows of §9 |
 
 ## Design review
 
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
-| 1 | | | |
+| 1 | Terra (`out/review/f5-brief-terra.md`) | 11 (4 P1, 6 P2, 1 P3) | Revised: the body orientation tied to the host's advance-then-publish tick; the air's velocity carried into moving parent frames; an exact max-norm product bound in one `u128` product; crossings by end position to a fixed point, with chords defined; the combined boundary bound at admission; atmosphere cases, ranges and the density bound; curve admission with exact monotonicity; only `t = 0` admitted; `spin(+Z, −θ)` throughout and nonzero phases refused; contract amendments per PR and a trigger-and-consequence inventory; the speed of sound's units |
