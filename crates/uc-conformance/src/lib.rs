@@ -391,6 +391,9 @@ mod corpus_files {
 }
 
 #[cfg(test)]
+mod case_parsing;
+
+#[cfg(test)]
 mod case_pack {
     use super::*;
 

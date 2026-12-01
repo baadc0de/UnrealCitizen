@@ -173,10 +173,12 @@ fn the_law_tracks_the_continuous_law_within_its_budget() {
         let r = n2.sqrt() / 3_600.0;
         let want = oracle(&b, (r * 1e6) as i128, 1_000_000);
         let g = b.gravity(p);
-        for k in 0..3 {
-            let exact = want * p[k] as f64 / n2.sqrt();
-            assert!((g[k] as f64 - exact).abs() <= budget(&b) + 1.0, "{p:?}[{k}]: {} vs {exact}", g[k]);
-        }
+        // One norm (code review r11): the magnitude's budget along the radial, plus each component's direction rounding
+        // (|g| ÷ ρ + ½, §3.2) across three components.
+        let rho = n2.sqrt();
+        let err = (0..3).map(|k| (g[k] as f64 - want * p[k] as f64 / rho).powi(2)).sum::<f64>().sqrt();
+        let bound = budget(&b) + 3f64.sqrt() * (want.abs() / rho + 0.5);
+        assert!(err <= bound, "{p:?}: {g:?} vs {want}: {err} > {bound}");
     }
 }
 

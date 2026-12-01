@@ -2,7 +2,6 @@
 // step for step (its submit, terminal, baseline and witness words), so both produce the same digests from the same ABI.
 #include "Sim/UCSimCorpus.h"
 #include "Sim/UCSimSession.h"
-#include "Algo/AnyOf.h"
 #include "Dom/JsonObject.h"
 #include "HAL/PlatformTime.h"
 #include "Hash/Blake3.h"
@@ -31,6 +30,12 @@ FString S(const FObj& O, const TCHAR* Key)
     FString V;
     if (O) O->TryGetStringField(Key, V);
     return V;
+}
+bool LoadText(const FString& Path, FString& Out, FString& Error)
+{
+    if (FFileHelper::LoadFileToString(Out, *Path)) return true;
+    Error = FString::Printf(TEXT("cannot read %s"), *Path);
+    return false;
 }
 bool Load(const FString& Path, TSharedPtr<FJsonValue>& Out, FString& Error)
 {
@@ -70,7 +75,7 @@ struct FToyCase
 {
     FString Name;
     uint32 Ticks = 0;
-    int32 RestoreAfter = 0; // 0: none
+    TOptional<uint32> RestoreAfter; // absent or null: none
     TArray<UcCorpusCommand> Commands;
     /** The built-in content the case runs on, by pack digest (WP-F5: the world toy); absent: the toy. */
     bool bPack = false;
@@ -117,60 +122,239 @@ struct FToyTick
     FString State, Receipt, Admission;
 };
 
-/** A case of the corpus log, or why it is unreadable (Error names the case). `pack` absent (or null) is the toy; a present
- *  `pack` must be a 64-hex-digit digest: an empty one is an error, as in the Rust reader (code review r6). */
-bool ParseCase(const FObj& O, FToyCase& Out, FString& Error)
+/** The corpus log's cases read as the Rust runner reads them (uc-conformance `Case` and `Command`, serde with
+ *  deny_unknown_fields; code review r11), token by token, so the two runners accept and refuse the same texts
+ *  (`case-parsing.json` lists them with Rust's verdicts; `UnrealCitizen.Sim.CaseParsing` replays each here):
+ *  - each key spelled exactly and at most once, no unknown key, every required one present;
+ *  - a string where serde wants a String or an id; an id is `str::parse::<u64>` (an optional '+', digits, no space);
+ *  - an unsigned field is an integer literal within its type (no fraction, exponent or sign: -0 is refused), read
+ *    from its text, so a u64 above 2^53 keeps its value;
+ *  - an Option (`restore_after`, `pack`, `version`) is absent or null for none;
+ *  - exactly twelve payload words. */
+class FCaseReader
 {
-    if (!O) return (Error = TEXT("unreadable case: not an object")), false;
-    Out.Name = S(O, TEXT("name"));
-    // The Rust reader's Case (deny_unknown_fields): exactly these keys, spelled exactly. FJsonObject's lookups ignore
-    // case, so a key is compared here as written (code review r10: "Pack" is not "pack").
-    for (const TPair<FString, TSharedPtr<FJsonValue>>& Field : O->Values)
+public:
+    explicit FCaseReader(const FString& Text) : R(TJsonReaderFactory<>::Create(Text)) {}
+
+    /** One case object (the text's root), then the end of the text. */
+    bool One(FToyCase& Out, FString& Error)
     {
-        static const TCHAR* Known[] = {TEXT("name"), TEXT("ticks"), TEXT("restore_after"), TEXT("pack"), TEXT("commands")};
-        if (!Algo::AnyOf(Known, [&](const TCHAR* K) { return Field.Key.Equals(K, ESearchCase::CaseSensitive); }))
-            return (Error = FString::Printf(TEXT("case=%s unknown field '%s'"), *Out.Name, *Field.Key)), false;
+        EJsonNotation N;
+        if (!Next(N, Error) || N != EJsonNotation::ObjectStart) return Fail(Error, TEXT("a case is a JSON object"));
+        return Case(Out, Error) && End(Error);
     }
-    Out.Ticks = uint32(U64(O, TEXT("ticks")));
-    Out.RestoreAfter = int32(U64(O, TEXT("restore_after")));
-    if (O->HasField(TEXT("pack")) && !O->HasTypedField<EJson::Null>(TEXT("pack")))
+    /** An array of case objects (the log), then the end of the text. */
+    bool All(TArray<FToyCase>& Out, FString& Error)
     {
-        // A JSON string only: TryGetStringField would turn a number into its decimal text.
-        FString Pack;
-        if (!O->HasTypedField<EJson::String>(TEXT("pack")))
-            return (Error = FString::Printf(TEXT("case=%s pack is not a JSON string"), *Out.Name)), false;
-        if (!O->TryGetStringField(TEXT("pack"), Pack) || !ParseDigest(Pack, Out.Pack))
-            return (Error = FString::Printf(TEXT("case=%s pack '%s' is not a 64-hex-digit digest"), *Out.Name, *Pack)), false;
-        Out.bPack = true;
+        EJsonNotation N;
+        if (!Next(N, Error) || N != EJsonNotation::ArrayStart) return Fail(Error, TEXT("a corpus log is a JSON array"));
+        while (true)
+        {
+            if (!Next(N, Error)) return false;
+            if (N == EJsonNotation::ArrayEnd) break;
+            if (N != EJsonNotation::ObjectStart) return Fail(Error, TEXT("a corpus log holds case objects"));
+            if (!Case(Out.AddDefaulted_GetRef(), Error)) return false;
+        }
+        return End(Error);
     }
-    const FArr* Commands = nullptr;
-    if (!O->TryGetArrayField(TEXT("commands"), Commands)) return (Error = FString::Printf(TEXT("case=%s has no commands"), *Out.Name)), false;
-    for (const TSharedPtr<FJsonValue>& V : *Commands)
+
+private:
+    TSharedRef<TJsonReader<>> R;
+
+    static bool Fail(FString& Error, const FString& Why)
     {
-        const FObj C = V->AsObject();
-        const FArr* Payload = nullptr;
-        if (!C || !C->TryGetArrayField(TEXT("payload"), Payload) || Payload->Num() != 12) return (Error = FString::Printf(TEXT("case=%s unreadable command"), *Out.Name)), false;
-        UcCorpusCommand& K = Out.Commands.AddZeroed_GetRef();
-        K.admit_after = U64(C, TEXT("admit_after"));
+        if (Error.IsEmpty()) Error = Why;
+        return false;
+    }
+    bool Next(EJsonNotation& N, FString& Error)
+    {
+        if (!R->ReadNext(N)) return Fail(Error, TEXT("the text ends inside a value"));
+        if (N == EJsonNotation::Error) return Fail(Error, FString::Printf(TEXT("not JSON: %s"), *R->GetErrorMessage()));
+        return true;
+    }
+    bool End(FString& Error)
+    {
+        EJsonNotation N;
+        if (R->ReadNext(N) || !R->GetErrorMessage().IsEmpty()) return Fail(Error, TEXT("text after the value"));
+        return true;
+    }
+    /** serde_json's unsigned integer: the literal's own text, at most Max. */
+    static bool Unsigned(const FString& Text, uint64 Max, uint64& Out)
+    {
+        if (Text.IsEmpty() || (Text.Len() > 1 && Text[0] == TEXT('0'))) return false;
+        uint64 V = 0;
+        for (const TCHAR C : Text)
+        {
+            if (C < TEXT('0') || C > TEXT('9')) return false;
+            const uint64 D = uint64(C - TEXT('0'));
+            if (V > (MAX_uint64 - D) / 10) return false;
+            V = V * 10 + D;
+        }
+        if (V > Max) return false;
+        Out = V;
+        return true;
+    }
+    /** Rust's `str::parse::<u64>`: an optional '+', then at least one digit; no space, no '-'. */
+    static bool Id(const FString& Text, uint64& Out)
+    {
+        const int32 From = Text.StartsWith(TEXT("+"), ESearchCase::CaseSensitive) ? 1 : 0;
+        if (Text.Len() == From) return false;
+        uint64 V = 0;
+        for (int32 I = From; I < Text.Len(); ++I)
+        {
+            const TCHAR C = Text[I];
+            if (C < TEXT('0') || C > TEXT('9')) return false;
+            const uint64 D = uint64(C - TEXT('0'));
+            if (V > (MAX_uint64 - D) / 10) return false;
+            V = V * 10 + D;
+        }
+        Out = V;
+        return true;
+    }
+    bool Number(EJsonNotation N, uint64 Max, uint64& Out, const TCHAR* Key, FString& Error)
+    {
+        if (N != EJsonNotation::Number || !Unsigned(R->GetValueAsNumberString(), Max, Out))
+            return Fail(Error, FString::Printf(TEXT("%s is not an unsigned integer within its type"), Key));
+        return true;
+    }
+    bool IdValue(EJsonNotation N, uint64& Out, const TCHAR* Key, FString& Error)
+    {
+        if (N != EJsonNotation::String || !Id(R->GetValueAsString(), Out)) return Fail(Error, FString::Printf(TEXT("%s is not an id string"), Key));
+        return true;
+    }
+    /** The next key of an object: Index into Keys, or why not (an unknown or repeated key). */
+    bool Key(TConstArrayView<const TCHAR*> Keys, TArray<bool>& Seen, int32& Index, FString& Error)
+    {
+        const FString& Name = R->GetIdentifier();
+        Index = Keys.IndexOfByPredicate([&](const TCHAR* K) { return Name.Equals(K, ESearchCase::CaseSensitive); });
+        if (Index == INDEX_NONE) return Fail(Error, FString::Printf(TEXT("unknown field '%s'"), *Name));
+        if (Seen[Index]) return Fail(Error, FString::Printf(TEXT("duplicate field '%s'"), *Name));
+        Seen[Index] = true;
+        return true;
+    }
+    static bool Required(TConstArrayView<const TCHAR*> Keys, const TArray<bool>& Seen, int32 Optional, FString& Error)
+    {
+        for (int32 I = 0; I < Keys.Num(); ++I)
+            if (!Seen[I] && !(Optional & (1 << I))) return Fail(Error, FString::Printf(TEXT("missing field '%s'"), Keys[I]));
+        return true;
+    }
+
+    bool Case(FToyCase& Out, FString& Error)
+    {
+        static const TCHAR* Keys[] = {TEXT("name"), TEXT("ticks"), TEXT("restore_after"), TEXT("pack"), TEXT("commands")};
+        TArray<bool> Seen;
+        Seen.Init(false, UE_ARRAY_COUNT(Keys));
+        const bool Ok = [&] {
+            EJsonNotation N;
+            while (true)
+            {
+                if (!Next(N, Error)) return false;
+                if (N == EJsonNotation::ObjectEnd) return Required(Keys, Seen, 1 << 2 | 1 << 3, Error);
+                int32 K = 0;
+                if (!Key(Keys, Seen, K, Error)) return false;
+                uint64 V = 0;
+                switch (K)
+                {
+                case 0:
+                    if (N != EJsonNotation::String) return Fail(Error, TEXT("name is not a string"));
+                    Out.Name = R->GetValueAsString();
+                    break;
+                case 1:
+                    if (!Number(N, MAX_uint32, V, TEXT("ticks"), Error)) return false;
+                    Out.Ticks = uint32(V);
+                    break;
+                case 2:
+                    if (N == EJsonNotation::Null) break;
+                    if (!Number(N, MAX_uint32, V, TEXT("restore_after"), Error)) return false;
+                    Out.RestoreAfter = uint32(V);
+                    break;
+                case 3:
+                    if (N == EJsonNotation::Null) break;
+                    // A JSON string only (a number's text is not a digest), in either case of hex digit.
+                    if (N != EJsonNotation::String) return Fail(Error, TEXT("pack is not a JSON string"));
+                    if (!ParseDigest(R->GetValueAsString(), Out.Pack))
+                        return Fail(Error, FString::Printf(TEXT("pack '%s' is not a 64-hex-digit digest"), *R->GetValueAsString()));
+                    Out.bPack = true;
+                    break;
+                default:
+                    if (N != EJsonNotation::ArrayStart) return Fail(Error, TEXT("commands is not an array"));
+                    while (true)
+                    {
+                        if (!Next(N, Error)) return false;
+                        if (N == EJsonNotation::ArrayEnd) break;
+                        if (N != EJsonNotation::ObjectStart) return Fail(Error, TEXT("a command is not an object"));
+                        if (!Command(Out.Commands.AddZeroed_GetRef(), Error)) return false;
+                    }
+                }
+            }
+        }();
+        if (!Ok) Error = FString::Printf(TEXT("case=%s %s"), Out.Name.IsEmpty() ? TEXT("?") : *Out.Name, *Error);
+        return Ok;
+    }
+
+    bool Command(UcCorpusCommand& K, FString& Error)
+    {
+        static const TCHAR* Keys[] = {TEXT("admit_after"), TEXT("kind"), TEXT("lane"), TEXT("generation"), TEXT("frame"), TEXT("frame_epoch"),
+                                      TEXT("seq"), TEXT("request"), TEXT("target_tick"), TEXT("payload"), TEXT("version")};
+        TArray<bool> Seen;
+        Seen.Init(false, UE_ARRAY_COUNT(Keys));
         UcCommandHeader& H = K.command.header;
         H.size = sizeof(UcCommand);
-        H.version = uint32(U64(C, TEXT("version"), UC_ABI_VERSION));
-        H.kind = uint32(U64(C, TEXT("kind")));
-        H.frame = uint32(U64(C, TEXT("frame")));
-        H.entity = IdOf(C, TEXT("lane"));
-        H.generation = IdOf(C, TEXT("generation"));
-        H.frame_epoch = IdOf(C, TEXT("frame_epoch"));
+        H.version = UC_ABI_VERSION;
         H.authority_epoch = 1;
-        H.source_seq = IdOf(C, TEXT("seq"));
-        H.request_id = IdOf(C, TEXT("request"));
-        H.target_tick = U64(C, TEXT("target_tick"));
-        for (int32 I = 0; I < 12; ++I)
+        EJsonNotation N;
+        while (true)
         {
-            uint64 W = 0;
-            if (!UCSim::ParseId((*Payload)[I]->AsString(), W)) return (Error = FString::Printf(TEXT("case=%s unreadable payload word"), *Out.Name)), false;
-            K.command.payload.raw[I] = W;
+            if (!Next(N, Error)) return false;
+            if (N == EJsonNotation::ObjectEnd) return Required(Keys, Seen, 1 << 10, Error);
+            int32 I = 0;
+            if (!Key(Keys, Seen, I, Error)) return false;
+            const TCHAR* Name = Keys[I];
+            uint64 V = 0;
+            switch (I)
+            {
+            case 0: if (!Number(N, MAX_uint64, K.admit_after, Name, Error)) return false; break;
+            case 1: if (!Number(N, MAX_uint32, V, Name, Error)) return false; H.kind = uint32(V); break;
+            case 2: if (!IdValue(N, H.entity, Name, Error)) return false; break;
+            case 3: if (!IdValue(N, H.generation, Name, Error)) return false; break;
+            case 4: if (!Number(N, MAX_uint32, V, Name, Error)) return false; H.frame = uint32(V); break;
+            case 5: if (!IdValue(N, H.frame_epoch, Name, Error)) return false; break;
+            case 6: if (!IdValue(N, H.source_seq, Name, Error)) return false; break;
+            case 7: if (!IdValue(N, H.request_id, Name, Error)) return false; break;
+            case 8: if (!Number(N, MAX_uint64, H.target_tick, Name, Error)) return false; break;
+            case 9:
+            {
+                if (N != EJsonNotation::ArrayStart) return Fail(Error, TEXT("payload is not an array"));
+                int32 Words = 0;
+                while (true)
+                {
+                    if (!Next(N, Error)) return false;
+                    if (N == EJsonNotation::ArrayEnd) break;
+                    if (Words == 12) return Fail(Error, TEXT("payload has more than twelve words"));
+                    if (!IdValue(N, K.command.payload.raw[Words++], TEXT("a payload word"), Error)) return false;
+                }
+                if (Words != 12) return Fail(Error, TEXT("payload has fewer than twelve words"));
+                break;
+            }
+            default:
+                if (N == EJsonNotation::Null) break;
+                if (!Number(N, MAX_uint32, V, Name, Error)) return false;
+                H.version = uint32(V);
+            }
         }
     }
+};
+
+/** The Rust runner's checks before a replay (ucsim `replay_log_on`): the log ordered by `admit_after`, every command
+ *  admitted before the last tick, and a restore boundary strictly inside the log. */
+bool CheckLog(const FToyCase& Case, FString& Error)
+{
+    for (int32 I = 1; I < Case.Commands.Num(); ++I)
+        if (Case.Commands[I - 1].admit_after > Case.Commands[I].admit_after) return (Error = TEXT("the log is not ordered by admit_after")), false;
+    if (Case.Commands.Num() > 0 && Case.Commands.Last().admit_after >= uint64(Case.Ticks))
+        return (Error = TEXT("a command is admitted after the last tick")), false;
+    if (Case.RestoreAfter.IsSet() && (Case.RestoreAfter.GetValue() == 0 || Case.RestoreAfter.GetValue() >= Case.Ticks))
+        return (Error = TEXT("restore boundary outside the log")), false;
     return true;
 }
 
@@ -228,6 +412,7 @@ bool RunSegment(FUCSimSession& Session, TConstArrayView<UcCorpusCommand> Command
 
 bool ReplayToy(const FToyCase& Case, TArray<UcCorpusTick>& Rows, FString& Error)
 {
+    if (!CheckLog(Case, Error)) return false;
     uint32 Code = 0;
     TUniquePtr<FUCSimSession> First = FUCSimSession::Create(CaseConfig(Case), Code);
     if (!First)
@@ -235,13 +420,8 @@ bool ReplayToy(const FToyCase& Case, TArray<UcCorpusTick>& Rows, FString& Error)
         Error = FString::Printf(TEXT("uc_create returned %s"), UCSim::CodeName(Code));
         return false;
     }
-    if (Case.RestoreAfter <= 0) return RunSegment(*First, Case.Commands, Case.Ticks, Rows, Error);
-    const uint32 Split = uint32(Case.RestoreAfter);
-    if (Split >= Case.Ticks)
-    {
-        Error = TEXT("restore boundary outside the log");
-        return false;
-    }
+    if (!Case.RestoreAfter.IsSet()) return RunSegment(*First, Case.Commands, Case.Ticks, Rows, Error);
+    const uint32 Split = Case.RestoreAfter.GetValue();
     // Commands submitted before the boundary run in the first session; those still pending travel in the checkpoint.
     int32 At = 0;
     while (At < Case.Commands.Num() && Case.Commands[At].admit_after < Split) ++At;
@@ -543,22 +723,26 @@ FString DefaultDir() { return UCSim::LibraryDir() / TEXT("ucsim-corpus"); }
 
 bool ConfigOfCase(const FString& CaseJson, UcConfig& Out, FString& Error)
 {
-    TSharedPtr<FJsonObject> O;
-    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(CaseJson), O) || !O) return (Error = TEXT("a case is a JSON object")), false;
     FToyCase Case;
-    if (!ParseCase(O, Case, Error)) return false;
+    if (!FCaseReader(CaseJson).One(Case, Error)) return false;
     Out = CaseConfig(Case);
     return true;
 }
 
+bool ReplayCaseJson(const FString& CaseJson, FString& Error)
+{
+    FToyCase Case;
+    TArray<UcCorpusTick> Rows;
+    return FCaseReader(CaseJson).One(Case, Error) && ReplayToy(Case, Rows, Error);
+}
+
 bool WorldToyConfig(const FString& Dir, UcConfig& Out, FString& Error)
 {
-    TSharedPtr<FJsonValue> Cases;
-    if (!Load(Dir / TEXT("log.json"), Cases, Error)) return false;
-    for (const TSharedPtr<FJsonValue>& V : Cases->AsArray())
+    FString Text;
+    TArray<FToyCase> Cases;
+    if (!LoadText(Dir / TEXT("log.json"), Text, Error) || !FCaseReader(Text).All(Cases, Error)) return false;
+    for (const FToyCase& Case : Cases)
     {
-        FToyCase Case;
-        if (!ParseCase(V->AsObject(), Case, Error)) return false;
         if (Case.bPack)
         {
             Out = CaseConfig(Case);
@@ -583,10 +767,14 @@ FUCSimCorpusResult Run(const FString& Dir)
     }
     const UcConfig Toy = Api->toy_config;
     Out.Lines.Add(FString::Printf(TEXT("rules=%u rules_digest=%s pack_digest=%s"), Toy.rules_version, *UCSim::Hex(Toy.rules_digest), *UCSim::Hex(Toy.pack_digest)));
-    TSharedPtr<FJsonValue> Cases, Expected, Perturbed, Arbitration, ArbitrationExpected;
-    FString Error;
-    if (!Load(Dir / TEXT("log.json"), Cases, Error) || !Load(Dir / TEXT("expected.json"), Expected, Error) ||
-        !Load(Dir / TEXT("perturbed.json"), Perturbed, Error) || !Load(Dir / TEXT("arbitration.json"), Arbitration, Error) ||
+    // The logs as the Rust runner reads them (FCaseReader); the goldens and the arbitration traces as JSON values.
+    TSharedPtr<FJsonValue> Expected, Arbitration, ArbitrationExpected;
+    FString Error, LogText, PerturbedText;
+    TArray<FToyCase> Cases;
+    FToyCase Perturbed;
+    if (!LoadText(Dir / TEXT("log.json"), LogText, Error) || !FCaseReader(LogText).All(Cases, Error) ||
+        !LoadText(Dir / TEXT("perturbed.json"), PerturbedText, Error) || !FCaseReader(PerturbedText).One(Perturbed, Error) ||
+        !Load(Dir / TEXT("expected.json"), Expected, Error) || !Load(Dir / TEXT("arbitration.json"), Arbitration, Error) ||
         !Load(Dir / TEXT("arbitration-expected.json"), ArbitrationExpected, Error))
     {
         Out.Errors.Add(Error);
@@ -594,9 +782,7 @@ FUCSimCorpusResult Run(const FString& Dir)
     }
     const FObj Golden = Expected->AsObject();
     TSet<FString> Played;
-    auto Toy1 = [&](const FObj& CaseObj, FString& OutError, TArray<FString>* Lines) -> bool {
-        FToyCase Case;
-        if (!ParseCase(CaseObj, Case, OutError)) return false;
+    auto Toy1 = [&](const FToyCase& Case, FString& OutError, TArray<FString>* Lines) -> bool {
         const FArr* Rows = nullptr;
         if (!Golden->TryGetArrayField(Case.Name, Rows)) return (OutError = FString::Printf(TEXT("case=%s missing witnesses"), *Case.Name)), false;
         const TArray<FToyTick> G = ParseExpected(*Rows);
@@ -615,12 +801,12 @@ FUCSimCorpusResult Run(const FString& Dir)
         }
         return true;
     };
-    for (const TSharedPtr<FJsonValue>& V : Cases->AsArray())
-        if (FString E; !Toy1(V->AsObject(), E, &Out.Lines)) Out.Errors.Add(E);
+    for (const FToyCase& Case : Cases)
+        if (FString E; !Toy1(Case, E, &Out.Lines)) Out.Errors.Add(E);
     for (const auto& [Name, Value] : Golden->Values)
         if (!Played.Contains(FString(Name))) Out.Errors.Add(FString::Printf(TEXT("unplayed case %s"), *FString(Name)));
     // The negative control must diverge (uc-bot --perturbed exits 1 naming tick 2).
-    if (FString E; Toy1(Perturbed->AsObject(), E, nullptr)) Out.Errors.Add(TEXT("perturbed case was not detected"));
+    if (FString E; Toy1(Perturbed, E, nullptr)) Out.Errors.Add(TEXT("perturbed case was not detected"));
     else Out.Perturbed = E;
     const FObj ArbitrationGolden = ArbitrationExpected->AsObject();
     TSet<FString> PlayedTraces;

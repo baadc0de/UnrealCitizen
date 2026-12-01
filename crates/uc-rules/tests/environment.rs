@@ -50,9 +50,10 @@ fn the_pad_returns_after_one_rotation() {
     let z = |q: Quat| q.matrix().0.map(|row| row[2]);
     for t in [0, 1, 60, 133_920, 300_000, 535_679] {
         let q = w.content_orientation(HURSTON, t).unwrap();
-        for (a, b) in z(q).iter().zip(z(q_epoch)) {
-            assert!((a - b).abs() <= 2, "tick {t}: {:?} vs {:?}", z(q), z(q_epoch));
-        }
+        // One norm (code review r11): q(t) is within 2⁻²⁸ rad of R_epoch R_z(−θ), whose +Z column is q_epoch's (§2.4):
+        // 2⁻²⁸ · 2³⁰ = 4 units, and each matrix's quantisation √3/2 on the column.
+        let d = z(q).iter().zip(z(q_epoch)).map(|(a, b)| ((a - b) as f64).powi(2)).sum::<f64>().sqrt();
+        assert!(d <= 4.0 + 3f64.sqrt(), "tick {t}: {:?} vs {:?}: {d}", z(q), z(q_epoch));
     }
     assert_ne!(w.content_orientation(HURSTON, 1), Some(q_epoch));
     acceptance::pad_returns(&turned, HANGAR, HURSTON, STAR, pad, q);
@@ -650,16 +651,18 @@ fn the_air_is_carried_down_into_moving_frames() {
     // −(ω × r) in the carrier's axes: ω = 10 deg/s about Z, r = 20 m along X: (0, −3.4907 m/s, 0).
     let wind = s.env(8).wind;
     let want = -(10f64.to_radians() * 20.0 * 1e6 * 60.0);
-    assert!(wind[0].abs() <= 2 && (wind[1] as f64 - want).abs() <= 4.0 && wind[2] == 0, "{wind:?} vs {want}");
+    // One norm (code review r11): the carried Ω × r's rounding.
+    let err = ((wind[0] as f64).powi(2) + (wind[1] as f64 - want).powi(2) + (wind[2] as f64).powi(2)).sqrt();
+    assert!(err <= 4.0, "{wind:?} vs (0, {want}, 0): {err}");
     // The same motion on either side of a frame change: the air-relative velocity agrees within the carry bound.
     let before = s.env(2).wind.map(|w| -w); // the Golem at rest in the C2: u_air = 0 − wind, in the C2's axes
     let q = s.e(1).orientation;
     s.now(Op::Reframe(s.fence(2), HURSTON));
     let after = s.e(2).vel; // in Hurston's frame, where the air is at rest: u_air = vel
     let rotated = q.matrix().rotate(before.map(i128::from));
-    for i in 0..3 {
-        assert!((rotated[i] - i128::from(after[i])).abs() <= 3, "{rotated:?} vs {after:?}");
-    }
+    // One norm (code review r11): two rotations' rounding (√3/2 each) and the carry's.
+    let err = (0..3).map(|i| ((rotated[i] - i128::from(after[i])) as f64).powi(2)).sum::<f64>().sqrt();
+    assert!(err <= 3.0, "{rotated:?} vs {after:?}: {err}");
     assert_eq!(s.env(2).wind, [0; 3]);
 }
 

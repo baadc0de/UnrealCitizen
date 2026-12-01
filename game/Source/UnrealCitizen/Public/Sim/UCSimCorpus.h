@@ -33,4 +33,7 @@ UNREALCITIZEN_API bool WorldToyConfig(const FString& Dir, UcConfig& Out, FString
 /** One corpus case (a JSON object of the log) read as the corpus run reads it: its session config, or the case's parse
  *  error. `pack` absent or null is the toy; any other `pack` must be a 64-hex-digit digest (code review r6). */
 UNREALCITIZEN_API bool ConfigOfCase(const FString& CaseJson, UcConfig& Out, FString& Error);
+/** One corpus case read and replayed as the corpus run does (code review r11): false with the reason when the reader,
+ *  the log's checks or the replay refuse it. `case-parsing.json` lists inputs with the Rust runner's verdicts. */
+UNREALCITIZEN_API bool ReplayCaseJson(const FString& CaseJson, FString& Error);
 } // namespace UCSimCorpus

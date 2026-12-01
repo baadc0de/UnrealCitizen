@@ -164,21 +164,31 @@ pub fn pad_returns(c: &Arc<Content>, pad_frame: u32, body: u32, star: u32, pos: 
     let rz = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]; // −90° about +Z
     let turn = mul(mul(e, rz), transpose(e));
     let centre = b.translation();
-    let d0: [f64; 3] = std::array::from_fn(|i| (zero.0[i] - centre[i]) as f64);
-    let want = apply(turn, d0);
-    let norm = d0.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let bound = 4.0 * (3.0 * 2f64.powi(-31) * norm + 1.0) + 1e-15 * norm;
-    for i in 0..3 {
-        let got = (quarter.0[i] - centre[i]) as f64;
-        assert!((got - want[i]).abs() <= bound, "position [{i}]: {got} vs {}", want[i]);
+    let (d0, d1): (Exact, Exact) =
+        (std::array::from_fn(|i| zero.0[i] - centre[i]), std::array::from_fn(|i| quarter.0[i] - centre[i]));
+    if b.orientation == Quat::IDENTITY {
+        // Code review r11: with an identity epoch the quarter turn's quaternion has equal z and w words, so its
+        // quantised matrix is the exact signed permutation and the centre-relative offset turns exactly: (y, −x, z).
+        assert_eq!(d1, [d0[1], -d0[0], d0[2]], "an exact quarter turn");
+    } else {
+        // A tilted epoch: the Euclidean error against the analytic quarter turn of the tick-0 offset. Both positions
+        // carry the same body-frame offset d through the body link: at tick 0 through q_epoch's quantised matrix (F3 §6,
+        // 3 · 2⁻³¹ |d| + √3/2), at the quarter through q(P/4)'s (the same, plus its 2⁻²⁸ rad from the analytic spin,
+        // §2.4): 14 · 2⁻³¹ |d| + √3, and binary64's own error.
+        let want = apply(turn, d0.map(|v| v as f64));
+        let norm = d0.iter().map(|&v| (v as f64).powi(2)).sum::<f64>().sqrt();
+        let err = (0..3).map(|i| (d1[i] as f64 - want[i]).powi(2)).sum::<f64>().sqrt();
+        let bound = 14.0 * 2f64.powi(-31) * norm + 3f64.sqrt() + 1e-15 * norm;
+        assert!(err <= bound, "position: |{d1:?} − {want:?}| = {err} > {bound}");
     }
     let (m0, mq) = (rot(zero.1), rot(quarter.1));
     let m_want = mul(turn, m0);
-    for i in 0..3 {
-        for j in 0..3 {
-            assert!((mq[i][j] - m_want[i][j]).abs() <= 1e-7, "orientation [{i}][{j}]: {} vs {}", mq[i][j], m_want[i][j]);
-        }
-    }
+    // The rotation angle between the two (code review r11: one angle, not each matrix entry): from the Frobenius norm,
+    // ‖Ra − Rb‖_F = 2√2 sin(φ/2). The poses differ by the last link's composition at each label (row 8, 2⁻²⁹ rad each)
+    // and q(P/4)'s 2⁻²⁸ rad from the analytic quarter turn (§2.4): 2⁻²⁷ rad.
+    let f = (0..3).flat_map(|i| (0..3).map(move |j| (i, j))).map(|(i, j)| (mq[i][j] - m_want[i][j]).powi(2)).sum::<f64>().sqrt();
+    let angle = 2.0 * (f / (2.0 * 2f64.sqrt())).asin();
+    assert!(angle <= 2f64.powi(-27) + 1e-12, "orientation: {angle} rad");
     zero
 }
 
@@ -270,16 +280,17 @@ pub fn above(centre_um: [i64; 3], height_mm: i64) -> [i64; 3] {
 }
 
 /// The sample at a point above an off-axis pivot is the full body gravity pointing at the centre: every component
-/// nonzero, the magnitude `|g₀|` within the direction's rounding (one µm/s² per component), anti-parallel to `pos_mm`.
+/// nonzero, the magnitude `|g₀|` within the direction's rounding (√3 µm/s² in norm), anti-parallel to `pos_mm`.
 pub fn assert_radial(g: [i64; 3], pos_mm: [i64; 3], g0: i64) {
     assert!(g.iter().all(|&c| c != 0), "three components: {g:?}");
     let n = g.iter().map(|&c| (c as f64).powi(2)).sum::<f64>().sqrt();
     assert!((n - g0.unsigned_abs() as f64).abs() <= 2.0, "|g| {n} vs {g0}");
     let p = pos_mm.map(|v| v as f64);
     let pn = p.iter().map(|v| v * v).sum::<f64>().sqrt();
-    for i in 0..3 {
-        assert!((g[i] as f64 + n * p[i] / pn).abs() <= 2.0, "radial [{i}]: {g:?} at {pos_mm:?}");
-    }
+    // The Euclidean distance from the anti-parallel vector of the same length (code review r11: one norm, not each
+    // component): the direction's rounding, at most |g| ÷ ρ + ½ per component (§3.2), so below √3 here.
+    let err = (0..3).map(|i| (g[i] as f64 + n * p[i] / pn).powi(2)).sum::<f64>().sqrt();
+    assert!(err <= 3f64.sqrt(), "radial: {g:?} at {pos_mm:?}: {err}");
 }
 
 /// The level orientation at a body-frame point: the shortest rotation of body +Z onto the local radial (up), as
