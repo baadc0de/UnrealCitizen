@@ -39,6 +39,12 @@ pub struct World<M: FlightModel = Reference> {
     exec: Executor<Rules<M>>,
     registry: Registry,
     content: Arc<Content>,
+    /// The spinning bodies' links by state label, the latest two (WP-F5 row F5-6: each body's spin is evaluated once
+    /// per tick and shared by stage 1's commands, stage 2's samples, stage 6's crossings and the publication). Derived
+    /// from content and the label alone, so never part of the state.
+    spin_cache: std::sync::Mutex<Vec<(u64, Arc<Spins>)>>,
+    /// How many body-label spin evaluations this world has made (a diagnostic for F5-6).
+    spin_evaluations: std::sync::atomic::AtomicU64,
 }
 
 /// An entity's motion in some frame, during a reframe.
@@ -168,6 +174,26 @@ impl Link {
         }
     }
 
+    /// A point and its linear velocity alone, parent to child (WP-F5 §4.4, row F5-12): exactly [`Link::down`]'s position
+    /// and velocity, with its rate and product checks, but no orientation or angular rate is carried (code review r3:
+    /// a carried rate could leave its bound through spinning links whose terms are all zero).
+    fn down_point(&self, pos: Exact, vel: [i128; 3]) -> Option<(Exact, [i128; 3])> {
+        match *self {
+            Link::Static(t) => Some((position::sub(pos, t)?, vel)),
+            Link::Rigid { t, m: r, .. } => {
+                let d: [i128; 3] = std::array::from_fn(|i| pos[i] - t[i]);
+                Some((r.rotate_t(d), r.rotate_t(vel)))
+            }
+            Link::Ship { .. } | Link::Spin { .. } => {
+                let (r, _, v, omega, _) = self.rotating()??;
+                let d = position::sub(pos, self.origin())?;
+                let cross = Self::cross(omega, d)?;
+                let rel: [i128; 3] = std::array::from_fn(|i| vel[i] - i128::from(v[i]) - cross[i]);
+                Some((r.rotate_t(d), r.rotate_t(rel)))
+            }
+        }
+    }
+
     /// Parent to child, the inverse through the transposed matrix: `r = Rᵀ(r' − p)`,
     /// `u = Rᵀ(u' − v − Ω × (r' − p))`, `Q = Q_s⁻¹ Q'`, `ω = ω' − Q⁻¹ ω_s`.
     fn down(&self, m: Motion) -> Option<Motion> {
@@ -272,6 +298,8 @@ impl<M: FlightModel> World<M> {
         }
         let next_frame = frames.keys().next_back().map_or(1, |&id| id.saturating_add(1));
         Ok(Self {
+            spin_cache: Default::default(),
+            spin_evaluations: Default::default(),
             exec: Executor::new(rules, seed),
             registry: Registry {
                 mint: 1,
@@ -529,9 +557,29 @@ impl<M: FlightModel> World<M> {
         Some(out)
     }
 
-    /// The spinning bodies' links for the state labelled `tick` (WP-F5 §2.1, §2.4): each body's orientation computed
-    /// once.
-    pub(crate) fn spins(&self, tick: u64) -> Spins {
+    /// The spinning bodies' links for the state labelled `tick` (WP-F5 §2.1, §2.4, row F5-6): computed once per label
+    /// and kept for the two latest labels, so a tick's commands, samples, crossings and publication share them.
+    pub(crate) fn spins(&self, tick: u64) -> Arc<Spins> {
+        let mut cache = self.spin_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, s)) = cache.iter().find(|(t, _)| *t == tick) {
+            return s.clone();
+        }
+        let s = Arc::new(self.evaluate_spins(tick));
+        let n = s.frames.len() as u64;
+        self.spin_evaluations.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        if cache.len() == 2 {
+            cache.remove(0);
+        }
+        cache.push((tick, s.clone()));
+        s
+    }
+
+    /// How many times a spinning body's orientation has been evaluated (one per body per new state label).
+    pub fn spin_evaluations(&self) -> u64 {
+        self.spin_evaluations.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn evaluate_spins(&self, tick: u64) -> Spins {
         let frames = self
             .content
             .spinning()
@@ -552,8 +600,8 @@ impl<M: FlightModel> World<M> {
     pub fn content_orientation(&self, frame: u32, tick: u64) -> Option<Quat> {
         let f = self.content.frame(frame)?;
         Some(match f.body {
-            Some(b) => b.orientation(f.orientation, tick),
-            None => f.orientation,
+            Some(b) if b.period_ms != 0 => self.spins(tick).frames[&frame].0,
+            _ => f.orientation,
         })
     }
 
@@ -693,10 +741,17 @@ impl<M: FlightModel> World<M> {
         if rule.atmosphere.is_none() || rule.beyond_atmosphere(p) {
             return;
         }
-        let still = Motion { pos: p, vel: [0; 3], q: Quat::IDENTITY, w: [0; 3] };
-        let Some(air) = self.carry(still, body_frame, e.frame, spins) else { return };
+        // The air at rest at that point, carried down link by link to the entity's frame: the position stays admitted
+        // and the velocity within 2⁶⁶ between links, as in a reframe.
+        let (mut at, mut air) = (p, [0i128; 3]);
+        for &f in chain[..depth].iter().rev() {
+            match self.link(f, spins).and_then(|l| l.down_point(at, air)) {
+                Some((q, v)) if position::in_range(q) && v.iter().all(|c| c.abs() <= VEL_WIDE) => (at, air) = (q, v),
+                _ => return,
+            }
+        }
         let mut wind = [0i64; 3];
-        for (out, v) in wind.iter_mut().zip(air.vel) {
+        for (out, v) in wind.iter_mut().zip(air) {
             match i64::try_from(v) {
                 Ok(v) => *out = v,
                 Err(_) => return,
@@ -1050,6 +1105,8 @@ impl<M: FlightModel> World<M> {
             exec: fresh.exec,
             registry,
             content,
+            spin_cache: Default::default(),
+            spin_evaluations: Default::default(),
         };
         for (&id, frame) in &world.registry.frames {
             // Root and content frames are exactly the content's; nothing else may claim those kinds.

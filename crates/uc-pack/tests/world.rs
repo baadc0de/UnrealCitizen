@@ -326,9 +326,12 @@ fn schema_2_fields_admit_only_their_models() {
     // Each new model with two raw values.
     assert_eq!(ok(Field::AtmosphereHeight, d("80"), Model::Kilometres).unwrap().si, 80_000_000_000);
     assert_eq!(ok(Field::AtmosphereHeight, d("0.0000005"), Model::Kilometres).unwrap().si, 500);
-    assert_eq!(ok(Field::AtmosphereHeight, f(80.0), Model::Kilometres).unwrap().si, 80_000_000_000);
+    // §4.3's raw encodings (review r3): the height is ALE text (a decimal), the temperature and t DataCore floats.
+    assert!(ok(Field::AtmosphereHeight, f(80.0), Model::Kilometres).is_err(), "an F32 height");
     assert_eq!(ok(Field::BaseTemperature, f(323.15), Model::Kelvin).unwrap().si, 323_150);
-    assert_eq!(ok(Field::BaseTemperature, d("1.0005"), Model::Kelvin).unwrap().si, 1_001);
+    assert_eq!(ok(Field::BaseTemperature, f(2.5), Model::Kelvin).unwrap().si, 2_500);
+    assert!(ok(Field::BaseTemperature, d("323.15"), Model::Kelvin).is_err(), "a decimal temperature");
+    assert!(ok(Field::PressureLinearFalloff, d("0"), Model::Fraction).is_err(), "a decimal t");
     assert_eq!(ok(Field::PressureLinearFalloff, f(0.0), Model::Fraction).unwrap().si, 0);
     assert_eq!(ok(Field::PressureLinearFalloff, f(0.25), Model::Fraction).unwrap().si, 250_000);
     // A wrong model.
@@ -351,4 +354,54 @@ fn schema_2_fields_admit_only_their_models() {
     let mut w = world();
     w.bodies[0].pressure_linear_falloff.as_mut().unwrap().note = 9;
     refused(w, "a note out of range");
+}
+
+#[test]
+fn a_large_numerator_at_a_large_scale_keeps_its_micrometre() {
+    // Astra r3: with the Kilometres factor (10⁹), 10¹⁸ × 10⁻²⁷ km is exactly 1 µm. A shortcut on the scale alone
+    // returned 0; both spellings convert to 1 µm and are admitted.
+    let long = Raw::Decimal { digits: 1_000_000_000_000_000_000, scale: 27 };
+    let short = Raw::parse_decimal("1e-9").unwrap();
+    assert_eq!(short, Raw::Decimal { digits: 1, scale: 9 });
+    for raw in [long, short] {
+        assert_eq!(raw.scaled(1_000_000_000), Some(1), "{raw:?}");
+        let v = Interpreted::new(Field::AtmosphereHeight, raw, Model::Kilometres, Provenance::Sourced, 0).unwrap();
+        assert_eq!(v.si, 1);
+    }
+    // Half away at the large scales: 5 × 10¹⁷ × 10⁻²⁷ km is half a µm (1), just below it 0; −1 for the negative.
+    assert_eq!(Raw::Decimal { digits: 500_000_000_000_000_000, scale: 27 }.scaled(1_000_000_000), Some(1));
+    assert_eq!(Raw::Decimal { digits: 499_999_999_999_999_999, scale: 27 }.scaled(1_000_000_000), Some(0));
+    assert_eq!(Raw::Decimal { digits: -500_000_000_000_000_000, scale: 27 }.scaled(1_000_000_000), Some(-1));
+    // At scale 28 with the largest digits and factor, still exact; from scale 39 every product is below one half.
+    assert_eq!(Raw::Decimal { digits: i64::MAX, scale: 28 }.scaled(1_000_000_000), Some(1));
+    assert_eq!(Raw::Decimal { digits: i64::MAX, scale: 38 }.scaled(i64::MAX), Some(1));
+    assert_eq!(Raw::Decimal { digits: i64::MAX, scale: 39 }.scaled(i64::MAX), Some(0));
+}
+
+#[test]
+fn the_schema_2_raw_encodings_are_refused_at_decode_even_for_an_airless_body() {
+    // An airless body (pressure raw 0), whose rules never read the temperature or t, still must carry §4.3's
+    // encodings: a decimal height and f32 temperature and t (review r3).
+    let airless = |w: &mut World| {
+        let p = &mut w.bodies[0].surface_pressure;
+        p.raw = Some(Raw::F32 { bits: 0 });
+        p.si = 0;
+    };
+    let mut w = world();
+    airless(&mut w);
+    assert!(bundle(w).encode().is_ok());
+    let mut w = world();
+    airless(&mut w);
+    let h = w.bodies[0].atmosphere_height.as_mut().unwrap();
+    h.raw = Some(Raw::F32 { bits: 80f32.to_bits() });
+    refused(w, "an f32 height on an airless body");
+    let mut w = world();
+    airless(&mut w);
+    let t = w.bodies[0].base_temperature.as_mut().unwrap();
+    (t.raw, t.si) = (Some(Raw::Decimal { digits: 32_315, scale: 2 }), 323_150);
+    refused(w, "a decimal temperature on an airless body");
+    let mut w = world();
+    airless(&mut w);
+    w.bodies[0].pressure_linear_falloff.as_mut().unwrap().raw = Some(Raw::Decimal { digits: 0, scale: 0 });
+    refused(w, "a decimal t on an airless body");
 }

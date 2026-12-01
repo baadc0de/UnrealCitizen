@@ -195,11 +195,15 @@ impl BodyRule {
     }
 
     /// `D_b = 3,600 (r + h) + ⌈ε⌉ + 2⁶⁴` s-units (§2.4): the max-norm bound of an exit's offset, an admission quantity
-    /// only. `ε` is F4's one-way reframe bound at the band's edge, `3 · 2⁻³¹ · 3,600 (r + h) + √3/2`, rounded up
-    /// (declared: `⌈3 · 3,600 (r + h) ÷ 2³¹⌉ + 1`).
+    /// only. `ε = 3 · 2⁻³¹ · 3,600 (r + h) + √3/2` is F4's one-way reframe bound at the band's edge, and `⌈ε⌉` is the
+    /// ceiling of that whole expression, decided exactly (code review r3): with `a = 3 · 3,600 (r + h) = q · 2³¹ + m`,
+    /// `ε` lies in `(q, q + 2)`, and it is at most `q + 1` exactly when `m ÷ 2³¹ + √3/2 ≤ 1`, that is when
+    /// `(2³¹ − m)² ≥ 3 · 2⁶⁰` (equality cannot occur: √3 is irrational).
     pub fn exit_offset_bound(grid_radius_um: i64) -> u128 {
         let edge = 3_600u128 * (grid_radius_um as u128 + EXIT_MARGIN_UM as u128);
-        let eps = (3 * edge).div_ceil(1 << 31) + 1;
+        let a = 3 * edge;
+        let (q, m) = (a >> 31, a & ((1 << 31) - 1));
+        let eps = if ((1u128 << 31) - m).pow(2) >= 3 << 60 { q + 1 } else { q + 2 };
         edge + eps + (1u128 << 64)
     }
 

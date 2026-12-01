@@ -477,3 +477,85 @@ fn refused_steps_replay_equally_from_every_boundary() {
         4,
     );
 }
+
+/// The subject's frame, membership epoch, own-frame epoch (a ship's) and the world's state hash after each tick.
+type Mark = (u32, u64, u64, [u8; 32]);
+fn mark<M: FlightModel>(s: &Sim<M>, id: u64) -> Mark {
+    let e = s.e(id);
+    let own = e.ship.as_ref().map_or(0, |p| s.w.registry().frames[&p.frame].epoch);
+    (e.frame, e.membership, own, s.w.state_hash())
+}
+/// Run `setup`, then `ticks` ticks of `script`; restored at every boundary, the rest gives the same marks for `subject`.
+fn replays_across<M: FlightModel>(
+    c: Arc<Content>,
+    setup: impl Fn(&mut Sim<M>),
+    script: impl Fn(&Sim<M>, u64) -> Vec<Op>,
+    ticks: u64,
+    subject: u64,
+) -> Vec<Mark> {
+    let mut s = Sim::<M>::on(c.clone());
+    setup(&mut s);
+    let (mut encodings, mut marks) = (vec![s.w.encode()], vec![]);
+    for t in 1..=ticks {
+        let ops = script(&s, t);
+        s.step(&ops);
+        encodings.push(s.w.encode());
+        marks.push(mark(&s, subject));
+    }
+    for b in 0..ticks {
+        let mut r = Sim::<M>::on(c.clone());
+        r.w = World::restore(c.clone(), r.w.seed(), &encodings[b as usize]).unwrap();
+        r.tick = b;
+        for t in b + 1..=ticks {
+            let ops = script(&r, t);
+            r.step(&ops);
+            assert_eq!(mark(&r, subject), marks[t as usize - 1], "restored at {b}, tick {t}");
+        }
+    }
+    marks
+}
+
+#[test]
+fn refusals_by_depth_epoch_and_rate_replay_from_every_boundary() {
+    let at = [12_850_457_093_000 + 1_500_000_000, 0, 0];
+    // The depth limit: denied at ticks 1 and 2, entered at 3 after the chain shrinks.
+    let marks = replays_across::<Reference>(
+        content(&route()),
+        |s| {
+            let mut frame = STAR;
+            for id in 1..=14u64 {
+                s.now(ship(id, frame, if id == 1 { at } else { [0; 3] }, [0; 4]));
+                frame = s.e(id).ship.as_ref().unwrap().frame;
+            }
+        },
+        |s, t| if t == 3 { vec![Op::Destroy(s.fence(14))] } else { vec![] },
+        4,
+        1,
+    );
+    assert_eq!(marks.iter().map(|m| (m.0, m.1, m.2)).collect::<Vec<_>>(), [(STAR, 1, 1), (STAR, 1, 1), (HURSTON, 2, 2), (HURSTON, 2, 2)]);
+    // An exhausted own-frame epoch: refused every tick, neither epoch moves.
+    let marks = replays_across::<Reference>(
+        content(&route()),
+        |s| {
+            s.now(ship(1, STAR, at, [0; 4]));
+            let own = s.e(1).ship.as_ref().unwrap().frame;
+            s.edit(|d| d.registry.frames.get_mut(&own).unwrap().epoch = u64::MAX);
+        },
+        |_, _| vec![],
+        3,
+        1,
+    );
+    assert!(marks.iter().all(|m| (m.0, m.1, m.2) == (STAR, 1, u64::MAX)));
+    // The final angular rate alone: refused every tick under a rate-keeping model.
+    let marks = replays_across::<Coast>(
+        content(&route()),
+        |s| {
+            s.now(ship(1, STAR, at, [0; 4]));
+            s.edit(|d| d.entities.get_mut(&PersistId(1)).unwrap().angular = [0, 0, ANGULAR_MAX - 2_419_355 + 1]);
+        },
+        |_, _| vec![],
+        3,
+        1,
+    );
+    assert!(marks.iter().all(|m| (m.0, m.1, m.2) == (STAR, 1, 1)));
+}

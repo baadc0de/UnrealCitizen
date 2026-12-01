@@ -268,6 +268,30 @@ bool FUCSimSpinPublicationTest::RunTest(const FString&)
     return true;
 }
 
+/** WP-F5 code review r3: a frame's u64 epoch reaches the /sim snapshot as decimal text, so adjacent epochs above 2^53
+ *  (which a double merges) stay distinct. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimFramesJsonTest, "UnrealCitizen.Sim.FramesJson", Flags)
+bool FUCSimFramesJsonTest::RunTest(const FString&)
+{
+    TArray<UcFrame> Frames;
+    for (const uint64 Epoch : {uint64(1) << 53, (uint64(1) << 53) + 1, ~uint64(0)})
+    {
+        UcFrame& F = Frames.AddZeroed_GetRef();
+        F.frame = 7;
+        F.parent = 3;
+        F.epoch = Epoch;
+        F.orientation[3] = 1 << 30;
+    }
+    const TArray<TSharedPtr<FJsonValue>> J = UCSim::FramesJson(Frames);
+    auto Epoch = [&](int32 I) { return J[I]->AsObject()->GetStringField(TEXT("epoch")); };
+    TestEqual(TEXT("2^53"), Epoch(0), FString(TEXT("9007199254740992")));
+    TestEqual(TEXT("2^53 + 1"), Epoch(1), FString(TEXT("9007199254740993")));
+    TestEqual(TEXT("u64::MAX"), Epoch(2), FString(TEXT("18446744073709551615")));
+    TestNotEqual(TEXT("adjacent epochs stay distinct"), Epoch(0), Epoch(1));
+    TestEqual(TEXT("frame id"), int32(J[0]->AsObject()->GetNumberField(TEXT("frame"))), 7);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimIdTest, "UnrealCitizen.Sim.Ids", Flags)
 bool FUCSimIdTest::RunTest(const FString&)
 {

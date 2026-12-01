@@ -113,7 +113,7 @@ fn the_rate_is_rounded_once_from_the_epochs_z_column() {
 
 // ---- The body law (§3.2, rows F5-1 to F5-3) ----
 
-/// The exact magnitude at radius `r` µm (a rational), as `num / den`, and its value.
+/// The continuous law's magnitude at radius `r` µm, in binary64 (the accuracy budget's reference, not the lattice's).
 fn oracle(b: &BodyRule, r_num: i128, r_den: i128) -> f64 {
     let g0 = b.surface_gravity_um_s2 as f64;
     let r = r_num as f64 / r_den as f64;
@@ -128,7 +128,7 @@ fn oracle(b: &BodyRule, r_num: i128, r_den: i128) -> f64 {
 }
 
 #[test]
-fn the_law_matches_an_exact_oracle_at_its_edges() {
+fn the_law_tracks_the_continuous_law_within_its_budget() {
     let b = hurston();
     let budget = |b: &BodyRule| {
         (b.surface_gravity_um_s2.unsigned_abs() as f64) * (1.0 + 2.0 / 3_600.0) / ((b.r_out_um - b.r1_um) as f64) + 1.0
@@ -282,4 +282,97 @@ fn the_sample_codec_round_trips() {
     bad[24] = 2;
     assert!(Environment::decode(&bad).is_err());
     assert!(Environment::decode(&bytes[1..]).is_err());
+}
+
+#[test]
+fn the_exit_bound_takes_the_ceiling_of_the_whole_error() {
+    // Astra r3: a 2,385,094,050 µm grid, an 80,000 ms period and q_epoch (0, 57798189, 0, 1072185093). ε = 3 · 2⁻³¹ ·
+    // 3,600 (r + h) + √3/2 has ceiling 12,001 (not ⌈3 · 3,600 (r + h) ÷ 2³¹⌉ + 1 = 12,002), which leaves the product
+    // 231,564,669 below 2⁹²: admitted.
+    let r = 2_385_094_050;
+    let edge = 3_600u128 * (r as u128 + EXIT_MARGIN_UM as u128);
+    let d_b = BodyRule::exit_offset_bound(r);
+    assert_eq!(d_b - edge - (1 << 64), 12_001);
+    let omega = BodyRule::omega_of(Quat([0, 57_798_189, 0, 1_072_185_093]), 80_000).unwrap();
+    assert_eq!(max_abs(omega.map(i128::from)), 268_435_331);
+    assert_eq!(LINK_PRODUCT_MAX - 268_435_331 * d_b, 231_564_669);
+    assert!(link_product_admitted(268_435_331, d_b));
+    // The ceiling against an exact check: n − 1 < ε ≤ n, with ε's irrational √3/2 compared in squares.
+    for r in [1, 1_000, 2_000 * KM, r, BODY_GRID_MAX_UM] {
+        let a = 3 * 3_600u128 * (r as u128 + EXIT_MARGIN_UM as u128); // ε = a ÷ 2³¹ + √3/2
+        let n = BodyRule::exit_offset_bound(r) - 3_600 * (r as u128 + EXIT_MARGIN_UM as u128) - (1 << 64);
+        // n ≥ ε  ⇔  n · 2³¹ − a ≥ √3 · 2³⁰  ⇔  (n · 2³¹ − a)² ≥ 3 · 2⁶⁰ (left side positive)
+        let above = |n: u128| n << 31 > a && ((n << 31) - a).pow(2) >= 3 << 60;
+        assert!(above(n) && !above(n - 1), "r {r}: ⌈ε⌉ = {n}");
+    }
+}
+
+/// ⌊√n⌋ by bisection, independent of `u128::isqrt`.
+fn floor_sqrt(n: u128) -> u128 {
+    let (mut lo, mut hi) = (0u128, 1u128 << 64);
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if mid * mid <= n { lo = mid } else { hi = mid }
+    }
+    lo
+}
+/// `a ÷ b` rounded half away from zero (`b > 0`), by comparing the remainder with its complement.
+fn round_div(a: i128, b: i128) -> i128 {
+    let (q, r) = (a.unsigned_abs() / b as u128, a.unsigned_abs() % b as u128);
+    let m = (if r >= b as u128 - r { q + 1 } else { q }) as i128;
+    if a < 0 { -m } else { m }
+}
+/// §3.2's integer form, written out again from the brief: the region from the exact `S`, `ρ = ⌊√S⌋`, the radius
+/// rounded once, the clamped falloff and each component, all half away from zero.
+fn lattice(b: &BodyRule, s: [i128; 3]) -> [i64; 3] {
+    let sq: i128 = s.iter().map(|c| c * c).sum();
+    let (r1, ro, g0) = (i128::from(b.r1_um), i128::from(b.r_out_um), i128::from(b.surface_gravity_um_s2));
+    if sq > (3_600 * ro) * (3_600 * ro) {
+        return [0; 3];
+    }
+    let rho = floor_sqrt(sq as u128) as i128;
+    let g = if sq <= (3_600 * r1) * (3_600 * r1) {
+        g0
+    } else {
+        let rc = ((rho + 1_800) / 3_600).max(r1).min(ro);
+        round_div(g0 * (ro - rc) * (ro - rc), (ro - r1) * (ro - r1))
+    };
+    if rho == 0 {
+        return [0; 3];
+    }
+    s.map(|c| round_div(g * c, rho) as i64)
+}
+
+#[test]
+fn the_law_equals_an_independent_integer_oracle() {
+    let b = hurston();
+    let mut points: Vec<[i128; 3]> = vec![[0; 3]];
+    for r in [b.r1_um - 1, b.r1_um, b.r1_um + 1, b.r_out_um - 1, b.r_out_um, b.r_out_um + 1, 1_050 * KM, 1_000 * KM + 866_000_000] {
+        for axis in 0..3 {
+            for sign in [1i128, -1] {
+                let mut p = [0i128; 3];
+                p[axis] = sign * s(r);
+                points.push(p);
+            }
+        }
+    }
+    points.extend([
+        [s(700 * KM), s(800 * KM), s(100 * KM)],
+        [s(-600 * KM) + 7, s(400 * KM) - 3, s(-650 * KM) + 1],
+        [s(-752_434_615_701), s(-328_989_165_269), s(572_120_273_853)],
+        [s(1_040 * KM) + 123_456_789, -987_654, s(30 * KM)],
+    ]);
+    for p in &points {
+        assert_eq!(b.gravity(*p), lattice(&b, *p), "{p:?}");
+    }
+    // One µm inside R_out the magnitude rounds to exactly zero (9.81 × 10⁶ ÷ (7 × 10¹⁰)² of a µm/s²).
+    assert_eq!(b.gravity([s(b.r_out_um - 1), 0, 0]), [0; 3]);
+    // Half-away ties. The magnitude: r₁ = 4, R_out = 6, g₀ = −2 at r̂ = 5 is −2 × 1² ÷ 2² = −0.5 → −1.
+    let tie = BodyRule { surface_gravity_um_s2: -2, r1_um: 4, r_out_um: 6, terrain_radius_um: 1, ..hurston() };
+    assert_eq!(tie.gravity([18_000, 0, 0]), [-1, 0, 0]);
+    assert_eq!(lattice(&tie, [18_000, 0, 0]), [-1, 0, 0]);
+    // A component: g₀ = −15 at (2, 1, 0) s-units (ρ = 2) is (−15, −7.5 → −8, 0).
+    let c = BodyRule { surface_gravity_um_s2: -15, ..hurston() };
+    assert_eq!(c.gravity([2, 1, 0]), [-15, -8, 0]);
+    assert_eq!(lattice(&c, [2, 1, 0]), [-15, -8, 0]);
 }

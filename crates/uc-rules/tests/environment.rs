@@ -575,3 +575,83 @@ fn step_cost_with_1000_ships_in_hurstons_frame() {
     let p99 = samples[samples.len() * 99 / 100];
     println!("UCRULES_F5_STEP_COST ships=1000 ticks=2000 us_per_entity_tick mean={mean:.4} p99={p99:.4}");
 }
+
+#[test]
+fn review_r3_admission_edges_are_admitted() {
+    // Astra r3: the exact ⌈ε⌉ admits a 2,385,094,050 µm grid at 80,000 ms with a turned epoch, 231,564,669 below 2⁹².
+    let spec = BodySpec {
+        terrain_um: 1_000_000_000,
+        decay_um: 100_000_000,
+        height_um: 1_000_000_000,
+        grid_um: 2_385_094_050,
+        period_ms: 80_000,
+        ..BodySpec::default()
+    };
+    let frames = [F::at(0, [0; 3]), F::at(0, [0; 3]), F::body(1, [0; 3], spec).turned([0, 57_798_189, 0, 1_072_185_093])];
+    let c = admitted(&frames);
+    assert_eq!(c.body(3).unwrap().omega.map(|w| w.unsigned_abs()).into_iter().max(), Some(268_435_331));
+    // An atmosphere height spelled 10¹⁸ × 10⁻²⁷ km is 1 µm, and admitted (Raw::scaled's numerator bound).
+    let mut w = section(&route());
+    let h = w.bodies[0].atmosphere_height.as_mut().unwrap();
+    (h.raw, h.si) = (Some(uc_pack::world::Raw::Decimal { digits: 1_000_000_000_000_000_000, scale: 27 }), 1);
+    let c = content_with(w, flight()).unwrap();
+    let b = c.body(HURSTON).unwrap();
+    assert_eq!((b.atmosphere_height_um, b.r_out_um), (1, b.terrain_radius_um + 1));
+}
+
+#[test]
+fn nested_spinning_carriers_at_one_origin_keep_the_air() {
+    // Astra r3: five nested, identity-oriented, stationary carriers at one origin 5 km up, each turning about +Z at
+    // ANGULAR_MAX, and a Golem at their common origin. Every cross term and the wind are exactly zero and every link
+    // passes; carrying an angular rate with the air would accumulate −5 × ANGULAR_MAX and refuse the carry.
+    let mut s = Sim::<Reference>::on(content(&route()));
+    let mut frame = HURSTON;
+    for id in 1..=5u64 {
+        let at = if id == 1 { [0, 0, R_MM + 5_000_000] } else { [0; 3] };
+        assert_eq!(s.now(ship(id, frame, at, [0; 4])), Code::Applied);
+        frame = s.e(id).ship.as_ref().unwrap().frame;
+    }
+    s.edit(|d| {
+        for id in 1..=5 {
+            d.entities.get_mut(&PersistId(id)).unwrap().angular = [0, 0, uc_rules::flight::ANGULAR_MAX];
+        }
+    });
+    assert_eq!(s.now(ship(6, frame, [0; 3], [0; 4])), Code::Applied);
+    let e = s.env(6);
+    assert_eq!((e.in_atmosphere, e.wind), (true, [0; 3]), "{e:?}");
+    assert_eq!(e.gravity, [0, 0, -9_810_000]);
+}
+
+#[test]
+fn each_spinning_body_is_evaluated_once_per_state_label() {
+    // F5-6 (code review r3): the spin is evaluated once per body per tick, shared by stage 1's commands, stage 2's
+    // samples, stage 6's crossings and the publication. Two spinning bodies; each tick, five reframe commands (one denied),
+    // the samples, the crossings and a publication's orientations: exactly two new evaluations per tick.
+    let mut frames = route();
+    frames.push(F::body(1, [-HURSTON_UM[0], 0, 0], BodySpec::default()));
+    let c = content(&frames);
+    let mut s = Sim::<Reference>::on(c);
+    let ops: Vec<Op> = (1..=5).map(|id| body(id, HANGAR, [id as i64 * 1_000, 0, 0])).collect();
+    s.step(&ops);
+    let publish = |s: &Sim| {
+        for f in [HURSTON, 9, CITY] {
+            s.w.content_orientation(f, s.tick).unwrap();
+        }
+    };
+    publish(&s);
+    let mut last = s.w.spin_evaluations();
+    assert_eq!(last, 4, "labels 0 and 1, two bodies each");
+    for _ in 0..10 {
+        let mut ops: Vec<Op> = (1..=4).map(|id| Op::Reframe(s.fence(id), if s.e(id).frame == STAR { HANGAR } else { STAR })).collect();
+        ops.push(Op::Reframe(s.fence(5), s.e(5).frame));
+        let codes = s.step(&ops);
+        assert_eq!(codes[4], Code::Denied);
+        for id in 1..=5 {
+            s.env(id);
+        }
+        publish(&s);
+        let now = s.w.spin_evaluations();
+        assert_eq!(now - last, 2, "tick {}", s.tick);
+        last = now;
+    }
+}

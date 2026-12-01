@@ -205,8 +205,10 @@ impl Raw {
                     return None;
                 }
                 let num = i128::from(digits) * i128::from(factor);
-                // |num| < 2⁸⁵ < 10²⁶: from scale 27 the value is below one half.
-                if scale >= 27 {
+                // |num| ≤ 2⁶³ · 2⁶³ = 2¹²⁶ < ½ · 10³⁹ for any i64 digits and factor (the Kilometres factor is 10⁹):
+                // from scale 39 the value is below one half. Up to scale 38, 10^scale fits i128 and the division is
+                // exact (review r3: a scale-only bound of 27 dropped 10¹⁸ × 10⁻²⁷ km, which is 1 µm).
+                if scale >= 39 {
                     return Some(0);
                 }
                 i64::try_from(div_half_away(num, 10i128.pow(u32::from(scale)))).ok()
@@ -246,7 +248,8 @@ impl Raw {
 fn div_half_away(n: i128, d: i128) -> i128 {
     let q = n / d;
     let r = n % d;
-    if 2 * r.abs() >= d { q + n.signum() } else { q }
+    // |r| ≥ d − |r| rather than 2|r| ≥ d: no overflow for d up to 10³⁸.
+    if r.abs() >= d - r.abs() { q + n.signum() } else { q }
 }
 
 /// An interpretation rule (§2). Each field admits only some of them ([`Field::models`]).
@@ -351,6 +354,15 @@ impl Field {
         ensure!(usize::from(v.note) < notes, "{self:?}: note {} out of range", v.note);
         if let Some(raw) = v.raw {
             raw.check()?;
+        }
+        // WP-F5 §4.3's raw encodings (code review r3): the ALE's AtmoHeight is text, the state template's temperature
+        // and PressureLinearFalloffInterpolation are DataCore floats. Checked here, whatever the body's pressure.
+        match (self, v.raw) {
+            (Field::AtmosphereHeight, Some(Raw::F32 { .. })) => bail!("{self:?}: the raw value must be a decimal"),
+            (Field::BaseTemperature | Field::PressureLinearFalloff, Some(Raw::Decimal { .. })) => {
+                bail!("{self:?}: the raw value must be an f32")
+            }
+            _ => {}
         }
         match (v.model.factor(), v.raw) {
             (None, raw) => {

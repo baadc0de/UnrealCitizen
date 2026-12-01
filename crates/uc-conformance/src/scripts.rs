@@ -392,12 +392,20 @@ pub fn scripts() -> Vec<Script> {
     // Grid crossings of body entities (model-independent, WP-F5 §2.5): out through the 1 m band (a dwell at r + 0.5 and
     // r + 1 m, the exit at r + 1.5 m); in from the star frame, entering at exactly r; a chord through the sphere within
     // one tick (nothing committed); a fast pass in and out (from 3,000 km to 500 km in one tick, then out in one).
-    let mut s = Script::on_world("crossing", 20, Some(10));
+    // Code review r3 adds, in the body frame: a tangential pass (from 200 m before the tangent point at 100 m per tick,
+    // inside the band; it leaves once y² > 2rh + h², at tick 23) and an oscillation of ±0.5 m about r (never beyond
+    // r + h: no crossing, membership 1 throughout).
+    let mut s = Script::on_world("crossing", 30, Some(10));
     s.at(1, 1, body(BODY, [R - 1_000, 0, 0], [30_000, 0, 0]));
     s.at(1, 2, body(STAR, [C + R + 2_000, 0, 0], [-60_000, 0, 0]));
     s.at(1, 3, body(STAR, [C - R - 1_000_000, 0, 0], [(2 * R + 2_000_000) * 60, 0, 0]));
     s.at(1, 4, body(STAR, [C + 3_000_000_000, 0, 0], [-2_500_000_000 * 60, 0, 0]));
     s.at(2, 4, Action::Thrust([5_000_000_000 * 60, 0, 0]));
+    s.at(1, 5, body(BODY, [R, -200_000, 0], [0, 6_000_000, 0]));
+    s.at(1, 6, body(BODY, [R - 500, 0, 0], [60_000, 0, 0]));
+    for t in 2..=30 {
+        s.at(t, 6, Action::Thrust([if t % 2 == 0 { -120_000 } else { 120_000 }, 0, 0]));
+    }
     out.push(s);
 
     // Hover under a body's gravity (WP-F5 §3.3): above the pole's pivot in the body frame, in the city frame, and turned

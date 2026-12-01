@@ -231,7 +231,7 @@ TArray<TSharedPtr<FJsonValue>> FramesJson(TConstArrayView<UcFrame> Frames)
         J->SetNumberField(TEXT("frame"), F.frame);
         J->SetNumberField(TEXT("parent"), F.parent);
         J->SetNumberField(TEXT("kind"), F.kind);
-        J->SetNumberField(TEXT("epoch"), double(F.epoch));
+        J->SetStringField(TEXT("epoch"), IdString(F.epoch)); // a u64: decimal text, never a double (review r3)
         TArray<TSharedPtr<FJsonValue>> Q;
         for (const int32 W : F.orientation) Q.Add(MakeShared<FJsonValueNumber>(W));
         J->SetArrayField(TEXT("orientation"), Q);

@@ -386,3 +386,30 @@ mod corpus_files {
         check_or_write(path, &format!("{{\n{}\n}}\n", cases.join(",\n")));
     }
 }
+
+#[cfg(test)]
+mod crossing_witnesses {
+    use super::*;
+
+    /// Entity `id`'s (frame, membership epoch) at each tick of the `crossing` case.
+    fn timeline(rows: &[Tick], id: u64) -> Vec<(u32, u64)> {
+        rows.iter()
+            .map(|r| r.entities.iter().find(|e| e.entity.0 == id).map_or((0, 0), |e| (e.frame, e.membership.0)))
+            .collect()
+    }
+
+    /// WP-F5 §8 (code review r3): the checked-in `crossing` witnesses record the tangent pass's single exit (tick 23)
+    /// and the ±0.5 m oscillation's absence of any crossing, with the same epochs under both models.
+    #[test]
+    fn the_crossing_case_records_the_tangent_and_the_oscillation() {
+        for golden in [expected(), expected_substitute()] {
+            let rows = &golden["crossing"];
+            assert_eq!(rows.len(), 30);
+            let tangent: Vec<_> = (1..=30).map(|t| if t < 23 { (3, 1) } else { (2, 2) }).collect();
+            assert_eq!(timeline(rows, 5), tangent);
+            assert_eq!(timeline(rows, 6), vec![(3, 1); 30]);
+            // The radial entity's single exit at r + 1.5 m (tick 5), as before.
+            assert_eq!(timeline(rows, 1)[3..6], [(3, 1), (2, 2), (2, 2)]);
+        }
+    }
+}

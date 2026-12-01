@@ -643,8 +643,9 @@ every stated guarantee.
   exponents (`-1.110223e-16`).
   - The parser accepts an exponent and folds it into the scale. `digits` must still fit `i64` (17 significant
     digits do).
-  - `scale` may go up to 60. Since `|digits × factor| < 2⁸⁵ < 10²⁶`, a scale of 27 or more rounds to zero
-    without a wider type.
+  - `scale` may go up to 60. Since `|digits × factor| ≤ 2⁶³ · 2⁶³ = 2¹²⁶ < ½ · 10³⁹` for any `i64` factor (the
+    `Kilometres` factor of WP-F5 is 10⁹), a scale of 39 or more rounds to zero; up to 38 the division is exact in
+    `i128` (WP-F5 code review r3: the earlier bound of 27 assumed factors below 2²², and dropped 10¹⁸ × 10⁻²⁷ km = 1 µm).
   - A positive exponent that makes `digits` overflow is an error.
 - **Instanced interiors: one composed link.** The Lorville XL gateways are entities in the city's child container
   `lorville_sp_ext`. An interior frame's parent is therefore the city (or the station), and its link composes the

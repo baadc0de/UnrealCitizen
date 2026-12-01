@@ -5,10 +5,12 @@
 //! from `world_pack::export_world`, and Lorville's XL top hangar from `sim_pack::export`; nothing game-derived is
 //! committed. The checks are uc-rules' shared acceptance runs (`uc-rules/tests/support/acceptance.rs`), which the
 //! always-on synthetic tests in uc-rules also use:
-//! - hover within the lattice: each ship 100 m above the extracted Lorville pivot at identity in Hurston's frame (a
-//!   body source with three components), on Hurston's axis at the pivot's height (along −Z), in
-//!   Lorville's city frame, and in both hangars (grid sources), for 36,000 ticks under the reference and the
-//!   substitute model: pose bit-identical, velocity exactly zero, the hold's compensation applied;
+//! - hover within the lattice: each ship level 100 m above the extracted Lorville pivot (body +Z along the local
+//!   radial; a body source with three components), on Hurston's axis at the pivot's height (along −Z), in Lorville's
+//!   city frame, and in both hangars (grid sources), for 36,000 ticks under the reference and the substitute model:
+//!   pose bit-identical, velocity exactly zero, every axis's applied fraction the hold's compensation;
+//! - at identity in Hurston's frame above Lorville (7.38 m/s² on body −X), the outcomes pinned for LIVE
+//!   4.10.201.48085: the Golem holds; the C2 and the Gladius are refused the hold and move;
 //! - each ship in the 24 axis-aligned orientations at Hurston's quantum arrival radius (1,050 km);
 //! - the Golem from 1,050 km out to 2,100 km and back across Hurston's grid edge, once each way;
 //! - the XL pad's authored pose carried hangar → city → Hurston → star: bit-identical after one revolution, −90° about
@@ -26,6 +28,10 @@ use uc_pack::{Body, Bundle, Pack, PoseKind, Section};
 use uc_rules::{Content, Reference, Requirements, Substitute, flight::Quat};
 
 const HULLS: [&str; 3] = ["DRAK_Golem", "CRUS_Starlifter_C2", "AEGS_Gladius"];
+/// Whether each ship, in HULLS' order, holds at identity orientation in Hurston's frame 100 m above Lorville's pivot:
+/// pinned for LIVE 4.10.201.48085's records (code review r3), not derived from the model's own gravity test, so a
+/// regression that made the C2 hold fails here. A new build re-verifies and re-pins them.
+const HOLDS_AT_IDENTITY_ABOVE_LORVILLE: [bool; 3] = [true, false, false];
 
 fn session() -> (scviewer_core::Session, World, std::path::PathBuf) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -110,7 +116,9 @@ fn live_ships_hover_hold_turned_and_the_golem_crosses() {
             probe[0]
         };
         acceptance::assert_radial(g_above, above_lorville, -9_810_000);
-        let identity_holds = acceptance::bears(&c, o, [0; 4], g_above);
+        let identity_holds = HOLDS_AT_IDENTITY_ABOVE_LORVILLE[ordinal];
+        // The model's exact gravity test agrees with the pin (a consistency check, not the expectation).
+        assert_eq!(acceptance::bears(&c, o, [0; 4], g_above), identity_holds, "{hull}");
         if identity_holds {
             ships.push(tilted);
         } else {

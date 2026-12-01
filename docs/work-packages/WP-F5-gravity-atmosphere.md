@@ -205,6 +205,11 @@ In a frame that moves relative to the body (a ship frame), the air is not at res
     - that tick started at most `r + h` from the centre, so its end is at most
       `D_b = 3,600 (r + h) + ⌈ε⌉ + 2⁶⁴` s-units from it (with `r` and `h` in µm; 2⁶⁴ exceeds any one tick's
       displacement, `√3 · 2⁶³` for an `i64` velocity);
+    - **`⌈ε⌉` (declared, code review r3)** is the ceiling of the whole one-way error at the band's edge,
+      `ε = 3 · 2⁻³¹ · 3,600 (r + h) + √3/2` s-units, taken exactly: with `a = 3 · 3,600 (r + h) = q · 2³¹ + m`, `ε` is
+      at most `q + 1` exactly when `(2³¹ − m)² ≥ 3 · 2⁶⁰`, else `q + 2`. (`⌈a ÷ 2³¹⌉ + 1` would refuse admissible
+      bodies: a 2,385,094,050 µm grid at 80,000 ms with `q_epoch = (0, 57798189, 0, 1072185093)` has `⌈ε⌉` = 12,001,
+      leaving its product 231,564,669 below 2⁹², and is admitted.)
     - a Euclidean bound is also a max-norm bound, so `max |dᵢ| ≤ D_b`;
     - an entry ends inside `r`.
 
@@ -467,8 +472,11 @@ Its direction is checked against the exact unit vector within the budget, on bot
 
 F4's control law already holds exactly when the ship can bear gravity in its current orientation (the exact gravity
 test). F5 changes nothing in it for gravity alone; PR 2 adds the aero term (§5.4). With F5's gravity:
-- every route ship hovers on Hurston and in the hangars at identity orientation: the +Z limits are 75.70 (Golem),
-  44.24 (C2) and 66.94 (Gladius) m/s², F2 §3, against 9.81;
+- every route ship hovers level on Hurston (body +Z along the local radial) and at identity orientation in the hangars:
+  the +Z limits are 75.70 (Golem), 44.24 (C2) and 66.94 (Gladius) m/s², F2 §3, against 9.81. At identity orientation
+  in Hurston's frame above Lorville, which leans about 35° (Lorville's latitude), 7.38 m/s² falls on body −X: the
+  Golem bears it, while the C2 and the Gladius, whose −X limits are smaller, are refused the hold by the exact gravity
+  test and move (§8; code review r2–r3);
 - `hover` and `hover_if_turned` answer from the thrust records;
 - during a hold the actuation summary reports the compensating thrust (F4 §4).
 
@@ -1523,7 +1531,7 @@ consequence). §12 lists the declared ones again, as the review inventory.
 | Spin axis | the body frame's local +Z; `planetAxis` must agree | **Sourced** (`sub_14270b070`); the agreement check declared |
 | Carried in body frames | no centrifugal or Coriolis terms inside a body frame | **Declared** |
 | Rotating-link bound | `‖Ω‖ ≤ 2⁴⁰` and `max |Ωᵢ| · max |dᵢ| ≤ 2⁹²` (replaces F4's `‖d‖ ≤ 2⁵²`), one exact `u128` product | **Declared** (re-registered from WP-F4) |
-| Body admission | every body grid a sphere ≤ 2⁴⁸ µm (box, `WholeFrame` and larger spheres refused); authored grid gravity ≤ 2³⁰ µm/s² per component; `max |Ωᵢ| · D_b ≤ 2⁹²`; sibling body grids disjoint by `2h`; a nested body grid inside its parent's (`|c| + r + h ≤ r_P`); `|g₀| ≤ 2³⁰` µm/s²; checked `R + decay`, `R + height`; `R_out ≤ 2⁴⁸` µm and within the body grid; atmosphere height > 0 | **Declared** |
+| Body admission | every body grid a sphere ≤ 2⁴⁸ µm (box, `WholeFrame` and larger spheres refused); authored grid gravity ≤ 2³⁰ µm/s² per component; `max |Ωᵢ| · D_b ≤ 2⁹²` (`D_b = 3,600 (r + h) + ⌈ε⌉ + 2⁶⁴`, `⌈ε⌉` the exact ceiling of `3 · 2⁻³¹ · 3,600 (r + h) + √3/2`); sibling body grids disjoint by `2h`; a nested body grid inside its parent's (`|c| + r + h ≤ r_P`); `|g₀| ≤ 2³⁰` µm/s²; checked `R + decay`, `R + height`; `R_out ≤ 2⁴⁸` µm and within the body grid; atmosphere height > 0 | **Declared** |
 | Grid crossings | stage 6, by end position; entry inside the closed sphere, exit beyond `r + 1 m`; repeated to a fixed point (at most 16 exits, then at most 16 entries), stopping at the first refused step; bodies only | **Declared** |
 | Endpoint sampling | a chord through a grid within one tick is not a crossing (no membership change, no reframe, no gravity inside) | **Declared** policy; amends WP-F0's F5 acceptance |
 | Gravity: grid rule | a grid's own nonzero, non-inheriting gravity overrides; otherwise the parent's, rotated in; never added | **Sourced** (`class_148c51ff8__vf121`, `class_148c4d120__vf3`); amends WP-F3 §5.3 rows 4–5 |
@@ -1596,7 +1604,7 @@ unless the row says so.
 | Spin tick convention | 2.4 | always | none beyond the host's own convention; restore needs no stored orientation |
 | Carried in body frames | 2.3 | any flight in a body frame | no centrifugal (Hurston 0.495 m/s², 5 % of g at the surface) or Coriolis (0.28 m/s² at 200 m/s) acceleration |
 | Max-norm link bound | 2.4 | a link with a large rate and offset | on diagonals it admits up to 3 × the Euclidean product 2⁹² (the cross product's arithmetic still fits); every link F4 admitted stays admitted |
-| Body admission bounds, crossing margin 1 m | 2.4, 2.5 | a body beyond them | refused at session creation; beyond `D_b` an exit is decided by the link's exact check alone, and one it refuses stays in the body frame |
+| Body admission bounds, crossing margin 1 m | 2.4, 2.5 | a body beyond them | refused at session creation; `D_b` takes the exact ceiling of the one-way error `ε`, so a body is refused only when its product truly exceeds 2⁹²; beyond `D_b` an exit is decided by the link's exact check alone, and one it refuses stays in the body frame |
 | Crossings by end position (endpoint sampling) | 2.5 | a chord through a grid within one tick | no crossing committed: a path rule would commit two, with two epoch increments, two reframe roundings (up to about 2.8 mm and 0.18 mm/s each at Hurston's edge) and gravity for the part inside; on the route nothing, since gravity is zero there |
 | Refused crossing steps | 2.5 | any `reframe` denial (the admitted range, the link check, the final angular rate, the depth limit, an exhausted epoch), or an `OutOfRange` walk, which skips stage 6 | the entity keeps its last committed frame and is retried each tick; outside the membership guarantee meanwhile |
 | Nested body grids inside their parent's | 2.4 | a moon whose grid and exit band reach beyond its planet's grid | refused at session creation |
