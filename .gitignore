@@ -53,6 +53,8 @@ __pycache__/
 # Cooked environments and kept assets are game-derived (WP-C1, Keep as assets)
 viewer/Content/SC/
 game/Content/SC/
+# WP-F10: format-35 scenarios' simulation packs (game-derived, -run=SCPrepare)
+game/Content/SCPacks/
 # WP-A1: prepared levels' audio (game-derived, UnrealCitizen's prep step -run=SCPrepare)
 viewer/Content/SCAudio/
 game/Content/SCAudio/
