@@ -35,6 +35,7 @@ mod options;
 mod package;
 pub mod sim_pack;
 pub mod scenario_verify;
+pub mod terrain_mesh;
 pub mod pad_floor;
 pub mod pad_set;
 pub mod world_pack;

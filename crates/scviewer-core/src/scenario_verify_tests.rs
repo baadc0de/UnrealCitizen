@@ -222,3 +222,126 @@ fn placements_are_checked_against_the_world() {
     c.record["placements"][0]["pilot"] = false.into();
     refused(&c, "a", "0 pilot placements");
 }
+
+// ---- PR 2: the terrain sections and the terrain level ----
+
+/// A 2 × 1 terrain on the fixture world's planet (`system/star/planet`).
+fn planet_terrain() -> Section {
+    use uc_pack::world::{Field, Interpreted, Model, Provenance, Raw};
+    let raw = |s: &str| Raw::parse_decimal(s).unwrap();
+    let body = vec![Segment::container("system"), Segment::container("star"), Segment::container("planet")];
+    let t = uc_pack::Terrain {
+        body: body.clone(),
+        width: 2,
+        height: 1,
+        samples: vec![16_384, 65_535],
+        negative_offset: Interpreted::new(Field::TerrainOffset, raw("0.25"), Model::Fraction, Provenance::Declared, 0).unwrap(),
+        scale_h: Interpreted::new(Field::TerrainScale, raw("4096"), Model::Metres, Provenance::Declared, 0).unwrap(),
+        projection: uc_pack::terrain::Projection::N7ContainingTexel,
+        projection_provenance: Provenance::Declared,
+        projection_note: 0,
+        notes: vec!["test".into()],
+    };
+    section(&path_id(&body), Body::Terrain(t))
+}
+const TERRAIN_DEFINITION: &str =
+    r#"{ "terrain_mesh": { "frame": [ { "kind": "Container", "name": "star", "occurrence": 0 }, { "kind": "Container", "name": "planet", "occurrence": 0 } ], "texels": 2 } }"#;
+/// Scenario `a` with its world pack carrying the planet's terrain (or not), the bundle and digests consistent, and the
+/// definition with or without `terrain_mesh`.
+fn terrain_case(tag: &str, terrain_section: bool, mesh: bool) -> Case {
+    let mut c = case(tag);
+    let mut world = Bundle::single("route", Body::World(fixture("world.json")));
+    if terrain_section {
+        world.sections.push(planet_terrain());
+    }
+    let dw = write(&c.content(), "SCPacks/a/world.ucpack", &world);
+    let station = Bundle::single("env/station.socpak", Body::Environment(fixture("platform.json")));
+    let hangar = Bundle::single("env/hangar.socpak", Body::Environment(hangar()));
+    let ship = Bundle {
+        sections: vec![
+            section("ship", Body::Vehicle(fixture("vehicle.json"))),
+            section("ship", Body::Flight(fixture("flight.json"))),
+        ],
+    };
+    let db = write(&c.content(), "SCPacks/a/bundle.ucpack", &Bundle::merge([world, station, hangar, ship]).unwrap());
+    c.record["world"]["pack_digest"] = dw.clone().into();
+    c.record["bundle"]["digest"] = db.into();
+    c.record["bundle"]["inputs"][0] = dw.into();
+    if mesh {
+        c.record["definition"] = TERRAIN_DEFINITION.into();
+        c.record["terrain_level"] = serde_json::json!({
+            "level": "/Game/SC/Terrain/Maps/planet",
+            "frame": [ { "kind": "Container", "name": "star", "occurrence": 0 }, { "kind": "Container", "name": "planet", "occurrence": 0 } ],
+            "mesh_digest": "ab".repeat(32)
+        });
+    } else {
+        c.record["definition"] = "{}".into();
+    }
+    c
+}
+fn route_terrain() -> Vec<Vec<Segment>> {
+    vec![vec![Segment::container("star"), Segment::container("planet")]]
+}
+impl Case {
+    fn verify_terrain(&self, terrain: Option<&[Vec<Segment>]>) -> Vec<String> {
+        let record: Record = serde_json::from_value(self.record.clone()).unwrap();
+        verify_with_terrain("a", Some("route"), terrain, &record, &self.content())
+    }
+}
+
+#[test]
+fn the_world_pack_holds_the_routes_terrain_exactly_when_the_definition_has_a_terrain_mesh() {
+    let bodies = route_terrain();
+    // With terrain_mesh: the route's one terrain body, in the world pack and the bundle.
+    let c = terrain_case("terrain-with", true, true);
+    assert_eq!(c.verify_terrain(Some(&bodies)), Vec::<String>::new());
+    // Without terrain_mesh (the same route, its terrain list non-empty): no terrain section.
+    let c = terrain_case("terrain-without", false, false);
+    assert_eq!(c.verify_terrain(Some(&bodies)), Vec::<String>::new());
+    assert_eq!(c.verify("a"), Vec::<String>::new());
+    // A terrain section the definition did not ask for.
+    let c = terrain_case("terrain-extra", true, false);
+    let f = c.verify_terrain(Some(&bodies));
+    assert!(f.iter().any(|l| l.contains("1 terrain sections, but the definition has no terrain_mesh")), "{f:#?}");
+    // terrain_mesh, but the world pack has no terrain (a PR 1 world pack).
+    let c = terrain_case("terrain-missing", false, true);
+    let f = c.verify_terrain(Some(&bodies));
+    assert!(f.iter().any(|l| l.contains("terrain sections [], the route's terrain bodies are")), "{f:#?}");
+    // Another body's terrain than the route lists.
+    let c = terrain_case("terrain-other", true, true);
+    let other = vec![vec![Segment::container("star"), Segment::container("l1")]];
+    let f = c.verify_terrain(Some(&other));
+    assert!(f.iter().any(|l| l.contains("the route's terrain bodies are")), "{f:#?}");
+    // terrain_mesh without the route's terrain list.
+    let c = terrain_case("terrain-no-route", true, true);
+    let f = c.verify_terrain(None);
+    assert!(f.iter().any(|l| l.contains("no route terrain list was given")), "{f:#?}");
+}
+
+#[test]
+fn the_terrain_level_is_bound_to_the_definition() {
+    let bodies = route_terrain();
+    // A substituted frame.
+    let mut c = terrain_case("terrain-frame", true, true);
+    c.record["terrain_level"]["frame"] = serde_json::json!([ { "kind": "Container", "name": "star", "occurrence": 0 } ]);
+    let f = c.verify_terrain(Some(&bodies));
+    assert!(f.iter().any(|l| l.contains("is not the definition's terrain_mesh.frame")), "{f:#?}");
+    // No terrain level with a terrain mesh, and one without.
+    let mut c = terrain_case("terrain-no-level", true, true);
+    c.record["terrain_level"] = serde_json::Value::Null;
+    let f = c.verify_terrain(Some(&bodies));
+    assert!(f.iter().any(|l| l.contains("has no terrain_level")), "{f:#?}");
+    let mut c = terrain_case("terrain-stray-level", false, false);
+    c.record["terrain_level"] = serde_json::json!({ "level": "x", "frame": [], "mesh_digest": "ab".repeat(32) });
+    let f = c.verify_terrain(Some(&bodies));
+    assert!(f.iter().any(|l| l.contains("its definition has no terrain_mesh")), "{f:#?}");
+    // A malformed digest; an unknown key inside terrain_mesh.
+    let mut c = terrain_case("terrain-digest", true, true);
+    c.record["terrain_level"]["mesh_digest"] = "AB".repeat(32).into();
+    let f = c.verify_terrain(Some(&bodies));
+    assert!(f.iter().any(|l| l.contains("is not a BLAKE3 digest")), "{f:#?}");
+    let mut c = terrain_case("terrain-key", true, true);
+    c.record["definition"] = TERRAIN_DEFINITION.replace("\"texels\"", "\"extra\": 1, \"texels\"").into();
+    let f = c.verify_terrain(Some(&bodies));
+    assert!(f.iter().any(|l| l.contains("terrain_mesh does not read")), "{f:#?}");
+}
