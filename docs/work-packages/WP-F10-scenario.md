@@ -264,7 +264,8 @@ installed archive's build.
   - the definition and cargo copies equal the source files (as today).
 
   The pack checks run in Rust, through a new archive-free CLI command the commandlet calls as it calls `sim-pack`
-  (`scviewer scenario-verify --record <file>`, exit status and one line per failure):
+  (`scviewer scenario-verify --scenario <requested id> --record <file>`, for the candidate and the published record
+  alike, the id from `-Scenario`; exit status and one line per failure):
   - every pack file exists, its trailer is valid, and its BLAKE3 equals the recorded digest;
   - **each input's exact contents**, before any merge: an environment pack holds exactly one `environment` section
     whose id is the route's environment id (without `world`, the definition's source); a vehicle pack holds exactly
@@ -507,8 +508,10 @@ hangar's link from the city, composed by the command's library, then the inverse
   and probes. A hangar whose saved platform and packed initial pad pose sit at different heights publishes in one ordinary prep
   with its attached pad present once, and is refused with that pad missing or duplicated. Two scenarios whose
   definitions name one environment in different case, prepared one after the other, both still pass `-Check`; changing
-  only A's `vehicles[0].pack` to B's (byte-identical) copy is refused; B's whole record copied over `A.json` is refused
-  by shallow loading and by `-Check -Scenario=A`.
+  only A's `vehicles[0].pack` to B's (byte-identical) copy is refused; and, with A and B
+  given **byte-identical** definitions and valid packs (so no definition comparison can fail first), B's whole record
+  copied over `A.json` is refused for the embedded-id mismatch by shallow loading, by `-Check -Scenario=A`, and by a
+  direct `scenario-verify --scenario A --record A.json`.
   A pack carrying one authored pad twice (a copy with a valid trailer, the bundle rebuilt and the candidate's digests
   matching, so only the pad check can refuse it) blocks publication. A pack missing one authored pad (removed from a copy) blocks publication even where the route names no landing area
   in that environment. A valid scenario with a bound environment that has no pads prepares and publishes (structural checks
@@ -549,6 +552,7 @@ each deep-checked; §7's tests; `phase1_route` with
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
 | 1 | Terra (`out/review/f10-brief-terra.md`) | 11 | Revised: exact required sets and `Problem`'s two depths; level digests over the level and its dependencies; packaged runtime reads no pack; the presentation offset recorded with an alignment witness; the mesh resolved from the world section and a named frame; placements recorded with ids and a pilot; `start_environment`; the readers table; the mesh equations, frame composition and precision; ordering, reproducibility, atomic outputs and resources |
+| 17 | Astra (`-astra17.md`) | 2 | Revised: the verifier invocation carries `--scenario`; the whole-record test on byte-identical definitions, with a direct Rust invocation |
 | 16 | Astra (`-astra16.md`) | 1 | Revised: the embedded scenario id must equal the requested one, `scenario-verify --scenario` |
 | 15 | Astra (`-astra15.md`) | 1 | Revised: each pack path fixed by the scenario id, kind and index |
 | 14 | Astra (`-astra14.md`) | 2 | Revised (the F7 handoff judged sound): the floor trace for fixed pads only; every format-35 scenario's packs under `Content/SCPacks/<id>/` |
