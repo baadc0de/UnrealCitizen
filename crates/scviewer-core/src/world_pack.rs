@@ -326,7 +326,7 @@ pub(crate) fn landing_area(frame: u32, environment: &str, mount: &str, guid: &st
         docking,
     }
 }
-fn same_container(a: &str, b: &str) -> bool {
+pub(crate) fn same_container(a: &str, b: &str) -> bool {
     let norm = |s: &str| {
         let s = s.trim().replace('\\', "/").to_ascii_lowercase();
         s.strip_prefix("data/").map(str::to_owned).unwrap_or(s)

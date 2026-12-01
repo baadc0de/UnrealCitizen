@@ -96,6 +96,18 @@ enum Command {
         terrain: bool,
         out: PathBuf,
     },
+    /// Check a prepared scenario record's packs (WP-F10 §4), archive-free: one line per failure, exit 1 on any.
+    ScenarioVerify {
+        /// The scenario id the record must be for.
+        #[arg(long)]
+        scenario: String,
+        /// The record (`Content/SCPrepared/<id>.json` or its candidate).
+        #[arg(long)]
+        record: PathBuf,
+        /// The game's `Content/` directory pack paths are relative to (default: the record's grandparent).
+        #[arg(long)]
+        content: Option<PathBuf>,
+    },
     /// Concatenate simulation packs into one, in argument order; the same (kind, id) twice is refused.
     SimPackMerge {
         out: PathBuf,
@@ -219,6 +231,27 @@ pub(crate) fn main() -> Result<()> {
         let (digest, size) = sim_pack::publish(&destination, &cli.cache, &pack)?;
         println!("{}", pack.summary()?);
         println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
+        return Ok(());
+    }
+    if let Command::ScenarioVerify { scenario, record, content } = &cli.command {
+        // No archive: the record and the packs it names.
+        let text = std::fs::read_to_string(record).with_context(|| format!("reading {}", record.display()))?;
+        let parsed: scviewer_core::scenario_verify::Record =
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", record.display()))?;
+        let content = match content {
+            Some(c) => c.clone(),
+            None => record
+                .parent()
+                .and_then(std::path::Path::parent)
+                .map(std::path::Path::to_path_buf)
+                .context("the record has no Content/ grandparent; pass --content")?,
+        };
+        let failures = scviewer_core::scenario_verify::verify(scenario, &parsed, &content);
+        for f in &failures {
+            println!("FAIL {f}");
+        }
+        ensure!(failures.is_empty(), "{} pack check(s) failed for scenario {scenario}", failures.len());
+        println!("OK scenario={scenario} environments={} vehicles={} bundle={}", parsed.environments.len(), parsed.vehicles.len(), parsed.bundle.is_some());
         return Ok(());
     }
     if let Command::Validate { dir } = &cli.command {
@@ -366,22 +399,37 @@ pub(crate) fn main() -> Result<()> {
             let destination = scviewer_core::sim_pack::destination(&out, &cli.cache)?;
             let pack = scviewer_core::sim_pack::export_pack(&session, &source)?;
             let (digest, size) = scviewer_core::sim_pack::publish(&destination, &cli.cache, &pack)?;
-            // One line per section, then "<path> <bytes> bytes <digest> sections=<n>" last: the prep step reads the last
-            // line's digest (SCPrepareCommandlet PrepareSimPack).
+            // One line per section, then "<path> <bytes> bytes <digest> sections=<n> archive=<build>" last: the prep
+            // step reads the last line's digest and the build of the archive this run read (SCPrepareCommandlet
+            // PrepareSimPack; WP-F10 §3, a pack's bytes do not name their archive).
             println!("{}", pack.summary()?);
-            println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
+            println!(
+                "{} {size} bytes {digest} sections={} archive={}",
+                destination.display(),
+                pack.sections.len(),
+                session.build_id()
+            );
         }
         Command::WorldPack { route, terrain, out } => {
             let destination = scviewer_core::sim_pack::destination(&out, &cli.cache)?;
-            let text = std::fs::read_to_string(&route).with_context(|| format!("reading {}", route.display()))?;
+            let bytes = std::fs::read(&route).with_context(|| format!("reading {}", route.display()))?;
+            // The exact route bytes this run parsed (WP-F10 §4): prep compares it with the file it asked for.
+            let route_digest = blake3::hash(&bytes);
+            let text = String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8", route.display()))?;
             let route = scviewer_core::world_pack::Route::parse(&text)?;
             let pack = scviewer_core::world_pack::export_world(&session, &route, terrain)?;
             let (digest, size) = scviewer_core::sim_pack::publish(&destination, &cli.cache, &pack)?;
-            // As sim-pack: one line per section, then "<path> <bytes> bytes <digest> sections=<n>" last.
+            // As sim-pack, with the route's digest: "<path> <bytes> bytes <digest> sections=<n> archive=<build>
+            // route=<blake3>" last.
             println!("{}", pack.summary()?);
-            println!("{} {size} bytes {digest} sections={}", destination.display(), pack.sections.len());
+            println!(
+                "{} {size} bytes {digest} sections={} archive={} route={route_digest}",
+                destination.display(),
+                pack.sections.len(),
+                session.build_id()
+            );
         }
-        Command::SimPackMerge { .. } => unreachable!(),
+        Command::SimPackMerge { .. } | Command::ScenarioVerify { .. } => unreachable!(),
         Command::Validate { .. } => unreachable!(),
     }
     eprintln!(

@@ -34,6 +34,7 @@ mod index;
 mod options;
 mod package;
 pub mod sim_pack;
+pub mod scenario_verify;
 pub mod world_pack;
 mod archive;
 pub mod particle_params;
