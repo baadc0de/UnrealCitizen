@@ -154,15 +154,29 @@ impl Raw {
                 .and_then(|v| v.checked_add(i128::from(b - b'0')))
                 .with_context(|| format!("decimal overflows: {s:?}"))?;
         }
-        let mut scale = frac.len() as i32 - exp;
+        // The scale in a wide checked type, decided before any expansion (review r1).
+        let mut scale = i64::try_from(frac.len()).unwrap_or(i64::MAX) - i64::from(exp);
+        if v == 0 {
+            scale = 0;
+        }
+        ensure!(scale <= 60, "more than 60 fractional digits: {s:?}");
+        // i64 digits have at most 19 digits: a larger expansion always overflows.
+        ensure!(scale >= -19, "decimal overflows: {s:?}");
         while scale < 0 {
             v = v.checked_mul(10).with_context(|| format!("decimal overflows: {s:?}"))?;
             scale += 1;
         }
-        ensure!(scale <= 60, "more than 60 fractional digits: {s:?}");
         let v = if neg { -v } else { v };
         let digits = i64::try_from(v).with_context(|| format!("decimal overflows i64 digits: {s:?}"))?;
         Ok(Raw::Decimal { digits, scale: scale as u8 })
+    }
+    /// The raw-evidence contract: a finite float, a scale of at most 60.
+    pub fn check(self) -> Result<()> {
+        match self {
+            Raw::Decimal { scale, .. } => ensure!(scale <= 60, "a decimal with more than 60 fractional digits"),
+            Raw::F32 { bits } => ensure!((bits >> 23) & 0xff != 0xff, "a float that is not finite"),
+        }
+        Ok(())
     }
     fn is_zero(self) -> bool {
         match self {
@@ -314,6 +328,9 @@ impl Field {
     pub fn check(self, v: &Interpreted, notes: usize) -> Result<()> {
         ensure!(self.models().contains(&v.model), "{self:?}: model {:?} not allowed", v.model);
         ensure!(usize::from(v.note) < notes, "{self:?}: note {} out of range", v.note);
+        if let Some(raw) = v.raw {
+            raw.check()?;
+        }
         match (v.model.factor(), v.raw) {
             (None, raw) => {
                 ensure!(raw.is_none(), "{self:?}: a declared constant has no raw value");
@@ -433,6 +450,26 @@ impl World {
             let what = path_id(&c.path);
             ensure!(!c.path.is_empty() && (c.target as usize) < n, "collapsed {what}: bad target");
             ensure!(paths.insert(&c.path), "collapsed {what} is also a frame or repeated");
+        }
+        // Every body frame has exactly one body record and a grid extent (review r1): without them its gravity would
+        // read as an ordinary grid's.
+        for (i, f) in self.frames.iter().enumerate() {
+            if f.kind == FrameKind::Body {
+                ensure!(
+                    self.bodies.iter().filter(|b| b.frame as usize == i).count() == 1,
+                    "body frame {} needs exactly one body record",
+                    path_id(&f.path)
+                );
+                ensure!(f.grid.is_some(), "body frame {} needs its body grid", path_id(&f.path));
+            }
+        }
+        for r in self
+            .bodies
+            .iter()
+            .flat_map(|b| &b.atmosphere)
+            .chain(self.landing_areas.iter().flat_map(|l| &l.docking))
+        {
+            r.raw.check().with_context(|| format!("recorded {}", r.path))?;
         }
         let mut bodies = BTreeSet::new();
         for b in &self.bodies {

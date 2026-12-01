@@ -104,6 +104,16 @@ impl Link {
         }
     }
 
+    /// A position alone, child to parent (WP-F3 §5.3's walk): no velocity, rate or offset bound is involved, so a
+    /// rotating ship frame never decides a gravity query.
+    fn up_position(&self, pos: Exact) -> Option<Exact> {
+        match *self {
+            Link::Static(t) => position::add(pos, t),
+            Link::Rigid { t, m: r, .. } => position::add(t, r.rotate(pos)),
+            Link::Ship { p, m: r, .. } => position::add(p, r.rotate(pos)),
+        }
+    }
+
     /// Parent to child, the inverse through the transposed matrix: `r = Rᵀ(r' − p)`,
     /// `u = Rᵀ(u' − v − Ω × (r' − p))`, `Q = Q_s⁻¹ Q'`, `ω = ω' − Q⁻¹ ω_s`.
     fn down(&self, m: Motion) -> Option<Motion> {
@@ -472,18 +482,13 @@ impl<M: FlightModel> World<M> {
     pub fn gravity_source(&self, frame: u32, pos: Exact) -> GravitySource {
         let grid = |f: u32| self.content.frames().iter().find(|c| c.id == f).and_then(|c| c.grid);
         let mut f = frame;
-        let mut m = Motion {
-            pos,
-            vel: [0; 3],
-            q: Quat::IDENTITY,
-            w: [0; 3],
-        };
+        let mut p = pos;
         if !position::in_range(pos) || !self.registry.frames.contains_key(&frame) {
             return GravitySource::OutOfRange;
         }
         loop {
             if let Some(g) = grid(f) {
-                let inside = contains(g.extent, m.pos);
+                let inside = contains(g.extent, p);
                 match (g.body_gravity_um_s2, inside) {
                     (Some(surface_um_s2), true) => return GravitySource::Body { frame: f, surface_um_s2 },
                     (None, true) if g.gravity_um_s2 != [0; 3] => {
@@ -496,10 +501,10 @@ impl<M: FlightModel> World<M> {
             if f == ROOT {
                 return GravitySource::Zero;
             }
-            let Some(next) = self.link(f).and_then(|l| l.up(m)).filter(bounded) else {
+            let Some(next) = self.link(f).and_then(|l| l.up_position(p)).filter(|&q| position::in_range(q)) else {
                 return GravitySource::OutOfRange;
             };
-            m = next;
+            p = next;
             f = self.registry.frames[&f].parent;
         }
     }

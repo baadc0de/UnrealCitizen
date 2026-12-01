@@ -35,8 +35,7 @@ fn bundle_with(w: WorldSection) -> Bundle {
     }
 }
 fn content(b: Bundle) -> Result<Arc<Content>, String> {
-    let frames = bundle_frames(&b)?;
-    Content::new(b, [7; 32], &Requirements::rules(), frames).map(Arc::new)
+    Content::new(b, [7; 32], &Requirements::rules()).map(Arc::new)
 }
 fn world() -> World {
     World::new(content(bundle_with(world_section())).unwrap(), UniverseSeed([2; 32])).unwrap()
@@ -120,17 +119,33 @@ fn cross_section_references_are_checked() {
     // Given frames get the same check.
     let b = bundle_with(world_section());
     let bad = vec![ContentFrame { id: 1, orientation: Quat([0, 0, 0, 1 << 29]), ..ContentFrame::default() }];
-    assert!(Content::new(b, [7; 32], &Requirements::rules(), bad).is_err());
+    assert!(Content::with_frames(b, [7; 32], &Requirements::rules(), bad).is_err());
 }
 
+/// The homogeneous rotation numerators, written out here from the four words (independent of `Quat::numerators`):
+/// the rotation of a vector v by q is (w² − |u|²) v + 2 (u·v) u + 2 w (u × v), over q·q.
+fn numerators(q: Quat) -> [[i128; 3]; 3] {
+    let [x, y, z, w] = q.0.map(i128::from);
+    let u = [x, y, z];
+    let s = w * w - (x * x + y * y + z * z);
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            // Column j is the image of the unit vector e_j.
+            let e = |k: usize| i128::from(k == j);
+            let dot = u[j];
+            let cross = [u[1] * e(2) - u[2] * e(1), u[2] * e(0) - u[0] * e(2), u[0] * e(1) - u[1] * e(0)];
+            s * e(i) + 2 * dot * u[i] + 2 * w * cross[i]
+        })
+    })
+}
 /// The quantised matrix, re-derived from the stored words with the test's own half-away division.
 fn oracle_matrix(q: Quat) -> [[i128; 3]; 3] {
-    let n = q.norm2();
+    let n: i128 = q.0.iter().map(|&c| i128::from(c) * i128::from(c)).sum();
     let half = |num: i128, d: i128| {
         let (quo, rem) = (num.div_euclid(d), num.rem_euclid(d));
         if 2 * rem >= d { quo + 1 } else { quo }
     };
-    q.numerators().map(|row| {
+    numerators(q).map(|row| {
         row.map(|v| {
             let a = half(v.abs() * (1 << 30), n);
             if v < 0 { -a } else { a }
@@ -150,8 +165,8 @@ fn oracle_rotate_t(m: &[[i128; 3]; 3], c: Exact) -> Exact {
     oracle_rotate(&t, c)
 }
 fn exact_floor(q: Quat, c: Exact) -> Exact {
-    let n = q.norm2();
-    let num = q.numerators();
+    let n: i128 = q.0.iter().map(|&c| i128::from(c) * i128::from(c)).sum();
+    let num = numerators(q);
     std::array::from_fn(|i| {
         let (hi, lo): (Vec<i128>, Vec<i128>) = c.iter().map(|&v| (v.div_euclid(1 << 40), v.rem_euclid(1 << 40))).unzip();
         let a: i128 = (0..3).map(|j| num[i][j] * hi[j]).sum();
@@ -236,7 +251,7 @@ fn a_wide_down_path_that_rotates_into_range_succeeds() {
     let half = std::f64::consts::FRAC_PI_8;
     let q = Quat::normalise([0.0, 0.0, half.sin(), half.cos()]).unwrap();
     let frames = vec![ContentFrame { id: 1, translation_um: [-1_000_000_000_000, 0, 0], orientation: q, ..ContentFrame::default() }];
-    let c = Arc::new(Content::new(b, [7; 32], &Requirements::rules(), frames).unwrap());
+    let c = Arc::new(Content::with_frames(b, [7; 32], &Requirements::rules(), frames).unwrap());
     let w = World::<Reference>::new(c, UniverseSeed([2; 32])).unwrap();
     let p: Exact = [position::MAX, 0, 0];
     let t = w.content().frames()[0].translation();
@@ -256,7 +271,7 @@ fn every_link_is_admitted_not_only_the_destination() {
         ContentFrame { id: 1, translation_um: [1, 0, 0], ..ContentFrame::default() },
         ContentFrame { id: 2, translation_um: [1, 0, 0], ..ContentFrame::default() },
     ];
-    let c = Arc::new(Content::new(b, [7; 32], &Requirements::rules(), frames).unwrap());
+    let c = Arc::new(Content::with_frames(b, [7; 32], &Requirements::rules(), frames).unwrap());
     let w = World::<Reference>::new(c, UniverseSeed([2; 32])).unwrap();
     let m = still([position::MAX, 0, 0], [0; 3]);
     assert!(w.carry(m, 1, 2).is_none(), "refused at the parent");
@@ -301,6 +316,30 @@ fn encoding_v3_round_trips_and_refuses_other_words() {
         .unwrap();
     root[at] = 1;
     assert!(encoding::decode(&root).is_err());
+}
+
+/// Review r1: the gravity walk is position-only, so a rotating ship's rate never makes a query out of range.
+#[test]
+fn a_rotating_ship_frame_does_not_decide_gravity() {
+    let mut w = world();
+    let create = Op::Create(Create {
+        id: Some(PersistId(1)),
+        kind: Kind::Ship,
+        frame: STATION,
+        content: 0,
+        pos_mm: [0; 3],
+        vel_mm_s: [0; 3],
+        orientation: [0; 4],
+    });
+    assert_eq!(w.apply(&create, Tick(0)).code, Code::Applied);
+    let ship_frame = *w.registry().frames.iter().find(|(_, f)| matches!(f.kind, FrameKind::Ship { .. })).unwrap().0;
+    // An admissible rate, set through the encoding.
+    let mut d = encoding::decode(&w.encode()).unwrap();
+    d.entities.get_mut(&PersistId(1)).unwrap().angular = [0, 0, 1 << 30];
+    let bytes = encoding::encode(&d.registry, d.entities.iter());
+    let w = World::<Reference>::restore(w.content().clone(), w.seed(), &bytes).unwrap();
+    // Beyond the rotating-link offset bound (2⁵² s-units), yet in range: the walk continues to the station's chain.
+    assert_eq!(w.gravity_source(ship_frame, [(1 << 52) + 1, 0, 0]), GravitySource::Zero);
 }
 
 #[test]
@@ -356,7 +395,7 @@ fn the_gravity_source_follows_the_decision_table() {
     let mut b = bundle_with(world_section());
     b.sections.pop();
     let frames = vec![ContentFrame { id: 1, translation_um: [1, 0, 0], ..ContentFrame::default() }];
-    let c = Arc::new(Content::new(b, [7; 32], &Requirements::rules(), frames).unwrap());
+    let c = Arc::new(Content::with_frames(b, [7; 32], &Requirements::rules(), frames).unwrap());
     let w5 = World::<Reference>::new(c, UniverseSeed([2; 32])).unwrap();
     assert_eq!(w5.gravity_source(1, [position::MAX, 0, 0]), GravitySource::OutOfRange);
 }

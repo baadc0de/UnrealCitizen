@@ -393,7 +393,6 @@ fn create_session(
                     bundle.clone(),
                     *digest.as_bytes(),
                     &uc_rules::Requirements::rules(),
-                    uc_rules::content::bundle_frames(&bundle).map_err(|_| UC_INCOMPATIBLE)?,
                 )
                 .map_err(|_| UC_INCOMPATIBLE)?,
             ),

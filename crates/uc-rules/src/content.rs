@@ -190,9 +190,17 @@ pub struct Content {
 }
 
 impl Content {
-    /// Check the bundle against the requirements (WP-F1 §1): every vehicle asset has its companions at the required
-    /// schema, no companion section lacks its vehicle, and every session-level section is present.
-    pub fn new(
+    /// A session's content (WP-F1 §1, WP-F3 §6): the bundle checked against the requirements, with its content frames
+    /// derived from the bundle itself (`bundle_frames`, which also runs the cross-section checks). The frames are
+    /// never the caller's, so one pack digest always gives one set of frames.
+    pub fn new(bundle: Bundle, digest: [u8; 32], requirements: &Requirements) -> Result<Self, String> {
+        let frames = bundle_frames(&bundle)?;
+        Self::with_frames(bundle, digest, requirements, frames)
+    }
+    /// **Tests only:** content with frames the caller gives, checked for shape (ids, parents, depth, canonical
+    /// orientation, environment ordinals) but not derived from the bundle. Production code uses [`Content::new`].
+    #[doc(hidden)]
+    pub fn with_frames(
         bundle: Bundle,
         digest: [u8; 32],
         requirements: &Requirements,

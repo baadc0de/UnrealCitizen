@@ -248,7 +248,9 @@ fn live_phase1_world() {
     let encoded = bundle.encode().unwrap();
     let (decoded, digest) = Bundle::decode(&encoded).unwrap();
     assert_eq!(decoded, bundle);
-    let content = Content::new(decoded, *digest.as_bytes(), &Requirements::rules(), frames).unwrap();
+    assert_eq!(frames.len(), 8);
+    let content = Content::new(decoded, *digest.as_bytes(), &Requirements::rules()).unwrap();
+    assert_eq!(content.frames(), frames.as_slice());
     println!("content: {} frames, {} environments, digest {digest}", content.frames().len(), content.environments().len());
     std::fs::create_dir_all(root.join("out/f3")).unwrap();
     std::fs::write(root.join("out/f3/phase1-bundle.pack"), &encoded).unwrap();

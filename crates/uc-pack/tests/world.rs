@@ -73,6 +73,18 @@ fn structural_refusals() {
     let mut w = world();
     w.bodies[0].frame = 3;
     refused(w, "a body on a lagrange point");
+    let mut w = world();
+    w.bodies.clear();
+    refused(w, "a body frame without its body record");
+    let mut w = world();
+    w.frames[2].grid = None;
+    refused(w, "a body frame without its grid");
+    let mut w = world();
+    w.bodies[0].atmosphere[0].raw = Raw::F32 { bits: 0x7fc0_0000 };
+    refused(w, "a recorded NaN");
+    let mut w = world();
+    w.landing_areas[0].docking[0].raw = Raw::Decimal { digits: 1, scale: 61 };
+    refused(w, "a recorded scale beyond 60");
     // Two world sections in one bundle.
     let two = Bundle {
         sections: vec![
@@ -132,6 +144,10 @@ fn decimals_parse_exactly() {
     assert_eq!(Raw::parse_decimal("-3998772.2463429999").unwrap().scaled(1_000_000), Some(-3_998_772_246_343));
     assert_eq!(Raw::parse_decimal("-1.110223e-16").unwrap().scaled(1_000_000), Some(0));
     assert_eq!(Raw::parse_decimal("1e-40").unwrap().scaled(1_000_000), Some(0));
+    // Extreme exponents are decided at once: no overflow, no long expansion.
+    assert_eq!(Raw::parse_decimal("0e2147483647").unwrap(), Raw::Decimal { digits: 0, scale: 0 });
+    assert!(Raw::parse_decimal("1e-2147483648").is_err());
+    assert!(Raw::parse_decimal("1e2147483647").is_err());
     for bad in ["", ".", "1.2.3", "99999999999999999999", "--1", "1,5", "1e", "1e19", "1e-61"] {
         assert!(Raw::parse_decimal(bad).is_err(), "{bad}");
     }
