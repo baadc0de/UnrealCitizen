@@ -262,8 +262,9 @@ mod tests {
         h
     }
 
-    /// The world toy with a second spinning body: the body fixture's body copied 10,000 km along −X in the star frame.
-    fn two_bodies() -> std::sync::Arc<uc_rules::Content> {
+    /// The world toy with a second body: the body fixture's body copied 10,000 km along −X in the star frame, edited by
+    /// `edit` (its frame, then its body record); its frame id is the fixture's frame count + 1.
+    fn second_body(edit: impl FnOnce(&mut serde_json::Value, &mut serde_json::Value)) -> std::sync::Arc<uc_rules::Content> {
         let mut w: serde_json::Value = serde_json::from_str(include_str!("../../uc-pack/fixtures/body.json")).unwrap();
         let mut moon = w["frames"][2].clone();
         moon["path"][2]["name"] = "moon".into();
@@ -273,10 +274,47 @@ mod tests {
         w["frames"].as_array_mut().unwrap().push(moon);
         let mut body = w["bodies"][0].clone();
         body["frame"] = frame.into();
+        let last = w["frames"].as_array().unwrap().len() - 1;
+        edit(&mut w["frames"][last], &mut body);
         w["bodies"].as_array_mut().unwrap().push(body);
         let world = uc_pack::Body::World(serde_json::from_value(w).unwrap());
         let bundle = uc_pack::Bundle::merge([toy::bundle(), uc_pack::Bundle::single("body-route", world)]).unwrap();
         toy::checked(&bundle.encode().unwrap())
+    }
+
+    /// The world toy with a second spinning body.
+    fn two_bodies() -> std::sync::Arc<uc_rules::Content> {
+        second_body(|_, _| {})
+    }
+
+    /// Code review r7 (WP-F5 §8 "Publication", §2.2): a zero-period body with a nonidentity `q_epoch` (30° about X, then
+    /// 40° about Z) publishes exactly its stored words in `UcFrame.orientation` (the records `uc_read` copies) at creation
+    /// and after every step, while the spinning body turns.
+    #[test]
+    fn a_static_body_publishes_its_epoch_words() {
+        let (h30, h40) = (15f64.to_radians(), 20f64.to_radians());
+        let q = uc_rules::flight::Quat::normalise([h30.sin() * h40.cos(), h30.sin() * h40.sin(), h30.cos() * h40.sin(), h30.cos() * h40.cos()])
+            .unwrap();
+        assert_ne!(q, uc_rules::flight::Quat::IDENTITY);
+        let content = second_body(|frame, body| {
+            frame["orientation"] = serde_json::json!(q.0);
+            body["rotation_period"] = serde_json::json!({"raw": {"Decimal": {"digits": 0, "scale": 3}},
+                "model": "SecondsPerRevolution", "si": 0, "provenance": "Declared", "note": 0});
+        });
+        assert_eq!(content.spinning().count(), 1, "the moon does not spin");
+        let moon = 6;
+        assert_eq!(content.frame(moon).unwrap().orientation, q);
+        let mut h: Host = Host::new(UcConfig::toy(), content, 1).unwrap();
+        let words = |h: &Host, f: u32| h.latest().frames.iter().find(|x| x.frame == f).unwrap().orientation;
+        assert_eq!(words(&h, moon), q.0, "creation publishes q_epoch");
+        let mut spun = vec![words(&h, 3)];
+        for t in 1..=3 {
+            h.step(0).unwrap();
+            assert_eq!(h.latest().header.tick, t);
+            assert_eq!(words(&h, moon), q.0, "tick {t} publishes q_epoch");
+            assert!(!spun.contains(&words(&h, 3)), "the spinning body turns");
+            spun.push(words(&h, 3));
+        }
     }
 
     /// Code review r5 (WP-F5 row F5-6): a fresh host's publication, a restored host's publication and the steps after

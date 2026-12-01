@@ -372,6 +372,23 @@ impl Bundle {
             sections: vec![Section::new(id, body)],
         }
     }
+    /// The codec's section checks for a bundle built in memory (WP-F5; code review r7): every section's id is
+    /// non-empty and its schema one this build knows for its kind; one section per `(kind, id)`; at most one world
+    /// section. `decode` and `encode` apply the same rules, so an admitted bundle is one the wire could carry.
+    pub fn check_sections(&self) -> Result<()> {
+        for s in &self.sections {
+            let kind = s.body.kind();
+            ensure!(!s.id.is_empty(), "{} section without id", kind.name());
+            ensure!(
+                kind.schemas().contains(&s.schema),
+                "{} section {}: schema {} is not one this build knows",
+                kind.name(),
+                s.id,
+                s.schema
+            );
+        }
+        self.validate_ids()
+    }
     fn validate_ids(&self) -> Result<()> {
         ensure!(!self.sections.is_empty(), "a pack has at least one section");
         let mut seen = std::collections::BTreeSet::new();

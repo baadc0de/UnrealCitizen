@@ -413,6 +413,13 @@ mod case_pack {
         }
         let world = Case { pack: Some(hex(ucsim::toy::world_digest())), ..base };
         assert_eq!(world.pack_digest(), Ok(ucsim::toy::world_digest()));
+        // Hex digits in either case name the same bytes (code review r7; the Unreal runner reads the same mixed-case text).
+        let mixed: String =
+            hex(ucsim::toy::world_digest()).chars().enumerate().map(|(i, c)| if i % 2 == 0 { c.to_ascii_uppercase() } else { c }).collect();
+        assert_ne!(mixed, hex(ucsim::toy::world_digest()));
+        let world = Case { pack: Some(mixed), ..world };
+        assert_eq!(world.pack_digest(), Ok(ucsim::toy::world_digest()));
+        assert_eq!(replay(&world).unwrap().len(), world.ticks as usize);
     }
 }
 

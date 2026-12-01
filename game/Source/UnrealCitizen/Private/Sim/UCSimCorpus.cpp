@@ -80,7 +80,13 @@ struct FToyCase
 bool ParseDigest(const FString& Text, uint8 (&Out)[32])
 {
     if (Text.Len() != 64) return false;
-    auto Nibble = [](TCHAR C) -> int32 { return C >= TEXT('0') && C <= TEXT('9') ? C - TEXT('0') : C >= TEXT('a') && C <= TEXT('f') ? C - TEXT('a') + 10 : -1; };
+    // Either case, as the Rust reader (blake3's from_hex) accepts it (code review r7).
+    auto Nibble = [](TCHAR C) -> int32 {
+        return C >= TEXT('0') && C <= TEXT('9')   ? C - TEXT('0')
+               : C >= TEXT('a') && C <= TEXT('f') ? C - TEXT('a') + 10
+               : C >= TEXT('A') && C <= TEXT('F') ? C - TEXT('A') + 10
+                                                  : -1;
+    };
     for (int32 I = 0; I < 32; ++I)
     {
         const int32 Hi = Nibble(Text[2 * I]), Lo = Nibble(Text[2 * I + 1]);

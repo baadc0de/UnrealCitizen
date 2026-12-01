@@ -93,12 +93,10 @@ pub struct GridRule {
 /// section (WP-F4 §6: environment section i is content frame i + 1, a child of the root at its origin). Either way
 /// they follow from the authenticated bundle alone, so two sessions under one pack digest bind their frames alike.
 pub fn bundle_frames(bundle: &Bundle) -> Result<Vec<ContentFrame>, String> {
-    // One world section, as the wire decoder requires; a bundle built in memory meets it here (code review r6).
-    let worlds: Vec<&str> =
-        bundle.sections.iter().filter(|s| matches!(s.body, uc_pack::Body::World(_))).map(|s| s.id.as_str()).collect();
-    if worlds.len() > 1 {
-        return Err(format!("a bundle has at most one world section; it has {}: {}", worlds.len(), worlds.join(", ")));
-    }
+    // The codec's section checks, for every kind, before anything reads a section (code review r6, r7): a bundle built
+    // in memory meets the rules the wire decoder applies (one section per (kind, id), a known schema, one world), so
+    // admission never checks one section and runs another.
+    bundle.check_sections().map_err(|e| format!("{e:#}"))?;
     let world = bundle.sections.iter().find_map(|s| match &s.body {
         uc_pack::Body::World(w) => Some((s, w)),
         _ => None,

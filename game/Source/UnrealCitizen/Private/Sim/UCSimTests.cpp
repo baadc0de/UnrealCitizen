@@ -263,6 +263,15 @@ bool FUCSimCasePackTest::RunTest(const FString&)
     const FString Named = FString::Printf(TEXT("{%s,\"pack\":\"%s\"}"), *Body, *UCSim::Hex(World.pack_digest));
     TestTrue(FString::Printf(TEXT("world pack read (%s)"), *Error), UCSimCorpus::ConfigOfCase(Named, C, Error));
     TestTrue(TEXT("the named digest"), FMemory::Memcmp(C.pack_digest, World.pack_digest, 32) == 0);
+    // Code review r7: the same digest with every other hex digit uppercased (as uc-conformance's case_pack test writes
+    // it) names the same bytes.
+    FString Mixed = UCSim::Hex(World.pack_digest);
+    for (int32 I = 0; I < Mixed.Len(); I += 2) Mixed[I] = FChar::ToUpper(Mixed[I]);
+    TestFalse(TEXT("mixed case differs"), Mixed.Equals(UCSim::Hex(World.pack_digest), ESearchCase::CaseSensitive));
+    UcConfig M;
+    TestTrue(FString::Printf(TEXT("mixed-case pack read (%s)"), *Error),
+             UCSimCorpus::ConfigOfCase(FString::Printf(TEXT("{%s,\"pack\":\"%s\"}"), *Body, *Mixed), M, Error));
+    TestTrue(TEXT("mixed case: the same digest"), FMemory::Memcmp(M.pack_digest, World.pack_digest, 32) == 0);
     for (const TCHAR* Bad : {TEXT("\"\""), TEXT("\"zz\""), TEXT("\"0123\""), TEXT("7")})
     {
         Error.Reset();

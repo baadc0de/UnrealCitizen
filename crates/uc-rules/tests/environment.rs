@@ -442,6 +442,27 @@ fn siblings_and_nested_bodies_are_laid_out_exactly() {
     s.now(body(1, HURSTON, [R_MM, 0, 0]));
     assert_eq!(s.w.apply(&Op::Reframe(s.fence(1), STAR), Tick(1)).code, Code::Applied);
     assert_eq!(s.e(1).vel, [0; 3], "no ω × r from a static body");
+    // Code review r7: the same with a nonidentity q_epoch (30° about X, then 40° about Z): the orientation a host
+    // publishes is exactly the stored words, at creation and after stepping, and a body-fixed point carried to the star
+    // is turned by q_epoch alone at every tick.
+    let (h30, h40) = (15f64.to_radians(), 20f64.to_radians());
+    let q = Quat::normalise([h30.sin() * h40.cos(), h30.sin() * h40.sin(), h30.cos() * h40.sin(), h30.cos() * h40.cos()]).unwrap();
+    assert_ne!(q, Quat::IDENTITY);
+    let mut frames = hurston_with(|b| b.period_ms = 0);
+    frames[2] = frames[2].clone().turned(q.0);
+    let c = admitted(&frames);
+    assert_eq!(c.frame(HURSTON).unwrap().orientation, q);
+    let mut s = Sim::<Reference>::on(c);
+    assert_eq!(s.w.content_orientation(HURSTON, s.tick), Some(q), "at creation");
+    s.now(body(1, HURSTON, [R_MM, 0, 0]));
+    let star = s.w.carry_position(HURSTON, s.e(1).pos, STAR, s.tick).unwrap();
+    for _ in 0..5 {
+        s.step(&[]);
+        assert_eq!(s.w.content_orientation(HURSTON, s.tick), Some(q), "tick {}", s.tick);
+        assert_eq!(s.w.carry_position(HURSTON, s.e(1).pos, STAR, s.tick), Some(star), "tick {}", s.tick);
+    }
+    assert_eq!(s.w.content_orientation(HURSTON, 133_920), Some(q));
+    assert_eq!(s.w.spin_evaluations(), 0, "a static body is never evaluated as a spin");
 }
 
 #[test]
@@ -843,4 +864,57 @@ fn a_bundle_with_two_world_sections_is_refused_in_either_order() {
     }
     let one = uc_pack::Bundle { sections: vec![world("a", 2)] };
     assert!(Content::new(one, [0; 32], &none).is_ok());
+}
+
+#[test]
+fn an_in_memory_bundle_meets_the_codecs_section_checks() {
+    // Code review r7: a bundle built in memory meets the wire codec's section checks at admission, before requirements
+    // are resolved, for every kind: one section per (kind, id) and a schema this build knows. Two flight sections of the
+    // ship, with different parameters, schema 2 then 1 and 1 then 2 (and both schema 1), are refused rather than one
+    // being checked and the other run.
+    let mut heavy = flight();
+    heavy.mass_g *= 2;
+    let world = section(&route());
+    let vehicle = || uc_pack::Section::new("ship", uc_pack::Body::Vehicle(uc_pack::Pack {
+        frame: "ship".into(), objects: vec![], apertures: vec![], poses: vec![], supports: vec![],
+    }));
+    let flight_at = |f: &uc_pack::flight::Flight, schema: u32| uc_pack::Section { id: "ship".into(), schema, body: uc_pack::Body::Flight(f.clone()) };
+    let admit = |sections: Vec<uc_pack::Section>| {
+        let mut all = vec![vehicle()];
+        all.extend(sections);
+        all.push(uc_pack::Section::new("route", uc_pack::Body::World(world.clone())));
+        let bundle = uc_pack::Bundle { sections: all };
+        let frames = uc_rules::content::bundle_frames(&bundle).err();
+        (Content::new(bundle, [3; 32], &uc_rules::Requirements::rules()).err(), frames)
+    };
+    for pair in [
+        vec![flight_at(&heavy, 2), flight_at(&flight(), 1)],
+        vec![flight_at(&flight(), 1), flight_at(&heavy, 2)],
+        vec![flight_at(&flight(), 1), flight_at(&heavy, 1)],
+        vec![flight_at(&heavy, 1), flight_at(&flight(), 1)],
+    ] {
+        let (content, frames) = admit(pair);
+        for e in [content.expect("refused"), frames.expect("bundle_frames refuses it too")] {
+            assert!(e.contains("duplicate flight section ship") || e.contains("schema 2 is not one this build knows"), "{e}");
+        }
+    }
+    // A lone flight section at an unknown schema is refused by name; at schema 1 the bundle is admitted, and the heavy
+    // parameters are the ones the content runs.
+    let (e, _) = admit(vec![flight_at(&heavy, 2)]);
+    assert!(e.unwrap().contains("flight section ship: schema 2 is not one this build knows"));
+    let mut all = vec![vehicle(), flight_at(&heavy, 1), uc_pack::Section::new("route", uc_pack::Body::World(world.clone()))];
+    let c = Content::new(uc_pack::Bundle { sections: std::mem::take(&mut all) }, [3; 32], &uc_rules::Requirements::rules()).unwrap();
+    assert_eq!(c.flight(0).unwrap().mass_g, heavy.mass_g);
+}
+
+#[test]
+fn the_shell_between_r_out_and_the_grid_edge_changed_source() {
+    // Code review r7 (the WP-F3 amendment): inside Hurston's 2,000 km grid but past its 1,080 km R_out, F3's walk gave
+    // Body; F5's gives the parent's source, which on the route (the star has none) is Zero. Within R_out it is Body.
+    let s = Sim::<Reference>::on(content(&route()));
+    let at = |km: i64| s.w.gravity_source(HURSTON, position::from_um([km * 1_000_000_000, 0, 0]), 0);
+    assert!(matches!(at(1_050), GravitySource::Body { frame: HURSTON, .. }));
+    for km in [1_081, 1_500, 1_999] {
+        assert_eq!(at(km), GravitySource::Zero, "{km} km");
+    }
 }

@@ -1434,7 +1434,8 @@ deterministic.
 - **Atmosphere outside the sphere** (§4.2 step 1; review r2, finding 1): the far-out cases of §4.2 on both targets,
   as a witness line.
 - **Publication.** `UcFrame.orientation` of Hurston at two ticks differs as `q(t)`; a body without spin publishes its
-  static words; `UC_CAP_ENVIRONMENT` is set. The game builds, and its corpus run equals `uc-bot`.
+  static words; a zero-period body with a nonidentity `q_epoch` publishes exactly its stored words at creation
+  and after each step (code review r7); `UC_CAP_ENVIRONMENT` is set. The game builds, and its corpus run equals `uc-bot`.
 - **Seam.** The hover and crossing cases run with the substitute model.
 - **Corpus.**
   - New flight-dependent cases per model: `hover-body`, `hover-grid`, `body-spin` and `grid-crossing`. `body-spin`

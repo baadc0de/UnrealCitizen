@@ -736,8 +736,12 @@ every stated guarantee.
   parent's, and a grid that inherits or has a zero vector takes its parent's (rows 4–5, Sourced:
   `StarCitizen.exe 4.10.201.48085 class_148c51ff8__vf121`, `class_148c4d120__vf3`). A zero, non-inheriting grid no
   longer gives Zero. A body frame gives **Body** only within its gravity range `R_out` (rows 1–2, declared), beyond
-  which its parent's source applies. On the route no outcome changes. `gravity_source` takes the state's tick, since a
-  spinning body's link turns (WP-F5 §2).
+  which its parent's source applies. On the route, no outcome changes in the authored non-body grids (L1 inherits and
+  gets its parent's, as before; the hangars' own vectors override). One outcome does change: the shell of Hurston's
+  frame between `R_out` (1,080 km) and its grid's edge (2,000 km) gave **Body** under F3 and gives the parent's source
+  under F5, which is **Zero** because the star has no gravity (for example at 1,500 km; code review r7, pinned by
+  `uc-rules` `the_shell_between_r_out_and_the_grid_edge_changed_source`). `gravity_source` takes the state's tick, since
+  a spinning body's link turns (WP-F5 §2).
 - **Units settled by the client's laws** (WP-F5 §3.2, §4.2): surface gravity in m/s² and the decay altitude in m
   (the body law), the template's pressure in atmospheres (the density law). Their notes now cite the client and their
   provenance is Sourced.
