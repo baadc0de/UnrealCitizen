@@ -53,13 +53,15 @@ feels, it is F9's own and the owner may change it (§24).
 
 After three rounds over four coupled PRs, the coordinator split the brief as WP-F7 and WP-F8 were split (review r3):
 - **Part A, designed for implementation: PR 1.** The one bound session loading the bundle, ship identity, the registrar
-  changes (incarnation handles, authority by attachment mode, retirement, detach, the process-lifetime registrar), the
-  one submission path with typed provenance, the host-recorded command log (`/sim/record`), the content queries and the
-  ABI additions PR 1 needs. Sections §1–§12. Part A gets its own implement verdict and is implemented first.
-- **Part B, a reserved design: PRs 2–4.** Placement on pads, input, presentation, origin following, the HUD,
-  presentation independence, measurement and the flight-feel session. Sections §13–§23. It stays as written, with the
-  known open findings listed against it (§23) rather than resolved now, and it is re-reviewed when Part A has merged and
-  after WP-F7 Part A and WP-F8 PR 2.
+  changes (incarnation handles, authority by attachment mode, the explicit strict open, retirement, detach, the
+  process-lifetime registrar), the one submission path with typed provenance and session-epoch binding, the content
+  queries and the ABI additions PR 1 needs. Sections §1–§12. Part A gets its own implement verdict and is implemented
+  first.
+- **Part B, a reserved design: PRs 2–4.** Placement on pads, input, presentation, origin following, the HUD, the
+  host-recorded command log and `/sim/record` (moved from Part A in round 4, §18.1), presentation independence,
+  measurement and the flight-feel session. Sections §13–§23. It stays as written, with the known open findings listed
+  against it (§23) rather than resolved now, and it is re-reviewed when Part A has merged and after WP-F7 Part A and
+  WP-F8 PR 2.
 
 **F0's exit check, by part.**
 
@@ -80,15 +82,16 @@ Each PR builds, has its own exit, advertises only what it completes and needs no
 1. **PR 1 — Session content, ship identity and the registrar.** One live session per game instance, bound to the
    process-lifetime registrar and created from the scenario's recorded bundle (§2); the identity ledger: requested ids
    reserved across producers, the three-class lane queue, per-kind receipt recovery, failing closed, teardown (§3);
-   incarnation handles, authority by attachment mode, retirement, detach and the legacy-to-strict switch (§4); the one
-   submission path, typed provenance, the audit, the legacy pose producer disabled for strict attachments, negative
-   controls on the real grant path (§5); the host-recorded command log and `/sim/record` (§6); the content queries (§7.2);
-   RPC routes for ad hoc ships at canonical poses (§3.6). **The transitional policy** for ships Unreal still places
-   (§3.7) holds until PR 2. **Exit:** §9. *Needs:* F1, F4, F5, F6, F10 (merged). World-less scenarios have no bundle
-   until WP-F8 PR 1 and keep the legacy session.
+   incarnation handles, authority by attachment mode, the explicit strict open, retirement, detach and the
+   legacy-to-strict switch (§4); the one submission path, typed provenance, session-epoch binding, the audit with its
+   registrar-side count, no presentation write-back from strict attachments, negative controls on the real grant path
+   (§5); the content queries (§7.2); RPC routes for ad hoc ships at canonical poses (§3.6). **The transitional policy**
+   for ships Unreal still places (§3.7) holds until PR 2. **Exit:** §9. *Needs:* F1, F4, F5, F6, F10 (merged).
+   World-less scenarios have no bundle until WP-F8 PR 1 and keep the legacy session.
 
 **Part B — reserved design (§13–§23), re-reviewed before PR 2.**
-2. **PR 2 — Placement, input and publication-driven presentation** (§13–§15, §18). *Needs:* PR 1, WP-F7 PR 2
+2. **PR 2 — Placement, input, publication-driven presentation and the command log** (§13–§15, §18, with §18.1's log
+   and `/sim/record`, the first PR that consumes them). *Needs:* PR 1, WP-F7 PR 2
    (`UC_PAD_SPAWN`, `UC_PAD_LEASE`, `UcPad`, `UcLanding`, content resource ids, `IN_PAD_VOLUME`), WP-F8 PR 2 (the
    migrated `phase1_route`).
 3. **PR 3 — Origin following, environments at world frames, the HUD, the in-game route routes** (§16, §17). *Needs:* PR
@@ -98,26 +101,30 @@ Each PR builds, has its own exit, advertises only what it completes and needs no
 
 **Numbering** (WP-F7's rule, Deliverables, applied to F9). F9 adds no pack section, command, event, registry encoding,
 checkpoint or `RULES_VERSION`.
-- **Capability bits are fixed now, whatever the merge order:** `UC_CAP_INCARNATION` = 2,097,152 (2²¹),
-  `UC_CAP_CONTENT` = 4,194,304 (2²²) and `UC_CAP_LOG` = 8,388,608 (2²³). 65,536 is `UC_CAP_FP_MODE` (#105), 131,072 and
-  262,144 are WP-F8's, 524,288 is WP-F7's and 1,048,576 WP-F7's conditional second bit. PR 1 asserts at compile time
-  that every bit of the merged mask, WP-F7's and WP-F8's are pairwise disjoint from F9's.
+- **Capability bits are fixed now, whatever the merge order:** `UC_CAP_INCARNATION` = 2,097,152 (2²¹) and
+  `UC_CAP_CONTENT` = 4,194,304 (2²²), advertised by PR 1; `UC_CAP_LOG` = 8,388,608 (2²³) is **reserved for Part B**
+  (§18.1; advertised by the PR that adds the log, PR 2 as planned) and never advertised by PR 1. 65,536 is
+  `UC_CAP_FP_MODE` (#105), 131,072 and 262,144 are WP-F8's, 524,288 is WP-F7's and 1,048,576 WP-F7's conditional second
+  bit. PR 1 asserts at compile time that every bit of the merged mask, WP-F7's and WP-F8's are pairwise disjoint from
+  F9's three (the reserved one included).
 - **Registrar resource kinds** (the `kind` of `grant_submit` and `grant_read`, today `UC_SEAT` 1 … `UC_LIFT` 8) are
   allocated like commands, at the first PR that introduces them: F9 PR 1 plans **`UC_SHIP_SEAT` 9, `UC_SHIP_DOOR` 10,
   `UC_SHIP_LIFT` 11**; if another package's kinds merge first, F9's take the next three, in this order. Flight control
   under a handle is internal to the registrar and has no caller-visible kind.
 - **Function slots are allocated when the first PR that introduces them merges**, appended to `UcApi` in each package's
-  stated order, and never move afterwards. F9's seven slots (§7) come in this order: `registrar_register`,
-  `registrar_retire`, `content_count`, `content_item`, `content_id`, `log_control`, `log_read`.
+  stated order, and never move afterwards. **PR 1's seven slots** (§7) come in this order: `create_strict_with_pack`,
+  `registrar_register`, `registrar_retire`, `registrar_admitted`, `content_count`, `content_item`, `content_id`.
+  **Part B's two** (`log_control`, `log_read`, §18.1) are not allocated by PR 1: they are appended, in that order, when
+  the PR that adds the log merges, after whatever slot is last then (the same rule).
 
-  | Merge order | F9's slots |
+  | Merge order | PR 1's slots |
   | --- | --- |
   | F9 PR 1 before any other package adds a slot | immediately after `lane_receipt` (the last slot at `0616667`) |
   | another package's slots merge first (WP-F8 Part B plans a sample-read call, PR 3) | immediately after that package's last slot, in F9's order |
 
   F9's PR description and the contracts it amends state the final offsets.
-- **Records.** F9's new records (`UcShipResource`, `UcContentItem`, `UcLogEntry`) start at their own v3.0 sizes. F9
-  grows no existing record.
+- **Records.** PR 1's new records (`UcShipResource`, `UcContentItem`) start at their own v3.0 sizes; Part B's
+  `UcLogEntry` gets its v3.0 size with its PR (§18.1). F9 grows no existing record.
 
 ## 1. What exists (from the code)
 
@@ -143,6 +150,17 @@ checkpoint or `RULES_VERSION`.
 - **The legacy pose producer.** `UUCGrantSubsystem::SamplePose` (`UCGrantSubsystem.cpp:936–948`), on by default, samples
   `GetActorLocation()`, takes it through the vehicle's Unreal transform and sends the X in mm as `UC_POSE` / `UC_USE`
   (N5a's synthetic walking sample): an Unreal-derived value that mutates registrar state with no session command.
+- **Other presentation write-backs (review r4).** A door order whose playback did not take the written value writes a
+  **correction** to what the door shows (`IsDoorOpen` after playback, `SCShipLinkDoors.cpp:693–715`), and a held lift
+  publishes its Unreal runtime's stop, target and queue with `Arbiter.Use` (`PublishHeldLifts`,
+  `SCVehicleLifts.cpp:133–152`). Environments are `ASCVehicle`s too (`SCGrants::ShipId`: "an environment: its
+  request"), so shared environment doors take the same path.
+- **Lease rows on demand.** A `Door`, `Lift`, `Pad` or `Garage` claim or write of any nonzero id creates its lease row
+  (`grants.rs:258–267`, `:290–303`): no catalog bounds them.
+- **Pack creation takes a registrar already.** `uc_create_with_pack` (`lib.rs:437`) accepts `UcConfig.registrar` and
+  `actor`, which are frozen for v3 (`records.rs:173`), so a v3 client can open a bound bundle session today.
+- **The game's session generation.** `UUCSimSubsystem::Open` increments `SessionGeneration` (`UCSimSubsystem.cpp:115`)
+  and drops what it tracked; deferred callbacks and the grant subsystem's work carry no such stamp.
 - **The fence.** A subject command whose generation is live but whose frame or membership epoch changed is `STALE`
   (`crates/uc-rules/src/world.rs:599–607`); so is one naming a destroyed generation.
 - **Game keys derive from the ship id alone.** `SCGrants::ShipId`, `SeatId`, `DoorId`, `LiftId` (`plugins/SCBridge/
@@ -195,21 +213,58 @@ checkpoint or `RULES_VERSION`.
   (§3.5). The old attachment's handles were retired by its detach (§4.5), so a stale id that still reaches the registrar
   is denied.
 - `/sim/restart` is a replacement on the current scenario's content.
+- **The session epoch** (review r4, finding 2). Every session the instance opens gets a **session epoch**: a
+  process-wide `u64` counter (game side, never reused while the process lives; it replaces `SessionGeneration`'s
+  per-subsystem count), assigned when its open is **started**, before any background work. Everything that can act on a
+  session later carries the epoch it was made under: every `FUCLaneQueue` request, every deferred callback and timer of
+  the identity ledger, teardown and the grant subsystem (destroy retries, "resubmit on a later publication", grant
+  completions that lead to a submission), every **placement reference** handed to a caller (§3.6's routes return
+  `{session_epoch, placement}`), and every background open (§2.3). **The check is at submission:** `FUCLaneQueue`
+  submits a request only if its epoch equals the open session's, and the arbiter submits a grant request only under its
+  own session's epoch; a mismatch is dropped before any ABI call, counted (`/sim/state.stale_session_drops`) and logged
+  `UCSIM_STALE_SESSION` with both epochs. A placement reference of another epoch is refused by the routes (HTTP 409)
+  and resolves to nothing in the ledger. So a delayed destroy or demand made for session `e` can never reach session
+  `e + 1`'s `(X, 1)`, although that incarnation has the same generation, membership epoch and pilot epoch.
+- **The one-session matrix** (finding 12; `game/scripts/rpc/sim-lifetime.ps1` updated by PR 1):
+
+  | Switches | Registrar | Sessions per instance | Session |
+  | --- | --- | --- | --- |
+  | none | the process registrar | 1 | bound: legacy at start, strict from a bundle scenario |
+  | `-UCNoGrants` | none | 1 | **unbound** (`registrar` and `actor` zero): the legacy built-in content, or a bundle scenario's bundle opened unbound through `uc_create_with_pack`; no attachment, so no registration, no handle, no `UC_PILOT`; ships get identity (create, destroy, recovery) and every grant is the immediate arbiter's, as today |
+  | `-UCNoSim` | none | 0 | none; grants immediate, as today |
+  | `-UCSimToy` | as without it | 1 | N1's toy content and Scheduling driver in that one session (legacy attachment when bound) |
+
+  The lifetime driver's per-instance expectation becomes 1 session (2 `ucsim` workers) with and without `-UCNoGrants`,
+  and it checks `/grants/state.open` false and the session unbound under `-UCNoGrants`.
+- **A legacy fixture by switch** (finding 12): `-UCSessionMode=Legacy` (test configuration only) keeps the legacy
+  session at scenario start even when the record has a bundle; the scenario's ships stay on the shared arbiter exactly as
+  at `0616667`. N5's two-client scenario gate (`UCGrantPIETests.cpp:482`, the seat race on `c2_hangar`) runs with it, so
+  it keeps racing one shared pilot seat whichever of WP-F8 PR 1 and F9 PR 1 merges first; the prepared scenario runs
+  separately without the switch under strict rules (§9).
 
 ### 2.3 Loading the bundle
 
 - **Which file.** The record's `bundle.pack`, never a derived name (WP-F10 §3). The config copies the negotiated
   table's `toy_config` (rules identity and seed), sets `mode = UC_LIVE`, `pack_digest` to the record's `bundle.digest`,
-  `registrar` and `actor`. `uc_create_with_pack` refuses a digest mismatch and a bundle without a required section
-  (`UC_INCOMPATIBLE`); the game refuses the scenario with the code and never falls back to the toy content.
-- **Off the game thread.** The read and `uc_create_with_pack` run on a background task through `UCSim::Call`; the handle
-  is handed to the game thread when the task ends and used only there. The scenario stays in `Loading` meanwhile.
+  `registrar` and `actor`, and opens through **`uc_create_strict_with_pack`** (§7.1), the explicit strict entry
+  point; it never infers strict mode from a bound `uc_create_with_pack` (under `-UCNoGrants` the bundle is opened
+  unbound through `uc_create_with_pack`, §2.2's matrix). Both refuse a digest mismatch and a bundle
+  without a required section (`UC_INCOMPATIBLE`); the game refuses the scenario with the code and never falls back to
+  the toy content.
+- **Off the game thread.** The read and the open run on a background task through `UCSim::Call`; the handle is handed
+  to the game thread when the task ends and used only there. The scenario stays in `Loading` meanwhile.
+- **A background open is bound to its session epoch** (finding 2). The task carries the epoch assigned when it was
+  started (§2.2). At most one open is in flight per instance. When it completes, the game thread adopts the handle only
+  if that epoch is still the instance's pending open; otherwise (the scenario ended or was replaced while loading, a
+  `/sim/restart` came in) the handle is **closed at once** — stop, destroy and its detach, status logged — and never
+  used. Because the registrar attaches an actor once (`registrar.rs:140`), a replacement waits for the in-flight open
+  to complete and be closed before starting its own open for the same actor; it never starts a second open beside it.
 - **The seed** is `toy_config.seed` (Declared, §11); the session's open line logs the bundle digest, rules identity,
   seed and attachment.
 - **Memory.** Private bytes with one and two PIE clients on `phase1_route` are reported.
-- **Library features.** A bundle session needs `UC_CAP_INCARNATION`, `UC_CAP_CONTENT` and `UC_CAP_LOG` advertised
-  **and** a table `size` covering their slots (§7.5); otherwise the game refuses bundle scenarios ("library too old")
-  and keeps legacy sessions.
+- **Library features.** A bundle session needs `UC_CAP_INCARNATION` and `UC_CAP_CONTENT` advertised **and** a table
+  `size` covering their slots (§7.5); otherwise the game refuses bundle scenarios ("library too old") and keeps legacy
+  sessions. PR 1 does not need `UC_CAP_LOG` (Part B, §18.1).
 - **Packaged builds** are Part B's (§23, item 17); PR 1 runs in the editor and in `-game`.
 
 ### 2.4 Content the game needs (§7.2's queries)
@@ -221,10 +276,14 @@ The game decodes no pack. At scenario start it asks the session once and keeps t
 - each **content frame**: parent, exact translation in s-units, static orientation, whether it spins;
 - each **destination**: ordinal, frame, id and `on_parent_surface`;
 - each **body**: frame, reference radius and atmosphere height;
-- each **seat**: its vehicle ordinal and its **vehicle-local `Seat` pose ordinal** (the ordinal WP-F8's `UC_SEATING`
-  stores) beside the query's own index, its full pose id, and, once WP-F8 PR 1's `interior` section is present, its
-  pilot flag. The query index enumerates seats vehicle by vehicle in vehicle ordinal order, then by local ordinal; the
-  local ordinal restarts at 0 for each vehicle;
+- each **seat** (each pose of kind `Seat` in a vehicle section): its vehicle ordinal; its **`local`** = the pose's
+  index in that vehicle's **complete pose array** (`pack.poses`, before any filtering by kind) — the index WP-F8's
+  `interior` seat row stores in `Seat.pose` and `UC_SEATING` carries; and its full pose id `<instance id>/<attachment
+  bone>` (`sim_pack.rs:303–309`). The pack writer puts the vehicle's own `Frame` pose at index 0 (`sim_pack.rs:341`),
+  so the first seat's `local` is never 0, and other kinds may lie between seats. The query index enumerates seats
+  vehicle by vehicle in vehicle ordinal order, then by `local`. **The content query reports no pilot flag** (review r4,
+  finding 1): neither the pack nor WP-F8 PR 1's `interior::Seat` has one, so `UcContentItem` marks it unknown;
+  registration takes it from the prepared seat role (§4.1);
 - **pads** (kind 3) are Part B's (PR 2, with WP-F7's content resources); their record layout is fixed now (§7.2).
 
 ## 3. Ship identity
@@ -251,26 +310,52 @@ The game decodes no pack. At scenario start it asks the session once and keeps t
 `Requested → Live → Leaving → Destroying → Gone`, or `Requested → Failed → Gone`, with the lane, request ids, target
 ticks and the incarnation once proven.
 
-`FUCLaneQueue` is the game's **only** submission path into the session (§5). A lane is the command header's entity
-(WP-F1 §2), so a ship's create, destroy, demands and orders share its lane; the ABI has no second lane for a ship. The
-queue therefore has three classes of request:
+`FUCLaneQueue` is the game's **only** submission path into the session (§5). **A request's lane is read from the
+command header it actually submits** — `header.entity` (WP-F1 §2), never from the producer or the ship the player is
+acting on (review r4, finding 11). So a ship's create, destroy, demands and ship orders share the ship's lane (the ABI
+has no second lane for a ship); WP-F7's `UC_ENV_DOOR` is on its **aperture's resource id** (WP-F7 §8), and WP-F8's
+`UC_WALK` on its walker's id. The queue tracks the latest admitted target tick per lane and has three classes of
+request, chosen from the header's `kind` and, where the kind carries both, its payload:
 - **exclusive** — the identity requests `UC_CREATE`, `UC_PAD_SPAWN` (Part B) and `UC_DESTROY`. To admit one on lane `L`
   the queue (1) **closes `L`** to every producer, (2) targets the exclusive request **after the latest target tick of
-  every command already admitted on `L`** (the queue tracks it per lane), and (3) keeps `L` closed until the request's
-  terminal receipt is matched. Every earlier command of `L` therefore executes before it, nothing after it until it is
-  resolved, and `uc_lane_receipt(L)` returns its receipt whenever it is read after its target;
-- **reconciled** — orders on a live ship: `UC_QUANTUM`, `UC_REFRAME`, WP-F7's `UC_ENV_DOOR` and, from WP-F8 Part B,
-  `UC_DOOR_ORDER` and `UC_LIFT_CALL`. They interleave with demands and with one another; their receipts are matched from
-  publications, and one lost across a resync is reported "outcome unknown" and reconciled from the published state,
-  never resubmitted blindly (WP-F8 §7.3's "otherwise reconciliation with current state");
-- **latched** — `UC_DEMAND`, and from WP-F8 `UC_WALK`: each supersedes the previous one (WP-F4 §3); receipts counted,
-  never recovered.
+  every command already admitted on `L`**, and (3) keeps `L` closed until the request's terminal receipt is matched.
+  Every earlier command of `L` therefore executes before it, nothing after it until it is resolved, and
+  `uc_lane_receipt(L)` returns its receipt whenever it is read after its target. Closing `L` holds only `L`: an
+  aperture order or a walker's command on its own lane is not held by an exclusive request on a ship's lane;
+- **reconciled** — orders, each with an outcome: `UC_QUANTUM`, `UC_REFRAME`, WP-F7's `UC_ENV_DOOR` and, from WP-F8,
+  `UC_DOOR_ORDER`, `UC_LIFT_CALL` and **every `UC_WALK` whose `action` is nonzero** (`Place`, `MountLadder`: WP-F8
+  §7.2, a one-shot action that a later sample must not supersede). They interleave with demands and with one another on
+  their lane; their receipts are matched from publications, and one lost across a resync is reported "outcome unknown"
+  and reconciled from the published state, never resubmitted blindly (WP-F8 §7.3's "otherwise reconciliation with
+  current state");
+- **latched** — `UC_DEMAND` and `UC_WALK` with `action` 0 (input only): each supersedes the previous one (WP-F4 §3);
+  receipts counted, never recovered. A latched sample is never coalesced with, or dropped in favour of, an order.
+
+A kind the queue does not know is refused before submission (logged), so a command that a later package adds is
+classified by that package's PR, never by default.
+
+**Before admission** (finding 10). An exclusive request is `Pending` from the moment it closes its lane until the
+library admits it; only an admitted request waits for a receipt. Each submission's per-command disposition
+(`host.rs:637–660`) decides:
+
+| Disposition | Then |
+| --- | --- |
+| `UC_ACCEPTED` | `Admitted`: receipt recovery (§3.4) starts; the lane stays closed |
+| `UC_LATE` (the target sealed between the choice and the submit) | still `Pending`; the same ids are retargeted to `max(NextTargetTick(), the admission's tick + 1, the lane's latest admitted target + 1)` — still after every earlier command of `L` — and submitted again (a refused command raises no watermark, `UCSimSession.cpp:510–520`) |
+| `UC_FULL` (the host's 128-command queue, or a new lane while the lane table is full) | still `Pending`, the lane closed; the same ids submitted again on a later frame, no receipt awaited |
+| `UC_DUPLICATE`, `UC_BAD_COMMAND` | the queue's own ids or bytes are wrong: a broken invariant, failed closed (§3.4) |
+
+**A create still `Pending` 600 ticks after its first submission** (Declared, §11) fails its placement: `Failed → Gone`,
+nothing was created (it was never admitted), the reservation released, the refusal named (`UC_FULL` with the queue or
+lane-table cause, or repeated `UC_LATE`). **A destroy still `Pending`** keeps trying on later frames — teardown must
+complete, and nothing of it was admitted — reported each 600 ticks (`UCSIM_DESTROY_PENDING`) with its cause. A
+`Pending` request is never taken as unknown: `UCSIM_IDENTITY_INVARIANT` applies only after `UC_ACCEPTED`.
 
 **Amendment to WP-F1 §6** (recorded there by PR 1): "each lane has at most one outstanding request across all of the
-game's producers" becomes "an **exclusive** identity request is the last admitted command on its lane, targeted after
-every earlier one, and alone on the lane until its terminal is matched; orders on a live ship are reconciled from state;
-demands are latched". The guarantee F1 needs — the create's and destroy's outcomes are always recoverable exactly — is
-kept.
+game's producers" becomes "a request's lane is its header's entity; an **exclusive** identity request is the last
+admitted command on its lane, targeted after every earlier one, and alone on the lane from its admission attempt until
+its terminal is matched; orders (action-bearing walks included) are reconciled from state; input samples are latched".
+The guarantee F1 needs — the create's and destroy's outcomes are always recoverable exactly — is kept.
 
 ### 3.3 Usable only after a matched `APPLIED`
 
@@ -280,8 +365,9 @@ the actor is a pending placement with no registrar resource.
 
 ### 3.4 Recovery, per kind
 
-A request's receipt is read from the publication of its tick; if the latch resyncs past it, from `uc_lane_receipt` (§3.2
-guarantees it is that request's). `UC_BUSY` asks again next frame.
+An **admitted** request's receipt (§3.2: only `UC_ACCEPTED` starts this) is read from the publication of its tick; if
+the latch resyncs past it, from `uc_lane_receipt` (§3.2 guarantees it is that request's). `UC_BUSY` asks again next
+frame. Every retry and resubmission below is a new queue request under the placement's session epoch (§2.2).
 
 **Create** (and, in Part B, `UC_PAD_SPAWN`):
 
@@ -320,12 +406,16 @@ detach (§4.5), so **no create is left live and unknown to the game**.
   5. once the destroy is proven, the handle is retired (§4.4).
 - **Scenario end and session close** run teardown for every live placement; what is pending when the session closes
   ends with it, and detach (§4.5) releases what was still held.
+- **Every step is bound to the placement's session epoch** (§2.2): a step, retry or callback that runs after its
+  session closed is dropped at the queue or the arbiter, never resolved against the replacement session's ships.
 
 ### 3.6 Ad hoc ships
 
 `/sim/ship/create` takes a vehicle class, a content frame, a position in millimetres and an orientation: the RPC caller
 is an input source, like a player, and the pose is canonical (never an Unreal transform). It is `UC_CREATE` under §3.1's
-id, on the identity path above. `/sim/ship/destroy` runs teardown. PR 1's identity tests use these routes.
+id, on the identity path above, and returns the placement reference `{session_epoch, placement}` beside the id.
+`/sim/ship/destroy` takes that reference and runs teardown; a reference of another session epoch is refused (409) and
+submits nothing. PR 1's identity tests use these routes.
 
 ### 3.7 The transitional policy for ships Unreal places (PR 1, until PR 2)
 
@@ -352,10 +442,25 @@ bundle session's ship resources therefore belong to **an incarnation handle the 
   allocation that would pass 2⁴⁰ − 1 is refused (`UC_FULL`). With the registrar living for the process (§2.1), a handle is
   never reissued while the process lives. The registrar records `h → (attachment, ship, generation)` and an index
   `(attachment, ship, generation) → h`.
-- **Rows.** Each row is a ship seat (its vehicle-local `Seat` pose ordinal and pilot flag), a ship door or a ship lift,
-  with an `index` (a seat's local pose ordinal; a door's or lift's ordinal in the actor's doors or lifts, stable for the
-  actor's, and so the incarnation's, lifetime). **Zero rows is valid** (a ship with no seat, door or lift): the handle
-  is allocated and nothing else.
+- **Rows.** Each row is a ship seat (its `local` pose index and pilot flag), a ship door or a ship lift, with an
+  `index` (a seat's `local`: its index in the vehicle's complete pose array, §2.4, the index WP-F8's `Seat.pose` and
+  `UC_SEATING` use; a door's or lift's ordinal in the actor's doors or lifts, stable for the actor's, and so the
+  incarnation's, lifetime). **Zero rows is valid** (a ship with no seat, door or lift): the handle is allocated and
+  nothing else.
+- **The seat rows' pilot flag** (review r4, finding 1). The bundle carries none (§2.4), so the game derives it from
+  the **prepared seat role**: a seat runtime route whose role is the driver's is the pilot seat (the rule the game uses
+  today, `SCSeatRuntime.cpp:185–189`). The route is joined to its pose **on the full pose id**, formed from the route's
+  seat instance id and attachment bone exactly as the pack writer forms it (`<instance id>/<attachment bone>`,
+  `sim_pack.rs:303–309`), never on the bone name alone or an ordinal. A `Seat` pose with no matching route gets a row
+  with pilot 0 and is reported; a route that matches no `Seat` pose, or two routes matching one pose with different
+  roles, fail the registration by name (Declared bridge, §11).
+- **Exact rows only** (review r4, finding 8). The registered `(h, kind, index)` set is the **only** set of ship
+  resources that exists: every ship operation — claim, write, use, renew, release and the decision of each — requires
+  the exact registered row at **decision** time (`Grants::apply`), not merely a live handle of the caller's attachment.
+  An id that decodes to an owned handle but names an unregistered index, or a registered index under another kind (a
+  door operation on a seat-only index), is denied and **allocates no lease row**: the on-demand lease creation of the
+  shared kinds (`grants.rs:258–267`, `:290–303`) never applies to `UC_SHIP_*`. So the leases under `h` are at most its
+  rows plus `ShipFlight(h)`, inside §4.7's accounting.
 - **Ids.** Kinds `UC_SHIP_SEAT`, `UC_SHIP_DOOR`, `UC_SHIP_LIFT` (§Numbering), resource id **`(h << 24) | index`** with
   `index < 2²⁴`: a bijection in a namespace of its own, disjoint from every legacy and shared key. No hash.
 - **Flight control** of a pilot seat is `ShipFlight(h)`, internal to the registrar: taken with the seat, released with
@@ -376,18 +481,31 @@ sessions; legacy sessions unchanged):
 
 ### 4.3 Strict attachments
 
+**Strict is selected explicitly** (review r4, finding 3). An attachment is strict only when its session was opened by
+**`uc_create_strict_with_pack`** (§7.1), which requires a nonzero `registrar` and `actor` and `mode = UC_LIVE`. A bound
+session opened by `uc_create` or `uc_create_with_pack` — what every existing v3 client calls, with the same frozen
+`UcConfig` fields — is **always legacy**, whatever its content: its `UC_SEAT`, `UC_LIFT` and `UC_POSE` work as at
+`0616667`, and its attach releases nothing. The library never infers strict mode from a bound pack, so an old-prefix
+client opening a bundle keeps its legacy seat behaviour beside a new client's strict session on the same bundle.
+
 A bundle session attaches its actor **strict**. A strict actor:
 - may not use `UC_SEAT`, `UC_LIFT` or `UC_POSE` (refused at admission, `UC_INVALID`); its ship resources are the
-  `UC_SHIP_*` kinds, granted only when the handle exists **and belongs to its own attachment** (checked in
-  `Grants::apply`, so a retirement between admission and decision still denies);
+  `UC_SHIP_*` kinds, granted only when the handle exists, **belongs to its own attachment** and **has the exact row**
+  (§4.1; checked in `Grants::apply`, so a retirement between admission and decision still denies);
 - keeps the shared kinds: `UC_PAD` (WP-F7's content resource ids, Part B), `UC_GARAGE` (`FleetId`) and `UC_DOOR`
-  (environment doors, request-path keys, WP-N5), as today.
+  (environment doors, request-path keys, WP-N5), as today. An environment's lifts, which a strict actor cannot key as
+  `UC_LIFT`, are local in a bundle session (the immediate arbiter, like §3.7's ships) until WP-F8 Part B's canonical
+  lifts;
+- **never writes a presentation observation back** (§5, "No write-back"): its door writes carry only the ordered
+  target, its lift writes only the holder's calls.
 
 **The legacy-to-strict switch.** The game instance's actor first attaches through a legacy session (§2.2); it may hold
-legacy seats there. **A strict attach first releases every `UC_SEAT` and `UC_LIFT` lease the actor holds**, through the
-existing release path (a seat clears the pose to walking and releases its legacy `FlightControl`), under the registrar's
-lock, before the attachment becomes strict. Other legacy leases (pads, Garage records, environment doors) stay as they
-are. So the actor's first strict claim is never blocked by a legacy seat (`grants.rs:232`).
+legacy seats there. **A strict attach** — only through `uc_create_strict_with_pack` — **first releases every `UC_SEAT`
+and `UC_LIFT` lease the actor holds**, through the existing release path (a seat clears the pose to walking and releases
+its legacy `FlightControl`), under the registrar's lock, before the attachment becomes strict. Other legacy leases
+(pads, Garage records, environment doors) stay as they are. So the actor's first strict claim is never blocked by a
+legacy seat (`grants.rs:232`), and no legacy client's seat is ever released by someone else's attach (the release is
+the attaching actor's own leases only).
 
 ### 4.4 Retirement
 
@@ -400,9 +518,24 @@ are. So the actor's first strict claim is never blocked by a legacy seat (`grant
    a held seat clears its holder's pose (walking, pose epoch + 1) and releases `ShipFlight(h)`, using the seat metadata
    still present — and then the handle, its index entry, its rows and every lease row under it are removed.
 
-Nothing of `h` remains and no history is kept. A later request naming `h` finds no handle and is **denied**; handles are
-never reissued, so it can never reach a newer incarnation. A holder whose release arrives afterwards gets "not granted"
-with its authoritative pose walking, which N5b already treats as a walking baseline.
+Nothing of `h` remains in F9's structures and F9 keeps no history of it. Handles are never reissued, so nothing naming
+`h` can ever reach a newer incarnation. **What a delayed caller observes** (review r4, finding 9) follows N5's
+admission and terminal records (`State::admitted`, `registrar.rs:150–160`; outcomes, `:193–215`), which are N5's and
+which retirement does not touch:
+- **An exact retry of a request admitted before the retirement** (same actor, request id and bytes, e.g. after a lost
+  acknowledgement) returns its **original admission**, and its view its **original, immutable terminal** — `GRANTED`
+  if the claim was granted before the retirement — even though the lease it granted no longer exists. The view's live
+  fields (`holder`, `epoch`, `value` of the target) show the target now: no row, holder 0.
+- **A fresh request naming `h`** (a new request id: a late claim, write or release) is admitted and its decision
+  **denied** (no handle).
+- **In both cases the view's pose is the actor's current pose and pose epoch**, read at the view, never a value
+  derived from `h`: walking with the epoch retirement left if the actor has done nothing since, or **seated in the
+  replacement incarnation's seat**, with that claim's epoch, if it already claimed it. The game takes the view's pose
+  as its baseline (N5b's rule): a "not granted" release of the old seat never stands a player whom the view shows
+  seated in the new seat.
+
+WP-F8 B4, which bounds N5's admission and terminal records, must preserve both behaviours inside its retention window
+(§8.1).
 
 ### 4.5 Detach
 
@@ -419,7 +552,9 @@ claim at once. Shared leases keep N5a's rule (fenced until release or expiry).
 
 - A re-created ship (`generation + 1`, or generation 1 in a replacement session or another PIE client) has a new handle
   and so new seats, flight control, doors and lifts: no lease, door value, lift state or pilot epoch is inherited.
-- A delayed operation of the old incarnation is denied by the registrar (no such handle) or is `STALE` in the session.
+- A delayed operation of the old incarnation is denied by the registrar (no such handle) or is `STALE` in the session;
+  one made under an earlier **session** never reaches the registrar or the session at all (§2.2's epoch check), which
+  is what covers a replacement session's `(X, 1)`, whose generation and fences equal the old one's.
 - One session can never use or retire another's handles.
 - **Shared, explicitly:** pads, Garage fleet records and environment doors across sessions, and every N5 resource in
   legacy sessions (the Authority gate's races run there and in the arbitration corpus). A bundle session's ship seats,
@@ -445,7 +580,8 @@ mutating sim state.
 - **One path.** `FUCSimSession::Submit` and `SubmitInOrder` become private to the session wrapper, callable only by
   `FUCLaneQueue`. Every producer — the identity ledger, `/sim/submit`, the toy content under `-UCSimToy`, and Part B's
   input — goes through it. The corpus runner keeps its own offline session. Every submitted request is recorded
-  `(lane, request_id, kind, producer)`.
+  `(lane, request_id, kind, producer, session epoch)`, and a request whose session epoch is not the open session's is
+  dropped before submission (§2.2).
 - **Typed provenance.** The command builder (`Private/Sim/UCCommandBuilder.cpp`) takes only `UCCanon` types, whose
   constructors are private to their allowed sources:
 
@@ -461,35 +597,57 @@ mutating sim state.
   registrar's own reads). **The legacy pose producer is off for strict attachments**: `SamplePose` does not run in a
   bundle session, and the registrar refuses `UC_POSE` from a strict actor (§4.3). It stays available in legacy sessions
   for the N5 fixture.
-- **Audit.** Every command event of the session's publications with a non-zero `request_id` must match a queue record,
-  and every grant admission the registrar reports for the actor must match an arbiter record; an unmatched one is a
-  bypass, counted and failed in every automation run.
+- **No write-back from presentation** (review r4, finding 6). Disabling `SamplePose` is not enough: two more paths
+  write what Unreal shows into the registrar (§1). For **strict attachments** — every grant a bundle session's arbiter
+  submits, which in PR 1 includes the **shared environment doors** (`UC_DOOR`) as well as the registered `UC_SHIP_*`
+  resources — they are specified as follows; legacy sessions keep N5's behaviour unchanged.
+  - **Doors.** A door write carries only the **ordered target** (open or closed, locked or not), built from the order
+    and the registrar's current value; the local access check (a lock order's access, a lift-driven door's lift
+    authority) runs **before** the write and decides only whether to submit it — a refused order submits nothing.
+    Once granted, the registrar's value is authoritative and the door is presented toward it. **A door that does not
+    take it** (`PlayDoor` refuses, the door cannot move, the lift's authority ended between grant and play, the cargo
+    path leaves another lock) **writes no correction**: the registrar keeps the accepted target, the failure is
+    reported locally (`DOOR_PRESENTATION_FAILED door=… target=…`, a counter in `/grants/state`) and the door
+    re-presents the registrar's value whenever it next syncs (`SyncDoorFromRegistrar`). The correction write
+    (`SCShipLinkDoors.cpp:693–715`) and the "put back to `Base`" write run only for legacy attachments.
+  - **Lifts.** `PublishHeldLifts` (`SCVehicleLifts.cpp:133–152`) does not run for strict keys. A strict ship lift's
+    lease value holds only the **holder's calls** (the stops requested through the lift's interactions: inputs), never
+    the Unreal runtime's current stop, chosen leg, queue order or arrivals; the lift runtime plays from the registrar's
+    value, and its state is presentation, local to the instance. In Phase 1 strict ship lifts are per session (§4.6),
+    so no other client reads them; canonical lift state is WP-F8 Part B's `UC_LIFT_CALL`. Environment lifts are local
+    in a bundle session (§4.3).
+- **Audit.** Every command event of the session's publications with a non-zero `request_id` must match a queue record.
+  For grants, the arbiter's own record is not an independent witness of a direct ABI call, so PR 1 adds an
+  **observation point at registrar admission**: `registrar_admitted(session, &count)` (§7.1) returns how many grant
+  requests the registrar has admitted (`UC_ACCEPTED`, first admissions only; exact retries not counted) for this
+  session's attachment, counted by the registrar itself. The audit requires it to equal the arbiter's accepted count at
+  every frame of an automation run, and every admission the arbiter records to match a view the registrar returns; a
+  difference is a bypass, counted and failed in every automation run, the attachment and the counts named.
 - **Negative controls** (PR 1), each of which must be detected:
   - a test-only raw session submit outside the queue: the audit reports it;
+  - **a direct ABI grant submission** (test-only `grant_submit` on the session handle, outside the arbiter): the
+    registrar's admitted count exceeds the arbiter's and the audit fails naming the attachment;
   - **the real grant path:** the legacy pose producer forced on in a bundle session (a test switch) — the registrar
     refuses every `UC_POSE`, the actor's registrar pose (`x_mm`, epoch) is unchanged, no admission is recorded, and the
     session's state hashes equal a run without the switch;
+  - **perturbed presentation on the production paths:** in a bundle session, a shared environment door ordered open
+    with its presentation forced to fail (a test hook makes `PlayDoor` refuse, or the shown state differ), and a held
+    strict ship lift whose Unreal runtime is moved to another stop and queue by a test hook — the registrar's door
+    value stays the accepted target and the lift's value the holder's calls, compared with a control run without the
+    hook; no correction or publication is admitted (the registrar's count equals the control's); the door's local
+    failure is reported. The same hooks in a legacy session still correct and publish (N5 unchanged);
   - a test-only grant write whose value is derived from a presented transform (through a test-only constructor of the
     value type): the audit names the producer, and the registrar state differs from the control run, which the test
     detects by comparing the registrar's view of the resource with the control's.
   Part B adds the presentation-independence runs (§18).
 
-## 6. The command log at the host (`/sim/record`; `UC_CAP_LOG`)
+## 6. The command log: moved to Part B (§18.1)
 
-Publications carry a system command only as an event without its payload, so replay needs the commands themselves:
-- **The host records every executed command** — caller commands and system commands (`UC_PILOT`; `UC_PAD_LEASE` when
-  WP-F7 lands) — as its 176 bytes, in execution order, with the tick and a log sequence number, in a ring the caller
-  enables per session (`log_control(session, capacity)`; disabled by default). Receipts and state hashes come from the
-  publications, which the game records beside the log.
-- **`log_read(session, since, out, capacity, count, next)`** copies entries in order from sequence `since`. If the ring
-  has overwritten entries the caller has not read, the call returns `UC_RESYNC` with `next` at the oldest retained entry:
-  a **recording gap**, which marks the recording invalid (`/sim/record` reports it).
-- **`/sim/record`** writes a recording: bundle digest, rules identity, seed, the session's initial tick and state hash,
-  every log entry, every publication's receipts, events and state hash, and any gap.
-- **Replay.** A recording is replayed in an unbound offline session on the same bundle through a test-only `ucsim`
-  injection that places each command at its recorded execution position (the facility WP-F7 §23 B-2 describes; whichever
-  package lands first owns it, and the other uses it). Equal receipts, events and every tick's state hash, or the first
-  difference named.
+Round 4 moved the host command log, `log_control`, `log_read`, `UcLogEntry`, `UC_CAP_LOG` and `/sim/record` out of
+Part A: their consumers (the independence test, WP-F7 B-2's replay of system commands, WP-F8 r5-20's real-pack logs)
+are all Part B's, and review r4's findings 4, 5 and 7 change their contract (§23). PR 1 allocates none of their slots,
+advertises no `UC_CAP_LOG` and adds no record for them; PR 1's tests check pilot claims, releases and stale transitions
+directly (§9). The section number is kept so that references stay stable.
 
 ## 7. ABI additions (PR 1)
 
@@ -508,7 +666,8 @@ generated header.
 - **Arguments:** a null pointer with a non-zero count or capacity, or a null output the call must write, is `UC_INVALID`.
 - **Outputs on failure:** a failed call writes nothing, with **one exception**: `content_id`'s `UC_TOO_SMALL` writes
   `*required` (not `bytes`); a sizing call passes `bytes` null with `capacity` 0 and gets `UC_TOO_SMALL` with `*required`,
-  or `UC_OK` with `*required` = 0 for an empty id. `log_read`'s `UC_RESYNC` writes `next` and a zero `count`.
+  or `UC_OK` with `*required` = 0 for an empty id. (`create_strict_with_pack` follows `uc_create_with_pack`'s own
+  output rule: the handle is null on failure, untouched on `UC_BAD_FP_MODE`.)
 - **Shape versus capacity:** a request that breaks a per-call shape rule (a count above a per-call limit, an index of
   2²⁴, a repeated row) is `UC_INVALID`; one that is well formed but would pass a registrar capacity (handles, rows) is
   `UC_FULL`.
@@ -518,8 +677,10 @@ generated header.
 
 | Slot | Contract |
 | --- | --- |
+| `create_strict_with_pack(config *const UcConfig, bytes *const u8, len u32, out *mut *mut UcSession) → u32` | `uc_create_with_pack`'s contract (config, digest and section checks, the output rule), plus: `mode` must be `UC_LIVE` and `registrar` and `actor` nonzero (else `UC_INVALID`); the attachment is **strict** (§4.3), and the attach first releases the actor's own legacy `UC_SEAT` and `UC_LIFT` leases (the switch). The only way to open a strict attachment; `uc_create` and `uc_create_with_pack` always attach legacy (finding 3) |
 | `registrar_register(session, ship u64, generation u64, rows *const UcShipResource, count u32, handle *u64) → u32` | the session bound and strict, `(ship, generation)` a live ship of that session; atomic: on `UC_OK` a new handle (§4.1) is written to `*handle`, else nothing changes; `count` 0 to 256 (above: `UC_INVALID`); `(kind, index)` pairs distinct; `index < 2²⁴`; a second registration of one incarnation `UC_INVALID`; caps `UC_FULL` |
 | `registrar_retire(session, ship u64, generation u64) → u32` | §4.4: absent → `UC_OK`, nothing done; the incarnation still live → `UC_INVALID`; else releases and removes everything under the handle |
+| `registrar_admitted(session, count *u64) → u32` | the session bound (legacy or strict); writes the number of grant requests the registrar has admitted for this session's attachment (first admissions with `UC_ACCEPTED`; an exact retry returning its original admission is not counted), counted at admission by the registrar (§5's audit). Unbound: `UC_UNSUPPORTED`, nothing written |
 
 `UcShipResource` (24 bytes, a plain input array, fixed for the major): `size u32` (0), `version u32` (4), `kind u32` (8:
 `UC_SHIP_SEAT`, `UC_SHIP_DOOR`, `UC_SHIP_LIFT`), `index u32` (12), `pilot u32` (16: 0 or 1, seats only), reserved
@@ -546,22 +707,18 @@ frame 7.
 `UcContentItem` v3.0 (120 bytes): `size u32` (0), `version u32` (4), `kind u32` (8), `index u32` (12), `frame u32` (16: an
 environment's binding frame; a destination's, body's or pad's frame; a frame's own id), `owner u32` (20: a seat's
 vehicle ordinal, a pad's environment ordinal, a frame's parent), `flags u32` (24: bit 0 a destination's
-`on_parent_surface`, bit 1 a seat's pilot flag, bit 2 a frame spins, bit 31 "seat flag known"), `local u32` (28: a
-seat's vehicle-local `Seat` pose ordinal), `resource u64` (32: a pad's content resource id), `value_mm [2] i64` (40: a
+`on_parent_surface`, bit 2 a frame spins; bit 1 is reserved for a seat's pilot flag and bit 31 for "seat flag known",
+**both zero in v3.0**: the content carries no pilot flag, §2.4, review r4 finding 1; every other bit zero), `local u32`
+(28: a seat's index in its vehicle's complete pose array, §2.4), `resource u64` (32: a pad's content resource id),
+`value_mm [2] i64` (40: a
 body's reference radius and atmosphere height, floor mm), `translation [3]` as `lo u64, hi i64` pairs (56: an `i128`
 in s-units — a frame's exact translation in its parent; a pad's position in its frame), `orientation [4] i32` (104: a
 frame's static orientation at 2³⁰, a spinning frame's at tick 0; a pad's orientation in its frame). Every field is
 copied or exactly derived from `uc_rules::Content`; the radius rounding is WP-F5 F5-2's.
 
-### 7.3 The command log (`UC_CAP_LOG` = 8,388,608)
+### 7.3 The command log: moved to Part B (§18.1)
 
-| Slot | Contract |
-| --- | --- |
-| `log_control(session, capacity u32) → u32` | enables the log with a ring of `capacity` entries (1 to 1,048,576; 0 disables and frees it); changing it clears the ring |
-| `log_read(session, since u64, out *UcLogEntry, capacity u32, count *u32, next *u64) → u32` | §6; `UC_NO_DATA` when nothing newer; `UC_RESYNC` on a gap |
-
-`UcLogEntry` (200 bytes, an output array element under the output rule): `size u32`, `version u32`, `seq u64`, `tick
-u64`, `command UcCommand` (176).
+`log_control`, `log_read`, `UcLogEntry` and `UC_CAP_LOG` (bit 2²³, reserved) are Part B's since round 4 (§6).
 
 ### 7.4 Not added
 
@@ -575,7 +732,14 @@ No environment-sample or capability array; no change to `uc_read`'s tiers.
   table without them takes the legacy path; both merge-order outcomes compile-asserted by slot offset; every slot's
   invalid-argument cases; an **oversized** `UcContentItem` (the prefix written, the tail zeroed, `size` set) and an
   undersized one (`UC_INVALID`); a generation above `u32::MAX` (register: `UC_INVALID`; retire: no handle, `UC_OK`); guard
-  bytes around every output for every outcome; each slot under a wrong FP mode (`UC_BAD_FP_MODE`, nothing written).
+  bytes around every output for every outcome; each slot under a wrong FP mode (`UC_BAD_FP_MODE`, nothing written);
+  `UC_CAP_LOG` not advertised and no log slot in PR 1's table.
+- **An old-prefix client beside a strict one** (finding 3): one registrar; client A, a table prefix without F9's slots,
+  opens the **bound** `phase1_route` bundle through `uc_create_with_pack` (actor A) and claims its legacy pilot seat
+  (`UC_SEAT`, `registrar_create`/`registrar_seats` as today) — granted, its `FlightControl(ship)` taken, `UC_POSE`
+  accepted; client B opens the same bundle through `create_strict_with_pack` (actor B); A's seat, pose and flight
+  control are unchanged by B's attach, A's session never refuses a legacy kind, and B's legacy kinds are refused.
+  `create_strict_with_pack` with `registrar` or `actor` zero, or `UC_OFFLINE`, is `UC_INVALID` with the handle null.
 
 ## 8. Interface contracts (Part A)
 
@@ -585,16 +749,17 @@ No environment-sample or capability array; no change to `uc_read`'s tiers.
 | --- | --- |
 | The game's session loading the scenario bundle (PR 4) | §2, with the `actor` and `interior` sections once WP-F8 PR 1 writes them |
 | Placed ships' identity (PR 4) | §3: `FUCShipIdentity::Incarnation(placement)`, `PrimaryIncarnation()`, `OnStamped`, `OnGone`; pad-spawned ships from PR 2 |
-| Incarnation-keyed seat and flight-control resources with each seat's pose ordinal and pilot flag (PR 3) | §4, §7.1: a handle per incarnation, seat rows `(UC_SHIP_SEAT, index = local pose ordinal, pilot)`, ids `(h << 24) \| index`, `ShipFlight(h)`; the pilot flag from the `interior` seat row when present, else the game's seat record matched by port path to the pose id (Declared bridge, §11). `UC_SEATING`'s seat `(ship, generation, pose)` is the handle's ship and generation and the row's index. WP-F8's test catalog is replaced by this shape |
-| Reclamation within B4's caps (B4) | §4.4–§4.7: retirement and detach remove everything under a handle at once; F9-owned memory measured in PR 1; the whole registrar gated in B4's hour proof with F9's churn included |
-| Exact or reconciled outcomes for door orders and lift calls | §3.2: reconciled on a ship lane that also carries demands; exclusive only for identity requests |
-| Real-pack replay logs (r5-20) | §6: the host-recorded command log with system commands, receipts, events and hashes; the replay injection shared with WP-F7 B-2 |
+| Incarnation-keyed seat and flight-control resources with each seat's pose index and pilot flag (PR 3) | §4, §7.1: a handle per incarnation, seat rows `(UC_SHIP_SEAT, index = local, pilot)` where `local` is the seat's index in the vehicle's **complete** pose array — the value of WP-F8's `Seat.pose` — ids `(h << 24) \| index`, `ShipFlight(h)`; the pilot flag from the prepared seat role joined on the full pose id (Declared bridge, §4.1, §11), since neither the pack nor `interior::Seat` carries one. `UC_SEATING`'s seat `(ship, generation, pose)` is the handle's ship and generation and the row's index. WP-F8's test catalog is replaced by this shape |
+| Reclamation within B4's caps (B4) | §4.4–§4.7: retirement and detach remove everything under a handle at once; F9-owned memory measured in PR 1; the whole registrar gated in B4's hour proof with F9's churn included; inside B4's retention window, an exact retry returns its original admission and terminal and a fresh request on a retired handle is denied, each view with the actor's current pose and epoch (§4.4) |
+| Exact or reconciled outcomes for door orders, lift calls and walk actions | §3.2: lane from the header; door orders and lift calls reconciled on a ship lane that also carries demands, `UC_WALK` with an action reconciled and with none latched on the walker's lane; exclusive only for identity requests |
+| Real-pack replay logs (r5-20) | **Part B** (§18.1, open items 4, 5 and 7 in §23): Part A provides none |
 
 ### 8.2 What WP-F7 Part B gets from Part A
 
 The process-lifetime registrar and strict attachments with shared `UC_PAD` keys (§4.3), the identity path that
-`UC_PAD_SPAWN` joins as an exclusive request (§3.2, §3.4), the content queries whose pad kind Part B fills (§7.2), and
-the recording that its in-game route comparison uses (§6).
+`UC_PAD_SPAWN` joins as an exclusive request (§3.2, §3.4), `UC_ENV_DOOR` on its aperture's lane as a reconciled order
+(§3.2), and the content queries whose pad kind Part B fills (§7.2). The recording its in-game route comparison and B-2
+use is F9 Part B's (§18.1).
 
 ## 9. Tests and exit (Part A, PR 1)
 
@@ -603,7 +768,8 @@ Build: `cargo test --locked` on the changed crates with no warnings; the editor 
 incarnation corpus files); `UnrealCitizen.Sim`, `UnrealCitizen.Grants`, the grant PIE tests and the scenario tests green.
 
 **`ucsim` / `uc-rules`.**
-- Layout asserts for `UcShipResource`, `UcContentItem`, `UcLogEntry`; §7's common rules and §7.5's cases.
+- Layout asserts for `UcShipResource` and `UcContentItem`; §7's common rules and §7.5's cases, the old-prefix client
+  beside the strict one included.
 - Handles: allocation from 1; with the last allocated handle forced to 2⁴⁰ − 2, the next two registrations get 2⁴⁰ − 1
   and `UC_FULL`; never
   reissued across retire, detach and re-attach; ids round-trip and are disjoint from every legacy kind; zero-row
@@ -617,20 +783,34 @@ incarnation corpus files); `UnrealCitizen.Sim`, `UnrealCitizen.Grants`, the gran
   walking); X re-created at generation 2 and registered (`h₂`); the same actor's claim granted at once,
   `ShipFlight(h₂)` epoch 1, `UC_PILOT (X, 2)` applied; the queued generation-1 transition executes `STALE`; a delayed
   claim on `h₁`'s seat denied. The same sequence on a legacy ship gives the `0616667` outcomes.
+- **Pilot transitions, checked directly** (they no longer go through a command log, §6): a bound pilot claim, its
+  release and a transition made stale by re-creation — each through the registrar's receipts and state (`grant_read`:
+  terminal, holder, `ShipFlight(h)` epoch, the actor's pose and pose epoch) and the session's publications (the
+  `UC_PILOT` command event of each tick with its code, the ship's pilot and flight epoch in the entity view, the
+  `STALE` of the old generation's transition), every value compared with the expected sequence.
 - Retirement: ownership checked first (another attachment's incarnation: no-op, nothing touched); the incarnation still
   live → `UC_INVALID`; nothing held; a seat held (the holder's later release "not granted", pose walking); after the
-  seat's lease **expired**; twice (no-op); a claim admitted before and decided after it denied.
+  seat's lease **expired**; twice (no-op); a claim admitted before and decided after it denied. **Delayed callers**
+  (finding 9): a claim granted before the retirement whose acknowledgement was lost, retried with the same id and bytes
+  afterwards → its original admission and terminal `GRANTED`, the view's target fields showing no row; the old seat's
+  delayed release, sent after the same actor claimed `(X, 2)`'s seat → denied, the view's pose **seated in `(X, 2)`'s
+  seat with that claim's epoch**, and the game's baseline keeps the actor seated.
+- **Exact rows** (finding 8): on a zero-row registration, a door claim and a door write naming `(h << 24) | 7` → denied;
+  on a ship registered with a seat at index 3 only, a `UC_SHIP_DOOR` claim and write on index 3 → denied; in each case
+  the registrar's lease-row count and F9's row accounting unchanged.
 - Strict attachment: `UC_SEAT`, `UC_LIFT`, `UC_POSE` refused; a foreign handle denied; shared `UC_DOOR`, `UC_PAD` and
   `UC_GARAGE` unchanged; **the switch** with a legacy seat held: released at the strict attach, the pose walking, the
-  first strict claim granted at once.
+  first strict claim granted at once; a bound `uc_create_with_pack` session stays legacy (finding 3, §7.5).
+- `registrar_admitted`: counts first admissions only (an exact retry not counted), per attachment, across both modes.
 - Detach of a strict attachment with seats held and a pad held: seats released, the pad kept fenced; a poisoned registrar
   → `uc_stop` returns `UC_POISONED`.
-- The command log: a bound pilot claim, a release and a stale transition recorded with their `UC_PILOT` payloads; replay
-  in an unbound session reproduces every receipt, event and hash; a ring too small for the reader → `UC_RESYNC` and the
-  recording marked invalid.
 - Content queries for kinds 1, 2, 4–7 against `uc_rules::Content` on the `phase1_route` bundle (ignored, archive) and a
-  synthetic bundle with **two vehicles whose local seat ordinals overlap** (indices distinct, local ordinals and owners
-  correct); an id longer than 4 KiB through `content_id` (a sizing call, then the id).
+  synthetic bundle with **two vehicles whose seat indices overlap** (query indices distinct, `local` and owners
+  correct); **a vehicle whose pose array is `[Frame, Seat (pilot role), Pad, Seat]`** (finding 1): seat items with
+  `local` 1 and 3, flags bits 1 and 31 zero, and the registration rows built by the game's join — index 1 with pilot 1
+  from the driver role, index 3 with pilot 0 — matched on full pose ids; a route whose pose id differs only in the
+  instance id matched to nothing and reported; an id longer than 4 KiB through `content_id` (a sizing call, then the
+  id).
 - **New arbitration corpus** (`arbitration-incarnation*.json`, Windows and Linux): two strict attachments registering
   the same `(X, 1)` (different handles, both pilot seats granted); a retired handle's delayed claim, write and release; a
   held seat retired; detach with seats held.
@@ -654,6 +834,12 @@ Glade's exterior frame at test poses).
   a destroy `STALE` because the ship was reframed between submission and execution → resubmitted with the new fence and
   then `APPLIED`; **an older demand admitted for a later tick** (by the test transport) beside a destroy: the destroy is
   targeted after it and its lane receipt is still the destroy's.
+- **Before admission** (finding 10): the host's queue saturated by the test transport (128 pending) → a create gets
+  `UC_FULL`, stays `Pending` with its lane closed, no receipt awaited and no `UCSIM_IDENTITY_INVARIANT`, then is
+  admitted once the queue drains and recovered as `APPLIED`; the target sealed by a test hook immediately before the
+  submit → `UC_LATE`, retargeted after every earlier command of the lane, admitted, its lane receipt its own; a full
+  lane table (test-sized) → the create's placement `Failed` after 600 ticks by name, nothing created; a destroy
+  refused `UC_FULL` retried on later frames until admitted, then `APPLIED`.
 - **An unknown outcome with a pre-existing live id:** X live from a placement the test hook created; a create of X
   injected with its lane receipt forced to another request's → `UCSIM_IDENTITY_INVARIANT`, **no destroy submitted**, the
   session closed fail-closed, no entity live after the close; and the reservation refusing a second placement of a
@@ -666,6 +852,14 @@ Glade's exterior frame at test poses).
 - **Restart** (one game instance): `/sim/restart` with `(X, 1)`'s seat held: the close's status `UC_OK`, the seat released
   by detach, the registrar alive, the new session's `(X, 1)` registered under a **larger** handle, the claim granted at
   once, an old-handle claim from the stale cache denied; with the seat's lease expired before the close, the same.
+  **Old-session work after the replacement is live** (finding 2): a destroy of `(X, 1)` and a demand for `(X, 1)` made
+  under the old session epoch and held by a test hook (a deferred teardown step and a queued demand) are delivered
+  after the new `(X, 1)` is live and registered — both dropped at the queue (`stale_session_drops` + 2,
+  `UCSIM_STALE_SESSION`), no command event in the new session's publications, the new `(X, 1)` still live with its seat
+  and pilot unchanged; `/sim/ship/destroy` with the old placement reference → 409, nothing submitted. **A cancelled
+  bundle open:** the scenario ended while its bundle is loading and a replacement requested — the late handle is closed
+  on arrival (its status logged), never adopted, the replacement's open starts only after it, and the registrar shows
+  exactly one attachment for the actor.
 - **Legacy-to-strict replacement:** the legacy session's actor seated in a legacy seat at scenario start; the bundle
   session opens; the legacy seat is released at the strict attach and the actor claims a strict seat at once.
 - **Overlapping sessions:** two PIE clients each place `(X, 1)`; each claims its own pilot seat; one retires while the
@@ -673,9 +867,25 @@ Glade's exterior frame at test poses).
   prepared fleet ship** (§3.7): the fleet ship's seat local in each client, the Garage record still one winner.
 - **Lanes:** a reconciled quantum order at `k`, a demand at `k` and another order at `k + 1` admitted together, each
   receipt matched; one lost across a resync reported "outcome unknown" and reconciled from `UcQuantum`; the audit
-  reporting zero bypasses.
-- **Negative controls** (§5): the raw submit, the forced legacy pose producer, the presentation-derived grant value.
-- **`/sim/record`:** a PIE run with a pilot claim, a release and a stale transition recorded and replayed equal.
+  reporting zero bypasses. **Lane selection and classes** (finding 11), in `FUCLaneQueue`'s unit tests on header
+  shapes, and end to end once the commands exist (whichever of WP-F7 PR 2 and WP-F8 PR 2 merges before F9 PR 1 adds its
+  case here; otherwise that PR adds it): an aperture order (`UC_ENV_DOOR`, lane = its aperture id) admitted while an
+  exclusive destroy holds the ship's lane closed — not held, its receipt matched; a `UC_WALK` with `Place` followed by
+  ordinary movement samples — the `Place` kept as an order with its receipt matched, the samples latched after it; an
+  unknown kind refused before submission.
+- **Negative controls** (§5): the raw submit, the direct ABI grant submission, the forced legacy pose producer, the
+  perturbed door and lift presentation (strict: no write-back, registrar values equal the control's; legacy: N5's
+  correction and publication unchanged), the presentation-derived grant value.
+- **A PIE pilot sequence** (replacing round 3's `/sim/record` test, now Part B's): a pilot claim, a release and a
+  stale transition on an RPC-created Golem, each verified through its grant receipts, the registrar's state and the
+  publications as in the `ucsim` case above.
+- **The one-session matrix and the legacy fixture** (finding 12): `sim-lifetime.ps1` passes with and without
+  `-UCNoGrants` (one session and two workers per instance in both; under `-UCNoGrants` the grant session closed, the
+  session unbound, a bundle scenario's ships created and destroyed with identity and no registration) and with
+  `-UCNoSim` (none). N5's two-client scenario gate runs on `c2_hangar` with `-UCSessionMode=Legacy` and still races one
+  shared pilot seat to one winner whether or not `c2_hangar`'s record has a bundle (both states exercised: the record as
+  prepared, and a copy with its bundle removed); the same prepared scenario without the switch runs under strict rules
+  (a bundle session, the fleet ship local in each client per §3.7, the Garage record one winner).
 - **Close status** and a terminal session error failing grants closed.
 - **Bundle:** a wrong digest, a missing file and a missing required section each refuse the scenario by code; the load
   off the game thread; private bytes with one and two PIE clients reported.
@@ -687,15 +897,21 @@ Glade's exterior frame at test poses).
 | Registrar lifetime | one per game process, created at module start (or first use) and destroyed at module shutdown; request counters for its lifetime | **Declared** (WP-F9 §2.1) |
 | Incarnation handles | `h → (attachment, ship, generation)`, handles 1 … 2⁴⁰ − 1, never reissued; kinds `UC_SHIP_SEAT`/`DOOR`/`LIFT` (9–11 by the first-merge rule), ids `(h << 24) \| index`, `index < 2²⁴`; zero rows allowed; flight control `ShipFlight(h)` | **Declared** (WP-F9 §4.1; the requirement is WP-F1 §6's) |
 | Authority by attachment mode | strict sessions read only handles, no floor, coalesce by `(ship, generation)`, no pilot transition before registration; legacy unchanged | **Declared** (WP-F9 §4.2; amends WP-F4 §3's mechanism) |
-| Strict attachments | `UC_SEAT`, `UC_LIFT`, `UC_POSE` refused; own handles only; shared `UC_PAD`, `UC_GARAGE`, `UC_DOOR`; legacy `UC_SEAT`/`UC_LIFT` leases released at the strict attach | **Declared** (WP-F9 §4.3) |
+| Strict attachments | opened only by `create_strict_with_pack` (a bound `uc_create_with_pack` stays legacy); `UC_SEAT`, `UC_LIFT`, `UC_POSE` refused; own handles and exact registered rows only, no on-demand ship lease rows; shared `UC_PAD`, `UC_GARAGE`, `UC_DOOR`; environment lifts local; legacy `UC_SEAT`/`UC_LIFT` leases of the attaching actor released at the strict attach | **Declared** (WP-F9 §4.1, §4.3) |
+| No presentation write-back | strict door writes carry the ordered target only, no correction; strict lift values the holder's calls only, no runtime publication; failures reported locally; legacy unchanged | **Declared** (WP-F9 §5) |
+| Grant audit | the registrar's own admitted count per attachment (`registrar_admitted`) equal to the arbiter's at every frame | **Declared** (WP-F9 §5) |
+| Session epoch | a process-wide counter per session open; every request, deferred step, placement reference and background open carries it; checked before submission | **Declared** (WP-F9 §2.2, §2.3) |
+| Admission retry | `UC_LATE` retargeted after the lane's earlier commands; `UC_FULL` retried on later frames; a create unadmitted after 600 ticks fails its placement, a destroy keeps trying | **Declared** (WP-F9 §3.2) |
 | Retirement and detach | ownership and liveness checked first, absent a no-op; release and remove everything under the handle at once; detach retires a strict attachment's handles; poisoned → `UC_POISONED` and fail closed | **Declared** (WP-F9 §4.4–§4.5) |
 | Incarnation caps | 65,536 live handles, 65,536 rows per registrar (`UC_FULL`); 256 rows per registration (`UC_INVALID`) | **Declared** (WP-F9 §4.7, §7.1) |
-| Lane classes | exclusive (create, pad spawn, destroy: last on the lane, alone until resolved), reconciled (orders), latched (demands) | **Declared** (WP-F9 §3.2; amends WP-F1 §6) |
+| Lane classes | the lane from the submitted header's entity; exclusive (create, pad spawn, destroy: last on the lane, alone from the admission attempt until resolved), reconciled (orders, `UC_WALK` with an action included), latched (demands, `UC_WALK` without an action); unknown kinds refused | **Declared** (WP-F9 §3.2; amends WP-F1 §6) |
 | Requested ids | the player's fleet ship `FleetShipId("you", class)`; other placements `Id("placement", "<scenario>/<id>")`; ad hoc 64 CSPRNG bits, at most 4 draws; reserved across producers until `Gone` | **Declared** (WP-F9 §3.1) |
 | Unknown create outcomes | impossible in a working session; a broken invariant or terminal error closes the session fail-closed | **Declared** (WP-F9 §3.4; meets WP-F1 §6) |
 | Transitional local ships | in a bundle session before PR 2, Unreal-placed ships are local for seats, doors and lifts; Garage records and pads shared | **Declared** (WP-F9 §3.7) |
 | Session seed | `toy_config.seed` | **Declared** (WP-F9 §2.3) |
-| Command log | host-recorded executed commands, opt-in ring 1 to 1,048,576 entries, gaps reported | **Declared** (WP-F9 §6) |
+| One-session matrix | one session per instance with and without `-UCNoGrants` (unbound without a registrar), none under `-UCNoSim`; `-UCSessionMode=Legacy` as a test fixture | **Declared** (WP-F9 §2.2) |
+
+The command log's row moved to Part B with the log (§18.1, §22).
 
 F9 copies no Orrery code or constant and adds no rounding row to the rules.
 
@@ -710,26 +926,32 @@ F9 copies no Orrery code or constant and adds no rounding row to the rules.
 | Transitional local ships | 3.7 | two PIE clients on `phase1_route` before PR 2 | their fleet ships' seats, doors and lifts are not arbitrated | §9 |
 | Per-session ship resources | 4.6 | two PIE clients placing the same fleet ship | each has its own seats and flight control; Phase 2 shares them | §9 |
 | Legacy seats released at the strict attach | 4.3 | a player seated in a legacy session at scenario start | the player stands | §9 |
-| Retirement releases held ship leases at once | 4.4 | teardown with a seat still held; a session close | the holder stands; its later release is "not granted", walking | §9 |
+| Retirement releases held ship leases at once | 4.4 | teardown with a seat still held; a session close | the holder stands; its later fresh release is denied with the actor's current pose (walking, or seated in the replacement); an exact retry keeps its original terminal | §9 |
 | Poisoned registrar fails the instance closed | 4.5 | a panic inside the registrar | no replacement session until the process restarts | §9 |
 | 256 rows per registration | 7.1 | a ship with more seats, doors and lifts | its placement fails by name | §9 |
-| Pilot flag from the game's seat record until WP-F8 PR 1 | 8.1 | a seat whose port path matches no `Seat` pose | no row for that seat; reported | §9 |
+| Pilot flag from the prepared seat role, joined on the full pose id | 4.1 | a `Seat` pose no route matches; a route matching no pose or two routes one pose | the unmatched pose gets a row with pilot 0, reported; the others fail the registration by name | §9 |
+| Strict doors keep the accepted target | 5 | a door whose presentation cannot take a granted order | the registrar and the shown door differ until the door can present it; reported locally, never written back | §9 |
+| Environment lifts local in bundle sessions | 4.3 | an environment lift on a bundle scenario with two PIE clients | its calls are not arbitrated until WP-F8 Part B | `UC_LIFT` refused for a strict actor (§9); the game's key routing for an environment's lift in a bundle session asserted local (`SCGrants::IsLocal`) in the grant unit tests |
+| Create admission bound 600 ticks | 3.2 | a host queue or lane table full for 10 s | the placement fails by name, nothing created | §9 |
+| Legacy fixture switch | 2.2 | N5's two-client gate on a scenario with a bundle | the gate runs legacy by switch; strict rules run separately | §9 |
 
 ## 12. Contracts Part A amends (PR 1)
 
 | Document | Change |
 | --- | --- |
-| `WP-F0-phase1-plan.md` row F9 | scope adds `crates/ucsim` (registrar, session, host, slots, log), `uc-rules/src/grants.rs` (handles, ship kinds, strict attachments, retirement, detach, the switch) and `game/…/Private/Sim/` (one session, ledger, queue, record) beside `Private/Flight/`; Part B's dependencies on WP-F7 Part A and WP-F8 PR 2; the exit wording unchanged |
-| `WP-F1-entity-registry.md` §6 | the three-class lane rule replaces "one outstanding request per lane" (§3.2); the identity items marked done with RPC-created ships |
+| `WP-F0-phase1-plan.md` row F9 | scope adds `crates/ucsim` (registrar, session, the strict open, slots), `uc-rules/src/grants.rs` (handles, ship kinds, exact rows, strict attachments, retirement, detach, the switch, the admitted count) and `game/…/Private/Sim/` (one session, session epochs, ledger, queue) beside `Private/Flight/`; the command log and `/sim/record` in PR 2; Part B's dependencies on WP-F7 Part A and WP-F8 PR 2; the exit wording unchanged |
+| `WP-F1-entity-registry.md` §6 | the three-class lane rule, lanes from the submitted header, replaces "one outstanding request per lane" (§3.2); the identity items marked done with RPC-created ships |
 | `WP-F4-flight-rules.md` §3 ("Trusted input") | strict sessions read `ShipFlight(h)` only, no floor, `(ship, generation)` coalescing, no transition before registration; legacy unchanged |
-| `WP-N5-fenced-grants.md` (N5a contract, "Persistent keys", Integrations) | the process-lifetime registrar; handles and ship kinds; strict attachments (no `UC_POSE`), the legacy-to-strict switch, retirement and detach; the transitional local ships in bundle scenarios; legacy sessions unchanged |
-| `docs/04-persistent-universe.md` §3, §4 | one bound session per game instance; the three capabilities, seven slots, three resource kinds and three records with the merge-order rule; `uc_stop`'s `UC_POISONED`; §10's rows |
+| `WP-N5-fenced-grants.md` (N5a contract, "Persistent keys", Integrations) | the process-lifetime registrar; handles, ship kinds and exact rows; strict attachments opened only by `create_strict_with_pack` (no `UC_POSE`, no presentation write-back: door corrections and lift publication legacy-only), the legacy-to-strict switch, retirement and detach with the delayed-caller views, the admitted count; the transitional local ships and environment lifts in bundle scenarios; the one-session matrix and `-UCSessionMode=Legacy` for the scenario gate; legacy sessions unchanged |
+| `docs/04-persistent-universe.md` §3, §4 | one bound session per game instance; two capabilities (the third reserved for Part B), seven slots, three resource kinds and two records with the merge-order rule; `uc_stop`'s `UC_POISONED`; §10's rows |
+| `game/scripts/rpc/sim-lifetime.ps1` | one session per instance with and without `-UCNoGrants` (§2.2) |
 
 # Part B — reserved design (PRs 2–4), re-reviewed before PR 2
 
-Part B stays as written below, with review r3's open findings listed against it (§23). It is re-reviewed after Part A
-has merged and after WP-F7 Part A and WP-F8 PR 2, against what they built. Section references inside Part B point to
-Part A (§2–§7) or to Part B (§13–§23).
+Part B stays as written below, with review r3's open findings and review r4's findings 4, 5 and 7 (the command log,
+moved here from Part A as §18.1) listed against it (§23). It is re-reviewed after Part A has merged and after WP-F7
+Part A and WP-F8 PR 2, against what they built. Section references inside Part B point to Part A (§2–§7) or to Part B
+(§13–§23).
 
 ## 13. Placements on pads (PR 2)
 
@@ -840,13 +1062,41 @@ body from its reference radius, inside the atmosphere), quantum (state, spool, t
 total distance, time to arrival, cooldown, the last order's outcome), landing (the selected pad, its grant, `UcLanding`,
 hangar doors). Layout and content subject to the owner (§24). `/sim` routes for the in-game route: `ship/create`,
 `ship/destroy`, `ships`, `pad/claim`, `pad/release`, `pad/spawn`, `env_door`, `flight/intent`, `quantum`, `content`,
-`present`, and `record` (§6).
+`present`, and `record` (§18.1).
 
 ## 18. Presentation independence (PR 2, extended in PR 3)
 
 One intent log through §14.2's transport, run at 60 and 30 fps, with collision and interpolation off, and with `D` = 0
-and 2, gives the same recorded command log (§6) and state hash at every tick of the window; a test-only presentation
+and 2, gives the same recorded command log (§18.1) and state hash at every tick of the window; a test-only presentation
 leak into a demand makes the runs diverge, the first differing tick and command named.
+
+### 18.1 The command log at the host (`/sim/record`; `UC_CAP_LOG`) — moved from Part A in round 4
+
+Round 3's design, kept as written and **reserved**: review r4's findings 4, 5 and 7 (§23) change it before PR 2. It is
+implemented by the first PR that consumes it (PR 2, for the independence test; WP-F7 B-2 and WP-F8 r5-20 use it too).
+Publications carry a system command only as an event without its payload, so replay needs the commands themselves:
+- **The host records every executed command** — caller commands and system commands (`UC_PILOT`; `UC_PAD_LEASE` when
+  WP-F7 lands) — as its 176 bytes, in execution order, with the tick and a log sequence number, in a ring the caller
+  enables per session (`log_control(session, capacity)`; disabled by default). Receipts and state hashes come from the
+  publications, which the game records beside the log.
+- **`log_read(session, since, out, capacity, count, next)`** copies entries in order from sequence `since`. If the ring
+  has overwritten entries the caller has not read, the call returns `UC_RESYNC` with `next` at the oldest retained entry
+  (and a zero `count`): a **recording gap**, which marks the recording invalid (`/sim/record` reports it).
+- **`/sim/record`** writes a recording: bundle digest, rules identity, seed, the session's initial tick and state hash,
+  every log entry, every publication's receipts, events and state hash, and any gap.
+- **Replay.** A recording is replayed in an unbound offline session on the same bundle through a test-only `ucsim`
+  injection that places each command at its recorded execution position (the facility WP-F7 §23 B-2 describes; whichever
+  package lands first owns it, and the other uses it). Equal receipts, events and every tick's state hash, or the first
+  difference named.
+
+| Slot (Part B; allocated when its PR merges, §Numbering) | Contract |
+| --- | --- |
+| `log_control(session, capacity u32) → u32` | enables the log with a ring of `capacity` entries (1 to 1,048,576; 0 disables and frees it); changing it clears the ring |
+| `log_read(session, since u64, out *UcLogEntry, capacity u32, count *u32, next *u64) → u32` | as above; `UC_NO_DATA` when nothing newer; `UC_RESYNC` on a gap |
+
+`UcLogEntry` (200 bytes): `size u32`, `version u32`, `seq u64`, `tick u64`, `command UcCommand` (176). Its array rule is
+open (§23, item r4-7). `UC_CAP_LOG` = 8,388,608 is advertised by that PR. The register row "Command log" (host-recorded
+commands, an opt-in ring of 1 to 1,048,576 entries, gaps reported) is re-registered with it (§22).
 
 ## 19. Measurement (PR 4)
 
@@ -863,8 +1113,8 @@ leak into a demand makes the runs diverge, the first differing tick and command 
 - **Ships and places:** the Golem (`phase1_route`) and the Gladius (a new scenario `feel_gladius`, and `feel_golem` for
   gravity, on a usable pad of the Lorville XL top hangar chosen by landing-area GUID). **Manoeuvres:** hover in Hurston's
   gravity, slow docking in precision mode, boost, a hard turn, in vacuum and in atmosphere. **Variants**, unnamed to the
-  owner: `D` = 1 (default), 2, and 0 with extrapolation; they vary presentation only. **Recorded:** command logs and
-  hashes, §19's series, the owner's verdicts in the owner's words. A scripted baseline first.
+  owner: `D` = 1 (default), 2, and 0 with extrapolation; they vary presentation only. **Recorded:** command logs
+  (§18.1) and hashes, §19's series, the owner's verdicts in the owner's words. A scripted baseline first.
 - **Recording the outcome.** No variant changes the tick rate, so nothing here attributes feel to it.
 
   | Owner's assessment | Register row "60 Hz tick" | F0 |
@@ -879,7 +1129,8 @@ leak into a demand makes the runs diverge, the first differing tick and command 
   two C2 placements with distinct ids, the Garage retrieving, storing and refusing the pilot placement's fleet ship, the
   world-less rule, Part A's identity cases on the pad path); the live input policy at 60–8 fps; the scripted transport;
   presentation against exact references, crossings in a white-box session; thrusters; the seam's exit with a
-  substitute-model publication stream through the presenter and the thruster mapping; independence and its leak control.
+  substitute-model publication stream through the presenter and the thruster mapping; independence and its leak control;
+  the command log and `/sim/record` (§18.1) with §23's r4 items 4, 5 and 7 tested as their directions state.
 - **PR 3:** anchor changes and rebases; every pad within 2 cm and 0.1° with the anchor at the station, L1 and Lorville;
   cross-subtree placement against an oracle; moving relative frames hidden; the contact gate through `ToWorld` with the
   anchor far away; the HUD view model, including the substitute-model stream; every route with a high-bit id.
@@ -893,14 +1144,18 @@ Reserved with the design and re-registered after its re-review: pad-placement fa
 `player.vehicle_pad`; the adaptive hold; precision 1,000 mm/s; the scripted lead 60 ticks; `D` = 1 and `E` = 2; the
 64-tick history; the crossing blend; the anchor rule and arithmetic; the 10 km rebase; 200 km visibility and hidden
 moving-frame levels; the sun from the star frame; the thruster mapping and its two thresholds; the bridge-cost
-measurement; the 60 Hz row's outcome.
+measurement; the 60 Hz row's outcome; the command log (§18.1: its ring bounds, its replayable start and its entry
+layout, as §23's r4 items settle them).
 
-## 23. Part B: open items (review r3), to resolve at its re-review
+## 23. Part B: open items (reviews r3 and r4), to resolve at its re-review
 
-| # | Finding (Astra r3) | Intended direction |
+| # | Finding | Intended direction |
 | --- | --- | --- |
+| r4-4 (Astra r4, P1) | a recording can lose its starting state or publication history without overrunning the command ring: enabling `/sim/record` after a ship exists leaves a start offline replay cannot rebuild, and a stall longer than the 32-publication history loses receipts and hashes while the log ring is intact (a fresh cursor returns the latest baseline, `host.rs:244`); live and bound checkpoints are refused (`lib.rs:725`) | **a replayable start:** the log is armed **before tick 0** of the session — `log_control` accepted only on a session that has executed no tick (else `UC_INVALID`), so a recording always starts from the bundle's empty registry, its config and seed; `/sim/record` is therefore a session-open option, never enabled late (a late request is refused by name). **Contiguous through a pinned end:** the recording pins its final publication serial at stop; it is valid only if publication serials are contiguous from tick 0 to that serial and log sequences contiguous through the commands executed by it — any publication resync (the 32-publication history passed) is a gap like a ring overrun, and the recording is marked invalid. Tests: a late enable refused; an idle stall past the publication history with no command-ring overwrite → invalid (the gap named by serial); disabling or resizing the ring during a capture → invalid (and resizing refused after tick 0, by the same rule) |
+| r4-5 (Astra r4, P1) | executed command bytes do not cover every replayed outcome: a live `UC_THRUST` expires at execution (`STALE`, no command event, `host.rs:342`) and the offline host has no wall-clock expiry; stop publishes `CANCELLED` for admitted commands that never executed (`host.rs:412`); a command admitted first for tick 60 executes after one admitted later for tick 11, so execution order loses the pending queue and admission watermarks a checkpoint between them needs | **record admissions, not only executions:** each caller admission with its admission order, admission tick and target tick (the bytes as admitted, with the disposition), system commands at their execution positions as now, and **outcome annotations** the offline host cannot derive — a live expiry (`STALE` by wall clock) and a stop's cancellation — applied by the replay injection at the recorded position; the replay reconstructs the pending queue and the per-lane watermarks at any tick. Tests: a `UC_THRUST` expired at execution, a stop with admitted unexecuted commands (`CANCELLED`), and the tick-60 / tick-11 admission order with an offline checkpoint and restore between ticks 11 and 60 — each replayed equal — before the format is declared sufficient for WP-F7 B-2 and WP-F8 r5-20 |
+| r4-7 (Astra r4, P2) | `log_read` takes a plain `UcLogEntry*` without a stride while each element follows the output-prefix rule, so caller and library can disagree where the second element starts (WP-F1's plain arrays are frozen for the major, `WP-F1-entity-registry.md:301`) | **`UcLogEntry` frozen at 200 bytes for v3** as a plain output array (`size` exactly 200, no prefix rule; a later version adds a new call), or, if a growth path is wanted, an explicit `stride` argument validated as WP-F1's publication arrays (a multiple of 8, at least 200). Specified with it: the initial `since` (0 = the first entry, seq 1), the `next` after a partial read (the seq after the last entry written), and the cursor after a ring reset (`log_control` changing capacity: `UC_RESYNC` with `next` at the new ring's first entry). Tests: two entries with guard bytes around and between them; a partial read's `next`; a read across a reset |
 | 10 (part) | the HUD cannot select the nearest usable pad from canonical data | Part A fixes the pad record's frame-local pose (§7.2); PR 2 fills kind 3 from WP-F7's content and the HUD selects by that pose and `UcPad`; test two usable pads in one environment |
-| 11 | the deterministic window and the full route need different grant schedules; live setup resolves on frame-rate-dependent ticks | the independence test starts from a recorded initial tick and state with fixed ids and a bounded submission window within the host's 128-command capacity; the route compares its recorded live run (§6) against replay, or uses a tick-addressed grant transport; the migrated-Golem exit depends on WP-F8 PR 2 and the bot comparison on WP-F7 Part B's witness and replay facility |
+| 11 | the deterministic window and the full route need different grant schedules; live setup resolves on frame-rate-dependent ticks | the independence test starts from a recorded initial tick and state with fixed ids and a bounded submission window within the host's 128-command capacity; the route compares its recorded live run (§18.1) against replay, or uses a tick-addressed grant transport; the migrated-Golem exit depends on WP-F8 PR 2 and the bot comparison on WP-F7 Part B's witness and replay facility |
 | 12 | live demand backpressure can close the session or revive stale input | coalesce unadmitted live demands (newest wins), drop a sample older than its hold, handle admission dispositions (`UC_LATE`, `UC_FULL`) apart from terminal session errors; test an input change during contention; condition the lapse test on the previous frame's hold |
 | 13 | the crossing-error proof uses the wrong instant for a command reframe | keep the blend; instrument the actual carry instant per stage (stage 1 with `q(k − 1)`, stage 6 and arrivals with `q(k)`); bound only the quantity measured there; tests with a stage-1 reframe on a spinning link and a tick with several membership changes |
 | 14 | common-ancestor subtraction does not establish the 2 cm guarantee | compare against `World::carry` with a large nonzero `o` below a rounded link; propagate the per-link error including `(I − RᵀR) o`, or carry `p` down into `A` as the rules do; qualify the 2 cm claim by the resulting bound; 200 km = 7.2 × 10¹⁴ s-units |
@@ -941,3 +1196,4 @@ Rounds 1 and 2 refer to the brief's section numbers before the Part A / Part B s
 | 1 | Terra (`out/review/f9-brief-terra1.md`) | 13 (6 P1, 7 P2); verdict revise | Revised (r2), each finding checked against the code at `0616667` and answered by a design change. **1** incarnation keys now include the registrar's **attachment serial** (minted at attach, never reused per registrar), so a restarted session's `(X, 1)` and a concurrent PIE session's `(X, 1)` have different keys; registration, strict actors and retirement are scoped to the caller's attachment (one session cannot retire another's); shared races stay explicit (pads, Garage records, environment doors, legacy sessions); restart, overlapping-session and delayed-operation tests (§3.6, §13 PR 1). **2** confirmed: `Grants::release` (and expiry through it), `renew` and `record` index `self.seats[&id]`; retirement now denies new claims at once but keeps the seat metadata until the release or expiry has cleared the pose and flight control; tests for release and for expiry (§3.6). **3** ids reserved across all producers; ownership only from a matched receipt; an unknown outcome is `Unresolved`, kept reserved and never destroyed; a test with a pre-existing live id (§3.1, §3.4). **4** PR 1 made independent of WP-F7: its pre-F7 contract (only RPC ships get identity, no pad kind, no pad ids or `IN_PAD_VOLUME`), the pad kind and every pad test moved to PR 2 (Deliverables, §9.2, §13). **5** the deterministic tick-addressed scripted transport (lead, batch order, `sample_ns` 0, grants outside the window, stalls) separated from the live sampling policy, which is tested on its own at 60–8 fps with an adaptive hold (§4.1, §4.2). **6** §6.2 specifies the arithmetic: the rules' row-5 matrices in 128-bit integers, the row-9 up-carry innermost first in 256-bit, the whole-metre offset subtracted exactly before any binary64; a canonical reframe's carry error is shown as a declared, logged snap; tests against 256-bit oracles at large rotated offsets and at the Hurston and arrival crossings (§5.3, §6.2). **7** levels whose transform relative to the anchor changes with time are hidden and counted (none on the route), constant ones posed per anchor change, the sun updated per frame as a movable light; a synthetic test (§6.4, §6.5). **8** only the player's fleet ship uses `FleetShipId`; other placements get stable per-placement ids; Garage conflicts refused through the reservation; repeated-class and Garage tests (§3.1). **9** WP-F7's merge-order rule: fixed bits, slots and record versions allocated at first merge with both outcomes stated; callers check capability and table size; common validation and the FP-mode no-output rule for every slot; old/new client tests (§Numbering, §9). **10** ids through a sized `content_id` copy; no new admission limit (§9.2). **11** the 30 Hz variant removed; the owner's assessment recorded; no attribution to the tick rate; inconclusive stays open until a controlled experiment or an owner decision (§12). **12** PR boundaries: the HUD's substitute-model half in PR 3, F1 §6 marked done per PR, deferred items named (§13, §16). **13** the lane queue is the only submission path (session submit private), typed canonical provenance, a run-time audit of command events, and two negative controls (§8) |
 | 2 | Terra (`out/review/f9-brief-terra2.md`) | 11 (4 P1, 6 P2, 1 P3); verdict revise | Revised (r3), each finding checked against the code at `0616667` (`session.rs:52–74`, `host.rs:293–299`, `grants.rs:232`, `registrar.rs:250–257`) and answered by a simplification. **6** (taken first) the truncated hash replaced by a **registrar-allocated incarnation handle** (a counter from 1, never reissued) with new resource kinds `UC_SHIP_SEAT`/`DOOR`/`LIFT` and ids `(h << 24) \| index`: a bijection in its own namespace, so no collision policy is needed (§3.6, §9.1). **1** registered ships use `ShipFlight(h)` with no pilot floor (a new handle starts at epoch 0) and coalesce pending transitions by `(ship, generation)`, an old generation's executing `STALE`; legacy ships unchanged; a test with three old-key handoffs, a queued old transition and the old lease held (§3.6, §13 PR 1). **2** `Registrar::detach` now retires every handle of a strict attachment, releasing held ship seats (pose walking) and their flight control; busy (blocking lock, never `UC_BUSY`), failed (poisoned registrar: the instance fails closed) and expiry-first outcomes defined; restart tested after release and after expiry (§3.6). **4** retirement now releases everything held under the handle and removes it at once, so only live handles hold memory; delayed operations fail on a handle that no longer exists and is never reissued; caps (65,536 handles, 65,536 rows inside WP-F8 B4's, 256 per handle) and a 4.5 MiB byte bound; the hour-long same-session churn test with row and byte counts at every tick (§3.6, §13 PR 1). **3** the ABI has one lane per ship, so lanes carry three classes: exclusive identity requests (create, pad spawn, destroy: exact `uc_lane_receipt` recovery), reconciled orders (quantum, reframe, doors, lifts: matched from publications, else reconciled from state, as WP-F8 §7.3 allows) and latched demands; the scripted stream interleaves orders and demands with the full lead, identity requests outside the window; tested (§3.2, §4.2). **5** WP-F1 §6 is met as written: in a working session an exclusive request past its target always has its own lane receipt, so an unknown outcome is a broken invariant or a terminal error, and either closes the session fail-closed (nothing destroyed on a baseline, nothing left live); no amendment to F1 or F0; the pre-existing-live-id test kept (§3.4). **7** same-instant poses are only available to a white-box test: the game now blends the crossing tick like any other (tick instants exact), bounds the carry error by the links' bound without measuring it, and the test compares the rules' end-of-tick old-frame position with the published new-frame one at the same tick, with stationary, fast and rotating crossings (§5.3, §13 PR 2). **8** cross-subtree placement specified: both sides up-carried to the common ancestor with the rules' arithmetic, cancelled exactly, the difference rotated down by the transposed integer matrices; bound about 0.4 mm within 200 km; sibling tests against an oracle and the 2 cm target (§6.2, §13 PR 3). **9** `/sim/record` moved to PR 1, used by PR 2's independence test and PR 3's route (§10). **10** latency measured on live demands only (`/sim/flight/input`), from the real sample time to the end of the first frame showing the effect, `D` counted once, the scripted lead reported apart (§11.3). **11** `content_id`'s `UC_TOO_SMALL` and the zero-capacity sizing call made the explicit exception to "failure writes nothing", with guard-byte tests for every outcome; the 256-row bound registered, justified and a larger ship's placement refused by name (§9, §9.1, §14) |
 | 3 | Astra (`out/review/f9-brief-astra3.md`) | 18 (8 P1, 9 P2, 1 P3); verdict revise | **Split** (r4, the coordinator's decision): Part A = PR 1, designed for implementation; Part B = PRs 2–4, a reserved design with its open items in §23. Each Part A finding was checked against the code at `0616667` (`world.rs:599–607`, `UCGrantSubsystem.cpp:231–237` and `:936–948`, `UCScenarioSubsystem.cpp:248`, `SCGarageSubsystem.cpp:709`, `registrar.rs:69`, `host.rs:293`, `:338`) and answered by a design change. **1** per-kind recovery tables (§3.4): a destroy `STALE` with the same generation live is resubmitted with the baseline's fence, a recovered destroy `APPLIED` retires and releases the reservation even when the tombstone publication was lost, a refused create goes `Failed → Gone` at once; tested across resync. **2** an exclusive request closes its lane and is targeted after every command already admitted there, so its lane receipt is always its own; tested with an older demand targeting a later tick; the three-class queue recorded as an amendment of WP-F1 §6 (§3.2, §12). **3** authority by attachment mode first: a strict session reads only its handles and gives an unregistered ship no pilot transition, so no legacy `FlightControl(ship)` epoch can reach it; every ship in a bundle session is strict; retirement refused while the incarnation is live; tests revised (one actor per attachment) and a legacy holder beside a delayed registration added (§4.2, §4.4, §9). **4** the registrar lives for the game process and is never destroyed while it runs, so handles and request ids are never reissued; a strict attach first releases the actor's legacy seats and lifts; close returns a status and a poisoned detach fails the instance closed; single-instance restart and legacy-to-strict tests (§2.1, §2.2, §4.3, §4.5). **5** retirement keeps no history (ownership and liveness checked first, absent a no-op); F9-owned structures measured in PR 1 from their real container costs; the whole registrar gated in WP-F8 B4's hour proof with F9's churn and the extra flight lease (§4.4, §4.7). **6** the host records every executed command's bytes, system commands included, in an opt-in ring read by `log_read` with gap detection; `/sim/record` replays a bound pilot claim, release and stale transition (§6, §7.3). **7** the legacy pose producer is off for strict attachments and the registrar refuses `UC_POSE` from them; a negative control forces it on and checks the registrar's pose and admissions as well as the hashes; the grant audit added (§5). **8** an explicit transitional policy: in a bundle session before PR 2, Unreal-placed ships are local for seats, doors and lifts (Garage records and pads stay shared), the N5 behaviour that changes is stated, and a class without a vehicle section stays local; tested with an RPC Golem beside the prepared fleet ship in two PIE clients (§3.7). **9** `u64` generations on the new slots; `UcShipResource` a fixed plain input array; `UcContentItem` and `UcLogEntry` under WP-F1's output-prefix rule; oversized-output and above-`u32::MAX` tests (§7). **10** (Part A) seats carry their vehicle-local pose ordinal beside the query index; the pad record's frame-local pose fixed now; zero-row registrations valid; a two-vehicle overlapping-ordinal test (§2.4, §4.1, §7.2). **18** (Part A) handles are 1 … 2⁴⁰ − 1 with the next allocation `UC_FULL`; per-call shape limits `UC_INVALID` (257 rows) and capacities `UC_FULL`; the Gladius's 256-row evidence from its own pack (§4.1, §7). **10** (rest), **11–17** and **18** (rest) are Part B's open items (§23), each with its intended direction |
+| 4 | Astra (`out/review/f9-brief-astra4.md`) | 12 (6 P1, 6 P2); verdict revise (Part A at `0cdeb7d`) | Revised (r5), each finding checked against the code at `0616667` (`sim_pack.rs:303–309`, `:341`; `SCSeatRuntime.cpp:185–189`; `host.rs:133–145`, `:244`, `:342`, `:412`, `:637–660`; `lib.rs:437`, `:725`; `records.rs:173`; `registrar.rs:140`, `:150–215`; `grants.rs:258–303`; `SCShipLinkDoors.cpp:693–715`; `SCVehicleLifts.cpp:133–152`; `UCSimSubsystem.cpp:115`; `UCSimSession.cpp:510`; `UCGrantPIETests.cpp:482`; `sim-lifetime.ps1:47`) and against WP-F8 (§3.5 `Seat.pose`, §7.2 `UC_WALK`, B4, r5-20) and WP-F7 (§8 `UC_ENV_DOOR`, B-2); every finding confirmed. **Structural cut (the lead's decision) for 4, 5 and 7:** the host command log, `log_control`/`log_read`/`UcLogEntry`, `/sim/record` and `UC_CAP_LOG` moved from Part A to Part B §18.1, implemented by the first PR that consumes them (PR 2); bit 2²³ stays reserved, the two slots are allocated when that PR merges, PR 1 allocates seven slots and two records; findings 4, 5 and 7 are §23's open items r4-4, r4-5, r4-7 with their directions (armed before tick 0, contiguous publication serials and log sequences to a pinned final serial; caller admissions recorded with order and admission and target ticks, plus live-expiry and cancellation annotations, tested with a restore between ticks 11 and 60; `UcLogEntry` frozen at 200 bytes or an explicit validated stride, with `since`/`next`/reset defined); PR 1's log tests replaced by direct checks of pilot claim, release and stale transition through receipts, registrar state and publications (§6, §9). **1** a seat's `local` is its index in the vehicle's complete pose array (WP-F8's `Seat.pose`), so the `Frame` at index 0 is never taken for a seat; the content query reports no pilot flag (bits 1 and 31 reserved zero); registration takes it from the prepared seat role joined on the full pose id; tested with `[Frame, Seat, Pad, Seat]` (§2.4, §4.1, §7.2, §8.1, §9, §11). **2** a process-wide session epoch stamped on every queue request, deferred step, placement reference and background open, checked before submission; a late open closed on arrival and never adopted; the restart test delivers an old destroy and demand after the new `(X, 1)` is live, and a cancelled open (§2.2, §2.3, §3.5, §3.6, §4.6, §9). **3** an explicit entry point `create_strict_with_pack`; a bound `uc_create_with_pack` is always legacy; tested with an old-prefix client holding a legacy seat on the bound bundle beside a strict client (§4.3, §7.1, §7.5). **6** strict attachments never write presentation back: door writes carry the ordered target with access checked before the write, no correction (the registrar keeps the accepted target, failures reported locally); strict lift values only the holder's calls, no runtime publication; this covers PR 1's shared environment doors; environment lifts local in bundle sessions; the audit gains a registrar-side observation point, `registrar_admitted`; tested with perturbed door and lift presentation and a direct ABI grant submission (§1, §4.3, §5, §7.1, §9). **8** every ship operation requires the exact registered `(h, kind, index)` at decision time and creates no on-demand lease row; tested on a zero-row ship and a seat-only index (§4.1, §9). **9** an exact retry returns its original admission and terminal, a fresh request on a retired handle is denied, both views with the actor's current pose and epoch (possibly seated in the replacement); B4 preserves both in its window; tested with a lost acknowledgement and a delayed old-seat release after the replacement claim (§4.4, §8.1, §9, §11). **10** an explicit `Pending` state before admission; recovery only after `UC_ACCEPTED`; `UC_LATE` retargeted after the lane's earlier commands, `UC_FULL` retried, a create unadmitted after 600 ticks failed by name, a destroy kept trying; tested with queue saturation, a sealed target and a full lane table (§3.2, §3.4, §9, §10, §11). **11** the lane is read from the submitted header (an aperture order on its aperture's lane, a walk on its walker's), `UC_WALK` with an action is a reconciled order, without one latched; unknown kinds refused; tested with an aperture order during an exclusive ship request and a `Place` followed by movement (§3.2, §8, §9). **12** `-UCSessionMode=Legacy` gives N5's two-client gate a legacy fixture whatever the merge order of WP-F8 PR 1, the prepared scenario runs strict separately; the one-session matrix specifies `-UCNoGrants` (one unbound session), `-UCNoSim` and `-UCSimToy`, and `sim-lifetime.ps1` follows it (§2.2, §9, §10, §12) |
