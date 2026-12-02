@@ -20,15 +20,34 @@ fn hangar() -> Pack {
 fn section(id: &str, body: Body) -> Section {
     Section::new(id, body)
 }
-/// A ship's pack as the writer publishes it (WP-F6 §3.2): its vehicle, flight and quantum sections under one id.
+/// A ship's pack as the writer publishes it (WP-F6 §3.2, WP-F8 §3.5): its vehicle, flight, quantum and interior sections
+/// under one id.
 fn ship() -> Bundle {
-    Bundle {
+    uc_rules::interior::with_inert_interiors(Bundle {
         sections: vec![
             section("ship", Body::Vehicle(fixture("vehicle.json"))),
             section("ship", Body::Flight(fixture("flight.json"))),
             section("ship", Body::Quantum(fixture("quantum.json"))),
         ],
-    }
+    })
+}
+/// An environment's pack as the writer publishes it (WP-F8 §3.5): its environment and interior sections, the interior's
+/// grid its world frame's (the fixture world's).
+fn env_pack(id: &str, pack: Pack) -> Bundle {
+    let with_world = uc_rules::interior::with_inert_interiors(Bundle {
+        sections: vec![section(id, Body::Environment(pack)), section("route", Body::World(fixture("world.json")))],
+    });
+    Bundle { sections: with_world.sections.into_iter().filter(|s| s.id == id).collect() }
+}
+fn station() -> Bundle {
+    env_pack("env/station.socpak", fixture("platform.json"))
+}
+fn hangar_env() -> Bundle {
+    env_pack("env/hangar.socpak", hangar())
+}
+/// The actor pack (WP-F8 §3.5): the Player's `actor` section.
+fn actor_pack() -> Bundle {
+    Bundle::single("Player", Body::Actor(fixture("actor.json")))
 }
 /// Write a pack under `Content/` and return its digest.
 fn write(content: &Path, rel: &str, b: &Bundle) -> String {
@@ -69,14 +88,16 @@ fn case(tag: &str) -> Case {
     let _ = std::fs::remove_dir_all(&dir);
     let content = dir.join("Content");
     let world = Bundle::single("route", Body::World(fixture("world.json")));
-    let station = Bundle::single("env/station.socpak", Body::Environment(fixture("platform.json")));
-    let hangar = Bundle::single("env/hangar.socpak", Body::Environment(hangar()));
+    let station = station();
+    let hangar = hangar_env();
     let ship = ship();
+    let actor = actor_pack();
     let dw = write(&content, "SCPacks/a/world.ucpack", &world);
     let ds = write(&content, "SCPacks/a/env-0.ucpack", &station);
     let dh = write(&content, "SCPacks/a/env-1.ucpack", &hangar);
     let dv = write(&content, "SCPacks/a/vehicle-0.ucpack", &ship);
-    let bundle = Bundle::merge([world, station, hangar, ship]).unwrap();
+    let da = write(&content, "SCPacks/a/actor.ucpack", &actor);
+    let bundle = Bundle::merge([world, station, hangar, ship, actor]).unwrap();
     let db = write(&content, "SCPacks/a/bundle.ucpack", &bundle);
     let record = serde_json::json!({
         "format": 35,
@@ -87,7 +108,8 @@ fn case(tag: &str) -> Case {
         ],
         "vehicles": [ { "record": "ship", "pack": "SCPacks/a/vehicle-0.ucpack", "pack_digest": dv } ],
         "world": { "pack": "SCPacks/a/world.ucpack", "pack_digest": dw },
-        "bundle": { "pack": "SCPacks/a/bundle.ucpack", "digest": db, "inputs": [dw, ds, dh, dv] },
+        "actor": { "pack": "SCPacks/a/actor.ucpack", "pack_digest": da },
+        "bundle": { "pack": "SCPacks/a/bundle.ucpack", "digest": db, "inputs": [dw, ds, dh, dv, da] },
         "placements": [ { "id": 0, "vehicle": "SHIP", "vehicle_index": 0, "landing_area": "pad-guid",
             "environment_index": 1, "pad": "interior/0:a1/pad-guid", "pilot": true } ]
     });
@@ -111,9 +133,20 @@ fn identity_and_paths_are_bound_to_the_requested_scenario() {
     let mut c = case("path");
     c.record["vehicles"][0]["pack"] = "SCPacks/b/vehicle-0.ucpack".into();
     refused(&c, "a", "vehicles[0].pack");
-    let mut c = case("bundle-world");
-    c.record["world"] = serde_json::Value::Null;
-    refused(&c, "a", "exactly when it has a world");
+    // WP-F8 §3.5: a bundle in every record; the actor pack at its place.
+    let mut c = case("no-bundle");
+    c.record["bundle"] = serde_json::Value::Null;
+    refused(&c, "a", "the record has no bundle");
+    let mut c = case("no-actor");
+    c.record["actor"] = serde_json::Value::Null;
+    refused(&c, "a", "the record has no actor pack");
+    let mut c = case("actor-path");
+    c.record["actor"]["pack"] = "SCPacks/b/actor.ucpack".into();
+    refused(&c, "a", "actor.pack is");
+    // A world exactly when the definition names one.
+    let mut c = case("definition-world");
+    c.record["definition"] = "{}".into();
+    refused(&c, "a", "the definition names no world, but the record has one");
 }
 
 #[test]
@@ -123,10 +156,7 @@ fn the_world_section_is_the_routes_by_name() {
     let mut c = case("renamed");
     let world = Bundle::single("renamed", Body::World(fixture("world.json")));
     let dw = write(&c.content(), "SCPacks/a/world.ucpack", &world);
-    let station = Bundle::single("env/station.socpak", Body::Environment(fixture("platform.json")));
-    let hangar = Bundle::single("env/hangar.socpak", Body::Environment(hangar()));
-    let ship = ship();
-    let db = write(&c.content(), "SCPacks/a/bundle.ucpack", &Bundle::merge([world, station, hangar, ship]).unwrap());
+    let db = write(&c.content(), "SCPacks/a/bundle.ucpack", &Bundle::merge([world, station(), hangar_env(), ship(), actor_pack()]).unwrap());
     c.record["world"]["pack_digest"] = dw.clone().into();
     c.record["bundle"]["digest"] = db.into();
     c.record["bundle"]["inputs"][0] = dw.into();
@@ -142,10 +172,53 @@ fn the_world_section_is_the_routes_by_name() {
     assert!(f.iter().any(|l| l.contains("no route name was given")), "{f:#?}");
     let mut c = case("no-world");
     c.record["world"] = serde_json::Value::Null;
-    c.record["bundle"] = serde_json::Value::Null;
     c.record["placements"] = serde_json::json!([]);
     let f = c.verify_route("a", Some("route"));
     assert!(f.iter().any(|l| l.contains("has no world")), "{f:#?}");
+}
+
+/// WP-F8 §3.5 (finding r6-1, §10 PR 1 "every reader"): a worldless record with a bundle of its environments, vehicles
+/// and actor, in that order, and no placements passes (no world-section dereference); with placements it is refused;
+/// its bundle inputs come from `bundle_inputs`.
+#[test]
+fn a_worldless_record_has_a_bundle_and_no_placements() {
+    let dir = std::env::temp_dir().join(format!("scenario-verify-worldless-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let content = dir.join("Content");
+    let hangar = env_pack("Env/Hangar.socpak", hangar());
+    let (ship, actor) = (ship(), actor_pack());
+    let dh = write(&content, "SCPacks/w/env-0.ucpack", &hangar);
+    let dv = write(&content, "SCPacks/w/vehicle-0.ucpack", &ship);
+    let da = write(&content, "SCPacks/w/actor.ucpack", &actor);
+    let db = write(&content, "SCPacks/w/bundle.ucpack", &Bundle::merge([hangar, ship, actor]).unwrap());
+    let mut c = Case {
+        dir,
+        record: serde_json::json!({
+            "format": 35,
+            "scenario": "w",
+            "definition": "{ \"environment\": \"Env/Hangar.socpak\", \"vehicle\": \"ship\" }",
+            "environments": [ { "source": "Env/Hangar.socpak", "pack": "SCPacks/w/env-0.ucpack", "pack_digest": dh } ],
+            "vehicles": [ { "record": "ship", "pack": "SCPacks/w/vehicle-0.ucpack", "pack_digest": dv } ],
+            "actor": { "pack": "SCPacks/w/actor.ucpack", "pack_digest": da },
+            "bundle": { "pack": "SCPacks/w/bundle.ucpack", "digest": db, "inputs": [dh, dv, da] }
+        }),
+    };
+    let record: Record = serde_json::from_value(c.record.clone()).unwrap();
+    assert_eq!(bundle_inputs(&record), [dh.clone(), dv.clone(), da.clone()]);
+    assert_eq!(c.verify_route("w", None), Vec::<String>::new());
+    // The actor digest missing from the inputs, or the inputs out of order.
+    c.record["bundle"]["inputs"] = serde_json::json!([dh, dv]);
+    let f = c.verify_route("w", None);
+    assert!(f.iter().any(|l| l.contains("bundle.inputs are")), "{f:#?}");
+    c.record["bundle"]["inputs"] = serde_json::json!([dv, dh, da]);
+    let f = c.verify_route("w", None);
+    assert!(f.iter().any(|l| l.contains("bundle.inputs are")), "{f:#?}");
+    c.record["bundle"]["inputs"] = serde_json::json!([dh, dv, da]);
+    // Placements without a world.
+    c.record["placements"] = serde_json::json!([ { "id": 0, "vehicle": "ship", "vehicle_index": 0, "landing_area": "x",
+        "environment_index": 0, "pad": "p", "pilot": true } ]);
+    let f = c.verify_route("w", None);
+    assert!(f.iter().any(|l| l.contains("1 placements without a world")), "{f:#?}");
 }
 
 #[test]
@@ -174,36 +247,64 @@ fn each_input_has_exactly_its_sections() {
     extra.sections.push(section("other", Body::Flight(fixture("flight.json"))));
     let d = write(&c.content(), "SCPacks/a/vehicle-0.ucpack", &extra);
     c.record["vehicles"][0]["pack_digest"] = d.into();
-    refused(&c, "a", "expected exactly the vehicle, flight and quantum sections");
+    refused(&c, "a", "expected exactly the vehicle, flight, quantum and interior sections");
     // WP-F6 §3.2 (review r5, finding 3): a vehicle pack without its quantum section (the pre-WP-F6 two-section pack),
     // with its quantum section under another id, and with two quantum sections are each refused, the message naming
     // the pack and the sections found.
     let mut without = ship();
-    without.sections.pop();
+    without.sections.retain(|s| s.body.kind() != Kind::Quantum);
     let mut elsewhere = ship();
     elsewhere.sections[2].id = "other".into();
     let mut twice = ship();
     twice.sections.push(section("other", Body::Quantum(fixture("quantum.json"))));
     for (tag, pack, found) in [
-        ("no-quantum", without, r#"found ["vehicle ship", "flight ship"]"#),
-        ("other-quantum", elsewhere, r#"found ["vehicle ship", "flight ship", "quantum other"]"#),
-        ("two-quantum", twice, r#"found ["vehicle ship", "flight ship", "quantum other", "quantum ship"]"#),
+        ("no-quantum", without, r#"found ["vehicle ship", "flight ship", "interior ship"]"#),
+        ("other-quantum", elsewhere, r#"found ["vehicle ship", "flight ship", "quantum other", "interior ship"]"#),
+        ("two-quantum", twice, r#"found ["vehicle ship", "flight ship", "quantum other", "quantum ship", "interior ship"]"#),
+        ("no-interior", ship_without_interior(), r#"found ["vehicle ship", "flight ship", "quantum ship"]"#),
     ] {
         let mut c = case(tag);
         let d = write(&c.content(), "SCPacks/a/vehicle-0.ucpack", &pack);
         c.record["vehicles"][0]["pack_digest"] = d.into();
         let f = c.verify("a");
-        let line = f.iter().find(|l| l.starts_with("vehicles[0] (SCPacks/a/vehicle-0.ucpack): expected exactly the vehicle, flight and quantum sections \"ship\""));
+        let line = f.iter().find(|l| l.starts_with("vehicles[0] (SCPacks/a/vehicle-0.ucpack): expected exactly the vehicle, flight, quantum and interior sections \"ship\""));
         let line = line.unwrap_or_else(|| panic!("{tag}: {f:#?}"));
         assert!(line.contains(found), "{tag}: {line}");
         println!("{tag}: {line}");
     }
     // An environment pack named by the definition's spelling instead of the route's.
     let mut c = case("misnamed");
-    let station = Bundle::single("Env/Station.socpak", Body::Environment(fixture("platform.json")));
+    let station = env_pack("Env/Station.socpak", fixture("platform.json"));
     let d = write(&c.content(), "SCPacks/a/env-0.ucpack", &station);
     c.record["environments"][0]["pack_digest"] = d.into();
-    refused(&c, "a", "expected one environment section \"env/station.socpak\"");
+    refused(&c, "a", "expected exactly the environment and interior sections \"env/station.socpak\"");
+    // WP-F8 §3.5: an environment input with its interior missing, or with an extra section, is refused.
+    for (tag, sections) in [
+        ("env-no-interior", station_sections(|s| s.retain(|x| x.body.kind() != Kind::Interior))),
+        ("env-extra", station_sections(|s| s.push(section("env/station.socpak", Body::Actor(fixture("actor.json")))))),
+    ] {
+        let mut c = case(tag);
+        let d = write(&c.content(), "SCPacks/a/env-0.ucpack", &Bundle { sections });
+        c.record["environments"][0]["pack_digest"] = d.into();
+        refused(&c, "a", "environments[0]: expected exactly the environment and interior sections");
+    }
+    // The actor pack with two actor sections.
+    let mut c = case("two-actors");
+    let mut two = actor_pack();
+    two.sections.push(section("Other", Body::Actor(fixture("actor.json"))));
+    let d = write(&c.content(), "SCPacks/a/actor.ucpack", &two);
+    c.record["actor"]["pack_digest"] = d.into();
+    refused(&c, "a", "actor (SCPacks/a/actor.ucpack): expected exactly one actor section");
+}
+fn station_sections(f: impl FnOnce(&mut Vec<Section>)) -> Vec<Section> {
+    let mut s = station().sections;
+    f(&mut s);
+    s
+}
+fn ship_without_interior() -> Bundle {
+    let mut b = ship();
+    b.sections.retain(|s| s.body.kind() != Kind::Interior);
+    b
 }
 
 #[test]
@@ -216,9 +317,7 @@ fn the_bundle_is_its_inputs_in_order() {
     // A bundle with one input dropped, its digest recorded consistently.
     let mut c = case("dropped");
     let world = Bundle::single("route", Body::World(fixture("world.json")));
-    let station = Bundle::single("env/station.socpak", Body::Environment(fixture("platform.json")));
-    let hangar = Bundle::single("env/hangar.socpak", Body::Environment(hangar()));
-    let short = Bundle::merge([world, station, hangar]).unwrap();
+    let short = Bundle::merge([world, station(), hangar_env(), ship()]).unwrap();
     let d = write(&c.content(), "SCPacks/a/bundle.ucpack", &short);
     c.record["bundle"]["digest"] = d.into();
     refused(&c, "a", "not the concatenation");
@@ -263,7 +362,7 @@ fn planet_terrain() -> Section {
     section(&path_id(&body), Body::Terrain(t))
 }
 const TERRAIN_DEFINITION: &str =
-    r#"{ "terrain_mesh": { "frame": [ { "kind": "Container", "name": "star", "occurrence": 0 }, { "kind": "Container", "name": "planet", "occurrence": 0 } ], "texels": 2 } }"#;
+    r#"{ "world": "World/route.json", "terrain_mesh": { "frame": [ { "kind": "Container", "name": "star", "occurrence": 0 }, { "kind": "Container", "name": "planet", "occurrence": 0 } ], "texels": 2 } }"#;
 /// Scenario `a` with its world pack carrying the planet's terrain (or not), the bundle and digests consistent, and the
 /// definition with or without `terrain_mesh`.
 fn terrain_case(tag: &str, terrain_section: bool, mesh: bool) -> Case {
@@ -273,10 +372,7 @@ fn terrain_case(tag: &str, terrain_section: bool, mesh: bool) -> Case {
         world.sections.push(planet_terrain());
     }
     let dw = write(&c.content(), "SCPacks/a/world.ucpack", &world);
-    let station = Bundle::single("env/station.socpak", Body::Environment(fixture("platform.json")));
-    let hangar = Bundle::single("env/hangar.socpak", Body::Environment(hangar()));
-    let ship = ship();
-    let db = write(&c.content(), "SCPacks/a/bundle.ucpack", &Bundle::merge([world, station, hangar, ship]).unwrap());
+    let db = write(&c.content(), "SCPacks/a/bundle.ucpack", &Bundle::merge([world, station(), hangar_env(), ship(), actor_pack()]).unwrap());
     c.record["world"]["pack_digest"] = dw.clone().into();
     c.record["bundle"]["digest"] = db.into();
     c.record["bundle"]["inputs"][0] = dw.into();
@@ -288,7 +384,7 @@ fn terrain_case(tag: &str, terrain_section: bool, mesh: bool) -> Case {
             "mesh_digest": "ab".repeat(32)
         });
     } else {
-        c.record["definition"] = "{}".into();
+        c.record["definition"] = r#"{ "world": "World/route.json" }"#.into();
     }
     c
 }
