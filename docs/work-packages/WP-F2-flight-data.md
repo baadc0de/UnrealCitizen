@@ -89,7 +89,10 @@ did (`docs/pu/data-inventory.md` §1–2). It writes:
   - `disconnectRange`;
   - the tank's SCU capacity.
 
-  Fuel conversion stays out (decision 6).
+  Fuel conversion stays out (decision 6). *Amended by WP-F6 PR 1 (§3):* the rules read the quantum drive from the
+  `quantum` section (kind 6), which mirrors these fields with this conversion and adds every other leaf the client's
+  drive reads; this block stays carried and unread, and the archive test (`tests/quantum_data.rs`) and a fixture
+  test (`ucsim` `toy`) keep the two equal.
 
 **Encoding.**
 - Values are fixed-point integers in declared units:
