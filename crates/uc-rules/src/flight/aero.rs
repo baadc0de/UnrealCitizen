@@ -63,7 +63,9 @@ impl Curve {
         if n == 0 || n % 3 != 0 || n > uc_pack::flight::ext::CURVE_POINTS_MAX {
             return Err(format!("curve {what} has {n} points: it needs whole (in, knot, out) triples, 3 to 63"));
         }
-        if let Some(p) = points.iter().find(|p| p[0].abs() > CURVE_X_MAX_PPM || p[1].abs() > CURVE_Y_MAX_PPM) {
+        // `unsigned_abs`: a saturated i64::MIN (the most negative f32s) has no i64 absolute value (code review r1).
+        let outside = |v: i64, max: i64| v.unsigned_abs() > max.unsigned_abs();
+        if let Some(p) = points.iter().find(|p| outside(p[0], CURVE_X_MAX_PPM) || outside(p[1], CURVE_Y_MAX_PPM)) {
             return Err(format!("curve {what} has the point ({}, {}) ppm outside x ±2×10⁶, y ±10⁷", p[0], p[1]));
         }
         let curve = Curve { points };

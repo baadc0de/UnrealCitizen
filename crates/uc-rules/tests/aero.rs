@@ -568,6 +568,23 @@ fn curves_and_coefficients_outside_the_contract_are_refused_by_name() {
     refused(segment([0, 1, 2, 3], [0, 0, 0, 10_000_001]), "outside x ±2×10⁶, y ±10⁷");
     refused(vec![[-2_000_001, 0], [0, 0], [10, 0]], "outside x ±2×10⁶, y ±10⁷");
     assert!(with(vec![[-2_000_000, -10_000_000], [0, 0], [2_000_000, 10_000_000]]).is_ok());
+    // The most negative finite f32 saturates to i64::MIN ppm: refused as outside, never wrapped by an absolute value
+    // (code review r1), on x and on y.
+    let raw = |p: [[u32; 2]; 3]| {
+        let mut f = fixture();
+        f.hull = "golem".into();
+        f.ext.as_mut().unwrap().ifcs.atmospheric_flight.aerodynamics.pitch_lift_coefficient = uc_pack::flight::ext::Curve {
+            use_lut: uc_pack::flight::ext::Flag(false),
+            points: List(p.iter().map(|q| [Signed(q[0]), Signed(q[1])]).collect()),
+        };
+        admit(f)
+    };
+    assert_eq!(aero::ppm_of_bits(f32::MIN.to_bits()), i64::MIN);
+    let (lo, zero, ten) = (f32::MIN.to_bits(), bits_for(0), bits_for(10));
+    for p in [[[lo, zero], [zero, zero], [ten, zero]], [[zero, lo], [ten, zero], [bits_for(20), zero]]] {
+        let e = raw(p).unwrap_err();
+        assert!(e.contains("ship golem") && e.contains(PATH) && e.contains("outside x ±2×10⁶, y ±10⁷"), "{e}");
+    }
     // A single triple is admitted: a constant curve.
     assert!(with(constant(400_000)).is_ok());
     // Coefficients: one ppm above 10¹⁰ is refused; the induced-drag factor at zero is refused.

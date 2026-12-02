@@ -69,8 +69,49 @@ fn records(ext: &FlightExt) -> (J, Vec<J>, Table) {
             h => set(&mut thrusters[index(h)], rest, value),
         }
     });
+    for s in &mut surfaces {
+        complete(&flight_inventory::AERO_SURFACE, s);
+    }
+    for t in &mut thrusters {
+        complete(&flight_inventory::THRUSTER, t);
+    }
+    complete(&flight_inventory::IFCS, &mut ifcs);
     set(&mut ifcs, "aeroSurfaces", J::Array(surfaces));
     (ifcs, thrusters, Table(table))
+}
+
+/// Gives a synthetic record what a DataCore record always has: each container's `__type` (the layout its row expands)
+/// and every row the extension does not store (S1 and X), as null.
+fn complete(t: &flight_inventory::RecordType, record: &mut J) {
+    for e in t.entries {
+        let mut cur = &mut *record;
+        let keys: Vec<&str> = e.path.split('.').collect();
+        for k in &keys[..keys.len() - 1] {
+            cur = cur.as_object_mut().unwrap().entry(k.to_string()).or_insert_with(|| json!({}));
+        }
+        let slot = cur.as_object_mut().unwrap().entry(keys[keys.len() - 1].to_string()).or_insert(J::Null);
+        if e.class == Class::Container {
+            if slot.is_null() {
+                *slot = json!({});
+            }
+            slot.as_object_mut().unwrap().insert("__type".into(), json!(e.ty));
+        }
+    }
+}
+
+#[test]
+fn a_polymorphic_member_of_another_type_is_refused_at_extraction() {
+    let (ifcs, mut thrusters, table) = records(&fixture());
+    thrusters[2]["fuelBurnRatePer10KNewtonRN"]["__type"] = json!("SPowerResourceUnit");
+    let e = format!("{:#}", extract(&ifcs, &thrusters, &table).unwrap_err());
+    assert!(
+        e.contains("synthetic: thruster 2: SCItemThrusterParams: fuelBurnRatePer10KNewtonRN holds a SPowerResourceUnit"),
+        "{e}"
+    );
+    let mut other = ifcs.clone();
+    other["fuelUsageParams"]["idleCost"]["__type"] = json!("SPowerResourceUnit");
+    let e = format!("{:#}", extract(&other, &records(&fixture()).1, &table).unwrap_err());
+    assert!(e.contains("IFCSParams: fuelUsageParams.idleCost holds a SPowerResourceUnit"), "{e}");
 }
 
 fn fixture() -> FlightExt {

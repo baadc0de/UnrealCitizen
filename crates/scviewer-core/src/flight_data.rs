@@ -134,17 +134,19 @@ fn empty_array(v: &J, path: &str, ctx: &str) -> Result<()> {
 /// Flight schema 2's extension from the controller's `IFCSParams`, its aero surfaces in schema 1's order and the fitted
 /// thrusters' `SCItemThrusterParams` in schema 1's order. Exposed for the writer's synthetic tests.
 pub fn extension<R: Records>(records: &R, ifcs: &J, thrusters: &[J], ctx: &str) -> Result<FlightExt> {
+    use crate::flight_inventory::{AERO_SURFACE, IFCS, RecordType, THRUSTER, check_instance};
     zero_reference(ifcs, "modifiers", ctx)?;
     zero_reference(ifcs, "modifiersLegacy", ctx)?;
     let controller = IfcsExt::extract(&mut JsonSource::new(records, ifcs.clone(), ctx), "")?;
-    let surfaces = at(ifcs, "aeroSurfaces", ctx)?
+    let surface_records = at(ifcs, "aeroSurfaces", ctx)?
         .as_array()
-        .with_context(|| format!("{ctx}: aeroSurfaces is not a list"))?
+        .with_context(|| format!("{ctx}: aeroSurfaces is not a list"))?;
+    let surfaces = surface_records
         .iter()
         .enumerate()
         .map(|(i, s)| SurfaceExt::extract(&mut JsonSource::new(records, s.clone(), format!("{ctx}: aeroSurfaces[{i}]")), ""))
         .collect::<Result<Vec<_>>>()?;
-    let thrusters = thrusters
+    let thruster_ext = thrusters
         .iter()
         .enumerate()
         .map(|(i, t)| {
@@ -153,7 +155,22 @@ pub fn extension<R: Records>(records: &R, ifcs: &J, thrusters: &[J], ctx: &str) 
             ThrusterExt::extract(&mut JsonSource::new(records, t.clone(), tctx), "")
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(FlightExt { ifcs: controller, surfaces: List(surfaces), thrusters: List(thrusters) })
+    // Every record is the layout its inventory names (WP-F5 §5.2; code review r1): each container, polymorphic members
+    // included, holds the concrete type its row expands, so a member of another type is refused rather than read
+    // through a leaf the two types share; and every row is present.
+    let layouts = |t: &RecordType, record: &J, what: &str| -> Result<()> {
+        let problems = check_instance(t, record);
+        ensure!(problems.is_empty(), "{what}: {}", problems.join("; "));
+        Ok(())
+    };
+    layouts(&IFCS, ifcs, ctx)?;
+    for (i, s) in surface_records.iter().enumerate() {
+        layouts(&AERO_SURFACE, s, &format!("{ctx}: aeroSurfaces[{i}]"))?;
+    }
+    for (i, t) in thrusters.iter().enumerate() {
+        layouts(&THRUSTER, t, &format!("{ctx}: thruster {i}"))?;
+    }
+    Ok(FlightExt { ifcs: controller, surfaces: List(surfaces), thrusters: List(thruster_ext) })
 }
 
 /// The value at a `.`-separated path, or an error naming the ship, the record and the path.
