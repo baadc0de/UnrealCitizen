@@ -9,9 +9,28 @@ fn packed_session_checks_bytes_and_configuration() {
         poses: vec![],
         supports: vec![],
     };
-    let bytes = uc_pack::Bundle::single("synthetic", uc_pack::Body::Environment(pack))
-        .encode()
-        .unwrap();
+    // WP-F8 PR 1: an environment needs its interior section.
+    let bytes = uc_pack::Bundle {
+        sections: vec![
+            uc_pack::Section::new("synthetic", uc_pack::Body::Environment(pack.clone())),
+            uc_pack::Section::new(
+                "synthetic",
+                uc_pack::Body::Interior(uc_pack::Interior::inert(uc_pack::interior::Owner::Environment, 0)),
+            ),
+        ],
+    }
+    .encode()
+    .unwrap();
+    let without = uc_pack::Bundle::single("synthetic", uc_pack::Body::Environment(pack)).encode().unwrap();
+    let mut without_config = UcConfig::toy();
+    without_config.pack_digest = *uc_pack::Bundle::decode(&without).unwrap().1.as_bytes();
+    let mut handle = std::ptr::null_mut();
+    assert_eq!(
+        unsafe { uc_create_with_pack(&without_config, without.as_ptr(), without.len() as u32, &mut handle) },
+        UC_INCOMPATIBLE,
+        "an environment without its interior"
+    );
+    assert!(handle.is_null());
     let mut config = UcConfig::toy();
     let mut handle = std::ptr::null_mut();
     let create = |cfg: &UcConfig, bytes: &[u8], out: &mut *mut UcSession| unsafe {
@@ -39,7 +58,7 @@ fn packed_session_checks_bytes_and_configuration() {
 
 /// WP-F6 §3 (F0's planned test): an older pack, a ship with kind 3 (flight) only, is refused at session creation with
 /// `UC_INCOMPATIBLE` under the ruleset that requires a quantum section of every ship; the same ship with its quantum
-/// section is admitted under its own digest.
+/// section is admitted under its own digest. WP-F8 PR 1: likewise a ship without its `interior` section.
 #[test]
 fn a_ship_without_its_quantum_section_is_incompatible() {
     let empty = uc_pack::Pack { frame: "ship".into(), objects: vec![], apertures: vec![], poses: vec![], supports: vec![] };
@@ -65,5 +84,10 @@ fn a_ship_without_its_quantum_section_is_incompatible() {
     };
     assert_eq!(create(&sections), (UC_INCOMPATIBLE, true));
     sections.push(uc_pack::Section::new("ship", uc_pack::Body::Quantum(quantum)));
+    assert_eq!(create(&sections), (UC_INCOMPATIBLE, true), "no interior section");
+    sections.push(uc_pack::Section::new(
+        "ship",
+        uc_pack::Body::Interior(uc_pack::Interior::inert(uc_pack::interior::Owner::Vehicle, 0)),
+    ));
     assert_eq!(create(&sections), (UC_OK, false));
 }

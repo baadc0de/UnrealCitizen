@@ -183,7 +183,7 @@ pub fn margins() -> Vec<String> {
                 w.destinations[ordinal].arrival_radius_um = arrival_um;
             }
         }
-        let content = std::sync::Arc::new(Content::new(bundle, [0x4d; 32], &Requirements::rules()).expect("admitted at equality"));
+        let content = std::sync::Arc::new(Content::new(uc_rules::interior::with_inert_interiors(bundle), [0x4d; 32], &Requirements::rules()).expect("admitted at equality"));
         let mut w: World = World::new(content, UniverseSeed([5; 32])).unwrap();
         let ship = Incarnation { entity: PersistId(1), generation: 1 };
         let order = |action, destination| Op::Quantum { ship, pilot: 7, epoch: 1, action, destination };
@@ -233,7 +233,7 @@ pub fn terminal_cruise() -> Vec<String> {
             q.normal.calibration_delay_us = 0;
         }
     }
-    let content = std::sync::Arc::new(Content::new(bundle, [0x46; 32], &Requirements::rules()).expect("the flat drive"));
+    let content = std::sync::Arc::new(Content::new(uc_rules::interior::with_inert_interiors(bundle), [0x46; 32], &Requirements::rules()).expect("the flat drive"));
     let mut w: World = World::new(content.clone(), UniverseSeed([5; 32])).unwrap();
     let ship = Incarnation { entity: PersistId(1), generation: 1 };
     let order = |action, destination| Op::Quantum { ship, pilot: 7, epoch: 1, action, destination };

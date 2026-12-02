@@ -39,7 +39,7 @@ fn content(flight: Flight) -> Arc<Content> {
             Section::new("ship", Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
         ],
     };
-    Arc::new(Content::new(bundle, [5; 32], &Requirements::rules()).unwrap())
+    Arc::new(Content::new(uc_rules::interior::with_inert_interiors(bundle), [5; 32], &Requirements::rules()).unwrap())
 }
 
 /// A world and its tick: each `step` applies its commands at the next tick, then advances it.
@@ -743,6 +743,7 @@ fn the_substitute_model_runs_the_same_world_and_is_refused_by_the_other() {
     };
     let none = Requirements {
         ship: vec![],
+        environment: vec![],
         session: vec![],
     };
     let c = Arc::new(Content::new(bare, [1; 32], &none).unwrap());

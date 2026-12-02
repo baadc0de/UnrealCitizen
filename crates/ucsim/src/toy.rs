@@ -13,6 +13,10 @@
 //! and the world toy's world section is written at schema 3. Where kind 3 mirrors kind 6, the fixtures agree (a test
 //! below, before the digests are frozen).
 //!
+//! WP-F8 PR 1: every vehicle and environment section carries its `interior` section
+//! (`uc_rules::interior::with_inert_interiors`: every aperture a `door` with zero clip ticks, empty lists, a bound
+//! environment's grid equal to its world frame's), each after the last section of its id; nothing a case can see changes.
+//!
 //! Review r3 (Astra, P1): the three bundles are checked in as bytes (`crates/ucsim/builtin/*.pack`) and included at
 //! build time, so the bootstrap (`uc_get_api`, exempt from the floating-point mode check) and session creation only copy
 //! and hash fixed data: no `f32` parse runs at call time, where a caller's mode could change the bytes and a cache would
@@ -67,7 +71,7 @@ pub(crate) fn bundle() -> Bundle {
 /// The toy bundle's encoding, generated (test only): the vehicle fixture, then the platform fixture.
 #[cfg(test)]
 fn generate_toy() -> Vec<u8> {
-    bundle().encode().expect("the toy bundle encodes")
+    uc_rules::interior::with_inert_interiors(bundle()).encode().expect("the toy bundle encodes")
 }
 
 /// The encoded toy bundle (`builtin/toy.pack`).
@@ -80,7 +84,7 @@ pub fn encoded() -> &'static [u8] {
 fn generate_world() -> Vec<u8> {
     let world = serde_json::from_str(include_str!("../../uc-pack/fixtures/body.json")).expect("the uc-pack body fixture parses");
     Bundle::merge([bundle(), glider(), Bundle::single("body-route", Body::World(world))])
-        .and_then(|b| b.encode())
+        .and_then(|b| uc_rules::interior::with_inert_interiors(b).encode())
         .expect("the world toy encodes")
 }
 
@@ -140,7 +144,7 @@ fn generate_route() -> Vec<u8> {
         Bundle::single("env/hangar.socpak", Body::Environment(hangar())),
         Bundle::single("route", Body::World(world)),
     ])
-    .and_then(|b| b.encode())
+    .and_then(|b| uc_rules::interior::with_inert_interiors(b).encode())
     .expect("the route bundle encodes")
 }
 
@@ -229,6 +233,52 @@ mod tests {
             }
         }
         assert!(!bless, "blessed: rebuild and run again without UCSIM_BLESS_BUILTIN=1");
+    }
+
+    /// WP-F8 §10 PR 1 ("Fixtures and digests migrate with admission"): each built-in bundle is the bundle before F8
+    /// (`builtin/pre-f8/`, the bytes WP-F6 PR 2 checked in) plus one `interior` section per vehicle and environment
+    /// section, and nothing else: removing the interiors gives the old sections exactly. Every interior is inert (every
+    /// aperture a `door` with zero clip ticks, no playable end, empty lists, no seat), a vehicle's has no grid, and a
+    /// bound environment's grid equals its world frame's.
+    #[test]
+    fn each_built_in_bundle_is_the_old_one_plus_its_interiors() {
+        use uc_pack::interior::{ApertureRow, Owner, role};
+        for (name, now, before) in [
+            ("toy", encoded(), &include_bytes!("../builtin/pre-f8/toy.pack")[..]),
+            ("world", world_encoded(), &include_bytes!("../builtin/pre-f8/world.pack")[..]),
+            ("route", route_encoded(), &include_bytes!("../builtin/pre-f8/route.pack")[..]),
+        ] {
+            let (now, _) = Bundle::decode(now).unwrap();
+            let (before, _) = Bundle::decode(before).unwrap();
+            let kept: Vec<_> = now.sections.iter().filter(|s| s.body.kind() != uc_pack::Kind::Interior).cloned().collect();
+            assert_eq!(kept, before.sections, "{name}: the old sections, in order");
+            let world = now.sections.iter().find_map(|s| match &s.body {
+                Body::World(w) => Some(w),
+                _ => None,
+            });
+            let mut owners = 0;
+            for s in &now.sections {
+                let (owner, pack) = match &s.body {
+                    Body::Vehicle(p) => (Owner::Vehicle, p),
+                    Body::Environment(p) => (Owner::Environment, p),
+                    _ => continue,
+                };
+                owners += 1;
+                let interior = uc_rules::interior::interior_of(&now, &s.id).unwrap_or_else(|| panic!("{name}: {} has its interior", s.id));
+                assert_eq!(interior.owner(), Some(owner));
+                assert_eq!(interior.apertures, vec![ApertureRow::fixed(role::DOOR); pack.apertures.len()], "{name}: {}", s.id);
+                assert!(interior.lifts.is_empty() && interior.sensors.is_empty() && interior.links.is_empty());
+                assert!(interior.ladders.is_empty() && interior.seats.is_empty());
+                let frame_grid = world
+                    .and_then(|w| w.frames.iter().find(|f| f.environment.as_deref() == Some(s.id.as_str())))
+                    .and_then(|f| f.grid.as_ref());
+                assert!(uc_rules::interior::same_grid(frame_grid, interior.grid.as_ref()), "{name}: {}", s.id);
+                if owner == Owner::Vehicle {
+                    assert!(interior.grid.is_none());
+                }
+            }
+            assert_eq!(now.sections.len(), before.sections.len() + owners, "{name}: one interior per owner");
+        }
     }
 
     /// WP-F6 §3 (review r18, finding 1): in every built-in bundle, every ship's kind-3 quantum block equals its kind-6

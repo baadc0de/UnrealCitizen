@@ -89,7 +89,7 @@ fn live_ships_hover_hold_turned_and_the_golem_crosses() {
     }
     sections.push(Section::new("phase1", Body::World(unbound(&w, None))));
     let (bundle, digest) = Bundle::decode(&Bundle { sections }.encode().unwrap()).unwrap();
-    let c = Arc::new(Content::new(bundle, *digest.as_bytes(), &Requirements::rules()).unwrap());
+    let c = Arc::new(Content::new(uc_rules::interior::with_inert_interiors(bundle), *digest.as_bytes(), &Requirements::rules()).unwrap());
     let (hurston, city, xl, gg) = (frame(&w, HURSTON), frame(&w, CITY), frame(&w, XL), frame(&w, GG_HANGAR));
     let r_mm = c.body(hurston).unwrap().terrain_radius_um / 1_000;
     // Above Lorville: the extracted city pivot's position in Hurston's frame (the city frame's translation), pushed
@@ -179,7 +179,7 @@ fn live_the_xl_pad_returns_after_one_rotation() {
     println!("XL pad {}: origin {:?} mm, axes {:?} ppm, quaternion {q:?}", pad.id, pad.initial.origin, pad.initial.axes);
     let bundle = Bundle { sections: vec![env, Section::new("phase1", Body::World(unbound(&w, Some(xl))))] };
     let (bundle, digest) = Bundle::decode(&bundle.encode().unwrap()).unwrap();
-    let none = Requirements { ship: vec![], session: vec![] };
+    let none = Requirements { ship: vec![], environment: vec![], session: vec![] };
     let c = Arc::new(Content::new(bundle, *digest.as_bytes(), &none).unwrap());
     let pos = uc_rules::position::from_mm(pad.initial.origin.map(i64::from));
     let (star_pos, star_q) = acceptance::pad_returns(&c, xl, frame(&w, HURSTON), frame(&w, STAR), pos, q);

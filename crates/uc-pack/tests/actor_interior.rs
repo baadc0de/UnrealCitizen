@@ -262,7 +262,7 @@ fn door(open: u32, close: u32, origin: [i32; 3]) -> ApertureRow {
     }
 }
 fn clip(k: i32) -> LadderClip {
-    LadderClip { displacement_um: [k, -k, 2 * k], rotation: [1 << 30, 0, 0, 0], duration_ticks: 30 + k as u32 }
+    LadderClip { displacement_um: [k, -k, 2 * k], rotation: [0, 0, 0, 1 << 30], duration_ticks: 30 + k as u32 }
 }
 fn end(k: u32) -> LadderEnd {
     LadderEnd {
@@ -281,7 +281,7 @@ fn ladder() -> Ladder {
     Ladder {
         entity: "ladder-1".into(),
         origin_mm: [100, -200, 300],
-        rotation: [1 << 30, 0, 0, 0],
+        rotation: [0, 0, 0, 1 << 30],
         height_um: 7_250_000,
         auto_mountable: true,
         bottom: end(1),
@@ -356,7 +356,7 @@ fn rich() -> Interior {
             deploy_ticks: 90,
             exit_ticks: 45,
             exit_position_um: [1_234_567, -2_345_678, 345_678],
-            exit_rotation: [1 << 30, 0, 0, 0],
+            exit_rotation: [0, 0, 0, 1 << 30],
         }],
         provenance: vec![],
     };
