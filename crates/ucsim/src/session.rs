@@ -86,6 +86,20 @@ impl Shared {
         self.stopped.store(true, SeqCst);
         self.terminal.store(UC_PANIC, SeqCst);
     }
+    /// End the session through F1's terminal path with `code` (WP-F6 §8.1: `UC_INVALID` under the counter exhaustion
+    /// policy): status, stop and destroy remain available; other calls report `UC_POISONED`.
+    pub fn terminate(&self, code: u32) {
+        self.stopped.store(true, SeqCst);
+        self.terminal.store(code, SeqCst);
+    }
+    /// The registrar origin of a bound session (its final tick is `origin + tick`).
+    pub fn origin(&self) -> Option<u64> {
+        self.binding.as_ref().map(|b| b.origin)
+    }
+    /// The counter exhaustion policy's preflight for `n` ticks (WP-F6 §8.1); a refusal makes the session terminal.
+    pub fn preflight(&self, host: &Host, n: u64) -> Result<(), u32> {
+        host.preflight(n, self.origin()).inspect_err(|&code| self.terminate(code))
+    }
     pub fn lock(&self) -> Result<MutexGuard<'_, Host>, u32> {
         match self.host.try_lock() {
             Ok(host) => Ok(host),
@@ -238,11 +252,18 @@ fn scheduler(shared: &Shared) {
             if shared.fail_worker.swap(false, SeqCst) {
                 panic!("injected worker panic")
             }
+            // WP-F6 §8.1: under the host lock and before anything the tick writes, the lateness store included.
+            if shared.preflight(&host, 1).is_err() {
+                return;
+            }
             let now = Instant::now();
             shared
                 .lateness
                 .store(now.duration_since(deadline).as_nanos() as u64, SeqCst);
-            shared.step(&mut host).expect("live tick exhausted");
+            if let Err(code) = shared.step(&mut host) {
+                shared.terminate(code);
+                return;
+            }
             deadline += interval;
             // Published with the tick it follows: a reader holding the host lock sees one timeline.
             shared
@@ -260,7 +281,9 @@ fn scheduler(shared: &Shared) {
             let host = shared.host.lock().unwrap();
             deadline = now + interval;
             let at = shared.since_start(deadline);
-            shared.origin_tick.store(host.tick + 1, SeqCst);
+            // No next tick after the last one (WP-F6 §8.1): the timeline is left as it is.
+            let Some(next) = host.tick.checked_add(1) else { continue };
+            shared.origin_tick.store(next, SeqCst);
             shared.origin_ns.store(at, SeqCst);
             shared.next_deadline.store(at, SeqCst);
             shared.debt_resets.fetch_add(1, SeqCst);

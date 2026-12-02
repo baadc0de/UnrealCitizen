@@ -45,6 +45,60 @@ pub struct World<M: FlightModel = Reference> {
     spin_cache: std::sync::Mutex<Vec<(u64, Arc<Spins>)>>,
     /// How many body-label spin evaluations this world has made (a diagnostic for F5-6).
     spin_evaluations: std::sync::atomic::AtomicU64,
+    /// The incarnations an `index = 0` Abort settled in the executing tick (WP-F6 §6.6), and that tick: never state,
+    /// never in a checkpoint; cleared when the tick ends.
+    settled: (u64, std::collections::BTreeSet<(PersistId, u32)>),
+    /// Spatial work counters (WP-F6 §12 "No spatial work"): diagnostics, never state.
+    counters: Counters,
+}
+
+/// Spatial work and a leg's operations, counted for WP-F6 §12's transit test. Diagnostics only.
+#[derive(Debug, Default)]
+pub struct Counters {
+    /// Stage-2 samples, gravity walks, frame links built, carries (motion and positions-only), containment tests and
+    /// stage-6 crossing evaluations.
+    pub samples: std::sync::atomic::AtomicU64,
+    pub walks: std::sync::atomic::AtomicU64,
+    pub links: std::sync::atomic::AtomicU64,
+    pub carries: std::sync::atomic::AtomicU64,
+    pub contains: std::sync::atomic::AtomicU64,
+    pub crossings: std::sync::atomic::AtomicU64,
+    /// A leg's step operations: closed-form speeds, 256-bit divisions, progress steps.
+    pub speeds: std::sync::atomic::AtomicU64,
+    pub divisions: std::sync::atomic::AtomicU64,
+    pub progress: std::sync::atomic::AtomicU64,
+}
+/// A snapshot of [`Counters`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub samples: u64,
+    pub walks: u64,
+    pub links: u64,
+    pub carries: u64,
+    pub contains: u64,
+    pub crossings: u64,
+    pub speeds: u64,
+    pub divisions: u64,
+    pub progress: u64,
+}
+impl Counters {
+    fn bump(c: &std::sync::atomic::AtomicU64) {
+        c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn snapshot(&self) -> Counts {
+        let r = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
+        Counts {
+            samples: r(&self.samples),
+            walks: r(&self.walks),
+            links: r(&self.links),
+            carries: r(&self.carries),
+            contains: r(&self.contains),
+            crossings: r(&self.crossings),
+            speeds: r(&self.speeds),
+            divisions: r(&self.divisions),
+            progress: r(&self.progress),
+        }
+    }
 }
 
 /// An entity's motion in some frame, during a reframe.
@@ -55,6 +109,15 @@ struct Motion {
     q: Quat,
     /// Body angular velocity, w-units.
     w: [i128; 3],
+}
+
+/// A carried motion's commit, checked (`World::committable`): the narrowed velocity and rates, and the epochs it sets.
+#[derive(Clone, Copy, Debug)]
+struct Committable {
+    vel: [i64; 3],
+    angular: [i64; 3],
+    membership: u64,
+    own_epoch: Option<(u32, u64)>,
 }
 
 /// A position carried down a link once (WP-F5 §2.5): its parent-frame offset from the link's origin and the admitted
@@ -121,6 +184,15 @@ impl Link {
         match *self {
             Link::Static(t) | Link::Rigid { t, .. } | Link::Spin { t, .. } => t,
             Link::Ship { p, .. } => p,
+        }
+    }
+
+    /// The link's orientation in its parent, `None` for a static (identity) link: what [`Link::up`] composes and
+    /// [`Link::down`] composes with its conjugate (WP-F6 §5.2, §7.2: orientation alone, F4 row 9).
+    fn quat(&self) -> Option<Quat> {
+        match *self {
+            Link::Static(_) => None,
+            Link::Rigid { q, .. } | Link::Ship { q, .. } | Link::Spin { q, .. } => Some(q),
         }
     }
 
@@ -336,6 +408,8 @@ impl<M: FlightModel> World<M> {
         Ok(Self {
             spin_cache: Default::default(),
             spin_evaluations: Default::default(),
+            settled: Default::default(),
+            counters: Default::default(),
             exec: Executor::new(rules, seed),
             registry: Registry {
                 mint: 1,
@@ -399,35 +473,96 @@ impl<M: FlightModel> World<M> {
     /// - stages 3–5 per entity in persistent-id order, each with its own sample as its one input;
     /// - stage 6, the rule-generated grid crossings at `q(k)`, in persistent-id order, each reading only its own state
     ///   and the content frames.
-    pub fn advance(&mut self, tick: Tick) {
+    ///
+    /// WP-F6 §7.3: a ship in Transit skips stages 2, 3 and 5 and F5's crossings; its leg's tick (stage 4q) replaces
+    /// stage 4, and on the leg's last tick its arrival or drop-out replaces stage 6. Stage 3q (spool, calibration,
+    /// cooldown) runs for every other ship after stage 2, in persistent-id order, from the stage-1 snapshot. A ship
+    /// settled in stage 1 (an `index = 0` Abort) skips stages 2–6. Returns the quantum events of stages 3q and 6, in
+    /// emission order.
+    pub fn advance(&mut self, tick: Tick) -> Vec<crate::quantum::Event> {
         let ids: Vec<PersistId> = self.exec.states().keys().copied().collect();
         let before = self.spins(tick.0.saturating_sub(1));
+        if self.settled.0 != tick.0 {
+            self.settled = (tick.0, Default::default());
+        }
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Column {
+            Ordinary,
+            Transit,
+            Settled,
+        }
+        let columns: Vec<Column> = ids
+            .iter()
+            .map(|id| {
+                let e = &self.exec.states()[id];
+                if self.settled.1.contains(&(*id, e.generation)) {
+                    Column::Settled
+                } else if e.ship.as_ref().is_some_and(|s| s.quantum.in_transit()) {
+                    Column::Transit
+                } else {
+                    Column::Ordinary
+                }
+            })
+            .collect();
         let samples: Vec<(Environment, bool)> = ids
             .iter()
-            .map(|id| self.sample(&self.exec.states()[id], &before))
+            .zip(&columns)
+            .map(|(id, c)| match c {
+                Column::Ordinary => self.sample(&self.exec.states()[id], &before),
+                _ => (Environment::default(), true),
+            })
             .collect();
-        let content = &*self.content;
-        for (id, (env, _)) in ids.iter().zip(&samples) {
-            self.exec
-                .step_entity(*id, tick, &[*env], content)
-                .expect("a listed entity steps");
-        }
-        let after = self.spins(tick.0);
-        for (id, (_, skip)) in ids.iter().zip(&samples) {
-            if !skip {
-                self.crossings(*id, &after);
+        let mut events = Vec::new();
+        for (id, c) in ids.iter().zip(&columns) {
+            if *c == Column::Ordinary && self.exec.states()[id].ship.is_some() {
+                self.stage_3q(*id, tick.0, &before, &mut events);
             }
         }
+        for ((id, (env, _)), c) in ids.iter().zip(&samples).zip(&columns) {
+            match c {
+                Column::Ordinary => {
+                    let content = &*self.content;
+                    self.exec.step_entity(*id, tick, &[*env], content).expect("a listed entity steps");
+                }
+                Column::Transit => self.stage_4q(*id),
+                Column::Settled => {}
+            }
+        }
+        let after = self.spins(tick.0);
+        for ((id, (_, skip)), c) in ids.iter().zip(&samples).zip(&columns) {
+            match c {
+                Column::Ordinary if !skip => self.crossings(*id, &after),
+                Column::Transit => self.stage_6q(*id, tick.0, &after, &mut events),
+                _ => {}
+            }
+        }
+        self.settled.1.clear();
+        events
+    }
+
+    /// The spatial work counters (WP-F6 §12): diagnostics.
+    pub fn counters(&self) -> Counts {
+        self.counters.snapshot()
     }
 
     /// Stage 1 of `tick`: one command, applied completely. A reframe reads the state labelled `tick − 1`.
     pub fn apply(&mut self, op: &Op, tick: Tick) -> Outcome {
+        if self.settled.0 != tick.0 {
+            self.settled = (tick.0, Default::default());
+        }
         match *op {
             Op::Create(c) => self.create(c),
             Op::Destroy(f) => self.destroy(f),
-            Op::Reframe(f, frame) => self.reframe(f, frame, &self.spins(tick.0.saturating_sub(1))),
+            Op::Reframe(f, frame) => match self.fence(&f) {
+                Ok(e) if self.immovable(f.entity, e) => Outcome::of(Code::Denied, f.entity, e.generation),
+                _ => self.reframe(f, frame, &self.spins(tick.0.saturating_sub(1))),
+            },
+            Op::Quantum { ship, pilot, epoch, action, destination } => {
+                self.quantum_order(ship, pilot, epoch, action, destination, tick.0)
+            }
             Op::Thrust(f, dv) => match self.fence(&f) {
                 Err(o) => o,
+                Ok(e) if self.immovable(f.entity, e) => Outcome::of(Code::Denied, f.entity, e.generation),
                 Ok(e) => {
                     let generation = e.generation;
                     self.exec.update(f.entity, |e| {
@@ -661,6 +796,7 @@ impl<M: FlightModel> World<M> {
 
     /// A frame's transform in its parent, for the state the spins were computed for.
     fn link(&self, frame: u32, spins: &Spins) -> Option<Link> {
+        Counters::bump(&self.counters.links);
         Some(match self.registry.frames.get(&frame)?.kind {
             FrameKind::Root => Link::Static([0; 3]),
             FrameKind::Content { translation, .. } if spins.frames.contains_key(&frame) => {
@@ -701,6 +837,7 @@ impl<M: FlightModel> World<M> {
     /// 6. a frame without a grid: continue;
     /// 7. past the system root: **Zero**.
     fn walk(&self, frame: u32, pos: Exact, spins: &Spins) -> Walk {
+        Counters::bump(&self.counters.walks);
         let out = |climbed| Walk { source: GravitySource::OutOfRange, climbed, at: [0; 3] };
         if !position::in_range(pos) || !self.registry.frames.contains_key(&frame) {
             return out(vec![]);
@@ -758,6 +895,10 @@ impl<M: FlightModel> World<M> {
     /// model, and what F7's rules and the bots ask. During tick `k`'s stages 2–5 the state is labelled `k − 1`.
     pub fn environment(&self, entity: PersistId, tick: u64) -> Option<Environment> {
         let e = self.exec.states().get(&entity)?;
+        // WP-F6 §7.3: a ship in Transit has no environment: the vacuum, computed from nothing.
+        if e.ship.as_ref().is_some_and(|s| s.quantum.in_transit()) {
+            return Some(Environment::default());
+        }
         Some(self.sample(e, &self.queried_spins(tick)).0)
     }
 
@@ -770,6 +911,7 @@ impl<M: FlightModel> World<M> {
     ///   links); a refused carry or a wind beyond `i64` is the atmospheric vacuum, gravity kept. The density is the
     ///   body's law at the position in the body frame (§4.2 steps 3–5), computed before the air's velocity (step 6).
     fn sample(&self, e: &Entity, spins: &Spins) -> (Environment, bool) {
+        Counters::bump(&self.counters.samples);
         let walk = self.walk(e.frame, e.pos, spins);
         let vector = match walk.source {
             GravitySource::OutOfRange => return (Environment::default(), true),
@@ -835,6 +977,7 @@ impl<M: FlightModel> World<M> {
     /// Each step is one ordinary reframe at `q(k)`, committed on its own; the first refused step ends the loop. Each
     /// phase is bounded by the frame depth on its own.
     fn crossings(&mut self, id: PersistId, spins: &Spins) {
+        Counters::bump(&self.counters.crossings);
         for _ in 0..=limits::DEPTH {
             let e = self.exec.states()[&id].clone();
             let Some(rule) = self.content.body(e.frame) else { break };
@@ -853,6 +996,7 @@ impl<M: FlightModel> World<M> {
                 let rule = self.content.body(b).expect("a child body");
                 let link = self.link(b, spins)?;
                 let c = link.down_candidate(e.pos)?;
+                Counters::bump(&self.counters.contains);
                 contains(Extent::Sphere(rule.grid_radius()), c.pos).then_some((b, link, c))
             });
             let Some((into, link, c)) = into else { break };
@@ -864,6 +1008,7 @@ impl<M: FlightModel> World<M> {
 
     /// An entity's motion carried from frame `from` to frame `to`, link by link through their common ancestor.
     fn carry(&self, m: Motion, from: u32, to: u32, spins: &Spins) -> Option<Motion> {
+        Counters::bump(&self.counters.carries);
         let up = self.chain(from)?;
         let down = self.chain(to)?;
         // The common ancestor: the first frame of `to`'s chain (or the root) that is on `from`'s.
@@ -982,6 +1127,7 @@ impl<M: FlightModel> World<M> {
                 demand: None,
                 actuation: Default::default(),
                 model,
+                quantum: Default::default(),
             }
         });
         self.exec.insert(
@@ -1098,28 +1244,37 @@ impl<M: FlightModel> World<M> {
     /// Commit a carried motion to `to`, or refuse it untouched: the admitted range, the angular bound, the velocity
     /// width, an exhausted membership or own-frame epoch.
     fn commit(&mut self, id: PersistId, e: &Entity, to: u32, m: Motion) -> bool {
+        match self.committable(e, m) {
+            Some(c) => {
+                self.apply_commit(id, to, m, c);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Every check of [`World::commit`] without committing (WP-F6 §7.1: refusal 14 computes the departure reframe
+    /// first): the admitted range, the angular bound, the velocity width, an exhausted membership or own-frame epoch.
+    fn committable(&self, e: &Entity, m: Motion) -> Option<Committable> {
         let max = i128::from(flight::ANGULAR_MAX);
         if !position::in_range(m.pos) || m.w.iter().any(|w| w.abs() > max) {
-            return false;
+            return None;
         }
         let mut vel = [0i64; 3];
         for (out, &v) in vel.iter_mut().zip(&m.vel) {
-            match i64::try_from(v) {
-                Ok(v) => *out = v,
-                Err(_) => return false,
-            }
+            *out = i64::try_from(v).ok()?;
         }
         let angular = m.w.map(|w| w as i64);
-        let Some(membership) = e.membership.checked_add(1) else {
-            return false;
-        };
+        let membership = e.membership.checked_add(1)?;
         let own_epoch = match &e.ship {
-            Some(ship) => match self.registry.frames[&ship.frame].epoch.checked_add(1) {
-                Some(epoch) => Some((ship.frame, epoch)),
-                None => return false,
-            },
+            Some(ship) => Some((ship.frame, self.registry.frames[&ship.frame].epoch.checked_add(1)?)),
             None => None,
         };
+        Some(Committable { vel, angular, membership, own_epoch })
+    }
+
+    fn apply_commit(&mut self, id: PersistId, to: u32, m: Motion, c: Committable) {
+        let Committable { vel, angular, membership, own_epoch } = c;
         if let Some((own, epoch)) = own_epoch {
             let frame = self.registry.frames.get_mut(&own).expect("a ship's frame exists");
             frame.parent = to;
@@ -1133,7 +1288,6 @@ impl<M: FlightModel> World<M> {
             e.orientation = m.q;
             e.angular = angular;
         });
-        true
     }
 
     fn seat(&mut self, claimant: Fence, ship: PersistId, ship_generation: u64, claim: bool) -> Outcome {
@@ -1169,8 +1323,9 @@ impl<M: FlightModel> World<M> {
     }
 
     /// Install a decoded registry after validating it against the content, the model and the limits (WP-F1 §3
-    /// checkpoint, WP-F4 §2).
-    pub fn restore(content: Arc<Content>, seed: UniverseSeed, bytes: &[u8]) -> Result<Self, CodecError> {
+    /// checkpoint, WP-F4 §2), as the state at the end of tick `tick` (`K`, the checkpoint's tick): WP-F6 §8.2's quantum
+    /// checks and §15's F4 amendments read it.
+    pub fn restore(content: Arc<Content>, seed: UniverseSeed, bytes: &[u8], tick: u64) -> Result<Self, CodecError> {
         let decoded = encoding::decode(bytes)?;
         let fresh = World::<M>::new(content.clone(), seed).map_err(|_| CodecError("content refused by the rules"))?;
         let (registry, entities) = (decoded.registry, decoded.entities);
@@ -1195,6 +1350,8 @@ impl<M: FlightModel> World<M> {
             content,
             spin_cache: Default::default(),
             spin_evaluations: Default::default(),
+            settled: Default::default(),
+            counters: Default::default(),
         };
         for (&id, frame) in &world.registry.frames {
             // Root and content frames are exactly the content's; nothing else may claim those kinds.
@@ -1258,6 +1415,24 @@ impl<M: FlightModel> World<M> {
             {
                 return bad("entity");
             }
+            // WP-F6 §15's amendments to F4's restore checks: every live ship's membership and own-frame epochs are
+            // equal; a pilot epoch of 0 has no holder; a present latch's remaining hold is at most F4's limit, its pilot
+            // non-zero and its epoch in `1 ..= ship.pilot.epoch`.
+            if let Some(p) = &e.ship {
+                if world.registry.frames[&p.frame].epoch != e.membership {
+                    return bad("a ship's membership and frame epochs differ");
+                }
+                if p.pilot.epoch == 0 && p.pilot.holder != 0 {
+                    return bad("a pilot holder at epoch 0");
+                }
+                if let Some(l) = p.demand
+                    && (l.expires.saturating_sub(tick) > u64::from(HOLD_MAX)
+                        || l.pilot == 0
+                        || !(1..=p.pilot.epoch).contains(&l.epoch))
+                {
+                    return bad("a latched demand's hold or authority");
+                }
+            }
         }
         for (id, e) in entities {
             world.exec.insert(id, e);
@@ -1265,6 +1440,12 @@ impl<M: FlightModel> World<M> {
         // The encoding is canonical: what was restored encodes to the same bytes.
         if world.encode() != bytes {
             return bad("registry encoding is not canonical");
+        }
+        // WP-F6 §8.2: every ship's quantum state, well-formed and closed under stepping.
+        for (id, e) in world.exec.states() {
+            if e.ship.is_some() {
+                world.validate_quantum(*id, e, tick).map_err(CodecError)?;
+            }
         }
         Ok(world)
     }
@@ -1278,6 +1459,11 @@ impl uc_core::ruleset::CoreCodec for Never {
         Err(CodecError("no per-entity inputs or events"))
     }
 }
+
+/// The quantum drive's stages (WP-F6): orders and departure (stage 1), spool, calibration and cooldown (3q), the leg's
+/// tick (4q), arrival and drop-out (6), and restore's quantum checks.
+#[path = "world_quantum.rs"]
+mod quantum_rules;
 
 #[cfg(test)]
 #[path = "world_frames_tests.rs"]

@@ -85,7 +85,7 @@ pub fn witness() -> String {
     for (i, um) in air.iter().enumerate() {
         d.entities.get_mut(&PersistId(20 + i as u64)).expect("created").pos = [0, 0, s(*um)];
     }
-    let w = World::<uc_rules::Reference>::restore(content, w.seed(), &uc_rules::encoding::encode(&d.registry, d.entities.iter()))
+    let w = World::<uc_rules::Reference>::restore(content, w.seed(), &uc_rules::encoding::encode(&d.registry, d.entities.iter()), 0)
         .expect("restored");
     let mut vacuum = 0;
     for id in [1, 2, 3, 11] {

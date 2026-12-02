@@ -4,6 +4,9 @@
 //! applies the registrar's pilot transitions itself as system commands: in the one admission-ordered queue (so stage 1
 //! keeps log order against caller commands), outside the caller capacity (so a full caller queue never starves a
 //! revocation), one per ship, with no lane and no receipt.
+//! WP-F6: `UC_QUANTUM` orders, the quantum events after the tick's command events, the `UcQuantum` array, tagged refusal
+//! receipts, and the counter exhaustion policy (`Host::preflight`): a call that could exhaust a counter is refused before
+//! any mutation.
 use crate::records::*;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -26,6 +29,7 @@ pub(crate) struct Publication {
     pub tombstones: Vec<UcTombstone>,
     pub motions: Vec<UcMotion>,
     pub actuations: Vec<UcActuation>,
+    pub quantums: Vec<UcQuantum>,
 }
 impl Publication {
     pub fn byte_len(&self) -> u32 {
@@ -36,7 +40,8 @@ impl Publication {
             + self.events.len() * size_of::<UcEvent>()
             + self.tombstones.len() * size_of::<UcTombstone>()
             + self.motions.len() * size_of::<UcMotion>()
-            + self.actuations.len() * size_of::<UcActuation>()) as u32
+            + self.actuations.len() * size_of::<UcActuation>()
+            + self.quantums.len() * size_of::<UcQuantum>()) as u32
     }
 }
 
@@ -83,6 +88,7 @@ fn payload_ok(c: &UcCommand) -> bool {
         UC_DESTROY => zero_from(0),
         UC_REFRAME => w[0] >> 32 == 0 && zero_from(1),
         UC_CLAIM | UC_RELEASE => w[0] != 0 && zero_from(2),
+        UC_QUANTUM => quantum(c).is_some(),
         _ => false,
     }
 }
@@ -106,6 +112,18 @@ fn demand(c: &UcCommand) -> Option<(u64, u64, Demand, u32)> {
         && hi(w[7]) == 0
         && w[8..].iter().all(|&x| x == 0);
     ok.then_some((w[0], w[1], d, hold))
+}
+
+/// A quantum order's values, when they are well formed (WP-F6 §4.2): a non-zero pilot, an action 1 to 6, a destination
+/// only with Target, and every other byte zero.
+fn quantum(c: &UcCommand) -> Option<(u64, u64, uc_rules::quantum::Action, u32)> {
+    let w = c.payload.words();
+    let (action, destination) = (w[2] as u32, (w[2] >> 32) as u32);
+    let action = uc_rules::quantum::Action::from_code(action)?;
+    let ok = w[0] != 0
+        && (destination == 0 || action == uc_rules::quantum::Action::Target)
+        && w[3..].iter().all(|&x| x == 0);
+    ok.then_some((w[0], w[1], action, destination))
 }
 
 /// The command as the rules see it. Only called on admitted commands.
@@ -153,6 +171,10 @@ pub(crate) fn op(c: &UcCommand) -> Op {
                 hold,
             }
         }
+        UC_QUANTUM => {
+            let (pilot, epoch, action, destination) = quantum(c).expect("admitted orders are well formed");
+            Op::Quantum { ship, pilot, epoch, action, destination }
+        }
         UC_DESTROY => Op::Destroy(fence),
         UC_REFRAME => Op::Reframe(fence, w[0] as u32),
         UC_CLAIM => Op::Claim {
@@ -193,7 +215,7 @@ impl<M: FlightModel> Host<M> {
     }
     pub fn with_world(config: UcConfig, world: World<M>, epoch: u64) -> Self {
         let mut host = Self::unpublished(config, world, epoch);
-        host.publish(0, vec![], vec![], vec![]);
+        host.publish(0, vec![], vec![], vec![]).expect("a fresh host publishes");
         host
     }
     /// A host at tick 0 with no publication yet: a restore sets its state, then publishes once at the restored tick
@@ -278,7 +300,9 @@ impl<M: FlightModel> Host<M> {
         }
         let mut c = UcCommand::new(UC_PILOT, entity);
         c.header.generation = generation;
-        c.header.target_tick = self.tick + 1;
+        // At the last tick there is no next one (WP-F6 §8.1, the counter exhaustion policy): nothing is queued.
+        let Some(next) = self.tick.checked_add(1) else { return };
+        c.header.target_tick = next;
         // A field assignment keeps the zeroed tail `UcCommand::new` wrote: every payload word stays initialised.
         c.payload.pilot = UcPilot {
             actor,
@@ -286,6 +310,18 @@ impl<M: FlightModel> Host<M> {
         };
         self.pending.push(c);
         self.system += 1;
+    }
+    /// The counter exhaustion policy (WP-F6 §8.1): whether a call that advances the session by `n` ticks can complete
+    /// without exhausting the tick, the event watermark (at `UC_EVENTS_PER_TICK_MAX` a tick), the publication serial (one
+    /// kept in reserve for `uc_stop`'s cancellation) or a bound session's registrar final tick `origin + tick`; checked in
+    /// `u128` for the whole call, before any mutation. A refusal is `UC_INVALID`; the caller makes the session terminal.
+    pub fn preflight(&self, n: u64, origin: Option<u64>) -> Result<(), u32> {
+        let (n, max) = (u128::from(n), u128::from(u64::MAX));
+        let ok = u128::from(self.tick) + n <= max
+            && u128::from(self.watermark) + n * u128::from(UC_EVENTS_PER_TICK_MAX) <= max
+            && u128::from(self.cursor.serial) + n < max
+            && origin.is_none_or(|o| u128::from(o) + u128::from(self.tick) + n <= max);
+        if ok { Ok(()) } else { Err(UC_INVALID) }
     }
     pub fn step(&mut self, now: u64) -> Result<(), u32> {
         let tick = self.tick.checked_add(1).ok_or(UC_INVALID)?;
@@ -297,6 +333,8 @@ impl<M: FlightModel> Host<M> {
         let mut receipts = Vec::new();
         let mut events = Vec::new();
         let mut tombstones = Vec::new();
+        // WP-F6 §8.1: the quantum events follow the tick's command events, in emission order.
+        let mut quantum = Vec::new();
         // Stage 1: every command in admission (log) order, against the state the previous one left. A system command (a
         // registrar pilot transition) emits its event but has no lane and no receipt.
         for command in due {
@@ -331,6 +369,7 @@ impl<M: FlightModel> Host<M> {
                 request_id: h.request_id,
                 ..Default::default()
             });
+            quantum.extend(outcome.events.iter());
             if let Some((id, generation)) = outcome.destroyed {
                 tombstones.push(UcTombstone {
                     entity: id.0,
@@ -341,10 +380,20 @@ impl<M: FlightModel> Host<M> {
             }
         }
         // Stages 2–6.
-        self.world.advance(Tick(tick));
+        quantum.extend(self.world.advance(Tick(tick)));
+        for q in quantum {
+            events.push(UcEvent {
+                code: q.code as u32,
+                seq: events.len() as u32,
+                entity: q.entity.0,
+                generation: u64::from(q.generation),
+                authority_epoch: 1,
+                tick,
+                ..Default::default()
+            });
+        }
         self.tick = tick;
-        self.publish(now, receipts, events, tombstones);
-        Ok(())
+        self.publish(now, receipts, events, tombstones)
     }
     /// A terminal receipt, also kept as its lane's latest.
     fn receipt(&mut self, lane: u64, request_id: u64, tick: u64, code: u32, generation: u64, result: u64) -> UcReceipt {
@@ -373,7 +422,8 @@ impl<M: FlightModel> Host<M> {
             .collect();
         // Dropped system commands need no receipt: publish only when a caller's command was cancelled.
         if !receipts.is_empty() {
-            self.publish(now, receipts, vec![], vec![]);
+            // One publication is kept in reserve for this one (the counter exhaustion policy): it cannot fail.
+            let _ = self.publish(now, receipts, vec![], vec![]);
         }
     }
     pub fn reset_history(&mut self, previous: UcCursor, now: u64) -> Result<(), u32> {
@@ -383,25 +433,21 @@ impl<M: FlightModel> Host<M> {
             ..Default::default()
         };
         self.history.clear();
-        self.publish(now, vec![], vec![], vec![]);
-        Ok(())
+        self.publish(now, vec![], vec![], vec![])
     }
+    /// Publish the state at `self.tick`. The serial and the watermark are checked (WP-F6 §8.1): the counter exhaustion
+    /// policy's preflight makes a failure unreachable from a step; a failure changes nothing.
     fn publish(
         &mut self,
         now: u64,
         receipts: Vec<UcReceipt>,
         events: Vec<UcEvent>,
         tombstones: Vec<UcTombstone>,
-    ) {
-        self.cursor.serial = self
-            .cursor
-            .serial
-            .checked_add(1)
-            .expect("publication serial exhausted");
-        self.watermark = self
-            .watermark
-            .checked_add(events.len() as u64)
-            .expect("event watermark exhausted");
+    ) -> Result<(), u32> {
+        let serial = self.cursor.serial.checked_add(1).ok_or(UC_INVALID)?;
+        let watermark = self.watermark.checked_add(events.len() as u64).ok_or(UC_INVALID)?;
+        self.cursor.serial = serial;
+        self.watermark = watermark;
         let world = &self.world;
         // The published label is the simulation's current one: pinned once, so the frames below share one evaluation
         // per spinning body and the next step reuses it (WP-F5 row F5-6; code review r5).
@@ -493,6 +539,32 @@ impl<M: FlightModel> Host<M> {
                 })
             })
             .collect();
+        let quantums: Vec<UcQuantum> = world
+            .entities()
+            .iter()
+            .filter_map(|(id, e)| {
+                let v = world.quantum_view(e)?;
+                Some(UcQuantum {
+                    entity: id.0,
+                    generation: u64::from(e.generation),
+                    state: v.state,
+                    phase: v.phase,
+                    destination: v.destination,
+                    flags: v.flags,
+                    spool: v.spool,
+                    spool_ticks: v.spool_ticks,
+                    calibration_ppm: v.calibration_ppm,
+                    route_frame: v.route_frame,
+                    departure_tick: v.departure_tick,
+                    arrival_tick: v.arrival_tick,
+                    cooldown_end: v.cooldown_end,
+                    travelled_mm: v.travelled_mm,
+                    length_mm: v.length_mm,
+                    speed_mm_s: v.speed_mm_s,
+                    ..Default::default()
+                })
+            })
+            .collect();
         let header = UcPublication {
             tick: self.tick,
             published_ns: now,
@@ -505,6 +577,7 @@ impl<M: FlightModel> Host<M> {
             tombstone_count: tombstones.len() as u32,
             motion_count: motions.len() as u32,
             actuation_count: actuations.len() as u32,
+            quantum_count: quantums.len() as u32,
             state_hash: world.state_hash(),
             ..Default::default()
         };
@@ -520,7 +593,9 @@ impl<M: FlightModel> Host<M> {
             tombstones,
             motions,
             actuations,
+            quantums,
         }));
+        Ok(())
     }
 }
 
@@ -533,7 +608,7 @@ pub(crate) fn trusted_ok(c: &UcCommand, config: &UcConfig) -> bool {
     }
     match c.header.kind {
         UC_PILOT | UC_CLAIM | UC_RELEASE => false,
-        UC_DEMAND => c.payload.words()[0] == config.actor,
+        UC_DEMAND | UC_QUANTUM => c.payload.words()[0] == config.actor,
         _ => true,
     }
 }
@@ -554,7 +629,7 @@ pub(crate) fn admission_code(
         || h.authority_epoch != 1
         || !payload_ok(command)
         || (create && (h.generation != 0 || h.frame != 0 || h.frame_epoch != 0))
-        || (matches!(h.kind, UC_PILOT | UC_DEMAND) && (h.frame != 0 || h.frame_epoch != 0))
+        || (matches!(h.kind, UC_PILOT | UC_DEMAND | UC_QUANTUM) && (h.frame != 0 || h.frame_epoch != 0))
         || (!create && h.entity == 0)
     {
         return UC_BAD_COMMAND;

@@ -16,6 +16,7 @@ struct Read {
     tombstones: Vec<UcTombstone>,
     motions: Vec<UcMotion>,
     actuations: Vec<UcActuation>,
+    quantums: Vec<UcQuantum>,
 }
 
 impl Session {
@@ -50,6 +51,7 @@ impl Session {
             tombstones: vec![UcTombstone::default(); h.tombstone_count as usize],
             motions: vec![UcMotion::default(); h.motion_count as usize],
             actuations: vec![UcActuation::default(); h.actuation_count as usize],
+            quantums: vec![UcQuantum::default(); h.quantum_count as usize],
             ..Default::default()
         };
         if rc == UC_OK || rc == UC_RESYNC {
@@ -74,6 +76,8 @@ impl Session {
         b.motion_capacity = r.motions.len() as u32;
         b.actuations = r.actuations.as_mut_ptr();
         b.actuation_capacity = r.actuations.len() as u32;
+        b.quantums = r.quantums.as_mut_ptr();
+        b.quantum_capacity = r.quantums.len() as u32;
         let mut h = UcPublication::default();
         r.rc = unsafe { uc_read(self.0, &cursor, &b, &mut h) };
         assert!(matches!(r.rc, UC_OK | UC_RESYNC), "{}", r.rc);
@@ -699,6 +703,7 @@ fn mismatched_coverage_misaligned_strides_and_dirty_tails_are_refused() {
     let mut tombs = vec![UcTombstone::default(); 8];
     let mut motions = vec![UcMotion::default(); 8];
     let mut actuations = vec![UcActuation::default(); 8];
+    let mut quantums = vec![UcQuantum::default(); 8];
     b.frames = frames.as_mut_ptr();
     b.receipts = receipts.as_mut_ptr();
     b.events = events.as_mut_ptr();
@@ -707,10 +712,15 @@ fn mismatched_coverage_misaligned_strides_and_dirty_tails_are_refused() {
     b.motion_capacity = 8;
     b.actuations = actuations.as_mut_ptr();
     b.actuation_capacity = 8;
-    // v3.1 buffers with a v3.2 publication: mixed coverage.
+    b.quantums = quantums.as_mut_ptr();
+    b.quantum_capacity = 8;
+    // v3.1 buffers with a v3.3 publication: mixed coverage; and v3.2 buffers with it (WP-F6 §8.1: the quantum array).
     let mut b31 = b;
     b31.size = UC_BUFFERS_SIZE_V3_1;
     assert_eq!(read(&b31, &mut h), UC_INVALID);
+    let mut b32 = b;
+    b32.size = UC_BUFFERS_SIZE_V3_2;
+    assert_eq!(read(&b32, &mut h), UC_INVALID);
     b.entities = entities.as_mut_ptr().cast();
     b.entity_capacity = 4;
     b.entity_stride = 193;
@@ -728,7 +738,7 @@ fn mismatched_coverage_misaligned_strides_and_dirty_tails_are_refused() {
     assert_eq!(read((&raw const larger).cast(), &mut h), UC_OK);
     larger.tail[1] = 1;
     assert_eq!(read((&raw const larger).cast(), &mut h), UC_INVALID);
-    // A publication larger than the library knows: the v3.2 prefix is written, the rest zeroed.
+    // A publication larger than the library knows: the v3.3 prefix is written, the rest zeroed.
     #[repr(C)]
     struct BigOut {
         h: UcPublication,
@@ -741,7 +751,7 @@ fn mismatched_coverage_misaligned_strides_and_dirty_tails_are_refused() {
     big.h.size = size_of::<BigOut>() as u32;
     larger.tail[1] = 0;
     assert_eq!(read((&raw const larger).cast(), (&raw mut big).cast()), UC_OK);
-    assert_eq!((big.h.size, big.tail), (UC_PUBLICATION_SIZE_V3_2, [0, 0]));
+    assert_eq!((big.h.size, big.tail), (UC_PUBLICATION_SIZE_V3_3, [0, 0]));
 }
 
 #[test]

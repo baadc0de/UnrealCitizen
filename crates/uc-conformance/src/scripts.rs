@@ -514,11 +514,14 @@ impl Session {
         let mut tombstones = vec![UcTombstone::default(); h.tombstone_count as usize];
         let mut motions = vec![UcMotion::default(); h.motion_count as usize];
         let mut actuations = vec![UcActuation::default(); h.actuation_count as usize];
+        let mut quantums = vec![UcQuantum::default(); h.quantum_count as usize];
         let mut b = UcBuffers::empty();
         b.motions = motions.as_mut_ptr();
         b.motion_capacity = motions.len() as u32;
         b.actuations = actuations.as_mut_ptr();
         b.actuation_capacity = actuations.len() as u32;
+        b.quantums = quantums.as_mut_ptr();
+        b.quantum_capacity = quantums.len() as u32;
         b.entities = entities.as_mut_ptr();
         b.entity_capacity = entities.len() as u32;
         b.frames = frames.as_mut_ptr();

@@ -246,7 +246,7 @@ fn a_crossing_composes_with_the_published_orientation() {
     let norm = |p: Exact, q: Exact| (0..3).map(|i| ((p[i] - q[i]) as f64).powi(2)).sum::<f64>().sqrt();
     let line = |t: u64| -> Exact { std::array::from_fn(|i| p0[i] + i128::from(v[i]) * i128::from(t - 1)) };
     // At k − 1 the entity is in the star frame: the inertial pose exactly (no gravity there, no rotation).
-    let before = World::<Reference>::restore(c.clone(), s.w.seed(), &encodings[k as usize - 2]).unwrap();
+    let before = World::<Reference>::restore(c.clone(), s.w.seed(), &encodings[k as usize - 2], k - 1).unwrap();
     let e = &before.entities()[&PersistId(1)];
     assert_eq!(e.frame, STAR);
     assert_eq!(compose(e, k - 1), (line(k - 1), q0), "k − 1");
@@ -282,7 +282,7 @@ fn a_crossing_composes_with_the_published_orientation() {
     }
     for b in [k - 1, k, k + 1] {
         let mut r = Sim::<Reference>::on(c.clone());
-        r.w = World::restore(c.clone(), r.w.seed(), &encodings[b as usize - 1]).unwrap();
+        r.w = World::restore(c.clone(), r.w.seed(), &encodings[b as usize - 1], b).unwrap();
         r.tick = b;
         while r.tick < s.tick {
             r.step(&[]);

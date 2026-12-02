@@ -9,13 +9,149 @@
 //!   cosines `round_half_away(10⁶ cos(θ · π ÷ 180))` in binary64 with `libm::cos`, in that operation order.
 //! - **Destinations** ([`destinations`]): the radii and the grid margin of every body ancestor, on the world section's
 //!   content frames; `bundle_frames` runs it, so every bundle check refuses what session creation refuses.
+//!
+//! PR 2 adds the state machine, the leg and the arrival (§4–§8): the canonical [`state::QuantumState`] of each ship,
+//! the plan ([`plan`]), the route's exact geometry ([`geometry`]), the per-asset integers the rules derive once at
+//! session creation (rows F6-10, F6-11), the event and refusal codes. The world drives them (`world_quantum.rs`): stage
+//! 1's orders and departure, stage 3q's spool, calibration and cooldown, stage 4q's progress and stage 6's arrival.
 use crate::{
     content::ContentFrame,
     environment::EXIT_MARGIN_UM,
-    flight::{aero::ppm_of_bits, num::div_half_away},
+    flight::{aero::ppm_of_bits, num::{U256, div_half_away}},
     position::{Exact, PER_UM},
 };
 use uc_pack::quantum::{Profile as PackProfile, Quantum};
+
+pub mod geometry;
+pub mod plan;
+pub mod state;
+pub use state::{Leg, Phase, QuantumState, Sample};
+
+/// The quantum events (§8.1), `UcEvent` codes from 64.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Code {
+    Spooled = 64,
+    Calibrated = 65,
+    CalibrationLost = 66,
+    Departed = 67,
+    Arrived = 68,
+    Aborted = 69,
+    Dropped = 70,
+    Ready = 71,
+}
+/// One quantum event, in emission order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub entity: uc_protocol::PersistId,
+    pub generation: u32,
+    pub code: Code,
+}
+
+/// A command's quantum events (§8.1: an order emits at most two), in emission order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Events([Option<Event>; 2]);
+impl Events {
+    pub fn push(&mut self, e: Event) {
+        let slot = self.0.iter_mut().find(|s| s.is_none()).expect("at most two events a command");
+        *slot = Some(e);
+    }
+    pub fn iter(&self) -> impl Iterator<Item = Event> + '_ {
+        self.0.iter().flatten().copied()
+    }
+    pub fn len(&self) -> usize {
+        self.iter().count()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0[0].is_none()
+    }
+}
+
+/// The order's actions (§4.2, `UC_QUANTUM.action`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Spool = 1,
+    Unspool = 2,
+    Target = 3,
+    ClearTarget = 4,
+    Engage = 5,
+    Abort = 6,
+}
+impl Action {
+    pub fn from_code(c: u32) -> Option<Action> {
+        Some(match c {
+            1 => Action::Spool,
+            2 => Action::Unspool,
+            3 => Action::Target,
+            4 => Action::ClearTarget,
+            5 => Action::Engage,
+            6 => Action::Abort,
+            _ => return None,
+        })
+    }
+}
+
+/// The refusal codes (§4.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    NotSpooled = 1,
+    NoTarget = 2,
+    NotCalibrated = 3,
+    InCooldown = 4,
+    InTransit = 5,
+    UnknownDestination = 6,
+    WithinObstruction = 7,
+    Enclosed = 8,
+    Docked = 9,
+    AtDestination = 10,
+    UnsupportedDestination = 11,
+    Obstructed = 12,
+    RouteBounds = 13,
+    Reframe = 14,
+    NotInTransit = 15,
+    Braking = 16,
+    WrongSpoolState = 17,
+    NotAligned = 18,
+    AlreadyAborted = 19,
+    Unreachable = 20,
+    BeyondRange = 21,
+}
+/// The command kind's tag in a refused receipt's high word (§8.1): `UC_QUANTUM`.
+pub const RESULT_TAG: u64 = 21;
+impl Refusal {
+    /// The receipt's `result`: `(21 << 32) | code`.
+    pub fn result(self) -> u64 {
+        (RESULT_TAG << 32) | self as u64
+    }
+}
+
+/// §9's engage-time coordinate cap: `2⁶¹` µm per axis of the route frame.
+pub const COORD_MAX_UM: i128 = 1 << 61;
+/// The shortest route, s-units (§6.1).
+pub const LENGTH_MIN: i128 = 1 << 20;
+/// The progress product's bound, `max |Δᵢ| · (W_max + 1) ≤ 2¹²⁶` (§9).
+pub const PROGRESS_MAX: u128 = 1 << 126;
+
+/// `max(1?, round_half_away(t × 60 ÷ 10⁶))` ticks from µs (row F6-10).
+fn ticks_of(us: i64, at_least_one: bool) -> u64 {
+    let t = div_half_away(i128::from(us) * 60, 1_000_000) as u64;
+    if at_least_one { t.max(1) } else { t }
+}
+
+/// The integers the rules derive once per profile at session creation (§5, §8.2, §9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ticks {
+    pub spool: u64,
+    pub delay: u64,
+    pub cool: u64,
+    /// `step_max = round_half_away(rate_ppm ÷ 60)` and `n_cal = ⌈min_ppm ÷ step_max⌉` (§8.2).
+    pub step_max: u64,
+    pub n_cal: u64,
+    /// `k_min = 1 + max(spool, delay + n_cal)`.
+    pub k_min: u64,
+    /// `N_min`: the plan's `N` for `v₀ = E_v`, `L = 2²⁰` (§8.2), and `top_E = n₂`.
+    pub n_min: u64,
+    pub top_e: u64,
+}
 
 /// §9's bounds.
 pub const DRIVE_SPEED_MAX_MM_S: i64 = 1 << 46;
@@ -52,6 +188,24 @@ pub struct Profile {
     pub c_warning: i64,
     /// `n₁(v₀ = 0) + n₂`: the ramp's ticks from rest (§6.4, rows F6-2 and F6-3).
     pub ramp_ticks: i64,
+    /// The tick counts and restore bounds derived from the profile (§5, §8.2).
+    pub ticks: Ticks,
+}
+impl Profile {
+    /// The profile's law in lattice units (§6.4).
+    pub fn law(&self) -> plan::Law {
+        plan::Law::new(self.drive_speed_mm_s, self.engage_speed_mm_s, self.stage_one_accel_mm_s2, self.stage_two_accel_mm_s2)
+    }
+    /// `round_half_away(rate_ppm × cos_ppm ÷ (60 × 10⁶))` (row F6-14).
+    pub fn step(&self, cos_ppm: i64) -> u64 {
+        div_half_away(i128::from(self.rate_ppm) * i128::from(cos_ppm), STEP_DIVISOR) as u64
+    }
+    /// `T_abort = max(1, round_half_away(cooldown_us × 60 × min(u, D_v) ÷ (10⁶ × D_v)))` (§5.3, row F6-14).
+    pub fn abort_cooldown(&self, u_abort: i128) -> u64 {
+        let d_v = self.law().d_v;
+        let u = u_abort.clamp(0, d_v);
+        (div_half_away(i128::from(self.cooldown_us) * 60 * u, 1_000_000 * d_v) as u64).max(1)
+    }
 }
 /// An admitted quantum section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +214,8 @@ pub struct Drive {
     pub spline: Profile,
     /// `jumpRange`'s bits: finite and positive (§9); PR 2 derives the requirement's divisor and the range test from it.
     pub jump_range_bits: u32,
+    /// `range2_s` (§6.1): `None` for an unbounded range.
+    pub range2: Option<U256>,
 }
 
 /// `round_half_away(10⁶ cos(θ · π ÷ 180))`, θ in degrees from its `f32` bits: binary64, `libm::cos`, in that order.
@@ -151,7 +307,30 @@ impl Profile {
             c_process,
             c_warning,
             ramp_ticks: ramp as i64,
-        })
+            ticks: Ticks { spool: 0, delay: 0, cool: 0, step_max: 0, n_cal: 0, k_min: 0, n_min: 0, top_e: 0 },
+        }
+        .with_ticks())
+    }
+    /// Row F6-10's tick counts and §8.2's per-asset bounds.
+    fn with_ticks(mut self) -> Profile {
+        let spool = ticks_of(self.spool_up_us, true);
+        let delay = ticks_of(self.calibration_delay_us, false);
+        let cool = ticks_of(self.cooldown_us, true);
+        let step_max = div_half_away(i128::from(self.rate_ppm), 60) as u64;
+        let n_cal = (self.min_ppm as u64).div_ceil(step_max);
+        let law = self.law();
+        let fast = plan::Plan::new(&law, law.e_v, LENGTH_MIN).expect("the shortest route at the engage speed is short");
+        self.ticks = Ticks {
+            spool,
+            delay,
+            cool,
+            step_max,
+            n_cal,
+            k_min: 1 + spool.max(delay + n_cal),
+            n_min: fast.n(),
+            top_e: law.n2(),
+        };
+        self
     }
 }
 
@@ -164,7 +343,7 @@ impl Drive {
         if !(range.is_finite() && range > 0.0) {
             return Err(format!("jump_range {range} is not finite and positive"));
         }
-        Ok(Drive { normal, spline, jump_range_bits: q.jump_range.0 })
+        Ok(Drive { normal, spline, jump_range_bits: q.jump_range.0, range2: geometry::range2_s(q.jump_range.0) })
     }
 }
 

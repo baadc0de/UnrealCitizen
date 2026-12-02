@@ -283,7 +283,7 @@ fn exhaustion_denies_without_wrapping_or_consuming() {
         registry.next_frame = next_frame;
         registry.tombstones.insert(PersistId(5), tomb_gen);
         let bytes = encoding::encode(&registry, decoded.entities.iter());
-        <World>::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), &bytes).unwrap()
+        <World>::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), &bytes, 0).unwrap()
     };
     // The mint cursor at its end: no id is minted, and the cursor does not move.
     let mut w = rewrite(u64::MAX, 2, 1);
@@ -312,7 +312,7 @@ fn identity_slots_survive_destroy_recreate_and_restore() {
         }
         encoding::encode(&registry, decoded.entities.iter())
     };
-    w = <World>::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), &crafted).unwrap();
+    w = <World>::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), &crafted, 0).unwrap();
     applied(w.apply0(&create(Some(1), Kind::Body, 0, 0)));
     applied(w.apply0(&create(Some(2), Kind::Body, 0, 0)));
     // Every slot is taken: a new id is denied; a tombstoned one can come back; destroy is never denied.
@@ -320,7 +320,7 @@ fn identity_slots_survive_destroy_recreate_and_restore() {
     applied(w.apply0(&create(Some(1_000_000), Kind::Body, 0, 0)));
     applied(w.apply0(&Op::Destroy(fence(&w, 1))));
     applied(w.apply0(&create(Some(1), Kind::Body, 0, 0)));
-    let again = <World>::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), &w.encode()).unwrap();
+    let again = <World>::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), &w.encode(), 0).unwrap();
     assert_eq!(again.state_hash(), w.state_hash());
 }
 
@@ -337,7 +337,7 @@ fn restore_refuses_malformed_registries() {
     });
     assert_eq!(claim.code, Code::Granted);
     let good = w.encode();
-    let restore = |bytes: &[u8]| <World>::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), bytes);
+    let restore = |bytes: &[u8]| <World>::restore(content(&["a", "b", "c"]), UniverseSeed([3; 32]), bytes, 0);
     assert_eq!(restore(&good).unwrap().state_hash(), w.state_hash());
     let decoded = || encoding::decode(&good).unwrap();
     // A cycle away from the root: ship 1's frame parented under ship 2's.
@@ -377,7 +377,7 @@ fn restore_refuses_malformed_registries() {
         )
         .unwrap(),
     );
-    assert!(<World>::restore(framed, UniverseSeed([3; 32]), &good).is_err());
+    assert!(<World>::restore(framed, UniverseSeed([3; 32]), &good, 0).is_err());
     // Trailing bytes.
     let mut long = good.clone();
     long.push(0);
@@ -443,7 +443,7 @@ fn canonical_encoding_golden_bytes() {
         out.extend(body);
     }
     let cat = |fields: &[&[u8]]| fields.concat();
-    let mut golden = 3u32.to_le_bytes().to_vec();
+    let mut golden = 4u32.to_le_bytes().to_vec();
     // Counters: the mint cursor (one id minted) and the frame allocator (one ship frame given).
     part(&mut golden, cat(&[&2u64.to_le_bytes(), &2u32.to_le_bytes()]));
     // Tombstones: id 4 at generation 1.
@@ -486,13 +486,15 @@ fn canonical_encoding_golden_bytes() {
             &0u32.to_le_bytes(), &i32s(&[0; 6]), &i32s(&[applied_x, 0, 0, 0, 0, 0]),
             // The reference model's tag (version 2 since WP-F5 PR 2) and its empty state.
             &0x5245_4602u32.to_le_bytes(), &0u32.to_le_bytes(),
+            // Its quantum state (encoding 4, WP-F6 §8.2): the created one, Idle with every field 0 and no leg (56 bytes).
+            &[0u8; 56],
         ]),
     );
     assert_eq!(bytes, golden, "the registry encoding differs from its specification");
-    assert_eq!(bytes.len(), 4 + 20 + 24 + 196 + 396);
+    assert_eq!(bytes.len(), 4 + 20 + 24 + 196 + 396 + 56);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "2b0b30cb43cd922e1bfea7ec2a8ddb43974fdb944211b0065248aa8169084d68"
+        "3fb631031166fc31b803c90d9fc4da6aa5aa8664be270b777cf4dfd21e343883"
     );
 }
 

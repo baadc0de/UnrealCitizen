@@ -14,3 +14,7 @@ uc-rules = { path = "../uc-rules" }
 uc-protocol = { path = "../uc-protocol" }
 uc-pack = { path = "../uc-pack" }
 uc-world-walk = { path = "../uc-world-walk" }
+
+[dev-dependencies]
+# The test-only encoding-3 projection of the frozen baselines (WP-F6 §12).
+uc-rules = { path = "../uc-rules", features = ["rebaseline"] }

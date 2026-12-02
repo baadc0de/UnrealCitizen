@@ -64,6 +64,15 @@ pub enum Op {
         demand: Demand,
         hold: u32,
     },
+    /// A pilot's quantum order (WP-F6 §4.2, `UC_QUANTUM`): applied only when `(pilot, epoch)` is the ship's occupied
+    /// pilot; `destination` is Target's ordinal in the world section.
+    Quantum {
+        ship: Incarnation,
+        pilot: u64,
+        epoch: u64,
+        action: crate::quantum::Action,
+        destination: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +84,8 @@ pub enum Code {
     Stale,
 }
 
-/// A terminal outcome. `generation` is the subject's (a create's: the new one); `result` is a create's id.
+/// A terminal outcome. `generation` is the subject's (a create's: the new one); `result` is a create's id, or a refused
+/// quantum order's tagged code (WP-F6 §8.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub code: Code,
@@ -85,6 +95,8 @@ pub struct Outcome {
     pub entity: PersistId,
     /// Set when the command destroyed an entity: its id and last generation (the tombstone published this tick).
     pub destroyed: Option<(PersistId, u32)>,
+    /// The quantum events the command emitted (WP-F6 §8.1: at most two), in emission order.
+    pub events: crate::quantum::Events,
 }
 impl Outcome {
     pub(crate) fn of(code: Code, entity: PersistId, generation: u32) -> Self {
@@ -94,6 +106,7 @@ impl Outcome {
             result: 0,
             entity,
             destroyed: None,
+            events: Default::default(),
         }
     }
 }

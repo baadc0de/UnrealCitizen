@@ -262,12 +262,14 @@ fn an_exhausted_epoch_refuses_entry() {
     let own = s.e(2).ship.as_ref().unwrap().frame;
     s.edit(|d| {
         d.entities.get_mut(&PersistId(1)).unwrap().membership = u64::MAX;
+        // WP-F6 §15: a ship's membership and own-frame epochs are equal on restore, so both are exhausted.
+        d.entities.get_mut(&PersistId(2)).unwrap().membership = u64::MAX;
         d.registry.frames.get_mut(&own).unwrap().epoch = u64::MAX;
     });
     for _ in 0..2 {
         s.step(&[]);
         assert_eq!((s.e(1).frame, s.e(1).membership), (STAR, u64::MAX));
-        assert_eq!((s.e(2).frame, s.e(2).membership), (STAR, 1));
+        assert_eq!((s.e(2).frame, s.e(2).membership), (STAR, u64::MAX));
         assert_eq!(s.w.registry().frames[&own].epoch, u64::MAX);
     }
 }
@@ -381,7 +383,7 @@ fn every_boundary_restores_equally_and_ids_do_not_matter() {
     }
     for b in 1..TICKS {
         let mut r = Sim::<Reference>::on(c.clone());
-        r.w = World::restore(c.clone(), r.w.seed(), &encodings[b as usize]).unwrap();
+        r.w = World::restore(c.clone(), r.w.seed(), &encodings[b as usize], b).unwrap();
         r.tick = b;
         for t in b + 1..=TICKS {
             let ops = scripted(&r, t);
@@ -438,7 +440,7 @@ fn restores_everywhere(c: Arc<Content>, setup: impl Fn(&mut Sim), ticks: u64) {
     }
     for b in 0..ticks {
         let mut r = Sim::<Reference>::on(c.clone());
-        r.w = World::restore(c.clone(), r.w.seed(), &encodings[b as usize]).unwrap();
+        r.w = World::restore(c.clone(), r.w.seed(), &encodings[b as usize], b).unwrap();
         r.tick = b;
         while r.tick < ticks {
             r.step(&[]);
@@ -504,7 +506,7 @@ fn replays_across<M: FlightModel>(
     }
     for b in 0..ticks {
         let mut r = Sim::<M>::on(c.clone());
-        r.w = World::restore(c.clone(), r.w.seed(), &encodings[b as usize]).unwrap();
+        r.w = World::restore(c.clone(), r.w.seed(), &encodings[b as usize], b).unwrap();
         r.tick = b;
         for t in b + 1..=ticks {
             let ops = script(&r, t);
@@ -533,19 +535,23 @@ fn refusals_by_depth_epoch_and_rate_replay_from_every_boundary() {
         1,
     );
     assert_eq!(marks.iter().map(|m| (m.0, m.1, m.2)).collect::<Vec<_>>(), [(STAR, 1, 1), (STAR, 1, 1), (HURSTON, 2, 2), (HURSTON, 2, 2)]);
-    // An exhausted own-frame epoch: refused every tick, neither epoch moves.
+    // An exhausted own-frame epoch: refused every tick, neither epoch moves. WP-F6 §15 requires a ship's two epochs equal on
+    // restore, so the forged state exhausts both.
     let marks = replays_across::<Reference>(
         content(&route()),
         |s| {
             s.now(ship(1, STAR, at, [0; 4]));
             let own = s.e(1).ship.as_ref().unwrap().frame;
-            s.edit(|d| d.registry.frames.get_mut(&own).unwrap().epoch = u64::MAX);
+            s.edit(|d| {
+                d.registry.frames.get_mut(&own).unwrap().epoch = u64::MAX;
+                d.entities.get_mut(&PersistId(1)).unwrap().membership = u64::MAX;
+            });
         },
         |_, _| vec![],
         3,
         1,
     );
-    assert!(marks.iter().all(|m| (m.0, m.1, m.2) == (STAR, 1, u64::MAX)));
+    assert!(marks.iter().all(|m| (m.0, m.1, m.2) == (STAR, u64::MAX, u64::MAX)));
     // The final angular rate alone: refused every tick under a rate-keeping model.
     let marks = replays_across::<Coast>(
         content(&route()),

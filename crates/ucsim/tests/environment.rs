@@ -83,6 +83,7 @@ fn publication(session: *mut UcSession) -> Published {
     let mut events = vec![UcEvent::default(); h.event_count as usize];
     let mut tombstones = vec![UcTombstone::default(); h.tombstone_count as usize];
     let mut actuations = vec![UcActuation::default(); h.actuation_count as usize];
+    let mut quantums = vec![UcQuantum::default(); h.quantum_count as usize];
     let mut b = UcBuffers::empty();
     b.frames = frames.as_mut_ptr();
     b.frame_capacity = frames.len() as u32;
@@ -98,6 +99,8 @@ fn publication(session: *mut UcSession) -> Published {
     b.tombstone_capacity = tombstones.len() as u32;
     b.actuations = actuations.as_mut_ptr();
     b.actuation_capacity = actuations.len() as u32;
+    b.quantums = quantums.as_mut_ptr();
+    b.quantum_capacity = quantums.len() as u32;
     let mut h = UcPublication::default();
     assert_eq!(unsafe { uc_read(session, &UcCursor::default(), &b, &mut h) }, UC_OK);
     Published { tick: h.tick, state_hash: h.state_hash, frames, entities, motions }

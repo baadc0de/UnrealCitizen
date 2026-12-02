@@ -98,6 +98,7 @@ impl Driver {
         let mut tombstones = [UcTombstone::default(); 2];
         let mut motions = [UcMotion::default(); 2];
         let mut actuations = [UcActuation::default(); 2];
+        let mut quantums = [UcQuantum::default(); 2];
         let mut b = UcBuffers::empty();
         b.frames = frames.as_mut_ptr();
         b.frame_capacity = 4;
@@ -113,6 +114,8 @@ impl Driver {
         b.motion_capacity = 2;
         b.actuations = actuations.as_mut_ptr();
         b.actuation_capacity = 2;
+        b.quantums = quantums.as_mut_ptr();
+        b.quantum_capacity = 2;
         let mut h = UcPublication::default();
         assert_eq!(unsafe { uc_read(self.session, &UcCursor::default(), &b, &mut h) }, UC_OK);
         assert_eq!((h.entity_count, h.motion_count, h.tick), (1, 1, self.tick));

@@ -7,6 +7,7 @@ use ucsim::*;
 struct Read {
     events: Vec<UcEvent>,
     actuations: Vec<UcActuation>,
+    quantums: Vec<UcQuantum>,
     motions: Vec<UcMotion>,
     receipts: Vec<UcReceipt>,
 }
@@ -19,6 +20,7 @@ unsafe fn read(s: *mut UcSession) -> Read {
     let mut tombstones = vec![UcTombstone::default(); 8];
     let mut motions = vec![UcMotion::default(); 8];
     let mut actuations = vec![UcActuation::default(); 8];
+    let mut quantums = vec![UcQuantum::default(); 8];
     let mut b = UcBuffers::empty();
     b.frames = frames.as_mut_ptr();
     b.frame_capacity = 8;
@@ -34,15 +36,19 @@ unsafe fn read(s: *mut UcSession) -> Read {
     b.motion_capacity = 8;
     b.actuations = actuations.as_mut_ptr();
     b.actuation_capacity = 8;
+    b.quantums = quantums.as_mut_ptr();
+    b.quantum_capacity = 8;
     let mut h = UcPublication::default();
     assert_eq!(unsafe { uc_read(s, &UcCursor::default(), &b, &mut h) }, UC_OK);
     actuations.truncate(h.actuation_count as usize);
     motions.truncate(h.motion_count as usize);
     receipts.truncate(h.receipt_count as usize);
     events.truncate(h.event_count as usize);
+    quantums.truncate(h.quantum_count as usize);
     Read {
         events,
         actuations,
+        quantums,
         motions,
         receipts,
     }

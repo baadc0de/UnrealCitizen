@@ -278,7 +278,7 @@ fn survives_restore_at_every_tick<M: FlightModel>(c: Arc<Content>, first: Vec<uc
     a.step(&first);
     let mut hashes = vec![a.w.state_hash()];
     for _ in 1..ticks {
-        let mut b = Sim::<M> { w: uc_rules::World::restore(c.clone(), a.w.seed(), &a.w.encode()).unwrap(), tick: a.tick };
+        let mut b = Sim::<M> { w: uc_rules::World::restore(c.clone(), a.w.seed(), &a.w.encode(), a.tick).unwrap(), tick: a.tick };
         a.step(&[]);
         b.step(&[]);
         assert_eq!(b.w.state_hash(), a.w.state_hash(), "restored before tick {}", a.tick);

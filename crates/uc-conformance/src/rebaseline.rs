@@ -10,6 +10,12 @@
 //! to be the new one and set to the old one, and the re-encoded bytes must hash to the frozen state hash and parts; the
 //! rest of the row must equal the frozen digest. So the only difference allowed is the tag, checked directly. Cases whose
 //! motion changes in air are listed and must differ; PR 2's new cases have no earlier run.
+//!
+//! WP-F6 PR 2 (§12 "The frozen baselines"): registry encoding 4 adds each ship's quantum state. Every comparison first
+//! projects the encoding to encoding 3 (`uc_rules::encoding::project_v3`, which asserts each ship's quantum state is the
+//! created one), then normalises the tags. PR 1's merged run (`32220b7`) is frozen as
+//! `corpus/baselines/f6-pr1-reference.json` and `f6-pr1-substitute.json`: every case outside [`NEW_IN_F6`] equals it
+//! after the projection alone (no tag change). F6's own cases ([`NEW_IN_F6`]) are in the corpus and in no frozen file.
 use crate::{Case, Tick, hex};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -66,6 +72,19 @@ pub const SUB_V1: u32 = 0x5355_4201;
 pub const CHANGED_IN_AIR: [&str; 1] = ["body-spin"];
 /// PR 2's new cases: no earlier run.
 pub const NEW_IN_PR2: [&str; 3] = ["aero-cruise", "free-fall", "terminal"];
+/// WP-F6 PR 2's cases: no earlier run. Every `quantum-*` case of the corpus.
+pub const NEW_IN_F6: [&str; 10] = [
+    "quantum-abort",
+    "quantum-batch",
+    "quantum-calibration",
+    "quantum-dropped",
+    "quantum-leg",
+    "quantum-long",
+    "quantum-refusals",
+    "quantum-same-frame",
+    "quantum-short",
+    "quantum-states",
+];
 /// Cases PR 1 changed (§8 PR 1: the rotating link's new bound) or added: not compared with the run before WP-F5.
 pub const CHANGED_OR_ADDED_IN_PR1: [&str; 6] = ["body-spin", "crossing", "grid-crossing", "hover-body", "hover-grid", "rotating"];
 
@@ -86,7 +105,10 @@ pub fn replay_encoded<M: uc_rules::FlightModel>(case: &Case) -> Vec<(Tick, Vec<u
     rows.into_iter().zip(encodings).collect()
 }
 
-/// Compare a tag-only case's run with a frozen run: returns the first difference, or the number of ships checked.
+/// Compare a tag-only case's run with a frozen run: returns the first difference, or the number of ships checked. The
+/// encoding is projected to encoding 3 first (WP-F6 §12; every ship's quantum state must be the created one). With
+/// `new_tag == old_tag` it is the projection alone (PR 1's frozen run).
+#[cfg(test)]
 pub fn tag_only(now: &[(Tick, Vec<u8>)], then: &[Frozen], new_tag: u32, old_tag: u32) -> Result<usize, String> {
     if now.len() != then.len() {
         return Err(format!("{} ticks now, {} then", now.len(), then.len()));
@@ -103,7 +125,8 @@ pub fn tag_only(now: &[(Tick, Vec<u8>)], then: &[Frozen], new_tag: u32, old_tag:
                 ships += 1;
             }
         }
-        let normalised = uc_rules::encoding::encode(&d.registry, d.entities.iter());
+        let normalised = uc_rules::encoding::project_v3(&uc_rules::encoding::encode(&d.registry, d.entities.iter()))
+            .map_err(|e| format!("tick {}: {e}", row.tick))?;
         let state = hex(*blake3::hash(&normalised).as_bytes());
         if row.tick != old.tick || state != old.state_hash {
             let parts = uc_rules::encoding::part_hashes(&normalised).expect("its own encoding").map(hex);
@@ -144,16 +167,32 @@ mod tests {
     fn tag_only_cases_differ_from_the_earlier_runs_only_by_the_model_tag() {
         let pr1_ref = frozen(include_str!("../corpus/baselines/f5-pr1-reference.json"));
         let pr1_sub = frozen(include_str!("../corpus/baselines/f5-pr1-substitute.json"));
+        let f6_ref = frozen(include_str!("../corpus/baselines/f6-pr1-reference.json"));
+        let f6_sub = frozen(include_str!("../corpus/baselines/f6-pr1-substitute.json"));
         let pre_f5 = frozen(include_str!("../corpus/baselines/pre-f5-reference.json"));
         let mut report = vec![];
         for case in cases() {
             let name = case.name.as_str();
-            if NEW_IN_PR2.contains(&name) {
-                assert!(!pr1_ref.contains_key(name), "{name} is new in PR 2");
+            if NEW_IN_F6.contains(&name) {
+                for f in [&pr1_ref, &pr1_sub, &pre_f5, &f6_ref, &f6_sub] {
+                    assert!(!f.contains_key(name), "{name} is new in WP-F6 and in no frozen file");
+                }
+                report.push(format!("{name}: new in WP-F6"));
                 continue;
             }
+            // WP-F6 PR 2: every other case equals PR 1's run byte for byte after the projection (the tags are PR 1's own).
+            assert!(f6_ref.contains_key(name) && f6_sub.contains_key(name), "{name} is compared with PR 1's run");
             let now_ref = replay_encoded::<uc_rules::Reference>(&case);
             let now_sub = replay_encoded::<uc_rules::Substitute>(&case);
+            tag_only(&now_ref, &f6_ref[name], uc_rules::flight::reference::TAG, uc_rules::flight::reference::TAG)
+                .unwrap_or_else(|e| panic!("{name} under the reference model against WP-F6 PR 1: {e}"));
+            tag_only(&now_sub, &f6_sub[name], uc_rules::flight::substitute::TAG, uc_rules::flight::substitute::TAG)
+                .unwrap_or_else(|e| panic!("{name} under the substitute against WP-F6 PR 1: {e}"));
+            if NEW_IN_PR2.contains(&name) {
+                assert!(!pr1_ref.contains_key(name), "{name} is new in PR 2");
+                report.push(format!("{name}: equal to WP-F6 PR 1 (new in WP-F5 PR 2)"));
+                continue;
+            }
             let vs_pr1_ref = tag_only(&now_ref, &pr1_ref[name], uc_rules::flight::reference::TAG, REF_V1);
             let vs_pr1_sub = tag_only(&now_sub, &pr1_sub[name], uc_rules::flight::substitute::TAG, SUB_V1);
             if CHANGED_IN_AIR.contains(&name) {
@@ -171,7 +210,10 @@ mod tests {
             }
             report.push(line);
         }
-        // Every frozen case is still in the corpus.
+        // Every frozen case is still in the corpus (PR 1's too).
+        for name in f6_ref.keys() {
+            assert!(cases().iter().any(|c| &c.name == name), "{name} left the corpus");
+        }
         for name in pr1_ref.keys() {
             assert!(cases().iter().any(|c| &c.name == name), "{name} left the corpus");
         }

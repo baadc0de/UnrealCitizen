@@ -55,6 +55,8 @@ pub struct ContentFrame {
     pub grid: Option<GridRule>,
     /// A body frame's parameters (WP-F5 §4.5), admitted at session creation; `orientation` is its `q_epoch`.
     pub body: Option<BodyRule>,
+    /// The world section's frame kind (WP-F6 §4.4: refusal 8 reads `Interior`); `None` for environment-only bundles.
+    pub kind: Option<uc_pack::world::FrameKind>,
 }
 impl Default for ContentFrame {
     fn default() -> Self {
@@ -66,6 +68,7 @@ impl Default for ContentFrame {
             environment: None,
             grid: None,
             body: None,
+            kind: None,
         }
     }
 }
@@ -245,6 +248,7 @@ fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>
             environment,
             grid,
             body: body_rule,
+            kind: Some(f.kind),
         });
     }
     for l in &w.landing_areas {
