@@ -2434,6 +2434,52 @@ profiles, rising and falling, satisfy every invariant.
   exhaust both epochs instead (the same refusals).
 - **Refusal 18 in the corpus** turns the ship by a full yaw demand held 9 ticks (about 6.4° under the reference model);
   under the substitute model the turn differs, and its witness records what that model produces.
+- **§12's remaining PR 2 tests, where they live and how they are built** (added before code review; no rule changed, no
+  code bug found):
+  - *Refusal receipts across a checkpoint, per code.* `uc-conformance` `quantum_refusal_receipts_recover_through_a_checkpoint`
+    runs every WP-F6 corpus case through the C ABI; after each tick holding a `DENIED` or `STALE` receipt it restores
+    that tick's checkpoint into a fresh session, where a reader holding the writer's cursor gets `UC_RESYNC` and
+    `uc_lane_receipt` returns the published words: codes 1, 3–13, 15–19 and 21, the generic `DENIED` and `STALE` (result
+    0), and every tagged receipt answers a `UC_QUANTUM`. The corpus's code 2 is always followed in its tick by its
+    lane's Target and Engage (3), so it is never the lane's latest receipt there; it is recovered, with 14 (both epochs
+    exhausted, a restored state) and 20 (a passenger out of range at its carrier's link), by `ucsim`
+    `refusals_two_fourteen_and_twenty_recover_through_a_checkpoint`.
+  - *The bound session.* The handoff runs through the C ABI on a registrar (claim, Engage, release and reclaim during
+    the leg: pilot (0, 2) then (1, 3); the Abort at epoch 1 `STALE`, at epoch 3 `APPLIED`; an order naming actor 2
+    `UC_BAD_COMMAND`). The watermark is measured on one tick holding 128 caller orders, 64 registrar transitions (64
+    other actors' seat claims) and 32 ships' `QT_SPOOLED` and `QT_CALIBRATED`: 128 + 64 + 160 = 352 events, the
+    watermark +352. One actor holds one seat, so the 64 ships the session's own actor orders get that actor as pilot by
+    the host's own trusted path (`Host::submit_pilot`), which the test states.
+  - *The live worker* is tested per counter (the tick, the watermark, the serial and a bound live session's registrar
+    final tick at a positive origin), injected under the host lock with a command pending and a seeded lateness.
+    Review r13's "the last publication readable" is checked in process (the host's latest publication and its checkpoint
+    encoding unchanged); through the ABI the session is terminal, so `uc_read` reports `UC_POISONED`, as §8.1's policy
+    (review r14) says no further read is promised.
+  - *Engage-level geometry* (`uc-rules` `tests/quantum_states.rs`, `tests/quantum_bounds.rs`): the in-range ship F4's
+    motion carry refuses uses the station's marker (walked up to the star frame, the planet's parent); the intermediate
+    range is two carriers with opposing translations, the passenger one s-unit beyond `MAX` at the first ancestor; the
+    range boundary moves a calibrated ship by ±1 s-unit through a restore, and its restore case restates the departed
+    −1 leg two s-units out (origin, start and ship together), refused by the range predicate's own message.
+  - *The progress product.* Exactly 2¹²⁶ at Engage: a stage-one-only drive whose ramp peaks at `W_max = 2⁵⁸ − 1` (`D = E`
+    = 4,803,839,602,529 mm/s, `A₁ = A₂` = 281,474,976,710 mm/s², `v₀` = 671,743 v-units, `h` 1,024) on `L = 2⁶⁸`. Exactly
+    2¹²⁶ + 1 is reachable too, since 2¹²⁶ + 1 = 5 · 13 · 29 · 37 · 109 · 113 · 1,429 · 14,449 · 40,388,473,189 ·
+    118,750,098,349: `W_max + 1` = 37,932,248,192,010,965 (`h` 59,124) on its cofactor, refused 13; so is the first drive
+    one s-unit further (2¹²⁶ + 2⁵⁸), and `D = E` = 2⁴⁶ mm/s from rest on `L = 2⁷⁰` overflows the checked `u128` product.
+  - *The longest leg's checkpoints* are built from the oracle's closed form (`Wc(n) = P(h) + (n − h) D_v`, `T − P(N − n)`
+    when braking) on the real departure, toward the station from −X; the midpoint window and `N − 1` restore and step
+    as §12 says.
+  - *Arrivals* (`tests/quantum_arrival.rs`): the moving moon's planet-frame translation is solved from the fixture's own
+    spin so that its centre is 49.9 km from `A` across the route at `q(k)` (50.47 km clear of the route at `q(k₀ − 1)`);
+    the moving exit puts `A` 0.5 m inside the moon's grid with `v₀` = 300 m/s, and its `k + 1` position is checked
+    against the one-tick drift carried up within 100 mm (measured 4.7 mm: that tick integrates the flight model, braking
+    in the planet's atmosphere); the margin arrivals are also cross-target witness lines (`quantum margin planet|moon`).
+  - *Counters and ticks* (`ucsim` `quantum_tests.rs`): the Target at `2⁶⁴ − 2` and the clamped cooldown's admission
+    boundary move a checkpoint's tick field; the 216,000-tick cooldown sweep restores every tick into both receiving
+    hosts (the same and a fresh one) in §8.2's short form, with full replays from three anchors (about 19 s); its
+    oracle sweep over every Abort index is `uc-rules` `every_abort_of_the_flat_leg_ends_within_the_admitted_bound`
+    (least slack 1 tick, at index 63). `k₀` near `u64::MAX` runs on the fixture's Golem (`N` 1,158, `T_cool` 864) to
+    its arrival and `QT_READY` at `u64::MAX`. `calibration_ppm` at the largest requirement runs 61,441 ticks to
+    10⁶ ppm through the host's publication.
 
 ## Design review
 
