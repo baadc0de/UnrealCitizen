@@ -407,3 +407,85 @@ fn the_obstruction_predicate_and_relevance() {
     assert!(!geo::relevant(&seg.0, &seg.1, &[big + 800_000_000, 800_000_000, 5 * km], 1_000_000_000));
     assert!(geo::relevant(&seg.0, &seg.1, &[big + 700_000_000, 700_000_000, 5 * km], 1_000_000_000));
 }
+
+// ---- §6.4 against the client's continuous law (archive-derived drives) ----
+
+/// The client's envelope (§2.2) in binary64: the trip time (s) and the peak speed (mm/s) for a route of `l` mm from
+/// `v0` mm/s, all three branches, `D = E` as a zero-duration stage two.
+fn client(d: f64, e: f64, a1: f64, a2: f64, v0: f64, l: f64) -> (f64, f64) {
+    let t1 = (e - v0).abs() / a1;
+    let d1 = 0.5 * a1 * t1 * t1 + v0 * t1;
+    let t2 = 2.0 * (d - e) / (a1 + a2);
+    let j = if t2 > 0.0 { (a2 - a1) / t2 } else { 0.0 };
+    let d2 = 0.5 * a1 * t2 * t2 + e * t2 + j * t2 * t2 * t2 / 6.0;
+    if 2.0 * d1 > l {
+        // ½ a₁ t² + v₀ t = L ÷ 2, the smallest positive root.
+        let t = (-v0 + (v0 * v0 + a1 * l).sqrt()) / a1;
+        return (2.0 * t, v0 + a1 * t);
+    }
+    if 2.0 * (d1 + d2) > l {
+        let rem = (l - 2.0 * d1) / 2.0;
+        let f = |t: f64| 0.5 * a1 * t * t + e * t + j * t * t * t / 6.0 - rem;
+        let (mut lo, mut hi) = (0.0, t2);
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if f(mid) < 0.0 { lo = mid } else { hi = mid }
+        }
+        let t = 0.5 * (lo + hi);
+        return (2.0 * (t1 + t), e + a1 * t + 0.5 * j * t * t);
+    }
+    let t3 = (l - 2.0 * d1 - 2.0 * d2) / d;
+    (2.0 * t1 + 2.0 * t2 + t3, d)
+}
+
+/// §6.4 "The bounds, measured, gated and scoped": over 3,000 routes log-uniform from 1 km to 40 Gm, the three route
+/// drives (the archive test's extracted sections, `out/f6/quantum-<hull>.pack`), `v₀` from 0 to min(E, 300 m/s): the
+/// plan's duration minus the client's within [−2, +4] ticks and its peak within 3 `a_max` of the client's; the extremes
+/// printed. Run: `cargo test -p uc-rules --test quantum_plan -- --ignored --nocapture client_law`.
+#[test]
+#[ignore = "needs the archive-derived drives in out/f6"]
+fn client_law_comparison() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/f6");
+    let mut r = Rng(0x5eed);
+    let (mut dmin, mut dmax, mut pmax) = (f64::MAX, f64::MIN, 0f64);
+    for hull in ["DRAK_Golem", "AEGS_Gladius", "CRUS_Starlifter_C2"] {
+        let bytes = std::fs::read(root.join(format!("quantum-{hull}.pack"))).expect("run the quantum_data archive test first");
+        let (bundle, _) = uc_pack::Bundle::decode(&bytes).unwrap();
+        let q = bundle.sections.iter().find_map(|s| match &s.body {
+            uc_pack::Body::Quantum(q) => Some(q.clone()),
+            _ => None,
+        });
+        let p = uc_rules::quantum::Profile::admit(&q.unwrap().normal).unwrap();
+        let law = p.law();
+        println!("{hull}: D {} mm/s, E {} mm/s, A₁ {}, A₂ {} mm/s², k_min {}", p.drive_speed_mm_s, p.engage_speed_mm_s, p.stage_one_accel_mm_s2, p.stage_two_accel_mm_s2, p.ticks.k_min);
+        let (mut hd_min, mut hd_max, mut hp_max) = (f64::MAX, f64::MIN, 0f64);
+        for _ in 0..1_000 {
+            let km = 10f64.powf(r.below(1_000_000) as f64 / 1_000_000.0 * (40e6f64).log10());
+            let l_mm = (km * 1e6).round() as i128;
+            let v0_mm = r.below(p.engage_speed_mm_s.min(300_000) as u64 + 1) as i128;
+            let plan = Plan::new(&law, v0_mm * 60_000, l_mm * 3_600_000).unwrap();
+            let (t, peak) = client(
+                p.drive_speed_mm_s as f64,
+                p.engage_speed_mm_s as f64,
+                p.stage_one_accel_mm_s2 as f64,
+                p.stage_two_accel_mm_s2 as f64,
+                v0_mm as f64,
+                l_mm as f64,
+            );
+            let dt = plan.n() as f64 - t * 60.0;
+            // The emitted peak: the turn's moves (ramp) or the cruise's and the middle move.
+            let n = plan.n();
+            let h = u64::from(plan.h);
+            let candidates = [h.saturating_sub(1), h, h + 1, h + 2, n / 2, n / 2 + 1, (n + 1) / 2];
+            let ours = candidates.iter().filter(|&&k| k >= 1 && k <= n).map(|&k| plan.d(k)).max().unwrap() as f64 / 60_000.0;
+            let am = a_max(&plan) as f64 / 60_000.0;
+            let dp = (ours - peak).abs() / am;
+            assert!((-2.0..=4.0).contains(&dt), "{hull} {km} km v0 {v0_mm}: {dt} ticks");
+            assert!(dp <= 3.0, "{hull} {km} km: peak {ours} against {peak} ({dp} a_max)");
+            (hd_min, hd_max, hp_max) = (hd_min.min(dt), hd_max.max(dt), hp_max.max(dp));
+        }
+        println!("  duration − client ∈ [{hd_min:.2}, {hd_max:.2}] ticks; |peak − client| ≤ {hp_max:.2} a_max");
+        (dmin, dmax, pmax) = (dmin.min(hd_min), dmax.max(hd_max), pmax.max(hp_max));
+    }
+    println!("3,000 routes: duration − client ∈ [{dmin:.2}, {dmax:.2}] ticks (gate [−2, +4]); peak within {pmax:.2} a_max (gate 3)");
+}
