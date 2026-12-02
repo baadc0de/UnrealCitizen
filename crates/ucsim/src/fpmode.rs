@@ -1,174 +1,119 @@
-//! The floating-point mode the canonical rules run in. Their binary64 arithmetic (F4's error bounds, F5's aerodynamics,
-//! F6's calibration) is bit-identical on Windows and Linux only under the IEEE defaults: round to nearest, subnormals
-//! kept (no flush-to-zero, no denormals-are-zero). On x86-64 that mode is the SSE control register MXCSR, which belongs
-//! to the thread. `ucsim.dll` runs inside the Unreal process and its offline entry points run on the caller's thread,
-//! where a plugin or a driver may have changed it; so every C ABI entry point pins [`FpModeGuard::CANONICAL`] for the
-//! call and restores the caller's value, sticky exception flags included, on return. The live session's worker threads
-//! pin it once at start (`docs/04-persistent-universe.md` §3). On other architectures the guard is a no-op.
-use std::marker::PhantomData;
+//! The floating-point mode the canonical rules require. Their binary64 arithmetic (F4's error bounds, F5's aerodynamics,
+//! F6's calibration) is bit-identical on Windows and Linux only under the default x86-64 SSE mode, MXCSR `0x1F80`: every
+//! exception masked, round to nearest, subnormals kept (FTZ and DAZ off). MXCSR belongs to the calling thread, and Rust
+//! may not change its control bits (doing so, and leaving them changed outside one `asm!` block, is undefined
+//! behaviour), so the library never writes it: the caller owns the environment (the game wraps every call in its
+//! `UCSim::FScopedCanonicalFpMode`), and every `uc_*` entry point reads MXCSR and refuses a call made in any other mode
+//! with `UC_BAD_FP_MODE`, before it reads or changes any state. The live session's worker threads, which Rust spawns,
+//! check the same at start and end the session with that terminal error on a mismatch (`docs/04-persistent-universe.md`
+//! §3). The sticky exception flags (bits 0–5) are status, not mode, and are ignored. On other architectures every mode
+//! is accepted.
+use crate::records::{UC_BAD_FP_MODE, UC_MXCSR_DEFAULT, UC_MXCSR_FLAGS};
 
-/// MXCSR: the current value (on other architectures, [`FpModeGuard::CANONICAL`]).
+/// Whether an MXCSR value is the default mode: its control bits (masks, rounding, FTZ, DAZ) are those of `0x1F80`,
+/// whatever exception flags are raised.
+pub const fn is_default(mxcsr: u32) -> bool {
+    mxcsr & !UC_MXCSR_FLAGS == UC_MXCSR_DEFAULT
+}
+
+/// This thread's MXCSR (on other architectures, the default value).
 #[cfg(target_arch = "x86_64")]
-pub fn current() -> u32 {
+fn read() -> u32 {
     let mut value = 0u32;
-    // SAFETY: `stmxcsr` stores four bytes to the local; it changes no register state.
+    // SAFETY: `stmxcsr` stores the four bytes of MXCSR to the local it is given and changes no register: neither
+    // MXCSR (its flags included) nor RFLAGS, hence `preserves_flags`; it writes memory, so neither `nomem` nor
+    // `readonly`.
     unsafe {
         core::arch::asm!("stmxcsr [{}]", in(reg) &raw mut value, options(nostack, preserves_flags));
     }
     value
 }
 #[cfg(not(target_arch = "x86_64"))]
+fn read() -> u32 {
+    UC_MXCSR_DEFAULT
+}
+
+/// This thread's MXCSR, as the entry points see it (a test may substitute the value read, never the register).
 pub fn current() -> u32 {
-    FpModeGuard::CANONICAL
-}
-
-/// Whether this thread runs in the canonical mode (whatever exception flags its arithmetic has raised).
-pub fn is_canonical() -> bool {
-    current() & !FpModeGuard::FLAGS == FpModeGuard::CANONICAL
-}
-
-/// Load `value` into MXCSR (a no-op on other architectures).
-///
-/// # Safety
-/// Compiled Rust assumes the default floating-point environment: run no Rust floating-point code under another value
-/// except to observe its effect, and restore the previous value on the same thread.
-#[cfg(target_arch = "x86_64")]
-pub unsafe fn set(value: u32) {
-    // SAFETY: `ldmxcsr` reads four bytes from the local; a reserved bit set would fault, which the caller's contract
-    // (a value read from MXCSR or built from the documented bits) excludes.
-    unsafe {
-        core::arch::asm!("ldmxcsr [{}]", in(reg) &raw const value, options(nostack, preserves_flags, readonly));
+    #[cfg(test)]
+    if let Some(value) = fake::get() {
+        return value;
     }
-}
-#[cfg(not(target_arch = "x86_64"))]
-pub unsafe fn set(value: u32) {
-    let _ = value;
+    read()
 }
 
-/// Pins the canonical mode until dropped, then restores the value it found exactly. Bound to its thread.
-#[must_use = "the mode is pinned only while the guard lives"]
-pub struct FpModeGuard {
-    saved: u32,
-    _thread: PhantomData<*const ()>,
-}
-impl FpModeGuard {
-    /// Every exception masked, round to nearest, FTZ and DAZ off, no exception flag set: the x86-64 reset value.
-    pub const CANONICAL: u32 = 0x1F80;
-    /// Flush-to-zero: subnormal results become zero.
-    pub const FTZ: u32 = 1 << 15;
-    /// Denormals-are-zero: subnormal operands read as zero.
-    pub const DAZ: u32 = 1 << 6;
-    /// The exception flags (bits 0–5): sticky status, raised by the arithmetic itself; the other bits are the mode.
-    pub const FLAGS: u32 = 0x3F;
-    /// The rounding control set to round toward zero.
-    pub const ROUND_TOWARD_ZERO: u32 = 0b11 << 13;
-
-    /// Save the thread's mode and pin [`Self::CANONICAL`].
-    pub fn canonical() -> Self {
-        let saved = current();
-        // SAFETY: the canonical value is the environment compiled Rust assumes; drop restores the caller's.
-        unsafe { set(Self::CANONICAL) };
-        Self { saved, _thread: PhantomData }
-    }
-}
-impl Drop for FpModeGuard {
-    fn drop(&mut self) {
-        // SAFETY: the value this thread held before the guard, restored on that thread.
-        unsafe { set(self.saved) };
-    }
+/// The entry check: `UC_BAD_FP_MODE` unless this thread runs in the default mode.
+pub fn check() -> Result<(), u32> {
+    if is_default(current()) { Ok(()) } else { Err(UC_BAD_FP_MODE) }
 }
 
-/// Test probe: the MXCSR values seen where a call publishes (`Host::publish`), on this thread.
+/// Test only: a value the entry check reads in place of MXCSR on this thread. The register itself is never written, so
+/// no Rust code runs in another mode; a session's workers inherit the creating thread's value.
 #[cfg(test)]
-pub(crate) mod probe {
-    use std::cell::RefCell;
+pub(crate) mod fake {
+    use std::cell::Cell;
     thread_local! {
-        static SEEN: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        static VALUE: Cell<Option<u32>> = const { Cell::new(None) };
     }
-    pub(crate) fn record() {
-        let value = super::current();
-        SEEN.with_borrow_mut(|seen| seen.push(value));
+    pub(crate) fn get() -> Option<u32> {
+        VALUE.get()
     }
-    pub(crate) fn take() -> Vec<u32> {
-        SEEN.with_borrow_mut(std::mem::take)
+    pub(crate) fn set(value: Option<u32>) {
+        VALUE.set(value)
+    }
+    /// The substituted value for one scope; cleared on drop, on panic too.
+    pub(crate) struct Scope;
+    impl Scope {
+        pub(crate) fn new(value: u32) -> Self {
+            set(Some(value));
+            Self
+        }
+    }
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            set(None);
+        }
     }
 }
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::hint::black_box;
 
-    /// The test thread's mode for one test: set on creation, its previous value restored on drop, on panic too.
-    pub(crate) struct Outer(u32);
-    impl Outer {
-        pub(crate) fn set(value: u32) -> Self {
-            let previous = current();
-            unsafe { set(value) };
-            Self(previous)
+    const FTZ: u32 = 1 << 15;
+    const DAZ: u32 = 1 << 6;
+    const ROUND_TOWARD_ZERO: u32 = 0b11 << 13;
+    const ROUND_UP: u32 = 0b10 << 13;
+
+    /// The classification on given values: the mode bits decide, the exception flags do not.
+    #[test]
+    fn the_mode_bits_decide_and_the_flags_do_not() {
+        assert!(is_default(0x1F80));
+        // Every combination of the six sticky flags (invalid, denormal, divide by zero, overflow, underflow, precision).
+        for flags in 0..=UC_MXCSR_FLAGS {
+            assert!(is_default(0x1F80 | flags), "flags {flags:#x}");
+        }
+        for (what, value) in [
+            ("FTZ", 0x1F80 | FTZ),
+            ("DAZ", 0x1F80 | DAZ),
+            ("FTZ | DAZ", 0x1F80 | FTZ | DAZ),
+            ("round toward zero", 0x1F80 | ROUND_TOWARD_ZERO),
+            ("round up", 0x1F80 | ROUND_UP),
+            ("precision unmasked", 0x1F80 & !(1 << 12)),
+            ("invalid unmasked", 0x1F80 & !(1 << 7)),
+            ("all unmasked", 0),
+            ("FTZ | DAZ | round toward zero with flags", 0x1F80 | FTZ | DAZ | ROUND_TOWARD_ZERO | 0x21),
+        ] {
+            assert!(!is_default(value), "{what}: {value:#x}");
         }
     }
-    impl Drop for Outer {
-        fn drop(&mut self) {
-            unsafe { set(self.0) };
-        }
-    }
-    const HOSTILE: u32 = FpModeGuard::CANONICAL | FpModeGuard::FTZ | FpModeGuard::DAZ | FpModeGuard::ROUND_TOWARD_ZERO;
 
+    /// The test thread itself runs in the default mode (the Rust runtime's), and the check passes.
     #[test]
-    fn the_guard_pins_the_canonical_mode_and_restores_the_outer_one_exactly() {
-        // With a sticky flag (precision, bit 5) too: the caller's flags come back as they were.
-        let outer_value = HOSTILE | 1 << 5;
-        let _outer = Outer::set(outer_value);
-        assert_eq!(current(), outer_value);
-        {
-            let _guard = FpModeGuard::canonical();
-            assert_eq!(current(), FpModeGuard::CANONICAL);
-            // A nested guard (an entry point called from a guarded one) leaves the canonical mode in place.
-            drop(FpModeGuard::canonical());
-            assert_eq!(current(), FpModeGuard::CANONICAL);
-            // An inexact operation sets the precision flag inside; it does not leak out.
-            black_box(black_box(1.0f64) / black_box(3.0f64));
-        }
-        assert_eq!(current(), outer_value);
-    }
-
-    #[test]
-    fn the_guard_restores_the_outer_mode_on_unwind() {
-        let _outer = Outer::set(HOSTILE);
-        let result = std::panic::catch_unwind(|| {
-            let _guard = FpModeGuard::canonical();
-            panic!("unwinding through the guard");
-        });
-        assert!(result.is_err());
-        assert_eq!(current(), HOSTILE);
-    }
-
-    /// The direct witness: a guarded computation that produces a subnormal, reads one, or rounds a tie away from zero
-    /// returns the IEEE result although the caller set FTZ, DAZ and round toward zero. Unguarded, each differs.
-    #[test]
-    fn a_guarded_computation_keeps_subnormals_and_rounds_to_nearest_under_a_hostile_caller() {
-        let compute = || {
-            (
-                black_box(black_box(f64::MIN_POSITIVE) * black_box(0.5)).to_bits(),
-                black_box(black_box(f64::from_bits(1)) * black_box(2.0)).to_bits(),
-                black_box(black_box(1.0f64) + black_box(3.0 * 2f64.powi(-54))).to_bits(),
-            )
-        };
-        let ieee = (1u64 << 51, 2, 1.0f64.to_bits() + 1);
-        let outer = Outer::set(HOSTILE);
-        let guarded = {
-            let _guard = FpModeGuard::canonical();
-            compute()
-        };
-        let after = current();
-        let unguarded = compute();
-        drop(outer);
-        assert_eq!(after, HOSTILE, "the caller's mode, its flags untouched");
-        assert_eq!(guarded, ieee, "guarded under FTZ | DAZ | round toward zero");
-        assert_eq!(unguarded, (0, 0, 1.0f64.to_bits()), "the hostile mode itself, unguarded");
+    fn the_test_thread_runs_in_the_default_mode() {
+        assert!(is_default(read()), "{:#x}", read());
+        assert_eq!(check(), Ok(()));
+        let _fake = fake::Scope::new(0x1F80 | FTZ | DAZ);
+        assert_eq!(check(), Err(UC_BAD_FP_MODE));
     }
 }
-
-#[cfg(all(test, target_arch = "x86_64"))]
-pub(crate) use tests::Outer;

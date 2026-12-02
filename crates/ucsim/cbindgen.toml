@@ -44,6 +44,10 @@ header = """
  * Concurrent calls can return UC_BUSY. Only the live scheduler steps a live
  * session. Stop before detaching readers, then destroy with exclusive ownership.
  * UC_PANIC/UC_POISONED are terminal. Status, stop and destroy remain available.
+ * Floating-point mode (UC_CAP_FP_MODE): call every function with the control bits of MXCSR at
+ *  UC_MXCSR_DEFAULT (0x1F80: exceptions masked, round to nearest, FTZ and DAZ off; the exception
+ *  flags may be anything). Any other mode is refused with UC_BAD_FP_MODE before any argument or
+ *  state is read; the library never writes MXCSR. Save, set and restore it around each call.
  * Nanosecond timestamps are session-local. Grant admission, due, effective and
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
  */

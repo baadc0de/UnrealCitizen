@@ -2,7 +2,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 mod checkpoint;
 mod corpus;
-/// The floating-point mode the entry points pin: Rust only, nothing here crosses the ABI.
+/// The floating-point mode check of every entry point: Rust only (its codes are in `records`).
 ///
 /// cbindgen:ignore
 pub mod fpmode;
@@ -24,10 +24,12 @@ use std::{
 };
 type CallResult = Result<(), u32>;
 
-// Every entry point runs through `guard` or `session_call`, which pin the canonical floating-point mode for the call and
-// restore the caller's afterwards, after any unwind has been caught (`fpmode`).
+// Every entry point runs through `guard` or `session_call`, which first refuse a call made in another floating-point mode
+// than the default (`UC_BAD_FP_MODE`, `fpmode`): before any argument, handle or state is read.
 fn guard(f: impl FnOnce() -> CallResult) -> u32 {
-    let _fp = fpmode::FpModeGuard::canonical();
+    if let Err(code) = fpmode::check() {
+        return code;
+    }
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(())) => UC_OK,
         Ok(Err(e)) => e,
@@ -46,11 +48,13 @@ fn session_call(
     access: Access,
     call: impl FnOnce(&UcSession) -> CallResult,
 ) -> u32 {
+    if let Err(code) = fpmode::check() {
+        return code;
+    }
     // A non-null handle remains live until all calls are detached for destroy.
     let Some(session) = (unsafe { handle.as_ref() }) else {
         return UC_INVALID;
     };
-    let _fp = fpmode::FpModeGuard::canonical();
     let result = catch_unwind(AssertUnwindSafe(|| {
         if access != Access::Stop && session.shared.terminal.load(SeqCst) != UC_OK {
             return Err(UC_POISONED);
@@ -334,7 +338,8 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
                 | UC_CAP_TOMBSTONES
                 | UC_CAP_FLIGHT
                 | UC_CAP_ENVIRONMENT
-                | UC_CAP_QUANTUM,
+                | UC_CAP_QUANTUM
+                | UC_CAP_FP_MODE,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,
@@ -995,7 +1000,7 @@ mod schedule_tests;
 #[cfg(test)]
 mod quantum_tests;
 
-#[cfg(all(test, target_arch = "x86_64"))]
+#[cfg(test)]
 mod fpmode_tests;
 
 /// PR 2 review r2: one configured identity installs one set of content frames, whichever call creates the session.

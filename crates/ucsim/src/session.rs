@@ -169,11 +169,19 @@ impl UcSession {
     }
     fn spawn(&mut self, name: &str, run: impl FnOnce(&Shared) + Send + 'static) -> Result<(), u32> {
         let shared = self.shared.clone();
+        #[cfg(test)]
+        let fake = crate::fpmode::fake::get();
         let handle = thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                // The worker's own thread: the canonical floating-point mode for its whole life (`fpmode`).
-                let _fp = crate::fpmode::FpModeGuard::canonical();
+                #[cfg(test)]
+                crate::fpmode::fake::set(fake);
+                // A thread Rust spawned starts in the default floating-point mode; one that does not ends the session with
+                // a terminal error instead of running the rules in another mode (`fpmode`, which never writes MXCSR).
+                if let Err(code) = crate::fpmode::check() {
+                    shared.terminate(code);
+                    return;
+                }
                 if catch_unwind(AssertUnwindSafe(|| run(&shared))).is_err() {
                     shared.poison()
                 }
@@ -262,7 +270,7 @@ fn scheduler(shared: &Shared) {
             shared
                 .lateness
                 .store(now.duration_since(deadline).as_nanos() as u64, SeqCst);
-            debug_assert!(crate::fpmode::is_canonical(), "the worker's FP mode {:#x}", crate::fpmode::current());
+            debug_assert!(crate::fpmode::check().is_ok(), "the worker's FP mode {:#x}", crate::fpmode::current());
             if let Err(code) = shared.step(&mut host) {
                 shared.terminate(code);
                 return;

@@ -264,11 +264,20 @@ outside this build contract.
 
 **The floating-point mode.** The rules' binary64 arithmetic is bit-identical across the two targets only under the IEEE
 defaults, and on x86-64 that mode is the SSE control register MXCSR, which belongs to the calling thread: inside the
-Unreal process a plugin or a driver may leave flush-to-zero, denormals-are-zero or another rounding mode set. Every
-`uc_*` entry point therefore pins MXCSR to `0x1F80` (every exception masked, round to nearest, FTZ and DAZ off) on entry
-and restores the caller's value exactly, its exception flags included, on exit, also when it catches a panic
-(`crates/ucsim/src/fpmode.rs`, `FpModeGuard`). The live session's worker threads pin the same mode when they start, and
-debug builds assert it before each tick. On other architectures the guard is a no-op.
+Unreal process a plugin or a driver may leave flush-to-zero, denormals-are-zero or another rounding mode set. Rust may
+not change MXCSR's control bits itself (leaving them changed outside one `asm!` block is undefined behaviour), so the
+caller owns the environment:
+- **The contract.** The ABI requires the default x86-64 SSE mode: MXCSR's control bits at `UC_MXCSR_DEFAULT` (`0x1F80`:
+  every exception masked, round to nearest, FTZ and DAZ off); the sticky exception flags (`UC_MXCSR_FLAGS`, bits 0–5)
+  may be anything. Every `uc_*` entry point reads MXCSR (`stmxcsr`) and refuses a call made in any other mode with
+  `UC_BAD_FP_MODE` (11, a return code announced by `UC_CAP_FP_MODE`, no version change), before it reads an argument or
+  touches any state. The library never writes MXCSR (`crates/ucsim/src/fpmode.rs`).
+- **The live workers**, spawned by Rust, start in the default mode; each checks it once at start, and one that does
+  not ends its session with the terminal error `UC_BAD_FP_MODE` (debug builds also assert it before each tick).
+- **The game's call scope.** Every call the game makes goes through `UCSim::Call` (`game/Source/UnrealCitizen/Public/
+  Sim/UCSimFpMode.h`), which holds a `UCSim::FScopedCanonicalFpMode` for the call: `_mm_getcsr`, `_mm_setcsr(0x1F80)`,
+  the call into the DLL (opaque, so no floating-point code moves across it), then the saved value restored exactly.
+- On other architectures every mode is accepted.
 
 ## 4. Orrery code and its assumptions
 

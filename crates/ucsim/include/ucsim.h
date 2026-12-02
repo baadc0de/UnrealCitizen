@@ -37,6 +37,10 @@
  * Concurrent calls can return UC_BUSY. Only the live scheduler steps a live
  * session. Stop before detaching readers, then destroy with exclusive ownership.
  * UC_PANIC/UC_POISONED are terminal. Status, stop and destroy remain available.
+ * Floating-point mode (UC_CAP_FP_MODE): call every function with the control bits of MXCSR at
+ *  UC_MXCSR_DEFAULT (0x1F80: exceptions masked, round to nearest, FTZ and DAZ off; the exception
+ *  flags may be anything). Any other mode is refused with UC_BAD_FP_MODE before any argument or
+ *  state is read; the library never writes MXCSR. Save, set and restore it around each call.
  * Nanosecond timestamps are session-local. Grant admission, due, effective and
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
  */
@@ -109,6 +113,13 @@
  quantum events (codes 64–71) and tagged refusal receipts (`result = (21 << 32) | code`).
  */
 #define UC_CAP_QUANTUM 32768
+
+/*
+ The floating-point mode check (`docs/04-persistent-universe.md` §3): every entry point refuses a call made in another
+ mode than the default x86-64 SSE mode with `UC_BAD_FP_MODE`, and a live worker that starts in another mode ends its
+ session with that terminal error.
+ */
+#define UC_CAP_FP_MODE 65536
 
 #define UC_SEAT 1
 
@@ -183,6 +194,24 @@
 #define UC_POISONED 9
 
 #define UC_INCOMPATIBLE 10
+
+/*
+ The calling thread's MXCSR control bits are not those of `UC_MXCSR_DEFAULT` (FTZ, DAZ, another rounding mode or an
+ unmasked exception): the call was refused before any state was read or changed. Set the default mode around every
+ call (the exception flags may be anything) and repeat it. As a live session's terminal error: a worker thread
+ started in another mode.
+ */
+#define UC_BAD_FP_MODE 11
+
+/*
+ The floating-point mode every call requires: MXCSR with every exception masked, round to nearest, FTZ and DAZ off.
+ */
+#define UC_MXCSR_DEFAULT 8064
+
+/*
+ MXCSR's sticky exception flags (bits 0-5): status, not mode; the check ignores them.
+ */
+#define UC_MXCSR_FLAGS 63
 
 #define UC_OFFLINE 0
 
