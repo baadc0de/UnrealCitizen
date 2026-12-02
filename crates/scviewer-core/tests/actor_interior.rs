@@ -2,11 +2,15 @@
 //! `cargo test -p scviewer-core --test actor_interior -- --ignored --nocapture`. Prepared packs are read from
 //! `$UC_CONTENT_DIR` (default `<repo>/game/Content`).
 //!
-//! Done in this PR so far: every §3.1 value of `Player` (the five selected rows' GUIDs included) against the brief and the
-//! records read independently; the grids of the C2, the Golem and the Gladius; the environment grids of the scenario
-//! hangars, equal to the route's world frames where the route binds them; the prepared packs' contact sections against
-//! §3.4's extents and triangle counts, with the walker index bound. The aperture, lift, sensor, link, ladder and seat
-//! extraction and their printouts are WP-F8 PR 1's remaining work (the brief's design review, the implementation row).
+//! Every §3.1 value of `Player` (the five selected rows' GUIDs included) against the brief and the records read
+//! independently; the grids of the C2, the Golem and the Gladius; the environment grids of the scenario hangars, equal to
+//! the route's world frames where the route binds them; the prepared packs' contact sections against §3.4's extents and
+//! triangle counts, with the walker index bound; and the `interior` writer's report for the C2, the Golem, the Gladius
+//! and every scenario hangar (every aperture's role, ticks, playable ends, lock, start, close mode and origin with each
+//! qualifying rig's calls — options, scope components, outcomes, ends —, the bind-pose deviation of a record-less door,
+//! every runtime door interaction and the row it lands on (the role sweep), every rig shared by two doors, every lift
+//! with its stops, gate, landing doors, gateways, waits, carriage and call sources, every sensor with its box and
+//! rotation, every door link and dropped link, every ladder clip and seat action with the clip it came from).
 use scviewer_core::{actor_data, interior_data};
 use serde_json::Value as J;
 use std::path::{Path, PathBuf};
@@ -193,4 +197,95 @@ fn the_prepared_packs_are_within_the_admission_bounds() {
         }
     }
     println!("phase1_route: {total} contact triangles, walker index {:.1} MB", (20 * total) as f64 / 1e6);
+}
+
+/// One source's `interior` section with the writer's report (§3.5's printouts), every line printed.
+fn report(s: &scviewer_core::Session, src: &str) -> (uc_pack::interior::Interior, Vec<String>) {
+    let (i, lines) = interior_data::interior_report(s, src).unwrap_or_else(|e| panic!("{src}: {e:#}"));
+    println!("==== {src}");
+    for l in &lines {
+        println!("{l}");
+    }
+    (i, lines)
+}
+/// The role sweep (findings r14-1, r16-6): every runtime door interaction (`CollectDoors` over the clip catalog) lands
+/// on a `door` row, and every `door` row has one.
+fn every_runtime_door_is_a_door_row(src: &str, i: &uc_pack::interior::Interior, lines: &[String]) {
+    for l in lines.iter().filter(|l| l.starts_with("runtime door ")) {
+        assert!(!l.ends_with("aperture=none"), "{src}: a runtime door without a door row: {l}");
+        let a: usize = l.split("aperture=").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        assert_eq!(i.apertures[a].role, uc_pack::interior::role::DOOR, "{src}: {l}");
+    }
+    for (a, row) in i.apertures.iter().enumerate() {
+        if row.role == uc_pack::interior::role::DOOR {
+            assert!(lines.iter().any(|l| l.starts_with("runtime door ") && l.contains(&format!("aperture={a} "))), "{src}: door row {a} without a runtime door");
+        }
+    }
+}
+
+/// §3.2 on the real vehicles: the C2's grid, lift (stops, rest, gate, landing doors, gateway closed on arrival at 1 and
+/// 2, waits, carriage AABB, call sources), sensors, door links (the front hatch to the front doors and ramp), ladder
+/// (7.25 m, right exit only, `approachAngleAtTop` 0, the climb loop's rise) and seats; the Golem's entry door a `door`
+/// (finding r14-1) with its timings and origin; the Gladius packed and measured; the role sweep on each.
+#[test]
+#[ignore = "reads the LIVE P4k"]
+fn the_vehicle_interiors() {
+    use uc_pack::interior::{playable, role};
+    let s = session();
+    let (c2, lines) = report(&s, "CRUS_Starlifter_C2");
+    every_runtime_door_is_a_door_row("C2", &c2, &lines);
+    assert_eq!(c2.grid.unwrap().gravity_um_s2, [0, 0, -9_810_000]);
+    assert_eq!(c2.lifts.len(), 1);
+    let lift = &c2.lifts[0];
+    assert_eq!((lift.max_speed_um_s, lift.easing_distance_um), (3_500_000, 5_100_000));
+    assert_eq!((lift.open_wait_ticks, lift.queue_wait_ticks, lift.idling_ticks), (240, 300, 7_200));
+    assert_eq!((lift.stops.len(), lift.rest), (3, 1));
+    assert_eq!(lift.gates.len(), 1, "{lift:?}");
+    assert_eq!(lift.stops.iter().map(|s| s.landing_doors.len()).collect::<Vec<_>>(), [0, 1, 1]);
+    assert_eq!(lift.gateways.len(), 1, "the belly hatch");
+    assert_eq!(lift.gateways[0].arrived, 0b110, "closed on arrival at 1 and 2");
+    assert!(lift.sources.iter().filter(|s| s.stop == 0 && s.verbs.iter().any(|v| v.verb == 1)).count() >= 2, "{:?}", lift.sources);
+    for a in lift.gates.iter().chain(lift.stops.iter().flat_map(|s| &s.landing_doors)).chain(lift.gateways.iter().map(|g| &g.aperture)) {
+        assert_eq!((c2.apertures[*a as usize].role, c2.apertures[*a as usize].playable), (role::DOOR, playable::BOTH));
+    }
+    assert_eq!(c2.sensors.len(), 8);
+    assert_eq!(c2.links.len(), 6, "{:?}", c2.links);
+    assert_eq!(c2.ladders.len(), 1);
+    let l = &c2.ladders[0];
+    assert_eq!((l.height_um, l.auto_mountable, l.exit_back, l.exit_left, l.exit_right, l.top.approach_angle_udeg), (7_250_000, true, false, false, true, 0));
+    println!("C2 ladder: climb rise {} µm over {} ppm rungs; clips {:?}", l.climb_rise_um, l.travel_ppm, l.clips);
+    assert!(!c2.seats.is_empty());
+    let (golem, lines) = report(&s, "DRAK_Golem");
+    every_runtime_door_is_a_door_row("Golem", &golem, &lines);
+    let entry = lines.iter().find(|l| l.contains("/entry_door door")).expect("the Golem's entry door is a door (finding r14-1)");
+    println!("Golem entry door: {entry}");
+    assert!(golem.lifts.is_empty() && golem.sensors.is_empty());
+    // The Gladius (in no prepared scenario): its pilot seat's Select fragment has no layer, so the runtime has no seat
+    // route there and the writer refuses the seat by name (implementation note i11); its doors are analysed before.
+    let gladius = interior_data::interior_report(&s, "AEGS_Gladius").map(|_| ()).unwrap_err();
+    println!("==== AEGS_Gladius refused: {gladius:#}");
+    assert!(format!("{gladius:#}").contains("no Select action"), "{gladius:#}");
+    for (name, i) in [("C2", &c2), ("Golem", &golem)] {
+        println!("{name}: {}", i.summary());
+    }
+}
+
+/// §3.2 on the scenarios' hangars: their grids and aperture rows, and the role sweep.
+#[test]
+#[ignore = "reads the LIVE P4k"]
+fn the_hangar_interiors() {
+    let s = session();
+    let mut sources: Vec<String> = Vec::new();
+    for scenario in ["c2_hangar", "golem_showcase"] {
+        sources.push(definition(scenario)["environment"].as_str().unwrap().to_owned());
+    }
+    let route = definition("phase1_route");
+    for e in route["environments"].as_array().unwrap() {
+        sources.push(e.as_str().map(str::to_owned).unwrap_or_else(|| e["source"].as_str().unwrap().to_owned()));
+    }
+    for src in &sources {
+        let (i, lines) = report(&s, src);
+        every_runtime_door_is_a_door_row(src, &i, &lines);
+        println!("{src}: {}", i.summary());
+    }
 }

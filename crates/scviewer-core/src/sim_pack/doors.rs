@@ -1,0 +1,961 @@
+//! The runtime's doors, re-derived from the decomposed package (WP-F8 §3.2, the `interior` section's aperture rows).
+//!
+//! The Unreal runtime (`plugins/SCBridge`, Read) builds a clip catalog from the package's clips (`SCAnimImporter.cpp`:
+//! a clip's `LastFrame` is `⌈frame_count⌉` at its whole `fps`; a fragment's speed defaults to 1), binds a clip to every
+//! rig whose mesh has a node the clip keys (`DeriveBinding`; a rig is an instance whose mesh some clip binds,
+//! `SCImportJob.cpp`), and makes a door interaction for a fragment and a rig by `ASCVehicle::CollectDoors`
+//! (`SCExploration.cpp:120`): the data predicate (a valid door record's transition tag alone, or its open tag with a
+//! same-fragment clip carrying its close tag) across every rig the clip binds, else the Mannequin `Open`/`Close` pair on
+//! one fragment, then the joint stage (a driven joint present on a bound rig). A door call plays the options
+//! `ASCVehicle::PlayFragmentAt` gathers (`SCVehicle.cpp:408`): fragment and tag, positive weight, binding the rig, the
+//! rig's own clips first, aliases left out, each clip at `F.Speed × SpeedScale` in binary32.
+//!
+//! This module re-implements those rules over plain data (no archive), and from them gives each door unit its role, its
+//! completion and playback ticks (WP-F8 §3.2's single door rule: `⌈60 × LastFrame ÷ (fps × |rate|)⌉`, exact from the
+//! binary32 composed rate), its playable ends, authored lock and start, its close mode, and the clips that bake its two
+//! endpoints by the signed playback (the open endpoint where the open playback ends, the closed one where the close
+//! playback ends, or where the open playback starts for a reversible call). Every refusal of §3.2 that one aperture row
+//! cannot represent is an error naming the unit, the rigs and the values, in rig-id order.
+use super::*;
+use std::collections::BTreeSet;
+
+/// Prep's bound on one scope component (WP-F8 §3.2, Declared: at most 3^⌈16/3⌉ = 729 maximal sets).
+pub(crate) const COMPONENT_OPTIONS: usize = 16;
+
+fn ci(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+fn strings(v: &J) -> Vec<String> {
+    arr(v).iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()
+}
+
+/// One channel variant of a clip's bone (`bones[*]`, one per source skeleton).
+#[derive(Clone, Debug)]
+pub(crate) struct Channel {
+    pub source_path: String,
+    pub rotation: Option<([f64; 4], [f64; 4])>,
+    pub position: Option<([f64; 3], [f64; 3])>,
+    /// The channel's own animation: `⌈frame_count⌉` frames at `fps` (its listed source, else the clip's).
+    pub own_last: u32,
+    pub own_fps: u32,
+}
+/// One fragment entry of a clip.
+#[derive(Clone, Debug)]
+pub(crate) struct Frag {
+    pub fragment: String,
+    /// The option identity: its `guid`, else the fragment's JSON.
+    pub key: String,
+    pub weight: f64,
+    pub tags: Vec<String>,
+    pub frag_tags: Vec<String>,
+    pub scopes: Vec<String>,
+    /// The speed of this clip in the fragment (`animations[name == clip].speed`, default 1), binary32 as the runtime holds it.
+    pub speed: f32,
+    pub animations: Vec<String>,
+    pub joints: Vec<String>,
+}
+impl Frag {
+    pub fn has_tag(&self, tag: &str) -> bool {
+        !tag.is_empty() && self.frag_tags.iter().chain(&self.tags).any(|t| ci(t, tag))
+    }
+}
+/// A clip of the catalog (`FSCImportedClip`).
+#[derive(Clone, Debug)]
+pub(crate) struct Clip {
+    /// Its index among the scene's `root_entity.animations`.
+    pub entry: usize,
+    pub name: String,
+    pub owner: String,
+    pub fps: u32,
+    pub last_frame: u32,
+    pub frags: Vec<Frag>,
+    /// By the keyed node's exact name.
+    pub channels: BTreeMap<String, Vec<Channel>>,
+}
+/// A door record (`SCItemDoorParams` via the instance's `door`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DoorRecord {
+    pub speed: Option<f32>,
+    pub transition_tag: Option<String>,
+    pub open_tag: Option<String>,
+    pub close_tag: Option<String>,
+    pub is_opened: Option<bool>,
+    pub is_locked: Option<bool>,
+}
+impl DoorRecord {
+    pub fn read(door: &J) -> Option<Self> {
+        if !door.is_object() {
+            return None;
+        }
+        let tag = |k: &str| door[k].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        Some(DoorRecord {
+            speed: door["animation_speed"].as_f64().filter(|s| s.is_finite()).map(|s| s as f32),
+            transition_tag: tag("transition_tag"),
+            open_tag: tag("open_tag"),
+            close_tag: tag("close_tag"),
+            is_opened: door["is_opened"].as_bool(),
+            is_locked: door["is_locked"].as_bool(),
+        })
+    }
+    /// The rig's effective speed (`SCExploration.cpp:185`): a known, positive `DoorAnimationSpeed`, else 1.
+    pub fn effective_speed(&self) -> f32 {
+        self.speed.filter(|s| *s > 0.).unwrap_or(1.)
+    }
+}
+/// A rig: an instance whose mesh some clip binds (`USCRigComponent`).
+#[derive(Clone, Debug)]
+pub(crate) struct Rig {
+    /// The instance's pack id (`child/3:…`, `interior/2:…/17:…`, the root's name): rig-id order is this string's.
+    pub id: String,
+    /// `OwnerEntity`: the child's entity name, a placement's geometry path, the root's name.
+    pub owner: String,
+    pub mesh: String,
+    /// Every node name (sockets) and the animated ones (an identically named ancestor's alias is not animated).
+    pub nodes: Vec<String>,
+    pub animate: Vec<bool>,
+    pub door: Option<DoorRecord>,
+    /// The instance's origin, mm, pack basis.
+    pub origin_mm: [i32; 3],
+}
+fn own_path(p: &str) -> String {
+    let p = p.replace('\\', "/");
+    match p.get(..5) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("Data/") => p[5..].to_ascii_lowercase(),
+        _ => p.to_ascii_lowercase(),
+    }
+}
+fn tokens(path: &str) -> BTreeSet<String> {
+    path.to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+/// A track of a binding: the node, its channels and its own end.
+#[derive(Clone, Debug)]
+pub(crate) struct Track {
+    pub bone: String,
+    pub channel: Channel,
+}
+
+pub(crate) struct Catalog {
+    pub clips: Vec<Clip>,
+}
+impl Catalog {
+    /// The clips the runtime reads (`FSCAnimImporter::Read`): a sidecar with a whole `fps` in [1, 1000] and a
+    /// `frame_count` in [0, 100000]; any other is skipped, as the importer warns and skips it.
+    pub fn read<'a>(clips: &[J], root: &str, files: &impl Fn(&str) -> Result<&'a [u8]>) -> Result<Self> {
+        let mut out = vec![];
+        for (entry, c) in clips.iter().enumerate() {
+            let Some(path) = c["sidecar"].as_str() else { continue };
+            let Ok(bytes) = files(path) else { continue };
+            let side: J = serde_json::from_slice(bytes).with_context(|| format!("clip sidecar {path}"))?;
+            if let Some(mut clip) = Self::clip(c, &side, root) {
+                clip.entry = entry;
+                out.push(clip);
+            }
+        }
+        Ok(Catalog { clips: out })
+    }
+    fn timing(o: &J) -> Option<(u32, u32)> {
+        let fps = o["fps"].as_f64()?;
+        let frames = o["frame_count"].as_f64()?;
+        (fps.is_finite() && fps >= 1. && fps.fract() == 0. && fps <= 1000. && frames.is_finite() && (0. ..=100_000.).contains(&frames))
+            .then(|| (fps as u32, frames.ceil() as u32))
+    }
+    /// One clip from its scene entry and its sidecar (fragments from the sidecar, as the importer reads them).
+    pub fn clip(entry: &J, side: &J, root: &str) -> Option<Clip> {
+        let (fps, last_frame) = Self::timing(side)?;
+        let name = entry["name"].as_str().or(entry["id"].as_str()).or(side["name"].as_str())?.to_owned();
+        // `Clip.Owner`: the sidecar's `owner_entity`, else the root entity's name (`SCImportJob.cpp`, `FSCAnimImporter::Read`).
+        let owner = side["owner_entity"].as_str().filter(|o| !o.is_empty()).unwrap_or(root).to_owned();
+        let frag_source = if side["fragments"].is_array() { &side["fragments"] } else { &entry["fragments"] };
+        let frags = arr(frag_source)
+            .iter()
+            .filter(|f| f.is_object())
+            .map(|f| {
+                let animations: Vec<String> = arr(&f["animations"]).iter().filter_map(|a| a["name"].as_str().map(str::to_owned)).collect();
+                let speed = arr(&f["animations"])
+                    .iter()
+                    .find(|a| a["name"].as_str() == Some(name.as_str()))
+                    .and_then(|a| a["speed"].as_f64())
+                    .filter(|s| s.is_finite())
+                    .map_or(1., |s| s as f32);
+                let joints = arr(&f["procedurals"])
+                    .iter()
+                    .filter_map(|p| p["params"]["AttachmentJoint"].as_str())
+                    .filter(|j| !j.is_empty())
+                    .fold(Vec::<String>::new(), |mut v, j| {
+                        if !v.iter().any(|x| x == j) {
+                            v.push(j.to_owned());
+                        }
+                        v
+                    });
+                Frag {
+                    fragment: f["fragment"].as_str().unwrap_or_default().to_owned(),
+                    key: f["guid"].as_str().filter(|g| !g.is_empty()).map(str::to_owned).unwrap_or_else(|| f.to_string()),
+                    weight: f["option_weight"].as_f64().filter(|w| w.is_finite()).map_or(1., |w| w.max(0.)),
+                    tags: strings(&f["tags"]),
+                    frag_tags: strings(&f["frag_tags"]),
+                    scopes: strings(&f["scopes"]),
+                    speed,
+                    animations,
+                    joints,
+                }
+            })
+            .collect();
+        let sources = side["sources"].as_array();
+        let mut channels: BTreeMap<String, Vec<Channel>> = BTreeMap::new();
+        for value in side["bones"].as_object().map(|o| o.values().collect::<Vec<_>>()).unwrap_or_default() {
+            for c in value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value)) {
+                let Some(node) = c["source_node_name"].as_str() else { continue };
+                let rot = arr(&c["rotation"]);
+                let pos = arr(&c["position"]);
+                let quat = |v: &J| -> Option<[f64; 4]> { serde_json::from_value(v.clone()).ok() };
+                let vec3 = |v: &J| -> Option<[f64; 3]> { serde_json::from_value(v.clone()).ok() };
+                let rotation = (c["has_rotation"] != false && !rot.is_empty())
+                    .then(|| Some((quat(&rot[0])?, quat(rot.last()?)?)))
+                    .flatten();
+                let position = (c["has_position"] != false && !pos.is_empty())
+                    .then(|| Some((vec3(&pos[0])?, vec3(pos.last()?)?)))
+                    .flatten();
+                if rotation.is_none() && position.is_none() {
+                    continue;
+                }
+                let (own_fps, own_last) = match (sources, c["source"].as_u64()) {
+                    (Some(list), Some(i)) => list.get(i as usize).and_then(Self::timing).unwrap_or((fps, last_frame)),
+                    _ => (fps, last_frame),
+                };
+                channels.entry(node.to_owned()).or_default().push(Channel {
+                    source_path: c["source_skeleton_path"].as_str().unwrap_or_default().to_owned(),
+                    rotation,
+                    position,
+                    own_last,
+                    own_fps,
+                });
+            }
+        }
+        Some(Clip { entry: 0, name, owner, fps, last_frame, frags, channels })
+    }
+    /// The binding of a clip to a rig (`DeriveBinding`): per animated node the clip keys, the variant whose source path
+    /// scores best against the rig's mesh path (`ProvenanceScore`; ties to the smaller `path/name`).
+    pub fn binding(&self, clip: usize, rig: &Rig) -> Vec<Track> {
+        let c = &self.clips[clip];
+        let receiver = tokens(&rig.mesh);
+        let score = |ch: &Channel| {
+            let b = tokens(&ch.source_path);
+            let shared = receiver.intersection(&b).count() as i64 * 4;
+            let sided = ["front", "rear", "back", "left", "right"].iter().filter(|d| receiver.contains(**d) != b.contains(**d)).count() as i64 * 20;
+            shared - sided
+        };
+        let mut out = vec![];
+        for (i, node) in rig.nodes.iter().enumerate() {
+            if !rig.animate[i] {
+                continue;
+            }
+            let Some(variants) = c.channels.get(node) else { continue };
+            let best = variants
+                .iter()
+                .max_by(|x, y| score(x).cmp(&score(y)).then_with(|| y.source_path.cmp(&x.source_path)))
+                .expect("a keyed node has a variant");
+            out.push(Track { bone: node.clone(), channel: best.clone() });
+        }
+        out
+    }
+    pub fn binds(&self, clip: usize, rig: &Rig) -> bool {
+        let c = &self.clips[clip];
+        rig.nodes.iter().enumerate().any(|(i, n)| rig.animate[i] && c.channels.contains_key(n))
+    }
+    fn alias(&self, clip: &Clip, f: &Frag) -> bool {
+        !f.animations.iter().any(|a| ci(a, &clip.name)) && f.animations.iter().any(|a| self.clips.iter().any(|o| ci(&o.name, a)))
+    }
+    fn fragment_has_tag(&self, fragment: &str, tag: &str) -> bool {
+        self.clips.iter().any(|c| c.frags.iter().any(|f| ci(&f.fragment, fragment) && f.has_tag(tag)))
+    }
+    /// `PlayFragmentAt`'s options for a fragment and tag on a rig, each clip at `F.Speed × scale` in binary32.
+    pub fn options(&self, fragment: &str, tag: &str, rig: &Rig, scale: f32) -> Vec<Opt> {
+        let matches = |f: &Frag| ci(&f.fragment, fragment) && f.weight > 0. && (tag.is_empty() || f.has_tag(tag));
+        let target = own_path(&rig.owner);
+        let own = |c: &Clip| !target.is_empty() && own_path(&c.owner) == target;
+        let candidates = |c: usize| self.binds(c, rig) && self.clips[c].frags.iter().any(|f| matches(f) && !self.alias(&self.clips[c], f));
+        let only_own = (0..self.clips.len()).any(|c| candidates(c) && own(&self.clips[c]));
+        let mut options: Vec<Opt> = vec![];
+        for (index, c) in self.clips.iter().enumerate() {
+            if !self.binds(index, rig) || (only_own && !own(c)) {
+                continue;
+            }
+            for f in &c.frags {
+                if !matches(f) || self.alias(c, f) {
+                    continue;
+                }
+                let o = match options.iter_mut().position(|o| o.key == f.key) {
+                    Some(i) => &mut options[i],
+                    None => {
+                        options.push(Opt { key: f.key.clone(), weight: f.weight, scopes: f.scopes.clone(), clips: BTreeMap::new() });
+                        options.last_mut().unwrap()
+                    }
+                };
+                o.clips.insert(index, f.speed * scale);
+            }
+        }
+        options.sort_by(|a, b| a.key.cmp(&b.key));
+        options
+    }
+}
+
+/// An option of a door call: its clips by catalog index with their composed rates.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Opt {
+    pub key: String,
+    pub weight: f64,
+    pub scopes: Vec<String>,
+    pub clips: BTreeMap<usize, f32>,
+}
+fn conflicts(a: &[String], b: &[String]) -> bool {
+    a.is_empty() || b.is_empty() || a.iter().any(|s| b.iter().any(|t| ci(s, t)))
+}
+
+/// `⌈60 × last ÷ (fps × |rate|)⌉`, exact from the binary32 rate (WP-F8 §3.2, row F8-1's door rule); `None` beyond any
+/// representable tick count (a rate so slow the bound refuses it anyway).
+pub(crate) fn door_ticks(last: u32, fps: u32, rate: f32) -> Option<u64> {
+    assert!(rate != 0. && rate.is_finite() && fps > 0);
+    let bits = rate.abs().to_bits();
+    let (exp, frac) = ((bits >> 23) & 0xff, bits & 0x7f_ffff);
+    // |rate| = m × 2^e exactly.
+    let (m, e): (u128, i32) = if exp == 0 { (u128::from(frac), -149) } else { (u128::from(frac | 0x80_0000), exp as i32 - 150) };
+    let num = 60 * u128::from(last);
+    let den = u128::from(fps) * m;
+    if e >= 0 {
+        let den = den.checked_shl(e as u32)?;
+        u64::try_from(num.div_ceil(den)).ok()
+    } else {
+        let shift = (-e) as u32;
+        if shift > 80 {
+            return None;
+        }
+        u64::try_from((num << shift).div_ceil(den)).ok()
+    }
+}
+
+/// What prep reads of one door call on one rig.
+#[derive(Clone, Debug)]
+pub(crate) struct Call {
+    pub options: Vec<Opt>,
+    /// The agreeing combined endpoint's clips in layering order (option then catalog index) with the end each reaches
+    /// (`true`: `LastFrame`).
+    pub ends: Vec<(usize, bool)>,
+    pub completion: u64,
+    pub playback: u64,
+    /// The largest scope component (options).
+    pub largest_component: usize,
+    pub outcomes_per_component: Vec<usize>,
+}
+/// A unit's door, as the row and the bake need it.
+#[derive(Clone, Debug)]
+pub(crate) struct Door {
+    pub qualifying: Vec<usize>,
+    pub open_ticks: u32,
+    pub close_ticks: u32,
+    pub open_play_ticks: u32,
+    pub close_play_ticks: u32,
+    pub playable: u8,
+    pub locked: bool,
+    pub starts_open: bool,
+    pub close_mode: CloseMode,
+    pub open_bake: Vec<(usize, bool)>,
+    pub closed_bake: Vec<(usize, bool)>,
+    pub has_record: bool,
+    pub report: Vec<String>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseMode {
+    /// A single-procedural door: its transition played backward.
+    Reversed,
+    /// The close-tag options played forward at their own signed rates.
+    Forward,
+    /// One clip carries both tags and the two signed calls end at opposite frames: closes like a reversed door.
+    ReversibleShared,
+    /// One clip carries both tags and both calls end at the same frame: the close is inert (`playable` bit 1 clear).
+    InertShared,
+    /// No playable close.
+    None,
+}
+impl CloseMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            CloseMode::Reversed => "reversed transition",
+            CloseMode::Forward => "forward close clip",
+            CloseMode::ReversibleShared => "reversible shared clip",
+            CloseMode::InertShared => "inert shared clip",
+            CloseMode::None => "no close",
+        }
+    }
+}
+/// A runtime door interaction (`FSCDoorInteraction`): a rig and a fragment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Interaction {
+    pub rig: usize,
+    pub fragment: String,
+    pub joint: String,
+}
+/// `ASCVehicle::CollectDoors`, over every clip and fragment of the catalog and every rig (both tag branches, the data
+/// predicate across every bound rig, then the joint stage).
+pub(crate) fn collect_doors(cat: &Catalog, rigs: &[Rig]) -> Vec<Interaction> {
+    let mut doors: Vec<Interaction> = vec![];
+    for (ci_, clip) in cat.clips.iter().enumerate() {
+        for f in &clip.frags {
+            let mut data = false;
+            for r in rigs {
+                if let Some(d) = &r.door
+                    && cat.binds(ci_, r)
+                {
+                    let single = d.transition_tag.is_some();
+                    let tag = if single { d.transition_tag.as_deref() } else { d.open_tag.as_deref() };
+                    data |= tag.is_some_and(|t| f.has_tag(t))
+                        && (single || d.close_tag.as_deref().is_some_and(|t| cat.fragment_has_tag(&f.fragment, t)));
+                }
+            }
+            if !data && (!f.has_tag("Open") || !cat.fragment_has_tag(&f.fragment, "Close")) {
+                continue;
+            }
+            for (ri, r) in rigs.iter().enumerate() {
+                let tracks = cat.binding(ci_, r);
+                if tracks.is_empty() {
+                    continue;
+                }
+                let driven: Vec<String> = if f.joints.is_empty() { tracks.iter().map(|t| t.bone.clone()).collect() } else { f.joints.clone() };
+                for joint in driven {
+                    if !r.nodes.iter().any(|n| ci(n, &joint)) {
+                        continue;
+                    }
+                    if !doors.iter().any(|d| d.rig == ri && ci(&d.fragment, &f.fragment)) {
+                        doors.push(Interaction { rig: ri, fragment: f.fragment.clone(), joint });
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    doors
+}
+
+/// A door unit: one aperture of the pack whose clips may make it a runtime door.
+#[derive(Clone, Debug)]
+pub(crate) struct Unit {
+    /// The aperture's id, for messages.
+    pub id: String,
+    pub fragment: String,
+    /// The rigs it may play on (its instance's rig, or the rigs a root fragment's clips bind).
+    pub rigs: Vec<usize>,
+    /// Per rig, the bones that pose the aperture's objects (their nodes and ancestors).
+    pub bones: BTreeMap<usize, BTreeSet<String>>,
+}
+
+/// The tags a rig's door plays (`CollectDoors`' interaction fields).
+struct Tags {
+    open: String,
+    close: Option<String>,
+    reverse: bool,
+    speed: f32,
+}
+fn tags(r: &Rig) -> Tags {
+    match r.door.as_ref() {
+        Some(d) if d.transition_tag.is_some() => {
+            Tags { open: d.transition_tag.clone().unwrap(), close: d.close_tag.clone().or(Some("Close".into())), reverse: true, speed: d.effective_speed() }
+        }
+        Some(d) => Tags {
+            open: d.open_tag.clone().unwrap_or_else(|| "Open".into()),
+            close: Some(d.close_tag.clone().unwrap_or_else(|| "Close".into())),
+            reverse: false,
+            speed: d.effective_speed(),
+        },
+        None => Tags { open: "Open".into(), close: Some("Close".into()), reverse: false, speed: 1. },
+    }
+}
+
+/// The channels (bone, rotation 0 / position 1) a clip drives on a rig.
+fn channels(cat: &Catalog, clip: usize, rig: &Rig) -> Vec<(String, u8, Track)> {
+    let mut out = vec![];
+    for t in cat.binding(clip, rig) {
+        if t.channel.rotation.is_some() {
+            out.push((t.bone.clone(), 0, t.clone()));
+        }
+        if t.channel.position.is_some() {
+            out.push((t.bone.clone(), 1, t));
+        }
+    }
+    out
+}
+
+/// Maximal non-conflicting sets of the options `members` (indices), by brute force within one component.
+fn maximal_sets(options: &[Opt], members: &[usize]) -> Vec<Vec<usize>> {
+    let n = members.len();
+    let conflict = |a: usize, b: usize| conflicts(&options[members[a]].scopes, &options[members[b]].scopes);
+    let mut out = vec![];
+    for mask in 1u32..(1 << n) {
+        let set: Vec<usize> = (0..n).filter(|i| mask & (1 << i) != 0).collect();
+        // An option with an empty scope list conflicts with itself, but is drawn alone: a set is non-conflicting when
+        // no two distinct members conflict.
+        let independent = set.iter().all(|&a| set.iter().all(|&b| a == b || !conflict(a, b)));
+        if !independent {
+            continue;
+        }
+        let maximal = (0..n).filter(|i| mask & (1 << i) == 0).all(|o| set.iter().any(|&s| conflict(s, o)));
+        if maximal {
+            out.push(set.into_iter().map(|i| members[i]).collect());
+        }
+    }
+    out
+}
+
+/// One door call on one rig: its options factored into scope components, each component's maximal sets agreeing on
+/// the aperture's channels, completion and playback; the refusals of §3.2 named.
+fn call(cat: &Catalog, rig: &Rig, unit: &Unit, ri: usize, what: &str, options: Vec<Opt>, reversible: bool) -> Result<Call> {
+    let bones = unit.bones.get(&ri).cloned().unwrap_or_default();
+    let name = |o: &Opt| -> String {
+        let clips: Vec<String> = o.clips.iter().map(|(c, r)| format!("{}@{r}", cat.clips[*c].name)).collect();
+        format!("[{}]", clips.join(", "))
+    };
+    // Rates: zero refused by name; durations.
+    for o in &options {
+        for (c, r) in &o.clips {
+            ensure!(*r != 0., "{}: {what} on rig {}: clip {} has a composed rate of 0, which never finishes (WP-F8 §3.2)", unit.id, rig.id, cat.clips[*c].name);
+        }
+    }
+    let ticks = |c: usize, r: f32| -> Result<u64> {
+        let clip = &cat.clips[c];
+        door_ticks(clip.last_frame, clip.fps, r).with_context(|| format!("{}: {what}: clip {} at rate {r} has no representable duration", unit.id, clip.name))
+    };
+    // Components of the conflict relation.
+    let n = options.len();
+    let mut comp: Vec<usize> = (0..n).collect();
+    fn root(c: &mut [usize], i: usize) -> usize {
+        let mut i = i;
+        while c[i] != i {
+            c[i] = c[c[i]];
+            i = c[i];
+        }
+        i
+    }
+    for a in 0..n {
+        for b in a + 1..n {
+            if conflicts(&options[a].scopes, &options[b].scopes) {
+                let (x, y) = (root(&mut comp, a), root(&mut comp, b));
+                comp[x] = y;
+            }
+        }
+    }
+    let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..n {
+        let r = root(&mut comp, i);
+        components.entry(r).or_default().push(i);
+    }
+    let components: Vec<Vec<usize>> = components.into_values().collect();
+    for c in &components {
+        ensure!(
+            c.len() <= COMPONENT_OPTIONS,
+            "{}: {what} on rig {}: a scope component of {} options exceeds the {COMPONENT_OPTIONS} prep enumerates (WP-F8 §3.2): {}",
+            unit.id,
+            rig.id,
+            c.len(),
+            c.iter().map(|&i| name(&options[i])).collect::<Vec<_>>().join(" ")
+        );
+    }
+    // Options of different components always play together: no common channel of the aperture's bones, and one rate per
+    // clip.
+    let drives = |o: &Opt| -> BTreeSet<(String, u8)> {
+        o.clips.keys().flat_map(|&c| channels(cat, c, rig)).filter(|(b, _, _)| bones.contains(b)).map(|(b, k, _)| (b, k)).collect()
+    };
+    let check_pair = |a: &Opt, b: &Opt| -> Result<()> {
+        for (c, ra) in &a.clips {
+            if let Some(rb) = b.clips.get(c) {
+                ensure!(
+                    ra == rb,
+                    "{}: {what} on rig {}: clip {} is started by options {} and {} at rates {ra} and {rb}; one clip plays at one rate per outcome (WP-F8 §3.2, finding r38-a2)",
+                    unit.id,
+                    rig.id,
+                    cat.clips[*c].name,
+                    name(a),
+                    name(b)
+                );
+            }
+        }
+        if let Some(ch) = drives(a).intersection(&drives(b)).next() {
+            bail!(
+                "{}: {what} on rig {}: options {} and {} both drive channel {} {} of the aperture's bones; the pose would depend on the draw order (WP-F8 §3.2)",
+                unit.id,
+                rig.id,
+                name(a),
+                name(b),
+                ch.0,
+                if ch.1 == 0 { "rotation" } else { "position" }
+            );
+        }
+        Ok(())
+    };
+    for (x, cx) in components.iter().enumerate() {
+        for cy in &components[x + 1..] {
+            for &a in cx {
+                for &b in cy {
+                    check_pair(&options[a], &options[b])?;
+                }
+            }
+        }
+    }
+    // Within each component: its maximal sets, their endpoint (channel values), completion and playback.
+    type Sig = BTreeMap<(String, u8), String>;
+    let mut completion_lo = 0u64;
+    let mut completion_hi = 0u64;
+    let mut playback_lo = 0u64;
+    let mut playback_hi = 0u64;
+    let mut ends: Vec<(usize, bool)> = vec![];
+    let mut per_component = vec![];
+    let mut playbacks: Vec<BTreeMap<usize, u32>> = vec![]; // per first-component outcome: clip → rate bits (reversible check)
+    for c in &components {
+        let sets = maximal_sets(&options, c);
+        per_component.push(sets.len());
+        let mut results: Vec<(Sig, u64, u64, Vec<usize>)> = vec![];
+        for set in &sets {
+            for (i, &a) in set.iter().enumerate() {
+                for &b in &set[i + 1..] {
+                    check_pair(&options[a], &options[b])?;
+                }
+            }
+            let mut sig = Sig::new();
+            let (mut done, mut played) = (0u64, 0u64);
+            for &o in set {
+                for (&clip, &rate) in &options[o].clips {
+                    let at_last = rate > 0.;
+                    let d = ticks(clip, rate)?;
+                    played = played.max(d);
+                    let mut relevant = false;
+                    for (bone, kind, t) in channels(cat, clip, rig) {
+                        if !bones.contains(&bone) {
+                            continue;
+                        }
+                        relevant = true;
+                        let value = match kind {
+                            0 => t.channel.rotation.map(|(f, l)| format!("{:?}", if at_last { l } else { f })),
+                            _ => t.channel.position.map(|(f, l)| format!("{:?}", if at_last { l } else { f })),
+                        };
+                        sig.insert((bone, kind), value.unwrap_or_default());
+                    }
+                    if relevant {
+                        done = done.max(d);
+                    }
+                }
+            }
+            results.push((sig, done, played, set.clone()));
+        }
+        // Undriven channels differ from driven ones: compare over the union of keys.
+        let keys: BTreeSet<(String, u8)> = results.iter().flat_map(|r| r.0.keys().cloned()).collect();
+        let full = |s: &Sig| -> Vec<String> { keys.iter().map(|k| s.get(k).cloned().unwrap_or_else(|| "rest".into())).collect() };
+        let describe = |r: &(Sig, u64, u64, Vec<usize>)| -> String {
+            format!("{} (completion {}, playback {})", r.3.iter().map(|&o| name(&options[o])).collect::<Vec<_>>().join("+"), r.1, r.2)
+        };
+        let first = &results[0];
+        for r in &results[1..] {
+            ensure!(
+                full(&r.0) == full(&first.0),
+                "{}: {what} on rig {}: complete outcomes reach different endpoints: {} and {} (WP-F8 §3.2, findings r32-3, r33-4)",
+                unit.id,
+                rig.id,
+                describe(first),
+                describe(r)
+            );
+        }
+        let (lo_d, hi_d) = (results.iter().map(|r| r.1).min().unwrap(), results.iter().map(|r| r.1).max().unwrap());
+        let (lo_p, hi_p) = (results.iter().map(|r| r.2).min().unwrap(), results.iter().map(|r| r.2).max().unwrap());
+        completion_lo = completion_lo.max(lo_d);
+        completion_hi = completion_hi.max(hi_d);
+        playback_lo = playback_lo.max(lo_p);
+        playback_hi = playback_hi.max(hi_p);
+        if completion_lo != completion_hi || playback_lo != playback_hi {
+            bail!(
+                "{}: {what} on rig {}: complete outcomes disagree on their ticks: {} (WP-F8 §3.2, findings r32-3, r33-4)",
+                unit.id,
+                rig.id,
+                results.iter().map(describe).collect::<Vec<_>>().join("; ")
+            );
+        }
+        if reversible {
+            let played: Vec<BTreeMap<usize, u32>> = results
+                .iter()
+                .map(|r| r.3.iter().flat_map(|&o| options[o].clips.iter().map(|(c, x)| (*c, x.to_bits()))).collect())
+                .collect();
+            ensure!(
+                played.iter().all(|p| p == &played[0]),
+                "{}: {what} on rig {}: a reversible call's complete outcomes are not one effective playback: {} (WP-F8 §3.2, finding r39-a2)",
+                unit.id,
+                rig.id,
+                results.iter().map(describe).collect::<Vec<_>>().join("; ")
+            );
+            playbacks.push(played[0].clone());
+        }
+        for &o in &first.3 {
+            for (&clip, &rate) in &options[o].clips {
+                ends.push((clip, rate > 0.));
+            }
+        }
+    }
+    let _ = playbacks;
+    Ok(Call {
+        largest_component: components.iter().map(Vec::len).max().unwrap_or(0),
+        outcomes_per_component: per_component,
+        options,
+        ends,
+        completion: completion_hi,
+        playback: playback_hi,
+    })
+}
+
+/// The unequal-track refusal for a reversible call (finding r38-a1, r41-a2): every track of its clips on the rig ends
+/// at the clip's last frame.
+fn equal_tracks(cat: &Catalog, rig: &Rig, unit: &Unit, call: &Call) -> Result<()> {
+    for o in &call.options {
+        for &c in o.clips.keys() {
+            let clip = &cat.clips[c];
+            for t in cat.binding(c, rig) {
+                ensure!(
+                    u64::from(t.channel.own_last) * u64::from(clip.fps) >= u64::from(clip.last_frame) * u64::from(t.channel.own_fps),
+                    "{}: rig {}: the reversible clip {}'s track {} ends at frame {} of {} fps, before the clip's last frame {} of {} fps; a reversed call would resume elsewhere (WP-F8 §3.2, findings r38-a1, r41-a2)",
+                    unit.id,
+                    rig.id,
+                    clip.name,
+                    t.bone,
+                    t.channel.own_last,
+                    t.channel.own_fps,
+                    clip.last_frame,
+                    clip.fps
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn tick32(unit: &str, what: &str, v: u64) -> Result<u32> {
+    ensure!(
+        v <= u64::from(uc_pack::interior::bounds::DOOR_TICKS),
+        "{unit}: {what} {v} ticks exceed the {} a door row admits (WP-F8 §3.4, finding r35-a8)",
+        uc_pack::interior::bounds::DOOR_TICKS
+    );
+    Ok(v as u32)
+}
+
+/// One unit's door, or `None` when no rig of it qualifies (the aperture is `other`).
+pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction], unit: &Unit) -> Result<Option<Door>> {
+    let mut qualifying: Vec<usize> =
+        unit.rigs.iter().copied().filter(|r| interactions.iter().any(|d| d.rig == *r && ci(&d.fragment, &unit.fragment))).collect();
+    qualifying.sort_by(|a, b| rigs[*a].id.cmp(&rigs[*b].id));
+    qualifying.dedup();
+    if qualifying.is_empty() {
+        return Ok(None);
+    }
+    struct PerRig {
+        ri: usize,
+        open: Option<Call>,
+        close: Option<Call>,
+        mode: CloseMode,
+    }
+    let mut per = vec![];
+    for &ri in &qualifying {
+        let rig = &rigs[ri];
+        let t = tags(rig);
+        let open_options = cat.options(&unit.fragment, &t.open, rig, t.speed);
+        let open = if open_options.is_empty() { None } else { Some(call(cat, rig, unit, ri, "the open call", open_options, t.reverse)?) };
+        let (close_options, reverse) = if t.reverse {
+            (cat.options(&unit.fragment, &t.open, rig, -t.speed), true)
+        } else {
+            (t.close.as_deref().map(|c| cat.options(&unit.fragment, c, rig, t.speed)).unwrap_or_default(), false)
+        };
+        // A shared clip: the close call plays the open call's clips; classified by the ends both signed calls reach.
+        let shared = !reverse
+            && !close_options.is_empty()
+            && open.as_ref().is_some_and(|o| {
+                let open_clips: BTreeSet<usize> = o.options.iter().flat_map(|x| x.clips.keys().copied()).collect();
+                let close_clips: BTreeSet<usize> = close_options.iter().flat_map(|x| x.clips.keys().copied()).collect();
+                open_clips == close_clips
+            });
+        let mut mode = if reverse { CloseMode::Reversed } else { CloseMode::Forward };
+        if shared {
+            let o = open.as_ref().unwrap();
+            let sign = |opts: &[Opt]| -> BTreeMap<usize, bool> { opts.iter().flat_map(|x| x.clips.iter().map(|(c, r)| (*c, *r > 0.))).collect() };
+            let (a, b) = (sign(&o.options), sign(&close_options));
+            let opposite = a.iter().all(|(c, s)| b.get(c) != Some(s));
+            let same = a.iter().all(|(c, s)| b.get(c) == Some(s));
+            ensure!(
+                opposite || same,
+                "{}: rig {}: its shared open/close clips end some at opposite and some at equal frames (WP-F8 §3.2, finding r40-a2)",
+                unit.id,
+                rig.id
+            );
+            mode = if opposite { CloseMode::ReversibleShared } else { CloseMode::InertShared };
+        }
+        let reversible = matches!(mode, CloseMode::Reversed | CloseMode::ReversibleShared);
+        let close = if close_options.is_empty() || mode == CloseMode::InertShared {
+            if close_options.is_empty() {
+                mode = CloseMode::None;
+            }
+            None
+        } else {
+            Some(call(cat, rig, unit, ri, "the close call", close_options, reversible)?)
+        };
+        if reversible {
+            for c in open.iter().chain(close.iter()) {
+                equal_tracks(cat, rig, unit, c)?;
+            }
+            // A reversible open (an open/close pair is checked by its own call) and its reversal: one playback.
+            if let (Some(o), Some(c)) = (&open, &close) {
+                let a: BTreeMap<usize, u32> = o.options.iter().flat_map(|x| x.clips.iter().map(|(c, r)| (*c, r.abs().to_bits()))).collect();
+                let b: BTreeMap<usize, u32> = c.options.iter().flat_map(|x| x.clips.iter().map(|(c, r)| (*c, r.abs().to_bits()))).collect();
+                if mode == CloseMode::Reversed {
+                    ensure!(a == b, "{}: rig {}: its reversed close plays other clips or rates than its open (WP-F8 §3.2, finding r39-a2)", unit.id, rig.id);
+                }
+            }
+        }
+        per.push(PerRig { ri, open, close, mode });
+    }
+    // Across qualifying rigs: one value each, refused by name in rig-id order.
+    let list = |f: &dyn Fn(&PerRig) -> String| per.iter().map(|p| format!("{} {}", rigs[p.ri].id, f(p))).collect::<Vec<_>>().join(", ");
+    let agree = |what: &str, f: &dyn Fn(&PerRig) -> String| -> Result<()> {
+        let first = f(&per[0]);
+        ensure!(
+            per.iter().all(|p| f(p) == first),
+            "{}: its qualifying rigs disagree on {what}: {} (WP-F8 §3.2)",
+            unit.id,
+            list(f)
+        );
+        Ok(())
+    };
+    let ticks_of = |c: &Option<Call>| c.as_ref().map_or((0, 0), |c| (c.completion, c.playback));
+    agree("their ticks (finding r22-6)", &|p| {
+        let (a, b) = ticks_of(&p.open);
+        let (c, d) = ticks_of(&p.close);
+        format!("open {a}/{b} close {c}/{d}")
+    })?;
+    agree("their close mode (finding r36-k2)", &|p| p.mode.name().to_owned())?;
+    let lock = |p: &PerRig| rigs[p.ri].door.as_ref().and_then(|d| d.is_locked).unwrap_or(false);
+    agree("their authored lock (findings r35-a7, r35-k3)", &|p| format!("locked={}", lock(p)))?;
+    let opened = |p: &PerRig| rigs[p.ri].door.as_ref().and_then(|d| d.is_opened).unwrap_or(false);
+    agree("their authored start (finding r38-a3)", &|p| format!("opened={}", opened(p)))?;
+    let playable = |p: &PerRig| u8::from(p.open.is_some()) | (u8::from(p.close.is_some() && p.mode != CloseMode::InertShared) << 1);
+    let all_playable = per.iter().map(playable).fold(uc_pack::interior::playable::BOTH, |a, b| a & b);
+    let p0 = &per[0];
+    let (open_ticks, open_play) = ticks_of(&p0.open);
+    let (close_ticks, close_play) = ticks_of(&p0.close);
+    let open_bake: Vec<(usize, bool)> = p0.open.as_ref().map(|c| c.ends.clone()).unwrap_or_default();
+    let closed_bake: Vec<(usize, bool)> = match p0.mode {
+        CloseMode::Forward => p0.close.as_ref().map(|c| c.ends.clone()).unwrap_or_default(),
+        // The open playback's start.
+        _ => open_bake.iter().map(|(c, last)| (*c, !last)).collect(),
+    };
+    let mut report = vec![];
+    for p in &per {
+        let line = |what: &str, c: &Option<Call>| match c {
+            Some(c) => format!(
+                "{what}: options {} components {:?} largest {} completion {} playback {} ends {}",
+                c.options.len(),
+                c.outcomes_per_component,
+                c.largest_component,
+                c.completion,
+                c.playback,
+                c.ends.iter().map(|(x, l)| format!("{}@{}", cat.clips[*x].name, if *l { "last" } else { "0" })).collect::<Vec<_>>().join(",")
+            ),
+            None => format!("{what}: none"),
+        };
+        report.push(format!("rig {} close_mode={} {} | {}", rigs[p.ri].id, p.mode.name(), line("open", &p.open), line("close", &p.close)));
+    }
+    Ok(Some(Door {
+        open_ticks: tick32(&unit.id, "open_ticks", open_ticks)?,
+        close_ticks: tick32(&unit.id, "close_ticks", close_ticks)?,
+        open_play_ticks: tick32(&unit.id, "open_play_ticks", open_play)?,
+        close_play_ticks: tick32(&unit.id, "close_play_ticks", close_play)?,
+        playable: all_playable,
+        locked: lock(p0),
+        starts_open: opened(p0),
+        close_mode: p0.mode,
+        open_bake,
+        closed_bake,
+        has_record: rigs[qualifying[0]].door.is_some(),
+        report,
+        qualifying,
+    }))
+}
+
+/// Two `door` units with a common qualifying rig (findings r36-k5, r40-a5, r41-a1): refused on a vehicle with a lift;
+/// elsewhere their door calls' options must not conflict and their clips must drive no common channel.
+pub(crate) fn shared_rigs(cat: &Catalog, rigs: &[Rig], units: &[(&Unit, &Door)], has_lift: bool) -> Result<Vec<String>> {
+    let mut report = vec![];
+    for (i, (ua, da)) in units.iter().enumerate() {
+        for (ub, db) in &units[i + 1..] {
+            for &ri in da.qualifying.iter().filter(|r| db.qualifying.contains(r)) {
+                let rig = &rigs[ri];
+                report.push(format!("rig {} qualifies for {} and {} (vehicle lift: {has_lift})", rig.id, ua.id, ub.id));
+                ensure!(
+                    !has_lift,
+                    "rig {} qualifies for two door apertures, {} and {}, on a vehicle with a lift (WP-F8 §3.2, finding r36-k5)",
+                    rig.id,
+                    ua.id,
+                    ub.id
+                );
+                let calls = |u: &Unit| -> Vec<Opt> {
+                    let t = tags(rig);
+                    let mut v = cat.options(&u.fragment, &t.open, rig, t.speed);
+                    if let Some(c) = &t.close {
+                        v.extend(cat.options(&u.fragment, c, rig, t.speed));
+                    }
+                    v
+                };
+                let (oa, ob) = (calls(ua), calls(ub));
+                for a in &oa {
+                    for b in &ob {
+                        ensure!(
+                            !conflicts(&a.scopes, &b.scopes),
+                            "rig {}: door apertures {} and {} have conflicting scopes {:?} and {:?}; their strokes would interrupt each other (WP-F8 §3.2, finding r40-a5)",
+                            rig.id,
+                            ua.id,
+                            ub.id,
+                            a.scopes,
+                            b.scopes
+                        );
+                    }
+                }
+                let drives = |o: &[Opt]| -> BTreeSet<(String, u8)> {
+                    o.iter().flat_map(|x| x.clips.keys().flat_map(|&c| channels(cat, c, rig))).map(|(b, k, _)| (b, k)).collect()
+                };
+                if let Some(ch) = drives(&oa).intersection(&drives(&ob)).next() {
+                    bail!(
+                        "rig {}: door apertures {} and {} both drive channel {} {} (WP-F8 §3.2, finding r41-a1)",
+                        rig.id,
+                        ua.id,
+                        ub.id,
+                        ch.0,
+                        if ch.1 == 0 { "rotation" } else { "position" }
+                    );
+                }
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// A rig-timed action (a seat's Retract or Deploy, WP-F8 §3.2): the playback tick of the fragment's options for `tag` on
+/// the rig at speed 1, by the door playback rule, when the rig has clips of its own for it (`SCSeatRuntime.cpp:104`); the
+/// options' complete outcomes must agree on it.
+pub(crate) fn playback(cat: &Catalog, rig: &Rig, fragment: &str, tag: &str) -> Result<Option<(u64, String)>> {
+    let options = cat.options(fragment, tag, rig, 1.);
+    let target = own_path(&rig.owner);
+    let own = options.iter().any(|o| o.clips.keys().any(|c| !target.is_empty() && own_path(&cat.clips[*c].owner) == target));
+    if options.is_empty() || !own {
+        return Ok(None);
+    }
+    let unit = Unit { id: format!("{} {fragment}/{tag}", rig.id), fragment: fragment.to_owned(), rigs: vec![0], bones: BTreeMap::new() };
+    let c = call(cat, rig, &unit, 0, tag, options, false)?;
+    let clips = c.ends.iter().map(|(x, _)| cat.clips[*x].name.clone()).collect::<Vec<_>>().join(",");
+    Ok(Some((c.playback, clips)))
+}
+
+#[cfg(test)]
+#[path = "doors_tests.rs"]
+mod tests;

@@ -26,8 +26,9 @@ pub mod bounds {
     pub const GRAVITY_MAX: i64 = 1 << 30;
     /// Apertures per vehicle.
     pub const VEHICLE_APERTURES: usize = 1_024;
-    /// Door clip completion and playback ticks (10 s).
-    pub const DOOR_TICKS: u32 = 600;
+    /// Door clip completion and playback ticks (2 min; the C2's rear ramp plays 1,000, `hangar_xltop_001`'s top door
+    /// 3,000; WP-F8 implementation note i8), and a seat's rig-timed actions.
+    pub const DOOR_TICKS: u32 = 7_200;
     /// Lifts per vehicle; stops per lift; the stops' span along their axis (mm).
     pub const LIFTS: usize = 16;
     pub const STOPS: (usize, usize) = (2, 8);
@@ -38,12 +39,16 @@ pub mod bounds {
     pub const LIFT_ACCEL: (u64, u64) = (100_000, 5_000_000);
     /// `OpenWaitTime`, `QueueWaitTime`, `IdlingPeriod`, ticks; a remount delay likewise.
     pub const WAIT_TICKS: u32 = 600;
+    /// `IdlingPeriod`, ticks (carried, unused: 10 minutes; the C2's is 120 s, WP-F8 implementation note i9).
+    pub const IDLING_TICKS: u32 = 36_000;
     /// Call sources per lift; door verbs per source.
     pub const SOURCES: usize = 64;
     pub const VERBS: usize = 8;
     /// Sensors per vehicle; the stored AABB's half extents (mm); exit delay (ticks).
     pub const SENSORS: usize = 256;
-    pub const SENSOR_HALF_MM: (i64, i64) = (50, 2_000);
+    /// Half extents: the runtime reads a trigger as `offset ± extent` (`SCImportJob.cpp`), the C2's up to 6 m (WP-F8
+    /// implementation note i10).
+    pub const SENSOR_HALF_MM: (i64, i64) = (50, 24_000);
     pub const SENSOR_DELAY: u32 = 120;
     /// Door links per vehicle; the deepest chain (the runtime stops following at depth 9).
     pub const LINKS: usize = 1_024;
@@ -502,9 +507,10 @@ impl Interior {
                  (EasingDistance must be at least ⌈v² ÷ 10⁷⌉ = {} µm; WP-F8 §3.4)",
                 v2.div_ceil(10_000_000)
             );
-            for (field, v) in [("OpenWaitTime", lift.open_wait_ticks), ("QueueWaitTime", lift.queue_wait_ticks), ("IdlingPeriod", lift.idling_ticks)] {
+            for (field, v) in [("OpenWaitTime", lift.open_wait_ticks), ("QueueWaitTime", lift.queue_wait_ticks)] {
                 at_most(&format!("lift {name}: {field} (ticks)"), v, WAIT_TICKS)?;
             }
+            at_most(&format!("lift {name}: IdlingPeriod (ticks)"), lift.idling_ticks, IDLING_TICKS)?;
             for axis in 0..3 {
                 ensure!(
                     lift.carriage_lo_mm[axis] <= lift.carriage_hi_mm[axis],

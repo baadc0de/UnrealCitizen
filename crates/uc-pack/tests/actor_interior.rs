@@ -681,7 +681,8 @@ fn lift_bounds_hold_at_their_edges() {
         let b = with(|i| i.lifts[0].queue_wait_ticks = w);
         if ok { accepted(b) } else { refused(b, "QueueWaitTime") }
     }
-    refused(with(|i| i.lifts[0].idling_ticks = 601), "IdlingPeriod");
+    accepted(with(|i| i.lifts[0].idling_ticks = 36_000));
+    refused(with(|i| i.lifts[0].idling_ticks = 36_001), "IdlingPeriod");
     refused(with(|i| i.lifts[0].stops.truncate(1)), "1 stops");
     refused(
         with(|i| {
@@ -760,7 +761,7 @@ fn call_sources_are_ordered_by_entity_then_interaction() {
 
 #[test]
 fn sensor_bounds_hold_at_their_edges() {
-    for (w, ok) in [(100, true), (99, false), (4_000, true), (4_001, false)] {
+    for (w, ok) in [(100, true), (99, false), (48_000, true), (48_001, false)] {
         let b = with(|i| i.sensors[0].hi_mm = [-500 + w, 500, 500]);
         if ok { accepted(b) } else { refused(b, "sensor 0: half extent") }
     }
@@ -772,13 +773,13 @@ fn sensor_bounds_hold_at_their_edges() {
     refused(with(|i| i.sensors = vec![i.sensors[0].clone(); 257]), "257 sensors exceed 256");
 }
 
-/// Door clip ticks and playback ticks (finding r35-a8): at most 600 each, playback at least its completion tick.
+/// Door clip ticks and playback ticks (finding r35-a8): at most 7,200 each (implementation note i8: the C2's rear ramp plays 1,000), playback at least its completion tick.
 #[test]
 fn door_ticks_are_bounded() {
-    accepted(with(|i| i.apertures[FREE_A as usize] = ApertureRow { open_ticks: 60, open_play_ticks: 600, ..i.apertures[FREE_A as usize] }));
-    refused(with(|i| i.apertures[FREE_A as usize].open_play_ticks = 601), "aperture 4: open_play_ticks = 601 exceeds 600");
+    accepted(with(|i| i.apertures[FREE_A as usize] = ApertureRow { open_ticks: 60, open_play_ticks: 7_200, ..i.apertures[FREE_A as usize] }));
+    refused(with(|i| i.apertures[FREE_A as usize].open_play_ticks = 7_201), "aperture 4: open_play_ticks = 7201 exceeds 7200");
     refused(with(|i| i.apertures[FREE_A as usize].close_play_ticks = 39), "close_play_ticks 39 is below its completion tick 40");
-    refused(with(|i| i.apertures[FREE_A as usize].close_ticks = 601), "close_ticks = 601");
+    refused(with(|i| i.apertures[FREE_A as usize].close_ticks = 7_201), "close_ticks = 7201");
     refused(with(|i| i.apertures[FREE_A as usize].playable = 4), "playable 0x04");
     refused(with(|i| i.apertures[GEAR as usize].open_ticks = 1), "a gear aperture carries door fields");
     refused(with(|i| i.apertures[OTHER as usize].origin_mm = [1, 0, 0]), "an other aperture carries door fields");
@@ -881,8 +882,8 @@ fn seat_bounds_hold_at_their_edges() {
     refused(with(|i| i.seats[0].enter_ticks = 0), "enter_ticks = 0");
     accepted(with(|i| i.seats[0].exit_ticks = 65_536));
     refused(with(|i| i.seats[0].exit_ticks = 65_537), "exit_ticks");
-    accepted(with(|i| i.seats[0].deploy_ticks = 600));
-    refused(with(|i| i.seats[0].retract_ticks = 601), "retract_ticks");
+    accepted(with(|i| i.seats[0].deploy_ticks = 7_200));
+    refused(with(|i| i.seats[0].retract_ticks = 7_201), "retract_ticks");
 }
 
 #[test]
