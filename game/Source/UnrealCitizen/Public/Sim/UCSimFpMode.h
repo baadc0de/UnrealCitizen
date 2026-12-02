@@ -1,6 +1,6 @@
 // The floating-point mode around every ucsim call (docs/04-persistent-universe.md section 3, "The floating-point mode").
 // The library requires the default x86-64 SSE mode at every call (MXCSR control bits at UC_MXCSR_DEFAULT, 0x1F80: every
-// exception masked, round to nearest, FTZ and DAZ off), the caller's obligation under the platform calling convention,
+// exception masked, round to nearest, FTZ and DAZ off), the caller's obligation under the Windows x64 calling convention,
 // and never writes MXCSR itself; it detects a call made in another mode and refuses it with UC_BAD_FP_MODE, best effort.
 // Something in this process (a plugin, a driver, a codec) may have left another mode on this thread, so every call into
 // ucsim.dll goes through UCSim::Call, which meets the obligation: it holds an FScopedCanonicalFpMode for the call, and

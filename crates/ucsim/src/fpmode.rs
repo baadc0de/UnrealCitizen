@@ -1,14 +1,14 @@
 //! The floating-point mode the canonical rules require. Their binary64 arithmetic (F4's error bounds, F5's aerodynamics,
 //! F6's calibration) is bit-identical on Windows and Linux only under the default x86-64 SSE mode, MXCSR `0x1F80`: every
-//! exception masked, round to nearest, subnormals kept (FTZ and DAZ off). That mode at every call is the caller's
-//! obligation under the platform calling convention (the Windows x64 convention requires the standard MXCSR control
-//! bits at a call; the System V ABI keeps them at their default across calls), and Rust may not change the control
-//! bits itself, so the library never writes MXCSR: the game's `UCSim::Call` scope establishes the mode. Every `uc_*`
-//! entry point but the bootstrap reads MXCSR and refuses a call made in any other mode with `UC_BAD_FP_MODE` before it
-//! reads or changes any state: best-effort detection of a caller that broke the convention, not a guarantee (no
-//! compiled entry can make such a call sound). The live session's worker threads, which Rust spawns, start in the
-//! platform default; debug builds assert it (`docs/04-persistent-universe.md` §3). The sticky exception flags (bits
-//! 0–5) are status, not mode, and are ignored. On other architectures every mode is accepted.
+//! exception masked, round to nearest, subnormals kept (FTZ and DAZ off). Every call requires that mode: on Windows the
+//! caller's obligation under the x64 calling convention (the standard MXCSR control bits at a call), on Linux a ucsim
+//! precondition (System V only obliges a callee to preserve the caller's mode). Rust may not change the control bits
+//! itself, so the library never writes MXCSR: the game's `UCSim::Call` scope establishes the mode. Every `uc_*` entry
+//! point but the bootstrap reads MXCSR and refuses a call made in any other mode with `UC_BAD_FP_MODE` before it reads
+//! or changes any state: best-effort detection of a caller that broke the contract, not a guarantee (no compiled entry
+//! can make such a call sound). The live session's worker threads, which Rust spawns, start in the platform default;
+//! debug builds assert it (`docs/04-persistent-universe.md` §3). The sticky exception flags (bits 0–5) are status, not
+//! mode, and are ignored. On other architectures every mode is accepted.
 use crate::records::{UC_BAD_FP_MODE, UC_MXCSR_DEFAULT, UC_MXCSR_FLAGS};
 
 /// Whether an MXCSR value is the default mode: its control bits (masks, rounding, FTZ, DAZ) are those of `0x1F80`,

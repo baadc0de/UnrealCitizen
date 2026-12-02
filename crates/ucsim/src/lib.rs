@@ -26,7 +26,7 @@ type CallResult = Result<(), u32>;
 
 // Every entry point but `uc_get_api` runs through `guard` or `session_call`, which first refuse a call made in another
 // floating-point mode than the default (`UC_BAD_FP_MODE`, `fpmode`), before any argument, handle or state is read. The
-// default mode is the caller's obligation under the platform calling convention; the refusal is best-effort detection
+// default mode is the caller's obligation (Windows) or a ucsim precondition (Linux); the refusal is best-effort detection
 // of a caller that breaks it, not a guarantee (`docs/04-persistent-universe.md` §3).
 fn guard(f: impl FnOnce() -> CallResult) -> u32 {
     if let Err(code) = fpmode::check() {
@@ -377,7 +377,8 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
     })
 }
 
-/// Create a local offline or independently scheduled live session. On failure the handle is null.
+/// Create a local offline or independently scheduled live session. On failure the handle is null, except on
+/// UC_BAD_FP_MODE: that refusal writes nothing, and the output keeps the value it had.
 ///
 /// # Safety
 /// `config` must point to an aligned, initialized config and remain readable for the call.
@@ -430,7 +431,8 @@ fn create_session(
 /// Create a session using the supplied simulation content. The caller may release the input after return.
 ///
 /// # Safety
-/// The config and output follow uc_create's contract. The byte array must be readable for len bytes.
+/// The config and output follow uc_create's contract: on failure the handle is null, except on UC_BAD_FP_MODE, which
+/// writes nothing. The byte array must be readable for len bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_create_with_pack(
     config: *const UcConfig,
