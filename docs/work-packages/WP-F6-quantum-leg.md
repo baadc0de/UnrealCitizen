@@ -387,7 +387,7 @@ was non-zero). Order rows apply at stage 1; condition rows at the stage named.
 | 17 | `WRONG_SPOOL_STATE` | Spool outside Idle; Unspool outside Spooling and Spooled |
 | 18 | `NOT_ALIGNED` | Engage while the **current** angle to the target exceeds the process limit (`cos_ppm < c_process`, §5.2) |
 | 19 | `ALREADY_ABORTED` | Abort when the leg already has a cut (review r2, finding 1) |
-| 20 | `UNREACHABLE` | a carry Engage needs fails: the marker into the ship's parent frame (the angle and the requirement) or the ship up to its nearest body (code 7's test), any denial a positions-only carry can give (review r3, finding 8) |
+| 20 | `UNREACHABLE` | a carry Engage needs fails: the marker into the ship's parent frame (the angle and the requirement) or the ship up to its nearest body (code 7's test), a position the positions-only walk (§5.2) finds outside F4's admitted range (review r3, finding 8) |
 | 21 | `BEYOND_RANGE` | the marker is farther from the ship than the drive's `jumpRange` (review r3, finding 15; the client would jump partway, §6.1) |
 
 **Checks per action, in this order; the first that fails is the receipt's code:**
@@ -474,8 +474,16 @@ is 10⁶.
 - **When it runs** (Sourced conditions, §2.4): state Spooling or Spooled, a target, the delay elapsed, and the ship not
   strictly inside its nearest body ancestor's obstruction sphere (refusal 7's test). In Cooldown it does not run
   (**Declared**: the client allows it there, but our cooldown has no spool, which the client also requires).
-- **The angle** `cos_ppm`. `M_p` is the target's marker carried into the ship's parent frame (positions only, the
-  stage-1 snapshot, `q(k − 1)` for spinning links, F5 §2.4). `w = M_p − p` in s-units; `w′ = w >> σ_w` with
+- **The positions-only walk** (review r13, finding 1). Every "positions only" carry in this brief (the marker into the
+  ship's parent frame here, the ship up to its nearest body for refusal 7, the marker and the obstruction centres into
+  `F`, §6.1–6.2, and their re-runs on restore) is F3's walk of a point: `Link::up_position` up to the common ancestor,
+  then `Link::down_candidate` down, each refusing only a position outside F4's admitted range. It is **not**
+  `World::carry_position`, which builds a `Motion` and runs F4's full `carry`, whose rotating-link check bounds
+  `Ω × r` and would refuse a point that fits: a ship in Hurston's frame targeting a fixed station marker 10¹² m away on
+  a parent-frame axis has a rate–offset product of about 8.7 × 10²⁷, above 2⁹², yet the marker's position fits. Only
+  the departure and arrival reframes, which carry motion, use F4's full carry.
+- **The angle** `cos_ppm`. `M_p` is the target's marker carried into the ship's parent frame (the positions-only walk,
+  the stage-1 snapshot, `q(k − 1)` for spinning links, F5 §2.4). `w = M_p − p` in s-units; `w′ = w >> σ_w` with
   `σ_w = max(0, bitlen(max |wᵢ|) − 60)` (arithmetic shift); `f` the first column of the ship's quantised matrix
   (row 5): body +X, the forward axis, in the parent frame. Then
   `cos_ppm = clamp(round_half_away(10⁶ (f · w′) ÷ (2³⁰ ⌊√(Σ w′ᵢ²)⌋)), −10⁶, 10⁶)` (row F6-12), and 0 when `w′ = 0`.
@@ -844,7 +852,8 @@ Checked in §4.4's order; then, as one atomic change:
 3. The ship's angular velocity becomes 0 and its orientation is held for the whole leg (**Declared**: no
    auto-alignment and no rotation in transit; Engage required the current angle within the process limit, code 18).
    The carried velocity is replaced by the leg's each tick. **The actuation summary is set to zero** here (review r4,
-   finding 10), so neither the departure tick nor a settled tick after an `index = 0` Abort (which skips the transit
+   finding 10: mode SCM, every demanded and applied fraction 0; the ship's pilot, which `UcActuation` also
+   publishes, is untouched), so neither the departure tick nor a settled tick after an `index = 0` Abort (which skips the transit
    step that would zero it) republishes the previous tick's thrust fractions.
 4. The route (§6.1), the obstruction test (§6.2), the plan (§6.4) and the engage-time bounds (§9); any refusal undoes
    steps 1–3 (they are computed before anything is committed).
@@ -1069,14 +1078,40 @@ velocity `v₀` along that line; gravity there is 1.802 m/s² (F5 §3.2), which 
   cursor is set by a test-only constructor to serial `u64::MAX − 1` and then `u64::MAX`: the step completes, the
   publication carries the new revision with a baseline, and subscribers resync as after a restore; with the revision
   at `u64::MAX` too, the step is refused unchanged.
-- **Multi-tick `uc_step` is all or nothing** (review r12, finding 4). `uc_step(session, n)` already preflights the tick
-  counter for all `n` ticks; F6 preflights the watermark the same way, **before the first tick**: the call proceeds only
-  when `watermark + n × UC_EVENTS_PER_TICK_MAX ≤ u64::MAX` (in `u128`), and is otherwise refused `UC_INVALID` with
-  nothing committed. No prefix of a refused call is observable. Test: at watermark exactly
+- **Multi-tick `uc_step` is all or nothing** (review r12, finding 4; review r13, finding 3). Before the first tick,
+  `uc_step(session, n)` preflights **every** counter a tick can exhaust, for all `n` ticks, in `u128`: the tick counter
+  (`tick + n ≤ u64::MAX`, as today); the watermark (`watermark + n × UC_EVENTS_PER_TICK_MAX ≤ u64::MAX`); the
+  **cursor** (`serial + n ≤ u64::MAX`, or a revision below `u64::MAX` so that the one rollover a call of at most
+  2³² − 1 ticks can need is available); and, in a bound session, **the registrar's final tick**
+  (`binding.origin + tick + n ≤ u64::MAX`, which `Shared::step` otherwise discovers only after publishing a tick).
+  Any failure refuses the call `UC_INVALID` with nothing committed; after the preflight no per-tick check can fail. No
+  prefix of a refused call is observable. Tests, one per boundary, each with a command due on the first tick and the
+  cursor, pending queue and recoverable receipt checked unchanged after the refusal: the watermark (below); the cursor
+  (revision `u64::MAX`, serial `u64::MAX − 1`: `uc_step(2)` refused, `uc_step(1)` completes); and a bound session's
+  registrar (`origin + tick + 2 > u64::MAX`: `uc_step(2)` refused). Test: at watermark exactly
   `u64::MAX − UC_EVENTS_PER_TICK_MAX` with one event due, `uc_step(session, 2)` returns `UC_INVALID`, the sealed tick,
   the watermark and the pending command are unchanged and the lane's recoverable receipt is still the earlier one;
   `uc_step(session, 1)` then completes that tick, its receipt recoverable, and the next `uc_step(session, 1)` is
   refused.
+- **The live scheduler at exhaustion** (review r13, finding 4). The worker no longer `expect`s its step: before each
+  tick it runs the same single-tick checks (tick counter, watermark headroom, cursor capacity, the bound registrar's
+  final tick); when one fails it schedules nothing more, sets the session's terminal status to `UC_INVALID`
+  (exhausted, distinct from `UC_POISONED`) and exits, leaving the last completed publication readable and
+  `uc_schedule` at its sentinel once the sealed tick is `u64::MAX`. The scheduler's debt reset forms
+  `origin_tick = host.tick + 1` with `checked_add` and writes no timeline when no next tick exists; the registrar's pilot
+  transitions (`Host::submit_pilot`, `target_tick = tick + 1`) are formed with `checked_add` and are not submitted
+  when no next tick exists (nothing could execute them). Tested on the live path with injected boundary counters (a
+  test-only constructor for the tick, the watermark, the cursor and the binding origin): each ends in the terminal
+  status with no panic, the last publication readable, and no submission or timeline beyond the final tick.
+- **The other exhaustion points in `ucsim`** (review r13, sweep), each specified: `Host::publish`'s serial and
+  watermark `expect`s become unreachable, because `Host::step` (and every caller of `publish`) runs the pre-mutation
+  checks above, and they are replaced by checked returns mapped to `UC_INVALID`; `Host::cancel` (`uc_stop`) publishes
+  its cancellations under the same rollover rule, and with the revision exhausted too it still stops and records the
+  `CANCELLED` receipts in the lanes (recoverable) without publishing, so `uc_stop` stays idempotent and never panics;
+  restore's `reset_history` already returns `UC_INVALID` on an exhausted revision before replacing the host. Not
+  reachable from these boundaries, and left as they are: the corpus runner's `host.tick + 1` (corpus runs are short and
+  restore only their own checkpoints), the admitted-demand `expect` in `host.rs` (restored pending commands pass the same
+  admission code), and the fixture and layout `expect`s (static inputs).
 - `cbindgen` regenerates the C header; the game's records and the RPC snapshot gain the quantum view (it compiles and
   its corpus run equals `uc-bot`; presentation is F9's).
 
@@ -1170,6 +1205,12 @@ finding 7; sweep), by that policy; any failure refuses the checkpoint. For the c
   hold would steer the ship beyond F4's contract without a refresh. Tests: remaining holds of 600 restored and 601
   refused at the last Transit publication; after arrival, the first model step obeys the restored demand and its
   expiry falls at `expires`; an expired latch restores.
+- **The latch's authority** (review r13, finding 2; an F4 restore amendment, §15): a present latch has a non-zero
+  pilot and `1 ≤ latch.epoch ≤ ship.pilot.epoch`. F4 obeys a latch only while its `(pilot, epoch)` is the ship's
+  (`flight::effective`), so a latch from a **future** epoch would gain authority at a later handoff that never issued
+  it: a ship at `(A, 7)` restored with an unexpired latch for `(B, 8)` would obey B's demand once `UC_PILOT(B, 8)`
+  applies. Tests: that latch refused; a legitimate older latch (`(A, 7)` on a ship whose pilot is `(A, 7)`) restores
+  and stays inert after the handoff to `(B, 8)` (the first model step after it runs `Demand::ZERO`).
 - **Pilot epoch zero** (review r9, finding 5): a ship whose pilot epoch is 0 has never had an applied `UC_PILOT`, so
   no quantum order can have applied (every order needs the occupied pilot's tuple, §4.2); its quantum state must be
   the created one (Idle, every field 0, no leg); and **its pilot holder must be 0** (review r10, finding 1: F4's
@@ -1654,7 +1695,10 @@ new cases. Encoding 4 breaks both. PR 2 therefore:
 - **A failed carry** (review r3, finding 8): a targeted ship carried in another ship's frame so far out that the
   marker's carry into its parent frame is refused: the sample is unavailable (bit 2, requirement and cosine 0), its
   progress is unchanged and no event is emitted, Engage is refused 20, the publication shows bit 6, and a checkpoint
-  there restores; when the carrier moves back in range, the next tick samples again.
+  there restores; when the carrier moves back in range, the next tick samples again. **Paired with an in-range carry
+  that F4's motion carry would refuse** (review r13, finding 1): a ship in a spinning planet's frame targeting a fixed
+  station marker 10¹² m away on a parent-frame axis gets an **available** sample on both targets (the positions-only
+  walk; `World::carry_position` would refuse it on the `Ω × r` bound), and its Engage is not refused 20.
 - **Engage's current checks** (finding 6; review r4, finding 13): a calibrated ship that drifts to 6° is refused 18, and
   departs once back within 5° (progress kept); F4 has no stage-1 turn command, so a ship turned by an angular demand on
   tick `k − 1` and engaging at `k` is checked against the pose that turn left, and `Thrust, Engage` against
@@ -1845,8 +1889,10 @@ new cases. Encoding 4 breaks both. PR 2 therefore:
   dropped out in the Abort tick (`N_eff = i + 1`, the flat leg's `i` = 3); in each case `cut`, the effective plan and the
   remaining motion are unchanged. The `index = 0` assertion stays separate (no Transit publication precedes it).
 - **The settled tick** (r2 finding 2; r3 finding 6; review r4, finding 10): a ship that applied thrust on the tick
-  before (non-zero actuation) Engages and Aborts at `index = 0`: the tick's `UcActuation` is all zero, in the run and
-  in a restore-equal round trip, and its publication has the ship at `S` with the exit velocity; the counters show no sample, stage 3q, model step, integration, contact or crossing
+  before (non-zero actuation) Engages and Aborts at `index = 0`: the tick's `UcActuation` has mode SCM and every demanded
+  and applied fraction zero, while its pilot, entity and generation are unchanged (the occupied pilot who ordered
+  Engage and Abort is still published; review r13, finding 5: the record is not "all zero"), in the run and in a
+  restore-equal round trip, and its publication has the ship at `S` with the exit velocity; the counters show no sample, stage 3q, model step, integration, contact or crossing
   for it on that tick; on the next tick it is stepped as an ordinary ship in Cooldown (F5's crossings included); a
   checkpoint taken after the settled tick restores and replays equally.
 - **No spatial work, bounded work** (F0's exit; review r3, finding 16). Counters per entity over its whole tick for
@@ -2122,11 +2168,11 @@ calibrating, beside F4's and F5's figures, against 3 µs at p99; the Engage pass
 | 1 | `WP-F2-flight-data.md` §2 "Quantum" | the rules read kind 6; F2's fields are mirrored there and checked equal |
 | 1 | `docs/pu/simulation-pack.md` | kind 6, schema 1, its fields and writer; world schema 3 (`on_parent_surface`) |
 | 1 | `WP-F3-world-pack.md` §2 (destinations) and the extractor | world schema 3: each destination stores its type record's `onParentSurface`, which the extractor already reads for the marker's provenance; schemas 1 and 2 keep their destination layout (review r10, finding 6) |
-| 2 | `WP-F4-flight-rules.md` (restore validation) and `uc-rules` `world.rs` | a ship's pilot holder is 0 while its epoch is 0 (review r10, finding 1); **every live ship's** membership and own-frame epochs are equal, and a transiting ship's are at least 2 after a departure crossing (review r10, finding 3; review r11, finding 1); a latched demand's remaining hold `expires.saturating_sub(K) ≤ HOLD_MAX` (review r12, finding 2) |
+| 2 | `WP-F4-flight-rules.md` (restore validation) and `uc-rules` `world.rs` | a ship's pilot holder is 0 while its epoch is 0 (review r10, finding 1); **every live ship's** membership and own-frame epochs are equal, and a transiting ship's are at least 2 after a departure crossing (review r10, finding 3; review r11, finding 1); a latched demand's remaining hold `expires.saturating_sub(K) ≤ HOLD_MAX` (review r12, finding 2); a present latch's pilot non-zero and `1 ≤ latch.epoch ≤ ship.pilot.epoch` (review r13, finding 2) |
 | 1 | `WP-F10-scenario.md` §4 ("each input's exact contents") and `scviewer-core/src/scenario_verify.rs` | a vehicle pack holds exactly the `vehicle`, `flight` and `quantum` sections under its resolved record name (§3.2; review r5, finding 3) |
 | 1 | `docs/04-persistent-universe.md` §4 | the quantum-section row |
 | 2 | `WP-F0-phase1-plan.md` row F6 | the exit check names the route bundle's witness (`uc-bot --quantum-route` on both targets), the oracle's arrival tick and the single `QT_ARRIVED`. This text does not depend on owner question 1; its answer amends F0's trip (PR 3 or F7) separately |
-| 2 | `WP-F1-entity-registry.md` (`uc_schedule` at the last tick: `next_tick = 0`, checked addition; review r11, finding 7) and `ucsim/src/lib.rs` | the query's result when no next tick exists; publication serial exhaustion rolls the revision before any mutation (refused only when the revision is exhausted too); `uc_step(n)` preflights the watermark for all `n` ticks, all or nothing (review r12, findings 3 and 4) |
+| 2 | `WP-F1-entity-registry.md` (`uc_schedule` at the last tick: `next_tick = 0`, checked addition; review r11, finding 7) and `ucsim/src/lib.rs` | the query's result when no next tick exists; publication serial exhaustion rolls the revision before any mutation (refused only when the revision is exhausted too); `uc_step(n)` preflights the tick counter, the watermark, the cursor and a bound registrar's final tick for all `n` ticks, all or nothing; the live worker handles exhaustion as a terminal `UC_INVALID` without panicking; checked `tick + 1` in the debt reset and the registrar's pilot transitions; `uc_stop` at an exhausted cursor (review r12, findings 3 and 4; review r13, findings 3 and 4) |
 | 2 | `WP-F1-entity-registry.md` (receipts, the event watermark) and `ucsim::{checkpoint, host}` | a `DENIED` `UC_QUANTUM` receipt's tagged `result` and its checkpoint validation (a non-zero lane, generation ≥ 1); `UC_QUANTUM`'s header `frame` and `frame_epoch` zero at admission, as `UC_PILOT` and `UC_DEMAND` (review r7, finding 9); restore-equal with the receiver's cursor; `UC_EVENTS_PER_TICK_MAX` replacing `UC_QUEUE_CAPACITY` in the watermark bound, and the host's pre-tick exhaustion check (§8.1) |
 | 2 | `WP-F5-gravity-atmosphere.md` §2.5, §3.1 | stage 2 and stage 6 skip ships in Transit; the arrival or drop-out replaces F5's step on the leg's last tick; `World::environment` answers the vacuum for them |
 | 2 | `WP-F3-world-pack.md` §5.4 | the arrival geometry, declared by F6 (§6.1, §7.2) |
@@ -2310,3 +2356,4 @@ profiles, rising and falling, satisfy every invariant.
 | 10 | Astra (`out/review/f6-brief-astra10.md`) | 7 (1 P1, 6 P2) | Revised (r11); Astra reproduced every number again, the slow drive's 1, 7, 7, 14, 14 included, and confirmed round 9's resolutions. **1** restore requires `epoch == 0 ⇒ holder == 0` (amends F4's restore checks); the forged `(holder A, epoch 0)` pristine ship refused beside the legal vacant, positive-epoch pilot whose leg continues (§8.2, §12, §15). **2** the early-cooldown speed is `min(v_E(i_max), D_v)`: an Abort-eligible ramp move is interior, `d(i) ≤ W(i)`, and a cruise move is clamped; `e + 1 ⊖ top_E` saturates; the slow drive with a 3,000 s cooldown allows 1,500 at `k_min + 1` (1,501 refused; the old bound gave 1,502), attained at `L` = 1,056,000 (§8.2, §12). **3** a transiting ship's membership and own-frame epochs are equal, and at least 2 when `origin_frame ≠ route_frame`; the station-to-star checkpoint with both at 1 refused, the root-to-station leg at 1 restored (§8.2, §12, §15). **4** Cooldown needs a non-surface destination the drive can reach: unbounded range or `range2_s > R_s²`; the 1 m-range drive with only a 24 km station refused (§8.2, §12). **5** the moving-moon witness asserts the arrival inside the sphere, then the receipts it can get: 4 during the cooldown and 3 after (flag bit 4 set, progress 0); refusal 7 is exercised by a ship calibrated outside that then enters, and the planet-sphere 7 test is rewritten the same way (a ship created inside never calibrates); §13 and §14 updated (§6.2, §12, §13, §14). **6** world schemas 1 and 2 keep their destination wire layout (the schema-3 destination is a new wire type); pre-PR-1 bytes with a destination decode exactly and re-encode byte for byte; the schema-2 refusal at session creation tested apart (§3.1, §12, §15). **7** within one ship, stage 3q runs and emits the cooldown, spool and calibration steps in that order; Target at 1 and Spool at 73 give `QT_SPOOLED` then `QT_CALIBRATED` at tick 390 on both targets (§7.3, §12). **Sweep:** a test whose witness the rules cannot produce (the planet-sphere refusal 7 from a ship created inside it) rewritten |
 | 11 | Astra (`out/review/f6-brief-astra11.md`) | 8 (1 P1, 6 P2, 1 P3) | Revised (r12); Astra reproduced every number again and confirmed round 10's resolutions. **Restore policy adopted** (owner-directed; §8.2, §13, §14): restore accepts exactly the well-formed states (every field in range, every derived value equal to its recomputation) that are closed under stepping (any admitted command or autonomous progression leaves an accepted state, without overflow, panic or a broken invariant); it does not prove reachability, the writing host is trusted for history (Declared: a forged but well-formed checkpoint may publish a Cooldown no leg produced); the reachability-style checks already present stay because they are cheap and preserve closure, and none is added; the tests split into closure (every accepted state stepped one tick restores again), historical inputs (range- or consistency-checked only) and ill-formed or derived fields (refused). **1** adopted (closure): equal membership and own-frame epochs on every live ship, the Transit minimum of 2 after a crossing kept; the forged Spooled `(1, 2)` refused, a station-to-star departure round trip restore-equal (§8.2). **2** declined: the Cooldown destination check from round 10 stays (cheap, content-only, closure-preserving), but its extension to the minimum route length is a new reachability check; a forged Cooldown for a drive whose range barely exceeds an arrival radius restores under the Declared policy and steps safely to Idle. **3** declined: a vacant pilot at epoch 1 on a Transit leg is well-formed and steps (the leg needs no pilot); it is a closure test. **4** declined: the stored sample is a historical record, range-checked; the publication is a function of stored state by design and may disagree with the next Engage, which recomputes; the next stage 3q replaces it; a closure test (§4.1, §8.2). **5** adopted: tests by class; `v0` is a historical input, −1 and `E_v + 1` refused, the in-range `v0` = 1 restores and supplies its exit speed; an `origin_pos` that still carries to `start` restores (§8.2). **6** adopted: §6.2 gives the moving moon's actual sequence (4 in its cooldown, 3 after), refusal 7 from a ship calibrated outside; the §13 path-obstruction row carries the departure-snapshot timing (§6.2, §13). **7** adopted: `uc_schedule` forms `next_tick` with `checked_add` and returns `next_tick = 0` ("none") at `u64::MAX`; the end-of-time test calls it (§8.1, §9, §12, §15). **8** adopted: the stage-two increment's bound is `(2n₂ − 1) min(A₁, A₂) + max(A₁, A₂)`, the smaller end of a linear increment; Appendix B's slow-drive line reads `T_abort(1,000)` (§6.4, Appendix B) |
 | 12 | Astra (`out/review/f6-brief-astra12.md`) | 6 (5 P2, 1 P3) | Revised (r13); Astra judged the restore policy sound, reproduced every number again and confirmed round 11's resolutions. **1** the requirement adds `min_ppm` in integers after rounding the increment, in row F6-13, execution, restore and the oracle; review r12's 0.49 m witness (10¹⁵, not 10¹⁵ + 1) joins the cross-target gate (§5.2, §10, §11). **2** restore requires a latched demand's remaining hold `expires.saturating_sub(K) ≤ HOLD_MAX`, expired latches valid; 600 restored, 601 refused, the first model step after arrival obeys the demand (an F4 restore amendment, §8.2, §15). **3** publication serial exhaustion rolls the revision before any mutation, with a full baseline, refused only when the revision is exhausted too, so the final tick is reached; tested on its own; "every submission is `UC_LATE`" qualified to otherwise admissible submissions (§8.1, §9, §15). **4** `uc_step(n)` preflights the watermark for all `n` ticks, all or nothing, as it does the tick counter; the two-tick call at the headroom boundary is refused with the sealed tick, watermark, pending command and recoverable receipt unchanged (§8.1, §15). **5** refusal 11's fixed-marker test on its own: a star-frame ship aligned and calibrated toward a moving non-surface moon refused 11 unchanged, the same marker from the planet's frame admitted (§12). **6** the cruise-abort proof uses `d(n) ≥ ⌊κ D_v⌋ ≥ 1` per remaining cruise tick (the old `≥ κ D_v` is false on the flat leg: 56,842 against 56,842.21); §15's F4 row names every live ship's epochs (§6.6, §15) |
+| 13 | Astra (`out/review/f6-brief-astra13.md`) | 5 (5 P2) | Revised (r14); Astra confirmed the round-12 changes and reproduced every number again. **1** every positions-only carry (calibration, refusal 7, the marker and obstruction centres, their restore re-runs) is F3's walk, `up_position` then `down_candidate`, not `World::carry_position`, whose motion carry checks `Ω × r`; the failed-carry test is paired with the 10¹² m in-range case, an available sample on both targets (§5.2, §12). **2** a restored latch needs a non-zero pilot and `1 ≤ latch.epoch ≤ ship.pilot.epoch`; the future `(B, 8)` latch on an `(A, 7)` ship refused, a legitimate older latch restores and stays inert across the handoff (an F4 restore amendment; §8.2, §15). **3** `uc_step(n)` preflights the tick counter, the watermark, the cursor (serial, or one available rollover) and a bound registrar's final tick for the whole call; each boundary tested with a command due on the first tick, the cursor, queue and receipt unchanged (§8.1). **4** the live worker handles exhaustion without `expect`: a terminal `UC_INVALID`, nothing scheduled after the final tick, the last publication readable; checked `tick + 1` in the debt reset and the registrar's pilot transitions; tested with injected boundary counters (§8.1, §15). **5** the settled tick's `UcActuation`: mode SCM, zero demanded and applied fractions, the pilot, entity and generation unchanged, before and after restore (§7.1, §12). **Sweep** (`ucsim`): `Host::publish`'s two `expect`s made unreachable by the pre-mutation checks and replaced by checked returns; `uc_stop` at an exhausted cursor records its receipts without publishing; restore's revision check already precedes replacement; the corpus runner's `tick + 1`, the admitted-demand and the fixture `expect`s are unreachable from these boundaries and left |
