@@ -5,18 +5,21 @@
 //!   integrator (`Rules::step`) moves the pose. A model never moves the pose and never resolves contact.
 //! - Units are the motion lattice of `position`: v-units, s-units, µm/s² (v-units per tick), w-units and µdeg/s²
 //!   (w-units per tick).
+//! - The reference model's aerodynamics (WP-F5 §5) live in `aero`, behind the seam: nothing outside the models reads
+//!   flight parameters or computes flight forces.
 use crate::content::Content;
 use crate::registry::{Latched, ShipPart};
 use uc_core::ruleset::CodecError;
 use uc_pack::Kind as SectionKind;
 
+pub mod aero;
 pub mod envelope;
 pub mod num;
 pub mod reference;
 pub mod rotation;
 pub mod substitute;
 
-pub use reference::Reference;
+pub use reference::{Params, Reference};
 pub use rotation::{Mat, Quat};
 pub use substitute::Substitute;
 
@@ -110,7 +113,8 @@ pub struct Kinematics {
     pub angular: [i64; 3],
 }
 
-/// Stage 2's sample, in the parent frame. Zero in F4; F5 fills it.
+/// Stage 2's sample, in the parent frame (WP-F5 §3.1, §4): gravity, the atmosphere's membership and density at the
+/// entity's position, and the air's velocity in its parent frame. All zero in vacuum and in F4's fixtures.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Environment {
     /// µm/s², which is v-units per tick.
@@ -129,6 +133,18 @@ pub enum Linear {
     Hold,
     /// A change of velocity in the body frame, v-units; the integrator adds `R dv` and gravity.
     Change([i64; 3]),
+}
+
+/// The shared integrator's velocity rule (WP-F4 §1 tick order, row 7), which `Rules::step` applies after every model
+/// step: a hold keeps the velocity exactly; a change adds `R dv` (the quantised matrix, half away; nothing for a zero
+/// change) and the sample's gravity, saturating at `i64`.
+pub fn integrate_velocity(vel: [i64; 3], matrix: &Mat, linear: Linear, gravity: [i64; 3]) -> [i64; 3] {
+    let Linear::Change(dv) = linear else { return vel };
+    let r = if dv == [0; 3] { [0; 3] } else { matrix.rotate(dv.map(i128::from)) };
+    std::array::from_fn(|i| {
+        let v = i128::from(vel[i]) + r[i] + i128::from(gravity[i]);
+        v.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+    })
 }
 
 /// The model-independent actuation summary (WP-F4 §1), published as `UcActuation`.

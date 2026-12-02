@@ -33,6 +33,13 @@ enum Command {
     Record {
         name_or_guid: String,
     },
+    /// A DataCore struct's declared fields (one line each: name, declared type), or with `--enum` an enumeration's
+    /// values.
+    Schema {
+        name: String,
+        #[arg(long = "enum")]
+        enumeration: bool,
+    },
     /// An archive file as text XML (binary CryXML converted): `Data/Libs/Particles/Gadgets/tractor_beam.xml`.
     P4kXml {
         path: String,
@@ -479,6 +486,17 @@ pub(crate) fn main() -> Result<()> {
         }
         Command::Record { name_or_guid } => {
             println!("{}", serde_json::to_string_pretty(&session.datacore_record(&name_or_guid)?)?);
+        }
+        Command::Schema { name, enumeration } => {
+            if enumeration {
+                for v in session.datacore_enum(&name)? {
+                    println!("{v}");
+                }
+            } else {
+                for f in session.datacore_schema(&name)? {
+                    println!("{} {}", f.name, f.ty);
+                }
+            }
         }
         Command::P4kXml { path } => print!("{}", session.p4k_read_xml(&path)?),
         Command::P4kMember(_) | Command::PlanetGrid(_) => unreachable!("archive-only command handled before session creation"),

@@ -80,7 +80,9 @@ did (`docs/pu/data-inventory.md` §1–2). It writes:
 - **Aerodynamics:**
   - base drag and lift coefficients, the multipliers, `controlSurfaceMinLinSpeed`;
   - each aero surface's name, size, orientation, offset, `peakLift`, `criticalAngle`, `fullyStalledAngle` and parent
-    part (the F5 contract).
+    part. *Amended by WP-F5 PR 2 (§5.1, §13):* the surfaces are carried, and are **not** F5's input. The client's flight
+    aerodynamics are a whole-ship law over the controller's `AerodynamicsParams`, so the reference model reads those
+    (flight schema 2, below), and the surfaces stay for a later model.
 - **Quantum:**
   - the drive's `params` and `splineJumpParams` (drive and engage speed, both stage rates, spool, cooldown,
     calibration delay);
@@ -237,6 +239,29 @@ its backward figure is rule 1 alone: both are the rows an in-game capture most n
 | Root mass | V, but the flight mass is not established: R5 and R6 provisional |
 | The minimum rule | declared |
 
+### Flight schema 2 (WP-F5 PR 2, §5.2)
+
+*Owner decision 2026-12-01:* flight schema 2, a new `(kind 3, schema 2)` pair, is schema 1 unchanged followed by an
+extension holding **every** leaf the client's flight model reads from the ship records that schema 1 does not: the U
+leaves the reference model's aerodynamics use (the maximum lift and drag coefficients, the landing gear's, the
+induced-drag factor and the five `BezierCurve`s) and every C leaf carried unused (afterburner capacitor, jerk profile,
+limiters, proximity assist, turbulence, fuel, damage, per-surface and per-thruster fields, the capacitor records the
+afterburner references).
+- **The inventory** is `crates/scviewer-core/src/flight_inventory.rs` (WP-F5 Appendix A): each path of `IFCSParams`,
+  `AeroSurface`, `SCItemThrusterParams` and `CapacitorAssignmentInputOutputDef`, classed S1 (schema 1), U, C, X (not
+  carried, with its reason) or Z (checked and not stored), with its pack type and the source type the record schema
+  declares.
+- **Encoding:** the record's raw `f32` bits for every floating leaf (triples and pairs in record order, never mapped to
+  the pack frame), `u8` flags, `u32` enumeration codes into a committed table, curves as a flag, a `u32` count (at
+  most 63) and their points' bits, `u32` list counts. The decoder checks finiteness, each leaf's sign rule, flags,
+  codes, counts and integer ranges (`Section::validate`, shared with encoding and in-memory admission).
+- **The archive test** (`cargo test -p scviewer-core --test flight_inventory -- --ignored`) walks each record type's
+  schema from its root and compares it with the inventory both ways, checks the records' layouts and Z constraints,
+  and compares every S1 leaf through an independent reimplementation of this brief's conversion and every U and C leaf
+  bit for bit, for the three ships.
+- The reference and substitute models require `(flight, 2)`; a schema-1 pack is refused before play. Schema 1 still
+  decodes.
+
 If the owner asks for one, an in-game capture can test a provisional row's assumption. A capture that confirms it
 promotes the row to gating. One that disagrees keeps the row provisional, and the reference is revised. Either way it
 is recorded in this brief, with the capture's provenance.
@@ -244,6 +269,8 @@ is recorded in this brief, with the capture's provenance.
 ## Register (§4)
 
 - **PR 1 adds no constants.**
+- **WP-F5 PR 2:** flight schema 2 stores its new leaves as raw `f32` bits, so it adds no storage unit; its rows are
+  in `docs/04-persistent-universe.md` §4 (WP-F5 §9).
 - **PR 2's fixed-point units:**
   - they are new rows in the register (§4), adopted with this brief;
   - they are storage units only (no lattice change);

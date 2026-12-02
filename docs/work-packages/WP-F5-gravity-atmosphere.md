@@ -1810,7 +1810,7 @@ the record schema both ways.
 | `gimbal.pitchAxis.` and `gimbal.yawAxis.`: `angleMin`, `angleMax` | C | `Scalar(Signed)` | deg, about the axis the field names (its frame not established) |
 | `gimbal.pitchAxis.` and `gimbal.yawAxis.`: `speed`, `accel` | C | `Scalar(NN)` | deg/s; deg/s² |
 | `gimbal.pitchAxis.` and `gimbal.yawAxis.`: `jointName`, `animation` | X | — | geometry joint and animation names; the pack has no joints, and the gimbal's frame is not established |
-| `gimbalInteractionStateOverrides` | Z | — | must be empty (all three ships' thrusters); its element type is not classified, so a non-empty one is an extraction error until it is. Terminal: the declared type checked is an array, its element type as the schema declares it (recorded in the inventory by PR 2); the element type is not walked |
+| `gimbalInteractionStateOverrides` | Z | — | must be empty (all three ships' thrusters); its element type is not classified, so a non-empty one is an extraction error until it is. Terminal: the declared type checked is `[ThrusterGimbalState]` (settled by PR 2 from the record schema: its members are `interactionState`, a weak pointer to `SInteractionState`, and `gimbalParams`, a `ThrusterGimbal`); the element type is not walked |
 | `thrusterAnimDriver`, `nozzleAnimation` | X | — | presentation |
 | `automateBackwashSize`, `toggleThrusterBackwash`, `thrusterBackwashAfterburnerMultiplier`, `thrusterBackwashMaxDensity`, `thrusterBackwashMaxResistance`, `thrusterBackwashMaxSpeed`, `thrusterBackwashSize` | X | — | the exhaust's effect on the surroundings, not the ship's motion |
 | `signatureEmitterParams.activeSignature`, `.fullDecayTime` | X | — | detection signatures, not motion |
@@ -1820,6 +1820,46 @@ the record schema both ways.
 | Path | Class | Type | Unit |
 |---|---|---|---|
 | `inputOutputMapping` | C | `Curve` | as authored (`useLUT` true on the record read) |
+
+## PR 2 implementation notes
+
+What PR 2 found in the data (LIVE 4.10.201.48085) and how it read the brief where the code had to choose:
+- **The three open items.**
+  - `gimbalInteractionStateOverrides` is declared `[ThrusterGimbalState]` (Appendix A updated); it is empty on every
+    fitted thruster of the three ships, so it stays Z.
+  - **The C2's and the Gladius's curves** are the Golem's, point for point, and pass §5.3's admission
+    (`scviewer-core/tests/aero_live.rs`). Three segments rely on `b² ≤ a c`, not two: `invertedPitchLift`'s first and
+    third and `yawLift`'s first. All their coefficients equal the Golem's (§5.2's table).
+  - **Appendix A's units** cannot be checked from the data (no record states a unit); the magnitudes agree with the
+    inferred units (afterburner ramps 0.2–2 s, jerk times 0.15–0.5 s, decay rates 3–12, distances 5–250 m, speeds 1–100 m/s),
+    and `torqueDistanceThreshold` is −1 on the Golem and the Gladius and 3 on the C2, so it stays `Signed` (a sentinel on two ships). The U
+    fields' units are those §5.3's law settles; every other unit stays "as authored" or inferred, documentation only.
+- **Polymorphic members.** `fuelUsageParams.idleCost`, `.fuelCostPer10KNewton` and `fuelBurnRatePer10KNewtonRN` are
+  declared `*SBaseResourceUnit`, whose layout has no fields; every record holds an `SStandardResourceUnit`. The
+  inventory names that concrete layout on a container row and checks each record's actual type against it, so a record
+  of another type fails, as §5.2's stopping rule asks of a polymorphic member.
+- **Containers are rows.** The inventory lists every struct the walk expands as a container row (its declared type and
+  the layout it expands), so "every schema path the walk reaches has an entry" covers containers too.
+- **Where admission runs.** §5.3's coefficient and curve admission runs when the model's parameters are decoded at
+  session creation (`Rules::new`, as WP-F4's envelope bounds), not in `Content::new`, which does not know the model.
+  A curve of more than 63 points is refused earlier, by the codec, with the section and the path.
+- **One ppm above 10¹⁰** is not an `f32`: the U-field test uses the next `f32` above 10⁴ (10,000.000977, 10,000,000,977
+  ppm); an S1 multiplier is tested one ppm above exactly.
+- **The substitute's tag** becomes `SUB` version 2 with its requirement and behaviour change, like `REF`; its witnesses
+  are re-baselined with the same tag-normalised comparison against PR 1's substitute run.
+- **The re-baseline's earlier runs.** "F4's run" is read as the run before WP-F5 (`2c2105c`): WP-F4's cases at the
+  registry encoding version 3 that WP-F3 introduced, since the encoding itself changed between WP-F4 and WP-F3. The
+  corpus `grid-crossing` case flies at the grid's 2,000 km edge, outside the air, so it is tag-only; `body-spin` is the
+  PR 1 case that changes in air. The flown crossing from 1,050 km is the acceptance run (`acceptance::round_trip`), which
+  passes unchanged.
+- **The capability query** keeps its fields: `hover` already answers the VTOL question (hold at zero airspeed in this
+  environment), and at zero airspeed the law gives no force, so it remains the exact gravity test in air.
+- **Constant-density convergence** runs the model and the shared integrator (`flight::integrate_velocity`, which
+  `Rules::step` now calls) with a fixed sample, since no admitted body has a constant density.
+- **The free fall's budget** is predicted from the oracle's own trajectory before the run: per tick, the airspeed's half
+  mm/s squared into `q` (F5-7), half a mg/m³ (F5-10), the altitude's half µm (F5-1, F5-2), half a v-unit per rounded
+  term (F5-8) and 10⁻¹² of the terms for binary64; the drag's contraction in velocity keeps a velocity error from
+  growing, and the density's slope couples the position error back. Gravity is exactly `g₀` below 10 km.
 
 ## Design review
 

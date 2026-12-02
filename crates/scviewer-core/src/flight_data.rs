@@ -3,13 +3,175 @@
 //! (`docs/pu/data-inventory.md` §1–2). Nothing is defaulted: a missing record field is an error naming the ship and
 //! the path. Values become fixed-point integers (round half away from zero from the record's value widened to f64);
 //! record vectors `(x, y, z)` (X right, Y forward, Z up) are stored in the pack frame as `(y, x, z)`.
+//!
+//! Flight schema 2 (WP-F5 §5.2): every other leaf the client's flight model reads from the controller, its aero
+//! surfaces, the fitted thrusters and the capacitor records the afterburner references, as the record's `f32` bits
+//! ([`JsonSource`] under `uc_pack::flight::ext`'s paths). The Z rows are checked here and not stored: `modifiers` and
+//! `modifiersLegacy` must be the zero reference, each thruster's `gimbalInteractionStateOverrides` empty
+//! (`flight_inventory.rs`).
 use crate::Session;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value as J;
 use std::collections::BTreeMap;
+use uc_pack::flight::ext::{FlightExt, IfcsExt, Leaves, List, Source, SurfaceExt, ThrusterExt};
 use uc_pack::flight::{
     Aero, AeroSurface, Afterburner, Direction, Flight, Ifcs, Quantum, QuantumProfile, Thruster,
 };
+
+/// What [`JsonSource`] resolves a record reference with (the session, or a test's table).
+pub trait Records {
+    fn record(&self, guid: &str) -> Result<J>;
+}
+impl Records for Session {
+    fn record(&self, guid: &str) -> Result<J> {
+        self.datacore_record(guid)
+    }
+}
+
+/// A DataCore record's JSON as flight schema 2's [`Source`]: each value at its `.`-separated path, or an error naming
+/// the context and the path. A floating value must be an `f32` widened exactly (the record's own bits) and finite;
+/// DataCore's JSON writes a non-finite float as `null`, which reads as missing.
+pub struct JsonSource<'a, R: Records> {
+    pub records: &'a R,
+    pub root: J,
+    pub ctx: String,
+}
+impl<'a, R: Records> JsonSource<'a, R> {
+    pub fn new(records: &'a R, root: J, ctx: impl Into<String>) -> Self {
+        JsonSource { records, root, ctx: ctx.into() }
+    }
+    fn at(&self, path: &str) -> Result<&J> {
+        at(&self.root, path, &self.ctx)
+    }
+    fn bits(&self, v: &J, path: &str) -> Result<u32> {
+        let x = v.as_f64().with_context(|| format!("{}: {path} is not a number", self.ctx))?;
+        let f = x as f32;
+        ensure!(f.is_finite() && f64::from(f) == x, "{}: {path} = {x} is not a finite f32", self.ctx);
+        Ok(f.to_bits())
+    }
+}
+impl<R: Records> Source for JsonSource<'_, R> {
+    fn scalar(&mut self, path: &str) -> Result<u32> {
+        let v = self.at(path)?;
+        self.bits(v, path)
+    }
+    fn vector<const N: usize>(&mut self, path: &str) -> Result<[u32; N]> {
+        let v = self.at(path)?;
+        let mut out = [0; N];
+        for (i, axis) in ["x", "y", "z"].into_iter().take(N).enumerate() {
+            let c = v.get(axis).filter(|c| !c.is_null()).with_context(|| format!("{}: missing {path}.{axis}", self.ctx))?;
+            out[i] = self.bits(c, &format!("{path}.{axis}"))?;
+        }
+        Ok(out)
+    }
+    fn int(&mut self, path: &str) -> Result<i64> {
+        self.at(path)?.as_i64().with_context(|| format!("{}: {path} is not an integer", self.ctx))
+    }
+    fn flag(&mut self, path: &str) -> Result<bool> {
+        self.at(path)?.as_bool().with_context(|| format!("{}: {path} is not a boolean", self.ctx))
+    }
+    fn flags(&mut self, path: &str) -> Result<Vec<bool>> {
+        let ctx = &self.ctx;
+        self.at(path)?
+            .as_array()
+            .with_context(|| format!("{ctx}: {path} is not a list"))?
+            .iter()
+            .map(|b| b.as_bool().with_context(|| format!("{ctx}: {path} holds a non-boolean")))
+            .collect()
+    }
+    fn text(&mut self, path: &str) -> Result<String> {
+        Ok(self.at(path)?.as_str().with_context(|| format!("{}: {path} is not text", self.ctx))?.to_owned())
+    }
+    fn curve(&mut self, path: &str) -> Result<(bool, Vec<[u32; 2]>)> {
+        let c = self.at(path)?;
+        let lut = at(c, "useLUT", &format!("{}: {path}", self.ctx))?
+            .as_bool()
+            .with_context(|| format!("{}: {path}.useLUT is not a boolean", self.ctx))?;
+        let points = at(c, "points", &format!("{}: {path}", self.ctx))?
+            .as_array()
+            .with_context(|| format!("{}: {path}.points is not a list", self.ctx))?
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let at = |axis: &str| -> Result<u32> {
+                    let v = p.get(axis).filter(|v| !v.is_null()).with_context(|| format!("{}: missing {path}.points[{i}].{axis}", self.ctx))?;
+                    self.bits(v, &format!("{path}.points[{i}].{axis}"))
+                };
+                Ok([at("x")?, at("y")?])
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok((lut, points))
+    }
+    fn reference(&mut self, path: &str) -> Result<(String, Box<Self>)> {
+        let guid = self.text(path)?;
+        ensure!(!zero_guid(&guid), "{}: {path} is the zero reference", self.ctx);
+        let record = self.records.record(&guid).with_context(|| format!("{}: {path} {guid} does not resolve", self.ctx))?;
+        let ctx = format!("{}: {path} {guid}", self.ctx);
+        Ok((guid, Box::new(JsonSource::new(self.records, record, ctx))))
+    }
+}
+
+fn zero_guid(guid: &str) -> bool {
+    guid.chars().all(|c| c == '0' || c == '-')
+}
+
+/// The Z rows (WP-F5 §5.2): checked at extraction and not stored.
+fn zero_reference(v: &J, path: &str, ctx: &str) -> Result<()> {
+    let guid = text(v, path, ctx)?;
+    if !zero_guid(guid) {
+        bail!("{ctx}: {path} is {guid}, not the zero reference: its record is not understood (WP-F5 §5.2, Z)");
+    }
+    Ok(())
+}
+fn empty_array(v: &J, path: &str, ctx: &str) -> Result<()> {
+    let a = at(v, path, ctx)?.as_array().with_context(|| format!("{ctx}: {path} is not a list"))?;
+    if !a.is_empty() {
+        bail!("{ctx}: {path} holds {} elements; its element type is not classified (WP-F5 §5.2, Z)", a.len());
+    }
+    Ok(())
+}
+
+/// Flight schema 2's extension from the controller's `IFCSParams`, its aero surfaces in schema 1's order and the fitted
+/// thrusters' `SCItemThrusterParams` in schema 1's order. Exposed for the writer's synthetic tests.
+pub fn extension<R: Records>(records: &R, ifcs: &J, thrusters: &[J], ctx: &str) -> Result<FlightExt> {
+    use crate::flight_inventory::{AERO_SURFACE, IFCS, RecordType, THRUSTER, check_instance};
+    zero_reference(ifcs, "modifiers", ctx)?;
+    zero_reference(ifcs, "modifiersLegacy", ctx)?;
+    let controller = IfcsExt::extract(&mut JsonSource::new(records, ifcs.clone(), ctx), "")?;
+    let surface_records = at(ifcs, "aeroSurfaces", ctx)?
+        .as_array()
+        .with_context(|| format!("{ctx}: aeroSurfaces is not a list"))?;
+    let surfaces = surface_records
+        .iter()
+        .enumerate()
+        .map(|(i, s)| SurfaceExt::extract(&mut JsonSource::new(records, s.clone(), format!("{ctx}: aeroSurfaces[{i}]")), ""))
+        .collect::<Result<Vec<_>>>()?;
+    let thruster_ext = thrusters
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let tctx = format!("{ctx}: thruster {i}");
+            empty_array(t, "gimbalInteractionStateOverrides", &tctx)?;
+            ThrusterExt::extract(&mut JsonSource::new(records, t.clone(), tctx), "")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    // Every record is the layout its inventory names (WP-F5 §5.2; code review r1): each container, polymorphic members
+    // included, holds the concrete type its row expands, so a member of another type is refused rather than read
+    // through a leaf the two types share; and every row is present.
+    let layouts = |t: &RecordType, record: &J, what: &str| -> Result<()> {
+        let problems = check_instance(t, record);
+        ensure!(problems.is_empty(), "{what}: {}", problems.join("; "));
+        Ok(())
+    };
+    layouts(&IFCS, ifcs, ctx)?;
+    for (i, s) in surface_records.iter().enumerate() {
+        layouts(&AERO_SURFACE, s, &format!("{ctx}: aeroSurfaces[{i}]"))?;
+    }
+    for (i, t) in thrusters.iter().enumerate() {
+        layouts(&THRUSTER, t, &format!("{ctx}: thruster {i}"))?;
+    }
+    Ok(FlightExt { ifcs: controller, surfaces: List(surfaces), thrusters: List(thruster_ext) })
+}
 
 /// The value at a `.`-separated path, or an error naming the ship, the record and the path.
 fn at<'a>(v: &'a J, path: &str, ctx: &str) -> Result<&'a J> {
@@ -84,13 +246,14 @@ pub fn direction(token: &str) -> Option<Direction> {
         _ => return None,
     })
 }
-fn thruster(port: &str, flags: &str, item: &J, ctx: &str) -> Result<Thruster> {
+/// A port's thruster and its `SCItemThrusterParams` (flight schema 2 reads its other leaves).
+fn thruster(port: &str, flags: &str, item: &J, ctx: &str) -> Result<(Thruster, J)> {
     let ctx = format!("{ctx}: thruster port {port}");
     let t = component(item, "SCItemThrusterParams", &ctx)?;
     // Tokens are authored in either case (the C2's `-y retro`, the Golem's `-Y retro`).
     let lower = flags.to_ascii_lowercase();
     let tokens: Vec<&str> = lower.split_whitespace().collect();
-    Ok(Thruster {
+    Ok((Thruster {
         port: port.to_owned(),
         item: record_name(item),
         group: text(t, "thrusterType", &ctx)?.to_owned(),
@@ -100,7 +263,7 @@ fn thruster(port: &str, flags: &str, item: &J, ctx: &str) -> Result<Thruster> {
         axes: tokens.iter().filter_map(|t| direction(t)).collect(),
         retro: tokens.contains(&"retro"),
         main_rear: tokens.contains(&"main") && tokens.contains(&"rear"),
-    })
+    }, t.clone()))
 }
 fn profile(p: &J, ctx: &str) -> Result<QuantumProfile> {
     Ok(QuantumProfile {
@@ -238,11 +401,14 @@ pub fn flight(session: &Session, hull: &str) -> Result<Flight> {
     // Thrusters as N3 joined them (Appendix A): each port the vehicle XML types as a thruster and its default loadout
     // entry. A port the loadout leaves empty has no thruster; a fitted item without thruster parameters is an error.
     let mut thrusters = Vec::new();
+    let mut thruster_params = Vec::new();
     for (port, flags) in &ports {
         let Some(item) = by_port.get(port.as_str()) else {
             continue;
         };
-        thrusters.push(thruster(port, flags, item, ctx)?);
+        let (t, params) = thruster(port, flags, item, ctx)?;
+        thrusters.push(t);
+        thruster_params.push(params);
     }
     let controller = controller.with_context(|| format!("{ctx}: no flight controller fitted"))?;
     let drive = drive.with_context(|| format!("{ctx}: no quantum drive fitted"))?;
@@ -275,6 +441,7 @@ pub fn flight(session: &Session, hull: &str) -> Result<Flight> {
     let tctx = format!("{ctx}: {}", record_name(&tank));
     let container = component(&tank, "ResourceContainer", &tctx)?;
     let new_afterburner = ifcs.get("afterburnerNew").filter(|a| !a.is_null());
+    let ext = extension(session, ifcs, &thruster_params, &fctx)?;
     Ok(Flight {
         hull: hull.to_owned(),
         controller: record_name(&controller),
@@ -311,6 +478,11 @@ pub fn flight(session: &Session, hull: &str) -> Result<Flight> {
             disconnect_range_mm: scaled(q, "disconnectRange", 1e3, &qctx)?,
             tank_capacity_uscu: scaled(container, "capacity.standardCargoUnits", 1e6, &tctx)?,
         },
+        ext: Some(ext),
     })
 }
 
+
+#[cfg(test)]
+#[path = "flight_data_tests.rs"]
+mod tests;

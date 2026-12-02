@@ -8,7 +8,7 @@ use uc_rules::{
     Code, Content, Create, Fence, Kind, Op, Outcome, Requirements, World, encoding, limits,
 };
 
-/// A synthetic flight section (the uc-pack codec test's).
+/// A synthetic flight section of schema 1 (the uc-pack codec test's).
 fn flight() -> uc_pack::Flight {
     use uc_pack::flight::*;
     let profile = QuantumProfile {
@@ -77,16 +77,7 @@ fn flight() -> uc_pack::Flight {
             drag_multiplier_ppm: 5_000_000,
             lift_multiplier_ppm: 7_000_000,
             control_surface_min_lin_speed_mm_s: 30_000,
-            surfaces: vec![AeroSurface {
-                name: "HorizontalFuselage".into(),
-                size_mm: [4_500, 16_000],
-                offset_mm: [0; 3],
-                orientation_record_udeg: [0, 90_000_000, 0],
-                peak_lift_ppm: 1_100_000,
-                critical_angle_udeg: 16_000_000,
-                fully_stalled_angle_udeg: 20_000_000,
-                parent_part: String::new(),
-            }],
+            surfaces: vec![],
         },
         quantum: Quantum {
             drive: "synthetic_drive".into(),
@@ -96,7 +87,15 @@ fn flight() -> uc_pack::Flight {
             disconnect_range_mm: 20_646_000,
             tank_capacity_uscu: 1_000_000,
         },
+        ext: None,
     }
+}
+/// The same flight at schema 2: the fixture's extension for its two thrusters.
+fn flight2() -> uc_pack::Flight {
+    let fixture: uc_pack::Flight = serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json")).unwrap();
+    let mut ext = fixture.ext.unwrap();
+    ext.thrusters.0.truncate(2);
+    uc_pack::Flight { ext: Some(ext), ..flight() }
 }
 
 fn pack(frame: &str) -> Pack {
@@ -115,7 +114,7 @@ fn bundle(vehicles: &[&str]) -> Bundle {
             .flat_map(|id| {
                 [
                     uc_pack::Section::new(*id, Section::Vehicle(pack(id))),
-                    uc_pack::Section::new(*id, Section::Flight(flight())),
+                    uc_pack::Section::new(*id, Section::Flight(flight2())),
                 ]
             })
             .collect(),
@@ -188,7 +187,7 @@ fn ordinals_name_vehicle_assets_first_to_last() {
 
 #[test]
 fn required_sections_are_checked_by_asset_and_schema() {
-    let flight_for = |id: &str| uc_pack::Section::new(id, Section::Flight(flight()));
+    let flight_for = |id: &str| uc_pack::Section { id: id.into(), schema: 1, body: Section::Flight(flight()) };
     let needs_flight = Requirements {
         ship: vec![(SectionKind::Flight, 1)],
         session: vec![],
@@ -481,15 +480,15 @@ fn canonical_encoding_golden_bytes() {
             &0u32.to_le_bytes(),
             // Actuation: SCM, nothing demanded, X braking at its -X limit's fraction.
             &0u32.to_le_bytes(), &i32s(&[0; 6]), &i32s(&[applied_x, 0, 0, 0, 0, 0]),
-            // The reference model's tag and its empty state.
-            &0x5245_4601u32.to_le_bytes(), &0u32.to_le_bytes(),
+            // The reference model's tag (version 2 since WP-F5 PR 2) and its empty state.
+            &0x5245_4602u32.to_le_bytes(), &0u32.to_le_bytes(),
         ]),
     );
     assert_eq!(bytes, golden, "the registry encoding differs from its specification");
     assert_eq!(bytes.len(), 4 + 20 + 24 + 196 + 396);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "e7870e91f8b910bc6c2d9612632c325c5db476dff31667f95486b7d5c3a1ad7a"
+        "2b0b30cb43cd922e1bfea7ec2a8ddb43974fdb944211b0065248aa8169084d68"
     );
 }
 

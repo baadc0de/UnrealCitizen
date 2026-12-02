@@ -15,6 +15,7 @@ mod compare;
 pub mod contact;
 pub mod environment;
 pub mod gate;
+pub mod rebaseline;
 pub mod scripts;
 pub mod terrain;
 pub mod world;
@@ -495,7 +496,9 @@ mod crossing_witnesses {
 
     /// WP-F5 §8 (code review r5): `body-spin`'s ship flies across its reframes. Under both models it leaves the city
     /// for the star at tick 5, stage 6 brings it into the body at q(5), and it returns to the city at tick 8; its motion
-    /// differs between the models from the reframe on, so the case is flight-dependent.
+    /// differs between the models, so the case is flight-dependent. Since WP-F5 PR 2 it flies through the body's air
+    /// (10 m above the city, 866 m up): the reference model compensates the aerodynamics and the substitute damps, so
+    /// the two differ from the first piloted tick, before the reframe too.
     #[test]
     fn the_body_spin_ship_steps_its_flight_model_across_the_reframes() {
         let (reference, substitute) = (expected(), expected_substitute());
@@ -510,13 +513,41 @@ mod crossing_witnesses {
             let e = rows[t].entities.iter().find(|e| e.entity.0 == 4).unwrap();
             (e.s_um3600, e.vel_v, e.orientation, e.ang_w)
         };
-        // Before the reframe the two models agree on this straight demand; from the reframe on (rotated into the body
-        // frame, then the city's) they differ every tick.
-        for t in 0..4 {
-            assert_eq!(motion(a, t), motion(b, t), "tick {}", t + 1);
-        }
-        for t in 4..30 {
+        // At rest in still air on tick 1 both hold; from the first piloted tick (2) they differ every tick.
+        assert_eq!(motion(a, 0), motion(b, 0), "tick 1");
+        for t in 1..30 {
             assert_ne!(motion(a, t), motion(b, t), "tick {}", t + 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod aero_witnesses {
+    use super::*;
+
+    fn velocities(rows: &[Tick]) -> Vec<[i64; 3]> {
+        rows.iter().map(|r| r.entities.iter().find(|e| e.entity.0 == 1).unwrap().vel_v).collect()
+    }
+
+    /// WP-F5 §8 PR 2 "Corpus": the new flight-dependent cases do what they are named for under each model. The glider
+    /// falls vertically and ever faster under both; at its terminal speed the reference model changes it by under a
+    /// mm/s per tick; the toy ship holds its SCM target exactly in air from its first piloted tick under the reference
+    /// model, while the substitute's damping keeps it below.
+    #[test]
+    fn free_fall_terminal_and_cruise_witnesses() {
+        let (reference, substitute) = (expected(), expected_substitute());
+        for golden in [&reference, &substitute] {
+            let fall = velocities(&golden["free-fall"]);
+            assert_eq!(fall.len(), 120);
+            assert!(fall.iter().all(|v| v[0] == 0 && v[1] == 0));
+            assert!(fall.windows(2).all(|w| w[1][2] < w[0][2]), "ever faster");
+        }
+        let terminal = velocities(&reference["terminal"]);
+        assert!(terminal.windows(2).all(|w| (w[1][2] - w[0][2]).abs() < 60_000), "within a mm/s per tick");
+        let scm = 203_000 * 60_000;
+        let cruise = velocities(&reference["aero-cruise"]);
+        assert!(cruise[1..].iter().all(|v| *v == [scm, 0, 0]), "a hold in air: {:?}", &cruise[..3]);
+        let damped = velocities(&substitute["aero-cruise"]);
+        assert!(damped.iter().all(|v| v[0] < scm && v[0] > scm - 60_000_000));
     }
 }

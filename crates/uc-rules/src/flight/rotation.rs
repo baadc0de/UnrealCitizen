@@ -188,10 +188,17 @@ pub fn cross_term(omega: [i64; 3], d: [i128; 3]) -> [i128; 3] {
 /// Whether `−M ᵀ g` (the body gravity's compensation, at scale `q·q`) lies in the box `[−neg, +pos]` (WP-F4 §4 "The
 /// exact gravity test"). Exact: no quantised matrix.
 pub fn compensation_in_box(q: Quat, g: [i64; 3], pos: [i64; 3], neg: [i64; 3]) -> bool {
+    compensation_in_box_with(q, g, [0; 3], pos, neg)
+}
+
+/// The exact test extended by a body-frame disturbance `a_b` (WP-F5 §5.4, the aerodynamic acceleration): whether
+/// `n = −Mᵀg − a_b · (q·q)` lies in `[−a⁻ · q·q, +a⁺ · q·q]` per axis, in `i128`. With `|g| < 2³¹`, `|a_b| ≤ 2⁴⁰` and
+/// `q·q` near 2⁶⁰ every term stays below 2¹⁰⁵. A zero `a_b` is WP-F4's gravity test.
+pub fn compensation_in_box_with(q: Quat, g: [i64; 3], a_b: [i64; 3], pos: [i64; 3], neg: [i64; 3]) -> bool {
     let n = q.norm2();
     let m = q.numerators();
     (0..3).all(|j| {
-        let c: i128 = -(0..3).map(|i| m[i][j] * i128::from(g[i])).sum::<i128>();
+        let c: i128 = -(0..3).map(|i| m[i][j] * i128::from(g[i])).sum::<i128>() - i128::from(a_b[j]) * n;
         -i128::from(neg[j]) * n <= c && c <= i128::from(pos[j]) * n
     })
 }

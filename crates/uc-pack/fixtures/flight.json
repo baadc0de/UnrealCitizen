@@ -22,7 +22,16 @@
       "linear_time_to_full_ppm": [1000000, 1000000, 1000000],
       "angular_time_to_full_ppm": [1000000, 1000000, 1000000]
     },
-    "afterburner_new": null
+    "afterburner_new": {
+      "accel_positive_ppm": [1550000, 1300000, 1300000],
+      "accel_negative_ppm": [1400000, 1300000, 1350000],
+      "speed_positive_ppm": [1000000, 1100000, 1200000],
+      "speed_negative_ppm": [1000000, 1100000, 1250000],
+      "angular_accel_ppm": [1200000, 1200000, 1200000],
+      "angular_velocity_ppm": [1200000, 1200000, 1200000],
+      "linear_time_to_full_ppm": [1000000, 1000000, 1000000],
+      "angular_time_to_full_ppm": [1000000, 1000000, 1000000]
+    }
   },
   "thrusters": [
     {"port": "main", "item": "synthetic_main", "group": "Main", "capacity_mn": 3352000000, "capacity_new_mn": 0, "flags": "main rear uneditable", "axes": [], "retro": false, "main_rear": true},
@@ -47,5 +56,334 @@
     "spline": {"drive_speed_mm_s": 219200000000, "engage_speed_mm_s": 1500000, "stage_one_accel_mm_s2": 10246910000, "stage_two_accel_mm_s2": 24495000000, "spool_up_us": 5300000, "cooldown_us": 14400000, "calibration_delay_us": 1500000},
     "disconnect_range_mm": 20646000,
     "tank_capacity_uscu": 1000000
+  },
+  "ext": {
+    "ifcs": {
+      "afterburner": {
+        "ang_capacitor_scaling": true,
+        "ang_capacitor_scaling_curve": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "ramp_mapping": {"use_lut": false, "points": []},
+        "capacitor_threshold_ratio": 0.25,
+        "capacitor_angular_cost": 0,
+        "capacitor_idle_cost": 1,
+        "capacitor_linear_cost": 0,
+        "capacitor_max": 20,
+        "capacitor_regen_per_sec": 0.75,
+        "pre_delay_time": 0,
+        "ramp_down_time": 0.2,
+        "ramp_up_time": 0.6,
+        "capacitor_regen_delay_after_use": 0.2,
+        "capacitor_regen": {
+          "guid": "00000000-0000-4000-8000-000000000001",
+          "input_output_mapping": {"use_lut": true, "points": [[-0.1,0.5],[0,0.5],[0.1,0.5],[0.9,1],[1,1],[1.1,1]]}
+        },
+        "capacitor_regen_nav_mode": {
+          "guid": "00000000-0000-4000-8000-000000000001",
+          "input_output_mapping": {"use_lut": true, "points": [[-0.1,0.5],[0,0.5],[0.1,0.5],[0.9,1],[1,1],[1.1,1]]}
+        },
+        "capacitor_usage": {
+          "guid": "00000000-0000-4000-8000-000000000002",
+          "input_output_mapping": {"use_lut": true, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]}
+        }
+      },
+      "afterburner_new": {
+        "ang_capacitor_scaling": true,
+        "ang_capacitor_scaling_curve": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "ramp_mapping": {"use_lut": false, "points": []},
+        "capacitor_threshold_ratio": 0.25,
+        "capacitor_angular_cost": 0,
+        "capacitor_idle_cost": 1,
+        "capacitor_linear_cost": 0,
+        "capacitor_max": 20,
+        "capacitor_regen_per_sec": 0.75,
+        "pre_delay_time": 0,
+        "ramp_down_time": 0.2,
+        "ramp_up_time": 0.6,
+        "capacitor_regen_delay_after_use": 0.2,
+        "capacitor_regen": {
+          "guid": "00000000-0000-4000-8000-000000000001",
+          "input_output_mapping": {"use_lut": true, "points": [[-0.1,0.5],[0,0.5],[0.1,0.5],[0.9,1],[1,1],[1.1,1]]}
+        },
+        "capacitor_regen_nav_mode": {
+          "guid": "00000000-0000-4000-8000-000000000001",
+          "input_output_mapping": {"use_lut": true, "points": [[-0.1,0.5],[0,0.5],[0.1,0.5],[0.9,1],[1,1],[1.1,1]]}
+        },
+        "capacitor_usage": {
+          "guid": "00000000-0000-4000-8000-000000000002",
+          "input_output_mapping": {"use_lut": true, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]}
+        }
+      },
+      "acceleration_data": {
+        "angular_acceleration_limiter": "PerAxis",
+        "linear_acceleration_limiter_default": "NormalizedUniformWithMaxRadiusForwardOnly",
+        "angular_thrust_power_assignment_modifier": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "linear_thrust_power_assignment_modifier": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "positive_linear_scale": [1, 1, 1],
+        "negative_linear_scale": [1, 1, 1],
+        "positive_angular_scale": [1, 1, 1],
+        "negative_angular_scale": [1, 1, 1]
+      },
+      "positive_linear_scale": [1, 1, 1],
+      "negative_linear_scale": [1, 1, 1],
+      "positive_angular_scale": [0.125, 0.075, 0.1],
+      "negative_angular_scale": [0.15, 0.075, 0.1],
+      "linear_limiter_type": "NormalizedUniformWithMaxRadius",
+      "pitch_yaw_limiter_type": "Ellipsoid",
+      "linear_accel_decay": 3,
+      "angular_accel_decay": 7,
+      "jerk_profile": {
+        "ang_acceleration_decay": 12,
+        "lin_acceleration_decay": 3,
+        "ang_jerk_time": [0.15, 0.15, 0.15],
+        "lin_jerk_time": [0.5, 0.5, 0.5]
+      },
+      "scm_max_drag_multiplier": 4,
+      "precision_landing_multiplier": 1,
+      "torque_imbalance_multiplier": 0.45,
+      "max_speed_precision_mode_full_proximity_assist": 10,
+      "max_speed_precision_mode_zero_proximity_assist": 30,
+      "precision_min_distance": 5,
+      "precision_max_distance": 90,
+      "precision_accel_curve": {"use_lut": false, "points": []},
+      "torque_distance_threshold": -1,
+      "thruster_types_for_angular_control": [true, true, true],
+      "refresh_caches_on_landing_mode": false,
+      "atmospheric_flight": {
+        "aerodynamics": {
+          "max_pitch_lift_coefficient": 500,
+          "max_yaw_lift_coefficient": 18,
+          "max_pitch_drag_coefficient": 230,
+          "max_yaw_drag_coefficient": 180,
+          "landing_gear_drag_coefficient": 300,
+          "lift_induced_drag_reduction_factor": 35,
+          "pitch_lift_coefficient": {
+            "use_lut": false,
+            "points": [[-0.1, 0], [0, 0], [0.05, 0], [0.1, 0.9], [0.15, 0.9], [0.2333, 0.9], [0.3167, 0], [0.4, 0], [0.6, 0], [0.8, 0], [1, 0], [1.1, 0]]
+          },
+          "inverted_pitch_lift_coefficient": {"use_lut": false, "points": [[-0.1,0],[0,0],[0.0833,0],[0.1667,1],[0.25,1],[0.5,1],[0.75,0],[1,0],[1.1,0]]},
+          "yaw_lift_coefficient": {"use_lut": false, "points": [[-0.1,0],[0,0],[0.0733,0],[0.1467,1],[0.22,1],[0.48,1],[0.74,0],[1,0],[1.1,0]]},
+          "pitch_drag_coefficient": {"use_lut": false, "points": [[-0.099,0.003],[0.001,0.003],[0.334,0.003],[0.667,1],[1,1],[1.1,1]]},
+          "yaw_drag_coefficient": {"use_lut": false, "points": [[-0.1,0],[0,0],[0.3333,0],[0.6667,1],[1,1],[1.1,1]]},
+          "stall_speed_modifier": 1,
+          "max_induced_roll_coefficient": 100,
+          "thruster_control_surface_mix_ratio_lerp_time": 0.5,
+          "angular_thrust_modifier": [0, 0, 0],
+          "linear_thrust_modifier": [0, 1, 0],
+          "stability_torque_derivative": [125, 0, 170],
+          "damping_torque_derivative": [50000, 22000, 80000],
+          "max_control_torque_coefficient": [300, 180, 300],
+          "torque_coefficient": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+          "yaw_induced_roll_coefficient": {"use_lut": false, "points": [[-0.1,0],[0,0],[0.1,0],[0.9,0],[1,0],[1.1,0]]},
+          "turbulence": {
+            "ground_turbulence_enabled": true,
+            "wind_turbulence_enabled": true,
+            "ground_turbulence_altitude_max": 50,
+            "ground_turbulence_altitude_min": 20,
+            "ground_turbulence_speed_max": 50,
+            "ground_turbulence_speed_min": 0,
+            "wind_turbulence_speed_max": 100,
+            "wind_turbulence_speed_min": 3,
+            "ground_turbulence_amplitude": 0.4,
+            "wind_turbulence_amplitude": 1,
+            "wind_turbulence_cloud_density_modifier": 1.3
+          }
+        },
+        "command_control": {
+          "angular_trim_limits": [70, 80],
+          "angular_trim_limits_transition_buffer": 20,
+          "g_limiter_curve_power": 5,
+          "max_angular_velocity_goal": [45, 145, 15]
+        }
+      },
+      "damage_handling": {
+        "thrust_threshold_ang_neg": [1.5, 1.5, 1.5],
+        "thrust_threshold_ang_pos": [1.5, 1.5, 1.5],
+        "thrust_threshold_lin_neg": [2, 2, 2],
+        "thrust_threshold_lin_pos": [2, 2, 2]
+      },
+      "formation_mode": {"handover_time_angular_control": 3, "handover_time_linear_control": 3},
+      "fuel_usage": {
+        "atmospheric_curve_multiplier": 1,
+        "no_fuel_threshold_ratio": 0.1,
+        "atmospheric_modifier": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "fuel_cost_per_10k_newton": 0,
+        "idle_cost": 0
+      },
+      "no_fuel": {"angular_acceleration_modifier": 0.1, "angular_velocity_modifier": 0.1, "linear_acceleration_modifier": 0.1},
+      "no_fuel_legacy": {
+        "angular_acceleration_modifier": 0.1,
+        "angular_velocity_modifier": 0.1,
+        "linear_acceleration_modifier": 0.1,
+        "linear_max_speed": 20
+      },
+      "thruster_efficiency": {
+        "atmospheric_efficiency_curve": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "max_supported_atmospheric_efficiency": 1.5
+      },
+      "legacy_thruster_efficiency": {
+        "atmospheric_efficiency_curve": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "max_supported_atmospheric_efficiency": 1.5
+      },
+      "part_damage": {
+        "drag_decrease_coefficient": 20,
+        "lift_decrease_coefficient": 20,
+        "roll_torque_coefficient": 2000,
+        "yaw_torque_coefficient": 2000,
+        "drag_influence_mapping": {"use_lut": false, "points": []},
+        "lift_influence_mapping": {"use_lut": false, "points": []}
+      },
+      "ifcs_core": {"boot_wait_time": 4, "spool_up_time": 3, "stun_threshold_gs": 50},
+      "speed_profile": {
+        "angular_velocity_limiter": "Ellipsoid",
+        "linear_velocity_limiter": "NormalizedUniformWithMaxRadiusForwardOnly",
+        "positive_linear_time_to_full_speed": [3, 3, 3],
+        "negative_linear_time_to_full_speed": [3, 3, 3],
+        "core_off_rotation_modifier": {
+          "enabled": true,
+          "mapping": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+          "smoothing": 0.5
+        },
+        "linear_acceleration_rotation_modifier": {
+          "enabled": false,
+          "mapping": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+          "smoothing": 0.5
+        },
+        "linear_speed_rotation_modifier": {
+          "enabled": true,
+          "mapping": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+          "smoothing": 0.5
+        },
+        "power_assignment_rotation_modifier": {
+          "enabled": true,
+          "mapping": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+          "smoothing": 0.5
+        },
+        "proximity_assist": {
+          "activation_mapped_ray_ratio_threshold": 0.5,
+          "activation_time": 1.5,
+          "assigned_spline_activation_time": 0.5,
+          "activation_rotation_speed_threshold": [15, 25, 15],
+          "activation_speed_threshold": 50,
+          "deactivation_speed_threshold": 85,
+          "assigned_spline_min_speed": 10,
+          "sphere_test_min_speed": 10,
+          "target_test_min_speed": 10,
+          "target_test_speed_threshold": 2,
+          "velocity_test_min_speed": 1,
+          "assigned_spline_min_distance": 30,
+          "sphere_test_max_distance": 100,
+          "sphere_test_min_distance": 10,
+          "target_test_max_distance": 250,
+          "target_test_min_distance": 50,
+          "sphere_test_number_of_closest_rays": 8,
+          "sphere_test_distance_speed_mapping": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+          "sphere_test_mapping_ray_count": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+          "target_test_distance_mapping": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]}
+        }
+      },
+      "turbulence": {
+        "ground_turbulence_enabled": false,
+        "wind_speed_turbulence_enabled": true,
+        "cloud_density_mapping": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "wind_speed_mapping": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "cloud_density_turbulence_amplitude": 200,
+        "wind_speed_turbulence_amplitude": 80,
+        "ground_turbulence_max_ang_acceleration": 10,
+        "ground_turbulence_altitude_max": 50,
+        "ground_turbulence_altitude_min": 20,
+        "ground_turbulence_speed_max": 50,
+        "ground_turbulence_speed_min": 0,
+        "wind_speed_max": 40,
+        "wind_speed_min": 3,
+        "ground_turbulence_noise": {"frequencies": [0.5,0.5,0.5], "hurst_index": 0.45, "multiplier": 1, "threshold": 0}
+      }
+    },
+    "surfaces": [],
+    "thrusters": [
+      {
+        "min_health_thrust_multiplier": 0.25,
+        "no_fuel_threshold_ratio": 0.1,
+        "thruster_strength_smoothing": 0.2,
+        "fuel_burn_rate_per_10k_newton": 0.125,
+        "fuel_burn_rate_per_10k_newton_rn": 7.17e-7,
+        "only_active_in_vtol": false,
+        "ship_integrity_loss_modifier_curve": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "gimbal": {
+          "is_flex": false,
+          "pitch_axis": {"angle_min": 0, "angle_max": 0, "speed": 0, "accel": 0},
+          "yaw_axis": {"angle_min": -10, "angle_max": 10, "speed": 30, "accel": 60}
+        }
+      },
+      {
+        "min_health_thrust_multiplier": 0.25,
+        "no_fuel_threshold_ratio": 0.1,
+        "thruster_strength_smoothing": 0.2,
+        "fuel_burn_rate_per_10k_newton": 0.125,
+        "fuel_burn_rate_per_10k_newton_rn": 7.17e-7,
+        "only_active_in_vtol": false,
+        "ship_integrity_loss_modifier_curve": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "gimbal": {
+          "is_flex": false,
+          "pitch_axis": {"angle_min": 0, "angle_max": 0, "speed": 0, "accel": 0},
+          "yaw_axis": {"angle_min": -10, "angle_max": 10, "speed": 30, "accel": 60}
+        }
+      },
+      {
+        "min_health_thrust_multiplier": 0.25,
+        "no_fuel_threshold_ratio": 0.1,
+        "thruster_strength_smoothing": 0.2,
+        "fuel_burn_rate_per_10k_newton": 0.125,
+        "fuel_burn_rate_per_10k_newton_rn": 7.17e-7,
+        "only_active_in_vtol": false,
+        "ship_integrity_loss_modifier_curve": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "gimbal": {
+          "is_flex": false,
+          "pitch_axis": {"angle_min": 0, "angle_max": 0, "speed": 0, "accel": 0},
+          "yaw_axis": {"angle_min": -10, "angle_max": 10, "speed": 30, "accel": 60}
+        }
+      },
+      {
+        "min_health_thrust_multiplier": 0.25,
+        "no_fuel_threshold_ratio": 0.1,
+        "thruster_strength_smoothing": 0.2,
+        "fuel_burn_rate_per_10k_newton": 0.125,
+        "fuel_burn_rate_per_10k_newton_rn": 7.17e-7,
+        "only_active_in_vtol": false,
+        "ship_integrity_loss_modifier_curve": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "gimbal": {
+          "is_flex": false,
+          "pitch_axis": {"angle_min": 0, "angle_max": 0, "speed": 0, "accel": 0},
+          "yaw_axis": {"angle_min": -10, "angle_max": 10, "speed": 30, "accel": 60}
+        }
+      },
+      {
+        "min_health_thrust_multiplier": 0.25,
+        "no_fuel_threshold_ratio": 0.1,
+        "thruster_strength_smoothing": 0.2,
+        "fuel_burn_rate_per_10k_newton": 0.125,
+        "fuel_burn_rate_per_10k_newton_rn": 7.17e-7,
+        "only_active_in_vtol": false,
+        "ship_integrity_loss_modifier_curve": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "gimbal": {
+          "is_flex": false,
+          "pitch_axis": {"angle_min": 0, "angle_max": 0, "speed": 0, "accel": 0},
+          "yaw_axis": {"angle_min": -10, "angle_max": 10, "speed": 30, "accel": 60}
+        }
+      },
+      {
+        "min_health_thrust_multiplier": 0.25,
+        "no_fuel_threshold_ratio": 0.1,
+        "thruster_strength_smoothing": 0.2,
+        "fuel_burn_rate_per_10k_newton": 0.125,
+        "fuel_burn_rate_per_10k_newton_rn": 7.17e-7,
+        "only_active_in_vtol": false,
+        "ship_integrity_loss_modifier_curve": {"use_lut": false, "points": [[-0.1,1],[0,1],[0.1,1],[0.9,1],[1,1],[1.1,1]]},
+        "gimbal": {
+          "is_flex": false,
+          "pitch_axis": {"angle_min": 0, "angle_max": 0, "speed": 0, "accel": 0},
+          "yaw_axis": {"angle_min": -10, "angle_max": 10, "speed": 30, "accel": 60}
+        }
+      }
+    ]
   }
 }

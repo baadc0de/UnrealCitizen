@@ -935,8 +935,8 @@ fn a_bundle_with_two_world_sections_is_refused_in_either_order() {
 fn an_in_memory_bundle_meets_the_codecs_section_checks() {
     // Code review r7: a bundle built in memory meets the wire codec's section checks at admission, before requirements
     // are resolved, for every kind: one section per (kind, id) and a schema this build knows. Two flight sections of the
-    // ship, with different parameters, schema 2 then 1 and 1 then 2 (and both schema 1), are refused rather than one
-    // being checked and the other run.
+    // ship, with different parameters, schema 2 then 1 and 1 then 2 (and both schema 2), are refused rather than one
+    // being checked and the other run. (WP-F5 PR 2: flight schema 2 is the one the rules require, and 3 is unknown.)
     let mut heavy = flight();
     heavy.mass_g *= 2;
     let world = section(&route());
@@ -952,22 +952,26 @@ fn an_in_memory_bundle_meets_the_codecs_section_checks() {
         let frames = uc_rules::content::bundle_frames(&bundle).err();
         (Content::new(bundle, [3; 32], &uc_rules::Requirements::rules()).err(), frames)
     };
+    let schema1 = uc_pack::flight::Flight { ext: None, ..flight() };
     for pair in [
-        vec![flight_at(&heavy, 2), flight_at(&flight(), 1)],
-        vec![flight_at(&flight(), 1), flight_at(&heavy, 2)],
-        vec![flight_at(&flight(), 1), flight_at(&heavy, 1)],
-        vec![flight_at(&heavy, 1), flight_at(&flight(), 1)],
+        vec![flight_at(&heavy, 2), flight_at(&schema1, 1)],
+        vec![flight_at(&schema1, 1), flight_at(&heavy, 2)],
+        vec![flight_at(&flight(), 2), flight_at(&heavy, 2)],
+        vec![flight_at(&heavy, 2), flight_at(&flight(), 2)],
     ] {
         let (content, frames) = admit(pair);
         for e in [content.expect("refused"), frames.expect("bundle_frames refuses it too")] {
-            assert!(e.contains("duplicate flight section ship") || e.contains("schema 2 is not one this build knows"), "{e}");
+            assert!(e.contains("duplicate flight section ship"), "{e}");
         }
     }
-    // A lone flight section at an unknown schema is refused by name; at schema 1 the bundle is admitted, and the heavy
-    // parameters are the ones the content runs.
-    let (e, _) = admit(vec![flight_at(&heavy, 2)]);
-    assert!(e.unwrap().contains("flight section ship: schema 2 is not one this build knows"));
-    let mut all = vec![vehicle(), flight_at(&heavy, 1), uc_pack::Section::new("route", uc_pack::Body::World(world.clone()))];
+    // A lone flight section at an unknown schema is refused by name; a lone schema-1 section is refused by the
+    // requirement (WP-F5 §5.2: a schema-1 pack is refused before play); at schema 2 the bundle is admitted, and the
+    // heavy parameters are the ones the content runs.
+    let (e, _) = admit(vec![flight_at(&heavy, 3)]);
+    assert!(e.unwrap().contains("flight section ship: schema 3 is not one this build knows"));
+    let (e, _) = admit(vec![flight_at(&schema1, 1)]);
+    assert!(e.unwrap().contains("ship asset ship lacks its flight section (schema 2)"));
+    let mut all = vec![vehicle(), flight_at(&heavy, 2), uc_pack::Section::new("route", uc_pack::Body::World(world.clone()))];
     let c = Content::new(uc_pack::Bundle { sections: std::mem::take(&mut all) }, [3; 32], &uc_rules::Requirements::rules()).unwrap();
     assert_eq!(c.flight(0).unwrap().mass_g, heavy.mass_g);
     // Code review r8: the codec's payload rules too, per kind (`Section::validate`, shared with encode and decode).
@@ -984,18 +988,20 @@ fn an_in_memory_bundle_meets_the_codecs_section_checks() {
     let mut doubled = flight();
     let up = doubled.thrusters.iter().find(|t| t.port == "up").unwrap().clone();
     doubled.thrusters.push(up);
-    refused(vec![vehicle(), flight_at(&doubled, 1), route()], "flight section ship: thruster port empty or repeated: up");
+    let ext = doubled.ext.as_mut().unwrap();
+    ext.thrusters.0.push(ext.thrusters.0[0].clone());
+    refused(vec![vehicle(), flight_at(&doubled, 2), route()], "flight section ship: thruster port empty or repeated: up");
     // A vehicle contact frame without its frame name.
     let mut nameless = vehicle();
     if let uc_pack::Body::Vehicle(p) = &mut nameless.body {
         p.frame.clear();
     }
-    refused(vec![nameless, flight_at(&flight(), 1), route()], "vehicle section ship: missing frame");
+    refused(vec![nameless, flight_at(&flight(), 2), route()], "vehicle section ship: missing frame");
     // A world whose frame link cites a note the world does not have.
     let mut w = world.clone();
     w.frames[1].link.note = u16::MAX;
     refused(
-        vec![vehicle(), flight_at(&flight(), 1), uc_pack::Section::new("route", uc_pack::Body::World(w))],
+        vec![vehicle(), flight_at(&flight(), 2), uc_pack::Section::new("route", uc_pack::Body::World(w))],
         "world section route",
     );
 }
