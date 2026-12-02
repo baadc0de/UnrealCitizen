@@ -3,9 +3,10 @@
 Phase 1, wave 2 (`docs/work-packages/WP-F0-phase1-plan.md`, row F8). Phase 0's Walking gate (WP-N4,
 `viewer/verification/WP-N4.md`) passed its §6 criteria and failed the full brief: moving the whole exterior every frame
 costs +20–22 % p99 frame time in outward views over terrain, and collidable exterior content cannot move with the
-universe root (about 4.7 µs per body). That verdict selects the frame-local Rust capsule motor (`docs/04-persistent-universe.md`
-§2.2). N4 also found that a linear 20 Hz observer misplaces a walker by 53 mm at the ladder's exit clip, and that samples
-carrying velocity with Hermite interpolation keep it at 33 mm: walking samples carry velocity.
+universe root (about 4.7 µs per body). That verdict selects the frame-local Rust capsule motor
+(`docs/04-persistent-universe.md` §2.2). N4 also found that a linear 20 Hz observer misplaces a walker by 53 mm at the
+ladder's exit clip, and that samples carrying velocity with Hermite interpolation keep it at 33 mm: walking samples
+carry velocity.
 
 F8 lands:
 - the **walker**: an entity kind whose capsule, speeds and traversal come from the game's data, moved by a motor in
@@ -13,19 +14,31 @@ F8 lands:
   body it stands in;
 - **frame membership** for walkers: ship ↔ hangar by the ship's physics-grid volume, with gravity from F5's
   environment sample and a ship's own grid;
-- **traversal** in the rules: doors (pack apertures), the C2's lift, seats and ladders, driven by the registrar's
-  fenced grants as trusted transitions, the same pattern as WP-F4's `UC_PILOT`;
-- **walking samples** with velocity, at a re-set rate, to a bounded per-actor board in the registrar, and the
-  registrar's retention bounded;
+- **traversal** in the rules: doors (pack apertures), the C2's lift, seats and ladders. Exclusive actions stay
+  registrar grants; the rules read the registrar's **complete current state** (never a transition history) and every
+  geometry-dependent admission is a rules decision;
+- **walking samples** with velocity, at a re-set rate, through a bounded per-actor ring in the registrar, and the
+  registrar's retention bounded with fixed caps;
 - **Unreal**: first person presents the canonical walker; CharacterMovement no longer moves the player in the game.
 
 **Acceptance (F0, row F8).** "Lift, ladder, door and seat automation green; ship → hangar frame switch with zero
 stale-epoch applications; observer within 50 mm; registrar memory bounded over an hour." §11 turns each into a
-measured check. F8 needs F1 (merged); its Unreal PR also needs F9's bundle loading and ship identity (§9.1).
+measured check, run through the paths the game uses.
+
+**Dependencies.**
+- **F1** (merged).
+- **F6's numbering.** WP-F6 (`wp/F6-quantum`, in review) lands first and takes pack section kind 6, command 21, event
+  codes 64–71, ABI v3.3 (`UC_CAP_QUANTUM` = 32,768, `UcBuffers` and `UcPublication` 136 bytes), registry encoding 4,
+  checkpoint v6 and `RULES_VERSION` 4 (WP-F6 §8, §13). F8 takes the next free numbers: kinds **7** (`actor`) and **8**
+  (`interior`), commands **22–26**, no events (codes from 72 stay free), **ABI v3.4** (`UC_CAP_WALK` = 65,536),
+  registry encoding **5**, checkpoint **v7** (`UCN1CP07`), `RULES_VERSION` **5**. If F6's numbers change before it
+  merges, F8 takes the next free ones after F6's final values, in the same order.
+- **F9** for PR 4 only (§9.1): the game's session loads the scenario bundle and places ships by `Create` with their
+  identity. PR 4 starts after those parts of F9 have merged.
 
 **Sources.**
 - The code at `b3f1d64` (§1). WP-N4, WP-N5 and WP-N6 verification records; WP-P5 (lifts), WP-P6 (seats, ladders),
-  WP-F1, WP-F4, WP-F5 briefs.
+  WP-F1, WP-F4, WP-F5 and WP-F6 briefs.
 - **DataCore, LIVE `4.10.201.48085`**: `EntityClassDefinition.Player` (`5287b146-fa24-49b8-8126-326164217c4f`) and the
   records it references (§3.1), read with `scviewer record` and `starbreaker dcb extract`. The player class is not
   gendered; `Player_Human_Male_Generic` and `Player_Human_Female_Generic` are AI classes with other values and are not
@@ -37,22 +50,27 @@ measured check. F8 needs F1 (merged); its Unreal PR also needs F9's bundle loadi
 
 **Provenance labels.** **Sourced**: the value is data and its role is the client's, cited. **Read**: the value is data
 and its role is the existing Unreal implementation's reading (WP-P5, WP-P6), not verified against the client.
-**Declared**: F8 chose it; §14 gives the trigger and the consequence, §12 the register row.
+**Declared**: F8 chose it; §14 gives its trigger, consequence and test, §12 its register row.
 
 ## Deliverables, in order
 
-1. **PR 1 — data.** Two new section kinds: `actor` (the player's stances, speeds, inertia, slopes, jump) and
-   `interior` (a ship's grid gravity, door timings, lifts, ladders and seat exits), their writers, the prep step,
-   `scenario-verify`, the requirements, and the archive test over the Player, the C2, the Golem and the Gladius (§3).
-2. **PR 2 — the motor.** The walker kind, its canonical state and encoding; input; the motion law; contact against
-   the simulation pack (broad and narrow phase); ground, steps, slopes, jump, stances; gravity in ship frames;
-   membership crossings; ABI v3.3 for walkers; the corpus; determinism; cost (§2, §4, §5, §7.1–7.4, §10).
-3. **PR 3 — traversal and the registrar.** Trusted transitions for doors, lifts and seats; ladder actions; the
-   canonical resource ids; walking samples and the registrar's board; bounded retention; the Rust observer
-   (§6, §7.5–7.6, §8).
+Each PR builds, has its own exit and does not need a later PR's code. Unbound sessions (corpus, offline) accept every
+command of §7 from their caller, so PRs 2 and 3 are tested without the registrar paths of PRs 3 and 4.
+
+1. **PR 1 — data.** Section kinds 7 `actor` and 8 `interior` (§3): the player's stances, speeds, inertia, slopes and
+   jump; a ship's grid gravity, door timings, lifts (with their doors), ladders and seat exits. Writers, prep,
+   `scenario-verify`, requirements, the archive test. Exit: §11 PR 1.
+2. **PR 2 — the motor and the ship states.** The walker kind, state, encoding and restore; input; the motion law;
+   the broad and narrow phase; ground, steps, slopes, jump, stances; gravity in ship frames; membership crossings;
+   `Place`; the ship's aperture and lift states with their commands (`UC_APERTURE`, `UC_LIFT_HOLDER`, `UC_LIFT_GO`)
+   accepted from callers of unbound sessions; ABI v3.4 for these; the corpus; determinism; cost; reachability on the
+   real C2 with scripted door and lift states (§2, §4, §5, §6.2, §6.3, §7.1–7.4). Exit: §11 PR 2.
+3. **PR 3 — traversal and the registrar.** Transitions; seats (`UC_SEATING`); ladders; the registrar's
+   incarnation-keyed resources; the host's complete-state reads and system commands; walking samples and the ring;
+   bounded retention; the Rust observer (§6.1, §6.4–6.6, §7.5–7.6, §8). Exit: §11 PR 3.
 4. **PR 4 — Unreal.** The walker driver behind an SCBridge extension point, first-person presentation, lifts, ladders,
-   seats and doors under the driver, the grant subsystem, the automation, the frame-switch, observer and one-hour
-   runs, and `viewer/verification/WP-F8.md` (§9, §11).
+   seats and doors under the driver, the grant subsystem, the automation, the frame-switch, observer, replay and
+   one-hour runs, and `viewer/verification/WP-F8.md` (§9, §11). Exit: F0's check, §11 PR 4.
 
 Each PR updates the documents whose contract it changes (§15) and the register rows it brings in (§12).
 
@@ -62,583 +80,622 @@ Each PR updates the documents whose contract it changes (§15) and the register 
   `Rules::step` (`lib.rs`) moves every entity by its velocity; only ships get a model step and contact. Bodies get
   F5's environment sample at stage 2 and ignore it (WP-F5 §3.1).
 - **The capsule.** `contact.rs` has `Shape::Capsule { radius, half_segment }` (upright along the local +Z), a swept
-  capsule found by two 56-step bisections in `f64` (`capsule`), `walk()` (sweep the `Deck` layer, and `Hull` only when
-  the start's axis is outside the vehicle's `Grid` volume), and `in_grid` (closed-volume membership of an upright
-  segment). The contact gate (WP-N6) uses them; nothing in a tick does. Each sweep scans every object and triangle
+  capsule found by two 56-step bisections in `f64` (`capsule`), `walk()` (sweep `Deck`, and `Hull` only when the
+  start's axis is outside the vehicle's `Grid` volume), and `in_grid`. Its public `Hit` rounds the distance to whole
+  millimetres. The contact gate (WP-N6) uses them; nothing in a tick does. Each sweep scans every object and triangle
   with an AABB cull: the C2 pack has 60,381 triangles.
 - **Ship contact.** `hull.rs` (WP-F4 PR 2) resolves a ship's hull box against its content frame's environment, with
-  apertures at their pack's initial state, without a broad phase ("A broad phase within an environment is F7's",
-  WP-F4 §6; F7 has not landed).
+  apertures at their pack's initial state, without a broad phase (WP-F4 §6 left it to F7, which has not landed).
 - **Gravity.** F5's walk (`World::walk`) considers content frames only. A ship frame has no grid rule, so an entity
   inside a ship takes its parent's gravity, rotated in: in deep space, zero.
+- **Relocation.** `World::relocate` carries position, velocity, orientation and angular velocity link by link and
+  increments the membership epoch (checked), refusing untouched on any denial.
 - **Seats in the rules.** The ship's test seat (`Op::Claim`, `Op::Release`) is F1's arbitration fixture; the real
   seat authority is the registrar (WP-N5).
 - **The registrar** (`ucsim/src/registrar.rs`, `uc-rules/src/grants.rs`) keeps every admission (`State::admitted`)
-  and every terminal (`Grants::outcomes`) for its lifetime, so a retry of any request returns its original outcome.
-  Walking samples are registrar requests (`Resource::Pose`, `Action::Use(x_mm)`): one admission and one terminal each,
-  at 20 Hz (`uc.Grants.PoseEveryTicks` 3). The N1 gate run held 6,376–7,237 requests; one hour of walking adds 72,000
-  per actor. The registrar's `Pose` is `{seat, frame, epoch, x_mm}`; the pose epoch starts at 1 and advances on seat
-  entry, exit and expiry.
-- **Trusted input.** A bound session refuses `UC_PILOT` from callers; the host submits the registrar's FlightControl
-  transitions itself as system commands (source sequence and request zero, no lane, no receipt), applied only when
-  their epoch advances (WP-F4 §3, `host.rs:268-301`).
-- **Session lanes** keep one high-water mark per lane (`host.rs:43-49`, `admission_code`): bounded per lane.
+  and every terminal (`Grants::outcomes`) for its lifetime, and a lease row for every resource ever touched. Walking
+  samples are registrar requests (`Resource::Pose`, `Action::Use(x_mm)`) at 20 Hz. The N1 gate run held 6,376–7,237
+  requests; one hour of walking adds 72,000 per actor. Seat, door and lift keys are derived in the game from the ship
+  id without its generation, so a re-created ship could inherit them (the F1 brief §6 gives the fix to F9).
+- **Trusted input.** A bound session refuses `UC_PILOT` from callers; the host submits the registrar's latest
+  FlightControl state itself as a system command, applied only when its epoch advances (WP-F4 §3, `host.rs:268-301`).
+  Because only the latest `(holder, epoch)` matters, a skipped read loses nothing.
+- **Session lanes** keep one high-water mark per lane (`host.rs:43-49`): bounded per lane.
 - **Unreal.** `ASCFirstPersonCharacter` walks with CharacterMovement and literal "viewer defaults" (radius 34 cm,
   half-height 88 cm, step 45 cm, eye 64 cm above the capsule centre, `SCFirstPersonCharacter.h:30-47`); acceleration,
-  braking, friction, jump, gravity and walkable slope are engine defaults; walk and run speeds come from the body's
-  blend space. The C2 lift carries the player through CMC's movement base (`SCVehicleLifts.cpp:491-527`); ladders and
-  seats set `MOVE_None`, move the actor from clip root motion and hand back with `MOVE_Walking`
-  (`SCLadderRuntime.cpp:158-222`, `SCSeatRuntime.cpp:486-696`). Doors block through skinned collision. The walking
-  sample sent to the registrar is the frame-local X in mm (`UCGrantSubsystem.cpp:936-967`). The N4 fixture's
-  `FPoseSample`, `FObserver` (Hermite, generations) and `FFrameTracker` are test code (`WalkSpike/UCWalkSpikeModel.h`).
-- **The game's session is the toy session** (`UCSimSubsystem.cpp:106`): no pack, no ship identity. F9 loads the
-  scenario bundle and gives placed ships their identity by `Create` (WP-F0 row F9).
+  braking, friction, jump, gravity and walkable slope are engine defaults. The C2 lift carries the player through
+  CMC's movement base (`SCVehicleLifts.cpp:491-527`); ladders and seats set `MOVE_None`, move the actor from clip root
+  motion and hand back with `MOVE_Walking` (`SCLadderRuntime.cpp:158-222`, `SCSeatRuntime.cpp:486-696`). Doors block
+  through skinned collision. The walking sample is the frame-local X in mm (`UCGrantSubsystem.cpp:936-967`).
+- **The game's session is the toy session** (`UCSimSubsystem.cpp:106`): no pack, no ship identity (F9's).
 - **The pack** (`docs/pu/simulation-pack.md`) has the contact layers (`Hull`, `Deck`, `Grid`), apertures with open and
   closed triangles, and `Seat`, `Pad` and moving `Frame` poses. It has no lift, ladder, seat exit, door timing, ship
   grid gravity or player parameter. The C2's lift carriage is static `Deck` geometry at the hold (WP-P5 §4).
 
 ## 2. The walker in the canonical state
 
-### 2.1 Kind and identity
+### 2.1 Kind, identity and authority
 
-- **`Kind::Walker` = 3**, a third entity kind (ship 1, body 2). A walker's `content` is the ordinal of its `actor`
-  section among the bundle's actor sections (zero-based; one on the route).
-- A walker's persistent id is its actor's id (`UcConfig.actor` in a bound session): one walker per actor, created by
-  `UC_CREATE` under that requested id (§7.1).
-- Body entities keep F1's point behaviour. The ship's test seat stays F1's fixture; a walker is not a test-seat holder
-  (`seat()` denies it, as it denies a ship).
+- **`Kind::Walker` = 3** (ship 1, body 2). A walker's `content` is the ordinal of its `actor` section among the
+  bundle's actor sections (zero-based).
+- A walker's persistent id is its actor's id (`UcConfig.actor` in a bound session): one walker per actor.
+- **A walker is stepped only in its actor's own session** (Phase 1). Other sessions hold no entity for it; they observe
+  its samples (§7.5). So seat, ladder and walking outcomes need to agree only between that session and a replay of its
+  log, never between sessions.
+- Body entities keep F1's point behaviour. A walker is not a test-seat holder (`seat()` denies it).
 
 ### 2.2 The walker part
 
-Present exactly when `kind` is `Walker`. The entity's own fields keep their meaning: `frame`, `membership`, `pos`
-(the **feet**: the point on the capsule's axis at ground level, s-units), `vel` (v-units, frame-relative, the
-support's velocity included), `orientation` (the facing as a yaw quaternion about the frame's +Z, F4's canonical
-`Quat`), `angular` (always zero).
+Present exactly when `kind` is `Walker`. The entity's own fields: `frame`, `membership`, `pos` (the **feet**: the point
+on the capsule's axis at ground level, s-units), `vel` (v-units, frame-relative, the support's velocity included),
+`orientation` (the yaw quaternion of `facing` about the frame's +Z, F8-3), `angular` (always zero, §5.2).
 
 | Field | Type | Meaning |
 |---|---|---|
-| `mode` | `u32` | 0 Walking, 1 Ladder, 2 Transition, 3 Seated |
-| `stance` | `u32` | 0 Stand, 1 Crouch (index into the actor section's stance rows, §3.1) |
-| `facing` | `u32` | yaw in µdeg, `[0, 360,000,000)`, measured from the frame's +X toward +Y; `orientation` is derived from it (F8-3) |
+| `mode` | `u32` | 0 Walking, 1 Ladder, 2 Transition, 3 Seated, 4 SeatPending, 5 SeatHold |
+| `stance` | `u32` | 0 Stand, 1 Crouch |
+| `facing` | `u32` | yaw in µdeg, `[0, 360,000,000)`, from the frame's +X toward +Y |
 | `grounded` | `u32` | 0 airborne, 1 grounded |
-| `support` | `(u64, u32, u32)` | when grounded: the support's owner (the ship's persistent id, or zero for a content frame's environment), object and triangle (§4.6); zeros otherwise |
-| `support_vel` | `[i64; 3]` | when grounded: the support's velocity this tick, v-units (a lift carriage's, §6.3; zero otherwise) |
-| `pose_epoch` | `u64` | the registrar's pose epoch for this actor, from `UC_SEATING` (§6.4); 1 at creation |
-| `input` | latched `UC_WALK` or none | the move, gait, facing, crouch and action of the last applied `UC_WALK`, its `(frame, membership, pose_epoch)` and its expiry tick (§7.2) |
-| `jump_seq` | `u32` | the last applied jump sequence (§4.3) |
-| `discontinuity` | `u32` | incremented by a `Place` and by a refused transition start (§4.10, §6.4); observers never interpolate across it |
-| `ladder` | `(u32 ladder, i64 h, i64 rate)` | in Ladder mode: the ladder's ordinal in the interior section of the ship whose frame the walker is in (§6.5), the height along its axis (s-units) and its rate (v-units) |
-| `transition` | see §6.6 | in Transition mode: start and end pose, start tick, duration, the mode that follows |
-| `seat` | `(u64 ship, u32 generation, u32 pose)` | in Seated mode (and while entering a seat): the ship incarnation and the vehicle section's `Seat` pose ordinal |
-
-All fields are canonical state, hashed and checkpointed (§2.4).
+| `support` | `(u64 owner, u32 generation, u32 object, u32 triangle)` | when grounded: the support's owner (a ship incarnation, or zero for a content frame's environment), object and triangle; zeros otherwise |
+| `support_vel` | `[i64; 3]` | when grounded: the support's velocity, v-units, in the walker's frame |
+| `pose_epoch` | `u64` | the registrar's pose epoch for this actor (§6.4); 1 at creation |
+| `input` | latched `UC_WALK` or none | move, gait, facing, crouch, jump sequence; its `(frame, membership, pose_epoch)`; its expiry tick (§7.2) |
+| `jump_seq` | `u32` | the last consumed jump sequence |
+| `discontinuity` | `u32` | incremented by `Place` (§4.10); observers never interpolate across it |
+| `ladder` | `(u32 ladder, i64 h, i64 rate)` | in Ladder mode: the ladder (in the interior section of the walker's ship), the height (s-units), the rate (v-units) |
+| `transition` | §6.6 | in Transition mode: its descriptor |
+| `seat` | `(u64 ship, u32 generation, u32 pose)` | in SeatPending, Transition to a seat, Seated and SeatHold: the seat |
 
 ### 2.3 Frames
 
-A walker lives in one frame, like every entity: a ship frame (aboard), a content frame (a hangar, a station, a city or a
-body frame), or the root. Its position, velocity and facing are in that frame. Frames carry their children with no
-inertial terms (WP-F4 §2, WP-F5 §2.3), which is what walking aboard requires: a walker in a ship frame is unaffected by
-the ship's acceleration and rotation. It changes frame only by:
-- the membership crossings of §5.2 (ship ↔ its parent frame);
-- F5's body-grid crossings (WP-F5 §2.5), unchanged;
-- a seat transition into its ship's frame (§6.4), and a `Place` (§4.10).
+A walker lives in one frame: a ship frame (aboard), a content frame, or the root. Frames carry their children with no
+inertial terms (WP-F4 §2, WP-F5 §2.3). A walker changes frame only through the **walker relocation** of §5.2, used by
+membership crossings, seats and `Place`; F5's body crossings also use it for walkers.
 
-### 2.4 Encoding and restore
+### 2.4 Encoding, limits and restore
 
-- **Registry encoding version 4** (3 was WP-F3's), checkpoint v6 (magic `UCN1CP06`). A walker row is the common entity
-  fields, then the walker part in the order of §2.2; a ship row gains its aperture and lift states (§6.2, §6.3),
-  **sparse**: a `u32` count, then only the apertures whose state differs from the pack's initial one and the lifts not
-  at rest at their rest stop or with a nonzero epoch, in ordinal order. The golden test
-  (`canonical_encoding_golden_bytes`) gets a walker, a ship with two apertures and a lift, written from this
-  specification.
-- **Session limits** (new rows of `limits`): at most 65,536 non-initial aperture states and 4,096 non-rest lift states
-  in a session. A transition that would exceed one is a no-op, counted in the status (Declared; the route uses about
-  50 and 2).
-- **Restore validates**: the mode and stance codes; `facing < 360,000,000` and `orientation` equal to its yaw
-  quaternion (F8-3); `angular` zero; a support only when grounded; a latched input's fields within §7.2's ranges; a
-  ladder that exists in the walker's ship; a transition whose duration is 1 to 2¹⁶ ticks and whose poses are admitted;
-  a seat whose ship is live at that generation with that `Seat` pose; aperture and lift states within §6's ranges.
-- The checkpoint ceiling (`UC_CHECKPOINT_MAX_BYTES`) is recomputed with the walker part on every live entity and the
-  two state limits above, and published.
+- **Registry encoding version 5** (4 is F6's), checkpoint **v7** (`UCN1CP07`), `RULES_VERSION` 5. A walker row is the
+  common entity fields, then the walker part in §2.2's order (the transition descriptor in §6.6's order, present only
+  in Transition mode). A ship row gains, after F6's quantum state, its aperture states and lift states (§6.2, §6.3),
+  **sparse**: a `u32` count and the entries differing from their initial state, in ordinal order.
+- **Session limits** (new `limits` rows): 65,536 non-initial aperture states and 4,096 non-initial lift states per
+  session. A command that would exceed one is `DENIED` (Declared; the route uses about 50 and 2).
+- The golden encoding test gains a walker in each mode, a ship with two apertures and a lift mid-leg, written from this
+  specification. `UC_CHECKPOINT_MAX_BYTES` is re-derived with the walker part on every live entity (largest form, the
+  transition descriptor) and the two limits, and published.
+- **Restore validates** every field: the mode and stance codes; `facing < 360,000,000` and `orientation` equal to its
+  quaternion (F8-3); `angular` zero; `|vel|` and `|support_vel|` within ±2⁴⁰ per axis; a support only when grounded;
+  a latched input within §7.2's ranges and `expires` within `[K, K + 60]`; a ladder that exists, `h` within its clamp,
+  `|rate|` within its target; a transition descriptor within §6.6's bounds whose start tick ≤ K < its end; a seat whose
+  incarnation is live with that `Seat` pose (SeatPending excepted); aperture and lift states within §6's ranges, lift
+  legs whose plan recomputes (§6.3) with `start ≤ K`. Malformed-checkpoint tests change each field by one unit.
 
 ## 3. Data (PR 1): the `actor` and `interior` sections
 
-Two new kinds, each schema 1, in the pack's wire contract (`docs/pu/simulation-pack.md`). Every value is a DataCore
-field or the decomposed package's, converted once (F8-1); the writer never branches on an asset name and finds roles by
-component or record type.
+Two new kinds, each schema 1. Every value is a DataCore field or the decomposed package's, converted once (F8-1); the
+writer never branches on an asset name and finds roles by component or record type.
 
-### 3.1 `actor` (kind 6): the player
+### 3.1 `actor` (kind 7): the player
 
-Section id: the entity class name as given to the writer (`Player`). At most one per bundle on the route; a walker's
-content is its ordinal.
+Section id: the entity class name given to the writer (`Player`).
 
-| Field | Source (LIVE 4.10.2) | Player value (record order) | Unit stored |
+| Field | Source (LIVE 4.10.2) | Player value (record order) | Stored |
 |---|---|---|---|
-| stance rows (Stand, Crouch, Ladder, Seated) | `SActorComponentParams.stancesDataRecord` → `ActorStanceConfig.ActorStanceConfig` (`49bb7208-…`), `stanceDimensions[]` in list order, the first row whose filters match (§3.1.1) | Stand: `Stand_NoWeapon` (`e18854d2-…`); Crouch: `Crouch` (`c1d8b755-…`); Ladder: `Ladder` (`60112033-…`); Seated: `Seated` (`b90b070f-…`) | — |
-| per stance: `size` (x, y, z), `heightCollider`, `pivot`, `viewOffset`, `groundContactEps`, `groundTraceSpreadSizes`, `capsuleAxis` | `ActorStanceDimensions` (layout `StarCitizen.exe 4.10.201.48085 sub_142f32530`) | Stand: (0.36, 0.36, 0.15), 1.1, (0, 0, 0), (0, 0.15, 1.69), 0.01, (0.25, 0.25), (0, 0, 1). Crouch: (0.37, 0.41, 0.05), 0.77, (0.1, 0.15, 0), (0, 0.35, 1.0), 0.01, (0.25, 0.25), (0, 0, 1). Ladder: (0.39, 0.41, 0.15), 1.05, (0.1, 0, 0). Seated: (0.33, 0.33, 0.15), 1.2, (0, 0, −0.75) | µm; vectors in the pack basis (record `(x, y, z)` → `(y, x, z)`, F2's convention) |
-| per stance: the speeds `walkSlowSpeed`, `walkMidSpeed`, `walkFastSpeed`, `runSlowSpeed`, `runFastSpeed`, `sprintSpeed`, `defaultSpeed` | `stanceSpeeds[]`, the first matching row (layout `sub_142f32870`) | Stand: `Stand_NoWeapon` (`754c284f-…`): 0.9, 1.4, 2.25, 3.4, 5.58, 7.2, 3.4 m/s. Crouch: `Crouch` (`242e7494-…`): 0.9, 2.1, 2.3, 0, 2.3, 0, 2.3 | µm/s |
-| per stance: direction scales `strafeSpeedScale`, `strafeForwardSpeedScale`, `backwardSpeedScale` | `SActorComponentParams.movementModifiersRecord` → `ActorMovementModifiers.PlayerMovementModifiers` (`ebb58d66-…`), `baseModifiers.standing` / `.crouched` | standing 0.75, 0.75, 0.75; crouched 0.7, 1.0, 0.7 | ppm |
-| `inertia`, `inertiaAccel` | `Player`'s `SEntityActorPhysicsControllerParams` (`physType`); copied to the physics engine's inertia slots by `sub_145b7d3b0` | 50, 50 (per second) | ppm of 1/s |
+| stance rows | `SActorComponentParams.stancesDataRecord` → `ActorStanceConfig.ActorStanceConfig` (`49bb7208-…`), `stanceDimensions[]`, first matching row (§3.1.1) | Stand: `Stand_NoWeapon` (`e18854d2-…`); StandArmed: `Stand_Weapon_Relaxed` (`7dc2f78d-…`); Crouch: `Crouch` (`c1d8b755-…`); Ladder: `Ladder` (`60112033-…`); Seated: `Seated` (`b90b070f-…`) | row GUIDs |
+| per stance: `size`, `heightCollider`, `groundContactEps`, `groundTraceSpreadSizes`, `capsuleAxis`, `pivot`, `viewOffset` | `ActorStanceDimensions` (layout `StarCitizen.exe 4.10.201.48085 sub_142f32530`) | Stand: (0.36, 0.36, 0.15), 1.1, 0.01, (0.25, 0.25), (0, 0, 1), (0, 0, 0), (0, 0.15, 1.69). Crouch: (0.37, 0.41, 0.05), 0.77, 0.01, (0.25, 0.25), (0, 0, 1), (0.1, 0.15, 0), (0, 0.35, 1.0). StandArmed: (0.36, 0.36, 0.15), 1.05. Ladder: (0.39, 0.41, 0.15), 1.05. Seated: (0.33, 0.33, 0.15), 1.2 | µm. **`size` and `groundTraceSpreadSizes` keep record component order** (they are extents, not positions); `capsuleAxis`, `pivot` and `viewOffset` are positions and go to the pack basis (record `(x, y, z)` → `(y, x, z)`, F2's convention) |
+| per stance: `walkSlowSpeed`, `walkMidSpeed`, `walkFastSpeed`, `runSlowSpeed`, `runFastSpeed`, `sprintSpeed`, `defaultSpeed` | `stanceSpeeds[]`, first matching row (layout `sub_142f32870`) | Stand: `Stand_NoWeapon` (`754c284f-…`) 0.9, 1.4, 2.25, 3.4, 5.58, 7.2, 3.4 m/s. Crouch: `Crouch` (`242e7494-…`) 0.9, 2.1, 2.3, 0, 2.3, 0, 2.3 | µm/s |
+| per stance: `strafeSpeedScale`, `strafeForwardSpeedScale`, `backwardSpeedScale`, `groundSlopeSpeedScale` | `ActorMovementModifiers.PlayerMovementModifiers` (`ebb58d66-…`), `baseModifiers.standing` / `.crouched` | standing 0.75, 0.75, 0.75, 0; crouched 0.7, 1.0, 0.7, 0 | ppm |
+| `inertia`, `inertiaAccel` | `Player`'s `SEntityActorPhysicsControllerParams` (`physType`); copied to the physics engine's inertia slots by `sub_145b7d3b0` | 50, 50 per second | ppm of 1/s |
 | `airControl`, `airResistance` | same; `sub_145b7d3b0` | 0, 0 | ppm |
 | `maxClimbAngle`, `minFallAngle`, `minSlideAngle` | same; `sub_145b7d3b0` | 50°, 50°, 75° | µdeg |
-| `Mass`, `maxVelGround`, `timeImpulseRecover` | same | 110 kg, 32 m/s, 1 s | carried, unused (§14) |
-| `jumpHeight`, `useJump` | `SActorComponentParams.jumpFallLandParams` → `JumpFallLandParams.ActorJumpFallLandPlayerParams` (`99e2b0d4-…`) | 0.5 m, true | µm, flag |
+| `Mass`, `maxVelGround`, `timeImpulseRecover` | same (`maxVelGround` is not passed on by `sub_145b7d3b0`) | 110 kg, 32 m/s, 1 s | carried, unused (§14) |
+| `jumpHeight`, `useJump` | `JumpFallLandParams.ActorJumpFallLandPlayerParams` (`99e2b0d4-…`) | 0.5 m, true | µm, flag |
 | default gait | `LocalPlayerSpeedThrottleComponent.PlayerSpeedThrottle` (`f2cdffc4-…`) `params.defaultSpeed` | `FastRun` | gait code (§4.2) |
 
 #### 3.1.1 Stance selection
 
-The stance config lists rows with state filters (`filterBy…`, `Any` meaning unconstrained); the client takes the first
-row whose filters match the actor's state (list order is specific-first: `Stand_NoWeapon` at 12 precedes `Stand` at
-18). The writer evaluates the filters for four fixed walker states and stores the selected row's GUID with each
-stance: Stand = `{StanceState Stand, PoseState NoWeapon}`, Crouch = `{StanceState Crouch, PoseState NoWeapon}`, Ladder
-= `{State Ladder}`, Seated = `{StanceState Seated}`; every other filter `Any`, `CharacterType` the player. A state that
-matches no row, or a filter field the writer does not know, is an extraction error naming the row. **The walker is
-unarmed** (Declared, §13 Q2): F8 has no weapon state, so a drawn weapon does not change the capsule (the `Stand`
-row would widen it to 0.39 m).
+The client takes the first stance row whose `filterBy…` fields match the actor's state (list order is
+specific-first). The writer evaluates the filters for five fixed states and stores the selected row with each: Stand
+`{StanceState Stand, PoseState NoWeapon}`, StandArmed `{StanceState Stand, PoseState Weapon, AimStanceState Relaxed}`,
+Crouch `{StanceState Crouch, PoseState NoWeapon}`, Ladder `{State Ladder}`, Seated `{StanceState Seated}`; every other
+filter `Any`, `CharacterType` the player. A state that matches no row, or an unknown filter field, is an extraction
+error. **The rules use Stand, Crouch, Ladder and Seated**; StandArmed is extracted so that owner question 2 (§13)
+changes no format (Declared: the walker is unarmed in Phase 1).
 
 #### 3.1.2 Reading the stance dimensions (Declared)
 
-The field names are CryEngine's `pe_player_dimensions` (`sizeCollider`, `heightCollider`, `groundContactEps`;
-reflection `sub_145b86550`), and `sub_145a0aa40` copies the stance's `size`, `heightCollider`, `pivot`,
-`groundContactEps`, both spread sizes, `capsuleAxis` and a constant capsule flag into the physics dimensions. F8 reads
-them with CryEngine's meaning:
-- the collider is a **capsule** with radius `size.x`, half-segment `size.z`, its centre `heightCollider` above the feet
-  along `capsuleAxis`;
-- below the capsule is a **leg gap** `g = heightCollider − size.z − size.x` that only the ground probe sees (§4.6):
-  Stand 1,100,000 − 150,000 − 360,000 = **590,000 µm**, Crouch 770,000 − 50,000 − 370,000 = **350,000 µm**;
-- `size.y` is carried and unused (it equals `size.x` for Stand; Crouch's 0.41 is ignored);
-- `pivot` is carried and unused: its meaning (a horizontal collider offset?) is not established, and Stand's is zero;
-- `viewOffset.z` is the eye height above the feet (presentation only, §9.2).
+The names are CryEngine's `pe_player_dimensions` (`sizeCollider`, `heightCollider`, `groundContactEps`; reflection
+`sub_145b86550`), and `sub_145a0aa40` copies the stance's `size`, `heightCollider`, `pivot`, `groundContactEps`,
+both spread sizes, `capsuleAxis` and a constant capsule flag into the physics dimensions. F8 reads them with
+CryEngine's meaning, in record component order:
+- a **capsule**, radius `size[0]`, half-segment `size[2]`, its centre `heightCollider` above the feet along
+  `capsuleAxis`: Stand r 360,000, h 150,000, hc 1,100,000 µm (spans 590,000 to 1,610,000); Crouch r 370,000,
+  h 50,000, hc 770,000 µm (spans 350,000 to 1,190,000). The crouched capsule is **wider** than the standing one, so
+  neither contains the other (§4.7 checks both changes);
+- a **leg gap** `g = hc − h − r` below the capsule that only the ground probe sees (§4.6): Stand **590,000 µm**,
+  Crouch **350,000 µm**;
+- `size[1]` (Crouch 0.41) and `pivot` (Crouch (0.1, 0.15, 0)) are carried and unused: their meanings are not
+  established;
+- `viewOffset` gives the eye (presentation only, §9.2).
 
-The client's per-frame use of these was not traced; §14 lists what follows if the reading is wrong.
+### 3.2 `interior` (kind 8): a ship's walkable interior
 
-### 3.2 `interior` (kind 7): a ship's walkable interior
-
-Section id: the vehicle's, beside its `vehicle` and `flight` sections; the writer emits one for every vehicle (empty
-lists where a ship has none). Object, aperture and pose references are ordinals into the **same id's `vehicle`
-section**, checked at decode.
+Section id: the vehicle's, beside its `vehicle`, `flight` and `quantum` sections; one for every vehicle (empty lists
+where a ship has none). Object, aperture and pose references are ordinals into the same id's `vehicle` section,
+checked at decode.
 
 | Part | Fields | Source |
 |---|---|---|
-| grid | gravity (µm/s², pack basis), `inherit` flag | `VehicleComponentParams.physicsGrid` (`SVehiclePhysicsGridParams`: `gravity`, `inheritGravity`; read by the client's grid code, `sub_142785270`, `sub_142987550`). C2 (0, 0, −9.81) m/s², not inheriting |
-| apertures | per aperture of the vehicle section: `open_ticks`, `close_ticks` | the decomposed package's clip that bakes that aperture's open and closed endpoints: its key count at the clip's frame rate, divided by `SCItemDoorParams.DoorAnimationSpeed` (instance override, else class), in ticks rounded up (F8-1). An aperture without a clip duration: 0 (it flips at once) |
-| lifts | per entity whose class has `SCItemElevatorParams`: its entity id; `MaxSpeed`, `EasingDistance` (µm/s, µm); the carriage's objects (vehicle-section object ordinals whose source placement is the carriage or one of its riders, by `parent_entity_id`); the stops in chain order (positions in the pack basis, µm) and the rest stop's index | WP-P5 §4's `interiors[].lifts[]` (`stops[]` from the path-node chain, `riders[]`, `rest_node_id`). C2 `CRUS_Hercules_Lift_Platform` (`ea08b529-…`): 3.5 m/s, 5.1 m, three stops at container z −14.65, −7.875 (rest), −0.5 |
-| ladders | per ladder placement: its entity id, its transform (origin at the bottom, axis up, facing), `height`, `playerHorizontalOffset`, `mountClimbDistanceFromBottom`, `stopClimbDistanceFromBottom`, `stopClimbDistanceFromTop{Back,Left,Right}`, `movementSpeedUpwards`, `movementSpeedDownwards`, `movementSprintUpSpeedScale`, `movementSprintDownSpeedScale`, `movementAcceleration`, `movementInertiaDecayRate` (rungs per second and per second², as the runtime reads them), the auto-mount radii (walk, run) and `approachAngle`/`facingAngle` at each end, the top exits (back, left, right), `userIgnoreStaticCollisions`, `animationTravelDistance`; per traversal clip (`mount_bottom`, `mount_top`, `climb`, `dismount_bottom`, `dismount_top`): its root displacement (µm, ladder frame) and duration (ticks) | the placement's `ladder.definition` and `ladder.motion` as `SCLadderRecords.cpp` reads them (Read), the clips as the ladder runtime selects them |
-| seats | per `Seat` pose of the vehicle section: the enter and exit clip durations (ticks) and the exit end (the seat attachment composed with the exit clip's root displacement, µm and quaternion in the pack basis) | the seat access records and clips as `SCSeatRuntime` selects them (`exitState`, the `Exit` fragment for the entrance's side; WP-P6) (Read) |
+| grid | gravity (µm/s², pack basis), `inherit` flag | `VehicleComponentParams.physicsGrid` (`SVehiclePhysicsGridParams`; read by the client's grid code, `sub_142785270`, `sub_142987550`). C2 (0, 0, −9.81) m/s², not inheriting |
+| apertures | per aperture of the vehicle section: `open_ticks`, `close_ticks` | the decomposed package's clip that bakes that aperture's endpoints: its key count at its frame rate ÷ `SCItemDoorParams.DoorAnimationSpeed` (instance override, else class), in ticks rounded up (F8-1); 0 without a clip |
+| lifts | per entity whose class has `SCItemElevatorParams`: entity id; `MaxSpeed`, `EasingDistance`; the carriage's objects (whose source placement is the carriage or one of its riders, by `parent_entity_id`); the carriage's gate apertures (riders that are door rigs); the stops in chain order (positions, pack basis) with each stop's landing-door apertures (the path node's EntityLinks); the rest stop | WP-P5 §4's `interiors[].lifts[]`. C2 `CRUS_Hercules_Lift_Platform` (`ea08b529-…`): 3.5 m/s, 5.1 m, three stops at container z −14.65, −7.875 (rest), −0.5; gate and two landing doors |
+| ladders | per ladder placement: entity id; transform (origin at the bottom, axis up, facing); `height`, `playerHorizontalOffset`, `mountClimbDistanceFromBottom`, `stopClimbDistanceFromBottom`, `stopClimbDistanceFromTop{Back,Left,Right}`, `movementSpeedUpwards`, `movementSpeedDownwards`, `movementSprintUpSpeedScale`, `movementSprintDownSpeedScale`, `movementAcceleration`, `movementInertiaDecayRate` (rungs per second, per second², ratios), the auto-mount radii (walk, run), `approachAngle` and `facingAngle` at each end, the top exits, `userIgnoreStaticCollisions`, `animationTravelDistance`; per clip (`mount_bottom`, `mount_top`, `climb`, `dismount_bottom`, `dismount_top`): root displacement (µm, ladder frame) and duration (ticks) | the placement's `ladder.definition` and `ladder.motion` as `SCLadderRecords.cpp` reads them (Read); the clips as the ladder runtime selects them |
+| seats | per `Seat` pose: its id (the seat's port), enter and exit clip durations (ticks), the exit end (the seat attachment composed with the exit clip's root displacement: µm and quaternion, pack basis) | the seat access records and clips as `SCSeatRuntime` selects them (WP-P6) (Read) |
 
 ### 3.3 Conversion
 
 F8-1: a DataCore `f32` is converted from its exact value, half away from zero, once, at write time: metres → µm,
-m/s → µm/s, per-second rates and scales → ppm, degrees → µdeg. Clip durations: `⌈keys ÷ fps ÷ speed × 60⌉` ticks in
-exact rational arithmetic. The section stores the converted integers and, for each, the record path it came from (as
-F3's `Interpreted` values do), so the archive test can reproduce them.
+m/s → µm/s, rates and scales → ppm, degrees → µdeg. Clip durations: `⌈keys ÷ fps ÷ speed × 60⌉` ticks, exact
+rational. Each stored integer keeps its record path (as F3's `Interpreted` values do).
 
-### 3.4 Requirements and admission
+### 3.4 Requirements and admission (every operand of §4–§6 is bounded here)
 
-- **Requirements.** A ship requires `(interior, 1)` besides its model's pairs; a walker requires `(actor, 1)`
-  (`Requirements` gains a walker list; WP-F0 "Required sections"). Checked at session creation and at `Create`.
-  Bundles prepared before PR 1 are refused (`UC_INCOMPATIBLE`) and re-prepared.
-- **Admission** (session creation; refusal names the section and field):
-  - speeds, rates and accelerations ≤ 2⁴⁰ of their stored unit, ≥ 0; scales ≤ 10⁷ ppm; angles in `[0, 90°]`;
-  - stance radius and half-segment in `(0, 2⁻¹ m]`, `heightCollider` > radius + half-segment, the leg gap ≤ 2 m,
-    `capsuleAxis` exactly (0, 0, 1) for Stand, Crouch and Ladder (prone and others are not used);
+- **Requirements.** A ship requires `(interior, 1)` besides its model's and F6's pairs; a walker requires `(actor, 1)`.
+  Checked at session creation and at `Create`. Older bundles are refused (`UC_INCOMPATIBLE`) and re-prepared.
+- **Admission** (session creation; the refusal names the section and field):
+  - speeds `≤ 10⁸` µm/s (100 m/s); direction scales and sprint scales in `[0, 10⁶]` ppm (≤ 1.0; the data's are 0.5–1.25,
+    so the ladder sprint scales are admitted in `[0, 2 · 10⁶]`); `inertia`, `inertiaAccel` in `[0, 6 · 10⁷]` ppm
+    (≤ 60/s); angles in `[0, 90°]`;
+  - stance radius and half-segment in `(0, 500,000]` µm, `hc > r + h`, leg gap `≤ 2,000,000` µm, `capsuleAxis` exactly
+    (0, 0, 10⁶) ppm for Stand, Crouch and Ladder; `jumpHeight ≤ 2,000,000` µm; spread sizes in `(0, 2,000,000]` µm;
   - grid gravity ≤ 2³⁰ µm/s² per component (F5's bound);
-  - apertures: `open_ticks`, `close_ticks` ≤ 2¹⁶; at most 1,024 apertures per vehicle (the C2 has 46);
-  - lifts: at most 64 per vehicle, at most 64 stops each; ≥ 2 stops, strictly monotone along exactly one pack axis (the other two
-    coordinates equal; Declared: no bends); `MaxSpeed`, `EasingDistance` > 0; the carriage's object ordinals valid and
-    disjoint from other lifts';
-  - ladders: at most 64 per vehicle; height > 0, speeds > 0, stop distances within the height, clip durations 1 to
-    2¹⁶;
-  - seats: clip durations 1 to 2¹⁶, exit end within ±2³¹ mm.
+  - per vehicle: ≤ 1,024 apertures (the C2 has 46), `open_ticks`, `close_ticks` ≤ 2¹⁶; ≤ 64 lifts, each 2 to 64 stops
+    strictly monotone along exactly one pack axis (no bends, Declared), `MaxSpeed` in `(0, 10⁸]` µm/s,
+    `EasingDistance` in `(0, 10⁹]` µm, a leg's plan `N ≤ 2²⁰` ticks (§6.3), carriage objects valid and disjoint
+    between lifts; ≤ 64 ladders, height in `(0, 10⁸]` µm, rates and accelerations `≤ 10⁸` ppm of their unit, climb rise
+    `≤ 10⁷` µm, clip durations 1 to 2¹⁶, root displacements `≤ 10⁸` µm; seats: clip durations 1 to 2¹⁶, exit ends
+    within `10⁸` µm of the seat;
+  - per contact section: ≤ 2²⁰ triangles (the broad phase's bound, §4.5).
 
 ### 3.5 Writer, prep and archive test
 
-- `scviewer sim-pack <vehicle>` writes `vehicle`, `flight` and `interior`; `scviewer actor-pack <class> <out>` (new)
-  writes the `actor` section. Prep (`SCPrepareCommandlet.cpp`, the simulation-pack step) adds the actor pack to every
-  scenario's packs and to the bundle's inputs (after the vehicle packs); `scenario-verify` checks that each vehicle pack
-  holds `vehicle`, `flight` and `interior` and that the bundle has exactly one `actor` section.
-- `crates/scviewer-core/src/actor_data.rs` and `interior_data.rs` (new) extract; `crates/uc-pack/src/actor.rs` and
-  `interior.rs` (new) hold the codecs with `Section::validate`.
-- **Archive test** (`cargo test -p scviewer-core --test actor_interior -- --ignored`, at prep like F2's): every value of
-  §3.1 for `Player` (the selected row GUIDs included), the C2's grid, lift, ladder (the 7.25 m instance, right-only top
-  exit, WP-P6) and seats, the Golem's and the Gladius's interiors, each against the record field read independently by
-  `scviewer record`; every aperture duration against the package clip it came from.
+- `scviewer sim-pack <vehicle>` writes `vehicle`, `flight`, `quantum` (F6) and `interior`; `scviewer actor-pack
+  <class> <out>` (new) writes `actor`. Prep adds the actor pack to every scenario and to the bundle's inputs after the
+  vehicle packs; `scenario-verify` checks each vehicle pack's sections and exactly one `actor` section per bundle.
+- `crates/scviewer-core/src/actor_data.rs`, `interior_data.rs` extract; `crates/uc-pack/src/actor.rs`, `interior.rs`
+  hold the codecs with `Section::validate` (the same checks at encode and in-memory admission).
+- **Archive test** (`cargo test -p scviewer-core --test actor_interior -- --ignored`, at prep): every §3.1 value for
+  `Player` (the five selected GUIDs included), the C2's grid, lift (stops, gate and landing doors), ladder (7.25 m,
+  right-only top exit) and seats, the Golem's and Gladius's interiors, each against `scviewer record` read
+  independently; every aperture duration against its package clip.
 
 ## 4. The motion law (PR 2)
 
-`crates/uc-rules/src/walk/` (replacing the empty `walk.rs`): `mod.rs` (the step), `input.rs`, `ground.rs`,
-`sweep.rs` (broad and narrow phase), `traverse.rs` (PR 3).
+`crates/uc-rules/src/walk/`: `mod.rs` (the step), `input.rs`, `ground.rs`, `sweep.rs`, `traverse.rs` (PR 3). F8-n are
+§10.1's rounding rows.
 
 ### 4.1 Where the walker steps in the tick
 
-WP-F4 §1's order, with walkers last in stages 3–5:
-1. **Commands** (stage 1): `UC_WALK` latches input; trusted transitions apply (§6); `Place` (§4.10).
+WP-F4 §1's order (as WP-F6 §7.3 extends it), with walkers last:
+1. **Commands** (stage 1): `UC_WALK` latches input and executes its action; system commands apply (§6).
 2. **Environment** (stage 2): F5's sample for every entity from the stage-1 snapshot, walkers included (§5.1).
-3. **Ships and bodies** step (stages 3–5) in persistent-id order, as today.
-4. **Walkers** step (stages 3–5) in persistent-id order, **after every other entity**: each reads ships' end-of-tick
-   poses, lift carriage offsets and aperture collision states for tick `k`, and only its own walker state. No walker
-   reads another walker (walkers do not collide with each other, §16), so the walkers' order does not change outcomes.
-   (Declared: a walker sees a ship that moves this tick at its end pose.)
-5. **Crossings** (stage 6): F5's body crossings for every entity, then the walker membership crossings of §5.2.
-
-`Rules::step` dispatches on the kind; a walker's stage 3 is the motor below, which moves the position itself (the
-generic `position::advance` is not applied to walkers).
+3. **Ships and bodies** (stages 3–5, F6's stage 3q included), in persistent-id order, as today.
+4. **Lift carriages** advance (§6.3): pure functions of their state and the tick.
+5. **Walkers** (stages 3–5), in persistent-id order: each reads ships' end-of-tick poses, carriage offsets and
+   aperture collisions for tick `k`, and only its own walker state. Walkers do not collide with each other (§16), so
+   their order does not change outcomes.
+6. **Crossings** (stage 6): F5's body crossings for every entity (walkers through §5.2's walker relocation), then the
+   walker membership crossings of §5.2.
 
 ### 4.2 Input to desired velocity
 
-A latched input is **live** at tick `k` when it has not expired and its `pose_epoch` equals the walker's (§7.2);
-otherwise the move is zero, no jump or action is taken, and the stance stays as it is. A live input's move, gait,
-crouch and jump are relative to the walker's facing and body, so they stay live across a membership change (the
-relocation carries the facing). Its **facing** is absolute in the frame it named, so it applies only while the
-latched `(frame, membership)` also equal the walker's; after a crossing the walker keeps its carried facing until an
-input of the new membership arrives (Walking mode only).
+A latched input is **live** at tick `k` when `k < expires` and its `pose_epoch` equals the walker's. Its move, gait,
+crouch and jump sequence are relative to the walker's body, so they stay live across a membership change (the
+relocation carries the facing). Its **facing** is absolute in the frame it named, so it applies only while the latched
+`(frame, membership)` also equal the walker's. Without a live input the move is zero, no jump is taken and the stance
+stays.
 
-- **Gait** codes: 0 WalkSlow, 1 WalkMid, 2 WalkFast, 3 RunSlow, 4 RunFast, 5 Sprint (`params.defaultSpeed`
-  `FastRun` = 4). The gait's speed is the stance's field (§3.1). A zero speed (Crouch's `runSlowSpeed` and
-  `sprintSpeed`) falls back to the nearest lower gait with a nonzero speed, else `defaultSpeed` (Declared).
-- **Direction** `m = (f, r)`, forward and right, ppm in `[−10⁶, 10⁶]` each. If `f² + r² > 10¹²` it is scaled to unit
-  length: `m ← ⌊m · 10⁶ ÷ ⌈√(f² + r²)⌉⌋` (integer square root, F8-4).
-- **Direction scale** (Declared selection over Sourced scales): `f > 0, r = 0`: 10⁶; `f > 0, r ≠ 0`:
-  `strafeForwardSpeedScale`; `f = 0, r ≠ 0`: `strafeSpeedScale`; `f < 0`: `backwardSpeedScale`; `m = 0`: none.
-- **Facing vectors**: `F = (cos ψ, sin ψ, 0)`, `R = (−sin ψ, cos ψ, 0)` in ppm, from `facing` by `libm` once per facing
-  change (F8-3). In the pack basis +X is forward and +Y right, so a positive yaw turns right.
-- **Desired velocity**, frame axes, v-units: `v_des = (s · c ÷ 10⁶) · (f F + r R) ÷ 10¹²` per axis, `s` the gait speed
-  in v-units, `c` the scale (F8-4, truncated). Its vertical component is zero.
+- **Gaits** 0 WalkSlow, 1 WalkMid, 2 WalkFast, 3 RunSlow, 4 RunFast, 5 Sprint; default from the actor (`FastRun` = 4).
+  A zero speed falls back to the nearest lower nonzero gait, else `defaultSpeed` (Declared).
+- **Direction** `m = (f, r)` ppm, each in `[−10⁶, 10⁶]`; if `f² + r² > 10¹²`, `m ← ⌊m · 10⁶ ÷ ⌈√(f² + r²)⌉⌋` (F8-4),
+  so `|m| ≤ 10⁶`.
+- **Direction scale** (Declared selection of Sourced scales): `f > 0, r = 0`: 10⁶; `f > 0, r ≠ 0`:
+  `strafeForwardSpeedScale`; `f = 0, r ≠ 0`: `strafeSpeedScale`; `f < 0`: `backwardSpeedScale`.
+- **Facing vectors** `F = (cos ψ, sin ψ, 0)`, `R = (−sin ψ, cos ψ, 0)` in ppm (F8-3). In the pack basis +X is forward,
+  +Y right: a positive yaw turns right.
+- **Desired velocity** (frame axes, v-units) `v_des = ⌊s · c ÷ 10⁶⌋ · (f F + r R) ÷ 10¹²` per axis, truncated (F8-4),
+  `s` the gait speed in v-units (≤ 6 · 10⁹), `c ≤ 10⁶`: `|v_des| ≤ s ≤ 6 · 10⁹ < 2³³`. `groundSlopeSpeedScale` is 0 in
+  the data and is applied as "no slope scaling" (a nonzero value is refused at admission until a later package reads
+  it).
 
-### 4.3 Velocity, gravity and jump
+### 4.3 One Walking tick, in order
 
-Let `g` be the walker's gravity (µm/s², frame axes, §5.1) and `v_sup` the support's velocity (§4.6).
+Let `g` be the walker's gravity (µm/s², frame axes, §5.1), `g₀` the grounded flag at the tick's start, `v_sup` the
+stored `support_vel`. All velocities saturate at ±2⁴⁰ v-units per axis (about 18.3 km/s; §10.2).
 
-- **Grounded.** The velocity relative to the support, `u = vel − v_sup`, approaches `v_des` horizontally; its frame-Z
-  component is set to zero:
-  `u_xy ← u_xy + ⌊(v_des − u_xy) · k ÷ (60 · 10⁶)⌉` per axis (F8-5), with `k = inertiaAccel` (ppm of 1/s) when
-  `|v_des|² ≥ |u_xy|²`, else `inertia`, and `k` capped at 60 · 10⁶ (one tick reaches the target). At 50/s a tick closes
-  5/6 of the gap: the Player reaches 99 % of a new speed in three ticks (50 ms), and the target exactly (a gap of one
-  v-unit rounds to one for any `k ≥ 30/s`; a smaller rate would stop short by up to `6 · 10⁷ ÷ (2k)` v-units, which
-  admission allows and the corpus covers). **The law is Declared** (CryEngine's
-  living-entity reading of the two fields; the client's step was not traced); the rates are Sourced.
-  Gravity does not act on a grounded walker.
-- **Jump.** When a live input's `jump_seq` differs from the walker's (§7.2), the walker is grounded, `useJump` is set
-  and the stance is Stand or Crouch: `u_z ← v_j`, `grounded ← 0`, and `jump_seq` is taken. `v_j = 60 · ⌊√(2 · |g_z| ·
-  jumpHeight)⌋` v-units (µm/s² · µm, `u128` integer square root, F8-6), the speed that reaches `jumpHeight` under the
-  frame-Z gravity in continuous time (Declared law, Sourced height). A jump request while airborne is taken and
-  ignored. With `g_z = 0` no jump happens.
-- **Airborne.** `vel ← vel + g` (exact: µm/s² are v-units per tick), the input does not act (`airControl` 0,
-  Sourced), no drag (`airResistance` 0).
-- Then `vel ← u + v_sup` when grounded. The tick's intended displacement is `d = vel` (s-units, exact).
+1. **Grounded** (`g₀ = 1`): `u = vel − v_sup`.
+   - Horizontal: `u_xy ← u_xy + ⌊(v_des − u_xy) · k ÷ (6 · 10⁷)⌉` per axis (F8-5), `k = inertiaAccel` when
+     `|v_des|² ≥ |u_xy|²` (squares in `i128`), else `inertia`. At 50/s a tick closes 5/6 of the gap; a gap of one
+     v-unit rounds to one for any `k ≥ 30/s`, so the target is reached exactly; a smaller admitted rate stops short by
+     at most `6 · 10⁷ ÷ (2k)` v-units. **The law is Declared** (CryEngine's reading of the two fields); the rates
+     are Sourced.
+   - Vertical: `u_z ← 0`.
+   - **Jump.** If the input is live and its jump sequence differs from `jump_seq`, the sequence is **consumed**
+     (`jump_seq` ← it) in every case; the jump happens when also `useJump` is set, the stance is Stand or Crouch and
+     `g_z < 0`: `u_z ← v_j = 60 · ⌊√(2 · |g_z| · jumpHeight)⌋` (F8-6) and `jumped ← 1`.
+   - `vel ← u + v_sup` (always, so a jump inherits the support's velocity). Gravity does not act this tick.
+2. **Airborne** (`g₀ = 0`): `vel ← vel + g` (exact: µm/s² are v-units per tick). A jump sequence that differs is
+   consumed and ignored. No input acts (`airControl` 0), no drag (`airResistance` 0).
+3. **Move**: `d = vel` s-units, through collide and slide (§4.5).
+4. **Ground** (§4.6), when `g_z < 0` and either `g₀ = 1` and `jumped = 0`, or `g₀ = 0` and `vel_z ≤ 0`.
+   Otherwise `grounded ← 0`, support cleared.
 
-**Witness.** On a flat floor under −9.81 m/s²: `v_j` = 187,925,460 v-units (3,132,091 µm/s); the jump tick and the
-next 19 ticks rise by `Σ_{i=0}^{19}(v_j − i · 9,810,000)` = 1,894,609,200 s-units (**526.280 mm**, the integrator's
-apex, 26.3 mm above the continuous 0.5 m; F4's velocity-first order).
+**Witness.** On a flat floor at rest under −9.81 m/s²: `v_j` = 187,925,460 v-units (3,132,091 µm/s). The takeoff tick
+moves `v_j`; each later tick adds `−9,810,000` then moves; the feet rise for 20 ticks by
+`Σ_{i=0}^{19}(v_j − 9,810,000 i)` = 1,894,609,200 s-units (**526.280 mm**, 26.3 mm above the continuous 0.5 m), then
+descend and land on the floor. From a carriage rising at `w` v-units per tick, the takeoff moves `w + v_j`.
 
 ### 4.4 The capsule and its contact set
 
-The walker's capsule for its stance: axis along the frame's +Z, radius `r`, half-segment `h`, centre `feet + hc`. The
-**contact set** of a walker in frame `W` at tick `k` (each member a pack, its layers and its link to `W`):
-1. `W`'s own geometry: a ship frame's vehicle section, with that ship's aperture states and lift offsets (§6), layers
-   `Deck`, and `Hull` only when the capsule's axis segment is outside the ship's `Grid` volume at the tick's start
-   (`contact::walk`'s rule); a content frame's environment section, `Deck` and `Hull`, apertures at their initial state.
+The capsule of the walker's stance: axis the frame's +Z, radius `r`, half-segment `h`, centre `feet + hc`. The
+**contact set** of a walker in frame `W` at tick `k` (members, each a contact section, its layers and its link to `W`):
+1. `W`'s own geometry: a ship frame's vehicle section (with that ship's aperture collisions and carriage offsets,
+   §6.2–6.3), `Deck`, and `Hull` only when the capsule's axis segment is outside the ship's `Grid` volume at the
+   tick's start (`contact::walk`'s rule); a content frame's environment section, `Deck` and `Hull`, apertures at their
+   initial state.
 2. If `W` is a ship frame, its parent frame's geometry (as in 1), through the ship's link.
 3. Every ship whose frame's parent is `W`, and, when `W` is a ship frame, every other ship whose frame's parent is
-   `W`'s parent: its vehicle section with its aperture states and lift offsets, `Deck`, and `Hull` unless the axis is
-   inside that ship's grid; through the links.
-4. A ship whose hull reach (`HullBox::reach`) plus the capsule's reach (`hc + h + r`) plus `|d|` is less than its
-   distance from the walker is skipped (an exact integer bound; outcome-neutral).
+   `W`'s parent: its vehicle section with its aperture collisions and carriage offsets, `Deck`, and `Hull` unless the
+   axis is inside that ship's grid; through the links.
+4. A ship farther (an exact integer bound on its pivot distance) than its `HullBox::reach` plus `hc + h + r` plus
+   `|d|` is skipped (outcome-neutral).
 
-Members are ordered: 1, 2, then ships by persistent id. Geometry of another frame is queried in **its** coordinates:
-the sweep's start and end points are carried down or up the links exactly as a reframe carries a point (F4 row 9), the
-capsule axis is carried as a direction (F8-7), and a hit's normal is rotated back (F4 row 6). A hit's fraction is
-taken as found in the member's coordinates.
+Members are ordered 1, 2, then ships by persistent id. Another frame's geometry is queried in its own coordinates: the
+sweep's start and displacement are carried down or up the links (F8-7), the capsule axis carried as a direction, the
+hit normal rotated back. **A carry a link refuses refuses the walker's whole move for the tick** (position and velocity
+unchanged, counted in `UcStatus`; Declared): the walker never moves through geometry it could not test.
 
 ### 4.5 Sweeps
 
-**Broad phase** (built once per pack section at session creation; outcome-neutral, so not a register value). A uniform
-grid of 2,048 mm cubes over the section's `Deck` and `Hull` triangles (`Grid` separately); each cell lists the triangles
-whose integer AABB meets it. A query's candidates are the triangles listed in the cells its AABB meets, deduplicated and
-sorted by `(object, triangle)`. It is shared with F7, whose environment broad phase it is (WP-F4 §6); whichever PR lands
-first owns `uc-rules/src/broad.rs` and the other uses it. A test checks that every query returns exactly the
-AABB-overlapping triangles a brute-force scan returns.
+**Broad phase** (`uc-rules/src/broad.rs`, shared with F7; whichever lands first owns it). A static bounding-volume
+hierarchy per contact section, built once at session creation, outcome-neutral:
+- nodes hold integer AABBs; a node with more than 8 triangles splits at the median of its triangles ordered by the
+  integer centroid (the vertex sum) along the node's longest axis (ties to the lower axis), then by `(object,
+  triangle)`; memory is at most `2n` nodes of 32 bytes plus `n` indices (`n ≤ 2²⁰`, §3.4); depth ≤ 64;
+- a query returns every triangle whose AABB meets the query AABB, in `(object, triangle)` order;
+- `Grid` triangles have their own tree.
+A test compares every query with a brute-force scan on random and adversarial (one huge triangle, degenerate,
+coincident) sections and the C2 pack. Build time and memory for the C2 and the route bundle are reported.
 
-**Narrow phase** (`contact::capsule_cast`, new beside `contact::capsule`). A capsule (segment `c ± u h`, radius `r`)
-translating by `d` meets a triangle at the earliest `t ∈ [0, 1]` where the segment comes within `r`: the ray `c + t d`
-against the Minkowski sum of the triangle, the segment and the ball. It is solved in closed form over that sum's
-features: the two triangle faces at `± u h` and the three edge parallelograms, each offset by `r` along its normal
-(plane hits inside the face); the six edges and three vertex segments as cylinders of radius `r` (quadratic); the six
-vertices as spheres (quadratic). Roots use `libm::sqrt`; the earliest valid root wins; the normal is the feature's
-(face normal, or the radial direction for cylinders and spheres). `contact::capsule` (the gate's bisection) is the
-oracle: on 10⁵ random capsules and triangles, both miss or their hit distances agree within 10⁻³ mm and their normals
-within 10⁻⁶ (PR 2 test). `contact::in_grid` and `walk` gain an axis parameter (default +Z, so the gate's queries are
-unchanged).
+**Narrow phase** (`contact::capsule_cast`, new). A capsule (segment `c ± u h`, unit axis `u`, radius `r`) translating
+by `d` meets a non-degenerate triangle at the earliest `t ∈ [0, 1]` with `dist(segment(t), triangle) ≤ r`: the ray
+`c + t d` against the Minkowski sum of the triangle, the segment and the ball, solved over its features in this fixed
+order:
+1. the triangle's face at `+u h` and at `−u h`, each offset by `r` along the face normal facing the ray; valid when the
+   hit lies in the closed triangle (barycentric coordinates ≥ 0, computed in binary64); skipped when `u` is parallel
+   to the face (they coincide with feature 2);
+2. the three parallelograms `edge ⊕ [−u h, u h]`, offset by `r` along their outward normals; valid inside the closed
+   parallelogram; skipped when the edge is parallel to `u` (zero normal);
+3. the six edge copies (`edge ± u h`) and three vertex segments (`vertex ⊕ [−u h, u h]`) as finite cylinders of radius
+   `r`: the smaller root of the quadratic, valid when its parameter lies in `[0, 1]`;
+4. the six vertex copies (`vertex ± u h`) as spheres of radius `r`: the smaller root.
+Roots use `libm::sqrt`; a negative discriminant or a root outside `[0, 1]` is no hit. The earliest valid `t` wins;
+equal `t` within a triangle keep the earlier feature; across triangles and members, the earlier `(member, object,
+triangle)`. The normal is the feature's: the face or parallelogram normal, or the unit radial direction from the
+cylinder axis or sphere centre to the hit, in ppm (F8-8). Degenerate triangles (zero integer normal) are dropped at
+load (as `hull.rs`).
 
-**Coordinates.** Each query rebases on the start's floor millimetre `o` in the member's frame: triangle points `p − o`
-(exact `i64`, then `f64`), the start `rem ÷ 3,600,000` (one IEEE division of the s-unit remainder) and the
-displacement `d ÷ 3,600,000`. Only the fraction `t` and the unit normal leave the query.
+**Initial overlap.** A triangle within `r + 10⁻⁹` mm of the segment at `t = 0` (the exact segment–triangle distance in
+binary64) has the normal from its closest point to the segment's closest point; at distance zero, the triangle's face
+normal oriented against `d` (`+` face when `d = 0`). It blocks only motion into it: ignored when `d · n ≥ 0`, a hit at
+`t = 0` otherwise. An intersecting walker (a door closed on it, a carriage moved into it) may move out of or along a
+surface, never deeper (Declared; F4 PR 2's rule for ships).
 
-**Initial contact.** A triangle the capsule already touches at `t = 0` (distance ≤ `r` + 10⁻⁹ mm) blocks only motion
-into it: it is ignored when `d · n ≥ 0`, and hits at `t = 0` otherwise. So an intersecting walker (a door that closed on
-it, a carriage that moved into it) may move out of or along the surface, never deeper (Declared; F4 PR 2's rule for
-ships).
+**Coordinates.** Each query rebases on the start's floor millimetre in the member's frame: points `p − o` exact in
+`i64` then `f64` (`|p − o| < 2³³`), the start remainder `rem ÷ 3,600,000` and `d ÷ 3,600,000` (one IEEE division
+each). Only `t` and the normal leave a query.
 
 **Collide and slide** (at most 4 iterations, Declared):
-1. Sweep the capsule by the remaining displacement `d_i` against the contact set; take the earliest hit over all
-   members, ties to the first member, object and triangle.
-2. No hit: move by `d_i` and stop.
-3. A hit at `t`: move by `⌊t' · d_i⌋` per axis toward zero (F8-8), where `t' = max(0, t − 1 mm ÷ |d_i|)` (the **skin**,
-   1 mm, Declared, F4's clearance `C`).
-4. Remove the normal component from the remainder and from the velocity: `x ← x − n (x · n) ÷ 10¹²` with `n` the unit
-   normal in ppm (F8-9), for `x = (1 − t') d_i` and for `vel`. Iterate.
-After the fourth iteration the remainder is dropped. The walker's new position is the start plus the sum of the moves.
+1. Sweep by the remaining displacement `d_i` against the contact set; the earliest hit over all members.
+2. No hit: move by `d_i`; stop.
+3. A hit at `t`: move by `⌊t' · d_i⌋` per axis toward zero (F8-9), `t' = max(0, t − 1 mm ÷ |d_i|)` (the **skin**,
+   1 mm, Declared, F4's `C`).
+4. `x ← x − n (x · n) ÷ 10¹²` (F8-10) for the remainder `x = d_i − moved` and for `vel`; iterate.
+After four iterations the remainder is dropped.
+
+**The oracle.** An independent implementation in exact rational arithmetic (the 256-bit integers F5's oracles use, or
+`num-bigint` rationals in the test crate) finds the earliest contact by bisection on the exact squared
+segment–triangle distance to 2⁻⁴⁰ in `t`. `capsule_cast` must miss where the oracle misses (outside the 10⁻⁹ mm grazing
+band) and agree on `t` within `2⁻³⁰ + 10⁻⁶ mm ÷ |d|`, normals within 10⁻⁶. Cases: 10⁵ random (arbitrary unit axes,
+not only +Z), and adversarial: grazing at distance `r` exactly and `r ± 10⁻⁶` mm; motion parallel to a face, an edge
+and an axis; `u` parallel to the face and to each edge; zero-area triangles; initial overlap at every feature; points
+at ±2³¹ mm from the rebase origin; every N6 capsule query of the contact gate (whose public millimetre rounding is not
+the oracle).
 
 ### 4.6 Ground, steps and slopes
 
-**Walkable triangles.** A `Deck` or `Hull` triangle is walkable when its face normal, oriented to the frame's +Z, makes
-an angle of at most `maxClimbAngle` (50°, Sourced) with the walker frame's +Z: `n_z ≥ cos(50°) |n|`, evaluated once per
-triangle per member orientation in binary64 (F8-2). For the walker's own frame this is a table built at session
-creation; for a member through a rotating or rotated link it is evaluated with the carried +Z at query time.
-`minFallAngle` (50°, equal) and `minSlideAngle` (75°) are carried and unused: a non-walkable support makes the walker
-airborne, and collide-and-slide makes it slide (Declared).
+**Walkable triangles.** A triangle is walkable for an actor when its face normal, oriented to the walker frame's +Z,
+makes at most the actor's `maxClimbAngle` (the stored value, never a constant) with +Z: `n_z ≥ cos(maxClimbAngle) ·
+|n|` in binary64 (F8-2). A table per (actor, contact section) is built at session creation for the section's own
+frame; a member seen through a rotated link is tested at query time with the carried +Z. `minFallAngle` and
+`minSlideAngle` are carried and unused (Declared).
 
-**The ground probe.** After collide and slide, when the walker was grounded at the tick's start and did not jump, or is
-airborne with `vel_z ≤ 0`:
-- a **sphere** of radius `r_g = min(groundTraceSpreadSizes) ÷ 2` (125,000 µm for Stand, Declared reading of the
-  spread) sweeps straight down the frame's −Z, its lowest point from the collider's bottom (`feet + g`) to
-  `feet − s`, with `s` the **snap distance**: the leg gap `g` when grounded at the start (stairs down), and
-  `max(0, −vel_z)` s-units when airborne (this tick's fall);
-- the first hit on a walkable triangle is the support (a hit at `t = 0`, geometry already inside the leg gap's top, is
-  ignored); the feet move to the sphere's lowest point at the hit, rounded to the nearest s-unit (F8-10); `grounded ← 1`;
-  the velocity's frame-Z component becomes the support's;
-- no walkable hit: `grounded ← 0`.
+**The ground step** (step 4 of §4.3), in order:
+1. **Probe.** A sphere of radius `r_g = min(spread) ÷ 2` (125,000 µm for Stand, Declared reading) sweeps down the
+   frame's −Z, its lowest point from `feet + g` to `feet − s`; `s` = `g` when `g₀ = 1` (stairs down), else
+   `max(0, −vel_z)` (this tick's fall). Hits at `t = 0` are ignored (geometry above the leg gap is the capsule's).
+   The **support candidate** is the first hit on a walkable triangle; a first hit on a non-walkable triangle gives no
+   candidate.
+2. **Vertical adjustment.** With a candidate, the target feet height is the sphere's lowest point at the hit (F8-11).
+   The capsule sweeps from its position to the target along ±Z (§4.5's cast):
+   - unobstructed: the feet reach the target; `grounded ← 1`, the support recorded, `vel_z ←` the support's;
+   - obstructed going **up** (a ceiling or overhang over the step): the feet stay; `grounded ← 1` on the current
+     support if the walker was grounded, else 0;
+   - obstructed going **down** by a walkable face: that face is the support; by a non-walkable one: the feet stop
+     there, `grounded ← 0`.
+3. **No candidate**: `grounded ← 0`, support cleared; the walker falls from the next tick with its velocity.
 
-So the walker **steps up** onto anything whose top lies within the leg gap (Stand 590 mm, Crouch 350 mm) and steps down
-within it, without a separate step procedure: the capsule above the leg gap is what collides. This is the Declared
-reading of §3.1.2. The feet rise to a new support in the tick they reach it; the samples' dead-reckoning rule sends
-the step to observers (§7.5).
+So the walker steps up onto a walkable top within the leg gap (Stand 590 mm, Crouch 350 mm) when its capsule fits
+above it, and steps down within it. A narrow ledge supports the walker when the probe sphere finds it (a 0.25 m foot,
+Declared). On a walkable slope the horizontal move and the probe keep the feet on it (no slope speed scaling: the
+data's `groundSlopeSpeedScale` is 0); on a non-walkable one there is no support and collide-and-slide makes an airborne
+walker slide down.
 
-**Support velocity.** A support triangle of a lift carriage (§6.3) has the carriage's velocity this tick, and next
-tick's `v_sup` is it; every other support has zero. A walker on a moving ship's exterior from outside its grid is not
-carried (Declared; not on the route).
+**Support velocity.** A carriage triangle's support has the carriage's velocity this tick (§6.3); others zero. A walker
+on a moving ship's exterior from outside its grid is not carried (Declared).
 
 ### 4.7 Stances
 
-The input's crouch flag selects Crouch while held. Stand → Crouch switches at once (the crouched capsule lies within
-the standing one). Crouch → Stand switches only when the standing capsule at the feet touches no triangle of the contact
-set (a zero-length cast, distance > `r`); otherwise the walker stays crouched (`StandSquashed` is not modelled).
-Ladder and Seated stances belong to their modes.
+The live input's crouch flag selects Crouch while held. **Either change** happens only when the new stance's capsule at
+the current feet touches no triangle of the contact set (a zero-length cast, every distance > `r`); otherwise the stance
+stays and is retried next tick. Ladder and Seated stances belong to their modes. `StandSquashed` is not modelled.
 
 ### 4.8 Zero and tilted gravity
 
-- **Zero gravity** (`g = 0`): no ground is ever found, the walker is airborne and keeps its velocity; collide and
-  slide still act (Declared; the client's zero-g traversal is out of scope).
-- **Gravity not along −Z**: the capsule stays upright in the frame; `g`'s horizontal part accelerates an airborne
-  walker and is ignored while grounded (Declared). Every walker frame on the route has its gravity along −Z (the
-  hangar grids, the C2's grid).
+- `g_z ≥ 0` (zero gravity, or none pulling toward −Z): no probe, no jump; `grounded ← 0`; the walker keeps its
+  velocity plus `g`; collide and slide act.
+- `g` not along −Z with `g_z < 0`: the capsule stays upright in the frame; the probe runs along −Z; a grounded walker
+  ignores `g`'s horizontal part, an airborne one is accelerated by all of `g`.
+Every walker frame on the route has gravity along −Z (the hangar grids, the C2's grid). Both cases are Declared and
+tested (§11).
 
 ### 4.9 Mode changes from the motor
 
-Walking → Ladder by a mount action, Walking → Transition by seat or ladder events, and back, are §6's. The motor runs
-only in Walking mode.
+The motor runs only in Walking mode. Ladder, Transition, Seated, SeatPending and SeatHold are §6's.
 
 ### 4.10 `Place`
 
-`UC_WALK`'s action `Place` (§7.2) sets the frame, the feet and the facing; `vel ← 0`, `grounded ← 0`, Walking mode,
-Stand; `discontinuity` += 1. The frame must be the walker's frame, its parent, or a ship frame whose parent is one of
-those; the position must be admitted. It serves the game's spawn and automation teleports (`sc.FP.Teleport`). The next
-tick's probe grounds it.
+`UC_WALK`'s action `Place` (§7.2): the target frame must be the walker's frame, its parent, or a ship frame whose
+parent is one of those, the position admitted, the facing given. It is a **walker relocation** (§5.2) to the target
+pose, not a carry: membership `+1` (checked; exhausted → `DENIED`), `vel ← 0`, `grounded ← 0`, Walking, Stand,
+`discontinuity += 1`, support and transition cleared. Any later command naming the old `(frame, membership)` is
+`STALE`. It serves the game's spawn and automation teleports.
 
 ## 5. Frames: gravity and membership
 
 ### 5.1 Gravity in ship frames (amends WP-F5 §3.1)
 
-F5's walk gains one row, before its content rows, for a **ship frame**: if the ship's `interior` grid has a nonzero,
-non-inheriting gravity, the source is that grid with that vector, in the ship's frame, over the whole frame (the ship
-frame's extent is its membership: an entity is in it only while inside the grid, §5.2). Otherwise the walk continues to
-the parent, as today. The client's grid rule (WP-F5 §3.1, Sourced) applies unchanged; only the ship's own grid joins
-it. Consequences: a walker aboard the C2 has −9.81 m/s² along the C2's −Z in a hangar and in deep space; a ship
-parked inside another ship's frame takes the carrier's gravity (no route case). The ship's own flight sample is taken
-in its parent frame and is unchanged.
+F5's walk gains one row for a **ship frame**: if the ship's `interior` grid has a nonzero, non-inheriting gravity, the
+source is that grid with that vector, in the ship's frame, over the whole frame (a walker is in the frame only while
+inside or within its exit band, §5.2). Otherwise the walk continues to the parent. The client's grid rule (Sourced)
+applies unchanged. A walker aboard the C2 has −9.81 m/s² along the C2's −Z in a hangar and in deep space. A ship parked
+in another ship's frame takes the carrier's gravity (no route case). Ships' own flight samples are taken in their
+parent frames and do not change.
 
-### 5.2 Membership crossings (stage 6, walkers in Walking mode)
+### 5.2 The walker relocation and membership crossings
 
-Let the **axis segment** be the capsule's, from `feet + hc − h` to `feet + hc + h`.
+**Walker relocation** (`walk::relocate`, used by crossings, F5's body crossings for walkers, seats and `Place`'s
+checks): one commit, or nothing.
+- **Position**: the feet carried link by link (F4 row 9).
+- **Velocity**: the feet's point velocity carried (`v' = v_s + R v + Ω × R r`, F4's link algebra); `support_vel`
+  carried by the same algebra, so the velocity relative to the support is preserved.
+- **Facing**: the carried forward vector's frame-XY direction, `atan2` to µdeg (F8-12); a near-vertical forward vector
+  (`|xy| < 10⁻⁶` of its length) keeps the old facing. `orientation` re-derived. **`angular ← 0`**: the frame's `Ω` is
+  not carried into a walker's spin (walkers have none, Declared).
+- **Support**: kept (its owner and triangle are frame-independent); `grounded` kept.
+- **Membership**: `+1`, checked; with the carried velocity or support velocity beyond ±2⁴⁰, a position outside the
+  admitted range, a refused link, the depth limit or an exhausted epoch, the relocation is refused and nothing
+  changes (a crossing is retried next tick).
+
+**Crossings** (stage 6, Walking mode only, at most one per tick). The **axis segment** runs from `feet + hc − h` to
+`feet + hc + h`.
 - **Exit.** A walker in a ship frame whose axis segment is outside the ship's `Grid` volume and farther than `r` from
-  every `Grid` triangle (the whole capsule outside) relocates to the ship frame's parent.
+  every `Grid` triangle relocates to the ship frame's parent.
 - **Entry.** Otherwise, for each ship whose frame's parent is the walker's frame, in persistent-id order: the axis
-  segment carried down the ship's link (F8-7) inside or touching its `Grid` volume (`in_grid`'s test) relocates the
-  walker into that ship's frame; the first such ship wins.
-- At most one crossing per tick. A walker in Ladder, Transition or Seated mode does not cross.
-- A relocation is F5's `relocate` (WP-F5 §2.5): position, velocity and orientation carried link by link, the
-  membership epoch incremented, refused untouched on any denial (and retried next tick). After it, `facing` is
-  re-projected: the carried forward vector's frame-XY direction, `atan2` in binary64 to µdeg (F8-11), and
-  `orientation` re-derived from it; a vertical forward vector keeps the old `facing`.
-- **Hysteresis** (Declared): entry at the first touch, exit only when the whole capsule has left. A walker standing on
-  the boundary cannot alternate, because the band between the two tests is the capsule's radius (360 mm standing) and
-  a relocation moves a position by at most the reframe error (F3 §6, micrometres).
-
-A walker in a content frame never leaves it by position (hangar grids are `WholeFrame`); only F5's body crossings move
-it between content frames.
+  segment carried down the ship's link inside or touching its `Grid` volume (`in_grid`, with the carried axis)
+  relocates the walker into that ship's frame; the first such ship wins.
+- **Hysteresis** (Declared): entry at the first touch, exit only when the whole capsule has left; the band is `r`
+  (360 mm standing), against a relocation error of micrometres (WP-F3 §6), so a walker on the boundary cannot
+  alternate.
+A walker in a content frame leaves it by position only through F5's body crossings.
 
 ### 5.3 Ship → hangar, and the walk out at Lorville
 
-- **c2_hangar** (WP-N4's fixture place, the automation scenario): the C2's frame is a child of the hangar's content
-  frame (`environment_frames`, one per environment section). Walking down the rear ramp, the walker leaves the C2's
-  grid and relocates to the hangar frame; walking back up, it enters the C2's frame.
-- **The route** (`phase1_route`): the C2 lands in Lorville's XL top hangar (frame 4, under the city and Hurston,
-  WP-F5 §1) and the walker walks out of the C2 into the hangar frame, the same crossing.
-- **Hangar → body is not on the route.** The hangar's grid is `WholeFrame`, so a walker never leaves the hangar frame by
-  walking, and the route has no Lorville city geometry (WP-F0 decision 6) to walk on beyond it. F8 reads WP-F0's
-  "station → quantum → land → walk out" as walking out of the ship into the Lorville hangar (§13 Q1). A walker that
-  leaves a body's grid (jumping off a station into space) follows F5's crossings.
+- **c2_hangar** (the automation scenario): the C2's frame is a child of the hangar's content frame
+  (`environment_frames`). Walking down the rear ramp the walker leaves the C2's grid and relocates to the hangar frame;
+  walking back up it enters the C2's frame.
+- **The route** (`phase1_route`): the C2 lands in Lorville's XL top hangar and the walker walks out of the C2 into the
+  hangar frame, the same crossing.
+- **Hangar → body is not on the route.** The hangar's grid is `WholeFrame` and the route has no city geometry (WP-F0
+  decision 6). F8 reads WP-F0's "walk out" as out of the ship into the Lorville hangar (§13 Q1, pending; it affects
+  only PR 4's route run).
 
 ### 5.4 Stale epochs
 
-Three fences keep anything of an old frame or pose from applying after a switch:
-- **Inputs.** `UC_WALK` is fenced by `(frame, membership)` in its header and `pose_epoch` in its payload: after a
-  crossing or a seat transition, a command of the old epoch is a terminal `STALE`, never applied. The input latched
-  before a crossing keeps its body-relative move for its hold, but its absolute facing stops applying at the crossing
-  (§4.2), so nothing that depends on the old frame's axes acts in the new frame; a pose-epoch change ends the latch
-  (Declared: without this the 50/s inertia law would brake the walker for the one or two ticks before the next input
-  arrives, at every ramp crossing).
-- **Samples.** A walking sample carries the frame, membership and pose epochs (§7.5); the registrar's board and every
-  observer drop a sample older than one already applied, counted as stale.
-- **Trusted transitions** apply only when their registrar epoch advances (§6.1).
+- **Commands.** `UC_WALK` is fenced by `(frame, membership)` in its header and `pose_epoch` in its payload: after any
+  relocation (crossing, seat, `Place`) or seat transition, a command naming the old epoch is a terminal `STALE`. The
+  input latched before a crossing keeps its body-relative move for its hold; its absolute facing stops applying at the
+  crossing (§4.2). A pose-epoch change ends the latch.
+- **Samples.** Each carries the frame, membership and pose epochs and a sequence number; the ring and observers apply
+  samples in sequence order only (§7.5).
+- **System commands** apply only when their registrar epoch advances (§6.1).
 
-"Zero stale-epoch applications" (§11) counts applied inputs and samples whose epochs are older than the walker's at
-their tick: the receipts and the board's counters give it directly.
+"Zero stale-epoch applications" (§11) is measured as: no `APPLIED` `UC_WALK` receipt whose fence or pose epoch is
+older than the walker's at its tick, and no sample applied by an observer after one of a newer epoch.
 
-## 6. Traversal: doors, lifts, seats and ladders (PR 3)
+## 6. Traversal: doors, lifts, seats and ladders
 
-### 6.1 Trusted transitions from the registrar
+### 6.1 The registrar, as complete state (PR 3)
 
-The game's exclusive actions stay where WP-N5 put them: registrar grants, decided by the registrar. The rules take
-their outcomes as **system commands**, exactly as `UC_PILOT` takes FlightControl (WP-F4 §3):
-- the host of a bound session reads the registrar's state for the resources of its entities each tick (one call,
-  `Registrar::advance(tick, read)`, which already returns leases; its read list gains `Resource::Pose(actor)`, answered
-  with the pose) and, when a resource's epoch or value has changed, submits the post-transition state as a system
-  command for the next tick (source sequence and request zero, no lane, no receipt);
-- it applies only when its epoch (for a lift, its epoch and revision) is greater than the stored one; a delayed copy is
-  a terminal no-op;
-- a bound session refuses these commands from callers (`UC_BAD_COMMAND`); an unbound session (corpus, offline)
-  accepts them from its caller;
-- each carries the registrar's **effective tick** of the transition (the tick the registrar decided it; `Lease` and
-  `Pose` gain the tick of their last change), so every session derives the same timing from it, whenever it applies
-  the command.
+**Interaction intents** are all that Unreal sends: walk input, ladder mounts and `Place` (`UC_WALK`), lift departures
+(`UC_LIFT_GO`), and door orders and seat claims and releases (registrar requests). Every geometry-dependent admission
+(a ladder's reach, a lift's clear path, a seat's clear exit, a door's collision timing) is a rules decision; game-side
+checks are user-interface pre-checks with no canonical effect.
 
-**Canonical resource ids** (Declared). A door or lift that is a pack aperture or lift of a ship has the registrar id
-`rid(kind, ship, ordinal)`: the first 8 bytes, little-endian, of BLAKE3 in derive-key mode (`"UnrealCitizen resource
-id v1"`) over `kind (u32) ‖ ship persistent id (u64) ‖ ordinal (u32)`, with 0 mapped to 1. The host computes the ids
-of its ships' apertures and lifts itself, so no catalog is registered. `SCGrants::DoorId` returns `rid` for a door rig
-mapped to a pack aperture (§9.5) and keeps today's id for an unmapped rig; the lift key likewise. Seats keep their
-registered ids; `UcSeatSpec.reserved` becomes `pose`: the vehicle section's `Seat` pose ordinal + 1 (0: unknown, the
-seat has no rules pose).
+**Complete state, not history.** The rules never reconstruct a sequence of registrar transitions. For each resource
+F8 reads, the canonical law depends only on the registrar's **latest** state, as `UC_PILOT` already does:
 
-### 6.2 Apertures (doors)
+| Resource | Latest state read | System command (bound sessions) | Why history is not needed |
+|---|---|---|---|
+| Ship door (aperture) | value (`open` bit), epoch, the tick of its last change | `UC_APERTURE` | the collision law (§6.2) depends only on the latest target and its tick |
+| Ship lift | holder, epoch | `UC_LIFT_HOLDER` | it fences `UC_LIFT_GO` (§6.3); legs are logged commands, not registrar state |
+| Seat pose (the actor's) | seat (ship incarnation, pose) or walking, pose epoch | `UC_SEATING` | the walker goes to the latest seat or walks (§6.4); missed intermediate states change nothing |
 
-- **State**, per ship and aperture: `target` (open or closed), `flip_tick`, `epoch`; at creation `target` = the pack's
-  `initial_open` (absent = closed), `flip_tick` 0, `epoch` 0. The collision used at tick `k` is `target` when
-  `k ≥ flip_tick`, else its opposite.
-- **`UC_APERTURE`** (system command): ship incarnation, aperture ordinal, open, door epoch, effective tick. The door
-  lease value is WP-N5's `1 + open + 2 · locked`; `open` is its bit. Applied when the epoch advances: if `open` differs
-  from the collision in use, `target ← open` and `flip_tick ← max(k, effective + open_ticks)` (or `close_ticks`); if
-  equal, any pending flip is cancelled (`target` ← the collision in use).
-- So a door's collision changes when its clip ends (Declared, both directions): a walker cannot pass a door that still
-  shows closed, and a closing door blocks once it has closed. A walker it closes on may only move out (§4.5).
-- Apertures of content frames (hangar doors) stay at their initial state (Declared); ships' hull contact (F4) is
-  unchanged.
+- The host of a bound session reads these each tick in its one `Registrar::advance(tick, read)` call (the read list
+  gains the ship-keyed resources of its live ships and its actor's pose) and submits a system command when the epoch
+  differs from the last one it submitted (source sequence and request zero, no lane, no receipt). A busy registrar
+  (`try_lock`) skips the read; the next read carries the latest state.
+- A system command applies only when its epoch is greater than the stored one.
+- **Restore.** The stored epochs are canonical state; after restore the host re-reads and submits whatever is newer.
+  Tests (§11 PR 3): reads skipped for 1 to 600 ticks, delayed delivery, a holder handoff while a carriage moves, a seat
+  claimed and released between two reads, and restore — each against an uninterrupted session's final states for the
+  same latest registrar states.
 
-### 6.3 Lifts
+**Incarnation-keyed resources** (PR 3; F1 brief §6's "Registrar fencing", which F9 owns on the game side). Ship seats,
+doors and lifts are keyed **exactly** by `(kind, ship id, ship generation, ordinal)`, with no hash:
+- `Resource::ShipSeat`, `ShipDoor`, `ShipLift { ship: u64, generation: u32, ordinal: u32 }` (new kinds `UC_SHIP_SEAT`
+  9, `UC_SHIP_DOOR` 10, `UC_SHIP_LIFT` 11); the ordinal is the vehicle section's `Seat` pose, the aperture or the
+  interior section's lift;
+- `UcGrantCommand` v3.4 (64 bytes) appends `generation u32` (48), `ordinal u32` (52) and 8 reserved bytes; every grant
+  call that names a resource takes it. The old kinds keep both zero; the new kinds require `generation ≥ 1`;
+- the seat catalog is keyed the same way (`UcSeatSpec` v3.4, 40 bytes, appends `generation u32` (32) and
+  `ordinal u32` (36)); the `pilot` flag stays;
+- `Registrar::retire_incarnation(ship, generation)`: called by the host when its `Destroy` of a ship applies (and by the
+  game's teardown path, F9). Rows keyed by that incarnation are reclaimed: vacant ones at once, held ones when released
+  or expired (within one TTL). A re-created ship has a new generation, so it never sees the old incarnation's leases,
+  and a delayed write to the old key changes nothing the new incarnation reads.
+- `SCGrants::DoorId` and the lift and seat keys of a mapped pack aperture, lift or seat become these keys in PR 4
+  (§9.5); unmapped rigs keep today's keys and have no rules effect.
 
-The lift's logic (queue, door handshake, gateway wait; WP-P5 §5) stays in the game under the `Lift` grant's holder.
-What the rules own is **where the carriage is**, so every walker on it moves the same in every session.
+### 6.2 Apertures (PR 2)
 
-- **State**, per ship and lift: `at` (stop), `leg` (none, or `from`, `to`, `start_tick`), `epoch`, `revision`.
-- **Departure.** When `FSCLift` enters Moving, the holder writes a departure value (WP-N5's lift value with a new
-  departing bit, 43, set; `at` = from, target = to, revision + 1) through `Use` on its lease. The registrar's
-  effective tick of that write is the leg's start.
-- **`UC_LIFT_LEG`** (system command): ship incarnation, lift ordinal, from, to, lift epoch, revision, start tick.
-  Applied when `(epoch, revision)` advances and the carriage is at rest at `from` at `start_tick`; otherwise a no-op
-  (Declared). A leg whose start precedes the tick it applies starts partway.
-- **The profile** (Read: WP-P5's trapezoid with `a = MaxSpeed² ÷ (2 · EasingDistance)`; the client's shape is not
-  traced). With `v` (µm/s), `E` (µm) and the leg length `L` (s-units), the distance from rest after `n` ticks is
-  `A(n) = v² n² ÷ (4E)` s-units while `v n ≤ 120 E`, else `60 v n − 3,600 E`; the leg's duration `N` is the least
-  integer with `2 A(N ÷ 2) ≥ L` (exact rational comparison); the carriage's offset from `from` along the lift's axis is
-  `s(n) = min(A(n), L − A(N − n))` for `0 ≤ n ≤ N`, floored to s-units (F8-12), and `L` after; its velocity in tick
-  `n` is `s(n) − s(n − 1)` v-units, exact. It is continuous, monotone and symmetric; a triangle when the leg is shorter
-  than `2E`. C2 hold → top (7.375 m): `N` = 298 ticks (4.97 s; WP-P5's 4.96 s).
-- **Geometry.** The carriage's objects (§3.2), authored at the rest stop, are translated by the carriage's
-  displacement from the rest stop (`stop(from) − stop(rest)` plus `s(n)` along the axis; exact, along one pack axis)
-  wherever the ship's vehicle section is in a contact set. Walkers standing on them are carried by `support_vel`
-  (§4.6).
-- **Obstruction** (Declared): the carriage does not push walkers. A carriage moving into a walker leaves it
-  intersecting (it may move out); the game's existing leg check (`LiftPathObstacles`) is extended to refuse a leg
-  whose swept carriage meets a walker's published capsule.
-- **Lift grids**: the C2 carriage's own grid (`LocalGrid_Lift_Platform.cgf`) is recorded, not used: a rider stays in
-  the ship's frame and is carried by its support (Declared; the client changes riders into the carriage's grid). At the
-  ground stop the rider leaves the C2's grid and relocates to the hangar frame while standing on the carriage, which
-  is still the C2's geometry (§4.4 member 3).
+- **State**, per ship incarnation and aperture: `target` (open or closed), `since` (a tick), `epoch`; initially the
+  pack's `initial_open` (absent: closed), `since` 0, `epoch` 0.
+- **Collision at tick `k`**: open triangles exactly when `target` is open and `k ≥ since + open_ticks`; closed
+  triangles otherwise. A door is therefore closed-collision during any clip and open only once its opening clip has
+  ended; closing blocks at once (Declared: conservative both ways; a walker it closes on may only move out, §4.5).
+- **`UC_APERTURE`** (§7.3): ship incarnation, aperture, `open`, `epoch`, `since` (the registrar's tick of the change).
+  Applied when `epoch` is greater: `(target, since, epoch)` replaced. History-free by construction.
+- Content-frame apertures (hangar doors) stay at their initial state (Declared). Ships' hull contact is unchanged.
 
-### 6.4 Seats
+### 6.3 Lifts (PR 2)
 
-The registrar's seat grant installs the actor's pose `(seat, frame = ship, epoch + 1)`; release and expiry install
-walking (`epoch + 1`) (`grants.rs`).
-- **`UC_SEATING`** (system command): walker incarnation, seat (0: walking), ship id and generation, `Seat` pose
-  ordinal, pose epoch, effective tick. Applied when the pose epoch advances; `pose_epoch` takes it in every case.
-- **To a seat**: the walker relocates into the ship's frame if it is not there (§5.2's `relocate`); if that is refused,
-  or the ship or pose is unknown, it is placed at the seat with `discontinuity` += 1. Then a **Transition** (§6.6) from
-  its pose to the seat pose over the enter clip's ticks, ending Seated. Seat transitions start at the command's
-  effective tick, partway when the command applies later, so every session agrees on them.
-- **Seated**: the feet are the seat pose's origin, the facing its yaw, no collision, no motor; the ship's motion
-  carries the walker.
-- **To walking** (release or expiry): a Transition from the seat pose to the exit end over the exit clip's ticks,
-  ending in Walking mode, Stand, grounded 0 (the probe grounds it next tick). An exit end that intersects geometry is
-  left by the overlap rule (§4.5); the game checks clearance before it releases (§9.4).
-- A transition arriving mid-transition starts from the current transition pose.
-- **The game's seat sequence changes** (WP-N5's contract amended): the release is requested after Deploy and before
-  the Exit clip (today it follows the clip), and the Enter clip starts on the claim's grant, so the canonical
-  transitions and the clips start together.
+What the rules own is **where the carriage is** and **when a leg may start**. The lift's queue and door choreography
+stay in the game's `FSCLift`, which sends intents.
 
-### 6.5 Ladders
+- **State**, per ship incarnation and lift: `at` (stop), `leg` (none, or `from`, `to`, `start`), `holder`, `epoch`.
+  Initially at the rest stop, no leg, no holder.
+- **`UC_LIFT_HOLDER`** (system): the registrar's latest `(holder, epoch)` of the lift; applied when the epoch advances.
+- **`UC_LIFT_GO`** (from the actor; §7.3): ship incarnation, lift, `to`, `epoch`. Applied at tick `k` (the leg's
+  `start = k`) when all hold, else `DENIED` with a reason code: the holder is the session's actor at that epoch (an
+  unbound session takes the payload's actor); no leg is running; `to ≠ at`; every gate aperture of the lift and every
+  landing-door aperture of `at` has closed collision at `k`; and no walker's capsule (other than a rider grounded on
+  the carriage) meets the carriage's swept AABB over the leg (exact integer AABBs in the ship's frame, walkers carried
+  into it).
+- **The plan** (Declared discrete form of WP-P5's Read trapezoid, `a = v² ÷ (2E)`). With `v` µm/s, `E` µm and the leg
+  length `L` s-units (exact from the stops), all in exact integers:
+  - `n_r = min(⌈120 E ÷ v⌉, ⌈√(2 E L) ÷ v⌉)` ramp ticks (the least `n` with `n v ≥ 120 E`, resp. `n² v² ≥ 2 E L`);
+  - `n_c = max(0, ⌈L ÷ (60 v)⌉ − n_r)` plateau ticks; `N = 2 n_r + n_c` (`≤ 2²⁰`, admission);
+  - with `D = n_r + n_c`, the offset after `n` ticks of the leg:
+    `s(n) = ⌊L n² ÷ (2 n_r D)⌋` for `n ≤ n_r`; `⌊L (2n − n_r) ÷ (2D)⌋` for `n_r ≤ n ≤ n_r + n_c`;
+    `L − ⌈L (N − n)² ÷ (2 n_r D)⌉` for `n ≥ n_r + n_c`; `L` for `n ≥ N` (F8-13).
+  - So `s(0) = 0`, `s(N) = L`, `s` is non-decreasing (each piece is, and they meet exactly at `n_r` and `n_r + n_c`),
+    the peak per-tick displacement is at most `L ÷ D ≤ 60 v` and the per-tick change of displacement at most
+    `L ÷ (n_r D) + 2 ≤ a + 2` v-units (proved in the test by exhaustion over the admitted corner cases and every C2
+    leg). The carriage's velocity in tick `n` is `s(n) − s(n − 1)`.
+  - C2 hold → top (7.375 m): `n_r` = 149, `n_c` = 0, **N = 298** (4.97 s), peak 2.97 m/s. Ground → top (14.15 m):
+    `n_r` = 175, `n_c` = 68, **N = 418** (6.97 s), peak 3.49 m/s (WP-P5: 4.96 s and 6.96 s).
+- **Advance** (§4.1 step 4): at `start + N` the leg ends, `at ← to`. A leg is never interrupted (a new holder can only
+  send the next `UC_LIFT_GO` after it ends).
+- **Geometry.** The carriage's objects are authored at the rest stop; at tick `k` they are translated by
+  `stop(from) − stop(rest)` plus `s(k − start)` along the axis (exact). Riders are carried by `support_vel` (§4.6).
+- The carriage does not push walkers (the start check keeps its path clear of standing walkers; one that walks in
+  later may move out, §4.5). Its own grid (`LocalGrid_Lift_Platform.cgf`) is not used: a rider stays in the ship's frame
+  (Declared). At the ground stop the rider leaves the C2's grid and relocates to the hangar frame while standing on
+  carriage geometry (§4.4 member 3).
+- A walker of another session cannot ride this session's carriage in Phase 1 (§2.1): cross-session carriage
+  agreement is Phase 2's. N5b's follower presentation of other clients' lifts is unchanged and has no rules effect.
 
-- **Mount.** `UC_WALK`'s action `MountLadder {ladder, end}` (§7.2), live and in Walking mode, grounded, in the frame
-  of the ladder's ship: the horizontal distance from the feet to the end's attach point (the ladder's bottom or top,
-  offset `playerHorizontalOffset` from its plane) within the end's auto-mount radius for the gait (walk radius for
-  gaits 0–2, run radius for 3–5), the direction from the attach point to the feet within `approachAngle` of the
-  ladder's outward normal at that end, and the facing within `facingAngle` of the direction toward the ladder; each
-  angle compared by its cosine in binary64 (F8-2). Otherwise a terminal `DENIED`. Accepted, a Transition over the mount clip's ticks to the climbing pose at height `h0`
-  (`mountClimbDistanceFromBottom` at the bottom; `height` plus the top mount clip's root rise at the top, as
-  `SCLadderRuntime.cpp:140-143` reads it), then Ladder mode.
-- **Climbing** (Read: `SCLadderRuntime.cpp:313-335`, with the sprint scales added). Ladder mode keeps the feet on the
-  ladder line: `feet = base + offset + axis · h`. With `ρ` = the climb clip's root rise ÷ `animationTravelDistance`
-  (metres per rung), the input's forward sign selects the target rate: up `movementSpeedUpwards · ρ`, down
-  `movementSpeedDownwards · ρ`, or zero; at gait 5 the up and down targets are scaled by `movementSprintUpSpeedScale` and
-  `movementSprintDownSpeedScale` (1.25 each; Sourced values, Declared use: the runtime ignores them today). The rate
-  moves toward the target by at most `movementAcceleration · ρ` per second when the target is nonzero and
-  `movementInertiaDecayRate · ρ` when it is zero (constant-rate approach, F8-13); `h += rate`, clamped to
+### 6.4 Seats (PR 3)
+
+The registrar's seat grant installs the actor's pose (seat, epoch + 1); release and expiry install walking (epoch + 1).
+- **`UC_SEATING`** (system): walker incarnation; the latest pose: seat `(ship, generation, pose)` or none; `pose_epoch`.
+  Applied when the epoch advances: `pose_epoch` is taken in every case, and the walker's target becomes that seat or
+  walking.
+- **Seat target.** If the walker is already Seated, SeatHold or entering that seat, nothing else changes. Otherwise
+  mode **SeatPending** with the seat: the walker stops (`vel ← 0`; held in place, no motor, gravity ignored). Each
+  stage 1 while pending, the seat is **resolved**: the incarnation is live, the pose exists in its vehicle section, and
+  the walker is in that ship's frame or a walker relocation into it succeeds. Resolved: a Transition (§6.6) from the
+  feet to the seat pose over the enter clip, then Seated. Unresolved (the ship destroyed or re-created, content absent,
+  a link refused, an exhausted epoch): it stays pending, checked each tick, and nothing bypasses those checks; the
+  game's seat runtime sees SeatPending in the publication and releases, which installs walking.
+- **Seated**: the feet at the seat pose's origin, its facing, no collision or motor; the ship carries the walker.
+- **Walking target** (release or expiry) from Seated, SeatPending, SeatHold or a seat Transition: if the standing
+  capsule at the exit end touches no triangle of the contact set (a rules check), a Transition from the current pose
+  to the exit end over the exit clip, then Walking, Stand, airborne (the probe grounds it). If not clear: **SeatHold**
+  at the current pose, re-checked each stage 1 until clear (Declared: a blocked exit holds the walker in the seat; the
+  registrar's seat is free meanwhile). From SeatPending the walker simply resumes Walking where it stopped.
+- A new target during a transition starts from the current transition pose.
+- **The game's seat sequence** (WP-N5 amended in PR 4): the Enter clip starts on the grant; the release is requested
+  after Deploy and before the Exit clip, so clips and transitions start together; `StandingClear` is a pre-check only.
+
+### 6.5 Ladders (PR 3)
+
+- **Mount.** `UC_WALK` action `MountLadder {ladder, end}`, live, Walking, grounded, in the ladder's ship frame, and:
+  the feet within the end's auto-mount radius (walk radius for gaits 0–2, run radius for 3–5) of the attach point (the
+  end's point offset `playerHorizontalOffset` from the ladder plane); the direction from the attach point to the feet
+  within `approachAngle` of the ladder's outward normal at that end; the facing within `facingAngle` of the direction
+  to the ladder (cosines in binary64, F8-2). Otherwise `DENIED`. Accepted: a Transition over the mount clip to the
+  climbing pose at `h₀` (`mountClimbDistanceFromBottom` at the bottom; `height` plus the top mount clip's root rise at
+  the top, as `SCLadderRuntime.cpp:140-143` reads it), then Ladder.
+- **Climbing** (Read: `SCLadderRuntime.cpp:313-335`, with the sprint scales added, Declared use). `feet = base +
+  offset + axis · h`. With `ρ` = the climb clip's root rise ÷ `animationTravelDistance` (metres per rung), the live
+  input's forward sign selects a target rate: `movementSpeedUpwards · ρ` up, `movementSpeedDownwards · ρ` down, else 0;
+  times the sprint scales at gait 5. The rate moves toward the target by at most `movementAcceleration · ρ` per second
+  when the target is nonzero, `movementInertiaDecayRate · ρ` when it is zero (F8-14); `h += rate`, clamped to
   `[stopClimbDistanceFromBottom, height − max(stopClimbDistanceFromTop over the allowed exits)]`. With
   `userIgnoreStaticCollisions` false the climb is swept (§4.5, Ladder stance) and stops at contact.
-- **Dismount.** At the top clamp with an upward target: a Transition over the top dismount clip to the ladder's top
-  plus that clip's root displacement, for the first allowed top exit (back, left, right in that order; the C2 allows
-  right only); then Walking. At the bottom clamp with a downward target: the bottom dismount likewise.
-- Not modelled (Declared): jumping off, sliding, the use key's exit mid-ladder.
+- **Dismount.** At the top clamp with an upward target: a Transition over the top dismount clip to the ladder top plus
+  the clip's root displacement for the first allowed top exit (back, left, right; the C2 allows right only); then
+  Walking. At the bottom clamp with a downward target: the bottom dismount likewise. Each dismount end is
+  clearance-checked like a seat exit; if blocked, the walker stays on the ladder at the clamp.
+- Not modelled (Declared): jumping off, sliding, the mid-ladder exit.
 
-### 6.6 Transitions (Declared)
+### 6.6 Transitions (PR 3)
 
-A Transition moves the feet in a straight line from `p0` to `p1` (both in the walker's frame) over `D` ticks:
-`p(n) = p0 + ⌊(p1 − p0) · n ÷ D⌋` per axis (F8-14) for `n` ticks since the start, `vel = p(n) − p(n − 1)`; the facing
-turns along the shorter arc in proportion (µdeg, same rounding); no collision; no crossing. At `n = D` the following
-mode starts. The game plays the matching clip warped onto the same endpoints and timing (§9.3–9.4), so presentation
-and rules start and end together; the canonical path between them is a line, which is what observers see.
+A Transition moves the feet in a straight line from `p0` to `p1` (both in the walker's frame, `|p1 − p0| ≤ 2⁸⁶`
+s-units) over `D ∈ [1, 2¹⁶]` ticks: `p(n) = p0 + ⌊(p1 − p0) · n ÷ D⌋` per axis (F8-15), `vel = p(n) − p(n − 1)`; the
+facing turns along the shorter arc in proportion; no collision, no crossing. At `n = D` the next mode starts.
 
-## 7. Commands, publication and samples (ABI v3.3)
+**Descriptor** (canonical and published, §7.4): `kind u32` (1 seat enter, 2 seat exit, 3 ladder mount bottom, 4 mount
+top, 5 dismount bottom, 6 dismount top), `ref u32` (seat pose or ladder ordinal), `seq u32` (incremented per
+transition; a replacement is visible), `start u64`, `duration u32`, `p0` and `p1` (feet, s-units, `[i128; 3]` each),
+`facing0`, `facing1` (`u32`), `next_mode u32`. Every publication carries it, so a late or resynchronized consumer
+reconstructs the presentation from one baseline; the game plays the clip `kind` and `ref` name, warped onto `p0`, `p1`,
+`start` and `duration`.
 
-Capability `UC_CAP_WALK` = 32768. Record versions stay 3; every new array follows F1's extension rule.
+## 7. Commands, publication and samples (ABI v3.4)
 
-### 7.1 `UC_CREATE` for a walker
+`UC_CAP_WALK` = 65,536. Record versions stay 3; every new record and array follows F1's extension rule. F8 emits no
+`UcEvent` (codes from 72 stay free).
 
-Kind 3 (`UC_KIND_WALKER`), content = actor ordinal, frame, position (the feet, mm), velocity, orientation (a yaw
-quaternion; anything else is denied). In a bound session a walker create's requested id must be `UcConfig.actor`
-(`UC_BAD_COMMAND`). The walker starts in Walking mode, Stand, `pose_epoch` 1, airborne.
+### 7.1 `UC_CREATE` for a walker (PR 2)
 
-### 7.2 `UC_WALK` (21)
+Kind 3 (`UC_KIND_WALKER`), content = actor ordinal, frame, the feet (mm), velocity (mm/s; each axis within ±2⁴⁰
+v-units after conversion, else `DENIED`), orientation (a yaw quaternion, else `DENIED`). In a bound session the
+requested id must be `UcConfig.actor` (`UC_BAD_COMMAND`). The walker starts Walking, Stand, `pose_epoch` 1, airborne.
+
+### 7.2 `UC_WALK` (22, PR 2)
 
 Header: the walker incarnation and its fence (`frame`, `frame_epoch` = membership), as `UC_THRUST`. A bound session
 requires the walker to be `UcConfig.actor`'s.
@@ -655,375 +712,432 @@ requires the walker to be `UcConfig.actor`'s.
 | `action` | `u32` (36) | 0 none, 1 `MountLadder`, 2 `Place` |
 | `action_ref` | `u32` (40) | MountLadder: ladder ordinal; Place: target frame |
 | `action_end` | `u32` (44) | MountLadder: 0 bottom, 1 top |
-| `place_mm[3]` | `i64` (48) | Place: the feet in the target frame |
+| `place_mm[3]` | `i64` (48) | Place: the feet in the target frame, each within F4's admitted millimetre |
 | — | (72–95) | zero |
 
-- Values out of range or nonzero reserved bytes are `UC_BAD_COMMAND` at admission.
-- Executed in log order: a fence that does not match is `STALE` (F1); a `pose_epoch` other than the walker's is
-  `STALE`; an action that is refused (§4.10, §6.5) makes the command `DENIED` with nothing latched; otherwise the
-  input is latched with `expires = tick + hold_ticks` and the action, if any, is executed once, `APPLIED`.
-- The game sends one per frame with a hold of 6 ticks (§9.2); 60 ticks bound how long a disconnected client's input
-  keeps moving its walker (Declared).
+- Out-of-range values or nonzero reserved bytes are `UC_BAD_COMMAND` at admission.
+- Executed in log order: a fence or `pose_epoch` that does not match is `STALE`; a refused action (§4.10, §6.5) makes
+  the command `DENIED` with nothing latched; otherwise the input is latched (`expires = tick + hold_ticks`), the action
+  executed once, `APPLIED`.
+- The game sends one per frame with a hold of 6 ticks; 60 ticks bound how long a lost client's input moves its walker.
 
-### 7.3 System commands
+### 7.3 Ship-state and seat commands
 
-| Kind | Subject (header entity, generation) | Payload |
-|---|---|---|
-| `UC_SEATING` (22) | walker | `seat u64` (0), `ship u64` (8), `ship_generation u64` (16), `pose u32` (24), reserved (28), `pose_epoch u64` (32), `effective_tick u64` (40) |
-| `UC_APERTURE` (23) | ship | `aperture u32` (0), `open u32` (4), `epoch u64` (8), `effective_tick u64` (16) |
-| `UC_LIFT_LEG` (24) | ship | `lift u32` (0), `from u32` (4), `to u32` (8), `revision u32` (12), `epoch u64` (16), `start_tick u64` (24) |
+| Kind | Source | Subject (header) | Payload |
+|---|---|---|---|
+| `UC_SEATING` (23, PR 3) | system | walker incarnation | `ship u64` (0; zero: walking), `ship_generation u32` (8), `pose u32` (12), `pose_epoch u64` (16) |
+| `UC_APERTURE` (24, PR 2) | system | ship incarnation | `aperture u32` (0), `open u32` (4), `epoch u64` (8), `since u64` (16) |
+| `UC_LIFT_HOLDER` (25, PR 2) | system | ship incarnation | `lift u32` (0), reserved (4), `holder u64` (8), `epoch u64` (16) |
+| `UC_LIFT_GO` (26, PR 2) | actor | ship incarnation | `lift u32` (0), `to u32` (4), `epoch u64` (8), `actor u64` (16; must be `UcConfig.actor` in a bound session) |
 
-Every other byte zero. Each is applied per §6 and has no receipt in a bound session (system commands), a receipt in an
-unbound one (the corpus checks them).
+Every other byte zero. System commands follow §6.1 (no receipt in a bound session; refused from callers there; accepted
+with a receipt in an unbound session). `UC_LIFT_GO` has a lane and a receipt; its `DENIED` result is
+`(26 << 32) | reason` (1 not holder, 2 leg running, 3 already there, 4 doors not closed, 5 path blocked, 6 unknown
+lift), F6's tagged-result rule extended to kind 26 (checkpoint validator included).
 
-### 7.4 Publication
+### 7.4 Publication (PR 2; the transition descriptor from PR 3)
 
-- Walkers appear in the entity views and `UcMotion` like any entity (feet position, velocity, orientation).
-- **`UcWalker`** (new array, 96 bytes, entity id order): `size u32` (0), `version u32` (4), `entity u64` (8),
-  `generation u64` (16), `mode u32` (24), `stance u32` (28), `facing u32` (32), `grounded u32` (36), `pose_epoch u64`
-  (40), `discontinuity u32` (48), `jump_seq u32` (52), `ladder u32` (56), `seat_pose u32` (60), `seat_ship u64` (64),
-  `transition_end_tick u64` (72), `ladder_h i64` (80), reserved (88–95).
-- **`UcLiftState`** (new array, 64 bytes, ship id then lift ordinal order): `size u32` (0), `version u32` (4),
-  `ship u64` (8), `lift u32` (16), `at u32` (20), `from u32` (24), `to u32` (28), `start_tick u64` (32), `offset i64`
-  (40, s-units along the axis from the rest stop), `vel i64` (48, v-units), reserved (56–63). Every lift of every live
-  ship is listed.
-- **`UcAperture`** (new array, 32 bytes, ship then ordinal): `size u32` (0), `version u32` (4), `ship u64` (8),
-  `aperture u32` (16), `collision_open u32` (20), `flip_tick u64` (24). Only apertures whose state differs from the
-  pack's initial one are listed.
-- `UcBuffers` v3.3 and `UcPublication` v3.3 add the three triples, covered together; mixed coverage is `UC_INVALID`.
-  Layouts asserted in Rust and C, as F4's.
+- Walkers appear in entity views and `UcMotion` like any entity (feet, velocity, orientation).
+- **`UcWalker`** (176 bytes, entity id order): `size u32` (0), `version u32` (4), `entity u64` (8), `generation u64`
+  (16), `mode u32` (24), `stance u32` (28), `facing u32` (32), `grounded u32` (36), `pose_epoch u64` (40),
+  `discontinuity u32` (48), `jump_seq u32` (52), `ladder u32` (56), `seat_pose u32` (60), `seat_ship u64` (64),
+  `seat_generation u32` (72), `ladder_h_mm i32` (76, floor), then the transition descriptor: `kind u32` (80), `ref u32`
+  (84), `seq u32` (88), `duration u32` (92), `start u64` (96), `p0_mm[3] i64` (104), `p1_mm[3] i64` (128), `facing0
+  u32` (152), `facing1 u32` (156), `next_mode u32` (160), reserved (164–175). The descriptor's positions are published
+  as floor millimetres (presentation precision); the exact s-units stay in the checkpoint.
+- **`UcLiftState`** (64 bytes, ship id then lift order): `size`, `version` (0, 4), `ship u64` (8), `lift u32` (16),
+  `at u32` (20), `from u32` (24), `to u32` (28), `start u64` (32), `offset i64` (40, s-units from the rest stop along
+  the axis), `vel i64` (48, v-units), `holder u64` (56). Every lift of every live ship.
+- **`UcAperture`** (32 bytes): `size`, `version` (0, 4), `ship u64` (8), `aperture u32` (16), `collision_open u32`
+  (20), `since u64` (24). Only apertures not in their initial state.
+- `UcBuffers` v3.4 (184 bytes: F6's 136 plus three pointer, capacity and stride triples) and `UcPublication` v3.4
+  (152 bytes: `walker_count`, `lift_count`, `aperture_count`, reserved). The three arrays are covered together; mixed
+  coverage is `UC_INVALID`. Layout asserts in Rust and C.
 
-### 7.5 Walking samples (re-sets the register's deferred row)
+### 7.5 Walking samples (PR 3; re-sets the register's deferred row)
 
-A **sample** is what an observer needs to place a walker: produced by the host of the walker's own session from
-canonical state (never by Unreal), non-canonical itself.
+A **sample** is produced by the host of the walker's own session from canonical state (never by Unreal), and is not
+canonical itself.
 
-**`UcWalkSample`** (104 bytes): `size u32` (0), `version u32` (4), `actor u64` (8), `entity u64` (16), `generation u32`
-(24), `frame u32` (28), `membership u64` (32), `pose_epoch u64` (40), `tick u64` (48), `pos_mm[3] i64` (56, floor),
-`vel_mm_s[3] i32` (80, half away, F8-15), `facing u32` (92), `mode u8` (96), `stance u8` (97), `grounded u8` (98),
-reserved `u8` (99), `discontinuity u32` (100).
+**`UcWalkSample`** (112 bytes): `size u32` (0), `version u32` (4), `actor u64` (8), `entity u64` (16), `generation
+u32` (24), `frame u32` (28), `membership u64` (32), `pose_epoch u64` (40), `tick u64` (48), `pos_mm[3] i64` (56,
+floor), `vel_mm_s[3] i32` (80, half away from the v-units, saturating at `i32`; the walker's ±2⁴⁰ v-units bound is
+±18,325,000 mm/s, so it never saturates), `facing u32` (92), `mode u8` (96), `stance u8` (97), `grounded u8` (98),
+reserved `u8` (99), `discontinuity u32` (100), `seq u32` (104), reserved `u32` (108).
 
-**Rate** (Declared). The host emits a sample at tick `k` when any holds:
-- `k − last ≥ 3` (at least 20 Hz, the N5b rate);
-- the frame, membership, pose epoch, mode, stance or discontinuity changed since the last sample;
-- the last sample's dead reckoning is off by more than 25 mm: `|p_k − (p_last + v_last · (k − last))| > 25 mm`, exact
-  in s-units (velocity in v-units times ticks is s-units), compared by squares in `i128`.
-At most one per tick (60 Hz). 25 mm is half the observer criterion. Bandwidth: ≤ 60 × 104 B = 6.2 kB/s per walker,
-typically 2.1 kB/s, against the ≤ 1 Mbit/s uplink question (§4 register, owner before Phase 2).
+**Rate** (Declared). The host emits a sample at tick `k` (at most one per tick) when any holds:
+- `k − last ≥ 3` (at least 20 Hz);
+- the frame, membership, pose epoch, mode, stance or discontinuity changed;
+- the last sample's dead reckoning is off by more than 25 mm: `e = p_k − (p_last + v_last · (k − last))`, exact
+  s-units, `|e|² > (9 · 10⁷)²` in `i128`. Evaluated only when no change above holds, so `k − last ≤ 2` and `|e| ≤ |p_k −
+  p_last| + 2 · 2⁴⁰ < 2⁴⁴` (a tick moves the feet by at most `2⁴⁰` plus a 2 m snap plus a carriage step): `|e|² < 2⁸⁸`.
+`seq` increments per emitted sample (per walker incarnation). Bandwidth ≤ 60 × 112 B = 6.7 kB/s per walker, typically
+2.2 kB/s.
 
-**The board.** Samples go to the registrar's board (`Registrar::post_walk`, non-blocking; `UC_BUSY` drops the sample
-and the next rule fires again): one row per actor, the latest. A sample replaces the row when its `(generation, tick)`
-is lexicographically greater; one at a greater tick of the same generation whose membership or pose epoch is below the
-row's is refused as malformed; anything else is counted stale and dropped. One sender per actor makes ticks a total
-order, so a sample of an older epoch can never replace a newer one. Observers read rows (`uc_registrar_walkers`,
-new). The `UC_POSE` grant (`Resource::Pose`, `Action::Use`) is retired: refused with `UC_INVALID` under
-`UC_CAP_WALK`; the registrar's `Pose` keeps `seat`, `frame` and `epoch` (its `x_mm` goes).
+**The ring.** The host posts each sample to the registrar (`Registrar::post_walk`, non-blocking). Per actor the
+registrar keeps the **last 32 samples** in `(generation, seq)` order; a sample not newer than the newest kept is
+dropped as stale (counted). A `UC_BUSY` post is retried next tick before newer samples (the host keeps up to 32
+unposted; beyond that the oldest is dropped, counted, and the gap is visible as a `seq` jump).
+`uc_registrar_walk_samples(actor, after_seq, out, capacity)` (new) returns, in order, the kept samples with
+`seq > after_seq`, and `gap = 1` when the oldest kept is above `after_seq + 1`. `UC_POSE` `Use` is retired (refused
+`UC_INVALID` under `UC_CAP_WALK`); the registrar's `Pose` keeps `seat`, `frame` and `epoch`.
 
-### 7.6 The observer (verification, `ucsim/src/observer.rs`, non-canonical)
+### 7.6 The observer (PR 3; verification; `ucsim/src/observer.rs`, non-canonical)
 
-The N4 observer H in Rust: a display delay of 200 ms; between the two samples that bracket the display time, cubic
-Hermite on positions with the samples' velocities; the older sample converted into the newer one's frame through the
-frame link at the newer tick when their frames differ (from the observing session's publication; in tests, the
-sender's); no interpolation across a change of discontinuity or pose epoch (the newer sample is held); stale samples
-dropped and counted. Its error at a display tick is the Euclidean distance from the sender's canonical feet at that
-tick, in the sender's frame. Display ticks within 3 ticks after a discontinuity are reported apart, as N4 did.
+- **Input** only through `uc_registrar_walk_samples`, polled once per display tick, through a delivery channel that
+  makes a sample visible `δ` ticks after it was posted (channel A: δ uniform in 60–140 ms, seeded, reordering allowed
+  and resolved by `seq`; channel B: 20–400 ms with 5 % of polls skipped).
+- **Display time** = now − 200 ms. With two kept samples bracketing it and no change of generation, discontinuity or
+  pose epoch between them, cubic Hermite on positions with their velocities. When their frames differ, the older one
+  is converted into the newer one's frame with the frame link **at the older sample's tick** (position `p_s + R r`,
+  velocity `v_s + R v + Ω × R r`) from the observer's link history: the last 64 ticks of the links between the frames
+  its samples name, taken from the observing session's publication. A missing link, a gap, or a change of
+  discontinuity or pose epoch: no interpolation; the newer sample is shown from its time.
+- **No newer sample** at the display time: dead reckoning from the newest by its velocity for at most 6 ticks
+  (100 ms), then hold.
+- **Error** at a display tick: the Euclidean distance from the sender's canonical feet at that tick (from the sender's
+  session, in its frame). Display ticks within 3 ticks after a discontinuity are reported apart.
 
 ## 8. The registrar: retention bounded (PR 3)
 
-### 8.1 Policy (Declared; re-sets the register's deferred row)
+### 8.1 Requests
 
-- **Increasing ids.** Each actor's request ids increase: an admission whose id is not above the actor's highest admitted
-  id is a retry (the same `(actor, id)` and request: the original admission) or `UC_INVALID`. The game already numbers
-  requests this way (`++NextRequest[actor]`, `UCGrantSubsystem.cpp:329`). The session's lanes do the same (§1).
-- **Retirement.** A decided request is retired — its admission, request and terminal forgotten — when
-  `decided_tick + 1,200 ≤ tick` (two lease TTLs, 20 s), or when the actor holds more than 256 decided requests (the
-  oldest first). Undecided requests are never retired; the shared queue bounds them (128, `UC_QUEUE_CAPACITY`).
-  Retirement runs on the registrar's advance, by tick (`Grants::advance` for terminals, the transport's `State` for
-  admissions), so the arbitration corpus stays deterministic.
-- **Retired retries.** Each actor keeps a watermark: every id at or below it is retired. A retry of such an id returns
-  admission code `UC_RETIRED` (13, new) and `observe` returns terminal `UC_RETIRED` with the resource's current view
-  (holder, epoch, value, pose), so the client reconciles from state, as WP-N5's convergence rule already does. 1,200
-  ticks exceed every retry horizon the game uses (acknowledgement retries within a frame, the 2 s seat-release
-  reconciliation, the 0.5 s release retry, the 0.25 s held check).
-- **Walking samples** are not requests: the board keeps one row per actor (§7.5).
+- **Per actor**: a watermark `W` (every id ≤ `W` is retired or was never admitted, and none is pending), the retained
+  requests (each pending, or decided with its admission and terminal **in one row**), and `max_admitted`.
+- **Admission** of id `i`: `i ≤ W` → `UC_RETIRED` (13; no outcome is known; the caller reconciles from state and must
+  not assume success); `i` retained → the retry rule (the same request: its original admission; else `UC_INVALID`);
+  otherwise a new request. Ids need not arrive in order (deferred requests). An actor with 384 retained rows is refused
+  `UC_FULL`.
+- **Retirement**, on every registrar advance, in id order per actor: the lowest retained row is retired (its whole row
+  removed at once) when it is decided and either `decided_tick + 1,200 ≤ tick` or the actor has more than 256 decided
+  rows; it stops at the first row that is pending or neither condition holds. `W` becomes the retired id. So a pending
+  id is never below `W`, and holes below `W` answer `UC_RETIRED`.
+- **The retry guarantee.** A retry of a decided request returns its original outcome while the request is retained,
+  which is at least until `decided_tick + 1,200` unless 256 newer decided requests of the same actor are retained.
+  The game's retries fall inside both: acknowledgement retries within a frame, the 0.5 s release retry and 2 s seat
+  reconciliation, at most a handful of requests in flight per actor.
+- **Detach and reattach** keep the actor's row; retirement continues while detached; `stop` cancels pending requests
+  (they become decided, cancelled).
 
-### 8.2 The bound
+### 8.2 Fixed caps (the bound)
 
-For `A` actors ever attached and `R` resources ever leased (content-bounded: seats, doors, pads, lifts, Garage
-entries, FlightControl per ship, poses per actor), the registrar holds at most:
-`A × (256 × (admission 56 B + request 48 B + terminal 48 B) + watermark 16 B + pose 32 B + board row 104 B) +
-128 queued requests + R × lease 40 B`, plus map overhead. The bound and the measured counts are reported through
-`/grants/state` (new fields `retained`, `board`, `leases`, `actors`, `bound_bytes`).
+| Structure | Cap | At the cap |
+|---|---|---|
+| actors (rows: watermark, `max_admitted`, pose, ring) | 4,096 | attach refused `UC_FULL` |
+| retained request rows per actor | 384 (256 decided + 128) | new request `UC_FULL` |
+| queued undelivered requests (all actors) | 128 (`UC_QUEUE_CAPACITY`) | `UC_FULL` |
+| lease rows (all kinds) | 65,536 | claim or set `UC_FULL`; rows of retired incarnations are reclaimed (§6.1) |
+| seat-catalog rows | 65,536 | registration refused; reclaimed with their incarnation |
+| ring samples per actor | 32 | oldest dropped |
+
+`bound_bytes` = Σ over the structures of cap × (row bytes + 64 B of map overhead, a Declared estimate for `BTreeMap`
+nodes), plus the channel's capacity; `/grants/state` reports it with the current counts and the process's private bytes.
+Non-incarnation rows (pads, Garage, FlightControl, contact groups) are never reclaimed, because forgetting their epoch
+would break fencing; they count against the lease cap.
 
 ### 8.3 Proof
 
-A Rust test runs 216,000 ticks (one hour at 60 Hz) of four actors issuing claims, releases, renewals, door writes,
-lift intents and retries (a seeded mix, retries up to 2,000 ticks late) with samples every tick: the retained counts
-never exceed the cap, a retry inside the window returns its original outcome, one outside returns `UC_RETIRED`, and the
-outcome of every non-retry request equals a reference registrar without retirement. The in-game hour run is §11 PR 4.
+A Rust test runs 216,000 ticks (an hour) with 64 actors attaching, detaching and reattaching, 500 ship incarnations
+created and destroyed (`retire_incarnation`) with seats, doors and lifts claimed, set and held across destroys,
+delayed lower ids, more than 256 decisions inside one window, retries on both sides of each boundary and samples every
+tick: every count stays within its cap; retries inside the guarantee return the original outcome, outside it
+`UC_RETIRED`; every non-retry outcome equals a reference registrar without retirement or caps (where no cap refused);
+a write to a retired incarnation's key never changes a live incarnation's row. The in-game hour run is §11 PR 4.
 
 ## 9. Unreal (PR 4)
 
 ### 9.1 Prerequisites and ownership
 
-PR 4 needs, from F9: the game's session created with the scenario bundle, and placed ships created with their identity
-by `Create` (WP-F0 row F9). If F9 has not landed those parts, PR 4 lands them under F9's contract (WP-F1 §6) and F9
-rebases on them. The viewer (no `ucsim`) keeps CharacterMovement unchanged.
+PR 4 starts after F9's session-content and identity parts have merged: the game's session created with the scenario
+bundle, and placed ships created by `Create` with `(id, generation)` stamped (F1 brief §6). F8 does not implement
+them. F9 also owns the game's use of the incarnation keys (F1 §6 "Registrar fencing") and its exit tests; F8 PR 3
+supplies the registrar's keyed kinds (§6.1) that F9 needs, and whichever of F9's PR and F8's PR 3 lands second rebases.
+F11's walk-out on the route uses F8's PR 4 with F9's route session. The viewer (no `ucsim`) keeps CharacterMovement.
 
 ### 9.2 The walker driver and first person
 
-- **Extension point** `ISCWalkerDriver` (`plugins/SCBridge/Source/SCBridge/Public/SCWalkerDriver.h`, Runtime module,
-  no game dependency): when the game installs one for a character, `ASCFirstPersonCharacter` sets CharacterMovement to
-  `MOVE_None`, turns its capsule's collision to query-only, and each frame takes its transform from the driver.
+- **Extension point** `ISCWalkerDriver` (`plugins/SCBridge/Source/SCBridge/Public/SCWalkerDriver.h`, Runtime module, no
+  game dependency): with a driver installed, `ASCFirstPersonCharacter` sets CharacterMovement to `MOVE_None`, makes its
+  capsule query-only, and takes its transform from the driver each frame.
 - **The game's driver** (`game/Source/UnrealCitizen/Private/Sim/UCWalkerDriver.cpp`) creates the walker at scenario
-  start (`UC_CREATE` kind 3 at the player start, via `Place` on later spawns), sends one `UC_WALK` per frame (camera
-  yaw as facing, move axes, gait from the key state with `FastRun` default, the jump sequence, crouch; hold 6 ticks;
-  target the next admissible tick), and presents the walker: its frame resolved to the ship actor or the environment
-  level, the feet interpolated between the two latest published ticks by the render time (presentation, ≤ one tick
-  behind), the facing on the body, the camera at the stance's `viewOffset` (1.69 m standing, 1.0 m crouched) with the
-  mouse's pitch and yaw applied directly to the camera. Nothing the driver reads from Unreal enters the session except
-  as these commands.
-- Retired in the game: the CMC profile literals for walking, `FindCapsuleSpot` as a walking support (kept as a spawn
-  hint), fall recovery (a `Place` at the last spawn instead), the noclip offer (the automation's noclip stays a debug
-  `Place`).
+  start (`UC_CREATE` kind 3, then `Place` on respawns); sends one `UC_WALK` per frame (the camera's yaw converted into
+  the walker's current frame as the facing, move axes, gait from the keys with the actor's default, the jump sequence,
+  crouch; hold 6 ticks; the next admissible tick); and presents the walker: its frame resolved to the ship actor or the
+  environment level, the feet interpolated between the two latest published ticks (≤ one tick behind), the facing on
+  the body, the camera at the stance's `viewOffset` (or the body's camera joint, as today) with mouse pitch and yaw
+  applied directly to the camera.
+- Retired in the game: the CMC walking profile, `FindCapsuleSpot` as support (kept as a spawn hint), fall recovery (a
+  `Place` at the last spawn), the noclip offer (a debug `Place`).
 
 ### 9.3 Lifts
 
-`FSCLift` keeps its logic under the `Lift` grant. With the driver installed, entering Moving writes the departure value
-(§6.3), and the carriage anchor follows the session's `UcLiftState` offset instead of the local profile; Arriving
-starts when the published leg ends. Followers present the same published offset. The leg check also refuses a leg
-whose swept carriage meets a walker's capsule.
+`FSCLift` keeps its queue and door choreography under the `Lift` grant. With the driver installed, where it would
+enter Moving it sends `UC_LIFT_GO` and waits for the receipt: `APPLIED` → it presents the carriage from `UcLiftState`
+and starts Arriving when the published leg ends; `DENIED` → it treats the reason like today's blocked leg (`LIFT_BLOCKED`)
+and retries per its queue. It still publishes its intent to the registrar for N5b's followers.
 
 ### 9.4 Ladders and seats
 
-- The ladder runtime requests `MountLadder` instead of mounting itself; while the walker is in Transition or Ladder
-  mode it plays the clips on the body mesh, warped so the clip's root path starts and ends at the published transition
-  endpoints and timing, and it no longer calls `SetActorTransform`, `DisableMovement` or `SetMovementMode`.
-- The seat runtime claims and releases as WP-N5 specifies, with the order of §6.4; it plays the enter and exit clips
-  warped onto the published transitions; `StandingClear` stays as its pre-check before the release.
+- The ladder runtime sends `MountLadder` and, while the walker is in Transition or Ladder mode, plays the clips the
+  descriptor names on the body mesh, warped onto its endpoints and timing; it no longer moves the actor or changes
+  movement modes.
+- The seat runtime claims and releases through the registrar with §6.4's order and plays enter and exit clips onto the
+  published descriptors; SeatPending and SeatHold are shown as the seated or standing pose with the runtime's existing
+  messages; it releases a seat whose walker stays SeatPending for 2 s.
 
-### 9.5 Doors
+### 9.5 Doors and mapping
 
-Door rigs are mapped to pack apertures by the contact gate's rule (`UCContactGateTests.cpp` `MapDoors`: a clip aperture
-by owner and fragment, else the placement entity's name, else the nearest closed-collision centre within 25 cm),
-promoted to the game at ship placement; a mapped rig's door id is `rid` (§6.1). Unreal's door presentation is unchanged
-(registrar-driven). An aperture with no mapped rig stays at its initial state in the rules. The 17 C2 apertures without
-an Unreal door and the six Unreal doors without an aperture (WP-N6) are listed in the verification record with their
-effect on the automation routes; PR 2's reachability test shows whether one blocks a route, and one that does is fixed
-in the writer or the mapping, never by an exception in the rules. Ladders and lifts map by their entity id (§3.2),
-seats by their `Seat` pose's id (the seat's port), all at ship placement.
+Door rigs map to pack apertures by the contact gate's rule (`UCContactGateTests.cpp` `MapDoors`: a clip aperture by
+owner and fragment, else the placement entity's name, else the nearest closed-collision centre within 25 cm), promoted
+to the game at ship placement; ladders and lifts map by entity id (§3.2), seats by their pose id. A mapped rig uses the
+incarnation key (§6.1). An aperture with no mapped rig stays at its initial state. The C2's 17 apertures without an
+Unreal door and six doors without an aperture (WP-N6) are listed in the verification record; PR 2's reachability test
+shows whether any blocks an automation route, and one that does is fixed in the writer or the mapping, never by an
+exception in the rules.
 
-### 9.6 The grant subsystem and routes
+### 9.6 The grant subsystem, routes and tests
 
-- Stops sending `UC_POSE` samples (`uc.Grants.PoseEveryTicks` retired); the session's host posts samples to the board.
-- `/grants/state` gains the retention fields (§8.2); `/sim/walker` (new) returns the walker's publication, its
-  sample counters (emitted, stale at the board) and the observer's error statistics; `/sim/walk` drives scripted input
-  for the automation.
-- Automation tests: `UnrealCitizen.Walk.{Create, Input, Place, Lift, Ladder, Seat, Door, FrameSwitch, Observer}`;
-  `SCBridge.Lift.*`, `SCBridge.Doors.*`, `SCBridge.Seat.*`, `SCBridge.FirstPerson.*` (viewer, CMC) stay green.
+- `UC_POSE` samples stop (`uc.Grants.PoseEveryTicks` retired); the host posts samples.
+- `/grants/state` gains §8.2's counts and `bound_bytes`; `/sim/walker` returns the walker's publication, sample
+  counters and the observer's statistics; `/sim/walk` drives scripted input; `/sim/log` exports the session's
+  command log (system commands included) for replay.
+- Automation: `UnrealCitizen.Walk.{Create, Input, Place, Lift, Ladder, Seat, Door, FrameSwitch, Observer, Replay}`;
+  the viewer's `SCBridge.{Lift, Doors, Seat, FirstPerson}.*` stay green (CMC).
 
-## 10. Determinism
-
-Everything that enters state is an exact integer, F4's quantised arithmetic, or one of these `f64` paths, each
-quantised once:
-- the narrow phase and `in_grid` (binary64 from integers rebased near the query; `+ − × ÷ √` and `libm::sqrt`): a
-  fraction and a ppm normal leave it;
-- the walkability test per triangle (binary64 once per triangle and orientation);
-- `cos`/`sin` of the facing and `atan2` for the re-projection (`libm`).
-The canonical build's no-FMA contract (`docs/04-persistent-universe.md` §3) covers them. The broad phase and the
-contact-set ordering are integer. **Witnesses** in `scripts/check_determinism.ps1` (a `walk` line each): the capsule
-cast on 1,000 seeded cases (fractions as bits, normals); a 10-minute walk on the C2 pack (state hash every 600 ticks);
-a jump; a stair climb; a ramp crossing; a lift ride; a ladder; a seat entry and exit; a frame switch both ways.
+## 10. Determinism and arithmetic
 
 ### 10.1 Rounding rows added to F4's table
 
 | # | Operation | When | Rounding | Bound |
 |---|---|---|---|---|
-| F8-1 | DataCore `f32` → µm, µm/s, ppm, µdeg; clip durations → ticks | prep (writer) | half away from the exact value; durations up | §3.4 |
-| F8-2 | walkability `n_z ≥ cos(maxClimbAngle) · |n|` | once per triangle and orientation | binary64 comparison | — |
-| F8-3 | facing → `(cos ψ, sin ψ)` ppm; the yaw quaternion `(0, 0, sin ψ/2, cos ψ/2)` · 2³⁰ | per facing change | half away; F4 row 8's canonical sign | unit scale |
-| F8-4 | direction normalisation `⌊m · 10⁶ ÷ ⌈√(f² + r²)⌉⌋`; `v_des` per axis | stage 3 | integer `isqrt` up; truncate | `|v_des| ≤ s` |
-| F8-5 | inertia step `(v_des − u) · k ÷ (6 · 10⁷)` | stage 3, grounded | half away | `k ≤ 6 · 10⁷`; products < 2¹⁰⁰ |
-| F8-6 | `v_j = 60 · ⌊√(2 |g_z| h)⌋` | at a jump | floor | `< 2⁴⁰` |
-| F8-7 | a point or direction carried across a link for a query | per query | F4 row 9 | F4's link bounds; a refused carry drops that member for the tick |
-| F8-8 | a sweep's move `⌊t' · d_i⌋` | stage 3 | toward zero | `|move| ≤ |d_i|` |
-| F8-9 | slide `x − n (x · n) ÷ 10¹²` | stage 3 | half away | `|x| < 2⁶³` |
-| F8-10 | ground snap: the feet at the probe sphere's lowest point | stage 3 | nearest s-unit, half away | within the probe's span |
-| F8-11 | facing re-projection `atan2` → µdeg | at a relocation | half away, mod 360° | — |
-| F8-12 | lift offset `s(n)` | per lift per tick | floor | `≤ L` |
-| F8-13 | ladder target `speed_ppm · rise_µm · 60 ÷ travel_ppm` v-units (sprint scale ppm applied after, ÷ 10⁶); per-tick step `rate_ppm · rise_µm ÷ travel_ppm` (µm/s² are v-units per tick); `rate ← rate + clamp(target − rate, −step, step)` | once per ladder at session creation; the clamp per tick | half away; the clamp exact | `|rate| ≤ |target|`; products < 2⁹⁰ |
-| F8-14 | transition position and facing | Transition mode | floor | between the endpoints |
-| F8-15 | sample velocity → mm/s; position → floor mm | per sample (non-canonical) | half away; floor | `i32` |
+| F8-1 | DataCore `f32` → µm, µm/s, ppm, µdeg; clip durations → ticks | prep | half away from the exact value; durations up | §3.4 |
+| F8-2 | angle tests by cosine (walkability, ladder approach and facing) | session creation, per query through rotated links, at a mount | binary64 comparison | — |
+| F8-3 | facing → `(cos ψ, sin ψ)` ppm; yaw quaternion `(0, 0, sin ψ/2, cos ψ/2) · 2³⁰` | per facing change | half away; F4 row 8's canonical sign | unit scale |
+| F8-4 | direction normalisation; `v_des` | stage 3 | `isqrt` up; truncate | `|v_des| ≤ 6 · 10⁹` |
+| F8-5 | inertia step `(v_des − u) · k ÷ (6 · 10⁷)` | stage 3, grounded | half away | `|v_des − u| ≤ 2⁴¹`, `k ≤ 6 · 10⁷`: product < 2⁶⁸ |
+| F8-6 | `v_j = 60 · ⌊√(2 |g_z| h)⌋` | at a jump | floor | `|g_z| ≤ 2³¹`, `h ≤ 2²¹` µm: radicand < 2⁵³, `v_j < 2³³` |
+| F8-7 | a point, displacement or direction carried across a link for a query | per query | F4 row 9 | F4's link bounds; refusal: no move (§4.4) |
+| F8-8 | hit normal → ppm | per hit | half away | unit scale |
+| F8-9 | a sweep's move `⌊t' · d_i⌋` | stage 3 | toward zero | `|move| ≤ |d_i| ≤ 2⁴¹` |
+| F8-10 | slide `x − n (x · n) ÷ 10¹²` | stage 3 | half away | `|x| ≤ 2⁴¹`: products < 2⁸² |
+| F8-11 | the feet at the probe sphere's lowest point | stage 3 | nearest s-unit, half away | within the probe's span (≤ 4 m) |
+| F8-12 | facing re-projection `atan2` → µdeg | at a relocation | half away, mod 360° | — |
+| F8-13 | lift offset `s(n)` | per lift per tick | floor (rising pieces), ceiling in the subtracted falling piece | `L < 2⁵⁴`, `n ≤ 2²⁰`: products < 2⁹⁵ |
+| F8-14 | ladder target `speed · rise · 60 ÷ travel` v-units, step `accel · rise ÷ travel`, sprint scale `÷ 10⁶`; `rate += clamp(target − rate, ±step)` | targets once per ladder; the clamp per tick | half away; the clamp exact | admitted operands (§3.4): products < 2⁸⁰ |
+| F8-15 | transition position and facing | Transition mode | floor | `|p1 − p0| ≤ 2⁸⁶`, `n ≤ 2¹⁶`: < 2¹⁰² |
+| F8-16 | sample velocity → mm/s; position → floor mm | per sample (non-canonical) | half away; floor | saturating `i32` (never reached) |
+
+### 10.2 Bounds and overflow policy
+
+Every operand is bounded by admission (§3.4), by state invariants, or by saturation, and no product leaves `i128`:
+- **Walker velocity and support velocity**: saturating at ±2⁴⁰ v-units per axis at every update (§4.3); `Create`
+  denies, restore refuses and a relocation is refused beyond it (§5.2). A long fall reaches the bound and stays (a
+  numeric terminal speed, Declared; no drag in the data).
+- **Positions**: F4's admitted range, saturating in motion, checked at `Create`, `Place`, relocation and restore.
+- **Per-tick displacement**: `|d| ≤ √3 · 2⁴⁰ < 2⁴¹` s-units.
+- **Gravity**: F5's ≤ 2³¹ µm/s² after rotation.
+- **Ladders, lifts, transitions, jump**: the admitted ranges of §3.4 and the rows above.
+- **Tests** at every bound, on both targets: speeds at 10⁸ µm/s with scale 10⁶, `inertia` at 0, 30/s and 60/s, a
+  walker at ±2⁴⁰ v-units in a corner, positions at F4's admitted extremes, the longest admitted lift leg (`N = 2²⁰`),
+  the 2 m jump at 2³¹ µm/s², transitions across the widest offset, and refusals one unit beyond each bound.
+
+### 10.3 Floating point
+
+Everything that enters state is exact integer, F4's quantised arithmetic, or these `f64` paths, each quantised once:
+the narrow phase, `in_grid` and segment–triangle distances (binary64 from rebased integers; `libm::sqrt`); the angle
+tests; `cos`/`sin` of the facing and `atan2`. The canonical build's no-FMA contract covers them. **Witnesses**
+(`scripts/check_determinism.ps1`, a `walk` line each): 1,000 seeded casts (fractions and normals as bits); a 10-minute
+C2 walk (state hash every 600 ticks); a jump; a stair climb; a ramp crossing; a lift ride; a ladder; a seat entry and
+exit; a frame switch both ways; a BVH build digest per section.
 
 ## 11. Tests and exit checks
 
 ### PR 1 — data
-- The archive test of §3.5, green on LIVE `4.10.201.48085`; the selected stance GUIDs and every §3.1 value printed.
-- Codec round trips, admission refusals at each bound (§3.4) with the field named, requirements refusing a ship
-  without `interior` and a walker without `actor`, an older bundle refused before play.
-- Prep writes the actor pack and the interior sections for `c2_hangar`, `golem_showcase` and `phase1_route`;
-  `scenario-verify` passes; digests equal on both targets (`check_determinism.ps1`, pack lines).
+- The archive test (§3.5) on LIVE `4.10.201.48085`, every §3.1 value and the five GUIDs printed.
+- Codec round trips; refusal at each admission bound with the field named; a ship without `interior` and a walker
+  without `actor` refused; an older bundle refused before play.
+- Prep writes the packs for `c2_hangar`, `golem_showcase` and `phase1_route`; `scenario-verify` passes; digests equal
+  on both targets.
 
-### PR 2 — the motor (synthetic packs committed with `uc-pack`'s fixtures, plus ignored real-pack tests at prep)
-- **Speeds.** On a flat synthetic deck, each gait and direction reaches `v_des` exactly (the inertia law's fixed
-  point) and within three ticks to 1 % (5/6 per tick); forward sprint 432,000,000 v-units (7.2 m/s), strafe at RunFast
-  251,100,000 (5.58 × 0.75), crouched forward RunFast 138,000,000 (2.3). Stopping: within three ticks to 1 %.
-- **Jump.** The §4.3 witness exactly (1,894,609,200 s-units apex, landing on the starting floor), and no jump when
-  airborne, without `useJump`, or at zero gravity.
-- **Steps.** A step of 589,999 µm is climbed, one of 590,001 µm blocks (Stand); 349,999 / 350,001 µm crouched; a
-  staircase of 0.2 m rises climbed up and down at RunFast without leaving the ground; a 0.6 m drop leaves the ground
-  and lands.
-- **Slopes.** Ramps of 49.99° and 50.01° (by integer rise and run): walkable and not; on the steeper the walker slides
-  down; on the walkable it climbs at speed.
-- **Collision.** Walls at every heading: no position closer than the skin minus 10⁻⁶ mm to any triangle after any tick
-  (an independent exact distance check); sliding along a wall at 30° keeps the tangential component; corners (two and
-  three walls) never penetrate; a capsule placed intersecting moves out and not in.
-- **Narrow phase against the oracle** (§4.5), and the broad phase against brute force on the C2 pack (ignored test) and
-  a synthetic one.
-- **Gravity.** A walker in a synthetic ship frame with a −9.81 grid stands in deep space; without an `interior` grid
-  it floats; in a rolled ship with its own grid it stands on the ship's deck.
-- **Membership.** 20 crossings down and up a synthetic ramp across a grid boundary: exactly 20 relocations, each
-  membership increment once; a walker standing still on the boundary for 3,600 ticks: no relocation; a moving parent
-  ship (500 m/s, 5°/s roll as N4): the walker's frame-local motion is bit-identical to the same walk in a stationary
-  ship, and stepping out inherits the ship's point velocity exactly as F4's `relocate`.
-- **Stale epochs.** Inputs submitted for the old membership after a crossing and for the old pose epoch after a
-  `UC_SEATING`: all `STALE`, none applied.
-- **Real C2 (ignored, at prep).** The N4 corridor loop (21 × 8 m hold, 39 laps scripted as waypoints with the gait
-  changes and a jump per lap) completes; the ramp crossings to the hangar of `c2_hangar` and back; reachability of
-  every automation waypoint (lift doors, the ladder foot and top, the pilot seat's entry point, the ramp).
-- **ABI and checkpoint.** v3.2 and v3.3 callers; mixed coverage refused; restore of every mode at every boundary
-  replays identically; the golden encoding; checkpoint refusals of each §2.4 rule.
-- **Corpus.** New model-independent cases (`walk-*`): flat, stairs, slope, jump, wall slide, frame switch, place.
-  `check_determinism.ps1` equal on both targets.
-- **Cost.** µs per walker-tick (release, Windows and Arch), 1,000 walkers on the C2 pack spread over the hold and the
-  hangar, walking and turning, p99, against a **25 µs** budget (Declared: 32 walkers per hub, the owner's crowd cap,
-  at 0.8 ms per 16.7 ms tick); session-creation time of the broad phase for the C2 and the route bundle. A miss is
-  reported and investigated before PR 3.
+### PR 2 — the motor and the ship states (synthetic packs in `uc-pack`'s fixtures; real packs in ignored tests)
+- **Speeds.** Each gait and direction reaches `v_des` exactly and within three ticks to 1 %: forward sprint
+  432,000,000 v-units, strafe at RunFast 251,100,000, crouched forward RunFast 138,000,000; stopping likewise.
+- **Jump.** The §4.3 witness tick by tick (takeoff, 20 rising ticks, 1,894,609,200 s-units, landing); the sequence
+  consumed when airborne, without `useJump`, at `g_z ≥ 0`, so a held press never fires on landing; a jump from a
+  carriage rising at a known rate (the takeoff moves `w + v_j`).
+- **Steps and ledges.** A step of 589,999 µm climbed, 590,001 µm blocked (Stand); 349,999 / 350,001 µm crouched; a
+  0.2 m staircase up and down at RunFast without leaving the ground; a 0.6 m drop falls and lands; a step under a
+  ceiling too low for the capsule is not climbed; an overhang above the step top; a 0.2 m ledge supports, a 0.1 m wide
+  one beside a drop is found by the probe and the capsule clears.
+- **Slopes.** Synthetic actor sections with `maxClimbAngle` 30°, 50° and 70°: ramps one integer step either side of
+  each are walkable or not; flat → ramp → flat transitions; a ramp edge; an airborne walker slides down a steep face;
+  a low ceiling over a ramp.
+- **Collision.** Walls at every heading, corners, a capsule placed intersecting (moves out, not in); after every tick,
+  an independent exact distance check: no point of the capsule closer than the skin minus 10⁻⁶ mm to a triangle it was
+  not already intersecting.
+- **Narrow and broad phase** against the oracle and brute force (§4.5).
+- **Stances.** Stand → Crouch refused where the wider crouched capsule does not fit, Crouch → Stand under a low ceiling.
+- **Gravity.** A walker in a ship frame with a −9.81 grid stands in deep space; without a grid it floats; in a rolled
+  ship with its own grid it stands on the deck; zero and tilted gravity (§4.8).
+- **Relocation and crossings.** 20 crossings down and up a synthetic ramp: exactly 20 relocations, one membership
+  increment each; a walker on the boundary for 3,600 ticks: none; a parent ship at 500 m/s rolling at 5°/s: the
+  frame-local walk bit-identical to the stationary one; stepping out of a ship yawing at 30°/s: the point velocity
+  includes `Ω × r`, `angular` stays zero, facing re-projected; an exhausted membership epoch refuses the crossing and
+  `Place`; a refused carry stops the move; restore at each boundary.
+- **Stale epochs.** Inputs for the old membership after a crossing and after a `Place`: all `STALE`.
+- **Apertures and lifts.** A closed aperture blocks; after `UC_APERTURE` open it blocks through `since + open_ticks − 1`
+  and passes from `since + open_ticks`; closing blocks at once; an older epoch is a no-op. The lift plan: `s(0) = 0`,
+  `s(N) = L`, monotone, the peak and acceleration bounds of §6.3 for every tick of every C2 leg and of corner cases
+  (`L` of one s-unit, odd and even `N`, `n_c = 0` and large, the longest admitted leg) against an exact rational
+  oracle; `UC_LIFT_GO` refused for each reason; a rider's feet follow the carriage and arrive standing; a rider at the
+  ground stop relocates to the hangar frame; a holder change while the carriage moves leaves the leg unchanged.
+- **Real C2 (ignored, at prep).** The N4 corridor loop (39 laps, gait changes, a jump per lap); the ramp crossings in
+  `c2_hangar`; reachability of every automation waypoint (lift doors, ladder foot and top, the pilot seat's entry, the
+  ramp) with scripted door and lift states.
+- **ABI, checkpoint, corpus.** v3.3 and v3.4 callers; mixed coverage refused; the golden encoding; malformed-field
+  refusals (§2.4); new model-independent cases (`walk-*`: flat, stairs, slope, jump, wall, frame switch, place,
+  aperture, lift); `check_determinism.ps1` equal on both targets.
+- **Bounds** (§10.2) on both targets.
+- **Cost.** µs per walker-tick (release, Windows and Arch), 1,000 walkers on the C2 pack in the hold and the hangar,
+  walking and turning, p99, against **25 µs** (Declared from the crowd cap of 32 per hub: 0.8 ms of a 16.7 ms tick);
+  BVH build time and memory. A miss is reported and investigated before PR 3.
 
 ### PR 3 — traversal and the registrar
-- **Doors.** A closed aperture blocks; after `UC_APERTURE` open it still blocks through tick `effective + open_ticks − 1`
-  and is passable from `effective + open_ticks`; close likewise; a delayed older epoch is a no-op; a walker closed in moves out.
-- **Lift.** Hold → top on the C2 pack: the offset equals §6.3's formula every tick (an exact rational oracle), `N` = 298;
-  a rider's feet follow the carriage to the micrometre of the carriage offset plus its probe rounding, and arrive
-  standing; a rider at the ground stop relocates to the hangar frame; a leg that applies late starts partway; an
-  out-of-order leg is a no-op.
-- **Seats.** Claim → Transition → Seated at the seat pose; release → exit end; expiry likewise; a transition
-  interrupting a transition; the walker carried while the C2 flies (seated, the frame-local pose bit-identical).
-- **Ladders.** The C2 ladder (7.25 m, right-only top exit): mount at the foot from inside the radius and refused from
-  outside it or facing away; climb at the scaled rate; dismount at the top to the right exit; and down again.
-- **Resource ids.** `rid` on fixed vectors; the host submits exactly one system command per registrar transition.
-- **Samples.** The rate rule's cases (3-tick floor, every change kind, the 25 mm dead-reckoning trigger exactly at
-  and beyond 25 mm); the board's ordering and stale count; `UC_POSE` refused under `UC_CAP_WALK`.
-- **Observer.** Over the scripted traversals on the C2 pack (corridor loop, ramp switch, lift both ways, ladder up and
-  down, seat in and out) with N4's channel A (60–140 ms, reordering, 200 ms buffer): **maximum error ≤ 50 mm** on
-  continuous traversal, reported per traversal with p50/p99/max; channel B (20–400 ms) for the stale counters.
-- **Retention.** §8.3's hour test; the arbitration corpus equal on both targets, re-baselined for the retired
-  `UC_POSE` samples (WP-N5's walking-sample cases become board cases) and for any case that retries past 1,200 ticks,
-  each change reviewed with the rule change (WP-N2).
+- **Seats.** Claim → SeatPending → Transition → Seated; release → exit Transition; expiry likewise; an exit blocked by
+  geometry → SeatHold until cleared; a claim for a destroyed or re-created incarnation, absent content, a refused link
+  and an exhausted epoch: pending, never bypassed, resolved by release; a new target mid-transition.
+- **Ladders.** The C2 ladder (7.25 m, right-only exit): mounts accepted inside the radius and refused outside it, from a
+  wrong approach and facing away; climb at the scaled rates; top dismount right; a blocked dismount stays on the ladder;
+  down again.
+- **Complete state.** §6.1's tests: skipped reads (1 to 600 ticks), delayed delivery, a lift holder handoff during a
+  leg, a seat claimed and released between reads, restore; each final state equals the uninterrupted session's.
+- **Incarnation keys.** A ship re-created while its seat and a door are held: the new incarnation's resources are free,
+  delayed old-incarnation writes and releases change nothing it reads, `retire_incarnation` reclaims the old rows.
+- **Samples and ring.** The rate rule's cases (the 3-tick floor, every change kind, 25 mm exactly and beyond); ring
+  order, stale drops, `gap`, busy retries; `UC_POSE` refused under `UC_CAP_WALK`.
+- **Observer.** Through the ring with channel A, over the scripted C2 traversals (corridor loop, ramp switch both ways,
+  lift both ways, ladder up and down, seat in and out): **maximum error ≤ 50 mm** on continuous traversal, per
+  traversal p50/p99/max; channel B for the stale and gap counters; a moving-frame case (a walker stepping off a
+  slowly moving ship) for the velocity conversion.
+- **Retention.** §8.3; the arbitration corpus re-baselined for the retired `UC_POSE` samples and the new keys, each
+  change reviewed with the rule change (WP-N2).
 
-### PR 4 — Unreal (the F0 exit check; `viewer/verification/WP-F8.md`)
-- **Automation green** on `c2_hangar` (and the route scenario's C2 at Lorville for the walk-out): the door check (rear
-  ramp closed, opened, walked through), the lift (hold call, Top Deck, ride, walk out; and the ground stop), the ladder
-  (walk-in mount at the foot, climb, top exit), the seat (enter the pilot seat, stand up, floor contact), driven by the
-  existing RPC routes and `walk-spike.ps1`'s traversal checks ported to the walker driver; the end positions recorded
-  as N4 did. The viewer's `SCBridge.*` suites green (CMC).
-- **Frame switch.** 20 ramp crossings in `c2_hangar` with the scripted walker: 20 relocations, 20 membership increments,
-  **0 stale applications** (receipts: every old-epoch `UC_WALK` is `STALE`; the board: stale samples counted, none
-  applied), 0 duplicate or missed crossings.
-- **Observer.** The Rust observer over the game's sample stream during the automation and a 10-minute corridor loop:
-  **≤ 50 mm** maximum on continuous traversal (`/sim/walker`).
-- **Registrar over an hour.** One hour of scripted play (the corridor loop, a door cycle and a lift cycle every
-  minute, the seat every five minutes with renewals while seated): `/grants/state` sampled every minute; retained
-  counts never above §8.2's caps and flat after the first 20 s window, `bound_bytes` and the process's private bytes
-  reported, no growth trend across the last 50 minutes.
-- **Cost and feel.** The game-thread cost of the driver (≤ 1 ms p99, as F9's bridge budget) and the walker step in the
-  live session; input-to-display latency measured (one tick plus interpolation). The owner walks the C2 (§13 Q3).
+### PR 4 — Unreal (F0's exit check; `viewer/verification/WP-F8.md`)
+- **Automation green** on `c2_hangar` (and the route's C2 at Lorville for the walk-out): door (rear ramp closed,
+  opened, walked through), lift (hold call, Top Deck, ride, walk out; and the ground stop), ladder (walk-in mount at the
+  foot, climb, top exit), seat (enter the pilot seat, stand up, floor contact), driven by the RPC routes and
+  `walk-spike.ps1`'s traversal checks ported to the driver; end positions recorded as N4 did; the viewer's suites green.
+- **Frame switch.** 20 ramp crossings: 20 relocations, 20 increments, **0 stale applications** (§5.4's measure), no
+  duplicate or missed crossing.
+- **Observer.** The Rust observer on the game's ring with channel A during the automation and a 10-minute corridor
+  loop: **≤ 50 mm** maximum on continuous traversal.
+- **Replay.** The session's exported command log, replayed offline by `uc-bot`, reproduces every live state hash; the
+  automation run again at a fixed 30 fps and with Unreal's walking collision disabled gives the same canonical outcomes
+  for the same logged commands (presentation cannot change them).
+- **Registrar over an hour.** Scripted play (the corridor loop; a door and a lift cycle every minute; the seat every
+  five minutes with renewals) plus a second PIE client attaching and detaching every ten minutes and a Garage ship
+  re-created every five: `/grants/state` every minute; every count within §8.2's caps, the retained counts flat after
+  the first 20 s, no growth trend over the last 50 minutes in counts or private bytes.
+- **Cost and feel.** The driver's game-thread cost (≤ 1 ms p99), input-to-display latency; the owner walks the C2
+  (§13 Q3).
 
 ## 12. Register rows (`docs/04-persistent-universe.md` §4)
 
-| Row | Value | Provenance |
-|---|---|---|
-| Walking samples (re-sets the deferred row) | `UcWalkSample` 104 B; at least every 3 ticks, on any epoch, mode, stance or discontinuity change, and when dead reckoning is off by > 25 mm; at most 60 Hz; velocity in mm/s; from the host, to a per-actor board | **Declared** (N4's velocity recommendation) |
-| Registrar retention (re-sets the deferred row) | ids increasing per actor; decided requests retired after 1,200 ticks or beyond 256 per actor; `UC_RETIRED` with the current view; samples on a one-row-per-actor board | **Declared** |
-| Walker stances | Stand = first row matching `{Stand, NoWeapon}` (`Stand_NoWeapon`), Crouch, Ladder, Seated; unarmed | values **Sourced** (DataCore, `sub_142f32530`); selection **Declared** |
-| Capsule reading | radius `size.x`, half-segment `size.z`, centre `heightCollider`; `size.y`, `pivot` unused | names **Sourced** (`sub_145b86550`, `sub_145a0aa40`); reading **Declared** |
-| Leg gap and steps | `g = hc − h − r` (Stand 590 mm, Crouch 350 mm) is the step-up and snap-down height | **Declared** |
-| Ground probe | sphere of radius `min(groundTraceSpreadSizes) ÷ 2` (125 mm), from `feet + g` to `feet − snap` | **Declared** |
-| Walkable slope | per-triangle face normal within `maxClimbAngle` (50°); `minFallAngle`, `minSlideAngle` unused | value **Sourced** (`sub_145b7d3b0`); test **Declared** |
-| Velocity law | grounded: `u += (v_des − u) · k Δt`, `k` = `inertiaAccel` accelerating, `inertia` otherwise (50/s), capped at 1 per tick; airborne: gravity only (`airControl`, `airResistance` 0) | rates **Sourced** (`sub_145b7d3b0`); law **Declared** |
-| Gaits and scales | six gaits from the stance's speeds, default `FastRun`; strafe, strafe-forward and backward scales by direction class; zero-speed fallback | values **Sourced**; selection **Declared** |
-| Jump | `√(2 |g_z| jumpHeight)` (0.5 m), grounded Stand or Crouch, by sequence number | height **Sourced**; law **Declared** |
-| Walker skin and slide | 1 mm skin (F4's `C`); 4 slide iterations | **Declared** |
-| Walk input | hold 1–60 ticks; commands fenced by frame, membership and pose epoch; facing absolute in µdeg; a latched move survives a membership change, its facing does not; a pose-epoch change ends it | **Declared** |
-| Walker order | walkers step after every other entity, each reading ships' end-of-tick poses | **Declared** |
-| Membership | enter a child ship's frame when the axis segment touches its grid volume; leave when the whole capsule is outside; Walking mode only; one crossing per tick after F5's | **Declared** |
-| Ship grid gravity | a ship frame's own nonzero, non-inheriting grid gravity (`physicsGrid`) over the whole frame; amends WP-F5 §3.1 | value **Sourced** (`sub_142785270`, `sub_142987550`, F5's grid rule); extent **Declared** |
-| Apertures | collision flips at `max(apply, effective + clip ticks)` both ways; environment apertures fixed | durations **Sourced** (clip, `DoorAnimationSpeed`); timing **Declared** |
-| Lift profile | `A(n)`, `N`, `s(n) = min(A(n), L − A(N − n))`; straight axis-aligned shafts; legs from departure writes | `MaxSpeed`, `EasingDistance` **Sourced**; shape **Read** (WP-P5); the rest **Declared** |
-| Lift riders | carried by the support in the ship's frame; the carriage grid unused; the carriage never pushes | **Declared** |
-| Seats and ladders | linear transitions over clip durations to data endpoints; ladder rate as `SCLadderRuntime`'s reading | durations, endpoints **Sourced/Read**; transitions **Declared** |
-| Canonical resource ids | `rid(kind, ship, ordinal)`, BLAKE3 derive-key, zero → 1 | **Declared** |
-| Walker admission | §3.4's bounds (1,024 apertures, 64 lifts, 64 stops, 64 ladders per vehicle) | **Declared** |
-| Session limits | 65,536 non-initial aperture states, 4,096 non-rest lift states per session; encoded sparse | **Declared** (re-measured with the interest mesh, as F1's limits) |
-| Rounding | rows F8-1 to F8-15 | **Declared** |
-| Observer and gates (verification) | 200 ms display delay, Hermite, N4's channels; 50 mm; cost 25 µs p99 per walker-tick | verification only |
+| Row | Value | Provenance | Disposition |
+|---|---|---|---|
+| Walking samples (re-sets the deferred row) | `UcWalkSample` 112 B; ≥ 20 Hz, on any epoch, mode, stance or discontinuity change and when dead reckoning is off by > 25 mm; ≤ 60 Hz; velocity in mm/s; a 32-sample ring per actor with `seq` and gaps | **Declared** (N4's velocity recommendation) | adopt for Phase 1; re-measured against the uplink in Phase 2 |
+| Registrar retention (re-sets the deferred row) | watermark retirement after 1,200 ticks or beyond 256 decided per actor; `UC_RETIRED`; §8.2's caps; incarnation reclamation | **Declared** | adopt for the test registrar; `persistd` replaces it in Phase 2 |
+| Incarnation keys | `(kind, ship, generation, ordinal)` exact; `UcGrantCommand` and `UcSeatSpec` v3.4 | **Declared** (F1 §6's requirement) | adopt |
+| Walker stances | first matching rows for Stand (`Stand_NoWeapon`), StandArmed, Crouch, Ladder, Seated; unarmed in Phase 1 | values **Sourced** (`sub_142f32530`); selection **Declared** | pending owner Q2 |
+| Capsule reading | radius `size[0]`, half-segment `size[2]`, centre `heightCollider`; extents in record order; `size[1]`, `pivot` unused | names **Sourced** (`sub_145b86550`, `sub_145a0aa40`); reading **Declared** | adopt; revisit on an in-game capture |
+| Leg gap and steps | `g = hc − h − r` (590 / 350 mm) is the step-up and snap-down height; swept vertical adjustment | **Declared** | pending owner Q3 (feel) |
+| Ground probe | sphere of radius `min(spread) ÷ 2`, from `feet + g` to `feet − s` | **Declared** | adopt |
+| Walkable slope | the actor's `maxClimbAngle` per triangle; `minFallAngle`, `minSlideAngle` unused | value **Sourced** (`sub_145b7d3b0`); test **Declared** | adopt |
+| Velocity law | grounded exponential approach at `inertiaAccel`/`inertia` (50/s), jump inherits the support, gravity from the next tick; airborne gravity only; ±2⁴⁰ v-unit saturation | rates **Sourced**; law **Declared** | pending owner Q3 |
+| Gaits and scales | six gaits, default `FastRun`; direction classes; zero-speed fallback; slope scale 0 required | values **Sourced**; selection **Declared** | adopt |
+| Jump | `√(2 |g_z| jumpHeight)`, sequence-consumed, Stand or Crouch, `g_z < 0` | height **Sourced**; law **Declared** | adopt |
+| Skin, slides, failed carries | 1 mm; 4 iterations; a refused carry stops the move | **Declared** | adopt |
+| Walk input | hold 1–60; fenced by frame, membership, pose epoch; move survives a crossing, facing does not | **Declared** | adopt |
+| Walker order and authority | walkers after ships and carriages; stepped only in their actor's session; no walker–walker contact | **Declared** | Phase 2 revisits with networking |
+| Walker relocation and membership | point velocity, `angular` 0, facing re-projected, one checked increment; enter on touch, leave when outside by `r` | **Declared** | adopt |
+| Ship grid gravity | a ship frame's own nonzero, non-inheriting grid gravity over the whole frame (amends WP-F5 §3.1) | value **Sourced** (`sub_142785270`, `sub_142987550`); extent **Declared** | adopt |
+| Zero and tilted gravity | `g_z ≥ 0`: airborne, no probe; tilted: upright capsule, horizontal part ignored when grounded | **Declared** | adopt (no route case) |
+| Apertures | open collision only from `since + open_ticks`; closed at once; environment apertures fixed | durations **Sourced**; timing **Declared** | adopt |
+| Lift plan and admission | the discrete trapezoid (§6.3); straight axis-aligned shafts; `UC_LIFT_GO` admission in the rules; riders by support; no pushing; no cross-session riding | `MaxSpeed`, `EasingDistance` **Sourced**; shape **Read**; the rest **Declared** | adopt |
+| Seats | SeatPending until resolvable; SeatHold on a blocked exit; linear transitions over clip durations | durations, endpoints **Read**; the rest **Declared** | adopt |
+| Ladders | `SCLadderRuntime`'s reading, the sprint scales, clearance-checked dismounts; subset | **Read** / **Declared** | adopt |
+| `Place` | a relocation with one increment and a discontinuity | **Declared** | adopt for Phase 1; cheat checks in Phase 3 |
+| Walker admission and session limits | §3.4; 65,536 aperture and 4,096 lift states | **Declared** | provisional → Phase 3 (as F1's limits) |
+| Broad phase | median-split BVH, ≤ 8 per leaf, ≤ 2²⁰ triangles per section | **Declared** (outcome-neutral) | adopt |
+| ABI v3.4, encoding 5, checkpoint v7 | commands 22–26, `UcWalker` 176 B, `UcLiftState` 64 B, `UcAperture` 32 B, `UcWalkSample` 112 B; `RULES_VERSION` 5 | **Declared** | adopt |
+| Rounding | rows F8-1 to F8-16 | **Declared** | adopt |
+| Verification | observer: 200 ms delay, Hermite, channels A and B; 50 mm; 25 µs p99 per walker-tick | verification only | — |
 
-## 13. Owner questions
+## 13. Owner questions (pending with the owner)
 
 1. **"Walk out" at Lorville.** F8 reads WP-F0's gate as walking out of the C2 into the Lorville XL top hangar (§5.3).
    Walking onto Hurston beyond the hangar needs city geometry (cut by decision 6) and terrain collision.
-   *Recommendation:* the hangar reading for Phase 1.
-2. **Unarmed capsule.** The walker uses the `NoWeapon` stance rows always (radius 0.36 m); drawing a weapon (WP-P2's
-   armed first person) does not change the capsule. *Recommendation:* yes for Phase 1; armed stances with on-foot
-   combat.
-3. **Feel.** The data gives near-instant acceleration (50/s: full speed in 50 ms), a 0.59 m step and no air control.
+   *Recommendation:* the hangar reading for Phase 1. *Affects:* PR 4's route run only.
+2. **Unarmed capsule.** The walker uses the `NoWeapon` stance rows always (radius 0.36 m); drawing a weapon (WP-P2) does
+   not change the capsule. *Recommendation:* yes for Phase 1; armed stances with on-foot combat. *Affects:* nothing in
+   PR 1's format (StandArmed is extracted either way); a "no" adds a stance switch to PR 2.
+3. **Feel.** The data gives near-instant acceleration (full speed in about 50 ms), a 0.59 m step and no air control.
    F8 follows the data; the owner walks the C2 in PR 4 and may ask for a declared change through the register.
-   *Recommendation:* follow the data, as the flight reference does (D21).
+   *Recommendation:* follow the data, as the flight reference does (D21). *Affects:* PR 4's acceptance only.
 
 ## 14. What stays Declared
 
-| Item | § | Trigger | Consequence |
-|---|---|---|---|
-| Capsule reading of `size`, `heightCollider`; `size.y`, `pivot` unused | 3.1.2 | the client reads them otherwise | a different capsule; the crouched capsule (x 0.37 vs y 0.41, pivot 0.1/0.15 m) the most exposed |
-| Leg gap as step height | 4.6 | the client steps lower (it has no step field) | the walker climbs up to 590 mm where the client might not; observers covered by the sample rule |
-| Ground probe sphere and snap | 4.6 | the client's spread probes differ | edge and slope support differs at the margin |
-| Inertia law | 4.3 | the client's step differs | acceleration curve differs within ~50 ms |
-| Jump law | 4.3 | the client scales jump by gravity otherwise | different apex at other gravities; 526 mm at 1 g by the integrator |
-| No air control, no drag | 4.3 | the client's console tuning (`pl_jump.airControl.*`) | no steering in the air |
-| Zero and tilted gravity | 4.8 | a walker in zero-g or tilted gravity | it floats; no zero-g traversal |
-| Unarmed stances | 3.1.1 | a drawn weapon | capsule 0.36 m instead of 0.39 m |
-| Walkers after ships; no walker–walker contact | 4.1 | crowds; a ship moving next to a walker | walkers pass through each other; a walker sees a moving ship at its end pose |
-| Membership band and one crossing per tick | 5.2 | a walker on a grid boundary | no chatter; a fast walker crosses one boundary per tick |
-| Latched move across a crossing; facing held | 4.2, 5.4 | every ramp crossing | the walker keeps moving relative to its carried facing for up to the hold (6 ticks in the game) until an input of the new membership; mouse turns in those ticks apply late |
-| Aperture timing; environment apertures fixed | 6.2 | a door mid-clip; a hangar door | collision changes at the clip's end; hangar doors stay as authored |
-| Lift profile, legs, riders, no pushing | 6.3 | the client's ramp shape; a walker under a carriage | up to the profile's difference in position; the leg check refuses such legs |
-| Transitions as lines | 6.6 | seat and ladder clips | observers see a straight path; the presentation plays the clip |
-| Ladder subset | 6.5 | jump-off, slide, mid-ladder exit | not available |
-| Sample rate and board | 7.5 | always | ≤ 6.2 kB/s per walker |
-| Retention policy | 8.1 | a retry later than 20 s | `UC_RETIRED` and a reconciliation from state |
-| Ships' exterior not carrying | 4.6 | a walker on a moving ship's outside | not carried |
+| Item | § | Trigger | Consequence | Test (§11) |
+|---|---|---|---|---|
+| Capsule reading; `size[1]`, `pivot` unused | 3.1.2 | the client reads them otherwise | another capsule; the crouched one most exposed | PR 1 archive values; PR 2 stances |
+| Leg gap as step height, swept adjustment | 4.6 | the client steps lower (no step field) | climbs up to 590 mm where the client might not | PR 2 steps and ledges |
+| Ground probe sphere and snap | 4.6 | the client's spread probes differ | edge and ledge support differ at the margin | PR 2 ledges |
+| Inertia law | 4.3 | the client's step differs | acceleration curve differs within ~50 ms | PR 2 speeds |
+| Jump law, takeoff without gravity | 4.3 | the client integrates otherwise | 526 mm apex at 1 g | PR 2 jump |
+| No air control or drag; velocity saturation | 4.3, 10.2 | the client's tuning; a long fall | no steering in the air; a numeric terminal speed | PR 2 jump, bounds |
+| Zero and tilted gravity | 4.8 | a walker in zero-g or tilted gravity | floats; upright capsule | PR 2 gravity |
+| Unarmed stances | 3.1.1 | a drawn weapon | the capsule centre stays at 1.10 m instead of the armed row's 1.05 m (same 0.36 m radius) | PR 1 (StandArmed extracted) |
+| Walker order, authority, no walker contact | 2.1, 4.1 | crowds; another session's walker | walkers pass through each other; no shared walking state between sessions | PR 2 order swap; PR 4 replay |
+| Failed carries stop the move | 4.4 | a link refusing a query carry | the walker stands still that tick (counted) | PR 2 relocation |
+| Relocation: `angular` 0, facing re-projection | 5.2 | leaving a rotating ship | no inherited spin | PR 2 relocation |
+| Membership band, one crossing per tick | 5.2 | a walker on a grid boundary | no chatter | PR 2 crossings |
+| Latched move across a crossing | 4.2, 5.4 | every ramp crossing | up to 6 ticks of movement with the carried facing | PR 2, PR 4 frame switch |
+| `Place` | 4.10 | spawns, teleports | a discontinuity; old commands stale | PR 2 stale epochs |
+| Aperture timing; hangar doors fixed | 6.2 | a door mid-clip; a hangar door | closed while moving; hangar doors as authored | PR 2 apertures |
+| Lift plan, admission, riders, no pushing, no cross-session riding | 6.3 | the client's ramp; a walker under a carriage; two clients | up to the plan's difference; legs refused when blocked | PR 2 lifts |
+| SeatPending, SeatHold, linear transitions | 6.4, 6.6 | unresolvable seats; blocked exits; clips | held in place or in the seat; observers see lines | PR 3 seats |
+| Ladder subset, clearance-checked dismounts | 6.5 | jump-off, slide, mid-ladder exit | not available | PR 3 ladders |
+| Sample rate, ring, dropped samples | 7.5 | busy registrar; slow observers | gaps visible by `seq`; ≤ 6.7 kB/s | PR 3 samples |
+| Retention and caps | 8 | a retry after the window; churn beyond caps | `UC_RETIRED`; `UC_FULL` | PR 3 retention |
+| Unused fields (`Mass`, `maxVelGround`, `timeImpulseRecover`, `minFallAngle`, `minSlideAngle`, `size[1]`, `pivot`) | 3.1 | a later package needs them | carried and validated, no effect | PR 1 archive |
 
 ## 15. Contracts this package amends, per PR
 
 | PR | Document | Change |
 |---|---|---|
-| 1 | `docs/pu/simulation-pack.md` | kinds 6 `actor` and 7 `interior`; requirements; `scenario-verify`; `actor-pack` |
-| 1 | `WP-F0-phase1-plan.md` "Required sections", row F8 | a ship requires `interior`, a walker `actor`; F8's scope includes the two sections |
-| 1, 2, 3 | `docs/04-persistent-universe.md` §4 | each PR's rows of §12 |
-| 2 | `WP-F1-entity-registry.md` §1, §3, §4 | `Kind::Walker`; encoding version 4, checkpoint v6; ABI v3.3 (`UC_CAP_WALK`, `UC_WALK`, the walker create, `UcWalker`) |
+| 1 | `docs/pu/simulation-pack.md` | kinds 7 `actor` and 8 `interior`; requirements; `scenario-verify`; `actor-pack` |
+| 1 | `WP-F0-phase1-plan.md` "Required sections", row F8 | a ship requires `interior`, a walker `actor`; F8's scope includes the sections |
+| 1–3 | `docs/04-persistent-universe.md` §4 | each PR's rows of §12 |
+| 2 | `WP-F1-entity-registry.md` §1, §3, §4 | `Kind::Walker`; encoding 5, checkpoint v7; ABI v3.4 (`UC_CAP_WALK`, commands 22, 24–26, the walker create, `UcWalker`, `UcLiftState`, `UcAperture`); `UC_LIFT_GO`'s tagged results (extends WP-F6 §8.1's rule) |
 | 2 | `WP-F5-gravity-atmosphere.md` §3.1 | the ship-frame grid row |
-| 2 | `docs/04-persistent-universe.md` §2.2, §3 | walking is the Rust motor; the `TG_PostPhysics` hook no longer samples a CMC pose in the game |
-| 3 | `WP-N5-fenced-grants.md` (N5b contract) | `UC_POSE` retired; the board; seat order (release before Exit); `rid` door and lift ids; the lift departure value; retention and `UC_RETIRED` |
-| 3 | `WP-F1-entity-registry.md` §3 | `UC_SEATING`, `UC_APERTURE`, `UC_LIFT_LEG`, `UcLiftState`, `UcAperture` |
-| 4 | `WP-P5-lifts.md`, `WP-P6-seats-ladders-boarding.md` | under the walker driver, the carriage follows the published offset; ladders and seats present transitions |
+| 2 | `docs/04-persistent-universe.md` §2.2, §3 | walking is the Rust motor; Unreal sends intents only; the `TG_PostPhysics` hook no longer samples a CMC pose in the game |
+| 3 | `WP-N5-fenced-grants.md` (N5b contract) | `UC_POSE` retired; the ring; incarnation keys; retention and `UC_RETIRED`, `UC_FULL` caps; the seat order |
+| 3 | `WP-F1-entity-registry.md` §3, §6 | `UC_SEATING`; the registrar's incarnation-keyed kinds that F9 uses |
+| 4 | `WP-P5-lifts.md`, `WP-P6-seats-ladders-boarding.md` | under the driver: `UC_LIFT_GO`, the published carriage; ladders and seats present descriptors |
 | 4 | `WP-F0-phase1-plan.md` row F8 | the exit check as measured (§11 PR 4) and §13's answers |
 
 ## 16. Out of scope
 
 - Walker–walker contact, on-foot combat, armed stances, prone, swimming, zero-g traversal and EVA, mantling and
-  ledges, sliding, fall damage (Phase 2 and later).
-- Walking on terrain or a city, hangar → body walking (§5.3), the hangar's ship elevator and personnel elevator, hangar
-  doors in the rules.
-- Witnessing and server replay of walkers (Phase 3); cheat checks on `Place`.
-- Remote walkers in the game (Phase 2's network): the observer is a verification tool in F8.
-- Ladder jump-off, slide and mid-ladder exit; lift bends.
+  ledges, sliding, fall damage.
+- Walking on terrain or a city, hangar → body walking, the hangar's ship and personnel elevators, hangar doors in the
+  rules.
+- Walkers and carriages shared between sessions (Phase 2's network); witnessing and server replay of walkers
+  (Phase 3); cheat checks on `Place`.
+- Ladder jump-off, slide and mid-ladder exit; lift bends; carriage grids.
+
+## Design review
+
+| Round | Reviewer | Findings | Outcome |
+|---|---|---|---|
+| 1 | Terra (`out/review/f8-brief-terra1.md`) | 16 (11 P1, 5 P2) | Revised (r2). **1** the lift plan replaced by a discrete trapezoid with integer ramp and plateau ticks, `s(0) = 0`, `s(N) = L`, monotone, peak and acceleration bounds, C2 values and corner-case tests; legs are never interrupted (§6.3). **2** the Walking tick written step by step: `vel ← u + v_sup` always, the jump consumed by sequence in every case, no gravity on the takeoff tick, the witness tick by tick and a jump from a rising carriage (§4.3). **3** seats, doors and lifts keyed exactly by `(kind, ship, generation, ordinal)` (no hash, so no collisions), `UcGrantCommand`/`UcSeatSpec` v3.4, `retire_incarnation`, re-creation tests (§6.1). **4** no transition history: doors, lift holders and seats follow the registrar's latest state with history-free laws, lift legs are logged `UC_LIFT_GO` commands, walkers live only in their actor's session; skipped-read, delay, handoff and restore tests (§2.1, §6.1–6.4). **5** per-actor watermark retirement in id order, stopping at pending ids, one row per request, `UC_RETIRED` for holes, a stated retry guarantee, 384-row refusal, detach/reattach (§8.1). **6** fixed caps for actors, rows, leases, the seat catalog and the ring; incarnation reclamation; `bound_bytes` from caps; churn in the hour tests (§8.2–8.3, §11). **7** a walker-specific relocation: point velocity and support velocity carried, `angular` 0, facing re-projected, one checked increment for every frame change including `Place` and seats (§4.10, §5.2). **8** SeatPending until the incarnation, pose and relocation resolve, never bypassed; SeatHold for blocked exits (§6.4). **9** a 32-sample ring with `seq` and gaps, an observer reading it through delay channels, link history with velocity conversion at the older sample's tick, extrapolation and discontinuity rules; the F0 test through that path (§7.5–7.6). **10** every operand bounded (scales ≤ 1.0, speeds ≤ 100 m/s, ±2⁴⁰ saturation, lift and ladder operands), the dead-reckoning square < 2⁸⁸, sample velocity proved within `i32`, bound tests (§3.4, §10). **11** a BVH with linear memory replaces the grid; a refused carry stops the move; feature order, validity, ties and initial-overlap normals specified; an exact rational oracle with adversarial and N6 cases (§4.4–4.5). **12** extents kept in record order (crouch radius 0.37 m, wider than standing); both stance changes clearance-checked; a swept vertical adjustment with ceilings and overhangs (§3.1.2, §4.6–4.7). **13** the actor's stored `maxClimbAngle`; the ground step's order (probe, swept adjustment, support) and non-walkable, zero and tilted cases; multi-angle tests (§4.6, §4.8). **14** Unreal sends intents only: lift departures, ladder reach, lift path and seat-exit clearance are rules decisions; replay and presentation-independence tests (§6.1, §6.3–6.4, §11 PR 4). **15** a complete transition descriptor in `UcWalker`, with a sequence number, in every baseline (§6.6, §7.4). **16** door and lift state with their commands moved to PR 2 so its reachability test stands alone; PR 4 waits for F9's parts, with ownership of the keys stated; §12 gains a disposition column and §14 a test column covering every declared policy. Also renumbered after WP-F6 (kinds 7–8, commands 22–26, ABI v3.4, encoding 5, checkpoint v7, rules 5) |
