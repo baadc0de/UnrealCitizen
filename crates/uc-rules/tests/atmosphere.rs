@@ -374,3 +374,50 @@ fn step_cost_with_1000_ships_flying_in_air() {
     let p99 = samples[samples.len() * 99 / 100];
     println!("UCRULES_F5_AERO_STEP_COST ships=1000 ticks=2000 us_per_entity_tick mean={mean:.4} p99={p99:.4}");
 }
+
+/// WP-F5 §8 "Unused fields": changing carried (C) leaves changes the section's digest but no rules outcome. The
+/// Golem-like ship and glider fly the same ticks (a fall, a cruise at SCM, a hover) with `stallSpeedModifier`, a jerk
+/// time, a capacitor curve and a thruster's gimbal changed, and every tick's state hash is the same.
+#[test]
+fn a_carried_leaf_changes_no_outcome() {
+    use uc_pack::flight::ext::{NonNeg, Signed};
+    let changed = |mut f: uc_pack::flight::Flight| {
+        let ext = f.ext.as_mut().unwrap();
+        ext.ifcs.atmospheric_flight.aerodynamics.stall_speed_modifier = NonNeg(2.5f32.to_bits());
+        ext.ifcs.jerk_profile.lin_jerk_time = [NonNeg(0.25f32.to_bits()); 3];
+        ext.ifcs.afterburner.capacitor_usage.input_output_mapping.points.0[1][1] = Signed(0.75f32.to_bits());
+        if let Some(t) = ext.thrusters.0.first_mut() {
+            t.gimbal.yaw_axis.angle_max = Signed(45f32.to_bits());
+        }
+        f
+    };
+    let a = with_ships(&route(), &[flight(), glider(flight())]);
+    let b = with_ships(&route(), &[changed(flight()), changed(glider(flight()))]);
+    let digest = |c: &Content, i: u32| {
+        let s = c.bundle().sections.iter().filter(|s| s.body.kind() == uc_pack::Kind::Flight).nth(i as usize).unwrap();
+        s.digest().unwrap()
+    };
+    assert_ne!(digest(&a, 0), digest(&b, 0));
+    let ops = || {
+        let glider_op = {
+            let mut op = create(1, Kind::Ship, HURSTON, [0, 0, R_MM + 1_000_000], [0; 3], [0; 4]);
+            if let uc_rules::Op::Create(c) = &mut op {
+                c.content = 1;
+            }
+            op
+        };
+        vec![
+            glider_op,
+            create(2, Kind::Ship, HURSTON, [3_000_000, 0, R_MM + 1_000_000], [203_000, 0, 0], [0; 4]),
+            create(3, Kind::Ship, HURSTON, [-3_000_000, 0, R_MM + 500_000], [0; 3], [0; 4]),
+        ]
+    };
+    let (mut x, mut y) = (Sim::<Reference>::on(a), Sim::<Reference>::on(b));
+    x.step(&ops());
+    y.step(&ops());
+    for _ in 0..240 {
+        assert_eq!(x.w.state_hash(), y.w.state_hash(), "tick {}", x.tick);
+        x.step(&[]);
+        y.step(&[]);
+    }
+}
