@@ -482,7 +482,11 @@ is 10⁶.
   The clamp matters only for a marker a few s-units away (the floor root of a tiny `|w′|` can be well below it), where
   Engage is refused anyway (10). Since the arrival point lies on the segment from the ship to the marker (§6.1), the
   direction to the marker is the direction to the arrival point.
-- **The requirement** (row F6-13, binary64): `distance_m = (⌊√(Σ w′ᵢ²)⌋ · 2^σ_w) ÷ 3_600_000_000.0` (one division by that binary64 constant; review r4, finding 12); `ratio =
+- **The requirement** (row F6-13; binary64 up to the rounded increment, then an integer sum; review r12, finding 1:
+  adding `min_ppm` in binary64 before rounding gives a different value, e.g. `min` = 1,000,000,000, `max` =
+  1,000,000,064 units, `jumpRange` = 64,000,000 m and an axial marker 0.49 m away: the increment is 0.49 ppm, so the
+  integer sum gives 10¹⁵ ppm, while `10¹⁵ + 0.49` in binary64 is `10¹⁵ + 0.5` and rounds to `10¹⁵ + 1`; execution,
+  restore and the oracle all use the integer sum, and this witness joins the cross-target gate): `distance_m = (⌊√(Σ w′ᵢ²)⌋ · 2^σ_w) ÷ 3_600_000_000.0` (one division by that binary64 constant; review r4, finding 12); `ratio =
   min(max(distance_m ÷ jump_range, 0), 1)` with `jump_range` the f32 widened; `requirement = min_ppm +
   round_half_away((max_ppm − min_ppm) × ratio)`, in `[min_ppm, max_ppm]`. For the route drives (`jumpRange` just below
   the f32 maximum, the Golem's bits `0x7f7ffffd`) it is `min_ppm`, as for the synthetic `f32::MAX` witness.
@@ -799,8 +803,12 @@ and grid checks happen once, on the last tick (§7.2). The test counts both (§1
   - **a cut leg ends short of `L`**: for `i ≤ h` with `c > 0`, `Z(i) ≤ L · Wc(h) ÷ T < L ÷ 2` (as `2 Wc(h) < T`); with
     `c = 0` (then `i < h`), `Z(i) ≤ L · Wc(h − 1) ÷ T < L ÷ 2` (as `Wc(h − 1) = T ÷ 2 − v(h)`); so `2 Z(i) < L`. For
     `h < i < h + c`, `Z(i) + Z(h) < Z(h + c) + Z(h) = L`: the mirror gives `Z(h + c) = L − Z(h)`, and
-    `Z(h + c) ≥ L · Wc(h + c) ÷ T ≥ L · Wc(i) ÷ T + κ D_v ≥ Z(i) + κ D_v`, with `κ D_v > 1` (the cruise case has
-    `L > 2 P(top) ≥ 2 D_v`, so `κ > 2 ÷ 3`, and `D_v ≥ 60,000`).
+    `Z(h + c) − Z(i) = Σ d(n)` over the cruise ticks `n = i + 1 … h + c`, at least one of them, and each such move has
+    `d(n) ≥ ⌊κ D_v⌋ ≥ 1` (review r12, finding 6: an interior move has `d(n) > κ D_v − 1`, so the integer `d(n)` is at
+    least `⌊κ D_v⌋`, and the middle move has `d(n) ≥ κ D_v`; `κ D_v > 1` because the cruise case has
+    `L > 2 P(top) ≥ 2 D_v`, so `κ > 2 ÷ 3`, and `D_v ≥ 60,000`). Round 4's `Z(h + c) − Z(i) ≥ κ D_v` is false in
+    general: on the flat `L` = 1,080,002 leg, `i` = 17 and `h + c` = 18 give 56,842 against `κ D_v` =
+    56,842.2105…; the conclusion `Z(i) < Z(h + c)` needs only the integer bound.
   `wb` starts at `Wc(min(i, h))` and each braking tick subtracts the law's step it unwinds; restore recomputes it.
   Without a cut, `N_eff = N`.
 - **`u_abort`** (for §5.3) is `d(i)`, the displacement of the last tick moved, and `v₀` for `i = 0`; it follows from
@@ -1048,8 +1056,27 @@ velocity `v₀` along that line; gravity there is 1.802 m/s² (F5 §3.2), which 
   receipt (`uc_lane_receipt`) returns the same words.
 - **`uc_schedule` at the last tick** (review r11, finding 7): `next_tick` is formed with `checked_add`; when
   `sealed_tick = u64::MAX` there is no next tick, and the query returns `UC_OK` with `next_tick = 0` and
-  `next_deadline_ns = 0` (tick 0 is never an admissible target, so 0 means "none"; every submission is then `UC_LATE`,
+  `next_deadline_ns = 0` (tick 0 is never an admissible target, so 0 means "none"; every **otherwise admissible** submission is then `UC_LATE`: malformed, duplicate and full-queue commands keep
+  their earlier admission codes, `host.rs` `admission_code`;
   and stepping is refused by F1's tick-counter check). Documented in the header; the end-of-time test calls it.
+- **Publication serial exhaustion** (review r12, finding 3). Every publication advances the cursor's serial, and an
+  uninterrupted session reaches serial `u64::MAX` before tick `u64::MAX` (one publication a tick from serial 1 at tick
+  0), where `checked_add(1).expect(…)` would panic after the world had advanced. F6 defines it **before any mutation**:
+  whenever a publication is due and the serial is `u64::MAX`, the host first **rolls the revision**, as restore does
+  (`reset_history`: revision + 1, serial restarted, history cleared, one full baseline publication), and then
+  publishes; if the revision is exhausted too, the call is refused `UC_INVALID` before the tick starts, with the state
+  unchanged. So the final tick `u64::MAX` is reached. Tested independently of the restored-tick case, on a host whose
+  cursor is set by a test-only constructor to serial `u64::MAX − 1` and then `u64::MAX`: the step completes, the
+  publication carries the new revision with a baseline, and subscribers resync as after a restore; with the revision
+  at `u64::MAX` too, the step is refused unchanged.
+- **Multi-tick `uc_step` is all or nothing** (review r12, finding 4). `uc_step(session, n)` already preflights the tick
+  counter for all `n` ticks; F6 preflights the watermark the same way, **before the first tick**: the call proceeds only
+  when `watermark + n × UC_EVENTS_PER_TICK_MAX ≤ u64::MAX` (in `u128`), and is otherwise refused `UC_INVALID` with
+  nothing committed. No prefix of a refused call is observable. Test: at watermark exactly
+  `u64::MAX − UC_EVENTS_PER_TICK_MAX` with one event due, `uc_step(session, 2)` returns `UC_INVALID`, the sealed tick,
+  the watermark and the pending command are unchanged and the lane's recoverable receipt is still the earlier one;
+  `uc_step(session, 1)` then completes that tick, its receipt recoverable, and the next `uc_step(session, 1)` is
+  refused.
 - `cbindgen` regenerates the C header; the game's records and the RPC snapshot gain the quantum view (it compiles and
   its corpus run equals `uc-bot`; presentation is F9's).
 
@@ -1137,6 +1164,12 @@ finding 7; sweep), by that policy; any failure refuses the checkpoint. For the c
   in Transit only broke closure: a Spooled checkpoint at `(1, 2)` restored, Engaged to `(2, 3)` and produced a Transit
   checkpoint restore refused. Gated by that forged Spooled checkpoint (refused) and a legal station-to-star departure
   round trip (`(1, 1)` before, `(2, 2)` after, restore-equal).
+- **The remaining demand hold** (review r12, finding 2; an F4 restore amendment, §15): a latched demand's
+  `expires.saturating_sub(K) ≤ HOLD_MAX` (600 ticks, F4's admission limit). An expired latch (`expires ≤ K`) stays
+  valid. A demand latched during Transit is obeyed from the first model step after arrival, so an over-long remaining
+  hold would steer the ship beyond F4's contract without a refresh. Tests: remaining holds of 600 restored and 601
+  refused at the last Transit publication; after arrival, the first model step obeys the restored demand and its
+  expiry falls at `expires`; an expired latch restores.
 - **Pilot epoch zero** (review r9, finding 5): a ship whose pilot epoch is 0 has never had an applied `UC_PILOT`, so
   no quantum order can have applied (every order needs the occupied pilot's tuple, §4.2); its quantum state must be
   the created one (Idle, every field 0, no leg); and **its pilot holder must be 0** (review r10, finding 1: F4's
@@ -1392,6 +1425,7 @@ brief, and why it cannot overflow:
 | `2 · index`, `N + 1 − n`, `index < h + c`, the mirrored tick | §6.4, §6.6, §8 | evaluated in `u64`, operands below 2³³ (review r4, finding 5) |
 | `cooldown_end − K`, `K − target_tick − delay_ticks + 1` | §8.2 restore | differences after `K < cooldown_end`, `K − target_tick ≥ delay_ticks` are checked |
 | the host's `tick + 1` | F1 | unchanged (checked there) |
+| the publication serial `+ 1`; `watermark + n × UC_EVENTS_PER_TICK_MAX` for `uc_step(n)` | §8.1 | the revision rolls before mutation when the serial is `u64::MAX`; the watermark sum in `u128`, preflighted for the whole call (review r12, findings 3 and 4) |
 | `uc_schedule`'s `next_tick = sealed_tick + 1` | §8.1 (F1's query) | `checked_add`; at `u64::MAX` the result is `next_tick = 0`, "none" (review r11, finding 7) |
 
 ## 10. Rounding rows added to F4's and F5's tables
@@ -1410,7 +1444,7 @@ brief, and why it cannot overflow:
 | F6-10 | ticks from µs: `t × 60 ÷ 10⁶`, at least 1 for spool and cooldown | admission | half away | `< 2²⁶` ticks |
 | F6-11 | the f32 fields → ppm (`rate`, `min`, `max`); the angle limits → `round(10⁶ cos(θ π ÷ 180))` | admission | half away from the exact f32 value; binary64 `libm::cos` once, then half away | §9 |
 | F6-12 | `cos_ppm = clamp(10⁶ (f · w′) ÷ (2³⁰ ⌊√Σw′²⌋), ±10⁶)`, `w′ = w >> σ_w` | stage 3q; Engage | arithmetic shift; floor square root; half away; clamp | `< 2¹¹²` |
-| F6-13 | the requirement: `distance_m = (⌊√Σw′²⌋ · 2^σ_w) ÷ 3_600_000_000.0`, then `min + (max − min) × clamp(distance_m ÷ range)` | stage 3q; Engage | binary64 in the written order, half away once | `[min_ppm, max_ppm]` |
+| F6-13 | the requirement: `distance_m = (⌊√Σw′²⌋ · 2^σ_w) ÷ 3_600_000_000.0`, `ratio = clamp(distance_m ÷ range)`, then `requirement = min_ppm + round_half_away((max_ppm − min_ppm) × ratio)`, **the addition in integers after the rounding** (review r12, finding 1) | stage 3q; Engage; restore; the oracle | binary64 for the distance, the ratio and the product, in the written order; half away once, on the increment; then an exact integer sum | `[min_ppm, max_ppm]` |
 | F6-14 | calibration step `rate_ppm cos_ppm ÷ (60 × 10⁶)`; `T_abort` from `min(u_abort, D_v)` (clamped before rounding) | stage 3q; the leg's end | half away | `< 2⁶⁰`; `< 2¹⁰⁰`, `T_abort ≤ T_cool` |
 | F6-15 | publication: `travelled_mm`, `length_mm` (floor), `speed_mm_s` (half away), `calibration_ppm` (floor, capped) | each publication | as stated | |
 
@@ -1433,7 +1467,8 @@ speed, one position).
 emitted peak and the arrival position for the legs of §6.4's table on the synthetic profiles; the radius construction's
 `A` for an axis, a diagonal, a 1 µm radius and a `σ > 0` case; the cosine limits for the three route drives' angles;
 `cos_ppm` at 0°, 5°, 8°, 90°, 180° and one s-unit off-axis at 2⁸⁵ (within F4's span of 86 bits; round 5's 2⁸⁶ is not a
-distance two admitted positions can have; review r6, sweep); the requirement at `jump_range` = the Golem's bits `0x7f7ffffd`, `f32::MAX`,
+distance two admitted positions can have; review r6, sweep); the requirement's integer sum on review r12's witness (`min` 1,000,000,000, `max` 1,000,000,064, range
+64,000,000 m, 0.49 m: 10¹⁵ ppm, not 10¹⁵ + 1); the requirement at `jump_range` = the Golem's bits `0x7f7ffffd`, `f32::MAX`,
 1 m and a distance equal to it; `range2_s` for `0x7f7ffffd` and `f32::MAX` (both unbounded), 1,000 km ((3.6 × 10¹⁵)² =
 1.296 × 10³¹) and the smallest subnormal (0); `T_abort` for review r5's flat drive (216,000, not 216,004); `k_min` for
 the three route drives; the obstruction
@@ -1900,6 +1935,11 @@ planet's 2,000 km grid and 1,632.5 km from the moon's centre, 1,332.5 km outside
   and Engage is refused **3**, which precedes 7 in §4.4's order; **refusal 7 itself** is exercised separately by a ship
   calibrated outside a sphere that then moves inside it before Engage (its progress kept, not reset), refused 7; 14 with a departure reframe beyond the
   admitted range; 18 at 6°; 20 (above); 21 (above).
+- **Refusal 11's fixed-marker test, on its own** (review r12, finding 5: the Lorville cases stop at the surface flag,
+  so they pass with the fixed-marker check deleted): on the moving-moon variant, a ship in the **star frame**, aligned
+  and calibrated toward a non-surface moon whose centre moves with its planet's spin, Engages: refused **11** (tagged),
+  its state unchanged; paired with the same moon-origin marker targeted from the **planet's frame**, where only the
+  moon's own spinning frame lies below `F` and its marker is its origin, which passes 11 and departs.
 - **A departure from the registry root** (review r9, finding 1): a ship in frame `0` targeting the route fixture's
   station (its marker fixed from the root: no frame on the path spins): `F` = `origin_frame` = 0, no departure reframe;
   checkpointed after its first move and replayed through its arrival in the station's frame, restore-equal in both
@@ -2082,11 +2122,11 @@ calibrating, beside F4's and F5's figures, against 3 µs at p99; the Engage pass
 | 1 | `WP-F2-flight-data.md` §2 "Quantum" | the rules read kind 6; F2's fields are mirrored there and checked equal |
 | 1 | `docs/pu/simulation-pack.md` | kind 6, schema 1, its fields and writer; world schema 3 (`on_parent_surface`) |
 | 1 | `WP-F3-world-pack.md` §2 (destinations) and the extractor | world schema 3: each destination stores its type record's `onParentSurface`, which the extractor already reads for the marker's provenance; schemas 1 and 2 keep their destination layout (review r10, finding 6) |
-| 2 | `WP-F4-flight-rules.md` (restore validation) and `uc-rules` `world.rs` | a ship's pilot holder is 0 while its epoch is 0 (review r10, finding 1); a transiting ship's membership and frame epochs are equal (review r10, finding 3) |
+| 2 | `WP-F4-flight-rules.md` (restore validation) and `uc-rules` `world.rs` | a ship's pilot holder is 0 while its epoch is 0 (review r10, finding 1); **every live ship's** membership and own-frame epochs are equal, and a transiting ship's are at least 2 after a departure crossing (review r10, finding 3; review r11, finding 1); a latched demand's remaining hold `expires.saturating_sub(K) ≤ HOLD_MAX` (review r12, finding 2) |
 | 1 | `WP-F10-scenario.md` §4 ("each input's exact contents") and `scviewer-core/src/scenario_verify.rs` | a vehicle pack holds exactly the `vehicle`, `flight` and `quantum` sections under its resolved record name (§3.2; review r5, finding 3) |
 | 1 | `docs/04-persistent-universe.md` §4 | the quantum-section row |
 | 2 | `WP-F0-phase1-plan.md` row F6 | the exit check names the route bundle's witness (`uc-bot --quantum-route` on both targets), the oracle's arrival tick and the single `QT_ARRIVED`. This text does not depend on owner question 1; its answer amends F0's trip (PR 3 or F7) separately |
-| 2 | `WP-F1-entity-registry.md` (`uc_schedule` at the last tick: `next_tick = 0`, checked addition; review r11, finding 7) and `ucsim/src/lib.rs` | the query's result when no next tick exists |
+| 2 | `WP-F1-entity-registry.md` (`uc_schedule` at the last tick: `next_tick = 0`, checked addition; review r11, finding 7) and `ucsim/src/lib.rs` | the query's result when no next tick exists; publication serial exhaustion rolls the revision before any mutation (refused only when the revision is exhausted too); `uc_step(n)` preflights the watermark for all `n` ticks, all or nothing (review r12, findings 3 and 4) |
 | 2 | `WP-F1-entity-registry.md` (receipts, the event watermark) and `ucsim::{checkpoint, host}` | a `DENIED` `UC_QUANTUM` receipt's tagged `result` and its checkpoint validation (a non-zero lane, generation ≥ 1); `UC_QUANTUM`'s header `frame` and `frame_epoch` zero at admission, as `UC_PILOT` and `UC_DEMAND` (review r7, finding 9); restore-equal with the receiver's cursor; `UC_EVENTS_PER_TICK_MAX` replacing `UC_QUEUE_CAPACITY` in the watermark bound, and the host's pre-tick exhaustion check (§8.1) |
 | 2 | `WP-F5-gravity-atmosphere.md` §2.5, §3.1 | stage 2 and stage 6 skip ships in Transit; the arrival or drop-out replaces F5's step on the leg's last tick; `World::environment` answers the vacuum for them |
 | 2 | `WP-F3-world-pack.md` §5.4 | the arrival geometry, declared by F6 (§6.1, §7.2) |
@@ -2269,3 +2309,4 @@ profiles, rising and falling, satisfy every invariant.
 | 9 | Astra (`out/review/f6-brief-astra9.md`) | 7 (2 P1, 5 P2) | Revised (r10); Astra reproduced the plans, both late-cruise drop-outs, 391 → 1,548 and the 691 finite-range departure, and confirmed round 8's resolutions. **1** `origin_frame` is the registry root `0` or a content frame (F1 keeps the root apart); a root-to-station leg checkpointed after its first move replays through arrival, restore-equal in both restore paths (§8.2, §12). **2** restore validates representation first: `origin_q` canonical before `matrix()`, `origin_pos` and `start` in F4's range before any carry, `1 ≤ departure_tick ≤ K` before `departure_tick − 1`, `origin_frame` a frame; recomputation uses only validated inputs and the recomputed `L`; each malformed input refused through `uc_restore` (§8.2, §12). **3** the early-cooldown bound uses the actual finish condition `N_eff(i) − 1 ≤ K − k_min` with §6.6's ramp and cruise branches (`i_max(e) = max(min(⌊(e + 1) ÷ 2⌋, top_E), e + 1 − top_E)`) and defines `v_E(i) = D_v` past the ramp's top; the slow drive's bound is 1, 7, 7, 14, 14 at `e` = 0 … 4 (14 refused at `+2`, admitted at `+3`), the flat drive (`top_E` = 1, `N_min` = 18) `T_cool` throughout (§8.2, §12, Appendix B). **4** of refusal 14 restore repeats exactly the pose carry, the carried position's range and the link checks; the carried velocity's range, the final angular rate, the depth limit and epoch exhaustion are listed as not repeated (§8.2). **5** while the pilot epoch is 0 the quantum state must be the created one; Cooldown (and Transit) need a PR-2-eligible destination in the bundle; a departed pilot's released seat keeps a positive epoch and its leg restores (§8.2, §12). **6** both obstruction tests are of the departure snapshot `q(k₀ − 1)`; the arrival does not re-test (Declared); a moving-moon test asserts the arrival inside the moon's obstruction sphere with one `QT_ARRIVED` and refusal 7 at the next Engage (§6.2, §12, §13, §14). **7** the corpus covers only what its content and millimetre placements produce: the ramp Abort at `i = 1` and the late-cruise cuts on a 10 Gm leg placed beyond the planet on +X; a third ship with a 1,000 km range for refusal 21; 14's forged states, 20's extremes and the permanent refused arrival stay rules tests; the `h = 1`, `i = 3` terminal cruise Abort is a separately named cross-target synthetic test (§12). **Sweep:** stored historical values used before validation (the departure pose and tick, `start`, `length` never a divisor); states the saved session proves unreachable (pilot epoch 0, Cooldown without an eligible destination); corpus cases the content cannot produce (the terminal cruise Abort, refusal 21, the axial 10 Gm leg through the station's sphere, 13 by placement, the permanent refused arrival) |
 | 10 | Astra (`out/review/f6-brief-astra10.md`) | 7 (1 P1, 6 P2) | Revised (r11); Astra reproduced every number again, the slow drive's 1, 7, 7, 14, 14 included, and confirmed round 9's resolutions. **1** restore requires `epoch == 0 ⇒ holder == 0` (amends F4's restore checks); the forged `(holder A, epoch 0)` pristine ship refused beside the legal vacant, positive-epoch pilot whose leg continues (§8.2, §12, §15). **2** the early-cooldown speed is `min(v_E(i_max), D_v)`: an Abort-eligible ramp move is interior, `d(i) ≤ W(i)`, and a cruise move is clamped; `e + 1 ⊖ top_E` saturates; the slow drive with a 3,000 s cooldown allows 1,500 at `k_min + 1` (1,501 refused; the old bound gave 1,502), attained at `L` = 1,056,000 (§8.2, §12). **3** a transiting ship's membership and own-frame epochs are equal, and at least 2 when `origin_frame ≠ route_frame`; the station-to-star checkpoint with both at 1 refused, the root-to-station leg at 1 restored (§8.2, §12, §15). **4** Cooldown needs a non-surface destination the drive can reach: unbounded range or `range2_s > R_s²`; the 1 m-range drive with only a 24 km station refused (§8.2, §12). **5** the moving-moon witness asserts the arrival inside the sphere, then the receipts it can get: 4 during the cooldown and 3 after (flag bit 4 set, progress 0); refusal 7 is exercised by a ship calibrated outside that then enters, and the planet-sphere 7 test is rewritten the same way (a ship created inside never calibrates); §13 and §14 updated (§6.2, §12, §13, §14). **6** world schemas 1 and 2 keep their destination wire layout (the schema-3 destination is a new wire type); pre-PR-1 bytes with a destination decode exactly and re-encode byte for byte; the schema-2 refusal at session creation tested apart (§3.1, §12, §15). **7** within one ship, stage 3q runs and emits the cooldown, spool and calibration steps in that order; Target at 1 and Spool at 73 give `QT_SPOOLED` then `QT_CALIBRATED` at tick 390 on both targets (§7.3, §12). **Sweep:** a test whose witness the rules cannot produce (the planet-sphere refusal 7 from a ship created inside it) rewritten |
 | 11 | Astra (`out/review/f6-brief-astra11.md`) | 8 (1 P1, 6 P2, 1 P3) | Revised (r12); Astra reproduced every number again and confirmed round 10's resolutions. **Restore policy adopted** (owner-directed; §8.2, §13, §14): restore accepts exactly the well-formed states (every field in range, every derived value equal to its recomputation) that are closed under stepping (any admitted command or autonomous progression leaves an accepted state, without overflow, panic or a broken invariant); it does not prove reachability, the writing host is trusted for history (Declared: a forged but well-formed checkpoint may publish a Cooldown no leg produced); the reachability-style checks already present stay because they are cheap and preserve closure, and none is added; the tests split into closure (every accepted state stepped one tick restores again), historical inputs (range- or consistency-checked only) and ill-formed or derived fields (refused). **1** adopted (closure): equal membership and own-frame epochs on every live ship, the Transit minimum of 2 after a crossing kept; the forged Spooled `(1, 2)` refused, a station-to-star departure round trip restore-equal (§8.2). **2** declined: the Cooldown destination check from round 10 stays (cheap, content-only, closure-preserving), but its extension to the minimum route length is a new reachability check; a forged Cooldown for a drive whose range barely exceeds an arrival radius restores under the Declared policy and steps safely to Idle. **3** declined: a vacant pilot at epoch 1 on a Transit leg is well-formed and steps (the leg needs no pilot); it is a closure test. **4** declined: the stored sample is a historical record, range-checked; the publication is a function of stored state by design and may disagree with the next Engage, which recomputes; the next stage 3q replaces it; a closure test (§4.1, §8.2). **5** adopted: tests by class; `v0` is a historical input, −1 and `E_v + 1` refused, the in-range `v0` = 1 restores and supplies its exit speed; an `origin_pos` that still carries to `start` restores (§8.2). **6** adopted: §6.2 gives the moving moon's actual sequence (4 in its cooldown, 3 after), refusal 7 from a ship calibrated outside; the §13 path-obstruction row carries the departure-snapshot timing (§6.2, §13). **7** adopted: `uc_schedule` forms `next_tick` with `checked_add` and returns `next_tick = 0` ("none") at `u64::MAX`; the end-of-time test calls it (§8.1, §9, §12, §15). **8** adopted: the stage-two increment's bound is `(2n₂ − 1) min(A₁, A₂) + max(A₁, A₂)`, the smaller end of a linear increment; Appendix B's slow-drive line reads `T_abort(1,000)` (§6.4, Appendix B) |
+| 12 | Astra (`out/review/f6-brief-astra12.md`) | 6 (5 P2, 1 P3) | Revised (r13); Astra judged the restore policy sound, reproduced every number again and confirmed round 11's resolutions. **1** the requirement adds `min_ppm` in integers after rounding the increment, in row F6-13, execution, restore and the oracle; review r12's 0.49 m witness (10¹⁵, not 10¹⁵ + 1) joins the cross-target gate (§5.2, §10, §11). **2** restore requires a latched demand's remaining hold `expires.saturating_sub(K) ≤ HOLD_MAX`, expired latches valid; 600 restored, 601 refused, the first model step after arrival obeys the demand (an F4 restore amendment, §8.2, §15). **3** publication serial exhaustion rolls the revision before any mutation, with a full baseline, refused only when the revision is exhausted too, so the final tick is reached; tested on its own; "every submission is `UC_LATE`" qualified to otherwise admissible submissions (§8.1, §9, §15). **4** `uc_step(n)` preflights the watermark for all `n` ticks, all or nothing, as it does the tick counter; the two-tick call at the headroom boundary is refused with the sealed tick, watermark, pending command and recoverable receipt unchanged (§8.1, §15). **5** refusal 11's fixed-marker test on its own: a star-frame ship aligned and calibrated toward a moving non-surface moon refused 11 unchanged, the same marker from the planet's frame admitted (§12). **6** the cruise-abort proof uses `d(n) ≥ ⌊κ D_v⌋ ≥ 1` per remaining cruise tick (the old `≥ κ D_v` is false on the flat leg: 56,842 against 56,842.21); §15's F4 row names every live ship's epochs (§6.6, §15) |
