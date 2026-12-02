@@ -260,6 +260,34 @@ fn the_abort_cooldown_is_clamped() {
     assert_eq!((clamped, unclamped), (216_000, 216_004));
 }
 
+/// §12 "The clamp", the oracle sweep (review r5, finding 2): on that flat leg (`N` 125, `h` 61, `c` 3, cooldown 3,600 s,
+/// `T_cool` 216,000), every Abort index the predicate accepts (`0 ≤ i < h + c`) drops out at `k_end = k₀ + N_eff − 1`
+/// (at `k₀` itself for `i = 0`) and cools for `T_abort(u_abort)`, `u_abort` the oracle's `d(i)` (`v₀` at 0), so that
+/// `k_end + T_abort ≤ k₀ + N − 1 + T_cool`: admitting `k₀` by its full cooldown covers every Abort of the leg.
+#[test]
+fn every_abort_of_the_flat_leg_ends_within_the_admitted_bound() {
+    let flat = Drive { d: 1, e: 1, a1: 1, a2: 1 };
+    let o = flat.plan(0, 3_959_999, true).unwrap();
+    let p = Plan::new(&law(flat), 0, 3_959_999).unwrap();
+    assert_eq!((o.n, o.h, o.c), (125, 61, 3));
+    let (cooldown_us, d_v, t_cool) = (3_600_000_000i128, flat.dv(), 216_000i128);
+    // max(1, round_half_away(cooldown_us × 60 × min(u, D_v) ÷ (10⁶ D_v))), every operand non-negative.
+    let t_abort = |u: i128| ((cooldown_us * 60 * u.min(d_v) * 2 + 1_000_000 * d_v) / (2 * 1_000_000 * d_v)).max(1);
+    let bound = o.n - 1 + t_cool;
+    let mut least = i128::MAX;
+    for i in 0..o.h + o.c {
+        let (end, u) = if i == 0 { (0, o.v0) } else { (o.braking(i).1 - 1, o.d(i)) };
+        assert_eq!(p.abort_speed(i as u64), u, "u_abort at {i}");
+        if i > 0 {
+            assert_eq!(p.n_eff(i as u32 + 1) as i128, end + 1, "N_eff at {i}");
+        }
+        assert!(end + t_abort(u) <= bound, "Abort at {i}: {} > {bound}", end + t_abort(u));
+        least = least.min(bound - end - t_abort(u));
+    }
+    println!("flat leg: every Abort index within k₀ + N − 1 + T_cool; least slack {least} ticks (at i = 63: {})", bound - (o.braking(63).1 - 1) - t_abort(o.d(63)));
+    assert_eq!(bound - (o.braking(63).1 - 1) - t_abort(o.d(63)), 1, "the clamped Abort at 63 ends one tick before the bound");
+}
+
 // ---- §6.1: the route geometry ----
 
 #[test]

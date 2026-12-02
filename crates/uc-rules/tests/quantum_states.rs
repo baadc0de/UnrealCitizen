@@ -2,6 +2,8 @@
 //! machine"): every transition of §4.3 with the fields it sets, every refusal of §4.4 with its tagged receipt and the
 //! state unchanged, the generic subject outcomes, the one-batch sequences, the settled incarnation, calibration's bands
 //! and events at their emitting stage.
+#[path = "support/plan_oracle.rs"]
+mod plan_oracle;
 #[path = "support/route.rs"]
 mod route;
 
@@ -520,4 +522,145 @@ fn the_sample_is_measured_in_the_route_frame() {
             refused(&mut q, 1, Action::Engage, 0, Refusal::NotAligned);
         }
     }
+}
+
+// ---- §12 "No event is counted without its effect": QT_DEPARTED at its emitting stage ----
+
+/// §12's event-to-effect table, `QT_DEPARTED` (stage 1): asserted right after the Engage's own `World::apply`, before the
+/// batch's later commands and before `World::advance`: Transit at `index` 0, the ship in `F` at `S` with zero angular
+/// velocity and a zero actuation summary (both non-zero before: a demand on the tick before rolled it and thrust it
+/// forward), its epochs +1 when its frame was not `F` and unchanged when it was, and the leg's identity and plan (the
+/// independent oracle's). Then the batch goes on: a Thrust with the current fence is `DENIED`.
+#[test]
+fn qt_departed_is_asserted_at_its_emitting_stage() {
+    use uc_rules::flight::{Actuation, Demand, Mode};
+    let golem = plan_oracle::GOLEM;
+    // (frame, position, orientation, destination, route frame).
+    let cases = [
+        (STATION, [1_000_000i64, 0, 0], [0; 4], D_PLANET, STAR),
+        (PLANET, [1_500 * KM_MM, 0, 0], FACING_MINUS_X, D_PLANET, PLANET),
+    ];
+    for (frame, pos, orientation, dest, route) in cases {
+        let mut q: Q = Q::route();
+        spawn(&mut q, 1, ZERO_DELAY, frame, pos, orientation);
+        prepare(&mut q, 1, dest, 400);
+        // The tick before: a roll (about body +X, so the aim is kept) and a forward demand, held one tick.
+        let demand = Demand { linear: [20_000, 0, 0], angular: [200_000, 0, 0], mode: Mode::Scm };
+        q.step(&[Op::Demand { ship: q.inc(1), pilot: 7, epoch: 1, demand, hold: 1 }]);
+        assert!(applied(&q.outcomes[0]), "{:?}", q.outcomes[0]);
+        let before = q.e(1).clone();
+        assert_ne!(before.angular, [0; 3], "turning before the Engage");
+        assert_ne!(before.ship.as_ref().unwrap().actuation, Actuation::default(), "actuating before the Engage");
+        let own = before.ship.as_ref().unwrap().frame;
+        let frame_epoch = q.w.registry().frames[&own].epoch;
+        // S: the ship's position carried into F at q(k − 1) (the same frame: unchanged).
+        let s = q.w.carry_position(before.frame, before.pos, route, q.tick).unwrap();
+        // Stage 1 of tick k: the Engage alone, then the assertions.
+        let k = q.tick + 1;
+        let o = q.w.apply(&q.order(1, Action::Engage, 0), Tick(k));
+        assert!(applied(&o), "{o:?}");
+        assert_eq!(o.events.iter().map(|e| e.code).collect::<Vec<_>>(), [QC::Departed]);
+        let e = q.e(1).clone();
+        let st = q.q(1);
+        let leg = st.leg.expect("a leg");
+        assert_eq!((st.phase, leg.index, leg.cut, leg.w, leg.wb, leg.rem), (Phase::Transit, 0, 0, 0, 0, [0; 3]));
+        assert_eq!((e.frame, leg.route_frame), (route, route), "the ship in F");
+        assert_eq!((e.pos, leg.start), (s, s), "at S");
+        assert_eq!(e.angular, [0; 3], "zero angular velocity");
+        assert_eq!(e.ship.as_ref().unwrap().actuation, Actuation::default(), "a zero actuation summary");
+        let moved = u64::from(before.frame != route);
+        assert_eq!(e.membership, before.membership + moved, "membership +1 exactly when the frame was not F");
+        assert_eq!(q.w.registry().frames[&own].epoch, frame_epoch + moved, "the ship frame's epoch with it");
+        assert_eq!((st.target, st.calibration, st.spool, st.sample, st.cooldown_end), (0, 0, 0, Default::default(), 0));
+        // The leg's identity.
+        assert_eq!((leg.destination, leg.departure_tick), (dest, k));
+        assert_eq!((leg.origin_frame, leg.origin_pos, leg.origin_q), (before.frame, before.pos, before.orientation));
+        let v0 = before.orientation.matrix().rotate_t(before.vel.map(i128::from))[0].clamp(0, golem.ev());
+        assert!(v0 > 0, "the demand moved it forward");
+        assert_eq!(i128::from(leg.v0), v0);
+        // The plan: the oracle's, for the route the leg stores.
+        assert_eq!(leg.delta[1..], [0, 0], "an axial route");
+        assert_eq!(leg.length, uc_rules::quantum::geometry::route_length(&leg.delta), "L of Δ (§6.1, shifted)");
+        let oracle = golem.plan(v0, leg.length, false).unwrap();
+        assert_eq!(
+            (i128::from(leg.n1), i128::from(leg.n2), i128::from(leg.h), i128::from(leg.c), leg.t),
+            (oracle.n1, oracle.n2, oracle.h, oracle.c, oracle.t)
+        );
+        // The rest of the batch, then stages 2–6.
+        let f = q.fence(1);
+        assert_eq!(q.w.apply(&Op::Thrust(f, [1, 0, 0]), Tick(k)).code, Code::Denied);
+        q.w.advance(Tick(k));
+        q.tick = k;
+        assert_eq!(q.q(1).leg.unwrap().index, 1, "stage 4q's first move");
+    }
+}
+
+// ---- §5.2, §12 "A failed carry": the walk's range at every link ----
+
+/// §12, paired with the failed carry (review r13, finding 1; review r17, finding 3): the ship 10¹² m off the spin axis
+/// in the spinning planet's frame (its position fits; F5's exit step is refused, so it stays), the station's marker
+/// walked up to the star: the positions-only walk gives an available sample (calibration runs), where
+/// `World::carry_position`'s motion carry refuses the point; once aligned and calibrated its Engage is refused **14** by
+/// the departure reframe's own check, not 20.
+#[test]
+fn an_in_range_ship_the_motion_carry_refuses_is_refused_fourteen() {
+    let mut q: Q = Q::route();
+    let far = 1_000_000_000_000_000i64; // 10¹² m in mm
+    spawn(&mut q, 1, ZERO_DELAY, PLANET, [far, 0, 0], FACING_MINUS_X);
+    prepare(&mut q, 1, D_STATION, 400);
+    let s = q.q(1);
+    assert_eq!(s.sample.flags & 4, 0, "an available sample");
+    assert!(s.sample.requirement > 0 && s.calibration >= s.sample.requirement);
+    assert_eq!(q.e(1).frame, PLANET, "F5's exit was refused: it stayed in the planet's frame");
+    assert_eq!(q.e(1).pos, exact_mm([far, 0, 0]));
+    assert_eq!(q.w.carry_position(PLANET, q.e(1).pos, STAR, q.tick), None, "the motion carry refuses the point");
+    refused(&mut q, 1, Action::Engage, 0, Refusal::Reframe);
+}
+
+/// §5.2 and §12 "the intermediate range" (review r14, finding 4): a ship in a carrier inside a second carrier with
+/// opposing translations, its position one s-unit beyond F4's `MAX` at the first ancestor (the inner carrier's
+/// parent frame) and back in range at the route frame: the sample is unavailable (bits 0 and 2: the delay elapsed, no
+/// requirement or cosine), its progress preserved, no event, published bit 6, Engage refused 20, and a checkpoint there
+/// restores; with the inner carrier moved back, the next tick samples again and progress resumes.
+#[test]
+fn the_intermediate_range_makes_the_sample_unavailable() {
+    use uc_rules::position::MAX;
+    let mut q: Q = Q::route();
+    // The outer carrier C1 in the star frame, the inner C2 at C1's origin, the passenger P in C2's frame: every link's
+    // point in range; P at −10¹⁵ m in the star frame, facing the planet (+X).
+    spawn(&mut q, 1, GOLEM, STAR, [-6_000_000_000_000_000_000, 0, 0], [0; 4]);
+    let c1 = q.e(1).ship.as_ref().unwrap().frame;
+    spawn(&mut q, 2, GOLEM, c1, [0; 3], [0; 4]);
+    let c2 = q.e(2).ship.as_ref().unwrap().frame;
+    spawn(&mut q, 3, ZERO_DELAY, c2, [5_000_000_000_000_000_000, 0, 0], [0; 4]);
+    q.step(&[q.order(3, Action::Spool, 0)]);
+    q.run(300);
+    q.step(&[q.order(3, Action::Target, D_PLANET)]);
+    q.run(20);
+    let before = q.q(3);
+    assert_eq!(before.phase, Phase::Spooled);
+    assert!(before.calibration > 0 && before.calibration < before.sample.requirement, "partial progress");
+    // Opposing translations: C2 at MAX + 1 − p₃ in C1 (P one s-unit beyond MAX there), C1 still at −6 × 10¹⁵ m, so P
+    // is back in range in the star frame.
+    let p3 = q.e(3).pos;
+    q.edit(|d| d.entities.get_mut(&PersistId(2)).unwrap().pos = [MAX + 1 - p3[0], 0, 0]).unwrap();
+    let in_c1 = q.e(2).pos[0] + p3[0];
+    assert_eq!(in_c1, MAX + 1, "one s-unit beyond the range at the first ancestor");
+    assert!(uc_rules::position::in_range([q.e(1).pos[0] + in_c1, 0, 0]), "in range at the route frame");
+    let events = q.step(&[]);
+    assert!(events.is_empty(), "no event");
+    let s = q.q(3);
+    assert_eq!((s.sample.requirement, s.sample.cos_ppm, s.sample.flags), (0, 0, 1 | 4), "unavailable");
+    assert_eq!(s.calibration, before.calibration, "its progress preserved");
+    let view = q.w.quantum_view(q.e(3)).unwrap();
+    assert_eq!((view.flags & (1 << 6), view.calibration_ppm), (1 << 6, 0), "published bit 6");
+    refused(&mut q, 3, Action::Engage, 0, Refusal::Unreachable);
+    let restored = q.round_trip();
+    assert_eq!(restored.w.state_hash(), q.w.state_hash(), "the checkpoint there restores");
+    // Back in range: the next tick samples again and the progress resumes.
+    q.edit(|d| d.entities.get_mut(&PersistId(2)).unwrap().pos = [0; 3]).unwrap();
+    q.step(&[]);
+    let s = q.q(3);
+    assert_eq!(s.sample.flags & 4, 0);
+    assert!(s.sample.requirement > 0 && s.calibration > before.calibration, "{s:?}");
 }
