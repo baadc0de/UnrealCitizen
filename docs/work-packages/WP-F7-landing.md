@@ -49,9 +49,37 @@ cited; **Declared** when F7 had to choose, with the reason and a register row (�
 its trigger and consequence. A value used only by a verification procedure (a probe height, a path candidate) is a
 **comparison input**, not a game value, as WP-N6 registered its probe sizes.
 
+## How this brief is organised: Part A and Part B (restructured in round 5)
+
+Four design rounds re-checked three coupled PRs each time. After the pattern that made WP-F8 converge (its round-5
+split), the coordinator split this brief (review r4):
+- **Part A, designed for implementation: PR 1 (data) and PR 2 (the pad rules).** Every rule F7 adds to the canonical
+  state: kind 9, the content resources and the pad table, the rest pose, gear contact and the contact set, the landed
+  state machine and its settle step, the pad lease and spawn, hangar doors, **environment membership and the support
+  transfer** (moved from PR 3 into PR 2 in round 5: they are rules, and Part B must only consume rules), restore,
+  events, the ABI. Full contracts, rounding rows, admission bounds, tests, register rows. Sections §1–§10, §15, §16,
+  §17 PR 1–2, §18 (Part A rows), §19 A, §20 A, §21 (PR 1–2), §22. Part A gets its own implement verdict and is
+  implemented first.
+- **Part B, a reserved design: PR 3 (the approach and the verification).** The corridor and terrain margin (§11), the
+  approach controller and brain, the route witness and its replay (§12), the C2 clearance runs (§13), the contact
+  gate's selectors and comparisons (§14), §17 PR 3, §19 B, §20 B. Part B consumes Part A's public functions
+  (`landing::rest`, `landing::gear_query`, the contact set, the doors) and adds no state. It stays in the brief as
+  written, with its **known open findings listed against it (§23)** rather than resolved now, and it is re-reviewed
+  when Part A has merged and after F6 PR 3 or the owner's answer on option (a)/(b).
+
+**F0's exit check, by part.** It is met when Part B is done.
+
+| F0 exit item | Part A delivers (PRs 1–2) | Part B delivers (PR 3) |
+|---|---|---|
+| Pad grant acquired before spawn and touchdown, released after | `UC_PAD_LEASE`, the fenced spawn, `cleared` on touchdown, occupancy and vacating, their events | the route witness that orders and records them |
+| Corridor margin over the elevation map recorded | — | the corridor, its margins, the brain, the witness |
+| Gear-support decision on the selected pad | `landing::gear_query` (contact, seat, stands), T8–T10, the rest pose | the decision on the flown route; the gate's paired query |
+| C2 swept clearance in both hangars, per obstacle | the rest pose, the doors, the contact body | the clearance runs |
+| Contact gate: route coverage named | the rules side of the support decision (`contact::support`) | the selectors, the groups, `coverage.txt` |
+
 ## Deliverables, in order
 
-1. **PR 1 — data: the `landing` section and the content resources.** Section kind 9 (`landing`, schema 1) for every
+1. **PR 1 (Part A) — data: the `landing` section and the content resources.** Section kind 9 (`landing`, schema 1) for every
    ship: its `VehicleLandingGearSystem` in full, every leaf classified, joined to the vehicle section's support points
    (§2). The ruleset's ship requirement `(landing, 1)`. Pads and content-frame apertures as content resources with
    64-bit identities, the pad table (orientation, volume, usability), environment boxes, the broad phase (§3). Prep,
@@ -64,18 +92,22 @@ its trigger and consequence. A value used only by a verification procedure (a pr
    points move to the sanitised spring (§2), a content change. No state, command, event,
    receipt, encoding or `RULES_VERSION` changes; the lanes and the mint rule that use resource ids change in PR 2, with
    the commands that use them (§3.1). Acceptance: §17 PR 1.
-2. **PR 2 — the pad rules.** The rest pose (§4), contact on the gear, the far rule and the contact set (§5), the landed
-   state (§6), the Pad grant, spawn and occupancy (§7), content-frame doors (§8), the ABI, registry encoding and
-   checkpoint versions (§9), the corpus, the real-pack rules tests, determinism and cost. WP-F8's stand-in is replaced.
+2. **PR 2 (Part A) — the pad rules.** The rest pose (§4), contact on the gear, the far rule and the contact set (§5),
+   the landed state with its settle step and `landing::gear_query` (§6), the Pad grant, spawn and occupancy (§7),
+   content-frame doors (§8), the ABI, registry encoding and checkpoint versions (§9), **environment membership and the
+   support transfer** (§10), the corpus, the real-pack rules tests, determinism and cost. WP-F8's stand-in is replaced.
    Acceptance: §17 PR 2. **Provisional on owner questions 3 and 4** (§22): PR 2 implements the recommended answers
    (a touchdown without the grant is recorded uncleared; hangar doors open by explicit order); §22 names the contracts
    and tests each answer would change.
-3. **PR 3 — the approach and the route.** Environment membership (§10), the corridor and its margins (§11), the
-   approach brain and the route witness (§12, built for the owner's answer to WP-F6 §16), the C2 clearance runs (§13),
-   the contact gate's extension and route coverage (§14), the attached-pad witness, `viewer/verification/WP-F7.md`.
-   Acceptance: F0's exit check (§17 PR 3).
+3. **PR 3 (Part B, reserved design) — the approach and the route.** The corridor and its margins (§11), the approach
+   brain and the route witness (§12, built for the owner's answer to WP-F6 §16), the C2 clearance runs (§13), the
+   contact gate's extension and route coverage (§14), the attached-pad witness, `viewer/verification/WP-F7.md`; and
+   whichever of `phase1_clearance` and F8's gate selectors (`-Vehicle`, `-Placement`) F8 has not landed by then (§13,
+   §14). Acceptance: F0's exit check (§17 PR 3), after Part B's re-review (§23).
 
-Each PR builds, has its own exit and advertises only what it completes. **F7 is done when PR 3 passes.**
+Each PR builds, has its own exit and advertises only what it completes. **F7 is done when PR 3 passes.** PR 1's and
+PR 2's exits depend on nothing Part B or an unmerged F8 PR provides (review r4, finding 16): each names, for a
+scenario or a tool that may not exist yet, the condition under which it applies.
 
 **Numbering** (review r1, finding 14). A number is allocated when the **first PR that introduces it merges**, and never
 changes after: pack section kinds at the PR that adds the section (F7's PR 1, F8's PR 1), and commands, events, the
@@ -109,7 +141,7 @@ F7's bit are pairwise disjoint, and that `uc_get_api` advertises `UC_CAP_LANDING
 The mixed case (F7's PR 1 before F8's PR 1, F8's PR 2 before F7's PR 2) combines the two columns' rows by group. F8's
 broad phase (`uc-rules/src/broad.rs`, WP-F8 §4.5) is shared: whichever lands first owns it (§3.4).
 
-## 1. What exists (from the code and the packs)
+## 1. What exists (from the code and the packs) — Part A
 
 - **The slot.** `crates/uc-rules/src/landing.rs` holds its module header only (F1's skeleton). `Rules::step`
   (`lib.rs`) runs stages 2–5; stage 6 is `World::advance`'s F5 crossings and F6's arrival (`world.rs`).
@@ -147,7 +179,7 @@ axis; "surface" = the first upward `Deck` face under each gear):
 | Lorville XL pad `49ea16e7` (env 1) | 272 × 160 × 64 m, identity basis; rides the ship elevator (aperture `child/16:utl_hangar_ship_elev_xl_a`, initially open): `initial` = open endpoint 115.5 m below the frame origin, closed endpoint 104.0 m lower; gear surfaces +7 mm |
 | Lorville roof | aperture `child/15:hangar_door_top_xl_inner_a`, **initially closed**, 108.3 m above the pad: the Golem's box at rest meets it after 103.5 m of vertical travel, the C2's after 83.1 m; with it open the column to the sky is clear |
 | Large hangar pad `4cb68bf3` (env 2) | 128 × 72 × 48 m, identity basis; elevator `child/6:utl_hangar_ship_elev_lrg_a` (initially open), 64.0 m of travel; front door `child/7:hangar_door_front_large_half` initially closed, 61.2 m ahead of the C2 at rest along the pad's +X; ceiling 36.3 m above the C2's box |
-| Environment boxes (mm) | Lorville x [−24,000, 344,000], y ±128,005, z [−221,249, 8,005]; large hangar x [−217,135, 3,864], y ±80,005, z [−62,423, 79,544] |
+| Environment boxes (mm) | Lorville x [−24,000, 344,000], y ±135,008 (the open left and right third panels of the roof aperture `child/15`; r4 said ±128,005, review r4, finding 17), z [−221,249, 8,005]; large hangar x [−217,135, 3,864], y ±80,005, z [−62,423, 79,544] |
 | The Lorville pad in Hurston's frame | 1,000.886575 km (1,000,886.575 m) from the centre: **886.6 m** above the 1,000 km reference sphere; its up axis within 0.29° of the local radial (r1 corrected the unit, finding 16; §17 PR 3 asserts the consistency) |
 | The coarse map at the Lorville pad | texel (701, 316), **898.8 m**: the pad lies 12.3 m **below** the coarse surface; the 3 × 3 block's maximum is 913.3 m; 3,067.6 m within 16 texels (texel 5.1 km E–W × 3.1 km N–S at 34.45°) |
 | Docking classes (`landingarea.xml`) | gate pad 4 (override 4), large hangar 5, Lorville 6 |
@@ -172,50 +204,58 @@ axis; "surface" = the first upward `Deck` face under each gear):
   no player approach path is flown by the client (only AI ships follow landing splines).
 - No check of ship size against door or elevator dimensions was found.
 
-## 2. Data: the `landing` section (kind 9, schema 1; PR 1)
+## 2. Data: the `landing` section (kind 9, schema 1; Part A, PR 1)
 
 **Why.** Touchdown needs each gear's reach beyond its target-length endpoint, and the pack carries only that endpoint.
 The client's lengths are data (`lengthMin`, `lengthTarget`, `lengthMax`). Following the owner's 2026-12-01 rule for
 flight data (`docs/04-persistent-universe.md` §8: what a rule needs goes into the pack now, the rest carried), F7
 carries the whole landing-gear record.
 
-**What it holds**, per ship, in the order of the vehicle section's `supports`:
-- the system record's name and GUID, and its scalar leaves (`altitudeToExtraGears`, …);
-- per gear with a spring: the **support id** it joins (the vehicle section's `supports[i].id`, one-to-one), and every
-  leaf of `VehicleLandingGear` and its `spring`;
-- the gears without a spring (the writer gives them no support point today, `metadata.rs`): their bone names, carried.
-  They are not gears for any rule (`n` counts the gears with a spring, which are exactly the supports); none on the
-  route (the archive test asserts it).
+**The inventory, leaf by leaf, in native types** (review r4, finding 6: r4's `scalars: Vec<(String, Signed)>` stored
+every system leaf as binary32 although the record has a boolean, and its springless list dropped `mass`). Read from
+the exported records of LIVE 4.10.201.48085 (137 `VehicleLandingGearSystem` records, 520 gears; the Golem's and the C2's
+included), and committed as `crates/scviewer-core/src/landing_inventory.rs`, which the archive test checks against the
+record schema both ways, as WP-F5 Appendix A's does. Classes: U used, C carried, X not carried (with a reason), Z
+checked to hold a fixed value.
 
-**The wire layout** (review r3, finding 12), schema 1, bincode in declaration order as kind 6 (`uc-pack`'s
-`quantum.rs`); `Signed` is the raw `f32` bits type kind 6 uses:
+| Path | Native type | Class | Carried as | Use |
+|---|---|---|---|---|
+| `fragment`, `fragmentDeploy`, `fragmentRetract`, `fragmentCompress` | string | X | — | animation fragments: presentation (F9) |
+| `altitudeToExtraGears` | `f32` | C | `Signed` (raw bits) | carried |
+| `allowReverseDockingRequest` | `bool` | C | `bool` | carried (docking, Phase 2) |
+| `commandModuleParams` | nullable struct (present on 3 records) | X, with its presence C | `bool` (`command_module`) | docking of command modules, not landing; its presence is carried so a ship that has it is visible (null on the route, asserted) |
+| `gears[]` | array of `VehicleLandingGear` | — | `Vec<Gear>`, record order | — |
+| `gears[].bone` | string (`Name`) | C | `String` | the join's evidence |
+| `gears[].mass` | `f32` | C | `Signed` | carried for a later contact model (D22), springless gears included |
+| `gears[].alwaysVisible`, `.scopeContext`, `.vehicleScopeContext`, `.geometry` (`GlobalResourceGeometry.path`) | `bool`, strings, struct | X | — | presentation (the gear geometry itself comes through the vehicle section's landing-gear aperture) |
+| `gears[].spring` | nullable struct, type `VehicleLandingGearSpring` (Z: no other type) | — | `Option<Spring>` | null on 6 of the 520 gears (two records), none on the route |
+| `.spring.lengthMin`, `.lengthTarget`, `.lengthMax` | `f32` | U | `Signed` each and the sanitised mm (F2's rounding: the `f32` widened to `f64`, half away), `min ≤ target ≤ max` | the contact band (§6.2), the rest search (§4) |
+| `.spring.stiffness`, `.damping` | `f32` | C | `Signed` | D22 |
+| `.spring.offset`, `.rotationalOffset` | `Vec3` of `f32` | C | `[Signed; 3]` (x, y, z) | the support point's derivation (writer), carried |
+| `.spring.springBone` | string | C | `String` | the join's evidence |
+| `.spring.followBoneAnimation` | `bool` | C | `bool` | carried |
+
+**The wire layout** (review r3, finding 12; review r4, finding 6), schema 1, bincode in declaration order as kind 6
+(`uc-pack`'s `quantum.rs`); `Signed` is kind 6's raw-`f32`-bits type:
 
 ```
-Landing { system: String, system_guid: [u8; 16], scalars: Vec<(String, Signed)>,  // record-schema order
-          gears: Vec<Gear>, springless: Vec<String> }
-Gear    { support: String, bone: String, spring_bone: String,
-          raw_lengths: [Signed; 3],          // lengthMin, lengthTarget, lengthMax as authored
-          lengths_mm: [i64; 3],              // min, target, max after the sanitation, F2's rounding
+Landing { system: String, system_guid: [u8; 16], altitude_to_extra_gears: Signed,
+          allow_reverse_docking_request: bool, command_module: bool, gears: Vec<Gear> }
+Gear    { support: String,               // the vehicle section's support id; "" exactly when `spring` is None
+          bone: String, mass: Signed, spring: Option<Spring> }
+Spring  { raw_lengths: [Signed; 3],      // lengthMin, lengthTarget, lengthMax as authored
+          lengths_mm: [i64; 3],          // min, target, max after the client's sanitation, F2's rounding
           stiffness: Signed, damping: Signed, offset: [Signed; 3], rotational_offset: [Signed; 3],
-          follow_bone_animation: bool, mass: Signed }
+          spring_bone: String, follow_bone_animation: bool }
 ```
 
-A ship with no landing system writes `system` empty, `system_guid` zero and every list empty (`n = 0`). PR 1's codec
-test pins this layout with golden bytes for a two-gear synthetic system and the empty one.
-
-**The inventory** (a committed file, `crates/scviewer-core/src/landing_inventory.rs`, the archive test walking the
-record schema both ways as WP-F5 Appendix A's does; classes U used, C carried, X not carried with a reason, Z checked
-empty):
-
-| Path | Class | Type | Use |
-|---|---|---|---|
-| `gears[].spring.lengthMin`, `.lengthTarget`, `.lengthMax` | U | lengths, mm (F2's rounding: the `f32` widened to `f64`, half away), after the client's sanitation (above): `min ≤ target ≤ max` | the contact band (§6.2), the rest search (§4) |
-| `gears[].spring.stiffness`, `.damping`, `.offset`, `.rotationalOffset`, `.followBoneAnimation`, `gears[].mass` | C | raw `f32` bits (triples in record order), flag | carried for a later contact model (D22) |
-| `gears[].bone`, `gears[].spring.springBone` | C | `Name` | the join's evidence |
-| `altitudeToExtraGears` and the other scalar leaves of `VehicleLandingGearSystem` | C | raw `f32` bits | carried |
-| animation fragment and tag names, `geometry`, `scopeContext` | X | — | presentation |
-
-The raw bits of the three lengths are carried too, so the sanitation is checkable (decode recomputes the mm values).
+- **Gears** stay in record order. The gears whose `spring` is present are, in that order, the vehicle section's
+  supports one-to-one; `n` counts them. A springless gear keeps its bone and mass, has no support and no rule reads it.
+- **No landing system**: `system` empty, `system_guid` zero, `altitude_to_extra_gears` zero bits, both flags false,
+  `gears` empty (`n = 0`).
+- **Golden bytes** (PR 1's codec test): a synthetic system with `allowReverseDockingRequest` true, a command module
+  present, two sprung gears and one springless gear of non-default mass (12.5); and the empty system. Decode recomputes
+  each `lengths_mm` from the raw bits and the sanitation, so the sanitation is checkable.
 
 **The join: one sanitised spring for both outputs** (review r3, finding 12). Today the writer derives each support
 point from the gear's attachment and the **raw** `lengthTarget` (`sim_pack/metadata.rs`, `supports`), while the band
@@ -241,8 +281,9 @@ and never lands (§6).
 
 **Writer, prep, verify.** `scviewer-core/src/landing_data.rs` from the flight writer's join; `sim-pack` writes a ship
 pack's sections as `vehicle`, `flight`, `quantum`, `landing` (and F8's `interior`), all under the record name; F10's
-`scenario-verify` contract becomes exactly those kinds. Prep re-writes every scenario's packs, bundles and records
-(`c2_hangar`, `golem_showcase`, `phase1_route`, `phase1_clearance`).
+`scenario-verify` contract becomes exactly those kinds. Prep re-writes every prepared scenario's packs, bundles and
+records: `c2_hangar`, `golem_showcase`, `phase1_route`, and `phase1_clearance` **if it exists** at PR 1 (F8's PR 2
+splits it, or F7's Part B does, §13; review r4, finding 16).
 
 **The values on the route** (sanitised, mm; target / min / max; the band `max − target`):
 
@@ -255,7 +296,7 @@ pack's sections as `vehicle`, `flight`, `quantum`, `landing` (and F8's `interior
 
 (Read from the records for this brief; the archive test is authoritative.)
 
-## 3. Content resources: pads and frame apertures (PR 1)
+## 3. Content resources: pads and frame apertures (Part A, PR 1)
 
 ### 3.1 Identity
 
@@ -324,10 +365,14 @@ pose. Against the exact carried body, the error has two parts per rotated link o
   operator norm, applied to a point at most `R` from the pivot. r3 charged only the pivot, so a long body at coincident
   link origins was charged a few s-units while its tip moved by the attitude error.
 
-**`E_carry`** is the sum over the path's rotated links. A link adds nothing only when its rotation acts exactly on the
-lattice: the identity, or a half turn about a coordinate axis (one quaternion component ±2³⁰, the others zero: a
-diagonal ±1 matrix). Any other rotation, half turns about other axes included, is a rotated link. On the route
-Lorville's hangar link is a half turn about z (exact); the city's, the station's and the large hangar's are general.
+**`E_carry`** is the sum over the path's rotated links (every link whose rotation is not the identity). A half turn
+about a coordinate axis (one quaternion component ±2³⁰, the others zero: a diagonal ±1 matrix) carries **positions**
+exactly, so it pays no position part; it still pays the **attitude** part (review r4, finding 7: r4 called it free,
+but `Link::up` composes the orientation by `Quat::compose`, which normalises the product again, and a ship orientation
+such as `Quat::from_raw([39, 9, 3, 224])` has a component that the half turn's permutation can move by one lattice
+step, the review's example). F4's link algebra is unchanged; an exact signed permutation for such links would be an F4 change for under a
+micrometre. On the route Lorville's hangar link is a half turn about z (attitude part only); the city's, the station's
+and the large hangar's are general.
 `E_carry` enters every margin it touches (§5.2, §5.3) and is **capped at `E_carry,max` = 2²⁰ s-units (0.291 mm)**, which
 keeps F4's evaluation error plus the carry (0.9 + 0.3 mm) below `Q`. The order is fixed: the contact set is decided
 first, with the uncapped `E_carry` in each query's growth (§5.2); the ship then **holds** (F4's hold: pose unchanged,
@@ -341,8 +386,9 @@ consequence in §20). The cap can then be reached only through motion: the tick'
 `L` rotated links on the path the remaining 2¹⁹ needs `‖Δ‖₁` above `2⁵⁰ ÷ 3L` s-units, about 104 km ÷ `L` in one tick.
 r3 claimed this from velocity alone, which a stationary ship near an environment behind a far-off intermediate frame
 origin contradicts; the bound now excludes that geometry. **On the route** (measured on the prepared packs for r4,
-`R_max` the C2's 66,134 mm): Lorville's hangar from Hurston's frame 13.5 µm (the city's link, `‖d‖₁` up to 9.0 km),
-from the city or the hangar 0; Green Glade's exterior from L1, the star or the root 23.0 µm (the station's link,
+`R_max` the C2's 66,134 mm; r5 adds the half turn's attitude part, 3,549 s-units, about 1 µm): Lorville's hangar from
+Hurston's frame 14.5 µm (the city's link, `‖d‖₁` up to 9.0 km, and the half turn), from the city 1.0 µm, from the
+hangar 0; Green Glade's exterior from L1, the star or the root 23.0 µm (the station's link,
 15.8 km), from the large hangar 24.7 µm; the large hangar from the station 1.8 µm, from L1, the star or the root 8.7 µm
 (two general links). The largest, 88,789 s-units (24.7 µm), is 17 % of the bound.
 
@@ -376,12 +422,31 @@ displacement is at most one tick's velocity change from rest: the model's change
 (F5), plus gravity, at most 2³¹ µm/s² (F5-4), so `‖Δ‖₁ < 2⁴³` s-units (2.44 km). Admission requires both **slacks**,
 `r_B − ρ_B` (the grid radius less the inner guard) and `σ_B − (r_B + h_F5)` (the outer guard less F5's exit
 threshold), to be at least **`2 · (2⁴³ s-units + R_max + C + Q + 1 mm + ⌈E_B⌉)`** (the factor 2 > √3 covers the reach
-box's corners). Then:
-- **inner**: a ship outside `B`'s grid sphere that held starts its next tick at least the slack from the guard sphere,
-  cannot reach it from rest, moves on, and enters the sphere by its end position, where F5 enters it, or refuses and
-  retries every tick (the ship is then inside the sphere, and holds recur only while its reach would cross the guard).
-  r3 stated the retry without this argument; a ship held outside the sphere has no entry to retry but resumes from rest;
-- **outer**: the same with F5's exit.
+box's corners). Then, **for a ship whose frame F5 can cross from** (review r4, finding 3: F5 enters `B` only from
+`B`'s parent frame, `World::crossings` looking at `child_bodies(frame)`, exits only from `B`'s own frame, and does
+neither for an `OutOfRange` walk):
+- **inner**: a ship in `B`'s parent that held starts its next tick at least the slack from the guard sphere, cannot
+  reach it from rest, moves on, and enters the sphere by its end position, where F5 enters it, or refuses and retries
+  every tick (the ship is then inside the sphere, and holds recur only while its reach would cross the guard);
+- **outer**: the same with F5's exit, for a ship in `B`'s frame.
+
+**Placements F5 cannot cross from are refused** (review r4, finding 3; Declared, §20). A ship in any other frame (the
+system frame, the star, a placement frame below `B` such as the city) is never entered into or exited from `B` by F5,
+so a guard that holds it at zero displacement would hold it for ever. Such a ship can only *reach* a guard by its own
+motion, where the hold stops it at the guard's boundary and it can always leave from rest (the guard is a wall for it,
+Declared). It can only be **inside** a guard by placement. So every placement checks the **trap predicate** at the new
+pose, with zero displacement (the reach box `pivot ± (R + C + Q + 1 mm)`, §5.2): the pose meets the inner guard of a
+body `B` while the frame is neither `B`, below `B` nor `B`'s parent with a walk in range; or meets the outer guard of
+`B` while the frame is strictly below `B` (or is `B` with an `OutOfRange` walk). A placement for which it holds is
+refused:
+- `UC_CREATE` and `UC_PAD_SPAWN`: `DENIED` (result 0, F1's create refusal; a spawn's pad lies in its environment's
+  cluster, below or beside the body, so a spawn meets it only through malformed content);
+- `UC_REFRAME`: `DENIED` (result 0);
+- F6's arrival: checked at admission instead, since an arrival's frame and point are content: every destination's
+  arrival point, with the bundle's largest reach, must not satisfy the predicate in its arrival frame (route: Hurston's
+  arrival point lies in Hurston's frame, 1,050 km from its centre);
+- F7's own reframes (§10) never place a ship outside its cluster, so they cannot trigger it;
+- **restore** refuses a state with a ship for which it holds (§9).
 
 The guards therefore never trap a ship; they can cost it ticks (Declared, §20). Every environment below `B` lies inside
 its inner sphere and every other environment beyond its outer sphere, so no ship's reach box meets an environment of
@@ -404,7 +469,7 @@ tree of its own. Its queries are:
 PR 1 tests every query against a brute-force scan (F8's tests if it owns the module), and records the build time and
 memory on `phase1_route`'s bundle against F8's `20 N + 32 T` bound.
 
-## 4. The rest pose (`landing::rest`, PR 2)
+## 4. The rest pose (`landing::rest`; Part A, PR 2)
 
 `rest(content, vehicle, pad, facing) → Result<Rest, Refusal>`, a pure function of content. It is the pose a spawn uses
 (§7.3), the pose the contact gate's placement check compares with (§14), and it **replaces WP-F8's
@@ -483,8 +548,13 @@ exact 7,072 µm (review r2, finding 12); on an identity basis (`m₃ = (0, 0, 2�
 7,072 µm. `Gᵢ` is `G_rest` on a level deck and `G_rest ÷ cos θ`, rounded up, on a slope, `θ` the exact angle between
 `n′` and `m₃`. The same plane in any integer representation gives the same `Gᵢ`. Then
 `z* = maxᵢ (1,000 (hᵢ − gᵢ_z) + Gᵢ)` µm: the gear with the highest requirement stands `Gᵢ` above its surface, and every
-other gear hangs above its own. The pose is `p = O·3,600,000 + rotate(M, (0, 0, z*·3,600))` s-units (row F7-8),
-orientation `q`, zero velocity and angular velocity.
+other gear hangs above its own. **`z*` is bounded before it is used** (review r4, finding 9): it is formed in 256-bit
+integers, and a `z*` above 2⁴⁰ µm is refused `RANGE` (check 2) before any further operation. No admitted pad is deeper
+than 2²⁵ mm (§15), so such a pose could never pass check 3; below the bound `z* · 3,600 < 2⁵²` s-units, far inside
+`Mat::rotate`'s documented input bound (2⁸⁶ per component), and `z*` is at least `−1,000 · Wᵢ` µm, above −2³² µm. A
+small positive denominator `n′ · m₃` (grazing incidence) therefore ends in a deterministic `RANGE`, never an overflow.
+The pose is `p = O·3,600,000 + rotate(M, (0, 0, z*·3,600))` s-units (row F7-8), orientation `q`, zero velocity and
+angular velocity.
 - **Why it is clear.** The heights `hᵢ` and the gear offsets are both measured along `m₃`, so the deciding gear's true
   separation from its surface's plane is at least `Gᵢ cos θ − E_⊥ − √3/2 s-units ≥ G_rest − E_⊥` − 1 nm > 3.3 mm
   exactly, on any slope, so F4 computes `ĝ` > 3.3 − 0.9 > `Q` for that pair; the other gears stand higher. Check 4 below still runs every pair and is the rule: a different triangle
@@ -508,8 +578,12 @@ check 6 is `spawn_check`'s (the live state):
 5. at `p`, every pair of the contact set (§5.3: a box of the ship's contact body, §5.1, and a triangle of a reachable
    environment returned by the broad phase for the body's box grown by `C + Q`) has a computed separation `ĝ > Q`: the
    ship truly clears everything at rest (else `OBSTRUCTED`);
-6. no other ship in the pad's frame has a hull-box AABB (pivot ± reach) that overlaps the resting body's (else
-   `SHIP_IN_WAY`; §7.4).
+6. the **occupancy query** (§8, shared with the doors) finds no other ship whose body overlaps the resting body:
+   every ship of the pad frame's cluster, in whatever frame (the pad's, its approach parent, an overlapping sibling),
+   has its pivot carried into the pad's frame, and its reach AABB (pivot ± `R_other` + `⌈E_carry⌉`, exact `i128`)
+   tested against the resting body's (rest pivot ± `R`); an overlap is `SHIP_IN_WAY` (§7.4). r4 looked only at ships
+   in the pad's frame, so a ship hovering at the spawn pose in the approach parent or a sibling could be spawned
+   through (review r4, finding 10). A carry the link algebra refuses puts that ship beyond reach (§5.3's argument).
 
 The route's pads pass check 3 by far: the pivot stands 2.6 m (Golem) and 16.3 m (C2) above pads 32 to 64 m deep.
 
@@ -538,7 +612,7 @@ these level decks, 2 mm above r1's 3 mm values. PR 2's archive test is authorita
   difference (WP-N2: each reviewed with the rule change).
 - **If F7 merges first:** F8 calls `landing::rest` and drops its stand-in; WP-F8 §8 is amended on F8's branch.
 
-## 5. Contact on the gear (PR 2)
+## 5. Contact on the gear (Part A, PR 2)
 
 ### 5.1 The contact body (amends WP-F4 §6)
 
@@ -577,7 +651,8 @@ above F4's floor for the whole tick, and it is **not evaluated** in that tick (n
 check). This is sound by F4's own guarantee (its floor is met by the true distance), but it is not
 outcome-neutral against F4's full scan in one case: F4's lower bounds can be loose for a triangle that never comes
 within `C + Q`, and a full scan may then stop a ship short where F7 does not. F4's and F5's corpus are re-run and must be
-byte-equal; a difference is reviewed with this rule (§17 PR 2).
+equal under §17 PR 2's test-only projection (encoding 6 has new bytes per ship and a fifth part, so raw bytes cannot
+be equal), but for the changes classified there; a difference is reviewed with this rule.
 
 ### 5.3 The contact set: every reachable environment (amends WP-F4 §6; review r1, finding 6)
 
@@ -615,7 +690,7 @@ whose frame is another ship's (a carried ship) has an empty contact set, as in F
 - **Cost.** One integer AABB test per environment of the cluster per ship per tick, before any triangle; the clusters of
   the route have at most two environments (§18 measures it).
 
-## 6. Touchdown, settling and lift-off (PR 2)
+## 6. Touchdown, settling and lift-off (Part A, PR 2)
 
 ### 6.1 The landed state (canonical, per ship)
 
@@ -627,38 +702,68 @@ Each ship carries `landing { state: Flying | Landed, pad: u32 (ordinal + 1, 0 no
 
 For a ship in a frame that binds an environment section, with its gear deployed and `n ≥ 1` gears, gear `i` is **in
 contact** when a ray from its point along the body's −Z, of length `Bᵢ`, hits a supporting face:
-- the gear's point is `p + rotate(M, gᵢ)` in s-units, rounded to mm (row F7-2); the ray's direction is the body's −Z in
-  ppm (row F7-4), its end `start − round_half_away(Bᵢ · u ÷ 10⁶)` per component;
+- the gear's point is `p + rotate(M, gᵢ)` in s-units, rounded to mm in `i128` (row F7-2); the ray's direction is the
+  body's −Z in ppm (row F7-4), its end `start − round_half_away(Bᵢ · u ÷ 10⁶)` per component, also in `i128` mm;
 - **`Bᵢ = (maxᵢ − targetᵢ) + G_rest + E_ray`** mm, `E_ray` = 4 mm: the spring's extension beyond its target length
-  (Sourced lengths) plus an allowance that keeps both standing states inside the band on a level deck. A resting gear
-  (§4) stands at most `G_rest` + 1.4 mm above its surface (the search's error along the ray), a touched-down gear at
-  most F4's `C + Q + E_F4` < 3.9 mm (F4's floor), and this ray, its endpoints rounded to mm, reaches at least
-  `Bᵢ − √3` mm below the true gear point; `G_rest + 1.4 + √3 < G_rest + E_ray`. On the route `Bᵢ` is 319 to
-  1,069 mm (§2's extension bands plus 9 mm);
+  (Sourced lengths) plus an allowance that keeps a standing gear inside the band. A gear at a rest offset (§4's
+  deciding gear, or one the settle step below has placed) stands `Gᵢ` above its surface along the axis, measured with
+  at most 1.4 mm of error (the search's along the ray), and this ray, its endpoints rounded to mm, reaches at least
+  `Bᵢ − √3` mm below the true gear point; `1.4 + √3 < E_ray`. r4 also counted a gear "stopped by F4's floor" at under
+  3.9 mm; F4 claims no such bound (it commits the start of the first unsafe interval, WP-F4 §6), so r5 relies on the
+  settle step instead (review r4, finding 1). On the route `Bᵢ` is 319 to 1,069 mm (§2's extension bands plus 9 mm);
 - supporting: `contact::support` (§4) with the body's up, the same two-sided rule as the rest search and the gate;
 - the cast is §4's (`Deck` and `Hull`, current aperture collision, broad phase), against the environment of the ship's
   own frame only (§5.3);
-- **the early-out** (review r3, finding 6): the ray is formed and cast only when its box in `i128` s-units meets the
-  environment's box (§3.3); otherwise it hits nothing. A ray that meets the box has both endpoints within the box
-  (inside F8's ±2²⁵ mm extent) grown by its length (below 2²³ mm by §2's admission), so rounding them to
-  `contact::Point`'s `i32` mm cannot overflow, however far the ship stands from its frame's origin. §4's search rays
-  take the same early-out.
+- **the early-out on the rounded ray** (review r3, finding 6; review r4, finding 8): the endpoints are rounded first,
+  in `i128` mm, and the AABB of **those** endpoints is tested against the environment's box (§3.3); a ray whose AABB
+  misses it hits nothing. r4 tested the unrounded endpoints, and an exact endpoint 0.4 mm above a deck at the box's
+  face misses the box but rounds onto the deck. A ray that meets the box has both endpoints within the box (inside F8's
+  ±2²⁵ mm extent) grown by its length (below 2²³ mm by §2's admission), so narrowing them to `contact::Point`'s `i32` mm
+  cannot overflow, however far the ship stands from its frame's origin. §4's search rays take the same early-out.
 
-**Seated** (review r3, finding 3). Gear `i` is **seated** when its contact ray's first hit is supporting and lies at
-most the allowance **`S = G_rest + E_ray`** = 9 mm from the ray's start (the hit distance, row F7-3). It is read off
-the one cast (a separately rounded 9 mm ray would point elsewhere by up to √3/2 mm over its length), so a seated gear
-is in contact. The band's derivation above puts both standing states inside `S`: a resting gear (§4's deciding gear, at
-most `G_rest` + 1.4 mm above its surface) and a gear F4's contact has stopped (< 3.9 mm). A ship **stands** when at
-least `min(n, 3)` of its gears are in contact **and** at least one is seated.
+**Seated** (review r3, finding 3; review r4, finding 1). Gear `i` is **seated** when its contact ray's first hit is
+supporting and lies at most **`Gᵢ + E_ray`** from the ray's start: `1,000 tᵢ ≤ Gᵢ + 4,000` µm, `tᵢ` the hit distance
+(row F7-3) and `Gᵢ` the gear's rest offset for the hit face against the body's axis (F7-11 with the body's `m₃`): 9 mm
+on a level deck, `G_rest ÷ cos θ + 4` mm on a slope (r4's fixed 9 mm left a gear resting on a steep face unseated). It
+is read off the one cast, so a seated gear is in contact. A ship **stands** when at least `min(n, 3)` of its gears are
+in contact **and** at least one is seated.
+
+**The settle step** (review r4, finding 1). F4's contact commits the **start** of the first unsafe interval and claims
+no upper bound on the stopping distance (`hull.rs`; WP-F4 §6, "No slack bound is claimed"): on a level deck a gear
+15 mm up proposing a 20 mm descent can block at sample zero, its vertical velocity zeroed, every gear within its band
+and none seated, and a model that proposes the same displacement from rest repeats that tick for ever. So at stage 6
+step 5, a Flying ship with `v · (M e_z) ≤ 0`, at least `min(n, 3)` gears in contact and none seated is settled:
+1. **the drop** `δ = minᵢ (1,000 tᵢ − Gᵢ)` µm over its supported gears in contact: the first gear to reach its own rest
+   offset along the axis. It is positive (no gear is seated, so each `1,000 tᵢ > Gᵢ + 4,000`) and at most
+   `1,000 · maxᵢ Bᵢ` (below 2³¹ µm under §2's admission), and each `Gᵢ` is bounded as in §4 (a `Gᵢ` above 2⁴⁰ µm
+   excludes that gear);
+2. **the settle pose**: the current orientation, the pivot moved by `rotate(M, (0, 0, −3,600 δ))` s-units: §4's rest
+   formula applied at the ship's own pose (on a pad, with the pad's orientation and the pivot over its origin, it is
+   `rest(…)`);
+3. **the collision check**: the drop runs through F4's contact procedure (§5.1, over the ship's contact set, §5.3,
+   formed with `Δ` the drop), as a pure translation at zero rate. If F4 commits the **whole** drop, with no block and no
+   hold, the ship snaps to the settle pose; otherwise nothing changes in this step (Declared, §20);
+4. §6.2 is evaluated at the resulting pose, and T8 follows when the ship stands; the deciding gear is then seated (it
+   stands at its rest offset, measured within `E_ray`).
+The settle is not evented; it is part of T8's tick (the publication shows the pose). Velocity is left to T8, which
+zeroes it. Ships that are not settled (count not met, climbing, already seated) are untouched.
+
+**`landing::gear_query`: Part A's touchdown query contract** (review r4, finding 13). One public pure function,
+`gear_query(content, apertures, frame, pose) → GearReport`, gives per gear its rounded ray endpoints (`i128` mm), its
+first hit (object, triangle, `tᵢ`) or none, `supported`, `Gᵢ`, `in_contact` and `seated`; and the mask and `stands`.
+T8–T10, the settle step, spawn check 4, restore's L2 and the support transfer (§10.2) call it, and Part B's gate
+comparison and route witness are to compare **this** report (at the flown pose, with the `Bᵢ` endpoints), so the
+decision Unreal is compared with is the one touchdown makes. **The touchdown speed**, which Part B reports, is defined
+here: the speed in the last Flying publication before the touchdown tick (tick `k_t − 1`); T8 zeroes the published
+velocity, and stage 5 may already have removed its normal part.
 
 **Landed rule: the client's count, once settled.** A ship **touches down** when it stands. The count, at least
 **min(n, 3)** gears in contact, is the client's (Sourced, `sub_142bd6b30`, `sub_14568a620`; the 3 is a client
-constant). The seated gear is F7's (Declared): in the client the physics engine's springs carry a ship whose gear is
-within reach down onto its target lengths; F7 has no force law, and r3, which froze a ship at the first tick its count
-was met, could leave a slow descent Landed up to the band's length (319 mm for the Golem's front gear, 326 mm for its
-rear) above the rest pose for ever. Now such a ship keeps flying, under its model, gravity and contact, until a gear
-reaches its floor, and lands within `S` of the rest pose's height there. A ship with `n = 0`, or with its gear not
-deployed, never lands; it can rest on its hull box under F4's contact, flying.
+constant). The seated gear and the settle step are F7's (Declared): in the client the physics engine's springs carry
+a ship whose gear is within reach down onto its target lengths; F7 has no force law. r3 froze a ship at the first tick
+its count was met (up to 319–326 mm above the rest pose for the Golem); r4 waited for F4's contact to seat a gear,
+which F4 does not promise; r5 settles the ship onto its rest offset when the drop is clear. A ship with `n = 0`, or
+with its gear not deployed, never lands; it can rest on its hull box under F4's contact, flying.
 
 **Measured along the body's −Z: Declared.** The springs' own axes are carried (§2) and printed; the band is applied
 along the body's −Z, the direction a level ship's gear compresses in. Trigger: a ship whose spring axes lean more than a
@@ -702,7 +807,7 @@ can never produce `UC_LIFTED`/`UC_LANDED` pairs.
 | T5 | Destroy | 1 | an applied `UC_DESTROY` of a ship | the row goes with the incarnation; a pad it occupies is vacated at stage 6 step 4 | the command's; `UC_PAD_VACATED` at stage 6 |
 | T6 | Lift-off | 3L (after F6's 3q) | Landed, and its effective latched demand lifts | Flying; `pad`, `cleared`, `contacts` 0; `since ← k`; then stages 3–5 as any Flying ship, from zero velocity, with its stage-2 sample | `UC_LIFTED` (`subject` the pad it stood on, `request_id` 0; §9) |
 | T7 | Stand | 3–5 | Landed after 3L | nothing: stages 3–5 skipped, velocity and rate 0, the model not stepped (stages 2 and 3q ran) | none (F6's 3q events are its own) |
-| T8 | Touchdown | 6, step 5 | Flying, Ordinary, its frame binds an environment, gear deployed, `n ≥ 1`, `v · (M e_z) ≤ 0` (exact, from the homogeneous numerators of `M`'s third column, `i128`), and it **stands** (§6.2: at least `min(n, 3)` gears in contact and one seated), whatever its gravity walk (step 5 is local, §10.3) | Landed; `since ← k`; `contacts` ← the mask; velocity and rate 0 (**Declared**: the gear absorbs all motion); the latch cleared; `pad` ← the first usable pad (by ordinal) of the ship's frame whose volume contains its pivot (§3.2), else 0; `cleared` ← `pad ≠ 0` and the pad's holder is non-zero and equals the ship's pilot holder (§7); then the occupancy claim (§7.4) | `UC_LANDED` (its fields, `subject` = the pad, in §9's table) |
+| T8 | Touchdown | 6, step 5 | Flying, Ordinary, its frame binds an environment, gear deployed, `n ≥ 1`, `v · (M e_z) ≤ 0` (exact, from the homogeneous numerators of `M`'s third column, `i128`), and, after the settle step, it **stands** (§6.2: at least `min(n, 3)` gears in contact and one seated), whatever its gravity walk (step 5 is local, §10.3) | Landed; `since ← k`; `contacts` ← the mask; velocity and rate 0 (**Declared**: the gear absorbs all motion); the latch cleared; `pad` ← the first usable pad (by ordinal) of the ship's frame whose volume contains its pivot (§3.2), else 0; `cleared` ← `pad ≠ 0` and the pad's holder is non-zero and equals the ship's pilot holder (§7); then the occupancy claim (§7.4) | `UC_LANDED` (its fields, `subject` = the pad, in §9's table) |
 | T9 | Contacts change | 6, step 5 | Landed, still stands | `contacts` ← the recomputed mask (a gear over an opened door drops out, a closed one adds it) | none (the publication shows `contacts`) |
 | T10 | Support lost | 6, step 5 | Landed, no longer stands: fewer than `min(n, 3)` gears in contact, or none seated (a door opened under it, §8) | Flying; `pad`, `cleared`, `contacts` 0; `since ← k`; velocity and rate stay 0; it steps from the next tick | `UC_SUPPORT_LOST` (`subject` the pad it stood on; §9) |
 
@@ -710,9 +815,10 @@ can never produce `UC_LIFTED`/`UC_LANDED` pairs.
   `UC_LANDED`): a scripted thrust that does not raise it, or an upward demand too weak against gravity. Its latch is then
   consumed, so it lifts again only on a newer demand (Declared, §20).
 - A climbing ship never lands (`v · (M e_z) > 0`), so a lift-off is not undone by its own gear still being within reach.
-- A slow descent with every gear within its band but none seated stays Flying and keeps descending (or hovering, if
-  its pilot holds it); it lands at the first tick a gear seats. A Landed ship whose only seated gear loses its face
-  (T10) flies again and settles until a gear seats.
+- A descent with every gear within its band but none seated is settled at stage 6 step 5 (§6.2): if the drop to the
+  rest offset is clear it snaps there and lands in that tick; if not it stays Flying (a hover holds it there, a
+  descent retries the next tick). A Landed ship whose only seated gear loses its face (T10) flies again and is settled
+  the same way.
 - `UC_PAD_SPAWN` creates; it never replaces a ship (a requested id that is live is `DENIED`, §7.3).
 - Every state a tick leaves satisfies §9's restore invariants; §17 PR 2 checkpoints and restores after each of T1–T10.
 
@@ -724,7 +830,7 @@ state should evolve on the ground (a later model's spool-down, D21).
 **No speed limit on touchdown: Sourced** (the client found none). The route witness reports the touchdown speed beside
 the client's `g_collision.vehicle.safeLandingSpeed` default of 18 m/s (`sub_142ec35a0`), as information only.
 
-## 7. The Pad grant, spawn and occupancy (PR 2)
+## 7. The Pad grant, spawn and occupancy (Part A, PR 2)
 
 ### 7.1 Trusted pad transitions: `UC_PAD_LEASE` (26)
 
@@ -748,6 +854,14 @@ then sees the host's `UC_PAD_LEASE` apply, both through the one generated header
   lanes, §3.1, but the key states it); system commands stay outside the callers' `UC_QUEUE_CAPACITY`, at most
   `limits::LIVE` pilot and `PADS_MAX` (65,536, §15) pad commands per tick. Like `UC_PILOT`'s, each executed `UC_PAD_LEASE`
   emits one ordinary command event (`actor` 0, `request_id` 0) and no receipt: §9 counts them (review r1, finding 5).
+- **Which registrar snapshot authorizes a tick, and where its transitions run** (review r4, finding 2). `submit_pilot`
+  appends after every command admitted so far, so a spawn queued earlier for tick `K + 1` would run before the release,
+  expiry or re-acquisition the registrar reported at the end of tick `K`, and pass against the old row. For pads: **the
+  registrar state read after step `K` (advanced to `origin + K`) authorizes tick `K + 1`**, and its `UC_PAD_LEASE`
+  transitions run **first** in tick `K + 1`'s stage 1, in pad ordinal order, before every caller command due that tick,
+  whenever those were admitted. `Host::submit_pad` places each at the head of the commands due at `K + 1` (after any
+  pad transition already there); the log records that execution order, so a replay reproduces it. `UC_PILOT` keeps
+  F4's ordering, unchanged. A spawn due at `K + 1` thus sees every lease change the registrar knew at the end of `K`.
 - The lease's TTL and renewal are N5's adopted rows (600 ticks; the holder renews at 300 left). An expiry is a
   transition like a release (holder 0, the epoch advanced).
 
@@ -782,8 +896,11 @@ A create whose pose the rules compute.
   must equal `(actor, pad_epoch)`.
 - **Execution** (stage 1, log order), after F1's create preconditions as F1 states them (a requested id that is live
   is `DENIED`, result 0; one that is tombstoned is re-created at its generation plus one, WP-F1 §1; r3 wrongly denied
-  it), with F7's one addition: a requested id equal to a content resource id is `DENIED`, result 0. The first failing
-  check is the receipt's code, `DENIED` with `result = (27 << 32) | code`, the state unchanged:
+  it), and every precondition `UC_CREATE` of a ship has at that point, **including F8's ship-create capacity
+  reservations** (WP-F8 §2.4: a ship whose apertures or lifts would exceed the reserved totals is `DENIED`) when F8's
+  PR 2 has merged first (review r4, finding 16); with F7's additions: a requested id equal to a content resource id is
+  `DENIED`, result 0, and the trap predicate of §3.3 (`DENIED`, result 0). The first failing F7 check is the receipt's
+  code, `DENIED` with `result = (27 << 32) | code`, the state unchanged:
 
 | Code | Name | When |
 |---|---|---|
@@ -808,7 +925,7 @@ A create whose pose the rules compute.
   code leaves the state unchanged. So every applied spawn satisfies L2 and O1 by construction, and §17 checkpoints and
   restores one at each boundary that passes (the pivot exactly at `d_z`, exactly on the plane).
 - **The checkpoint validator** accepts tag 27 with codes 1–12 on a `DENIED` receipt, beside F6's tag 21 (an amendment of
-  the receipt contract, WP-F1 and WP-F6 §13).
+  the receipt contract, WP-F1 and WP-F6 §13), **pinned by lane and generation** (review r4, finding 15; §9's restore).
 - **The game** (F9) places a scenario's pad placements with it, under the pad's grant, and its ship identity under the
   requested id (§21).
 
@@ -836,7 +953,7 @@ stays the occupant while it climbs through the volume, as does a ship that lost 
 - **No ship-against-ship contact** (Declared): F4 left it to F7, and D22 gives it to AVBD (Phase 2). F7 refuses a spawn
   onto an occupied pad or into another ship's box (§4 check 5) and does nothing else between ships.
 
-## 8. Hangar doors: content-frame apertures (PR 2)
+## 8. Hangar doors: content-frame apertures (Part A, PR 2)
 
 The Lorville XL hangar's roof is closed in its pack (§1), and the vertical approach needs it open; the large hangar's
 front door likewise. F7 makes the apertures of content frames canonical state, opened and closed by order.
@@ -852,18 +969,20 @@ front door likewise. F7 makes the apertures of content frames canonical state, o
 | 1 | `UNKNOWN_APERTURE` | no frame aperture has that id |
 | 2 | `UNRESOLVED` | an object of the aperture has no open triangles |
 | 3 | `CARRIES_PAD` | a pad's `motion` names the aperture (an elevator: pads stay at their initial endpoint, §3.2) |
-| 4 | `DOORWAY_OCCUPIED` | a close that would change the state, when the **doorway query** (below) finds a ship, or a walker's capsule (F8's occupancy test) in that frame |
+| 4 | `DOORWAY_OCCUPIED` | an order (open or close) that would change the state, when the **doorway query** (below) finds a ship against the **destination** collision, or a walker's capsule (F8's occupancy test) in that frame |
 
 - **Precedence** (review r3, finding 16): codes 1, 2 and 3 first, in that order (an order naming an unresolved or
   pad-carrying aperture is refused even when it would change nothing, since no order can act on it); then an order to
-  the state the aperture is already in is `APPLIED` and changes nothing (before code 4: a no-op close never consults
+  the state the aperture is already in is `APPLIED` and changes nothing (before code 4: a no-op order never consults
   the doorway); then code 4.
 - **The doorway query: stage-local, zero displacement** (review r3, finding 16). r3 referred to the contact set, which
   is defined from the displacement stages 3–4 propose and does not exist at stage 1. The query reads the state the
   commands before it in log order left (two orders in one tick see each other's effect): for every ship in the
   aperture's cluster, in id order, whose pivot carried into the aperture's environment (§5.3's carry, `E_carry`
   included) lies within `R + C + Q + 1 mm + ⌈E_carry⌉` of the environment's box (§5.2's reach box with `Δ` = 0), every
-  closed triangle of the aperture is evaluated against every box of its contact body at its current pose; the order is
+  triangle of the aperture's **destination** collision (its closed triangles for a close, its open triangles for an
+  open: review r4, finding 10, an initially closed door whose open panels swing into a parked hull) is evaluated
+  against every box of its contact body at its current pose; the order is
   refused when one pair's computed `ĝ ≤ C + Q` (or F4 holds the pair: no certain side).
 - **Instant: Declared.** The environment's door clips and timings are not in the pack (F8's `interior` section carries
   them for ships only), so an applied order switches the collision at once. Trigger: a ship or walker in a door's sweep
@@ -874,7 +993,7 @@ front door likewise. F7 makes the apertures of content frames canonical state, o
 - **Which aperture to open** is found from data, never by name: `landing::column_apertures` (§11.3) returns the
   apertures that block a path.
 
-## 9. ABI v3.5, encoding 6, checkpoint v8 (PR 2)
+## 9. ABI v3.5, encoding 6, checkpoint v8 (Part A, PR 2)
 
 **Capability** `UC_CAP_LANDING` = 524,288 (fixed, Deliverables) is a library capability: `uc_get_api` advertises it
 when the library implements the three commands, the four events, the event record's `subject` (below) and the three
@@ -921,7 +1040,8 @@ Every field of F7's four events:
 lifts and lands in one tick, and several pads changing at once are each told apart by `subject` and `seq`.
 
 A tick's events, in order:
-1. one command event per executed command, the host's system commands (`UC_PILOT`, `UC_PAD_LEASE`) included, in log order;
+1. one command event per executed command, the host's system commands (`UC_PILOT`, `UC_PAD_LEASE`) included, in log
+   order (the tick's `UC_PAD_LEASE` transitions first, §7.1);
 2. the stage-1 extra events in emission order: F6's quantum events and T3's `UC_LIFTED` (a command's `UC_LIFTED` before
    its own `QT_DEPARTED`);
 3. F6's stage-3q events; then stage 3L's `UC_LIFTED` (T6), per ship in id order;
@@ -985,18 +1105,30 @@ exactly the end-of-tick invariants that T1–T10 (§6.3) and §7.4's vacating an
   unsupported ship still inside the volume stays the occupant); every Landed ship with `pad` = p ≠ 0 finds p occupied; a
   sparse row equal to the initial row is refused (canonical encoding).
 - **Frame apertures**: only an aperture that `UC_ENV_DOOR` could have changed (resolved, carrying no pad) may differ.
+- **Resource ids and lanes** (review r4, finding 15), checked against the admitted resource table before the
+  checkpoint is installed: no live entity and no tombstone has a content resource id (the exclusion PR 2 enforces at
+  execution, §3.1, which a malformed checkpoint could otherwise undo). Receipts, by lane: a **pad** resource lane holds
+  only `UC_PAD_LEASE` receipts from an unbound session's caller (`APPLIED`, `STALE` or `DENIED`, result 0,
+  generation 0); a **frame-aperture** resource lane holds only `UC_ENV_DOOR` receipts (`APPLIED` with result 0, or
+  `DENIED` with result 0 or `(28 << 32) | c`, `1 ≤ c ≤ 4`; generation 0); tag 27 (`(27 << 32) | c`, `1 ≤ c ≤ 12`) only
+  on a `DENIED` receipt on lane 0 with generation 0 (a refused minted spawn) or on an entity lane that is not a
+  resource id, with a generation from 0 to `u32::MAX` (the one F1's refused create records for that id); tag 21
+  unchanged. F6's validator (`checkpoint.rs`, `terminal`) gains these cases, and checks the lane's kind, which it can
+  now that restore has the content's resource table.
+- **Guards**: no ship's pose satisfies §3.3's trap predicate.
 - **Tightness.** Each clause is met with equality by a reachable state, and §17 PR 2 restores one at each: a ship lifted
   inside its pad's volume (Flying occupant), one that lost support there, one Landed on an occupied pad (`pad` set, not
   the occupant), overlapping pad volumes with a spawn on the second, a Landed ship holding a horizontal latch.
 - The golden bytes (`canonical_encoding_golden_bytes`) and the malformed set are written from this text.
 
-## 10. Environment membership: entering and leaving environment frames (PR 3)
+## 10. Environment membership: entering and leaving environment frames (Part A, PR 2; moved from PR 3 in round 5)
 
 Contact no longer depends on membership: §5.3's contact set holds every environment a ship can reach. Membership decides
 the ship's **coordinates** (precision stays local to the environment it flies in), its **gravity** (a hangar's grid,
 F5) and **where it can land** (gear rays and pads are those of its own frame, §5.3, §6.2). F7 decides when a ship's
 frame becomes an environment frame, by its end state at stage 6, as F5 does for bodies. The clusters, the guards and
-the carry error (§3.3) land in PR 2 with the contact set; entry, exit and the support transfer land in PR 3.
+the carry error (§3.3) land in PR 2 with the contact set, and so, since round 5, do entry, exit and the support
+transfer (Part A: Part B consumes them).
 
 ### 10.1 Frames
 
@@ -1036,16 +1168,21 @@ contact body's reach (§5.1):
   s-units); it moves to `P(E)`.
 - **The support transfer** (review r2, finding 8). Overlapping sibling environments can hold a ship on the second's
   floor while its pivot stays inside the first's box, which it then never exits; r2 left it Flying there for ever. At
-  step 3, a Flying ship with `v · (M e_z) ≤ 0` that does not stand in its own frame (§6.2) tries each other environment
-  `E′` of its contact set in frame id order. **The tested pose is the committed pose** (review r3, finding 10; r3
-  carried the gear points one by one for the test while the reframe carries the pivot and composes the attitude, so at
-  a triangle edge or the band's last millimetre the two could disagree): for each `E′` the transfer forms the exact
-  candidate reframe once, F4's `carry` of the pivot and the orientation through the common ancestor (all static links
-  of one cluster), with its own rounding, and runs §6.2 on that candidate pose in `E′`. The first `E′` where the
-  candidate stands is committed by that same reframe, the candidate pose unchanged, in place of step 3's ordinary
+  step 3, a Flying ship with `v · (M e_z) ≤ 0` that has fewer than `min(n, 3)` gears in contact in its own frame (§6.2)
+  tries other environments. **Its candidates come from its end-pose gear rays** (review r4, finding 8: r4 searched the
+  stage-5 contact set, which a stationary ship whose sibling deck lies within its band but beyond `R + C + Q + 1 mm`
+  of its motion does not reach): every other environment `E′` of its cluster, in frame id order, whose box meets the
+  AABB of the ship's gear rays at its end pose (the rounded endpoints of §6.2, carried into `E′` with `E_carry`, in
+  `i128`). **The tested pose is the committed pose** (review r3, finding 10): for each `E′` the transfer forms the exact
+  candidate reframe once, F4's `carry` of the pivot, the orientation **and the velocity** through the common ancestor
+  (all static links of one cluster), with its own rounding, and evaluates on that candidate, in `E′`: `gear_query`
+  (§6.2) with at least `min(n, 3)` gears in contact, and the descent predicate `v′ · (M′ e_z) ≤ 0` **on the carried
+  velocity and attitude** (review r4, finding 8: rounding a tangential velocity through a rotated link can give it a
+  positive component along the new body up, which would make T8 decline a transfer step 3 predicted would land). The
+  first `E′` where both hold is committed by that same reframe, the candidate unchanged, in place of step 3's ordinary
   entry; a refused reframe (range, link, rate, depth, an exhausted epoch) commits nothing, and the next `E′` is not
-  tried. Step 5 then evaluates §6.2 on the committed pose, which is the candidate tested, so it finds the same mask and
-  touches the ship down there. A ship whose gears are in contact only across two environments together is in neither's
+  tried. Step 5 then evaluates the committed pose, which is the candidate tested: the same report, the same descent
+  predicate, so it settles (§6.2) and touches the ship down there. A ship whose gears are in contact only across two environments together is in neither's
   landed rule and stays Flying, resting on its gear (Declared, §20).
 - **A refused crossing** (range, link check, rate, depth, an exhausted epoch; §10.3) leaves the ship in its frame with
   every reachable environment still in its contact set, and is retried at the next tick's stage 6. Its consequences are
@@ -1086,11 +1223,11 @@ Then, over all pads in ordinal order:
 4. **vacating** (§7.4);
 
 Then, for each Flying Ordinary ship and each Landed ship, in persistent-id order:
-5. **F7 landing**: touchdown (T8) for a Flying ship; contacts change (T9) or support lost (T10) for a Landed one; then
+5. **F7 landing**: the settle step (§6.2) and touchdown (T8) for a Flying ship; contacts change (T9) or support lost (T10) for a Landed one; then
    the occupancy claim (§7.4).
 
 Vacating precedes landing so that a ship touching down on a pad its former occupant left in the same tick claims it.
-PR 2, which lands before membership, has steps 2, 4 and 5 in this order; PR 3 adds steps 1 and 3.
+PR 2 lands all five steps (round 5 moved membership out of PR 3).
 
 Each reframe is one ordinary reframe (F4's `carry`): the membership and own-frame epochs increment once; any denial
 (range, link check, rate, depth, an exhausted epoch) refuses that step, keeps every step already committed, and the
@@ -1102,7 +1239,7 @@ relocation).
 
 **The crossing is not evented** (as F5's): the publication shows the frame and the membership epoch.
 
-## 11. The approach: corridor and terrain clearance (PR 3)
+## 11. The approach: corridor and terrain clearance (Part B, PR 3: reserved design, open items in §23)
 
 The coarse elevation map is not a contact surface (owner decision, §8 of `docs/04-persistent-universe.md`; WP-F10 §7).
 The approach's clearance over it is a **planned and measured margin**, not a rule that moves ships: a corridor is
@@ -1267,7 +1404,7 @@ integers except the texel selection (F3's), the interpolation and the vertex tes
   dimensions, `H` from the hangar's geometry and the map, the pad from F3's placement chain. No constant enters but the
   declared rules (§19).
 
-## 12. The route: what is independent of the middle leg, and what each answer adds (PR 3)
+## 12. The route: what is independent of the middle leg, and what each answer adds (Part B, PR 3: reserved design)
 
 ### 12.1 Independent of the owner's answer
 
@@ -1408,7 +1545,7 @@ supporting faces must be clear. The record (`viewer/verification/WP-F7.md`) stat
 releases after, and `M_req`. **Restore mid-approach** runs in the unbound replay of §12.2 (on the radial, on the arc
 before and after the switch, in the column, in the touchdown window), every tick's hash equal to the bound run's.
 
-## 13. C2 clearance runs (PR 3)
+## 13. C2 clearance runs (Part B, PR 3: reserved design)
 
 **Scenario.** `phase1_clearance` (WP-F8 §8's split: today's `phase1_route` under a new id, the pilot C2 on the large
 hangar's pad, a second C2 on Lorville's, the Golem on the gate pad). If F8's PR 2 has not merged when F7's PR 3 starts,
@@ -1481,7 +1618,7 @@ The full report stays in `out/` (game-derived); `WP-F7.md` records its digest an
 **What it does not claim.** The margins are lower bounds (F4 §6: no slack bound), so a small positive margin may hide
 more room. The run measures; no rule depends on it.
 
-## 14. The contact gate's extension and route coverage (PR 3)
+## 14. The contact gate's extension and route coverage (Part B, PR 3: reserved design)
 
 The gate (`scripts/contact_gate.ps1`, `uc_conformance::gate`, WP-N6) keeps its tolerances and its comparison
 (**unchanged**, register row "Contact gate tolerances": 2 mm separation and boundary band, the normal rule).
@@ -1521,7 +1658,7 @@ The gate (`scripts/contact_gate.ps1`, `uc_conformance::gate`, WP-N6) keeps its t
   coverage, environment-only); `phase1_clearance -Vehicle CRUS_Starlifter_C2 -Environment 2` and `-Environment 1` (the
   C2's rest, approach and attached-pad witnesses in both hangars).
 
-## 15. Admission and bounds
+## 15. Admission and bounds (Part A)
 
 At session creation, besides §2 and §3:
 - pads per bundle at most `PADS_MAX` = 65,536 (also §9's event bound); frame apertures per bundle at most 2²⁰ (the
@@ -1532,11 +1669,14 @@ At session creation, besides §2 and §3:
   environment box within ±2⁶² mm in every frame of its cluster (§3.3; Phase 1 restrictions, each met by the prepared
   data with a wide margin);
 - a landing area's pad usable (F3's landing areas name pads; an unusable one refuses the bundle, since a route names
-  it to be landed on).
-Each is a PR 1 admission change, classified in §17 PR 1. The corridor's own bounds (§11.3) refuse a plan, not a
-session.
+  it to be landed on);
+- no F6 destination's arrival point, with the bundle's largest reach, satisfies §3.3's trap predicate in its arrival
+  frame (PR 2, with the predicate).
+Each cap's unit, reason, refusal and revisit trigger is a register row (§19 A, "Gear and length caps", "Pad and
+aperture caps"; review r4, finding 18). The others are PR 1 admission changes, classified in §17 PR 1. The corridor's
+own bounds (§11.3, Part B) refuse a plan, not a session.
 
-## 16. Determinism
+## 16. Determinism (Part A; the corridor and brain rows are Part B)
 
 Everything that enters state is an exact integer or F4's quantised arithmetic, or one of these `f64` paths, each under
 §3's contract (`libm`, no FMA, a fixed order) and quantised once:
@@ -1563,7 +1703,7 @@ the landing corpus; the route witness (`-LandingRoute`) and the clearance report
 | # | Operation | When | Rounding | Bound |
 |---|---|---|---|---|
 | F7-1 | a pad's basis (ppm) → quaternion: `f64`, Shepperd's method, then F4 row 8 | once per pad | F4 row 8 | usable bases only (§3.2) |
-| F7-2 | a point in s-units → mm for a ray's start; a ray's end `start − round(B · u ÷ 10⁶)` per component | stages 1, 6 | half away | only after the ray's `i128` s-unit box meets the environment's box (§6.2's early-out): then within ±(2²⁵ + 2²³) mm, inside `i32` |
+| F7-2 | a point in s-units → mm for a ray's start; a ray's end `start − round(B · u ÷ 10⁶)` per component | stages 1, 6 | half away, in `i128` mm | narrowed to `i32` only after the AABB of the rounded endpoints meets the environment's box (§6.2's early-out): then within ±(2²⁵ + 2²³) mm |
 | F7-3 | a ray's hit distance `round(t × |travel|)` | stages 1, 6 | `libm::round` (existing) | ≤ the ray's length |
 | F7-4 | an up axis in ppm from a quaternion's matrix: `round(10⁶ × numerator ÷ q·q)` | stages 1, 6 | half away | ≤ 10⁶ |
 | F7-5 | a point carried into a pad's or an environment's frame | stages 1, 6 | F4 row 9 | F3's link bounds |
@@ -1579,10 +1719,12 @@ the landing corpus; the route witness (`-LandingRoute`) and the clearance report
 
 ## 17. Tests and exit checks
 
-### PR 1
+### PR 1 (Part A)
 
-- **`uc-pack`:** the `landing` codec round trip; golden bytes for §2's wire layout (a two-gear synthetic system with
-  one springless gear, and the empty system; finding r3-12); refusals (non-finite bits, lengths out of order, a gear
+- **`uc-pack`:** the `landing` codec round trip; golden bytes for §2's wire layout (the synthetic system with
+  `allowReverseDockingRequest` true, a command module present, two sprung gears and a springless gear of mass 12.5, and
+  the empty system; findings r3-12, r4-6); the inventory's leaf table against the 137 exported records' union of
+  leaves (archive); refusals (non-finite bits, lengths out of order, a gear
   count beyond 32, trailing bytes); a pack without `landing` refused under the new requirement (`uc-rules`
   `tests/landing.rs`, `ucsim` `tests/pack.rs`).
 - **Writer** (finding r3-12): a synthetic record with a reversed min and max, a target ≤ 0 and a target above the max:
@@ -1621,7 +1763,7 @@ the landing corpus; the route witness (`-LandingRoute`) and the clearance report
   only classified changes (`CHANGED_BY_F7_PR1`, content only); no receipt, event, encoding or `RULES_VERSION` changes.
   Minting and requested ids are untouched (PR 2).
 
-### PR 2
+### PR 2 (Part A)
 
 - **Rest** (`uc-rules` `tests/rest.rs`): synthetic exact cases (a flat deck: the deciding gear `G_rest` above; a step
   under one gear: the highest requirement decides and the others hang; a recess of 50 mm under one gear within the
@@ -1678,9 +1820,20 @@ the landing corpus; the route witness (`-LandingRoute`) and the clearance report
   finding 5); the guards' tests at opposite admitted extremes (a ship near +2⁸⁵ s-units against a body near −2⁸⁵, the
   per-axis early-out deciding without squaring) and just inside the radius (the squares deciding; finding 6); a carry
   refused by F4's range check leaving the environment out of the contact set (finding 6).
-- **The far rule:** F4's and F5's corpus byte-equal; the exterior's selection against a full scan on random poses (the
-  same outcome on every pose where no excluded triangle's computed separation is below `C + Q`, and the full scan's
-  outcome otherwise reported).
+- **The frozen baselines, by projection** (review r4, finding 16; WP-F6 §12's method). Encoding 6 adds 24 bytes per
+  ship and a fifth part, so byte equality with F4's, F5's and F6's frozen witnesses is stated through a **test-only
+  encoding-5 projection** (`uc_rules::encoding::project_v5` — `project_v4` in the F7-first column —
+  `#[cfg(any(test, feature = "rebaseline"))]`): it decodes an encoding-6 registry, **asserts** every ship's landing
+  row is the created one (Flying, every field zero, `since` its creation tick) and the content part empty (every pad
+  and frame aperture at its initial row), and writes the previous encoding without them; F5's rebaseline gate then
+  projects, normalises the tags and hashes against the same frozen files. Intentional behaviour changes are classified
+  by name: `NEW_IN_F7` (the landing corpus cases) and `CHANGED_BY_F7` (each frozen case whose projected hash changes,
+  with its reason: the gear contact body, the settle step, the far rule, the guards). Expected: F4's contact cases
+  whose vehicle has deployed gear (they now stop on their gear, §5.1, and may touch down); every other change is a
+  finding, reviewed before the PR merges.
+- **The far rule:** F4's and F5's corpus equal under the projection but for the classified changes; the exterior's selection against a full scan on
+  random poses (the same outcome on every pose where no excluded triangle's computed separation is below `C + Q`, and
+  the full scan's outcome otherwise reported).
 - **Landed state** (`tests/landing_state.rs`, scripted motion by `UC_THRUST` so the cases are model-independent, and
   again under both flight models), one case per row of §6.3 (findings 2 and 9): T1 and T2's fields; T3 for `UC_THRUST`,
   `UC_REFRAME` and an Engage (`UC_LIFTED` after the command event, before `QT_DEPARTED`); T4 for an applied horizontal
@@ -1748,14 +1901,40 @@ the landing corpus; the route witness (`-LandingRoute`) and the clearance report
   whose pad has no occupant, an occupant outside the volume or in another frame, a Landed ship with a live upward latch,
   a sparse row equal to the initial one, a changed elevator aperture, v7 magic). An occupant that is Flying inside the
   volume **restores** (r1's validator refused it).
+- **Review r4's cases (Part A)**, each with checkpoint and restore around the decisive tick:
+  - *settle* (finding 1): a level deck, every gear in band, a gear 15 mm up and a model proposing the same 20 mm
+    descent from rest each tick, F4 blocking at sample zero: the settle step drops it onto the rest offset and T8 lands
+    it in that tick, the pose equal to `rest(…)` when on a pad's axis; restored on the tick before seating and on it;
+    a settle whose drop meets a lip (no snap, the ship Flying), and one over a steep face whose `Gᵢ` makes the seat
+    `G_rest ÷ cos θ + 4` mm;
+  - *lease order* (finding 2): with a spawn already queued for tick `K + 1`, the registrar's release, expiry and
+    same-actor re-acquisition reported at the end of `K`: the `UC_PAD_LEASE` runs first in `K + 1` and the spawn is
+    `NOT_HELD`; with no change, the spawn applies; the log's order replayed equal;
+  - *trap predicate* (finding 3): a create in the system frame at Hurston's centre, one in the star frame inside
+    `ρ_B`, a reframe of a ship into the city frame beyond `σ_B` (synthetic), and a create in Hurston's parent whose walk
+    is `OutOfRange`: each `DENIED`, the state unchanged; a create in the star frame just outside the guard admitted,
+    flying in and stopped at the guard's boundary, then leaving from rest; restore refusing a trapped ship;
+  - *half-turn attitude* (finding 7): a ship at `Quat::from_raw([39, 9, 3, 224])` with an offset gear carried through a
+    coordinate-Z half turn, the attitude part bounding the gear's error (an independent computation);
+  - *rays and transfer* (finding 8): a ray whose exact endpoint lies 0.4 mm above a deck at the box's face, rounding onto
+    it (found, as the full scan finds it); a stationary ship whose sibling deck lies within its 10 mm band but beyond
+    its motion's reach box (transferred, settled, landed); a tangential velocity carried through a rotated link whose
+    rounding gives it a positive up component (no transfer, the ship Flying), both frame id orders;
+  - *`z*` bound* (finding 9): a positive grazing denominator `n′ · m₃ = 1` (`RANGE`, no overflow) and the largest `z*`
+    below 2⁴⁰ µm (checks 2 and 3 decided);
+  - *occupancy* (finding 10): an initially closed door whose open panels enter a parked hull (open refused
+    `DOORWAY_OCCUPIED`; a no-op order still `APPLIED`); a ship hovering at a spawn pose in the approach parent and in an
+    overlapping sibling (`SHIP_IN_WAY`);
+  - *`gear_query`* (finding 13): the report's fields against an independent computation on a stepped deck where every
+    long rest-search ray hits but fewer than `min(n, 3)` gears are in band (not standing), and where none is seated;
+  - *restore* (finding 15): checkpoints with a live entity and with a tombstone on a content resource id (refused); a
+    tag-27 receipt on lane 0 with generation 0 (accepted) and with generation 1 (refused); a tag-28 receipt on a frame
+    aperture lane (accepted) and on a pad lane or an entity lane (refused);
+  - *F8's capacity* (finding 16, when F8's PR 2 merged first): a spawn that would exceed F8's reserved aperture total
+    `DENIED` as `UC_CREATE` is.
 - **Corpus** (model-independent fixtures on a synthetic world with a station, a hangar and pads, `uc-pack` fixtures):
   `pad-grant`, `pad-spawn`, `touchdown`, `liftoff`, `env-door`, `support-lost`; flight-dependent `landing-flight` per
   model. `NEW_IN_F7` classified; `check_determinism.ps1` equal on both targets.
-- **F8's tests switched** (§4) and re-run.
-- **Cost** (§18).
-
-### PR 3 (F0's exit check)
-
 - **Membership** (`tests/membership.rs`): entry at the box plus `R` from above and from the side at several speeds,
   exactly at the threshold and one s-unit outside; never a contact missed (a maximum-speed descent into the hangar,
   the contact set holding it before membership does); exit beyond `R + h`; a ship created inside the reach; refusal
@@ -1768,6 +1947,11 @@ the landing corpus; the route witness (`-LandingRoute`) and the clearance report
   to the tested candidate and step 5's mask equal to the transfer's; a ship straddling both floors staying Flying; the city-frame candidate; F5's crossings and F7's
   in one tick in §10.3's order; a Landed ship taking no membership step; **the route's crossing heights** of §10.2's
   table on the prepared packs (archive, at prep).
+- **F8's tests switched** (§4) and re-run.
+- **Cost** (§18).
+
+### PR 3 (Part B, F0's exit check; a reserved design, re-reviewed with §23)
+
 - **Corridor** (`tests/corridor.rs`): a synthetic body and map against an independent oracle (exact margins; the
   pieces' windows; chords' sag); the gate's two terms; `NOT_VTOL` with a ship that cannot hover; `POLE`, `ANTIPODAL`,
   `PAD_LEANS`, `MARGIN`, `GATE` (forced), `SAG` (forced), `COLUMN_BLOCKED`, `COLUMN_REST`; **review r1's cases** (findings 10 and 11): a low start
@@ -1786,7 +1970,9 @@ the landing corpus; the route witness (`-LandingRoute`) and the clearance report
   from the planned-pose capability query with a synthetic model that cannot hover (finding 8); the route's corridor
   (archive, at prep): `M_req`, `H`, `h₀`, `s_chord`, `h_c`, its margin, the column's unverified length, and the
   **unit check** (finding 16): the Lorville pad's distance from Hurston's centre equals the reference radius plus its
-  altitude, 1,000,886.575 m = 1,000,000 m + 886.575 m, to the micrometre of the pack's values.
+  altitude to the millimetre (1,000,886.575 m = 1,000,000 m + 886.575 m), and the integer F5-2 radius pinned exactly:
+  **1,000,886,574,600 µm** (review r4, finding 17: r4 asked for the micrometre against the millimetre value, 400 µm
+  off; the test pins the integer the rules compute, which the review read as this value).
 - **Brain** (`uc_conformance::approach` tests; finding 12): a synthetic corridor of several arc chords and radials flown
   under the reference model; the segment index advancing exactly at each end plane (never on the first tick of a
   segment); maximum mode on the arc and precision elsewhere, the switch at the braking condition; a checkpoint and
@@ -1840,16 +2026,21 @@ and investigated before PR 3 (as F4 did).
 
 ## 19. Register rows (`docs/04-persistent-universe.md` §4)
 
+### 19 A — Part A rows (PRs 1–2)
+
 | Row | Value | Provenance |
 |---|---|---|
-| `landing` section | kind 9 (by the first-merge rule) schema 1, §2's wire layout: `VehicleLandingGearSystem` in full, U = the three spring lengths (mm, after the client's sanitation), C = the rest as raw bits, springless gears carried by name; joined one-to-one to the support points, both derived from one sanitised spring (the vehicle section's points move to the sanitised target); required of every ship `(landing, 1)` | layout and sanitation **Sourced** (`sub_14560ee00`, `sub_145667ff0`); the section **Declared** (amends WP-F0, WP-F2, WP-F10) |
-| Landed rule | the ship **stands**: at least `min(n, 3)` gears in contact, and at least one seated | the count **Sourced** (`sub_142bd6b30`, `sub_14568a620`, `sub_142bc59b0`; 3 a client constant); the seated gear **Declared** (no force law; review r3, finding 3) |
-| Gear contact band | `Bᵢ = (maxᵢ − targetᵢ) + G_rest + E_ray`, `E_ray` = 4 mm, along the body's −Z; seated within `S = G_rest + E_ray` = 9 mm; a supporting face by `contact::support`; a ray cast only when its box meets the environment's | lengths **Sourced**; the allowance, its derivation (§6.2), the seat and the axis **Declared** |
+| `landing` section | kind 9 (by the first-merge rule) schema 1, §2's wire layout: `VehicleLandingGearSystem` in full, U = the three spring lengths (mm, after the client's sanitation), C = the rest as raw bits, springless gears carried by name; joined one-to-one to the support points, both derived from one sanitised spring (the vehicle section's points move to the sanitised target); required of every ship `(landing, 1)` | the client's sanitation of the spring lengths **Sourced** (`sub_14560ee00`, `sub_145667ff0`); the kind-9 wire layout, its leaf classes and native types, and the section **Declared** by F7 (amends WP-F0, WP-F2, WP-F10; review r4, finding 6) |
+| Landed rule | the ship **stands**: at least `min(n, 3)` gears in contact, and at least one seated; `landing::gear_query` the one report every consumer uses | the count **Sourced** (`sub_142bd6b30`, `sub_14568a620`, `sub_142bc59b0`; 3 a client constant); the seated gear **Declared** (no force law; review r3, finding 3; review r4, finding 13) |
+| Settle step | stage 6 step 5: a Flying, non-climbing ship with the count met and none seated drops by `δ = minᵢ (1,000 tᵢ − Gᵢ)` µm along its axis to its rest offset when F4's contact procedure commits the whole drop; else unchanged | **Declared** (F4 claims no stopping bound; review r4, finding 1) |
+| Gear contact band | `Bᵢ = (maxᵢ − targetᵢ) + G_rest + E_ray`, `E_ray` = 4 mm, along the body's −Z; seated when the first supporting hit lies within `Gᵢ + E_ray` (9 mm level); a supporting face by `contact::support`; a ray cast only when the AABB of its **rounded** endpoints (`i128` mm) meets the environment's box | lengths **Sourced**; the allowance, its derivation (§6.2), the seat and the axis **Declared** (review r4, findings 1, 8) |
+| Gear and length caps | at most 32 sprung gears per ship (the `u32` contact mask); each sanitised length `0 ≤ min ≤ target ≤ max ≤ 2²⁰` mm (1,048.6 m), so a band and a ray stay below 2²¹ mm and a ray's endpoints inside `i32` after the early-out; a ship beyond either is refused at creation (`UC_INCOMPATIBLE`); revisit for a ship with more gears (a wider mask in the landing row) or a spring beyond a kilometre (none in the 137 records) | **Declared** (review r4, finding 18) |
+| Pad and aperture caps | pad dimensions 1 to 2²⁵ mm (33.6 km, F8's section extent), else the pad is unusable; at most `PADS_MAX` = 65,536 pads and 2²⁰ frame apertures per bundle (the event bound and the content part's encoding), else the bundle is refused; revisit for a bundle near either count (the route has six pads; PR 1 prints its frame-aperture count) | **Declared** (review r4, finding 18) |
 | Support convention | two-sided faces: the hit triangle's exact normal oriented against the ray's travel (`n′`), supported when `n′ · up > 0`; ties to the first hit in `(object, triangle)` order; one function for the rest search, gear contact and the gate's rules side | **Declared** (the gate's and Unreal's existing flip, made exact; review r1, finding 4) |
 | Rest pose | `rest(content, vehicle, pad, facing, apertures)`, pure under an explicit aperture snapshot; the pad's orientation (facing 0/1), the pivot over the pad origin; search half-width `Wᵢ = (max − min) + Bᵢ`; each supported gear `Gᵢ = ⌈⌈√(25·10⁶·2⁶⁰ n′·n′)⌉ ÷ (n′·m₃)⌉` µm (`G_rest ÷ cos θ` against the lattice axis `m₃` the pose moves along, exact; `n′·m₃ ≤ 0` unsupported) above its surface's plane, `G_rest = ⌈Q + E_F4 + E_⊥⌉` = 5 mm, `z*` in µm; checks 1–5 (`UNSUPPORTED`, `RANGE`, `OUTSIDE_VOLUME`, `TOO_FEW_IN_CONTACT`, `OBSTRUCTED`); `spawn_check` against the live state (check 6, `SHIP_IN_WAY`) | **Declared** (replaces WP-F8's stand-in; review r2, findings 2, 11, 12; review r3, finding 11) |
 | Contact body | the hull box plus a zero-extent box per support while the gear is deployed; F4's procedure over every pair | **Declared** (amends WP-F4 §6) |
 | Contact set | every environment of the ship's cluster (below its nearest body or the root, no other body between) whose box meets the tick's reach box; pairs evaluated in each environment's coordinates, the response normal rotated back; gear rays and pads only in the ship's own frame | **Declared** (amends WP-F4 §6; review r1, finding 6; r2, finding 7) |
-| Carry error | at the body's points: `E_carry = Σ (3 · ⌈‖d‖₁ ÷ 2³¹⌉ + 1 + ⌈R_s ÷ 2²⁶⌉ + 1)` s-units per tick over a path's rotated links (position and attitude; only the identity and coordinate-axis half turns exact); added to the broad-phase growth; capped at 2²⁰ s-units (0.291 mm), the ship holding when an environment in its contact set exceeds it; the static charge `S(F, E′)` ≤ 2¹⁹ s-units at admission | **Declared** (F5's per-link bound, F4's quaternion and matrix rounding; review r2, finding 9; review r3, finding 9) |
+| Carry error | at the body's points: `E_carry = Σ (3 · ⌈‖d‖₁ ÷ 2³¹⌉ + 1 + ⌈R_s ÷ 2²⁶⌉ + 1)` s-units per tick over a path's rotated links (position and attitude; a coordinate-axis half turn pays the attitude part only, review r4, finding 7); added to the broad-phase growth; capped at 2²⁰ s-units (0.291 mm), the ship holding when an environment in its contact set exceeds it; the static charge `S(F, E′)` ≤ 2¹⁹ s-units at admission | **Declared** (F5's per-link bound, F4's quaternion and matrix rounding; review r2, finding 9; review r3, finding 9) |
 | Cluster coordinates | every environment box within ±2⁶² mm in every frame of its cluster; a refused carry leaves the environment out of the contact set | **Declared** (review r3, finding 6) |
 | Body guards | every body: inner `ρ_B` (the farthest environment corner below it + 1 m; a ship outside its frame holds when its reach box comes within `ρ_B + E_B`) and outer `σ_B` (the nearest environment not below it − 1 m; a ship in its frame or below holds when its reach box goes beyond `σ_B − E_B`); per-axis then squared tests, radii clamped below 2⁶³ s-units; both slacks at least `2 (2⁴³ s-units + R_max + C + Q + 1 mm + ⌈E_B⌉)`, so a held ship always resumes from rest | **Declared** (review r2, finding 3; review r3, findings 5, 6) |
 | Per-triangle far rule | a triangle is not evaluated in a tick when its AABB misses the reach box: the pivot's start in the environment's coordinates, in mm rounded outward, grown by `⌈‖Δ‖₁⌉ + R + C + Q + 1 + ⌈E_carry⌉` mm (`Δ` the proposed displacement; slides never lengthen it) | **Declared** (amends WP-F4 §6) |
@@ -1857,23 +2048,31 @@ and investigated before PR 3 (as F4 did).
 | Landed transitions | §6.3's T1–T10: touchdown only with `v · body Z ≤ 0` when the ship stands, velocity and rate zeroed, the latch consumed; lift-off only on a live upward demand (positive body-Z linear component) applied after the touchdown, or by an applied thrust, reframe or Engage (`UC_LIFTED` either way); while landed, stages 2 and 3q run, motion (stages 3–5) and membership are skipped; contacts recomputed every tick whatever the gravity walk (T9), support lost when it no longer stands (T10) | **Declared** (review r3, findings 3, 4, 16) |
 | Content resources | pads and frame apertures with BLAKE3-derived `u64` ids (zero and collisions refused, PR 1); lanes disjoint from entities and the mint cursor skipping them (PR 2) | **Declared** (amends WP-F1) |
 | Pad usability and volume | dimensions present, basis a rotation within `2 × 10⁶` ppm² on every entry of its Gram matrix (against `10¹²` on the diagonal, 0 off it) and `det > 0`; volume `|x| ≤ dₓ/2`, `|y| ≤ d_y/2`, `0 ≤ z ≤ d_z`, the pivot tested | shape **Sourced** (`sub_145ed7870`); the tolerance, the pivot and the omitted 0.01 m **Declared** |
-| Pad grant | `UC_PAD_LEASE` trusted transitions (as `UC_PILOT`, a system command with one command event; the registrar's resource kind `UC_PAD` = 3 unchanged); spawn only by the holder under its current epoch (`pad_epoch` in the payload, a fenced use); a tombstoned requested id re-created as F1's create does; a touchdown cleared when the holder is the pilot, never refused | **Declared** (provisional on owner question 3; review r3, findings 1, 2) |
+| Pad grant | `UC_PAD_LEASE` trusted transitions (as `UC_PILOT`, a system command with one command event; the registrar's resource kind `UC_PAD` = 3 unchanged); spawn only by the holder under its current epoch (`pad_epoch` in the payload, a fenced use); the registrar state read after tick `K` authorizes tick `K + 1`, its pad transitions running first in stage 1; a tombstoned requested id re-created as F1's create does, with every create precondition (F8's reservations included); a touchdown cleared when the holder is the pilot, never refused | **Declared** (provisional on owner question 3; review r3, findings 1, 2; review r4, findings 2, 16) |
+| Guard trap predicate | a create, spawn or reframe whose pose meets an inner guard from a frame F5 cannot enter the body from, or an outer guard from a frame strictly below the body (or an `OutOfRange` walk), is `DENIED`; F6 destinations checked at admission; restore refuses it | **Declared** (review r4, finding 3) |
 | Pad occupancy | the pad's state, independent of Landed: set by a spawn or claimed by a Landed ship whose pad is free (after vacating, in ship id order); ends when the occupant's incarnation is gone, leaves the frame or the volume; invariants O1, O2 | **Declared** (review r1, finding 1) |
-| Pad fit by geometry | the rest checks decide; docking classes recorded, not used | **Declared** (the client compares classes, `class_148ba50e0__vf246`) |
-| No ship-against-ship contact | spawn checks boxes and occupancy only | **Declared** (D22) |
-| Content-frame doors | `UC_ENV_DOOR`, instant, no grant; codes 1–3, then a no-op `APPLIED`, then code 4; no close onto a body found by the stage-local doorway query (zero displacement, current pose, in command order) | **Declared** (amends WP-F8 §6.2; provisional on owner question 4; review r3, finding 16) |
-| Environment membership | approach parent; entry when the pivot is within `R` of the box; several candidates: the one whose box holds the pivot, then the lowest frame id; exit beyond `R + 1 m`; the support transfer to a non-member environment where the exact candidate reframe stands, that pose committed unchanged; a refused crossing retried next tick; landed ships take no step | **Declared** (r2's `L = R + V + 2⁴²` withdrawn: 2⁴² s-units is 1,221.7 m, not 1.22 m; review r2, findings 7 and 8) |
-| Corridor | body-fixed; explicit inputs (`α_c`, `apertures₀`); tube `ρ = R + d_t`; the arc's chord count `⌈ω R_body ÷ Δ⌉` from directions alone (`ω = 0`: no arc); waypoints at most Δ (half the smallest texel dimension) apart on the ground; terrain per piece = the maximum over its window (the endpoints' rows and columns ± 1, a row more at a latitude extremum); `h₀`, then the sag bound `⌈(R_body + h₀ + Δ) Δ² ÷ (8 R_body²)⌉` charged on every non-radial piece, then `h_c`, once; the start climb exempt with its minimum reported; the column tube (radius `R + d_c`) exempt from the map, swept from `T + d_c` to the rest pose less its `Gᵢ` against the cluster's environments with every box grown by `⌈r_b α_c⌉` and by `d_c` horizontally, gear boxes on upward faces in the touchdown window `support`, anything else clear; the finite aperture search with its no-progress refusal and the rest pose under the accepted snapshot; the map-unverified interval computed; gate `H = max(H_box, H_map)`; VTOL asked of the model for the planned pose; the plan's digest | **Declared** (review r1, findings 10 and 11; r2, finding 5; r3, findings 8, 13, 14, 15) |
-| Required margin | `M_req` = the largest residual over N7's control sets (terrain schema 2) | value **data-derived**; the rule **Declared** |
-| Clearance semantics | per obstacle, per phase, per environment and per clearance-body box (gear geometry included): `clear` when every interval's swept lower bound `⌊(mⱼ + mⱼ₊₁ − sⱼ) ÷ 2⌋` is positive; `contact` only in F4's confirmed class (side certain, no axis skipped, every separation below `−Q`) on a box with extents; bisection to 1 mm, else `inconclusive`; every obstacle reported; the elevator sweep excluding only the elevator aperture's objects, a stationary support `support_fixed` | **Declared** (verification; review r1, finding 7; r2, finding 6; r3, finding 17) |
-| Approach brain and clearance-run parameters | tracking bounds `d_t` (default `R`) and `d_c` (default 1 m, asserted to touchdown), the orientation envelope `α_c` (default 1°), the braking curve's `a_b` (default 2 m/s²; its feasibility measured, not predicted), the attitude gain and clamp, the heading rule, the cross-track gain and cap, stops at turns above `2Δ ÷ R_body`, creep speed `c`, maximum mode at full forward on the arc until the curve is reached, precision mode after, end-plane advancement, frame conversion through the published links, hover height `d_z ÷ 2`, five candidate paths, straight elevator path, 25 m pieces at 100 mm | **comparison inputs** (verification only; review r3, findings 8, 18) |
-| Contact gate tolerances | unchanged; route-coverage queries and rules-only reports listed apart | adopted (N6b); the split **Declared** |
+| Pad fit by geometry | the rest checks decide; docking classes recorded, not used | **Declared** (the client compares classes, `class_148ba50e0__vf246`; its reading of the ship's class as `SItemDefinition.Size` stays **inferred**, not used) |
+| No ship-against-ship contact | spawn checks occupancy (the cross-frame reach-AABB query) only | **Declared** (D22; review r4, finding 10) |
+| Content-frame doors | `UC_ENV_DOOR`, instant, no grant; codes 1–3, then a no-op `APPLIED`, then code 4; no state change into a body found by the stage-local doorway query against the destination collision (closed triangles for a close, open for an open; zero displacement, current pose, in command order) | **Declared** (amends WP-F8 §6.2; provisional on owner question 4; review r3, finding 16; review r4, finding 10) |
+| Environment membership | approach parent; entry when the pivot is within `R` of the box; several candidates: the one whose box holds the pivot, then the lowest frame id; exit beyond `R + 1 m`; the support transfer to an environment whose box meets the end-pose gear rays, where the exact candidate reframe has the count met and descends on its carried velocity and attitude, that pose committed unchanged; a refused crossing retried next tick; landed ships take no step | **Declared** (r2's `L = R + V + 2⁴²` withdrawn: 2⁴² s-units is 1,221.7 m, not 1.22 m; review r2, findings 7 and 8; review r4, finding 8) |
 | ABI, encoding, checkpoint, events 72–75 | §9; numbers by the first-merge rule (Deliverables); `UcEvent` v4 (72 bytes, `subject`) written at and above `TIER_LANDING`, the read tier F7's PR 2 adds, v3 (64 bytes) below it, `event_stride ≥ 72` required at that tier | **Declared** (review r2, finding 4; review r3, finding 7) |
 | `UC_CAP_LANDING` | 524,288, fixed in every merge order (65,536 merged as `UC_CAP_FP_MODE`; 131,072 and 262,144 reserved by WP-F8); a library capability advertised by `uc_get_api`, no per-session negotiation | **Declared** (coordinator's decision on review r2, finding 1; review r3, finding 7) |
 | `UC_EVENTS_PER_TICK_MAX` | 459,136 = 3 × `UC_QUEUE_CAPACITY` + 5 × `limits::LIVE` + 2 × `PADS_MAX` | **Declared** (derived, §9; amends WP-F6 §8.1) |
 | Rounding | rows F7-1 to F7-14 | **Declared** |
 
+### 19 B — Part B rows (reserved with the design; re-registered after its re-review)
+
+| Row | Value | Provenance |
+|---|---|---|
+| Corridor | body-fixed; explicit inputs (`α_c`, `apertures₀`); tube `ρ = R + d_t`; the arc's chord count `⌈ω R_body ÷ Δ⌉` from directions alone (`ω = 0`: no arc); waypoints at most Δ (half the smallest texel dimension) apart on the ground; terrain per piece = the maximum over its window (the endpoints' rows and columns ± 1, a row more at a latitude extremum); `h₀`, then the sag bound `⌈(R_body + h₀ + Δ) Δ² ÷ (8 R_body²)⌉` charged on every non-radial piece, then `h_c`, once; the start climb exempt with its minimum reported; the column tube (radius `R + d_c`) exempt from the map, swept from `T + d_c` to the rest pose less its `Gᵢ` against the cluster's environments with every box grown by `⌈r_b α_c⌉` and by `d_c` horizontally, gear boxes on upward faces in the touchdown window `support`, anything else clear; the finite aperture search with its no-progress refusal and the rest pose under the accepted snapshot; the map-unverified interval computed; gate `H = max(H_box, H_map)`; VTOL asked of the model for the planned pose; the plan's digest | **Declared** (review r1, findings 10 and 11; r2, finding 5; r3, findings 8, 13, 14, 15) |
+| Required margin | `M_req` = the largest residual over N7's control sets (terrain schema 2) | value **data-derived**; the rule **Declared** |
+| Clearance semantics | per obstacle, per phase, per environment and per clearance-body box (gear geometry included): `clear` when every interval's swept lower bound `⌊(mⱼ + mⱼ₊₁ − sⱼ) ÷ 2⌋` is positive; `contact` only in F4's confirmed class (side certain, no axis skipped, every separation below `−Q`) on a box with extents; bisection to 1 mm, else `inconclusive`; every obstacle reported; the elevator sweep excluding only the elevator aperture's objects, a stationary support `support_fixed` | **Declared** (verification; review r1, finding 7; r2, finding 6; r3, finding 17) |
+| Approach brain and clearance-run parameters | tracking bounds `d_t` (default `R`) and `d_c` (default 1 m, asserted to touchdown), the orientation envelope `α_c` (default 1°), the braking curve's `a_b` (default 2 m/s²; its feasibility measured, not predicted), the attitude gain and clamp, the heading rule, the cross-track gain and cap, stops at turns above `2Δ ÷ R_body`, creep speed `c`, maximum mode at full forward on the arc until the curve is reached, precision mode after, end-plane advancement, frame conversion through the published links, hover height `d_z ÷ 2`, five candidate paths, straight elevator path, 25 m pieces at 100 mm | **comparison inputs** (verification only; review r3, findings 8, 18) |
+| Contact gate tolerances | unchanged; route-coverage queries and rules-only reports listed apart | adopted (N6b); the split **Declared** |
+
 ## 20. What stays Declared
+
+### 20 A — Part A items (PRs 1–2)
 
 | Item | § | Trigger | Consequence |
 |---|---|---|---|
@@ -1883,7 +2082,11 @@ and investigated before PR 3 (as F4 did).
 | Pivot over the pad origin | 4 | a ship whose landing helper is off its pivot | its placement differs from the client's by that offset |
 | `G_rest` 5 mm along the surface normal | 4 | any rest; a sloped deck | 4 mm higher than F8's stand-in on a level deck (inside the gate's 2 cm), `5 ÷ cos θ` mm on a slope |
 | Contact allowance `G_rest + E_ray` = 9 mm | 6.2 | a gear whose band is shorter than its rest height on a slope (short travel, steep deck) | that gear is not in contact; a spawn may be refused `TOO_FEW_IN_CONTACT`, a touchdown may not happen |
-| Settling by flight: a seated gear required | 6.2, 6.3 | a ship whose gears are within their bands above the deck (a slow descent, a hover over the pad) | it stays Flying, under its model, gravity and contact, until a gear seats within 9 mm of its surface; the client's springs would carry it down and count it landed earlier; a ship hovering on its extended gear is not landed |
+| A seated gear required, reached by the settle step | 6.2, 6.3 | a ship whose gears are within their bands above the deck (a slow descent, a hover over the pad, a stop F4 committed short) | the settle step drops it onto its rest offset when F4 commits the drop, and it lands in that tick; the client's springs would carry it down by a force law F7 does not have |
+| A settle F4 does not commit | 6.2 | a drop that meets real geometry (a lip, a step) or that F4's loose lower bound blocks | the ship stays Flying, resting on its gear in band; a descent retries every tick; it lands only once a clear drop exists (tested; none on the route's level decks) |
+| Placements that would trap a ship in a guard are refused | 3.3 | a create, spawn or reframe inside a guard from a frame F5 cannot cross from (the system frame at Hurston's centre), or an F6 destination doing so | `DENIED` (admission for destinations); restore refuses such a state |
+| A guard is a wall for ships in other frames | 3.3 | a ship flying towards a body from a frame F5 does not enter it from (the system or star frame towards Hurston) | it holds at the guard's boundary each tick its reach would cross it and can always leave from rest; it never reaches the body's geometry |
+| Pad leases apply first in their tick | 7.1 | a caller command and a lease change due at the same tick | the lease change wins; a use queued earlier is judged against the registrar's state at the end of the previous tick |
 | Springless gears are not gears | 2 | a landing system with a gear without a spring | carried by name; no support, not counted in `n` (the client's `min(gear count, 3)` may count it) |
 | Every gear supported at rest | 4 | a ship with more than three gears, one over a hole | refused `UNSUPPORTED` although `min(n, 3)` gears would land it |
 | Support ties to the first hit | 4 | two faces of different inclination at the same hit time under a ray | the first in `(object, triangle)` order decides support; the gate uses the same function, so they agree |
@@ -1904,27 +2107,32 @@ and investigated before PR 3 (as F4 did).
 | Guard slack (Phase 1 admission) | 3.3, 15 | an environment within about 5 km plus twice the largest reach of a body's grid sphere or of F5's exit threshold (Hurston: 999 km of slack) | the bundle is refused |
 | Carry error at the body's points, capped | 3.3 | a ship moving more than about 104 km ÷ `L` in one tick near an environment behind `L` rotated links | `E_carry` exceeds 0.291 mm and the ship holds for the tick |
 | Static carry charge ≤ 2¹⁹ s-units (Phase 1 admission) | 3.3, 15 | an environment whose path from some frame of its cluster passes a rotated link whose child origin lies about 100 km or more from it (`‖d‖₁`, its box grown by `R_max`; route: at most 15.8 km, 17 % of the bound) | the bundle is refused; lifting it needs per-pair floors in F4's procedure instead of the one `Q` |
-| Cluster coordinates within ±2⁶² mm (Phase 1 admission) | 3.3, 5.3 | an environment more than 4.6 × 10⁹ km from the origin of a frame of its cluster (route: at most 1.2 × 10¹³ mm) | the bundle is refused |
+| Cluster coordinates within ±2⁶² mm (Phase 1 admission) | 3.3, 5.3 | an environment more than about 4.61 × 10¹² km (2⁶² mm) from the origin of a frame of its cluster (route: at most 1.2 × 10¹³ mm; r4 wrote 4.6 × 10⁹ km, review r4, finding 18) | the bundle is refused |
 | Membership by position within `R` | 10.2 | violent acceleration at the threshold; a ship placed inside the reach | possible consecutive crossings; a ship may start inside geometry (F4's start classes); contact is unaffected (§5.3); coordinates and gravity switch within `R` of the box, not a kilometre out |
 | Support transfer per environment | 10.2 | a ship whose gear stands on two environments' floors at once | neither environment's landed rule holds; the ship rests on its gear, Flying, until it moves |
+| Candidate order: the box holding the pivot, then frame id | 10.2 | two candidate environments within reach at once | the ship's coordinates, gravity and landing frame are the chosen one's; both are felt; it can land only on the chosen one's pads until it moves |
+| A refused crossing is retried | 10.2–10.3 | an exhausted epoch, a link or rate refusal at a boundary | the ship keeps its old frame's coordinates and gravity and cannot land on the new frame's pads; it feels both environments meanwhile |
+| The per-triangle far rule | 5.2 | a loose lower bound on a never-close triangle | F7 does not stop where F4's full scan could have |
+| Spawn inside the pad's volume only | 4, 7.3 | a shallow pad or a deep recess | refused `OUTSIDE_VOLUME`; the ship can still land there by flying (then `pad` is 0 when its pivot lies outside every volume) |
+| Events carry `subject` only at `TIER_LANDING` | 9 | a reader whose prefixes select a lower tier | it receives F7's events as 64-byte v3 records without the pad, whatever its stride; the `UcPad` baseline still shows occupancy |
+
+### 20 B — Part B items (reserved with the design)
+
+| Item | § | Trigger | Consequence |
+|---|---|---|---|
 | Orientation envelope `α_c` in the column | 11.3, 12.2 | a ship tilting more than `α_c` in the column, down to touchdown | `column_check` was proved for that envelope only; the witness fails |
 | Touchdown window: gear boxes on upward faces are `support` | 11.3 | a gear coming down on an upward face that is not the pad's deck (a fixture's top) within the last `⌈R α_c⌉ + Gᵢ` | classified support, not an obstruction; the gear lands there, and the flown pose's gear phase reports which face |
 | Braking curve, feasibility measured | 12.2 | a model that cannot decelerate at `a_b` along the path (a barely hovering ship descending, a model whose limits change with mode) | the ship overshoots its stop or leaves its tracking bound; the witness fails and names `a_b`; nothing predicts it |
 | VTOL asked for the planned pose with the model's initial state | 11.3 | a model whose hover capability depends on its state | the plan's `NOT_VTOL` answer may differ from the live ship's |
-| Candidate order: the box holding the pivot, then frame id | 10.2 | two candidate environments within reach at once | the ship's coordinates, gravity and landing frame are the chosen one's; both are felt; it can land only on the chosen one's pads until it moves |
-| A refused crossing is retried | 10.2–10.3 | an exhausted epoch, a link or rate refusal at a boundary | the ship keeps its old frame's coordinates and gravity and cannot land on the new frame's pads; it feels both environments meanwhile |
 | Corridor rules | 11 | a corridor near the poles, or across the antipode; a sag bound beyond Δ | refused (`POLE`, `ANTIPODAL`, `SAG`); a texel smaller than the tube is not covered |
 | The start climb exempt | 11.3 | a start below `T(S) + ρ + M_req` | the vertical climb to `S_req` is not held to `M_req`; its minimum (the start margin) is reported, not gated |
 | The column tube exempt from the map | 11.3 | always at Lorville | inside radius `R + d_c` of the column the map is not used; only the cluster's authored geometry is checked, and the map-unverified part is reported; geometry outside environment sections (Lorville's city) is not checked |
 | Tracking bounds `d_t`, `d_c` | 11.1, 12.2 | a brain or pilot that deviates more | clearance was proved for those bounds only; the witness fails on a breach |
 | `M_req` from N7's controls | 11.1 | controls that miss the map's worst error | the margin is as good as the controls |
-| The per-triangle far rule | 5.2 | a loose lower bound on a never-close triangle | F7 does not stop where F4's full scan could have |
 | Clearance outcomes | 13 | an obstacle whose bound stays non-positive at 1 mm spacing without a proved contact; a gear point near a face | reported `inconclusive`, never as clear or contact; an expected clear path with one fails PR 3 |
 | Straight elevator path | 13 | an elevator that moves sideways | the measured shaft margins are for a straight ride |
-| Spawn inside the pad's volume only | 4, 7.3 | a shallow pad or a deep recess | refused `OUTSIDE_VOLUME`; the ship can still land there by flying (then `pad` is 0 when its pivot lies outside every volume) |
-| Events carry `subject` only at `TIER_LANDING` | 9 | a reader whose prefixes select a lower tier | it receives F7's events as 64-byte v3 records without the pad, whatever its stride; the `UcPad` baseline still shows occupancy |
 
-## 21. Contracts this package amends, per PR
+## 21. Contracts this package amends, per PR (PRs 1–2 Part A; PR 3 Part B)
 
 | PR | Document | Change |
 |---|---|---|
@@ -1934,7 +2142,7 @@ and investigated before PR 3 (as F4 did).
 | 1 | `WP-F2-flight-data.md` §1 (kinds) | the vehicle pack's sections |
 | 1 | `WP-F10-scenario.md` §4 and `scenario_verify.rs` | a vehicle pack holds exactly `vehicle`, `flight`, `quantum`, `landing` (and F8's `interior`) |
 | 1 | `docs/04-persistent-universe.md` §4 | PR 1's rows |
-| 2 | `WP-F4-flight-rules.md` §6 | the contact body (gear boxes), the contact set over the cluster's reachable environments with the per-tick carry error, the body guards' holds, the per-triangle far rule on the reach box and the broad phase, the known limitations revisited |
+| 2 | `WP-F4-flight-rules.md` §6 | the contact body (gear boxes), the contact set over the cluster's reachable environments with the per-tick carry error, the body guards' holds, the per-triangle far rule on the reach box and the broad phase, the known limitations revisited; the settle step runs the contact procedure for a pure drop at stage 6 (§6.2) |
 | 2 | `WP-F1-entity-registry.md` (commands, lanes, minting, receipts, events) | commands 26–28 (or 22–24, first-merge rule); content resource lanes; the mint cursor skips resource ids; tagged receipts 27 (codes 1–12) and 28 accepted by the checkpoint validator; `UC_PAD_LEASE` a system command like `UC_PILOT` (the registrar's `UC_PAD` = 3 unchanged); `UC_PAD_SPAWN` uses `Create`'s requested-id path (tombstoned ids re-created) with the content-resource exclusion; `UcEvent` v4 (`subject`), its extent selected by the read tier |
 | 2 | `ucsim/src/records.rs` capability list, `lib.rs` `uc_read` | `UC_CAP_LANDING` = 524,288 beside #105's mask and WP-F8's reserved bits, advertised by `uc_get_api`; `TIER_LANDING` and the event extent capped by the tier |
 | 2 | `WP-F6-quantum-leg.md` §7.1, §7.3, §8.1 | an applied Engage lifts a landed ship first (`UC_LIFTED` before `QT_DEPARTED`); a Landed ship is sampled and takes stage 3q (motion skipped); `UC_EVENTS_PER_TICK_MAX` 459,136, its source table, the watermark bound and the preflight |
@@ -1944,7 +2152,9 @@ and investigated before PR 3 (as F4 did).
 | 2 | `WP-N5-fenced-grants.md` key table (a requirement on F9) | the game's pad key is F7's resource id; F9 places pad placements with `UC_PAD_SPAWN` under the grant, a fenced use carrying the lease epoch |
 | 2 | `docs/04-persistent-universe.md` §3, §4 | ABI v3.5, encoding 6, checkpoint v8 (or v3.4, 5, v7, first-merge rule), `UcEvent` v4; PR 2's rows |
 | 3 | `WP-F3-world-pack.md` §3 | terrain schema 2 (`control_residual_max`, `control_count`) |
-| 3 | `WP-F5-gravity-atmosphere.md` §2.5 | stage 6's order with F7's environment crossings, vacating and landing (§10.3) |
+| 2 | `WP-F5-gravity-atmosphere.md` §2.5 | stage 6's order with F7's environment crossings, vacating, the settle step and landing (§10.3; PR 2 since round 5) |
+| 2 | `WP-F1-entity-registry.md` `Create`, `Reframe`; `ucsim/src/host.rs` | the guard trap predicate refuses a create or reframe (§3.3); the host places the tick's `UC_PAD_LEASE` transitions first in stage 1 (§7.1) |
+| 2 | `WP-F6-quantum-leg.md` destination admission | no destination's arrival point satisfies the trap predicate (§3.3) |
 | 3 | `WP-F10-scenario.md` §5, `scripts/contact_gate.ps1`, `scripts/check_determinism.ps1` | `-Pad`, route coverage, F7's groups, the attached-pad witness; `-LandingRoute`, `-Clearance`; `phase1_clearance` if F8 has not split |
 | 3 | `WP-F0-phase1-plan.md` row F7 exit wording, through the owner's answer | names the route witness and the clearance runs (coordinated with F8's amendment of the same row) |
 | 3 | `docs/04-persistent-universe.md` §4 | PR 3's rows |
@@ -1983,7 +2193,25 @@ recommendations as provisional; another answer changes these, and nothing else:
   witness's step 8, the door clauses of §17 PR 2. The event bound is unchanged (a door change emits no event).
 PR 1 and PR 3's rules are independent of both answers; PR 3's route witness follows them.
 
-## 23. Out of scope
+## 23. Part B: open items (review r4), to resolve at its re-review
+
+Part B (§11–§14, §17 PR 3, §19 B, §20 B) stays as written. These review r4 findings are recorded against it, not
+resolved in round 5; each carries its intended direction. Part B is re-reviewed after Part A has merged and after F6
+PR 3 or the owner's (a)/(b) answer, against what Part A built (`landing::gear_query`, `landing::rest`, the doors, the
+settle step).
+
+| # | Finding (review r4) | Intended direction |
+|---|---|---|
+| B-1 | 4: the terminal sweep stops at `rest − Gᵢ` while the tube admits the pivot `d_c` below the rest endpoint; the `support` exception accepts any face with `n′ · m₃ > 0` and a non-positive bound | cap the tube at the rest pose (no allowance below it along the axis) instead of sweeping further; check the flown final intervals with §13's swept bound; grant `support` only to the faces `gear_query` identifies at the flown pose, by its contact test, per gear |
+| B-2 | 5: the bound run's `UC_PILOT` and `UC_PAD_LEASE` cannot be replayed as caller commands (zero `source_seq` and `request_id`; caller admission rejects them) | a test-only replay path in `ucsim` that injects logged system commands at their logged positions as the host does, with checkpoints at the same boundaries; compare command, receipt and event records as well as the state hash |
+| B-3 | 9 (§11–§12 part): an arbitrary admitted corridor start reaches F5's squared norm and the `i128` end-plane dot unbounded | refuse a start outside F5's radius pre-check domain (a deterministic `START_RANGE`) before any square; form end-plane dots in checked 256-bit arithmetic |
+| B-4 | 11: the window's columns at the longitude seam; `M_req`'s ceiling against `Interpreted`'s ordinary conversion; the flown margin sampled at tick endpoints only | unwrap column indices across the seam before expanding and wrapping; pin the ceiling to the micrometre in the extractor with a fractional-micrometre fixture; evaluate flown pieces between publications by §11's piece rule, or label the measurement endpoint-only |
+| B-5 | 12: the controller cannot resume unambiguously at a stop; constants unpinned | add a phase "at stop `j`" persisted with the stop's index, and a fixed transition order (advance, stop, level, track); pin creep speed, gains, clamps, the cross-track formula, the hold duration and the digest's encoding; the switch checkpoints for option (b) only |
+| B-6 | 13 (Part B part): the gate compares the long rest-search rays and `all_gear_supported`, not the standing decision | pair the gate's query with `gear_query` at the flown pose (the `Bᵢ` endpoints, per-gear hit distances, mask, seat, `stands`); report the touchdown speed as §6.2 defines it |
+| B-7 | 14: `support` classified per object can hide a hull collision with another triangle of the same object; the C2's gear-geometry boxes do not contain its feet (lowest open vertex −15,029 mm against the rear supports' −16,265 mm; 1,241 mm above the large hangar's deck at rest) | classify per (clearance-body box, triangle, endpoint) from `gear_query`'s hits; report ray-defined support and the geometry boxes' clearance separately; drop the "geometry boxes contain the feet" claim |
+| B-8 | 16 (Part B parts): `phase1_clearance` and F8's gate selectors may not exist when PR 3 starts | PR 3 creates `phase1_clearance` and the `-Vehicle`/`-Placement` selectors if F8's PR 2 has not (Deliverables); PR 1 and PR 2 need neither |
+
+## 24. Out of scope
 
 - Gear retraction, gear drag and gear animation state (a later package, through the seam).
 - Ship-against-ship contact (D22's AVBD, Phase 2); ATC (reservation and stay timers, enforcement, impound).
@@ -2000,3 +2228,4 @@ PR 1 and PR 3's rules are independent of both answers; PR 3's route witness foll
 | 1 | Terra (`out/review/f7-brief-terra1.md`) | 16 (7 P1, 8 P2, 1 P3); verdict revise | Revised (r2), every finding answered by a design change, none rebutted. **1** legal departures were unrestorable: occupancy is now the pad's own state, independent of Landed (a lifted or unsupported ship inside the volume stays the occupant), vacated at stage 6 step 4 and claimed by Landed ships at step 5; restore validates exactly invariants L1, L2, O1, O2, each tight, every departure boundary checkpointed (§6.3, §7.4, §9, §17). **2** transitions were incomplete: §6.3's table T1–T10 gives every transition's full mutation and event — create, spawn, command lift (`UC_THRUST`, `UC_REFRAME`, Engage now emit `UC_LIFTED`), no-op and failed commands, destroy, lift-off, standing, touchdown, contacts change (T9 updates the mask every tick), support lost — and the "spawn replacing a ship" text is gone; restore-equal after each. **3** spawn could create an invalid Landed ship: check 3 computes §6.2 at the rest pose and refuses `TOO_FEW_IN_CONTACT` (code 9) before committing; the spawn's `contacts` is that computation (§4, §7.3). **4** support disagreed with the gate: one two-sided `contact::support` (exact normal oriented against the ray's travel, as `sweep` and the Unreal half already flip it) for the rest search, gear contact and the gate's rules side; both windings and tied hits tested (§4, §14). **5** the event bound missed `UC_PAD` command events: re-derived per source, 459,136 = 3 × 128 + 5 × `LIVE` + 2 × `PADS_MAX`; validator and preflight take it; a bound tick with every source at once (§7.1, §9, §17). **6** lookahead coverage assumed successful entry: §5.3's contact set tests every environment of the ship's cluster within reach, whatever its frame, so overlapping candidates, refused crossings and the nested hangar/exterior case are all covered (r1's declared loss removed); membership keeps coordinates, gravity and the landing frame, with a stated candidate order and refusal behaviour (§3.3, §5.3, §10). **7** clearance was not a swept bound: per interval `⌊(mⱼ + mⱼ₊₁ − sⱼ) ÷ 2⌋` (1-Lipschitz in translation), proved contact only by `ĝ ≤ −Q` on boxes with extents, bisection to 1 mm else `inconclusive`; every obstacle per phase per environment per body box, the gear geometry swept on every path (§13). **8** the 3 mm rest offset assumed level decks: `G_rest` = 5 mm along the surface normal from a stated error budget, `Gᵢ = G_rest ÷ cos θ` exactly in µm, the band's allowance re-derived (9 mm), the search ray never zero-length (§4, §6.2). **9** a held demand could lift and reland every tick: only a positive body-Z demand lifts, and touchdown consumes the latch (§6.3). **10** the corridor was circular: the arc's chord count comes from directions alone, `h₀` → `s_chord` → `h_c` in one pass, the arc ends radially above the pad; the start climb to `S_req` is exempt with its minimum reported (§11.3). **11** the column exemption was unbounded: the map exemption is the tube of radius `R + d_c`, swept with the body grown by `d_c` against every environment of the cluster, with the map-unverified part reported; `d_c` asserted by the witness (§11.3, §12.2). **12** option (b)'s controller was inconsistent: maximum mode on the arc, precision elsewhere, the switch at the braking speed, end-plane advancement, the brain's state checkpointed with the session (§12.2, §12.4). **13** route coverage contradicted the elevator: route-coverage queries and rules-only reports are separate lists with their own counts; the gate fails only on the former (§14). **14** numbering was allocated too late: kinds at the first merge of the PR introducing them, commands and versions likewise, independently, whichever of F7 and F8 merges first taking the lower; both columns tabulated; PR 1's admission-only changes classified and the lane/mint change moved to PR 2 (Deliverables, §3.1, §17). **15** register and declared items were incomplete: §19 and §20 rewritten with the exact rules (the far rule's full growth, the basis tolerance, fit by geometry, candidate order, refused crossings, the new transition and clearance semantics). **16** the Lorville distance's unit: 1,000.886575 km (1,000,886.575 m), with a unit check in the archive witness (§1, §17). Owner questions 1–4 stay open; PR 2 is marked provisional on 3 and 4 with the affected contracts and tests (§22). |
 | 2 | Terra (`out/review/f7-brief-terra2.md`) | 13 (6 P1, 6 P2, 1 P3); verdict revise | Revised (r3), every finding answered by a design change, none rebutted. **1** capability bits collided in both merge orders: by the coordinator's decision bits are fixed whatever the order, F7 taking `UC_CAP_LANDING` = 524,288 (65,536 is #105's `UC_CAP_FP_MODE`; WP-F8 reserves 131,072 and 262,144; the F8 brief is not edited); the first-merge rule stays for kinds, commands and versions; a pairwise-disjoint negotiation test (Deliverables, §9, §17). **2** a spawn could record a pad whose volume does not hold the pivot: check 3 `OUTSIDE_VOLUME` (code 9) before committing, both out-of-volume cases refused and both passing boundaries restored (§4, §7.3). **3** admission inside the grid sphere did not stop a ship outside the body's frame reaching it: per-body guards, `ρ_B` (a ship outside the body's frame holds when its tick reaches within it) and `σ_B` (the reverse), admitted around the grid radius; Hurston's `ρ_B` lies 999.0 km inside its 2,000 km sphere; refused F5 entries held (§3.3, §5.3, §17). **4** events did not name their pad: `UcEvent` version 4 appends `subject`, every field of the four events tabulated, multi-pad and same-tick cases through publication and replay (§6.3, §7.4, §9). **5** the column sweep ignored orientation: an envelope `α_c` asserted every column tick, boxes grown by `⌈r_b α_c⌉`, the sweep stopping at a column floor below which contact governs (§11.3, §12.2). **6** proved contact omitted F4's skipped-axis condition: contact only in F4's confirmed class (no axis skipped, every separation below `−Q`), else inconclusive; a near-parallel fixture (§13). **7** 2⁴² s-units is 1,221.7 m, not 1.22 m: the conservative kilometre was not intended and no smaller data-derived bound exists (F5's lift saturates only at 2⁴⁰ µm/s²), so the lookahead is withdrawn: the contact set comes from the tick's own reach box and membership from the pivot within `R` of the box; the route's crossings re-measured on the prepared packs with a throwaway tool outside the repository (Golem exits Green Glade's exterior at 696.1 m, enters Lorville's hangar at 132.9 m; r2's rule would have given 1,917.7 m and 1,355.6 m) (§5.2, §5.3, §10.2). **8** overlapping siblings could leave a supported ship Flying: the support transfer reframes a ship whose gear holds on a non-member environment's floor before touchdown, both orders tested (§10.2–§10.3). **9** the carry error is not sub-micrometre: `E_carry` computed per tick from the carried offsets, added to the broad-phase growth, capped at 2²⁰ s-units (0.291 mm) with a hold beyond; about 12–15 µm on the route (§3.3, §5.2, F7-12). **10** braking after maximum-mode cruise started 25 times too late: the target `min(v_mode, √(2 a_b d_s))` from the current speed to every stop, `a_b` half the smallest directional acceleration limit from data, the maximum-mode ppm and a continuous switch to precision (§12.2). **11** `rest` was not pure: `rest(…, apertures)` takes an explicit snapshot and runs checks 1–5; `spawn_check` reads the live state for check 6; each caller's snapshot stated (§4). **12** `⌈‖n′‖⌉` before scaling lost precision: one 256-bit integer square root of the scaled radicand, rounded up once, then one division up; `(1, 0, 1)` gives 7,072 µm in every representation (§4, F7-11). **13** the support test contradicted the two-sided rule: replaced with horizontal, inclined, vertical and near-vertical cases with their outcomes, and the rest test's "downward face" case likewise (§4, §17). Owner questions 1–4 stay open; PR 2 stays provisional on 3 and 4 (§22). |
 | 3 | Astra (`out/review/f7-brief-astra3.md`) | 19 (8 P1, 10 P2, 1 P3); verdict revise | Revised (r4), every finding verified against the cited code and answered by a design change, none rebutted. **1** `UC_PAD` = 3 is the registrar's resource kind in `records.rs` and `ucsim.h`: kept; the command is `UC_PAD_LEASE`, tested through one generated header (§3.1, §7.1, §17). **2** spawn was unfenced and denied tombstoned ids: the payload carries `pad_epoch`, executed only when the pad's `(holder, epoch)` is `(actor, pad_epoch)` (N5's fenced use); requested ids follow F1's create (tombstoned re-created at generation + 1) plus the content-resource exclusion; reacquisition and destroy–vacate–respawn tests (§7.2, §7.3). **3** a slow descent froze up to the band's 319/326 mm above the deck: a ship **stands** when `min(n, 3)` gears are in contact and one is **seated** within `S = G_rest + E_ray` = 9 mm; touchdown, T9, T10 and restore use it, so a ship keeps flying until a gear reaches its floor; the witness compares the flown pose and gaps with the rest pose (§6.2, §6.3, §9, §12.5). **4** the Landed column skipped F6's 3q: Landed is now selected per stage, sampled at stage 2 and taking 3q, only motion and membership skipped; parked cooldown expiry, spool and first-tick lift tested (§6.3). **5** guards existed only for bodies with environments below them, and a hold could stop progress: every body has an outer guard, the tests are exact per axis then squared, and admission requires each slack to exceed twice one tick's reach from rest (2⁴³ s-units + `R_max` + …), so a hold is safe and the ship always resumes; route slacks 998,987 m and ≈ 1,287,035 km against ≈ 5.0 km (§3.3). **6** integer domains: the guards' early-out before squaring, radii clamped below 2⁶³ s-units; gear and rest rays cast only when their `i128` box meets the environment's (then inside `i32` mm); the reach box in `i128`; a refused carry leaves the environment out of the contact set, sound under a new admission bound (environment boxes within ±2⁶² mm in every frame of their cluster; route ≤ 2⁴³·⁴ mm) (§3.3, §5.3, §6.2, F7-2, F7-13). **7** no per-session negotiation exists: `UC_CAP_LANDING` is a library bit advertised by `uc_get_api`; the event extent is selected by `uc_read`'s tier, 72-byte v4 at `TIER_LANDING` (tier 4 or 5 by merge order) with `event_stride ≥ 72`, 64-byte v3 below whatever the stride, capacities (`UC_TOO_SMALL`) before strides as today; old and new readers on one publication with guard bytes (Deliverables, §9, §17). **8** the planner now builds every argument of the seam's existing `capabilities` for the planned pose (asset params, initial state, at rest at the gate in `q_nom`, F5's sample there) for `NOT_VTOL`; braking is a commanded curve with `a_b` a comparison input whose feasibility the witness measures (overshoot, shortfall, tracking), a barely hovering model failing it through the same consumer; maximum mode runs at full forward, so no mode limit is needed (§11.3, §12.2). **9** `E_carry` charges the body's points: an attitude part `⌈R_s ÷ 2²⁶⌉ + 1` per rotated link; only coordinate-axis half turns are exact; a static charge `S(F, E′)` ≤ 2¹⁹ s-units is an admission bound (route max 88,789 s-units, 24.7 µm), so only motion above about 104 km ÷ `L` per tick reaches the cap; route values re-measured (§3.3, F7-12). **10** the support transfer tests the exact candidate reframe and commits that pose, step 5 evaluating the same pose (§10.2). **11** `Gᵢ` divides by `n′ · m₃`, the integer lattice axis the pose moves along, with `n′ · m₃ ≤ 0` unsupported; no cosine error, no slope cutoff needed (§4, F7-11). **12** one sanitised spring feeds both the support point and the landing entry, raw lengths kept; the vehicle-section change classified (none on the route); kind 9's wire layout pinned with golden bytes, the empty system defined, springless gears carried (§2, §17). **13** `plan` takes `apertures₀` and `α_c`; a finite aperture search (one door per step, a no-progress refusal, the rest pose under the accepted snapshot); the plan's digest in the brain's checkpoint; mid-approach restore in an unbound replay of the bound run's log (§11.3, §12.2, §12.5). **14** terrain per piece over a window of the endpoints' rows and columns ± 1 (a row more at a latitude extremum), `s_chord` on every non-radial piece, `ω = 0` defined, the unverified interval computed rather than asserted (§11.1, §11.3). **15** the column's span runs from `T + d_c` to the rest pose less its `Gᵢ`, with a touchdown window where only gear boxes on upward faces are `support`; the witness keeps `d_c`, `α_c` to touchdown and checks the flown pose's obstacles (§11.3, §12.5). **16** door codes 1–3, then the no-op, then code 4; a stage-local doorway query (zero displacement, command order); step 5 runs whatever the gravity walk (§8, §10.3). **17** the elevator excludes only its own aperture's objects, a stationary support reported `support_fixed`; the attached-pad trace expects `1 m − h₀` (§13, §14). **18** option (b) starts from the published `v₀` (0 to 1,500 m/s); targets in `B` carried to the ship's frame and body axes; heading, Level, stops, mode switch and arithmetic specified; Engage, transverse-chord and switch-restore tests (§12.2, §12.4). **19** regenerated with the throwaway tool from the integer inputs: the C2's `R` = 66,134 mm, r2's entries 1,354.6 / 1,411.3 / 1,362.9 m (no `h`), a zero-travel spring's 9 mm half-width and 18 mm ray; §19–§20 rewritten and every PR 1 admission change listed (§2, §4, §10.2, §11.1, §17, §19, §20). **New Declared items** (§20): settling by flight (a seated gear), springless gears not counted, the touchdown window's support class, the measured braking curve, VTOL from the initial model state, events with `subject` only at `TIER_LANDING`; **new Phase 1 admission restrictions**, each met by the prepared packs with a wide margin: guard slacks, the static carry charge ≤ 2¹⁹ s-units, cluster coordinates within ±2⁶² mm. Owner questions 1–4 stay open; PR 2 stays provisional on 3 and 4 (§22). |
+| 4 | Astra (`out/review/f7-brief-astra4.md`) | 18 (5 P1, 12 P2, 1 P3); verdict revise | Revised (r5). **Restructured** by the coordinator's decision into Part A (PRs 1–2, for implementation) and Part B (PR 3, a reserved design re-reviewed after Part A merges and after F6 PR 3 or the owner's (a)/(b) answer); environment membership and the support transfer moved into PR 2 as rules; deliverables, exits, §17, §19, §20 and §21 split by part (organisation block, §23). Every finding verified against the cited code; Part A's answered by design changes, none rebutted; Part B's recorded as open items with their directions (§23). **1** F4 commits the start of the first unsafe interval (`hull.rs`) and claims no stopping bound: a **settle step** at stage 6 step 5 drops a non-climbing ship with the count met and none seated onto its rest offset (§4's formula at its own pose) when F4's contact procedure commits the whole drop, else changes nothing (Declared); the seat is `Gᵢ + E_ray`; r4's "< 3.9 mm after a block" withdrawn (§6.2, §6.3). **2** pad lease transitions from the registrar state read after tick `K` run first in tick `K + 1`'s stage 1, before every caller command due then, so a queued spawn is judged against the revoked lease (§7.1). **3** F5 enters a body only from its parent and exits only from its own frame: creates, spawns and reframes satisfying a **trap predicate** (inside a guard from a frame F5 cannot cross from, or with an `OutOfRange` walk) are `DENIED`, F6 destinations checked at admission, restore refuses them; a ship flying in from another frame meets the guard as a wall and can always leave (§3.3, §9, §15). **4** → §23 B-1. **5** → B-2. **6** the inventory re-read from the 137 exported records leaf by leaf in native types (the boolean, `commandModuleParams`' presence, `alwaysVisible`, `vehicleScopeContext`); springless gears keep bone and mass as `Option<Spring>`; golden bytes with the boolean set and a springless gear of mass 12.5; the sanitation attributed to the client, the layout to F7 (§2, §19). **7** a coordinate-axis half turn pays the attitude part (`Link::up`'s `Quat::compose` renormalises); route charges updated, the worst unchanged at 24.7 µm (§3.3). **8** gear rays are culled on the AABB of their rounded `i128` endpoints; the support transfer takes its candidates from the end-pose gear rays and checks the descent predicate on the carried velocity and attitude (§6.2, §10.2). **9** §4 part: `z*` above 2⁴⁰ µm refused `RANGE` before `× 3,600` and `Mat::rotate` (§4); the §11–§12 part → B-3. **10** the doorway query checks the destination collision on either state-changing order; spawn check 6 is a cross-frame reach-AABB query over the pad frame's cluster (§4, §8). **11** → B-4. **12** → B-5. **13** Part A's contract: `landing::gear_query` is the one report T8–T10, the settle, spawn, restore and the transfer use, and Part B must compare; the touchdown speed is defined (§6.2); the gate pairing → B-6. **14** → B-7. **15** restore checks live entities and tombstones against the resource table and pins tagged receipts by lane kind and generation (tag 27 on lane 0 with generation 0, tag 28 only on aperture lanes) (§9). **16** PR 1–2 part: `phase1_clearance` rewritten only if it exists; F4/F5/F6 baselines compared through a test-only encoding-5 projection with `NEW_IN_F7`/`CHANGED_BY_F7` classes; `UC_PAD_SPAWN` takes every create precondition, F8's capacity reservations included; Part B parts → B-8. **17** Lorville's box `y` ±135,008 mm (the roof's open panels; `ρ_B` unchanged at 1,001,013 m); the pad radius pinned as the integer 1,000,886,574,600 µm (§1, §17). **18** register rows for the gear, length, pad and aperture caps; 2⁶² mm ≈ 4.61 × 10¹² km; the ship-class reading kept inferred (§19, §20). **New Declared items**: the settle step and a settle F4 does not commit, trapped placements refused, the guard as a wall for other frames, pad leases first in their tick. Owner questions 1–4 stay open; PR 2 stays provisional on 3 and 4 (§22). |
