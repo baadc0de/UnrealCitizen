@@ -664,3 +664,110 @@ fn the_intermediate_range_makes_the_sample_unavailable() {
     assert_eq!(s.sample.flags & 4, 0);
     assert!(s.sample.requirement > 0 && s.calibration > before.calibration, "{s:?}");
 }
+
+/// §5.2 "The geometry is the route's" completed at Engage and on restore (review r16, finding 1; review r17, finding 2;
+/// code review r4, finding 4), on Astra's rotated chain with the 1,000 m drive and the ship **facing the route** in `F`
+/// (its orientation in the rotated frame composed so that body +X points from its route-frame position to the marker):
+/// its sample's requirement is the route-frame separation's 8,720,290,298 and calibration runs to it. A copy restored
+/// Spooled with progress 8,700,000,000 (between the down-carried 5,005,000,000 and that) is refused **3** at Engage; at
+/// full progress it departs. Its Transit checkpoint restated as departing at 614 is refused and at 615 = `k_dep` (1 +
+/// max(318, 90 + ⌈8,720,290,298 ÷ 16,666,667⌉)) accepted, where the down-carried distance would give 392. And §8.2's
+/// positive historical case (code review r4, finding 5): an `origin_pos` other than the real one that the rotated link
+/// carries to the same `start` restores, and the leg goes on as before.
+#[test]
+fn the_route_frame_requirement_at_engage_and_on_restore() {
+    let mut w = world_section();
+    let mut rot = w.frames[1].clone();
+    rot.path.push(uc_pack::world::Segment::container("rot".to_string()));
+    (rot.parent, rot.orientation, rot.kind, rot.grid) = (Some(1), [0, 0, 480_191_942, 960_383_884], uc_pack::world::FrameKind::Station, None);
+    let mut far = rot.clone();
+    far.path = w.frames[1].path.clone();
+    far.path.push(uc_pack::world::Segment::container("far".to_string()));
+    (far.orientation, far.translation_um) = ([0, 0, 0, 1 << 30], [600_000_000_000_000_000, 800_000_000_000_000_000, 0]);
+    w.frames.push(rot);
+    w.frames.push(far);
+    let mut d = w.destinations[0].clone();
+    (d.frame, d.arrival_radius_um, d.obstruction_radius_um, d.record_guid) = (10, 100_000, 0, "far-guid".into());
+    w.destinations.push(d);
+    let mut ranged = quantum();
+    ranged.jump_range = uc_pack::flight::ext::Signed(1_000f32.to_bits());
+    let content = content_of(vec![(flight(), ranged)], w).unwrap();
+    let (rot, far, dest) = (10u32, 11u32, 5u32);
+    let mut q: Q = Q::on(content.clone());
+    let marker = q.w.carry_position(far, [0; 3], rot, 0).unwrap();
+    // 1 m along local +X from the marker, nudged by a few s-units to a point that has a neighbour the rotated link carries
+    // to the same route-frame position (for §8.2's positive historical case below; a 53.13° link rounds most neighbours
+    // apart).
+    let neighbours = [[1i128, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [1, 1, 0], [1, -1, 0], [-1, 1, 0], [-1, -1, 0]];
+    let place = (0..400i128)
+        .map(|i| [marker[0] + 3_600_000_000 + i % 20, marker[1] + i / 20, marker[2]])
+        .find(|p| {
+            let c = q.w.carry_position(rot, *p, STAR, 0);
+            neighbours.iter().any(|n| q.w.carry_position(rot, std::array::from_fn(|i| p[i] + n[i]), STAR, 0) == c)
+        })
+        .expect("a placement with a neighbour of the same carried position");
+    // Facing the route in F: the shortest arc from +X to the route-frame direction, composed under the link.
+    let p_f = q.w.carry_position(rot, place, STAR, 0).unwrap();
+    let m_f = q.w.carry_position(far, [0; 3], STAR, 0).unwrap();
+    let u: [f64; 3] = std::array::from_fn(|i| (m_f[i] - p_f[i]) as f64);
+    let n = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+    let u = u.map(|c| c / n);
+    let q_f = Quat::normalise([0.0, -u[2], u[1], 1.0 + u[0]]).unwrap();
+    let link = Quat::from_raw([0, 0, 480_191_942, 960_383_884]).unwrap();
+    let facing = link.conjugate().compose(q_f);
+    spawn(&mut q, 1, 0, rot, [(place[0] / S_PER_MM) as i64, (place[1] / S_PER_MM) as i64, (place[2] / S_PER_MM) as i64], facing.0);
+    q.edit(|d| d.entities.get_mut(&PersistId(1)).unwrap().pos = place).unwrap();
+    q.step(&[q.order(1, Action::Spool, 0), q.order(1, Action::Target, dest)]);
+    let calibrated = q.until(QC::Calibrated, 800);
+    let s = q.q(1);
+    println!("facing the route: cos_ppm {} requirement {} calibrated at {calibrated}", s.sample.cos_ppm, s.sample.requirement);
+    assert_eq!(s.sample.requirement, 8_720_290_298, "the route-frame separation's requirement");
+    assert!(s.sample.cos_ppm > 999_000);
+    while q.q(1).phase != Phase::Spooled {
+        q.step(&[]);
+    }
+    // Refused 3 at 8,700,000,000.
+    let mut short = q.round_trip();
+    short.edit(|d| d.entities.get_mut(&PersistId(1)).unwrap().ship.as_mut().unwrap().quantum.calibration = 8_700_000_000).unwrap();
+    refused(&mut short, 1, Action::Engage, 0, Refusal::NotCalibrated);
+    // Full progress: departs.
+    q.step(&[q.order(1, Action::Engage, 0)]);
+    assert!(applied(&q.outcomes[0]), "{:?}", q.outcomes[0]);
+    let leg = q.q(1).leg.unwrap();
+    assert_eq!(leg.index, 1, "a 744 m leg: restated at its first index");
+    let index = u64::from(q.q(1).leg.unwrap().index);
+    let restated = |departure: u64| {
+        let mut d = uc_rules::encoding::decode(&q.w.encode()).unwrap();
+        d.entities.get_mut(&PersistId(1)).unwrap().ship.as_mut().unwrap().quantum.leg.as_mut().unwrap().departure_tick = departure;
+        let bytes = uc_rules::encoding::encode(&d.registry, d.entities.iter());
+        uc_rules::World::<uc_rules::Reference>::restore(content.clone(), q.w.seed(), &bytes, departure + index - 1).map_err(|e| e.0.to_string())
+    };
+    let err = restated(614).err().expect("614 refused");
+    assert!(err.contains("before its spool and calibration"), "{err}");
+    restated(615).expect("615 = k_dep accepted");
+    println!("the real departure at {}; restated at 614 refused, at 615 accepted", leg.departure_tick);
+    // A different origin_pos the rotated link carries to the same start.
+    let same: Vec<[i128; 3]> = (-3i128..=3)
+        .flat_map(|x| (-3i128..=3).flat_map(move |y| (-3i128..=3).map(move |z| [x, y, z])))
+        .filter(|o| *o != [0; 3])
+        .map(|o| std::array::from_fn(|i| leg.origin_pos[i] + o[i]))
+        .filter(|p| q.w.carry_position(rot, *p, STAR, leg.departure_tick - 1) == Some(leg.start))
+        .collect();
+    let restores = same.iter().find_map(|p| {
+        let mut d = uc_rules::encoding::decode(&q.w.encode()).unwrap();
+        d.entities.get_mut(&PersistId(1)).unwrap().ship.as_mut().unwrap().quantum.leg.as_mut().unwrap().origin_pos = *p;
+        let bytes = uc_rules::encoding::encode(&d.registry, d.entities.iter());
+        uc_rules::World::<uc_rules::Reference>::restore(content.clone(), q.w.seed(), &bytes, q.tick).ok().map(|w| (*p, w))
+    });
+    let (other, mut w2) = restores.expect("an origin_pos that rounds to the same start restores");
+    println!("{} other origin positions carry to the same start; restored with {other:?}", same.len());
+    assert_ne!(other, leg.origin_pos);
+    let mut k = q.tick;
+    for _ in 0..3 {
+        k += 1;
+        q.step(&[]);
+        w2.advance(Tick(k));
+        let (a, b) = (&w2.entities()[&PersistId(1)], q.e(1));
+        assert_eq!((a.frame, a.pos, a.vel), (b.frame, b.pos, b.vel), "the leg goes on as before");
+    }
+}

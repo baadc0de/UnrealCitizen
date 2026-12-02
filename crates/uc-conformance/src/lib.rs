@@ -618,7 +618,8 @@ mod quantum_witnesses {
             let err = (0..3).map(|i| ((p[i] - oracle[i]) as f64).powi(2)).sum::<f64>().sqrt();
             assert!(err <= 10.0 + 5.0 * 3_600.0, "{err} s-units");
         }
-        for t in 390..1_547 {
+        // Every row from the departure through the arrival row (index 1,547, tick 1,548; code review r4, finding 9).
+        for t in 390..=1_547 {
             let (a, b) = (entity(&reference["quantum-leg"][t], 1), entity(&substitute["quantum-leg"][t], 1));
             assert_eq!((exact(a), a.frame, a.vel_v), (exact(b), b.frame, b.vel_v), "tick {}", t + 1);
         }
@@ -645,6 +646,21 @@ mod quantum_witnesses {
         let t = drop.0 as usize;
         assert_eq!(entity(&rows[t - 1], 2).frame, STAR);
         assert_eq!(entity(&rows[t - 1], 2).membership, entity(&rows[t - 2], 2).membership);
+        // The drop-out points, full signed positions (code review r4, finding 9). Ship 2's refused arrival leaves it at
+        // A, the planet's centre less the 1,050 km arrival radius on the star frame's X axis, exactly (Z(N) = L).
+        let km = 1_000_000 * 3_600_000i128;
+        assert_eq!(exact(entity(&rows[t - 1], 2)), [12_850_457_093_000 * 3_600_000 - 1_050 * km, 0, 0], "ship 2 at A");
+        // Ship 1's cut at index 2 (N_eff 4) drops out at S + Z(2) + Z(min(2, h)) − Z(0) along the axial route from the
+        // station spawn (S = the station's pivot + 1 km), the plan's positions for that leg from rest.
+        let one = quantum_events(rows).into_iter().find(|e| e.1 == 1 && e.2 == 70).unwrap();
+        let s_x = (11_565_411_328_000i128 - 3_998_890_000 + 1_000_000) * 3_600_000;
+        let a_x = 12_850_457_093_000i128 * 3_600_000 - 1_050 * km;
+        let law = ucsim::toy::route_content().quantum(1).unwrap().normal.law();
+        let plan = uc_rules::quantum::plan::Plan::new(&law, 0, a_x - s_x).unwrap();
+        let mut ops = uc_rules::quantum::plan::Ops::default();
+        let z2 = plan.z(2, plan.wc(2), &mut ops);
+        let row = &rows[one.0 as usize - 1];
+        assert_eq!((entity(row, 1).frame, exact(entity(row, 1))), (STAR, [s_x + 2 * z2, 0, 0]), "ship 1's drop-out point");
         assert_eq!((entity(&rows[398], 2).frame, entity(&rows[399], 2).frame), (STAR, PLANET));
         assert_eq!(entity(&rows[399], 2).membership.0, entity(&rows[398], 2).membership.0 + 1);
         assert!(!quantum_events(rows).iter().any(|e| e.0 == 400));

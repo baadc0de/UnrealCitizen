@@ -5,6 +5,8 @@
 //! calibration bounds, the created state at pilot epoch 0, equal epochs, the latch's hold and authority).
 #[path = "support/route.rs"]
 mod route;
+#[path = "support/sim.rs"]
+mod sim;
 
 use route::*;
 use uc_protocol::PersistId;
@@ -243,8 +245,73 @@ fn malformed_and_forged_states_are_refused() {
         }),
         "a station-to-star leg at epochs 1",
     );
-    // A historical input in range restores: v0 = 1 (n₁ = 1 and v(1) = E_v either way, so the plan is unchanged).
-    with(&q, k, |d| leg(d).v0 = 1).unwrap();
+    // A historical input in range restores: v0 = 1 (n₁ = 1 and v(1) = E_v either way, so the plan is unchanged). The
+    // restored world is kept and stepped (code review r4, finding 5): closed under stepping, its next checkpoint
+    // restores, and it arrives with the exit velocity v₀ = 1 gives, `round_half_away(1 · Δ ÷ L)` rotated into the planet
+    // at q(k) (the historical speed survives the restore).
+    let mut v1 = kept(&q, k, |d| leg(d).v0 = 1);
+    assert_eq!(v1.q(1).leg.unwrap().v0, 1);
+    v1.step(&[]);
+    let again = v1.round_trip();
+    assert_eq!((again.w.entities(), again.w.state_hash()), (v1.w.entities(), v1.w.state_hash()), "its next checkpoint restores");
+    let leg1 = v1.q(1).leg.unwrap();
+    let exit: [i64; 3] = leg1.delta.map(|d| uc_rules::flight::num::div_half_away(d, leg1.length) as i64);
+    assert_eq!(exit, [1, 0, 0]);
+    let arrival = v1.until(QC::Arrived, 1_200);
+    assert_eq!((arrival, v1.e(1).frame), (1_548, PLANET));
+    assert_eq!(v1.e(1).vel, sim::oracle_rotate_t(v1.w.content_orientation(PLANET, arrival).unwrap(), exit), "the exit velocity of v₀ = 1");
+    q.run(1_548 - q.tick);
+    assert_eq!(q.e(1).vel, [0; 3], "beside the real v₀ = 0 leg's");
+    assert_eq!(q.e(1).pos, v1.e(1).pos, "the same plan, the same arrival point");
+}
+
+/// The current state re-encoded with an edit and restored at `k`, kept as a world to step (code review r4, finding 5).
+#[track_caller]
+fn kept(q: &Q, k: u64, edit: impl FnOnce(&mut Decoded)) -> Q {
+    let mut d = uc_rules::encoding::decode(&q.w.encode()).unwrap();
+    edit(&mut d);
+    let bytes = uc_rules::encoding::encode(&d.registry, d.entities.iter());
+    let w = uc_rules::World::restore(q.w.content().clone(), q.w.seed(), &bytes, k).unwrap_or_else(|e| panic!("restores: {}", e.0));
+    Q { w, tick: k, events: vec![], outcomes: vec![] }
+}
+
+/// §8.2 the latch's hold, at the leg's end (code review r4, finding 6): at the fixture's last Transit publication
+/// (`K` = 1,547, the next tick the arrival) a **non-zero** demand latched by the occupied pilot `(7, 1)` with a remaining
+/// hold of 600 ticks restores and 601 is refused. Kept and stepped: the arrival tick's actuation is zero (Transit obeys
+/// no demand); on the first ordinary tick (1,549, Cooldown) the ship obeys the latch; on `K + 599` still, at expiry
+/// (`K + 600`) no longer; and after a handoff to pilot `(8, 2)` on 1,549 the old pilot's latch is not obeyed.
+#[test]
+fn a_restored_demand_across_the_arrival() {
+    use uc_rules::flight::{Actuation, Mode};
+    let mut q = fixture();
+    q.run(389);
+    q.step(&[q.order(1, Action::Engage, 0)]);
+    let k = 1_547;
+    q.run(k - q.tick);
+    assert_eq!(q.q(1).leg.unwrap().index, 1_157, "the last Transit publication");
+    let demand = Demand { linear: [300_000, 0, 0], angular: [0; 3], mode: Mode::Scm };
+    let latch = |hold: u64| Some(Latched { pilot: 7, epoch: 1, demand, expires: k + hold });
+    let ship = |d: &mut Decoded| d.entities.get_mut(&PersistId(1)).unwrap().ship.as_mut().unwrap().demand = latch(601);
+    refused(with(&q, k, ship), "a hold of 601 at the last Transit publication");
+    let mut w = kept(&q, k, |d| d.entities.get_mut(&PersistId(1)).unwrap().ship.as_mut().unwrap().demand = latch(600));
+    let actuation = |w: &Q| w.e(1).ship.as_ref().unwrap().actuation;
+    assert_eq!(w.step(&[]).iter().map(|e| e.code).collect::<Vec<_>>(), [QC::Arrived]);
+    assert_eq!(actuation(&w), Actuation::default(), "the arrival tick obeys no demand");
+    let at_arrival = w.round_trip();
+    w.step(&[]);
+    let a = actuation(&w);
+    assert_eq!((w.tick, w.q(1).phase), (1_549, Phase::Cooldown));
+    assert!(a.demanded[0] == 300_000 && a.applied[0] != 0, "the first ordinary tick obeys the latch: {a:?}");
+    w.run(k + 599 - w.tick);
+    assert_eq!(actuation(&w).demanded[0], 300_000, "the last tick of the hold");
+    w.step(&[]);
+    assert_eq!(w.tick, k + 600);
+    assert_eq!(actuation(&w).demanded, [0; 6], "expired");
+    // The handoff on the first ordinary tick: the old pilot's latch is not obeyed.
+    let mut h = at_arrival;
+    h.step(&[Op::Pilot { ship: h.inc(1), actor: 8, epoch: 2 }]);
+    assert!(applied(&h.outcomes[0]));
+    assert_eq!(actuation(&h).demanded, [0; 6], "the old pilot's latch after the handoff");
 }
 
 /// §8.2's early-cooldown bound on the Golem: at `K = k_min = 391` only `T_abort(E_v)` = 1 tick can remain (392 restores,
@@ -258,6 +325,14 @@ fn early_cooldowns_from_the_drives_own_speeds() {
     with(&q, 391, |_| {}).unwrap();
     refused(with(&q, 391, |d| qs(d).cooldown_end = 391 + 864), "a full cooldown at k_min");
     with(&q, 392 - 1 + 1, |d| qs(d).cooldown_end = 392 + 864).unwrap();
+    // That forged Cooldown, kept and stepped (code review r4, finding 5): its next checkpoint restores, and it cools
+    // until 1,256, where QT_READY returns it to Idle with every field 0.
+    let mut forged = kept(&q, 392, |d| qs(d).cooldown_end = 392 + 864);
+    forged.step(&[]);
+    let again = forged.round_trip();
+    assert_eq!((again.w.entities(), again.w.state_hash()), (forged.w.entities(), forged.w.state_hash()));
+    assert_eq!(forged.until(QC::Ready, 900), 392 + 864);
+    assert!(forged.q(1).is_created() || (forged.q(1).phase == Phase::Idle && forged.q(1).cooldown_end == 0));
     refused(with(&q, 392, |d| qs(d).cooldown_end = 392 + 865), "beyond T_cool");
     refused(with(&q, 390, |d| qs(d).cooldown_end = 391), "a Cooldown before k_min");
     // The index-0 drop-out's settled tick restores and replays equally.
@@ -284,6 +359,27 @@ fn a_cooldown_no_leg_can_have_produced() {
         }),
         "a Cooldown with no reachable destination",
     );
+    // The surface case on its own (code review r4, finding 7): the Golem's drive, whose range reaches any destination,
+    // in a bundle whose only destination is the city (`on_parent_surface`): the same forged Cooldown refused; in a
+    // bundle whose only destination is the station (not on a surface), accepted.
+    for (only, surface) in [(3usize, true), (0, false)] {
+        let mut w = world_section();
+        w.destinations = vec![w.destinations[only].clone()];
+        assert_eq!(w.destinations[0].on_parent_surface.as_ref().is_some_and(|s| s.value), surface);
+        let mut q: Q = Q::on(content_of(vec![(flight(), quantum())], w).unwrap());
+        spawn(&mut q, 1, 0, STATION, [1_000_000, 0, 0], [0; 4]);
+        q.run(500);
+        let r = with(&q, q.tick, |d| {
+            let s = qs(d);
+            s.phase = Phase::Cooldown;
+            s.cooldown_end = q.tick + 10;
+        });
+        if surface {
+            refused(r, "a Cooldown whose only destination is on its parent's surface");
+        } else {
+            r.expect("the non-surface control restores");
+        }
+    }
 }
 
 /// §8.2 "the departure from its own geometry" (review r8, finding 1): the 1,000 km twin with the station's marker exactly

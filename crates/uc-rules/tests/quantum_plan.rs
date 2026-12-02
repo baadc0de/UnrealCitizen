@@ -195,6 +195,60 @@ fn the_scaled_law_holds_on_every_leg_tested() {
     println!("acceleration error: interior max {interior:.6}, at the middle {middle:.6}");
 }
 
+/// §12 "The ramp" (r2 finding 3; code review r4, finding 8): the rules' `Ramp::speed` through the **whole** ramp of
+/// 2,000 profiles that §9 admits (`Profile::admit` on the fixture's quantum section with the four law fields changed),
+/// 1,000 rising (`A₂ > A₁`) and 1,000 falling (`A₂ < A₁`), each from rest and from a random `v₀ ≤ E_v`: every increment
+/// non-negative, stage one's increments exactly `a₁` until its last (a clamp in `(0, a₁]`) reaching exactly `E_v` at
+/// `n₁`, and the terminal speed exactly `D_v` at `n₁ + n₂`, however early a leg on that profile would turn.
+#[test]
+fn every_increment_of_2000_admitted_ramps() {
+    let base: uc_pack::Quantum = serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap();
+    let mut r = Rng(0xa11_0c47);
+    let (mut rising, mut falling, mut speeds, mut longest) = (0, 0, 0u64, 0u64);
+    while rising < 1_000 || falling < 1_000 {
+        let accel = |r: &mut Rng| (1 + r.below(1 << 40) as i64) >> r.below(40);
+        let (a1, a2) = (accel(&mut r).max(1), accel(&mut r).max(1));
+        let is_rising = a2 > a1;
+        if a1 == a2 || (is_rising && rising >= 1_000) || (!is_rising && falling >= 1_000) {
+            continue;
+        }
+        let span = if r.below(25) == 0 { 60_000 } else { 3_000 };
+        let n2 = 1 + r.below(span) as i128;
+        let n1 = r.below(1_500) as i128;
+        let e = n1 * i128::from(a1) / 60;
+        let d = e + (n2 * (i128::from(a1) + i128::from(a2)) + 60) / 120;
+        if d > 1 << 46 || d < 1 {
+            continue;
+        }
+        let mut p = base.normal.clone();
+        (p.drive_speed_mm_s, p.engage_speed_mm_s, p.stage_one_accel_mm_s2, p.stage_two_accel_mm_s2) = (d as i64, e as i64, a1, a2);
+        let Ok(admitted) = uc_rules::quantum::Profile::admit(&p) else { continue };
+        let law = admitted.law();
+        for v0 in [0, r.below(law.e_v as u64 + 1) as i128] {
+            let ramp = law.ramp_from(v0);
+            let mut ops = Ops::default();
+            let mut prev = ramp.speed(0, &mut ops);
+            assert_eq!(prev, v0);
+            for i in 1..=ramp.top() {
+                let v = ramp.speed(i, &mut ops);
+                let step = v - prev;
+                assert!(step >= 0, "{p:?} v0 {v0}: v({i}) − v({}) = {step}", i - 1);
+                if i < ramp.n1 {
+                    assert_eq!(step, law.a1, "stage one at {i}");
+                } else if i == ramp.n1 {
+                    assert!(v == law.e_v && step <= law.a1, "stage one's clamp at {i}");
+                }
+                prev = v;
+            }
+            assert_eq!(prev, law.d_v, "{p:?} v0 {v0}: the ramp ends at D_v exactly");
+            speeds += ramp.top();
+            longest = longest.max(ramp.top());
+        }
+        if is_rising { rising += 1 } else { falling += 1 }
+    }
+    println!("2,000 admitted ramps (1,000 rising, 1,000 falling), two starts each: {speeds} speeds, the longest {longest} ticks");
+}
+
 /// §6.6: after a cut the braking moves repeat the ramp's in reverse; the drop-out distances of Appendix B.
 #[test]
 fn the_abort_mirrors_the_moves_made() {
@@ -343,18 +397,36 @@ fn the_arrival_point_is_within_epsilon_of_the_exact_one() {
     println!("arrival point: the largest |A − A*| {worst:.3} s-units (ε_A = 10)");
 }
 
+/// Whether `| |Δ| − L | < 2^τ (1 + √3)` (§6.1), decided in big integers with 64 fractional bits (code review r4,
+/// finding 3: binary64 cannot tell 2⁷³ from 2⁷³ + 16,384). `|Δ|` and `√3 · 2^τ` are taken as floors of their fixed-point
+/// values, so each is within one unit below the truth; the strict comparison keeps two units of margin against both.
+fn within_route_bound(delta: &[i128; 3], l: i128) -> bool {
+    let tau = delta.iter().map(|c| 128 - c.unsigned_abs().leading_zeros()).max().unwrap().saturating_sub(62);
+    let f = 64u32;
+    let squares: BigInt = delta.iter().map(|c| BigInt::from(*c).pow(2)).sum();
+    let root = (squares << (2 * f)).sqrt();
+    let l = BigInt::from(l) << f;
+    let diff = if root >= l { root - l } else { l - root };
+    let bound = (BigInt::from(1) << (tau + f)) + (BigInt::from(3) << (2 * (tau + f))).sqrt();
+    diff + 2 < bound
+}
+
 #[test]
 fn the_route_length_bound() {
     let mut r = Rng(11);
     for _ in 0..10_000 {
         let bits = 1 + r.below(75) as u32;
         let delta: [i128; 3] = std::array::from_fn(|_| (r.next() as i64 as i128) >> (63 - bits.min(63)) << (bits.saturating_sub(63)));
-        let l = geo::route_length(&delta);
-        let exact = BigInt::from(delta[0]).pow(2) + BigInt::from(delta[1]).pow(2) + BigInt::from(delta[2]).pow(2);
-        let root = exact.sqrt().to_f64().unwrap();
-        let tau = delta.iter().map(|c| 128 - c.unsigned_abs().leading_zeros()).max().unwrap().saturating_sub(62);
-        assert!((root - l as f64).abs() < 2f64.powi(tau as i32) * (1.0 + 3f64.sqrt()) + 1.0, "{delta:?}");
+        assert!(within_route_bound(&delta, geo::route_length(&delta)), "{delta:?}");
     }
+    // Code review r4's witness: an axial Δ = 2⁷³ (τ = 12, the bound 2¹² (1 + √3) ≈ 11,190 s-units). The rules' L is
+    // within it; an L 16,384 s-units long is not, which a binary64 comparison would have passed.
+    let axial = [1i128 << 73, 0, 0];
+    assert_eq!(geo::route_length(&axial), 1 << 73);
+    assert!(within_route_bound(&axial, 1 << 73));
+    assert!(!within_route_bound(&axial, (1 << 73) + 16_384), "2⁷³ + 16,384 is outside the bound");
+    assert_eq!(((1i128 << 73) as f64), ((1i128 << 73) + 16_384) as f64, "binary64 cannot tell them apart");
+    assert!(within_route_bound(&axial, (1 << 73) + 11_189) && !within_route_bound(&axial, (1 << 73) + 11_191));
     // Review r2's short diagonal: M = 0, R = 3,600, S = (1,801, 3,119, 0): A = (1,800, 3,118, 0), L = 1.
     let a = geo::arrival_point([0; 3], [1_801, 3_119, 0], 1);
     assert_eq!(a, [1_800, 3_118, 0]);

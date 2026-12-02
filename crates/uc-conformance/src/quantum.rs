@@ -645,7 +645,17 @@ pub fn route(path: &str, bundle: Option<&str>, placement: Option<usize>) -> Resu
             let m = v.motions.iter().find(|m| m.entity == 1).ok_or("the ship's motion")?;
             let exact: [i128; 3] = std::array::from_fn(|i| i128::from(e.pos_mm[i]) * 3_600_000 + i128::from(m.s_um3600[i]));
             let err = (0..3).map(|i| (exact[i] as f64 / 3_600_000.0 - local[i]).powi(2)).sum::<f64>().sqrt();
-            check(err <= 6.0, format!("(iii) position s-units={exact:?} oracle_mm={local:.3?} error_mm={err:.4}"));
+            // The bound (code review r4, finding 2), from the carried offset `|d|` (the arrival point in Hurston's frame):
+            // F5 §2.4's link bound for a body-fixed point, `11 · 2⁻³¹ |d| + √3/2` s-units (q(t) within 2⁻²⁸ rad of the
+            // analytic spin, and the reframe's quantised matrix), plus `ε_A` = 10 s-units, plus this oracle's own
+            // binary64 rounding (8 ulps of the largest coordinate it forms, about 0.02 mm at Hurston).
+            let d_mm = local.iter().map(|c| c * c).sum::<f64>().sqrt();
+            let scale = s_root.iter().chain(&marker).chain(&ht).fold(0f64, |m, c| m.max(c.abs()));
+            let tolerance = 11.0 * 2f64.powi(-31) * d_mm + (3f64.sqrt() / 2.0 + 10.0) / 3_600_000.0 + 8.0 * f64::EPSILON * scale;
+            check(
+                err <= tolerance,
+                format!("(iii) position s-units={exact:?} oracle_mm={local:.3?} error_mm={err:.4} bound_mm={tolerance:.4}"),
+            );
             check(
                 lt.destination == dest_ordinal as u32 + 1 && arrived == 1 && dropped == 0 && lt.arrival_tick == tick,
                 format!(
