@@ -38,9 +38,9 @@ use uc_core::{
 };
 use uc_protocol::RulesetId;
 
-/// The rules version (`RulesetId::version`): 3 from WP-F4's flight rules (2 was WP-F1's registry, 1 the two-body
-/// fixture).
-pub const RULES_VERSION: u32 = 3;
+/// The rules version (`RulesetId::version`): 4 from WP-F6's quantum leg (3 was WP-F4's flight rules, 2 WP-F1's registry, 1
+/// the two-body fixture).
+pub const RULES_VERSION: u32 = 4;
 
 /// No per-entity inputs or events exist yet: commands are world-level (stage 1), and cross-entity events arrive with
 /// the packages that emit them.
