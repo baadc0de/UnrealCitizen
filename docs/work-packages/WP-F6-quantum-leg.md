@@ -645,6 +645,9 @@ carry. F6 substitutes the destinations' **obstruction spheres**:
   needs a ship that calibrated **outside** a sphere and then moved inside it before Engage; a separate test supplies
   that ship.
 
+**Spheres disjoint from the segment's bounding box are discarded first** (§9; review r15, finding 1), on the same
+rounded points; the tests below run on the rest.
+
 **The predicate is defined on micrometre points:** `S`, `A`, `C_o` rounded half away to µm (row F6-6); then exactly,
 with `w = C − S`, `d = A − S`:
 - `w · d ≤ 0`: the nearest point is `S`, compare `|w|² < r²` (and "inside", for the skip, is the same test);
@@ -1020,7 +1023,9 @@ velocity `v₀` along that line; gravity there is 1.802 m/s² (F5 §3.2), which 
   (`host.rs:401`), and the checkpoint validator bounds it by `tick × UC_QUEUE_CAPACITY` (128 per tick, one event per
   command). Quantum events break that bound: a full first tick of 128 commands that creates a ship, gives it a pilot
   and spools it with `spool_ticks = 1` publishes 129. The bound is re-derived from every event source:
-  - each command, system commands included, emits one event (as today): at most `UC_QUEUE_CAPACITY` = 128;
+  - each command, system commands included, emits **at most one** ordinary event (review r15, finding 3): an executed
+    command emits one, and a live `UC_THRUST` that was fresh at admission but expired before its target tick receives
+    a `STALE` receipt and **no** event, as today (`host.rs`; F6 keeps that path): at most `UC_QUEUE_CAPACITY` = 128;
   - a quantum order emits at most 2 more (Engage: `QT_DEPARTED`; an `index = 0` Abort: `QT_ABORTED` and `QT_DROPPED`;
     Target, ClearTarget, Unspool: `QT_CALIBRATION_LOST`): at most 256;
   - stage 3q emits at most 2 per ship (`QT_SPOOLED` with `QT_CALIBRATED`; or `QT_CALIBRATION_LOST`; or `QT_READY`),
@@ -1041,6 +1046,9 @@ velocity `v₀` along that line; gravity there is 1.802 m/s² (F5 §3.2), which 
     `UC_UNSUPPORTED` for a registrar-bound session (`ucsim/src/lib.rs`), so the validator's bound is exercised offline,
     where it is still an upper bound (an unbound session has no registrar transitions); the bound session's own guard
     is the host's pre-tick check.
+  - **The expired-thrust path** (review r15, finding 3): a live-mode host tick that holds an expired `UC_THRUST` and a
+    quantum transition (an Engage): the thrust's receipt is `STALE` with no command event, the Engage's command event
+    and `QT_DEPARTED` follow in order, and the watermark advances by exactly the number of events emitted.
   - **Tests**, split by what each session supports: (i) **bound, measured**: one tick with a full caller queue (128
     commands, among them quantum orders that emit their extra events), registrar transitions for many ships and the
     stage-3q events of many ships; the tick's events are counted by source (caller commands, registrar commands,
@@ -1076,7 +1084,9 @@ velocity `v₀` along that line; gravity there is 1.802 m/s² (F5 §3.2), which 
     `watermark + n × UC_EVENTS_PER_TICK_MAX ≤ u64::MAX`, `serial + n < u64::MAX` (one publication is kept in reserve,
     for the cancellation `uc_stop` publishes), and in a bound session `origin + tick + n ≤ u64::MAX`. For
     `uc_run_corpus` the check covers every tick of the run and comes **before its first admission or output write**;
-    for the live worker, before each tick;
+    for the live worker, before each tick, **under the host lock and before anything the tick writes**, including the
+    scheduler's `last_tick_lateness_ns` store that today precedes `Shared::step` (review r15, finding 2: a refused tick
+    must not publish its lateness through `uc_status`);
   - a failing check refuses the call (`UC_INVALID`) with nothing changed, and **the session becomes terminal** through
     F1's existing terminal path: its terminal error records `UC_INVALID` (a panic records `UC_PANIC`), and later calls
     behave as for any terminal session (status, stop and destroy remain available; other calls report
@@ -1095,7 +1105,8 @@ velocity `v₀` along that line; gravity there is 1.802 m/s² (F5 §3.2), which 
   checkpoint encoding (read in process by the test), the pending queue and any output buffer are byte-identical before
   and after; and the session reports terminal (`uc_status`'s terminal error `UC_INVALID`). The same for
   `uc_run_corpus` (a due command, nothing admitted, no row written) and for the live worker (injected counters; no
-  panic).
+  panic; a seeded `last_tick_lateness_ns` survives the refusal, as do the sealed tick and the pending count, and the
+  terminal error is `UC_INVALID`; review r15, finding 2).
 - `cbindgen` regenerates the C header; the game's records and the RPC snapshot gain the quantum view (it compiles and
   its corpus run equals `uc-bot`; presentation is F9's).
 
@@ -1411,8 +1422,14 @@ Several destinations may share a frame (review r1, finding 11): refusal 7 uses t
 them, and the path test uses every one.
 
 **At the Engage order** (refusal 13, nothing committed; review r1, finding 2):
-- `S`, `M`, `A` and every obstruction centre within `2⁶¹` µm of the route frame's origin per axis, so every difference
-  is at most 2⁶² µm (attained at ±2⁶¹; `2⁶² × 3,600 < 2⁷⁴` s-units) per axis;
+- `S`, `M`, `A` and every **relevant** obstruction centre within `2⁶¹` µm of the route frame's origin per axis, so every
+  difference is at most 2⁶² µm (attained at ±2⁶¹; `2⁶² × 3,600 < 2⁷⁴` s-units) per axis. **A sphere is relevant
+  unless its per-axis extent is disjoint from the segment's bounding box** (review r15, finding 1: a remote destination
+  with its centre at `2⁶¹ + 1` µm on the star frame's X axis, whose 1 km sphere cannot touch the route, must not turn
+  `APPLIED` into 13): on §6.2's rounded µm points, in `i128`, a sphere is discarded when on some axis `C_i + r < min(S_i, A_i)`
+  or `C_i − r > max(S_i, A_i)`. A discarded sphere can neither come within `r` of the segment nor contain `A` (its
+  distance along that axis alone exceeds `r`), so §6.2's tests skip it too, and restore discards exactly the same
+  spheres. The rounding of a remote centre to µm is done in `i128` (centres lie in F4's range, below 2⁸⁶ s-units);
 - `L ≥ 2²⁰` s-units (§6.1; review r2, finding 4);
 - `max |Δᵢ| · (W_max + 1) ≤ 2¹²⁶`, formed with `u128::checked_mul` (review r3, finding 3: the operands reach 2⁷⁴ and
   2⁶², so the product itself can exceed `u128`): an overflow **is** refusal 13, and otherwise the comparison decides.
@@ -1561,7 +1578,9 @@ moon and no city, and F3's own tests index its frames. Neither is edited for F6'
     every spin phase) is in no child grid, and the city side (+Z) is clear of it;
   - the destinations: the station (marker at its origin, arrival 24 km, obstruction 8 km), the planet (arrival
     1,050 km, obstruction 1,008.9 km), the moon (marker at its origin, arrival 150 km, obstruction 50 km) and the city
-    (`on_parent_surface` true; the others false);
+    (`on_parent_surface` true; the others false); and, appended last so no ordinal moves, **a remote destination**
+    (review r15, finding 1): a static frame on the star frame's X axis at `2⁶¹ + 1` µm, its destination at its origin
+    with obstruction 1 km and arrival 2 km;
   - **the spawn**: the Golem in the station frame at (+1,000 m, 0, 0) with identity orientation (body +X toward the
     planet, so `cos_ppm` = 10⁶), at rest. Then `S` is 1,289,043,655 m from the planet on −X, `d` is axial, `A` is
     the planet's centre − 1,050 km on X exactly, and `L` = **1,287,993,655 m** exactly (`σ = τ = 1`, both shifts
@@ -1903,6 +1922,9 @@ planet's 2,000 km grid and 1,632.5 km from the moon's centre, 1,332.5 km outside
   - departure from the station frame to the star frame, one membership increment, `QT_DEPARTED`;
   - the plan: `n₁ = 1`, `n₂ = 757`, `h = 579`, `c = 0`, `N = 1,158` (Appendix B's oracle values for
     `L = 1,287,993,655 m`);
+  - with the remote destination present (its centre beyond §9's 2⁶¹ µm cap, its sphere disjoint from the route's
+    bounding box): the same plan, the same arrival tick, the same frame and one `QT_ARRIVED`, as without it (review
+    r15, finding 1);
   - arrival at `k₀ + 1,157`: the ship in the planet's frame, its position the analytic arrival point rotated by
     `q(k)` within `ε_A` plus the link bound (F5 §2.4), its velocity the exit velocity rotated without the cross term,
     angular zero; **exactly one** membership increment and **exactly one** `QT_ARRIVED` for the leg, and no
@@ -2086,7 +2108,7 @@ calibrating, beside F4's and F5's figures, against 3 µs at p99; the Engage pass
 | Surface destinations | a destination whose world-schema-3 `on_parent_surface` is true (the `StarMapObjectType` field) is refused by PR 2 (11) from any route frame; bodies, moons and stations are not; PR 3 lifts it if the owner chooses | `on_parent_surface` **Sourced** (DataCore); the refusal **Declared** |
 | Cooldown | `round(60 cooldownTime)` ticks after a leg; after a cut, scaled by `min(u_abort, D_v) ÷ D_v` (the abort tick's speed ÷ drive speed, clamped to 1 before rounding, so never longer than `T_cool`; review r5, finding 2) | **Sourced** (`sub_145651dc0`) |
 | Restrictions | within the obstruction sphere about the nearest body ancestor's origin (largest radius among its destinations); `Interior` frames; ship frames; within the arrival radius; fuel, power, towing, interdiction and jump points not modelled | flags **Sourced** (`sub_1455fbf10`, `sub_1455deec0`, `class_148aaf098__vf239`, `__vf240`), the origin **Sourced**; the geometry **Declared** |
-| Path obstruction | at the departure snapshot `q(k₀ − 1)` only (review r9, finding 6; review r11, finding 6): the segment `[S, A]` against every destination's obstruction sphere (body origin or marker), the segment test skipped for spheres containing `S`, the endpoint `A` tested against every sphere (review r8, finding 4), exact on µm points; not re-tested at arrival | **Declared** (the client raycasts quantum obstacle entities) |
+| Path obstruction | spheres whose per-axis extent is disjoint from the segment's bounding box discarded first, before §9's centre cap (review r15, finding 1); at the departure snapshot `q(k₀ − 1)` only (review r9, finding 6; review r11, finding 6): the segment `[S, A]` against every destination's obstruction sphere (body origin or marker), the segment test skipped for spheres containing `S`, the endpoint `A` tested against every sphere (review r8, finding 4), exact on µm points; not re-tested at arrival | **Declared** (the client raycasts quantum obstacle entities) |
 | Abort | accepted while the next tick is a ramp or cruise tick (`index < h + c`) and only once (19); the cut recorded against the original plan; braking mirrors the moves made, up to the ramp (`N_eff = 2i` or `i + h`); the drop-out when `index = N_eff`, at once in stage 1 when the cut leaves no tick (`index = 0`), with a settled incarnation; drop-out in the route frame | **Declared** (the client's emergency state not traced) |
 | Admission and engage bounds | §9 | **Declared** |
 | Events | `QT_*` codes 64–71, after the tick's command events | **Declared** |
@@ -2347,3 +2369,4 @@ profiles, rising and falling, satisfy every invariant.
 | 12 | Astra (`out/review/f6-brief-astra12.md`) | 6 (5 P2, 1 P3) | Revised (r13); Astra judged the restore policy sound, reproduced every number again and confirmed round 11's resolutions. **1** the requirement adds `min_ppm` in integers after rounding the increment, in row F6-13, execution, restore and the oracle; review r12's 0.49 m witness (10¹⁵, not 10¹⁵ + 1) joins the cross-target gate (§5.2, §10, §11). **2** restore requires a latched demand's remaining hold `expires.saturating_sub(K) ≤ HOLD_MAX`, expired latches valid; 600 restored, 601 refused, the first model step after arrival obeys the demand (an F4 restore amendment, §8.2, §15). **3** publication serial exhaustion rolls the revision before any mutation, with a full baseline, refused only when the revision is exhausted too, so the final tick is reached; tested on its own; "every submission is `UC_LATE`" qualified to otherwise admissible submissions (§8.1, §9, §15). **4** `uc_step(n)` preflights the watermark for all `n` ticks, all or nothing, as it does the tick counter; the two-tick call at the headroom boundary is refused with the sealed tick, watermark, pending command and recoverable receipt unchanged (§8.1, §15). **5** refusal 11's fixed-marker test on its own: a star-frame ship aligned and calibrated toward a moving non-surface moon refused 11 unchanged, the same marker from the planet's frame admitted (§12). **6** the cruise-abort proof uses `d(n) ≥ ⌊κ D_v⌋ ≥ 1` per remaining cruise tick (the old `≥ κ D_v` is false on the flat leg: 56,842 against 56,842.21); §15's F4 row names every live ship's epochs (§6.6, §15) |
 | 13 | Astra (`out/review/f6-brief-astra13.md`) | 5 (5 P2) | Revised (r14); Astra confirmed the round-12 changes and reproduced every number again. **1** every positions-only carry (calibration, refusal 7, the marker and obstruction centres, their restore re-runs) is F3's walk, `up_position` then `down_candidate`, not `World::carry_position`, whose motion carry checks `Ω × r`; the failed-carry test is paired with the 10¹² m in-range case, an available sample on both targets (§5.2, §12). **2** a restored latch needs a non-zero pilot and `1 ≤ latch.epoch ≤ ship.pilot.epoch`; the future `(B, 8)` latch on an `(A, 7)` ship refused, a legitimate older latch restores and stays inert across the handoff (an F4 restore amendment; §8.2, §15). **3** `uc_step(n)` preflights the tick counter, the watermark, the cursor (serial, or one available rollover) and a bound registrar's final tick for the whole call; each boundary tested with a command due on the first tick, the cursor, queue and receipt unchanged (§8.1). **4** the live worker handles exhaustion without `expect`: a terminal `UC_INVALID`, nothing scheduled after the final tick, the last publication readable; checked `tick + 1` in the debt reset and the registrar's pilot transitions; tested with injected boundary counters (§8.1, §15). **5** the settled tick's `UcActuation`: mode SCM, zero demanded and applied fractions, the pilot, entity and generation unchanged, before and after restore (§7.1, §12). **Sweep** (`ucsim`): `Host::publish`'s two `expect`s made unreachable by the pre-mutation checks and replaced by checked returns; `uc_stop` at an exhausted cursor records its receipts without publishing; restore's revision check already precedes replacement; the corpus runner's `tick + 1`, the admitted-demand and the fixture `expect`s are unreachable from these boundaries and left |
 | 14 | Astra (`out/review/f6-brief-astra14.md`) | 4 (4 P2) | Revised (r15); Astra found no further restore closure break, confirmed the round 11–13 changes and reproduced every number again. **Counter exhaustion policy adopted** (owner-directed, Declared; §8.1, §9, §13, §14, §15), resolving findings 1–3: every entry point that would advance a session (`uc_step(n)`, the live worker, `uc_run_corpus`) checks, for the whole call and before any mutation (for the corpus runner before its first admission or output write), that completing it cannot exhaust the tick, the watermark, the serial (one publication kept for `uc_stop`) or a bound registrar's final tick; a refusal leaves everything unchanged and makes the session terminal through F1's existing path, with no further promise. The final-cursor revision rollover, `uc_stop`'s non-publishing fallback and the live worker's separate exhaustion contract are removed; `uc_schedule`'s checked addition and its trivial `next_tick = 0` remain, as do the checked `tick + 1` in the debt reset and the pilot transitions. Tests: one refused call per counter, the checkpoint encoding, queue and output byte-identical, the session terminal. **4** adopted: the positions-only walk applies `position::in_range` after each upward link, as F3's does; the nested-carrier case (out of range at the first ancestor, in range at the body) gives an unavailable sample, preserved progress and refusal 20 (§5.2, §12) |
+| 15 | Astra (`out/review/f6-brief-astra15.md`) | 3 (3 P2) | Revised (r16); Astra judged both policies sound, found no closure break, confirmed rounds 11–14 and reproduced every number. **1** an obstruction sphere whose per-axis extent is disjoint from the segment's bounding box (on §6.2's rounded µm points, in `i128`) is discarded before §9's 2⁶¹ µm centre cap and skipped by §6.2's tests, identically on restore; the route fixture gains a remote destination at `2⁶¹ + 1` µm on the star frame's X axis, and the fixture leg keeps its plan, arrival tick, frame and single `QT_ARRIVED` (§6.2, §9, §12, §13). **2** the live worker's exhaustion check runs under the host lock before the scheduler's `last_tick_lateness_ns` store; the test seeds lateness and asserts it survives with the sealed tick, the pending count and terminal `UC_INVALID` (§8.1). **3** the event contract is at most one ordinary event per command, the expired live `UC_THRUST` keeping its `STALE` receipt and no event; a tick with an expired thrust and an Engage checks the receipt, the ordered events and the exact watermark increment; the 196,992 ceiling holds (§8.1) |
