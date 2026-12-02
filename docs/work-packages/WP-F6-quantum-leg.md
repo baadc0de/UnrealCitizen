@@ -387,7 +387,7 @@ was non-zero). Order rows apply at stage 1; condition rows at the stage named.
 | 17 | `WRONG_SPOOL_STATE` | Spool outside Idle; Unspool outside Spooling and Spooled |
 | 18 | `NOT_ALIGNED` | Engage while the **current** angle to the target exceeds the process limit (`cos_ppm < c_process`, §5.2) |
 | 19 | `ALREADY_ABORTED` | Abort when the leg already has a cut (review r2, finding 1) |
-| 20 | `UNREACHABLE` | a carry Engage needs fails: the marker into the ship's parent frame (the angle and the requirement) or the ship up to its nearest body (code 7's test), a position the positions-only walk (§5.2) finds outside F4's admitted range (review r3, finding 8) |
+| 20 | `UNREACHABLE` | a carry Engage needs fails: the ship or the marker up to the route frame (the angle and the requirement; review r16, finding 1) or the ship up to its nearest body (code 7's test), a position the positions-only walk (§5.2) finds outside F4's admitted range (review r3, finding 8) |
 | 21 | `BEYOND_RANGE` | the marker is farther from the ship than the drive's `jumpRange` (review r3, finding 15; the client would jump partway, §6.1) |
 
 **Checks per action, in this order; the first that fails is the receipt's code:**
@@ -474,8 +474,8 @@ is 10⁶.
 - **When it runs** (Sourced conditions, §2.4): state Spooling or Spooled, a target, the delay elapsed, and the ship not
   strictly inside its nearest body ancestor's obstruction sphere (refusal 7's test). In Cooldown it does not run
   (**Declared**: the client allows it there, but our cooldown has no spool, which the client also requires).
-- **The positions-only walk** (review r13, finding 1). Every "positions only" carry in this brief (the marker into the
-  ship's parent frame here, the ship up to its nearest body for refusal 7, the marker and the obstruction centres into
+- **The positions-only walk** (review r13, finding 1). Every "positions only" carry in this brief (the ship and the
+  marker up to the route frame here, the ship up to its nearest body for refusal 7, the marker and the obstruction centres into
   `F`, §6.1–6.2, and their re-runs on restore) is F3's walk of a point: `Link::up_position` up to the common ancestor,
   **with `position::in_range` applied after each upward link** (as F3's walk does, `world.rs`; `up_position` itself
   checks only the `i128` arithmetic; review r14, finding 4), then `Link::down_candidate` down (which checks the range
@@ -484,10 +484,21 @@ is 10⁶.
   `Ω × r` and would refuse a point that fits: a ship in Hurston's frame targeting a fixed station marker 10¹² m away on
   a parent-frame axis has a rate–offset product of about 8.7 × 10²⁷, above 2⁹², yet the marker's position fits. Only
   the departure and arrival reframes, which carry motion, use F4's full carry.
-- **The angle** `cos_ppm`. `M_p` is the target's marker carried into the ship's parent frame (the positions-only walk,
-  the stage-1 snapshot, `q(k − 1)` for spinning links, F5 §2.4). `w = M_p − p` in s-units; `w′ = w >> σ_w` with
-  `σ_w = max(0, bitlen(max |wᵢ|) − 60)` (arithmetic shift); `f` the first column of the ship's quantised matrix
-  (row 5): body +X, the forward axis, in the parent frame. Then
+- **The geometry is the route's** (review r16, finding 1). Calibration and Engage measure in the **route frame** `F`
+  that the departure would use (§6.1: the lowest common ancestor of the ship's frame and the destination's frame),
+  never in the ship's own frame: both the ship's position `p_F` and the marker `M` are walked **up** to `F` (the
+  positions-only walk, the stage-1 snapshot, `q(k − 1)` for spinning links, F5 §2.4), and the ship's orientation is
+  composed up the same links exactly as the departure reframe composes it (F4 row 9), giving its forward axis in `F`.
+  So the sampled direction and distance are those of the leg Engage would plan (`w = M − p_F = −d`), with no
+  transposed rotation anywhere: F4's quantised rotation and its transpose are only approximate inverses, and carrying
+  the marker **down** into the ship's frame let a ship face away from its route (Astra's witness: a static child frame
+  at zero translation with quaternion `(0, 0, 480191942, 960383884)`, the route-frame marker at `(6 × 10¹¹, 8 × 10¹¹, 0)`
+  m, the ship 1 m along local +X from the carried marker and facing local −X: the down-carried sample read
+  `cos_ppm` = 1,000,000, while after the departure carry the marker is about 744.058 m **behind** the ship). The
+  per-link availability checks are unchanged (each upward link's range filter; a failure is an unavailable sample).
+- **The angle** `cos_ppm`. `w = M − p_F` in s-units, in `F`; `w′ = w >> σ_w` with
+  `σ_w = max(0, bitlen(max |wᵢ|) − 60)` (arithmetic shift); `f` the first column of the quantised matrix of the ship's
+  orientation composed up to `F` (row 5): body +X, the forward axis, in `F`. Then
   `cos_ppm = clamp(round_half_away(10⁶ (f · w′) ÷ (2³⁰ ⌊√(Σ w′ᵢ²)⌋)), −10⁶, 10⁶)` (row F6-12), and 0 when `w′ = 0`.
   The clamp matters only for a marker a few s-units away (the floor root of a tiny `|w′|` can be well below it), where
   Engage is refused anyway (10). Since the arrival point lies on the segment from the ship to the marker (§6.1), the
@@ -512,7 +523,7 @@ is 10⁶.
   obstruction test, and records them in `sample` with the delay bit. A ship without a target, or in Transit or
   Cooldown, has `sample` zero. The publication reads only `sample` and the stored progress (§8.1), so it is the same
   after a restore as before it.
-- **A failed carry** (review r3, finding 8). Carrying the marker into the ship's parent frame, or the ship up to its
+- **A failed carry** (review r3, finding 8). Walking the ship or the marker up to the route frame, or the ship up to its
   nearest body, can be refused at the admitted range's extremes (a targeted ship carried far out in another ship's
   frame). Then the tick's sample is **unavailable**: `requirement = 0`, `cos_ppm = 0`, flags bit 2 set (the delay bit
   still recorded, bit 1 clear); progress is **unchanged** (neither advanced nor reset, and no event), as in the stall
@@ -873,7 +884,10 @@ to the final containing frame `G`, below) at `q(k)` (F5 §2.4's convention for s
 - **position** by the link algebra (`down` positions, F4 row 9), **orientation** composed down the links;
 - **velocity: the exit velocity** `eᵢ = round_half_away(v₀ Δᵢ ÷ L)` (row F6-8), rotated down each link with
   `rotate_t` and **no `Ω × r` term** (row F6-9; **Declared**: the client moves the ship in its zone's coordinates, so
-  it leaves quantum at `v₀` relative to the destination's frame; at Hurston's 1,050 km the dropped term is 739 m/s);
+  it leaves quantum at `v₀` relative to the **final containing frame `G`**, the frame it is committed into (review
+  r16, finding 2: rotated through every link from `F` down to `G` with no cross term, the velocity is the exit velocity
+  in `G`; in `D`, when `G` is a spinning moon below it, its carried value includes the moon's own `Ω × r`); at
+  Hurston's 1,050 km the dropped term is 739 m/s);
 - **angular velocity** 0.
 
 **Grid membership, checked on the carried position** (review r1, finding 10). For every body frame `B` on the path
@@ -1279,11 +1293,13 @@ finding 7; sweep), by that policy; any failure refuses the checkpoint. For the c
   equality is required of every live ship (below). A station-to-star checkpoint after the first move with both at 1 is refused; the root-to-station leg, which
   never reframed, restores with both at 1.
 - **Transit, the departure reproduced** (review r8, finding 1: the requirement Engage compared against, and so the
-  earliest departure, depends on the leg's own geometry, and the saved route in `F` alone cannot reproduce it, because
-  the departure carry and the requirement's shifted root round in the origin frame). From `origin_frame`,
+  earliest departure, depends on the leg's own geometry; since review r16 the requirement and the angle are measured in `F` from
+  `start` and the held orientation, and the origin inputs serve the checks that read the origin frame itself: 7, 8, 9,
+  20 and the route frame's identity). From `origin_frame`,
   `origin_pos` and `origin_q` at `q(departure_tick − 1)`, restore re-runs Engage's pose-dependent steps exactly as
-  Engage ran them: the carries (20), the requirement `R_dep` (§5.2), the angle (18: `cos_ppm ≥ c_process` from
-  `origin_q`'s forward axis), the frame tests (8, 9) and the obstruction test of the ship's position (7); the departure
+  Engage ran them: the carries (20), the requirement `R_dep` and the angle (18: `cos_ppm ≥ c_process`), both in `F`
+  from `start` and the held orientation, which equal the up-carries of `origin_pos` and `origin_q` (§5.2's route-frame
+  geometry; review r16, finding 1), the frame tests (8, 9) and the obstruction test of the ship's position (7); the departure
   reframe's carry of `origin_pos` and `origin_q` into `F` must equal `start` and the ship's held orientation exactly.
   **Of refusal 14, restore repeats exactly** (review r9, finding 4) the parts the stored pose determines: the position
   and orientation carry, the carried position's admitted range and the link checks that read the offsets. It does
@@ -1695,6 +1711,10 @@ new cases. Encoding 4 breaks both. PR 2 therefore:
 - **Stage-3q event order** (review r10, finding 7): Target at tick 1 and Spool at tick 73 on the route fixture end the
   spool (its 318th tick) and the calibration (its 300th step) both at tick 390; that tick's events are `QT_SPOOLED`
   then `QT_CALIBRATED`, in that order, on both targets (a corpus line in `quantum-calibration` and a rules test).
+- **The route-frame geometry** (review r16, finding 1): Astra's witness (above, §5.2), gated at three points: **at
+  sampling** its `cos_ppm` is about −10⁶ in `F` (beyond the warning angle: progress reset, never advancing); **at Engage**
+  a ship restored Spooled with full progress and that pose is refused 18 (recomputed in `F`); **on restore** a Transit leg
+  with that origin pose is refused by the re-run of 18. The fixture's axial legs are unchanged (identity links).
 - **A failed carry** (review r3, finding 8): a targeted ship carried in another ship's frame so far out that the
   marker's carry into its parent frame is refused: the sample is unavailable (bit 2, requirement and cosine 0), its
   progress is unchanged and no event is emitted, Engage is refused 20, the publication shows bit 6, and a checkpoint
@@ -1957,6 +1977,11 @@ planet's 2,000 km grid and 1,632.5 km from the moon's centre, 1,332.5 km outside
     planet + 1; the arrival publication has the ship in the moon's frame, `UcQuantum.destination` 0 in Cooldown, and
     one `QT_ARRIVED` in the tick's events; at rest and held, F5 changes nothing on the next tick (no membership change before
     F7 takes control).
+- **The exit velocity's frame** (review r16, finding 2): a planet destination whose arrival point lies inside a child
+  moon's grid, **off the moon's spin axis**, the moon spinning: with `v₀ = 0` the published velocity in `G` (the moon) is
+  zero, and its value carried up into `D` (the planet) by F4's link algebra equals the moon's `Ω × r` at `A` plus the
+  moon link's own terms, non-zero (asserted against the oracle); with `v₀ > 0` the published velocity in `G` is the exit
+  velocity rotated down to `G`.
 - **A moving exit** (review r7, finding 2): the planet's destination with its arrival point just inside the moon's
   grid, on the side facing the planet, and `v₀ > 0` so that the exit velocity (toward the planet's centre) has an
   outward component relative to the moon that carries the ship more than `h` beyond the moon's grid in one tick: one
@@ -2091,7 +2116,7 @@ calibrating, beside F4's and F5's figures, against 3 µs at p99; the Engage pass
 | Route geometry | the radius test exact in s-units; `A` by the shifted construction within 10 s-units; `L` by the shifted root, within `2^τ (1 + √3)` absolutely; routes with `L < 2²⁰` s-units refused, so `L` is within one ppm; progress `pos = S + ⌊Δ travelled ÷ L⌋` with an exact remainder; transit velocity `round(Δ u ÷ L)` | **Declared** |
 | Arrival point | on the line from the marker to the ship at the arrival radius; no lateral offset | line **Sourced** (`sub_1455a1b50`); radius field inferred; offset 0 **Declared** (client cvars `v_qdrive.maxArrivalDelta`, `…DistanceForDelta`, random) |
 | Route frame and fixed marker | the lowest common ancestor; the marker fixed in it (refusal 11) | **Declared** |
-| Start and exit speed | `v₀` the forward speed clamped to `[0, E]`; exit velocity `v₀` along the route; arrival velocity rotated without `Ω × r`; angular 0; orientation held | `v₀`'s source **Sourced** (`sub_14562c220`), its reading **Declared**; the rest **Declared** |
+| Start and exit speed | `v₀` the forward speed clamped to `[0, E]`; exit velocity `v₀` along the route, **relative to the final containing frame `G`** (review r16, finding 2); arrival velocity rotated down to `G` without `Ω × r`; angular 0; orientation held | `v₀`'s source **Sourced** (`sub_14562c220`), its reading **Declared**; the rest **Declared** |
 | Transit | no environment sample (queries answer the vacuum), gravity, aerodynamics, contact or F5 crossings; no model step; actuation zero | **Declared** |
 | Arrival | one frame change from `F` to the destination's frame, continued down into any child body grid of it that contains the arrival point (F5's entry loop at `q(k)`), however many body grids; each body grid on the path checked on the carried position; the final containing frame `G` (`D` or a body below it); success: one `QT_ARRIVED`, with one increment of the membership and ship frame epochs when `G ≠ F` and none when `G = F` (compared with `G`, never `D`; review r5, finding 4); the arrival publication names `G` and no destination (the last Transit publication names it, §8.1); failure (refused reframe, a failed grid check, an exhausted epoch): `QT_DROPPED`, no epoch change, F5's unevented rule afterwards | **Declared** |
 | Arrival grid margin | every body ancestor `B` of a destination: `|marker in B| + arrival radius + 1 m ≤ r_B`; the arrival's runtime containment check is authoritative for every chain (a failure is `QT_DROPPED`), the margin a design rule that rules the failure out only for chains of spinning links | **Sourced** design rule (`sub_1455e3c30`) with F5's band **Declared**; the runtime authority **Declared** |
@@ -2153,7 +2178,7 @@ calibrating, beside F4's and F5's figures, against 3 µs at p99; the Engage pass
 | Obstruction centre at a body's origin, largest radius | 4.4, 6.2 | a body with several destination records, or a marker off its origin | the most restrictive radius applies; a marker off the origin does not move the sphere | admission of two destinations |
 | `v₀`'s reading and clamp | 6.3 | a ship departing backwards or faster than `E` | it departs from rest, or at `E` | `v₀` cases |
 | No rotation in transit, no auto-alignment | 7.1 | the client aligns the ship before departure | the ship keeps the attitude Engage accepted (within the process angle) | — |
-| Exit velocity without `Ω × r` | 7.2 | arrival into a spinning frame | the ship arrives at `v₀` relative to the body; the inertial carry would add 739 m/s at Hurston's arrival radius | arrival test |
+| Exit velocity without `Ω × r` | 7.2 | arrival into a spinning frame | the ship arrives at `v₀` relative to the frame it is committed into (`G`), not to the destination's frame when they differ; the inertial carry would add 739 m/s at Hurston's arrival radius | arrival test |
 | One crossing for nested grids | 7.2 | a destination below several body frames | one membership increment and event, not one per level | nested-body test |
 | Arrival membership at `q(k)` only | 7.2 | an endpoint just inside a child grid with an outward component of exit velocity | one `QT_ARRIVED` at `k`, then an ordinary, unevented F5 crossing at `k + 1` | moving-exit test |
 | Obstruction tested at departure only | 6.2 | a sphere that moves in the route frame during the leg (a moon off its planet's spin axis) | the leg may arrive inside that sphere (one `QT_ARRIVED`, into the frame containing `A`); while it stays, Engage is refused 4 in its cooldown and 3 after it (no calibration inside an obstruction sphere); refusal 7 needs a ship calibrated outside that then enters | moving-moon test; refusal 7 test |
@@ -2370,3 +2395,4 @@ profiles, rising and falling, satisfy every invariant.
 | 13 | Astra (`out/review/f6-brief-astra13.md`) | 5 (5 P2) | Revised (r14); Astra confirmed the round-12 changes and reproduced every number again. **1** every positions-only carry (calibration, refusal 7, the marker and obstruction centres, their restore re-runs) is F3's walk, `up_position` then `down_candidate`, not `World::carry_position`, whose motion carry checks `Ω × r`; the failed-carry test is paired with the 10¹² m in-range case, an available sample on both targets (§5.2, §12). **2** a restored latch needs a non-zero pilot and `1 ≤ latch.epoch ≤ ship.pilot.epoch`; the future `(B, 8)` latch on an `(A, 7)` ship refused, a legitimate older latch restores and stays inert across the handoff (an F4 restore amendment; §8.2, §15). **3** `uc_step(n)` preflights the tick counter, the watermark, the cursor (serial, or one available rollover) and a bound registrar's final tick for the whole call; each boundary tested with a command due on the first tick, the cursor, queue and receipt unchanged (§8.1). **4** the live worker handles exhaustion without `expect`: a terminal `UC_INVALID`, nothing scheduled after the final tick, the last publication readable; checked `tick + 1` in the debt reset and the registrar's pilot transitions; tested with injected boundary counters (§8.1, §15). **5** the settled tick's `UcActuation`: mode SCM, zero demanded and applied fractions, the pilot, entity and generation unchanged, before and after restore (§7.1, §12). **Sweep** (`ucsim`): `Host::publish`'s two `expect`s made unreachable by the pre-mutation checks and replaced by checked returns; `uc_stop` at an exhausted cursor records its receipts without publishing; restore's revision check already precedes replacement; the corpus runner's `tick + 1`, the admitted-demand and the fixture `expect`s are unreachable from these boundaries and left |
 | 14 | Astra (`out/review/f6-brief-astra14.md`) | 4 (4 P2) | Revised (r15); Astra found no further restore closure break, confirmed the round 11–13 changes and reproduced every number again. **Counter exhaustion policy adopted** (owner-directed, Declared; §8.1, §9, §13, §14, §15), resolving findings 1–3: every entry point that would advance a session (`uc_step(n)`, the live worker, `uc_run_corpus`) checks, for the whole call and before any mutation (for the corpus runner before its first admission or output write), that completing it cannot exhaust the tick, the watermark, the serial (one publication kept for `uc_stop`) or a bound registrar's final tick; a refusal leaves everything unchanged and makes the session terminal through F1's existing path, with no further promise. The final-cursor revision rollover, `uc_stop`'s non-publishing fallback and the live worker's separate exhaustion contract are removed; `uc_schedule`'s checked addition and its trivial `next_tick = 0` remain, as do the checked `tick + 1` in the debt reset and the pilot transitions. Tests: one refused call per counter, the checkpoint encoding, queue and output byte-identical, the session terminal. **4** adopted: the positions-only walk applies `position::in_range` after each upward link, as F3's does; the nested-carrier case (out of range at the first ancestor, in range at the body) gives an unavailable sample, preserved progress and refusal 20 (§5.2, §12) |
 | 15 | Astra (`out/review/f6-brief-astra15.md`) | 3 (3 P2) | Revised (r16); Astra judged both policies sound, found no closure break, confirmed rounds 11–14 and reproduced every number. **1** an obstruction sphere whose per-axis extent is disjoint from the segment's bounding box (on §6.2's rounded µm points, in `i128`) is discarded before §9's 2⁶¹ µm centre cap and skipped by §6.2's tests, identically on restore; the route fixture gains a remote destination at `2⁶¹ + 1` µm on the star frame's X axis, and the fixture leg keeps its plan, arrival tick, frame and single `QT_ARRIVED` (§6.2, §9, §12, §13). **2** the live worker's exhaustion check runs under the host lock before the scheduler's `last_tick_lateness_ns` store; the test seeds lateness and asserts it survives with the sealed tick, the pending count and terminal `UC_INVALID` (§8.1). **3** the event contract is at most one ordinary event per command, the expired live `UC_THRUST` keeping its `STALE` receipt and no event; a tick with an expired thrust and an Engage checks the receipt, the ordered events and the exact watermark increment; the 196,992 ceiling holds (§8.1) |
+| 16 | Astra (`out/review/f6-brief-astra16.md`) | 2 (2 P2) | Revised (r17); Astra judged both policies sound, found no further closure or exhaustion failure, confirmed rounds 11–15, reproduced every number, and found PR 1 ready to proceed. **1** calibration and Engage measure in the route frame the departure uses: the ship and the marker walked up to `F`, the orientation composed up as the departure composes it, so the sampled angle and distance are the planned leg's and no transposed rotation enters; per-link availability unchanged; Astra's witness (quaternion `(0, 0, 480191942, 960383884)`, marker at `(6 × 10¹¹, 8 × 10¹¹, 0)` m, the ship facing away, once read `cos_ppm` 10⁶ with the marker 744 m behind) gated at sampling, at Engage (18) and on restore (§4.4, §5.2, §8.2, §12). **2** the exit velocity's reference is the final containing frame `G`, in §7.2, the register and §14; an off-axis spinning-moon arrival checks the published velocity in `G` and its carried value in `D` (§7.2, §12, §13, §14) |
