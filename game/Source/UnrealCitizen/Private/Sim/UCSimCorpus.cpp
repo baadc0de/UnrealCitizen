@@ -697,7 +697,7 @@ struct FFixture
         Seat.seat = 17;
         Seat.ship = 4;
         Seat.pilot = 1;
-        if (const uint32 Rc = UCSim::Api()->registrar_create(1, &Seat, 1, &Token); Rc != UC_OK)
+        if (const uint32 Rc = UCSim::Call(UCSim::Api()->registrar_create, 1, &Seat, 1, &Token); Rc != UC_OK)
         {
             Error = FString::Printf(TEXT("uc_registrar_create returned %s"), UCSim::CodeName(Rc));
             return false;
@@ -718,7 +718,7 @@ struct FFixture
     ~FFixture()
     {
         Clients.Reset();
-        if (Token) UCSim::Api()->registrar_destroy(Token);
+        if (Token) UCSim::Call(UCSim::Api()->registrar_destroy, Token);
     }
     bool Read(int32 Client, const FResKey& Key, uint64 Actor, uint64 Request, UcGrantView& Out, FString& Error) const
     {
