@@ -25,6 +25,15 @@ fn run() -> Result<(), String> {
         println!("{}", uc_conformance::gate::rules(ship, station)?);
         return Ok(());
     }
+    if let [flag, packs @ ..] = args.as_slice()
+        && flag == "--section-digests"
+        && !packs.is_empty()
+    {
+        for pack in packs {
+            println!("{}", uc_conformance::gate::section_digests(pack)?);
+        }
+        return Ok(());
+    }
     if let [flag, pack, digest] = args.as_slice()
         && flag == "--session-pack"
     {

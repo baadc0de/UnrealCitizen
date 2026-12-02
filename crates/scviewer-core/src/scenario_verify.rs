@@ -6,8 +6,8 @@
 //!   (`SCPacks/<id>/env-<i>.ucpack`, `vehicle-<i>.ucpack`, `world.ucpack`, `bundle.ucpack`);
 //! - every pack file exists, decodes, and its digest (the BLAKE3 trailer) is the recorded one;
 //! - each input's exact contents: an environment pack is one `environment` section named by the route's environment
-//!   id (without a world, the definition's source); a vehicle pack is exactly its `vehicle` and `flight` sections
-//!   under the bare class name; the world pack is exactly one `world` section whose id is the route's `name` (given by
+//!   id (without a world, the definition's source); a vehicle pack is exactly its `vehicle`, `flight` and `quantum`
+//!   sections (WP-F6 §3.2), all three under the bare class name; the world pack is exactly one `world` section whose id is the route's `name` (given by
 //!   the caller from the route file, `--route-name`), and, from PR 2, exactly the `terrain` sections of the route's
 //!   terrain bodies (`--route`, the route file's `terrain` list) when the record's definition has `terrain_mesh`, and
 //!   none otherwise;
@@ -320,9 +320,11 @@ fn verify_inner(
         let l = load(content, &v.pack, &v.pack_digest, &format!("vehicles[{i}]"))?;
         let mut kinds: Vec<(Kind, &str)> = l.bundle.sections.iter().map(|s| (s.body.kind(), s.id.as_str())).collect();
         kinds.sort();
-        if kinds != [(Kind::Vehicle, v.record.as_str()), (Kind::Flight, v.record.as_str())] {
+        let r = v.record.as_str();
+        if kinds != [(Kind::Vehicle, r), (Kind::Flight, r), (Kind::Quantum, r)] {
             failures.push(format!(
-                "vehicles[{i}]: expected exactly the vehicle and flight sections {:?}, found {:?}",
+                "vehicles[{i}] ({}): expected exactly the vehicle, flight and quantum sections {:?}, found {:?}",
+                v.pack,
                 v.record,
                 kinds.iter().map(|(k, id)| format!("{} {id}", k.name())).collect::<Vec<_>>()
             ));

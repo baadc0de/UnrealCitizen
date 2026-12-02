@@ -50,6 +50,7 @@ fn live_phase1_world() {
     println!("extracted in {:.1} s", started.elapsed().as_secs_f64());
     let Body::World(w) = &pack.sections[0].body else { panic!("not a world section") };
     assert_eq!(pack.sections[0].id, "phase1");
+    assert_eq!(pack.sections[0].schema, 3, "WP-F6 §3.1: the writer writes world schema 3");
     print_world(w);
 
     // ---- Placements against M1–M3 (and the interiors' chains, investigation §6) ----
@@ -194,6 +195,26 @@ fn live_phase1_world() {
         [25_000 * m, 24_000 * m, 8_000 * m, 10_000 * m]
     );
     assert_eq!((gd.frame as usize, gd.marker_provenance), (gg, Sourced));
+    // ---- World schema 3 (WP-F6 §3.1): each destination's onParentSurface, its map type's field as authored ----
+    // Read here independently: the StarMapObject's `type`, then that StarMapObjectType's `onParentSurface`.
+    for (name, d) in [("Lorville", lorville), ("Hurston", h), ("Green Glade", gd)] {
+        let ty = session.datacore_record(&d.record_guid).unwrap()["type"].as_str().unwrap().to_owned();
+        let map_type = session.datacore_record(&ty).unwrap();
+        let authored = map_type["onParentSurface"].as_bool().unwrap();
+        let flag = d.on_parent_surface.expect("a schema-3 destination holds its flag");
+        assert_eq!(flag.value, authored, "{name}");
+        let note = &w.notes[flag.note as usize];
+        assert!(note.contains(&ty) && note.contains("onParentSurface"), "{name}: {note}");
+        println!(
+            "WP-F6 {name} {} on_parent_surface {} (map type {} {ty}: onParentSurface {authored})",
+            d.record,
+            flag.value,
+            map_type["__record_name"].as_str().unwrap_or_default()
+        );
+    }
+    // The surface destination is the city, not the body or the station (refusal 11, WP-F6 §6.1).
+    let flags = [lorville, h, gd].map(|d| d.on_parent_surface.unwrap().value);
+    assert_eq!(flags, [true, false, false]);
 
     // ---- The environment sections: the station's, and the two interiors' (each frame binding one must find it) ----
     let mut sections: Vec<Section> = pack.sections.clone();
@@ -449,12 +470,13 @@ fn print_world(w: &World) {
     }
     for d in &w.destinations {
         println!(
-            "destination {} frame {} marker {:?} ({}) radii {:?}: {}",
+            "destination {} frame {} marker {:?} ({}) radii {:?} on_parent_surface {:?}: {}",
             d.record,
             d.frame,
             d.marker_um,
             p(d.marker_provenance),
             [d.adoption_radius_um, d.arrival_radius_um, d.obstruction_radius_um, d.detection_offset_um],
+            d.on_parent_surface.map(|f| f.value),
             w.notes[d.note as usize]
         );
     }

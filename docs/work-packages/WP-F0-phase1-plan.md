@@ -108,18 +108,20 @@ from its aero surfaces, which flight schema 2 carries unused; the replacement de
 distribution.
 
 **Pack data.**
-- Kind 3 (`flight`) also holds the quantum drive and tank that F6 reads, so it stays in every ship's pack while the
-  reference model is supported.
+- *Amended by WP-F6 PR 1 (§3, §15):* the quantum drive moves to a kind of its own **now**, not when the reference
+  model retires: kind 6 (`quantum`), schema 1, written by prep, carries every scalar leaf of the fitted drive the
+  client's drive reads (kind 3 lacks the calibration fields). Kind 3's `quantum` block stays in the flight section,
+  carried and **unread** by the rules, until a flight schema revision removes it; the two are checked equal.
 - A replacement model adds a section kind of its own, written at prep. The pack container, the vehicle (contact)
   section and the other sections are unchanged (`docs/pu/simulation-pack.md`: versioning is per kind and schema).
-- When the reference model is retired, quantum data moves to a kind of its own, schema-versioned, written by prep.
-  Packs, their digests and the prepared records are then re-written.
+- Packs, their digests and the prepared records were re-written with kind 6 (WP-F6 PR 1).
 - **Required sections.** A digest identifies a pack; it does not say that the pack holds what a ruleset needs. So the
   ruleset declares the `(kind, schema)` pairs each entity kind requires (a ship: its vehicle section, its model's
   flight data and its quantum data). They are checked when a session is created and when an entity is created from
   content. A missing one is refused before play (`UC_INCOMPATIBLE` at creation, a denied `Create` after). F1 adds the
-  check; F4 and F6 declare their pairs. A test refuses an older pack (kind 3 only) against a ruleset that requires a
-  quantum kind.
+  check; F4 and F6 declare their pairs. The ship requirement `(quantum, 1)` is the **ruleset's**, beside the flight
+  model's pairs, whatever the model (WP-F6 PR 1). A test refuses an older pack (kind 3 only) against a ruleset that
+  requires a quantum kind (`uc-rules` `tests/quantum.rs`, `ucsim` `tests/pack.rs`).
 
 **Identity.** The model and its version are part of the ruleset version (`RulesetId`). A session refuses a peer or a
 checkpoint with another model or other content before play. Tests cover a mismatched model, mismatched content and a

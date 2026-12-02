@@ -145,11 +145,12 @@ Phase 2's `persistd` mints cluster ids instead. The command shape stays.
   other required kinds **with the same id**.
 - The ruleset declares, per entity kind, the `(kind, schema)` pairs required:
   - in F1 a ship requires `vehicle` schema 1 only;
-  - F4 adds `flight` schema 1, whose section also carries the reference model's quantum data. F6 therefore adds no
-    pair while that holds (`WP-F0` "Flight-model seam", pack data).
+  - F4 adds `flight` schema 1, whose section also carries the reference model's quantum data (WP-F5 PR 2: schema 2);
+  - *amended by WP-F6 PR 1:* F6 adds the pair `(quantum, 1)`, the ruleset's own, required of every ship beside the
+    flight model's pairs (`Requirements::of`; `WP-F0` "Flight-model seam", pack data).
 - **At session creation** every asset in the bundle is checked:
   - each vehicle section has every required companion, at the required schema;
-  - no companion section lacks its vehicle section (no orphan `flight` with another asset's id);
+  - no companion section lacks its vehicle section (no orphan `flight` or `quantum` with another asset's id);
   - the sections the ruleset requires of every session are present: none in F1; F3's world will be one.
 
   A failure is `UC_INCOMPATIBLE` before any session exists.

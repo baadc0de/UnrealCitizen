@@ -25,6 +25,7 @@ fn bundle_with(w: WorldSection) -> Bundle {
         sections: vec![
             Section::new("ship", Body::Vehicle(pack(include_str!("../../uc-pack/fixtures/vehicle.json")))),
             Section::new("ship", Body::Flight(serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json")).unwrap())),
+            Section::new("ship", Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
             Section::new("env/station.socpak", Body::Environment(pack(include_str!("../../uc-pack/fixtures/platform.json")))),
             Section::new("env/hangar.socpak", Body::Environment(hangar)),
             Section::new("route", Body::World(w)),

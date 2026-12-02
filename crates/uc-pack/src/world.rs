@@ -6,8 +6,13 @@
 //! (`uc_rules::content`).
 //!
 //! Schema 1 is WP-F3's. Schema 2 (WP-F5 §4.3) gives each body three more `Interpreted` fields, appended to the body's
-//! wire layout: `atmosphere_height`, `base_temperature` and `pressure_linear_falloff`. Both schemas decode; a body
-//! holds the three exactly in schema 2 ([`World::validate`]).
+//! wire layout: `atmosphere_height`, `base_temperature` and `pressure_linear_falloff`. A body holds the three exactly
+//! from schema 2 ([`World::validate`]).
+//!
+//! Schema 3 (WP-F6 §3.1) is schema 2 with each destination's `on_parent_surface` ([`SurfaceFlag`]: its
+//! `StarMapObjectType`'s field as authored, and the note naming the type record) appended to the destination's wire
+//! layout. Schema-3 destinations are their own wire type, so schemas 1 and 2 decode and encode the old destination
+//! layout byte for byte, their in-memory flag `None`. All three schemas decode.
 use anyhow::{Context, Result, bail, ensure};
 use bincode::Options;
 use serde::{Deserialize, Serialize};
@@ -442,14 +447,14 @@ struct BodyV2 {
     base_temperature: Interpreted,
     pressure_linear_falloff: Interpreted,
 }
-/// The section's wire layout, generic over the body layout.
+/// The section's wire layout, generic over the body and destination layouts.
 #[derive(Deserialize, Serialize)]
-struct WireWorld<B> {
+struct WireWorld<B, D> {
     frames: Vec<Frame>,
     collapsed: Vec<Collapsed>,
     bodies: Vec<B>,
     landing_areas: Vec<LandingArea>,
-    destinations: Vec<Destination>,
+    destinations: Vec<D>,
     notes: Vec<String>,
 }
 impl BodyV1 {
@@ -508,6 +513,68 @@ pub struct Destination {
     pub obstruction_radius_um: i64,
     pub detection_offset_um: i64,
     pub note: u16,
+    /// Schema 3 (WP-F6 §3.1), present exactly then: whether the destination lies on its parent's surface.
+    #[serde(default)]
+    pub on_parent_surface: Option<SurfaceFlag>,
+}
+/// A destination's `StarMapObjectType.onParentSurface`, as authored (Sourced: a DataCore field, read by the extractor
+/// from the type record the destination's `StarMapObject` names), with the note naming that type record.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SurfaceFlag {
+    pub value: bool,
+    pub note: u16,
+}
+/// A destination as schemas 1 and 2 lay it out on the wire (WP-F3's layout, unchanged).
+#[derive(Deserialize, Serialize)]
+struct DestinationV1 {
+    frame: u32,
+    marker_um: [i64; 3],
+    marker_provenance: Provenance,
+    record: String,
+    record_guid: String,
+    adoption_radius_um: i64,
+    arrival_radius_um: i64,
+    obstruction_radius_um: i64,
+    detection_offset_um: i64,
+    note: u16,
+}
+/// A destination as schema 3 lays it out: the old layout, then the flag and its note.
+#[derive(Deserialize, Serialize)]
+struct DestinationV3 {
+    v1: DestinationV1,
+    on_parent_surface: bool,
+    surface_note: u16,
+}
+impl DestinationV1 {
+    fn of(d: &Destination) -> Self {
+        DestinationV1 {
+            frame: d.frame,
+            marker_um: d.marker_um,
+            marker_provenance: d.marker_provenance,
+            record: d.record.clone(),
+            record_guid: d.record_guid.clone(),
+            adoption_radius_um: d.adoption_radius_um,
+            arrival_radius_um: d.arrival_radius_um,
+            obstruction_radius_um: d.obstruction_radius_um,
+            detection_offset_um: d.detection_offset_um,
+            note: d.note,
+        }
+    }
+    fn destination(self, on_parent_surface: Option<SurfaceFlag>) -> Destination {
+        Destination {
+            frame: self.frame,
+            marker_um: self.marker_um,
+            marker_provenance: self.marker_provenance,
+            record: self.record,
+            record_guid: self.record_guid,
+            adoption_radius_um: self.adoption_radius_um,
+            arrival_radius_um: self.arrival_radius_um,
+            obstruction_radius_um: self.obstruction_radius_um,
+            detection_offset_um: self.detection_offset_um,
+            note: self.note,
+            on_parent_surface,
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct World {
@@ -520,62 +587,82 @@ pub struct World {
     pub notes: Vec<String>,
 }
 impl World {
-    /// The payload of a section of `schema` (WP-F5 §4.3: schema 1 omits the schema-2 body fields).
+    /// The payload of a section of `schema` (WP-F5 §4.3: schema 1 omits the schema-2 body fields; WP-F6 §3.1: schemas
+    /// 1 and 2 omit the schema-3 destination flag).
     pub(crate) fn wire(&self, schema: u32) -> Result<Vec<u8>> {
-        fn wire<B>(w: &World, bodies: Vec<B>) -> WireWorld<B> {
+        fn wire<B, D>(w: &World, bodies: Vec<B>, destinations: Vec<D>) -> WireWorld<B, D> {
             WireWorld {
                 frames: w.frames.clone(),
                 collapsed: w.collapsed.clone(),
                 bodies,
                 landing_areas: w.landing_areas.clone(),
-                destinations: w.destinations.clone(),
+                destinations,
                 notes: w.notes.clone(),
             }
         }
+        let v2_bodies = || -> Result<Vec<BodyV2>> {
+            let mut bodies = Vec::with_capacity(self.bodies.len());
+            for b in &self.bodies {
+                let need = |v: Option<Interpreted>| v.context("a schema-2 body lacks a schema-2 field");
+                bodies.push(BodyV2 {
+                    v1: BodyV1::of(b),
+                    atmosphere_height: need(b.atmosphere_height)?,
+                    base_temperature: need(b.base_temperature)?,
+                    pressure_linear_falloff: need(b.pressure_linear_falloff)?,
+                });
+            }
+            Ok(bodies)
+        };
+        let v1_destinations = || self.destinations.iter().map(DestinationV1::of).collect::<Vec<_>>();
         Ok(match schema {
-            1 => crate::options().serialize(&wire(self, self.bodies.iter().map(BodyV1::of).collect()))?,
-            2 => {
-                let mut bodies = Vec::with_capacity(self.bodies.len());
-                for b in &self.bodies {
-                    let need = |v: Option<Interpreted>| v.context("a schema-2 body lacks a schema-2 field");
-                    bodies.push(BodyV2 {
-                        v1: BodyV1::of(b),
-                        atmosphere_height: need(b.atmosphere_height)?,
-                        base_temperature: need(b.base_temperature)?,
-                        pressure_linear_falloff: need(b.pressure_linear_falloff)?,
+            1 => crate::options()
+                .serialize(&wire(self, self.bodies.iter().map(BodyV1::of).collect(), v1_destinations()))?,
+            2 => crate::options().serialize(&wire(self, v2_bodies()?, v1_destinations()))?,
+            3 => {
+                let mut destinations = Vec::with_capacity(self.destinations.len());
+                for d in &self.destinations {
+                    let flag = d.on_parent_surface.context("a schema-3 destination lacks on_parent_surface")?;
+                    destinations.push(DestinationV3 {
+                        v1: DestinationV1::of(d),
+                        on_parent_surface: flag.value,
+                        surface_note: flag.note,
                     });
                 }
-                crate::options().serialize(&wire(self, bodies))?
+                crate::options().serialize(&wire(self, v2_bodies()?, destinations))?
             }
             other => bail!("world schema {other} is unknown"),
         })
     }
     /// Decode a payload of `schema` exactly (no trailing bytes).
     pub(crate) fn from_wire(payload: &[u8], schema: u32) -> Result<Self> {
-        fn world<B>(w: WireWorld<B>, body: impl Fn(B) -> Body) -> World {
+        fn world<B, D>(w: WireWorld<B, D>, body: impl Fn(B) -> Body, destination: impl Fn(D) -> Destination) -> World {
             World {
                 frames: w.frames,
                 collapsed: w.collapsed,
                 bodies: w.bodies.into_iter().map(body).collect(),
                 landing_areas: w.landing_areas,
-                destinations: w.destinations,
+                destinations: w.destinations.into_iter().map(destination).collect(),
                 notes: w.notes,
             }
         }
+        let v2 = |b: BodyV2| b.v1.body(Some([b.atmosphere_height, b.base_temperature, b.pressure_linear_falloff]));
+        let old = |d: DestinationV1| d.destination(None);
         Ok(match schema {
-            1 => world(crate::exact::<WireWorld<BodyV1>>(payload)?, |b| b.body(None)),
-            2 => world(crate::exact::<WireWorld<BodyV2>>(payload)?, |b| {
-                b.v1.body(Some([b.atmosphere_height, b.base_temperature, b.pressure_linear_falloff]))
+            1 => world(crate::exact::<WireWorld<BodyV1, DestinationV1>>(payload)?, |b| b.body(None), old),
+            2 => world(crate::exact::<WireWorld<BodyV2, DestinationV1>>(payload)?, v2, old),
+            3 => world(crate::exact::<WireWorld<BodyV2, DestinationV3>>(payload)?, v2, |d| {
+                d.v1.destination(Some(SurfaceFlag { value: d.on_parent_surface, note: d.surface_note }))
             }),
             other => bail!("world schema {other} is unknown"),
         })
     }
 
     /// The section's structural contract (WP-F3 §2) for a section of `schema`: the codec runs it on encode and
-    /// decode, and the rules run it before deriving content frames from a bundle they did not decode. A schema-2 body
-    /// holds the three schema-2 fields, each checked by its [`Field`]; a schema-1 body holds none of them.
+    /// decode, and the rules run it before deriving content frames from a bundle they did not decode. A body of
+    /// schema 2 or 3 holds the three schema-2 fields, each checked by its [`Field`]; a schema-1 body holds none of them.
+    /// A schema-3 destination holds its surface flag, with its note in range; a destination of schema 1 or 2 holds none.
     pub fn validate(&self, schema: u32) -> Result<()> {
-        ensure!(matches!(schema, 1 | 2), "world schema {schema} is unknown");
+        ensure!(matches!(schema, 1..=3), "world schema {schema} is unknown");
         let n = self.frames.len();
         let notes = self.notes.len();
         let note = |id: u16, what: &str| -> Result<()> {
@@ -655,8 +742,8 @@ impl World {
             Field::RotationPhase.check(&b.rotation_phase_at_epoch, notes)?;
             for (field, value) in b.schema2() {
                 match (schema, value) {
-                    (2, Some(v)) => field.check(v, notes)?,
-                    (2, None) => bail!("a schema-2 body lacks {field:?}"),
+                    (2 | 3, Some(v)) => field.check(v, notes)?,
+                    (2 | 3, None) => bail!("a schema-{schema} body lacks {field:?}"),
                     (_, Some(_)) => bail!("a schema-1 body holds {field:?}"),
                     (_, None) => {}
                 }
@@ -682,6 +769,12 @@ impl World {
                 "destination {}: negative radius",
                 d.record
             );
+            match (schema, d.on_parent_surface) {
+                (3, Some(flag)) => note(flag.note, &format!("destination {} on_parent_surface", d.record))?,
+                (3, None) => bail!("destination {}: a schema-3 destination lacks on_parent_surface", d.record),
+                (_, Some(_)) => bail!("destination {}: a schema-{schema} destination holds on_parent_surface", d.record),
+                (_, None) => {}
+            }
         }
         Ok(())
     }

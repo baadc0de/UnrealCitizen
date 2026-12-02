@@ -53,7 +53,7 @@
     "drive": "synthetic_drive",
     "tank": "synthetic_tank",
     "params": {"drive_speed_mm_s": 219200000000, "engage_speed_mm_s": 1500000, "stage_one_accel_mm_s2": 10246910000, "stage_two_accel_mm_s2": 24495000000, "spool_up_us": 5300000, "cooldown_us": 14400000, "calibration_delay_us": 1500000},
-    "spline": {"drive_speed_mm_s": 219200000000, "engage_speed_mm_s": 1500000, "stage_one_accel_mm_s2": 10246910000, "stage_two_accel_mm_s2": 24495000000, "spool_up_us": 5300000, "cooldown_us": 14400000, "calibration_delay_us": 1500000},
+    "spline": {"drive_speed_mm_s": 500000000, "engage_speed_mm_s": 1500000, "stage_one_accel_mm_s2": 250000, "stage_two_accel_mm_s2": 50000000, "spool_up_us": 4000000, "cooldown_us": 10000000, "calibration_delay_us": 1500000},
     "disconnect_range_mm": 20646000,
     "tank_capacity_uscu": 1000000
   },

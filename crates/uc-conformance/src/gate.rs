@@ -1682,6 +1682,26 @@ pub fn session(path: &str, digest: &str) -> Result<String, String> {
     }
     Ok(line)
 }
+/// `uc-bot --section-digests PACK` (WP-F2 §2's cross-target exit, extended by WP-F6 §12 PR 1): the pack decoded, each
+/// section re-encoded, one line per section (`section=<kind> schema=<n> id=<id> section_digest=<hex>`), then the pack's
+/// digest and the re-encoded pack's. Run on both targets, the lines must be equal; a re-encoding that differs from the
+/// file is an error.
+pub fn section_digests(path: &str) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let (bundle, digest) = uc_pack::Bundle::decode(&bytes).map_err(|e| format!("{path}: {e:#}"))?;
+    let mut lines = Vec::with_capacity(bundle.sections.len() + 1);
+    for s in &bundle.sections {
+        let d = s.digest().map_err(|e| format!("{path}: {e:#}"))?;
+        lines.push(format!("section={} schema={} id={} section_digest={d}", s.body.kind().name(), s.schema, s.id));
+    }
+    let again = bundle.encode().map_err(|e| format!("{path}: {e:#}"))?;
+    if again != bytes {
+        return Err(format!("{path}: the decoded pack re-encodes to other bytes"));
+    }
+    lines.push(format!("pack_digest={digest} bytes={} re-encoded=equal", bytes.len()));
+    Ok(lines.join("
+"))
+}
 /// `uc-bot --contact-compare VEHICLE ENVIRONMENT RULES UNREAL`.
 pub fn compare_files(
     ship: &str,
@@ -1717,6 +1737,22 @@ pub fn compare_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// `--section-digests` on the quantum fixture's pack: one line per section, then the pack digest, the re-encoding
+    /// equal to the file.
+    #[test]
+    fn section_digests_reencode_a_pack() {
+        let q: uc_pack::Quantum = serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap();
+        let bundle = uc_pack::Bundle::single("ship", uc_pack::Body::Quantum(q));
+        let bytes = bundle.encode().unwrap();
+        let path = std::env::temp_dir().join(format!("uc-section-digests-{}.pack", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let out = section_digests(path.to_str().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2, "{out}");
+        assert_eq!(lines[0], format!("section=quantum schema=1 id=ship section_digest={}", bundle.sections[0].digest().unwrap()));
+        assert!(lines[1].starts_with("pack_digest=") && lines[1].ends_with("re-encoded=equal"), "{out}");
+    }
     /// The pack as both roles in one v2 bundle: a test can pass one file as vehicle and environment.
     fn both(pack: &Pack) -> uc_pack::Bundle {
         uc_pack::Bundle::merge([

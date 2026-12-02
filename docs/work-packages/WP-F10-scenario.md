@@ -153,7 +153,7 @@ unknown key is refused.
   every ship's map.
 - **Section ids.** An environment pack is written with the route's exact environment id (the string the world section
   names), not the definition's spelling, so a spelling that `same_container` accepts still merges; without `world`,
-  with the definition's source. A vehicle pack's `vehicle` and `flight` sections are named by the bare class name
+  with the definition's source. A vehicle pack's `vehicle`, `flight` and (from WP-F6 PR 1) `quantum` sections are named by the bare class name
   (the existing scenarios already use the archive's spelling, so their pack digests do not change).
 - `world` and `bundle`: present exactly when `world` is set. `terrain_level` exactly when `terrain_mesh` is set.
 - `placements`: one per definition placement, in order; `id` is its index; `vehicle`, `landing_area` and `pilot`
@@ -269,7 +269,10 @@ installed archive's build.
   - every pack file exists, its trailer is valid, and its BLAKE3 equals the recorded digest;
   - **each input's exact contents**, before any merge: an environment pack holds exactly one `environment` section
     whose id is the route's environment id (without `world`, the definition's source); a vehicle pack holds exactly
-    the `vehicle` and `flight` sections under its resolved record name; the world pack holds exactly the route's
+    the `vehicle`, `flight` and `quantum` sections, all three under its resolved record name (*amended by WP-F6
+    PR 1, §3.2*: the sorted `(kind, id)` list equals `[(vehicle, r), (flight, r), (quantum, r)]`; a pack without its
+    quantum section, with one under another id, or with two, is refused, the message naming the pack and the
+    sections found); the world pack holds exactly the route's
     `world` section (id = the route's `name`) and, from PR 2, exactly the `terrain` sections of the route's terrain
     bodies **when the definition has `terrain_mesh`**, and none otherwise; a scenario without `world` has no world
     pack and no bundle and is checked per input only;

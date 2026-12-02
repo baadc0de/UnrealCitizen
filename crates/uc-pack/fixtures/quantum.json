@@ -1,0 +1,41 @@
+{
+  "drive": "synthetic_drive",
+  "tank": "synthetic_tank",
+  "normal": {
+    "drive_speed_mm_s": 219200000000,
+    "engage_speed_mm_s": 1500000,
+    "stage_one_accel_mm_s2": 10246910000,
+    "stage_two_accel_mm_s2": 24495000000,
+    "spool_up_us": 5300000,
+    "cooldown_us": 14400000,
+    "calibration_delay_us": 1500000,
+    "calibration_rate": 1000,
+    "min_calibration_requirement": 5000,
+    "max_calibration_requirement": 10000,
+    "calibration_process_angle_limit": 5,
+    "calibration_warning_angle_limit": 8,
+    "interdiction_effect_time": 2.5,
+    "effects": [2500000, 2.5, 2250000, 2250000, 2000000, 2500000, 1000000, 1000000, 2500000, 1000000, 4000000]
+  },
+  "spline": {
+    "drive_speed_mm_s": 500000000,
+    "engage_speed_mm_s": 1500000,
+    "stage_one_accel_mm_s2": 250000,
+    "stage_two_accel_mm_s2": 50000000,
+    "spool_up_us": 4000000,
+    "cooldown_us": 10000000,
+    "calibration_delay_us": 1500000,
+    "calibration_rate": 1000,
+    "min_calibration_requirement": 5000,
+    "max_calibration_requirement": 10000,
+    "calibration_process_angle_limit": 5,
+    "calibration_warning_angle_limit": 8,
+    "interdiction_effect_time": 5,
+    "effects": [2000000, 2.5, 1000000, 1000000, 2000000, 2500000, 1000000, 1000000, 1000000, 1000000, 4000000]
+  },
+  "jump_range": 3.4028230607370965e38,
+  "disconnect_range_mm": 20646000,
+  "quantum_fuel_requirement": 0.005799999926239252,
+  "heat": [101, 101, 101, 101, 101],
+  "tank_capacity_uscu": 1000000
+}
