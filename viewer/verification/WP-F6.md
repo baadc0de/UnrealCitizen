@@ -21,7 +21,7 @@ transit."
 
 | Check | Result |
 |---|---|
-| Rust tests | **Pass.** `cargo test -p uc-rules -p ucsim -p uc-conformance -p uc-bot -p uc-pack -p uc-core`: 455 passed, 0 failed, 9 ignored (archive and cost measurements); 453 before code review r5, 415 before the §12 tests below, 438 before code review r2, 444 before r3, 449 before r4. |
+| Rust tests | **Pass.** `cargo test -p uc-rules -p ucsim -p uc-conformance -p uc-bot -p uc-pack -p uc-core`: 457 passed, 0 failed, 9 ignored (archive and cost measurements); 455 before code review r6, 453 before r5, 415 before the §12 tests below, 438 before code review r2, 444 before r3, 449 before r4. |
 | Plan and numerics (`tests/quantum_plan.rs`) | **Pass.** Appendix B's legs recomputed by an independent big-integer oracle (`tests/support/plan_oracle.rs`) and equal to the rules: fixture, pivot, 10 Gm (`c` 2,083), 30 km, the falling profile (`n₂` 16,639, accelerations 599,984 … 1,018), the moving departure, the flat drives; the scaled law on random legs (interior move error in (−1, 1), the middle in [0, 2), acceleration error interior max **1.934852** on the fixture, < 3 at the middle); the abort mirror and Appendix B's drop-outs (301,683 km; 1,282,964 km; 10 Gm cuts at 6,197,289.491 and 9,996,347.060 km); `N` = 2³² − 1 planned, 2³² refused; the clamped abort cooldown 216,000 (216,004 unclamped); `mul_div` and the 256-bit division against `num-bigint` (20,000 random and the extremes). |
 | Geometry | **Pass.** The radius predicate at `(R, 0, 0)`, `(R + 1, 0, 0)`, `(R, 1, 0)`, a Pythagorean boundary, 1 µm; the arrival point within ε_A on 10,000 random cases and the attained extremes (largest **1.732 s-units**); `L` within `2^τ (1 + √3)`; review r2's short diagonal (`L` = 1); `range2_s` for 1,000 km, `0x7f7ffffd`, `f32::MAX`, the subnormal, 2⁴⁵ m; `cos_ppm` at 0°, 5°, 8°, 90°, 180° and off-axis at 2⁸⁵; review r12's requirement 10¹⁵ (not 10¹⁵ + 1); the obstruction predicate grazing ±1 µm, the start-inside skip, review r8's endpoint; the axial and diagonal remote spheres discarded. |
 | Client's continuous law (archive drives, ignored) | **Pass.** `cargo test -p uc-rules --test quantum_plan -- --ignored --nocapture client_law`: 3,000 routes from 1 km to 40 Gm, the Golem, Gladius and C2 (`out/f6`): duration − client ∈ **[−0.99, +3.15]** ticks (gate [−2, +4]), peak within **1.90 a_max** (gate 3). `k_min` Golem 391, Gladius 391, C2 559. |
@@ -149,3 +149,17 @@ opened=19 closed=19`, `PASS 1 runs`; `scripts/check_determinism.ps1 -QuantumRout
 exit 0, `PASS 38 cases 13297 ticks`, every line equal (the new arrival witness lines included), `QUANTUM ROUTE PASS: 5
 assertions on both targets, every line equal (14 lines)`, arrival 1,548, error 0.3925 mm against 5.4012 mm, state hash
 `1e4c283b…48ab` unchanged. No golden changed.
+
+## Code review r6 (Astra, `out/review/f6pr2-astra6.md`: 3 P2)
+
+Test-only: no rule, library or header changed, so the DLL, the game build, its automation and the determinism run of
+round 5 stand.
+
+| Finding | Resolution | Evidence |
+|---|---|---|
+| 1 (P2) Engage's `v₀` clamp at both boundaries | **Added.** | `quantum_states.rs` `engage_clamps_v0_at_both_boundaries`: a zero-delay Golem in the station frame, aligned with the planet's destination and calibrated, given a body-forward velocity of −1 v-unit and of `E_v + 1` = 90,000,000,001 by a restore; Engage departs with stored `v₀` 0 (`N` 1,158) and `E_v` = 90,000,000,000 (`N` 1,156), each plan equal to the independent oracle's for that `v₀`; both legs step, restore through a checkpoint, and the restored legs step identically. Mutations at Engage: without the lower clamp (`.min(E_v)`) the test fails at "forward −1: v₀ clamped"; without the upper clamp (`.max(0)`) at "forward 90000000001: v₀ clamped". |
+| 2 (P2) The public environment query in Transit | **Added.** | `quantum_leg.rs` `the_environment_query_answers_the_vacuum_in_transit`: a zero-delay Golem 1,070 km from the planet's centre in its frame samples gravity (−200,204, 0, 0) µm/s², in the atmosphere, density 341 mg/m³ (the query raising the sample and walk counters); on the same-frame leg to the planet's destination (`A` at 1,050 km, inside the 1,080 km atmosphere) the query answers `Environment::default()` on all 7 Transit ticks with every counter unchanged by it; after the arrival the ordinary sample returns. Mutation: without the Transit check in `World::environment` (`world.rs`) the test fails (gravity and air at tick 320). |
+| 3 (P2) The child-grid arrival's next tick | **Fixed**, for both forms and the other next-tick witnesses. | `quantum_arrival.rs` `held_on_the_next_tick`: on `k + 1` §12's explicit zero demand (hold 1) applies; the ship's frame, membership epoch and own frame's epoch equal the arrival publication's; the tick emits no quantum event. Used in `an_arrival_inside_a_child_grid_in_both_forms` (`F` = star and `F = D` = planet, both into the moon's frame), and in `a_same_frame_arrival_moves_no_epoch` and `the_moon_from_the_planets_frame`. |
+
+Commands after the fixes: `cargo test -p uc-rules -p ucsim -p uc-conformance -p uc-bot -p uc-pack -p uc-core` 457 passed, 0
+failed, 9 ignored (455 before). No golden changed.

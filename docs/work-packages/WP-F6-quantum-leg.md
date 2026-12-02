@@ -2543,6 +2543,12 @@ profiles, rising and falling, satisfy every invariant.
     again after the 1,000 km twin's requirement rises (moved from 200 km to 600 km along its aligned line).
   - *The arrival witness's route length* (finding 4) is `|A − (M + d)|`; the `radius-1um` line prints `L=1` (it printed
     13, `|A − d|`), and the axis and diagonal lines change with it on both targets.
+- **Code review r6** (Astra, `out/review/f6pr2-astra6.md`; 3 P2; tests only): Engage's `v₀` clamp at both boundaries
+  (body-forward −1 and `E_v + 1` depart with `v₀` 0 and `E_v`, step and restore; each side's removal fails the test);
+  the public `World::environment` query in Transit on a same-frame leg inside the planet's atmosphere (the vacuum, no
+  spatial work; the Transit check's removal fails it); and §12's next-tick witness with its explicit zero demand,
+  frame and both epochs equal to the arrival publication and no quantum event, for both child-grid forms and the
+  same-frame and moon arrivals.
 
 ## Design review
 
