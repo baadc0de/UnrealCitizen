@@ -16,6 +16,7 @@ struct Read {
     tombstones: Vec<UcTombstone>,
     motions: Vec<UcMotion>,
     actuations: Vec<UcActuation>,
+    quantums: Vec<UcQuantum>,
 }
 
 impl Session {
@@ -50,6 +51,7 @@ impl Session {
             tombstones: vec![UcTombstone::default(); h.tombstone_count as usize],
             motions: vec![UcMotion::default(); h.motion_count as usize],
             actuations: vec![UcActuation::default(); h.actuation_count as usize],
+            quantums: vec![UcQuantum::default(); h.quantum_count as usize],
             ..Default::default()
         };
         if rc == UC_OK || rc == UC_RESYNC {
@@ -74,6 +76,8 @@ impl Session {
         b.motion_capacity = r.motions.len() as u32;
         b.actuations = r.actuations.as_mut_ptr();
         b.actuation_capacity = r.actuations.len() as u32;
+        b.quantums = r.quantums.as_mut_ptr();
+        b.quantum_capacity = r.quantums.len() as u32;
         let mut h = UcPublication::default();
         r.rc = unsafe { uc_read(self.0, &cursor, &b, &mut h) };
         assert!(matches!(r.rc, UC_OK | UC_RESYNC), "{}", r.rc);
@@ -699,6 +703,7 @@ fn mismatched_coverage_misaligned_strides_and_dirty_tails_are_refused() {
     let mut tombs = vec![UcTombstone::default(); 8];
     let mut motions = vec![UcMotion::default(); 8];
     let mut actuations = vec![UcActuation::default(); 8];
+    let mut quantums = vec![UcQuantum::default(); 8];
     b.frames = frames.as_mut_ptr();
     b.receipts = receipts.as_mut_ptr();
     b.events = events.as_mut_ptr();
@@ -707,10 +712,15 @@ fn mismatched_coverage_misaligned_strides_and_dirty_tails_are_refused() {
     b.motion_capacity = 8;
     b.actuations = actuations.as_mut_ptr();
     b.actuation_capacity = 8;
-    // v3.1 buffers with a v3.2 publication: mixed coverage.
+    b.quantums = quantums.as_mut_ptr();
+    b.quantum_capacity = 8;
+    // v3.1 buffers with a v3.3 publication: mixed coverage; and v3.2 buffers with it (WP-F6 §8.1: the quantum array).
     let mut b31 = b;
     b31.size = UC_BUFFERS_SIZE_V3_1;
     assert_eq!(read(&b31, &mut h), UC_INVALID);
+    let mut b32 = b;
+    b32.size = UC_BUFFERS_SIZE_V3_2;
+    assert_eq!(read(&b32, &mut h), UC_INVALID);
     b.entities = entities.as_mut_ptr().cast();
     b.entity_capacity = 4;
     b.entity_stride = 193;
@@ -728,7 +738,7 @@ fn mismatched_coverage_misaligned_strides_and_dirty_tails_are_refused() {
     assert_eq!(read((&raw const larger).cast(), &mut h), UC_OK);
     larger.tail[1] = 1;
     assert_eq!(read((&raw const larger).cast(), &mut h), UC_INVALID);
-    // A publication larger than the library knows: the v3.2 prefix is written, the rest zeroed.
+    // A publication larger than the library knows: the v3.3 prefix is written, the rest zeroed.
     #[repr(C)]
     struct BigOut {
         h: UcPublication,
@@ -741,7 +751,60 @@ fn mismatched_coverage_misaligned_strides_and_dirty_tails_are_refused() {
     big.h.size = size_of::<BigOut>() as u32;
     larger.tail[1] = 0;
     assert_eq!(read((&raw const larger).cast(), (&raw mut big).cast()), UC_OK);
-    assert_eq!((big.h.size, big.tail), (UC_PUBLICATION_SIZE_V3_2, [0, 0]));
+    assert_eq!((big.h.size, big.tail), (UC_PUBLICATION_SIZE_V3_3, [0, 0]));
+}
+
+/// WP-F6 §8.1, §12 "ABI" (code review r3, finding 7): a v3.2 caller is still served. Both prefixes at v3.2 (buffers of
+/// 120 bytes, a publication of 128), a live ship moving with a pilot's demand, valid motion and actuation buffers:
+/// `UC_OK`, the motion and actuation arrays written, and nothing written past the caller's 128-byte publication prefix
+/// (a sentinel there survives: the v3.3 `quantum_count` is not the caller's).
+#[test]
+fn a_v3_2_reader_is_served_its_prefix() {
+    let s = Session::new(UC_OFFLINE);
+    s.submit(&[create(1, 1, 1, UC_KIND_SHIP, 0, [1_000, 0, 0], [90, 0, 0])]);
+    s.step(1);
+    s.submit(&[pilot(1, 1, 2, 2, 7, 1)]);
+    s.step(1);
+    let d = UcDemand { pilot: 7, flight_epoch: 1, linear: [500_000, 0, 0], mode: UC_MODE_SCM, hold_ticks: 5, ..Default::default() };
+    s.submit(&[demand(1, 1, 3, 3, d)]);
+    s.step(2);
+    let mut frames = vec![UcFrame::default(); 8];
+    let mut entities = vec![UcEntityView::default(); 8];
+    let mut receipts = vec![UcReceipt::default(); 8];
+    let mut events = vec![UcEvent::default(); 8];
+    let mut tombs = vec![UcTombstone::default(); 8];
+    let mut motions = vec![UcMotion::default(); 8];
+    let mut actuations = vec![UcActuation::default(); 8];
+    let mut b = UcBuffers::empty();
+    b.size = UC_BUFFERS_SIZE_V3_2;
+    (b.frames, b.frame_capacity) = (frames.as_mut_ptr(), 8);
+    (b.entities, b.entity_capacity) = (entities.as_mut_ptr(), 8);
+    (b.receipts, b.receipt_capacity) = (receipts.as_mut_ptr(), 8);
+    (b.events, b.event_capacity) = (events.as_mut_ptr(), 8);
+    (b.tombstones, b.tombstone_capacity) = (tombs.as_mut_ptr(), 8);
+    (b.motions, b.motion_capacity) = (motions.as_mut_ptr(), 8);
+    (b.actuations, b.actuation_capacity) = (actuations.as_mut_ptr(), 8);
+    // The caller's 128-byte v3.2 publication, then a sentinel the library must not touch.
+    #[repr(C, align(8))]
+    struct Out([u8; 160]);
+    let mut out = Out([0xA5; 160]);
+    out.0[..4].copy_from_slice(&UC_PUBLICATION_SIZE_V3_2.to_le_bytes());
+    out.0[4..8].copy_from_slice(&UC_ABI_VERSION.to_le_bytes());
+    let rc = unsafe { uc_read(s.0, &UcCursor::default(), &b, out.0.as_mut_ptr().cast()) };
+    assert_eq!(rc, UC_OK);
+    assert!(out.0[UC_PUBLICATION_SIZE_V3_2 as usize..].iter().all(|&x| x == 0xA5), "nothing past the v3.2 prefix");
+    let size = u32::from_le_bytes(out.0[..4].try_into().unwrap());
+    assert_eq!(size, UC_PUBLICATION_SIZE_V3_2, "the selected prefix");
+    // The header's counts at their v3.2 offsets (the counters after the state hash: frame, entity, receipt, event,
+    // tombstone, reserved, motion, actuation).
+    let word = |at: usize| u32::from_le_bytes(out.0[at..at + 4].try_into().unwrap());
+    let counts = 8 + 32 + 8 + 8 + 8 + 32;
+    let (entity_count, motion_count, actuation_count) = (word(counts + 4), word(counts + 24), word(counts + 28));
+    assert_eq!((entity_count, motion_count, actuation_count), (1, 1, 1));
+    let (m, a) = (motions[0], actuations[0]);
+    assert_eq!((m.entity, a.entity, a.pilot, a.mode), (1, 1, 7, UC_MODE_SCM));
+    assert!(m.vel_v[0] > 90 * 60_000, "the ship accelerates under the demand: {m:?}");
+    assert!(a.demanded[0] > 0 && a.applied[0] != 0, "{a:?}");
 }
 
 #[test]

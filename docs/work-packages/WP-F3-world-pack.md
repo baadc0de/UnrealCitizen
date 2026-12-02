@@ -238,7 +238,9 @@ section keeps its schema (`uc_pack::Section::schema`); the rules require schema 
   - `marker_um` (pack basis, in that frame);
   - `record` (the `StarMapObject` name and GUID);
   - its adoption, arrival and obstruction radii, and its detection offset (µm);
-  - `marker_provenance` (Sourced | Declared).
+  - `marker_provenance` (Sourced | Declared);
+  - *world schema 3 (WP-F6 PR 1):* `on_parent_surface` (bool) and its note: the `StarMapObjectType`'s
+    `onParentSurface`, as authored (Sourced), which the extractor already read for the marker's provenance.
 
 **Structural validation** (at decode, in uc-pack):
 - parents earlier;
@@ -769,6 +771,25 @@ every stated guarantee.
 - **N7's controls, reproduced.** Through the section alone: 19 spring nodes, r 0.9631, RMS 219.09 m; 173
   `RastarLocationEntity` children, r 0.9793, RMS 145.91 m. Lorville's pivot selects texel (700, 313), sample 30,245,
   866.341344 m.
+
+## Amendments from WP-F6 PR 1
+
+- **World schema 3** (§2, WP-F6 §3.1): each destination stores its map type's `onParentSurface` (the type record the
+  destination's `StarMapObject` names, read by the extractor as before) with a note naming that type record. A
+  schema-3 destination is its own wire type, so **schemas 1 and 2 keep their destination layout**: they decode and
+  re-encode bytes written at `b3f1d64` byte for byte (`uc-pack/fixtures/world-schema{1,2}-b3f1d64.pack`). The rules
+  require schema 3 of a bundle's world section. On the route, Lorville's flag is true, Hurston's and Green Glade's
+  false (the archive test reads each type record independently).
+- **Destination admission** (WP-F6 §9, in `bundle_frames`, so every bundle check refuses it): the arrival radius
+  `≥ 1`, above the obstruction radius `≥ 0`, at most 2⁵⁰ µm; for every body ancestor of the destination's frame,
+  `|marker in B| + arrival + 1 m ≤ r_B` by the norm.
+
+## Amendments from WP-F6 PR 2
+
+- **The arrival geometry** (§5.4, declared by WP-F6 §6.1 and §7.2): a quantum leg ends at the destination's arrival
+  point, on the line from its marker toward the ship at the arrival radius (no lateral offset), and is committed into
+  the destination's frame, or into the deepest child body grid of it that contains the point. The marker must be fixed
+  in the route frame; a destination on its parent's surface (Lorville) is refused by PR 2 whatever the path.
 
 ## 9. Out of scope
 

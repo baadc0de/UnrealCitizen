@@ -26,7 +26,7 @@ struct FApiTable
     uint32 Code = UC_INVALID;
     FApiTable()
     {
-        Code = UCSim::CheckApi(uc_get_api(UC_ABI_VERSION, sizeof(UcApi), &Table), Table);
+        Code = UCSim::CheckApi(UCSim::Call(uc_get_api, uint32(UC_ABI_VERSION), uint32(sizeof(UcApi)), &Table), Table);
         UE_LOG(LogUCSim, Log, TEXT("UCSIM_API code=%s version=%u size=%u capabilities=0x%llx build=%s"), UCSim::CodeName(Code), Table.version,
                Table.size, (unsigned long long)Table.capabilities, *UCSim::BuildIdentity());
     }
@@ -74,6 +74,8 @@ uint32 CheckApi(uint32 Code, const UcApi& Table)
     if (Code == UC_OK && !(Table.capabilities & UC_CAP_FLIGHT)) Code = UC_INCOMPATIBLE;
     // WP-F5: the body frame, gravity and the rotating-link rule (an F4 library would deny reframes F5 admits).
     if (Code == UC_OK && !(Table.capabilities & UC_CAP_ENVIRONMENT)) Code = UC_INCOMPATIBLE;
+    // WP-F6: the quantum drive (UC_QUANTUM, the v3.3 UcQuantum array, the quantum events).
+    if (Code == UC_OK && !(Table.capabilities & UC_CAP_QUANTUM)) Code = UC_INCOMPATIBLE;
     return Code;
 }
 const UcApi* Api() { return Table().Code == UC_OK ? &Table().Table : nullptr; }
@@ -96,6 +98,7 @@ const TCHAR* CodeName(uint32 Code)
     case UC_PANIC: return TEXT("panic");
     case UC_POISONED: return TEXT("poisoned");
     case UC_INCOMPATIBLE: return TEXT("incompatible");
+    case UC_BAD_FP_MODE: return TEXT("bad_fp_mode");
     case HistoryFull: return TEXT("history_full");
     case OutcomeUnknown: return TEXT("outcome_unknown");
     default: return TEXT("unknown");
@@ -246,6 +249,33 @@ TArray<TSharedPtr<FJsonValue>> FramesJson(TConstArrayView<UcFrame> Frames)
     return Out;
 }
 
+TArray<TSharedPtr<FJsonValue>> QuantumJson(TConstArrayView<UcQuantum> Quantums)
+{
+    TArray<TSharedPtr<FJsonValue>> Out;
+    for (const UcQuantum& Q : Quantums)
+    {
+        TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+        J->SetStringField(TEXT("entity"), IdString(Q.entity));
+        J->SetStringField(TEXT("generation"), IdString(Q.generation));
+        J->SetNumberField(TEXT("state"), Q.state);
+        J->SetNumberField(TEXT("phase"), Q.phase);
+        J->SetNumberField(TEXT("destination"), Q.destination);
+        J->SetNumberField(TEXT("flags"), Q.flags);
+        J->SetNumberField(TEXT("spool"), Q.spool);
+        J->SetNumberField(TEXT("spool_ticks"), Q.spool_ticks);
+        J->SetNumberField(TEXT("calibration_ppm"), Q.calibration_ppm);
+        J->SetNumberField(TEXT("route_frame"), Q.route_frame);
+        J->SetStringField(TEXT("departure_tick"), IdString(Q.departure_tick));
+        J->SetStringField(TEXT("arrival_tick"), IdString(Q.arrival_tick));
+        J->SetStringField(TEXT("cooldown_end"), IdString(Q.cooldown_end));
+        J->SetStringField(TEXT("travelled_mm"), LexToString(Q.travelled_mm));
+        J->SetStringField(TEXT("length_mm"), LexToString(Q.length_mm));
+        J->SetStringField(TEXT("speed_mm_s"), LexToString(Q.speed_mm_s));
+        Out.Add(MakeShared<FJsonValueObject>(J));
+    }
+    return Out;
+}
+
 FString Hex(const uint8* Bytes)
 {
     static const TCHAR* Digits = TEXT("0123456789abcdef");
@@ -318,7 +348,7 @@ TUniquePtr<FUCSimSession> FUCSimSession::Create(const UcConfig& Config, uint32& 
         return nullptr;
     }
     UcSession* Handle = nullptr;
-    OutCode = A->create(&Config, &Handle);
+    OutCode = UCSim::Call(A->create, &Config, &Handle);
     if (OutCode != UC_OK || !Handle) return nullptr;
     TUniquePtr<FUCSimSession> S(new FUCSimSession(Handle, Config.mode));
     // Calibrate the session clock: the platform clock's midpoint around one status read.
@@ -337,9 +367,9 @@ FUCSimSession::~FUCSimSession()
 {
     if (!Session) return;
     const UcApi* A = UCSim::Api();
-    A->stop(Session);
+    UCSim::Call(A->stop, Session);
     // Every caller of this handle is this thread, and it is here: destroy joins the scheduler and the loopback sender.
-    const uint32 Rc = A->destroy(Session);
+    const uint32 Rc = UCSim::Call(A->destroy, Session);
     if (Rc != UC_OK) UE_LOG(LogUCSim, Error, TEXT("UCSIM_DESTROY failed: %s"), UCSim::CodeName(Rc));
     Session = nullptr;
     --GLiveSessions;
@@ -355,7 +385,7 @@ uint32 FUCSimSession::Submit(TConstArrayView<UcCommand> Commands, TArray<UcAdmis
 {
     Out.SetNumZeroed(Commands.Num());
     if (Commands.IsEmpty()) return UC_OK;
-    return RetryFor(0.0005, BusyReturns, [&] { return UCSim::Api()->submit(Session, Commands.GetData(), uint32(Commands.Num()), Out.GetData()); });
+    return RetryFor(0.0005, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->submit, Session, Commands.GetData(), uint32(Commands.Num()), Out.GetData()); });
 }
 
 uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 BusyRetries)
@@ -363,7 +393,7 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
     const UcApi* A = UCSim::Api();
     for (int32 Attempt = 0; Attempt < 4; ++Attempt)
     {
-        UcBuffers B = UCSim::Record<UcBuffers>(); // v3.2: with the tombstone, motion and actuation arrays
+        UcBuffers B = UCSim::Record<UcBuffers>(); // v3.3: with the tombstone, motion, actuation and quantum arrays
         B.frames = Out.Frames.GetData();
         B.frame_capacity = uint32(Out.Frames.Max());
         B.frame_stride = sizeof(UcFrame);
@@ -385,8 +415,11 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
         B.actuations = Out.Actuations.GetData();
         B.actuation_capacity = uint32(Out.Actuations.Max());
         B.actuation_stride = sizeof(UcActuation);
+        B.quantums = Out.Quantums.GetData();
+        B.quantum_capacity = uint32(Out.Quantums.Max());
+        B.quantum_stride = sizeof(UcQuantum);
         UcPublication H = UCSim::Record<UcPublication>();
-        const uint32 Rc = Retry(BusyRetries, BusyReturns, [&] { return A->read(Session, &Since, &B, &H); });
+        const uint32 Rc = Retry(BusyRetries, BusyReturns, [&] { return UCSim::Call(A->read, Session, &Since, &B, &H); });
         if (Rc == UC_TOO_SMALL)
         {
             // Only the header was written, with the required counts: grow (with headroom) and read again.
@@ -399,6 +432,7 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
             Grow(Out.Tombstones, H.tombstone_count);
             Grow(Out.Motions, H.motion_count);
             Grow(Out.Actuations, H.actuation_count);
+            Grow(Out.Quantums, H.quantum_count);
             continue;
         }
         if (Rc == UC_OK || Rc == UC_RESYNC)
@@ -412,6 +446,7 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
             Out.Tombstones.SetNumUninitialized(int32(H.tombstone_count), EAllowShrinking::No);
             Out.Motions.SetNumUninitialized(int32(H.motion_count), EAllowShrinking::No);
             Out.Actuations.SetNumUninitialized(int32(H.actuation_count), EAllowShrinking::No);
+            Out.Quantums.SetNumUninitialized(int32(H.quantum_count), EAllowShrinking::No);
         }
         return Rc;
     }
@@ -421,46 +456,46 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
 uint32 FUCSimSession::Status(UcStatus& Out, int32 BusyRetries)
 {
     Out = UCSim::Record<UcStatus>();
-    return Retry(BusyRetries, BusyReturns, [&] { return UCSim::Api()->status(Session, &Out); });
+    return Retry(BusyRetries, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->status, Session, &Out); });
 }
 
 uint32 FUCSimSession::Schedule(UcSchedule& Out, int32 BusyRetries)
 {
     Out = UCSim::Record<UcSchedule>();
-    return Retry(BusyRetries, BusyReturns, [&] { return UCSim::Api()->schedule(Session, &Out); });
+    return Retry(BusyRetries, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->schedule, Session, &Out); });
 }
 
 uint32 FUCSimSession::Diagnostics(UcSendSample& Out)
 {
     Out = UCSim::Record<UcSendSample>();
-    return Retry(1, BusyReturns, [&] { return UCSim::Api()->diagnostics(Session, &Out); });
+    return Retry(1, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->diagnostics, Session, &Out); });
 }
 
-uint32 FUCSimSession::Stop() { return UCSim::Api()->stop(Session); }
-uint32 FUCSimSession::Step(uint32 Ticks) { return UCSim::Api()->step(Session, Ticks); }
+uint32 FUCSimSession::Stop() { return UCSim::Call(UCSim::Api()->stop, Session); }
+uint32 FUCSimSession::Step(uint32 Ticks) { return UCSim::Call(UCSim::Api()->step, Session, Ticks); }
 
 uint32 FUCSimSession::RunCorpus(TConstArrayView<UcCorpusCommand> Commands, uint32 Ticks, TArray<UcCorpusTick>& Out)
 {
     Out.Init(UCSim::Record<UcCorpusTick>(), int32(Ticks));
-    return UCSim::Api()->run_corpus(Session, Commands.GetData(), uint32(Commands.Num()), Ticks, Out.GetData(), uint32(Out.Num()));
+    return UCSim::Call(UCSim::Api()->run_corpus, Session, Commands.GetData(), uint32(Commands.Num()), Ticks, Out.GetData(), uint32(Out.Num()));
 }
 
 uint32 FUCSimSession::LaneReceipt(uint64 Lane, UcReceipt& Out)
 {
     Out = UCSim::Record<UcReceipt>();
-    return UCSim::Api()->lane_receipt(Session, Lane, &Out);
+    return UCSim::Call(UCSim::Api()->lane_receipt, Session, Lane, &Out);
 }
 
 uint32 FUCSimSession::Checkpoint(TArray<uint8>& Out)
 {
     uint32 Required = 0;
-    uint32 Rc = UCSim::Api()->checkpoint(Session, nullptr, 0, &Required);
+    uint32 Rc = UCSim::Call(UCSim::Api()->checkpoint, Session, nullptr, 0, &Required);
     if (Rc != UC_TOO_SMALL && Rc != UC_OK) return Rc;
     Out.SetNumUninitialized(int32(Required));
-    return UCSim::Api()->checkpoint(Session, Out.GetData(), uint32(Out.Num()), &Required);
+    return UCSim::Call(UCSim::Api()->checkpoint, Session, Out.GetData(), uint32(Out.Num()), &Required);
 }
 
-uint32 FUCSimSession::Restore(TConstArrayView<uint8> Bytes) { return UCSim::Api()->restore(Session, Bytes.GetData(), uint32(Bytes.Num())); }
+uint32 FUCSimSession::Restore(TConstArrayView<uint8> Bytes) { return UCSim::Call(UCSim::Api()->restore, Session, Bytes.GetData(), uint32(Bytes.Num())); }
 
 int32 FUCSimSession::SubmitInOrder(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out, TFunctionRef<uint64()> NextTarget, uint32& OutCode,
                                   int32& OutRetargeted, int32 Retries)
@@ -492,11 +527,11 @@ int32 FUCSimSession::SubmitInOrder(TArray<UcCommand>& Commands, TArray<UcAdmissi
 uint32 FUCSimSession::GrantSubmit(const UcGrantCommand& Command, UcGrantAdmission& Out)
 {
     Out = UCSim::Record<UcGrantAdmission>();
-    return UCSim::Api()->grant_submit(Session, &Command, &Out);
+    return UCSim::Call(UCSim::Api()->grant_submit, Session, &Command, &Out);
 }
 
 uint32 FUCSimSession::GrantRead(uint32 Kind, uint64 Resource, uint64 Actor, uint64 Request, UcGrantView& Out)
 {
     Out = UCSim::Record<UcGrantView>();
-    return UCSim::Api()->grant_read(Session, Kind, Resource, Actor, Request, &Out);
+    return UCSim::Call(UCSim::Api()->grant_read, Session, Kind, Resource, Actor, Request, &Out);
 }

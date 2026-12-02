@@ -6,6 +6,9 @@ edition = "2024"
 [dependencies]
 anyhow.workspace = true
 blake3 = "1.8"
+# The real route's arrival-tick oracle in big integers, apart from the rules' 256-bit helpers (code review r3, finding 1).
+num-bigint = "=0.4.8"
+num-traits = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 uc-core = { path = "../uc-core" }
@@ -14,3 +17,7 @@ uc-rules = { path = "../uc-rules" }
 uc-protocol = { path = "../uc-protocol" }
 uc-pack = { path = "../uc-pack" }
 uc-world-walk = { path = "../uc-world-walk" }
+
+[dev-dependencies]
+# The test-only encoding-3 projection of the frozen baselines (WP-F6 §12).
+uc-rules = { path = "../uc-rules", features = ["rebaseline"] }

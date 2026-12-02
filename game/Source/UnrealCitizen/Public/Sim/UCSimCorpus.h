@@ -30,6 +30,9 @@ UNREALCITIZEN_API FUCSimCorpusResult Run(const FString& Dir);
 /** WP-F5: the offline config naming the world toy (a built-in content: a spinning body, its city and hangar), by the
  *  pack digest the corpus log's environment cases carry. */
 UNREALCITIZEN_API bool WorldToyConfig(const FString& Dir, UcConfig& Out, FString& Error);
+/** WP-F6: the offline config naming the quantum route bundle (a built-in content), by the pack digest its corpus case
+ *  `quantum-leg` carries. */
+UNREALCITIZEN_API bool RouteConfig(const FString& Dir, UcConfig& Out, FString& Error);
 /** One corpus case (a JSON object of the log) read as the corpus run reads it: its session config, or the case's parse
  *  error. `pack` absent or null is the toy; any other `pack` must be a 64-hex-digit digest (code review r6). */
 UNREALCITIZEN_API bool ConfigOfCase(const FString& CaseJson, UcConfig& Out, FString& Error);

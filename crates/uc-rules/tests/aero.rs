@@ -524,7 +524,13 @@ fn pack_curve(points: &[[i64; 2]]) -> uc_pack::flight::ext::Curve {
 }
 fn admit(f: uc_pack::flight::Flight) -> Result<Arc<Content>, String> {
     let empty = Pack { frame: "golem".into(), objects: vec![], apertures: vec![], poses: vec![], supports: vec![] };
-    let bundle = Bundle { sections: vec![Section::new("golem", Body::Vehicle(empty)), Section::new("golem", Body::Flight(f))] };
+    let bundle = Bundle {
+        sections: vec![
+            Section::new("golem", Body::Vehicle(empty)),
+            Section::new("golem", Body::Flight(f)),
+            Section::new("golem", Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
+        ],
+    };
     let c = Arc::new(Content::new(bundle, [1; 32], &Requirements::rules())?);
     uc_rules::Rules::<Reference>::new(&c)?;
     Ok(c)

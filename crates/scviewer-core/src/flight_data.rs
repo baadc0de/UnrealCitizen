@@ -174,7 +174,7 @@ pub fn extension<R: Records>(records: &R, ifcs: &J, thrusters: &[J], ctx: &str) 
 }
 
 /// The value at a `.`-separated path, or an error naming the ship, the record and the path.
-fn at<'a>(v: &'a J, path: &str, ctx: &str) -> Result<&'a J> {
+pub(crate) fn at<'a>(v: &'a J, path: &str, ctx: &str) -> Result<&'a J> {
     let mut cur = v;
     for key in path.split('.') {
         cur = cur
@@ -203,7 +203,7 @@ fn fixed(value: f64, scale: f64, what: &str) -> Result<i64> {
     );
     Ok(q as i64)
 }
-fn scaled(v: &J, path: &str, scale: f64, ctx: &str) -> Result<i64> {
+pub(crate) fn scaled(v: &J, path: &str, scale: f64, ctx: &str) -> Result<i64> {
     fixed(num(v, path, ctx)?, scale, &format!("{ctx}: {path}"))
 }
 /// A record `Vec3` in record order.
@@ -220,13 +220,13 @@ fn pack3(v: &J, path: &str, scale: f64, ctx: &str) -> Result<[i64; 3]> {
     let [x, y, z] = vec3(v, path, scale, ctx)?;
     Ok([y, x, z])
 }
-fn component<'a>(record: &'a J, kind: &str, ctx: &str) -> Result<&'a J> {
+pub(crate) fn component<'a>(record: &'a J, kind: &str, ctx: &str) -> Result<&'a J> {
     record["Components"]
         .as_array()
         .and_then(|c| c.iter().find(|c| c["__type"] == kind))
         .with_context(|| format!("{ctx}: no {kind} component"))
 }
-fn record_name(record: &J) -> String {
+pub(crate) fn record_name(record: &J) -> String {
     record["__record_name"]
         .as_str()
         .unwrap_or_default()
@@ -265,7 +265,8 @@ fn thruster(port: &str, flags: &str, item: &J, ctx: &str) -> Result<(Thruster, J
         main_rear: tokens.contains(&"main") && tokens.contains(&"rear"),
     }, t.clone()))
 }
-fn profile(p: &J, ctx: &str) -> Result<QuantumProfile> {
+/// A drive profile's WP-F2 fields (the `quantum` section mirrors them with this conversion).
+pub(crate) fn profile(p: &J, ctx: &str) -> Result<QuantumProfile> {
     Ok(QuantumProfile {
         drive_speed_mm_s: scaled(p, "driveSpeed", 1e3, ctx)?,
         engage_speed_mm_s: scaled(p, "engageSpeed", 1e3, ctx)?,
@@ -306,8 +307,25 @@ fn fitted(session: &Session, entry: &J, ctx: &str) -> Result<Option<J>> {
         .with_context(|| format!("{ctx}: loadout item {id}"))
 }
 
-/// The flight section of the ship whose hull record is `EntityClassDefinition.<hull>`.
-pub fn flight(session: &Session, hull: &str) -> Result<Flight> {
+/// A hull joined to its fitted items as N3 did (`docs/pu/data-inventory.md` §1–2): the hull record, its vehicle XML's
+/// root part mass, its thruster ports with their authored flags, every fitted item by port, and the items in the
+/// flight roles, found by their authored type (`SAttachableComponentParams.AttachDef.Type`), never by name. The
+/// `flight` writer and the `quantum` writer (WP-F6 §3, `crate::quantum_data`) read the same join.
+#[derive(Clone, Debug)]
+pub struct Join {
+    pub record: J,
+    pub mass: f64,
+    /// Thruster ports (the vehicle XML types them as thrusters) → their authored `ItemPort/@flags`.
+    pub ports: BTreeMap<String, String>,
+    /// The fitted item of every loadout port that reads.
+    pub by_port: BTreeMap<String, J>,
+    pub controller: Option<J>,
+    pub drive: Option<J>,
+    pub tank: Option<J>,
+}
+
+/// The join of the ship whose hull record is `EntityClassDefinition.<hull>`.
+pub fn join(session: &Session, hull: &str) -> Result<Join> {
     let ctx = hull;
     let record = session.datacore_record(&format!("EntityClassDefinition.{hull}"))?;
     let vehicle = component(&record, "VehicleComponentParams", ctx)?;
@@ -366,7 +384,7 @@ pub fn flight(session: &Session, hull: &str) -> Result<Flight> {
         .as_array()
         .with_context(|| format!("{ctx}: loadout.entries is not a list"))?;
     // Fitted items by the authored item type (`SAttachableComponentParams.AttachDef.Type`), never by asset name.
-    let mut by_port = BTreeMap::<&str, J>::new();
+    let mut by_port = BTreeMap::<String, J>::new();
     let mut controller = None;
     let mut drive = None;
     let mut tank = None;
@@ -396,14 +414,22 @@ pub fn flight(session: &Session, hull: &str) -> Result<Flight> {
             ensure!(slot.is_none(), "{ctx}: several {what}s fitted");
             *slot = Some(item.clone());
         }
-        by_port.insert(port, item);
+        by_port.insert(port.to_owned(), item);
     }
+    Ok(Join { record, mass, ports, by_port, controller, drive, tank })
+}
+
+/// The flight section of the ship whose hull record is `EntityClassDefinition.<hull>`.
+pub fn flight(session: &Session, hull: &str) -> Result<Flight> {
+    let ctx = hull;
+    let Join { record, mass, ports, by_port, controller, drive, tank } = join(session, hull)?;
+    let vehicle = component(&record, "VehicleComponentParams", ctx)?;
     // Thrusters as N3 joined them (Appendix A): each port the vehicle XML types as a thruster and its default loadout
     // entry. A port the loadout leaves empty has no thruster; a fitted item without thruster parameters is an error.
     let mut thrusters = Vec::new();
     let mut thruster_params = Vec::new();
     for (port, flags) in &ports {
-        let Some(item) = by_port.get(port.as_str()) else {
+        let Some(item) = by_port.get(port) else {
             continue;
         };
         let (t, params) = thruster(port, flags, item, ctx)?;

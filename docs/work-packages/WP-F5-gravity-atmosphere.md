@@ -880,6 +880,17 @@ The `rotating` case's update for the new link rule stays in PR 1 (§8).
 | `liftMultiplier` / `dragMultiplier` | 7 / 5 |
 | `stallSpeedModifier` | 1 |
 
+**Amended by WP-F6 PR 2** (WP-F6 §7.3, §12 "The frozen baselines"):
+- **§2.5, §3.1:** stage 2 (the sample) and stage 6 (F5's crossings) skip a ship in Transit; on a leg's last tick its
+  arrival or drop-out replaces F5's step for that ship, and F5's loop applies from the next tick. `World::environment`
+  answers the vacuum for a ship in Transit without computing anything. A ship settled by an `index = 0` Abort skips
+  stages 2–6 for its tick.
+- **§5.2's re-baseline:** registry encoding 4 adds each ship's quantum state, so the frozen comparison projects each
+  tick's encoding to encoding 3 first (`uc_rules::encoding::project_v3`, test-only, which asserts every ship's quantum
+  state is the created one), then normalises the tags, then hashes, against the same frozen files. WP-F6's cases are
+  classified (`NEW_IN_F6`); WP-F6 PR 1's merged run is frozen as `f6-pr1-reference.json` and `f6-pr1-substitute.json`,
+  and every other case equals it byte for byte after the projection.
+
 ### 5.3 The law (Sourced, with declared parts)
 
 **The client** (`StarCitizen.exe 4.10.201.48085 sub_1447ebed0`; its parameter layout `sub_1447fc6a0`; the dynamic

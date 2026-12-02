@@ -2003,6 +2003,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
+ "num-bigint",
+ "num-traits",
  "serde",
  "serde_json",
  "uc-core",

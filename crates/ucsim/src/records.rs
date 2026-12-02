@@ -1,5 +1,6 @@
 //! Fixed-width, caller-owned Win64 ABI v3 records (`docs/work-packages/WP-F1-entity-registry.md` §3; v3.2 in
-//! `WP-F4-flight-rules.md` §5: pilot and demand commands, create orientation, the motion and actuation arrays).
+//! `WP-F4-flight-rules.md` §5: pilot and demand commands, create orientation, the motion and actuation arrays). v3.3 in
+//! `WP-F6-quantum-leg.md` §8.1: `UC_QUANTUM`, the `UcQuantum` array, the quantum events and `UC_EVENTS_PER_TICK_MAX`.
 //! Records that may grow publish their sizes (`UC_*_SIZE_V3_*`); see the extension rule in `ucsim.h`.
 
 pub const UC_ABI_VERSION: u32 = 3;
@@ -25,6 +26,13 @@ pub const UC_CAP_FLIGHT: u64 = 8192;
 /// `UcFrame.orientation` is its orientation at the publication's tick), and stage 6 may reframe entities across a body's
 /// grid (visible as their frame and membership epoch).
 pub const UC_CAP_ENVIRONMENT: u64 = 16384;
+/// F6: the quantum drive (WP-F6 §8.1): `UC_QUANTUM` orders, the `UcQuantum` array (UcBuffers and UcPublication v3.3), the
+/// quantum events (codes 64–71) and tagged refusal receipts (`result = (21 << 32) | code`).
+pub const UC_CAP_QUANTUM: u64 = 32768;
+/// The floating-point mode check (`docs/04-persistent-universe.md` §3): every call requires the default x86-64 SSE mode
+/// (Windows: the caller's obligation under the x64 calling convention; Linux: a ucsim precondition); every entry point
+/// but `uc_get_api` detects a call made in another mode and refuses it with `UC_BAD_FP_MODE`.
+pub const UC_CAP_FP_MODE: u64 = 65536;
 pub const UC_SEAT: u32 = 1;
 pub const UC_DOOR: u32 = 2;
 pub const UC_PAD: u32 = 3;
@@ -43,6 +51,8 @@ pub const UC_CAP_LIVE: u64 = 2;
 pub const UC_CAP_LOOPBACK: u64 = 4;
 pub const UC_CAP_CORPUS: u64 = 8;
 pub const UC_QUEUE_CAPACITY: u32 = 128;
+/// The most events one tick can publish (WP-F6 §8.1): 3 × UC_QUEUE_CAPACITY + 3 × the live-entity limit 65,536.
+pub const UC_EVENTS_PER_TICK_MAX: u64 = 196_992;
 pub const UC_HISTORY_CAPACITY: u32 = 32;
 /// Live thrust sample lifetime on the session clock.
 pub const UC_INPUT_LIFETIME_NS: u64 = 100_000_000;
@@ -59,6 +69,14 @@ pub const UC_STOPPED: u32 = 7;
 pub const UC_PANIC: u32 = 8;
 pub const UC_POISONED: u32 = 9;
 pub const UC_INCOMPATIBLE: u32 = 10;
+/// The calling thread's MXCSR control bits are not those of `UC_MXCSR_DEFAULT` (FTZ, DAZ, another rounding mode or an
+/// unmasked exception), which breaks the contract of every call (`UC_CAP_FP_MODE`): detected, the call was refused, and
+/// no state read or changed, no output written. Set the default mode around every call (the exception flags may be anything) and repeat it.
+pub const UC_BAD_FP_MODE: u32 = 11;
+/// The floating-point mode every call requires: MXCSR with every exception masked, round to nearest, FTZ and DAZ off.
+pub const UC_MXCSR_DEFAULT: u32 = 0x1F80;
+/// MXCSR's sticky exception flags (bits 0-5): status, not mode; the check ignores them.
+pub const UC_MXCSR_FLAGS: u32 = 0x3F;
 pub const UC_OFFLINE: u32 = 0;
 pub const UC_LIVE: u32 = 1;
 /// Command kinds. Claim and release share their values with the grant operations.
@@ -72,6 +90,27 @@ pub const UC_REFRAME: u32 = 18;
 pub const UC_PILOT: u32 = 19;
 /// F4: a pilot's demand, held for hold_ticks.
 pub const UC_DEMAND: u32 = 20;
+/// F6: a pilot's quantum order (UcQuantumOrder): applied only when (pilot, flight_epoch) is the ship's occupied pilot.
+pub const UC_QUANTUM: u32 = 21;
+/// UcQuantumOrder.action.
+pub const UC_QT_SPOOL: u32 = 1;
+pub const UC_QT_UNSPOOL: u32 = 2;
+pub const UC_QT_TARGET: u32 = 3;
+pub const UC_QT_CLEAR_TARGET: u32 = 4;
+pub const UC_QT_ENGAGE: u32 = 5;
+pub const UC_QT_ABORT: u32 = 6;
+/// Quantum event codes (UcEvent.code; actor and request_id zero), after the tick's command events.
+pub const UC_QT_SPOOLED: u32 = 64;
+pub const UC_QT_CALIBRATED: u32 = 65;
+pub const UC_QT_CALIBRATION_LOST: u32 = 66;
+pub const UC_QT_DEPARTED: u32 = 67;
+pub const UC_QT_ARRIVED: u32 = 68;
+pub const UC_QT_ABORTED: u32 = 69;
+pub const UC_QT_DROPPED: u32 = 70;
+pub const UC_QT_READY: u32 = 71;
+/// A refused UC_QUANTUM receipt's result: `(UC_QUANTUM_REFUSAL_TAG << 32) | code`, code 1 to 21 (WP-F6 §4.4).
+/// The tag is a 64-bit literal (`21ull`), so the shift is defined in C and C++; the header's trailer asserts refusal 1.
+pub const UC_QUANTUM_REFUSAL_TAG: u64 = 21u64;
 /// Flight modes (UcDemand.mode, UcActuation.mode).
 pub const UC_MODE_SCM: u32 = 0;
 pub const UC_MODE_BOOST: u32 = 1;
@@ -104,9 +143,11 @@ pub const UC_CANCELLED: u32 = 12;
 pub const UC_BUFFERS_SIZE_V3_0: u32 = 72;
 pub const UC_BUFFERS_SIZE_V3_1: u32 = 88;
 pub const UC_BUFFERS_SIZE_V3_2: u32 = 120;
+pub const UC_BUFFERS_SIZE_V3_3: u32 = 136;
 pub const UC_PUBLICATION_SIZE_V3_0: u32 = 112;
 pub const UC_PUBLICATION_SIZE_V3_1: u32 = 120;
 pub const UC_PUBLICATION_SIZE_V3_2: u32 = 128;
+pub const UC_PUBLICATION_SIZE_V3_3: u32 = 136;
 pub const UC_ADMISSION_SIZE_V3_0: u32 = 48;
 pub const UC_STATUS_SIZE_V3_0: u32 = 72;
 pub const UC_SCHEDULE_SIZE_V3_0: u32 = 72;
@@ -122,11 +163,12 @@ pub const UC_EVENT_SIZE_V3_0: u32 = 64;
 pub const UC_TOMBSTONE_SIZE_V3_0: u32 = 32;
 pub const UC_MOTION_SIZE_V3_0: u32 = 96;
 pub const UC_ACTUATION_SIZE_V3_0: u32 = 88;
+pub const UC_QUANTUM_SIZE_V3_0: u32 = 104;
 /// Frozen for v3 (embedded in UcPublication and the API table): their only size.
 pub const UC_CURSOR_SIZE_V3_0: u32 = 32;
 pub const UC_CONFIG_SIZE_V3_0: u32 = 128;
 /// The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
-pub const UC_CHECKPOINT_MAX_BYTES: u32 = 376_985_896;
+pub const UC_CHECKPOINT_MAX_BYTES: u32 = 401_889_576;
 
 /// Local session identity. Copy the bootstrap table's toy_config before changing mode or seed. Frozen for v3.
 #[repr(C)]
@@ -207,6 +249,17 @@ pub struct UcDemand {
     pub reserved: u32,
 }
 
+/// UC_QUANTUM: the pilot and epoch (the ship's occupied pilot), the action (UC_QT_*) and, for UC_QT_TARGET only, the
+/// destination's ordinal in the world section. Every other payload byte, and the header's frame and frame_epoch, zero.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcQuantumOrder {
+    pub pilot: u64,
+    pub flight_epoch: u64,
+    pub action: u32,
+    pub destination: u32,
+}
+
 /// UC_REFRAME: the frame to move into.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -233,6 +286,7 @@ pub union UcPayload {
     pub seat: UcSeatTarget,
     pub pilot: UcPilot,
     pub demand: UcDemand,
+    pub quantum: UcQuantumOrder,
     pub raw: [u64; 12],
 }
 
@@ -386,8 +440,39 @@ pub struct UcActuation {
     pub pilot: u64,
 }
 
+/// A ship's quantum drive (UC_CAP_QUANTUM, v3.3; WP-F6 §8.1), a function of its stored state. In Transit: state 3, the phase
+/// of the tick just moved (stage one 1, stage two 2, cruise 3, braking 4), the leg's destination + 1, flags bit 5 when
+/// cut, the route frame, the departure and predicted arrival ticks, the distance travelled and the route length (mm,
+/// floor) and the last tick's speed (mm/s, half away). Outside Transit: the target (destination + 1), the spool, the
+/// cooldown's end and, from the last calibration sample, flags bit 0 calibrated, 1 within the process angle, 2 within
+/// the warning angle, 3 the delay elapsed, 4 inside an obstruction sphere, 6 the sample unavailable, and the
+/// calibration in ppm of its requirement. Entity id order; ships only.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcQuantum {
+    pub size: u32,
+    pub version: u32,
+    pub entity: u64,
+    pub generation: u64,
+    pub state: u32,
+    pub phase: u32,
+    pub destination: u32,
+    pub flags: u32,
+    pub spool: u32,
+    pub spool_ticks: u32,
+    pub calibration_ppm: u32,
+    pub route_frame: u32,
+    pub departure_tick: u64,
+    pub arrival_tick: u64,
+    pub cooldown_end: u64,
+    pub travelled_mm: i64,
+    pub length_mm: i64,
+    pub speed_mm_s: i64,
+}
+
 /// Full state at tick. Counts are required element counts on UC_TOO_SMALL. Only consume cursor on UC_OK or UC_RESYNC.
-/// Set size to a published size before the call. tombstone_count is v3.1; motion_count and actuation_count v3.2.
+/// Set size to a published size before the call. tombstone_count is v3.1; motion_count and actuation_count v3.2;
+/// quantum_count v3.3.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcPublication {
@@ -406,11 +491,13 @@ pub struct UcPublication {
     pub reserved: u32,
     pub motion_count: u32,
     pub actuation_count: u32,
+    pub quantum_count: u32,
+    pub reserved2: u32,
 }
 
 /// Caller-owned output arrays. Capacities are elements; strides are bytes, multiples of 8, at least each element's
 /// v3.0 size. Null with zero capacity is a size query. The tombstone triple is v3.1; the motion and actuation triples
-/// are v3.2 and covered together.
+/// are v3.2 and covered together; the quantum triple is v3.3.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct UcBuffers {
@@ -437,6 +524,9 @@ pub struct UcBuffers {
     pub actuations: *mut UcActuation,
     pub actuation_capacity: u32,
     pub actuation_stride: u32,
+    pub quantums: *mut UcQuantum,
+    pub quantum_capacity: u32,
+    pub quantum_stride: u32,
 }
 
 /// Current local state. Age, send, admission, and publication timestamps use monotonic nanoseconds since session creation.
@@ -607,6 +697,7 @@ zero_record!(
     UcTombstone,
     UcMotion,
     UcActuation,
+    UcQuantum,
     UcPublication,
     UcBuffers,
     UcStatus,
@@ -691,6 +782,7 @@ impl UcBuffers {
             tombstone_stride: size_of::<UcTombstone>() as u32,
             motion_stride: size_of::<UcMotion>() as u32,
             actuation_stride: size_of::<UcActuation>() as u32,
+            quantum_stride: size_of::<UcQuantum>() as u32,
             ..Self::default()
         }
     }

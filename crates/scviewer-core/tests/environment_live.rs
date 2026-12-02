@@ -85,6 +85,7 @@ fn live_ships_hover_hold_turned_and_the_golem_crosses() {
     for hull in HULLS {
         sections.push(Section::new(hull, Body::Vehicle(empty.clone())));
         sections.push(Section::new(hull, Body::Flight(flight(&session, hull).unwrap())));
+        sections.push(Section::new(hull, Body::Quantum(scviewer_core::quantum_data::quantum(&session, hull).unwrap())));
     }
     sections.push(Section::new("phase1", Body::World(unbound(&w, None))));
     let (bundle, digest) = Bundle::decode(&Bundle { sections }.encode().unwrap()).unwrap();

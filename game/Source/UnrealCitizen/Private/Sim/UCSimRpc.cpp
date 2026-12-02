@@ -228,6 +228,8 @@ public:
         O->SetStringField(TEXT("terminal_error"), UCSim::CodeName(S->TerminalError()));
         // WP-F5 §2.6: frame ids and the published quaternion words (a spinning body turns between publications).
         O->SetArrayField(TEXT("frames"), UCSim::FramesJson(S->View().Frames));
+        // WP-F6 §8.1: every ship's quantum drive, a function of its stored state.
+        O->SetArrayField(TEXT("quantum"), UCSim::QuantumJson(S->View().Quantums));
         State.SetObjectField(TEXT("sim"), O);
     }
     void Scan(UWorld* World, const FJsonObject&, TSet<FString>& Found) const override

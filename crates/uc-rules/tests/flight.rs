@@ -36,6 +36,7 @@ fn content(flight: Flight) -> Arc<Content> {
         sections: vec![
             Section::new("ship", Body::Vehicle(pack("ship"))),
             Section::new("ship", Body::Flight(flight)),
+            Section::new("ship", Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
         ],
     };
     Arc::new(Content::new(bundle, [5; 32], &Requirements::rules()).unwrap())
@@ -106,7 +107,7 @@ impl<M: FlightModel> Sim<M> {
         let mut d = encoding::decode(&self.w.encode()).unwrap();
         f(&mut d);
         let bytes = encoding::encode(&d.registry, d.entities.iter());
-        self.w = World::restore(self.w.content().clone(), self.w.seed(), &bytes).unwrap();
+        self.w = World::restore(self.w.content().clone(), self.w.seed(), &bytes, self.tick).unwrap();
     }
 }
 fn create(id: u64, kind: Kind, frame: u32, pos_mm: [i64; 3], vel_mm_s: [i64; 3], orientation: [i32; 4]) -> Op {
@@ -684,7 +685,7 @@ fn checkpoint_mid_flight_replays_equally() {
     a.step(&[a.pilot(1, 7, 1)]);
     flight(&mut a, 0, 3_000);
     let mut b = Sim::<Reference> {
-        w: World::restore(a.w.content().clone(), a.w.seed(), &a.w.encode()).unwrap(),
+        w: World::restore(a.w.content().clone(), a.w.seed(), &a.w.encode(), a.tick).unwrap(),
         tick: a.tick,
     };
     flight(&mut a, 3_000, 6_000);
@@ -728,13 +729,13 @@ fn the_substitute_model_runs_the_same_world_and_is_refused_by_the_other() {
     assert!(state.steps >= 300);
     // Restore at a boundary and continue equally.
     let bytes = s.w.encode();
-    let again: World<Substitute> = World::restore(s.w.content().clone(), s.w.seed(), &bytes).unwrap();
+    let again: World<Substitute> = World::restore(s.w.content().clone(), s.w.seed(), &bytes, s.tick).unwrap();
     assert_eq!(again.encode(), bytes);
     // Checkpoints are refused across models, both ways.
-    assert!(World::<Reference>::restore(s.w.content().clone(), s.w.seed(), &bytes).is_err());
+    assert!(World::<Reference>::restore(s.w.content().clone(), s.w.seed(), &bytes, s.tick).is_err());
     let mut r = Sim::<Reference>::new(synthetic());
     r.step(&[ship(1)]);
-    assert!(World::<Substitute>::restore(r.w.content().clone(), r.w.seed(), &r.w.encode()).is_err());
+    assert!(World::<Substitute>::restore(r.w.content().clone(), r.w.seed(), &r.w.encode(), r.tick).is_err());
     // The identities differ; content without the flight section is refused by both.
     assert_ne!(uc_rules::rules_id_of::<Reference>(), uc_rules::rules_id_of::<Substitute>());
     let bare = Bundle {
@@ -758,7 +759,7 @@ fn extreme_inputs_neither_overflow_nor_wrap() {
         let mut d = encoding::decode(&s.w.encode()).unwrap();
         d.entities.get_mut(&PersistId(1)).unwrap().angular = [i64::MIN, 0, 0];
         let bytes = encoding::encode(&d.registry, d.entities.iter());
-        assert!(World::<Reference>::restore(s.w.content().clone(), s.w.seed(), &bytes).is_err(), "{kind:?}");
+        assert!(World::<Reference>::restore(s.w.content().clone(), s.w.seed(), &bytes, s.tick).is_err(), "{kind:?}");
     }
     // Thrust converts and adds exactly, then clamps once.
     let mut s = Sim::<Reference>::new(synthetic());

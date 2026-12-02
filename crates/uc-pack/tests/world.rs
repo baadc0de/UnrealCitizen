@@ -1,6 +1,6 @@
 //! The `world` section (WP-F3 §2): round trip, structural refusals, exact interpretation and path identities.
 use uc_pack::world::{
-    Extent, Field, Interpreted, Model, Provenance, Raw, Segment, SegmentKind, SPHERE_MAX_UM, World, path_id,
+    Extent, Field, Interpreted, Model, Provenance, Raw, Segment, SegmentKind, SPHERE_MAX_UM, SurfaceFlag, World, path_id,
 };
 use uc_pack::{Body, Bundle, Kind, Section};
 
@@ -38,7 +38,7 @@ fn round_trips_with_its_kind_and_summary() {
     assert_eq!(decoded.sections[0].body.kind(), Kind::World);
     assert_eq!(Kind::World.code(), 4);
     let summary = decoded.summary().unwrap();
-    assert!(summary.starts_with("section=world schema=2 id=route "), "{summary}");
+    assert!(summary.starts_with("section=world schema=3 id=route "), "{summary}");
     assert!(summary.contains(" frames=6 collapsed=1 bodies=1 landing_areas=1 destinations=1 declared=7"), "{summary}");
     // A frame beyond ±2,147 km keeps every micrometre: the body lies 1.285 × 10¹³ mm out.
     let Body::World(w) = &decoded.sections[0].body else { unreachable!() };
@@ -74,7 +74,7 @@ fn structural_refusals() {
     w.frames[4].orientation = [i32::MAX; 4];
     refused(w, "an overlong quaternion");
     let mut w = world();
-    w.frames[5].link.note = 3;
+    w.frames[5].link.note = w.notes.len() as u16;
     refused(w, "a note out of range");
     let mut w = world();
     w.frames[2].grid.as_mut().unwrap().extent = Extent::Sphere { radius_um: SPHERE_MAX_UM + 1 };
@@ -253,8 +253,16 @@ fn each_field_admits_only_its_models() {
 
 // ---- WP-F5 §4.3: world schema 2 ----
 
-/// The fixture's body as a schema-1 body: the schema-2 fields removed.
-fn schema1(mut w: World) -> World {
+/// The fixture as schema 2 lays it out: the schema-3 destination flags removed (WP-F6 §3.1).
+fn schema2(mut w: World) -> World {
+    for d in &mut w.destinations {
+        d.on_parent_surface = None;
+    }
+    w
+}
+/// The fixture's body as a schema-1 body: the schema-2 fields and the schema-3 flags removed.
+fn schema1(w: World) -> World {
+    let mut w = schema2(w);
     for b in &mut w.bodies {
         b.atmosphere_height = None;
         b.base_temperature = None;
@@ -274,12 +282,13 @@ fn schema_2_round_trips_its_new_fields() {
     assert_eq!(b.atmosphere_height.unwrap().si, 80_000_000_000);
     assert_eq!(b.base_temperature.unwrap().si, 323_150);
     assert_eq!(b.pressure_linear_falloff.unwrap().si, 0);
-    let bytes = bundle(w.clone()).encode().unwrap();
+    let old = section(2, schema2(w));
+    let bytes = old.encode().unwrap();
     let (decoded, _) = Bundle::decode(&bytes).unwrap();
     assert_eq!(decoded.sections[0].schema, 2);
-    assert_eq!(decoded, bundle(w));
-    assert_eq!(Kind::World.schema(), 2);
-    assert_eq!(Kind::World.schemas(), [1, 2]);
+    assert_eq!(decoded, old);
+    assert_eq!(Kind::World.schema(), 3);
+    assert_eq!(Kind::World.schemas(), [1, 2, 3]);
 }
 
 #[test]
@@ -311,11 +320,14 @@ fn schema_1_still_decodes_and_keeps_its_version() {
     assert!(relabelled.encode().is_err(), "a schema-2 body lacks its fields");
     // Each schema holds exactly its own body fields.
     assert!(section(1, world()).encode().is_err(), "a schema-1 body with schema-2 fields");
+    let mut w = schema2(world());
+    w.bodies[0].base_temperature = None;
+    assert!(section(2, w).encode().is_err(), "a schema-2 body without a field");
     let mut w = world();
     w.bodies[0].base_temperature = None;
-    assert!(bundle(w).encode().is_err(), "a schema-2 body without a field");
+    assert!(bundle(w).encode().is_err(), "a schema-3 body without a field");
     // An unknown schema is refused on both sides.
-    assert!(section(3, world()).encode().is_err());
+    assert!(section(4, world()).encode().is_err());
 }
 
 #[test]
@@ -404,4 +416,66 @@ fn the_schema_2_raw_encodings_are_refused_at_decode_even_for_an_airless_body() {
     airless(&mut w);
     w.bodies[0].pressure_linear_falloff.as_mut().unwrap().raw = Some(Raw::Decimal { digits: 0, scale: 0 });
     refused(w, "a decimal t on an airless body");
+}
+
+// ---- WP-F6 §3.1: world schema 3, and the historical wire of schemas 1 and 2 ----
+
+/// WP-F6 §3.1 (review r10, finding 6): bytes written by the writer at `b3f1d64` (before world schema 3), each a
+/// one-section bundle of `world.json` holding its planet destination: at schema 1 (the schema-2 body fields removed)
+/// and at schema 2. They decode exactly, to the old destination layout with no flag, and re-encode byte for byte; a
+/// round trip through the revised writer alone could not show that the old layouts are unchanged.
+#[test]
+fn pre_schema_3_bytes_decode_exactly_and_re_encode_byte_for_byte() {
+    for (schema, bytes, want) in [
+        (1, &include_bytes!("../fixtures/world-schema1-b3f1d64.pack")[..], schema1(world())),
+        (2, &include_bytes!("../fixtures/world-schema2-b3f1d64.pack")[..], schema2(world())),
+    ] {
+        // The fixture before WP-F6: without the note its schema-3 flag names.
+        let mut want = want;
+        assert_eq!(want.notes.pop().as_deref(), Some("synthetic map type: onParentSurface false"));
+        let (decoded, digest) = Bundle::decode(bytes).unwrap();
+        assert_eq!(decoded.sections[0].schema, schema);
+        let Body::World(w) = &decoded.sections[0].body else { panic!() };
+        assert_eq!(w.destinations.len(), 1, "the fixture holds a destination");
+        assert_eq!(w.destinations[0].on_parent_surface, None);
+        assert_eq!(*w, want, "schema {schema} decodes to the old layout");
+        assert_eq!(decoded.encode().unwrap(), bytes, "schema {schema} re-encodes byte for byte");
+        println!("schema {schema}: {} bytes, digest {digest}", bytes.len());
+    }
+}
+
+#[test]
+fn schema_3_round_trips_the_surface_flag_and_holds_it_exactly() {
+    let mut w = world();
+    assert_eq!(w.destinations[0].on_parent_surface, Some(SurfaceFlag { value: false, note: 3 }));
+    // A surface destination beside the planet, so both values cross the codec.
+    let mut city = w.destinations[0].clone();
+    city.record = "StarMapObject.City".into();
+    city.on_parent_surface = Some(SurfaceFlag { value: true, note: 0 });
+    w.destinations.push(city);
+    let b = bundle(w);
+    assert_eq!(b.sections[0].schema, 3);
+    let bytes = b.encode().unwrap();
+    let (decoded, _) = Bundle::decode(&bytes).unwrap();
+    assert_eq!(decoded, b);
+    let Body::World(back) = &decoded.sections[0].body else { panic!() };
+    let flags: Vec<bool> = back.destinations.iter().map(|d| d.on_parent_surface.unwrap().value).collect();
+    assert_eq!(flags, [false, true]);
+    // Schema 3's destination is the old layout plus the flag (1 byte) and its note (2 bytes) each.
+    let old = section(2, schema2(world())).encode().unwrap();
+    let one = bundle(world()).encode().unwrap();
+    assert_eq!(one.len(), old.len() + 3, "one destination: three bytes more");
+    // Each schema holds exactly its own destination layout.
+    let mut w = world();
+    w.destinations[0].on_parent_surface = None;
+    refused(w, "a schema-3 destination without its flag");
+    assert!(section(2, world()).encode().is_err(), "a schema-2 destination with a flag");
+    assert!(section(1, schema1(world())).encode().is_ok());
+    let mut w = world();
+    w.destinations[0].on_parent_surface = Some(SurfaceFlag { value: true, note: 99 });
+    refused(w, "a flag note out of range");
+    // A schema-2 payload relabelled as schema 3 does not decode (three bytes short).
+    let (old_bundle, _) = Bundle::decode(&old).unwrap();
+    let relabelled = Bundle { sections: vec![Section { schema: 3, ..old_bundle.sections[0].clone() }] };
+    assert!(relabelled.encode().is_err(), "a schema-3 destination needs its flag");
 }

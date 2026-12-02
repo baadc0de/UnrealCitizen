@@ -25,6 +25,7 @@ fn bundle_with(w: WorldSection) -> Bundle {
         sections: vec![
             Section::new("ship", Body::Vehicle(pack(include_str!("../../uc-pack/fixtures/vehicle.json")))),
             Section::new("ship", Body::Flight(serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json")).unwrap())),
+            Section::new("ship", Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
             Section::new("env/station.socpak", Body::Environment(pack(include_str!("../../uc-pack/fixtures/platform.json")))),
             Section::new("env/hangar.socpak", Body::Environment(hangar)),
             Section::new("route", Body::World(w)),
@@ -285,7 +286,7 @@ fn encoding_v3_round_trips_and_refuses_other_words() {
     let bytes = w.encode();
     let d = encoding::decode(&bytes).unwrap();
     assert_eq!(d.registry.frames, w.registry().frames);
-    assert!(World::<Reference>::restore(w.content().clone(), w.seed(), &bytes).is_ok());
+    assert!(World::<Reference>::restore(w.content().clone(), w.seed(), &bytes, 0).is_ok());
     // Change one content frame's orientation by one quantum: the words stay valid, but the content refuses them.
     let mut r = d.registry.clone();
     if let FrameKind::Content { orientation, .. } = &mut r.frames.get_mut(&STATION).unwrap().kind {
@@ -293,7 +294,7 @@ fn encoding_v3_round_trips_and_refuses_other_words() {
     }
     let one = encoding::encode(&r, d.entities.iter());
     assert!(encoding::decode(&one).is_ok());
-    assert!(World::<Reference>::restore(w.content().clone(), w.seed(), &one).is_err());
+    assert!(World::<Reference>::restore(w.content().clone(), w.seed(), &one, 0).is_err());
     // A root with a non-identity word, and a non-canonical content orientation, are malformed rows.
     let tamper = |frame: u32, words: [i32; 4]| {
         let mut r = d.registry.clone();
@@ -409,7 +410,7 @@ fn a_rotating_ship_frame_does_not_decide_gravity() {
     let mut d = encoding::decode(&w.encode()).unwrap();
     d.entities.get_mut(&PersistId(1)).unwrap().angular = [0, 0, 1 << 30];
     let bytes = encoding::encode(&d.registry, d.entities.iter());
-    let w = World::<Reference>::restore(w.content().clone(), w.seed(), &bytes).unwrap();
+    let w = World::<Reference>::restore(w.content().clone(), w.seed(), &bytes, 0).unwrap();
     // Beyond the rotating-link offset bound (2⁵² s-units), yet in range: the walk continues to the station's chain.
     assert_eq!(w.gravity_source(ship_frame, [(1 << 52) + 1, 0, 0], 0), GravitySource::Zero);
 }

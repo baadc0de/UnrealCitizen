@@ -54,14 +54,17 @@ fn content(session: &scviewer_core::Session, w: &World) -> (Arc<Content>, Vec<uc
     let empty = |id: &str| Pack { frame: id.into(), objects: vec![], apertures: vec![], poses: vec![], supports: vec![] };
     let flights: Vec<_> = HULLS.iter().map(|h| flight(session, h).unwrap()).collect();
     let mut sections = vec![];
-    for (hull, f) in HULLS.iter().zip(&flights) {
+    let drives: Vec<_> = HULLS.iter().map(|h| scviewer_core::quantum_data::quantum(session, h).unwrap()).collect();
+    for ((hull, f), q) in HULLS.iter().zip(&flights).zip(&drives) {
         sections.push(Section::new(*hull, Body::Vehicle(empty(hull))));
         sections.push(Section::new(*hull, Body::Flight(f.clone())));
+        sections.push(Section::new(*hull, Body::Quantum(q.clone())));
     }
-    for (hull, f) in HULLS.iter().zip(&flights) {
+    for ((hull, f), q) in HULLS.iter().zip(&flights).zip(&drives) {
         let id = format!("{hull}_glider");
         sections.push(Section::new(&id, Body::Vehicle(empty(&id))));
         sections.push(Section::new(&id, Body::Flight(aero_acceptance::glider(f.clone()))));
+        sections.push(Section::new(&id, Body::Quantum(q.clone())));
     }
     sections.push(Section::new("phase1", Body::World(w.clone())));
     let (bundle, digest) = Bundle::decode(&Bundle { sections }.encode().unwrap()).unwrap();

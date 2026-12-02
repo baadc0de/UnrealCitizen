@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use uc_pack::world::{
     Body, Destination, Extent, Field, Frame, FrameKind, Grid, Interpreted, LandingArea, Link, Model, Provenance, Raw,
-    Recorded, Segment, SegmentKind, World, path_id,
+    Recorded, Segment, SegmentKind, SurfaceFlag, World, path_id,
 };
 use uc_pack::terrain::{Projection, Terrain};
 use uc_rules::flight::Quat;
@@ -810,9 +810,14 @@ pub(crate) fn extract_terrain(src: &dyn Source, route: &Route, world: &World) ->
 /// The rules' cross-section validation of a merged bundle (WP-F3 §6, run by `sim-pack-merge`): with a `world`
 /// section, every environment it names is present and bound once, and every landing area's pad exists once as a
 /// `Pad` pose of its frame's environment. Returns the number of content frames the bundle defines.
+///
+/// WP-F6 PR 1: the whole session admission (`Content::new` under the production requirements), so a bundle this
+/// accepts is one a session accepts: every ship's `flight` (schema 2) and `quantum` (schema 1) sections, the quantum
+/// fields and destinations admitted (WP-F6 §9).
 pub fn check_bundle(bundle: &uc_pack::Bundle) -> Result<usize> {
-    let frames = uc_rules::content::bundle_frames(bundle).map_err(|e| anyhow::anyhow!(e))?;
-    Ok(frames.len())
+    let content = uc_rules::Content::new(bundle.clone(), [0; 32], &uc_rules::Requirements::rules())
+        .map_err(|e| anyhow::anyhow!(e))?;
+    Ok(content.frames().len())
 }
 
 pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
@@ -1105,9 +1110,11 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
         let r = x.src.record(&d.record)?;
         let name = x.record_name(&r);
         let type_guid = r["type"].as_str().with_context(|| format!("{name} has no map type"))?;
-        let on_surface = x.src.record(type_guid)?["onParentSurface"]
+        let map_type = x.src.record(type_guid)?;
+        let on_surface = map_type["onParentSurface"]
             .as_bool()
             .with_context(|| format!("map type {type_guid} has no onParentSurface"))?;
+        let type_name = x.record_name(&map_type);
         // Marker evidence in the container's own SOCs (WP-F3 §5.4, review r2): a QuantumTravelMarker entity, or an
         // entity that references the record. One is the marker, at its authored position in this frame; several are
         // an extraction error, for the route's owner to settle.
@@ -1179,6 +1186,10 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
             text.push_str(n);
         }
         let note = x.notes.add(text);
+        // World schema 3 (WP-F6 §3.1): the map type's flag as authored, its note naming the type record.
+        let surface_note = x.notes.add(format!(
+            "{name} on_parent_surface: {type_name} ({type_guid}) onParentSurface = {on_surface}, the StarMapObjectType              its record's type names (DataCore, as authored)"
+        ));
         destinations.push(Destination {
             frame,
             marker_um,
@@ -1190,6 +1201,7 @@ pub(crate) fn extract(src: &dyn Source, route: &Route) -> Result<World> {
             obstruction_radius_um: um("obstructionRadius")?,
             detection_offset_um: um("arrivalPointDetectionOffset")?,
             note,
+            on_parent_surface: Some(SurfaceFlag { value: on_surface, note: surface_note }),
         });
     }
 

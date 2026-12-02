@@ -1,7 +1,9 @@
 //! Versioned little-endian checkpoints (WP-F1 §3). Identity is checked, the length is bounded before decoding, and the
 //! replacement host is validated completely before it is installed. Version 4 (WP-F4) carries the flight model's tag
 //! after the rules version and the registry encoding version 2. Only unbound sessions checkpoint, so a checkpoint never
-//! holds the host's own pilot transitions (system commands).
+//! holds the host's own pilot transitions (system commands). Version 6 (WP-F6 §8.2) carries registry encoding 4 (each ship's
+//! quantum state), bounds the event watermark by `UC_EVENTS_PER_TICK_MAX` a tick, and accepts a tagged quantum refusal on
+//! a lane's receipt.
 use crate::{
     host::{Host, Lane, admission_code, trusted_ok},
     records::*,
@@ -10,7 +12,7 @@ use std::collections::BTreeMap;
 use uc_protocol::UniverseSeed;
 use uc_rules::{FlightModel, World, encoding, limits};
 
-const MAGIC: &[u8; 8] = b"UCN1CP05";
+const MAGIC: &[u8; 8] = b"UCN1CP06";
 /// Magic, rules version, model tag, three digests/seed, tick, watermark, the registry's length prefix.
 const PREFIX_BYTES: usize = 8 + 4 + 4 + 3 * 32 + 2 * 8 + 8;
 /// Lane id, sequence, request, receipt flag and the receipt's code, request, tick, generation and result.
@@ -117,9 +119,9 @@ pub(crate) fn decode<M: FlightModel>(old: &Host<M>, bytes: &[u8], now: u64) -> R
     }
     let tick = r.u64()?;
     let watermark = r.u64()?;
-    if watermark > tick.saturating_mul(u64::from(UC_QUEUE_CAPACITY))
-        || watermark > u64::MAX - u64::from(UC_QUEUE_CAPACITY)
-    {
+    // Every source's events (WP-F6 §8.1): at most UC_EVENTS_PER_TICK_MAX a tick, in u128; any u64 watermark a completed
+    // tick can leave restores (the counter exhaustion policy refuses the next step instead).
+    if u128::from(watermark) > u128::from(tick) * u128::from(UC_EVENTS_PER_TICK_MAX) {
         return Err(UC_INVALID);
     }
     let registry_len = usize::try_from(r.u64()?).map_err(|_| UC_INVALID)?;
@@ -130,6 +132,7 @@ pub(crate) fn decode<M: FlightModel>(old: &Host<M>, bytes: &[u8], now: u64) -> R
         old.world.content().clone(),
         UniverseSeed(config.seed),
         r.take(registry_len)?,
+        tick,
     )
     .map_err(|_| UC_INVALID)?;
 
@@ -234,13 +237,22 @@ pub(crate) fn decode<M: FlightModel>(old: &Host<M>, bytes: &[u8], now: u64) -> R
 
 /// A terminal receipt as the host writes one: a terminal code; a generation within the canonical `u32`; a result only
 /// for an applied create, then with the new incarnation's generation (at least 1) and the lane's own id unless the create
-/// was minted; and lane 0 (minted creates only) applied only with the minted id.
+/// was minted; and lane 0 (minted creates only) applied only with the minted id. WP-F6 §8.1: a `DENIED` receipt on a
+/// non-zero lane with generation 1 to `u32::MAX` may carry exactly `(21 << 32) | c`, `1 ≤ c ≤ 21` (a refused quantum
+/// order on a live ship; the representation only, not the command kind, which a receipt does not record).
 fn terminal(r: &UcReceipt) -> bool {
     let code = matches!(
         r.code,
         UC_APPLIED | UC_GRANTED | UC_DENIED | UC_RELEASED | UC_STALE | UC_CANCELLED
     );
-    let result = r.result == 0 || (r.code == UC_APPLIED && r.generation != 0 && (r.lane == 0 || r.result == r.lane));
+    let tagged = r.code == UC_DENIED
+        && r.lane != 0
+        && r.generation >= 1
+        && r.result >> 32 == UC_QUANTUM_REFUSAL_TAG
+        && (1..=21).contains(&(r.result & 0xffff_ffff));
+    let result = r.result == 0
+        || (r.code == UC_APPLIED && r.generation != 0 && (r.lane == 0 || r.result == r.lane))
+        || tagged;
     let minted = r.lane != 0 || r.code != UC_APPLIED || r.result != 0;
     code && r.generation <= u64::from(u32::MAX) && result && minted
 }

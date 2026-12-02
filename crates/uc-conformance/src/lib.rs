@@ -15,6 +15,7 @@ mod compare;
 pub mod contact;
 pub mod environment;
 pub mod gate;
+pub mod quantum;
 pub mod rebaseline;
 pub mod scripts;
 pub mod terrain;
@@ -267,6 +268,27 @@ pub struct Receipt {
     pub generation: Id,
     pub result: Id,
     pub code: u32,
+}
+
+/// WP-F6 §12's corpus lines (printed by `uc-bot`): each quantum event of a row with its incarnation's state at the end of
+/// the tick (frame, membership, the full signed position in s-units), joined by entity **and generation** (code review
+/// r2, finding 2). An incarnation destroyed in that tick has no surviving row, and the line says so.
+pub fn quantum_event_lines(case: &str, row: &Tick) -> Vec<String> {
+    row.events
+        .iter()
+        .filter(|e| e.code >= 64)
+        .map(|e| {
+            let head = format!("quantum {case} {} {} {} generation={}", row.tick, e.code, e.entity.0, e.generation.0);
+            match row.entities.iter().find(|x| x.entity == e.entity && u64::from(x.generation) == e.generation.0) {
+                Some(x) => {
+                    let pos: [i128; 3] =
+                        std::array::from_fn(|i| i128::from(x.pos_mm[i]) * 3_600_000 + i128::from(x.s_um3600[i]));
+                    format!("{head} frame={} membership={} pos={pos:?}", x.frame, x.membership.0)
+                }
+                None => format!("{head} no surviving row (destroyed in this tick)"),
+            }
+        })
+        .collect()
 }
 
 pub fn replay(case: &Case) -> Result<Vec<Tick>, String> {
@@ -549,5 +571,255 @@ mod aero_witnesses {
         assert!(cruise[1..].iter().all(|v| *v == [scm, 0, 0]), "a hold in air: {:?}", &cruise[..3]);
         let damped = velocities(&substitute["aero-cruise"]);
         assert!(damped.iter().all(|v| v[0] < scm && v[0] > scm - 60_000_000));
+    }
+}
+
+#[cfg(test)]
+mod quantum_witnesses {
+    use super::*;
+
+    const PLANET: u32 = 3;
+    const STAR: u32 = 2;
+    fn quantum_events(rows: &[Tick]) -> Vec<(u64, u64, u32)> {
+        rows.iter().flat_map(|r| r.events.iter().filter(|e| e.code >= 64).map(|e| (r.tick, e.entity.0, e.code))).collect()
+    }
+    fn exact(e: &Entity) -> [i128; 3] {
+        std::array::from_fn(|i| i128::from(e.pos_mm[i]) * 3_600_000 + i128::from(e.s_um3600[i]))
+    }
+    fn entity(r: &Tick, id: u64) -> &Entity {
+        r.entities.iter().find(|e| e.entity.0 == id).unwrap()
+    }
+    fn tagged(rows: &[Tick], lane: u64) -> Vec<(u64, u64)> {
+        rows.iter()
+            .flat_map(|r| r.receipts.iter().filter(move |x| x.lane.0 == lane && x.result.0 >> 32 == 21).map(move |x| (r.tick, x.result.0 & 0xffff_ffff)))
+            .collect()
+    }
+
+    /// WP-F6 §12 (F0's exit check at the corpus level): `quantum-leg` under both models spools at 318, calibrates at
+    /// 390, departs at 391 = k_min and arrives at 1,548 with one `QT_ARRIVED` and no `QT_DROPPED`; the arrival row (which
+    /// the previous row's prediction names) has the ship in the planet's frame, its membership one above the previous
+    /// row's, and its full exact position the oracle's (the analytic A carried into the planet at q(1548)) within ε_A
+    /// plus the link bound. Transit is model-independent: the positions from 391 to the arrival are identical under both
+    /// models.
+    #[test]
+    fn the_quantum_leg_case_arrives_once_at_1548() {
+        let (reference, substitute) = (expected(), expected_substitute());
+        for golden in [&reference, &substitute] {
+            let rows = &golden["quantum-leg"];
+            assert_eq!(quantum_events(rows), [(318, 1, 64), (390, 1, 65), (391, 1, 67), (1_548, 1, 68)]);
+            let (before, at) = (entity(&rows[1_546], 1), entity(&rows[1_547], 1));
+            assert_eq!(rows[1_547].tick, 1_548);
+            assert_eq!((before.frame, at.frame), (STAR, PLANET));
+            assert_eq!(at.membership.0, before.membership.0 + 1);
+            let w = uc_rules::World::<uc_rules::Reference>::new(ucsim::toy::route_content(), uc_protocol::UniverseSeed([0; 32])).unwrap();
+            let a = [(12_850_457_093_000i128 - 1_050_000_000) * 3_600_000, 0, 0];
+            let oracle = w.carry_position(STAR, a, PLANET, 1_548).unwrap();
+            let p = exact(at);
+            let err = (0..3).map(|i| ((p[i] - oracle[i]) as f64).powi(2)).sum::<f64>().sqrt();
+            assert!(err <= 10.0 + 5.0 * 3_600.0, "{err} s-units");
+        }
+        // Every row from the departure through the arrival row (index 1,547, tick 1,548; code review r4, finding 9).
+        for t in 390..=1_547 {
+            let (a, b) = (entity(&reference["quantum-leg"][t], 1), entity(&substitute["quantum-leg"][t], 1));
+            assert_eq!((exact(a), a.frame, a.vel_v), (exact(b), b.frame, b.vel_v), "tick {}", t + 1);
+        }
+    }
+
+    /// Stage 3q's order on the route fixture (§7.3): QT_SPOOLED then QT_CALIBRATED at 390; the zero-delay twin's
+    /// retarget at 320 loses calibration.
+    #[test]
+    fn calibration_and_the_other_cases_record_their_events() {
+        let g = expected();
+        let cal = quantum_events(&g["quantum-calibration"]);
+        let at390: Vec<_> = cal.iter().filter(|e| e.0 == 390).collect();
+        assert_eq!(at390, [&(390, 1, 64), &(390, 1, 65)]);
+        assert!(cal.contains(&(320, 2, 66)));
+        // The same-frame arrival: no epoch moves.
+        let rows = &g["quantum-same-frame"];
+        assert!(quantum_events(rows).contains(&(348, 1, 68)));
+        assert_eq!((entity(&rows[346], 1).frame, entity(&rows[347], 1).frame), (PLANET, PLANET));
+        assert_eq!(entity(&rows[346], 1).membership, entity(&rows[347], 1).membership);
+        // The clearable refused arrival: QT_DROPPED in the route frame, the membership unchanged; then F5's entry at
+        // 400, unevented.
+        let rows = &g["quantum-dropped"];
+        let drop = quantum_events(rows).into_iter().find(|e| e.1 == 2 && e.2 == 70).unwrap();
+        let t = drop.0 as usize;
+        assert_eq!(entity(&rows[t - 1], 2).frame, STAR);
+        assert_eq!(entity(&rows[t - 1], 2).membership, entity(&rows[t - 2], 2).membership);
+        // The drop-out points, full signed positions (code review r4, finding 9). Ship 2's refused arrival leaves it at
+        // A, the planet's centre less the 1,050 km arrival radius on the star frame's X axis, exactly (Z(N) = L).
+        let km = 1_000_000 * 3_600_000i128;
+        assert_eq!(exact(entity(&rows[t - 1], 2)), [12_850_457_093_000 * 3_600_000 - 1_050 * km, 0, 0], "ship 2 at A");
+        // Ship 1's cut at index 2 (N_eff 4) drops out at S + Z(2) + Z(min(2, h)) − Z(0) along the axial route from the
+        // station spawn (S = the station's pivot + 1 km), the plan's positions for that leg from rest.
+        let one = quantum_events(rows).into_iter().find(|e| e.1 == 1 && e.2 == 70).unwrap();
+        let s_x = (11_565_411_328_000i128 - 3_998_890_000 + 1_000_000) * 3_600_000;
+        let a_x = 12_850_457_093_000i128 * 3_600_000 - 1_050 * km;
+        let law = ucsim::toy::route_content().quantum(1).unwrap().normal.law();
+        let plan = uc_rules::quantum::plan::Plan::new(&law, 0, a_x - s_x).unwrap();
+        let mut ops = uc_rules::quantum::plan::Ops::default();
+        let z2 = plan.z(2, plan.wc(2), &mut ops);
+        let row = &rows[one.0 as usize - 1];
+        assert_eq!((entity(row, 1).frame, exact(entity(row, 1))), (STAR, [s_x + 2 * z2, 0, 0]), "ship 1's drop-out point");
+        assert_eq!((entity(&rows[398], 2).frame, entity(&rows[399], 2).frame), (STAR, PLANET));
+        assert_eq!(entity(&rows[399], 2).membership.0, entity(&rows[398], 2).membership.0 + 1);
+        assert!(!quantum_events(rows).iter().any(|e| e.0 == 400));
+    }
+
+    /// `quantum-refusals` under the reference model: every code an order on these placements can produce.
+    #[test]
+    fn the_refusals_case_produces_its_codes() {
+        let g = expected();
+        let rows = &g["quantum-refusals"];
+        let mut codes: Vec<u64> = (1..=13).flat_map(|lane| tagged(rows, lane)).map(|(_, c)| c).collect();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 21]);
+        let states = &g["quantum-states"];
+        let mut codes: Vec<u64> = (1..=3).flat_map(|lane| tagged(states, lane)).map(|(_, c)| c).collect();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 15, 17, 19]);
+    }
+
+    /// The real route's arrival-tick oracle (code review r2, finding 4), apart from the rules' plan: Appendix B's pivot
+    /// rows for the Golem, the Gladius and the C2 (`N` 1,158, 1,178, 2,086), the fixture's leg and the 10 Gm cruise.
+    #[test]
+    fn the_arrival_tick_oracle_reproduces_appendix_b() {
+        let pivot = 1_287_994_655_000i128 * 3_600_000;
+        let golem = (219_200_000_000, 1_500_000, 10_246_910_000, 24_495_000_000);
+        for ((d, e, a1, a2), l, want) in [
+            (golem, pivot, (1, 757, 579, 0, 1_158)),
+            ((161_410_896_000, 1_500_000, 9_393_000_000, 22_045_500_000), pivot, (1, 616, 589, 0, 1_178)),
+            ((532_468_704_000, 190_000_000_000, 4_259_250_000, 5_427_125_000), pivot, (2_677, 4_243, 1_043, 0, 2_086)),
+            (golem, 1_287_993_655_000 * 3_600_000, (1, 757, 579, 0, 1_158)),
+            (golem, 10_000_000_000_000 * 3_600_000, (1, 757, 758, 2_083, 3_599)),
+            // Code review r3, finding 1: an admitted leg whose K·G fits i128 but whose doubling does not (ramp tick 1,205).
+            ((1 << 46, 0, 128_849_018_879, 1), 186_000_000_000_000_000_000, (0, 65_536, 1_205, 0, 2_410)),
+        ] {
+            assert_eq!(quantum::plan_ticks(d, e, a1, a2, l), Some(want), "D {d} E {e} A₁ {a1} A₂ {a2} L {l}");
+            // The rules' own plan agrees (the oracle stays apart from it).
+            let p = uc_rules::quantum::plan::Plan::new(&uc_rules::quantum::plan::Law::new(d, e, a1, a2), 0, l).unwrap();
+            assert_eq!((p.ramp.n1, p.ramp.n2, u64::from(p.h), u64::from(p.c), p.n()), want);
+        }
+    }
+
+    /// Code review r3, finding 6: the real route's spawn orientation turns body +X onto the direction of the marker for
+    /// every direction, the antiparallel one (the marker directly behind) included: the rules' own quantised rotation of
+    /// +X by the created words points within 10⁻⁶ rad of `u`.
+    #[test]
+    fn the_spawn_faces_its_marker_in_every_direction() {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        for u in [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [s, -s, 0.0], [-s, 0.0, s], [-1.0, 1e-9, 0.0]] {
+            let n = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+            let u = u.map(|c| c / n);
+            let words = quantum::facing(u);
+            // As UC_CREATE reads the words (all zero is the identity).
+            let q = uc_rules::flight::Quat::from_raw(words).expect("canonical words");
+            let x = q.matrix().rotate([1i128 << 40, 0, 0]).map(|c| c as f64 / (1u64 << 40) as f64);
+            let dot = (0..3).map(|i| x[i] * u[i]).sum::<f64>();
+            assert!(dot > 1.0 - 1e-12, "u {u:?}: words {words:?} face {x:?} (cos {dot})");
+        }
+    }
+
+    /// Code review r2, findings 7 and 8: the route verifier refuses a placement index beyond the record's placements
+    /// and a record without any, naming the count, and a bundle whose digest is not the record's (by its default path
+    /// and by an explicit one); the recorded bundle passes the digest check.
+    #[test]
+    fn the_route_verifier_checks_its_record() {
+        let dir = std::env::temp_dir().join(format!("uc-route-verifier-{}", std::process::id()));
+        let packs = dir.join("SCPacks").join("x");
+        std::fs::create_dir_all(&packs).unwrap();
+        std::fs::create_dir_all(dir.join("SCPrepared")).unwrap();
+        let route = ucsim::toy::route_encoded();
+        std::fs::write(packs.join("bundle.ucpack"), route).unwrap();
+        let other = packs.join("other.ucpack");
+        std::fs::write(&other, ucsim::toy::encoded()).unwrap();
+        let record = |placements: &str, digest: &str| {
+            let definition = serde_json::json!({ "placements": serde_json::from_str::<serde_json::Value>(placements).unwrap() });
+            let r = serde_json::json!({
+                "scenario": "x",
+                "definition": definition.to_string(),
+                "bundle": { "pack": "SCPacks/x/bundle.ucpack", "digest": digest },
+            });
+            let path = dir.join("SCPrepared").join("x.json");
+            std::fs::write(&path, r.to_string()).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let digest = blake3::Hash::from_bytes(ucsim::toy::route_digest()).to_hex().to_string();
+        let one = r#"[{ "vehicle": "golem", "landing_area": "none" }]"#;
+        let err = |r: Result<(String, bool), String>| r.err().expect("refused");
+        let e = err(quantum::route(&record(one, &digest), None, Some(999)));
+        assert!(e.contains("placement 999") && e.contains("1 placements"), "{e}");
+        let e = err(quantum::route(&record("[]", &digest), None, None));
+        assert!(e.contains("0 placements"), "{e}");
+        let wrong = "0".repeat(64);
+        let e = err(quantum::route(&record(one, &wrong), None, None));
+        assert!(e.contains("is not the one the record"), "{e}");
+        let e = err(quantum::route(&record(one, &digest), Some(other.to_str().unwrap()), None));
+        assert!(e.contains("is not the one the record"), "the explicit path too: {e}");
+        // The recorded bundle passes the digest check (the toy route has no landing area by that name).
+        let e = err(quantum::route(&record(one, &digest), None, None));
+        assert!(!e.contains("digest") && e.contains("landing area"), "{e}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Code review r2, finding 2: at `quantum-batch` tick 321 ship 5 departs, aborts at index 0, is destroyed and created
+    /// again in one batch. Its three events belong to generation 1, which has no surviving row; generation 2's row is
+    /// never attributed to them. Ship 4's (the same batch without the destroy) are joined to its generation-1 row.
+    #[test]
+    fn quantum_event_lines_join_by_incarnation() {
+        let case = cases().into_iter().find(|c| c.name == "quantum-batch").unwrap();
+        let rows = replay(&case).unwrap();
+        let row = rows.iter().find(|r| r.tick == 321).unwrap();
+        let lines = quantum_event_lines(&case.name, row);
+        let of = |entity: &str| lines.iter().filter(|l| l.split(' ').nth(4) == Some(entity)).cloned().collect::<Vec<_>>();
+        let five = of("5");
+        assert_eq!(five.len(), 3, "{lines:#?}");
+        for (line, code) in five.iter().zip([67, 69, 70]) {
+            assert_eq!(*line, format!("quantum quantum-batch 321 {code} 5 generation=1 no surviving row (destroyed in this tick)"));
+        }
+        assert!(row.entities.iter().any(|x| x.entity.0 == 5 && x.generation == 2), "the new incarnation's row exists");
+        let four = of("4");
+        assert_eq!(four.len(), 3);
+        assert!(four.iter().all(|l| l.contains(" generation=1 frame=2 ")), "{four:#?}");
+    }
+
+    /// The cross-target witness lines (§11) are produced, and the terminal cruise Abort publishes Cooldown on its own
+    /// tick and refuses a second Abort with 15.
+    #[test]
+    fn the_witness_lines() {
+        let lines = quantum::witness();
+        for l in &lines {
+            println!("{l}");
+        }
+        assert!(lines.iter().any(|l| l.starts_with("quantum plan golem-fixture n1=1 n2=757 h=579 c=0 N=1158 T=4644740959273069142")));
+        assert!(lines.iter().any(|l| l == "quantum abort-cooldown flat u_abort=60001 T_abort=216000"));
+        // The arrival witness's route length from its start M + d (code review r5, finding 4): the 1 µm radius from
+        // S = [3606, −6, 11] arrives one s-unit short of it.
+        assert!(lines.iter().any(|l| l == "quantum arrival radius-1um A=[3605, -6, 11] L=1"), "{lines:#?}");
+        assert!(lines.iter().any(|l| l.contains("terminal-cruise abort-tick") && l.contains("state=Cooldown")));
+        assert!(lines.iter().any(|l| l == "quantum terminal-cruise second-abort result=0x150000000f"));
+        // Appendix B's pivot rows for the three route drives (code review r2, finding 6), compared across targets.
+        for row in [
+            "quantum plan golem-pivot n1=1 n2=757 h=579 c=0 N=1158 T=4644740959273069142 peak=9052736931433509",
+            "quantum plan gladius-pivot n1=1 n2=616 h=589 c=0 N=1178 T=4649372754049856864 peak=9050757685030497",
+            "quantum plan c2-pivot n1=2677 n2=4243 h=1043 c=0 N=2086 T=4637863251000000000 peak=4441360879310345",
+        ] {
+            assert!(lines.iter().any(|l| l.starts_with(row)), "{row}");
+        }
+        // The named drives' admission-time timing (code review r3, finding 5): k_min 391, 391, 559 as the archive test.
+        for row in [
+            "quantum drive golem c_process=996195 c_warning=990268 spool=318 delay=90 cool=864 step_max=16666667 n_cal=300 k_min=391 n_min=2 top_e=757",
+            "quantum drive gladius c_process=996195 c_warning=990268 spool=264 delay=90 cool=714 step_max=16666667 n_cal=300 k_min=391 n_min=2 top_e=616",
+            "quantum drive c2 c_process=996195 c_warning=990268 spool=558 delay=90 cool=1440 step_max=16666667 n_cal=300 k_min=559 n_min=2 top_e=4243",
+        ] {
+            assert!(lines.iter().any(|l| l == row), "{row}");
+        }
+        // The arrivals at the grid margin's equality: inside the planet's grid (frame 3) and the moon's (frame 8).
+        for (name, frame) in [("planet", 3), ("moon", 8)] {
+            let line = lines.iter().find(|l| l.starts_with(&format!("quantum margin {name} "))).expect("a margin line");
+            assert!(line.contains("engage=Applied") && line.contains(&format!(" frame={frame} ")) && line.ends_with("inside-grid=true"), "{line}");
+        }
     }
 }

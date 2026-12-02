@@ -37,6 +37,7 @@ fn with_ships(frames: &[F], flights: &[uc_pack::flight::Flight]) -> Arc<Content>
         let id = format!("ship{i}");
         sections.push(Section::new(&id, Body::Vehicle(Pack { frame: id.clone(), objects: vec![], apertures: vec![], poses: vec![], supports: vec![] })));
         sections.push(Section::new(&id, Body::Flight(f.clone())));
+        sections.push(Section::new(&id, Body::Quantum(quantum())));
     }
     sections.push(Section::new("route", Body::World(section(frames))));
     Arc::new(Content::new(Bundle { sections }, [7; 32], &uc_rules::Requirements::rules()).unwrap())
@@ -277,7 +278,7 @@ fn survives_restore_at_every_tick<M: FlightModel>(c: Arc<Content>, first: Vec<uc
     a.step(&first);
     let mut hashes = vec![a.w.state_hash()];
     for _ in 1..ticks {
-        let mut b = Sim::<M> { w: uc_rules::World::restore(c.clone(), a.w.seed(), &a.w.encode()).unwrap(), tick: a.tick };
+        let mut b = Sim::<M> { w: uc_rules::World::restore(c.clone(), a.w.seed(), &a.w.encode(), a.tick).unwrap(), tick: a.tick };
         a.step(&[]);
         b.step(&[]);
         assert_eq!(b.w.state_hash(), a.w.state_hash(), "restored before tick {}", a.tick);

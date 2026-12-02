@@ -99,6 +99,8 @@ pub struct ShipPart {
     /// The last step's actuation summary (published as `UcActuation`).
     pub actuation: Actuation,
     pub model: ModelState,
+    /// The quantum drive's canonical state (WP-F6 §4.1), after the model state in the encoding.
+    pub quantum: crate::quantum::QuantumState,
 }
 
 /// One entity: the executor's per-entity state. Its id is the executor's key.
