@@ -719,8 +719,9 @@ stored `support_vel` (the support's point velocity at the tick it was recorded).
 2. **Airborne law.** `vel ← vel + g` (exact: µm/s² are v-units per tick). A jump sequence that differs is consumed and
    ignored. No input acts (`airControl` 0), no drag (`airResistance` 0). A grounded walker whose gravity stops pulling
    toward −Z (`g_z ≥ 0`) keeps the velocity it had, its support's included, plus `g`, and its live input stops acting.
-3. **Move**: `d₀ = vel` s-units — under the grounded law already the slope-following move — through collide and slide
-   (§4.5).
+3. **Move**: `vel` s-units through collide and slide's two phases (§4.5) — under the grounded law the support carries
+   the feet (`v_sup`, step 0) and Phase A moves them by the slope-following support-relative part `vel − v_sup`; under
+   the airborne law Phase A moves them by `vel`; then the moving members push.
 4. **Ground** (§4.6), when `g_z < 0` and either the grounded law ran and `jumped = 0`, or the airborne law ran
    (whatever the sign of `vel_z`: a walker rising in its frame can be descending relative to a rising support, finding
    r6-4; §4.6's crossing test decides). Otherwise `grounded ← 0`, support cleared. A recorded support stores
