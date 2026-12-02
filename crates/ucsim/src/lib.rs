@@ -2,6 +2,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 mod checkpoint;
 mod corpus;
+/// The floating-point mode the entry points pin: Rust only, nothing here crosses the ABI.
+///
+/// cbindgen:ignore
 pub mod fpmode;
 mod host;
 mod records;
