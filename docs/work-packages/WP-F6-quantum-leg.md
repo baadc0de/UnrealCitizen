@@ -242,11 +242,14 @@ Each ship carries a `QuantumState` (canonical, hashed, checkpointed; §8.2):
 | `target_tick` | the tick the target was selected (0 without a target) |
 | `calibration` | progress, calibration ppm (§5.2); 0 in Transit and Cooldown |
 | `cooldown_end` | the tick Cooldown ends (Cooldown only, else 0) |
+| `sample` | the last stage-3q calibration sample, recorded for publication (review r2, finding 5): `requirement u64` (0 = no sample), `cos_ppm i32`, `flags u32` (bit 0 the delay elapsed, bit 1 inside an obstruction sphere); taken at every stage 3q of a ship with a target in Idle, Spooling or Spooled; all zero whenever `target = 0` |
 | `leg` | Transit only: the route, its plan and its cut (§6) |
 
 There is **no latched "calibrated" flag** (review r1, finding 6): whether the drive is calibrated is decided from the
-current progress and the current requirement whenever it matters (§5.2, §7.1). A created ship starts Idle with every
-field 0. A destroyed ship's state goes with it.
+current progress and the current requirement whenever it matters (§5.2, §7.1). The `sample` never decides anything:
+Engage and stage 3q compute their own values; it exists so that a publication, including the first after a restore,
+shows what the last stage 3q saw, although the model may have moved or turned the ship since. A created ship starts
+Idle with every field 0. A destroyed ship's state goes with it.
 
 ### 4.2 Orders: `UC_QUANTUM` (21)
 
@@ -276,17 +279,23 @@ was non-zero). Order rows apply at stage 1; condition rows at the stage named.
 | Idle | Spool | Spooling | `spool = 0` |
 | Spooling | stage 3q, `spool + 1 = spool_ticks` | Spooled | `spool = spool_ticks`; `QT_SPOOLED` |
 | Spooling, Spooled | Unspool | Idle | `spool = 0`; calibration reset |
-| Idle, Spooling, Spooled | Target `d` | same | `target = d + 1`, `target_tick = k`; calibration reset |
-| Idle, Spooling, Spooled | ClearTarget | same | `target = 0`, `target_tick = 0`; calibration reset |
-| Spooled | Engage, every check of §4.4 passing | Transit | `spool = 0`, `target = 0`, `target_tick = 0`, `calibration = 0`, `leg` = the route and plan, `cut = 0`, `index = 0`; the departure (§7.1); `QT_DEPARTED` |
-| Transit, `index < m₀ + c₀` | Abort | Transit, or Cooldown when `index = 0` | `cut = index + 1`; `QT_ABORTED`; at `index = 0` the drop-out below at once, in stage 1 (§6.6) |
+| Idle, Spooling, Spooled | Target `d` (also a retarget) | same | `target = d + 1`, `target_tick = k`; calibration reset (the stage 3q of the same tick takes the sample) |
+| Idle, Spooling, Spooled | ClearTarget | same | `target = 0`, `target_tick = 0`, `sample` zero; calibration reset |
+| Spooled | Engage, every check of §4.4 passing | Transit | `spool = 0`, `target = 0`, `target_tick = 0`, `calibration = 0`, `sample` zero, `leg` = the route and plan, `cut = 0`, `index = 0`; the departure (§7.1); `QT_DEPARTED` |
+| Transit, `cut = 0`, `index < m₀ + c₀` | Abort | Transit, or Cooldown when `index = 0` | `cut = index + 1`; `QT_ABORTED`; at `index = 0` the drop-out below at once, in stage 1, and the ship is **settled** for the rest of the tick (§6.6, §7.3) |
 | Transit, not cut | stage 6 of the leg's last tick, the arrival committing | Cooldown | `leg` cleared, `cooldown_end = k + T_cool`; `QT_ARRIVED` |
 | Transit, not cut | stage 6 of the leg's last tick, the arrival refused | Cooldown | `leg` cleared, `cooldown_end = k + T_cool`; `QT_DROPPED` (§7.2) |
 | Transit, cut | stage 6 of the cut leg's last tick (or stage 1 at `index = 0`) | Cooldown | `leg` cleared, `cooldown_end = k + T_abort`; `QT_DROPPED` |
 | Cooldown | stage 3q of tick `k = cooldown_end` | Idle | `cooldown_end = 0`; `QT_READY` |
 
-- `T_cool` and `T_abort` are §5.3's, each at least 1, so `cooldown_end > k`.
+- `T_cool` and `T_abort` are §5.3's, each at least 1, so `cooldown_end > k`; the sum cannot overflow (§9, "Tick and
+  counter arithmetic").
 - Everything not in the table is refused with its code (§4.4); a refused order changes nothing.
+- **No row assumes an empty field it does not check** (review r2, sweep): Spool leaves Idle only, where `spool = 0`;
+  Engage leaves Spooled only, where no leg exists; Abort requires `cut = 0` (a second Abort is refused, code 19); a
+  retarget overwrites `target` and `target_tick` and resets progress; Unspool keeps `target`, `target_tick` and the
+  sample (calibration simply stops, §5.2); a ship in Transit cannot leave its route frame other than by its own
+  arrival or drop-out, because command reframes of it are denied and F5 skips it (§7.3).
 - **After cooldown the drive is Idle, unspooled, without a target (Declared).** The client's spool flags were not
   traced past cooldown; a ship must spool again.
 - **The pilot.** Orders need the pilot; the drive's progress and a leg do not. A pilot change, a lease loss or an
@@ -314,13 +323,15 @@ was non-zero). Order rows apply at stage 1; condition rows at the stage named.
 | 16 | `BRAKING` | Abort when `index ≥ m₀ + c₀`: the next tick brakes |
 | 17 | `WRONG_SPOOL_STATE` | Spool outside Idle; Unspool outside Spooling and Spooled |
 | 18 | `NOT_ALIGNED` | Engage while the **current** angle to the target exceeds the process limit (`cos_ppm < c_process`, §5.2) |
+| 19 | `ALREADY_ABORTED` | Abort when the leg already has a cut (review r2, finding 1) |
 
 **Checks per action, in this order; the first that fails is the receipt's code:**
 - Spool, Unspool: 5, 4, 17. Target: 5, 4, 6. ClearTarget: 5, 4.
 - Engage: 5, 4, 1, 2, 3, 18, 9, 8, 7, 11, 14, 10, 13, 12. Codes 3 and 18 are evaluated at stage 1 from the pose the
   previous command left, at `q(k − 1)`, with §5.2's arithmetic (review r1, finding 6). Code 14 computes the departure
   reframe without committing it; 10, 13 and 12 use its result (§7.1).
-- Abort: 15, 16.
+- Abort: 15, 19, 16. A second Abort in the same batch as an `index = 0` Abort finds the ship in Cooldown (15); a
+  second Abort on a later tick finds the cut (19), whether the leg is still on its ramp or already braking.
 
 **The plumbing these tests need.**
 - `ContentFrame` gains `kind: Option<uc_pack::world::FrameKind>` from the world section (`None` for environment-only
@@ -361,8 +372,9 @@ is 10⁶.
   `0 ≤ θ_p ≤ θ_w ≤ 90°`, so the requirement is never 0 and `c_warning ≥ 0` (review r1, finding 6). Golem: `rate_ppm`
   1,000,000,000; `min_ppm` 5,000,000,000; `c_process` 996,195; `c_warning` 990,268.
 - **Delay (Declared):** progress starts `delay_ticks = round_half_away(calibration_delay_us × 60 ÷ 10⁶)` ticks after
-  the target was selected: in tick `k` only when `k ≥ target_tick + delay_ticks`. The field's name says "delay"; where
-  the client applies it was not traced. Golem: 90 ticks.
+  the target was selected: in tick `k` only when `k − target_tick ≥ delay_ticks` (a difference, never a sum, so a
+  Target near the last representable tick cannot overflow; `k ≥ target_tick` always; review r2, finding 7). The
+  field's name says "delay"; where the client applies it was not traced. Golem: 90 ticks.
 - **When it runs** (Sourced conditions, §2.4): state Spooling or Spooled, a target, the delay elapsed, and the ship not
   strictly inside its nearest body ancestor's obstruction sphere (refusal 7's test). In Cooldown it does not run
   (**Declared**: the client allows it there, but our cooldown has no spool, which the client also requires).
@@ -370,8 +382,9 @@ is 10⁶.
   stage-1 snapshot, `q(k − 1)` for spinning links, F5 §2.4). `w = M_p − p` in s-units; `w′ = w >> σ_w` with
   `σ_w = max(0, bitlen(max |wᵢ|) − 60)` (arithmetic shift); `f` the first column of the ship's quantised matrix
   (row 5): body +X, the forward axis, in the parent frame. Then
-  `cos_ppm = round_half_away(10⁶ (f · w′) ÷ (2³⁰ ⌊√(Σ w′ᵢ²)⌋))` (row F6-12), a signed integer in `[−10⁶, 10⁶]` up to
-  rounding, and 0 when `w′ = 0`. Since the arrival point lies on the segment from the ship to the marker (§6.1), the
+  `cos_ppm = clamp(round_half_away(10⁶ (f · w′) ÷ (2³⁰ ⌊√(Σ w′ᵢ²)⌋)), −10⁶, 10⁶)` (row F6-12), and 0 when `w′ = 0`.
+  The clamp matters only for a marker a few s-units away (the floor root of a tiny `|w′|` can be well below it), where
+  Engage is refused anyway (10). Since the arrival point lies on the segment from the ship to the marker (§6.1), the
   direction to the marker is the direction to the arrival point.
 - **The requirement** (row F6-13, binary64): `distance_m = (⌊√(Σ w′ᵢ²)⌋ · 2^σ_w) ÷ 3.6 × 10⁹`; `ratio =
   min(max(distance_m ÷ jump_range, 0), 1)` with `jump_range` the f32 widened; `requirement = min_ppm +
@@ -384,6 +397,11 @@ is 10⁶.
   - `c_warning ≤ cos_ppm < c_process`: unchanged (stalled);
   - `cos_ppm < c_warning` (beyond the warning angle, including every angle beyond 90°): reset.
   - `QT_CALIBRATED` when a step makes `calibration ≥ requirement` from below.
+- **The sample** (review r2, finding 5). Every stage 3q of a ship with a target in Idle, Spooling or Spooled computes
+  the requirement and `cos_ppm` as above (in Idle too, for display; progress only in Spooling and Spooled) and the
+  obstruction test, and records them in `sample` with the delay bit. A ship without a target, or in Transit or
+  Cooldown, has `sample` zero. The publication reads only `sample` and the stored progress (§8.1), so it is the same
+  after a restore as before it.
 - **At Engage** (codes 3 and 18): the requirement and `cos_ppm` are recomputed at stage 1 from the pose the previous
   command left; Engage needs `calibration ≥ requirement` and `cos_ppm ≥ c_process` **now**. A ship that drifted into
   the warning band after calibrating keeps its progress (the client's stall) but cannot depart until it is aligned
@@ -396,8 +414,8 @@ is 10⁶.
   10⁶))` (row F6-10). Golem: 864 ticks.
 - After a cut leg: the client's abort scaling (§2.4), `T_abort = max(1, round_half_away(cooldown_us × 60 × u_abort ÷
   (10⁶ × D_v)))` (row F6-14). `u_abort` is the displacement of the last tick moved before the Abort order (§6.6), and
-  `v₀` for an Abort at `index = 0`; `D_v` is the drive speed in v-units.
-- `cooldown_end = k + T`, `k` the tick the leg ended.
+  `v₀` for an Abort at `index = 0`; `D_v` is the drive speed in v-units. `T_abort ≤ T_cool` because `u_abort ≤ D_v`.
+- `cooldown_end = k + T`, `k` the tick the leg ended; Engage proved the sum representable (§9).
 
 ## 6. The leg
 
@@ -429,9 +447,15 @@ A **route** is fixed at the Engage order, at stage 1 of tick `k₀`, from the st
   `|A − A*| < 2.000001 + 6.93 + 0.867 < 9.8` s-units. **`ε_A = 10` s-units (2.8 nm)** bounds every case; the tests
   compare with a 256-bit rational oracle.
 - **The route vector** `Δ = A − S` (exact). **The route length** `L = ⌊√(Σ (Δᵢ >> τ)²)⌋ · 2^τ`,
-  `τ = max(0, bitlen(max |Δᵢ|) − 62)`: the length within a relative `3 · 2⁻⁶⁰` (it is the denominator of progress, so
-  this only scales the speed along the line by that much; the arrival is exact whatever `L` is). `L > 0`, else
-  refusal 13 (`A` coincides with `S` within `ε_A`).
+  `τ = max(0, bitlen(max |Δᵢ|) − 62)`. `L` is the denominator of progress: the arrival is exact whatever `L` is, and
+  `L` only scales the distance moved along the line per route unit, by `|Δ| ÷ L`.
+- **Its error** (review r2, finding 4). With `Δ >> τ = Δ ÷ 2^τ − g`, `0 ≤ gᵢ < 1`: `| |Δ| − L | < 2^τ (1 + √3)`
+  absolutely. Relatively: when `τ > 0`, `|Δ ÷ 2^τ| ≥ 2⁶¹`, so `| |Δ| ÷ L − 1 | < 1.4 · 2⁻⁶⁰`; when `τ = 0` the shift
+  is exact and only the floor root remains, `0 ≤ |Δ| − L < 1`, so `| |Δ| ÷ L − 1 | < 1 ÷ L`. A short diagonal route
+  shows why the relative bound needs `L` large: `Δ = (−1, −1, 0)` gives `L = 1` for a length of `√2`.
+- **The shortest route** (refusal 13): `L ≥ 2²⁰` s-units (291 µm), so the relative error of `L` is below `2⁻²⁰`
+  (one ppm) for every admitted route, and the plan's speeds hold along the line to that precision. A shorter "jump"
+  is a sub-tick hop with no meaning for the client's envelope; the ship flies it.
 - **Identity.** A route is `(destination ordinal, F, S, A)`; with the drive's profile and `v₀` it determines the plan.
   Nothing about the space between `S` and `A` enters the rules: no cells, no membership along the way.
 
@@ -467,40 +491,60 @@ The motion lattice is exact under integer acceleration: a per-tick displacement 
 v-units. The plan is the client's envelope with its breakpoints moved to whole ticks:
 - **Units.** `D_v = 60,000 · D_mm`, `E_v = 60,000 · E_mm` (v-units); `a₁ = 1,000 · A₁_mm`, `a₂ = 1,000 · A₂_mm`
   (µm/s², v-units per tick); `v₀` as §6.3.
-- **Stage one** (row F6-2): `n₁ = ⌈(E_v − v₀) ÷ a₁⌉` (0 when `v₀ = E_v`). Ticks `j = 1 … n₁` accelerate by `a₁`,
-  the last by the exact remainder `(E_v − v₀) − (n₁ − 1) a₁`, so the speed after stage one is exactly `E_v`.
+- **Speeds in closed form** (review r2, finding 3). The ramp is defined by its speeds `v(i)`, `i = 0 … n₁ + n₂`, each
+  computed from `i` alone; its accelerations are their differences `a(i) = v(i) − v(i − 1)`.
+- **Stage one** (row F6-2): `n₁ = ⌈(E_v − v₀) ÷ a₁⌉` (0 when `v₀ = E_v`); `v(i) = v₀ + i a₁` for `i < n₁` and
+  `v(n₁) = E_v`. Its last acceleration is the remainder `(E_v − v₀) − (n₁ − 1) a₁`, in `(0, a₁]` by the ceiling: a
+  clamp to the stage's end speed, never negative, never above `a₁`.
 - **Stage two** (rows F6-3, F6-4): `n₂ = max(1, round_half_away(120 (D_mm − E_mm) ÷ (A₁_mm + A₂_mm)))`, which is
-  `60 T₂` rounded. Tick `j = 1 … n₂` accelerates by
+  `60 T₂` rounded. With `K = D_v − E_v`, `G(j) = 2 A₁_mm n₂ j + (A₂_mm − A₁_mm) j²` and `H = n₂² (A₁_mm + A₂_mm)`:
 
   ```
-  b_j = round_half_away( 60,000 (D_mm − E_mm) · (2 A₁_mm n₂ + (A₂_mm − A₁_mm)(2j − 1)) ÷ (n₂² (A₁_mm + A₂_mm)) )
+  v(n₁ + j) = E_v + round_half_away( K · G(j) ÷ H ),   j = 0 … n₂
   ```
 
-  the exact mean, over tick `j`, of the client's linearly rising acceleration scaled so that the ramp spans exactly
-  `n₂` ticks; the exact values sum to `D_v − E_v`. The last tick takes the remainder,
-  `b_{n₂} = (D_v − E_v) − Σ_{j<n₂} b_j`, so the speed after stage two is exactly `D_v`.
-- **The ramp** is the sequence of accelerations `a(1) … a(n₁ + n₂)` (stage one, then stage two), with speeds
-  `v(0) = v₀`, `v(i) = v(i − 1) + a(i)`, and the accelerating half's distance `P(i) = Σ_{t ≤ i} v(t)`.
+  `K G(j) ÷ H` is the exact speed of the client's linearly changing acceleration from `A₁` to `A₂`, scaled so that the
+  ramp spans exactly `n₂` ticks. **Rounding the cumulative speed, never the per-tick increment**, gives:
+  - the exact endpoint, `G(n₂) = H`, so `v(n₁ + n₂) = D_v` with no residual;
+  - non-negative accelerations for every admitted profile, including a falling one (`A₂ < A₁`): `G` increases with
+    `j` on `[0, n₂]` (its per-tick increment `2 A₁ n₂ + (A₂ − A₁)(2j − 1) ≥ A₁ + A₂ (2n₂ − 1) > 0`), and rounding
+    half away is monotone, so `v` never decreases;
+  - each acceleration within one v-unit of the exact mean over its tick.
+
+  (Round 1 rounded each increment and gave the last tick the residual; review r2 showed an admitted falling profile,
+  `D` = 83,334, `E` = 0, `A₁` = 600, `A₂` = 1, where that residual is −122 v-units. Under the cumulative rule its last
+  acceleration is +1,018.) The product `K · G(j)` reaches 2¹³⁶, so it is formed and divided in 256 bits (§11).
+- **The ramp**'s distance is `P(i) = Σ_{t ≤ i} v(t)`.
 - **The half** `m₀` is the largest `i ≤ n₁ + n₂` with `2 P(i) ≤ L` (0 when `2 v(1) > L`): the client's "accelerate
   to half the distance, then mirror" (§2.2 "Short routes") decided on whole ticks.
 - **The plateau** (row F6-5; review r1, finding 2): `R = L − 2 P(m₀) ≥ 0`; `U = v(m₀)` when `m₀ = n₁ + n₂` (cruise at
   `D_v`), else `U = v(m₀ + 1)` (the next speed of the law, so `R < 2U`).
   - `R = 0`: **no plateau**, `c₀ = 0`, `q = 0`, `q₊ = 0`; nothing is divided.
-  - `R > 0`: `c₀ = ⌈R ÷ U⌉` ticks (in `u128`, bounded by §9 before narrowing); `q = ⌊R ÷ c₀⌋`, `q₊ = R mod c₀`;
-    plateau tick `p = 1 … c₀` moves `q + 1` when `p ≤ q₊`, else `q`. No plateau tick exceeds `U`.
+  - `R > 0`: `c₀ = ⌈R ÷ U⌉` ticks (in `u128`, bounded by §9 before narrowing); `q = ⌊R ÷ c₀⌋`, `q₊ = R mod c₀`.
+  - **The extra units are placed symmetrically** (review r2, finding 8). With `h = ⌊q₊ ÷ 2⌋`, plateau tick
+    `p = 1 … c₀` moves `q`, plus 1 when `p ≤ h` or `p > c₀ − h` (pairs from both ends), plus 1 more when `q₊` is odd
+    and `p = ⌈c₀ ÷ 2⌉` (the centre tick, or the first of the two centre ticks when `c₀` is even). These sets are
+    disjoint because `q₊ < c₀`. No plateau tick exceeds `U` (`q + 1 ≤ U` whenever `q₊ > 0`, since `R ≤ c₀ U`).
 - **The braking half** mirrors the ramp: its `t`-th tick moves `v(m₀ + 1 − t)`, for `t = 1 … m₀`.
-- **The leg** is `N = 2m₀ + c₀` ticks; it moves exactly `2 P(m₀) + R = L`. Its speed profile is symmetric up to the
-  plateau's split, and the speed after its last tick is `v₀` (the mirror of `v(0)`).
+- **The leg** is `N = 2m₀ + c₀` ticks; it moves exactly `2 P(m₀) + R = L`; the speed after its last tick is `v₀` (the
+  mirror of `v(0)`). **Its displacement sequence is exactly symmetric**, except when `c₀` is even and `q₊` odd (then
+  `R` is odd and no even-length symmetric sequence can sum to it): the single extra unit at plateau tick `c₀ ÷ 2` is
+  then the only difference from the mirror, one v-unit at the plateau's centre.
 - **Its peak** (review r1, finding 8) is the largest displacement it emits: `max(v(m₀), q + [q₊ > 0])`. On short
   routes the plateau can exceed `v(m₀)` (it is bounded by `U = v(m₀ + 1)`): the 30 km Golem leg peaks on its plateau at
   382,288 m/s, above `v(m₀)` = 343,746 m/s.
 - **Computing it.** At the Engage order, by one pass over at most `n₁ + n₂ ≤ 2¹⁶` ramp ticks (§9); the plateau in
-  closed form. Stored in the leg as `(n₁, n₂, b_{n₂}, m₀, c₀, q, q₊, v(m₀))`. During the leg the next displacement is
-  one addition or subtraction of a closed-form acceleration (`a(i)` from `i` alone), so each tick is O(1).
+  closed form. Stored in the leg as `(n₁, n₂, m₀, c₀, q, q₊)`. During the leg every displacement is computed from the
+  tick's number alone (a ramp or braking tick's speed by the closed form above, a plateau tick by the rule above), so
+  each tick is O(1) and no running speed is kept.
+- **Residuals are never left to one tick** (review r2, sweep): stage one's last acceleration is a bounded clamp in
+  `(0, a₁]`; stage two rounds cumulative speeds; the plateau spreads its remainder symmetrically; progress (§6.5)
+  carries its remainder exactly per axis, and the arrival lands on `A` by the invariant, not by a correction.
 
-**Against the client's continuous law** (Appendix B; recomputed for this revision by a second, independent
-implementation that emits every displacement, checks the sum and the symmetry, and integrates the client's three
-branches; the PR's oracle recomputes them again):
+**Against the client's continuous law** (Appendix B; recomputed for revision r3 by a third, independent
+implementation of these rules that emits every displacement and checks the non-negative accelerations, the exact
+`D_v` at the ramp's end, the sum, the symmetry with its one allowed exception and the plateau cap, and integrates the
+client's three branches; the PR's oracle recomputes them again):
 
 | Leg | Plan `N` (ticks, s) | Client total | Plan peak | Client peak |
 |---|---|---|---|---|
@@ -509,23 +553,29 @@ branches; the PR's oracle recomputes them again):
 | C2 (Kama: `E` = 190,000 km/s, stage one alone exceeds half the route), same | 2,086 (34.767 s) | 34.779 s | 73,968,975 m/s | 74,066,803 m/s |
 | Golem, 10 Gm (full ramp, 2,083 plateau ticks at `D`) | 3,599 (59.983 s) | 59.964 s | 219,200,000 m/s | 219,200,000 m/s |
 | Golem, 30 km (the peak on the plateau) | 8 (0.133 s) | 0.108 s | 382,288 m/s | 555,539 m/s |
+| Review r2's falling profile (`A₂ < A₁`), 500 km | 371,108 (6,185.133 s) | 6,185.138 s | 83.334 m/s | 83.334 m/s |
+
+**`a_max`** (review r2, finding 8) is the largest of the ramp accelerations next to the half that exist:
+`a_max = max{ a(i) : i ∈ {m₀, m₀ + 1}, 1 ≤ i ≤ n₁ + n₂ }`. The set is never empty (`n₂ ≥ 1`): at `m₀ = 0` it is
+`{a(1)}`, and after the full ramp (`m₀ = n₁ + n₂`) it is `{a(m₀)}`.
 
 **The bounds, measured and gated.** Over 3,000 routes (log-uniform from 1 km to 40 Gm, the three route drives, `v₀`
-from 0 to min(`E`, 300 m/s)), the plan's duration minus the client's lies in **[−1.00, +2.13] ticks**, and its peak
-differs from the client's by at most **1.94 `a_max`**, `a_max = max(a(m₀), a(m₀ + 1))` (the acceleration around the
-half). The sources of the difference are the tick lattice's: stage one fills at least a whole tick; the
-semi-implicit lattice (a tick moves its end speed) reaches half the distance up to half a tick early; the plateau
-rounds up to whole ticks and caps its speed at `U` (a discontinuity at both of its edges of at most `U − v(m₀)`, one
-tick's acceleration). The PR gates on **[−2, +3] ticks** and **3 `a_max`**, with the measured extremes reported.
+from 0 to min(`E`, 300 m/s)), the plan's duration minus the client's lies in **[−1.00, +2.14] ticks**, and its peak
+differs from the client's by at most **1.88 `a_max`**; 2,000 random admitted profiles (rising and falling
+accelerations) satisfy every invariant above. The sources of the difference are the tick lattice's: stage one fills at
+least a whole tick; the semi-implicit lattice (a tick moves its end speed) reaches half the distance up to half a tick
+early; the plateau rounds up to whole ticks and caps its speed at `U` (a discontinuity at both of its edges of at most
+`U − v(m₀)`, one tick's acceleration). The PR gates on **[−2, +3] ticks** and **3 `a_max`**, with the measured
+extremes reported.
 
 ### 6.5 Progress along the route
 
-The leg holds `travelled` (route s-units, `0 … L`), `index` (ticks moved, `0 … N_eff`), `speed` (the last ramp or
-braking displacement; `v₀` at departure, and plateau ticks leave it at `v(m₀)`) and a remainder `rem` per axis, 0 at
-departure. A tick of the leg (stage 4q, §7.3):
-1. its displacement `u` from the effective plan (§6.6) and `index + 1`: a ramp tick `speed + a(index + 1)`; a plateau
-   tick `q` or `q + 1` (the original split, by the plateau tick's number); the `t`-th braking tick `speed` for
-   `t = 1`, then `speed − a(m + 2 − t)` with `m` the effective half;
+The leg holds `travelled` (route s-units, `0 … L`), `index` (ticks moved, `0 … N_eff`) and a remainder `rem` per
+axis, 0 at departure. A tick of the leg (stage 4q, §7.3):
+1. its displacement `u` from the effective plan (§6.6) and the tick's number `n = index + 1`: a ramp tick (`n ≤ m`)
+   `v(n)`; a plateau tick (`m < n ≤ m + c`) the plateau rule of §6.4 for `p = n − m` (always the **original**
+   plateau's rule, with `c₀` and `q₊`); a braking tick (`n > m + c`, `t = n − m − c`) `v(m + 1 − t)`, `m` the
+   effective half;
 2. for each axis (row F6-7): `t = Δᵢ u + remᵢ`; `posᵢ += ⌊t ÷ L⌋`; `remᵢ = t mod L` (Euclidean);
 3. `velᵢ = round_half_away(Δᵢ u ÷ L)` (row F6-8): the velocity along the line, within one v-unit of the tick's
    actual change of `posᵢ` (**Declared**: it is not the exact position change, so that it can be validated on restore
@@ -542,21 +592,28 @@ the arrival (§7.2). The test counts every one of these over the ship's tick (§
 
 ### 6.6 Abort (complete and restorable; review r1, finding 3)
 
-- **Accepted** when `index < m₀ + c₀`: before any braking tick. Refused (16) when the next tick would brake, and
-  outside Transit (15). An Abort in the same tick's stage 1 as its Engage has `index = 0`.
+- **Accepted** when the leg has no cut and `index < m₀ + c₀`: before any braking tick. Refused outside Transit (15),
+  when a cut exists (19; review r2, finding 1: a cut is never replaced, so the effective plan always describes the
+  distance and speeds already moved), and when the next tick would brake (16). An Abort in the same tick's stage 1 as
+  its Engage has `index = 0`.
 - **The cut** is recorded as `cut = index + 1` (0: not cut), and the leg keeps its **original** plan
   `(m₀, c₀, q, q₊)`. The **effective** plan follows from it:
   - `i = cut − 1 ≤ m₀`: `m = i`, `c = 0`: braking mirrors the ramp from `v(i)`;
   - `i > m₀` (on the plateau, after `i − m₀` plateau ticks): `m = m₀`, `c = i − m₀`: the plateau ticks already moved
-    keep their original split (`q + 1` for those numbered `≤ q₊`), and braking starts at the next tick from `v(m₀)`;
+    keep the original plateau's split (§6.4's rule with `c₀` and `q₊`, by each tick's number `p`), and braking starts
+    at the next tick from `v(m₀)`; the cut plateau's own moves are not re-split, so a cut leg's profile is not
+    symmetric (it is never required to be);
   - `N_eff = 2m + c` and the leg ends after `N_eff` ticks at `travelled = 2 P(m)` plus the plateau moved, always short
     of `L` (an abort is accepted only before braking, and `R > 0` whenever `c₀ > 0`).
   Without a cut, `m = m₀`, `c = c₀`, `N_eff = N`.
 - **`u_abort`** (for §5.3) is the displacement of tick `i` of the original plan: `v(i)` on the ramp, the plateau tick's
   `q` or `q + 1`, and `v₀` for `i = 0`. It follows from the original plan and `cut`, so restore recomputes it.
 - **At `index = 0`** the effective leg has no tick (`N_eff = 0`): the drop-out is committed at once in stage 1, after
-  `QT_ABORTED`: Cooldown with `T_abort` from `u_abort = v₀`, `QT_DROPPED`. The ship stays where the departure put it,
-  in `F` at `S`, with the exit velocity and zero angular velocity.
+  `QT_ABORTED`: Cooldown with `T_abort` from `u_abort = v₀`, `QT_DROPPED`. The ship is then **settled** for the rest of
+  the tick (review r2, finding 2; §7.3): stages 2–6 do nothing for it (no sample, no stage 3q, no model step, no
+  integration, no contact, no F5 crossing), so the published state of that tick has it exactly where the departure put
+  it, in `F` at `S`, with the exit velocity and zero angular velocity. It is an ordinary ship in Cooldown from the next
+  tick. Settled is a mark of the executing tick only; it never survives the tick, so no checkpoint holds it.
 - **The drop-out** (`N_eff ≥ 1`): at stage 6 of the cut leg's last tick; no reframe; the ship stays in `F` at its exact
   position, with the exit velocity (§7.2) and zero angular velocity; `QT_DROPPED`; Cooldown with `T_abort`. From the
   next tick it is an ordinary ship in `F`, and F5's stage-6 rule applies to it.
@@ -634,6 +691,10 @@ velocity `v₀` along that line; gravity there is 1.802 m/s² (F5 §3.2), which 
 | 5 contact | F4 | **skipped** |
 | 6 frame transitions | F5's crossings | the arrival or drop-out on the leg's last tick; otherwise **nothing**: F5's crossings are skipped for a ship in Transit |
 
+- **Which column.** The column is decided by the ship's state when stage 1 ends: a ship that Engaged in this tick's
+  stage 1 is in Transit (its leg's first tick moves at stage 4q). A ship **settled** in stage 1 (an `index = 0` Abort,
+  §6.6) is in neither column: stages 2–6 skip it entirely for this tick (review r2, finding 2). No other stage-1
+  transition changes how a ship is stepped in the same tick.
 - **Queries.** `World::environment(entity, tick)` for a ship in Transit returns the vacuum sample (zero gravity, no
   atmosphere, zero wind) without computing anything (**Declared**: the transit has no environment), and
   `World::capabilities` answers from it. No other publication carries the sample.
@@ -660,42 +721,53 @@ velocity `v₀` along that line; gravity there is 1.802 m/s² (F5 §3.2), which 
   | `state` | `u32` | §4.1 |
   | `phase` | `u32` | in Transit: stage one 1, stage two 2, plateau 3, braking 4; else 0 |
   | `destination` | `u32` | `target` (ordinal + 1), or the leg's destination + 1 in Transit |
-  | `flags` | `u32` | bit 0 `calibration ≥` the requirement at the last stage 3q, bit 1 within the process angle, bit 2 within the warning angle, bit 3 delay elapsed, bit 4 within an obstruction sphere, bit 5 the leg is cut |
+  | `flags` | `u32` | from the stored `sample` only (review r2, finding 5): with a sample (`requirement ≥ 1`), bit 0 `calibration ≥ requirement`, bit 1 `cos_ppm ≥ c_process`, bit 2 `cos_ppm ≥ c_warning`, bit 3 the delay elapsed, bit 4 inside an obstruction sphere; bits 0–4 all 0 without a sample (no target, Transit, Cooldown); bit 5 the leg is cut (Transit only) |
   | `spool`, `spool_ticks` | `u32` ×2 | |
-  | `calibration_ppm` | `u32` | `min(10⁶, ⌊10⁶ calibration ÷ requirement⌋)` (the requirement is at least 1) |
+  | `calibration_ppm` | `u32` | `min(10⁶, ⌊10⁶ calibration ÷ requirement⌋)` with the sample's requirement; 0 without a sample |
   | `route_frame` | `u32` | `F` in Transit (which may be the root frame, 0); 0 otherwise, and meaningful only in Transit |
   | `departure_tick`, `arrival_tick`, `cooldown_end` | `u64` ×3 | `arrival_tick` = `k₀ + N_eff − 1` |
   | `travelled_mm`, `length_mm` | `i64` ×2 | `⌊travelled ÷ 3,600,000⌋`, `⌊L ÷ 3,600,000⌋` (row F6-15) |
   | `speed_mm_s` | `i64` | the last tick's displacement in mm/s, half away |
 
-  Size: 8 + 16 + 8 four-byte fields (32) + 3 ticks (24) + 3 `i64` (24) = 104 bytes.
+  Size: 8 + 16 + 8 four-byte fields (32) + 3 ticks (24) + 3 `i64` (24) = 104 bytes. Every field is a function of the
+  stored state (and the content), never of a value recomputed from the end-of-tick pose, so a publication right after a
+  restore equals the one before it.
 - `UcBuffers` v3.3 (136 bytes: the quantum pointer, capacity and stride) and `UcPublication` v3.3 (136 bytes:
   `quantum_count` and a reserved word). Sizes published in the header; layout asserts in Rust and C.
 - **Events** (`UcEvent`, codes from 64, after the command events of the tick, `actor` and `request_id` 0):
   `QT_SPOOLED` 64, `QT_CALIBRATED` 65, `QT_CALIBRATION_LOST` 66, `QT_DEPARTED` 67, `QT_ARRIVED` 68, `QT_ABORTED` 69,
   `QT_DROPPED` 70, `QT_READY` 71. `World::apply` (stage 1) and `World::advance` (stages 3q and 6) return them
   (`quantum::Event { entity, generation, code }`) in emission order; `Ruleset::CoreEvent` stays `Never`.
-- **Refusal receipts** (review r1, finding 5). A `DENIED` `UC_QUANTUM` receipt carries `result = (21 << 32) | code`,
-  `code` in 1–18: the command kind in the high word ties the result to the command. Every other receipt keeps F1's
-  rule. **The checkpoint contract is amended with it**: `ucsim::checkpoint::terminal` accepts a non-zero `result`
-  for an applied create (as now) **or** for a `DENIED` receipt whose high word is 21, whose low word is in 1–18 and
-  whose bits 32–63 hold nothing else; anything else is refused as today. The lane's latest receipt (`uc_lane_receipt`)
-  returns the same words.
+- **Refusal receipts** (review r1, finding 5; review r2, finding 6). A `DENIED` `UC_QUANTUM` receipt carries
+  `result = (21 << 32) | code`, `code` in 1–19. The high word makes the value **self-describing**: a reader knows it is
+  a quantum refusal code without the command. Every other receipt keeps F1's rule. **The checkpoint contract is
+  amended with it, and validates only the representation:** `ucsim::checkpoint::terminal` accepts a non-zero
+  `result` for an applied create (as now) **or** for a `DENIED` receipt whose `result` is exactly `(21 << 32) | c`
+  with `1 ≤ c ≤ 19`; anything else is refused as today. A saved lane receipt does not record the kind of the command
+  that produced it, so restore **cannot** and does not check that a tagged result came from a `UC_QUANTUM`; that
+  property is the executor's (only the quantum order writes the tag), tested at execution, not at restore. The lane's
+  latest receipt (`uc_lane_receipt`) returns the same words.
 - `cbindgen` regenerates the C header; the game's records and the RPC snapshot gain the quantum view (it compiles and
   its corpus run equals `uc-bot`; presentation is F9's).
 
 ### 8.2 Registry encoding 4, checkpoint v6 (`UCN1CP06`)
 
 Each ship row gains, after its model state, the `QuantumState` in this order (little-endian):
-`state u32`, `spool u32`, `target u32`, `target_tick u64`, `calibration u64`, `cooldown_end u64`, `leg flag u32`, and
-when the flag is 1: `route_frame u32`, `destination u32`, `departure_tick u64`, `start [i128; 3]`, `delta [i128; 3]`,
-`length i128`, `v0 i64`, `n1 u32`, `n2 u32`, `b_last i64`, `m0 u32`, `c0 u32`, `q i64`, `q_plus u32`, `v_m i64`,
-`cut u32`, `index u32`, `speed i64`, `travelled i128`, `rem [i128; 3]`.
+`state u32`, `spool u32`, `target u32`, `target_tick u64`, `calibration u64`, `cooldown_end u64`,
+`sample_requirement u64`, `sample_cos i32`, `sample_flags u32`, `leg flag u32`, and when the flag is 1:
+`route_frame u32`, `destination u32`, `departure_tick u64`, `start [i128; 3]`, `delta [i128; 3]`, `length i128`,
+`v0 i64`, `n1 u32`, `n2 u32`, `m0 u32`, `c0 u32`, `q i64`, `q_plus u32`, `cut u32`, `index u32`, `travelled i128`,
+`rem [i128; 3]`.
 
-- 40 bytes always, plus 260 for a leg. The state hash covers it; the golden encoding test
-  (`canonical_encoding_golden_bytes`) gains a ship in Transit and one with a cut leg, written from this specification.
-- `UC_CHECKPOINT_MAX_BYTES` grows by 300 bytes per live entity (every ship in Transit); the published ceiling is
+- 56 bytes always, plus 236 for a leg. The state hash covers it; the golden encoding test
+  (`canonical_encoding_golden_bytes`) gains a ship in Transit, one with a cut leg and one with a sample, written from
+  this specification.
+- `UC_CHECKPOINT_MAX_BYTES` grows by 292 bytes per live entity (every ship in Transit); the published ceiling is
   re-derived. `RULES_VERSION` becomes 4.
+- **Nothing outside it is needed to continue** (review r2, sweep): every value a later tick, event or publication reads
+  is either stored here or a function of stored state and content (the plan from `v0` and `length`, every
+  displacement from the tick's number, `u_abort` from the plan and `cut`); stage-3q values are recomputed each tick
+  and their published copy is the stored `sample`; the settled mark (§6.6) lives only inside a tick.
 
 **Restore validates every saved field that affects later motion, events or timing** (review r1, finding 9); any
 failure refuses the checkpoint. For the checkpoint's tick `K`:
@@ -703,22 +775,26 @@ failure refuses the checkpoint. For the checkpoint's tick `K`:
   `= spool_ticks` in Spooled, 0 otherwise; `target ≤` the destination count, 0 in Transit and Cooldown;
   `target_tick ≤ K`, and `target_tick = 0` exactly when `target = 0`; `calibration ≤ max_ppm`, 0 in Transit and
   Cooldown; `cooldown_end > K` in Cooldown and 0 otherwise.
+- **The sample:** all zero exactly when `target = 0`; otherwise `min_ppm ≤ sample_requirement ≤ max_ppm`,
+  `|sample_cos| ≤ 10⁶`, `sample_flags` has only bits 0–1, and its delay bit equals `K − target_tick ≥ delay_ticks`
+  (the obstruction bit and the cosine are records of the sample and cannot be recomputed from the end-of-tick pose; they
+  are range-checked, not derived).
 - **Transit, identity:** `destination` < the destination count; `route_frame` is the ship's frame and an ancestor of
   (or equal to) the destination's frame; the fixed-marker rule (§6.1) holds for them.
 - **Transit, geometry:** `M` recomputed (it does not depend on the tick, §6.1); `A` recomputed from `start`, `M` and
   the radius by §6.1; `delta = A − start` and `length` its recomputed `L`, exactly; §9's engage bounds hold.
-- **Transit, plan:** `v0 ∈ [0, E_v]`; `(n1, n2, b_last, m0, c0, q, q_plus, v_m)` equal their recomputation from the
+- **Transit, plan:** `v0 ∈ [0, E_v]`; `length ≥ 2²⁰`; `(n1, n2, m0, c0, q, q_plus)` equal their recomputation from the
   asset's profile, `v0` and `length`; `cut = 0` or `cut − 1 < m0 + c0`, and the effective `N_eff` follows (§6.6).
 - **Transit, timing:** `departure_tick ≤ K`; `index = K − departure_tick + 1` (the leg moves every tick from its
   Engage tick); `1 ≤ index < N_eff` (a leg at its end would be in Cooldown); `departure_tick + N_eff − 1` and the
   cooldown that follows within `u64` (§9).
-- **Transit, progress:** `speed` and `travelled` equal the effective plan's values after `index` ticks (one pass over
-  at most `2¹⁷` ramp and braking ticks, the plateau in closed form); `0 ≤ remᵢ < length`; the ship's position
+- **Transit, progress:** `travelled` equals the effective plan's distance after `index` ticks (one pass over at most
+  `2¹⁷` ramp and braking ticks, the plateau in closed form); `0 ≤ remᵢ < length`; the ship's position
   satisfies `length (posᵢ − startᵢ) + remᵢ = deltaᵢ · travelled` exactly (256-bit); the ship's velocity equals
   `round_half_away(deltaᵢ u ÷ length)` for the last displacement `u`; its angular velocity is 0.
 - **Malformed-checkpoint tests** change each field above by one unit (and each relation) and expect a refusal; round
   trips after Target, a retarget, ClearTarget, Unspool, an Abort on the ramp and on the plateau, and a drop-out replay
-  equally (§12).
+  equally, and the first publication after each restore equals the uninterrupted run's (§12).
 
 ## 9. Admission and engage-time bounds
 
@@ -730,7 +806,7 @@ field named.
 |---|---|---|
 | `drive_speed_mm_s` `D` | `1 ≤ D ≤ 2⁴⁶` | `D_v = 60,000 D < 2⁶²` |
 | `engage_speed_mm_s` `E` | `0 ≤ E ≤ D` | stage two rises |
-| `stage_one_accel_mm_s2`, `stage_two_accel_mm_s2` | `1 ≤ A ≤ 2⁴⁰` | `b_j`'s product below 2¹²⁰ |
+| `stage_one_accel_mm_s2`, `stage_two_accel_mm_s2` | `1 ≤ A ≤ 2⁴⁰` (in either order: a falling ramp is admitted) | `K · G(j)` below 2¹³⁶ and `H` below 2⁷³ (256-bit) |
 | `n₁(v₀ = 0) + n₂` | `≤ 2¹⁶` ticks | the plan's pass and restore's check are bounded |
 | `spool_up_us`, `cooldown_us`, `calibration_delay_us` | `0 ≤ t ≤ 2³²` µs | tick counts below 2²⁶; the abort cooldown's product below 2¹⁰⁰ |
 | `calibration_rate` | finite, `> 0`, `rate_ppm ≤ 2⁴⁰` | progress per tick below 2⁶⁰ |
@@ -752,7 +828,7 @@ them, and the path test uses every one.
 **At the Engage order** (refusal 13, nothing committed; review r1, finding 2):
 - `S`, `M`, `A` and every obstruction centre within `2⁶¹` µm of the route frame's origin per axis, so every difference
   is below 2⁶² µm (2⁷⁴ s-units) per axis;
-- `L > 0`;
+- `L ≥ 2²⁰` s-units (§6.1; review r2, finding 4);
 - `max |Δᵢ| · max(peak, v₀) ≤ 2¹²⁶` (one exact `u128` product): neither the progress step nor the exit velocity can
   overflow;
 - **`N = 2m₀ + c₀ < 2³²`**, computed in `u128` before any narrowing (so `c₀`, `q₊`, `index` and `cut` fit `u32`); a
@@ -763,6 +839,20 @@ them, and the path test uses every one.
 
 The route passes with room: its coordinates are below 2⁵⁴ µm, its product below 2¹¹⁸, and `N` = 1,158.
 
+**Tick and counter arithmetic** (review r2, finding 7 and sweep). Every sum or difference of ticks and counters in this
+brief, and why it cannot overflow:
+
+| Expression | Where | Why it is safe |
+|---|---|---|
+| `k − target_tick ≥ delay_ticks` | §5.2 | a difference with `k ≥ target_tick`; no sum is formed, so a Target at any tick, up to the last, is safe |
+| `spool + 1` | §5.1 | `spool < spool_ticks < 2²⁶` |
+| `calibration + step`, then the cap | §5.2 | `calibration ≤ 2⁵⁰`, `step < 2⁶⁰`, in `u64` |
+| `index + 1`, `cut = index + 1`, `N_eff = 2m + c` | §6.5, §6.6 | `index < N < 2³²` |
+| `travelled + u` | §6.5 | `travelled + u ≤ L < 2⁷⁶` |
+| `k₀ + N_eff − 1` (`arrival_tick`) and `cooldown_end = k + T` | §4.3, §5.3, §8.1 | the Engage bound `k₀ + N − 1 + T_max < 2⁶⁴`, with `N_eff ≤ N` and `T ≤ T_max` for every way a leg ends (arrival, refused arrival, drop-out, the `index = 0` drop-out at `k₀`) |
+| `K − departure_tick + 1` | §8.2 restore | checked after `departure_tick ≤ K` |
+| the host's `tick + 1` | F1 | unchanged (checked there) |
+
 ## 10. Rounding rows added to F4's and F5's tables
 
 | # | Operation | When | Rounding | Bound |
@@ -770,15 +860,15 @@ The route passes with room: its coordinates are below 2⁵⁴ µm, its product b
 | F6-1 | `v₀ = (Rᵀu)ₓ`, clamped to `[0, E_v]` | Engage | F4 row 6 | `≤ E_v < 2⁶²` |
 | F6-2 | `n₁ = ⌈(E_v − v₀) ÷ a₁⌉`; the last stage-one tick the exact remainder | Engage | ceiling; exact | `n₁ ≤ 2¹⁶` |
 | F6-3 | `n₂ = max(1, 120 (D − E) ÷ (A₁ + A₂))` | Engage (and admission) | half away | `≤ 2¹⁶` |
-| F6-4 | `b_j`; the last stage-two tick the exact remainder | Engage, then per ramp and braking tick | half away; exact | product `< 2¹²⁰`, divisor `< 2⁷³` |
-| F6-5 | `m₀`; `c₀ = ⌈R ÷ U⌉`, `q = ⌊R ÷ c₀⌋`, `q₊ = R mod c₀`; all 0 when `R = 0` | Engage | exact search; ceiling, floor | `N < 2³²` |
-| F6-6 | the radius test exact (256-bit); `A = M + R d′ ÷ ρ` with the shift `σ` and the floor root `ρ`; `L` by the shift `τ` and a floor root; the obstruction predicate on µm points | Engage | exact; half away; floor; half away to µm | `|A − A*| ≤ 10` s-units; `R d′ < 2¹²⁴`; squares `< 2¹⁵⁰` (256-bit) |
+| F6-4 | stage-two speeds `v(n₁ + j) = E_v + K G(j) ÷ H` (cumulative; accelerations are differences) | Engage, then per ramp and braking tick | half away, once per speed | `K G(j) < 2¹³⁶`, `H < 2⁷³` (256-bit) |
+| F6-5 | `m₀`; `c₀ = ⌈R ÷ U⌉`, `q = ⌊R ÷ c₀⌋`, `q₊ = R mod c₀`, the extra units in symmetric pairs plus the centre; all 0 when `R = 0` | Engage | exact search; ceiling, floor | `N < 2³²` |
+| F6-6 | the radius test exact (256-bit); `A = M + R d′ ÷ ρ` with the shift `σ` and the floor root `ρ`; `L` by the shift `τ` and a floor root; the obstruction predicate on µm points | Engage | exact; half away; floor; half away to µm | `|A − A*| ≤ 10` s-units; `| |Δ| − L | < 2^τ (1 + √3)`, relative `< 2⁻²⁰` for `L ≥ 2²⁰`; `R d′ < 2¹²⁴`; squares `< 2¹⁵⁰` (256-bit) |
 | F6-7 | progress: `⌊(Δᵢ u + remᵢ) ÷ L⌋`, Euclidean remainder | each transit tick | floor (exact at `L`) | `< 2¹²⁷` |
 | F6-8 | the transit velocity `Δᵢ u ÷ L`; the exit velocity `v₀ Δᵢ ÷ L` | each transit tick; arrival, drop-out | half away | `< 2¹²⁶` |
 | F6-9 | the arrival reframe: positions and orientation by F4 row 9; velocity by `rotate_t` per link, no cross term | arrival | F4 rows 6, 9 | F4's link bounds |
 | F6-10 | ticks from µs: `t × 60 ÷ 10⁶`, at least 1 for spool and cooldown | admission | half away | `< 2²⁶` ticks |
 | F6-11 | the f32 fields → ppm (`rate`, `min`, `max`); the angle limits → `round(10⁶ cos(θ π ÷ 180))` | admission | half away from the exact f32 value; binary64 `libm::cos` once, then half away | §9 |
-| F6-12 | `cos_ppm = 10⁶ (f · w′) ÷ (2³⁰ ⌊√Σw′²⌋)`, `w′ = w >> σ_w` | stage 3q; Engage | arithmetic shift; floor square root; half away | `< 2¹¹²` |
+| F6-12 | `cos_ppm = clamp(10⁶ (f · w′) ÷ (2³⁰ ⌊√Σw′²⌋), ±10⁶)`, `w′ = w >> σ_w` | stage 3q; Engage | arithmetic shift; floor square root; half away; clamp | `< 2¹¹²` |
 | F6-13 | the requirement: `min + (max − min) × clamp(distance ÷ range)` | stage 3q; Engage | binary64 in the written order, half away once | `[min_ppm, max_ppm]` |
 | F6-14 | calibration step `rate_ppm cos_ppm ÷ (60 × 10⁶)`; `T_abort` | stage 3q; the leg's end | half away | `< 2⁶⁰`; `< 2¹⁰⁰` |
 | F6-15 | publication: `travelled_mm`, `length_mm` (floor), `speed_mm_s` (half away), `calibration_ppm` (floor, capped) | each publication | as stated | |
@@ -792,7 +882,10 @@ integers; the progress step is integer arithmetic with an exact invariant; the r
 predicate are exact 256-bit comparisons; the departure and arrival use F4's and F5's link algebra.
 
 **256-bit helpers** (`flight/num.rs`'s `I256`, extended and tested on their own): the product of two `i128`, the sum,
-the comparison, and the remainder check of §8.2. No 256-bit division or square root is needed (§6.1 shifts instead).
+the comparison, the remainder check of §8.2, and **one division**: `mul_div_half_away(a, b, d)`, the 256-bit product
+of two non-negative `u128` divided by a positive `u128` and rounded half away, exactly (long division on 64-bit limbs),
+for the stage-two speeds (row F6-4; its quotient is below 2⁶³). No 256-bit square root is needed (§6.1 shifts
+instead). It runs once per ramp or braking tick of a ship in transit, inside the cost budget (§12).
 
 **Witnesses** (`scripts/check_determinism.ps1`, a `uc-conformance` line each): the plan's `(n₁, n₂, m₀, c₀, q, q₊, N,
 peak)` and the arrival position for the legs of §6.4's table on the synthetic profiles; the radius construction's `A`
@@ -827,10 +920,11 @@ event lines.
 - Every row of §4.3, with every field it sets checked (and every field it keeps); every refusal of §4.4, each with its
   receipt (`APPLIED` result 0, `DENIED` with the tagged code, `STALE`) and the unchanged state; orders by a stale
   pilot tuple; `UC_BAD_COMMAND` admissions.
-- **Refusal receipts across a checkpoint** (finding 5): for each code 1–18, a checkpoint right after the refusal
-  restores, and the lane's receipt recovered by `uc_lane_receipt` after a resync equals the published one; a receipt
-  with a tagged result under another command kind, an untagged non-zero `DENIED` result, and a code of 19 are refused
-  by the validator.
+- **Refusal receipts across a checkpoint** (r1 finding 5; r2 finding 6): for each code 1–19, a checkpoint right after
+  the refusal restores, and the lane's receipt recovered by `uc_lane_receipt` after a resync equals the published one.
+  The validator, which checks the representation only, refuses an untagged non-zero `DENIED` result, a high word other
+  than 21, a code of 0 or 20, and a tagged result on a code other than `DENIED`. That only `UC_QUANTUM` writes the
+  tag is tested at execution (every other command kind's `DENIED` receipt has result 0).
 - Spool: 318 ticks for the Golem; Unspool resets calibration; Spool refused in Cooldown and Transit.
 - **Calibration** (a ship turned in place by a scripted angular velocity): progress at 0° and at 5° (300 and 302
   ticks); a stall between 5° and 8° (progress constant); a reset beyond 8° and at 120° (`QT_CALIBRATION_LOST`; never a
@@ -842,6 +936,13 @@ event lines.
   order uses the earlier pose; a requirement raised above the progress by flying away (a synthetic 1 m `jump_range`)
   is refused 3.
 - The requirement equals `min_ppm` for the f32-maximum range, and for a synthetic 1 m range at 1 m equals `max_ppm`.
+- **Target at the end of time** (r2 finding 7): a ship restored at tick `2⁶⁴ − 2` with a target selected at that tick
+  and a positive delay steps one tick without overflow; its delay bit is 0; with a delay of 0 it calibrates on that
+  tick.
+- **Publication** (r2 finding 5): `UcQuantum` in every untargeted state (a new ship, Idle, Spooling and Spooled without
+  a target, Transit, Cooldown, after ClearTarget) has `flags` bits 0–4 and `calibration_ppm` 0; a targeted ship that
+  turns and moves under the model after its stage 3q is checkpointed, restored and published: the first publication
+  equals the uninterrupted run's, field by field.
 - Cooldown: 864 ticks after arrival and after a refused arrival; the abort scaling at a known speed; `QT_READY` and
   Idle afterwards, every field 0.
 
@@ -850,6 +951,9 @@ event lines.
   scaled to the boundary by an exact Pythagorean triple), and with `r = 1 µm`;
 - `A` within `ε_A` of `A*` for: an axis (exact), a diagonal, `r = 1 µm` with `|d|` just above `R`, `|d|` at 2⁷³ (the
   shifted case), and 10,000 random cases; `|A − M|` within `ε_A` of `R`;
+- the route length (r2 finding 4): `| |Δ| − L | < 2^τ (1 + √3)` on random routes; review r2's short diagonal
+  (`M` = 0, `R` = 3,600, `S` = (1,801, 3,119, 0): `A` = (1,800, 3,118, 0), `L` = 1) refused 13, and a diagonal with
+  `L` just above 2²⁰ admitted with `| |Δ| ÷ L − 1 | < 2⁻²⁰`;
 - the grid-edge arrival: a destination admitted with equality in §9's margin, the carried arrival inside the grid on
   both targets.
 
@@ -860,8 +964,16 @@ event lines.
 - **Against the client's continuous law** (the binary64 reference of §2.2, all three branches): the duration within
   [−2, +3] ticks and the peak within `3 a_max`, for the legs and 3,000 random routes from 1 km to 40 Gm, with the
   extremes reported (§6.4).
-- **Exactness:** every full leg ends at `A` exactly; every tick satisfies §6.5's invariant (256-bit check); the speed
-  profile is symmetric; the velocity is within one v-unit of each tick's position change.
+- **Exactness:** every full leg ends at `A` exactly; every tick satisfies §6.5's invariant (256-bit check); the
+  velocity is within one v-unit of each tick's position change.
+- **The ramp** (r2 finding 3): for every profile tested, every acceleration is non-negative and the ramp ends at
+  exactly `D_v`; review r2's falling profile (`D` = 83,334, `E` = 0, `A₁` = 600, `A₂` = 1 mm/s²: `n₂` = 16,639, last
+  acceleration 1,018, not −122) and 2,000 random rising and falling profiles; `mul_div_half_away` against a big-integer
+  oracle at its extremes (a product of 2¹³⁶, ties).
+- **Symmetry** (r2 finding 8): the displacement sequence equals its mirror exactly, except, when `c₀` is even and `R`
+  odd, at plateau tick `c₀ ÷ 2` and its mirror, by one v-unit; cases with `q₊` = 0, even and odd, and `c₀` even and odd
+  (the 10 Gm leg: `c₀` = 2,083, `q₊` = 207, exactly symmetric).
+- **`a_max`** (r2 finding 8): defined and used at `m₀ = 0` (`{a(1)}`), mid-ramp, and after the full ramp (`{a(m₀)}`).
 - **Plateau and short routes** (finding 2): `R = 0` (`c₀ = q = q₊ = 0`, no division), `c₀ = 1`, `c₀ = 2`; `m₀ = 0` (a
   route shorter than `2 v(1)`); a full ramp with a long plateau; `v₀ = E_v` (`n₁ = 0`).
 - **Counters and ticks** (finding 2): a drive at `D` = 1 mm/s on routes giving `N = 2³² − 1` (admitted, planned in
@@ -873,6 +985,13 @@ event lines.
   drop-out position equals the oracle's, no epoch moves, `QT_DROPPED` once, `T_abort`. **Checkpoints at the tick of each
   abort, the tick after, and the last braking tick, restored and stepped, give the same positions, events, cooldown and
   state hashes as the uninterrupted run.**
+- **A second Abort** (r2 finding 1): in the same batch as a first Abort at `index = 0` (refused 15, the ship already
+  in Cooldown); in the same batch as a first Abort at `index > 0` (refused 19); on a later ramp tick of the cut leg and
+  on one of its braking ticks (19); in each case `cut`, the effective plan and the remaining motion are unchanged.
+- **The settled tick** (r2 finding 2): after an `index = 0` Abort, the tick's publication has the ship at `S` with the
+  exit velocity; the counters show no sample, stage 3q, model step, integration, contact or crossing for it on that
+  tick; on the next tick it is stepped as an ordinary ship in Cooldown (F5's crossings included); a checkpoint taken
+  after the settled tick restores and replays equally.
 - **No per-cell work** (F0's exit; finding 4): counters for environment samples, gravity walks, link walks
   (`World::link`), containment tests, carries and stage-6 crossing evaluations, kept per entity over its whole tick.
   A ship in Transit with no order that tick records zero in each on every transit tick but its last (the arrival's own
@@ -945,11 +1064,11 @@ calibrating, beside F4's and F5's figures, against 3 µs at p99; the Engage pass
 |---|---|---|
 | 128 m interest cells (re-registered) | the disposition's "quantum progress along the route with explicit arrival crossings" is implemented: a route identity `(destination, F, S, A)`, progress as a per-tick integer along it, one arrival crossing evented once; the 27-cell neighbourhood stays deferred to Phase 3 | **adopt** (WP-F6) |
 | Quantum section | kind 6 schema 1: both profiles and every scalar leaf of `SCItemQuantumDriveParams` (Appendix A); F2's units for F2's fields, raw f32 bits for the rest; required of every ship | storage units WP-F2's; layout **Sourced** (`sub_145641070`); the move from kind 3 **Declared** (amends WP-F0, WP-F1) |
-| Quantum states and orders | Idle, Spooling, Spooled, Transit, Cooldown; Spool, Unspool, Target, ClearTarget, Engage, Abort under the pilot fence; refusal codes 1–18; every transition's fields (§4.3); after cooldown Idle, unspooled, untargeted | state names **Sourced** (`sub_1455cd770`); our machine **Declared** |
-| Refusal receipts | `DENIED` `UC_QUANTUM`: `result = (21 << 32) \| code`; the checkpoint validator accepts exactly that besides an applied create's id | **Declared** (amends WP-F1's receipt contract) |
+| Quantum states and orders | Idle, Spooling, Spooled, Transit, Cooldown; Spool, Unspool, Target, ClearTarget, Engage, Abort under the pilot fence; refusal codes 1–19; every transition's fields (§4.3); at most one cut per leg; the settled tick after an `index = 0` Abort; after cooldown Idle, unspooled, untargeted; the stage-3q sample stored for publication | state names **Sourced** (`sub_1455cd770`); our machine **Declared** |
+| Refusal receipts | `DENIED` `UC_QUANTUM`: `result = (21 << 32) \| code`, code 1–19, self-describing; the checkpoint validator accepts exactly that representation besides an applied create's id, and does not (cannot) check the command kind | **Declared** (amends WP-F1's receipt contract) |
 | Travel law | five segments: `A₁` to `E`, a linear acceleration ramp `A₁ → A₂` to `D`, cruise, the two mirrored; short routes accelerate to half the distance | **Sourced** (`sub_144dd3dd0`, `sub_144dd5950`, `sub_144db5110`, `sub_144db4f80`, `sub_144d8fb80`); the last segment's sign inferred |
-| The plan on ticks | §6.4: `n₁`, `n₂`, per-tick mean accelerations with exact last ticks; the half `m₀`; the plateau `c₀ = ⌈R ÷ U⌉` (all zero when `R = 0`) never above `U`; peak over every emitted tick; `n₁ + n₂ ≤ 2¹⁶`, `N < 2³²`, `k₀ + N − 1 + T_max < 2⁶⁴`; within [−2, +3] ticks and `3 a_max` of the client's law | **Declared** (the lattice's form of the sourced law) |
-| Route geometry | the radius test exact in s-units; `A` by the shifted construction within 10 s-units; `L` by the shifted root; progress `pos = S + ⌊Δ travelled ÷ L⌋` with an exact remainder; transit velocity `round(Δ u ÷ L)` | **Declared** |
+| The plan on ticks | §6.4: `n₁`, `n₂`; stage-two speeds rounded cumulatively (non-negative accelerations, exact `D_v`); the half `m₀`; the plateau `c₀ = ⌈R ÷ U⌉` (all zero when `R = 0`), never above `U`, its remainder in symmetric pairs plus the centre; peak over every emitted tick; `a_max` over the ramp accelerations next to the half that exist; `n₁ + n₂ ≤ 2¹⁶`, `N < 2³²`, `k₀ + N − 1 + T_max < 2⁶⁴`; within [−2, +3] ticks and `3 a_max` of the client's law | **Declared** (the lattice's form of the sourced law) |
+| Route geometry | the radius test exact in s-units; `A` by the shifted construction within 10 s-units; `L` by the shifted root, within `2^τ (1 + √3)` absolutely; routes with `L < 2²⁰` s-units refused, so `L` is within one ppm; progress `pos = S + ⌊Δ travelled ÷ L⌋` with an exact remainder; transit velocity `round(Δ u ÷ L)` | **Declared** |
 | Arrival point | on the line from the marker to the ship at the arrival radius; no lateral offset | line **Sourced** (`sub_1455a1b50`); radius field inferred; offset 0 **Declared** (client cvars `v_qdrive.maxArrivalDelta`, `…DistanceForDelta`, random) |
 | Route frame and fixed marker | the lowest common ancestor; the marker fixed in it (refusal 11) | **Declared** |
 | Start and exit speed | `v₀` the forward speed clamped to `[0, E]`; exit velocity `v₀` along the route; arrival velocity rotated without `Ω × r`; angular 0; orientation held | `v₀`'s source **Sourced** (`sub_14562c220`), its reading **Declared**; the rest **Declared** |
@@ -961,10 +1080,10 @@ calibrating, beside F4's and F5's figures, against 3 µs at p99; the Engage pass
 | Cooldown | `round(60 cooldownTime)` ticks after a leg; after a cut, scaled by the abort tick's speed ÷ drive speed | **Sourced** (`sub_145651dc0`) |
 | Restrictions | within the obstruction sphere about the nearest body ancestor's origin (largest radius among its destinations); `Interior` frames; ship frames; within the arrival radius; fuel, power, towing, interdiction and jump points not modelled | flags **Sourced** (`sub_1455fbf10`, `sub_1455deec0`, `class_148aaf098__vf239`, `__vf240`), the origin **Sourced**; the geometry **Declared** |
 | Path obstruction | the segment `[S, A]` against every destination's obstruction sphere (body origin or marker), spheres containing `S` skipped, exact on µm points | **Declared** (the client raycasts quantum obstacle entities) |
-| Abort | accepted before braking; the cut recorded against the original plan; braking mirrors from the cut; at `index = 0` an immediate drop-out; drop-out in the route frame | **Declared** (the client's emergency state not traced) |
+| Abort | accepted before braking and only once (a second Abort refused, 19); the cut recorded against the original plan; braking mirrors from the cut; at `index = 0` an immediate drop-out and a settled tick; drop-out in the route frame | **Declared** (the client's emergency state not traced) |
 | Admission and engage bounds | §9 | **Declared** |
 | Events | `QT_*` codes 64–71, after the tick's command events | **Declared** |
-| ABI v3.3, encoding 4, checkpoint v6 | `UC_QUANTUM` 21, `UcQuantum` 104 bytes, `UC_CAP_QUANTUM`; the ship row's quantum state (40 + 260 bytes); `RULES_VERSION` 4 | **Declared** |
+| ABI v3.3, encoding 4, checkpoint v6 | `UC_QUANTUM` 21, `UcQuantum` 104 bytes, `UC_CAP_QUANTUM`; the ship row's quantum state (56 + 236 bytes); `RULES_VERSION` 4 | **Declared** |
 | Rounding | rows F6-1 to F6-15 | **Declared** |
 | Drive multipliers | `driveSpeed`'s multiplier 1 (full power, no crafting modifiers) | **Declared** (the client multiplies by a drive field, `sub_144d8fb80`) |
 
@@ -980,10 +1099,13 @@ calibrating, beside F4's and F5's figures, against 3 µs at p99; the Engage pass
 | No latched calibration; Engage rechecks the current requirement and angle | 5.2, 7.1 | a ship drifting into the warning band, or flying away after calibrating | progress is kept (the client's stall) but Engage is refused (3, 18) until the ship is aligned and the requirement is met again; the client's own Aligning state may let it depart, where we refuse | Engage's current checks |
 | Admission `min ≥ 1`, angles `≤ 90°` | 9 | a drive with a zero requirement or a process angle above 90° | refused at session creation | admission edges |
 | After cooldown: Idle, unspooled, untargeted | 4.3 | consecutive jumps | the pilot spools and targets again | field checks |
-| Tick-lattice plan | 6.4 | always | duration within [−2, +3] ticks, peak within `3 a_max` of the client's (measured [−1.00, +2.13] and 1.94) | the client-law comparison |
-| Plateau never above `U` | 6.4 | `R` just above `U` | one or two ticks below the peak mid-route (the fixture: two at 0.67 `U`); on short routes the plateau can be the peak | plateau cases |
+| Tick-lattice plan | 6.4 | always | duration within [−2, +3] ticks, peak within `3 a_max` of the client's (measured [−1.00, +2.14] and 1.88) | the client-law comparison |
+| Plateau never above `U`; its remainder symmetric | 6.4 | `R` just above `U`; `c₀` even with `R` odd | one or two ticks below the peak mid-route (the fixture: two at 0.67 `U`), and on short routes the plateau can be the peak; the sequence is symmetric except one v-unit at the plateau's centre when `c₀` is even and `R` odd | plateau and symmetry cases |
 | Shifted radius construction | 6.1 | always | `A` within 10 s-units (2.8 nm) of the exact radial point | the geometry oracle |
 | Transit velocity `round(Δ u ÷ L)` | 6.5 | always | the published velocity differs from the tick's position change by at most one v-unit per axis | exactness tests |
+| Shortest route `L ≥ 2²⁰` s-units | 6.1 | a jump to a point closer than 291 µm beyond the arrival radius | refused (13); the ship flies it | short-diagonal test |
+| Cumulative stage-two rounding | 6.4 | always | each acceleration within one v-unit of the exact mean over its tick; never negative, the end exact | ramp tests |
+| Stored stage-3q sample | 4.1, 5.2 | a ship moved or turned after its stage 3q | the publication shows the sample, not the end-of-tick pose; restore reproduces it | publication tests |
 | Lateral arrival offset 0 | 6.1 | several ships to one destination | they arrive on one line; the client spreads them | — |
 | Route frame, fixed marker | 6.1 | a destination below a spinning link from the route frame | refused (11) until PR 3 | refusal 11 |
 | Obstruction spheres for the client's obstacle raycast; µm predicate | 6.2 | obstacles not in the world section; a start inside a sphere; a path within 2 µm of a sphere | a path the client would refuse may pass, or the reverse; a start inside a sphere is never refused by it; boundary within 2 µm decided on the rounded points | refusal 12 cases |
@@ -995,11 +1117,11 @@ calibrating, beside F4's and F5's figures, against 3 µs at p99; the Engage pass
 | Refused arrival → drop-out | 7.2 | a depth limit, an exhausted epoch, a failed grid check | the ship stays in the route frame at `A`; F5's unevented rule takes over (forever refused for an exhausted epoch) | the two refused-arrival tests |
 | No environment in transit | 7.3 | a caller asking for a transiting ship's sample | the vacuum is returned | query test |
 | Transit ignores gravity, air and contact | 7.3 | always | as the client's kinematic envelope | counters |
-| Abort by mirrored braking; immediate drop-out at index 0 | 6.6 | an abort in transit | the drop-out point is the mirror's; the client's emergency motion may stop elsewhere | abort cases |
+| Abort by mirrored braking, once; immediate drop-out and a settled tick at index 0 | 6.6 | an abort in transit | the drop-out point is the mirror's; the client's emergency motion may stop elsewhere; a pilot cannot shorten an abort further; an Abort in the Engage's own tick leaves the ship unmoved for that tick | abort, second-abort and settled-tick cases |
 | Restriction geometry (codes 7–9) | 4.4 | a ship near a body, in a hangar, carried | refused as the client's flags say, by our frame tests | refusal cases |
 | Arrival radius as the arrival distance | 2.3 | the client reads another field | arrival points move by the difference | — |
 | `jumpRange` as the calibration range | 2.4 | the client reads another field | the requirement may differ for drives with a finite range (none on the route) | requirement cases |
-| Tagged refusal receipts | 8.1 | a caller reading `result` | a `DENIED` quantum receipt's result is non-zero | receipt and checkpoint tests |
+| Tagged refusal receipts, validated by representation | 8.1 | a caller reading `result`; a forged checkpoint | a `DENIED` quantum receipt's result is non-zero; a checkpoint could carry a tagged result on another lane's receipt and restore would accept it (the executor never writes one) | receipt and checkpoint tests |
 | Bounds and rounding | 9, 10 | content or routes beyond them | refused at creation or at Engage | edge tests |
 
 ## 15. Contracts this package amends, per PR
@@ -1092,29 +1214,37 @@ The tank: `ResourceContainer.capacity.standardCargoUnits` (Carried, decision 6),
 
 ## Appendix B — the plan's worked values
 
-Computed for this brief by two independent exact (BigInt) implementations of §6.4 (revision r2 recomputed them with
-an implementation that emits every displacement, checks that they sum to `L` and are symmetric, and takes the peak
-over all of them) and a binary64 integration of §2.2's three branches; the PR's oracle recomputes them again. `L`
-from Green Glade's pivot to Hurston's arrival point is 1,289,044.655 − 1,050 = 1,287,994.655 km; the fixture's leg
-(1 km out from the station, on an axis, so `A` and `L` are exact) is 1,287,993.655 km. Speeds in v-units (1/60 µm/s).
+Computed for revision r3 by a third independent exact (BigInt) implementation of §6.4 as revised (cumulative
+stage-two speeds, the symmetric plateau): it emits every displacement and checks the non-negative accelerations, the
+exact `D_v` at the ramp's end, the sum, the symmetry with its one allowed exception, the plateau cap and the peak over
+all displacements; a binary64 integration of §2.2's three branches gives the client's figures. The PR's oracle
+recomputes them again. `L` from Green Glade's pivot to Hurston's arrival point is 1,289,044.655 − 1,050 =
+1,287,994.655 km; the fixture's leg (1 km out from the station, on an axis, so `A` and `L` are exact) is
+1,287,993.655 km. Speeds in v-units (1/60 µm/s).
 
 | Leg | `n₁` | `n₂` | `m₀` | `c₀` | `q` | `q₊` | `N` | `v(m₀)` | Peak (emitted) |
 |---|---|---|---|---|---|---|---|---|---|
-| Golem, pivot | 1 | 757 | 578 | 2 | 5,088,177,596,463,752 | 0 | 1,158 | 9,047,158,375,559,872 | `v(m₀)` (150,785,973 m/s) |
-| Golem, fixture | 1 | 757 | 578 | 2 | 5,086,377,596,463,752 | 0 | 1,158 | 9,047,158,375,559,872 | `v(m₀)` (150,785,973 m/s) |
-| Gladius, pivot | 1 | 616 | 588 | 1 | 5,558,677,178,192,252 | 0 | 1,177 | 9,053,873,160,401,931 | `v(m₀)` (150,897,886 m/s) |
+| Golem, pivot | 1 | 757 | 578 | 2 | 5,088,177,596,462,965 | 0 | 1,158 | 9,047,158,375,559,873 | `v(m₀)` (150,785,973 m/s) |
+| Golem, fixture | 1 | 757 | 578 | 2 | 5,086,377,596,462,965 | 0 | 1,158 | 9,047,158,375,559,873 | `v(m₀)` (150,785,973 m/s) |
+| Gladius, pivot | 1 | 616 | 588 | 1 | 5,558,677,178,194,928 | 0 | 1,177 | 9,053,873,160,401,930 | `v(m₀)` (150,897,886 m/s) |
 | C2, pivot | 2,677 | 4,243 | 1,042 | 2 | 3,901,151,250,000,000 | 0 | 2,086 | 4,438,138,500,000,000 | `v(m₀)` (73,968,975 m/s) |
-| Golem, 10 Gm | 1 | 757 | 758 | 2,083 | 13,150,138,921,844,734 | 164 | 3,599 | 13,152,000,000,000,000 (`D_v`) | `v(m₀)` (219,200,000 m/s) |
+| Golem, 10 Gm | 1 | 757 | 758 | 2,083 | 13,150,138,921,844,733 | 207 | 3,599 | 13,152,000,000,000,000 (`D_v`) | `v(m₀)` (219,200,000 m/s) |
 | Golem, 30 km | 1 | 757 | 3 | 2 | 22,937,305,663,005 | 0 | 8 | 20,624,737,819,649 | **`q`** (22,937,305,663,005: 382,288 m/s) |
+| Review r2's falling profile (`D` 83,334, `E` 0, `A₁` 600, `A₂` 1), 500 km | 0 | 16,639 | 16,639 | 337,830 | 5,000,028,806 | 267,524 | 371,108 | 5,000,040,000 (`D_v`) | `v(m₀)` (83.334 m/s) |
 
-Golem, first accelerations (v-units per tick): `a(1)` = 90,000,000,000 (stage one's single tick, 0 → 1,500 m/s);
-`a(2) = b₁` = 10,257,956,517,346; `b₇₅₇` = 24,489,493,945,007.
+Golem, accelerations (v-units per tick): `a(1)` = 90,000,000,000 (stage one's single tick, 0 → 1,500 m/s); the first
+stage-two acceleration 10,257,956,517,346; the last 24,489,493,945,005. The falling profile's first is 599,984 and its
+last 1,018 (round 1's per-tick rounding gave −122).
+
+The 10 Gm leg's plateau (`c₀` odd, `q₊` odd) and every other leg in the table are exactly symmetric.
 
 Against the client's law (§6.4): over 3,000 routes from 1 km to 40 Gm with the three drives, duration − client
-∈ [−1.00, +2.13] ticks, |peak − client peak| ≤ 1.94 `a_max`.
+∈ [−1.00, +2.14] ticks, |peak − client peak| ≤ 1.88 `a_max`; 2,000 random admitted profiles, rising and falling,
+satisfy every invariant.
 
 ## Design review
 
 | Round | Reviewer | Findings | Outcome |
 |---|---|---|---|
 | 1 | Terra (`out/review/f6-brief-terra1.md`) | 12 (6 P1, 5 P2, 1 P3) | Revised (r2). **1** the radius test exact in s-units (256-bit), `A` by a shifted construction with a derived bound `ε_A` ≤ 10 s-units, `L` by a shifted root, diagonal, 1 µm and boundary tests (§6.1). **2** `R = 0` defined (`c₀ = q = q₊ = 0`); `N < 2³²` and `k₀ + N − 1 + T_max < 2⁶⁴` refused at Engage before narrowing; slowest-drive and tick-overflow tests (§6.4, §9). **3** the cut recorded against the kept original plan, the effective plan and `u_abort` derived, an immediate drop-out at `index = 0`, aborts only before braking (so a cut never reaches `A`), restore at each abort boundary (§6.6, §8.2). **4** stage 2 skipped for ships in Transit, queries answer the vacuum, the counters cover the whole ship tick (§6.5, §7.3, §12). **5** tagged refusal results `(21 << 32) \| code` and the checkpoint validator amended with them, restore and lane-recovery tests (§8.1). **6** no latched calibration: Engage rechecks the current requirement (3) and angle (new code 18) at stage 1; admission `min ≥ 1` and angles `≤ 90°`; every `cos` band defined (§4.4, §5.2, §9). **7** separate success (`QT_ARRIVED`, one increment) and failure (`QT_DROPPED`, none) contracts; F5's later crossings unevented; permanent (exhausted epoch) and clearable (depth limit) cases tested separately (§7.2). **8** peak over every emitted displacement; Appendix B and §6.4 corrected (the 30 km leg peaks on its plateau) and recomputed by an independent implementation; the bounds measured over 3,000 routes and gated with margin (§6.4). **9** every transition's set fields (§4.3); restore validates identity, geometry, plan, cut, timing and progress, with malformed-field tests; the transit velocity made recomputable (§6.5, §8.2). **10** the arrival's grid membership checked on the carried position for every body on the path, admission with F5's 1 m band against every body ancestor, nested arrivals as one crossing, equality and moon cases (§7.2, §9). **11** the obstruction sphere centred on the body's origin (as the client), several destinations per frame admitted (largest radius), the calibration latch removed; §13 and §14 give every declared rule a row, a consequence and its test. **12** `UcQuantum` is 104 bytes everywhere; the PR 2 amendment to F0 no longer depends on owner question 1 (§15) |
+| 2 | Terra (`out/review/f6-brief-terra2.md`) | 8 (1 P1, 7 P2) | Revised (r3). **1** Abort needs `cut = 0`; a second Abort is refused (new code 19, or 15 once an `index = 0` Abort has dropped out), so a cut is never replaced; tests in one batch and on later ramp and braking ticks (§4.3, §4.4, §6.6). **2** an `index = 0` Abort settles the ship for the rest of the tick: stages 2–6 skip it, it is published at `S`, ordinary from the next tick; the mark never survives a tick (§6.6, §7.3). **3** stage-two speeds rounded cumulatively (`E_v + K G(j) ÷ H`, accelerations their differences): the end is exactly `D_v` and every acceleration non-negative for rising and falling profiles, proved (`G` increasing, rounding monotone) and rechecked by a third independent script on review r2's profile (last acceleration +1,018, not −122) and 2,000 random profiles; one exact 256-bit `mul_div` added (§6.4, §11). **4** the route length's absolute bound `2^τ (1 + √3)` and its relative bound stated separately; routes with `L < 2²⁰` s-units refused, so `L` is within one ppm; review r2's short diagonal refused (§6.1, §9). **5** the stage-3q sample (requirement, cosine, delay and obstruction bits) stored in the quantum state and published from it; zero without a target; restore range-checks it; publication after restore and in every untargeted state tested (§4.1, §5.2, §8.1, §8.2). **6** the checkpoint contract narrowed to the self-describing representation, which is all a saved receipt can show; the command kind is the executor's property, tested at execution (§8.1, §12). **7** the delay compares `k − target_tick` (a difference); every tick and counter sum is listed with why it cannot overflow (§5.2, §9). **8** the plateau remainder placed in symmetric pairs plus the centre: exactly symmetric except one v-unit at the centre when `c₀` is even and `R` odd (no symmetric split exists then), and the test asserts exactly that; `a_max` defined over the ramp accelerations next to the half that exist (§6.4). **Sweep:** unchecked tick sums (the table in §9); state from unsaved samples (the stored sample; the settled mark tick-local; every displacement from the tick's number, no running speed kept); rules assuming empty fields (§4.3's list); residuals left to one tick (§6.4's list). Appendix B recomputed |
