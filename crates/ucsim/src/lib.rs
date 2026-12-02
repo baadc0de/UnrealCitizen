@@ -21,7 +21,10 @@ use std::{
 };
 type CallResult = Result<(), u32>;
 
+// Every entry point runs through `guard` or `session_call`, which pin the canonical floating-point mode for the call and
+// restore the caller's afterwards, after any unwind has been caught (`fpmode`).
 fn guard(f: impl FnOnce() -> CallResult) -> u32 {
+    let _fp = fpmode::FpModeGuard::canonical();
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(())) => UC_OK,
         Ok(Err(e)) => e,
@@ -44,6 +47,7 @@ fn session_call(
     let Some(session) = (unsafe { handle.as_ref() }) else {
         return UC_INVALID;
     };
+    let _fp = fpmode::FpModeGuard::canonical();
     let result = catch_unwind(AssertUnwindSafe(|| {
         if access != Access::Stop && session.shared.terminal.load(SeqCst) != UC_OK {
             return Err(UC_POISONED);

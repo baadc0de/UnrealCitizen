@@ -172,6 +172,8 @@ impl UcSession {
         let handle = thread::Builder::new()
             .name(name.into())
             .spawn(move || {
+                // The worker's own thread: the canonical floating-point mode for its whole life (`fpmode`).
+                let _fp = crate::fpmode::FpModeGuard::canonical();
                 if catch_unwind(AssertUnwindSafe(|| run(&shared))).is_err() {
                     shared.poison()
                 }
@@ -260,6 +262,7 @@ fn scheduler(shared: &Shared) {
             shared
                 .lateness
                 .store(now.duration_since(deadline).as_nanos() as u64, SeqCst);
+            debug_assert!(crate::fpmode::is_canonical(), "the worker's FP mode {:#x}", crate::fpmode::current());
             if let Err(code) = shared.step(&mut host) {
                 shared.terminate(code);
                 return;

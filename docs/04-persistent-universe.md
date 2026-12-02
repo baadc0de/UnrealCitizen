@@ -262,6 +262,14 @@ position and velocity. Plain integer overflow wraps in all profiles for these cr
 the same behaviour in tests and shipping. FMA contraction, explicit `mul_add` and host-specific CPU flags are
 outside this build contract.
 
+**The floating-point mode.** The rules' binary64 arithmetic is bit-identical across the two targets only under the IEEE
+defaults, and on x86-64 that mode is the SSE control register MXCSR, which belongs to the calling thread: inside the
+Unreal process a plugin or a driver may leave flush-to-zero, denormals-are-zero or another rounding mode set. Every
+`uc_*` entry point therefore pins MXCSR to `0x1F80` (every exception masked, round to nearest, FTZ and DAZ off) on entry
+and restores the caller's value exactly, its exception flags included, on exit, also when it catches a panic
+(`crates/ucsim/src/fpmode.rs`, `FpModeGuard`). The live session's worker threads pin the same mode when they start, and
+debug builds assert it before each tick. On other architectures the guard is a no-op.
+
 ## 4. Orrery code and its assumptions
 
 Orrery code enters UnrealCitizen as **copied directories** in `crates/`, never as a submodule: only what a work

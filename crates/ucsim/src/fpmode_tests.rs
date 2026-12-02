@@ -53,7 +53,8 @@ impl Caller {
         let seen = probe::take();
         assert_eq!(after, self.mode, "{what}: the caller's MXCSR afterwards");
         assert!(!publishes || !seen.is_empty(), "{what} publishes");
-        assert!(seen.iter().all(|&v| v == FpModeGuard::CANONICAL), "{what} published under {seen:#x?}");
+        // The call's own arithmetic may have raised exception flags by then; the mode bits are the canonical ones.
+        assert!(seen.iter().all(|&v| v & !FpModeGuard::FLAGS == FpModeGuard::CANONICAL), "{what} published under {seen:#x?}");
         rc
     }
     /// The latest publication's tick and state hash, read with empty buffers (the header alone).
@@ -93,7 +94,7 @@ fn scenario(mode: u32) -> Vec<(u64, [u8; 32])> {
         assert_eq!(caller.call("uc_step", true, || uc_step(s, 61)), UC_OK);
         seen.push(caller.state(s));
         {
-            let host = (&(*s).shared).host.lock().unwrap();
+            let host = (*s).shared.as_ref().host.lock().unwrap();
             let q = host.world.entities()[&PersistId(1)].ship.as_ref().unwrap().quantum;
             assert_eq!(q.phase, uc_rules::quantum::Phase::Transit, "the leg is under way");
         }

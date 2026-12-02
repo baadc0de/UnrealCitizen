@@ -22,6 +22,11 @@ pub fn current() -> u32 {
     FpModeGuard::CANONICAL
 }
 
+/// Whether this thread runs in the canonical mode (whatever exception flags its arithmetic has raised).
+pub fn is_canonical() -> bool {
+    current() & !FpModeGuard::FLAGS == FpModeGuard::CANONICAL
+}
+
 /// Load `value` into MXCSR (a no-op on other architectures).
 ///
 /// # Safety
@@ -53,13 +58,16 @@ impl FpModeGuard {
     pub const FTZ: u32 = 1 << 15;
     /// Denormals-are-zero: subnormal operands read as zero.
     pub const DAZ: u32 = 1 << 6;
+    /// The exception flags (bits 0–5): sticky status, raised by the arithmetic itself; the other bits are the mode.
+    pub const FLAGS: u32 = 0x3F;
     /// The rounding control set to round toward zero.
     pub const ROUND_TOWARD_ZERO: u32 = 0b11 << 13;
 
     /// Save the thread's mode and pin [`Self::CANONICAL`].
     pub fn canonical() -> Self {
         let saved = current();
-        // STUB (tests first): nothing is pinned yet.
+        // SAFETY: the canonical value is the environment compiled Rust assumes; drop restores the caller's.
+        unsafe { set(Self::CANONICAL) };
         Self { saved, _thread: PhantomData }
     }
 }
@@ -148,14 +156,15 @@ mod tests {
             )
         };
         let ieee = (1u64 << 51, 2, 1.0f64.to_bits() + 1);
-        let _outer = Outer::set(HOSTILE);
-        let unguarded = compute();
+        let outer = Outer::set(HOSTILE);
         let guarded = {
             let _guard = FpModeGuard::canonical();
             compute()
         };
-        assert_eq!(current(), HOSTILE);
-        drop(_outer);
+        let after = current();
+        let unguarded = compute();
+        drop(outer);
+        assert_eq!(after, HOSTILE, "the caller's mode, its flags untouched");
         assert_eq!(guarded, ieee, "guarded under FTZ | DAZ | round toward zero");
         assert_eq!(unguarded, (0, 0, 1.0f64.to_bits()), "the hostile mode itself, unguarded");
     }
