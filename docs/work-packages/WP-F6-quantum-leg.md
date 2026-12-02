@@ -244,6 +244,19 @@ Profile {
   digest; review r4, finding 14; `f32::MAX` stays a separate synthetic admission witness); the toy bundle and every
   corpus bundle gain it; the prepared scenarios (`c2_hangar`, `golem_showcase`, `phase1_route`) are re-prepped
   (`UnrealCitizenEditor -run=SCPrepare`), and their digests change.
+- **Kind 3 and kind 6 agree in every built-in bundle** (review r18, finding 1). The kind-3 flight fixture
+  (`uc-pack/fixtures/flight.json`) copies its normal profile into its spline profile, so with `quantum.json` added the
+  Golem would carry two spline speeds under one asset id (219,200,000,000 mm/s in kind 3, 500,000,000 in kind 6). PR 1
+  makes `flight.json`'s quantum block equal to `quantum.json`'s overlapping fields: the drive and tank names, both
+  profiles' F2 fields (the spline profile from the Golem's `splineJumpParams`: 500,000 m/s, 250 and 50,000 m/s², 4 s
+  spool, 10 s cooldown, and its engage speed and delay as extracted), the disconnect range and the tank capacity
+  (updating any F2 test that names the old fixture values). A test then compares, for every ship of every built-in
+  bundle (the toy, the world toy and, from PR 2, the route bundle), each kind-3 field that kind 6 mirrors, before the
+  bundle's digest is frozen. The archive test's equality (§12 PR 1) checks the extractor; this one checks the
+  committed fixtures the corpus uses. PR 2's twins keep the agreement: the zero-delay ship sets
+  `calibration_delay_us` = 0 in **both** its kind-3 and kind-6 sections (its `jumpRange` twin differs only in a field
+  kind 3 does not carry). That the rules read kind 6 alone stays a separate, synthetic test: a content whose kind 3
+  disagrees with its kind 6 behaves as its kind 6 says.
 - **`docs/pu/simulation-pack.md`** gains the kind-6 row and world schema 3.
 
 ### 3.1 World schema 3: a destination's surface flag (PR 1; review r4, finding 1)
@@ -481,8 +494,10 @@ is 10⁶.
   checks only the `i128` arithmetic; review r14, finding 4), then `Link::down_candidate` down (which checks the range
   of each result itself); it refuses only a position outside F4's admitted range, at **any** link. It is **not**
   `World::carry_position`, which builds a `Motion` and runs F4's full `carry`, whose rotating-link check bounds
-  `Ω × r` and would refuse a point that fits: a ship in Hurston's frame targeting a fixed station marker 10¹² m away on
-  a parent-frame axis has a rate–offset product of about 8.7 × 10²⁷, above 2⁹², yet the marker's position fits. Only
+  `Ω × r` and would refuse a point that fits: a **ship** 10¹² m off the spin axis in a spinning planet's frame has a
+  rate–offset product above 2⁹², yet its position walked up fits, so its sample is available, and only its full
+  departure reframe refuses it (14; §12; review r18, finding 2: a distant marker in the parent frame crosses no
+  spinning link on its walk up, so it cannot show this). Only
   the departure and arrival reframes, which carry motion, use F4's full carry.
 - **The geometry is the route's** (review r16, finding 1). Calibration and Engage measure in the **route frame** `F`
   that the departure would use (§6.1: the lowest common ancestor of the ship's frame and the destination's frame),
@@ -1451,7 +1466,7 @@ them, and the path test uses every one.
   exactly the same spheres. Gated in both forms: the axial remote destination above, and **a diagonal one**: a segment
   parallel to Z at `x = 2⁶¹` µm, `y = 0`, and a 1 km sphere halfway along it with its centre 800 m farther out on both
   X and Y, whose own box overlaps the segment's on every axis but whose distance to it is 1,131.37 m (`Σ gᵢ²` =
-  1.28 × 10¹² µm² > 10¹² µm²): discarded, so the leg is not refused 13. The rounding of a remote centre to µm is done in `i128` (centres lie in F4's range, below 2⁸⁶ s-units);
+  1.28 × 10¹⁸ µm² > 10¹⁸ µm², an 800 m gap being 800,000,000 µm): discarded, so the leg is not refused 13. The rounding of a remote centre to µm is done in `i128` (centres lie in F4's range, below 2⁸⁶ s-units);
 - `L ≥ 2²⁰` s-units (§6.1; review r2, finding 4);
 - `max |Δᵢ| · (W_max + 1) ≤ 2¹²⁶`, formed with `u128::checked_mul` (review r3, finding 3: the operands reach 2⁷⁴ and
   2⁶², so the product itself can exceed `u128`): an overflow **is** refusal 13, and otherwise the comparison decides.
@@ -1568,6 +1583,9 @@ predicate at its boundary cases (§12); every corpus case's quantum event lines.
   `arrival + h = r_moon` leaves the planet's check `h` to spare); **F5's moon-to-planet layout bound** at equality
   admitted and one µm beyond refused, tested on its own (`content.rs` `body_layout`); two destinations on one body
   frame admitted.
+- **Fixture agreement** (review r18, finding 1): every ship of every built-in bundle has equal kind-3 and kind-6
+  overlapping fields (the Golem's spline speed 500,000,000 mm/s in both); a synthetic content whose kind 3 differs is
+  run by its kind 6.
 - **Regression.** Every existing test and corpus case passes with the re-written fixtures; the corpus goldens change
   only by the bundle digests (reviewed as such).
 - **The scenario verifier** (review r5, finding 3; §3.2): `scenario-verify` requires `vehicle, flight, quantum` under
@@ -2415,3 +2433,4 @@ profiles, rising and falling, satisfy every invariant.
 | 15 | Astra (`out/review/f6-brief-astra15.md`) | 3 (3 P2) | Revised (r16); Astra judged both policies sound, found no closure break, confirmed rounds 11–14 and reproduced every number. **1** an obstruction sphere whose per-axis extent is disjoint from the segment's bounding box (on §6.2's rounded µm points, in `i128`) is discarded before §9's 2⁶¹ µm centre cap and skipped by §6.2's tests, identically on restore; the route fixture gains a remote destination at `2⁶¹ + 1` µm on the star frame's X axis, and the fixture leg keeps its plan, arrival tick, frame and single `QT_ARRIVED` (§6.2, §9, §12, §13). **2** the live worker's exhaustion check runs under the host lock before the scheduler's `last_tick_lateness_ns` store; the test seeds lateness and asserts it survives with the sealed tick, the pending count and terminal `UC_INVALID` (§8.1). **3** the event contract is at most one ordinary event per command, the expired live `UC_THRUST` keeping its `STALE` receipt and no event; a tick with an expired thrust and an Engage checks the receipt, the ordered events and the exact watermark increment; the 196,992 ceiling holds (§8.1) |
 | 16 | Astra (`out/review/f6-brief-astra16.md`) | 2 (2 P2) | Revised (r17); Astra judged both policies sound, found no further closure or exhaustion failure, confirmed rounds 11–15, reproduced every number, and found PR 1 ready to proceed. **1** calibration and Engage measure in the route frame the departure uses: the ship and the marker walked up to `F`, the orientation composed up as the departure composes it, so the sampled angle and distance are the planned leg's and no transposed rotation enters; per-link availability unchanged; Astra's witness (quaternion `(0, 0, 480191942, 960383884)`, marker at `(6 × 10¹¹, 8 × 10¹¹, 0)` m, the ship facing away, once read `cos_ppm` 10⁶ with the marker 744 m behind) gated at sampling, at Engage (18) and on restore (§4.4, §5.2, §8.2, §12). **2** the exit velocity's reference is the final containing frame `G`, in §7.2, the register and §14; an off-axis spinning-moon arrival checks the published velocity in `G` and its carried value in `D` (§7.2, §12, §13, §14) |
 | 17 | Astra (`out/review/f6-brief-astra17.md`) | 3 (3 P2) | Revised (r18); Astra confirmed rounds 11–16, both policies and every number. **1** the obstruction filter uses the true distance from the centre to the segment's bounding box: per-axis gaps, the per-axis early-out, then `Σ gᵢ² > r²` in `u128`; the diagonal case (a segment parallel to Z at `x = 2⁶¹` µm, a 1 km sphere 800 m out on X and Y, 1,131.37 m away) is discarded beside the axial one (§6.2, §9, §13). **2** the route-frame distance is gated by a finite-range variant of round 16's witness (1,000 m range, 0.1 m arrival radius): requirement 8,720,290,298, not 5,005,000,000; progress of 8,700,000,000 refused 3 when faced along the route; restore's `k_dep` 615 from the same geometry (614 refused) (§12). **3** the paired carry tests move the ship's own upward position: the ship 10¹² m off a spinning planet's axis with the marker in the parent frame gives an available sample and, aligned and calibrated, refusal 14 from the full departure reframe; the unavailable and recovery test moves the ship's upward position across F4's range boundary and back; the nested-carrier test kept (§12) |
+| 18 | Astra (`out/review/f6-brief-astra18.md`) | 3 (1 P2, 2 P3) | Revised (r19); Astra confirmed every number (`R_dep` 8,720,290,298 and `k_dep` 615 included), rounds 11–17, and no closure or exhaustion gap. **1** PR 1 makes the kind-3 flight fixture's quantum block equal to `quantum.json`'s overlapping fields (the Golem's spline profile, 500,000,000 mm/s, among them) and compares every mirrored field of every ship in every built-in bundle before freezing its digest; the zero-delay twin sets its delay in both sections; that the rules read kind 6 stays a separate synthetic test (§3, §12). **2** §5.2's rotating-link example is the ship 10¹² m off the spin axis in the spinning frame (sample available, departure refused 14), as in §12. **3** the diagonal witness reads `1.28 × 10¹⁸ µm² > 10¹⁸ µm²` (§9) |
