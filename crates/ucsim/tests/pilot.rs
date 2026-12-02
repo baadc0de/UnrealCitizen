@@ -7,6 +7,7 @@ use ucsim::*;
 struct Read {
     events: Vec<UcEvent>,
     actuations: Vec<UcActuation>,
+    #[allow(dead_code)]
     quantums: Vec<UcQuantum>,
     motions: Vec<UcMotion>,
     receipts: Vec<UcReceipt>,

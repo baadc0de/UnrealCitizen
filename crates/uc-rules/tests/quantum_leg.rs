@@ -128,3 +128,91 @@ fn the_route_fixtures_leg_departs_at_k_min_and_arrives_at_1548() {
     assert!(q.q(1).is_created() || (q.q(1).phase == Phase::Idle && q.q(1).leg.is_none() && q.q(1).cooldown_end == 0));
     let _ = PersistId(1);
 }
+
+/// Ships at the 10 Gm start in the star frame, piloted, spooled and targeted at the planet (the zero-delay twin), and
+/// the tick they are ready.
+fn fleet(q: &mut Q, first: u64, n: u64) {
+    let mut ops = vec![];
+    for i in 0..n {
+        let id = first + i;
+        ops.push(ship(id, ZERO_DELAY, STAR, [PLANET_X_MM + 10_001_050 * KM_MM, 0, i as i64 * 1_000], FACING_MINUS_X));
+        ops.push(uc_rules::Op::Pilot { ship: uc_rules::Incarnation { entity: PersistId(id), generation: 1 }, actor: 7, epoch: 1 });
+        ops.push(uc_rules::Op::Quantum {
+            ship: uc_rules::Incarnation { entity: PersistId(id), generation: 1 },
+            pilot: 7,
+            epoch: 1,
+            action: Action::Spool,
+            destination: 0,
+        });
+        ops.push(uc_rules::Op::Quantum {
+            ship: uc_rules::Incarnation { entity: PersistId(id), generation: 1 },
+            pilot: 7,
+            epoch: 1,
+            action: Action::Target,
+            destination: D_PLANET,
+        });
+    }
+    q.step(&ops);
+}
+
+/// §12 "No spatial work, bounded work": a session with 0 and with 50 ships in transit records the same spatial work for
+/// every other entity (a body and a calibrating ship), tick for tick.
+#[test]
+fn ships_in_transit_add_no_spatial_work_for_others() {
+    let others = |transit: u64| {
+        let mut q: Q = Q::route();
+        q.step(&[ship(1, ZERO_DELAY, STATION, [1_000_000, 0, 0], [0; 4]), pilot(1, 1)]);
+        fleet(&mut q, 100, transit);
+        q.step(&[q.order(1, Action::Spool, 0), q.order(1, Action::Target, D_PLANET)]);
+        q.run(330 - q.tick);
+        let engage: Vec<_> = (100..100 + transit).map(|id| q.order(id, Action::Engage, 0)).collect();
+        q.step(&engage);
+        let c0 = q.w.counters();
+        q.run(50);
+        let c1 = q.w.counters();
+        (c1.samples - c0.samples, c1.walks - c0.walks, c1.links - c0.links, c1.carries - c0.carries, c1.contains - c0.contains, c1.crossings - c0.crossings)
+    };
+    let (none, fifty) = (others(0), others(50));
+    println!("spatial work over 50 ticks for the others: {none:?} (0 in transit), {fifty:?} (50 in transit)");
+    assert_eq!(none, fifty);
+}
+
+/// §12 "Cost" (§2.4 of the PU design), a measurement: µs per entity-tick with 1,000 ships in transit (10 Gm legs) and
+/// 1,000 calibrating, and the Engage pass alone. Run in release:
+/// `cargo test --release -p uc-rules --test quantum_leg -- --ignored --nocapture quantum_cost`.
+#[test]
+#[ignore]
+fn quantum_cost() {
+    let mut q: Q = Q::route();
+    fleet(&mut q, 1, 1_000);
+    fleet(&mut q, 10_001, 1_000);
+    q.run(330 - q.tick);
+    let engage: Vec<_> = (1..=1_000).map(|id| q.order(id, Action::Engage, 0)).collect();
+    q.tick += 1;
+    let t = std::time::Instant::now();
+    for op in &engage {
+        assert!(applied(&q.w.apply(op, uc_protocol::Tick(q.tick))));
+    }
+    let engage_us = t.elapsed().as_secs_f64() * 1e6 / 1_000.0;
+    q.w.advance(uc_protocol::Tick(q.tick));
+    let ticks = 1_000u64;
+    let c0 = q.w.counters();
+    let start = std::time::Instant::now();
+    let mut samples = vec![];
+    for _ in 0..ticks {
+        let t = std::time::Instant::now();
+        q.step(&[]);
+        samples.push(t.elapsed().as_secs_f64() * 1e6 / 2_000.0);
+    }
+    let per = start.elapsed().as_secs_f64() * 1e6 / (ticks as f64 * 2_000.0);
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p99 = samples[(samples.len() * 99) / 100];
+    let c1 = q.w.counters();
+    assert!((1..=1_000).all(|id| q.q(id).phase == Phase::Transit));
+    println!(
+        "UCRULES_QUANTUM_COST transit=1000 calibrating=1000 ticks={ticks} us_per_entity_tick={per:.4} p99={p99:.4} engage_us={engage_us:.2} \
+         divisions_per_transit_tick={:.3} speeds_per_transit_tick={:.3}",
+        (c1.divisions - c0.divisions) as f64 / (ticks as f64 * 1_000.0),
+        (c1.speeds - c0.speeds) as f64 / (ticks as f64 * 1_000.0)
+    );
+}

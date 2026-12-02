@@ -514,6 +514,30 @@ and sequence numbers from the latest publication, as a client would.
   - a lost receipt, both an `APPLIED` and a `DENIED` for a requested id that was already live;
   - re-creation while a seat and a door are held, with delayed old-incarnation operations.
 
+## Amendments from WP-F6 PR 2
+
+- **Receipts** (WP-F6 §8.1): a `DENIED` `UC_QUANTUM` receipt whose subject is a live ship and whose order fails a
+  quantum check carries `result = (21 << 32) | code`, code 1–21; the generic subject outcomes keep this section's
+  contract (never created or a body: `DENIED`, result 0; a stale incarnation: `STALE`, result 0). The checkpoint
+  validator checks the representation only: besides an applied create's id (whatever its value), a tagged result is
+  accepted exactly on a `DENIED` receipt of a non-zero lane with a generation of 1 to `u32::MAX`.
+- **Admission:** `UC_QUANTUM`'s header `frame` and `frame_epoch` must be zero, as `UC_PILOT`'s and `UC_DEMAND`'s; a bound
+  session admits only its own actor's orders.
+- **The event watermark:** a tick publishes at most `UC_EVENTS_PER_TICK_MAX` = 196,992 events (every command, the
+  quantum orders' extra events, stage 3q and stage 6 per ship, the registrar's transitions); checkpoint v6 (`UCN1CP06`)
+  accepts any watermark up to `tick × UC_EVENTS_PER_TICK_MAX`.
+- **The counter exhaustion policy** (declared, owner-directed): every entry point that advances a session (`uc_step(n)`,
+  the live worker's tick under the host lock before anything it writes, `uc_run_corpus` before its first admission)
+  checks for the whole call, in `u128`, that `tick + n`, `watermark + n × UC_EVENTS_PER_TICK_MAX`, `serial + n` (one
+  publication in reserve for `uc_stop`) and a bound session's `origin + tick + n` stay within `u64`; a failure is
+  `UC_INVALID` with nothing changed and makes the session terminal through the existing path. `Host::publish`'s
+  serial and watermark are checked returns; the registrar's pilot transitions and the scheduler's debt reset form
+  `tick + 1` with `checked_add`.
+- **`uc_schedule` at the last tick:** `next_tick = 0` and `next_deadline_ns = 0` when the sealed tick is `u64::MAX`.
+- **Restore-equal** (WP-F6 §8.2): a restore publishes once at the restored tick under the **receiving** session's
+  cursor (its epoch, its revision + 1), with empty transient arrays; the tick, the watermark, the state and part hashes,
+  every view and every lane's recoverable receipt are equal at `K`, and every replayed tick's record from `K + 1`.
+
 ## Exit check
 
 - `cargo test --locked` on `uc-core`, `uc-rules`, `ucsim`, `uc-conformance` and `uc-bot`, with no warnings. This

@@ -74,6 +74,8 @@ uint32 CheckApi(uint32 Code, const UcApi& Table)
     if (Code == UC_OK && !(Table.capabilities & UC_CAP_FLIGHT)) Code = UC_INCOMPATIBLE;
     // WP-F5: the body frame, gravity and the rotating-link rule (an F4 library would deny reframes F5 admits).
     if (Code == UC_OK && !(Table.capabilities & UC_CAP_ENVIRONMENT)) Code = UC_INCOMPATIBLE;
+    // WP-F6: the quantum drive (UC_QUANTUM, the v3.3 UcQuantum array, the quantum events).
+    if (Code == UC_OK && !(Table.capabilities & UC_CAP_QUANTUM)) Code = UC_INCOMPATIBLE;
     return Code;
 }
 const UcApi* Api() { return Table().Code == UC_OK ? &Table().Table : nullptr; }
@@ -246,6 +248,33 @@ TArray<TSharedPtr<FJsonValue>> FramesJson(TConstArrayView<UcFrame> Frames)
     return Out;
 }
 
+TArray<TSharedPtr<FJsonValue>> QuantumJson(TConstArrayView<UcQuantum> Quantums)
+{
+    TArray<TSharedPtr<FJsonValue>> Out;
+    for (const UcQuantum& Q : Quantums)
+    {
+        TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+        J->SetStringField(TEXT("entity"), IdString(Q.entity));
+        J->SetStringField(TEXT("generation"), IdString(Q.generation));
+        J->SetNumberField(TEXT("state"), Q.state);
+        J->SetNumberField(TEXT("phase"), Q.phase);
+        J->SetNumberField(TEXT("destination"), Q.destination);
+        J->SetNumberField(TEXT("flags"), Q.flags);
+        J->SetNumberField(TEXT("spool"), Q.spool);
+        J->SetNumberField(TEXT("spool_ticks"), Q.spool_ticks);
+        J->SetNumberField(TEXT("calibration_ppm"), Q.calibration_ppm);
+        J->SetNumberField(TEXT("route_frame"), Q.route_frame);
+        J->SetStringField(TEXT("departure_tick"), IdString(Q.departure_tick));
+        J->SetStringField(TEXT("arrival_tick"), IdString(Q.arrival_tick));
+        J->SetStringField(TEXT("cooldown_end"), IdString(Q.cooldown_end));
+        J->SetStringField(TEXT("travelled_mm"), LexToString(Q.travelled_mm));
+        J->SetStringField(TEXT("length_mm"), LexToString(Q.length_mm));
+        J->SetStringField(TEXT("speed_mm_s"), LexToString(Q.speed_mm_s));
+        Out.Add(MakeShared<FJsonValueObject>(J));
+    }
+    return Out;
+}
+
 FString Hex(const uint8* Bytes)
 {
     static const TCHAR* Digits = TEXT("0123456789abcdef");
@@ -363,7 +392,7 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
     const UcApi* A = UCSim::Api();
     for (int32 Attempt = 0; Attempt < 4; ++Attempt)
     {
-        UcBuffers B = UCSim::Record<UcBuffers>(); // v3.2: with the tombstone, motion and actuation arrays
+        UcBuffers B = UCSim::Record<UcBuffers>(); // v3.3: with the tombstone, motion, actuation and quantum arrays
         B.frames = Out.Frames.GetData();
         B.frame_capacity = uint32(Out.Frames.Max());
         B.frame_stride = sizeof(UcFrame);
@@ -385,6 +414,9 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
         B.actuations = Out.Actuations.GetData();
         B.actuation_capacity = uint32(Out.Actuations.Max());
         B.actuation_stride = sizeof(UcActuation);
+        B.quantums = Out.Quantums.GetData();
+        B.quantum_capacity = uint32(Out.Quantums.Max());
+        B.quantum_stride = sizeof(UcQuantum);
         UcPublication H = UCSim::Record<UcPublication>();
         const uint32 Rc = Retry(BusyRetries, BusyReturns, [&] { return A->read(Session, &Since, &B, &H); });
         if (Rc == UC_TOO_SMALL)
@@ -399,6 +431,7 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
             Grow(Out.Tombstones, H.tombstone_count);
             Grow(Out.Motions, H.motion_count);
             Grow(Out.Actuations, H.actuation_count);
+            Grow(Out.Quantums, H.quantum_count);
             continue;
         }
         if (Rc == UC_OK || Rc == UC_RESYNC)
@@ -412,6 +445,7 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
             Out.Tombstones.SetNumUninitialized(int32(H.tombstone_count), EAllowShrinking::No);
             Out.Motions.SetNumUninitialized(int32(H.motion_count), EAllowShrinking::No);
             Out.Actuations.SetNumUninitialized(int32(H.actuation_count), EAllowShrinking::No);
+            Out.Quantums.SetNumUninitialized(int32(H.quantum_count), EAllowShrinking::No);
         }
         return Rc;
     }

@@ -1,6 +1,8 @@
 # Compare every ordered bot output line, including pack identities, contact probes and tick witnesses.
+# -QuantumRoute <prepared scenario record> (WP-F6 §12 "The real route"): also run `uc-bot --quantum-route` on that
+# record's bundle on both targets; every line must be equal and every assertion pass (F0's exit check for F6).
 [CmdletBinding()]
-param()
+param([string]$QuantumRoute)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -49,6 +51,27 @@ try {
     if (!$equal -or $windowsExit -ne 0 -or $linuxExit -ne 0 -or
         !$windows.Count -or $windows[-1] -cnotmatch '^PASS [1-9]\d* cases [1-9]\d* ticks$') {
         throw "Determinism check failed (Windows exit $windowsExit, Linux exit $linuxExit)"
+    }
+    if ($QuantumRoute) {
+        $record = (Resolve-Path -LiteralPath $QuantumRoute).Path
+        $scenario = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).scenario
+        $bundle = Join-Path (Split-Path -Parent (Split-Path -Parent $record)) "SCPacks\$scenario\bundle.ucpack"
+        $winRoute = @(& cargo run -q @flags -p uc-bot -- --quantum-route $record $bundle)
+        $winRouteExit = $LASTEXITCODE
+        $linRoute = @(& "$PSScriptRoot/build_linux.ps1" -BotOnly --quantum-route $record $bundle)
+        $linRouteExit = $LASTEXITCODE
+        $routeEqual = $winRoute.Count -eq $linRoute.Count
+        for ($i = 0; $i -lt [Math]::Max($winRoute.Count, $linRoute.Count); $i++) {
+            $same = [string]::Equals([string]$winRoute[$i], [string]$linRoute[$i], [StringComparison]::Ordinal)
+            if (!$same) { $routeEqual = $false; Write-Host "Windows[$i] $($winRoute[$i])"; Write-Host "Linux[$i]   $($linRoute[$i])" }
+        }
+        $winRoute | Out-Host
+        $checks = @($winRoute | Where-Object { $_ -match '^quantum-route check ' })
+        if (!$routeEqual -or $winRouteExit -ne 0 -or $linRouteExit -ne 0 -or $checks.Count -ne 4 -or
+            @($checks | Where-Object { $_ -notmatch ' PASS ' }).Count) {
+            throw "Quantum route check failed (Windows exit $winRouteExit, Linux exit $linRouteExit, equal $routeEqual)"
+        }
+        Write-Host "QUANTUM ROUTE PASS: $($checks.Count) assertions on both targets, every line equal ($($winRoute.Count) lines)"
     }
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags

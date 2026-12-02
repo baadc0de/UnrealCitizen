@@ -34,6 +34,17 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
+    // WP-F6 §12 "The real route": the prepared scenario record (its placement names the ship and its pad); exits
+    // non-zero on any failed assertion.
+    if let [flag, record, rest @ ..] = args.as_slice()
+        && flag == "--quantum-route"
+        && rest.len() <= 2
+    {
+        let placement = rest.get(1).map(|p| p.parse::<usize>().map_err(|e| format!("placement: {e}"))).transpose()?;
+        let (lines, pass) = uc_conformance::quantum::route(record, rest.first().map(String::as_str), placement)?;
+        println!("{lines}");
+        return if pass { Ok(()) } else { Err("quantum route: a failed assertion".into()) };
+    }
     if let [flag, pack, digest] = args.as_slice()
         && flag == "--session-pack"
     {
@@ -56,7 +67,7 @@ fn run() -> Result<(), String> {
         [arg] if arg == "--perturbed" => vec![perturbed()],
         _ => {
             return Err(
-                "usage: uc-bot [--perturbed | --pack FILE | --landing VEHICLE ENVIRONMENT | --contact-gate VEHICLE ENVIRONMENT | --session-pack PACK DIGEST | --contact-compare VEHICLE ENVIRONMENT RULES UNREAL]".into(),
+                "usage: uc-bot [--perturbed | --quantum-route RECORD [BUNDLE [PLACEMENT]] | --pack FILE | --landing VEHICLE ENVIRONMENT | --contact-gate VEHICLE ENVIRONMENT | --session-pack PACK DIGEST | --contact-compare VEHICLE ENVIRONMENT RULES UNREAL]".into(),
             );
         }
     };
@@ -68,6 +79,9 @@ fn run() -> Result<(), String> {
     println!("{}", uc_conformance::environment::witness());
     println!("{}", uc_conformance::environment::aero_witness());
     for line in uc_conformance::environment::published() {
+        println!("{line}");
+    }
+    for line in uc_conformance::quantum::witness() {
         println!("{line}");
     }
     let mut total = 0;
@@ -82,6 +96,15 @@ fn run() -> Result<(), String> {
                 "{} {} {} {} {}",
                 case.name, row.tick, row.state_hash, row.receipt_hash, row.admission_hash
             );
+            // WP-F6 §12: each quantum event with the tick's final state of its entity (frame, membership, the full signed
+            // position in s-units).
+            for e in row.events.iter().filter(|e| e.code >= 64) {
+                let at = row.entities.iter().find(|x| x.entity == e.entity);
+                let (frame, membership, pos) = at.map_or((0, 0, [0i128; 3]), |x| {
+                    (x.frame, x.membership.0, std::array::from_fn(|i| i128::from(x.pos_mm[i]) * 3_600_000 + i128::from(x.s_um3600[i])))
+                });
+                println!("quantum {} {} {} {} frame={frame} membership={membership} pos={pos:?}", case.name, row.tick, e.code, e.entity.0);
+            }
         }
         total += rows.len();
     }

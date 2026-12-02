@@ -15,6 +15,7 @@ mod compare;
 pub mod contact;
 pub mod environment;
 pub mod gate;
+pub mod quantum;
 pub mod rebaseline;
 pub mod scripts;
 pub mod terrain;
@@ -549,5 +550,112 @@ mod aero_witnesses {
         assert!(cruise[1..].iter().all(|v| *v == [scm, 0, 0]), "a hold in air: {:?}", &cruise[..3]);
         let damped = velocities(&substitute["aero-cruise"]);
         assert!(damped.iter().all(|v| v[0] < scm && v[0] > scm - 60_000_000));
+    }
+}
+
+#[cfg(test)]
+mod quantum_witnesses {
+    use super::*;
+
+    const PLANET: u32 = 3;
+    const STAR: u32 = 2;
+    fn quantum_events(rows: &[Tick]) -> Vec<(u64, u64, u32)> {
+        rows.iter().flat_map(|r| r.events.iter().filter(|e| e.code >= 64).map(|e| (r.tick, e.entity.0, e.code))).collect()
+    }
+    fn exact(e: &Entity) -> [i128; 3] {
+        std::array::from_fn(|i| i128::from(e.pos_mm[i]) * 3_600_000 + i128::from(e.s_um3600[i]))
+    }
+    fn entity(r: &Tick, id: u64) -> &Entity {
+        r.entities.iter().find(|e| e.entity.0 == id).unwrap()
+    }
+    fn tagged(rows: &[Tick], lane: u64) -> Vec<(u64, u64)> {
+        rows.iter()
+            .flat_map(|r| r.receipts.iter().filter(move |x| x.lane.0 == lane && x.result.0 >> 32 == 21).map(move |x| (r.tick, x.result.0 & 0xffff_ffff)))
+            .collect()
+    }
+
+    /// WP-F6 §12 (F0's exit check at the corpus level): `quantum-leg` under both models spools at 318, calibrates at
+    /// 390, departs at 391 = k_min and arrives at 1,548 with one `QT_ARRIVED` and no `QT_DROPPED`; the arrival row (which
+    /// the previous row's prediction names) has the ship in the planet's frame, its membership one above the previous
+    /// row's, and its full exact position the oracle's (the analytic A carried into the planet at q(1548)) within ε_A
+    /// plus the link bound. Transit is model-independent: the positions from 391 to the arrival are identical under both
+    /// models.
+    #[test]
+    fn the_quantum_leg_case_arrives_once_at_1548() {
+        let (reference, substitute) = (expected(), expected_substitute());
+        for golden in [&reference, &substitute] {
+            let rows = &golden["quantum-leg"];
+            assert_eq!(quantum_events(rows), [(318, 1, 64), (390, 1, 65), (391, 1, 67), (1_548, 1, 68)]);
+            let (before, at) = (entity(&rows[1_546], 1), entity(&rows[1_547], 1));
+            assert_eq!(rows[1_547].tick, 1_548);
+            assert_eq!((before.frame, at.frame), (STAR, PLANET));
+            assert_eq!(at.membership.0, before.membership.0 + 1);
+            let w = uc_rules::World::<uc_rules::Reference>::new(ucsim::toy::route_content(), uc_protocol::UniverseSeed([0; 32])).unwrap();
+            let a = [(12_850_457_093_000i128 - 1_050_000_000) * 3_600_000, 0, 0];
+            let oracle = w.carry_position(STAR, a, PLANET, 1_548).unwrap();
+            let p = exact(at);
+            let err = (0..3).map(|i| ((p[i] - oracle[i]) as f64).powi(2)).sum::<f64>().sqrt();
+            assert!(err <= 10.0 + 5.0 * 3_600.0, "{err} s-units");
+        }
+        for t in 390..1_547 {
+            let (a, b) = (entity(&reference["quantum-leg"][t], 1), entity(&substitute["quantum-leg"][t], 1));
+            assert_eq!((exact(a), a.frame, a.vel_v), (exact(b), b.frame, b.vel_v), "tick {}", t + 1);
+        }
+    }
+
+    /// Stage 3q's order on the route fixture (§7.3): QT_SPOOLED then QT_CALIBRATED at 390; the zero-delay twin's
+    /// retarget at 320 loses calibration.
+    #[test]
+    fn calibration_and_the_other_cases_record_their_events() {
+        let g = expected();
+        let cal = quantum_events(&g["quantum-calibration"]);
+        let at390: Vec<_> = cal.iter().filter(|e| e.0 == 390).collect();
+        assert_eq!(at390, [&(390, 1, 64), &(390, 1, 65)]);
+        assert!(cal.contains(&(320, 2, 66)));
+        // The same-frame arrival: no epoch moves.
+        let rows = &g["quantum-same-frame"];
+        assert!(quantum_events(rows).contains(&(348, 1, 68)));
+        assert_eq!((entity(&rows[346], 1).frame, entity(&rows[347], 1).frame), (PLANET, PLANET));
+        assert_eq!(entity(&rows[346], 1).membership, entity(&rows[347], 1).membership);
+        // The clearable refused arrival: QT_DROPPED in the route frame, the membership unchanged; then F5's entry at
+        // 400, unevented.
+        let rows = &g["quantum-dropped"];
+        let drop = quantum_events(rows).into_iter().find(|e| e.1 == 2 && e.2 == 70).unwrap();
+        let t = drop.0 as usize;
+        assert_eq!(entity(&rows[t - 1], 2).frame, STAR);
+        assert_eq!(entity(&rows[t - 1], 2).membership, entity(&rows[t - 2], 2).membership);
+        assert_eq!((entity(&rows[398], 2).frame, entity(&rows[399], 2).frame), (STAR, PLANET));
+        assert_eq!(entity(&rows[399], 2).membership.0, entity(&rows[398], 2).membership.0 + 1);
+        assert!(!quantum_events(rows).iter().any(|e| e.0 == 400));
+    }
+
+    /// `quantum-refusals` under the reference model: every code an order on these placements can produce.
+    #[test]
+    fn the_refusals_case_produces_its_codes() {
+        let g = expected();
+        let rows = &g["quantum-refusals"];
+        let mut codes: Vec<u64> = (1..=13).flat_map(|lane| tagged(rows, lane)).map(|(_, c)| c).collect();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 21]);
+        let states = &g["quantum-states"];
+        let mut codes: Vec<u64> = (1..=3).flat_map(|lane| tagged(states, lane)).map(|(_, c)| c).collect();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes, [1, 2, 3, 4, 5, 6, 15, 17, 19]);
+    }
+
+    /// The cross-target witness lines (§11) are produced, and the terminal cruise Abort publishes Cooldown on its own
+    /// tick and refuses a second Abort with 15.
+    #[test]
+    fn the_witness_lines() {
+        let lines = quantum::witness();
+        for l in &lines {
+            println!("{l}");
+        }
+        assert!(lines.iter().any(|l| l.starts_with("quantum plan golem-fixture n1=1 n2=757 h=579 c=0 N=1158 T=4644740959273069142")));
+        assert!(lines.iter().any(|l| l == "quantum abort-cooldown flat u_abort=60001 T_abort=216000"));
+        assert!(lines.iter().any(|l| l.contains("terminal-cruise abort-tick") && l.contains("state=Cooldown")));
+        assert!(lines.iter().any(|l| l == "quantum terminal-cruise second-abort result=0x150000000f"));
     }
 }

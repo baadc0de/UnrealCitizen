@@ -50,7 +50,7 @@ bool FUCSimApiTest::RunTest(const FString&)
     TestEqual(TEXT("version"), A->version, uint32(UC_ABI_VERSION));
     TestEqual(TEXT("whole table copied"), A->size, uint32(sizeof(UcApi)));
     for (const uint64 Cap : {uint64(UC_CAP_OFFLINE), uint64(UC_CAP_LIVE), uint64(UC_CAP_LOOPBACK), uint64(UC_CAP_CORPUS), uint64(UC_CAP_REGISTRY),
-                             uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT), uint64(UC_CAP_ENVIRONMENT)})
+                             uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT), uint64(UC_CAP_ENVIRONMENT), uint64(UC_CAP_QUANTUM)})
         TestTrue(FString::Printf(TEXT("capability 0x%llx"), (unsigned long long)Cap), (A->capabilities & Cap) != 0);
     // Code review r6: the negotiation accepts this table, and refuses it without any capability the game needs (an F4
     // library lacks UC_CAP_ENVIRONMENT and runs the old rotating-link rule).
@@ -356,6 +356,82 @@ bool FUCSimSpinPublicationTest::RunTest(const FString&)
     }
     TestEqual(TEXT("q(0) is the epoch"), Body[0], TArray<int32>({0, 0, 0, 1 << 30}));
     for (int32 I = 1; I < Body.Num(); ++I) TestTrue(FString::Printf(TEXT("the body turns between ticks %d and %d"), I - 1, I), Body[I].Num() == 4 && Body[I] != Body[I - 1]);
+    return true;
+}
+
+/** WP-F6 §8.1, §12 "ABI": the quantum route bundle through the game's session: the Golem 1 km from the station toward
+ *  the planet, Spool and Target at tick 1, Engage at 391 (k_min); the published UcQuantum (and its JSON, which the /sim
+ *  snapshot carries) shows Spooled and calibrated at 390, Transit with the leg's frame, destination and predicted
+ *  arrival, and Cooldown after one QT_ARRIVED at 1,548 into the planet's frame. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimQuantumTest, "UnrealCitizen.Sim.Quantum", Flags)
+bool FUCSimQuantumTest::RunTest(const FString&)
+{
+    UcConfig Config;
+    FString Error;
+    if (!TestTrue(FString::Printf(TEXT("the route bundle's config (%s)"), *Error), UCSimCorpus::RouteConfig(UCSimCorpus::DefaultDir(), Config, Error))) return false;
+    uint32 Code = 0;
+    TUniquePtr<FUCSimSession> S = FUCSimSession::Create(Config, Code);
+    if (!TestNotNull(FString::Printf(TEXT("uc_create (%s)"), UCSim::CodeName(Code)), S.Get())) return false;
+    const int64 Pos[3] = {1000000, 0, 0};
+    const int64 Still[3] = {0, 0, 0};
+    auto Order = [](uint64 Seq, uint64 Target, uint32 Kind, uint32 Action, uint32 Destination) {
+        UcCommand C = UCSim::Command(Kind, 1, Seq, Seq, Target);
+        C.header.frame_epoch = 0;
+        FMemory::Memzero(C.payload);
+        if (Kind == UC_PILOT)
+        {
+            C.payload.pilot.actor = 7;
+            C.payload.pilot.flight_epoch = 1;
+        }
+        else
+        {
+            C.payload.quantum.pilot = 7;
+            C.payload.quantum.flight_epoch = 1;
+            C.payload.quantum.action = Action;
+            C.payload.quantum.destination = Destination;
+        }
+        return C;
+    };
+    TArray<UcCommand> Batch = {UCSim::Create(1, UC_KIND_SHIP, 5, 0, Pos, Still, 1, 1, 1), Order(2, 1, UC_PILOT, 0, 0),
+                               Order(3, 1, UC_QUANTUM, UC_QT_SPOOL, 0), Order(4, 1, UC_QUANTUM, UC_QT_TARGET, 1)};
+    TArray<UcAdmission> A;
+    TestEqual(TEXT("submit"), S->Submit(Batch, A), uint32(UC_OK));
+    for (const UcAdmission& Adm : A) TestEqual(TEXT("accepted"), Adm.code, uint32(UC_ACCEPTED));
+    FUCSimPublication P;
+    auto Quantum = [&]() -> UcQuantum {
+        TestEqual(TEXT("read"), S->Read(UCSim::FreshCursor(), P), uint32(UC_OK));
+        return P.Quantums.Num() == 1 ? P.Quantums[0] : UCSim::Record<UcQuantum>();
+    };
+    TestEqual(TEXT("step to 390"), S->Step(390), uint32(UC_OK));
+    UcQuantum Q = Quantum();
+    TestEqual(TEXT("Spooled"), Q.state, 2u);
+    TestEqual(TEXT("spool ticks"), Q.spool_ticks, 318u);
+    TestEqual(TEXT("calibrated and aligned"), Q.flags & 3u, 3u);
+    TestEqual(TEXT("calibration_ppm"), Q.calibration_ppm, 1000000u);
+    const UcCommand Engage = Order(5, 391, UC_QUANTUM, UC_QT_ENGAGE, 0);
+    TestEqual(TEXT("engage"), S->Submit(TConstArrayView<UcCommand>(&Engage, 1), A), uint32(UC_OK));
+    TestEqual(TEXT("step"), S->Step(1), uint32(UC_OK));
+    Q = Quantum();
+    TestEqual(TEXT("Transit"), Q.state, 3u);
+    TestEqual(TEXT("the planet + 1"), Q.destination, 2u);
+    TestEqual(TEXT("the star frame"), Q.route_frame, 2u);
+    TestEqual(TEXT("departure"), Q.departure_tick, uint64(391));
+    TestEqual(TEXT("predicted arrival"), Q.arrival_tick, uint64(1548));
+    TestEqual(TEXT("length"), Q.length_mm, int64(1287993655000));
+    const TArray<TSharedPtr<FJsonValue>> J = UCSim::QuantumJson(P.Quantums);
+    TestEqual(TEXT("the snapshot's quantum array"), J.Num(), 1);
+    if (J.Num() == 1) TestEqual(TEXT("JSON arrival_tick"), J[0]->AsObject()->GetStringField(TEXT("arrival_tick")), FString(TEXT("1548")));
+    TestEqual(TEXT("step to 1548"), S->Step(1548 - 391), uint32(UC_OK));
+    Q = Quantum();
+    int32 Arrived = 0;
+    for (const UcEvent& E : P.Events) Arrived += E.code == UC_QT_ARRIVED;
+    TestEqual(TEXT("one QT_ARRIVED at 1,548"), Arrived, 1);
+    TestEqual(TEXT("Cooldown"), Q.state, 4u);
+    TestEqual(TEXT("cooldown end"), Q.cooldown_end, uint64(1548 + 864));
+    const UcEntityView* Ship = P.Find(1);
+    TestTrue(TEXT("in the planet's frame"), Ship && Ship->frame == 3);
+    AddInfo(FString::Printf(TEXT("UCSIM_QUANTUM arrival tick=%llu frame=%u membership=%llu"), (unsigned long long)P.Header.tick, Ship ? Ship->frame : 0u,
+                            (unsigned long long)(Ship ? Ship->membership_epoch : 0)));
     return true;
 }
 

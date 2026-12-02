@@ -210,6 +210,10 @@ mod tests {
             }
             report.push(line);
         }
+        // Every WP-F6 case is in the corpus.
+        for name in NEW_IN_F6 {
+            assert!(cases().iter().any(|c| c.name == name), "{name} is in the corpus");
+        }
         // Every frozen case is still in the corpus (PR 1's too).
         for name in f6_ref.keys() {
             assert!(cases().iter().any(|c| &c.name == name), "{name} left the corpus");

@@ -984,6 +984,9 @@ mod panic_tests;
 #[cfg(test)]
 mod schedule_tests;
 
+#[cfg(test)]
+mod quantum_tests;
+
 /// PR 2 review r2: one configured identity installs one set of content frames, whichever call creates the session.
 #[cfg(test)]
 mod identity_tests {
