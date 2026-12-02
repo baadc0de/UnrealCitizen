@@ -427,7 +427,8 @@ fn the_route_length_bound() {
     assert!(!within_route_bound(&axial, (1 << 73) + 16_384), "2⁷³ + 16,384 is outside the bound");
     assert_eq!(((1i128 << 73) as f64), ((1i128 << 73) + 16_384) as f64, "binary64 cannot tell them apart");
     assert!(within_route_bound(&axial, (1 << 73) + 11_189) && !within_route_bound(&axial, (1 << 73) + 11_191));
-    // Review r2's short diagonal: M = 0, R = 3,600, S = (1,801, 3,119, 0): A = (1,800, 3,118, 0), L = 1.
+    // Review r2's short diagonal: M = 0, R = 3,600, S = (1,801, 3,119, 0): A = (1,800, 3,118, 0), L = 1. Engage on it
+    // (refused 13) and on a diagonal just above 2²⁰ (departs): `quantum_bounds.rs`, the_short_and_long_diagonals_at_engage.
     let a = geo::arrival_point([0; 3], [1_801, 3_119, 0], 1);
     assert_eq!(a, [1_800, 3_118, 0]);
     assert_eq!(geo::route_length(&[a[0] - 1_801, a[1] - 3_119, 0]), 1);

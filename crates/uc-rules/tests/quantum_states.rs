@@ -196,6 +196,52 @@ fn calibration_bands() {
     set_turn(&mut q, 120.0);
     assert!(q.step(&[]).is_empty(), "already 0: no event");
     assert_eq!(q.q(1).calibration, 0);
+    // At 120° from positive progress (code review r5, finding 3): progress rebuilt at 0°, then one step at 120° is one
+    // QT_CALIBRATION_LOST and zero progress (an obtuse angle never keeps or decrements it).
+    set_turn(&mut q, 0.0);
+    q.run(5);
+    let progress = q.q(1).calibration;
+    assert!(progress > 0 && progress < q.q(1).sample.requirement, "positive progress before the 120° step: {progress}");
+    set_turn(&mut q, 120.0);
+    let events = q.step(&[]);
+    assert_eq!(events.iter().map(|e| e.code).collect::<Vec<_>>(), [QC::CalibrationLost], "one event at 120°");
+    assert_eq!(q.q(1).calibration, 0, "reset at 120°");
+    assert!(q.q(1).sample.cos_ppm < -400_000, "the sample is the obtuse angle: {}", q.q(1).sample.cos_ppm);
+    assert!(q.step(&[]).is_empty() && q.q(1).calibration == 0, "no second event while it stays there");
+}
+
+/// §5.2, §12 "Calibration" (code review r5, finding 3): `QT_CALIBRATED` again after a rise of the requirement is made
+/// up. The 1,000 km twin, aligned with the station's marker 200 km out along +X, calibrates to its finite-range
+/// requirement (one `QT_CALIBRATED`); moved to 600 km along the same line (by a restore at the same tick, still
+/// aligned) its requirement rises above its progress; it keeps progressing and emits exactly one new `QT_CALIBRATED`
+/// on the tick it makes up the deficit, then none while it holds the requirement.
+#[test]
+fn calibrated_again_after_the_requirement_rises() {
+    let mut q: Q = Q::route();
+    let at = |km: i64| [STATION_X_MM + km * KM_MM, 0, 0];
+    spawn(&mut q, 1, RANGE_1000_KM, STAR, at(200), FACING_MINUS_X);
+    q.step(&[q.order(1, Action::Spool, 0), q.order(1, Action::Target, D_STATION)]);
+    q.until(QC::Calibrated, 800);
+    let near = q.q(1).sample.requirement;
+    assert_eq!(q.q(1).calibration, near, "calibrated to the 200 km requirement");
+    q.run(3);
+    let calibrated = |q: &Q| q.events.iter().filter(|(_, e)| e.code == QC::Calibrated).count();
+    assert_eq!(calibrated(&q), 1);
+    assert_eq!(q.q(1).calibration, near, "held at the requirement, no further event");
+    // Farther along the same line: the requirement rises.
+    q.edit(|d| d.entities.get_mut(&PersistId(1)).unwrap().pos = exact_mm(at(600))).unwrap();
+    let events = q.step(&[]);
+    let far = q.q(1).sample.requirement;
+    assert!(far > near && q.q(1).calibration < far, "the requirement rose: {near} → {far}");
+    assert!(q.q(1).sample.cos_ppm == 1_000_000 && events.is_empty(), "still aligned, progressing: {events:?}");
+    let deficit = far - near;
+    let tick = q.until(QC::Calibrated, 800);
+    assert_eq!(q.q(1).calibration, far);
+    assert_eq!(calibrated(&q), 2, "exactly one new QT_CALIBRATED");
+    q.run(5);
+    assert_eq!(calibrated(&q), 2, "none while it holds the requirement");
+    assert!(q.events.iter().all(|(_, e)| e.code != QC::CalibrationLost), "a rise is no loss");
+    println!("requirement 200 km {near} → 600 km {far} (deficit {deficit}); calibrated again at tick {tick}");
 }
 
 // ---- §4.4: every refusal ----

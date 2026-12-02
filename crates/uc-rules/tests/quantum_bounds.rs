@@ -13,7 +13,7 @@ mod route;
 
 use route::*;
 use uc_protocol::{PersistId, Tick};
-use uc_rules::quantum::{Action, Code as QC, Phase, Refusal, geometry as geo, plan::{Law, Plan}};
+use uc_rules::quantum::{self, Action, Code as QC, Phase, Refusal, geometry as geo, plan::{Law, Plan}};
 use uc_rules::World;
 
 fn spawn(q: &mut Q, id: u64, content: u32, frame: u32, pos_mm: [i64; 3], orientation: [i32; 4]) {
@@ -160,6 +160,75 @@ fn beyond_both_limits_the_range_refuses_first() {
         prepare(&mut q, 1, D_STATION, 800);
         refused(&mut q, 1, Action::Engage, refusal);
     }
+}
+
+// ---- §6.1, §9: the shortest route at Engage ----
+
+/// A rotation of `deg` about +Z (body +X turned toward the frame's (cos, sin, 0)).
+fn yaw(deg: f64) -> [i32; 4] {
+    let h = deg.to_radians() / 2.0;
+    uc_rules::flight::Quat::normalise([0.0, 0.0, h.sin(), h.cos()]).unwrap().0
+}
+
+/// §12 "The route geometry" (review r2, finding 4; code review r5, finding 2): review r2's short diagonal and a diagonal
+/// just above 2²⁰ s-units, each flown through Engage. The route fixture's station destination with a 1 µm arrival
+/// radius and no obstruction sphere, so `M` = 0 in the station frame and `R` = 3,600 s-units. A zero-delay Golem is
+/// Spooled and calibrated 1 km out, then placed at the exact s-unit start by a restore (§12 "Placement") facing the
+/// marker. `S` = (1,801, 3,119, 0) gives `A` = (1,800, 3,118, 0) and `L` = 1: refused 13 (`L < 2²⁰`), state
+/// unchanged. The first `S` on the line `x` = 526,090 whose `L` exceeds 2²⁰ departs (`QT_DEPARTED`), with
+/// `| |Δ| ÷ L − 1 | < 2⁻²⁰`.
+#[test]
+fn the_short_and_long_diagonals_at_engage() {
+    let mut w = world_section();
+    w.destinations[D_STATION as usize].arrival_radius_um = 1;
+    w.destinations[D_STATION as usize].obstruction_radius_um = 0;
+    let content = content_of(route_ships(), w).unwrap();
+    let ready = |s: [i128; 3]| {
+        let mut q: Q = Q::on(content.clone());
+        spawn(&mut q, 1, ZERO_DELAY, STATION, [1_000_000, 0, 0], FACING_MINUS_X);
+        prepare(&mut q, 1, D_STATION, 400);
+        // Toward the marker from S: the direction of −S.
+        let facing = yaw((-s[1] as f64).atan2(-s[0] as f64).to_degrees());
+        q.edit(|d| {
+            let e = d.entities.get_mut(&PersistId(1)).unwrap();
+            (e.pos, e.vel, e.orientation) = (s, [0; 3], uc_rules::flight::Quat(facing));
+        })
+        .unwrap();
+        assert_eq!(q.e(1).pos, s, "the exact s-unit start");
+        q
+    };
+    // Review r2's short diagonal: the rules' A and L, then Engage refused 13.
+    let short = [1_801i128, 3_119, 0];
+    let a = geo::arrival_point([0; 3], short, 1);
+    assert_eq!(a, [1_800, 3_118, 0]);
+    assert_eq!(geo::route_length(&[a[0] - short[0], a[1] - short[1], 0]), 1);
+    let mut q = ready(short);
+    refused(&mut q, 1, Action::Engage, Refusal::RouteBounds);
+    // The control: the same ship one s-unit inside the radius on the axis is refused 10, not 13.
+    let mut q = ready([3_600, 0, 0]);
+    refused(&mut q, 1, Action::Engage, Refusal::AtDestination);
+    // A diagonal just above 2²⁰: the first y on x = 526,090 (about 60° from +X) whose L exceeds 2²⁰.
+    let long = (911_200i128..911_240)
+        .map(|y| [526_090i128, y, 0])
+        .find(|s| {
+            let a = geo::arrival_point([0; 3], *s, 1);
+            geo::route_length(&[a[0] - s[0], a[1] - s[1], a[2] - s[2]]) > quantum::LENGTH_MIN
+        })
+        .expect("a start just above 2²⁰");
+    let a = geo::arrival_point([0; 3], long, 1);
+    let delta = [a[0] - long[0], a[1] - long[1], a[2] - long[2]];
+    let l = geo::route_length(&delta);
+    assert!(l > 1 << 20 && l <= (1 << 20) + 4, "L = {l} just above 2²⁰");
+    let mut q = ready(long);
+    let events = q.step(&[q.order(1, Action::Engage, 0)]);
+    assert!(applied(&q.outcomes[0]), "{:?}", q.outcomes[0]);
+    assert!(events.iter().any(|e| e.code == QC::Departed), "{events:?}");
+    let leg = q.q(1).leg.expect("in Transit");
+    assert_eq!((leg.start, leg.delta, leg.length), (long, delta, l));
+    let norm = (delta.iter().map(|c| (*c as f64).powi(2)).sum::<f64>()).sqrt();
+    let err = (norm / l as f64 - 1.0).abs();
+    assert!(err < 2f64.powi(-20), "relative length error {err:e}");
+    println!("short diagonal: L = 1, refused 13; long diagonal S = {long:?}: L = {l}, |Δ| = {norm:.3}, error {err:.3e}");
 }
 
 // ---- §9: k₀ near u64::MAX ----
