@@ -20,6 +20,8 @@ mod datacore;
 pub use datacore::SchemaField;
 pub mod flight_data;
 pub mod flight_inventory;
+pub mod quantum_data;
+pub mod quantum_inventory;
 mod engine_textures;
 mod lights;
 mod items;

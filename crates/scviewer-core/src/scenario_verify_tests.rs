@@ -20,6 +20,16 @@ fn hangar() -> Pack {
 fn section(id: &str, body: Body) -> Section {
     Section::new(id, body)
 }
+/// A ship's pack as the writer publishes it (WP-F6 §3.2): its vehicle, flight and quantum sections under one id.
+fn ship() -> Bundle {
+    Bundle {
+        sections: vec![
+            section("ship", Body::Vehicle(fixture("vehicle.json"))),
+            section("ship", Body::Flight(fixture("flight.json"))),
+            section("ship", Body::Quantum(fixture("quantum.json"))),
+        ],
+    }
+}
 /// Write a pack under `Content/` and return its digest.
 fn write(content: &Path, rel: &str, b: &Bundle) -> String {
     let path = content.join(rel);
@@ -61,12 +71,7 @@ fn case(tag: &str) -> Case {
     let world = Bundle::single("route", Body::World(fixture("world.json")));
     let station = Bundle::single("env/station.socpak", Body::Environment(fixture("platform.json")));
     let hangar = Bundle::single("env/hangar.socpak", Body::Environment(hangar()));
-    let ship = Bundle {
-        sections: vec![
-            section("ship", Body::Vehicle(fixture("vehicle.json"))),
-            section("ship", Body::Flight(fixture("flight.json"))),
-        ],
-    };
+    let ship = ship();
     let dw = write(&content, "SCPacks/a/world.ucpack", &world);
     let ds = write(&content, "SCPacks/a/env-0.ucpack", &station);
     let dh = write(&content, "SCPacks/a/env-1.ucpack", &hangar);
@@ -120,12 +125,7 @@ fn the_world_section_is_the_routes_by_name() {
     let dw = write(&c.content(), "SCPacks/a/world.ucpack", &world);
     let station = Bundle::single("env/station.socpak", Body::Environment(fixture("platform.json")));
     let hangar = Bundle::single("env/hangar.socpak", Body::Environment(hangar()));
-    let ship = Bundle {
-        sections: vec![
-            section("ship", Body::Vehicle(fixture("vehicle.json"))),
-            section("ship", Body::Flight(fixture("flight.json"))),
-        ],
-    };
+    let ship = ship();
     let db = write(&c.content(), "SCPacks/a/bundle.ucpack", &Bundle::merge([world, station, hangar, ship]).unwrap());
     c.record["world"]["pack_digest"] = dw.clone().into();
     c.record["bundle"]["digest"] = db.into();
@@ -170,16 +170,34 @@ fn packs_must_exist_decode_and_match_their_digests() {
 fn each_input_has_exactly_its_sections() {
     // The ship pack with an extra section, its digest recorded consistently, so only the content check can refuse it.
     let mut c = case("extra");
-    let ship = Bundle {
-        sections: vec![
-            section("ship", Body::Vehicle(fixture("vehicle.json"))),
-            section("ship", Body::Flight(fixture("flight.json"))),
-            section("other", Body::Flight(fixture("flight.json"))),
-        ],
-    };
-    let d = write(&c.content(), "SCPacks/a/vehicle-0.ucpack", &ship);
+    let mut extra = ship();
+    extra.sections.push(section("other", Body::Flight(fixture("flight.json"))));
+    let d = write(&c.content(), "SCPacks/a/vehicle-0.ucpack", &extra);
     c.record["vehicles"][0]["pack_digest"] = d.into();
-    refused(&c, "a", "expected exactly the vehicle and flight sections");
+    refused(&c, "a", "expected exactly the vehicle, flight and quantum sections");
+    // WP-F6 §3.2 (review r5, finding 3): a vehicle pack without its quantum section (the pre-WP-F6 two-section pack),
+    // with its quantum section under another id, and with two quantum sections are each refused, the message naming
+    // the pack and the sections found.
+    let mut without = ship();
+    without.sections.pop();
+    let mut elsewhere = ship();
+    elsewhere.sections[2].id = "other".into();
+    let mut twice = ship();
+    twice.sections.push(section("other", Body::Quantum(fixture("quantum.json"))));
+    for (tag, pack, found) in [
+        ("no-quantum", without, r#"found ["vehicle ship", "flight ship"]"#),
+        ("other-quantum", elsewhere, r#"found ["vehicle ship", "flight ship", "quantum other"]"#),
+        ("two-quantum", twice, r#"found ["vehicle ship", "flight ship", "quantum other", "quantum ship"]"#),
+    ] {
+        let mut c = case(tag);
+        let d = write(&c.content(), "SCPacks/a/vehicle-0.ucpack", &pack);
+        c.record["vehicles"][0]["pack_digest"] = d.into();
+        let f = c.verify("a");
+        let line = f.iter().find(|l| l.starts_with("vehicles[0] (SCPacks/a/vehicle-0.ucpack): expected exactly the vehicle, flight and quantum sections \"ship\""));
+        let line = line.unwrap_or_else(|| panic!("{tag}: {f:#?}"));
+        assert!(line.contains(found), "{tag}: {line}");
+        println!("{tag}: {line}");
+    }
     // An environment pack named by the definition's spelling instead of the route's.
     let mut c = case("misnamed");
     let station = Bundle::single("Env/Station.socpak", Body::Environment(fixture("platform.json")));
@@ -257,12 +275,7 @@ fn terrain_case(tag: &str, terrain_section: bool, mesh: bool) -> Case {
     let dw = write(&c.content(), "SCPacks/a/world.ucpack", &world);
     let station = Bundle::single("env/station.socpak", Body::Environment(fixture("platform.json")));
     let hangar = Bundle::single("env/hangar.socpak", Body::Environment(hangar()));
-    let ship = Bundle {
-        sections: vec![
-            section("ship", Body::Vehicle(fixture("vehicle.json"))),
-            section("ship", Body::Flight(fixture("flight.json"))),
-        ],
-    };
+    let ship = ship();
     let db = write(&c.content(), "SCPacks/a/bundle.ucpack", &Bundle::merge([world, station, hangar, ship]).unwrap());
     c.record["world"]["pack_digest"] = dw.clone().into();
     c.record["bundle"]["digest"] = db.into();

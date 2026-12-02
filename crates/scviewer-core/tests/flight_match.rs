@@ -17,7 +17,7 @@ use uc_pack::{Body, Bundle, Pack};
 const HULLS: [&str; 3] = ["CRUS_Starlifter_C2", "DRAK_Golem", "AEGS_Gladius"];
 
 /// The ship's encoded simulation pack: an empty vehicle frame and the real flight section.
-fn pack(f: &uc_pack::flight::Flight) -> Vec<u8> {
+fn pack(f: &uc_pack::flight::Flight, q: &uc_pack::Quantum) -> Vec<u8> {
     let empty = Pack {
         frame: "ship".into(),
         objects: vec![],
@@ -28,6 +28,7 @@ fn pack(f: &uc_pack::flight::Flight) -> Vec<u8> {
     Bundle::merge([
         Bundle::single("ship", Body::Vehicle(empty)),
         Bundle::single("ship", Body::Flight(f.clone())),
+        Bundle::single("ship", Body::Quantum(q.clone())),
     ])
     .and_then(|b| b.encode())
     .unwrap()
@@ -41,7 +42,7 @@ fn reference_model_matches_the_records() {
     let mut failed = Vec::new();
     for hull in HULLS {
         let f = flight(&session, hull).unwrap();
-        let bytes = pack(&f);
+        let bytes = pack(&f, &scviewer_core::quantum_data::quantum(&session, hull).unwrap());
         let rows = data_match::run(&f, &mut || {
             let mut d = flight_session::Driver::new(Some(&bytes), [0; 4]);
             Box::new(move |dm: data_match::Demand| {
