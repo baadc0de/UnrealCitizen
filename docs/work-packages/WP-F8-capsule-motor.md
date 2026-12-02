@@ -54,7 +54,8 @@ or in a transition), and every Part B code, mode, field and capability bit is re
 
 **Dependencies.**
 - **F1** (merged).
-- **F6's numbering** (WP-F6 at `39f0762`, §8, §13; round 5 confirmed F8's numbering against it). F6 lands first and
+- **F6's numbering** (WP-F6 at `f4d560c`, §8, §13; rounds 5 and 6 confirmed F8's numbering against it), and F6's
+  stage exclusions (§7.3: Transit, settled), which F8 keeps (§4.1). F6 lands first and
   takes pack section kind 6, world schema 3, command 21, event codes 64–71, ABI v3.3 (`UC_CAP_QUANTUM` = 32,768,
   `UcBuffers` and `UcPublication` 136 bytes), registry encoding 4, checkpoint v6, `RULES_VERSION` 4 and
   `UC_EVENTS_PER_TICK_MAX` = 196,992. F8 takes the next free numbers: kinds **7** (`actor`) and **8** (`interior`),
@@ -189,7 +190,7 @@ behind a `u8` presence tag (0 absent, 1 present) whose value the state fixes; re
 | `jump_seq` | `u32` | the last consumed jump sequence |
 | `discontinuity` | `u64` | incremented by `Place`; checked: at `u64::MAX` a `Place` is `DENIED` |
 | `transition_seq` | `u64` | 0 in PR 2 (Part B's transitions increment it) |
-| support | tag, then `section_kind u32` (1 vehicle, 2 environment), `owner u64` (the ship's persistent id for a vehicle section, the content frame's id for an environment section), `generation u32` (the ship's; 0 for an environment), `object u32`, `triangle u32`, `support_vel [i64; 3]` (v-units, the walker's frame) | present exactly when `grounded = 1`. `(section_kind, owner, generation, object, triangle)` names the triangle uniquely (finding r5-2's sweep: no identity is left to an ordinal among members); carriage triangles are objects of their vehicle section |
+| support | tag, then `section_kind u32` (1 vehicle, 2 environment), `owner u64` (the ship's persistent id for a vehicle section, the content frame's id for an environment section), `generation u32` (the ship's; 0 for an environment), `object u32`, `endpoint u32` (0 the object's rest triangles, 1 its open triangles), `triangle u32`, `support_vel [i64; 3]` (v-units, the walker's frame) | present exactly when `grounded = 1`. `(section_kind, owner, generation, object, endpoint, triangle)` names the triangle uniquely (finding r5-2's sweep; finding r6-2: closed triangle 7 and open triangle 7 of one aperture object are different supports); carriage triangles are objects of their vehicle section. `endpoint` is 1 only for an aperture-bound object that has open triangles; an object without them uses its rest triangles in both states (the rest-geometry fallback, `contact.rs:245`), so its `endpoint` is 0 |
 | input | tag, then the latched `UC_WALK` fields (§7.2: move, facing, gait, jump sequence, crouch, `hold_ticks`), its `frame u32`, `membership u64`, `pose_epoch u64`, `latched_at u64` | present while latched; **cleared** at the start of stage 1 of the first tick `k` with `k − latched_at ≥ hold_ticks` (§6.4) and on a pose-epoch change |
 | ladder, remount, transition, seat | one `u8` tag each | **0 in PR 2**; Part B defines their contents (§15.2) |
 
@@ -228,19 +229,28 @@ lane recovery of the receipt and restore after it.
   total and an entry equal to its initial row.
 - **Reserved capacity** (finding r3-14). `Create` of a ship is `DENIED` when the live ships' apertures would exceed
   **65,536** or their lifts **4,096** in total; every autonomous change then has its row. Checkpoint and publication
-  maxima follow from the reserve.
+  maxima follow from the reserve. **Restore recomputes both totals from the restored live ships' vehicle sections**
+  (finding r6-8), not from the sparse lists, and refuses a checkpoint above either: 65 ships of 1,024 apertures with
+  every row initial is refused.
 - **Golden encoding** (written from this specification): a grounded walker with an input latch and a support on a
-  carriage triangle, a crouched airborne one, both at the last usable value of `discontinuity`; a ship with a deferred
+  carriage triangle, one supported on an aperture's open endpoint, a crouched airborne one, all at the last usable value
+  of `discontinuity`; a ship with a deferred
   door, a sensor window, a lift-bound gate's lift target and a lift in Closing. **A golden pair** differing only in the
   opened aperture (two ships at the same tick, one with only aperture 3 opened, one with only aperture 7) encodes to
   different bytes; each restores, and a contact query through each doorway finds the restored aperture open and the
   other closed. `UC_CHECKPOINT_MAX_BYTES` is re-derived and published.
 - **Restore** (offline only: `uc_restore` refuses a bound session, `ucsim/src/lib.rs:709`) validates every field and
-  tag: mode 0; stance, facing and the ranges of §7.2; `grounded = 1` exactly with a support; a support naming a live
-  owner with that generation, an existing, non-degenerate, walkable triangle (an aperture-tagged one in its aperture's
-  restored collision; a carriage triangle of an existing lift) and `support_vel` within ±2⁴⁰; an input with
-  `latched_at ≤ K` and `K − latched_at < hold_ticks`; `pose_epoch ≥ 1`; `transition_seq = 0` and every Part B tag 0;
-  and §6.2's and §6.3's per-row rules. Malformed-checkpoint tests change each field and tag by one unit.
+  tag. **The PR 2 walker invariants** (finding r6-8): mode 0; `pose_epoch = 1`; `transition_seq = 0` and every Part B
+  tag 0; `angular = 0`; `orientation` equal to F8-3's quaternion of `facing`; velocity within ±2⁴⁰ per axis; the
+  position admitted; `content` an existing actor ordinal; stance, facing and the ranges of §7.2. `grounded = 1` exactly
+  with a support; a support naming a live owner with that generation and an existing, non-degenerate, walkable triangle
+  **of its named endpoint**, whether or not that endpoint is in force at `K` (finding r6-2: a walker supported on an
+  open ramp at stage 5 whose sensor window closes it at stage 6 is checkpointed legally; the next tick's revalidation,
+  §4.3, drops the support); `endpoint = 1` only on an aperture-bound object with open triangles; a carriage triangle of
+  an existing lift; `support_vel` within ±2⁴⁰. An input with `latched_at ≤ K` and `K − latched_at < hold_ticks`. The
+  global reserves (above) and §6.2's and §6.3's per-row rules. Malformed-checkpoint tests change each field and tag by
+  one unit; the reserve tests restore exactly 65,536 apertures and 4,096 lifts with all rows initial (accepted) and one
+  ship more (refused).
 
 ## 3. Data (PR 1): the `actor` and `interior` sections
 
@@ -330,7 +340,9 @@ integer keeps its record path (as F3's `Interpreted` values do).
     (≤ 60/s); angles in `[0, 90°]`; `groundSlopeSpeedScale` 0 (§4.2);
   - stance radius in `[10,000, 500,000]` µm (at least 10 mm, so the touching class of §4.5 has a positive distance),
     half-segment in `(0, 500,000]` µm, `hc > r + h`, leg gap `≤ 2,000,000` µm, `capsuleAxis` exactly
-    (0, 0, 10⁶) ppm for Stand, Crouch and Ladder; `jumpHeight ≤ 2,000,000` µm; spread sizes in `(0, 2,000,000]` µm;
+    (0, 0, 10⁶) ppm for Stand, Crouch and Ladder; `jumpHeight ≤ 2,000,000` µm; spread sizes in `[20,000, 2,000,000]`
+    µm (finding r6-10: the probe radius `r_g = min(spread) ÷ 2` is then at least 10 mm, like the capsule's, so the
+    probe's touching class has a positive distance and a defined direction);
   - grid gravity ≤ 2³⁰ µm/s² per component (F5's bound);
   - per vehicle: ≤ 1,024 apertures (the C2 has 46), `open_ticks`, `close_ticks` ≤ 2¹⁶ (the writer refuses a
     `DoorAnimationSpeed` or clip frame rate ≤ 0); ≤ 64 lifts, each 2 to 64 stops strictly monotone along exactly one
@@ -352,9 +364,26 @@ integer keeps its record path (as F3's `Interpreted` values do).
 
 ### 3.5 Writer, prep and archive test
 
-- `scviewer sim-pack <vehicle>` writes `vehicle`, `flight`, `quantum` (F6) and `interior`; `scviewer actor-pack
-  <class> <out>` (new) writes `actor`. Prep adds the actor pack to every scenario and to the bundle's inputs after the
-  vehicle packs; `scenario-verify` checks each vehicle pack's sections and exactly one `actor` section per bundle.
+- `scviewer sim-pack <vehicle>` writes `vehicle`, `flight`, `quantum` (F6) and `interior`; the environment pack writer
+  writes `environment` and `interior` under the environment's id; `scviewer actor-pack <class> <out>` (new) writes
+  `actor`.
+- **The production path for a scenario without a world** (finding r6-1). `c2_hangar` has no world section, and three
+  of today's contracts refuse what F8 needs. PR 1 amends all three (WP-F10's contract, §14):
+  1. **Prep** (`SCPrepareCommandlet`, `:1154`) merges `bundle.ucpack` for **every** scenario — the world when there is
+     one, then each environment, each vehicle and the actor pack — not only for a scenario with a world;
+  2. **`scenario-verify`** (`scenario_verify.rs:228`, `:309`) requires a bundle in every record and a world only when
+     the definition has one (the rule "a bundle exactly when a world" goes); an environment input is exactly its
+     `environment` section **and its `interior` section** under the same id (not "one section"); a vehicle input is
+     exactly `vehicle`, `flight`, `quantum` and `interior`; the bundle has exactly one `actor` section, from the actor
+     input;
+  3. **Session admission** (`uc_rules::content`, `content.rs:371`) accepts an `interior` section whose id names a
+     vehicle section **or** an environment section (today every section of a ship-required kind must name a vehicle),
+     requires one for each, and refuses a bundle in which a vehicle and an environment share an id.
+  **Acceptance through that path**: normal prep (`UnrealCitizenEditor -run=SCPrepare -Scenario=c2_hangar`, likewise
+  `golem_showcase` and `phase1_route`), the deep check (`-run=SCPrepare -Check`) and `scenario-verify` on the recorded
+  bundle, and an offline session opened on **that exact artifact** (the record's bundle path and digest). PR 2's
+  real-pack tests (reachability, the ground contact, the Golem walk-out) load the bundle through the record, never one
+  assembled by a test.
 - `crates/scviewer-core/src/actor_data.rs`, `interior_data.rs` extract; `crates/uc-pack/src/actor.rs`, `interior.rs`
   hold the codecs with `Section::validate` (the same checks at encode and in-memory admission).
 - **Archive test** (`cargo test -p scviewer-core --test actor_interior -- --ignored`, at prep): every §3.1 value for
@@ -376,16 +405,29 @@ integer keeps its record path (as F3's `Interpreted` values do).
 WP-F4 §1's order (as WP-F6 §7.3 extends it), with walkers last:
 1. **Commands** (stage 1): `UC_WALK` latches input and executes its action; `UC_DOOR_ORDER` and `UC_LIFT_CALL` apply,
    with the apertures' effective targets re-evaluated at once (§6.2).
-2. **Environment** (stage 2): F5's sample for every entity from the stage-1 snapshot, walkers included (§5.1).
-3. **Ships and bodies** (stages 3–5, F6's stage 3q included), in persistent-id order, as today.
+2. **Environment** (stage 2): F5's sample from the stage-1 snapshot for every entity F5 and F6 sample — walkers
+   included (§5.1), ships in Transit and ships settled by a stage-1 abort excluded (WP-F6 §7.3).
+3. **Ships and bodies** (stages 3–5, F6's stage 3q included), in persistent-id order, as today, with F6's columns.
 4. **Lifts** run their phase machine (§6.3); the aperture targets they set apply at once, before their departure checks
    read them (§6.2).
 5. **Walkers** (stages 3–5), in persistent-id order: each reads ships' end-of-tick poses, carriage offsets and
    aperture collisions for tick `k`, and only its own walker state. Walkers do not collide with each other (§18), so
    their order does not change outcomes.
-6. **Crossings** (stage 6): F5's body crossings for every entity (walkers through §5.2's walker relocation), then the
-   walker membership crossings of §5.2, then the sensors and deferred closes (§6.2), whose collision changes are read
-   from the next tick.
+6. **Crossings** (stage 6): F5's and F6's stage-6 steps as those packages define them — F5's body crossings for the
+   entities F5 crosses (walkers through §5.2's walker relocation), F6's arrival or drop-out on a leg's last tick,
+   nothing for a ship in Transit otherwise, nothing for a settled ship or an entity whose walk was `OutOfRange` (WP-F5
+   §2.5) — then the walker membership crossings of §5.2, then the sensors and deferred closes (§6.2), whose collision
+   changes are read from the next tick.
+
+**Other packages' exclusions are kept** (finding r6-9). A walker whose own stage-2 walk is `OutOfRange` samples the
+vacuum (the airborne law with `g = 0`) and skips **all** of its stage 6, F8's membership crossing included. F8's
+walker crossings run after every F5 and F6 stage-6 step, so on a carrier's arrival tick a walker's tests see the frame
+tree after the arrival: a walker aboard the arriving ship keeps its frame and membership (the ship's children ride
+along, WP-F6 §7.3), its exit test reads only that ship's own grid, and an entry test reads the arrived ship's new link.
+F8's **interior steps** — lifts (stage 4), sensors and deferral checks (stage 6) — are not among the ship stages F6
+skips (its sample, model step, integration, contact and crossings): they run for every live ship, in Transit and
+settled ones too (Declared), so door and lift timing aboard never pauses and every restore invariant holds on every
+path.
 
 ### 4.2 Input to desired velocity
 
@@ -404,7 +446,10 @@ the stance stays.
 - **Facing vectors** `F = (cos ψ, sin ψ, 0)`, `R = (−sin ψ, cos ψ, 0)` in ppm (F8-3). In the pack basis +X is forward,
   +Y right: a positive yaw turns right.
 - **Desired velocity** (frame axes, v-units) `v_des = ⌊s · c ÷ 10⁶⌋ · (f F + r R) ÷ 10¹²` per axis, truncated (F8-4),
-  `s` the gait speed in v-units (≤ 6 · 10⁹), `c ≤ 10⁶`: `|v_des| ≤ s ≤ 6 · 10⁹ < 2³³`. `groundSlopeSpeedScale` is 0 in
+  `s` the gait speed in v-units (≤ 6 · 10⁹), `c ≤ 10⁶`. The rounded facing vectors are not exactly unit (at 45° both
+  components of `F` are 707,107 ppm), so the bound is registered as it is (finding r6-14): each entry of `[F R]` is
+  within 0.5 ppm of the exact rotation, so `|v_des| ≤ s · (1 + 10⁻⁶) ≤ 6,000,006,000 < 2³³` (full forward input at
+  45° and 6 · 10⁹ gives about 6,000,001,857). No later bound uses `s` itself. `groundSlopeSpeedScale` is 0 in
   the data and is applied as "no slope scaling" (a nonzero value is refused at admission until a later package reads
   it).
 
@@ -416,8 +461,11 @@ v-units per axis (about 18.3 km/s; §9.2).
 
 0. **Choose the law: support revalidation.** The **grounded law** runs when `g₀ = 1`, `g_z < 0` and the stored support
    is **valid** at tick `k`: its owner is live with the stored generation and is a member of the walker's contact set
-   at `k` (§4.4); its triangle is still eligible (an aperture-tagged triangle is in its aperture's collision at `k`, a
-   carriage triangle's lift exists). Then `v_sup` is the support's **point velocity at tick `k`** at the feet `f₀`
+   at `k` (§4.4); its triangle is still eligible — for an aperture-bound object with open triangles, **the stored
+   endpoint is the one the aperture's collision selects at `k`** (an endpoint change invalidates the support, so a
+   walker on a horizontal ramp that opens into a vertical endpoint cannot jump from it; finding r6-2); an object without
+   open triangles keeps its rest triangles in both states, so its support survives the aperture's change; a carriage
+   triangle's lift exists. Then `v_sup` is the support's **point velocity at tick `k`** at the feet `f₀`
    (§4.6's support velocity: the support's local velocity this tick — for a carriage, its displacement this tick —
    carried through the member's links at `k`). Otherwise the **airborne law** runs, and the support is cleared,
    `grounded ← 0`: the walker was airborne, its support is gone (a door opened under it, its ship was destroyed or
@@ -425,9 +473,10 @@ v-units per axis (about 18.3 km/s; §9.2).
 1. **Grounded law.** `u = vel − v_old` (the velocity relative to the support it was stored against).
    - Horizontal: `u_xy ← u_xy + ⌊(v_des − u_xy) · k_i ÷ (6 · 10⁷)⌉` per axis (F8-5), `k_i = inertiaAccel` when
      `|v_des|² ≥ |u_xy|²` (squares in `i128`), else `inertia`. At 50/s a tick closes 5/6 of the gap; a gap of one
-     v-unit rounds to one for any `k_i ≥ 30/s`, so the target is reached exactly; a smaller admitted rate stops short
-     by at most `6 · 10⁷ ÷ (2 k_i)` v-units. **The law is Declared** (CryEngine's reading of the two fields); the rates
-     are Sourced.
+     v-unit rounds to one for any `k_i ≥ 30/s`, so the target is reached exactly; a rate `0 < k_i < 30/s` stops where
+     the step rounds to zero, short by less than `3 · 10⁷ ÷ k_i` v-units; **`k_i = 0`** (admitted) changes nothing: the
+     walker keeps its velocity relative to the support (finding r6-14; Declared — the data has 50/s). **The law is
+     Declared** (CryEngine's reading of the two fields); the rates are Sourced.
    - Vertical: `u_z ← 0`.
    - **Jump.** If the input is live and its jump sequence differs from `jump_seq`, the sequence is **consumed**
      (`jump_seq` ← it) in every case; the jump happens when also `useJump` is set and the stance is Stand or Crouch:
@@ -439,8 +488,9 @@ v-units per axis (about 18.3 km/s; §9.2).
    ignored. No input acts (`airControl` 0), no drag (`airResistance` 0). A grounded walker whose gravity stops pulling
    toward −Z (`g_z ≥ 0`) keeps the velocity it had, its support's included, plus `g`, and its live input stops acting.
 3. **Move**: `d = vel` s-units, through collide and slide (§4.5).
-4. **Ground** (§4.6), when `g_z < 0` and either the grounded law ran and `jumped = 0`, or the airborne law ran and
-   `vel_z ≤ 0`. Otherwise `grounded ← 0`, support cleared. A recorded support stores `support_vel` = its point velocity
+4. **Ground** (§4.6), when `g_z < 0` and either the grounded law ran and `jumped = 0`, or the airborne law ran
+   (whatever the sign of `vel_z`: a walker rising in its frame can be descending relative to a rising support, finding
+   r6-4; §4.6's crossing test decides). Otherwise `grounded ← 0`, support cleared. A recorded support stores `support_vel` = its point velocity
    at tick `k` at the committed feet.
 
 **Witness.** On a flat floor at rest under −9.81 m/s²: `v_j` = 187,925,460 v-units (3,132,091 µm/s). The takeoff tick
@@ -480,7 +530,10 @@ before any squaring, rebasing or narrowing to `i64` or binary64:
   AABB swept over its axis range from the lowest to the highest stop). The ship is rejected when any axis of the exact
   difference between the query's centre and the ship's pivot, both in the frame where the ship is a member (before the
   query is carried into the ship's frame), exceeds `B = ρ_c + e_q`, `e_q` the query's half extent on that axis;
-- **a carriage**: its AABB at the tick's offset against the query's AABB in the carriage's ship frame.
+- **a carriage**: its AABB at the tick's offset against the query's AABB in the carriage's ship frame;
+- **a ship's sensors** (finding r6-6): §3.4 admits a sensor box outside the mesh's reach, so sensor queries use their
+  own **sensor reach** `ρ_s`, the exact ceiling of the largest distance from the pivot to any sensor box corner, in place
+  of `ρ_c`; then each box is tested exactly (§6.2).
 
 The query's AABB is its start's pose ± its shape's extent (the capsule's `hc + h + r`, the probe sphere's `r_g`, the
 carriage box), extended by its displacement or probe span; by admission (§3.4) and §9.2 its half extent is below 2⁵⁴
@@ -493,29 +546,37 @@ lies within 2³¹ mm plus the query's extent of the member's origin, and the reb
 
 **Broad phase** (`uc-rules/src/broad.rs`, shared with F7; whichever lands first owns it). Static bounding-volume
 hierarchies built once at session creation, outcome-neutral (finding r3-5):
-- **per contact section**, one tree over its `Deck` and `Hull` triangles that are neither carriage objects nor
-  aperture-bound, plus every aperture-bound triangle of **both** endpoints (closed and open), each tagged with its
-  aperture and endpoint; a query filters the tagged triangles by the aperture's collision at tick `k` (§6.2);
+- **partition first** (finding r6-6): every `Deck` and `Hull` object is assigned to exactly one tree **by carriage
+  ownership before any aperture endpoint is inserted** — a carriage's objects (gate apertures included) to that
+  carriage's tree, every other object to the section's tree — so a displaced gate exists only on its carriage, never as
+  a ghost at the rest stop;
+- **per contact section**, one tree over its non-carriage objects' triangles, with both endpoints (rest and open) of
+  each aperture-bound object, each tagged with its aperture and endpoint; a query filters the tagged triangles by the
+  aperture's collision at tick `k` (§6.2), selecting the open triangles when open (the rest triangles when the object has
+  none) and the rest triangles when closed;
 - **per carriage**, one tree over its objects (gate apertures' both endpoints tagged likewise) at the rest stop; a query
   is translated by minus the carriage's displacement (exact, one pack axis) and its hits translated back;
 - `Grid` triangles have their own tree;
 - nodes hold integer AABBs; a node with more than 8 triangles splits at the median of its triangles ordered by the
   integer centroid (the vertex sum) along the node's longest axis (ties to the lower axis), then by `(object,
   triangle)`; memory is at most `2n` nodes of 32 bytes plus `n` indices (`n ≤ 2²⁰`, §3.4); depth ≤ 64;
-- a query returns every eligible triangle whose AABB meets the query AABB, in `(object, triangle)` order.
+- a query returns every eligible triangle whose AABB meets the query AABB, in `(object, endpoint, triangle)` order.
 **Tests**: every query of the trees against a brute-force scan; and the **complete contact query** (members, locality,
 trees, filters, carriage transforms) against a brute-force query over every triangle of every member, for walkers on
 the C2's open rear ramp beyond its hull box, beside a door in each state, on and under the carriage at the displaced
-ground stop, and on random and adversarial sections (one huge triangle, degenerate, coincident).
+ground stop, **through the vacated gate position at the rest stop with the carriage displaced** (no ghost gate), and on
+random and adversarial sections (one huge triangle, degenerate, coincident); **sensor occupancy** against brute force
+for a sensor box outside the mesh's contact reach.
 
 **Narrow phase** (`contact::capsule_cast`, new; the probe sphere is the case `h = 0`). A capsule (segment `c ± u h`,
 unit axis `u`, radius `r`) translating by `d` meets a non-degenerate triangle at the earliest `t ∈ [0, 1]` with
 `dist(segment(t), triangle) ≤ r`: the ray `c + t d` against `M = triangle ⊕ segment ⊕ ball(r)`. Let `n̂` be the
-triangle's unit normal and `ε = 10⁻¹²`. `M` is covered by these features, each tested **on both of its sides**, in this
-fixed order:
-1. **Planar features** (finding r3-4). If `|u · n̂| > ε`: the two triangle copies at `± u h`, each offset by `+r n̂` and
-   by `−r n̂` (four planes), valid inside the closed copy (barycentric coordinates ≥ 0, binary64). If `|u · n̂| ≤ ε`
-   (the axis lies in the plane, as for an upright capsule and a vertical wall): `triangle ⊕ segment` is a planar convex
+triangle's unit normal. `M` is covered by these features, each tested **on both of its sides**, in this fixed order:
+1. **Planar features** (finding r3-4). Coplanarity is the **exact sign** of `u · n` (finding r6-7: the integer normal
+   and the ppm axis, an `i128` product), never a tolerance. If `u · n ≠ 0`: the two triangle copies at `± u h`, each
+   offset by `+r n̂` and by `−r n̂` (four planes), valid inside the closed copy (barycentric coordinates ≥ 0, binary64);
+   however small `u · n̂`, the swept triangle has that nonzero thickness and the parallelograms of item 2 cover its
+   sides. If `u · n = 0` (the axis lies in the plane, as for an upright capsule and a vertical wall): `triangle ⊕ segment` is a planar convex
    hexagon `H = conv{vᵢ ± u h}`, tested as the two planes `H ± r n̂`, valid inside `H` (its convex hull computed in the
    plane's 2D coordinates, point-in-convex-polygon in binary64).
 2. The three parallelograms `edge ⊕ [−u h, u h]` (skipped when the edge is parallel to `u`), each offset by `±r` along
@@ -531,22 +592,32 @@ hit-or-miss and `t`.
 **Cylinders and spheres by closest approach** (findings r4-9, r5-4), never by a quadratic's discriminant.
 - **Operands formed exactly.** `w` (the ray origin relative to the axis line or the centre) and `e` (the ray direction),
   each with the axis component removed for a cylinder, are computed **exactly** from the integers — the rebased s-unit
-  start and the integer vertices, `w_⊥ · |a|² = w |a|² − (w · a) a` for an integer axis direction `a`, in 256-bit
-  integers — and converted to binary64 once. No difference of large coordinates is formed in binary64, so a vertex far
+  start and the integer vertices, `w_⊥ · |a|² = w |a|² − (w · a) a` for an integer axis direction `a`, in `I512` (§9.3)
+  — and converted to binary64 once. No difference of large coordinates is formed in binary64, so a vertex far
   along an edge does not cancel into `w` (review r5's diagonal edge lost 4 · 10⁻⁷ mm that way).
 - `t_c = −(w · e) ÷ (e · e)` and `m² = |w + t_c e|²` in binary64.
 - **Outside the uncertain band** (`|m − r| > 10⁻⁶` mm) binary64 decides; a hit's parameter is `t_c − √((r² − m²) ÷
   (e · e))` (`libm::sqrt`); a root outside `[0, 1]` is no hit.
-- **In the band** the decision and the parameter are exact. The squared distance from the ray at `t` to the axis line
-  (or centre) is a quadratic `q(t)` with rational coefficients from the integers, minimal at the exact rational `t*_c`;
-  hit ⇔ `q(t*_c) ≤ r²` (256-bit integers; an exact tangent is a hit). The parameter is the **certified entry**
+- **In the band** the decision and the parameter are exact (§9.3 gives every operand's proved width). The squared
+  distance from the ray at `t` to the axis line (or centre) is a quadratic `q(t)` with rational coefficients from the
+  integers, minimal at the exact rational `t*_c`. Its minimum over the whole line is decided in the skew-line form —
+  `((O − V) · (d × a))² ≤ r² |d × a|²` for an axis through `V` along `a`, `|(C − O) × d|² ≤ r² |d|²` for a centre `C`
+  — so no rational `t` is substituted (an exact tangent is a hit). The parameter is the **certified entry**
   `t = j · 2⁻⁴⁰` (F8-19): the largest grid point below `t*_c` with `q(j · 2⁻⁴⁰) > r²`, found by bisection on `j` with
-  exact evaluations, so the true entry lies in `(t, t + 2⁻⁴⁰]` — for an exact tangent, the grid point just below it. A
-  triangle in the start's contact classes is never swept (below), so `q(0) > r²`; an entry beyond 1 is no hit. The
-  feature's validity is evaluated exactly at `t + 2⁻⁴⁰`.
+  exact evaluations, so the true entry lies in `(t, t + 2⁻⁴⁰]` — for an exact tangent, the grid point just below it; an
+  entry beyond 1 is no hit.
+- **Finite features over their valid interval** (finding r6-7). A cylinder is finite: its axial parameter is linear in
+  `t` and valid on an interval `I`. Its hit is its **entry root** (the earlier root of `q = r²`) **when that root lies
+  in `I`**; a root outside `I` belongs to an end sphere, which is tested as its own feature and is reached no later (at
+  `I`'s end the ray point lies on the end disc's plane, so its distance to the axis line is its distance to the axis
+  endpoint). In particular **`q(0) ≤ r²`** — the start already inside the edge's *infinite* cylinder but beyond its
+  finite piece (inside the finite piece the triangle is in the start's contact classes and not swept) — gives this
+  cylinder no hit, and the end sphere decides. In the band, the root's validity is evaluated exactly at `t + 2⁻⁴⁰`; a
+  boundary case moves the hit to the end sphere at the same certified `t`, never to a miss. A sphere's start is never
+  within `r` of its centre (that would put the triangle in the start's contact classes).
 
 The earliest valid `t` wins; equal `t` within a triangle keep the earlier feature; across triangles and members, the
-earlier `(member, object, triangle)`. The normal is the feature's (the plane's offset direction, or the unit radial
+earlier `(member, object, endpoint, triangle)`. The normal is the feature's (the plane's offset direction, or the unit radial
 direction from the cylinder axis or sphere centre to the hit), in ppm (F8-8). Degenerate triangles (zero integer
 normal) are dropped at load.
 
@@ -588,8 +659,12 @@ the test crate).
   feasible solutions and takes the least value: the exact rational minimum `D_min`, attained at `t_min`. Hit ⇔
   `D_min ≤ r²`; an exact tangent at any rational `t`, dyadic or not, is decided exactly. It shares no code with
   `capsule_cast` (no Minkowski features, no closest approach on lines).
-- **Entry.** `D(t)`, the minimum over the other variables at fixed `t`, is convex in `t`. The entry `t*` is `t_min` when
-  `D_min = r²`, else the least `t ∈ [0, t_min]` with `D(t) ≤ r²`, bracketed by exact bisection to 2⁻⁴⁸.
+- **Entry: the earliest time** (finding r6-7). `D(t)`, the minimum over the other variables at fixed `t`, is convex in
+  `t`, and its minimisers form an interval (a sphere sliding at height `r` over a horizontal face attains `r²` over a
+  whole stretch). The oracle takes **the earliest minimiser** `t_min`: on each face of the enumeration that attains
+  `D_min`, the set of minimising `t` is an interval solved exactly, and the least `t` over those faces is taken. The
+  entry `t*` is `t_min` when `D_min = r²`, else the least `t ∈ [0, t_min]` with `D(t) ≤ r²`, bracketed by exact bisection
+  to 2⁻⁴⁸.
 - **Agreement.** `capsule_cast` agrees on every hit-or-miss decision (no grazing exception); on `t`: in the band,
   `t < t* ≤ t + 2⁻⁴⁰`; outside it, `|t − t*| ≤ 2⁻³⁰ + 10⁻⁶ mm ÷ |d|`; normals outside the band within 10⁻⁶.
 - **Cases**: 10⁵ random (arbitrary unit axes), and adversarial: **a wall-interior hit** (an upright capsule moving
@@ -599,7 +674,11 @@ the test crate).
   `x = y`, a capsule endpoint 10 mm above its plane, the start at `x = 2,000,000,000 mm`, `y = x − 1 mm − 1 s-unit`,
   travel `(100,000, 100,003, 0)` mm: an exact tangent at `t = (1 + 1/3,600,000) ÷ 3`, a hit with the certified entry);
   **an exact tangent at `t = 1/3`** (a squared distance `r² + (3t − 1)²` along the path: a hit at the non-dyadic
-  minimum); grazing at distance `r` exactly and `r ± 10⁻⁶` mm; motion parallel to a face, an edge and an axis; `u`
+  minimum); **a face-grazing interval** (a sphere and a capsule end moving parallel to a horizontal face at height
+  exactly `r`, entering across an edge: the entry at the edge, the earliest of the minimising interval; and starting
+  above the face's interior: touching, moving parallel, never blocked); **a start beyond an edge's endpoint inside its
+  infinite cylinder** (the end sphere decides); **an axis tilted from a face's plane by one ppm** (`u · n ≠ 0`, the
+  four-plane branch); grazing at distance `r` exactly and `r ± 10⁻⁶` mm; motion parallel to a face, an edge and an axis; `u`
   parallel to the face and to each edge; zero-area triangles; starts in each contact class at every feature, and at
   each class boundary ± one s-unit; points at ±2³¹ mm from the rebase origin; every N6 capsule query of the contact
   gate. The pinned witnesses run on both targets.
@@ -608,30 +687,41 @@ the test crate).
 
 **Walkable triangles.** A triangle is walkable for an actor when its face normal, oriented to the walker frame's +Z,
 makes at most the actor's `maxClimbAngle` (the stored value, never a constant) with +Z: `n · z ≥ c_a |n| |z|`, where
-`c_a = libm::cos(maxClimbAngle)` in binary64 (a dyadic rational) and the comparison is exact (F8-2, §9.3). A table per
+`c_a = libm::cos(maxClimbAngle)` in binary64 (a dyadic rational) and the comparison is exact in 512-bit integers, whose
+width is proved for every admitted input (F8-2, §9.3; finding r6-5: 256 bits do not suffice). A table per
 (actor, contact section) is built at session creation for the section's own frame; a member seen through a rotated link
 is tested at query time with the carried +Z. `minFallAngle` and `minSlideAngle` are carried and unused (Declared).
 
 **The ground step** (step 4 of §4.3; findings r3-12, r4-2, r5-3, r5-8), with `f₀` the feet at the tick's start and
 `f₁` after collide and slide:
 1. **Probe: one multi-hit query over the intended interval.** A sphere of radius `r_g = min(spread) ÷ 2` (125,000 µm
-   for Stand, Declared reading) sweeps straight down the frame's −Z at `f₁`'s horizontal position, its lowest point
-   from `top = max(f₀_z, f₁_z) + g` down to `bottom = f₁_z − g` under the grounded law (stairs down), or to
-   `bottom = f₁_z` under the airborne law (the tick's fall is already between `f₀_z` and `f₁_z`). Its span is
-   `top − bottom ≤ 2g + |f₁_z − f₀_z|` (F8-11). The query returns **every** eligible triangle's own earliest contact in
-   the span: its `t > 0` (§4.5's narrow phase per triangle; contacts at `t = 0` are ignored) and its **contact point**
+   for Stand, Declared reading; at least 10 mm by admission) sweeps straight down the frame's −Z at `f₁`'s horizontal
+   position, its lowest point from `top = max(f₀_z, f₁_z) + g + 1 mm` down to `bottom = f₁_z − g` under the grounded
+   law (stairs down), or to `bottom = f₁_z` under the airborne law (the tick's fall is already between `f₀_z` and
+   `f₁_z`). Its span is `top − bottom ≤ 2g + 1 mm + |f₁_z − f₀_z|` (F8-11). **The upper endpoint** (finding r6-10): the
+   extra millimetre puts a tread exactly at the step limit (`c_z − f₀_z = g`, inclusive) below the start, so it is met
+   at `t > 0`. Contacts at `t = 0` are ignored and lose nothing: a triangle the sphere touches at the start has its
+   contact point at or above the sphere's lowest point, `c_z ≥ top > f₀_z + g`, which the grounded step limit refuses
+   and the airborne crossing (`h₀ < −τ`) never accepts. The query returns **every** eligible triangle's own earliest
+   contact in the span: its `t > 0` (§4.5's narrow phase per triangle) and its **contact point**
    `c`, the point of the triangle closest to the sphere's centre at that `t`. Contacts are **grouped** — the same `t`
    within 10⁻⁹ and `c` within 1 µm: a face, or the triangles sharing an edge or vertex — and the groups are ordered by
-   `t`, then by their lowest `(object, triangle)`.
+   `t`, then by their lowest `(object, endpoint, triangle)`.
 2. **Candidates.** A group is a **candidate** when it is walkable (any of its triangles is walkable; the recorded support
-   is the group's lowest `(object, triangle)` walkable triangle) and:
+   is the group's lowest `(object, endpoint, triangle)` walkable triangle) and:
    - **grounded law — the step limit on the actual contact** (finding r4-2): `c_z − f₀_z ≤ g` (Stand 590 mm, Crouch
      350 mm), so a 591 mm tread is refused at its edge as on its face, from any approach offset;
-   - **airborne law — crossed by the descending feet** (finding r5-3): with `h(p)` the height of a point `p` above the
-     support triangle's plane along the frame's +Z, `h(f₀) ≥ −τ` and `h(f₁) ≤ 0`, `τ = 1 mm` (Declared: it covers the
-     feet's rounding at a relocation and F8-11; the relocation error is micrometres, WP-F3 §6), decided exactly
-     (§9.3). An airborne walker lands only on a surface its feet passed this tick — after a jump, a fall or a
-     relocation — never on one up to a leg gap above them.
+   - **airborne law — crossed by the feet, relative to the support** (findings r5-3, r6-4): let `h₀` be the height of
+     `f₀` above the support triangle's plane **at the support's pose at the tick's start** (the member's link and
+     carriage offset after stage 1, before any stage-3–5 motion), and `h₁` the height of `f₁` above the plane **at its
+     pose at the tick's end** (as the probe sees it), each along the walker frame's +Z, `f₀` and `f₁` carried into the
+     member's frame by the respective link (F8-7). The group is a candidate when `h₀ ≥ −τ`, `h₁ ≤ 0` and `h₁ ≤ h₀` (the
+     feet do not rise relative to the plane), `τ = 1 mm` (Declared: it covers the feet's rounding at a relocation and
+     F8-11; the relocation error is micrometres, WP-F3 §6), each comparison exact on the carried points (§9.3). The
+     motion is the walker's relative to the support, so a rider that crosses into the hangar frame off a platform
+     rising at 2 m/s, moving up 30.6 mm while the platform rises 33.3 mm, lands on the next tick (`h₀ ≈ 0`,
+     `h₁ = −2.725 mm`); for a static support both poses coincide. An airborne walker lands only on a surface its feet
+     passed this tick — after a jump, a fall or a relocation — never on one up to a leg gap above them.
    The contact is the **first candidate** in group order. **Groups that are not candidates — non-walkable, too high,
    not crossed — are passed over and never end the search**, so refusing a higher contact never discards a valid
    lower support (finding r5-3: standing feet beside a tread edge keep the floor under them). A lower candidate found
@@ -727,8 +817,9 @@ or nothing.
   not carried into a walker's spin (walkers have none, Declared).
 - **Support**: **cleared**, `grounded ← 0` (finding r4-15). A support's walkability is relative to the frame's +Z, so
   it is never carried across a frame change; the next tick's ground step (the airborne law, one tick's fall) finds and
-  validates the support in the new frame — the feet, on the floor within micrometres, cross its plane within `τ`
-  (§4.6). A walker cannot jump on the tick after a relocation.
+  validates the support in the new frame — the feet, on the floor within micrometres, cross its plane within `τ`,
+  measured relative to the support's motion over the tick (§4.6), so a support translating up or down is found as a
+  static one is. A walker cannot jump on the tick after a relocation.
 - **Membership**: `+1`, checked; with the carried velocity beyond ±2⁴⁰, a position outside the admitted range, a
   refused link, the depth limit or an exhausted epoch, the relocation is refused and nothing changes (a crossing is
   retried next tick).
@@ -758,7 +849,10 @@ The rules:
 - **Tests**: stationary feet with `A` outside the grid at distances 0, `r/2`, `r` and `r + 1 s-unit`, from both starting
   memberships: at 0 a walker outside enters and one inside stays; at `r/2` and `r` neither changes; at `r + 1 s-unit`
   one inside exits and one outside stays; and a stationary walker at a grid face of a ship rolled 0°, 45° and 90° for
-  3,600 ticks: no relocation after the first.
+  3,600 ticks: no relocation after the first. With F5 and F6 (finding r6-9): a walker aboard a quantum-capable ship
+  across its leg's arrival tick (frame and membership unchanged, walking continuous, no crossing); a walker entering a
+  ship on the tick that ship arrives in the walker's frame (the post-arrival link); a walker whose own walk is
+  `OutOfRange` (no crossing of any kind that tick, the vacuum sampled).
 A walker in a content frame leaves it by position only through F5's body crossings.
 
 ### 5.3 Ship → hangar, and the walk out at Lorville
@@ -786,8 +880,14 @@ A walker in a content frame leaves it by position only through F5's body crossin
   relocation (crossing, `Place`), a command naming the old epoch is a terminal `STALE`. The input latched before a
   crossing keeps its body-relative move for its hold; its absolute facing stops applying at the crossing (§4.2).
   `UC_DOOR_ORDER` and `UC_LIFT_CALL` are fenced by the ship's generation (§7.3).
-- **The measure, Part A's half**: no `APPLIED` `UC_WALK` receipt whose fence or pose epoch is older than the walker's at
-  its tick, over PR 2's crossing tests and corpus. Part B adds the sample half (no sample applied by an observer after
+- **The measure, Part A's half** (finding r6-12), taken **at command execution, in log order**: immediately before each
+  `UC_WALK` executes — after the commands before it in the log — its header's generation, frame and membership and its
+  payload's pose epoch are compared with the walker's state at that moment; a stale-epoch application is an `APPLIED`
+  receipt for a command that did not match. Comparing with the completed tick's walker would count valid applications
+  as stale: an input applied at stage 1 on a tick whose stage 6 crosses, and a `Place`, which advances the membership
+  itself. Over PR 2's crossing tests and corpus the count is zero. Pinned: an applied `Place` followed in the same tick
+  by a command with the old fence (`STALE`, not counted against the `Place`), and an applied input on an autonomous
+  crossing tick (valid). Part B adds the sample half (no sample applied by an observer after
   one of a newer epoch) and runs both through the live path (§16 B3, B5).
 
 ## 6. Doors and lifts (PR 2)
@@ -821,9 +921,10 @@ B's (§16 B5).
   before its departure check reads the aperture, §6.3) and at stage 6 (a sensor window opens or ends).
 - **A change of the effective target** at tick `k`:
   - **to closed**: `since ← k`, `settled ← 0`, and occupancy is checked at once (finding r4-10): if any walker's capsule
-    meets the aperture's closed triangles at that moment (stage 1 and stage 4: walkers at the previous tick's end;
+    meets the aperture's closed triangles at that moment (stage 1: walkers as the commands before it in log order left them, a `Place` or create included; stage 4: as stage 1 left them;
     stage 6: at this tick's end), `deferred ← 1` and the collision stays open. The deferral is re-checked at every
-    stage 6; when clear, `deferred ← 0`, `since ← k`, and the closed collision applies from tick `k + 1`. No walker ever
+    stage 6; when clear, `deferred ← 0`, `since ← k` (the closing clip starts timing only now), and the closed
+    collision applies from tick `k + 1`. No walker ever
     steps against a closed endpoint decided while it stood in the doorway;
   - **to open**: if `deferred` (a close whose collision never closed), `deferred ← 0` and `settled ← 1` with `since`
     unchanged — the collision never left open, so no opening clip blocks; otherwise `since ← k`, `settled ← 0`.
@@ -835,15 +936,19 @@ B's (§16 B5).
   within `r` of its axis segment (exact in the band, §9.3).
 - **Sensors**, at stage 6, in this order: (1) every free aperture with `demand = 1` and `k − sensor_last >
   sensor_delay` ends its window (`demand ← 0`, `sensor_last ← 0`, `sensor_delay ← 0`); (2) a sensor is occupied when
-  any walker's capsule AABB meets its box (exact `i128`, per axis); for each occupied sensor with exit delay `d` and each
+  a walker whose contact set includes the ship (§4.4's relation), past the sensor-reach locality test, has a capsule
+  whose AABB in the ship's frame meets the box (exact `i128`, per axis); for each occupied sensor with exit delay `d` and each
   free aperture it opens, the window is replaced when `demand = 0` or `d ≥ sensor_delay − (k − sensor_last)` (the new
   window ends no earlier; the subtraction is safe because (1) left `k − sensor_last ≤ sensor_delay`): `sensor_last ← k`,
   `sensor_delay ← d`, `demand ← 1`; (3) the effective targets that changed are re-evaluated. So an aperture's demand
   stays open through `d` ticks after the last occupied tick of the sensor whose window ends last.
 - **Capacity**: every aperture of every live ship has its row reserved at `Create` (§2.4).
 - Content-frame apertures (hangar doors) stay at their initial state (Declared). Ships' hull contact is unchanged.
-- **Restore** checks per row: the initial-row omission (§2.4); `since ≤ K`; `settled = 0` ⇒ `K − since < max(open_ticks,
-  close_ticks)`; `effective` equal to the row's function; `deferred = 1` ⇒ `effective` closed and `settled = 0`;
+- **Restore** checks per row: the initial-row omission (§2.4); `since ≤ K`; **the clip-age invariant only while a clip
+  is timing** (finding r6-3): `settled = 0` and `deferred = 0` ⇒ `K − since < max(open_ticks, close_ticks)` — a deferred
+  row has no clip running and may be any age (a walker held in a gate for longer than both clips, or two zero-duration
+  clips deferred on their first tick); `effective` equal to the row's function; `deferred = 1` ⇒ `effective` closed and
+  `settled = 0`;
   `demand = 1` ⇒ `sensor_last ≤ K`, `K − sensor_last ≤ sensor_delay` and `sensor_delay` equal to the exit delay of a
   sensor bound to the aperture; `demand = 0` ⇒ `sensor_last = sensor_delay = 0`; a lift-bound aperture has `demand = 0`
   and `locked = 0`.
@@ -865,11 +970,16 @@ the first surface below it.
 - **`UC_LIFT_CALL`** (25, §7.3): applied (queued) when the stop exists and the queue has room or already holds it;
   otherwise `DENIED`.
 - **Setting an aperture**: "the lift sets `a` open (closed)" writes `a`'s `target` and re-evaluates it at once (§6.2),
-  with the occupancy deferral against walkers at the previous tick's end; the departure check below reads the result.
+  with the occupancy deferral against walkers as stage 1 left them; the departure check below reads the result.
 - **The phase machine**, run each tick at stage 4 (§4.1), in lift order. A timed phase **ends** when `k − start ≥ n`.
   The machine **settles**: it repeats the steps below until the phase is timed and not ended, is `blocked`, or is Idle
-  with an empty queue (at most 8 steps per lift per tick), so zero-duration doors and a zero dwell pass within the tick,
-  and no stored unblocked phase has ended.
+  with an empty queue, so zero-duration doors and a zero dwell pass within the tick, and no stored unblocked phase has
+  ended. **Bound** (finding r6-11): the queue never grows during stage 4 (calls arrive only at stage 1), and one
+  queued stop's cycle is at most six steps (Idle's choice, Closing ended, Gateway ended, the departure check with a
+  zero-travel arrival, Opening ended, Dwell ended), as is finishing the phase in progress at the tick's start; so a lift
+  settles in at most `6 · (q + 1) ≤ 36` steps, `q ≤ 5` the stops queued at stage 4's start. The loop is bounded by that
+  count, which is never reached early by a legal state (the tests reach it: five queued stops with zero-duration doors
+  and dwell and a zero-travel ground contact at each departure).
   1. **Idle**, queue non-empty: choose the queued stop nearest to `at` in the last direction, else the nearest (ties:
      lower index) (Read: WP-P5 §5 step 1); remove it. If it is `at`: **open** (below). Else `dest ← it`, Closing: the
      lift sets the gate and `at`'s landing doors closed; `(start, n) ← (k, max(close_ticks))`.
@@ -898,8 +1008,14 @@ the first surface below it.
   `n_r = min(⌈120 E ÷ v⌉, ⌈√(2 E L) ÷ v⌉)`, `n_c = max(0, ⌈L ÷ (60 v)⌉ − n_r)`, `D = n_r + n_c`, `N = 2 n_r + n_c`
   (`≤ 2²⁰`, admission); the offset after `j = k − start` ticks `s(j) = ⌊L j² ÷ (2 n_r D)⌋` for `j ≤ n_r`,
   `⌊L (2j − n_r) ÷ (2D)⌋` for `n_r ≤ j ≤ n_r + n_c`, `L − ⌈L (N − j)² ÷ (2 n_r D)⌉` for `j ≥ n_r + n_c`, `L` for
-  `j ≥ N` (F8-13); the carriage is at `at_offset ± s(j)`, and its displacement this tick (its local velocity, §4.6) is
-  `s(j) − s(j − 1)`. `s(0) = 0`, `s(N) = L`, non-decreasing; per-tick displacement ≤ `⌈L ÷ D⌉ ≤ 60 v`. C2: hold →
+  `j ≥ N` (F8-13); the carriage is at `at_offset ± s(j)`.
+- **The carriage's offset and signed velocity** (finding r6-11). The row's **offset at a tick** is `at_offset ± s(k −
+  start)` in Moving and `at_offset` in every other phase. The carriage's **displacement at tick `k`** — its local
+  velocity for riders (§4.3, §4.6) and `UcLiftState.vel` — is the signed difference along the axis between the offset
+  the row gives **after** stage 4's settling and the offset the row gave at tick `k − 1`, evaluated **before** settling
+  (from the row as tick `k − 1` left it). So the departure tick moves 0 (`s(0) = 0`), a descent is negative, and the
+  arrival tick — whose settling replaces Moving by Opening before walkers read it — still moves its final
+  `±(L − s(N − 1))`; a zero-travel arrival moves 0. A rider jumping on that final tick takes off with it. `s(0) = 0`, `s(N) = L`, non-decreasing; per-tick displacement ≤ `⌈L ÷ D⌉ ≤ 60 v`. C2: hold →
   top **N = 298**; ground → top **N = 418**; hold → the `c2_hangar` pad's contact (5.966 m) **N = 268** (WP-P5 measured
   4.46 s).
 - **Geometry.** The carriage's objects, authored at the rest stop, are translated by the carriage's offset (exact).
@@ -989,14 +1105,26 @@ Header: the walker incarnation (its subject and lane) and its fence (`frame`, `f
 - **Execution**: F1's lookup and fence first — a ship never created is `DENIED`; a generation that is no longer current
   (the ship destroyed, or re-created since) is `STALE`; then the aperture (lift, stop) ordinal must exist, an aperture
   must not be lift-bound and the queue must accept the call, else `DENIED`; otherwise `APPLIED`. Result 0.
-- **Lanes and recovery.** Commands on one ship's lane share its increasing `source_seq` and `request_id` (F1), whatever
-  their kind (`UC_DEMAND` included). Receipts correlate by `(ship, request_id)`. After a lost receipt,
-  `uc_lane_receipt(ship)` gives the outcome when the order was the lane's latest command; otherwise the publication
-  does: `UcAperture` publishes `target` and `locked`, `UcLiftState` the queue and `dest`. A delayed order whose target
-  tick falls after the ship's re-creation is `STALE` and leaves the new incarnation's rows untouched.
+- **Lanes and recovery: the guarantee the caller gets** (finding r6-13). Commands on one ship's lane share its
+  increasing `source_seq` and `request_id` (F1), whatever their kind (`UC_DEMAND` included). Receipts correlate by
+  `(ship, request_id)`.
+  - **Exact outcome**: F1's guarantee (WP-F1 §3, "Resync and recovery"): `uc_lane_receipt(ship)` returns the original
+    terminal receipt **only while the order is the lane's latest command**, so a caller that needs a lost order's
+    outcome keeps **one outstanding request on that ship's lane** (no demand or other order behind it) until it has the
+    receipt. F8 retains no other request outcomes.
+  - **Reconciliation, not history**: otherwise the caller reconciles with **current state** from the publication
+    (`UcAperture`'s `target` and `locked`, `UcLiftState`'s queue and `dest`): it learns whether the state it wants holds
+    now, not what happened to a superseded order — an open door may reflect that order, a later one or a target that was
+    already open; a call may already have been served and left the queue. The game (Part B, B5) re-sends an order whose
+    wanted state does not hold.
+  - A delayed order whose target tick falls after the ship's re-creation is `STALE` and leaves the new incarnation's
+    rows untouched.
 - **Tests**: a bound actor (id `A`) ordering a door and calling a lift of a ship of a different id `S`: both receipts on
-  lane `S`; a lost receipt recovered by the lane receipt and, with a later `UC_DEMAND` on the lane, from the
-  publication; an order accepted for a later tick with the ship destroyed and re-created in between: `STALE`, the new
+  lane `S`; a lost receipt recovered exactly by the lane receipt with one request outstanding; **two histories with the
+  same final publication and different original receipts** (an open order `X` naming the current incarnation,
+  `APPLIED`, against the same `X` naming the previous incarnation, `STALE`; each followed by the same open order `Y`;
+  and an open `X` against a close `X`, each followed by `Y`): the lane receipt is `Y`'s in both, the publication identical, and reconciliation reaches the
+  same wanted state; an order accepted for a later tick with the ship destroyed and re-created in between: `STALE`, the new
   incarnation's rows initial; `actor ≠ UcConfig.actor` in a bound session and `actor = 0` anywhere: `UC_BAD_COMMAND`;
   a lift-bound aperture ordered: `DENIED`; kind 23: `UC_BAD_COMMAND` under PR 2.
 
@@ -1012,7 +1140,8 @@ Header: the walker incarnation (its subject and lane) and its fence (`frame`, `f
 - **`UcLiftState`** (80 bytes, ship then lift order): `size`, `version` (0, 4), `ship u64` (8), `generation u32` (16),
   `lift u32` (20), `phase u32` (24), `at u32` (28), `dest u32` (32), `blocked u32` (36), `start u64` (40), `duration
   u32` (48, the row's `n`), reserved `u32` (52), `offset i64` (56, s-units from the rest stop along the axis, in the
-  ship's frame), `vel i64` (64, v-units, the ship's frame), `queue u8[5]` (72), reserved (77–79). Every lift of every
+  ship's frame), `vel i64` (64, v-units, the ship's frame: the tick's signed displacement, §6.3), `queue u8[5]` (72),
+  reserved (77–79). Every lift of every
   live ship (≤ 4,096).
 - **`UcAperture`** (48 bytes, ship then aperture order): `size`, `version` (0, 4), `ship u64` (8), `generation u32`
   (16), `aperture u32` (20), `collision_open u8` (24), `effective_open u8` (25), `target_open u8` (26), `locked u8`
@@ -1046,16 +1175,16 @@ frame is PR 4's (Part B).
 | # | Operation | When | Rounding | Bound |
 |---|---|---|---|---|
 | F8-1 | DataCore `f32` → µm, µm/s, ppm, µdeg; clip durations → ticks | prep | half away from the exact value; durations up | §3.4 |
-| F8-2 | walkability: `c_a = libm::cos(maxClimbAngle)` in binary64; `n · z ≥ c_a |n| |z|` | session creation, per query through rotated links | the cosine binary64; the comparison exact (§9.3) | — |
+| F8-2 | walkability: `c_a = libm::cos(maxClimbAngle)` in binary64; `n · z ≥ c_a |n| |z|` | session creation, per query through rotated links | the cosine binary64; the comparison exact in `I512` (§9.3) | operands `< 2³⁸⁸` (§9.3) |
 | F8-3 | facing → `(cos ψ, sin ψ)` ppm; yaw quaternion `(0, 0, sin ψ/2, cos ψ/2) · 2³⁰` | per facing change | half away; F4 row 8's canonical sign | unit scale |
-| F8-4 | direction normalisation; `v_des` | stage 3 | `isqrt` up; truncate | `|v_des| ≤ 6 · 10⁹` |
+| F8-4 | direction normalisation; `v_des` | stage 3 | `isqrt` up; truncate | `|v_des| ≤ s (1 + 10⁻⁶) ≤ 6,000,006,000 < 2³³` (§4.2) |
 | F8-5 | inertia step `(v_des − u) · k_i ÷ (6 · 10⁷)` | stage 3, grounded | half away | `|v_des − u| ≤ 2⁴¹`, `k_i ≤ 6 · 10⁷`: product < 2⁶⁸ |
 | F8-6 | `v_j = 60 · ⌊√(2 |g_z| h)⌋` | at a jump | floor | `|g_z| ≤ 2³¹`, `h ≤ 2²¹` µm: radicand < 2⁵³, `v_j < 2³³` |
 | F8-7 | a point, displacement or direction carried across a link for a query; a support's point velocity | per query | F4 row 9 | F4's link bounds; refusal: no move (§4.4) |
 | F8-8 | hit normal → ppm | per hit | half away | unit scale |
 | F8-9 | a sweep's move `⌊t' · d_i⌋` | stage 3 | toward zero | `|move| ≤ |d_i| ≤ 2⁴¹` |
 | F8-10 | slide `x − n (x · n) ÷ 10¹²` | stage 3 | half away | `|x| ≤ 2⁴¹`: products < 2⁸² |
-| F8-11 | the feet at the support height `z* = max(bottom, min(c_z, z_p))` | stage 3 | `c_z` and `z_p` each to the nearest s-unit, half away | within the probe span and `c_z ≤ top + r_g`: `≤ 2g + |f₁_z − f₀_z| + r_g` |
+| F8-11 | the feet at the support height `z* = max(bottom, min(c_z, z_p))` | stage 3 | `c_z` and `z_p` each to the nearest s-unit, half away | within the probe span and `c_z ≤ top + r_g`: `≤ 2g + 1 mm + |f₁_z − f₀_z| + r_g` |
 | F8-12 | facing re-projection `atan2` → µdeg | at a relocation | half away, mod 360° | — |
 | F8-13 | lift offset `s(j)` | per lift per tick | floor (rising pieces), ceiling in the subtracted falling piece | `L < 2⁵⁴`, `j ≤ 2²⁰`: products < 2⁹⁵ |
 | F8-14 | reserved (Part B: ladder rates) | | | |
@@ -1068,7 +1197,7 @@ frame is PR 4's (Part B).
 ### 9.2 Bounds and overflow policy
 
 Every operand is bounded by admission (§3.4), by state invariants, or by saturation, and no product leaves `i128`
-(256-bit where §9.3 says so):
+(`I512` where §9.3 says so, with each width proved there):
 - **Walker velocity and support velocity**: saturating at ±2⁴⁰ v-units per axis at every update (§4.3); `Create`
   denies, restore refuses and a relocation is refused beyond it (§5.2). A long fall reaches the bound and stays (a
   numeric terminal speed, Declared; no drag in the data).
@@ -1079,7 +1208,7 @@ Every operand is bounded by admission (§3.4), by state invariants, or by satura
   |---|---|---|
   | motor displacement `d = vel` | `≤ 2⁴⁰` per axis | velocity saturation |
   | collide-and-slide moves | `≤ |d|` | F8-9 |
-  | vertical adjustment of the feet | `≤ 2g + |f₁_z − f₀_z| + r_g ≤ 6.25 m + 2⁴¹` | §4.6, leg gap ≤ 2 m, `r_g ≤ 1 m` |
+  | vertical adjustment of the feet | `≤ 2g + 1 mm + |f₁_z − f₀_z| + r_g < 6.26 m + 2⁴¹` | §4.6, leg gap ≤ 2 m, `r_g ≤ 1 m` |
   | undone step-up (feet back to `f₀`) | `≤ |d|` | §4.6 |
   | carriage step | `≤ 60 v ≤ 6 · 10⁹` | §6.3 |
   | support velocity | `≤ 2⁴⁰` per axis, else the move is refused | §4.6 |
@@ -1109,18 +1238,36 @@ Every operand is bounded by admission (§3.4), by state invariants, or by satura
 Everything that enters state is exact integer, F4's quantised arithmetic, or these `f64` paths, each quantised once:
 the narrow phase and distances (binary64 from rebased integers; `libm::sqrt`); `cos`/`sin` of the facing, the climb
 angle's cosine and `atan2`. The canonical build's no-FMA contract covers them. **Every binary64 decision with a
-boundary a test pins has an exact fallback** (round 5's sweep):
+boundary a test pins has an exact fallback** (round 5's sweep), and **every exact comparison has a proved operand
+width** (finding r6-5 and its sweep).
 
-| Decision | Binary64 path | Exact fallback |
-|---|---|---|
-| cylinder and sphere hit, and its time (§4.5) | closest approach from exactly formed operands | in the 10⁻⁶ mm band: 256-bit decision and the certified entry (F8-19) |
-| start contact classes; the touching block (§4.5) | segment–triangle distance | within 10⁻⁶ mm of a class boundary: exact rational `δ²`; the blocking sign from the exact rational closest-point direction |
-| walkability (F8-2) | — | always exact: `n · z ≥ 0` and `(n · z)² ≥ c_a² |n|² |z|²` in 256-bit integers, `c_a` a dyadic rational |
-| grid containment and distance (§5.2) | the existing parity test and distance | parity edge signs exact in `i128` from the rebased integers; containment on the boundary and `dist` against `r` exact rational within 10⁻⁶ mm |
-| door occupancy, stance clearance, the start's clearance (§6.2, §4.7, §8) | segment–triangle distance against `r` | exact rational within 10⁻⁶ mm |
-| the airborne crossing `h(f₀) ≥ −τ`, `h(f₁) ≤ 0` (§4.6) | — | always exact: integer normal, s-unit points, the carried ppm axis, 256-bit |
-| the step limit `c_z − f₀_z ≤ g` (§4.6) | `c_z` from the contact | `c_z` quantised (F8-11) and compared in s-units; the pinned 1 µm boundary is 3,600 s-units, far above binary64's error |
-| sensor boxes, the departure path, locality | — | always exact `i128` |
+**The exact arithmetic.** One fixed-width signed 512-bit integer type (`I512`, on the stack, no heap) for every exact
+predicate below except those marked `i128`. The operands are bounded by admission and locality (§3.4, §4.4), each
+after scaling to integers:
+- pack vertices are `i32` millimetres, so edge vectors `|a_i| < 2³²` mm and integer normals `|n_i| < 2⁶⁵` mm²;
+- every point a query uses (vertices, the start, the feet, segment ends) is rebased within one member that passed
+  locality: `< 2³³` mm, `< 2⁵⁵` s-units per axis; displacements, probe spans and per-tick feet changes `< 2⁴⁴` s-units;
+- carried directions (the capsule axis, the up axis) are ppm vectors, `< 2²⁰`; scaling by 10⁶ clears them (`+20` bits
+  per factor); `r`, `h`, `g`, `τ`, `r_g` `< 2³³` s-units (`r + 10⁻⁹` mm cleared by 2,500: `+12` bits);
+- `c_a = C · 2⁻ᵉ` with `C < 2⁵³`, `e ≤ 107` (`libm::cos` of an angle in `[0, 90°]`); the certified grid `2⁻⁴⁰`.
+
+| Decision | Binary64 path | Exact fallback | Proved width (largest operand) |
+|---|---|---|---|
+| walkability (F8-2) | — | always: `n · z ≥ 0` and `(n · z)² · 2²ᵉ ≥ C² |n|² |z|²` | `n · z < 2⁸⁷`: left `< 2³⁸⁸`, right `< 2²⁸⁰` |
+| cylinder and sphere: hit over the line (§4.5) | closest approach from exactly formed operands | in the 10⁻⁶ mm band: the skew-line forms | `(O − V) · (d × a)` `< 2¹⁵⁴`, squared `< 2³⁰⁸`; sphere `< 2²⁴²` |
+| the certified entry `q(j · 2⁻⁴⁰) > r²` (F8-19) | — | in the band: bisection with exact evaluations | scaled ray point `< 2¹¹⁶`; `|W × a|² < 2³⁰⁰` |
+| start contact classes; the touching block (§4.5) | segment–triangle distance | within 10⁻⁶ mm of a class boundary: exact rational `δ²` (point–plane, skew segment–edge and point–point forms); the blocking sign from the exact closest-point direction | `n · (P − V) < 2¹⁴²`, squared `< 2²⁸⁴`; right `< 2²⁵⁰` |
+| grid containment (§5.2) | the existing parity test | always: parity edge signs and the ray–plane side | `i128`: `< 2¹²⁴` |
+| grid distance against `r`; door occupancy; stance and start clearance (§5.2, §6.2, §4.7, §8) | segment–triangle distance | within 10⁻⁶ mm: exact rational `δ²` as above | `< 2²⁸⁴` |
+| the airborne crossing `h₀ ≥ −τ`, `h₁ ≤ 0`, `h₁ ≤ h₀` (§4.6) | — | always: `10⁶ n · (p − V)` against `τ (n · z)`; `h₁ ≤ h₀` cross-multiplied by the two positive `n · z` | `< 2¹⁴³`; cross products `< 2²¹⁰` |
+| the support height `z_p` (§4.6) | — | always: the plane's rational height at `f₁_xy`, rounded (F8-11) | `< 2¹⁴³` |
+| the step limit `c_z − f₀_z ≤ g` (§4.6) | `c_z` from the contact | `c_z` quantised (F8-11), compared in s-units; the pinned 1 µm boundary is 3,600 s-units, far above binary64's error | `i128` |
+| sensor boxes, the departure path, locality | — | always | `i128`: positions `< 2⁸⁵` plus extents `< 2⁵⁴` |
+
+Every bound leaves at least 120 bits of the 512; a debug assertion checks it, and PR 2's tests drive each predicate at
+its bound-maximal admitted inputs on both targets. **Pinned** (finding r6-5): edges `(N, 1, 0)` and `(0, N, 1)` with
+`N = 2³¹ − 1` (primitive normal `(1, −N, N²)`), the 37° carried up-axis `(200605, 0, 266212)` and the binary64
+`cos 50°` — 267- and 266-bit operands in the squared comparison, decided in `I512` and equal on both targets.
 
 Grouping the probe's contacts (10⁻⁹ in `t`, 1 µm in `c`) and the planar features' validity are binary64 by design:
 deterministic on both targets under the no-FMA contract, with no boundary claimed beyond the oracle's agreement.
@@ -1138,36 +1285,54 @@ Each test sits in the PR that first makes its promise.
 - The archive test (§3.5) on LIVE `4.10.201.48085`, every value it names printed.
 - Codec round trips; refusal at each admission bound with the field named (the ladder's empty climb interval, illegal
   mount heights, `animationTravelDistance` 0, a played clip at speed 0, a radius below 10 mm, `airControl` or
-  `airResistance` ≠ 0, a spherical environment grid, an aperture bound to two lifts); a ship without `interior`, a
-  walker without `actor` and an environment without its `interior` refused; an older bundle refused.
+  `airResistance` ≠ 0, a spherical environment grid, an aperture bound to two lifts, a spread below 20,000 µm); a ship
+  without `interior`, a walker without `actor` and an environment without its `interior` refused; an older bundle
+  refused.
+- **The amended F10 contracts** (finding r6-1): a record without a world and with a bundle accepted, one without a
+  bundle refused; an environment input of `environment` + `interior` accepted, one with either missing or an extra
+  section refused; session admission accepts an `interior` keyed to an environment id and refuses one keyed to
+  nothing, and a bundle where a vehicle and an environment share an id.
 - `environment_frames` gives `c2_hangar`'s hangar frame its grid; a world-frame grid and an `interior` grid that differ
   refuse the bundle.
-- Prep writes the packs for `c2_hangar`, `golem_showcase` and `phase1_route`; digests equal on both targets.
+- **The production path**: normal prep of `c2_hangar`, `golem_showcase` and `phase1_route`, the deep check and
+  `scenario-verify` on each recorded bundle, and an offline session opened on that exact artifact; digests equal on both
+  targets.
 
 ### PR 2 — the motor, doors and lifts (`UC_CAP_WALK`; synthetic packs in `uc-pack`'s fixtures; real packs in ignored tests)
-- **Speeds.** Each gait and direction reaches `v_des` exactly and within three ticks to 1 %: forward sprint
-  432,000,000 v-units, strafe at RunFast 251,100,000, crouched forward RunFast 138,000,000; stopping likewise.
+- **Speeds** (scoped by finding r6-14). For the Player's rates (50/s) and any `k_i` with `(1 − k_i/60)³ ≤ 0.01`
+  (`k_i ≥ 47.1/s`): each gait and direction reaches `v_des` exactly and within three ticks to 1 %: forward sprint
+  432,000,000 v-units, strafe at RunFast 251,100,000, crouched forward RunFast 138,000,000; stopping likewise. For
+  synthetic rates 1/s, 29/s and 30/s the closed form `(1 − k_i/60)ⁿ` within the rounding and the stated residual; for
+  `k_i = 0` the relative velocity unchanged. `|v_des|` at 45° and the speed limit: 6,000,001,857 within the registered
+  bound.
 - **Velocity law** (finding r5-7). The §4.3 witness tick by tick; the sequence consumed when airborne, without
   `useJump`, at `g_z ≥ 0`; **a jump on an accelerating leg** (the takeoff moves `w_k + v_j` on a ramp tick with
   `w_k ≠ w_{k−1}`); a rider's feet on the carriage at every tick of an accelerating and a braking leg; **a grounded
   walker with live input entering zero gravity** (the airborne law: velocity kept, input ignored, no probe); a support
   destroyed, re-created and opened under the feet (an aperture) — the airborne law that tick; no jump on the tick after a
-  relocation.
-- **Steps, ledges and falls.** A step of 589,999 µm climbed and 590,001 µm refused (Stand), each **from both triangle
+  relocation. **Endpoints** (finding r6-2): a walker on a horizontal ramp endpoint that opens into a vertical one (the
+  support invalid that tick, no jump); a support on an object without open triangles survives its aperture's change; a
+  walker supported on an open ramp at stage 5 whose sensor window closes it at stage 6, **checkpointed at that tick**,
+  restored, and airborne the next tick. **A rider jumping on a lift's final moving tick** (takeoff with the arrival
+  tick's displacement, finding r6-11).
+- **Steps, ledges and falls.** A step of 589,999 µm and **exactly 590,000 µm** climbed (the tread tangent to the
+  probe's former start, finding r6-10) and 590,001 µm refused (Stand), each **from both triangle
   orders of the tread's edge and from horizontal approach offsets of 0, 50, 100 and 120 mm** (finding r4-2);
   **stationary standing feet 0, 50, 100 and 120 mm short of a 591 mm tread, held for 120 ticks each: grounded on the
   floor at every tick, never on the tread** (finding r5-3); the same while walking slowly toward it; a jump beside a
   1.1 m box (no landing on its top: the feet never cross it) and onto a 0.5 m box (lands); 349,999 / 350,001 µm crouched;
   a 0.2 m staircase up and down at RunFast; a 0.6 m drop; an overhang; stepping off a ledge under a low ceiling; a 0.1 m
   ledge; a fall at 2⁴⁰ v-units onto a floor; after a relocation, landing on the next tick on a flat floor and on a 45°
-  slope walking uphill.
+  slope walking uphill; **immediately after a membership change, on supports translating up and down at 2 m/s** (a
+  carriage and a ship), landing on the next tick by the relative crossing (finding r6-4); the smallest admitted probe
+  (spread 20,000 µm) on a step, a ledge and a slope.
 - **Rollback and blocked** (finding r5-8). A step under a low ceiling (not climbed, the feet back at `f₀`, the support
   re-validated there) and the same after the starting support moved during the tick; **an upward-moving support under a
   low ceiling obstructing the adjustment at `f₁` and at `f₀`**: one rollback probe, the blocked outcome, `walk_blocked`
   counted, termination at every tick of 600; an airborne landing under a ceiling one skin too low (blocked, grounded,
   never sinking).
 - **Slopes.** Synthetic actor sections with `maxClimbAngle` 30°, 50° and 70°: ramps one integer step either side of
-  each (exact walkability); flat → ramp → flat; a ramp edge shared by a walkable and a non-walkable triangle (walkable,
+  each (exact walkability); review r6's 267-bit walkability case (§9.3) on both targets; flat → ramp → flat; a ramp edge shared by a walkable and a non-walkable triangle (walkable,
   whatever the order); **the feet-to-plane distance at most one s-unit at every tick** walking up, down and across
   planar 30°, 45° and 50° slopes (finding r5-8).
 - **Clearance, contact at the start and grazing.** After every tick no triangle outside the overlap set is closer than
@@ -1175,8 +1340,10 @@ Each test sits in the PR that first makes its promise.
   and 10⁻⁴ for 600 ticks; a capsule whose axis crosses a triangle and one inside a door slab leave in either direction;
   a touching capsule is blocked inward only; starts at each class boundary ± one s-unit.
 - **Narrow phase** against the oracle (§4.5) with no grazing exception, the pinned witnesses decided identically on
-  both targets. **Broad phase and contact query** against brute force, including the C2's open ramp beyond its hull box
-  and the carriage at the ground contact.
+  both targets, the face-grazing interval and the infinite-cylinder start among them (finding r6-7); every exact
+  predicate at its bound-maximal admitted inputs (§9.3). **Broad phase and contact query** against brute force,
+  including the C2's open ramp beyond its hull box, the carriage at the ground contact, the vacated gate position and a
+  sensor outside the contact reach (finding r6-6).
 - **Locality** (finding r5-9): **a walker at the admitted extreme of its own environment frame** (near `i64::MIN` mm on
   each axis in turn) whose environment triangles are near the origin: every query shape (sweep, probe, stance
   clearance, grid test, door occupancy, sensor) rejects the environment without narrowing, no overflow, the walker falls
@@ -1191,9 +1358,11 @@ Each test sits in the PR that first makes its promise.
   r5-10); 20 crossings down and up a synthetic ramp: exactly 20 relocations; the rolled-ship tests; a parent ship at
   500 m/s rolling at 5°/s: the frame-local walk bit-identical to the stationary one; stepping out of a ship yawing at
   30°/s: `Ω × r` in the velocity, `angular` zero, support cleared; an F5 body crossing and a ship crossing in one tick;
-  an exhausted membership epoch refuses the crossing and `Place`; a refused carry stops the move.
-- **Stale epochs.** Inputs for the old membership after a crossing and after a `Place`: all `STALE`; §5.4's measure
-  over the crossing tests and the corpus: zero.
+  an exhausted membership epoch refuses the crossing and `Place`; a refused carry stops the move; §5.2's F5 and F6
+  cases (an aboard walker across a quantum arrival, entry on the carrier's arrival tick, an `OutOfRange` walker;
+  finding r6-9).
+- **Stale epochs.** Inputs for the old membership after a crossing and after a `Place`: all `STALE`; §5.4's measure,
+  at execution in log order, over the crossing tests and the corpus: zero, with its two pinned cases (finding r6-12).
 - **Doors and sensors.** An initially open door is open from tick 0; `UC_DOOR_ORDER` open blocks until
   `k − since ≥ open_ticks`; close blocks at once; **a close on the exact tick a walker moves through the doorway** is
   deferred at stage 1 and the walker is never blocked by it; the deferral ends when it leaves; **a deferred close
@@ -1208,9 +1377,13 @@ Each test sits in the PR that first makes its promise.
   during Gateway** leaves `dest`; zero-duration doors and a zero dwell settle within the tick; a walker in the path holds
   departure. **Finding r5-6**: an **initially open lift gate** (a synthetic lift) closes at Closing and the lift departs;
   a **zero-duration gateway** opened and departed from within one stage 4; a walker standing in the gate during Closing
-  (the close deferred, departure blocked until it leaves, then the lift departs the next tick); restore in every lift
-  phase, including a held departure and a Closing with `dest` set.
-- **Ground contact.** On the landed C2 in `c2_hangar` (prepared bundle): hold → ground stops on the pad short of the
+  (the close deferred, departure blocked until it leaves, then the lift departs the next tick); **a walker held in the
+  gate for longer than `max(open_ticks, close_ticks)`, and with two zero-duration clips from the first deferred tick:
+  checkpointed, restored, and the tick on which the close and the departure resume asserted** (finding r6-3); **five
+  queued stops with zero-duration doors and dwell and a zero-travel contact at each departure, settled in one tick
+  within the bound** (finding r6-11); `UcLiftState.vel` on the departure, ramp, descent and arrival ticks against the
+  offsets; restore in every lift phase, including a held departure and a Closing with `dest` set.
+- **Ground contact.** On the landed C2 in `c2_hangar` (the prepared bundle through its record, §3.5): hold → ground stops on the pad short of the
   authored stop (WP-P5's 5.966 m and `N` = 268 within one tick and the cast's rounding), the rider stays supported,
   relocates to the hangar frame and steps off onto the pad; ground → hold starts from the contact; **a contact within the
   skin** (zero travel) arrives at once; with nothing under the carriage the authored stop is used.
@@ -1228,7 +1401,9 @@ Each test sits in the PR that first makes its promise.
   Part B's). **The Golem** on the Lorville pad of the route bundle: the path from its pilot seat's exit end to the
   hangar floor, with the frame switch.
 - **ABI, checkpoint, corpus.** v3.3 and v3.4 publication callers; mixed coverage refused; `UcWalker`'s Part B bytes zero;
-  the golden encoding (§2.4); malformed-field refusals of Walking and the ship rows; new model-independent cases
+  the golden encoding (§2.4); malformed-field refusals of Walking and the ship rows, the PR 2 walker invariants
+  (`pose_epoch ≠ 1`, nonzero `angular`, an `orientation` that disagrees with `facing`) and the global reserves with all
+  rows initial (finding r6-8); new model-independent cases
   (`walk-*`: flat, stairs, slope, jump, jump-carriage, wall, frame switch, place, door, sensor, lift, ground contact);
   `check_determinism.ps1` equal on both targets.
 - **Bounds** (§9.2) on both targets.
@@ -1246,21 +1421,22 @@ PR 1 and PR 2 bring in these rows. Part B's settled decisions (§16) become rows
 | Walker stances | first matching rows for Stand (`Stand_NoWeapon`), StandArmed, Crouch, Ladder, Seated; unarmed in Phase 1 | values **Sourced** (`sub_142f32530`); selection **Declared** | pending owner Q2 |
 | Capsule reading | radius `size[0]` (≥ 10 mm), half-segment `size[2]`, centre `heightCollider`; extents in record order; `size[1]`, `pivot`, `groundContactEps` unused | names **Sourced** (`sub_145b86550`, `sub_145a0aa40`); reading **Declared** | adopt; revisit on an in-game capture |
 | Leg gap and steps | the rise to the probe's actual contact point at most `g = hc − h − r` (590 / 350 mm); feet at the support plane's height at the committed feet, clamped to the contact and the span; swept vertical adjustment; an obstructed step-up undone with one rollback probe and a blocked outcome | **Declared** | pending owner Q3 (feel) |
-| Ground probe | sphere of radius `min(spread) ÷ 2`, swept once from `max(f₀, f₁) + g` to `f₁ − g` (grounded) or `f₁` (airborne); multi-hit, refused groups passed over; contact groups walkable if any member is; airborne landing only on a plane the feet crossed, within 1 mm | **Declared** | adopt |
-| Walkable slope | the actor's `maxClimbAngle` per triangle, exact comparison against the binary64 cosine; `minFallAngle`, `minSlideAngle` unused | value **Sourced** (`sub_145b7d3b0`); test **Declared** | adopt |
-| Velocity law | support revalidated each tick; grounded exponential approach at `inertiaAccel`/`inertia` (50/s) relative to the stored support velocity, then this tick's support velocity added; jump inherits it; gravity from the next tick; airborne gravity only (`airControl`, `airResistance` admitted only at 0), also on support loss and `g_z ≥ 0`; ±2⁴⁰ v-unit saturation | rates **Sourced**; law **Declared** | pending owner Q3 |
+| Ground probe | sphere of radius `min(spread) ÷ 2` (spread ≥ 20 mm), swept once from `max(f₀, f₁) + g + 1 mm` to `f₁ − g` (grounded) or `f₁` (airborne, whatever `vel_z`); multi-hit, refused groups passed over; contact groups walkable if any member is; airborne landing only on a plane the feet crossed relative to the support's poses at the tick's start and end, within 1 mm | **Declared** | adopt |
+| Walkable slope | the actor's `maxClimbAngle` per triangle, exact `I512` comparison (width proved) against the binary64 cosine; `minFallAngle`, `minSlideAngle` unused | value **Sourced** (`sub_145b7d3b0`); test **Declared** | adopt |
+| Velocity law | support (with its endpoint) revalidated each tick; grounded exponential approach at `inertiaAccel`/`inertia` (50/s; 0 keeps the relative velocity) relative to the stored support velocity, then this tick's support velocity added; jump inherits it; gravity from the next tick; airborne gravity only (`airControl`, `airResistance` admitted only at 0), also on support loss and `g_z ≥ 0`; `|v_des| ≤ s (1 + 10⁻⁶)`; ±2⁴⁰ v-unit saturation | rates **Sourced**; law **Declared** | pending owner Q3 |
 | Gaits and scales | six gaits, default `FastRun`; direction classes; zero-speed fallback; slope scale 0 required | values **Sourced**; selection **Declared** | adopt |
 | Jump | `√(2 |g_z| jumpHeight)`, sequence-consumed, Stand or Crouch, `g_z < 0`, not on the tick after a relocation | height **Sourced**; law **Declared** | adopt |
 | Contact rules | 1 mm skin backed off along the normal's projection; 4 slide iterations; a refused carry stops the move; penetrated triangles (deeper than 0.5 mm) left out, touching ones block inward by a motion-independent normal, neither swept; cylinders and spheres by closest approach from exactly formed operands, exact decisions and certified entries in a 10⁻⁶ mm band; exact fallbacks for every pinned binary64 boundary | **Declared** | adopt |
-| Locality | every member of every query rejected per axis in exact `i128` before any narrowing (environment by its root AABB, ship by its full contact reach, carriage by its AABB) | **Declared** | adopt |
+| Locality | every member of every query rejected per axis in exact `i128` before any narrowing (environment by its root AABB, ship by its full contact reach, carriage by its AABB, sensors by the sensor reach) | **Declared** | adopt |
+| Stage exclusions | F5's and F6's exclusions kept (Transit, settled, `OutOfRange`: no sample or crossing as those packages say; an `OutOfRange` walker skips F8's crossing too); walker crossings after every F5/F6 stage-6 step; F8's interior steps (lifts, sensors, deferrals) run for every live ship | **Declared** | adopt |
 | Support velocity | the support's point velocity at the feet at tick `k`, carried into the walker's frame through the member's links; support cleared at every relocation | **Declared** (F4's link algebra) | adopt |
 | Walk input and commands | hold 1–60 as an elapsed timer; fenced by frame, membership, pose epoch; move survives a crossing, facing does not; §2.3's table, plain `DENIED` results; F1's test-seat commands keep `trusted_ok` | **Declared** | adopt |
 | Walker order and authority | walkers after ships and lifts; no walker–walker contact | **Declared** | Phase 2 revisits |
 | Walker relocation and membership | point velocity, `angular` 0, facing re-projected, support cleared, one checked increment per relocation; entry by axis containment in the closed grid, exit by containment false and axis-to-grid distance `> r`, on the ship's capsule; one ship crossing per tick after F5's | **Declared** | adopt |
 | Ship and environment grid gravity | a ship frame's own nonzero, non-inheriting grid gravity over the whole frame (amends WP-F5 §3.1); an environment's own grid (box or whole frame; spheres refused) for `environment_frames` (amends WP-F4 §6) | values **Sourced** (`sub_142785270`, `sub_142987550`; F3's extractor); extent **Declared** | adopt |
 | Zero and tilted gravity | `g_z ≥ 0`: the airborne law, no probe; tilted: upright capsule, `g` ignored by the grounded law | **Declared** | adopt (no route case) |
-| Doors and sensors | `UC_DOOR_ORDER` (24) on the ship's lane with the actor in the payload; effective = target, or an unlocked sensor window, re-evaluated when its inputs change; lift-bound apertures by the lift's target only; settled from tick 0; open collision once the clip ends; a close blocks at once unless a walker is in the doorway when it is decided (stages 1, 4, 6); reopening a deferred close keeps the collision open; sensors by capsule AABB, the later-ending window kept; rows reserved at `Create`; hangar doors fixed | durations, sensor boxes and delays **Sourced/Read**; timing **Declared** | adopt |
-| Lift phase machine and plan | `UC_LIFT_CALL` (25) as a session command; the queue (5), the shared open operation, a committed destination from Closing, nearest-in-direction choice, door and gateway phases by lift targets applied at once, `OpenWaitTime` dwell, settling within the tick, the departure check, the ground contact (zero travel arrives at once), the discrete trapezoid; `QueueWaitTime`, `IdlingPeriod` carried unused; riders by support; no pushing | `MaxSpeed`, `EasingDistance`, `OpenWaitTime` **Sourced**; logic, shape, ground contact **Read** (WP-P5); the rest **Declared** | adopt |
+| Doors and sensors | `UC_DOOR_ORDER` (24) on the ship's lane with the actor in the payload; exact receipts by F1's one-outstanding-request guarantee, otherwise reconciliation with current state from the publication; effective = target, or an unlocked sensor window, re-evaluated when its inputs change; lift-bound apertures by the lift's target only; settled from tick 0; open collision once the clip ends; a close blocks at once unless a walker is in the doorway when it is decided (stages 1, 4, 6); reopening a deferred close keeps the collision open, and a deferred row carries no clip age; sensors by capsule AABB, the later-ending window kept; rows reserved at `Create` and the totals recomputed at restore; hangar doors fixed | durations, sensor boxes and delays **Sourced/Read**; timing **Declared** | adopt |
+| Lift phase machine and plan | `UC_LIFT_CALL` (25) as a session command; the queue (5), the shared open operation, a committed destination from Closing, nearest-in-direction choice, door and gateway phases by lift targets applied at once, `OpenWaitTime` dwell, settling within the tick (at most `6 (q + 1)` steps), the signed displacement from before and after offsets, the departure check, the ground contact (zero travel arrives at once), the discrete trapezoid; `QueueWaitTime`, `IdlingPeriod` carried unused; riders by support; no pushing | `MaxSpeed`, `EasingDistance`, `OpenWaitTime` **Sourced**; logic, shape, ground contact **Read** (WP-P5); the rest **Declared** | adopt |
 | Timers | every timed state as start and duration, compared by elapsed ticks; F1's tick counter the only exhaustion | **Declared** | adopt |
 | `Place` | a relocation with one increment and a discontinuity | **Declared** | adopt for Phase 1; cheat checks in Phase 3 |
 | Prepared start | `player.start_seat` resolved at prep by `scenario-start` to a grounded, clear millimetre pose at the exit end of the attachment's initial state in `player_start` | **Declared** | adopt |
@@ -1276,7 +1452,8 @@ PR 1 and PR 2 bring in these rows. Part B's settled decisions (§16) become rows
 |---|---|---|---|---|
 | Capsule reading; `size[1]`, `pivot`, `groundContactEps` unused | 3.1.2 | the client reads them otherwise | another capsule or ground tolerance | PR 1 archive; PR 2 stances |
 | Step limit on the contact point; feet on the support plane; undone obstructed steps; the blocked outcome | 4.6 | the client steps lower; a step under a low ceiling; a support rising under a ceiling | climbs up to 590 mm; an obstructed step costs the tick's horizontal move; a walker under a too-low ceiling stands where it is | PR 2 steps, rollback |
-| Ground probe sphere, contact groups, pass-over, airborne crossing within 1 mm | 4.6 | the client's spread probes differ; a jump beside a ledge | edge and ledge support differ at the margin; no landing above the feet's path | PR 2 ledges, slopes, steps |
+| Stage exclusions kept; interior steps on every live ship | 4.1 | a ship in Transit or settled; an `OutOfRange` walker | doors and lifts aboard keep timing; the walker does not cross that tick | PR 2 crossings |
+| Ground probe sphere, contact groups, pass-over, airborne crossing within 1 mm relative to the support | 4.6 | the client's spread probes differ; a jump beside a ledge | edge and ledge support differ at the margin; no landing above the feet's path | PR 2 ledges, slopes, steps |
 | Inertia and jump laws; support revalidation; no air control or drag (refused unless 0); saturation | 4.3, 9.2 | the client's step differs; a long fall; a lost support | acceleration within ~50 ms; 526 mm apex; airborne on support loss; a numeric terminal speed | PR 2 speeds, velocity law, bounds |
 | Zero and tilted gravity | 4.8 | zero-g or tilted gravity | floats with its last velocity; upright capsule | PR 2 gravity |
 | Unarmed stances | 3.1.1 | a drawn weapon | the capsule centre 1.10 m instead of 1.05 m | PR 1 |
@@ -1311,6 +1488,7 @@ PR 1 and PR 2 bring in these rows. Part B's settled decisions (§16) become rows
 | 1 | `docs/pu/simulation-pack.md` | kinds 7 `actor` and 8 `interior` (vehicles and environments); requirements; `actor-pack` |
 | 1 | `WP-F0-phase1-plan.md` "Required sections", row F8 | a ship and an environment require `interior`, a walker `actor` |
 | 1 | `WP-F4-flight-rules.md` §6 (the environment-frame fallback) | `environment_frames` gives each environment frame its `interior` grid |
+| 1 | `WP-F10-scenario.md` (prep, `scenario-verify`) and `uc_rules::content`'s admission contract | a bundle for every scenario, a world only when defined; environment inputs of `environment` + `interior`; vehicle inputs with `interior`; one `actor`; an `interior` keyed to a vehicle or an environment; the production-path acceptance (§3.5) |
 | 1–2 | `docs/04-persistent-universe.md` §4 | each PR's rows of §11 |
 | 2 | `WP-F1-entity-registry.md` §1, §3, §4 | `Kind::Walker`; encoding 5 with sparse, ordinal-keyed ship rows, checkpoint v7; ABI v3.4 (`UC_CAP_WALK`, `UC_WALK`, `UC_DOOR_ORDER`, `UC_LIFT_CALL`, command 23 and `UC_CAP_WALK_GRANTS` reserved, the walker create, `UcWalker`, `UcLiftState`, `UcAperture`, `UcStatus`); the commands table |
 | 2 | `WP-F5-gravity-atmosphere.md` §3.1 | the ship-frame grid row |
@@ -1420,20 +1598,33 @@ allocation, a 32-sample ring per actor); leases never reclaimed by F8 (F9 reclai
 is requested bytes, retained and peak, derived from the containers and measured by a counting allocator; no allocator
 or physical-memory ceiling claimed.
 
+**The hour proof's workload** (finding r6-15; restored from round 4's acceptance; the container design stays for
+PR 3's review). A Rust test runs **216,000 ticks** under the counting allocator with: 64 actors attaching, detaching
+and **reattaching** in turn; ship incarnations **created and destroyed every few seconds** with their seats claimed,
+renewed, released and expired, and pilot seats with flight control; delayed lower request ids; more than 64 decisions
+inside one retirement window; **retries on both sides of each retirement boundary**; and **samples every tick** for
+every attached actor. It asserts at **every tick**: every count within its cap; **retained and peak requested bytes**
+within their derived bounds; retries inside the guarantee return the original outcome, outside it `UC_RETIRED`; and
+every non-retry outcome in the retained window equals a **reference registrar** without retirement or caps, wherever
+no cap refused.
+
 ### B5 — Unreal integration (PR 4, after F9)
 
 **Must achieve.** Automation green on `c2_hangar` from the prepared start (door, sensor door, the full `c2-lift.ps1`
 sequence ported to the driver, ladder, seat); the Golem walk-out on `phase1_route`; 20 ramp crossings with 0 stale
 applications; the observer within 50 mm in the game's session; replay of the session's log reproducing every state
 hash; presentation independence (the same command log and hashes at 60 fps, 30 fps, with Unreal's collision and checks
-disabled, and with clips at half speed); the registrar hour run with every count within its cap; the driver's
-game-thread cost ≤ 1 ms p99; the owner walks the C2 (§13 Q3).
+disabled, and with clips at half speed); the registrar hour run in the game — scripted play (the corridor loop, a door
+and a lift cycle every minute, the seat every five minutes with renewals) plus a second PIE client attaching and
+detaching every ten minutes and a Garage ship re-created every five, `/grants/state` every minute, every count within
+its cap at every sample and back at its post-reclamation baseline after each re-creation and reattachment, private bytes
+reported (finding r6-15); the driver's game-thread cost ≤ 1 ms p99; the owner walks the C2 (§13 Q3).
 
 **Settled.** PR 4 starts after F9's session content, identity and seat keys merge. An `ISCWalkerDriver` extension point
 in the Runtime module (no game dependency) puts CharacterMovement in `MOVE_None` and presents the canonical walker;
 the viewer keeps CharacterMovement. Unreal sends intents only: one `UC_WALK` per frame (hold 6 ticks; scripted runs
 send tick-stamped intents), `MountLadder` on the use key, `Place` for respawns and automation teleports, door orders
-and lift calls (`UC_DOOR_ORDER`, `UC_LIFT_CALL`) at once, seat claims and releases on the use key. The walker is created
+and lift calls (`UC_DOOR_ORDER`, `UC_LIFT_CALL`) at once (recovered by §7.3's guarantee: the exact receipt with one request outstanding on the ship lane, else reconciliation with current state), seat claims and releases on the use key. The walker is created
 by `UC_CREATE` at `player_start`. Door access applies Ship Link's policy to canonical facts (role, group, cargo flag,
 the published `locked`, the walker's published frame) before sending (amends `docs/04-persistent-universe.md` §3);
 mapped doors use no registrar write, no post-grant correction and no cargo relock — the cargo job sends explicit
@@ -1493,3 +1684,4 @@ Section numbers in rows 1–4 refer to the brief as it stood in that round.
 | 3 | Astra (`out/review/f8-brief-astra3.md`) | 21 (9 P1, 12 P2) | Revised (r4). **1** a call for the current stop while Idle opens the doors; the game retains a press until its grant is published and sends it once; cold-start test through walking in (§6.3, §9.3). **2** WP-P5's ground contact kept in the rules: the carriage box cast against the parent's geometry at a downward departure, `to_offset` and `at_offset` stored, the return planned from the contact; tests on the landed C2 (§6.3). **3** environment `interior` grids from F3's extractor; `environment_frames` gives `c2_hangar`'s hangar its grid; asserted on the prepared bundle (§3.2, §3.4). **4** planar features tested on both sides, with the in-plane hexagon when the axis lies in the triangle's plane; the oracle brackets the minimum first; a pinned wall-interior hit (§4.5). **5** a ship skipped only by its full contact reach (both aperture endpoints, carriage travel); BVHs with both aperture endpoints and per-carriage translated trees; the complete contact query against brute force on the open ramp and at the ground stop (§4.4–4.5). **6** ladder dismounts composed with the climbing pose, the foot variant by the loop's phase, the six top clips extracted and published as `variant`, both C2 variants tested on the top deck (§6.5). **7** a commands-by-mode table: F1's thrust, reframe and test seat refused for walkers, `Place` refused under a seat grant; tested bound, unbound and after restore (§2.3). **8** live incarnations registered at placement; retirement a flag on each row that never fails, so `Destroy` never depends on registrar capacity; retired rows accept only release and expiry; capacity and late-renewal tests (§6.1, §8). **9** old calls and records unchanged; strided keyed calls and records added (`uc_registrar_ship_seats`, `uc_grant_submit_keyed`, `uc_grant_read_keyed`); a compiled v3.3 caller test (§6.1). **10** `remount` and `transition_seq` kept in state, expired input cleared, restore invariants per lift phase and for ladder braking; restore declared offline only; mid-state round trips (§2.2, §2.4). **11** every ladder field the runtime reads (`autoMountable`, `radiusOffset`, remount delays, angles ≤ 0 disabled), the zero-speed climb loop stored as its rise, climb interval and mount heights admitted, the nearest eligible ladder (§3.2–3.4, §6.5). **12** the skin backed off along the normal's projection with a stated clearance; one probe interval per tick; a step committed only with support at the committed feet, an obstructed step-up undone; tests for grazing, fast falls and low ceilings (§4.5–4.6). **13** entry and exit both tested on the ship's capsule at the same feet point; composition with F5's crossings stated; rolled-ship tests (§5.2). **14** aperture and lift rows reserved at ship `Create`, so autonomous changes never lack one; publication and checkpoint maxima from the reserve (§2.4). **15** `Δ`-based application lag (one tick without skips), superseded revisions counted, system commands ingested from the corpus through the system path; zero skips asserted, not zero lag (§6.1, §11). **16** samples carry a registrar stream, the registrar tick and frames by identity; the cursor is `(stream, generation, seq)`; fresh-session and creation-order tests (§7.5–7.6). **17** a sample on every support snap and the pre-step sample, so a step lies in one Hermite segment; scored at every display tick (§7.5, §11). **18** a prepared start: `player.start_ref` resolved at prep by `scenario-start` into `player_start`; cold start on both scenarios without an Unreal query (§9.2). **19** door access uses registry facts and canonical membership; an occupied doorway defers the close in the rules; boundary amended; policy test through the real path (§6.1–6.2, §11). **20** the metric defined as requested bytes, retained and peak (scratch included), derived from the containers, measured by allocator tests including simultaneous expiry at full occupancy; no allocator ceiling claimed (§8.2). **21** `UC_CAP_WALK` in PR 2 and `UC_CAP_WALK_GRANTS` in PR 3, final layouts reserved in PR 2, tests in the PR that promises (§7, §11). Sweeps: autonomous changes (sensors, lift phases, crossings, ground contact) checked against the reserve and restore; state needed after restore stored; no existing array or call changed; replay outcomes independent of registrar capacity and Unreal observations; proofs in one frame (membership on the ship's capsule, dead reckoning within a frame). No scope moved to a follow-up package |
 | 4 | Astra (`out/review/f8-brief-astra4.md`) | 20 (7 P1, 13 P2) | Revised (r5), **reducing surface**: Phase 1 is one session (§2.1); multi-session scope moved to the Phase 2 follow-up "walking across sessions" (§16): shared incarnations and registrar identity, door and lift sharing, cross-session streams and clocks, concurrent catalog scratch. Removed with it: registrar keys, catalogs and keyed calls of F8's own (seats and flight control use F9's, WP-F1 §6), `UC_APERTURE` and `UC_LIFT_HOLDER` (doors and lifts are session commands, `UC_DOOR` and `UC_LIFT_CALL`), the lag metric and clock offset, sample streams and frame identities, tagged receipts, the waypoint start; commands are now 22–25. **1** no lift grant under the driver; one open operation for a current-stop call and an arrival; cold-start test (§6.3, §9.3). **2** the step limit on the probe's actual contact point, contact groups walkable independently of triangle order; tests from both orders and four offsets (§4.6). **3** every sample trigger evaluated each tick, the pre-step sample even when a scheduled send is due; the sprint reversal pinned at the three send phases (§7.5, §11). **4** mapped doors leave the registrar under the driver: no post-grant correction, cargo relock as explicit `UC_DOOR` intents, the rules defer closes; command-log comparison with a failed clip and a cargo cycle (§6.2, §9.3, §11). **5** removed to Phase 2 (§16). **6** removed with the clock offset (§6.1, §16). **7** per-axis `i128` rejection before every squared distance; extreme-position test (§4.4, §10.2). **8** system commands emit the ordinary command event, one per entity per tick, so F6's bound of 196,992 holds unchanged; its derivation text amended; watermark test (§6.1). **9** cylinders and spheres by closest approach with exact 256-bit decisions in a 10⁻⁶ mm band; the long grazing miss and hit pinned (§4.5). **10** doors settled from tick 0; a close checked for occupancy when decided, at stage 1 and stage 6 (§6.2). **11** a committed destination from Closing, zero-travel arrival, settling of zero-duration phases within the tick, restore rules per phase (§6.3). **12** the runtime's order adopted (dismount tried at the advanced height, then the ceiling); only the left-foot right exit is reachable on the C2, both compositions on fixtures (§6.5). **13** single session: frame ids are never reused, `seq` continues across walker generations (§7.5). **14** `UC_CLAIM`/`UC_RELEASE` keep `trusted_ok`; no tagged results (§2.3). **15** support cleared at every relocation and re-probed at `f₀` on a rollback (§4.6, §5.2). **16** the prepared start moves to PR 2 with the probe, a seat's exit end only, millimetre-quantised and clearance-checked; mode restore tests in the PR that adds the mode (§9.2, §11). **17** catalog batches capped at 256 before allocation; one operation at a time; hour-run cap assertions and post-reclamation baselines (§8.2, §11). **18** a wire grammar with presence tags fixed by the mode, the stance mapping, `u64` counters with checked exhaustion, golden bytes at the last values (§2.2). **19** a pilot's demand acts only while its walker is Seated in a pilot seat (amends WP-F4 §3) (§6.4). **20** `airControl` and `airResistance` admitted only at 0, `groundContactEps` carried unused, spherical environment grids refused (§3.1–3.2, §14) |
 | 5 | Astra (`out/review/f8-brief-astra5.md`) | 20 (6 P1, 14 P2) | Revised (r6), **restructured**: five rounds (16, 10, 21, 20, 20 findings) re-checked four coupled PRs each time without converging, so the brief now designs only PRs 1–2 (Part A, §1–§14) and fixes PRs 3–4's scope as requirements, settled decisions, reserved interfaces and open items (Part B, §15–§17), designed and reviewed before PR 3, after the precedent of WP-F6's PR 3 and WP-F4's PR 2. Part A depends on nothing only Part B defines: walkers are always Walking in PR 2; command 23, action `MountLadder`, modes 1–5, the encoding's Part B tags, `UcWalker` bytes 68–175, `UcStatus.registrar_skips`, `UC_CAP_WALK_GRANTS` and rounding rows F8-14–16 and F8-18 are reserved (§15.2). F0's exit items are mapped to the part that delivers them; the check is met when Part B is done. Astra confirmed F8's numbering against F6 at `39f0762`. **Answered in Part A:** **1** `UC_DOOR_ORDER` (24) and `UC_LIFT_CALL` (25) have one subject, the ship incarnation, which is also the lane; the actor rides in the payload and is checked in a bound session as `UC_DEMAND`'s pilot; the registrar's `UC_DOOR` (2) keeps its meaning; recovery by lane receipt or publication, a different-id ship and a delayed order across re-creation tested (§7.3). **2** sparse aperture and lift entries carry their ordinal, strictly increasing, with canonical omission of initial rows; a golden pair differing only in the opened aperture, restored and queried through each doorway (§2.4). **3** the ground probe is a multi-hit query whose refused groups (too high, non-walkable, not crossed) are passed over, so the lower support survives; an airborne walker lands only on a plane its feet crossed this tick, within 1 mm; the 591 mm tread held 120 ticks at four offsets, and a jump beside a 1.1 m box (§4.6). **4** cylinder and sphere operands formed exactly before conversion; in the 10⁻⁶ mm band the hit time is a certified entry on a 2⁻⁴⁰ grid (F8-19); the oracle decides by exact KKT minimisation, so tangents at any rational `t` are exact; both witnesses pinned on both targets (§4.5). **6** lift-bound apertures take an authoritative lift target (`target`), applied with occupancy deferral inside the lift's settling, before its departure check reads it; reopening a deferred close keeps the collision open; an initially open gate, a zero-duration gateway and a walker in the gate tested (§6.2–6.3). **7** the support revalidated at the tick's start; the grounded law subtracts the stored support velocity and adds tick `k`'s, so riders and jumps follow an accelerating carriage; support loss and `g_z ≥ 0` select the airborne law (§4.3). **8** the feet go to the support plane's height at the committed feet, clamped to the contact point and the span, with the step limit kept on the contact point; one rollback probe with a blocked outcome (`walk_blocked`) (§4.6). **9** locality rejection of every member, mandatory environments included, for every query shape, in `i128`, before narrowing; a walker at its own environment's extreme tested (§4.4). **10** entry is axis containment in the closed grid; exit is containment false and axis-to-grid distance `> r`; tests at 0, `r/2`, `r`, `r + 1 s-unit` from both memberships (§5.2). **12** every Part A timer stored as start and duration and compared by elapsed ticks (`UcLiftState` publishes start and duration); a checkpoint near `u64::MAX` stepped to the last tick (§6.4). **14 (lift half)** `QueueWaitTime` and `IdlingPeriod` added to §3.2's lift fields. **Moved to Part B's open items (§17):** 5, 7 (seat and transition part), 11, 12 (remount and transition timers), 13, 14 (ladder half), 15, 16, 17, 18, 19, 20. **Sweep** of Part A: identity in encodings (the support named by section kind and owner, ordinal-keyed sparse rows, one command subject); lower states kept (the probe's pass-over, the blocked outcome keeps its support); an exact fallback for every pinned binary64 boundary (walkability, start classes and the touching sign, grid containment and distance, occupancy and clearance, the airborne crossing; §9.3); locality before every narrowing subtraction (crossing entry tests in the parent frame first); timers instead of sums (input latches, sensor windows, door clips, lift phases) |
+| 6 | Astra (`out/review/f8-brief-astra6.md`) | 15 (5 P1, 10 P2) | Revised (r7). Astra accepted the Part A/B split and PR 4's dependency on F9, confirmed the numbering against F6 at `f4d560c`, and found round 5's resolutions holding. **1** PR 1 amends the three F10 contracts — prep merges a bundle for every scenario, `scenario-verify` requires a bundle and a world only when defined and accepts environment inputs of `environment` + `interior`, session admission accepts an `interior` keyed to an environment — and accepts `c2_hangar`, `golem_showcase` and `phase1_route` through normal prep, the deep check, `scenario-verify` and a session opened on the recorded artifact, which PR 2's real-pack tests load (§3.5, §14). **2** the support names its endpoint (rest or open triangles); an endpoint change invalidates it at revalidation; objects without open triangles keep the rest-geometry fallback; restore accepts a support whose endpoint is no longer in force, so the stage-5/stage-6 tick checkpoints (§2.2, §2.4, §4.3). **3** the clip-age invariant applies only while a clip is timing (not deferred); held-gate round trips (§6.2). **4** the airborne ground step runs whatever `vel_z`; the crossing compares the feet with the support's plane at its start-of-tick and end-of-tick poses (`h₀ ≥ −τ`, `h₁ ≤ 0`, `h₁ ≤ h₀`); rising and descending supports tested after membership changes (§4.3, §4.6, §5.2). **5** one `I512` type for exact predicates with every operand width proved from admission and locality (walkability `< 2³⁸⁸`); review r6's 267-bit case pinned on both targets (§4.6, §9.3). **6** objects partitioned by carriage ownership before aperture endpoints enter a tree (no ghost gate); sensors located by their own reach; brute-force checks through the vacated gate and for an outlying sensor (§4.4–4.5). **7** coplanarity by the exact sign of `u · n`; cylinders hit only when their entry root lies in their valid interval (`q(0) ≤ r²` goes to the end sphere); skew-line forms for the exact decision; the oracle takes the earliest minimiser; a face-grazing interval case (§4.5). **8** restore recomputes the aperture and lift reserves from content and enforces the PR 2 walker invariants (`pose_epoch = 1`, `angular = 0`, `orientation` from `facing`) (§2.4). **9** F5's and F6's exclusions kept (Transit, settled, `OutOfRange`, the latter also skipping F8's crossing); walker crossings after every F5/F6 stage-6 step, seeing the post-arrival tree; F8's interior steps run for every live ship (§4.1, §5.2). **10** the probe starts 1 mm above the step limit, so a tread exactly at it is met at `t > 0`, with `t = 0` contacts shown to be always refused; spreads admitted from 20 mm (§3.4, §4.6). **11** settling bounded by `6 (q + 1) ≤ 36` steps; the carriage's signed displacement from the offsets before and after settling, so the arrival tick moves its final step; a jump on the final moving tick (§6.3, §7.4). **12** the stale-epoch measure taken at each command's execution in log order, with an applied `Place` and an applied input on a crossing tick pinned (§5.4). **13** the guarantee stated: exact outcomes only by F1's one-outstanding-request lane receipt, otherwise reconciliation with current state; two histories with one final publication and different receipts tested (§7.3). **14** `|v_des| ≤ s (1 + 10⁻⁶)` registered; `k_i = 0` keeps the relative velocity; the three-tick check scoped to `k_i ≥ 47.1/s` (§4.2–4.3, §9.1, §10). **15** B4 restores the hour proof's workload (216,000 ticks, retirement and retries at the boundaries, reattachment, incarnation churn, samples every tick, retained and peak bytes at every tick, the reference registrar) and B5 the in-game hour run's (§16). **Sweep** of Part A: operand widths proved for every exact comparison (§9.3); invariants checked on held and deferred paths (deferred doors, blocked lifts, sensor windows, interior steps never paused); identity keys completed (the support's endpoint, contact ordering by endpoint, occupancy against walkers as the log left them); no stage rule overrides F5's or F6's exclusions |
