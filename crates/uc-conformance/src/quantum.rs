@@ -487,14 +487,18 @@ pub fn route(path: &str, bundle: Option<&str>, placement: Option<usize>) -> Resu
             .ok_or_else(|| format!("placement {i} is out of range: the record has {} placements", placements.len()))?,
         None => placements.last().ok_or("the record has no placements (0 placements)")?,
     };
-    let root = std::path::Path::new(path).parent().and_then(|p| p.parent()).ok_or("the record's content root")?;
+    // The record resolved to an absolute path first, so a bare file name works too (code review r7, finding 1).
+    let record_path = std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))?;
     let scenario = record["scenario"].as_str().ok_or("the record names no scenario")?;
     // The bundle the record names (`bundle.pack`, relative to the content root), unless given (a copy on Linux); either
     // way its digest must be the one recorded at preparation (code review r2, finding 7).
     let recorded = record["bundle"]["digest"].as_str().ok_or("the record has no bundle digest")?;
     let bundle_path = match bundle {
         Some(b) => std::path::PathBuf::from(b),
-        None => root.join(record["bundle"]["pack"].as_str().ok_or("the record names no bundle pack")?),
+        None => {
+            let root = record_path.parent().and_then(|p| p.parent()).ok_or("the record's content root")?;
+            root.join(record["bundle"]["pack"].as_str().ok_or("the record names no bundle pack")?)
+        }
     };
     let (vehicle, area) = (p["vehicle"].as_str().unwrap_or_default(), p["landing_area"].as_str().unwrap_or_default());
     let bytes = std::fs::read(&bundle_path).map_err(|e| format!("{}: {e}", bundle_path.display()))?;

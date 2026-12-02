@@ -1540,8 +1540,9 @@ are exact 256-bit comparisons; the departure and arrival use F4's and F5's link 
 the comparison, the remainder check of §8.2, and **one division routine** `mul_div(a, b, d, rounding)`: the 256-bit
 product of two non-negative `u128` divided by a positive `u128`, exactly (long division on 64-bit limbs), rounded half
 away (the stage-two speeds, row F6-4, quotient below 2⁶³) or floored (the positions `Z`, row F6-5, quotient below
-2⁷⁶). No 256-bit square root is needed (§6.1 shifts instead). A transit tick uses at most two of these divisions (one
-speed, one position).
+2⁷⁶). No 256-bit square root is needed (§6.1 shifts instead). Stage 4q uses at most three of these divisions a
+transit tick (two speeds and one position, for a stage-two move); a whole transit tick uses at most six, on the last
+tick of a cut ramp leg, where stage 6 also reconstructs the abort speed from the stored `w` (code review r7).
 
 **Witnesses** (`scripts/check_determinism.ps1`, a `uc-conformance` line each): the plan's `(n₁, n₂, h, c, N, T)`, its
 emitted peak and the arrival position for the legs of §6.4's table on the synthetic profiles; the radius construction's
