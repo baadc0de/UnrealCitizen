@@ -7,7 +7,9 @@ param([switch]$BotOnly, [Parameter(ValueFromRemainingArguments)] [string[]]$BotA
 $workspace = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $linuxArgs = @(foreach ($a in $BotArgs) {
     if ($a -and (Test-Path -LiteralPath $a -PathType Leaf)) {
-        (& wsl.exe -d archlinux -u root -- wslpath -a ((Resolve-Path -LiteralPath $a).Path)).Trim()
+        # C:\x\y -> /mnt/c/x/y (WSL's argument passing would eat the backslashes).
+        $full = (Resolve-Path -LiteralPath $a).Path
+        '/mnt/' + $full.Substring(0, 1).ToLowerInvariant() + ($full.Substring(2) -replace '\\', '/')
     } else { $a }
 })
 $only = if ($BotOnly) { '1' } else { '' }

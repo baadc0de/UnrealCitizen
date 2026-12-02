@@ -275,3 +275,93 @@ fn a_cooldown_no_leg_can_have_produced() {
         "a Cooldown with no reachable destination",
     );
 }
+
+/// §8.2 "the departure from its own geometry" (review r8, finding 1): the 1,000 km twin with the station's marker exactly
+/// 1,000 km away needs `R_dep = max_ppm`, so `k_dep` = 1 + max(318, 90 + 600) = 691: its real departure at 691 restores,
+/// the same leg restated as departing at 391 is refused.
+#[test]
+fn a_finite_range_leg_departs_no_earlier_than_k_dep() {
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, RANGE_1000_KM, STAR, [STATION_X_MM + 1_000 * KM_MM, 0, 0], FACING_MINUS_X);
+    q.step(&[q.order(1, Action::Spool, 0), q.order(1, Action::Target, D_STATION)]);
+    let calibrated = q.until(QC::Calibrated, 800);
+    assert_eq!(q.q(1).sample.requirement, 10_000_000_000);
+    assert_eq!(calibrated, 2 + 90 + 600 - 1, "90 delay ticks, then 600 steps");
+    q.step(&[q.order(1, Action::Engage, 0)]);
+    let dep = q.q(1).leg.expect("departed").departure_tick;
+    assert_eq!(dep, 692);
+    q.run(3);
+    with(&q, q.tick, |_| {}).unwrap();
+    let index = u64::from(q.q(1).leg.unwrap().index);
+    refused(with(&q, 391 + index - 1, |d| leg(d).departure_tick = 391), "a finite-range leg departing at 391");
+    with(&q, 691 + index - 1, |d| leg(d).departure_tick = 691).unwrap();
+}
+
+/// §8.2's early cooldowns on review r8's slow drive (`D` = 2 mm/s, `E` = 0, `A₁ = A₂` = 1 mm/s², 14.4 s): at `k_min + 1`
+/// and `+ 2` 7 ticks admitted and 8 refused, at `+ 2` 14 refused, at `+ 3` 14 admitted, `T_cool` only from `k_min + 63`;
+/// and the flat drive (`D = E` = 1 mm/s) with `T_cool` admitted at `k_min`.
+#[test]
+fn early_cooldowns_of_a_slow_and_a_flat_drive() {
+    let drive = |d: i64, e: i64| {
+        let mut f = flight();
+        let mut q = quantum();
+        for p in [&mut q.normal] {
+            (p.drive_speed_mm_s, p.engage_speed_mm_s, p.stage_one_accel_mm_s2, p.stage_two_accel_mm_s2) = (d, e, 1, 1);
+        }
+        f.quantum.params.drive_speed_mm_s = d;
+        (f, q)
+    };
+    for (name, d, e, cases) in [
+        ("slow", 2, 0, vec![(1u64, 7u64, true), (1, 8, false), (2, 7, true), (2, 14, false), (3, 14, true), (62, 864, false), (63, 864, true)]),
+        ("flat", 1, 1, vec![(0, 864, true), (0, 865, false)]),
+    ] {
+        let c = content_of(vec![drive(d, e)], world_section()).unwrap();
+        let t = c.quantum(0).unwrap().normal.ticks;
+        println!("{name}: k_min {} N_min {} top_E {} T_cool {}", t.k_min, t.n_min, t.top_e, t.cool);
+        let mut q: Q = Q::on(c);
+        spawn(&mut q, 1, 0, STATION, [1_000_000, 0, 0], [0; 4]);
+        q.run(t.k_min + 70 - q.tick);
+        for (e, remaining, ok) in cases {
+            let k = t.k_min + e;
+            let r = with(&q, k, |d| {
+                let s = qs(d);
+                s.phase = Phase::Cooldown;
+                s.cooldown_end = k + remaining;
+            });
+            assert_eq!(r.is_ok(), ok, "{name} at k_min + {e}: {remaining} remaining ({r:?})");
+        }
+    }
+}
+
+/// §8.2 "What the stored sample decides" on review r7's drive (`rate` 60 per s, `min = max` = 1, `θ_p` = 60°, so
+/// `c_process` = 500,000 and the step there 500,000): on the first eligible tick with the sample at `c_process`,
+/// 500,000 restores and 1,000,000 is refused.
+#[test]
+fn the_first_eligible_step_is_bounded_by_its_own_step() {
+    let mut q = quantum();
+    q.normal.calibration_rate = uc_pack::flight::ext::Signed(60f32.to_bits());
+    q.normal.min_calibration_requirement = uc_pack::flight::ext::Signed(1f32.to_bits());
+    q.normal.max_calibration_requirement = uc_pack::flight::ext::Signed(1f32.to_bits());
+    q.normal.calibration_process_angle_limit = uc_pack::flight::ext::Signed(60f32.to_bits());
+    q.normal.calibration_warning_angle_limit = uc_pack::flight::ext::Signed(60f32.to_bits());
+    q.normal.calibration_delay_us = 0;
+    let c = content_of(vec![(flight(), q)], world_section()).unwrap();
+    assert_eq!(c.quantum(0).unwrap().normal.c_process, 500_000);
+    let mut s: Q = Q::on(c);
+    spawn(&mut s, 1, 0, STATION, [1_000_000, 0, 0], [0; 4]);
+    s.step(&[s.order(1, Action::Spool, 0)]);
+    s.run(400);
+    // Spooled; a Target this tick is its first eligible tick (zero delay): forge the sample at c_process.
+    s.step(&[s.order(1, Action::Target, D_PLANET)]);
+    let k = s.tick;
+    let at = |cal: u64| {
+        with(&s, k, |d| {
+            let q = qs(d);
+            q.sample.cos_ppm = 500_000;
+            q.sample.requirement = 1_000_000;
+            q.calibration = cal;
+        })
+    };
+    at(500_000).unwrap();
+    refused(at(1_000_000), "the full requirement on the first eligible tick");
+}

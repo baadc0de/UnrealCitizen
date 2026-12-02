@@ -462,3 +462,62 @@ fn a_pilot_handoff_during_a_leg() {
     assert!(applied(&new));
     let _ = Fence { entity: PersistId(1), generation: 1, frame: 0, membership: 0 };
 }
+
+/// §5.2 "The geometry is the route's" (review r16, finding 1; review r17, finding 2), Astra's witness: a static child
+/// frame of the star at zero translation with the quaternion (0, 0, 480191942, 960383884), the route-frame marker at
+/// (6 × 10¹¹, 8 × 10¹¹, 0) m, the ship 1 m along local +X from the marker carried down into the child frame and facing
+/// local −X. Measured in the route frame its `cos_ppm` is about −10⁶ (beyond the warning angle: progress never
+/// advances); a ship restored Spooled with full progress at that pose is refused 18 at Engage; and with a 1,000 m range
+/// the sampled requirement is the route-frame separation's, 8,720,290,298 (not the down-carried 1 m's 5,005,000,000).
+#[test]
+fn the_sample_is_measured_in_the_route_frame() {
+    let mut w = world_section();
+    let mut rot = w.frames[1].clone();
+    rot.path.push(uc_pack::world::Segment::container("rot".to_string()));
+    rot.parent = Some(1);
+    rot.orientation = [0, 0, 480_191_942, 960_383_884];
+    rot.kind = uc_pack::world::FrameKind::Station;
+    rot.grid = None;
+    let mut far = rot.clone();
+    far.path = w.frames[1].path.clone();
+    far.path.push(uc_pack::world::Segment::container("far".to_string()));
+    far.orientation = [0, 0, 0, 1 << 30];
+    far.translation_um = [600_000_000_000_000_000, 800_000_000_000_000_000, 0];
+    w.frames.push(rot);
+    w.frames.push(far);
+    let mut d = w.destinations[0].clone();
+    d.frame = 10;
+    d.arrival_radius_um = 100_000;
+    d.obstruction_radius_um = 0;
+    d.record_guid = "far-guid".into();
+    w.destinations.push(d);
+    let mut ranged = quantum();
+    ranged.jump_range = uc_pack::flight::ext::Signed(1_000f32.to_bits());
+    let ships = vec![route_ships().remove(1), (flight(), ranged)];
+    let (rot, far, dest) = (10u32, 11u32, 5u32);
+    for (content, expect) in [(0u32, None), (1, Some(8_720_290_298u64))] {
+        let mut q: Q = Q::on(content_of(ships.clone(), w.clone()).unwrap());
+        let marker = q.w.carry_position(far, [0; 3], rot, 0).unwrap();
+        let place = [marker[0] + 3_600_000_000, marker[1], marker[2]];
+        spawn(&mut q, 1, content, rot, [(place[0] / S_PER_MM) as i64, (place[1] / S_PER_MM) as i64, (place[2] / S_PER_MM) as i64], FACING_MINUS_X);
+        q.edit(|d| d.entities.get_mut(&PersistId(1)).unwrap().pos = place).unwrap();
+        q.step(&[q.order(1, Action::Spool, 0), q.order(1, Action::Target, dest)]);
+        q.run(400);
+        let s = q.q(1);
+        println!("content {content}: cos_ppm {} requirement {} calibration {}", s.sample.cos_ppm, s.sample.requirement, s.calibration);
+        assert!(s.sample.cos_ppm < -999_000, "facing away from the route in F");
+        assert_eq!(s.calibration, 0, "beyond the warning angle: never advancing");
+        if let Some(r) = expect {
+            assert_eq!(s.sample.requirement, r, "the route-frame separation, 744.058 m");
+        } else {
+            // Restored Spooled with full progress and a stored in-band sample: Engage recomputes in F and refuses 18.
+            q.edit(|d| {
+                let qs = &mut d.entities.get_mut(&PersistId(1)).unwrap().ship.as_mut().unwrap().quantum;
+                qs.sample.cos_ppm = 1_000_000;
+                qs.calibration = qs.sample.requirement;
+            })
+            .unwrap();
+            refused(&mut q, 1, Action::Engage, 0, Refusal::NotAligned);
+        }
+    }
+}
