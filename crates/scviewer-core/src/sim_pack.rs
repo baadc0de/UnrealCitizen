@@ -9,6 +9,8 @@ mod doors;
 mod geometry;
 mod metadata;
 mod motion;
+#[cfg(test)]
+mod plan_tests;
 pub(crate) use doors::{CloseMode, Door, Unit};
 use crate::{DecomposedOptions, Materials, Session};
 use anyhow::{Context, Result, bail, ensure};
@@ -136,13 +138,29 @@ impl Instance {
             .unwrap_or((self.anchor, false))
     }
 }
-/// A vehicle-wide clip aperture (the landing gear, a door or panel of the root itself): its index, its closed and open
-/// channels (bound to every instance's nodes by name) and whether it starts open.
+/// A vehicle-wide clip aperture (the landing gear, a door or panel of the root itself): its index, the instances whose
+/// nodes ride it with their closed and open channels, and whether it starts open.
 struct ClipAperture {
     index: u32,
-    closed: motion::Keys,
-    open: motion::Keys,
+    riders: Riders,
     starts_open: bool,
+}
+enum Riders {
+    /// Every instance without an aperture of its own, bound by node name (the landing gear; a root fragment the runtime
+    /// makes no door of, whose initial row is all F8 uses).
+    All { closed: motion::Keys, open: motion::Keys },
+    /// A runtime door: only its qualifying rigs play its door calls, each its own outcome (review round 1, Terra
+    /// finding 1), by instance id: (closed, open).
+    Rigs(BTreeMap<String, (motion::Keys, motion::Keys)>),
+}
+impl ClipAperture {
+    /// The closed and open channels an instance's nodes take from this aperture, if it rides it.
+    fn keys(&self, instance: &str) -> Option<(&motion::Keys, &motion::Keys)> {
+        match &self.riders {
+            Riders::All { closed, open } => Some((closed, open)),
+            Riders::Rigs(rigs) => rigs.get(instance).map(|(c, o)| (c, o)),
+        }
+    }
 }
 struct Builder<'a, F> {
     files: F,
@@ -205,12 +223,12 @@ pub(crate) fn seat_rig_playback(model: &Model, rig: usize, tag: &str) -> Result<
     doors::playback(&model.catalog, &model.rigs[rig], "SeatState", tag)
 }
 impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
-    /// The keys of a door endpoint: each clip at the end its signed playback reaches, layered in order.
+    /// The keys of a door endpoint: each clip at the end its signed playback reaches, a layer of its own in order.
     fn bake(&self, ends: &[(usize, bool)]) -> Result<motion::Keys> {
         let mut keys = motion::Keys::new();
         for (clip, last) in ends {
             let entry = &self.clips[self.model.catalog.clips[*clip].entry];
-            motion::layer(&mut keys, motion::channels(Some(entry), &self.files, *last)?);
+            keys.push(motion::channels(Some(entry), &self.files, *last)?);
         }
         Ok(keys)
     }
@@ -288,7 +306,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         } else {
             None
         };
-        let open = motion::channels(clip, &self.files, true)?;
+        let open = motion::Keys::of(motion::channels(clip, &self.files, true)?);
         // One reversible clip can carry both Open and Close: the game closes it by playing it backwards to its first frame.
         let close_clip = if door["transition_tag"].is_null() {
             close_tag
@@ -297,15 +315,17 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         } else {
             None
         };
-        let closed = motion::channels(close_clip.or(clip), &self.files, close_clip.is_some())?;
-        // A runtime door (WP-F8 §3.2) bakes its endpoints by the signed playback of its agreeing complete outcome; an
-        // aperture the runtime does not treat as a door keeps the bake above (its initial row is all F8 uses of it).
+        let closed = motion::Keys::of(motion::channels(close_clip.or(clip), &self.files, close_clip.is_some())?);
+        // A runtime door (WP-F8 §3.2) bakes its endpoints by the signed playback of its agreeing complete outcome on
+        // this instance's rig; an aperture the runtime does not treat as a door keeps the bake above (its initial row is
+        // all F8 uses of it).
         let plan = aperture
             .and(self.model.instance_unit.get(&id))
             .and_then(|u| self.model.doors[*u].as_ref())
-            .map(|d| (d.open_bake.clone(), d.closed_bake.clone()));
+            .and_then(|d| d.bakes.get(&id))
+            .cloned();
         let (open, closed) = match plan {
-            Some((o, c)) => (self.bake(&o)?, self.bake(&c)?),
+            Some(b) => (self.bake(&b.open)?, self.bake(&b.closed)?),
             None => (open, closed),
         };
         let mut worlds: Vec<Mount> = Vec::new();
@@ -330,7 +350,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
                     .is_ok_and(|keys| asset.nodes.iter().any(|n| keys.contains_key(&n.name)))
             };
             for (clip, last) in motion::fragment_play(self.clips, owner, "SeatState", &tag, binds) {
-                motion::layer(&mut none, motion::channels(Some(clip), &self.files, last)?);
+                none.push(motion::channels(Some(clip), &self.files, last)?);
             }
         }
         let base = if aperture.is_some() {
@@ -344,13 +364,13 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
             let parent = node.parent.map(|i| worlds[i]).unwrap_or(base);
             let bind_m = node.parent.map(|i| binds[i]).unwrap_or(base.closed) * node.local;
             binds.push(bind_m);
-            let own = clip_apertures
-                .iter()
-                .filter(|_| aperture.is_none())
-                .find(|c| c.open.contains_key(&node.name));
+            let own = clip_apertures.iter().filter(|_| aperture.is_none()).find_map(|c| {
+                let (c_closed, c_open) = c.keys(&id)?;
+                c_open.contains_key(&node.name).then_some((c.index, c_closed, c_open, c.starts_open))
+            });
             let (closed_keys, mount_open) = match (driven, own) {
                 (Some(index), _) => (&closed, Some((index, &open, starts_open))),
-                (None, Some(c)) => (&c.closed, Some((c.index, &c.open, c.starts_open))),
+                (None, Some((index, c_closed, c_open, c_starts_open))) => (c_closed, Some((index, c_open, c_starts_open))),
                 (None, None) => (if aperture.is_some() { &closed } else { &none }, None),
             };
             let closed_m = parent.closed * motion::local(node, closed_keys, path)?;
@@ -543,7 +563,8 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
             self.extra_apertures.insert(id);
         }
         // Instance units: the fragment of its own open clip, else (a rig that plays other entities' clips, as the runtime
-        // lets a rig without clips of its own) the fragment of its first runtime door interaction.
+        // lets a rig without clips of its own) the fragment of its first runtime door interaction; every other interaction
+        // is accounted for after the analysis.
         let mut units: Vec<Unit> = vec![];
         for (id, (rig, fragment)) in &own {
             if id.starts_with('\u{0}') {
@@ -602,6 +623,36 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
                     found.push(None);
                 }
                 Err(e) => return Err(e),
+            }
+        }
+        // Every runtime door interaction is a unit's (review round 1, Terra finding 4; implementation note i16): a unit
+        // holds an interaction when the rig is among its rigs and the fragment is its own. An instance is one aperture
+        // with one fragment, so a rig the runtime makes a door of for a second fragment (shared bone names, a root
+        // fragment on an instance with an aperture of its own) has motion no row carries: refused on a vehicle; in an
+        // environment, whose doors are fixed in Phase 1 (note i15), its doors are written `other` and listed.
+        let mut lost: BTreeSet<usize> = BTreeSet::new();
+        for i in &interactions {
+            if units.iter().any(|u| u.rigs.contains(&i.rig) && u.fragment.eq_ignore_ascii_case(&i.fragment)) {
+                continue;
+            }
+            let held: Vec<String> = units.iter().filter(|u| u.rigs.contains(&i.rig)).map(|u| format!("{} (fragment {})", u.id, u.fragment)).collect();
+            let message = format!(
+                "rig {}: the runtime's door interaction for fragment {} (joint {}) has no aperture row; the rig's apertures: {} (WP-F8 §3.2, implementation note i16)",
+                rigs[i.rig].id,
+                i.fragment,
+                i.joint,
+                if held.is_empty() { "none".to_owned() } else { held.join(", ") }
+            );
+            ensure!(!vehicle, "{message}");
+            self.model.unrepresentable.push(message);
+            lost.insert(i.rig);
+        }
+        for (u, d) in units.iter().zip(found.iter_mut()) {
+            if let Some(rig) = d.as_ref().and_then(|d| d.qualifying.iter().find(|r| lost.contains(r))) {
+                self.model
+                    .unrepresentable
+                    .push(format!("{}: rig {} is also the runtime's door for a fragment no row holds (implementation note i16)", u.id, rigs[*rig].id));
+                *d = None;
             }
         }
         let pairs: Vec<(&Unit, &Door)> = units.iter().zip(&found).filter_map(|(u, d)| d.as_ref().map(|d| (u, d))).collect();
@@ -704,13 +755,15 @@ fn assemble<'s, 'a>(
     if !gear_clips.is_empty() {
         let mut landed = motion::Keys::new();
         for clip_name in &gear_clips {
+            let mut merged = motion::Channels::new();
             for clip in b
                 .clips
                 .iter()
                 .filter(|c| motion::name(c) == Some(clip_name.as_str()))
             {
-                motion::layer(&mut landed, motion::channels(Some(clip), &b.files, true)?);
+                motion::merge(&mut merged, motion::channels(Some(clip), &b.files, true)?);
             }
+            landed.push(merged);
         }
         let index = b.pack.apertures.len().try_into()?;
         b.pack.apertures.push(Aperture {
@@ -722,17 +775,17 @@ fn assemble<'s, 'a>(
         b.model.aperture_unit.push(None);
         b.clip_apertures.push(ClipAperture {
             index,
-            closed: motion::Keys::new(),
-            open: landed,
+            riders: Riders::All { closed: motion::Keys::new(), open: landed },
             starts_open: true,
         });
     }
     // The root's own doors and panels (N6b, the Golem's entry door and component panels): each fragment of a clip the
     // root entity owns that carries Open (in either tag array, finding r34-k10) is an aperture `<root>/<fragment>`. A
-    // runtime door bakes its endpoints by the signed playback of its agreeing complete outcome (WP-F8 §3.2: open where
-    // the open playback ends; closed where its forward close ends, or where the open playback starts when the call is
-    // reversible or its close inert); any other keeps the earlier bake (open: that clip's last keys; closed: a separate
-    // Close clip's last keys, or the same clip's first keys). They start closed, as the game spawns a door without data.
+    // runtime door moves its qualifying rigs only, each baked by the signed playback of its own agreeing complete
+    // outcome (WP-F8 §3.2: open where the open playback ends; closed where its forward close ends, or where the open
+    // playback starts when the call is reversible or its close inert; review round 1, Terra finding 1); any other keeps
+    // the earlier bake for every instance (open: that clip's last keys; closed: a separate Close clip's last keys, or the
+    // same clip's first keys). They start closed, as the game spawns a door without data.
     let root_clips: Vec<&J> = b.clips.iter().filter(|c| root_owned(c, name)).collect();
     let tagged = |c: &J, fragment: &str, tag: &str| arr(&c["fragments"]).iter().any(|f| f["fragment"].as_str() == Some(fragment) && has_tag(f, tag));
     for fragment in b.root_fragments(name) {
@@ -741,16 +794,22 @@ fn assemble<'s, 'a>(
         };
         let close_clip = root_clips.iter().copied().find(|c| tagged(c, &fragment, "Close") && !std::ptr::eq(*c, open_clip));
         let unit = b.root_units.get(&fragment).copied();
-        let plan = unit.and_then(|u| b.model.doors[u].as_ref()).map(|d| (d.open_bake.clone(), d.closed_bake.clone()));
-        let (open, closed) = match plan {
-            Some((o, c)) => (b.bake(&o)?, b.bake(&c)?),
-            None => (
-                motion::channels(Some(open_clip), &b.files, true)?,
-                match close_clip {
+        let plan = unit.and_then(|u| b.model.doors[u].as_ref()).map(|d| d.bakes.clone());
+        let riders = match plan {
+            Some(bakes) => {
+                let mut rigs = BTreeMap::new();
+                for (rig, bake) in bakes {
+                    rigs.insert(rig, (b.bake(&bake.closed)?, b.bake(&bake.open)?));
+                }
+                Riders::Rigs(rigs)
+            }
+            None => Riders::All {
+                open: motion::Keys::of(motion::channels(Some(open_clip), &b.files, true)?),
+                closed: motion::Keys::of(match close_clip {
                     Some(c) => motion::channels(Some(c), &b.files, true)?,
                     None => motion::channels(Some(open_clip), &b.files, false)?,
-                },
-            ),
+                }),
+            },
         };
         let index = b.pack.apertures.len().try_into()?;
         b.pack.apertures.push(Aperture {
@@ -760,12 +819,7 @@ fn assemble<'s, 'a>(
             close_tag: close_clip.map(|_| "Close".into()),
         });
         b.model.aperture_unit.push(unit);
-        b.clip_apertures.push(ClipAperture {
-            index,
-            closed,
-            open,
-            starts_open: false,
-        });
+        b.clip_apertures.push(ClipAperture { index, riders, starts_open: false });
     }
     let root_instance = b.place(
         name.into(),

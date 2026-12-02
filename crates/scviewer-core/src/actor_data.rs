@@ -48,10 +48,12 @@ pub mod convert {
         ensure!(q <= i64::MAX as u128, "{what} = {x} is out of range");
         Ok(if negative { -(q as i64) } else { q as i64 })
     }
-    /// As [`exact`], into a `u32`; a negative or too large value refused (WP-F8 §3.6: magnitudes are unsigned).
+    /// As [`exact`], into a `u32`; a negative or too large value refused (WP-F8 §3.6: magnitudes are unsigned). The sign
+    /// is the source value's, read before rounding: a negative value below half a stored unit is refused too (`-0` is
+    /// zero).
     pub fn unsigned(x: f64, k: u32, what: &str) -> Result<u32> {
+        ensure!(x >= 0. || x.is_nan(), "{what} = {x} is negative; the field is a magnitude (WP-F8 §3.3)");
         let v = exact(x, k, what)?;
-        ensure!(v >= 0, "{what} = {x} is negative; the field is a magnitude (WP-F8 §3.3)");
         u32::try_from(v).map_err(|_| anyhow::anyhow!("{what} = {x} does not fit the field"))
     }
     /// As [`exact`], into an `i32`.

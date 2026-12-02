@@ -113,7 +113,7 @@ fn the_signed_endpoints_follow_the_playback() {
         let rigs = [rig("r", "door", &["leaf"], Some(record(Some("Open"), Some(1.))))];
         let d = run(clips, &rigs, &unit("F", vec![0], &["leaf"])).unwrap().expect("a door");
         assert_eq!(d.close_mode, CloseMode::Reversed);
-        assert_eq!((d.open_bake.clone(), d.closed_bake.clone()), (vec![(0, open_last)], vec![(0, !open_last)]), "{rate}");
+        assert_eq!(d.bakes["r"], Bake { open: vec![(0, open_last)], closed: vec![(0, !open_last)] }, "{rate}");
         let t = if rate.abs() == 1. { 60 } else { 120 };
         assert_eq!((d.open_ticks, d.close_ticks, d.open_play_ticks, d.close_play_ticks), (t, t, t, t), "{rate}");
         assert_eq!(d.playable, uc_pack::interior::playable::BOTH);
@@ -209,7 +209,7 @@ fn complete_outcomes_over_scope_components() {
     // A disjoint-scope pair (A 30 ticks, B 60 ticks): one outcome, 60 ticks, both leaves open.
     let d = run(leaves(&[("a", &["A"], 15, "leaf_a"), ("b", &["B"], 30, "leaf_b")]), &rigs, &u).unwrap().unwrap();
     assert_eq!((d.open_ticks, d.open_play_ticks), (60, 60));
-    assert_eq!(d.open_bake.len(), 2);
+    assert_eq!(d.bakes["r"].open.len(), 2);
     // A competing pair (one scope, 30 and 60 ticks): two outcomes, refused naming each with its tick, in both catalog
     // orders with the same message.
     let e1 = err(run(leaves(&[("a", &["S"], 15, "leaf_a"), ("b", &["S"], 30, "leaf_a")]), &rigs, &u));
@@ -329,7 +329,7 @@ fn a_shared_clip_in_all_four_sign_pairs() {
         let bit = d.playable & uc_pack::interior::playable::CLOSE != 0;
         assert_eq!(bit, mode == CloseMode::ReversibleShared, "{open}/{close}");
         // The closed endpoint is the open playback's start in every case.
-        assert_eq!(d.closed_bake, vec![(0, open <= 0.)]);
+        assert_eq!(d.bakes["r"].closed, vec![(0, open <= 0.)]);
     }
 }
 
@@ -406,4 +406,56 @@ fn tags_in_either_array_and_the_authored_lock() {
     let locked = DoorRecord { open_tag: Some("Open".into()), close_tag: Some("Close".into()), is_locked: Some(true), ..record(None, Some(1.)) };
     let d = run(generic(1., 1., 30), &[rig("r", "door", &["leaf"], Some(locked))], &unit("F", vec![0], &["leaf"])).unwrap().unwrap();
     assert!(d.locked && d.has_record);
+}
+
+#[test]
+fn complete_outcome_timing_is_compared_on_the_global_maxima() {
+    // Review round 1 (Terra), finding 3: a component whose alternatives take 30 and 60 ticks beside an independent
+    // 100-tick component: every complete outcome takes 100 ticks, whichever component comes first.
+    let rigs = [rig("r", "door", &["leaf_a", "leaf_b"], None)];
+    let u = unit("F", vec![0], &["leaf_a", "leaf_b"]);
+    for (first, second, dominating) in [("a", "b", "c"), ("y", "z", "c")] {
+        let clips = leaves(&[(first, &["S"], 15, "leaf_a"), (second, &["S"], 30, "leaf_a"), (dominating, &["T"], 50, "leaf_b")]);
+        let d = run(clips, &rigs, &u).unwrap().unwrap();
+        assert_eq!((d.open_ticks, d.open_play_ticks), (100, 100), "{first}{second} beside {dominating}");
+    }
+    // 30 or 90 ticks beside 60: the outcomes take 60 or 90 ticks, refused in both orders.
+    for (first, second, other) in [("a", "b", "c"), ("y", "z", "c")] {
+        let clips = leaves(&[(first, &["S"], 15, "leaf_a"), (second, &["S"], 45, "leaf_a"), (other, &["T"], 30, "leaf_b")]);
+        let e = err(run(clips, &rigs, &u));
+        assert!(e.contains("disagree on their ticks"), "{e}");
+    }
+}
+
+#[test]
+fn extreme_rates_and_zero_length_clips_do_not_panic() {
+    // Review round 1 (Terra), finding 5. A finite rate of 2¹²⁷ at 512 fps: the denominator 512 × 2²³ × 2¹⁰⁴ is beyond
+    // u128, and the exact duration one tick (zero for a zero-length clip).
+    let huge = 2f32.powi(127);
+    assert_eq!(door_ticks(30, 512, huge), Some(1));
+    assert_eq!(door_ticks(30, 30, -huge), Some(1));
+    assert_eq!(door_ticks(0, 512, huge), Some(0));
+    // The least subnormal rate: a zero-length clip takes 0 ticks; one frame takes more than u64 holds.
+    let tiny = f32::from_bits(1);
+    assert_eq!(door_ticks(0, 30, tiny), Some(0));
+    assert_eq!(door_ticks(1, 30, tiny), None);
+    // 2⁻²⁴: 60 × 2²⁴ ÷ 30 exactly.
+    assert_eq!(door_ticks(1, 30, 2f32.powi(-24)), Some(2 << 24));
+    // Non-finite and zero rates have no duration.
+    for r in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.] {
+        assert_eq!(door_ticks(30, 30, r), None, "{r}");
+    }
+    // Through the door rules: 2¹²⁷ plays in one tick; a zero-length clip in 0.
+    let rigs = [rig("r", "door", &["leaf"], None)];
+    let u = unit("F", vec![0], &["leaf"]);
+    let d = run(generic(huge, 1., 30), &rigs, &u).unwrap().unwrap();
+    assert_eq!((d.open_ticks, d.close_ticks), (1, 60));
+    let d = run(generic(1., 1., 0), &rigs, &u).unwrap().unwrap();
+    assert_eq!((d.open_ticks, d.open_play_ticks, d.close_ticks), (0, 0, 0));
+    // A binary32 product that overflows (f32::MAX × rig speed 2), and 0 × ∞ (NaN): refused by name.
+    let rec = |s: f32| DoorRecord { open_tag: Some("Open".into()), close_tag: Some("Close".into()), ..record(None, Some(s)) };
+    let e = err(run(generic(f32::MAX, 1., 30), &[rig("r", "door", &["leaf"], Some(rec(2.)))], &u));
+    assert!(e.contains("clip open has a composed rate of inf"), "{e}");
+    let e = err(run(generic(0., 0., 30), &[rig("r", "door", &["leaf"], Some(rec(f32::INFINITY)))], &u));
+    assert!(e.contains("clip open has a composed rate of NaN"), "{e}");
 }

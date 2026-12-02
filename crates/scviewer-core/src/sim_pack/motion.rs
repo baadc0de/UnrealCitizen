@@ -45,9 +45,33 @@ pub(super) fn fragment_names(clips: &[J], fragment: &str, tag: &str) -> Vec<Stri
     }
     out
 }
-/// Channels by exact source node name: the game binds a bone by the CRC of its case-sensitive name
+/// One clip's channels by exact source node name: the game binds a bone by the CRC of its case-sensitive name
 /// (`FSCClipSampling::BoneHash`), so "body" never receives "Body". A name may carry one variant per source skeleton.
-pub(super) type Keys = BTreeMap<String, Vec<Key>>;
+pub(super) type Channels = BTreeMap<String, Vec<Key>>;
+/// Clips layered in start order. The runtime binds each clip to a receiving rig on its own (`DeriveBinding`: per keyed
+/// node, the variant whose source path scores best against the receiver) and layers a later clip's channels over an
+/// earlier one's (`EvaluateClips`), so each layer's variant is chosen for the receiver before the layers combine
+/// (review round 1, Terra finding 2), in [`local`].
+#[derive(Default)]
+pub(super) struct Keys {
+    layers: Vec<Channels>,
+}
+impl Keys {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+    /// One clip's channels.
+    pub(super) fn of(clip: Channels) -> Self {
+        Self { layers: vec![clip] }
+    }
+    /// A later clip over the earlier ones.
+    pub(super) fn push(&mut self, clip: Channels) {
+        self.layers.push(clip);
+    }
+    pub(super) fn contains_key(&self, node: &str) -> bool {
+        self.layers.iter().any(|l| l.contains_key(node))
+    }
+}
 /// The clips the runtime plays for one fragment and tag on one instance (`ASCVehicle::PlayFragmentAt`): fragments named
 /// `fragment` that carry `tag` (in tags or fragment tags) with a positive option weight, on clips that bind the instance,
 /// never an alias (a fragment naming another existing clip's animation); only the instance's own clips when it has any.
@@ -137,9 +161,10 @@ pub(super) fn fragment_play<'a>(
         .map(|(_, clips)| clips)
         .unwrap_or_default()
 }
-/// A later clip layer over an earlier one: each channel the top layer keys replaces the same channel below (per source
-/// skeleton).
-pub(super) fn layer(base: &mut Keys, top: Keys) {
+/// The entries of one clip name merged as the importer merges them into one clip (`FSCImportedClip`): each channel a
+/// later entry keys replaces the same channel of an earlier one per source skeleton, and the merged clip then binds as
+/// one.
+pub(super) fn merge(base: &mut Channels, top: Channels) {
     for (name, keys) in top {
         let variants = base.entry(name).or_default();
         for key in keys {
@@ -174,8 +199,8 @@ pub(super) fn channels<'a>(
     clip: Option<&J>,
     files: &impl Fn(&str) -> Result<&'a [u8]>,
     last: bool,
-) -> Result<Keys> {
-    let mut keys = Keys::new();
+) -> Result<Channels> {
+    let mut keys = Channels::new();
     let Some(clip) = clip else { return Ok(keys) };
     let sidecar: J = serde_json::from_slice(files(string(clip, "sidecar")?)?)?;
     for value in sidecar["bones"]
@@ -252,21 +277,30 @@ fn variant<'k>(keys: &'k [Key], receiver: &str) -> Option<&'k Key> {
             .then_with(|| x.source.cmp(&y.source))
     })
 }
+/// A node's local transform under the layered clips: each layer's variant chosen for the receiver, then each channel
+/// (position; rotation with its anchor) taken from the latest layer that keys it.
 pub(super) fn local(node: &geometry::Node, keys: &Keys, receiver: &str) -> Result<M> {
-    let Some(key) = keys.get(&node.name).and_then(|v| variant(v, receiver)) else {
+    let mut keyed = false;
+    let (mut position, mut rotation, mut anchor) = (None, None, None);
+    for key in keys.layers.iter().filter_map(|l| l.get(&node.name).and_then(|v| variant(v, receiver))) {
+        keyed = true;
+        if key.position.is_some() {
+            position = key.position;
+        }
+        if key.rotation.is_some() {
+            rotation = key.rotation;
+            anchor = key.anchor;
+        }
+    }
+    if !keyed {
         return Ok(node.local);
-    };
+    }
     let (scale, bind, p) = node.local.to_scale_rotation_translation();
-    let rotation = key
-        .rotation
-        .map(|q| match key.anchor {
+    let rotation = rotation
+        .map(|q| match anchor {
             Some(a) if a.xyz().abs().max_element() > 1e-6 => bind * a.inverse() * q,
             _ => q,
         })
         .unwrap_or(bind);
-    Ok(M::from_scale_rotation_translation(
-        scale,
-        rotation,
-        key.position.unwrap_or(p),
-    ))
+    Ok(M::from_scale_rotation_translation(scale, rotation, position.unwrap_or(p)))
 }

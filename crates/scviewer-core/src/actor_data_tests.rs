@@ -27,6 +27,10 @@ fn f8_1_converts_the_exact_f32_half_away_from_zero() {
     // A value that is not an f32, and a negative magnitude.
     assert!(convert::exact(0.1, 6, "x").is_err());
     assert!(convert::unsigned(f64::from(-0.25f32), 6, "x").unwrap_err().to_string().contains("negative"));
+    // Below half a stored unit (review round 1, Terra finding 6): the sign is checked before rounding; -0 is zero.
+    assert!(convert::unsigned(f64::from(-1e-8f32), 6, "x").unwrap_err().to_string().contains("negative"));
+    assert!(convert::unsigned(f64::from(-f32::from_bits(1)), 6, "x").unwrap_err().to_string().contains("negative"));
+    assert_eq!(convert::unsigned(-0.0, 6, "x").unwrap(), 0);
 }
 
 fn filter(pairs: &[(&str, &str)]) -> J {
@@ -174,6 +178,12 @@ fn selection_and_reading_errors_are_named() {
     records.get_mut(&guid(7)).unwrap()["dimensions"]["heightCollider"] = json!(-0.77f32);
     let e = format!("{:#}", run(&class, &records).unwrap_err());
     assert!(e.contains("ActorStanceDimensionsInfo.Crouch.dimensions.heightCollider") && e.contains("negative"), "{e}");
+    // A negative magnitude below half a stored unit (review round 1, Terra finding 6: -1e-8 m rounds to 0 µm): refused on
+    // its sign before rounding.
+    let (class, mut records) = world();
+    records.get_mut(&guid(102)).unwrap()["jumpHeight"] = json!(f64::from(-1e-8f32));
+    let e = format!("{:#}", run(&class, &records).unwrap_err());
+    assert!(e.contains("jumpHeight") && e.contains("negative"), "{e}");
     // A gait the enumeration does not declare.
     let (class, mut records) = world();
     records.get_mut(&guid(103)).unwrap()["params"]["defaultSpeed"] = json!("Teleport");

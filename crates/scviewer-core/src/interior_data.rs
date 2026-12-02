@@ -975,7 +975,11 @@ impl<'m> Parts<'m> {
                         from.push(format!("{} [{}]", m.rigs[r].id, t.1));
                     }
                 }
-                ensure!(ticks <= u64::from(uc_pack::interior::bounds::DOOR_TICKS), "{what}: {tag} plays {ticks} ticks, beyond 600");
+                ensure!(
+                    ticks <= u64::from(uc_pack::interior::bounds::DOOR_TICKS),
+                    "{what}: {tag} plays {ticks} ticks, beyond the {} a seat's rig-timed action admits (WP-F8 §3.4, implementation note i8)",
+                    uc_pack::interior::bounds::DOOR_TICKS
+                );
                 Ok((ticks as u32, from.join(", ")))
             };
             let (retract_ticks, retract_from) = rig_ticks("Retract")?;

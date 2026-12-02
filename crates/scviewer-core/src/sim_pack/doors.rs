@@ -12,10 +12,10 @@
 //!
 //! This module re-implements those rules over plain data (no archive), and from them gives each door unit its role, its
 //! completion and playback ticks (WP-F8 §3.2's single door rule: `⌈60 × LastFrame ÷ (fps × |rate|)⌉`, exact from the
-//! binary32 composed rate), its playable ends, authored lock and start, its close mode, and the clips that bake its two
-//! endpoints by the signed playback (the open endpoint where the open playback ends, the closed one where the close
-//! playback ends, or where the open playback starts for a reversible call). Every refusal of §3.2 that one aperture row
-//! cannot represent is an error naming the unit, the rigs and the values, in rig-id order.
+//! binary32 composed rate), its playable ends, authored lock and start, its close mode, and, per qualifying rig, the
+//! clips that bake that rig's two endpoints by the signed playback (the open endpoint where the open playback ends, the
+//! closed one where the close playback ends, or where the open playback starts for a reversible call). Every refusal of
+//! §3.2 that one aperture row cannot represent is an error naming the unit, the rigs and the values, in rig-id order.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -315,22 +315,35 @@ fn conflicts(a: &[String], b: &[String]) -> bool {
     a.is_empty() || b.is_empty() || a.iter().any(|s| b.iter().any(|t| ci(s, t)))
 }
 
-/// `⌈60 × last ÷ (fps × |rate|)⌉`, exact from the binary32 rate (WP-F8 §3.2, row F8-1's door rule); `None` beyond any
-/// representable tick count (a rate so slow the bound refuses it anyway).
+/// `⌈60 × last ÷ (fps × |rate|)⌉`, exact from the binary32 rate (WP-F8 §3.2, row F8-1's door rule): 0 for a zero-length
+/// clip at any rate; `None` for a rate of zero or one that is not finite (refused by name before, [`check_rates`]) and
+/// for a duration beyond `u64` (a rate so slow the bound refuses it anyway).
 pub(crate) fn door_ticks(last: u32, fps: u32, rate: f32) -> Option<u64> {
-    assert!(rate != 0. && rate.is_finite() && fps > 0);
+    if rate == 0. || !rate.is_finite() || fps == 0 {
+        return None;
+    }
+    // `0 < num < 2³⁸` (`last` a u32), `0 < den < 2⁵⁶` (`fps` a u32, `m < 2²⁴`).
+    let num = 60 * u128::from(last);
+    if num == 0 {
+        return Some(0);
+    }
     let bits = rate.abs().to_bits();
     let (exp, frac) = ((bits >> 23) & 0xff, bits & 0x7f_ffff);
     // |rate| = m × 2^e exactly.
     let (m, e): (u128, i32) = if exp == 0 { (u128::from(frac), -149) } else { (u128::from(frac | 0x80_0000), exp as i32 - 150) };
-    let num = 60 * u128::from(last);
     let den = u128::from(fps) * m;
+    // A shift fits u128 exactly when it is at most the operand's leading zeros (review round 1, Terra finding 5:
+    // `checked_shl` checks the shift amount, not the bits shifted out).
     if e >= 0 {
-        let den = den.checked_shl(e as u32)?;
-        u64::try_from(num.div_ceil(den)).ok()
+        // `den × 2^e ≥ 2¹²⁸ > num`: the ceiling of a positive fraction below 1.
+        if e as u32 > den.leading_zeros() {
+            return Some(1);
+        }
+        u64::try_from(num.div_ceil(den << e)).ok()
     } else {
+        // `num × 2^shift ≥ 2¹²⁸`: the quotient exceeds `2¹²⁸ ÷ 2⁵⁶`, beyond u64.
         let shift = (-e) as u32;
-        if shift > 80 {
+        if shift > num.leading_zeros() {
             return None;
         }
         u64::try_from((num << shift).div_ceil(den)).ok()
@@ -362,10 +375,21 @@ pub(crate) struct Door {
     pub locked: bool,
     pub starts_open: bool,
     pub close_mode: CloseMode,
-    pub open_bake: Vec<(usize, bool)>,
-    pub closed_bake: Vec<(usize, bool)>,
+    /// Per qualifying rig (by rig id, which is its instance's id): the clips that bake its endpoints. Each rig plays its
+    /// own door calls (`PlayDoor` on the interaction's rig), so each is baked from its own agreeing outcome and binding
+    /// (review round 1, Terra finding 1).
+    pub bakes: BTreeMap<String, Bake>,
     pub has_record: bool,
     pub report: Vec<String>,
+}
+/// One rig's endpoint bake: each clip with the end its signed playback reaches (`true`: `LastFrame`), in layering order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Bake {
+    /// Where the open playback ends.
+    pub open: Vec<(usize, bool)>,
+    /// Where the forward close playback ends, or where the open playback starts (a reversible call, an inert close, no
+    /// close).
+    pub closed: Vec<(usize, bool)>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CloseMode {
@@ -508,20 +532,33 @@ fn maximal_sets(options: &[Opt], members: &[usize]) -> Vec<Vec<usize>> {
     out
 }
 
+/// The composed rates of a door call's options: zero (which never finishes) and a rate that is not finite (a binary32
+/// product that overflows, or `0 × ∞`; WP-F8 implementation note i17) refused by name.
+fn check_rates(cat: &Catalog, rig: &Rig, unit: &Unit, what: &str, options: &[Opt]) -> Result<()> {
+    for o in options {
+        for (c, r) in &o.clips {
+            ensure!(
+                *r != 0. && r.is_finite(),
+                "{}: {what} on rig {}: clip {} has a composed rate of {r}, {} (WP-F8 §3.2, implementation note i17)",
+                unit.id,
+                rig.id,
+                cat.clips[*c].name,
+                if *r == 0. { "which never finishes" } else { "which is not finite" }
+            );
+        }
+    }
+    Ok(())
+}
+
 /// One door call on one rig: its options factored into scope components, each component's maximal sets agreeing on
-/// the aperture's channels, completion and playback; the refusals of §3.2 named.
+/// the aperture's channels, and the complete outcomes on their completion and playback; the refusals of §3.2 named.
 fn call(cat: &Catalog, rig: &Rig, unit: &Unit, ri: usize, what: &str, options: Vec<Opt>, reversible: bool) -> Result<Call> {
     let bones = unit.bones.get(&ri).cloned().unwrap_or_default();
     let name = |o: &Opt| -> String {
         let clips: Vec<String> = o.clips.iter().map(|(c, r)| format!("{}@{r}", cat.clips[*c].name)).collect();
         format!("[{}]", clips.join(", "))
     };
-    // Rates: zero refused by name; durations.
-    for o in &options {
-        for (c, r) in &o.clips {
-            ensure!(*r != 0., "{}: {what} on rig {}: clip {} has a composed rate of 0, which never finishes (WP-F8 §3.2)", unit.id, rig.id, cat.clips[*c].name);
-        }
-    }
+    check_rates(cat, rig, unit, what, &options)?;
     let ticks = |c: usize, r: f32| -> Result<u64> {
         let clip = &cat.clips[c];
         door_ticks(clip.last_frame, clip.fps, r).with_context(|| format!("{}: {what}: clip {} at rate {r} has no representable duration", unit.id, clip.name))
@@ -610,7 +647,8 @@ fn call(cat: &Catalog, rig: &Rig, unit: &Unit, ri: usize, what: &str, options: V
     let mut playback_hi = 0u64;
     let mut ends: Vec<(usize, bool)> = vec![];
     let mut per_component = vec![];
-    let mut playbacks: Vec<BTreeMap<usize, u32>> = vec![]; // per first-component outcome: clip → rate bits (reversible check)
+    // Every component's outcomes with their ticks, for a refusal of the complete outcomes' ticks.
+    let mut described: Vec<String> = vec![];
     for c in &components {
         let sets = maximal_sets(&options, c);
         per_component.push(sets.len());
@@ -666,18 +704,15 @@ fn call(cat: &Catalog, rig: &Rig, unit: &Unit, ri: usize, what: &str, options: V
         }
         let (lo_d, hi_d) = (results.iter().map(|r| r.1).min().unwrap(), results.iter().map(|r| r.1).max().unwrap());
         let (lo_p, hi_p) = (results.iter().map(|r| r.2).min().unwrap(), results.iter().map(|r| r.2).max().unwrap());
+        // A complete outcome is one maximal set per component: its ticks are the largest of its components'. The
+        // outcomes agree exactly when the largest of the components' longest equals the largest of their shortest,
+        // compared once every component is in (review round 1, Terra finding 3: not component by component, which made
+        // the verdict depend on the components' order).
         completion_lo = completion_lo.max(lo_d);
         completion_hi = completion_hi.max(hi_d);
         playback_lo = playback_lo.max(lo_p);
         playback_hi = playback_hi.max(hi_p);
-        if completion_lo != completion_hi || playback_lo != playback_hi {
-            bail!(
-                "{}: {what} on rig {}: complete outcomes disagree on their ticks: {} (WP-F8 §3.2, findings r32-3, r33-4)",
-                unit.id,
-                rig.id,
-                results.iter().map(describe).collect::<Vec<_>>().join("; ")
-            );
-        }
+        described.push(results.iter().map(describe).collect::<Vec<_>>().join("; "));
         if reversible {
             let played: Vec<BTreeMap<usize, u32>> = results
                 .iter()
@@ -690,7 +725,6 @@ fn call(cat: &Catalog, rig: &Rig, unit: &Unit, ri: usize, what: &str, options: V
                 rig.id,
                 results.iter().map(describe).collect::<Vec<_>>().join("; ")
             );
-            playbacks.push(played[0].clone());
         }
         for &o in &first.3 {
             for (&clip, &rate) in &options[o].clips {
@@ -698,7 +732,13 @@ fn call(cat: &Catalog, rig: &Rig, unit: &Unit, ri: usize, what: &str, options: V
             }
         }
     }
-    let _ = playbacks;
+    ensure!(
+        completion_lo == completion_hi && playback_lo == playback_hi,
+        "{}: {what} on rig {}: complete outcomes disagree on their ticks: completion {completion_lo} to {completion_hi}, playback {playback_lo} to {playback_hi}, over the components {} (WP-F8 §3.2, findings r32-3, r33-4)",
+        unit.id,
+        rig.id,
+        described.iter().map(|d| format!("{{{d}}}")).collect::<Vec<_>>().join(" ")
+    );
     Ok(Call {
         largest_component: components.iter().map(Vec::len).max().unwrap_or(0),
         outcomes_per_component: per_component,
@@ -769,6 +809,8 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
         } else {
             (t.close.as_deref().map(|c| cat.options(&unit.fragment, c, rig, t.speed)).unwrap_or_default(), false)
         };
+        // Before the close is classified by its rates' signs (an inert close is never timed).
+        check_rates(cat, rig, unit, "the close call", &close_options)?;
         // A shared clip: the close call plays the open call's clips; classified by the ends both signed calls reach.
         let shared = !reverse
             && !close_options.is_empty()
@@ -844,12 +886,18 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
     let p0 = &per[0];
     let (open_ticks, open_play) = ticks_of(&p0.open);
     let (close_ticks, close_play) = ticks_of(&p0.close);
-    let open_bake: Vec<(usize, bool)> = p0.open.as_ref().map(|c| c.ends.clone()).unwrap_or_default();
-    let closed_bake: Vec<(usize, bool)> = match p0.mode {
-        CloseMode::Forward => p0.close.as_ref().map(|c| c.ends.clone()).unwrap_or_default(),
-        // The open playback's start.
-        _ => open_bake.iter().map(|(c, last)| (*c, !last)).collect(),
-    };
+    let bakes: BTreeMap<String, Bake> = per
+        .iter()
+        .map(|p| {
+            let open: Vec<(usize, bool)> = p.open.as_ref().map(|c| c.ends.clone()).unwrap_or_default();
+            let closed = match p.mode {
+                CloseMode::Forward => p.close.as_ref().map(|c| c.ends.clone()).unwrap_or_default(),
+                // The open playback's start.
+                _ => open.iter().map(|(c, last)| (*c, !last)).collect(),
+            };
+            (rigs[p.ri].id.clone(), Bake { open, closed })
+        })
+        .collect();
     let mut report = vec![];
     for p in &per {
         let line = |what: &str, c: &Option<Call>| match c {
@@ -875,8 +923,7 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
         locked: lock(p0),
         starts_open: opened(p0),
         close_mode: p0.mode,
-        open_bake,
-        closed_bake,
+        bakes,
         has_record: rigs[qualifying[0]].door.is_some(),
         report,
         qualifying,

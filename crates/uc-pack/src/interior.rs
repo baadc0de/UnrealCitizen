@@ -37,7 +37,7 @@ pub mod bounds {
     pub const LIFT_SPEED: (u32, u32) = (500_000, 10_000_000);
     /// Lift acceleration `MaxSpeed² ÷ (2 EasingDistance)`, µm/s².
     pub const LIFT_ACCEL: (u64, u64) = (100_000, 5_000_000);
-    /// `OpenWaitTime`, `QueueWaitTime`, `IdlingPeriod`, ticks; a remount delay likewise.
+    /// `OpenWaitTime`, `QueueWaitTime`, ticks; a remount delay likewise (`IdlingPeriod` has its own bound below).
     pub const WAIT_TICKS: u32 = 600;
     /// `IdlingPeriod`, ticks (carried, unused: 10 minutes; the C2's is 120 s, WP-F8 implementation note i9).
     pub const IDLING_TICKS: u32 = 36_000;
@@ -308,7 +308,8 @@ pub struct Ladder {
 pub struct Seat {
     /// Ordinal of a `Seat` pose of the contact section.
     pub pose: u32,
-    /// Body-timed (1 to 2¹⁶): enter, select, deselect, exit. Rig-timed (0 to 600): retract, deploy.
+    /// Body-timed (1 to 2¹⁶): enter, select, deselect, exit. Rig-timed (0 to [`bounds::DOOR_TICKS`], 7,200, like a door's
+    /// playback ticks; WP-F8 implementation note i8): retract, deploy.
     pub enter_ticks: u32,
     pub retract_ticks: u32,
     pub select_ticks: u32,

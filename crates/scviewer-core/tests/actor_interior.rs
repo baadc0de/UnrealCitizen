@@ -212,7 +212,17 @@ fn report(s: &scviewer_core::Session, src: &str) -> (uc_pack::interior::Interior
 /// on a `door` row, and every `door` row has one.
 fn every_runtime_door_is_a_door_row(src: &str, i: &uc_pack::interior::Interior, lines: &[String]) {
     for l in lines.iter().filter(|l| l.starts_with("runtime door ")) {
-        assert!(!l.ends_with("aperture=none"), "{src}: a runtime door without a door row: {l}");
+        if l.ends_with("aperture=none") {
+            // An environment rig's second door fragment, which no row holds: listed, its doors `other` (note i16).
+            let rig = l.split(" rig=").nth(1).unwrap().split(" fragment=").next().unwrap();
+            let fragment = l.split(" fragment=").nth(1).unwrap().split(" joint=").next().unwrap();
+            let listed = format!("rig {rig}: the runtime's door interaction for fragment {fragment} ");
+            assert!(
+                lines.iter().any(|u| u.starts_with("unrepresentable") && u.contains(&listed)),
+                "{src}: a runtime door without a door row: {l}"
+            );
+            continue;
+        }
         let a: usize = l.split("aperture=").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
         // An environment door one row cannot represent is written `other` and reported (implementation note i15).
         let id = l.split(" (").last().unwrap().trim_end_matches(')');
