@@ -12,20 +12,32 @@
 //! WP-F6 PR 1: every ship carries the `uc-pack` quantum fixture (kind 6, the Golem's drive) beside its flight section,
 //! and the world toy's world section is written at schema 3. Where kind 3 mirrors kind 6, the fixtures agree (a test
 //! below, before the digests are frozen).
+//!
+//! Review r3 (Astra, P1): the three bundles are checked in as bytes (`crates/ucsim/builtin/*.pack`) and included at
+//! build time, so the bootstrap (`uc_get_api`, exempt from the floating-point mode check) and session creation only copy
+//! and hash fixed data: no `f32` parse runs at call time, where a caller's mode could change the bytes and a cache would
+//! keep them for the process. The generators below are test-only; a test regenerates the bytes and compares them
+//! (`UCSIM_BLESS_BUILTIN=1` rewrites the files), so drift fails CI.
 use std::sync::{Arc, OnceLock};
-use uc_pack::{Body, Bundle, Pack};
+use uc_pack::Bundle;
+#[cfg(test)]
+use uc_pack::{Body, Pack};
 use uc_rules::{Content, Requirements};
 
+#[cfg(test)]
 fn fixture(json: &str) -> Pack {
     serde_json::from_str(json).expect("the uc-pack fixtures parse")
 }
+#[cfg(test)]
 fn flight() -> uc_pack::Flight {
     serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json")).expect("the uc-pack flight fixture parses")
 }
+#[cfg(test)]
 /// The quantum section every ship needs (WP-F6 §3): the Golem's drive.
 fn quantum() -> uc_pack::Quantum {
     serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).expect("the uc-pack quantum fixture parses")
 }
+#[cfg(test)]
 /// The glider: the synthetic flight section without thrusters (WP-F5 §8 "Free fall").
 fn glider() -> Bundle {
     let mut f = flight();
@@ -41,6 +53,7 @@ fn glider() -> Bundle {
     .expect("the glider merges")
 }
 
+#[cfg(test)]
 pub(crate) fn bundle() -> Bundle {
     Bundle::merge([
         Bundle::single("vehicle", Body::Vehicle(fixture(include_str!("../../uc-pack/fixtures/vehicle.json")))),
@@ -51,24 +64,32 @@ pub(crate) fn bundle() -> Bundle {
     .expect("the toy bundle merges")
 }
 
-/// The encoded toy bundle: the vehicle fixture, then the platform fixture.
+/// The toy bundle's encoding, generated (test only): the vehicle fixture, then the platform fixture.
+#[cfg(test)]
+fn generate_toy() -> Vec<u8> {
+    bundle().encode().expect("the toy bundle encodes")
+}
+
+/// The encoded toy bundle (`builtin/toy.pack`).
 pub fn encoded() -> &'static [u8] {
-    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
-    BYTES.get_or_init(|| bundle().encode().expect("the toy bundle encodes"))
+    include_bytes!("../builtin/toy.pack")
 }
 
-/// The encoded world toy: the toy bundle, the glider, then the body fixture's world section.
+/// The world toy's encoding, generated (test only): the toy bundle, the glider, then the body fixture's world section.
+#[cfg(test)]
+fn generate_world() -> Vec<u8> {
+    let world = serde_json::from_str(include_str!("../../uc-pack/fixtures/body.json")).expect("the uc-pack body fixture parses");
+    Bundle::merge([bundle(), glider(), Bundle::single("body-route", Body::World(world))])
+        .and_then(|b| b.encode())
+        .expect("the world toy encodes")
+}
+
+/// The encoded world toy (`builtin/world.pack`).
 pub fn world_encoded() -> &'static [u8] {
-    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
-    BYTES.get_or_init(|| {
-        let world = serde_json::from_str(include_str!("../../uc-pack/fixtures/body.json"))
-            .expect("the uc-pack body fixture parses");
-        Bundle::merge([bundle(), glider(), Bundle::single("body-route", Body::World(world))])
-            .and_then(|b| b.encode())
-            .expect("the world toy encodes")
-    })
+    include_bytes!("../builtin/world.pack")
 }
 
+#[cfg(test)]
 /// The quantum route fixture's ships (WP-F6 §12 "The route fixture"): the Golem (ordinal 0); its twin with
 /// `calibration_delay_us` = 0 in both its kind-3 and kind-6 sections (1); its twin with `jumpRange` = 1,000 km, the
 /// `f32` 1,000,000 (2), which kind 3 does not carry.
@@ -90,6 +111,7 @@ fn route_ships() -> Bundle {
         .expect("the route ships merge")
 }
 
+#[cfg(test)]
 /// The hangar environment of `world.json`'s landing area: the platform fixture with the pad pose.
 fn hangar() -> Pack {
     let mut hangar = fixture(include_str!("../../uc-pack/fixtures/platform.json"));
@@ -106,22 +128,25 @@ fn hangar() -> Pack {
     hangar
 }
 
-/// The encoded route bundle (WP-F6 §12): the three route ships, `env/station.socpak` (the platform fixture),
-/// `env/hangar.socpak` (with the landing area's pad), then `uc-pack/fixtures/route.json`'s world section.
+/// The route bundle's encoding, generated (test only, WP-F6 §12): the three route ships, `env/station.socpak` (the
+/// platform fixture), `env/hangar.socpak` (with the landing area's pad), then `uc-pack/fixtures/route.json`'s world
+/// section.
+#[cfg(test)]
+fn generate_route() -> Vec<u8> {
+    let world = serde_json::from_str(include_str!("../../uc-pack/fixtures/route.json")).expect("the uc-pack route fixture parses");
+    Bundle::merge([
+        route_ships(),
+        Bundle::single("env/station.socpak", Body::Environment(fixture(include_str!("../../uc-pack/fixtures/platform.json")))),
+        Bundle::single("env/hangar.socpak", Body::Environment(hangar())),
+        Bundle::single("route", Body::World(world)),
+    ])
+    .and_then(|b| b.encode())
+    .expect("the route bundle encodes")
+}
+
+/// The encoded route bundle (`builtin/route.pack`).
 pub fn route_encoded() -> &'static [u8] {
-    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
-    BYTES.get_or_init(|| {
-        let world = serde_json::from_str(include_str!("../../uc-pack/fixtures/route.json"))
-            .expect("the uc-pack route fixture parses");
-        Bundle::merge([
-            route_ships(),
-            Bundle::single("env/station.socpak", Body::Environment(fixture(include_str!("../../uc-pack/fixtures/platform.json")))),
-            Bundle::single("env/hangar.socpak", Body::Environment(hangar())),
-            Bundle::single("route", Body::World(world)),
-        ])
-        .and_then(|b| b.encode())
-        .expect("the route bundle encodes")
-    })
+    include_bytes!("../builtin/route.pack")
 }
 
 fn digest_of(bytes: &[u8]) -> [u8; 32] {
@@ -184,6 +209,26 @@ pub fn built_in(pack_digest: &[u8; 32]) -> Option<Arc<Content>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The checked-in bytes are the fixtures encoded now (review r3): a fixture or encoder change that moves them fails
+    /// here. `UCSIM_BLESS_BUILTIN=1` rewrites the files instead (then rebuild, since they are included at build time).
+    #[test]
+    fn the_built_in_bundles_are_the_fixtures_encoded() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("builtin");
+        let bless = std::env::var_os("UCSIM_BLESS_BUILTIN").is_some();
+        for (name, checked_in, generated) in [
+            ("toy.pack", encoded(), generate_toy()),
+            ("world.pack", world_encoded(), generate_world()),
+            ("route.pack", route_encoded(), generate_route()),
+        ] {
+            if bless {
+                std::fs::write(dir.join(name), &generated).unwrap();
+            } else {
+                assert!(checked_in == generated.as_slice(), "builtin/{name} differs from the fixtures; regenerate with UCSIM_BLESS_BUILTIN=1");
+            }
+        }
+        assert!(!bless, "blessed: rebuild and run again without UCSIM_BLESS_BUILTIN");
+    }
 
     /// WP-F6 §3 (review r18, finding 1): in every built-in bundle, every ship's kind-3 quantum block equals its kind-6
     /// section where kind 3 mirrors it: the drive and tank, both profiles' F2 fields, the disconnect range and the tank.

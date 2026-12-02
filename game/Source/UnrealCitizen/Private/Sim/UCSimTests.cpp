@@ -819,7 +819,7 @@ bool FUCSimFpModeTest::RunTest(const FString&)
 // and cache it for the process. A second, cold instance of the library (a copy loaded beside the game's: its own
 // statics) is negotiated first under round-down; its toy configuration must carry the canonical pack digest (the game's
 // table, negotiated in the default mode), and a default-mode create with that digest must succeed.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimColdBootstrapTest, "UnrealCitizen.Sim.FpMode.ColdBootstrap", Flags)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimColdBootstrapTest, "UnrealCitizen.Sim.FpModeColdBootstrap", Flags)
 bool FUCSimColdBootstrapTest::RunTest(const FString&)
 {
     const unsigned int Framework = _mm_getcsr();
