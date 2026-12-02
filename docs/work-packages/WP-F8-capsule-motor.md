@@ -1377,8 +1377,8 @@ bounds (finding r28-5): the reported hit leaves the capsule within `(0, 2δ_h]` 
 `[40 mm − 2δ_h, 40 mm)`, the 1 mm backoff (the motion along the normal) and the toward-zero lattice split put
 **`ĥ ∈ [39 mm − 2δ_h − 1 s-unit, 39 mm)`**, about 38.998–38.999 mm, not exactly 39; then `γ_end(n) = 58⅓ n − ĥ` mm
 after `n` steps — for every `ĥ` in that interval clear through step 10 (at most 544.336 mm), first penetrated at step
-11 (at least 602.667 mm), **last supported at step 15** (at most 836.003 mm ≤ 841 mm) and **first without a candidate
-at step 16** (at least 894.334 mm), the airborne law from step 17, each with millimetres of margin.
+11 (more than 602.666 mm), **last supported at step 15** (at most 836.003 mm ≤ 841 mm) and **first without a candidate
+at step 16** (more than 894.333 mm), the airborne law from step 17, each with millimetres of margin.
 
 **What this keeps, and what it changes** (Declared). Static clearance is never traded: nothing moves the walker into
 static geometry, since only its own move and its support's transport move it, and both are swept. A walker beside, not
