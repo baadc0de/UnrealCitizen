@@ -89,9 +89,15 @@ enum Command {
         #[command(flatten)]
         opts: Options,
     },
-    /// Build a canonical simulation pack (v2) from a vehicle record (contact and flight sections) or environment SOCpak.
+    /// Build a canonical simulation pack (v2) from a vehicle record (its vehicle, flight, quantum and interior sections)
+    /// or an environment SOCpak (its environment and interior sections).
     SimPack {
         source: String,
+        out: PathBuf,
+    },
+    /// Build the actor pack (WP-F8 §3.5): the `actor` section of an entity class (`Player`).
+    ActorPack {
+        class: String,
         out: PathBuf,
     },
     /// Build the route's `world` section (WP-F3) from a route file (`game/Config/World/phase1-route.json`).
@@ -586,6 +592,19 @@ pub(crate) fn main() -> Result<()> {
             // One line per section, then "<path> <bytes> bytes <digest> sections=<n> archive=<build>" last: the prep
             // step reads the last line's digest and the build of the archive this run read (SCPrepareCommandlet
             // PrepareSimPack; WP-F10 §3, a pack's bytes do not name their archive).
+            println!("{}", pack.summary()?);
+            println!(
+                "{} {size} bytes {digest} sections={} archive={}",
+                destination.display(),
+                pack.sections.len(),
+                session.build_id()
+            );
+        }
+        Command::ActorPack { class, out } => {
+            let destination = scviewer_core::sim_pack::destination(&out, &cli.cache)?;
+            let pack = scviewer_core::actor_data::export_pack(&session, &class)?;
+            let (digest, size) = scviewer_core::sim_pack::publish(&destination, &cli.cache, &pack)?;
+            // As sim-pack: the summary, then "<path> <bytes> bytes <digest> sections=<n> archive=<build>" last.
             println!("{}", pack.summary()?);
             println!(
                 "{} {size} bytes {digest} sections={} archive={}",
