@@ -55,15 +55,22 @@ fn plans() -> Vec<String> {
 /// Every witness line.
 pub fn witness() -> Vec<String> {
     let mut out = plans();
-    // The arrival point's construction: an axis, a diagonal, a 1 µm radius, a shifted (σ > 0) case.
+    // The arrival point's construction: an axis, a diagonal, a 1 µm radius, a shifted (σ > 0) case. `d = S − M`, so the
+    // route length is `|A − S|` with `S = M + d` (code review r5, finding 4).
+    let m = [5i128, -7, 11];
     for (name, d, r_um) in [
         ("axis", [-4_640_557_158_000_000_000i128, 0, 0], 1_050_000_000_000i64),
         ("diagonal", [70_000_000_000, -30_000_000_000, 1], 1_000),
         ("radius-1um", [3_601, 1, 0], 1),
         ("shifted", [1 << 73, 3, -(1 << 72)], 1 << 40),
     ] {
-        let a = geo::arrival_point([5, -7, 11], d, r_um);
-        out.push(format!("quantum arrival {name} A={a:?} L={}", geo::route_length(&[a[0] - d[0], a[1] - d[1], a[2] - d[2]])));
+        let a = geo::arrival_point(m, d, r_um);
+        let delta: [i128; 3] = std::array::from_fn(|i| a[i] - (m[i] + d[i]));
+        let l = geo::route_length(&delta);
+        if name == "radius-1um" {
+            assert_eq!(l, 1, "the 1 µm witness arrives one s-unit from its start");
+        }
+        out.push(format!("quantum arrival {name} A={a:?} L={l}"));
     }
     // The cosine limits and cos_ppm at its angles.
     let (p, w) = (uc_rules::quantum::cos_ppm_of_degrees(5f32.to_bits()), uc_rules::quantum::cos_ppm_of_degrees(8f32.to_bits()));

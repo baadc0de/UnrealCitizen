@@ -795,6 +795,9 @@ mod quantum_witnesses {
         }
         assert!(lines.iter().any(|l| l.starts_with("quantum plan golem-fixture n1=1 n2=757 h=579 c=0 N=1158 T=4644740959273069142")));
         assert!(lines.iter().any(|l| l == "quantum abort-cooldown flat u_abort=60001 T_abort=216000"));
+        // The arrival witness's route length from its start M + d (code review r5, finding 4): the 1 µm radius from
+        // S = [3606, −6, 11] arrives one s-unit short of it.
+        assert!(lines.iter().any(|l| l == "quantum arrival radius-1um A=[3605, -6, 11] L=1"), "{lines:#?}");
         assert!(lines.iter().any(|l| l.contains("terminal-cruise abort-tick") && l.contains("state=Cooldown")));
         assert!(lines.iter().any(|l| l == "quantum terminal-cruise second-abort result=0x150000000f"));
         // Appendix B's pivot rows for the three route drives (code review r2, finding 6), compared across targets.
