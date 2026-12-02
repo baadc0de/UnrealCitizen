@@ -529,7 +529,7 @@ fn siblings_and_nested_bodies_are_laid_out_exactly() {
 }
 
 #[test]
-fn a_world_of_schema_1_is_refused_and_named() {
+fn worlds_of_schemas_1_and_2_are_refused_and_named() {
     let mut w = section(&[F::at(0, [0; 3]), F::at(0, [0; 3])]);
     w.bodies.clear();
     let bundle = |schema: u32, w: uc_pack::world::World| uc_pack::Bundle {
@@ -540,7 +540,11 @@ fn a_world_of_schema_1_is_refused_and_named() {
     assert_eq!(decoded.sections[0].schema, 1);
     let e = Content::new(decoded, *digest.as_bytes(), &none).unwrap_err();
     assert!(e.contains("world section route") && e.contains("schema 1"), "{e}");
-    let (decoded, digest) = uc_pack::Bundle::decode(&bundle(2, w).encode().unwrap()).unwrap();
+    // WP-F6 §3.1: schema 2 is refused as well; the rules require schema 3.
+    let (decoded, digest) = uc_pack::Bundle::decode(&bundle(2, w.clone()).encode().unwrap()).unwrap();
+    let e = Content::new(decoded, *digest.as_bytes(), &none).unwrap_err();
+    assert!(e.contains("world section route") && e.contains("schema 2"), "{e}");
+    let (decoded, digest) = uc_pack::Bundle::decode(&bundle(3, w).encode().unwrap()).unwrap();
     assert!(Content::new(decoded, *digest.as_bytes(), &none).is_ok());
 }
 
@@ -927,7 +931,7 @@ fn a_bundle_with_two_world_sections_is_refused_in_either_order() {
         let e = Content::new(bundle, [0; 32], &none).unwrap_err();
         assert!(e.contains("at most one world section"), "{e}");
     }
-    let one = uc_pack::Bundle { sections: vec![world("a", 2)] };
+    let one = uc_pack::Bundle { sections: vec![world("a", 3)] };
     assert!(Content::new(one, [0; 32], &none).is_ok());
 }
 
@@ -945,7 +949,7 @@ fn an_in_memory_bundle_meets_the_codecs_section_checks() {
     }));
     let flight_at = |f: &uc_pack::flight::Flight, schema: u32| uc_pack::Section { id: "ship".into(), schema, body: uc_pack::Body::Flight(f.clone()) };
     let admit = |sections: Vec<uc_pack::Section>| {
-        let mut all = vec![vehicle()];
+        let mut all = vec![vehicle(), uc_pack::Section::new("ship", uc_pack::Body::Quantum(quantum()))];
         all.extend(sections);
         all.push(uc_pack::Section::new("route", uc_pack::Body::World(world.clone())));
         let bundle = uc_pack::Bundle { sections: all };
@@ -971,7 +975,12 @@ fn an_in_memory_bundle_meets_the_codecs_section_checks() {
     assert!(e.unwrap().contains("flight section ship: schema 3 is not one this build knows"));
     let (e, _) = admit(vec![flight_at(&schema1, 1)]);
     assert!(e.unwrap().contains("ship asset ship lacks its flight section (schema 2)"));
-    let mut all = vec![vehicle(), flight_at(&heavy, 2), uc_pack::Section::new("route", uc_pack::Body::World(world.clone()))];
+    let mut all = vec![
+        vehicle(),
+        flight_at(&heavy, 2),
+        uc_pack::Section::new("ship", uc_pack::Body::Quantum(quantum())),
+        uc_pack::Section::new("route", uc_pack::Body::World(world.clone())),
+    ];
     let c = Content::new(uc_pack::Bundle { sections: std::mem::take(&mut all) }, [3; 32], &uc_rules::Requirements::rules()).unwrap();
     assert_eq!(c.flight(0).unwrap().mass_g, heavy.mass_g);
     // Code review r8: the codec's payload rules too, per kind (`Section::validate`, shared with encode and decode).

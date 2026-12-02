@@ -91,6 +91,9 @@ fn flight() -> uc_pack::Flight {
     }
 }
 /// The same flight at schema 2: the fixture's extension for its two thrusters.
+fn quantum() -> uc_pack::Quantum {
+    serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap()
+}
 fn flight2() -> uc_pack::Flight {
     let fixture: uc_pack::Flight = serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json")).unwrap();
     let mut ext = fixture.ext.unwrap();
@@ -115,6 +118,7 @@ fn bundle(vehicles: &[&str]) -> Bundle {
                 [
                     uc_pack::Section::new(*id, Section::Vehicle(pack(id))),
                     uc_pack::Section::new(*id, Section::Flight(flight2())),
+                    uc_pack::Section::new(*id, Section::Quantum(quantum())),
                 ]
             })
             .collect(),

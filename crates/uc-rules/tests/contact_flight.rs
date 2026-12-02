@@ -65,6 +65,7 @@ impl Scene {
             sections: vec![
                 Section::new("ship", Body::Vehicle(vehicle(c, h))),
                 Section::new("ship", Body::Flight(synthetic())),
+                Section::new("ship", Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
                 Section::new("env", Body::Environment(env)),
                 frames::world(&[frames::F {
                     parent: None,
@@ -337,6 +338,7 @@ fn a_hull_box_beyond_admission_is_refused() {
         sections: vec![
             Section::new("ship", Body::Vehicle(vehicle([0, 0, 0], [big, big, 0]))),
             Section::new("ship", Body::Flight(synthetic())),
+            Section::new("ship", Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
         ],
     };
     let content = Arc::new(Content::new(bundle, [3; 32], &Requirements::rules()).unwrap());

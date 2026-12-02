@@ -197,6 +197,10 @@ pub const L1: u32 = 6;
 pub const STATION: u32 = 7;
 pub const GG_HANGAR: u32 = 8;
 
+/// The quantum section's fixture (WP-F6 §3): every ship needs one.
+pub fn quantum() -> uc_pack::Quantum {
+    serde_json::from_str(include_str!("../../../uc-pack/fixtures/quantum.json")).unwrap()
+}
 pub fn flight() -> uc_pack::flight::Flight {
     serde_json::from_str(include_str!("../../../uc-pack/fixtures/flight.json")).unwrap()
 }
@@ -209,6 +213,7 @@ pub fn content_with(world: World, flight: uc_pack::flight::Flight) -> Result<Arc
         sections: vec![
             Section::new("ship", SectionBody::Vehicle(pack("ship"))),
             Section::new("ship", SectionBody::Flight(flight)),
+            Section::new("ship", SectionBody::Quantum(quantum())),
             Section::new("route", SectionBody::World(world)),
         ],
     };

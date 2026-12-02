@@ -36,6 +36,7 @@ fn content(flight: Flight) -> Arc<Content> {
         sections: vec![
             Section::new("ship", Body::Vehicle(pack("ship"))),
             Section::new("ship", Body::Flight(flight)),
+            Section::new("ship", Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
         ],
     };
     Arc::new(Content::new(bundle, [5; 32], &Requirements::rules()).unwrap())

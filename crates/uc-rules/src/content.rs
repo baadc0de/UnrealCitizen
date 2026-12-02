@@ -1,6 +1,7 @@
 //! The session's content view (WP-F1 §1 "Content"): the simulation pack bundle under its digest, its vehicle assets
 //! in bundle order (a ship's content is the zero-based ordinal among them), the content frames, and the ruleset's
-//! required sections, checked when the session is created.
+//! required sections, checked when the session is created. WP-F6 PR 1: every ship's quantum section and every quantum
+//! destination admitted (WP-F6 §9, `crate::quantum`).
 use crate::{
     environment::{BodyRule, EXIT_MARGIN_UM, GRAVITY_MAX_UM_S2},
     flight::Quat,
@@ -18,16 +19,21 @@ pub struct Requirements {
     /// Sections every session needs.
     pub session: Vec<(SectionKind, u32)>,
 }
+/// The quantum section's schema every ship needs (WP-F6 §3): the ruleset's, beside the flight model's pairs.
+pub const QUANTUM_SCHEMA: u32 = 1;
 impl Requirements {
-    /// The production rules' requirements: the reference flight model's (a ship needs its `flight` section, schema 1);
-    /// a session needs nothing (F3 adds its world).
+    /// The production rules' requirements: the reference flight model's (a ship needs its `flight` section, schema 2)
+    /// and the ruleset's (its `quantum` section, schema 1); a session needs nothing (a world it has must be schema 3).
     pub fn rules() -> Self {
         Self::of::<crate::flight::Reference>()
     }
-    /// The requirements under flight model `M` (WP-F4 §1 "Required sections").
+    /// The requirements under flight model `M` (WP-F4 §1 "Required sections"): the model's ship pairs, then the
+    /// ruleset's own `(quantum, 1)` (WP-F6 §3), required of every ship whatever the model.
     pub fn of<M: crate::flight::FlightModel>() -> Self {
+        let mut ship = M::required().to_vec();
+        ship.push((SectionKind::Quantum, QUANTUM_SCHEMA));
         Self {
-            ship: M::required().to_vec(),
+            ship,
             session: Vec::new(),
         }
     }
@@ -101,8 +107,8 @@ pub fn bundle_frames(bundle: &Bundle) -> Result<Vec<ContentFrame>, String> {
         uc_pack::Body::World(w) => Some((s, w)),
         _ => None,
     });
-    // WP-F5 §4.5: a session does not require a world section, but one it has must be schema 2, checked against the
-    // section's decoded schema (never the writer's current one).
+    // WP-F5 §4.5: a session does not require a world section, but one it has must be the rules' schema (3 from WP-F6
+    // §3.1), checked against the section's decoded schema (never the writer's current one).
     let world = match world {
         Some((s, _)) if s.schema != WORLD_SCHEMA => {
             return Err(format!(
@@ -258,11 +264,14 @@ fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>
     // The layout across bodies, here in the shared derivation, so every bundle check (sim-pack-merge,
     // scenario-verify) refuses what session creation refuses (WP-F5 §2.4; code review r4).
     body_layout(&frames).map_err(|e| format!("world section: {e} (WP-F5 §2.4)"))?;
+    // The quantum destinations (WP-F6 §9), here too for the same reason.
+    crate::quantum::destinations(w, &frames).map_err(|e| format!("world section: {e} (WP-F6 §9)"))?;
     Ok(frames)
 }
 
-/// The world schema the rules require of a bundle's world section (WP-F5 §4.3).
-pub const WORLD_SCHEMA: u32 = 2;
+/// The world schema the rules require of a bundle's world section (WP-F5 §4.3; WP-F6 §3.1: schema 3, whose
+/// destinations carry `on_parent_surface`).
+pub const WORLD_SCHEMA: u32 = 3;
 
 /// WP-F5 §2.4's admission across bodies, on frames whose parents come first:
 /// - sibling body grids in one parent are disjoint with their exit bands: `|c₁ − c₂| > r₁ + r₂ + 2h`;
@@ -316,6 +325,9 @@ pub struct Content {
     frames: Vec<ContentFrame>,
     index: std::collections::BTreeMap<u32, usize>,
     child_bodies: std::collections::BTreeMap<u32, Vec<u32>>,
+    /// Each ship asset's admitted quantum section, by content ordinal (`None` without one).
+    drives: Vec<Option<crate::quantum::Drive>>,
+    destinations: Vec<crate::quantum::Destination>,
 }
 
 impl Content {
@@ -368,7 +380,9 @@ impl Content {
         let assets: BTreeSet<&str> = vehicles.iter().map(String::as_str).collect();
         for s in &bundle.sections {
             let kind = s.body.kind();
-            if requirements.ship.iter().any(|&(k, _)| k == kind) || kind == SectionKind::Flight {
+            // A ship companion: a required kind, or a flight or quantum section whatever the requirements.
+            let companion = matches!(kind, SectionKind::Flight | SectionKind::Quantum);
+            if companion || requirements.ship.iter().any(|&(k, _)| k == kind) {
                 if !assets.contains(s.id.as_str()) {
                     return Err(format!(
                         "{} section {} has no vehicle section",
@@ -416,6 +430,28 @@ impl Content {
             }
         }
         body_layout(&frames).map_err(|e| format!("content frames: {e} (WP-F5 §2.4)"))?;
+        // WP-F6 §9: every ship's quantum section, both profiles, the ship, profile and field named on a refusal.
+        let drives = vehicles
+            .iter()
+            .map(|id| {
+                bundle
+                    .sections
+                    .iter()
+                    .find_map(|s| match &s.body {
+                        uc_pack::Body::Quantum(q) if &s.id == id => Some(q),
+                        _ => None,
+                    })
+                    .map(|q| crate::quantum::Drive::admit(q).map_err(|e| format!("ship asset {id}: quantum section: {e}")))
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let destinations = match bundle.sections.iter().find_map(|s| match &s.body {
+            uc_pack::Body::World(w) => Some(w),
+            _ => None,
+        }) {
+            Some(w) => crate::quantum::destinations(w, &frames).map_err(|e| format!("world section: {e} (WP-F6 §9)"))?,
+            None => Vec::new(),
+        };
         let index = frames.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
         let mut child_bodies = std::collections::BTreeMap::<u32, Vec<u32>>::new();
         for f in frames.iter().filter(|f| f.body.is_some()) {
@@ -429,7 +465,17 @@ impl Content {
             frames,
             index,
             child_bodies,
+            drives,
+            destinations,
         })
+    }
+    /// A ship asset's admitted quantum section (WP-F6 §9), if the bundle has one.
+    pub fn quantum(&self, ordinal: u32) -> Option<&crate::quantum::Drive> {
+        self.drives.get(ordinal as usize)?.as_ref()
+    }
+    /// The world section's admitted quantum destinations, in its order (WP-F6 §9).
+    pub fn destinations(&self) -> &[crate::quantum::Destination] {
+        &self.destinations
     }
     /// A content frame by id.
     pub fn frame(&self, id: u32) -> Option<&ContentFrame> {
