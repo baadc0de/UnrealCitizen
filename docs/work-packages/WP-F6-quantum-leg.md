@@ -656,8 +656,9 @@ carry. F6 substitutes the destinations' **obstruction spheres**:
   needs a ship that calibrated **outside** a sphere and then moved inside it before Engage; a separate test supplies
   that ship.
 
-**Spheres disjoint from the segment's bounding box are discarded first** (§9; review r15, finding 1), on the same
-rounded points; the tests below run on the rest.
+**Spheres farther than their radius from the segment's bounding box are discarded first** (§9; review r15, finding 1;
+review r17, finding 1: the true point-to-box distance, `Σ gᵢ² > r²`), on the same rounded points; the tests below run
+on the rest.
 
 **The predicate is defined on micrometre points:** `S`, `A`, `C_o` rounded half away to µm (row F6-6); then exactly,
 with `w = C − S`, `d = A − S`:
@@ -1440,12 +1441,17 @@ them, and the path test uses every one.
 **At the Engage order** (refusal 13, nothing committed; review r1, finding 2):
 - `S`, `M`, `A` and every **relevant** obstruction centre within `2⁶¹` µm of the route frame's origin per axis, so every
   difference is at most 2⁶² µm (attained at ±2⁶¹; `2⁶² × 3,600 < 2⁷⁴` s-units) per axis. **A sphere is relevant
-  unless its per-axis extent is disjoint from the segment's bounding box** (review r15, finding 1: a remote destination
+  unless its distance to the segment's bounding box exceeds its radius** (review r15, finding 1: a remote destination
   with its centre at `2⁶¹ + 1` µm on the star frame's X axis, whose 1 km sphere cannot touch the route, must not turn
-  `APPLIED` into 13): on §6.2's rounded µm points, in `i128`, a sphere is discarded when on some axis `C_i + r < min(S_i, A_i)`
-  or `C_i − r > max(S_i, A_i)`. A discarded sphere can neither come within `r` of the segment nor contain `A` (its
-  distance along that axis alone exceeds `r`), so §6.2's tests skip it too, and restore discards exactly the same
-  spheres. The rounding of a remote centre to µm is done in `i128` (centres lie in F4's range, below 2⁸⁶ s-units);
+  `APPLIED` into 13; review r17, finding 1: comparing the sphere's own box with the segment's box is not enough). On
+  §6.2's rounded µm points, in `i128`: per axis the gap `gᵢ = max(0, min(S_i, A_i) − C_i, C_i − max(S_i, A_i))`; the
+  sphere is discarded at once when some `gᵢ > r` (the per-axis early-out), and otherwise when `Σ gᵢ² > r²`, the sum in
+  `u128` (each surviving `gᵢ ≤ r ≤ 2⁵⁰`, so the sum is at most `3 · 2¹⁰⁰`). The segment lies inside its box, so a
+  discarded sphere can neither come within `r` of it nor contain `A`; §6.2's tests skip it too, and restore discards
+  exactly the same spheres. Gated in both forms: the axial remote destination above, and **a diagonal one**: a segment
+  parallel to Z at `x = 2⁶¹` µm, `y = 0`, and a 1 km sphere halfway along it with its centre 800 m farther out on both
+  X and Y, whose own box overlaps the segment's on every axis but whose distance to it is 1,131.37 m (`Σ gᵢ²` =
+  1.28 × 10¹² µm² > 10¹² µm²): discarded, so the leg is not refused 13. The rounding of a remote centre to µm is done in `i128` (centres lie in F4's range, below 2⁸⁶ s-units);
 - `L ≥ 2²⁰` s-units (§6.1; review r2, finding 4);
 - `max |Δᵢ| · (W_max + 1) ≤ 2¹²⁶`, formed with `u128::checked_mul` (review r3, finding 3: the operands reach 2⁷⁴ and
   2⁶², so the product itself can exceed `u128`): an overflow **is** refusal 13, and otherwise the comparison decides.
@@ -1715,13 +1721,25 @@ new cases. Encoding 4 breaks both. PR 2 therefore:
   sampling** its `cos_ppm` is about −10⁶ in `F` (beyond the warning angle: progress reset, never advancing); **at Engage**
   a ship restored Spooled with full progress and that pose is refused 18 (recomputed in `F`); **on restore** a Transit leg
   with that origin pose is refused by the re-run of 18. The fixture's axial legs are unchanged (identity links).
-- **A failed carry** (review r3, finding 8): a targeted ship carried in another ship's frame so far out that the
-  marker's carry into its parent frame is refused: the sample is unavailable (bit 2, requirement and cosine 0), its
-  progress is unchanged and no event is emitted, Engage is refused 20, the publication shows bit 6, and a checkpoint
-  there restores; when the carrier moves back in range, the next tick samples again. **Paired with an in-range carry
-  that F4's motion carry would refuse** (review r13, finding 1): a ship in a spinning planet's frame targeting a fixed
-  station marker 10¹² m away on a parent-frame axis gets an **available** sample on both targets (the positions-only
-  walk; `World::carry_position` would refuse it on the `Ω × r` bound), and its Engage is not refused 20. **And the intermediate range** (review r14, finding 4): a ship in a carrier inside
+  **And its distance** (review r17, finding 2: the angle alone cannot detect a requirement still computed from the
+  down-carried marker, since an unbounded drive gives `min_ppm` either way): the same frame and marker with a Golem
+  whose `jumpRange` is 1,000 m and an arrival radius of 0.1 m. The route-frame separation is 744.058059519 m (the
+  down-carried one was 1 m), so the sampled requirement is **8,720,290,298**, not 5,005,000,000. Faced along the route
+  (toward `M` in `F`), a ship restored Spooled with progress between those values (8,700,000,000) is refused **3** at
+  Engage, and with 8,720,290,298 departs. Restore's `k_dep` uses the same geometry: `⌈8,720,290,298 ÷ 16,666,667⌉` = 524,
+  so `k_dep` = 1 + max(318, 90 + 524) = **615** (the down-carried distance would give 392); a leg from that origin pose
+  departing at 614 is refused and at 615 admitted.
+- **A failed carry** (review r3, finding 8; review r17, finding 3): a targeted ship carried in another ship's frame,
+  whose carrier moves so that the **ship's** upward position crosses F4's range boundary at a link on its walk to the
+  route frame: the sample is unavailable (bit 2, requirement and cosine 0), its progress is unchanged and no event is
+  emitted, Engage is refused 20, the publication shows bit 6, and a checkpoint there restores; when the carrier moves
+  the ship's upward position back in range, the next tick samples again. **Paired with an in-range carry that F4's
+  motion carry would refuse** (review r13, finding 1; review r17, finding 3: since review r16 the marker is only walked
+  up, so the ship must be the point that crosses the spinning link): the **ship** 10¹² m off the spin axis in a
+  spinning planet's frame (its position fits; the rate–offset product exceeds 2⁹², so F5's exit step is refused and it
+  stays there), the marker in the planet's parent frame: an **available** sample on both targets (the positions-only
+  walk up; `World::carry_position` would refuse it), and once aligned and calibrated its Engage is refused **14** by the
+  full departure reframe's link check, not 20. **And the intermediate range** (review r14, finding 4): a ship in a carrier inside
   a second carrier with opposing translations, whose position is just beyond F4's `MAX` at the first ancestor and back
   in range at its nearest body: the sample is unavailable (bit 2), its progress preserved, and Engage refused 20
   (checking only the final point would have published an available sample).
@@ -2133,7 +2151,7 @@ calibrating, beside F4's and F5's figures, against 3 µs at p99; the Engage pass
 | Surface destinations | a destination whose world-schema-3 `on_parent_surface` is true (the `StarMapObjectType` field) is refused by PR 2 (11) from any route frame; bodies, moons and stations are not; PR 3 lifts it if the owner chooses | `on_parent_surface` **Sourced** (DataCore); the refusal **Declared** |
 | Cooldown | `round(60 cooldownTime)` ticks after a leg; after a cut, scaled by `min(u_abort, D_v) ÷ D_v` (the abort tick's speed ÷ drive speed, clamped to 1 before rounding, so never longer than `T_cool`; review r5, finding 2) | **Sourced** (`sub_145651dc0`) |
 | Restrictions | within the obstruction sphere about the nearest body ancestor's origin (largest radius among its destinations); `Interior` frames; ship frames; within the arrival radius; fuel, power, towing, interdiction and jump points not modelled | flags **Sourced** (`sub_1455fbf10`, `sub_1455deec0`, `class_148aaf098__vf239`, `__vf240`), the origin **Sourced**; the geometry **Declared** |
-| Path obstruction | spheres whose per-axis extent is disjoint from the segment's bounding box discarded first, before §9's centre cap (review r15, finding 1); at the departure snapshot `q(k₀ − 1)` only (review r9, finding 6; review r11, finding 6): the segment `[S, A]` against every destination's obstruction sphere (body origin or marker), the segment test skipped for spheres containing `S`, the endpoint `A` tested against every sphere (review r8, finding 4), exact on µm points; not re-tested at arrival | **Declared** (the client raycasts quantum obstacle entities) |
+| Path obstruction | spheres whose distance to the segment's bounding box exceeds their radius (`Σ gᵢ² > r²`) discarded first, before §9's centre cap (review r15, finding 1; review r17, finding 1); at the departure snapshot `q(k₀ − 1)` only (review r9, finding 6; review r11, finding 6): the segment `[S, A]` against every destination's obstruction sphere (body origin or marker), the segment test skipped for spheres containing `S`, the endpoint `A` tested against every sphere (review r8, finding 4), exact on µm points; not re-tested at arrival | **Declared** (the client raycasts quantum obstacle entities) |
 | Abort | accepted while the next tick is a ramp or cruise tick (`index < h + c`) and only once (19); the cut recorded against the original plan; braking mirrors the moves made, up to the ramp (`N_eff = 2i` or `i + h`); the drop-out when `index = N_eff`, at once in stage 1 when the cut leaves no tick (`index = 0`), with a settled incarnation; drop-out in the route frame | **Declared** (the client's emergency state not traced) |
 | Admission and engage bounds | §9 | **Declared** |
 | Events | `QT_*` codes 64–71, after the tick's command events | **Declared** |
@@ -2396,3 +2414,4 @@ profiles, rising and falling, satisfy every invariant.
 | 14 | Astra (`out/review/f6-brief-astra14.md`) | 4 (4 P2) | Revised (r15); Astra found no further restore closure break, confirmed the round 11–13 changes and reproduced every number again. **Counter exhaustion policy adopted** (owner-directed, Declared; §8.1, §9, §13, §14, §15), resolving findings 1–3: every entry point that would advance a session (`uc_step(n)`, the live worker, `uc_run_corpus`) checks, for the whole call and before any mutation (for the corpus runner before its first admission or output write), that completing it cannot exhaust the tick, the watermark, the serial (one publication kept for `uc_stop`) or a bound registrar's final tick; a refusal leaves everything unchanged and makes the session terminal through F1's existing path, with no further promise. The final-cursor revision rollover, `uc_stop`'s non-publishing fallback and the live worker's separate exhaustion contract are removed; `uc_schedule`'s checked addition and its trivial `next_tick = 0` remain, as do the checked `tick + 1` in the debt reset and the pilot transitions. Tests: one refused call per counter, the checkpoint encoding, queue and output byte-identical, the session terminal. **4** adopted: the positions-only walk applies `position::in_range` after each upward link, as F3's does; the nested-carrier case (out of range at the first ancestor, in range at the body) gives an unavailable sample, preserved progress and refusal 20 (§5.2, §12) |
 | 15 | Astra (`out/review/f6-brief-astra15.md`) | 3 (3 P2) | Revised (r16); Astra judged both policies sound, found no closure break, confirmed rounds 11–14 and reproduced every number. **1** an obstruction sphere whose per-axis extent is disjoint from the segment's bounding box (on §6.2's rounded µm points, in `i128`) is discarded before §9's 2⁶¹ µm centre cap and skipped by §6.2's tests, identically on restore; the route fixture gains a remote destination at `2⁶¹ + 1` µm on the star frame's X axis, and the fixture leg keeps its plan, arrival tick, frame and single `QT_ARRIVED` (§6.2, §9, §12, §13). **2** the live worker's exhaustion check runs under the host lock before the scheduler's `last_tick_lateness_ns` store; the test seeds lateness and asserts it survives with the sealed tick, the pending count and terminal `UC_INVALID` (§8.1). **3** the event contract is at most one ordinary event per command, the expired live `UC_THRUST` keeping its `STALE` receipt and no event; a tick with an expired thrust and an Engage checks the receipt, the ordered events and the exact watermark increment; the 196,992 ceiling holds (§8.1) |
 | 16 | Astra (`out/review/f6-brief-astra16.md`) | 2 (2 P2) | Revised (r17); Astra judged both policies sound, found no further closure or exhaustion failure, confirmed rounds 11–15, reproduced every number, and found PR 1 ready to proceed. **1** calibration and Engage measure in the route frame the departure uses: the ship and the marker walked up to `F`, the orientation composed up as the departure composes it, so the sampled angle and distance are the planned leg's and no transposed rotation enters; per-link availability unchanged; Astra's witness (quaternion `(0, 0, 480191942, 960383884)`, marker at `(6 × 10¹¹, 8 × 10¹¹, 0)` m, the ship facing away, once read `cos_ppm` 10⁶ with the marker 744 m behind) gated at sampling, at Engage (18) and on restore (§4.4, §5.2, §8.2, §12). **2** the exit velocity's reference is the final containing frame `G`, in §7.2, the register and §14; an off-axis spinning-moon arrival checks the published velocity in `G` and its carried value in `D` (§7.2, §12, §13, §14) |
+| 17 | Astra (`out/review/f6-brief-astra17.md`) | 3 (3 P2) | Revised (r18); Astra confirmed rounds 11–16, both policies and every number. **1** the obstruction filter uses the true distance from the centre to the segment's bounding box: per-axis gaps, the per-axis early-out, then `Σ gᵢ² > r²` in `u128`; the diagonal case (a segment parallel to Z at `x = 2⁶¹` µm, a 1 km sphere 800 m out on X and Y, 1,131.37 m away) is discarded beside the axial one (§6.2, §9, §13). **2** the route-frame distance is gated by a finite-range variant of round 16's witness (1,000 m range, 0.1 m arrival radius): requirement 8,720,290,298, not 5,005,000,000; progress of 8,700,000,000 refused 3 when faced along the route; restore's `k_dep` 615 from the same geometry (614 refused) (§12). **3** the paired carry tests move the ship's own upward position: the ship 10¹² m off a spinning planet's axis with the marker in the parent frame gives an available sample and, aligned and calibrated, refusal 14 from the full departure reframe; the unavailable and recovery test moves the ship's upward position across F4's range boundary and back; the nested-carrier test kept (§12) |
