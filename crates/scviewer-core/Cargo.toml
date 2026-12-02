@@ -35,6 +35,10 @@ tempfile = "3"
 sha2 = "0.10"
 
 [dev-dependencies]
+# The aerodynamics oracles shared with uc-rules' tests (WP-F5 PR 2).
+num-bigint = "=0.4.8"
+num-traits = "0.2"
+libm = "=0.2.16"
 uc-protocol = { path = "../uc-protocol" }
 uc-conformance = { path = "../uc-conformance" }
 ucsim = { path = "../ucsim" }

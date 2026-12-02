@@ -330,3 +330,47 @@ fn a_ship_at_rest_in_still_air_holds_under_both_models() {
     }
     let _ = Mode::Scm;
 }
+
+/// WP-F5 §8 "Cost" with aerodynamics: stages 2–6 for 1,000 ships flying through Hurston's air 1 km up (piloted at half
+/// SCM forward in 1,000 headings, so every tick evaluates the law with its curves), µs per entity-tick, mean and p99.
+/// Run in release on each target:
+/// `cargo test --release -p uc-rules --test atmosphere -- --ignored --nocapture step_cost`.
+#[test]
+#[ignore]
+fn step_cost_with_1000_ships_flying_in_air() {
+    use uc_rules::{Incarnation, Op};
+    let c = with_glider(&route());
+    let mut s = Sim::<Reference>::on(c);
+    let ops: Vec<Op> = (0..1000u64)
+        .map(|i| create(i + 1, Kind::Ship, HURSTON, [i as i64 * 100_000, 0, R_MM + 1_000_000], [100_000, 0, 0], raw([0.0, 0.0, 1.0], i as f64 * 0.36)))
+        .collect();
+    s.step(&ops);
+    let inc = |i: u64| Incarnation { entity: PersistId(i), generation: 1 };
+    for i in 1..=1000 {
+        assert_eq!(s.now(Op::Pilot { ship: inc(i), actor: 7, epoch: 1 }), Code::Applied);
+    }
+    let demand = |i: u64| Op::Demand {
+        ship: inc(i),
+        pilot: 7,
+        epoch: 1,
+        demand: Demand { linear: [500_000, 0, 0], angular: [0; 3], mode: Mode::Scm },
+        hold: 600,
+    };
+    let mut samples = Vec::with_capacity(2_000);
+    for t in 0..2_000 {
+        s.tick += 1;
+        if t % 500 == 0 {
+            for i in 1..=1000 {
+                s.w.apply(&demand(i), uc_protocol::Tick(s.tick));
+            }
+        }
+        let start = std::time::Instant::now();
+        s.w.advance(uc_protocol::Tick(s.tick));
+        samples.push(start.elapsed().as_secs_f64() * 1e6 / 1000.0);
+    }
+    assert!((1..=1000).all(|i| s.env(i).density > 0 && s.e(i).vel != [0; 3]), "every ship flies in air");
+    let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+    samples.sort_by(f64::total_cmp);
+    let p99 = samples[samples.len() * 99 / 100];
+    println!("UCRULES_F5_AERO_STEP_COST ships=1000 ticks=2000 us_per_entity_tick mean={mean:.4} p99={p99:.4}");
+}

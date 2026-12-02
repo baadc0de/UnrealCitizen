@@ -159,7 +159,7 @@ const IFCS_OWN: &[Entry] = &[
     e("precisionMinDistance", C, NN, "Single", "m"),
     e("precisionMaxDistance", C, NN, "Single", "m"),
     e("precisionAccelCurve", C, CURVE, "BezierCurve", "as authored"),
-    e("torqueDistanceThreshold", C, SG, "Single", "m (−1 on the Golem and the Gladius: a sentinel, meaning not established)"),
+    e("torqueDistanceThreshold", C, SG, "Single", "m (−1 on the Golem and the Gladius, 3 on the C2: a sentinel, meaning not established)"),
     e("thrusterTypesForAngularControl", C, "List(Flag)", "[Boolean]", "—"),
     e("refreshCachesOnLandingMode", C, FLAG, "Boolean", "—"),
     e("thrusterImbalanceMessage", X, "—", "Locale", "a localisation key (interface)"),
