@@ -23,6 +23,12 @@
  *  X forward, Y right, Z up. Orientation (x, y, z, w) is scaled by 2^30; angular
  *  velocity is about body X (roll), Y (pitch), Z (yaw). UcMotion (v3.2) carries the
  *  exact lattice: s-units (1/3,600 um), v-units (1/60 um/s), w-units (1/60 udeg/s).
+ * Quantum (UC_CAP_QUANTUM, v3.3, WP-F6 section 8.1): UC_QUANTUM orders a ship's drive under
+ *  its occupied pilot (frame and frame_epoch zero); a refused order on a live ship is DENIED
+ *  with result (21 << 32) | code. UcQuantum (one per ship, a function of stored state) arrives
+ *  with UcBuffers and UcPublication v3.3; quantum events (codes 64-71) follow the command
+ *  events; at most UC_EVENTS_PER_TICK_MAX events a tick. A call that could exhaust a session
+ *  counter is refused UC_INVALID before any change, and the session becomes terminal.
  * Flight (UC_CAP_FLIGHT): UC_PILOT is trusted input (refused from callers of a
  *  session bound to a registrar, whose host submits the registrar's transitions);
  *  UC_DEMAND names the ship's current pilot and epoch and holds for hold_ticks.
@@ -98,6 +104,12 @@
  */
 #define UC_CAP_ENVIRONMENT 16384
 
+/*
+ F6: the quantum drive (WP-F6 §8.1): `UC_QUANTUM` orders, the `UcQuantum` array (UcBuffers and UcPublication v3.3), the
+ quantum events (codes 64–71) and tagged refusal receipts (`result = (21 << 32) | code`).
+ */
+#define UC_CAP_QUANTUM 32768
+
 #define UC_SEAT 1
 
 #define UC_DOOR 2
@@ -133,6 +145,11 @@
 #define UC_CAP_CORPUS 8
 
 #define UC_QUEUE_CAPACITY 128
+
+/*
+ The most events one tick can publish (WP-F6 §8.1): 3 × UC_QUEUE_CAPACITY + 3 × the live-entity limit 65,536.
+ */
+#define UC_EVENTS_PER_TICK_MAX 196992
 
 #define UC_HISTORY_CAPACITY 32
 
@@ -195,6 +212,50 @@
  F4: a pilot's demand, held for hold_ticks.
  */
 #define UC_DEMAND 20
+
+/*
+ F6: a pilot's quantum order (UcQuantumOrder): applied only when (pilot, flight_epoch) is the ship's occupied pilot.
+ */
+#define UC_QUANTUM 21
+
+/*
+ UcQuantumOrder.action.
+ */
+#define UC_QT_SPOOL 1
+
+#define UC_QT_UNSPOOL 2
+
+#define UC_QT_TARGET 3
+
+#define UC_QT_CLEAR_TARGET 4
+
+#define UC_QT_ENGAGE 5
+
+#define UC_QT_ABORT 6
+
+/*
+ Quantum event codes (UcEvent.code; actor and request_id zero), after the tick's command events.
+ */
+#define UC_QT_SPOOLED 64
+
+#define UC_QT_CALIBRATED 65
+
+#define UC_QT_CALIBRATION_LOST 66
+
+#define UC_QT_DEPARTED 67
+
+#define UC_QT_ARRIVED 68
+
+#define UC_QT_ABORTED 69
+
+#define UC_QT_DROPPED 70
+
+#define UC_QT_READY 71
+
+/*
+ A refused UC_QUANTUM receipt's result: `(UC_QUANTUM_REFUSAL_TAG << 32) | code`, code 1 to 21 (WP-F6 §4.4).
+ */
+#define UC_QUANTUM_REFUSAL_TAG 21
 
 /*
  Flight modes (UcDemand.mode, UcActuation.mode).
@@ -264,11 +325,15 @@
 
 #define UC_BUFFERS_SIZE_V3_2 120
 
+#define UC_BUFFERS_SIZE_V3_3 136
+
 #define UC_PUBLICATION_SIZE_V3_0 112
 
 #define UC_PUBLICATION_SIZE_V3_1 120
 
 #define UC_PUBLICATION_SIZE_V3_2 128
+
+#define UC_PUBLICATION_SIZE_V3_3 136
 
 #define UC_ADMISSION_SIZE_V3_0 48
 
@@ -300,6 +365,8 @@
 
 #define UC_ACTUATION_SIZE_V3_0 88
 
+#define UC_QUANTUM_SIZE_V3_0 104
+
 /*
  Frozen for v3 (embedded in UcPublication and the API table): their only size.
  */
@@ -310,7 +377,7 @@
 /*
  The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
  */
-#define UC_CHECKPOINT_MAX_BYTES 376985896
+#define UC_CHECKPOINT_MAX_BYTES 401889576
 
 /*
  Opaque. The caller detaches all users before destroy.
@@ -415,6 +482,17 @@ typedef struct UcDemand {
 } UcDemand;
 
 /*
+ UC_QUANTUM: the pilot and epoch (the ship's occupied pilot), the action (UC_QT_*) and, for UC_QT_TARGET only, the
+ destination's ordinal in the world section. Every other payload byte, and the header's frame and frame_epoch, zero.
+ */
+typedef struct UcQuantumOrder {
+  uint64_t pilot;
+  uint64_t flight_epoch;
+  uint32_t action;
+  uint32_t destination;
+} UcQuantumOrder;
+
+/*
  The 96-byte command payload. Every byte a kind does not use must be zero.
  */
 typedef union UcPayload {
@@ -424,6 +502,7 @@ typedef union UcPayload {
   struct UcSeatTarget seat;
   struct UcPilot pilot;
   struct UcDemand demand;
+  struct UcQuantumOrder quantum;
   uint64_t raw[12];
 } UcPayload;
 
@@ -578,9 +657,39 @@ typedef struct UcActuation {
 } UcActuation;
 
 /*
+ A ship's quantum drive (UC_CAP_QUANTUM, v3.3; WP-F6 §8.1), a function of its stored state. In Transit: state 3, the phase
+ of the tick just moved (stage one 1, stage two 2, cruise 3, braking 4), the leg's destination + 1, flags bit 5 when
+ cut, the route frame, the departure and predicted arrival ticks, the distance travelled and the route length (mm,
+ floor) and the last tick's speed (mm/s, half away). Outside Transit: the target (destination + 1), the spool, the
+ cooldown's end and, from the last calibration sample, flags bit 0 calibrated, 1 within the process angle, 2 within
+ the warning angle, 3 the delay elapsed, 4 inside an obstruction sphere, 6 the sample unavailable, and the
+ calibration in ppm of its requirement. Entity id order; ships only.
+ */
+typedef struct UcQuantum {
+  uint32_t size;
+  uint32_t version;
+  uint64_t entity;
+  uint64_t generation;
+  uint32_t state;
+  uint32_t phase;
+  uint32_t destination;
+  uint32_t flags;
+  uint32_t spool;
+  uint32_t spool_ticks;
+  uint32_t calibration_ppm;
+  uint32_t route_frame;
+  uint64_t departure_tick;
+  uint64_t arrival_tick;
+  uint64_t cooldown_end;
+  int64_t travelled_mm;
+  int64_t length_mm;
+  int64_t speed_mm_s;
+} UcQuantum;
+
+/*
  Caller-owned output arrays. Capacities are elements; strides are bytes, multiples of 8, at least each element's
  v3.0 size. Null with zero capacity is a size query. The tombstone triple is v3.1; the motion and actuation triples
- are v3.2 and covered together.
+ are v3.2 and covered together; the quantum triple is v3.3.
  */
 typedef struct UcBuffers {
   uint32_t size;
@@ -606,11 +715,15 @@ typedef struct UcBuffers {
   struct UcActuation *actuations;
   uint32_t actuation_capacity;
   uint32_t actuation_stride;
+  struct UcQuantum *quantums;
+  uint32_t quantum_capacity;
+  uint32_t quantum_stride;
 } UcBuffers;
 
 /*
  Full state at tick. Counts are required element counts on UC_TOO_SMALL. Only consume cursor on UC_OK or UC_RESYNC.
- Set size to a published size before the call. tombstone_count is v3.1; motion_count and actuation_count v3.2.
+ Set size to a published size before the call. tombstone_count is v3.1; motion_count and actuation_count v3.2;
+ quantum_count v3.3.
  */
 typedef struct UcPublication {
   uint32_t size;
@@ -628,6 +741,8 @@ typedef struct UcPublication {
   uint32_t reserved;
   uint32_t motion_count;
   uint32_t actuation_count;
+  uint32_t quantum_count;
+  uint32_t reserved2;
 } UcPublication;
 
 /*
@@ -1120,15 +1235,25 @@ UCSIM_ASSERT(offsetof(struct UcActuation, mode) == 24, "actuation mode");
 UCSIM_ASSERT(offsetof(struct UcActuation, demanded) == 32, "actuation demanded");
 UCSIM_ASSERT(offsetof(struct UcActuation, applied) == 56, "actuation applied");
 UCSIM_ASSERT(offsetof(struct UcActuation, pilot) == 80, "actuation pilot");
-UCSIM_ASSERT(sizeof(struct UcPublication) == 128, "UcPublication size");
+UCSIM_ASSERT(sizeof(struct UcPublication) == 136, "UcPublication size");
 UCSIM_ASSERT(offsetof(struct UcPublication, tombstone_count) == 112, "publication v3.0 prefix");
 UCSIM_ASSERT(offsetof(struct UcPublication, motion_count) == 120, "publication v3.1 prefix");
 UCSIM_ASSERT(offsetof(struct UcPublication, actuation_count) == 124, "publication actuation count");
-UCSIM_ASSERT(sizeof(struct UcBuffers) == 120, "UcBuffers size");
+UCSIM_ASSERT(offsetof(struct UcPublication, quantum_count) == 128, "publication v3.2 prefix");
+UCSIM_ASSERT(sizeof(struct UcBuffers) == 136, "UcBuffers size");
 UCSIM_ASSERT(offsetof(struct UcBuffers, tombstones) == 72, "buffers v3.0 prefix");
 UCSIM_ASSERT(offsetof(struct UcBuffers, motions) == 88, "buffers v3.1 prefix");
 UCSIM_ASSERT(offsetof(struct UcBuffers, actuations) == 104, "buffers actuations");
 UCSIM_ASSERT(offsetof(struct UcBuffers, actuation_stride) == 116, "buffers actuation stride");
+UCSIM_ASSERT(offsetof(struct UcBuffers, quantums) == 120, "buffers v3.2 prefix");
+UCSIM_ASSERT(offsetof(struct UcBuffers, quantum_capacity) == 128, "buffers quantum capacity");
+UCSIM_ASSERT(offsetof(struct UcBuffers, quantum_stride) == 132, "buffers quantum stride");
+UCSIM_ASSERT(sizeof(struct UcQuantum) == 104, "UcQuantum size");
+UCSIM_ASSERT(offsetof(struct UcQuantum, state) == 24, "quantum state");
+UCSIM_ASSERT(offsetof(struct UcQuantum, departure_tick) == 56, "quantum departure tick");
+UCSIM_ASSERT(offsetof(struct UcQuantum, travelled_mm) == 80, "quantum travelled");
+UCSIM_ASSERT(offsetof(struct UcQuantum, speed_mm_s) == 96, "quantum speed");
+UCSIM_ASSERT(sizeof(struct UcQuantumOrder) == 24, "UcQuantumOrder size");
 UCSIM_ASSERT(sizeof(struct UcStatus) == 72, "UcStatus size");
 UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 112, "UcCorpusTick size");
