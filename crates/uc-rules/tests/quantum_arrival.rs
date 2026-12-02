@@ -60,6 +60,24 @@ fn fly(q: &mut Q, id: u64) -> Flown {
         last_transit = q.w.quantum_view(q.e(id)).unwrap();
     }
 }
+/// §12's next-tick witness (code review r6, finding 3): on `k + 1` an explicit hold (a zero demand) applies, the
+/// ship's frame, membership epoch and own frame's epoch equal the arrival publication's, and the tick emits no quantum
+/// event.
+#[track_caller]
+fn held_on_the_next_tick(q: &mut Q, id: u64) {
+    use uc_rules::flight::{Demand, Mode};
+    let epochs = |q: &Q| {
+        let e = q.e(id);
+        let own = e.ship.as_ref().unwrap().frame;
+        (e.frame, e.membership, q.w.registry().frames[&own].epoch)
+    };
+    let published = epochs(q);
+    let demand = Demand { linear: [0; 3], angular: [0; 3], mode: Mode::Scm };
+    let events = q.step(&[Op::Demand { ship: q.inc(id), pilot: 7, epoch: 1, demand, hold: 1 }]);
+    assert!(applied(&q.outcomes[0]), "the hold on k + 1: {:?}", q.outcomes[0]);
+    assert_eq!(epochs(q), published, "frame and both epochs as published at the arrival");
+    assert!(events.is_empty(), "no quantum event on k + 1: {events:?}");
+}
 fn quat_about_y(deg: f64) -> [i32; 4] {
     let h = deg.to_radians() / 2.0;
     Quat::normalise([0.0, h.sin(), 0.0, h.cos()]).unwrap().0
@@ -82,7 +100,7 @@ fn a_same_frame_arrival_moves_no_epoch() {
     assert_eq!(f.last_transit.destination, D_PLANET + 1);
     assert_eq!(f.last_transit.arrival_tick, f.end);
     // Next tick, held at rest, F5 changes nothing.
-    q.step(&[]);
+    held_on_the_next_tick(&mut q, 1);
     assert_eq!((q.e(1).frame, q.e(1).membership), (PLANET, 1));
 }
 
@@ -100,7 +118,7 @@ fn the_moon_from_the_planets_frame() {
     println!("moon arrival: {:?} in the moon's frame, {r:.3} mm from its centre", q.e(1).pos);
     assert!((r - 150_000_000.0).abs() < 10.0, "A at the moon's arrival radius");
     assert_eq!((q.e(1).vel, q.e(1).angular), ([0; 3], [0; 3]));
-    q.step(&[]);
+    held_on_the_next_tick(&mut q, 1);
     assert_eq!(q.e(1).frame, MOON);
 }
 
@@ -129,7 +147,7 @@ fn an_arrival_inside_a_child_grid_in_both_forms() {
         println!("child-grid arrival from frame {frame}: {r:.0} mm from the moon's centre");
         assert!(r < 299_000_000.0, "at least 1 km inside the moon's grid");
         assert_eq!(q.e(1).vel, [0; 3], "v₀ = 0: zero velocity in G");
-        q.step(&[]);
+        held_on_the_next_tick(&mut q, 1);
         assert_eq!(q.e(1).frame, MOON, "F5 changes nothing on the next tick");
     }
 }

@@ -229,6 +229,47 @@ fn ships_in_transit_add_no_spatial_work_for_others() {
     assert_eq!(none, thousand);
 }
 
+/// §7.3 and §14 "No environment in transit" (code review r6, finding 2): the public `World::environment` query. A
+/// zero-delay Golem 1,070 km from the planet's centre in its frame is inside the 1,080 km atmosphere (the ordinary
+/// sample has air); once in Transit on the same-frame leg to the planet's destination (`A` at 1,050 km, every point of
+/// the leg inside the atmosphere), the query answers the vacuum (`Environment::default()`) on every Transit tick and
+/// costs no environment sample, gravity walk, link, carry or containment test (the counters unchanged by the query);
+/// after the arrival the ordinary sample returns.
+#[test]
+fn the_environment_query_answers_the_vacuum_in_transit() {
+    use uc_rules::flight::Environment;
+    let mut q: Q = Q::route();
+    q.step(&[ship(1, ZERO_DELAY, PLANET, [1_070 * KM_MM, 0, 0], FACING_MINUS_X), pilot(1, 1)]);
+    q.step(&[q.order(1, Action::Spool, 0), q.order(1, Action::Target, D_PLANET)]);
+    q.until(QC::Calibrated, 400);
+    while q.q(1).phase != Phase::Spooled {
+        q.step(&[]);
+    }
+    let c0 = q.w.counters();
+    let ordinary = q.w.environment(PersistId(1), q.tick).unwrap();
+    let c1 = q.w.counters();
+    println!("the ordinary sample 1,070 km out: {ordinary:?}");
+    assert_ne!(ordinary, Environment::default(), "the ordinary sample is not the vacuum");
+    assert!(ordinary.in_atmosphere && ordinary.density > 0, "inside the 1,080 km atmosphere");
+    assert!(c1.samples > c0.samples && c1.walks > c0.walks, "the ordinary query samples and walks: {c0:?} → {c1:?}");
+    q.step(&[q.order(1, Action::Engage, 0)]);
+    assert!(applied(&q.outcomes[0]), "{:?}", q.outcomes[0]);
+    let mut ticks = 0;
+    while q.q(1).phase == Phase::Transit {
+        let before = q.w.counters();
+        let env = q.w.environment(PersistId(1), q.tick).unwrap();
+        let after = q.w.counters();
+        assert_eq!(env, Environment::default(), "the vacuum in Transit at tick {}", q.tick);
+        assert_eq!(after, before, "no spatial work for the query at tick {}", q.tick);
+        ticks += 1;
+        q.step(&[]);
+    }
+    assert!(ticks > 1, "queried on {ticks} transit ticks");
+    // After the arrival the ordinary sample returns.
+    assert_ne!(q.w.environment(PersistId(1), q.tick).unwrap(), Environment::default());
+    println!("the vacuum on {ticks} transit ticks with no counter change");
+}
+
 /// §12 "Cost" (§2.4 of the PU design), a measurement: µs per entity-tick with 1,000 ships in transit (10 Gm legs) and
 /// 1,000 calibrating, and the Engage pass alone. Run in release:
 /// `cargo test --release -p uc-rules --test quantum_leg -- --ignored --nocapture quantum_cost`.

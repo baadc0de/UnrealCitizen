@@ -641,6 +641,45 @@ fn qt_departed_is_asserted_at_its_emitting_stage() {
     }
 }
 
+// ---- §6.3, §14 "`v₀`'s reading and clamp": both boundaries at Engage ----
+
+/// §6.3 and §14's `v₀` cases (code review r6, finding 1): Engage reads `v₀` as the body-forward velocity clamped to
+/// `[0, E_v]`. A zero-delay Golem in the station frame, aligned with the planet's destination and calibrated, is given
+/// a body-forward velocity of −1 v-unit and of `E_v + 1` by a restore (§12 "Placement"); each departs with the stored
+/// `v₀` 0 and `E_v`, its plan the oracle's for that `v₀`, then steps and restores (a checkpoint's validator refuses any
+/// `v₀` outside `[0, E_v]`), and the restored leg steps as the original does.
+#[test]
+fn engage_clamps_v0_at_both_boundaries() {
+    let golem = plan_oracle::GOLEM;
+    let e_v = golem.ev();
+    for (forward, stored) in [(-1i128, 0i128), (e_v + 1, e_v)] {
+        let mut q: Q = Q::route();
+        spawn(&mut q, 1, ZERO_DELAY, STATION, [1_000_000, 0, 0], [0; 4]);
+        prepare(&mut q, 1, D_PLANET, 400);
+        // The identity orientation: body +X is the frame's +X, toward the planet.
+        q.edit(|d| d.entities.get_mut(&PersistId(1)).unwrap().vel = [forward as i64, 0, 0]).unwrap();
+        let e = q.e(1).clone();
+        assert_eq!(e.orientation.matrix().rotate_t(e.vel.map(i128::from))[0], forward, "the body-forward velocity");
+        q.step(&[q.order(1, Action::Engage, 0)]);
+        assert!(applied(&q.outcomes[0]), "forward {forward}: {:?}", q.outcomes[0]);
+        let leg = q.q(1).leg.expect("departed");
+        assert_eq!(i128::from(leg.v0), stored, "forward {forward}: v₀ clamped");
+        let oracle = golem.plan(stored, leg.length, false).unwrap();
+        assert_eq!(
+            (i128::from(leg.n1), i128::from(leg.n2), i128::from(leg.h), i128::from(leg.c), leg.t),
+            (oracle.n1, oracle.n2, oracle.h, oracle.c, oracle.t),
+            "forward {forward}: the plan from the clamped v₀"
+        );
+        q.run(2);
+        let mut restored = q.round_trip();
+        assert_eq!(restored.q(1), q.q(1), "forward {forward}: the leg restores");
+        q.run(3);
+        restored.run(3);
+        assert_eq!((restored.e(1).pos, restored.q(1)), (q.e(1).pos, q.q(1)), "forward {forward}: the restored leg steps alike");
+        println!("forward {forward} v-units: v₀ {} (E_v {e_v}), N {}", leg.v0, u64::from(leg.h) * 2 + u64::from(leg.c));
+    }
+}
+
 // ---- §5.2, §12 "A failed carry": the walk's range at every link ----
 
 /// §12, paired with the failed carry (review r13, finding 1; review r17, finding 3): the ship 10¹² m off the spin axis
