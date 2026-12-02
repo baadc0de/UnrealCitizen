@@ -31,7 +31,7 @@ pub use flight::{FlightModel, Reference, Substitute};
 pub use registry::{Entity, Frame, FrameKind, Holder, Kind, Registry, limits};
 pub use world::{GravitySource, World};
 
-use flight::{ANGULAR_MAX, Environment, Kinematics, Linear};
+use flight::{ANGULAR_MAX, Environment, Kinematics};
 use uc_core::{
     rng::TickRng,
     ruleset::{OrderedInputs, Ruleset, StateView, StepOutput},
@@ -145,17 +145,7 @@ impl<M: FlightModel> Ruleset for Rules<M> {
             M::encode_state(&step.state, &mut ship.model.bytes);
             ship.actuation = step.actuation;
             // 4. Integration: velocity first (row 7), then the rates.
-            if let Linear::Change(dv) = step.linear {
-                let r = if dv == [0; 3] {
-                    [0; 3]
-                } else {
-                    matrix.rotate(dv.map(i128::from))
-                };
-                for i in 0..3 {
-                    let v = i128::from(e.vel[i]) + r[i] + i128::from(env.gravity[i]);
-                    e.vel[i] = v.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
-                }
-            }
+            e.vel = flight::integrate_velocity(e.vel, &matrix, step.linear, env.gravity);
             for i in 0..3 {
                 e.angular[i] = e.angular[i].saturating_add(step.dw[i]).clamp(-ANGULAR_MAX, ANGULAR_MAX);
             }

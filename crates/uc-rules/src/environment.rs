@@ -6,7 +6,9 @@
 //! - The crossing band (§2.5) and the rotating-link product predicate (§2.4).
 //! - [`Environment`]'s canonical codec: it is `Rules::CoreInput`, derived from state and content and never logged.
 //!
-//! The walk, the sample and the crossings that use these live in `world.rs`; the density law (§4.2 steps 3–5) is PR 2.
+//! - The density law (§4.2 steps 3–5, row F5-10): `p₀ exp(−h ÷ H)` atmospheres to the top, as mg/m³.
+//!
+//! The walk, the sample and the crossings that use these live in `world.rs`.
 //! Client laws are cited as `StarCitizen.exe 4.10.201.48085 sub_<addr>`; the implementation is our own.
 use crate::flight::{Environment, Quat, num::div_half_away};
 use crate::position::{Exact, PER_UM};
@@ -50,7 +52,7 @@ pub fn max_abs<const N: usize>(v: [i128; N]) -> u128 {
 
 /// A body's atmosphere at admission (§4.2's table, §4.5): the template's raw pressure and temperature, the falloff
 /// interpolation (admitted only at 0), and the binary64 scale height and surface density computed once (row F5-10),
-/// kept as their bits so the rule stays `Eq`. PR 2's density law reads them.
+/// kept as their bits so the rule stays `Eq`. The density law ([`BodyRule::density_mg`]) reads them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Atmosphere {
     /// The surface pressure's `F32` bits, atmospheres.
@@ -314,6 +316,22 @@ impl BodyRule {
     pub fn beyond_atmosphere(&self, s: Exact) -> bool {
         let b = 3_600 * i128::from(self.r_out_um);
         s.iter().any(|c| c.abs() > b) || s.iter().map(|c| c * c).sum::<i128>() > b * b
+    }
+
+    /// The air's density at `s` (s-units, body frame), mg/m³ (§4.2 steps 3–5, row F5-10), for a position the caller
+    /// found inside the atmosphere's sphere ([`Self::beyond_atmosphere`] false) of a body with an atmosphere:
+    /// - the radius from the exact s-unit norm, rounded once to µm (rows F5-1, F5-2) and capped at `R_out`;
+    /// - the altitude `h = max(0, r̂ − R)` in integer µm (the client's offset declared 0);
+    /// - in binary64, `h_m = h ÷ 10⁶` and `ρ = (ρ₀ × exp(−(h_m ÷ H))) × 10⁶`, rounded half away once.
+    ///
+    /// At most `ρ₀` (`exp` of a value in `[−ln(p₀ ÷ 10⁻⁴), 0]`), so below 2⁴⁰ by admission. Zero for an airless body.
+    pub fn density_mg(&self, s: Exact) -> i64 {
+        let Some(air) = self.atmosphere else { return 0 };
+        let sq: i128 = s.iter().map(|c| c * c).sum();
+        let r_hat = (((sq as u128).isqrt() as i128 + 1_800) / 3_600).min(i128::from(self.r_out_um));
+        let h_um = (r_hat - i128::from(self.terrain_radius_um)).max(0) as i64;
+        let h_m = h_um as f64 / 1_000_000.0;
+        libm::round((air.surface_density() * libm::exp(-(h_m / air.scale_height_m()))) * 1_000_000.0) as i64
     }
 
     /// The grid sphere's radius in s-units.

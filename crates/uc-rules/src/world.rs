@@ -767,8 +767,8 @@ impl<M: FlightModel> World<M> {
     /// - **Atmosphere:** the nearest body ancestor's, decided by position: outside its `R_out` sphere (per axis first),
     ///   an airless body, or a position that cannot be carried up is the vacuum. Inside, the air at rest in the body
     ///   frame carried down to the entity's frame with F4's link algebra is the wind (exactly zero through content
-    ///   links); a refused carry or a wind beyond `i64` is the atmospheric vacuum, gravity kept. The density law is
-    ///   PR 2's (§4.2 steps 3–5): `density` stays zero here.
+    ///   links); a refused carry or a wind beyond `i64` is the atmospheric vacuum, gravity kept. The density is the
+    ///   body's law at the position in the body frame (§4.2 steps 3–5), computed before the air's velocity (step 6).
     fn sample(&self, e: &Entity, spins: &Spins) -> (Environment, bool) {
         let walk = self.walk(e.frame, e.pos, spins);
         let vector = match walk.source {
@@ -808,6 +808,7 @@ impl<M: FlightModel> World<M> {
         if rule.atmosphere.is_none() || rule.beyond_atmosphere(p) {
             return;
         }
+        let density = rule.density_mg(p);
         // The air at rest at that point, carried down link by link to the entity's frame: the position stays admitted
         // and the velocity within 2⁶⁶ between links, as in a reframe.
         let (mut at, mut air) = (p, [0i128; 3]);
@@ -825,6 +826,7 @@ impl<M: FlightModel> World<M> {
             }
         }
         env.in_atmosphere = true;
+        env.density = density;
         env.wind = wind;
     }
 

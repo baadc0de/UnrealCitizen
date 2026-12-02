@@ -480,15 +480,15 @@ fn canonical_encoding_golden_bytes() {
             &0u32.to_le_bytes(),
             // Actuation: SCM, nothing demanded, X braking at its -X limit's fraction.
             &0u32.to_le_bytes(), &i32s(&[0; 6]), &i32s(&[applied_x, 0, 0, 0, 0, 0]),
-            // The reference model's tag and its empty state.
-            &0x5245_4601u32.to_le_bytes(), &0u32.to_le_bytes(),
+            // The reference model's tag (version 2 since WP-F5 PR 2) and its empty state.
+            &0x5245_4602u32.to_le_bytes(), &0u32.to_le_bytes(),
         ]),
     );
     assert_eq!(bytes, golden, "the registry encoding differs from its specification");
     assert_eq!(bytes.len(), 4 + 20 + 24 + 196 + 396);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "e7870e91f8b910bc6c2d9612632c325c5db476dff31667f95486b7d5c3a1ad7a"
+        "2b0b30cb43cd922e1bfea7ec2a8ddb43974fdb944211b0065248aa8169084d68"
     );
 }
 

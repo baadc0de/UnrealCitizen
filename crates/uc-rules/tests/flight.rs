@@ -140,6 +140,9 @@ fn raw(axis: [f64; 3], deg: f64) -> [i32; 4] {
 fn envelope() -> Envelope {
     Envelope::decode(&synthetic()).unwrap()
 }
+fn params() -> uc_rules::flight::Params {
+    uc_rules::flight::Params::decode(&synthetic()).unwrap()
+}
 
 // §3 Pilot authority and demand.
 
@@ -305,14 +308,15 @@ fn kin(q: Quat) -> Kinematics {
 
 #[test]
 fn hold_and_hover_share_the_exact_gravity_test() {
-    let p = envelope();
+    let params = params();
+    let p = &params.envelope;
     let up = p.accel_pos[0][2];
     let env = |gz: i64| Environment {
         gravity: [0, 0, gz],
         ..Default::default()
     };
-    let step = |q: Quat, g: &Environment| <Reference as FlightModel>::step(&p, &(), &kin(q), &Demand::ZERO, g);
-    let caps = |q: Quat, g: &Environment, mode| <Reference as FlightModel>::capabilities(&p, &(), &kin(q), mode, g);
+    let step = |q: Quat, g: &Environment| <Reference as FlightModel>::step(&params, &(), &kin(q), &Demand::ZERO, g);
+    let caps = |q: Quat, g: &Environment, mode| <Reference as FlightModel>::capabilities(&params, &(), &kin(q), mode, g);
     // Below and at the +Z limit: a hold, reporting the compensating thrust; above it: the ship sinks at g + R dv.
     for (gz, holds) in [(-(up - 1), true), (-up, true), (-(up + 1), false)] {
         let g = env(gz);
@@ -338,7 +342,7 @@ fn hold_and_hover_share_the_exact_gravity_test() {
     // A direction with no thrust: nothing compensates gravity along it, in any orientation it alone faces.
     let mut no_down = synthetic();
     no_down.thrusters.retain(|t| t.port != "down");
-    let q = Envelope::decode(&no_down).unwrap();
+    let q = uc_rules::flight::Params::decode(&no_down).unwrap();
     let rising = Environment {
         gravity: [0, 0, 1],
         ..Default::default()
@@ -766,7 +770,7 @@ fn extreme_inputs_neither_overflow_nor_wrap() {
     let down = (i128::from(i64::MAX) - i128::from(big) * 60_000) as i64;
     assert_eq!(s.e(1).vel, [expect, down, 60_000]);
     // Gravity at the i64 extremes: the corner test neither overflows nor wraps.
-    let p = envelope();
+    let p = params();
     let g = Environment {
         gravity: [i64::MIN; 3],
         ..Default::default()
