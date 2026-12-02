@@ -1,6 +1,7 @@
 # Compare every ordered bot output line, including pack identities, contact probes and tick witnesses.
 # -QuantumRoute <prepared scenario record> (WP-F6 §12 "The real route"): also run `uc-bot --quantum-route` on that
-# record's bundle on both targets; every line must be equal and every assertion pass (F0's exit check for F6).
+# record's bundle on both targets; every line must be equal and all five assertions pass (F0's exit check for F6; the
+# fifth, the arrival tick against an independent oracle).
 [CmdletBinding()]
 param([string]$QuantumRoute)
 
@@ -67,7 +68,7 @@ try {
         }
         $winRoute | Out-Host
         $checks = @($winRoute | Where-Object { $_ -match '^quantum-route check ' })
-        if (!$routeEqual -or $winRouteExit -ne 0 -or $linRouteExit -ne 0 -or $checks.Count -ne 4 -or
+        if (!$routeEqual -or $winRouteExit -ne 0 -or $linRouteExit -ne 0 -or $checks.Count -ne 5 -or
             @($checks | Where-Object { $_ -notmatch ' PASS ' }).Count) {
             throw "Quantum route check failed (Windows exit $winRouteExit, Linux exit $linRouteExit, equal $routeEqual)"
         }

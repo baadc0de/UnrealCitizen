@@ -1079,3 +1079,38 @@ fn the_settled_tick_after_a_prior_thrust() {
 fn fresh_route_host() -> Host {
     Host::new(route_config(), toy::route_content(), 2).unwrap()
 }
+
+/// §8.1 "The expired-thrust path" (review r15, finding 3; code review r2, finding 9): one live-mode tick holding a
+/// `UC_THRUST` that expires before execution, then a valid Engage for the same ship. The thrust's receipt is `STALE`
+/// with no command event; the Engage's receipt `APPLIED`, its command event and then `QT_DEPARTED`, in that order; the
+/// watermark advances by exactly the two events.
+#[test]
+fn an_expired_thrust_then_an_engage_in_one_live_tick() {
+    let config = UcConfig { mode: UC_LIVE, ..route_config() };
+    let mut h: Host = Host::new(config, toy::route_content(), 1).unwrap();
+    admit_all(&mut h, [
+        command(UC_CREATE, 1, 1, 1, ship_at(5, 1, [1_000_000, 0, 0])),
+        command(UC_PILOT, 1, 2, 1, pilot()),
+        command(UC_QUANTUM, 1, 3, 1, order(7, UC_QT_SPOOL, 0)),
+        command(UC_QUANTUM, 1, 4, 1, order(7, UC_QT_TARGET, 1)),
+    ]);
+    step_until_ready(&mut h, 1, 400);
+    let t = h.tick + 1;
+    let e = &h.world.entities()[&PersistId(1)];
+    let mut thrust = UcCommand::new(UC_THRUST, 1);
+    (thrust.header.generation, thrust.header.frame, thrust.header.frame_epoch) = (1, e.frame, e.membership);
+    (thrust.header.source_seq, thrust.header.request_id, thrust.header.target_tick, thrust.header.sample_ns) = (5, 5, t, 10);
+    thrust.payload.thrust = UcThrust { delta_v_mm_s: [90, 0, 0] };
+    assert_eq!(h.admit(thrust, 10).code, UC_ACCEPTED, "live at admission");
+    assert_eq!(h.admit(command(UC_QUANTUM, 1, 6, t, order(7, UC_QT_ENGAGE, 0)), 10).code, UC_ACCEPTED);
+    let before = h.watermark;
+    h.step(10 + UC_INPUT_LIFETIME_NS + 1).unwrap();
+    let p = h.latest();
+    let receipts: Vec<_> = p.receipts.iter().map(|r| (r.request_id, r.code)).collect();
+    assert_eq!(receipts, [(5, UC_STALE), (6, UC_APPLIED)]);
+    let events: Vec<_> = p.events.iter().map(|e| (e.seq, e.code, e.entity, e.request_id)).collect();
+    assert_eq!(events, [(0, UC_APPLIED, 1, 6), (1, UC_QT_DEPARTED, 1, 0)], "the Engage's command event, then QT_DEPARTED");
+    assert_eq!(h.watermark - before, 2);
+    assert_eq!(p.header.event_watermark, h.watermark);
+    assert_eq!(quantum_of(&h, 1).phase, Phase::Transit);
+}

@@ -78,13 +78,75 @@ fn a_registry_difference_names_its_part() {
     }
 }
 
-/// WP-F6 §8.2's short form of restore-equal, at every boundary of every quantum case, through the C ABI: one
-/// uninterrupted run, one tick at a time; at each boundary `K` its checkpoint is restored into a fresh session (another
-/// epoch), whose state hash equals the run's at `K` and whose next tick's row (state, receipts, admissions) equals the
-/// run's at `K + 1`. Linear in the number of checkpoints.
+/// One publication read through the C ABI with every array sized by a probe, and the read's return code.
+#[derive(Debug, PartialEq)]
+struct Publication {
+    rc: u32,
+    header: ucsim::UcPublication,
+    frames: Vec<ucsim::UcFrame>,
+    entities: Vec<ucsim::UcEntityView>,
+    receipts: Vec<ucsim::UcReceipt>,
+    events: Vec<ucsim::UcEvent>,
+    tombstones: Vec<ucsim::UcTombstone>,
+    motions: Vec<ucsim::UcMotion>,
+    actuations: Vec<ucsim::UcActuation>,
+    quantums: Vec<ucsim::UcQuantum>,
+}
+impl Publication {
+    /// Everything but the receiver's cursor and the publication's wall-clock stamp.
+    fn canonical(mut self) -> Self {
+        (self.header.cursor, self.header.published_ns) = (ucsim::UcCursor::default(), 0);
+        self
+    }
+    /// §8.2's views at `K`: the frame, entity, motion, actuation and quantum views, the tick, watermark and state hash.
+    fn views(&self) -> impl PartialEq + std::fmt::Debug + '_ {
+        let h = &self.header;
+        ((h.tick, h.event_watermark, h.state_hash), &self.frames, &self.entities, &self.motions, &self.actuations, &self.quantums)
+    }
+}
+fn read_publication(s: *mut ucsim::UcSession, since: &ucsim::UcCursor) -> Publication {
+    use ucsim::*;
+    let mut h = UcPublication::default();
+    // SAFETY: a live session; records owned here.
+    let rc = unsafe { uc_read(s, since, &UcBuffers::empty(), &mut h) };
+    assert!(matches!(rc, UC_TOO_SMALL | UC_OK | UC_RESYNC), "uc_read {rc}");
+    let mut p = Publication {
+        rc,
+        header: h,
+        frames: vec![UcFrame::default(); h.frame_count as usize],
+        entities: vec![UcEntityView::default(); h.entity_count as usize],
+        receipts: vec![UcReceipt::default(); h.receipt_count as usize],
+        events: vec![UcEvent::default(); h.event_count as usize],
+        tombstones: vec![UcTombstone::default(); h.tombstone_count as usize],
+        motions: vec![UcMotion::default(); h.motion_count as usize],
+        actuations: vec![UcActuation::default(); h.actuation_count as usize],
+        quantums: vec![UcQuantum::default(); h.quantum_count as usize],
+    };
+    let mut b = UcBuffers::empty();
+    (b.frames, b.frame_capacity) = (p.frames.as_mut_ptr(), p.frames.len() as u32);
+    (b.entities, b.entity_capacity) = (p.entities.as_mut_ptr(), p.entities.len() as u32);
+    (b.receipts, b.receipt_capacity) = (p.receipts.as_mut_ptr(), p.receipts.len() as u32);
+    (b.events, b.event_capacity) = (p.events.as_mut_ptr(), p.events.len() as u32);
+    (b.tombstones, b.tombstone_capacity) = (p.tombstones.as_mut_ptr(), p.tombstones.len() as u32);
+    (b.motions, b.motion_capacity) = (p.motions.as_mut_ptr(), p.motions.len() as u32);
+    (b.actuations, b.actuation_capacity) = (p.actuations.as_mut_ptr(), p.actuations.len() as u32);
+    (b.quantums, b.quantum_capacity) = (p.quantums.as_mut_ptr(), p.quantums.len() as u32);
+    // SAFETY: as above, every array sized from the probe.
+    p.rc = unsafe { uc_read(s, since, &b, &mut p.header) };
+    assert!(matches!(p.rc, UC_OK | UC_RESYNC), "uc_read {}", p.rc);
+    p
+}
+
+/// WP-F6 §8.2's restore-equal in its short form, at every boundary of every quantum case, through the C ABI and both
+/// restore paths (code review r2, finding 3). One uninterrupted run `a`; a second session `s` that restores its own
+/// checkpoint at every boundary (the same-session path); and at each boundary `K` a fresh session `b` restoring `a`'s
+/// checkpoint (another epoch). At `K` each receiver equals `a` in §8.2's views (frames, entities, motions, actuations,
+/// quantum views; tick, watermark, state hash) and in every lane's recoverable receipt; its cursor is its own (its epoch,
+/// its previous revision + 1), a reader of its previous history resyncs, and its event, receipt and tombstone arrays are
+/// empty. At `K + 1` each receiver's whole publication (cursor and stamp aside) equals `a`'s. Linear in the boundaries.
 #[test]
 fn quantum_cases_restore_at_every_boundary_in_the_short_form() {
-    use std::ptr;
+    use std::{collections::BTreeSet, ptr};
     use ucsim::*;
     let checkpoint = |s: *mut UcSession| {
         let mut len = 0;
@@ -93,43 +155,71 @@ fn quantum_cases_restore_at_every_boundary_in_the_short_form() {
         assert_eq!(unsafe { uc_checkpoint(s, bytes.as_mut_ptr(), len, &mut len) }, UC_OK);
         bytes
     };
-    let state = |s: *mut UcSession| {
-        let mut h = UcPublication::default();
-        let probe = UcBuffers::empty();
-        let rc = unsafe { uc_read(s, &UcCursor::default(), &probe, &mut h) };
-        assert!(matches!(rc, UC_OK | UC_TOO_SMALL));
-        (h.tick, h.state_hash)
+    let lane_receipts = |s: *mut UcSession, lanes: &BTreeSet<u64>| {
+        lanes
+            .iter()
+            .map(|&lane| {
+                let mut r = UcReceipt::default();
+                let rc = unsafe { uc_lane_receipt(s, lane, &mut r) };
+                (lane, rc, r)
+            })
+            .collect::<Vec<_>>()
     };
+    let latest = UcCursor::default();
     let mut boundaries = 0;
     for case in cases().into_iter().filter(|c| uc_conformance::rebaseline::NEW_IN_F6.contains(&c.name.as_str())) {
         let commands: Vec<_> = case.commands.iter().map(uc_conformance::Command::to_abi).collect();
+        let lanes: BTreeSet<u64> = commands.iter().map(|c| c.command.header.entity).collect();
         let config = UcConfig { seed: CORPUS_SEED, pack_digest: case.pack_digest().unwrap(), ..UcConfig::toy() };
-        let (mut a, mut b) = (ptr::null_mut(), ptr::null_mut());
+        let (mut a, mut s, mut b) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
         assert_eq!(unsafe { uc_create(&config, &mut a) }, UC_OK);
+        assert_eq!(unsafe { uc_create(&config, &mut s) }, UC_OK);
         let mut next = 0;
         let mut row = UcCorpusTick::default();
         for k in 0..u64::from(case.ticks) {
             let due: Vec<_> = commands[next..].iter().take_while(|c| c.admit_after == k).copied().collect();
+            next += due.len();
+            let mut receivers = vec![s];
             if k > 0 {
-                // Restore the checkpoint at K into a fresh session: equal at K, then the next tick's row equal.
+                let at = |what: &str| format!("{} at {k}: {what}", case.name);
+                let reference = read_publication(a, &latest);
+                let expected_lanes = lane_receipts(a, &lanes);
+                // The same-session path: `s` restores its own checkpoint. The fresh path: `b` restores `a`'s.
+                let own = checkpoint(s);
+                let before_s = read_publication(s, &latest).header.cursor;
+                assert_eq!(unsafe { uc_restore(s, own.as_ptr(), own.len() as u32) }, UC_OK, "{}", at("same session"));
                 let bytes = checkpoint(a);
                 assert_eq!(unsafe { uc_create(&config, &mut b) }, UC_OK);
-                assert_eq!(unsafe { uc_restore(b, bytes.as_ptr(), bytes.len() as u32) }, UC_OK, "{} at {k}", case.name);
-                assert_eq!(state(b), state(a), "{} restore-equal at {k}", case.name);
-                let mut other = UcCorpusTick::default();
-                assert_eq!(unsafe { uc_run_corpus(b, due.as_ptr(), due.len() as u32, 1, &mut other, 1) }, UC_OK);
-                assert_eq!(unsafe { uc_run_corpus(a, due.as_ptr(), due.len() as u32, 1, &mut row, 1) }, UC_OK);
-                assert_eq!(other, row, "{} at {}", case.name, k + 1);
-                unsafe { uc_destroy(b) };
+                let before_b = read_publication(b, &latest).header.cursor;
+                assert_eq!(unsafe { uc_restore(b, bytes.as_ptr(), bytes.len() as u32) }, UC_OK, "{}", at("fresh session"));
+                for (r, before, path) in [(s, before_s, "same"), (b, before_b, "fresh")] {
+                    let p = read_publication(r, &latest);
+                    assert_eq!(p.views(), reference.views(), "{}", at(&format!("{path}: the views")));
+                    assert_eq!(lane_receipts(r, &lanes), expected_lanes, "{}", at(&format!("{path}: lane receipts")));
+                    let c = p.header.cursor;
+                    assert_eq!((c.epoch, c.revision), (before.epoch, before.revision + 1), "{}", at(&format!("{path}: the receiver's cursor")));
+                    assert!(p.receipts.is_empty() && p.events.is_empty() && p.tombstones.is_empty(), "{}", at(&format!("{path}: transient arrays")));
+                    assert_eq!(read_publication(r, &before).rc, UC_RESYNC, "{}", at(&format!("{path}: a reader of the old history")));
+                }
+                receivers.push(b);
                 boundaries += 1;
-            } else {
-                assert_eq!(unsafe { uc_run_corpus(a, due.as_ptr(), due.len() as u32, 1, &mut row, 1) }, UC_OK);
             }
-            next += due.len();
+            assert_eq!(unsafe { uc_run_corpus(a, due.as_ptr(), due.len() as u32, 1, &mut row, 1) }, UC_OK);
+            let reference = read_publication(a, &latest).canonical();
+            for r in receivers {
+                let mut other = UcCorpusTick::default();
+                assert_eq!(unsafe { uc_run_corpus(r, due.as_ptr(), due.len() as u32, 1, &mut other, 1) }, UC_OK);
+                assert_eq!(other, row, "{} at {}", case.name, k + 1);
+                assert_eq!(read_publication(r, &latest).canonical(), reference, "{} at {}: the whole publication", case.name, k + 1);
+            }
+            if k > 0 {
+                unsafe { uc_destroy(b) };
+            }
         }
         unsafe { uc_destroy(a) };
+        unsafe { uc_destroy(s) };
     }
-    println!("short-form restore-equal at {boundaries} boundaries");
+    println!("short-form restore-equal at {boundaries} boundaries, same-session and fresh-session");
 }
 
 /// WP-F6 §8.1 and §12 "Refusal receipts across a checkpoint" (review r1, finding 5; r2, finding 6; r3, finding 13), for

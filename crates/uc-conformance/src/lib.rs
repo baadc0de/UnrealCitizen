@@ -270,6 +270,27 @@ pub struct Receipt {
     pub code: u32,
 }
 
+/// WP-F6 §12's corpus lines (printed by `uc-bot`): each quantum event of a row with its incarnation's state at the end of
+/// the tick (frame, membership, the full signed position in s-units), joined by entity **and generation** (code review
+/// r2, finding 2). An incarnation destroyed in that tick has no surviving row, and the line says so.
+pub fn quantum_event_lines(case: &str, row: &Tick) -> Vec<String> {
+    row.events
+        .iter()
+        .filter(|e| e.code >= 64)
+        .map(|e| {
+            let head = format!("quantum {case} {} {} {} generation={}", row.tick, e.code, e.entity.0, e.generation.0);
+            match row.entities.iter().find(|x| x.entity == e.entity && u64::from(x.generation) == e.generation.0) {
+                Some(x) => {
+                    let pos: [i128; 3] =
+                        std::array::from_fn(|i| i128::from(x.pos_mm[i]) * 3_600_000 + i128::from(x.s_um3600[i]));
+                    format!("{head} frame={} membership={} pos={pos:?}", x.frame, x.membership.0)
+                }
+                None => format!("{head} no surviving row (destroyed in this tick)"),
+            }
+        })
+        .collect()
+}
+
 pub fn replay(case: &Case) -> Result<Vec<Tick>, String> {
     replay_model::<uc_rules::Reference>(case)
 }
@@ -645,6 +666,86 @@ mod quantum_witnesses {
         assert_eq!(codes, [1, 2, 3, 4, 5, 6, 15, 17, 19]);
     }
 
+    /// The real route's arrival-tick oracle (code review r2, finding 4), apart from the rules' plan: Appendix B's pivot
+    /// rows for the Golem, the Gladius and the C2 (`N` 1,158, 1,178, 2,086), the fixture's leg and the 10 Gm cruise.
+    #[test]
+    fn the_arrival_tick_oracle_reproduces_appendix_b() {
+        let pivot = 1_287_994_655_000i128 * 3_600_000;
+        let golem = (219_200_000_000, 1_500_000, 10_246_910_000, 24_495_000_000);
+        for ((d, e, a1, a2), l, want) in [
+            (golem, pivot, (1, 757, 579, 0, 1_158)),
+            ((161_410_896_000, 1_500_000, 9_393_000_000, 22_045_500_000), pivot, (1, 616, 589, 0, 1_178)),
+            ((532_468_704_000, 190_000_000_000, 4_259_250_000, 5_427_125_000), pivot, (2_677, 4_243, 1_043, 0, 2_086)),
+            (golem, 1_287_993_655_000 * 3_600_000, (1, 757, 579, 0, 1_158)),
+            (golem, 10_000_000_000_000 * 3_600_000, (1, 757, 758, 2_083, 3_599)),
+        ] {
+            assert_eq!(quantum::plan_ticks(d, e, a1, a2, l), Some(want));
+        }
+    }
+
+    /// Code review r2, findings 7 and 8: the route verifier refuses a placement index beyond the record's placements
+    /// and a record without any, naming the count, and a bundle whose digest is not the record's (by its default path
+    /// and by an explicit one); the recorded bundle passes the digest check.
+    #[test]
+    fn the_route_verifier_checks_its_record() {
+        let dir = std::env::temp_dir().join(format!("uc-route-verifier-{}", std::process::id()));
+        let packs = dir.join("SCPacks").join("x");
+        std::fs::create_dir_all(&packs).unwrap();
+        std::fs::create_dir_all(dir.join("SCPrepared")).unwrap();
+        let route = ucsim::toy::route_encoded();
+        std::fs::write(packs.join("bundle.ucpack"), route).unwrap();
+        let other = packs.join("other.ucpack");
+        std::fs::write(&other, ucsim::toy::encoded()).unwrap();
+        let record = |placements: &str, digest: &str| {
+            let definition = serde_json::json!({ "placements": serde_json::from_str::<serde_json::Value>(placements).unwrap() });
+            let r = serde_json::json!({
+                "scenario": "x",
+                "definition": definition.to_string(),
+                "bundle": { "pack": "SCPacks/x/bundle.ucpack", "digest": digest },
+            });
+            let path = dir.join("SCPrepared").join("x.json");
+            std::fs::write(&path, r.to_string()).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let digest = blake3::Hash::from_bytes(ucsim::toy::route_digest()).to_hex().to_string();
+        let one = r#"[{ "vehicle": "golem", "landing_area": "none" }]"#;
+        let err = |r: Result<(String, bool), String>| r.err().expect("refused");
+        let e = err(quantum::route(&record(one, &digest), None, Some(999)));
+        assert!(e.contains("placement 999") && e.contains("1 placements"), "{e}");
+        let e = err(quantum::route(&record("[]", &digest), None, None));
+        assert!(e.contains("0 placements"), "{e}");
+        let wrong = "0".repeat(64);
+        let e = err(quantum::route(&record(one, &wrong), None, None));
+        assert!(e.contains("is not the one the record"), "{e}");
+        let e = err(quantum::route(&record(one, &digest), Some(other.to_str().unwrap()), None));
+        assert!(e.contains("is not the one the record"), "the explicit path too: {e}");
+        // The recorded bundle passes the digest check (the toy route has no landing area by that name).
+        let e = err(quantum::route(&record(one, &digest), None, None));
+        assert!(!e.contains("digest") && e.contains("landing area"), "{e}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Code review r2, finding 2: at `quantum-batch` tick 321 ship 5 departs, aborts at index 0, is destroyed and created
+    /// again in one batch. Its three events belong to generation 1, which has no surviving row; generation 2's row is
+    /// never attributed to them. Ship 4's (the same batch without the destroy) are joined to its generation-1 row.
+    #[test]
+    fn quantum_event_lines_join_by_incarnation() {
+        let case = cases().into_iter().find(|c| c.name == "quantum-batch").unwrap();
+        let rows = replay(&case).unwrap();
+        let row = rows.iter().find(|r| r.tick == 321).unwrap();
+        let lines = quantum_event_lines(&case.name, row);
+        let of = |entity: &str| lines.iter().filter(|l| l.split(' ').nth(4) == Some(entity)).cloned().collect::<Vec<_>>();
+        let five = of("5");
+        assert_eq!(five.len(), 3, "{lines:#?}");
+        for (line, code) in five.iter().zip([67, 69, 70]) {
+            assert_eq!(*line, format!("quantum quantum-batch 321 {code} 5 generation=1 no surviving row (destroyed in this tick)"));
+        }
+        assert!(row.entities.iter().any(|x| x.entity.0 == 5 && x.generation == 2), "the new incarnation's row exists");
+        let four = of("4");
+        assert_eq!(four.len(), 3);
+        assert!(four.iter().all(|l| l.contains(" generation=1 frame=2 ")), "{four:#?}");
+    }
+
     /// The cross-target witness lines (§11) are produced, and the terminal cruise Abort publishes Cooldown on its own
     /// tick and refuses a second Abort with 15.
     #[test]
@@ -657,6 +758,14 @@ mod quantum_witnesses {
         assert!(lines.iter().any(|l| l == "quantum abort-cooldown flat u_abort=60001 T_abort=216000"));
         assert!(lines.iter().any(|l| l.contains("terminal-cruise abort-tick") && l.contains("state=Cooldown")));
         assert!(lines.iter().any(|l| l == "quantum terminal-cruise second-abort result=0x150000000f"));
+        // Appendix B's pivot rows for the three route drives (code review r2, finding 6), compared across targets.
+        for row in [
+            "quantum plan golem-pivot n1=1 n2=757 h=579 c=0 N=1158 T=4644740959273069142 peak=9052736931433509",
+            "quantum plan gladius-pivot n1=1 n2=616 h=589 c=0 N=1178 T=4649372754049856864 peak=9050757685030497",
+            "quantum plan c2-pivot n1=2677 n2=4243 h=1043 c=0 N=2086 T=4637863251000000000 peak=4441360879310345",
+        ] {
+            assert!(lines.iter().any(|l| l.starts_with(row)), "{row}");
+        }
         // The arrivals at the grid margin's equality: inside the planet's grid (frame 3) and the moon's (frame 8).
         for (name, frame) in [("planet", 3), ("moon", 8)] {
             let line = lines.iter().find(|l| l.starts_with(&format!("quantum margin {name} "))).expect("a margin line");

@@ -13,9 +13,14 @@ fn hex(u: U256) -> String {
 /// The plans of §6.4's legs on the synthetic profiles, with their peaks and arrival positions.
 fn plans() -> Vec<String> {
     let golem = Law::new(219_200_000_000, 1_500_000, 10_246_910_000, 24_495_000_000);
-    let legs: [(&str, Law, i128, i128); 8] = [
+    // The route drives of Appendix B (the archive's Golem, Gladius and C2 `normal` profiles; code review r2, finding 6).
+    let gladius = Law::new(161_410_896_000, 1_500_000, 9_393_000_000, 22_045_500_000);
+    let c2 = Law::new(532_468_704_000, 190_000_000_000, 4_259_250_000, 5_427_125_000);
+    let legs: [(&str, Law, i128, i128); 10] = [
         ("golem-fixture", golem, 0, 1_287_993_655_000 * 3_600_000),
         ("golem-pivot", golem, 0, 1_287_994_655_000 * 3_600_000),
+        ("gladius-pivot", gladius, 0, 1_287_994_655_000 * 3_600_000),
+        ("c2-pivot", c2, 0, 1_287_994_655_000 * 3_600_000),
         ("golem-10gm", golem, 0, 10_000_000_000_000 * 3_600_000),
         ("golem-30km", golem, 0, 30_000_000 * 3_600_000),
         ("falling-500km", Law::new(83_334, 0, 600, 1), 0, 500_000_000 * 3_600_000),
@@ -264,6 +269,38 @@ pub fn terminal_cruise() -> Vec<String> {
 
 // ---- The real route (§12 "The real route"): `uc-bot --quantum-route RECORD [BUNDLE [PLACEMENT]]` ----
 
+/// §6.4's law, from rest, computed here apart from `uc_rules::quantum::plan` (the real route's arrival-tick oracle): the
+/// ramp's speeds (stage one `i a₁` to `E_v`, stage two `E_v + round_half_away(K G(j) ÷ H)`), the shortest `h` with
+/// `2 P(h) ≥ L` or the full ramp and `c = ⌈(L − 2 P(top)) ÷ D_v⌉` cruise ticks. Returns `(n₁, n₂, h, c, N)`; `None` when a
+/// product leaves `i128` (not for the route drives).
+pub fn plan_ticks(d: i64, e: i64, a1: i64, a2: i64, l: i128) -> Option<(u64, u64, u64, u64, u64)> {
+    let (d, e, a1, a2) = (i128::from(d), i128::from(e), i128::from(a1), i128::from(a2));
+    let (dv, ev, a1v) = (60_000 * d, 60_000 * e, 1_000 * a1);
+    let half = |n: i128, q: i128| (2 * n + q) / (2 * q);
+    let n1 = (ev + a1v - 1) / a1v;
+    let n2 = half(120 * (d - e), a1 + a2).max(1);
+    let (k, hden) = (dv - ev, n2 * n2 * (a1 + a2));
+    let mut p = 0i128;
+    for i in 1..=n1 + n2 {
+        let v = if i < n1 {
+            i * a1v
+        } else if i == n1 {
+            ev
+        } else {
+            let j = i - n1;
+            let g = (2 * a1 * n2).checked_mul(j)?.checked_add((a2 - a1).checked_mul(j * j)?)?;
+            ev + half(k.checked_mul(g)?, hden)
+        };
+        p += v;
+        if 2 * p >= l {
+            return Some((n1 as u64, n2 as u64, i as u64, 0, 2 * i as u64));
+        }
+    }
+    let c = (l - 2 * p + dv - 1) / dv;
+    let top = (n1 + n2) as u64;
+    Some((n1 as u64, n2 as u64, top, c as u64, 2 * top + c as u64))
+}
+
 /// A quaternion `(x, y, z, w)` in binary64 (independent of the rules' quantised matrices).
 #[derive(Clone, Copy, Debug)]
 struct Q64([f64; 4]);
@@ -381,14 +418,31 @@ pub fn route(path: &str, bundle: Option<&str>, placement: Option<usize>) -> Resu
     let definition: serde_json::Value =
         serde_json::from_str(record["definition"].as_str().ok_or("the record has no definition")?).map_err(|e| e.to_string())?;
     let placements = definition["placements"].as_array().ok_or("the definition has no placements")?;
-    let p = &placements[placement.unwrap_or(placements.len() - 1)];
+    // An explicit placement by its index, the default the last (code review r2, finding 8): never an unchecked index.
+    let p = match placement {
+        Some(i) => placements
+            .get(i)
+            .ok_or_else(|| format!("placement {i} is out of range: the record has {} placements", placements.len()))?,
+        None => placements.last().ok_or("the record has no placements (0 placements)")?,
+    };
     let root = std::path::Path::new(path).parent().and_then(|p| p.parent()).ok_or("the record's content root")?;
     let scenario = record["scenario"].as_str().ok_or("the record names no scenario")?;
-    // The bundle beside the record (`<content>/SCPacks/<scenario>/bundle.ucpack`), unless given (a copy on Linux).
-    let bundle_path = bundle.map_or_else(|| root.join("SCPacks").join(scenario).join("bundle.ucpack"), std::path::PathBuf::from);
+    // The bundle the record names (`bundle.pack`, relative to the content root), unless given (a copy on Linux); either
+    // way its digest must be the one recorded at preparation (code review r2, finding 7).
+    let recorded = record["bundle"]["digest"].as_str().ok_or("the record has no bundle digest")?;
+    let bundle_path = match bundle {
+        Some(b) => std::path::PathBuf::from(b),
+        None => root.join(record["bundle"]["pack"].as_str().ok_or("the record names no bundle pack")?),
+    };
     let (vehicle, area) = (p["vehicle"].as_str().unwrap_or_default(), p["landing_area"].as_str().unwrap_or_default());
     let bytes = std::fs::read(&bundle_path).map_err(|e| format!("{}: {e}", bundle_path.display()))?;
     let (bundle, digest) = uc_pack::Bundle::decode(&bytes).map_err(|e| format!("{e:#}"))?;
+    if digest.to_hex().as_str() != recorded {
+        return Err(format!(
+            "{}: bundle digest {digest} is not the one the record {path} names ({recorded})",
+            bundle_path.display()
+        ));
+    }
     let mut lines = vec![format!("quantum-route bundle={scenario} digest={digest} ship={vehicle} landing_area={area}")];
     let world = bundle
         .sections
@@ -401,6 +455,14 @@ pub fn route(path: &str, bundle: Option<&str>, placement: Option<usize>) -> Resu
     let vehicles: Vec<&str> =
         bundle.sections.iter().filter(|s| s.body.kind() == uc_pack::Kind::Vehicle).map(|s| s.id.as_str()).collect();
     let content = vehicles.iter().position(|v| *v == vehicle).ok_or("the placement's vehicle is not in the bundle")? as u32;
+    let drive = bundle
+        .sections
+        .iter()
+        .find_map(|s| match &s.body {
+            uc_pack::Body::Quantum(q) if s.id == vehicle => Some(q.normal.clone()),
+            _ => None,
+        })
+        .ok_or("the placement's vehicle has no quantum section")?;
     let la = world.landing_areas.iter().find(|l| l.guid == area).ok_or("no such landing area")?;
     let env = bundle
         .sections
@@ -536,6 +598,25 @@ pub fn route(path: &str, bundle: Option<&str>, placement: Option<usize>) -> Resu
                 format!(
                     "(iv) last transit destination={} arrival_tick={} header_tick={tick} arrived={arrived} dropped={dropped}",
                     lt.destination, lt.arrival_tick
+                ),
+            );
+            // (v) The arrival tick, apart from the rules' plan (code review r2, finding 4): `N` of §6.4's law from the
+            // prepared drive (from rest) and the route length from the spawn, Hurston's marker and arrival radius in
+            // binary64, decided robustly (the same `N` 1 mm either side); the prediction and the arrival publication
+            // are both `k₀ + N − 1`.
+            let length_mm = dn - radius;
+            let n_of = |mm: f64| {
+                plan_ticks(drive.drive_speed_mm_s, drive.engage_speed_mm_s, drive.stage_one_accel_mm_s2, drive.stage_two_accel_mm_s2, (mm * 3_600_000.0).round() as i128)
+            };
+            let oracle = n_of(length_mm);
+            let robust = oracle.is_some() && n_of(length_mm - 1.0) == oracle && n_of(length_mm + 1.0) == oracle;
+            let (n1, n2, h, c, n) = oracle.unwrap_or_default();
+            let expected = lt.departure_tick + n - 1;
+            check(
+                robust && lt.arrival_tick == expected && tick == expected,
+                format!(
+                    "(v) oracle length_mm={length_mm:.3} n1={n1} n2={n2} h={h} c={c} N={n} k0={} expected={expected} predicted={} header_tick={tick} robust={robust}",
+                    lt.departure_tick, lt.arrival_tick
                 ),
             );
             lines.push(format!("quantum-route arrival tick={tick} state_hash={}", crate::hex(v.header.state_hash)));

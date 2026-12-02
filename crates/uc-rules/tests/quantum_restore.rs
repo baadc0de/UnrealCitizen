@@ -30,18 +30,25 @@ fn fixture() -> Q {
     q.w.advance(uc_protocol::Tick(1));
     q
 }
-/// Restore-equal (§8.2, the short form for `n` ticks): the restored world's state hash at `K`, then each next tick's
-/// events and hash equal to the uninterrupted run's.
+/// Restore-equal (§8.2, for `n` ticks) against the **original** world (code review r2, finding 3): `q` itself is the
+/// uninterrupted run and goes on as the reference (it advances `n` ticks); only the other side is restored from its
+/// bytes. At `K` every entity, the registry, every quantum view and the state hash equal the original's; then each
+/// tick's commands' outcomes, events, entities and hash.
 #[track_caller]
-fn restore_equal(q: &Q, n: u64, ops: impl Fn(&Q, u64) -> Vec<Op>) {
-    let mut a = Q { w: uc_rules::World::restore(q.w.content().clone(), q.w.seed(), &q.w.encode(), q.tick).unwrap(), tick: q.tick, events: vec![], outcomes: vec![] };
-    let mut b = q.round_trip();
-    assert_eq!(a.w.state_hash(), b.w.state_hash());
+fn restore_equal(q: &mut Q, n: u64, ops: impl Fn(&Q, u64) -> Vec<Op>) {
+    let mut r = q.round_trip();
+    let views = |w: &Q| w.w.entities().values().map(|e| w.w.quantum_view(e)).collect::<Vec<_>>();
+    assert_eq!(r.w.entities(), q.w.entities(), "entities at K = {}", q.tick);
+    assert_eq!(r.w.registry().frames, q.w.registry().frames, "frames at K");
+    assert_eq!(views(&r), views(q), "quantum views at K");
+    assert_eq!(r.w.state_hash(), q.w.state_hash());
     for _ in 0..n {
-        let (oa, ob) = (ops(&a, a.tick + 1), ops(&b, b.tick + 1));
-        let (ea, eb) = (a.step(&oa), b.step(&ob));
-        assert_eq!(ea, eb);
-        assert_eq!(a.w.state_hash(), b.w.state_hash(), "tick {}", a.tick);
+        let (oq, or) = (ops(q, q.tick + 1), ops(&r, r.tick + 1));
+        let (eq, er) = (q.step(&oq), r.step(&or));
+        assert_eq!(er, eq, "events at {}", q.tick);
+        assert_eq!(r.outcomes, q.outcomes, "outcomes at {}", q.tick);
+        assert_eq!(r.w.entities(), q.w.entities(), "entities at {}", q.tick);
+        assert_eq!(r.w.state_hash(), q.w.state_hash(), "tick {}", q.tick);
     }
 }
 /// The current state re-encoded with an edit, restored at `k`.
@@ -67,28 +74,31 @@ fn refused(r: Result<(), String>, what: &str) {
 
 #[test]
 fn round_trips_at_every_phase_are_restore_equal() {
+    // The original timeline is the reference; each check advances it, so the instants are absolute ticks.
     let mut q = fixture();
     let none = |_: &Q, _: u64| vec![];
-    // Spooling, before the delay; Spooling while calibrating; Spooled and calibrated.
-    for until in [50, 200, 390] {
+    // Spooling, before the delay; Spooling while calibrating.
+    for until in [50, 200] {
         q.run(until - q.tick);
-        restore_equal(&q, 3, none);
+        restore_equal(&mut q, 3, none);
     }
-    // Transit: the departure tick, k₀ + 1, the ramp's end, the first braking tick, the last tick − 1.
-    q.step(&[q.order(1, Action::Engage, 0)]);
-    assert_eq!(q.tick, 391);
-    restore_equal(&q, 3, none);
-    for at in [392, 391 + 578, 391 + 579, 391 + 1_156] {
+    // Spooled and calibrated at 390, the Engage at 391 on both sides.
+    q.run(390 - q.tick);
+    assert_eq!(q.q(1).phase, Phase::Spooled);
+    restore_equal(&mut q, 1, |w, k| if k == 391 { vec![w.order(1, Action::Engage, 0)] } else { vec![] });
+    assert_eq!((q.tick, q.q(1).leg.unwrap().departure_tick), (391, 391));
+    // Transit: the departure tick, k₀ + 1, the ramp's end, the first braking tick, the last tick − 1 (whose next tick
+    // is the arrival).
+    for (at, n) in [(391, 1), (392, 3), (391 + 578, 1), (391 + 579, 3), (391 + 1_156, 1)] {
         q.run(at - q.tick);
-        restore_equal(&q, 3, none);
+        restore_equal(&mut q, n, none);
     }
-    // The arrival tick and the cooldown.
-    q.run(1);
-    assert_eq!(q.tick, 1_548);
-    assert_eq!(q.q(1).phase, Phase::Cooldown);
-    restore_equal(&q, 3, none);
-    q.run(863);
-    restore_equal(&q, 2, none);
+    // The arrival tick and the cooldown's last tick (whose next is QT_READY).
+    assert_eq!((q.tick, q.q(1).phase), (1_548, Phase::Cooldown));
+    restore_equal(&mut q, 3, none);
+    q.run(2_411 - q.tick);
+    restore_equal(&mut q, 2, none);
+    assert!(q.events.iter().any(|(t, e)| *t == 2_412 && e.code == QC::Ready));
 }
 
 #[test]
@@ -99,17 +109,17 @@ fn aborts_round_trip_at_their_instants() {
     q.run(389);
     q.step(&[q.order(1, Action::Engage, 0)]);
     q.run(299);
-    restore_equal(&q, 2, |a, k| if k == a.tick + 1 && a.q(1).leg.is_some_and(|l| l.index == 300 && l.cut == 0) { vec![a.order(1, Action::Abort, 0)] } else { vec![] });
-    q.step(&[q.order(1, Action::Abort, 0)]);
+    // The tick before the Abort (index 300), stepping through the Abort's own tick 691 on both sides.
+    assert_eq!((q.tick, q.q(1).leg.unwrap().index), (690, 300));
+    restore_equal(&mut q, 1, |a, k| if k == 691 { vec![a.order(1, Action::Abort, 0)] } else { vec![] });
     let leg = q.q(1).leg.unwrap();
     assert_eq!((leg.cut, leg.index), (301, 301));
-    restore_equal(&q, 2, |_, _| vec![]);
-    q.run(1);
-    restore_equal(&q, 2, |_, _| vec![]);
-    q.run(599 - 302);
+    // The Abort's own tick, the tick after, the last braking tick (index 599; its next tick drops out).
+    restore_equal(&mut q, 1, |_, _| vec![]);
+    restore_equal(&mut q, 2, |_, _| vec![]);
+    q.run(989 - q.tick);
     assert_eq!(q.q(1).leg.unwrap().index, 599);
-    restore_equal(&q, 3, |_, _| vec![]);
-    q.run(1);
+    restore_equal(&mut q, 1, |_, _| vec![]);
     assert_eq!(q.q(1).phase, Phase::Cooldown);
     assert!(q.events.iter().any(|(_, e)| e.code == QC::Dropped));
 }
@@ -133,7 +143,7 @@ fn the_10_gm_cuts_restore() {
         q.w.advance(uc_protocol::Tick(q.tick + 1));
         q.tick += 1;
         assert_eq!(q.q(1).leg.unwrap().cut, cut_at + 1);
-        restore_equal(&q, 2, |_, _| vec![]);
+        restore_equal(&mut q, 2, |_, _| vec![]);
         // At 2,841 the next tick would brake: refused 16.
         if cut_at == 2_840 {
             let mut r: Q = Q::route();
@@ -251,7 +261,7 @@ fn early_cooldowns_from_the_drives_own_speeds() {
     refused(with(&q, 392, |d| qs(d).cooldown_end = 392 + 865), "beyond T_cool");
     refused(with(&q, 390, |d| qs(d).cooldown_end = 391), "a Cooldown before k_min");
     // The index-0 drop-out's settled tick restores and replays equally.
-    restore_equal(&q, 2, |_, _| vec![]);
+    restore_equal(&mut q, 2, |_, _| vec![]);
 }
 
 /// §8.2 "Cooldown only when the drive can reach a destination": the 1 m-range drive whose only destination is a 24 km

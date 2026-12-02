@@ -498,6 +498,145 @@ fn canonical_encoding_golden_bytes() {
     );
 }
 
+/// WP-F6 §8.2 (code review r2, finding 5): encoding 4's quantum state in three non-default vectors written from the wire
+/// layout (§8.2's field order, little-endian), every field a distinguishable value: a ship with a stage-3q sample, one
+/// in Transit on an uncut leg and one on a cut leg. Each is checked both ways in the golden world's ship row (ship 9, the
+/// last entity, so its quantum state ends the encoding): the struct encodes to exactly these bytes, and these bytes
+/// decode to exactly the struct. A swap of two same-width fields in both the encoder and the decoder fails here.
+#[test]
+fn encoding_four_quantum_vectors() {
+    use uc_rules::flight::Quat;
+    use uc_rules::quantum::{Leg, Phase, QuantumState, Sample};
+    let mut w = world();
+    applied(w.apply0(&Op::Create(Create {
+        id: Some(PersistId(9)),
+        kind: Kind::Ship,
+        frame: 0,
+        content: 1,
+        pos_mm: [-1, 2, 3],
+        vel_mm_s: [30, 0, -1],
+        orientation: [0; 4],
+    })));
+    applied(w.apply0(&create(None, Kind::Body, ship_frame(&w, 9), 0)));
+    w.advance(Tick(1));
+    let base = w.encode();
+    assert!(base.ends_with(&[0u8; 56]), "the created state ends the encoding");
+    // The base with its last 56 bytes (ship 9's created quantum state) replaced by `tail`, the entities part's length
+    // adjusted: the bytes the specification gives for that state.
+    let splice = |tail: &[u8]| {
+        let mut off = 4;
+        for _ in 0..3 {
+            off += 8 + u64::from_le_bytes(base[off..off + 8].try_into().unwrap()) as usize;
+        }
+        let len = u64::from_le_bytes(base[off..off + 8].try_into().unwrap()) - 56 + tail.len() as u64;
+        let mut out = base[..base.len() - 56].to_vec();
+        out[off..off + 8].copy_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(tail);
+        out
+    };
+    let i128s = |v: &[i128]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    // The sample: Spooled, targeted, calibrating, cooled, with a sample; no leg.
+    let sample = QuantumState {
+        phase: Phase::Spooled,
+        spool: 0x0102_0304,
+        target: 0x1112_1314,
+        target_tick: 0x2122_2324_2526_2728,
+        calibration: 0x3132_3334_3536_3738,
+        cooldown_end: 0x4142_4344_4546_4748,
+        sample: Sample { requirement: 0x5152_5354_5556_5758, cos_ppm: -0x6162_6364, flags: 0x7172_7374 },
+        leg: None,
+    };
+    let state_bytes = |phase: u32, q: &QuantumState, flag: u32| {
+        [
+            &phase.to_le_bytes()[..],
+            &q.spool.to_le_bytes(),
+            &q.target.to_le_bytes(),
+            &q.target_tick.to_le_bytes(),
+            &q.calibration.to_le_bytes(),
+            &q.cooldown_end.to_le_bytes(),
+            &q.sample.requirement.to_le_bytes(),
+            &q.sample.cos_ppm.to_le_bytes(),
+            &q.sample.flags.to_le_bytes(),
+            &flag.to_le_bytes(),
+        ]
+        .concat()
+    };
+    let sample_bytes = state_bytes(2, &sample, 0);
+    assert_eq!(sample_bytes.len(), 56);
+    // The legs: every field its own pattern; the uncut one has cut 0 and wb 0.
+    let big = |k: i128| (0x0F0E_0D0C_0B0A_0908_0706_0504_0302_0100 + (k << 120)) * if k % 2 == 0 { 1 } else { -1 };
+    let leg = |cut: u32, wb: i128| Leg {
+        route_frame: 0x8182_8384,
+        destination: 0x9192_9394,
+        departure_tick: 0xA1A2_A3A4_A5A6_A7A8,
+        start: [big(1), big(2), big(3)],
+        delta: [big(4), big(5), big(6)],
+        length: big(7),
+        v0: -0x0B0C_0D0E_0F10_1112,
+        n1: 0xC1C2_C3C4,
+        n2: 0xD1D2_D3D4,
+        h: 0xE1E2_E3E4,
+        c: 0xF1F2_F3F4,
+        t: big(8),
+        cut,
+        index: 0x1A1B_1C1D,
+        w: big(9),
+        wb,
+        rem: [big(10), big(11), big(12)],
+        origin_frame: 0x2A2B_2C2D,
+        origin_pos: [big(13), big(14), big(15)],
+        origin_q: Quat([0x3A3B_3C3D, -0x4A4B_4C4D, 0x5A5B_5C5D, -0x6A6B_6C6D]),
+    };
+    let leg_bytes = |l: &Leg| {
+        [
+            &l.route_frame.to_le_bytes()[..],
+            &l.destination.to_le_bytes(),
+            &l.departure_tick.to_le_bytes(),
+            &i128s(&l.start),
+            &i128s(&l.delta),
+            &l.length.to_le_bytes(),
+            &l.v0.to_le_bytes(),
+            &l.n1.to_le_bytes(),
+            &l.n2.to_le_bytes(),
+            &l.h.to_le_bytes(),
+            &l.c.to_le_bytes(),
+            &l.t.to_le_bytes(),
+            &l.cut.to_le_bytes(),
+            &l.index.to_le_bytes(),
+            &l.w.to_le_bytes(),
+            &l.wb.to_le_bytes(),
+            &i128s(&l.rem),
+            &l.origin_frame.to_le_bytes(),
+            &i128s(&l.origin_pos),
+            &l.origin_q.0.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>(),
+        ]
+        .concat()
+    };
+    let transit = |cut: u32, wb: i128| {
+        let q = QuantumState { phase: Phase::Transit, leg: Some(leg(cut, wb)), ..sample };
+        let bytes = [state_bytes(3, &q, 1), leg_bytes(&leg(cut, wb))].concat();
+        (q, bytes)
+    };
+    let cases = [("sample", sample, sample_bytes), {
+        let (q, b) = transit(0, 0);
+        ("uncut Transit", q, b)
+    }, {
+        let (q, b) = transit(0x7B7C_7D7E, big(16));
+        ("cut Transit", q, b)
+    }];
+    for (name, q, bytes) in cases {
+        assert_eq!(bytes.len(), if q.leg.is_some() { 56 + 324 } else { 56 }, "{name}");
+        let spliced = splice(&bytes);
+        // Encode: the struct gives exactly the specification's bytes.
+        let mut d = encoding::decode(&base).unwrap();
+        d.entities.get_mut(&PersistId(9)).unwrap().ship.as_mut().unwrap().quantum = q;
+        assert_eq!(encoding::encode(&d.registry, d.entities.iter()), spliced, "{name}: encode");
+        // Decode: the specification's bytes give exactly the struct.
+        let back = encoding::decode(&spliced).unwrap();
+        assert_eq!(back.entities[&PersistId(9)].ship.as_ref().unwrap().quantum, q, "{name}: decode");
+    }
+}
+
 /// Each part of the encoding has its own hash, and a change to one part changes that part's hash alone.
 #[test]
 fn a_change_names_its_part() {
