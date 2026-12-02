@@ -360,7 +360,7 @@ fn checkpoint_and_replay_across_a_contact() {
     a.ship(1, [0, 0, 3_000], [0, 0, -500_000], [0; 4]);
     flight(&mut a, 100);
     let mut b = Scene {
-        w: World::restore(a.w.content().clone(), a.w.seed(), &a.w.encode()).unwrap(),
+        w: World::restore(a.w.content().clone(), a.w.seed(), &a.w.encode(), a.tick).unwrap(),
         tick: a.tick,
     };
     flight(&mut a, 200);
@@ -399,7 +399,7 @@ impl Scene {
         let mut d = uc_rules::encoding::decode(&self.w.encode()).unwrap();
         d.entities.get_mut(&PersistId(1)).unwrap().angular = w;
         let bytes = uc_rules::encoding::encode(&d.registry, d.entities.iter());
-        self.w = World::restore(self.w.content().clone(), self.w.seed(), &bytes).unwrap();
+        self.w = World::restore(self.w.content().clone(), self.w.seed(), &bytes, self.tick).unwrap();
     }
 }
 
@@ -514,6 +514,6 @@ fn a_checkpoint_is_refused_under_another_environment_binding() {
     let at = bundle.sections.iter().position(|x| x.body.kind() == uc_pack::Kind::World).unwrap();
     bundle.sections[at] = frames::world(&[frames::F { parent: None, translation_um: [0; 3], environment: None }]);
     let unbound = Content::new(bundle, s.w.content().digest(), &Requirements::rules()).unwrap();
-    assert!(World::<uc_rules::Reference>::restore(Arc::new(unbound), s.w.seed(), &bytes).is_err());
-    assert!(World::<uc_rules::Reference>::restore(s.w.content().clone(), s.w.seed(), &bytes).is_ok());
+    assert!(World::<uc_rules::Reference>::restore(Arc::new(unbound), s.w.seed(), &bytes, s.tick).is_err());
+    assert!(World::<uc_rules::Reference>::restore(s.w.content().clone(), s.w.seed(), &bytes, s.tick).is_ok());
 }

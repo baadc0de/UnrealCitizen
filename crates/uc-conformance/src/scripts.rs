@@ -37,6 +37,8 @@ pub enum Action {
     Pilot(u64, u64),
     /// UC_DEMAND.
     Demand(Demand),
+    /// UC_QUANTUM (WP-F6): pilot, epoch, action, destination.
+    Quantum(u64, u64, u32, u32),
 }
 
 /// A demand's payload fields.
@@ -88,13 +90,23 @@ pub struct Planned {
     pub dirty: Option<(usize, u64)>,
 }
 
+/// The built-in contents a case can name (`ucsim::toy::built_in`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pack {
+    Toy,
+    /// WP-F5: a spinning body, its city and hangar.
+    World,
+    /// WP-F6: the quantum route fixture (`uc-pack/fixtures/route.json`) and its three ships.
+    Route,
+}
+
 pub struct Script {
     pub name: &'static str,
     pub ticks: u32,
     pub restore_after: Option<u32>,
     pub plan: Vec<Planned>,
-    /// Whether the case runs on the world toy (WP-F5: a spinning body, its city and hangar) instead of the toy.
-    pub world: bool,
+    /// The built-in content the case runs on.
+    pub pack: Pack,
 }
 
 impl Script {
@@ -104,11 +116,14 @@ impl Script {
             ticks,
             restore_after,
             plan: Vec::new(),
-            world: false,
+            pack: Pack::Toy,
         }
     }
     fn on_world(name: &'static str, ticks: u32, restore_after: Option<u32>) -> Self {
-        Self { world: true, ..Self::new(name, ticks, restore_after) }
+        Self { pack: Pack::World, ..Self::new(name, ticks, restore_after) }
+    }
+    fn on_route(name: &'static str, ticks: u32, restore_after: Option<u32>) -> Self {
+        Self { pack: Pack::Route, ..Self::new(name, ticks, restore_after) }
     }
     /// A command submitted after `target - 1` is sealed.
     fn at(&mut self, target: u64, lane: u64, action: Action) -> &mut Planned {
@@ -480,8 +495,14 @@ pub fn scripts() -> Vec<Script> {
     s.at(2, 1, demand(7, 1, [FULL, 0, 0], [0; 3], UC_MODE_SCM, 600));
     out.push(s);
 
+    // WP-F6 PR 2: the quantum cases, on the route bundle.
+    out.extend(quantum_cases::scripts());
+
     out
 }
+
+#[path = "quantum_cases.rs"]
+mod quantum_cases;
 
 /// The negative control: `thrust` with one increment changed.
 pub fn perturbed() -> Case {
@@ -514,11 +535,14 @@ impl Session {
         let mut tombstones = vec![UcTombstone::default(); h.tombstone_count as usize];
         let mut motions = vec![UcMotion::default(); h.motion_count as usize];
         let mut actuations = vec![UcActuation::default(); h.actuation_count as usize];
+        let mut quantums = vec![UcQuantum::default(); h.quantum_count as usize];
         let mut b = UcBuffers::empty();
         b.motions = motions.as_mut_ptr();
         b.motion_capacity = motions.len() as u32;
         b.actuations = actuations.as_mut_ptr();
         b.actuation_capacity = actuations.len() as u32;
+        b.quantums = quantums.as_mut_ptr();
+        b.quantum_capacity = quantums.len() as u32;
         b.entities = entities.as_mut_ptr();
         b.entity_capacity = entities.len() as u32;
         b.frames = frames.as_mut_ptr();
@@ -538,7 +562,11 @@ impl Session {
 /// Drive a toy session through the script, filling each command from the latest publication.
 pub fn resolve(script: &Script) -> Case {
     let mut handle = ptr::null_mut();
-    let pack = script.world.then(toy::world_digest);
+    let pack = match script.pack {
+        Pack::Toy => None,
+        Pack::World => Some(toy::world_digest()),
+        Pack::Route => Some(toy::route_digest()),
+    };
     let config = UcConfig { pack_digest: pack.unwrap_or_else(toy::digest), ..UcConfig::toy() };
     assert_eq!(unsafe { uc_create(&config, &mut handle) }, UC_OK);
     let session = Session(handle);
@@ -611,6 +639,13 @@ pub fn resolve(script: &Script) -> Case {
                     };
                     (UC_DEMAND, c.payload.words())
                 }
+                Action::Quantum(pilot, epoch, action, destination) => {
+                    let mut w = [0; 12];
+                    w[0] = pilot;
+                    w[1] = epoch;
+                    w[2] = u64::from(action) | (u64::from(destination) << 32);
+                    (UC_QUANTUM, w)
+                }
             };
             let current = live(p.lane).map_or((0, 0, 0), |e| (e.generation, e.frame, e.membership_epoch));
             let (generation, frame, membership) = if kind == UC_CREATE {
@@ -623,8 +658,9 @@ pub fn resolve(script: &Script) -> Case {
                     FenceSpec::Generation(g) => (g, current.1, current.2),
                 }
             };
-            // Pilot and demand name the ship incarnation only: no frame or membership fence.
-            let (frame, membership) = if matches!(kind, UC_PILOT | UC_DEMAND) { (0, 0) } else { (frame, membership) };
+            // Pilot, demand and quantum orders name the ship incarnation only: no frame or membership fence.
+            let (frame, membership) =
+                if matches!(kind, UC_PILOT | UC_DEMAND | UC_QUANTUM) { (0, 0) } else { (frame, membership) };
             let seq = match p.seq {
                 Some(seq) => seq,
                 None => {

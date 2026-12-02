@@ -916,6 +916,23 @@ bool WorldToyConfig(const FString& Dir, UcConfig& Out, FString& Error)
     return false;
 }
 
+bool RouteConfig(const FString& Dir, UcConfig& Out, FString& Error)
+{
+    FString Text;
+    TArray<FToyCase> Cases;
+    if (!LoadText(Dir / TEXT("log.json"), Text, Error) || !FCaseReader(Text).All(Cases, Error)) return false;
+    for (const FToyCase& Case : Cases)
+    {
+        if (Case.bPack && Case.Name == TEXT("quantum-leg"))
+        {
+            Out = CaseConfig(Case);
+            return true;
+        }
+    }
+    Error = TEXT("no corpus case quantum-leg");
+    return false;
+}
+
 FUCSimCorpusResult Run(const FString& Dir)
 {
     FUCSimCorpusResult Out;

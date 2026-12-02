@@ -784,6 +784,13 @@ every stated guarantee.
   `≥ 1`, above the obstruction radius `≥ 0`, at most 2⁵⁰ µm; for every body ancestor of the destination's frame,
   `|marker in B| + arrival + 1 m ≤ r_B` by the norm.
 
+## Amendments from WP-F6 PR 2
+
+- **The arrival geometry** (§5.4, declared by WP-F6 §6.1 and §7.2): a quantum leg ends at the destination's arrival
+  point, on the line from its marker toward the ship at the arrival radius (no lateral offset), and is committed into
+  the destination's frame, or into the deepest child body grid of it that contains the point. The marker must be fixed
+  in the route frame; a destination on its parent's surface (Lorville) is refused by PR 2 whatever the path.
+
 ## 9. Out of scope
 
 - Gravity, atmosphere and spin laws (F5).

@@ -49,6 +49,8 @@ pub(crate) fn run<M: FlightModel>(
     if log.windows(2).any(|w| w[0].admit_after > w[1].admit_after) {
         return Err(UC_INVALID);
     }
+    // The counter exhaustion policy (WP-F6 §8.1): every tick of the run, before the first admission.
+    host.preflight(u64::from(ticks), None)?;
     let end = host.tick.checked_add(u64::from(ticks)).ok_or(UC_INVALID)?;
     if log.iter().any(|c| c.admit_after < host.tick || c.admit_after >= end) {
         return Err(UC_INVALID);

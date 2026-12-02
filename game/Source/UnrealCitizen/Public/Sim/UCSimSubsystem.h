@@ -43,6 +43,8 @@ struct FUCSimView
     UPROPERTY(BlueprintReadOnly, Category = "UCSim") TArray<FUCSimBodyView> Bodies;
     /** WP-F5 §2.6: every published frame (a spinning body's orientation at the publication's tick among them). */
     TArray<UcFrame> Frames;
+    /** WP-F6 §8.1: every ship's quantum drive. */
+    TArray<UcQuantum> Quantums;
 };
 
 /** A bounded series and its percentiles. */

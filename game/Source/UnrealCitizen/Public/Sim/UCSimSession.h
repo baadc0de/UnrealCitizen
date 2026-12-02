@@ -75,6 +75,8 @@ UNREALCITIZEN_API FString Hex(const uint8* Bytes32);
  *  quaternion words (x, y, z, w) at 2^30, so a spinning body's turn between publications is visible. The u64 epoch is
  *  decimal text (a double would merge 2^53 and 2^53 + 1). */
 UNREALCITIZEN_API TArray<TSharedPtr<FJsonValue>> FramesJson(TConstArrayView<UcFrame> Frames);
+/** WP-F6 §8.1: each ship's UcQuantum as JSON, every field by its ABI name; the u64 ids and ticks as decimal text. */
+UNREALCITIZEN_API TArray<TSharedPtr<FJsonValue>> QuantumJson(TConstArrayView<UcQuantum> Quantums);
 /** The library's build identity (ucsim.build.txt beside it), or empty. */
 UNREALCITIZEN_API FString BuildIdentity();
 /** The directory the game module and ucsim.dll live in (editor: game/Binaries/Win64; packaged: the executable's). */
@@ -97,6 +99,8 @@ struct FUCSimPublication
     /** WP-F4: every entity's exact motion (s-units, v-units, w-units) and every ship's actuation summary, id order. */
     TArray<UcMotion> Motions;
     TArray<UcActuation> Actuations;
+    /** WP-F6 §8.1: every ship's quantum drive (UcQuantum, v3.3), id order. */
+    TArray<UcQuantum> Quantums;
     /** The entity with this id, or null (entities are in id order). */
     const UcEntityView* Find(uint64 Entity) const
     {

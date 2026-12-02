@@ -34,6 +34,17 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
+    // WP-F6 §12 "The real route": the prepared scenario record (its placement names the ship and its pad); exits
+    // non-zero on any failed assertion.
+    if let [flag, record, rest @ ..] = args.as_slice()
+        && flag == "--quantum-route"
+        && rest.len() <= 2
+    {
+        let placement = rest.get(1).map(|p| p.parse::<usize>().map_err(|e| format!("placement: {e}"))).transpose()?;
+        let (lines, pass) = uc_conformance::quantum::route(record, rest.first().map(String::as_str), placement)?;
+        println!("{lines}");
+        return if pass { Ok(()) } else { Err("quantum route: a failed assertion".into()) };
+    }
     if let [flag, pack, digest] = args.as_slice()
         && flag == "--session-pack"
     {
@@ -56,7 +67,7 @@ fn run() -> Result<(), String> {
         [arg] if arg == "--perturbed" => vec![perturbed()],
         _ => {
             return Err(
-                "usage: uc-bot [--perturbed | --pack FILE | --landing VEHICLE ENVIRONMENT | --contact-gate VEHICLE ENVIRONMENT | --session-pack PACK DIGEST | --contact-compare VEHICLE ENVIRONMENT RULES UNREAL]".into(),
+                "usage: uc-bot [--perturbed | --quantum-route RECORD [BUNDLE [PLACEMENT]] | --pack FILE | --landing VEHICLE ENVIRONMENT | --contact-gate VEHICLE ENVIRONMENT | --session-pack PACK DIGEST | --contact-compare VEHICLE ENVIRONMENT RULES UNREAL]".into(),
             );
         }
     };
@@ -68,6 +79,9 @@ fn run() -> Result<(), String> {
     println!("{}", uc_conformance::environment::witness());
     println!("{}", uc_conformance::environment::aero_witness());
     for line in uc_conformance::environment::published() {
+        println!("{line}");
+    }
+    for line in uc_conformance::quantum::witness() {
         println!("{line}");
     }
     let mut total = 0;
@@ -82,6 +96,11 @@ fn run() -> Result<(), String> {
                 "{} {} {} {} {}",
                 case.name, row.tick, row.state_hash, row.receipt_hash, row.admission_hash
             );
+            // WP-F6 §12: each quantum event with its incarnation's state at the end of the tick, joined by entity and
+            // generation (an incarnation destroyed in the tick says so).
+            for line in uc_conformance::quantum_event_lines(&case.name, row) {
+                println!("{line}");
+            }
         }
         total += rows.len();
     }

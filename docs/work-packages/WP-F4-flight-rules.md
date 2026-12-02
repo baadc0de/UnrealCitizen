@@ -828,6 +828,18 @@ environments.
 - several simultaneous hits;
 - an initial overlap.
 
+## Amendments from WP-F6 PR 2 (restore validation, `uc-rules` `world.rs`)
+
+WP-F6 §8.2 and §15 add four checks to every restore, each preserving closure under stepping:
+- a ship whose pilot epoch is 0 has holder 0 (no `UC_PILOT` has applied, so no holder);
+- **every live ship's** membership epoch equals its own frame's epoch (both start at 1 and every reframe and F5
+  crossing advances both);
+- a latched demand's remaining hold `expires.saturating_sub(K) ≤ HOLD_MAX` (600 ticks); an expired latch stays valid;
+- a present latch has a non-zero pilot and `1 ≤ latch.epoch ≤ ship.pilot.epoch`, so a latch never gains authority at a
+  later handoff that did not issue it.
+
+`World::restore` takes the checkpoint's tick `K` for these checks and WP-F6's quantum checks.
+
 ## Register (§4)
 
 - **Motion lattice:** acceleration 1 µm/s², velocity 1/60 µm/s, position 1/3,600 µm. Replaces 1 mm/s and F1's

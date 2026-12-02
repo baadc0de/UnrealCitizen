@@ -1090,8 +1090,9 @@ velocity `v₀` along that line; gravity there is 1.802 m/s² (F5 §3.2), which 
     with its watermark at exactly `u64::MAX − UC_EVENTS_PER_TICK_MAX` steps one tick that emits one event, is
     checkpointed and restored, restore-equal, and refuses its following step under the exhaustion policy below.
 - **Refusal receipts** (review r1, finding 5; r2, finding 6; r3, finding 13). A `DENIED` `UC_QUANTUM` receipt whose
-  subject is a live ship and whose order fails a quantum check carries `result = (21 << 32) | code`, `code` in 1–21.
-  The generic subject outcomes keep F1's contract: an id never created or naming a body is `DENIED` with result 0, a
+  subject is a live ship and whose order fails a quantum check carries `result = (21 << 32) | code`, `code` in 1–21
+  (a 64-bit value: the header's `UC_QUANTUM_REFUSAL_TAG` is `21ull`, and its trailer asserts that refusal 1 encodes as
+  `0x0000001500000001`; PR 2 review r5, finding 1). The generic subject outcomes keep F1's contract: an id never created or naming a body is `DENIED` with result 0, a
   stale incarnation `STALE` with result 0 (§4.2). The high word makes a tagged value self-describing. **The checkpoint
   contract is amended with it, and validates only the representation:** `ucsim::checkpoint::terminal` accepts a
   non-zero `result` for an applied create (as now: its generation non-zero and its result the lane, or a minted id) —
@@ -1539,8 +1540,9 @@ are exact 256-bit comparisons; the departure and arrival use F4's and F5's link 
 the comparison, the remainder check of §8.2, and **one division routine** `mul_div(a, b, d, rounding)`: the 256-bit
 product of two non-negative `u128` divided by a positive `u128`, exactly (long division on 64-bit limbs), rounded half
 away (the stage-two speeds, row F6-4, quotient below 2⁶³) or floored (the positions `Z`, row F6-5, quotient below
-2⁷⁶). No 256-bit square root is needed (§6.1 shifts instead). A transit tick uses at most two of these divisions (one
-speed, one position).
+2⁷⁶). No 256-bit square root is needed (§6.1 shifts instead). Stage 4q uses at most three of these divisions a
+transit tick (two speeds and one position, for a stage-two move); a whole transit tick uses at most six, on the last
+tick of a cut ramp leg, where stage 6 also reconstructs the abort speed from the stored `w` (code review r7).
 
 **Witnesses** (`scripts/check_determinism.ps1`, a `uc-conformance` line each): the plan's `(n₁, n₂, h, c, N, T)`, its
 emitted peak and the arrival position for the legs of §6.4's table on the synthetic profiles; the radius construction's
@@ -2411,6 +2413,143 @@ and extended for r7, recomputed the 10 Gm plan, the route fixture's geometry fro
 Against the client's law (§6.4): over 3,000 routes from 1 km to 40 Gm with the three drives, duration − client
 ∈ [−1.00, +3.14] ticks, |peak − client peak| ≤ 1.82 `a_max`, `κ` ≥ 0.17 (the shortest routes); 1,500 random admitted
 profiles, rising and falling, satisfy every invariant.
+
+## Changes made in implementation (PR 2)
+
+- **Three divisions a transit tick, not two** (§11). The state keeps `w = Wc(index)` only, so a tick forms both `Z(n)`
+  and `Z(n − 1)` (two 256-bit `mul_div`s) besides the stage-two speed: at most three, a constant per segment (measured
+  2.76 on average over the 10 Gm fleet). Storing `Z(index)` would add a derived field to the leg.
+- **A centre the positions-only walk cannot carry into `F`** (§6.2, §9) lies beyond F4's admitted range of `F`'s
+  origin, so it can touch no admitted route: it is treated as discarded, exactly as the relevance filter would, at Engage
+  and on restore. The brief does not name this case.
+- **The calibration step is applied literally**, `min(calibration + step, requirement)`: when the requirement falls (a
+  finite-range drive moving closer) the stored progress is capped down to it.
+- **The real-route witness reads the scenario record** (`uc-bot --quantum-route RECORD [BUNDLE [PLACEMENT]]`): the
+  ship and its pad come from the record's placement (`phase1_route`'s last: the Golem on Green Glade's pad), so the bot
+  names no vehicle; Hurston's destination is resolved by its record `StarMapObject.Stanton1`, as §12 says; the bundle
+  path is given explicitly on Linux (a copy). `check_determinism.ps1 -QuantumRoute RECORD` runs it on both targets.
+- **The corpus's restore sweep**: the existing full-suffix replay from every boundary is quadratic in a case's length;
+  WP-F6's cases (up to 3,930 ticks) take §8.2's short form at every boundary instead, through the C ABI
+  (`quantum_cases_restore_at_every_boundary_in_the_short_form`). `quantum-abort` carries one restore boundary (the
+  1,800 cut's own tick); the other instants are restored by the rules tests and the sweep.
+- **F5's exhausted-epoch tests** forged a ship with unequal epochs, which §15's equal-epoch amendment now refuses; they
+  exhaust both epochs instead (the same refusals).
+- **Refusal 18 in the corpus** turns the ship by a full yaw demand held 9 ticks (about 6.4° under the reference model);
+  under the substitute model the turn differs, and its witness records what that model produces.
+- **§12's remaining PR 2 tests, where they live and how they are built** (added before code review; no rule changed, no
+  code bug found):
+  - *Refusal receipts across a checkpoint, per code.* `uc-conformance` `quantum_refusal_receipts_recover_through_a_checkpoint`
+    runs every WP-F6 corpus case through the C ABI; after each tick holding a `DENIED` or `STALE` receipt it restores
+    that tick's checkpoint into a fresh session, where a reader holding the writer's cursor gets `UC_RESYNC` and
+    `uc_lane_receipt` returns the published words: codes 1, 3–13, 15–19 and 21, the generic `DENIED` and `STALE` (result
+    0), and every tagged receipt answers a `UC_QUANTUM`. The corpus's code 2 is always followed in its tick by its
+    lane's Target and Engage (3), so it is never the lane's latest receipt there; it is recovered, with 14 (both epochs
+    exhausted, a restored state) and 20 (a passenger out of range at its carrier's link), by `ucsim`
+    `refusals_two_fourteen_and_twenty_recover_through_a_checkpoint`.
+  - *The bound session.* The handoff runs through the C ABI on a registrar (claim, Engage, release and reclaim during
+    the leg: pilot (0, 2) then (1, 3); the Abort at epoch 1 `STALE`, at epoch 3 `APPLIED`; an order naming actor 2
+    `UC_BAD_COMMAND`). The watermark is measured on one tick holding 128 caller orders, 64 registrar transitions (64
+    other actors' seat claims) and 32 ships' `QT_SPOOLED` and `QT_CALIBRATED`: 128 + 64 + 160 = 352 events, the
+    watermark +352. One actor holds one seat, so the 64 ships the session's own actor orders get that actor as pilot by
+    the host's own trusted path (`Host::submit_pilot`), which the test states.
+  - *The live worker* is tested per counter (the tick, the watermark, the serial and a bound live session's registrar
+    final tick at a positive origin), injected under the host lock with a command pending and a seeded lateness.
+    Review r13's "the last publication readable" is checked in process (the host's latest publication and its checkpoint
+    encoding unchanged); through the ABI the session is terminal, so `uc_read` reports `UC_POISONED`, as §8.1's policy
+    (review r14) says no further read is promised.
+  - *Engage-level geometry* (`uc-rules` `tests/quantum_states.rs`, `tests/quantum_bounds.rs`): the in-range ship F4's
+    motion carry refuses uses the station's marker (walked up to the star frame, the planet's parent); the intermediate
+    range is two carriers with opposing translations, the passenger one s-unit beyond `MAX` at the first ancestor; the
+    range boundary moves a calibrated ship by ±1 s-unit through a restore, and its restore case restates the departed
+    −1 leg two s-units out (origin, start and ship together), refused by the range predicate's own message.
+  - *The progress product.* Exactly 2¹²⁶ at Engage: a stage-one-only drive whose ramp peaks at `W_max = 2⁵⁸ − 1` (`D = E`
+    = 4,803,839,602,529 mm/s, `A₁ = A₂` = 281,474,976,710 mm/s², `v₀` = 671,743 v-units, `h` 1,024) on `L = 2⁶⁸`. Exactly
+    2¹²⁶ + 1 is reachable too, since 2¹²⁶ + 1 = 5 · 13 · 29 · 37 · 109 · 113 · 1,429 · 14,449 · 40,388,473,189 ·
+    118,750,098,349: `W_max + 1` = 37,932,248,192,010,965 (`h` 59,124) on its cofactor, refused 13; so is the first drive
+    one s-unit further (2¹²⁶ + 2⁵⁸), and `D = E` = 2⁴⁶ mm/s from rest on `L = 2⁷⁰` overflows the checked `u128` product.
+  - *The longest leg's checkpoints* are built from the oracle's closed form (`Wc(n) = P(h) + (n − h) D_v`, `T − P(N − n)`
+    when braking) on the real departure, toward the station from −X; the midpoint window and `N − 1` restore and step
+    as §12 says.
+  - *Arrivals* (`tests/quantum_arrival.rs`): the moving moon's planet-frame translation is solved from the fixture's own
+    spin so that its centre is 49.9 km from `A` across the route at `q(k)` (50.47 km clear of the route at `q(k₀ − 1)`);
+    the moving exit puts `A` 0.5 m inside the moon's grid with `v₀` = 300 m/s, and its `k + 1` position is checked
+    against the one-tick drift carried up within 100 mm (measured 4.7 mm: that tick integrates the flight model, braking
+    in the planet's atmosphere); the margin arrivals are also cross-target witness lines (`quantum margin planet|moon`).
+  - *Counters and ticks* (`ucsim` `quantum_tests.rs`): the Target at `2⁶⁴ − 2` and the clamped cooldown's admission
+    boundary move a checkpoint's tick field; the 216,000-tick cooldown sweep restores every tick into both receiving
+    hosts (the same and a fresh one) in §8.2's short form, with full replays from three anchors (about 19 s); its
+    oracle sweep over every Abort index is `uc-rules` `every_abort_of_the_flat_leg_ends_within_the_admitted_bound`
+    (least slack 1 tick, at index 63). `k₀` near `u64::MAX` runs on the fixture's Golem (`N` 1,158, `T_cool` 864) to
+    its arrival and `QT_READY` at `u64::MAX`. `calibration_ppm` at the largest requirement runs 61,441 ticks to
+    10⁶ ppm through the host's publication.
+- **Code review r2** (Astra, `out/review/f6pr2-astra2.md`; 7 P2, 2 P3; no rule changed):
+  - *A cut leg's drop-out in constant time* (finding 1). Stage 6 took `u_abort = d(cut − 1)` from `Plan::abort_speed`, which
+    re-sums the ramp (16,000 speeds for a cut at 16,000 on the falling profile, uncounted). It now forms it from the
+    retained `w = Wc(cut − 1)` (`Plan::abort_speed_from`: one closed-form speed and two divisions), and stage 6's
+    operations enter the counters; the drop-out tick is within the braking segment's bound (2 speeds, 6 divisions).
+  - *The corpus lines join events by incarnation* (finding 2): `uc_conformance::quantum_event_lines` matches entity and
+    generation, prints the generation, and says when the incarnation has no surviving row (bot output only; no golden
+    changes).
+  - *Restore-equal against the original* (finding 3): the rules' round trips step the original world as the reference;
+    the C-ABI sweep restores at every boundary through both paths (the same session and a fresh one) and compares §8.2's
+    views, the watermark, every lane's receipt, the receiver's cursor and the empty transient arrays at `K`, then the
+    whole publication at `K + 1`.
+  - *The real route's fifth assertion* (finding 4): `N` from the prepared drive and the binary64 route length by an
+    implementation of §6.4's law apart from the rules (`uc_conformance::quantum::plan_ticks`), required the same 1 mm
+    either side; the last Transit publication's `arrival_tick` and the arrival's header tick both equal `k₀ + N − 1`.
+    `check_determinism.ps1` now expects five route assertions.
+  - *Encoding 4's vectors* (finding 5), the Gladius and C2 plan witnesses (finding 6), the route verifier's recorded
+    bundle path and digest (finding 7) and its checked placement index (finding 8), and the live expired-thrust batch
+    (finding 9) are tests or witnesses as §8.1, §8.2 and §12 describe them.
+- **Code review r3** (Astra, `out/review/f6pr2-astra3.md`; 7 P2, 3 P3; no rule changed, two verifier bugs):
+  - *The arrival-tick oracle in big integers* (finding 1): `plan_ticks` doubled `K · G` in `i128`, which overflows on an
+    admitted leg (`D` = 2⁴⁶, `E` = 0, `A₁` = 128,849,018,879, `A₂` = 1, `L` = 1.86 × 10²⁰ s-units, `N` = 2,410). It now
+    works in `num-bigint` (not the rules' 256-bit helpers) and rounds half away from the quotient and remainder.
+  - *The spawn facing a marker directly behind* (finding 6): the shortest-arc quaternion is zero there, which
+    `UC_CREATE` reads as the identity; the antiparallel direction takes the canonical 180° turn about +Z.
+  - *Tests through the ABI* (findings 2, 3, 4, 7): whole-call exhaustion for `uc_step` and `uc_run_corpus` with room for
+    one tick; malformed checkpoints and a self-consistent Transit checkpoint through a third destination's sphere refused
+    by `uc_restore` with the receiver unchanged. That checkpoint is the moving moon's leg restated `N` ticks later, so
+    that the departure's `q(k₀ − 1)` is the arrival tick's (the moon's sphere covering `A`): the same plan, pose,
+    remainder and progress, the control one tick later clear; with the restore-time obstruction check removed it is
+    accepted, so the test catches that regression. The 216,000-tick sweep compares §8.2's full set at `K` and the whole
+    publication at `K + 1`; a v3.2 reader is served with a sentinel past its prefix.
+  - *Witnesses and scripts* (findings 5, 8, 9, 10): `quantum drive golem|gladius|c2` (`k_min` 391, 391, 559, the cosine
+    limits 996,195 and 990,268; the archive's F2 timing fields on the fixture's calibration values, which all three
+    share); `check_determinism.ps1` passes the record's `bundle.pack`; the clearable arrival's recovery tick is asserted
+    unevented; the spatial-work comparison runs at 0 and 1,000 ships in transit.
+- **Code review r4** (Astra, `out/review/f6pr2-astra4.md`; 9 P2; one rules bug, no rule changed):
+  - *§9's coordinate cap on exact coordinates* (finding 1): the cap was decided on the µm-rounded `S`, `M`, `A` and
+    sphere centres, so a coordinate up to 1,800 s-units beyond `2⁶¹` µm rounded back to it and was admitted at Engage
+    and on restore. It is now decided on the exact s-unit values (`|c| ≤ 2⁶¹ × 3,600`); relevance and obstruction keep
+    the rounded points, as §6.2 states. Corpus and real-route witnesses are unchanged (no admitted leg came near the cap).
+  - *The real route's position bound* (finding 2) is derived, not a flat 6 mm: F5 §2.4's `11 · 2⁻³¹ |d| + √3/2` s-units
+    for the carried offset `|d|`, plus `ε_A`, plus 8 ulps of the oracle's own binary64 coordinates: 5.40 mm at Hurston.
+  - *Tests* (findings 3–9): the route-length bound in big-integer fixed point with the axial `Δ = 2⁷³` witness; the
+    rotated finite-range witness through Engage (3, then departure) and restore (614 refused, 615 accepted) with the ship
+    facing the route; §8.2's positive historical case (an `origin_pos` the rotated link carries to the same `start`; the
+    placement is nudged by a few s-units to a point that has such a neighbour, since a 53.13° link separates most);
+    forged states kept and stepped (`v₀ = 1` to its arrival and exact exit velocity, the forged Cooldown to `QT_READY`);
+    a non-zero latch at the last Transit publication; the surface-only Cooldown beside a non-surface control; 2,000
+    admitted ramps through every increment; and the corpus's arrival row and drop-out points compared exactly.
+- **Code review r5** (Astra, `out/review/f6pr2-astra5.md`; 3 P2, 1 P3; no rule changed):
+  - *The header's refusal tag* (finding 1): `UC_QUANTUM_REFUSAL_TAG` was the `int` 21, so the documented
+    `(UC_QUANTUM_REFUSAL_TAG << 32) | code` shifted a 32-bit operand by 32 (undefined in C and C++). The Rust constant is
+    the literal `21u64`, which cbindgen emits as `21ull`; the header's trailer asserts `((UC_QUANTUM_REFUSAL_TAG << 32)
+    | 1) == UINT64_C(0x0000001500000001)` beside its layout assertions, and its preamble names the tag. No C++ consumer
+    in the game shifts the tag.
+  - *Tests* (findings 2, 3): review r2's short diagonal and a diagonal just above 2²⁰ flown through Engage from exact
+    s-unit starts (§12 "Placement"), on the route fixture's station destination with a 1 µm arrival radius and no
+    obstruction sphere (13; `QT_DEPARTED` with `L` = 1,048,577); the 120° step from positive progress; `QT_CALIBRATED`
+    again after the 1,000 km twin's requirement rises (moved from 200 km to 600 km along its aligned line).
+  - *The arrival witness's route length* (finding 4) is `|A − (M + d)|`; the `radius-1um` line prints `L=1` (it printed
+    13, `|A − d|`), and the axis and diagonal lines change with it on both targets.
+- **Code review r6** (Astra, `out/review/f6pr2-astra6.md`; 3 P2; tests only): Engage's `v₀` clamp at both boundaries
+  (body-forward −1 and `E_v + 1` depart with `v₀` 0 and `E_v`, step and restore; each side's removal fails the test);
+  the public `World::environment` query in Transit on a same-frame leg inside the planet's atmosphere (the vacuum, no
+  spatial work; the Transit check's removal fails it); and §12's next-tick witness with its explicit zero demand,
+  frame and both epochs equal to the arrival publication and no quantum event, for both child-grid forms and the
+  same-frame and moon arrivals.
 
 ## Design review
 

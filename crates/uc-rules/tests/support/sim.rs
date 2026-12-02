@@ -45,7 +45,7 @@ impl<M: FlightModel> Sim<M> {
         let mut d = encoding::decode(&self.w.encode()).unwrap();
         f(&mut d);
         let bytes = encoding::encode(&d.registry, d.entities.iter());
-        self.w = World::restore(self.w.content().clone(), self.w.seed(), &bytes).unwrap();
+        self.w = World::restore(self.w.content().clone(), self.w.seed(), &bytes, self.tick).unwrap();
     }
     /// Put an entity at an exact position and velocity.
     pub fn place(&mut self, id: u64, pos: Exact, vel: [i64; 3]) {

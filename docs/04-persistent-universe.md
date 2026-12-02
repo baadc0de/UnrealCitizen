@@ -147,18 +147,32 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
   - `UC_CREATE` carries an orientation; entity views fill orientation and angular velocity.
   - `UcMotion` (96 bytes; exact remainder, v-units, w-units) and `UcActuation` (88 bytes) arrive with `UcBuffers` v3.2
     (120 bytes) and `UcPublication` v3.2 (128 bytes), covered together.
+- **Quantum (v3.3, WP-F6 §8.1, `UC_CAP_QUANTUM` = 32,768).**
+  - `UC_QUANTUM` (21) carries `UcQuantumOrder` (pilot, epoch, action 1–6, a destination for Target only; 24 of the 96
+    payload bytes; the header's `frame` and `frame_epoch` zero, as for `UC_PILOT` and `UC_DEMAND`); applied only for the
+    ship's occupied pilot, a bound session's own actor. A refused order on a live ship is `DENIED` with
+    `result = (21 << 32) | code`, code 1–21 (WP-F6 §4.4); the generic subject outcomes keep result 0.
+  - `UcQuantum` (104 bytes, one per ship) arrives with `UcBuffers` v3.3 (136 bytes) and `UcPublication` v3.3 (136
+    bytes: `quantum_count` and a reserved word), covered together; every field is a function of the stored state.
+  - Quantum events (`UcEvent.code` 64–71: spooled, calibrated, calibration lost, departed, arrived, aborted, dropped,
+    ready) follow the tick's command events, `actor` and `request_id` 0. `UC_EVENTS_PER_TICK_MAX` = 196,992 (3 × 128 +
+    3 × 65,536) bounds a tick's events and the checkpoint validator's watermark (`tick × UC_EVENTS_PER_TICK_MAX`).
+  - **The counter exhaustion policy** (declared): every call that advances a session (`uc_step`, the live worker's
+    tick, `uc_run_corpus`) checks for the whole call, before any mutation, that it cannot exhaust the tick, the
+    watermark, the publication serial (one kept for `uc_stop`) or a bound registrar's final tick; a refusal is
+    `UC_INVALID` and makes the session terminal. `uc_schedule` reports `next_tick = 0` at the last tick.
 - **Extension rule.** Every record under the rule publishes its sizes in the header (`UC_*_SIZE_V3_*`). The
   checkpoint ceiling is published as `UC_CHECKPOINT_MAX_BYTES`.
   - Inputs accept a published size, or a larger one with a zero tail.
   - Outputs take the caller's size and receive the largest published prefix that fits.
   - Publication arrays carry aligned strides.
-  - An optional array (the tombstones are the first, v3.1; the motions and actuations, v3.2) is used only when both the
+  - An optional array (the tombstones are the first, v3.1; the motions and actuations, v3.2; the quantum array, v3.3) is used only when both the
     buffers and the publication header cover it; mixed coverage is `UC_INVALID`.
   - `UcCursor` and `UcConfig` are frozen for the major.
 - **Resync** delivers a full baseline: the client replaces its view and retires what is absent.
 
-**Registry encoding (the state hash; checkpoint v5, magic `UCN1CP05`).**
-- **Format.** Little-endian. A `u32` encoding version (3, WP-F3), then four parts in this order, each prefixed by its
+**Registry encoding (the state hash; checkpoint v6, magic `UCN1CP06`, WP-F6 §8.2).**
+- **Format.** Little-endian. A `u32` encoding version (4, WP-F6; 3 was WP-F3's), then four parts in this order, each prefixed by its
   byte length (`u64`). Rows are in ascending id order.
   1. **Counters:** the mint cursor (`u64`) and the frame allocator (`u32`).
   2. **Tombstones:** a `u32` count, then `(id u64, last generation u32)`.
@@ -188,6 +202,12 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
          (`u64` each), linear (three `i64`), angular (three `i32`), mode (`u32`) and expiry tick (`u64`);
        - its last actuation summary: mode (`u32`), demanded and applied (six `i32` each);
        - the model state: tag (`u32`), length (`u32`), bytes.
+       - its quantum state (v4, WP-F6 §8.2): `state`, `spool`, `target` (`u32` each), `target_tick`, `calibration`,
+         `cooldown_end`, `sample_requirement` (`u64` each), `sample_cos` (`i32`), `sample_flags` (`u32`), a leg flag (`u32`);
+         with a leg (Transit only): `route_frame`, `destination` (`u32`), `departure_tick` (`u64`), `start` and `delta`
+         (three `i128` each), `length` (`i128`), `v0` (`i64`), `n1`, `n2`, `h`, `c` (`u32`), `t` (`i128`), `cut`,
+         `index` (`u32`), `w`, `wb` (`i128`), `rem` (three `i128`), `origin_frame` (`u32`), `origin_pos` (three `i128`)
+         and `origin_q` (four `i32`): 56 bytes, plus 324 for a leg.
 - **The state hash** is BLAKE3 over this encoding. Diagnostics hash each part on its own.
 - **Golden test.** `crates/uc-rules/tests/world.rs` (`canonical_encoding_golden_bytes`) pins one registry's encoding
   byte for byte, written from this specification rather than from the encoder.
@@ -199,6 +219,12 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
   - orientations are canonical, angular velocities within ±2⁴⁰ w-units, positions within the admitted range;
   - each ship's model tag is the build's model and its state decodes; latched demands and actuation summaries are in
     range;
+  - WP-F6 §8.2 (the restore policy: well-formed and closed under stepping, the writer trusted for history): every
+    quantum field in range, every derived value equal to its recomputation (the leg's route, plan, cursors, position and
+    velocity by the execution's own expressions), the kept reachability bounds (`k_min`, `k_dep`, the early cooldown,
+    the spool and calibration bounds, the created state at pilot epoch 0); every live ship's membership and own-frame
+    epochs equal; a pilot epoch of 0 without a holder; a latched demand's remaining hold at most 600 ticks and its
+    epoch in `1 ..= pilot epoch` (WP-F6 §15);
   - tombstones are disjoint from live ids;
   - the counters are valid;
   - the encoding is canonical.
@@ -338,6 +364,17 @@ Values a later work package changes are re-registered here by that package.
 | Quantum section: kind 6 schema 1, both drive profiles and every scalar leaf of `SCItemQuantumDriveParams` (`scviewer-core/src/quantum_inventory.rs`, WP-F6 Appendix A: 25 U, 31 C, 11 X rows), WP-F2's units for WP-F2's fields, raw `f32` bits for the rest, `heat` and `effects` in the record schema's declaration order; required of every ship by the ruleset (`(quantum, 1)`, beside the flight model's pairs); kind 3's `quantum` carried and unread | WP-F6 §3, `uc-pack/src/quantum.rs`, `scviewer-core/src/quantum_data.rs` | The archive test over the Golem, C2 and Gladius: the inventory agrees with the record schema both ways, the arrays' order is the schema's, F2's fields equal the flight section's through an integer reimplementation of F2's conversion, every other leaf bit for bit (the Golem's `jumpRange` `0x7f7ffffd`); a kind-3-only pack refused (`UC_INCOMPATIBLE`) | storage units WP-F2's; layout **sourced** (`StarCitizen.exe 4.10.201.48085 sub_145641070`); the move from kind 3 **declared** (amends WP-F0, WP-F1) |
 | World schema 3: each destination's `on_parent_surface` (bool) with its note, the destination's `StarMapObjectType.onParentSurface` as authored; schemas 1 and 2 keep WP-F3's destination layout; the rules require schema 3 | WP-F6 §3.1, `uc-pack/src/world.rs` | Bytes written at `b3f1d64` (schemas 1 and 2, with a destination) decode exactly and re-encode byte for byte; LIVE: Lorville true, Hurston and Green Glade false | field **sourced** (DataCore); the contract **declared** (amends WP-F3) |
 | Quantum admission at session creation: per profile `1 ≤ D ≤ 2⁴⁶` mm/s, `0 ≤ E ≤ D`, `1 ≤ A₁, A₂ ≤ 2⁴⁰` mm/s², `n₁(0) + n₂ ≤ 2¹⁶`, times `0 ≤ t ≤ 2³²` µs, `0 < rate_ppm ≤ 2⁴⁰` with the in-band step at `c_process` at least 1, `1 ≤ min_ppm ≤ max_ppm ≤ 2⁵⁰`, `0 ≤ θ_p ≤ θ_w ≤ 90°`, `jumpRange` positive; the `f32` leaves to ppm half away, the angles to `round(10⁶ cos(θ π ÷ 180))` (rows F6-10, F6-11); per destination `1 ≤ arrival ≤ 2⁵⁰` µm `> obstruction ≥ 0`, and `|marker in B| + arrival + 1 m ≤ r_B` for every body ancestor | WP-F6 §9, `uc-rules/src/quantum.rs` | Each bound at its edge and one past it (`uc-rules` `tests/quantum.rs`); the route's drives and destinations admitted | **declared** |
+| 128 m interest cells (re-registered, WP-F6) | the disposition's "quantum progress along the route with explicit arrival crossings" is implemented: a route identity `(destination, F, S, A)`, progress as a per-tick integer along it, one arrival crossing evented once; the 27-cell neighbourhood stays deferred to Phase 3 | WP-F6 §6, §7, `uc-rules/src/quantum/plan.rs`, `world_quantum.rs` | The route fixture departs at 391 and arrives at 1,548 with one `QT_ARRIVED`; a ship in Transit records no sample, walk, link, carry, containment or crossing on every tick before its last (`tests/quantum_leg.rs`); the real route on both targets (`uc-bot --quantum-route`) | **adopt** |
+| Quantum states and orders: Idle, Spooling, Spooled, Transit, Cooldown; Spool, Unspool, Target, ClearTarget, Engage, Abort under the pilot fence; refusal codes 1–21 tagged `(21 << 32) \| code`; generic subject outcomes before any quantum check; at most one cut per leg; the settled incarnation for the rest of its tick; after cooldown Idle, unspooled, untargeted; the stage-3q sample stored for publication, unavailable when a carry fails | WP-F6 §4, `uc-rules/src/world_quantum.rs` | Every transition and refusal with its receipt and the state unchanged (`tests/quantum_states.rs`), the corpus `quantum-states`, `quantum-batch`, `quantum-refusals` | state names **sourced** (`StarCitizen.exe 4.10.201.48085 sub_1455cd770`); our machine **declared** |
+| Travel law and the plan on ticks: the five segments; `n₁ = ⌈(E_v − v₀) ÷ a₁⌉`, `n₂ = max(1, round(120 (D − E) ÷ (A₁ + A₂)))`, stage-two speeds `E_v + round(K G(j) ÷ H)` cumulatively; the law's shortest covering leg (`h`, `c`), scaled by `κ = L ÷ T` with floored cumulative positions mirrored in the second half | WP-F6 §2.2, §6.4, `quantum/plan.rs` | An independent big-integer oracle (`tests/support/plan_oracle.rs`) on Appendix B's legs and random legs: equal plans and positions, interior move errors in (−1, 1), the middle in [0, 2), acceleration errors in (−2, 2) and (−3, 3) (measured 1.934852 interior on the fixture) | law **sourced** (`sub_144dd3dd0`, `sub_144dd5950`, `sub_144db5110`, `sub_144db4f80`, `sub_144d8fb80`); the lattice form **declared** |
+| Route geometry: the radius and range tests exact in 256 bits; `A` by the shifted construction within 10 s-units; `L` by the shifted root; routes shorter than 2²⁰ s-units refused; progress `pos = S + ⌊Δ travelled ÷ L⌋` with an exact remainder; transit velocity `round(Δ u ÷ L)`; the arrival point on the line, no lateral offset | WP-F6 §6.1, §6.5, `quantum/geometry.rs` | 10,000 random constructions within ε_A (largest 1.732 s-units), the attained extremes, review r2's short diagonal (`L` = 1) | line **sourced** (`sub_1455a1b50`); the rest **declared** |
+| Calibration: requirement `min + round((max − min) clamp(distance ÷ jumpRange))` added in integers; progress `round(rate × cos ÷ (60 × 10⁶))` within the process angle, stall to the warning angle, reset beyond; measured in the route frame; the delay after targeting; not in an obstruction sphere; during spooling (the client's default) | WP-F6 §5.2 | The Golem calibrates in 300 ticks (302 at 5°), stalls between 5° and 8°, resets beyond; review r12's witness 10¹⁵ (`quantum` witness lines) | law **sourced** (`sub_14567c030`), the default **sourced** (`sub_145643e30`); the Engage recheck, power 1, delay and cooldown **declared** |
+| Range refused, not capped: `Σ dᵢ² > ⌊(jumpRange × 3.6 × 10⁹)²⌋` from the `f32` bits, unbounded at 2⁸⁷ s-units | WP-F6 §6.1 | 3.6 × 10¹⁵ s-units admitted, + 1 refused; the 1,000 km twin refused 21 toward the planet | **declared** divergence (`sub_1455a1b50`) |
+| Arrival: one frame change from `F` down to the destination's frame and on into the deepest body grid containing the point (`G`); every body grid on the path checked on the carried position; one `QT_ARRIVED` with one increment of both epochs when `G ≠ F`, none when `G = F`; exit velocity `v₀` along the route rotated down without `Ω × r`; failure (a refused reframe, a failed grid check, an exhausted epoch) is `QT_DROPPED` in `F` at `A` | WP-F6 §7.2 | Same-frame, nested moon, child grid from the star and the planet, return to the station, the root departure, the permanent and clearable refused arrivals, Astra's static rotated chain (1,050,965.6 m, dropped) (`tests/quantum_arrival.rs`) | **declared** |
+| Abort: accepted while `index < h + c`, once; braking mirrors the moves made (`N_eff = 2i` or `i + h`); an `index = 0` Abort drops out in stage 1 and settles the ship for its tick; `T_abort = max(1, round(cooldown × min(u, D_v) ÷ D_v))` | WP-F6 §5.3, §6.6 | The oracle's mirror, Appendix B's drop-outs (301,683 km, 1,282,964 km; 10 Gm cuts at 6,197,289.491 and 9,996,347.060 km); the flat drive's clamp (216,000, not 216,004) | **declared** (the client's emergency state not traced; the cooldown scaling **sourced**, `sub_145651dc0`) |
+| Path obstruction: destinations' obstruction spheres for the client's obstacle raycast, the irrelevant ones discarded by the true distance to the segment's box, the segment test skipped from inside a sphere, the endpoint test never; at the departure snapshot only | WP-F6 §6.2, §9 | Grazing one µm in and out, review r8's offset marker, the remote destination at 2⁶¹ + 1 µm and the diagonal one discarded | **declared** |
+| Transit: no environment sample (queries answer the vacuum), gravity, aerodynamics, contact or F5 crossings; no model step; actuation zero | WP-F6 §7.3 | The spatial counters zero on every transit tick but the last; at most three 256-bit divisions in stage 4q (two speeds, one progress step) and six in the whole tick (a cut ramp leg's last tick) | **declared** |
+| ABI v3.3, encoding 4, checkpoint v6, the counter exhaustion policy, the restore policy | WP-F6 §8 | `UcQuantum` 104 bytes asserted in Rust and C; mixed coverage `UC_INVALID`; restore-equal round trips at every phase; the malformed-checkpoint set (`tests/quantum_restore.rs`) | **declared** (owner-directed policies) |
 
 N5a reserves zero for a vacant holder, root frame, absent secondary fence and an unseen resource epoch. An
 actor starts walking at pose epoch one. Both fences advance by one per ownership or membership transition.
