@@ -338,8 +338,8 @@ decoder.
 |---|---|---|
 | grid (vehicle) | gravity (µm/s², pack basis), `inherit` flag | `VehicleComponentParams.physicsGrid` (`SVehiclePhysicsGridParams`; read by the client's grid code, `sub_142785270`, `sub_142987550`). C2 (0, 0, −9.81) m/s², not inheriting |
 | grid (environment; finding r3-3) | gravity, `inherit`, extent (`WholeFrame` or a box), with provenance, **exactly as the shared extractor returns them** (finding r10-5: gravity in µm/s² and a box as its integer **micrometre minimum and maximum**, `uc_pack::world::Extent::Box`, never re-encoded); **a sphere extent, which the shared extractor can return, is refused** for an environment (spherical grids are bodies', WP-F5) | the environment container's own physics grid, read by the same extractor F3's world pack uses for a kept frame's grid (`scviewer-core` `world_pack`, `manifest_grid`). The `c2_hangar` hangar (`hangar_xltop_001`) and both route hangars: −9.81 m/s² along their −Z, `WholeFrame`, not inheriting (the route hangars' values equal their world frames', WP-F5 §1). An environment without a grid: absent |
-| apertures | per aperture of the contact section: **`role`** (finding r8-9): 2 `gear` — the landing-gear aperture the writer adds (`sim_pack.rs:347`), decided **first**; 1 `door` — **the runtime's own door classification** (finding r14-1; `ASCVehicle::CollectDoors`, `SCExploration.cpp:132`, Read): the aperture's clip binds a rig and either **(a) the data predicate** holds — that rig's door record (`SCItemDoorParams`) is valid and, for a **single-procedural** door (one with a transition tag), the fragment carries that **transition tag alone**, or, for a **two-clip** door, the fragment carries its open tag and a clip of the same fragment carries its close tag — or, **whenever (a) fails, a door record present or not, (b) the generic predicate** holds: the fragment carries the Mannequin `Open` tag and a clip of the **same fragment** carries `Close` (finding r15-6: both branches exactly as `CollectDoors`, `SCExploration.cpp:139`), the data predicate evaluated **across all the rigs the clip binds** (it holds when any bound rig's valid record matches), and then **the joint stage** (finding r16-6, `SCExploration.cpp:165`): the fragment's driven joints are its procedurals' `AttachmentJoint`s, or, when it has none, the bones of the binding's tracks; the aperture is a door only if **some bound rig has one of those joints** (a correctly tagged clip whose joints exist on no bound rig makes no runtime door, so here it is `other`); this includes the root-owned doors and panels the pack writer exports as `<root>/<fragment>` (`sim_pack.rs:376`), such as **the Golem's entry door**, whose root has no `SCItemDoorParams` and which round 13's rule left `other`, frozen closed, blocking the Lorville walk-out; 3 `other` — anything else; `open_ticks`, `close_ticks` (doors; 0 otherwise); **`origin`** (a door entity's origin, mm, pack basis; finding r7-11; zeros otherwise) | the decomposed package's clip that bakes that aperture's endpoints: **the runtime's playback time** (finding r30-6; `SCVehicle.cpp:464` composes the rate, `:643` advances it): the clip plays from frame 0 to its `LastFrame` at its frame rate times the **composed rate**, the rig's effective speed (below) times the selected fragment's own speed, and **the baked endpoints follow the same signed playback** (finding r32-2): the open endpoint is the pose at the frame where the open playback **ends** — `LastFrame` for a positive composed rate, frame 0 for a negative one (the runtime starts a negative-rate clip at `LastFrame`, `SCVehicle.cpp:156`, and ends it at 0, `:647`) — and the closed endpoint where it starts; a single-procedural door's close plays that clip reversed, so its closed endpoint is the open playback's start, and a two-clip door's `Close` clip is resolved the same way with its own sign (the writer's bake of the last keys, `sim_pack.rs:215` and `:424`, changes in PR 1 to this rule); the duration is `⌈60 × LastFrame ÷ (fps × |rate|)⌉` ticks, `rate` **the composed rate rounded as the runtime stores it** — the binary32 product of the rig's effective speed and the fragment's speed, each a binary32 as the data holds them (`F.Speed * SpeedScale`) — and the ceiling then taken exactly from that binary32 value (finding r31-5: rig speed `1 + 2⁻²³` and fragment speed `1 − 2⁻²³` compose to exactly 1 in binary32, 60 ticks for frames 0–30 at 30 fps, where the exact rational product `1 − 2⁻⁴⁶` would give 61); this is the one door rule, F8-1 and §3.3 refer to it, the same played backward from `LastFrame` to 0 for a reversed close; a composed rate of zero, which never finishes, is refused by name. The rig's **effective speed** — `SCItemDoorParams.DoorAnimationSpeed` (instance override, else class) when the rig has a door record and that speed is **known and positive**, else **1**: without a record, with the speed unknown, and with a zero or negative speed alike, exactly as the runtime plays it (`SCExploration.cpp:185`; finding r29-k6: round 28 refused a non-positive speed the runtime plays at 1). Open from the `Open` (or open-tag) clip and close from the `Close` (or close-tag) clip; **a single-procedural door's reversible transition clip gives both**, played forward to open and backward to close (finding r15-6), as does any clip that carries both tags (as the writer bakes it); 0 without a clip. `origin`: the door placement's translation, or for a door without a placement of its own the integer centre of its closed triangles' AABB (Declared), the point `SweepLiftLeg` tests against a leg's path (`SCVehicleLifts.cpp:452`, Read). **A `door` carried by a lift carriage must be one of that lift's gates** (finding r22-5, a Phase 1 contract): the stored `origin` is fixed at the rest stop, while the runtime reads the rig's current location, so a free door, landing door or gateway whose object is a carriage object is refused by name (the aperture, its object and the lift) — by the writer, and again at merge and admission from the wire's carriage objects and gates. The C2's one lift carries only its own gate; the Golem has no lift. **Timing over several rigs** (finding r22-6): when the aperture's clip binds more than one **qualifying** rig — one for which `CollectDoors` creates an interaction for this fragment (it passes the predicate above and has a driven joint, `SCExploration.cpp:159`) — each qualifying rig gives its own `open_ticks` and `close_ticks` from its own speed (its record's `DoorAnimationSpeed`, else 1); **they must all agree** after F8-1's rounding — **and so must the alternative complete outcomes on one rig** (findings r32-3, r33-4). One `PlayFragmentAt` call (`SCVehicle.cpp:408`) plays more than one clip: it gathers the playable **options** for the fragment and tag — positive weight, binding the rig, after the owner preference and alias filtering — each option a set of clips, each clip with its own fragment speed (`:464`), and a list of scopes; it draws an option by weight (`:490`), starts **every clip of that option** in catalog-index order, removes the options whose scopes conflict with it (`:549`; an empty scope list conflicts with every option, itself included) and draws again from the rest until none is left. The clips that play together are therefore a **complete outcome**: a set of options, no two conflicting, such that every other option conflicts with one of them (a maximal non-conflicting set; the draw reaches each such set in some order). For each of the rig's door calls (open; close, or the open call played backward for a reversed close) prep enumerates the complete outcomes and gives each one **a combined endpoint** and **a completion tick**. The combined endpoint has every clip of the outcome at the frame where its own signed playback ends (above), layered as the runtime layers them (`EvaluateClips`, by start order; an option's clips by catalog index). An outcome in which two options drive a common channel (bone and rotation or position) of the aperture's bones is refused by name, because its pose would depend on the order of the draw. The completion tick is the largest F8-1 duration among the outcome's **relevant** clips: those with a track on a bone that poses one of the aperture's objects (the bone the object is attached to, or an ancestor of it). This is Declared: a clip that moves nothing of the aperture does not hold its collision. **The agreement check runs across complete outcomes only.** They must agree on the combined endpoint (the same endpoint triangles) and the completion tick. Otherwise prep refuses the aperture, naming the rig and each outcome's options with its completion tick. A single outcome, or agreeing ones, give the endpoint and the duration. So two leaves of one doorway in disjoint scopes, at 30 and 60 ticks, are one outcome (both leaves open, 60 ticks), while two options competing for one scope at 30 and 60 ticks are two outcomes and are refused. Across rigs, a disagreement is refused by the writer by name, listing each rig with its ticks, in rig-id order so the message does not depend on enumeration order; agreeing rigs give that one value, so the wire keeps one duration per aperture. **One origin over several rigs** (finding r23-4): the runtime's shaft test visits each distinct qualifying rig and tests that rig's own location (`SweepLiftLeg`, `SCVehicleLifts.cpp:475`), so on a **vehicle with a lift** a `door` aperture whose qualifying rigs have **different** origins (integer mm, pack basis) is refused by name by the writer — the aperture and each rig with its origin, in rig-id order — since one stored `origin` cannot reproduce a departure decision when a leg's path box separates them; equal origins give that one value. On a vehicle without a lift the origin is never tested, and the least rig id's is stored |
-| lifts (vehicle) | per entity whose class has `SCItemElevatorParams`: entity id; `MaxSpeed`, `EasingDistance`, `OpenWaitTime` (ticks, rounded up); **`QueueWaitTime` and `IdlingPeriod`** (ticks, rounded up; carried, validated, unused, finding r5-14's lift half); the carriage's objects (whose source placement is the carriage or one of its riders, by `parent_entity_id`) and their integer AABB at the rest stop **over both aperture endpoints** of every object (an open gate that swings outward included; finding r12-7); the carriage's gate apertures; the stops in chain order (positions, pack basis) with each stop's landing-door apertures; the gateway apertures with the stops whose legs pass them and the stops at which `Arrived at <n>` closes them; the rest stop | WP-P5 §4's `interiors[].lifts[]` and `interaction_links[]`. C2 `CRUS_Hercules_Lift_Platform` (`ea08b529-…`): 3.5 m/s, 5.1 m, 4 s; three stops at container z −14.65, −7.875 (rest), −0.5; gate, two landing doors, the belly hatch as gateway for legs to and from the ground stop, closed on arrival at 1 and 2 |
+| apertures | per aperture of the contact section: **`role`** (finding r8-9): 2 `gear` — the landing-gear aperture the writer adds (`sim_pack.rs:347`), decided **first**; 1 `door` — **the runtime's own door classification** (finding r14-1; `ASCVehicle::CollectDoors`, `SCExploration.cpp:132`, Read): the aperture's clip binds a rig and either **(a) the data predicate** holds — that rig's door record (`SCItemDoorParams`) is valid and, for a **single-procedural** door (one with a transition tag), the fragment carries that **transition tag alone**, or, for a **two-clip** door, the fragment carries its open tag and a clip of the same fragment carries its close tag — or, **whenever (a) fails, a door record present or not, (b) the generic predicate** holds: the fragment carries the Mannequin `Open` tag and a clip of the **same fragment** carries `Close` (finding r15-6: both branches exactly as `CollectDoors`, `SCExploration.cpp:139`), the data predicate evaluated **across all the rigs the clip binds** (it holds when any bound rig's valid record matches), and then **the joint stage** (finding r16-6, `SCExploration.cpp:165`): the fragment's driven joints are its procedurals' `AttachmentJoint`s, or, when it has none, the bones of the binding's tracks; the aperture is a door only if **some bound rig has one of those joints** (a correctly tagged clip whose joints exist on no bound rig makes no runtime door, so here it is `other`); this includes the root-owned doors and panels the pack writer exports as `<root>/<fragment>` (`sim_pack.rs:376`), such as **the Golem's entry door**, whose root has no `SCItemDoorParams` and which round 13's rule left `other`, frozen closed, blocking the Lorville walk-out; 3 `other` — anything else; the writer finds a root-owned door's `Open` and `Close` clips by the tag in **either** of a fragment's tag arrays, `frag_tags` or `tags`, as `CollectDoors`' `HasTag` does (`SCExploration.cpp:126`; finding r34-k10: the writer's `tagged` predicate, `sim_pack.rs:392`, read `frag_tags` only and changes in PR 1); `open_ticks`, `close_ticks` (doors' collision completion ticks; 0 otherwise); `open_play_ticks`, `close_play_ticks` (doors' playback ticks, each at least its completion tick; finding r34-k8); **`playable`** (bit 0 an open, bit 1 a close: the door call has a playable outcome on every qualifying rig; finding r34-k4, below); **`initial_locked`** (the door record's `IsLocked`, as the runtime initialises a door's lock, `SCShipLinkDoors.cpp:297`; 0 without a record; finding r34-k9); **`origin`** (a door entity's origin, mm, pack basis; finding r7-11; zeros otherwise) | the decomposed package's clip that bakes that aperture's endpoints: **the runtime's playback time** (finding r30-6; `SCVehicle.cpp:464` composes the rate, `:643` advances it): the clip plays from frame 0 to its `LastFrame` at its frame rate times the **composed rate**, the rig's effective speed (below) times the selected fragment's own speed, and **the baked endpoints follow the same signed playback** (finding r32-2): the open endpoint is the pose at the frame where the open playback **ends** — `LastFrame` for a positive composed rate, frame 0 for a negative one (the runtime starts a negative-rate clip at `LastFrame`, `SCVehicle.cpp:156`, and ends it at 0, `:647`) — and the closed endpoint where it starts; a single-procedural door's close plays that clip reversed, so its closed endpoint is the open playback's start, and a two-clip door's `Close` clip is resolved the same way with its own sign (the writer's bake of the last keys, `sim_pack.rs:215` and `:424`, changes in PR 1 to this rule); the duration is `⌈60 × LastFrame ÷ (fps × |rate|)⌉` ticks, `rate` **the composed rate rounded as the runtime stores it** — the binary32 product of the rig's effective speed and the fragment's speed, each a binary32 as the data holds them (`F.Speed * SpeedScale`) — and the ceiling then taken exactly from that binary32 value (finding r31-5: rig speed `1 + 2⁻²³` and fragment speed `1 − 2⁻²³` compose to exactly 1 in binary32, 60 ticks for frames 0–30 at 30 fps, where the exact rational product `1 − 2⁻⁴⁶` would give 61); this is the one door rule, F8-1 and §3.3 refer to it, the same played backward from `LastFrame` to 0 for a reversed close; a composed rate of zero, which never finishes, is refused by name. The rig's **effective speed** — `SCItemDoorParams.DoorAnimationSpeed` (instance override, else class) when the rig has a door record and that speed is **known and positive**, else **1**: without a record, with the speed unknown, and with a zero or negative speed alike, exactly as the runtime plays it (`SCExploration.cpp:185`; finding r29-k6: round 28 refused a non-positive speed the runtime plays at 1). Open from the `Open` (or open-tag) clip and close from the `Close` (or close-tag) clip; **a single-procedural door's reversible transition clip gives both**, played forward to open and backward to close (finding r15-6), as does any clip that carries both tags (as the writer bakes it); 0 without a clip. **An end without a playable outcome is inert** (finding r34-k4): when a door call finds no option on a qualifying rig, the runtime's `PlayDoor` returns before recording the target (`SCExploration.cpp:259`), the door never moves, and a lift waiting on it finds it stuck open and gives up its queue (`SCLift.cpp:446`). The `playable` bits record which ends a door can reach. A lift-bound door (gate, landing door or gateway) without both bits is refused by name (a Phase 1 contract, so no lift ever waits on an inert door); a free door keeps an unplayable end unreachable: an order for it is `DENIED`, a link to it is skipped like a refused target (§6.2), and a sensor may not bind a door without both bits (admission). `origin`: the door placement's translation, or for a door without a placement of its own the integer centre of its closed triangles' AABB (Declared), the point `SweepLiftLeg` tests against a leg's path (`SCVehicleLifts.cpp:452`, Read). **A `door` carried by a lift carriage must be one of that lift's gates** (finding r22-5, a Phase 1 contract): the stored `origin` is fixed at the rest stop, while the runtime reads the rig's current location, so a free door, landing door or gateway whose object is a carriage object is refused by name (the aperture, its object and the lift) — by the writer, and again at merge and admission from the wire's carriage objects and gates. The C2's one lift carries only its own gate; the Golem has no lift. **Timing over several rigs** (finding r22-6): when the aperture's clip binds more than one **qualifying** rig — one for which `CollectDoors` creates an interaction for this fragment (it passes the predicate above and has a driven joint, `SCExploration.cpp:159`) — each qualifying rig gives its own `open_ticks` and `close_ticks` from its own speed (its record's `DoorAnimationSpeed`, else 1); **they must all agree** after F8-1's rounding — **and so must the alternative complete outcomes on one rig** (findings r32-3, r33-4). One `PlayFragmentAt` call (`SCVehicle.cpp:408`) plays more than one clip: it gathers the playable **options** for the fragment and tag — positive weight, binding the rig, after the owner preference and alias filtering — each option a set of clips, each clip with its own fragment speed (`:464`), and a list of scopes; it draws an option by weight (`:490`), starts **every clip of that option** in catalog-index order, removes the options whose scopes conflict with it (`:549`; an empty scope list conflicts with every option, itself included) and draws again from the rest until none is left. The clips that play together are therefore a **complete outcome**: a set of options, no two conflicting, such that every other option conflicts with one of them (a maximal non-conflicting set; the draw reaches each such set in some order). For each of the rig's door calls (open; close, or the open call played backward for a reversed close) prep gives each complete outcome **a combined endpoint** and **a completion tick**, **without enumerating outcomes** (finding r34-a4: 32 disjoint scopes with two alternatives each are 64 options but 2³² outcomes). The options split into **scope components**, the connected components of the conflict relation; an outcome is one maximal non-conflicting set per component, chosen independently. Options of different components always play together, so two of them driving a common channel of the aperture's bones are refused by name (below), and each component then poses its own channels. So the outcomes agree on the endpoint exactly when, in every component, its maximal sets agree on that component's channels, and on the completion tick exactly when the largest of the components' longest completions equals the largest of their shortest, and on the playback tick likewise. Prep enumerates maximal sets **within one component only**, and refuses by name a component of more than **16 options** (Declared, a measured prep-work limit: at most 3^⌈16/3⌉ = 729 maximal sets; the archive test prints the largest component of each prepared vehicle, and one beyond 16 is reported before PR 1 merges). The combined endpoint has every clip of the outcome at the frame where its own signed playback ends (above), layered as the runtime layers them (`EvaluateClips`, by start order; an option's clips by catalog index). An outcome in which two options drive a common channel (bone and rotation or position) of the aperture's bones is refused by name, because its pose would depend on the order of the draw. The completion tick is the largest F8-1 duration among the outcome's **relevant** clips: those with a track on a bone that poses one of the aperture's objects (the bone the object is attached to, or an ancestor of it). This is Declared: a clip that moves nothing of the aperture does not hold its collision. **The playback tick** (finding r34-k8) is the largest F8-1 duration among **all** the outcome's clips: the runtime's lift waits while any playback the door call started on the rig is active (`IsRigPlaying`, `SCVehicleLifts.cpp:379`; `DoorsSettled`, `SCLift.cpp:266`), and so does its shaft check, so the playback tick, not the completion tick, decides when a door has **settled** (§6.2, §6.3). **The agreement check runs across complete outcomes only.** They must agree on the combined endpoint (the same endpoint triangles), the completion tick and the playback tick. Otherwise prep refuses the aperture, naming the rig and each outcome's options with its completion tick. A single outcome, or agreeing ones, give the endpoint and the duration. So two leaves of one doorway in disjoint scopes, at 30 and 60 ticks, are one outcome (both leaves open, 60 ticks), while two options competing for one scope at 30 and 60 ticks are two outcomes and are refused. Across rigs, a disagreement is refused by the writer by name, listing each rig with its ticks, in rig-id order so the message does not depend on enumeration order; agreeing rigs give that one value, so the wire keeps one duration per aperture. **One origin over several rigs** (finding r23-4): the runtime's shaft test visits each distinct qualifying rig and tests that rig's own location (`SweepLiftLeg`, `SCVehicleLifts.cpp:475`), so on a **vehicle with a lift** a `door` aperture whose qualifying rigs have **different** origins (integer mm, pack basis) is refused by name by the writer — the aperture and each rig with its origin, in rig-id order — since one stored `origin` cannot reproduce a departure decision when a leg's path box separates them; equal origins give that one value. On a vehicle without a lift the origin is never tested, and the least rig id's is stored |
+| lifts (vehicle) | per entity whose class has `SCItemElevatorParams`: entity id; `MaxSpeed`, `EasingDistance`, `OpenWaitTime` (ticks, rounded up); **`QueueWaitTime`** (ticks, rounded up; the batching wait, used since round 34, finding r34-k7) **and `IdlingPeriod`** (ticks, rounded up; carried, validated, unused: the runtime's power-down is an event, finding r34-k11); the carriage's objects (whose source placement is the carriage or one of its riders, by `parent_entity_id`) and their integer AABB at the rest stop **over both aperture endpoints** of every object (an open gate that swings outward included; finding r12-7); the carriage's gate apertures; the stops in chain order (positions, pack basis) with each stop's landing-door apertures; the gateway apertures, each with the stops at which `Arrived at <n>` closes it; the rest stop; **the call sources** (finding r34-k3): per press that requests a stop of this lift — a panel row, a call button — its entity id, the stop it requests and its **door verbs**, the gateway apertures the same interaction reaches with their verbs (open, close, toggle) in delivery order, as the runtime delivers one press to the lift and to doors (`SendInteractionIn`, `SCVehicleLifts.cpp:282`) and later redelivers its opening verbs (`RedeliverDoorLinks`, `:425`); a source whose door verbs reach an aperture that is not one of this lift's gateways is refused by name (a Phase 1 contract), and a press's other lift inputs (`DoorOpen`, `DoorClose`, `CancelStop`, `OpenInnerDoor`) are not carried (§6.3) | WP-P5 §4's `interiors[].lifts[]` and `interaction_links[]`. C2 `CRUS_Hercules_Lift_Platform` (`ea08b529-…`): 3.5 m/s, 5.1 m, 4 s; three stops at container z −14.65, −7.875 (rest), −0.5; gate, two landing doors, the belly hatch as gateway, closed on arrival at 1 and 2; among the call sources the floor panel's Exit Ship row and the ground call button, each requesting the ground stop and opening the belly hatch (`c2-lift.ps1:83`, `:104`; the archive test prints every source with its verbs) |
 | door sensors (vehicle) | per proximity sensor bound to an aperture: its box as the **enclosing ship-frame AABB** `lo`, `hi` in mm (finding r11-9, Declared: the trigger is a box `offset ± extent` in its anchor's local frame, which the runtime tests in that frame, `SCExploration.cpp:446`; F8 stores the AABB of **all eight** of its corners carried through the anchor's transform into the pack basis, `lo` rounded down and `hi` up, so it always encloses the trigger — exact for an axis-aligned trigger, larger for a rotated one; the archive test prints each sensor's rotation and how much larger its AABB is), the apertures it opens, its exit delay (ticks, rounded up) | the sensor entity's volume and `exitDelay` as DOORS-1 exports them (C2 `Door_Ship_Sensor_Proximity_1x1x1`: 1 m box, 0.5 s) (Read). A sensor bound to a lift-bound aperture is carried, reported by the archive test and ignored by the rules (§6.2). **A sensor that rides a lift carriage is refused** (finding r22-5, a Phase 1 contract): the stored box is fixed in the ship frame, while the runtime reads the anchor's current transform, so a sensor owned by a carriage (its entity the carriage or one of its riders, by the carriage objects' own `parent_entity_id` rule) that opens any free aperture is refused by the writer by name — the sensor's entity id, the lift and the apertures. None exists in the prepared scenarios: the C2's eight sensors (bridge, escape pods, top deck, systems, four in the modular bay) all sit in their containers, none among the lift's riders (its inner gate and inner buttons); the Golem has none |
 | door links (vehicle; finding r33-5) | per link, in source order: `source` (an aperture), `on` (the source verb that sends it: 1 open, 2 close), `target` (an aperture), `verb` (what the target is told: 1 open, 2 close, 3 toggle). This is how the C2's front hatch opens and closes the front doors and the front ramp | the source door rig's `item_port_links[] {source_slot, target_port, target_slot}` in the decomposed package (`SInteractionLinkParams.vehicleItemPortInteractionLinks`, WP-I1 §2), the data the runtime follows after the source door's own move (`ASCVehicle::PlayDoor`, `SCExploration.cpp:284`, Read). A link is kept when its `source_slot` is Open or Close and its `target_slot` is Open, Close or Toggle; a toggle source is skipped, as the runtime skips it. Its `target_port` resolves to the item mounted on that vehicle port, and that item's rig to the `door` aperture it qualifies for; a rig qualifying for more than one is refused by name. A link whose port or rig resolves to no `door` aperture (none, or a `gear` or `other` one) is dropped by the writer and listed by the archive test (where the runtime finds no door it moves nothing; the landing gear is presented by its own state, §6.2, never by a link); a stored link whose source or target is not a `door` is refused (below). The source aperture's links are those of each of its qualifying rigs, in rig-id order, each rig's in data order. **Phase 1 contracts**, each refused by name by `Section::validate` (so by the writer, at merge and at admission): a source or target that is not a `door` or that is lift-bound (a lift-bound aperture takes its target only from its lift, §6.2); a source bound to a sensor (F8 runs links on orders only, §6.2, while the runtime also runs them when a sensor opens the door; the C2's front hatch has no sensor, and the archive test reports any such source in the prepared scenarios before PR 1 merges); a cycle; a chain of more than 8 links (the runtime stops following at depth 9, `SCExploration.cpp:243`). The C2's front hatch (`Door_Ship_Exterior_CRUS_Starlifter_Door_Bottom`) sends its Open and its Close to the front doors (`hardpoint_front_door_right`, `_left`) and the front ramp (`hardpoint_front_ramp`); the archive test prints each resolved link. The Golem's links, if any, are printed likewise |
 | ladders (vehicle; Part B uses them) | per ladder placement (finding r3-11): entity id; transform (origin at the bottom, axis up, facing); `height`; `autoMountable`; per end: `radiusWhenWalking`, `radiusWhenRunning`, `radiusOffset`, `approachAngle`, `facingAngle`, `remountDelay` (ticks, rounded up); `playerHorizontalOffset`, `mountClimbDistanceFromBottom`, `stopClimbDistanceFromBottom`, `stopClimbDistanceFromTop{Back,Left,Right}`, the top exits (back, left, right); `movementSpeedUpwards`, `movementSpeedDownwards`, `movementSprintUpSpeedScale`, `movementSprintDownSpeedScale`, `movementAcceleration`, `movementInertiaDecayRate` (rungs per second, per second², ratios); `userIgnoreStaticCollisions`; `animationTravelDistance` (rungs); the **climb loop's root rise over its whole length** (µm; the loop plays at speed 0 and is sampled by height, so it has no duration); per directed clip — `mount_bottom`, `mount_top`, `dismount_bottom`, and the six top dismounts `dismount_{back,left,right}_{left,right}` (exit direction × foot): its root displacement **and rotation** relative to the character root at its start (µm and quaternion, ladder basis) and its duration (`⌈clip length ÷ action speed × 60⌉` ticks, action speed > 0) | the placement's `ladder.definition` and `ladder.motion` as `SCLadderRecords.cpp` reads them (Read); the clips as `SCLadderRuntime.cpp` selects them (Read). C2 (WP-P6 §3): 7.25 m, right exit only, `approachAngleAtTop` 0; the right dismounts rise 2.10 and 2.13 m and move 1.06 and 1.65 m sideways |
@@ -451,7 +451,7 @@ integer keeps its record path (as F3's `Interpreted` values do).
     (no bends, Declared), `OpenWaitTime`, `QueueWaitTime`, `IdlingPeriod` ≤ 600 ticks, every leg's plan `N ≤ 2²⁰`
     ticks (§6.3), carriage objects valid and disjoint between lifts, an aperture bound to at most one lift; **within one
     lift the gate apertures, the landing doors of all its stops and its gateways are pairwise disjoint sets** (finding
-    r7-12; the refusal names the lift, the stop and the aperture); a lift-bound aperture has the `door` role (§3.2);
+    r7-12; the refusal names the lift, the stop and the aperture); a lift-bound aperture has the `door` role (§3.2) and both `playable` bits, and a sensor binds only doors with both (finding r34-k4); per lift at most 64 call sources, each requesting one of its stops with at most 8 door verbs, all on its gateways (finding r34-k3);
     ≤ 256 sensors; ≤ 1,024 door links, acyclic and at most 8 deep, between free `door` apertures, none from a
     sensor-bound source (§3.2, finding r33-5; an order then sets at most the vehicle's 1,024 apertures, §6.2);
   - ladders (Part B uses them; ≤ 16 per vehicle): height in `[0.5, 20]` m (C2 7.25 m); `animationTravelDistance` in
@@ -541,8 +541,10 @@ integer keeps its record path (as F3's `Interpreted` values do).
   and is listed; **the Golem's entry door asserted `door`**, with its clip timings and origin printed; **every door
   link** of the C2 and the Golem (finding r33-5), with its source and target apertures and verbs as resolved, every
   dropped link with the reason, and every target that one order reaches by two paths (§6.2's once-per-order rule);
-  **every rig's complete door outcomes** (finding r33-4), with each outcome's options, combined endpoint digest and
-  completion tick.
+  **every rig's door scope components** (findings r33-4, r34-a4), with each component's options, its maximal sets'
+  endpoint digest and their completion and playback ticks, and the largest component per vehicle; **every lift's
+  call sources** (finding r34-k3) with their stops and door verbs, and every door's `playable` bits and
+  `initial_locked` (findings r34-k4, -k9).
 - The prepared start is PR 2's (§8), since it grounds the pose with PR 2's probe (finding r4-16).
 
 ### 3.6 Wire layout, schema 1 (findings r8-14, r9-10)
@@ -593,8 +595,8 @@ byte.
 |---|---|
 | `owner` | `u8`: 1 vehicle, 2 environment |
 | grid | option; inside: `gravity [i64; 3]` µm/s² (the extractor's type; admitted ≤ 2³⁰ per component), `inherit bool`, `extent u8` (0 whole frame, 1 box; environments only, vehicles 0), and for a box `min_um [i64; 3]`, `max_um [i64; 3]` µm — the extractor's bounds, unconverted (finding r10-5); `min_um ≤ max_um` per axis and both within the section's extent, else refused |
-| apertures (a sequence of exactly the contact section's count) | per aperture: `role u8` (1 door, 2 gear, 3 other, §3.2), `open_ticks u32`, `close_ticks u32`, `origin [i32; 3]` mm (doors; zeros otherwise) |
-| lifts | per lift: entity id (string); `MaxSpeed u32` µm/s; `EasingDistance u32` µm; `OpenWaitTime`, `QueueWaitTime`, `IdlingPeriod` `u32` ticks; carriage objects (sequence of `u32`); carriage AABB at the rest stop, over both endpoints, `lo`, `hi` `[i32; 3]` mm; gates (sequence of `u32` apertures); stops (sequence: `position [i32; 3]` mm, landing doors as a sequence of `u32`); gateways (sequence: `aperture u32`, `legs u64` — bit `i·8+j` for the leg from stop `i` to stop `j`, at most 8 stops — `arrived u8` — bit `n` set when `Arrived at n` closes it); `rest u32` |
+| apertures (a sequence of exactly the contact section's count) | per aperture: `role u8` (1 door, 2 gear, 3 other, §3.2), `open_ticks u32`, `close_ticks u32`, `open_play_ticks u32`, `close_play_ticks u32` (each at least its completion tick), `playable u8` (bit 0 open, bit 1 close; other bits zero), `initial_locked bool`, `origin [i32; 3]` mm (doors; zeros, and every other door field zero, otherwise; finding r34-k4, -k8, -k9) |
+| lifts | per lift: entity id (string); `MaxSpeed u32` µm/s; `EasingDistance u32` µm; `OpenWaitTime`, `QueueWaitTime`, `IdlingPeriod` `u32` ticks; carriage objects (sequence of `u32`); carriage AABB at the rest stop, over both endpoints, `lo`, `hi` `[i32; 3]` mm; gates (sequence of `u32` apertures); stops (sequence: `position [i32; 3]` mm, landing doors as a sequence of `u32`); gateways (sequence: `aperture u32`, `arrived u8` — bit `n` set when `Arrived at n` closes it; round 34 drops the `legs` mask, finding r34-k3); `rest u32`; call sources (sequence: entity id (string), `stop u32`, door verbs as a sequence of `aperture u32`, `verb u8` (1 open, 2 close, 3 toggle); at most 64 sources per lift and 8 verbs per source) |
 | sensors | per sensor: `lo [i32; 3]` mm, `hi [i32; 3]` mm (the enclosing ship-frame AABB, `lo ≤ hi` per axis; finding r11-9), apertures (sequence of `u32`), `exit_delay u32` ticks |
 | door links (finding r33-5) | per link, by ascending `source`, each source's links in §3.2's order (rig id, then data order): `source u32`, `on u8` (1 open, 2 close), `target u32`, `verb u8` (1 open, 2 close, 3 toggle); vehicles only (an environment's sequence is empty) |
 | ladders | per ladder, in this order: entity id (string); transform `origin [i32; 3]` mm and `rotation [i32; 4]` (F4 row 8's quaternion at 2³⁰); `height u32` µm; `autoMountable bool`; per end (bottom, then top): `radiusWhenWalking`, `radiusWhenRunning`, `radiusOffset` `u32` µm, `approachAngle`, `facingAngle` `u32` µdeg (0 disables a test, as the runtime's ≤ 0; a negative record value is written as 0), `remountDelay u32` ticks; `playerHorizontalOffset`, `mountClimbDistanceFromBottom`, `stopClimbDistanceFromBottom`, `stopClimbDistanceFromTopBack`, `…Left`, `…Right` `u32` µm; the top exits `back`, `left`, `right` `bool` each; `movementSpeedUpwards`, `movementSpeedDownwards` `u32` ppm of rungs/s; `movementSprintUpSpeedScale`, `movementSprintDownSpeedScale` `u32` ppm; `movementAcceleration`, `movementInertiaDecayRate` `u32` ppm of rungs/s²; `userIgnoreStaticCollisions bool`; `animationTravelDistance u32` ppm of a rung; the climb loop's whole-length root rise `u32` µm; the nine clips (`mount_bottom`, `mount_top`, `dismount_bottom`, then `dismount_{back,left,right}_{left,right}` in that order), each `displacement [i32; 3]` µm, `rotation [i32; 4]`, `duration u32` ticks |
@@ -1409,8 +1411,10 @@ is a frozen one.
    geometry; findings r16-1, r17-2–r17-4, r26-9). **Not on the takeoff tick** (finding r15-8): once `jumped` is set the
    walker has left its support, so that tick's move gets the airborne three-dimensional response (full normals, no
    support plane); a standing jump into a 45° overhang slides along it. Iterate.
-   After four iterations the remainder is dropped. Every constraint contains `0` (frozen, non-negative right-hand
-   sides), so Phase A always has a bounded response, never pinches, and its projections never lengthen the remainder.
+   After four iterations the remainder is dropped. Every contact constraint contains `0` (frozen, non-negative
+   right-hand sides), so Phase A always has a bounded response (`x′ = 0` at worst) and never pinches, and `F`'s clause
+   (iv) keeps every accepted response within the remainder plus 66 s-units (finding r34-a1: the support-plane equality
+   alone does not contain `0`, so its projections could lengthen it).
    **A step-up's legs are not slide segments** (finding r27-5): the path bound below (`|d₀| + 280` s-units) covers
    Phase A's ordinary sweeps and slides only; a committed step-up adds its own legs, each bounded by itself — the rise at
    most `g_s`, the advance at most the remainder's support-relative horizontal part (so at most `|d₀|`), and each
@@ -1475,9 +1479,15 @@ displacement and once for the velocity, each in the walker's frame:
     **the binary64 unit normal the motor computed for that contact** (the touching rule's closest-point direction, the
     feature's normal for a swept hit; never a ppm copy — round 10's ppm projection left review r11's `(1, 2, 0)` wall
     0.0005 mm inward and lost a metre).
-  - **No push budget** (retired in round 26 with the pushes). Every constraint contains `0`, so the closest point never
-    lengthens the remainder; only a lattice rounding (under `√3` s-units) or the fallback's outward step (at most 64
-    s-units) can, and over the tick the walker's own moves total at most **`|d₀| + 4 · 66 + 4 · 2√3` s-units** — four
+  - **No push budget** (retired in round 26 with the pushes). Every contact constraint contains `0`, but under the
+    grounded law the support-plane equality `h(y) = h(d)` does not when `h(d) ≠ 0`, so the closest point of a
+    working set's faces can lie far from `d` (finding r34-a1: on the walkable plane `z = x/2` F8-20 rounds a one-unit move
+    to `d = (1, 0, 1)` s-units, the equality is `2z − x = 1`, and a touching ceiling `1001x − 2000z ≥ 0` that refuses
+    `d` meets it at `(1000, 0, 500.5)`, whose rounding `(1000, 0, 500)` passes the contacts and the equality: 1,118
+    s-units for a 1.41-unit demand). **So the bound is checked, not assumed**: clause (iv) of `F` below refuses any
+    response longer than the demand plus the rounding and fallback allowance, and the claimed bound holds by
+    construction: only a lattice rounding (under `√3` s-units) or the fallback's outward step (at most 64
+    s-units) can lengthen a response, and over the tick the walker's own moves total at most **`|d₀| + 4 · 66 + 4 · 2√3` s-units** — four
     responses and four splits — **under `|d₀| + 280` s-units** (below 0.08 µm over the move), which §9.2's bounds absorb.
   - **Per-axis velocity limits** (finding r15-4): `|v_k| ≤ 6 · 10⁹` v-units (±100 m/s) for each axis of the stored
     velocity, as faces of the problem, not a clamp afterwards — under the grounded law shifted by the achieved transport
@@ -1508,8 +1518,12 @@ displacement and once for the velocity, each in the walker's frame:
     `min(0, h(d)) ≤ h(x′) ≤ max(0, h(d)) + 2` admitted `h(x′) = 0` for `h(d) = 100`, a response that was not tangent;
     the nearest per-axis rounding of an in-plane point is within `|n̂_S|₁ ≤ √3` s-units of the plane, and on a level
     support every in-plane lattice point is exact); for the velocity likewise, in v-units. **`x′ = 0` is not admitted
-    through clause (iii)**: it is the loop's explicit blocked response (step 5), which passes (i) and (ii) because every
-    constraint is frozen. The fallback's direction `u` is, under the grounded law, projected into the support plane
+    through clause (iii)**: it is the loop's explicit blocked response (step 5), which passes (i), (ii) and (iv) because every
+    constraint is frozen; (iv) **non-lengthening** (finding r34-a1): `x′ · x′ ≤ (⌈|x|⌉ + 66)²`, exact in `i128`,
+    `⌈|x|⌉` the integer square root of `x · x` rounded up and `x` the demanded remainder (for the velocity, the demanded
+    velocity, in v-units) — 66 the rounding's `√3` and the fallback's 64 rounded up. A candidate refused by (iv)
+    alone has no violated constraint to add to `W`, so step 2 does not apply: the loop goes on to step 3, and a
+    fallback whose `F` refusals are (iv)'s alone has no direction and is skipped (step 5). The fallback's direction `u` is, under the grounded law, projected into the support plane
     before its steps, so the fallback never leaves the plane by more than the rounding. A rotated member's carry rounds per
     component, so a walker-frame dot product can approve what the member-frame sweep blocks: review r19's ship parked
     at yaw 60°, a zero-allowance wall of ship-local normal `∝ (1, 2, 0)`, and `(3, 2, 3,600,000,000)` s-units — before
@@ -2089,24 +2103,35 @@ B's (§16 B5).
 - **Row**, per ship incarnation and aperture, in this order: `locked u8`, `target u8` (the commanded endpoint: a free
   aperture's last `UC_DOOR_ORDER`; a lift-bound aperture's lift command), `demand u8` (a sensor window is open),
   `sensor_last u64`, `sensor_delay u32` (the window: demand open while `k − sensor_last ≤ sensor_delay`), `effective u8`,
-  `since u64`, `settled u8`, `deferred u8`. The **initial row**: `target` = `effective` = the pack's `initial_open`
-  (absent: closed), unlocked, `demand = 0`, `sensor_last = 0`, `sensor_delay = 0`, `since = 0`, `settled = 1` (finding
-  r4-10: the authored endpoint is in force from tick 0), not deferred.
+  `since u64`, `credit u32` (the ticks of the current stroke already behind the door when it began at `since`; finding
+  r34-k1, below), `settled u8`, `deferred u8`. The **initial row**: `target` = `effective` = the pack's `initial_open`
+  (absent: closed), `locked` = the pack's `initial_locked` for a free door (finding r34-k9; 0 for a lift-bound or
+  non-door aperture), `demand = 0`, `sensor_last = 0`, `sensor_delay = 0`, `since = 0`, `credit = 0`, `settled = 1`
+  (finding r4-10: the authored endpoint is in force from tick 0), not deferred.
 - **Lift-bound apertures** — a lift's gates, landing doors and gateways (§3.2) — take their target only from their lift
   (finding r5-6): `UC_DOOR_ORDER` on one is `DENIED`, sensors bound to one are ignored, and `locked` stays 0. An
-  initially open lift gate starts with its lift target open, and the lift closes it by setting the target.
+  initially open lift gate starts with its lift target open, and the lift closes it by setting the target. A gateway's
+  target is set by its lift's call sources at a press, by the lift's one retry, and by `Arrived at` (§6.3).
 - **Apertures that are not doors** (finding r8-9; role `gear` or `other`, §3.2) keep their initial row for the whole
   session (Declared: the landing gear is presented by its own state, F4/F7's, not by F8): `UC_DOOR_ORDER` on one is
   `DENIED`, no sensor or lift may bind one (admission), and the shaft check ignores them.
 - **`UC_DOOR_ORDER`** (24, §7.3), at stage 1: `target` and `locked` set by the action (open, close, lock, unlock,
-  close-and-lock, open-and-unlock).
+  close-and-lock, open-and-unlock). An order whose verb names an end the door cannot play (its `playable` bit clear,
+  §3.2) is `DENIED` and changes nothing, as the runtime's `PlayDoor` moves nothing then (finding r34-k4).
 - **Linked doors** (finding r33-5; the runtime's item-port links, `SCExploration.cpp:284`; §3.2's `door links`). An
   applied order with a verb — open or open-and-unlock (open), close or close-and-lock (close) — first sets and
   re-evaluates its own aperture. The links whose `source` is that aperture and whose `on` is the order's verb then run
   **depth-first, in link order**, still at stage 1 and against the walkers as stage 1 left them. A link's wanted
   endpoint is its `verb`; a toggle wants the opposite of the target's current `target`. A target whose `target` already
   is the wanted endpoint is left alone and its own links are not followed (the runtime's `IsDoorOpen` check,
-  `SCExploration.cpp:296`). Otherwise the target's `target` is set as an order of that verb would set it (`locked`
+  `SCExploration.cpp:296`). **Each target is authorised on its own** (finding r34-a2): the runtime's recursive
+  `PlayDoor` re-applies the actor's access check to every linked door (`SCExploration.cpp:242`, Ship Link's rule,
+  `SCShipLinkSubsystem.cpp:13`), so a link whose wanted endpoint is open and whose target is `locked` is **refused**
+  unless the order's `access` word (§7.3) grants it, and a link to an end the target cannot play is skipped alike. A
+  refused target keeps its row, and its own links are not followed: that branch stops, its siblings run. In PR 2
+  `access` is reserved and must be 0, so every locked target refuses a linked open; Part B (B5) defines its bit 0, the
+  Ship Link owner's override for a locked exterior door used from inside, which the game sets from Ship Link's
+  policy and the rules apply per target with the door group PR 4's pack carries. Otherwise the target's `target` is set as an order of that verb would set it (`locked`
   unchanged) and re-evaluated at once under this section's rules, so a close is deferred while a walker is in that
   doorway. Then the target's own links for that verb follow, one level deeper. **Each aperture is set at most once per
   order**: the ordered aperture counts as set, and a link that reaches an aperture this order has already set does
@@ -2120,23 +2145,37 @@ B's (§16 B5).
   leaves.
 - **Effective target**: for a lift-bound aperture, `target`; for a free one, open when `target` is open, or when
   `demand` is set and the aperture is not `locked`; else closed. It is a function of the row, **re-evaluated at the
-  moment any of its inputs changes**: at stage 1 (an order), at stage 4 (the lift sets a target, inside its settling,
+  moment any of its inputs changes**: at stage 1 (an order, its links, or a lift call's source), at stage 4 (the lift sets a target, inside its settling,
   before its departure check reads the aperture, §6.3) and at stage 6 (a sensor window opens or ends).
 - **A change of the effective target** at tick `k`:
-  - **to closed**: `since ← k`, `settled ← 0`; **only if the collision in force just before the change was open**
+  - **The stroke continues from where the door is** (finding r34-k1). The runtime starts a reversed door from its current
+    playhead or the nearest frame to its current pose (`SCVehicle.cpp:530`), never from the far end. So every change
+    of the effective target sets `credit` from the stroke it interrupts: with `P_old` and `P_new` the playback ticks
+    (§3.2) of the old and the new end, and `done = min(P_old, k − since + credit)` the old stroke's progress (`P_old` when
+    `settled`), **`credit ← ⌊P_new · (P_old − done) ÷ P_old⌋`** (0 when `P_old = 0`), exact in `u64`. A finished stroke
+    gives 0, a full new stroke; a stroke that has not begun gives `P_new`, the door already at the new end. For a
+    single-procedural door, whose reversed close plays the same clip at the same speed, this is the runtime's playhead
+    exactly (`P_new = P_old`, `credit = P_old − done`); for a two-clip door it is the proportional reading (Declared:
+    the runtime's nearest frame by pose is not a function of ticks).
+  - **to closed**: `since ← k`, `settled ← 0`, `credit` as above; **only if the collision in force just before the change was open**
     (finding r8-10) is occupancy checked (finding r4-10): if any walker's capsule meets the aperture's closed triangles
     at that moment (stage 1: walkers as the commands before it in log order left them, a `Place` or create included;
     stage 4: as stage 1 left them; stage 6: at this tick's end), `deferred ← 1` and the collision stays open. A close
     that reverses an **unfinished opening** — whose collision was still closed — takes effect at once with no deferral,
     so a walker touching the closed endpoint never switches the door to open collision. The deferral is re-checked at every
-    stage 6; when clear, `deferred ← 0`, `since ← k` (the closing clip starts timing only now), and the closed
+    stage 6; when clear, `deferred ← 0`, `since ← k` (the closing clip starts timing only now; `credit` as set at the
+    close), and the closed
     collision applies from tick `k + 1`. No walker ever
     steps against a closed endpoint decided while it stood in the doorway;
-  - **to open**: if `deferred` (a close whose collision never closed), `deferred ← 0` and `settled ← 1` with `since`
-    unchanged — the collision never left open, so no opening clip blocks; otherwise `since ← k`, `settled ← 0`.
+  - **to open**: if `deferred` (a close whose collision never closed), `deferred ← 0`, `settled ← 1` and `credit ← 0`
+    with `since` unchanged — the collision never left open, so no opening clip blocks; otherwise `since ← k`,
+    `settled ← 0`, `credit` as above.
 - **Collision at tick `k`** (as read by the departure check at stage 4 and by walkers at stage 5): open triangles when
-  `deferred`, or when `effective` is open and (`settled` or `k − since ≥ open_ticks`); closed otherwise. At stage 6,
-  `settled ← 1` once `k − since ≥ max(open_ticks, close_ticks)` and the row is not deferred. So an opening door blocks until its clip ends, and a
+  `deferred`, or when `effective` is open and (`settled` or `k − since + credit ≥ open_ticks`); closed otherwise. The
+  row is **moving** while it is deferred or not settled; it **settles** — `settled ← 1`, `credit ← 0` — once it is not
+  deferred and `k − since + credit` reaches the playback ticks of its effective end (`open_play_ticks` or
+  `close_play_ticks`). The flags are written at stage 6; §6.3's lift and shaft checks at stage 4 read the same
+  condition (`settled`, or not deferred and the stroke at its playback ticks) without writing it (findings r34-k1, -k8; round 33 waited `max(open_ticks, close_ticks)` from `since` whatever the end). So an opening door blocks until its clip ends, and a
   closing door blocks at once unless deferred (Declared). Times compare elapsed ticks, never a sum (§6.4).
 - **Occupancy**: a walker's capsule meets the closed triangles when, after locality (§4.4), some closed triangle is
   within `r` of its axis segment (binary64 under §4.5's contract; within `E` of `r` either way).
@@ -2151,123 +2190,126 @@ B's (§16 B5).
 - **Capacity**: every aperture of every live ship has its row reserved at `Create` (§2.4).
 - Content-frame apertures (hangar doors) stay at their initial state (Declared). Ships' hull contact is unchanged.
 - **Restore** checks per row: the initial-row omission (§2.4); **no row at all for a `gear` or `other` aperture** (finding r9-12: their initial row holds for the whole session, so any sparse entry naming one is refused); `since ≤ K`; **the clip-age invariant only while a clip
-  is timing** (finding r6-3): `settled = 0` and `deferred = 0` ⇒ `K − since < max(open_ticks, close_ticks)` — a deferred
+  is timing** (finding r6-3): `settled = 0` and `deferred = 0` ⇒ `K − since + credit <` the effective end's playback
+  ticks, `credit` at most those ticks, and `settled = 1` ⇒ `credit = 0` (finding r34-k1) — a deferred
   row has no clip running and may be any age (a walker held in a gate for longer than both clips, or two zero-duration
   clips deferred on their first tick); `effective` equal to the row's function; `deferred = 1` ⇒ `effective` closed and
   `settled = 0`;
   `demand = 1` ⇒ `sensor_last ≤ K`, `K − sensor_last ≤ sensor_delay` and `sensor_delay` equal to the exit delay of a
   sensor bound to the aperture; `demand = 0` ⇒ `sensor_last = sensor_delay = 0`; a lift-bound aperture has `demand = 0`
-  and `locked = 0`.
+  and `locked = 0`; `target` never names an end the door cannot play unless it is the authored initial one.
 
 ### 6.3 Lifts: the rules run the lift
 
-The rules own the lift's queue, doors, ground contact, departure and motion, from data and intents, following WP-P5's
-reading of the game's logic (Read). There is no lift grant (one session; finding r4-1): a call is the session caller's
-command. WP-P5's working behaviour is kept: the cold first press at the hold opens the doors; the ground stop rests on
-the first surface below it.
+The rules own the lift's queue, doors, ground contact, departure and motion, from data and intents. **Since round 34
+the phase machine follows the runtime's `FSCLift` step for step** (`SCLift.cpp`, Read; findings r34-a3, r34-k1, -k2,
+-k3, -k6, -k7): its states, its queue (in insertion order, the destination kept until its arrival, the batching wait),
+its choice of target only once the doors have closed, its request sources and their one gateway retry. Rounds 4–33's
+own machine (a Gateway phase the lift ran itself, a sorted queue, a current-stop merge that restarted the dwell, fixed
+door timers, a departure that waited for ever on a closed shaft door) is retired. What F8 adds is Declared and named
+below: walkers in the leg's path hold the departure (no pushes, §4.5), and a door's settling is the canonical stroke of
+§6.2. There is no lift grant (one session; finding r4-1): a call is the session caller's command. WP-P5's working
+behaviour is kept: the cold first press at the hold opens the doors; the ground stop rests on the first surface below it.
 
-- **Row**, per ship incarnation and lift, in this order: `phase u32` (0 Idle, 1 Closing, 2 Gateway, 3 Moving,
-  4 Opening, 5 Dwell), `at u32`, `at_offset i64` (the carriage's offset from the rest stop along the axis, s-units),
-  `dest u32` (the **committed destination**, valid from Closing to the end of Moving; finding r4-11), `to_offset i64`,
-  `start u64` and `n u32` (the current timed phase began at `start` and lasts `n` ticks: Closing `max(close_ticks)`,
-  Gateway `max(open_ticks)`, Moving the plan's `N`, Opening `max(open_ticks)`, Dwell `OpenWaitTime`; finding r5-12),
-  `blocked u8`, `dir i8` (the last departed leg's direction by stop index, −1, 0 or +1; 0 until the first leg), `queue [u8; 5]` (stop + 1, or 0; **canonical order: the queued `stop + 1` values ascending, then zeros**, kept on every enqueue and removal, finding r16-5 — the service order is chosen from the set, nearest in direction, so the stored order changes nothing but the bytes), `disp i64` (the carriage's
-  signed displacement at the last completed tick, s-units; finding r7-6). The **initial row**: Idle at the rest stop,
-  its offset, `start = n = 0`, nothing queued, `dir = 0`, `disp = 0`, **`dest` = the rest stop and `to_offset` = 0**;
-  its apertures at their initial rows. **`dest` and `to_offset` always hold a canonical value** (finding r15-9), so equal
-  states have equal bytes and `UcLiftState.dest` is defined in every phase: from Closing to the end of Moving they are
-  the committed leg's (`dest` set when Closing begins, `to_offset` set to `dest`'s authored offset then, and replaced
-  by the ground contact only when a departure succeeds — a blocked check writes nothing); **in Idle, Opening and Dwell, where they have no
-  active meaning, `dest = at` and `to_offset = at_offset`**, assigned by every transition into those phases (the open
-  operation, an arrival — which sets `at ← dest`, `at_offset ← to_offset`, already equal — and Dwell's end).
-- **`UC_LIFT_CALL` action 1, close** (finding r32-1; the runtime's `FSCLift::CloseDoors`, `SCLift.cpp:313`, which the
-  C2 automation issues at the lower deck before its ground call, `c2-lift.ps1:103`): at stage 1, `stop` must be the
-  current stop `at` and the lift **stationary there** — Idle, Opening or Dwell — else `DENIED`; then the lift sets the
-  gate and `at`'s landing doors **closed** (§6.2's close, so a walker in a doorway defers it under the occupancy rule),
-  an Opening or Dwell ends at once into **Idle** (`start = n = 0`, `dest = at`, `to_offset = at_offset`, the canonical
-  Idle row), a queued call for `at` itself is removed, and every other queued stop is kept; `APPLIED`. Removing a queued
-  `at` matches the runtime, which cancels a queued call for its current stop on its next tick while stationary
-  (`SCLift.cpp:405`), so none is left when `CloseDoors` runs. In F8, an arrival consumes a queued call for its stop
-  (step 5) and a call for `at` in Opening or Dwell is merged, so a queued `at` exists here only when a call for `at`
-  in Idle came earlier in the same stage 1. **What follows depends on the queue, and has one outcome for each state** (finding r33-1).
-  Stage 4 of the same tick settles the lift as always (§6.3's phase machine):
-  - **Queue empty**: Idle with an empty queue is settled, so **nothing departs**. The carriage keeps its offset, with
-    displacement 0 on that tick and after, until a later call queues a stop and the ordinary cycle runs. This is the
-    C2 automation's case: its five-second stationary interval at the lower deck before the ground call.
-  - **Queue not empty**: step 1 chooses a queued stop (never `at`, which the close removed) and enters Closing, with
-    `(start, n) ← (k, max(close_ticks))` on the close's own tick. Its "the lift sets the gate and `at`'s landing doors
-    closed" finds their targets already closed, which changes nothing: neither their `since` nor a deferral. Step 4's
-    departure check then waits for **each door's own closing clip**, timed from when that door actually began closing
-    (the close's tick, or the tick a deferral cleared). So queued service resumes only once the doors have finished
-    closing, occupancy deferral included, as the runtime's Closing waits for its doors before choosing a target
-    (`SCLift.cpp:436`, `:455`). With zero-duration doors and nobody in a doorway, the leg departs on the close's own
-    tick, as it would after a call.
-  No state is added: the doors' targets and clips are their aperture rows, and the Closing row is the ordinary one.
-- **`UC_LIFT_CALL`** action 0, a call (25, §7.3), at stage 1, decided in this order (finding r17-8): (1) the stop must exist, else
-  `DENIED`; (2) **a call for the current stop `at` while the lift is in Opening or Dwell is merged**, before any queue
-  check, so it is `APPLIED` even with five other stops queued, and queues nothing: in **Opening** nothing changes — the
-  opening clips already in progress keep their `start` and `n`, and Dwell begins when Opening ends, as it would have;
-  in **Dwell** the dwell restarts, `start ← k` with `n` unchanged (the doors stay open a full `OpenWaitTime` after the
-  latest call); (3) otherwise the call is queued (`APPLIED`) when the queue already holds the stop or has room, else
-  `DENIED`. A call for `at` in Idle is queued and served at once by step 1's open.
+- **Row**, per ship incarnation and lift, in this order: `phase u32` (0 Idle, 1 Closing, 2 Waiting — the runtime's
+  `WaitingForGateway`: a destination chosen, the departure pending —, 3 Moving, 4 Opening, 5 Open — the doors open at
+  `at`, the runtime's `Open`, which round 33 called Dwell), `at u32`, `at_offset i64` (the carriage's offset from the
+  rest stop along the axis, s-units), `dest u32`, `to_offset i64`, `start u64` (the tick the phase began; in Open the
+  tick the doors finished opening, the runtime's `OpenedAt`), `n u32` (Moving: the plan's `N`; Open: `OpenWaitTime`;
+  0 in Idle, Closing, Waiting and Opening, which end on their doors and the leg, never on a timer; finding r34-k1),
+  `retried u8` (the leg's one gateway retry is spent: the runtime's `GatewayRetry == TargetStop`), `dir i8` (the
+  runtime's `Direction`: 0 until the first leg, then +1 or −1 **by position**, `BeginLeg`, `SCLift.cpp:352`), the
+  **queue** — `count u8` (at most 5), then that many entries **in insertion order**, each `stop u8`, `source u16` (the
+  call source + 1, or 0) and `since u64` (the tick it was queued) —, and `disp i64` (the carriage's signed
+  displacement at the last completed tick, s-units; finding r7-6). The **initial row**: Idle at the rest stop with its
+  offset, `dest` the rest stop, `to_offset = at_offset`, `start = n = 0`, `retried = 0`, `dir = 0`, the queue empty,
+  `disp = 0`; its apertures at their initial rows. **`dest` and `to_offset` always hold a canonical value** (finding
+  r15-9): in Waiting and Moving the committed leg's (`to_offset` `dest`'s authored offset in Waiting, the ground
+  contact or that offset in Moving); in every other phase `dest = at` and `to_offset = at_offset`.
+- **A call**, `UC_LIFT_CALL` action 0 (25, §7.3), at stage 1, decided in the runtime's order (`RequestStop`,
+  `SCLift.cpp:218`; findings r34-k6, -k7): (1) the stop must exist, and a nonzero `source` must be a call source of
+  this lift that requests this stop, else `DENIED`; (2) **capacity before anything else**: with five entries queued
+  and none for this stop, `DENIED` — the committed destination counts, since it stays queued until its arrival
+  (`:223`); (3) the source's door verbs (below); (4) the stop is enqueued unless an entry for it exists — the first
+  request for a stop keeps its source and its `since` (`Enqueue`, `:214`); `APPLIED`. **No call is merged and no dwell
+  restarts** (round 17's merge is retired, finding r34-k6): a call for `at` is queued like any other, then consumed by
+  the phase machine — at once in Idle (by opening) and in Open (by nothing more), at the end of Opening, or at an
+  arrival.
+- **Call sources** (finding r34-k3; the runtime's request provenance, `FSCLiftRequest`'s `Source` and `Interaction`).
+  A press sends one interaction that reaches both the lift and doors (`SendInteractionIn`, `SCVehicleLifts.cpp:282`):
+  the C2's Exit Ship row and its ground call button each request the ground stop **and open the belly hatch at the
+  press**. An applied call with a source applies the source's door verbs at stage 1, in data order, each as "the lift
+  sets `a`" (below; a toggle against `a`'s current `target`). A **bare call** (`source` 0: Ship Link, or a script's
+  `sc.Lift.Request`) opens nothing, so a leg through a closed gateway that only bare calls requested is cancelled at its
+  departure check (step 3), as the runtime cancels one (`SCLift.cpp:510`). A call refused for capacity applies no
+  verb (Declared: the runtime would still deliver the press's door links; it differs only with five stops queued).
+- **The close**, `UC_LIFT_CALL` action 1 (`FSCLift::CloseDoors`, `SCLift.cpp:313`, which the C2 automation issues at
+  the lower deck before its ground call, `c2-lift.ps1:103`; findings r32-1, r34-k2): `stop` must be `at` and the phase
+  Opening or Open, else `DENIED` (the runtime ignores it elsewhere). The lift sets the gate and `at`'s landing doors
+  closed (§6.2, so a walker in a doorway defers it), and the phase becomes Closing (`start ← k`, `n = 0`); **the queue
+  is unchanged**. What follows is the ordinary Closing (step 2): once the doors have settled closed, a target is chosen
+  among the queued stops other than `at`, and with none the lift is Idle — where a queued `at` then reopens the doors,
+  as the runtime does. Round 33's removal of a queued `at` and its Idle-at-once are retired. The C2 automation's case
+  (an empty queue) leaves the lift Idle at the lower deck, doors closed, for its five-second interval.
 - **Setting an aperture**: "the lift sets `a` open (closed)" writes `a`'s `target` and re-evaluates it at once (§6.2),
-  with the occupancy deferral against walkers as stage 1 left them; the departure check below reads the result.
-- **The phase machine**, run each tick at stage 4 (§4.1), in lift order. A timed phase **ends** when `k − start ≥ n`.
-  The machine **settles**: it repeats the steps below until the phase is timed and not ended, is Closing or Gateway with
-  `blocked` set (the only phases that can hold it), or is Idle with an empty queue, so zero-duration doors and a zero dwell pass within the tick, and no stored unblocked phase has
-  ended. **Bound** (finding r6-11): the queue never grows during stage 4 (calls arrive only at stage 1), and one
-  queued stop's cycle is at most six steps (Idle's choice, Closing ended, Gateway ended, the departure check with a
-  zero-travel arrival, Opening ended, Dwell ended), as is finishing the phase in progress at the tick's start; so a lift
-  settles in at most `6 · (q + 1) ≤ 36` steps, `q ≤ 5` the stops queued at stage 4's start. The loop is bounded by that
-  count, which is never reached early by a legal state (the tests reach it: five queued stops with zero-duration doors
-  and dwell and a zero-travel ground contact at each departure).
-  1. **Idle**, queue non-empty: choose the queued stop nearest to `at` in the last direction `dir` (stops ordered by index along the chain), else the nearest (ties:
-     lower index) (Read: WP-P5 §5 step 1); remove it. If it is `at`: **open** (below). Else `dest ← it`, Closing: the
-     lift sets the gate and `at`'s landing doors closed; `(start, n) ← (k, max(close_ticks))`.
-  2. **Closing** ended: if the leg to `dest` passes gateway apertures, the lift sets them open, Gateway with
-     `(start, n) ← (k, max(open_ticks))`; else the departure check.
-  3. **Gateway** ended: the departure check.
-  4. **Departure check** for `dest` (also re-run at each tick's stage 4 while `blocked`), on the apertures as §6.2 gives
-     them now, after the targets set this tick:
-     - **every gate and `at` landing door has finished closing** (finding r7-7): its effective target closed, not
-       deferred, and `k − since ≥ close_ticks` — its **own** clip, timed from when that door actually began closing,
-       which after a deferral is the tick the deferral cleared, not the lift's Closing timer (P5 waits for both clips,
-       WP-P5 §5 step 2). After a long deferral cleared at `K`, a door with a 60-tick clip releases the lift at
-       `K + 60`, not `K + 1`;
-     - every gateway of the leg has open collision (its opening clip finished, §6.2);
-     - **no other door obstructs the shaft** (findings r7-11, r8-9; `SweepLiftLeg`, `SCVehicleLifts.cpp:452` and its
-       filter at `:475`, Read): for every aperture of the ship with the **`door` role** (§3.2) that is **not a gate or a
-       landing door of any lift** (the runtime's `LiftDrivenRigs`) and is not carried by this lift — free doors and
-       **gateways of any lift**, this leg's included — whose `origin` (§3.2) lies in the leg's path box — the
-       union of the carriage's AABB at `at_offset` and at `dest`'s authored offset — and not inside the carriage's AABB
-       where it stands, the aperture must have **open collision** with its opening clip finished; closed or still
-       moving, the departure waits (P5 blocks a closed one and waits for a playing one; F8 re-checks either way). Exact
-       `i128` box tests on integer points. Every `origin` tested here is fixed in the ship frame: a door carried by any
-       carriage is that lift's gate, excluded above, since §3.2 refuses any other carried door (finding r22-5); and it is
-       every qualifying rig's, since §3.2 refuses a multi-rig door whose rigs' origins differ on a vehicle with a lift
-       (finding r23-4);
-     - no walker's capsule other than a rider grounded on the carriage meets the carriage's swept AABB over the leg
-       (exact `i128` AABBs, per axis).
-     Then the **ground contact**: for a downward leg the carriage's integer AABB is
-     swept along the axis from `at_offset` toward `dest`'s offset against the ship's parent frame's geometry (Deck and
-     Hull; not this ship's own; after locality; triangles the box already overlaps and hits not opposing the motion
-     ignored; P5's rule) with **`contact::box_cast_bounds`** (new beside `box_cast`, finding r8-13: the box given by its integer `lo` and `hi` in mm, its centre and half extents held as doubled integers, so an odd width such as 101 mm is the box itself, not a rounded 50 or 51 mm half extent; the same slab algorithm, under §4.5's tolerance contract: a box whose exact path touches a triangle hits, one that stays clear by `2δ_h` misses); the first hit sets `to_offset` to the contact less the 1 mm skin
-     (F8-17), else `dest`'s own offset. Clear and `to_offset ≠ at_offset`: Moving, `(start, n) ← (k, N)` for
-     `L = |to_offset − at_offset|`, `blocked ← 0`, **`dir ← sign(index(dest) − index(at))`** (finding r9-12: the direction is stored when a leg departs, by stop index, the same for a zero-travel arrival; a current-stop open leaves it). Clear and `to_offset = at_offset` (**zero travel**, a contact within
-     the skin): **`blocked ← 0`** (finding r10-10: every successful departure clears it, zero travel included),
-     `dir ← sign(index(dest) − index(at))`, then arrival at once (step 5). Not clear: the phase stays, `blocked ← 1`. A gate whose close was deferred
-     keeps open collision, so a walker standing in the gate holds departure until it leaves.
-  5. **Moving** ended, and zero travel: `at ← dest`, `at_offset ← to_offset`; the lift sets the gateways whose
-     `Arrived at` link names `dest` closed; **a queued call for the arrival stop is removed** (a call for `dest` made
-     during the leg is consumed by the arrival, as the runtime's `FSCLift::Arrive` cancels it, `SCLift.cpp:389`;
-     finding r33-1's follow-up); **open**. So the arrival serves that call once: the doors open and Dwell runs one
-     `OpenWaitTime`, with no second service after Dwell. Only a call for `at` made during Opening or Dwell restarts the
-     dwell (the merge in `UC_LIFT_CALL`, above).
-  6. **Opening** ended: Dwell, `(start, n) ← (k, OpenWaitTime)`.
-  7. **Dwell** ended: Idle, `start = n = 0`. (A call for `at` during Opening or Dwell is merged at stage 1, as
-     `UC_LIFT_CALL` above states: Opening unchanged, Dwell restarted.)
-  **Open** (one operation for a current-stop call and an arrival; finding r4-1): the lift sets the gate and `at`'s
-  landing doors open; Opening with `(start, n) ← (k, max(open_ticks))`. A new call never changes `dest` once committed.
+  with the occupancy deferral against walkers as stage 1 left them. Setting the target `a` already has changes nothing
+  (the runtime's `DoorsAt` skips a door already at that end, `SCLift.cpp:253`).
+- **Settled doors** (the runtime's `DoorsSettled`, `SCLift.cpp:266`): the gate and `at`'s landing doors have settled
+  open (closed) when each has that effective target, is not deferred and has settled (§6.2: its stroke has reached the
+  playback ticks of every clip the door call started; finding r34-k8). Admission refuses a lift-bound door that cannot
+  play both ends (§3.2, finding r34-k4), so the runtime's stuck-open branches (`:447`, `:473`) never arise.
+- **Choosing a target** (`ChooseTarget`, `SCLift.cpp:326`): among the queued stops other than `at`, in queue order,
+  the nearest **ahead** — `(o(s) − at_offset) · dir > 0`, `o(s)` the stop's authored offset — else the nearest; each
+  distance `|o(s) − at_offset|` in s-units from where the carriage actually stands (a ground contact's offset
+  included, finding r34-k7); comparisons strict, so a tie goes to the stop queued first. The chosen stop **stays
+  queued** until its arrival or its cancellation.
+- **The phase machine**, run each tick at stage 4 (§4.1), in lift order. It **settles**: it repeats the steps below
+  until a step changes nothing, so zero-duration doors, a zero `OpenWaitTime` and zero travel pass within the tick.
+  **Bound**: each step either changes nothing (the end) or advances one queued stop through its cycle — chosen,
+  departed or cancelled, arrived, opened, closing decided, closed — or consumes a queued `at`; with at most five stops
+  queued (calls arrive only at stage 1) a lift settles in at most **`7 · 6 = 42` steps**, the loop bounded by that
+  count, which no legal state reaches early (tested with five queued stops, zero-duration doors, zero waits and zero
+  travel).
+  1. **Idle or Open** (`SCLift.cpp:400–431`): (a) a queued `at` is removed; in Idle the lift then **opens** (below), in
+     Open nothing more (the dwell is not restarted; findings r34-a3, r34-k6). **`at` has first priority** (finding
+     r34-a3): it is consumed before any target is chosen. (b) Queue empty: nothing. (c) **Open** with a stop queued:
+     when `k − start ≥ OpenWaitTime` and `k − queue[0].since ≥ QueueWaitTime` (the dwell, and the batching wait from the
+     oldest request; finding r34-k7), the lift sets the gate and `at`'s landing doors closed, Closing (`start ← k`).
+     (d) **Idle** with a stop queued: choose a target; Waiting with `dest` that stop, `to_offset` its authored offset,
+     `start ← k`; on entering Waiting the lift sets the gate and `at`'s landing doors closed (a no-op when they are; the
+     runtime closes an open one on its first Waiting tick, `:474`).
+  2. **Closing**, its doors settled closed (`:434–456`): choose a target; one: Waiting with it, as in 1(d); none: Idle.
+  3. **Waiting** (`:459–512`): (a) the gate or an `at` landing door not settled closed: nothing. (b) **The leg check**:
+     every aperture of the ship with the `door` role that is not a gate or a landing door of any lift and is not
+     carried by this lift — free doors and gateways — whose `origin` (§3.2) lies in the leg's path box (the union of
+     the carriage's AABB at `at_offset` and at `dest`'s authored offset) and not inside the carriage's AABB where it
+     stands (`SweepLiftLeg`, `SCVehicleLifts.cpp:452`; exact `i128` box tests on integer points; every such `origin` is
+     fixed in the ship frame by §3.2's carried-door and multi-rig rules, findings r22-5, r23-4): one that is **moving**
+     (§6.2) makes the lift wait; one **closed** (effective closed and settled) **blocks** the leg; open and settled is
+     clear. **And, F8's own** (Declared): a walker's capsule other than a rider grounded on the carriage meeting the
+     carriage's swept AABB over the leg (exact `i128` AABBs) makes the lift wait. (c) **Blocked**: if `retried = 0`,
+     the opening verbs of the queued request for `dest` are applied again — its source's door verbs that open, each
+     only to an aperture neither open nor moving (`RedeliverDoorLinks`, `SCVehicleLifts.cpp:425`) — and `retried ← 1`;
+     one started: wait. Otherwise — the retry spent, or nothing to reopen (a bare call) — **the leg is cancelled**
+     (`Block`, `SCLift.cpp:462`, `:510`): `dest`'s entry leaves the queue, Idle (`dest ← at`, `to_offset ← at_offset`,
+     `retried ← 0`), and the machine goes on with the rest of the queue (finding r34-k3; round 7's wait for ever on a
+     closed shaft door is retired). (d) **Clear**: the **ground contact** — for a downward leg the carriage's integer
+     AABB swept along the axis from `at_offset` toward `dest`'s offset against the ship's parent frame's geometry (Deck
+     and Hull; not this ship's own; after locality; triangles the box already overlaps and hits not opposing the
+     motion ignored; P5's rule) with **`contact::box_cast_bounds`** (finding r8-13: the box given by its integer `lo`
+     and `hi` in mm, its centre and half extents held as doubled integers; the same slab algorithm, under §4.5's
+     tolerance contract) — the first hit setting `to_offset` to the contact less the 1 mm skin (F8-17), else `dest`'s
+     own offset; then **departure**: `dir ← +1` when `o(dest) > at_offset`, else `−1`; `retried ← 0`; with
+     `to_offset ≠ at_offset` Moving, `(start, n) ← (k, N)` for `L = |to_offset − at_offset|`; with `to_offset =
+     at_offset` (zero travel, a contact within the skin) the arrival at once.
+  4. **Moving** ended, or zero travel: **the arrival** (`Arrive`, `SCLift.cpp:374`): `at ← dest`, `at_offset ←
+     to_offset`; the lift sets the gateways whose `Arrived at` names `at` closed; the queued entry for `at` is removed
+     (`:389`, finding r33-1's follow-up: a call for the destination made during the leg is served by this arrival,
+     once); **open**.
+  5. **Opening**, its doors settled open (`:537–544`): Open, `(start, n) ← (k, OpenWaitTime)`.
+  **Open** (the operation; `OpenDoors`, `:290`): the lift sets the gate and `at`'s landing doors open; Opening
+  (`start ← k`, `n = 0`). An Opening whose doors are already open settles in the same tick (finding r34-k1: round 33
+  waited a full `max(open_ticks)` there).
 - **The leg plan** (Declared discrete form of WP-P5's Read trapezoid, `a = v² ÷ (2E)`), for `L ≥ 1`, **in these units**
   (finding r29-k1): `L` the leg's length in **s-units** (the offsets' unit, 1/3,600 µm), `E` = `EasingDistance` in
   **µm**, `v` = `MaxSpeed` in **µm/s**, so `L ÷ (60 v)` is the leg's ticks at full speed (a tick is 1/60 s) and
@@ -2296,30 +2338,40 @@ the first surface below it.
   keeps its path clear when a leg starts and its gate and landing doors stay closed while it moves; to a walker not riding it the carriage is an obstacle over its whole swept volume for the tick, and a walker it reaches anyway is overlapped and counted, not displaced (§4.5). Its own grid is not used (Declared). At the
   ground contact the rider leaves the C2's grid and relocates to the hangar frame; stepping off onto the pad drops it
   about 21 cm, within the leg gap.
-- `QueueWaitTime` and `IdlingPeriod` are carried and unused: there is no batching wait and no idle return (Declared,
-  §12).
-- **Restore** checks: `phase` in 0–5; `start ≤ K`; `dir` in −1, 0, +1, and in Moving `sign(index(dest) − index(at))`; Closing and Gateway with `dest` set and (`K − start < n` or
-  `blocked`), `n` equal to the phase's duration from data; **`blocked = 1` only in Closing or Gateway with
-  `K − start ≥ n`** (finding r10-10: Idle, Moving, Opening and Dwell rows have `blocked = 0`); Moving with `K − start < n`, `n` equal to the plan's
-  recomputation and `blocked = 0`; Opening and Dwell with `K − start < n` and `n` from data; Idle with `start = n = 0`; **Idle, Opening and Dwell with `dest = at` and `to_offset = at_offset`**, **Opening and Dwell with `at` not queued** (an arrival consumes its stop's call and a call for `at` there is merged, step 5; finding r33-1's follow-up), and Closing and Gateway with `to_offset` equal to `dest`'s authored offset (finding r15-9);
-  distinct queued stops **in canonical order** (ascending, zeros last; finding r16-5); offsets within the admitted travel; the lift's apertures' targets consistent with the phase
-  (gate and `at` landing doors closed from Closing to the end of Moving; the leg's gateways open in Gateway and Moving);
-  **`disp`** (findings r7-6, r8-5): in Moving with `j = K − start ≥ 1`, exactly `±(s(j) − s(j − 1))`, signed by the
-  leg; in **every other state** — any non-Moving phase, and Moving at `j = 0`, where an arrival and a redeparture in
-  the same tick (zero-duration doors and dwell, a queued return leg) leave the previous leg's final step in `disp` —
-  `|disp|` at most the lift's largest per-tick step (`MaxSpeed ÷ 60` per tick, ≤ 166.7 mm, §3.4); its sign is not
-  checked there, because the leg that produced it may already have been replaced. The next tick recomputes `disp` from
-  the offsets, so this looser rule changes no outcome.
+- `IdlingPeriod` is carried and unused (finding r34-k11, declined as a state): the runtime's power-down after an empty
+  interval (`SCLift.cpp:404–419`) changes no door, no carriage and no request — it is the `PowerUp`/`PowerDown` events
+  and a state name for sound — so F8 does not claim to reproduce it; Part B's presentation may play those events from
+  the published phase and queue. The machine above is the runtime's for doors, queue, target, departure and motion only.
+- **Restore** checks (findings r34-k5 and the rows above): `phase` in 0–5; **every stop index in range before any is
+  used** — `at`, `dest`, and each queued `stop` below the lift's stop count, each queued `source` zero or a call source
+  of this lift that requests that stop; `count ≤ 5`, queued stops distinct, each entry's `since ≤ K` and the entries'
+  `since` non-decreasing in queue order; `start ≤ K`; `dir` in −1, 0, +1, and in Moving `+1` exactly when `o(dest)` is
+  above the departure's offset; `n` 0 in Idle, Closing, Waiting and Opening, `OpenWaitTime` in Open and the plan's
+  recomputation in Moving with `K − start < n`; `retried = 1` only in Waiting; **Idle with an empty queue** (a queued
+  stop in Idle would have been chosen or consumed); **Open with `at` not queued**, and, with a stop queued, not both
+  waits elapsed; in Waiting and Moving `dest ≠ at`, `dest` queued, and in Waiting `to_offset` `dest`'s authored offset;
+  in every other phase `dest = at` and `to_offset = at_offset` (finding r15-9); offsets within the admitted travel; the
+  lift's apertures' targets consistent with the phase (the gate and `at`'s landing doors closed in Closing, Waiting and
+  Moving, open in Opening and Open; in Idle closed, or as authored before the lift first sets them); **`disp`**
+  (findings r7-6, r8-5): in Moving with `j = K − start ≥ 1`, exactly `±(s(j) − s(j − 1))`, signed by the leg; in
+  **every other state** — any non-Moving phase, and Moving at `j = 0`, where an arrival and a redeparture in the same
+  tick leave the previous leg's final step in `disp` — `|disp|` at most the lift's largest per-tick step (`MaxSpeed ÷
+  60` per tick, ≤ 166.7 mm, §3.4); its sign is not checked there, because the leg that produced it may already have
+  been replaced. The next tick recomputes `disp` from the offsets, so this looser rule changes no outcome.
 
 ### 6.4 Timers, never sums (finding r5-12)
 
 Every timed state of Part A stores the tick it began and its duration, and tests elapsed ticks: input latches
 (`latched_at`, `hold_ticks`; live while `k − latched_at < hold_ticks`), sensor windows (`sensor_last`, `sensor_delay`),
-aperture clips (`since` with the aperture's clip ticks) and lift phases (`start`, `n`). `start ≤ k` is an invariant
+aperture clips (`since` and `credit` with the aperture's playback ticks), lift phases (`start`, `n`) and the batching
+wait (each queued request's `since` with `QueueWaitTime`). `start ≤ k` is an invariant
 (set to the current tick; restore checks it), so `k − start` never underflows, and **no deadline is ever formed as a
-sum**, so none overflows. F1's tick counter is the only exhaustion: the host refuses the step after tick `u64::MAX`
-(`host.rs:291`), and every state a completed tick leaves restores, including a lift whose plan would end beyond
-`u64::MAX`. Published timers are published as start and duration (§7.4). Part B follows the same rule for its timers
+sum**, so none overflows (`k − since + credit` is formed only below a playback bound of 600 ticks, §3.4). **F8's timers add
+no exhaustion condition** (finding r34-a5): **F6's whole-call preflight is retained unchanged** (WP-F6 §8.1, the host's
+`preflight`): before a call advances the session by `n` ticks it checks, for the whole call and before any mutation,
+the tick counter, the event watermark at `UC_EVENTS_PER_TICK_MAX` a tick, the publication serial with one kept in
+reserve for `uc_stop`, and a bound session's registrar final tick, and refuses with `UC_INVALID`. Every state a
+completed tick leaves restores, including a lift whose plan would end beyond `u64::MAX`. Published timers are published as start and duration (§7.4). Part B follows the same rule for its timers
 (remount, transitions, §15.2).
 
 ## 7. Commands and publication (ABI v3.4, PR 2)
@@ -2379,8 +2431,8 @@ Header: the walker incarnation (its subject and lane) and its fence (`frame`, `f
 | Kind | Subject and lane (header) | Payload |
 |---|---|---|
 | 23 | — | reserved for `UC_SEATING` (Part B); refused at admission (`UC_BAD_COMMAND`) until PR 3 |
-| `UC_DOOR_ORDER` (24) | the ship incarnation: `entity` (also the lane), `generation`; `frame` and `frame_epoch` zero | `actor u64` (0), `aperture u32` (8), `action u32` (12: 1 open, 2 close, 3 lock, 4 unlock, 5 close-and-lock, 6 open-and-unlock) |
-| `UC_LIFT_CALL` (25) | the ship incarnation, as above | `actor u64` (0), `lift u32` (8), `stop u32` (12), `action u32` (16: **0 call** a stop, **1 close** — the lift-owned stationary close, finding r32-1; 2 and above reserved, `UC_BAD_COMMAND` at admission) |
+| `UC_DOOR_ORDER` (24) | the ship incarnation: `entity` (also the lane), `generation`; `frame` and `frame_epoch` zero | `actor u64` (0), `aperture u32` (8), `action u32` (12: 1 open, 2 close, 3 lock, 4 unlock, 5 close-and-lock, 6 open-and-unlock), `access u32` (16: the per-target authorisation of linked verbs, §6.2, finding r34-a2; reserved and 0 in PR 2, nonzero `UC_BAD_COMMAND`; bit 0 defined by Part B) |
+| `UC_LIFT_CALL` (25) | the ship incarnation, as above | `actor u64` (0), `lift u32` (8), `stop u32` (12), `action u32` (16: **0 call** a stop, **1 close** — the runtime's `CloseDoors`, finding r32-1; 2 and above reserved, `UC_BAD_COMMAND` at admission), `source u32` (20: 0 a bare call, else the lift's call source + 1, §6.3, finding r34-k3; nonzero with action 1 `UC_BAD_COMMAND`) |
 
 - **One subject.** The header names the ship, which is also the duplicate lane (WP-F1 §2: the lane is the header's
   `entity`), exactly as `UC_DEMAND` (WP-F4 §3). The acting actor rides in the payload: `actor ≠ 0` at admission, and a
@@ -2391,7 +2443,7 @@ Header: the walker incarnation (its subject and lane) and its fence (`frame`, `f
   `UC_LIFT` = 8 keep their meaning.
 - **Execution**: F1's lookup and fence first — a ship never created is `DENIED`; a generation that is no longer current
   (the ship destroyed, or re-created since) is `STALE`; then the aperture (lift, stop) ordinal must exist, an aperture
-  must not be lift-bound and the call must be accepted by §6.3's rule (a current-stop merge in Opening or Dwell, else room in the queue), else `DENIED`; otherwise `APPLIED`. Result 0.
+  must not be lift-bound, an order's end must be playable, and a call must pass §6.3's rule (its source matching its stop, then room in the queue — the committed destination counted), a close its phase, else `DENIED`; otherwise `APPLIED`. Result 0.
 - **Lanes and recovery: the guarantee the caller gets** (finding r6-13). Commands on one ship's lane share its
   increasing `source_seq` and `request_id` (F1), whatever their kind (`UC_DEMAND` included). Receipts correlate by
   `(ship, request_id)`.
@@ -2413,21 +2465,20 @@ Header: the walker incarnation (its subject and lane) and its fence (`frame`, `f
   and an open `X` against a close `X`, each followed by `Y`): the lane receipt is `Y`'s in both, the publication identical, and reconciliation reaches the
   same wanted state; an order accepted for a later tick with the ship destroyed and re-created in between: `STALE`, the new
   incarnation's rows initial; `actor ≠ UcConfig.actor` in a bound session and `actor = 0` anywhere: `UC_BAD_COMMAND`;
-  a lift-bound aperture ordered: `DENIED`; kind 23: `UC_BAD_COMMAND` under PR 2. **The stationary close** (finding
-  r32-1), on the C2 from Dwell at the lower deck: `UC_LIFT_CALL` action 1 for that stop — the gate and landing door
-  closing (their clips timed from the order), the lift in Idle with its canonical row, the carriage's displacement 0 on
-  every tick; with a walker standing in the gate the close deferred until it leaves (§6.2); a checkpoint mid-close,
-  restored, equal to uninterrupted execution; then, 300 ticks later, a ground call — `APPLIED`, the leg departing
-  normally and stopping at the pad's contact. **Both queue states** (finding r33-1), each with a walker standing in the
-  gate for 90 ticks of the close and each checkpointed at a tick during the close and restored, equal to uninterrupted
-  execution: with the queue **empty**, the lift in Idle and the carriage's displacement 0 at every tick for 300 ticks
-  after the walker leaves; with the top stop **queued** by a call during Dwell, the lift in Closing from the close's tick
-  (`dest` the top stop), the departure on exactly the tick the gate's and the landing door's own clips finish after the
-  deferral clears (`K + close_ticks`, the deferral cleared at `K`), not before, the displacement 0 until then; and, from
-  Idle after Dwell, a call for the current stop followed in the same tick by the close: the call removed by the close,
-  the doors closing and not reopened, nothing departing; on a synthetic lift with zero-duration doors, nobody in the gate and a stop queued, the leg
-  departing on the close's own tick. Action 1 during Moving, Closing or Gateway, or naming another stop — `DENIED`; action 2 —
-  `UC_BAD_COMMAND`. This is the step PR 4 ports from `c2-lift.ps1` through canonical state.
+  a lift-bound aperture ordered: `DENIED`; kind 23: `UC_BAD_COMMAND` under PR 2. **The stationary close** (findings r32-1,
+  r34-k2), on the C2 from Open at the lower deck, each case with a walker standing in the gate for 90 ticks of the close
+  and checkpointed during the close and restored, equal to uninterrupted execution: `UC_LIFT_CALL` action 1 for that
+  stop — Closing, the gate and landing door closing (each timed from the order, its stroke from where it stood), the
+  queue unchanged, the carriage's displacement 0 at every tick; then, by the queue at the close: **empty** — Idle once
+  the doors have settled closed, displacement 0 for 300 ticks, then the ground call from the ground call button's
+  source, `APPLIED`, the belly hatch opening on that tick and the leg departing once it has settled open, stopping at
+  the pad's contact; **`[at]`** (a call for the current stop made during Opening) — Closing, then Idle, then the doors
+  reopened and the lift Open again, as the runtime; **`[at, top]`** — Closing, then Waiting for the top stop with `at`
+  still queued, then on the top arrival Open, and `at` served afterwards; **a nearer call during Closing** — with the
+  top stop queued at the close and the ground stop called mid-close (after the source's hatch has opened) under
+  `dir = −1`, the target chosen once the doors have closed is the ground stop, not the stop queued first. On a
+  synthetic lift with zero-duration doors and a stop queued, the leg departs on the close's own tick. Action 1 in Idle,
+  Closing, Waiting or Moving, or naming another stop — `DENIED`; action 2 — `UC_BAD_COMMAND`. This is the step PR 4 ports from `c2-lift.ps1` through canonical state.
 
 ### 7.4 Publication
 
@@ -2440,14 +2491,14 @@ Header: the walker incarnation (its subject and lane) and its fence (`frame`, `f
   reads them only when `UC_CAP_WALK_GRANTS` is advertised.
 - **`UcLiftState`** (80 bytes, ship then lift order; generations `u64` on the wire as WP-F1 §3 specifies, widened
   from the canonical `u32`; finding r7-14): `size`, `version` (0, 4), `ship u64` (8), `generation u64` (16), `lift
-  u32` (24), `phase u32` (28), `at u32` (32), `dest u32` (36), `blocked u32` (40), `duration u32` (44, the row's `n`),
+  u32` (24), `phase u32` (28), `at u32` (32), `dest u32` (36), `retried u32` (40; `blocked` until round 34), `duration u32` (44, the row's `n`),
   `start u64` (48), `offset i64` (56, s-units from the rest stop along the axis, in the ship's frame), `vel i64` (64,
-  v-units = s-units per tick, the ship's frame: the row's stored `disp`, §6.3), `queue u8[5]` (72), reserved (77–79).
+  v-units = s-units per tick, the ship's frame: the row's stored `disp`, §6.3), `queue u8[5]` (72: the queued stops + 1 in insertion order, then zeros; finding r34-k7), reserved (77–79).
   Every lift of every live ship (≤ 4,096).
 - **`UcAperture`** (48 bytes, ship then aperture order; `generation u64`): `size`, `version` (0, 4), `ship u64` (8),
   `generation u64` (16), `aperture u32` (24), `collision_open u8` (28), `effective_open u8` (29), `target_open u8`
-  (30), `locked u8` (31), `deferred u8` (32), `demand u8` (33), `settled u8` (34), `lift_bound u8` (35), reserved `u32`
-  (36), `since u64` (40). Exactly the rows that differ from their initial row (§2.4's rule; ≤ 65,536). Unreal presents
+  (30), `locked u8` (31), `deferred u8` (32), `demand u8` (33), `settled u8` (34), `lift_bound u8` (35), `credit u32`
+  (36; finding r34-k1), `since u64` (40). Exactly the rows that differ from their initial row (§2.4's rule; ≤ 65,536). Unreal presents
   mapped doors from it. `collision_open` is the collision the row gives at the published tick after stage 6 (what
   walkers of the next tick read until stage 1 changes it).
 - **Every published field is stored state or a pure function of it** (round 7's sweep): `UcLiftState.vel` is the stored
@@ -2640,7 +2691,7 @@ in the ship frame of the primary vehicle's incarnation — in `c2_hangar` the on
 | F8-7 | a point, displacement or direction carried across a link for a query; a support's transport (start and end poses) | per query | F4 row 9 | F4's link bounds; refusal: no move (§4.4) |
 | F8-8 | hit normal → ppm | per hit | half away | unit scale |
 | F8-9 | a sweep's integer split: the walker's move `⌊t' · d_i⌋` in the transport and in Phase A (§4.5; findings r11-5, r26) | stage 3 | toward zero; the walker's two parts non-collinear by less than `2√3` s-units in length, counted in the path bound (§4.5, r22-3); carriages are never split — each is at its row's offsets, its swept volume between them | `|move| ≤ |d_i| < 2³⁴` |
-| F8-10 | the bounded problem of Phase A's responses, for the displacement and the velocity (§4.5, round 26): every touching and hit constraint `−x · n̂_j ≤ a_j` frozen (static geometry, quasi-static ships, the support's carriage, and every other carriage's swept volume), computed binary64 normals, the support-plane equality under the grounded law, and (for the velocity) the per-axis ±6 · 10⁹ limits (findings r11-4, r12-5, r13-1, r13-4, r13-5, r15-4, r26) | stage 3 | the first of the eight per-axis floor/ceiling roundings of the proposal, ranked by distance to the demand, that passes `F` (the member-frame lattice check through F4's integer carry with the contact predicate `−dot(carry_j(x′), n_j) ≤ a_j`, every original constraint, the six limit faces, the support-plane equality within its lattice tolerance; zero normal progress allowed; opposing pairs within 3 s-units, away from the nearer); then the other candidates of the working set in their order; then the outward fallback along one direction; else `x′ = 0`, which always passes (r20-1, r21-1, r21-2, r21-5) | `|x| < 2³⁴` (the three-axis motor displacement, 1.04 · 10¹⁰ s-units, §9.2), exact in binary64 |
+| F8-10 | the bounded problem of Phase A's responses, for the displacement and the velocity (§4.5, round 26): every touching and hit constraint `−x · n̂_j ≤ a_j` frozen (static geometry, quasi-static ships, the support's carriage, and every other carriage's swept volume), computed binary64 normals, the support-plane equality under the grounded law, and (for the velocity) the per-axis ±6 · 10⁹ limits (findings r11-4, r12-5, r13-1, r13-4, r13-5, r15-4, r26) | stage 3 | the first of the eight per-axis floor/ceiling roundings of the proposal, ranked by distance to the demand, that passes `F` (the member-frame lattice check through F4's integer carry with the contact predicate `−dot(carry_j(x′), n_j) ≤ a_j`, every original constraint, the six limit faces, the support-plane equality within its lattice tolerance, the non-lengthening bound `x′ · x′ ≤ (⌈|x|⌉ + 66)²` (r34-a1); zero normal progress allowed; opposing pairs within 3 s-units, away from the nearer); then the other candidates of the working set in their order; then the outward fallback along one direction; else `x′ = 0`, which always passes (r20-1, r21-1, r21-2, r21-5) | `|x| < 2³⁴` (the three-axis motor displacement, 1.04 · 10¹⁰ s-units, §9.2), exact in binary64 |
 | F8-11 | the feet at the support height `z* = max(bottom, min(c_z, z_p))` | stage 3 | `c_z` and `z_p` each to the nearest s-unit, half away | within the probe span and `c_z ≤ top + 2 r_g` (a start contact lies within the start sphere, finding r12-2): `≤ 2g + 1 mm + |f₁_z − f_s_z| + 2 r_g` |
 | F8-12 | facing from a direction, `atan2` → µdeg: the carried forward vector at a relocation, the canonical `UC_CREATE` quaternion's yaw at a create (§7.1), the exit rotation's forward axis at prep (§8; a vertical one refused, finding r20-6) | at a relocation, a create and prep | half away, mod 360° | — |
 | F8-13 | lift offset `s(j)`; the leg plan's `n_r` and `n_c` (`L` s-units, `E` µm, `v` µm/s; finding r29-k1) | per lift per tick; at a departure | floor (rising pieces), ceiling in the subtracted falling piece; `⌈120 E ÷ v⌉` and `⌈L ÷ (60 v)⌉` exact ceilings; `⌈√(2 E L) ÷ v⌉` the least `n` with `(n v)² ≥ 2 E L`, no `libm` | `L ≤ 64` m (`< 2³⁸` s-units), `j ≤ 2²⁰`: products < 2⁷⁸; `2 E L < 2⁶⁸`, `(n v)² < 2⁸⁸` |
@@ -2803,7 +2854,14 @@ Each test sits in the PR that first makes its promise.
   link to a lift-bound aperture, a link from a sensor-bound source, and a rig qualifying for two apertures as a link
   target; a toggle source skipped, and a target port whose item is no `door` aperture (none, `gear` or `other`)
   dropped, both listed by the writer; that dropped link written anyway (the writer's drop bypassed) refused at merge
-  and admission; an environment `interior` carrying a link refused; a ship
+  and admission; **inert lift doors** (finding r34-k4): a lift gate of two clips with no rig-playable `Close` refused
+  by name at the writer, merge and admission, and a sensor bound to a door without both `playable` bits likewise;
+  **root-owned tags** (finding r34-k10): a root-owned door whose `Open` and `Close` are in the fragments' `tags` only —
+  an aperture of role `door`, as `CollectDoors` makes one; **authored locks** (finding r34-k9): `initial_locked` read
+  from an instance override and from the class, and 0 without a record; **many scopes** (finding r34-a4): a rig with
+  32 disjoint scope pairs, each pair two alternatives — accepted in time linear in the options when every pair
+  agrees, refused naming the one disagreeing component when one does, and a 17-option component refused by name; the
+  archive report printing per component, never per outcome; an environment `interior` carrying a link refused; a ship
   without `interior`, a walker without `actor` and an environment without its `interior` refused; an older bundle
   refused.
 - **The amended F10 contracts** (finding r6-1): a record without a world and with a bundle accepted, one without a
@@ -3260,6 +3318,12 @@ Each test sits in the PR that first makes its promise.
   with a clear component along their common edge — the checked rounding chosen with zero progress on `(1, 0, 0)`, the
   next sweep accepting it (asserted by running its start classification on the result), the component along the edge
   travelled.
+- **The wedge** (finding r34-a1), on both targets: a grounded Player on the walkable plane `z = x/2` under a touching,
+  zero-allowance ceiling `1001x − 2000z ≥ 0`, its demand `d = (1, 0, 1)` s-units after F8-20. **Displacement solve**:
+  the proposal `(1000, 0, 500.5)` and its roundings refused by clause (iv) (`1,118` s-units against `⌈√2⌉ + 66 = 68`),
+  no fallback, the response `x′ = 0`; **velocity solve**: the same wedge in v-units, `u′ = 0`. Each asserted with the
+  intermediate candidates, and the response length of every accepted Phase A response over the tests of this section
+  asserted at most `⌈|x|⌉ + 66`.
 - **The slide never leaves an inward remainder** (finding r11-4): review r11's wall with normal `∝ (1, 2, 0)`, a 360 mm
   capsule at `804 ÷ √5` mm (the lower touching band, allowance 0), moving `(1000, −501, 0)` mm and, the other way along
   the wall, `(−1000, 499, 0)` mm (each about 0.894 mm inward): blocked at `t = 0`, projected with the checked lattice rounding, and
@@ -3392,45 +3456,76 @@ Each test sits in the PR that first makes its promise.
   then a close with a walker standing in the ramp's doorway: the hatch and the doors close, the ramp's close deferred
   until the walker leaves; checkpointed mid-close, restored, and equal to uninterrupted execution. Synthetic links: a
   toggle target; a two-level chain applied depth-first in link order; a target already at the wanted endpoint, its own
-  links not followed; a target reached by two paths in one order, set once; a lock order, which runs no link.
+  links not followed; a target reached by two paths in one order, set once; a lock order, which runs no link. Should
+  the data author one of the four locked (finding r34-k9), the test unlocks it first and says so. **Per-target
+  authorisation** (finding r34-a2): an unlocked source with two targets, one locked and one unlocked, the locked one
+  with a link of its own — an open order applied, the source and the unlocked sibling open, the locked target's row
+  unchanged and its own link not run; the log replayed from the start reproduces all three rows byte for byte; a
+  nonzero `access` word `UC_BAD_COMMAND` under PR 2. **Authored locks and inert ends** (findings r34-k9, r34-k4): a
+  door authored locked starts with `locked = 1`, its sensor does not open it, an unlock order then lets the sensor
+  open it, and a restore of the authored initial row is accepted with no sparse entry; a free two-clip door with no
+  rig-playable `Close` — a close order `DENIED`, its row unchanged.
 - **Lifts.** The plan for every tick of every C2 leg and corner cases against an exact rational oracle; the C2's
   `N` = 298, 418 and 268 with `n_r`, `n_c` = (149, 0), (175, 68) and (134, 0) from `L` in s-units (finding r29-k1), the
-  exact square-root ceiling against a big-integer one at the admitted extremes. The phase
-  machine on the C2 from the **cold state** (Idle at the hold, doors closed): one `UC_LIFT_CALL` for the hold opens the
-  gate and landing door (open collision after their clips) and the walker walks in (finding r4-1); calls queued and
-  refused; Closing → Gateway → departure → Moving → Opening → Dwell → Idle with every duration from data; **a new call
-  during Gateway** leaves `dest`; zero-duration doors and a zero dwell settle within the tick; a walker in the path holds
-  departure. **Finding r5-6**: an **initially open lift gate** (a synthetic lift) closes at Closing and the lift departs;
-  a **zero-duration gateway** opened and departed from within one stage 4; a walker standing in the gate during Closing
-  (the close deferred, departure blocked until it leaves, then the lift departs the next tick); **a walker held in the
-  gate for longer than `max(open_ticks, close_ticks)`, and with two zero-duration clips from the first deferred tick:
-  checkpointed, restored, and the tick on which the close and the departure resume asserted** (finding r6-3); **five
-  queued stops with zero-duration doors and dwell and a zero-travel contact at each departure, settled in one tick
-  within the bound** (finding r6-11); **the first permitted departure** after a long gate deferral cleared at `K`: `K + close_ticks` (a 60-tick clip),
-  live and after a restore at `K` (finding r7-7); **a closed door in the shaft** outside the lift's roles: the leg waits
-  with it closed and leaves once it is open, and with it opening, once its clip ends (finding r7-11); **`UcLiftState`
-  before and after a restore** on a descent tick and on the arrival tick, with zero-duration Opening and Dwell settling
-  into Idle: identical, `vel` included (finding r7-6); **the stored direction** (finding r9-12): ascending from stop 1 to 2 with stops 1 and 3 queued selects 3, live and across a restore at the arrival, and a zero-travel arrival stores its direction; **a forged sparse row for a gear aperture** refused at restore; **an arrival and a same-tick redeparture** on a queued return leg with zero-duration doors and dwell, checkpointed on that tick: the publication and the next step identical after restore (finding r8-5); **a gear aperture and a closed gateway of another lift in the leg's path box** — the gear ignored, the gateway holding departure until open (finding r8-9); **an odd-width carriage (101 mm) beside a pad edge**: the edge at the box's face hits, 1 mm beyond misses (finding r8-13); `UcLiftState.vel` on the departure, ramp, descent and arrival ticks against the
-  offsets; restore in every lift phase, including a held departure and a Closing with `dest` set. **Canonical idle
-  bytes** (finding r15-9): the cold Idle row (`dest` the rest stop, `to_offset` 0) and the Idle row reached after a
-  shortened ground leg (`dest = at` the ground stop, `to_offset = at_offset` the contact), each pinned byte for byte and
-  in `UcLiftState`; a forged Idle, Opening or Dwell row with `dest ≠ at` or `to_offset ≠ at_offset` refused at restore. **The
-  canonical queue** (finding r16-5): during a moving leg, calls for stops 3 then 1, and 1 then 3 — the same
-  `[2, 4, 0, 0, 0]`, checkpoint bytes and `UcLiftState` mid-leg; a forged unsorted queue refused at restore. **The current-stop call** (finding r17-8): with five other stops queued, a
-  call for `at` during Opening — `APPLIED`, the queue unchanged, the opening clips' `start` and `n` unchanged, Dwell
-  beginning when Opening ends — and during Dwell — `APPLIED`, Dwell's `start` the call's tick; a call for a sixth stop
-  `DENIED`; receipt, queue, phase and timer each checkpointed on the call's tick and equal after restore. **A call for the
-  destination during the leg** (finding r33-1's follow-up, the runtime's `SCLift.cpp:389`): on the C2, hold → top, a
-  `UC_LIFT_CALL` for the top stop mid-leg — `APPLIED` and queued; checkpointed mid-leg with the call queued, restored,
-  and equal to uninterrupted execution from there. On the arrival tick the queue no longer holds the top stop. The
-  doors open once, Dwell runs exactly `OpenWaitTime` from Opening's end (not restarted), and the lift then settles
-  into Idle and stays there: no second Opening, the carriage's displacement 0, for 600 ticks. The same holds for a
-  zero-travel arrival. A forged Opening or Dwell row with `at` queued is refused at restore. **Unblocking on a
-  zero-travel departure** (finding r10-10): a departure held by a walker in the gate that clears above a within-skin
-  ground contact, with zero opening and dwell times — `blocked` cleared on that departure, the lift settles through
-  arrival, Opening and Dwell to Idle in the same tick; that tick checkpointed, restored and the next tick compared with
-  uninterrupted execution; a forged row with `blocked = 1` in Idle, Moving, Opening or Dwell, or in an unended Closing,
-  refused at restore.
+  exact square-root ceiling against a big-integer one at the admitted extremes. **The phase machine against the
+  runtime** (round 34): every case below is also run, with the same calls at the same ticks, through an independent
+  re-implementation of `FSCLift`'s `Tick`, `RequestStop`, `ChooseTarget`, `CloseDoors` and `Arrive` over the same door
+  rows (a test oracle, Rust, written from `SCLift.cpp`), and the phases, queues, targets and departure ticks are
+  asserted equal. On the C2 from the **cold state** (Idle at the hold, doors closed): one `UC_LIFT_CALL` for the hold
+  from the hold's call button opens the gate and landing door (open collision after their clips) and the walker walks
+  in (finding r4-1); calls queued and refused; Idle → Waiting → Moving → Opening → Open → Closing → Waiting with every
+  duration from data and every door-driven phase ending on the tick its doors settle; a walker in the path holds the
+  departure. **Finding r5-6**: an **initially open lift gate** (a synthetic lift) closed on entering Waiting and the lift
+  departing once it has settled; a walker standing in the gate (the close deferred, the departure waiting until it
+  leaves and the gate's stroke ends); **a walker held in the gate for longer than the playback ticks, and with two
+  zero-duration clips from the first deferred tick: checkpointed, restored, and the tick on which the close and the
+  departure resume asserted** (finding r6-3); **five queued stops with zero-duration doors, zero `OpenWaitTime` and
+  `QueueWaitTime` and a zero-travel contact at each departure, settled in one tick within the 42-step bound** (findings
+  r6-11, r34); **the first permitted departure** after a long gate deferral cleared at `K`: `K + close_play_ticks` (a
+  60-tick clip), live and after a restore at `K` (finding r7-7). **Already at the end** (finding r34-k1): a call for the
+  current stop with its doors already open settles Opening in the call's tick; a target chosen in Idle with the doors
+  closed enters Waiting and departs with no Closing; a door reversed half-way (an open of 60 ticks turned to close at
+  30) settles closed 30 ticks later, and turned again at 10 settles open 40 ticks after that, on both a reversible
+  single-procedural fixture and a two-clip door (the proportional credit asserted). **A long clip that poses nothing**
+  (finding r34-k8): a lift gate whose door call also plays a 90-tick clip moving no aperture object beside its 60-tick
+  leaf — open collision at 60, the lift's Opening ending (and its Closing, and the departure check) at 90. **Shaft
+  doors and the retry** (findings r7-11, r34-k3): a closed free door in the leg's path box — the retry finds nothing to
+  reopen, the leg is cancelled on the first check, its stop leaves the queue, the lift Idle and the next queued stop
+  served; the C2's ground leg requested by the Exit Ship row — the belly hatch opening at the press, the lift waiting
+  while it moves and departing once it has settled; the hatch closed again (by an `Arrived at` in between) before the
+  departure check — reopened once by the retry, then the departure (**retry success**); the hatch's reopen made
+  impossible (a synthetic gateway whose source verb closes it) — the leg cancelled after the one retry (**retry
+  failure**); a bare ground call (`source` 0) with the hatch closed — cancelled, as the runtime's `sc.Lift.Request`;
+  a gear aperture in the path box ignored (finding r8-9). **`UcLiftState` before and after a restore** on a descent
+  tick and on the arrival tick, with zero-duration Opening settling into Open: identical, `vel` included (finding
+  r7-6). **Target choice** (findings r9-12, r34-a3, r34-k7): ascending from stop 1 to 2 with stops 1 and 3 queued
+  selects 3, live and across a restore at the arrival, and a zero-travel arrival stores its direction; **`at` first**:
+  the lift Idle at stop 1 with `dir = +1` (after a close with nothing queued), then calls for stops 1 and 2 in one stage 1, **in both orders**,
+  with nonzero opening and `OpenWaitTime` — the doors at stop 1 reopen at once, Open runs, and only then is stop 2
+  chosen; **equidistant stops** queued in both orders with `dir = 0` — the one queued first served, and the checkpoint
+  bytes differing between the two orders; **from a ground contact** — the carriage resting 200 mm above the ground stop,
+  distances measured from the contact; **capacity with the destination**: Moving toward stop 3 with four others queued,
+  a sixth call `DENIED` (the destination counts), a call for the destination `APPLIED` without a new entry; **the
+  batching wait**: Open with `QueueWaitTime` 3 s longer than `OpenWaitTime` — Closing on the first tick with `k −
+  queue[0].since ≥ QueueWaitTime`. **A call for the current stop** (finding r34-k6, replacing r17-8's merge): with five other stops
+  queued, a call for `at` during Open — `DENIED`; with room, during Opening — queued, still queued at the end of the
+  tick, removed on the tick Opening ends, Open's `start` the tick the doors settled (not restarted); during Open —
+  queued and removed in the same stage 4, `start` unchanged. **A call for the destination during the leg** (finding
+  r33-1's follow-up, `SCLift.cpp:389`): on the C2, hold → top, a call for the top stop mid-leg — `APPLIED`, no new
+  entry; checkpointed mid-leg, restored, equal to uninterrupted execution; on the arrival tick the queue no longer
+  holds the top stop, the doors open once, Open lasts while the queue is empty, no second Opening for 600 ticks; the
+  same for a zero-travel arrival. **An arrival and a same-tick redeparture** on a queued return leg with zero-duration
+  doors and zero waits, checkpointed on that tick: the publication and the next step identical after restore (finding
+  r8-5). **An odd-width carriage (101 mm) beside a pad edge**: the edge at the box's face hits, 1 mm beyond misses
+  (finding r8-13); `UcLiftState.vel` on the departure, ramp, descent and arrival ticks against the offsets; restore in
+  every lift phase, including a waiting departure with `retried` set. **Canonical bytes** (finding r15-9): the cold
+  Idle row (`dest` the rest stop, `to_offset` 0) and the Idle row reached after a shortened ground leg (`dest = at` the
+  ground stop, `to_offset = at_offset` the contact), each pinned byte for byte and in `UcLiftState`. **Restore
+  refusals** (finding r34-k5 and §6.3's list), each in every phase it applies to: `at`, `dest` and a queued stop at the
+  stop count; a queued `source` of another lift or naming another stop; six entries; a repeated stop; entries' `since`
+  decreasing or after `K`; Idle with a queue; Open with `at` queued; `retried = 1` outside Waiting; `dest = at` or
+  `dest` unqueued in Waiting or Moving; `dest ≠ at` or `to_offset ≠ at_offset` in Idle, Closing, Opening or Open; `n`
+  nonzero in a door-driven phase.
 - **Ground contact.** On the landed C2 in `c2_hangar` (the prepared bundle through its record, §3.5): hold → ground stops on the pad short of the
   authored stop (WP-P5's 5.966 m and `N` = 268 within one tick and the cast's rounding), the rider stays supported,
   relocates to the hangar frame and steps off onto the pad; ground → hold starts from the contact; **a contact within the
@@ -3440,7 +3535,10 @@ Each test sits in the PR that first makes its promise.
   carried.
 - **Timers** (finding r5-12). An unbound checkpoint at `K = u64::MAX − 8` (a low event watermark) with an input latch, a
   sensor window, a door mid-clip, a deferred close and a lift in Moving whose plan ends beyond `u64::MAX`, restored and
-  stepped to tick `u64::MAX`: every completed state restores, nothing overflows, the next step is refused.
+  stepped to tick `u64::MAX`: every completed state restores, nothing overflows, the next step is refused. **Paired with F6's preflight** (finding r34-a5): a restored session at an ordinary tick with a walker and a lift in
+  Moving whose **event watermark** lacks headroom for one tick (`UC_EVENTS_PER_TICK_MAX` short) — restore and publication
+  succeed, and stepping returns `UC_INVALID` before either the walker or the lift advances (their rows, the tick and the
+  watermark byte-equal after the refusal); the same with the publication serial one short of its reserve.
 - **The prepared start** (`scenario-start`; finding r7-2): `player.start_seat` on the primary vehicle, `vehicle_index`
   0 in the record (`c2_hangar`: no placements; `phase1_route`: the pilot placement's vehicle); a `start_seat` naming no
   `Seat` pose refused by prep and by the deep check; `player_start` for `c2_hangar` (the C2 pilot seat's exit end) and
@@ -3552,8 +3650,8 @@ PR 1 and PR 2 bring in these rows. Part B's settled decisions (§16) become rows
 | Walker relocation and membership | point velocity, `angular` 0, facing re-projected, support cleared, one checked increment per relocation; an automatic crossing refused, epoch unchanged, while the destination capsule fails the commit check; entry by axis containment in the closed grid (a local boundary-and-distance query on the axis box expanded by `r + 2E`, then the separate containment and exit thresholds, and a per-object parity ray to the grid's bounds decided exactly in `i128`, each with its own locality box; r16-4, r17-1, r18-1), exit by containment false and axis-to-grid distance `> r`, on the ship's capsule; one ship crossing per tick after F5's; an automatic relocation of a walker grounded at the start of that stage 6 sets `reacquire`, kept through that stage's later relocations and consumed by the next motor tick, so its ground step also accepts the grounded step test against the committed feet, once (r14-5, r15-7) | **Declared** | adopt |
 | Ship and environment grid gravity | a ship frame's own nonzero, non-inheriting grid gravity over the whole frame (amends WP-F5 §3.1), skipped for a walker past the exit condition whose exit was refused (gravity follows geometric containment, finding r11-8); an environment's own grid (box or whole frame; spheres refused) for `environment_frames` (amends WP-F4 §6), carried losslessly as the extractor's µm bounds and converted to a `GridRule` by the world section's one function | values **Sourced** (`sub_142785270`, `sub_142987550`; F3's extractor); extent **Declared** | adopt |
 | Zero and tilted gravity | `g_z ≥ 0`: the airborne law, no probe; tilted: upright capsule, `g` ignored by the grounded law | **Declared** | adopt (the route's case: Green Glade's exterior frame, outside the Golem) |
-| Doors and sensors | `UC_DOOR_ORDER` (24) on the ship's lane with the actor in the payload; exact receipts by F1's one-outstanding-request guarantee, otherwise reconciliation with current state from the publication; effective = target, or an unlocked sensor window, re-evaluated when its inputs change; lift-bound apertures by the lift's target only; settled from tick 0; open collision once the clip ends; a close blocks at once unless a walker is in the doorway when it is decided and the collision was open (stages 1, 4, 6); the door role by the runtime's own classification, both branches (a valid door record's transition tag alone, or its open and close tags; else, record or not, the Mannequin Open/Close pair on one fragment; the data predicate across all bound rigs, then a driven joint present on a bound rig; the Golem's entry door included; r14-1, r15-6, r16-6), gear decided first; apertures that are not doors (gear, other) fixed at their initial row; reopening a deferred close keeps the collision open, and a deferred row carries no clip age; sensors by capsule AABB against the trigger's enclosing ship-frame AABB (all eight corners), the later-ending window kept; a sensor riding a lift carriage that opens a free aperture, and a door carried by a carriage that is not its gate, refused by name at prep (r22-5); a door's ticks agreeing across every qualifying rig its clip binds, a mismatch refused by aperture and rig (r22-6), and on a vehicle with a lift its qualifying rigs' origins equal, else refused likewise (r23-4); per rig, the clips one door call plays together (a complete outcome of `PlayFragmentAt`'s scoped options) baked as one combined endpoint with the completion tick of its last relevant clip, the agreement check across alternative complete outcomes only (r33-4); item-port door links carried in the `interior` section and run depth-first in link order after an order with a verb, each target under its own rules (a close deferred by occupancy), each aperture set at most once per order, links acyclic, at most 8 deep, between free doors, none from a sensor-bound source (r33-5); rows reserved at `Create` and the totals recomputed at restore; hangar doors fixed | durations, sensor boxes and delays **Sourced/Read**; timing **Declared** | adopt |
-| Lift phase machine and plan | `UC_LIFT_CALL` (25) as a session command; its stationary close (action 1) leaving an empty-queue lift in Idle and resuming queued service through Closing once the doors have finished closing, deferral included, a queued call for the current stop removed (r32-1, r33-1); an arrival consuming a queued call for its stop, as the runtime's `Arrive` (r33-1 follow-up); the queue (5) chosen by the stored direction of the last departed leg, the shared open operation, a committed destination from Closing, nearest-in-direction choice, door and gateway phases by lift targets applied at once, `OpenWaitTime` dwell, settling within the tick (at most `6 (q + 1)` steps), the signed displacement from before and after offsets, stored and published, the departure check (each required door's own closing clip finished; no closed or moving door — a free door or any lift's gateway, by role and origin as `SweepLiftLeg` — in the shaft), the ground contact by `box_cast_bounds` on integer bounds (zero travel arrives at once); `blocked` held only by an ended Closing or Gateway and cleared by every successful departure, zero travel included; a current-stop call in Opening or Dwell merged before the capacity check (Opening unchanged, Dwell restarted; r17-8); the queue in canonical order (queued `stop + 1` ascending, zeros last; r16-5); `dest` and `to_offset` canonical in every phase (`dest = at`, `to_offset = at_offset` in Idle, Opening and Dwell; r15-9); `disp` exact in Moving from its second tick, bounded otherwise, the discrete trapezoid; `QueueWaitTime`, `IdlingPeriod` carried unused; riders by support transport; a moving carriage is an obstacle over its swept volume, never pushes a walker and is never stopped by one (§4.5, r26); gate, landing doors and gateways of one lift disjoint | `MaxSpeed`, `EasingDistance`, `OpenWaitTime` **Sourced**; logic, shape, ground contact **Read** (WP-P5); the rest **Declared** | adopt |
+| Doors and sensors | `UC_DOOR_ORDER` (24) on the ship's lane with the actor in the payload; exact receipts by F1's one-outstanding-request guarantee, otherwise reconciliation with current state from the publication; effective = target, or an unlocked sensor window, re-evaluated when its inputs change; lift-bound apertures by the lift's target only; settled from tick 0; open collision once the clip ends; a close blocks at once unless a walker is in the doorway when it is decided and the collision was open (stages 1, 4, 6); the door role by the runtime's own classification, both branches (a valid door record's transition tag alone, or its open and close tags; else, record or not, the Mannequin Open/Close pair on one fragment; the data predicate across all bound rigs, then a driven joint present on a bound rig; the Golem's entry door included; r14-1, r15-6, r16-6), gear decided first; apertures that are not doors (gear, other) fixed at their initial row; reopening a deferred close keeps the collision open, and a deferred row carries no clip age; sensors by capsule AABB against the trigger's enclosing ship-frame AABB (all eight corners), the later-ending window kept; a sensor riding a lift carriage that opens a free aperture, and a door carried by a carriage that is not its gate, refused by name at prep (r22-5); a door's ticks agreeing across every qualifying rig its clip binds, a mismatch refused by aperture and rig (r22-6), and on a vehicle with a lift its qualifying rigs' origins equal, else refused likewise (r23-4); per rig, the clips one door call plays together (a complete outcome of `PlayFragmentAt`'s scoped options) baked as one combined endpoint with the completion tick of its last relevant clip, the agreement check across alternative complete outcomes only (r33-4); item-port door links carried in the `interior` section and run depth-first in link order after an order with a verb, each target under its own rules (a close deferred by occupancy), each aperture set at most once per order, links acyclic, at most 8 deep, between free doors, none from a sensor-bound source (r33-5); each linked target authorised on its own, a locked target refusing a linked open and stopping its branch, the order's `access` word reserved for Part B (r34-a2); scope components factored, at most 16 options each (r34-a4); a playback tick per end beside the collision's completion tick, settling and the lift reading the playback (r34-k8); a stroke resumed from where the door is (`credit`; r34-k1); the authored initial lock (r34-k9); an end with no playable outcome unreachable, refused on lift-bound doors (r34-k4); root-owned door clips found by either tag array (r34-k10); rows reserved at `Create` and the totals recomputed at restore; hangar doors fixed | durations, sensor boxes and delays **Sourced/Read**; timing **Declared** | adopt |
+| Lift phase machine and plan | `UC_LIFT_CALL` (25) as a session command; **the runtime's `FSCLift` machine** (r34): Idle, Closing, Waiting, Moving, Opening, Open; a call checked for capacity first, the committed destination queued until its arrival (5 entries in insertion order with source and enqueue tick); no merge and no dwell restart, a queued current stop consumed in Idle (reopening), Open and at the end of Opening, before any target (r34-a3, r34-k6); the target chosen only after the doors have settled closed, among the queued stops other than `at`, nearest ahead by position from the carriage's actual offset else nearest, ties to the first queued, `dir` by position (r34-k2, -k7); Open closing after `OpenWaitTime` and the `QueueWaitTime` batching wait from the oldest request (r34-k7); the close (action 1) only in Opening or Open, the queue unchanged (r32-1, r34-k2); call sources applying their gateway door verbs at the press, one retry of a blocked leg by the queued request's opening verbs, then the leg cancelled (r34-k3); door-driven phases ending when their doors settle, on the canonical stroke (r34-k1, -k8); an arrival consuming its stop's request (r33-1 follow-up); walkers in the path holding the departure (F8's own); settling within the tick (at most 42 steps); the signed displacement from before and after offsets, stored and published; the ground contact by `box_cast_bounds` on integer bounds (zero travel arrives at once); `dest` and `to_offset` canonical in every phase (r15-9); every stored stop index checked at restore (r34-k5); `disp` exact in Moving from its second tick, bounded otherwise, the discrete trapezoid; `IdlingPeriod` carried unused, the power-down not reproduced (r34-k11); riders by support transport; a moving carriage is an obstacle over its swept volume, never pushes a walker and is never stopped by one (§4.5, r26); gate, landing doors and gateways of one lift disjoint | `MaxSpeed`, `EasingDistance`, `OpenWaitTime`, `QueueWaitTime`, call sources **Sourced**; logic **Read** (`SCLift.cpp`, WP-P5); ground contact **Read**; the walker hold and the stroke **Declared** | adopt |
 | Timers | every timed state as start and duration, compared by elapsed ticks; F1's tick counter the only exhaustion | **Declared** | adopt |
 | `Place` | a relocation with one increment and a discontinuity | **Declared** | adopt for Phase 1; cheat checks in Phase 3 |
 | Prepared start | `player.start_seat` on the primary vehicle (`vehicles[0]`; the pilot placement's where there are placements) (the route migrated so that it is the Golem) resolved at prep by `scenario-start` — the full `Seat` pose id matched exactly once (r14-2), then the initial support query from the authored exit end (stored in µm through the pack, r15-3) (interval `e_z ± g`, anchored groups, horizontal millimetre rounding re-queried before the height and the final checks; r14-6) — to a grounded, clear millimetre pose at the exit end of the attachment's initial state in `player_start`; every first-person scenario has one (`golem_showcase` and `phase1_clearance` migrated); ships placed for walking tests and the contact gate's pose witness by one resting-transform rule from gear supports (r12-3) | **Declared** | adopt |
@@ -3606,13 +3704,13 @@ PR 1 and PR 2 bring in these rows. Part B's settled decisions (§16) become rows
 | Grid hysteresis | 5.2 | a walker within `r` outside the grid | keeps its membership | PR 2 crossings |
 | Gravity during a refused exit | 5.1 | an exit refused for velocity, destination clearance or a link | the walker keeps its ship membership but takes the parent's gravity; it may stay a member indefinitely off a ship moving faster than 100 m/s | PR 2 gravity |
 | Latched move across a crossing | 4.2, 5.4 | every ramp crossing | up to 6 ticks with the carried facing | PR 2 |
-| Door timing; deferred close; sensors by AABB; hangar doors fixed | 6.2 | a door mid-clip; a walker in a closing doorway; a capsule near a sensor corner; a rotated trigger | closed while moving; a close waits for the doorway; a sensor may trigger early by the capsule's AABB and by the enclosing AABB of a rotated trigger (r11-9) | PR 2 doors |
+| Door timing; deferred close; sensors by AABB; hangar doors fixed; strokes by ticks | 6.2 | a door mid-clip; a walker in a closing doorway; a capsule near a sensor corner; a rotated trigger; a two-clip door reversed mid-stroke | closed while moving; a close waits for the doorway; a sensor may trigger early by the capsule's AABB and by the enclosing AABB of a rotated trigger (r11-9); a reversed two-clip door resumes at the proportional point of its new stroke, where the runtime resumes at the nearest frame by pose (r34-k1) | PR 2 doors, lifts |
 | Sensors and door origins fixed in the ship frame; one timing and one origin per aperture | 3.2, 6.2, 6.3 | content with a proximity sensor on a lift carriage opening a free door, a free door or gateway carried by a carriage, a door clip bound to rigs of different `DoorAnimationSpeed`, or, on a vehicle with a lift, to rigs at different origins | refused by name at prep (sensor, door, lift; aperture and rigs with their ticks or origins; r23-4); none in the prepared scenarios (the C2's eight sensors are in their containers and its lift carries only its gate; the Golem has no sensor or lift); a later package carries the owner and stage offset if content needs it (r22-5, r22-6) | PR 1 writer and admission; PR 2 sensors |
 | Linked doors run on orders, once per aperture | 3.2, 6.2 | a link whose source a sensor opens; one order reaching a target by two paths with different verbs or a toggle | a sensor-bound link source is refused at prep (any in the prepared scenarios reported before PR 1 merges); the target is set once per order, where the runtime would set it again; the archive test lists every target reached by two paths (r33-5) | PR 1 writer and admission; PR 2 the C2's front hatch |
 | A door's completion tick from its relevant clips | 3.2 | a clip the door call plays together with its leaves that moves none of the aperture's objects and outlasts them | the aperture's collision opens when its last relevant clip ends, not when that clip ends (r33-4) | PR 1 complete outcomes |
-| Lift machine: no batching or idle return, settling, zero travel; a moving carriage never pushes, never stops | 6.3, 4.5 | the client's batching; zero-duration data; a contact within the skin; a walker in the path or the gate; a walker entering a moving carriage's path | timing differs by the plan and the missing batch wait; departure waits for a clear path; a walker that enters a moving carriage's path is overlapped and counted, not pushed (r26) | PR 2 lifts |
+| Lift machine: no power-down, walkers hold the departure; a moving carriage never pushes, never stops | 6.3, 4.5 | an idle lift past `IdlingPeriod`; a walker in the path or the gate; a walker entering a moving carriage's path; a call refused for capacity | no `PowerUp`/`PowerDown` event (no door, carriage or request changes); departure waits for a clear path where the runtime would not look; a refused call opens no gateway; a walker that enters a moving carriage's path is overlapped and counted, not pushed (r26, r34-k11) | PR 2 lifts |
 | Prepared start from a seat at its initial attachment state | 8 | a scenario wanting a hangar waypoint | not available (a seat only) | PR 2 start |
-| Unused fields (`Mass`, `maxVelGround`, `timeImpulseRecover`, `minFallAngle`, `minSlideAngle`, `size[1]`, `pivot`, `groundContactEps`, `QueueWaitTime`, `IdlingPeriod`) | 3.1, 3.2, 6.3 | a later package needs them | carried and validated, no effect | PR 1 archive |
+| Unused fields (`Mass`, `maxVelGround`, `timeImpulseRecover`, `minFallAngle`, `minSlideAngle`, `size[1]`, `pivot`, `groundContactEps`, `IdlingPeriod`) | 3.1, 3.2, 6.3 | a later package needs them | carried and validated, no effect | PR 1 archive |
 
 ## 13. Owner questions (pending with the owner)
 
@@ -3643,7 +3741,7 @@ PR 1 and PR 2 bring in these rows. Part B's settled decisions (§16) become rows
 | 2 | `WP-F10-scenario.md` (definition and prepared record; its deep-refusal tests: the wrong-environment and wrong-vehicle-level cases run on `phase1_clearance`, each asserted to have executed, finding r22-7) | `player.start_seat` on the primary vehicle, `player_start` (`vehicle_index` 0, seat, feet, facing), `scenario-start`; the game's record check and the deep check require and re-derive it; `phase1_route` migrated to the flight scenario (the Golem as `vehicle` and only, pilot placement, `start_environment` 0, Lorville's pad free) and today's definition kept as `phase1_clearance` (§8); every first-person definition requires `start_seat` (`golem_showcase` and `phase1_clearance` migrated; finding r10-13); the presence rule at source load on the effective camera, the seat resolved at prep and in the deep check, the seat identity compared shallowly (finding r11-10); the terrain level scoped by scenario, `TerrainLevelPath(scenario, frame, texels)`, the stamp's bundle-digest check unchanged (finding r11-1) |
 | 2 | `WP-F7` (clearance runs), `WP-F11` (the flight) and `scripts/contact_gate.ps1` | F7's clearance runs use `phase1_clearance`; F11 flies the migrated `phase1_route` to a free Lorville pad; the contact gate takes `-Vehicle <record>` (with `-Placement` or `-Environment` when that vehicle has several placements) instead of following the pilot, and passes the selection to the PIE gate (`UCContactGateTests.cpp`: `-UCContactVehicle=`, `-UCContactPlacement=`, the selected entry's level and digests verified, the probed actor's placement binding and pad pose checked) (§8; findings r9-2, r9-3, r10-11, r11-11) |
 | 2 | `docs/04-persistent-universe.md` §2.2 | walking is the Rust motor (the game's switch is PR 4's, §16) |
-| 2 | `WP-F1-entity-registry.md` §4's commands table | `UC_LIFT_CALL`'s payload gains `action u32` at 16 (0 call, 1 close, others reserved; finding r32-1) |
+| 2 | `WP-F1-entity-registry.md` §4's commands table | `UC_LIFT_CALL`'s payload gains `action u32` at 16 (0 call, 1 close, others reserved; finding r32-1) and `source u32` at 20 (finding r34-k3); `UC_DOOR_ORDER`'s gains `access u32` at 16 (reserved, 0; finding r34-a2) |
 | 2 | `docs/04-persistent-universe.md` §3 (the registry encoding, the canonical specification of the hashed bytes, WP-F1 §4; finding r21-9) | encoding version 5 and checkpoint v7 (`UCN1CP07`) after F6's 4 and v6; the entity kind walker (3) and its row after the common fields — §2.2's grammar in its order (`mode`, `stance`, `facing`, `grounded`, `pose_epoch`, `jump_seq`, `discontinuity`, `transition_seq`, `reacquire`, then the tagged support with `support_vel`, the tagged input latch with its fences, and Part B's four reserved tags); a ship row's sparse aperture and lift lists after F6's quantum state (a `u32` count, entries `ordinal u32` then the fields in §6.2's and §6.3's order, strictly increasing ordinals, initial rows omitted); restore's added checks (§2.4: the walker invariants, the sparse-row rules, the recomputed reserves); the golden bytes and §2.4's fixtures written from this text (§10) |
 | 1 | `WP-F0-phase1-plan.md` (F8's row and the waves) | F8 needs F6 for Part A and F9 for Part B; F8 Part A in wave 3 after F6 merges; PR 3 alongside F9, PR 4 after F9 merges (finding r14-8; edited on this branch, F6's branch edits only `docs/02-implementation-plan.md`) |
 
@@ -3805,7 +3903,13 @@ the viewer keeps CharacterMovement. **The driver runs in every first-person game
 `player_start` from PR 2 (§8: a first-person definition without `start_seat` is refused at source load), so no game
 scenario starts a first-person player without a walker. Unreal sends intents only: one `UC_WALK` per frame (hold 6 ticks; scripted runs
 send tick-stamped intents), `MountLadder` on the use key, `Place` for respawns and automation teleports, door orders
-and lift calls (`UC_DOOR_ORDER`, `UC_LIFT_CALL`) at once (recovered by §7.3's guarantee: the exact receipt with one request outstanding on the ship lane, else reconciliation with current state), seat claims and releases on the use key. The walker is created
+and lift calls (`UC_DOOR_ORDER`, `UC_LIFT_CALL`) at once (recovered by §7.3's guarantee: the exact receipt with one request outstanding on the ship lane, else reconciliation with current state), seat claims and releases on the use key. A press on a lift panel or call
+button sends `UC_LIFT_CALL` with **that press's call source** (§6.3, finding r34-k3), so the gateways it opens are the
+rules'; Ship Link's lift requests are bare calls. **Linked doors' access** (finding r34-a2): PR 4 defines `access` bit 0
+of `UC_DOOR_ORDER` — Ship Link's owner override for a locked exterior door used from inside
+(`SCShipLinkSubsystem.cpp:13`) — and carries each aperture's door group (exterior, interior, other, as Ship Link
+classifies it) in the pack, so the rules authorise every linked target with the runtime's per-door rule; until then a
+locked linked target refuses a linked open. The walker is created
 by `UC_CREATE` at `player_start` in the ship frame of the primary vehicle's spawned incarnation (`c2_hangar`: its one ship; `phase1_route`: the pilot placement's; tested on both, finding r7-2). Door access applies Ship Link's policy to canonical facts (role, group, cargo flag,
 the published `locked`, the walker's published frame) before sending (amends `docs/04-persistent-universe.md` §3);
 mapped doors use no registrar write, no post-grant correction and no cargo relock — the cargo job sends explicit
@@ -3878,7 +3982,7 @@ Numbers are round 5's (`out/review/f8-brief-astra5.md`).
   rules; hangar-waypoint starts.
 - Witnessing and server replay of walkers (Phase 3); cheat checks on `Place`.
 - Ladder jump-off, slide and mid-ladder exit; the old runtime's Unreal re-placement of a blocked dismount; lift bends;
-  carriage grids; the lift's `QueueWaitTime` batching and `IdlingPeriod` return.
+  carriage grids; the lift's `IdlingPeriod` power-down events (the batching wait is Part A's since round 34).
 
 ## Design review
 
@@ -3919,3 +4023,4 @@ Section numbers in rows 1–4 refer to the brief as it stood in that round.
 | 31 | Astra (`out/review/f8-brief-astra31.md`) | 6 (1 P1, 5 P2) | Revised (r32). F6 is fully merged (PR 1 #102, PR 2 #103), so F8's numbering prerequisite is met, and D22 (AVBD) is merged as #104. Astra confirmed the no-push scope, the numbering against F6 §§8 and 13 (the 196,992-event bound unchanged), Part B, the recounted pack sizes, the two round-29 arithmetic findings correctly declined, and round 30's reported-hit support selection, co-moving transport exclusion and post-landing stance re-probe. **Findings 1 and 2 are answered by one geometric rule (§4.4)**: a ship's `Hull` is an obstacle for every query of the walker's capsule whose capsule **may reach outside the union of the ship's grid objects** — the axis not inside it at the start (§5.2's exact containment), or a cast of the capsule inflated to `r + 2δ_h` along the query's displacement meeting a grid triangle — over the whole path. By the cast contract a sweep without the `Hull` kept its axis more than `r + 2δ_h` from the grid boundary, so no exterior hull triangle is ever first met touching or penetrated, even on an approach split across ticks. **1** the 93 mm-a-tick approach to a wall 100 mm beyond the face, the 100 m/s approach and the 500 mm wall stop on the wall's near side, asserted at every tick with the membership epoch; the open-exit control leaves through an aperture and relocates (§4.4, §10). **2** the centre-path test is gone; the interior sideways move near the top face is pinned — axis contained, the ship's gravity, membership unchanged, the `Hull` active by reach and an enclosed hull triangle stopping the walker (the declared trade-off); PR 2's real-pack tests assert that the C2's ramp and side door, the Golem's entry door and the automation's apertures, opened, pass a capsule out with the `Hull` active (§4.4, §10). **3** retired by the restatement: with no centre-path test there are no rational crossing points, midpoints or 133-bit comparisons (§4.4). **4** a candidate support passes only if its transport of the feet it would commit is within `V_sup`, checked during selection, so the group and later groups fall through to the next passing triangle; two sibling decks, one at 11 m/s and one parked, in both ship-id orders, the parked one recorded, restored on the landing tick (§4.6, §10). **5** one door rule: §3.2's, with the composed rate the binary32 product the runtime stores, then the exact ceiling; F8-1 and §3.3 refer to it; rig `1 + 2⁻²³` and fragment `1 − 2⁻²³` give 60 ticks (not the exact product's 61), beside the reversed clip (§3.2, §3.3, §9.1, §10). **6** the inertia fixtures use 25/s and 60/s as endpoints only, 30/s for signed half ties and 36/s for signed 0.4 and 0.6, with integer gaps for acceleration, braking and reversal (§10). Owner questions unchanged |
 | 32 | Astra (`out/review/f8-brief-astra32.md`) | 6 (1 P1, 5 P2) | Revised (r33). Astra confirmed the numbering against merged F6 (the 196,992-event bound unchanged), the pack counts (4,726,803 Green Glade triangles, 9,623.206 m extent, 5,197,910 across the route), the lift plans (298, 418, 268 ticks) and the gait conversion, and that the no-push scope and Part B hold. **1** `UC_LIFT_CALL` gains `action u32` at offset 16 within the same command (25): 0 a call, 1 **the lift-owned stationary close** (the runtime's `CloseDoors`, which the C2 automation issues at the lower deck before its ground call), 2 and above reserved; at the current stop with the lift stationary (Idle, Opening or Dwell) it closes the gate and landing doors under §6.2's occupancy deferral and leaves the lift in its canonical Idle row, the carriage's displacement 0; tested on the C2 with a walker in the gate, across a checkpoint, then the ground call departing normally (§6.3, §7.3, §10, §14). **2** a door's baked endpoints follow the same signed playback as its duration: open where the open playback ends (`LastFrame` for a positive composed rate, frame 0 for a negative one), closed where it starts, a reversed close likewise; the writer's last-keys bake changes in PR 1; the negative-rate fixture sweeps the doorway at both endpoints (§3.2, §10). **3** prep resolves every playable option on one rig (positive weight, bound, after owner preference and alias filtering) and requires them to agree on endpoint and duration, else refuses naming the options; unequal options tested in both catalog orders (§3.2, §10). **4** declared: the `Hull` activates near any constituent grid face, a buried one included; the 4 m box inside the 20 m box pins the collision with an enclosed plate, membership and the ship's gravity; the exterior-wall and open-aperture controls kept (§4.4, §10). **5** `scenario-start` and the deep check execute the first motor tick and require it to end grounded on the selected triangle; the exit end 100 mm beyond a ledge refused beside an accepted start over the tread (§8, §10). **6** PR 2 depends on PR #105's floating-point-mode guard, being redesigned: ucsim reads MXCSR at every ABI entry and refuses a non-canonical mode (anything but `0x1F80`'s mode bits), the game's C++ call scope sets and restores the mode, Rust-spawned workers check it at start; the writer's binary32 product is nearest-even; a walker cast and tick under a round-toward-zero caller are refused without the scope and equal the default with it (§9.3, §10); the opening line now places Part A in wave 3, as F0 does. Owner questions unchanged |
 | 33 | Astra (`out/review/f8-brief-astra33.md`) | 7 (7 P2) | Revised (r34). Astra confirmed the numbering against merged F6 (the 196,992-event bound unchanged), the pack counts (4,726,803 Green Glade triangles, 5,197,910 across the route), that the C2 and Golem grid meshes pass the closure rule, the lift plans (298, 418, 268 ticks), the gait conversion (60 v-units per µm/s), the no-push scope and Part B. **1** the stationary close removes a queued call for the current stop and keeps every other: with the queue empty the lift stays Idle and nothing departs; with a stop queued, the same tick's stage 4 enters Closing, and the departure check waits for each door's own closing clip, deferral included (the runtime's Closing likewise waits for its doors); both queue states tested with a walker in the gate and a restore during the close, plus the zero-duration departure on the close's tick (§6.3, §7.3). **2** walkability uses `ẑ_m`, the walker's up carried at full binary64 precision from the links' canonical quaternions, never the ppm capsule axis, with one comparison at selection, revalidation, the stance re-probe and restore; F8-2 restated; the quaternion `[453782946, 0, 0, 973140557]` (about 50.000005°) refused at all three on both targets, the ppm axis asserted to give the opposite answer (§4.3, §4.5, §4.6, §2.4, §9.1, §10). **3** §5.2's predicates take their segment as an argument: both parts of the `Hull` test pass the query's own axis (its parity ray from the centre rounded to the nearest s-unit, covered within a unit of a face by part (b)), and membership alone passes the ship-upright capsule; the rolled wall (feet at ship `z = 0`, grid box 800–1,400 mm) added to the cast and destination-clearance tests (§4.4, §5.2, §10). **4** a door call's clips are resolved as `PlayFragmentAt` plays them: each complete outcome (a maximal set of non-conflicting scoped options) gives a combined endpoint and the completion tick of its last relevant clip, an outcome whose options share a channel of the aperture's bones is refused, and agreement is required across complete outcomes only; tested with a disjoint-scope pair (30 and 60 ticks, accepted at 60), a competing pair (refused) and a third empty-scope option (§3.2, §10). **5** carried: `interior` gains a door-links part from the package's `item_port_links` (source, verb, target, verb), run depth-first in link order after an order with a verb, each target under its own rules (a close deferred by occupancy), each aperture set at most once per order; acyclic, at most 8 deep, between free doors, no sensor-bound source; the presenter no longer follows the runtime's links for mapped vehicles; the C2's front hatch tested by reading its links and sweeping the four openings, with a deferred ramp close (§3.2, §3.4–§3.6, §6.2, §10, §11, §12, B5). **6** B5: the mapped driver presents the published endpoint with the local gangway ground stop disabled, as N6's comparison held it off, registered at PR 4; each of the 20 live ramp crossings checks the presented ramp against the packed open surface within N6's tolerances, with the stop never firing. **7** the reversed-clip fixture pinned at four signed rates, ±1 in 60 ticks and ±0.5 in 120, each as open and as reversed close, with both endpoints asserted per rate and direction (§10). **Follow-up found while answering 1** (the coordinator asked for it before the next review): a call for a leg's destination made during the leg stayed queued after arrival, so F8 served that stop a second time after Dwell, where the runtime's `FSCLift::Arrive` cancels it (`SCLift.cpp:389`). Step 5 now removes a queued call for the arrival stop, and restore refuses an Opening or Dwell row with `at` queued. Tested on the C2 with a mid-leg call for the top stop and a restore mid-leg with the call queued: one service, Dwell not restarted, then Idle (§6.3, §10). Owner questions unchanged |
+| 34 | Astra (`out/review/f8-brief-astra34.md`, whole brief) and Kimi K3.1 Pro (`out/review/f8-kimi34.md`, §3.2 and §6 against the runtime code) | Astra 5 (1 P1, 4 P2); Kimi 11 (5 P1, 4 P2, 2 P3) | Revised (r35). Astra confirmed the numbering against merged F6 (kinds 7–8, commands 22–25, ABI v3.4, encoding 5, checkpoint v7, the 196,992-event bound), the pack counts (4,726,803 and 5,197,910 triangles), the grid closure, the lift plans (298, 418, 268 ticks), the gait conversion, the no-push scope, round 33's resolutions and Part B. **Astra.** **a1** `F` gains clause (iv), non-lengthening, `x′ · x′ ≤ (⌈|x|⌉ + 66)²` in `i128`, because the support-plane equality does not contain 0; a refusal by (iv) alone goes to step 3 and has no fallback direction; the `z = x/2` wedge under the `1001x − 2000z ≥ 0` ceiling pinned in both solves (`x′ = 0`, `u′ = 0`) (§4.5, F8-10, §10). **a2** every linked target is authorised on its own: a locked target refuses a linked open, keeps its row and stops its branch; `UC_DOOR_ORDER` reserves `access u32` at 16 (0 in PR 2), whose bit 0 (Ship Link's owner override) and the door group PR 4 defines in B5; tested with an unlocked source, a locked target with its own link, an unlocked sibling and a replay (§6.2, §7.3, B5, §10). **a3** in Idle and Open a queued `at` is consumed before any target is chosen; both command orders tested; resolved once with Kimi 2 and 6 (§6.3). **a4** door outcomes are factored into scope components, the endpoint and both ticks compared per component without enumerating outcomes, a component of more than 16 options refused by name; the 32-pair fixture and a per-component archive report (§3.2, §3.5, §10). **a5** F8's timers add no exhaustion condition and F6's whole-call preflight is retained; the low-watermark test paired with a restored walker and a moving lift lacking one tick's watermark headroom (and the serial reserve): restore and publication succeed, the step returns `UC_INVALID` before either advances (§6.4, §10). **Kimi** — its reading of `SCLift.cpp`, `SCVehicleLifts.cpp`, `SCVehicle.cpp`, `SCExploration.cpp` and `sim_pack.rs` checked line by line and found right in every finding; no arithmetic in this round's findings needed correcting. §6.3 now follows `FSCLift` step for step, retiring rounds 4–33's Gateway phase, sorted queue, current-stop merge and fixed door timers. **k1** aperture rows gain `credit` (published in `UcAperture`'s former reserved word): a reversed stroke resumes where the door is, exactly for a reversible clip and proportionally (Declared) for a two-clip door; Closing, Waiting and Opening end when their doors settle, so a closed Idle lift departs without a Closing and an open one settles Opening at once; half-stroke and already-at-end tests (§6.2, §6.3, §7.4, §10). **k2** the close is accepted only in Opening or Open, leaves the queue unchanged and the target is chosen only after the doors have settled closed; the empty, `[at]`, `[at, top]` and nearer-call-during-Closing cases tested; round 33's removal of a queued `at` at the close is retired (§6.3, §7.3). **k3** lifts carry call sources (the press's gateway door verbs, from the interaction links); `UC_LIFT_CALL` gains `source u32` at 20; a source opens its gateways at the press, a blocked leg gets one retry by the queued request's opening verbs and is then cancelled, so a closed shaft door no longer starves the queue; the gateway `legs` mask is dropped; the C2's Exit Ship press, retry success and retry failure tested (§3.2, §3.6, §6.3, §7.3, B5, §10). **k4** doors carry `playable` bits: a lift-bound door that cannot play both ends, and a sensor on such a door, are refused; a free door's unplayable end is unreachable (order `DENIED`, link skipped) (§3.2, §3.4, §6.2, §10). **k5** restore checks every stored stop index and queued source before any use, with forged cases per phase (§6.3, §10). **k6** no merge and no dwell restart: a call for `at` takes ordinary capacity, is consumed in Idle, Open and at the end of Opening, and Opening may hold it; overlaps a3 (§6.3, §10). **k7** the destination stays queued until its arrival and counts toward capacity; the queue keeps insertion order, sources and enqueue ticks (r16-5's sorted order retired); `QueueWaitTime` is the batching wait from the oldest request; ties go to the first queued; distances and `dir` by position from the carriage's actual offset; each tested (§6.3, §7.4, §10). **k8** each door end has a playback tick (all clips the call starts) beside the collision's completion tick; settling and the lift read the playback tick; the long non-posing clip tested (§3.2, §6.2, §10). **k9** `initial_locked` from the door record initialises a free door's `locked`; tested with a sensor and an unlock (§3.2, §6.2, §10). **k10** the writer's root-door discovery reads `frag_tags` and `tags`; a tags-only fixture (§3.2, §10). **k11** declined as a state and the claim narrowed: the power-down changes no door, carriage or request, so `IdlingPeriod` stays carried and unused and F8 does not claim the power events (§6.3, §12, §18). Owner questions unchanged |
