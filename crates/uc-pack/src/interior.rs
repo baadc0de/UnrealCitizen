@@ -610,7 +610,8 @@ impl Interior {
             for axis in 0..3 {
                 let width = i64::from(s.hi_mm[axis]) - i64::from(s.lo_mm[axis]);
                 ensure!(width >= 0, "{what}: lo > hi on axis {axis}");
-                // Half extents in [50, 2,000] mm, compared on the width: [100, 4,000] mm.
+                // Half extents in [50, 24,000] mm (`SENSOR_HALF_MM`, implementation note i10), compared on the width:
+                // [100, 48,000] mm.
                 ensure!(
                     (2 * SENSOR_HALF_MM.0..=2 * SENSOR_HALF_MM.1).contains(&width),
                     "{what}: half extent {}.{} mm on axis {axis} is outside [{}, {}] mm (WP-F8 §3.4)",

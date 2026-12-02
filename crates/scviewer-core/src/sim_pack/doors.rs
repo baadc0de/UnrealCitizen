@@ -38,6 +38,9 @@ pub(crate) struct Channel {
     /// The channel's own animation: `⌈frame_count⌉` frames at `fps` (its listed source, else the clip's).
     pub own_last: u32,
     pub own_fps: u32,
+    /// Its source animation's `start_rotation` (sidecar `[w, x, y, z]`): a rotation is relative to it when it is not the
+    /// identity (`SCAnimImporter.cpp:313`).
+    pub anchor: Option<[f64; 4]>,
 }
 /// One fragment entry of a clip.
 #[derive(Clone, Debug)]
@@ -71,6 +74,8 @@ pub(crate) struct Clip {
     pub frags: Vec<Frag>,
     /// By the keyed node's exact name.
     pub channels: BTreeMap<String, Vec<Channel>>,
+    /// `FSCImportedClip::bCyclic`: its positions are deltas about the receiver's bind (`motion::cyclic`).
+    pub cyclic: bool,
 }
 /// A door record (`SCItemDoorParams` via the instance's `door`).
 #[derive(Clone, Debug, Default)]
@@ -116,6 +121,11 @@ pub(crate) struct Rig {
     pub door: Option<DoorRecord>,
     /// The instance's origin, mm, pack basis.
     pub origin_mm: [i32; 3],
+    /// Per node, its bind rotation and translation (the mesh's local transform, pack axes): an anchored rotation and a
+    /// cyclic position resolve against it.
+    pub bind: Vec<(glam::DQuat, glam::DVec3)>,
+    /// The nodes that pose collision: those with physics shapes and their ancestors.
+    pub posing: BTreeSet<String>,
 }
 fn own_path(p: &str) -> String {
     let p = p.replace('\\', "/");
@@ -194,7 +204,7 @@ impl Catalog {
                 Frag {
                     fragment: f["fragment"].as_str().unwrap_or_default().to_owned(),
                     key: f["guid"].as_str().filter(|g| !g.is_empty()).map(str::to_owned).unwrap_or_else(|| f.to_string()),
-                    weight: f["option_weight"].as_f64().filter(|w| w.is_finite()).map_or(1., |w| w.max(0.)),
+                    weight: f64::from(super::motion::option_weight(f)),
                     tags: strings(&f["tags"]),
                     frag_tags: strings(&f["frag_tags"]),
                     scopes: strings(&f["scopes"]),
@@ -222,20 +232,23 @@ impl Catalog {
                 if rotation.is_none() && position.is_none() {
                     continue;
                 }
-                let (own_fps, own_last) = match (sources, c["source"].as_u64()) {
-                    (Some(list), Some(i)) => list.get(i as usize).and_then(Self::timing).unwrap_or((fps, last_frame)),
-                    _ => (fps, last_frame),
+                let source = match (sources, c["source"].as_u64()) {
+                    (Some(list), Some(i)) => list.get(i as usize),
+                    _ => None,
                 };
+                let (own_fps, own_last) = source.and_then(Self::timing).unwrap_or((fps, last_frame));
+                let anchor = quat(&source.unwrap_or(side)["start_rotation"]);
                 channels.entry(node.to_owned()).or_default().push(Channel {
                     source_path: c["source_skeleton_path"].as_str().unwrap_or_default().to_owned(),
                     rotation,
                     position,
                     own_last,
                     own_fps,
+                    anchor,
                 });
             }
         }
-        Some(Clip { entry: 0, name, owner, fps, last_frame, frags, channels })
+        Some(Clip { entry: 0, name, owner, fps, last_frame, frags, channels, cyclic: super::motion::cyclic(side) })
     }
     /// The binding of a clip to a rig (`DeriveBinding`): per animated node the clip keys, the variant whose source path
     /// scores best against the rig's mesh path (`ProvenanceScore`; ties to the smaller `path/name`).
@@ -550,6 +563,30 @@ fn check_rates(cat: &Catalog, rig: &Rig, unit: &Unit, what: &str, options: &[Opt
     Ok(())
 }
 
+/// A channel's pose at one end of a clip on a rig, as the runtime samples it (`SCAnimImporter.cpp:313`, `:321`): the
+/// rotation relative to its source's start rotation about the node's bind when that is not the identity, the position a
+/// delta about the bind for a cyclic clip, in the pack's axes; for comparing complete outcomes (review round 2, Terra
+/// findings 3 and 4: raw keys equal under different anchors are different poses). Rounded to 1e-9 (a quaternion with
+/// its sign fixed), so one pose reached by two exact routes compares equal.
+fn endpoint(rig: &Rig, clip: &Clip, t: &Track, kind: u8, at_last: bool) -> String {
+    let (bind_q, bind_t) = rig.nodes.iter().position(|n| *n == t.bone).and_then(|i| rig.bind.get(i).copied()).unwrap_or_default();
+    let fixed = |v: &[f64]| -> Vec<i64> { v.iter().map(|x| (x * 1e9).round() as i64).collect() };
+    let value = match kind {
+        0 => t.channel.rotation.and_then(|(f, l)| {
+            let q = super::motion::sidecar_rotation(if at_last { l } else { f })?;
+            let anchor = t.channel.anchor.and_then(super::motion::sidecar_rotation);
+            let r = super::motion::resolved_rotation(q, anchor, bind_q);
+            let r = if [r.w, r.x, r.y, r.z].into_iter().find(|v| *v != 0.).unwrap_or(1.) < 0. { -r } else { r };
+            Some(fixed(&[r.w, r.x, r.y, r.z]))
+        }),
+        _ => t.channel.position.map(|(f, l)| {
+            let p = super::motion::sidecar_position(if at_last { l } else { f });
+            fixed(&super::motion::resolved_position(p, super::motion::sidecar_position(f), clip.cyclic, bind_t).to_array())
+        }),
+    };
+    value.map_or_else(String::new, |v| format!("{v:?}"))
+}
+
 /// One door call on one rig: its options factored into scope components, each component's maximal sets agreeing on
 /// the aperture's channels, and the complete outcomes on their completion and playback; the refusals of §3.2 named.
 fn call(cat: &Catalog, rig: &Rig, unit: &Unit, ri: usize, what: &str, options: Vec<Opt>, reversible: bool) -> Result<Call> {
@@ -672,11 +709,7 @@ fn call(cat: &Catalog, rig: &Rig, unit: &Unit, ri: usize, what: &str, options: V
                             continue;
                         }
                         relevant = true;
-                        let value = match kind {
-                            0 => t.channel.rotation.map(|(f, l)| format!("{:?}", if at_last { l } else { f })),
-                            _ => t.channel.position.map(|(f, l)| format!("{:?}", if at_last { l } else { f })),
-                        };
-                        sig.insert((bone, kind), value.unwrap_or_default());
+                        sig.insert((bone, kind), endpoint(rig, &cat.clips[clip], &t, kind, at_last));
                     }
                     if relevant {
                         done = done.max(d);
@@ -803,7 +836,7 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
         let rig = &rigs[ri];
         let t = tags(rig);
         let open_options = cat.options(&unit.fragment, &t.open, rig, t.speed);
-        let open = if open_options.is_empty() { None } else { Some(call(cat, rig, unit, ri, "the open call", open_options, t.reverse)?) };
+        check_rates(cat, rig, unit, "the open call", &open_options)?;
         let (close_options, reverse) = if t.reverse {
             (cat.options(&unit.fragment, &t.open, rig, -t.speed), true)
         } else {
@@ -814,16 +847,16 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
         // A shared clip: the close call plays the open call's clips; classified by the ends both signed calls reach.
         let shared = !reverse
             && !close_options.is_empty()
-            && open.as_ref().is_some_and(|o| {
-                let open_clips: BTreeSet<usize> = o.options.iter().flat_map(|x| x.clips.keys().copied()).collect();
+            && !open_options.is_empty()
+            && {
+                let open_clips: BTreeSet<usize> = open_options.iter().flat_map(|x| x.clips.keys().copied()).collect();
                 let close_clips: BTreeSet<usize> = close_options.iter().flat_map(|x| x.clips.keys().copied()).collect();
                 open_clips == close_clips
-            });
+            };
         let mut mode = if reverse { CloseMode::Reversed } else { CloseMode::Forward };
         if shared {
-            let o = open.as_ref().unwrap();
             let sign = |opts: &[Opt]| -> BTreeMap<usize, bool> { opts.iter().flat_map(|x| x.clips.iter().map(|(c, r)| (*c, *r > 0.))).collect() };
-            let (a, b) = (sign(&o.options), sign(&close_options));
+            let (a, b) = (sign(&open_options), sign(&close_options));
             let opposite = a.iter().all(|(c, s)| b.get(c) != Some(s));
             let same = a.iter().all(|(c, s)| b.get(c) == Some(s));
             ensure!(
@@ -834,7 +867,10 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
             );
             mode = if opposite { CloseMode::ReversibleShared } else { CloseMode::InertShared };
         }
+        // Both calls of a reversible door are drawn afresh and resumed by pose, so each must be one effective playback
+        // (finding r39-a2), a reversible shared clip's open call included (review round 2, Kimi finding 1).
         let reversible = matches!(mode, CloseMode::Reversed | CloseMode::ReversibleShared);
+        let open = if open_options.is_empty() { None } else { Some(call(cat, rig, unit, ri, "the open call", open_options, reversible)?) };
         let close = if close_options.is_empty() || mode == CloseMode::InertShared {
             if close_options.is_empty() {
                 mode = CloseMode::None;
@@ -898,6 +934,36 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
             (rigs[p.ri].id.clone(), Bake { open, closed })
         })
         .collect();
+    // Both endpoints key the same channels of the bones that pose the aperture's collision (review round 2, Terra finding
+    // 5; implementation note i18). The runtime holds a finished playback (`EvaluateClips` layers held entries by start
+    // order), so a collision channel one endpoint keys and the other leaves keeps whatever the door's history left there:
+    // after a close and an open it is not the open bake's bind-pose value. One aperture's two endpoints cannot carry that;
+    // refused by name (a reversed, reversible, inert or closeless door bakes both endpoints from the same clips).
+    for p in per.iter().filter(|p| p.mode == CloseMode::Forward) {
+        let rig = &rigs[p.ri];
+        let bones = unit.bones.get(&p.ri).cloned().unwrap_or_default();
+        let bake = &bakes[&rig.id];
+        let keyed = |ends: &[(usize, bool)]| -> BTreeSet<(String, u8)> {
+            ends.iter()
+                .flat_map(|(c, _)| channels(cat, *c, rig))
+                .filter(|(b, _, _)| bones.contains(b) && rig.posing.contains(b))
+                .map(|(b, k, _)| (b, k))
+                .collect()
+        };
+        let (open, closed) = (keyed(&bake.open), keyed(&bake.closed));
+        let list = |s: &mut dyn Iterator<Item = &(String, u8)>| -> String {
+            let v: Vec<String> = s.map(|(b, k)| format!("{b} {}", if *k == 0 { "rotation" } else { "position" })).collect();
+            if v.is_empty() { "none".into() } else { v.join(", ") }
+        };
+        ensure!(
+            open == closed,
+            "{}: rig {}: its open and closed endpoints key different channels of its collision bones (open only: {}; closed only: {}); the runtime holds a finished playback, so such a channel's pose depends on the door's history, which one aperture cannot carry (WP-F8 §3.2, implementation note i18)",
+            unit.id,
+            rig.id,
+            list(&mut open.difference(&closed)),
+            list(&mut closed.difference(&open))
+        );
+    }
     let mut report = vec![];
     for p in &per {
         let line = |what: &str, c: &Option<Call>| match c {
@@ -930,61 +996,84 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
     }))
 }
 
+/// A pair of `door` units (indices into the list given) that one rig cannot play independently, with the refusal.
+#[derive(Clone, Debug)]
+pub(crate) struct Conflict {
+    pub a: usize,
+    pub b: usize,
+    pub message: String,
+}
 /// Two `door` units with a common qualifying rig (findings r36-k5, r40-a5, r41-a1): refused on a vehicle with a lift;
-/// elsewhere their door calls' options must not conflict and their clips must drive no common channel.
-pub(crate) fn shared_rigs(cat: &Catalog, rigs: &[Rig], units: &[(&Unit, &Door)], has_lift: bool) -> Result<Vec<String>> {
+/// elsewhere their door calls' options must not conflict and their clips must drive no common channel. The calls are
+/// the ones the runtime plays (`ClipDrivesDoor`, `SCVehicle.cpp:312`): the open tag, and the close tag unless the door
+/// closes by its transition backwards (review round 2, Kimi finding 3). Every conflicting pair is returned, one per pair
+/// and rig, with the report.
+pub(crate) fn shared_rig_conflicts(cat: &Catalog, rigs: &[Rig], units: &[(&Unit, &Door)], has_lift: bool) -> (Vec<String>, Vec<Conflict>) {
     let mut report = vec![];
+    let mut found = vec![];
     for (i, (ua, da)) in units.iter().enumerate() {
-        for (ub, db) in &units[i + 1..] {
+        for (j, (ub, db)) in units.iter().enumerate().skip(i + 1) {
             for &ri in da.qualifying.iter().filter(|r| db.qualifying.contains(r)) {
                 let rig = &rigs[ri];
                 report.push(format!("rig {} qualifies for {} and {} (vehicle lift: {has_lift})", rig.id, ua.id, ub.id));
-                ensure!(
-                    !has_lift,
-                    "rig {} qualifies for two door apertures, {} and {}, on a vehicle with a lift (WP-F8 §3.2, finding r36-k5)",
-                    rig.id,
-                    ua.id,
-                    ub.id
-                );
-                let calls = |u: &Unit| -> Vec<Opt> {
-                    let t = tags(rig);
-                    let mut v = cat.options(&u.fragment, &t.open, rig, t.speed);
-                    if let Some(c) = &t.close {
-                        v.extend(cat.options(&u.fragment, c, rig, t.speed));
+                let conflict = || -> Option<String> {
+                    if has_lift {
+                        return Some(format!(
+                            "rig {} qualifies for two door apertures, {} and {}, on a vehicle with a lift (WP-F8 §3.2, finding r36-k5)",
+                            rig.id, ua.id, ub.id
+                        ));
                     }
-                    v
-                };
-                let (oa, ob) = (calls(ua), calls(ub));
-                for a in &oa {
-                    for b in &ob {
-                        ensure!(
-                            !conflicts(&a.scopes, &b.scopes),
-                            "rig {}: door apertures {} and {} have conflicting scopes {:?} and {:?}; their strokes would interrupt each other (WP-F8 §3.2, finding r40-a5)",
+                    let calls = |u: &Unit| -> Vec<Opt> {
+                        let t = tags(rig);
+                        let mut v = cat.options(&u.fragment, &t.open, rig, t.speed);
+                        if !t.reverse
+                            && let Some(c) = &t.close
+                        {
+                            v.extend(cat.options(&u.fragment, c, rig, t.speed));
+                        }
+                        v
+                    };
+                    let (oa, ob) = (calls(ua), calls(ub));
+                    for a in &oa {
+                        for b in &ob {
+                            if conflicts(&a.scopes, &b.scopes) {
+                                return Some(format!(
+                                    "rig {}: door apertures {} and {} have conflicting scopes {:?} and {:?}; their strokes would interrupt each other (WP-F8 §3.2, finding r40-a5)",
+                                    rig.id, ua.id, ub.id, a.scopes, b.scopes
+                                ));
+                            }
+                        }
+                    }
+                    let drives = |o: &[Opt]| -> BTreeSet<(String, u8)> {
+                        o.iter().flat_map(|x| x.clips.keys().flat_map(|&c| channels(cat, c, rig))).map(|(b, k, _)| (b, k)).collect()
+                    };
+                    drives(&oa).intersection(&drives(&ob)).next().map(|ch| {
+                        format!(
+                            "rig {}: door apertures {} and {} both drive channel {} {} (WP-F8 §3.2, finding r41-a1)",
                             rig.id,
                             ua.id,
                             ub.id,
-                            a.scopes,
-                            b.scopes
-                        );
-                    }
-                }
-                let drives = |o: &[Opt]| -> BTreeSet<(String, u8)> {
-                    o.iter().flat_map(|x| x.clips.keys().flat_map(|&c| channels(cat, c, rig))).map(|(b, k, _)| (b, k)).collect()
+                            ch.0,
+                            if ch.1 == 0 { "rotation" } else { "position" }
+                        )
+                    })
                 };
-                if let Some(ch) = drives(&oa).intersection(&drives(&ob)).next() {
-                    bail!(
-                        "rig {}: door apertures {} and {} both drive channel {} {} (WP-F8 §3.2, finding r41-a1)",
-                        rig.id,
-                        ua.id,
-                        ub.id,
-                        ch.0,
-                        if ch.1 == 0 { "rotation" } else { "position" }
-                    );
+                if let Some(message) = conflict() {
+                    found.push(Conflict { a: i, b: j, message });
                 }
             }
         }
     }
-    Ok(report)
+    (report, found)
+}
+/// [`shared_rig_conflicts`], refusing the first conflict (a vehicle's rule; the writer refuses in `plan`).
+#[cfg(test)]
+pub(crate) fn shared_rigs(cat: &Catalog, rigs: &[Rig], units: &[(&Unit, &Door)], has_lift: bool) -> Result<Vec<String>> {
+    let (report, conflicts) = shared_rig_conflicts(cat, rigs, units, has_lift);
+    match conflicts.into_iter().next() {
+        Some(c) => bail!("{}", c.message),
+        None => Ok(report),
+    }
 }
 
 /// A rig-timed action (a seat's Retract or Deploy, WP-F8 §3.2): the playback tick of the fragment's options for `tag` on

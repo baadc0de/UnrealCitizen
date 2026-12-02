@@ -110,7 +110,7 @@ pub(super) fn fragment_play<'a>(
             !anims.contains(&n) && anims.iter().any(|a| names.contains(a))
         });
         f["fragment"].as_str() == Some(fragment)
-            && f["option_weight"].as_f64().unwrap_or(1.) > 0.
+            && option_weight(f) > 0.
             && tagged
             && !alias
     };
@@ -146,7 +146,7 @@ pub(super) fn fragment_play<'a>(
             .unwrap_or(1.);
         let entry = options
             .entry(key)
-            .or_insert((f["option_weight"].as_f64().unwrap_or(1.), vec![]));
+            .or_insert((f64::from(option_weight(f)), vec![]));
         entry.1.push((c, speed >= 0.));
     }
     options
@@ -161,6 +161,12 @@ pub(super) fn fragment_play<'a>(
         .map(|(_, clips)| clips)
         .unwrap_or_default()
 }
+/// A fragment entry's option weight as the runtime holds it (`FSCClipFragment::OptionWeight`, a float,
+/// `SCAnimImporter.cpp:102`): a finite number, at least 0, rounded to binary32 (1e-50 is 0), else 1 (review round 2, Kimi
+/// finding 4).
+pub(super) fn option_weight(f: &J) -> f32 {
+    f["option_weight"].as_f64().filter(|w| w.is_finite()).map_or(1., |w| w.max(0.) as f32)
+}
 /// The entries of one clip name merged as the importer merges them into one clip (`FSCImportedClip`): each channel a
 /// later entry keys replaces the same channel of an earlier one per source skeleton, and the merged clip then binds as
 /// one.
@@ -171,6 +177,8 @@ pub(super) fn merge(base: &mut Channels, top: Channels) {
             if let Some(below) = variants.iter_mut().find(|k| k.source == key.source) {
                 if key.position.is_some() {
                     below.position = key.position;
+                    below.first_position = key.first_position;
+                    below.cyclic = key.cyclic;
                 }
                 if key.rotation.is_some() {
                     below.rotation = key.rotation;
@@ -186,14 +194,71 @@ pub(super) fn merge(base: &mut Channels, top: Channels) {
 pub(super) struct Key {
     source: String,
     position: Option<V>,
+    /// The channel's first position key, and whether its clip is cyclic (a cyclic position is a delta from it).
+    first_position: Option<V>,
+    cyclic: bool,
     rotation: Option<Q>,
     anchor: Option<Q>,
 }
-fn rotation(v: &J) -> Result<Q> {
-    let [w, x, y, z]: [f64; 4] = serde_json::from_value(v.clone())?;
+/// A sidecar rotation `[w, x, y, z]` in the pack's axes (`FSCClipSampling::SidecarRotation`), normalised; `None` for a
+/// zero quaternion.
+pub(super) fn sidecar_rotation([w, x, y, z]: [f64; 4]) -> Option<Q> {
     let q = Q::from_xyzw(x, z, -y, w);
-    ensure!(q.length_squared() > 0., "zero sidecar quaternion");
-    Ok(q.normalize())
+    (q.length_squared() > 0.).then(|| q.normalize())
+}
+/// A sidecar position in the pack's axes (`FSCClipSampling::SidecarPosition`).
+pub(super) fn sidecar_position([x, y, z]: [f64; 3]) -> V {
+    V::new(x, z, -y)
+}
+/// A keyed rotation on a receiver node whose bind rotation is `bind` (`SCAnimImporter.cpp:313`): relative to the source's
+/// start rotation when that is not the identity, else absolute.
+pub(super) fn resolved_rotation(q: Q, anchor: Option<Q>, bind: Q) -> Q {
+    match anchor {
+        Some(a) if a.xyz().abs().max_element() > 1e-6 => bind * a.inverse() * q,
+        _ => q,
+    }
+}
+/// A keyed position on a receiver node whose bind translation is `bind` (`SCAnimImporter.cpp:321`): a cyclic clip's
+/// is a delta from its first key about the bind, any other clip's absolute (review round 2, Terra finding 4).
+pub(super) fn resolved_position(p: V, first: V, cyclic: bool, bind: V) -> V {
+    if cyclic { bind + p - first } else { p }
+}
+/// Whether a clip is cyclic (`FSCAnimImporter::Read`, `SCAnimImporter.cpp:120`): every channel with more than one key
+/// ends within 0.1° (rotation) or 0.0001 (position, per component) of its first key, and some key moves beyond that. Read
+/// from the raw sidecar keys of every channel variant, never from a name.
+pub(super) fn cyclic(sidecar: &J) -> bool {
+    let quat = |v: &J| -> Q {
+        serde_json::from_value::<[f64; 4]>(v.clone())
+            .ok()
+            .map(|[w, x, y, z]| Q::from_xyzw(x, y, z, w))
+            .filter(|q| q.length_squared() > 0.)
+            .map_or(Q::IDENTITY, Q::normalize)
+    };
+    let vec3 = |v: &J| -> [f64; 3] { serde_json::from_value(v.clone()).unwrap_or_default() };
+    let angle = |a: Q, b: Q| (2. * a.dot(b).powi(2) - 1.).clamp(-1., 1.).acos();
+    let same = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() <= 0.0001);
+    let limit = 0.1f64.to_radians();
+    let (mut cyclic, mut moving) = (true, false);
+    for value in sidecar["bones"].as_object().map(|o| o.values().collect::<Vec<_>>()).unwrap_or_default() {
+        for c in value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value)).iter().filter(|c| c.is_object()) {
+            let r = arr(&c["rotation"]);
+            if r.len() > 1 {
+                let first = quat(&r[0]);
+                cyclic &= angle(first, quat(&r[r.len() - 1])) < limit;
+                moving |= r.iter().any(|k| angle(first, quat(k)) > limit);
+            }
+            let p = arr(&c["position"]);
+            if p.len() > 1 {
+                let first = vec3(&p[0]);
+                cyclic &= same(first, vec3(&p[p.len() - 1]));
+                moving |= p.iter().any(|k| !same(first, vec3(k)));
+            }
+        }
+    }
+    cyclic && moving
+}
+fn rotation(v: &J) -> Result<Q> {
+    sidecar_rotation(serde_json::from_value(v.clone())?).context("zero sidecar quaternion")
 }
 pub(super) fn channels<'a>(
     clip: Option<&J>,
@@ -203,6 +268,7 @@ pub(super) fn channels<'a>(
     let mut keys = Channels::new();
     let Some(clip) = clip else { return Ok(keys) };
     let sidecar: J = serde_json::from_slice(files(string(clip, "sidecar")?)?)?;
+    let cyclic = cyclic(&sidecar);
     for value in sidecar["bones"]
         .as_object()
         .context("missing clip bones")?
@@ -230,8 +296,9 @@ pub(super) fn channels<'a>(
             if c["has_position"] != false
                 && let Some(p) = sample("position")
             {
-                let p = vector(p)?;
-                key.position = Some(V::new(p.x, p.z, -p.y));
+                key.position = Some(sidecar_position(vector(p)?.to_array()));
+                key.first_position = arr(&c["position"]).first().map(vector).transpose()?.map(|f| sidecar_position(f.to_array()));
+                key.cyclic = cyclic;
             }
             if c["has_rotation"] != false
                 && let Some(q) = sample("rotation")
@@ -278,29 +345,32 @@ fn variant<'k>(keys: &'k [Key], receiver: &str) -> Option<&'k Key> {
     })
 }
 /// A node's local transform under the layered clips: each layer's variant chosen for the receiver, then each channel
-/// (position; rotation with its anchor) taken from the latest layer that keys it.
+/// (position with its first key and cyclic flag; rotation with its anchor) taken from the latest layer that keys it. An
+/// alias node (`animate` false) receives no channel.
 pub(super) fn local(node: &geometry::Node, keys: &Keys, receiver: &str) -> Result<M> {
+    if !node.animate {
+        return Ok(node.local);
+    }
     let mut keyed = false;
-    let (mut position, mut rotation, mut anchor) = (None, None, None);
+    let (mut position, mut rotation) = (None, None);
     for key in keys.layers.iter().filter_map(|l| l.get(&node.name).and_then(|v| variant(v, receiver))) {
         keyed = true;
-        if key.position.is_some() {
-            position = key.position;
+        if let Some(p) = key.position {
+            position = Some((p, key.first_position.unwrap_or(p), key.cyclic));
         }
-        if key.rotation.is_some() {
-            rotation = key.rotation;
-            anchor = key.anchor;
+        if let Some(q) = key.rotation {
+            rotation = Some((q, key.anchor));
         }
     }
     if !keyed {
         return Ok(node.local);
     }
     let (scale, bind, p) = node.local.to_scale_rotation_translation();
-    let rotation = rotation
-        .map(|q| match anchor {
-            Some(a) if a.xyz().abs().max_element() > 1e-6 => bind * a.inverse() * q,
-            _ => q,
-        })
-        .unwrap_or(bind);
-    Ok(M::from_scale_rotation_translation(scale, rotation, position.unwrap_or(p)))
+    let rotation = rotation.map_or(bind, |(q, anchor)| resolved_rotation(q, anchor, bind));
+    let translation = position.map_or(p, |(key, first, cyclic)| resolved_position(key, first, cyclic, p));
+    Ok(M::from_scale_rotation_translation(scale, rotation, translation))
+}
+/// Whether the layered clips key a node that receives channels.
+pub(super) fn keys_node(keys: &Keys, node: &geometry::Node) -> bool {
+    node.animate && keys.contains_key(&node.name)
 }

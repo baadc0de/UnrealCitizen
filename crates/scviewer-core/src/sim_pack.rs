@@ -175,6 +175,8 @@ struct Builder<'a, F> {
     /// Instances without door data or a clip of their own that the runtime still makes a door (a rig playing other
     /// entities' clips by shared bone names): each an aperture of its own (WP-F8 implementation note i12).
     extra_apertures: BTreeSet<String>,
+    /// A vehicle (refusals) rather than an environment (whose doors one row cannot represent are written `other`).
+    vehicle: bool,
     model: Model,
 }
 /// What the `interior` writer reads of an assembled scene (WP-F8 §3.2).
@@ -329,8 +331,8 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
             None => (open, closed),
         };
         let mut worlds: Vec<Mount> = Vec::new();
-        let driven =
-            aperture.filter(|_| asset.nodes.iter().any(|node| open.contains_key(&node.name)));
+        // Geometry rides a door that either endpoint keys (review round 2, Terra finding 5; an alias node receives nothing).
+        let driven = aperture.filter(|_| asset.nodes.iter().any(|node| motion::keys_node(&open, node) || motion::keys_node(&closed, node)));
         let starts_open = door["is_opened"].as_bool() == Some(true);
         // Without a door of its own, an instance's nodes follow the vehicle-wide clip apertures (the landing gear, the
         // root's own doors and panels) that key them, node by node; an unkeyed node rides its parent.
@@ -360,13 +362,26 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         };
         // The bind pose, for a record-less door's deviation from its baked closed endpoint (WP-F8 §3.2, finding r38-a3).
         let mut binds: Vec<M> = Vec::new();
+        // Per node, the moving clip apertures (the landing gear, runtime doors) that key it or an ancestor: an object two of
+        // them move has a pose one aperture cannot carry (review round 2, Terra finding 1; implementation note i18).
+        let moving: Vec<bool> = self.model.aperture_unit.iter().map(|u| u.is_none_or(|u| self.model.doors[u].is_some())).collect();
+        let mut influence: Vec<BTreeSet<u32>> = Vec::new();
+        let mut shared_objects: Vec<(String, BTreeSet<u32>)> = Vec::new();
         for node in &asset.nodes {
+            let mut moved_by = node.parent.map(|i| influence[i].clone()).unwrap_or_default();
+            if aperture.is_none() {
+                for c in clip_apertures.iter().filter(|c| moving.get(c.index as usize).copied().unwrap_or(false)) {
+                    if c.keys(&id).is_some_and(|(c_closed, c_open)| motion::keys_node(c_open, node) || motion::keys_node(c_closed, node)) {
+                        moved_by.insert(c.index);
+                    }
+                }
+            }
             let parent = node.parent.map(|i| worlds[i]).unwrap_or(base);
             let bind_m = node.parent.map(|i| binds[i]).unwrap_or(base.closed) * node.local;
             binds.push(bind_m);
             let own = clip_apertures.iter().filter(|_| aperture.is_none()).find_map(|c| {
                 let (c_closed, c_open) = c.keys(&id)?;
-                c_open.contains_key(&node.name).then_some((c.index, c_closed, c_open, c.starts_open))
+                (motion::keys_node(c_open, node) || motion::keys_node(c_closed, node)).then_some((c.index, c_closed, c_open, c.starts_open))
             });
             let (closed_keys, mount_open) = match (driven, own) {
                 (Some(index), _) => (&closed, Some((index, &open, starts_open))),
@@ -398,6 +413,9 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
                     continue;
                 }
                 self.model.object_instance.push(id.clone());
+                if moved_by.len() > 1 {
+                    shared_objects.push((format!("{id}/{}:{}#{part}", node.gltf_index, node.name), moved_by.clone()));
+                }
                 let object_aperture = aperture.or(mount.open.map(|(i, _)| i));
                 if let Some(a) = object_aperture
                     && let Some(Some(u)) = self.model.aperture_unit.get(a as usize)
@@ -424,8 +442,27 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
                         .transpose()?,
                 });
             }
+            influence.push(moved_by);
         }
         self.clip_apertures = clip_apertures;
+        for (object, apertures) in shared_objects {
+            let names: Vec<&str> = apertures.iter().map(|a| self.pack.apertures[*a as usize].id.as_str()).collect();
+            let message = format!(
+                "{object}: moved by {} apertures, {}; one object rides one aperture (WP-F8 §3.2, implementation note i18)",
+                apertures.len(),
+                names.join(" and ")
+            );
+            ensure!(!self.vehicle, "{message}");
+            // An environment's doors are fixed in Phase 1 (note i15): those doors are written `other` and listed.
+            self.model.unrepresentable.push(message.clone());
+            for a in apertures {
+                if let Some(Some(u)) = self.model.aperture_unit.get(a as usize).copied()
+                    && self.model.doors[u].take().is_some()
+                {
+                    self.model.unrepresentable.push(format!("{}: {message}", self.model.units[u].id));
+                }
+            }
+        }
         if let Some(bone) = record.pointer("/seat/attachment/bone").and_then(J::as_str)
             && let Some(m) = instance.helpers.get(&bone.to_ascii_lowercase())
         {
@@ -499,18 +536,13 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
             if let Some(path) = record["mesh_asset"].as_str() {
                 let asset = self.asset(path)?;
                 let nodes: Vec<String> = asset.nodes.iter().map(|n| n.name.clone()).collect();
-                let animate: Vec<bool> = asset
+                let animate: Vec<bool> = asset.nodes.iter().map(|n| n.animate).collect();
+                let bind: Vec<(Q, V)> = asset
                     .nodes
                     .iter()
                     .map(|n| {
-                        let mut p = n.parent;
-                        while let Some(i) = p {
-                            if asset.nodes[i].name.eq_ignore_ascii_case(&n.name) {
-                                return false;
-                            }
-                            p = asset.nodes[i].parent;
-                        }
-                        true
+                        let (_, r, t) = n.local.to_scale_rotation_translation();
+                        (r, t)
                     })
                     .collect();
                 let mut with_shapes = BTreeSet::new();
@@ -523,7 +555,7 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
                         }
                     }
                 }
-                shapes.insert(id.clone(), with_shapes);
+                shapes.insert(id.clone(), with_shapes.clone());
                 let rig = doors::Rig {
                     id: id.clone(),
                     owner: owner.clone(),
@@ -532,6 +564,8 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
                     animate,
                     door: doors::DoorRecord::read(door),
                     origin_mm: [0; 3],
+                    bind,
+                    posing: with_shapes,
                 };
                 if (0..self.model.catalog.clips.len()).any(|c| self.model.catalog.binds(c, &rig)) {
                     rig_index = rigs.len();
@@ -655,15 +689,22 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
                 *d = None;
             }
         }
-        let pairs: Vec<(&Unit, &Door)> = units.iter().zip(&found).filter_map(|(u, d)| d.as_ref().map(|d| (u, d))).collect();
-        self.model.shared = match doors::shared_rigs(&self.model.catalog, &rigs, &pairs, self.model.has_lift) {
-            Ok(s) => s,
-            Err(e) if !vehicle => {
-                self.model.unrepresentable.push(format!("{e:#}"));
-                vec![]
+        // Doors sharing a rig (findings r36-k5, r40-a5, r41-a1): refused on a vehicle; in an environment each conflicting
+        // pair is written `other` and listed, like every environment door one row cannot represent (note i15; review
+        // round 2, Terra finding 6 and Kimi finding 2).
+        let indexed: Vec<usize> = (0..units.len()).filter(|&u| found[u].is_some()).collect();
+        let pairs: Vec<(&Unit, &Door)> = indexed.iter().map(|&u| (&units[u], found[u].as_ref().unwrap())).collect();
+        let (shared, conflicts) = doors::shared_rig_conflicts(&self.model.catalog, &rigs, &pairs, self.model.has_lift);
+        if vehicle && let Some(c) = conflicts.first() {
+            bail!("{}", c.message);
+        }
+        for c in conflicts {
+            for u in [indexed[c.a], indexed[c.b]] {
+                self.model.unrepresentable.push(format!("{}: {}", units[u].id, c.message));
+                found[u] = None;
             }
-            Err(e) => return Err(e),
-        };
+        }
+        self.model.shared = shared;
         self.model.rigs = rigs;
         self.model.interactions = interactions;
         self.model.units = units;
@@ -726,6 +767,7 @@ fn assemble<'s, 'a>(
         seat_rest: BTreeMap::new(),
         root_units: BTreeMap::new(),
         extra_apertures: BTreeSet::new(),
+        vehicle,
         model: Model {
             catalog,
             rigs: vec![],

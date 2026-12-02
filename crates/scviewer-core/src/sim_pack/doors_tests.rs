@@ -8,7 +8,7 @@ const UP: [f64; 4] = [0., 0., 0., 1.];
 const TURNED: [f64; 4] = [0., 0., 1., 0.];
 
 fn channel(own_last: u32, own_fps: u32, first: [f64; 4], last: [f64; 4]) -> Channel {
-    Channel { source_path: "door.cga".into(), rotation: Some((first, last)), position: None, own_last, own_fps }
+    Channel { source_path: "door.cga".into(), rotation: Some((first, last)), position: None, own_last, own_fps, anchor: None }
 }
 fn frag(fragment: &str, tags: &[&str], scopes: &[&str], speed: f32, key: &str, clip: &str) -> Frag {
     Frag {
@@ -33,10 +33,21 @@ fn clip(name: &str, owner: &str, fps: u32, last: u32, frags: Vec<Frag>, bones: &
         last_frame: last,
         frags,
         channels: bones.iter().map(|(b, own)| (b.to_string(), vec![channel(*own, fps, UP, TURNED)])).collect(),
+        cyclic: false,
     }
 }
 fn rig(id: &str, owner: &str, nodes: &[&str], door: Option<DoorRecord>) -> Rig {
-    Rig { id: id.into(), owner: owner.into(), mesh: format!("{owner}.glb"), nodes: nodes.iter().map(|s| s.to_string()).collect(), animate: vec![true; nodes.len()], door, origin_mm: [0; 3] }
+    Rig {
+        id: id.into(),
+        owner: owner.into(),
+        mesh: format!("{owner}.glb"),
+        nodes: nodes.iter().map(|s| s.to_string()).collect(),
+        animate: vec![true; nodes.len()],
+        door,
+        origin_mm: [0; 3],
+        bind: vec![Default::default(); nodes.len()],
+        posing: nodes.iter().map(|s| s.to_string()).collect(),
+    }
 }
 fn record(transition: Option<&str>, speed: Option<f32>) -> DoorRecord {
     DoorRecord { speed, transition_tag: transition.map(str::to_owned), open_tag: None, close_tag: None, is_opened: Some(false), is_locked: Some(false) }
@@ -198,7 +209,11 @@ fn leaves(options: &[(&str, &[&str], u32, &str)]) -> Vec<Clip> {
         .iter()
         .map(|(key, scopes, frames, bone)| clip(key, "door", 30, *frames, vec![frag("F", &["Open"], scopes, 1., key, key)], &[(bone, *frames)]))
         .collect();
-    clips.push(clip("shut", "door", 30, 30, vec![frag("F", &["Close"], &["A", "B"], 1., "shut", "shut")], &[("leaf_a", 30), ("leaf_b", 30)]));
+    // The close keys the leaves the open options key (implementation note i18: both endpoints key the same collision
+    // channels).
+    let keyed: BTreeSet<&str> = options.iter().map(|o| o.3).filter(|b| b.starts_with("leaf")).collect();
+    let bones: Vec<(&str, u32)> = keyed.into_iter().map(|b| (b, 30)).collect();
+    clips.push(clip("shut", "door", 30, 30, vec![frag("F", &["Close"], &["A", "B"], 1., "shut", "shut")], &bones));
     clips
 }
 
@@ -252,7 +267,9 @@ fn many_scopes_are_factored_and_a_component_beyond_sixteen_is_refused() {
                 clip(key, "door", 30, *frames, vec![frag("F", &["Open"], &s, 1., key, key)], &[(bone.as_str(), *frames)])
             })
             .collect();
-        clips.push(clip("shut", "door", 30, 30, vec![frag("F", &["Close"], &["T"], 1., "shut", "shut")], &[("bone0", 30)]));
+        let keyed: BTreeSet<&str> = options.iter().map(|o| o.3.as_str()).collect();
+        let bones: Vec<(&str, u32)> = keyed.into_iter().map(|b| (b, 30)).collect();
+        clips.push(clip("shut", "door", 30, 30, vec![frag("F", &["Close"], &["T"], 1., "shut", "shut")], &bones));
         clips
     };
     let start = std::time::Instant::now();
@@ -458,4 +475,81 @@ fn extreme_rates_and_zero_length_clips_do_not_panic() {
     assert!(e.contains("clip open has a composed rate of inf"), "{e}");
     let e = err(run(generic(0., 0., 30), &[rig("r", "door", &["leaf"], Some(rec(f32::INFINITY)))], &u));
     assert!(e.contains("clip open has a composed rate of NaN"), "{e}");
+}
+
+#[test]
+fn a_reversible_shared_clips_open_call_is_one_effective_playback() {
+    // Review round 2 (Kimi), finding 1: clips X and Y are competing open options (equal endpoints and ticks) and one close
+    // option plays both backwards. The shared clips close by reversal, so the open call, drawn afresh and resumed by pose
+    // like the close, must be one effective playback too (finding r39-a2): refused, naming the open call.
+    let shared = |name: &str| {
+        clip(name, "door", 30, 30, vec![frag("F", &["Open"], &["S"], 1., &format!("o{name}"), name), frag("F", &["Close"], &["S"], -1., "c", name)], &[("leaf", 30)])
+    };
+    let rigs = [rig("r", "door", &["leaf"], None)];
+    let e = err(run(vec![shared("x"), shared("y")], &rigs, &unit("F", vec![0], &["leaf"])));
+    assert!(e.contains("the open call") && e.contains("one effective playback"), "{e}");
+    // One clip: accepted, reversible.
+    let d = run(vec![shared("x")], &rigs, &unit("F", vec![0], &["leaf"])).unwrap().unwrap();
+    assert_eq!(d.close_mode, CloseMode::ReversibleShared);
+}
+
+#[test]
+fn reversed_doors_on_a_shared_rig_are_checked_on_the_clips_they_play() {
+    // Review round 2 (Kimi), finding 3: two single-procedural apertures of one rig, independent transitions (scopes SA,
+    // SB; leaves a and b); their Close-tag clips, which a reversed door never plays (`ClipDrivesDoor`,
+    // `SCVehicle.cpp:312`), share a scope and a channel. Accepted.
+    let mut clips = vec![];
+    for (f, leaf, scope) in [("A", "leaf_a", "SA"), ("B", "leaf_b", "SB")] {
+        let lower = f.to_lowercase();
+        clips.push(clip(&lower, "door", 30, 30, vec![frag(f, &["Open"], &[scope], 1., &lower, &lower)], &[(leaf, 30)]));
+        let close = format!("{lower}c");
+        clips.push(clip(&close, "door", 30, 30, vec![frag(f, &["Close"], &["S"], 1., &close, &close)], &[("latch", 30)]));
+    }
+    let cat = Catalog { clips };
+    let rigs = [rig("r", "door", &["leaf_a", "leaf_b", "latch"], Some(record(Some("Open"), Some(1.))))];
+    let (ua, ub) = (Unit { id: "A".into(), ..unit("A", vec![0], &["leaf_a"]) }, Unit { id: "B".into(), ..unit("B", vec![0], &["leaf_b"]) });
+    let ints = collect_doors(&cat, &rigs);
+    let (da, db) = (analyse(&cat, &rigs, &ints, &ua).unwrap().unwrap(), analyse(&cat, &rigs, &ints, &ub).unwrap().unwrap());
+    assert_eq!((da.close_mode, db.close_mode), (CloseMode::Reversed, CloseMode::Reversed));
+    let r = shared_rigs(&cat, &rigs, &[(&ua, &da), (&ub, &db)], false);
+    assert!(r.is_ok(), "{:#}", r.unwrap_err());
+}
+
+/// A clip read as the importer reads it: one fragment entry (`option_weight` as given), `leaf` rotated from rest to
+/// `TURNED` (sidecar `[w, x, y, z]`), and the sidecar's `start_rotation` when given.
+fn read_clip(name: &str, scope: &str, weight: f64, start: Option<[f64; 4]>) -> Clip {
+    let fragments = serde_json::json!([{ "fragment": "F", "frag_tags": ["Open"], "scopes": [scope], "guid": name,
+        "animations": [{ "name": name }], "option_weight": weight }]);
+    let mut side = serde_json::json!({ "fps": 30, "frame_count": 30, "fragments": fragments, "owner_entity": "door",
+        "bones": { "0x1": { "source_node_name": "leaf", "source_skeleton_path": "door.cga", "has_position": false, "has_rotation": true,
+            "rotation": [[1., 0., 0., 0.], [0.8, 0., 0., 0.6]] } } });
+    if let Some(s) = start {
+        side["start_rotation"] = serde_json::json!(s);
+    }
+    Catalog::clip(&serde_json::json!({ "name": name }), &side, "root").expect("a readable clip")
+}
+
+#[test]
+fn an_option_weight_is_tested_as_the_runtimes_binary32() {
+    // Review round 2 (Kimi), finding 4: `FSCClipFragment::OptionWeight` is a float (`SCAnimImporter.cpp:102`), so a
+    // weight of 1e-50 is 0 and its option is not played.
+    let rigs = [rig("r", "door", &["leaf"], None)];
+    let cat = Catalog { clips: vec![read_clip("t", "S", 1e-50, None)] };
+    assert!(cat.options("F", "Open", &rigs[0], 1.).is_empty());
+    let cat = Catalog { clips: vec![read_clip("t", "S", 1e-30, None)] };
+    assert_eq!(cat.options("F", "Open", &rigs[0], 1.).len(), 1);
+}
+
+#[test]
+fn competing_endpoints_are_compared_after_the_anchor() {
+    // Review round 2 (Terra), finding 3: two competing open options with equal raw keys and ticks whose sources carry
+    // different `start_rotation` anchors reach different poses (`bind × start⁻¹ × q`, `SCAnimImporter.cpp:313`): refused.
+    let rigs = [rig("r", "door", &["leaf"], None)];
+    let u = unit("F", vec![0], &["leaf"]);
+    let shut = || clip("shut", "door", 30, 30, vec![frag("F", &["Close"], &["S"], 1., "c", "shut")], &[("leaf", 30)]);
+    let e = err(run(vec![read_clip("x", "S", 1., Some([0.6, 0., 0., 0.8])), read_clip("y", "S", 1., Some([0., 0., 0., 1.])), shut()], &rigs, &u));
+    assert!(e.contains("different endpoints"), "{e}");
+    // Equal anchors: one endpoint.
+    let d = run(vec![read_clip("x", "S", 1., Some([0.6, 0., 0., 0.8])), read_clip("y", "S", 1., Some([0.6, 0., 0., 0.8])), shut()], &rigs, &u);
+    assert!(d.unwrap().is_some());
 }

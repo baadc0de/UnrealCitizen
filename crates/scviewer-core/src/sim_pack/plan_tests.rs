@@ -3,7 +3,9 @@
 //! outcome (finding 1); two clips of one outcome keying one channel from different source skeletons are bound to the
 //! receiving rig clip by clip before the later one layers over the earlier (finding 2); and every runtime door
 //! interaction is accounted for by a unit, a rig with a second door fragment refused on a vehicle and written `other`
-//! and listed in an environment (finding 4).
+//! and listed in an environment (finding 4). Round 2 (Terra, Kimi): an object two doors move, an alias node, a cyclic
+//! clip's translation, an endpoint keying collision the other leaves, environment doors conflicting on a shared rig, and
+//! the seat's binary32 option weight.
 use super::*;
 use serde_json::json;
 
@@ -11,7 +13,7 @@ use serde_json::json;
 fn glb(node: &str) -> Vec<u8> {
     let gltf = include_str!("../../tests/fixtures/box.gltf.json").replace("\"name\":\"deck\"", &format!("\"name\":\"{node}\""));
     let mut json = gltf.as_bytes().to_vec();
-    while json.len() % 4 != 0 {
+    while !json.len().is_multiple_of(4) {
         json.push(b' ');
     }
     let mut out = b"glTF".to_vec();
@@ -157,4 +159,172 @@ fn every_runtime_door_interaction_is_accounted_for() {
     let u = model.instance_unit["interior/0:deck0/0:R"];
     assert!(model.doors[u].is_none(), "written other");
     assert!(model.unrepresentable.iter().any(|l| l.contains("interior/0:deck0/0:R") && l.contains("F2")), "{:?}", model.unrepresentable);
+}
+
+// ---- Review round 2 (Terra, Kimi) ----
+
+/// A GLB of the given glTF nodes (roots: the nodes no other lists as a child).
+fn gltf(nodes: J) -> Vec<u8> {
+    let n = nodes.as_array().unwrap().len();
+    let children: BTreeSet<u64> = nodes.as_array().unwrap().iter().flat_map(|x| arr(&x["children"]).iter().filter_map(J::as_u64)).collect();
+    let roots: Vec<u64> = (0..n as u64).filter(|i| !children.contains(i)).collect();
+    let doc = json!({ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": roots }], "nodes": nodes });
+    let mut json = doc.to_string().into_bytes();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let mut out = b"glTF".to_vec();
+    for n in [2, 20 + json.len() as u32, json.len() as u32, 0x4e4f534a] {
+        out.extend(n.to_le_bytes());
+    }
+    out.extend(json);
+    out
+}
+/// The fixture box (`box.gltf.json`'s part 0) as a node's physics.
+fn boxed() -> J {
+    json!({ "sc_physics": [{ "part": 0, "kind": "box", "center": [0, 0, 0], "half_size": [1, 0.25, 1], "axes": [[1, 0, 0], [0, 1, 0], [0, 0, 1]] }] })
+}
+/// A rotation channel of `node` from rest to `end`.
+fn rot(node: &str, end: [f64; 4]) -> J {
+    json!({ "source_node_name": node, "source_skeleton_path": "door.cga", "has_position": false, "has_rotation": true, "rotation": [REST, end] })
+}
+/// A position channel of `node` through `keys` (sidecar axes).
+fn pos(node: &str, keys: &[[f64; 3]]) -> J {
+    json!({ "source_node_name": node, "source_skeleton_path": "door.cga", "has_position": true, "has_rotation": false, "position": keys })
+}
+impl Scene {
+    /// A 30-frame clip with one fragment entry in `scope`, keying `channels`.
+    fn raw(&mut self, name: &str, owner: &str, fragment: &str, tag: &str, scope: &str, channels: &[J]) {
+        let fragments = json!([{ "fragment": fragment, "frag_tags": [tag], "scopes": [scope], "guid": name,
+            "animations": [{ "name": name }], "option_weight": 1 }]);
+        let bones: serde_json::Map<String, J> = channels.iter().enumerate().map(|(i, c)| (format!("0x{i}"), c.clone())).collect();
+        let side = json!({ "fps": 30, "frame_count": 30, "owner_entity": owner, "fragments": fragments, "bones": bones });
+        self.files.insert(format!("{name}.json"), side.to_string().into_bytes());
+        self.animations.push(json!({ "name": name, "owner_entity": owner, "sidecar": format!("{name}.json"), "fragments": fragments }));
+    }
+    /// A placement of the given GLB.
+    fn place_glb(&mut self, id: &str, cgf: &str, mesh: &str, glb: Vec<u8>, door: bool) {
+        self.place(id, cgf, mesh, "unused", 0., door);
+        self.files.insert(mesh.to_owned(), glb);
+    }
+}
+fn error(s: &Scene, vehicle: bool) -> String {
+    format!("{:#}", s.model(vehicle).err().expect("refused"))
+}
+/// Whether each `ship/<fragment>` aperture is a door, in an environment, and the listed unrepresentable doors.
+fn environment_doors(s: &Scene, fragments: &[&str]) -> (Vec<bool>, Vec<String>) {
+    let (pack, model) = s.model(false).unwrap();
+    let doors = fragments
+        .iter()
+        .map(|f| {
+            let a = pack.apertures.iter().position(|a| a.id == format!("ship/{f}")).unwrap();
+            model.doors[model.aperture_unit[a].unwrap()].is_some()
+        })
+        .collect();
+    (doors, model.unrepresentable)
+}
+
+#[test]
+fn an_object_two_doors_move_is_refused() {
+    // Terra finding 1: two root doors of one rig pass the shared-rig rules (scopes F1 and F2, different channels), but
+    // one rotates `leaf` and the other translates it: the object's pose depends on both doors, which one aperture
+    // cannot carry. Refused by name on a vehicle; in an environment both doors are `other` and listed.
+    let mut s = Scene::default();
+    s.raw("open_r", "ship", "F1", "Open", "F1", &[rot("leaf", R1)]);
+    s.raw("close_r", "ship", "F1", "Close", "F1", &[rot("leaf", REST)]);
+    s.raw("open_t", "ship", "F2", "Open", "F2", &[pos("leaf", &[[0., 0., 2.], [0., 0., 3.]])]);
+    s.raw("close_t", "ship", "F2", "Close", "F2", &[pos("leaf", &[[0., 0., 3.], [0., 0., 2.]])]);
+    s.place("A", "a.cgf", "a.glb", "leaf", 0., false);
+    let e = error(&s, true);
+    assert!(e.contains("interior/0:deck0/0:A/0:leaf#0") && e.contains("ship/F1") && e.contains("ship/F2"), "{e}");
+    let (doors, listed) = environment_doors(&s, &["F1", "F2"]);
+    assert_eq!(doors, [false, false], "{listed:?}");
+    assert!(listed.iter().any(|l| l.contains("interior/0:deck0/0:A/0:leaf#0")), "{listed:?}");
+    // An ancestor one door turns and a descendant the other turns: likewise.
+    let mut s = Scene::default();
+    s.raw("open_arm", "ship", "F1", "Open", "F1", &[rot("arm", R1)]);
+    s.raw("close_arm", "ship", "F1", "Close", "F1", &[rot("arm", REST)]);
+    s.raw("open_leaf", "ship", "F2", "Open", "F2", &[rot("leaf", R2)]);
+    s.raw("close_leaf", "ship", "F2", "Close", "F2", &[rot("leaf", REST)]);
+    let mesh = gltf(json!([{ "name": "arm", "translation": [0, 1, 0], "children": [1] }, { "name": "leaf", "translation": [0, 1, 0], "extras": boxed() }]));
+    s.place_glb("A", "a.cgf", "a.glb", mesh, false);
+    let e = error(&s, true);
+    assert!(e.contains("1:leaf#0") && e.contains("ship/F1") && e.contains("ship/F2"), "{e}");
+}
+
+/// The closed and open triangles of the door D (record, own clips) on `mesh`, whose open and close clips key `open` and
+/// `close`.
+fn door_endpoints(mesh: Vec<u8>, open: &[J], close: &[J]) -> Result<(Vec<Triangle>, Vec<Triangle>)> {
+    let mut s = Scene::default();
+    s.raw("open", "d.cgf", "F", "Open", "F", open);
+    s.raw("shut", "d.cgf", "F", "Close", "F", close);
+    s.place_glb("D", "d.cgf", "d.glb", mesh, true);
+    let (pack, _) = s.model(true)?;
+    let o = objects(&pack, "interior/0:deck0/0:D")[0];
+    Ok((o.triangles.clone(), o.open_triangles.clone().expect("an open endpoint")))
+}
+
+#[test]
+fn an_alias_node_is_not_animated_twice() {
+    // Terra finding 2: the shape hangs under an identity alias of the keyed node (`SCMeshImporter.cpp:164`: only the owner
+    // receives channels); its open endpoint is the plain node's, turned once.
+    let alias = gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "children": [1] }, { "name": "leaf", "extras": boxed() }]));
+    let plain = gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "extras": boxed() }]));
+    let (_, aliased) = door_endpoints(alias, &[rot("leaf", R1)], &[rot("leaf", REST)]).unwrap();
+    let (_, once) = door_endpoints(plain, &[rot("leaf", R1)], &[rot("leaf", REST)]).unwrap();
+    assert_eq!(aliased, once);
+}
+
+#[test]
+fn a_cyclic_clips_translation_is_a_delta_about_the_bind() {
+    // Terra finding 4: an open clip whose moving channel returns to its first key is cyclic (`SCAnimImporter.cpp:121`);
+    // its position is `bind + p − p₀` (`:321`). The node's bind (0, 2, 0) m differs from the first key (0, 0, 0): both
+    // endpoints stay at the bind (the close clip, not moving, is absolute at it).
+    let mesh = gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "extras": boxed() }]));
+    let (closed, open) =
+        door_endpoints(mesh, &[pos("leaf", &[[0., 0., 0.], [0., 0., 1.], [0., 0., 0.]])], &[pos("leaf", &[[0., 0., 2.], [0., 0., 2.]])]).unwrap();
+    assert_eq!(open, closed);
+}
+
+#[test]
+fn an_endpoint_keying_collision_the_other_leaves_is_refused() {
+    // Terra finding 5: a two-clip door whose open clip keys only `light` (no collision) and whose close clip keys `leaf`:
+    // the runtime holds finished playbacks (`EvaluateClips`), so `leaf`'s pose after a close and an open depends on
+    // history; one aperture's two endpoints cannot carry it. Refused for an instance door and a root door.
+    let mesh = || gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "extras": boxed() }, { "name": "light" }]));
+    let e = format!("{:#}", door_endpoints(mesh(), &[rot("light", R1)], &[rot("leaf", R1)]).unwrap_err());
+    assert!(e.contains("interior/0:deck0/0:D") && e.contains("leaf"), "{e}");
+    let mut s = Scene::default();
+    s.raw("open", "ship", "F", "Open", "F", &[rot("light", R1)]);
+    s.raw("shut", "ship", "F", "Close", "F", &[rot("leaf", R1)]);
+    s.place_glb("A", "a.cgf", "a.glb", mesh(), false);
+    let e = error(&s, true);
+    assert!(e.contains("ship/F") && e.contains("leaf"), "{e}");
+    let (doors, _) = environment_doors(&s, &["F"]);
+    assert_eq!(doors, [false]);
+}
+
+#[test]
+fn environment_doors_conflicting_on_a_shared_rig_are_other() {
+    // Terra finding 6, Kimi finding 2: two root doors of one rig in one scope interrupt each other (finding r40-a5); in an
+    // environment both are written `other` and listed (implementation note i15), not left `door`.
+    let mut s = Scene::default();
+    for (f, leaf) in [("F1", "leaf_a"), ("F2", "leaf_b")] {
+        s.raw(&format!("open_{f}"), "ship", f, "Open", "S", &[rot(leaf, R1)]);
+        s.raw(&format!("close_{f}"), "ship", f, "Close", "S", &[rot(leaf, REST)]);
+    }
+    let mesh = gltf(json!([{ "name": "leaf_a", "extras": boxed() }, { "name": "leaf_b", "translation": [3, 0, 0], "extras": boxed() }]));
+    s.place_glb("A", "a.cgf", "a.glb", mesh, false);
+    assert!(error(&s, true).contains("conflicting scopes"));
+    let (doors, listed) = environment_doors(&s, &["F1", "F2"]);
+    assert_eq!(doors, [false, false], "{listed:?}");
+    assert!(listed.iter().any(|l| l.contains("conflicting scopes")), "{listed:?}");
+}
+
+#[test]
+fn a_seat_option_weight_is_the_runtimes_binary32() {
+    // Kimi finding 4 on the seat rest pose: a weight of 1e-50 is 0 as the runtime's float, so no option plays.
+    let clips = [json!({ "name": "d", "owner_entity": "seat", "sidecar": "d.json",
+        "fragments": [{ "fragment": "SeatState", "frag_tags": ["Deploy"], "option_weight": 1e-50, "animations": [{ "name": "d" }] }] })];
+    assert!(motion::fragment_play(&clips, "seat", "SeatState", "Deploy", |_| true).is_empty());
 }
