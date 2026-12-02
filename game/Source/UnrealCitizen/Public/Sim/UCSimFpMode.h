@@ -1,9 +1,10 @@
 // The floating-point mode around every ucsim call (docs/04-persistent-universe.md section 3, "The floating-point mode").
-// The library requires the default x86-64 SSE mode (MXCSR control bits at UC_MXCSR_DEFAULT, 0x1F80: every exception
-// masked, round to nearest, FTZ and DAZ off), refuses a call made in any other with UC_BAD_FP_MODE, and never writes
-// MXCSR itself: the caller owns the environment, and something in this process (a plugin, a driver, a codec) may have
-// left another mode on this thread. So every call into ucsim.dll goes through UCSim::Call, which holds an
-// FScopedCanonicalFpMode for the call: the call is opaque to the compiler, so no floating-point code moves across it.
+// The library requires the default x86-64 SSE mode at every call (MXCSR control bits at UC_MXCSR_DEFAULT, 0x1F80: every
+// exception masked, round to nearest, FTZ and DAZ off), the caller's obligation under the platform calling convention,
+// and never writes MXCSR itself; it detects a call made in another mode and refuses it with UC_BAD_FP_MODE, best effort.
+// Something in this process (a plugin, a driver, a codec) may have left another mode on this thread, so every call into
+// ucsim.dll goes through UCSim::Call, which meets the obligation: it holds an FScopedCanonicalFpMode for the call, and
+// the call is opaque to the compiler, so no floating-point code moves across it.
 // Never call a function of the table (or uc_get_api) directly; grep for "->" on an UcApi pointer finds a missed one.
 #pragma once
 #include "CoreMinimal.h"

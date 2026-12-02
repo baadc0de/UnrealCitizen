@@ -176,13 +176,13 @@ impl UcSession {
             .spawn(move || {
                 #[cfg(test)]
                 crate::fpmode::fake::set(fake);
-                // A thread Rust spawned starts in the default floating-point mode; one that does not ends the session with
-                // a terminal error instead of running the rules in another mode (`fpmode`, which never writes MXCSR).
-                if let Err(code) = crate::fpmode::check() {
-                    shared.terminate(code);
-                    return;
-                }
-                if catch_unwind(AssertUnwindSafe(|| run(&shared))).is_err() {
+                // A thread Rust spawned starts in the platform's default floating-point mode; debug builds assert it
+                // (`fpmode`, which never writes MXCSR). A failed assertion is a worker panic: the terminal UC_PANIC.
+                let start = |shared: &Shared| {
+                    debug_assert!(crate::fpmode::check().is_ok(), "the worker's FP mode {:#x}", crate::fpmode::current());
+                    run(shared)
+                };
+                if catch_unwind(AssertUnwindSafe(|| start(&shared))).is_err() {
                     shared.poison()
                 }
             })

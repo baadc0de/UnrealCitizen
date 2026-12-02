@@ -24,12 +24,18 @@ use std::{
 };
 type CallResult = Result<(), u32>;
 
-// Every entry point runs through `guard` or `session_call`, which first refuse a call made in another floating-point mode
-// than the default (`UC_BAD_FP_MODE`, `fpmode`): before any argument, handle or state is read.
+// Every entry point but `uc_get_api` runs through `guard` or `session_call`, which first refuse a call made in another
+// floating-point mode than the default (`UC_BAD_FP_MODE`, `fpmode`), before any argument, handle or state is read. The
+// default mode is the caller's obligation under the platform calling convention; the refusal is best-effort detection
+// of a caller that breaks it, not a guarantee (`docs/04-persistent-universe.md` §3).
 fn guard(f: impl FnOnce() -> CallResult) -> u32 {
     if let Err(code) = fpmode::check() {
         return code;
     }
+    caught(f)
+}
+/// Run `f`, ending any unwind here.
+fn caught(f: impl FnOnce() -> CallResult) -> u32 {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(())) => UC_OK,
         Ok(Err(e)) => e,
@@ -305,7 +311,9 @@ pub struct UcApi {
 /// `table_size` bytes. Read only the initialized prefix reported in `size`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi) -> u32 {
-    guard(|| {
+    // The bootstrap runs no rules code and is exempt from the mode check: any client can negotiate and read
+    // UC_CAP_FP_MODE, and a v3 client sees the bootstrap it always saw.
+    caught(|| {
         if major != UC_ABI_VERSION {
             return Err(UC_INCOMPATIBLE);
         }

@@ -724,11 +724,15 @@ template <typename TCall> uint32 UnderMxcsr(unsigned int Mode, unsigned int& Out
 
 // docs/04-persistent-universe.md section 3, "The floating-point mode": the game's call scope at the real boundary. With
 // FTZ | DAZ set on this thread, calls through UCSim::Call succeed, publish the state a default-mode caller gets, and
-// leave the caller's MXCSR exactly as it was; a raw call, without the scope, is refused UC_BAD_FP_MODE and changes nothing;
-// raised exception flags alone are no reason to refuse.
+// leave the caller's MXCSR exactly as it was; a raw call, without the scope, is refused UC_BAD_FP_MODE and changes nothing,
+// but for the bootstrap (exempt, it announces UC_CAP_FP_MODE); raised exception flags alone are no reason to refuse. The
+// framework's own MXCSR, whatever it is, is left as the test found it.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimFpModeTest, "UnrealCitizen.Sim.FpMode", Flags)
 bool FUCSimFpModeTest::RunTest(const FString&)
 {
+    // Whatever mode the framework runs this test in, the test leaves it exactly so (UnderMxcsr and the call scope restore
+    // what they found).
+    const unsigned int Framework = _mm_getcsr();
     const UcApi* A = UCSim::Api();
     if (!TestNotNull(TEXT("ABI v3 negotiated"), A)) return false;
     const UcConfig Config = UCSim::ToyConfig(UC_OFFLINE);
@@ -784,6 +788,11 @@ bool FUCSimFpModeTest::RunTest(const FString&)
     UcStatus Raw = UCSim::Record<UcStatus>();
     TestEqual(TEXT("a raw status under FTZ | DAZ refused"), UnderMxcsr(HostileMxcsr, After, [&] { return A->status(Hostile, &Raw); }), uint32(UC_BAD_FP_MODE));
     TestEqual(TEXT("no status written"), Raw.tick, uint64(0));
+    // The bootstrap is exempt: a raw negotiation under FTZ | DAZ succeeds and announces the check.
+    UcApi Negotiated;
+    TestEqual(TEXT("a raw uc_get_api under FTZ | DAZ served"),
+              UnderMxcsr(HostileMxcsr, After, [&] { return uc_get_api(uint32(UC_ABI_VERSION), uint32(sizeof(UcApi)), &Negotiated); }), uint32(UC_OK));
+    TestTrue(TEXT("UC_CAP_FP_MODE announced"), (Negotiated.capabilities & UC_CAP_FP_MODE) != 0);
     TestTrue(TEXT("the session unchanged"), Checkpoint(Hostile) == Before);
     UcStatus St = UCSim::Record<UcStatus>();
     TestEqual(TEXT("status"), UCSim::Call(A->status, Hostile, &St), uint32(UC_OK));
@@ -797,7 +806,7 @@ bool FUCSimFpModeTest::RunTest(const FString&)
         TestEqual(TEXT("stop"), UCSim::Call(A->stop, S), uint32(UC_OK));
         TestEqual(TEXT("destroy"), UCSim::Call(A->destroy, S), uint32(UC_OK));
     }
-    TestEqual(TEXT("the test framework's MXCSR is the default mode"), _mm_getcsr() & ~unsigned(UC_MXCSR_FLAGS), unsigned(UC_MXCSR_DEFAULT));
+    TestEqual(TEXT("the test framework's MXCSR as it entered"), _mm_getcsr(), Framework);
     return true;
 }
 #endif

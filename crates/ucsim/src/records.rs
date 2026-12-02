@@ -29,9 +29,9 @@ pub const UC_CAP_ENVIRONMENT: u64 = 16384;
 /// F6: the quantum drive (WP-F6 §8.1): `UC_QUANTUM` orders, the `UcQuantum` array (UcBuffers and UcPublication v3.3), the
 /// quantum events (codes 64–71) and tagged refusal receipts (`result = (21 << 32) | code`).
 pub const UC_CAP_QUANTUM: u64 = 32768;
-/// The floating-point mode check (`docs/04-persistent-universe.md` §3): every entry point refuses a call made in another
-/// mode than the default x86-64 SSE mode with `UC_BAD_FP_MODE`, and a live worker that starts in another mode ends its
-/// session with that terminal error.
+/// The floating-point mode check (`docs/04-persistent-universe.md` §3): the caller keeps the default x86-64 SSE mode at
+/// every call (the platform calling convention); every entry point but `uc_get_api` detects a call made in another mode
+/// and refuses it with `UC_BAD_FP_MODE`.
 pub const UC_CAP_FP_MODE: u64 = 65536;
 pub const UC_SEAT: u32 = 1;
 pub const UC_DOOR: u32 = 2;
@@ -70,9 +70,8 @@ pub const UC_PANIC: u32 = 8;
 pub const UC_POISONED: u32 = 9;
 pub const UC_INCOMPATIBLE: u32 = 10;
 /// The calling thread's MXCSR control bits are not those of `UC_MXCSR_DEFAULT` (FTZ, DAZ, another rounding mode or an
-/// unmasked exception): the call was refused before any state was read or changed. Set the default mode around every
-/// call (the exception flags may be anything) and repeat it. As a live session's terminal error: a worker thread
-/// started in another mode.
+/// unmasked exception), which breaks the platform calling convention: detected, the call was refused before any state
+/// was read or changed. Set the default mode around every call (the exception flags may be anything) and repeat it.
 pub const UC_BAD_FP_MODE: u32 = 11;
 /// The floating-point mode every call requires: MXCSR with every exception masked, round to nearest, FTZ and DAZ off.
 pub const UC_MXCSR_DEFAULT: u32 = 0x1F80;

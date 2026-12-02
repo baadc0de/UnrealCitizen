@@ -37,10 +37,12 @@
  * Concurrent calls can return UC_BUSY. Only the live scheduler steps a live
  * session. Stop before detaching readers, then destroy with exclusive ownership.
  * UC_PANIC/UC_POISONED are terminal. Status, stop and destroy remain available.
- * Floating-point mode (UC_CAP_FP_MODE): call every function with the control bits of MXCSR at
- *  UC_MXCSR_DEFAULT (0x1F80: exceptions masked, round to nearest, FTZ and DAZ off; the exception
- *  flags may be anything). Any other mode is refused with UC_BAD_FP_MODE before any argument or
- *  state is read; the library never writes MXCSR. Save, set and restore it around each call.
+ * Floating-point mode (UC_CAP_FP_MODE): the caller's obligation under the platform calling
+ *  convention is MXCSR's control bits at UC_MXCSR_DEFAULT (0x1F80: exceptions masked, round to
+ *  nearest, FTZ and DAZ off; the exception flags may be anything) at every call; save, set and
+ *  restore it around each call if this thread may hold another. The library never writes MXCSR.
+ *  Best-effort detection, not a guarantee: every function but uc_get_api refuses a call made in
+ *  another mode with UC_BAD_FP_MODE, before any argument or state is read.
  * Nanosecond timestamps are session-local. Grant admission, due, effective and
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
  */
@@ -115,9 +117,9 @@
 #define UC_CAP_QUANTUM 32768
 
 /*
- The floating-point mode check (`docs/04-persistent-universe.md` §3): every entry point refuses a call made in another
- mode than the default x86-64 SSE mode with `UC_BAD_FP_MODE`, and a live worker that starts in another mode ends its
- session with that terminal error.
+ The floating-point mode check (`docs/04-persistent-universe.md` §3): the caller keeps the default x86-64 SSE mode at
+ every call (the platform calling convention); every entry point but `uc_get_api` detects a call made in another mode
+ and refuses it with `UC_BAD_FP_MODE`.
  */
 #define UC_CAP_FP_MODE 65536
 
@@ -197,9 +199,8 @@
 
 /*
  The calling thread's MXCSR control bits are not those of `UC_MXCSR_DEFAULT` (FTZ, DAZ, another rounding mode or an
- unmasked exception): the call was refused before any state was read or changed. Set the default mode around every
- call (the exception flags may be anything) and repeat it. As a live session's terminal error: a worker thread
- started in another mode.
+ unmasked exception), which breaks the platform calling convention: detected, the call was refused before any state
+ was read or changed. Set the default mode around every call (the exception flags may be anything) and repeat it.
  */
 #define UC_BAD_FP_MODE 11
 

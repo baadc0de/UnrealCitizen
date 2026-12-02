@@ -1,9 +1,10 @@
 //! The floating-point mode check at the C ABI (`fpmode`, `docs/04-persistent-universe.md` §3). The register is never
 //! written here: the check reads a substituted value (`fpmode::fake`), so no Rust code runs in another mode. Every entry
-//! point refuses a call made under FTZ | DAZ with `UC_BAD_FP_MODE`, before it reads its arguments or touches any state
-//! (outputs untouched, the session's checkpoint, status and registrar unchanged); raised exception flags alone are no
-//! reason to refuse; a live worker that starts in another mode ends its session with that terminal error. The hostile
-//! mode itself, set for real around real calls, is tested from C++ (`UnrealCitizen.Sim.FpMode`).
+//! point but the bootstrap refuses a call made under FTZ | DAZ with `UC_BAD_FP_MODE`, before it reads its arguments or
+//! touches any state (outputs untouched, the session's checkpoint, status and registrar unchanged); the bootstrap
+//! negotiates as it always did and announces `UC_CAP_FP_MODE` (an old client's view, review r2); raised exception flags
+//! alone are no reason to refuse; debug builds assert a live worker's mode at start. The hostile mode itself, set for
+//! real around real calls, is tested from C++ (`UnrealCitizen.Sim.FpMode`).
 use crate::{fpmode::fake, *};
 use std::{
     ptr,
@@ -36,7 +37,7 @@ unsafe fn status_of(s: *mut UcSession) -> UcStatus {
 }
 
 #[test]
-fn every_entry_point_refuses_another_mode_before_touching_anything() {
+fn every_entry_point_but_the_bootstrap_refuses_another_mode_before_touching_anything() {
     unsafe {
         let config = route_config();
         let mut s = ptr::null_mut();
@@ -58,8 +59,6 @@ fn every_entry_point_refuses_another_mode_before_touching_anything() {
             // Outputs carry sentinels: a refused call writes none of them.
             let sentinel = ptr::dangling_mut::<UcSession>();
             let mut out_session = sentinel;
-            // Plain words, not a UcApi: a zeroed table would hold null function pointers.
-            let mut api = [0u64; size_of::<UcApi>() / 8];
             let mut admission = UcAdmission { code: 77, ..Default::default() };
             let mut publication = UcPublication { tick: 77, ..Default::default() };
             let mut st = UcStatus { tick: 77, ..Default::default() };
@@ -75,7 +74,6 @@ fn every_entry_point_refuses_another_mode_before_touching_anything() {
             let corpus = UcCorpusCommand { admit_after: 3, command: create(3, 1, 4) };
             let grant = UcGrantCommand { request_id: 1, operation: UC_CLAIM, kind: UC_SEAT, resource: 17, ..Default::default() };
             let calls: Vec<(&str, u32)> = vec![
-                ("uc_get_api", uc_get_api(UC_ABI_VERSION, size_of::<UcApi>() as u32, api.as_mut_ptr().cast())),
                 ("uc_create", uc_create(&config, &mut out_session)),
                 ("uc_create_with_pack", uc_create_with_pack(&config, pack.as_ptr(), pack.len() as u32, &mut out_session)),
                 ("uc_connect", uc_connect(s, &config)),
@@ -98,7 +96,6 @@ fn every_entry_point_refuses_another_mode_before_touching_anything() {
                 ("uc_destroy", uc_destroy(s)),
             ];
             assert_eq!(out_session, sentinel, "no session handle written");
-            assert!(api.iter().all(|&w| w == 0), "no API table written");
             assert_eq!(
                 (admission.code, publication.tick, st.tick, schedule.sealed_tick, required, sample.tick, rows[0].tick),
                 (77, 77, 77, 77, 77, 77, 77),
@@ -107,7 +104,7 @@ fn every_entry_point_refuses_another_mode_before_touching_anything() {
             assert_eq!((receipt.tick, out_token, grant_admission.code, view.tick), (77, 77, 77, 77), "no output written");
             calls
         };
-        assert_eq!(refused.len(), 21, "every export of ucsim.h");
+        assert_eq!(refused.len(), 20, "every export of ucsim.h but uc_get_api");
         for (what, code) in &refused {
             assert_eq!(*code, UC_BAD_FP_MODE, "{what}");
         }
@@ -139,11 +136,38 @@ fn raised_exception_flags_are_no_reason_to_refuse() {
     }
 }
 
-/// A live session whose workers start in another mode: the scheduler never ticks, and the session ends with the terminal
-/// error `UC_BAD_FP_MODE` (stopped; status, stop and destroy still served). The workers inherit the substituted value of
-/// the thread that creates the session, which here creates it below the entry point (the entry point would refuse).
+/// An old v3 client in another mode (review r2): the bootstrap negotiates as it always did, the whole table copied and
+/// `UC_CAP_FP_MODE` announced, so the client can learn why its next call, a step, is refused with code 11.
 #[test]
-fn a_live_worker_started_in_another_mode_ends_its_session() {
+fn an_old_client_in_another_mode_negotiates_and_learns_why_its_calls_are_refused() {
+    unsafe {
+        let mut s = ptr::null_mut();
+        assert_eq!(uc_create(&route_config(), &mut s), UC_OK);
+        {
+            let _fake = fake::Scope::new(FTZ_DAZ);
+            // Plain words, not a UcApi: a zeroed table would hold null function pointers.
+            let mut words = [0u64; size_of::<UcApi>() / 8];
+            let rc = uc_get_api(UC_ABI_VERSION, size_of::<UcApi>() as u32, words.as_mut_ptr().cast());
+            assert_eq!(rc, UC_OK, "the bootstrap is exempt");
+            let api = &*words.as_ptr().cast::<UcApi>();
+            assert_eq!((api.size, api.version), (size_of::<UcApi>() as u32, UC_ABI_VERSION));
+            assert_ne!(api.capabilities & UC_CAP_FP_MODE, 0, "the capability is announced");
+            assert_eq!((api.step)(s, 1), UC_BAD_FP_MODE, "the table's step refuses the mode");
+            assert_eq!(uc_step(s, 1), UC_BAD_FP_MODE);
+        }
+        assert_eq!(status_of(s).tick, 0, "nothing stepped");
+        assert_eq!(uc_step(s, 1), UC_OK, "served in the default mode");
+        assert_eq!(uc_destroy(s), UC_OK);
+    }
+}
+
+/// Debug builds assert a live worker's mode at start (a thread Rust spawns starts in the platform default): a worker that
+/// reads another mode panics, which ends its session with the terminal `UC_PANIC` before any tick. The workers inherit the
+/// substituted value of the thread that creates the session, which here creates it below the entry point (the entry
+/// point would refuse).
+#[cfg(debug_assertions)]
+#[test]
+fn debug_builds_assert_the_live_workers_mode_at_start() {
     unsafe {
         let config = UcConfig { mode: UC_LIVE, ..route_config() };
         let s = {
@@ -156,10 +180,10 @@ fn a_live_worker_started_in_another_mode_ends_its_session() {
             if st.terminal_error != UC_OK {
                 break st;
             }
-            assert!(Instant::now() < until, "the workers check at start");
+            assert!(Instant::now() < until, "the workers assert at start");
             thread::sleep(Duration::from_millis(2));
         };
-        assert_eq!((st.terminal_error, st.stopped, st.tick), (UC_BAD_FP_MODE, 1, 0));
+        assert_eq!((st.terminal_error, st.stopped, st.tick), (UC_PANIC, 1, 0));
         assert_eq!(uc_step(s, 1), UC_POISONED);
         assert_eq!(uc_stop(s), UC_OK);
         assert_eq!(uc_destroy(s), UC_OK);
