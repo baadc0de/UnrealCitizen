@@ -200,7 +200,7 @@ fn a_refused_arrival_clearable() {
     let fence = q.fence(112);
     let events = q.step(&[Op::Reframe(fence, 0)]);
     assert_eq!(q.outcomes[0].code, Code::Applied);
-    assert!(events.iter().all(|e| e.code == QC::Ready || true));
+    assert!(events.is_empty(), "the recovery crossing is unevented (still in its cooldown): {events:?}");
     assert_eq!((q.e(1).frame, q.e(1).membership), (PLANET, m + 1));
 }
 

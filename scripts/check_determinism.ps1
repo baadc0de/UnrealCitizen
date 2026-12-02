@@ -55,8 +55,11 @@ try {
     }
     if ($QuantumRoute) {
         $record = (Resolve-Path -LiteralPath $QuantumRoute).Path
-        $scenario = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).scenario
-        $bundle = Join-Path (Split-Path -Parent (Split-Path -Parent $record)) "SCPacks\$scenario\bundle.ucpack"
+        # The bundle the record names (`bundle.pack`, relative to its content root), passed to both runs; the bot checks
+        # its digest against the record's (code review r3, finding 8).
+        $pack = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).bundle.pack
+        if (!$pack) { throw "The record $record names no bundle.pack" }
+        $bundle = (Resolve-Path -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $record)) $pack)).Path
         $winRoute = @(& cargo run -q @flags -p uc-bot -- --quantum-route $record $bundle)
         $winRouteExit = $LASTEXITCODE
         $linRoute = @(& "$PSScriptRoot/build_linux.ps1" -BotOnly --quantum-route $record $bundle)

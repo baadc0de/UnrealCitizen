@@ -207,7 +207,7 @@ fn fleet(q: &mut Q, first: u64, n: u64) {
     q.step(&ops);
 }
 
-/// §12 "No spatial work, bounded work": a session with 0 and with 50 ships in transit records the same spatial work for
+/// §12 "No spatial work, bounded work": a session with 0 and with 1,000 ships in transit records the same spatial work for
 /// every other entity (a body and a calibrating ship), tick for tick.
 #[test]
 fn ships_in_transit_add_no_spatial_work_for_others() {
@@ -224,9 +224,9 @@ fn ships_in_transit_add_no_spatial_work_for_others() {
         let c1 = q.w.counters();
         (c1.samples - c0.samples, c1.walks - c0.walks, c1.links - c0.links, c1.carries - c0.carries, c1.contains - c0.contains, c1.crossings - c0.crossings)
     };
-    let (none, fifty) = (others(0), others(50));
-    println!("spatial work over 50 ticks for the others: {none:?} (0 in transit), {fifty:?} (50 in transit)");
-    assert_eq!(none, fifty);
+    let (none, thousand) = (others(0), others(1_000));
+    println!("spatial work over 50 ticks for the others: {none:?} (0 in transit), {thousand:?} (1,000 in transit)");
+    assert_eq!(none, thousand);
 }
 
 /// §12 "Cost" (§2.4 of the PU design), a measurement: µs per entity-tick with 1,000 ships in transit (10 Gm legs) and

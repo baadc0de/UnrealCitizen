@@ -404,6 +404,55 @@ unsafe fn recover_through_a_fresh_session(bytes: &[u8], cursor: &UcCursor, lane:
     r
 }
 
+/// A publication's whole record but the receiver's cursor and the wall-clock stamp (§8.2 "equal from `K + 1` on").
+#[allow(clippy::type_complexity)]
+fn whole(
+    p: &crate::host::Publication,
+) -> (
+    UcPublication,
+    Vec<UcFrame>,
+    Vec<UcEntityView>,
+    Vec<UcReceipt>,
+    Vec<UcEvent>,
+    Vec<UcTombstone>,
+    Vec<UcMotion>,
+    Vec<UcActuation>,
+    Vec<UcQuantum>,
+) {
+    let mut header = p.header;
+    (header.cursor, header.published_ns) = (UcCursor::default(), 0);
+    (
+        header,
+        p.frames.clone(),
+        p.entities.clone(),
+        p.receipts.clone(),
+        p.events.clone(),
+        p.tombstones.clone(),
+        p.motions.clone(),
+        p.actuations.clone(),
+        p.quantums.clone(),
+    )
+}
+/// §8.2's restore-equal at `K` (code review r3, finding 4): the receiver's republished views (frames, entities, motions,
+/// actuations, quantum views), tick, watermark and state hash equal the reference's latest; every lane's recoverable
+/// receipt equal; the cursor the receiver's own (its epoch, its previous revision + 1); the event, receipt and tombstone
+/// arrays empty.
+#[track_caller]
+fn restore_equal_at(reference: &Host, receiver: &Host, previous: UcCursor) {
+    let (a, b) = (reference.latest(), receiver.latest());
+    let views = |p: &crate::host::Publication| {
+        let h = p.header;
+        ((h.tick, h.event_watermark, h.state_hash), p.frames.clone(), p.entities.clone(), p.motions.clone(), p.actuations.clone(), p.quantums.clone())
+    };
+    assert_eq!(views(b), views(a), "the views at K = {}", reference.tick);
+    assert_eq!((receiver.tick, receiver.watermark), (reference.tick, reference.watermark));
+    let receipts = |h: &Host| h.lanes.iter().map(|(l, x)| (*l, x.receipt)).collect::<Vec<_>>();
+    assert_eq!(receipts(receiver), receipts(reference), "lane receipts at K");
+    let c = b.header.cursor;
+    assert_eq!((c.epoch, c.revision), (previous.epoch, previous.revision + 1), "the receiver's cursor");
+    assert!(b.events.is_empty() && b.receipts.is_empty() && b.tombstones.is_empty(), "transient arrays at K");
+}
+
 // ---- §8.1 "Refusal receipts": the codes the corpus cannot produce ----
 
 /// §12 "Refusal receipts across a checkpoint" for the codes the corpus cannot leave as a lane's latest receipt: 14 and
@@ -658,6 +707,305 @@ fn the_watermark_measured_in_a_bound_session() {
         let bytes = checkpoint::encode(&host_of(s));
         assert_eq!(uc_restore(s, bytes.as_ptr(), bytes.len() as u32), UC_UNSUPPORTED);
         assert_eq!(uc_destroy(s), UC_OK);
+        assert_eq!(uc_registrar_destroy(token), UC_OK);
+    }
+}
+
+// ---- §8.2: malformed and forged checkpoints through `uc_restore` ----
+
+/// A checkpoint with its registry re-encoded after `edit` and its tick set to `tick` (the registry is length-prefixed
+/// after the magic, the rules version, the model tag, three identities, the tick and the watermark).
+fn forge(bytes: &[u8], tick: u64, edit: impl FnOnce(&mut uc_rules::encoding::Decoded)) -> Vec<u8> {
+    let at = 8 + 4 + 4 + 96;
+    let len = u64::from_le_bytes(bytes[at + 16..at + 24].try_into().unwrap()) as usize;
+    let mut d = uc_rules::encoding::decode(&bytes[at + 24..at + 24 + len]).unwrap();
+    edit(&mut d);
+    let registry = uc_rules::encoding::encode(&d.registry, d.entities.iter());
+    let mut out = bytes[..at].to_vec();
+    out.extend(tick.to_le_bytes());
+    out.extend(&bytes[at + 8..at + 16]);
+    out.extend((registry.len() as u64).to_le_bytes());
+    out.extend(&registry);
+    out.extend(&bytes[at + 24 + len..]);
+    out
+}
+unsafe fn checkpoint_of(s: *mut crate::UcSession) -> Vec<u8> {
+    use crate::*;
+    let mut len = 0;
+    assert_eq!(unsafe { uc_checkpoint(s, ptr::null_mut(), 0, &mut len) }, UC_TOO_SMALL);
+    let mut bytes = vec![0u8; len as usize];
+    assert_eq!(unsafe { uc_checkpoint(s, bytes.as_mut_ptr(), len, &mut len) }, UC_OK);
+    bytes
+}
+/// `uc_restore` of `bytes` into the live receiver `r`: refused `UC_INVALID` with the receiver unchanged (its checkpoint
+/// byte for byte), not terminal, and still stepping afterwards.
+#[track_caller]
+fn refused_through_the_abi(r: *mut crate::UcSession, bytes: &[u8], what: &str) {
+    use crate::*;
+    let before = unsafe { checkpoint_of(r) };
+    assert_eq!(unsafe { uc_restore(r, bytes.as_ptr(), bytes.len() as u32) }, UC_INVALID, "{what}");
+    assert_eq!(unsafe { checkpoint_of(r) }, before, "{what}: the receiver unchanged");
+    let mut st = UcStatus::default();
+    assert_eq!(unsafe { uc_status(r, &mut st) }, UC_OK);
+    assert_eq!((st.terminal_error, st.stopped), (0, 0), "{what}: the receiver survives");
+}
+
+/// §12 "Malformed historical inputs" and "Restore" (code review r3, finding 3), through `uc_restore`: a Transit
+/// checkpoint of the route fixture's leg (departed at 391, five ticks on) with one field forged at a time (an all-zero
+/// and a non-canonical `origin_q`, an `origin_pos` and a `start` one s-unit beyond F4's range, `departure_tick` 0 and
+/// `K + 1`, an `origin_frame` naming no frame and naming a ship frame, a future cut, the forged early departure at 390)
+/// is refused `UC_INVALID`, and the receiving session (a live one with its own ship) survives each refusal unchanged and
+/// still steps; the unforged checkpoint restores.
+#[test]
+fn malformed_checkpoints_are_refused_through_the_abi() {
+    use crate::*;
+    use uc_rules::position::MAX;
+    let config = route_config();
+    let mut s = ptr::null_mut();
+    assert_eq!(unsafe { uc_create(&config, &mut s) }, UC_OK);
+    for c in [
+        command(UC_CREATE, 1, 1, 1, ship_at(5, 0, [1_000_000, 0, 0])),
+        command(UC_PILOT, 1, 2, 1, pilot()),
+        command(UC_QUANTUM, 1, 3, 1, order(7, UC_QT_SPOOL, 0)),
+        command(UC_QUANTUM, 1, 4, 1, order(7, UC_QT_TARGET, 1)),
+    ] {
+        assert_eq!(unsafe { submit(s, c) }, UC_ACCEPTED);
+    }
+    assert_eq!(unsafe { uc_step(s, 390) }, UC_OK);
+    assert_eq!(unsafe { submit(s, command(UC_QUANTUM, 1, 5, 391, order(7, UC_QT_ENGAGE, 0))) }, UC_ACCEPTED);
+    assert_eq!(unsafe { uc_step(s, 6) }, UC_OK);
+    let k = 396;
+    let own = unsafe { host_of(s) }.world.entities()[&PersistId(1)].ship.as_ref().unwrap().frame;
+    let bytes = unsafe { checkpoint_of(s) };
+    // The receiver: a live session of its own, mid-run.
+    let mut r = ptr::null_mut();
+    assert_eq!(unsafe { uc_create(&config, &mut r) }, UC_OK);
+    assert_eq!(unsafe { submit(r, command(UC_CREATE, 3, 1, 1, ship_at(5, 1, [2_000_000, 0, 0]))) }, UC_ACCEPTED);
+    assert_eq!(unsafe { uc_step(r, 10) }, UC_OK);
+    type Edit = Box<dyn Fn(&mut uc_rules::quantum::Leg)>;
+    let cases: Vec<(&str, u64, Edit)> = vec![
+        ("an all-zero origin_q", k, Box::new(|l| l.origin_q = uc_rules::flight::Quat([0; 4]))),
+        ("a non-canonical origin_q", k, Box::new(|l| l.origin_q = uc_rules::flight::Quat([0, 0, 0, 1 << 29]))),
+        ("origin_pos beyond F4's range", k, Box::new(|l| l.origin_pos[0] = MAX + 1)),
+        ("start beyond F4's range", k, Box::new(|l| l.start[0] = MAX + 1)),
+        ("departure_tick 0", k, Box::new(|l| l.departure_tick = 0)),
+        ("departure_tick K + 1", k, Box::new(|l| l.departure_tick = 397)),
+        ("an origin_frame naming no frame", k, Box::new(|l| l.origin_frame = 99)),
+        ("an origin_frame naming a ship frame", k, Box::new(move |l| l.origin_frame = own)),
+        ("a future cut", k, Box::new(|l| l.cut = l.index + 1)),
+        ("the forged early departure at 390", k - 1, Box::new(|l| l.departure_tick = 390)),
+    ];
+    for (what, tick, edit) in cases {
+        let forged = forge(&bytes, tick, |d| {
+            edit(d.entities.get_mut(&PersistId(1)).unwrap().ship.as_mut().unwrap().quantum.leg.as_mut().unwrap())
+        });
+        refused_through_the_abi(r, &forged, what);
+    }
+    assert_eq!(unsafe { uc_step(r, 1) }, UC_OK, "the receiver steps after every refusal");
+    assert_eq!(unsafe { uc_restore(r, bytes.as_ptr(), bytes.len() as u32) }, UC_OK, "the unforged checkpoint restores");
+    assert_eq!(unsafe { host_of(r) }.tick, k);
+    for x in [s, r] {
+        assert_eq!(unsafe { uc_destroy(x) }, UC_OK);
+    }
+}
+
+/// §12 "Restore" (review r5, findings 1 and 7; code review r3, finding 3): a self-consistent Transit checkpoint whose
+/// route crosses a **third** destination's obstruction sphere is refused by the re-run obstruction predicate, through
+/// `uc_restore`. A bundle whose moon lies off the planet's spin axis (the moving moon of `quantum_arrival.rs`) is created
+/// with `uc_create_with_pack`; a leg toward the planet departs at `k₀` with the moon's 50 km sphere clear of its route at
+/// `q(k₀ − 1)`. Its checkpoint five ticks on restores; restated with the departure (and `K`) one tick later, the same
+/// plan, pose, remainder and progress, the sphere is still clear: it restores (the control); restated `N` ticks later,
+/// so that the departure's `q(k₀ − 1)` is the arrival tick's, where the moon's sphere covers `A`, every stored field is
+/// as consistent as before but the route is obstructed: `UC_INVALID`, the receiver unchanged (the rules name the
+/// obstruction).
+#[test]
+fn a_checkpoint_whose_route_crosses_a_third_sphere_is_refused() {
+    use crate::*;
+    const PLANET_X_MM: i64 = 12_850_457_093_000;
+    const S: i128 = 3_600_000;
+    let start = [PLANET_X_MM - 2_500_000_000, 0, 0];
+    let setup = |submit_to: &mut dyn FnMut(UcCommand)| {
+        for c in [
+            command(UC_CREATE, 1, 1, 1, ship_at(2, 1, start)),
+            command(UC_PILOT, 1, 2, 1, pilot()),
+            command(UC_QUANTUM, 1, 3, 1, order(7, UC_QT_SPOOL, 0)),
+            command(UC_QUANTUM, 1, 4, 1, order(7, UC_QT_TARGET, 1)),
+        ] {
+            submit_to(c);
+        }
+    };
+    // The fixture's timeline: k₀ and the arrival tick k.
+    let mut h = host();
+    setup(&mut |c| assert_eq!(h.admit(c, 0).code, UC_ACCEPTED));
+    step_until_ready(&mut h, 1, 400);
+    let k0 = h.tick + 1;
+    admit_all(&mut h, [command(UC_QUANTUM, 1, 5, k0, order(7, UC_QT_ENGAGE, 0))]);
+    h.step(0).unwrap();
+    while quantum_of(&h, 1).phase == Phase::Transit {
+        h.step(0).unwrap();
+    }
+    let k = h.tick;
+    // The moon's centre 49.9 km from A across the route at q(k), on the side the spin carries toward A.
+    let a = [i128::from(PLANET_X_MM - 1_050_000_000) * S, 0, 0];
+    let off = 49_900_000 * S;
+    let w = &h.world;
+    let clear = |c: [i128; 3]| (((c[0] - a[0]) as f64).powi(2) + (c[1] as f64).powi(2) + (c[2] as f64).powi(2)).sqrt() / S as f64;
+    let (centre, before) = [1i128, -1]
+        .into_iter()
+        .map(|side| {
+            let t = w.carry_position(2, [a[0], side * off, 0], 3, k).unwrap();
+            (t, w.carry_position(3, t, 2, k0 - 1).unwrap())
+        })
+        .max_by(|x, y| clear(x.1).total_cmp(&clear(y.1)))
+        .unwrap();
+    assert!(before[0] < a[0] + 1_000_000_000 * S && clear(before) > 50_000_000.0, "clear of the route at q(k₀ − 1)");
+    let mut bundle = toy::route_content().bundle().clone();
+    for s in &mut bundle.sections {
+        if let uc_pack::Body::World(w) = &mut s.body {
+            w.frames[7].translation_um = centre.map(|c| (c / 3_600) as i64);
+        }
+    }
+    let pack = bundle.encode().unwrap();
+    let digest = *uc_pack::Bundle::decode(&pack).unwrap().1.as_bytes();
+    let config = UcConfig { pack_digest: digest, ..route_config() };
+    let session = || {
+        let mut s = ptr::null_mut();
+        assert_eq!(unsafe { uc_create_with_pack(&config, pack.as_ptr(), pack.len() as u32, &mut s) }, UC_OK);
+        s
+    };
+    // The leg on the variant, through the ABI, departing at k₀; its checkpoint five ticks on.
+    let s = session();
+    setup(&mut |c| assert_eq!(unsafe { submit(s, c) }, UC_ACCEPTED));
+    assert_eq!(unsafe { uc_step(s, (k0 - 1) as u32) }, UC_OK);
+    assert_eq!(unsafe { submit(s, command(UC_QUANTUM, 1, 5, k0, order(7, UC_QT_ENGAGE, 0))) }, UC_ACCEPTED);
+    assert_eq!(unsafe { uc_step(s, 6) }, UC_OK);
+    let guard = unsafe { host_of(s) };
+    let leg = quantum_of(&guard, 1).leg.expect("departed on the variant");
+    drop(guard);
+    assert_eq!((leg.departure_tick, leg.index), (k0, 6));
+    let kk = k0 + 5;
+    let bytes = unsafe { checkpoint_of(s) };
+    let n = k - k0 + 1;
+    let shifted = |by: u64| forge(&bytes, kk + by, |d| {
+        d.entities.get_mut(&PersistId(1)).unwrap().ship.as_mut().unwrap().quantum.leg.as_mut().unwrap().departure_tick += by;
+    });
+    let r = session();
+    assert_eq!(unsafe { uc_step(r, 3) }, UC_OK);
+    assert_eq!(unsafe { uc_restore(r, bytes.as_ptr(), bytes.len() as u32) }, UC_OK, "the real checkpoint");
+    let control = shifted(1);
+    assert_eq!(unsafe { uc_restore(r, control.as_ptr(), control.len() as u32) }, UC_OK, "the clear-route control");
+    let obstructed = shifted(n);
+    refused_through_the_abi(r, &obstructed, "the route through the moon's sphere at q(k)");
+    // The rules name the reason.
+    let at = 8 + 4 + 4 + 96;
+    let len = u64::from_le_bytes(obstructed[at + 16..at + 24].try_into().unwrap()) as usize;
+    let content = unsafe { host_of(r) }.world.content().clone();
+    let err = uc_rules::World::<uc_rules::Reference>::restore(content, uc_protocol::UniverseSeed(CORPUS_SEED), &obstructed[at + 24..at + 24 + len], kk + n)
+        .err()
+        .expect("refused");
+    assert!(err.0.contains("obstruction"), "{}", err.0);
+    for x in [s, r] {
+        assert_eq!(unsafe { uc_destroy(x) }, UC_OK);
+    }
+}
+
+// ---- §8.1: whole-call exhaustion through the ABI ----
+
+/// §8.1 "The counter exhaustion policy", whole calls through the ABI (code review r3, finding 2): `uc_step(2)` and
+/// `uc_run_corpus` over two ticks, each on a session with room for **exactly one** tick in one counter (the tick at
+/// `u64::MAX − 1`, the watermark at `u64::MAX − UC_EVENTS_PER_TICK_MAX`, the serial at `u64::MAX − 2`, and for `uc_step`
+/// a bound session's registrar final tick at `origin + tick = u64::MAX − 1`, its origin positive) and a command due on
+/// that one tick. The two-tick call is refused `UC_INVALID` with nothing committed, not even its first tick: the host's
+/// checkpoint encoding and queue are byte-identical (read in process), the corpus output rows untouched, and the
+/// session terminal. Controls on the same setup: a one-tick call succeeds. (`uc_run_corpus` refuses a bound session
+/// outright, so the registrar's counter is `uc_step`'s only.)
+#[test]
+fn whole_call_exhaustion_through_the_abi() {
+    use crate::*;
+    // For the registrar's counter, each session gets its own registrar whose clock a first session has run 3 ticks, so
+    // its origin is positive (and a control's step to the end of time cannot move the next case's origin).
+    let mut registrars = vec![];
+    // A session with room for exactly one tick in `counter`, and a command due on that tick.
+    let mut make = |counter: &str| -> (*mut UcSession, u64) {
+        let config = if counter == "registrar" {
+            let mut token = 0;
+            let seat = UcSeatSpec { seat: 1, ship: 1, pilot: 1, ..Default::default() };
+            assert_eq!(unsafe { uc_registrar_create(0, &seat, 1, &mut token) }, UC_OK);
+            let mut first = ptr::null_mut();
+            assert_eq!(unsafe { uc_create(&UcConfig { registrar: token, actor: 1, ..route_config() }, &mut first) }, UC_OK);
+            assert_eq!(unsafe { uc_step(first, 3) }, UC_OK);
+            registrars.push((token, first));
+            UcConfig { registrar: token, actor: 2, ..route_config() }
+        } else {
+            route_config()
+        };
+        let mut s = ptr::null_mut();
+        assert_eq!(unsafe { uc_create(&config, &mut s) }, UC_OK);
+        let shared = unsafe { &(*s).shared };
+        let mut h = shared.host.lock().unwrap();
+        match counter {
+            "tick" => h.tick = u64::MAX - 1,
+            "watermark" => h.watermark = u64::MAX - UC_EVENTS_PER_TICK_MAX,
+            "serial" => h.cursor.serial = u64::MAX - 2,
+            _ => {
+                let origin = shared.origin().unwrap();
+                assert!(origin >= 1, "a positive origin");
+                h.tick = u64::MAX - origin - 1;
+            }
+        }
+        assert_eq!(h.preflight(1, shared.origin()), Ok(()), "{counter}: room for one tick");
+        assert_eq!(h.preflight(2, shared.origin()), Err(UC_INVALID), "{counter}: not for two");
+        let tick = h.tick;
+        drop(h);
+        (s, tick)
+    };
+    let create = |tick: u64| command(UC_CREATE, 9, 1, tick + 1, create_ship(9, 0));
+    let snapshot = |s: *mut UcSession| {
+        let h = unsafe { (&(*s).shared).host.lock().unwrap() };
+        (checkpoint::encode(&h), h.pending.clone())
+    };
+    let terminal = |s: *mut UcSession| {
+        let mut st = UcStatus::default();
+        assert_eq!(unsafe { uc_status(s, &mut st) }, UC_OK);
+        st.terminal_error
+    };
+    for counter in ["tick", "watermark", "serial", "registrar"] {
+        // uc_step: the control, then the two-tick call.
+        let (s, tick) = make(counter);
+        assert_eq!(unsafe { submit(s, create(tick)) }, UC_ACCEPTED);
+        assert_eq!(unsafe { uc_step(s, 1) }, UC_OK, "{counter}: one tick fits");
+        unsafe { uc_destroy(s) };
+        let (s, tick) = make(counter);
+        assert_eq!(unsafe { submit(s, create(tick)) }, UC_ACCEPTED);
+        let before = snapshot(s);
+        assert_eq!(before.1.len(), 1, "the due command is queued");
+        assert_eq!(unsafe { uc_step(s, 2) }, UC_INVALID, "{counter}: uc_step(2)");
+        assert_eq!(snapshot(s), before, "{counter}: nothing committed, not even the first tick");
+        assert_eq!(terminal(s), UC_INVALID, "{counter}: terminal");
+        assert_eq!(unsafe { uc_step(s, 1) }, UC_POISONED);
+        unsafe { uc_destroy(s) };
+        if counter == "registrar" {
+            continue;
+        }
+        // uc_run_corpus: the control, then the two-tick run, its output rows untouched.
+        let (s, tick) = make(counter);
+        let commands = [UcCorpusCommand { admit_after: tick, command: create(tick) }];
+        let mut row = UcCorpusTick::default();
+        assert_eq!(unsafe { uc_run_corpus(s, commands.as_ptr(), 1, 1, &mut row, 1) }, UC_OK, "{counter}: one tick fits");
+        unsafe { uc_destroy(s) };
+        let (s, tick) = make(counter);
+        let commands = [UcCorpusCommand { admit_after: tick, command: create(tick) }];
+        let sentinel = UcCorpusTick { tick: 0xDEAD_BEEF, state_hash: [0x5A; 32], ..Default::default() };
+        let mut rows = [sentinel; 2];
+        let before = snapshot(s);
+        assert_eq!(unsafe { uc_run_corpus(s, commands.as_ptr(), 1, 2, rows.as_mut_ptr(), 2) }, UC_INVALID, "{counter}: corpus");
+        assert_eq!(rows, [sentinel; 2], "{counter}: no row written");
+        assert_eq!(snapshot(s), before, "{counter}: nothing admitted or committed");
+        assert_eq!(terminal(s), UC_INVALID);
+        unsafe { uc_destroy(s) };
+    }
+    for (token, first) in registrars {
+        assert_eq!(unsafe { uc_destroy(first) }, UC_OK);
         assert_eq!(uc_registrar_destroy(token), UC_OK);
     }
 }
@@ -948,14 +1296,16 @@ fn every_tick_of_the_clamped_cooldown_restores() {
         }
         let mut same = checkpoint::decode(&tl, &bytes, 0).unwrap();
         let mut new = checkpoint::decode(&other, &bytes, 0).unwrap();
-        let hash = tl.world.state_hash();
-        assert_eq!((same.world.state_hash(), new.world.state_hash()), (hash, hash), "K = {}", tl.tick);
+        // §8.2 at K, both receivers (code review r3, finding 4).
+        restore_equal_at(&tl, &same, tl.cursor);
+        restore_equal_at(&tl, &new, other.cursor);
         tl.step(0).unwrap();
         same.step(0).unwrap();
         new.step(0).unwrap();
         let p = tl.latest();
         for r in [&same, &new] {
-            assert_eq!((r.world.state_hash(), &r.latest().events, &r.latest().receipts), (tl.world.state_hash(), &p.events, &p.receipts), "K + 1 = {}", tl.tick);
+            assert_eq!(whole(r.latest()), whole(p), "the whole publication at K + 1 = {}", tl.tick);
+            assert_eq!(r.world.state_hash(), tl.world.state_hash());
         }
         timeline.push((tl.tick, tl.world.state_hash(), p.events.clone()));
     }
