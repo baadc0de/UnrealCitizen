@@ -678,8 +678,31 @@ mod quantum_witnesses {
             ((532_468_704_000, 190_000_000_000, 4_259_250_000, 5_427_125_000), pivot, (2_677, 4_243, 1_043, 0, 2_086)),
             (golem, 1_287_993_655_000 * 3_600_000, (1, 757, 579, 0, 1_158)),
             (golem, 10_000_000_000_000 * 3_600_000, (1, 757, 758, 2_083, 3_599)),
+            // Code review r3, finding 1: an admitted leg whose K·G fits i128 but whose doubling does not (ramp tick 1,205).
+            ((1 << 46, 0, 128_849_018_879, 1), 186_000_000_000_000_000_000, (0, 65_536, 1_205, 0, 2_410)),
         ] {
-            assert_eq!(quantum::plan_ticks(d, e, a1, a2, l), Some(want));
+            assert_eq!(quantum::plan_ticks(d, e, a1, a2, l), Some(want), "D {d} E {e} A₁ {a1} A₂ {a2} L {l}");
+            // The rules' own plan agrees (the oracle stays apart from it).
+            let p = uc_rules::quantum::plan::Plan::new(&uc_rules::quantum::plan::Law::new(d, e, a1, a2), 0, l).unwrap();
+            assert_eq!((p.ramp.n1, p.ramp.n2, u64::from(p.h), u64::from(p.c), p.n()), want);
+        }
+    }
+
+    /// Code review r3, finding 6: the real route's spawn orientation turns body +X onto the direction of the marker for
+    /// every direction, the antiparallel one (the marker directly behind) included: the rules' own quantised rotation of
+    /// +X by the created words points within 10⁻⁶ rad of `u`.
+    #[test]
+    fn the_spawn_faces_its_marker_in_every_direction() {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        for u in [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [s, -s, 0.0], [-s, 0.0, s], [-1.0, 1e-9, 0.0]] {
+            let n = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+            let u = u.map(|c| c / n);
+            let words = quantum::facing(u);
+            // As UC_CREATE reads the words (all zero is the identity).
+            let q = uc_rules::flight::Quat::from_raw(words).expect("canonical words");
+            let x = q.matrix().rotate([1i128 << 40, 0, 0]).map(|c| c as f64 / (1u64 << 40) as f64);
+            let dot = (0..3).map(|i| x[i] * u[i]).sum::<f64>();
+            assert!(dot > 1.0 - 1e-12, "u {u:?}: words {words:?} face {x:?} (cos {dot})");
         }
     }
 
@@ -765,6 +788,14 @@ mod quantum_witnesses {
             "quantum plan c2-pivot n1=2677 n2=4243 h=1043 c=0 N=2086 T=4637863251000000000 peak=4441360879310345",
         ] {
             assert!(lines.iter().any(|l| l.starts_with(row)), "{row}");
+        }
+        // The named drives' admission-time timing (code review r3, finding 5): k_min 391, 391, 559 as the archive test.
+        for row in [
+            "quantum drive golem c_process=996195 c_warning=990268 spool=318 delay=90 cool=864 step_max=16666667 n_cal=300 k_min=391 n_min=2 top_e=757",
+            "quantum drive gladius c_process=996195 c_warning=990268 spool=264 delay=90 cool=714 step_max=16666667 n_cal=300 k_min=391 n_min=2 top_e=616",
+            "quantum drive c2 c_process=996195 c_warning=990268 spool=558 delay=90 cool=1440 step_max=16666667 n_cal=300 k_min=559 n_min=2 top_e=4243",
+        ] {
+            assert!(lines.iter().any(|l| l == row), "{row}");
         }
         // The arrivals at the grid margin's equality: inside the planet's grid (frame 3) and the moon's (frame 8).
         for (name, frame) in [("planet", 3), ("moon", 8)] {

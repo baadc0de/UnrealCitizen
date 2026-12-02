@@ -122,6 +122,34 @@ pub fn witness() -> Vec<String> {
             t.spool, t.delay, t.cool, t.step_max, t.n_cal, t.k_min, t.n_min, t.top_e
         ));
     }
+    // §11's admission-time timing for the three named route drives (code review r3, finding 5): the archive's six F2
+    // fields of each `normal` profile (spool, cooldown and delay in µs; speeds and accelerations) on the route
+    // fixture's calibration values (all three drives share them in the archive), admitted by the rules: the cosine
+    // limits, the tick counts and `k_min`.
+    let golem_pack = content
+        .bundle()
+        .sections
+        .iter()
+        .find_map(|s| match &s.body {
+            uc_pack::Body::Quantum(q) => Some(q.normal.clone()),
+            _ => None,
+        })
+        .expect("the route bundle's Golem");
+    for (name, d, e, a1, a2, spool, cool, delay) in [
+        ("golem", 219_200_000_000, 1_500_000, 10_246_910_000, 24_495_000_000, 5_300_000, 14_400_000, 1_500_000),
+        ("gladius", 161_410_896_000, 1_500_000, 9_393_000_000, 22_045_500_000, 4_400_000, 11_900_000, 1_500_000),
+        ("c2", 532_468_704_000, 190_000_000_000, 4_259_250_000, 5_427_125_000, 9_300_000, 24_000_000, 1_500_000),
+    ] {
+        let mut p = golem_pack.clone();
+        (p.drive_speed_mm_s, p.engage_speed_mm_s, p.stage_one_accel_mm_s2, p.stage_two_accel_mm_s2) = (d, e, a1, a2);
+        (p.spool_up_us, p.cooldown_us, p.calibration_delay_us) = (spool, cool, delay);
+        let a = uc_rules::quantum::Profile::admit(&p).expect("an admitted route drive");
+        let t = a.ticks;
+        out.push(format!(
+            "quantum drive {name} c_process={} c_warning={} spool={} delay={} cool={} step_max={} n_cal={} k_min={} n_min={} top_e={}",
+            a.c_process, a.c_warning, t.spool, t.delay, t.cool, t.step_max, t.n_cal, t.k_min, t.n_min, t.top_e
+        ));
+    }
     out.extend(terminal_cruise());
     out.extend(margins());
     out
@@ -271,34 +299,61 @@ pub fn terminal_cruise() -> Vec<String> {
 
 /// §6.4's law, from rest, computed here apart from `uc_rules::quantum::plan` (the real route's arrival-tick oracle): the
 /// ramp's speeds (stage one `i a₁` to `E_v`, stage two `E_v + round_half_away(K G(j) ÷ H)`), the shortest `h` with
-/// `2 P(h) ≥ L` or the full ramp and `c = ⌈(L − 2 P(top)) ÷ D_v⌉` cruise ticks. Returns `(n₁, n₂, h, c, N)`; `None` when a
-/// product leaves `i128` (not for the route drives).
+/// `2 P(h) ≥ L` or the full ramp and `c = ⌈(L − 2 P(top)) ÷ D_v⌉` cruise ticks. Returns `(n₁, n₂, h, c, N)`. Every product,
+/// sum and quotient is a big integer (no `i128` bound to leave; code review r3, finding 1), and half-away rounding of
+/// the non-negative quotients is decided from the quotient and the remainder, never by doubling the numerator. `None`
+/// only for a profile §9 does not admit (a zero acceleration sum).
 pub fn plan_ticks(d: i64, e: i64, a1: i64, a2: i64, l: i128) -> Option<(u64, u64, u64, u64, u64)> {
-    let (d, e, a1, a2) = (i128::from(d), i128::from(e), i128::from(a1), i128::from(a2));
-    let (dv, ev, a1v) = (60_000 * d, 60_000 * e, 1_000 * a1);
-    let half = |n: i128, q: i128| (2 * n + q) / (2 * q);
-    let n1 = (ev + a1v - 1) / a1v;
-    let n2 = half(120 * (d - e), a1 + a2).max(1);
-    let (k, hden) = (dv - ev, n2 * n2 * (a1 + a2));
-    let mut p = 0i128;
-    for i in 1..=n1 + n2 {
+    use num_bigint::BigInt;
+    use num_traits::{ToPrimitive, Zero};
+    let big = |v: i128| BigInt::from(v);
+    let (d, e, a1, a2, l) = (big(d.into()), big(e.into()), big(a1.into()), big(a2.into()), big(l));
+    if (&a1 + &a2).is_zero() || a1.is_zero() {
+        return None;
+    }
+    // round_half_away(n ÷ q) for n ≥ 0, q > 0: the quotient, plus one when twice the remainder reaches q.
+    let half = |n: &BigInt, q: &BigInt| {
+        let (quot, rem) = (n / q, n % q);
+        if &rem * 2 >= *q { quot + 1 } else { quot }
+    };
+    let (dv, ev, a1v): (BigInt, BigInt, BigInt) = (&d * 60_000, &e * 60_000, &a1 * 1_000);
+    let n1 = (&ev + &a1v - 1) / &a1v;
+    let n2 = half(&((&d - &e) * 120), &(&a1 + &a2)).max(BigInt::from(1));
+    let (k, hden) = (&dv - &ev, &n2 * &n2 * (&a1 + &a2));
+    let top = &n1 + &n2;
+    let (mut p, mut i) = (BigInt::zero(), BigInt::from(1));
+    while i <= top {
         let v = if i < n1 {
-            i * a1v
+            &i * &a1v
         } else if i == n1 {
-            ev
+            ev.clone()
         } else {
-            let j = i - n1;
-            let g = (2 * a1 * n2).checked_mul(j)?.checked_add((a2 - a1).checked_mul(j * j)?)?;
-            ev + half(k.checked_mul(g)?, hden)
+            let j = &i - &n1;
+            let g = &a1 * 2 * &n2 * &j + (&a2 - &a1) * &j * &j;
+            &ev + half(&(&k * g), &hden)
         };
         p += v;
-        if 2 * p >= l {
-            return Some((n1 as u64, n2 as u64, i as u64, 0, 2 * i as u64));
+        if &p * 2 >= l {
+            let (n1, n2, h) = (n1.to_u64()?, n2.to_u64()?, i.to_u64()?);
+            return Some((n1, n2, h, 0, 2 * h));
         }
+        i += 1;
     }
-    let c = (l - 2 * p + dv - 1) / dv;
-    let top = (n1 + n2) as u64;
-    Some((n1 as u64, n2 as u64, top, c as u64, 2 * top + c as u64))
+    let c: BigInt = (&l - &p * 2 + &dv - 1) / &dv;
+    let (n1, n2, top, c) = (n1.to_u64()?, n2.to_u64()?, top.to_u64()?, c.to_u64()?);
+    Some((n1, n2, top, c, 2 * top + c))
+}
+
+/// The spawn's orientation (`UC_CREATE`'s words, scale 2³⁰) turning body +X onto the unit direction `u`: the shortest
+/// arc from +X (binary64). The antiparallel direction has no shortest arc (its half-way quaternion is zero, which
+/// `UC_CREATE` would read as the identity: code review r3, finding 6); it takes the canonical 180° turn about +Z.
+pub fn facing(u: [f64; 3]) -> [i32; 4] {
+    let arc = [0.0, -u[2], u[1], 1.0 + u[0]];
+    let an = arc.iter().map(|c| c * c).sum::<f64>().sqrt();
+    if an < 1e-12 {
+        return [0, 0, 1 << 30, 0];
+    }
+    arc.map(|c| (c / an * f64::from(1u32 << 30)).round() as i32)
 }
 
 /// A quaternion `(x, y, z, w)` in binary64 (independent of the rules' quantised matrices).
@@ -491,9 +546,7 @@ pub fn route(path: &str, bundle: Option<&str>, placement: Option<usize>) -> Resu
     let d = fq.conj().rotate(std::array::from_fn(|i| marker[i] - s_root[i]));
     let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     let u = d.map(|c| c / n);
-    let arc = [0.0, -u[2], u[1], 1.0 + u[0]];
-    let an = arc.iter().map(|c| c * c).sum::<f64>().sqrt();
-    let orientation = arc.map(|c| (c / an * f64::from(1u32 << 30)).round() as i32);
+    let orientation = facing(u);
     lines.push(format!("quantum-route spawn frame={frame} pos_mm={pos_mm:?} orientation={orientation:?} destination={dest_ordinal}"));
 
     // The session, through the C ABI.
