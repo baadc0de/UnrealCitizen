@@ -444,6 +444,8 @@ impl<M: FlightModel> Host<M> {
         events: Vec<UcEvent>,
         tombstones: Vec<UcTombstone>,
     ) -> Result<(), u32> {
+        #[cfg(test)]
+        crate::fpmode::probe::record();
         let serial = self.cursor.serial.checked_add(1).ok_or(UC_INVALID)?;
         let watermark = self.watermark.checked_add(events.len() as u64).ok_or(UC_INVALID)?;
         self.cursor.serial = serial;
