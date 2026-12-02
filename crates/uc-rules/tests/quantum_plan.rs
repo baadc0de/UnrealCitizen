@@ -1,0 +1,409 @@
+//! WP-F6 PR 2's numerics, plan and geometry (`docs/work-packages/WP-F6-quantum-leg.md` §5.2, §6.1–§6.6, §9–§11, §12
+//! "The route geometry", "The plan and the leg"), each against an independent oracle (`support/plan_oracle.rs`, big
+//! integers, no code shared with `uc_rules::quantum`): `mul_div` and the 256-bit division, the plan of every leg of
+//! §6.4's table, the scaled law's guarantees, the abort mirror, the counters' limits, the radius, range and
+//! obstruction predicates, the arrival point and route length, and the calibration's angle and requirement.
+#[path = "support/plan_oracle.rs"]
+mod plan_oracle;
+
+use num_bigint::BigInt;
+use num_traits::ToPrimitive;
+use plan_oracle::{Drive, GOLEM, arrival_error};
+use uc_rules::flight::num::{Rounding, U256, mul_div};
+use uc_rules::quantum::geometry as geo;
+use uc_rules::quantum::plan::{Law, Ops, Plan, PlanError, a_max};
+
+/// A deterministic generator.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn u128(&mut self) -> u128 {
+        (u128::from(self.next()) << 64) | u128::from(self.next())
+    }
+}
+fn law(d: Drive) -> Law {
+    Law::new(d.d as i64, d.e as i64, d.a1 as i64, d.a2 as i64)
+}
+
+// ---- §11: the 256-bit helpers ----
+
+#[test]
+fn mul_div_matches_a_big_integer_oracle_at_its_extremes() {
+    let mut r = Rng(0x1234_5678_9abc_def1);
+    let check = |a: u128, b: u128, d: u128| {
+        let p = BigInt::from(a) * BigInt::from(b);
+        let (q, rem) = (&p / BigInt::from(d), &p % BigInt::from(d));
+        if q.bits() > 127 {
+            return;
+        }
+        let q = q.to_u128().unwrap();
+        assert_eq!(mul_div(a, b, d, Rounding::Floor), q, "{a} × {b} ÷ {d}");
+        let up = u128::from(rem * 2u32 >= BigInt::from(d));
+        assert_eq!(mul_div(a, b, d, Rounding::HalfAway), q + up, "{a} × {b} ÷ {d}, half away");
+        let (dq, dr) = U256::mul(a, b).div_rem(d);
+        assert_eq!((dq, BigInt::from(dr)), (Some(q), &p % BigInt::from(d)));
+    };
+    for _ in 0..20_000 {
+        let (a, b) = (r.u128() >> r.below(128), r.u128() >> r.below(128));
+        let d = (r.u128() >> r.below(128)).max(1);
+        check(a, b, d);
+    }
+    // The ranges the rules use: K G(j) up to 2¹³⁶ over H up to 2⁷³ (row F6-4); L Wc up to 2¹⁵³ over T (row F6-5).
+    check(1 << 62, 1 << 74, (1 << 73) - 1);
+    check((1 << 76) - 1, (1 << 77) - 3, (1 << 77) - 1);
+    check((1 << 63) + 1, (1 << 73) + 7, 1 << 64);
+    // Ties: half away rounds them up (every operand non-negative).
+    assert_eq!(mul_div(3, 1, 2, Rounding::HalfAway), 2);
+    assert_eq!(mul_div(5, 1 << 100, 2 << 100, Rounding::HalfAway), 3);
+    assert_eq!(mul_div(5, 1 << 100, 2 << 100, Rounding::Floor), 2);
+    // Divisors of one limb and of two, normalised and not.
+    for d in [1u128, 3, u128::from(u64::MAX), 1 << 64, (1 << 64) + 1, u128::MAX, 1 << 127] {
+        check(u128::MAX, u128::MAX >> 1, d);
+    }
+}
+
+// ---- §6.4: the plan ----
+
+/// The rules' plan against the oracle: `(n₁, n₂, h, c, N, T)`, every position, the peak.
+fn agrees(d: Drive, v0: i128, l: i128) -> (Plan, plan_oracle::OraclePlan) {
+    let p = Plan::new(&law(d), v0, l).expect("a plan");
+    let o = d.plan(v0, l, true).expect("an oracle plan");
+    assert_eq!(
+        (p.ramp.n1 as i128, p.ramp.n2 as i128, i128::from(p.h), i128::from(p.c), p.n() as i128, p.t),
+        (o.n1, o.n2, o.h, o.c, o.n, o.t),
+        "{d:?} v0 {v0} L {l}"
+    );
+    let mut ops = Ops::default();
+    let mut w = 0i128;
+    for n in 1..=p.n() {
+        let (u, w2, _) = p.advance(0, n - 1, w, 0, &mut ops);
+        w = w2;
+        assert_eq!(u, o.d(n as i128), "{d:?} L {l}: d({n})");
+        assert_eq!(p.z(n, w, &mut ops), o.z[n as usize]);
+    }
+    assert_eq!(o.z[o.n as usize], l, "Z(N) = L");
+    (p, o)
+}
+
+/// Appendix B's rows that the fixtures can produce, recomputed by the oracle and compared with the brief's values.
+#[test]
+fn the_plans_of_appendix_b() {
+    // The route fixture: L = 1,287,993,655 m from rest.
+    let l = 1_287_993_655_000i128 * 3_600_000;
+    let (p, o) = agrees(GOLEM, 0, l);
+    println!("fixture: n1 {} n2 {} h {} c {} N {} T {} peak {} κ {:.6}", o.n1, o.n2, o.h, o.c, o.n, o.t, o.peak(), l as f64 / o.t as f64);
+    assert_eq!((o.n1, o.n2, o.h, o.c, o.n, o.t), (1, 757, 579, 0, 1_158, 4_644_740_959_273_069_142));
+    assert_eq!(o.peak(), 9_052_729_902_881_880);
+    assert_eq!(o.d(579), o.d(580), "the two central moves are equal");
+    assert_eq!(o.d(1), 89_845_687_386);
+    // The ramp's accelerations (Appendix B).
+    let mut ops = Ops::default();
+    let a = |i: u64, ops: &mut Ops| p.ramp.speed(i, ops) - p.ramp.speed(i - 1, ops);
+    assert_eq!(a(1, &mut ops), 90_000_000_000);
+    assert_eq!(a(2, &mut ops), 10_257_956_517_346);
+    assert_eq!(a(758, &mut ops), 24_489_493_945_005);
+    // Green Glade's pivot: 1,287,994,655 m.
+    let pivot = agrees(GOLEM, 0, 1_287_994_655_000 * 3_600_000).1;
+    assert_eq!((pivot.n, pivot.t, pivot.peak()), (1_158, 4_644_740_959_273_069_142, 9_052_736_931_433_509));
+    // 10 Gm: the full ramp and 2,083 cruise ticks.
+    let g10 = agrees(GOLEM, 0, 10_000_000_000_000 * 3_600_000).1;
+    assert_eq!((g10.n1, g10.n2, g10.h, g10.c, g10.n), (1, 757, 758, 2_083, 3_599));
+    assert_eq!((g10.t, g10.peak()), (36_003_876_625_797_420_954, 13_150_583_891_867_602));
+    // 30 km.
+    let k30 = agrees(GOLEM, 0, 30_000_000 * 3_600_000).1;
+    assert_eq!((k30.h, k30.c, k30.n, k30.t, k30.peak()), (4, 0, 8, 123_966_076_487_810, 26_937_991_719_652));
+    // Review r2's falling profile, 500 km: n₂ 16,639, its first and last accelerations 599,984 and 1,018.
+    let falling = Drive { d: 83_334, e: 0, a1: 600, a2: 1 };
+    let f = falling.plan(0, 500_000_000 * 3_600_000, false).unwrap();
+    assert_eq!((f.n1, f.n2, f.h, f.c, f.n, f.t), (0, 16_639, 16_639, 337_830, 371_108, 1_800_003_781_401_496));
+    let fp = Plan::new(&law(falling), 0, 500_000_000 * 3_600_000).unwrap();
+    assert_eq!((fp.h, fp.c, fp.t), (16_639, 337_830, f.t));
+    assert_eq!((f.v[1] - f.v[0], f.v[16_639] - f.v[16_638]), (599_984, 1_018));
+    assert!(f.v.windows(2).all(|w| w[1] >= w[0]), "never a negative acceleration");
+    // Review r3's moving departure: E 60,000, D 60,001, A₁ = A₂ = 1,000 mm/s², v₀ = E, 1.5 m.
+    let moving = Drive { d: 60_001, e: 60_000, a1: 1_000, a2: 1_000 };
+    let m = agrees(moving, moving.ev(), 1_500 * 3_600_000).1;
+    assert_eq!((m.n1, m.n2, m.h, m.c, m.n, m.t, m.peak()), (0, 1, 1, 0, 2, 7_200_120_000, 2_700_000_000));
+    // Review r5's flat drive: the middle move d(63) = 60,001 the only one above D_v.
+    let flat = Drive { d: 1, e: 1, a1: 1, a2: 1 };
+    let fl = agrees(flat, 0, 3_959_999).1;
+    assert_eq!((fl.n1, fl.n2, fl.h, fl.c, fl.n, fl.t), (60, 1, 61, 3, 125, 3_960_000));
+    assert_eq!(fl.d(63), 60_001);
+    assert!((1..=125).filter(|&k| k != 63).all(|k| fl.d(k) <= 60_000));
+    // The flat leg from v₀ = E: h 1, c 17, N 19.
+    let fe = agrees(flat, 60_000, 1_080_002).1;
+    assert_eq!((fe.h, fe.c, fe.n), (1, 17, 19));
+}
+
+/// The scaled law's guarantees on the fixture and on many legs (§6.4 "What the scaled law guarantees").
+#[test]
+fn the_scaled_law_holds_on_every_leg_tested() {
+    let mut r = Rng(42);
+    let mut legs = vec![(GOLEM, 0, 1_287_993_655_000i128 * 3_600_000), (GOLEM, 0, 30_000_000 * 3_600_000)];
+    for _ in 0..200 {
+        let d = 1 + r.below(1 << 20) as i128;
+        let e = r.below(d as u64 + 1) as i128;
+        let a1 = 1 + r.below(1 << 12) as i128;
+        let a2 = 1 + r.below(1 << 12) as i128;
+        let drive = Drive { d, e, a1, a2 };
+        if drive.speeds(0).1 + drive.speeds(0).0 > 1 << 12 {
+            continue;
+        }
+        let v0 = r.below(drive.ev() as u64 + 1) as i128;
+        let l = (1 << 20) + r.below(1 << 40) as i128;
+        legs.push((drive, v0, l));
+    }
+    let (mut interior, mut middle) = (0f64, 0f64);
+    for (d, v0, l) in legs {
+        let (p, o) = agrees(d, v0, l);
+        // Errors in exact rationals: e(k) = (d(k) T − L W(k)) ÷ T.
+        let t = BigInt::from(o.t);
+        let err = |dk: i128, wk: i128| (BigInt::from(dk) * &t - BigInt::from(l) * BigInt::from(wk)).to_f64().unwrap() / o.t as f64;
+        let mid = if o.n % 2 == 1 { (o.n + 1) / 2 } else { o.n / 2 + 1 };
+        for k in 1..=o.n {
+            let e = err(o.d(k), o.w(k));
+            if k == mid {
+                assert!((-1e-6..2.0).contains(&e), "middle move error {e}");
+                assert!(o.d(k) <= o.w(k) + 1);
+            } else {
+                assert!(e > -1.0 - 1e-6 && e < 1.0 + 1e-6, "interior move error {e} at {k} of {} (mid {mid}): {d:?} v0 {v0} L {l} h {} c {} T {}", o.n, o.h, o.c, o.t);
+                assert!(0 <= o.d(k) && o.d(k) <= o.w(k));
+            }
+            if k > 1 {
+                let acc = err(o.d(k) - o.d(k - 1), o.w(k) - o.w(k - 1));
+                let bound = if k == mid || k - 1 == mid { 3.0 } else { 2.0 };
+                assert!(acc.abs() < bound + 1e-6, "acceleration error {acc}");
+                if k == mid || k - 1 == mid { middle = middle.max(acc.abs()) } else { interior = interior.max(acc.abs()) }
+            }
+            // Symmetry, except the central pair when N is even and L odd.
+            let mirror = o.d(o.n + 1 - k);
+            if !(o.n % 2 == 0 && l % 2 == 1 && (k == o.n / 2 || k == o.n / 2 + 1)) {
+                assert_eq!(o.d(k), mirror, "symmetry at {k} of {}", o.n);
+            }
+        }
+        // a_max is defined at h = 1, mid-ramp and after the full ramp.
+        assert!(a_max(&p) >= 0);
+    }
+    println!("acceleration error: interior max {interior:.6}, at the middle {middle:.6}");
+}
+
+/// §6.6: after a cut the braking moves repeat the ramp's in reverse; the drop-out distances of Appendix B.
+#[test]
+fn the_abort_mirrors_the_moves_made() {
+    let l = 1_287_993_655_000i128 * 3_600_000;
+    let p = Plan::new(&law(GOLEM), 0, l).unwrap();
+    let o = GOLEM.plan(0, l, true).unwrap();
+    for i in [1u64, 2, 300, 578] {
+        let cut = i as u32 + 1;
+        let (moves, n_eff) = o.braking(i as i128);
+        assert_eq!(p.n_eff(cut), n_eff as u64);
+        let (mut w, mut wb) = p.cursors(0, i);
+        wb = if i <= u64::from(p.h) { w } else { wb };
+        let mut ops = Ops::default();
+        for (m, want) in (i..p.n_eff(cut)).zip(&moves) {
+            let (u, w2, wb2) = p.advance(cut, m, w, wb, &mut ops);
+            (w, wb) = (w2, wb2);
+            assert_eq!(u, *want);
+        }
+        assert_eq!(p.travelled(cut, p.n_eff(cut), w, wb, &mut ops), o.dropped_at(i as i128));
+        println!("abort at {i}: N_eff {n_eff}, u_abort {}, dropped at {} m", p.abort_speed(i), o.dropped_at(i as i128) / 3_600_000_000);
+    }
+    assert_eq!(p.abort_speed(1), 89_845_687_386);
+    assert_eq!(p.abort_speed(2), 10_330_214_070_564);
+    assert_eq!(p.abort_speed(300), 3_899_185_028_239_739);
+    assert_eq!(o.dropped_at(300) / 3_600_000_000_000, 301_683, "km");
+    assert_eq!(o.dropped_at(578) / 3_600_000_000_000, 1_282_964);
+    // The 10 Gm cuts in the cruise (cut 1,801 and 2,841): N_eff 2,558 and 3,598.
+    let p10 = Plan::new(&law(GOLEM), 0, 10_000_000_000_000 * 3_600_000).unwrap();
+    let o10 = GOLEM.plan(0, 10_000_000_000_000 * 3_600_000, true).unwrap();
+    assert_eq!((p10.n_eff(1_801), p10.n_eff(2_841)), (2_558, 3_598));
+    assert_eq!(p10.abort_speed(1_800), 13_150_583_891_867_602);
+    assert_eq!(o10.dropped_at(1_800) / 3_600_000_000, 6_197_289_491, "m");
+    assert_eq!(o10.dropped_at(2_840) / 3_600_000_000, 9_996_347_060);
+    assert_eq!(o10.d(758), 13_150_583_891_867_601, "the first braking move after either cut is d(h)");
+}
+
+/// §9: `N = 2³² − 1` admitted, `N = 2³²` refused, planned in closed form.
+#[test]
+fn the_longest_leg_and_one_past_it() {
+    let flat = law(Drive { d: 1, e: 1, a1: 1, a2: 1 });
+    let l = 257_698_034_160_000i128;
+    let p = Plan::new(&flat, 0, l).unwrap();
+    assert_eq!((p.h, p.c, p.n()), (61, 4_294_967_173, (1 << 32) - 1));
+    // One more cruise tick's worth of route refuses.
+    assert_eq!(Plan::new(&flat, 0, l + 60_000), Err(PlanError::TooLong));
+    // Its middle move is n = 2³¹: Z on both sides of it in closed form.
+    let mut ops = Ops::default();
+    let n = 1u64 << 31;
+    let (z0, z1) = (p.z(n - 1, p.wc(n - 1), &mut ops), p.z(n, p.wc(n), &mut ops));
+    assert!(z1 - z0 >= 59_999 && z1 - z0 <= 60_001);
+}
+
+/// §5.3: the flat drive's abort cooldown clamps `u_abort` to `D_v`: 216,000 = `T_cool`, not 216,004.
+#[test]
+fn the_abort_cooldown_is_clamped() {
+    let flat = law(Drive { d: 1, e: 1, a1: 1, a2: 1 });
+    let p = Plan::new(&flat, 0, 3_959_999).unwrap();
+    let u = p.abort_speed(63);
+    assert_eq!(u, 60_001);
+    let cooldown_us: i128 = 3_600_000_000;
+    let clamped = (cooldown_us * 60 * u.min(60_000) * 2 + 1_000_000 * 60_000) / (2 * 1_000_000 * 60_000);
+    let unclamped = (cooldown_us * 60 * u * 2 + 1_000_000 * 60_000) / (2 * 1_000_000 * 60_000);
+    assert_eq!((clamped, unclamped), (216_000, 216_004));
+}
+
+// ---- §6.1: the route geometry ----
+
+#[test]
+fn the_radius_predicate_is_exact() {
+    let r_um = 1_000;
+    let r = 3_600 * r_um as i128;
+    assert!(geo::within_radius(&[r, 0, 0], r_um));
+    assert!(!geo::within_radius(&[r + 1, 0, 0], r_um));
+    assert!(!geo::within_radius(&[r, 1, 0], r_um), "R² + 1");
+    // A Pythagorean diagonal on the boundary: (3, 4, 0) × k with 5k = R.
+    let k = r / 5;
+    assert!(geo::within_radius(&[3 * k, 4 * k, 0], r_um));
+    assert!(!geo::within_radius(&[3 * k, 4 * k + 1, 0], r_um));
+    // r = 1 µm.
+    assert!(geo::within_radius(&[3_600, 0, 0], 1) && !geo::within_radius(&[3_600, 1, 0], 1));
+    // The largest separations two admitted positions can have.
+    let span = uc_rules::position::MAX - uc_rules::position::MIN;
+    assert!(!geo::within_radius(&[span, span, span], 1 << 50));
+}
+
+#[test]
+fn the_arrival_point_is_within_epsilon_of_the_exact_one() {
+    let mut cases: Vec<([i128; 3], [i128; 3], i128)> = vec![
+        ([0; 3], [100_000_000_000, 0, 0], 3_600_000),
+        ([5, -7, 11], [70_000_000_000, -30_000_000_000, 1], 3_600_000),
+        ([0; 3], [3_601, 1, 0], 3_600),
+        ([0; 3], [1 << 73, 3, -(1 << 72)], 3_600 << 40),
+        // The attained extremes: three components −(2⁶³ − 1), σ = 1, each d′ = −2⁶².
+        ([0; 3], [-((1 << 63) - 1); 3], 3_600 * (1 << 50)),
+        // R = 3,600 and d = (3,600, 1, 0): |A − M|² = R² + 1.
+        ([0; 3], [3_600, 1, 0], 3_600),
+    ];
+    let mut r = Rng(7);
+    for _ in 0..10_000 {
+        let bits = 20 + r.below(66) as u32;
+        let d: [i128; 3] = std::array::from_fn(|_| ((r.next() as i64 as i128) << 22) >> (86 - bits.min(86)));
+        let radius = 3_600 * (1 + r.below(1 << 30) as i128);
+        let m: [i128; 3] = std::array::from_fn(|_| (r.next() as i64 as i128) << 10);
+        let dd: f64 = d.iter().map(|x| (*x as f64).powi(2)).sum();
+        if dd.sqrt() > radius as f64 * 1.01 {
+            cases.push((m, d, radius));
+        }
+    }
+    let mut worst = 0f64;
+    for (m, d, radius) in cases {
+        let a = geo::arrival_point(m, d, (radius / 3_600) as i64);
+        let e = arrival_error(a, m, d, radius);
+        assert!(e <= 10.0, "ε_A exceeded: {e} for d {d:?}");
+        worst = worst.max(e);
+    }
+    let a = geo::arrival_point([0; 3], [3_600, 1, 0], 1);
+    assert_eq!(a, [3_600, 1, 0], "|A − M|² = R² + 1 > R²: never assumed ≤ R");
+    println!("arrival point: the largest |A − A*| {worst:.3} s-units (ε_A = 10)");
+}
+
+#[test]
+fn the_route_length_bound() {
+    let mut r = Rng(11);
+    for _ in 0..10_000 {
+        let bits = 1 + r.below(75) as u32;
+        let delta: [i128; 3] = std::array::from_fn(|_| (r.next() as i64 as i128) >> (63 - bits.min(63)) << (bits.saturating_sub(63)));
+        let l = geo::route_length(&delta);
+        let exact = BigInt::from(delta[0]).pow(2) + BigInt::from(delta[1]).pow(2) + BigInt::from(delta[2]).pow(2);
+        let root = exact.sqrt().to_f64().unwrap();
+        let tau = delta.iter().map(|c| 128 - c.unsigned_abs().leading_zeros()).max().unwrap().saturating_sub(62);
+        assert!((root - l as f64).abs() < 2f64.powi(tau as i32) * (1.0 + 3f64.sqrt()) + 1.0, "{delta:?}");
+    }
+    // Review r2's short diagonal: M = 0, R = 3,600, S = (1,801, 3,119, 0): A = (1,800, 3,118, 0), L = 1.
+    let a = geo::arrival_point([0; 3], [1_801, 3_119, 0], 1);
+    assert_eq!(a, [1_800, 3_118, 0]);
+    assert_eq!(geo::route_length(&[a[0] - 1_801, a[1] - 3_119, 0]), 1);
+    // The extreme components through L's shift.
+    assert_eq!(geo::route_length(&[-((1 << 63) - 1); 3]), ((3u128 << 124).isqrt() as i128) << 1);
+}
+
+#[test]
+fn the_range_in_s_units_is_exact() {
+    // 1,000 km: the f32 1,000,000 = 16,000,000 · 2⁻⁴, so range2_s = (3.6 × 10¹⁵)².
+    let r = geo::range2_s(1_000_000f32.to_bits()).unwrap();
+    assert_eq!(r, U256::square(3_600_000_000_000_000));
+    let axis = |s: i128| [s, 0, 0];
+    assert!(!geo::beyond_range(&axis(3_600_000_000_000_000 - 1), Some(r)));
+    assert!(!geo::beyond_range(&axis(3_600_000_000_000_000), Some(r)));
+    assert!(geo::beyond_range(&axis(3_600_000_000_000_000 + 1), Some(r)));
+    // The route drives' bits and f32::MAX: unbounded. The smallest subnormal: 0.
+    assert_eq!(geo::range2_s(0x7f7f_fffd), None);
+    assert_eq!(geo::range2_s(f32::MAX.to_bits()), None);
+    assert_eq!(geo::range2_s(1), Some(U256::ZERO));
+    // 2⁴⁵ m is bounded (below 2⁸⁷ s-units), and a marker 2⁴⁶ m away is beyond it.
+    let r45 = geo::range2_s(((1u64 << 45) as f32).to_bits()).expect("bounded");
+    assert!(geo::beyond_range(&axis((1i128 << 46) * 3_600_000_000), Some(r45)));
+    println!("range2_s: 1,000 km {:?}; 0x7f7ffffd unbounded; 2⁴⁵ m {:?}", r.0, r45.0);
+}
+
+#[test]
+fn the_calibration_angle_and_requirement() {
+    let one = 1i64 << 30;
+    let w = |deg: f64| -> [i128; 3] {
+        let (s, c) = deg.to_radians().sin_cos();
+        [(c * 1e18) as i128, (s * 1e18) as i128, 0]
+    };
+    let cos = |deg: f64| geo::aim([one, 0, 0], &w(deg)).cos_ppm;
+    println!("cos_ppm at 0° {}, 5° {}, 8° {}, 90° {}, 180° {}", cos(0.0), cos(5.0), cos(8.0), cos(90.0), cos(180.0));
+    assert_eq!(cos(0.0), 1_000_000);
+    assert!((cos(5.0) - 996_195).abs() <= 1 && (cos(8.0) - 990_268).abs() <= 1);
+    assert_eq!(cos(90.0).abs(), 0);
+    assert_eq!(cos(180.0), -1_000_000);
+    // One s-unit off-axis at 2⁸⁵: σ_w shifts it out; cos 10⁶.
+    assert_eq!(geo::aim([one, 0, 0], &[1 << 85, 1, 0]).cos_ppm, 1_000_000);
+    // The requirement: the Golem's bits and f32::MAX give min_ppm; a 1,000 km range: the midpoint at 500 km, max_ppm at
+    // and beyond 1,000 km; one metre is one metre (the single division by 3,600,000,000.0).
+    let (min, max) = (5_000_000_000i64, 10_000_000_000i64);
+    let at = |m: i128| geo::aim([one, 0, 0], &[m * 3_600_000_000, 0, 0]);
+    for bits in [0x7f7f_fffd, f32::MAX.to_bits()] {
+        assert_eq!(geo::requirement(&at(1_289_044_655), bits, min, max), min as u64);
+    }
+    let km1000 = 1_000_000f32.to_bits();
+    assert_eq!(geo::requirement(&at(500_000), km1000, min, max), 7_500_000_000);
+    assert_eq!(geo::requirement(&at(1_000_000), km1000, min, max), max as u64);
+    assert_eq!(geo::requirement(&at(2_000_000), km1000, min, max), max as u64);
+    assert_eq!(geo::requirement(&at(1), 1f32.to_bits(), min, max), max as u64, "1 m at a 1 m range");
+    // Review r12's witness: min 10⁹ units, max 10⁹ + 64, range 64,000,000 m, 0.49 m: 10¹⁵ ppm, the integer sum.
+    let w12 = geo::aim([one, 0, 0], &[1_764_000_000, 0, 0]);
+    let req = geo::requirement(&w12, 64_000_000f32.to_bits(), 1_000_000_000_000_000, 1_000_000_064_000_000);
+    assert_eq!(req, 1_000_000_000_000_000, "not 10¹⁵ + 1");
+}
+
+#[test]
+fn the_obstruction_predicate_and_relevance() {
+    let km = 1_000_000_000i128;
+    let s = [-2_000 * km, 0, 0];
+    let a = [2_000 * km, 0, 0];
+    let r = 1_000 * km;
+    // Grazing one µm inside and one µm outside the sphere about (0, 1,000 km ∓ 1 µm, 0).
+    assert!(geo::obstructs(&s, &a, &[0, r - 1, 0], r));
+    assert!(!geo::obstructs(&s, &a, &[0, r, 0], r));
+    // A start inside a sphere skips the segment test; its endpoint outside every sphere passes.
+    assert!(!geo::obstructs(&[0; 3], &a, &[0; 3], r));
+    // The endpoint test is never skipped: review r8's offset marker (A at −80 km inside a 90 km sphere about 0).
+    assert!(geo::obstructs(&[-85 * km, 0, 0], &[-80 * km, 0, 0], &[0; 3], 90 * km));
+    // Relevance: the axial remote destination beyond the segment's box, and the diagonal one 1,131.37 m from it.
+    let big = 1i128 << 61;
+    assert!(!geo::relevant(&[11_561_413_438_000_000, 0, 0], &[12_849_407_093_000_000, 0, 0], &[big + 1, 0, 0], 1_000_000_000));
+    let seg = ([big, 0, 0], [big, 0, 10 * km]);
+    assert!(!geo::relevant(&seg.0, &seg.1, &[big + 800_000_000, 800_000_000, 5 * km], 1_000_000_000));
+    assert!(geo::relevant(&seg.0, &seg.1, &[big + 700_000_000, 700_000_000, 5 * km], 1_000_000_000));
+}

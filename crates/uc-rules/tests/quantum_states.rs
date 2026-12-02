@@ -1,0 +1,464 @@
+//! WP-F6 PR 2's state machine (`docs/work-packages/WP-F6-quantum-leg.md` §4, §5, §6.6, §7.3, §12 "The state
+//! machine"): every transition of §4.3 with the fields it sets, every refusal of §4.4 with its tagged receipt and the
+//! state unchanged, the generic subject outcomes, the one-batch sequences, the settled incarnation, calibration's bands
+//! and events at their emitting stage.
+#[path = "support/route.rs"]
+mod route;
+
+use route::*;
+use uc_protocol::{PersistId, Tick};
+use uc_rules::flight::Quat;
+use uc_rules::quantum::{Action, Code as QC, Phase, Refusal};
+use uc_rules::{Code, Fence, Incarnation, Op};
+
+/// Create ship `id` (content `content`) in `frame` at `pos_mm`, oriented `q`, and give it pilot (7, 1), in one tick.
+fn spawn(q: &mut Q, id: u64, content: u32, frame: u32, pos_mm: [i64; 3], orientation: [i32; 4]) {
+    q.step(&[ship(id, content, frame, pos_mm, orientation), pilot(id, 1)]);
+    assert!(q.outcomes.iter().all(applied), "{:?}", q.outcomes);
+}
+/// Spool and target `dest`, then run until the ship is Spooled and calibrated (or `limit` ticks).
+fn prepare(q: &mut Q, id: u64, dest: u32, limit: u64) {
+    let ops = [q.order(id, Action::Spool, 0), q.order(id, Action::Target, dest)];
+    q.step(&ops);
+    assert!(q.outcomes.iter().all(applied), "{:?}", q.outcomes);
+    for _ in 0..limit {
+        let s = q.q(id);
+        if s.phase == Phase::Spooled && s.sample.requirement > 0 && s.calibration >= s.sample.requirement {
+            return;
+        }
+        q.step(&[]);
+    }
+    panic!("ship {id} not ready: {:?}", q.q(id));
+}
+/// Apply one order now and expect the tagged refusal `r`, the ship's state unchanged.
+#[track_caller]
+fn refused(q: &mut Q, id: u64, action: Action, destination: u32, r: Refusal) {
+    let before = (q.q(id), q.e(id).clone());
+    let o = q.now(q.order(id, action, destination));
+    assert_eq!(tagged(&o), Some(r as u64), "{action:?}: {o:?}");
+    assert_eq!(o.result, (21 << 32) | r as u64);
+    assert_eq!((q.q(id), q.e(id).clone()), before, "a refused order changes nothing");
+    assert!(o.events.is_empty());
+}
+const Y90: [i32; 4] = [0, 759_250_125, 0, 759_250_125];
+
+// ---- §4.2: the subject and the pilot ----
+
+#[test]
+fn generic_subjects_and_stale_pilots() {
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, GOLEM, STATION, [1_000_000, 0, 0], [0; 4]);
+    q.step(&[Op::Create(uc_rules::Create {
+        id: Some(PersistId(2)),
+        kind: uc_rules::Kind::Body,
+        frame: STATION,
+        content: 0,
+        pos_mm: [0; 3],
+        vel_mm_s: [0; 3],
+        orientation: [0; 4],
+    })]);
+    let order = |id: u64, generation: u64, pilot: u64, epoch: u64| Op::Quantum {
+        ship: Incarnation { entity: PersistId(id), generation },
+        pilot,
+        epoch,
+        action: Action::Spool,
+        destination: 0,
+    };
+    // Never created, a body: DENIED with result 0.
+    for o in [q.now(order(9, 1, 7, 1)), q.now(order(2, 1, 7, 1))] {
+        assert_eq!((o.code, o.result), (Code::Denied, 0));
+    }
+    // A stale pilot tuple: STALE, result 0.
+    for (p, e) in [(8, 1), (7, 2), (7, 0)] {
+        let o = q.now(order(1, 1, p, e));
+        assert_eq!((o.code, o.result), (Code::Stale, 0), "pilot ({p}, {e})");
+    }
+    // An older incarnation and a destroyed one: STALE, result 0.
+    assert_eq!(q.now(order(1, 2, 7, 1)).code, Code::Stale);
+    let f = q.fence(1);
+    q.step(&[Op::Destroy(f)]);
+    let o = q.now(order(1, 1, 7, 1));
+    assert_eq!((o.code, o.result), (Code::Stale, 0));
+}
+
+// ---- §4.3: every transition ----
+
+#[test]
+fn spool_target_clear_and_unspool_set_their_fields() {
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, STATION, [1_000_000, 0, 0], [0; 4]);
+    assert!(q.q(1).is_created());
+    // Spool: Spooling, spool counts this tick in stage 3q.
+    q.step(&[q.order(1, Action::Spool, 0)]);
+    assert_eq!((q.q(1).phase, q.q(1).spool), (Phase::Spooling, 1));
+    refused(&mut q, 1, Action::Spool, 0, Refusal::WrongSpoolState);
+    // Target at tick k: target = d + 1, target_tick = k; the same tick's stage 3q takes the sample (zero delay: a step).
+    q.step(&[q.order(1, Action::Target, D_PLANET)]);
+    let s = q.q(1);
+    assert_eq!((s.target, s.target_tick, s.spool), (D_PLANET + 1, q.tick, 2));
+    assert_eq!(s.sample.requirement, 5_000_000_000);
+    assert_eq!(s.sample.cos_ppm, 1_000_000);
+    assert_eq!(s.sample.flags, 1, "the delay elapsed (zero delay)");
+    assert_eq!(s.calibration, 16_666_667, "the first step in the Target's own tick");
+    // A retarget resets calibration (QT_CALIBRATION_LOST at stage 1) and the same tick's 3q steps again.
+    let o = q.now(q.order(1, Action::Target, D_STATION));
+    assert!(applied(&o));
+    assert_eq!(o.events.iter().map(|e| e.code).collect::<Vec<_>>(), [QC::CalibrationLost]);
+    assert_eq!(q.q(1).calibration, 0, "at the emitting stage");
+    q.w.advance(Tick(q.tick + 1));
+    q.tick += 1;
+    // ClearTarget: no target, sample zero, calibration reset.
+    let o = q.now(q.order(1, Action::ClearTarget, 0));
+    assert_eq!(o.events.len(), 0, "station in its own arrival radius: the sample stalls nothing, but no progress either");
+    let s = q.q(1);
+    assert_eq!((s.target, s.target_tick, s.sample, s.calibration), (0, 0, Default::default(), 0));
+    // Unspool: Idle, spool 0, target kept.
+    q.step(&[q.order(1, Action::Target, D_PLANET)]);
+    let o = q.now(q.order(1, Action::Unspool, 0));
+    assert!(applied(&o));
+    assert_eq!(o.events.iter().map(|e| e.code).collect::<Vec<_>>(), [QC::CalibrationLost]);
+    let s = q.q(1);
+    assert_eq!((s.phase, s.spool, s.target, s.calibration), (Phase::Idle, 0, D_PLANET + 1, 0));
+    refused(&mut q, 1, Action::Unspool, 0, Refusal::WrongSpoolState);
+    // In Idle with a target the sample is taken (for display) but nothing progresses.
+    q.step(&[]);
+    assert!(q.q(1).sample.requirement > 0 && q.q(1).calibration == 0);
+    // Unknown destination.
+    refused(&mut q, 1, Action::Target, 5, Refusal::UnknownDestination);
+}
+
+/// §5.1, §5.2, §7.3: the Golem spools 318 ticks; Target at 1 and Spool at 73 finish the spool and the calibration on
+/// tick 390, the events `QT_SPOOLED` then `QT_CALIBRATED`, each with its effect at stage 3q.
+#[test]
+fn stage_3q_orders_spooled_before_calibrated() {
+    let mut q: Q = Q::route();
+    q.tick = 1;
+    for op in [ship(1, GOLEM, STATION, [1_000_000, 0, 0], [0; 4]), pilot(1, 1)] {
+        q.w.apply(&op, Tick(1));
+    }
+    assert!(applied(&q.w.apply(&q.order(1, Action::Target, D_PLANET), Tick(1))));
+    q.w.advance(Tick(1));
+    q.run(71);
+    assert_eq!(q.tick, 72);
+    q.step(&[q.order(1, Action::Spool, 0)]);
+    assert_eq!(q.tick, 73);
+    while q.tick < 389 {
+        assert!(q.step(&[]).is_empty() || q.tick < 91);
+    }
+    let before = q.q(1);
+    assert!(before.calibration < 5_000_000_000 && before.phase == Phase::Spooling);
+    let events = q.step(&[]);
+    assert_eq!(q.tick, 390);
+    assert_eq!(events.iter().map(|e| e.code).collect::<Vec<_>>(), [QC::Spooled, QC::Calibrated]);
+    let s = q.q(1);
+    assert_eq!((s.phase, s.spool), (Phase::Spooled, 318));
+    assert!(s.calibration >= s.sample.requirement);
+}
+
+/// §5.2: the bands, by a ship turned in place between ticks: progress at 0° and 5° (300 and 302 ticks), a stall
+/// between 5° and 8°, a reset beyond 8° and at 120° (`QT_CALIBRATION_LOST`), no progress before the delay.
+#[test]
+fn calibration_bands() {
+    let turn = |deg: f64| -> [i32; 4] {
+        let h = deg.to_radians() / 2.0;
+        Quat::normalise([0.0, 0.0, h.sin(), h.cos()]).unwrap().0
+    };
+    let ticks_to_calibrate = |deg: f64| {
+        let mut q: Q = Q::route();
+        spawn(&mut q, 1, GOLEM, STATION, [1_000_000, 0, 0], turn(deg));
+        q.step(&[q.order(1, Action::Spool, 0), q.order(1, Action::Target, D_PLANET)]);
+        let start = q.tick;
+        // No progress while the delay is pending (90 ticks).
+        q.run(89);
+        assert_eq!(q.q(1).calibration, 0);
+        let t = q.until(QC::Calibrated, 400);
+        t - start - 89
+    };
+    assert_eq!(ticks_to_calibrate(0.0), 300);
+    assert_eq!(ticks_to_calibrate(4.999), 302, "16,603,250 a tick near the process limit");
+    // Stall and reset.
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, STATION, [1_000_000, 0, 0], [0; 4]);
+    q.step(&[q.order(1, Action::Spool, 0), q.order(1, Action::Target, D_PLANET)]);
+    q.run(10);
+    let progress = q.q(1).calibration;
+    assert!(progress > 0);
+    let set_turn = |q: &mut Q, deg: f64| q.edit(|d| d.entities.get_mut(&PersistId(1)).unwrap().orientation = Quat(turn(deg))).unwrap();
+    set_turn(&mut q, 6.5);
+    q.run(5);
+    assert_eq!(q.q(1).calibration, progress, "stalled between 5° and 8°");
+    set_turn(&mut q, 9.0);
+    let events = q.step(&[]);
+    assert_eq!(events.iter().map(|e| e.code).collect::<Vec<_>>(), [QC::CalibrationLost]);
+    assert_eq!(q.q(1).calibration, 0, "reset beyond 8°");
+    set_turn(&mut q, 120.0);
+    assert!(q.step(&[]).is_empty(), "already 0: no event");
+    assert_eq!(q.q(1).calibration, 0);
+}
+
+// ---- §4.4: every refusal ----
+
+#[test]
+fn refusals_one_to_six_and_fifteen_to_nineteen() {
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, STATION, [1_000_000, 0, 0], [0; 4]);
+    refused(&mut q, 1, Action::Engage, 0, Refusal::NotSpooled);
+    refused(&mut q, 1, Action::Abort, 0, Refusal::NotInTransit);
+    refused(&mut q, 1, Action::Unspool, 0, Refusal::WrongSpoolState);
+    q.step(&[q.order(1, Action::Spool, 0)]);
+    refused(&mut q, 1, Action::Engage, 0, Refusal::NotSpooled);
+    q.run(320);
+    assert_eq!(q.q(1).phase, Phase::Spooled);
+    refused(&mut q, 1, Action::Engage, 0, Refusal::NoTarget);
+    refused(&mut q, 1, Action::Target, 9, Refusal::UnknownDestination);
+    q.step(&[q.order(1, Action::Target, D_PLANET)]);
+    refused(&mut q, 1, Action::Engage, 0, Refusal::NotCalibrated);
+    q.until(QC::Calibrated, 400);
+    let o = q.now(q.order(1, Action::Engage, 0));
+    assert!(applied(&o));
+    q.w.advance(Tick(q.tick + 1));
+    q.tick += 1;
+    for a in [Action::Spool, Action::Unspool, Action::Target, Action::ClearTarget, Action::Engage] {
+        refused(&mut q, 1, a, if a == Action::Target { 1 } else { 0 }, Refusal::InTransit);
+    }
+    // Abort at index 1, then a second Abort: 19.
+    let o = q.now(q.order(1, Action::Abort, 0));
+    assert!(applied(&o));
+    refused(&mut q, 1, Action::Abort, 0, Refusal::AlreadyAborted);
+    q.w.advance(Tick(q.tick + 1));
+    q.tick += 1;
+    // N_eff = 2: the drop-out on the Abort's own tick; Cooldown, 4 for every order, 15 for Abort.
+    assert_eq!(q.q(1).phase, Phase::Cooldown);
+    for a in [Action::Spool, Action::Unspool, Action::Target, Action::ClearTarget, Action::Engage] {
+        refused(&mut q, 1, a, 0, Refusal::InCooldown);
+    }
+    refused(&mut q, 1, Action::Abort, 0, Refusal::NotInTransit);
+}
+
+#[test]
+fn refusal_sixteen_braking() {
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, STATION, [1_000_000, 0, 0], [0; 4]);
+    prepare(&mut q, 1, D_PLANET, 400);
+    q.step(&[q.order(1, Action::Engage, 0)]);
+    let leg = q.q(1).leg.unwrap();
+    // Up to index h + c − 1 an Abort is accepted; at h + c the next tick brakes.
+    while u64::from(q.q(1).leg.unwrap().index) < u64::from(leg.h + leg.c) {
+        q.step(&[]);
+    }
+    refused(&mut q, 1, Action::Abort, 0, Refusal::Braking);
+}
+
+#[test]
+fn refusals_with_geometry() {
+    // 10: within the station's arrival radius (the fixture's spawn, 1 km from its marker).
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, STATION, [1_000_000, 0, 0], [0; 4]);
+    q.step(&[q.order(1, Action::Spool, 0), q.order(1, Action::Target, D_STATION)]);
+    q.run(320);
+    // Facing away from the marker (it is behind), the angle fails first; turned toward it the radius refuses.
+    q.edit(|d| d.entities.get_mut(&PersistId(1)).unwrap().orientation = Quat(FACING_MINUS_X)).unwrap();
+    q.until(QC::Calibrated, 400);
+    refused(&mut q, 1, Action::Engage, 0, Refusal::AtDestination);
+    // 11: the city, on its parent's surface, from the planet's frame and from the star frame.
+    for (frame, pos) in [(PLANET, [0, 0, 1_050 * KM_MM]), (STAR, [PLANET_X_MM, 0, 1_050 * KM_MM])] {
+        let mut q: Q = Q::route();
+        spawn(&mut q, 1, ZERO_DELAY, frame, pos, [0; 4]);
+        q.step(&[q.order(1, Action::Spool, 0), q.order(1, Action::Target, D_CITY)]);
+        q.run(320);
+        refused(&mut q, 1, Action::Engage, 0, Refusal::UnsupportedDestination);
+    }
+    // 12: from (0, 0, 1,050 km) in the planet's frame toward the moon (marker fixed in the planet): the path crosses
+    // the planet's obstruction sphere.
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, PLANET, [0, 0, 1_050 * KM_MM], Y90);
+    prepare(&mut q, 1, D_MOON, 400);
+    refused(&mut q, 1, Action::Engage, 0, Refusal::Obstructed);
+    // 11's fixed-marker test on its own: from the star frame the moon lies below the spinning planet and spins itself.
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, STAR, [PLANET_X_MM, 0, -3_000 * KM_MM], [0, -759_250_125, 0, 759_250_125]);
+    prepare(&mut q, 1, D_MOON, 400);
+    refused(&mut q, 1, Action::Engage, 0, Refusal::UnsupportedDestination);
+    // 13: a start beyond §9's 2⁶¹ µm in the star frame.
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, STAR, [2_400_000_000_000_000, 0, 0], FACING_MINUS_X);
+    prepare(&mut q, 1, D_PLANET, 400);
+    refused(&mut q, 1, Action::Engage, 0, Refusal::RouteBounds);
+    // 21: the 1,000 km drive toward the planet (1,289,043 km).
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, RANGE_1000_KM, STATION, [1_000_000, 0, 0], [0; 4]);
+    prepare(&mut q, 1, D_PLANET, 800);
+    assert_eq!(q.q(1).sample.requirement, 10_000_000_000, "max_ppm beyond the range");
+    refused(&mut q, 1, Action::Engage, 0, Refusal::BeyondRange);
+}
+
+#[test]
+fn refusals_seven_eight_nine_fourteen_eighteen_twenty() {
+    // 8: from the hangar (an Interior frame).
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, HANGAR, [0, 0, 100_000], [0; 4]);
+    prepare(&mut q, 1, D_PLANET, 400);
+    refused(&mut q, 1, Action::Engage, 0, Refusal::Enclosed);
+    // 9: carried by another ship.
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, GOLEM, STATION, [2_000_000, 0, 0], [0; 4]);
+    let carrier = q.e(1).ship.as_ref().unwrap().frame;
+    spawn(&mut q, 2, ZERO_DELAY, carrier, [0, 50_000, 0], [0; 4]);
+    prepare(&mut q, 2, D_PLANET, 400);
+    refused(&mut q, 2, Action::Engage, 0, Refusal::Docked);
+    // 18: a calibrated ship turned to 6° is refused; back within 5° it departs, its progress kept.
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, STATION, [1_000_000, 0, 0], [0; 4]);
+    prepare(&mut q, 1, D_PLANET, 400);
+    let turn = |deg: f64| {
+        let h = deg.to_radians() / 2.0;
+        Quat::normalise([0.0, 0.0, h.sin(), h.cos()]).unwrap()
+    };
+    let cal = q.q(1).calibration;
+    q.edit(|d| d.entities.get_mut(&PersistId(1)).unwrap().orientation = turn(6.0)).unwrap();
+    refused(&mut q, 1, Action::Engage, 0, Refusal::NotAligned);
+    q.step(&[]);
+    assert_eq!(q.q(1).calibration, cal, "the stall band keeps progress");
+    q.edit(|d| d.entities.get_mut(&PersistId(1)).unwrap().orientation = turn(4.0)).unwrap();
+    assert!(applied(&q.now(q.order(1, Action::Engage, 0))));
+    // 14: the departure reframe refused by an exhausted epoch (both epochs, equal on restore).
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, STATION, [1_000_000, 0, 0], [0; 4]);
+    prepare(&mut q, 1, D_PLANET, 400);
+    let own = q.e(1).ship.as_ref().unwrap().frame;
+    q.edit(|d| {
+        d.entities.get_mut(&PersistId(1)).unwrap().membership = u64::MAX;
+        d.registry.frames.get_mut(&own).unwrap().epoch = u64::MAX;
+    })
+    .unwrap();
+    refused(&mut q, 1, Action::Engage, 0, Refusal::Reframe);
+    // 7: calibrated on the planet's obstruction sphere (on it: not strictly inside), then 1 mm inside.
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, PLANET, [-1_008_900_000, 0, 0], FACING_MINUS_X);
+    prepare(&mut q, 1, D_STATION, 400);
+    assert_eq!(q.q(1).sample.flags & 2, 0, "on the sphere: not inside");
+    q.edit(|d| {
+        let e = d.entities.get_mut(&PersistId(1)).unwrap();
+        e.pos[0] += 3_600_000;
+        e.vel = [0; 3];
+    })
+    .unwrap();
+    refused(&mut q, 1, Action::Engage, 0, Refusal::WithinObstruction);
+    // 20: a passenger whose upward walk leaves the admitted range at its carrier's link.
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, GOLEM, STAR, [9_200_000_000_000_000_000, 0, 0], [0; 4]);
+    let carrier = q.e(1).ship.as_ref().unwrap().frame;
+    spawn(&mut q, 2, ZERO_DELAY, carrier, [30_000_000_000_000_000, 0, 0], FACING_MINUS_X);
+    q.step(&[q.order(2, Action::Spool, 0), q.order(2, Action::Target, D_PLANET)]);
+    q.run(320);
+    let s = q.q(2);
+    assert_eq!((s.phase, s.sample.requirement, s.sample.cos_ppm, s.sample.flags), (Phase::Spooled, 0, 0, 1 | 4));
+    assert_eq!(s.calibration, 0, "unavailable: progress unchanged");
+    refused(&mut q, 2, Action::Engage, 0, Refusal::Unreachable);
+    // The checkpoint there restores.
+    let _ = q.round_trip();
+}
+
+// ---- §4.4's one-batch table, §6.6's settled incarnation ----
+
+#[test]
+fn one_batch_sequences() {
+    let ready = || {
+        let mut q: Q = Q::route();
+        spawn(&mut q, 1, ZERO_DELAY, STATION, [1_000_000, 0, 0], [0; 4]);
+        prepare(&mut q, 1, D_PLANET, 400);
+        q
+    };
+    // Engage then Thrust, Engage then Reframe: DENIED (Transit); with the pre-departure fence, STALE.
+    let mut q = ready();
+    let f0 = q.fence(1);
+    assert!(applied(&q.now(q.order(1, Action::Engage, 0))));
+    assert_eq!(q.now(Op::Thrust(f0, [1, 0, 0])).code, Code::Stale);
+    assert_eq!(q.now(Op::Reframe(f0, STATION)).code, Code::Stale);
+    assert_eq!(q.now(Op::Destroy(f0)).code, Code::Stale);
+    let f1 = q.fence(1);
+    assert_eq!(q.now(Op::Thrust(f1, [1, 0, 0])).code, Code::Denied);
+    assert_eq!(q.now(Op::Reframe(f1, STATION)).code, Code::Denied);
+    refused(&mut q, 1, Action::Spool, 0, Refusal::InTransit);
+    // Engage, Abort (index 0): QT_DEPARTED, QT_ABORTED, QT_DROPPED; settled at S with the exit velocity; Thrust and
+    // Reframe DENIED, Target 4, Abort 15; stages 2–6 skip it.
+    let mut q = ready();
+    let mut events = vec![];
+    for op in [q.order(1, Action::Engage, 0), q.order(1, Action::Abort, 0)] {
+        let o = q.now(op);
+        assert!(applied(&o), "{o:?}");
+        events.extend(o.events.iter().map(|e| e.code));
+    }
+    assert_eq!(events, [QC::Departed, QC::Aborted, QC::Dropped]);
+    let start = q.e(1).pos;
+    let s = q.q(1);
+    assert_eq!((s.phase, s.leg), (Phase::Cooldown, None));
+    assert_eq!(s.cooldown_end, q.tick + 1 + 1, "T_abort from v₀ = 0 rounds to 0, at least 1");
+    assert_eq!((q.e(1).frame, q.e(1).vel, q.e(1).angular), (STAR, [0; 3], [0; 3]));
+    let f = q.fence(1);
+    assert_eq!(q.now(Op::Thrust(f, [1, 0, 0])).code, Code::Denied);
+    assert_eq!(q.now(Op::Reframe(f, STATION)).code, Code::Denied);
+    refused(&mut q, 1, Action::Target, D_STATION, Refusal::InCooldown);
+    refused(&mut q, 1, Action::Abort, 0, Refusal::NotInTransit);
+    let c0 = q.w.counters();
+    q.w.advance(Tick(q.tick + 1));
+    q.tick += 1;
+    let c1 = q.w.counters();
+    assert_eq!(q.e(1).pos, start, "settled: not moved");
+    assert_eq!((c1.samples, c1.walks, c1.crossings), (c0.samples, c0.walks, c0.crossings), "no stage 2 or 6");
+    // Next tick: an ordinary ship in Cooldown, QT_READY at its end.
+    let events = q.step(&[]);
+    assert_eq!(events.iter().map(|e| e.code).collect::<Vec<_>>(), [QC::Ready]);
+    // Engage, Abort, Destroy, Create of the same id: the new incarnation Idle, not settled, stepped.
+    let mut q = ready();
+    q.tick += 1;
+    let t = Tick(q.tick);
+    for op in [q.order(1, Action::Engage, 0), q.order(1, Action::Abort, 0)] {
+        assert!(applied(&q.w.apply(&op, t)));
+    }
+    let f = q.fence(1);
+    let d = q.w.apply(&Op::Destroy(f), t);
+    assert!(applied(&d) && d.destroyed.is_some());
+    assert!(applied(&q.w.apply(&ship(1, GOLEM, STATION, [5_000_000, 0, 0], [0; 4]), t)));
+    let c0 = q.w.counters();
+    q.w.advance(t);
+    assert!(q.w.counters().samples > c0.samples, "the new incarnation is sampled");
+    assert!(q.q(1).is_created());
+    assert_eq!(q.e(1).generation, 2);
+    // Spool then Engage (Spooling: 1); Target then Engage (progress 0: 3).
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, STATION, [1_000_000, 0, 0], [0; 4]);
+    assert!(applied(&q.now(q.order(1, Action::Spool, 0))));
+    refused(&mut q, 1, Action::Engage, 0, Refusal::NotSpooled);
+    let mut q = ready();
+    assert!(applied(&q.now(q.order(1, Action::Target, D_PLANET))));
+    refused(&mut q, 1, Action::Engage, 0, Refusal::NotCalibrated);
+    // Thrust, Engage against Engage, Thrust: the first departs with the thrust's forward speed as v₀.
+    let mut q = ready();
+    let f = q.fence(1);
+    assert!(applied(&q.now(Op::Thrust(f, [1_000, 0, 0]))));
+    assert!(applied(&q.now(q.order(1, Action::Engage, 0))));
+    assert_eq!(q.q(1).leg.unwrap().v0, 60_000_000);
+    let mut q = ready();
+    assert!(applied(&q.now(q.order(1, Action::Engage, 0))));
+    let f = q.fence(1);
+    assert_eq!(q.now(Op::Thrust(f, [1_000, 0, 0])).code, Code::Denied);
+    assert_eq!(q.q(1).leg.unwrap().v0, 0);
+}
+
+/// §4.4: a pilot handoff during a leg (an unbound replay): the new pilot's Abort applies, the old pilot's is STALE.
+#[test]
+fn a_pilot_handoff_during_a_leg() {
+    let mut q: Q = Q::route();
+    spawn(&mut q, 1, ZERO_DELAY, STATION, [1_000_000, 0, 0], [0; 4]);
+    prepare(&mut q, 1, D_PLANET, 400);
+    q.step(&[q.order(1, Action::Engage, 0)]);
+    q.run(10);
+    q.step(&[Op::Pilot { ship: q.inc(1), actor: 8, epoch: 2 }]);
+    assert_eq!(q.q(1).phase, Phase::Transit, "the leg keeps running");
+    let old = q.now(q.order_by(1, 7, 1, Action::Abort, 0));
+    assert_eq!((old.code, old.result), (Code::Stale, 0));
+    let new = q.now(q.order_by(1, 8, 2, Action::Abort, 0));
+    assert!(applied(&new));
+    let _ = Fence { entity: PersistId(1), generation: 1, frame: 0, membership: 0 };
+}
