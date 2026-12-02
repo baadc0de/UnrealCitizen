@@ -2999,7 +2999,7 @@ Each test sits in the PR that first makes its promise.
   fixture found by the test's own search over small displacements at that yaw and then pinned, whose step-3 candidates'
   roundings all fail and whose fallback step along the one direction `u` is accepted, and one with two failing
   constraints whose `u` is their normalised normal sum. **A non-zero allowance through a rotated member** (finding
-  r29-k5): the yaw-60° ship's wall touched at `δ = r − 0.3 mm` (allowance 0.05 mm = 180,000 s-units) — inward motion of
+  r29-k5): the yaw-60° ship's wall touched at `δ = r − 0.2 mm` (allowance 0.05 mm = 180,000 s-units) — inward motion of
   180,000 s-units along the carried normal accepted by `F` and by the next sweep's touching rule, 180,001 refused by
   both, on both targets. **The support-plane equality on a slope** (finding r29-k3): a walker on a 30° static support
   whose response is forced to the fallback by a rotated wall — the fallback's direction projected into the plane, the
