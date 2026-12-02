@@ -211,11 +211,12 @@ mod tests {
     use super::*;
 
     /// The checked-in bytes are the fixtures encoded now (review r3): a fixture or encoder change that moves them fails
-    /// here. `UCSIM_BLESS_BUILTIN=1` rewrites the files instead (then rebuild, since they are included at build time).
+    /// here. `UCSIM_BLESS_BUILTIN=1`, exactly, rewrites the files instead (then rebuild, since they are included at build
+    /// time); any other value, or none, checks them (review r4).
     #[test]
     fn the_built_in_bundles_are_the_fixtures_encoded() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("builtin");
-        let bless = std::env::var_os("UCSIM_BLESS_BUILTIN").is_some();
+        let bless = std::env::var("UCSIM_BLESS_BUILTIN").as_deref() == Ok("1");
         for (name, checked_in, generated) in [
             ("toy.pack", encoded(), generate_toy()),
             ("world.pack", world_encoded(), generate_world()),
@@ -227,7 +228,7 @@ mod tests {
                 assert!(checked_in == generated.as_slice(), "builtin/{name} differs from the fixtures; regenerate with UCSIM_BLESS_BUILTIN=1");
             }
         }
-        assert!(!bless, "blessed: rebuild and run again without UCSIM_BLESS_BUILTIN");
+        assert!(!bless, "blessed: rebuild and run again without UCSIM_BLESS_BUILTIN=1");
     }
 
     /// WP-F6 §3 (review r18, finding 1): in every built-in bundle, every ship's kind-3 quantum block equals its kind-6

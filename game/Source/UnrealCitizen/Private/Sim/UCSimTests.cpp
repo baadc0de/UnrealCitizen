@@ -722,6 +722,22 @@ template <typename TCall> uint32 UnderMxcsr(unsigned int Mode, unsigned int& Out
     _mm_setcsr(Saved);
     return Rc;
 }
+/** A raw session handle the test owns: stopped and destroyed through the call scope when the test leaves, an early return
+ *  after a failed check included (review r4). */
+struct FOwnedSession
+{
+    const UcApi* A = nullptr;
+    UcSession* S = nullptr;
+    FOwnedSession() = default;
+    FOwnedSession(const FOwnedSession&) = delete;
+    FOwnedSession& operator=(const FOwnedSession&) = delete;
+    ~FOwnedSession()
+    {
+        if (!S) return;
+        UCSim::Call(A->stop, S);
+        UCSim::Call(A->destroy, S);
+    }
+};
 } // namespace
 
 // docs/04-persistent-universe.md section 3, "The floating-point mode": the game's call scope at the real boundary. With
@@ -741,12 +757,14 @@ bool FUCSimFpModeTest::RunTest(const FString&)
     const TArray<UcCommand> Toy = UCSim::ToyContent(1);
     TArray<UcAdmission> Admissions;
     Admissions.SetNumZeroed(Toy.Num());
-    // Every call of one run under Mode, through the scope: create, the toy content, 30 steps, the header's state hash.
-    auto Run = [&](unsigned int Mode, UcSession*& OutHandle, UcPublication& OutHeader) {
+    // Every call of one run under Mode, through the scope: create, the toy content, 30 steps, the header's state hash. It
+    // stops at the first unexpected code; a created session belongs to Out from the create on.
+    auto Run = [&](unsigned int Mode, FOwnedSession& Out, UcPublication& OutHeader) {
         unsigned int After = 0;
         auto Scoped = [&](const TCHAR* What, uint32 Expected, auto&& Call) {
-            TestEqual(FString::Printf(TEXT("%s under 0x%x"), What, Mode), UnderMxcsr(Mode, After, Call), Expected);
-            TestEqual(FString::Printf(TEXT("%s: the caller's MXCSR after 0x%x"), What, Mode), After, Mode);
+            const bool bCode = TestEqual(FString::Printf(TEXT("%s under 0x%x"), What, Mode), UnderMxcsr(Mode, After, Call), Expected);
+            const bool bMode = TestEqual(FString::Printf(TEXT("%s: the caller's MXCSR after 0x%x"), What, Mode), After, Mode);
+            return bCode && bMode;
         };
         UcBuffers Empty = UCSim::Record<UcBuffers>();
         Empty.frame_stride = sizeof(UcFrame);
@@ -759,18 +777,18 @@ bool FUCSimFpModeTest::RunTest(const FString&)
         Empty.quantum_stride = sizeof(UcQuantum);
         const UcCursor Fresh = UCSim::FreshCursor();
         OutHeader = UCSim::Record<UcPublication>();
-        OutHandle = nullptr;
-        Scoped(TEXT("create"), UC_OK, [&] { return UCSim::Call(A->create, &Config, &OutHandle); });
-        Scoped(TEXT("submit"), UC_OK, [&] { return UCSim::Call(A->submit, OutHandle, Toy.GetData(), uint32(Toy.Num()), Admissions.GetData()); });
-        Scoped(TEXT("step"), UC_OK, [&] { return UCSim::Call(A->step, OutHandle, 30u); });
-        Scoped(TEXT("read"), UC_TOO_SMALL, [&] { return UCSim::Call(A->read, OutHandle, &Fresh, &Empty, &OutHeader); });
+        Out.A = A;
+        UcSession* Handle = nullptr;
+        const bool bCreated = Scoped(TEXT("create"), UC_OK, [&] { return UCSim::Call(A->create, &Config, &Handle); });
+        Out.S = Handle;
+        return bCreated && Handle &&
+               Scoped(TEXT("submit"), UC_OK, [&] { return UCSim::Call(A->submit, Handle, Toy.GetData(), uint32(Toy.Num()), Admissions.GetData()); }) &&
+               Scoped(TEXT("step"), UC_OK, [&] { return UCSim::Call(A->step, Handle, 30u); }) &&
+               Scoped(TEXT("read"), UC_TOO_SMALL, [&] { return UCSim::Call(A->read, Handle, &Fresh, &Empty, &OutHeader); });
     };
-    UcSession* Reference = nullptr;
-    UcSession* Hostile = nullptr;
+    FOwnedSession Reference, Hostile;
     UcPublication ReferenceHeader, HostileHeader;
-    Run(UC_MXCSR_DEFAULT, Reference, ReferenceHeader);
-    Run(HostileMxcsr, Hostile, HostileHeader);
-    if (!TestTrue(TEXT("both sessions created"), Reference && Hostile)) return false;
+    if (!Run(UC_MXCSR_DEFAULT, Reference, ReferenceHeader) || !Run(HostileMxcsr, Hostile, HostileHeader)) return false;
     TestEqual(TEXT("tick"), HostileHeader.tick, uint64(30));
     TestEqual(TEXT("the default mode's state hash under FTZ | DAZ"), UCSim::Hex(HostileHeader.state_hash), UCSim::Hex(ReferenceHeader.state_hash));
 
@@ -784,12 +802,12 @@ bool FUCSimFpModeTest::RunTest(const FString&)
         if (!TestEqual(TEXT("checkpoint"), UCSim::Call(A->checkpoint, S, Bytes.GetData(), uint32(Bytes.Num()), &Required), uint32(UC_OK))) Bytes.Reset();
         return Bytes;
     };
-    const TArray<uint8> Before = Checkpoint(Hostile);
+    const TArray<uint8> Before = Checkpoint(Hostile.S);
     unsigned int After = 0;
-    TestEqual(TEXT("a raw step under FTZ | DAZ refused"), UnderMxcsr(HostileMxcsr, After, [&] { return A->step(Hostile, 1); }), uint32(UC_BAD_FP_MODE));
+    TestEqual(TEXT("a raw step under FTZ | DAZ refused"), UnderMxcsr(HostileMxcsr, After, [&] { return A->step(Hostile.S, 1); }), uint32(UC_BAD_FP_MODE));
     TestEqual(TEXT("the library never writes MXCSR"), After, HostileMxcsr);
     UcStatus Raw = UCSim::Record<UcStatus>();
-    TestEqual(TEXT("a raw status under FTZ | DAZ refused"), UnderMxcsr(HostileMxcsr, After, [&] { return A->status(Hostile, &Raw); }), uint32(UC_BAD_FP_MODE));
+    TestEqual(TEXT("a raw status under FTZ | DAZ refused"), UnderMxcsr(HostileMxcsr, After, [&] { return A->status(Hostile.S, &Raw); }), uint32(UC_BAD_FP_MODE));
     TestEqual(TEXT("no status written"), Raw.tick, uint64(0));
     // The bootstrap is exempt: a raw negotiation under FTZ | DAZ succeeds and announces the check.
     UcApi Negotiated;
@@ -798,18 +816,19 @@ bool FUCSimFpModeTest::RunTest(const FString&)
                   UnderMxcsr(HostileMxcsr, After, [&] { return uc_get_api(uint32(UC_ABI_VERSION), uint32(sizeof(UcApi)), &Negotiated); }), uint32(UC_OK)))
         TestTrue(TEXT("UC_CAP_FP_MODE announced"), (Negotiated.capabilities & UC_CAP_FP_MODE) != 0);
     TestTrue(TEXT("a checkpoint before"), Before.Num() > 0);
-    TestTrue(TEXT("the session unchanged"), Checkpoint(Hostile) == Before);
+    TestTrue(TEXT("the session unchanged"), Checkpoint(Hostile.S) == Before);
     UcStatus St = UCSim::Record<UcStatus>();
-    TestEqual(TEXT("status"), UCSim::Call(A->status, Hostile, &St), uint32(UC_OK));
+    TestEqual(TEXT("status"), UCSim::Call(A->status, Hostile.S, &St), uint32(UC_OK));
     TestEqual(TEXT("still at tick 30"), St.tick, uint64(30));
     TestEqual(TEXT("not terminal"), St.terminal_error, uint32(UC_OK));
     // Raised exception flags are status, not mode: a raw call with every flag set is served.
     const unsigned int Flagged = UC_MXCSR_DEFAULT | UC_MXCSR_FLAGS;
-    TestEqual(TEXT("a raw step with every exception flag raised"), UnderMxcsr(Flagged, After, [&] { return A->step(Hostile, 1); }), uint32(UC_OK));
-    for (UcSession* S : {Reference, Hostile})
+    TestEqual(TEXT("a raw step with every exception flag raised"), UnderMxcsr(Flagged, After, [&] { return A->step(Hostile.S, 1); }), uint32(UC_OK));
+    for (FOwnedSession* Owned : {&Reference, &Hostile})
     {
-        TestEqual(TEXT("stop"), UCSim::Call(A->stop, S), uint32(UC_OK));
-        TestEqual(TEXT("destroy"), UCSim::Call(A->destroy, S), uint32(UC_OK));
+        TestEqual(TEXT("stop"), UCSim::Call(A->stop, Owned->S), uint32(UC_OK));
+        TestEqual(TEXT("destroy"), UCSim::Call(A->destroy, Owned->S), uint32(UC_OK));
+        Owned->S = nullptr;
     }
     TestEqual(TEXT("the test framework's MXCSR as it entered"), _mm_getcsr(), Framework);
     return true;

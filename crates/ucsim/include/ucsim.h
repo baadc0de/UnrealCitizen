@@ -37,10 +37,11 @@
  * Concurrent calls can return UC_BUSY. Only the live scheduler steps a live
  * session. Stop before detaching readers, then destroy with exclusive ownership.
  * UC_PANIC/UC_POISONED are terminal. Status, stop and destroy remain available.
- * Floating-point mode (UC_CAP_FP_MODE): every call requires MXCSR's control bits at
- *  UC_MXCSR_DEFAULT (0x1F80: exceptions masked, round to nearest, FTZ and DAZ off; the exception
- *  flags may be anything). On Windows that is the caller's obligation under the x64 calling
- *  convention; on Linux it is a ucsim precondition (System V lets a caller keep another mode).
+ * Floating-point mode (UC_CAP_FP_MODE): every call but the uc_get_api bootstrap (which accepts
+ *  any mode) requires MXCSR's control bits at UC_MXCSR_DEFAULT (0x1F80: exceptions masked, round
+ *  to nearest, FTZ and DAZ off; the exception flags may be anything). On Windows that is the
+ *  caller's obligation under the x64 calling convention; on Linux it is a ucsim precondition
+ *  (System V lets a caller keep another mode).
  *  Save, set and restore MXCSR around each call if this thread may hold another mode. The library
  *  never writes MXCSR. Best-effort detection, not a guarantee: every function but uc_get_api
  *  refuses a call made in another mode with UC_BAD_FP_MODE before any argument or state is read,
