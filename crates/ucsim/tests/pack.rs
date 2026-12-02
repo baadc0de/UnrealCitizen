@@ -36,3 +36,34 @@ fn packed_session_checks_bytes_and_configuration() {
     assert_eq!(unsafe { uc_stop(handle) }, UC_OK);
     assert_eq!(unsafe { uc_destroy(handle) }, UC_OK);
 }
+
+/// WP-F6 §3 (F0's planned test): an older pack, a ship with kind 3 (flight) only, is refused at session creation with
+/// `UC_INCOMPATIBLE` under the ruleset that requires a quantum section of every ship; the same ship with its quantum
+/// section is admitted under its own digest.
+#[test]
+fn a_ship_without_its_quantum_section_is_incompatible() {
+    let empty = uc_pack::Pack { frame: "ship".into(), objects: vec![], apertures: vec![], poses: vec![], supports: vec![] };
+    let flight: uc_pack::Flight = serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json")).unwrap();
+    let quantum: uc_pack::Quantum = serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap();
+    let mut sections = vec![
+        uc_pack::Section::new("ship", uc_pack::Body::Vehicle(empty)),
+        uc_pack::Section::new("ship", uc_pack::Body::Flight(flight)),
+    ];
+    let create = |sections: &[uc_pack::Section]| {
+        let bytes = uc_pack::Bundle { sections: sections.to_vec() }.encode().unwrap();
+        let mut config = UcConfig::toy();
+        config.pack_digest = *uc_pack::Bundle::decode(&bytes).unwrap().1.as_bytes();
+        let mut handle = std::ptr::null_mut();
+        let code = unsafe { uc_create_with_pack(&config, bytes.as_ptr(), bytes.len() as u32, &mut handle) };
+        if !handle.is_null() {
+            unsafe {
+                assert_eq!(uc_stop(handle), UC_OK);
+                assert_eq!(uc_destroy(handle), UC_OK);
+            }
+        }
+        (code, handle.is_null())
+    };
+    assert_eq!(create(&sections), (UC_INCOMPATIBLE, true));
+    sections.push(uc_pack::Section::new("ship", uc_pack::Body::Quantum(quantum)));
+    assert_eq!(create(&sections), (UC_OK, false));
+}
