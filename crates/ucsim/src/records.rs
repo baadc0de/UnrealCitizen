@@ -97,7 +97,8 @@ pub const UC_QT_ABORTED: u32 = 69;
 pub const UC_QT_DROPPED: u32 = 70;
 pub const UC_QT_READY: u32 = 71;
 /// A refused UC_QUANTUM receipt's result: `(UC_QUANTUM_REFUSAL_TAG << 32) | code`, code 1 to 21 (WP-F6 §4.4).
-pub const UC_QUANTUM_REFUSAL_TAG: u64 = 21;
+/// The tag is a 64-bit literal (`21ull`), so the shift is defined in C and C++; the header's trailer asserts refusal 1.
+pub const UC_QUANTUM_REFUSAL_TAG: u64 = 21u64;
 /// Flight modes (UcDemand.mode, UcActuation.mode).
 pub const UC_MODE_SCM: u32 = 0;
 pub const UC_MODE_BOOST: u32 = 1;

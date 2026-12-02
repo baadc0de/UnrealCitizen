@@ -32,8 +32,8 @@ header = """
  *  exact lattice: s-units (1/3,600 um), v-units (1/60 um/s), w-units (1/60 udeg/s).
  * Quantum (UC_CAP_QUANTUM, v3.3, WP-F6 section 8.1): UC_QUANTUM orders a ship's drive under
  *  its occupied pilot (frame and frame_epoch zero); a refused order on a live ship is DENIED
- *  with result (21 << 32) | code. UcQuantum (one per ship, a function of stored state) arrives
- *  with UcBuffers and UcPublication v3.3; quantum events (codes 64-71) follow the command
+ *  with result (UC_QUANTUM_REFUSAL_TAG << 32) | code, a 64-bit shift (the tag is 21ull).
+ *  UcQuantum (one per ship, a function of stored state) arrives with UcBuffers and UcPublication v3.3; quantum events (codes 64-71) follow the command
  *  events; at most UC_EVENTS_PER_TICK_MAX events a tick. A call that could exhaust a session
  *  counter is refused UC_INVALID before any change, and the session becomes terminal.
  * Flight (UC_CAP_FLIGHT): UC_PILOT is trusted input (refused from callers of a
@@ -132,6 +132,7 @@ UCSIM_ASSERT(sizeof(struct UcSchedule) == 72, "UcSchedule size");
 UCSIM_ASSERT(sizeof(struct UcApi) == 304, "UcApi size");
 UCSIM_ASSERT(offsetof(struct UcApi, create) == 144, "bootstrap prefix");
 UCSIM_ASSERT(offsetof(struct UcCommandHeader, entity) == 16, "command prefix");
+UCSIM_ASSERT(((UC_QUANTUM_REFUSAL_TAG << 32) | 1) == UINT64_C(0x0000001500000001), "quantum refusal 1");
 #undef UCSIM_ASSERT
 #endif
 #endif
