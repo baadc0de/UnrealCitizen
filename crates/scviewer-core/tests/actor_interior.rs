@@ -214,6 +214,13 @@ fn every_runtime_door_is_a_door_row(src: &str, i: &uc_pack::interior::Interior, 
     for l in lines.iter().filter(|l| l.starts_with("runtime door ")) {
         assert!(!l.ends_with("aperture=none"), "{src}: a runtime door without a door row: {l}");
         let a: usize = l.split("aperture=").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        // An environment door one row cannot represent is written `other` and reported (implementation note i15).
+        let id = l.split(" (").last().unwrap().trim_end_matches(')');
+        if i.apertures[a].role == uc_pack::interior::role::OTHER
+            && lines.iter().any(|u| u.starts_with("unrepresentable") && u.contains(&format!("): {id}: ")))
+        {
+            continue;
+        }
         assert_eq!(i.apertures[a].role, uc_pack::interior::role::DOOR, "{src}: {l}");
     }
     for (a, row) in i.apertures.iter().enumerate() {

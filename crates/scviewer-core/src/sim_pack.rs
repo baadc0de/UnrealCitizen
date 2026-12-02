@@ -192,6 +192,8 @@ pub(crate) struct Model {
     /// Per record-less door aperture: the largest vertex distance (mm) between its bind-pose and closed-endpoint
     /// triangles (finding r38-a3: F8 starts it at its closed endpoint, the runtime at its bind pose).
     pub bind_deviation: BTreeMap<u32, f64>,
+    /// An environment's doors one row cannot represent, written `other` (implementation note i15).
+    pub unrepresentable: Vec<String>,
 }
 /// Every instance's record by the id `place` gives it.
 pub(crate) fn instance_records(scene: &J) -> BTreeMap<String, &J> {
@@ -591,10 +593,26 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
         }
         let mut found = vec![];
         for u in &units {
-            found.push(doors::analyse(&self.model.catalog, &rigs, &interactions, u)?);
+            // An environment's doors are fixed in Phase 1 (WP-F8 §6.2, implementation note i15): a door one row cannot
+            // represent is written `other` (fixed at its initial row) and reported, where a vehicle's is refused.
+            match doors::analyse(&self.model.catalog, &rigs, &interactions, u) {
+                Ok(d) => found.push(d),
+                Err(e) if !vehicle => {
+                    self.model.unrepresentable.push(format!("{}: {e:#}", u.id));
+                    found.push(None);
+                }
+                Err(e) => return Err(e),
+            }
         }
         let pairs: Vec<(&Unit, &Door)> = units.iter().zip(&found).filter_map(|(u, d)| d.as_ref().map(|d| (u, d))).collect();
-        self.model.shared = doors::shared_rigs(&self.model.catalog, &rigs, &pairs, self.model.has_lift)?;
+        self.model.shared = match doors::shared_rigs(&self.model.catalog, &rigs, &pairs, self.model.has_lift) {
+            Ok(s) => s,
+            Err(e) if !vehicle => {
+                self.model.unrepresentable.push(format!("{e:#}"));
+                vec![]
+            }
+            Err(e) => return Err(e),
+        };
         self.model.rigs = rigs;
         self.model.interactions = interactions;
         self.model.units = units;
@@ -675,6 +693,7 @@ fn assemble<'s, 'a>(
             ports: BTreeMap::new(),
             has_lift: false,
             bind_deviation: BTreeMap::new(),
+            unrepresentable: vec![],
         },
     };
     b.plan(scene, name, vehicle)?;

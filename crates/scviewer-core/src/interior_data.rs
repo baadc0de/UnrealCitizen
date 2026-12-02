@@ -451,6 +451,9 @@ impl<'m> Parts<'m> {
                 row.map_or("none".to_owned(), |r| format!("{r} ({})", self.pack.apertures[r].id))
             ));
         }
+        for s in &m.unrepresentable {
+            self.report.push(format!("unrepresentable (an environment door, written other and fixed; note i15): {s}"));
+        }
         for s in &m.shared {
             self.report.push(format!("shared rig: {s}"));
         }
