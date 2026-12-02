@@ -2480,6 +2480,25 @@ profiles, rising and falling, satisfy every invariant.
     (least slack 1 tick, at index 63). `k₀` near `u64::MAX` runs on the fixture's Golem (`N` 1,158, `T_cool` 864) to
     its arrival and `QT_READY` at `u64::MAX`. `calibration_ppm` at the largest requirement runs 61,441 ticks to
     10⁶ ppm through the host's publication.
+- **Code review r2** (Astra, `out/review/f6pr2-astra2.md`; 7 P2, 2 P3; no rule changed):
+  - *A cut leg's drop-out in constant time* (finding 1). Stage 6 took `u_abort = d(cut − 1)` from `Plan::abort_speed`, which
+    re-sums the ramp (16,000 speeds for a cut at 16,000 on the falling profile, uncounted). It now forms it from the
+    retained `w = Wc(cut − 1)` (`Plan::abort_speed_from`: one closed-form speed and two divisions), and stage 6's
+    operations enter the counters; the drop-out tick is within the braking segment's bound (2 speeds, 6 divisions).
+  - *The corpus lines join events by incarnation* (finding 2): `uc_conformance::quantum_event_lines` matches entity and
+    generation, prints the generation, and says when the incarnation has no surviving row (bot output only; no golden
+    changes).
+  - *Restore-equal against the original* (finding 3): the rules' round trips step the original world as the reference;
+    the C-ABI sweep restores at every boundary through both paths (the same session and a fresh one) and compares §8.2's
+    views, the watermark, every lane's receipt, the receiver's cursor and the empty transient arrays at `K`, then the
+    whole publication at `K + 1`.
+  - *The real route's fifth assertion* (finding 4): `N` from the prepared drive and the binary64 route length by an
+    implementation of §6.4's law apart from the rules (`uc_conformance::quantum::plan_ticks`), required the same 1 mm
+    either side; the last Transit publication's `arrival_tick` and the arrival's header tick both equal `k₀ + N − 1`.
+    `check_determinism.ps1` now expects five route assertions.
+  - *Encoding 4's vectors* (finding 5), the Gladius and C2 plan witnesses (finding 6), the route verifier's recorded
+    bundle path and digest (finding 7) and its checked placement index (finding 8), and the live expired-thrust batch
+    (finding 9) are tests or witnesses as §8.1, §8.2 and §12 describe them.
 
 ## Design review
 
