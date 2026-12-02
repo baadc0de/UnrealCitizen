@@ -2412,6 +2412,29 @@ Against the client's law (§6.4): over 3,000 routes from 1 km to 40 Gm with the 
 ∈ [−1.00, +3.14] ticks, |peak − client peak| ≤ 1.82 `a_max`, `κ` ≥ 0.17 (the shortest routes); 1,500 random admitted
 profiles, rising and falling, satisfy every invariant.
 
+## Changes made in implementation (PR 2)
+
+- **Three divisions a transit tick, not two** (§11). The state keeps `w = Wc(index)` only, so a tick forms both `Z(n)`
+  and `Z(n − 1)` (two 256-bit `mul_div`s) besides the stage-two speed: at most three, a constant per segment (measured
+  2.76 on average over the 10 Gm fleet). Storing `Z(index)` would add a derived field to the leg.
+- **A centre the positions-only walk cannot carry into `F`** (§6.2, §9) lies beyond F4's admitted range of `F`'s
+  origin, so it can touch no admitted route: it is treated as discarded, exactly as the relevance filter would, at Engage
+  and on restore. The brief does not name this case.
+- **The calibration step is applied literally**, `min(calibration + step, requirement)`: when the requirement falls (a
+  finite-range drive moving closer) the stored progress is capped down to it.
+- **The real-route witness reads the scenario record** (`uc-bot --quantum-route RECORD [BUNDLE [PLACEMENT]]`): the
+  ship and its pad come from the record's placement (`phase1_route`'s last: the Golem on Green Glade's pad), so the bot
+  names no vehicle; Hurston's destination is resolved by its record `StarMapObject.Stanton1`, as §12 says; the bundle
+  path is given explicitly on Linux (a copy). `check_determinism.ps1 -QuantumRoute RECORD` runs it on both targets.
+- **The corpus's restore sweep**: the existing full-suffix replay from every boundary is quadratic in a case's length;
+  WP-F6's cases (up to 3,930 ticks) take §8.2's short form at every boundary instead, through the C ABI
+  (`quantum_cases_restore_at_every_boundary_in_the_short_form`). `quantum-abort` carries one restore boundary (the
+  1,800 cut's own tick); the other instants are restored by the rules tests and the sweep.
+- **F5's exhausted-epoch tests** forged a ship with unequal epochs, which §15's equal-epoch amendment now refuses; they
+  exhaust both epochs instead (the same refusals).
+- **Refusal 18 in the corpus** turns the ship by a full yaw demand held 9 ticks (about 6.4° under the reference model);
+  under the substitute model the turn differs, and its witness records what that model produces.
+
 ## Design review
 
 | Round | Reviewer | Findings | Outcome |
