@@ -131,3 +131,113 @@ fn quantum_cases_restore_at_every_boundary_in_the_short_form() {
     }
     println!("short-form restore-equal at {boundaries} boundaries");
 }
+
+/// WP-F6 §8.1 and §12 "Refusal receipts across a checkpoint" (review r1, finding 5; r2, finding 6; r3, finding 13), for
+/// every refusal the quantum corpus produces by execution: after each tick whose publication holds a `DENIED` or `STALE`
+/// receipt, that tick's checkpoint is restored into a fresh session through the C ABI, a reader holding the writer's
+/// cursor is told to resync, and each such lane's receipt recovered by `uc_lane_receipt` equals the one published (the
+/// lane's last that tick). The tagged codes recovered are 1, 3–13, 15–19 and 21; the generic `DENIED` (an id never created) and
+/// `STALE` (a stale pilot) carry result 0. Codes 14 and 20 need forged or extreme states, and code 2 is never a lane's last
+/// receipt of its tick in the corpus: `ucsim`'s
+/// `refusals_two_fourteen_and_twenty_recover_through_a_checkpoint`. That only `UC_QUANTUM` writes the tag is checked at
+/// execution: every tagged receipt answers a `UC_QUANTUM`, every other kind's `DENIED` has result 0.
+#[test]
+fn quantum_refusal_receipts_recover_through_a_checkpoint() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::ptr;
+    use ucsim::*;
+    unsafe fn read(s: *mut UcSession, since: &UcCursor) -> (u32, UcPublication, Vec<UcReceipt>) {
+        let mut h = UcPublication::default();
+        assert_eq!(unsafe { uc_read(s, since, &UcBuffers::empty(), &mut h) }, UC_TOO_SMALL);
+        let mut frames = vec![UcFrame::default(); h.frame_count as usize];
+        let mut entities = vec![UcEntityView::default(); h.entity_count as usize];
+        let mut receipts = vec![UcReceipt::default(); h.receipt_count as usize];
+        let mut events = vec![UcEvent::default(); h.event_count as usize];
+        let mut tombstones = vec![UcTombstone::default(); h.tombstone_count as usize];
+        let mut motions = vec![UcMotion::default(); h.motion_count as usize];
+        let mut actuations = vec![UcActuation::default(); h.actuation_count as usize];
+        let mut quantums = vec![UcQuantum::default(); h.quantum_count as usize];
+        let mut b = UcBuffers::empty();
+        (b.frames, b.frame_capacity) = (frames.as_mut_ptr(), frames.len() as u32);
+        (b.entities, b.entity_capacity) = (entities.as_mut_ptr(), entities.len() as u32);
+        (b.receipts, b.receipt_capacity) = (receipts.as_mut_ptr(), receipts.len() as u32);
+        (b.events, b.event_capacity) = (events.as_mut_ptr(), events.len() as u32);
+        (b.tombstones, b.tombstone_capacity) = (tombstones.as_mut_ptr(), tombstones.len() as u32);
+        (b.motions, b.motion_capacity) = (motions.as_mut_ptr(), motions.len() as u32);
+        (b.actuations, b.actuation_capacity) = (actuations.as_mut_ptr(), actuations.len() as u32);
+        (b.quantums, b.quantum_capacity) = (quantums.as_mut_ptr(), quantums.len() as u32);
+        let mut out = UcPublication::default();
+        let rc = unsafe { uc_read(s, since, &b, &mut out) };
+        receipts.truncate(out.receipt_count as usize);
+        (rc, out, receipts)
+    }
+    let checkpoint = |s: *mut UcSession| {
+        let mut len = 0;
+        assert_eq!(unsafe { uc_checkpoint(s, ptr::null_mut(), 0, &mut len) }, UC_TOO_SMALL);
+        let mut bytes = vec![0; len as usize];
+        assert_eq!(unsafe { uc_checkpoint(s, bytes.as_mut_ptr(), len, &mut len) }, UC_OK);
+        bytes
+    };
+    let (mut tagged, mut generic, mut stale, mut recovered) = (BTreeSet::new(), 0, 0, 0);
+    for case in cases().into_iter().filter(|c| uc_conformance::rebaseline::NEW_IN_F6.contains(&c.name.as_str())) {
+        let commands: Vec<_> = case.commands.iter().map(uc_conformance::Command::to_abi).collect();
+        let kinds: BTreeMap<(u64, u64), u32> =
+            commands.iter().map(|c| ((c.command.header.entity, c.command.header.request_id), c.command.header.kind)).collect();
+        let config = UcConfig { seed: CORPUS_SEED, pack_digest: case.pack_digest().unwrap(), ..UcConfig::toy() };
+        let (mut a, mut b) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(unsafe { uc_create(&config, &mut a) }, UC_OK);
+        let mut next = 0;
+        for k in 0..u64::from(case.ticks) {
+            let due: Vec<_> = commands[next..].iter().take_while(|c| c.admit_after == k).copied().collect();
+            next += due.len();
+            let mut row = UcCorpusTick::default();
+            assert_eq!(unsafe { uc_run_corpus(a, due.as_ptr(), due.len() as u32, 1, &mut row, 1) }, UC_OK);
+            let (rc, header, receipts) = unsafe { read(a, &UcCursor::default()) };
+            assert_eq!(rc, UC_OK);
+            // The lanes whose last receipt this tick is DENIED or STALE.
+            let mut last: BTreeMap<u64, UcReceipt> = BTreeMap::new();
+            for r in &receipts {
+                let kind = kinds[&(r.lane, r.request_id)];
+                if r.code == UC_DENIED && r.result >> 32 == 21 {
+                    assert_eq!(kind, UC_QUANTUM, "{} tick {}: only UC_QUANTUM writes the tag", case.name, header.tick);
+                } else if r.code == UC_DENIED {
+                    assert_eq!(r.result, 0, "{} tick {}: an untagged DENIED has result 0", case.name, header.tick);
+                }
+                last.insert(r.lane, *r);
+            }
+            last.retain(|_, r| matches!(r.code, UC_DENIED | UC_STALE));
+            if last.is_empty() {
+                continue;
+            }
+            let bytes = checkpoint(a);
+            assert_eq!(unsafe { uc_create(&config, &mut b) }, UC_OK);
+            assert_eq!(unsafe { uc_restore(b, bytes.as_ptr(), bytes.len() as u32) }, UC_OK);
+            let (rc, _, none) = unsafe { read(b, &header.cursor) };
+            assert_eq!((rc, none.len()), (UC_RESYNC, 0), "{} tick {}: a reader of the writer's history resyncs", case.name, header.tick);
+            for (lane, r) in last {
+                let mut got = UcReceipt::default();
+                assert_eq!(unsafe { uc_lane_receipt(b, lane, &mut got) }, UC_OK);
+                assert_eq!(got, r, "{} tick {} lane {lane}", case.name, header.tick);
+                recovered += 1;
+                match (r.code, r.result) {
+                    (UC_DENIED, 0) => generic += 1,
+                    (UC_DENIED, x) => {
+                        tagged.insert(x & 0xffff_ffff);
+                    }
+                    _ => {
+                        assert_eq!(r.result, 0, "a STALE receipt carries no tag");
+                        stale += 1;
+                    }
+                }
+            }
+            unsafe { uc_destroy(b) };
+        }
+        unsafe { uc_destroy(a) };
+    }
+    println!("recovered {recovered} receipts: tagged codes {tagged:?}, {generic} generic DENIED, {stale} STALE");
+    // Code 2 is published (quantum-states, tick 321) but its lane's Target and Engage (3) follow it in that tick, so it is
+    // never the lane's latest receipt here: ucsim recovers it, beside 14 and 20.
+    let expected: BTreeSet<u64> = [1].into_iter().chain(3..=13).chain(15..=19).chain([21]).collect();
+    assert_eq!(tagged, expected, "every code the corpus produces");
+    assert!(generic > 0 && stale > 0);
+}

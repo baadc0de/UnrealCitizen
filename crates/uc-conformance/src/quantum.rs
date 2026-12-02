@@ -118,7 +118,62 @@ pub fn witness() -> Vec<String> {
         ));
     }
     out.extend(terminal_cruise());
+    out.extend(margins());
     out
+}
+
+/// §12 "the grid-edge arrival" and "Two margin cases", on both targets: the route bundle with the planet's destination
+/// at 1,999,999 m in its 2,000 km grid (from the star frame: a spinning link only) and, separately, the moon's at
+/// 299,999 m in its 300 km grid (from the planet's frame), each admitted at equality of §9's margin; the zero-delay twin
+/// flies to it at rest and the line records the arrival's frame, membership, exact position and whether it lies inside
+/// the grid (decided exactly).
+pub fn margins() -> Vec<String> {
+    use uc_protocol::{PersistId, Tick, UniverseSeed};
+    use uc_rules::quantum::Phase;
+    use uc_rules::{Content, Create, Incarnation, Kind, Op, Requirements, World};
+    let cases: [(&str, usize, i64, u32, [i64; 3], [i32; 4], u32, i128); 2] = [
+        ("planet", 1, 1_999_999_000_000, 2, [12_850_457_093_000 - 3_000_000_000, 0, 0], [0, 0, 0, 1 << 30], 1, 2_000_000_000_000),
+        ("moon", 2, 299_999_000_000, 3, [0, 0, -1_700_000_000], [0, -759_250_125, 0, 759_250_125], 2, 300_000_000_000),
+    ];
+    let mut lines = vec![];
+    for (name, ordinal, arrival_um, frame, pos_mm, orientation, destination, grid_um) in cases {
+        let mut bundle = ucsim::toy::route_content().bundle().clone();
+        for s in &mut bundle.sections {
+            if let uc_pack::Body::World(w) = &mut s.body {
+                w.destinations[ordinal].arrival_radius_um = arrival_um;
+            }
+        }
+        let content = std::sync::Arc::new(Content::new(bundle, [0x4d; 32], &Requirements::rules()).expect("admitted at equality"));
+        let mut w: World = World::new(content, UniverseSeed([5; 32])).unwrap();
+        let ship = Incarnation { entity: PersistId(1), generation: 1 };
+        let order = |action, destination| Op::Quantum { ship, pilot: 7, epoch: 1, action, destination };
+        let create = Op::Create(Create { id: Some(PersistId(1)), kind: Kind::Ship, frame, content: 1, pos_mm, vel_mm_s: [0; 3], orientation });
+        let mut tick = 1u64;
+        for op in [create, Op::Pilot { ship, actor: 7, epoch: 1 }, order(Action::Spool, 0), order(Action::Target, destination)] {
+            w.apply(&op, Tick(tick));
+        }
+        w.advance(Tick(tick));
+        let q = |w: &World| w.entities()[&PersistId(1)].ship.as_ref().unwrap().quantum;
+        while q(&w).phase != Phase::Spooled || q(&w).calibration < q(&w).sample.requirement.max(1) {
+            tick += 1;
+            w.advance(Tick(tick));
+        }
+        tick += 1;
+        let engaged = w.apply(&order(Action::Engage, 0), Tick(tick)).code;
+        w.advance(Tick(tick));
+        while q(&w).phase == Phase::Transit {
+            tick += 1;
+            w.advance(Tick(tick));
+        }
+        let e = &w.entities()[&PersistId(1)];
+        let r = grid_um * 3_600;
+        let inside = e.pos.iter().all(|c| c.abs() <= r) && e.pos.iter().map(|c| c * c).sum::<i128>() <= r * r;
+        lines.push(format!(
+            "quantum margin {name} engage={engaged:?} arrival-tick={tick} frame={} membership={} pos={:?} inside-grid={inside}",
+            e.frame, e.membership, e.pos
+        ));
+    }
+    lines
 }
 
 /// `quantum_abort_terminal_cruise` (§12): §6.4's flat drive (`D = E` = 1 mm/s, `A₁ = A₂` = 1 mm/s²) departing at

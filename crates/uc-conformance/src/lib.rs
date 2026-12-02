@@ -657,5 +657,10 @@ mod quantum_witnesses {
         assert!(lines.iter().any(|l| l == "quantum abort-cooldown flat u_abort=60001 T_abort=216000"));
         assert!(lines.iter().any(|l| l.contains("terminal-cruise abort-tick") && l.contains("state=Cooldown")));
         assert!(lines.iter().any(|l| l == "quantum terminal-cruise second-abort result=0x150000000f"));
+        // The arrivals at the grid margin's equality: inside the planet's grid (frame 3) and the moon's (frame 8).
+        for (name, frame) in [("planet", 3), ("moon", 8)] {
+            let line = lines.iter().find(|l| l.starts_with(&format!("quantum margin {name} "))).expect("a margin line");
+            assert!(line.contains("engage=Applied") && line.contains(&format!(" frame={frame} ")) && line.ends_with("inside-grid=true"), "{line}");
+        }
     }
 }
