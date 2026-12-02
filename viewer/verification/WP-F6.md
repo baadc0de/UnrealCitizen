@@ -21,7 +21,7 @@ transit."
 
 | Check | Result |
 |---|---|
-| Rust tests | **Pass.** `cargo test -p uc-rules -p ucsim -p uc-conformance -p uc-bot -p uc-pack -p uc-core`: 449 passed, 0 failed, 9 ignored (archive and cost measurements); 415 before the §12 tests below, 438 before code review r2, 444 before r3. |
+| Rust tests | **Pass.** `cargo test -p uc-rules -p ucsim -p uc-conformance -p uc-bot -p uc-pack -p uc-core`: 453 passed, 0 failed, 9 ignored (archive and cost measurements); 415 before the §12 tests below, 438 before code review r2, 444 before r3, 449 before r4. |
 | Plan and numerics (`tests/quantum_plan.rs`) | **Pass.** Appendix B's legs recomputed by an independent big-integer oracle (`tests/support/plan_oracle.rs`) and equal to the rules: fixture, pivot, 10 Gm (`c` 2,083), 30 km, the falling profile (`n₂` 16,639, accelerations 599,984 … 1,018), the moving departure, the flat drives; the scaled law on random legs (interior move error in (−1, 1), the middle in [0, 2), acceleration error interior max **1.934852** on the fixture, < 3 at the middle); the abort mirror and Appendix B's drop-outs (301,683 km; 1,282,964 km; 10 Gm cuts at 6,197,289.491 and 9,996,347.060 km); `N` = 2³² − 1 planned, 2³² refused; the clamped abort cooldown 216,000 (216,004 unclamped); `mul_div` and the 256-bit division against `num-bigint` (20,000 random and the extremes). |
 | Geometry | **Pass.** The radius predicate at `(R, 0, 0)`, `(R + 1, 0, 0)`, `(R, 1, 0)`, a Pythagorean boundary, 1 µm; the arrival point within ε_A on 10,000 random cases and the attained extremes (largest **1.732 s-units**); `L` within `2^τ (1 + √3)`; review r2's short diagonal (`L` = 1); `range2_s` for 1,000 km, `0x7f7ffffd`, `f32::MAX`, the subnormal, 2⁴⁵ m; `cos_ppm` at 0°, 5°, 8°, 90°, 180° and off-axis at 2⁸⁵; review r12's requirement 10¹⁵ (not 10¹⁵ + 1); the obstruction predicate grazing ±1 µm, the start-inside skip, review r8's endpoint; the axial and diagonal remote spheres discarded. |
 | Client's continuous law (archive drives, ignored) | **Pass.** `cargo test -p uc-rules --test quantum_plan -- --ignored --nocapture client_law`: 3,000 routes from 1 km to 40 Gm, the Golem, Gladius and C2 (`out/f6`): duration − client ∈ **[−0.99, +3.15]** ticks (gate [−2, +4]), peak within **1.90 a_max** (gate 3). `k_min` Golem 391, Gladius 391, C2 559. |
@@ -110,3 +110,24 @@ this round, the DLL records its source commit); `UnrealCitizenEditor Win64 Devel
 C4701 only); `game/scripts/sim-tests.ps1 -Runs 1 -Filter UnrealCitizen.Sim` 29 passed; `scripts/check_determinism.ps1
 -QuantumRoute game/Content/SCPrepared/phase1_route.json` exit 0, `PASS 38 cases 13297 ticks`, every line equal,
 `QUANTUM ROUTE PASS: 5 assertions on both targets, every line equal (14 lines)`, arrival 1,548. No golden changed.
+
+## Code review r4 (Astra, `out/review/f6pr2-astra4.md`: 9 P2)
+
+| Finding | Resolution | Evidence |
+|---|---|---|
+| 1 (P2) The coordinate cap after rounding | **Fixed** (rules bug, `world_quantum.rs` `route_clear`): the cap on exact s-unit `S`, `M`, `A` and relevant sphere centres; relevance and obstruction on the rounded µm points. | `quantum_bounds.rs` `the_coordinate_cap_is_exact`: failed first (a leg one s-unit beyond the cap restored). Both signs on the ±Y axis: at the cap Engage departs and the leg restores; one s-unit beyond, Engage refused 13 with the ship untouched, and the departed leg restated one s-unit out (every derived field recomputed) refused on restore. Goldens unchanged. |
+| 2 (P2) The real route's flat 6 mm | **Fixed**: the bound from the carried offset `d`, `11 · 2⁻³¹ · len(d) + √3/2` s-units (F5 §2.4) + `ε_A` + 8 ulps of the oracle's coordinates. | `(iii) … error_mm=0.3925 bound_mm=5.4012`, equal on both targets. |
+| 3 (P2) The route-length bound in binary64 | **Fixed**: decided in big-integer fixed point (64 fractional bits). | `the_route_length_bound`: 10,000 random routes; the axial `Δ = 2⁷³` with the rules' `L` inside, `2⁷³ + 16,384` outside (binary64 cannot tell them apart), `+ 11,189` inside and `+ 11,191` outside. |
+| 4 (P2) The rotated finite-range witness | **Completed**, the ship facing the route in `F`. | `the_route_frame_requirement_at_engage_and_on_restore`: requirement 8,720,290,298, calibrated at 615; 8,700,000,000 refused 3; full progress departs at 616; the leg restated at 614 refused (`before its spool and calibration could finish`), at 615 accepted. |
+| 5 (P2) Forged states discarded | **Fixed**: kept and stepped. | `v₀ = 1`: its next checkpoint restores, it arrives at 1,548 with the exit velocity `round_half_away(1 · Δ ÷ L)` = (1, 0, 0) rotated into the planet at `q(1548)` (the real `v₀ = 0` leg's zero beside it, the same arrival point); the forged Cooldown restores again after a step and reaches `QT_READY` at 1,256; an `origin_pos` other than the real one that the rotated link carries to the same `start` restores and the leg continues identically. |
+| 6 (P2) The restored demand | **Added** at the last Transit publication. | `a_restored_demand_across_the_arrival`: a latch of 300,000 ppm forward at `K` = 1,547, hold 600 restores and 601 refused; the arrival tick's actuation zero; 1,549 obeys it; `K + 599` still; `K + 600` not; after a handoff to (8, 2) not. |
+| 7 (P2) The surface-only Cooldown | **Added.** | `a_cooldown_no_leg_can_have_produced`: the Golem's drive with the city as the only destination refuses the forged Cooldown; with the station only, the same Cooldown restores. |
+| 8 (P2) The 2,000-profile ramp | **Added.** | `every_increment_of_2000_admitted_ramps`: 1,000 rising and 1,000 falling admitted profiles, from rest and a random `v₀`, every increment non-negative, stage one exact to `E_v`, the end exactly `D_v` (11,990,756 speeds; the longest ramp 60,994 ticks). |
+| 9 (P2) Corpus endpoints | **Fixed.** | `the_quantum_leg_case_arrives_once_at_1548` compares rows 391 to 1,548, the arrival row included, exactly across models; `quantum-dropped`'s ship 2 at `A` exactly and ship 1 at `S + 2 Z(2)`, full signed positions. |
+
+Commands after the fixes: `cargo test -p uc-rules -p ucsim -p uc-conformance -p uc-bot -p uc-pack -p uc-core` 453 passed, 0
+failed, 9 ignored; `game/scripts/build_ucsim.ps1 -CheckHeader` (unchanged) and `build_ucsim.ps1` (the DLL rebuilt:
+`uc-rules` changed); `UnrealCitizenEditor Win64 Development` succeeded (the pre-existing C4701 only);
+`game/scripts/sim-tests.ps1 -Runs 1 -Filter UnrealCitizen.Sim` 29 passed; `scripts/check_determinism.ps1 -QuantumRoute
+game/Content/SCPrepared/phase1_route.json` exit 0, `PASS 38 cases 13297 ticks`, every line equal, `QUANTUM ROUTE PASS: 5
+assertions on both targets, every line equal (14 lines)`, arrival 1,548 and state hash unchanged. No golden changed.

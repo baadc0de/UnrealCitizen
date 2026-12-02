@@ -2516,6 +2516,20 @@ profiles, rising and falling, satisfy every invariant.
     limits 996,195 and 990,268; the archive's F2 timing fields on the fixture's calibration values, which all three
     share); `check_determinism.ps1` passes the record's `bundle.pack`; the clearable arrival's recovery tick is asserted
     unevented; the spatial-work comparison runs at 0 and 1,000 ships in transit.
+- **Code review r4** (Astra, `out/review/f6pr2-astra4.md`; 9 P2; one rules bug, no rule changed):
+  - *§9's coordinate cap on exact coordinates* (finding 1): the cap was decided on the µm-rounded `S`, `M`, `A` and
+    sphere centres, so a coordinate up to 1,800 s-units beyond `2⁶¹` µm rounded back to it and was admitted at Engage
+    and on restore. It is now decided on the exact s-unit values (`|c| ≤ 2⁶¹ × 3,600`); relevance and obstruction keep
+    the rounded points, as §6.2 states. Corpus and real-route witnesses are unchanged (no admitted leg came near the cap).
+  - *The real route's position bound* (finding 2) is derived, not a flat 6 mm: F5 §2.4's `11 · 2⁻³¹ |d| + √3/2` s-units
+    for the carried offset `|d|`, plus `ε_A`, plus 8 ulps of the oracle's own binary64 coordinates: 5.40 mm at Hurston.
+  - *Tests* (findings 3–9): the route-length bound in big-integer fixed point with the axial `Δ = 2⁷³` witness; the
+    rotated finite-range witness through Engage (3, then departure) and restore (614 refused, 615 accepted) with the ship
+    facing the route; §8.2's positive historical case (an `origin_pos` the rotated link carries to the same `start`; the
+    placement is nudged by a few s-units to a point that has such a neighbour, since a 53.13° link separates most);
+    forged states kept and stepped (`v₀ = 1` to its arrival and exact exit velocity, the forged Cooldown to `QT_READY`);
+    a non-zero latch at the last Transit publication; the surface-only Cooldown beside a non-surface control; 2,000
+    admitted ramps through every increment; and the corpus's arrival row and drop-out points compared exactly.
 
 ## Design review
 
