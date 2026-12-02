@@ -1090,8 +1090,9 @@ velocity `v₀` along that line; gravity there is 1.802 m/s² (F5 §3.2), which 
     with its watermark at exactly `u64::MAX − UC_EVENTS_PER_TICK_MAX` steps one tick that emits one event, is
     checkpointed and restored, restore-equal, and refuses its following step under the exhaustion policy below.
 - **Refusal receipts** (review r1, finding 5; r2, finding 6; r3, finding 13). A `DENIED` `UC_QUANTUM` receipt whose
-  subject is a live ship and whose order fails a quantum check carries `result = (21 << 32) | code`, `code` in 1–21.
-  The generic subject outcomes keep F1's contract: an id never created or naming a body is `DENIED` with result 0, a
+  subject is a live ship and whose order fails a quantum check carries `result = (21 << 32) | code`, `code` in 1–21
+  (a 64-bit value: the header's `UC_QUANTUM_REFUSAL_TAG` is `21ull`, and its trailer asserts that refusal 1 encodes as
+  `0x0000001500000001`; PR 2 review r5, finding 1). The generic subject outcomes keep F1's contract: an id never created or naming a body is `DENIED` with result 0, a
   stale incarnation `STALE` with result 0 (§4.2). The high word makes a tagged value self-describing. **The checkpoint
   contract is amended with it, and validates only the representation:** `ucsim::checkpoint::terminal` accepts a
   non-zero `result` for an applied create (as now: its generation non-zero and its result the lane, or a minted id) —
@@ -2530,6 +2531,18 @@ profiles, rising and falling, satisfy every invariant.
     forged states kept and stepped (`v₀ = 1` to its arrival and exact exit velocity, the forged Cooldown to `QT_READY`);
     a non-zero latch at the last Transit publication; the surface-only Cooldown beside a non-surface control; 2,000
     admitted ramps through every increment; and the corpus's arrival row and drop-out points compared exactly.
+- **Code review r5** (Astra, `out/review/f6pr2-astra5.md`; 3 P2, 1 P3; no rule changed):
+  - *The header's refusal tag* (finding 1): `UC_QUANTUM_REFUSAL_TAG` was the `int` 21, so the documented
+    `(UC_QUANTUM_REFUSAL_TAG << 32) | code` shifted a 32-bit operand by 32 (undefined in C and C++). The Rust constant is
+    the literal `21u64`, which cbindgen emits as `21ull`; the header's trailer asserts `((UC_QUANTUM_REFUSAL_TAG << 32)
+    | 1) == UINT64_C(0x0000001500000001)` beside its layout assertions, and its preamble names the tag. No C++ consumer
+    in the game shifts the tag.
+  - *Tests* (findings 2, 3): review r2's short diagonal and a diagonal just above 2²⁰ flown through Engage from exact
+    s-unit starts (§12 "Placement"), on the route fixture's station destination with a 1 µm arrival radius and no
+    obstruction sphere (13; `QT_DEPARTED` with `L` = 1,048,577); the 120° step from positive progress; `QT_CALIBRATED`
+    again after the 1,000 km twin's requirement rises (moved from 200 km to 600 km along its aligned line).
+  - *The arrival witness's route length* (finding 4) is `|A − (M + d)|`; the `radius-1um` line prints `L=1` (it printed
+    13, `|A − d|`), and the axis and diagonal lines change with it on both targets.
 
 ## Design review
 
