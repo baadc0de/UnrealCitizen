@@ -208,7 +208,7 @@ fn complete_outcomes_over_scope_components() {
     let u = unit("F", vec![0], &["leaf_a", "leaf_b"]);
     // A disjoint-scope pair (A 30 ticks, B 60 ticks): one outcome, 60 ticks, both leaves open.
     let d = run(leaves(&[("a", &["A"], 15, "leaf_a"), ("b", &["B"], 30, "leaf_b")]), &rigs, &u).unwrap().unwrap();
-    assert_eq!((d.open_ticks, d.open_play_ticks), (30, 60).min((60, 60)).max((60, 60)));
+    assert_eq!((d.open_ticks, d.open_play_ticks), (60, 60));
     assert_eq!(d.open_bake.len(), 2);
     // A competing pair (one scope, 30 and 60 ticks): two outcomes, refused naming each with its tick, in both catalog
     // orders with the same message.
@@ -329,7 +329,7 @@ fn a_shared_clip_in_all_four_sign_pairs() {
         let bit = d.playable & uc_pack::interior::playable::CLOSE != 0;
         assert_eq!(bit, mode == CloseMode::ReversibleShared, "{open}/{close}");
         // The closed endpoint is the open playback's start in every case.
-        assert_eq!(d.closed_bake, vec![(0, !(open > 0.))]);
+        assert_eq!(d.closed_bake, vec![(0, open <= 0.)]);
     }
 }
 

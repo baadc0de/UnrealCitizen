@@ -42,7 +42,7 @@ fn fixture(riders: &[&str], button_door: &str) -> Fixture {
             let fragments = json!([{ "fragment": "SCItemDoor", "frag_tags": [tag], "scopes": ["SCItemDoor"], "animations": [{ "name": name }], "option_weight": 1 }]);
             let side = json!({ "fps": 30, "frame_count": 30, "owner_entity": format!("{d}.cgf"), "fragments": fragments,
                 "bones": { "0x1": { "source_node_name": "deck", "has_position": false, "has_rotation": true,
-                    "rotation": [[1.0, 0.0, 0.0, 0.0], [0.7071, 0.0, 0.0, 0.7071]] } } });
+                    "rotation": [[1.0, 0.0, 0.0, 0.0], [0.8, 0.0, 0.0, 0.6]] } } });
             files.insert(format!("{name}.json"), side.to_string().into_bytes());
             animations.push(json!({ "name": name, "owner_entity": format!("{d}.cgf"), "sidecar": format!("{name}.json"), "fragments": fragments }));
         }
