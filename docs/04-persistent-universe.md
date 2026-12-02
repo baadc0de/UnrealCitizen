@@ -494,6 +494,25 @@ Decided after the exit review:
     - the Gladius in the data-match tests and the flight-feel assessment (F9), the C2 in the data-match and clearance
       tests (F7); neither flies the trip.
 
+- **Dynamic bodies: Augmented Vertex Block Descent (D22, 2026-12-02).** Bodies that move under contact and
+  constraint forces are solved by AVBD (Giles, Diaz and Yuksel, *Augmented Vertex Block Descent*, ACM TOG 44(4),
+  SIGGRAPH 2025): implicit Euler by per-body block descent, with an augmented-Lagrangian penalty ramp that gives hard
+  constraints, stable stacking with friction, joints and large mass ratios at a small fixed iteration count.
+  - **Scope:** cargo containers and their tie-downs, debris, walker pushes (the follow-up WP-F8 defers to Phase 2),
+    and later ship-against-ship contact. Characters stay kinematic sweep-and-slide controllers (WP-F8); the walker
+    takes part in AVBD only as a kinematic body when pushes land.
+  - **Determinism:** implemented in Rust in the canonical core under the discipline of §4: binary64, a fixed iteration
+    count, Gauss–Seidel in canonical entity order (graph colouring only with a deterministic order), no FMA contraction,
+    no transcendental function outside a pinned implementation, the state quantised to the motion lattice every tick,
+    and Windows = Linux under `scripts/check_determinism.ps1`.
+  - **Source:** written from the paper. The authors’ demo (`github.com/savant117/avbd-demo3d`, MIT in its `LICENSE`;
+    its source headers carry a differently worded notice) is a reference; code derived from it keeps its notice.
+  - **First step:** a determinism spike (box stacks, a capsule against boxes, a hinge) before a Phase 2 package.
+    Known gaps to close there: shapes beyond box–box (capsules and triangle meshes, from WP-F8’s narrow phase),
+    continuous collision for fast relative motion, and contacts generated once per step.
+  - **Why:** the owner knows of no better or more stable solver. WP-F8’s hand-written joint solve of moving and static
+    contacts did not converge over six design-review rounds (rounds 21–26), which is the problem class AVBD solves.
+
 Still open:
 
 - Asset distribution, IP exposure and minimum player uplink (before Phase 2's outside players).
