@@ -2499,6 +2499,23 @@ profiles, rising and falling, satisfy every invariant.
   - *Encoding 4's vectors* (finding 5), the Gladius and C2 plan witnesses (finding 6), the route verifier's recorded
     bundle path and digest (finding 7) and its checked placement index (finding 8), and the live expired-thrust batch
     (finding 9) are tests or witnesses as §8.1, §8.2 and §12 describe them.
+- **Code review r3** (Astra, `out/review/f6pr2-astra3.md`; 7 P2, 3 P3; no rule changed, two verifier bugs):
+  - *The arrival-tick oracle in big integers* (finding 1): `plan_ticks` doubled `K · G` in `i128`, which overflows on an
+    admitted leg (`D` = 2⁴⁶, `E` = 0, `A₁` = 128,849,018,879, `A₂` = 1, `L` = 1.86 × 10²⁰ s-units, `N` = 2,410). It now
+    works in `num-bigint` (not the rules' 256-bit helpers) and rounds half away from the quotient and remainder.
+  - *The spawn facing a marker directly behind* (finding 6): the shortest-arc quaternion is zero there, which
+    `UC_CREATE` reads as the identity; the antiparallel direction takes the canonical 180° turn about +Z.
+  - *Tests through the ABI* (findings 2, 3, 4, 7): whole-call exhaustion for `uc_step` and `uc_run_corpus` with room for
+    one tick; malformed checkpoints and a self-consistent Transit checkpoint through a third destination's sphere refused
+    by `uc_restore` with the receiver unchanged. That checkpoint is the moving moon's leg restated `N` ticks later, so
+    that the departure's `q(k₀ − 1)` is the arrival tick's (the moon's sphere covering `A`): the same plan, pose,
+    remainder and progress, the control one tick later clear; with the restore-time obstruction check removed it is
+    accepted, so the test catches that regression. The 216,000-tick sweep compares §8.2's full set at `K` and the whole
+    publication at `K + 1`; a v3.2 reader is served with a sentinel past its prefix.
+  - *Witnesses and scripts* (findings 5, 8, 9, 10): `quantum drive golem|gladius|c2` (`k_min` 391, 391, 559, the cosine
+    limits 996,195 and 990,268; the archive's F2 timing fields on the fixture's calibration values, which all three
+    share); `check_determinism.ps1` passes the record's `bundle.pack`; the clearable arrival's recovery tick is asserted
+    unevented; the spatial-work comparison runs at 0 and 1,000 ships in transit.
 
 ## Design review
 

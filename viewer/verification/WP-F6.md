@@ -21,7 +21,7 @@ transit."
 
 | Check | Result |
 |---|---|
-| Rust tests | **Pass.** `cargo test -p uc-rules -p ucsim -p uc-conformance -p uc-bot -p uc-pack -p uc-core`: 444 passed, 0 failed, 9 ignored (archive and cost measurements); 415 before the §12 tests below, 438 before code review r2. |
+| Rust tests | **Pass.** `cargo test -p uc-rules -p ucsim -p uc-conformance -p uc-bot -p uc-pack -p uc-core`: 449 passed, 0 failed, 9 ignored (archive and cost measurements); 415 before the §12 tests below, 438 before code review r2, 444 before r3. |
 | Plan and numerics (`tests/quantum_plan.rs`) | **Pass.** Appendix B's legs recomputed by an independent big-integer oracle (`tests/support/plan_oracle.rs`) and equal to the rules: fixture, pivot, 10 Gm (`c` 2,083), 30 km, the falling profile (`n₂` 16,639, accelerations 599,984 … 1,018), the moving departure, the flat drives; the scaled law on random legs (interior move error in (−1, 1), the middle in [0, 2), acceleration error interior max **1.934852** on the fixture, < 3 at the middle); the abort mirror and Appendix B's drop-outs (301,683 km; 1,282,964 km; 10 Gm cuts at 6,197,289.491 and 9,996,347.060 km); `N` = 2³² − 1 planned, 2³² refused; the clamped abort cooldown 216,000 (216,004 unclamped); `mul_div` and the 256-bit division against `num-bigint` (20,000 random and the extremes). |
 | Geometry | **Pass.** The radius predicate at `(R, 0, 0)`, `(R + 1, 0, 0)`, `(R, 1, 0)`, a Pythagorean boundary, 1 µm; the arrival point within ε_A on 10,000 random cases and the attained extremes (largest **1.732 s-units**); `L` within `2^τ (1 + √3)`; review r2's short diagonal (`L` = 1); `range2_s` for 1,000 km, `0x7f7ffffd`, `f32::MAX`, the subnormal, 2⁴⁵ m; `cos_ppm` at 0°, 5°, 8°, 90°, 180° and off-axis at 2⁸⁵; review r12's requirement 10¹⁵ (not 10¹⁵ + 1); the obstruction predicate grazing ±1 µm, the start-inside skip, review r8's endpoint; the axial and diagonal remote spheres discarded. |
 | Client's continuous law (archive drives, ignored) | **Pass.** `cargo test -p uc-rules --test quantum_plan -- --ignored --nocapture client_law`: 3,000 routes from 1 km to 40 Gm, the Golem, Gladius and C2 (`out/f6`): duration − client ∈ **[−0.99, +3.15]** ticks (gate [−2, +4]), peak within **1.90 a_max** (gate 3). `k_min` Golem 391, Gladius 391, C2 559. |
@@ -88,3 +88,25 @@ rebuilt: `uc-rules` changed); `UnrealCitizenEditor Win64 Development` succeeded 
 `.Corpus` among them; `scripts/check_determinism.ps1 -QuantumRoute game/Content/SCPrepared/phase1_route.json` exit 0,
 `PASS 38 cases 13297 ticks`, every line equal, `QUANTUM ROUTE PASS: 5 assertions on both targets, every line equal (14
 lines)`, the arrival tick 1,548 and state hash `1e4c283b…48ab` unchanged. No golden changed.
+
+## Code review r3 (Astra, `out/review/f6pr2-astra3.md`: 7 P2, 3 P3)
+
+| Finding | Resolution | Evidence |
+|---|---|---|
+| 1 (P2) The arrival-tick oracle overflows | **Fixed** (verifier bug): `plan_ticks` in `num-bigint`, half-away rounding from quotient and remainder. | `the_arrival_tick_oracle_reproduces_appendix_b` with Astra's leg (`D` 2⁴⁶, `E` 0, `A₁` 128,849,018,879, `A₂` 1, `L` 1.86 × 10²⁰): failed first (`attempt to multiply with overflow`), now `(0, 65,536, 1,205, 0, 2,410)`, equal to the rules' plan. |
+| 2 (P2) Whole-call exhaustion untested through the ABI | **Added.** | `ucsim` `whole_call_exhaustion_through_the_abi`: per counter (tick, watermark, serial; registrar for `uc_step`), room for one tick and a due command: `uc_step(1)` / a one-tick corpus run succeed; `uc_step(2)` and a two-tick `uc_run_corpus` return `UC_INVALID`, the checkpoint encoding and queue byte-identical (not even the first tick committed), corpus rows untouched, the session terminal. |
+| 3 (P2) Malformed restores and the third sphere | **Added.** | `malformed_checkpoints_are_refused_through_the_abi` (ten forged fields, each `UC_INVALID`, the live receiver unchanged and stepping, the unforged checkpoint restoring); `a_checkpoint_whose_route_crosses_a_third_sphere_is_refused` (the moving-moon bundle via `uc_create_with_pack`: the real checkpoint and the one-tick-later control restore, the restatement `N` ticks later is refused, the rules naming the obstruction; with the restore-time obstruction check removed the test fails). |
+| 4 (P2) The cooldown sweep's partial comparison | **Fixed**: §8.2's full set at `K` for both receivers (views, tick, watermark, state hash, lane receipts, the receiver's cursor, empty transient arrays) and the whole publication at `K + 1`. | `every_tick_of_the_clamped_cooldown_restores`, 216,000 ticks, about 17 s. |
+| 5 (P2) Timing witnesses for the named drives | **Added**: `quantum drive golem|gladius|c2`. | `k_min` 391, 391, 559; spool 318, 264, 558; cool 864, 714, 1,440; `c_process` 996,195, `c_warning` 990,268; equal on both targets. |
+| 6 (P2) A marker directly behind the spawn | **Fixed** (verifier bug): the canonical 180° turn about +Z for the antiparallel direction. | `the_spawn_faces_its_marker_in_every_direction`: failed first (`[-1, 0, 0]`: words `[0, 0, 0, 0]`, facing +X), now every direction's created forward axis points at the marker. |
+| 7 (P2) A positive v3.2 read | **Added.** | `session.rs` `a_v3_2_reader_is_served_its_prefix`: `UC_OK`, one entity, motion and actuation written, the sentinel past the 128-byte prefix intact. |
+| 8 (P3) The script's bundle path | **Fixed**: `check_determinism.ps1` resolves the record's `bundle.pack`. | The run below. |
+| 9 (P3) `|| true` | **Fixed**: the recovery tick's quantum events asserted empty. | `a_refused_arrival_clearable`. |
+| 10 (P3) Spatial work at 1,000 | **Fixed**: 0 and 1,000 ships in transit. | `ships_in_transit_add_no_spatial_work_for_others`: `(50, 50, 450, 100, 0, 50)` both. |
+
+Commands after the fixes: `cargo test -p uc-rules -p ucsim -p uc-conformance -p uc-bot -p uc-pack -p uc-core` 449 passed, 0
+failed, 9 ignored; `game/scripts/build_ucsim.ps1` (the DLL restaged; `uc-rules` and the `ucsim` library are unchanged
+this round, the DLL records its source commit); `UnrealCitizenEditor Win64 Development` succeeded (the pre-existing
+C4701 only); `game/scripts/sim-tests.ps1 -Runs 1 -Filter UnrealCitizen.Sim` 29 passed; `scripts/check_determinism.ps1
+-QuantumRoute game/Content/SCPrepared/phase1_route.json` exit 0, `PASS 38 cases 13297 ticks`, every line equal,
+`QUANTUM ROUTE PASS: 5 assertions on both targets, every line equal (14 lines)`, arrival 1,548. No golden changed.
