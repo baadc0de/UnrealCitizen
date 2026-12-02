@@ -194,3 +194,32 @@ fn the_flight_fixture_mirrors_the_quantum_fixture() {
     assert_eq!(f.spline.drive_speed_mm_s, 500_000_000);
     assert_eq!((f.disconnect_range_mm, f.tank_capacity_uscu), (q.disconnect_range_mm, q.tank_capacity_uscu));
 }
+
+/// WP-F2's writer stores a converted field only when its rounded magnitude is strictly below 9 × 10¹⁸ (`fixed`), so the
+/// section's range is `0 ..< 9 × 10¹⁸`: the bound is refused by encode, by decode (bytes patched after the writer) and by
+/// in-memory admission, and one below it is admitted (code review r1).
+#[test]
+fn converted_fields_stop_strictly_below_the_f2_bound() {
+    use uc_pack::quantum::CONVERTED_MAX;
+    let with = |v: i64| {
+        let mut q = quantum();
+        q.disconnect_range_mm = v;
+        q.tank_capacity_uscu = v;
+        Bundle::single("ship", Body::Quantum(q))
+    };
+    assert!(with(CONVERTED_MAX - 1).encode().is_ok());
+    assert!(with(CONVERTED_MAX - 1).check_sections().is_ok());
+    let e = with(CONVERTED_MAX).encode().unwrap_err();
+    assert!(format!("{e:#}").contains("9 × 10¹⁸"), "{e:#}");
+    assert!(with(CONVERTED_MAX).check_sections().is_err(), "in-memory admission applies the same rule");
+    // Decode: the tank capacity patched from one below the bound to the bound itself.
+    let below = with(CONVERTED_MAX - 1).encode().unwrap();
+    let body = &below[..below.len() - 32];
+    let (at, p) = payload(body, "ship");
+    let needle = (CONVERTED_MAX - 1).to_le_bytes();
+    let off = p.windows(8).rposition(|w| w == needle).expect("the tank capacity's bytes");
+    let mut patched = body.to_vec();
+    patched[at + off..at + off + 8].copy_from_slice(&CONVERTED_MAX.to_le_bytes());
+    let e = Bundle::decode(&resealed(patched)).unwrap_err();
+    assert!(format!("{e:#}").contains("9 × 10¹⁸"), "{e:#}");
+}

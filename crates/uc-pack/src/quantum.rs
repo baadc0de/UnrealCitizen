@@ -39,8 +39,8 @@ pub const EFFECTS: [&str; 11] = [
     "ShaderNodeShutdownVelocity",
     "ShaderNodeMaxStrengthVelocity",
 ];
-/// The largest magnitude WP-F2's writer stores from a converted field (its `fixed` bound): a decoded integer beyond it
-/// cannot have come from the conversion.
+/// WP-F2's writer bound on a converted field (its `fixed` requires the rounded magnitude strictly below it): a decoded
+/// integer at or beyond it cannot have come from the conversion (code review r1).
 pub const CONVERTED_MAX: i64 = 9_000_000_000_000_000_000;
 
 /// One `SQuantumDriveParams` (`params` or `splineJumpParams`).
@@ -94,7 +94,7 @@ fn finite(v: Signed, what: &str) -> Result<()> {
     Ok(())
 }
 fn converted(v: i64, what: &str) -> Result<()> {
-    ensure!((0..=CONVERTED_MAX).contains(&v), "{what} = {v} is outside WP-F2's converted range 0 to 9 × 10¹⁸");
+    ensure!((0..CONVERTED_MAX).contains(&v), "{what} = {v} is outside WP-F2's converted range 0 ..< 9 × 10¹⁸");
     Ok(())
 }
 
