@@ -702,11 +702,19 @@ stored `support_vel` (the support's point velocity at the tick it was recorded).
      the plane along its normal, which the publication and a relocation would carry. So wherever a grounded tangent
      velocity `t = (u_x, u_y, ρ(u)) + v_sup` is formed — here, and when the ground step records a landing's (step 4) —
      and some axis exceeds ±6 · 10⁹ v-units, the **support-relative horizontal velocity** `u_xy` is reduced instead:
-     `u_xy ← ⌊φ · u_xy⌋` toward zero per axis, `φ = min_k (6 · 10⁹ − sgn(c_k) · v_sup,k) ÷ |c_k|` over the exceeding axes,
+     the exact scaled point `a = φ · u_xy`, `φ = min_k (6 · 10⁹ − sgn(c_k) · v_sup,k) ÷ |c_k|` over the exceeding axes,
      `c = (u_x, u_y, ρ(u))` (each component of `c` is linear in `u_xy`, `ρ` included; `|v_sup,k| ≤ 6 · 10⁸`, so `φ > 0`),
-     an exact rational in `i128`; then `ρ` is recomputed (F8-20) and `t` re-formed. F8-20's upward rounding can leave
-     one axis over by at most one v-unit, which the final per-axis saturation removes, so the stored velocity is the
-     plane's tangent within that one v-unit (0.017 µm/s). The Player's landing stores about `(90.91, 0, 100)` m/s, along
+     an exact rational in `i128`, then **a neighbouring horizontal lattice point** (finding r25-6): the four per-axis
+     floor/ceiling roundings of `a`, ranked by distance to `a` (ties x before y, floor before ceiling), each with its
+     `ρ` recomputed (F8-20) and `t` re-formed, and the first whose `t` fits all three limits is taken. Independent
+     truncations toward zero can raise the rise past the limit — on the admitted 68.2° plane `z = 2x + 1.5y`, a landing
+     with `u_xy = (−60,000, 5,700,000,000)` v-units (`ρ = 8,549,880,000`) truncates to `(−42,105, 4,000,056,141)`, whose
+     exact rise 6,000,000,001.5 rounds to 6,000,000,002, two over (round 24 claimed one); the ranked search takes
+     `(−42,106, 4,000,056,141)`, rise 5,999,999,999.5 → 6,000,000,000. **When none of the four fits** (only when two
+     axes bind together), `φ` is recomputed with a 5 v-unit margin on every axis and `a` truncated toward zero: a
+     horizontal rounding moves the rise by less than `(|n̂_x| + |n̂_y|) ÷ n̂_z ≤ √2 tan 70° < 3.9` v-units and F8-20 adds
+     less than one, so that point always fits. The stored velocity is the plane's tangent within F8-20's rounding, with
+     no per-axis saturation. The Player's landing stores about `(90.91, 0, 100)` m/s, along
      the plane, and releases along it.
 2. **Airborne law.** `vel ← vel + g` (exact: µm/s² are v-units per tick). A jump sequence that differs is consumed and
    ignored. No input acts (`airControl` 0), no drag (`airResistance` 0). A grounded walker whose gravity stops pulling
@@ -731,52 +739,44 @@ admits). So:
   plane at 93 mm a tick covers 93 mm horizontally every tick, where a horizontal sweep would hit the plane after about
   2.5 mm and keep only 34.28 mm (review r12). Horizontal gait speed holds on slopes, uphill and down (the data's
   `groundSlopeSpeedScale` is 0: no slope scaling).
-- **The slide never lifts the walker off its plane** (riser blocking, finding r13-1). (On the takeoff tick of a jump the
-  move is airborne and gets the full three-dimensional response, §4.5, finding r15-8.) Under the grounded law **the slide is solved in the
-  support's frame of motion** (finding r14-4): every member's remaining displacement is taken relative to the
-  support's (`ρ_j − ρ_S`, `ρ_S` the support's carriage's remaining part, 0 for any other support), so the support's own
-  carriage — and a box standing on it — is at rest there, and static geometry beside a moving lift moves by `−ρ_S`.
-  **The support-plane condition is a constraint of the grounded solve** (finding r22-1, replacing round 13's projected
-  normal), **stated as one rule per member's own contribution** (round 23: findings r23-1 and r23-2 restated together).
-  With `y = x − ρ_S ê_S` the remainder relative to the support, `y_d` the same for the remainder before the response
-  and `h(y) = y · n̂_S` its height change across the support plane, the response keeps
-  **`h(y_d) ≤ h(y) ≤ h(y_d) + λ`**, `λ = max(0, max_j λ_j)` over the problem's contacts `j` on members **moving relative
-  to the support**, where **`λ_j = max(0, (ρ_j ê_j − ρ_S ê_S) · n̂_S)` only when that contact's own normal can push the
-  walker up** (`n̂_j · n̂_S > 0`), else `λ_j = 0` (their relative remaining step; their whole step for the velocity):
-  **nothing lowers the walker through its support plane; a member at rest relative to the support never lifts it; a
-  moving member lifts it only through its own contact, at most by its own displacement normal to the plane** — a
-  vertical wall rising beside the walker, a sideways or a descending member, by nothing. **And no member's motion
-  relaxes another member's constraint** (finding r24-1): every contact on a member **at rest relative to the support**
-  is checked, besides on `y`, on **`y_∥ = y − (h(y) − h(y_d)) n̂_S`**, the response with any lift above `h(y_d)` removed —
-  the contact predicate `adm_j(y_∥)` beside `adm_j(y)`, in the solve and in `F` — so a lift a moving member supplies can
-  never carry the walker past a static riser that refuses the step: the riser's in-plane constraint `n_t · y_∥ ≥ −a`
-  holds whatever the walker's height, while an overhang (`n̂_j · n̂_S < 0`) still limits the lift through `adm_j(y)`. With
-  `λ = 0` — every contact at rest relative to the support, or no moving one able to lift — the two faces are one
-  **equality face** of §4.5's bounded problem, and `y_∥ = y`. Round 23 took `λ` from any moving member's rise for the
-  whole solve: review r24's carriage wall, vertical, pushing the walker 1 mm along `+Y` while rising 20 mm, gave
-  `λ = 20 mm`, and the joint projection, about `(99.69, 1, 5.55)` mm, satisfied the 591 mm riser's own constraint
-  `−20 Δx + 359 Δz ≥ 0`, so the feet finished almost 80 mm past the riser; now the vertical wall lifts nothing
-  (`λ = 0`), and a member that does lift (an up-facing carriage chamfer rising 20 mm) lifts the walker at most 20 mm
-  while the riser's in-plane check keeps its feet on the approach side. Round 22 relaxed the equality to the lower bound for the whole solve as
-  soon as **any** contact moved: review r23's standing Player 20 mm short of a 591 mm box (its lower sphere 359.557 mm
-  from the top edge, a touching start at zero allowance, the edge's normal `∝ (−20, 0, 359)`) with a carriage wall
-  pushing it 1 mm along `+Y` answered a 100 mm forward demand with about 99.69 mm forward, 1 mm sideways and 5.55 mm
-  **up**, clearing the refused riser although the carriage supplied no rise; now `λ = 0`, the riser blocks the forward
-  motion in the plane and the 1 mm push survives. **In a pinch the support's own bound is released with the moving
-  members** (§4.5's step 5, finding r23-1): when the support is a carriage, both faces are its constraint, so a rider
-  lifted under a fixed ceiling keeps the ceiling and lets the deck rise past its feet. Every contact keeps its **full** normal, so in the plane a contact limits exactly the
-  in-plane motion that approaches it (`n_t · y ≥ −a`, `n_t = n̂ − (n̂ · n̂_S) n̂_S`), with no threshold and no
-  normalisation: an obstacle stops the walker's motion into it and the walker slides along it, never up it, and a
-  surface nearly parallel to the support can no longer push the feet through it. Round 13 projected the normal into the
-  plane but kept the full normal when `|n_t| < 10⁻³`: review r22's Player under a static ceiling descending 1 mm per
-  2,000 mm of forward travel (`|n_t| = 5 · 10⁻⁴`), in the lower touching band at zero allowance, answered a 100 mm
-  demand with about 99.999975 mm forward and 0.050 mm **down**, which the next sweep accepted; the ground step's
-  upward adjustment then met the ceiling and held the feet below the floor, and sustained input repeated it. Now the
-  ceiling's in-plane constraint `n_t · y ≥ 0` stops the forward motion, the feet stay on the floor and sideways travel
-  is kept. A carriage pressing a grounded walker **down** toward its support is a pinch against that support (the leg
-  gap is not collision geometry, so the plane stands in for it), as one pressing it into a floor always was; a carriage
-  may still push it sideways, or lift it by its own rise. The in-plane normal `n_t` remains the step-up's trigger (`|n_t| ≥ 10⁻³`,
-  below). A riser taller than the leg gap is exactly one the body meets (its lowest sphere is centred `g + r` above the
+- **The slide never lifts the walker off its plane** (riser blocking, finding r13-1; restated in round 25 by **the two
+  phases** of §4.5). (On the takeoff tick of a jump the move is airborne and gets the full three-dimensional response,
+  §4.5, finding r15-8.) Under the grounded law the tick is solved **in the support's frame of motion** (finding r14-4):
+  the walker starts from its carried feet `f₀'` (the support's transport, step 0), the support's own carriage — and a
+  box standing on it — is at rest, and every other member moves by its **relative step** `δ_j = w_j ê_j − w_S ê_S`
+  (static geometry beside a moving lift by `−w_S ê_S`; `w_S` the support's carriage step, 0 for any other support).
+  **The walker's own move and the pushes of moving members are separate** (round 25: findings r25-1 and r25-2, and
+  rounds 22–24's support-plane rules, restated together):
+  - **Phase A, the walker's own move**, collides and slides against **every member frozen at its pose at the tick's
+    start relative to the support** (nothing moves in Phase A), with **the support-plane equality**: with
+    `h(y) = y · n̂_S` the height change across the support plane, every response keeps `h(y) = h(y_d)`, `y_d` the
+    remainder before it — an **equality face** of §4.5's bounded problem, with no allowance for lift from anything.
+    Every contact keeps its **full** normal, so in the plane a contact limits exactly the in-plane motion that
+    approaches it (`n_t · y ≥ −a`, `n_t = n̂ − (n̂ · n̂_S) n̂_S`), with no threshold and no normalisation: an obstacle
+    stops the walker's motion into it and the walker slides along it, never up it, and a surface nearly parallel to
+    the support cannot push the feet through it (review r22's Player under a static ceiling descending 1 mm per
+    2,000 mm of forward travel, `|n_t| = 5 · 10⁻⁴`, which round 13's projected normal answered with 0.050 mm **down** a
+    tick, now stops with its feet on the floor and its sideways travel kept). Risers block exactly as on a parked
+    floor, and **the step-up is the only way up**. This is rounds 13 and 17's law with no moving member in it.
+  - **Phase B, pushes.** Then each member **moving relative to the support** pushes the walker, in canonical member
+    order (§4.5): the least displacement, along that member's own contact normals, that resolves its own relative step
+    against the capsule, never lowering the walker through the support plane and lifting it at most by that member's
+    own rise through its own up-facing contacts; each push is then **clamped against everything else**, a refused
+    riser's in-plane normal included, so a push never carries the walker into other geometry or past a refused riser;
+    a push that no clamp keeps is **the pinch** (§4.5). **Lift comes only from a member's own push along its own
+    normal** — never from Phase A's slide, never lent from one member to another, never inherited from an earlier
+    response, because Phase A has no lift to lend and each push is clamped alone. Rounds 22–24 solved the walker's move
+    and every moving member in one joint problem and patched one way through a refused riser per round — a moving
+    contact relaxing the plane for the whole solve (review r23), one member's rise allowing another's (review r24),
+    a lift from an earlier slide iteration inherited by the next (review r25's two-hit riser) and two moving carriages
+    sharing an allowance (review r25's chamfer beside a translating riser); none of those has a joint solve to pass
+    through now.
+  A pushed walker pressed **down** toward its support is a pinch against that support (the leg gap is not collision
+  geometry, so the plane stands in for it), as one pressed into a floor always was; a member may push it sideways, or
+  lift it by its own rise. **When the support itself must give way** — a rider lifted into a fixed ceiling, whose push
+  relative to the rising deck would lower the rider through the deck — the **support is released** (§4.5): the walker
+  stays clear of the static geometry and the deck rises past its feet. The in-plane normal `n_t` remains the step-up's
+  trigger (`|n_t| ≥ 10⁻³`, below). A riser taller than the leg gap is exactly one the body meets (its lowest sphere is centred `g + r` above the
   feet with radius `r`, so an edge at `g + 1 mm` touches it and one at `g − 1 mm` does not), so **a refused tread
   blocks the forward motion that would cross its riser**: review r13's Player 50 mm short of the 591 mm tread no longer
   rides up the edge on its rounded body to end 42.54 mm over it; it stops with the body touching the edge, its feet
@@ -810,9 +810,9 @@ admits). So:
   the 0.111 mm excess — now steps onto it; a riser 0.26 mm above its leg gap stops it at the band. On a slope the body rides lower over the surface (`(g + r) cos θ − r` along its normal),
   so it meets, and blocks at, some risers lower than `g`: there the climbable step is what the body clears (Declared; the
   step test still bounds it by `g`). A member **moving relative to the support** (another carriage,
-  or static geometry under a moving support) keeps §4.5's relative slide with the full normal, which may push the
-  walker sideways, or up by at most that member's own rise relative to the support, never down through the plane (the
-  next ground step re-establishes the support or releases it). So review r14's 591 mm box on
+  or static geometry under a moving support) acts only through its Phase B push, along its own normal, which may move
+  the walker sideways, or up by at most that member's own rise, never down through the plane (the next ground step
+  re-establishes the support or releases it). So review r14's 591 mm box on
   the rider's own rising carriage blocks exactly as on a floor at rest — round 13 exempted every moving carriage, gave
   the box's edge its full normal, and carried the feet 42.54 mm past the riser and 6.19 mm up.
 - **The step-up: one rule** (findings r16-1, r17-2, r17-3, r17-4; restated in round 17 as the conventional step-up).
@@ -828,28 +828,28 @@ admits). So:
     590 mm box standing on it, the edge met at `t ≈ 0.826` compared at that time with the floor at the tick's end would
     read 600.4 mm and refuse a legal step; carried with its carriage it reads 590 mm, as on a parked one. A hit higher on the body
     (a wall, a table edge above the leg gap) is never a step and goes straight to the slide.
-  - **Where in time** (finding r17-4). The step-up is evaluated **against geometry fixed at the tick's end** — every
-    carriage at its end offset, its remaining motion consumed once, as the ground step and the commit check see it
-    (Declared: during a step-up, carriages are taken at their end offsets, not swept through the remaining interval).
+  - **Where in time** (findings r17-4, r25-1). The step-up is part of Phase A: its legs sweep against **Phase A's
+    geometry**, every member frozen at its pose at the tick's start relative to the support, and its end pose must
+    also be clear of **every member at its end pose** (the time rule, kept as a check: a carriage or static geometry
+    that ends on the raised path rejects the step-up; Declared). Members moving relative to the support then push the
+    stepped-up walker in Phase B like any other.
     **Each leg is an ordinary sweep with §4.5's start classes** (finding r18-4): a triangle it starts touching takes the
     touching rule — a tangent or outward leg proceeds, an inward one beyond its allowance ends the leg there — so a side
     wall tangent to the walker (which the ordinary slide admits) never cancels a stair beside it; a leg that starts
     **penetrating** a triangle not already in the walker's overlap set rejects the step-up (a carriage that ends on the
     raised path).
-  - **Carry with the support, once** (finding r20-2). The backed-off pose `f_b` is where the walker was at the hit, but
-    the trial's geometry is the tick's end, so the trial first carries `f_b` through **the support's remaining
-    displacement** — `ρ_S ê_S`, the remaining part of the support's carriage (zero for any other support) — exactly
-    once, as a sweep against the members that move relative to the support (static geometry under a moving lift, other
-    carriages; the support's own carriage and what stands on it are at rest relative to the walker); a hit there rejects
-    the step-up. So the walker and its own stair are compared at the same carriage pose: on a carriage **rising** 60 mm
-    during review r19's 120 mm approach from 100 mm short (the hit at `t ≈ 0.826`, the backoff to `t′ = 0`), round 19
-    left the walker at the old `f_b` while the box stood 60 mm higher, its edge 316.23 mm from the 360 mm lower sphere —
-    a new penetration that rejected a legal step.
-  - **Rise.** From the carried backed-off pose (the end of a clear sweep) the capsule sweeps straight up **as far as is
+  - **With the support, once** (findings r20-2, r25-1). Phase A runs in the support's frame of motion, so the walker
+    and its own stair are always compared at the same carriage pose — no separate carry; a member moving relative to the
+    support that ends on the raised path rejects the step-up by the end check above (round 20's carry sweep, whose hit
+    rejected it, is that check now). So on a carriage **rising** 60 mm during review r19's 120 mm approach from 100 mm
+    short, the walker and the box are compared on the carriage, where round 19 had left the walker at the old `f_b`
+    while the box stood 60 mm higher, its edge 316.23 mm from the 360 mm lower sphere — a new penetration that rejected a
+    legal step.
+  - **Rise.** From the backed-off pose (the end of a clear sweep) the capsule sweeps straight up **as far as is
     clear, up to `g_s`** (a hit stops it, backed off by the skin): a slab overhead lowers the rise instead of cancelling
     the step (finding r17-3).
   - **Advance.** At the risen height, the capsule sweeps the rest of the move's **support-relative** horizontal
-    displacement (the remainder less `ρ_S ê_S`, which the carry has applied), one straight sweep; a hit ends the advance
+    displacement, one straight sweep; a hit ends the advance
     there, backed off. A parked, a rising and a descending carriage therefore end the step-up at the same
     carriage-local pose.
   - **Settle**, at most twice. The ground probe under the grounded law (the support's step test, `c_z − z_S(c) ≤ g_s`
@@ -904,10 +904,9 @@ admits). So:
     thick, with a landing 1 mm above the floor just beyond it, is not crossed — the settled support (the landing) lies
     590 mm below the rail's hit edge, and the rail's own top is refused — while an otherwise identical 590 mm rail is
     stepped onto.
-  - **Then.** On success the step-up's end pose is the slide's end (collide and slide stops there), every carriage's
-    `a ← w`, and the settled candidate is the support. On rejection nothing of it remains: the backed-off pose `f_b`,
-    every carriage's advanced part `a` and the push budget are as they were at the hit, and the ordinary in-plane slide
-    runs from `f_b`.
+  - **Then.** On success the step-up's end pose is Phase A's end (its slide stops there), Phase B's pushes follow, and
+    the settled candidate is the support. On rejection nothing of it remains: the backed-off pose `f_b` and the push
+    budget are as they were at the hit, and Phase A's ordinary in-plane slide runs from `f_b`.
   So review r16's walker steps onto the 590 mm box, a 591 mm box beside it keeps blocking, review r17's slab at 1,800 mm
   **ending at `x = −345` mm** (the box face at `x = 0`) no longer strands it — the rise stops at the slab, the advance
   passes the edge, and the settle rises onto the tread, where the standing capsule clears the slab by 365 mm (finding
@@ -1242,66 +1241,128 @@ points `p − o` exact in `i64` then `f64` (`|p − o| < 2²⁷` mm for every qu
 `d ÷ 3,600,000` (one IEEE division each). Only `t`, the normal and — for the step-up — **the contact point, in the member's local coordinates** (quantised to
 s-units there; finding r19-4) leave a query.
 
-**Collide and slide** (at most 4 iterations, Declared). **Every member is met with the walker's motion relative to it,
-in detection and in response** (finding r10-1), and **this section is the carriage's one contract** (finding r11-5:
-§6.3 and the register tables defer to it). **All of it is integer lattice arithmetic** (s-units along each frame axis,
-which are v-units per tick); binary64 enters only through the hit time and the normal, each quantised once.
-- **State per iteration `i`**: the walker's remaining displacement `d_i` (`d_0 = vel`), and for each carriage `c` of the
-  contact set its **advanced part** `a_i^c` and **remaining part** `ρ_i^c = w^c − a_i^c` of its stored step `w^c` (the
-  row's `disp` for this tick, a signed integer along its pack axis, §6.3), `a_0^c = 0`. **`a_i^c + ρ_i^c = w^c`
-  exactly, at every iteration.** A static member and a quasi-static ship (Declared: its whole tick's motion, rotation
-  included, is applied before the slide, so its start classification, sweep and response all use its end-of-tick pose,
-  and a ship that moved onto the walker is a start penetration or touch) has `w = 0`.
-- **Relative displacement**: `d_rel = d_i − ρ_i^c ê_c` for a carriage (`ê_c` its axis), `d_i` for every other member:
-  exact integers.
-0. **The start classification always runs first** (finding r12-6): at iteration 0, before any stop condition, the
-   walker's start contacts are classified against the contact set as this stage 5 reads it, and a walker with any
-   penetrated triangle is counted in `walk_overlaps` for this tick. So a stationary walker in zero gravity, with no
-   carriage, beside a door whose opening clip ended between ticks (no sweep, no probe, and a stage-6 check that sees the
-   same endpoint stage 5 used) is still counted, on the tick the open leaf first lies through it.
-1. **Stop** when `d_i = 0` **and** every `ρ_i^c = 0`. A stationary walker beside a moving carriage is swept (review
-   r10's ceiling descending onto a walker at rest). Otherwise sweep against the contact set less the overlap set: each
-   carriage's tree is queried in the carriage's frame from its offset **before stage 4's settling plus `a_i^c`** (an
-   integer) with its `d_rel` (findings r8-2, r9-5; a rider jumping from a rising deck moves away from it by the jump
-   alone); every other member with `d_i`. The start classes (touching, penetrated) are taken for each member at those
-   offsets, with the touching rule's inward test on that member's `d_rel`. The hit times share one parameter `t` (the
-   fraction of the remaining displacement), so the earliest across members is well defined.
-2. No hit: move by `d_i`; every carriage's `a ← w`; stop.
-3. A hit at `t` with normal `n̂` on a member with relative displacement `d_rel`: back off **along the normal's
-   projection of the relative motion**: `t' = max(0, t − 1 mm ÷ (|d_rel| · max(|d̂_rel · n̂|, 10⁻³)))`. **The integer
-   split** (F8-9): the walker moves `m = ⌊t' · d_i⌋` per axis toward zero, and **every** carriage advances
-   `Δ^c = ⌊t' · ρ_i^c⌋` toward zero, `a_{i+1}^c = a_i^c + Δ^c`, `ρ_{i+1}^c = ρ_i^c − Δ^c` — so the advanced and
-   remaining parts still sum to `w^c`, and the last iteration (or no hit) advances each carriage by its whole remaining
-   part, so its end offset is exactly the row's. **The split's rounding allowance** (finding r22-3): the components
-   sum exactly (`m + (d_i − m) = d_i`), but per-axis flooring makes `m` and the remainder non-collinear; with
-   `m = t′ d_i − f`, `f` the per-axis fractions (each in `[0, 1)` toward zero), the triangle inequality gives
-   `|m| + |d_i − m| ≤ |d_i| + 2|f| < |d_i| + 2√3` s-units. Splits are not charged to the push budget (the debit is a
-   response's); the path bound counts them instead (below).
-4. **Slide, each constraint in its member's frame of motion** (finding r13-4): the walker's remainder `x = d_i − m`
-   is projected by the joint rule below (F8-10), every constraint carrying its member's remaining part `ρ_{i+1}` — for
-   the hit carriage alone this is round 10's slide of the **relative remainder** `x − ρ_{i+1} ê`, re-expressed in the
-   walker's frame, `d_{i+1} = x'` — and the velocity by the same rule with each member's whole step `w` in place of
-   `ρ` (for static members `w = ρ = 0` and this is round 9's slide). So a carriage moving into the walker **pushes** it with the carriage's
-   normal motion: a free walker under a descending ceiling is carried down at the ceiling's speed, a skin clear of it;
-   iterate.
-- **Under the grounded law the slide stays in the support plane** (§4.3's grounded tick, findings r13-1, r14-4): the
-  constraints below are taken relative to the support's motion (`ρ_j − ρ_S`), every contact with its full normal, and
-  **the support-plane condition** (§4.3; findings r22-1, r23-1, r23-2) is part of the bounded problem as **the support
-  faces**: the lower face `h(y) ≥ h(y_d)` and the upper face `h(y) ≤ h(y_d) + λ`, one equality face when `λ = 0` (for
-  the velocity, `v` and the velocity before the response in place of `x` and `d`, with the whole steps). So the
-  remainder never gains height from a slide on a member at rest, gains at most a moving member's own rise from it, and
-  is never lowered through the support plane by anything — until a pinch releases a carriage support's faces with its
-  other constraints (step 5), when the deck may move past the feet. The first such hit in a tick that is a possible step first tries §4.3's **step-up** (rise as far as clear up to `g_s`, advance, settle, accepted only onto the blocking obstacle's own tread, against end-of-tick geometry; findings r16-1, r17-2–r17-4). **Not on the takeoff tick** (finding r15-8): once `jumped` is set the walker has left
-  its support, so that tick's move — the takeoff velocity with the support's transport, as §4.3 stores it — gets the
-  airborne three-dimensional response (full normals, no support frame); a standing jump into a 45° overhang slides
-  along it instead of spending its iterations on a flattened, horizontal normal that leaves the upward remainder
-  unchanged.
-- **The response is one bounded problem** (round 15: findings r11-4, r12-5, r13-4, r13-5, r14-3, r15-1, r15-4 and
-  r15-5 restated together). A block at `t = 0` may come with several touching triangles; a swept hit adds its own. The
-  response to them is the solution of **one bounded problem**, solved once for the remainder `x` and once for the
-  velocity `v`, each in the walker's frame:
-  - **Contact constraints.** For triangle `j` of a member whose remaining step is `ρ_j ê_j` (zero for static geometry
-    and quasi-static ships; for the velocity, its whole step `w_j ê_j`), its relative motion must not go inward beyond
+**Collide and slide, in two phases** (restated in round 25: findings r25-1 and r25-2; Declared). **Every member is met
+with the walker's motion relative to it** (finding r10-1), and **this section is the carriage's one contract** (finding
+r11-5: §6.3 and the register tables defer to it). The **frame of motion** is the support's under the grounded law (§4.3:
+the walker starts from its carried feet, the support's own carriage at rest) and the walker's frame under the airborne
+law. Each member `j` has its **relative step** `δ_j` for the tick in that frame — `w_j ê_j − w_S ê_S` under the grounded
+law, `w_j ê_j` under the airborne (`w_j` the carriage row's `disp` for this tick, a signed integer along its pack axis,
+§6.3; 0 for static geometry and quasi-static ships, whose whole tick's motion, rotation included, is applied before
+stage 5 — Declared; `w_S` the support carriage's, 0 for any other support). A member with `δ_j = 0` is **at rest**; the
+others are **moving**. **All of it is integer lattice arithmetic** (s-units along each frame axis, which are v-units per
+tick); binary64 enters only through hit times and normals, each quantised once.
+0. **The start classification always runs first** (finding r12-6): before any stop condition, the walker's start
+   contacts are classified against the contact set as this stage 5 reads it, every member at its pose at the tick's
+   start in the frame of motion, and a walker with any penetrated triangle is counted in `walk_overlaps` for this tick.
+   So a stationary walker in zero gravity, with no carriage, beside a door whose opening clip ended between ticks (no
+   sweep, no probe, and a stage-6 check that sees the same endpoint stage 5 used) is still counted, on the tick the
+   open leaf first lies through it.
+
+**Phase A — the walker's own move** (at most 4 iterations). The remaining displacement `d_i` (`d_0` the walker's own
+move: under the grounded law its support-relative tangent move `vel − v_sup`, under the airborne law `vel`) is swept
+against **every member frozen at its pose at the tick's start in the frame of motion** — static geometry, quasi-static
+ships, the support's carriage, and every moving member where it was before its motion (a carriage at its offset before
+stage 4's settling) — less the overlap set. Nothing moves in Phase A, so every constraint is a frozen one.
+1. **Stop** when `d_i = 0`.
+2. No hit: move by `d_i`; Phase A ends.
+3. A hit at `t` with normal `n̂`: back off **along the normal's projection of the motion**:
+   `t' = max(0, t − 1 mm ÷ (|d_i| · max(|d̂_i · n̂|, 10⁻³)))`. **The integer split** (F8-9): the walker moves
+   `m = ⌊t' · d_i⌋` per axis toward zero. **The split's rounding allowance** (finding r22-3): the components sum exactly,
+   but per-axis flooring makes `m` and the remainder non-collinear; with `m = t′ d_i − f`, `f` the per-axis fractions
+   (each in `[0, 1)` toward zero), `|m| + |d_i − m| ≤ |d_i| + 2|f| < |d_i| + 2√3` s-units. Splits are not charged to the
+   push budget; the path bound counts them (below).
+4. **Slide**: the remainder `x = d_i − m` is answered by the bounded problem below (F8-10), every constraint frozen, and
+   under the grounded law with the **support-plane equality face** `h(y) = h(y_d)` (§4.3) — no lift from anything; the
+   velocity likewise. The first hit in a tick that is a possible step first tries §4.3's **step-up** (rise as far as
+   clear up to `g_s`, advance, settle, accepted only onto the blocking obstacle's own tread; findings r16-1,
+   r17-2–r17-4). **Not on the takeoff tick** (finding r15-8): once `jumped` is set the walker has left its support, so
+   that tick's move gets the airborne three-dimensional response (full normals, no support plane, the walker's frame); a
+   standing jump into a 45° overhang slides along it. Iterate.
+   After four iterations the remainder is dropped. Every constraint of Phase A contains `0` (frozen, non-negative
+   right-hand sides), so Phase A always has a bounded response and never pinches, and its projections never lengthen
+   the remainder (only a lattice rounding can, by its debit).
+
+**Phase B — pushes.** Then every **moving** member pushes, one at a time, in **canonical member order** (members 1, 2,
+then ships by persistent id, §4.4; within a member, its static geometry before its carriages, carriages by lift
+index). For member `c`, its relative step `δ_c` is swept, as §4.5's relative sweep (the capsule at its current pose,
+`c` from its pose at the tick's start in the frame of motion to its end pose; start classes as above, `c`'s triangles
+already penetrated joining the overlap set), against the capsule:
+1. **No hit, no blocking touch**: `c` advances to its end pose; no push.
+2. **The push.** At a hit at `t` (backed off to `t′` by the skin, as in Phase A) or a touching start that `c`'s motion
+   drives inward beyond its allowance, `c`'s remaining step `δ_rem = (1 − t′) δ_c` must be resolved against all of `c`'s
+   touching and hit contacts: **the push `π_c`** is the least displacement doing so — the bounded problem below with
+   **demand 0**, the constraints `adm_j(x − δ_rem)` of `c`'s contacts only, and under the grounded law the support's
+   **lower face** `h(x) ≥ 0` (never lowered through the plane) and **upper face** `h(x) ≤ h_c`, `h_c = max(0, δ_rem ·
+   n̂_S)` when some contact of `c` faces up (`n̂_j · n̂_S > 0`), else 0 — so `c` lifts the walker only through its own
+   up-facing contacts and only by its own rise; with `h_c = 0` the two faces are one equality face. A minimum-norm push
+   lies along `c`'s own contact normals; its debit (its length) comes from the push budget.
+3. **The clamp.** `π_c` is then moved by collide and slide (Phase A's iterations) against **every other member** at its
+   current pose (members already processed at their end poses, the rest frozen) less the overlap set, each response's
+   problem holding, besides the contacts it meets, **`c`'s own constraints** (so the push stays resolved), the support
+   faces of step 2 and, for every contact on a member **at rest** whose normal faces up (`n̂_j · n̂_S > 0`), its
+   **in-plane half-space** `−n_t · x ≤ a_j` (`n_t = n̂_j − (n̂_j · n̂_S) n̂_S`, a linear constraint on `x` itself; finding
+   r25-3) — so a push may lift the walker by its own rise but never turns that rise into travel past a refused riser,
+   nor drives it into other geometry. The clamped response is the push.
+4. **The pinch**: when step 2 or step 3 has no bounded response, **no clamp keeps the push**:
+   - `c` a **carriage** (it moves in the walker's frame): `c` gives way. Its constraints are dropped for the rest of
+     the tick and its triangles join the overlap set for the clamp, the ground step's adjustment and the commit check
+     (nothing later re-imposes them), the walker stays at its pose before `c`'s push, and the commit check records the
+     declared **pinch** (above) when a triangle of `c` is newly penetrated: static clearance kept, counted in
+     `walk_overlaps`; the next tick's start classification takes over.
+   - `c` **non-carriage geometry** (it moves only relative to a carriage support: static geometry, a quasi-static
+     ship): the walker never enters it, so **the support gives way — released** (finding r23-1): the support faces and
+     the support's carriage are no longer the walker's for the rest of the tick — the push is solved again without the
+     support faces and clamped against the non-carriage members only, and the support's carriage then pushes like any
+     other carriage (steps 1–4, with its own step in the walker's frame), so the deck either moves past the walker's
+     feet (it lies the leg gap below the capsule) or, reaching the body, pinches as a carriage. The tick's ground step
+     (§4.6) then runs as usual: the probe meets the deck above the feet, the upward adjustment is obstructed by what
+     held the walker, and the walker is **blocked at `f₁`** — `grounded = 1`, the deck triangle its recorded support,
+     `support_vel` the carriage's transport of the committed feet (its step `w`), `vel` the tangent velocity on that
+     support (§4.3 step 4) — counted once in `walk_blocked` for the tick. So review r23's rider lifted under a fixed
+     ceiling 40 mm above its head keeps the ceiling's clearance and lets the deck rise past its feet, every tick, until
+     the ceiling or the deck moves away.
+   `c` then advances to its end pose. **The velocity** follows the same two phases: Phase A's responses on the
+   velocity with every constraint frozen, each push on the velocity with `c`'s whole relative step (its normal
+   velocity), clamped likewise.
+
+**A sustained pinch** (findings r24-3, r25-5), with `γ` the deck's height above the feet at a tick's start, passes
+through three phases, each following from the rules above: (a) **released support** while the deck stays farther from
+the body than the touching band: `walk_blocked` alone, the deck the support; (b) **carriage overlap** once the deck
+reaches the body during a tick: the released deck's push cannot be clamped against the ceiling, so the deck gives way; a
+tick whose deck **ends inside the touching band** (`g − 2δ_h ≤ γ_end ≤ g + 0.5` mm) drops it uncounted (nothing
+penetrated), and the **first tick a deck triangle ends newly penetrated** (`γ_end > g + 0.5` mm) is counted in
+`walk_overlaps` by the commit check — at the C2's 58⅓ mm a tick under a 40 mm headroom the deck goes from clear straight
+to penetrated across the half-millimetre band, with no touching tick — and every later tick's start classification
+counts it again (the deck penetrated, left out); `walk_blocked` is counted on those ticks too while the adjustment stays
+obstructed; (c) **support loss** once the probe no longer reaches the deck — its start sphere, `g + 1 mm` above the
+transported reference `f_s`, meets planes up to `g + 1 mm + 2 r_g` above it, so at `γ > g + 1 mm + 2 r_g` (841 mm for
+the Player) there is no candidate: `grounded ← 0`, the support cleared, the airborne law from the next tick, and the
+walker, the deck left out as penetrated, falls through it (Declared: a carriage passes through a walker it pinches,
+§12). Each transition tick follows from `γ` and is derived independently by the test (§10).
+
+**What the two phases keep, and what they change** (Declared). Static clearance is never traded for a push: a walker
+that a carriage pushes into a floor or a wall cannot follow the carriage, and the pinch decides the tick — the walker
+stays clear of the static geometry and the carriage's triangles join the overlap set. Phase B processes moving members
+one at a time, so when two carriages close on a walker from opposite sides the earlier in canonical order pushes and
+the later, unable to be clamped against the first, gives way (deterministic, and the same in every contact order). A
+walker following a member that **moves away** is not carried after it: Phase A checks its move against the member where
+the member was at the tick's start, so it reaches that pose this tick and the room the member opened from the next
+(at most one carriage step, 166.7 mm, behind; round 16's member-relative following of a receding wall is replaced). A
+carriage's end offset is always exactly its row's: Phase A never advances a carriage, and Phase B advances each by
+its whole step. A carriage that lifts the walker lifts it for real: the walker's next moves start from where the push
+and the ground step left it, and a riser is measured from the support it then stands on (§4.6); what the two phases
+exclude is lift that a slide invents, that one member lends another, or that an earlier response leaves for a later
+one to spend. **Everything after collide and slide** — the ground probe, the vertical adjustment, the commit check —
+runs **against geometry fixed at the tick's end**, every member at its end pose (review r9's carriage-mounted ceiling
+60 mm above a rider lifted 100 mm stops the 100 mm adjustment at the ceiling).
+
+**The response, one bounded problem** (round 15: findings r11-4, r12-5, r13-4, r13-5, r14-3, r15-1, r15-4 and r15-5
+restated together; its callers since round 25 Phase A's responses, Phase B's pushes and clamps). A block at `t = 0` may
+come with several touching triangles; a swept hit adds its own. The response to them is the solution of **one bounded
+problem**, solved once for the displacement and once for the velocity, each in the frame of motion:
+  - **Contact constraints.** For triangle `j` of a member whose remaining relative step in the problem is `ρ_j ê_j` —
+    zero for every frozen constraint (all of Phase A's, and a clamp's except the pushing member's), the pushing member's
+    `δ_rem` in its push and clamp; for the velocity, its whole relative step — its relative motion must not go inward beyond
     its allowance: `adm_j(x − ρ_j ê_j)`, that is `−(x − ρ_j ê_j) · n̂_j ≤ a_j` (`a_j` the touching allowance, 0 for the hit triangle itself), with
     `n̂_j` **the binary64 unit normal the motor computed for that contact** (the touching rule's closest-point
     direction, the feature's normal for a swept hit; never a ppm copy — round 10's ppm projection left review r11's
@@ -1317,12 +1378,12 @@ which are v-units per tick); binary64 enters only through the hit time and the n
     (round 20's `max(0, L↑(x′) − L↓(d))` charged review r21's static slide `(−1, 1, Z)` → `(0, 1, Z)`, `Z` =
     360,000,000 s-units, one s-unit although it shortens the move, so after the slack was spent `F` refused 100 mm of
     tangential travel); `F`'s budget check is `debit ≤ P_rem + σ`, and the debit is taken from `P_rem` first,
-    then from `σ`, so both stay `≥ 0` and over the whole tick the walker's moves total at most **`|d₀| + P + 1 + 4 ·
-    2√3` s-units** — the responses' lengthening at most `P + 1`, and each of the slide's at most four integer splits
-    adding less than `2√3` (finding r22-3: the one-s-unit-short tangency spends `P + σ` to reach
+    then from `σ`, so both stay `≥ 0` and over the whole tick the walker's moves total at most **`|d₀| + P + 1 + 2√3 · N_s` s-units** — the responses'
+    lengthening and the pushes' lengths at most `P + 1` together, and each of the tick's `N_s` integer splits (Phase A's
+    at most four, and at most four in each clamp, §9.2) adding less than `2√3` (finding r22-3: the one-s-unit-short tangency spends `P + σ` to reach
     `(432,000,000, 576,000,000, 0)`, length exactly 720,000,000, and a later split advancing `(0, 1, 0)` leaves a
-    prefix and remainder about 0.2 s-units longer together, before any response is charged), so under
-    `|d₀| + P + 15` s-units, which §9.2's bounds absorb — however many responses (round 19 granted the slack at every rounding: its
+    prefix and remainder about 0.2 s-units longer together, before any response is charged), under
+    `|d₀| + P + 1 + 3.47 N_s` s-units, which §9.2's bounds absorb (a few hundred s-units at most, below a micrometre) — however many responses (round 19 granted the slack at every rounding: its
     `z = 16,971` exceeded the ball by `14,843` s-units² and left `P_rem` slightly negative, unaccounted). For the
     velocity, likewise `W_rem` from `W` and its own one-v-unit slack, with the same squared-norm rule. Static and
     quasi-static constraints' proposals never lengthen (their intersection contains 0, and projection onto a convex set
@@ -1348,23 +1409,26 @@ which are v-units per tick); binary64 enters only through the hit time and the n
     `4 · 10⁻¹⁰`, and `(−72000, 3,600,000,000, 0)` s-units is tangent to the first and 1.44 s-units inward on the
     second, so neither represents the other) — passes **in its member's own frame, as the next sweep computes it**
     (finding r19-2): `x'` carried into member `j`'s frame by **F4's integer carry** (F8-7, the very carry the next sweep
-    makes), less the carriage's remaining part there (the whole step `w_j` for the velocity), passes **the contact
-    predicate** with **the member-local normal** — and, under the grounded law, for a member at rest relative to the
-    support also on the response with its lift removed, `y′_∥` (§4.3, finding r24-1) —: `adm_j(carry_j(x′) − ρ_j ê_j)`, that is
+    makes), less the member's remaining relative step there (zero for a frozen constraint, the pushing member's `δ_rem` in its push and clamp; its whole relative step for the velocity), passes **the contact
+    predicate** with **the member-local normal**: `adm_j(carry_j(x′) − ρ_j ê_j)`, that is
     **`−dot(carry_j(x′) − ρ_j ê_j, n_j) ≤ a_j`** (finding r21-1: round 20 wrote the dot product without its sign, which
     admitted inward and refused outward motion at a zero-allowance wall — the opposite of the next sweep) — zero normal
     progress allowed, equality included (finding r16-3: member-relative,
     so a walker following a receding wall passes); for an **opposing pair** (`|n̂_A + n̂_B| < 10⁻⁶`, antiparallel walls)
     within `ε = 3` s-units along their common normal, its residual away from the nearer of the two (the smaller computed
     `δ`; ties to the lower canonical key), so neither wall is crept toward; (ii) the integer budget check above; (iii)
-    for the velocity, the six per-axis limit faces exactly; (iv) under the grounded law **the support-plane condition**
-    (findings r22-1, r23-1, r23-2), with `y′ = x′ − ρ_S ê_S` and `y_d = d − ρ_S ê_S`: `y′ · n̂_S ≥ min(0, y_d · n̂_S)` and
-    `y′ · n̂_S ≤ max(0, y_d · n̂_S) + λ + 2` s-units (`λ` §4.3's: the largest rise of a moving contact relative to the
-    support, 0 if none) — never lowered, and raised by at most `λ` plus the lattice rounding of an in-plane point (some per-axis rounding lies on the plane's upper side
-    within `|n̂_S|₁ ≤ √3` s-units; on a level support every in-plane lattice point is exact, `y′_z = y_d_z`; for the
-    velocity likewise, with the velocity before the response and the support's whole step `w_S`, in v-units). For a support that is not a
-    carriage (`ρ_S = 0`) `x′ = 0` passes it; for a carriage support the clause is the carriage's constraint, released
-    with it in a pinch (step 5, finding r23-1), so the pinch's last candidate `x′ = 0` never has to satisfy it. A rotated member's carry rounds per component, so a walker-frame dot
+    for the velocity, the six per-axis limit faces exactly; (iv) under the grounded law **the support faces** (findings r22-1, r25-1, r25-2), with `h(v) = v · n̂_S` in the
+    frame of motion: in **Phase A** the equality, held to the lattice as `min(0, h(y_d)) ≤ h(x′) ≤ max(0, h(y_d)) + 2`
+    s-units (some per-axis rounding of an in-plane point lies on the plane's upper side within `|n̂_S|₁ ≤ √3` s-units; on
+    a level support every in-plane lattice point is exact); in a **push and its clamp**, `0 ≤ h(x′) ≤ h_c + 2` s-units
+    (never lowered, lifted at most by the pushing member's own rise); for the velocity likewise, in v-units; (v) in a
+    **clamp**, the **in-plane half-spaces** of the up-facing contacts on members at rest (Phase B step 3), evaluated
+    exactly as (i) is — the integer response carried into the member by F4's carry, dotted with the **member-local
+    in-plane normal** `n_t` (the member-local normal less its component along `n̂_S` carried into the member as a
+    direction, binary64) — so no lift-removed vector is ever formed or rounded (finding r25-3: round 24's companion
+    removed the lift from a lattice vector, `(−0.5, 0, 0.5)` s-units from one vertical s-unit on a 45° support, and
+    rounding before or after the carry could decide a zero-allowance wall differently). `x′ = 0` (the relative zero)
+    passes (iv) in Phase A and in a push's lower bound; a released support's faces are dropped (Phase B step 4). A rotated member's carry rounds per component, so a walker-frame dot
     product can approve what the member-frame sweep blocks: review r19's ship parked at yaw 60°, a zero-allowance wall
     of ship-local normal `∝ (1, 2, 0)`, and `(3, 2, 3,600,000,000)` s-units — before rounding the ship-local XY part is
     about `(3.232, −1.598)` (outward), F4's carry gives `(3, −2)` (inward, dot `−1`); `F` refuses it.
@@ -1376,11 +1440,12 @@ which are v-units per tick); binary64 enters only through the hit time and the n
     the single point `(120, 160, 0)`, where no finite multiplier cancels the objective's Z gradient). The optimum lies in
     the relative interior of some face, so the candidates are, for every set `A` of at most three of `W`'s members
     taken as equalities (the empty set included; **pruned**: a set holding both limit faces of one axis is
-    inconsistent and skipped, and dependent normals reduce `A`; under the grounded law **the support faces** (§4.3; findings r22-1, r23-3): with `λ = 0` the **equality face** is in
-    `W` from the first round and in every `A` — it never leaves `W`, and `A` holds it and at most two others; with
-    `λ > 0` the **lower** and **upper** faces are ordinary members, outside `W` until `F` refuses a rounding on clause
-    (iv), when the one it violates joins like a contact (step 2); and with `λ > 0` each at-rest contact's **in-plane
-    companion** `adm_j(y_∥)` (finding r24-1) is a half-space of its own, linear in `y`, joining when `F` refuses on it):
+    inconsistent and skipped, and dependent normals reduce `A`; under the grounded law **the support faces** (§4.3; findings r22-1, r23-3, r25-1): an **equality face** — Phase A's,
+    and a push's or clamp's when `h_c = 0` — is in `W` from the first round and in every `A`: it never leaves `W`, and `A`
+    holds it and at most two others; a push's or clamp's separate **lower** and **upper** faces (`h_c > 0`) are ordinary
+    members, outside `W` until `F` refuses a rounding on clause (iv), when the one it violates joins like a contact
+    (step 2); and a clamp's **in-plane half-spaces** (clause (v)) are ordinary members that join when `F` refuses on
+    them):
     - **ball inactive**: `q_A`, the closest point of the affine set `aff(A)` to `d` (a least-squares solve on `A`'s
       normals; dependent normals reduce `A`);
     - **ball active** (for `|A| ≤ 2`): with `c_A` the **minimum-norm point** of `aff(A)`, the ball meets `aff(A)` in a
@@ -1403,7 +1468,7 @@ which are v-units per tick); binary64 enters only through the hit time and the n
        order x, y, z, floor before ceiling). The first that passes `F` is the response: **converged**.
     2. Otherwise, if `F` refuses the nearest rounding on a constraint **not in `W`** (a contact, or for the velocity a
        limit face), the one it violates most (in its member frame, in s-units — v-units — along its normal; ties to the
-       lower canonical key: every contact first, each followed by its in-plane companion, then the support faces — lower before upper — then the limit faces, in axis
+       lower canonical key: every contact first, each followed by its in-plane half-space, then the support faces — lower before upper — then the limit faces, in axis
        order, `+` before `−`; a support face's violation is measured in s-units, v-units, along `n̂_S`) **joins `W`**, every
        member of `W` outside `A(p_W)` leaves it (so `W` holds at most four: `A(p_W)` has at most three), and the round
        repeats.
@@ -1414,7 +1479,7 @@ which are v-units per tick); binary64 enters only through the hit time and the n
     4. None: the **fallback** — `p_W` moved by `k = 1, 2, 4, …, 64` s-units (the integer carry's error is a few s-units
        at the admitted extents) along **one direction** `u` (finding r21-5): the normalised sum of the feasible-side
        unit normals, in the walker frame, of everything `F` refuses at `p_W`'s nearest rounding — a contact's `n̂_j`, a
-       limit face's `∓ê_k`, the lower support face's `+n̂_S` and the upper one's `−n̂_S`, the budget's `−p̂_W` — or, when that sum is shorter than 10⁻³ (opposing failures), the most
+       limit face's `∓ê_k`, the lower support face's `+n̂_S` and the upper one's `−n̂_S`, an in-plane half-space's `n_t` normalised, the budget's `−p̂_W` — or, when that sum is shorter than 10⁻³ (opposing failures), the most
        violated one's alone (ties as in step 2) — each with its eight roundings, in that order; the first that passes
        `F` is the response. None: **no bounded response** (step 5). The candidate list is empty (no candidate satisfies
        `W` within `E`): likewise step 5.
@@ -1432,21 +1497,25 @@ which are v-units per tick); binary64 enters only through the hit time and the n
     satisfies the wall continuously, stays the proposal and fails again (a carry artefact); step 3 takes the projection
     onto the wall, about `(3.009, 1.987)` in X and Y, whose roundings ranked by distance to `d` give `d` itself (refused),
     `(3, 1, Z)` (carried `(2, −2)`, refused) and then `(4, 2, Z)` — carried `(4, −2)`, zero normal progress, debit one s-unit — keeping the
-    metre along Z. **Work, per solve** (finding r21-5): `W` holds at most four members of either kind, so each
+    metre along Z. **Work, per solve** (findings r21-5, r25-1): `W` holds at most four members of either kind, so each
     enumeration has at most 15 sets of up to three, 26 candidates (15 ball-inactive, 11 ball-active or ball-missed),
     each checked against `W` and the ball (at most 130 checks); one `F` evaluation is `c_F` checks — `m + 1` for the
     displacement (`m` contacts and the budget), `m + 4` for the velocity (and three axes' limits), **plus one under the
-    grounded law** for clause (iv), the support faces' two bounds (finding r23-3): `m + 2` and `m + 5`; with `λ > 0`
-    each at-rest contact is checked twice (its in-plane companion, finding r24-1), so at most `2m + 2` and `2m + 5`. With 32 rounds of at
+    grounded law** for clause (iv), the support faces' two bounds (finding r23-3): `m + 2` and `m + 5`; in a clamp each
+    up-facing contact on a member at rest is checked twice (clause (v)), so at most `2m + 2` and `2m + 5`. With 32 rounds of at
     most eight evaluations, step 3's at most 200 (25 candidates × 8, once) and the fallback's 56 (once), a solve costs at
     most **`512 c_F + 4,160`** checks: `512 (m + 1) + 4,160` for the displacement, `512 (m + 4) + 4,160` for the
     velocity — 528,960 and 530,496 for `m` = 1,024 (finding r17-6's dense fan) — and under the grounded law
-    `512 (m + 2) + 4,160` and `512 (m + 5) + 4,160` (529,472 and 531,008); with `λ > 0` at most `512 (2m + 2) + 4,160` and `512 (2m + 5) + 4,160`; the support faces and companions stay within `W`'s four
-    members, so the enumeration's 26 candidates and 130 checks are unchanged; a pinch's rerun at most doubles it, and
-    the slide's four iterations of two solves bound it per tick. Round 20's `32 · (8 m + 30) + 56 m` left out the limit
+    `512 (m + 2) + 4,160` and `512 (m + 5) + 4,160` (529,472 and 531,008); in a clamp at most `512 (2m + 2) + 4,160` and `512 (2m + 5) + 4,160`; the support faces and in-plane half-spaces stay
+    within `W`'s four members, so the enumeration's 26 candidates and 130 checks are unchanged. **Per tick**: Phase A's
+    four iterations of two solves, and for each of the `K` moving members that reaches the walker two push solves and
+    a clamp of at most four iterations of two solves (a released support's push and clamp solved once more) — at most
+    `8 + 12 K` solves, each within its bound above; `K` is at most the moving members of the contact set, every one
+    otherwise costing one sweep. Round 20's `32 · (8 m + 30) + 56 m` left out the limit
     faces, which, enumerated with four contacts, give `1 + 10 + 45 + 120 = 176` sets. No plane merging is needed: `W`
     grows only by constraints `F` finds violated. Not converged within 32 rounds counts in `walk_blocked` and goes to
-    step 5. **Tangency witnesses**, their expected lattice points derived independently
+    step 5. **Tangency witnesses** — posed to the solver directly, a demand, constraints and a budget as any caller
+    poses them (a clamp's carriage walls, §10) — their expected lattice points derived independently
     from the exact residual and this ranking (finding r19-5): exact tangency gives `(120, 160, 0)` mm; **one s-unit
     less budget** (`|d|` one s-unit shorter, finding r21-4): the ball misses `aff({x, y})`, the ball-missed candidate
     `c_A = (432,000,000, 576,000,000, 0)` s-units is submitted, and `F` accepts it — length exactly 720,000,000, debit
@@ -1456,63 +1525,24 @@ which are v-units per tick); binary64 enters only through the hit time and the n
     `z = 16,971` (debit `P + 1`, likewise). A second hit in the same tick then has `P_rem = σ = 0`: no response may
     lengthen the remainder, and one that does not lengthen it costs nothing (review r21's `(−1, 1, Z)` → `(0, 1, Z)`
     against a static wall `x ≥ 0` is accepted with debit 0). **Bounded first,
-    pinch only if that fails** (finding r15-5): review r15's shape — a static wall `x ≥ 0` and a carriage wall
-    `−x + 0.4 y ≥ 100` mm — with `d = (0, 0, 100)` mm and the 166.7 mm budget: the half-spaces' own closest point
-    `(0, 250, 100)` is over the budget, but the bounded proposal `(0, 250, z ≤ 92.9 mm)` is taken, and nothing is
-    pinched.
-  5. **Failure: the pinch.** When no bounded response exists — the candidate list is empty, or the loop ends without an
-     `F`-accepted point while a moving constraint is kept — **no bounded response exists**. Only then are the
-     **carriage** constraints dropped — **every constraint a carriage owns**: its contacts and, **when the walker's
-     support is a carriage triangle, the support faces** (§4.3, `F`'s clause (iv); finding r23-1), which are that
-     carriage's constraint exactly as its contacts are — for the displacement and, when its own solve fails, for the
-     velocity; the loop runs again over the static and quasi-static constraints and the bounds (with a non-carriage
-     support its faces, `λ` now 0), whose intersection always contains `0` (non-negative right-hand sides; `0` within
-     every budget and limit, and within clause (iv) when `ρ_S = 0`), so `x′ = 0` is its last candidate and always
-     passes `F`. **A released support** (finding r23-1): the walker keeps its walker-frame response (with nothing else
-     acting, it stays where the static geometry held it) and the deck moves on past its feet — the deck is not a contact
-     of the body (it lies the leg gap below the capsule), so nothing joins the overlap set for it and no triangle is
-     penetrated. The tick's ground step (§4.6) then runs as usual: the probe meets the deck above the feet, the upward
-     adjustment is obstructed by what held the walker, and the walker is **blocked at `f₁`** — `grounded = 1`, the deck
-     triangle its recorded support, `support_vel` the carriage's transport of the committed feet (its step `w`), `vel`
-     the tangent velocity on that support (§4.3 step 4) — counted once in `walk_blocked` for the tick (not in
-     `walk_overlaps`: nothing penetrated); every carriage's `a ← w`. Round 22 kept the support faces in the rerun: review
-     r23's rider lifted 100 mm under a fixed ceiling 40 mm above its head had to rise with the deck (`x′ = ρ_S ê_S`)
-     and stay under the ceiling (`x′_z ≤ 0`), and no candidate passed. Next tick the grounded law moves it with the
-     deck's transport again, it meets the ceiling again and is released again, so it stays clear under the ceiling,
-     its feet below the deck, until the ceiling or the deck moves away (§4.6's blocked walker). **A sustained pinch passes
-     through three phases** (finding r24-3), each following from the rules above, with `γ` the deck's height above
-     the feet at a tick's start: (a) **released support** while the deck is farther from the body than the touching band
-     (`γ < g − 2δ_h`): `walk_blocked` alone, the deck the support; (b) **carriage overlap** once the deck reaches the
-     body: within the touching band its triangles are carriage contacts moving into the walker, the bounded problem fails,
-     and the pinch drops them with the support faces (they join the overlap set for the tick, uncounted while only
-     touching); the **first tick a deck triangle is newly penetrated** (`γ > g + 0.5` mm, the lower sphere's centre
-     within `r − 0.5 mm` of the deck) is counted in `walk_overlaps` by the commit check's pinch, and every later tick's
-     start classification counts it again (the deck in the penetrated class, left out); `walk_blocked` is counted on
-     those ticks too while the ground step's adjustment stays obstructed; the deck remains the support while the probe
-     finds it; (c) **support loss** once the probe no longer reaches the deck — its start sphere, whose lowest point is
-     `g + 1 mm` above the transported reference `f_s`, meets planes up to `g + 1 mm + 2 r_g` above it, so at
-     `γ > g + 1 mm + 2 r_g` (841 mm for the Player) there is no candidate: `grounded ← 0`, the support cleared, the airborne
-     law from the next tick, and the walker, the deck left out as penetrated, falls through it (Declared: the carriage
-     passes through a walker it pinches, §12). For the Player on a deck rising 58.3 mm a tick (the C2's 3.5 m/s) under a
-     ceiling 40 mm above its head, the tick of each transition follows from `γ` and is derived independently by the test
-     (§10). **A dropped carriage's triangles stay dropped for the rest of
-     the tick**: they join the walker's overlap set for its remaining iterations, the vertical adjustment and the commit
-     check (nothing later re-imposes them or sweeps against them), so the carriage passes into the walker and the
-     commit check records the declared **pinch** (above): static clearance kept, counted; the next tick's start
-     classification takes over. Review r13's zero-allowance static wall and carriage wall closing 100 mm on it, and
-     review r14's exactly opposing pair, are empty; review r14's oblique pair is empty within the budget.
+    pinch only if that fails** (finding r15-5, restated for the two phases): a walker moving `(0, 0, 100)` mm beside a
+    static wall `x ≥ 0`, a carriage wall `−x + 0.4 y ≥ 50` mm pressing on it — Phase A moves it 100 mm along Z; the
+    carriage's push, about `(−43.1, 17.2, 0)` mm along its own normal, is clamped along the static wall to
+    `(0, 125, 0)` mm, within the 166.7 mm budget, and nothing is pinched; with review r15's `≥ 100` mm the push needs
+    250 mm along the wall, beyond the budget, and the carriage gives way (round 15's joint solve kept the push by
+    shortening the walker's own Z travel to 92.9 mm, which a push may no longer do).
+  5. **No bounded response** — the candidate list is empty, or the loop ends without an `F`-accepted point. **In Phase
+     A** it cannot happen in substance: every constraint is frozen, so `x′ = 0` (the relative zero) passes `F`, and it is
+     the response when the loop fails to converge. **In a push or a clamp** it is **Phase B's pinch** (step 4 there): the
+     pushing carriage gives way, or, for non-carriage geometry pushing against a carriage support, the support is
+     released. Review r13's zero-allowance static wall and carriage wall closing 100 mm on it and review r14's exactly
+     opposing pair have no clamp at all; review r14's oblique pair (about 100 m along Y) none within the budget.
   A block at the start leaves the pose unchanged, so the next iteration recomputes the same normals from the same
   inputs and accepts `x'`, bit for bit; after a swept hit the backed-off pose is at least `r` from that triangle
   (clauses 3–4 and the backoff), where the allowance is at least 0.25 mm, and should the next start's own normal still
   judge the remainder inward, that sweep blocks at `t = 0` and this problem is solved on its normals. A response never
   repeats without progress. Review r12's corridor (a 360.4 mm capsule centred between walls 720 mm apart, both in the
   lower band) travels its whole metre.
-After four iterations the walker's remainder is dropped and every carriage's `a ← w`. A walker that a carriage pushes into a floor or a wall cannot follow
-the carriage: its iterations end against the static triangle, and the commit check's pinch (above) decides the tick —
-the walker stays clear of the static geometry and the carriage triangle joins the overlap set. **Everything after collide and slide** — the ground probe, the vertical
-adjustment, the commit check — runs **against geometry fixed at the tick's end**, carriages at their end offset: the
-carriage's motion has been applied once, in the slide, and is never applied again (review r9's carriage-mounted ceiling
-60 mm above a rider lifted 100 mm stops the 100 mm adjustment at the ceiling).
 
 **The clearance guaranteed** (finding r3-12): after a move that ended at a hit with `t' > 0`, the capsule's distance to
 that triangle is at least `r + 1 mm · min(1, |d̂_rel · n̂| ÷ 10⁻³) − 2δ_h`; and after every tick no triangle outside the
@@ -2441,8 +2471,8 @@ in the ship frame of the primary vehicle's incarnation — in `c2_hangar` the on
 | F8-6 | `v_j = 60 · ⌊√(2 |g_z| h)⌋` | at a jump | floor | `|g_z| ≤ 2³¹`, `h ≤ 10⁶` µm: radicand < 2⁵², `v_j < 2³³` |
 | F8-7 | a point, displacement or direction carried across a link for a query; a support's transport (start and end poses) | per query | F4 row 9 | F4's link bounds; refusal: no move (§4.4) |
 | F8-8 | hit normal → ppm | per hit | half away | unit scale |
-| F8-9 | a sweep's integer split: the walker's move `⌊t' · d_i⌋` and each carriage's advance `⌊t' · ρ_i^c⌋` (§4.5; finding r11-5) | stage 3 | toward zero; the advanced and remaining parts sum to the stored step exactly; the walker's two parts non-collinear by less than `2√3` s-units in length, uncharged and counted in the path bound (§4.5, r22-3) | `|move| ≤ |d_i| < 2³⁴`, `|Δ^c| ≤ |ρ_i^c| ≤ 6 · 10⁸` |
-| F8-10 | slide: the joint projection of the remainder and the velocity onto every touching and hit constraint `−(x − ρ_j ê_j) · n̂_j ≤ a_j` (computed binary64 normals; in the support plane under the grounded law), within the per-tick push budget and (for the velocity) the per-axis ±6 · 10⁹ limits, the carriage constraints dropped only when that bounded problem fails (§4.5; findings r11-4, r12-5, r13-1, r13-4, r13-5, r15-1, r15-4, r15-5) | stage 3 | the first of the eight per-axis floor/ceiling roundings of the proposal, ranked by distance to the demand, that passes `F` (the member-frame lattice check through F4's integer carry with the contact predicate `−dot(carry_j(x′) − ρ_j ê_j, n_j) ≤ a_j`, every original constraint, the integer budget — zero debit for a response whose squared norm does not exceed the remainder's — with its once-per-tick slack, the six limit faces; zero normal progress allowed; opposing pairs within 3 s-units, away from the nearer); then the other candidates of the working set in their order (ball-missed minimum-norm points last); then the outward fallback along one direction; else the pinch (r20-1, r21-1–r21-5) | `|x| < 2³⁴` (the three-axis motor displacement, 1.04 · 10¹⁰ s-units, plus the push budget, §9.2: below 1.2 · 10¹⁰), exact in binary64 |
+| F8-9 | a sweep's integer split: the walker's move `⌊t' · d_i⌋` in Phase A and in a clamp; a pushing member's remaining step `(1 − t′) δ_c` (§4.5; findings r11-5, r25-1) | stage 3 | toward zero; the walker's two parts non-collinear by less than `2√3` s-units in length, uncharged and counted in the path bound (§4.5, r22-3); carriages never split: Phase A leaves each at its start offset and Phase B advances it by its whole step | `|move| ≤ |d_i| < 2³⁴`, `|δ_c| ≤ 2 · 6 · 10⁸` per axis |
+| F8-10 | the bounded problem, for the displacement and the velocity, as its three callers pose it (§4.5, round 25): Phase A's responses — every touching and hit constraint `−(x − ρ_j ê_j) · n̂_j ≤ a_j` frozen (`ρ_j = 0`), computed binary64 normals, the support-plane equality under the grounded law; a push — the pushing member's own constraints with its remaining step, demand 0, the support's lower and upper faces (`0 ≤ h ≤ h_c`); a clamp — the push's demand, the pushing member's constraints, the frozen contacts it meets, the support faces and the up-facing at-rest contacts' in-plane half-spaces — each within the per-tick push budget and (for the velocity) the per-axis ±6 · 10⁹ limits; a push or clamp without a response is Phase B's pinch (findings r11-4, r12-5, r13-1, r13-4, r13-5, r15-1, r15-4, r15-5, r25-1–r25-3) | stage 3 | the first of the eight per-axis floor/ceiling roundings of the proposal, ranked by distance to the demand, that passes `F` (the member-frame lattice check through F4's integer carry with the contact predicate `−dot(carry_j(x′) − ρ_j ê_j, n_j) ≤ a_j`, every original constraint, the integer budget — zero debit for a response whose squared norm does not exceed the remainder's — with its once-per-tick slack, the six limit faces; zero normal progress allowed; opposing pairs within 3 s-units, away from the nearer); then the other candidates of the working set in their order (ball-missed minimum-norm points last); then the outward fallback along one direction; else, in Phase A, `x′ = 0`, and in a push or clamp the pinch (r20-1, r21-1–r21-5, r25-1); the in-plane half-spaces evaluated on the carried integer response with the member-local `n_t`, no lift-removed vector formed (r25-3) | `|x| < 2³⁴` (the three-axis motor displacement, 1.04 · 10¹⁰ s-units, plus the push budget, §9.2: below 1.2 · 10¹⁰), exact in binary64 |
 | F8-11 | the feet at the support height `z* = max(bottom, min(c_z, z_p))` | stage 3 | `c_z` and `z_p` each to the nearest s-unit, half away | within the probe span and `c_z ≤ top + 2 r_g` (a start contact lies within the start sphere, finding r12-2): `≤ 2g + 1 mm + |f₁_z − f_s_z| + 2 r_g` |
 | F8-12 | facing from a direction, `atan2` → µdeg: the carried forward vector at a relocation, the canonical `UC_CREATE` quaternion's yaw at a create (§7.1), the exit rotation's forward axis at prep (§8; a vertical one refused, finding r20-6) | at a relocation, a create and prep | half away, mod 360° | — |
 | F8-13 | lift offset `s(j)` | per lift per tick | floor (rising pieces), ceiling in the subtracted falling piece | `L ≤ 64` m (`< 2³⁸` s-units), `j ≤ 2²⁰`: products < 2⁷⁸ |
@@ -2452,7 +2482,7 @@ in the ship frame of the primary vehicle's incarnation — in `c2_hangar` the on
 | F8-17 | the lift's ground contact: the carriage box cast's fraction → `to_offset` (the box given by its integer `lo`, `hi`, §6.3) | at a downward departure | toward the start, then the 1 mm skin | within the leg |
 | F8-18 | reserved (Part B: ladder dismount composition) | | | |
 | F8-19 | (removed in round 8: the certified entry; the tolerance contract reports binary64 roots, §4.5) | | | |
-| F8-20 | the grounded tangent velocity's rise along the support plane `ρ = −(n̂_x u_x + n̂_y u_y) ÷ n̂_z`, stored in `vel` (§4.3 step 1; findings r12-4, r13-2) | stage 3, grounded | binary64, rounded up (away from the plane); then a tangent velocity over the limits is fitted along the slope — `u_xy ← ⌊φ · u_xy⌋` toward zero, `φ` the exact rational of §4.3, `ρ` recomputed — and saturated per axis only for the at most one v-unit F8-20's rounding leaves (r24-4) | `n̂_z ≥ cos 70°`; `|d|` per axis `≤ 6 · 10⁹` after saturation |
+| F8-20 | the grounded tangent velocity's rise along the support plane `ρ = −(n̂_x u_x + n̂_y u_y) ÷ n̂_z`, stored in `vel` (§4.3 step 1; findings r12-4, r13-2) | stage 3, grounded | binary64, rounded up (away from the plane); then a tangent velocity over the limits is fitted along the slope — the exact scaled point `φ · u_xy` (`φ` the exact rational of §4.3), then the first of its four horizontal neighbours, ranked by distance (x before y, floor before ceiling), whose recomputed `ρ` and tangent fit all three limits, else the truncation of a 5 v-unit-margin `φ` (r24-4, r25-6) | `n̂_z ≥ cos 70°`; `|d|` per axis `≤ 6 · 10⁹` after saturation |
 | F8-21 | the step-up's second settle: the advance's first entry into the blocking tread's footprints → the entry feet (§4.3; finding r21-6) | stage 3, a step-up | footprint vertices by F4's integer carry (F8-7); each crossing's parameter `num ÷ den` exact; the least chosen, and exact ties found, by the quotient-and-remainder comparison (never cross-multiplied; finding r22-2), ties then by triangle key; the feet `start + t_e · Δ_xy` per axis to the nearest s-unit, half away from zero | rebased on the path's start, footprint coordinates `< 2⁵⁰` s-units (§4.4) and `|Δ_xy| < 2³⁴`: the crossing's `num` `< 2¹⁰¹` and `den = Δ × e < 2⁸⁵`; only `0 ≤ num ≤ den` is a crossing; the comparison's operands never exceed the originals (`num₁ · den₂` would reach `2¹⁷⁰`); `num · Δ_k < 2¹¹⁹`; all in `i128` |
 
 ### 9.2 Bounds and overflow policy
@@ -2471,7 +2501,7 @@ Every operand is bounded by admission (§3.4), by state invariants, or by satura
   | Quantity per tick | Bound | From |
   |---|---|---|
   | motor displacement `d = vel` | `≤ 1.67` m per axis, **`|d| ≤ 2.887` m** in length (all three axes at ±100 m/s, as `UC_CREATE` admits; finding r11-6) | velocity saturation |
-  | collide-and-slide moves | `≤ |d| + P < 3.06` m in length in all (one fixed push budget `P` = 166.7 mm per walker per tick, whatever the number of carriages; findings r10-1, r15-1); each iteration's `|d_i| < 3.06` m, `|d_rel| < 3.23` m (finding r11-6: from the three-dimensional bound, not one axis) | F8-9, §4.5 |
+  | collide-and-slide moves | `≤ |d| + P + 1 + 2√3 N_s` s-units `< 3.06` m in length in all, Phase A's own move and every push and clamp together (one fixed push budget `P` = 166.7 mm per walker per tick, whatever the number of moving members; `N_s ≤ 4 + 4K` integer splits; findings r10-1, r15-1, r22-3, r25-1); each iteration's `|d_i| < 3.06` m, a member's relative step `|δ_c| < 0.58` m (two carriage steps, the support's and its own, per axis) | F8-9, §4.5 |
   | a query's swept box (locality, §4.4; finding r10-8) | walker-shaped queries `< 10.1` m across (`e_q < 2¹³` mm); the lift's path and box cast `e_q < 2¹⁹` mm; rebased offsets `< 2²⁷` mm | §3.4, §4.4 |
   | vertical adjustment of the feet | `≤ 2g + 1 mm + |f₁_z − f_s_z| + 2 r_g < 6.7 m` (a start contact can lie up to `2 r_g` above the probe's top, finding r12-2) | §4.6; `g ≤ 1.2` m, `r_g ≤ 0.5` m, `|f₁_z − f_s_z| < 3.3` m (the moves and a support transport) |
   | ground probe span (finding r9-7) | `≤ 2g + 1 mm + |f₁_z − f_s_z| < 5.7` m | §4.6, `g ≤ 1.2` m, the moves above |
@@ -2729,13 +2759,13 @@ Each test sits in the PR that first makes its promise.
   descending carriage** (finding r19-4): the 590 mm box and its floor on a carriage descending 60 mm during the walker's
   120 mm approach from 100 mm short — `c_h` carried to the end pose reads 590 mm, the step-up succeeds exactly as on the
   parked carriage (the support-local outcomes equal), where a hit-time comparison would read 600.4 mm; **a rising
-  carriage** (finding r20-2): the same box and floor on a carriage rising 60 mm during the approach — the trial carried
-  with its support first, the step-up committed, and the parked, rising and descending fixtures ending at the **same
-  carriage-local pose**, support and feet height (asserted against each other); a static obstruction met by the
-  carry under a rising lift rejects the step-up; **the time rule**, with an
+  carriage** (finding r20-2): the same box and floor on a carriage rising 60 mm during the approach — the step-up solved in the
+  support's frame of motion, committed, and the parked, rising and descending fixtures ending at the **same
+  carriage-local pose**, support and feet height (asserted against each other); a static obstruction that ends on the
+  raised path under a rising lift rejects the step-up by the end check; **the time rule**, with an
   independently moving carriage: one that ends clear of the raised path (the step-up committed, the carriage's motion
-  consumed once, its end offset the row's) and one that ends on it (rejected: the backed-off pose, every carriage's
-  advanced part and the push budget restored, then the ordinary slide), both pinned across a checkpoint;
+  consumed once, its end offset the row's) and one that ends on it (rejected by the end check: the backed-off pose and
+  the push budget restored, then the ordinary slide, then the carriage's push in Phase B), both pinned across a checkpoint;
   the same while walking slowly toward it; a jump beside a 1.1 m box (no landing on its top) and onto a 0.5 m box
   (lands); 349 / 351 mm crouched; a 0.2 m staircase up and down at RunFast; a 0.6 m drop; an overhang; stepping off a
   ledge under a low ceiling; a 0.1 m ledge; a fall at 100 m/s onto a floor; after a relocation, landing on the next
@@ -2775,20 +2805,26 @@ Each test sits in the PR that first makes its promise.
   on the step's support, `walk_blocked` counted, its capsule clear, and it rises onto the step where the ceiling ends;
   **review r8's rider raised 100 mm under a ceiling 40 mm above its head**: the capsule is never closer than
   `r − 0.5 mm` to the ceiling at any tick (asserted on the committed pose, not only termination), and **the released
-  support** (finding r23-1): on the tick the ceiling stops the rise, the displacement and velocity solves each fail with
-  the support faces kept and succeed after releasing them (asserted per solve), no triangle joins the overlap set,
+  support** (finding r23-1): on the tick the ceiling stops the rise, the ceiling's Phase B push (relative to the rising deck) fails against the
+  support's lower face for the displacement and for the velocity and the support is released (asserted per solve), the
+  deck then pushing as a carriage and passing below the body, no triangle joining the overlap set,
   `walk_overlaps` unchanged and `walk_blocked` counted once, the feet held below the ceiling while the deck rises past
   them (their height below the deck asserted at every tick), `grounded = 1` with the deck triangle as the support,
   `support_vel` the carriage's step and the stored `vel` the tangent velocity on the deck; checkpointed on that tick,
   restored, and the next tick — released again, the same pose, support, counter increments and velocity — equal to
   uninterrupted execution, on both targets; an upward-moving
-  support under a low ceiling for 600 ticks, **through all three phases of a sustained pinch** (finding r24-3): the Player
-  on a deck rising 58.3 mm a tick under a fixed ceiling 40 mm above its head, the transition ticks derived independently
-  from `γ` — released support (`walk_blocked` alone), the first touching tick (the deck dropped, uncounted), the first
-  penetrated tick (`walk_overlaps` first counted, by the commit check), the later ticks (counted by the start
-  classification), the first tick without a candidate (`grounded = 0`, support cleared) and the airborne ticks after it —
-  each tick's increments, support, `grounded` and feet height asserted; checkpointed on the tick **before** the first
-  penetrated tick, restored, and every tick through support loss equal to uninterrupted execution, on both targets; **a ceiling carried by the lift** 60 mm above a rider the carriage lifts 100 mm with a 100 mm tread: the adjustment stops at the carried ceiling, never penetrating it (finding r9-5); an airborne landing under a ceiling one skin too low (blocked, grounded,
+  support under a low ceiling for 600 ticks, **through all three phases of a sustained pinch** (findings r24-3, r25-5), in two fixtures, each with its
+  transition ticks derived independently from `γ` and each tick's increments, support, `grounded` and feet height
+  asserted, checkpointed on the tick **before** the first penetrated tick, restored, and every tick through support loss
+  equal to uninterrupted execution, on both targets: **the direct transition** — the Player on a deck rising 58⅓ mm a
+  tick (the C2's 3.5 m/s) under a fixed ceiling 40 mm above its head, the feet held about 39 mm above their start, so
+  that after ten and eleven steps the deck stands about 544.33 and 602.67 mm above the feet: released support
+  (`walk_blocked` alone) through the tenth step, **no tick ending inside the touching band** (asserted), the eleventh
+  the first penetrated tick (`walk_overlaps`'s first increment, by the commit check), the later ticks counted by the
+  start classification, the first tick without a candidate (`grounded = 0`, support cleared) and the airborne ticks
+  after it; **the touching tick** — the same with the deck's step or the headroom chosen (and pinned) so that one tick
+  ends with `γ` inside `[g − 2δ_h, g + 0.5]` mm: that tick's deck dropped uncounted (`walk_overlaps` unchanged, the deck's
+  triangles in the overlap set for the tick only), the next tick the first penetrated one, then as above; **a ceiling carried by the lift** 60 mm above a rider the carriage lifts 100 mm with a 100 mm tread: the adjustment stops at the carried ceiling, never penetrating it (finding r9-5); an airborne landing under a ceiling one skin too low (blocked, grounded,
   never sinking).
 - **A moving carriage against a walker** (finding r10-1). **A free walker under a descending ceiling**: in zero
   gravity, at rest, a carriage-mounted ceiling 60 mm above its capsule descending 100 mm a tick for several ticks — the
@@ -2800,29 +2836,32 @@ Each test sits in the PR that first makes its promise.
   walker walks out (the pinched triangles penetrated and left out) and its distances return above `r − 0.5 mm`. Both
   checkpointed mid-pinch and compared with uninterrupted execution.
   **Touching constraints with a moving carriage** (finding r13-4): a walker already touching a static wall and a carriage
-  wall in the zero-allowance band, the carriage moving 100 mm toward the static wall this tick — the joint projection
-  found infeasible, the carriage constraint dropped, the walker kept clear of the static wall (never closer than its
+  wall in the zero-allowance band, the carriage moving 100 mm toward the static wall this tick — the carriage's push unable
+  to be clamped against the static wall, the carriage giving way, the walker kept clear of the static wall (never closer than its
   start distance), the carriage pinch counted, and the walker leaving once the carriage passes; with the two members'
   canonical orders swapped (the same outcome, bit for bit) and checkpointed on the first pinched tick, restored, the
   next tick equal to uninterrupted execution.
   **The budget** (finding r14-3): review r14's **oblique pair** — the static wall (`Δx ≥ 0`) and a carriage wall of
-  normal `∝ (−1, 0.001, 0)` moving 100 mm in −X, both touching at zero allowance — the half-spaces feasible only about
-  100 m along Y, the projection refused by the budget, the carriage dropped and the pinch counted, the walker's
+  normal `∝ (−1, 0.001, 0)` moving 100 mm in −X, both touching at zero allowance — the push's clamp along the static wall
+  needing about 100 m along Y, beyond the budget, the carriage giving way and the pinch counted, the walker's
   displacement never beyond its own and the carriage's; the **exactly opposing pair** (`(−1, 0, 0)`), the intersection
-  empty, the same outcome; in both, the dropped carriage never re-imposed in that tick's later iterations, the
+  empty, the same outcome; in both, the dropped carriage never re-imposed in that tick's later pushes, the
   adjustment or the commit check, and the next tick's start classification placing it in the overlap set; and a
-  feasible case where no lattice rounding passes with the moving constraint kept, resolved as a pinch, never as an
-  `x' = 0` that the moving constraint refuses. **The single bounded problem** (findings r15-1, r15-4, r15-5): review r15's
-  oblique pair (`x ≥ 0`, `−x + 0.08 y ≥ 160` mm) **with 15 other carriages moving** in the contact set — the budget
-  still 166.7 mm for the tick, the 2,000 mm projection outside it, the pinch counted, the walker's moves within
-  `|d₀| + 166.7` mm over the tick; **the bounded feasible case** (`d = (0, 0, 100)` mm, `x ≥ 0`, `−x + 0.4 y ≥ 100` mm):
-  the walker pushed to a point of `C` within the budget, no pinch, the carriage kept for the later iterations; the
-  infeasible pairs above for contrast; and **review r15's velocity case**, an airborne `(100, 100, 0)` m/s against a
+  feasible case where no lattice rounding passes with the moving constraint kept, resolved as a pinch, never as a
+  clamped push that the carriage's own constraint refuses. **The single bounded problem** (findings r15-1, r15-4, r15-5): review r15's
+  oblique pair (`x ≥ 0`, `−x + 0.08 y ≥ 160` mm) **with 15 other carriages moving** in the contact set — one budget of
+  166.7 mm shared by the tick's pushes, the 2,000 mm clamp along the static wall outside it, the pinch counted, the walker's moves within
+  `|d₀| + 166.7` mm over the tick; **the bounded feasible case**, restated for the two phases (finding r25-1; values derived independently): a walker
+  moving `(0, 0, 100)` mm beside a static wall `x ≥ 0`, a carriage wall `−x + 0.4 y ≥ 50` mm pressing on it — Phase A's
+  100 mm along Z kept, the push about `(−43.1, 17.2, 0)` mm clamped along the static wall to `(0, 125, 0)` mm, no
+  pinch; with `≥ 100` mm (250 mm along the wall, beyond the budget) the carriage giving way; the infeasible pairs above
+  for contrast; and **review r15's velocity case**, an airborne `(100, 100, 0)` m/s against a
   zero-allowance wall of normal `∝ (−2, 1, 0)` — the stored velocity `(50, 100, 0)` m/s (within the per-axis limit and
   not into the wall) through the tick, its publication, a checkpoint and a restore, the next tick equal to
   uninterrupted execution. **The takeoff tick** (finding r15-8): a standing jump on a flat floor into a 45° overhang —
   the move answered with the overhang's full normal, the remainder sliding along it within the four iterations, the
-  next sweep accepting it, and the stored velocity the takeoff velocity projected along the overhang (asserted). **The
+  next sweep accepting it, and the stored velocity the takeoff velocity projected along the overhang (asserted). **The solver's own fixtures** — posed to the bounded problem directly, a demand, constraints and a budget, as a
+  clamp poses them, their expected values unchanged by the two phases (finding r25-1): **the
   tangent face** (finding r16-2), on both targets: two zero-allowance carriage walls requiring `x ≥ 120` mm and
   `y ≥ 160` mm, `d = (0, 0, 33⅓)` mm, the budget exactly 166⅔ mm (`R` = 200 mm) — `p = (120, 160, 0)`, accepted, no
   pinch; the budget one s-unit smaller — the continuous intersection empty, the ball-missed `c_A` accepted with the
@@ -2869,25 +2908,35 @@ Each test sits in the PR that first makes its promise.
   to the floor (`n_t = 0`: the forward demand travelled in full); on a 30° static support under a ceiling tilted
   1:2,000 toward it, the feet never below the support plane and at most 2 s-units above it after each response; and
   the 1:2,000 ceiling on a carriage descending onto the grounded walker — the walker never lowered through its
-  support plane, the carriage pinch counted, the feet's height the floor's. **A sideways push at a refused riser**
-  (finding r23-2), on both targets and **in both contact orders** (the riser's and the carriage wall's canonical keys
-  swapped): review r23's standing Player 20 mm short of a 591 mm box (the lower sphere 359.557 mm from its top edge,
-  touching at zero allowance) under a 100 mm forward demand, with a carriage wall pushing it 1 mm along `+Y` that
-  tick — `λ = 0` asserted, the 1 mm lateral push applied in full, no forward progress past the riser and no rise, the
-  feet on the approach side at the floor's height, never over the box; the same for 120 ticks of sustained demand and
-  push; **the rising wall** (finding r24-1), in both contact orders: the same vertical carriage wall also rising 20 mm relative
-  to the floor — `λ = 0` asserted (its normal cannot push up), no rise, the committed feet at their start `x` (20 mm
-  short of the riser) and `y + 1` mm, never over the box; and **a lifting member beside the riser**, in both contact
-  orders: an up-facing 45° carriage chamfer touching the body's lower sphere from behind and rising 20 mm — `λ` = 20 mm,
-  the riser's in-plane companion joining `W` (asserted), the walker lifted by at most 20 mm, its committed horizontal
-  position never past the riser's near face less the body's contact offset (asserted, with the rise), on both
-  targets. **A moving slanted wall adds the support face** (finding r23-3), on both targets:
-  a grounded walker on a level static floor demanding 100 mm along `+Y`, touched at zero allowance by a carriage wall
-  overhanging it at 45° (normal `∝ (1, 0, −1)`) moving `(50, 0, 20)` mm this tick — so `λ` = 20 mm and the lower and
-  upper faces are separate — the unconstrained projection (about `(15, 100, −15)` mm) below the floor, `F` refusing it on
-  clause (iv), **the lower support face joining `W`** (asserted, with its key after the wall's and its violation along
-  `n̂_S`), the response `(30, 100, 0)` mm (the wall's push along `+X`, the 100 mm along `Y` kept), and the work
-  counter within `512 (m + 2) + 4,160` for the displacement and `512 (m + 5) + 4,160` for the velocity. **The contact predicate's sign** (finding r21-1): a static
+  support plane, the carriage pinch counted, the feet's height the floor's. **Pushes beside a refused riser** (findings r23-2, r24-1, r25-1, r25-2), each on both targets and **in both contact
+  orders** (the members' canonical keys swapped), the Player standing on a level static floor short of a 591 mm box
+  (its lower sphere touching the box's top edge at zero allowance) under a 100 mm forward demand, the committed feet
+  asserted **on the approach side** — never past the box's near face less the body's contact offset — with each push
+  and rise derived independently: **the sideways push** (review r23): from 20 mm short, a carriage wall pushing 1 mm
+  along `+Y` — Phase A blocked by the riser, the 1 mm push kept in full, no rise, the feet at the floor's height; the
+  same for 120 ticks of sustained demand and push; **the rising wall** (review r24): that wall also rising 20 mm —
+  no rise (its normal cannot push up, `h_c = 0`), the feet at their Phase-A `x` and `y + 1` mm; **a lifting chamfer**: an
+  up-facing 45° carriage chamfer touching the body's lower sphere from behind, rising 20 mm — the push lifting the walker
+  by at most 20 mm, the riser's in-plane half-space joining the clamp's `W` (asserted), no forward travel from the
+  push; **the two-hit riser** (review r25-1): from 28 mm short, a touching carriage whose push gives the walker 3 mm
+  of upward motion — Phase A's forward move blocked by the riser with no lift to inherit (asserted: `h` unchanged
+  through Phase A), the 3 mm push applied after it, no forward travel from it, the feet on the approach side (round 24's
+  joint solve left them 13.40 mm past the riser); the carriage descending back clear the next tick, the ground step
+  returning the feet to the floor, and 120 ticks of sustained demand after it, never past the riser; **two moving
+  carriages** (review r25-2): from 20 mm short, the 591 mm box on a carriage translating 1 mm along `+Y` (parallel to its
+  edge) and a second carriage whose face of normal `∝ (0, 1, 1)` rises 20 mm against the body — Phase A blocked by the
+  translating riser frozen at its start pose, the riser carriage's push zero (its motion along its edge), the chamfer's
+  push `(0, 10, 10)` mm (its own normal, its own rise), the feet on the approach side (round 24's joint solve allowed
+  about `(100, 10, 10)` mm). **The overhanging wall** (findings r23-3, r25-4): a grounded walker on a level static
+  floor demanding 100 mm along `+Y`, touched at zero allowance by a carriage wall overhanging it at 45° (normal
+  `∝ (1, 0, −1)`) moving `(50, 0, 20)` mm this tick — Phase A's 100 mm along `Y` kept; the wall faces down, so
+  `h_c = 0` and the push's support faces are **one equality face** (asserted in `W` from the first round), the push
+  `(30, 0, 0)` mm along `+X` (its unconstrained minimum about `(15, 0, −15)` mm would lower the walker), the response
+  `(30, 100, 0)` mm in all. **A push that adds the lower face** (finding r25-4): the same carriage also touching the body
+  with an up-facing face of normal `∝ (0, 1, 1)` — `h_c` = 20 mm, the lower and upper faces separate, the push's
+  minimum without them about `(26.7, 23.3, −3.3)` mm below the floor, `F` refusing it on clause (iv), **the lower face
+  joining `W`** (asserted, keyed after the contacts, its violation along `n̂_S`), the push `(30, 20, 0)` mm. The work
+  counter in each within `512 c_F + 4,160` per solve and `8 + 12 K` solves per tick (§4.5). **The contact predicate's sign** (finding r21-1): a static
   zero-allowance wall of normal `+X` (the walker on its `+X` side) and the remainders `(−1, 0, Z)` (inward), `(1, 0, Z)`
   (outward) and `(0, 0, Z)` (tangent), `Z` = 3,600,000,000 s-units — for each, `F`, the touching rule's block and the
   next sweep's start classification agree: inward refused and blocked, outward and tangent accepted and not blocked;
@@ -2907,18 +2956,19 @@ Each test sits in the PR that first makes its promise.
   displacement solve (finding r21-5); the same fan in the **velocity** solve with a velocity whose projection exceeds the
   per-axis limit on two axes, so that `W` holds contacts and limit faces at once (asserted), its counter at most
   `512 (m + 4) + 4,160`; review r15's velocity case with `W` = {the wall, the `+Y` face} asserted; and a fixture where 32
-  additions do not converge resolved by the failure branch and counted. **Receding and advancing walls** (finding r16-3): a touching wall of normal `+X` receding 100 mm
-  while the walker follows it by 110 mm — `x' = −100` mm accepted by the member-relative check (round 15's printed
-  check would have refused it and pinched); the same wall advancing 100 mm on a walker at rest — pushed 100 mm; both
-  for the displacement (remaining step) and the velocity (whole step). **A riser on the rider's own lift** (finding r14-4): review r14's 591 mm
+  additions do not converge resolved by the failure branch and counted. **Receding and advancing walls** (findings r16-3, r25-1): a touching carriage wall of normal `+X` receding 100 mm
+  while the walker demands 110 mm toward it — never pushed, never pinched: Phase A stops the walker at the wall's pose
+  at the tick's start, and it follows the wall from the next tick (Declared, one step behind); the same wall advancing
+  100 mm on a walker at rest — pushed 100 mm in Phase B, a skin clear; both for the displacement and the velocity
+  (whole step). **A riser on the rider's own lift** (finding r14-4): review r14's 591 mm
   box and its floor on one carriage, the Player approaching from 50 mm short at RunFast, once with the carriage at rest
   and once rising at 3.5 m/s — the feet's positions relative to the carriage equal at every tick (within one s-unit),
   the box never crossed; and, separately, an independently moving carriage pushing a grounded rider (the full normal,
   the rider pushed).
-  **The integer split** (finding r11-5): a walker whose first hit in a tick is a static wall at a fractional `t'`, followed
-  in the same tick by a hit on a moving carriage — after each iteration `a^c + ρ^c` equals the stored step, the second
-  sweep's carriage offset is the integer `before + a_1^c`, the release velocity is the integer `u_rel' + w ê`, and all
-  three equal an independent integer recomputation from §4.5's formulas; the carriage's end offset equals the row's.
+  **The integer split** (findings r11-5, r25-1): a walker whose first hit in a tick is a static wall at a fractional `t'`,
+  in the same tick reached by a moving carriage — throughout Phase A the carriage at its offset before stage 4's
+  settling (asserted), Phase B advancing it by its whole step from there to the row's end offset, and the walker's
+  split, the push and the stored velocity equal to an independent integer recomputation from §4.5's formulas.
 - **Slopes.** Synthetic actor sections with `maxClimbAngle` 20°, 50° and 70°: ramps 0.01° either side of each; flat →
   ramp → flat; a ramp edge shared by a walkable and a non-walkable triangle (walkable, whatever the order); **the
   feet-to-plane distance at most one s-unit at every tick** walking up, down and across planar 30°, 45° and 50° slopes
@@ -2926,13 +2976,18 @@ Each test sits in the PR that first makes its promise.
   r12-4): that actor at RunFast (93 mm a tick horizontally) uphill, downhill and across the 4:3 plane for 120 ticks —
   93 mm of horizontal travel every tick within F8-20's rounding, the horizontal velocity the gait speed, never a hit on
   the support, the feet-to-plane distance at most one s-unit; and at 100 m/s horizontally on a 70° plane, the move
-  fitted along the slope (§9.2's bounds asserted). **The tangent velocity at the limits** (finding r24-4), on both
+  fitted along the slope (§9.2's bounds asserted). **The tangent velocity at the limits** (findings r24-4, r25-6), on both
   targets: the Player landing uphill on `z = 1.1 x` at 100 m/s horizontally — the stored velocity about
   `(90.91, 0, 100)` m/s (its exact lattice value derived independently from `φ`), its component along the plane's
   normal within one v-unit of zero, published as such; the same landing on a tick that also relocates the walker
   across a grid boundary — the relocated velocity the fitted one; checkpointed on the landing tick, restored, and the
   next tick (the grounded move fitted the same way, its displacement along the plane) equal to uninterrupted execution;
-  and downhill, and across the slope, where no axis exceeds and nothing is reduced. **The step test beyond the slope** (finding r13-3): review r13's actor
+  and downhill, and across the slope, where no axis exceeds and nothing is reduced; **the mixed-sign landing** (finding
+  r25-6): an admitted actor (`maxClimbAngle` 70°) landing on `z = 2x + 1.5y` (68.2°) with horizontal velocity
+  `(−60,000, 5,700,000,000)` v-units — the stored horizontal velocity `(−42,106, 4,000,056,141)` and rise 6,000,000,000
+  v-units, the truncated point `(−42,105, 4,000,056,141)` (rise 6,000,000,002) asserted rejected, on both targets, with a
+  same-tick relocation and the next tick after a restore equal to uninterrupted execution; and a fixture where two axes
+  bind together and no neighbour fits, taking the 5 v-unit-margin truncation. **The step test beyond the slope** (finding r13-3): review r13's actor
   (radius 150 mm, leg gap 350 mm, probe radius 62.5 mm, 60°, 15 m/s) at full speed up `z = 1.5 x` — on one large
   triangle and across a coplanar triangle seam — grounded on its own plane at every tick, 250 mm horizontally and
   375 mm up per tick; a 351 mm tread on that slope (not coplanar) refused, never crossed, and a 100 mm one (which passes under the
@@ -3165,13 +3220,13 @@ PR 1 and PR 2 bring in these rows. Part B's settled decisions (§16) become rows
 | Single session | walkers, their ships' doors and lifts in one session; mapped doors and lifts as session commands without the registrar | **Declared** (WP-F0's single-session gate) | Phase 2 revisits (§18) |
 | Walker stances | first matching rows for Stand (`Stand_NoWeapon`), StandArmed, Crouch, Ladder, Seated; unarmed in Phase 1 | values **Sourced** (`sub_142f32530`); selection **Declared** | pending owner Q2 |
 | Capsule reading | radius `size[0]`, half-segment `size[2]`, centre `heightCollider`; extents in record order; `size[1]`, `pivot`, `groundContactEps` unused | names **Sourced** (`sub_145b86550`, `sub_145a0aa40`); reading **Declared** | adopt; revisit on an in-game capture |
-| Leg gap and steps | the climb beyond the support's own transport — from the transported starting feet to the probe's actual contact point — at most `g_s = g + 0.25 mm`, `g = hc − h − r` (590.25 / 350.25 mm; the 0.25 mm the touching rule lets the body reach, so stepping and blocking agree, r15-2); a grounded edge hit that is a possible step first tries the step-up (rise as far as clear up to `g_s`, advance, settle, against end-of-tick geometry), its legs ordinary sweeps with the touching rule, the hit's contact point member-local and carried to the end pose (r19-4), the settle up or down, at the advance's end and then where the advance first enters the blocking tread's footprint (r19-3) — the tread gathered in its own tread box, connected within it, and the entry rounded to the lattice by F8-21 (r21-6) — committed only onto that edge's own tread (r16-1, r17-2–r17-4, r18-3–r18-5); the probe sampled once a tick at the committed feet, the walker standing on the support it selects, so a tread the body passes over that neither endpoint probe selects is passed at the support's height, whatever the tick's travel (377.78 mm on the Player's first grounded tick after a 100 m/s landing) (r21-7, r22-4); under the grounded law the support-plane condition a constraint of the solve per member's own contribution — nothing lowers the walker through the plane, a member at rest relative to the support never lifts it, a moving one at most by its own rise — every contact with its full normal (r22-1, r23-2); feet at the support plane's height at the committed feet, clamped to the contact and the span; swept vertical adjustment; an obstructed step-up blocked at `f₁`, the end of a clear sweep, with no rollback; the step measured beyond the walker's own slope — from the support's surface under the contact, a coplanar triangle passing (r13-3); under the grounded law the slide confined to the support plane, so a riser the body meets blocks (r13-1); a downward-adjustment obstruction a support only if it passes the step test, else the walker held above its candidate (r12-1) | **Declared** | pending owner Q3 (feel) |
+| Leg gap and steps | the climb beyond the support's own transport — from the transported starting feet to the probe's actual contact point — at most `g_s = g + 0.25 mm`, `g = hc − h − r` (590.25 / 350.25 mm; the 0.25 mm the touching rule lets the body reach, so stepping and blocking agree, r15-2); a grounded edge hit that is a possible step first tries the step-up (rise as far as clear up to `g_s`, advance, settle, against end-of-tick geometry), its legs ordinary sweeps with the touching rule, the hit's contact point member-local and carried to the end pose (r19-4), the settle up or down, at the advance's end and then where the advance first enters the blocking tread's footprint (r19-3) — the tread gathered in its own tread box, connected within it, and the entry rounded to the lattice by F8-21 (r21-6) — committed only onto that edge's own tread (r16-1, r17-2–r17-4, r18-3–r18-5); the probe sampled once a tick at the committed feet, the walker standing on the support it selects, so a tread the body passes over that neither endpoint probe selects is passed at the support's height, whatever the tick's travel (377.78 mm on the Player's first grounded tick after a 100 m/s landing) (r21-7, r22-4); under the grounded law the walker's own move (Phase A) kept on the support plane by an equality face, every contact with its full normal, and moving members acting only through their own pushes (Phase B), never lowering the walker and lifting it only by their own rise (r22-1, r25-1); feet at the support plane's height at the committed feet, clamped to the contact and the span; swept vertical adjustment; an obstructed step-up blocked at `f₁`, the end of a clear sweep, with no rollback; the step measured beyond the walker's own slope — from the support's surface under the contact, a coplanar triangle passing (r13-3); under the grounded law the slide confined to the support plane, so a riser the body meets blocks (r13-1); a downward-adjustment obstruction a support only if it passes the step test, else the walker held above its candidate (r12-1) | **Declared** | pending owner Q3 (feel) |
 | Ground probe | sphere of radius `min(spread) ÷ 2` (spread ≥ 125 mm), cast through its own reduced feature set — two offset faces, three edge cylinders, three vertex spheres (r21-8) — swept once from `max(f_s, f₁) + g + 1 mm` (`f_s` the transported start when grounded) to `f₁ − g` (grounded) or `f₁` (airborne, whatever `vel_z`); multi-hit, refused groups passed over; a moving support always inside the span by the cross-section rule; candidates decided per triangle (walkable and within the step limit, or crossed: the plane facing up at both poses, the feet crossing it relative to its start and end poses, within 1 mm), the support the passing triangle least by `(member, object, endpoint, triangle)`, which supplies `c_z` and the plane; contacts stably sorted and grouped against each group's anchor (r12-8); start contacts kept at `t = 0` and decided by the same tests (r12-2) | **Declared** | adopt |
 | Walkable slope | the actor's `maxClimbAngle` per triangle, binary64 against the cosine under the tolerance contract, decided per query from the triangle's own normal with no stored per-actor table (r13-9); `minFallAngle`, `minSlideAngle` unused | value **Sourced** (`sub_145b7d3b0`); test **Declared** | adopt |
 | Velocity law | support (with its endpoint) revalidated each tick; a grounded tangent velocity over the ±100 m/s limits fitted along the slope by reducing the support-relative horizontal speed, at a landing and in a grounded move (r24-4); grounded exponential approach at `inertiaAccel`/`inertia` (50/s; admitted 25–60/s) relative to the stored support velocity, then this tick's support velocity added; jump inherits it; gravity from the next tick; airborne gravity only (`airControl`, `airResistance` admitted only at 0), also on support loss and `g_z ≥ 0`; `|v_des| ≤ s (1 + 10⁻⁶)`; ±100 m/s saturation | rates **Sourced**; law **Declared**; the grounded tangent velocity carries the support plane's rise and is stored, so the move follows the plane, horizontal gait speed holds on slopes (r12-4) and release keeps the slope's velocity (r13-2) | pending owner Q3 |
 | Gaits and scales | six gaits, default `FastRun`; direction classes; zero-speed fallback; slope scale 0 required | values **Sourced**; selection **Declared** | adopt |
 | Jump | `√(2 |g_z| jumpHeight)`, sequence-consumed, Stand or Crouch, `g_z < 0`, not on the tick after a relocation | height **Sourced**; law **Declared** | adopt |
-| Contact rules | 1 mm skin backed off along the normal's projection; 4 slide iterations; a refused carry stops the move; penetrated triangles (deeper than 0.5 mm) left out, touching ones block an inward displacement beyond the clearance available (down to `r − 0.25 mm`), neither swept; **the tolerance contract in distances** (binary64 with a proved distance error below 10⁻⁵ mm, features inflated by `δ_h` = 10⁻³ mm, a hit required at `r` and forbidden beyond `r + 2δ_h`; the reported time by a 48-step bracket on distances, never by the root formula); **every committed pose re-checked** as the next tick classifies it, the last clear pose as the fallback (F4's rule); carriages met with the walker's motion relative to them in detection **and** response (a stationary walker swept, the backoff and slide on the relative remainder and velocity, so a carriage pushes a walker), ships quasi-static at their end-of-tick pose, each carriage's step split exactly into advanced and remaining integer parts, the slide one joint projection onto every touching and hit constraint, each with its member's remaining displacement, one bounded problem — contact constraints, a fixed per-walker push budget of 166.7 mm a tick, the per-axis velocity limits — one feasibility predicate `F` — the member-frame lattice check against every original constraint, the integer budget with a once-per-tick one-s-unit slack, the velocity limits — deciding ranking, convergence and the fallback, continuous face solutions over a working set of at most four only proposing, at most 32 rounds, no plane merging (r17-6, r18-2, r20-1, r20-3, r20-5); the contact predicate `−dot(y, n_j) ≤ a_j` defined once and used by the touching rule, the response and `F` on the carried lattice value (r21-1); the working set's other candidates tried before the fallback (r21-2); no debit for a response whose squared norm does not exceed the remainder's (r21-3); a face the real ball misses still proposing its minimum-norm point, so the tick's slack decides the tangency boundary (r21-4); the limit faces working-set members like the contacts, one fallback direction, at most `512 c_F + 4,160` checks per solve (r21-5); the integer splits uncharged and counted in the path bound, `|d₀| + P + 1 + 4 · 2√3` s-units (r22-3); under the grounded law the support-plane condition — never lowered, lifted only through a moving member's own up-facing contact by its own rise (`λ_j`), every at-rest contact also checked on the response with the lift removed so no member's motion relaxes another's (r24-1) — as the support faces of the problem (an equality when `λ = 0`; otherwise lower and upper faces joining when `F` refuses, keyed after the contacts and before the limit faces, with feasible-side normals `±n̂_S`) and clause (iv) of `F`, one more check in `c_F` (r22-1, r23-2, r23-3); in a pinch a carriage support's faces released with its contacts, the walker then blocked at `f₁` on its deck, counted in `walk_blocked` (r23-1), a sustained pinch passing from released support to carriage overlap to support loss (r24-3); a ship joining a walker's contact set at stage 6 counted on arrival, against the members its last clearance check tested (r23-5, r24-2); `walk_*` counters host diagnostics in walker-ticks, reset by `uc_restore`, not checkpointed (r24-5), tangency by the cancellation-safe residual `R − |c_A|` with the 4-ulp band resolved exactly by an error-free expansion, every positive radius kept (r16-2, r17-5, r18-6) and accepted at a lattice point the next sweep accepts by the same member-relative predicate (r16-3), checked in each member's own frame through F4's integer carry with an outward fallback that keeps tangential travel (r19-2), candidates ranked by that strict check (r19-1), the carriage constraints dropped for the rest of the tick only when it fails (the pinch; r13-4, r14-3, r15-1, r15-4, r15-5), solved relative to the support's motion under the grounded law (r14-4), rounded to the first lattice point the next sweep accepts with zero normal progress allowed (opposing pairs within 3 s-units, away from the nearer; r11-4, r12-5, r13-5), the start classification run before the zero-motion stop (r12-6), everything after the slide against end-of-tick geometry; an aperture endpoint that activates on a walker after its stage 5 (openings are never deferred) counted at activation in `walk_overlaps` and met as a start penetration (the end-of-tick guarantee stated against the collisions stage 5 used); **a carriage pinch** — no pose clear of a moving carriage without crossing static geometry — keeps the walker clear of static geometry, adds the carriage triangle to the overlap set and counts it (`walk_overlaps`); the touching allowance clamped at zero, so non-deepening motion is always admitted; the bracket's upper end a verified point (the feature's valid interval, else the whole segment–triangle minimiser, else no hit); one capsule axis per query | **Declared** | adopt |
+| Contact rules | 1 mm skin backed off along the normal's projection; 4 slide iterations; a refused carry stops the move; penetrated triangles (deeper than 0.5 mm) left out, touching ones block an inward displacement beyond the clearance available (down to `r − 0.25 mm`), neither swept; **the tolerance contract in distances** (binary64 with a proved distance error below 10⁻⁵ mm, features inflated by `δ_h` = 10⁻³ mm, a hit required at `r` and forbidden beyond `r + 2δ_h`; the reported time by a 48-step bracket on distances, never by the root formula); **every committed pose re-checked** as the next tick classifies it, the last clear pose as the fallback (F4's rule); carriages met with the walker's motion relative to them in detection **and** response (a stationary walker swept, the backoff and slide on the relative remainder and velocity, so a carriage pushes a walker), ships quasi-static at their end-of-tick pose, each carriage advanced by its whole step in Phase B, its end offset exactly the row's, one bounded problem — contact constraints, a fixed per-walker push budget of 166.7 mm a tick, the per-axis velocity limits — one feasibility predicate `F` — the member-frame lattice check against every original constraint, the integer budget with a once-per-tick one-s-unit slack, the velocity limits — deciding ranking, convergence and the fallback, continuous face solutions over a working set of at most four only proposing, at most 32 rounds, no plane merging (r17-6, r18-2, r20-1, r20-3, r20-5); the contact predicate `−dot(y, n_j) ≤ a_j` defined once and used by the touching rule, the response and `F` on the carried lattice value (r21-1); the working set's other candidates tried before the fallback (r21-2); no debit for a response whose squared norm does not exceed the remainder's (r21-3); a face the real ball misses still proposing its minimum-norm point, so the tick's slack decides the tangency boundary (r21-4); the limit faces working-set members like the contacts, one fallback direction, at most `512 c_F + 4,160` checks per solve (r21-5); the integer splits uncharged and counted in the path bound, `|d₀| + P + 1 + 2√3 N_s` s-units (r22-3, r25-1); **the two phases** (r25-1, r25-2): Phase A, the walker's own move against every member frozen at its pose at the tick's start in the support's frame of motion, with the support-plane equality and the step-up as the only way up, never a pinch; Phase B, each moving member in canonical order pushing by the least displacement along its own contact normals that resolves its own relative step (never lowering the walker, lifting it at most by its own rise through its own up-facing contacts), clamped against everything else with the up-facing at-rest contacts' in-plane half-spaces (evaluated on the carried integer response, r25-3), the pinch when no clamp keeps it — a carriage gives way, or for non-carriage geometry against a carriage support the support is released, the walker then blocked at `f₁` on its deck, counted in `walk_blocked` (r23-1); the support faces keyed after the contacts and before the limit faces, feasible-side normals `±n̂_S`, one more check in `c_F` (r23-3); at most `8 + 12 K` solves a tick; a walker following a receding member one step behind (Declared); a sustained pinch passing from released support to carriage overlap to support loss (r24-3); a ship joining a walker's contact set at stage 6 counted on arrival, against the members its last clearance check tested (r23-5, r24-2); `walk_*` counters host diagnostics in walker-ticks, reset by `uc_restore`, not checkpointed (r24-5), tangency by the cancellation-safe residual `R − |c_A|` with the 4-ulp band resolved exactly by an error-free expansion, every positive radius kept (r16-2, r17-5, r18-6) and accepted at a lattice point the next sweep accepts by the same member-relative predicate (r16-3), checked in each member's own frame through F4's integer carry with an outward fallback that keeps tangential travel (r19-2), candidates ranked by that strict check (r19-1), the carriage constraints dropped for the rest of the tick only when it fails (the pinch; r13-4, r14-3, r15-1, r15-4, r15-5), solved relative to the support's motion under the grounded law (r14-4), rounded to the first lattice point the next sweep accepts with zero normal progress allowed (opposing pairs within 3 s-units, away from the nearer; r11-4, r12-5, r13-5), the start classification run before the zero-motion stop (r12-6), everything after the slide against end-of-tick geometry; an aperture endpoint that activates on a walker after its stage 5 (openings are never deferred) counted at activation in `walk_overlaps` and met as a start penetration (the end-of-tick guarantee stated against the collisions stage 5 used); **a carriage pinch** — no pose clear of a moving carriage without crossing static geometry — keeps the walker clear of static geometry, adds the carriage triangle to the overlap set and counts it (`walk_overlaps`); the touching allowance clamped at zero, so non-deepening motion is always admitted; the bracket's upper end a verified point (the feature's valid interval, else the whole segment–triangle minimiser, else no hit); one capsule axis per query | **Declared** | adopt |
 | Locality | every member of every query rejected per axis in exact `i128` before any narrowing (environment by its root AABB, ship by its full contact reach, carriage by its AABB, sensors by the sensor reach), each query by its own swept AABB (the lift's whole leg included; walker-shaped `e_q < 2¹³` mm, the lift's `< 2¹⁹` mm), rebased offsets below `2²⁷` mm | **Declared** | adopt |
 | Stage exclusions | F5's and F6's exclusions kept (Transit, settled, `OutOfRange`: no sample or crossing as those packages say; an `OutOfRange` walker skips F8's crossing too); walker crossings after every F5/F6 stage-6 step; F8's interior steps (lifts, sensors, deferrals) run for every live ship | **Declared** | adopt |
 | Support transport | the deck point under the feet, one support-local point carried back with the end pose minus the same point carried back with the start pose (rotation included; exactly zero for an unmoved support, r17-7), taken into the support with the start pose's inverse for the starting feet and the end pose's inverse for the committed feet (r18-7), not the instantaneous point velocity; inherited as the velocity on release; a support whose transport exceeds 600,000,000 s-units on any axis in a tick (`V_sup` = 10 m/s, compared in lattice units) is not a support; support cleared at every relocation | **Declared** (F4's link algebra) | adopt |
@@ -3216,8 +3271,8 @@ PR 1 and PR 2 bring in these rows. Part B's settled decisions (§16) become rows
 | One height tolerance for stepping and blocking | 4.3, 4.6 | a riser within 0.25 mm above the leg gap | stepped onto, not blocked: the step limit is `g + 0.25 mm` | PR 2 steps |
 | The step-up | 4.3 | a grounded walker meeting the edge of a tread it could step onto | one rise (as far as clear, up to `g_s`), advance and settle per tick against end-of-tick geometry, committed only onto the top of the edge that blocked, else nothing of it remains; the blocking tread is what is connected to the edge within the tread box (a tread leaving the box and re-entering counts only in its connected part), and the second settle's feet are the path's first entry rounded to the nearest s-unit (r21-6) | PR 2 steps |
 | A tread no endpoint probe selects | 4.3, 4.6 | a tread the body passes over (riser at most `g`) that neither the previous tick's probe nor this tick's selects — the tick's actual travel carries the feet past its selection region (within `√(r_g² − (r_g − h)²)` of its edge for `h < r_g`: 15.78 mm for a 1 mm lip under the Player's probe; `r_g` for a taller tread); the Player's own data reaches it (377.78 mm on the first grounded tick after a 100 m/s landing) | crossed at the support's height, never stepped onto, nothing penetrated (r21-7, r22-4): a 2 mm, 589 mm rail is passed by the landing Player from 180 mm short and at 12 m/s with a 62.5 mm probe, while the 590 mm one is stepped onto and the 591 mm one blocks | PR 2 steps (the three rails, the landing Player, the lip) |
-| The support-plane condition | 4.3, 4.5 | a grounded walker against a surface nearly parallel to its support (a ceiling sloping 1:2,000), or pressed down by a carriage | members at rest relative to the support never move the feet off the support plane (full normals, no threshold): the walker stops where such a surface closes on it, and a sideways push never carries it over a refused riser; a moving member may push it sideways or lift it by its own rise, never lower it through the plane — pressed down, it is pinched; a rider lifted into a fixed obstruction releases its carriage support and stands blocked below it, the deck rising past its feet; sustained, the deck then penetrates the body (counted in `walk_overlaps`) and, beyond the probe's reach, is no longer a support, and the walker falls through it (r22-1, r23-1, r23-2, r24-3); a lift is only through the lifting member's own contact, never past a static riser (r24-1) | PR 2 the support-plane condition, blocked |
-| Tangent velocity fitted to the limits | 4.3, 9.2 | a grounded or landing walker whose tangent velocity exceeds 100 m/s on an axis (uphill on a steep slope at speed) | the support-relative horizontal speed is reduced until the tangent fits, so the stored, published and relocated velocity stays along the plane (within one v-unit) and the walker is slower along the slope than it came in (r24-4) | PR 2 slopes |
+| The support-plane condition | 4.3, 4.5 | a grounded walker against a surface nearly parallel to its support (a ceiling sloping 1:2,000), or pressed down by a carriage | the walker's own move never leaves the support plane (full normals, no threshold): it stops where such a surface closes on it; a moving member acts only by its own push, which may move the walker sideways or lift it by its own rise, never lower it through the plane, and is clamped so it never carries it past a refused riser — pressed down, the walker is pinched; a rider lifted into a fixed obstruction releases its carriage support and stands blocked below it, the deck rising past its feet; sustained, the deck then penetrates the body (counted in `walk_overlaps`, possibly with no touching tick before) and, beyond the probe's reach, is no longer a support, and the walker falls through it (r22-1, r23-1, r24-3, r25-1, r25-2, r25-5); a carriage that lifts the walker and holds it lifts it for real, its later moves starting from there; a walker follows a receding member one tick behind | PR 2 the support-plane condition, blocked |
+| Tangent velocity fitted to the limits | 4.3, 9.2 | a grounded or landing walker whose tangent velocity exceeds 100 m/s on an axis (uphill on a steep slope at speed) | the support-relative horizontal speed is reduced to a neighbouring lattice point whose tangent fits, so the stored, published and relocated velocity stays along the plane (within F8-20's rounding) and the walker is slower along the slope than it came in (r24-4, r25-6) | PR 2 slopes |
 | `walk_*` counters are diagnostics | 7.4 | a restore; a long session | counted in walker-ticks, reset to zero by `uc_restore`, not in the checkpoint or the state hash: totals differ between a restored and an uninterrupted host, increments do not (r24-5) | PR 2 ABI |
 | Reacquisition after a relocation | 5.2 | a walker supported at a finite edge when it crosses a grid boundary | the next ground step accepts the grounded step test against its carried feet, once; an airborne walker gets only the crossing test | PR 2 crossings |
 | Doors without door data | 3.2 | a door the runtime recognises by its Mannequin Open/Close clips (no `SCItemDoorParams`) | its clip played at speed 1; its origin the centre of its closed triangles | PR 1 archive; PR 2 Golem walk-out |
@@ -3506,3 +3561,4 @@ Section numbers in rows 1–4 refer to the brief as it stood in that round.
 | 22 | Astra (`out/review/f8-brief-astra22.md`) | 7 (1 P1, 6 P2) | Revised (r23). Astra confirmed the numbering after F6 (kinds 7–8, commands 22–25, the capability bits, ABI v3.4, encoding 5, checkpoint v7, `RULES_VERSION` 5, the 196,992-event bound), the round-21 resolutions and Part B's sufficiency. **1** the support-plane condition is a constraint of the grounded solve, not a projected normal: an equality face `(x − ρ_S ê_S) · n̂_S = (d − ρ_S ê_S) · n̂_S` when every contact is on a member at rest relative to the support, one-sided (never lowered through the plane) when some contact moves relative to it; every contact keeps its full normal, with no `|n_t| < 10⁻³` threshold; `F` gains clause (iv), the plane condition on the lattice point (never lowered; raised by at most 2 s-units of rounding; exact on a level support); a carriage pressing a grounded walker down is a pinch against its support; review r22's 1:2,000 ceiling under sustained input keeps the feet on the floor and the head's clearance, with parallel, sloped and carriage variants (§4.3, §4.5, §10, §11, §12). **2** F8-21 orders crossings by an overflow-free quotient-and-remainder comparison (Euclid's steps, operands never above the originals), also deciding exact ties; a 60°, 201 m long-edge fixture whose cross-multiplication needs more than 127 bits, checked against the exact oracle on both targets (§4.3, §9.1, §10). **3** the integer debit stays the responses'; each F8-9 split is uncharged and adds less than `2√3` s-units of non-collinearity to the path, so the tick's moves total at most `|d₀| + P + 1 + 4 · 2√3` s-units; a non-collinear split after the tangency fixture exhausts the slack tested (§4.5, §9.1, §10, §11). **4** the exception is restated by the support each endpoint probe selects and the tick's actual travel: a low tread competes with the floor only within `√(r_g² − (r_g − h)²)` of its edge (15.78 mm for a 1 mm lip), and the Player's own landing at 100 m/s travels 377.78 mm on its first grounded tick; the register row rewritten; a Player landing-to-rail regression (589 / 590 / 591 mm) and the lip's selection region added (§4.3, §4.6, §10, §11, §12). **5** refused by name at prep as a Phase 1 contract, since no prepared scenario has such a binding (the C2's eight sensors sit in their containers and its one lift carries only its gate and inner buttons; the Golem has no sensor or lift): a carriage-owned sensor opening a free aperture (by the writer, which alone sees the owner) and a carried door that is not its lift's gate (by the writer, merge and admission); the shaft check's origins are therefore fixed; synthetic refusals and the vacated and displaced positions tested (§3.2, §3.5, §6.3, §10, §11, §12). **6** a door's ticks must agree across every qualifying rig its clip binds, else the writer refuses the aperture listing each rig with its ticks in rig-id order; tested at speeds 1 and 2 in both enumeration orders, 1 and 1 accepted, a non-qualifying rig ignored; the archive test lists real multi-rig apertures (§3.2, §10, §11, §12). **7** PR 2 runs `DeepRefusals` on `phase1_clearance`, asserting that the wrong-environment and wrong-vehicle-level cases executed with their refusals, and reports them as not applicable on `phase1_route` (§10, §14). Owner questions unchanged |
 | 23 | Astra (`out/review/f8-brief-astra23.md`) | 5 (2 P1, 3 P2) | Revised (r24). Astra confirmed the numbering after F6, round 22's other resolutions (the measured limits, the forest bound, the route split, the epoch fences, destination clearance, the overflow-free tread ordering, the per-split allowance, the landing-to-rail regression, the explicit F10 negative runs) and Part B's sufficiency. **Findings 1 and 2 are answered by one restatement of the support-plane condition, per member's own contribution (§4.3)**: with `h` the height change across the support plane relative to the support, the response keeps `h(y_d) ≤ h(y) ≤ h(y_d) + λ`, `λ` the largest rise of a moving contact relative to the support — nothing lowers the walker through the plane, a member at rest relative to the support never lifts it, a moving one at most by its own rise; one equality face when `λ = 0`. **1** in a pinch the support faces of a carriage support are released with that carriage's other constraints, for the displacement and the velocity; `x′ = 0` is then always available; the walker stays under what held it, the deck moves past its feet (no triangle penetrated, nothing joins the overlap set), and the ground step leaves it blocked at `f₁`, grounded on the deck, `support_vel` the carriage's step, counted once in `walk_blocked`; review r8's rider fixture extended to assert the per-solve release, the support, counters and velocity, and the next restored tick (§4.3, §4.5, §10, §11, §12). **2** a sideways push contributes no rise (`λ = 0`), so a refused 591 mm riser keeps blocking in mixed contact sets; review r23's fixture pinned in both contact orders, the 1 mm lateral push surviving and the feet on the approach side, with a rising variant bounded by its 20 mm rise (§4.3, §10). **3** the support faces' insertion (the equality in `W` and every `A` from the first round; with `λ > 0` lower and upper faces joining when `F` refuses on clause (iv)), their tie key (after the contacts, lower before upper, before the limit faces), their feasible-side normals (`±n̂_S`) in the fallback, and clause (iv) in `c_F` (`m + 2`, `m + 5` under the grounded law); a 45° overhanging carriage wall moving `(50, 0, 20)` mm adds the lower face and keeps the 100 mm along Y, its work counter checked on both targets (§4.5, §10). **4** on a vehicle with a lift, a door whose qualifying rigs have different origins is refused by name at prep (one stored origin cannot reproduce the runtime's per-rig shaft test); equal origins give that one, and a liftless vehicle stores the least rig id's; tested on opposite sides of a path box's boundary in both enumeration orders (§3.2, §6.3, §10, §11, §12). **5** a ship that joins a walker's contact set at stage 6 (F6's arrival, an F5 crossing) is counted on arrival by a new arrival check after the activation check, the walker not moved, then met as a start penetration; the end-of-tick guarantee lists it; an outside-grid hull overlap beside the arrival-entry test checks membership, the counter on both ticks and restore (§4.1, §4.5, §5.2, §12). Owner questions unchanged |
 | 24 | Astra (`out/review/f8-brief-astra24.md`) | 5 (1 P1, 4 P2) | Revised (r25). Astra confirmed the numbering after F6, the recounted pack sizes (4,726,803 Green Glade triangles, 5,197,910 across the pre-split route), the measured limits, the route split, the earlier resolutions (destination clearance, epoch fences, the multi-rig origin refusal, the explicit F10 negative runs) and Part B's sufficiency. **1** the lift is per member: `λ_j` counts a moving member's rise only when its own contact can push the walker up (`n̂_j · n̂_S > 0`), so review r24's vertical wall rising 20 mm lifts nothing; and no member's motion relaxes another's constraint — every contact on a member at rest relative to the support is also checked on `y_∥`, the response with any lift removed (an in-plane companion half-space in the solve, joining when `F` refuses on it, keyed after its contact; `c_F` at most `2m + 2` / `2m + 5` when `λ > 0`), so a refused static riser blocks in every mixed-contact solve; the rising-wall fixture and a lifting chamfer beside the riser, each in both contact orders, assert the committed horizontal position and the rise (§4.3, §4.5, §10, §11, §12). **2** the arrival check runs for every walker against the members its last clearance check tested — its last successful destination-clearance check in that stage 6, else its stage-5 commit check — so a ship crossing into a parent after a lower-id walker's own crossing is counted; tested in both persistent-id orders with the counter and restore (§4.5, §5.2, §12). **3** a sustained pinch passes through released support (`walk_blocked`), carriage overlap (dropped while touching, first counted in `walk_overlaps` when the deck is newly penetrated at `γ > g + 0.5` mm, then by every start classification) and support loss (no candidate once `γ > g + 1 mm + 2 r_g`, 841 mm for the Player; airborne, falling through the penetrated deck, Declared); the sustained-ascent fixture runs through all three with a restore on the tick before penetration (§4.5, §10, §12). **4** a grounded tangent velocity over the limits is fitted along the slope — the support-relative horizontal speed scaled by the exact rational `φ`, `ρ` recomputed, at most one v-unit of F8-20 rounding saturated — when recording a landing and when forming a grounded move; a jump fits its tangent part before adding `v_j`; the Player's uphill landing on `z = 1.1 x` at 100 m/s stores about `(90.91, 0, 100)` m/s along the plane, tested with a same-tick relocation and the next restored tick (§4.3, §9.1, §9.2, §10, §11, §12). **5** `walk_*` counters are host diagnostics like `dropped_sends`: walker-ticks (at most one per walker per tick), zero at session creation and after every successful `uc_restore`, saturating, never in the checkpoint or the state hash; every comparison across a restore compares per-tick increments (§7.4, §10, §12). Owner questions unchanged |
+| 25 | Astra (`out/review/f8-brief-astra25.md`) | 6 (2 P1, 4 P2) | Revised (r26), **restructured**. Astra confirmed the numbering after F6, the recounted pack sizes (4,726,803 Green Glade triangles, 5,197,910 across the pre-split route), the route split, destination clearance, the epoch fences, the revised arrival check, the restore-counter baseline and Part B's sufficiency. **Findings 1 and 2 were the same failure as rounds 22–24's** — a walker crossing a refused static riser on lift from somewhere else (an earlier slide iteration; a second moving carriage) — because moving members' lifts and static constraints shared one joint solve, and each round's patch opened another path. **Collide and slide is now two phases (§4.3, §4.5)**: **Phase A**, the walker's own move, collides and slides against every member frozen at its pose at the tick's start in the support's frame of motion, under the grounded law with the support-plane equality and the step-up as the only way up — rounds 13 and 17's law with no moving member in it, which never pinches; **Phase B**, each member moving relative to the support pushes in canonical order by the least displacement along its own contact normals that resolves its own relative step (never lowering the walker, lifting it at most by its own rise through its own up-facing contacts), each push clamped alone against everything else, the up-facing at-rest contacts' in-plane half-spaces included, and the pinch when no clamp keeps it — a carriage gives way, or for non-carriage geometry against a carriage support the support is released (round 23's release). Lift comes only from a member's own push; `λ`, the per-member companion and clause (iv)'s mixed variants are gone; the bounded problem and the single predicate `F` remain, now posed by three callers (Phase A's responses, pushes, clamps); the push budget is shared by the tick's pushes; the path bound counts `N_s ≤ 4 + 4K` splits; the work bound is `8 + 12 K` solves a tick; carriages are never split (Phase B advances each by its whole step). Declared consequences: a walker following a receding member is one tick behind; two carriages closing from opposite sides — the earlier in canonical order pushes, the later gives way; a carriage that lifts and holds the walker lifts it for real. **Restated fixtures**, values derived independently: round 15's bounded case (now a carriage wall `−x + 0.4 y ≥ 50` mm, the push clamped to `(0, 125, 0)` mm; at 100 mm the carriage gives way), the receding wall, the integer split, the step-up's time rule (an end check), the released support (Phase B's release), the budget and oblique pairs (Phase B pinches); the tangency fixtures pinned as solver fixtures with unchanged values. **1** the two-hit riser from 28 mm short with a 3 mm carriage lift, **2** the 591 mm box on a carriage translating along its edge beside a chamfer carriage rising 20 mm — each in both contact orders, the feet on the approach side (§10). **3** retired: the clamp's in-plane half-space is a linear constraint on the response itself, evaluated like every contact on the carried integer response with the member-local in-plane normal, so no lift-removed vector is formed or rounded (§4.5 `F` (v), F8-10). **4** the overhanging wall faces down, so its push's support faces are one equality face (asserted), the response `(30, 100, 0)` mm; a separate fixture adds an up-facing face (`h_c` = 20 mm) whose push minimum lies below the floor, so the lower face joins `W` and the push is `(30, 20, 0)` mm (§10). **5** the C2-speed sustained pinch asserts the direct clear-to-penetrated transition (544.33 to 602.67 mm, no touching tick) and its first `walk_overlaps` increment; a second fixture ends a tick inside the touching band (the uncounted touch); both restore on the tick before penetration (§4.5, §10). **6** the tangent fit takes the first of the exact scaled point's four horizontal neighbours, ranked by distance, whose recomputed rise fits all three limits (else a 5 v-unit-margin truncation); the mixed-sign landing on `z = 2x + 1.5y` stores `(−42,106, 4,000,056,141)` with rise 6,000,000,000, tested on both targets with a relocation and a restore (§4.3, §9.1, §10). Owner questions unchanged |
