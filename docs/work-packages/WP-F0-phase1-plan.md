@@ -125,7 +125,9 @@ distribution.
   content. A missing one is refused before play (`UC_INCOMPATIBLE` at creation, a denied `Create` after). F1 adds the
   check; F4 and F6 declare their pairs. The ship requirement `(quantum, 1)` is the **ruleset's**, beside the flight
   model's pairs, whatever the model (WP-F6 PR 1). A test refuses an older pack (kind 3 only) against a ruleset that
-  requires a quantum kind (`uc-rules` `tests/quantum.rs`, `ucsim` `tests/pack.rs`).
+  requires a quantum kind (`uc-rules` `tests/quantum.rs`, `ucsim` `tests/pack.rs`). WP-F8 PR 1 adds `(interior, 1)` to
+  every ship and to every environment (`Requirements::environment`), and a walker requires `(actor, 1)` (the walker
+  kind is PR 2's); an older bundle is refused (`uc-rules` `tests/interior.rs`, `ucsim` `tests/pack.rs`).
 
 **Identity.** The model and its version are part of the ruleset version (`RulesetId`). A session refuses a peer or a
 checkpoint with another model or other content before play. Tests cover a mismatched model, mismatched content and a
