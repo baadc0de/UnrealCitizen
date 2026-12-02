@@ -1,0 +1,342 @@
+{
+ "stance_rows": [
+  [
+   17,
+   18,
+   19,
+   20,
+   21,
+   22,
+   23,
+   24,
+   25,
+   26,
+   27,
+   28,
+   29,
+   30,
+   31,
+   32
+  ],
+  [
+   34,
+   35,
+   36,
+   37,
+   38,
+   39,
+   40,
+   41,
+   42,
+   43,
+   44,
+   45,
+   46,
+   47,
+   48,
+   49
+  ],
+  [
+   51,
+   52,
+   53,
+   54,
+   55,
+   56,
+   57,
+   58,
+   59,
+   60,
+   61,
+   62,
+   63,
+   64,
+   65,
+   66
+  ],
+  [
+   68,
+   69,
+   70,
+   71,
+   72,
+   73,
+   74,
+   75,
+   76,
+   77,
+   78,
+   79,
+   80,
+   81,
+   82,
+   83
+  ],
+  [
+   85,
+   86,
+   87,
+   88,
+   89,
+   90,
+   91,
+   92,
+   93,
+   94,
+   95,
+   96,
+   97,
+   98,
+   99,
+   100
+  ]
+ ],
+ "stances": [
+  {
+   "size_um": [
+    360000,
+    360000,
+    150000
+   ],
+   "height_collider_um": 1100000,
+   "ground_contact_eps_um": 10000,
+   "ground_trace_spread_um": [
+    250000,
+    250000
+   ],
+   "capsule_axis_ppm": [
+    0,
+    0,
+    1000000
+   ],
+   "pivot_um": [
+    0,
+    0,
+    0
+   ],
+   "view_offset_um": [
+    150000,
+    0,
+    1690000
+   ]
+  },
+  {
+   "size_um": [
+    360000,
+    360000,
+    150000
+   ],
+   "height_collider_um": 1050000,
+   "ground_contact_eps_um": 10000,
+   "ground_trace_spread_um": [
+    250000,
+    250000
+   ],
+   "capsule_axis_ppm": [
+    0,
+    0,
+    1000000
+   ],
+   "pivot_um": [
+    0,
+    0,
+    0
+   ],
+   "view_offset_um": [
+    150000,
+    0,
+    1690000
+   ]
+  },
+  {
+   "size_um": [
+    370000,
+    410000,
+    50000
+   ],
+   "height_collider_um": 770000,
+   "ground_contact_eps_um": 10000,
+   "ground_trace_spread_um": [
+    250000,
+    250000
+   ],
+   "capsule_axis_ppm": [
+    0,
+    0,
+    1000000
+   ],
+   "pivot_um": [
+    150000,
+    100000,
+    0
+   ],
+   "view_offset_um": [
+    350000,
+    0,
+    1000000
+   ]
+  },
+  {
+   "size_um": [
+    390000,
+    410000,
+    150000
+   ],
+   "height_collider_um": 1050000,
+   "ground_contact_eps_um": 10000,
+   "ground_trace_spread_um": [
+    250000,
+    250000
+   ],
+   "capsule_axis_ppm": [
+    0,
+    0,
+    1000000
+   ],
+   "pivot_um": [
+    0,
+    0,
+    0
+   ],
+   "view_offset_um": [
+    150000,
+    0,
+    1690000
+   ]
+  },
+  {
+   "size_um": [
+    330000,
+    330000,
+    150000
+   ],
+   "height_collider_um": 1200000,
+   "ground_contact_eps_um": 10000,
+   "ground_trace_spread_um": [
+    250000,
+    250000
+   ],
+   "capsule_axis_ppm": [
+    0,
+    0,
+    1000000
+   ],
+   "pivot_um": [
+    0,
+    0,
+    0
+   ],
+   "view_offset_um": [
+    150000,
+    0,
+    1200000
+   ]
+  }
+ ],
+ "speeds_um_s": [
+  [
+   900000,
+   1400000,
+   2250000,
+   3400000,
+   5580000,
+   7200000,
+   3400000
+  ],
+  [
+   900000,
+   2100000,
+   2300000,
+   0,
+   2300000,
+   0,
+   2300000
+  ]
+ ],
+ "modifiers_ppm": [
+  [
+   750000,
+   750000,
+   750000,
+   0
+  ],
+  [
+   700000,
+   1000000,
+   700000,
+   0
+  ]
+ ],
+ "inertia_ppm": 50000000,
+ "inertia_accel_ppm": 50000000,
+ "air_control_ppm": 0,
+ "air_resistance_ppm": 0,
+ "max_climb_angle_udeg": 50000000,
+ "min_fall_angle_udeg": 50000000,
+ "min_slide_angle_udeg": 75000000,
+ "mass_g": 110000,
+ "max_vel_ground_um_s": 32000000,
+ "time_impulse_recover_us": 1000000,
+ "jump_height_um": 500000,
+ "use_jump": true,
+ "default_gait": 4,
+ "provenance": [
+  "fixture:Player/stance_row.Stand",
+  "fixture:Player/stance_row.StandArmed",
+  "fixture:Player/stance_row.Crouch",
+  "fixture:Player/stance_row.Ladder",
+  "fixture:Player/stance_row.Seated",
+  "fixture:Player/Stand.size",
+  "fixture:Player/Stand.heightCollider",
+  "fixture:Player/Stand.groundContactEps",
+  "fixture:Player/Stand.groundTraceSpreadSizes",
+  "fixture:Player/Stand.capsuleAxis",
+  "fixture:Player/Stand.pivot",
+  "fixture:Player/Stand.viewOffset",
+  "fixture:Player/StandArmed.size",
+  "fixture:Player/StandArmed.heightCollider",
+  "fixture:Player/StandArmed.groundContactEps",
+  "fixture:Player/StandArmed.groundTraceSpreadSizes",
+  "fixture:Player/StandArmed.capsuleAxis",
+  "fixture:Player/StandArmed.pivot",
+  "fixture:Player/StandArmed.viewOffset",
+  "fixture:Player/Crouch.size",
+  "fixture:Player/Crouch.heightCollider",
+  "fixture:Player/Crouch.groundContactEps",
+  "fixture:Player/Crouch.groundTraceSpreadSizes",
+  "fixture:Player/Crouch.capsuleAxis",
+  "fixture:Player/Crouch.pivot",
+  "fixture:Player/Crouch.viewOffset",
+  "fixture:Player/Ladder.size",
+  "fixture:Player/Ladder.heightCollider",
+  "fixture:Player/Ladder.groundContactEps",
+  "fixture:Player/Ladder.groundTraceSpreadSizes",
+  "fixture:Player/Ladder.capsuleAxis",
+  "fixture:Player/Ladder.pivot",
+  "fixture:Player/Ladder.viewOffset",
+  "fixture:Player/Seated.size",
+  "fixture:Player/Seated.heightCollider",
+  "fixture:Player/Seated.groundContactEps",
+  "fixture:Player/Seated.groundTraceSpreadSizes",
+  "fixture:Player/Seated.capsuleAxis",
+  "fixture:Player/Seated.pivot",
+  "fixture:Player/Seated.viewOffset",
+  "fixture:Player/speeds.Stand",
+  "fixture:Player/speeds.Crouch",
+  "fixture:Player/modifiers.standing",
+  "fixture:Player/modifiers.crouched",
+  "fixture:Player/inertia",
+  "fixture:Player/inertiaAccel",
+  "fixture:Player/airControl",
+  "fixture:Player/airResistance",
+  "fixture:Player/maxClimbAngle",
+  "fixture:Player/minFallAngle",
+  "fixture:Player/minSlideAngle",
+  "fixture:Player/Mass",
+  "fixture:Player/maxVelGround",
+  "fixture:Player/timeImpulseRecover",
+  "fixture:Player/jumpHeight",
+  "fixture:Player/useJump",
+  "fixture:Player/defaultSpeed"
+ ]
+}
