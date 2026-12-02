@@ -54,7 +54,7 @@ or in a transition), and every Part B code, mode, field and capability bit is re
 
 **Dependencies.**
 - **F1** (merged).
-- **F6's numbering** (WP-F6 at `d04ee52`, the version approved for implementation, §8, §13; rounds 5–18 confirmed F8's numbering against it; F6 PR 1 is merged as `32220b7` (#102), and PR 2 — ABI v3.3, checkpoint v6, encoding 4, `RULES_VERSION` 4 — is being implemented on `wp/F6-leg`; F8 Part A starts after it merges), and F6's
+- **F6's numbering** (WP-F6 at `d04ee52`, the version approved for implementation, §8, §13; rounds 5–18 confirmed F8's numbering against it; F6 is fully merged: PR 1 as `32220b7` (#102) and PR 2 — ABI v3.3, checkpoint v6, encoding 4, `RULES_VERSION` 4 — as #103, so F8 Part A's prerequisite is met), and F6's
   stage exclusions (§7.3: Transit, settled), which F8 keeps (§4.1). F6 lands first and
   takes pack section kind 6, world schema 3, command 21, event codes 64–71, ABI v3.3 (`UC_CAP_QUANTUM` = 32,768,
   `UcBuffers` and `UcPublication` 136 bytes), registry encoding 4, checkpoint v6, `RULES_VERSION` 4 and
@@ -3668,7 +3668,7 @@ Numbers are round 5's (`out/review/f8-brief-astra5.md`).
   to another member, must be resolved against the whole pushing member, must account for partial advances and their
   rollback, must leave the stored velocity defined, and must keep every non-carriage triangle unpenetrated (review r26's
   findings 2–8). **Its planned basis is AVBD** (Augmented Vertex Block Descent, SIGGRAPH 2025), which the owner chose
-  for dynamic bodies, walker pushes included (decision D22, `docs/04-persistent-universe.md` §8, added by PR #104):
+  for dynamic bodies, walker pushes included (decision D22, `docs/04-persistent-universe.md` §8, merged as #104):
   the walker enters the AVBD solve as a **kinematic body** — its own move and its support's transport prescribed by
   this motor — so moving members' contacts with it are posed in one solver of contact constraints, and the follow-up
   defines how their result feeds back into the walker's next motion, rather than adding a push rule to the motor.
