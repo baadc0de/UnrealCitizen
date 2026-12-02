@@ -142,6 +142,17 @@ fn oriented(frame: FrameRef, pos: [i64; 3], vel: [i64; 3], orientation: [i32; 4]
         orientation,
     }
 }
+/// The world toy's glider (content 1): the synthetic ship without thrusters (WP-F5 PR 2).
+fn glider(frame: FrameRef, pos: [i64; 3], vel: [i64; 3]) -> Action {
+    Action::Create {
+        kind: UC_KIND_SHIP,
+        frame,
+        content: 1,
+        pos,
+        vel,
+        orientation: [0; 4],
+    }
+}
 fn body(frame: FrameRef, pos: [i64; 3], vel: [i64; 3]) -> Action {
     Action::Create {
         kind: UC_KIND_BODY,
@@ -449,6 +460,24 @@ pub fn scripts() -> Vec<Script> {
     s.at(2, 1, demand(7, 1, [FULL, 0, 0], [0; 3], UC_MODE_MAXIMUM, 600));
     s.at(2, 2, Action::Pilot(8, 1));
     s.at(2, 2, demand(8, 1, [-FULL, 0, 0], [0; 3], UC_MODE_MAXIMUM, 600));
+    out.push(s);
+
+    // WP-F5 PR 2 (§8 "Corpus"), flight-dependent, in the world toy's Hurston-like air (0.9 atm, 323.15 K, 80 km): on the
+    // body's +Z pole, where body +Z is level, the glider falling from rest 1 km above the datum; the glider started at
+    // its terminal speed 100 m up (34.766 m/s, §5.3); and the toy ship cruising along +X at its SCM target 1 km up
+    // (piloted from tick 2), its controller compensating the drag and the lift. Under the substitute the density
+    // damps them instead (§5.5).
+    const DATUM: i64 = 1_000_000_000;
+    let mut s = Script::on_world("free-fall", 120, Some(60));
+    s.at(1, 1, glider(BODY, [0, 0, DATUM + 1_000_000], STILL));
+    out.push(s);
+    let mut s = Script::on_world("terminal", 60, Some(30));
+    s.at(1, 1, glider(BODY, [0, 0, DATUM + 100_000], [0, 0, -34_766]));
+    out.push(s);
+    let mut s = Script::on_world("aero-cruise", 120, Some(60));
+    s.at(1, 1, ship(BODY, [0, 0, DATUM + 1_000_000], [203_000, 0, 0]));
+    s.at(2, 1, Action::Pilot(7, 1));
+    s.at(2, 1, demand(7, 1, [FULL, 0, 0], [0; 3], UC_MODE_SCM, 600));
     out.push(s);
 
     out

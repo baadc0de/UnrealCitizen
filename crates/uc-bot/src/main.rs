@@ -57,6 +57,7 @@ fn run() -> Result<(), String> {
     println!("{}", uc_conformance::world::witness());
     println!("{}", uc_conformance::terrain::witness());
     println!("{}", uc_conformance::environment::witness());
+    println!("{}", uc_conformance::environment::aero_witness());
     for line in uc_conformance::environment::published() {
         println!("{line}");
     }

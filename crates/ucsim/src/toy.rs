@@ -4,8 +4,10 @@
 //! pack's), so corpus ships in it have hull contact (WP-F4 §6). Its digest is the toy pack digest.
 //!
 //! The world toy (WP-F5 §8 "Corpus") is the same bundle plus the `uc-pack` body fixture's world section: a Hurston-like
-//! spinning body with its grid, a city on its pole and a hangar. A session whose config names its digest gets it, so
-//! the corpus's environment cases run through the same ABI without a pack file; every other case keeps the toy.
+//! spinning body with its grid and atmosphere, a city on its pole and a hangar. A session whose config names its digest
+//! gets it, so the corpus's environment cases run through the same ABI without a pack file; every other case keeps the
+//! toy. WP-F5 PR 2 adds a second ship asset to the world toy, the glider (content 1): the synthetic flight section with
+//! no thrusters, so the controller can apply nothing (the free-fall and terminal-speed cases).
 use std::sync::{Arc, OnceLock};
 use uc_pack::{Body, Bundle, Pack};
 use uc_rules::{Content, Requirements};
@@ -13,17 +15,27 @@ use uc_rules::{Content, Requirements};
 fn fixture(json: &str) -> Pack {
     serde_json::from_str(json).expect("the uc-pack fixtures parse")
 }
+fn flight() -> uc_pack::Flight {
+    serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json")).expect("the uc-pack flight fixture parses")
+}
+/// The glider: the synthetic flight section without thrusters (WP-F5 §8 "Free fall").
+fn glider() -> Bundle {
+    let mut f = flight();
+    f.thrusters.clear();
+    if let Some(ext) = f.ext.as_mut() {
+        ext.thrusters.0.clear();
+    }
+    Bundle::merge([
+        Bundle::single("glider", Body::Vehicle(fixture(include_str!("../../uc-pack/fixtures/vehicle.json")))),
+        Bundle::single("glider", Body::Flight(f)),
+    ])
+    .expect("the glider merges")
+}
 
 pub(crate) fn bundle() -> Bundle {
     Bundle::merge([
         Bundle::single("vehicle", Body::Vehicle(fixture(include_str!("../../uc-pack/fixtures/vehicle.json")))),
-        Bundle::single(
-            "vehicle",
-            Body::Flight(
-                serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json"))
-                    .expect("the uc-pack flight fixture parses"),
-            ),
-        ),
+        Bundle::single("vehicle", Body::Flight(flight())),
         Bundle::single("platform", Body::Environment(fixture(include_str!("../../uc-pack/fixtures/platform.json")))),
     ])
     .expect("the toy bundle merges")
@@ -35,13 +47,13 @@ pub fn encoded() -> &'static [u8] {
     BYTES.get_or_init(|| bundle().encode().expect("the toy bundle encodes"))
 }
 
-/// The encoded world toy: the toy bundle, then the body fixture's world section.
+/// The encoded world toy: the toy bundle, the glider, then the body fixture's world section.
 pub fn world_encoded() -> &'static [u8] {
     static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
     BYTES.get_or_init(|| {
         let world = serde_json::from_str(include_str!("../../uc-pack/fixtures/body.json"))
             .expect("the uc-pack body fixture parses");
-        Bundle::merge([bundle(), Bundle::single("body-route", Body::World(world))])
+        Bundle::merge([bundle(), glider(), Bundle::single("body-route", Body::World(world))])
             .and_then(|b| b.encode())
             .expect("the world toy encodes")
     })
