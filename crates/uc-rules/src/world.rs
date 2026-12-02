@@ -1464,6 +1464,7 @@ impl uc_core::ruleset::CoreCodec for Never {
 /// tick (4q), arrival and drop-out (6), and restore's quantum checks.
 #[path = "world_quantum.rs"]
 mod quantum_rules;
+pub use quantum_rules::QuantumView;
 
 #[cfg(test)]
 #[path = "world_frames_tests.rs"]
