@@ -5,6 +5,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "HAL/FileManager.h"
 #include "HAL/PlatformMemory.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
@@ -50,7 +52,7 @@ bool FUCSimApiTest::RunTest(const FString&)
     TestEqual(TEXT("version"), A->version, uint32(UC_ABI_VERSION));
     TestEqual(TEXT("whole table copied"), A->size, uint32(sizeof(UcApi)));
     for (const uint64 Cap : {uint64(UC_CAP_OFFLINE), uint64(UC_CAP_LIVE), uint64(UC_CAP_LOOPBACK), uint64(UC_CAP_CORPUS), uint64(UC_CAP_REGISTRY),
-                             uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT), uint64(UC_CAP_ENVIRONMENT), uint64(UC_CAP_QUANTUM)})
+                             uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT), uint64(UC_CAP_ENVIRONMENT), uint64(UC_CAP_QUANTUM), uint64(UC_CAP_FP_MODE)})
         TestTrue(FString::Printf(TEXT("capability 0x%llx"), (unsigned long long)Cap), (A->capabilities & Cap) != 0);
     // Code review r6: the negotiation accepts this table, and refuses it without any capability the game needs (an F4
     // library lacks UC_CAP_ENVIRONMENT and runs the old rotating-link rule).
@@ -66,7 +68,7 @@ bool FUCSimApiTest::RunTest(const FString&)
     TestEqual(TEXT("toy config record"), A->toy_config.size, uint32(sizeof(UcConfig)));
     // An older major (the v2 game) is refused before any record is exchanged.
     UcApi Other;
-    TestEqual(TEXT("major 2 refused"), uc_get_api(2, sizeof(Other), &Other), uint32(UC_INCOMPATIBLE));
+    TestEqual(TEXT("major 2 refused"), UCSim::Call(uc_get_api, uint32(2), uint32(sizeof(Other)), &Other), uint32(UC_INCOMPATIBLE));
     // A config with another rules digest is refused at creation.
     UcConfig Bad = UCSim::ToyConfig(UC_OFFLINE);
     Bad.rules_digest[0] ^= 1;
@@ -705,4 +707,175 @@ bool FUCSimRequestPinnedTest::RunTest(const FString&)
     TestTrue(TEXT("released, it can go"), One.MakeRoom());
     return true;
 }
+#if PLATFORM_CPU_X86_FAMILY
+namespace
+{
+constexpr unsigned int HostileMxcsr = UC_MXCSR_DEFAULT | (1u << 15) | (1u << 6); // FTZ | DAZ
+/** Run one call with this thread's MXCSR at Mode, then put back the test framework's value at once: only the call itself
+ *  (and the lambda around it) runs in Mode. OutAfter: MXCSR as the call left it. */
+template <typename TCall> uint32 UnderMxcsr(unsigned int Mode, unsigned int& OutAfter, TCall&& Call)
+{
+    const unsigned int Saved = _mm_getcsr();
+    _mm_setcsr(Mode);
+    const uint32 Rc = Call();
+    OutAfter = _mm_getcsr();
+    _mm_setcsr(Saved);
+    return Rc;
+}
+/** A raw session handle the test owns: stopped and destroyed through the call scope when the test leaves, an early return
+ *  after a failed check included (review r4). */
+struct FOwnedSession
+{
+    const UcApi* A = nullptr;
+    UcSession* S = nullptr;
+    FOwnedSession() = default;
+    FOwnedSession(const FOwnedSession&) = delete;
+    FOwnedSession& operator=(const FOwnedSession&) = delete;
+    ~FOwnedSession()
+    {
+        if (!S) return;
+        UCSim::Call(A->stop, S);
+        UCSim::Call(A->destroy, S);
+    }
+};
+} // namespace
+
+// docs/04-persistent-universe.md section 3, "The floating-point mode": the game's call scope at the real boundary. With
+// FTZ | DAZ set on this thread, calls through UCSim::Call succeed, publish the state a default-mode caller gets, and
+// leave the caller's MXCSR exactly as it was; a raw call, without the scope, is refused UC_BAD_FP_MODE and changes nothing,
+// but for the bootstrap (exempt, it announces UC_CAP_FP_MODE); raised exception flags alone are no reason to refuse. The
+// framework's own MXCSR, whatever it is, is left as the test found it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimFpModeTest, "UnrealCitizen.Sim.FpMode", Flags)
+bool FUCSimFpModeTest::RunTest(const FString&)
+{
+    // Whatever mode the framework runs this test in, the test leaves it exactly so (UnderMxcsr and the call scope restore
+    // what they found).
+    const unsigned int Framework = _mm_getcsr();
+    const UcApi* A = UCSim::Api();
+    if (!TestNotNull(TEXT("ABI v3 negotiated"), A)) return false;
+    const UcConfig Config = UCSim::ToyConfig(UC_OFFLINE);
+    const TArray<UcCommand> Toy = UCSim::ToyContent(1);
+    TArray<UcAdmission> Admissions;
+    Admissions.SetNumZeroed(Toy.Num());
+    // Every call of one run under Mode, through the scope: create, the toy content, 30 steps, the header's state hash. It
+    // stops at the first unexpected code; a created session belongs to Out from the create on.
+    auto Run = [&](unsigned int Mode, FOwnedSession& Out, UcPublication& OutHeader) {
+        unsigned int After = 0;
+        auto Scoped = [&](const TCHAR* What, uint32 Expected, auto&& Call) {
+            const bool bCode = TestEqual(FString::Printf(TEXT("%s under 0x%x"), What, Mode), UnderMxcsr(Mode, After, Call), Expected);
+            const bool bMode = TestEqual(FString::Printf(TEXT("%s: the caller's MXCSR after 0x%x"), What, Mode), After, Mode);
+            return bCode && bMode;
+        };
+        UcBuffers Empty = UCSim::Record<UcBuffers>();
+        Empty.frame_stride = sizeof(UcFrame);
+        Empty.entity_stride = sizeof(UcEntityView);
+        Empty.receipt_stride = sizeof(UcReceipt);
+        Empty.event_stride = sizeof(UcEvent);
+        Empty.tombstone_stride = sizeof(UcTombstone);
+        Empty.motion_stride = sizeof(UcMotion);
+        Empty.actuation_stride = sizeof(UcActuation);
+        Empty.quantum_stride = sizeof(UcQuantum);
+        const UcCursor Fresh = UCSim::FreshCursor();
+        OutHeader = UCSim::Record<UcPublication>();
+        Out.A = A;
+        UcSession* Handle = nullptr;
+        const bool bCreated = Scoped(TEXT("create"), UC_OK, [&] { return UCSim::Call(A->create, &Config, &Handle); });
+        Out.S = Handle;
+        return bCreated && Handle &&
+               Scoped(TEXT("submit"), UC_OK, [&] { return UCSim::Call(A->submit, Handle, Toy.GetData(), uint32(Toy.Num()), Admissions.GetData()); }) &&
+               Scoped(TEXT("step"), UC_OK, [&] { return UCSim::Call(A->step, Handle, 30u); }) &&
+               Scoped(TEXT("read"), UC_TOO_SMALL, [&] { return UCSim::Call(A->read, Handle, &Fresh, &Empty, &OutHeader); });
+    };
+    FOwnedSession Reference, Hostile;
+    UcPublication ReferenceHeader, HostileHeader;
+    if (!Run(UC_MXCSR_DEFAULT, Reference, ReferenceHeader) || !Run(HostileMxcsr, Hostile, HostileHeader)) return false;
+    TestEqual(TEXT("tick"), HostileHeader.tick, uint64(30));
+    TestEqual(TEXT("the default mode's state hash under FTZ | DAZ"), UCSim::Hex(HostileHeader.state_hash), UCSim::Hex(ReferenceHeader.state_hash));
+
+    // A raw call (no scope) under FTZ | DAZ: refused, MXCSR untouched, the session as it was.
+    // The size query first, then a buffer of that size; an empty array when either call fails.
+    auto Checkpoint = [&](UcSession* S) {
+        uint32 Required = 0;
+        TArray<uint8> Bytes;
+        if (!TestEqual(TEXT("checkpoint size"), UCSim::Call(A->checkpoint, S, nullptr, 0u, &Required), uint32(UC_TOO_SMALL))) return Bytes;
+        Bytes.SetNumZeroed(int32(Required));
+        if (!TestEqual(TEXT("checkpoint"), UCSim::Call(A->checkpoint, S, Bytes.GetData(), uint32(Bytes.Num()), &Required), uint32(UC_OK))) Bytes.Reset();
+        return Bytes;
+    };
+    const TArray<uint8> Before = Checkpoint(Hostile.S);
+    unsigned int After = 0;
+    TestEqual(TEXT("a raw step under FTZ | DAZ refused"), UnderMxcsr(HostileMxcsr, After, [&] { return A->step(Hostile.S, 1); }), uint32(UC_BAD_FP_MODE));
+    TestEqual(TEXT("the library never writes MXCSR"), After, HostileMxcsr);
+    UcStatus Raw = UCSim::Record<UcStatus>();
+    TestEqual(TEXT("a raw status under FTZ | DAZ refused"), UnderMxcsr(HostileMxcsr, After, [&] { return A->status(Hostile.S, &Raw); }), uint32(UC_BAD_FP_MODE));
+    TestEqual(TEXT("no status written"), Raw.tick, uint64(0));
+    // The bootstrap is exempt: a raw negotiation under FTZ | DAZ succeeds and announces the check.
+    UcApi Negotiated;
+    FMemory::Memzero(Negotiated);
+    if (TestEqual(TEXT("a raw uc_get_api under FTZ | DAZ served"),
+                  UnderMxcsr(HostileMxcsr, After, [&] { return uc_get_api(uint32(UC_ABI_VERSION), uint32(sizeof(UcApi)), &Negotiated); }), uint32(UC_OK)))
+        TestTrue(TEXT("UC_CAP_FP_MODE announced"), (Negotiated.capabilities & UC_CAP_FP_MODE) != 0);
+    TestTrue(TEXT("a checkpoint before"), Before.Num() > 0);
+    TestTrue(TEXT("the session unchanged"), Checkpoint(Hostile.S) == Before);
+    UcStatus St = UCSim::Record<UcStatus>();
+    TestEqual(TEXT("status"), UCSim::Call(A->status, Hostile.S, &St), uint32(UC_OK));
+    TestEqual(TEXT("still at tick 30"), St.tick, uint64(30));
+    TestEqual(TEXT("not terminal"), St.terminal_error, uint32(UC_OK));
+    // Raised exception flags are status, not mode: a raw call with every flag set is served.
+    const unsigned int Flagged = UC_MXCSR_DEFAULT | UC_MXCSR_FLAGS;
+    TestEqual(TEXT("a raw step with every exception flag raised"), UnderMxcsr(Flagged, After, [&] { return A->step(Hostile.S, 1); }), uint32(UC_OK));
+    for (FOwnedSession* Owned : {&Reference, &Hostile})
+    {
+        TestEqual(TEXT("stop"), UCSim::Call(A->stop, Owned->S), uint32(UC_OK));
+        TestEqual(TEXT("destroy"), UCSim::Call(A->destroy, Owned->S), uint32(UC_OK));
+        Owned->S = nullptr;
+    }
+    TestEqual(TEXT("the test framework's MXCSR as it entered"), _mm_getcsr(), Framework);
+    return true;
+}
+
+// Review r3 (Astra, P1): the bootstrap is exempt from the mode check, so it must not compute anything a mode can change
+// and cache it for the process. A second, cold instance of the library (a copy loaded beside the game's: its own
+// statics) is negotiated first under round-down; its toy configuration must carry the canonical pack digest (the game's
+// table, negotiated in the default mode), and a default-mode create with that digest must succeed.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimColdBootstrapTest, "UnrealCitizen.Sim.FpModeColdBootstrap", Flags)
+bool FUCSimColdBootstrapTest::RunTest(const FString&)
+{
+    const unsigned int Framework = _mm_getcsr();
+    const UcApi* A = UCSim::Api();
+    if (!TestNotNull(TEXT("ABI v3 negotiated"), A)) return false;
+    constexpr unsigned int RoundDownMxcsr = UC_MXCSR_DEFAULT | (1u << 13);
+    const FString Source = UCSim::LibraryDir() / TEXT("ucsim.dll");
+    const FString Copy = FPaths::ConvertRelativePathToFull(
+        FPaths::ProjectSavedDir() / TEXT("UCSimCold") / FString::Printf(TEXT("ucsim-cold-%u.dll"), FPlatformProcess::GetCurrentProcessId()));
+    if (!TestEqual(TEXT("the library copied"), IFileManager::Get().Copy(*Copy, *Source), uint32(COPY_OK))) return false;
+    void* Dll = FPlatformProcess::GetDllHandle(*Copy);
+    if (TestNotNull(TEXT("a second, cold instance loaded"), Dll))
+    {
+        using FGetApi = uint32 (*)(uint32, uint32, UcApi*);
+        const FGetApi GetApi = reinterpret_cast<FGetApi>(FPlatformProcess::GetDllExport(Dll, TEXT("uc_get_api")));
+        if (TestNotNull(TEXT("uc_get_api exported"), reinterpret_cast<void*>(GetApi)))
+        {
+            UcApi Cold;
+            FMemory::Memzero(Cold);
+            unsigned int After = 0;
+            // The cold instance's first call: the negotiation, raw, under round-down.
+            const uint32 Rc = UnderMxcsr(RoundDownMxcsr, After, [&] { return GetApi(uint32(UC_ABI_VERSION), uint32(sizeof(UcApi)), &Cold); });
+            if (TestEqual(TEXT("negotiated under round-down"), Rc, uint32(UC_OK)) && TestEqual(TEXT("the whole table"), Cold.size, uint32(sizeof(UcApi))))
+            {
+                TestEqual(TEXT("the canonical toy digest"), UCSim::Hex(Cold.toy_config.pack_digest), UCSim::Hex(A->toy_config.pack_digest));
+                const UcConfig Canonical = A->toy_config;
+                UcSession* S = nullptr;
+                const uint32 Created = UCSim::Call(Cold.create, &Canonical, &S);
+                TestEqual(TEXT("a default-mode create with the canonical digest"), Created, uint32(UC_OK));
+                if (Created == UC_OK && S) TestEqual(TEXT("destroy"), UCSim::Call(Cold.destroy, S), uint32(UC_OK));
+            }
+        }
+        FPlatformProcess::FreeDllHandle(Dll);
+    }
+    IFileManager::Get().Delete(*Copy, false, false, true);
+    TestEqual(TEXT("the test framework's MXCSR as it entered"), _mm_getcsr(), Framework);
+    return true;
+}
+#endif
 #endif

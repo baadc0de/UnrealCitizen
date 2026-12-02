@@ -12,7 +12,8 @@ uc-rules = { path = "../uc-rules" }
 uc-core = { path = "../uc-core" }
 uc-protocol = { path = "../uc-protocol" }
 blake3 = "1.8"
-serde_json.workspace = true
 
 [dev-dependencies]
+# The built-in bundles' generators and the checkpoint tests parse the uc-pack fixtures (test only, review r3).
+serde_json.workspace = true
 cbindgen = "=0.29.2"

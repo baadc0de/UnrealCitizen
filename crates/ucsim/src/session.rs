@@ -169,10 +169,20 @@ impl UcSession {
     }
     fn spawn(&mut self, name: &str, run: impl FnOnce(&Shared) + Send + 'static) -> Result<(), u32> {
         let shared = self.shared.clone();
+        #[cfg(test)]
+        let fake = crate::fpmode::fake::get();
         let handle = thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                if catch_unwind(AssertUnwindSafe(|| run(&shared))).is_err() {
+                #[cfg(test)]
+                crate::fpmode::fake::set(fake);
+                // A thread Rust spawned starts in the platform's default floating-point mode; debug builds assert it
+                // (`fpmode`, which never writes MXCSR). A failed assertion is a worker panic: the terminal UC_PANIC.
+                let start = |shared: &Shared| {
+                    debug_assert!(crate::fpmode::check().is_ok(), "the worker's FP mode {:#x}", crate::fpmode::current());
+                    run(shared)
+                };
+                if catch_unwind(AssertUnwindSafe(|| start(&shared))).is_err() {
                     shared.poison()
                 }
             })
@@ -260,6 +270,7 @@ fn scheduler(shared: &Shared) {
             shared
                 .lateness
                 .store(now.duration_since(deadline).as_nanos() as u64, SeqCst);
+            debug_assert!(crate::fpmode::check().is_ok(), "the worker's FP mode {:#x}", crate::fpmode::current());
             if let Err(code) = shared.step(&mut host) {
                 shared.terminate(code);
                 return;

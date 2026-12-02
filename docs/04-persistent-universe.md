@@ -262,6 +262,46 @@ position and velocity. Plain integer overflow wraps in all profiles for these cr
 the same behaviour in tests and shipping. FMA contraction, explicit `mul_add` and host-specific CPU flags are
 outside this build contract.
 
+**The floating-point mode.** The rules' binary64 arithmetic is bit-identical across the two targets only under the IEEE
+defaults, and on x86-64 that mode is the SSE control register MXCSR, which belongs to the calling thread: inside the
+Unreal process a plugin or a driver may leave flush-to-zero, denormals-are-zero or another rounding mode set. Rust may
+not change MXCSR's control bits itself (leaving them changed outside one `asm!` block is undefined behaviour), so the
+library never writes MXCSR and the caller owns the environment:
+- **The contract.** Every call requires the default x86-64 SSE mode: MXCSR's control bits at `UC_MXCSR_DEFAULT`
+  (`0x1F80`: every exception masked, round to nearest, FTZ and DAZ off); the sticky exception flags (`UC_MXCSR_FLAGS`,
+  bits 0–5) may be anything.
+  - **On Windows** that is the caller's obligation under the platform calling convention: the x64 convention requires
+    the caller to have MXCSR's standard control bits at a call unless the callee is documented to expect otherwise
+    ([MXCSR in the x64 calling convention](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170#mxcsr)).
+    A caller that enters in another mode has broken the platform ABI before any of our code runs; no compiled entry,
+    Rust or C, can make that call sound, so we add no assembly trampoline per export (review r2, declined).
+  - **On Linux** it is a **ucsim precondition**: the System V x86-64 ABI only obliges a callee to preserve the control
+    bits it was given, so a caller may legitimately run in, for example, `FE_DOWNWARD`
+    ([System V AMD64 ABI §3.2.1](https://gitlab.com/x86-psABIs/x86-64-ABI/-/blob/master/x86-64-ABI/low-level-sys-info.tex)).
+    ucsim documents that it is not such a callee: it requires the default mode.
+- **Detection, not a guarantee.** Every `uc_*` entry point but `uc_get_api` reads MXCSR (`stmxcsr`) and refuses a call
+  made in another mode with `UC_BAD_FP_MODE` (11, a return code announced by `UC_CAP_FP_MODE`, no version change),
+  before it reads an argument or touches any state: on detection nothing runs, nothing is touched and no output is
+  written (`uc_create`'s handle included) (`crates/ucsim/src/fpmode.rs`). This is best-effort detection of a caller
+  that breaks the contract.
+- **The bootstrap is exempt** and computes nothing a mode could change. `uc_get_api` runs no rules code, so any client
+  can negotiate and read `UC_CAP_FP_MODE`. The built-in contents it names (the toy, the world toy and the route bundle)
+  are checked-in bytes included at build time (`crates/ucsim/builtin/`), so negotiation and creation only copy and hash
+  fixed data (review r3: a first negotiation under round-down used to cache another toy digest for the process).
+- **Compatibility.** Clients in the default mode, which is every conforming Windows caller, see no behavioural change.
+  A caller in another mode now gets code 11 from every v3 operation but the bootstrap: on Windows only callers that
+  violate the platform ABI; on Linux also an existing client that runs in a directed rounding mode (or with FTZ or
+  DAZ), which the platform convention allows and the previous library served. Such a client sets the default mode
+  around its ucsim calls.
+- **The live workers** are spawned by Rust, so they start in the platform default (on Linux they inherit the creating
+  thread's environment, which the entry check has accepted); debug builds assert it at start and before each tick (a
+  failed assertion is a worker panic, the session's terminal `UC_PANIC`).
+- **The game's call scope meets the contract.** Every call the game makes goes through `UCSim::Call`
+  (`game/Source/UnrealCitizen/Public/Sim/UCSimFpMode.h`), which holds a `UCSim::FScopedCanonicalFpMode` for the call:
+  `_mm_getcsr`, `_mm_setcsr(0x1F80)`, the call into the DLL (opaque, so no floating-point code moves across it), then
+  the saved value restored exactly.
+- On other architectures every mode is accepted.
+
 ## 4. Orrery code and its assumptions
 
 Orrery code enters UnrealCitizen as **copied directories** in `crates/`, never as a submodule: only what a work

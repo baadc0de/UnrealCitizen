@@ -37,6 +37,16 @@
  * Concurrent calls can return UC_BUSY. Only the live scheduler steps a live
  * session. Stop before detaching readers, then destroy with exclusive ownership.
  * UC_PANIC/UC_POISONED are terminal. Status, stop and destroy remain available.
+ * Floating-point mode (UC_CAP_FP_MODE): every call but the uc_get_api bootstrap (which accepts
+ *  any mode) requires MXCSR's control bits at UC_MXCSR_DEFAULT (0x1F80: exceptions masked, round
+ *  to nearest, FTZ and DAZ off; the exception flags may be anything). On Windows that is the
+ *  caller's obligation under the x64 calling convention; on Linux it is a ucsim precondition
+ *  (System V lets a caller keep another mode).
+ *  Save, set and restore MXCSR around each call if this thread may hold another mode. The library
+ *  never writes MXCSR. Best-effort detection, not a guarantee: every function but uc_get_api
+ *  refuses a call made in another mode with UC_BAD_FP_MODE before any argument or state is read,
+ *  and writes no output (uc_create's handle included). A client that ran in another mode before
+ *  UC_CAP_FP_MODE (a directed rounding mode on Linux) now gets UC_BAD_FP_MODE.
  * Nanosecond timestamps are session-local. Grant admission, due, effective and
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
  */
@@ -109,6 +119,13 @@
  quantum events (codes 64–71) and tagged refusal receipts (`result = (21 << 32) | code`).
  */
 #define UC_CAP_QUANTUM 32768
+
+/*
+ The floating-point mode check (`docs/04-persistent-universe.md` §3): every call requires the default x86-64 SSE mode
+ (Windows: the caller's obligation under the x64 calling convention; Linux: a ucsim precondition); every entry point
+ but `uc_get_api` detects a call made in another mode and refuses it with `UC_BAD_FP_MODE`.
+ */
+#define UC_CAP_FP_MODE 65536
 
 #define UC_SEAT 1
 
@@ -183,6 +200,23 @@
 #define UC_POISONED 9
 
 #define UC_INCOMPATIBLE 10
+
+/*
+ The calling thread's MXCSR control bits are not those of `UC_MXCSR_DEFAULT` (FTZ, DAZ, another rounding mode or an
+ unmasked exception), which breaks the contract of every call (`UC_CAP_FP_MODE`): detected, the call was refused, and
+ no state read or changed, no output written. Set the default mode around every call (the exception flags may be anything) and repeat it.
+ */
+#define UC_BAD_FP_MODE 11
+
+/*
+ The floating-point mode every call requires: MXCSR with every exception masked, round to nearest, FTZ and DAZ off.
+ */
+#define UC_MXCSR_DEFAULT 8064
+
+/*
+ MXCSR's sticky exception flags (bits 0-5): status, not mode; the check ignores them.
+ */
+#define UC_MXCSR_FLAGS 63
 
 #define UC_OFFLINE 0
 
@@ -961,19 +995,22 @@ uint32_t uc_get_api(uint32_t major,
                     struct UcApi *out);
 
 /*
- Create a local offline or independently scheduled live session. On failure the handle is null.
+ Create a local offline or independently scheduled live session. On failure the handle is null, except on
+ UC_BAD_FP_MODE: that refusal writes nothing, and the output keeps the value it had.
 
  # Safety
  `config` must point to an aligned, initialized config and remain readable for the call.
  `out` must point to a separate, exclusively writable session pointer slot.
  */
-uint32_t uc_create(const struct UcConfig *config, struct UcSession **out);
+uint32_t uc_create(const struct UcConfig *config,
+                   struct UcSession **out);
 
 /*
  Create a session using the supplied simulation content. The caller may release the input after return.
 
  # Safety
- The config and output follow uc_create's contract. The byte array must be readable for len bytes.
+ The config and output follow uc_create's contract: on failure the handle is null, except on UC_BAD_FP_MODE, which
+ writes nothing. The byte array must be readable for len bytes.
  */
 uint32_t uc_create_with_pack(const struct UcConfig *config,
                              const uint8_t *bytes,

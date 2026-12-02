@@ -2,6 +2,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 mod checkpoint;
 mod corpus;
+/// The floating-point mode check of every entry point: Rust only (its codes are in `records`).
+///
+/// cbindgen:ignore
+pub mod fpmode;
 mod host;
 mod records;
 pub mod registrar;
@@ -20,7 +24,18 @@ use std::{
 };
 type CallResult = Result<(), u32>;
 
+// Every entry point but `uc_get_api` runs through `guard` or `session_call`, which first refuse a call made in another
+// floating-point mode than the default (`UC_BAD_FP_MODE`, `fpmode`), before any argument, handle or state is read. The
+// default mode is the caller's obligation (Windows) or a ucsim precondition (Linux); the refusal is best-effort detection
+// of a caller that breaks it, not a guarantee (`docs/04-persistent-universe.md` §3).
 fn guard(f: impl FnOnce() -> CallResult) -> u32 {
+    if let Err(code) = fpmode::check() {
+        return code;
+    }
+    caught(f)
+}
+/// Run `f`, ending any unwind here.
+fn caught(f: impl FnOnce() -> CallResult) -> u32 {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(())) => UC_OK,
         Ok(Err(e)) => e,
@@ -39,6 +54,9 @@ fn session_call(
     access: Access,
     call: impl FnOnce(&UcSession) -> CallResult,
 ) -> u32 {
+    if let Err(code) = fpmode::check() {
+        return code;
+    }
     // A non-null handle remains live until all calls are detached for destroy.
     let Some(session) = (unsafe { handle.as_ref() }) else {
         return UC_INVALID;
@@ -293,7 +311,9 @@ pub struct UcApi {
 /// `table_size` bytes. Read only the initialized prefix reported in `size`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi) -> u32 {
-    guard(|| {
+    // The bootstrap runs no rules code and is exempt from the mode check: any client can negotiate and read
+    // UC_CAP_FP_MODE, and a v3 client sees the bootstrap it always saw.
+    caught(|| {
         if major != UC_ABI_VERSION {
             return Err(UC_INCOMPATIBLE);
         }
@@ -326,7 +346,8 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
                 | UC_CAP_TOMBSTONES
                 | UC_CAP_FLIGHT
                 | UC_CAP_ENVIRONMENT
-                | UC_CAP_QUANTUM,
+                | UC_CAP_QUANTUM
+                | UC_CAP_FP_MODE,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,
@@ -356,7 +377,8 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
     })
 }
 
-/// Create a local offline or independently scheduled live session. On failure the handle is null.
+/// Create a local offline or independently scheduled live session. On failure the handle is null, except on
+/// UC_BAD_FP_MODE: that refusal writes nothing, and the output keeps the value it had.
 ///
 /// # Safety
 /// `config` must point to an aligned, initialized config and remain readable for the call.
@@ -409,7 +431,8 @@ fn create_session(
 /// Create a session using the supplied simulation content. The caller may release the input after return.
 ///
 /// # Safety
-/// The config and output follow uc_create's contract. The byte array must be readable for len bytes.
+/// The config and output follow uc_create's contract: on failure the handle is null, except on UC_BAD_FP_MODE, which
+/// writes nothing. The byte array must be readable for len bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_create_with_pack(
     config: *const UcConfig,
@@ -986,6 +1009,9 @@ mod schedule_tests;
 
 #[cfg(test)]
 mod quantum_tests;
+
+#[cfg(test)]
+mod fpmode_tests;
 
 /// PR 2 review r2: one configured identity installs one set of content frames, whichever call creates the session.
 #[cfg(test)]

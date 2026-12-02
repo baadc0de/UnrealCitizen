@@ -149,7 +149,7 @@ bool UUCGrantSubsystem::Open()
     if (!R.Token)
     {
         const uint32 Delay = uint32(FMath::Max(1, CVarDelay.GetValueOnGameThread()));
-        const uint32 Rc = A->registrar_create(Delay, nullptr, 0, &R.Token);
+        const uint32 Rc = UCSim::Call(A->registrar_create, Delay, nullptr, 0, &R.Token);
         if (Rc != UC_OK)
         {
             R.Token = 0;
@@ -173,7 +173,7 @@ bool UUCGrantSubsystem::Open()
         UE_LOG(LogUCGrant, Error, TEXT("UCGRANT_SESSION attach failed: %s"), UCSim::CodeName(Code));
         if (R.Users == 0)
         {
-            A->registrar_destroy(R.Token);
+            UCSim::Call(A->registrar_destroy, R.Token);
             R.Token = 0;
         }
         return false;
@@ -230,7 +230,7 @@ void UUCGrantSubsystem::Close()
         }
     if (--R.Users == 0 && R.Token)
     {
-        const uint32 Rc = UCSim::Api()->registrar_destroy(R.Token);
+        const uint32 Rc = UCSim::Call(UCSim::Api()->registrar_destroy, R.Token);
         UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_REGISTRAR destroyed token=%llu code=%s"), (unsigned long long)R.Token, UCSim::CodeName(Rc));
         R.Token = 0;
         R.NextRequest.Reset();
@@ -306,7 +306,7 @@ void UUCGrantSubsystem::RegisterSeats(TConstArrayView<FSCGrantSeat> Seats)
         Spec.ship = S.Ship;
         Spec.pilot = S.bPilot ? 1 : 0;
     }
-    const uint32 Rc = UCSim::Api()->registrar_seats(Registrar().Token, Specs.GetData(), uint32(Specs.Num()));
+    const uint32 Rc = UCSim::Call(UCSim::Api()->registrar_seats, Registrar().Token, Specs.GetData(), uint32(Specs.Num()));
     Count.SeatsRegistered += Rc == UC_OK ? Specs.Num() : 0;
     UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SEATS actor=%llu seats=%d ship=%s code=%s"), (unsigned long long)ActorId, Specs.Num(), *Hex(Seats[0].Ship),
            UCSim::CodeName(Rc));

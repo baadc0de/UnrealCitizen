@@ -9,6 +9,8 @@
 THIRD_PARTY_INCLUDES_START
 #include "ucsim.h"
 THIRD_PARTY_INCLUDES_END
+// Every call into the library goes through UCSim::Call (the default floating-point mode for the call).
+#include "Sim/UCSimFpMode.h"
 
 // At global scope: an elaborated `class FJsonValue` inside the namespace would declare UCSim::FJsonValue (code review r9).
 class FJsonValue;
