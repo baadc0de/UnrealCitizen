@@ -413,3 +413,79 @@ fn the_longest_leg_restored_past_planning() {
     assert_eq!((last.q(1).phase, last.q(1).cooldown_end), (Phase::Cooldown, last.tick + cool));
     assert_eq!(last.w.quantum_view(e).unwrap().arrival_tick, 0, "the leg has cleared");
 }
+
+// ---- §9: the coordinate cap, exactly ----
+
+/// A Transit leg at `index` 1 restated with its start (and origin, the route frame being the origin frame) moved by
+/// `shift` s-units, every derived field recomputed from the rules' own geometry and plan: `Δ = A − S` (`A` the same on
+/// an axis through the marker), `L`, the plan, the cursor, the position by the exact invariant and the velocity of the
+/// tick just moved. A shift of zero reproduces the real leg.
+fn restated(d: &mut uc_rules::encoding::Decoded, id: u64, shift: [i128; 3], law: &Law) {
+    use uc_rules::flight::num::div_half_away;
+    use uc_rules::quantum::plan::Ops;
+    let e = d.entities.get_mut(&PersistId(id)).unwrap();
+    let leg = e.ship.as_mut().unwrap().quantum.leg.as_mut().unwrap();
+    assert_eq!(leg.index, 1);
+    let a: [i128; 3] = std::array::from_fn(|i| leg.start[i] + leg.delta[i]);
+    let start: [i128; 3] = std::array::from_fn(|i| leg.start[i] + shift[i]);
+    let delta: [i128; 3] = std::array::from_fn(|i| a[i] - start[i]);
+    let length = geo::route_length(&delta);
+    let plan = Plan::new(law, i128::from(leg.v0), length).unwrap();
+    let w = plan.cursors(0, 1).0;
+    let mut ops = Ops::default();
+    let (travelled, u) = (plan.travelled(0, 1, w, 0, &mut ops), plan.last(0, 1, w, 0, &mut ops));
+    (leg.start, leg.delta, leg.length, leg.w) = (start, delta, length, w);
+    (leg.n1, leg.n2, leg.h, leg.c, leg.t) = (plan.ramp.n1 as u32, plan.ramp.n2 as u32, plan.h, plan.c, plan.t);
+    leg.origin_pos = std::array::from_fn(|i| leg.origin_pos[i] + shift[i]);
+    for i in 0..3 {
+        let t = delta[i] * travelled;
+        e.pos[i] = start[i] + t.div_euclid(length);
+        leg.rem[i] = t.rem_euclid(length);
+        e.vel[i] = div_half_away(delta[i] * u, length) as i64;
+    }
+}
+
+/// §9's coordinate cap, `2⁶¹` µm per axis of the route frame, on exact s-unit coordinates (code review r4, finding 1:
+/// a start of `2⁶¹ × 3,600 + 1` s-units rounds back to `2⁶¹` µm). Two destinations on the star frame's ±Y axis, 1,100 km
+/// inside the cap (their arrival radius 24 km); a calibrated ship facing each placed by a restore at the cap exactly and
+/// one s-unit beyond, on both signs. At the cap Engage departs and the leg restores; one s-unit beyond, Engage is
+/// refused 13 (the ship untouched), and the departed leg restated one s-unit further out (every derived field
+/// recomputed, so only the cap can refuse it) is refused on restore by the same predicate.
+#[test]
+fn the_coordinate_cap_is_exact() {
+    let cap = (1i128 << 61) * 3_600;
+    let inside_um = (1i64 << 61) - 1_100_000_000_000;
+    let mut w = world_section();
+    for (sign, name) in [(1i64, "cap-plus"), (-1, "cap-minus")] {
+        let mut f = w.frames[1].clone();
+        f.path.push(uc_pack::world::Segment::container(name.to_string()));
+        (f.parent, f.translation_um, f.orientation) = (Some(1), [0, sign * inside_um, 0], [0, 0, 0, 1 << 30]);
+        (f.kind, f.grid, f.environment) = (uc_pack::world::FrameKind::Station, None, None);
+        w.frames.push(f);
+        let mut d = w.destinations[0].clone();
+        (d.frame, d.obstruction_radius_um, d.record_guid) = (w.frames.len() as u32 - 1, 0, format!("{name}-guid"));
+        w.destinations.push(d);
+    }
+    let content = content_of(route_ships(), w).expect("the cap destinations are admitted");
+    let law = content.quantum(ZERO_DELAY).unwrap().normal.law();
+    // (sign, destination, facing toward the marker).
+    for (sign, dest, facing) in [(1i128, 5u32, [0, 0, -759_250_125, 759_250_125]), (-1, 6, [0, 0, 759_250_125, 759_250_125])] {
+        for beyond in [0i128, 1] {
+            let mut q: Q = Q::on(content.clone());
+            spawn(&mut q, 1, ZERO_DELAY, STAR, [0, (sign * ((1i128 << 61) - 500_000_000_000) / 1_000) as i64, 0], facing);
+            prepare(&mut q, 1, dest, 400);
+            place(&mut q, 1, [0, sign * (cap + beyond), 0], [0; 3]);
+            if beyond == 1 {
+                refused(&mut q, 1, Action::Engage, Refusal::RouteBounds);
+                continue;
+            }
+            q.step(&[q.order(1, Action::Engage, 0)]);
+            assert!(applied(&q.outcomes[0]), "sign {sign} at the cap: {:?}", q.outcomes[0]);
+            assert_eq!(q.q(1).leg.unwrap().start, [0, sign * cap, 0]);
+            restore_with(&q, q.tick, |_| {}).expect("the leg at the cap restores");
+            restore_with(&q, q.tick, |d| restated(d, 1, [0; 3], &law)).expect("restated in place: the same leg");
+            let err = restore_with(&q, q.tick, |d| restated(d, 1, [0, sign, 0], &law)).err().expect("one s-unit beyond");
+            assert!(err.contains("route bounds or obstruction"), "sign {sign}: {err}");
+        }
+    }
+}

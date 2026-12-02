@@ -181,7 +181,7 @@ impl<M: FlightModel> World<M> {
     /// Every destination's obstruction sphere (§6.2) carried into `route` at `spins` and rounded to µm, with its
     /// radius in µm. A centre the walk cannot carry lies beyond the admitted range of `route`, so it can touch no route
     /// there and is left out (as the relevance filter would discard it).
-    fn spheres(&self, route: u32, spins: &Spins) -> Vec<([i128; 3], i128)> {
+    fn spheres(&self, route: u32, spins: &Spins) -> Vec<(Exact, [i128; 3], i128)> {
         self.content
             .destinations()
             .iter()
@@ -189,25 +189,28 @@ impl<M: FlightModel> World<M> {
             .filter_map(|o| {
                 let at = if self.content.body(o.frame).is_some() { [0; 3] } else { o.marker };
                 let c = self.walk_point(o.frame, at, route, spins)?;
-                Some((geo::to_um(&c), i128::from(o.obstruction_um)))
+                Some((c, geo::to_um(&c), i128::from(o.obstruction_um)))
             })
             .collect()
     }
 
     /// §9's coordinate cap and §6.2's predicate for a route `[start, a]` with marker `m` in `route` at `spins`: `Err(13)`
-    /// past the cap, `Err(12)` when obstructed. The spheres too far from the segment's box are discarded first.
+    /// past the cap, `Err(12)` when obstructed. The spheres too far from the segment's box are discarded first. The cap
+    /// is decided on the exact s-unit coordinates of `S`, `M`, `A` and each relevant centre (code review r4, finding 1:
+    /// a coordinate one s-unit beyond it rounds back to it in µm); relevance and obstruction use the rounded µm points.
     fn route_clear(&self, route: u32, start: Exact, m: Exact, a: Exact, spins: &Spins) -> Result<(), Refusal> {
-        let (s_um, m_um, a_um) = (geo::to_um(&start), geo::to_um(&m), geo::to_um(&a));
-        let capped = |p: &[i128; 3]| p.iter().all(|c| c.abs() <= quantum::COORD_MAX_UM);
-        if !(capped(&s_um) && capped(&m_um) && capped(&a_um)) {
+        let cap = quantum::COORD_MAX_UM * PER_UM;
+        let capped = |p: &Exact| p.iter().all(|c| c.abs() <= cap);
+        if !(capped(&start) && capped(&m) && capped(&a)) {
             return Err(Refusal::RouteBounds);
         }
+        let (s_um, a_um) = (geo::to_um(&start), geo::to_um(&a));
         let relevant: Vec<_> =
-            self.spheres(route, spins).into_iter().filter(|(c, r)| geo::relevant(&s_um, &a_um, c, *r)).collect();
-        if relevant.iter().any(|(c, _)| !capped(c)) {
+            self.spheres(route, spins).into_iter().filter(|(_, c, r)| geo::relevant(&s_um, &a_um, c, *r)).collect();
+        if relevant.iter().any(|(exact, _, _)| !capped(exact)) {
             return Err(Refusal::RouteBounds);
         }
-        if relevant.iter().any(|(c, r)| geo::obstructs(&s_um, &a_um, c, *r)) {
+        if relevant.iter().any(|(_, c, r)| geo::obstructs(&s_um, &a_um, c, *r)) {
             return Err(Refusal::Obstructed);
         }
         Ok(())
