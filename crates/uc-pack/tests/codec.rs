@@ -166,7 +166,27 @@ fn flight() -> uc_pack::Flight {
             disconnect_range_mm: 20_646_000,
             tank_capacity_uscu: 1_000_000,
         },
+        ext: Some(ext(1, 2)),
     }
+}
+
+/// The fixture's schema-2 extension with `surfaces` and `thrusters` entries (the fixture's first ones, repeated).
+fn ext(surfaces: usize, thrusters: usize) -> uc_pack::flight::FlightExt {
+    use uc_pack::flight::ext::*;
+    let fixture: uc_pack::Flight = serde_json::from_str(include_str!("../fixtures/flight.json")).unwrap();
+    let mut ext = fixture.ext.expect("the fixture is schema 2");
+    let surface = SurfaceExt {
+        detach_parent_part_name: Name(String::new()),
+        flat_plate_surface: Flag(true),
+        flat_plate_multiplier: NonNeg(0.5f32.to_bits()),
+        min_lift: NonNeg(0.6f32.to_bits()),
+        lift_level_flight: NonNeg(0),
+        negative_aoa_multiplier: NonNeg(1f32.to_bits()),
+        torque_multiplier: [NonNeg(1f32.to_bits()); 3],
+    };
+    ext.surfaces = List(vec![surface; surfaces]);
+    ext.thrusters = List(vec![ext.thrusters.0[0].clone(); thrusters]);
+    ext
 }
 
 #[test]
@@ -254,4 +274,117 @@ fn sections_are_unique_and_merge_in_order() {
             .encode()
             .is_err()
     );
+}
+
+/// Flight schema 1's fields as WP-F2 wrote them: its derived struct, so schema 1's bytes are compared with the layout
+/// they had before schema 2 existed.
+#[derive(serde::Serialize)]
+struct Schema1<'a> {
+    hull: &'a str,
+    controller: &'a str,
+    mass_g: i64,
+    bounding_box_record_mm: [i64; 3],
+    ifcs: &'a uc_pack::flight::Ifcs,
+    thrusters: &'a [uc_pack::flight::Thruster],
+    aero: &'a uc_pack::flight::Aero,
+    quantum: &'a uc_pack::flight::Quantum,
+}
+/// The payload of a single-section bundle's section.
+fn payload(bytes: &[u8]) -> Vec<u8> {
+    // Layout: magic (8), count (8), kind (4), schema (4), id length (8) + id, payload length (8), payload.
+    let id_len = u64::from_le_bytes(bytes[24..32].try_into().unwrap()) as usize;
+    let at = 32 + id_len;
+    let len = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) as usize;
+    bytes[at + 8..at + 8 + len].to_vec()
+}
+
+/// WP-F5 §5.2: schema 1 still encodes exactly as WP-F2 did and still decodes; schema 2 is schema 1's bytes followed by
+/// the extension; the writer's current flight schema is 2, and a section keeps the schema its wire named.
+#[test]
+fn flight_schema_2_extends_schema_1_which_still_decodes() {
+    use bincode::Options;
+    use uc_pack::Section;
+    assert_eq!(Kind::Flight.schema(), 2);
+    assert_eq!(Kind::Flight.schemas(), &[1, 2]);
+    let f2 = flight();
+    let f1 = uc_pack::Flight { ext: None, ..f2.clone() };
+    let one = Bundle { sections: vec![Section { id: "ship".into(), schema: 1, body: Body::Flight(f1.clone()) }] };
+    let two = Bundle::single("ship", Body::Flight(f2.clone()));
+    assert_eq!(two.sections[0].schema, 2);
+    let (b1, b2) = (one.encode().unwrap(), two.encode().unwrap());
+    let old = Schema1 {
+        hull: &f1.hull,
+        controller: &f1.controller,
+        mass_g: f1.mass_g,
+        bounding_box_record_mm: f1.bounding_box_record_mm,
+        ifcs: &f1.ifcs,
+        thrusters: &f1.thrusters,
+        aero: &f1.aero,
+        quantum: &f1.quantum,
+    };
+    let options = bincode::DefaultOptions::new().with_fixint_encoding().with_little_endian();
+    let (p1, p2) = (payload(&b1), payload(&b2));
+    assert_eq!(p1, options.serialize(&old).unwrap(), "schema 1's payload is WP-F2's");
+    assert_eq!(p2[..p1.len()], p1[..], "schema 2 starts with schema 1");
+    assert_eq!(p2[p1.len()..], options.serialize(f2.ext.as_ref().unwrap()).unwrap()[..]);
+    for (bytes, bundle, schema) in [(&b1, &one, 1), (&b2, &two, 2)] {
+        let (decoded, _) = Bundle::decode(bytes).unwrap();
+        assert_eq!(&decoded, bundle);
+        assert_eq!(decoded.sections[0].schema, schema);
+        assert_eq!(decoded.encode().unwrap(), *bytes, "re-encodes to the same bytes");
+    }
+    assert_ne!(one.sections[0].digest().unwrap(), two.sections[0].digest().unwrap());
+    // Each schema holds the extension exactly in schema 2; every refusal names it, on encode and in memory alike.
+    let refusals = [
+        (Section { id: "ship".into(), schema: 1, body: Body::Flight(f2.clone()) }, "schema-1 flight section holds"),
+        (Section { id: "ship".into(), schema: 2, body: Body::Flight(f1.clone()) }, "lacks its extension"),
+        (
+            Section::new("ship", Body::Flight(uc_pack::Flight { ext: Some(ext(0, 2)), ..f2.clone() })),
+            "0 surface entries for 1",
+        ),
+        (
+            Section::new("ship", Body::Flight(uc_pack::Flight { ext: Some(ext(1, 3)), ..f2.clone() })),
+            "3 thruster entries for 2",
+        ),
+        (
+            Section::new("ship", Body::Flight({
+                let mut f = f2.clone();
+                f.ifcs.afterburner_new = None;
+                f
+            })),
+            "afterburnerNew",
+        ),
+    ];
+    for (section, why) in refusals {
+        let e = format!("{:#}", Bundle { sections: vec![section.clone()] }.encode().unwrap_err());
+        assert!(e.contains(why), "{e}");
+        let e = format!("{:#}", Bundle { sections: vec![section] }.check_sections().unwrap_err());
+        assert!(e.contains(why), "{e}");
+    }
+}
+
+/// WP-F5 §8 "Unused fields": C leaves round-trip bit for bit, −0.0 and a subnormal included; changing one changes the
+/// section digest.
+#[test]
+fn carried_leaves_round_trip_bit_for_bit() {
+    let mut f = flight();
+    let ext = f.ext.as_mut().unwrap();
+    ext.ifcs.scm_max_drag_multiplier.0 = 0x8000_0000; // −0.0
+    ext.ifcs.torque_distance_threshold.0 = 0x8000_0001; // the smallest negative subnormal (Signed)
+    ext.ifcs.precision_landing_multiplier.0 = 0x0000_0001; // the smallest positive subnormal
+    ext.ifcs.atmospheric_flight.aerodynamics.stall_speed_modifier.0 = 0x3f80_0001; // 1 + 2⁻²³
+    let bundle = Bundle::single("ship", Body::Flight(f.clone()));
+    let (decoded, digest) = Bundle::decode(&bundle.encode().unwrap()).unwrap();
+    let Body::Flight(back) = &decoded.sections[0].body else { panic!() };
+    let back = back.ext.as_ref().unwrap();
+    assert_eq!(back.ifcs.scm_max_drag_multiplier.0, 0x8000_0000);
+    assert_eq!(back.ifcs.torque_distance_threshold.0, 0x8000_0001);
+    assert_eq!(back.ifcs.precision_landing_multiplier.0, 0x0000_0001);
+    assert_eq!(back.ifcs.atmospheric_flight.aerodynamics.stall_speed_modifier.0, 0x3f80_0001);
+    assert_eq!(decoded, bundle);
+    let mut g = f;
+    g.ext.as_mut().unwrap().ifcs.atmospheric_flight.aerodynamics.stall_speed_modifier.0 = 0x3f80_0000;
+    let other = Bundle::single("ship", Body::Flight(g));
+    assert_ne!(Bundle::decode(&other.encode().unwrap()).unwrap().1, digest);
+    assert_ne!(other.sections[0].digest().unwrap(), bundle.sections[0].digest().unwrap());
 }

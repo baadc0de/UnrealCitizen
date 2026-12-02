@@ -1,11 +1,18 @@
-//! The `flight` section (kind 3, schema 1; WP-F2): one ship's typed flight, aerodynamic and quantum records, read by
-//! prep from DataCore and the vehicle XML so rules hold no flight constants. Values are fixed-point integers in the
-//! units their names state. Vectors are in the pack frame (X forward, Y right, Z up): a record vector `(x, y, z)` (X
-//! right, Y forward, Z up) is stored as `(y, x, z)`; an angular triple as its magnitudes about pack X (roll), Y (pitch)
-//! and Z (yaw). Fields named `_record` keep the record's own order: the bounding box and the aero-surface orientations, whose
+//! The `flight` section (kind 3; WP-F2): one ship's typed flight, aerodynamic and quantum records, read by prep from
+//! DataCore and the vehicle XML so rules hold no flight constants. Values are fixed-point integers in the units their
+//! names state. Vectors are in the pack frame (X forward, Y right, Z up): a record vector `(x, y, z)` (X right, Y
+//! forward, Z up) is stored as `(y, x, z)`; an angular triple as its magnitudes about pack X (roll), Y (pitch) and Z
+//! (yaw). Fields named `_record` keep the record's own order: the bounding box and the aero-surface orientations, whose
 //! convention is not established.
-use anyhow::{Result, ensure};
+//!
+//! **Schema 2** (WP-F5 §5.2, owner decision 2026-12-01) is schema 1 unchanged, then [`ext::FlightExt`]: every other
+//! leaf the client's flight model reads from the ship records, as raw `f32` bits, used by the reference model's
+//! aerodynamics or carried unused. Both schemas decode; a section holds the extension exactly in schema 2.
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+
+pub mod ext;
+pub use ext::FlightExt;
 
 /// A thrust direction in the pack frame.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -127,9 +134,76 @@ pub struct Flight {
     pub thrusters: Vec<Thruster>,
     pub aero: Aero,
     pub quantum: Quantum,
+    /// Schema 2's extension (WP-F5 §5.2); `None` in a schema-1 section. The human-readable form (the JSON fixtures)
+    /// omits it when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<FlightExt>,
 }
+/// Schema 1's payload: the fields in declaration order, as bincode encodes a struct (so schema 1's bytes are unchanged).
+type Wire1 = (String, String, i64, [i64; 3], Ifcs, Vec<Thruster>, Aero, Quantum);
 impl Flight {
-    pub(crate) fn validate(&self) -> Result<()> {
+    /// The payload of a section of `schema`: schema 1's fields, then schema 2's extension.
+    pub(crate) fn wire(&self, schema: u32) -> Result<Vec<u8>> {
+        use bincode::Options;
+        let v1 = (
+            &self.hull,
+            &self.controller,
+            self.mass_g,
+            self.bounding_box_record_mm,
+            &self.ifcs,
+            &self.thrusters,
+            &self.aero,
+            &self.quantum,
+        );
+        Ok(match (schema, &self.ext) {
+            (1, None) => crate::options().serialize(&v1)?,
+            (2, Some(ext)) => crate::options().serialize(&(v1, ext))?,
+            (1 | 2, _) => bail!("a flight section of schema {schema} holds the extension exactly in schema 2"),
+            (other, _) => bail!("flight schema {other} is unknown"),
+        })
+    }
+    /// Decode a payload of `schema` exactly (no trailing bytes).
+    pub(crate) fn from_wire(payload: &[u8], schema: u32) -> Result<Self> {
+        let (v1, ext): (Wire1, Option<FlightExt>) = match schema {
+            1 => (crate::exact::<Wire1>(payload)?, None),
+            2 => {
+                let (v1, ext) = crate::exact::<(Wire1, FlightExt)>(payload).context("flight schema 2")?;
+                (v1, Some(ext))
+            }
+            other => bail!("flight schema {other} is unknown"),
+        };
+        let (hull, controller, mass_g, bounding_box_record_mm, ifcs, thrusters, aero, quantum) = v1;
+        Ok(Flight { hull, controller, mass_g, bounding_box_record_mm, ifcs, thrusters, aero, quantum, ext })
+    }
+    /// The section's rules (WP-F2; WP-F5 §5.2) for `schema`: a schema-2 section holds the extension, with one entry per
+    /// aero surface and thruster and `afterburnerNew` in schema 1's fields, and every leaf passes the decoder's checks
+    /// ([`FlightExt::validate`]); a schema-1 section holds none.
+    pub(crate) fn validate(&self, schema: u32) -> Result<()> {
+        match (schema, &self.ext) {
+            (1, None) => {}
+            (2, Some(ext)) => {
+                ensure!(
+                    ext.surfaces.0.len() == self.aero.surfaces.len(),
+                    "flight schema 2 has {} surface entries for {} aero surfaces",
+                    ext.surfaces.0.len(),
+                    self.aero.surfaces.len()
+                );
+                ensure!(
+                    ext.thrusters.0.len() == self.thrusters.len(),
+                    "flight schema 2 has {} thruster entries for {} thrusters",
+                    ext.thrusters.0.len(),
+                    self.thrusters.len()
+                );
+                ensure!(
+                    self.ifcs.afterburner_new.is_some(),
+                    "flight schema 2 carries afterburnerNew in schema 1's fields (DataCore declares it by value)"
+                );
+                ext.validate()?;
+            }
+            (1, Some(_)) => bail!("a schema-1 flight section holds schema 2's extension"),
+            (2, None) => bail!("a schema-2 flight section lacks its extension"),
+            (other, _) => bail!("flight schema {other} is unknown"),
+        }
         ensure!(
             !self.hull.is_empty() && !self.controller.is_empty(),
             "flight without hull or controller"

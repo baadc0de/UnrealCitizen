@@ -179,16 +179,17 @@ impl Kind {
     /// [`Section::schema`], never this (WP-F5 §4.3).
     pub fn schema(self) -> u32 {
         match self {
-            Kind::Vehicle | Kind::Environment | Kind::Flight | Kind::Terrain => 1,
+            Kind::Vehicle | Kind::Environment | Kind::Terrain => 1,
             // WP-F5 PR 1: world schema 2 adds the bodies' atmosphere height, base temperature and pressure falloff.
-            Kind::World => 2,
+            // PR 2: flight schema 2 adds every other flight-model leaf of the ship records (WP-F5 §5.2).
+            Kind::World | Kind::Flight => 2,
         }
     }
     /// Every schema this build decodes for the kind: the `(kind, schema)` pairs it knows.
     pub fn schemas(self) -> &'static [u32] {
         match self {
-            Kind::Vehicle | Kind::Environment | Kind::Flight | Kind::Terrain => &[1],
-            Kind::World => &[1, 2],
+            Kind::Vehicle | Kind::Environment | Kind::Terrain => &[1],
+            Kind::World | Kind::Flight => &[1, 2],
         }
     }
     pub fn name(self) -> &'static str {
@@ -285,7 +286,7 @@ impl Section {
         let context = || format!("{} section {}", kind.name(), self.id);
         match &self.body {
             Body::Vehicle(p) | Body::Environment(p) => p.validate().with_context(context),
-            Body::Flight(f) => f.validate().with_context(context),
+            Body::Flight(f) => f.validate(self.schema).with_context(context),
             Body::World(w) => w.validate(self.schema).with_context(context),
             Body::Terrain(t) => t.validate(&self.id).with_context(context),
         }
@@ -295,7 +296,7 @@ impl Section {
         let kind = self.body.kind();
         let payload = match &self.body {
             Body::Vehicle(p) | Body::Environment(p) => options().serialize(p)?,
-            Body::Flight(f) => options().serialize(f)?,
+            Body::Flight(f) => f.wire(self.schema)?,
             Body::World(w) => w.wire(self.schema)?,
             Body::Terrain(t) => options().serialize(t)?,
         };
@@ -331,8 +332,8 @@ impl Section {
                 }
             }
             Kind::Flight => {
-                let flight: Flight =
-                    exact(&w.payload).with_context(|| format!("flight section {}", w.id))?;
+                let flight = Flight::from_wire(&w.payload, w.schema)
+                    .with_context(|| format!("flight section {}", w.id))?;
                 Body::Flight(flight)
             }
             Kind::World => {
