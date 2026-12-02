@@ -481,12 +481,17 @@
    "arrival_radius_um": 20000000000,
    "obstruction_radius_um": 0,
    "detection_offset_um": 10000000000,
-   "note": 0
+   "note": 0,
+   "on_parent_surface": {
+    "value": false,
+    "note": 3
+   }
   }
  ],
  "notes": [
   "synthetic fixture",
   "gateway join without a transform: declared identity",
-  "hangar vis-area: declared WholeFrame"
+  "hangar vis-area: declared WholeFrame",
+  "synthetic map type: onParentSurface false"
  ]
 }
