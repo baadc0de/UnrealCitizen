@@ -104,13 +104,11 @@ FUCPrepared Complete(const FUCScenario& S, const FString& Id, const TMap<FString
         V.PackDigest = DigestOf(V.Pack);
     }
     if (!S.World.IsEmpty())
-    {
         R.World = FUCPrepared::FWorldEntry{S.World, DigestOf(S.World), FUCPrepared::WorldPackPath(Id), DigestOf(FUCPrepared::WorldPackPath(Id))};
-        FUCPrepared::FBundleEntry B{FUCPrepared::BundlePackPath(Id), DigestOf(FUCPrepared::BundlePackPath(Id)), {R.World->PackDigest}};
-        for (const auto& E : R.Environments) B.Inputs.Add(E.PackDigest);
-        for (const auto& V : R.Vehicles) B.Inputs.Add(V.PackDigest);
-        R.Bundle = B;
-    }
+    // WP-F8 §3.5 (finding r10-12): the actor pack and a bundle in every record, worldless ones included, the bundle's inputs
+    // from the record's one rule (BundleInputs: [world] + environments + vehicles + actor), never listed here.
+    R.Actor = FUCPrepared::FActorEntry{FUCPrepared::ActorPackPath(Id), DigestOf(FUCPrepared::ActorPackPath(Id))};
+    R.Bundle = FUCPrepared::FBundleEntry{FUCPrepared::BundlePackPath(Id), DigestOf(FUCPrepared::BundlePackPath(Id)), R.BundleInputs()};
     for (int32 I = 0; I < S.Placements.Num(); ++I)
     {
         const FUCScenario::FPlacement& D = S.Placements[I];
@@ -859,7 +857,12 @@ bool FUCPrepared35Test::RunTest(const FString&)
                                            Back.Vehicles[1].Pack == TEXT("SCPacks/v2/vehicle-1.ucpack"));
     TestTrue(TEXT("... its world and bundle"), Back.World && Back.World->Route == TEXT("World/test-route.json") && Back.World->Pack == TEXT("SCPacks/v2/world.ucpack") &&
                                                    Back.World->RouteDigest == R.World->RouteDigest && Back.Bundle && Back.Bundle->Pack == TEXT("SCPacks/v2/bundle.ucpack") &&
-                                                   Back.Bundle->Inputs == R.Bundle->Inputs && Back.Bundle->Inputs.Num() == 1 + 3 + 2);
+                                                   Back.Bundle->Inputs == R.Bundle->Inputs && Back.Bundle->Inputs.Num() == 1 + 3 + 2 + 1);
+    // WP-F8 §3.5: the actor pack, the bundle's last input after the world, the environments and the vehicles.
+    TestTrue(TEXT("... its actor pack, the bundle's last input"), Back.Actor && Back.Actor->Pack == TEXT("SCPacks/v2/actor.ucpack") &&
+                                                                    Back.Actor->PackDigest == R.Actor->PackDigest && Back.Bundle->Inputs.Last() == R.Actor->PackDigest &&
+                                                                    Back.Bundle->Inputs[0] == R.World->PackDigest &&
+                                                                    Back.Bundle->Inputs[1 + 3 + 1] == R.Vehicles[1].PackDigest);
     TestTrue(TEXT("... its placements"), Back.Placements.Num() == 3 && Back.Placements[2].Id == 2 && Back.Placements[2].VehicleIndex == 1 &&
                                              Back.Placements[2].EnvironmentIndex == 2 && Back.Placements[2].Pad == R.Placements[2].Pad &&
                                              Back.Placements[0].bPilot && !Back.Placements[1].bPilot && Back.Placements[1].Environment == EnvA);
@@ -888,10 +891,21 @@ bool FUCPrepared35Test::RunTest(const FString&)
     TestFalse(TEXT("a vehicle entry without its paint key does not read"), FUCPrepared::Parse(Edited([](FJsonObject& O) {
         O.GetArrayField(TEXT("vehicles"))[0]->AsObject()->RemoveField(TEXT("paint_key"));
     }), Back, Error));
-    TestTrue(TEXT("a null world and bundle read as none"), FUCPrepared::Parse(Edited([](FJsonObject& O) {
+    TestTrue(TEXT("a null world, actor and bundle read as none"), FUCPrepared::Parse(Edited([](FJsonObject& O) {
         O.SetField(TEXT("world"), MakeShared<FJsonValueNull>());
+        O.SetField(TEXT("actor"), MakeShared<FJsonValueNull>());
         O.SetField(TEXT("bundle"), MakeShared<FJsonValueNull>());
-    }), Back, Error) && !Back.World && !Back.Bundle);
+    }), Back, Error) && !Back.World && !Back.Actor && !Back.Bundle);
+    TestTrue(TEXT("a record without an actor pack (from before WP-F8) reads, without one"), FUCPrepared::Parse(Edited([](FJsonObject& O) {
+        O.RemoveField(TEXT("actor"));
+    }), Back, Error) && !Back.Actor && Back.Bundle);
+    TestTrue(TEXT("... and does not run"), Back.Problem(nullptr, All).Contains(TEXT("no actor pack")));
+    TestFalse(TEXT("an actor entry without its digest does not read"), FUCPrepared::Parse(Edited([](FJsonObject& O) {
+        O.GetObjectField(TEXT("actor"))->RemoveField(TEXT("pack_digest"));
+    }), Back, Error));
+    TestFalse(TEXT("an actor that is no object does not read"), FUCPrepared::Parse(Edited([](FJsonObject& O) {
+        O.SetStringField(TEXT("actor"), TEXT("SCPacks/v2/actor.ucpack"));
+    }), Back, Error));
 
     // Refused shallowly, one change each (with the level digests kept to the levels named, so only the change is at fault).
     auto Refused = [&](const TCHAR* What, FUCPrepared Changed, bool bDigest = true) {
@@ -1001,7 +1015,30 @@ bool FUCPrepared35Test::RunTest(const FString&)
         Refused(TEXT("no world though the definition names one"), X);
         X = R;
         X.Bundle.Reset();
-        Refused(TEXT("no bundle though the definition names a world"), X);
+        Refused(TEXT("no bundle"), X);
+        // WP-F8 §3.5: the actor pack, recorded at its place, its digest the bundle's last input.
+        X = R;
+        X.Actor.Reset();
+        X.Bundle->Inputs = X.BundleInputs();
+        Refused(TEXT("no actor pack (the bundle's inputs without it)"), X);
+        X = R;
+        X.Actor->Pack = FUCPrepared::ActorPackPath(TEXT("other"));
+        Refused(TEXT("an actor pack of another scenario's place"), X);
+        X = R;
+        X.Actor->PackDigest = TEXT("not-a-digest");
+        Refused(TEXT("an actor pack digest that is none"), X);
+        X = R;
+        X.Bundle->Inputs.Pop();
+        Refused(TEXT("bundle inputs without the actor digest"), X);
+        X = R;
+        {
+            const FString ActorInput = X.Bundle->Inputs.Pop();
+            X.Bundle->Inputs.Insert(ActorInput, 0);
+        }
+        Refused(TEXT("the actor digest first, not last"), X);
+        X = R;
+        X.Actor->PackDigest = DigestOf(TEXT("another actor pack"));
+        Refused(TEXT("an actor pack digest the bundle did not merge"), X);
         X = R;
         X.World->Route = TEXT("World/other-route.json");
         Refused(TEXT("another route"), X);
@@ -1073,19 +1110,78 @@ bool FUCPrepared35Test::RunTest(const FString&)
     FUCScenario One;
     TestTrue(TEXT("a single-environment definition"), FUCScenario::Parse(TEXT("one"), Definition(FString()), FString(), One, Error));
     const FUCPrepared Single = Complete(One, TEXT("one"));
-    TestTrue(TEXT("... its record: one environment, one vehicle, no world or bundle"),
-             Single.Environments.Num() == 1 && Single.Vehicles.Num() == 1 && !Single.World && !Single.Bundle && Single.Placements.IsEmpty());
+    TestTrue(TEXT("... its record: one environment, one vehicle, no world"),
+             Single.Environments.Num() == 1 && Single.Vehicles.Num() == 1 && !Single.World && Single.Placements.IsEmpty());
+    // WP-F8 §3.5 / §10 PR 1 "Every reader": a worldless record has a bundle too, its inputs the environments, the vehicles
+    // and the actor digest, in that order.
+    TestTrue(TEXT("... a bundle and an actor pack, the inputs environment, vehicle, actor"),
+             Single.Bundle && Single.Actor && Single.Actor->Pack == TEXT("SCPacks/one/actor.ucpack") &&
+                 Single.Bundle->Inputs == TArray<FString>{Single.Environments[0].PackDigest, Single.Vehicles[0].PackDigest, Single.Actor->PackDigest});
     TestEqual(TEXT("... runs"), Single.Problem(nullptr, All), FString());
+    {
+        FUCPrepared SingleBack;
+        TestTrue(TEXT("... round-trips with its bundle and actor pack: ") + Error,
+                 FUCPrepared::Parse(Single.ToJson(), SingleBack, Error) && SingleBack.ToJson() == Single.ToJson() && SingleBack.Bundle && SingleBack.Actor &&
+                     !SingleBack.World);
+        TestEqual(TEXT("... and still runs"), SingleBack.Problem(nullptr, All), FString());
+    }
     {
         FUCPrepared X = Single;
         X.World = R.World;
         Refused(TEXT("a world the definition does not name"), X);
+        X = Single;
+        X.World = R.World;
+        X.Bundle->Inputs = X.BundleInputs();
+        Refused(TEXT("a world the definition does not name, merged into the bundle"), X);
+        X = Single;
+        X.Bundle.Reset();
+        Refused(TEXT("a worldless record without a bundle"), X);
+        X = Single;
+        X.Actor.Reset();
+        X.Bundle->Inputs = X.BundleInputs();
+        Refused(TEXT("a worldless record without an actor pack"), X);
+        X = Single;
+        X.Bundle->Inputs.Pop();
+        Refused(TEXT("a worldless bundle without the actor digest"), X);
+        X = Single;
+        X.Bundle->Inputs.Insert(DigestOf(FUCPrepared::WorldPackPath(TEXT("one"))), 0);
+        Refused(TEXT("a worldless bundle with a world digest first"), X);
+        X = Single;
+        X.Bundle->Inputs.Swap(0, 1);
+        Refused(TEXT("a worldless bundle's inputs out of order (the vehicle before the environment)"), X);
+        X = Single;
+        X.Bundle->Inputs.Swap(1, 2);
+        Refused(TEXT("a worldless bundle's inputs out of order (the actor before the vehicle)"), X);
+        X = Single;
+        X.Bundle->Pack = FUCPrepared::BundlePackPath(TEXT("v2"));
+        Refused(TEXT("a worldless bundle under another scenario's id"), X);
         X = Single;
         X.Environments.Reset();
         Refused(TEXT("its environment omitted"), X);
         X = Single;
         X.Environments[0].Pack = FUCPrepared::EnvironmentPackPath(TEXT("v2"), 0);
         Refused(TEXT("its pack under another scenario's id"), X);
+    }
+
+    // Several environments and no world: the bundle's inputs are every environment in its order, the vehicle, the actor.
+    {
+        FUCScenario Three;
+        TestTrue(TEXT("a worldless definition with three environments: ") + Error,
+                 FUCScenario::Parse(TEXT("three"), FString::Printf(TEXT("{\"name\": \"T\", \"vehicle\": \"CRUS_Starlifter_C2\", \"environments\": [\"%s\", \"%s\", \"%s\"], ")
+                                                                   TEXT("\"start_environment\": 1}"), EnvA, EnvB, EnvC),
+                                    FString(), Three, Error));
+        const FUCPrepared Worldless = Complete(Three, TEXT("three"));
+        TestTrue(TEXT("... its bundle: environments 0, 1, 2, the vehicle, the actor"),
+                 !Worldless.World && Worldless.Bundle &&
+                     Worldless.Bundle->Inputs == TArray<FString>{Worldless.Environments[0].PackDigest, Worldless.Environments[1].PackDigest,
+                                                                 Worldless.Environments[2].PackDigest, Worldless.Vehicles[0].PackDigest, Worldless.Actor->PackDigest});
+        TestEqual(TEXT("... runs"), Worldless.Problem(nullptr, All), FString());
+        FUCPrepared X = Worldless;
+        X.Bundle->Inputs.Swap(0, 2);
+        Refused(TEXT("a worldless bundle's environments reordered"), X);
+        X = Worldless;
+        X.Bundle->Inputs.RemoveAt(1);
+        Refused(TEXT("a worldless bundle without one environment"), X);
     }
 
     // A definition with no environment (the map's own hangar, or a cargo setup in space): an empty environments list.
@@ -1098,6 +1194,8 @@ bool FUCPrepared35Test::RunTest(const FString&)
         TestTrue(TEXT("... its record round-trips with no environment entry: ") + Error,
                  FUCPrepared::Parse(Bare.ToJson(), BareBack, Error) && BareBack.Environments.IsEmpty() && BareBack.EnvironmentLevel.IsEmpty() &&
                      BareBack.EnvironmentPackDigest.IsEmpty());
+        TestTrue(TEXT("... its bundle the vehicle and the actor"), BareBack.Bundle && BareBack.Actor &&
+                                                                    BareBack.Bundle->Inputs == TArray<FString>{BareBack.Vehicles[0].PackDigest, BareBack.Actor->PackDigest});
         TestEqual(TEXT("... and runs"), BareBack.Problem(nullptr, All), FString());
     }
 

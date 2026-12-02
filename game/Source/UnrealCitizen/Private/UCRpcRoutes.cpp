@@ -304,6 +304,8 @@ public:
         O->SetStringField(TEXT("vehicle_level"), S.GetPrepared().VehicleLevel);
         O->SetStringField(TEXT("environment_level"), S.GetPrepared().EnvironmentLevel);
         // WP-F10 §5: every environment's level (the start one is environment_level, the one loaded) and the bundle's digest.
+        // WP-F8 §3.5: every record the game accepts has a bundle, worldless ones included (FUCPrepared::Problem refuses one
+        // without); null only when no accepted record is loaded (a scenario refused or failed before or at its record).
         TArray<TSharedPtr<FJsonValue>> Environments;
         for (const FUCPrepared::FEnvironmentEntry& E : S.GetPrepared().Environments) Environments.Add(MakeShared<FJsonValueString>(E.Level));
         O->SetArrayField(TEXT("environments"), Environments);
