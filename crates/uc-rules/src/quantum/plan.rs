@@ -275,7 +275,12 @@ impl Plan {
         let i = u64::from(cut - 1);
         (self.wc(i), self.ramp.distance(self.unwound(cut, index)))
     }
-    /// `u_abort` for a cut at `i` (§5.3, §6.6): `d(i)`, and `v₀` at `i = 0`.
+    /// `u_abort` for a cut at `i ≥ 1` from the stored `w = Wc(i)`, which a cut leg keeps (§6.6): `d(i) = Z(i) − Z(i − 1)`
+    /// with `Wc(i − 1) = w − W(i)`, one closed-form speed and two 256-bit divisions; `v₀` at `i = 0`.
+    pub fn abort_speed_from(&self, i: u64, w: i128, ops: &mut Ops) -> i128 {
+        if i == 0 { self.ramp.v0 } else { self.last(0, i, w, 0, ops) }
+    }
+    /// `u_abort` for a cut at `i` (§5.3, §6.6): `d(i)`, and `v₀` at `i = 0`; a pass over the ramp (tests, restore).
     pub fn abort_speed(&self, i: u64) -> i128 {
         if i == 0 { self.ramp.v0 } else { self.d(i) }
     }

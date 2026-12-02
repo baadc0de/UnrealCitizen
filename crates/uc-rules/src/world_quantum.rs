@@ -585,7 +585,12 @@ impl<M: FlightModel> World<M> {
         }
         let ev = |code| Event { entity: id, generation: e.generation, code };
         if leg.cut != 0 {
-            let t = drive.normal.abort_cooldown(plan.abort_speed(u64::from(leg.cut - 1)));
+            // u_abort = d(cut − 1), in constant time from the retained `w = Wc(cut − 1)` (code review r2, finding 1).
+            let mut ops = Ops::default();
+            let u = plan.abort_speed_from(u64::from(leg.cut - 1), leg.w, &mut ops);
+            self.counters.speeds.fetch_add(ops.speeds, std::sync::atomic::Ordering::Relaxed);
+            self.counters.divisions.fetch_add(ops.divisions, std::sync::atomic::Ordering::Relaxed);
+            let t = drive.normal.abort_cooldown(u);
             self.drop_out(id, &leg, tick, t);
             events.push(ev(QCode::Dropped));
             return;

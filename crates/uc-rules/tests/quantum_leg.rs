@@ -129,6 +129,58 @@ fn the_route_fixtures_leg_departs_at_k_min_and_arrives_at_1548() {
     let _ = PersistId(1);
 }
 
+/// Code review r2, finding 1 (§11; §12 "No spatial work, bounded work"): a late ramp cut on review r2's falling profile
+/// (`D` 83,334 mm/s, `E` 0, `A₁` 600, `A₂` 1 mm/s², 500 km: `h` 16,639) at `index` 16,000 (`N_eff` 32,000). Every tick
+/// from the cut to the drop-out, stage 6's drop-out included, stays within one constant operation bound: the drop-out's
+/// `u_abort = d(16,000)` comes from the retained `w = Wc(cut − 1)` in constant time, never by re-summing the ramp; and
+/// it equals the plan's `abort_speed` (the cooldown it gives is the reference's).
+#[test]
+fn a_late_ramp_cut_drops_out_in_constant_work() {
+    let (mut f, mut qd) = (flight(), quantum());
+    qd.normal.calibration_delay_us = 0;
+    (qd.normal.drive_speed_mm_s, qd.normal.engage_speed_mm_s, qd.normal.stage_one_accel_mm_s2, qd.normal.stage_two_accel_mm_s2) =
+        (83_334, 0, 600, 1);
+    let p = &mut f.quantum.params;
+    (p.drive_speed_mm_s, p.engage_speed_mm_s, p.stage_one_accel_mm_s2, p.stage_two_accel_mm_s2, p.calibration_delay_us) =
+        (83_334, 0, 600, 1, 0);
+    let content = content_of(vec![(f, qd)], world_section()).unwrap();
+    let mut q: Q = Q::on(content.clone());
+    let start = STATION_X_MM - 24 * KM_MM - 500 * KM_MM;
+    q.step(&[ship(1, 0, STAR, [start, 0, 0], [0; 4]), pilot(1, 1)]);
+    q.step(&[q.order(1, Action::Spool, 0), q.order(1, Action::Target, D_STATION)]);
+    q.until(QC::Calibrated, 400);
+    while q.q(1).phase != Phase::Spooled {
+        q.step(&[]);
+    }
+    q.step(&[q.order(1, Action::Engage, 0)]);
+    let leg = q.q(1).leg.expect("departed");
+    assert_eq!((leg.h, leg.c), (16_639, 337_830));
+    while q.q(1).leg.unwrap().index < 16_000 {
+        q.step(&[]);
+    }
+    let drive = content.quantum(0).unwrap().normal;
+    let plan = uc_rules::quantum::plan::Plan::new(&drive.law(), 0, leg.length).unwrap();
+    let t_abort = drive.abort_cooldown(plan.abort_speed(16_000));
+    q.step(&[q.order(1, Action::Abort, 0)]);
+    assert_eq!(q.q(1).leg.unwrap().cut, 16_001);
+    let (mut speeds, mut divisions) = (0, 0);
+    loop {
+        let c0 = q.w.counters();
+        let events = q.step(&[]);
+        let c1 = q.w.counters();
+        speeds = speeds.max(c1.speeds - c0.speeds);
+        divisions = divisions.max(c1.divisions - c0.divisions);
+        if q.q(1).phase != Phase::Transit {
+            assert_eq!(events.iter().map(|e| e.code).collect::<Vec<_>>(), [QC::Dropped]);
+            break;
+        }
+    }
+    println!("braking to the drop-out: at most {speeds} closed-form speeds and {divisions} 256-bit divisions a tick");
+    assert!(speeds <= 3 && divisions <= 6, "a constant bound per tick, stage 6 included: {speeds} speeds, {divisions} divisions");
+    assert_eq!(q.tick, leg.departure_tick + 32_000 - 1, "N_eff = 32,000");
+    assert_eq!(q.q(1).cooldown_end, q.tick + t_abort, "T_abort from d(16,000)");
+}
+
 /// Ships at the 10 Gm start in the star frame, piloted, spooled and targeted at the planet (the zero-delay twin), and
 /// the tick they are ready.
 fn fleet(q: &mut Q, first: u64, n: u64) {
