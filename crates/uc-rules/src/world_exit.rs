@@ -7,8 +7,8 @@
 //! session holds it (no rest rule is applied):
 //! - **Frame**: the ship's when the capsule at the exit end does not meet §5.2's exit condition, else the ship's parent.
 //! - **Feet**: on the floor the initial support query finds within the step span where gravity pulls toward −Z (the
-//!   walker is created grounded on it, review r1 finding 2, its `support_vel` the support's transport over the previous
-//!   tick as the motor records it, review r2 finding 3; a floor moving beyond `V_sup` is skipped, finding 2); otherwise
+//!   walker is created grounded on it, review r1 finding 2, its `support_vel` the floor point's velocity from checkpointed
+//!   state, Astra r3 finding 1; a floor moving beyond `V_sup` at its feet is skipped, finding 2, r3 finding 5); otherwise
 //!   the exit end rounded to the millimetre, airborne — the motor's ordinary airborne law takes over: it falls under
 //!   its frame's gravity, or at exactly zero gravity drifts with its exit velocity (Declared, §12, until the EVA work
 //!   package gives it a moveset).
@@ -87,24 +87,23 @@ impl<M: FlightModel> World<M> {
         } else {
             (sf, e_ship, [0; 3], forward)
         };
+        // The velocity bound here; the position bound on the final feet only (§8; Astra r3 of PR #107, finding 6: an
+        // exit end past the bound may round onto it).
         let lim = i128::from(crate::walk::input::VEL_MAX);
         let bound = i128::from(crate::walk::POSITION_MAX_MM) * position::PER_MM;
-        if e_w.iter().any(|v| v.abs() > bound) || vel.iter().any(|v| v.abs() > lim) {
+        if vel.iter().any(|v| v.abs() > lim) {
             return Err(SeatExitRefused::OutOfRange);
         }
         let vel = vel.map(|v| v as i64);
         let facing = crate::walk::input::facing_of_direction(fwd).ok_or(SeatExitRefused::NoHeading)?;
 
-        // The contact set at the exit in the state the session holds (labelled `tick − 1`), each member's start pose the
-        // previous tick's when the session holds that tick's snapshot (else its end pose: no motion is known), and the
-        // frame's gravity there (stage 2's sample of a walker standing at the exit end).
-        let held = self.walk_tick.tick + 1 == tick;
+        // The contact set at the exit in the state the session holds (labelled `tick − 1`), every member at its pose
+        // there — no motion is swept, so nothing depends on the tick's pose cache, which a checkpoint does not hold (Astra
+        // r3 of PR #107, finding 1) — and the frame's gravity there (stage 2's sample of a walker standing at the exit end).
         let mut members = self.members(frame, tick.saturating_sub(1)).ok_or(SeatExitRefused::OutOfRange)?;
-        if !held {
-            for m in &mut members {
-                m.start = m.end.clone();
-                m.carriage_start = m.carriage_end.clone();
-            }
+        for m in &mut members {
+            m.start = m.end.clone();
+            m.carriage_start = m.carriage_end.clone();
         }
         let probe = Entity {
             generation: 1,
@@ -122,26 +121,37 @@ impl<M: FlightModel> World<M> {
         let (env, _) = self.sample(&probe, &spins);
         let cos_climb = libm::cos(f64::from(a.max_climb_angle_udeg) * (core::f64::consts::PI / 180_000_000.0));
         let ctx = crate::walk::motor::Ctx { members, actor: a, gravity: env.gravity, tick, cos_climb, refused: false, memo: Default::default() };
-        // A support's transport of a point over the previous tick (§4.6: what `support_vel` holds, the motor's own
-        // computation from the support's two poses: review r2 of PR #107, finding 3), and its test during the floor's
-        // selection — a candidate moving faster than `V_sup` is no support, and a later one is taken (finding 2).
-        let transport = |mi: usize, object: u32, p: Exact| -> Option<[i128; 3]> {
-            crate::walk::motor::support_transport(&ctx.members[mi], object, p)
-                .filter(|t| t.iter().all(|v| v.abs() <= crate::walk::motor::V_SUP))
+        // A floor's `support_vel` at the feet (Astra r3 of PR #107, finding 1, replacing review r2's previous-tick
+        // transport, which only the tick's pose cache held): the velocity of the floor point under the feet from
+        // checkpointed state — the point at rest in its member's frame, moved by its carriage's stored displacement
+        // `disp`, carried into the walker's frame exactly as the exit point is (the same carry), so a walker created on
+        // the seat's own moving deck starts at rest relative to it. A floor moving faster than `V_sup` is no support, and
+        // the selection takes the next candidate (review r2, finding 2), each tested at the feet it gives (finding 5).
+        let floor_vel = |mi: usize, object: u32, feet: Exact| -> Option<[i128; 3]> {
+            let m = &ctx.members[mi];
+            let mut v = [0i128; 3];
+            if let Some(l) = m.carriage(object) {
+                let st = self.exec.states().get(&PersistId(m.owner))?;
+                let si = self.exec.ruleset().interior(st.content)?;
+                v[si.lifts[l as usize].axis] = i128::from(si.lift(&st.ship.as_ref()?.lifts, l).disp);
+            }
+            let at_rest = Motion { pos: m.end.point(feet)?, vel: v, q: Quat::IDENTITY, w: [0; 3] };
+            let t = self.carry(at_rest, m.frame, frame, &spins)?.vel;
+            t.iter().all(|c| c.abs() <= crate::walk::motor::V_SUP).then_some(t)
         };
-        let passes = |mi: usize, k: crate::broad::Key, c: Exact| transport(mi, k.object, c).is_some();
+        let passes = |mi: usize, k: crate::broad::Key, feet: Exact| floor_vel(mi, k.object, feet).is_some();
         let (feet, floor) = start::exit_pose(&ctx, &dims, e_w, &passes).map_err(SeatExitRefused::Exit)?;
         // The final feet within ±2²² mm (review r1 of PR #107, finding 4: a floor may raise them past the bound).
         if feet.iter().any(|v| v.abs() > bound) {
             return Err(SeatExitRefused::OutOfRange);
         }
-        // The support the walker starts grounded on (review r1, finding 2): the floor's triangle with its transport of the
-        // feet over the previous tick; one beyond `V_sup` at the rounded feet is no support (the walker starts airborne).
+        // The support the walker starts grounded on (review r1, finding 2), with the velocity its selection tested.
         let support = match floor {
             None => None,
             Some(f) => {
                 let mi = ctx.members.iter().position(|m| m.section_kind == f.section_kind && m.owner == f.owner).ok_or(SeatExitRefused::OutOfRange)?;
-                transport(mi, f.object, feet).map(|sv| crate::registry::Support {
+                let sv = floor_vel(mi, f.object, feet).ok_or(SeatExitRefused::OutOfRange)?;
+                Some(crate::registry::Support {
                     section_kind: f.section_kind,
                     owner: f.owner,
                     generation: f.generation,
@@ -163,11 +173,16 @@ impl<M: FlightModel> World<M> {
         })
     }
 
-    /// Part B's seat release (B1) creates the walker where [`Self::seat_exit`] puts it, at stage 1 of `tick`: as
-    /// `UC_CREATE` makes a walker (Walking, Stand, pose epoch 1), then with the exit's exact transport velocity and — when the
-    /// exit found a floor — **grounded on it** with its transport (review r1 of PR #107, finding 2: never left to the first
-    /// tick's crossing). The code `UC_CREATE` would return.
-    pub fn exit_walker(&mut self, id: PersistId, actor: u32, exit: &SeatExit) -> Code {
+    /// Part B's seat release (B1), at stage 1 of `tick`: the exit of seat `pose` of `ship` for actor `actor`, queried
+    /// ([`Self::seat_exit`]) and committed in one step against the state it reads — never a cached or edited exit (Astra
+    /// r3 of PR #107, finding 15) — as `UC_CREATE` makes a walker (Walking, Stand, pose epoch 1) with the exit's exact
+    /// transport velocity and, when the exit found a floor, **grounded on it** (review r1 of PR #107, finding 2). The code
+    /// `UC_CREATE` returns (`Denied` for a refused exit) and the exit applied.
+    pub fn exit_seat(&mut self, id: PersistId, ship: PersistId, pose: u32, actor: u32, tick: u64) -> (Code, Result<SeatExit, SeatExitRefused>) {
+        let exit = match self.seat_exit(ship, pose, actor, tick) {
+            Ok(x) => x,
+            Err(r) => return (Code::Denied, Err(r)),
+        };
         let q = crate::walk::input::facing_quat(exit.facing_udeg);
         let c = Create { id: Some(id), kind: Kind::Walker, frame: exit.frame, content: actor, pos_mm: exit.feet_mm, vel_mm_s: [0; 3], orientation: q.0 };
         let out = self.create(c);
@@ -181,6 +196,6 @@ impl<M: FlightModel> World<M> {
                 w.support = exit.support;
             });
         }
-        out.code
+        (out.code, Ok(exit))
     }
 }

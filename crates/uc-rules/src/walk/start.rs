@@ -266,7 +266,10 @@ pub fn exit_floor(ctx: &Ctx, dims: &Dims, e: Exact, facing: Option<u32>) -> Resu
 /// pose meets geometry (`Blocked`: Part B's SeatHold) or a query cannot be built.
 pub fn exit_pose(ctx: &Ctx, dims: &Dims, e: Exact, passes: &dyn Fn(usize, Key, Exact) -> bool) -> Result<(Exact, Option<Floor>), ExitRefusal> {
     let xy = [round_mm(e[0]), round_mm(e[1])];
-    let found = if ctx.gravity[2] < 0 { support_at(ctx, dims, e[2], xy, passes)? } else { None };
+    // A candidate is tested at the feet it would give, the point its support is then recorded at (Astra r3 of PR #107,
+    // finding 5).
+    let at_feet = |mi: usize, key: Key, c: Exact| feet_on(ctx, mi, key, c, xy).is_ok_and(|feet| passes(mi, key, feet));
+    let found = if ctx.gravity[2] < 0 { support_at(ctx, dims, e[2], xy, &at_feet)? } else { None };
     let (feet, floor) = match found {
         Some((mi, key, c)) => (feet_on(ctx, mi, key, c, xy)?, Some(Floor::of(&ctx.members[mi], key))),
         None => ([xy[0], xy[1], round_mm(e[2])], None),

@@ -739,39 +739,45 @@ fn the_exit_skips_a_floor_moving_beyond_v_sup() {
     }
 }
 
-/// Review r2 of PR #107, finding 3: the exit's `support_vel` is what the motor records — the support point's displacement
-/// over the previous tick from the support's two poses (§4.6), not the instantaneous point velocity: on a deck yawing at
-/// 30°/s the exit at 5 m from the pivot records the chord, computed here from the two poses, which differs from the
-/// tangent velocity; the walker created there stays grounded, its next tick's record the motor's own, and a restore on
-/// the exit's tick runs equal.
+/// Astra r3 of PR #107, finding 1 (replacing review r2's previous-tick transport, which only the tick's pose cache held):
+/// the exit's `support_vel` is the floor point's velocity from checkpointed state, so an exit queried and committed on a
+/// world restored **just before** it equals the uninterrupted one — the exit, the checkpoint after it and every later
+/// tick. On a deck yawing at 30°/s the exit at 5 m from the pivot records the deck point's velocity, which is the exit
+/// velocity within the feet's rounding (the walker starts at rest relative to the deck), not zero; grounded on the deck after.
 #[test]
-fn the_exit_records_the_support_transport_of_the_last_tick() {
-    let deck = seated("spin", vec![object("deck", level(0, [-10_000, -10_000], [10_000, 10_000]))], [5_000, 0, 0]);
+fn the_exit_survives_a_restore_just_before_it() {
+    let deck = seated(
+        "spin",
+        vec![object("deck", level(0, [-10_000, -10_000], [10_000, 10_000]))],
+        [5_000, 0, 0],
+    );
     let mut sim: Sim<Coast> = Sim::on(content(vec![deck], vec![]));
     put_ship(&mut sim, 40, 0, [0, 0, 10_000 * S], [0; 4], [0; 3], [0, 0, 1_800_000_000]);
-    sim.run(3);
-    let before = sim.e(40).clone();
-    sim.run(1);
-    let after = sim.e(40).clone();
+    sim.run(4);
+    let mut twin = restored(&sim);
     let exit = sim.w.seat_exit(PersistId(40), 0, 0, sim.tick + 1).expect("the exit");
+    assert_eq!(
+        twin.w.seat_exit(PersistId(40), 0, 0, twin.tick + 1),
+        Ok(exit),
+        "restored just before the exit"
+    );
     let s = exit.support.expect("on the spinning deck");
     assert_eq!((exit.frame, s.owner), (HANGAR, 40));
-    // Independently: the feet's deck-local point at the end pose, where it stood at the start pose.
-    let feet = exit.feet_mm.map(|v| i128::from(v) * S);
-    let l = after.orientation.matrix().rotate_t(std::array::from_fn(|i| feet[i] - after.pos[i]));
-    let r = before.orientation.matrix().rotate(l);
-    let chord: [i128; 3] = std::array::from_fn(|i| feet[i] - (before.pos[i] + r[i]));
-    for i in 0..3 {
-        // Within the carriers' rounding (tens of s-units, about 0.01 µm) of this independent quantised-matrix chord.
-        assert!((i128::from(s.support_vel[i]) - chord[i]).abs() <= 64, "axis {i}: {:?} against the chord {chord:?}", s.support_vel);
+    // The deck point under the rounded feet, within the rounding (under 0.87 mm) of the exit end: ω × Δ ≤ 30,000 s-units.
+    assert!(
+        (0..3).all(|i| (s.support_vel[i] - exit.vel[i]).abs() <= 30_000),
+        "the deck point's velocity: {:?} against {:?}",
+        s.support_vel,
+        exit.vel
+    );
+    assert!(exit.vel.iter().any(|v| v.abs() > 1_000_000), "a moving deck point: {:?}", exit.vel);
+    for w in [&mut sim, &mut twin] {
+        w.tick += 1;
+        let (code, applied) = w.w.exit_seat(PersistId(WALKER), PersistId(40), 0, 0, w.tick);
+        assert_eq!((code, applied), (Code::Applied, Ok(exit)));
+        w.w.advance(uc_protocol::Tick(w.tick));
     }
-    let tangent = exit.vel;
-    assert!((0..3).any(|i| (i128::from(tangent[i]) - chord[i]).abs() > 100_000), "the chord is not the tangent velocity: {tangent:?} {chord:?}");
-    // Created there: grounded, the next tick's record the motor's.
-    sim.tick += 1;
-    assert_eq!(sim.w.exit_walker(PersistId(WALKER), 0, &exit), Code::Applied);
-    sim.w.advance(uc_protocol::Tick(sim.tick));
-    let mut twin = restored(&sim);
+    assert_eq!(twin.w.encode(), sim.w.encode(), "the checkpoint after the exit");
     for _ in 0..30 {
         sim.run(1);
         twin.run(1);
@@ -937,5 +943,47 @@ fn a_carriage_plate_stopping_a_step_down() {
             break;
         }
         assert!(stepped, "axis {axis}: stepped off the ledge");
+    }
+}
+
+/// Astra r3 of PR #107, finding 5: the exit's floor is tested at the feet it gives, the point its support is recorded at.
+/// A ship moving along +Y and yawing at 30°/s with a deck sloping 30° up toward its pivot: the deck point under the exit's
+/// feet (4 m out) moves 30 mm × ω faster than `V_sup`, while the probe touches the slope 62.5 mm uphill, where it moves
+/// slower: the deck is no support at the feet, and the stationary hangar floor 100 mm below is the floor (grounded,
+/// `support_vel` zero). Before, the deck passed at the contact and failed at the feet, leaving the walker airborne at the
+/// deck's height. 100 mm inside the radius instead, the deck is the floor. Restored just before the query, the same exit.
+#[test]
+fn the_exit_tests_its_floor_at_the_feet() {
+    let w = 1_800_000_000i64; // 30°/s
+    let omega = 30f64.to_radians() / 60.0; // rad a tick
+    let x = 4_000i32;
+    for (margin, on_deck) in [(30.0, false), (-100.0, true)] {
+        let v = (6.0e8 + omega * (margin - f64::from(x)) * S as f64).round() as i64; // v + ω x = V_sup + ω · margin
+        let t = 30f64.to_radians().tan();
+        let z = |xx: i32| (-(f64::from(xx - x)) * t).round() as i32;
+        let slope = quad(
+            [x - 2_000, -2_000, z(x - 2_000)],
+            [x + 2_000, -2_000, z(x + 2_000)],
+            [x + 2_000, 2_000, z(x + 2_000)],
+            [x - 2_000, 2_000, z(x - 2_000)],
+        );
+        let deck = seated("spin", vec![object("slope", slope)], [x, 0, 0]);
+        let floor = object("floor", level(9_900, [-30_000, -30_000], [30_000, 30_000]));
+        let mut sim: Sim<Coast> = Sim::on(content(vec![deck], vec![floor]));
+        put_ship(&mut sim, 40, 0, [0, 0, 10_000 * S], [0; 4], [0, v, 0], [0, 0, w]);
+        let exit = sim.w.seat_exit(PersistId(40), 0, 0, sim.tick + 1).expect("the exit");
+        let s = exit.support.unwrap_or_else(|| panic!("grounded: {exit:?}"));
+        if on_deck {
+            assert_eq!(s.owner, 40, "slower than V_sup at the feet: the deck");
+            assert!(s.support_vel.iter().all(|c| c.abs() <= 600_000_000));
+        } else {
+            assert_eq!(
+                (s.section_kind, s.owner, s.support_vel),
+                (2, u64::from(HANGAR), [0; 3]),
+                "the hangar floor"
+            );
+            assert_eq!(exit.feet_mm[2], 9_900);
+        }
+        assert_eq!(restored(&sim).w.seat_exit(PersistId(40), 0, 0, sim.tick + 1), Ok(exit));
     }
 }

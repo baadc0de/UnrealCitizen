@@ -153,11 +153,6 @@ pub(super) fn walkable(ctx: &Ctx, m: &Member, k: Key) -> bool {
     normal_toward(&member_tri(m, k, true), up).is_some_and(|n| geom::dot(n, up) >= ctx.cos_climb)
 }
 
-/// The transport a walker grounded at `p` on `object` of member `m` records over the tick (§4.6: the end pose's inverse, the
-/// support's start and end poses and carriage offsets): the seat exit's `support_vel` (review r2 of PR #107, finding 3).
-pub(crate) fn support_transport(m: &Member, object: u32, p: Exact) -> Option<[i128; 3]> {
-    transport(m, m.carriage(object), p, false)
-}
 /// A support's transport of a walker-frame point (§4.6): the support-local point taken with the start (`at_start`) or
 /// the end pose's inverse, carried out with the end pose minus carried out with the start pose. `None` when a carry
 /// refuses.

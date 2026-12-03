@@ -62,7 +62,8 @@ fn seat(pose: u32, exit_um: [i32; 3]) -> Seat {
 /// A Golem-like ship: a closed hull box (x ±2 m, y ±1.5 m, z 1–3 m above its origin, its grid the same box) with no
 /// walkable interior; its pilot seat (pose 0) exits beside the hull at `(3 m, 0, 0)` in its frame, outside the grid and
 /// above nothing of its own. A second seat (pose 1) exits onto a small deck plate on the hull's roof (`z = 3 m`), inside
-/// a grid that covers it: a C2-like exit that lands on the ship's own deck.
+/// a grid that covers it: a C2-like exit that lands on the ship's own deck. Two more (poses 2, 3) exit 0.25 and 0.75 mm
+/// beyond the pilot's.
 fn ship() -> (Pack, Interior) {
     let pack = Pack {
         frame: "ship".into(),
@@ -71,12 +72,17 @@ fn ship() -> (Pack, Interior) {
             object("grid", Layer::Grid, cuboid([-2_000, -1_500, 1_000], [2_000, 1_500, 6_000])),
         ],
         apertures: vec![],
-        poses: vec![seat_pose("child/3:TEST_Golem_Seat_Pilot/pos_sit_pilot"), seat_pose("child/4:TEST_Roof_Seat/pos")],
+        poses: vec![
+            seat_pose("child/3:TEST_Golem_Seat_Pilot/pos_sit_pilot"),
+            seat_pose("child/4:TEST_Roof_Seat/pos"),
+            seat_pose("child/5:TEST_Edge_Seat/pos"),
+            seat_pose("child/6:TEST_Edge_Seat/pos"),
+        ],
         supports: vec![],
     };
     let mut i = Interior::inert(Owner::Vehicle, 0);
     i.grid = Some(Grid { gravity_um_s2: [0, 0, -9_810_000], inherit: false, extent: None });
-    i.seats = vec![seat(0, [3_000_000, 0, 0]), seat(1, [0, 0, 3_000_000])];
+    i.seats = vec![seat(0, [3_000_000, 0, 0]), seat(1, [0, 0, 3_000_000]), seat(2, [3_000_250, 0, 0]), seat(3, [3_000_750, 0, 0])];
     i.provenance = i.provenance_rows().into_iter().map(|r| format!("test:{r}")).collect();
     (pack, i)
 }
@@ -116,10 +122,12 @@ fn content_with(objects: Vec<Object>, g: i64) -> Arc<Content> {
     Arc::new(Content::new(Bundle { sections }, [4; 32], &Requirements::rules()).unwrap())
 }
 /// Part B's release at the next tick's stage 1: the walker created where the exit puts it, grounded on its floor when it
-/// has one (`World::exit_walker`), then the tick advanced.
-fn exit_now(sim: &mut Sim, exit: &SeatExit) -> Code {
+/// has one, queried and committed in one step (`World::exit_seat`), the exit it applies the one queried before; then the
+/// tick advanced.
+fn exit_now(sim: &mut Sim, pose: u32, exit: &SeatExit) -> Code {
     sim.tick += 1;
-    let code = sim.w.exit_walker(PersistId(WALKER), 0, exit);
+    let (code, applied) = sim.w.exit_seat(PersistId(WALKER), PersistId(SHIP), pose, 0, sim.tick);
+    assert_eq!(applied.as_ref(), Ok(exit), "the exit applied is the one queried");
     sim.w.advance(uc_protocol::Tick(sim.tick));
     code
 }
@@ -139,7 +147,7 @@ fn sim_with_ship_at(pos_mm: [i64; 3]) -> Sim {
 /// `ticks`: the restored run equals the uninterrupted one at every later tick.
 fn exit_and_run(sim: &mut Sim, pose: u32, mid: u64, ticks: u64, mut each: impl FnMut(&Sim, u64)) -> SeatExit {
     let exit = sim.w.seat_exit(PersistId(SHIP), pose, 0, sim.tick + 1).expect("an exit is never refused for want of a floor");
-    assert_eq!(exit_now(sim, &exit), Code::Applied);
+    assert_eq!(exit_now(sim, pose, &exit), Code::Applied);
     let mut twin: Option<Sim> = None;
     for k in 1..=ticks {
         each(sim, k);
@@ -240,7 +248,7 @@ fn a_zero_g_exit_drifts() {
 #[test]
 fn exits_of_no_seat() {
     let sim = sim_with_ship_at([0, 0, 0]);
-    assert_eq!(sim.w.seat_exit(PersistId(SHIP), 2, 0, sim.tick + 1), Err(SeatExitRefused::NoSeat));
+    assert_eq!(sim.w.seat_exit(PersistId(SHIP), 4, 0, sim.tick + 1), Err(SeatExitRefused::NoSeat));
     assert_eq!(sim.w.seat_exit(PersistId(99), 0, 0, sim.tick + 1), Err(SeatExitRefused::NoShip));
 }
 
@@ -289,7 +297,7 @@ fn a_moving_exit_starts_grounded_with_its_velocity() {
     assert_eq!(exit.vel, ship_vel, "the exit point's transport velocity");
     let s = exit.support.expect("the pad under the exit");
     assert_eq!((s.section_kind, s.object, s.support_vel), (2, 1, [0; 3]));
-    assert_eq!(exit_now(&mut sim, &exit), Code::Applied);
+    assert_eq!(exit_now(&mut sim, 0, &exit), Code::Applied);
     for k in 0..10 {
         let w = sim.e(WALKER).walker.unwrap();
         assert!(w.grounded && w.support.is_some_and(|x| x.section_kind == 2 && x.object == 1), "tick {k}: on the pad: {w:?}");
@@ -315,4 +323,15 @@ fn the_position_bound_applies_to_the_final_feet() {
             assert_eq!(r, Err(SeatExitRefused::OutOfRange));
         }
     }
+}
+
+/// Astra r3 of PR #107, finding 6: the position bound applies to the final feet only — in zero gravity, an exit end 0.25 mm
+/// past `+2²²` mm rounds onto the bound and is admitted (the feet at `2²²` mm); 0.75 mm past rounds beyond it: `OutOfRange`.
+#[test]
+fn an_exit_end_past_the_bound_that_rounds_onto_it_is_admitted() {
+    let top = 1i64 << 22;
+    let sim = sim_on(content_with(vec![], 0), HANGAR, [top - 3_000, 0, 10_000], [0; 3]);
+    let exit = sim.w.seat_exit(PersistId(SHIP), 2, 0, sim.tick + 1).expect("rounded onto the bound");
+    assert_eq!((exit.frame, exit.feet_mm[0], exit.floor), (HANGAR, top, None));
+    assert_eq!(sim.w.seat_exit(PersistId(SHIP), 3, 0, sim.tick + 1), Err(SeatExitRefused::OutOfRange));
 }
