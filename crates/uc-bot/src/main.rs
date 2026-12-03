@@ -45,6 +45,13 @@ fn run() -> Result<(), String> {
         println!("{lines}");
         return if pass { Ok(()) } else { Err("quantum route: a failed assertion".into()) };
     }
+    // WP-F8 §8 (finding r12-3): a placement's resting transform on a pad, for the contact gate's pose witness.
+    if let [flag, vehicle, environment, pad] = args.as_slice()
+        && flag == "--resting"
+    {
+        println!("{}", uc_conformance::contact::resting(vehicle, environment, pad)?);
+        return Ok(());
+    }
     if let [flag, pack, digest] = args.as_slice()
         && flag == "--session-pack"
     {
@@ -67,7 +74,7 @@ fn run() -> Result<(), String> {
         [arg] if arg == "--perturbed" => vec![perturbed()],
         _ => {
             return Err(
-                "usage: uc-bot [--perturbed | --quantum-route RECORD [BUNDLE [PLACEMENT]] | --pack FILE | --landing VEHICLE ENVIRONMENT | --contact-gate VEHICLE ENVIRONMENT | --session-pack PACK DIGEST | --contact-compare VEHICLE ENVIRONMENT RULES UNREAL]".into(),
+                "usage: uc-bot [--perturbed | --quantum-route RECORD [BUNDLE [PLACEMENT]] | --pack FILE | --landing VEHICLE ENVIRONMENT | --contact-gate VEHICLE ENVIRONMENT | --session-pack PACK DIGEST | --resting VEHICLE ENVIRONMENT PAD | --contact-compare VEHICLE ENVIRONMENT RULES UNREAL]".into(),
             );
         }
     };

@@ -534,3 +534,162 @@ fn malformed_checkpoints_by_one_unit() {
     refused("door credit + 1 while settled", &door(|r| r.credit += 1));
     refused("door deferred while open", &door(|r| r.deferred = true));
 }
+
+/// The golden encoding of §2.4 (finding r21-9), written from `docs/04-persistent-universe.md` §3's text, not from the
+/// encoder: a ship with an open door's sparse aperture row and a moving lift's sparse lift row with a queued stop, and a
+/// walker (the last entity by id) grounded on the carriage with a live input latch. The encoding ends with the walker's
+/// row and, before it, the ship's two sparse lists, each byte from the specification's field order and widths.
+#[test]
+fn golden_walker_and_ship_rows() {
+    let mut sim = sim_with_ship();
+    let frame = sim.e(SHIP).ship.as_ref().unwrap().frame;
+    let walker = Op::Create(Create { id: Some(PersistId(70)), kind: Kind::Walker, frame, content: 0, pos_mm: [3_000, 0, 0], vel_mm_s: [0; 3], orientation: [0; 4] });
+    assert_eq!(sim.step(&[walker]), vec![Code::Applied]);
+    sim.run(5);
+    sim.step(&[order(&sim, 1, DoorAction::Open), call(&sim, 0)]);
+    sim.step(&[call(&sim, 1), Op::Walk(sim.fence(70), Walk { hold_ticks: 60, move_ppm: [0, 0], ..forward(0) })]);
+    sim.run(3);
+    let bytes = sim.w.encode();
+    let (w, s) = (sim.e(70).clone(), sim.e(SHIP).clone());
+    let part = w.walker.clone().unwrap();
+    let sup = part.support.expect("grounded on the carriage");
+    let inp = part.input.expect("a live latch");
+    let ship = s.ship.clone().unwrap();
+    assert!(!ship.apertures.is_empty() && !ship.lifts.is_empty(), "both sparse lists hold a row");
+    let (u8b, u32b, u64b) = (|v: u8| vec![v], |v: u32| v.to_le_bytes().to_vec(), |v: u64| v.to_le_bytes().to_vec());
+    let i32s = |v: &[i32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let i64s = |v: &[i64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let i128s = |v: &[i128]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    // The walker: the common fields, then §2.2's walker part.
+    let mut row = [
+        u64b(70), u32b(w.generation), u32b(3), u32b(w.content), u32b(w.frame), u64b(w.membership),
+        i128s(&w.pos), i64s(&w.vel), i32s(&w.orientation.0), i64s(&w.angular),
+        u32b(part.mode), u32b(part.stance), u32b(part.facing), u32b(1), u64b(part.pose_epoch), u32b(part.jump_seq),
+        u64b(part.discontinuity), u64b(part.transition_seq), u32b(u32::from(part.reacquire)),
+        u8b(1), u32b(sup.section_kind), u64b(sup.owner), u32b(sup.generation), u32b(sup.object), u32b(sup.endpoint),
+        u32b(sup.triangle), i64s(&sup.support_vel),
+        u8b(1), i32s(&inp.move_ppm), u32b(inp.facing), u32b(inp.gait), u32b(inp.jump_seq), u32b(inp.crouch),
+        u32b(inp.hold_ticks), u32b(inp.frame), u64b(inp.membership), u64b(inp.pose_epoch), u64b(inp.latched_at),
+    ]
+    .concat();
+    row.extend([0u8; 4]); // Part B's four tags
+    // Common 144 (id 8, generation, kind, content, frame 16, membership 8, position 48, velocity 24, orientation 16,
+    // angular 24), the walker part 48, the support 1 + 52, the input 1 + 56, Part B's tags 4.
+    assert_eq!(row.len(), 144 + 48 + 53 + 57 + 4);
+    assert!(bytes.ends_with(&row), "the walker's row differs from §3's grammar");
+    // The ship's sparse lists, just before the walker's row.
+    let mut lists = u32b(ship.apertures.len() as u32);
+    for (a, d) in &ship.apertures {
+        lists.extend(
+            [
+                u32b(*a), u8b(u8::from(d.locked)), u8b(u8::from(d.target_open)), u8b(u8::from(d.by_sensor)), u64b(d.sensor_last),
+                u32b(d.sensor_delay), u64b(d.since), u32b(d.credit), u32b(d.ccredit), u8b(u8::from(d.settled)), u8b(u8::from(d.deferred)),
+            ]
+            .concat(),
+        );
+    }
+    lists.extend(u32b(ship.lifts.len() as u32));
+    for (l, r) in &ship.lifts {
+        lists.extend(
+            [
+                u32b(*l), u32b(r.phase), u32b(r.at), i64s(&[r.at_offset]), u32b(r.dest), i64s(&[r.to_offset]), u64b(r.start), u32b(r.n),
+                u8b(r.retry_stop), u8b(r.dir as u8), u8b(r.queue.len() as u8),
+            ]
+            .concat(),
+        );
+        for q in &r.queue {
+            lists.extend([u8b(q.stop), q.source.to_le_bytes().to_vec(), u64b(q.since)].concat());
+        }
+        lists.extend(i64s(&[r.disp]));
+    }
+    assert_eq!(lists.len(), 4 + 37 * ship.apertures.len() + 4 + ship.lifts.values().map(|r| 55 + 11 * r.queue.len()).sum::<usize>());
+    assert!(bytes[..bytes.len() - row.len()].ends_with(&lists), "the ship's sparse rows differ from §3's grammar");
+    assert!(ship.lifts.values().any(|r| !r.queue.is_empty()), "a queued stop is encoded");
+    // The same state restores and re-encodes to the same bytes.
+    assert_eq!(restored(&sim).w.encode(), bytes);
+}
+
+fn walker_create(id: u64, frame: u32, pos_mm: [i64; 3], vel_mm_s: [i64; 3]) -> Op {
+    Op::Create(Create { id: Some(PersistId(id)), kind: Kind::Walker, frame, content: 0, pos_mm, vel_mm_s, orientation: [0; 4] })
+}
+
+/// §9.2's bounds: a `UC_CREATE` at (100, 100, 100) m/s admitted and its first tick within the per-tick displacement bounds
+/// (1.67 m per axis, 2.887 m in length), one mm/s more denied; the feet at ±2²² mm admitted, one mm beyond
+/// denied; a long fall reaching the velocity bound and staying there (a numeric terminal speed); a move that would leave
+/// ±2²² mm cut at the bound and counted once with the carry refusals.
+#[test]
+fn bounds() {
+    let mut sim = sim_with_ship();
+    let bound = uc_rules::walk::POSITION_MAX_MM;
+    assert_eq!(bound, 1 << 22);
+    // Admission at the bounds.
+    let codes = sim.step(&[
+        walker_create(71, HANGAR, [0, 0, 1_000_000], [100_000, 100_000, 100_000]),
+        walker_create(72, HANGAR, [0, 0, 1_000_000], [100_001, 0, 0]),
+        walker_create(73, 0, [bound, -bound, bound], [0; 3]),
+        walker_create(74, 0, [bound + 1, 0, 0], [0; 3]),
+    ]);
+    assert_eq!(codes, vec![Code::Applied, Code::Denied, Code::Applied, Code::Denied]);
+    // The fast walker's first tick: |d| within 2.887 m, each axis within 1.67 m.
+    let e = sim.e(71).clone();
+    let start = [0i128, 0, 1_000_000 * 3_600_000];
+    let d: Vec<f64> = (0..3).map(|i| (e.pos[i] - start[i]) as f64 / 3.6e9).collect();
+    assert!(d.iter().all(|v| v.abs() <= 1.667), "per axis: {d:?} m");
+    assert!((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= 2.887, "length: {d:?} m");
+    assert!(e.vel.iter().all(|v| v.abs() <= 6_000_000_000), "{:?}", e.vel);
+    // A long fall: the velocity reaches the bound and stays there.
+    let fall = |sim: &Sim| sim.e(71).vel[2];
+    sim.run(1_300); // up from +100 m/s, then down: −100 m/s after about 20.4 s
+    assert_eq!(fall(&sim), -6_000_000_000, "saturated at -100 m/s");
+    sim.run(30);
+    assert_eq!(fall(&sim), -6_000_000_000, "and stays");
+    // The position bound: a walker drifting at 100 m/s toward +X in the (gravity-free) root frame from 0.5 m inside it.
+    let before = sim.w.walk_counts().carry_refusals;
+    assert_eq!(sim.step(&[walker_create(75, 0, [bound - 500, 0, 0], [100_000, 0, 0])]), vec![Code::Applied]);
+    let x = |sim: &Sim| sim.e(75).pos[0];
+    let limit = i128::from(bound) * 3_600_000;
+    assert!(x(&sim) <= limit);
+    sim.run(1);
+    assert_eq!(x(&sim), limit, "cut at the bound");
+    assert!(sim.w.walk_counts().carry_refusals > before, "counted with the carry refusals");
+    let counted = sim.w.walk_counts().carry_refusals;
+    sim.run(1);
+    assert_eq!(x(&sim), limit);
+    assert!(sim.w.walk_counts().carry_refusals - counted <= 1, "at most one per walker per tick");
+    // The bounded states restore.
+    assert_eq!(restored(&sim).w.state_hash(), sim.w.state_hash());
+}
+
+/// §5.2's membership tests from both memberships (finding r5-10), the frame-crossing matrix: a standing walker with its
+/// axis 1 µm inside the ship's grid face (x = 10 m), and `r/2`, `r − 1 mm` and `r + 1 mm` outside it, created in the ship's
+/// frame and in the hangar's. From the ship it leaves only beyond `r` (the hysteresis band keeps it a member); from the
+/// hangar it enters only from inside. Each crossing increments the membership once.
+#[test]
+fn the_frame_crossing_matrix() {
+    let actor: Actor = serde_json::from_str(include_str!("../../uc-pack/fixtures/actor.json")).unwrap();
+    let r_um = i128::from(actor.stances[uc_pack::actor::STAND].radius_um());
+    let um = 3_600i128; // s-units per µm
+    let face = 10_000 * 1_000 * um;
+    let cases = [("1 µm inside", face - um, true), ("r/2 outside", face + r_um / 2 * um, false), ("r − 1 mm", face + (r_um - 1_000) * um, false), ("r + 1 mm", face + (r_um + 1_000) * um, false)];
+    for (what, x, inside) in cases {
+        for from_ship in [true, false] {
+            let mut sim = sim_with_ship_at([0, 0, 0]);
+            let ship_frame = sim.e(SHIP).ship.as_ref().unwrap().frame;
+            let frame = if from_ship { ship_frame } else { HANGAR };
+            assert_eq!(sim.step(&[walker_at(frame, if from_ship { [0, 0, 0] } else { [20_000, 0, 0] })]), vec![Code::Applied]);
+            assert_eq!(sim.e(7).frame, frame);
+            sim.place(7, [x, 0, 0], [0; 3]);
+            let m0 = sim.e(7).membership;
+            sim.run(1);
+            let e = sim.e(7);
+            let want = match (from_ship, inside) {
+                (true, _) if !inside && what == "r + 1 mm" => HANGAR,
+                (true, _) => ship_frame,
+                (false, true) => ship_frame,
+                (false, false) => HANGAR,
+            };
+            assert_eq!(e.frame, want, "{what}, from the {}", if from_ship { "ship" } else { "hangar" });
+            assert_eq!(e.membership, m0 + u64::from(e.frame != frame), "{what}: one increment per crossing");
+        }
+    }
+}

@@ -270,4 +270,52 @@ mod tests {
             assert_eq!(got, want);
         }
     }
+
+    /// Sparse partitions and the forest bound (finding r10-9): trees over 0, 1, 2, 3, 8 and 9 triangles against brute
+    /// force at every query box of a grid over their extent; an empty partition has no tree, takes no bytes and answers
+    /// nothing; each tree's bytes at most `20 m + 32`.
+    #[test]
+    fn sparse_partitions_against_brute_force() {
+        for m in [0usize, 1, 2, 3, 8, 9] {
+            let tris: Vec<Triangle> = (0..m as i32)
+                .map(|i| {
+                    let (x, y) = ((i % 3) * 1_000, (i / 3) * 1_000);
+                    [[x, y, i * 10], [x + 600, y, i * 10], [x, y + 600, i * 10 + 300]]
+                })
+                .collect();
+            let items: Vec<_> = tris
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let c = [0, 1, 2].map(|k| t.iter().map(|p| i64::from(p[k])).sum::<i64>());
+                    (Key { object: 0, endpoint: 0, triangle: i as u32 }, Aabb::of(t), c)
+                })
+                .collect();
+            let pack = Pack {
+                frame: "f".into(),
+                objects: vec![uc_pack::Object { id: "o".into(), layer: Layer::Deck, triangles: tris, aperture: None, open_triangles: None }],
+                apertures: vec![],
+                poses: vec![],
+                supports: vec![],
+            };
+            let tree = Tree::build(items.clone());
+            assert_eq!(tree.is_empty(), m == 0);
+            assert!(tree.bytes() <= 20 * m + 32, "{m} triangles: {} bytes", tree.bytes());
+            if m == 0 {
+                assert_eq!(tree.bytes(), 0);
+            }
+            for x in (-500..3_000).step_by(250) {
+                for y in (-500..3_000).step_by(250) {
+                    for z in [-100i64, 0, 45, 200, 400] {
+                        let (lo, hi) = ([x, y, z], [x + 300, y + 200, z + 50]);
+                        let mut got = Vec::new();
+                        tree.query(&pack, lo, hi, &mut got);
+                        got.sort();
+                        let want: Vec<Key> = items.iter().filter(|(_, a, _)| a.meets(lo, hi)).map(|(k, _, _)| *k).collect();
+                        assert_eq!(got, want, "{m} triangles, box {lo:?}..{hi:?}");
+                    }
+                }
+            }
+        }
+    }
 }

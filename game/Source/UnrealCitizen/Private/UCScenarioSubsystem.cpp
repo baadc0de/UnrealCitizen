@@ -1,3 +1,14 @@
+        if (PendingPlacement != INDEX_NONE && Viewer->GetLoadPhase() == ESCLoadPhase::Succeeded && !Viewer->IsBusy())
+        {
+            const FUCPrepared::FPlacementEntry& P = Prepared.Placements[PendingPlacement];
+            ASCVehicle* Ship = Viewer->GetVehicle();
+            if (Ship && Viewer->GetLoadedEntity().Equals(P.Vehicle, ESearchCase::IgnoreCase) && Viewer->GetLoadedShipLevel() == Prepared.Vehicles[P.VehicleIndex].Level)
+            {
+                Ship->ScenarioPlacement = P.Id;
+                UE_LOG(LogUCScenario, Display, TEXT("SCENARIO placement %d bound vehicle=%s"), P.Id, *P.Vehicle);
+                PendingPlacement = INDEX_NONE;
+            }
+        }
 // UUCScenarioSubsystem (UCScenarioSubsystem.h): a scenario run from its prepared record.
 #include "UCScenarioSubsystem.h"
 #include "SCFirstPersonCharacter.h"
@@ -266,6 +277,10 @@ bool UUCScenarioSubsystem::Tick(float)
         StartedAt = FPlatformTime::Seconds();
         CargoWaitSince = GetGameInstance()->GetWorld()->GetAudioTimeSeconds(); // the boxes' deadline runs from here
         InstancesReadySeen = INDEX_NONE;
+        // WP-F8 §8 (finding r11-11): the placement binding — the pilot's placement id on the ship loaded for it.
+        if (ASCVehicle* Ship = Viewer->GetVehicle(); Ship && Prepared.Placements.Num() > 0)
+            if (const FUCPrepared::FPlacementEntry* Pilot = Prepared.Placements.FindByPredicate([](const FUCPrepared::FPlacementEntry& P) { return P.bPilot; }))
+                Ship->ScenarioPlacement = Pilot->Id;
         UE_LOG(LogUCScenario, Display, TEXT("SCENARIO loaded id=%s vehicle=%s environment=%s"), *Id, *Viewer->GetLoadedEntity(),
                Viewer->GetEnvironment() ? *Viewer->GetEnvironment()->GetName() : TEXT("none"));
         return true;
@@ -273,6 +288,18 @@ bool UUCScenarioSubsystem::Tick(float)
         StepStart(*Viewer);
         return true;
     case EState::Running:
+        // WP-F8 §8: a placement LoadPlacement asked for, bound once its ship is in.
+        if (PendingPlacement != INDEX_NONE && Viewer->GetLoadPhase() == ESCLoadPhase::Succeeded && !Viewer->IsBusy())
+        {
+            const FUCPrepared::FPlacementEntry& P = Prepared.Placements[PendingPlacement];
+            ASCVehicle* Ship = Viewer->GetVehicle();
+            if (Ship && Viewer->GetLoadedEntity().Equals(P.Vehicle, ESearchCase::IgnoreCase) && Viewer->GetLoadedShipLevel() == Prepared.Vehicles[P.VehicleIndex].Level)
+            {
+                Ship->ScenarioPlacement = P.Id;
+                UE_LOG(LogUCScenario, Display, TEXT("SCENARIO placement %d bound vehicle=%s"), P.Id, *P.Vehicle);
+                PendingPlacement = INDEX_NONE;
+            }
+        }
         StepMusic();
         return true;
     case EState::Failed:
@@ -413,4 +440,29 @@ void UUCScenarioSubsystem::StepMusic()
     {
         UE_LOG(LogUCScenario, Warning, TEXT("SCENARIO music %s names no soundtrack cue (%d in the catalogue)"), *Scenario.Music, Music->GetCues().Num());
     }
+}
+
+bool UUCScenarioSubsystem::LoadPlacement(int32 PlacementId, FString& Error)
+{
+    USCViewerSubsystem* Viewer = GetGameInstance() ? GetGameInstance()->GetSubsystem<USCViewerSubsystem>() : nullptr;
+    if (State != EState::Running || !Viewer)
+    {
+        Error = TEXT("the scenario is not running");
+        return false;
+    }
+    if (!Prepared.Placements.IsValidIndex(PlacementId) || Prepared.Placements[PlacementId].Id != PlacementId ||
+        !Prepared.Vehicles.IsValidIndex(Prepared.Placements[PlacementId].VehicleIndex))
+    {
+        Error = FString::Printf(TEXT("the record has no placement %d"), PlacementId);
+        return false;
+    }
+    const FUCPrepared::FPlacementEntry& P = Prepared.Placements[PlacementId];
+    if (ASCVehicle* Ship = Viewer->GetVehicle()) Ship->ScenarioPlacement = INDEX_NONE; // the replaced ship's binding goes with it
+    if (!Viewer->LoadPreparedEntity(P.Vehicle, Prepared.Vehicles[P.VehicleIndex].Level))
+    {
+        Error = FString::Printf(TEXT("the level %s of placement %d did not start loading"), *Prepared.Vehicles[P.VehicleIndex].Level, PlacementId);
+        return false;
+    }
+    PendingPlacement = PlacementId;
+    return true;
 }

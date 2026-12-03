@@ -15,8 +15,14 @@
 # exactly one floor trace that hit its named authored floor within 2 cm of (pad plane - floor_drop) (pad-set --floor-witness).
 # Paths may contain spaces (the editor arguments are passed whole).
 #   powershell -ExecutionPolicy Bypass -File scripts/contact_gate.ps1 [-Scenario c2_hangar] [-Environment <i>] [-ScenarioRecord <path>] [-RulesOnly]
+#     [-Vehicle <record>] [-Placement <id>] [-OverridePilotActor]
+# WP-F8 §8: the probed ship is the selected vehicle's (see below); with a placement the PIE half checks, before any probe,
+# the actor's placement binding and its pose against the placement's resting transform (uc-bot --resting); the clearance
+# runs: -Scenario phase1_clearance -Vehicle CRUS_Starlifter_C2 -Environment 2 (and 1), -Vehicle DRAK_Golem -Environment 0.
+# -OverridePilotActor (test only) hands the PIE half the pilot's actor whatever was selected: the negative case.
 [CmdletBinding()]
 param([string]$Scenario = 'c2_hangar', [int]$Environment = -1, [string]$ScenarioRecord = '', [string]$OutDir = '', [switch]$RulesOnly,
+      [string]$Vehicle = '', [int]$Placement = -1, [switch]$OverridePilotActor,
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
 # Native tools report through their exit codes (checked below); Windows PowerShell would stop on their stderr lines.
 $ErrorActionPreference = 'Continue'
@@ -41,17 +47,41 @@ if ($null -ne $definition.start_environment) { $start = [int]$definition.start_e
 if ($Environment -lt 0) { $Environment = $start }
 if ($Environment -ge @($record.environments).Count) { throw "$ScenarioRecord has no environments[$Environment]" }
 $envEntry = @($record.environments)[$Environment]
-# The pilot ship's vehicle (its placement's vehicle_index; without placements the scenario vehicle, vehicles[0]).
-$pilot = @($record.placements | Where-Object { $_.pilot })
-$vehicleIndex = if ($pilot.Count -eq 1) { [int]$pilot[0].vehicle_index } else { 0 }
-$vehEntry = @($record.vehicles)[$vehicleIndex]
-if ($vehEntry.level -ne $record.vehicle_level) { throw "the pilot's vehicle entry ($($vehEntry.level)) is not the record's vehicle_level ($($record.vehicle_level))" }
+# WP-F8 §8 (findings r9-3, r10-11, r11-11, r12-3): the probed vehicle, explicitly. -Vehicle <record> picks the record's
+# vehicles[] entry by record name (required when the record has more than one); when that vehicle has placements, one is
+# resolved: -Placement <id> when given, else the one placement of that vehicle in the selected environment; none or several
+# is refused naming the candidates. A vehicle without placements (c2_hangar) needs neither.
+$vehicles = @($record.vehicles)
+if ($Vehicle) {
+    $named = @(for ($i = 0; $i -lt $vehicles.Count; $i++) { if ($vehicles[$i].record -ieq $Vehicle) { $i } })
+    if ($named.Count -ne 1) { throw "-Vehicle $Vehicle names $($named.Count) of the record's vehicles (its vehicles: $(($vehicles | ForEach-Object { $_.record }) -join ', '))" }
+    $vehicleIndex = [int]$named[0]
+} elseif ($vehicles.Count -eq 1) {
+    $vehicleIndex = 0
+} else {
+    throw "$ScenarioRecord has $($vehicles.Count) vehicles: give -Vehicle (one of $(($vehicles | ForEach-Object { $_.record }) -join ', '))"
+}
+$vehEntry = $vehicles[$vehicleIndex]
+$own = @($record.placements | Where-Object { [int]$_.vehicle_index -eq $vehicleIndex })
+$placementId = -1
+$placementEntry = $null
+if ($own.Count -gt 0) {
+    $candidates = if ($Placement -ge 0) { @($own | Where-Object { [int]$_.id -eq $Placement }) } else { @($own | Where-Object { [int]$_.environment_index -eq $Environment }) }
+    if ($candidates.Count -ne 1) {
+        throw "the placement of $($vehEntry.record) $(if ($Placement -ge 0) { "-Placement $Placement" } else { "in environment $Environment" }) resolves to $($candidates.Count) placements (its placements: $(($own | ForEach-Object { "$($_.id) (environment $($_.environment_index), $($_.landing_area))" }) -join '; '))"
+    }
+    $placementEntry = $candidates[0]
+    $placementId = [int]$placementEntry.id
+    if ([int]$placementEntry.environment_index -ne $Environment) { throw "placement $placementId is in environment $($placementEntry.environment_index), not the selected $Environment" }
+} elseif ($Placement -ge 0) {
+    throw "$($vehEntry.record) has no placements: -Placement $Placement names none"
+}
 $vehicle = Join-Path "$root\game\Content" $vehEntry.pack
 $envPack = Join-Path "$root\game\Content" $envEntry.pack
 $vehicleDigest = $vehEntry.pack_digest
 $environmentDigest = $envEntry.pack_digest
 $levelDigest = $record.level_digests.($envEntry.level)
-"record $ScenarioRecord environment=$Environment (start $start) source=$($envEntry.source) level=$($envEntry.level) level_digest=$levelDigest pack=$($envEntry.pack) vehicle=$($vehEntry.record) vehicle_level=$($vehEntry.level) vehicle_pack=$($vehEntry.pack)" |
+"record $ScenarioRecord environment=$Environment (start $start) source=$($envEntry.source) level=$($envEntry.level) level_digest=$levelDigest pack=$($envEntry.pack) pack_digest=$environmentDigest vehicle=$($vehEntry.record) vehicle_index=$vehicleIndex placement=$placementId vehicle_level=$($vehEntry.level) vehicle_level_digest=$($record.level_digests.($vehEntry.level)) vehicle_pack=$($vehEntry.pack) vehicle_pack_digest=$vehicleDigest" |
     Tee-Object -FilePath "$OutDir\environment.txt"
 Push-Location $root
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
@@ -73,6 +103,22 @@ try {
         $ok = $digest -eq $pack[1]
         $lines += "pack $($pack[0]) bytes=$((Get-Item $pack[0]).Length) digest=$digest record=$($pack[1]) match=$ok"
         if (-not $ok) { throw "pack digest $digest differs from the record's $($pack[1])" }
+    }
+    # WP-F8 §8 (finding r12-3): the selected placement's resting transform and every other placement's of the same vehicle
+    # (uc-bot --resting on its own environment pack), for the PIE half's pose witness.
+    $restingFile = ''
+    if ($placementEntry) {
+        $others = @()
+        foreach ($p in @($record.placements | Where-Object { [int]$_.vehicle_index -eq $vehicleIndex })) {
+            $pEnv = Join-Path "$root\game\Content" (@($record.environments)[[int]$p.environment_index]).pack
+            $r = (& $bot --resting $vehicle $pEnv $p.pad) | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw "uc-bot --resting refused placement $($p.id) on $($p.pad)" }
+            $r | Add-Member -NotePropertyName placement -NotePropertyValue ([int]$p.id)
+            if ([int]$p.id -eq $placementId) { $selected = $r } else { $others += $r }
+        }
+        $restingFile = "$OutDir\resting.json"
+        [System.IO.File]::WriteAllText($restingFile, (@{ placement = $placementId; resting = $selected; others = $others } | ConvertTo-Json -Depth 8), $utf8)
+        $lines += "resting placement=$placementId pad=$($placementEntry.pad) t_mm=$($selected.t_mm -join ',') q=$($selected.q -join ',') clearance_um=$($selected.clearance_um -join ',')"
     }
     # A pack with one byte flipped (mid-payload) is rejected.
     $bad = "$OutDir\flipped.ucpack"
@@ -156,7 +202,8 @@ try {
     $global:LASTEXITCODE = 0
     & "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Contact.Gate -OutDir $editorDir -Engine $Engine -ExtraArgs @(
         "-Scenario=$Scenario", "-ScenarioRecord=$ScenarioRecord", "-UCContactEnvironment=$Environment", "-UCContactRules=$linuxRules",
-        "-UCContactOut=$unreal", "-UCContactRun=$run", "-UCContactPads=$padsFile") | Out-Host
+        "-UCContactOut=$unreal", "-UCContactRun=$run", "-UCContactPads=$padsFile", "-UCContactVehicle=$vehicleIndex", "-UCContactPlacement=$placementId",
+        "-UCContactResting=$restingFile", $(if ($OverridePilotActor) { "-UCContactActorOverride=pilot" } else { "-UCContactActorOverride=none" })) | Out-Host
     $testExit = $LASTEXITCODE
     if ($testExit -ne 0) { throw "the editor test run failed (exit $testExit, see $OutDir\editor)" }
     if (-not (Test-Path $unreal)) { throw "the editor wrote no Unreal outcomes (see $OutDir\editor)" }
@@ -164,7 +211,7 @@ try {
     $identity = Get-Content $unreal -Raw | ConvertFrom-Json
     if ($identity.run -ne $run -or $identity.vehicle_digest -ne $vehicleDigest -or $identity.environment_digest -ne $environmentDigest -or
         $identity.environment.level -ne $envEntry.level -or $identity.environment.streamed_package -ne $envEntry.level -or
-        $identity.vehicle.streamed_package -ne $vehEntry.level) {
+        $identity.vehicle.streamed_package -ne $vehEntry.level -or [int]$identity.vehicle_index -ne $vehicleIndex -or [int]$identity.placement -ne $placementId) {
         throw "the Unreal outcomes are not this run's (run $($identity.run), packs $($identity.vehicle_digest) / $($identity.environment_digest))"
     }
     "unreal run=$run vehicle=$($identity.vehicle_digest) environment=$($identity.environment_digest) worst_endpoint_cm=$($identity.worst_endpoint_cm)" |
