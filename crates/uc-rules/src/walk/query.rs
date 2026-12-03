@@ -379,3 +379,86 @@ pub fn carry(m: &Member, centre_w: Exact, d_w: [i128; 3], h_mm: f64, r_mm: f64) 
 pub fn is_ship(m: &Member) -> bool {
     m.section_kind == 1 && matches!(m.role, Role::Own | Role::Parent | Role::Ship)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broad::{Aabb, Forest};
+    use crate::walk::scene::{Carrier, Role};
+    use uc_pack::{Aperture, Object, Pack, Triangle};
+
+    /// The complete contact query against brute force (§10 "Broad phase and contact query"): a section of random
+    /// triangles in `Deck` and `Hull` objects and an aperture with both endpoints, at every combination of the `Hull`
+    /// rule and the aperture's collision, 300 random swept queries — `gather` returns exactly the eligible triangles of the
+    /// right layer whose boxes meet the query's swept box, in key order, none of them twice.
+    #[test]
+    fn gather_equals_brute_force() {
+        let mut seed = 0x0bad_5eed_1234_5678u64;
+        let mut next = |m: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % (2 * m as u64 + 1)) as i64 - m
+        };
+        let tri = |next: &mut dyn FnMut(i64) -> i64| -> Triangle {
+            let a = [next(8_000) as i32, next(8_000) as i32, next(3_000) as i32];
+            [a, [a[0] + next(900) as i32, a[1] + next(900) as i32, a[2]], [a[0], a[1] + next(900) as i32, a[2] + 300 + next(200) as i32]]
+        };
+        let deck: Vec<Triangle> = (0..300).map(|_| tri(&mut next)).collect();
+        let hull: Vec<Triangle> = (0..200).map(|_| tri(&mut next)).collect();
+        let door: Vec<Triangle> = (0..40).map(|_| tri(&mut next)).collect();
+        let open: Vec<Triangle> = (0..40).map(|_| tri(&mut next)).collect();
+        let pack = Pack {
+            frame: "f".into(),
+            objects: vec![
+                Object { id: "deck".into(), layer: Layer::Deck, triangles: deck, aperture: None, open_triangles: None },
+                Object { id: "hull".into(), layer: Layer::Hull, triangles: hull, aperture: None, open_triangles: None },
+                Object { id: "door".into(), layer: Layer::Deck, triangles: door, aperture: Some(0), open_triangles: Some(open) },
+            ],
+            apertures: vec![Aperture { id: "door".into(), initial_open: Some(false), open_tag: None, close_tag: None }],
+            poses: vec![],
+            supports: vec![],
+        };
+        let forest = Forest::build(&pack, &[], 0);
+        for (use_hull, door_open) in [(false, false), (true, false), (false, true), (true, true)] {
+            let m = Member {
+                index: 0,
+                role: Role::Own,
+                section_kind: 2,
+                owner: 1,
+                generation: 0,
+                frame: 1,
+                pack: &pack,
+                forest: &forest,
+                interior: None,
+                end: Carrier::identity(),
+                start: Carrier::identity(),
+                open: vec![door_open],
+                carriage_end: vec![],
+                carriage_start: vec![],
+            };
+            for _ in 0..300 {
+                let c = [next(9_000), next(9_000), next(4_000)].map(|v| i128::from(v) * PER_MM + i128::from(next(1_000_000)));
+                let d = [next(1_600), next(1_600), next(1_600)].map(|v| i128::from(v) * PER_MM);
+                let q = Query { c, axis: [0.0, 0.0, 1.0], h_mm: 540.0, r_mm: 300.0, d };
+                let got: Vec<FaceKey> = gather(&m, &q, Geo::End, &BTreeSet::new(), use_hull).iter().map(|t| t.face).collect();
+                let (lo, hi) = box_mm(&q, q.h_mm + q.r_mm + 2.0 * sweep::DELTA_H);
+                let mut want = Vec::new();
+                for (oi, o) in pack.objects.iter().enumerate() {
+                    let ends = std::iter::once((0u8, &o.triangles)).chain(o.open_triangles.iter().map(|t| (1u8, t)));
+                    for (endpoint, tris) in ends {
+                        for (ti, t) in tris.iter().enumerate() {
+                            let k = Key { object: oi as u32, endpoint, triangle: ti as u32 };
+                            if crate::broad::degenerate(t) || (o.layer == Layer::Hull && !use_hull) || !m.eligible(k) || !Aabb::of(t).meets(lo, hi) {
+                                continue;
+                            }
+                            want.push(FaceKey { member: 0, key: k, face: 1 });
+                        }
+                    }
+                }
+                want.sort();
+                assert_eq!(got, want, "hull {use_hull}, door open {door_open}, query {c:?} + {d:?}");
+            }
+        }
+    }
+}
