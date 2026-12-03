@@ -271,7 +271,9 @@ foreach ($plan in $plans) {
     # Early exits for a missing prerequisite, reported (not judged: a test may also log "skipped" on purpose):
     # "<TAG> skipped" (UCCONTACT, UCDEEP, UCTERRAIN, UCWITNESS, UCGRANT_GATE, UCRECORDONLY, PACKAGE_RULES),
     # "Supply -<switch>", "start the editor with". Their dedicated gates are the PR's to run.
-    $skips = @([regex]::Matches($text, '(\b[A-Z][A-Z0-9_]{3,}\b[^\r\n]{0,80}?\bskipped\b|\bSupply -[A-Za-z]|start the editor with)[^\r\n]*') | ForEach-Object { $_.Value } | Sort-Object -Unique)
+    # A tag, at most a few plain words, then "skipped: " ("UCGRANT_GATE scenario skipped: ...", "LOOK max_quality
+    # skipped: ..."), or "Supply -<switch>"; one entry per message (the automation log repeats each with " [log]").
+    $skips = @([regex]::Matches($text, '(\b[A-Z][A-Z0-9_]{3,}\b(?: [A-Za-z_]+){0,3} skipped: |\bSupply -[A-Za-z])[^\r\n]*') | ForEach-Object { ($_.Value -replace '\s*\[log\]\s*$', '') -replace '\s*\[[A-Z]:\[^\]]*\]\s*$', '' } | Sort-Object -Unique)
     Write-Host "== $($plan.Project)"
     $bad | Format-Table -AutoSize | Out-Host
     if ($notRun) { "selected tests that did not run:"; $notRun | ForEach-Object { "  $_" } }
