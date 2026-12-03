@@ -1589,10 +1589,17 @@ displacement and once for the velocity, each in the walker's frame:
     1. **Round** `p_W` to its eight per-axis floor/ceiling roundings and **rank them by distance to `d`** (ties by axis
        order x, y, z, floor before ceiling). The first that passes `F` is the response: **converged**.
     2. Otherwise, if `F` refuses the nearest rounding on a constraint **not in `W`** (a contact, or for the velocity a
-       limit face), the one it violates most (in its member frame, in s-units — v-units — along its normal; ties to the
-       lower canonical key, every contact before the limit faces, those in axis order, `+` before `−`) **joins `W`**,
-       every member of `W` outside `A(p_W)` leaves it (so `W` holds at most four: `A(p_W)` has at most three), and the
-       round repeats.
+       limit face), the one it violates most **among those outside `W`** (in its member frame, in s-units — v-units —
+       along its normal; ties to the lower canonical key, every contact before the limit faces, those in axis order,
+       `+` before `−`) **joins `W`**, every member of `W` outside `A(p_W)` leaves it (so `W` holds at most four:
+       `A(p_W)` has at most three), and the round repeats — **unless that working set was already formed in this solve**
+       (as a set of faces; the starting `W` counts): a repeat would cycle, so `W` stays as it is and the round goes on to
+       step 3 (note i37; Astra r5 of PR #107, finding 4). Review r18's walls `x ≥ 0`, `y ≥ 0` with
+       `d = (−12, −8, Z)` units: `{x}` forms, then `{y}` (the demand stays the proposal within `E` with an empty `A`, so
+       `x` leaves), and `{x}` again is a repeat: step 3 on `{x}` and the fallback give `(0, 3, Z)`, the metre along Z
+       kept. Astra's walls `∝ (3, 4, 0)` and `(−299, −400, 0)` with `d = (−200, −44, Z)`: the second wall joins while the
+       first is in `A(p_W)`, and `(0, 0, Z)` passes in round three (selecting the most violated face overall returned
+       zero there, the first wall already in `W`).
     3. Otherwise — every constraint `F` refuses is already in `W`: a rounding or carry artefact — **the other
        candidates** (finding r21-2): the rest of `W`'s candidate list, in its order, each with its eight roundings
        ranked by distance to `d`; the first that passes `F` is the response.
@@ -1617,7 +1624,11 @@ displacement and once for the velocity, each in the walker's frame:
     proposal and fails again (a carry artefact); step 3 takes the projection onto the wall, about `(3.009, 1.987)` in X
     and Y, whose roundings ranked by distance to `d` give `d` itself (refused), `(3, 1, Z)` (carried `(2, −2)`,
     refused) and then `(4, 2, Z)` — carried `(4, −2)`, zero normal progress — keeping the metre along Z. **Work, per
-    solve** (findings r21-5, r26-4's re-derivation): `W` holds at most four members, so each enumeration has at most 15
+    solve** (findings r21-5, r26-4's re-derivation): the opposing-pair allowances are classified once per frozen
+    contact set and shared by its displacement and velocity solves — each contact compares only the distinct
+    normals (bitwise) in the 27 cells around its negation whose nearest face is nearer than itself, stopping at the
+    first partner, so opposed walls of equal normals cost one comparison a contact (512 along `+X` and 512 along `−X`: at most 1,024, not 524,288; Astra r5 of
+    PR #107, finding 5); `W` holds at most four members, so each enumeration has at most 15
     sets of up to three and 15 candidates, each checked against `W` (at most 60 checks); one `F` evaluation is `c_F`
     checks — `m` for the displacement (`m` contacts), `m + 3` for the velocity (and three axes' limits), **plus one
     under the grounded law** for the support-plane face. With 32 rounds of at most eight evaluations, step 3's at most

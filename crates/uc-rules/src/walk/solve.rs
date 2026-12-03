@@ -38,35 +38,65 @@ pub struct Con {
 }
 
 /// Each contact's opposing-pair allowance (clause (i)): `ε` for the farther of an antiparallel pair (`|n̂_A + n̂_B| < 10⁻⁶`;
-/// the larger `δ`, ties to the higher key), else 0 — classified once when the contact set is frozen, by buckets of the
-/// normals at 10⁻⁶ per component (a partner lies in one of the 27 cells around the negated normal), so a dense fan of
-/// faces costs no pair scan (Astra r4 of PR #107, finding 7). Returns the allowances and the pairs compared.
+/// the larger `δ`, ties to the higher key), else 0 — classified once per frozen contact set and shared by its solves
+/// (the displacement's and the velocity's). The normals are bucketed at 10⁻⁶ per component, so a partner lies in one
+/// of the 27 cells around the negated normal; each cell holds its distinct normals (bitwise), each with its least
+/// `(δ, key)`, in that order. A contact scans a cell's normals only while their least `(δ, key)` is below its own and
+/// stops at the first partner: a dense fan with no antiparallel partner compares nothing, and opposed walls of equal
+/// normals one entry a contact (Astra r4 of PR #107, finding 7; r5, finding 5). Returns the allowances and the pairs
+/// compared.
 pub fn pair_slack(cons: &[Con]) -> (Vec<f64>, u64) {
+    type Rank = (f64, (u32, crate::broad::Key, u8));
     let cell = |n: V| n.map(|c| libm::floor(c * 1e6) as i64);
-    let mut buckets: std::collections::BTreeMap<[i64; 3], Vec<usize>> = Default::default();
-    for (j, c) in cons.iter().enumerate() {
-        buckets.entry(cell(c.n_w)).or_default().push(j);
+    let rank = |c: &Con| -> Rank { (c.delta, c.key) };
+    // `(δ, key)` below: the opposing-pair rule's "nearer" (no NaN: `δ` is a computed distance).
+    let less = |a: &Rank, b: &Rank| a < b;
+    // Per cell: (normal bits, its least rank, the normal), sorted by rank.
+    let mut cells: std::collections::BTreeMap<[i64; 3], Vec<([u64; 3], Rank, V)>> = Default::default();
+    for c in cons {
+        let entry = cells.entry(cell(c.n_w)).or_default();
+        let bits = c.n_w.map(f64::to_bits);
+        let r = rank(c);
+        match entry.iter_mut().find(|e| e.0 == bits) {
+            Some(e) if less(&r, &e.1) => e.1 = r,
+            Some(_) => {}
+            None => entry.push((bits, r, c.n_w)),
+        }
+    }
+    for v in cells.values_mut() {
+        v.sort_by(|a, b| a.1.partial_cmp(&b.1).expect("no NaN"));
     }
     let mut checks = 0u64;
     let slack = cons
         .iter()
         .map(|c| {
+            let me = rank(c);
             let at = cell(geom::scale(c.n_w, -1.0));
-            let mut farther = false;
-            for d in 0..27i64 {
+            let farther = (0..27i64).any(|d| {
                 let k = [at[0] + d % 3 - 1, at[1] + (d / 3) % 3 - 1, at[2] + d / 9 - 1];
-                for &o in buckets.get(&k).map_or(&[][..], |v| v.as_slice()) {
-                    checks += 1;
-                    let o = &cons[o];
-                    if geom::len(geom::add(c.n_w, o.n_w)) < 1e-6 && (c.delta, c.key) > (o.delta, o.key) {
-                        farther = true;
-                    }
-                }
-            }
+                cells.get(&k).is_some_and(|v| {
+                    v.iter().take_while(|e| less(&e.1, &me)).any(|e| {
+                        checks += 1;
+                        geom::len(geom::add(c.n_w, e.2)) < 1e-6
+                    })
+                })
+            });
             if farther { EPS_PAIR } else { 0.0 }
         })
         .collect();
     (slack, checks)
+}
+
+/// A frozen contact set's pair allowances ([`pair_slack`]), classified once and shared by its solves.
+pub struct Pairs {
+    slack: Vec<f64>,
+    pub checks: u64,
+}
+impl Pairs {
+    pub fn of(cons: &[Con]) -> Pairs {
+        let (slack, checks) = pair_slack(cons);
+        Pairs { slack, checks }
+    }
 }
 
 /// A face of the problem: a contact, or a per-axis limit (`axis`, `+` or `−`, the bound).
@@ -83,8 +113,8 @@ pub struct Problem<'a> {
     pub plane: Option<V>,
     /// `lo ≤ v_k ≤ hi` per axis (velocity solves).
     pub limits: Option<[(i128, i128); 3]>,
-    /// Each contact's opposing-pair allowance ([`pair_slack`]), and the work counted (pairs compared, faces evaluated).
-    slack: Vec<f64>,
+    /// Each contact's opposing-pair allowance ([`Pairs`]), and the work counted (pairs compared, faces evaluated).
+    slack: std::borrow::Cow<'a, [f64]>,
     pub pair_checks: u64,
     pub evaluations: std::cell::Cell<u64>,
 }
@@ -97,7 +127,11 @@ impl<'a> Problem<'a> {
     /// The problem over a frozen contact set, its pair allowances classified once.
     pub fn new(x: [i128; 3], cons: &'a [Con], plane: Option<V>, limits: Option<[(i128, i128); 3]>) -> Self {
         let (slack, pair_checks) = pair_slack(cons);
-        Problem { x, cons, plane, limits, slack, pair_checks, evaluations: Default::default() }
+        Problem { x, cons, plane, limits, slack: slack.into(), pair_checks, evaluations: Default::default() }
+    }
+    /// The problem over a contact set whose pair allowances `pairs` were classified once for all its solves.
+    pub fn with_pairs(x: [i128; 3], cons: &'a [Con], pairs: &'a Pairs, plane: Option<V>, limits: Option<[(i128, i128); 3]>) -> Self {
+        Problem { x, cons, plane, limits, slack: pairs.slack.as_slice().into(), pair_checks: 0, evaluations: Default::default() }
     }
     fn h(&self, v: [i128; 3]) -> f64 {
         self.plane.map_or(0.0, |n| geom::dot(f(v), n))
@@ -307,6 +341,19 @@ impl<'a> Problem<'a> {
     /// is frozen), with whether the loop ended there without converging.
     pub fn solve(&self) -> ([i128; 3], bool) {
         let mut w: Vec<Face> = Vec::new();
+        // Every working set this solve has formed, as sorted face lists (§4.5 step 2's repeat rule, note i37).
+        let key = |w: &[Face]| {
+            let mut k: Vec<(u8, usize, bool)> = w
+                .iter()
+                .map(|f| match *f {
+                    Face::Con(j) => (0, j, false),
+                    Face::Limit(k, upper) => (1, k, upper),
+                })
+                .collect();
+            k.sort();
+            k
+        };
+        let mut formed = vec![key(&w)];
         for _ in 0..ROUNDS {
             let cands = self.candidates(&w);
             let Some((p, a)) = cands.first().cloned() else { return ([0; 3], true) };
@@ -316,13 +363,18 @@ impl<'a> Problem<'a> {
                     return (*v, false);
                 }
             }
-            let (_, violated) = self.feasible(ranked[0]);
-            if let Some(face) = violated
-                && !w.contains(&face)
-            {
-                w.retain(|x| a.contains(x));
-                w.push(face);
-                continue;
+            // Step 2 (Astra r5 of PR #107, finding 4): the face `F` violates most at the nearest rounding among those
+            // **outside** `W` joins, `W` keeping only `A(p_W)` — unless the set so formed was already formed in this
+            // solve: a repeat, which would cycle, goes on to step 3 with `W` as it is.
+            if let Some(face) = self.most_violated(ranked[0], |f| !w.contains(&f)) {
+                let mut next: Vec<Face> = w.iter().copied().filter(|x| a.contains(x)).collect();
+                next.push(face);
+                let k = key(&next);
+                if !formed.contains(&k) {
+                    formed.push(k);
+                    w = next;
+                    continue;
+                }
             }
             // Every refusal already in the working set: the other candidates.
             for (q, _) in cands.iter().skip(1) {
@@ -483,5 +535,96 @@ mod round4_tests {
         let _ = p.solve();
         let work = p.evaluations.get() + p.pair_checks;
         assert!(work <= 436_096, "{work} evaluations");
+    }
+}
+#[cfg(test)]
+mod round5_tests {
+    use super::*;
+    use crate::broad::Key;
+
+    fn wall(n: V, a: f64, t: u32) -> Con {
+        Con { n_w: n, n_m: n, carry: Default::default(), a, key: (0, Key { object: 0, endpoint: 0, triangle: t }, 1), delta: 360.0 }
+    }
+
+    /// Finding 4 (§4.5 step 2, note i37): the face that joins `W` is the most violated **outside** `W`, and a working set
+    /// already formed in the solve is not formed again (the solve goes on to step 3). Astra's second case — normals
+    /// `∝ (3, 4, 0)` and `(−299, −400, 0)`, zero allowances, demand `(−200, −44, Z)` — keeps the first wall and returns
+    /// `(0, 0, Z)` (before: zero, Z lost); the orthogonal walls `x ≥ 0`, `y ≥ 0` with demand `(−12, −8, Z)`, which would
+    /// alternate `{x}`, `{y}`, `{x}` …, stop at the repeat and keep `(0, 3, Z)`.
+    #[test]
+    fn step_two_selects_outside_the_working_set_and_stops_at_a_repeat() {
+        let first = geom::normalise([3.0, 4.0, 0.0]).unwrap();
+        let second = geom::normalise([-299.0, -400.0, 0.0]).unwrap();
+        let orth = [wall([1.0, 0.0, 0.0], 0.0, 0), wall([0.0, 1.0, 0.0], 0.0, 1)];
+        let near = [wall(first, 0.0, 0), wall(second, 0.0, 1)];
+        for z in [0i128, 1_000, 3_600_000_000] {
+            assert_eq!(Problem::new([-200, -44, z], &near, None, None).solve(), ([0, 0, z], false), "Astra's second case, Z {z}");
+            assert_eq!(Problem::new([-12, -8, z], &orth, None, None).solve(), ([0, 3, z], false), "the orthogonal case, Z {z}");
+        }
+    }
+
+    /// Finding 5: opposed walls — 512 faces along `+X`, 512 along `−X`, every one touching — are classified with one
+    /// comparison a face at most (each cell holds one distinct normal, its nearest face first), not 512, and the whole
+    /// airborne displacement solve stays within §4.5's work budget of 436,096 (before: 524,288 comparisons before the
+    /// first feasibility evaluation). The allowances are the brute-force rule's.
+    #[test]
+    fn opposed_walls_stay_within_the_work_budget() {
+        let cons: Vec<Con> = (0..1_024u32)
+            .map(|i| {
+                let mut c = wall([if i % 2 == 0 { 1.0 } else { -1.0 }, 0.0, 0.0], 0.0, i);
+                c.delta = 359.0 + f64::from(i % 7) * 0.1;
+                c
+            })
+            .collect();
+        let p = Problem::new([1_000, -700, -3_600_000], &cons, None, None);
+        assert!(p.pair_checks <= 1_024, "{} comparisons", p.pair_checks);
+        let _ = p.solve();
+        let work = p.evaluations.get() + p.pair_checks;
+        assert!(work <= 436_096, "{work} evaluations");
+        let brute: Vec<f64> = cons
+            .iter()
+            .map(|c| {
+                let farther = cons.iter().any(|o| geom::len(geom::add(c.n_w, o.n_w)) < 1e-6 && (c.delta, c.key) > (o.delta, o.key));
+                if farther { EPS_PAIR } else { 0.0 }
+            })
+            .collect();
+        assert_eq!(pair_slack(&cons).0, brute);
+    }
+
+    /// The classification equals the brute-force rule on random contact sets with clusters of near-antiparallel normals
+    /// (within and beyond 10⁻⁶), equal `δ`s and keys in either order; and the shared classification gives the same
+    /// solutions as a fresh one.
+    #[test]
+    fn the_classification_is_the_pair_rule() {
+        let mut s = 0x5eed_f8f8_0000_0005u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for round in 0..200 {
+            let base = geom::normalise([next() - 0.5, next() - 0.5, next() - 0.5]).unwrap();
+            let cons: Vec<Con> = (0..40u32)
+                .map(|i| {
+                    let side = if next() < 0.5 { 1.0 } else { -1.0 };
+                    let jitter = [next() - 0.5, next() - 0.5, next() - 0.5].map(|c| c * 3e-6);
+                    let mut c = wall(geom::scale(geom::add(base, jitter), side), 0.0, (i * 7919) % 41);
+                    c.delta = 359.0 + f64::from((next() * 3.0) as u32) * 0.5;
+                    c
+                })
+                .collect();
+            let brute: Vec<f64> = cons
+                .iter()
+                .map(|c| {
+                    let farther = cons.iter().any(|o| geom::len(geom::add(c.n_w, o.n_w)) < 1e-6 && (c.delta, c.key) > (o.delta, o.key));
+                    if farther { EPS_PAIR } else { 0.0 }
+                })
+                .collect();
+            assert_eq!(pair_slack(&cons).0, brute, "round {round}");
+            let pairs = Pairs::of(&cons);
+            let x = [(next() * 2e6) as i128 - 1_000_000, (next() * 2e6) as i128 - 1_000_000, 0];
+            assert_eq!(Problem::with_pairs(x, &cons, &pairs, None, None).solve(), Problem::new(x, &cons, None, None).solve());
+        }
     }
 }

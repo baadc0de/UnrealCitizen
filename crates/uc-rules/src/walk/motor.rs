@@ -18,7 +18,7 @@ use super::geom::{self, V};
 use super::input;
 use super::query::{self, Geo};
 use super::scene::Member;
-use super::solve::{Con, Problem};
+use super::solve::{self, Con, Problem};
 use super::sweep::{self, FaceKey, Frame64, S_PER_MM};
 use super::tread;
 use crate::broad::{Key, triangle};
@@ -512,10 +512,12 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
             };
             cons.push(Con { n_w: n, n_m, carry, a: 0.0, key: (face.member, face.key, face.face), delta: dims.r_mm });
         }
-        let (x2, stuck) = Problem::new(x, &cons, plane, None).solve();
+        // The contact set frozen once for both solves, its pair allowances classified once (Astra r5 of PR #107, finding 5).
+        let pairs = solve::Pairs::of(&cons);
+        let (x2, stuck) = Problem::with_pairs(x, &cons, &pairs, plane, None).solve();
         let lim = i128::from(input::VEL_MAX);
         let limits: [(i128, i128); 3] = std::array::from_fn(|i| (-lim - v_t[i], lim - v_t[i]));
-        let (u2, _) = Problem::new(u, &cons, plane, Some(limits)).solve();
+        let (u2, _) = Problem::with_pairs(u, &cons, &pairs, plane, Some(limits)).solve();
         u = u2;
         if stuck {
             counted.blocked = true;
