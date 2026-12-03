@@ -82,19 +82,26 @@ fn ship() -> (Pack, Interior) {
 }
 /// The hangar: its floor at `z = 0` with a pad plate 100 mm high around the origin, under −9.81 m/s².
 fn content() -> Arc<Content> {
-    let (pack, interior) = ship();
-    let hangar = Pack {
-        frame: "hangar".into(),
-        objects: vec![
+    content_with(
+        vec![
             object("floor", Layer::Deck, quad([-50_000, -50_000, -100], [50_000, -50_000, -100], [50_000, 50_000, -100], [-50_000, 50_000, -100])),
             object("pad", Layer::Deck, cuboid([-8_000, -8_000, -100], [8_000, 8_000, 0])),
         ],
+        9_810_000,
+    )
+}
+/// The same ship over a hangar of `objects` under `g` µm/s² toward −Z.
+fn content_with(objects: Vec<Object>, g: i64) -> Arc<Content> {
+    let (pack, interior) = ship();
+    let hangar = Pack {
+        frame: "hangar".into(),
+        objects,
         apertures: vec![],
         poses: vec![],
         supports: vec![],
     };
     let mut hi = Interior::inert(Owner::Environment, 0);
-    hi.grid = Some(Grid { gravity_um_s2: [0, 0, -9_810_000], inherit: false, extent: None });
+    hi.grid = Some(Grid { gravity_um_s2: [0, 0, -g], inherit: false, extent: None });
     hi.provenance = hi.provenance_rows().into_iter().map(|r| format!("test:{r}")).collect();
     let actor: Actor = serde_json::from_str(include_str!("../../uc-pack/fixtures/actor.json")).unwrap();
     let sections = vec![
@@ -108,8 +115,19 @@ fn content() -> Arc<Content> {
     ];
     Arc::new(Content::new(Bundle { sections }, [4; 32], &Requirements::rules()).unwrap())
 }
+/// Part B's release at the next tick's stage 1: the walker created where the exit puts it, grounded on its floor when it
+/// has one (`World::exit_walker`), then the tick advanced.
+fn exit_now(sim: &mut Sim, exit: &SeatExit) -> Code {
+    sim.tick += 1;
+    let code = sim.w.exit_walker(PersistId(WALKER), 0, exit);
+    sim.w.advance(uc_protocol::Tick(sim.tick));
+    code
+}
 fn sim_with_ship(frame: u32, pos_mm: [i64; 3], vel_mm_s: [i64; 3]) -> Sim {
-    let mut sim: Sim = Sim::on(content());
+    sim_on(content(), frame, pos_mm, vel_mm_s)
+}
+fn sim_on(content: Arc<Content>, frame: u32, pos_mm: [i64; 3], vel_mm_s: [i64; 3]) -> Sim {
+    let mut sim: Sim = Sim::on(content);
     let create = Op::Create(Create { id: Some(PersistId(SHIP)), kind: Kind::Ship, frame, content: 0, pos_mm, vel_mm_s, orientation: [0; 4] });
     assert_eq!(sim.step(&[create]), vec![Code::Applied]);
     sim
@@ -117,26 +135,11 @@ fn sim_with_ship(frame: u32, pos_mm: [i64; 3], vel_mm_s: [i64; 3]) -> Sim {
 fn sim_with_ship_at(pos_mm: [i64; 3]) -> Sim {
     sim_with_ship(HANGAR, pos_mm, [0; 3])
 }
-/// The walker created where the exit puts it (`UC_CREATE`: frame, feet in mm, velocity in mm/s, the facing's yaw).
-fn create_at(exit: &SeatExit) -> Op {
-    let h = (f64::from(exit.facing_udeg) / 1e6).to_radians() / 2.0;
-    let s = f64::from(Q1);
-    let orientation = [0, 0, (h.sin() * s).round() as i32, (h.cos() * s).round() as i32];
-    Op::Create(Create {
-        id: Some(PersistId(WALKER)),
-        kind: Kind::Walker,
-        frame: exit.frame,
-        content: 0,
-        pos_mm: exit.feet_mm,
-        vel_mm_s: exit.vel_mm_s,
-        orientation,
-    })
-}
 /// The exit, the walker created there, and the world's twin restored from a checkpoint after `mid` ticks, run on with it to
 /// `ticks`: the restored run equals the uninterrupted one at every later tick.
 fn exit_and_run(sim: &mut Sim, pose: u32, mid: u64, ticks: u64, mut each: impl FnMut(&Sim, u64)) -> SeatExit {
     let exit = sim.w.seat_exit(PersistId(SHIP), pose, 0, sim.tick + 1).expect("an exit is never refused for want of a floor");
-    assert_eq!(sim.step(&[create_at(&exit)]), vec![Code::Applied]);
+    assert_eq!(exit_now(sim, &exit), Code::Applied);
     let mut twin: Option<Sim> = None;
     for k in 1..=ticks {
         each(sim, k);
@@ -252,5 +255,64 @@ fn an_exit_onto_the_ships_own_deck() {
         let floor = exit.floor.expect("on its own deck");
         assert_eq!((exit.frame, floor.section_kind, floor.owner, exit.vel), (frame, 1, SHIP, [0; 3]));
         assert_eq!(exit.feet_mm, [0, 0, 3_000]);
+    }
+}
+
+/// Review r1 of PR #107, finding 2: an exit that finds a floor creates the walker **grounded** on it, never leaving it to
+/// the first tick's crossing — under an admitted, very weak gravity (10 µm/s²) over a sloped floor `z = x ÷ 1000` whose
+/// height at the exit is 0.5 mm (the feet rounded up to 1 mm, half a millimetre above it): grounded on the floor at
+/// creation and at every one of the next 120 ticks (before the fix it stayed airborne, the first tick's fall too short to
+/// cross); checkpointed and restored mid-run.
+#[test]
+fn a_floor_found_starts_the_walker_grounded() {
+    let slope = vec![object("slope", Layer::Deck, quad([-20_000, -20_000, -20], [20_000, -20_000, 20], [20_000, 20_000, 20], [-20_000, 20_000, -20]))];
+    let mut sim = sim_on(content_with(slope, 10), HANGAR, [-2_500, 0, 0], [0; 3]);
+    let exit = sim.w.seat_exit(PersistId(SHIP), 0, 0, sim.tick + 1).expect("the exit");
+    let s = exit.support.expect("the sloped floor under the exit");
+    assert_eq!((s.section_kind, s.object, s.support_vel), (2, 0, [0; 3]));
+    assert_eq!(exit.feet_mm[2], 1, "rounded up half a millimetre above the floor: {:?}", exit.feet_mm);
+    exit_and_run(&mut sim, 0, 60, 120, |sim, k| {
+        let w = sim.e(WALKER).walker.unwrap();
+        assert!(w.grounded && w.support.is_some_and(|x| x.section_kind == 2), "tick {k}: grounded on the floor: {w:?}");
+    });
+}
+
+/// Finding 2, moving exits: the Golem landed on the pad but lifting off (500 mm/s upward at creation): the exit grounds the
+/// walker on the pad (the environment's, no transport) with the exit point's velocity kept — the ship's — and the next
+/// ticks keep it grounded on the pad (its support-relative velocity resolved by the grounded law).
+#[test]
+fn a_moving_exit_starts_grounded_with_its_velocity() {
+    let mut sim = sim_with_ship(HANGAR, [0, 0, 0], [0, 0, 500]);
+    let ship_vel = sim.e(SHIP).vel;
+    assert!(ship_vel[2] > 0, "the ship rising: {ship_vel:?}");
+    let exit = sim.w.seat_exit(PersistId(SHIP), 0, 0, sim.tick + 1).expect("the exit");
+    assert_eq!(exit.vel, ship_vel, "the exit point's transport velocity");
+    let s = exit.support.expect("the pad under the exit");
+    assert_eq!((s.section_kind, s.object, s.support_vel), (2, 1, [0; 3]));
+    assert_eq!(exit_now(&mut sim, &exit), Code::Applied);
+    for k in 0..10 {
+        let w = sim.e(WALKER).walker.unwrap();
+        assert!(w.grounded && w.support.is_some_and(|x| x.section_kind == 2 && x.object == 1), "tick {k}: on the pad: {w:?}");
+        sim.run(1);
+    }
+}
+
+/// Review r1 of PR #107, finding 4: the final feet are bounded, not the exit end — an exit 100 mm below `+2²²` mm with a
+/// floor at exactly `2²²` mm is admitted (the feet at the bound); with the floor one millimetre higher the feet would
+/// leave it: `OutOfRange`.
+#[test]
+fn the_position_bound_applies_to_the_final_feet() {
+    let top = 1i32 << 22;
+    for (floor, ok) in [(top, true), (top + 1, false)] {
+        let plate = vec![object("plate", Layer::Deck, quad([-20_000, -20_000, floor], [20_000, -20_000, floor], [20_000, 20_000, floor], [-20_000, 20_000, floor]))];
+        let sim = sim_on(content_with(plate, 9_810_000), HANGAR, [0, 0, i64::from(top) - 100], [0; 3]);
+        let r = sim.w.seat_exit(PersistId(SHIP), 0, 0, sim.tick + 1);
+        if ok {
+            let exit = r.expect("the feet at the bound");
+            assert_eq!(exit.feet_mm[2], i64::from(top));
+            assert!(exit.support.is_some());
+        } else {
+            assert_eq!(r, Err(SeatExitRefused::OutOfRange));
+        }
     }
 }

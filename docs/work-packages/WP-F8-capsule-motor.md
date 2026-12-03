@@ -2768,7 +2768,9 @@ player may leave the seat **at any time**; the exit is **never refused for want 
   hangar deck — and the ships near it), at the ship's pose **as the session holds it** (no rest rule: F7's is not
   needed);
 - its **feet**: where gravity pulls toward −Z and the initial support query (steps 2–4 below, at the rounded millimetre)
-  finds a floor within the step span, on that floor — the motor's first tick grounds it; otherwise the exit end rounded
+  finds a floor within the step span, on that floor, **created grounded on it** with its transport (structural on the
+  walker frame's own geometry, else the floor member's point velocity at the feet carried by the relocation's carry; review
+  r1 of PR #107, finding 2: never left to the first tick's crossing); otherwise the exit end rounded
   to the millimetre per axis, half away, **airborne**, and the motor's ordinary airborne law takes over: it **falls**
   under its frame's gravity (a ship hovering, an exit over a gap — "that is on the player"), or at **exactly zero
   gravity** (the canonical value stage 2 hands the motor: a ship frame's grid gravity, F5's body gravity; no threshold)
@@ -2777,7 +2779,7 @@ player may leave the seat **at any time**; the exit is **never refused for want 
   carried into the walker's frame by the frame links exactly as the walker relocation carries a walker (§5.2: the ship's
   velocity plus `ω × r`), zero when the walker stays in the ship's frame;
 - its **facing**: the exit rotation's forward axis carried into the walker's frame (F8-12's heading).
-The exit is refused only for the seat's own data, for a pose or velocity a walker cannot hold (±2²² mm, ±100 m/s per
+The exit is refused only for the seat's own data, for a pose or velocity a walker cannot hold (its final feet within ±2²² mm — review r1, finding 4 — and ±100 m/s per
 axis), for a vertical forward axis, or when the standing capsule at the exit meets geometry (Part B's SeatHold, B1).
 A **standing** start (`"start_mode": "standing"`: a walker created at the exit end) and the **exit witness** of a seated
 start (`"exit_witness": true`; `c2_hangar`, whose C2 pilot exit lands on the C2's own deck) run §8's **strict**

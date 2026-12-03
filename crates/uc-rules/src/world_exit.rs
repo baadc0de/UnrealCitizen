@@ -7,7 +7,8 @@
 //! session holds it (no rest rule is applied):
 //! - **Frame**: the ship's when the capsule at the exit end does not meet §5.2's exit condition, else the ship's parent.
 //! - **Feet**: on the floor the initial support query finds within the step span where gravity pulls toward −Z (the
-//!   motor's first tick grounds it there); otherwise the exit end rounded to the millimetre, airborne — the motor's
+//!   walker is created grounded on it, with its transport, review r1 finding 2); otherwise the exit end rounded to the
+//!   millimetre, airborne — the motor's
 //!   ordinary airborne law takes over: it falls under its frame's gravity, or at exactly zero gravity drifts with its
 //!   exit velocity (Declared, §12, until the EVA work package gives it a moveset).
 //! - **Velocity**: the transport velocity of the exit point on the ship — the exit point at rest in the ship's frame,
@@ -23,7 +24,8 @@ use crate::walk::motor::Dims;
 use crate::walk::start::{self, ExitRefusal, Floor};
 
 /// Where a seat's exit puts the walker: the pose `UC_CREATE` takes (frame, feet in whole millimetres, facing, velocity
-/// in mm/s, half away from the exact transport velocity `vel`) and the floor its first tick lands on (`None`: airborne).
+/// in mm/s, half away from the exact transport velocity `vel`), the floor and the support it is created grounded on
+/// (`None`: airborne; [`World::exit_walker`] creates it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeatExit {
     pub frame: u32,
@@ -33,6 +35,8 @@ pub struct SeatExit {
     pub vel: [i64; 3],
     pub vel_mm_s: [i64; 3],
     pub floor: Option<Floor>,
+    /// The support the walker starts grounded on, with its transport (`None`: airborne).
+    pub support: Option<crate::registry::Support>,
 }
 
 /// Why a seat exit is refused: never for want of a floor or of gravity.
@@ -114,13 +118,73 @@ impl<M: FlightModel> World<M> {
         let cos_climb = libm::cos(f64::from(a.max_climb_angle_udeg) * (core::f64::consts::PI / 180_000_000.0));
         let ctx = crate::walk::motor::Ctx { members, actor: a, gravity: env.gravity, tick, cos_climb, refused: false, memo: Default::default() };
         let (feet, floor) = start::exit_pose(&ctx, &dims, e_w).map_err(SeatExitRefused::Exit)?;
+        // The final feet within ±2²² mm (review r1 of PR #107, finding 4: a floor may raise them past the bound).
+        if feet.iter().any(|v| v.abs() > bound) {
+            return Err(SeatExitRefused::OutOfRange);
+        }
+        // The support the walker starts grounded on (review r1, finding 2): the floor's triangle and its transport of the
+        // feet — structural on the walker frame's own geometry (zero, or a carriage's step), else the floor member's
+        // point velocity at the feet carried into the walker's frame (the relocation's carry). A transport beyond `V_sup`
+        // is no support (§4.6): the walker starts airborne.
+        let support = match floor {
+            None => None,
+            Some(f) => {
+                let m = ctx.members.iter().find(|m| m.section_kind == f.section_kind && m.owner == f.owner).ok_or(SeatExitRefused::OutOfRange)?;
+                let carriage = m.carriage(f.object).map(|l| {
+                    let owner = &self.exec.states()[&PersistId(m.owner)];
+                    let rows = &owner.ship.as_ref().expect("a ship member").lifts;
+                    let mut d = [0i128; 3];
+                    d[m.carriage_axis(l)] = i128::from(m.interior.expect("a ship member").lift(rows, l).disp);
+                    d
+                });
+                let sv: [i128; 3] = if m.frame == frame {
+                    carriage.unwrap_or([0; 3])
+                } else {
+                    let at = m.end.point(feet).ok_or(SeatExitRefused::OutOfRange)?;
+                    let carried = self.carry(Motion { pos: at, vel: [0; 3], q: Quat::IDENTITY, w: [0; 3] }, m.frame, frame, &spins).ok_or(SeatExitRefused::OutOfRange)?;
+                    let d = carriage.map_or([0; 3], |d| m.end.inverse().vector(d));
+                    std::array::from_fn(|i| carried.vel[i] + d[i])
+                };
+                (sv.iter().all(|v| v.abs() <= crate::walk::motor::V_SUP)).then(|| crate::registry::Support {
+                    section_kind: f.section_kind,
+                    owner: f.owner,
+                    generation: f.generation,
+                    object: f.object,
+                    endpoint: f.endpoint,
+                    triangle: f.triangle,
+                    support_vel: sv.map(|v| v as i64),
+                })
+            }
+        };
         Ok(SeatExit {
             frame,
             feet_mm: feet.map(|v| (v / position::PER_MM) as i64),
             facing_udeg: facing,
             vel,
             vel_mm_s: position::velocity_mm_s(vel),
-            floor,
+            floor: support.map(|_| floor.expect("a support has its floor")),
+            support,
         })
+    }
+
+    /// Part B's seat release (B1) creates the walker where [`Self::seat_exit`] puts it, at stage 1 of `tick`: as
+    /// `UC_CREATE` makes a walker (Walking, Stand, pose epoch 1), then with the exit's exact transport velocity and — when the
+    /// exit found a floor — **grounded on it** with its transport (review r1 of PR #107, finding 2: never left to the first
+    /// tick's crossing). The code `UC_CREATE` would return.
+    pub fn exit_walker(&mut self, id: PersistId, actor: u32, exit: &SeatExit) -> Code {
+        let q = crate::walk::input::facing_quat(exit.facing_udeg);
+        let c = Create { id: Some(id), kind: Kind::Walker, frame: exit.frame, content: actor, pos_mm: exit.feet_mm, vel_mm_s: [0; 3], orientation: q.0 };
+        let out = self.create(c);
+        if out.code == Code::Applied {
+            self.exec.update(id, |e| {
+                e.vel = exit.vel;
+                e.orientation = q;
+                let w = e.walker.as_mut().expect("a walker");
+                w.facing = exit.facing_udeg;
+                w.grounded = exit.support.is_some();
+                w.support = exit.support;
+            });
+        }
+        out.code
     }
 }
