@@ -289,8 +289,14 @@ pub fn grid_distance(m: &Member, a: Exact, b: Exact, r_mm: f64) -> Option<f64> {
 /// object's count is odd.
 pub fn parity(m: &Member, p: Exact) -> bool {
     let Some(root) = m.forest.grid.root() else { return false };
-    let lo = [(p[0].div_euclid(PER_MM)) as i64, (p[1].div_euclid(PER_MM)) as i64, (p[2].div_euclid(PER_MM)) as i64];
-    let hi = [i64::from(root.hi[0]).max(lo[0]) + 1, lo[1] + 1, lo[2] + 1];
+    // A ray from outside the grid's box in Y or Z, or beyond it in X, crosses nothing; otherwise every bound lies within the
+    // box's `i32` range, so the endpoint arithmetic cannot overflow at any coordinate (Astra r3 of PR #107, finding 4).
+    let mm = p.map(|v| v.div_euclid(PER_MM));
+    if mm[0] > i128::from(root.hi[0]) || (1..3).any(|i| mm[i] < i128::from(root.lo[i]) || mm[i] > i128::from(root.hi[i])) {
+        return false;
+    }
+    let lo = [mm[0].max(i128::from(root.lo[0]) - 1) as i64, mm[1] as i64, mm[2] as i64];
+    let hi = [i64::from(root.hi[0]) + 1, lo[1] + 1, lo[2] + 1];
     let mut keys = Vec::new();
     m.forest.grid.query(m.pack, lo, hi, &mut keys);
     keys.sort();

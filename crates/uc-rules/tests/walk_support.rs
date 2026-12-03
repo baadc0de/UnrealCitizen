@@ -1062,3 +1062,85 @@ fn a_sliver_steeper_than_the_climb_angle_is_never_a_support() {
     }
     assert!(sim.e(WALKER).walker.unwrap().support.is_some_and(|s| s.object == 1), "slid off it onto the floor: {:?}", sim.e(WALKER).walker);
 }
+
+/// A gridded ship like [`gridded`], its deck ±`deck` m and its grid ±`grid` m in X and Y (z −1 … 4 m).
+fn gridded_sized(id: &str, deck: i32, grid: i32, extra: Vec<Object>) -> Vec<Section> {
+    let mut objects = vec![
+        object("deck", level(0, [-deck, -deck], [deck, deck])),
+        Object { id: "grid".into(), layer: Layer::Grid, triangles: cuboid([-grid, -grid, -1_000], [grid, grid, 4_000]), aperture: None, open_triangles: None },
+    ];
+    objects.extend(extra);
+    let mut s = ship(id, objects);
+    if let Body::Interior(i) = &mut s[2].body {
+        i.grid = Some(Grid { gravity_um_s2: [0, 0, -9_810_000], inherit: false, extent: None });
+        i.provenance = i.provenance_rows().into_iter().map(|r| format!("test:{r}")).collect();
+    }
+    s
+}
+fn ship_in(sim: &mut Sim<Coast>, id: u64, content: u32, frame: u32, pos_mm: [i64; 3]) {
+    let op = Op::Create(Create { id: Some(PersistId(id)), kind: Kind::Ship, frame, content, pos_mm, vel_mm_s: [0; 3], orientation: [0; 4] });
+    assert_eq!(sim.now(op), Code::Applied);
+}
+
+/// Astra r3 of PR #107, finding 8 (§5.2): entry is checked for a walker already in a ship's frame when no exit is due —
+/// one walking across a carrier's deck into the grid of a shuttle parked in the carrier's frame enters the shuttle's frame
+/// (before, a walker in a ship frame never entered one). And entry takes the first containing ship only: of two
+/// overlapping ships in the hangar, the first (by id) refusing the relocation for clearance (a wall through the walker
+/// in its frame) leaves the walker in the hangar, to retry next tick — never handed to the second.
+#[test]
+fn entry_from_a_ship_frame_and_the_first_containing_ship() {
+    let mut sim: Sim<Coast> = Sim::on(content(vec![gridded_sized("carrier", 30_000, 20_000, vec![]), gridded_sized("shuttle", 6_000, 5_000, vec![])], vec![]));
+    put_ship(&mut sim, 40, 0, [0, 0, 100_000 * S], [0; 4], [0; 3], [0; 3]);
+    let carrier = sim.e(40).ship.as_ref().unwrap().frame;
+    ship_in(&mut sim, 41, 1, carrier, [12_000, 0, 0]);
+    let shuttle = sim.e(41).ship.as_ref().unwrap().frame;
+    let op = Op::Create(Create { id: Some(PersistId(WALKER)), kind: Kind::Walker, frame: carrier, content: 0, pos_mm: [3_000, 0, 0], vel_mm_s: [0; 3], orientation: [0; 4] });
+    assert_eq!(sim.now(op), Code::Applied);
+    sim.run(5);
+    let mut entered = None;
+    for k in 0..240 {
+        let op = walk(&sim, 0);
+        sim.step(&[op]);
+        if sim.e(WALKER).frame == shuttle {
+            entered = Some(k);
+            break;
+        }
+        assert_eq!(sim.e(WALKER).frame, carrier, "tick {k}");
+    }
+    assert!(entered.is_some(), "walked into the shuttle's frame");
+    let mut twin = restored(&sim);
+    for _ in 0..10 {
+        sim.run(1);
+        twin.run(1);
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+    }
+
+    // Two overlapping ships, both containing the walker standing in the hangar; the first's frame has a wall through it.
+    let wall = Object { id: "wall".into(), layer: Layer::Deck, triangles: quad([0, -2_000, 0], [0, 2_000, 0], [0, 2_000, 3_000], [0, -2_000, 3_000]), aperture: None, open_triangles: None };
+    let floor = object("floor", level(0, [-30_000, -30_000], [30_000, 30_000]));
+    let mut sim: Sim<Coast> = Sim::on(content(vec![gridded_sized("walled", 6_000, 5_000, vec![wall]), gridded_sized("clear", 6_000, 5_000, vec![])], vec![floor]));
+    walker(&mut sim, [0, 0, 0], [0; 3]);
+    sim.run(3);
+    put_ship(&mut sim, 41, 0, [0, 0, 0], [0; 4], [0; 3], [0; 3]);
+    put_ship(&mut sim, 42, 1, [0, 0, 0], [0; 4], [0; 3], [0; 3]);
+    for k in 0..5 {
+        sim.run(1);
+        assert_eq!(sim.e(WALKER).frame, HANGAR, "tick {k}: the first containing ship refused; never the second");
+    }
+}
+
+/// Astra r3 of PR #107, finding 4 (§5.2): a ship far beyond any walker's reach — a gridded ship at `−i64::MAX` mm on X —
+/// is passed over by entry in the walker's frame before its link is used; the parity ray's bounds stay in range whatever
+/// the coordinate. The walker stays in the hangar, its states restorable.
+#[test]
+fn entry_passes_over_a_ship_out_of_reach() {
+    let floor = object("floor", level(0, [-30_000, -30_000], [30_000, 30_000]));
+    let mut sim: Sim<Coast> = Sim::on(content(vec![gridded("far")], vec![floor]));
+    walker(&mut sim, [0, 0, 0], [0; 3]);
+    put_ship(&mut sim, 40, 0, [-(i128::from(i64::MAX)) * S, 0, 0], [0; 4], [0; 3], [0; 3]);
+    for _ in 0..5 {
+        sim.run(1);
+        assert_eq!(sim.e(WALKER).frame, HANGAR);
+    }
+    restored(&sim);
+}

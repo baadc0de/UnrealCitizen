@@ -786,26 +786,36 @@ impl<M: FlightModel> World<M> {
             }
             let e = self.exec.states()[&id].clone();
             let grounded = grounded_at_start.get(&id).copied().unwrap_or(false);
-            if let FrameKind::Ship { .. } = self.registry.frames[&e.frame].kind {
-                if self.exit_condition(&e) {
-                    let parent = self.registry.frames[&e.frame].parent;
-                    self.walker_relocate(id, parent, spins, true, grounded);
-                }
+            // Exit, when due (one crossing per tick); otherwise entry into a child ship, a walker already in a ship's frame
+            // included (a shuttle in a carrier's hold; Astra r3 of PR #107, finding 8).
+            if let FrameKind::Ship { .. } = self.registry.frames[&e.frame].kind
+                && self.exit_condition(&e)
+            {
+                let parent = self.registry.frames[&e.frame].parent;
+                self.walker_relocate(id, parent, spins, true, grounded);
                 continue;
             }
-            // Entry: each ship whose frame's parent is the walker's frame, in persistent-id order.
+            // Entry: the first ship, in persistent-id order, whose frame's parent is the walker's frame and whose grid
+            // holds the walker's axis; a refused relocation is retried next tick, never handed to the next ship (§5.2;
+            // r3 finding 8). A ship whose contact reach cannot meet the walker's capsule is passed over in the walker's
+            // frame before its link is used (r3 finding 4).
             let ships: Vec<(PersistId, u32)> = index.get(&e.frame).cloned().unwrap_or_default();
             let dims = self.dims(&e);
+            let extent = dims.hc + ((dims.h_mm + dims.r_mm) * sweep::S_PER_MM) as i128 + position::PER_MM;
             for (sid, sf) in ships {
+                let Some(ship) = self.exec.states().get(&sid) else { continue };
+                let reach = self.exec.ruleset().interior(ship.content).map_or(0, |si| si.contact_reach) + extent;
+                if (0..3).any(|i| (e.pos[i] - ship.pos[i]).abs() > reach) {
+                    continue;
+                }
                 let Some(link) = self.frame_lk(sf, false) else { continue };
                 let Some(feet_s) = Carrier { steps: vec![Step::Down(link)] }.point(e.pos) else { continue };
                 let Some(m) = self.ship_member(sid) else { continue };
                 let (a, b) = Self::ship_axis(&dims, feet_s);
                 if query::inside(&m, a, b) {
                     drop(m);
-                    if self.walker_relocate(id, sf, spins, true, grounded) {
-                        break;
-                    }
+                    self.walker_relocate(id, sf, spins, true, grounded);
+                    break;
                 }
             }
         }
