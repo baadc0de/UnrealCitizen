@@ -32,6 +32,21 @@ if (-not (Get-Command cargo-nextest -ErrorAction SilentlyContinue)) {
     throw 'cargo-nextest is not installed: see AGENTS.md "Testing" (prebuilt binary from https://get.nexte.st)'
 }
 
+if ($Full) {
+    # The gate runs everything, on the default profile: nothing may narrow it.
+    $narrowing = @(@{ N = '-Package'; V = $Package }, @{ N = '-Expr'; V = $Expr }, @{ N = '-Filter'; V = $Filter },
+                   @{ N = '-Pass'; V = $Pass }, @{ N = '-Profile'; V = $(if ($Profile -and $Profile -ne 'default') { $Profile }) }) |
+        Where-Object { $_.V } | ForEach-Object { $_.N }
+    if ($narrowing) { throw "-Full runs every workspace test on the default profile; it takes no $($narrowing -join ', ')" }
+    # The viewer crates' archive tests return early without the installed Data.p4k: the gate requires it, so a
+    # missing archive cannot certify them.
+    if (-not $DryRun) {
+        Push-Location $root
+        try { $p4k = & cargo run -q --locked -p scbridge-ffi --example discover 2>$null; $found = $LASTEXITCODE } finally { Pop-Location }
+        if ($found -ne 0) { throw "-Full needs the installed Data.p4k (scbridge-ffi's discover example exited $found): the archive tests would pass without checking" }
+        Write-Host "archive: $p4k"
+    }
+}
 $argv = @('nextest', 'run')
 if ($Package) {
     # An explicit build scope: these packages' test binaries only.

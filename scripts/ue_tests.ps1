@@ -119,7 +119,7 @@ foreach ($m in $names) {
 $selectedTests = @()
 $everything = $false
 if ($Full) {
-    if ($Filter -or $Fast) { throw '-Full runs every test: it takes neither -Filter nor -Fast' }
+    if ($Filter -or $Fast -or $NoRebuild -or $Project -ne 'game') { throw '-Full runs every test of the game project (and of the viewer project when viewer/ changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild or -Project' }
     $everything = $true
     foreach ($m in $names) { $selectedTests += @($modules[$m].Tests) }
     $selectedTests = @($selectedTests | Sort-Object Name -Unique)
@@ -195,7 +195,7 @@ function Get-Loaded([string]$Proj) {
 $runsIn = @{}
 foreach ($t in $selectedTests) {
     foreach ($proj in $projects) {
-        if ($t.Flags -notmatch 'NonNullRHI' -and (Get-Loaded $proj) -contains $t.Module) { if (-not $runsIn[$proj]) { $runsIn[$proj] = @() }; $runsIn[$proj] += $t; break }
+        if ($t.Flags -notmatch 'NonNullRHI' -and (Get-Loaded $proj) -contains $t.Module) { if (-not $runsIn[$proj]) { $runsIn[$proj] = @() }; $runsIn[$proj] += $t }
     }
 }
 $outstanding = @($selectedTests | Where-Object { $t = $_; -not ($projects | Where-Object { $runsIn[$_] -contains $t }) })
@@ -271,9 +271,10 @@ foreach ($plan in $plans) {
     # Early exits for a missing prerequisite, reported (not judged: a test may also log "skipped" on purpose):
     # "<TAG> skipped" (UCCONTACT, UCDEEP, UCTERRAIN, UCWITNESS, UCGRANT_GATE, UCRECORDONLY, PACKAGE_RULES),
     # "Supply -<switch>", "start the editor with". Their dedicated gates are the PR's to run.
-    # A tag, at most a few plain words, then "skipped: " ("UCGRANT_GATE scenario skipped: ...", "LOOK max_quality
-    # skipped: ..."), or "Supply -<switch>"; one entry per message (the automation log repeats each with " [log]").
-    $skips = @([regex]::Matches($text, '(\b[A-Z][A-Z0-9_]{3,}\b(?: [A-Za-z_]+){0,3} skipped: |\bSupply -[A-Za-z])[^\r\n]*') | ForEach-Object { ($_.Value -replace '\s*\[log\]\s*$', '') -replace '\s*\[[A-Z]:\[^\]]*\]\s*$', '' } | Sort-Object -Unique)
+    # A tag, then within the same clause "skipped" ("UCGRANT_GATE scenario skipped: ...", "UCDEEP the vehicle-change
+    # input-identity case skipped: ..."; no '=' or ':' between, so importer lines like "nanite=skipped:translucent" are
+    # not caught), or "Supply -<switch>"; one entry per message (the log repeats each with " [log]" and a source path).
+    $skips = @([regex]::Matches($text, '(\b[A-Z][A-Z0-9_]{3,}\b[^\r\n=:\[\]]{0,60}?\bskipped\b|\bSupply -[A-Za-z])[^\r\n]*') | ForEach-Object { ($_.Value -replace '\s*\[log\]\s*$', '') -replace '\s*\[[A-Z]:\\[^\]]*\]\s*$', '' } | Sort-Object -Unique)
     Write-Host "== $($plan.Project)"
     $bad | Format-Table -AutoSize | Out-Host
     if ($notRun) { "selected tests that did not run:"; $notRun | ForEach-Object { "  $_" } }

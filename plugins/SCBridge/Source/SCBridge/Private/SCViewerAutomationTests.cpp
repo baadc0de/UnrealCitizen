@@ -16,7 +16,7 @@ bool FSCViewerAutomationOwnershipTest::RunTest(const FString&)
 {
     if (SCViewerAutomationCommands::Users() != 0)
     {
-        AddInfo(TEXT("a viewer is running in this process; the ownership sequence needs none"));
+        AddInfo(TEXT("VIEWER_OWNERSHIP skipped: a viewer is running in this process; the ownership sequence needs none"));
         return true;
     }
     const TCHAR* Probe = TEXT("sc.Test.OwnershipProbe");

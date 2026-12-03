@@ -26,9 +26,10 @@ test-group = "heavy"
 slow-timeout = { period = "60s", terminate-after = 120 }
 
 [[profile.default.overrides]]
-# The viewer crates' unignored `live_*` tests open the installed Data.p4k (they return early without one): one at a
-# time, with the same two hours. They stay in every profile's run; the `#[ignore]`d ones use the archive profile.
-filter = '(package(scviewer-core) | package(scbridge-ffi) | package(scviewer-cli)) & test(/(^|::)live_/)'
+# The viewer crates' unignored `live_*` tests and the two engine-texture tests that read the game's textures open
+# the installed Data.p4k: one at a time, with the same two hours. They stay in every profile's run (the gate requires
+# the archive: scripts/test.ps1 -Full); the `#[ignore]`d ones use the archive profile.
+filter = '((package(scviewer-core) | package(scbridge-ffi) | package(scviewer-cli)) & test(/(^|::)live_/)) | (package(scviewer-core) & test(/(^|::)(the_detail_map_is_copied_from_the_installed_game|an_effect_texture_reads_as_one_package_dds_with_its_split_mips_merged)$/))'
 test-group = "heavy"
 slow-timeout = { period = "60s", terminate-after = 120 }
 
