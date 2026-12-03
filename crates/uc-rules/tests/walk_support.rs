@@ -1217,3 +1217,91 @@ fn a_corridor_of_a_ship_wall_and_a_hangar_wall() {
         }
     }
 }
+
+/// A gridless ship whose deck (z = 0) carries a lift moving 14 m along −X, its carriage review r16's 590 mm box (x 0 … 2 m,
+/// y ±1 m).
+fn box_carriage_ship() -> Vec<Section> {
+    use uc_pack::interior::{Lift, Stop};
+    let objects = vec![
+        object("deck", level(0, [-20_000, -20_000], [20_000, 20_000])),
+        Object { id: "box".into(), layer: Layer::Deck, triangles: cuboid([0, -1_000, 0], [2_000, 1_000, 590]), aperture: None, open_triangles: None },
+    ];
+    let mut s = ship("lifted", objects);
+    if let Body::Interior(i) = &mut s[2].body {
+        i.lifts = vec![Lift {
+            entity: "lift".into(),
+            max_speed_um_s: 3_500_000,
+            easing_distance_um: 5_100_000,
+            open_wait_ticks: 240,
+            queue_wait_ticks: 120,
+            idling_ticks: 600,
+            carriage: vec![1],
+            carriage_lo_mm: [0, -1_000, 0],
+            carriage_hi_mm: [2_000, 1_000, 590],
+            gates: vec![],
+            stops: vec![Stop { position_mm: [0; 3], landing_doors: vec![] }, Stop { position_mm: [-14_000, 0, 0], landing_doors: vec![] }],
+            gateways: vec![],
+            rest: 0,
+            sources: vec![],
+        }];
+        i.provenance = i.provenance_rows().into_iter().map(|r| format!("test:{r}")).collect();
+    }
+    s
+}
+
+/// Astra r3 of PR #107, finding 12 (§4.3 "When"): the step-up is tried only at a hit on a member at rest relative to the
+/// support. Review r16's walker 100 mm short of a 590 mm box, sprinting 120 mm into it (as in the moving-deck fixture),
+/// the box a lift's carriage on the deck the walker stands on: parked, the step-up commits (on the box's top, 20 mm past
+/// its face); on the lift's first rising tick (its end cap, met first, a fraction of a millimetre higher and moving
+/// relative to the deck) no step-up runs — the walker
+/// stops at the edge, short of the face (the ground step may then take the top it reaches). x relative to the face at the
+/// tick's end. Each restored after, the next tick equal.
+#[test]
+fn a_step_up_only_onto_a_tread_at_rest_relative_to_the_support() {
+    let mut r16 = player();
+    for s in &mut r16.stances {
+        s.ground_trace_spread_um = [125_000, 125_000];
+    }
+    r16.speeds_um_s[0][5] = 7_200_000;
+    r16.inertia_ppm = 60_000_000;
+    r16.inertia_accel_ppm = 60_000_000;
+    for moving in [false, true] {
+        let mut sim: Sim<Coast> = Sim::on(content_actor(vec![box_carriage_ship()], vec![], r16.clone()));
+        put_ship(&mut sim, 40, 0, [0, 0, 100_000 * S], [0; 4], [0; 3], [0; 3]);
+        // The lift departs first (a walker in its path would hold it); the walker then stands 100 mm short of the face.
+        if moving {
+            let generation = u64::from(sim.e(40).generation);
+            let call = Op::LiftCall { ship: uc_rules::Incarnation { entity: PersistId(40), generation }, actor: 1, lift: 0, stop: 1, close: false, source: 0 };
+            assert_eq!(sim.step(&[call]), vec![Code::Applied]);
+            for _ in 0..600 {
+                if sim.w.interior_views(sim.tick).0.first().map_or(0, |v| v.offset) != 0 {
+                    break;
+                }
+                sim.run(1);
+            }
+        }
+        let w0 = sim.w.interior_views(sim.tick).0.first().map_or(0, |v| v.offset) as i128;
+        assert_eq!(w0 != 0, moving, "the box moving or parked");
+        walker(&mut sim, [w0 - 100 * S, 0, 100_000 * S + S / 2], [0; 3]);
+        sim.run(5);
+        assert_eq!(sim.e(WALKER).walker.unwrap().support.map(|s| s.object), Some(0), "on the deck");
+        let mut sprint = walk(&sim, 0);
+        if let Op::Walk(_, w) = &mut sprint {
+            w.gait = 5;
+        }
+        sim.step(&[sprint]);
+        let face = sim.w.interior_views(sim.tick).0.first().map_or(0, |v| v.offset) as i128;
+        let x = (local(&sim, 40, sim.e(WALKER).pos)[0] - face) as f64 / S as f64;
+        if moving {
+            assert!(x < 0.0, "a moving box: no step-up, short of its face: x {x} mm");
+        } else {
+            let s = sim.e(WALKER).walker.unwrap().support.expect("grounded");
+            assert_eq!(s.object, 1, "a parked box: stepped up onto its top");
+            assert!((x - 20.0).abs() <= 1.0, "x {x} mm");
+        }
+        let mut twin = restored(&sim);
+        sim.run(1);
+        twin.run(1);
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+    }
+}

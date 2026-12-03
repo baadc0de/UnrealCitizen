@@ -431,8 +431,12 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         };
         let m_move = backoff(t, d, n);
         let fb = add3(feet, m_move);
-        // The step-up (§4.3): the first hit under the grounded law, not on a takeoff tick, on a possible step.
+        // The step-up (§4.3): the first hit under the grounded law on a member at rest relative to the support (Astra r3 of
+        // PR #107, finding 12: a moving end cap is never stepped onto, nor does it use up the attempt), not on a takeoff
+        // tick, on a possible step.
+        let at_rest = grounded_law.is_some_and(|(s, _)| at_rest_relative(ctx, &s, mi, face, contact));
         if first_hit
+            && at_rest
             && !jumped
             && let Some((s, _)) = grounded_law
             && let Some(done) = step_up(ctx, &dims, &s, fb, sub3(d, m_move), face, mi, contact, n, geo_a, &overlap)
@@ -441,7 +445,9 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
             feet = done.0;
             break;
         }
-        first_hit = false;
+        if at_rest {
+            first_hit = false;
+        }
         feet = fb;
         clear.push(feet);
         let x = sub3(d, m_move);
@@ -883,6 +889,15 @@ fn obstruction_support(ctx: &Ctx, dims: &Dims, mi: usize, k: Key, contact: Exact
         triangle: k.triangle,
         support_vel: [0; 3],
     })
+}
+
+/// Whether a hit (member `mi`, `face`, its member-frame `contact`) is on a member at rest relative to support `s` this tick
+/// (§4.3's step-up condition): a physical triangle (face `1`; a swept prism's other faces belong to a moving carriage)
+/// whose transport of the contact over the tick is exactly the support's.
+fn at_rest_relative(ctx: &Ctx, s: &Support, mi: usize, face: FaceKey, contact: Exact) -> bool {
+    let m = &ctx.members[mi];
+    let (Some((sm, _, sc)), Some(p)) = (resolve(ctx, s), m.end.inverse().point(contact)) else { return false };
+    face.face == 1 && transport(m, m.carriage(face.key.object), p, false).is_some_and(|t| transport(sm, sc, p, false) == Some(t))
 }
 
 /// §4.3's step-up: rise as far as clear up to `g_s`, advance the rest of the move's horizontal displacement, settle onto
