@@ -4398,7 +4398,7 @@ by the run until F11 lands); **a startup check for every first-person scenario**
 `phase1_clearance` each start with the player seated (note i29) at its record's
 `player_start` in the primary vehicle's spawned ship, then leaving the seat — in `phase1_clearance` onto the C2's deck,
 grounded, CharacterMovement in `MOVE_None`, and walking under a
-scripted input, while **`c2_hangar` and `golem_showcase`**, whose hangars have no grid (implementation note i6), start with
+scripted input, while **`c2_hangar` and `golem_showcase`**, whose hangars have no grid (implementation note i6),
 start seated: the walker leaving the seat is grounded on the ship's own deck under its grid, and one walking out of the
 ship's grid into the gridless hangar drifts at zero gravity (§12, note i29; i6's refusal superseded), asserted; 20 ramp crossings with 0 stale
 applications, and **at each crossing the observed rear ramp checked against the packed surface the walker crosses**
