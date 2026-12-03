@@ -897,7 +897,7 @@ bool FUCSimFpModeWalkingTest::RunTest(const FString&)
         if (!Scoped(TEXT("create"), UC_OK, [&] { return UCSim::Call(A->create, &Config, &Handle); }) || !Handle) return false;
         Out.Session.S = Handle;
         const int64 Still[3] = {0, 0, 0};
-        if (!Submit(TEXT("the ship"), UCSim::Create(40, UC_KIND_SHIP, 1, 1, {0, 0, 10000}, Still, 1, 1, 1))) return false;
+        if (!Submit(TEXT("the ship"), UCSim::Create(40, UC_KIND_SHIP, 1, 0, {0, 0, 10000}, Still, 1, 1, 1))) return false;
         if (!Scoped(TEXT("step 2"), UC_OK, [&] { return UCSim::Call(A->step, Handle, 2u); })) return false;
         // The ship's frame is the first after the content frames (the hangar is 1).
         if (!Submit(TEXT("the walker"), UCSim::Create(7, UC_KIND_WALKER, 2, 0, {3000, 0, 300}, Still, 1, 1, 3))) return false;
@@ -995,7 +995,7 @@ bool FUCSimFpModeWalkingTest::RunTest(const FString&)
     TestEqual(TEXT("one walker published"), Reference.Walkers.Num(), 1);
     AddInfo(FString::Printf(TEXT("published: %d entities, %d walkers, %d lifts, %d apertures"), Reference.Entities.Num(), Reference.Walkers.Num(),
                             Reference.Lifts.Num(), Reference.Apertures.Num()));
-    TestTrue(TEXT("the lift or the door published a row"), Reference.Lifts.Num() + Reference.Apertures.Num() >= 1);
+    TestTrue(TEXT("the lift and the door published their rows"), Reference.Lifts.Num() == 1 && Reference.Apertures.Num() >= 1);
     TestEqual(TEXT("the state hash under FTZ | DAZ"), UCSim::Hex(Hostile.Header.state_hash), UCSim::Hex(Reference.Header.state_hash));
     TestEqual(TEXT("the tick"), Hostile.Header.tick, Reference.Header.tick);
     auto Same = [&](const TCHAR* What, const auto& X, const auto& Y) {
