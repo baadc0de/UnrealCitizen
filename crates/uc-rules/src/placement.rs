@@ -340,8 +340,9 @@ pub fn resting(vehicle: &uc_pack::Pack, env: &uc_pack::Pack, pad: &str) -> Resul
         let [x, y] = at(i);
         let z = t_um[2] + r[2];
         // Buried (review r1 of PR #107, finding 5): the first surface above the gear point facing up is the top of the
-        // solid the point lies in, however deep.
-        if let Some((s, true)) = deck_above(env, x, y, z)
+        // solid the point lies in, however deep — up to the vehicle root's height (a surface above the root, such as a
+        // hangar roof's outer skin, is not one the gear can be buried in without the hull).
+        if let Some((s, true)) = deck_above(env, x, y, z).filter(|(s, _)| *s <= t_um[2])
             && s - z > 2_000
         {
             return Err(format!(

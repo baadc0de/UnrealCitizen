@@ -82,16 +82,22 @@ fn a_sunk_gear_point_is_refused() {
     assert_eq!(deck_below(&env(vec![], IDENTITY), 0, 0, -1), None, "nothing at or below the start above the floor");
 }
 
-/// Review r1 of PR #107, finding 5: a gear point buried more than a metre — a raised deck whose upward-facing top lies
+/// Review r1 of PR #107, finding 5: a gear point buried more than a metre — on a ship whose root stands 3 m above its
+/// gear, a raised deck whose upward-facing top lies
 /// 1.5 m above a rear gear point (the secondary ray had started only 1 m above the point and found the floor below) —
-/// refused by name; a ceiling plate facing down above the gear is not a buried deck.
+/// refused by name; a ceiling plate facing down above the gear is not a buried deck, nor a roof above the root.
 #[test]
 fn a_gear_point_buried_deeper_than_a_metre_is_refused() {
     let top = |z: i32| Object { id: "raised".into(), layer: Layer::Deck, triangles: level_xy(z, [-2_600, 900], [-1_400, 2_100], true), aperture: None, open_triangles: None };
-    let e = resting(&ship(), &env(vec![top(1_700)], IDENTITY), "pad").unwrap_err();
+    let mut tall = ship();
+    for s in &mut tall.supports {
+        s.point[2] -= 2_000;
+    }
+    let e = resting(&tall, &env(vec![top(1_700)], IDENTITY), "pad").unwrap_err();
     assert!(e.contains("gear point 1 (left)") && e.contains("buried"), "{e}");
     let ceiling = Object { id: "ceiling".into(), layer: Layer::Deck, triangles: level_xy(1_700, [-2_600, 900], [-1_400, 2_100], false), aperture: None, open_triangles: None };
-    assert!(resting(&ship(), &env(vec![ceiling], IDENTITY), "pad").is_ok(), "a downward-facing surface above the gear");
+    assert!(resting(&tall, &env(vec![ceiling], IDENTITY), "pad").is_ok(), "a downward-facing surface above the gear");
+    assert!(resting(&tall, &env(vec![top(3_500)], IDENTITY), "pad").is_ok(), "an upward-facing roof above the root");
 }
 /// A level rectangle at `z`, its normal up (`true`) or down.
 fn level_xy(z: i32, lo: [i32; 2], hi: [i32; 2], up: bool) -> Vec<Triangle> {
