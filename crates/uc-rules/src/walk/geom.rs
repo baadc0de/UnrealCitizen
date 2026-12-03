@@ -229,7 +229,9 @@ fn crossing_fast(p: V, q: V, t: &[V; 3]) -> Option<Option<V>> {
     let dd = 40.0 * EPS * m * m * m;
     let dp = dot(n, sub(p, t[0]));
     let dq = dot(n, sub(q, t[0]));
-    if dp.abs() <= dd || dq.abs() <= dd || (dp - dq).abs() <= 2.0 * dd {
+    // Both ends certainly on one side: no crossing (a segment parallel to the plane included); on opposite sides
+    // |dp − dq| = |dp| + |dq| exceeds both bounds.
+    if dp.abs() <= dd || dq.abs() <= dd {
         return None;
     }
     if (dp > 0.0 && dq > 0.0) || (dp < 0.0 && dq < 0.0) {
