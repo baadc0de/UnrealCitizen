@@ -1,0 +1,103 @@
+//! WP-F8 §10 PR 2 on the real prepared packs (ignored: they need a prep): the walker index's build time and memory, and
+//! the cost per walker-tick — 1,000 walkers walking and turning, in the C2 and in the hangar around it, p99 against
+//! 25 µs (Declared, §10 "Cost"). The packs are `c2_hangar`'s, written by `scviewer sim-pack CRUS_Starlifter_C2`, `sim-pack
+//! <hangar_xltop_001.socpak>` and `actor-pack Player` (`UC_C2_HANGAR_PACKS`, default `<main checkout>/out/f8pr2-packs`:
+//! `vehicle-0.ucpack`, `env-0.ucpack`, `actor.ucpack`; without an actor pack the Player fixture is added).
+//! Run in release: `cargo test --release -p uc-rules --test walk_real -- --ignored --nocapture`. Measured 2026-12-03
+//! (Windows, release): median 52 µs, p99 55.5 µs per walker-tick — a miss of the 25 µs target, reported (§10 "Cost").
+#[path = "support/sim.rs"]
+mod sim;
+use sim::Sim;
+use std::sync::Arc;
+use std::time::Instant;
+use uc_pack::{Body, Bundle, Section};
+use uc_protocol::PersistId;
+use uc_rules::command::Walk;
+use uc_rules::{Content, Create, Kind, Op, Requirements};
+
+fn packs() -> Option<Arc<Content>> {
+    let dir = std::env::var("UC_C2_HANGAR_PACKS")
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../../out/f8pr2-packs").into());
+    let read = |name: &str| -> Option<Bundle> {
+        let bytes = std::fs::read(format!("{dir}/{name}")).ok()?;
+        Some(Bundle::decode(&bytes).expect("a prepared pack decodes").0)
+    };
+    let (env, vehicle) = (read("env-0.ucpack")?, read("vehicle-0.ucpack")?);
+    let mut parts = vec![vehicle, env];
+    if let Some(actor) = read("actor.ucpack") {
+        parts.push(actor);
+    }
+    let has_actor = parts.iter().any(|b| b.sections.iter().any(|s| matches!(s.body, Body::Actor(_))));
+    if !has_actor {
+        let actor: uc_pack::Actor = serde_json::from_str(include_str!("../../uc-pack/fixtures/actor.json")).unwrap();
+        parts.push(Bundle { sections: vec![Section::new("Player", Body::Actor(actor))] });
+    }
+    let bundle = Bundle::merge(parts).expect("the prepared packs merge");
+    Some(Arc::new(Content::new(bundle, [9; 32], &Requirements::rules()).expect("the prepared packs are admitted")))
+}
+
+fn walk(facing: u32) -> Walk {
+    Walk {
+        pose_epoch: 1,
+        move_ppm: [1_000_000, 300_000],
+        facing,
+        gait: 4,
+        jump_seq: 0,
+        crouch: 0,
+        hold_ticks: 60,
+        action: 0,
+        action_ref: 0,
+        action_end: 0,
+        place_mm: [0; 3],
+    }
+}
+
+#[test]
+#[ignore = "needs the prepared c2_hangar packs; run in release"]
+fn c2_hangar_index_and_cost() {
+    let Some(content) = packs() else {
+        eprintln!("no prepared c2_hangar packs: skipped");
+        return;
+    };
+    // The index: built at session creation (`World::new` builds the forests).
+    let t0 = Instant::now();
+    let mut sim: Sim = Sim::on(content.clone());
+    eprintln!("session creation (the walker index built): {:?}", t0.elapsed());
+    let ship = PersistId(40);
+    let create = Op::Create(Create { id: Some(ship), kind: Kind::Ship, frame: 1, content: 0, pos_mm: [0, 0, 20_000], vel_mm_s: [0; 3], orientation: [0; 4] });
+    assert_eq!(sim.step(&[create]), vec![uc_rules::Code::Applied]);
+    let ship_frame = sim.e(40).ship.as_ref().unwrap().frame;
+    // 1,000 walkers: half in the C2's frame over its middle, half in the hangar around it, each dropped from 2 m.
+    let mut ops = Vec::new();
+    let mut state = 0x1234_5678u64;
+    let mut rnd = |m: i64| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) % (2 * m as u64 + 1)) as i64 - m
+    };
+    for i in 0..1_000u64 {
+        let (frame, pos) = if i % 2 == 0 { (ship_frame, [rnd(6_000), rnd(2_000), 2_000]) } else { (1, [rnd(30_000), rnd(30_000), 2_000]) };
+        ops.push(Op::Create(Create { id: Some(PersistId(1_000 + i)), kind: Kind::Walker, frame, content: 0, pos_mm: pos, vel_mm_s: [0; 3], orientation: [0; 4] }));
+    }
+    sim.step(&ops);
+    sim.run(60);
+    let mut per_tick = Vec::new();
+    for k in 0..300u64 {
+        let ops: Vec<Op> = (0..1_000u64)
+            .filter(|i| (k + i) % 30 == 0)
+            .map(|i| Op::Walk(sim.fence(1_000 + i), walk(((k * 3 + i * 7) % 360) as u32 * 1_000_000)))
+            .collect();
+        let t = Instant::now();
+        sim.step(&ops);
+        per_tick.push(t.elapsed().as_secs_f64() * 1e6 / 1_000.0);
+    }
+    per_tick.sort_by(|a, b| a.total_cmp(b));
+    let p = |q: f64| per_tick[((per_tick.len() as f64 - 1.0) * q) as usize];
+    let grounded = (0..1_000u64).filter(|i| sim.e(1_000 + i).walker.as_ref().unwrap().grounded).count();
+    eprintln!(
+        "µs per walker-tick over 300 ticks of 1,000 walkers: median {:.2}, p99 {:.2}, max {:.2} (target 25); grounded {grounded}; counts {:?}",
+        p(0.5),
+        p(0.99),
+        p(1.0),
+        sim.w.walk_counts()
+    );
+}
