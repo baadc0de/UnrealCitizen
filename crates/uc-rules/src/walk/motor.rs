@@ -150,7 +150,7 @@ fn normal_toward(t: &[Exact; 3], up: V) -> Option<V> {
 /// Walkable (F8-2): `n̂ · ẑ_m ≥ cos(maxClimbAngle)` with the full-precision `ẑ_m`.
 pub(super) fn walkable(ctx: &Ctx, m: &Member, k: Key) -> bool {
     let up = m.end.up();
-    normal_toward(&member_tri(m, k, true), up).is_some_and(|n| geom::dot(n, up) >= ctx.cos_climb)
+    geom::triangle_normal_toward(triangle(m.pack, k), up).is_some_and(|n| geom::dot(n, up) >= ctx.cos_climb)
 }
 
 /// A support's transport of a walker-frame point (§4.6): the support-local point taken with the start (`at_start`) or

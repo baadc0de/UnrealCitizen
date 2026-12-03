@@ -104,13 +104,6 @@ pub struct TreadTri {
     pub walker: [Exact; 3],
 }
 
-fn normal(t: &[Exact; 3], up: V) -> Option<V> {
-    let u = geom::sub(t[1].map(|c| c as f64), t[0].map(|c| c as f64));
-    let v = geom::sub(t[2].map(|c| c as f64), t[0].map(|c| c as f64));
-    let n = geom::normalise(geom::cross(u, v))?;
-    Some(if geom::dot(n, up) < 0.0 { geom::scale(n, -1.0) } else { n })
-}
-
 /// Gather `T_b` (§4.3): `bx` the tread box in the walker frame (s-units, closed), `c_h` the contact (walker frame),
 /// `vertices` a key's member-frame end-pose vertices, `walkable` the walkability test.
 pub fn gather(
@@ -163,7 +156,7 @@ pub fn gather(
         if !meets {
             continue;
         }
-        let Some(n) = normal(&v, up) else { continue };
+        let Some(n) = geom::triangle_normal_toward(crate::broad::triangle(m.pack, k), up) else { continue };
         let (Some(a), Some(b), Some(c)) = (back.point(v[0]), back.point(v[1]), back.point(v[2])) else { continue };
         tris.push((TreadTri { face: FaceKey { member: m.index, key: k, face: 1 }, member: v, walker: [a, b, c] }, n));
     }

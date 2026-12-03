@@ -1032,3 +1032,33 @@ fn a_takeoff_beside_a_wall_keeps_the_achieved_transport() {
         assert_eq!(twin.w.state_hash(), sim.w.state_hash());
     }
 }
+
+/// Astra r3 of PR #107, finding 3: one exact normal for walkability, the tread and restore. A sliver whose edges are
+/// `(N, N − 1, 1)` and `(N + 1, N, 1)` mm, `N = 67,108,861` (within ±2²⁵ mm once centred), has the exact normal
+/// `(−1, 1, 1)`, 54.74° from vertical, beyond the Player's 50°; a binary64 cross product of its lattice-unit edges tilts it
+/// to about 46°. A walker falling onto it is never grounded on it (it slides off and lands on the floor below), and every tick's
+/// checkpoint restores — before, the motor stood it on the sliver and restore refused that support.
+#[test]
+fn a_sliver_steeper_than_the_climb_angle_is_never_a_support() {
+    let n = 67_108_861i32;
+    let t0 = [-n / 2, -n / 2, 0];
+    let sliver = vec![[t0, [t0[0] + n, t0[1] + n - 1, 1], [t0[0] + n + 1, t0[1] + n, 1]]];
+    let nn = uc_rules::walk::geom::triangle_normal(&sliver[0]).expect("a normal");
+    let k = 1.0 / 3f64.sqrt();
+    assert!(nn.iter().zip([-k, k, k]).all(|(a, b)| (a.abs() - b.abs()).abs() < 1e-12), "{nn:?}");
+    // The binary64 lattice-unit cross product this replaces.
+    let e = |a: [i32; 3], b: [i32; 3]| std::array::from_fn::<f64, 3, _>(|i| (f64::from(b[i]) - f64::from(a[i])) * S as f64);
+    let c = uc_rules::walk::geom::cross(e(sliver[0][0], sliver[0][1]), e(sliver[0][0], sliver[0][2]));
+    let tilt = (c[2].abs() / uc_rules::walk::geom::len(c)).acos().to_degrees();
+    assert!(tilt < 50.0, "the lattice-unit cross product's {tilt}° would pass");
+    let objects = vec![object("sliver", sliver), object("floor", level(-1_000, [-5_000, -5_000], [5_000, 5_000]))];
+    let mut sim: Sim<Coast> = Sim::on(content(vec![], objects));
+    walker(&mut sim, [0, 0, 100 * S], [0; 3]);
+    for t in 0..300 {
+        sim.run(1);
+        let w = sim.e(WALKER).walker.unwrap();
+        assert!(w.support.is_none_or(|s| s.object == 1), "tick {t}: never on the sliver: {w:?}");
+        restored(&sim);
+    }
+    assert!(sim.e(WALKER).walker.unwrap().support.is_some_and(|s| s.object == 1), "slid off it onto the floor: {:?}", sim.e(WALKER).walker);
+}

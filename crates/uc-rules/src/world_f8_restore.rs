@@ -301,12 +301,8 @@ impl<M: FlightModel> World<M> {
             }
             let up = m.end.up();
             let key = crate::broad::Key { object: s.object, endpoint: s.endpoint as u8, triangle: s.triangle };
-            let tri = crate::broad::triangle(m.pack, key).map(|p| p.map(f64::from));
-            let n = crate::walk::geom::normalise(crate::walk::geom::cross(
-                crate::walk::geom::sub(tri[1], tri[0]),
-                crate::walk::geom::sub(tri[2], tri[0]),
-            ))
-            .ok_or("a support's normal")?;
+            // The motor's own normal (Astra r3 of PR #107, finding 3).
+            let n = crate::walk::geom::triangle_normal(crate::broad::triangle(m.pack, key)).ok_or("a support's normal")?;
             let actor = self.content.actor(e.content).expect("an actor");
             let cos = libm::cos(f64::from(actor.max_climb_angle_udeg) * (core::f64::consts::PI / 180_000_000.0));
             if crate::walk::geom::dot(n, up).abs() < cos {

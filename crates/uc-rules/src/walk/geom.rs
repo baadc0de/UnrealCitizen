@@ -39,6 +39,23 @@ pub fn normalise(a: V) -> Option<V> {
     (l > 0.0 && l.is_finite()).then(|| scale(a, 1.0 / l))
 }
 
+/// A pack triangle's unit normal (its winding's), from the exact integer cross product of its millimetre edges (`i128`,
+/// at most 2⁶⁷), normalised once in binary64: no cancellation, whatever the triangle's size or position (Astra r3 of PR
+/// #107, finding 3: a cross product of binary64 lattice-unit edges can tilt a 54.74° sliver to 46°). The one normal of
+/// walkability, the tread and restore; a carriage's offset translates a triangle and leaves it unchanged. `None` when
+/// degenerate.
+pub fn triangle_normal(t: &uc_pack::Triangle) -> Option<V> {
+    let d = |k: usize, i: usize| i128::from(t[k][i]) - i128::from(t[0][i]);
+    let (u, v) = ([d(1, 0), d(1, 1), d(1, 2)], [d(2, 0), d(2, 1), d(2, 2)]);
+    let c = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    normalise(c.map(|x| x as f64))
+}
+/// [`triangle_normal`] oriented toward `up` (a non-negative dot product).
+pub fn triangle_normal_toward(t: &uc_pack::Triangle, up: V) -> Option<V> {
+    let n = triangle_normal(t)?;
+    Some(if dot(n, up) < 0.0 { scale(n, -1.0) } else { n })
+}
+
 /// The machine epsilon the certificates below scale by.
 const EPS: f64 = f64::EPSILON;
 /// The error a closest point may carry before the exact fallback takes over: well inside §4.5's `E = 10⁻⁵` mm.
