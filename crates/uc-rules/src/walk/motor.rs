@@ -525,12 +525,11 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
                                 feet = target;
                                 record_at(ctx, part, &mut vel_out, cand.support, feet);
                             }
-                            Some((t, n, face, mi, contact, _)) if dz < 0 => {
+                            Some((t, n, ..)) if dz < 0 => {
                                 let stop = add3(feet, backoff(t, [0, 0, dz], n));
-                                // The obstruction becomes the support only if it is a physical triangle passing the test.
-                                let promoted = (face.face == 1)
-                                    .then(|| obstruction_support(ctx, &dims, mi, face.key, contact, &law, f_s))
-                                    .flatten();
+                                // The support at the reported hit pose (§4.6 step 4, finding r30-3): the least passing
+                                // physical triangle within `r + 2δ_h` there, not only the face that won the hit's tie.
+                                let promoted = obstruction_at_hit(ctx, &dims, feet, dz, t, geo_a, &overlap, &law);
                                 feet = stop;
                                 match promoted {
                                     Some(s) => record_at(ctx, part, &mut vel_out, s, feet),
@@ -798,8 +797,49 @@ fn crossed(ctx: &Ctx, m: &Member, k: Key, f0: Exact, f1: Exact, dims: &Dims) -> 
     h0 >= -TAU_MM && h1 <= 0.0 && h1 >= -depth && h1 <= h0 + sweep::E
 }
 
-/// An obstruction met going down, promoted when it is walkable and passes the ground step's own test (§4.6 step 4).
-fn obstruction_support(ctx: &Ctx, dims: &Dims, mi: usize, k: Key, contact: Exact, law: &Law, f_s: Exact) -> Option<Support> {
+/// The support an obstruction met going down gives (§4.6 step 4, findings r29-3, r30-3): at the reported hit pose (the
+/// adjustment `dz` from `feet` at time `t`, before the skin's backoff), every eligible physical triangle (face `1`: static
+/// geometry, the support's own carriage, another carriage's end cap) within `r + 2δ_h` of the capsule, each with its own
+/// closest point as the contact, passing [`obstruction_support`]'s test, the least by canonical key — so a start cap
+/// tied with a carriage's end cap, or a failing face tied with a passing one, no longer hides it (review of PR #107,
+/// Kimi finding 4). The airborne crossing is taken with the feet at that pose (finding 5).
+#[allow(clippy::too_many_arguments)]
+fn obstruction_at_hit(ctx: &Ctx, dims: &Dims, feet: Exact, dz: i128, t: f64, geo: Geo, overlap: &BTreeSet<FaceKey>, law: &Law) -> Option<Support> {
+    let at_hit = [feet[0], feet[1], feet[2] + (dz as f64 * t) as i128];
+    let reach = dims.r_mm + 2.0 * sweep::DELTA_H;
+    let d = [0, 0, dz];
+    let mut best: Option<(FaceKey, Support)> = None;
+    for (mi, m) in ctx.members.iter().enumerate() {
+        if !query::local(m, dims.centre(feet), d, dims.h_mm + dims.r_mm) {
+            continue;
+        }
+        let Some(q) = query::carry(m, dims.centre(feet), d, dims.h_mm, dims.r_mm) else { continue };
+        let hull = query::hull_active_in(m, &q, &ctx.memo);
+        let f = Frame64::of(&q);
+        for tri in query::gather(m, &q, geo, overlap, hull) {
+            if tri.face.face != 1 || best.as_ref().is_some_and(|(k, _)| *k < tri.face) {
+                continue;
+            }
+            let v = f.tri(&tri);
+            if f.far(&v, reach, true) {
+                continue;
+            }
+            let (delta, _, cp) = f.closest(t, &v);
+            if delta > reach {
+                continue;
+            }
+            let contact: Exact = std::array::from_fn(|i| f.origin[i] + half_away(cp[i] * S_PER_MM));
+            if let Some(s) = obstruction_support(ctx, dims, mi, tri.face.key, contact, law, at_hit) {
+                best = Some((tri.face, s));
+            }
+        }
+    }
+    best.map(|(_, s)| s)
+}
+
+/// An obstruction met going down, promoted when it is walkable and passes the ground step's own test (§4.6 step 4): under
+/// the airborne law crossed by the feet at the hit pose `at_hit`.
+fn obstruction_support(ctx: &Ctx, dims: &Dims, mi: usize, k: Key, contact: Exact, law: &Law, at_hit: Exact) -> Option<Support> {
     let m = &ctx.members[mi];
     if !walkable(ctx, m, k) {
         return None;
@@ -812,7 +852,7 @@ fn obstruction_support(ctx: &Ctx, dims: &Dims, mi: usize, k: Key, contact: Exact
             let (tw, n) = support_plane(m, k)?;
             coplanar(&tw, n, &st, sn) || (c[2] as f64 - z_s(&st, sn, c)) <= dims.g_s as f64
         }
-        None => crossed(ctx, m, k, law.f0, f_s, dims),
+        None => crossed(ctx, m, k, law.f0, at_hit, dims),
     };
     ok.then_some(Support {
         section_kind: m.section_kind,

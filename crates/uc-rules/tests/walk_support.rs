@@ -813,3 +813,129 @@ fn a_reacquisition_reaches_a_floor_below_the_feet() {
         assert!(sim.e(WALKER).walker.unwrap().grounded);
     }
 }
+
+/// Review of PR #107 (Kimi, finding 5): an obstruction met going down under the airborne law is crossed by the feet at
+/// the reported hit pose, not at the start. A walker held 10 mm above the plane of a 45° slope (walkable) with
+/// `reacquire` set reacquires the floor 500 mm below (the probe, 125 mm across, never reaches the slope, which begins
+/// 150 mm off its axis); the adjustment down is stopped by the slope's face against the capsule's lower sphere, the feet
+/// then about 441 mm below the slope's plane — crossed (`h₀ = 10` mm, `h₁ ≈ −441` mm) — so the slope is the support at
+/// the backed-off feet, `walk_blocked` not counted. Before, `h₁` was taken at the starting feet and the walker was held
+/// on the floor. Restored on that tick, the next ticks equal.
+#[test]
+fn an_obstruction_crossed_at_the_hit_pose_is_the_support() {
+    let d = stand();
+    let (r, g) = (d.r_mm, d.g as f64 / S as f64);
+    let quad_z = |x0: i32, x1: i32| quad([x0, -1_000, x0 - 10], [x1, -1_000, x1 - 10], [x1, 1_000, x1 - 10], [x0, 1_000, x0 - 10]);
+    let objects = vec![object("floor", level(-500, [-10_000, -10_000], [10_000, 10_000])), object("slope", quad_z(150, 900))];
+    assert!(d.r_g_mm < 150.0 && r * std::f64::consts::FRAC_1_SQRT_2 > 150.0, "the probe misses the slope, the capsule meets its face");
+    let mut sim: Sim<Coast> = Sim::on(content(vec![], objects));
+    walker(&mut sim, [0, 0, 0], [0; 3]);
+    sim.edit(|d| d.entities.get_mut(&PersistId(WALKER)).unwrap().walker.as_mut().unwrap().reacquire = true);
+    let blocked = sim.w.walk_counts().blocked;
+    sim.run(1);
+    let e = sim.e(WALKER).clone();
+    let w = e.walker.unwrap();
+    assert!(w.grounded && w.support.is_some_and(|s| s.owner == u64::from(HANGAR) && s.object == 1), "on the slope: {w:?}");
+    let hit = -10.0 + r * std::f64::consts::SQRT_2 - g - r; // the feet when the lower sphere meets the plane
+    let z = e.pos[2] as f64 / S as f64;
+    assert!(z > hit && z < hit + 2.0, "the backed-off feet {z} mm above the hit {hit} mm");
+    assert_eq!(sim.w.walk_counts().blocked, blocked, "not held");
+    let mut twin = restored(&sim);
+    for _ in 0..10 {
+        sim.run(1);
+        twin.run(1);
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+    }
+}
+
+/// A gridless ship with a ledge (z = 0, x ≤ 0, y −500 … 100 mm; the walker starts 200 mm from its end), a lower deck (z = −400 mm) and a lift whose carriage is a
+/// plate at z = 400 mm (x −15 … 1 m, its near edge at y = 200 mm), moving 14 m along `axis` (0: along its own edge; 1:
+/// away from the walker).
+fn carriage_ship(axis: usize) -> Vec<Section> {
+    use uc_pack::interior::{Lift, Stop};
+    let mut s = ship(
+        "lifted",
+        vec![
+            object("ledge", level(0, [-3_000, -500], [0, 100])),
+            object("lower", level(-400, [-3_000, -3_000], [3_000, 3_000])),
+            object("plate", level(400, [-15_000, 200], [1_000, 1_200])),
+        ],
+    );
+    let mut far = [0; 3];
+    far[axis] = 14_000;
+    if let Body::Interior(i) = &mut s[2].body {
+        i.lifts = vec![Lift {
+            entity: "lift".into(),
+            max_speed_um_s: 3_500_000,
+            easing_distance_um: 5_100_000,
+            open_wait_ticks: 240,
+            queue_wait_ticks: 120,
+            idling_ticks: 600,
+            carriage: vec![2],
+            carriage_lo_mm: [-15_000, 200, 400],
+            carriage_hi_mm: [1_000, 1_200, 400],
+            gates: vec![],
+            stops: vec![Stop { position_mm: [0; 3], landing_doors: vec![] }, Stop { position_mm: far, landing_doors: vec![] }],
+            gateways: vec![],
+            rest: 0,
+            sources: vec![],
+        }];
+        i.provenance = i.provenance_rows().into_iter().map(|r| format!("test:{r}")).collect();
+    }
+    s
+}
+
+/// WP-F8 §10 "a transient face is never a support" (findings r28-2, r29-3, r30-3; review of PR #107, Kimi finding 4):
+/// the Player stepping off a ledge toward a deck 400 mm below, its probe selecting the deck, the adjustment down stopped
+/// by a moving carriage plate in its leg gap whose near edge is 200 mm off its axis (the feet about 251 mm below the
+/// ledge). **Translating along its own edge**, the plate's start and end caps stop the descent at the same point and
+/// time: the support is chosen among the physical triangles within `r + 2δ_h` at the reported hit pose, so the plate (its
+/// end cap) is recorded, `walk_blocked` not counted. **Receding** from the walker, only the start cap stops it: the walker
+/// is held there, the deck recorded, `walk_blocked` counted. Each restored on that tick, the next ticks equal.
+#[test]
+fn a_carriage_plate_stopping_a_step_down() {
+    for (axis, plate_wins) in [(0, true), (1, false)] {
+        let mut sim: Sim<Coast> = Sim::on(content(vec![carriage_ship(axis)], vec![]));
+        put_ship(&mut sim, 40, 0, [0, 0, 10_000 * S], [0; 4], [0; 3], [0; 3]);
+        let generation = u64::from(sim.e(40).generation);
+        let call = Op::LiftCall { ship: uc_rules::Incarnation { entity: PersistId(40), generation }, actor: 1, lift: 0, stop: 1, close: false, source: 0 };
+        assert_eq!(sim.step(&[call]), vec![Code::Applied]);
+        let offset = |sim: &Sim<Coast>| sim.w.interior_views(sim.tick).0.first().map_or(0, |v| v.offset);
+        for _ in 0..600 {
+            if offset(&sim) != 0 {
+                break;
+            }
+            sim.run(1);
+        }
+        assert!(offset(&sim) != 0, "the carriage moving");
+        walker(&mut sim, [-200 * S, 0, 10_000 * S], [0; 3]);
+        sim.run(2);
+        assert!(sim.e(WALKER).walker.unwrap().support.is_some_and(|s| s.object == 0), "on the ledge: {:?}", sim.e(WALKER).walker);
+        let mut stepped = false;
+        for _ in 0..10 {
+            let blocked = sim.w.walk_counts().blocked;
+            let op = walk(&sim, 0);
+            sim.step(&[op]);
+            let e = sim.e(WALKER).clone();
+            if e.pos[2] == 10_000 * S {
+                continue;
+            }
+            stepped = true;
+            let w = e.walker.unwrap();
+            let z = (e.pos[2] - 10_000 * S) as f64 / S as f64;
+            // About −251 mm with the edge 200 mm off the axis; a receding edge a little farther when met.
+            assert!((-260.0..-249.0).contains(&z), "axis {axis}: the feet {z} mm, stopped by the plate's edge");
+            let s = w.support.expect("grounded");
+            assert_eq!(s.object, if plate_wins { 2 } else { 1 }, "axis {axis}: the support");
+            assert_eq!(sim.w.walk_counts().blocked > blocked, !plate_wins, "axis {axis}: held only by a transient face");
+            let mut twin = restored(&sim);
+            for _ in 0..5 {
+                sim.run(1);
+                twin.run(1);
+                assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+            }
+            break;
+        }
+        assert!(stepped, "axis {axis}: stepped off the ledge");
+    }
+}
