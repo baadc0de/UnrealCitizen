@@ -182,7 +182,7 @@ bool FSCDeepPaintTest::RunTest(const FString&)
     FUCScenario Source;
     FString Error;
     TestTrue(TEXT("a definition with a named skin: ") + Error,
-             FUCScenario::Parse(TEXT("t"), TEXT("{\"name\": \"t\", \"vehicle\": \"CRUS_Starlifter_C2\", \"skin\": \"Pirate\"}"), FString(), Source, Error));
+             FUCScenario::Parse(TEXT("t"), TEXT("{\"name\": \"t\", \"vehicle\": \"CRUS_Starlifter_C2\", \"skin\": \"Pirate\", \"player\": {\"camera\": \"orbit\"}}"), FString(), Source, Error));
     FUCPrepared Record;
     Record.Scenario = TEXT("t");
     FUCPrepared::FVehicleEntry& V = Record.Vehicles.AddDefaulted_GetRef();

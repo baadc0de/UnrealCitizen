@@ -151,6 +151,15 @@ FUCPrepared Complete(const FUCScenario& S, const FString& Id, const TMap<FString
     if (S.TerrainMesh)
         R.TerrainLevel = FUCPrepared::FTerrainLevelEntry{FUCPrepared::TerrainLevelPath(R.Scenario, S.TerrainMesh->Frame, S.TerrainMesh->Texels), S.TerrainMesh->Frame,
                                                          DigestOf(TEXT("terrain.glb"))};
+    // WP-F8 §8 (note i29): the prepared start its definition asks for (a seated start; the exit for a standing one or a witness).
+    if (!S.StartSeat.IsEmpty())
+    {
+        FUCPrepared::FPlayerStartEntry P;
+        P.Seat = S.StartSeat;
+        P.Mode = S.StartMode;
+        P.bExit = S.StartMode == TEXT("standing") || S.bExitWitness;
+        R.PlayerStart = P;
+    }
     Digest(R);
     return R;
 }
@@ -1299,6 +1308,7 @@ bool FUCPreparedStartTest::RunTest(const FString&)
 
     auto All = [](const FString&) { return true; };
     FUCPrepared R = Complete(Source, TEXT("t"));
+    R.PlayerStart.Reset();
     TestTrue(TEXT("no player_start: refused"), R.Problem(nullptr, All).Contains(TEXT("player_start")));
     FUCPrepared::FPlayerStartEntry P;
     P.Seat = Seat;
