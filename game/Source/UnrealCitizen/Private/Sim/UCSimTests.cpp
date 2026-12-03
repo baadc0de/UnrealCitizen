@@ -240,7 +240,7 @@ bool FUCSimCorpusTest::RunTest(const FString&)
     for (const FString& E : R.Errors) AddError(E);
     TestTrue(TEXT("corpus passes through the DLL"), R.bPass);
     TestTrue(FString::Printf(TEXT("negative control named tick 2 (%s)"), *R.Perturbed), R.Perturbed.Contains(TEXT("tick=2")));
-    TestEqual(TEXT("thirty-eight cases (thirty-three corpus logs, eight on the WP-F5 world toy and ten WP-F6 quantum cases on the route bundle among them; five arbitration traces)"), R.Cases, 38);
+    TestEqual(TEXT("fifty cases (forty-five corpus logs, eight on the WP-F5 world toy, ten WP-F6 quantum cases on the route bundle and twelve WP-F8 walk cases on the walk bundle among them; five arbitration traces)"), R.Cases, 50);
     TestEqual(TEXT("sessions released"), UCSim::LiveSessions(), Before);
     for (const FString& L : R.Lines) AddInfo(L);
     return true;
