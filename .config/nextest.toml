@@ -1,0 +1,50 @@
+# cargo-nextest configuration (https://nexte.st). Profiles and groups for the fast iteration loop in AGENTS.md
+# "Testing": `quick` while iterating, `default` before a push. Run from the repository root with the shared
+# CARGO_TARGET_DIR; nextest runs every test in its own process, all binaries in parallel.
+
+[test-groups]
+# Tests that load real game packs or run for minutes hold a lot of memory; never two at once.
+heavy = { max-threads = 1 }
+
+[profile.default]
+# Report a test as slow after 30 s; terminate one that is still running after 10 minutes (a hang, not a slow test).
+slow-timeout = { period = "30s", terminate-after = 20 }
+# Show every failure's output at the end, not interleaved with the progress lines.
+failure-output = "final"
+status-level = "fail"
+final-status-level = "slow"
+
+[[profile.default.overrides]]
+# The heavy tests, by name (measured 2026-12-03 under nextest on 32 threads, see AGENTS.md "Testing"):
+#   uc-rules narrow_oracle::random_casts_meet_the_contract   ~99 s
+#   uc-rules narrow_oracle::carriage_relative_sweeps          ~25 s
+#   ucsim quantum_tests::every_tick_of_the_clamped_cooldown_restores ~25 s
+#   uc-conformance replay::restoring_at_every_boundary_matches_uninterrupted_play ~22 s
+filter = 'test(=random_casts_meet_the_contract) | test(=carriage_relative_sweeps) | test(=every_tick_of_the_clamped_cooldown_restores) | test(=restoring_at_every_boundary_matches_uninterrupted_play)'
+test-group = "heavy"
+# Long runs on request (`UC_ORACLE_CASTS=100000`, the brief's 10⁵ casts) must not be cut off: two hours.
+slow-timeout = { period = "60s", terminate-after = 120 }
+
+[[profile.default.overrides]]
+# The real-pack and P4k tests are `#[ignore]`d and run with `--run-ignored only`; they load gigabytes each.
+filter = 'binary(=walk_real) | binary(=actor_interior) | binary(=environment_live) | binary(=aero_live)'
+test-group = "heavy"
+slow-timeout = { period = "60s", terminate-after = 120 }
+
+[profile.quick]
+# The inner loop: everything except the heavy tests above. Pair it with a filter for the area being changed
+# (`-E 'package(uc-rules) & binary(/^walk/)'`); run `default` once before pushing.
+default-filter = 'not (test(=random_casts_meet_the_contract) | test(=carriage_relative_sweeps) | test(=every_tick_of_the_clamped_cooldown_restores) | test(=restoring_at_every_boundary_matches_uninterrupted_play))'
+slow-timeout = { period = "10s", terminate-after = 60 }
+failure-output = "final"
+status-level = "fail"
+final-status-level = "slow"
+fail-fast = true
+
+[profile.ci]
+# Everything, no fail-fast, a JUnit report for the PR's verification section (target/nextest/ci/junit.xml).
+fail-fast = false
+failure-output = "immediate-final"
+final-status-level = "slow"
+[profile.ci.junit]
+path = "junit.xml"
