@@ -372,7 +372,7 @@ mod tests {
     /// box projection about 2¹⁴⁸ and its speed about 2¹⁴⁶ — over random small casts, the hits and misses unchanged.
     #[test]
     fn the_box_cast_past_128_bits() {
-        let mut seed = 0x5eed_0f_b0c5_u64;
+        let mut seed = 0x5e_ed0f_b0c5_u64;
         let mut next = |m: i128| {
             seed ^= seed << 13;
             seed ^= seed >> 7;
