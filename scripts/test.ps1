@@ -9,7 +9,7 @@
 #   ... -Base HEAD                                  # uncommitted changes only (another base: -Base HEAD~1)
 #   ... -Why                                        # print why each crate was selected
 #   ... -DryRun                                     # print the command only
-#   ... -Profile archive -Package scviewer-core -Pass '--run-ignored only' -Filter world_pack   # real-pack tests
+#   ... -Profile archive -Package scviewer-core -Expr 'binary(=world_pack)' -Pass '--run-ignored only'   # real-pack tests
 #
 # -Filter <substring> narrows to matching test names; -Pass '<args>' hands further arguments to nextest, split on
 # spaces. The shared CARGO_TARGET_DIR (./target) is set when unset. One cargo build at a time across agents.

@@ -106,17 +106,20 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     `cargo nextest run -p uc-rules --profile quick -E 'binary(=walk_exit)'`.
   - Before a push: `scripts/test.ps1 -Full` (every workspace test, the `default` profile, heavy tests one at a time).
   - Real-pack and P4k tests stay `#[ignore]`d and run with the `archive` profile, one at a time, never cut off before
-    two hours: `scripts/test.ps1 -Profile archive -Package <crate> -Pass '--run-ignored only' -Filter <name>`.
+    two hours: `scripts/test.ps1 -Profile archive -Package <crate> -Expr 'binary(=<test file>)' -Pass '--run-ignored only'`
+    (`-Filter` matches test names, not binaries).
   - Build only what you run: `-p <crate>` (or the script) builds those crates' test binaries; `--workspace` builds the
     viewer's (StarBreaker) as well.
 - **Unreal automation: `scripts/ue_tests.ps1`** runs, in one editor process, the groups a change can reach: test files
-  that include a changed file transitively (a `.cpp` change counts as a change to its header too), and the groups of
-  the Rust the editor loads (`ucsim.dll`, the pack writer, the archive library) through the dependency graph; rebuild
-  `ucsim.dll` with `game/scripts/build_ucsim.ps1` first. It fails on a requested group that ran nothing and on a test
-  that logged `<TAG> skipped` (such a test passes without checking: run its dedicated gate, for example
-  `scripts/contact_gate.ps1`). `-Filter 'A+B'` names groups; `-DryRun -Why` shows the selection.
+  that include a changed file transitively (a `.cpp` change counts as a change to its own header and to every project
+  header it includes), the groups of the Rust the editor loads (`ucsim.dll`, the pack writer, the archive library)
+  through the dependency graph, and the simulation groups for the corpus the editor stages beside `ucsim.dll`. Before
+  running it rebuilds what the change can make stale (`build_ucsim.ps1`, `build_ffi.ps1`, the writer, then the editor
+  target, incrementally; `-NoRebuild` when you just built). It fails on a requested group that ran nothing and on a
+  test that logged `<TAG> skipped` (such a test passes without checking: run its dedicated gate, for example
+  `scripts/contact_gate.ps1`). `-Filter 'A+B'` names groups; `-DryRun -Why` shows the selection and the rebuilds.
   `game/scripts/sim-tests.ps1` (two fresh-editor runs) is for session-lifetime checks. Run the affected set after the
-  last C++ or editor-loaded Rust change of a round; skip it when neither changed.
+  last change it covers (C++, editor-loaded Rust, staged data) of a round; skip it when `-DryRun` selects nothing.
 - **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
   packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
   a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack

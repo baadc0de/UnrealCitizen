@@ -20,8 +20,12 @@
 #
 # Result. Fails on a non-zero editor exit, on any result other than Success, on a requested group that ran no test, and
 # on a test that logged "<TAG> skipped" (it passed without checking: run its dedicated gate with its prerequisites, e.g.
-# scripts/contact_gate.ps1, or pass -AllowSkips). The log is out/ue-tests/<stamp>/editor.log. Build the editor first
-# (Build.bat ... -WaitMutex; one UE build at a time).
+# scripts/contact_gate.ps1, or pass -AllowSkips). The log is out/ue-tests/<stamp>/editor.log.
+#
+# Freshness. Before the run it rebuilds what the change can make stale: ucsim.dll (game/scripts/build_ucsim.ps1) when
+# ucsim, its dependencies or the staged corpus changed; scbridge.dll (scripts/build_ffi.ps1); the pack writer
+# (cargo build -p scviewer-cli); then always the editor target (Build.bat -WaitMutex, incremental: it also restages the
+# corpus). One cargo build and one UE build at a time (AGENTS.md); -NoRebuild skips this when you just built.
 param(
     [string]$Base = 'origin/main',
     [string]$Filter = '',
@@ -31,6 +35,7 @@ param(
     [switch]$DryRun,
     [switch]$Why,
     [switch]$AllowSkips,
+    [switch]$NoRebuild,
     [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' })
 )
 $ErrorActionPreference = 'Stop'
@@ -45,8 +50,14 @@ function Format-EditorArg([string]$Arg) {
     return "`"$Arg`""
 }
 
+$a = Get-AffectedCrates -Root $root -Base $Base
+# The artifacts the editor loads that a change can make stale, rebuilt before the run (-NoRebuild skips): ucsim.dll,
+# the archive library, the pack writer; and always the editor target (incremental; it also restages the DLL's corpus).
+$rebuild = @{}
+foreach ($k in @('ucsim', 'scbridge-ffi', 'scviewer-cli')) { if ($a.All -or ($a.Packages -contains $k)) { $rebuild[$k] = $true } }
+if ($a.Files | Where-Object { $_ -match '^(crates/uc-conformance/corpus/|game/Source/ThirdParty/UcSimLib/)' }) { $rebuild['ucsim'] = $true }
+
 if (-not $Filter) {
-    $a = Get-AffectedCrates -Root $root -Base $Base
     $groups = @{}
     # Rust the editor loads, through the dependency graph.
     $rustGroups = [ordered]@{
@@ -58,6 +69,17 @@ if (-not $Filter) {
         if ($a.All -or ($a.Packages -contains $k)) {
             $rustGroups[$k] | ForEach-Object { $groups[$_] = $true }
             if ($Why) { Write-Host "  Rust: $k affected -> $($rustGroups[$k] -join ', ')" }
+        }
+    }
+    # Data the editor build stages beside the DLL (UcSimLib.Build.cs RuntimeDependencies: the replay corpus the
+    # /sim/corpus runner and UnrealCitizen.Sim.Corpus read), and the external modules' own build rules.
+    foreach ($f in $a.Files) {
+        if ($f -match '^(crates/uc-conformance/corpus/|game/Source/ThirdParty/UcSimLib/)') {
+            $rustGroups['ucsim'] | ForEach-Object { $groups[$_] = $true }
+            if ($Why) { Write-Host "  staged: $f -> $($rustGroups['ucsim'] -join ', ')" }
+        } elseif ($f -match '^plugins/SCBridgeImport/Source/ThirdParty/SCBridgeLib/') {
+            $rustGroups['scbridge-ffi'] | ForEach-Object { $groups[$_] = $true }
+            if ($Why) { Write-Host "  staged: $f -> SCBridge" }
         }
     }
 
@@ -78,13 +100,18 @@ if (-not $Filter) {
         $byName[$s.Name] += $rel
     }
     $changedCpp = @($a.Files | Where-Object { $_ -match '\.(cpp|h|inl)$' -and $_ -match '^(plugins|game/Source|viewer/Source)/' })
-    # Seeds: the changed files, and the header of the same stem for each (its callers include that header).
+    # Seeds: the changed files; for each, the header of the same stem; and for a changed .cpp every project header it
+    # includes (a .cpp may define what another header declares: SCVehicleLifts.cpp implements ASCVehicle's lift
+    # methods declared in SCVehicle.h, whose callers never include SCVehicleLifts.h).
     $reached = @{}
     $queue = New-Object System.Collections.Queue
     foreach ($c in $changedCpp) {
         $queue.Enqueue($c)
         $h = [System.IO.Path]::GetFileNameWithoutExtension($c) + '.h'
         foreach ($r in @($byName[$h])) { if ($r) { $queue.Enqueue($r) } }
+        if ($c -like '*.cpp' -and $info[$c]) {
+            foreach ($i in $info[$c].Includes) { foreach ($r in @($byName[$i])) { if ($r) { $queue.Enqueue($r) } } }
+        }
     }
     # Every file that includes a reached file, transitively (by header name: include paths are module-relative).
     $includers = @{}
@@ -127,8 +154,26 @@ $editor = "$Engine\Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
 $argv = @("`"$uproject`"", "-ExecCmds=`"Automation RunTests $Filter`"", '-TestExit="Automation Test Queue Empty"',
           '-unattended', '-nullrhi', '-nosplash', '-nopause', '-nosound', "-abslog=`"$log`"") +
         @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
+$target = if ($Project -eq 'game') { 'UnrealCitizenEditor' } else { 'SCViewerEditor' }
+$steps = @()
+if (-not $NoRebuild) {
+    if ($rebuild['ucsim']) { $steps += ,@('ucsim.dll', 'powershell', @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$root\game\scripts\build_ucsim.ps1")) }
+    if ($rebuild['scbridge-ffi']) { $steps += ,@('scbridge.dll', 'powershell', @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$root\scripts\build_ffi.ps1")) }
+    if ($rebuild['scviewer-cli']) { $steps += ,@('the pack writer', 'cargo', @('build', '--locked', '-q', '-p', 'scviewer-cli', '--bin', 'scviewer')) }
+    $steps += ,@("the $target target", "$Engine\Engine\Build\BatchFiles\Build.bat", @($target, 'Win64', 'Development', "-Project=$uproject", '-WaitMutex'))
+}
+foreach ($s in $steps) { Write-Host "rebuild $($s[0]): $($s[1]) $($s[2] -join ' ')" }
 Write-Host "$editor $($argv -join ' ')"
 if ($DryRun) { exit 0 }
+if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $root 'target' }
+Push-Location $root
+try {
+    foreach ($s in $steps) {
+        $exe = $s[1]; $sargs = $s[2]
+        & $exe @sargs
+        if ($LASTEXITCODE -ne 0) { throw "rebuilding $($s[0]) failed ($LASTEXITCODE): the run would test stale artifacts" }
+    }
+} finally { Pop-Location }
 New-Item -ItemType Directory -Force $outDir | Out-Null
 $start = Get-Date
 Push-Location $root

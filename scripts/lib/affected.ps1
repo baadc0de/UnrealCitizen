@@ -23,9 +23,19 @@ function Get-WorkspacePackages([string]$Root) {
 }
 
 function Get-AffectedCrates([string]$Root, [string]$Base = 'origin/main') {
-    $mergeBase = (git -C $Root merge-base $Base HEAD).Trim()
-    $files = @(git -C $Root diff --name-only $mergeBase) + @(git -C $Root ls-files --others --exclude-standard)
-    $files = @($files | Where-Object { $_ } | Sort-Object -Unique)
+    # Paths exactly as written: unquoted (core.quotepath=off keeps non-ASCII names literal) and read as UTF-8.
+    $previous = [Console]::OutputEncoding
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    try {
+        $mergeBase = (git -C $Root merge-base $Base HEAD)
+        if ($LASTEXITCODE -ne 0 -or -not $mergeBase) { throw "git merge-base $Base HEAD failed" }
+        $mergeBase = $mergeBase.Trim()
+        $diff = @(git -C $Root -c core.quotepath=off diff --name-only $mergeBase)
+        if ($LASTEXITCODE -ne 0) { throw "git diff --name-only $mergeBase failed" }
+        $untracked = @(git -C $Root -c core.quotepath=off ls-files --others --exclude-standard)
+        if ($LASTEXITCODE -ne 0) { throw 'git ls-files --others failed' }
+    } finally { [Console]::OutputEncoding = $previous }
+    $files = @(($diff + $untracked) | Where-Object { $_ } | Sort-Object -Unique)
     $ws = Get-WorkspacePackages $Root
     $result = @{ All = $false; Changed = @(); Packages = @(); Files = $files; MergeBase = $mergeBase; Reasons = @() }
 
