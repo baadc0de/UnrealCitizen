@@ -245,3 +245,84 @@ fn a_walking_state_restores_and_continues_identically() {
         assert_eq!(sim.w.state_hash(), twin.w.state_hash());
     }
 }
+
+/// §10 PR 2 "Speeds": strafe at RunFast reaches 251,100,000 v-units (5.58 m/s × 0.75) exactly; crouched, forward at
+/// RunFast reaches 138,000,000 (2.3 m/s), the stance changed by the latched crouch.
+#[test]
+fn strafe_and_crouched_speeds() {
+    let mut sim: Sim = Sim::on(hangar());
+    sim.step(&[create_walker(7, HANGAR, [-8_000, 0, 0])]);
+    sim.run(5);
+    for _ in 0..30 {
+        sim.step(&[Op::Walk(sim.fence(7), walk([0, 1_000_000], 0, 4, 0))]);
+    }
+    assert_eq!(sim.e(7).vel, [0, 251_100_000, 0]);
+    let mut crouched = walk([1_000_000, 0], 90_000_000, 4, 0);
+    crouched.crouch = 1;
+    for _ in 0..40 {
+        sim.step(&[Op::Walk(sim.fence(7), crouched)]);
+    }
+    let w = sim.e(7).walker.unwrap();
+    assert_eq!(w.stance, 1);
+    assert!(w.grounded);
+    assert_eq!(sim.e(7).vel, [0, 138_000_000, 0]);
+}
+
+/// §7.1 (finding r8-11): `UC_CREATE` with F4's `[0, 0, 1, 2³⁰]` gives facing 0 and the identity orientation; a rolled
+/// orientation is `DENIED`; a velocity beyond ±100 m/s is `DENIED`.
+#[test]
+fn walker_creates_are_canonical() {
+    let mut sim: Sim = Sim::on(hangar());
+    let mut c = Create { id: Some(PersistId(7)), kind: Kind::Walker, frame: HANGAR, content: 0, pos_mm: [0; 3], vel_mm_s: [0; 3], orientation: [0, 0, 1, 1 << 30] };
+    assert_eq!(sim.step(&[Op::Create(c)]), vec![Code::Applied]);
+    assert_eq!((sim.e(7).walker.unwrap().facing, sim.e(7).orientation), (0, uc_rules::flight::Quat::IDENTITY));
+    c.id = Some(PersistId(8));
+    c.orientation = [1 << 29, 0, 0, 1 << 30];
+    assert_eq!(sim.step(&[Op::Create(c)]), vec![Code::Denied]);
+    c.orientation = [0; 4];
+    c.vel_mm_s = [100_001, 0, 0];
+    assert_eq!(sim.step(&[Op::Create(c)]), vec![Code::Denied]);
+    c.vel_mm_s = [100_000, 100_000, 100_000];
+    assert_eq!(sim.step(&[Op::Create(c)]), vec![Code::Applied]);
+    c.id = Some(PersistId(9));
+    c.vel_mm_s = [0; 3];
+    c.content = 1;
+    assert_eq!(sim.step(&[Op::Create(c)]), vec![Code::Denied], "no second actor section");
+}
+
+/// §2.4's PR 2 walker invariants at restore (finding r6-8): a pose epoch other than 1, a non-zero angular velocity, an
+/// orientation that disagrees with the facing, `grounded` without a support, `reacquire` while grounded, a latch from
+/// the future, a velocity beyond ±100 m/s, a Part B tag set — each refused; the unedited state restores.
+#[test]
+fn restore_refuses_forged_walkers() {
+    let mut sim: Sim = Sim::on(hangar());
+    sim.step(&[create_walker(7, HANGAR, [0, 0, 0])]);
+    sim.run(5);
+    sim.step(&[Op::Walk(sim.fence(7), walk([1_000_000, 0], 0, 4, 0))]);
+    let bytes = sim.w.encode();
+    let content = sim.w.content().clone();
+    let seed = sim.w.seed();
+    let tick = sim.tick;
+    assert!(uc_rules::World::<uc_rules::Reference>::restore(content.clone(), seed, &bytes, tick).is_ok());
+    let forged = |f: &dyn Fn(&mut uc_rules::Entity)| {
+        let mut d = encoding::decode(&bytes).unwrap();
+        f(d.entities.get_mut(&PersistId(7)).unwrap());
+        let b = encoding::encode(&d.registry, d.entities.iter());
+        uc_rules::World::<uc_rules::Reference>::restore(content.clone(), seed, &b, tick).is_err()
+    };
+    assert!(forged(&|e| e.walker.as_mut().unwrap().pose_epoch = 2));
+    assert!(forged(&|e| e.angular = [1, 0, 0]));
+    assert!(forged(&|e| e.walker.as_mut().unwrap().facing = 1));
+    assert!(forged(&|e| e.walker.as_mut().unwrap().support = None));
+    assert!(forged(&|e| e.walker.as_mut().unwrap().reacquire = true));
+    assert!(forged(&|e| e.walker.as_mut().unwrap().input.as_mut().unwrap().latched_at = tick + 1));
+    assert!(forged(&|e| e.walker.as_mut().unwrap().input.as_mut().unwrap().membership = 2));
+    assert!(forged(&|e| e.vel = [6_000_000_001, 0, 0]));
+    assert!(forged(&|e| e.walker.as_mut().unwrap().support.as_mut().unwrap().support_vel = [600_000_000, 0, 0]));
+    assert!(forged(&|e| e.walker.as_mut().unwrap().mode = 1));
+    // A Part B tag on the wire: the decoder refuses it.
+    let mut b = bytes.clone();
+    let n = b.len();
+    b[n - 1] = 1;
+    assert!(uc_rules::World::<uc_rules::Reference>::restore(content.clone(), seed, &b, tick).is_err());
+}

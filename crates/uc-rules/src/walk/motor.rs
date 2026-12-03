@@ -382,6 +382,8 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
     let mut d = if grounded_law.is_some() { sub3(vel, v_sup) } else { vel };
     let mut stepped: Option<(Exact, Support, [i128; 3])> = None;
     let mut first_hit = true;
+    // Every clear pose of the tick, in order: the commit check's fallbacks (§4.5).
+    let mut clear = vec![feet];
     for _ in 0..4 {
         if d == [0; 3] {
             break;
@@ -413,6 +415,7 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         }
         first_hit = false;
         feet = fb;
+        clear.push(feet);
         let x = sub3(d, m_move);
         let mut cons = c.touching.clone();
         if t > 0.0 {
@@ -435,7 +438,13 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
     if let Some(c) = cast(ctx, dims.centre(feet), [0; 3], dims.h_mm, dims.r_mm, Geo::End, &overlap) {
         let fresh: Vec<_> = c.penetrated.iter().filter(|(p, _)| !overlap.contains(p)).collect();
         if fresh.iter().any(|(_, carriage)| !carriage) {
-            feet = reference;
+            // Fall back to the last committed clear pose that passes the check (the previous iteration's end, else the
+            // transported feet), counted as blocked.
+            let passes = |p: Exact| {
+                cast(ctx, dims.centre(p), [0; 3], dims.h_mm, dims.r_mm, Geo::End, &overlap)
+                    .is_some_and(|c| c.penetrated.iter().all(|(f, carriage)| overlap.contains(f) || *carriage))
+            };
+            feet = clear.iter().rev().copied().find(|&p| p != feet && passes(p)).unwrap_or(reference);
             counted.blocked = true;
             stepped = None;
         } else if !fresh.is_empty() {
