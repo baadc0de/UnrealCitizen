@@ -283,12 +283,18 @@ pub fn deck_below(env: &uc_pack::Pack, x: i64, y: i64, z_top: i64) -> Option<i64
     best.map(|z| (z * 1000.0).round() as i64)
 }
 
-/// The lowest `Deck` surface of `env` strictly above `z` (µm) at `(x, y)` (µm), and whether it faces up (its winding's
-/// normal toward +Z): an upward-facing surface just above a point is the top of the solid the point lies in.
-pub fn deck_above(env: &uc_pack::Pack, x: i64, y: i64, z: i64) -> Option<(i64, bool)> {
+/// The `Deck` object of `env` that encloses a point `(x, y, z)` (µm), by the surface crossings of the vertical through it
+/// (review r2 of PR #107, finding 4): an object whose surfaces the line crosses an odd number of times above the point
+/// and an odd number of times at or below it (each object's crossings counted by distinct height, so a hit on a shared
+/// edge or vertex, or a coincident two-sided face, counts once; the winding is not used, as in the walkability test and
+/// §5.2's parity ray, the packs' windings not being one-sided). An object the line leaves only upward — a roof skin, a
+/// ceiling, a slab overhead — does not enclose. Returns the enclosing object with the highest nearest crossing above the
+/// point (its top over the point, µm) and its index, or `None`.
+pub fn deck_enclosing(env: &uc_pack::Pack, x: i64, y: i64, z: i64) -> Option<(i64, usize)> {
     let (px, py) = (x as f64 / 1000.0, y as f64 / 1000.0);
-    let mut best: Option<(f64, bool)> = None;
-    for o in env.objects.iter().filter(|o| o.layer == uc_pack::Layer::Deck) {
+    let mut best: Option<(i64, usize)> = None;
+    for (i, o) in env.objects.iter().enumerate().filter(|(_, o)| o.layer == uc_pack::Layer::Deck) {
+        let mut heights: Vec<i64> = Vec::new();
         for t in &o.triangles {
             let [a, b, c] = t.map(|p| p.map(f64::from));
             let d = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
@@ -300,20 +306,25 @@ pub fn deck_above(env: &uc_pack::Pack, x: i64, y: i64, z: i64) -> Option<(i64, b
             if u < 0.0 || v < 0.0 || u + v > 1.0 {
                 continue;
             }
-            let s = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]);
-            if s * 1000.0 > z as f64 && best.is_none_or(|(b, _)| s < b) {
-                best = Some((s, d > 0.0));
-            }
+            heights.push(((a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2])) * 1000.0).round() as i64);
+        }
+        heights.sort_unstable();
+        heights.dedup();
+        let at = heights.partition_point(|&s| s <= z);
+        let (below, above) = (at, heights.len() - at);
+        if below % 2 == 1 && above % 2 == 1 && best.is_none_or(|(s, _)| heights[at] > s) {
+            best = Some((heights[at], i));
         }
     }
-    best.map(|(s, up)| ((s * 1000.0).round() as i64, up))
+    best
 }
 
 /// [`Resting`] of a vehicle (`vehicle`: its contact section, whose `supports` are its gear points, mm) on the `Pad` pose
 /// `pad` of an environment's contact section `env`: the pad's orientation; the lowest gear point (in the pad's frame,
 /// ties by index) cast down from 1 m above the pad's origin onto the first `Deck` surface, the root translated so that
 /// point lies 1 mm above it; every gear point then at most 2 mm below the `Deck` surface under it, and not inside a raised
-/// `Deck` (the first surface above it facing up, at any height: review r1 of PR #107, finding 5), else refused by name.
+/// `Deck` (enclosed by an object at any height, [`deck_enclosing`]: review r1 of PR #107, finding 5; r2, finding 4), else
+/// refused by name.
 pub fn resting(vehicle: &uc_pack::Pack, env: &uc_pack::Pack, pad: &str) -> Result<(Resting, Vec<i64>), String> {
     let pose = env
         .poses
@@ -339,15 +350,14 @@ pub fn resting(vehicle: &uc_pack::Pack, env: &uc_pack::Pack, pad: &str) -> Resul
     for (i, r) in rotated.iter().enumerate() {
         let [x, y] = at(i);
         let z = t_um[2] + r[2];
-        // Buried (review r1 of PR #107, finding 5): the first surface above the gear point facing up is the top of the
-        // solid the point lies in, however deep — up to the vehicle root's height (a surface above the root, such as a
-        // hangar roof's outer skin, is not one the gear can be buried in without the hull).
-        if let Some((s, true)) = deck_above(env, x, y, z).filter(|(s, _)| *s <= t_um[2])
+        // Buried (review r1 of PR #107, finding 5; r2, finding 4): inside a `Deck` object by its surface crossings
+        // ([`deck_enclosing`]), however deep and however high its top; a hangar roof over the gear does not enclose it.
+        if let Some((s, o)) = deck_enclosing(env, x, y, z)
             && s - z > 2_000
         {
             return Err(format!(
-                "gear point {} ({}) of {} is buried {} µm in a raised Deck at pad {pad} (at most 2 mm)",
-                i, vehicle.supports[i].id, vehicle.frame, s - z
+                "gear point {} ({}) of {} is buried {} µm in the raised Deck {} at pad {pad} (at most 2 mm)",
+                i, vehicle.supports[i].id, vehicle.frame, s - z, env.objects[o].id
             ));
         }
         let below = deck_below(env, x, y, z + 1_000_000);

@@ -81,26 +81,62 @@ fn a_sunk_gear_point_is_refused() {
     assert_eq!(deck_below(&env(vec![], IDENTITY), 0, 0, 1_000), Some(0));
     assert_eq!(deck_below(&env(vec![], IDENTITY), 0, 0, -1), None, "nothing at or below the start above the floor");
 }
-
 /// Review r1 of PR #107, finding 5: a gear point buried more than a metre — on a ship whose root stands 3 m above its
-/// gear, a raised deck whose upward-facing top lies
-/// 1.5 m above a rear gear point (the secondary ray had started only 1 m above the point and found the floor below) —
-/// refused by name; a ceiling plate facing down above the gear is not a buried deck, nor a roof above the root.
+/// gear, a raised deck (one solid: its top 1.5 m above a rear gear point, its underside below it; the secondary ray had
+/// started only 1 m above the point and found the underside) — refused by name; a ceiling plate above the gear is not a
+/// buried deck, nor a roof skin above the root.
 #[test]
 fn a_gear_point_buried_deeper_than_a_metre_is_refused() {
-    let top = |z: i32| Object { id: "raised".into(), layer: Layer::Deck, triangles: level_xy(z, [-2_600, 900], [-1_400, 2_100], true), aperture: None, open_triangles: None };
-    let mut tall = ship();
-    for s in &mut tall.supports {
-        s.point[2] -= 2_000;
-    }
-    let e = resting(&tall, &env(vec![top(1_700)], IDENTITY), "pad").unwrap_err();
-    assert!(e.contains("gear point 1 (left)") && e.contains("buried"), "{e}");
-    let ceiling = Object { id: "ceiling".into(), layer: Layer::Deck, triangles: level_xy(1_700, [-2_600, 900], [-1_400, 2_100], false), aperture: None, open_triangles: None };
-    assert!(resting(&tall, &env(vec![ceiling], IDENTITY), "pad").is_ok(), "a downward-facing surface above the gear");
-    assert!(resting(&tall, &env(vec![top(3_500)], IDENTITY), "pad").is_ok(), "an upward-facing roof above the root");
+    let tall = tall();
+    let e = resting(&tall, &env(vec![slab("raised", 100, 1_700, [-2_600, 900], [-1_400, 2_100], true)], IDENTITY), "pad").unwrap_err();
+    assert!(e.contains("gear point 1 (left)") && e.contains("buried 1499000 µm in the raised Deck raised"), "{e}");
+    assert!(resting(&tall, &env(vec![skin("ceiling", 1_700, false)], IDENTITY), "pad").is_ok(), "a ceiling above the gear");
+    assert!(resting(&tall, &env(vec![skin("roof", 3_500, true)], IDENTITY), "pad").is_ok(), "a roof above the root");
 }
 /// A level rectangle at `z`, its normal up (`true`) or down.
 fn level_xy(z: i32, lo: [i32; 2], hi: [i32; 2], up: bool) -> Vec<Triangle> {
     let (a, b, c, d) = ([lo[0], lo[1], z], [hi[0], lo[1], z], [hi[0], hi[1], z], [lo[0], hi[1], z]);
     if up { quad(a, b, c, d) } else { quad(a, d, c, b) }
+}
+
+/// The ship with its gear 3 m below its root.
+fn tall() -> Pack {
+    let mut tall = ship();
+    for s in &mut tall.supports {
+        s.point[2] -= 2_000;
+    }
+    tall
+}
+/// One `Deck` object: a level box from `under` to `top` over the plan rectangle, its faces wound outward (`out`) or inward.
+fn slab(id: &str, under: i32, top: i32, lo: [i32; 2], hi: [i32; 2], out: bool) -> Object {
+    let triangles = [level_xy(top, lo, hi, out), level_xy(under, lo, hi, !out)].concat();
+    Object { id: id.into(), layer: Layer::Deck, triangles, aperture: None, open_triangles: None }
+}
+/// One level `Deck` face over the rear-left gear point.
+fn skin(id: &str, z: i32, up: bool) -> Object {
+    Object { id: id.into(), layer: Layer::Deck, triangles: level_xy(z, [-2_600, 900], [-1_400, 2_100], up), aperture: None, open_triangles: None }
+}
+
+/// Review r2 of PR #107, finding 4: a thick raised deck — one solid, its top 3.5 m up (above the ship root at 3.2 m), its
+/// underside 0.1 m up (below the rear gear point at 0.2 m) — encloses the gear point and is refused by name, with no root
+/// height bounding the test. The object's crossings of the vertical tell a solid from an overhead roof (odd above and odd
+/// at or below), whatever its winding and when the line runs along a shared diagonal edge; a box standing on the floor
+/// (its underside on the floor's surface) encloses. Controls: a roof slab above the root, a lone roof skin over the floor
+/// (the C2 hangar's case: `walk_real.rs`'s `c2_prepared_start` rests the C2 on its pad), a top and an underside that are
+/// separate objects (neither encloses alone).
+#[test]
+fn a_gear_point_inside_a_thick_deck_rising_above_the_root_is_refused() {
+    let tall = tall();
+    let (lo, hi) = ([-2_600, 900], [-1_400, 2_100]);
+    let refused = |o: Object| resting(&tall, &env(vec![o], IDENTITY), "pad").unwrap_err();
+    let e = refused(slab("thick", 100, 3_500, lo, hi, true));
+    assert!(e.contains("gear point 1 (left)") && e.contains("buried 3299000 µm in the raised Deck thick"), "{e}");
+    assert!(refused(slab("inward", 100, 3_500, lo, hi, false)).contains("buried 3299000 µm"), "wound inward");
+    // The gear point's plan position (−1,900, 1,700) mm lies on the faces' diagonal from (−2,600, 1,000) to (−1,200, 2,400).
+    assert!(refused(slab("edge", 100, 3_500, [-2_600, 1_000], [-1_200, 2_400], true)).contains("buried 3299000 µm"), "on an edge");
+    assert!(refused(slab("box", 0, 3_500, lo, hi, true)).contains("buried 3299000 µm"), "a box on the floor");
+    let ok = |o: Vec<Object>| resting(&tall, &env(o, IDENTITY), "pad").is_ok();
+    assert!(ok(vec![slab("roof", 3_400, 3_600, lo, hi, true)]), "a roof slab");
+    assert!(ok(vec![skin("skin", 112_000, true)]), "a roof skin over the floor");
+    assert!(ok(vec![skin("top", 3_500, true), skin("under", 100, false)]), "a top and an underside apart");
 }
