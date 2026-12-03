@@ -58,6 +58,18 @@ namespace
 {
 constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
 const TCHAR* Map = TEXT("/Game/Maps/Viewer");
+
+/** The PIE resting witness for one gear point (Astra r4 of PR #107, finding 10): `SunkMm` its depth below the posed surface
+ *  (unset: no surface within 1 m). The lowest gear point, which defines the resting height, must have a surface hit; any
+ *  point may lie at most 2 mm below the surface. Empty when it passes. */
+FString GearProblem(int32 Placement, int32 Index, int32 Lowest, TOptional<double> SunkMm)
+{
+    if (!SunkMm.IsSet())
+        return Index == Lowest ? FString::Printf(TEXT("placement %d's lowest gear point %d has no posed surface under it (no hit within 1 m)"), Placement, Index)
+                               : FString();
+    if (*SunkMm > 2.0) return FString::Printf(TEXT("placement %d's gear point %d lies %.2f mm below the surface (at most 2 mm)"), Placement, Index, *SunkMm);
+    return FString();
+}
 constexpr float DoorSpeed = 8.f;  // clip-rate scale for posing (the endpoint, not the motion, is compared)
 constexpr int32 SettleFrames = 3; // frames after the last door stops before the queries run
 /** The floor witness's trace (WP-F10 §6, review r2/r3), in centimetres along the pad's up axis: from 1 m above the pad
@@ -576,6 +588,7 @@ struct FGate
         const FVector Up = EnvTM.TransformVectorNoScale(FVector::UpVector).GetSafeNormal();
         FCollisionQueryParams Params(SCENE_QUERY_STAT(UCContactGear), true);
         int32 Index = 0;
+        const int32 Lowest = int32(Sel->GetNumberField(TEXT("lowest")));
         for (const TSharedPtr<FJsonValue>& G : Sel->GetArrayField(TEXT("supports_mm")))
         {
             const FVector P = Ship->GetActorTransform().TransformPosition(Vec(G) / 10.0);
@@ -586,9 +599,11 @@ struct FGate
                     FHitResult Hit;
                     if (C->LineTraceComponent(Hit, P + Up * 100.0, P - Up * 100.0, Params)) Best = FMath::Min(Best, Hit.Distance);
                 }
-            const double SunkMm = Best == TNumericLimits<double>::Max() ? -1000.0 : (100.0 - Best) * 10.0;
-            OutLog += FString::Printf(TEXT("UCCONTACT_GEAR placement=%d point=%d sunk_mm=%.3f\n"), PlacementId, Index, SunkMm);
-            if (SunkMm > 2.0) return FString::Printf(TEXT("placement %d's gear point %d lies %.2f mm below the surface (at most 2 mm)"), PlacementId, Index, SunkMm);
+            // A missed trace is no surface, never read as a deep clearance (Astra r4 of PR #107, finding 10).
+            const TOptional<double> SunkMm = Best == TNumericLimits<double>::Max() ? TOptional<double>() : TOptional<double>((100.0 - Best) * 10.0);
+            OutLog += FString::Printf(TEXT("UCCONTACT_GEAR placement=%d point=%d sunk_mm=%s\n"), PlacementId, Index,
+                                      SunkMm.IsSet() ? *FString::Printf(TEXT("%.3f"), *SunkMm) : TEXT("none"));
+            if (FString Why = GearProblem(PlacementId, Index, Lowest, SunkMm); !Why.IsEmpty()) return Why;
             ++Index;
         }
         return FString();
@@ -841,6 +856,19 @@ bool FUCContactFloorTraceDepthTest::RunTest(const FString&)
         // The old endpoint (100 cm below) would have missed it.
         TestTrue(TEXT("a 100 cm segment stops short"), Floor.PlaneDot(Origin - Up * 100.0) > 0.0);
     }
+    return true;
+}
+
+/** Astra r4 of PR #107, finding 10: the PIE resting witness requires a posed surface under the lowest gear point (a missed
+ *  trace is reported, never read as clearance); another point with no surface passes; 2 mm below passes, 2.01 does not. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCContactGearProblemTest, "UnrealCitizen.Contact.GearProblem", Flags)
+bool FUCContactGearProblemTest::RunTest(const FString&)
+{
+    TestTrue(TEXT("the lowest point with no surface"), GearProblem(0, 1, 1, TOptional<double>()).Contains(TEXT("no posed surface")));
+    TestEqual(TEXT("another point with no surface"), GearProblem(0, 2, 1, TOptional<double>()), FString());
+    TestEqual(TEXT("2 mm below"), GearProblem(0, 1, 1, TOptional<double>(2.0)), FString());
+    TestTrue(TEXT("2.01 mm below"), GearProblem(0, 1, 1, TOptional<double>(2.01)).Contains(TEXT("below the surface")));
+    TestEqual(TEXT("1 mm above"), GearProblem(0, 0, 1, TOptional<double>(-1.0)), FString());
     return true;
 }
 
