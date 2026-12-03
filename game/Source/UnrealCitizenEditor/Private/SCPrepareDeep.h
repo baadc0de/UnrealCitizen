@@ -6,6 +6,7 @@
 
 struct FUCPrepared;
 struct FUCScenario;
+struct FSCSceneInstance;
 
 namespace SCPrepareDeep
 {
@@ -57,6 +58,11 @@ FString PaintProblem(const FUCPrepared& Record, const FUCScenario& Source, FPain
  *  (DeepRefusals edits its files unloaded): the level digest it recomputes binds the records prep checked. Empty: none, or
  *  no start seat. */
 FString StartSeatProblem(const FUCPrepared& Record, const FUCScenario& Source);
+
+/** StartSeatProblem's check of one vehicle's manifest children (Astra r3 of PR #107, finding 18): the indexed child `Index`
+ *  (the pose id's `child/<i>`) is a seat of entity `Entity` attached at `Bone`, and a driver seat. Empty when it is; else why
+ *  (`bNoSeat` set when the index names no such seat at all, so another vehicle actor may still hold it). */
+FString IndexedSeatProblem(const TArray<FSCSceneInstance>& Children, int32 Index, const FString& Entity, const FString& Bone, bool& bNoSeat);
 
 /** Problem(Deep) (§4): the shallow check against the source definition, then the resolved archive build equal to
  *  provenance.archive and to every stamped package's build (levels, traversal clips, music waves), the paint key

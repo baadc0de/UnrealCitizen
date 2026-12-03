@@ -12,6 +12,8 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/ConfigCacheIni.h"
 #include "SCPrepareDeep.h"
+#include "SCSceneManifest.h"
+#include "SCSeatRecords.h"
 #include "SCPrepareTerrain.h"
 #include "UCScenario.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -590,6 +592,30 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
         }
     }
     TestEqual(TEXT("every file restored: the record passes again"), Deep(Record), FString());
+    return true;
+}
+
+/** Astra r3 of PR #107, finding 18: the start seat's role is the indexed child's (`child/<i>`), not that of every instance
+ *  sharing its entity and attachment — two instances of one seat entity at one bone, the first crew, the second a driver:
+ *  `child/1` is a pilot seat, `child/0` is not, and an index past the children or at another entity names no seat. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCStartSeatIndexTest, "UnrealCitizen.Prepare.StartSeatIndex", Flags)
+bool FSCStartSeatIndexTest::RunTest(const FString&)
+{
+    auto Seat = [](ESCSeatRole Role) {
+        FSCSceneInstance I;
+        I.EntityName = TEXT("TEST_Seat");
+        FSCSeatDefinition S;
+        S.Role = Role;
+        S.Attachment = FName(TEXT("pos_sit"));
+        I.Seat = S;
+        return I;
+    };
+    const TArray<FSCSceneInstance> Children = {Seat(ESCSeatRole::Crew), Seat(ESCSeatRole::Driver)};
+    bool bNoSeat = false;
+    TestEqual(TEXT("child/1, the driver instance"), SCPrepareDeep::IndexedSeatProblem(Children, 1, TEXT("TEST_Seat"), TEXT("pos_sit"), bNoSeat), FString());
+    TestTrue(TEXT("child/0, the crew instance"), SCPrepareDeep::IndexedSeatProblem(Children, 0, TEXT("TEST_Seat"), TEXT("pos_sit"), bNoSeat).Contains(TEXT("role crew")) && !bNoSeat);
+    TestTrue(TEXT("past the children"), !SCPrepareDeep::IndexedSeatProblem(Children, 2, TEXT("TEST_Seat"), TEXT("pos_sit"), bNoSeat).IsEmpty() && bNoSeat);
+    TestTrue(TEXT("another entity"), !SCPrepareDeep::IndexedSeatProblem(Children, 1, TEXT("OTHER_Seat"), TEXT("pos_sit"), bNoSeat).IsEmpty() && bNoSeat);
     return true;
 }
 #endif
