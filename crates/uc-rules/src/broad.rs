@@ -4,9 +4,11 @@
 //!   carriage ownership before any aperture endpoint is inserted — a carriage's objects to that carriage's tree, every
 //!   other object to the section's tree; `Grid` objects have their own tree. Both endpoints of an aperture-bound object
 //!   are inserted, each triangle tagged with its endpoint; a query filters them by the aperture's collision.
-//! - **Nodes** hold integer AABBs in millimetres (`i32`: every admitted section fits, §3.4). A node over more than 8
-//!   triangles splits at the median of its triangles ordered by the integer centroid (the vertex sum) along its longest
-//!   axis (ties to the lower axis), then by key, so every leaf holds 4 to 8 triangles; an empty partition has no tree.
+//! - **Nodes** (32 bytes) hold integer AABBs in millimetres (`i32`: every admitted section fits, §3.4), and leaves 4-byte
+//!   triangle ordinals in the section's key order, decoded through one table per section (with a block index). A node
+//!   over more than 8 triangles splits at the median of its triangles ordered by the integer centroid (the vertex sum)
+//!   along its longest axis (ties to the lower axis), then by key, so every leaf holds 4 to 8 triangles; an empty
+//!   partition has no tree.
 //! - A query returns every triangle whose AABB meets the query box, in `(object, endpoint, triangle)` order, so the
 //!   traversal order never reaches an outcome. Degenerate triangles (zero integer normal) are dropped at load.
 use uc_pack::{Layer, Pack, Triangle};
@@ -70,25 +72,76 @@ pub fn triangle(pack: &Pack, k: Key) -> &Triangle {
     }
 }
 
+/// A section's triangle ordinals (§4.5: the index stores a 4-byte index per triangle; review of PR #107, Kimi finding
+/// 7): every triangle of the section, both endpoints, in key order, numbered from 0 — so ordinal order is key order —
+/// with `base[2 o + e]` the first ordinal of object `o`'s endpoint `e` and a last entry the total, and per block of
+/// [`BLOCK`] ordinals the entry its first ordinal falls in, so a decode scans a few entries. One per forest, shared by
+/// its trees.
+#[derive(Clone, Debug, Default)]
+pub struct Ordinals {
+    base: Vec<u32>,
+    block: Vec<u32>,
+}
+/// Ordinals per decode block (a power of two): 16, a quarter of a byte per triangle.
+const BLOCK: u32 = 16;
+impl Ordinals {
+    pub fn of(pack: &Pack) -> Ordinals {
+        let mut base = Vec::with_capacity(2 * pack.objects.len() + 1);
+        let mut next = 0u32;
+        for o in &pack.objects {
+            base.push(next);
+            next += o.triangles.len() as u32;
+            base.push(next);
+            next += o.open_triangles.as_ref().map_or(0, |t| t.len()) as u32;
+        }
+        base.push(next);
+        let mut block = Vec::with_capacity(next.div_ceil(BLOCK) as usize);
+        let mut at = 0usize;
+        for b in 0..next.div_ceil(BLOCK) {
+            while base[at + 1] <= b * BLOCK {
+                at += 1;
+            }
+            block.push(at as u32);
+        }
+        Ordinals { base, block }
+    }
+    fn ordinal(&self, k: Key) -> u32 {
+        self.base[2 * k.object as usize + usize::from(k.endpoint)] + k.triangle
+    }
+    /// The key of an ordinal: the entry it falls in (empty object endpoints share the next one's start).
+    fn key(&self, ord: u32) -> Key {
+        let mut at = self.block[(ord / BLOCK) as usize] as usize;
+        while self.base[at + 1] <= ord {
+            at += 1;
+        }
+        Key { object: (at / 2) as u32, endpoint: (at % 2) as u8, triangle: ord - self.base[at] }
+    }
+    /// The table's bytes.
+    pub fn bytes(&self) -> usize {
+        (self.base.capacity() + self.block.capacity()) * std::mem::size_of::<u32>()
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Node {
     bounds: Aabb,
-    /// Leaf: `count > 0`, keys `first .. first + count`; inner: children `first` and `first + 1`.
+    /// Leaf: `count > 0`, ordinals `first .. first + count`; inner: children `first` and `first + 1`.
     first: u32,
     count: u32,
 }
 
-/// One tree over a set of triangles.
+/// One tree over a set of triangles: its nodes and, per leaf, the triangles' ordinals (4 bytes each).
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
     nodes: Vec<Node>,
-    keys: Vec<Key>,
+    ords: Vec<u32>,
+    ordinals: std::sync::Arc<Ordinals>,
 }
 
 impl Tree {
-    /// Build over `items` (each a key and its triangle's AABB).
-    pub fn build(mut items: Vec<(Key, Aabb, [i64; 3])>) -> Tree {
-        let mut tree = Tree::default();
+    /// Build over `items` (each a key and its triangle's AABB and integer centroid) of the section `ordinals` numbers.
+    pub fn build(mut items: Vec<(Key, Aabb, [i64; 3])>, ordinals: std::sync::Arc<Ordinals>) -> Tree {
+        let mut tree = Tree { ordinals, ..Tree::default() };
         if items.is_empty() {
             return tree;
         }
@@ -102,10 +155,10 @@ impl Tree {
             }
             tree.nodes[at].bounds = b;
             if part.len() <= 8 {
-                tree.nodes[at].first = tree.keys.len() as u32;
+                tree.nodes[at].first = tree.ords.len() as u32;
                 tree.nodes[at].count = part.len() as u32;
                 for (k, _, _) in part {
-                    tree.keys.push(k);
+                    tree.ords.push(tree.ordinals.ordinal(k));
                 }
                 continue;
             }
@@ -120,13 +173,15 @@ impl Tree {
             stack.push((first + 1, right));
             stack.push((first, part));
         }
+        tree.nodes.shrink_to_fit();
+        tree.ords.shrink_to_fit();
         tree
     }
     pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
+        self.ords.is_empty()
     }
     pub fn len(&self) -> usize {
-        self.keys.len()
+        self.ords.len()
     }
     /// The root's bounds, if the tree is not empty.
     pub fn root(&self) -> Option<Aabb> {
@@ -146,8 +201,9 @@ impl Tree {
             }
             if n.count > 0 {
                 for j in n.first..n.first + n.count {
-                    if Aabb::of(triangle(pack, self.keys[j as usize])).meets(lo, hi) {
-                        out.push(self.keys[j as usize]);
+                    let k = self.ordinals.key(self.ords[j as usize]);
+                    if Aabb::of(triangle(pack, k)).meets(lo, hi) {
+                        out.push(k);
                     }
                 }
             } else {
@@ -156,9 +212,10 @@ impl Tree {
             }
         }
     }
-    /// The bytes the tree takes (§4.5's memory bound: at most `20 m + 32`).
+    /// The bytes the tree's own storage takes, as allocated: its nodes (32 bytes each) and its 4-byte ordinals (§4.5's
+    /// bound: at most `20 m + 32`); the shared ordinal table is the forest's.
     pub fn bytes(&self) -> usize {
-        if self.keys.is_empty() { 0 } else { self.nodes.len() * 32 + self.keys.len() * 4 }
+        self.nodes.capacity() * std::mem::size_of::<Node>() + self.ords.capacity() * std::mem::size_of::<u32>()
     }
     /// A digest of the built tree (nodes and keys in order): the cross-target build witness (§9.3).
     pub fn digest(&self) -> [u8; 32] {
@@ -170,7 +227,8 @@ impl Tree {
             h.update(&n.first.to_le_bytes());
             h.update(&n.count.to_le_bytes());
         }
-        for k in &self.keys {
+        for &o in &self.ords {
+            let k = self.ordinals.key(o);
             h.update(&k.object.to_le_bytes());
             h.update(&[k.endpoint]);
             h.update(&k.triangle.to_le_bytes());
@@ -185,6 +243,8 @@ pub struct Forest {
     pub section: Tree,
     pub grid: Tree,
     pub carriages: Vec<Tree>,
+    /// The section's triangle ordinals, shared by its trees.
+    pub ordinals: std::sync::Arc<Ordinals>,
 }
 
 impl Forest {
@@ -211,14 +271,18 @@ impl Forest {
                 }
             }
         }
+        let ordinals = std::sync::Arc::new(Ordinals::of(pack));
         Forest {
-            section: Tree::build(section),
-            grid: Tree::build(grid),
-            carriages: carriages.into_iter().map(Tree::build).collect(),
+            section: Tree::build(section, ordinals.clone()),
+            grid: Tree::build(grid, ordinals.clone()),
+            carriages: carriages.into_iter().map(|c| Tree::build(c, ordinals.clone())).collect(),
+            ordinals,
         }
     }
+    /// The bytes the forest takes, as allocated: every tree's nodes and ordinals and the section's ordinal table (review
+    /// of PR #107, Kimi finding 7: the keys had been charged 4 bytes while stored in 12).
     pub fn bytes(&self) -> usize {
-        self.section.bytes() + self.grid.bytes() + self.carriages.iter().map(Tree::bytes).sum::<usize>()
+        self.section.bytes() + self.grid.bytes() + self.carriages.iter().map(Tree::bytes).sum::<usize>() + self.ordinals.bytes()
     }
 }
 
@@ -258,7 +322,7 @@ mod tests {
             poses: vec![],
             supports: vec![],
         };
-        let tree = Tree::build(items.clone());
+        let tree = Tree::build(items.clone(), std::sync::Arc::new(Ordinals::of(&pack)));
         assert!(tree.bytes() <= 20 * items.len() + 32);
         for _ in 0..200 {
             let lo = [next() as i64, next() as i64, next() as i64];
@@ -298,7 +362,7 @@ mod tests {
                 poses: vec![],
                 supports: vec![],
             };
-            let tree = Tree::build(items.clone());
+            let tree = Tree::build(items.clone(), std::sync::Arc::new(Ordinals::of(&pack)));
             assert_eq!(tree.is_empty(), m == 0);
             assert!(tree.bytes() <= 20 * m + 32, "{m} triangles: {} bytes", tree.bytes());
             if m == 0 {
@@ -317,5 +381,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Review of PR #107 (Kimi, finding 7): the bytes are the storage as allocated — 32-byte nodes and 4-byte ordinals
+    /// (a `Key` is 12 bytes, so the index stores ordinals, decoded through the section's table) — and every tree over
+    /// `m` triangles, 1 to 300 (each split into leaves of 4 to 8, the worst at `9 · 2ᵏ`: leaves of 4 and 5), takes at most
+    /// `20 m + 32` with its one-object table; Kimi's 20 triangles take 7 nodes and 304 bytes (464 with 12-byte keys). The
+    /// ordinals decode to the keys, empty objects and endpoints skipped.
+    #[test]
+    fn the_bytes_are_the_storage() {
+        assert_eq!((std::mem::size_of::<Node>(), std::mem::size_of::<Key>()), (32, 12));
+        for m in 1..=300usize {
+            let tris: Vec<Triangle> = (0..m as i32).map(|i| [[i * 100, 0, 0], [i * 100 + 50, 0, 0], [i * 100, 50, 10]]).collect();
+            let items: Vec<_> = tris
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let c = [0, 1, 2].map(|k| t.iter().map(|p| i64::from(p[k])).sum::<i64>());
+                    (Key { object: 0, endpoint: 0, triangle: i as u32 }, Aabb::of(t), c)
+                })
+                .collect();
+            let pack = Pack {
+                frame: "f".into(),
+                objects: vec![uc_pack::Object { id: "o".into(), layer: Layer::Deck, triangles: tris, aperture: None, open_triangles: None }],
+                apertures: vec![],
+                poses: vec![],
+                supports: vec![],
+            };
+            let ordinals = std::sync::Arc::new(Ordinals::of(&pack));
+            let tree = Tree::build(items, ordinals.clone());
+            assert_eq!(tree.bytes(), tree.nodes.len() * 32 + m * 4, "{m}: as allocated");
+            assert!(tree.bytes() + ordinals.bytes() <= 20 * m + 32, "{m} triangles: {} + {} bytes", tree.bytes(), ordinals.bytes());
+            if m == 20 {
+                assert_eq!((tree.nodes.len(), tree.bytes()), (7, 304));
+            }
+        }
+        // Decoding across empty objects and both endpoints.
+        let t: Triangle = [[0, 0, 0], [1, 0, 0], [0, 1, 0]];
+        let obj = |n: usize, open: Option<usize>| uc_pack::Object {
+            id: "o".into(),
+            layer: Layer::Deck,
+            triangles: vec![t; n],
+            aperture: None,
+            open_triangles: open.map(|k| vec![t; k]),
+        };
+        let pack = Pack { frame: "f".into(), objects: vec![obj(0, None), obj(2, Some(3)), obj(0, Some(0)), obj(1, None)], apertures: vec![], poses: vec![], supports: vec![] };
+        let o = Ordinals::of(&pack);
+        let keys: Vec<Key> = (0..6).map(|i| o.key(i)).collect();
+        let k = |object, endpoint, triangle| Key { object, endpoint, triangle };
+        assert_eq!(keys, vec![k(1, 0, 0), k(1, 0, 1), k(1, 1, 0), k(1, 1, 1), k(1, 1, 2), k(3, 0, 0)]);
+        assert!(keys.iter().enumerate().all(|(i, &key)| o.ordinal(key) == i as u32));
     }
 }
