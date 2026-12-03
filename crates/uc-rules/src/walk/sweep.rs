@@ -18,7 +18,9 @@
 //!
 //! **Start classes** (§4.5): within `r + 2δ_h` at the start a triangle is penetrated (`δ < r − 0.5 mm`: the overlap
 //! set) or touching (its normal the closest-point direction, its allowance `max(0, δ − (r − 0.25 mm))`); a touching
-//! triangle blocks at `t = 0` exactly when the contact predicate fails (`−d · n > a`). Neither class is swept.
+//! triangle blocks at `t = 0` exactly when the contact predicate fails (`−d · n > a`). Neither class is swept. A
+//! triangle lying in the plane of a touching **face contact** is covered by it ([`cover`], brief i26): neither swept nor
+//! a contact of its own.
 use super::geom::{self, V};
 use crate::position::{Exact, PER_MM};
 
@@ -104,6 +106,57 @@ pub enum Start {
     /// Touching: the unit normal from the triangle toward the segment (member frame) and the allowance (mm).
     Touching { n: V, allowance: f64, delta: f64 },
     Clear,
+}
+
+/// The face-contact tolerance: a touching contact is a **face contact** when its normal is within this sine of its
+/// triangle's face normal (its closest-point direction perpendicular to the plane).
+pub const FACE_SINE: f64 = 1e-6;
+/// The plane tolerance, mm: a triangle lies in a face contact's plane when each of its vertices is within 1 µm of it.
+pub const PLANE_MM: f64 = 1e-3;
+
+/// The unit face normal of a triangle (binary64), if it is not degenerate.
+fn face_normal(v: &[V; 3]) -> Option<V> {
+    geom::normalise(geom::cross(geom::sub(v[1], v[0]), geom::sub(v[2], v[0])))
+}
+
+/// **The plane cover** (§4.5, brief i26 resolved in impl PR 2): a touching triangle whose contact is a face contact
+/// (its normal within [`FACE_SINE`] of the face normal) constrains the segment's distance to its whole plane, so every
+/// other triangle of the query lying in that plane (each vertex within [`PLANE_MM`] of it) — a triangulated wall's other
+/// triangles across their seams — is **covered**: neither swept nor a contact of its own, unless it is penetrated or is
+/// itself a face contact. Its distance to the segment is at least the plane's less 1 µm, which the face contact's
+/// predicate keeps at or above `min(δ, r − 0.25 mm)`, so a covered triangle is never entered (the commit check still
+/// runs); without the cover, a walker in the lower touching band met each seam's edge as a swept hit (or a touching edge
+/// contact) whose normal opposed its travel, and was slowed at every seam and stopped between two such walls `2r`
+/// apart. The rule depends only on the set of face contacts, not on the triangles' order.
+fn cover(verts: &[[V; 3]], classes: &[Start]) -> Vec<bool> {
+    let planes: Vec<(V, V)> = verts
+        .iter()
+        .zip(classes.iter())
+        .filter_map(|(v, c)| match c {
+            Start::Touching { n, .. } => {
+                let nf = face_normal(v)?;
+                (geom::len(geom::cross(*n, nf)) <= FACE_SINE).then_some((nf, v[0]))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut covered = vec![false; verts.len()];
+    if planes.is_empty() {
+        return covered;
+    }
+    for ((v, c), out) in verts.iter().zip(classes).zip(covered.iter_mut()) {
+        let face_contact = match c {
+            Start::Penetrated => continue,
+            Start::Touching { n, .. } => face_normal(v).is_some_and(|nf| geom::len(geom::cross(*n, nf)) <= FACE_SINE),
+            Start::Clear => false,
+        };
+        if face_contact {
+            continue;
+        }
+        let in_plane = |(nf, p): &(V, V)| v.iter().all(|x| geom::dot(geom::sub(*x, *p), *nf).abs() <= PLANE_MM);
+        *out = planes.iter().any(in_plane);
+    }
+    covered
 }
 
 /// The start class of one triangle (§4.5).
@@ -205,13 +258,17 @@ pub struct Sweep {
 /// the swept triangles; the earliest hit wins, ties to the lower face key.
 pub fn sweep_all(f: &Frame64, tris: &[Tri]) -> Sweep {
     let mut out = Sweep::default();
-    let classes: Vec<Start> = tris.iter().map(|t| start_class(f, &f.tri(t))).collect();
+    let verts: Vec<[V; 3]> = tris.iter().map(|t| f.tri(t)).collect();
+    let classes: Vec<Start> = verts.iter().map(|v| start_class(f, v)).collect();
+    let covered = cover(&verts, &classes);
     // The opposing-pair rule (§4.5 clause (i), finding r12-5), as `F` applies it: of two touching faces with antiparallel
     // normals, the farther (larger `δ`, ties to the higher key) admits `ε` = 3 s-units more.
     let touching: Vec<(FaceKey, V, f64)> = tris
         .iter()
         .zip(&classes)
-        .filter_map(|(t, c)| match c {
+        .zip(&covered)
+        .filter(|(_, c)| !**c)
+        .filter_map(|((t, c), _)| match c {
             Start::Touching { n, delta, .. } => Some((t.face, *n, *delta)),
             _ => None,
         })
@@ -220,8 +277,10 @@ pub fn sweep_all(f: &Frame64, tris: &[Tri]) -> Sweep {
         let farther = touching.iter().any(|&(k, m, d)| geom::len(geom::add(n, m)) < 1e-6 && (delta, face) > (d, k));
         if farther { 3.0 / S_PER_MM } else { 0.0 }
     };
-    for (t, class) in tris.iter().zip(classes) {
-        let v = f.tri(t);
+    for (((t, class), v), covered) in tris.iter().zip(classes).zip(verts).zip(covered) {
+        if covered {
+            continue;
+        }
         match class {
             Start::Penetrated => out.penetrated.push(t.face),
             Start::Touching { n, allowance, delta } => {
@@ -306,5 +365,40 @@ mod tests {
         assert_eq!(s.hit.map(|h| h.0), Some(0.0));
         let q = Query { d: [0, (1000.0 * S_PER_MM) as i128, 0], ..q };
         assert!(sweep_all(&Frame64::of(&q), &[wall]).hit.is_none());
+    }
+
+    /// Brief i26: a capsule in the lower touching band of a wall split at a seam (`δ = r − 0.4` mm, zero allowance)
+    /// moves 1,000 mm along it across the seam unhit — the neighbour covered by the face contact — while a neighbour bent
+    /// 1 mm out of the plane is still swept and hit, and an edge contact (the capsule beyond the wall's end) covers nothing.
+    #[test]
+    fn the_plane_cover() {
+        let wall = |x0: f64, x1: f64, bend: f64| {
+            [
+                tri([[x0, 360.0, -5000.0], [x1, 360.0 - bend, -5000.0], [x1, 360.0 - bend, 5000.0]]),
+                tri([[x0, 360.0, -5000.0], [x1, 360.0 - bend, 5000.0], [x0, 360.0, 5000.0]]),
+            ]
+        };
+        let q = Query { c: [0, 0, 0], axis: [0.0, 0.0, 1.0], h_mm: 150.0, r_mm: 360.4, d: [(1000.0 * S_PER_MM) as i128, 0, 0] };
+        let f = Frame64::of(&q);
+        let mut tris: Vec<Tri> = [wall(-1000.0, 50.0, 0.0), wall(50.0, 3000.0, 0.0)].concat();
+        for (i, t) in tris.iter_mut().enumerate() {
+            t.face.key.triangle = i as u32;
+        }
+        let s = sweep_all(&f, &tris);
+        assert!(s.hit.is_none(), "{:?}", s.hit);
+        assert_eq!(s.touching.len(), 1, "one face contact: {:?}", s.touching);
+        let mut bent: Vec<Tri> = [wall(-1000.0, 50.0, 0.0), wall(50.0, 3000.0, 1.0)].concat();
+        for (i, t) in bent.iter_mut().enumerate() {
+            t.face.key.triangle = i as u32;
+        }
+        assert!(sweep_all(&f, &bent).hit.is_some_and(|h| h.0 > 0.0), "the bent neighbour is swept and hit");
+        // The capsule beyond the wall's end at x = −1,000 mm, 10 mm along: its contact is the end edge's, not a face's.
+        let q = Query { c: [(-1010.0 * S_PER_MM) as i128, 0, 0], d: [(-500.0 * S_PER_MM) as i128, 0, 0], ..q };
+        let f = Frame64::of(&q);
+        let s = sweep_all(&f, &tris);
+        assert!(s.touching.iter().all(|t| geom::len(geom::cross(t.1, [0.0, 1.0, 0.0])) > FACE_SINE));
+        let verts: Vec<[V; 3]> = tris.iter().map(|t| f.tri(t)).collect();
+        let classes: Vec<Start> = verts.iter().map(|v| start_class(&f, v)).collect();
+        assert_eq!(cover(&verts, &classes), vec![false; 4]);
     }
 }

@@ -1,6 +1,7 @@
 //! WP-F8 PR 2 (§10 PR 2, "Steps, ledges and falls"): the step-up's blocking tread `T_b` and its second settle (F8-21)
 //! on synthetic packs — a narrow tread at speed, review r17's thin rail with a landing beyond it, a triangulated tread,
-//! and the rails the body clears or meets; and the opposing touching walls of a corridor (finding r12-5).
+//! and the rails the body clears or meets; the opposing touching walls of a corridor (finding r12-5); seams in the
+//! touching band (brief i26).
 #[path = "support/sim.rs"]
 mod sim;
 use sim::Sim;
@@ -180,29 +181,89 @@ fn the_589_rail_is_skipped_at_speed() {
     assert!(ticks.last().unwrap().1[0] > 2.0, "crossed: {ticks:?}");
 }
 
-/// Opposing touching walls (finding r12-5): review r12's 360.4 mm capsule centred between walls 720 mm apart (each at
-/// `δ = r − 0.4` mm: the lower touching band, zero allowance), single-triangle walls, walking along the corridor with a
-/// slight sideways demand toward each wall in turn, in both wall ordinal orders — the travel along the corridor kept,
-/// the nearer wall never approached, the farther by at most `ε` = 3 s-units.
+/// A wall in the plane `y = y0`, from `x = −20 m` to `20 m` and 6 m high, triangulated as real hangar walls are: quads
+/// of `pitch` mm in X, each split along a diagonal (vertical and diagonal seams), the diagonals alternating.
+fn seamed_wall(id: &str, y: i32, pitch: i32) -> Object {
+    let mut tris = Vec::new();
+    let mut x = -20_000;
+    let mut flip = false;
+    while x < 20_000 {
+        let (a, b, c, d) = ([x, y, 0], [x + pitch, y, 0], [x + pitch, y, 6_000], [x, y, 6_000]);
+        if flip { tris.extend([[a, b, d], [b, c, d]]) } else { tris.extend(quad(a, b, c, d)) }
+        flip = !flip;
+        x += pitch;
+    }
+    object(id, Layer::Deck, tris)
+}
+
+/// Opposing touching walls (finding r12-5; brief i26): review r12's 360.4 mm capsule centred between walls 720 mm apart
+/// (each at `δ = r − 0.4` mm: the lower touching band, zero allowance), the walls triangulated with seams every 250 mm
+/// as real hangar walls are, walking along the corridor with a slight sideways demand toward each wall in turn, in both
+/// wall ordinal orders — the travel along the corridor kept in full (never slowed at a seam), the nearer wall never
+/// approached, the farther by at most `ε` = 3 s-units.
 #[test]
 fn opposing_touching_walls() {
-    let wall = |id: &str, y: i32| object(id, Layer::Deck, vec![[[-20_000, y, 0], [20_000, y, 0], [0, y, 6_000]]]);
     for swap in [false, true] {
         for side in [5_000, -5_000] {
-            let walls = if swap { vec![wall("hi", 360), wall("lo", -360)] } else { vec![wall("lo", -360), wall("hi", 360)] };
+            let (lo, hi) = (seamed_wall("lo", -360, 250), seamed_wall("hi", 360, 250));
+            let walls = if swap { vec![hi, lo] } else { vec![lo, hi] };
             let mut actor = player();
             actor.stances[0].size_um[0] = 360_400;
             let mut sim: Sim = Sim::on(scene(actor, walls));
             sim.step(&[create_walker(7, [-3_000, 0, 0])]);
             sim.run(3);
             let (x0, y0) = (sim.e(7).pos[0], sim.e(7).pos[1]);
+            let mut advance = Vec::new();
             for _ in 0..60 {
+                let before = sim.e(7).pos[0];
                 sim.step(&[Op::Walk(sim.fence(7), walk([1_000_000, side], 0, 4))]);
                 let y = sim.e(7).pos[1];
                 assert!((y - y0).abs() <= 3, "swap {swap}, side {side}: moved {} s-units across", y - y0);
+                advance.push(sim.e(7).pos[0] - before);
             }
             let travelled = (sim.e(7).pos[0] - x0) as f64 / S as f64;
-            assert!(travelled > 3_000.0, "travelled along the corridor: {travelled} mm");
+            assert!(travelled > 3_000.0, "swap {swap}, side {side}: travelled along the corridor: {travelled} mm");
+            // Never slowed at a seam: the advance never falls once the walker accelerates.
+            assert!(advance.windows(2).all(|w| w[1] >= w[0]), "swap {swap}, side {side}: slowed: {advance:?}");
         }
     }
 }
+
+/// Brief i26, the seam fixture: a walker in the lower touching band of one triangulated wall (`δ` = `r` − 0.05, 0.2,
+/// 0.3, 0.45 and 0.499 mm, set by the capsule's radius; and `r` + 0.001 mm, the upper band) walks along it through
+/// vertical and diagonal seams (pitches 1,000 and 250 mm), with no sideways input and pressing into it: grounded, never
+/// nearer the wall than its start, and walking as along a wall of one quad, tick by tick.
+#[test]
+fn seams_in_the_touching_band() {
+    for (r_um, side) in [(360_050, 0), (360_200, 0), (360_300, 0), (360_450, 0), (360_499, 0), (359_999, 0), (360_300, 3_000)] {
+        let mut runs = Vec::new();
+        for pitch in [40_000, 1_000, 250] {
+            let mut actor = player();
+            actor.stances[0].size_um[0] = r_um;
+            let mut sim: Sim = Sim::on(scene(actor, vec![seamed_wall("wall", 360, pitch)]));
+            sim.step(&[create_walker(7, [-3_000, 0, 0])]);
+            sim.run(3);
+            let y0 = sim.e(7).pos[1];
+            let mut path = Vec::new();
+            for _ in 0..90 {
+                sim.step(&[Op::Walk(sim.fence(7), walk([1_000_000, side], 0, 4))]);
+                let p = sim.e(7).pos;
+                assert!(p[1] <= y0, "r {r_um} µm, pitch {pitch}: nearer the wall by {} s-units", p[1] - y0);
+                assert!(sim.e(7).walker.unwrap().grounded, "r {r_um} µm, pitch {pitch}: grounded");
+                path.push(p);
+            }
+            let travelled = (path.last().unwrap()[0] - path[0][0]) as f64 / S as f64;
+            assert!(travelled > 2_500.0, "r {r_um} µm, pitch {pitch}: travelled {travelled} mm");
+            runs.push(path);
+        }
+        // The same walk as along the wall of one quad (a single diagonal): along the wall equal, across
+        // it within 1 µm (the contacts' computed normals differ by triangle, so the slide's s-unit residue may).
+        for (pitch, run) in [(1_000, &runs[1]), (250, &runs[2])] {
+            for (a, b) in runs[0].iter().zip(run) {
+                assert_eq!(a[0], b[0], "r {r_um} µm, pitch {pitch}: the seams changed the walk along the wall");
+                assert!((a[1] - b[1]).abs() <= 3_600, "r {r_um} µm, pitch {pitch}: {a:?} against {b:?}");
+            }
+        }
+    }
+}
+
