@@ -545,3 +545,39 @@ fn a_definition_start_is_typed_and_combined_as_the_game_reads_it() {
     assert!(ok(serde_json::json!({ "start_seat": seat, "exit_witness": true })).derives_exit());
     assert!(read(serde_json::json!({ "camera": "orbit", "exit_witness": false })).unwrap().is_none());
 }
+
+/// Astra r4 of PR #107, finding 8: the prepared start runs the shared cross-section admission on the vehicle's contact and
+/// `interior` sections (by its id) and the actor before the motor. A vehicle with a seat, its exit route and a grid, whose
+/// contact section gained an aperture its `interior` section has no row for, is refused with admission's message — no
+/// panic on the missing row.
+#[test]
+fn a_start_runs_cross_section_admission_first() {
+    let seat = "child/1:SHIP_Seat_Pilot/pos";
+    let mut v = ship();
+    for s in &mut v.sections {
+        match &mut s.body {
+            Body::Vehicle(p) => {
+                p.poses.push(Pose { id: seat.into(), kind: uc_pack::PoseKind::Seat, initial: Transform { origin: [0, 0, 500], axes: [[1_000_000, 0, 0], [0, 1_000_000, 0], [0, 0, 1_000_000]] }, motion: None, dimensions_mm: None });
+                p.apertures.push(uc_pack::Aperture { id: "door".into(), initial_open: Some(false), open_tag: None, close_tag: None });
+            }
+            Body::Interior(i) => {
+                i.grid = Some(uc_pack::interior::Grid { gravity_um_s2: [0, 0, -9_810_000], inherit: false, extent: None });
+                i.seats.push(uc_pack::interior::Seat {
+                    pose: 0,
+                    enter_ticks: 1,
+                    retract_ticks: 0,
+                    select_ticks: 1,
+                    deselect_ticks: 1,
+                    deploy_ticks: 0,
+                    exit_ticks: 1,
+                    exit_position_um: [1_000_000, 0, 0],
+                    exit_rotation: [0, 0, 0, 1 << 30],
+                });
+            }
+            _ => {}
+        }
+    }
+    let r = std::panic::catch_unwind(|| prepared_start(&v, &actor_pack(), seat));
+    let e = r.expect("refused, not a panic").expect_err("admission refuses it");
+    assert!(e.to_string().contains("interior section ship"), "{e}");
+}

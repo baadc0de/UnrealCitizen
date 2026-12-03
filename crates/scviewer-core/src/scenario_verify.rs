@@ -137,22 +137,18 @@ pub fn definition_start_seat(definition: &str) -> Result<Option<String>> {
 
 /// The vehicle pack's `vehicle` and `interior` sections and the actor pack's `actor` section.
 fn start_inputs<'b>(vehicle: &'b Bundle, actor: &'b Bundle) -> Result<(&'b uc_pack::Pack, &'b uc_pack::interior::Interior, &'b uc_pack::Actor)> {
-    let pack = vehicle.sections.iter().find_map(|s| match &s.body {
-        uc_pack::Body::Vehicle(p) => Some(p),
-        _ => None,
-    });
-    let interior = vehicle.sections.iter().find_map(|s| match &s.body {
-        uc_pack::Body::Interior(i) => Some(i),
-        _ => None,
-    });
-    let actor = actor.sections.iter().find_map(|s| match &s.body {
-        uc_pack::Body::Actor(a) => Some(a),
-        _ => None,
-    });
-    let (Some(pack), Some(interior), Some(actor)) = (pack, interior, actor) else {
-        anyhow::bail!("the vehicle pack needs a vehicle and an interior section and the actor pack an actor section");
+    let contact = vehicle.sections.iter().find(|s| matches!(s.body, uc_pack::Body::Vehicle(_)));
+    // The interior section of the contact section's own id (WP-F8 §3.5), and the actor section.
+    let interior = contact.and_then(|c| vehicle.sections.iter().find(|s| s.id == c.id && matches!(s.body, uc_pack::Body::Interior(_))));
+    let actor = actor.sections.iter().find(|s| matches!(s.body, uc_pack::Body::Actor(_)));
+    let (Some(contact), Some(interior), Some(actor)) = (contact, interior, actor) else {
+        anyhow::bail!("the vehicle pack needs a vehicle and an interior section of its id and the actor pack an actor section");
     };
-    Ok((pack, interior, actor))
+    // The shared cross-section admission before the motor reads them (Astra r4 of PR #107, finding 8).
+    let check = Bundle { sections: vec![contact.clone(), interior.clone(), actor.clone()] };
+    uc_rules::interior::admit(&check).map_err(anyhow::Error::msg)?;
+    let (uc_pack::Body::Vehicle(p), uc_pack::Body::Interior(i), uc_pack::Body::Actor(a)) = (&contact.body, &interior.body, &actor.body) else { unreachable!() };
+    Ok((p, i, a))
 }
 
 /// WP-F8 §8 (`scviewer scenario-start`, a standing start or an exit witness): the start of `seat`'s exit end on a vehicle
