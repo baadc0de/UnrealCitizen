@@ -686,8 +686,11 @@ pub(crate) fn main() -> Result<()> {
         | Command::Digest { .. } => unreachable!(),
         Command::Validate { .. } => unreachable!(),
     }
+    // The last operation's status first (the established "cache: hit|miss (<ms> ms)" line), then every cached
+    // operation's count: a command that missed and then hit (a vehicle's package, then its clips) shows misses=1.
+    let (hits, misses) = session.cache_counts();
     eprintln!(
-        "cache: {} ({:.1} ms)",
+        "cache: {} ({:.1} ms) hits={hits} misses={misses}",
         match session.cache_status() {
             scviewer_core::CacheStatus::Hit => "hit",
             scviewer_core::CacheStatus::Miss => "miss",
