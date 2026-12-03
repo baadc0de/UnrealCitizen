@@ -693,3 +693,28 @@ fn the_frame_crossing_matrix() {
         }
     }
 }
+
+/// Review r1 of PR #107, finding 3: a walker whose decoded velocity is `i64::MIN` on an axis (or `i64::MAX`), or whose
+/// position is `i128::MIN`, is refused by restore — never a panic (`abs` overflows) nor, with wrapping, admitted outside
+/// ±100 m/s. Through `ucsim`'s `uc_restore` too (`walker_abi.rs`).
+#[test]
+fn restore_refuses_the_extreme_walker_values() {
+    let mut sim = sim_with_ship();
+    let frame = sim.e(SHIP).ship.as_ref().unwrap().frame;
+    sim.step(&[walker_at(frame, [3_000, 0, 0])]);
+    sim.run(5);
+    let bytes = sim.w.encode();
+    let (content, seed, tick) = (sim.w.content().clone(), sim.w.seed(), sim.tick);
+    for (what, f) in [
+        ("vel x = i64::MIN", Box::new(|e: &mut uc_rules::Entity| e.vel[0] = i64::MIN) as Box<dyn Fn(&mut uc_rules::Entity)>),
+        ("vel z = i64::MIN", Box::new(|e: &mut uc_rules::Entity| e.vel[2] = i64::MIN)),
+        ("vel y = i64::MAX", Box::new(|e: &mut uc_rules::Entity| e.vel[1] = i64::MAX)),
+        ("pos x = i128::MIN", Box::new(|e: &mut uc_rules::Entity| e.pos[0] = i128::MIN)),
+    ] {
+        let mut d = uc_rules::encoding::decode(&bytes).unwrap();
+        f(d.entities.get_mut(&PersistId(7)).unwrap());
+        let b = uc_rules::encoding::encode(&d.registry, d.entities.iter());
+        let r = std::panic::catch_unwind(|| World::<uc_rules::Reference>::restore(content.clone(), seed, &b, tick).is_err());
+        assert_eq!(r.ok(), Some(true), "{what}: refused, not a panic");
+    }
+}

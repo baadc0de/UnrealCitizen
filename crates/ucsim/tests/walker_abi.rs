@@ -171,3 +171,39 @@ fn door_and_lift_lanes_and_their_recovery() {
         }
     }
 }
+
+/// Review r1 of PR #107, finding 3, through `uc_restore`: a checkpoint whose walker row carries `i64::MIN` (and
+/// `i64::MAX`) on a velocity axis is `UC_INVALID`, never a panic, and the session keeps its state.
+#[test]
+fn uc_restore_refuses_extreme_walker_velocities() {
+    unsafe {
+        let config = UcConfig { pack_digest: toy::walk_digest(), ..UcConfig::toy() };
+        let mut s = ptr::null_mut();
+        assert_eq!(uc_create(&config, &mut s), UC_OK);
+        let mut c = UcCommand::new(UC_CREATE, 7);
+        (c.header.source_seq, c.header.request_id, c.header.target_tick) = (1, 1, 1);
+        c.payload.raw = create_words(UC_KIND_WALKER, 1, 0, [0, 0, 10], [0; 3]);
+        let mut a = UcAdmission::default();
+        assert_eq!(uc_submit(s, &c, 1, &mut a), UC_OK);
+        assert_eq!(uc_step(s, 3), UC_OK);
+        let mut len = 0;
+        assert_eq!(uc_checkpoint(s, ptr::null_mut(), 0, &mut len), UC_TOO_SMALL);
+        let mut bytes = vec![0u8; len as usize];
+        assert_eq!(uc_checkpoint(s, bytes.as_mut_ptr(), len, &mut len), UC_OK);
+        // The registry after the 136-byte prefix (magic, versions, digests, seed, tick, watermark, its length).
+        let at = 136;
+        let n = u64::from_le_bytes(bytes[at - 8..at].try_into().unwrap()) as usize;
+        for extreme in [i64::MIN, i64::MAX] {
+            let mut d = uc_rules::encoding::decode(&bytes[at..at + n]).unwrap();
+            d.entities.get_mut(&uc_protocol::PersistId(7)).unwrap().vel[0] = extreme;
+            let registry = uc_rules::encoding::encode(&d.registry, d.entities.iter());
+            assert_eq!(registry.len(), n, "the same layout");
+            let mut forged = bytes.clone();
+            forged[at..at + n].copy_from_slice(&registry);
+            let r = uc_restore(s, forged.as_ptr(), forged.len() as u32);
+            assert_eq!(r, UC_INVALID, "velocity {extreme}: refused (not a panic result, not admitted)");
+        }
+        assert_eq!(uc_restore(s, bytes.as_ptr(), len), UC_OK, "the unforged checkpoint restores");
+        assert_eq!(uc_destroy(s), UC_OK);
+    }
+}

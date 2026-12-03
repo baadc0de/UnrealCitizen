@@ -236,11 +236,12 @@ impl<M: FlightModel> World<M> {
         if w.grounded != w.support.is_some() {
             return Err("a walker's grounded flag and support disagree");
         }
-        if e.vel.iter().any(|v| v.abs() > winput::VEL_MAX) {
+        // Inclusive signed ranges (review r1 of PR #107, finding 3): `abs` of `i64::MIN` (or `i128::MIN`) overflows.
+        if e.vel.iter().any(|v| !(-winput::VEL_MAX..=winput::VEL_MAX).contains(v)) {
             return Err("a walker's velocity beyond ±100 m/s");
         }
         let bound = i128::from(crate::walk::POSITION_MAX_MM) * position::PER_MM;
-        if e.pos.iter().any(|p| p.abs() > bound) {
+        if e.pos.iter().any(|p| !(-bound..=bound).contains(p)) {
             return Err("a walker's position beyond ±2²² mm of its frame's origin");
         }
         if let Some(i) = &w.input {
