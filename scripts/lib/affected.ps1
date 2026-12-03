@@ -44,20 +44,24 @@ function Get-AffectedCrates([string]$Root, [string]$Base = 'origin/main') {
             $result.All = $true; $result.Reasons += "$f -> every crate"; continue
         }
         if ($f -match '^crates/([^/]+)/(src/|Cargo\.toml$|build\.rs$)') { $changed[$Matches[1]] = $true; continue }
-        # Any other file: the crates whose sources name its directory or the file itself (`uc-pack/fixtures`,
-        # `game/Config`, `corpus/expected.json`), and its own crate when it lies under crates/<name>/.
+        # Any other file: its own crate when it lies under crates/<name>/, and every crate whose sources hold a string
+        # literal naming the file or its directory (`"../uc-pack/fixtures"`, `"game/Config/Scenarios/{name}.json"`,
+        # `"corpus/expected.json"`): a path the code reads, not a comment citing a document.
         $own = if ($f -match '^crates/([^/]+)/(.*)$') { $Matches[1] } else { $null }
         $inner = if ($own) { $Matches[2] } else { $f }
-        $segments = $inner.Split('/')
-        $needles = @()
-        if ($own) { $needles += "$own/$($segments[0])"; $needles += $inner }
-        if ($segments.Count -ge 2) { $needles += ($segments[0..1] -join '/') }
-        $needles += (Split-Path $f -Leaf)
+        $dir = (Split-Path $inner -Parent) -replace '\\', '/'
+        $leaf = Split-Path $f -Leaf
+        $patterns = @()
+        # The file itself, or a file of its directory (the string ends there, or one name below it).
+        foreach ($d in @($(if ($own) { "$own/$dir"; $dir } else { $dir }) | Where-Object { $_ -and $_.Length -ge 6 } | Sort-Object -Unique)) {
+            $patterns += @{ Needle = $d; Regex = '"[^"\r\n]*' + [regex]::Escape($d) + '(/[^/"\r\n]*)?"' }
+        }
+        if ($leaf.Length -ge 6) { $patterns += @{ Needle = $leaf; Regex = '["/]' + [regex]::Escape($leaf) + '"' } }
         if ($own) { $changed[$own] = $true; $result.Reasons += "$f -> $own (its crate)" }
         foreach ($t in $texts.Values) {
-            foreach ($n in $needles) {
-                # Inside a string literal on one line (a path the code reads), not a comment citing a document.
-                if ($n.Length -ge 6 -and $t.Text.Contains($n) -and $t.Text -match ('"[^"\r\n]*' + [regex]::Escape($n))) {
+            foreach ($p in $patterns) {
+                if ($t.Text.Contains($p.Needle) -and $t.Text -match $p.Regex) {
+                    $n = $p.Needle
                     if (-not $changed[$t.Crate]) { $result.Reasons += "$f -> $($t.Crate) (names '$n')" }
                     $changed[$t.Crate] = $true
                     break
