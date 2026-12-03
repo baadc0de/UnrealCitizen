@@ -140,3 +140,18 @@ fn a_gear_point_inside_a_thick_deck_rising_above_the_root_is_refused() {
     assert!(ok(vec![skin("skin", 112_000, true)]), "a roof skin over the floor");
     assert!(ok(vec![skin("top", 3_500, true), skin("under", 100, false)]), "a top and an underside apart");
 }
+
+/// Astra r3 of PR #107, finding 14: the crossings are compared as exact rationals. The thick deck around the rear gear
+/// point (top 3.5 m, underside 0.1 m) gains, in the same object, a flat face at 2 m and a face crossing the gear's
+/// vertical 0.4 µm above it (integer-millimetre vertices): three crossings above, one below — enclosed, refused. Rounded
+/// to the micrometre the two merged and the parity flipped, accepting the buried point.
+#[test]
+fn crossings_under_a_micrometre_apart_stay_two() {
+    let tall = tall();
+    let mut thick = slab("thick", 100, 3_500, [-2_600, 900], [-1_400, 2_100], true);
+    thick.triangles.extend(level_xy(2_000, [-2_600, 900], [-1_400, 2_100], true));
+    // A face 2000 mm high along y = 1699 mm, rising 1 mm over 2,500 mm: 2000.0004 mm at the gear's (−1900, 1700) mm.
+    thick.triangles.push([[-5_000, 1_699, 2_000], [5_000, 1_699, 2_000], [-1_900, 4_199, 2_001]]);
+    let e = resting(&tall, &env(vec![thick], IDENTITY), "pad").unwrap_err();
+    assert!(e.contains("gear point 1 (left)") && e.contains("buried"), "{e}");
+}

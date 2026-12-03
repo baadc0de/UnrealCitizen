@@ -291,29 +291,43 @@ pub fn deck_below(env: &uc_pack::Pack, x: i64, y: i64, z_top: i64) -> Option<i64
 /// ceiling, a slab overhead — does not enclose. Returns the enclosing object with the highest nearest crossing above the
 /// point (its top over the point, µm) and its index, or `None`.
 pub fn deck_enclosing(env: &uc_pack::Pack, x: i64, y: i64, z: i64) -> Option<(i64, usize)> {
-    let (px, py) = (x as f64 / 1000.0, y as f64 / 1000.0);
+    use crate::lift::I384;
+    // Crossing heights as exact rationals `num ÷ den` µm (`den > 0`), from the integer vertices in µm: sorted, deduplicated
+    // and compared exactly, rounded only for the report (Astra r3 of PR #107, finding 14: two crossings under 1 µm apart
+    // stay two).
+    let w = |v: i128| I384::from_i128(v);
+    let cmp = |a: &(I384, I384), b: &(I384, I384)| a.0.mul(b.1).cmp(&b.0.mul(a.1));
+    let (px, py) = (i128::from(x), i128::from(y));
     let mut best: Option<(i64, usize)> = None;
     for (i, o) in env.objects.iter().enumerate().filter(|(_, o)| o.layer == uc_pack::Layer::Deck) {
-        let mut heights: Vec<i64> = Vec::new();
+        let mut heights: Vec<(I384, I384)> = Vec::new();
         for t in &o.triangles {
-            let [a, b, c] = t.map(|p| p.map(f64::from));
+            let [a, b, c] = t.map(|p| p.map(|v| i128::from(v) * 1000));
             let d = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
-            if d == 0.0 {
+            if d == 0 {
                 continue;
             }
-            let u = ((px - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (py - a[1])) / d;
-            let v = ((b[0] - a[0]) * (py - a[1]) - (px - a[0]) * (b[1] - a[1])) / d;
-            if u < 0.0 || v < 0.0 || u + v > 1.0 {
+            let ud = (px - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (py - a[1]);
+            let vd = (b[0] - a[0]) * (py - a[1]) - (px - a[0]) * (b[1] - a[1]);
+            let s = d.signum();
+            if ud * s < 0 || vd * s < 0 || (ud + vd) * s > d * s {
                 continue;
             }
-            heights.push(((a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2])) * 1000.0).round() as i64);
+            let num = w(a[2]).mul(w(d)).add(w(ud).mul(w(b[2] - a[2]))).add(w(vd).mul(w(c[2] - a[2])));
+            heights.push(if s < 0 { (num.neg(), w(-d)) } else { (num, w(d)) });
         }
-        heights.sort_unstable();
-        heights.dedup();
-        let at = heights.partition_point(|&s| s <= z);
+        heights.sort_by(cmp);
+        heights.dedup_by(|p, q| cmp(p, q).is_eq());
+        let zq = (w(i128::from(z)), w(1));
+        let at = heights.partition_point(|h| cmp(h, &zq).is_le());
         let (below, above) = (at, heights.len() - at);
-        if below % 2 == 1 && above % 2 == 1 && best.is_none_or(|(s, _)| heights[at] > s) {
-            best = Some((heights[at], i));
+        if below % 2 == 1 && above % 2 == 1 {
+            // The nearest crossing above, rounded to the µm for the report.
+            let (n, d) = heights[at];
+            let top = (n.to_f64() / d.to_f64()).round() as i64;
+            if best.is_none_or(|(s, _)| top > s) {
+                best = Some((top, i));
+            }
         }
     }
     best
