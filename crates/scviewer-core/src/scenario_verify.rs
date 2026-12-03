@@ -137,9 +137,10 @@ pub fn definition_start_seat(definition: &str) -> Result<Option<String>> {
 
 /// The vehicle pack's `vehicle` and `interior` sections and the actor pack's `actor` section.
 fn start_inputs<'b>(vehicle: &'b Bundle, actor: &'b Bundle) -> Result<(&'b uc_pack::Pack, &'b uc_pack::interior::Interior, &'b uc_pack::Actor)> {
-    // The shared cross-section admission on every input section, as session admission will see them, before anything is
-    // extracted: an owner id shared by two contact sections is refused here, not dropped (Astra r5 of PR #107, finding 6).
-    let all = Bundle { sections: vehicle.sections.iter().chain(&actor.sections).cloned().collect() };
+    // The two inputs merged as a session merges them, then the shared cross-section admission on every section, before
+    // anything is extracted: a section duplicated across the inputs (Astra r6 of PR #107, finding 4) or an owner id shared
+    // by two contact sections (r5, finding 6) is refused here, not dropped.
+    let all = Bundle::merge([vehicle.clone(), actor.clone()]).map_err(|e| anyhow::anyhow!("the vehicle and actor packs do not merge: {e:#}"))?;
     uc_rules::interior::admit(&all).map_err(anyhow::Error::msg)?;
     let contact = vehicle.sections.iter().find(|s| matches!(s.body, uc_pack::Body::Vehicle(_)));
     // The interior section of the contact section's own id (WP-F8 §3.5), and the actor section.

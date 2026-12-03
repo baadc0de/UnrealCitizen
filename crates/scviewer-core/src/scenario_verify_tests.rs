@@ -617,3 +617,20 @@ fn a_start_admits_every_input_section() {
         assert!(e.to_string().contains("share the id"), "{e}");
     }
 }
+
+/// Astra r6 of PR #107, finding 4: the two inputs are merged as a session merges them (`Bundle::merge`) before admission,
+/// so a copy of the vehicle's `interior` section in the actor pack — each file valid alone — is refused as a duplicate,
+/// in the standing start and the seated one (before, both interiors were admitted against the same vehicle and a start
+/// emitted).
+#[test]
+fn a_start_refuses_an_interior_duplicated_across_its_inputs() {
+    let seat = "child/1:SHIP_Seat_Pilot/pos";
+    let v = ship();
+    let mut a = actor_pack();
+    a.sections.extend(v.sections.iter().filter(|s| matches!(s.body, Body::Interior(_))).cloned());
+    a.check_sections().expect("the actor pack alone is valid");
+    for r in [prepared_start(&v, &a, seat).map(|_| ()), seated_start(&v, &a, seat).map(|_| ())] {
+        let e = r.expect_err("the duplicate interior refused");
+        assert!(e.to_string().contains("duplicate"), "{e}");
+    }
+}
