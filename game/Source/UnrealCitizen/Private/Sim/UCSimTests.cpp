@@ -52,13 +52,15 @@ bool FUCSimApiTest::RunTest(const FString&)
     TestEqual(TEXT("version"), A->version, uint32(UC_ABI_VERSION));
     TestEqual(TEXT("whole table copied"), A->size, uint32(sizeof(UcApi)));
     for (const uint64 Cap : {uint64(UC_CAP_OFFLINE), uint64(UC_CAP_LIVE), uint64(UC_CAP_LOOPBACK), uint64(UC_CAP_CORPUS), uint64(UC_CAP_REGISTRY),
-                             uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT), uint64(UC_CAP_ENVIRONMENT), uint64(UC_CAP_QUANTUM), uint64(UC_CAP_FP_MODE)})
+                             uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT), uint64(UC_CAP_ENVIRONMENT), uint64(UC_CAP_QUANTUM), uint64(UC_CAP_FP_MODE),
+                             uint64(UC_CAP_WALK)})
         TestTrue(FString::Printf(TEXT("capability 0x%llx"), (unsigned long long)Cap), (A->capabilities & Cap) != 0);
     // Code review r6: the negotiation accepts this table, and refuses it without any capability the game needs (an F4
-    // library lacks UC_CAP_ENVIRONMENT and runs the old rotating-link rule).
+    // library lacks UC_CAP_ENVIRONMENT and runs the old rotating-link rule; a v3.3 library lacks UC_CAP_WALK and refuses
+    // the v3.4 buffers Read submits: review of PR #107, Kimi finding 8).
     TestEqual(TEXT("this table accepted"), UCSim::CheckApi(UC_OK, *A), uint32(UC_OK));
     for (const uint64 Cap : {uint64(UC_CAP_SCHEDULE), uint64(UC_CAP_REGISTRY), uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT),
-                             uint64(UC_CAP_ENVIRONMENT)})
+                             uint64(UC_CAP_ENVIRONMENT), uint64(UC_CAP_QUANTUM), uint64(UC_CAP_WALK)})
     {
         UcApi Older = *A;
         Older.capabilities &= ~Cap;

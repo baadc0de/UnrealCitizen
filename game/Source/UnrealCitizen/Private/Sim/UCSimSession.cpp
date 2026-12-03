@@ -76,6 +76,9 @@ uint32 CheckApi(uint32 Code, const UcApi& Table)
     if (Code == UC_OK && !(Table.capabilities & UC_CAP_ENVIRONMENT)) Code = UC_INCOMPATIBLE;
     // WP-F6: the quantum drive (UC_QUANTUM, the v3.3 UcQuantum array, the quantum events).
     if (Code == UC_OK && !(Table.capabilities & UC_CAP_QUANTUM)) Code = UC_INCOMPATIBLE;
+    // WP-F8: walking, lifts and apertures (Read submits the v3.4 walker, lift and aperture buffers, which a v3.3 library
+    // refuses as UC_INVALID; review of PR #107, Kimi finding 8).
+    if (Code == UC_OK && !(Table.capabilities & UC_CAP_WALK)) Code = UC_INCOMPATIBLE;
     return Code;
 }
 const UcApi* Api() { return Table().Code == UC_OK ? &Table().Table : nullptr; }
