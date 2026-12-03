@@ -2053,6 +2053,7 @@ dependencies = [
  "glam",
  "libm",
  "num-bigint",
+ "num-integer",
  "num-traits",
  "serde_json",
  "uc-core",
