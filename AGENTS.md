@@ -58,6 +58,11 @@ inherit for all Rust that touches the vendored crates).
   **Cargo builds are sequential across agents** — never two at once. UE builds are a
   second lock (one UBT/editor build at a time); cargo and UE builds may overlap.
 - Use `cargo build` (debug; opt-level 1 like upstream). Release only for shipping.
+- Windows tools the scripts and tests call, on the user PATH: `uv` and Python 3 (`python`, `python3`; `uv run python`
+  for project Python), `rg` (ripgrep; the scbridge-ffi C-runner test's shell script) in `%USERPROFILE%\.local\bin`;
+  `cargo-nextest` and `cargo-sweep` in `%USERPROFILE%\.cargo\bin`; Git Bash for `.sh` scripts. Install anything a
+  sandboxed or packaged process sets up outside `AppData` (the Claude desktop app redirects writes there; uv's Python
+  lives in `%USERPROFILE%\.local\share\uv\python`, `UV_PYTHON_INSTALL_DIR`). `rsync` and Linux builds are WSL's.
 - Keep `target/` bounded: incremental compilation is off in the dev profile (its caches
   reached 15 GB); run `cargo sweep --maxsize 10GB .` when `target/` passes ~12 GB and
   delete `target/debug/incremental` if it reappears. Never a blind `cargo clean`.
