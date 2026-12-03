@@ -719,7 +719,8 @@ pub(super) fn probe_groups(ctx: &Ctx, dims: &Dims, xy: [i128; 2], top: i128, bot
 /// kept, contacts sorted and grouped by anchor, the first candidate group's least passing triangle.
 fn probe(ctx: &Ctx, dims: &Dims, f1: Exact, f_s: Exact, law: &Law) -> Option<Candidate> {
     let top = f_s[2].max(f1[2]) + dims.g + PER_MM;
-    let bottom = if law.grounded.is_some() { f1[2] - dims.g } else { f1[2] };
+    // The grounded span, also for a reacquisition after a relocation (§4.6; review of PR #107, Kimi finding 3).
+    let bottom = if law.grounded.is_some() || law.reacquire { f1[2] - dims.g } else { f1[2] };
     let (contacts, groups) = probe_groups(ctx, dims, [f1[0], f1[1]], top, bottom)?;
     let support_s = law.grounded.and_then(|s| {
         let (m, key, _) = resolve(ctx, &s)?;

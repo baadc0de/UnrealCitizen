@@ -780,3 +780,36 @@ fn the_exit_records_the_support_transport_of_the_last_tick() {
         assert_eq!(twin.w.state_hash(), sim.w.state_hash());
     }
 }
+
+/// Review of PR #107 (Kimi, finding 3): a reacquisition after a relocation (`reacquire` set, the support cleared) probes
+/// the grounded span, down to `f₁_z − g` (§4.6), not the airborne one: a walker held 20 mm above the hangar floor with
+/// the flag set — the state a relocation of a grounded walker leaves, put there through a restore — reacquires the floor
+/// below its feet on the next tick, its feet on it, the flag consumed; without the flag it is airborne and falls. The
+/// state after the reacquisition checkpointed and restored, the next ticks equal.
+#[test]
+fn a_reacquisition_reaches_a_floor_below_the_feet() {
+    let floor = object("floor", level(0, [-10_000, -10_000], [10_000, 10_000]));
+    let start = |reacquire: bool| -> Sim<Coast> {
+        let mut sim: Sim<Coast> = Sim::on(content(vec![], vec![floor.clone()]));
+        walker(&mut sim, [0, 0, 20 * S], [0; 3]);
+        sim.edit(|d| d.entities.get_mut(&PersistId(WALKER)).unwrap().walker.as_mut().unwrap().reacquire = reacquire);
+        sim.run(1);
+        sim
+    };
+    let mut sim = start(true);
+    let e = sim.e(WALKER).clone();
+    let w = e.walker.unwrap();
+    assert!(w.grounded && w.support.is_some_and(|s| s.owner == u64::from(HANGAR)), "reacquired: {w:?}");
+    assert_eq!(e.pos[2], 0, "the feet on the floor");
+    assert!(!w.reacquire, "the flag consumed");
+    let fallen = start(false);
+    let f = fallen.e(WALKER);
+    assert!(!f.walker.unwrap().grounded && f.pos[2] > 0 && f.pos[2] < 20 * S, "without the flag it falls: {:?}", f.pos);
+    let mut twin = restored(&sim);
+    for _ in 0..30 {
+        sim.run(1);
+        twin.run(1);
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+        assert!(sim.e(WALKER).walker.unwrap().grounded);
+    }
+}
