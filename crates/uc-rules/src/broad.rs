@@ -160,6 +160,23 @@ impl Tree {
     pub fn bytes(&self) -> usize {
         if self.keys.is_empty() { 0 } else { self.nodes.len() * 32 + self.keys.len() * 4 }
     }
+    /// A digest of the built tree (nodes and keys in order): the cross-target build witness (§9.3).
+    pub fn digest(&self) -> [u8; 32] {
+        let mut h = blake3::Hasher::new();
+        for n in &self.nodes {
+            for v in n.bounds.lo.iter().chain(&n.bounds.hi) {
+                h.update(&v.to_le_bytes());
+            }
+            h.update(&n.first.to_le_bytes());
+            h.update(&n.count.to_le_bytes());
+        }
+        for k in &self.keys {
+            h.update(&k.object.to_le_bytes());
+            h.update(&[k.endpoint]);
+            h.update(&k.triangle.to_le_bytes());
+        }
+        *h.finalize().as_bytes()
+    }
 }
 
 /// One contact section's forest: the section's tree, the grid tree and one tree per carriage.

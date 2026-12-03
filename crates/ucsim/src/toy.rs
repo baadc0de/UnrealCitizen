@@ -197,7 +197,190 @@ pub fn route_content() -> Arc<Content> {
     CONTENT.get_or_init(|| checked(route_encoded())).clone()
 }
 
-/// The built-in content a pack digest names: the toy's, the world toy's or the route bundle's.
+
+#[cfg(test)]
+mod walk_bundle {
+    //! The walk bundle (WP-F8 §10 PR 2, the `walk-*` corpus cases): a hangar environment under 9.81 m/s² (its floor,
+    //! a 0.2 m staircase, a 30° ramp, a 0.5 m box and a wall), a ship with a deck, a closed grid, a lift (its carriage,
+    //! a gate, two stops 6 m apart), a free door with a sensor around it, and the Player actor fixture.
+    use uc_pack::interior::{ApertureRow, Grid, Interior, Lift, Owner, Sensor, Stop, playable, role};
+    use uc_pack::{Aperture, Body, Bundle, Layer, Object, Pack, Triangle};
+
+    fn quad(a: [i32; 3], b: [i32; 3], c: [i32; 3], d: [i32; 3]) -> Vec<Triangle> {
+        vec![[a, b, c], [a, c, d]]
+    }
+    fn cuboid(lo: [i32; 3], hi: [i32; 3]) -> Vec<Triangle> {
+        let p = |x: usize, y: usize, z: usize| {
+            [if x == 0 { lo[0] } else { hi[0] }, if y == 0 { lo[1] } else { hi[1] }, if z == 0 { lo[2] } else { hi[2] }]
+        };
+        [
+            quad(p(0, 0, 0), p(1, 0, 0), p(1, 1, 0), p(0, 1, 0)),
+            quad(p(0, 0, 1), p(0, 1, 1), p(1, 1, 1), p(1, 0, 1)),
+            quad(p(0, 0, 0), p(0, 0, 1), p(1, 0, 1), p(1, 0, 0)),
+            quad(p(0, 1, 0), p(1, 1, 0), p(1, 1, 1), p(0, 1, 1)),
+            quad(p(0, 0, 0), p(0, 1, 0), p(0, 1, 1), p(0, 0, 1)),
+            quad(p(1, 0, 0), p(1, 0, 1), p(1, 1, 1), p(1, 1, 0)),
+        ]
+        .concat()
+    }
+    fn object(id: &str, layer: Layer, triangles: Vec<Triangle>, aperture: Option<u32>, open: Option<Vec<Triangle>>) -> Object {
+        Object { id: id.into(), layer, triangles, aperture, open_triangles: open }
+    }
+    fn door(origin: [i32; 3]) -> ApertureRow {
+        ApertureRow {
+            role: role::DOOR,
+            open_ticks: 30,
+            close_ticks: 30,
+            open_play_ticks: 30,
+            close_play_ticks: 30,
+            playable: playable::BOTH,
+            initial_locked: false,
+            origin_mm: origin,
+        }
+    }
+    fn gravity(owner: Owner, apertures: usize) -> Interior {
+        let mut i = Interior::inert(owner, apertures);
+        i.grid = Some(Grid { gravity_um_s2: [0, 0, -9_810_000], inherit: false, extent: None });
+        i
+    }
+
+    /// The ship (as `uc-rules/tests/aboard.rs`'s): the deck at z = 0 with the carriage's well at x = 2…4 m, the grid
+    /// box, the carriage floor and its gate (aperture 0), and the free door across y = 5 m (aperture 1).
+    fn ship() -> (Pack, Interior) {
+        let pack = Pack {
+            frame: "walkship".into(),
+            objects: vec![
+                object(
+                    "deck",
+                    Layer::Deck,
+                    [
+                        quad([-10_000, -10_000, 0], [2_000, -10_000, 0], [2_000, 10_000, 0], [-10_000, 10_000, 0]),
+                        quad([4_000, -10_000, 0], [10_000, -10_000, 0], [10_000, 10_000, 0], [4_000, 10_000, 0]),
+                        quad([2_000, -10_000, 0], [4_000, -10_000, 0], [4_000, -1_000, 0], [2_000, -1_000, 0]),
+                        quad([2_000, 1_000, 0], [4_000, 1_000, 0], [4_000, 10_000, 0], [2_000, 10_000, 0]),
+                    ]
+                    .concat(),
+                    None,
+                    None,
+                ),
+                object("grid", Layer::Grid, cuboid([-10_000, -10_000, -7_000], [10_000, 10_000, 5_000]), None, None),
+                object("carriage", Layer::Deck, quad([2_000, -1_000, 0], [4_000, -1_000, 0], [4_000, 1_000, 0], [2_000, 1_000, 0]), None, None),
+                object(
+                    "gate",
+                    Layer::Deck,
+                    quad([2_000, -1_000, 0], [2_000, 1_000, 0], [2_000, 1_000, 2_000], [2_000, -1_000, 2_000]),
+                    Some(0),
+                    Some(quad([2_000, -1_000, 0], [2_000, -900, 0], [2_000, -900, 2_000], [2_000, -1_000, 2_000])),
+                ),
+                object(
+                    "door",
+                    Layer::Deck,
+                    quad([-1_000, 5_000, 0], [1_000, 5_000, 0], [1_000, 5_000, 2_500], [-1_000, 5_000, 2_500]),
+                    Some(1),
+                    Some(quad([-1_000, 5_000, 0], [-900, 5_000, 0], [-900, 5_000, 2_500], [-1_000, 5_000, 2_500])),
+                ),
+            ],
+            apertures: ["gate", "door"]
+                .iter()
+                .map(|id| Aperture { id: (*id).into(), initial_open: Some(false), open_tag: Some("Open".into()), close_tag: Some("Close".into()) })
+                .collect(),
+            poses: vec![],
+            supports: vec![],
+        };
+        let mut i = gravity(Owner::Vehicle, 2);
+        i.apertures = vec![door([2_000, 0, 1_000]), door([0, 5_000, 1_000])];
+        i.lifts = vec![Lift {
+            entity: "lift".into(),
+            max_speed_um_s: 3_500_000,
+            easing_distance_um: 5_100_000,
+            open_wait_ticks: 240,
+            queue_wait_ticks: 120,
+            idling_ticks: 600,
+            carriage: vec![2, 3],
+            carriage_lo_mm: [2_000, -1_000, 0],
+            carriage_hi_mm: [4_000, 1_000, 2_000],
+            gates: vec![0],
+            stops: vec![Stop { position_mm: [0, 0, -6_000], landing_doors: vec![] }, Stop { position_mm: [0, 0, 0], landing_doors: vec![] }],
+            gateways: vec![],
+            rest: 1,
+            sources: vec![],
+        }];
+        i.sensors = vec![Sensor { lo_mm: [-2_000, 3_000, 0], hi_mm: [2_000, 7_000, 2_500], apertures: vec![1], exit_delay_ticks: 30 }];
+        i.provenance = i.provenance_rows().into_iter().map(|r| format!("walk-bundle:{r}")).collect();
+        (pack, i)
+    }
+
+    /// The hangar: a 100 m floor at z = 0; along +Y at x = 20 m a staircase of five 0.2 m steps 0.3 m deep and its
+    /// landing; at x = 30 m a 30° ramp rising along +X (3 m long) to a 1,732 mm landing; at x = −20 m a 0.5 m box; a
+    /// wall across x = −30 m.
+    fn hangar() -> (Pack, Interior) {
+        let mut objects = vec![object(
+            "floor",
+            Layer::Deck,
+            quad([-50_000, -50_000, 0], [50_000, -50_000, 0], [50_000, 50_000, 0], [-50_000, 50_000, 0]),
+            None,
+            None,
+        )];
+        for s in 0..5 {
+            let x0 = 20_000 + 300 * s;
+            objects.push(object(&format!("step{s}"), Layer::Deck, cuboid([x0, -1_000, 0], [x0 + 300, 1_000, 200 * (s + 1)]), None, None));
+        }
+        objects.push(object("landing", Layer::Deck, cuboid([21_500, -1_000, 0], [23_500, 1_000, 1_000]), None, None));
+        // The ramp z = (x − 30 m) tan 30°, 3 m along X, then a landing at its top height.
+        let (x0, x1, top) = (30_000, 33_000, 1_732);
+        objects.push(object(
+            "ramp",
+            Layer::Deck,
+            quad([x0, -1_000, 0], [x1, -1_000, top], [x1, 1_000, top], [x0, 1_000, 0]),
+            None,
+            None,
+        ));
+        objects.push(object("ramp-top", Layer::Deck, cuboid([x1, -1_000, 0], [x1 + 2_000, 1_000, top]), None, None));
+        objects.push(object("box", Layer::Deck, cuboid([-21_000, -1_000, 0], [-20_000, 1_000, 500]), None, None));
+        objects.push(object("wall", Layer::Hull, cuboid([-31_000, -10_000, 0], [-30_000, 10_000, 4_000]), None, None));
+        let pack = Pack { frame: "walkhangar".into(), objects, apertures: vec![], poses: vec![], supports: vec![] };
+        let mut i = gravity(Owner::Environment, 0);
+        i.provenance = i.provenance_rows().into_iter().map(|r| format!("walk-bundle:{r}")).collect();
+        (pack, i)
+    }
+
+    pub(super) fn generate_walk() -> Vec<u8> {
+        let (ship, ship_interior) = ship();
+        let (hangar, hangar_interior) = hangar();
+        let actor: uc_pack::Actor = serde_json::from_str(include_str!("../../uc-pack/fixtures/actor.json")).expect("the actor fixture");
+        Bundle::merge([
+            Bundle::single("walkship", Body::Vehicle(ship)),
+            Bundle::single("walkship", Body::Flight(super::flight())),
+            Bundle::single("walkship", Body::Quantum(super::quantum())),
+            Bundle::single("walkship", Body::Interior(ship_interior)),
+            Bundle::single("walkhangar", Body::Environment(hangar)),
+            Bundle::single("walkhangar", Body::Interior(hangar_interior)),
+            Bundle::single("Player", Body::Actor(actor)),
+        ])
+        .and_then(|b| b.encode())
+        .expect("the walk bundle encodes")
+    }
+}
+#[cfg(test)]
+use walk_bundle::generate_walk;
+
+/// The encoded walk bundle (`builtin/walk.pack`, WP-F8 §10 PR 2).
+pub fn walk_encoded() -> &'static [u8] {
+    include_bytes!("../builtin/walk.pack")
+}
+
+/// The walk bundle's pack digest.
+pub fn walk_digest() -> [u8; 32] {
+    digest_of(walk_encoded())
+}
+
+/// The walk bundle's content.
+pub fn walk_content() -> Arc<Content> {
+    static CONTENT: OnceLock<Arc<Content>> = OnceLock::new();
+    CONTENT.get_or_init(|| checked(walk_encoded())).clone()
+}
+
+/// The built-in content a pack digest names: the toy's, the world toy's, the route bundle's or the walk bundle's.
 pub fn built_in(pack_digest: &[u8; 32]) -> Option<Arc<Content>> {
     if *pack_digest == digest() {
         Some(content())
@@ -205,6 +388,8 @@ pub fn built_in(pack_digest: &[u8; 32]) -> Option<Arc<Content>> {
         Some(world_content())
     } else if *pack_digest == route_digest() {
         Some(route_content())
+    } else if *pack_digest == walk_digest() {
+        Some(walk_content())
     } else {
         None
     }
@@ -225,6 +410,7 @@ mod tests {
             ("toy.pack", encoded(), generate_toy()),
             ("world.pack", world_encoded(), generate_world()),
             ("route.pack", route_encoded(), generate_route()),
+            ("walk.pack", walk_encoded(), generate_walk()),
         ] {
             if bless {
                 std::fs::write(dir.join(name), &generated).unwrap();

@@ -84,6 +84,9 @@ fn run() -> Result<(), String> {
     for line in uc_conformance::quantum::witness() {
         println!("{line}");
     }
+    for line in uc_conformance::walk::witness() {
+        println!("{line}");
+    }
     let mut total = 0;
     for case in &cases {
         let rows = replay(case)?;

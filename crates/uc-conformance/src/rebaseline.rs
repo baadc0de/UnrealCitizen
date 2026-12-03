@@ -91,8 +91,21 @@ pub const NEW_IN_F6: [&str; 10] = [
     "quantum-short",
     "quantum-states",
 ];
-/// WP-F8 PR 2's cases: no earlier run (the `walk-*` cases).
-pub const NEW_IN_F8: [&str; 0] = [];
+/// WP-F8 PR 2's cases: no earlier run (the `walk-*` cases, `walk_cases.rs`).
+pub const NEW_IN_F8: [&str; 12] = [
+    "walk-door",
+    "walk-flat",
+    "walk-frame-switch",
+    "walk-ground-contact",
+    "walk-jump",
+    "walk-jump-carriage",
+    "walk-lift",
+    "walk-place",
+    "walk-sensor",
+    "walk-slope",
+    "walk-stairs",
+    "walk-wall",
+];
 /// Earlier cases WP-F8 PR 2 changes on purpose, each with its reason: none (the fixtures' `interior` sections and digests
 /// are PR 1's, and their vehicle grids carry no gravity).
 pub const CHANGED_BY_F8: [&str; 0] = [];
@@ -207,6 +220,10 @@ mod tests {
         let mut report = vec![];
         for case in cases() {
             let name = case.name.as_str();
+            // WP-F8 PR 2's cases postdate every run this gate compares (the F8 gate below checks them).
+            if NEW_IN_F8.contains(&name) {
+                continue;
+            }
             if NEW_IN_F6.contains(&name) {
                 for f in [&pr1_ref, &pr1_sub, &pre_f5, &f6_ref, &f6_sub] {
                     assert!(!f.contains_key(name), "{name} is new in WP-F6 and in no frozen file");
