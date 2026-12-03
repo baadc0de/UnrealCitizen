@@ -4,6 +4,7 @@
   "vehicle": "DRAK_Golem",
   "player": {
     "camera": "first",
+    "start_seat": "child/3:DRAK_Golem_SCItem_Seat_Pilot/pos_sit_pilot",
     "loadout": "Data/Scripts/Loadouts/Player/DefaultLoadouts/StarMarine_Marine.xml",
     "weapons": ["behr_rifle_ballistic_01"]
   }

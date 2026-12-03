@@ -19,6 +19,9 @@
 //! - the bundle is exactly the concatenation of its inputs' sections in `inputs` order, and passes `check_bundle`;
 //! - each placement against the bundle's world section and environment sections, only when there is a world (a
 //!   worldless record has no placements; one with placements and no world is refused).
+//! - WP-F8 §8 (note i29): `player_start` exactly when the definition names `player.start_seat`, on `vehicles[0]`, with the
+//!   definition's seat and mode, the seat resolved with its exit route, and for a standing start or an exit witness the
+//!   exit's feet and facing equal to those re-derived from the record's vehicle and actor packs ([`prepared_start`]).
 use crate::sim_pack::uc_pack::{self, Body, Bundle, Kind, PoseKind, Section};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -49,6 +52,202 @@ pub struct Record {
     /// From PR 2: the terrain level, exactly when the definition has `terrain_mesh`.
     #[serde(default)]
     pub terrain_level: Option<TerrainLevel>,
+    /// WP-F8 §8: the prepared start, exactly when the definition names `player.start_seat`.
+    #[serde(default)]
+    pub player_start: Option<PlayerStartEntry>,
+}
+
+/// WP-F8 §8 (implementation note i29): the record's `player_start` — the primary vehicle (`vehicle_index` 0), the seat's
+/// full pose id, the start's `mode` (`"seated"`: the player starts in the seat; `"standing"`: a walker at its exit end),
+/// and, exactly for a standing start or a seated start with the definition's `exit_witness`, the exit end's feet in whole
+/// millimetres in the ship frame and the facing in µdeg (derived on the vehicle's own deck).
+#[derive(Debug, Deserialize)]
+pub struct PlayerStartEntry {
+    pub vehicle_index: usize,
+    pub seat: String,
+    pub mode: String,
+    #[serde(default)]
+    pub feet_mm: Option<[i64; 3]>,
+    #[serde(default)]
+    pub facing_udeg: Option<u32>,
+}
+
+/// WP-F8 §8: the definition's start — `player.start_seat`, `player.start_mode` (`"seated"`, the default, or
+/// `"standing"`) and `player.exit_witness` (a seated start whose exit is derived on the vehicle's own deck as a witness).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefinitionStart {
+    pub seat: String,
+    pub standing: bool,
+    pub exit_witness: bool,
+}
+impl DefinitionStart {
+    /// The record's `mode`.
+    pub fn mode(&self) -> &'static str {
+        if self.standing { "standing" } else { "seated" }
+    }
+    /// Whether the record carries the exit end's feet and facing (a standing start, or a seated start's exit witness).
+    pub fn derives_exit(&self) -> bool {
+        self.standing || self.exit_witness
+    }
+}
+
+/// WP-F8 §8: the definition's start, if it names `player.start_seat`.
+pub fn definition_start(definition: &str) -> Result<Option<DefinitionStart>> {
+    if definition.trim().is_empty() {
+        return Ok(None);
+    }
+    let v: serde_json::Value = serde_json::from_str(definition).context("the record's definition is not JSON")?;
+    // As `FUCScenario::Parse` reads them (UCScenario.cpp), typed as written and checked in combination (Astra r3 of PR #107,
+    // finding 16): a definition the game refuses is refused here too.
+    let Some(player) = v.get("player") else { return Ok(None) };
+    let player = player.as_object().context("\"player\" is no object")?;
+    let text = |field: &str| -> Result<Option<&str>> {
+        match player.get(field) {
+            None => Ok(None),
+            Some(s) => s.as_str().map(Some).with_context(|| format!("\"player.{field}\" is no string")),
+        }
+    };
+    let seat = text("start_seat")?.unwrap_or_default();
+    let mode = text("start_mode")?;
+    let exit_witness = match player.get("exit_witness") {
+        None => false,
+        Some(b) => b.as_bool().context("\"player.exit_witness\" is no true or false")?,
+    };
+    if (mode.is_some() || exit_witness) && seat.is_empty() {
+        bail!("\"player.start_mode\" and \"player.exit_witness\" need \"player.start_seat\"");
+    }
+    let standing = match mode {
+        None | Some("seated") => false,
+        Some("standing") => true,
+        Some(other) => bail!("player.start_mode {other:?} is neither seated nor standing"),
+    };
+    if exit_witness && standing {
+        bail!("\"player.exit_witness\" belongs to a seated start (a standing start derives its exit)");
+    }
+    if seat.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(DefinitionStart { seat: seat.to_string(), standing, exit_witness }))
+}
+
+/// WP-F8 §8: the definition's `player.start_seat`, if it names one.
+pub fn definition_start_seat(definition: &str) -> Result<Option<String>> {
+    Ok(definition_start(definition)?.map(|s| s.seat))
+}
+
+/// The vehicle pack's `vehicle` and `interior` sections and the actor pack's `actor` section.
+fn start_inputs<'b>(vehicle: &'b Bundle, actor: &'b Bundle) -> Result<(&'b uc_pack::Pack, &'b uc_pack::interior::Interior, &'b uc_pack::Actor)> {
+    // The two inputs merged as a session merges them, then the shared cross-section admission on every section, before
+    // anything is extracted: a section duplicated across the inputs (Astra r6 of PR #107, finding 4) or an owner id shared
+    // by two contact sections (r5, finding 6) is refused here, not dropped.
+    let all = Bundle::merge([vehicle.clone(), actor.clone()]).map_err(|e| anyhow::anyhow!("the vehicle and actor packs do not merge: {e:#}"))?;
+    uc_rules::interior::admit(&all).map_err(anyhow::Error::msg)?;
+    let contact = vehicle.sections.iter().find(|s| matches!(s.body, uc_pack::Body::Vehicle(_)));
+    // The interior section of the contact section's own id (WP-F8 §3.5), and the actor section.
+    let interior = contact.and_then(|c| vehicle.sections.iter().find(|s| s.id == c.id && matches!(s.body, uc_pack::Body::Interior(_))));
+    let actor = actor.sections.iter().find(|s| matches!(s.body, uc_pack::Body::Actor(_)));
+    let (Some(contact), Some(interior), Some(actor)) = (contact, interior, actor) else {
+        anyhow::bail!("the vehicle pack needs a vehicle and an interior section of its id and the actor pack an actor section");
+    };
+    let (uc_pack::Body::Vehicle(p), uc_pack::Body::Interior(i), uc_pack::Body::Actor(a)) = (&contact.body, &interior.body, &actor.body) else { unreachable!() };
+    Ok((p, i, a))
+}
+
+/// WP-F8 §8 (`scviewer scenario-start`, a standing start or an exit witness): the start of `seat`'s exit end on a vehicle
+/// pack (its `vehicle` and `interior` sections) for the actor pack's one `actor` section, on the vehicle's own deck, by
+/// the canonical motor (`uc_rules::walk::start`).
+pub fn prepared_start(vehicle: &Bundle, actor: &Bundle, seat: &str) -> Result<uc_rules::walk::start::PlayerStart> {
+    let (pack, interior, actor) = start_inputs(vehicle, actor)?;
+    uc_rules::walk::start::prepared_start(pack, interior, actor, seat).map_err(anyhow::Error::msg)
+}
+
+/// WP-F8 §8 (`scviewer scenario-start`, a seated start, note i29): the seat resolved by its full pose id on the vehicle
+/// pack, its exit route (the `interior` seat row) present; no floor is required (the exit's floor is decided at runtime).
+/// Returns the `Seat` pose ordinal.
+pub fn seated_start(vehicle: &Bundle, actor: &Bundle, seat: &str) -> Result<u32> {
+    let (pack, interior, _) = start_inputs(vehicle, actor)?;
+    uc_rules::walk::start::seated_start(pack, interior, seat).map_err(anyhow::Error::msg)
+}
+
+/// WP-F8 §8 (finding r10-13): a definition whose effective camera is first (`player.camera` `"first"` or absent) names
+/// a nonempty `player.start_seat` — a string check only. Empty definitions (records without one) pass.
+pub fn first_person_failure(definition: &str) -> Result<Option<String>> {
+    if definition.trim().is_empty() {
+        return Ok(None);
+    }
+    let v: serde_json::Value = serde_json::from_str(definition).context("the record's definition is not JSON")?;
+    let player = v.get("player");
+    // As `FUCScenario::Parse` reads it (Astra r4 of PR #107, finding 12): a camera that is no string is refused, an absent or
+    // empty one is first person, a name any case.
+    let camera = match player.and_then(|p| p.get("camera")) {
+        None => "first".to_string(),
+        Some(c) => c.as_str().context("\"player.camera\" is no string")?.to_ascii_lowercase(),
+    };
+    let camera = if camera.is_empty() { "first".to_string() } else { camera };
+    let seat = player.and_then(|p| p.get("start_seat")).and_then(|s| s.as_str()).unwrap_or_default();
+    Ok((camera == "first" && seat.is_empty()).then(|| "a first-person definition names no player.start_seat (WP-F8 §8)".to_string()))
+}
+
+/// The `player_start` checks (WP-F8 §8, note i29): present exactly when the definition names `start_seat`, on
+/// `vehicles[0]`, its seat and mode the definition's, the seat resolved on the record's own vehicle pack with its exit
+/// route, and the exit's feet and facing present exactly for a standing start or an exit witness, equal to those
+/// re-derived from the record's own vehicle and actor packs.
+fn player_start_failures(r: &Record, content: &Path, failures: &mut Vec<String>) -> Result<()> {
+    if let Some(f) = first_person_failure(&r.definition)? {
+        failures.push(f);
+    }
+    let start = definition_start(&r.definition)?;
+    match (&start, &r.player_start) {
+        (None, None) => {}
+        (Some(s), None) => failures.push(format!("the definition names start_seat {:?}, but the record has no player_start", s.seat)),
+        (None, Some(_)) => failures.push("the record has a player_start, but its definition names no start_seat".into()),
+        (Some(d), Some(p)) => {
+            let s = &d.seat;
+            if p.vehicle_index != 0 {
+                failures.push(format!("player_start.vehicle_index is {}, not 0 (the primary vehicle)", p.vehicle_index));
+            }
+            if &p.seat != s {
+                failures.push(format!("player_start.seat {:?} is not the definition's start_seat {s:?}", p.seat));
+            }
+            if p.mode != d.mode() {
+                failures.push(format!("player_start.mode {:?} is not the definition's start mode {:?}", p.mode, d.mode()));
+            }
+            let recorded = match (p.feet_mm, p.facing_udeg) {
+                (Some(f), Some(a)) => Some((f, a)),
+                (None, None) => None,
+                _ => {
+                    failures.push("player_start has feet_mm without facing_udeg or the reverse".into());
+                    None
+                }
+            };
+            if recorded.is_some() != d.derives_exit() {
+                failures.push(if d.derives_exit() {
+                    format!("player_start has no exit feet and facing, though its {} start derives them", d.mode())
+                } else {
+                    "player_start has exit feet and facing, though a seated start without exit_witness derives none".into()
+                });
+            }
+            let (Some(v), Some(a)) = (r.vehicles.first(), &r.actor) else { return Ok(()) };
+            let vehicle = load(content, &v.pack, &v.pack_digest, "vehicles[0]")?;
+            let actor = load(content, &a.pack, &a.pack_digest, "actor")?;
+            if let Err(e) = seated_start(&vehicle.bundle, &actor.bundle, s) {
+                failures.push(format!("player_start: {e:#}"));
+                return Ok(());
+            }
+            if !d.derives_exit() {
+                return Ok(());
+            }
+            match prepared_start(&vehicle.bundle, &actor.bundle, s) {
+                Err(e) => failures.push(format!("player_start: {e:#}")),
+                Ok(x) if recorded != Some((x.feet_mm, x.facing_udeg)) => failures.push(format!(
+                    "player_start (feet and facing {recorded:?}) is not the exit re-derived from the packs (feet {:?} mm, facing {} µdeg)",
+                    x.feet_mm, x.facing_udeg
+                )),
+                Ok(_) => {}
+            }
+        }
+    }
+    Ok(())
 }
 #[derive(Debug, Deserialize)]
 pub struct TerrainLevel {
@@ -222,6 +421,10 @@ fn verify_inner(
 ) -> Result<()> {
     ensure!(r.format == FORMAT, "record format {} is not {FORMAT}", r.format);
     ensure!(r.scenario == scenario, "the record is scenario {:?}, not the requested {scenario:?}", r.scenario);
+    // WP-F8 §8: the prepared start.
+    if let Err(e) = player_start_failures(r, content, failures) {
+        failures.push(format!("{e:#}"));
+    }
     match (&r.world, route_name) {
         (Some(_), None) => failures.push("the record has a world, but no route name was given (--route-name)".into()),
         (None, Some(name)) => failures.push(format!("a route name ({name:?}) was given, but the record has no world")),

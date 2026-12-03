@@ -54,6 +54,12 @@ header = """
  *  refuses a call made in another mode with UC_BAD_FP_MODE before any argument or state is read,
  *  and writes no output (uc_create's handle included). A client that ran in another mode before
  *  UC_CAP_FP_MODE (a directed rounding mode on Linux) now gets UC_BAD_FP_MODE.
+ * Walking (UC_CAP_WALK, v3.4, WP-F8 section 7): UC_CREATE kind UC_KIND_WALKER (content the actor
+ *  ordinal, a pure yaw); UC_WALK latches a walker's input and runs its action, fenced by frame,
+ *  frame_epoch and pose_epoch; UC_DOOR_ORDER and UC_LIFT_CALL name the ship (frame and frame_epoch
+ *  zero) with the acting actor in the payload; command 23 is reserved. UcWalker, UcLiftState and
+ *  UcAperture arrive with UcBuffers and UcPublication v3.4 (covered together); UcStatus v3.4 adds
+ *  the walker diagnostics. UC_CAP_WALK_GRANTS (bit 18) is reserved for F8 Part B.
  * Nanosecond timestamps are session-local. Grant admission, due, effective and
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
  */
@@ -115,12 +121,13 @@ UCSIM_ASSERT(offsetof(struct UcActuation, mode) == 24, "actuation mode");
 UCSIM_ASSERT(offsetof(struct UcActuation, demanded) == 32, "actuation demanded");
 UCSIM_ASSERT(offsetof(struct UcActuation, applied) == 56, "actuation applied");
 UCSIM_ASSERT(offsetof(struct UcActuation, pilot) == 80, "actuation pilot");
-UCSIM_ASSERT(sizeof(struct UcPublication) == 136, "UcPublication size");
+UCSIM_ASSERT(sizeof(struct UcPublication) == 152, "UcPublication size");
+UCSIM_ASSERT(offsetof(struct UcPublication, walker_count) == 136, "publication v3.3 prefix");
 UCSIM_ASSERT(offsetof(struct UcPublication, tombstone_count) == 112, "publication v3.0 prefix");
 UCSIM_ASSERT(offsetof(struct UcPublication, motion_count) == 120, "publication v3.1 prefix");
 UCSIM_ASSERT(offsetof(struct UcPublication, actuation_count) == 124, "publication actuation count");
 UCSIM_ASSERT(offsetof(struct UcPublication, quantum_count) == 128, "publication v3.2 prefix");
-UCSIM_ASSERT(sizeof(struct UcBuffers) == 136, "UcBuffers size");
+UCSIM_ASSERT(sizeof(struct UcBuffers) == 184, "UcBuffers size");
 UCSIM_ASSERT(offsetof(struct UcBuffers, tombstones) == 72, "buffers v3.0 prefix");
 UCSIM_ASSERT(offsetof(struct UcBuffers, motions) == 88, "buffers v3.1 prefix");
 UCSIM_ASSERT(offsetof(struct UcBuffers, actuations) == 104, "buffers actuations");
@@ -134,7 +141,28 @@ UCSIM_ASSERT(offsetof(struct UcQuantum, departure_tick) == 56, "quantum departur
 UCSIM_ASSERT(offsetof(struct UcQuantum, travelled_mm) == 80, "quantum travelled");
 UCSIM_ASSERT(offsetof(struct UcQuantum, speed_mm_s) == 96, "quantum speed");
 UCSIM_ASSERT(sizeof(struct UcQuantumOrder) == 24, "UcQuantumOrder size");
-UCSIM_ASSERT(sizeof(struct UcStatus) == 72, "UcStatus size");
+UCSIM_ASSERT(sizeof(struct UcStatus) == 104, "UcStatus size");
+UCSIM_ASSERT(offsetof(struct UcStatus, walk_carry_refusals) == 72, "status v3.0 prefix");
+UCSIM_ASSERT(offsetof(struct UcBuffers, walkers) == 136, "buffers v3.3 prefix");
+UCSIM_ASSERT(offsetof(struct UcBuffers, lifts) == 152, "buffers lifts");
+UCSIM_ASSERT(offsetof(struct UcBuffers, apertures) == 168, "buffers apertures");
+UCSIM_ASSERT(sizeof(struct UcWalker) == 176, "UcWalker size");
+UCSIM_ASSERT(offsetof(struct UcWalker, pose_epoch) == 40, "walker pose epoch");
+UCSIM_ASSERT(offsetof(struct UcWalker, jump_seq) == 64, "walker jump sequence");
+UCSIM_ASSERT(sizeof(struct UcLiftState) == 80, "UcLiftState size");
+UCSIM_ASSERT(offsetof(struct UcLiftState, generation) == 16, "lift generation");
+UCSIM_ASSERT(offsetof(struct UcLiftState, start) == 48, "lift start");
+UCSIM_ASSERT(offsetof(struct UcLiftState, vel) == 64, "lift displacement");
+UCSIM_ASSERT(offsetof(struct UcLiftState, queue) == 72, "lift queue");
+UCSIM_ASSERT(sizeof(struct UcAperture) == 48, "UcAperture size");
+UCSIM_ASSERT(offsetof(struct UcAperture, generation) == 16, "aperture generation");
+UCSIM_ASSERT(offsetof(struct UcAperture, collision_open) == 28, "aperture collision");
+UCSIM_ASSERT(offsetof(struct UcAperture, credit) == 36, "aperture credit");
+UCSIM_ASSERT(offsetof(struct UcAperture, since) == 40, "aperture since");
+UCSIM_ASSERT(sizeof(struct UcWalk) == 72, "UcWalk size");
+UCSIM_ASSERT(sizeof(struct UcDoorOrder) == 24, "UcDoorOrder size");
+UCSIM_ASSERT(sizeof(struct UcLiftCall) == 24, "UcLiftCall size");
+UCSIM_ASSERT((UC_CAP_FP_MODE & UC_CAP_WALK) == 0 && (UC_CAP_WALK & UC_CAP_WALK_GRANTS) == 0, "capability bits");
 UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 112, "UcCorpusTick size");
 UCSIM_ASSERT(sizeof(struct UcCorpusCommand) == 184, "UcCorpusCommand size");

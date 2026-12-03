@@ -50,6 +50,11 @@ pub struct World<M: FlightModel = Reference> {
     settled: (u64, std::collections::BTreeSet<(PersistId, u32)>),
     /// Spatial work counters (WP-F6 §12 "No spatial work"): diagnostics, never state.
     counters: Counters,
+    /// WP-F8: the tick's snapshots the walkers read, the walker diagnostics, and the last tick whose stage 1 began (never
+    /// state).
+    walk_tick: walk_rules::WalkTick,
+    walk_counts: walk_rules::WalkCounts,
+    begun: u64,
 }
 
 /// Spatial work and a leg's operations, counted for WP-F6 §12's transit test. Diagnostics only.
@@ -410,6 +415,9 @@ impl<M: FlightModel> World<M> {
             spin_evaluations: Default::default(),
             settled: Default::default(),
             counters: Default::default(),
+            walk_tick: Default::default(),
+            walk_counts: Default::default(),
+            begun: 0,
             exec: Executor::new(rules, seed),
             registry: Registry {
                 mint: 1,
@@ -480,6 +488,22 @@ impl<M: FlightModel> World<M> {
     /// settled in stage 1 (an `index = 0` Abort) skips stages 2–6. Returns the quantum events of stages 3q and 6, in
     /// emission order.
     pub fn advance(&mut self, tick: Tick) -> Vec<crate::quantum::Event> {
+        self.begin_tick(tick.0);
+        // WP-F8: the snapshots the walkers read — each ship's pose after stage 1, each lift's offset before stage 4.
+        let mut snapshot = walk_rules::WalkTick { tick: tick.0, ..Default::default() };
+        for (id, e) in self.exec.states() {
+            if let Some(part) = &e.ship {
+                snapshot.poses.insert(*id, (e.pos, e.orientation));
+                let si = self.ship_interior(e.content);
+                if !si.lifts.is_empty() {
+                    let offsets = (0..si.lifts.len() as u32)
+                        .map(|l| Self::carriage_offset(&si, l, &si.lift(&part.lifts, l), tick.0.saturating_sub(1)))
+                        .collect();
+                    snapshot.carriages.insert(*id, offsets);
+                }
+            }
+        }
+        self.walk_tick = snapshot;
         let ids: Vec<PersistId> = self.exec.states().keys().copied().collect();
         let before = self.spins(tick.0.saturating_sub(1));
         if self.settled.0 != tick.0 {
@@ -518,8 +542,11 @@ impl<M: FlightModel> World<M> {
                 self.stage_3q(*id, tick.0, &before, &mut events);
             }
         }
+        let walkers: std::collections::BTreeSet<PersistId> =
+            ids.iter().copied().filter(|id| self.exec.states()[id].walker.is_some()).collect();
         for ((id, (env, _)), c) in ids.iter().zip(&samples).zip(&columns) {
             match c {
+                Column::Ordinary if walkers.contains(id) => {}
                 Column::Ordinary => {
                     let content = &*self.content;
                     self.exec.step_entity(*id, tick, &[*env], content).expect("a listed entity steps");
@@ -528,14 +555,38 @@ impl<M: FlightModel> World<M> {
                 Column::Settled => {}
             }
         }
+        // WP-F8 §4.1: stage 4 the lifts, then the walkers' stages 3–5 in persistent-id order.
+        self.stage_4_lifts(tick.0);
+        let walker_samples: BTreeMap<PersistId, (Environment, bool)> =
+            ids.iter().zip(&samples).filter(|(id, _)| walkers.contains(id)).map(|(id, s)| (*id, *s)).collect();
+        self.stage_walkers(tick.0, &walker_samples);
         let after = self.spins(tick.0);
+        let grounded_at_start: BTreeMap<PersistId, bool> = walkers
+            .iter()
+            .filter_map(|id| self.exec.states().get(id).map(|e| (*id, e.walker.as_ref().is_some_and(|w| w.grounded))))
+            .collect();
+        let contact_before = self.contact_ships(tick.0);
+        let ship_frames = |w: &Self| -> Vec<(PersistId, u32)> { w.exec.states().iter().filter(|(_, e)| e.ship.is_some()).map(|(id, e)| (*id, e.frame)).collect() };
+        let ships_before = ship_frames(self);
+        let mut skip_walkers = std::collections::BTreeSet::new();
         for ((id, (_, skip)), c) in ids.iter().zip(&samples).zip(&columns) {
             match c {
-                Column::Ordinary if !skip => self.crossings(*id, &after),
+                Column::Ordinary if *skip && walkers.contains(id) => {
+                    skip_walkers.insert(*id);
+                }
+                Column::Ordinary if !skip => self.crossings(*id, &after, grounded_at_start.get(id).copied()),
                 Column::Transit => self.stage_6q(*id, tick.0, &after, &mut events),
                 _ => {}
             }
         }
+        // WP-F8 §4.1 stage 6: the walker membership crossings, then the sensors, deferred closes and settling.
+        self.walker_crossings(&after, &grounded_at_start, &skip_walkers);
+        // Only a ship that changed frames can take a support out of a walker's contact set (a relocated walker's is cleared).
+        if ship_frames(self) != ships_before {
+            self.reconcile_supports(tick.0);
+        }
+        self.stage_6_doors(tick.0);
+        self.arrival_check(&contact_before, &skip_walkers, tick.0);
         self.settled.1.clear();
         events
     }
@@ -550,7 +601,11 @@ impl<M: FlightModel> World<M> {
         if self.settled.0 != tick.0 {
             self.settled = (tick.0, Default::default());
         }
+        self.begin_tick(tick.0);
         match *op {
+            Op::Walk(f, w) => self.walk_op(f, w, tick.0),
+            Op::DoorOrder { ship, aperture, action, access, .. } => self.door_order(ship, aperture, action, access, tick.0),
+            Op::LiftCall { ship, lift, stop, close, source, .. } => self.lift_call(ship, lift, stop, close, source, tick.0),
             Op::Create(c) => self.create(c),
             Op::Destroy(f) => self.destroy(f),
             Op::Reframe(f, frame) => match self.fence(&f) {
@@ -836,7 +891,7 @@ impl<M: FlightModel> World<M> {
     ///    added);
     /// 6. a frame without a grid: continue;
     /// 7. past the system root: **Zero**.
-    fn walk(&self, frame: u32, pos: Exact, spins: &Spins) -> Walk {
+    fn walk(&self, frame: u32, pos: Exact, spins: &Spins, skip_own_ship: bool) -> Walk {
         Counters::bump(&self.counters.walks);
         let out = |climbed| Walk { source: GravitySource::OutOfRange, climbed, at: [0; 3] };
         if !position::in_range(pos) || !self.registry.frames.contains_key(&frame) {
@@ -845,6 +900,17 @@ impl<M: FlightModel> World<M> {
         let mut climbed = Vec::new();
         let (mut f, mut p) = (frame, pos);
         loop {
+            // WP-F8 §5.1: a ship frame whose `interior` grid has a nonzero, non-inheriting gravity is its source over the
+            // whole frame — skipped for a walker at its own frame that meets the exit condition (finding r11-8).
+            if let Some(FrameKind::Ship { owner }) = self.registry.frames.get(&f).map(|x| x.kind)
+                && !(skip_own_ship && f == frame)
+                && let Some(e) = self.exec.states().get(&owner)
+                && let Some(g) = self.content.vehicle_interior(e.content).and_then(|i| i.grid.as_ref())
+                && g.gravity_um_s2 != [0; 3]
+                && !g.inherit
+            {
+                return Walk { source: GravitySource::Grid { frame: f, gravity_um_s2: g.gravity_um_s2 }, climbed, at: p };
+            }
             if let Some(c) = self.content.frame(f) {
                 match (c.body, c.grid) {
                     (Some(b), Some(g)) => {
@@ -875,7 +941,7 @@ impl<M: FlightModel> World<M> {
 
     /// Which gravity source governs a point of `frame` in the state labelled `tick` (WP-F3 §5.3, WP-F5 §3.1).
     pub fn gravity_source(&self, frame: u32, pos: Exact, tick: u64) -> GravitySource {
-        self.walk(frame, pos, &self.queried_spins(tick)).source
+        self.walk(frame, pos, &self.queried_spins(tick), false).source
     }
 
     /// A point of `frame` carried link by link into frame `to` in the state labelled `tick`, exactly as a reframe
@@ -912,7 +978,8 @@ impl<M: FlightModel> World<M> {
     ///   body's law at the position in the body frame (§4.2 steps 3–5), computed before the air's velocity (step 6).
     fn sample(&self, e: &Entity, spins: &Spins) -> (Environment, bool) {
         Counters::bump(&self.counters.samples);
-        let walk = self.walk(e.frame, e.pos, spins);
+        let skip = e.walker.is_some() && matches!(self.registry.frames.get(&e.frame).map(|f| f.kind), Some(FrameKind::Ship { .. })) && self.exit_condition(e);
+        let walk = self.walk(e.frame, e.pos, spins, skip);
         let vector = match walk.source {
             GravitySource::OutOfRange => return (Environment::default(), true),
             GravitySource::Zero => None,
@@ -976,7 +1043,9 @@ impl<M: FlightModel> World<M> {
     /// `r + h`; then entries, while a child body of its frame contains its position carried down that body's link.
     /// Each step is one ordinary reframe at `q(k)`, committed on its own; the first refused step ends the loop. Each
     /// phase is bounded by the frame depth on its own.
-    fn crossings(&mut self, id: PersistId, spins: &Spins) {
+    /// A walker's crossings use the walker relocation (WP-F8 §5.2): `walker` is its grounded flag at the start of this
+    /// stage 6 (`None` for any other entity).
+    fn crossings(&mut self, id: PersistId, spins: &Spins, walker: Option<bool>) {
         Counters::bump(&self.counters.crossings);
         for _ in 0..=limits::DEPTH {
             let e = self.exec.states()[&id].clone();
@@ -985,7 +1054,11 @@ impl<M: FlightModel> World<M> {
                 break;
             }
             let parent = self.registry.frames[&e.frame].parent;
-            if !self.relocate(id, &e, parent, spins) {
+            let moved = match walker {
+                Some(grounded) => self.walker_relocate(id, parent, spins, true, grounded),
+                None => self.relocate(id, &e, parent, spins),
+            };
+            if !moved {
                 return;
             }
         }
@@ -1000,7 +1073,11 @@ impl<M: FlightModel> World<M> {
                 contains(Extent::Sphere(rule.grid_radius()), c.pos).then_some((b, link, c))
             });
             let Some((into, link, c)) = into else { break };
-            if !self.enter(id, &e, into, &link, c) {
+            let moved = match walker {
+                Some(grounded) => self.walker_relocate(id, into, spins, true, grounded),
+                None => self.enter(id, &e, into, &link, c),
+            };
+            if !moved {
                 return;
             }
         }
@@ -1039,15 +1116,17 @@ impl<M: FlightModel> World<M> {
         let Some(depth) = self.depth(c.frame) else {
             return denied(c.id);
         };
-        let (Some(orientation), Some(vel)) = (Quat::from_raw(c.orientation), position::velocity_from_mm_s(c.vel_mm_s))
+        let (Some(mut orientation), Some(vel)) = (Quat::from_raw(c.orientation), position::velocity_from_mm_s(c.vel_mm_s))
         else {
             return denied(c.id);
         };
+        let mut walker = None;
         let ship_frame = match c.kind {
             Kind::Ship => {
                 if c.content as usize >= self.content.vehicles()
                     || depth + 1 > limits::DEPTH
                     || self.registry.next_frame == u32::MAX
+                    || !self.within_reserves(c.content)
                 {
                     return denied(c.id);
                 }
@@ -1057,6 +1136,22 @@ impl<M: FlightModel> World<M> {
                 if c.content != 0 {
                     return denied(c.id);
                 }
+                None
+            }
+            // WP-F8 §7.1: an actor ordinal, a pure yaw (its facing, the stored orientation F8-3's quaternion of it), the
+            // velocity within ±100 m/s per axis and the feet within ±2²² mm of the frame's origin.
+            Kind::Walker => {
+                let Some(facing) = crate::walk::input::facing_of_create(c.orientation) else {
+                    return denied(c.id);
+                };
+                if c.content as usize >= self.content.actors()
+                    || vel.iter().any(|v| v.abs() > crate::walk::input::VEL_MAX)
+                    || c.pos_mm.iter().any(|p| p.unsigned_abs() > crate::walk::POSITION_MAX_MM as u64)
+                {
+                    return denied(c.id);
+                }
+                orientation = crate::walk::input::facing_quat(facing);
+                walker = Some(crate::registry::WalkerPart::created(facing));
                 None
             }
         };
@@ -1128,6 +1223,8 @@ impl<M: FlightModel> World<M> {
                 actuation: Default::default(),
                 model,
                 quantum: Default::default(),
+                apertures: BTreeMap::new(),
+                lifts: BTreeMap::new(),
             }
         });
         self.exec.insert(
@@ -1143,6 +1240,7 @@ impl<M: FlightModel> World<M> {
                 orientation,
                 angular: [0; 3],
                 ship,
+                walker,
             },
         );
         Outcome {
@@ -1352,6 +1450,9 @@ impl<M: FlightModel> World<M> {
             spin_evaluations: Default::default(),
             settled: Default::default(),
             counters: Default::default(),
+            walk_tick: Default::default(),
+            walk_counts: Default::default(),
+            begun: tick,
         };
         for (&id, frame) in &world.registry.frames {
             // Root and content frames are exactly the content's; nothing else may claim those kinds.
@@ -1402,9 +1503,10 @@ impl<M: FlightModel> World<M> {
                                 h.kind == Kind::Body && h.generation == p.seat.generation
                             }))
                 }
-                (Kind::Body, None) => e.content == 0,
+                (Kind::Body, None) => e.content == 0 && e.walker.is_none(),
+                (Kind::Walker, None) => e.walker.is_some() && (e.content as usize) < world.content.actors(),
                 _ => false,
-            };
+            } && (e.kind == Kind::Walker) == e.walker.is_some();
             if !ship_ok
                 || e.generation == 0
                 || e.membership == 0
@@ -1447,6 +1549,8 @@ impl<M: FlightModel> World<M> {
                 world.validate_quantum(*id, e, tick).map_err(CodecError)?;
             }
         }
+        // WP-F8 §2.4, §6.2, §6.3: the walkers, the ships' sparse rows and the global reserves.
+        world.validate_f8(tick).map_err(CodecError)?;
         Ok(world)
     }
 }
@@ -1466,6 +1570,21 @@ impl uc_core::ruleset::CoreCodec for Never {
 mod quantum_rules;
 pub use quantum_rules::QuantumView;
 
+/// WP-F8: doors and lifts in the tick (stage 1 orders and calls, stage 4 lifts, stage 6 sensors and settling).
+#[path = "world_aboard.rs"]
+mod aboard_rules;
+pub use aboard_rules::{ApertureView, LiftView};
+
+/// WP-F8: the walkers in the tick (`UC_WALK`, stages 3–5, stage 6 crossings, the walker relocation).
+#[path = "world_walk.rs"]
+mod walk_rules;
+pub use walk_rules::WalkCounts;
+
+/// WP-F8 §8 at runtime (note i29): a seat exit's floor against the walker's full contact set.
+#[path = "world_exit.rs"]
+mod exit_rules;
+pub use exit_rules::{SeatExit, SeatExitRefused};
+
 #[cfg(test)]
 #[path = "world_frames_tests.rs"]
 mod frames_tests;
@@ -1473,3 +1592,7 @@ mod frames_tests;
 #[cfg(test)]
 #[path = "world_env_tests.rs"]
 mod env_tests;
+
+/// WP-F8: restore's checks of the walkers, the ships' sparse rows and the global reserves.
+#[path = "world_f8_restore.rs"]
+mod f8_restore;

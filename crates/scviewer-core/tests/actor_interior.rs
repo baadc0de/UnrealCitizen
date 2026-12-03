@@ -185,7 +185,7 @@ fn the_prepared_packs_are_within_the_admission_bounds() {
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e} (the recorded pack is required)", path.display()));
         Bundle::decode(&bytes).unwrap().0
     };
-    for scenario in ["c2_hangar", "golem_showcase", "phase1_route"] {
+    for scenario in ["c2_hangar", "golem_showcase", "phase1_route", "phase1_clearance"] {
         let file = content().join("SCPrepared").join(format!("{scenario}.json"));
         let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e} (the recorded scenario is required)", file.display()));
         let record: Record = serde_json::from_str(&text).unwrap();
@@ -216,12 +216,15 @@ fn the_prepared_packs_are_within_the_admission_bounds() {
         }
         let b = record.bundle.as_ref().unwrap_or_else(|| panic!("{scenario}: the record names no bundle"));
         let bundle = decode(&b.pack);
-        if scenario == "phase1_route" {
+        if scenario == "phase1_route" || scenario == "phase1_clearance" {
             let mut n = 0usize;
             let mut trees = 0usize;
+            // i34: each section's decode table, `8 (O_s + 1) + 4 ⌈N_s ÷ 16⌉` bytes, from its own counts.
+            let mut tables = 0usize;
             for s in &bundle.sections {
                 if let Some(pack) = s.body.contact() {
                     n += triangles(pack);
+                    tables += 8 * (pack.objects.len() + 1) + 4 * triangles(pack).div_ceil(16);
                     let grid = pack.objects.iter().any(|o| o.layer == uc_pack::Layer::Grid && !o.triangles.is_empty());
                     let rest = pack.objects.iter().any(|o| o.layer != uc_pack::Layer::Grid && !o.triangles.is_empty());
                     trees += usize::from(grid) + usize::from(rest);
@@ -231,9 +234,37 @@ fn the_prepared_packs_are_within_the_admission_bounds() {
                 }
             }
             let forest = 20 * n + 32 * trees;
-            println!("phase1_route bundle: N = {n} contact triangles, T = {trees} trees, forest 20 N + 32 T = {forest} bytes ({:.1} MB)", forest as f64 / 1e6);
-            assert_eq!(n, 5_199_614, "phase1_route: §3.4's bundle total");
+            println!("{scenario} bundle: N = {n} contact triangles, T = {trees} trees, forest 20 N + 32 T = {forest} bytes ({:.1} MB)", forest as f64 / 1e6);
+            // WP-F8 implementation note i29: phase1_route is the Golem's flight (the C2 left for phase1_clearance).
+            let want = if scenario == "phase1_route" { 5_129_497 } else { 5_199_614 };
+            assert_eq!(n, want, "{scenario}: §3.4's bundle total");
             assert!(forest <= 104_000_000, "{forest} bytes exceed the 104 MB of §4.4");
+            // The index-build gate (§10): the walker forests built as the session builds them, their bytes within the
+            // bound and the build time reported.
+            let start = std::time::Instant::now();
+            let mut built = 0usize;
+            let sections: Vec<&uc_pack::Section> = bundle.sections.iter().collect();
+            for (k, s) in sections.iter().enumerate() {
+                let Some(pack) = s.body.contact() else { continue };
+                let interior = sections.iter().skip(k + 1).find_map(|t| match &t.body {
+                    Body::Interior(i) if t.id == s.id => Some(i),
+                    _ => None,
+                });
+                let forest = match (s.body.kind(), interior) {
+                    (Kind::Vehicle, Some(i)) => {
+                        let si = uc_rules::aboard::ShipInterior::new(pack, i);
+                        uc_rules::broad::Forest::build(pack, &si.carriage_of, si.lifts.len())
+                    }
+                    _ => uc_rules::broad::Forest::build(pack, &[], 0),
+                };
+                built += forest.bytes();
+            }
+            let bound = forest + tables;
+            println!(
+                "{scenario} walker index: {built} bytes built in {:.2} s, against 20 N + 32 T + the decode tables {tables} = {bound}",
+                start.elapsed().as_secs_f64()
+            );
+            assert!(built <= bound, "{built} bytes exceed 20 N + 32 T + tables = {bound} (Astra r3 of PR #107, finding 19)");
         }
     }
 }

@@ -1,11 +1,11 @@
 {
-  "name": "Phase 1 route: Crusader C2 Hercules in Green Glade's large hangar, a second C2 at Lorville, the Golem on Green Glade's pad",
+  "name": "Phase 1 route: the Drake Golem on Green Glade's pad, Lorville's pad free for its touchdown",
   "environments": [
     "Data/ObjectContainers/PU/loc/mod/stanton/station/ser/reststop_ext/rs_ext_hur-l1.socpak",
     "Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_xltop_001_lorville.socpak",
     "Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_lrgfrnt_001_rest_occu.socpak"
   ],
-  "start_environment": 2,
+  "start_environment": 0,
   "world": "World/phase1-route.json",
   "terrain_mesh": {
     "frame": [
@@ -15,12 +15,10 @@
     ],
     "texels": 16
   },
-  "vehicle": "CRUS_Starlifter_C2",
+  "vehicle": "DRAK_Golem",
   "skin": "default",
-  "player": { "camera": "first" },
+  "player": { "camera": "first", "start_seat": "child/3:DRAK_Golem_SCItem_Seat_Pilot/pos_sit_pilot" },
   "placements": [
-    { "vehicle": "CRUS_Starlifter_C2", "landing_area": "4cb68bf3-6880-25e8-97ab-1cdc2d3404bf", "pilot": true },
-    { "vehicle": "CRUS_Starlifter_C2", "landing_area": "49ea16e7-82ef-cbb7-ef8d-e8e70507e488" },
-    { "vehicle": "DRAK_Golem", "landing_area": "46d590e9-f0bf-7437-7d9d-5db8525235b6" }
+    { "vehicle": "DRAK_Golem", "landing_area": "46d590e9-f0bf-7437-7d9d-5db8525235b6", "pilot": true }
   ]
 }

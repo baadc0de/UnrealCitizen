@@ -412,6 +412,55 @@ FString SCPrepareDeep::PaintProblem(const FUCPrepared& Record, const FUCScenario
     return FString();
 }
 
+FString SCPrepareDeep::StartSeatProblem(const FUCPrepared& Record, const FUCScenario& Source)
+{
+    if (Source.StartSeat.IsEmpty()) return FString();
+    if (Record.Vehicles.IsEmpty()) return FString::Printf(TEXT("scenario %s: start_seat %s, but the record has no vehicle"), *Record.Scenario, *Source.StartSeat);
+    // child/<i>:<entity>/<bone>
+    FString Child, Bone, Index, Entity;
+    if (!Source.StartSeat.Split(TEXT("/"), &Child, &Bone, ESearchCase::CaseSensitive, ESearchDir::FromEnd) || !Child.StartsWith(TEXT("child/")) ||
+        !Child.Split(TEXT(":"), &Index, &Entity) || Entity.IsEmpty() || Bone.IsEmpty())
+        return FString::Printf(TEXT("scenario %s: start_seat %s is no child seat pose id (child/<i>:<entity>/<bone>)"), *Record.Scenario, *Source.StartSeat);
+    const FString& Level = Record.Vehicles[0].Level;
+    UPackage* Package = LoadPackage(nullptr, *Level, LOAD_None);
+    UWorld* World = Package ? UWorld::FindWorldInPackage(Package) : nullptr;
+    if (!World || !World->PersistentLevel) return FString::Printf(TEXT("scenario %s: cannot load %s for its start seat"), *Record.Scenario, *Level);
+    // The indexed child (`child/<i>`) of the vehicle, not every instance sharing its entity and attachment (Astra r3 of PR #107,
+    // finding 18).
+    const int32 Ordinal = Index.RightChop(6).IsNumeric() ? FCString::Atoi(*Index.RightChop(6)) : INDEX_NONE;
+    TArray<FString> Seats;
+    FString Why;
+    for (AActor* Actor : World->PersistentLevel->Actors)
+        if (const ASCVehicle* Vehicle = Cast<ASCVehicle>(Actor))
+        {
+            for (const FSCSceneInstance& I : Vehicle->Manifest.Children)
+                if (I.Seat.IsSet()) Seats.Add(FString::Printf(TEXT("%s/%s"), *I.EntityName, *I.Seat->Attachment.ToString()));
+            bool bNoSeat = false;
+            const FString Problem = IndexedSeatProblem(Vehicle->Manifest.Children, Ordinal, Entity, Bone, bNoSeat);
+            if (Problem.IsEmpty()) return FString();
+            if (!bNoSeat || Why.IsEmpty()) Why = Problem;
+        }
+    if (Why.IsEmpty()) Why = TEXT("names no seat record");
+    return FString::Printf(TEXT("scenario %s: start_seat %s %s in %s (its seats: %s)"), *Record.Scenario, *Source.StartSeat, *Why, *Level,
+                           *FString::Join(Seats, TEXT(", ")));
+}
+
+FString SCPrepareDeep::IndexedSeatProblem(const TArray<FSCSceneInstance>& Children, int32 Index, const FString& Entity, const FString& Bone, bool& bNoSeat)
+{
+    bNoSeat = true;
+    if (!Children.IsValidIndex(Index)) return TEXT("names no child of the vehicle at its index");
+    const FSCSceneInstance& I = Children[Index];
+    if (!I.Seat.IsSet() || !I.EntityName.Equals(Entity, ESearchCase::CaseSensitive) || I.Seat->Attachment != FName(*Bone))
+        return TEXT("names no seat record at its index (entity and attachment)");
+    bNoSeat = false;
+    if (I.Seat->Role != ESCSeatRole::Driver)
+    {
+        const TCHAR* Role = I.Seat->Role == ESCSeatRole::Crew ? TEXT("crew") : TEXT("unknown");
+        return FString::Printf(TEXT("is no pilot seat (role %s): a scenario starts the player in a pilot seat of its vehicle"), Role);
+    }
+    return FString();
+}
+
 FString SCPrepareDeep::Problem(const FUCPrepared& Record, const FUCScenario& Source, const FString& RecordFile, const FString& ArchiveBuild,
                                const FString& Writer, FPaintResolver ResolvePaint)
 {

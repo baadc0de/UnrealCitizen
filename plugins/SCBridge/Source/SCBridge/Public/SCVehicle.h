@@ -876,6 +876,10 @@ public:
     UPROPERTY() TArray<FSCThrusterBinding> Thrusters;
     UPROPERTY(Transient) ESCThrusterPreviewMode ThrusterPreview = ESCThrusterPreviewMode::Minimum;
     UPROPERTY(Transient) bool bThrusterPreviewActive = false;
+    /** WP-F8 §8 (findings r11-11, r12-3): the placement binding — the prepared record's placement id the game's scenario
+     *  set on this ship when it loaded it for that placement (INDEX_NONE: none). Read back by the contact gate, never taken
+     *  from a command line. */
+    UPROPERTY(Transient) int32 ScenarioPlacement = INDEX_NONE;
     bool SetThrusterPreview(ESCThrusterPreviewMode Mode);
     UPROPERTY(BlueprintReadOnly, Category = "SC") TObjectPtr<USCClipCatalog> ClipCatalog;
     /** The environment state its rigs were last posed in (FSCEnvironment::SetState: open, closed, bind); saved, so a

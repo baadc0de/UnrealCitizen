@@ -52,13 +52,15 @@ bool FUCSimApiTest::RunTest(const FString&)
     TestEqual(TEXT("version"), A->version, uint32(UC_ABI_VERSION));
     TestEqual(TEXT("whole table copied"), A->size, uint32(sizeof(UcApi)));
     for (const uint64 Cap : {uint64(UC_CAP_OFFLINE), uint64(UC_CAP_LIVE), uint64(UC_CAP_LOOPBACK), uint64(UC_CAP_CORPUS), uint64(UC_CAP_REGISTRY),
-                             uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT), uint64(UC_CAP_ENVIRONMENT), uint64(UC_CAP_QUANTUM), uint64(UC_CAP_FP_MODE)})
+                             uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT), uint64(UC_CAP_ENVIRONMENT), uint64(UC_CAP_QUANTUM), uint64(UC_CAP_FP_MODE),
+                             uint64(UC_CAP_WALK)})
         TestTrue(FString::Printf(TEXT("capability 0x%llx"), (unsigned long long)Cap), (A->capabilities & Cap) != 0);
     // Code review r6: the negotiation accepts this table, and refuses it without any capability the game needs (an F4
-    // library lacks UC_CAP_ENVIRONMENT and runs the old rotating-link rule).
+    // library lacks UC_CAP_ENVIRONMENT and runs the old rotating-link rule; a v3.3 library lacks UC_CAP_WALK and refuses
+    // the v3.4 buffers Read submits: review of PR #107, Kimi finding 8).
     TestEqual(TEXT("this table accepted"), UCSim::CheckApi(UC_OK, *A), uint32(UC_OK));
     for (const uint64 Cap : {uint64(UC_CAP_SCHEDULE), uint64(UC_CAP_REGISTRY), uint64(UC_CAP_TOMBSTONES), uint64(UC_CAP_FLIGHT),
-                             uint64(UC_CAP_ENVIRONMENT)})
+                             uint64(UC_CAP_ENVIRONMENT), uint64(UC_CAP_QUANTUM), uint64(UC_CAP_WALK)})
     {
         UcApi Older = *A;
         Older.capabilities &= ~Cap;
@@ -240,7 +242,7 @@ bool FUCSimCorpusTest::RunTest(const FString&)
     for (const FString& E : R.Errors) AddError(E);
     TestTrue(TEXT("corpus passes through the DLL"), R.bPass);
     TestTrue(FString::Printf(TEXT("negative control named tick 2 (%s)"), *R.Perturbed), R.Perturbed.Contains(TEXT("tick=2")));
-    TestEqual(TEXT("thirty-eight cases (thirty-three corpus logs, eight on the WP-F5 world toy and ten WP-F6 quantum cases on the route bundle among them; five arbitration traces)"), R.Cases, 38);
+    TestEqual(TEXT("fifty-three cases (forty-eight corpus logs, eight on the WP-F5 world toy, ten WP-F6 quantum cases on the route bundle and fifteen WP-F8 walk cases on the walk bundle among them; five arbitration traces)"), R.Cases, 53);
     TestEqual(TEXT("sessions released"), UCSim::LiveSessions(), Before);
     for (const FString& L : R.Lines) AddInfo(L);
     return true;
@@ -775,6 +777,9 @@ bool FUCSimFpModeTest::RunTest(const FString&)
         Empty.motion_stride = sizeof(UcMotion);
         Empty.actuation_stride = sizeof(UcActuation);
         Empty.quantum_stride = sizeof(UcQuantum);
+        Empty.walker_stride = sizeof(UcWalker);
+        Empty.lift_stride = sizeof(UcLiftState);
+        Empty.aperture_stride = sizeof(UcAperture);
         const UcCursor Fresh = UCSim::FreshCursor();
         OutHeader = UCSim::Record<UcPublication>();
         Out.A = A;
@@ -830,6 +835,181 @@ bool FUCSimFpModeTest::RunTest(const FString&)
         TestEqual(TEXT("destroy"), UCSim::Call(A->destroy, Owned->S), uint32(UC_OK));
         Owned->S = nullptr;
     }
+    TestEqual(TEXT("the test framework's MXCSR as it entered"), _mm_getcsr(), Framework);
+    return true;
+}
+
+// WP-F8 §10 PR 2, "the floating-point mode" (Astra r3 of PR #107, finding 17): walking through the game's call scope. On the
+// walk bundle, every call of one run made with this thread's MXCSR at Mode — a ship created, a walker created 300 mm above
+// its deck (the cast and the landing), its lift called, a door opened, a walk, 60 ticks stepped, a full read, a checkpoint,
+// a fresh session restored from it and both stepped one tick — each leaves the caller's MXCSR exactly Mode; under FTZ | DAZ
+// the publication (the header's hash and counts, every entity, walker, lift and aperture row) and the checkpoint equal
+// the default mode's, and the restored tick equals the uninterrupted one.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimFpModeWalkingTest, "UnrealCitizen.Sim.FpModeWalking", Flags)
+bool FUCSimFpModeWalkingTest::RunTest(const FString&)
+{
+    const unsigned int Framework = _mm_getcsr();
+    const UcApi* A = UCSim::Api();
+    if (!TestNotNull(TEXT("ABI v3 negotiated"), A)) return false;
+    UcConfig Config;
+    FString Error;
+    if (!TestTrue(FString::Printf(TEXT("the walk bundle's config (%s)"), *Error), UCSimCorpus::WalkConfig(UCSimCorpus::DefaultDir(), Config, Error))) return false;
+    auto Cmd = [](uint32 Kind, uint64 Lane, uint64 Generation, uint64 Seq, uint64 Target) {
+        UcCommand C;
+        FMemory::Memzero(C);
+        C.header.size = sizeof(UcCommand);
+        C.header.version = UC_ABI_VERSION;
+        C.header.kind = Kind;
+        C.header.entity = Lane;
+        C.header.generation = Generation;
+        C.header.authority_epoch = 1;
+        C.header.source_seq = Seq;
+        C.header.request_id = Seq;
+        C.header.target_tick = Target;
+        return C;
+    };
+    struct FRun
+    {
+        FOwnedSession Session;
+        UcPublication Header;
+        TArray<UcEntityView> Entities;
+        TArray<UcWalker> Walkers;
+        TArray<UcLiftState> Lifts;
+        TArray<UcAperture> Apertures;
+        TArray<uint8> Checkpoint;
+        uint8 NextHash[32] = {};
+        uint8 RestoredHash[32] = {};
+    };
+    auto Run = [&](unsigned int Mode, FRun& Out) {
+        unsigned int After = 0;
+        auto Scoped = [&](const TCHAR* What, uint32 Expected, auto&& Call) {
+            const bool bCode = TestEqual(FString::Printf(TEXT("%s under 0x%x"), What, Mode), UnderMxcsr(Mode, After, Call), Expected);
+            const bool bMode = TestEqual(FString::Printf(TEXT("%s: the caller's MXCSR after 0x%x"), What, Mode), After, Mode);
+            return bCode && bMode;
+        };
+        UcAdmission Adm;
+        FMemory::Memzero(Adm);
+        auto Submit = [&](const TCHAR* What, UcCommand C) {
+            return Scoped(What, UC_OK, [&] { return UCSim::Call(A->submit, Out.Session.S, &C, 1u, &Adm); }) && TestEqual(FString::Printf(TEXT("%s admitted"), What), Adm.code, uint32(UC_ACCEPTED));
+        };
+        Out.Session.A = A;
+        UcSession* Handle = nullptr;
+        if (!Scoped(TEXT("create"), UC_OK, [&] { return UCSim::Call(A->create, &Config, &Handle); }) || !Handle) return false;
+        Out.Session.S = Handle;
+        const int64 Still[3] = {0, 0, 0};
+        if (!Submit(TEXT("the ship"), UCSim::Create(40, UC_KIND_SHIP, 1, 0, {0, 0, 10000}, Still, 1, 1, 1))) return false;
+        if (!Scoped(TEXT("step 2"), UC_OK, [&] { return UCSim::Call(A->step, Handle, 2u); })) return false;
+        // The ship's frame is the first after the content frames (the hangar is 1).
+        if (!Submit(TEXT("the walker"), UCSim::Create(7, UC_KIND_WALKER, 2, 0, {3000, 0, 300}, Still, 1, 1, 3))) return false;
+        UcCommand Call = Cmd(UC_LIFT_CALL, 40, 1, 2, 5);
+        Call.payload.raw[0] = 7;
+        UcCommand Door = Cmd(UC_DOOR_ORDER, 40, 1, 3, 6);
+        Door.payload.raw[0] = 7;
+        Door.payload.raw[1] = 1 | (uint64(UC_DOOR_OPEN) << 32);
+        UcCommand Walk = Cmd(UC_WALK, 7, 1, 2, 20);
+        Walk.header.frame = 2;
+        Walk.header.frame_epoch = 1;
+        Walk.payload.raw[0] = 1;
+        Walk.payload.raw[4] = 30;
+        if (!Submit(TEXT("the lift call"), Call) || !Submit(TEXT("the door order"), Door) || !Submit(TEXT("the walk"), Walk)) return false;
+        if (!Scoped(TEXT("step 60"), UC_OK, [&] { return UCSim::Call(A->step, Handle, 60u); })) return false;
+        // A full read: generous buffers, the five F8 arrays among them.
+        Out.Entities.SetNumZeroed(64);
+        Out.Walkers.SetNumZeroed(16);
+        Out.Lifts.SetNumZeroed(16);
+        Out.Apertures.SetNumZeroed(64);
+        TArray<UcFrame> Frames;
+        Frames.SetNumZeroed(64);
+        TArray<UcReceipt> Receipts;
+        Receipts.SetNumZeroed(256);
+        TArray<UcEvent> Events;
+        Events.SetNumZeroed(1024);
+        TArray<UcTombstone> Tombstones;
+        Tombstones.SetNumZeroed(64);
+        TArray<UcMotion> Motions;
+        Motions.SetNumZeroed(64);
+        TArray<UcActuation> Actuations;
+        Actuations.SetNumZeroed(64);
+        TArray<UcQuantum> Quantums;
+        Quantums.SetNumZeroed(16);
+        UcBuffers B = UCSim::Record<UcBuffers>();
+        auto Set = [](auto*& Ptr, uint32& Cap, uint32& Stride, auto& Arr) {
+            Ptr = Arr.GetData();
+            Cap = uint32(Arr.Num());
+            Stride = sizeof(*Arr.GetData());
+        };
+        Set(B.frames, B.frame_capacity, B.frame_stride, Frames);
+        Set(B.entities, B.entity_capacity, B.entity_stride, Out.Entities);
+        Set(B.receipts, B.receipt_capacity, B.receipt_stride, Receipts);
+        Set(B.events, B.event_capacity, B.event_stride, Events);
+        Set(B.tombstones, B.tombstone_capacity, B.tombstone_stride, Tombstones);
+        Set(B.motions, B.motion_capacity, B.motion_stride, Motions);
+        Set(B.actuations, B.actuation_capacity, B.actuation_stride, Actuations);
+        Set(B.quantums, B.quantum_capacity, B.quantum_stride, Quantums);
+        Set(B.walkers, B.walker_capacity, B.walker_stride, Out.Walkers);
+        Set(B.lifts, B.lift_capacity, B.lift_stride, Out.Lifts);
+        Set(B.apertures, B.aperture_capacity, B.aperture_stride, Out.Apertures);
+        const UcCursor Fresh = UCSim::FreshCursor();
+        Out.Header = UCSim::Record<UcPublication>();
+        if (!Scoped(TEXT("read"), UC_OK, [&] { return UCSim::Call(A->read, Handle, &Fresh, &B, &Out.Header); })) return false;
+        Out.Entities.SetNum(Out.Header.entity_count);
+        Out.Walkers.SetNum(Out.Header.walker_count);
+        Out.Lifts.SetNum(Out.Header.lift_count);
+        Out.Apertures.SetNum(Out.Header.aperture_count);
+        uint32 Required = 0;
+        if (!Scoped(TEXT("checkpoint size"), UC_TOO_SMALL, [&] { return UCSim::Call(A->checkpoint, Handle, nullptr, 0u, &Required); })) return false;
+        Out.Checkpoint.SetNumZeroed(int32(Required));
+        if (!Scoped(TEXT("checkpoint"), UC_OK, [&] { return UCSim::Call(A->checkpoint, Handle, Out.Checkpoint.GetData(), uint32(Out.Checkpoint.Num()), &Required); }))
+            return false;
+        // The restored tick: a fresh session restored from the checkpoint, both stepped once.
+        FOwnedSession Twin;
+        Twin.A = A;
+        UcSession* TwinHandle = nullptr;
+        if (!Scoped(TEXT("create the twin"), UC_OK, [&] { return UCSim::Call(A->create, &Config, &TwinHandle); }) || !TwinHandle) return false;
+        Twin.S = TwinHandle;
+        if (!Scoped(TEXT("restore"), UC_OK, [&] { return UCSim::Call(A->restore, TwinHandle, Out.Checkpoint.GetData(), uint32(Out.Checkpoint.Num())); })) return false;
+        UcStatus St = UCSim::Record<UcStatus>();
+        for (UcSession* S : {Handle, TwinHandle})
+        {
+            if (!Scoped(TEXT("step 1"), UC_OK, [&] { return UCSim::Call(A->step, S, 1u); })) return false;
+            UcPublication H = UCSim::Record<UcPublication>();
+            UcBuffers None = UCSim::Record<UcBuffers>();
+            None.frame_stride = sizeof(UcFrame);
+            None.entity_stride = sizeof(UcEntityView);
+            None.receipt_stride = sizeof(UcReceipt);
+            None.event_stride = sizeof(UcEvent);
+            None.tombstone_stride = sizeof(UcTombstone);
+            None.motion_stride = sizeof(UcMotion);
+            None.actuation_stride = sizeof(UcActuation);
+            None.quantum_stride = sizeof(UcQuantum);
+            None.walker_stride = sizeof(UcWalker);
+            None.lift_stride = sizeof(UcLiftState);
+            None.aperture_stride = sizeof(UcAperture);
+            if (!Scoped(TEXT("read the hash"), UC_TOO_SMALL, [&] { return UCSim::Call(A->read, S, &Fresh, &None, &H); })) return false;
+            FMemory::Memcpy(S == Handle ? Out.NextHash : Out.RestoredHash, H.state_hash, 32);
+        }
+        return Scoped(TEXT("status"), UC_OK, [&] { return UCSim::Call(A->status, Handle, &St); });
+    };
+    FRun Reference, Hostile;
+    if (!Run(UC_MXCSR_DEFAULT, Reference) || !Run(HostileMxcsr, Hostile)) return false;
+    TestEqual(TEXT("one walker published"), Reference.Walkers.Num(), 1);
+    AddInfo(FString::Printf(TEXT("published: %d entities, %d walkers, %d lifts, %d apertures"), Reference.Entities.Num(), Reference.Walkers.Num(),
+                            Reference.Lifts.Num(), Reference.Apertures.Num()));
+    TestTrue(TEXT("the lift and the door published their rows"), Reference.Lifts.Num() == 1 && Reference.Apertures.Num() >= 1);
+    TestEqual(TEXT("the state hash under FTZ | DAZ"), UCSim::Hex(Hostile.Header.state_hash), UCSim::Hex(Reference.Header.state_hash));
+    TestEqual(TEXT("the tick"), Hostile.Header.tick, Reference.Header.tick);
+    auto Same = [&](const TCHAR* What, const auto& X, const auto& Y) {
+        TestTrue(FString::Printf(TEXT("%s equal under FTZ | DAZ"), What),
+                 X.Num() == Y.Num() && FMemory::Memcmp(X.GetData(), Y.GetData(), X.Num() * sizeof(*X.GetData())) == 0);
+    };
+    Same(TEXT("the entity rows"), Hostile.Entities, Reference.Entities);
+    Same(TEXT("the walker rows"), Hostile.Walkers, Reference.Walkers);
+    Same(TEXT("the lift rows"), Hostile.Lifts, Reference.Lifts);
+    Same(TEXT("the aperture rows"), Hostile.Apertures, Reference.Apertures);
+    Same(TEXT("the checkpoint"), Hostile.Checkpoint, Reference.Checkpoint);
+    for (FRun* R : {&Reference, &Hostile})
+        TestEqual(TEXT("the restored tick equals the uninterrupted one"), UCSim::Hex(R->RestoredHash), UCSim::Hex(R->NextHash));
+    TestEqual(TEXT("the next tick's hash under FTZ | DAZ"), UCSim::Hex(Hostile.NextHash), UCSim::Hex(Reference.NextHash));
     TestEqual(TEXT("the test framework's MXCSR as it entered"), _mm_getcsr(), Framework);
     return true;
 }

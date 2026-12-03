@@ -272,3 +272,38 @@ pub fn file(path: &str) -> Result<String, String> {
     }
     Ok(out.join("\n"))
 }
+
+/// WP-F8 §8 (finding r12-3) — `uc-bot --resting VEHICLE ENVIRONMENT PAD`: the placement's resting transform
+/// (`uc_rules::placement::resting`) on the environment pack's `Pad` pose, as one JSON object the contact gate hands its PIE
+/// half: the root translation (µm and mm), F4's quaternion and its rotation's columns (unit, from the quantised matrix),
+/// the vehicle's gear supports (mm, in its own frame) and each gear point's clearance above the `Deck` surface (µm).
+pub fn resting(vehicle: &str, environment: &str, pad: &str) -> Result<String, String> {
+    let contact = |path: &str| -> Result<Pack, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        let (bundle, _) = Bundle::decode(&bytes).map_err(|e| format!("{path}: {e}"))?;
+        bundle.sections.iter().find_map(|s| s.body.contact().cloned()).ok_or_else(|| format!("{path}: no contact section"))
+    };
+    let (v, e) = (contact(vehicle)?, contact(environment)?);
+    let (r, clearance) = uc_rules::placement::resting(&v, &e, pad)?;
+    let m = r.q.matrix();
+    let one = 1i128 << 30;
+    let cols: Vec<serde_json::Value> = (0..3)
+        .map(|j| {
+            let mut unit = [0i128; 3];
+            unit[j] = one;
+            let c = m.rotate(unit);
+            serde_json::json!(c.map(|x| x as f64 / one as f64))
+        })
+        .collect();
+    let out = serde_json::json!({
+        "pad": pad,
+        "t_um": r.t_um,
+        "t_mm": r.t_um.map(|v| v as f64 / 1000.0),
+        "q": r.q.0,
+        "axes": cols,
+        "lowest": r.lowest,
+        "supports_mm": v.supports.iter().map(|s| s.point).collect::<Vec<_>>(),
+        "clearance_um": clearance,
+    });
+    Ok(out.to_string())
+}

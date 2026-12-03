@@ -196,7 +196,7 @@ fn a_worldless_record_has_a_bundle_and_no_placements() {
         record: serde_json::json!({
             "format": 35,
             "scenario": "w",
-            "definition": "{ \"environment\": \"Env/Hangar.socpak\", \"vehicle\": \"ship\" }",
+            "definition": "{ \"environment\": \"Env/Hangar.socpak\", \"vehicle\": \"ship\", \"player\": { \"camera\": \"orbit\" } }",
             "environments": [ { "source": "Env/Hangar.socpak", "pack": "SCPacks/w/env-0.ucpack", "pack_digest": dh } ],
             "vehicles": [ { "record": "ship", "pack": "SCPacks/w/vehicle-0.ucpack", "pack_digest": dv } ],
             "actor": { "pack": "SCPacks/w/actor.ucpack", "pack_digest": da },
@@ -362,7 +362,7 @@ fn planet_terrain() -> Section {
     section(&path_id(&body), Body::Terrain(t))
 }
 const TERRAIN_DEFINITION: &str =
-    r#"{ "world": "World/route.json", "terrain_mesh": { "frame": [ { "kind": "Container", "name": "star", "occurrence": 0 }, { "kind": "Container", "name": "planet", "occurrence": 0 } ], "texels": 2 } }"#;
+    r#"{ "world": "World/route.json", "terrain_mesh": { "frame": [ { "kind": "Container", "name": "star", "occurrence": 0 }, { "kind": "Container", "name": "planet", "occurrence": 0 } ], "texels": 2 }, "player": { "camera": "orbit" } }"#;
 /// Scenario `a` with its world pack carrying the planet's terrain (or not), the bundle and digests consistent, and the
 /// definition with or without `terrain_mesh`.
 fn terrain_case(tag: &str, terrain_section: bool, mesh: bool) -> Case {
@@ -384,7 +384,7 @@ fn terrain_case(tag: &str, terrain_section: bool, mesh: bool) -> Case {
             "mesh_digest": "ab".repeat(32)
         });
     } else {
-        c.record["definition"] = r#"{ "world": "World/route.json" }"#.into();
+        c.record["definition"] = r#"{ "world": "World/route.json", "player": { "camera": "orbit" } }"#.into();
     }
     c
 }
@@ -464,4 +464,173 @@ fn the_actor_section_is_the_configured_class() {
     assert_eq!(actor_class_failures(&record, &c.content(), "Player"), Vec::<String>::new());
     let f = actor_class_failures(&record, &c.content(), "Pilot");
     assert!(f.iter().any(|l| l.contains("actor section Player") && l.contains("Pilot")), "{f:#?}");
+}
+
+/// WP-F8 §8 (note i29): `player_start` exactly when the definition names `player.start_seat`, on `vehicles[0]`, with the
+/// definition's seat and mode, the exit's feet and facing exactly for a standing start or an exit witness, and the seat
+/// re-resolved on the record's own packs (the fixture ship has no `Seat` pose, so that refuses, naming the seat).
+#[test]
+fn the_prepared_start_is_checked() {
+    let seat = "child/1:SHIP_Seat_Pilot/pos";
+    let seated = serde_json::json!({ "vehicle_index": 0, "seat": seat, "mode": "seated" });
+    let definition = serde_json::json!({ "player": { "camera": "first", "start_seat": seat } }).to_string();
+    let mut c = case("start-missing");
+    c.record["definition"] = definition.clone().into();
+    refused(&c, "a", "names start_seat");
+    let mut c = case("start-extra");
+    c.record["player_start"] = seated.clone();
+    refused(&c, "a", "its definition names no start_seat");
+    let mut c = case("start-seat");
+    c.record["definition"] = definition.clone().into();
+    c.record["player_start"] = serde_json::json!({ "vehicle_index": 1, "seat": "another", "mode": "standing" });
+    refused(&c, "a", "player_start.vehicle_index is 1");
+    refused(&c, "a", "is not the definition's start_seat");
+    refused(&c, "a", "player_start.mode \"standing\" is not the definition's start mode \"seated\"");
+    // A seated start records no exit unless its definition asks for the witness; a standing start always does.
+    let mut c = case("start-seated-exit");
+    c.record["definition"] = definition.clone().into();
+    c.record["player_start"] = serde_json::json!({ "vehicle_index": 0, "seat": seat, "mode": "seated", "feet_mm": [0, 0, 0], "facing_udeg": 0 });
+    refused(&c, "a", "a seated start without exit_witness derives none");
+    let mut c = case("start-standing-no-exit");
+    c.record["definition"] = serde_json::json!({ "player": { "start_seat": seat, "start_mode": "standing" } }).to_string().into();
+    c.record["player_start"] = serde_json::json!({ "vehicle_index": 0, "seat": seat, "mode": "standing" });
+    refused(&c, "a", "though its standing start derives them");
+    let mut c = case("start-witness-no-exit");
+    c.record["definition"] = serde_json::json!({ "player": { "start_seat": seat, "exit_witness": true } }).to_string().into();
+    c.record["player_start"] = seated.clone();
+    refused(&c, "a", "though its seated start derives them");
+    let mut c = case("start-derived");
+    c.record["definition"] = definition.into();
+    c.record["player_start"] = seated;
+    refused(&c, "a", "names no Seat pose of the primary vehicle");
+    assert!(definition_start_seat("{\"player\": {\"camera\": \"orbit\"}}").unwrap().is_none());
+    let d = definition_start(&serde_json::json!({ "player": { "start_seat": seat } }).to_string()).unwrap().unwrap();
+    assert_eq!((d.mode(), d.derives_exit()), ("seated", false));
+    assert!(definition_start(&serde_json::json!({ "player": { "start_seat": seat, "start_mode": "lying" } }).to_string()).is_err());
+}
+
+/// WP-F8 §8 (finding r10-13): a definition whose effective camera is first names a start seat — refused without one.
+#[test]
+fn a_first_person_definition_names_a_start_seat() {
+    assert!(first_person_failure(r#"{ "vehicle": "v" }"#).unwrap().is_some(), "first person by default");
+    assert!(first_person_failure(r#"{ "player": { "camera": "First" } }"#).unwrap().is_some());
+    assert!(first_person_failure(r#"{ "player": { "camera": "first", "start_seat": "" } }"#).unwrap().is_some());
+    assert!(first_person_failure(r#"{ "player": { "camera": "first", "start_seat": "child/1:S/p" } }"#).unwrap().is_none());
+    assert!(first_person_failure(r#"{ "player": { "camera": "orbit" } }"#).unwrap().is_none());
+    assert!(first_person_failure("").unwrap().is_none(), "a record without its definition");
+}
+
+/// Astra r3 of PR #107, finding 16: the definition's start read as `FUCScenario::Parse` reads it — the same malformed
+/// definitions refused here as in `SCBridge.Scenario.PreparedStart` (UCScenarioTests.cpp): a start mode that is neither
+/// seated nor standing or no string, an exit witness that is no boolean or on a standing start, a start mode or exit
+/// witness without a start seat, a start seat that is no string, a player that is no object; the well-formed ones read.
+#[test]
+fn a_definition_start_is_typed_and_combined_as_the_game_reads_it() {
+    let seat = "child/25:CRUS_Starlifter_SCItem_Seat_Pilot/pilot_sit_pos";
+    let read = |player: serde_json::Value| definition_start(&serde_json::json!({ "player": player }).to_string());
+    for bad in [
+        serde_json::json!({ "start_seat": seat, "start_mode": "lying" }),
+        serde_json::json!({ "start_seat": seat, "start_mode": 42 }),
+        serde_json::json!({ "start_seat": seat, "start_mode": "standing", "exit_witness": true }),
+        serde_json::json!({ "start_seat": seat, "exit_witness": "yes" }),
+        serde_json::json!({ "camera": "orbit", "start_mode": "seated" }),
+        serde_json::json!({ "camera": "orbit", "exit_witness": true }),
+        serde_json::json!({ "camera": "orbit", "start_seat": 7 }),
+        serde_json::json!([]),
+    ] {
+        assert!(read(bad.clone()).is_err(), "refused: {bad}");
+    }
+    let ok = |player: serde_json::Value| read(player).unwrap().unwrap();
+    assert_eq!((ok(serde_json::json!({ "start_seat": seat })).mode(), ok(serde_json::json!({ "start_seat": seat, "start_mode": "standing" })).mode()), ("seated", "standing"));
+    assert!(ok(serde_json::json!({ "start_seat": seat, "exit_witness": true })).derives_exit());
+    assert!(read(serde_json::json!({ "camera": "orbit", "exit_witness": false })).unwrap().is_none());
+}
+
+/// Astra r4 of PR #107, finding 8: the prepared start runs the shared cross-section admission on the vehicle's contact and
+/// `interior` sections (by its id) and the actor before the motor. A vehicle with a seat, its exit route and a grid, whose
+/// contact section gained an aperture its `interior` section has no row for, is refused with admission's message — no
+/// panic on the missing row.
+#[test]
+fn a_start_runs_cross_section_admission_first() {
+    let seat = "child/1:SHIP_Seat_Pilot/pos";
+    let mut v = ship();
+    for s in &mut v.sections {
+        match &mut s.body {
+            Body::Vehicle(p) => {
+                p.poses.push(Pose { id: seat.into(), kind: uc_pack::PoseKind::Seat, initial: Transform { origin: [0, 0, 500], axes: [[1_000_000, 0, 0], [0, 1_000_000, 0], [0, 0, 1_000_000]] }, motion: None, dimensions_mm: None });
+                p.apertures.push(uc_pack::Aperture { id: "door".into(), initial_open: Some(false), open_tag: None, close_tag: None });
+            }
+            Body::Interior(i) => {
+                i.grid = Some(uc_pack::interior::Grid { gravity_um_s2: [0, 0, -9_810_000], inherit: false, extent: None });
+                i.seats.push(uc_pack::interior::Seat {
+                    pose: 0,
+                    enter_ticks: 1,
+                    retract_ticks: 0,
+                    select_ticks: 1,
+                    deselect_ticks: 1,
+                    deploy_ticks: 0,
+                    exit_ticks: 1,
+                    exit_position_um: [1_000_000, 0, 0],
+                    exit_rotation: [0, 0, 0, 1 << 30],
+                });
+            }
+            _ => {}
+        }
+    }
+    let r = std::panic::catch_unwind(|| prepared_start(&v, &actor_pack(), seat));
+    let e = r.expect("refused, not a panic").expect_err("admission refuses it");
+    assert!(e.to_string().contains("interior section ship"), "{e}");
+}
+
+/// Astra r4 of PR #107, finding 12: the camera defaults as `FUCScenario::Parse` defaults it — absent or an empty string is
+/// first person (so a definition with neither a camera nor a seat is refused, as the game refuses it), the name is read
+/// case-insensitively, and a camera that is no string is an error.
+#[test]
+fn the_camera_defaults_as_the_game_reads_it() {
+    let failure = |player: serde_json::Value| first_person_failure(&serde_json::json!({ "vehicle": "v", "player": player }).to_string());
+    assert!(failure(serde_json::json!({ "camera": "" })).unwrap().is_some(), "an empty camera is first person");
+    assert!(failure(serde_json::json!({})).unwrap().is_some(), "no camera is first person");
+    assert!(failure(serde_json::json!({ "camera": "Orbit" })).unwrap().is_none(), "Orbit, any case");
+    assert!(failure(serde_json::json!({ "camera": 7 })).is_err(), "a camera that is no string");
+}
+
+/// Astra r5 of PR #107, finding 6: the prepared start admits the original input sections, all of them, before extracting
+/// the vehicle, its `interior` and the actor — as session admission will. A vehicle pack that also holds an environment
+/// section with the vehicle's id (the codec checks uniqueness by kind and id, so it is checksummed) is refused with
+/// admission's message, in the standing start and the seated one (before, the environment was dropped and the start
+/// emitted).
+#[test]
+fn a_start_admits_every_input_section() {
+    let seat = "child/1:SHIP_Seat_Pilot/pos";
+    let mut v = ship();
+    let env = v
+        .sections
+        .iter()
+        .find_map(|s| match &s.body {
+            Body::Vehicle(p) => Some(Section::new(s.id.clone(), Body::Environment(p.clone()))),
+            _ => None,
+        })
+        .expect("a vehicle section");
+    v.sections.push(env);
+    for r in [prepared_start(&v, &actor_pack(), seat).map(|_| ()), seated_start(&v, &actor_pack(), seat).map(|_| ())] {
+        let e = r.expect_err("admission refuses the shared id");
+        assert!(e.to_string().contains("share the id"), "{e}");
+    }
+}
+
+/// Astra r6 of PR #107, finding 4: the two inputs are merged as a session merges them (`Bundle::merge`) before admission,
+/// so a copy of the vehicle's `interior` section in the actor pack — each file valid alone — is refused as a duplicate,
+/// in the standing start and the seated one (before, both interiors were admitted against the same vehicle and a start
+/// emitted).
+#[test]
+fn a_start_refuses_an_interior_duplicated_across_its_inputs() {
+    let seat = "child/1:SHIP_Seat_Pilot/pos";
+    let v = ship();
+    let mut a = actor_pack();
+    a.sections.extend(v.sections.iter().filter(|s| matches!(s.body, Body::Interior(_))).cloned());
+    a.check_sections().expect("the actor pack alone is valid");
+    for r in [prepared_start(&v, &a, seat).map(|_| ()), seated_start(&v, &a, seat).map(|_| ())] {
+        let e = r.expect_err("the duplicate interior refused");
+        assert!(e.to_string().contains("duplicate"), "{e}");
+    }
 }

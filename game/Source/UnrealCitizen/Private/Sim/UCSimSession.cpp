@@ -76,6 +76,9 @@ uint32 CheckApi(uint32 Code, const UcApi& Table)
     if (Code == UC_OK && !(Table.capabilities & UC_CAP_ENVIRONMENT)) Code = UC_INCOMPATIBLE;
     // WP-F6: the quantum drive (UC_QUANTUM, the v3.3 UcQuantum array, the quantum events).
     if (Code == UC_OK && !(Table.capabilities & UC_CAP_QUANTUM)) Code = UC_INCOMPATIBLE;
+    // WP-F8: walking, lifts and apertures (Read submits the v3.4 walker, lift and aperture buffers, which a v3.3 library
+    // refuses as UC_INVALID; review of PR #107, Kimi finding 8).
+    if (Code == UC_OK && !(Table.capabilities & UC_CAP_WALK)) Code = UC_INCOMPATIBLE;
     return Code;
 }
 const UcApi* Api() { return Table().Code == UC_OK ? &Table().Table : nullptr; }
@@ -393,7 +396,7 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
     const UcApi* A = UCSim::Api();
     for (int32 Attempt = 0; Attempt < 4; ++Attempt)
     {
-        UcBuffers B = UCSim::Record<UcBuffers>(); // v3.3: with the tombstone, motion, actuation and quantum arrays
+        UcBuffers B = UCSim::Record<UcBuffers>(); // v3.4: with the tombstone, motion, actuation, quantum and walk arrays
         B.frames = Out.Frames.GetData();
         B.frame_capacity = uint32(Out.Frames.Max());
         B.frame_stride = sizeof(UcFrame);
@@ -418,6 +421,16 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
         B.quantums = Out.Quantums.GetData();
         B.quantum_capacity = uint32(Out.Quantums.Max());
         B.quantum_stride = sizeof(UcQuantum);
+        // WP-F8 §7.4 (v3.4): the walkers, every lift and the aperture rows that differ from their initial row.
+        B.walkers = Out.Walkers.GetData();
+        B.walker_capacity = uint32(Out.Walkers.Max());
+        B.walker_stride = sizeof(UcWalker);
+        B.lifts = Out.Lifts.GetData();
+        B.lift_capacity = uint32(Out.Lifts.Max());
+        B.lift_stride = sizeof(UcLiftState);
+        B.apertures = Out.Apertures.GetData();
+        B.aperture_capacity = uint32(Out.Apertures.Max());
+        B.aperture_stride = sizeof(UcAperture);
         UcPublication H = UCSim::Record<UcPublication>();
         const uint32 Rc = Retry(BusyRetries, BusyReturns, [&] { return UCSim::Call(A->read, Session, &Since, &B, &H); });
         if (Rc == UC_TOO_SMALL)
@@ -433,6 +446,9 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
             Grow(Out.Motions, H.motion_count);
             Grow(Out.Actuations, H.actuation_count);
             Grow(Out.Quantums, H.quantum_count);
+            Grow(Out.Walkers, H.walker_count);
+            Grow(Out.Lifts, H.lift_count);
+            Grow(Out.Apertures, H.aperture_count);
             continue;
         }
         if (Rc == UC_OK || Rc == UC_RESYNC)
@@ -447,6 +463,9 @@ uint32 FUCSimSession::Read(const UcCursor& Since, FUCSimPublication& Out, int32 
             Out.Motions.SetNumUninitialized(int32(H.motion_count), EAllowShrinking::No);
             Out.Actuations.SetNumUninitialized(int32(H.actuation_count), EAllowShrinking::No);
             Out.Quantums.SetNumUninitialized(int32(H.quantum_count), EAllowShrinking::No);
+            Out.Walkers.SetNumUninitialized(int32(H.walker_count), EAllowShrinking::No);
+            Out.Lifts.SetNumUninitialized(int32(H.lift_count), EAllowShrinking::No);
+            Out.Apertures.SetNumUninitialized(int32(H.aperture_count), EAllowShrinking::No);
         }
         return Rc;
     }

@@ -1191,6 +1191,46 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         Moves.Emplace(BundleFile, B.Pack);
         Record.Bundle = B;
     }
+    // WP-F8 §8 (note i29): the prepared start, when the definition names player.start_seat — the seat resolved on the
+    // primary vehicle's pack by `scviewer scenario-start` (archive-free: the full pose id, the exit route present; for a
+    // standing start or an exit witness also the exit derived on the vehicle's own deck: the initial support query, the
+    // first tick executed, the facing), and a pilot seat by vehicles[0]'s saved seat records; a refusal fails the prep.
+    if (!Scenario.StartSeat.IsEmpty())
+    {
+        auto Written = [&Moves](const FString& Relative) -> const FString*
+        {
+            const TPair<FString, FString>* M = Moves.FindByPredicate([&Relative](const TPair<FString, FString>& P) { return P.Value == Relative; });
+            return M ? &M->Key : nullptr;
+        };
+        const FString* VehicleFile = Written(Record.Vehicles[0].Pack);
+        const FString* ActorFile = Record.Actor ? Written(Record.Actor->Pack) : nullptr;
+        if (!VehicleFile || !ActorFile) return Failed(Id, TEXT("the prepared start needs this run's vehicles[0] and actor packs"));
+        if (FString Why = SCPrepareDeep::StartSeatProblem(Record, Scenario); !Why.IsEmpty()) return Failed(Id, Why);
+        FString Out;
+        double Seconds = 0;
+        const bool bDerives = Scenario.StartMode == TEXT("standing") || Scenario.bExitWitness;
+        const FString Args = FString::Printf(TEXT("scenario-start --vehicle \"%s\" --actor \"%s\" --seat \"%s\" --mode %s%s"), **VehicleFile, **ActorFile,
+                                             *Scenario.StartSeat, *Scenario.StartMode, Scenario.bExitWitness ? TEXT(" --exit-witness") : TEXT(""));
+        if (!SCPrepareDeep::RunWriter(Prepare.Writer, Args, Out, Seconds, Error))
+            return Failed(Id, FString::Printf(TEXT("the prepared start of %s: %s"), *Scenario.StartSeat, *FailLines(Out, Error)));
+        const FString Line = SCPrepareDeep::LastLine(Out);
+        TArray<FString> Feet;
+        SCPrepareDeep::Token(Line, TEXT("feet_mm")).ParseIntoArray(Feet, TEXT(","));
+        FUCPrepared::FPlayerStartEntry P;
+        P.VehicleIndex = 0;
+        P.Seat = SCPrepareDeep::Token(Line, TEXT("seat"));
+        P.Mode = SCPrepareDeep::Token(Line, TEXT("mode"));
+        P.bExit = bDerives;
+        if (!Line.StartsWith(TEXT("player_start ")) || P.Seat != Scenario.StartSeat || P.Mode != Scenario.StartMode || (Feet.Num() == 3) != bDerives)
+            return Failed(Id, TEXT("scenario-start: unexpected output: ") + Line);
+        if (bDerives)
+        {
+            P.FacingUdeg = FCString::Atoi64(*SCPrepareDeep::Token(Line, TEXT("facing_udeg")));
+            for (int32 K = 0; K < 3; ++K) P.FeetMm[K] = FCString::Atoi(*Feet[K]);
+        }
+        Record.PlayerStart = P;
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE start %s seconds=%.1f"), *Line, Seconds);
+    }
     for (const auto& [File, Relative] : Moves)
     {
         const FString Final = FPaths::Combine(Content, Relative);
@@ -1228,7 +1268,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         if (!Record.World || !Record.Bundle) return Failed(Id, TEXT("terrain_mesh without a world"));
         FUCPrepared::FTerrainLevelEntry T;
         T.Frame = Scenario.TerrainMesh->Frame;
-        T.Level = FUCPrepared::TerrainLevelPath(T.Frame, Scenario.TerrainMesh->Texels);
+        T.Level = FUCPrepared::TerrainLevelPath(Id, T.Frame, Scenario.TerrainMesh->Texels);
         const FString Glb = FPaths::Combine(Temp, TEXT("terrain"), FPackageName::GetShortName(T.Level) + TEXT(".glb"));
         FString Read;
         if (!SCPrepareTerrain::WriteMesh(Prepare.Writer, FPaths::Combine(Content, Record.Bundle->Pack), T.Frame, Scenario.TerrainMesh->Texels, Glb, T.MeshDigest,

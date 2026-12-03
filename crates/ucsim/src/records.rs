@@ -33,6 +33,44 @@ pub const UC_CAP_QUANTUM: u64 = 32768;
 /// (Windows: the caller's obligation under the x64 calling convention; Linux: a ucsim precondition); every entry point
 /// but `uc_get_api` detects a call made in another mode and refuses it with `UC_BAD_FP_MODE`.
 pub const UC_CAP_FP_MODE: u64 = 65536;
+/// F8 (WP-F8 §7): the walker kind, `UC_WALK`, `UC_DOOR_ORDER`, `UC_LIFT_CALL`, the sensors and the lift's phase machine,
+/// the `UcWalker`, `UcLiftState` and `UcAperture` arrays (UcBuffers and UcPublication v3.4) and `UcStatus` v3.4.
+pub const UC_CAP_WALK: u64 = 131072;
+/// F8 Part B (PR 3): seats, ladders, walking samples and the registrar's retention. Reserved: never advertised by PR 2.
+pub const UC_CAP_WALK_GRANTS: u64 = 262144;
+const _: () = {
+    let caps = [
+        UC_CAP_OFFLINE,
+        UC_CAP_LIVE,
+        UC_CAP_LOOPBACK,
+        UC_CAP_CORPUS,
+        UC_CAP_GRANTS,
+        UC_CAP_PACK,
+        UC_CAP_SCHEDULE,
+        UC_CAP_RENEW,
+        UC_CAP_SEAT_CATALOG,
+        UC_CAP_SET,
+        UC_CAP_LIFT,
+        UC_CAP_REGISTRY,
+        UC_CAP_TOMBSTONES,
+        UC_CAP_FLIGHT,
+        UC_CAP_ENVIRONMENT,
+        UC_CAP_QUANTUM,
+        UC_CAP_FP_MODE,
+        UC_CAP_WALK,
+        UC_CAP_WALK_GRANTS,
+    ];
+    let mut i = 0;
+    while i < caps.len() {
+        assert!(caps[i].is_power_of_two());
+        let mut j = i + 1;
+        while j < caps.len() {
+            assert!(caps[i] & caps[j] == 0, "capability bits are pairwise disjoint");
+            j += 1;
+        }
+        i += 1;
+    }
+};
 pub const UC_SEAT: u32 = 1;
 pub const UC_DOOR: u32 = 2;
 pub const UC_PAD: u32 = 3;
@@ -92,6 +130,28 @@ pub const UC_PILOT: u32 = 19;
 pub const UC_DEMAND: u32 = 20;
 /// F6: a pilot's quantum order (UcQuantumOrder): applied only when (pilot, flight_epoch) is the ship's occupied pilot.
 pub const UC_QUANTUM: u32 = 21;
+/// F8: a walker's input and action (UcWalk), fenced by the header's frame and frame_epoch and the payload's pose_epoch.
+pub const UC_WALK: u32 = 22;
+/// F8: an order for one aperture of a ship incarnation (UcDoorOrder); the header names the ship (frame and frame_epoch
+/// zero), the acting actor rides in the payload.
+pub const UC_DOOR_ORDER: u32 = 24;
+/// F8: a lift call or close (UcLiftCall), as UC_DOOR_ORDER. Command 23 is reserved for UC_SEATING (F8 Part B) and refused
+/// at admission until then.
+pub const UC_LIFT_CALL: u32 = 25;
+/// UcWalk.action.
+pub const UC_WALK_NONE: u32 = 0;
+pub const UC_WALK_MOUNT_LADDER: u32 = 1;
+pub const UC_WALK_PLACE: u32 = 2;
+/// UcDoorOrder.action.
+pub const UC_DOOR_OPEN: u32 = 1;
+pub const UC_DOOR_CLOSE: u32 = 2;
+pub const UC_DOOR_LOCK: u32 = 3;
+pub const UC_DOOR_UNLOCK: u32 = 4;
+pub const UC_DOOR_CLOSE_AND_LOCK: u32 = 5;
+pub const UC_DOOR_OPEN_AND_UNLOCK: u32 = 6;
+/// UcLiftCall.action.
+pub const UC_LIFT_CALL_STOP: u32 = 0;
+pub const UC_LIFT_CLOSE: u32 = 1;
 /// UcQuantumOrder.action.
 pub const UC_QT_SPOOL: u32 = 1;
 pub const UC_QT_UNSPOOL: u32 = 2;
@@ -121,6 +181,8 @@ pub const UC_HOLD_MAX: u32 = 600;
 /// Entity kinds (UcCreate.kind, UcEntityView.kind).
 pub const UC_KIND_SHIP: u32 = 1;
 pub const UC_KIND_BODY: u32 = 2;
+/// F8: a walker; its content is its actor ordinal (UC_CAP_WALK).
+pub const UC_KIND_WALKER: u32 = 3;
 /// Frame kinds (UcFrame.kind).
 pub const UC_FRAME_ROOT: u32 = 0;
 pub const UC_FRAME_CONTENT: u32 = 1;
@@ -144,12 +206,18 @@ pub const UC_BUFFERS_SIZE_V3_0: u32 = 72;
 pub const UC_BUFFERS_SIZE_V3_1: u32 = 88;
 pub const UC_BUFFERS_SIZE_V3_2: u32 = 120;
 pub const UC_BUFFERS_SIZE_V3_3: u32 = 136;
+pub const UC_BUFFERS_SIZE_V3_4: u32 = 184;
 pub const UC_PUBLICATION_SIZE_V3_0: u32 = 112;
 pub const UC_PUBLICATION_SIZE_V3_1: u32 = 120;
 pub const UC_PUBLICATION_SIZE_V3_2: u32 = 128;
 pub const UC_PUBLICATION_SIZE_V3_3: u32 = 136;
+pub const UC_PUBLICATION_SIZE_V3_4: u32 = 152;
 pub const UC_ADMISSION_SIZE_V3_0: u32 = 48;
 pub const UC_STATUS_SIZE_V3_0: u32 = 72;
+pub const UC_STATUS_SIZE_V3_4: u32 = 104;
+pub const UC_WALKER_SIZE_V3_0: u32 = 176;
+pub const UC_LIFT_STATE_SIZE_V3_0: u32 = 80;
+pub const UC_APERTURE_SIZE_V3_0: u32 = 48;
 pub const UC_SCHEDULE_SIZE_V3_0: u32 = 72;
 pub const UC_SEND_SAMPLE_SIZE_V3_0: u32 = 32;
 pub const UC_GRANT_COMMAND_SIZE_V3_0: u32 = 48;
@@ -168,7 +236,7 @@ pub const UC_QUANTUM_SIZE_V3_0: u32 = 104;
 pub const UC_CURSOR_SIZE_V3_0: u32 = 32;
 pub const UC_CONFIG_SIZE_V3_0: u32 = 128;
 /// The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
-pub const UC_CHECKPOINT_MAX_BYTES: u32 = 401_889_576;
+pub const UC_CHECKPOINT_MAX_BYTES: u32 = 405_289_256;
 
 /// Local session identity. Copy the bootstrap table's toy_config before changing mode or seed. Frozen for v3.
 #[repr(C)]
@@ -260,6 +328,118 @@ pub struct UcQuantumOrder {
     pub destination: u32,
 }
 
+/// UC_WALK (F8, WP-F8 §7.2): the walker's input, held for hold_ticks (1 to 60), and its action. Fenced by the header's
+/// frame and frame_epoch (its membership) and pose_epoch (at least 1). move_ppm: forward, right, each within ±10⁶;
+/// facing µdeg below 360,000,000; gait 0 to 5; crouch 0 or 1; action 0 none, 1 MountLadder (F8 Part B: DENIED), 2 Place
+/// (action_ref the target frame, place_mm the feet there); every other byte zero.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcWalk {
+    pub pose_epoch: u64,
+    pub move_ppm: [i32; 2],
+    pub facing: u32,
+    pub gait: u32,
+    pub jump_seq: u32,
+    pub crouch: u32,
+    pub hold_ticks: u32,
+    pub action: u32,
+    pub action_ref: u32,
+    pub action_end: u32,
+    pub place_mm: [i64; 3],
+}
+
+/// UC_DOOR_ORDER (F8, WP-F8 §7.3): the acting actor (non-zero; a bound session's own), the aperture ordinal, the action
+/// (UC_DOOR_*) and access (reserved, zero).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcDoorOrder {
+    pub actor: u64,
+    pub aperture: u32,
+    pub action: u32,
+    pub access: u32,
+    pub reserved: u32,
+}
+
+/// UC_LIFT_CALL (F8, WP-F8 §7.3): the acting actor, the lift and stop ordinals, the action (UC_LIFT_CALL_STOP or
+/// UC_LIFT_CLOSE) and the call source + 1 (0 a bare call; zero with UC_LIFT_CLOSE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcLiftCall {
+    pub actor: u64,
+    pub lift: u32,
+    pub stop: u32,
+    pub action: u32,
+    pub source: u32,
+}
+
+/// A walker (UC_CAP_WALK, v3.4; WP-F8 §7.4), entity id order: its mode (0 Walking), stance (0 Stand, 1 Crouch), facing
+/// (µdeg), grounded flag, pose epoch, discontinuity, transition sequence and last consumed jump sequence. Bytes 68–175
+/// are reserved for F8 Part B and zero unless UC_CAP_WALK_GRANTS is advertised.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcWalker {
+    pub size: u32,
+    pub version: u32,
+    pub entity: u64,
+    pub generation: u64,
+    pub mode: u32,
+    pub stance: u32,
+    pub facing: u32,
+    pub grounded: u32,
+    pub pose_epoch: u64,
+    pub discontinuity: u64,
+    pub transition_seq: u64,
+    pub jump_seq: u32,
+    pub reserved: [u32; 27],
+}
+
+/// A lift (UC_CAP_WALK, v3.4; WP-F8 §7.4), ship then lift order: phase (0 Idle, 1 Closing, 2 Waiting, 3 Moving,
+/// 4 Opening, 5 Open), the stop it is at, its destination, the stop + 1 whose gateway retry is spent, the phase's
+/// duration and start, the carriage's offset from the rest stop and its last displacement (s-units, v-units; the ship's
+/// frame) and the queued stops + 1 in insertion order.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcLiftState {
+    pub size: u32,
+    pub version: u32,
+    pub ship: u64,
+    pub generation: u64,
+    pub lift: u32,
+    pub phase: u32,
+    pub at: u32,
+    pub dest: u32,
+    pub retry_stop: u32,
+    pub duration: u32,
+    pub start: u64,
+    pub offset: i64,
+    pub vel: i64,
+    pub queue: [u8; 5],
+    pub reserved: [u8; 3],
+}
+
+/// An aperture row that differs from its initial row (UC_CAP_WALK, v3.4; WP-F8 §7.4), ship then aperture order: the
+/// collision the row gives at the published tick, its target, lock, deferral, sensor mark, settling, whether a lift binds
+/// it, its playback credit and the tick its stroke began.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcAperture {
+    pub size: u32,
+    pub version: u32,
+    pub ship: u64,
+    pub generation: u64,
+    pub aperture: u32,
+    pub collision_open: u8,
+    pub reserved: u8,
+    pub target_open: u8,
+    pub locked: u8,
+    pub deferred: u8,
+    pub by_sensor: u8,
+    pub settled: u8,
+    pub lift_bound: u8,
+    pub credit: u32,
+    pub since: u64,
+}
+
 /// UC_REFRAME: the frame to move into.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -287,6 +467,9 @@ pub union UcPayload {
     pub pilot: UcPilot,
     pub demand: UcDemand,
     pub quantum: UcQuantumOrder,
+    pub walk: UcWalk,
+    pub door: UcDoorOrder,
+    pub lift: UcLiftCall,
     pub raw: [u64; 12],
 }
 
@@ -493,6 +676,11 @@ pub struct UcPublication {
     pub actuation_count: u32,
     pub quantum_count: u32,
     pub reserved2: u32,
+    /// v3.4 (UC_CAP_WALK).
+    pub walker_count: u32,
+    pub lift_count: u32,
+    pub aperture_count: u32,
+    pub reserved3: u32,
 }
 
 /// Caller-owned output arrays. Capacities are elements; strides are bytes, multiples of 8, at least each element's
@@ -527,6 +715,16 @@ pub struct UcBuffers {
     pub quantums: *mut UcQuantum,
     pub quantum_capacity: u32,
     pub quantum_stride: u32,
+    /// v3.4 (UC_CAP_WALK): the walker, lift and aperture arrays, covered together.
+    pub walkers: *mut UcWalker,
+    pub walker_capacity: u32,
+    pub walker_stride: u32,
+    pub lifts: *mut UcLiftState,
+    pub lift_capacity: u32,
+    pub lift_stride: u32,
+    pub apertures: *mut UcAperture,
+    pub aperture_capacity: u32,
+    pub aperture_stride: u32,
 }
 
 /// Current local state. Age, send, admission, and publication timestamps use monotonic nanoseconds since session creation.
@@ -546,6 +744,12 @@ pub struct UcStatus {
     pub publication_age_ns: u64,
     pub dropped_sends: u64,
     pub last_tick_lateness_ns: u64,
+    /// v3.4 (UC_CAP_WALK): host diagnostics in walker-ticks, zero at creation and after every successful uc_restore,
+    /// never state: moves a link refused, ticks with an overlap, ticks blocked; registrar_skips is F8 Part B's (zero).
+    pub walk_carry_refusals: u64,
+    pub walk_overlaps: u64,
+    pub walk_blocked: u64,
+    pub registrar_skips: u64,
 }
 
 /// The live scheduler's own timeline. next_deadline_ns is when next_tick is scheduled to be sealed. Admission is LATE only
@@ -698,6 +902,9 @@ zero_record!(
     UcMotion,
     UcActuation,
     UcQuantum,
+    UcWalker,
+    UcLiftState,
+    UcAperture,
     UcPublication,
     UcBuffers,
     UcStatus,
@@ -783,6 +990,9 @@ impl UcBuffers {
             motion_stride: size_of::<UcMotion>() as u32,
             actuation_stride: size_of::<UcActuation>() as u32,
             quantum_stride: size_of::<UcQuantum>() as u32,
+            walker_stride: size_of::<UcWalker>() as u32,
+            lift_stride: size_of::<UcLiftState>() as u32,
+            aperture_stride: size_of::<UcAperture>() as u32,
             ..Self::default()
         }
     }

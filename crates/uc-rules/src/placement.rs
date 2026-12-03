@@ -215,3 +215,174 @@ mod tests {
         assert!(compose(&[]).is_err());
     }
 }
+
+/// A placement's resting transform (WP-F8 §8, finding r12-3; Declared until F7's rest rule lands and replaces it if
+/// different), in the environment's frame: the `Pad` pose's orientation, and the translation that puts the vehicle's gear
+/// support points on the environment's `Deck` surface beneath them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resting {
+    /// The vehicle root's translation in the environment's frame, micrometres.
+    pub t_um: [i64; 3],
+    /// The `Pad` pose's orientation (F4's canonical quaternion).
+    pub q: Quat,
+    /// The lowest gear support (its index among the vehicle's supports).
+    pub lowest: usize,
+}
+
+/// A `Pad` pose's orientation: its basis columns (parts per million) as F4's canonical quaternion (Shepperd's method on
+/// the normalised columns, then `Quat::normalise`).
+pub fn pad_orientation(axes: &[[i32; 3]; 3]) -> Result<Quat, String> {
+    let col = |j: usize| {
+        let c = axes[j].map(f64::from);
+        let n = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+        if n == 0.0 { None } else { Some([c[0] / n, c[1] / n, c[2] / n]) }
+    };
+    let (Some(x), Some(y), Some(z)) = (col(0), col(1), col(2)) else { return Err("a pad axis is zero".into()) };
+    // m[r][c]: column c is the image of basis vector c.
+    let m = [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]];
+    let tr = m[0][0] + m[1][1] + m[2][2];
+    let q = if tr > 0.0 {
+        let s = (tr + 1.0).sqrt() * 2.0;
+        [(m[2][1] - m[1][2]) / s, (m[0][2] - m[2][0]) / s, (m[1][0] - m[0][1]) / s, 0.25 * s]
+    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
+        let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).sqrt() * 2.0;
+        [0.25 * s, (m[0][1] + m[1][0]) / s, (m[0][2] + m[2][0]) / s, (m[2][1] - m[1][2]) / s]
+    } else if m[1][1] > m[2][2] {
+        let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).sqrt() * 2.0;
+        [(m[0][1] + m[1][0]) / s, 0.25 * s, (m[1][2] + m[2][1]) / s, (m[0][2] - m[2][0]) / s]
+    } else {
+        let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).sqrt() * 2.0;
+        [(m[0][2] + m[2][0]) / s, (m[1][2] + m[2][1]) / s, 0.25 * s, (m[1][0] - m[0][1]) / s]
+    };
+    Quat::normalise(q).ok_or_else(|| "a degenerate pad basis".into())
+}
+
+/// The height (µm) of the first `Deck` surface of `env` a vertical ray meets going down at `(x, y)` (µm) from `z_top`
+/// (µm): the highest rest triangle of a `Deck` object whose footprint holds the point, at or below `z_top`.
+pub fn deck_below(env: &uc_pack::Pack, x: i64, y: i64, z_top: i64) -> Option<i64> {
+    let (px, py) = (x as f64 / 1000.0, y as f64 / 1000.0);
+    let mut best: Option<f64> = None;
+    for o in env.objects.iter().filter(|o| o.layer == uc_pack::Layer::Deck) {
+        for t in &o.triangles {
+            let [a, b, c] = t.map(|p| p.map(f64::from));
+            let d = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+            if d == 0.0 {
+                continue; // vertical in plan: no surface under a ray
+            }
+            let u = ((px - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (py - a[1])) / d;
+            let v = ((b[0] - a[0]) * (py - a[1]) - (px - a[0]) * (b[1] - a[1])) / d;
+            if u < 0.0 || v < 0.0 || u + v > 1.0 {
+                continue;
+            }
+            let z = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]);
+            if z * 1000.0 <= z_top as f64 && best.is_none_or(|b| z > b) {
+                best = Some(z);
+            }
+        }
+    }
+    best.map(|z| (z * 1000.0).round() as i64)
+}
+
+/// The `Deck` object of `env` that encloses a point `(x, y, z)` (µm), by the surface crossings of the vertical through it
+/// (review r2 of PR #107, finding 4): an object whose surfaces the line crosses an odd number of times above the point
+/// and an odd number of times at or below it (each object's crossings counted by distinct height, so a hit on a shared
+/// edge or vertex, or a coincident two-sided face, counts once; the winding is not used, as in the walkability test and
+/// §5.2's parity ray, the packs' windings not being one-sided). An object the line leaves only upward — a roof skin, a
+/// ceiling, a slab overhead — does not enclose. Returns the enclosing object with the highest nearest crossing above the
+/// point (its top over the point, µm) and its index, or `None`.
+pub fn deck_enclosing(env: &uc_pack::Pack, x: i64, y: i64, z: i64) -> Option<(i64, usize)> {
+    use crate::lift::I384;
+    // Crossing heights as exact rationals `num ÷ den` µm (`den > 0`), from the integer vertices in µm: sorted, deduplicated
+    // and compared exactly, rounded only for the report (Astra r3 of PR #107, finding 14: two crossings under 1 µm apart
+    // stay two).
+    let w = |v: i128| I384::from_i128(v);
+    let cmp = |a: &(I384, I384), b: &(I384, I384)| a.0.mul(b.1).cmp(&b.0.mul(a.1));
+    let (px, py) = (i128::from(x), i128::from(y));
+    let mut best: Option<(i64, usize)> = None;
+    for (i, o) in env.objects.iter().enumerate().filter(|(_, o)| o.layer == uc_pack::Layer::Deck) {
+        let mut heights: Vec<(I384, I384)> = Vec::new();
+        for t in &o.triangles {
+            let [a, b, c] = t.map(|p| p.map(|v| i128::from(v) * 1000));
+            let d = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+            if d == 0 {
+                continue;
+            }
+            let ud = (px - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (py - a[1]);
+            let vd = (b[0] - a[0]) * (py - a[1]) - (px - a[0]) * (b[1] - a[1]);
+            let s = d.signum();
+            if ud * s < 0 || vd * s < 0 || (ud + vd) * s > d * s {
+                continue;
+            }
+            let num = w(a[2]).mul(w(d)).add(w(ud).mul(w(b[2] - a[2]))).add(w(vd).mul(w(c[2] - a[2])));
+            heights.push(if s < 0 { (num.neg(), w(-d)) } else { (num, w(d)) });
+        }
+        heights.sort_by(cmp);
+        heights.dedup_by(|p, q| cmp(p, q).is_eq());
+        let zq = (w(i128::from(z)), w(1));
+        let at = heights.partition_point(|h| cmp(h, &zq).is_le());
+        let (below, above) = (at, heights.len() - at);
+        if below % 2 == 1 && above % 2 == 1 {
+            // The nearest crossing above, rounded to the µm for the report.
+            let (n, d) = heights[at];
+            let top = (n.to_f64() / d.to_f64()).round() as i64;
+            if best.is_none_or(|(s, _)| top > s) {
+                best = Some((top, i));
+            }
+        }
+    }
+    best
+}
+
+/// [`Resting`] of a vehicle (`vehicle`: its contact section, whose `supports` are its gear points, mm) on the `Pad` pose
+/// `pad` of an environment's contact section `env`: the pad's orientation; the lowest gear point (in the pad's frame,
+/// ties by index) cast down from 1 m above the pad's origin onto the first `Deck` surface, the root translated so that
+/// point lies 1 mm above it; every gear point then at most 2 mm below the `Deck` surface under it, and not inside a raised
+/// `Deck` (enclosed by an object at any height, [`deck_enclosing`]: review r1 of PR #107, finding 5; r2, finding 4), else
+/// refused by name.
+pub fn resting(vehicle: &uc_pack::Pack, env: &uc_pack::Pack, pad: &str) -> Result<(Resting, Vec<i64>), String> {
+    let pose = env
+        .poses
+        .iter()
+        .find(|p| p.kind == uc_pack::PoseKind::Pad && p.id == pad)
+        .ok_or_else(|| format!("no Pad pose {pad:?} in {}", env.frame))?;
+    if vehicle.supports.is_empty() {
+        return Err(format!("the vehicle {} has no gear supports", vehicle.frame));
+    }
+    let q = pad_orientation(&pose.initial.axes)?;
+    let m = q.matrix();
+    let um = |v: i32| i128::from(v) * 1000;
+    let origin = pose.initial.origin.map(|v| i64::from(v) * 1000);
+    // Each support rotated into the environment's axes (µm, F4's quantised matrix).
+    let rotated: Vec<[i64; 3]> = vehicle.supports.iter().map(|s| m.rotate(s.point.map(um)).map(|v| v as i64)).collect();
+    let lowest = (0..rotated.len()).min_by_key(|&i| (rotated[i][2], i)).expect("supports");
+    let at = |i: usize| [origin[0] + rotated[i][0], origin[1] + rotated[i][1]];
+    let [lx, ly] = at(lowest);
+    let surface = deck_below(env, lx, ly, origin[2] + 1_000_000)
+        .ok_or_else(|| format!("no Deck surface under the lowest gear point of {} at pad {pad}", vehicle.frame))?;
+    let t_um = [origin[0], origin[1], surface + 1_000 - rotated[lowest][2]];
+    let mut clearance = Vec::with_capacity(rotated.len());
+    for (i, r) in rotated.iter().enumerate() {
+        let [x, y] = at(i);
+        let z = t_um[2] + r[2];
+        // Buried (review r1 of PR #107, finding 5; r2, finding 4): inside a `Deck` object by its surface crossings
+        // ([`deck_enclosing`]), however deep and however high its top; a hangar roof over the gear does not enclose it.
+        if let Some((s, o)) = deck_enclosing(env, x, y, z)
+            && s - z > 2_000
+        {
+            return Err(format!(
+                "gear point {} ({}) of {} is buried {} µm in the raised Deck {} at pad {pad} (at most 2 mm)",
+                i, vehicle.supports[i].id, vehicle.frame, s - z, env.objects[o].id
+            ));
+        }
+        let below = deck_below(env, x, y, z + 1_000_000);
+        let c = below.map_or(i64::MAX, |s| z - s);
+        if c < -2_000 {
+            return Err(format!(
+                "gear point {} ({}) of {} lies {} µm below the Deck surface at pad {pad} (at most 2 mm)",
+                i, vehicle.supports[i].id, vehicle.frame, -c
+            ));
+        }
+        clearance.push(c);
+    }
+    Ok((Resting { t_um, q, lowest }, clearance))
+}

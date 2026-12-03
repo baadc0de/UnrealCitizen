@@ -19,6 +19,7 @@ pub mod quantum;
 pub mod rebaseline;
 pub mod scripts;
 pub mod terrain;
+pub mod walk;
 pub mod world;
 pub use compare::compare;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

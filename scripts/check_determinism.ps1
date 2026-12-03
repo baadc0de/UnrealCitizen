@@ -2,8 +2,10 @@
 # -QuantumRoute <prepared scenario record> (WP-F6 §12 "The real route"): also run `uc-bot --quantum-route` on that
 # record's bundle on both targets; every line must be equal and all five assertions pass (F0's exit check for F6; the
 # fifth, the arrival tick against an independent oracle).
+# -WalkC2 <prepared scenario record> (WP-F8 §9.3): also run `uc-bot --walk-c2` (the 10-minute walk in that record's
+# ship, a state hash every 600 ticks) on both targets; every line must be equal.
 [CmdletBinding()]
-param([string]$QuantumRoute)
+param([string]$QuantumRoute, [string]$WalkC2)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -76,6 +78,29 @@ try {
             throw "Quantum route check failed (Windows exit $winRouteExit, Linux exit $linRouteExit, equal $routeEqual)"
         }
         Write-Host "QUANTUM ROUTE PASS: $($checks.Count) assertions on both targets, every line equal ($($winRoute.Count) lines)"
+    }
+    if ($WalkC2) {
+        # WP-F8 §9.3 (Astra r4 of PR #107, finding 11): the 10-minute C2 walk on the record's bundle, a state hash every
+        # 600 ticks, on both targets; every line must be equal (about six minutes a target in a debug build).
+        $record = (Resolve-Path -LiteralPath $WalkC2).Path
+        $pack = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).bundle.pack
+        if (!$pack) { throw "The record $record names no bundle.pack" }
+        $bundle = (Resolve-Path -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $record)) $pack)).Path
+        $winWalk = @(& cargo run -q @flags -p uc-bot -- --walk-c2 $record $bundle)
+        $winWalkExit = $LASTEXITCODE
+        $linWalk = @(& "$PSScriptRoot/build_linux.ps1" -BotOnly --walk-c2 $record $bundle)
+        $linWalkExit = $LASTEXITCODE
+        $walkEqual = $winWalk.Count -eq $linWalk.Count
+        for ($i = 0; $i -lt [Math]::Max($winWalk.Count, $linWalk.Count); $i++) {
+            $same = [string]::Equals([string]$winWalk[$i], [string]$linWalk[$i], [StringComparison]::Ordinal)
+            if (!$same) { $walkEqual = $false; Write-Host "Windows[$i] $($winWalk[$i])"; Write-Host "Linux[$i]   $($linWalk[$i])" }
+        }
+        $winWalk | Out-Host
+        $hashes = @($winWalk | Where-Object { $_ -match '^walk c2 \d+ [0-9a-f]{64}$' })
+        if (!$walkEqual -or $winWalkExit -ne 0 -or $linWalkExit -ne 0 -or $hashes.Count -ne 60) {
+            throw "C2 walk check failed (Windows exit $winWalkExit, Linux exit $linWalkExit, equal $walkEqual, $($hashes.Count) hashes)"
+        }
+        Write-Host "C2 WALK PASS: $($hashes.Count) state hashes on both targets, every line equal ($($winWalk.Count) lines)"
     }
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
