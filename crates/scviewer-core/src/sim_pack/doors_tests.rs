@@ -8,7 +8,17 @@ const UP: [f64; 4] = [0., 0., 0., 1.];
 const TURNED: [f64; 4] = [0., 0., 1., 0.];
 
 fn channel(own_last: u32, own_fps: u32, first: [f64; 4], last: [f64; 4]) -> Channel {
-    Channel { source_path: "door.cga".into(), rotation: Some((first, last)), position: None, own_last, own_fps, anchor: None, name: String::new() }
+    Channel {
+        source_path: "door.cga".into(),
+        rotation: Some((first, last)),
+        position: None,
+        own_last,
+        own_fps,
+        anchor: None,
+        name: String::new(),
+        keyed: true,
+        valid: true,
+    }
 }
 fn frag(fragment: &str, tags: &[&str], scopes: &[&str], speed: f32, key: &str, clip: &str) -> Frag {
     Frag {
@@ -46,7 +56,6 @@ fn rig(id: &str, owner: &str, nodes: &[&str], door: Option<DoorRecord>) -> Rig {
         door,
         origin_mm: [0; 3],
         bind: vec![Default::default(); nodes.len()],
-        posing: nodes.iter().map(|s| s.to_string()).collect(),
     }
 }
 fn record(transition: Option<&str>, speed: Option<f32>) -> DoorRecord {
@@ -610,4 +619,70 @@ fn a_channel_binds_through_the_receivers_hash_bucket() {
     // In one bucket, the exactly named variant scores 1,000 above path tokens (`ProvenanceScore`).
     let cat = read(vec![rotation("leaf_LOD0", "door_left.cga"), rotation("LEAF", "other.cga")]);
     assert_eq!(cat.binding(0, &r)[0].channel.source_path, "other.cga");
+}
+
+// ---- Review round 4 (Astra, Kimi) ----
+
+#[test]
+fn bindings_the_importer_discards_bind_nothing() {
+    // Astra finding 5, Kimi finding 3: `DeriveBinding` (`SCAnimImporter.cpp:217`) skips a node whose selected variant has
+    // neither a rotation nor a position channel, and discards the whole binding when a channel fails its source timing
+    // (`:270`, `:291`: a 30-frame clip cannot hold a 31-frame animation). Such a clip binds nothing, so it is no door.
+    let rot = |name: &str, source: &str| {
+        serde_json::json!({ "source_node_name": name, "source_skeleton_path": source, "has_position": false, "has_rotation": true,
+            "rotation": [[1., 0., 0., 0.], [0.8, 0., 0., 0.6]] })
+    };
+    let bare = |name: &str, source: &str| {
+        serde_json::json!({ "source_node_name": name, "source_skeleton_path": source, "has_position": false, "has_rotation": false,
+            "rotation": [[1., 0., 0., 0.], [0.8, 0., 0., 0.6]] })
+    };
+    let read = |name: &str, tag: &str, bones: serde_json::Value, sources: Option<serde_json::Value>| {
+        let fragments = serde_json::json!([{ "fragment": "F", "frag_tags": [tag], "scopes": ["S"], "guid": name, "animations": [{ "name": name }] }]);
+        let mut side = serde_json::json!({ "fps": 30, "frame_count": 30, "fragments": fragments, "owner_entity": "door", "bones": bones });
+        if let Some(s) = sources {
+            side["sources"] = s;
+        }
+        Catalog::clip(&serde_json::json!({ "name": name }), &side, "root").unwrap()
+    };
+    let r = Rig { mesh: "door_left.glb".into(), ..rig("r", "door", &["leaf", "light"], None) };
+    let shut = || read("shut", "Close", serde_json::json!({ bucket("leaf"): rot("leaf", "door_left.cga") }), None);
+    // A channel-less variant only: no track, no binding.
+    let cat = Catalog { clips: vec![read("t", "Open", serde_json::json!({ bucket("leaf"): bare("leaf", "door_left.cga") }), None)] };
+    assert!(!cat.binds(0, &r));
+    assert!(cat.binding(0, &r).is_empty());
+    // The selected variant (the exact name, 1,000) is channel-less: the node takes nothing, though another variant keys it.
+    let cat = Catalog { clips: vec![read("t", "Open", serde_json::json!({ bucket("leaf"): [rot("leaf_LOD0", "door_left.cga"), bare("leaf", "x.cga")] }), None)] };
+    assert!(!cat.binds(0, &r));
+    // A 30-frame clip naming a 31-frame source at the same rate: the binding is discarded, its valid tracks with it.
+    let long = serde_json::json!([{ "fps": 30, "frame_count": 31 }]);
+    let mut leaf = rot("leaf", "door_left.cga");
+    leaf["source"] = 0.into();
+    let mut light = rot("light", "door_left.cga");
+    light["source"] = 1.into();
+    let two = serde_json::json!([{ "fps": 30, "frame_count": 30 }, { "fps": 30, "frame_count": 31 }]);
+    let cat = Catalog { clips: vec![read("t", "Open", serde_json::json!({ bucket("leaf"): leaf.clone() }), Some(long))] };
+    assert!(!cat.binds(0, &r));
+    let cat = Catalog { clips: vec![read("t", "Open", serde_json::json!({ bucket("leaf"): leaf.clone(), bucket("light"): light }), Some(two))] };
+    assert!(!cat.binds(0, &r));
+    assert!(cat.binding(0, &r).is_empty());
+    // A channel naming no listed source, and a source list that is not a list: discarded.
+    let cat = Catalog { clips: vec![read("t", "Open", serde_json::json!({ bucket("leaf"): rot("leaf", "door_left.cga") }), Some(serde_json::json!([])))] };
+    assert!(!cat.binds(0, &r));
+    let cat = Catalog { clips: vec![read("t", "Open", serde_json::json!({ bucket("leaf"): rot("leaf", "door_left.cga") }), Some(serde_json::json!({})))] };
+    assert!(!cat.binds(0, &r));
+    // A source as long as its clip binds.
+    let cat = Catalog { clips: vec![read("t", "Open", serde_json::json!({ bucket("leaf"): leaf }), Some(serde_json::json!([{ "fps": 30, "frame_count": 30 }])))] };
+    assert!(cat.binds(0, &r));
+    // A rig another clip still binds (its valid Close) is a rig, but the Open/Close fragment whose Open binds nothing is no
+    // door interaction: `other`.
+    for open in [
+        read("t", "Open", serde_json::json!({ bucket("leaf"): bare("leaf", "door_left.cga") }), None),
+        read("t", "Open", serde_json::json!({ bucket("leaf"): { "source": 0, "source_node_name": "leaf", "source_skeleton_path": "door_left.cga",
+            "has_rotation": true, "rotation": [[1., 0., 0., 0.], [0.8, 0., 0., 0.6]] } }), Some(serde_json::json!([{ "fps": 30, "frame_count": 31 }]))),
+    ] {
+        let cat = Catalog { clips: vec![open, shut()] };
+        assert!(cat.binds(1, &r));
+        assert!(collect_doors(&cat, std::slice::from_ref(&r)).is_empty());
+        assert!(analyse(&cat, std::slice::from_ref(&r), &collect_doors(&cat, std::slice::from_ref(&r)), &unit("F", vec![0], &["leaf"])).unwrap().is_none());
+    }
 }

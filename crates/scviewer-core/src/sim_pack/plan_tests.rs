@@ -457,3 +457,201 @@ fn root_fragments_are_one_identity_whatever_their_case() {
     assert_eq!(a.close_tag.as_deref(), Some("Close"));
     assert_eq!(door_of(&pack, &model, "ship/F").close_ticks, 60);
 }
+
+// ---- Review round 4 (Astra, Kimi) ----
+
+/// A door record, initially closed.
+fn record() -> J {
+    json!({ "open_tag": "Open", "close_tag": "Close", "animation_speed": 1.0, "is_locked": false, "is_opened": false })
+}
+/// Door P (child 0, a record, its own Open and Close clips turning `keyed`) on `p_mesh`, and child C on P's helper `mount`
+/// with C's mesh `flap` (collision), a door of its own when `c_door`.
+fn attached(p_mesh: J, keyed: &str, c_door: bool) -> Scene {
+    let mut s = Scene::default();
+    s.raw("p_open", "p.cgf", "P", "Open", "P", &[rot(keyed, R1)]);
+    s.raw("p_shut", "p.cgf", "P", "Close", "P", &[rot(keyed, REST)]);
+    if c_door {
+        s.raw("c_open", "c.cgf", "C", "Open", "C", &[rot("flap", R2)]);
+        s.raw("c_shut", "c.cgf", "C", "Close", "C", &[rot("flap", REST)]);
+    }
+    s.files.insert("p.glb".into(), gltf(p_mesh));
+    s.files.insert("c.glb".into(), gltf(json!([{ "name": "flap", "extras": boxed() }])));
+    s.children.push(json!({ "entity_name": "P", "parent_entity_name": "ship", "cgf_path": "p.cgf", "mesh_asset": "p.glb", "door": record() }));
+    let mut c = json!({ "entity_name": "C", "parent_entity_name": "P", "parent_node_name": "mount", "cgf_path": "c.cgf", "mesh_asset": "c.glb" });
+    if c_door {
+        c["door"] = record();
+    }
+    s.children.push(c);
+    s
+}
+
+#[test]
+fn a_collider_attached_to_a_bare_helper_a_door_moves_counts_toward_its_completion() {
+    // Astra finding 1: P's 30-frame clips turn only the bare helper `mount` (P's own collision, `frame`, stays), and child C
+    // hanging on it supplies the collision that moves. The runtime's collision moves with that clip, so P's completion
+    // counts it: 60 ticks, as its playback (before: 0).
+    let bare = json!([{ "name": "frame", "extras": boxed(), "children": [1] }, { "name": "mount", "translation": [0, 1, 0] }]);
+    let (pack, model) = attached(bare, "mount", false).model(true).unwrap();
+    let d = door_of(&pack, &model, "child/0:P");
+    assert_eq!((d.open_ticks, d.open_play_ticks, d.close_ticks, d.close_play_ticks), (60, 60, 60, 60));
+    let p = pack.apertures.iter().position(|a| a.id == "child/0:P").map(|a| a as u32);
+    let c = objects(&pack, "child/1:C")[0];
+    assert_eq!(c.aperture, p);
+    assert_ne!(c.open_triangles.as_ref(), Some(&c.triangles));
+    // The helper under a collision leaf P's clips turn: counted by P's own collision already.
+    let under_leaf = json!([{ "name": "leaf", "extras": boxed(), "children": [1] }, { "name": "mount", "translation": [0, 1, 0] }]);
+    let (pack, model) = attached(under_leaf, "leaf", false).model(true).unwrap();
+    let d = door_of(&pack, &model, "child/0:P");
+    assert_eq!((d.open_ticks, d.open_play_ticks), (60, 60));
+    // A root door whose clip turns a rig's bare helper, with a collider placed on it through a container attachment.
+    let mut s = Scene::default();
+    s.raw("open", "ship", "F", "Open", "F", &[rot("slider", R1)]);
+    s.raw("shut", "ship", "F", "Close", "F", &[rot("slider", REST)]);
+    s.place_glb("A", "a.cgf", "a.glb", gltf(json!([{ "name": "base", "extras": boxed(), "children": [1] }, { "name": "slider", "translation": [0, 1, 0] }])), false);
+    s.place_glb("B", "b.cgf", "b.glb", gltf(json!([{ "name": "flap", "extras": boxed() }])), false);
+    s.placements[1]["parent_attachment"] = json!({ "parent_entity_id": "A", "attachment_target": "slider",
+        "offset_rotation": [1, 0, 0, 0], "offset_scale": [1, 1, 1], "offset_position": [0, 0, 0] });
+    let (pack, model) = s.model(true).unwrap();
+    let d = door_of(&pack, &model, "ship/F");
+    assert_eq!((d.open_ticks, d.open_play_ticks), (60, 60));
+    assert_eq!(objects(&pack, "interior/0:deck0/1:B")[0].aperture, pack.apertures.iter().position(|a| a.id == "ship/F").map(|a| a as u32));
+}
+
+#[test]
+fn a_door_on_another_doors_fixed_bracket_is_its_own() {
+    // Astra finding 2: P's leaf and a fixed bracket are siblings; P's door turns the leaf only. Door C on the bracket moves
+    // with its own door alone (accepted), while a door on P's moving leaf stays refused (round 3).
+    let mesh = json!([{ "name": "base", "children": [1, 2] }, { "name": "leaf", "translation": [0, 1, 0], "extras": boxed() },
+        { "name": "mount", "translation": [2, 0, 0] }]);
+    let (pack, _) = attached(mesh, "leaf", true).model(true).unwrap();
+    let c = pack.apertures.iter().position(|a| a.id == "child/1:C").unwrap() as u32;
+    assert!(objects(&pack, "child/1:C").iter().all(|o| o.aperture == Some(c)));
+    let moving = json!([{ "name": "base", "children": [1] }, { "name": "leaf", "translation": [0, 1, 0], "extras": boxed(), "children": [2] },
+        { "name": "mount", "translation": [0, 1, 0] }]);
+    let e = error(&attached(moving, "leaf", true), true);
+    assert!(e.contains("child/1:C/0:flap#0") && e.contains("child/0:P"), "{e}");
+}
+
+#[test]
+fn a_fixed_other_aperture_never_takes_a_doors_collision() {
+    // Astra finding 3: the root's Open-only fragment F1 (no runtime door: `other`) and the root door F2 both key `leaf`.
+    // The leaf rides F2, the aperture that moves it, with F2's endpoints, whichever fragment comes first.
+    let door_only = || {
+        let mut s = Scene::default();
+        s.raw("open", "ship", "F2", "Open", "F2", &[rot("leaf", R1)]);
+        s.raw("shut", "ship", "F2", "Close", "F2", &[rot("leaf", REST)]);
+        s
+    };
+    let mesh = || gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "extras": boxed() }]));
+    let mut reference = door_only();
+    reference.place_glb("A", "a.cgf", "a.glb", mesh(), false);
+    let (pack, _) = reference.model(true).unwrap();
+    let want = objects(&pack, "interior/0:deck0/0:A")[0].clone();
+    for other_first in [true, false] {
+        let mut s = if other_first { Scene::default() } else { door_only() };
+        s.raw("lone", "ship", "F1", "Open", "F1", &[rot("leaf", R2)]);
+        if other_first {
+            s.raw("open", "ship", "F2", "Open", "F2", &[rot("leaf", R1)]);
+            s.raw("shut", "ship", "F2", "Close", "F2", &[rot("leaf", REST)]);
+        }
+        s.place_glb("A", "a.cgf", "a.glb", mesh(), false);
+        let (pack, model) = s.model(true).unwrap();
+        let f2 = pack.apertures.iter().position(|a| a.id == "ship/F2").unwrap();
+        let f1 = pack.apertures.iter().position(|a| a.id == "ship/F1").unwrap();
+        assert!(model.doors[model.aperture_unit[f1].unwrap()].is_none(), "F1 is other");
+        assert!(door_of(&pack, &model, "ship/F2").open_ticks > 0);
+        let o = objects(&pack, "interior/0:deck0/0:A")[0];
+        assert_eq!(o.aperture, Some(f2 as u32), "other first: {other_first}");
+        assert_eq!((&o.triangles, &o.open_triangles), (&want.triangles, &want.open_triangles), "other first: {other_first}");
+    }
+}
+
+#[test]
+fn an_instance_door_the_landing_gear_also_moves_is_refused() {
+    // Astra finding 4, Kimi finding 1: the untargeted landing gear clip poses every rig it binds (`AppliesTo`,
+    // `SCVehicle.cpp:95`; `RestOnLandingGear`, `:930`), an instance door included: the gear turns the door's `arm` and the
+    // door its `leaf` below it, so the leaf's pose depends on both (implementation note i18). Refused on a vehicle; `other`
+    // and listed in an environment.
+    let mut s = Scene::default();
+    s.raw("d_open", "d.cgf", "F", "Open", "F", &[rot("leaf", R1)]);
+    s.raw("d_shut", "d.cgf", "F", "Close", "F", &[rot("leaf", REST)]);
+    s.raw("gear", "ship", "Landing_Gear", "Compress", "G", &[rot("arm", R2)]);
+    let mesh = gltf(json!([{ "name": "arm", "translation": [0, 1, 0], "children": [1] }, { "name": "leaf", "translation": [0, 1, 0], "extras": boxed() }]));
+    s.place_glb("D", "d.cgf", "d.glb", mesh, true);
+    let e = error(&s, true);
+    assert!(e.contains("interior/0:deck0/0:D/1:leaf#0") && e.contains("ship/Landing_Gear and interior/0:deck0/0:D;"), "{e}");
+    let (pack, model) = s.model(false).unwrap();
+    let a = pack.apertures.iter().position(|a| a.id == "interior/0:deck0/0:D").unwrap();
+    assert!(model.doors[model.aperture_unit[a].unwrap()].is_none(), "written other");
+}
+
+#[test]
+fn a_fragment_speed_matches_its_clip_name_whatever_the_case() {
+    // Astra finding 6: the importer compares the fragment's animation names with the clip's as `FString`s (case-insensitive)
+    // and takes every matching finite speed in order (`SCAnimImporter.cpp:108`). Clip `Hatch` opens at +1 and its Close
+    // entry names `hatch` at −1: a reversible shared clip that closes, not an inert one.
+    for close_animations in [json!([{ "name": "hatch", "speed": -1.0 }]), json!([{ "name": "Hatch", "speed": 1.0 }, { "name": "HATCH", "speed": -1.0 }])] {
+        let mut s = Scene::default();
+        let fragments = json!([{ "fragment": "F", "frag_tags": ["Open"], "scopes": ["F"], "guid": "o", "animations": [{ "name": "Hatch", "speed": 1.0 }] },
+            { "fragment": "F", "frag_tags": ["Close"], "scopes": ["F"], "guid": "c", "animations": close_animations }]);
+        let side = json!({ "fps": 30, "frame_count": 30, "owner_entity": "d.cgf", "fragments": fragments,
+            "bones": { bucket("leaf"): rot("leaf", R1) } });
+        s.files.insert("Hatch.json".into(), side.to_string().into_bytes());
+        s.animations.push(json!({ "name": "Hatch", "owner_entity": "d.cgf", "sidecar": "Hatch.json", "fragments": fragments }));
+        s.place_glb("D", "d.cgf", "d.glb", gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "extras": boxed() }])), true);
+        let (pack, model) = s.model(true).unwrap();
+        let d = door_of(&pack, &model, "interior/0:deck0/0:D");
+        assert_eq!((d.close_mode, d.playable, d.close_ticks), (CloseMode::ReversibleShared, uc_pack::interior::playable::BOTH, 60));
+    }
+}
+
+#[test]
+fn a_root_door_rig_is_the_rig_the_runtime_makes_its_door() {
+    // Kimi finding 2: free rig A owns only an Open clip of the root's fragment F; the root's own Open and Close clips of F
+    // bind no rig. `CollectDoors` makes (A, F) a door (an Open on A, a Close on F), and `PlayFragmentAt` opens A with its own
+    // clip and finds no Close for it: one row holds this door with no playable close.
+    let mut s = Scene::default();
+    s.raw("a_open", "a.cgf", "F", "Open", "F", &[rot("leaf", R1)]);
+    s.raw("open", "ship", "F", "Open", "F", &[rot("elsewhere", R1)]);
+    s.raw("shut", "ship", "F", "Close", "F", &[rot("elsewhere", REST)]);
+    s.place_glb("A", "a.cgf", "a.glb", gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "extras": boxed() }])), false);
+    let (pack, model) = s.model(true).unwrap();
+    let d = door_of(&pack, &model, "ship/F");
+    assert_eq!((d.close_mode, d.playable, d.open_ticks), (CloseMode::None, uc_pack::interior::playable::OPEN, 60));
+    let f = pack.apertures.iter().position(|a| a.id == "ship/F").unwrap() as u32;
+    let o = objects(&pack, "interior/0:deck0/0:A")[0];
+    assert_eq!(o.aperture, Some(f));
+    assert_ne!(o.open_triangles.as_ref(), Some(&o.triangles));
+}
+
+#[test]
+fn a_record_door_without_a_close_option_rests_at_its_bind_pose() {
+    // Kimi finding 4: a record-backed door, initially closed, whose Close entry has weight 0: `ApplyDoorRestPoses` finds no
+    // option for the close call and leaves the rig at its bind pose (`SCExploration.cpp:215`), which is its closed
+    // endpoint, not the open clip's first key (R1 here). A record-less door keeps the declared closed endpoint (r38-a3).
+    let mesh = || gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "extras": boxed() }]));
+    let scene = |door: bool, clips: bool| {
+        let mut s = Scene::default();
+        if clips {
+            s.raw("open", "d.cgf", "F", "Open", "F", &[json!({ "source_node_name": "leaf", "source_skeleton_path": "door.cga",
+                "has_position": false, "has_rotation": true, "rotation": [R1, R2] })]);
+            s.raw("shut", "d.cgf", "F", "Close", "F", &[rot("leaf", REST)]);
+            s.animations[1]["fragments"][0]["option_weight"] = 0.into();
+            let mut side: J = serde_json::from_slice(&s.files["shut.json"]).unwrap();
+            side["fragments"][0]["option_weight"] = 0.into();
+            s.files.insert("shut.json".into(), side.to_string().into_bytes());
+        }
+        s.place_glb("D", "d.cgf", "d.glb", mesh(), door);
+        s
+    };
+    let (pack, _) = scene(false, false).model(true).unwrap();
+    let bind = objects(&pack, "interior/0:deck0/0:D")[0].triangles.clone();
+    let (pack, model) = scene(true, true).model(true).unwrap();
+    let d = door_of(&pack, &model, "interior/0:deck0/0:D");
+    assert_eq!((d.close_mode, d.has_record), (CloseMode::None, true));
+    let o = objects(&pack, "interior/0:deck0/0:D")[0];
+    assert_eq!(o.triangles, bind);
+    assert_ne!(o.open_triangles.as_ref(), Some(&bind));
+    let (pack, _) = scene(false, true).model(true).unwrap();
+    assert_ne!(objects(&pack, "interior/0:deck0/0:D")[0].triangles, bind, "record-less: the open clip's start");
+}

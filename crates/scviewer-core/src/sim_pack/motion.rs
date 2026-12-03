@@ -176,11 +176,7 @@ pub(super) fn fragment_play<'a>(
             .filter(|g| !g.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| f.to_string());
-        let speed = arr(&f["animations"])
-            .iter()
-            .find(|a| a["name"].as_str() == name(c))
-            .and_then(|a| a["speed"].as_f64())
-            .unwrap_or(1.);
+        let speed = fragment_speed(f, name(c).unwrap_or_default());
         let entry = options
             .entry(key)
             .or_insert((f64::from(option_weight(f)), vec![]));
@@ -197,6 +193,17 @@ pub(super) fn fragment_play<'a>(
         )
         .map(|(_, clips)| clips)
         .unwrap_or_default()
+}
+/// A clip's speed in a fragment entry as the importer reads it (`FSCAnimImporter::Read`, `SCAnimImporter.cpp:108`): every
+/// animation whose name equals the clip's as an `FString` (case-insensitive) sets it from its finite `speed`, in order,
+/// so the last such wins; else 1 (review round 4, Astra finding 6). Binary32, as `FSCClipFragment::Speed`.
+pub(super) fn fragment_speed(f: &J, clip: &str) -> f32 {
+    arr(&f["animations"])
+        .iter()
+        .filter(|a| a["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(clip)))
+        .filter_map(|a| a["speed"].as_f64().filter(|s| s.is_finite()))
+        .next_back()
+        .map_or(1., |s| s as f32)
 }
 /// A fragment entry's option weight as the runtime holds it (`FSCClipFragment::OptionWeight`, a float,
 /// `SCAnimImporter.cpp:102`): a finite number, at least 0, rounded to binary32 (1e-50 is 0), else 1 (review round 2, Kimi

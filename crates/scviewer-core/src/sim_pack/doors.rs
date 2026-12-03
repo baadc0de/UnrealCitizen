@@ -43,6 +43,12 @@ pub(crate) struct Channel {
     /// Its source animation's `start_rotation` (sidecar `[w, x, y, z]`): a rotation is relative to it when it is not the
     /// identity (`SCAnimImporter.cpp:313`).
     pub anchor: Option<[f64; 4]>,
+    /// It has a rotation or a position channel (`HR || HP`): selected without either, the node takes no track
+    /// (`SCAnimImporter.cpp:217`; review round 4, Astra finding 5 and Kimi finding 3).
+    pub keyed: bool,
+    /// It passes the importer's checks (`DeriveBinding`: values and key times, a listed source with a valid timing, keys
+    /// within its animation and the animation within its clip): selected and failing, the whole binding is discarded.
+    pub valid: bool,
 }
 /// One fragment entry of a clip.
 #[derive(Clone, Debug)]
@@ -126,8 +132,6 @@ pub(crate) struct Rig {
     /// Per node, its bind rotation and translation (the mesh's local transform, pack axes): an anchored rotation and a
     /// cyclic position resolve against it.
     pub bind: Vec<(glam::DQuat, glam::DVec3)>,
-    /// The nodes that pose collision: those with physics shapes and their ancestors.
-    pub posing: BTreeSet<String>,
 }
 fn own_path(p: &str) -> String {
     let p = p.replace('\\', "/");
@@ -135,6 +139,28 @@ fn own_path(p: &str) -> String {
         Some(prefix) if prefix.eq_ignore_ascii_case("Data/") => p[5..].to_ascii_lowercase(),
         _ => p.to_ascii_lowercase(),
     }
+}
+/// The importer's `Validate` of one channel's keys (`SCAnimImporter.cpp:217`): as many key times as values when any,
+/// each value `size` finite numbers (a quaternion's squared norm at least `SMALL_NUMBER`), the times finite,
+/// non-decreasing and not negative.
+fn importable(values: &[J], times: &[J], size: usize) -> bool {
+    if !times.is_empty() && times.len() != values.len() {
+        return false;
+    }
+    let mut previous = -1f64;
+    for (k, v) in values.iter().enumerate() {
+        let Some(a) = v.as_array().filter(|a| a.len() == size) else { return false };
+        let Some(n) = a.iter().map(J::as_f64).collect::<Option<Vec<f64>>>() else { return false };
+        if n.iter().any(|x| !x.is_finite()) || (size == 4 && n.iter().map(|x| x * x).sum::<f64>() < 1e-8) {
+            return false;
+        }
+        let t = if times.is_empty() { k as f64 } else { times[k].as_f64().unwrap_or(f64::NAN) };
+        if !t.is_finite() || t < previous || t < 0. {
+            return false;
+        }
+        previous = t;
+    }
+    true
 }
 /// A track of a binding: the node, its channels and its own end.
 #[derive(Clone, Debug)]
@@ -180,12 +206,7 @@ impl Catalog {
             .filter(|f| f.is_object())
             .map(|f| {
                 let animations: Vec<String> = arr(&f["animations"]).iter().filter_map(|a| a["name"].as_str().map(str::to_owned)).collect();
-                let speed = arr(&f["animations"])
-                    .iter()
-                    .find(|a| a["name"].as_str() == Some(name.as_str()))
-                    .and_then(|a| a["speed"].as_f64())
-                    .filter(|s| s.is_finite())
-                    .map_or(1., |s| s as f32);
+                let speed = super::motion::fragment_speed(f, &name);
                 let joints = arr(&f["procedurals"])
                     .iter()
                     .filter_map(|p| p["params"]["AttachmentJoint"].as_str())
@@ -210,6 +231,8 @@ impl Catalog {
             })
             .collect();
         let sources = side["sources"].as_array();
+        // A source list of any other shape fails every binding (`SCAnimImporter.cpp:170`).
+        let listed = side.get("sources").is_none_or(J::is_array);
         let mut channels: BTreeMap<String, Vec<Channel>> = BTreeMap::new();
         for (bucket, value) in side["bones"].as_object().into_iter().flatten() {
             for c in value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value)).iter().filter(|c| c.is_object()) {
@@ -217,18 +240,27 @@ impl Catalog {
                 let pos = arr(&c["position"]);
                 let quat = |v: &J| -> Option<[f64; 4]> { serde_json::from_value(v.clone()).ok() };
                 let vec3 = |v: &J| -> Option<[f64; 3]> { serde_json::from_value(v.clone()).ok() };
-                let rotation = (c["has_rotation"] != false && !rot.is_empty())
-                    .then(|| Some((quat(&rot[0])?, quat(rot.last()?)?)))
-                    .flatten();
-                let position = (c["has_position"] != false && !pos.is_empty())
-                    .then(|| Some((vec3(&pos[0])?, vec3(pos.last()?)?)))
-                    .flatten();
-                let source = match (sources, c["source"].as_u64()) {
-                    (Some(list), Some(i)) => list.get(i as usize),
-                    _ => None,
-                };
-                let (own_fps, own_last) = source.and_then(Self::timing).unwrap_or((fps, last_frame));
+                let (has_rotation, has_position) = (c["has_rotation"] != false && !rot.is_empty(), c["has_position"] != false && !pos.is_empty());
+                let rotation = has_rotation.then(|| Some((quat(&rot[0])?, quat(rot.last()?)?))).flatten();
+                let position = has_position.then(|| Some((vec3(&pos[0])?, vec3(pos.last()?)?))).flatten();
+                // The channel's own animation: a whole, listed index into the source list (no rounding), with a valid timing.
+                let source = sources.and_then(|list| {
+                    c["source"].as_f64().filter(|i| i.fract() == 0. && *i >= 0.).and_then(|i| list.get(i as usize)).filter(|s| s.is_object())
+                });
+                let timed = if sources.is_some() { source.and_then(Self::timing) } else { Some((fps, last_frame)) };
+                let (own_fps, own_last) = timed.unwrap_or((fps, last_frame));
                 let anchor = quat(&source.unwrap_or(side)["start_rotation"]);
+                let times = |k: &str| arr(&c[k]);
+                let (rt, pt) = (times("rotation_time"), times("position_time"));
+                let last = |values: &[J], times: &[J]| {
+                    if values.is_empty() { Some(0.) } else if times.is_empty() { Some((values.len() - 1) as f64) } else { times.last().and_then(J::as_f64) }
+                };
+                let valid = listed
+                    && timed.is_some()
+                    && importable(rot, rt, 4)
+                    && importable(pos, pt, 3)
+                    && last(rot, rt).zip(last(pos, pt)).is_some_and(|(r, p)| r.max(p) <= f64::from(own_last))
+                    && u64::from(own_last) * u64::from(fps) <= u64::from(last_frame) * u64::from(own_fps);
                 channels.entry(bucket.clone()).or_default().push(Channel {
                     source_path: c["source_skeleton_path"].as_str().unwrap_or_default().to_owned(),
                     name: c["source_node_name"].as_str().unwrap_or_default().to_owned(),
@@ -237,35 +269,60 @@ impl Catalog {
                     own_last,
                     own_fps,
                     anchor,
+                    keyed: has_rotation || has_position,
+                    valid,
                 });
             }
         }
         Some(Clip { entry: 0, name, owner, fps, last_frame, frags, channels, cyclic: super::motion::cyclic(side) })
     }
+    /// The variant of a clip's bucket a receiving node binds: the one `ProvenanceScore` ranks first (the exact node name,
+    /// then the rig's mesh path; ties to the smaller `path/name`).
+    fn selected<'c>(clip: &'c Clip, rig: &Rig, node: &str) -> Option<&'c Channel> {
+        let variants = clip.channels.get(&super::motion::bucket(node))?;
+        if let [only] = variants.as_slice() {
+            return Some(only);
+        }
+        super::motion::best_variant(
+            variants,
+            |ch| super::motion::provenance_score(node, &rig.mesh, &ch.name, &ch.source_path),
+            |ch| format!("{}/{}", ch.source_path, ch.name),
+        )
+    }
     /// The binding of a clip to a rig (`DeriveBinding`, `SCAnimImporter.cpp:176`): per animated node, the sidecar bucket of
-    /// its hash, and in it the variant `ProvenanceScore` ranks first (the exact node name, then the rig's mesh path; ties
-    /// to the smaller `path/name`).
+    /// its hash and in it the [`Catalog::selected`] variant. A selected variant with neither channel gives the node no
+    /// track; one that fails the importer's checks discards the whole binding, so the clip binds nothing (review round 4,
+    /// Astra finding 5 and Kimi finding 3).
     pub fn binding(&self, clip: usize, rig: &Rig) -> Vec<Track> {
         let c = &self.clips[clip];
         let mut out = vec![];
         for (i, node) in rig.nodes.iter().enumerate() {
-            if !rig.animate[i] {
-                continue;
+            let Some(best) = Self::selected(c, rig, node).filter(|ch| rig.animate[i] && ch.keyed) else { continue };
+            if !best.valid {
+                return vec![];
             }
-            let Some(variants) = c.channels.get(&super::motion::bucket(node)) else { continue };
-            let best = super::motion::best_variant(
-                variants,
-                |ch| super::motion::provenance_score(node, &rig.mesh, &ch.name, &ch.source_path),
-                |ch| format!("{}/{}", ch.source_path, ch.name),
-            )
-            .expect("a bucket has a variant");
             out.push(Track { bone: node.clone(), channel: best.clone() });
         }
         out
     }
+    /// Whether [`Catalog::binding`] is not empty, without building it (a bucket whose variants agree on being keyed and
+    /// valid needs no ranking).
     pub fn binds(&self, clip: usize, rig: &Rig) -> bool {
         let c = &self.clips[clip];
-        rig.nodes.iter().enumerate().any(|(i, n)| rig.animate[i] && c.channels.contains_key(&super::motion::bucket(n)))
+        let mut any = false;
+        for (i, node) in rig.nodes.iter().enumerate().filter(|(i, _)| rig.animate[*i]) {
+            let Some(variants) = c.channels.get(&super::motion::bucket(node)) else { continue };
+            let agreed = variants.iter().all(|v| (v.keyed, v.valid) == (variants[0].keyed, variants[0].valid));
+            let best = if agreed { &variants[0] } else { Self::selected(c, rig, &rig.nodes[i]).expect("a bucket has a variant") };
+            if !best.keyed {
+                continue;
+            }
+            if !best.valid {
+                return false;
+            }
+            any = true;
+        }
+        any
     }
     fn alias(&self, clip: &Clip, f: &Frag) -> bool {
         !f.animations.iter().any(|a| ci(a, &clip.name)) && f.animations.iter().any(|a| self.clips.iter().any(|o| ci(&o.name, a)))
@@ -933,6 +990,11 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
             let open: Vec<(usize, bool)> = p.open.as_ref().map(|c| c.ends.clone()).unwrap_or_default();
             let closed = match p.mode {
                 CloseMode::Forward => p.close.as_ref().map(|c| c.ends.clone()).unwrap_or_default(),
+                // A door with a record that starts closed and has no close option: `ApplyDoorRestPoses` finds nothing to
+                // play and leaves the rig at its bind pose (`SCExploration.cpp:215`), and no close ever moves it back there,
+                // so that is its closed endpoint: no clip (review round 4, Kimi finding 4). A record-less door keeps the
+                // open playback's start (declared, finding r38-a3).
+                CloseMode::None if rigs[p.ri].door.is_some() && !opened(p) => vec![],
                 // The open playback's start.
                 _ => open.iter().map(|(c, last)| (*c, !last)).collect(),
             };
@@ -943,7 +1005,9 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
     // 5; implementation note i18). The runtime holds a finished playback (`EvaluateClips` layers held entries by start
     // order), so a collision channel one endpoint keys and the other leaves keeps whatever the door's history left there:
     // after a close and an open it is not the open bake's bind-pose value. One aperture's two endpoints cannot carry that;
-    // refused by name (a reversed, reversible, inert or closeless door bakes both endpoints from the same clips).
+    // refused by name (a reversed, reversible, inert or closeless door bakes both endpoints from the same clips). The bones
+    // are the unit's, which include the chains that carry collision hung on another instance (review round 4, Astra
+    // finding 1).
     for p in per.iter().filter(|p| p.mode == CloseMode::Forward) {
         let rig = &rigs[p.ri];
         let bones = unit.bones.get(&p.ri).cloned().unwrap_or_default();
@@ -951,7 +1015,7 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
         let keyed = |ends: &[(usize, bool)]| -> BTreeSet<(String, u8)> {
             ends.iter()
                 .flat_map(|(c, _)| channels(cat, *c, rig))
-                .filter(|(b, _, _)| bones.contains(b) && rig.posing.contains(b))
+                .filter(|(b, _, _)| bones.contains(b))
                 .map(|(b, k, _)| (b, k))
                 .collect()
         };

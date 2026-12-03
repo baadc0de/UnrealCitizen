@@ -279,6 +279,37 @@ impl PlayerClips {
 }
 /// A clip's root displacement and rotation relative to the character root at its start (`ActionRootDelta`,
 /// `SCPlayerAnimator.cpp:715`): `t = q_s⁻¹ (p_e − p_s)`, `r = q_s⁻¹ q_e`, in the clip's native axes.
+/// Whether the seat runtime keeps a seat access entrance (`FSCSeatRuntime::Setup`, `SCSeatRuntime.cpp:63`; review round
+/// 4, Astra finding 7): an enter and an exit interaction, an enter skip state of none or `SkipDeploy` and an exit one of
+/// none or `SkipRetract`, transition attachments that are the seat's `bone`, and a supported gateway sequence (the package
+/// reader's `bUnsupportedSequence`, `SCPackageReader.cpp:432`: each linked gateway defined by the access with open and
+/// close tags, neither synchronised nor one-way, both dependencies `Never`). Names compare as `FName`s, and an empty
+/// string or `None` is the none name (`FName(TEXT("None")).IsNone()`: the data writes `skip_state: "None"`).
+fn usable_entrance(access: &J, e: &J, bone: &str) -> bool {
+    fn name(v: &J) -> Option<&str> {
+        v.as_str().filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("None"))
+    }
+    let skip = |k: &str, ok: &str| name(&e[k]["skip_state"]).is_none_or(|s| s.eq_ignore_ascii_case(ok));
+    let attached = |k: &str| name(&e[k]["attachment"]["bone"]).is_none_or(|b| b.eq_ignore_ascii_case(bone));
+    let gateways = arr(&access["gateways"]);
+    let supported = arr(&e["linked_gateways"]).iter().all(|l| {
+        // A later definition of one name replaces an earlier one (`TMap::Add`).
+        let defined = name(&l["gateway"]).and_then(|g| gateways.iter().rev().find(|d| name(&d["name"]).is_some_and(|n| n.eq_ignore_ascii_case(g))));
+        let never = |k: &str| l[k].is_object() && l[k]["dependency"].as_str().is_some_and(|d| d.eq_ignore_ascii_case("Never"));
+        defined.is_some_and(|d| name(&d["open"]["fragment_tags"]).is_some() && name(&d["close"]["fragment_tags"]).is_some())
+            && l["sync_to_entrance"] != true
+            && l["one_way"] != true
+            && never("open")
+            && never("close")
+    });
+    name(&e["enter"]["interaction"]).is_some()
+        && name(&e["exit"]["interaction"]).is_some()
+        && skip("enter", "SkipDeploy")
+        && skip("exit", "SkipRetract")
+        && attached("enter")
+        && attached("exit")
+        && supported
+}
 fn root_delta(c: &PlayerClip) -> (V, Q) {
     let inv = c.start.1.inverse();
     (inv * (c.end.0 - c.start.0), (inv * c.end.1).normalize())
@@ -699,12 +730,17 @@ impl<'m> Parts<'m> {
     }
     fn sensors(&mut self) -> Result<()> {
         let m = self.model;
-        let riders: BTreeMap<String, String> = arr(&self.scene["interiors"])
+        // A carriage's riders by (interior, entity id): ids are unique within one container only (`SCVehicleLifts.cpp:50`;
+        // review round 4, Astra finding 9).
+        let riders: BTreeMap<(usize, String), String> = arr(&self.scene["interiors"])
             .iter()
-            .flat_map(|c| arr(&c["lifts"]))
-            .flat_map(|l| {
+            .enumerate()
+            .flat_map(|(i, c)| arr(&c["lifts"]).iter().map(move |l| (i, l)))
+            .flat_map(|(i, l)| {
                 let e = l["entity_id"].as_str().unwrap_or_default().to_owned();
-                std::iter::once(e.to_ascii_lowercase()).chain(arr(&l["riders"]).iter().filter_map(|r| r.as_str().map(str::to_ascii_lowercase))).map(move |r| (r, e.clone()))
+                std::iter::once(e.to_ascii_lowercase())
+                    .chain(arr(&l["riders"]).iter().filter_map(|r| r.as_str().map(str::to_ascii_lowercase)))
+                    .map(move |r| ((i, r), e.clone()))
             })
             .collect();
         for (i, container) in arr(&self.scene["interiors"]).iter().enumerate() {
@@ -726,7 +762,7 @@ impl<'m> Parts<'m> {
                     self.report.push(format!("{what}: no linked door or an empty box, not carried (as the runtime skips it)"));
                     continue;
                 }
-                if let Some(lift) = riders.get(&id.to_ascii_lowercase()) {
+                if let Some(lift) = riders.get(&(i, id.to_ascii_lowercase())) {
                     let free: Vec<u32> = apertures.iter().copied().filter(|a| !self.lifts.iter().any(|l| l.gates.contains(a) || l.gateways.iter().any(|g| g.aperture == *a) || l.stops.iter().any(|s| s.landing_doors.contains(a)))).collect();
                     ensure!(free.is_empty(), "{what} rides lift {lift}'s carriage and opens free apertures {free:?} (WP-F8 §3.2, finding r22-5)");
                 }
@@ -773,6 +809,13 @@ impl<'m> Parts<'m> {
                 for l in arr(&record["item_port_links"]) {
                     let (ss, port, ts) = (l["source_slot"].as_str().unwrap_or_default(), l["target_port"].as_str().unwrap_or_default(), l["target_slot"].as_str().unwrap_or_default());
                     let what = format!("door link {} {ss} → port {port} {ts}", self.pack.apertures[source as usize].id);
+                    // `CollectDoors` gives a door interaction its rig's links only from a valid door record
+                    // (`SCExploration.cpp:177`): a generic door without one sends none; it stays a target (review round 4,
+                    // Astra finding 8).
+                    if rig.door.is_none() {
+                        self.report.push(format!("{what}: dropped (its door has no door record, so the runtime carries no link)"));
+                        continue;
+                    }
                     let on = match door_verb(ss) {
                         Some(3) | None => {
                             self.report.push(format!("{what}: dropped (a toggle or non-door source slot, as the runtime skips it)"));
@@ -970,12 +1013,20 @@ impl<'m> Parts<'m> {
             let c = &children[child];
             let seat = &c["seat"];
             let port = serde_json::to_string(&c["port_path"])?;
-            // The entrance: the first whose conditions do not require zero g (Declared: the gravity route).
+            // The entrance: the first the runtime keeps whose conditions do not require zero g (Declared: the gravity route).
+            let bone = seat["attachment"]["bone"].as_str().unwrap_or_default();
             let entrance = children
                 .iter()
-                .flat_map(|x| arr(&x["seat_access"]["entrances"]))
-                .find(|e| serde_json::to_string(&e["seat_port_path"]).ok().as_deref() == Some(port.as_str()) && e["conditions"]["zero_g"].as_str() != Some("True"))
-                .with_context(|| format!("{what}: no seat access entrance with gravity names its port"))?;
+                .flat_map(|x| arr(&x["seat_access"]["entrances"]).iter().map(move |e| (x, e)))
+                .find(|(x, e)| {
+                    serde_json::to_string(&e["seat_port_path"]).ok().as_deref() == Some(port.as_str())
+                        && e["conditions"]["zero_g"].as_str() != Some("True")
+                        && usable_entrance(&x["seat_access"], e, bone)
+                })
+                .map(|(_, e)| e)
+                .with_context(|| {
+                    format!("{what}: no seat access entrance names its port that has gravity and that the runtime keeps (an enter and an exit interaction, skip states it plays, a supported gateway sequence, the seat's attachment)")
+                })?;
             let tags = |k: &str| -> Vec<String> { entrance[k]["fragment_tags"].as_str().unwrap_or_default().split('+').filter(|t| !t.is_empty()).map(str::to_owned).collect() };
             let (enter_tags, exit_tags) = (tags("enter"), tags("exit"));
             let action = |state: &str| -> Option<(String, f32)> {
@@ -992,8 +1043,11 @@ impl<'m> Parts<'m> {
                         return None;
                     }
                     let layer = arr(&f["layers"]).iter().find(|l| l["layer"].as_f64() == Some(0.))?;
+                    // The package reader keeps no action without an animation (`SCPackageReader.cpp:378`; review round 4,
+                    // Astra finding 7).
+                    let animation = layer["animation"].as_str().filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case("None"))?;
                     let speed = layer["speed"].as_f64().unwrap_or(1.) as f32;
-                    (speed.is_finite() && speed > 0.).then(|| (layer["animation"].as_str().unwrap_or_default().to_owned(), speed))
+                    (speed.is_finite() && speed > 0.).then(|| (animation.to_owned(), speed))
                 })
             };
             // The runtime keeps a route only with all seven actions (`SCSeatRuntime.cpp:153`), Retract, Idle and Deploy

@@ -362,25 +362,10 @@ fn the_hangar_interiors() {
 }
 
 /// An independent, deliberately minimal `ASCVehicle::CollectDoors` (`SCExploration.cpp:121`) over the decomposed package,
-/// sharing no code with the writer (review round 3, Astra finding 13): the clips the importer reads (a whole `fps` in
-/// [1, 1000], `frame_count` in [0, 100000]), a rig per instance whose mesh a clip binds (an animated node's sidecar
-/// bucket, `0x%X` of its name's CRC32; an identically named ancestor's alias is not animated), each fragment of each clip
-/// a door when a bound rig's door record matches it (its transition tag alone, or its open tag with a same-fragment clip
-/// carrying its close tag) or else by the Mannequin `Open`/`Close` pair, and then by the joint stage. The set of
-/// `(rig id, fragment)` with the fragment lower-cased (an FName).
+/// sharing no code with the writer (review round 3, Astra finding 13): the package read from the session, then
+/// [`oracle_doors`].
 fn runtime_doors(s: &scviewer_core::Session, src: &str) -> std::collections::BTreeSet<(String, String)> {
-    use std::collections::{BTreeMap, BTreeSet};
-    let crc = |name: &str| {
-        let mut c = !0u32;
-        for b in name.bytes() {
-            c ^= u32::from(b);
-            for _ in 0..8 {
-                c = (c >> 1) ^ if c & 1 == 1 { 0xedb8_8320 } else { 0 };
-            }
-        }
-        format!("0x{:X}", !c)
-    };
-    let arr = |v: &J| v.as_array().cloned().unwrap_or_default();
+    use std::collections::BTreeMap;
     let mut options = scviewer_core::DecomposedOptions::default();
     options.geometry.materials = scviewer_core::Materials::None;
     options.geometry.lights = false;
@@ -399,21 +384,115 @@ fn runtime_doors(s: &scviewer_core::Session, src: &str) -> std::collections::BTr
     }
     let scene_path = files.keys().find(|p| p.ends_with("/scene.json")).unwrap().clone();
     let prefix = scene_path.trim_end_matches("scene.json").to_owned();
-    let file = |p: &str| files.get(p).or_else(|| files.get(&format!("{prefix}{p}")));
     let scene: J = serde_json::from_slice(&files[&scene_path]).unwrap();
-    // The clips: (fragments, buckets).
-    let mut clips: Vec<(Vec<J>, BTreeSet<String>)> = vec![];
+    oracle_doors(&scene, &|p: &str| files.get(p).or_else(|| files.get(&format!("{prefix}{p}"))).map(Vec::as_slice))
+}
+/// The oracle over a scene and its files: the clips the importer reads (a whole `fps` in [1, 1000], `frame_count` in
+/// [0, 100000]); each clip's binding to an instance's mesh as `DeriveBinding` derives it (`SCAnimImporter.cpp:157`: per
+/// animated node — an identically named ancestor's alias is not — the sidecar bucket `0x%X` of its name's CRC32, the
+/// variant `ProvenanceScore` ranks first, ties to the smaller `path/name`; a selected variant with neither channel gives
+/// no track, and one whose values, key times or source timing fail discards the whole binding: review round 4, Astra
+/// finding 5 and Kimi finding 3); a rig per instance some clip binds; each fragment of each clip a door when a bound
+/// rig's door record matches it (its transition tag alone, or its open tag with a same-fragment clip carrying its close
+/// tag) or else by the Mannequin `Open`/`Close` pair, and then by the joint stage. The set of `(rig id, fragment)` with
+/// the fragment lower-cased (an FName).
+fn oracle_doors<'f>(scene: &J, file: &dyn Fn(&str) -> Option<&'f [u8]>) -> std::collections::BTreeSet<(String, String)> {
+    use std::collections::BTreeSet;
+    let crc = |name: &str| {
+        let mut c = !0u32;
+        for b in name.bytes() {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = (c >> 1) ^ if c & 1 == 1 { 0xedb8_8320 } else { 0 };
+            }
+        }
+        format!("0x{:X}", !c)
+    };
+    let arr = |v: &J| v.as_array().cloned().unwrap_or_default();
+    let timing = |o: &J| -> Option<(f64, f64)> {
+        let (fps, frames) = (o["fps"].as_f64()?, o["frame_count"].as_f64()?);
+        ((1. ..=1000.).contains(&fps) && fps.fract() == 0. && (0. ..=100_000.).contains(&frames)).then_some((fps, frames.ceil()))
+    };
+    // The clips: (fragments, sidecar).
+    let mut clips: Vec<(Vec<J>, J)> = vec![];
     for c in arr(&scene["root_entity"]["animations"]) {
         let Some(side) = c["sidecar"].as_str().and_then(file) else { continue };
         let side: J = serde_json::from_slice(side).unwrap();
-        let (fps, frames) = (side["fps"].as_f64().unwrap_or(0.), side["frame_count"].as_f64().unwrap_or(-1.));
-        if !((1. ..=1000.).contains(&fps) && fps.fract() == 0. && (0. ..=100_000.).contains(&frames)) {
+        if timing(&side).is_none() {
             continue;
         }
         let fragments = if side["fragments"].is_array() { arr(&side["fragments"]) } else { arr(&c["fragments"]) };
-        let buckets = side["bones"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
-        clips.push((fragments.into_iter().filter(J::is_object).collect(), buckets));
+        clips.push((fragments.into_iter().filter(J::is_object).collect(), side));
     }
+    let tokens = |p: &str| -> BTreeSet<String> {
+        p.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).map(str::to_owned).collect()
+    };
+    let score = |node: &str, mesh: &str, v: &J| -> i64 {
+        let (a, b) = (tokens(mesh), tokens(v["source_skeleton_path"].as_str().unwrap_or_default()));
+        let named = if v["source_node_name"].as_str().unwrap_or_default().eq_ignore_ascii_case(node) { 1000 } else { 0 };
+        let sided = ["front", "rear", "back", "left", "right"].iter().filter(|d| a.contains(**d) != b.contains(**d)).count() as i64;
+        named + 4 * a.intersection(&b).count() as i64 - 20 * sided
+    };
+    // `Validate`: values of `size` finite numbers (a quaternion not near zero), times as many and non-decreasing from 0.
+    let valid = |values: &[J], times: &[J], size: usize| -> bool {
+        (times.is_empty() || times.len() == values.len())
+            && values.iter().enumerate().try_fold(-1f64, |previous, (k, v)| {
+                let a = v.as_array().filter(|a| a.len() == size)?;
+                let n: Vec<f64> = a.iter().map(J::as_f64).collect::<Option<_>>()?;
+                if n.iter().any(|x| !x.is_finite()) || (size == 4 && n.iter().map(|x| x * x).sum::<f64>() < 1e-8) {
+                    return None;
+                }
+                let t = if times.is_empty() { k as f64 } else { times[k].as_f64()? };
+                (t.is_finite() && t >= previous && t >= 0.).then_some(t)
+            })
+            .is_some()
+    };
+    // The nodes a clip's binding to a mesh keeps tracks for; none when the binding is discarded.
+    let bound = |side: &J, animated: &[String], mesh: &str| -> Vec<String> {
+        let sources = side.get("sources");
+        if sources.is_some_and(|s| !s.is_array()) {
+            return vec![];
+        }
+        let (clip_fps, clip_last) = timing(side).unwrap();
+        let mut out = vec![];
+        for node in animated {
+            let Some(entry) = side["bones"].get(crc(node)) else { continue };
+            let variants: Vec<J> = if entry.is_array() { arr(entry) } else { vec![entry.clone()] };
+            let mut best: Option<(&J, i64, String)> = None;
+            for v in variants.iter().filter(|v| v.is_object()) {
+                let (s, k) = (score(node, mesh, v), format!("{}/{}", v["source_skeleton_path"].as_str().unwrap_or_default(), v["source_node_name"].as_str().unwrap_or_default()).to_ascii_lowercase());
+                if best.as_ref().is_none_or(|(_, bs, bk)| s > *bs || (s == *bs && k < *bk)) {
+                    best = Some((v, s, k));
+                }
+            }
+            let Some((v, _, _)) = best else { continue };
+            let (rot, pos, rt, pt) = (arr(&v["rotation"]), arr(&v["position"]), arr(&v["rotation_time"]), arr(&v["position_time"]));
+            let hr = v["has_rotation"].as_bool().unwrap_or(true) && !rot.is_empty();
+            let hp = v["has_position"].as_bool().unwrap_or(true) && !pos.is_empty();
+            if !hr && !hp {
+                continue;
+            }
+            if !valid(&rot, &rt, 4) || !valid(&pos, &pt, 3) {
+                return vec![];
+            }
+            let (fps, own) = match sources {
+                None => (clip_fps, clip_last),
+                Some(list) => {
+                    let Some(t) = v["source"].as_f64().filter(|i| i.fract() == 0. && *i >= 0.).and_then(|i| list.get(i as usize)).filter(|s| s.is_object()).and_then(timing)
+                    else {
+                        return vec![];
+                    };
+                    t
+                }
+            };
+            let last = |values: &[J], times: &[J]| if values.is_empty() { 0. } else { times.last().and_then(J::as_f64).unwrap_or((values.len() - 1) as f64) };
+            if last(&rot, &rt).max(last(&pos, &pt)) > own || own * clip_fps > clip_last * fps {
+                return vec![];
+            }
+            out.push(node.clone());
+        }
+        out
+    };
     // The instances, ids as the writer names them (the root, children, each container's placements).
     let mut instances: Vec<(String, J)> = vec![(scene["root_entity"]["entity_name"].as_str().unwrap().to_owned(), scene["root_entity"].clone())];
     for (i, c) in arr(&scene["children"]).into_iter().enumerate() {
@@ -428,12 +507,14 @@ fn runtime_doors(s: &scviewer_core::Session, src: &str) -> std::collections::BTr
     struct Rig {
         id: String,
         nodes: Vec<String>,
-        animated: Vec<String>,
         door: Option<J>,
+        /// Per clip, the nodes its binding keeps tracks for.
+        tracks: Vec<Vec<String>>,
     }
     let mut rigs: Vec<Rig> = vec![];
     for (id, record) in instances {
-        let Some(glb) = record["mesh_asset"].as_str().and_then(file) else { continue };
+        let Some(mesh) = record["mesh_asset"].as_str() else { continue };
+        let Some(glb) = file(mesh) else { continue };
         let doc = gltf::Gltf::from_slice(glb).unwrap();
         let (mut nodes, mut animated) = (vec![], vec![]);
         let mut stack: Vec<(gltf::Node, Vec<String>)> = doc.default_scene().or_else(|| doc.scenes().next()).unwrap().nodes().map(|n| (n, vec![])).collect();
@@ -447,20 +528,20 @@ fn runtime_doors(s: &scviewer_core::Session, src: &str) -> std::collections::BTr
             nodes.push(name);
             stack.extend(n.children().map(|c| (c, below.clone())));
         }
-        if clips.iter().any(|(_, b)| animated.iter().any(|n| b.contains(&crc(n)))) {
-            rigs.push(Rig { id, nodes, animated, door: record["door"].is_object().then(|| record["door"].clone()) });
+        let tracks: Vec<Vec<String>> = clips.iter().map(|(_, side)| bound(side, &animated, mesh)).collect();
+        if tracks.iter().any(|t| !t.is_empty()) {
+            rigs.push(Rig { id, nodes, door: record["door"].is_object().then(|| record["door"].clone()), tracks });
         }
     }
     let ci = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
     let has_tag = |f: &J, tag: &str| !tag.is_empty() && arr(&f["frag_tags"]).iter().chain(arr(&f["tags"]).iter()).any(|t| t.as_str().is_some_and(|t| ci(t, tag)));
     let fragment_has_tag = |fragment: &str, tag: &str| clips.iter().any(|(fs, _)| fs.iter().any(|f| f["fragment"].as_str().is_some_and(|x| ci(x, fragment)) && has_tag(f, tag)));
-    let tracks = |buckets: &BTreeSet<String>, r: &Rig| -> Vec<String> { r.animated.iter().filter(|n| buckets.contains(&crc(n))).cloned().collect() };
     let mut out = BTreeSet::new();
-    for (fragments, buckets) in &clips {
+    for (index, (fragments, _)) in clips.iter().enumerate() {
         for f in fragments {
             let fragment = f["fragment"].as_str().unwrap_or_default();
             let tag = |d: &J, k: &str| d[k].as_str().unwrap_or_default().to_owned();
-            let data = rigs.iter().filter(|r| !tracks(buckets, r).is_empty()).filter_map(|r| r.door.as_ref()).any(|d| {
+            let data = rigs.iter().filter(|r| !r.tracks[index].is_empty()).filter_map(|r| r.door.as_ref()).any(|d| {
                 let transition = tag(d, "transition_tag");
                 if transition.is_empty() { has_tag(f, &tag(d, "open_tag")) && fragment_has_tag(fragment, &tag(d, "close_tag")) } else { has_tag(f, &transition) }
             });
@@ -469,11 +550,11 @@ fn runtime_doors(s: &scviewer_core::Session, src: &str) -> std::collections::BTr
             }
             let joints: Vec<String> = arr(&f["procedurals"]).iter().filter_map(|p| p["params"]["AttachmentJoint"].as_str()).filter(|j| !j.is_empty()).map(str::to_owned).collect();
             for r in &rigs {
-                let bound = tracks(buckets, r);
+                let bound = &r.tracks[index];
                 if bound.is_empty() {
                     continue;
                 }
-                let driven = if joints.is_empty() { bound } else { joints.clone() };
+                let driven = if joints.is_empty() { bound.clone() } else { joints.clone() };
                 if driven.iter().any(|j| r.nodes.iter().any(|n| ci(n, j))) {
                     out.insert((r.id.clone(), fragment.to_ascii_lowercase()));
                 }
@@ -481,6 +562,62 @@ fn runtime_doors(s: &scviewer_core::Session, src: &str) -> std::collections::BTr
         }
     }
     out
+}
+
+/// The oracle on a synthetic package (no archive; review round 4, Astra finding 5 and Kimi finding 3): rig R's mesh has
+/// one node `leaf`; fragment `ok` has a valid Open/Close pair; fragment `bare`'s Open clip keys `leaf` only through a
+/// channel-less variant, which the importer's selection prefers (the exact name); fragment `long`'s Open clip names a
+/// 31-frame source in a 30-frame clip, which discards its binding. Only `(R, ok)` is a door.
+#[test]
+fn the_oracle_discards_the_bindings_the_importer_discards() {
+    use std::collections::BTreeMap;
+    let crc = |name: &str| {
+        let mut c = !0u32;
+        for b in name.bytes() {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = (c >> 1) ^ if c & 1 == 1 { 0xedb8_8320 } else { 0 };
+            }
+        }
+        format!("0x{:X}", !c)
+    };
+    let doc = serde_json::json!({ "asset": { "version": "2.0" }, "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "name": "leaf" }] });
+    let mut json = doc.to_string().into_bytes();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let mut glb = b"glTF".to_vec();
+    for n in [2, 20 + json.len() as u32, json.len() as u32, 0x4e4f534a] {
+        glb.extend(n.to_le_bytes());
+    }
+    glb.extend(json);
+    let turn = |name: &str, path: &str, has_rotation: bool| {
+        serde_json::json!({ "source_node_name": name, "source_skeleton_path": path, "has_position": false, "has_rotation": has_rotation,
+            "rotation": [[1., 0., 0., 0.], [0.8, 0., 0., 0.6]] })
+    };
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::from([("r.glb".to_owned(), glb)]);
+    let mut animations = vec![];
+    let mut add = |name: &str, fragment: &str, tag: &str, bones: J, sources: Option<J>| {
+        let fragments = serde_json::json!([{ "fragment": fragment, "frag_tags": [tag], "animations": [{ "name": name }] }]);
+        let mut side = serde_json::json!({ "fps": 30, "frame_count": 30, "fragments": fragments, "bones": bones });
+        if let Some(s) = sources {
+            side["sources"] = s;
+        }
+        files.insert(format!("{name}.json"), side.to_string().into_bytes());
+        animations.push(serde_json::json!({ "name": name, "sidecar": format!("{name}.json") }));
+    };
+    for fragment in ["ok", "bare", "long"] {
+        add(&format!("{fragment}_close"), fragment, "Close", serde_json::json!({ crc("leaf"): turn("leaf", "r.cga", true) }), None);
+    }
+    add("ok_open", "ok", "Open", serde_json::json!({ crc("leaf"): turn("leaf", "r.cga", true) }), None);
+    add("bare_open", "bare", "Open", serde_json::json!({ crc("leaf"): [turn("leaf_LOD0", "r.cga", true), turn("leaf", "x.cga", false)] }), None);
+    let mut long = turn("leaf", "r.cga", true);
+    long["source"] = 0.into();
+    add("long_open", "long", "Open", serde_json::json!({ crc("leaf"): long }), Some(serde_json::json!([{ "fps": 30, "frame_count": 31 }])));
+    let scene = serde_json::json!({ "version": 2, "export_kind": "Decomposed", "root_entity": { "entity_name": "ship", "animations": animations },
+        "children": [], "interiors": [{ "name": "deck0", "placements": [{ "entity_id": "R", "entity_name": "R", "mesh_asset": "r.glb" }] }] });
+    let doors = oracle_doors(&scene, &|p: &str| files.get(p).map(Vec::as_slice));
+    assert_eq!(doors.into_iter().collect::<Vec<_>>(), [("interior/0:deck0/0:R".to_owned(), "ok".to_owned())]);
 }
 /// The writer's runtime doors (its report's `runtime door` lines) against the oracle's, in both directions.
 fn the_oracle_agrees(src: &str, s: &scviewer_core::Session, lines: &[String]) {

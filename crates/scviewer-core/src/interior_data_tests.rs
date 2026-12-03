@@ -270,7 +270,7 @@ fn seat_scene(states: &[&str], borrowed_deploy: bool) -> (Mini, PlayerClips) {
         "seat": { "attachment": { "bone": "att" }, "user_fragments": fragments } }));
     m.children.push(json!({ "entity_name": "access", "parent_entity_name": "ship", "port_path": ["access"],
         "seat_access": { "entrances": [{ "name": "front", "seat_port_path": ["seat"], "conditions": {},
-            "enter": { "fragment_tags": "", "interaction": "Enter" }, "exit": { "fragment_tags": "" } }] } }));
+            "enter": { "fragment_tags": "", "interaction": "Enter" }, "exit": { "fragment_tags": "", "interaction": "Exit" } }] } }));
     m.clip("seat_retract", "seat", "SeatState", "Retract", 30, "base");
     if borrowed_deploy {
         m.clip("other_deploy", "x.cgf", "SeatState", "Deploy", 45, "base");
@@ -307,4 +307,83 @@ fn the_synthetic_seat() {
     let (m, player) = seat_scene(&SEVEN, false);
     let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
     assert!(e.contains("Deploy"), "{e}");
+}
+
+// ---- Review round 4 (Astra) ----
+
+#[test]
+fn a_seat_route_needs_an_entrance_and_actions_the_runtime_keeps() {
+    // Astra finding 7: `FSCSeatRuntime::Setup` (`SCSeatRuntime.cpp:63`) skips an entrance without an exit interaction (or
+    // an enter one, an unsupported gateway sequence, a skip state it cannot play, an attachment other than the seat's), and
+    // the package reader keeps no action without an animation (`SCPackageReader.cpp:378`). The positive fixture is a
+    // usable route; each of these is refused by name.
+    let (m, player) = seat_scene(&SEVEN, true);
+    assert_eq!(m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap().0, 1);
+    // The data writes no skip state as `None`, the `FName` none (the Golem's pilot entrance): still a route.
+    let (mut m, player) = seat_scene(&SEVEN, true);
+    for k in ["enter", "exit"] {
+        m.children[1]["seat_access"]["entrances"][0][k]["skip_state"] = "None".into();
+    }
+    assert_eq!(m.parts(|p| p.seats(&player).map(|_| p.seats.len())).unwrap().0, 1);
+    type Edit = fn(&mut Mini);
+    let edits: [(Edit, &str); 5] = [
+        (|m| drop(m.children[1]["seat_access"]["entrances"][0]["exit"].as_object_mut().unwrap().remove("interaction")), "no seat access entrance"),
+        (|m| m.children[1]["seat_access"]["entrances"][0]["enter"]["interaction"] = "".into(), "no seat access entrance"),
+        (|m| m.children[1]["seat_access"]["entrances"][0]["exit"]["skip_state"] = "SkipDeploy".into(), "no seat access entrance"),
+        (|m| m.children[1]["seat_access"]["entrances"][0]["enter"]["attachment"] = json!({ "bone": "elsewhere" }), "no seat access entrance"),
+        (
+            |m| {
+                for f in m.children[0]["seat"]["user_fragments"].as_array_mut().unwrap() {
+                    if f["state"] == "Idle" {
+                        f["layers"][0]["animation"] = "".into();
+                    }
+                }
+            },
+            "no Idle action",
+        ),
+    ];
+    for (edit, want) in edits {
+        let (mut m, player) = seat_scene(&SEVEN, true);
+        edit(&mut m);
+        let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
+        assert!(e.contains(want), "{want}: {e}");
+    }
+    // An unsupported gateway sequence: a linked gateway the access does not define.
+    let (mut m, player) = seat_scene(&SEVEN, true);
+    m.children[1]["seat_access"]["entrances"][0]["linked_gateways"] = json!([{ "gateway": "missing" }]);
+    let e = format!("{:#}", m.parts(|p| p.seats(&player)).unwrap_err());
+    assert!(e.contains("no seat access entrance"), "{e}");
+}
+
+#[test]
+fn a_door_without_a_record_sends_no_item_port_links() {
+    // Astra finding 8: `CollectDoors` copies a rig's item-port links into its door interaction only from a valid door
+    // record (`SCExploration.cpp:177`). A generic Open/Close door without one sends nothing; a door without a record is
+    // still a target.
+    let mut m = links_scene(&[("Open", "bay/hatch", "Open")], false);
+    m.children[2].as_object_mut().unwrap().remove("door");
+    let (links, report) = m.parts(|p| p.links().map(|_| p.links.clone())).unwrap();
+    assert!(links.is_empty(), "{report:#?}");
+    assert!(report.iter().any(|l| l.contains("dropped (its door has no door record")), "{report:#?}");
+    let mut m = links_scene(&[("Open", "bay/hatch", "Open")], false);
+    m.children[1].as_object_mut().unwrap().remove("door");
+    let (links, report) = m.parts(|p| p.links().map(|_| p.links.clone())).unwrap();
+    assert_eq!(links.len(), 1, "{report:#?}");
+}
+
+#[test]
+fn a_sensor_is_a_carriage_rider_only_in_its_own_interior() {
+    // Astra finding 9: entity ids are unique within one container (`SCVehicleLifts.cpp:50`): the lift's rider `S` in
+    // container 0 is not the stationary sensor `S` of container 1, which opens its own container's free door.
+    let mut f = fixture(&["G", "S"], "H");
+    let interiors = f.scene["interiors"].as_array_mut().unwrap();
+    let sensor = interiors[0].as_object_mut().unwrap().remove("proximity_sensors").unwrap();
+    let free = interiors[0]["placements"].as_array_mut().unwrap().remove(4);
+    interiors.push(json!({ "name": "deck1", "parent_entity_name": "ship", "container_transform": null, "placements": [free],
+        "proximity_sensors": sensor }));
+    let (_, sensors, report) = parts(&f).unwrap();
+    assert_eq!(sensors.len(), 1, "{report:#?}");
+    // In its own container it is still refused.
+    let e = parts(&fixture(&["G", "S"], "H")).unwrap_err().to_string();
+    assert!(e.contains("rides lift L"), "{e}");
 }
