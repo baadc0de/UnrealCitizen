@@ -593,3 +593,27 @@ fn the_camera_defaults_as_the_game_reads_it() {
     assert!(failure(serde_json::json!({ "camera": "Orbit" })).unwrap().is_none(), "Orbit, any case");
     assert!(failure(serde_json::json!({ "camera": 7 })).is_err(), "a camera that is no string");
 }
+
+/// Astra r5 of PR #107, finding 6: the prepared start admits the original input sections, all of them, before extracting
+/// the vehicle, its `interior` and the actor — as session admission will. A vehicle pack that also holds an environment
+/// section with the vehicle's id (the codec checks uniqueness by kind and id, so it is checksummed) is refused with
+/// admission's message, in the standing start and the seated one (before, the environment was dropped and the start
+/// emitted).
+#[test]
+fn a_start_admits_every_input_section() {
+    let seat = "child/1:SHIP_Seat_Pilot/pos";
+    let mut v = ship();
+    let env = v
+        .sections
+        .iter()
+        .find_map(|s| match &s.body {
+            Body::Vehicle(p) => Some(Section::new(s.id.clone(), Body::Environment(p.clone()))),
+            _ => None,
+        })
+        .expect("a vehicle section");
+    v.sections.push(env);
+    for r in [prepared_start(&v, &actor_pack(), seat).map(|_| ()), seated_start(&v, &actor_pack(), seat).map(|_| ())] {
+        let e = r.expect_err("admission refuses the shared id");
+        assert!(e.to_string().contains("share the id"), "{e}");
+    }
+}

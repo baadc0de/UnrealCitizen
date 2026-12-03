@@ -137,6 +137,10 @@ pub fn definition_start_seat(definition: &str) -> Result<Option<String>> {
 
 /// The vehicle pack's `vehicle` and `interior` sections and the actor pack's `actor` section.
 fn start_inputs<'b>(vehicle: &'b Bundle, actor: &'b Bundle) -> Result<(&'b uc_pack::Pack, &'b uc_pack::interior::Interior, &'b uc_pack::Actor)> {
+    // The shared cross-section admission on every input section, as session admission will see them, before anything is
+    // extracted: an owner id shared by two contact sections is refused here, not dropped (Astra r5 of PR #107, finding 6).
+    let all = Bundle { sections: vehicle.sections.iter().chain(&actor.sections).cloned().collect() };
+    uc_rules::interior::admit(&all).map_err(anyhow::Error::msg)?;
     let contact = vehicle.sections.iter().find(|s| matches!(s.body, uc_pack::Body::Vehicle(_)));
     // The interior section of the contact section's own id (WP-F8 §3.5), and the actor section.
     let interior = contact.and_then(|c| vehicle.sections.iter().find(|s| s.id == c.id && matches!(s.body, uc_pack::Body::Interior(_))));
@@ -144,9 +148,6 @@ fn start_inputs<'b>(vehicle: &'b Bundle, actor: &'b Bundle) -> Result<(&'b uc_pa
     let (Some(contact), Some(interior), Some(actor)) = (contact, interior, actor) else {
         anyhow::bail!("the vehicle pack needs a vehicle and an interior section of its id and the actor pack an actor section");
     };
-    // The shared cross-section admission before the motor reads them (Astra r4 of PR #107, finding 8).
-    let check = Bundle { sections: vec![contact.clone(), interior.clone(), actor.clone()] };
-    uc_rules::interior::admit(&check).map_err(anyhow::Error::msg)?;
     let (uc_pack::Body::Vehicle(p), uc_pack::Body::Interior(i), uc_pack::Body::Actor(a)) = (&contact.body, &interior.body, &actor.body) else { unreachable!() };
     Ok((p, i, a))
 }
