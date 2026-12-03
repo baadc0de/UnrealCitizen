@@ -519,3 +519,29 @@ fn a_first_person_definition_names_a_start_seat() {
     assert!(first_person_failure(r#"{ "player": { "camera": "orbit" } }"#).unwrap().is_none());
     assert!(first_person_failure("").unwrap().is_none(), "a record without its definition");
 }
+
+/// Astra r3 of PR #107, finding 16: the definition's start read as `FUCScenario::Parse` reads it — the same malformed
+/// definitions refused here as in `SCBridge.Scenario.PreparedStart` (UCScenarioTests.cpp): a start mode that is neither
+/// seated nor standing or no string, an exit witness that is no boolean or on a standing start, a start mode or exit
+/// witness without a start seat, a start seat that is no string, a player that is no object; the well-formed ones read.
+#[test]
+fn a_definition_start_is_typed_and_combined_as_the_game_reads_it() {
+    let seat = "child/25:CRUS_Starlifter_SCItem_Seat_Pilot/pilot_sit_pos";
+    let read = |player: serde_json::Value| definition_start(&serde_json::json!({ "player": player }).to_string());
+    for bad in [
+        serde_json::json!({ "start_seat": seat, "start_mode": "lying" }),
+        serde_json::json!({ "start_seat": seat, "start_mode": 42 }),
+        serde_json::json!({ "start_seat": seat, "start_mode": "standing", "exit_witness": true }),
+        serde_json::json!({ "start_seat": seat, "exit_witness": "yes" }),
+        serde_json::json!({ "camera": "orbit", "start_mode": "seated" }),
+        serde_json::json!({ "camera": "orbit", "exit_witness": true }),
+        serde_json::json!({ "camera": "orbit", "start_seat": 7 }),
+        serde_json::json!([]),
+    ] {
+        assert!(read(bad.clone()).is_err(), "refused: {bad}");
+    }
+    let ok = |player: serde_json::Value| read(player).unwrap().unwrap();
+    assert_eq!((ok(serde_json::json!({ "start_seat": seat })).mode(), ok(serde_json::json!({ "start_seat": seat, "start_mode": "standing" })).mode()), ("seated", "standing"));
+    assert!(ok(serde_json::json!({ "start_seat": seat, "exit_witness": true })).derives_exit());
+    assert!(read(serde_json::json!({ "camera": "orbit", "exit_witness": false })).unwrap().is_none());
+}

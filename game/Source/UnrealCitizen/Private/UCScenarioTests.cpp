@@ -1305,6 +1305,15 @@ bool FUCPreparedStartTest::RunTest(const FString&)
               FUCScenario::Parse(TEXT("t"), Definition(FString::Printf(TEXT(", \"player\": {\"start_seat\": \"%s\", \"exit_witness\": \"yes\"}"), *Seat)), FString(), Bad, Error));
     TestFalse(TEXT("a start mode without a start seat"),
               FUCScenario::Parse(TEXT("t"), NoSeat.Replace(TEXT("%s"), TEXT(", \"player\": {\"camera\": \"orbit\", \"start_mode\": \"seated\"}")), FString(), Bad, Error));
+    // Astra r3 of PR #107, finding 16: the same malformed definitions as scenario_verify_tests.rs refuses.
+    TestFalse(TEXT("an exit witness without a start seat"),
+              FUCScenario::Parse(TEXT("t"), NoSeat.Replace(TEXT("%s"), TEXT(", \"player\": {\"camera\": \"orbit\", \"exit_witness\": true}")), FString(), Bad, Error));
+    TestFalse(TEXT("a start mode that is no string"),
+              FUCScenario::Parse(TEXT("t"), Definition(FString::Printf(TEXT(", \"player\": {\"start_seat\": \"%s\", \"start_mode\": 42}"), *Seat)), FString(), Bad, Error));
+    TestFalse(TEXT("a start seat that is no string"),
+              FUCScenario::Parse(TEXT("t"), NoSeat.Replace(TEXT("%s"), TEXT(", \"player\": {\"camera\": \"orbit\", \"start_seat\": 7}")), FString(), Bad, Error));
+    TestFalse(TEXT("a player that is no object"),
+              FUCScenario::Parse(TEXT("t"), NoSeat.Replace(TEXT("%s"), TEXT(", \"player\": []")), FString(), Bad, Error));
 
     auto All = [](const FString&) { return true; };
     FUCPrepared R = Complete(Source, TEXT("t"));

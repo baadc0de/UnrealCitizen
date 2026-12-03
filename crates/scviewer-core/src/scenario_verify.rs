@@ -97,14 +97,36 @@ pub fn definition_start(definition: &str) -> Result<Option<DefinitionStart>> {
         return Ok(None);
     }
     let v: serde_json::Value = serde_json::from_str(definition).context("the record's definition is not JSON")?;
-    let player = v.get("player");
-    let Some(seat) = player.and_then(|p| p.get("start_seat")).and_then(|s| s.as_str()) else { return Ok(None) };
-    let standing = match player.and_then(|p| p.get("start_mode")).and_then(|s| s.as_str()) {
+    // As `FUCScenario::Parse` reads them (UCScenario.cpp), typed as written and checked in combination (Astra r3 of PR #107,
+    // finding 16): a definition the game refuses is refused here too.
+    let Some(player) = v.get("player") else { return Ok(None) };
+    let player = player.as_object().context("\"player\" is no object")?;
+    let text = |field: &str| -> Result<Option<&str>> {
+        match player.get(field) {
+            None => Ok(None),
+            Some(s) => s.as_str().map(Some).with_context(|| format!("\"player.{field}\" is no string")),
+        }
+    };
+    let seat = text("start_seat")?.unwrap_or_default();
+    let mode = text("start_mode")?;
+    let exit_witness = match player.get("exit_witness") {
+        None => false,
+        Some(b) => b.as_bool().context("\"player.exit_witness\" is no true or false")?,
+    };
+    if (mode.is_some() || exit_witness) && seat.is_empty() {
+        bail!("\"player.start_mode\" and \"player.exit_witness\" need \"player.start_seat\"");
+    }
+    let standing = match mode {
         None | Some("seated") => false,
         Some("standing") => true,
         Some(other) => bail!("player.start_mode {other:?} is neither seated nor standing"),
     };
-    let exit_witness = player.and_then(|p| p.get("exit_witness")).and_then(|b| b.as_bool()).unwrap_or(false);
+    if exit_witness && standing {
+        bail!("\"player.exit_witness\" belongs to a seated start (a standing start derives its exit)");
+    }
+    if seat.is_empty() {
+        return Ok(None);
+    }
     Ok(Some(DefinitionStart { seat: seat.to_string(), standing, exit_witness }))
 }
 
