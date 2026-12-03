@@ -73,6 +73,9 @@ struct UNREALCITIZEN_API FUCScenario
      *  magazines on the armour; default true, as the viewer's bPlayerSpareAttachments)}. Each typed as written. */
     FString Camera = TEXT("first");
     FString Start;
+    /** WP-F8 §8: "player.start_seat", the full id of a `Seat` pose of the primary vehicle (`vehicles[0]`) where the walker
+     *  starts, at that seat's exit end (prep resolves it, `scviewer scenario-start`, into the record's `player_start`). */
+    FString StartSeat;
     FString PlayerGender, PlayerLoadout;
     TArray<FString> PlayerWeapons;
     bool bPlayerSpares = true;
@@ -268,6 +271,17 @@ struct UNREALCITIZEN_API FUCPrepared
     TOptional<FActorEntry> Actor;
     TOptional<FBundleEntry> Bundle;
     TOptional<FTerrainLevelEntry> TerrainLevel; // exactly when the definition has "terrain_mesh"
+    /** WP-F8 §8: the prepared start, exactly when the definition names `player.start_seat`: the primary vehicle (index 0),
+     *  the seat's full pose id (equal to the definition's), the feet in whole millimetres in the ship frame, the facing in
+     *  µdeg (`scviewer scenario-start`; the deep check re-derives it through scenario-verify). */
+    struct FPlayerStartEntry
+    {
+        int32 VehicleIndex = 0;
+        FString Seat;
+        FIntVector FeetMm = FIntVector::ZeroValue;
+        int64 FacingUdeg = 0;
+    };
+    TOptional<FPlayerStartEntry> PlayerStart;
     /** The terrain level of a frame and a window (derived from the frame's canonical form and texels, never from a name's
      *  meaning): /Game/SC/Terrain/Maps/<last segment's name, sanitised>_t<texels>_<CRC of FrameId|texels>. */
     static FString TerrainLevelPath(const TArray<FUCScenario::FFrameSegment>& Frame, int32 Texels);

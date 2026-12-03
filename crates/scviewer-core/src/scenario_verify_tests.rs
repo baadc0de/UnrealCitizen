@@ -465,3 +465,29 @@ fn the_actor_section_is_the_configured_class() {
     let f = actor_class_failures(&record, &c.content(), "Pilot");
     assert!(f.iter().any(|l| l.contains("actor section Player") && l.contains("Pilot")), "{f:#?}");
 }
+
+/// WP-F8 §8: `player_start` exactly when the definition names `player.start_seat`, on `vehicles[0]`, with the
+/// definition's seat, and re-derived from the record's own packs (the fixture ship has no `Seat` pose, so the
+/// re-derivation refuses, naming the seat).
+#[test]
+fn the_prepared_start_is_checked() {
+    let seat = "child/1:SHIP_Seat_Pilot/pos";
+    let start = serde_json::json!({ "vehicle_index": 0, "seat": seat, "feet_mm": [0, 0, 0], "facing_udeg": 0 });
+    let definition = serde_json::json!({ "player": { "camera": "first", "start_seat": seat } }).to_string();
+    let mut c = case("start-missing");
+    c.record["definition"] = definition.clone().into();
+    refused(&c, "a", "names start_seat");
+    let mut c = case("start-extra");
+    c.record["player_start"] = start.clone();
+    refused(&c, "a", "its definition names no start_seat");
+    let mut c = case("start-seat");
+    c.record["definition"] = definition.clone().into();
+    c.record["player_start"] = serde_json::json!({ "vehicle_index": 1, "seat": "another", "feet_mm": [0, 0, 0], "facing_udeg": 0 });
+    refused(&c, "a", "player_start.vehicle_index is 1");
+    refused(&c, "a", "is not the definition's start_seat");
+    let mut c = case("start-derived");
+    c.record["definition"] = definition.into();
+    c.record["player_start"] = start;
+    refused(&c, "a", "names no Seat pose of the primary vehicle");
+    assert!(definition_start_seat("{\"player\": {\"camera\": \"orbit\"}}").unwrap().is_none());
+}

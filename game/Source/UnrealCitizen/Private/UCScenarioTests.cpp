@@ -1233,4 +1233,44 @@ bool FUCPrepared35Test::RunTest(const FString&)
     return true;
 }
 
+// WP-F8 §8: the prepared start in the record — read and written, and the shallow check (identities only): present exactly
+// when the definition names player.start_seat, on the primary vehicle, with the definition's seat.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPreparedStartTest, "SCBridge.Scenario.PreparedStart",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FUCPreparedStartTest::RunTest(const FString&)
+{
+    const FString Seat = TEXT("child/25:CRUS_Starlifter_SCItem_Seat_Pilot/pilot_sit_pos");
+    FUCScenario Source;
+    FString Error;
+    TestTrue(TEXT("a definition naming a start seat"),
+             FUCScenario::Parse(TEXT("t"), Definition(FString::Printf(TEXT(", \"player\": {\"camera\": \"first\", \"start_seat\": \"%s\"}"), *Seat)), FString(), Source, Error));
+    TestEqual(TEXT("... reads it"), Source.StartSeat, Seat);
+    FUCScenario Bad;
+    TestFalse(TEXT("a start seat that is no string"), FUCScenario::Parse(TEXT("t"), Definition(TEXT(", \"player\": {\"start_seat\": 3}")), FString(), Bad, Error));
+    auto All = [](const FString&) { return true; };
+    FUCPrepared R = Complete(Source, TEXT("t"));
+    TestTrue(TEXT("no player_start: refused"), R.Problem(nullptr, All).Contains(TEXT("player_start")));
+    FUCPrepared::FPlayerStartEntry P;
+    P.Seat = Seat;
+    P.FeetMm = FIntVector(34802, -261, -1651);
+    P.FacingUdeg = 180003319;
+    R.PlayerStart = P;
+    TestEqual(TEXT("with its start: runs"), R.Problem(nullptr, All), FString());
+    FUCPrepared Back;
+    TestTrue(TEXT("the start round-trips"), FUCPrepared::Parse(R.ToJson(), Back, Error) && Back.PlayerStart.IsSet() && Back.PlayerStart->Seat == Seat &&
+                                                Back.PlayerStart->FeetMm == P.FeetMm && Back.PlayerStart->FacingUdeg == P.FacingUdeg);
+    FUCPrepared Other = R;
+    Other.PlayerStart->Seat = TEXT("child/23:CRUS_Starlifter_SCItem_Seat_CoPilot/copilot_sit_pos");
+    TestTrue(TEXT("another seat than the definition's: refused"), Other.Problem(nullptr, All).Contains(TEXT("its definition at")));
+    FUCPrepared Second = R;
+    Second.PlayerStart->VehicleIndex = 1;
+    TestTrue(TEXT("a start on another vehicle: refused"), Second.Problem(nullptr, All).Contains(TEXT("primary vehicle")));
+    FUCScenario Plain;
+    TestTrue(TEXT("a definition without a start seat"), FUCScenario::Parse(TEXT("t"), Definition(FString()), FString(), Plain, Error));
+    FUCPrepared Extra = Complete(Plain, TEXT("t"));
+    Extra.PlayerStart = P;
+    TestTrue(TEXT("a start its definition does not name: refused"), Extra.Problem(nullptr, All).Contains(TEXT("names no player.start_seat")));
+    return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

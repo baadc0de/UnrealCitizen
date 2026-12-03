@@ -148,7 +148,7 @@ fn normal_toward(t: &[Exact; 3], up: V) -> Option<V> {
 }
 
 /// Walkable (F8-2): `n̂ · ẑ_m ≥ cos(maxClimbAngle)` with the full-precision `ẑ_m`.
-fn walkable(ctx: &Ctx, m: &Member, k: Key) -> bool {
+pub(super) fn walkable(ctx: &Ctx, m: &Member, k: Key) -> bool {
     let up = m.end.up();
     normal_toward(&member_tri(m, k, true), up).is_some_and(|n| geom::dot(n, up) >= ctx.cos_climb)
 }
@@ -177,7 +177,7 @@ fn within_vsup(t: [i128; 3]) -> bool {
 }
 
 /// A support triangle in the walker's frame at the end pose (s-units) and its unit normal toward +Z.
-fn support_plane(m: &Member, k: Key) -> Option<([Exact; 3], V)> {
+pub(super) fn support_plane(m: &Member, k: Key) -> Option<([Exact; 3], V)> {
     let back = m.end.inverse();
     let t = member_tri(m, k, true);
     let w = [back.point(t[0])?, back.point(t[1])?, back.point(t[2])?];
@@ -186,7 +186,7 @@ fn support_plane(m: &Member, k: Key) -> Option<([Exact; 3], V)> {
 }
 
 /// The plane height of `t` (walker frame) at a horizontal position, s-units (binary64).
-fn plane_z(t: &[Exact; 3], n: V, x: i128, y: i128) -> f64 {
+pub(super) fn plane_z(t: &[Exact; 3], n: V, x: i128, y: i128) -> f64 {
     let dx = (x - t[0][0]) as f64;
     let dy = (y - t[0][1]) as f64;
     t[0][2] as f64 - (n[0] * dx + n[1] * dy) / n[2]
@@ -205,13 +205,13 @@ fn half_away(x: f64) -> i128 {
 
 /// One sweep of the walker's capsule (or the probe sphere) over every member, merged: the earliest hit (time, its
 /// walker-frame normal, face, member, the member-frame contact point in s-units), every start contact.
-struct Cast {
-    hit: Option<(f64, V, FaceKey, usize, Exact, bool)>,
-    penetrated: Vec<(FaceKey, bool)>,
-    touching: Vec<Con>,
+pub(super) struct Cast {
+    pub(super) hit: Option<(f64, V, FaceKey, usize, Exact, bool)>,
+    pub(super) penetrated: Vec<(FaceKey, bool)>,
+    pub(super) touching: Vec<Con>,
 }
 
-fn cast(ctx: &Ctx, centre: Exact, d: [i128; 3], h_mm: f64, r_mm: f64, geo: Geo, overlap: &BTreeSet<FaceKey>) -> Option<Cast> {
+pub(super) fn cast(ctx: &Ctx, centre: Exact, d: [i128; 3], h_mm: f64, r_mm: f64, geo: Geo, overlap: &BTreeSet<FaceKey>) -> Option<Cast> {
     let mut out = Cast { hit: None, penetrated: Vec::new(), touching: Vec::new() };
     for (mi, m) in ctx.members.iter().enumerate() {
         if !query::local(m, centre, d, h_mm + r_mm) {
@@ -651,13 +651,14 @@ fn record(ctx: &Ctx, part: &mut WalkerPart, vel: &mut [i128; 3], mut s: Support,
     *vel = fit(u, n, t);
 }
 
-/// The ground probe (§4.6 steps 1–3): one multi-hit query of the probe sphere straight down at `f₁`, start contacts
-/// kept, contacts sorted and grouped by anchor, the first candidate group's least passing triangle.
-fn probe(ctx: &Ctx, dims: &Dims, f1: Exact, f_s: Exact, law: &Law) -> Option<Candidate> {
-    let top = f_s[2].max(f1[2]) + dims.g + PER_MM;
-    let bottom = if law.grounded.is_some() { f1[2] - dims.g } else { f1[2] };
+/// One probe contact: its time, face, member index and walker-frame contact point (s-units).
+pub(super) type Contact = (f64, FaceKey, usize, Exact);
+/// The probe's multi-hit query (§4.6 steps 1–2): the probe sphere swept straight down at `xy` from feet height `top` to
+/// `bottom`, every eligible triangle's own earliest contact (start contacts kept) with its member and walker-frame contact
+/// point, sorted by time then key, and grouped by anchor (within 10⁻⁶ in time and 1 µm in contact of the group's first).
+pub(super) fn probe_groups(ctx: &Ctx, dims: &Dims, xy: [i128; 2], top: i128, bottom: i128) -> Option<(Vec<Contact>, Vec<Vec<usize>>)> {
     let r_g = (dims.r_g_mm * S_PER_MM) as i128;
-    let centre = [f1[0], f1[1], top + r_g];
+    let centre = [xy[0], xy[1], top + r_g];
     let d = [0, 0, -(top - bottom)];
     // Every eligible triangle's own earliest contact.
     let mut contacts: Vec<(f64, FaceKey, usize, Exact)> = Vec::new();
@@ -705,6 +706,15 @@ fn probe(ctx: &Ctx, dims: &Dims, f1: Exact, f_s: Exact, law: &Law) -> Option<Can
             groups.push(vec![i]);
         }
     }
+    Some((contacts, groups))
+}
+
+/// The ground probe (§4.6 steps 1–3): one multi-hit query of the probe sphere straight down at `f₁`, start contacts
+/// kept, contacts sorted and grouped by anchor, the first candidate group's least passing triangle.
+fn probe(ctx: &Ctx, dims: &Dims, f1: Exact, f_s: Exact, law: &Law) -> Option<Candidate> {
+    let top = f_s[2].max(f1[2]) + dims.g + PER_MM;
+    let bottom = if law.grounded.is_some() { f1[2] - dims.g } else { f1[2] };
+    let (contacts, groups) = probe_groups(ctx, dims, [f1[0], f1[1]], top, bottom)?;
     let support_s = law.grounded.and_then(|s| {
         let (m, key, _) = resolve(ctx, &s)?;
         support_plane(m, key)
@@ -916,7 +926,7 @@ fn step_up(
 
 /// §4.7's clearance of a stance at the committed feet: every triangle of the tick's end geometry (less the overlap set)
 /// farther than `r` from the capsule's axis.
-fn stance_clear(ctx: &Ctx, dims: &Dims, feet: Exact, overlap: &BTreeSet<FaceKey>) -> bool {
+pub(super) fn stance_clear(ctx: &Ctx, dims: &Dims, feet: Exact, overlap: &BTreeSet<FaceKey>) -> bool {
     let centre = dims.centre(feet);
     ctx.members.iter().all(|m| {
         if !query::local(m, centre, [0; 3], dims.h_mm + dims.r_mm) {

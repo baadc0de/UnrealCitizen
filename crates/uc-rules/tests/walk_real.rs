@@ -127,3 +127,44 @@ fn c2_hangar_index_and_cost() {
     idle.sort_by(|a, b| a.total_cmp(b));
     eprintln!("standing: median {:.2}, p99 {:.2} µs per walker-tick", idle[60], idle[118]);
 }
+
+/// §8 on the real C2 (the `c2_hangar` and `phase1_clearance` start): the pilot seat's full pose id resolves, the initial
+/// support query grounds it on the C2's own section, the first tick lands on that support, and the bone name alone is
+/// refused naming the candidates. (The Golem's pilot exit end has no floor of its own section within the step span —
+/// implementation note i28 — so its start is refused; asserted on its pack when `UC_GOLEM_PACK` names it.)
+#[test]
+#[ignore = "needs the prepared c2_hangar packs"]
+fn c2_prepared_start() {
+    let dir = std::env::var("UC_C2_HANGAR_PACKS")
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../../out/f8pr2-packs").into());
+    let read = |path: &str| -> Option<Bundle> { Some(Bundle::decode(&std::fs::read(path).ok()?).expect("a pack decodes").0) };
+    let (Some(vehicle), Some(actor)) = (read(&format!("{dir}/vehicle-0.ucpack")), read(&format!("{dir}/actor.ucpack"))) else {
+        eprintln!("no prepared c2_hangar packs: skipped");
+        return;
+    };
+    let sections = |b: &Bundle| -> (Option<uc_pack::Pack>, Option<uc_pack::interior::Interior>, Option<uc_pack::Actor>) {
+        let mut out = (None, None, None);
+        for s in &b.sections {
+            match &s.body {
+                Body::Vehicle(p) => out.0 = Some(p.clone()),
+                Body::Interior(i) => out.1 = Some(i.clone()),
+                Body::Actor(a) => out.2 = Some(a.clone()),
+                _ => {}
+            }
+        }
+        out
+    };
+    let (Some(pack), Some(interior), _) = sections(&vehicle) else { panic!("the C2 pack has its vehicle and interior") };
+    let (_, _, Some(actor)) = sections(&actor) else { panic!("the actor pack has its actor") };
+    let seat = "child/25:CRUS_Starlifter_SCItem_Seat_Pilot/pilot_sit_pos";
+    let s = uc_rules::walk::start::prepared_start(&pack, &interior, &actor, seat).unwrap_or_else(|e| panic!("{e}"));
+    eprintln!("C2 player_start: {s:?}");
+    let e = uc_rules::walk::start::prepared_start(&pack, &interior, &actor, "pilot_sit_pos").unwrap_err();
+    assert!(e.contains(seat), "{e}");
+    if let Some(golem) = std::env::var("UC_GOLEM_PACK").ok().and_then(|p| read(&p)) {
+        let (Some(pack), Some(interior), _) = sections(&golem) else { panic!("the Golem pack has its vehicle and interior") };
+        let e = uc_rules::walk::start::prepared_start(&pack, &interior, &actor, "child/3:DRAK_Golem_SCItem_Seat_Pilot/pos_sit_pilot")
+            .unwrap_err();
+        assert!(e.contains("no floor"), "{e}");
+    }
+}

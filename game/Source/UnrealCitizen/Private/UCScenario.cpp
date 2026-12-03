@@ -353,7 +353,7 @@ bool FUCScenario::Parse(const FString& Id, const FString& Json, const FString& C
     if (PlayerValue)
     {
         const TSharedPtr<FJsonObject> Player = PlayerValue->AsObject();
-        for (const TCHAR* Field : {TEXT("camera"), TEXT("start"), TEXT("gender"), TEXT("loadout")})
+        for (const TCHAR* Field : {TEXT("camera"), TEXT("start"), TEXT("start_seat"), TEXT("gender"), TEXT("loadout")})
             if (const TSharedPtr<FJsonValue> Value = Player->TryGetField(Field); Value && Value->Type != EJson::String)
             {
                 Error = FString::Printf(TEXT("\"player.%s\" is no string"), Field);
@@ -361,6 +361,7 @@ bool FUCScenario::Parse(const FString& Id, const FString& Json, const FString& C
             }
         if (const FString Camera = Str(Player, TEXT("camera")).ToLower(); !Camera.IsEmpty()) Out.Camera = Camera;
         Out.Start = Str(Player, TEXT("start"));
+        Out.StartSeat = Str(Player, TEXT("start_seat"));
         Out.PlayerGender = Str(Player, TEXT("gender"));
         Out.PlayerLoadout = NormalPath(Str(Player, TEXT("loadout")));
         const TSharedPtr<FJsonValue> WeaponsValue = Player->TryGetField(TEXT("weapons"));
@@ -1020,6 +1021,37 @@ bool ParseFormat35(const FJsonObject& Root, FUCPrepared& Out, FString& Error)
         }
         Out.Bundle = B;
     }
+    // WP-F8 §8: the prepared start.
+    if (const TSharedPtr<FJsonObject> Start = PresentObject(Root, TEXT("player_start"), bBad))
+    {
+        const FEntryReader R{*Start, TEXT("player_start"), Error};
+        FUCPrepared::FPlayerStartEntry P;
+        if (!R.Index(TEXT("vehicle_index"), P.VehicleIndex) || !R.String(TEXT("seat"), P.Seat)) return false;
+        const TSharedPtr<FJsonValue> Feet = Start->TryGetField(TEXT("feet_mm"));
+        const TSharedPtr<FJsonValue> Facing = Start->TryGetField(TEXT("facing_udeg"));
+        if (!Feet || Feet->Type != EJson::Array || Feet->AsArray().Num() != 3 || !Facing || Facing->Type != EJson::Number)
+        {
+            Error = TEXT("player_start has no feet_mm triple or facing_udeg");
+            return false;
+        }
+        for (int32 K = 0; K < 3; ++K)
+        {
+            const TSharedPtr<FJsonValue>& C = Feet->AsArray()[K];
+            if (!C || C->Type != EJson::Number || C->AsNumber() != FMath::RoundToDouble(C->AsNumber()) || FMath::Abs(C->AsNumber()) > 4194304.0)
+            {
+                Error = TEXT("player_start.feet_mm holds something other than whole millimetres within 2^22");
+                return false;
+            }
+            P.FeetMm[K] = static_cast<int32>(C->AsNumber());
+        }
+        P.FacingUdeg = static_cast<int64>(Facing->AsNumber());
+        if (static_cast<double>(P.FacingUdeg) != Facing->AsNumber() || P.FacingUdeg < 0 || P.FacingUdeg >= 360000000)
+        {
+            Error = TEXT("player_start.facing_udeg is no whole µdeg in [0, 360°)");
+            return false;
+        }
+        Out.PlayerStart = P;
+    }
     if (const TSharedPtr<FJsonObject> Terrain = PresentObject(Root, TEXT("terrain_level"), bBad))
     {
         const FEntryReader R{*Terrain, TEXT("terrain_level"), Error};
@@ -1130,6 +1162,17 @@ void WriteFormat35(const FUCPrepared& In, FJsonObject& Root)
         for (const FString& Input : In.Bundle->Inputs) Inputs.Add(MakeShared<FJsonValueString>(Input));
         O->SetArrayField(TEXT("inputs"), Inputs);
         Root.SetObjectField(TEXT("bundle"), O);
+    }
+    if (In.PlayerStart)
+    {
+        const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+        O->SetNumberField(TEXT("vehicle_index"), In.PlayerStart->VehicleIndex);
+        O->SetStringField(TEXT("seat"), In.PlayerStart->Seat);
+        TArray<TSharedPtr<FJsonValue>> Feet;
+        for (int32 K = 0; K < 3; ++K) Feet.Add(MakeShared<FJsonValueNumber>(In.PlayerStart->FeetMm[K]));
+        O->SetArrayField(TEXT("feet_mm"), Feet);
+        O->SetNumberField(TEXT("facing_udeg"), static_cast<double>(In.PlayerStart->FacingUdeg));
+        Root.SetObjectField(TEXT("player_start"), O);
     }
     if (In.TerrainLevel)
     {
@@ -1381,6 +1424,18 @@ FString FUCPrepared::Problem(const FUCScenario* Source, TFunctionRef<bool(const 
     if (Bundle->Inputs != BundleInputs())
         return Bad(bWorld ? TEXT("merges other inputs than its world, environment, vehicle and actor packs, in order")
                           : TEXT("merges other inputs than its environment, vehicle and actor packs, in order"));
+    // WP-F8 §8, the shallow record check: player_start exactly when the definition names start_seat, on the primary vehicle,
+    // its seat the definition's (identities only; the deep check re-derives the pose through scenario-verify).
+    if (PlayerStart.IsSet() != !Defined.StartSeat.IsEmpty())
+        return Bad(Defined.StartSeat.IsEmpty() ? TEXT("has a player_start, though its definition names no player.start_seat")
+                                               : TEXT("has no player_start, though its definition names player.start_seat"));
+    if (PlayerStart)
+    {
+        if (PlayerStart->VehicleIndex != 0)
+            return Bad(FString::Printf(TEXT("starts the player on vehicles[%d], not the primary vehicle"), PlayerStart->VehicleIndex));
+        if (!PlayerStart->Seat.Equals(Defined.StartSeat, ESearchCase::CaseSensitive))
+            return Bad(FString::Printf(TEXT("starts the player at seat %s, its definition at %s"), *PlayerStart->Seat, *Defined.StartSeat));
+    }
     // The terrain level (PR 2): exactly with "terrain_mesh", for its frame, at the level its frame and window determine.
     if (TerrainLevel.IsSet() != Defined.TerrainMesh.IsSet())
         return Bad(Defined.TerrainMesh ? TEXT("has no terrain_level, though its definition names a terrain_mesh")

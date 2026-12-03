@@ -5,6 +5,7 @@ pub mod input;
 pub mod motor;
 pub mod query;
 pub mod scene;
+pub mod start;
 pub mod solve;
 pub mod sweep;
 pub mod tread;

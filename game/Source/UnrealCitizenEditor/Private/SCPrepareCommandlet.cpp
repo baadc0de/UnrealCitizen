@@ -1191,6 +1191,38 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         Moves.Emplace(BundleFile, B.Pack);
         Record.Bundle = B;
     }
+    // WP-F8 §8: the prepared start, when the definition names player.start_seat — resolved on the primary vehicle's own
+    // section by `scviewer scenario-start` (archive-free: the seat by its full pose id, the initial support query, the
+    // first tick executed, the facing); a refusal names the seat and fails the prep.
+    if (!Scenario.StartSeat.IsEmpty())
+    {
+        auto Written = [&Moves](const FString& Relative) -> const FString*
+        {
+            const TPair<FString, FString>* M = Moves.FindByPredicate([&Relative](const TPair<FString, FString>& P) { return P.Value == Relative; });
+            return M ? &M->Key : nullptr;
+        };
+        const FString* VehicleFile = Written(Record.Vehicles[0].Pack);
+        const FString* ActorFile = Record.Actor ? Written(Record.Actor->Pack) : nullptr;
+        if (!VehicleFile || !ActorFile) return Failed(Id, TEXT("the prepared start needs this run's vehicles[0] and actor packs"));
+        FString Out;
+        double Seconds = 0;
+        const FString Args =
+            FString::Printf(TEXT("scenario-start --vehicle \"%s\" --actor \"%s\" --seat \"%s\""), **VehicleFile, **ActorFile, *Scenario.StartSeat);
+        if (!SCPrepareDeep::RunWriter(Prepare.Writer, Args, Out, Seconds, Error))
+            return Failed(Id, FString::Printf(TEXT("the prepared start of %s: %s"), *Scenario.StartSeat, *FailLines(Out, Error)));
+        const FString Line = SCPrepareDeep::LastLine(Out);
+        TArray<FString> Feet;
+        SCPrepareDeep::Token(Line, TEXT("feet_mm")).ParseIntoArray(Feet, TEXT(","));
+        FUCPrepared::FPlayerStartEntry P;
+        P.VehicleIndex = 0;
+        P.Seat = SCPrepareDeep::Token(Line, TEXT("seat"));
+        P.FacingUdeg = FCString::Atoi64(*SCPrepareDeep::Token(Line, TEXT("facing_udeg")));
+        if (!Line.StartsWith(TEXT("player_start ")) || Feet.Num() != 3 || P.Seat != Scenario.StartSeat)
+            return Failed(Id, TEXT("scenario-start: unexpected output: ") + Line);
+        for (int32 K = 0; K < 3; ++K) P.FeetMm[K] = FCString::Atoi(*Feet[K]);
+        Record.PlayerStart = P;
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE start %s seconds=%.1f"), *Line, Seconds);
+    }
     for (const auto& [File, Relative] : Moves)
     {
         const FString Final = FPaths::Combine(Content, Relative);
