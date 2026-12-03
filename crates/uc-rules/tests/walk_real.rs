@@ -11,7 +11,8 @@
 //! every narrow-phase evaluation, the step's grid containment memo) 19–21 µs median, 22.5–24.4 µs p99 over two runs —
 //! within 25 µs; standing walkers 17–18 µs. After Astra r3 30–37 µs p99; after round 4's cost pass (one contact set a
 //! frame, the probe sphere's point path, the broad phase's stack traversal) median 18.0–18.3, p99 20.9–22.8 µs in four
-//! of five runs (one 28.7). Every outcome is unchanged (the corpus and the walk counts equal).
+//! of five runs (one 28.7); after Astra r5 (the bound's faces, the pair classification shared by both solves) median
+//! 16.9–17.3, p99 19.5–21.9 µs over five runs. Every outcome is unchanged (the corpus and the walk counts equal).
 #[path = "support/sim.rs"]
 mod sim;
 use sim::Sim;
