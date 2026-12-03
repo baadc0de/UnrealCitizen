@@ -1144,3 +1144,33 @@ fn entry_passes_over_a_ship_out_of_reach() {
     }
     restored(&sim);
 }
+
+/// Astra r3 of PR #107, finding 9 (§4.3): the grounded inertia law takes the full relative velocity. A walker grounded
+/// on a deck moving at −10 m/s with its own velocity +100 m/s (its relative velocity +110 m/s, beyond the ±100 m/s an
+/// absolute velocity holds) and zero input brakes at the actor's rate from +110 m/s: at 50/s it publishes +8.33 m/s
+/// (`110 − 110 · 50/60 − 10`), not the +6.67 m/s a relative velocity clipped to 100 m/s gave. Restored after, equal.
+#[test]
+fn the_inertia_law_takes_the_full_relative_velocity() {
+    let deck = ship("deck", vec![object("deck", level(0, [-200_000, -2_000], [200_000, 2_000]))]);
+    let mut sim: Sim<Coast> = Sim::on(content(vec![deck], vec![]));
+    put_ship(&mut sim, 40, 0, [0, 0, 10_000 * S], [0; 4], [-600_000_000, 0, 0], [0; 3]);
+    walker(&mut sim, [0, 0, 10_000 * S], [-600_000_000, 0, 0]);
+    sim.run(3);
+    let w = sim.e(WALKER).walker.unwrap();
+    assert!(w.grounded && w.support.is_some_and(|s| s.support_vel == [-600_000_000, 0, 0]), "riding the deck: {w:?}");
+    sim.edit(|d| d.entities.get_mut(&PersistId(WALKER)).unwrap().vel = [6_000_000_000, 0, 0]);
+    sim.run(1);
+    let k = i128::from(player().inertia_ppm);
+    let u = 6_600_000_000i128;
+    let step = -((u * k + 30_000_000) / 60_000_000); // half away from zero, toward zero input
+    let want = (u + step - 600_000_000) as i64;
+    let e = sim.e(WALKER).clone();
+    assert!(e.walker.unwrap().grounded, "still on the deck");
+    assert_eq!(e.vel[0], want, "braked from the full +110 m/s");
+    let mut twin = restored(&sim);
+    for _ in 0..10 {
+        sim.run(1);
+        twin.run(1);
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+    }
+}

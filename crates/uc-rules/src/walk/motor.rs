@@ -318,7 +318,9 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         let u2 = u[0] * u[0] + u[1] * u[1];
         let k_i = if des2 >= u2 { actor.inertia_accel_ppm } else { actor.inertia_ppm };
         for i in 0..2 {
-            u[i] = i128::from(input::inertia_step(sat(u[i]), v_des[i], k_i));
+            // The full relative velocity (at most ±110 m/s, within `i64`); the absolute limit applies when the tangent is
+            // fitted (§4.3; Astra r3 of PR #107, finding 9).
+            u[i] = i128::from(input::inertia_step(u[i] as i64, v_des[i], k_i));
         }
         if let Some(i) = live
             && i.jump_seq != part.jump_seq

@@ -25,10 +25,9 @@ pub enum Geo {
     End,
     /// Phase A's: the carriage `own` (member index, lift) at its end offset, every other carriage swept.
     PhaseA { own: Option<(u32, u32)> },
-    /// The transport's: Phase A's less the support's rigid part — the member `rigid` (index) without its carriages
+    /// The transport's: Phase A's less the support's rigid part of the member `rigid` (index)
     /// (everything of the member moving as the support does — the same axis and signed offset, none for fixed geometry
-    /// and a parked carriage;
-    /// `carriage` the support's, `None` for a non-carriage support).
+    /// and a parked carriage; `carriage` the support's, `None` for a non-carriage support).
     Transport { rigid: u32, carriage: Option<u32> },
 }
 
