@@ -21,6 +21,8 @@ fn live_package_cache_round_trip_and_progress() {
         .export_entity_decomposed_mem_cached("AEGS_Gladius", &options, None)
         .unwrap();
     assert_eq!(cold.cache_status, CacheStatus::Miss);
+    // A fresh cache directory: the index load and the package both missed.
+    assert_eq!(session.cache_counts(), (0, 2));
     assert!(reports.load(Ordering::Relaxed) > 1);
     let mut scene_archive = tar::Archive::new(cold.value.as_slice());
     let mut entries = scene_archive.entries().unwrap();
@@ -45,6 +47,8 @@ fn live_package_cache_round_trip_and_progress() {
         .export_entity_decomposed_mem_cached("AEGS_Gladius", &options, None)
         .unwrap();
     assert_eq!(warm.cache_status, CacheStatus::Hit);
+    // A reopened session: the index and the package both hit, so the counts show no miss.
+    assert_eq!(session.cache_counts(), (2, 0));
     assert_eq!(cold.value, warm.value);
     assert!(
         session.loaded.get().is_none(),

@@ -90,6 +90,9 @@ pub struct Session {
     cache: Option<cache::Cache>,
     index_status: CacheStatus,
     status: Cell<CacheStatus>,
+    /// Operations served from the cache and rebuilt since the session opened (index load included).
+    cache_hits: Cell<u32>,
+    cache_misses: Cell<u32>,
     progress: Option<ProgressCallback>,
 }
 impl Session {
@@ -143,6 +146,8 @@ impl Session {
             cache,
             index_status,
             status: Cell::new(index_status),
+            cache_hits: Cell::new(u32::from(index_status == CacheStatus::Hit)),
+            cache_misses: Cell::new(u32::from(index_status == CacheStatus::Miss)),
             progress: None,
         })
     }
@@ -158,6 +163,17 @@ impl Session {
     /// Status of the most recent successful operation (uncached operations are Miss).
     pub fn cache_status(&self) -> CacheStatus {
         self.status.get()
+    }
+    /// Cached operations since the session opened, the index load included: `(hits, misses)`. A command that runs
+    /// several (a vehicle's package, then its player clips) can end on a hit after an expensive miss, which
+    /// `cache_status` alone would hide.
+    pub fn cache_counts(&self) -> (u32, u32) {
+        (self.cache_hits.get(), self.cache_misses.get())
+    }
+    fn record_cache(&self, status: CacheStatus) {
+        self.status.set(status);
+        let counter = if status == CacheStatus::Hit { &self.cache_hits } else { &self.cache_misses };
+        counter.set(counter.get().saturating_add(1));
     }
     pub fn set_progress_callback(&mut self, callback: Option<ProgressCallback>) {
         self.progress = callback;
@@ -313,7 +329,7 @@ impl Session {
             "upstream returned an empty bundled GLB"
         );
         self.checkpoint(cancel, 1.0, "GLB ready")?;
-        self.status.set(CacheStatus::Miss);
+        self.record_cache(CacheStatus::Miss);
         Ok(result.glb)
     }
     pub fn geometry_file_glb(&self, p4k_path: &str) -> Result<Vec<u8>> {
@@ -334,7 +350,7 @@ impl Session {
             metadata.clone()
         };
         let bytes = starbreaker_3d::skin_to_glb(&streams, Some(&metadata))?;
-        self.status.set(CacheStatus::Miss);
+        self.record_cache(CacheStatus::Miss);
         Ok(bytes)
     }
     pub fn export_entity_glb_cached(
@@ -377,7 +393,7 @@ impl Session {
             if let Some(bytes) = cache.read(&filename)? {
                 if package::validate_tar(&bytes).is_ok() {
                     self.checkpoint(cancel, 1.0, "Package cache hit")?;
-                    self.status.set(CacheStatus::Hit);
+                    self.record_cache(CacheStatus::Hit);
                     return Ok(Cached {
                         value: bytes,
                         cache_status: CacheStatus::Hit,
@@ -403,7 +419,7 @@ impl Session {
         if let Some(cache) = &self.cache {
             cache.write(&filename, &bytes)?;
         }
-        self.status.set(CacheStatus::Miss);
+        self.record_cache(CacheStatus::Miss);
         Ok(Cached {
             value: bytes,
             cache_status: CacheStatus::Miss,
@@ -428,7 +444,7 @@ impl Session {
             if let Some(bytes) = cache.read(&filename)? {
                 if package::validate_tar(&bytes).is_ok() {
                     self.checkpoint(cancel, 1.0, "Package cache hit")?;
-                    self.status.set(CacheStatus::Hit);
+                    self.record_cache(CacheStatus::Hit);
                     return Ok(Cached { value: bytes, cache_status: CacheStatus::Hit });
                 }
                 cache.remove(&filename)?;
@@ -454,7 +470,7 @@ impl Session {
         if let Some(cache) = &self.cache {
             cache.write(&filename, &bytes)?;
         }
-        self.status.set(CacheStatus::Miss);
+        self.record_cache(CacheStatus::Miss);
         Ok(Cached { value: bytes, cache_status: CacheStatus::Miss })
     }
     pub fn export_entity_decomposed(

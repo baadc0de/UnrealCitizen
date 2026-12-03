@@ -30,11 +30,15 @@ function Get-AffectedCrates([string]$Root, [string]$Base = 'origin/main') {
         $mergeBase = (git -C $Root merge-base $Base HEAD)
         if ($LASTEXITCODE -ne 0 -or -not $mergeBase) { throw "git merge-base $Base HEAD failed" }
         $mergeBase = $mergeBase.Trim()
-        $diff = @(git -C $Root -c core.quotepath=off diff --name-only $mergeBase)
+        # --no-renames: a moved file lists both its old path (whose readers break) and its new one.
+        $diff = @(git -C $Root -c core.quotepath=off diff --no-renames --name-only $mergeBase)
         if ($LASTEXITCODE -ne 0) { throw "git diff --name-only $mergeBase failed" }
         $untracked = @(git -C $Root -c core.quotepath=off ls-files --others --exclude-standard)
         if ($LASTEXITCODE -ne 0) { throw 'git ls-files --others failed' }
     } finally { [Console]::OutputEncoding = $previous }
+    # The owner's local input bindings: untracked and never committed (AGENTS.md), so no change a PR can carry.
+    $local = @('game/Config/DefaultInput.ini', 'viewer/Config/DefaultInput.ini')
+    $untracked = @($untracked | Where-Object { $local -notcontains $_ })
     $files = @(($diff + $untracked) | Where-Object { $_ } | Sort-Object -Unique)
     $ws = Get-WorkspacePackages $Root
     $result = @{ All = $false; Changed = @(); Packages = @(); Files = $files; MergeBase = $mergeBase; Reasons = @() }

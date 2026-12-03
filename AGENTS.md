@@ -110,16 +110,23 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     (`-Filter` matches test names, not binaries).
   - Build only what you run: `-p <crate>` (or the script) builds those crates' test binaries; `--workspace` builds the
     viewer's (StarBreaker) as well.
-- **Unreal automation: `scripts/ue_tests.ps1`** runs, in one editor process, the groups a change can reach: test files
-  that include a changed file transitively (a `.cpp` change counts as a change to its own header and to every project
-  header it includes), the groups of the Rust the editor loads (`ucsim.dll`, the pack writer, the archive library)
-  through the dependency graph, and the simulation groups for the corpus the editor stages beside `ucsim.dll`. Before
-  running it rebuilds what the change can make stale (`build_ucsim.ps1`, `build_ffi.ps1`, the writer, then the editor
-  target, incrementally; `-NoRebuild` when you just built). It fails on a requested group that ran nothing and on a
-  test that logged `<TAG> skipped` (such a test passes without checking: run its dedicated gate, for example
-  `scripts/contact_gate.ps1`). `-Filter 'A+B'` names groups; `-DryRun -Why` shows the selection and the rebuilds.
-  `game/scripts/sim-tests.ps1` (two fresh-editor runs) is for session-lifetime checks. Run the affected set after the
-  last change it covers (C++, editor-loaded Rust, staged data) of a round; skip it when `-DryRun` selects nothing.
+- **Unreal automation: `scripts/ue_tests.ps1`**, in one editor process.
+  - The gate (default): every test of the modules a change reaches (the module a changed file lives in, the external
+    module of a Rust crate the editor loads, the corpus `UcSimLib` stages) and of every module depending on them;
+    anything under `game/`, `plugins/` or `viewer/` outside a module (assets, `Config`, target rules, descriptors) runs
+    every test. Run it after the last change it covers in a round; skip it only when `-DryRun` selects nothing.
+  - `-Fast`, while iterating: the test files a changed file reaches through includes (a `.cpp` also seeds its header
+    and every project header it includes). Quicker, and it can miss a test reached through another implementation
+    file, so it never replaces the gate.
+  - Before running it checks the staged C headers against the Rust ABI (drift fails, it is never repaired there) and
+    rebuilds what the change can make stale (`ucsim.dll`, `scbridge.dll`, the writer in `./target`, the editor target;
+    `-NoRebuild` when you just built).
+  - It fails on a selected test that did not run and on a test that exits early for a missing prerequisite
+    (`<TAG> skipped`, `Supply -<switch>`, `start the editor with`): run that test's dedicated gate with its
+    prerequisites (`scripts/contact_gate.ps1`, ...). Tests this session cannot run (`NonNullRHI`, the viewer's module
+    from the game project) are listed as outstanding gates. `-Filter 'A+B'` names groups; `-DryRun -Why` shows the
+    selection, the reasons and the rebuilds. `game/scripts/sim-tests.ps1` (two fresh-editor runs) is for
+    session-lifetime checks.
 - **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
   packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
   a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack
