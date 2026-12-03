@@ -26,8 +26,9 @@ pub enum Geo {
     /// Phase A's: the carriage `own` (member index, lift) at its end offset, every other carriage swept.
     PhaseA { own: Option<(u32, u32)> },
     /// The transport's: Phase A's less the support's rigid part — the member `rigid` (index) without its carriages
-    /// (`Some(lift)` excludes only that carriage and the carriages moving as it does — the same axis and signed offset;
-    /// `None` excludes the member's non-carriage geometry and its parked carriages).
+    /// (everything of the member moving as the support does — the same axis and signed offset, none for fixed geometry
+    /// and a parked carriage;
+    /// `carriage` the support's, `None` for a non-carriage support).
     Transport { rigid: u32, carriage: Option<u32> },
 }
 
@@ -123,7 +124,18 @@ pub fn hull_active_in(m: &Member, q: &Query, memo: &InsideMemo) -> bool {
 pub fn gather(m: &Member, q: &Query, geo: Geo, overlap: &BTreeSet<FaceKey>, hull: bool) -> Vec<Tri> {
     let mut out = Vec::new();
     let (lo, hi) = box_mm(q, q.h_mm + q.r_mm + 2.0 * sweep::DELTA_H);
-    let excluded_static = matches!(geo, Geo::Transport { rigid, carriage: None } if rigid == m.index);
+    // The transport leaves out the support's rigid part: everything of the supporting member whose displacement this
+    // tick — axis and signed offset; none for fixed geometry and a parked carriage — is the support's (review of PR #107,
+    // Kimi finding 2; Astra r3, finding 7: fixed geometry moves with a parked carriage, as one rigid part).
+    let moved = |axis: usize, d: i64| (d != 0).then_some((axis, d));
+    let support_moved = match geo {
+        Geo::Transport { rigid, carriage: Some(c) } if rigid == m.index => {
+            let i = m.interior.map(|i| i.lifts[c as usize].axis).unwrap_or(0);
+            moved(i, m.carriage_end[c as usize] - m.carriage_start[c as usize])
+        }
+        _ => None,
+    };
+    let excluded_static = matches!(geo, Geo::Transport { rigid, .. } if rigid == m.index) && support_moved.is_none();
     if !excluded_static {
         let mut keys = Vec::new();
         m.forest.section.query(m.pack, lo, hi, &mut keys);
@@ -151,16 +163,9 @@ pub fn gather(m: &Member, q: &Query, geo: Geo, overlap: &BTreeSet<FaceKey>, hull
         let swept = match geo {
             Geo::End => false,
             Geo::PhaseA { own } => own != Some((m.index, l)),
-            Geo::Transport { rigid, carriage } => {
-                // Moving with the support: the same displacement vector — axis and signed offset — as the support's
-                // carriage (review of PR #107, Kimi finding 2), or none beside a non-carriage support.
-                let moved = |axis: usize, d: i64| (d != 0).then_some((axis, d));
-                let same = rigid == m.index
-                    && moved(axis, w1 - w0)
-                        == match carriage {
-                            Some(c) => moved(interior.lifts[c as usize].axis, m.carriage_end[c as usize] - m.carriage_start[c as usize]),
-                            None => None,
-                        };
+            Geo::Transport { rigid, .. } => {
+                // Moving with the support: the same displacement as the support's (above).
+                let same = rigid == m.index && moved(axis, w1 - w0) == support_moved;
                 if same {
                     continue;
                 }
@@ -489,12 +494,13 @@ mod tests {
             objects: vec![
                 Object { id: "a".into(), layer: Layer::Deck, triangles: plate(0), aperture: None, open_triangles: None },
                 Object { id: "b".into(), layer: Layer::Deck, triangles: plate(200), aperture: None, open_triangles: None },
+                Object { id: "fixed".into(), layer: Layer::Deck, triangles: plate(400), aperture: None, open_triangles: None },
             ],
             apertures: vec![],
             poses: vec![],
             supports: vec![],
         };
-        let carriage_of = vec![Some(0), Some(1)];
+        let carriage_of = vec![Some(0), Some(1), None];
         let forest = Forest::build(&pack, &carriage_of, 2);
         let d = 50 * PER_MM as i64;
         for (axis_b, offset_b, swept) in [(2, d, true), (0, -d, true), (0, d, false), (1, 0, true)] {
@@ -535,6 +541,8 @@ mod tests {
                 // A parked lift 1 beside a parked support moves with it; beside a moving one it does not.
                 let want = if offset_b == 0 { support_offset != 0 } else { swept || support_offset != d };
                 assert_eq!(has(1), want, "lift 1 on axis {axis_b} by {offset_b}, the support's offset {support_offset}");
+                // Astra r3, finding 7: the fixed geometry moves with a parked support carriage, not with a moving one.
+                assert_eq!(has(2), support_offset != 0, "the fixed plate beside a support moved by {support_offset}");
             }
         }
     }
