@@ -49,22 +49,23 @@ exit 0
 ''')
                     for name in ("cmp", "tar", "python3"):
                         executable(name, f'[[ $FAIL_STEP == {name} ]] && exit 9\nexit 0\n')
-                    env = dict(os.environ, PATH=f"{temp}:{os.environ['PATH']}",
+                    # The runner's work and cache roots inside this test's own directory: a concurrent run in the
+                    # repository's out/ and cache/ is neither counted nor removed. os.pathsep: ';' on Windows.
+                    out_root, cache_root = temp / "out", temp / "cache"
+                    env = dict(os.environ, PATH=f"{temp}{os.pathsep}{os.environ['PATH']}",
                                FAIL_STEP=step, SCBRIDGE_CTEST_KEEP=keep,
                                SCBRIDGE_CTEST_LIB=str(library), SCBRIDGE_CTEST_CLI=cli,
-                               SCBRIDGE_CTEST_DISCOVER=probe)
-                    before = set((ROOT / "out").glob("wp-r4-ctest.*"))
+                               SCBRIDGE_CTEST_DISCOVER=probe,
+                               SCBRIDGE_CTEST_OUT=str(out_root), SCBRIDGE_CTEST_CACHE=str(cache_root))
                     result = subprocess.run(["bash", "-c", 'source "$0" || exit "$?"', str(SCRIPT)],
                                             cwd=ROOT, env=env, capture_output=True, text=True)
-                    after = set((ROOT / "out").glob("wp-r4-ctest.*")) - before
-                    try:
-                        self.assertEqual(result.returncode, 1 if step == "cache_miss" else 9, result.stdout + result.stderr)
-                        self.assertEqual(len(after), 1 if keep == "1" else 0)
-                        self.assertNotIn("C test: PASS", result.stdout)
-                    finally:
-                        import shutil
-                        for path in after:
-                            shutil.rmtree(path)
+                    # Everything the runner wrote lives under the temporary directory and goes with it.
+                    after = set(out_root.glob("wp-r4-ctest.*")) if out_root.exists() else set()
+                    self.assertEqual(result.returncode, 1 if step == "cache_miss" else 9, result.stdout + result.stderr)
+                    self.assertEqual(len(after), 1 if keep == "1" else 0)
+                    self.assertNotIn("C test: PASS", result.stdout)
+                    # The cache directory is always removed, kept or not.
+                    self.assertEqual(list(cache_root.glob("wp-r4-ctest.*")) if cache_root.exists() else [], [])
 
 if __name__ == "__main__":
     unittest.main()
