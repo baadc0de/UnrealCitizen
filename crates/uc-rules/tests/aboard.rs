@@ -551,7 +551,7 @@ fn golden_walker_and_ship_rows() {
     sim.run(3);
     let bytes = sim.w.encode();
     let (w, s) = (sim.e(70).clone(), sim.e(SHIP).clone());
-    let part = w.walker.clone().unwrap();
+    let part = w.walker.unwrap();
     let sup = part.support.expect("grounded on the carriage");
     let inp = part.input.expect("a live latch");
     let ship = s.ship.clone().unwrap();

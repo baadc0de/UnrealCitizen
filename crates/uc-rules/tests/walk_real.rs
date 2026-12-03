@@ -171,3 +171,76 @@ fn c2_prepared_start() {
         assert!(e.contains("no floor"), "{e}");
     }
 }
+
+/// Note i29 on the real Golem (`phase1_route`'s recorded bundle, `UC_ROUTE_PACKS`, default this checkout's
+/// `game/Content/SCPacks/phase1_route`): the Golem created at its placement's resting transform on Green Glade's exterior
+/// pad (`placement::resting`, the pad named by `UC_GOLEM_PAD` or the environment pack's first `Pad` pose), its pilot
+/// seat's exit decided against the full contact set: outside the Golem's grid, in the environment's frame — grounded on
+/// the environment where that frame has gravity, else airborne and drifting (Declared, §12); never refused. The exit
+/// route's closed door (the entry door, found by the blocking faces) is opened first, as Part B's exit opens its gateways.
+/// Measured on the recorded bundle (2026-12-03): Green Glade's exterior frame has no gravity (F5's walk finds none,
+/// §5.3), so the walker is created airborne beside the Golem at rest and drifts.
+#[test]
+#[ignore = "needs the prepared phase1_route packs"]
+fn golem_seat_exit_on_its_pad() {
+    let dir = std::env::var("UC_ROUTE_PACKS")
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../game/Content/SCPacks/phase1_route").into());
+    let read = |name: &str| -> Option<Bundle> { Some(Bundle::decode(&std::fs::read(format!("{dir}/{name}")).ok()?).expect("a pack decodes").0) };
+    // The recorded bundle (world, environments, vehicles, actor in `bundle_inputs` order): environment 0 is Green Glade's
+    // exterior, vehicle 0 the Golem; the content frame bound to environment 0 carries the world's (Hurston's) gravity.
+    let Some(bundle) = read("bundle.ucpack") else {
+        eprintln!("no prepared phase1_route bundle in {dir}: skipped");
+        return;
+    };
+    let contacts = |kind: uc_pack::Kind| -> Vec<uc_pack::Pack> {
+        bundle.sections.iter().filter(|s| s.body.kind() == kind).filter_map(|s| s.body.contact().cloned()).collect()
+    };
+    let (gp, ep) = (contacts(uc_pack::Kind::Vehicle).remove(0), contacts(uc_pack::Kind::Environment).remove(0));
+    let pad = std::env::var("UC_GOLEM_PAD").ok().unwrap_or_else(|| {
+        ep.poses.iter().find(|p| p.kind == uc_pack::PoseKind::Pad && p.id.contains("46d590e9")).or_else(|| ep.poses.iter().find(|p| p.kind == uc_pack::PoseKind::Pad)).expect("a pad").id.clone()
+    });
+    let (rest, clearance) = uc_rules::placement::resting(&gp, &ep, &pad).unwrap_or_else(|e| panic!("{e}"));
+    eprintln!("Golem resting on {pad}: {rest:?}, gear clearance {clearance:?} µm");
+    let frame = uc_rules::content::bundle_frames(&bundle).expect("frames").iter().find(|f| f.environment == Some(0)).expect("environment 0's frame").id;
+    let content = Arc::new(Content::new(bundle, [9; 32], &Requirements::rules()).expect("admitted"));
+    let mut sim: Sim = Sim::on(content);
+    let create = Op::Create(Create {
+        id: Some(PersistId(40)),
+        kind: Kind::Ship,
+        frame,
+        content: 0,
+        pos_mm: rest.t_um.map(|v| v / 1000),
+        vel_mm_s: [0; 3],
+        orientation: rest.q.0,
+    });
+    assert_eq!(sim.step(&[create]), vec![uc_rules::Code::Applied]);
+    let seat = sim.w.content().vehicle(0).unwrap().poses.iter().position(|p| p.kind == uc_pack::PoseKind::Seat).expect("the Golem's seat") as u32;
+    // The exit route's doors: a closed door that blocks the exit end (the Golem's entry door, found by the blocking
+    // faces' apertures, never by name) is opened first, as Part B's exit opens its gateways (B1), then the exit decided.
+    let first = sim.w.seat_exit(PersistId(40), seat, 0, sim.tick + 1);
+    if let Err(uc_rules::world::SeatExitRefused::Exit(uc_rules::walk::start::ExitRefusal::Blocked(faces))) = &first {
+        let content = sim.w.content().clone();
+        let v = content.vehicle(0).unwrap();
+        let mut doors: Vec<u32> = faces.iter().filter(|(m, _)| *m == 1).filter_map(|(_, k)| v.objects[k.object as usize].aperture).collect();
+        doors.sort();
+        doors.dedup();
+        assert!(!doors.is_empty(), "blocked by fixed geometry: {faces:?}");
+        let generation = u64::from(sim.e(40).generation);
+        for a in &doors {
+            eprintln!("opening aperture {a} ({}) on the exit route", v.apertures[*a as usize].id);
+            let op = Op::DoorOrder { ship: uc_rules::Incarnation { entity: PersistId(40), generation }, actor: 1, aperture: *a, action: uc_rules::command::DoorAction::Open, access: 0 };
+            assert_eq!(sim.step(&[op]), vec![uc_rules::Code::Applied]);
+        }
+        sim.run(600);
+    }
+    let exit = sim.w.seat_exit(PersistId(40), seat, 0, sim.tick + 1).unwrap_or_else(|e| panic!("never refused for floor or gravity: {e:?}"));
+    let g = sim.w.environment(PersistId(40), sim.tick).unwrap().gravity;
+    eprintln!("Golem pilot exit: {exit:?}; the pad frame's gravity {g:?} µm/s²");
+    assert_eq!(exit.frame, frame, "outside the Golem's grid: the environment's frame");
+    if g[2] < 0 {
+        let floor = exit.floor.expect("a floor under the exit on the pad");
+        assert_eq!(floor.section_kind, 2, "the environment, not the Golem, is the floor");
+    } else {
+        assert_eq!(exit.floor, None, "no gravity: airborne, drifting (Declared, §12)");
+    }
+}
