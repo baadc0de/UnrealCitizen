@@ -129,9 +129,9 @@ fn c2_hangar_index_and_cost() {
 }
 
 /// §8 on the real C2 (the `c2_hangar` and `phase1_clearance` start): the pilot seat's full pose id resolves, the initial
-/// support query grounds it on the C2's own section, the first tick lands on that support, and the bone name alone is
-/// refused naming the candidates. (The Golem's pilot exit end has no floor of its own section within the step span —
-/// implementation note i28 — so its start is refused; asserted on its pack when `UC_GOLEM_PACK` names it.)
+/// support query grounds it on the C2's own section (the exit witness), the first tick lands on that support, and the bone name alone is
+/// refused naming the candidates. (The Golem's pilot seat is a valid seated start, but its exit end has no floor of its own section —
+/// notes i28, i29 — so its exit is decided at runtime on what the ship rests on; asserted when `UC_GOLEM_PACK` names it.)
 #[test]
 #[ignore = "needs the prepared c2_hangar packs"]
 fn c2_prepared_start() {
@@ -162,9 +162,12 @@ fn c2_prepared_start() {
     let e = uc_rules::walk::start::prepared_start(&pack, &interior, &actor, "pilot_sit_pos").unwrap_err();
     assert!(e.contains(seat), "{e}");
     if let Some(golem) = std::env::var("UC_GOLEM_PACK").ok().and_then(|p| read(&p)) {
+        // Note i29: the Golem's pilot seat is a valid seated start (resolved, its exit route present), while its exit end
+        // has no floor of the Golem's own section (it lands on whatever the ship rests on, decided at runtime).
         let (Some(pack), Some(interior), _) = sections(&golem) else { panic!("the Golem pack has its vehicle and interior") };
-        let e = uc_rules::walk::start::prepared_start(&pack, &interior, &actor, "child/3:DRAK_Golem_SCItem_Seat_Pilot/pos_sit_pilot")
-            .unwrap_err();
+        let golem_seat = "child/3:DRAK_Golem_SCItem_Seat_Pilot/pos_sit_pilot";
+        uc_rules::walk::start::seated_start(&pack, &interior, golem_seat).unwrap_or_else(|e| panic!("{e}"));
+        let e = uc_rules::walk::start::prepared_start(&pack, &interior, &actor, golem_seat).unwrap_err();
         assert!(e.contains("no floor"), "{e}");
     }
 }

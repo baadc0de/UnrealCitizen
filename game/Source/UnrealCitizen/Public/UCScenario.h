@@ -73,9 +73,15 @@ struct UNREALCITIZEN_API FUCScenario
      *  magazines on the armour; default true, as the viewer's bPlayerSpareAttachments)}. Each typed as written. */
     FString Camera = TEXT("first");
     FString Start;
-    /** WP-F8 §8: "player.start_seat", the full id of a `Seat` pose of the primary vehicle (`vehicles[0]`) where the walker
-     *  starts, at that seat's exit end (prep resolves it, `scviewer scenario-start`, into the record's `player_start`). */
+    /** WP-F8 §8 (implementation note i29): "player.start_seat", the full id of a `Seat` pose of the primary vehicle
+     *  (`vehicles[0]`, a pilot seat) where the player starts; required when the effective camera is first person.
+     *  "player.start_mode": "seated" (the default: the player starts in that seat, the exit's floor decided when they
+     *  stand up, by the motor against the ship and what it rests on) or "standing" (a walker at the seat's exit end, which
+     *  prep grounds on the vehicle's own deck). "player.exit_witness" (seated only): prep also derives the exit on the
+     *  vehicle's own deck, as a witness that it lands where §8 says. */
     FString StartSeat;
+    FString StartMode = TEXT("seated");
+    bool bExitWitness = false;
     FString PlayerGender, PlayerLoadout;
     TArray<FString> PlayerWeapons;
     bool bPlayerSpares = true;
@@ -259,7 +265,7 @@ struct UNREALCITIZEN_API FUCPrepared
      *  (SCPrepareTerrain); the deep check compares them with this entry, the bundle, the definition and provenance. */
     struct FTerrainLevelEntry
     {
-        FString Level;                                // TerrainLevelPath(frame, texels)
+        FString Level;                                // TerrainLevelPath(scenario, frame, texels)
         TArray<FUCScenario::FFrameSegment> Frame;     // the definition's terrain_mesh.frame
         FString MeshDigest;                           // BLAKE3 of the glb the level imported
     };
@@ -271,20 +277,25 @@ struct UNREALCITIZEN_API FUCPrepared
     TOptional<FActorEntry> Actor;
     TOptional<FBundleEntry> Bundle;
     TOptional<FTerrainLevelEntry> TerrainLevel; // exactly when the definition has "terrain_mesh"
-    /** WP-F8 §8: the prepared start, exactly when the definition names `player.start_seat`: the primary vehicle (index 0),
-     *  the seat's full pose id (equal to the definition's), the feet in whole millimetres in the ship frame, the facing in
-     *  µdeg (`scviewer scenario-start`; the deep check re-derives it through scenario-verify). */
+    /** WP-F8 §8 (implementation note i29): the prepared start, exactly when the definition names `player.start_seat`: the
+     *  primary vehicle (index 0), the seat's full pose id (equal to the definition's), the start's mode ("seated": the player
+     *  starts in the seat, no walker at prep; "standing": a walker at its exit end) and, exactly for a standing start or a
+     *  seated start with "exit_witness", the exit end's feet in whole millimetres in the ship frame and its facing in µdeg,
+     *  derived on the vehicle's own deck (`scviewer scenario-start`; the deep check re-derives them through scenario-verify). */
     struct FPlayerStartEntry
     {
         int32 VehicleIndex = 0;
         FString Seat;
+        FString Mode = TEXT("seated");
+        bool bExit = false; // FeetMm and FacingUdeg are recorded
         FIntVector FeetMm = FIntVector::ZeroValue;
         int64 FacingUdeg = 0;
     };
     TOptional<FPlayerStartEntry> PlayerStart;
     /** The terrain level of a frame and a window (derived from the frame's canonical form and texels, never from a name's
-     *  meaning): /Game/SC/Terrain/Maps/<last segment's name, sanitised>_t<texels>_<CRC of FrameId|texels>. */
-    static FString TerrainLevelPath(const TArray<FUCScenario::FFrameSegment>& Frame, int32 Texels);
+     *  meaning), scoped by scenario (WP-F8 §8, finding r11-1: each record its own level and stamp):
+     *  /Game/SC/Terrain/Maps/<scenario>/<last segment's name, sanitised>_t<texels>_<CRC of scenario|FrameId|texels>. */
+    static FString TerrainLevelPath(const FString& Scenario, const TArray<FUCScenario::FFrameSegment>& Frame, int32 Texels);
     TArray<FPlacementEntry> Placements;
     /** Every level the record names (NamedLevels) -> its level digest (BLAKE3 over the level's canonical listing). */
     TMap<FString, FString> LevelDigests;

@@ -68,7 +68,7 @@ impl<M: FlightModel> World<M> {
     }
 
     /// The link of frame `f` in its parent, at the end (current) or the start (snapshot) pose.
-    fn frame_lk(&self, f: u32, start: bool) -> Option<Lk> {
+    pub(super) fn frame_lk(&self, f: u32, start: bool) -> Option<Lk> {
         let frame = self.registry.frames.get(&f)?;
         match frame.kind {
             FrameKind::Ship { owner } => {
@@ -712,9 +712,13 @@ impl<M: FlightModel> World<M> {
     /// Whether a walker in ship frame `S` meets the exit condition (§5.1, §5.2): not inside and farther than `r`.
     pub(crate) fn exit_condition(&self, e: &Entity) -> bool {
         let FrameKind::Ship { owner } = self.registry.frames[&e.frame].kind else { return false };
-        let Some(m) = self.ship_member(owner) else { return false };
-        let dims = self.dims(e);
-        let (a, b) = Self::ship_axis(&dims, e.pos);
+        self.exit_condition_at(owner, &self.dims(e), e.pos)
+    }
+
+    /// The exit condition of a walker of `dims` with feet `feet_s` in ship `ship`'s frame.
+    pub(super) fn exit_condition_at(&self, ship: PersistId, dims: &Dims, feet_s: Exact) -> bool {
+        let Some(m) = self.ship_member(ship) else { return false };
+        let (a, b) = Self::ship_axis(dims, feet_s);
         !query::inside(&m, a, b) && query::grid_distance(&m, a, b, dims.r_mm).is_none_or(|d| d > dims.r_mm)
     }
 

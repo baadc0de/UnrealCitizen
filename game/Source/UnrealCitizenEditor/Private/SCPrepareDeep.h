@@ -49,6 +49,15 @@ using FPaintResolver = TFunctionRef<bool(const FString& Class, const FString& Sk
  *  check and is refused here. Empty: none. */
 FString PaintProblem(const FUCPrepared& Record, const FUCScenario& Source, FPaintResolver Resolve);
 
+/** WP-F8 §8 (implementation note i29): the start seat is a pilot seat of the primary vehicle — its full pose id
+ *  `child/<i>:<entity>/<bone>` names, in vehicles[0]'s saved level, seat records (an instance of that entity name whose seat
+ *  attachment bone is that bone), every one of them a driver seat (the record the importer reads from `seat.can_drive`).
+ *  The packs carry no role, so this is the level's half of prep's seat check (the pose resolution and the exit route are
+ *  `scviewer scenario-start`'s). Run by prep against the level it saved; the deep check does not reload the vehicle level
+ *  (DeepRefusals edits its files unloaded): the level digest it recomputes binds the records prep checked. Empty: none, or
+ *  no start seat. */
+FString StartSeatProblem(const FUCPrepared& Record, const FUCScenario& Source);
+
 /** Problem(Deep) (§4): the shallow check against the source definition, then the resolved archive build equal to
  *  provenance.archive and to every stamped package's build (levels, traversal clips, music waves), the paint key
  *  (PaintProblem), every level digest recomputed, each environment's recorded presentation equal to its saved level's,

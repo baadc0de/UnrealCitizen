@@ -1574,6 +1574,11 @@ pub use aboard_rules::{ApertureView, LiftView};
 mod walk_rules;
 pub use walk_rules::WalkCounts;
 
+/// WP-F8 §8 at runtime (note i29): a seat exit's floor against the walker's full contact set.
+#[path = "world_exit.rs"]
+mod exit_rules;
+pub use exit_rules::{SeatExit, SeatExitRefused};
+
 #[cfg(test)]
 #[path = "world_frames_tests.rs"]
 mod frames_tests;

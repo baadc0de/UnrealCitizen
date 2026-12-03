@@ -128,10 +128,12 @@ enum Command {
         #[arg(long)]
         floor_witness: Option<PathBuf>,
     },
-    /// WP-F8 §8: the prepared start of a `Seat` pose (its full pose id) on a vehicle pack for an actor pack, archive-free:
-    /// the seat resolved exactly, the initial support query, the first tick executed, the facing. Last line
-    /// `player_start seat=<id> feet_mm=<x>,<y>,<z> facing_udeg=<n> support=<object>,<endpoint>,<triangle>`; a refusal
-    /// names the seat and exits 1.
+    /// WP-F8 §8 (note i29): the prepared start of a `Seat` pose (its full pose id) on a vehicle pack for an actor pack,
+    /// archive-free. Every start resolves the seat exactly and requires its exit route (its `interior` seat row); a
+    /// standing start (`--mode standing`) or a seated start's `--exit-witness` also derives the exit end on the vehicle's
+    /// own deck (the initial support query, the first tick executed, the facing). Last line `player_start seat=<id>
+    /// mode=<seated|standing> pose=<n>`, followed for a derived exit by ` feet_mm=<x>,<y>,<z> facing_udeg=<n>
+    /// support=<object>,<endpoint>,<triangle>`; a refusal names the seat and exits 1.
     ScenarioStart {
         #[arg(long)]
         vehicle: PathBuf,
@@ -139,6 +141,12 @@ enum Command {
         actor: PathBuf,
         #[arg(long)]
         seat: String,
+        /// `seated` (the default: the player starts in the seat) or `standing` (a walker at its exit end).
+        #[arg(long, default_value = "seated")]
+        mode: String,
+        /// A seated start whose exit is derived on the vehicle's own deck as a witness.
+        #[arg(long)]
+        exit_witness: bool,
     },
     /// Check a prepared scenario record's packs (WP-F10 §4), archive-free: one line per failure, exit 1 on any.
     ScenarioVerify {
@@ -406,16 +414,28 @@ pub(crate) fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if let Command::ScenarioStart { vehicle, actor, seat } = &cli.command {
+    if let Command::ScenarioStart { vehicle, actor, seat, mode, exit_witness } = &cli.command {
         let read = |p: &std::path::Path| -> Result<scviewer_core::sim_pack::uc_pack::Bundle> {
             let bytes = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
             Ok(scviewer_core::sim_pack::uc_pack::Bundle::decode(&bytes).with_context(|| format!("decoding {}", p.display()))?.0)
         };
-        let s = scviewer_core::scenario_verify::prepared_start(&read(vehicle)?, &read(actor)?, seat)?;
-        println!(
-            "player_start seat={} feet_mm={},{},{} facing_udeg={} support={},{},{}",
-            s.seat, s.feet_mm[0], s.feet_mm[1], s.feet_mm[2], s.facing_udeg, s.support[0], s.support[1], s.support[2]
-        );
+        let standing = match mode.as_str() {
+            "seated" => false,
+            "standing" => true,
+            other => anyhow::bail!("--mode {other:?} is neither seated nor standing"),
+        };
+        anyhow::ensure!(!(standing && *exit_witness), "--exit-witness applies to a seated start (a standing start derives its exit)");
+        let (vehicle, actor) = (read(vehicle)?, read(actor)?);
+        let pose = scviewer_core::scenario_verify::seated_start(&vehicle, &actor, seat)?;
+        let mut line = format!("player_start seat={seat} mode={mode} pose={pose}");
+        if standing || *exit_witness {
+            let s = scviewer_core::scenario_verify::prepared_start(&vehicle, &actor, seat)?;
+            line += &format!(
+                " feet_mm={},{},{} facing_udeg={} support={},{},{}",
+                s.feet_mm[0], s.feet_mm[1], s.feet_mm[2], s.facing_udeg, s.support[0], s.support[1], s.support[2]
+            );
+        }
+        println!("{line}");
         return Ok(());
     }
     if let Command::ScenarioVerify { scenario, record, content, route_name, route, actor_class } = &cli.command {

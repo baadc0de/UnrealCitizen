@@ -196,7 +196,7 @@ fn a_worldless_record_has_a_bundle_and_no_placements() {
         record: serde_json::json!({
             "format": 35,
             "scenario": "w",
-            "definition": "{ \"environment\": \"Env/Hangar.socpak\", \"vehicle\": \"ship\" }",
+            "definition": "{ \"environment\": \"Env/Hangar.socpak\", \"vehicle\": \"ship\", \"player\": { \"camera\": \"orbit\" } }",
             "environments": [ { "source": "Env/Hangar.socpak", "pack": "SCPacks/w/env-0.ucpack", "pack_digest": dh } ],
             "vehicles": [ { "record": "ship", "pack": "SCPacks/w/vehicle-0.ucpack", "pack_digest": dv } ],
             "actor": { "pack": "SCPacks/w/actor.ucpack", "pack_digest": da },
@@ -362,7 +362,7 @@ fn planet_terrain() -> Section {
     section(&path_id(&body), Body::Terrain(t))
 }
 const TERRAIN_DEFINITION: &str =
-    r#"{ "world": "World/route.json", "terrain_mesh": { "frame": [ { "kind": "Container", "name": "star", "occurrence": 0 }, { "kind": "Container", "name": "planet", "occurrence": 0 } ], "texels": 2 } }"#;
+    r#"{ "world": "World/route.json", "terrain_mesh": { "frame": [ { "kind": "Container", "name": "star", "occurrence": 0 }, { "kind": "Container", "name": "planet", "occurrence": 0 } ], "texels": 2 }, "player": { "camera": "orbit" } }"#;
 /// Scenario `a` with its world pack carrying the planet's terrain (or not), the bundle and digests consistent, and the
 /// definition with or without `terrain_mesh`.
 fn terrain_case(tag: &str, terrain_section: bool, mesh: bool) -> Case {
@@ -384,7 +384,7 @@ fn terrain_case(tag: &str, terrain_section: bool, mesh: bool) -> Case {
             "mesh_digest": "ab".repeat(32)
         });
     } else {
-        c.record["definition"] = r#"{ "world": "World/route.json" }"#.into();
+        c.record["definition"] = r#"{ "world": "World/route.json", "player": { "camera": "orbit" } }"#.into();
     }
     c
 }
@@ -466,28 +466,56 @@ fn the_actor_section_is_the_configured_class() {
     assert!(f.iter().any(|l| l.contains("actor section Player") && l.contains("Pilot")), "{f:#?}");
 }
 
-/// WP-F8 §8: `player_start` exactly when the definition names `player.start_seat`, on `vehicles[0]`, with the
-/// definition's seat, and re-derived from the record's own packs (the fixture ship has no `Seat` pose, so the
-/// re-derivation refuses, naming the seat).
+/// WP-F8 §8 (note i29): `player_start` exactly when the definition names `player.start_seat`, on `vehicles[0]`, with the
+/// definition's seat and mode, the exit's feet and facing exactly for a standing start or an exit witness, and the seat
+/// re-resolved on the record's own packs (the fixture ship has no `Seat` pose, so that refuses, naming the seat).
 #[test]
 fn the_prepared_start_is_checked() {
     let seat = "child/1:SHIP_Seat_Pilot/pos";
-    let start = serde_json::json!({ "vehicle_index": 0, "seat": seat, "feet_mm": [0, 0, 0], "facing_udeg": 0 });
+    let seated = serde_json::json!({ "vehicle_index": 0, "seat": seat, "mode": "seated" });
     let definition = serde_json::json!({ "player": { "camera": "first", "start_seat": seat } }).to_string();
     let mut c = case("start-missing");
     c.record["definition"] = definition.clone().into();
     refused(&c, "a", "names start_seat");
     let mut c = case("start-extra");
-    c.record["player_start"] = start.clone();
+    c.record["player_start"] = seated.clone();
     refused(&c, "a", "its definition names no start_seat");
     let mut c = case("start-seat");
     c.record["definition"] = definition.clone().into();
-    c.record["player_start"] = serde_json::json!({ "vehicle_index": 1, "seat": "another", "feet_mm": [0, 0, 0], "facing_udeg": 0 });
+    c.record["player_start"] = serde_json::json!({ "vehicle_index": 1, "seat": "another", "mode": "standing" });
     refused(&c, "a", "player_start.vehicle_index is 1");
     refused(&c, "a", "is not the definition's start_seat");
+    refused(&c, "a", "player_start.mode \"standing\" is not the definition's start mode \"seated\"");
+    // A seated start records no exit unless its definition asks for the witness; a standing start always does.
+    let mut c = case("start-seated-exit");
+    c.record["definition"] = definition.clone().into();
+    c.record["player_start"] = serde_json::json!({ "vehicle_index": 0, "seat": seat, "mode": "seated", "feet_mm": [0, 0, 0], "facing_udeg": 0 });
+    refused(&c, "a", "a seated start without exit_witness derives none");
+    let mut c = case("start-standing-no-exit");
+    c.record["definition"] = serde_json::json!({ "player": { "start_seat": seat, "start_mode": "standing" } }).to_string().into();
+    c.record["player_start"] = serde_json::json!({ "vehicle_index": 0, "seat": seat, "mode": "standing" });
+    refused(&c, "a", "though its standing start derives them");
+    let mut c = case("start-witness-no-exit");
+    c.record["definition"] = serde_json::json!({ "player": { "start_seat": seat, "exit_witness": true } }).to_string().into();
+    c.record["player_start"] = seated.clone();
+    refused(&c, "a", "though its seated start derives them");
     let mut c = case("start-derived");
     c.record["definition"] = definition.into();
-    c.record["player_start"] = start;
+    c.record["player_start"] = seated;
     refused(&c, "a", "names no Seat pose of the primary vehicle");
     assert!(definition_start_seat("{\"player\": {\"camera\": \"orbit\"}}").unwrap().is_none());
+    let d = definition_start(&serde_json::json!({ "player": { "start_seat": seat } }).to_string()).unwrap().unwrap();
+    assert_eq!((d.mode(), d.derives_exit()), ("seated", false));
+    assert!(definition_start(&serde_json::json!({ "player": { "start_seat": seat, "start_mode": "lying" } }).to_string()).is_err());
+}
+
+/// WP-F8 §8 (finding r10-13): a definition whose effective camera is first names a start seat — refused without one.
+#[test]
+fn a_first_person_definition_names_a_start_seat() {
+    assert!(first_person_failure(r#"{ "vehicle": "v" }"#).unwrap().is_some(), "first person by default");
+    assert!(first_person_failure(r#"{ "player": { "camera": "First" } }"#).unwrap().is_some());
+    assert!(first_person_failure(r#"{ "player": { "camera": "first", "start_seat": "" } }"#).unwrap().is_some());
+    assert!(first_person_failure(r#"{ "player": { "camera": "first", "start_seat": "child/1:S/p" } }"#).unwrap().is_none());
+    assert!(first_person_failure(r#"{ "player": { "camera": "orbit" } }"#).unwrap().is_none());
+    assert!(first_person_failure("").unwrap().is_none(), "a record without its definition");
 }

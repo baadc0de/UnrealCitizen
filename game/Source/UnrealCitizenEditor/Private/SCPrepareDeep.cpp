@@ -387,6 +387,41 @@ FString SCPrepareDeep::PaintProblem(const FUCPrepared& Record, const FUCScenario
     return FString();
 }
 
+FString SCPrepareDeep::StartSeatProblem(const FUCPrepared& Record, const FUCScenario& Source)
+{
+    if (Source.StartSeat.IsEmpty()) return FString();
+    if (Record.Vehicles.IsEmpty()) return FString::Printf(TEXT("scenario %s: start_seat %s, but the record has no vehicle"), *Record.Scenario, *Source.StartSeat);
+    // child/<i>:<entity>/<bone>
+    FString Child, Bone, Index, Entity;
+    if (!Source.StartSeat.Split(TEXT("/"), &Child, &Bone, ESearchCase::CaseSensitive, ESearchDir::FromEnd) || !Child.StartsWith(TEXT("child/")) ||
+        !Child.Split(TEXT(":"), &Index, &Entity) || Entity.IsEmpty() || Bone.IsEmpty())
+        return FString::Printf(TEXT("scenario %s: start_seat %s is no child seat pose id (child/<i>:<entity>/<bone>)"), *Record.Scenario, *Source.StartSeat);
+    const FString& Level = Record.Vehicles[0].Level;
+    UPackage* Package = LoadPackage(nullptr, *Level, LOAD_None);
+    UWorld* World = Package ? UWorld::FindWorldInPackage(Package) : nullptr;
+    if (!World || !World->PersistentLevel) return FString::Printf(TEXT("scenario %s: cannot load %s for its start seat"), *Record.Scenario, *Level);
+    int32 Matches = 0;
+    TArray<FString> Roles, Seats;
+    for (AActor* Actor : World->PersistentLevel->Actors)
+        if (const ASCVehicle* Vehicle = Cast<ASCVehicle>(Actor))
+            for (const FSCSceneInstance& I : Vehicle->Manifest.Children)
+            {
+                if (!I.Seat.IsSet()) continue;
+                const TCHAR* Role = I.Seat->Role == ESCSeatRole::Driver ? TEXT("driver") : I.Seat->Role == ESCSeatRole::Crew ? TEXT("crew") : TEXT("unknown");
+                Seats.Add(FString::Printf(TEXT("%s/%s (%s)"), *I.EntityName, *I.Seat->Attachment.ToString(), Role));
+                if (!I.EntityName.Equals(Entity, ESearchCase::CaseSensitive) || I.Seat->Attachment != FName(*Bone)) continue;
+                ++Matches;
+                if (I.Seat->Role != ESCSeatRole::Driver) Roles.AddUnique(Role);
+            }
+    if (Matches == 0)
+        return FString::Printf(TEXT("scenario %s: start_seat %s names no seat record of %s (its seats: %s)"), *Record.Scenario, *Source.StartSeat, *Level,
+                               *FString::Join(Seats, TEXT(", ")));
+    if (!Roles.IsEmpty())
+        return FString::Printf(TEXT("scenario %s: start_seat %s is no pilot seat (role %s): a scenario starts the player in a pilot seat of its vehicle"),
+                               *Record.Scenario, *Source.StartSeat, *FString::Join(Roles, TEXT(", ")));
+    return FString();
+}
+
 FString SCPrepareDeep::Problem(const FUCPrepared& Record, const FUCScenario& Source, const FString& RecordFile, const FString& ArchiveBuild,
                                const FString& Writer, FPaintResolver ResolvePaint)
 {
