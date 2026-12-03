@@ -70,6 +70,8 @@ pub struct Ctx<'a> {
     pub cos_climb: f64,
     /// Whether the walker's move is refused this tick (a carry the links refuse, §4.4).
     pub refused: bool,
+    /// The step's grid containment memo (no state; [`query::InsideMemo`]).
+    pub memo: query::InsideMemo,
 }
 
 /// What the tick counted (one each per walker-tick, `UcStatus`).
@@ -216,7 +218,7 @@ fn cast(ctx: &Ctx, centre: Exact, d: [i128; 3], h_mm: f64, r_mm: f64, geo: Geo, 
             continue;
         }
         let q = query::carry(m, centre, d, h_mm, r_mm)?;
-        let hull = query::hull_active(m, &q);
+        let hull = query::hull_active_in(m, &q, &ctx.memo);
         let tris = query::gather(m, &q, geo, overlap, hull);
         if tris.is_empty() {
             continue;
@@ -440,7 +442,13 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
     let mut vel_out: [i128; 3] = std::array::from_fn(|i| i128::from(sat(u[i] + v_t[i])));
 
     // The commit check of collide and slide (§4.5): a newly penetrated non-carriage face refuses the pose.
-    if let Some(c) = cast(ctx, dims.centre(feet), [0; 3], dims.h_mm, dims.r_mm, Geo::End, &overlap) {
+    // A walker that did not move in Phase A, with no carriage moving this tick, is checked at the very pose and geometry
+    // of Phase A's start classification, whose penetrated faces are all in the overlap set: nothing can be newly
+    // penetrated, so the check is skipped (the same outcome; the cost measurement, §10 "Cost").
+    let unmoved = feet == reference && ctx.members.iter().all(|m| m.carriage_start == m.carriage_end);
+    if !unmoved
+        && let Some(c) = cast(ctx, dims.centre(feet), [0; 3], dims.h_mm, dims.r_mm, Geo::End, &overlap)
+    {
         let fresh: Vec<_> = c.penetrated.iter().filter(|(p, _)| !overlap.contains(p)).collect();
         if fresh.iter().any(|(_, carriage)| !carriage) {
             // Fall back to the last committed clear pose that passes the check (the previous iteration's end, else the
@@ -658,11 +666,16 @@ fn probe(ctx: &Ctx, dims: &Dims, f1: Exact, f_s: Exact, law: &Law) -> Option<Can
             continue;
         }
         let q = query::carry(m, centre, d, 0.0, dims.r_g_mm)?;
-        let hull = query::hull_active(m, &q);
+        let hull = query::hull_active_in(m, &q, &ctx.memo);
         let tris = query::gather(m, &q, Geo::End, &BTreeSet::new(), hull);
         let f = Frame64::of(&q);
+        let back = m.end.inverse();
         for t in &tris {
             let v = f.tri(t);
+            // A triangle out of the probe's reach over the whole sweep has neither a start contact nor a hit.
+            if f.far(&v, dims.r_g_mm + 2.0 * sweep::DELTA_H, true) {
+                continue;
+            }
             let (delta, _, cp) = f.closest(0.0, &v);
             let hit = if delta <= dims.r_g_mm + 2.0 * sweep::DELTA_H {
                 Some((0.0, cp))
@@ -671,7 +684,7 @@ fn probe(ctx: &Ctx, dims: &Dims, f1: Exact, f_s: Exact, law: &Law) -> Option<Can
             };
             if let Some((t_hit, c)) = hit {
                 let cm: Exact = std::array::from_fn(|i| f.origin[i] + half_away(c[i] * S_PER_MM));
-                let cw = m.end.inverse().point(cm)?;
+                let cw = back.point(cm)?;
                 contacts.push((t_hit, t.face, mi, cw));
             }
         }
@@ -910,7 +923,7 @@ fn stance_clear(ctx: &Ctx, dims: &Dims, feet: Exact, overlap: &BTreeSet<FaceKey>
             return true;
         }
         let Some(q) = query::carry(m, centre, [0; 3], dims.h_mm, dims.r_mm) else { return false };
-        let hull = query::hull_active(m, &q);
+        let hull = query::hull_active_in(m, &q, &ctx.memo);
         let tris = query::gather(m, &q, Geo::End, overlap, hull);
         let f = Frame64::of(&q);
         sweep::least_distance(&f, &tris).is_none_or(|(d, _)| d > dims.r_mm)

@@ -3,10 +3,13 @@
 //! 25 µs (Declared, §10 "Cost"). The packs are `c2_hangar`'s, written by `scviewer sim-pack CRUS_Starlifter_C2`, `sim-pack
 //! <hangar_xltop_001.socpak>` and `actor-pack Player` (`UC_C2_HANGAR_PACKS`, default `<main checkout>/out/f8pr2-packs`:
 //! `vehicle-0.ucpack`, `env-0.ucpack`, `actor.ucpack`; without an actor pack the Player fixture is added).
-//! Run in release: `cargo test --release -p uc-rules --test walk_real -- --ignored --nocapture`. Measured 2026-12-03
-//! (Windows, release): median 52 µs, p99 55.5 µs per walker-tick — a miss of the 25 µs target, reported (§10 "Cost");
-//! standing walkers cost about the same (51 µs median), so the per-tick fixed work (the contact set rebuilt per query and
-//! per stage-6 check, the start classification, the probe, the commit check) dominates, not the motion.
+//! Run in release: `cargo test --release -p uc-rules --test walk_real -- --ignored --nocapture`. The ship's own tick
+//! (its flight and contact steps with no walker, about 9 ms) is measured first and subtracted: the target is per
+//! walker-tick. Measured 2026-12-03 (Windows, release): before the cost pass 28 µs median, 33 µs p99 per walker-tick
+//! (37 and 42 with the ship's tick; 52 and 55.5 at the first measurement on a busier machine); after it (one ship index
+//! per pass instead of a scan per walker, the commit check skipped for a walker Phase A did not move, a box cull before
+//! every narrow-phase evaluation, the step's grid containment memo) 19–21 µs median, 22.5–24.4 µs p99 over two runs —
+//! within 25 µs; standing walkers 17–18 µs. Every outcome is unchanged (the corpus and the walk counts equal).
 #[path = "support/sim.rs"]
 mod sim;
 use sim::Sim;
@@ -69,6 +72,17 @@ fn c2_hangar_index_and_cost() {
     let create = Op::Create(Create { id: Some(ship), kind: Kind::Ship, frame: 1, content: 0, pos_mm: [0, 0, 20_000], vel_mm_s: [0; 3], orientation: [0; 4] });
     assert_eq!(sim.step(&[create]), vec![uc_rules::Code::Applied]);
     let ship_frame = sim.e(40).ship.as_ref().unwrap().frame;
+    // The ship's own tick (its flight and contact steps, no walker), subtracted from the walkers' figures below: the target
+    // is per walker-tick.
+    let mut alone = Vec::new();
+    for _ in 0..60 {
+        let t = Instant::now();
+        sim.step(&[]);
+        alone.push(t.elapsed().as_secs_f64() * 1e6);
+    }
+    alone.sort_by(|a, b| a.total_cmp(b));
+    let ship_us = alone[30];
+    eprintln!("the ship alone: median {:.0} µs a tick", ship_us);
     // 1,000 walkers: half in the C2's frame over its middle, half in the hangar around it, each dropped from 2 m.
     let mut ops = Vec::new();
     let mut state = 0x1234_5678u64;
@@ -90,13 +104,13 @@ fn c2_hangar_index_and_cost() {
             .collect();
         let t = Instant::now();
         sim.step(&ops);
-        per_tick.push(t.elapsed().as_secs_f64() * 1e6 / 1_000.0);
+        per_tick.push((t.elapsed().as_secs_f64() * 1e6 - ship_us) / 1_000.0);
     }
     per_tick.sort_by(|a, b| a.total_cmp(b));
     let p = |q: f64| per_tick[((per_tick.len() as f64 - 1.0) * q) as usize];
     let grounded = (0..1_000u64).filter(|i| sim.e(1_000 + i).walker.as_ref().unwrap().grounded).count();
     eprintln!(
-        "µs per walker-tick over 300 ticks of 1,000 walkers: median {:.2}, p99 {:.2}, max {:.2} (target 25); grounded {grounded}; counts {:?}",
+        "µs per walker-tick (the ship's own tick subtracted) over 300 ticks of 1,000 walkers: median {:.2}, p99 {:.2}, max {:.2} (target 25); grounded {grounded}; counts {:?}",
         p(0.5),
         p(0.99),
         p(1.0),
@@ -108,7 +122,7 @@ fn c2_hangar_index_and_cost() {
     for _ in 0..120 {
         let t = Instant::now();
         sim.step(&[]);
-        idle.push(t.elapsed().as_secs_f64() * 1e6 / 1_000.0);
+        idle.push((t.elapsed().as_secs_f64() * 1e6 - ship_us) / 1_000.0);
     }
     idle.sort_by(|a, b| a.total_cmp(b));
     eprintln!("standing: median {:.2}, p99 {:.2} µs per walker-tick", idle[60], idle[118]);

@@ -159,8 +159,36 @@ fn cover(verts: &[[V; 3]], classes: &[Start]) -> Vec<bool> {
     covered
 }
 
+/// The separation margin of [`Frame64::far`], mm: far above `E` and the rounding of the box arithmetic.
+const FAR_MARGIN: f64 = 1e-3;
+
+impl Frame64 {
+    /// Whether triangle `tri` is farther than `reach` from the segment at every time of the sweep (over `[0, 1]` when
+    /// `swept`, else at its start), by the per-axis gap between their boxes exceeding `reach` plus a margin. A cull only:
+    /// when it holds, every computed distance exceeds `reach` (the true distance is at least the gap and the computed one
+    /// within `E` of it), so the start class is `Clear` and the swept test reports nothing — the outcome is the same
+    /// with or without it (the cost measurement, §10 "Cost").
+    pub fn far(&self, tri: &[V; 3], reach: f64, swept: bool) -> bool {
+        let limit = reach + FAR_MARGIN;
+        (0..3).any(|i| {
+            let (mut lo, mut hi) = (self.a[i].min(self.b[i]), self.a[i].max(self.b[i]));
+            if swept {
+                let (a1, b1) = (self.a[i] + self.d[i], self.b[i] + self.d[i]);
+                lo = lo.min(a1.min(b1));
+                hi = hi.max(a1.max(b1));
+            }
+            let t_lo = tri[0][i].min(tri[1][i]).min(tri[2][i]);
+            let t_hi = tri[0][i].max(tri[1][i]).max(tri[2][i]);
+            t_lo - hi > limit || lo - t_hi > limit
+        })
+    }
+}
+
 /// The start class of one triangle (§4.5).
 pub fn start_class(f: &Frame64, tri: &[V; 3]) -> Start {
+    if f.far(tri, f.r + 2.0 * DELTA_H, false) {
+        return Start::Clear;
+    }
     let (delta, p, q) = f.closest(0.0, tri);
     if delta < f.r - 0.5 {
         return Start::Penetrated;
@@ -189,6 +217,9 @@ pub struct Hit {
 
 /// The swept test of one triangle that starts clear (`D(0) > r + 2δ_h`).
 pub fn sweep(f: &Frame64, tri: &[V; 3]) -> Option<Hit> {
+    if f.far(tri, f.r + 2.0 * DELTA_H, true) {
+        return None;
+    }
     let r_h = f.r + DELTA_H;
     let speed = geom::len(f.d);
     if speed == 0.0 {

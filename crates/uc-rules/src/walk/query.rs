@@ -67,8 +67,29 @@ fn placed(m: &Member, k: Key, offset: i64, axis: usize) -> [Exact; 3] {
     })
 }
 
+/// One walker step's grid containment results by member and segment: [`inside`] is a pure function of the member's
+/// grid (static in its own frame) and the segment, and a step asks it again at the same pose (Phase A's start and its
+/// first sweep, the commit check and the vertical adjustment), so the memo changes no outcome (§10 "Cost").
+#[derive(Default)]
+pub struct InsideMemo(std::cell::RefCell<Vec<(u32, Exact, Exact, bool)>>);
+impl InsideMemo {
+    pub fn inside(&self, m: &Member, a: Exact, b: Exact) -> bool {
+        if let Some(&(.., known)) = self.0.borrow().iter().find(|(i, x, y, _)| *i == m.index && *x == a && *y == b) {
+            return known;
+        }
+        let r = inside(m, a, b);
+        self.0.borrow_mut().push((m.index, a, b, r));
+        r
+    }
+}
+
 /// Whether the member's `Hull` takes part in a query (§4.4).
 pub fn hull_active(m: &Member, q: &Query) -> bool {
+    hull_active_in(m, q, &InsideMemo::default())
+}
+
+/// [`hull_active`] with a step's containment memo.
+pub fn hull_active_in(m: &Member, q: &Query, memo: &InsideMemo) -> bool {
     if m.section_kind == 2 {
         return true;
     }
@@ -80,7 +101,7 @@ pub fn hull_active(m: &Member, q: &Query) -> bool {
     let half = q.axis.map(|c| c * q.h_mm * sweep::S_PER_MM);
     let a = std::array::from_fn(|i| q.c[i] - half[i] as i128);
     let b = std::array::from_fn(|i| q.c[i] + half[i] as i128);
-    if !inside(m, a, b) {
+    if !memo.inside(m, a, b) {
         return true;
     }
     // (b) the inflated sweep's reach to any grid triangle.
@@ -92,7 +113,9 @@ pub fn hull_active(m: &Member, q: &Query) -> bool {
     keys.iter().any(|&k| {
         let t = Tri { face: FaceKey { member: m.index, key: k, face: 1 }, v: placed(m, k, 0, 0), carriage: false };
         let v = inflated.tri(&t);
-        inflated.closest(0.0, &v).0 <= reach || sweep::sweep(&inflated, &v).is_some()
+        // Out of reach over the whole sweep: neither a start contact nor a hit (a cull only).
+        !inflated.far(&v, reach + 2.0 * sweep::DELTA_H, true)
+            && (inflated.closest(0.0, &v).0 <= reach || sweep::sweep(&inflated, &v).is_some())
     })
 }
 

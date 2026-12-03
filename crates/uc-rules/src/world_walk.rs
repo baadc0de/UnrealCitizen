@@ -26,6 +26,9 @@ pub(crate) struct WalkTick {
     pub overlapped: std::collections::BTreeSet<PersistId>,
 }
 
+/// Each frame's ships `(owner, ship frame)`, in persistent-id order ([`World::ship_index`]).
+pub(crate) type ShipIndex = BTreeMap<u32, Vec<(PersistId, u32)>>;
+
 /// The walker diagnostics (`UcStatus` v3.4): walker-ticks, never state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WalkCounts {
@@ -147,6 +150,23 @@ impl<M: FlightModel> World<M> {
 
     /// The member list of a walker in frame `w` (§4.4), for queries at tick `k` (`start` poses read the snapshot).
     pub(crate) fn members(&self, w: u32, k: u64) -> Option<Vec<Member<'_>>> {
+        self.members_in(w, k, &self.ship_index())
+    }
+
+    /// Each frame's ships `(owner, ship frame)` in persistent-id order: the member lists' index, built once per pass over
+    /// the walkers (one scan of the entities, not one per walker).
+    pub(crate) fn ship_index(&self) -> ShipIndex {
+        let mut out = ShipIndex::new();
+        for (id, e) in self.exec.states() {
+            if let Some(s) = &e.ship {
+                out.entry(e.frame).or_default().push((*id, s.frame));
+            }
+        }
+        out
+    }
+
+    /// [`Self::members`] with the ship index of the current state.
+    pub(crate) fn members_in(&self, w: u32, k: u64, index: &ShipIndex) -> Option<Vec<Member<'_>>> {
         let mut out = Vec::new();
         let frame = self.registry.frames.get(&w)?;
         macro_rules! push {
@@ -158,13 +178,7 @@ impl<M: FlightModel> World<M> {
             }};
         }
         push!(Role::Own, w, Carrier::identity(), Carrier::identity(), &mut out);
-        let ship_frames = |parent: u32| -> Vec<(PersistId, u32)> {
-            self.exec
-                .states()
-                .iter()
-                .filter_map(|(id, e)| e.ship.as_ref().filter(|_| e.frame == parent).map(|s| (*id, s.frame)))
-                .collect()
-        };
+        let ship_frames = |parent: u32| -> Vec<(PersistId, u32)> { index.get(&parent).cloned().unwrap_or_default() };
         if let FrameKind::Ship { .. } = frame.kind {
             let parent = frame.parent;
             let up_end = Step::Up(self.frame_lk(w, false)?);
@@ -556,6 +570,8 @@ impl<M: FlightModel> World<M> {
     /// The walkers' stages 3–5 of tick `k` (§4.1 step 5), in persistent-id order, each with its stage-2 sample.
     pub(super) fn stage_walkers(&mut self, k: u64, samples: &BTreeMap<PersistId, (Environment, bool)>) {
         let ids: Vec<PersistId> = self.exec.states().iter().filter(|(_, e)| e.walker.is_some()).map(|(id, _)| *id).collect();
+        // Stage 5 moves walkers only, so one ship index serves the whole pass.
+        let index = self.ship_index();
         for id in ids {
             let e = self.exec.states()[&id].clone();
             let mut part = e.walker.expect("a walker");
@@ -570,9 +586,9 @@ impl<M: FlightModel> World<M> {
             let (env, _) = samples.get(&id).copied().unwrap_or_default();
             let actor = self.content.actor(e.content).expect("an actor");
             let cos_climb = libm::cos(f64::from(actor.max_climb_angle_udeg) * (core::f64::consts::PI / 180_000_000.0));
-            let members = self.members(e.frame, k);
+            let members = self.members_in(e.frame, k, &index);
             let refused = members.is_none();
-            let ctx = Ctx { members: members.unwrap_or_default(), actor, gravity: env.gravity, tick: k, cos_climb, refused };
+            let ctx = Ctx { members: members.unwrap_or_default(), actor, gravity: env.gravity, tick: k, cos_climb, refused, memo: Default::default() };
             let mut walker = Walker { pos: e.pos, vel: e.vel, part: &mut part };
             let counted = motor::step(&ctx, &mut walker);
             let (mut pos, vel) = (walker.pos, walker.vel);
@@ -705,9 +721,10 @@ impl<M: FlightModel> World<M> {
     /// The ships in each walker's contact set (member owners), before stage 6 (the arrival check's baseline).
     pub(super) fn contact_ships(&self, k: u64) -> BTreeMap<PersistId, std::collections::BTreeSet<u64>> {
         let mut out = BTreeMap::new();
+        let index = self.ship_index();
         for (id, e) in self.exec.states().iter().filter(|(_, e)| e.walker.is_some()) {
             let ships = self
-                .members(e.frame, k)
+                .members_in(e.frame, k, &index)
                 .map(|ms| ms.iter().filter(|m| m.section_kind == 1).map(|m| m.owner).collect())
                 .unwrap_or_default();
             out.insert(*id, ships);
@@ -725,11 +742,12 @@ impl<M: FlightModel> World<M> {
         k: u64,
     ) {
         let mut counted = Vec::new();
+        let index = self.ship_index();
         for (id, e) in self.exec.states().iter().filter(|(_, e)| e.walker.is_some()) {
             if self.walk_tick.overlapped.contains(id) || skip.contains(id) {
                 continue;
             }
-            let Some(members) = self.members(e.frame, k) else { continue };
+            let Some(members) = self.members_in(e.frame, k, &index) else { continue };
             let known = before.get(id);
             let dims = self.dims(e);
             let centre = dims.centre(e.pos);
@@ -756,6 +774,8 @@ impl<M: FlightModel> World<M> {
     /// Stage 6's walker membership crossings (§5.2), after F5's and F6's steps: at most one ship crossing per walker.
     pub(super) fn walker_crossings(&mut self, spins: &Spins, grounded_at_start: &BTreeMap<PersistId, bool>, skip: &std::collections::BTreeSet<PersistId>) {
         let ids: Vec<PersistId> = self.exec.states().iter().filter(|(_, e)| e.walker.is_some()).map(|(id, _)| *id).collect();
+        // Walker relocations move walkers only, so one ship index serves the whole pass.
+        let index = self.ship_index();
         for id in ids {
             if skip.contains(&id) {
                 continue;
@@ -770,12 +790,7 @@ impl<M: FlightModel> World<M> {
                 continue;
             }
             // Entry: each ship whose frame's parent is the walker's frame, in persistent-id order.
-            let ships: Vec<(PersistId, u32)> = self
-                .exec
-                .states()
-                .iter()
-                .filter_map(|(sid, s)| s.ship.as_ref().filter(|_| s.frame == e.frame).map(|p| (*sid, p.frame)))
-                .collect();
+            let ships: Vec<(PersistId, u32)> = index.get(&e.frame).cloned().unwrap_or_default();
             let dims = self.dims(&e);
             for (sid, sf) in ships {
                 let Some(link) = self.frame_lk(sf, false) else { continue };
