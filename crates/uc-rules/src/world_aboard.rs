@@ -55,6 +55,7 @@ impl<M: FlightModel> World<M> {
 
     /// "The lift (an order, a link, a sensor) sets `a`": its target written and re-evaluated at once (§6.2), a close
     /// deferred while a walker's capsule meets the aperture's closed triangles.
+    #[allow(clippy::too_many_arguments)]
     fn set_target(
         &self,
         id: PersistId,
@@ -426,11 +427,9 @@ impl<M: FlightModel> World<M> {
                 self.lift_doors(id, si, doors, lifts, l, row.at, true, k);
                 begin(row, phase::OPENING);
             }
-            phase::OPENING => {
-                if Self::doors_settled(si, doors, l, row.at, true, k) {
-                    begin(row, phase::OPEN);
-                    row.n = data.open_wait_ticks;
-                }
+            phase::OPENING if Self::doors_settled(si, doors, l, row.at, true, k) => {
+                begin(row, phase::OPEN);
+                row.n = data.open_wait_ticks;
             }
             _ => {}
         }

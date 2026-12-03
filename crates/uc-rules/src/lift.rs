@@ -72,6 +72,7 @@ pub fn final_step_bound(v: u32, e: u32) -> i128 {
 /// A signed 384-bit integer, two's complement in six little-endian 64-bit limbs (the box cast's widths, §6.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct I384([u64; 6]);
+#[allow(clippy::should_implement_trait)]
 impl I384 {
     pub const ZERO: I384 = I384([0; 6]);
     pub fn from_i128(v: i128) -> I384 {

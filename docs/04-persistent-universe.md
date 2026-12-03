@@ -171,8 +171,8 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
   - `UcCursor` and `UcConfig` are frozen for the major.
 - **Resync** delivers a full baseline: the client replaces its view and retires what is absent.
 
-**Registry encoding (the state hash; checkpoint v6, magic `UCN1CP06`, WP-F6 §8.2).**
-- **Format.** Little-endian. A `u32` encoding version (4, WP-F6; 3 was WP-F3's), then four parts in this order, each prefixed by its
+**Registry encoding (the state hash; checkpoint v7, magic `UCN1CP07`, WP-F8 §2.4; v6 was WP-F6 §8.2's).**
+- **Format.** Little-endian. A `u32` encoding version (5, WP-F8; 4 was WP-F6's, 3 WP-F3's), then four parts in this order, each prefixed by its
   byte length (`u64`). Rows are in ascending id order.
   1. **Counters:** the mint cursor (`u64`) and the frame allocator (`u32`).
   2. **Tombstones:** a `u32` count, then `(id u64, last generation u32)`.
@@ -191,7 +191,8 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
        orientation is its ship's). Any other words are a malformed row. A content link is the rigid transform
        `p = T + Rq(c)` with F4's quantised matrix; reframes through it are within the error bound of WP-F3 §6.
   4. **Entities:** a `u32` count, then each entity:
-     - its id (`u64`), generation, kind (ship 1, body 2), content and frame (`u32` each);
+     - its id (`u64`), generation, kind (ship 1, body 2, walker 3), content and frame (`u32` each; a walker's content is
+       its `actor` section's ordinal);
      - its membership epoch (`u64`);
      - its position (three `i128`, in s-units) and velocity (three `i64`, in v-units);
      - its orientation (four `i32`, `(x, y, z, w)` scaled by 2³⁰) and body angular velocity (three `i64`, in w-units);
@@ -208,6 +209,30 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
          (three `i128` each), `length` (`i128`), `v0` (`i64`), `n1`, `n2`, `h`, `c` (`u32`), `t` (`i128`), `cut`,
          `index` (`u32`), `w`, `wb` (`i128`), `rem` (three `i128`), `origin_frame` (`u32`), `origin_pos` (three `i128`)
          and `origin_q` (four `i32`): 56 bytes, plus 324 for a leg.
+       - its **aperture rows** (v5, WP-F8 §2.4, §6.2): a `u32` count, then each entry `ordinal u32`, `locked`,
+         `target`, `by_sensor` (`u8` each, 0 or 1), `sensor_last u64`, `sensor_delay u32`, `since u64`, `credit u32`,
+         `ccredit u32`, `settled`, `deferred` (`u8` each): 37 bytes;
+       - its **lift rows** (v5, §6.3): a `u32` count, then each entry `ordinal u32`, `phase`, `at` (`u32`), `at_offset`
+         (`i64`, s-units from the rest stop along the lift's axis), `dest` (`u32`), `to_offset` (`i64`), `start` (`u64`),
+         `n` (`u32`), `retry_stop` (`u8`), `dir` (`i8`), the queue's `count` (`u8`, at most 5) and that many `(stop u8,
+         source u16, since u64)` in insertion order, then `disp` (`i64`): 55 bytes plus 11 per queued stop.
+       - **Sparse, with ordinals**: in each list the ordinals are strictly increasing and below the vehicle's aperture
+         (lift) count, and an entry is present **exactly when its row differs from its initial row** (§6.2: the authored
+         target, the free door's authored lock, settled, every tick and credit 0; §6.3: Idle at the rest stop, offset 0,
+         nothing queued, `dir` 0), so equal states have equal bytes.
+     - for a walker (v5, WP-F8 §2.2), after the common fields: `mode`, `stance`, `facing` (µdeg), `grounded` (`u32`
+       each), `pose_epoch` (`u64`), `jump_seq` (`u32`), `discontinuity`, `transition_seq` (`u64` each), `reacquire`
+       (`u32`); a `u8` support tag (0 absent, 1 present, exactly when `grounded = 1`), then `section_kind` (`u32`: 1
+       vehicle, 2 environment), `owner` (`u64`: the ship's id, or the content frame's), `generation`, `object`,
+       `endpoint` (0 rest, 1 open), `triangle` (`u32` each) and `support_vel` (three `i64`, v-units); a `u8` input tag,
+       then `move_ppm` (two `i32`), `facing`, `gait`, `jump_seq`, `crouch`, `hold_ticks`, `frame` (`u32` each),
+       `membership`, `pose_epoch`, `latched_at` (`u64` each); then four `u8` tags reserved for F8 Part B (ladder,
+       remount, transition, seat), 0. A flag or tag of any other value is a malformed row.
+- **Global reserves** (WP-F8 §2.4): the live ships' apertures at most 65,536 and their lifts at most 4,096 in total, so
+  the sparse lists hold at most that many entries; `Create` of a ship beyond either is `DENIED` and restore recomputes
+  both totals from the live ships' vehicle sections. The encoding's ceiling (`uc_rules::encoding::MAX_BYTES`) counts
+  them, and `UC_CHECKPOINT_MAX_BYTES` is 405,289,256.
+
 - **The state hash** is BLAKE3 over this encoding. Diagnostics hash each part on its own.
 - **Golden test.** `crates/uc-rules/tests/world.rs` (`canonical_encoding_golden_bytes`) pins one registry's encoding
   byte for byte, written from this specification rather than from the encoder.

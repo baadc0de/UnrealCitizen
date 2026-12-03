@@ -366,6 +366,17 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         c.map(|l| (m.index, l))
     });
     let geo_a = Geo::PhaseA { own: own_carriage };
+    // Phase A's start classification always runs (findings r12-6, r27-1), even for a walker that does not move: a clip
+    // that ended between ticks, a carriage that reached the walker, a restore or a `Place` are counted here.
+    let Some(start) = cast(ctx, dims.centre(feet), [0; 3], dims.h_mm, dims.r_mm, geo_a, &overlap) else {
+        counted.carry_refusal = true;
+        return counted;
+    };
+    for (p, _) in &start.penetrated {
+        if overlap.insert(*p) {
+            counted.overlap = true;
+        }
+    }
     let plane = if grounded_law.is_some() && !jumped { support_n } else { None };
     let mut u = sub3(vel, v_t);
     let mut d = if grounded_law.is_some() { sub3(vel, v_sup) } else { vel };
@@ -391,14 +402,14 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         let m_move = backoff(t, d, n);
         let fb = add3(feet, m_move);
         // The step-up (§4.3): the first hit under the grounded law, not on a takeoff tick, on a possible step.
-        if first_hit && grounded_law.is_some() && !jumped {
-            if let Some((s, _)) = grounded_law
-                && let Some(done) = step_up(ctx, &dims, &s, fb, sub3(d, m_move), face, mi, contact, n, geo_a, &overlap)
-            {
-                stepped = Some(done);
-                feet = done.0;
-                break;
-            }
+        if first_hit
+            && !jumped
+            && let Some((s, _)) = grounded_law
+            && let Some(done) = step_up(ctx, &dims, &s, fb, sub3(d, m_move), face, mi, contact, n, geo_a, &overlap)
+        {
+            stepped = Some(done);
+            feet = done.0;
+            break;
         }
         first_hit = false;
         feet = fb;
@@ -496,8 +507,9 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
     let want = live.map_or(part.stance, |i| i.crouch);
     if want != part.stance {
         let other = Dims::of(&actor.stances[if want == 1 { uc_pack::actor::CROUCH } else { uc_pack::actor::STAND }]);
-        let clear = cast(ctx, other.centre(feet), [0; 3], other.h_mm, other.r_mm, Geo::End, &overlap)
-            .is_some_and(|c| c.penetrated.is_empty() && c.touching.iter().all(|t| t.a > 0.0 || false) && c.touching.is_empty());
+        // §4.7: the new capsule touches no triangle of the contact set less the overlap set: every computed distance
+        // above `r` (a zero-length cast; within E of `r` either way).
+        let clear = stance_clear(ctx, &other, feet, &overlap);
         if clear {
             part.stance = want;
             if let Some(s) = part.support {
@@ -513,7 +525,7 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         }
     }
     w.pos = feet;
-    w.vel = vel_out.map(|c| sat(c));
+    w.vel = vel_out.map(sat);
     counted
 }
 
@@ -831,4 +843,17 @@ fn step_up(
     let (cm, _, carriage) = resolve(ctx, &cand.support)?;
     let t = transport(cm, carriage, settled, false)?;
     Some((settled, cand.support, t))
+}
+
+/// §4.7's clearance of a stance at the committed feet: every triangle of the tick's end geometry (less the overlap set)
+/// farther than `r` from the capsule's axis.
+fn stance_clear(ctx: &Ctx, dims: &Dims, feet: Exact, overlap: &BTreeSet<FaceKey>) -> bool {
+    let centre = dims.centre(feet);
+    ctx.members.iter().all(|m| {
+        let Some(q) = query::carry(m, centre, [0; 3], dims.h_mm, dims.r_mm) else { return false };
+        let hull = query::hull_active(m, &q);
+        let tris = query::gather(m, &q, Geo::End, overlap, hull);
+        let f = Frame64::of(&q);
+        sweep::least_distance(&f, &tris).is_none_or(|(d, _)| d > dims.r_mm)
+    })
 }

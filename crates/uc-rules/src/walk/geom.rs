@@ -81,13 +81,7 @@ pub fn point_triangle(p: V, t: &[V; 3]) -> V {
 }
 
 fn clamp01(x: f64) -> f64 {
-    if x < 0.0 {
-        0.0
-    } else if x > 1.0 {
-        1.0
-    } else {
-        x
-    }
+    x.clamp(0.0, 1.0)
 }
 
 /// The closest points of segments `p1 q1` and `p2 q2` (Ericson 5.1.9): `(c1, c2)`.

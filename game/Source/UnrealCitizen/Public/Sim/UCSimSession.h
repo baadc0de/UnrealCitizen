@@ -103,6 +103,11 @@ struct FUCSimPublication
     TArray<UcActuation> Actuations;
     /** WP-F6 §8.1: every ship's quantum drive (UcQuantum, v3.3), id order. */
     TArray<UcQuantum> Quantums;
+    /** WP-F8 §7.4 (UcBuffers and UcPublication v3.4): the walkers (id order), every lift of every live ship and the
+     *  aperture rows that differ from their initial row (ship then ordinal order). Presentation is F8 Part B's (PR 4). */
+    TArray<UcWalker> Walkers;
+    TArray<UcLiftState> Lifts;
+    TArray<UcAperture> Apertures;
     /** The entity with this id, or null (entities are in id order). */
     const UcEntityView* Find(uint64 Entity) const
     {

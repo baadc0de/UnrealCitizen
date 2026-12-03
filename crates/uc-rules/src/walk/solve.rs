@@ -9,7 +9,7 @@
 //!   `A` under the grounded law, so at most two others), the closest point of `aff(A)` to the demand by least squares on
 //!   `A`'s normals; the candidates that satisfy the working set within `E` (36 lattice units), by distance to the demand.
 //!
-//! Not implemented in PR 2 (recorded in the brief's "impl PR 2" row i24): the opposing-pair residual of clause (i)
+//! Not yet implemented (PR 2's open items, `out/review/f8pr2-progress.md`): the opposing-pair residual of clause (i)
 //! (antiparallel walls within 3 lattice units); every other clause is as specified.
 use super::geom::{self, V};
 

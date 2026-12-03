@@ -775,6 +775,9 @@ bool FUCSimFpModeTest::RunTest(const FString&)
         Empty.motion_stride = sizeof(UcMotion);
         Empty.actuation_stride = sizeof(UcActuation);
         Empty.quantum_stride = sizeof(UcQuantum);
+        Empty.walker_stride = sizeof(UcWalker);
+        Empty.lift_stride = sizeof(UcLiftState);
+        Empty.aperture_stride = sizeof(UcAperture);
         const UcCursor Fresh = UCSim::FreshCursor();
         OutHeader = UCSim::Record<UcPublication>();
         Out.A = A;

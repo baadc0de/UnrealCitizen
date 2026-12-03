@@ -61,7 +61,7 @@ pub fn degenerate(t: &Triangle) -> bool {
 }
 
 /// A triangle of a pack by key.
-pub fn triangle<'a>(pack: &'a Pack, k: Key) -> &'a Triangle {
+pub fn triangle(pack: &Pack, k: Key) -> &Triangle {
     let o = &pack.objects[k.object as usize];
     if k.endpoint == 0 {
         &o.triangles[k.triangle as usize]
