@@ -73,6 +73,10 @@ pub fn ship(id: &str, objects: Vec<Object>) -> Vec<Section> {
 }
 /// The bundle: the ships, a hangar of `objects` under −9.81 m/s² over its whole frame, the Player.
 pub fn content(ships: Vec<Vec<Section>>, objects: Vec<Object>) -> Arc<Content> {
+    content_actor(ships, objects, player())
+}
+/// The same with another actor.
+pub fn content_actor(ships: Vec<Vec<Section>>, objects: Vec<Object>, actor: Actor) -> Arc<Content> {
     let mut sections: Vec<Section> = ships.into_iter().flatten().collect();
     let hangar = Pack { frame: "hangar".into(), objects, apertures: vec![], poses: vec![], supports: vec![] };
     let mut hi = Interior::inert(Owner::Environment, 0);
@@ -80,7 +84,7 @@ pub fn content(ships: Vec<Vec<Section>>, objects: Vec<Object>) -> Arc<Content> {
     hi.provenance = hi.provenance_rows().into_iter().map(|r| format!("test:{r}")).collect();
     sections.push(Section::new("hangar", Body::Environment(hangar)));
     sections.push(Section::new("hangar", Body::Interior(hi)));
-    sections.push(Section::new("Player", Body::Actor(player())));
+    sections.push(Section::new("Player", Body::Actor(actor)));
     Arc::new(Content::new(Bundle { sections }, [6; 32], &Requirements::of::<Coast>()).unwrap())
 }
 /// A ship of vehicle ordinal `content` at `pos` (s-units, exact) with `vel` (v-units) and `angular` (w-units), at
@@ -624,5 +628,59 @@ fn support_endpoints() {
         }
         let w = sim.e(WALKER).walker.unwrap();
         assert!(w.grounded && w.support.is_some_and(|s| s.object == 3 && s.endpoint == 0), "tick {k}: the plate survives its aperture: {w:?}");
+    }
+}
+
+/// The step-up on a moving deck (findings r19-4, r20-2): review r16's walker (radius 360 mm, leg gap 590 mm, a 7.2 m/s
+/// sprint reached in one tick) 100 mm short of a 590 mm box on a deck, sprinting 120 mm into it while the deck is
+/// parked, rising 60 mm and descending 60 mm during that tick (here a gridless ship's deck, the walker in the hangar's
+/// frame: the transport the motor applies first is the same as a carriage's): the step-up commits in all three, the
+/// walker on the box's top, and the three end at the same deck-local pose (feet `(20, 0, 590)` mm on the deck), support
+/// and feet height; each checkpointed on that tick and restored, the next tick equal.
+#[test]
+fn the_step_up_on_a_moving_deck() {
+    let mut r16 = player();
+    for s in &mut r16.stances {
+        s.ground_trace_spread_um = [125_000, 125_000];
+    }
+    r16.speeds_um_s[0][5] = 7_200_000;
+    r16.inertia_ppm = 60_000_000;
+    r16.inertia_accel_ppm = 60_000_000;
+    let deck = || {
+        ship(
+            "deck",
+            vec![
+                object("deck", level(0, [-10_000, -10_000], [10_000, 10_000])),
+                Object { id: "box".into(), layer: Layer::Deck, triangles: cuboid([0, -1_000, 0], [2_000, 1_000, 590]), aperture: None, open_triangles: None },
+            ],
+        )
+    };
+    let mut ends = Vec::new();
+    for vz in [0i64, 216_000_000, -216_000_000] {
+        let mut sim: Sim<Coast> = Sim::on(content_actor(vec![deck()], vec![], r16.clone()));
+        put_ship(&mut sim, 40, 0, [0, 0, 100_000 * S], [0; 4], [0; 3], [0; 3]);
+        walker(&mut sim, [-100 * S, 0, 100_000 * S + S / 2], [0; 3]);
+        sim.run(5);
+        assert_eq!(sim.e(WALKER).walker.unwrap().support.map(|s| s.object), Some(0), "on the deck");
+        sim.edit(|d| d.entities.get_mut(&PersistId(40)).unwrap().vel = [0, 0, vz]);
+        let mut sprint = walk(&sim, 0);
+        if let Op::Walk(_, w) = &mut sprint {
+            w.gait = 5;
+        }
+        sim.step(&[sprint]);
+        let w = sim.e(WALKER).walker.unwrap();
+        let s = w.support.unwrap_or_else(|| panic!("deck moving {vz}: grounded"));
+        assert_eq!((s.owner, s.object), (40, 1), "deck moving {vz}: on the box's top");
+        let at = local(&sim, 40, sim.e(WALKER).pos);
+        ends.push(at);
+        let mut twin = restored(&sim);
+        sim.run(1);
+        twin.run(1);
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash(), "deck moving {vz}: restored, the next tick equal");
+    }
+    assert_eq!(ends[0][2], 590 * S, "on the tread");
+    assert!((ends[0][0] - 20 * S).abs() <= S, "x 20 mm: {:?}", ends[0]);
+    for e in &ends[1..] {
+        assert!((0..3).all(|i| (e[i] - ends[0][i]).abs() <= 1), "the same deck-local end pose: {ends:?}");
     }
 }
