@@ -432,4 +432,27 @@ mod tests {
         assert_eq!(keys, vec![k(1, 0, 0), k(1, 0, 1), k(1, 1, 0), k(1, 1, 1), k(1, 1, 2), k(3, 0, 0)]);
         assert!(keys.iter().enumerate().all(|(i, &key)| o.ordinal(key) == i as u32));
     }
+
+    /// Astra r3 of PR #107, finding 19 (i34's amended bound): an object-heavy section — 4,000 objects of one triangle each
+    /// — needs the decode table's allowance: the forest exceeds `20 N + 32 T` and stays within `20 N + 32 T + 8 (O + 1) +
+    /// 4 ⌈N ÷ 16⌉`; every key still decodes to itself through a query.
+    #[test]
+    fn an_object_heavy_section_needs_the_table_allowance() {
+        let objects: Vec<uc_pack::Object> = (0..4_000i32)
+            .map(|i| {
+                let (x, y) = ((i % 64) * 300, (i / 64) * 300);
+                uc_pack::Object { id: format!("o{i}"), layer: Layer::Deck, triangles: vec![[[x, y, 0], [x + 200, y, 0], [x, y + 200, 50]]], aperture: None, open_triangles: None }
+            })
+            .collect();
+        let (n, o) = (objects.len(), objects.len());
+        let pack = Pack { frame: "f".into(), objects, apertures: vec![], poses: vec![], supports: vec![] };
+        let forest = Forest::build(&pack, &[], 0);
+        let plain = 20 * n + 32;
+        let amended = plain + 8 * (o + 1) + 4 * n.div_ceil(16);
+        assert!(forest.bytes() > plain && forest.bytes() <= amended, "{} bytes: 20 N + 32 T = {plain}, amended {amended}", forest.bytes());
+        let mut keys = Vec::new();
+        forest.section.query(&pack, [-1, -1, -1], [20_000, 20_000, 100], &mut keys);
+        keys.sort();
+        assert_eq!(keys, (0..4_000u32).map(|i| Key { object: i, endpoint: 0, triangle: 0 }).collect::<Vec<_>>());
+    }
 }

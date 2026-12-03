@@ -219,9 +219,12 @@ fn the_prepared_packs_are_within_the_admission_bounds() {
         if scenario == "phase1_route" || scenario == "phase1_clearance" {
             let mut n = 0usize;
             let mut trees = 0usize;
+            // i34: each section's decode table, `8 (O_s + 1) + 4 ⌈N_s ÷ 16⌉` bytes, from its own counts.
+            let mut tables = 0usize;
             for s in &bundle.sections {
                 if let Some(pack) = s.body.contact() {
                     n += triangles(pack);
+                    tables += 8 * (pack.objects.len() + 1) + 4 * triangles(pack).div_ceil(16);
                     let grid = pack.objects.iter().any(|o| o.layer == uc_pack::Layer::Grid && !o.triangles.is_empty());
                     let rest = pack.objects.iter().any(|o| o.layer != uc_pack::Layer::Grid && !o.triangles.is_empty());
                     trees += usize::from(grid) + usize::from(rest);
@@ -256,8 +259,12 @@ fn the_prepared_packs_are_within_the_admission_bounds() {
                 };
                 built += forest.bytes();
             }
-            println!("{scenario} walker index: {built} bytes built in {:.2} s", start.elapsed().as_secs_f64());
-            assert!(built <= forest, "{built} bytes exceed 20 N + 32 T = {forest}");
+            let bound = forest + tables;
+            println!(
+                "{scenario} walker index: {built} bytes built in {:.2} s, against 20 N + 32 T + the decode tables {tables} = {bound}",
+                start.elapsed().as_secs_f64()
+            );
+            assert!(built <= bound, "{built} bytes exceed 20 N + 32 T + tables = {bound} (Astra r3 of PR #107, finding 19)");
         }
     }
 }
