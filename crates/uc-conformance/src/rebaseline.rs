@@ -16,6 +16,12 @@
 //! created one), then normalises the tags. PR 1's merged run (`32220b7`) is frozen as
 //! `corpus/baselines/f6-pr1-reference.json` and `f6-pr1-substitute.json`: every case outside [`NEW_IN_F6`] equals it
 //! after the projection alone (no tag change). F6's own cases ([`NEW_IN_F6`]) are in the corpus and in no frozen file.
+//!
+//! WP-F8 PR 2 (§10 "The frozen corpus across encoding 5"): registry encoding 5 adds the walker kind and each ship's sparse
+//! aperture and lift lists. `uc_rules::encoding::project_v4` asserts the F8 rows are the created ones (no walker, every
+//! list empty) and writes encoding 4; `project_v3` composes it. F8 PR 1's merged run (`3bb27fe`) is frozen as
+//! `corpus/baselines/f8-pr1-reference.json` and `f8-pr1-substitute.json`: every case outside [`NEW_IN_F8`] and
+//! [`CHANGED_BY_F8`] equals it byte for byte after the projection, under both models.
 use crate::{Case, Tick, hex};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -85,6 +91,11 @@ pub const NEW_IN_F6: [&str; 10] = [
     "quantum-short",
     "quantum-states",
 ];
+/// WP-F8 PR 2's cases: no earlier run (the `walk-*` cases).
+pub const NEW_IN_F8: [&str; 0] = [];
+/// Earlier cases WP-F8 PR 2 changes on purpose, each with its reason: none (the fixtures' `interior` sections and digests
+/// are PR 1's, and their vehicle grids carry no gravity).
+pub const CHANGED_BY_F8: [&str; 0] = [];
 /// Cases PR 1 changed (§8 PR 1: the rotating link's new bound) or added: not compared with the run before WP-F5.
 pub const CHANGED_OR_ADDED_IN_PR1: [&str; 6] = ["body-spin", "crossing", "grid-crossing", "hover-body", "hover-grid", "rotating"];
 
@@ -103,6 +114,29 @@ pub fn replay_encoded<M: uc_rules::FlightModel>(case: &Case) -> Vec<(Tick, Vec<u
     )
     .expect("the case replays");
     rows.into_iter().zip(encodings).collect()
+}
+
+/// Compare a case's run with WP-F8 PR 1's frozen run through the encoding-4 projection (WP-F8 §10): the first difference,
+/// or the number of ticks compared.
+#[cfg(test)]
+pub fn projected_v4(now: &[(Tick, Vec<u8>)], then: &[Frozen]) -> Result<usize, String> {
+    if now.len() != then.len() {
+        return Err(format!("{} ticks now, {} then", now.len(), then.len()));
+    }
+    for ((row, bytes), old) in now.iter().zip(then) {
+        let projected = uc_rules::encoding::project_v4(bytes).map_err(|e| format!("tick {}: {e}", row.tick))?;
+        let state = hex(*blake3::hash(&projected).as_bytes());
+        if row.tick != old.tick || state != old.state_hash {
+            return Err(format!("tick {}: the projected encoding differs", row.tick));
+        }
+        let mut r = row.clone();
+        r.parts = uc_rules::encoding::part_hashes(&projected).expect("its own encoding").map(hex);
+        r.state_hash = state;
+        if rest(&r) != old.rest {
+            return Err(format!("tick {}: the row (entities, receipts, admissions, events, lanes) differs", row.tick));
+        }
+    }
+    Ok(now.len())
 }
 
 /// Compare a tag-only case's run with a frozen run: returns the first difference, or the number of ships checked. The
@@ -223,4 +257,39 @@ mod tests {
         }
         println!("{}", report.join("\n"));
     }
+
+    /// WP-F8 §10 "The frozen corpus across encoding 5": every case is classified; each case outside `NEW_IN_F8` and
+    /// `CHANGED_BY_F8` equals F8 PR 1's merged run byte for byte after the encoding-4 projection, under both models; each
+    /// `CHANGED_BY_F8` case does differ; the `NEW_IN_F8` cases are in the corpus and in no frozen file.
+    #[test]
+    fn earlier_cases_equal_f8_pr1_through_the_encoding_4_projection() {
+        let f8_ref = frozen(include_str!("../corpus/baselines/f8-pr1-reference.json"));
+        let f8_sub = frozen(include_str!("../corpus/baselines/f8-pr1-substitute.json"));
+        let mut compared = 0;
+        for case in cases() {
+            let name = case.name.as_str();
+            if NEW_IN_F8.contains(&name) {
+                assert!(!f8_ref.contains_key(name) && !f8_sub.contains_key(name), "{name} is new in WP-F8 PR 2");
+                continue;
+            }
+            assert!(f8_ref.contains_key(name) && f8_sub.contains_key(name), "{name} is compared with F8 PR 1's run");
+            let now_ref = projected_v4(&replay_encoded::<uc_rules::Reference>(&case), &f8_ref[name]);
+            let now_sub = projected_v4(&replay_encoded::<uc_rules::Substitute>(&case), &f8_sub[name]);
+            if CHANGED_BY_F8.contains(&name) {
+                assert!(now_ref.is_err() && now_sub.is_err(), "{name} is listed as changed by WP-F8 and must differ");
+                continue;
+            }
+            now_ref.unwrap_or_else(|e| panic!("{name} under the reference model against F8 PR 1: {e}"));
+            now_sub.unwrap_or_else(|e| panic!("{name} under the substitute against F8 PR 1: {e}"));
+            compared += 1;
+        }
+        for name in NEW_IN_F8 {
+            assert!(cases().iter().any(|c| c.name == name), "{name} is in the corpus");
+        }
+        for name in f8_ref.keys() {
+            assert!(cases().iter().any(|c| &c.name == name), "{name} left the corpus");
+        }
+        assert!(compared > 0);
+    }
 }
+

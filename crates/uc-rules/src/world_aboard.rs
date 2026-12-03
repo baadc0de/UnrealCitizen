@@ -540,3 +540,53 @@ impl<M: FlightModel> World<M> {
         }
     }
 }
+
+/// A lift as published (§7.4): its row, its carriage offset at the tick and its queue's stops.
+#[derive(Clone, Debug)]
+pub struct LiftView {
+    pub ship: PersistId,
+    pub generation: u32,
+    pub lift: u32,
+    pub row: crate::aboard::LiftRow,
+    pub offset: i64,
+    pub queue: Vec<u8>,
+}
+/// An aperture row that differs from its initial row, as published (§7.4).
+#[derive(Clone, Copy, Debug)]
+pub struct ApertureView {
+    pub ship: PersistId,
+    pub generation: u32,
+    pub aperture: u32,
+    pub row: crate::aboard::DoorRow,
+    pub collision_open: bool,
+    pub lift_bound: bool,
+}
+
+impl<M: FlightModel> World<M> {
+    /// Every lift of every live ship and every aperture row that differs from its initial row, ship then ordinal order,
+    /// at tick `k`: each published field stored state or a pure function of it.
+    pub fn interior_views(&self, k: u64) -> (Vec<LiftView>, Vec<ApertureView>) {
+        let (mut lifts, mut apertures) = (Vec::new(), Vec::new());
+        for (id, e) in self.exec.states() {
+            let Some(part) = &e.ship else { continue };
+            let si = self.ship_interior(e.content);
+            for l in 0..si.interior.lifts.len() as u32 {
+                let row = si.lift(&part.lifts, l);
+                let offset = Self::carriage_offset(&si, l, &row, k);
+                let queue = row.queue.iter().map(|q| q.stop).collect();
+                lifts.push(LiftView { ship: *id, generation: e.generation, lift: l, row, offset, queue });
+            }
+            for (&a, row) in &part.apertures {
+                apertures.push(ApertureView {
+                    ship: *id,
+                    generation: e.generation,
+                    aperture: a,
+                    row: *row,
+                    collision_open: si.collision_open(a, row, k),
+                    lift_bound: si.lift_of[a as usize].is_some(),
+                });
+            }
+        }
+        (lifts, apertures)
+    }
+}

@@ -30,6 +30,9 @@ pub(crate) struct Publication {
     pub motions: Vec<UcMotion>,
     pub actuations: Vec<UcActuation>,
     pub quantums: Vec<UcQuantum>,
+    pub walkers: Vec<UcWalker>,
+    pub lifts: Vec<UcLiftState>,
+    pub apertures: Vec<UcAperture>,
 }
 impl Publication {
     pub fn byte_len(&self) -> u32 {
@@ -41,7 +44,10 @@ impl Publication {
             + self.tombstones.len() * size_of::<UcTombstone>()
             + self.motions.len() * size_of::<UcMotion>()
             + self.actuations.len() * size_of::<UcActuation>()
-            + self.quantums.len() * size_of::<UcQuantum>()) as u32
+            + self.quantums.len() * size_of::<UcQuantum>()
+            + self.walkers.len() * size_of::<UcWalker>()
+            + self.lifts.len() * size_of::<UcLiftState>()
+            + self.apertures.len() * size_of::<UcAperture>()) as u32
     }
 }
 
@@ -81,7 +87,7 @@ fn payload_ok(c: &UcCommand) -> bool {
         UC_THRUST => zero_from(3),
         UC_CREATE => {
             let kind = w[0] as u32;
-            (kind == UC_KIND_SHIP || kind == UC_KIND_BODY) && w[1] >> 32 == 0 && zero_from(10)
+            matches!(kind, UC_KIND_SHIP | UC_KIND_BODY | UC_KIND_WALKER) && w[1] >> 32 == 0 && zero_from(10)
         }
         UC_PILOT => zero_from(2),
         UC_DEMAND => demand(c).is_some(),
@@ -89,6 +95,9 @@ fn payload_ok(c: &UcCommand) -> bool {
         UC_REFRAME => w[0] >> 32 == 0 && zero_from(1),
         UC_CLAIM | UC_RELEASE => w[0] != 0 && zero_from(2),
         UC_QUANTUM => quantum(c).is_some(),
+        UC_WALK => walk(c).is_some(),
+        UC_DOOR_ORDER => door(c).is_some(),
+        UC_LIFT_CALL => lift_call(c).is_some(),
         _ => false,
     }
 }
@@ -126,6 +135,63 @@ fn quantum(c: &UcCommand) -> Option<(u64, u64, uc_rules::quantum::Action, u32)> 
     ok.then_some((w[0], w[1], action, destination))
 }
 
+/// A walk payload's values, when they are in range (WP-F8 §7.2): a pose epoch of at least 1, the move within ±10⁶ ppm
+/// per axis, a facing below 360°, a gait 0 to 5, crouch 0 or 1, a hold of 1 to 60 ticks, an action 0 to 2 with its
+/// reference and end only where it uses them, and every other byte zero.
+fn walk(c: &UcCommand) -> Option<uc_rules::command::Walk> {
+    let w = c.payload.words();
+    let lo = |x: u64| x as u32;
+    let hi = |x: u64| (x >> 32) as u32;
+    let m = [lo(w[1]) as i32, hi(w[1]) as i32];
+    let v = uc_rules::command::Walk {
+        pose_epoch: w[0],
+        move_ppm: m,
+        facing: lo(w[2]),
+        gait: hi(w[2]),
+        jump_seq: lo(w[3]),
+        crouch: hi(w[3]),
+        hold_ticks: lo(w[4]),
+        action: hi(w[4]),
+        action_ref: lo(w[5]),
+        action_end: hi(w[5]),
+        place_mm: [w[6] as i64, w[7] as i64, w[8] as i64],
+    };
+    let in_range = |x: i32| (-1_000_000..=1_000_000).contains(&x);
+    let ok = v.pose_epoch >= 1
+        && in_range(m[0])
+        && in_range(m[1])
+        && v.facing < 360_000_000
+        && v.gait <= 5
+        && v.crouch <= 1
+        && (1..=60).contains(&v.hold_ticks)
+        && match v.action {
+            UC_WALK_NONE => v.action_ref == 0 && v.action_end == 0 && v.place_mm == [0; 3],
+            UC_WALK_MOUNT_LADDER => v.action_end <= 1 && v.place_mm == [0; 3],
+            UC_WALK_PLACE => v.action_end == 0,
+            _ => false,
+        }
+        && w[9..].iter().all(|&x| x == 0);
+    ok.then_some(v)
+}
+
+/// A door order's values (WP-F8 §7.3): a non-zero actor, an action 1 to 6, access 0 (reserved in PR 2), every other
+/// byte zero.
+fn door(c: &UcCommand) -> Option<(u64, u32, uc_rules::command::DoorAction)> {
+    let w = c.payload.words();
+    let action = uc_rules::command::DoorAction::from_code((w[1] >> 32) as u32)?;
+    (w[0] != 0 && w[2] == 0 && w[3..].iter().all(|&x| x == 0)).then_some((w[0], w[1] as u32, action))
+}
+
+/// A lift call's values (WP-F8 §7.3): a non-zero actor, action 0 (call) or 1 (close, source zero), every other byte zero.
+fn lift_call(c: &UcCommand) -> Option<(u64, u32, u32, bool, u32)> {
+    let w = c.payload.words();
+    let (action, source) = (w[2] as u32, (w[2] >> 32) as u32);
+    let ok = w[0] != 0
+        && (action == UC_LIFT_CALL_STOP || (action == UC_LIFT_CLOSE && source == 0))
+        && w[3..].iter().all(|&x| x == 0);
+    ok.then_some((w[0], w[1] as u32, (w[1] >> 32) as u32, action == UC_LIFT_CLOSE, source))
+}
+
 /// The command as the rules see it. Only called on admitted commands.
 pub(crate) fn op(c: &UcCommand) -> Op {
     let h = c.header;
@@ -145,10 +211,10 @@ pub(crate) fn op(c: &UcCommand) -> Op {
         UC_THRUST => Op::Thrust(fence, triple(0)),
         UC_CREATE => Op::Create(Create {
             id: (h.entity != 0).then_some(PersistId(h.entity)),
-            kind: if w[0] as u32 == UC_KIND_SHIP {
-                Kind::Ship
-            } else {
-                Kind::Body
+            kind: match w[0] as u32 {
+                UC_KIND_SHIP => Kind::Ship,
+                UC_KIND_WALKER => Kind::Walker,
+                _ => Kind::Body,
             },
             frame: (w[0] >> 32) as u32,
             content: w[1] as u32,
@@ -174,6 +240,15 @@ pub(crate) fn op(c: &UcCommand) -> Op {
         UC_QUANTUM => {
             let (pilot, epoch, action, destination) = quantum(c).expect("admitted orders are well formed");
             Op::Quantum { ship, pilot, epoch, action, destination }
+        }
+        UC_WALK => Op::Walk(fence, walk(c).expect("admitted walks are well formed")),
+        UC_DOOR_ORDER => {
+            let (actor, aperture, action) = door(c).expect("admitted orders are well formed");
+            Op::DoorOrder { ship, actor, aperture, action, access: 0 }
+        }
+        UC_LIFT_CALL => {
+            let (actor, lift, stop, close, source) = lift_call(c).expect("admitted calls are well formed");
+            Op::LiftCall { ship, actor, lift, stop, close, source }
         }
         UC_DESTROY => Op::Destroy(fence),
         UC_REFRAME => Op::Reframe(fence, w[0] as u32),
@@ -565,7 +640,72 @@ impl<M: FlightModel> Host<M> {
                 })
             })
             .collect();
+        // WP-F8 §7.4: the walkers, every lift of every live ship and the aperture rows that differ from their initial row.
+        let walkers: Vec<UcWalker> = world
+            .entities()
+            .iter()
+            .filter_map(|(id, e)| {
+                let w = e.walker.as_ref()?;
+                Some(UcWalker {
+                    entity: id.0,
+                    generation: u64::from(e.generation),
+                    mode: w.mode,
+                    stance: w.stance,
+                    facing: w.facing,
+                    grounded: u32::from(w.grounded),
+                    pose_epoch: w.pose_epoch,
+                    discontinuity: w.discontinuity,
+                    transition_seq: w.transition_seq,
+                    jump_seq: w.jump_seq,
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let (lifts, apertures) = world.interior_views(self.tick);
+        let lifts: Vec<UcLiftState> = lifts
+            .into_iter()
+            .map(|l| {
+                let mut queue = [0u8; 5];
+                for (q, s) in queue.iter_mut().zip(&l.queue) {
+                    *q = s + 1;
+                }
+                UcLiftState {
+                    ship: l.ship.0,
+                    generation: u64::from(l.generation),
+                    lift: l.lift,
+                    phase: l.row.phase,
+                    at: l.row.at,
+                    dest: l.row.dest,
+                    retry_stop: u32::from(l.row.retry_stop),
+                    duration: l.row.n,
+                    start: l.row.start,
+                    offset: l.offset,
+                    vel: l.row.disp,
+                    queue,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let apertures: Vec<UcAperture> = apertures
+            .into_iter()
+            .map(|a| UcAperture {
+                ship: a.ship.0,
+                generation: u64::from(a.generation),
+                aperture: a.aperture,
+                collision_open: u8::from(a.collision_open),
+                target_open: u8::from(a.row.target_open),
+                locked: u8::from(a.row.locked),
+                deferred: u8::from(a.row.deferred),
+                by_sensor: u8::from(a.row.by_sensor),
+                settled: u8::from(a.row.settled),
+                lift_bound: u8::from(a.lift_bound),
+                credit: a.row.credit,
+                since: a.row.since,
+                ..Default::default()
+            })
+            .collect();
         let header = UcPublication {
+
             tick: self.tick,
             published_ns: now,
             cursor: self.cursor,
@@ -578,6 +718,9 @@ impl<M: FlightModel> Host<M> {
             motion_count: motions.len() as u32,
             actuation_count: actuations.len() as u32,
             quantum_count: quantums.len() as u32,
+            walker_count: walkers.len() as u32,
+            lift_count: lifts.len() as u32,
+            aperture_count: apertures.len() as u32,
             state_hash: world.state_hash(),
             ..Default::default()
         };
@@ -594,6 +737,9 @@ impl<M: FlightModel> Host<M> {
             motions,
             actuations,
             quantums,
+            walkers,
+            lifts,
+            apertures,
         }));
         Ok(())
     }
@@ -608,7 +754,10 @@ pub(crate) fn trusted_ok(c: &UcCommand, config: &UcConfig) -> bool {
     }
     match c.header.kind {
         UC_PILOT | UC_CLAIM | UC_RELEASE => false,
-        UC_DEMAND | UC_QUANTUM => c.payload.words()[0] == config.actor,
+        UC_DEMAND | UC_QUANTUM | UC_DOOR_ORDER | UC_LIFT_CALL => c.payload.words()[0] == config.actor,
+        // WP-F8 §7.1–7.2: a bound session's walker is its actor's.
+        UC_WALK => c.header.entity == config.actor,
+        UC_CREATE if c.payload.words()[0] as u32 == UC_KIND_WALKER => c.header.entity == config.actor,
         _ => true,
     }
 }
@@ -629,7 +778,8 @@ pub(crate) fn admission_code(
         || h.authority_epoch != 1
         || !payload_ok(command)
         || (create && (h.generation != 0 || h.frame != 0 || h.frame_epoch != 0))
-        || (matches!(h.kind, UC_PILOT | UC_DEMAND | UC_QUANTUM) && (h.frame != 0 || h.frame_epoch != 0))
+        || (matches!(h.kind, UC_PILOT | UC_DEMAND | UC_QUANTUM | UC_DOOR_ORDER | UC_LIFT_CALL)
+            && (h.frame != 0 || h.frame_epoch != 0))
         || (!create && h.entity == 0)
     {
         return UC_BAD_COMMAND;
@@ -689,7 +839,95 @@ mod tests {
         assert_eq!(admission_code(&thrust_on(7, 2), 0, &lanes, 0), UC_ACCEPTED);
     }
 
+    fn command(kind: u32, lane: u64, words: [u64; 12]) -> UcCommand {
+        let mut c = UcCommand::new(kind, lane);
+        c.header.source_seq = 1;
+        c.header.request_id = 1;
+        c.header.target_tick = 1;
+        c.payload = UcPayload { raw: words };
+        c
+    }
+    fn admit(c: &UcCommand) -> u32 {
+        admission_code(c, 0, &BTreeMap::new(), 0)
+    }
+
+    /// WP-F8 §7.2: `UC_WALK`'s ranges at admission, each one unit beyond refused; command 23 refused (Part B).
+    #[test]
+    fn walk_admission_checks_every_range() {
+        let mut w = [0u64; 12];
+        w[0] = 1;
+        w[1] = u64::from(1_000_000u32) | (u64::from((-1_000_000i32) as u32) << 32);
+        w[2] = 359_999_999 | (5 << 32);
+        w[3] = 7 | (1 << 32);
+        w[4] = 60;
+        let mut c = command(UC_WALK, 9, w);
+        c.header.frame = 1;
+        c.header.frame_epoch = 1;
+        assert_eq!(admit(&c), UC_ACCEPTED);
+        let bad = |f: &dyn Fn(&mut [u64; 12])| {
+            let mut v = w;
+            f(&mut v);
+            let mut d = c;
+            d.payload = UcPayload { raw: v };
+            admit(&d)
+        };
+        assert_eq!(bad(&|v| v[0] = 0), UC_BAD_COMMAND);
+        assert_eq!(bad(&|v| v[1] = 1_000_001), UC_BAD_COMMAND);
+        assert_eq!(bad(&|v| v[2] = 360_000_000), UC_BAD_COMMAND);
+        assert_eq!(bad(&|v| v[2] = 6 << 32), UC_BAD_COMMAND);
+        assert_eq!(bad(&|v| v[3] = 2 << 32), UC_BAD_COMMAND);
+        assert_eq!(bad(&|v| v[4] = 61), UC_BAD_COMMAND);
+        assert_eq!(bad(&|v| v[4] = 0), UC_BAD_COMMAND);
+        assert_eq!(bad(&|v| v[4] = 60 | (3 << 32)), UC_BAD_COMMAND);
+        assert_eq!(bad(&|v| v[6] = 1), UC_BAD_COMMAND);
+        assert_eq!(bad(&|v| v[11] = 1), UC_BAD_COMMAND);
+        assert_eq!(bad(&|v| v[4] = 60 | (2 << 32)), UC_ACCEPTED);
+        assert_eq!(admit(&command(23, 9, [0; 12])), UC_BAD_COMMAND);
+    }
+
+    /// WP-F8 §7.3: the ship is the subject and lane, frame and frame_epoch zero, actor non-zero, access zero, a close
+    /// with no source; a bound session requires its own actor (for a walker: its header's entity).
+    #[test]
+    fn door_and_lift_admission() {
+        let mut w = [0u64; 12];
+        w[0] = 77;
+        w[1] = 3 | (1 << 32);
+        let door = command(UC_DOOR_ORDER, 5, w);
+        assert_eq!(admit(&door), UC_ACCEPTED);
+        let mut framed = door;
+        framed.header.frame = 1;
+        assert_eq!(admit(&framed), UC_BAD_COMMAND);
+        let mut v = w;
+        v[0] = 0;
+        assert_eq!(admit(&command(UC_DOOR_ORDER, 5, v)), UC_BAD_COMMAND);
+        let mut v = w;
+        v[2] = 1;
+        assert_eq!(admit(&command(UC_DOOR_ORDER, 5, v)), UC_BAD_COMMAND);
+        let mut v = w;
+        v[1] = 3 | (7 << 32);
+        assert_eq!(admit(&command(UC_DOOR_ORDER, 5, v)), UC_BAD_COMMAND);
+        let mut l = [0u64; 12];
+        l[0] = 77;
+        l[1] = 1 << 32;
+        l[2] = 2 << 32;
+        assert_eq!(admit(&command(UC_LIFT_CALL, 5, l)), UC_ACCEPTED);
+        l[2] = 1 | (2 << 32);
+        assert_eq!(admit(&command(UC_LIFT_CALL, 5, l)), UC_BAD_COMMAND);
+        l[2] = 2;
+        assert_eq!(admit(&command(UC_LIFT_CALL, 5, l)), UC_BAD_COMMAND);
+        let bound = UcConfig { registrar: 1, actor: 77, ..UcConfig::toy() };
+        assert!(trusted_ok(&door, &bound));
+        assert!(!trusted_ok(&door, &UcConfig { actor: 78, ..bound }));
+        let walk = command(UC_WALK, 77, [0; 12]);
+        assert!(trusted_ok(&walk, &bound) && !trusted_ok(&command(UC_WALK, 76, [0; 12]), &bound));
+        let mut create = [0u64; 12];
+        create[0] = u64::from(UC_KIND_WALKER);
+        assert!(!trusted_ok(&command(UC_CREATE, 0, create), &bound));
+        assert!(trusted_ok(&command(UC_CREATE, 77, create), &bound));
+    }
+
     /// The checkpoint ceiling covers a registry at its limits, every lane and a full queue.
+
     #[test]
     fn the_checkpoint_ceiling_is_bounded_and_covers_the_limits() {
         let ceiling = crate::checkpoint::MAX_BYTES;
