@@ -44,7 +44,7 @@ impl Session {
         if let Some(cache) = &self.cache {
             cache.write(&key, &bytes)?;
         }
-        self.status.set(CacheStatus::Miss);
+        self.record_cache(CacheStatus::Miss);
         Ok(bytes)
     }
 
@@ -66,7 +66,7 @@ impl Session {
         if let Some(cache) = &self.cache {
             cache.write(&key, &bytes)?;
         }
-        self.status.set(CacheStatus::Miss);
+        self.record_cache(CacheStatus::Miss);
         Ok(bytes)
     }
 
@@ -78,7 +78,7 @@ impl Session {
             return Ok(None);
         }
         self.checkpoint(cancel, 1.0, "Player cache hit")?;
-        self.status.set(CacheStatus::Hit);
+        self.record_cache(CacheStatus::Hit);
         Ok(Some(bytes))
     }
 }

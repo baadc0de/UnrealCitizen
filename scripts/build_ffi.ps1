@@ -11,7 +11,7 @@ if ($Release) { $profileArgs = @('--release'); $profile = 'release' }
 function Invoke-Checked { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE -ne 0) { throw "failed: $args" } }
 $thirdParty = 'plugins/SCBridgeImport/Source/ThirdParty/SCBridgeLib'
 if ($CheckHeader) {
-    Invoke-Checked cargo run --locked @profileArgs -p scbridge-ffi --example header -- --check
+    Invoke-Checked cargo run --locked @profileArgs -p scbridge-ffi --example header '--' --check
     if ((Get-FileHash crates/scbridge-ffi/include/scbridge.h).Hash -ne (Get-FileHash "$thirdParty/include/scbridge.h").Hash) {
         throw 'staged scbridge.h differs from crates/scbridge-ffi/include/scbridge.h'
     }
