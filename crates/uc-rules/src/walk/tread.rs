@@ -44,7 +44,7 @@ pub struct Param {
 }
 impl Param {
     pub const ZERO: Param = Param { num: 0, den: 1 };
-    pub fn cmp(&self, o: &Param) -> Ordering {
+    pub fn order(&self, o: &Param) -> Ordering {
         cmp_frac(self.num, self.den, o.num, o.den)
     }
 }
@@ -72,7 +72,7 @@ pub fn entry(s: [i128; 2], dv: [i128; 2], tri: [[i128; 2]; 3]) -> Option<Param> 
         } else if b > 0 {
             if a < 0 {
                 let t = Param { num: -a, den: b };
-                if t.cmp(&lo) == Ordering::Greater {
+                if t.order(&lo) == Ordering::Greater {
                     lo = t;
                 }
             }
@@ -82,12 +82,12 @@ pub fn entry(s: [i128; 2], dv: [i128; 2], tri: [[i128; 2]; 3]) -> Option<Param> 
                 return None;
             }
             let t = Param { num: a, den: -b };
-            if t.cmp(&hi) == Ordering::Less {
+            if t.order(&hi) == Ordering::Less {
                 hi = t;
             }
         }
     }
-    (lo.cmp(&hi) != Ordering::Greater).then_some(lo)
+    (lo.order(&hi) != Ordering::Greater).then_some(lo)
 }
 
 /// The entry point `s + t D`, rounded per axis to the nearest s-unit, half away from zero.
@@ -209,7 +209,7 @@ pub fn first_entry(s: [i128; 2], dv: [i128; 2], tread: &[TreadTri]) -> Option<(P
     for t in tread {
         let fp = t.walker.map(|p| [p[0], p[1]]);
         let Some(p) = entry(s, dv, fp) else { continue };
-        let better = best.as_ref().is_none_or(|(b, k)| match p.cmp(b) {
+        let better = best.as_ref().is_none_or(|(b, k)| match p.order(b) {
             Ordering::Less => true,
             Ordering::Equal => t.face < *k,
             Ordering::Greater => false,
@@ -259,8 +259,7 @@ mod tests {
             z ^ (z >> 31)
         };
         let mut wide = move |bits: u32| -> i128 {
-            let v = (i128::from(next()) << 64 | i128::from(next())) & ((1i128 << bits) - 1);
-            v
+            (i128::from(next()) << 64 | i128::from(next())) & ((1i128 << bits) - 1)
         };
         for i in 0..100_000 {
             let bits = 1 + (i % 85) as u32;

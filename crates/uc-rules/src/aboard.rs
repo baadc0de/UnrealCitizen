@@ -394,6 +394,43 @@ impl ShipInterior {
     }
 }
 
+/// `ρ_c` and `ρ_s` of one vehicle asset (§4.4, finding r6-6), s-units: the integer ceiling of the largest distance from
+/// the pivot, computed once at session creation. A carriage object's vertices are taken at its lowest and highest stop
+/// offsets (the farthest point of a segment is an end).
+fn reaches(pack: &uc_pack::Pack, interior: &Interior, carriage_of: &[Option<u32>], lifts: &[LiftData]) -> (i128, i128) {
+    let far = |p: [i128; 3]| -> i128 { p.iter().map(|c| c * c).sum() };
+    let mut contact = 0i128;
+    for (o, object) in pack.objects.iter().enumerate() {
+        let span: Vec<(usize, i128)> = match carriage_of.get(o).copied().flatten() {
+            Some(l) => {
+                let d = &lifts[l as usize];
+                let lo = d.offsets.iter().copied().min().unwrap_or(0);
+                let hi = d.offsets.iter().copied().max().unwrap_or(0);
+                vec![(d.axis, i128::from(lo)), (d.axis, i128::from(hi))]
+            }
+            None => vec![(0, 0)],
+        };
+        let all = object.triangles.iter().chain(object.open_triangles.iter().flatten());
+        for t in all {
+            for v in t {
+                for &(axis, w) in &span {
+                    let mut p = v.map(|c| i128::from(c) * PER_MM);
+                    p[axis] += w;
+                    contact = contact.max(far(p));
+                }
+            }
+        }
+    }
+    let mut sensor = 0i128;
+    for s in &interior.sensors {
+        for corner in 0..8 {
+            let p: [i128; 3] = std::array::from_fn(|i| i128::from(if corner >> i & 1 == 1 { s.hi_mm[i] } else { s.lo_mm[i] }) * PER_MM);
+            sensor = sensor.max(far(p));
+        }
+    }
+    (crate::walk::input::isqrt_up(contact), crate::walk::input::isqrt_up(sensor))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,41 +507,4 @@ mod tests {
         assert!(reached(7, 0, 10, 3));
         assert!(reached(0, 0, 10, 10));
     }
-}
-
-/// `ρ_c` and `ρ_s` of one vehicle asset (§4.4, finding r6-6), s-units: the integer ceiling of the largest distance from
-/// the pivot, computed once at session creation. A carriage object's vertices are taken at its lowest and highest stop
-/// offsets (the farthest point of a segment is an end).
-fn reaches(pack: &uc_pack::Pack, interior: &Interior, carriage_of: &[Option<u32>], lifts: &[LiftData]) -> (i128, i128) {
-    let far = |p: [i128; 3]| -> i128 { p.iter().map(|c| c * c).sum() };
-    let mut contact = 0i128;
-    for (o, object) in pack.objects.iter().enumerate() {
-        let span: Vec<(usize, i128)> = match carriage_of.get(o).copied().flatten() {
-            Some(l) => {
-                let d = &lifts[l as usize];
-                let lo = d.offsets.iter().copied().min().unwrap_or(0);
-                let hi = d.offsets.iter().copied().max().unwrap_or(0);
-                vec![(d.axis, i128::from(lo)), (d.axis, i128::from(hi))]
-            }
-            None => vec![(0, 0)],
-        };
-        let all = object.triangles.iter().chain(object.open_triangles.iter().flatten());
-        for t in all {
-            for v in t {
-                for &(axis, w) in &span {
-                    let mut p = v.map(|c| i128::from(c) * PER_MM);
-                    p[axis] += w;
-                    contact = contact.max(far(p));
-                }
-            }
-        }
-    }
-    let mut sensor = 0i128;
-    for s in &interior.sensors {
-        for corner in 0..8 {
-            let p: [i128; 3] = std::array::from_fn(|i| i128::from(if corner >> i & 1 == 1 { s.hi_mm[i] } else { s.lo_mm[i] }) * PER_MM);
-            sensor = sensor.max(far(p));
-        }
-    }
-    (crate::walk::input::isqrt_up(contact), crate::walk::input::isqrt_up(sensor))
 }
