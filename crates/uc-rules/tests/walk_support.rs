@@ -519,3 +519,110 @@ fn stepping_out_of_a_yawing_ship() {
     let e = sim.e(WALKER);
     assert!(e.frame == HANGAR && e.walker.unwrap().support.is_some_and(|s| s.owner == 40), "the deck's rider again: {:?}", e.walker);
 }
+
+/// A gridded ship whose deck has two hinged plates (apertures 0 and 1, 30-tick strokes): plate 0 a horizontal ramp
+/// endpoint at rest (x 6–9 m) whose open endpoint stands vertical; plate 1 a horizontal plate (x −9 … −6 m) with no open
+/// geometry (its aperture's change leaves its collision).
+fn hinged() -> Vec<Section> {
+    use uc_pack::interior::{ApertureRow, playable, role};
+    let door = |origin: [i32; 3]| ApertureRow {
+        role: role::DOOR,
+        open_ticks: 30,
+        close_ticks: 30,
+        open_play_ticks: 30,
+        close_play_ticks: 30,
+        playable: playable::BOTH,
+        initial_locked: false,
+        origin_mm: origin,
+    };
+    let pack = Pack {
+        frame: "hinged".into(),
+        objects: vec![
+            object("deck", level(0, [-5_000, -5_000], [5_000, 5_000])),
+            Object { id: "grid".into(), layer: Layer::Grid, triangles: cuboid([-10_000, -5_000, -1_000], [10_000, 5_000, 4_000]), aperture: None, open_triangles: None },
+            Object {
+                id: "ramp".into(),
+                layer: Layer::Deck,
+                triangles: level(0, [6_000, -2_000], [9_000, 2_000]),
+                aperture: Some(0),
+                open_triangles: Some(quad([6_000, -2_000, 0], [6_000, 2_000, 0], [6_000, 2_000, 3_000], [6_000, -2_000, 3_000])),
+            },
+            Object { id: "plate".into(), layer: Layer::Deck, triangles: level(0, [-9_000, -2_000], [-6_000, 2_000]), aperture: Some(1), open_triangles: None },
+        ],
+        apertures: ["ramp", "plate"]
+            .iter()
+            .map(|id| uc_pack::Aperture { id: (*id).into(), initial_open: Some(false), open_tag: Some("Open".into()), close_tag: Some("Close".into()) })
+            .collect(),
+        poses: vec![],
+        supports: vec![],
+    };
+    let mut i = Interior::inert(Owner::Vehicle, 2);
+    i.grid = Some(Grid { gravity_um_s2: [0, 0, -9_810_000], inherit: false, extent: None });
+    i.apertures = vec![door([7_500, 0, 0]), door([-7_500, 0, 0])];
+    i.provenance = i.provenance_rows().into_iter().map(|r| format!("test:{r}")).collect();
+    vec![
+        Section::new("hinged", Body::Vehicle(pack)),
+        Section::new("hinged", Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
+        Section::new("hinged", Body::Interior(i)),
+    ]
+}
+
+/// Endpoints (finding r6-2): a walker on a horizontal ramp endpoint that opens into a vertical one — on the tick its
+/// collision switches the support is no longer valid (the airborne law: no support, a jump latched that tick does
+/// nothing), checkpointed on that tick and restored, the next tick equal; a support on an object without open triangles
+/// survives its aperture's change (grounded at every tick of its open and close strokes and after).
+#[test]
+fn support_endpoints() {
+    let open = |sim: &Sim<Coast>, a: u32, action: uc_rules::command::DoorAction| Op::DoorOrder {
+        ship: uc_rules::Incarnation { entity: PersistId(40), generation: u64::from(sim.e(40).generation) },
+        actor: 1,
+        aperture: a,
+        action,
+        access: 0,
+    };
+    // The ramp: grounded on its rest endpoint until the collision opens, then no support, no jump.
+    let mut sim: Sim<Coast> = Sim::on(content(vec![hinged()], vec![]));
+    put_ship(&mut sim, 40, 0, [0, 0, 100_000 * S], [0; 4], [0; 3], [0; 3]);
+    ship_walker(&mut sim, [7_500, 1_000, 0]);
+    sim.run(10);
+    let s = sim.e(WALKER).walker.unwrap().support.expect("on the ramp");
+    assert_eq!((s.object, s.endpoint), (2, 0));
+    sim.step(&[open(&sim, 0, uc_rules::command::DoorAction::Open)]);
+    let t0 = sim.tick;
+    // Grounded on the rest endpoint through the stroke; the collision switches at t0 + 30.
+    while sim.tick + 1 < t0 + 30 {
+        sim.run(1);
+        let s = sim.e(WALKER).walker.unwrap().support;
+        assert_eq!(s.map(|s| (s.object, s.endpoint)), Some((2, 0)), "tick {}: on the rest endpoint before the switch", sim.tick);
+    }
+    // The switch tick, with a fresh jump latched on it: the support invalid, no jump.
+    let mut jump = walk(&sim, 0);
+    if let Op::Walk(_, w) = &mut jump {
+        w.move_ppm = [0, 0];
+        w.jump_seq = 1;
+    }
+    sim.step(&[jump]);
+    let e = sim.e(WALKER).clone();
+    let w = e.walker.unwrap();
+    assert!(!w.grounded && w.support.is_none(), "the support invalid on the switch tick: {w:?}");
+    assert!(e.vel[2] <= 0, "no jump on that tick: {:?}", e.vel);
+    let mut twin = restored(&sim);
+    sim.run(1);
+    twin.run(1);
+    assert_eq!(twin.w.state_hash(), sim.w.state_hash(), "restored on the switch tick, the next tick equal");
+    // The plate without open geometry: its aperture opens and closes, the walker stays grounded on it throughout.
+    let mut sim: Sim<Coast> = Sim::on(content(vec![hinged()], vec![]));
+    put_ship(&mut sim, 40, 0, [0, 0, 100_000 * S], [0; 4], [0; 3], [0; 3]);
+    ship_walker(&mut sim, [-7_500, 1_000, 0]);
+    sim.run(10);
+    sim.step(&[open(&sim, 1, uc_rules::command::DoorAction::Open)]);
+    for k in 0..80 {
+        if k == 40 {
+            sim.step(&[open(&sim, 1, uc_rules::command::DoorAction::Close)]);
+        } else {
+            sim.run(1);
+        }
+        let w = sim.e(WALKER).walker.unwrap();
+        assert!(w.grounded && w.support.is_some_and(|s| s.object == 3 && s.endpoint == 0), "tick {k}: the plate survives its aperture: {w:?}");
+    }
+}
