@@ -55,7 +55,7 @@ pub use particles::{EffectRef, SYSTEM_DEFAULTS, split_reference};
 
 use anyhow::{Context, Result, anyhow, ensure};
 pub use cache::{
-    CACHE_FORMAT_VERSION, CacheStats, CacheStatus, Cached, DEFAULT_CACHE_CAP_BYTES, EXPORTER_DIRTY,
+    CACHE_FORMAT_VERSION, CacheStats, CacheStatus, Cached, DEFAULT_CACHE_CAP_BYTES, EXPORTER_DIRTY, cache_cap_bytes,
     EXPORTER_REVISION, EXPORTER_VERSION,
 };
 use index::{BrowserIndex, Loaded, normalize};
@@ -170,6 +170,11 @@ impl Session {
     /// `cache_status` alone would hide.
     pub fn cache_counts(&self) -> (u32, u32) {
         (self.cache_hits.get(), self.cache_misses.get())
+    }
+    /// Bytes this session's cache writes evicted to stay under the cap ([`cache_cap_bytes`]): nonzero means entries
+    /// another lookup may need again were dropped.
+    pub fn cache_evicted_bytes(&self) -> u64 {
+        self.cache.as_ref().map_or(0, |c| c.evicted_bytes())
     }
     fn record_cache(&self, status: CacheStatus) {
         self.status.set(status);

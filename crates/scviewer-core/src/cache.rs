@@ -7,6 +7,7 @@ use std::{
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -76,6 +77,18 @@ use std::{
 //     gets every loose CAF the rule matches, named after its file (the BEHR P6-LR sniper's fire clips). WP-A1 follow-ups.
 pub const CACHE_FORMAT_VERSION: u32 = 46;
 pub const DEFAULT_CACHE_CAP_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+/// The cap a write evicts down to: `SCVIEWER_CACHE_CAP_GB` (whole GiB, at least 1) when set, else
+/// [`DEFAULT_CACHE_CAP_BYTES`]. One environment's package is up to ~4.5 GB, so a scenario's packs can approach the
+/// default and evict each other or another scenario's (prep reports evictions: `evicted_mb`).
+pub fn cache_cap_bytes() -> u64 {
+    cap_from(std::env::var("SCVIEWER_CACHE_CAP_GB").ok().as_deref())
+}
+fn cap_from(gib: Option<&str>) -> u64 {
+    gib.and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|gb| *gb >= 1)
+        .and_then(|gb| gb.checked_mul(1024 * 1024 * 1024))
+        .unwrap_or(DEFAULT_CACHE_CAP_BYTES)
+}
 pub const EXPORTER_REVISION: &str = env!("SCVIEWER_EXPORTER_REVISION");
 pub const EXPORTER_DIRTY: &str = env!("SCVIEWER_EXPORTER_DIRTY");
 pub const EXPORTER_VERSION: &str = env!("SCVIEWER_EXPORTER_VERSION");
@@ -109,7 +122,7 @@ impl crate::Session {
             bytes: 0,
             entries: 0,
             enabled: self.cache.is_some(),
-            cap_bytes: DEFAULT_CACHE_CAP_BYTES,
+            cap_bytes: cache_cap_bytes(),
             last_status: self.cache_status(),
         };
         if let Some(cache) = &self.cache {
@@ -192,6 +205,8 @@ fn remove_if_present(path: &Path) -> Result<()> {
 
 pub(crate) struct Cache {
     root: PathBuf,
+    /// Bytes the writes of this handle evicted to stay under the cap.
+    evicted: AtomicU64,
 }
 impl Cache {
     fn lock(&self) -> Result<fs::File> {
@@ -208,6 +223,7 @@ impl Cache {
         fs::create_dir_all(root)?;
         let cache = Self {
             root: root.to_owned(),
+            evicted: AtomicU64::new(0),
         };
         let _lock = cache.lock()?;
         cache.remove_orphans()?;
@@ -315,6 +331,13 @@ impl Cache {
         Ok(None)
     }
     pub fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        self.write_capped(name, bytes, cache_cap_bytes())
+    }
+    /// Bytes this handle's writes have evicted.
+    pub fn evicted_bytes(&self) -> u64 {
+        self.evicted.load(Ordering::Relaxed)
+    }
+    fn write_capped(&self, name: &str, bytes: &[u8], cap: u64) -> Result<()> {
         let _lock = self.lock()?;
         let mut manifest = self.manifest()?;
         atomic_write(&self.root.join(name), bytes)?;
@@ -327,7 +350,10 @@ impl Cache {
             },
         );
         self.save_manifest(&manifest)?;
-        self.evict_locked(DEFAULT_CACHE_CAP_BYTES)?;
+        // Only entries the cap pushed out count: orphaned temporary files of another process are not evictions.
+        self.remove_orphans()?;
+        let evicted = self.evict_entries_locked(cap)?;
+        self.evicted.fetch_add(evicted, Ordering::Relaxed);
         Ok(())
     }
     pub fn evict(&self, cap: u64) -> Result<u64> {
@@ -335,7 +361,11 @@ impl Cache {
         self.evict_locked(cap)
     }
     fn evict_locked(&self, cap: u64) -> Result<u64> {
-        let mut removed = self.remove_orphans()?;
+        Ok(self.remove_orphans()? + self.evict_entries_locked(cap)?)
+    }
+    /// Removes least recently used entries until the manifest's total is within `cap`; returns their bytes.
+    fn evict_entries_locked(&self, cap: u64) -> Result<u64> {
+        let mut removed = 0;
         let mut manifest = self.manifest()?;
         let mut entries: Vec<_> = manifest
             .entries
@@ -442,6 +472,42 @@ mod tests {
         c.evict(1024).unwrap();
         assert!(!dir.path().join(".tmp-orphan").exists());
         assert_eq!(c.manifest().unwrap().entries["package.tar"].size, 7);
+    }
+    #[test]
+    fn the_cap_override_is_whole_gib_and_falls_back_to_the_default() {
+        assert_eq!(cap_from(None), DEFAULT_CACHE_CAP_BYTES);
+        assert_eq!(cap_from(Some("40")), 40 << 30);
+        assert_eq!(cap_from(Some(" 1 ")), 1 << 30);
+        for bad in ["0", "-3", "2.5", "", "lots", "99999999999999999999"] {
+            assert_eq!(cap_from(Some(bad)), DEFAULT_CACHE_CAP_BYTES, "{bad:?}");
+        }
+        // Past u64 bytes: refused, not wrapped.
+        assert_eq!(cap_from(Some(&(u64::MAX / 1024).to_string())), DEFAULT_CACHE_CAP_BYTES);
+    }
+    #[test]
+    fn orphaned_temporary_files_are_not_counted_as_evictions() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        // Another process's interrupted write, left after this handle opened.
+        fs::write(dir.path().join(".tmp-orphan"), b"incomplete").unwrap();
+        c.write_capped("a.tar", b"aaaa", 100).unwrap();
+        assert!(!dir.path().join(".tmp-orphan").exists());
+        assert_eq!(c.evicted_bytes(), 0);
+    }
+    #[test]
+    fn writes_count_the_bytes_their_cap_evicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        c.write_capped("a.tar", b"aaaa", 6).unwrap();
+        assert_eq!(c.evicted_bytes(), 0);
+        // 4 + 3 > 6: the least recently used entry goes, and the handle counts it.
+        c.write_capped("b.tar", b"bbb", 6).unwrap();
+        assert_eq!(c.evicted_bytes(), 4);
+        assert!(c.read("a.tar").unwrap().is_none());
+        assert_eq!(c.read("b.tar").unwrap().unwrap(), b"bbb");
+        // An explicit evict is the caller's, not a write's: not counted.
+        c.evict(0).unwrap();
+        assert_eq!(c.evicted_bytes(), 4);
     }
     #[test]
     fn eviction_respects_recent_reads_and_tracks_sizes() {
