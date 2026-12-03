@@ -4,7 +4,9 @@
 //! <hangar_xltop_001.socpak>` and `actor-pack Player` (`UC_C2_HANGAR_PACKS`, default `<main checkout>/out/f8pr2-packs`:
 //! `vehicle-0.ucpack`, `env-0.ucpack`, `actor.ucpack`; without an actor pack the Player fixture is added).
 //! Run in release: `cargo test --release -p uc-rules --test walk_real -- --ignored --nocapture`. Measured 2026-12-03
-//! (Windows, release): median 52 µs, p99 55.5 µs per walker-tick — a miss of the 25 µs target, reported (§10 "Cost").
+//! (Windows, release): median 52 µs, p99 55.5 µs per walker-tick — a miss of the 25 µs target, reported (§10 "Cost");
+//! standing walkers cost about the same (51 µs median), so the per-tick fixed work (the contact set rebuilt per query and
+//! per stage-6 check, the start classification, the probe, the commit check) dominates, not the motion.
 #[path = "support/sim.rs"]
 mod sim;
 use sim::Sim;
@@ -100,4 +102,14 @@ fn c2_hangar_index_and_cost() {
         p(1.0),
         sim.w.walk_counts()
     );
+    // A breakdown for the investigation: the same walkers standing (no input) for 120 ticks.
+    sim.run(60);
+    let mut idle = Vec::new();
+    for _ in 0..120 {
+        let t = Instant::now();
+        sim.step(&[]);
+        idle.push(t.elapsed().as_secs_f64() * 1e6 / 1_000.0);
+    }
+    idle.sort_by(|a, b| a.total_cmp(b));
+    eprintln!("standing: median {:.2}, p99 {:.2} µs per walker-tick", idle[60], idle[118]);
 }
