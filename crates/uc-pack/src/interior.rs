@@ -358,6 +358,19 @@ fn in_extent_um(what: &str, p: [i32; 3], extent_mm: i64) -> Result<()> {
     }
     Ok(())
 }
+/// A stored orientation `(x, y, z, w)` at 2³⁰ (the rules' `Quat`): the canonical sign (`w > 0`, or `w = 0` and the first
+/// non-zero of `x, y, z` positive) and unit within `2⁶⁰ ± 2³⁴`. All its operands are the section's, so the codec checks
+/// it (review round 3, Astra finding 11: it was admission's alone).
+fn canonical_rotation(what: &str, q: [i32; 4]) -> Result<()> {
+    let sign = match q[3] {
+        w if w > 0 => true,
+        0 => q[..3].iter().find(|&&v| v != 0).is_some_and(|&v| v > 0),
+        _ => false,
+    };
+    let norm: i128 = q.iter().map(|&c| i128::from(c) * i128::from(c)).sum();
+    ensure!(sign && (norm - (1i128 << 60)).abs() <= 1i128 << 34, "{what} {q:?} is not a canonical quaternion (WP-F8 §3.6)");
+    Ok(())
+}
 fn at_most(what: &str, v: u32, max: u32) -> Result<()> {
     ensure!(v <= max, "{what} = {v} exceeds {max} (WP-F8 §3.4)");
     Ok(())
@@ -673,6 +686,10 @@ impl Interior {
         ensure!(self.ladders.len() <= LADDERS, "{} ladders exceed {LADDERS} per vehicle", self.ladders.len());
         for l in &self.ladders {
             Self::check_ladder(l, extent)?;
+            canonical_rotation(&format!("ladder {}: its rotation", l.entity), l.rotation)?;
+            for (name, c) in LADDER_CLIPS.iter().zip(&l.clips) {
+                canonical_rotation(&format!("ladder {}: clip {name}'s rotation", l.entity), c.rotation)?;
+            }
         }
         // ---- Seats ----
         for s in &self.seats {
@@ -684,6 +701,7 @@ impl Interior {
                 at_most(&format!("{what}: {field}_ticks"), v, DOOR_TICKS)?;
             }
             in_extent_um(&format!("{what}: exit end"), s.exit_position_um, extent)?;
+            canonical_rotation(&format!("{what}: its exit rotation"), s.exit_rotation)?;
         }
         let rows = self.provenance_rows();
         ensure!(

@@ -304,7 +304,15 @@ fn seat_rows_and_seat_poses_correspond_one_to_one() {
     );
     refused(ship_changed(|i, _| i.seats[0].exit_position_um = [7_000_001, 0, 0]), &["seat seat/pilot: its exit end is 5000001 µm from the seat on axis 0"]);
     admit(ship_changed(|i, _| i.seats[0].exit_position_um = [7_000_000, 0, 500_000 - 5_000_000])).unwrap();
-    refused(ship_changed(|i, _| i.seats[0].exit_rotation = [0, 0, 0, -(1 << 30)]), &["exit rotation", "not a canonical quaternion"]);
+    // A non-canonical exit rotation: refused by the codec since review round 3 (Astra finding 11), so by admission too.
+    let mut i = ship_interior();
+    i.seats[0].exit_rotation = [0, 0, 0, -(1 << 30)];
+    reprovenance(&mut i);
+    let e = format!("{:#}", Section::new("ship", Body::Interior(i.clone())).validate().unwrap_err());
+    assert!(e.contains("exit rotation") && e.contains("not a canonical quaternion"), "{e}");
+    let mut v = ship_sections("ship", ship_pack(), Some(i));
+    v.extend(env_sections("hangar", Some(env_interior())));
+    refused(v, &["exit rotation", "not a canonical quaternion"]);
 }
 
 /// §3.4 (finding r3-3): without a world, `environment_frames` gives an environment's content frame the `GridRule` of
@@ -503,14 +511,17 @@ fn the_cross_section_rule_sets_the_leg_gap_floor() {
         v
     };
     assert_eq!(2 * V_SUP_UM_S, 20_000_000);
-    Section::new("p", Body::Actor({
+    // The Player's crouched capsule on a 175 mm leg gap fails the stance clearance rule, which the codec checks since
+    // review round 3 (Astra finding 11), and so does the bundle.
+    let e = Section::new("p", Body::Actor({
         let mut a = actor();
         a.stances[CROUCH].height_collider_um = 370_000 + 50_000 + 175_000;
+        a.stances[CROUCH].ground_trace_spread_um = [125_000, 125_000];
         a
     }))
     .validate()
-    .expect("the codec accepts a 175 mm leg gap");
-    // In a bundle, 175 mm is refused (the Player's crouched capsule also fails the clearance rule there).
+    .unwrap_err();
+    assert!(format!("{e:#}").contains("Crouch: the stance clearance rule"), "{e:#}");
     refused(with_gap(175_000), &["actor section Player: Crouch"]);
     refused(with_gap(333_333), &["Crouch: its leg gap 333333 µm is not above twice V_sup ÷ 60", "the cross-section rule"]);
     admit(with_gap(333_334)).unwrap();
@@ -577,4 +588,27 @@ fn every_admitted_lift_passes_the_cross_section_rule_when_v_sup_does() {
     let mut v = v;
     v.push(Section::new("Player", Body::Actor(actor())));
     admit(v).unwrap();
+}
+
+/// Review round 3 (Astra), finding 10: §5.2's closure is on the integer mesh after dropping degenerate triangles, the
+/// ones membership ignores. A closed box grid with an extra collinear triangle on three distinct vertices is closed,
+/// through merge and admission; with a face missing it is still open.
+#[test]
+fn a_degenerate_triangle_does_not_open_a_closed_grid() {
+    let with_extra = |missing_face: bool| {
+        let mut pack = ship_pack();
+        let cabin = pack.objects.iter_mut().find(|o| o.layer == Layer::Grid).expect("a grid object");
+        if missing_face {
+            cabin.triangles.pop();
+        }
+        let a = cabin.triangles[0][0];
+        cabin.triangles.push([a, [a[0] + 1, a[1], a[2]], [a[0] + 2, a[1], a[2]]]);
+        let mut v = ship_sections("ship", pack, Some(ship_interior()));
+        v.extend(env_sections("hangar", Some(env_interior())));
+        v.push(Section::new("Player", Body::Actor(actor())));
+        v
+    };
+    let merged = Bundle::merge(with_extra(false).into_iter().map(|s| Bundle { sections: vec![s] })).unwrap();
+    admit(merged.sections).unwrap();
+    refused(with_extra(true), &["grid object cabin is not closed"]);
 }

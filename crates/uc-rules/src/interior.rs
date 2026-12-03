@@ -27,8 +27,8 @@ use uc_pack::{Actor, Body, Bundle, Pack, PoseKind};
 
 /// The fastest support a walker stands on, µm/s (`V_sup`, 10 m/s; WP-F8 §4.6).
 pub const V_SUP_UM_S: u64 = 10_000_000;
-/// The stance clearance rule's margin: two skins (WP-F8 §3.4, finding r11-2), µm.
-pub const CLEARANCE_UM: f64 = 2_000.0;
+/// The stance clearance rule's margin: two skins (WP-F8 §3.4, finding r11-2), µm (the codec's, which checks the rule).
+pub const CLEARANCE_UM: f64 = uc_pack::actor::bounds::CLEARANCE_UM;
 /// Contact triangles per section, both aperture endpoints counted (WP-F8 §3.4).
 pub const VEHICLE_TRIANGLES: usize = 1 << 18;
 pub const ENVIRONMENT_TRIANGLES: usize = 1 << 24;
@@ -250,10 +250,17 @@ pub fn check_triangle_count(owner: Owner, triangles: usize) -> Result<(), String
     Ok(())
 }
 /// The least undirected edge (as the parity test quantises it: the exact integer endpoints, ordered) used by an odd
-/// number of the triangles, if any.
+/// number of the triangles, if any. A zero-area triangle (its exact integer cross product zero) is dropped first, as the
+/// membership test drops it: §5.2's closure is on the integer mesh after dropping degenerates (review round 3, Astra
+/// finding 10).
 pub fn unpaired_edge(triangles: &[uc_pack::Triangle]) -> Option<([i32; 3], [i32; 3])> {
+    let degenerate = |t: &uc_pack::Triangle| {
+        let d = |k: usize, i: usize| i128::from(t[k][i]) - i128::from(t[0][i]);
+        let (u, v) = ([d(1, 0), d(1, 1), d(1, 2)], [d(2, 0), d(2, 1), d(2, 2)]);
+        u[1] * v[2] == u[2] * v[1] && u[2] * v[0] == u[0] * v[2] && u[0] * v[1] == u[1] * v[0]
+    };
     let mut count: BTreeMap<([i32; 3], [i32; 3]), u32> = BTreeMap::new();
-    for t in triangles {
+    for t in triangles.iter().filter(|t| !degenerate(t)) {
         for k in 0..3 {
             let (a, b) = (t[k], t[(k + 1) % 3]);
             let key = if a <= b { (a, b) } else { (b, a) };
@@ -340,22 +347,9 @@ fn interior(i: &Interior, owner: Owner, pack: &Pack) -> Result<(), String> {
                 return Err(format!("seat {}: its exit end is {d} µm from the seat on axis {k}, beyond 5 m", pose.id));
             }
         }
-        if !Quat(s.exit_rotation).is_canonical() {
-            return Err(format!("seat {}: its exit rotation {:?} is not a canonical quaternion", pose.id, s.exit_rotation));
-        }
     }
     if let Some((k, p)) = pack.poses.iter().enumerate().find(|(k, p)| p.kind == PoseKind::Seat && !rows.contains(&(*k as u32))) {
         return Err(format!("the Seat pose {k} ({}) has no seat row (WP-F8 §3.5, finding r14-2)", p.id));
-    }
-    for l in &i.ladders {
-        if !Quat(l.rotation).is_canonical() {
-            return Err(format!("ladder {}: its rotation {:?} is not a canonical quaternion", l.entity, l.rotation));
-        }
-        for (name, c) in uc_pack::interior::LADDER_CLIPS.iter().zip(&l.clips) {
-            if !Quat(c.rotation).is_canonical() {
-                return Err(format!("ladder {}: clip {name}'s rotation {:?} is not a canonical quaternion", l.entity, c.rotation));
-            }
-        }
     }
     Ok(())
 }
@@ -363,36 +357,10 @@ fn interior(i: &Interior, owner: Owner, pack: &Pack) -> Result<(), String> {
 /// The stances that walk (Stand and Crouch): the clearance and cross-section rules' subjects.
 const WALKING: [usize; 2] = [uc_pack::actor::STAND, uc_pack::actor::CROUCH];
 
-/// The slope rule for every stance and the stance clearance rule for the walking stances (WP-F8 §3.4).
+/// The actor section's rules: its codec checks (the slope rule for every stance and the stance clearance rule for the
+/// walking stances included, WP-F8 §3.4, since review round 3, Astra finding 11).
 pub fn actor(a: &Actor) -> Result<(), String> {
-    a.validate().map_err(|e| format!("{e:#}"))?;
-    let theta = f64::from(a.max_climb_angle_udeg) * 1e-6 * core::f64::consts::PI / 180.0;
-    let (s, c, t) = (libm::sin(theta), libm::cos(theta), libm::tan(theta));
-    for (k, st) in a.stances.iter().enumerate() {
-        let name = uc_pack::actor::STANCES[k];
-        let g = f64::from(st.leg_gap_um().expect("validated"));
-        let r_g = f64::from(st.probe_diameter_um()) / 2.0;
-        if r_g * s * t > g / 2.0 {
-            return Err(format!(
-                "{name}: the slope rule r_g · sin θ · tan θ = {:.3} µm exceeds g ÷ 2 = {:.1} µm at maxClimbAngle {} µdeg (WP-F8 §3.4)",
-                r_g * s * t,
-                g / 2.0,
-                a.max_climb_angle_udeg
-            ));
-        }
-        if WALKING.contains(&k) {
-            let r = f64::from(st.radius_um());
-            if (g + r) * c < r + CLEARANCE_UM {
-                return Err(format!(
-                    "{name}: the stance clearance rule (g + r) · cos θ = {:.3} µm is below r + 2 mm = {:.0} µm at maxClimbAngle {} µdeg (WP-F8 §3.4)",
-                    (g + r) * c,
-                    r + CLEARANCE_UM,
-                    a.max_climb_angle_udeg
-                ));
-            }
-        }
-    }
-    Ok(())
+    a.validate().map_err(|e| format!("{e:#}"))
 }
 
 /// The cross-section rule (WP-F8 §3.4): `V_sup ÷ 60` and every lift's `MaxSpeed ÷ 60` strictly below half of each

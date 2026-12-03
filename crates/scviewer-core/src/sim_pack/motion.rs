@@ -45,8 +45,43 @@ pub(super) fn fragment_names(clips: &[J], fragment: &str, tag: &str) -> Vec<Stri
     }
     out
 }
-/// One clip's channels by exact source node name: the game binds a bone by the CRC of its case-sensitive name
-/// (`FSCClipSampling::BoneHash`), so "body" never receives "Body". A name may carry one variant per source skeleton.
+/// The sidecar bucket a receiving node reads (`DeriveBinding`, `SCAnimImporter.cpp:176`): `0x%X` of the standard CRC32
+/// of its case-sensitive UTF-8 name (`FSCClipSampling::BoneHash`), so "body" never receives "Body", while a channel named
+/// otherwise in that bucket (CHR/SKIN and LOD names) binds (review round 3, Kimi finding 2).
+pub(super) fn bucket(name: &str) -> String {
+    let mut crc = !0u32;
+    for b in name.bytes() {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ if crc & 1 == 1 { 0xedb8_8320 } else { 0 };
+        }
+    }
+    format!("0x{:X}", !crc)
+}
+/// The runtime's variant score for a receiving node (`FSCAnimImporter::ProvenanceScore`): 1,000 when the channel's node
+/// name equals the receiver's (ignoring case), 4 per shared path token, −20 per front/rear/back/left/right on one side
+/// only.
+pub(super) fn provenance_score(receiver_name: &str, receiver_path: &str, source_name: &str, source_path: &str) -> i64 {
+    let (a, b) = (tokens(receiver_path), tokens(source_path));
+    let named = if receiver_name.eq_ignore_ascii_case(source_name) { 1000 } else { 0 };
+    let shared = a.intersection(&b).count() as i64 * 4;
+    let sided = ["front", "rear", "back", "left", "right"].iter().filter(|d| a.contains(**d) != b.contains(**d)).count() as i64 * 20;
+    named + shared - sided
+}
+/// The best of a bucket's variants for a receiver by [`provenance_score`]; a tie keeps the earlier unless the later's
+/// `path/name` is smaller (`FString`'s case-insensitive order).
+pub(super) fn best_variant<T>(variants: &[T], score: impl Fn(&T) -> i64, key: impl Fn(&T) -> String) -> Option<&T> {
+    let mut best: Option<(&T, i64, String)> = None;
+    for v in variants {
+        let (s, k) = (score(v), key(v).to_ascii_lowercase());
+        if best.as_ref().is_none_or(|(_, bs, bk)| s > *bs || (s == *bs && k < *bk)) {
+            best = Some((v, s, k));
+        }
+    }
+    best.map(|(v, _, _)| v)
+}
+/// One clip's channels by sidecar bucket (the receiving node's hash, [`bucket`]); a bucket may carry one variant per
+/// source skeleton.
 pub(super) type Channels = BTreeMap<String, Vec<Key>>;
 /// Clips layered in start order. The runtime binds each clip to a receiving rig on its own (`DeriveBinding`: per keyed
 /// node, the variant whose source path scores best against the receiver) and layers a later clip's channels over an
@@ -68,8 +103,10 @@ impl Keys {
     pub(super) fn push(&mut self, clip: Channels) {
         self.layers.push(clip);
     }
+    /// Whether a layer has the bucket of the receiving node `node`.
     pub(super) fn contains_key(&self, node: &str) -> bool {
-        self.layers.iter().any(|l| l.contains_key(node))
+        let b = bucket(node);
+        self.layers.iter().any(|l| l.contains_key(&b))
     }
 }
 /// The clips the runtime plays for one fragment and tag on one instance (`ASCVehicle::PlayFragmentAt`): fragments named
@@ -193,6 +230,8 @@ pub(super) fn merge(base: &mut Channels, top: Channels) {
 #[derive(Default)]
 pub(super) struct Key {
     source: String,
+    /// The channel's own node name (`source_node_name`), scored against the receiving node's.
+    name: String,
     position: Option<V>,
     /// The channel's first position key, and whether its clip is cyclic (a cyclic position is a delta from it).
     first_position: Option<V>,
@@ -269,19 +308,15 @@ pub(super) fn channels<'a>(
     let Some(clip) = clip else { return Ok(keys) };
     let sidecar: J = serde_json::from_slice(files(string(clip, "sidecar")?)?)?;
     let cyclic = cyclic(&sidecar);
-    for value in sidecar["bones"]
-        .as_object()
-        .context("missing clip bones")?
-        .values()
-    {
+    for (bucket_key, value) in sidecar["bones"].as_object().context("missing clip bones")? {
         for c in value
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or(std::slice::from_ref(value))
         {
-            let Some(name) = c["source_node_name"].as_str() else {
+            if !c.is_object() {
                 continue;
-            };
+            }
             let sample = |field: &str| {
                 let a = arr(&c[field]);
                 if last { a.last() } else { a.first() }
@@ -291,6 +326,7 @@ pub(super) fn channels<'a>(
                     .as_str()
                     .unwrap_or_default()
                     .to_owned(),
+                name: c["source_node_name"].as_str().unwrap_or_default().to_owned(),
                 ..Key::default()
             };
             if c["has_position"] != false
@@ -312,7 +348,7 @@ pub(super) fn channels<'a>(
                     key.anchor = Some(rotation(&source["start_rotation"])?);
                 }
             }
-            keys.entry(name.to_owned()).or_default().push(key);
+            keys.entry(bucket_key.clone()).or_default().push(key);
         }
     }
     Ok(keys)
@@ -324,25 +360,9 @@ fn tokens(path: &str) -> std::collections::BTreeSet<String> {
         .map(str::to_owned)
         .collect()
 }
-/// The variant the game binds to a receiving asset (`FSCAnimImporter::ProvenanceScore`): shared path tokens score 4
-/// each, a front/rear/back/left/right on one side only costs 20; ties take the smaller source path.
-fn variant<'k>(keys: &'k [Key], receiver: &str) -> Option<&'k Key> {
-    let a = tokens(receiver);
-    let score = |k: &Key| {
-        let b = tokens(&k.source);
-        let shared = a.intersection(&b).count() as i64 * 4;
-        let sided = ["front", "rear", "back", "left", "right"]
-            .iter()
-            .filter(|d| a.contains(**d) != b.contains(**d))
-            .count() as i64
-            * 20;
-        shared - sided
-    };
-    keys.iter().min_by(|x, y| {
-        score(y)
-            .cmp(&score(x))
-            .then_with(|| x.source.cmp(&y.source))
-    })
+/// The variant the game binds to a receiving node of an asset (`DeriveBinding`: [`provenance_score`], ties by `path/name`).
+fn variant<'k>(keys: &'k [Key], receiver: &str, node: &str) -> Option<&'k Key> {
+    best_variant(keys, |k| provenance_score(node, receiver, &k.name, &k.source), |k| format!("{}/{}", k.source, k.name))
 }
 /// A node's local transform under the layered clips: each layer's variant chosen for the receiver, then each channel
 /// (position with its first key and cyclic flag; rotation with its anchor) taken from the latest layer that keys it. An
@@ -353,7 +373,8 @@ pub(super) fn local(node: &geometry::Node, keys: &Keys, receiver: &str) -> Resul
     }
     let mut keyed = false;
     let (mut position, mut rotation) = (None, None);
-    for key in keys.layers.iter().filter_map(|l| l.get(&node.name).and_then(|v| variant(v, receiver))) {
+    let b = bucket(&node.name);
+    for key in keys.layers.iter().filter_map(|l| l.get(&b).and_then(|v| variant(v, receiver, &node.name))) {
         keyed = true;
         if let Some(p) = key.position {
             position = Some((p, key.first_position.unwrap_or(p), key.cyclic));

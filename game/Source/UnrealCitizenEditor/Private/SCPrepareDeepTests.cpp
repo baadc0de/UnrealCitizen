@@ -10,6 +10,7 @@
 //                                         section changed (the glb byte-identical, the old stamp refused)
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Misc/ConfigCacheIni.h"
 #include "SCPrepareDeep.h"
 #include "SCPrepareTerrain.h"
 #include "UCScenario.h"
@@ -355,6 +356,18 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
             }
             TestTrue(TEXT("restored"), Pack.Restore());
         }
+    }
+    {
+        // WP-F8 §3.5 (review round 3, Astra finding 12): the configured ActorClass changed after prep. The record and its
+        // packs are unchanged, but its actor section is another class's: scenario-verify refuses it (restored after).
+        FString Configured;
+        if (TestTrue(TEXT("an ActorClass is configured"), GConfig->GetString(TEXT("UnrealCitizen.Prepare"), TEXT("ActorClass"), Configured, GGameIni)))
+        {
+            ON_SCOPE_EXIT { GConfig->SetString(TEXT("UnrealCitizen.Prepare"), TEXT("ActorClass"), *Configured, GGameIni); };
+            GConfig->SetString(TEXT("UnrealCitizen.Prepare"), TEXT("ActorClass"), TEXT("UCTestOtherClass"), GGameIni);
+            Refused(TEXT("the configured ActorClass changed after prep"), Deep(Record), TEXT("is not the configured ActorClass UCTestOtherClass"));
+        }
+        TestEqual(TEXT("the configured ActorClass restored"), Deep(Record), FString());
     }
     {
         // A whole record copied from another scenario with a byte-identical definition: its embedded id is the other's.

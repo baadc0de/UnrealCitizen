@@ -12,6 +12,7 @@
 #include "HAL/PlatformProcess.h"
 #include "Hash/Blake3.h"
 #include "LevelEditorSubsystem.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Parse.h"
@@ -455,7 +456,15 @@ FString SCPrepareDeep::Problem(const FUCPrepared& Record, const FUCScenario& Sou
     const FString RouteArgs = RouteName.IsEmpty() ? FString()
                                                   : FString::Printf(TEXT(" --route-name \"%s\" --route \"%s\""), *RouteName,
                                                                     *FPaths::ConvertRelativePathToFull(FUCScenario::WorldFile(Source.World)));
-    const FString Args = FString::Printf(TEXT("scenario-verify --scenario %s --record \"%s\"%s"), *Record.Scenario, *RecordFile, *RouteArgs);
+    // WP-F8 §3.5: the configured actor class is the actor section's id, so a record prepared for another class is stale
+    // (review round 3, Astra finding 12; the prep step reads the same key before any work).
+    FString ActorClass;
+    if (!GConfig->GetString(TEXT("UnrealCitizen.Prepare"), TEXT("ActorClass"), ActorClass, GGameIni) ||
+        (ActorClass = ActorClass.TrimStartAndEnd()).IsEmpty() || ActorClass.Contains(TEXT("\"")))
+        return FString::Printf(TEXT("scenario %s: no actor class: set ActorClass under [UnrealCitizen.Prepare] in game/Config/DefaultGame.ini (WP-F8 §3.5)"),
+                               *Record.Scenario);
+    const FString Args = FString::Printf(TEXT("scenario-verify --scenario %s --record \"%s\"%s --actor-class \"%s\""), *Record.Scenario, *RecordFile,
+                                         *RouteArgs, *ActorClass);
     if (!RunWriter(Writer, Args, Out, Seconds, Error))
     {
         TArray<FString> Lines, Fails;

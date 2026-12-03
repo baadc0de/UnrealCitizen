@@ -29,10 +29,12 @@ fn strings(v: &J) -> Vec<String> {
     arr(v).iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()
 }
 
-/// One channel variant of a clip's bone (`bones[*]`, one per source skeleton).
+/// One channel variant of a sidecar bucket (`bones[*]`, one per source skeleton).
 #[derive(Clone, Debug)]
 pub(crate) struct Channel {
     pub source_path: String,
+    /// The channel's own node name (`source_node_name`), scored against the receiving node's.
+    pub name: String,
     pub rotation: Option<([f64; 4], [f64; 4])>,
     pub position: Option<([f64; 3], [f64; 3])>,
     /// The channel's own animation: `⌈frame_count⌉` frames at `fps` (its listed source, else the clip's).
@@ -72,7 +74,7 @@ pub(crate) struct Clip {
     pub fps: u32,
     pub last_frame: u32,
     pub frags: Vec<Frag>,
-    /// By the keyed node's exact name.
+    /// By sidecar bucket: the receiving node's hash (`motion::bucket`, review round 3, Kimi finding 2).
     pub channels: BTreeMap<String, Vec<Channel>>,
     /// `FSCImportedClip::bCyclic`: its positions are deltas about the receiver's bind (`motion::cyclic`).
     pub cyclic: bool,
@@ -133,13 +135,6 @@ fn own_path(p: &str) -> String {
         Some(prefix) if prefix.eq_ignore_ascii_case("Data/") => p[5..].to_ascii_lowercase(),
         _ => p.to_ascii_lowercase(),
     }
-}
-fn tokens(path: &str) -> BTreeSet<String> {
-    path.to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 /// A track of a binding: the node, its channels and its own end.
 #[derive(Clone, Debug)]
@@ -216,9 +211,8 @@ impl Catalog {
             .collect();
         let sources = side["sources"].as_array();
         let mut channels: BTreeMap<String, Vec<Channel>> = BTreeMap::new();
-        for value in side["bones"].as_object().map(|o| o.values().collect::<Vec<_>>()).unwrap_or_default() {
-            for c in value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value)) {
-                let Some(node) = c["source_node_name"].as_str() else { continue };
+        for (bucket, value) in side["bones"].as_object().into_iter().flatten() {
+            for c in value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value)).iter().filter(|c| c.is_object()) {
                 let rot = arr(&c["rotation"]);
                 let pos = arr(&c["position"]);
                 let quat = |v: &J| -> Option<[f64; 4]> { serde_json::from_value(v.clone()).ok() };
@@ -229,17 +223,15 @@ impl Catalog {
                 let position = (c["has_position"] != false && !pos.is_empty())
                     .then(|| Some((vec3(&pos[0])?, vec3(pos.last()?)?)))
                     .flatten();
-                if rotation.is_none() && position.is_none() {
-                    continue;
-                }
                 let source = match (sources, c["source"].as_u64()) {
                     (Some(list), Some(i)) => list.get(i as usize),
                     _ => None,
                 };
                 let (own_fps, own_last) = source.and_then(Self::timing).unwrap_or((fps, last_frame));
                 let anchor = quat(&source.unwrap_or(side)["start_rotation"]);
-                channels.entry(node.to_owned()).or_default().push(Channel {
+                channels.entry(bucket.clone()).or_default().push(Channel {
                     source_path: c["source_skeleton_path"].as_str().unwrap_or_default().to_owned(),
+                    name: c["source_node_name"].as_str().unwrap_or_default().to_owned(),
                     rotation,
                     position,
                     own_last,
@@ -250,34 +242,30 @@ impl Catalog {
         }
         Some(Clip { entry: 0, name, owner, fps, last_frame, frags, channels, cyclic: super::motion::cyclic(side) })
     }
-    /// The binding of a clip to a rig (`DeriveBinding`): per animated node the clip keys, the variant whose source path
-    /// scores best against the rig's mesh path (`ProvenanceScore`; ties to the smaller `path/name`).
+    /// The binding of a clip to a rig (`DeriveBinding`, `SCAnimImporter.cpp:176`): per animated node, the sidecar bucket of
+    /// its hash, and in it the variant `ProvenanceScore` ranks first (the exact node name, then the rig's mesh path; ties
+    /// to the smaller `path/name`).
     pub fn binding(&self, clip: usize, rig: &Rig) -> Vec<Track> {
         let c = &self.clips[clip];
-        let receiver = tokens(&rig.mesh);
-        let score = |ch: &Channel| {
-            let b = tokens(&ch.source_path);
-            let shared = receiver.intersection(&b).count() as i64 * 4;
-            let sided = ["front", "rear", "back", "left", "right"].iter().filter(|d| receiver.contains(**d) != b.contains(**d)).count() as i64 * 20;
-            shared - sided
-        };
         let mut out = vec![];
         for (i, node) in rig.nodes.iter().enumerate() {
             if !rig.animate[i] {
                 continue;
             }
-            let Some(variants) = c.channels.get(node) else { continue };
-            let best = variants
-                .iter()
-                .max_by(|x, y| score(x).cmp(&score(y)).then_with(|| y.source_path.cmp(&x.source_path)))
-                .expect("a keyed node has a variant");
+            let Some(variants) = c.channels.get(&super::motion::bucket(node)) else { continue };
+            let best = super::motion::best_variant(
+                variants,
+                |ch| super::motion::provenance_score(node, &rig.mesh, &ch.name, &ch.source_path),
+                |ch| format!("{}/{}", ch.source_path, ch.name),
+            )
+            .expect("a bucket has a variant");
             out.push(Track { bone: node.clone(), channel: best.clone() });
         }
         out
     }
     pub fn binds(&self, clip: usize, rig: &Rig) -> bool {
         let c = &self.clips[clip];
-        rig.nodes.iter().enumerate().any(|(i, n)| rig.animate[i] && c.channels.contains_key(n))
+        rig.nodes.iter().enumerate().any(|(i, n)| rig.animate[i] && c.channels.contains_key(&super::motion::bucket(n)))
     }
     fn alias(&self, clip: &Clip, f: &Frag) -> bool {
         !f.animations.iter().any(|a| ci(a, &clip.name)) && f.animations.iter().any(|a| self.clips.iter().any(|o| ci(&o.name, a)))
@@ -855,8 +843,25 @@ pub(crate) fn analyse(cat: &Catalog, rigs: &[Rig], interactions: &[Interaction],
             };
         let mut mode = if reverse { CloseMode::Reversed } else { CloseMode::Forward };
         if shared {
-            let sign = |opts: &[Opt]| -> BTreeMap<usize, bool> { opts.iter().flat_map(|x| x.clips.iter().map(|(c, r)| (*c, *r > 0.))).collect() };
-            let (a, b) = (sign(&open_options), sign(&close_options));
+            // Each clip's sign over every selectable option of the call: the runtime draws any of them, so a clip played
+            // forward by one option and backward by another makes the close mode depend on the draw (review round 3,
+            // Astra finding 3).
+            let sign = |what: &str, opts: &[Opt]| -> Result<BTreeMap<usize, bool>> {
+                let mut m: BTreeMap<usize, bool> = BTreeMap::new();
+                for (c, r) in opts.iter().flat_map(|x| &x.clips) {
+                    if let Some(before) = m.insert(*c, *r > 0.) {
+                        ensure!(
+                            before == (*r > 0.),
+                            "{}: rig {}: its {what} plays the shared clip {} forward in some options and backward in others; the runtime's draw decides whether the door closes (WP-F8 §3.2, implementation note i20)",
+                            unit.id,
+                            rig.id,
+                            cat.clips[*c].name
+                        );
+                    }
+                }
+                Ok(m)
+            };
+            let (a, b) = (sign("open call", &open_options)?, sign("close call", &close_options)?);
             let opposite = a.iter().all(|(c, s)| b.get(c) != Some(s));
             let same = a.iter().all(|(c, s)| b.get(c) == Some(s));
             ensure!(
@@ -1077,19 +1082,46 @@ pub(crate) fn shared_rigs(cat: &Catalog, rigs: &[Rig], units: &[(&Unit, &Door)],
 }
 
 /// A rig-timed action (a seat's Retract or Deploy, WP-F8 §3.2): the playback tick of the fragment's options for `tag` on
-/// the rig at speed 1, by the door playback rule, when the rig has clips of its own for it (`SCSeatRuntime.cpp:104`); the
-/// options' complete outcomes must agree on it.
+/// the rig at speed 1, by the door playback rule, when the seat runtime animates the rig: a clip of its own that binds it
+/// has a fragment `fragment` (`HasSeatAnimation`, `SCSeatRuntime.cpp:104`). Each tag then plays as `PlayFragmentAt` plays
+/// it, another entity's binding clips included when the rig has none of its own for that tag (review round 3, Astra
+/// finding 9); an animated rig with no option for `tag` drops the route in the runtime (`SCSeatRuntime.cpp:170`, `:507`)
+/// and is refused by name. The options' complete outcomes must agree on the tick.
 pub(crate) fn playback(cat: &Catalog, rig: &Rig, fragment: &str, tag: &str) -> Result<Option<(u64, String)>> {
-    let options = cat.options(fragment, tag, rig, 1.);
     let target = own_path(&rig.owner);
-    let own = options.iter().any(|o| o.clips.keys().any(|c| !target.is_empty() && own_path(&cat.clips[*c].owner) == target));
-    if options.is_empty() || !own {
+    let animated = !target.is_empty()
+        && cat
+            .clips
+            .iter()
+            .enumerate()
+            .any(|(i, c)| own_path(&c.owner) == target && cat.binds(i, rig) && c.frags.iter().any(|f| ci(&f.fragment, fragment)));
+    if !animated {
         return Ok(None);
     }
+    let options = cat.options(fragment, tag, rig, 1.);
+    ensure!(
+        !options.is_empty(),
+        "rig {}: the seat runtime animates it (it owns {fragment} clips), but no option of {fragment} plays {tag} on it; the runtime drops the route (WP-F8 §3.2, implementation note i20)",
+        rig.id
+    );
     let unit = Unit { id: format!("{} {fragment}/{tag}", rig.id), fragment: fragment.to_owned(), rigs: vec![0], bones: BTreeMap::new() };
     let c = call(cat, rig, &unit, 0, tag, options, false)?;
     let clips = c.ends.iter().map(|(x, _)| cat.clips[*x].name.clone()).collect::<Vec<_>>().join(",");
     Ok(Some((c.playback, clips)))
+}
+
+/// The clips a rig's door calls for `fragment` select (`PlayFragmentAt`'s options: the open tag, and the close tag unless
+/// the door closes by its transition backwards), each bound to the rig: the clips whose channels pose its collision
+/// (review round 3, Astra finding 1 and Kimi finding 1).
+pub(crate) fn call_clips(cat: &Catalog, rig: &Rig, fragment: &str) -> BTreeSet<usize> {
+    let t = tags(rig);
+    let mut options = cat.options(fragment, &t.open, rig, t.speed);
+    if !t.reverse
+        && let Some(c) = &t.close
+    {
+        options.extend(cat.options(fragment, c, rig, t.speed));
+    }
+    options.iter().flat_map(|o| o.clips.keys().copied()).collect()
 }
 
 #[cfg(test)]

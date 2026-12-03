@@ -121,6 +121,18 @@ pub fn played_ticks(d: f32, s: f32, what: &str) -> Result<u32> {
 pub(crate) fn interior(session: &Session, source: &str, ex: &Exported) -> Result<Interior> {
     Ok(build(session, source, ex)?.0)
 }
+/// A source's aperture rows with the archive test's report lines, its lifts, sensors, links, ladders and seats left out: the
+/// Gladius, whose seat the writer refuses, has its doors checked all the same (review round 3, Astra finding 13).
+pub fn door_report(session: &Session, source: &str) -> Result<(Vec<ApertureRow>, Vec<String>)> {
+    let ex = crate::sim_pack::export_model(session, source)?;
+    let pack = match &ex.section.body {
+        uc_pack::Body::Vehicle(p) | uc_pack::Body::Environment(p) => p,
+        _ => bail!("{source}: not a contact section"),
+    };
+    let mut report = vec![];
+    let rows = Parts::new(&ex.model, &ex.scene, pack, !ex.environment, &mut report)?.apertures;
+    Ok((rows, report))
+}
 /// The `interior` section of a source with the archive test's report lines (WP-F8 §3.5).
 pub fn interior_report(session: &Session, source: &str) -> Result<(Interior, Vec<String>)> {
     let ex = crate::sim_pack::export_model(session, source)?;
@@ -386,6 +398,11 @@ impl<'m> Parts<'m> {
                         let own = m.instance_unit.contains_key(&unit.id);
                         let origin = if own {
                             m.origins.get(&unit.id).copied().with_context(|| format!("{id}: no origin"))?
+                        } else if d.qualifying.len() > 1 {
+                            // Several rigs: the runtime's shaft test reads each rig's own location (`SweepLiftLeg`, finding
+                            // r23-4), so the row stores the rigs' origin, agreed below on a vehicle with a lift and the least
+                            // rig id's elsewhere, never the centre of the closed collision (review round 3, Astra finding 4).
+                            m.rigs[d.qualifying[0]].origin_mm
                         } else {
                             // A door without a placement of its own: the integer centre of its closed triangles' AABB
                             // (Declared, WP-F8 §3.2); one with no collision at all, its least qualifying rig's origin.
@@ -467,6 +484,24 @@ impl<'m> Parts<'m> {
             return None;
         }
         self.model.instance_aperture.get(id).copied()
+    }
+    /// The door a sensor's linked entity opens (`UpdateDoorSensors`, `SCExploration.cpp:441`): its rig's door interaction
+    /// (`DoorForRig`), with or without door data (review round 3, Astra finding 5; the lift path keeps
+    /// [`Parts::door_aperture`]). A rig two door apertures qualify on is refused by name, as a link to it is (finding
+    /// r33-5).
+    fn rig_door(&self, interior: usize, entity: &str, what: &str) -> Result<Option<u32>> {
+        let m = self.model;
+        let Some(id) = m.placements.get(&(interior, entity.to_ascii_lowercase())) else { return Ok(None) };
+        let Some(r) = m.rigs.iter().position(|x| &x.id == id) else { return Ok(None) };
+        let doors: Vec<u32> = m
+            .aperture_unit
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.is_some_and(|u| m.doors[u].as_ref().is_some_and(|d| d.qualifying.contains(&r))))
+            .map(|(a, _)| a as u32)
+            .collect();
+        ensure!(doors.len() <= 1, "{what}: its linked rig {id} qualifies for door apertures {doors:?}, one of which the runtime opens (WP-F8 §3.2, finding r33-5)");
+        Ok(doors.first().copied())
     }
     fn placement_record(&self, interior: usize, entity: &str) -> Option<&'m J> {
         arr(&self.scene["interiors"]).get(interior).and_then(|c| {
@@ -683,7 +718,10 @@ impl<'m> Parts<'m> {
                 let v3 = |k: &str| -> Result<V> { Ok(V::from_array(serde_json::from_value(s["volume"][k].clone()).with_context(|| format!("{what}: volume.{k}"))?)) };
                 let (offset, extent) = (v3("offset")?, v3("extent")?.abs());
                 // The apertures it opens: its linked entities' doors (`ById.Find(Target) && Linked->Rig`).
-                let apertures: Vec<u32> = arr(&s["links"]).iter().filter_map(|l| l.as_str()).filter_map(|l| self.door_aperture(i, l)).collect();
+                let mut apertures: Vec<u32> = vec![];
+                for l in arr(&s["links"]).iter().filter_map(|l| l.as_str()) {
+                    apertures.extend(self.rig_door(i, l, &what)?);
+                }
                 if apertures.is_empty() || extent.min_element() == 0. {
                     self.report.push(format!("{what}: no linked door or an empty box, not carried (as the runtime skips it)"));
                     continue;
@@ -746,8 +784,15 @@ impl<'m> Parts<'m> {
                         self.report.push(format!("{what}: dropped (target slot is no door verb)"));
                         continue;
                     };
-                    let key = serde_json::to_string(&[port])?;
-                    let Some(item) = m.ports.get(&key) else {
+                    // The runtime keys a child by its slash-joined port path (`SCCargoRecords::PortKey`) and looks the target
+                    // port up as written, an FString key (case-insensitive): a nested port `bay/hatch` included (review round 3,
+                    // Astra finding 6).
+                    let item = m
+                        .ports
+                        .iter()
+                        .find(|(k, _)| serde_json::from_str::<Vec<String>>(k).is_ok_and(|p| p.join("/").eq_ignore_ascii_case(port)))
+                        .map(|(_, v)| v);
+                    let Some(item) = item else {
                         self.report.push(format!("{what}: dropped (no item on that port)"));
                         continue;
                     };
@@ -951,6 +996,11 @@ impl<'m> Parts<'m> {
                     (speed.is_finite() && speed > 0.).then(|| (layer["animation"].as_str().unwrap_or_default().to_owned(), speed))
                 })
             };
+            // The runtime keeps a route only with all seven actions (`SCSeatRuntime.cpp:153`), Retract, Idle and Deploy
+            // included although their durations are the rigs' or none (review round 3, Astra finding 8).
+            for state in ["Retract", "Idle", "Deploy"] {
+                action(state).with_context(|| format!("{what}: no {state} action with a positive speed; the runtime has no route there"))?;
+            }
             let mut body = BTreeMap::new();
             for state in ["Enter", "Select", "Deselect", "Exit"] {
                 let (name, speed) = action(state).with_context(|| format!("{what}: no {state} action with a positive speed"))?;
@@ -984,13 +1034,13 @@ impl<'m> Parts<'m> {
             };
             let (retract_ticks, retract_from) = rig_ticks("Retract")?;
             let (deploy_ticks, deploy_from) = rig_ticks("Deploy")?;
-            // The exit end at the attachment's initial state: the seat pose composed with the exit clip's root delta.
+            // The exit end at the attachment's initial state: the seat's frame, unquantised, composed with the exit clip's root
+            // delta and rounded once (review round 3, Astra finding 7: the pose's stored origin is whole millimetres).
             let (t, r) = root_delta(&body["Exit"].2);
-            let o = pose.initial.origin;
-            let axes = pose.initial.axes.map(|a| V::new(f64::from(a[0]), f64::from(a[1]), f64::from(a[2])) / 1e6);
-            let basis = DMat3::from_cols(axes[0], axes[1], axes[2]);
+            let frame = m.seat_frames.get(&pose.id).copied().with_context(|| format!("{what}: no attachment frame"))?;
+            let basis = DMat3::from_mat4(frame);
             let d = to_pack_vec(t);
-            let end = V::new(f64::from(o[0]), f64::from(o[1]), f64::from(o[2])) / 1000. + basis * d;
+            let end = frame.transform_point3(V::ZERO) + basis * d;
             let rotation = Q::from_mat3(&ortho(basis)) * to_pack_rot(r);
             let exit_position_um = [um(end.x, &what)?, um(end.y, &what)?, um(end.z, &what)?];
             let row = Seat {

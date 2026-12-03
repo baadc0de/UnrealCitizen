@@ -191,9 +191,13 @@ fn the_actor_bounds_hold_at_their_edges() {
         });
         if ok { accepted(b) } else { refused(b, "Crouch: half-segment size[2]") }
     }
-    // The leg gap field: [175, 1,200] mm, 174.999 mm refused by the codec.
+    // The leg gap field: [175, 1,200] mm, 174.999 mm refused by the codec (at 20°, where the slope and clearance rules,
+    // also the codec's since review round 3, hold for the Player's crouched probe).
     for (g, ok) in [(175_000, true), (174_999, false), (1_200_000, true), (1_200_001, false)] {
-        let b = with(&|a| a.stances[actor::CROUCH].height_collider_um = 370_000 + 50_000 + g);
+        let b = with(&|a| {
+            a.stances[actor::CROUCH].height_collider_um = 370_000 + 50_000 + g;
+            a.max_climb_angle_udeg = 20_000_000;
+        });
         if ok { accepted(b) } else { refused(b, "Crouch: leg gap") }
     }
     refused(with(&|a| a.stances[actor::LADDER].height_collider_um = 390_000 + 150_000), "Ladder: heightCollider");
@@ -218,10 +222,13 @@ fn the_actor_bounds_hold_at_their_edges() {
         let b = with(&|a| a.inertia_accel_ppm = v);
         if ok { accepted(b) } else { refused(b, "inertiaAccel") }
     }
-    for (v, ok) in [(20_000_000, true), (19_999_999, false), (70_000_000, true), (70_000_001, false)] {
+    for (v, ok) in [(20_000_000, true), (19_999_999, false), (70_000_001, false)] {
         let b = with(&|a| a.max_climb_angle_udeg = v);
         if ok { accepted(b) } else { refused(b, "maxClimbAngle") }
     }
+    // 70° is within the field, where the Player's probes fail the slope rule (the codec's since review round 3).
+    let e = refusal(with(&|a| a.max_climb_angle_udeg = 70_000_000)).expect("refused");
+    assert!(e.contains("the slope rule") && !e.contains("maxClimbAngle (µdeg)"), "{e}");
     for (v, ok) in [(90_000_000, true), (90_000_001, false)] {
         let b = with(&|a| a.min_slide_angle_udeg = v);
         if ok { accepted(b) } else { refused(b, "minSlideAngle") }
@@ -894,4 +901,63 @@ fn the_provenance_follows_the_rows() {
     short.provenance.pop();
     refused(Body::Interior(short), "provenance has 15 entries, expected one per row (16)");
     let _ = interior::bounds::LINKS;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review round 3 (Astra), finding 11: rules whose operands are all in one section are the section validators'
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The first offset of `needle` in `hay`.
+fn find(hay: &[u8], needle: &[u8]) -> usize {
+    hay.windows(needle.len()).position(|w| w == needle).expect("present")
+}
+
+#[test]
+fn the_actors_slope_and_clearance_rules_are_the_codecs() {
+    // Review r10's actor: Stand at r 800 mm, g 400 mm; at 60° the stance clearance rule fails, at 40° it holds.
+    let wide = |angle: u32| {
+        let mut a = actor();
+        a.stances[actor::STAND].size_um[0] = 800_000;
+        a.stances[actor::STAND].height_collider_um = 800_000 + 150_000 + 400_000;
+        a.stances[actor::STAND].ground_trace_spread_um = [125_000, 125_000];
+        a.stances[actor::CROUCH].ground_trace_spread_um = [125_000, 125_000];
+        a.max_climb_angle_udeg = angle;
+        a
+    };
+    accepted(Body::Actor(wide(40_000_000)));
+    refused(Body::Actor(wide(60_000_000)), "Stand: the stance clearance rule");
+    assert!(Bundle::single("Player", Body::Actor(wide(60_000_000))).encode().is_err());
+    // Hand-encoded: the 40° encoding with its angle word patched to 60°, resealed, is refused by the decoder.
+    let good = Bundle::single("Player", Body::Actor(wide(40_000_000))).encode().unwrap();
+    let (at, pay) = payload(&good, "Player");
+    let k = find(&pay, &40_000_000u32.to_le_bytes());
+    let mut patched = good[..good.len() - 32].to_vec();
+    patched[at + k..at + k + 4].copy_from_slice(&60_000_000u32.to_le_bytes());
+    let e = format!("{:#}", Bundle::decode(&resealed(patched)).unwrap_err());
+    assert!(e.contains("Stand: the stance clearance rule"), "{e}");
+    // The slope rule likewise: Crouch at spread 1,000 mm, g 350 mm, refused at 40°.
+    let mut a = actor();
+    a.stances[actor::CROUCH].ground_trace_spread_um = [1_000_000, 1_000_000];
+    a.max_climb_angle_udeg = 40_000_000;
+    refused(Body::Actor(a), "Crouch: the slope rule");
+}
+
+#[test]
+fn stored_rotations_are_canonical_in_the_codec() {
+    // A seat's exit rotation with a negative w (the same rotation, not the canonical sign), and a ladder's.
+    refused(with(|i| i.seats[0].exit_rotation = [0, 0, 0, -(1 << 30)]), "exit rotation");
+    refused(with(|i| i.ladders[0].rotation = [0, 0, 0, -(1 << 30)]), "rotation");
+    refused(with(|i| i.seats[0].exit_rotation = [0, 0, 0, 1 << 29]), "exit rotation");
+    // Hand-encoded: the canonical seat rotation patched to the negated one, resealed, is refused by the decoder.
+    let good = Bundle::single("ship", with(|_| ())).encode().unwrap();
+    let (at, pay) = payload(&good, "ship");
+    let mut row = Vec::new();
+    for c in [0i32, 0, 0, 1 << 30] {
+        row.extend(c.to_le_bytes());
+    }
+    let k = pay.windows(row.len()).rposition(|w| w == row.as_slice()).expect("the seat's exit rotation");
+    let mut patched = good[..good.len() - 32].to_vec();
+    patched[at + k + 12..at + k + 16].copy_from_slice(&(-(1i32 << 30)).to_le_bytes());
+    let e = format!("{:#}", Bundle::decode(&resealed(patched)).unwrap_err());
+    assert!(e.contains("rotation"), "{e}");
 }

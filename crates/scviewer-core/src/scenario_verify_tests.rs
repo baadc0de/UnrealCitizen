@@ -454,3 +454,14 @@ fn the_terrain_level_is_bound_to_the_definition() {
     let f = c.verify_terrain(Some(&bodies));
     assert!(f.iter().any(|l| l.contains("terrain_mesh does not read")), "{f:#?}");
 }
+
+/// Review round 3 (Astra), finding 12: the configured actor class (`[UnrealCitizen.Prepare] ActorClass`, passed as
+/// `--actor-class`) is the actor section's id; a record prepared for another class is stale.
+#[test]
+fn the_actor_section_is_the_configured_class() {
+    let c = case("actor-class");
+    let record: Record = serde_json::from_value(c.record.clone()).unwrap();
+    assert_eq!(actor_class_failures(&record, &c.content(), "Player"), Vec::<String>::new());
+    let f = actor_class_failures(&record, &c.content(), "Pilot");
+    assert!(f.iter().any(|l| l.contains("actor section Player") && l.contains("Pilot")), "{f:#?}");
+}

@@ -37,6 +37,19 @@ struct Scene {
     animations: Vec<J>,
     files: BTreeMap<String, Vec<u8>>,
     placements: Vec<J>,
+    children: Vec<J>,
+}
+/// The sidecar bucket of a receiving node: `0x%X` of the CRC32 of its case-sensitive name (`FSCClipSampling::BoneHash`),
+/// written here independently of the writer's.
+fn bucket(name: &str) -> String {
+    let mut crc = !0u32;
+    for b in name.bytes() {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ if crc & 1 == 1 { 0xedb8_8320 } else { 0 };
+        }
+    }
+    format!("0x{:X}", !crc)
 }
 impl Scene {
     /// A 30-frame, 30 fps clip owned by `owner`, one fragment entry, keying `bones`: `(node, [(source path, end rotation)])`.
@@ -44,13 +57,13 @@ impl Scene {
         let fragments = json!([{ "fragment": fragment, "frag_tags": [tag], "scopes": [fragment], "guid": guid,
             "animations": [{ "name": name }], "option_weight": 1 }]);
         let mut map = serde_json::Map::new();
-        for (i, (node, variants)) in bones.iter().enumerate() {
+        for (node, variants) in bones {
             let v: Vec<J> = variants
                 .iter()
                 .map(|(source, end)| json!({ "source_node_name": node, "source_skeleton_path": source, "has_position": false,
                     "has_rotation": true, "rotation": [REST, end] }))
                 .collect();
-            map.insert(format!("0x{i}"), J::Array(v));
+            map.insert(bucket(node), J::Array(v));
         }
         let side = json!({ "fps": 30, "frame_count": 30, "owner_entity": owner, "fragments": fragments, "bones": map });
         self.files.insert(format!("{name}.json"), side.to_string().into_bytes());
@@ -69,7 +82,7 @@ impl Scene {
     fn json(&self) -> J {
         json!({ "version": 2, "export_kind": "Decomposed",
             "root_entity": { "entity_name": "ship", "animations": self.animations },
-            "children": [],
+            "children": self.children,
             "interiors": [{ "name": "deck0", "parent_entity_name": "ship", "container_transform": null, "placements": self.placements }] })
     }
     fn model(&self, vehicle: bool) -> Result<(Pack, Model)> {
@@ -195,10 +208,20 @@ fn pos(node: &str, keys: &[[f64; 3]]) -> J {
 impl Scene {
     /// A 30-frame clip with one fragment entry in `scope`, keying `channels`.
     fn raw(&mut self, name: &str, owner: &str, fragment: &str, tag: &str, scope: &str, channels: &[J]) {
+        self.raw_frames(name, owner, fragment, tag, scope, 30, channels);
+    }
+    /// As [`Scene::raw`], `frames` long. Each channel sits in its receiving node's bucket: `bucket_of` when given (a
+    /// channel named otherwise, Kimi finding 2), else its `source_node_name`.
+    #[allow(clippy::too_many_arguments)] // a fixture's fields, each named at its call
+    fn raw_frames(&mut self, name: &str, owner: &str, fragment: &str, tag: &str, scope: &str, frames: u32, channels: &[J]) {
         let fragments = json!([{ "fragment": fragment, "frag_tags": [tag], "scopes": [scope], "guid": name,
             "animations": [{ "name": name }], "option_weight": 1 }]);
-        let bones: serde_json::Map<String, J> = channels.iter().enumerate().map(|(i, c)| (format!("0x{i}"), c.clone())).collect();
-        let side = json!({ "fps": 30, "frame_count": 30, "owner_entity": owner, "fragments": fragments, "bones": bones });
+        let mut bones = serde_json::Map::new();
+        for c in channels {
+            let node = c["bucket_of"].as_str().or(c["source_node_name"].as_str()).unwrap();
+            bones.insert(bucket(node), c.clone());
+        }
+        let side = json!({ "fps": 30, "frame_count": frames, "owner_entity": owner, "fragments": fragments, "bones": bones });
         self.files.insert(format!("{name}.json"), side.to_string().into_bytes());
         self.animations.push(json!({ "name": name, "owner_entity": owner, "sidecar": format!("{name}.json"), "fragments": fragments }));
     }
@@ -327,4 +350,110 @@ fn a_seat_option_weight_is_the_runtimes_binary32() {
     let clips = [json!({ "name": "d", "owner_entity": "seat", "sidecar": "d.json",
         "fragments": [{ "fragment": "SeatState", "frag_tags": ["Deploy"], "option_weight": 1e-50, "animations": [{ "name": "d" }] }] })];
     assert!(motion::fragment_play(&clips, "seat", "SeatState", "Deploy", |_| true).is_empty());
+}
+
+// ---- Review round 3 (Astra, Kimi) ----
+
+/// The door of the aperture `id`.
+fn door_of<'m>(pack: &Pack, model: &'m Model, id: &str) -> &'m Door {
+    let a = pack.apertures.iter().position(|a| a.id == id).unwrap_or_else(|| panic!("no aperture {id}"));
+    model.doors[model.aperture_unit[a].unwrap()].as_ref().unwrap_or_else(|| panic!("{id} is no door"))
+}
+/// A mesh with a collision leaf and a light without collision.
+fn leaf_and_light() -> Vec<u8> {
+    gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "extras": boxed() }, { "name": "light" }]))
+}
+
+#[test]
+fn a_root_doors_completion_counts_only_clips_that_pose_its_collision() {
+    // Astra finding 1: a root door's open outcome plays a 30-frame clip on the collision leaf and a 45-frame clip on a
+    // light without collision: completion 60, playback 90 (§3.2's relevant clips).
+    let mut s = Scene::default();
+    s.raw_frames("open_leaf", "ship", "F", "Open", "A", 30, &[rot("leaf", R1)]);
+    s.raw_frames("open_light", "ship", "F", "Open", "B", 45, &[rot("light", R1)]);
+    s.raw_frames("close_leaf", "ship", "F", "Close", "A", 30, &[rot("leaf", REST)]);
+    s.raw_frames("close_light", "ship", "F", "Close", "B", 45, &[rot("light", REST)]);
+    s.place_glb("A", "a.cgf", "a.glb", leaf_and_light(), false);
+    let (pack, model) = s.model(true).unwrap();
+    let d = door_of(&pack, &model, "ship/F");
+    assert_eq!((d.open_ticks, d.open_play_ticks, d.close_ticks, d.close_play_ticks), (60, 90, 60, 90));
+    // A root door that poses no collision at all (the Golem's personal storage door): completion 0, playback 66.
+    let mut s = Scene::default();
+    s.raw_frames("open", "ship", "F", "Open", "F", 33, &[rot("light", R1)]);
+    s.raw_frames("shut", "ship", "F", "Close", "F", 33, &[rot("light", REST)]);
+    s.place_glb("A", "a.cgf", "a.glb", gltf(json!([{ "name": "light" }])), false);
+    let (pack, model) = s.model(true).unwrap();
+    let d = door_of(&pack, &model, "ship/F");
+    assert_eq!((d.open_ticks, d.open_play_ticks, d.close_ticks, d.close_play_ticks), (0, 66, 0, 66));
+}
+
+#[test]
+fn a_root_rigs_bones_come_from_the_clips_its_calls_select() {
+    // Kimi finding 1: rig A has no aperture of its own but owns an Open clip of the root's fragment F keying its collision
+    // leaf; the root's own Open and Close clips key only its light. The runtime's open call on A prefers A's clip (the
+    // leaf opens), its close call plays the root's (the leaf stays open): the endpoints key different collision channels
+    // (implementation note i18), refused.
+    let mut s = Scene::default();
+    s.raw("a_open", "a.cgf", "F", "Open", "F", &[rot("leaf", R1)]);
+    s.raw("open", "ship", "F", "Open", "F", &[rot("light", R1)]);
+    s.raw("shut", "ship", "F", "Close", "F", &[rot("light", REST)]);
+    s.place_glb("A", "a.cgf", "a.glb", leaf_and_light(), false);
+    let e = error(&s, true);
+    assert!(e.contains("ship/F") && e.contains("leaf rotation"), "{e}");
+}
+
+#[test]
+fn a_door_attached_to_another_doors_moving_helper_is_refused() {
+    // Astra finding 2: child C (a door of its own) hangs on the helper `mount` under P's leaf, which P's door turns; C's
+    // collision follows both doors (implementation note i18), across the instances' boundary.
+    let mut s = Scene::default();
+    s.raw("p_open", "p.cgf", "P", "Open", "P", &[rot("leaf", R1)]);
+    s.raw("p_shut", "p.cgf", "P", "Close", "P", &[rot("leaf", REST)]);
+    s.raw("c_open", "c.cgf", "C", "Open", "C", &[rot("flap", R2)]);
+    s.raw("c_shut", "c.cgf", "C", "Close", "C", &[rot("flap", REST)]);
+    let door = json!({ "open_tag": "Open", "close_tag": "Close", "animation_speed": 1.0, "is_locked": false, "is_opened": false });
+    s.files.insert("p.glb".into(), gltf(json!([{ "name": "leaf", "translation": [0, 1, 0], "extras": boxed(), "children": [1] }, { "name": "mount", "translation": [0, 1, 0] }])));
+    s.files.insert("c.glb".into(), gltf(json!([{ "name": "flap", "extras": boxed() }])));
+    s.children.push(json!({ "entity_name": "P", "parent_entity_name": "ship", "cgf_path": "p.cgf", "mesh_asset": "p.glb", "door": door }));
+    s.children.push(json!({ "entity_name": "C", "parent_entity_name": "P", "parent_node_name": "mount", "cgf_path": "c.cgf", "mesh_asset": "c.glb", "door": door }));
+    let e = error(&s, true);
+    assert!(e.contains("child/1:C/0:flap#0") && e.contains("child/0:P") && e.contains("child/1:C"), "{e}");
+}
+
+#[test]
+fn a_door_clip_binds_by_the_receivers_hash_bucket() {
+    // Kimi finding 2: the door's clip keys `leaf` through `leaf`'s bucket under the channel name `leaf_LOD0`: the runtime
+    // binds it, so the door opens.
+    let mut lod = rot("leaf", R1);
+    lod["source_node_name"] = "leaf_LOD0".into();
+    lod["bucket_of"] = "leaf".into();
+    let mut shut = rot("leaf", REST);
+    shut["source_node_name"] = "leaf_LOD0".into();
+    shut["bucket_of"] = "leaf".into();
+    let (closed, open) = door_endpoints(gltf(json!([{ "name": "leaf", "translation": [0, 2, 0], "extras": boxed() }])), &[lod], &[shut]).unwrap();
+    assert_ne!(open, closed);
+}
+
+#[test]
+fn root_fragments_are_one_identity_whatever_their_case() {
+    // Kimi finding 3: the runtime's fragment identity is an FName, case-insensitive. Open entries under `F` and `f` are
+    // one door (one interaction per rig and fragment), not two doors interrupting each other.
+    let mut s = Scene::default();
+    s.raw("open_up", "ship", "F", "Open", "A", &[rot("leaf", R1)]);
+    s.raw("open_low", "ship", "f", "Open", "B", &[rot("light", R1)]);
+    s.raw("shut", "ship", "F", "Close", "A", &[rot("leaf", REST)]);
+    s.place_glb("A", "a.cgf", "a.glb", leaf_and_light(), false);
+    let (pack, model) = s.model(true).unwrap();
+    let roots: Vec<&str> = pack.apertures.iter().map(|a| a.id.as_str()).filter(|a| a.to_ascii_lowercase().starts_with("ship/f")).collect();
+    assert_eq!(roots, ["ship/F"]);
+    assert!(door_of(&pack, &model, "ship/F").close_ticks > 0);
+    // An Open under `F` and its Close under `f`: one door that closes.
+    let mut s = Scene::default();
+    s.raw("open", "ship", "F", "Open", "A", &[rot("leaf", R1)]);
+    s.raw("shut", "ship", "f", "Close", "A", &[rot("leaf", REST)]);
+    s.place_glb("A", "a.cgf", "a.glb", leaf_and_light(), false);
+    let (pack, model) = s.model(true).unwrap();
+    let a = pack.apertures.iter().find(|a| a.id == "ship/F").unwrap();
+    assert_eq!(a.close_tag.as_deref(), Some("Close"));
+    assert_eq!(door_of(&pack, &model, "ship/F").close_ticks, 60);
 }

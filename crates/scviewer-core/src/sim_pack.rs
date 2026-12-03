@@ -214,6 +214,9 @@ pub(crate) struct Model {
     pub bind_deviation: BTreeMap<u32, f64>,
     /// An environment's doors one row cannot represent, written `other` (implementation note i15).
     pub unrepresentable: Vec<String>,
+    /// Per `Seat` pose id: its initial attachment frame before quantisation (the pose's `initial` matrix in metres, pack
+    /// basis), for the seat's exit end, composed and rounded once (review round 3, Astra finding 7).
+    pub seat_frames: BTreeMap<String, M>,
 }
 /// Every instance's record by the id `place` gives it.
 pub(crate) fn instance_records(scene: &J) -> BTreeMap<String, &J> {
@@ -349,7 +352,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         if let Some(tag) = rest_tag {
             let binds = |c: &J| {
                 motion::channels(Some(c), &self.files, true)
-                    .is_ok_and(|keys| asset.nodes.iter().any(|n| keys.contains_key(&n.name)))
+                    .is_ok_and(|keys| asset.nodes.iter().any(|n| n.animate && keys.contains_key(&motion::bucket(&n.name))))
             };
             for (clip, last) in motion::fragment_play(self.clips, owner, "SeatState", &tag, binds) {
                 none.push(motion::channels(Some(clip), &self.files, last)?);
@@ -367,8 +370,12 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         let moving: Vec<bool> = self.model.aperture_unit.iter().map(|u| u.is_none_or(|u| self.model.doors[u].is_some())).collect();
         let mut influence: Vec<BTreeSet<u32>> = Vec::new();
         let mut shared_objects: Vec<(String, BTreeSet<u32>)> = Vec::new();
+        // What moves the whole instance: the aperture its parent mount rides (a helper on another door, the attachment
+        // boundary: review round 3, Astra finding 2) and its own door.
+        let inherited: BTreeSet<u32> =
+            parent.open.map(|(a, _)| a).into_iter().chain(aperture).filter(|a| moving.get(*a as usize).copied().unwrap_or(false)).collect();
         for node in &asset.nodes {
-            let mut moved_by = node.parent.map(|i| influence[i].clone()).unwrap_or_default();
+            let mut moved_by = node.parent.map_or_else(|| inherited.clone(), |i| influence[i].clone());
             if aperture.is_none() {
                 for c in clip_apertures.iter().filter(|c| moving.get(c.index as usize).copied().unwrap_or(false)) {
                     if c.keys(&id).is_some_and(|(c_closed, c_open)| motion::keys_node(c_open, node) || motion::keys_node(c_closed, node)) {
@@ -466,6 +473,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         if let Some(bone) = record.pointer("/seat/attachment/bone").and_then(J::as_str)
             && let Some(m) = instance.helpers.get(&bone.to_ascii_lowercase())
         {
+            self.model.seat_frames.insert(format!("{id}/{bone}"), canonical() * m.initial() * (canonical() * cry()).inverse());
             self.pack
                 .poses
                 .push(pose(format!("{id}/{bone}"), PoseKind::Seat, *m)?);
@@ -614,14 +622,17 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
             let fragment = fragment.clone().or_else(|| interactions.iter().find(|d| d.rig == *rig).map(|d| d.fragment.clone()));
             units.push(Unit { id: id.clone(), fragment: fragment.unwrap_or_default(), rigs: unit_rigs, bones });
         }
-        // Root fragment units (`<root>/<fragment>`): the rigs without an aperture of their own that the fragment's
-        // root-owned clips bind; the bones those clips key and their ancestors.
+        // Root fragment units (`<root>/<fragment>`, the fragment an FName, case-insensitive: review round 3, Kimi finding 3):
+        // the rigs without an aperture of their own that the fragment's root-owned clips bind; per rig, the bones that pose
+        // the aperture's collision: the shape nodes the clips its door calls select move (a node they key, or a keyed
+        // ancestor's descendant) and their ancestors (review round 3, Astra finding 1 and Kimi finding 1: not every bone
+        // the root's clips key, which counted a light without collision and missed a rig's own clips).
         let free: Vec<usize> = own.iter().filter(|(k, _)| k.starts_with('\u{0}')).map(|(_, (r, _))| *r).collect();
         for fragment in self.root_fragments(name) {
             let clips: Vec<usize> = (0..self.model.catalog.clips.len())
                 .filter(|&c| {
                     let clip = &self.model.catalog.clips[c];
-                    root_owner(&clip.owner, name) && clip.frags.iter().any(|f| f.fragment == fragment && (f.has_tag("Open") || f.has_tag("Close")))
+                    root_owner(&clip.owner, name) && clip.frags.iter().any(|f| f.fragment.eq_ignore_ascii_case(&fragment) && (f.has_tag("Open") || f.has_tag("Close")))
                 })
                 .collect();
             let mut unit_rigs = vec![];
@@ -631,19 +642,28 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
                 if tracks.is_empty() {
                     continue;
                 }
+                let keyed: BTreeSet<String> = doors::call_clips(&self.model.catalog, &rigs[r], &fragment)
+                    .into_iter()
+                    .flat_map(|c| self.model.catalog.binding(c, &rigs[r]))
+                    .map(|t| t.bone)
+                    .collect();
                 let asset = self.asset(&rigs[r].mesh)?;
                 let mut set = BTreeSet::new();
-                for n in asset.nodes.iter().filter(|n| tracks.contains(&n.name)) {
-                    let mut p = Some(n);
+                for (i, _) in asset.nodes.iter().enumerate().filter(|(_, n)| !n.shapes.is_empty()) {
+                    let mut chain = vec![];
+                    let mut p = Some(i);
                     while let Some(x) = p {
-                        set.insert(x.name.clone());
-                        p = x.parent.map(|i| &asset.nodes[i]);
+                        chain.push(asset.nodes[x].name.clone());
+                        p = asset.nodes[x].parent;
+                    }
+                    if chain.iter().any(|n| keyed.contains(n)) {
+                        set.extend(chain);
                     }
                 }
                 unit_rigs.push(r);
                 bones.insert(r, set);
             }
-            self.root_units.insert(fragment.clone(), units.len());
+            self.root_units.insert(fragment.to_ascii_lowercase(), units.len());
             units.push(Unit { id: format!("{name}/{fragment}"), fragment, rigs: unit_rigs, bones });
         }
         let mut found = vec![];
@@ -712,15 +732,16 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
         Ok(())
     }
     /// The root's own door and panel fragments (N6b): each fragment of a root-owned clip that carries `Open` in either
-    /// tag array (`CollectDoors`' `HasTag`, finding r34-k10), the landing gear's apart, in first-appearance order.
+    /// tag array (`CollectDoors`' `HasTag`, finding r34-k10), the landing gear's apart, in first-appearance order; one
+    /// fragment whatever its case (an FName), under its first spelling (review round 3, Kimi finding 3).
     fn root_fragments(&self, name: &str) -> Vec<String> {
         let mut fragments: Vec<String> = vec![];
         for c in self.clips.iter().filter(|c| root_owned(c, name)) {
             for f in arr(&c["fragments"]) {
                 if let Some(fragment) = f["fragment"].as_str()
-                    && fragment != "Landing_Gear"
+                    && !fragment.eq_ignore_ascii_case("Landing_Gear")
                     && has_tag(f, "Open")
-                    && !fragments.iter().any(|x| x == fragment)
+                    && !fragments.iter().any(|x| x.eq_ignore_ascii_case(fragment))
                 {
                     fragments.push(fragment.to_owned());
                 }
@@ -787,6 +808,7 @@ fn assemble<'s, 'a>(
             has_lift: false,
             bind_deviation: BTreeMap::new(),
             unrepresentable: vec![],
+            seat_frames: BTreeMap::new(),
         },
     };
     b.plan(scene, name, vehicle)?;
@@ -829,13 +851,15 @@ fn assemble<'s, 'a>(
     // the earlier bake for every instance (open: that clip's last keys; closed: a separate Close clip's last keys, or the
     // same clip's first keys). They start closed, as the game spawns a door without data.
     let root_clips: Vec<&J> = b.clips.iter().filter(|c| root_owned(c, name)).collect();
-    let tagged = |c: &J, fragment: &str, tag: &str| arr(&c["fragments"]).iter().any(|f| f["fragment"].as_str() == Some(fragment) && has_tag(f, tag));
+    let tagged = |c: &J, fragment: &str, tag: &str| {
+        arr(&c["fragments"]).iter().any(|f| f["fragment"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(fragment)) && has_tag(f, tag))
+    };
     for fragment in b.root_fragments(name) {
         let Some(open_clip) = root_clips.iter().copied().find(|c| tagged(c, &fragment, "Open")) else {
             continue;
         };
         let close_clip = root_clips.iter().copied().find(|c| tagged(c, &fragment, "Close") && !std::ptr::eq(*c, open_clip));
-        let unit = b.root_units.get(&fragment).copied();
+        let unit = b.root_units.get(&fragment.to_ascii_lowercase()).copied();
         let plan = unit.and_then(|u| b.model.doors[u].as_ref()).map(|d| d.bakes.clone());
         let riders = match plan {
             Some(bakes) => {

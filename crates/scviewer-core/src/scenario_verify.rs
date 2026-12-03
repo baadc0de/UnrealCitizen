@@ -173,6 +173,23 @@ fn load(content: &Path, rel: &str, recorded: &str, what: &str) -> Result<Loaded>
     Ok(Loaded { bundle })
 }
 
+/// The configured actor class (`[UnrealCitizen.Prepare] ActorClass`, `--actor-class`) against the record's actor pack:
+/// its one actor section's id is that class, so a record prepared for another class is stale (review round 3, Astra
+/// finding 12). One line per failure; an empty list is a pass.
+pub fn actor_class_failures(record: &Record, content: &Path, class: &str) -> Vec<String> {
+    let Some(a) = &record.actor else { return vec!["the record has no actor pack, so no actor class".into()] };
+    match load(content, &a.pack, &a.pack_digest, "actor") {
+        Err(e) => vec![format!("{e:#}")],
+        Ok(l) => match l.bundle.sections.as_slice() {
+            [s] if s.body.kind() == Kind::Actor && s.id == class => vec![],
+            other => vec![format!(
+                "actor ({}): its {} is not the configured ActorClass {class} (DefaultGame.ini [UnrealCitizen.Prepare]); prepare the scenario again",
+                a.pack,
+                other.iter().map(|s| format!("{} section {}", s.body.kind().name(), s.id)).collect::<Vec<_>>().join(", ")
+            )],
+        },
+    }
+}
 /// Run every check; one line per failure, in a stable order. An empty list is a pass. `route_name` is the `name` of the
 /// route file the definition's `world` names, as the caller read it (`--route-name`): required exactly when the record
 /// has a world, whose section id must equal it.

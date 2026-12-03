@@ -147,6 +147,10 @@ enum Command {
         /// hold when the record's definition has `terrain_mesh` (its `name` must equal `--route-name`).
         #[arg(long)]
         route: Option<PathBuf>,
+        /// The configured actor class (`[UnrealCitizen.Prepare] ActorClass`): the record's actor section id must equal it
+        /// (WP-F8 §3.5; the prep step's deep check passes it).
+        #[arg(long)]
+        actor_class: Option<String>,
     },
     /// The Hurston surface mesh (WP-F10 §7), archive-free: the elevation map of the body above `--frame` (a structured
     /// path below the system root, JSON as in the scenario definition), `(2n+1)²` vertices around the frame origin's
@@ -390,7 +394,7 @@ pub(crate) fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if let Command::ScenarioVerify { scenario, record, content, route_name, route } = &cli.command {
+    if let Command::ScenarioVerify { scenario, record, content, route_name, route, actor_class } = &cli.command {
         // No archive: the record and the packs it names.
         let text = std::fs::read_to_string(record).with_context(|| format!("reading {}", record.display()))?;
         let parsed: scviewer_core::scenario_verify::Record =
@@ -419,13 +423,16 @@ pub(crate) fn main() -> Result<()> {
             }
             None => None,
         };
-        let failures = scviewer_core::scenario_verify::verify_with_terrain(
+        let mut failures = scviewer_core::scenario_verify::verify_with_terrain(
             scenario,
             route_name.as_deref(),
             route.as_ref().map(|r| r.terrain.as_slice()),
             &parsed,
             &content,
         );
+        if let Some(class) = actor_class {
+            failures.extend(scviewer_core::scenario_verify::actor_class_failures(&parsed, &content, class));
+        }
         for f in &failures {
             println!("FAIL {f}");
         }

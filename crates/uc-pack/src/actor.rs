@@ -46,6 +46,8 @@ pub mod bounds {
     pub const RADIUS: (u32, u32) = (150_000, 800_000);
     /// Stance half-segment `size[2]`, µm.
     pub const HALF_SEGMENT: (u32, u32) = (25_000, 300_000);
+    /// The stance clearance rule's margin: two skins (WP-F8 §3.4, finding r11-2), µm.
+    pub const CLEARANCE_UM: f64 = 2_000.0;
     /// Leg gap `g = hc − h − r`, µm: the codec's range (an admitted bundle's floor is the cross-section rule's).
     pub const LEG_GAP: (u32, u32) = (175_000, 1_200_000);
     /// Each `groundTraceSpreadSizes` entry, µm.
@@ -224,6 +226,7 @@ impl Actor {
             self.default_gait,
             GAITS.len() - 1
         );
+        self.slope_and_clearance()?;
         let names = Self::field_names();
         ensure!(
             self.provenance.len() == names.len(),
@@ -233,6 +236,36 @@ impl Actor {
         );
         if let Some(i) = self.provenance.iter().position(String::is_empty) {
             anyhow::bail!("provenance of {} is empty", names[i]);
+        }
+        Ok(())
+    }
+    /// The slope rule for every stance and the stance clearance rule for the walking stances (Stand, Crouch): all their
+    /// operands are this section's, so the codec checks them (WP-F8 §3.4; review round 3, Astra finding 11: they were
+    /// admission's alone). `libm`'s `sin`, `cos`, `tan` in `f64`.
+    fn slope_and_clearance(&self) -> Result<()> {
+        let theta = f64::from(self.max_climb_angle_udeg) * 1e-6 * core::f64::consts::PI / 180.0;
+        let (s, c, t) = (libm::sin(theta), libm::cos(theta), libm::tan(theta));
+        for (k, st) in self.stances.iter().enumerate() {
+            let name = STANCES[k];
+            let g = f64::from(st.leg_gap_um().expect("checked above"));
+            let r_g = f64::from(st.probe_diameter_um()) / 2.0;
+            ensure!(
+                r_g * s * t <= g / 2.0,
+                "{name}: the slope rule r_g · sin θ · tan θ = {:.3} µm exceeds g ÷ 2 = {:.1} µm at maxClimbAngle {} µdeg (WP-F8 §3.4)",
+                r_g * s * t,
+                g / 2.0,
+                self.max_climb_angle_udeg
+            );
+            if matches!(k, STAND | CROUCH) {
+                let r = f64::from(st.radius_um());
+                ensure!(
+                    (g + r) * c >= r + bounds::CLEARANCE_UM,
+                    "{name}: the stance clearance rule (g + r) · cos θ = {:.3} µm is below r + 2 mm = {:.0} µm at maxClimbAngle {} µdeg (WP-F8 §3.4)",
+                    (g + r) * c,
+                    r + bounds::CLEARANCE_UM,
+                    self.max_climb_angle_udeg
+                );
+            }
         }
         Ok(())
     }

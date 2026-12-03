@@ -8,7 +8,7 @@ const UP: [f64; 4] = [0., 0., 0., 1.];
 const TURNED: [f64; 4] = [0., 0., 1., 0.];
 
 fn channel(own_last: u32, own_fps: u32, first: [f64; 4], last: [f64; 4]) -> Channel {
-    Channel { source_path: "door.cga".into(), rotation: Some((first, last)), position: None, own_last, own_fps, anchor: None }
+    Channel { source_path: "door.cga".into(), rotation: Some((first, last)), position: None, own_last, own_fps, anchor: None, name: String::new() }
 }
 fn frag(fragment: &str, tags: &[&str], scopes: &[&str], speed: f32, key: &str, clip: &str) -> Frag {
     Frag {
@@ -32,7 +32,7 @@ fn clip(name: &str, owner: &str, fps: u32, last: u32, frags: Vec<Frag>, bones: &
         fps,
         last_frame: last,
         frags,
-        channels: bones.iter().map(|(b, own)| (b.to_string(), vec![channel(*own, fps, UP, TURNED)])).collect(),
+        channels: bones.iter().map(|(b, own)| (bucket(b), vec![Channel { name: b.to_string(), ..channel(*own, fps, UP, TURNED) }])).collect(),
         cyclic: false,
     }
 }
@@ -329,7 +329,7 @@ fn a_reversible_doors_tracks_end_together() {
     let e = err(run(vec![unequal(shared())], &generic_rig, &u));
     assert!(e.contains("track leaf ends at frame 60"), "{e}");
     let mut equal = unequal(shared());
-    equal.channels.get_mut("leaf").unwrap()[0].own_last = 90;
+    equal.channels.get_mut(&bucket("leaf")).unwrap()[0].own_last = 90;
     let d = run(vec![equal], &generic_rig, &u).unwrap().unwrap();
     assert_eq!(d.close_mode, CloseMode::ReversibleShared);
 }
@@ -372,8 +372,8 @@ fn independent_strokes_on_a_shared_rig() {
         let mut a = clip("a", "door", 30, 30, vec![frag("A", &["Open"], &[sa], 1., "a", "a"), frag("A", &["Close"], &[sa], -1., "ac", "a")], &[("leaf_a", 30)]);
         let mut b = clip("b", "door", 30, 30, vec![frag("B", &["Open"], &[sb], 1., "b", "b"), frag("B", &["Close"], &[sb], -1., "bc", "b")], &[("leaf_b", 30)]);
         if latch {
-            a.channels.insert("latch".into(), vec![channel(30, 30, UP, TURNED)]);
-            b.channels.insert("latch".into(), vec![channel(30, 30, UP, TURNED)]);
+            a.channels.insert(bucket("latch"), vec![channel(30, 30, UP, TURNED)]);
+            b.channels.insert(bucket("latch"), vec![channel(30, 30, UP, TURNED)]);
         }
         Catalog { clips: vec![a, b] }
     };
@@ -521,7 +521,7 @@ fn read_clip(name: &str, scope: &str, weight: f64, start: Option<[f64; 4]>) -> C
     let fragments = serde_json::json!([{ "fragment": "F", "frag_tags": ["Open"], "scopes": [scope], "guid": name,
         "animations": [{ "name": name }], "option_weight": weight }]);
     let mut side = serde_json::json!({ "fps": 30, "frame_count": 30, "fragments": fragments, "owner_entity": "door",
-        "bones": { "0x1": { "source_node_name": "leaf", "source_skeleton_path": "door.cga", "has_position": false, "has_rotation": true,
+        "bones": { bucket("leaf"): { "source_node_name": "leaf", "source_skeleton_path": "door.cga", "has_position": false, "has_rotation": true,
             "rotation": [[1., 0., 0., 0.], [0.8, 0., 0., 0.6]] } } });
     if let Some(s) = start {
         side["start_rotation"] = serde_json::json!(s);
@@ -552,4 +552,62 @@ fn competing_endpoints_are_compared_after_the_anchor() {
     // Equal anchors: one endpoint.
     let d = run(vec![read_clip("x", "S", 1., Some([0.6, 0., 0., 0.8])), read_clip("y", "S", 1., Some([0.6, 0., 0., 0.8])), shut()], &rigs, &u);
     assert!(d.unwrap().is_some());
+}
+
+// ---- Review round 3 (Astra, Kimi) ----
+
+/// The runtime's bone hash (`FSCClipSampling::BoneHash`: standard CRC32 of the case-sensitive UTF-8 name), as the
+/// sidecar bucket key `0x%X`; written here independently of the writer's.
+fn bucket(name: &str) -> String {
+    let mut crc = !0u32;
+    for b in name.bytes() {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ if crc & 1 == 1 { 0xedb8_8320 } else { 0 };
+        }
+    }
+    format!("0x{:X}", !crc)
+}
+
+#[test]
+fn competing_close_options_of_a_shared_clip_at_opposite_signs_are_refused() {
+    // Astra finding 3: clip t opens at +1; two competing close options (one scope) play it at −1 and at +1. The runtime
+    // draws either: the door closes by reversal or not at all. Refused in both option-key orders.
+    let rigs = [rig("r", "door", &["leaf"], None)];
+    let u = unit("F", vec![0], &["leaf"]);
+    for (neg, pos) in [("a", "b"), ("b", "a")] {
+        let c = clip(
+            "t",
+            "door",
+            30,
+            30,
+            vec![frag("F", &["Open"], &["S"], 1., "o", "t"), frag("F", &["Close"], &["S"], -1., neg, "t"), frag("F", &["Close"], &["S"], 1., pos, "t")],
+            &[("leaf", 30)],
+        );
+        let e = err(run(vec![c], &rigs, &u));
+        assert!(e.contains("forward in some options and backward in others"), "{neg}/{pos}: {e}");
+    }
+}
+
+#[test]
+fn a_channel_binds_through_the_receivers_hash_bucket() {
+    // Kimi finding 2: the runtime picks the sidecar bucket by the receiving node's hash (`DeriveBinding`,
+    // `SCAnimImporter.cpp:176`), whatever the channel's own node name (CHR/SKIN and LOD names differ).
+    let rotation = |name: &str, source: &str| {
+        serde_json::json!({ "source_node_name": name, "source_skeleton_path": source, "has_position": false, "has_rotation": true,
+            "rotation": [[1., 0., 0., 0.], [0.8, 0., 0., 0.6]] })
+    };
+    let read = |variants: Vec<serde_json::Value>| {
+        let fragments = serde_json::json!([{ "fragment": "F", "frag_tags": ["Open"], "scopes": ["S"], "animations": [{ "name": "t" }] }]);
+        let side = serde_json::json!({ "fps": 30, "frame_count": 30, "fragments": fragments, "owner_entity": "door",
+            "bones": { bucket("leaf"): variants } });
+        Catalog { clips: vec![Catalog::clip(&serde_json::json!({ "name": "t" }), &side, "root").unwrap()] }
+    };
+    let r = Rig { mesh: "door_left.glb".into(), ..rig("r", "door", &["leaf"], None) };
+    let cat = read(vec![rotation("leaf_LOD0", "door_left.cga")]);
+    assert!(cat.binds(0, &r));
+    assert_eq!(cat.binding(0, &r).iter().map(|t| t.bone.as_str()).collect::<Vec<_>>(), ["leaf"]);
+    // In one bucket, the exactly named variant scores 1,000 above path tokens (`ProvenanceScore`).
+    let cat = read(vec![rotation("leaf_LOD0", "door_left.cga"), rotation("LEAF", "other.cga")]);
+    assert_eq!(cat.binding(0, &r)[0].channel.source_path, "other.cga");
 }
