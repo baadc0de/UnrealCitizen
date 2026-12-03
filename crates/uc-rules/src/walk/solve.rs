@@ -214,6 +214,51 @@ impl Problem<'_> {
         out.into_iter().map(|e| e.2).collect()
     }
 
+    /// A face's feasible-side unit normal in the walker's frame (a contact's `n̂_j`, a limit face's `∓ê_k`).
+    fn outward(&self, face: Face) -> V {
+        let (n, _) = self.equality(face);
+        match face {
+            Face::Limit(_, true) => geom::scale(n, -1.0),
+            _ => n,
+        }
+    }
+    /// The fallback's one direction (§4.5 step 4, finding r21-5) at the nearest rounding `at`: the normalised sum of the
+    /// feasible-side normals of everything `F` refuses there, under the grounded law projected into the support plane;
+    /// when that sum is shorter than 10⁻³ (opposing failures), the most violated face's alone, projected likewise (ties
+    /// as in step 2: the lower canonical key, contacts before the limit faces, those in axis order, `+` before `−`;
+    /// review of PR #107, Kimi finding 6). `None` when that is degenerate too.
+    fn fallback_direction(&self, at: [i128; 3]) -> Option<V> {
+        let onto_plane = |u: V| match self.plane {
+            Some(ns) => geom::sub(u, geom::scale(ns, geom::dot(u, ns))),
+            None => u,
+        };
+        let mut u = [0.0; 3];
+        for face in self.faces() {
+            if self.violation(face, at) > 0.0 {
+                u = geom::add(u, self.outward(face));
+            }
+        }
+        let mut u = onto_plane(u);
+        if geom::len(u) < 1e-3 {
+            let order = |face: Face| match face {
+                Face::Con(j) => (0, Some(self.cons[j].key), 0, false),
+                Face::Limit(k, upper) => (1, None, k, !upper),
+            };
+            let mut worst: Option<(f64, Face)> = None;
+            for face in self.faces() {
+                let v = self.violation(face, at);
+                if v > 0.0 && worst.is_none_or(|(w, wf)| v > w || (v == w && order(face) < order(wf))) {
+                    worst = Some((v, face));
+                }
+            }
+            u = onto_plane(self.outward(worst?.1));
+            if geom::len(u) < 1e-3 {
+                return None;
+            }
+        }
+        geom::normalise(u)
+    }
+
     /// Solve: the first lattice point `F` accepts, by §4.5's loop; `[0; 3]` at worst (always accepted: every constraint
     /// is frozen), with whether the loop ended there without converging.
     pub fn solve(&self) -> ([i128; 3], bool) {
@@ -243,22 +288,7 @@ impl Problem<'_> {
                     }
                 }
             }
-            // The fallback along one direction: the feasible-side normals of what F refuses at the nearest rounding.
-            let mut u = [0.0; 3];
-            for face in self.faces() {
-                if self.violation(face, ranked[0]) > 0.0 {
-                    let (n, _) = self.equality(face);
-                    let n = match face {
-                        Face::Limit(_, true) => geom::scale(n, -1.0),
-                        _ => n,
-                    };
-                    u = geom::add(u, n);
-                }
-            }
-            if let Some(ns) = self.plane {
-                u = geom::sub(u, geom::scale(ns, geom::dot(u, ns)));
-            }
-            if let Some(u) = geom::normalise(u).filter(|_| geom::len(u) >= 1e-3) {
+            if let Some(u) = self.fallback_direction(ranked[0]) {
                 let mut step = 1.0;
                 while step <= 64.0 {
                     for v in self.roundings(geom::add(p, geom::scale(u, step))) {
@@ -323,5 +353,43 @@ mod tests {
         let p = Problem { x: [lim, lim, 0], cons: &cons, plane: None, limits: Some([(-lim, lim); 3]) };
         let (v, _) = p.solve();
         assert!((v[0] - 3_000_000_000).abs() <= 2 && v[1] == lim && v[2] == 0, "{v:?}");
+    }
+
+    /// Review of PR #107 (Kimi, finding 6): §4.5 step 4's direction when the feasible-side normals of what `F` refuses
+    /// cancel (their sum shorter than 10⁻³): the most violated face's normal alone, ties to the lower canonical key,
+    /// contacts before limit faces. Displacement: two contacts 5·10⁻⁴ rad from antiparallel (not an opposing pair) both
+    /// refused at a point between their planes, in either key order, and under the grounded
+    /// law two slopes whose sum projects to zero in the support plane; velocity: a contact against the `+x` limit face.
+    /// Before, the direction was dropped and the response was zero.
+    #[test]
+    fn opposing_failures_fall_back_to_the_most_violated_face() {
+        let tilt = 5e-4f64;
+        let near = [-tilt.cos(), tilt.sin(), 0.0];
+        let close = |u: V, w: V| geom::len(geom::sub(u, w)) < 1e-12;
+        for (ka, kb) in [(0u8, 1u8), (1, 0)] {
+            // `x ≥ 10` and `near · x ≥ −2` (about `x ≤ 2`): at x = 5 the first is violated by 5, the second by about 3.
+            let mut a = wall([1.0, 0.0, 0.0], -10.0);
+            let mut b = wall(near, 2.0);
+            a.key.2 = ka;
+            b.key.2 = kb;
+            let cons = [a, b];
+            let p = Problem { x: [5, 0, 0], cons: &cons, plane: None, limits: None };
+            assert!(close(p.fallback_direction([5, 0, 0]).expect("a direction"), [1.0, 0.0, 0.0]), "the most violated, keys {ka} {kb}");
+        }
+        // Grounded: slopes (±0.6, 0, 0.8) refused together sum to (0, 0, 1.6), nothing in the plane: the more violated's
+        // in-plane part.
+        let s1 = wall([0.6, 0.0, 0.8], -30.0);
+        let s2 = wall([-0.6, 0.0, 0.8], -10.0);
+        let cons = [s1, s2];
+        let p = Problem { x: [0, 0, 0], cons: &cons, plane: Some([0.0, 0.0, 1.0]), limits: None };
+        assert!(close(p.fallback_direction([0, 0, 0]).expect("a direction"), [1.0, 0.0, 0.0]));
+        // Velocity: a contact `v_x ≥ 120` against the `+x` limit 100 at v_x = 110 — violated by 10 each: the contact first.
+        let cons = [wall([1.0, 0.0, 0.0], -120.0)];
+        let p = Problem { x: [110, 0, 0], cons: &cons, plane: None, limits: Some([(-100, 100); 3]) };
+        assert_eq!(p.violation(Face::Con(0), [110, 0, 0]), p.violation(Face::Limit(0, true), [110, 0, 0]));
+        assert!(close(p.fallback_direction([110, 0, 0]).expect("a direction"), [1.0, 0.0, 0.0]), "a contact before a limit face");
+        // The limit face alone more violated: its `−x`.
+        let p = Problem { x: [115, 0, 0], cons: &cons, plane: None, limits: Some([(-100, 100); 3]) };
+        assert!(close(p.fallback_direction([115, 0, 0]).expect("a direction"), [-1.0, 0.0, 0.0]), "the limit face");
     }
 }
