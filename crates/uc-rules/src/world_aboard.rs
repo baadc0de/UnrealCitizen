@@ -484,6 +484,7 @@ impl<M: FlightModel> World<M> {
             if si.interior.apertures.is_empty() {
                 continue;
             }
+            let before = doors.clone();
             // (1) occupancy, per sensor in data order.
             if !si.interior.sensors.is_empty() {
                 let boxes = self.walker_boxes(id);
@@ -534,6 +535,19 @@ impl<M: FlightModel> World<M> {
                 let mut row = si.door(&doors, a);
                 si.settle(a, &mut row, k);
                 si.set_door(&mut doors, a, row);
+            }
+            // The activation check (§4.5, finding r11-3): a walker within `r − 0.5 mm` of a triangle newly in force for
+            // this tick is counted once in `walk_overlaps`; no walker is moved.
+            for a in 0..si.interior.apertures.len() as u32 {
+                let was = si.collision_open(a, &si.door(&before, a), k);
+                let now = si.collision_open(a, &si.door(&doors, a), k);
+                if was != now {
+                    for w in self.walkers_meeting(id, &si, &lifts, a, now, 0.5, k, false) {
+                        if self.walk_tick.overlapped.insert(w) {
+                            self.walk_counts.overlaps = self.walk_counts.overlaps.saturating_add(1);
+                        }
+                    }
+                }
             }
             self.put_rows(id, doors, lifts);
         }

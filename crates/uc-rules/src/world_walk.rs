@@ -22,6 +22,8 @@ pub(crate) struct WalkTick {
     pub tick: u64,
     pub poses: BTreeMap<PersistId, (Exact, Quat)>,
     pub carriages: BTreeMap<PersistId, Vec<i64>>,
+    /// The walkers already counted in `walk_overlaps` this tick (one per walker-tick).
+    pub overlapped: std::collections::BTreeSet<PersistId>,
 }
 
 /// The walker diagnostics (`UcStatus` v3.4): walker-ticks, never state.
@@ -248,21 +250,44 @@ impl<M: FlightModel> World<M> {
         a: u32,
         k: u64,
     ) -> bool {
-        let Some(e) = self.exec.states().get(&ship) else { return false };
+        !self.walkers_meeting(ship, si, lifts, a, false, 0.0, k, true).is_empty()
+    }
+
+    /// The walkers whose capsule axis lies within `r − slack` of aperture `a`'s triangles of one endpoint (`open`: its
+    /// open triangles, objects without them skipped; else its rest triangles), at tick `k`; `first` stops at one.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn walkers_meeting(
+        &self,
+        ship: PersistId,
+        si: &ShipInterior,
+        lifts: &BTreeMap<u32, crate::aboard::LiftRow>,
+        a: u32,
+        open: bool,
+        slack_mm: f64,
+        k: u64,
+        first: bool,
+    ) -> Vec<PersistId> {
+        let mut out = Vec::new();
+        let Some(e) = self.exec.states().get(&ship) else { return out };
         let pack = self.content.vehicle(e.content).expect("a vehicle");
         let walkers = self.walkers_near(ship);
         if walkers.is_empty() {
-            return false;
+            return out;
         }
         for &o in &si.objects_of[a as usize] {
             let object = &pack.objects[o as usize];
             if object.layer == uc_pack::Layer::Grid {
                 continue;
             }
+            let tris = match (open, &object.open_triangles) {
+                (false, _) => &object.triangles,
+                (true, Some(t)) => t,
+                (true, None) => continue,
+            };
             let offset = si.carriage_of[o as usize].map(|l| {
                 (si.lifts[l as usize].axis, Self::carriage_offset(si, l, &si.lift(lifts, l), k))
             });
-            for t in &object.triangles {
+            for t in tris {
                 let v: [Exact; 3] = t.map(|p| {
                     let mut v = p.map(|c| i128::from(c) * position::PER_MM);
                     if let Some((axis, w)) = offset {
@@ -270,18 +295,24 @@ impl<M: FlightModel> World<M> {
                     }
                     v
                 });
-                for (_, [sa, sb], d) in &walkers {
+                for (id, [sa, sb], d) in &walkers {
+                    if out.contains(id) {
+                        continue;
+                    }
                     let c: Exact = std::array::from_fn(|i| (sa[i] + sb[i]) / 2);
                     let q = Query { c, axis: [0.0, 0.0, 1.0], h_mm: 0.0, r_mm: d.r_mm, d: [0; 3] };
                     let f = Frame64 { a: rel(&Frame64::of(&q), *sa), b: rel(&Frame64::of(&q), *sb), ..Frame64::of(&q) };
                     let tri = v.map(|p| rel(&f, p));
-                    if f.closest(0.0, &tri).0 <= d.r_mm {
-                        return true;
+                    if f.closest(0.0, &tri).0 <= d.r_mm - slack_mm {
+                        out.push(*id);
+                        if first {
+                            return out;
+                        }
                     }
                 }
             }
         }
-        false
+        out
     }
 
     /// The capsule AABBs (ship frame, s-units) of the walkers whose contact set includes ship `ship` (§6.2's sensors).
@@ -513,6 +544,9 @@ impl<M: FlightModel> World<M> {
                 x.orientation = winput::facing_quat(facing);
                 x.walker = Some(part);
             });
+            if counted.overlap {
+                self.walk_tick.overlapped.insert(id);
+            }
             self.count(counted);
         }
     }
