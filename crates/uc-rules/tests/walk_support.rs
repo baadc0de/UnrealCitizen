@@ -1200,7 +1200,7 @@ fn a_corridor_of_a_ship_wall_and_a_hangar_wall() {
                 if let Op::Walk(_, w) = &mut op {
                     w.move_ppm = [1_000_000, side];
                 }
-                sim.step(&[op.clone()]);
+                sim.step(&[op]);
                 if let Some(t) = twin.as_mut() {
                     let t: &mut Sim<Coast> = t;
                     t.step(&[op]);
@@ -1335,7 +1335,7 @@ fn the_position_bound_cuts_the_move_before_the_ground_step() {
     let mut twin = restored(&sim);
     for _ in 0..5 {
         let op = walk(&sim, 0);
-        sim.step(&[op.clone()]);
+        sim.step(&[op]);
         twin.step(&[op]);
         assert_eq!(twin.w.state_hash(), sim.w.state_hash());
     }
