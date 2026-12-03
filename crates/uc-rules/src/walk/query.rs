@@ -26,8 +26,8 @@ pub enum Geo {
     /// Phase A's: the carriage `own` (member index, lift) at its end offset, every other carriage swept.
     PhaseA { own: Option<(u32, u32)> },
     /// The transport's: Phase A's less the support's rigid part — the member `rigid` (index) without its carriages
-    /// (`Some(lift)` excludes only that carriage and the carriages stepping as it does; `None` excludes the member's
-    /// non-carriage geometry and its parked carriages).
+    /// (`Some(lift)` excludes only that carriage and the carriages moving as it does — the same axis and signed offset;
+    /// `None` excludes the member's non-carriage geometry and its parked carriages).
     Transport { rigid: u32, carriage: Option<u32> },
 }
 
@@ -152,11 +152,15 @@ pub fn gather(m: &Member, q: &Query, geo: Geo, overlap: &BTreeSet<FaceKey>, hull
             Geo::End => false,
             Geo::PhaseA { own } => own != Some((m.index, l)),
             Geo::Transport { rigid, carriage } => {
+                // Moving with the support: the same displacement vector — axis and signed offset — as the support's
+                // carriage (review of PR #107, Kimi finding 2), or none beside a non-carriage support.
+                let moved = |axis: usize, d: i64| (d != 0).then_some((axis, d));
                 let same = rigid == m.index
-                    && match carriage {
-                        Some(c) => w1 - w0 == m.carriage_end[c as usize] - m.carriage_start[c as usize],
-                        None => w1 == w0,
-                    };
+                    && moved(axis, w1 - w0)
+                        == match carriage {
+                            Some(c) => moved(interior.lifts[c as usize].axis, m.carriage_end[c as usize] - m.carriage_start[c as usize]),
+                            None => None,
+                        };
                 if same {
                     continue;
                 }
@@ -458,6 +462,73 @@ mod tests {
                 }
                 want.sort();
                 assert_eq!(got, want, "hull {use_hull}, door open {door_open}, query {c:?} + {d:?}");
+            }
+        }
+    }
+
+    /// Review of PR #107 (Kimi, finding 2): the transport's geometry leaves out only the carriages moving with the
+    /// support — the same axis and the same signed offset (§4.3: everything outside the support's rigid part). Two
+    /// carriage plates crossing at the query, lift 0 the support's: lift 1 moving the same 50 mm on another axis is swept,
+    /// as is one moving 50 mm back on the same axis; one moving the same 50 mm on the same axis, and a parked one beside a
+    /// parked support, move with it and are left out.
+    #[test]
+    fn the_transport_leaves_out_only_carriages_moving_with_the_support() {
+        use crate::aboard::{LiftData, ShipInterior};
+        use uc_pack::interior::{Interior, Owner};
+        let plate = |z: i32| -> Vec<Triangle> {
+            vec![[[-1_000, -1_000, z], [1_000, -1_000, z], [1_000, 1_000, z]], [[-1_000, -1_000, z], [1_000, 1_000, z], [-1_000, 1_000, z]]]
+        };
+        let pack = Pack {
+            frame: "f".into(),
+            objects: vec![
+                Object { id: "a".into(), layer: Layer::Deck, triangles: plate(0), aperture: None, open_triangles: None },
+                Object { id: "b".into(), layer: Layer::Deck, triangles: plate(200), aperture: None, open_triangles: None },
+            ],
+            apertures: vec![],
+            poses: vec![],
+            supports: vec![],
+        };
+        let carriage_of = vec![Some(0), Some(1)];
+        let forest = Forest::build(&pack, &carriage_of, 2);
+        let d = 50 * PER_MM as i64;
+        for (axis_b, offset_b, swept) in [(2, d, true), (0, -d, true), (0, d, false), (1, 0, true)] {
+            for support_offset in [d, 0] {
+                let lift = |axis: usize| LiftData { axis, offsets: vec![0, d], lo_mm: [-1_000; 3], hi_mm: [1_000; 3] };
+                let si = ShipInterior {
+                    interior: Interior::inert(Owner::Vehicle, 0),
+                    initial_open: vec![],
+                    lift_of: vec![],
+                    sensors_of: vec![],
+                    carriage_of: carriage_of.clone(),
+                    objects_of: vec![],
+                    carried_by: vec![],
+                    lifts: vec![lift(0), lift(axis_b)],
+                    contact_reach: 0,
+                    sensor_reach: 0,
+                };
+                let m = Member {
+                    index: 0,
+                    role: Role::Own,
+                    section_kind: 1,
+                    owner: 40,
+                    generation: 0,
+                    frame: 2,
+                    pack: &pack,
+                    forest: &forest,
+                    interior: Some(&si),
+                    end: Carrier::identity(),
+                    start: Carrier::identity(),
+                    open: vec![],
+                    carriage_end: vec![support_offset, offset_b],
+                    carriage_start: vec![0, 0],
+                };
+                let q = Query { c: [0, 0, 600 * PER_MM], axis: [0.0, 0.0, 1.0], h_mm: 300.0, r_mm: 300.0, d: [0, 0, 0] };
+                let got = gather(&m, &q, Geo::Transport { rigid: 0, carriage: Some(0) }, &BTreeSet::new(), false);
+                let has = |o: u32| got.iter().any(|t| t.face.key.object == o);
+                assert!(!has(0), "the support's own carriage is never in the transport's geometry");
+                // A parked lift 1 beside a parked support moves with it; beside a moving one it does not.
+                let want = if offset_b == 0 { support_offset != 0 } else { swept || support_offset != d };
+                assert_eq!(has(1), want, "lift 1 on axis {axis_b} by {offset_b}, the support's offset {support_offset}");
             }
         }
     }
