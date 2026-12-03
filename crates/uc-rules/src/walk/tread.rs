@@ -168,12 +168,12 @@ pub fn gather(
         tris.push((TreadTri { face: FaceKey { member: m.index, key: k, face: 1 }, member: v, walker: [a, b, c] }, n));
     }
     let Some(ch) = m.end.point(c_h) else { return vec![] };
-    let chf = ch.map(|c| c as f64);
     let seeds: Vec<usize> = (0..tris.len())
         .filter(|&i| {
-            let f: [V; 3] = tris[i].0.member.map(|p| p.map(|c| c as f64));
-            let q = geom::point_triangle(chf, &f);
-            geom::len(geom::sub(q, chf)) <= PER_MM as f64
+            // Millimetres rebased on `c_h` (review r2 of PR #107, finding 1).
+            let f: [V; 3] = tris[i].0.member.map(|p| std::array::from_fn(|k| (p[k] - ch[k]) as f64 / PER_MM as f64));
+            let q = geom::point_triangle([0.0; 3], &f);
+            geom::len(q) <= 1.0
         })
         .collect();
     // Connected through shared edges and coplanar, from the seeds.

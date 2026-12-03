@@ -48,6 +48,21 @@ const CLOSE: f64 = 1e-6;
 const GRID: f64 = 1_073_741_824.0;
 const GRID_CROSSING: f64 = 1_048_576.0;
 
+/// The grid for vectors `vs`: `cap` (a power of two) or coarser, so that every coordinate rounds within `2^bits`; the
+/// scale a power of two read from the largest magnitude's exponent, so the grid is the same on every target.
+fn scaled_grid(vs: &[V], cap: f64, bits: i32) -> impl Fn(V) -> [i128; 3] + use<> {
+    let m = vs.iter().fold(0.0f64, |s, v| s.max(inf(*v)));
+    let scale = if m > 0.0 && m.is_finite() {
+        // m < 2^(e + 1); a scale of 2^(bits − 1 − e) keeps m · scale below 2^bits.
+        let e = ((m.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+        let k = (bits - 1 - e).clamp(-1000, 1000);
+        cap.min(f64::from_bits(((1023 + k) as u64) << 52))
+    } else {
+        cap
+    };
+    move |v: V| grid_at(v, scale)
+}
+#[allow(dead_code)]
 fn grid(v: V) -> [i128; 3] {
     grid_at(v, GRID)
 }
@@ -139,7 +154,10 @@ fn point_triangle_fast(p: V, t: &[V; 3]) -> Option<V> {
 /// The same walk, exact on the 2⁻³⁰ mm grid: the region decided by exact signs, the point from the original vertices and
 /// the exact ratios.
 fn point_triangle_exact(p: V, t: &[V; 3]) -> V {
-    let (a, b, c, q) = (grid(t[0]), grid(t[1]), grid(t[2]), grid(p));
+    // Rebased on the first vertex, on a grid no finer than 2⁻³⁰ of the inputs' unit and coarse enough that every
+    // coordinate stays within 2⁵⁸ (review r2 of PR #107, finding 1: lattice-unit callers overflowed a fixed grid).
+    let g = scaled_grid(&[sub(t[1], t[0]), sub(t[2], t[0]), sub(p, t[0])], GRID, 58);
+    let (a, b, c, q) = ([0; 3], g(sub(t[1], t[0])), g(sub(t[2], t[0])), g(sub(p, t[0])));
     let (ab, ac) = (isub(b, a), isub(c, a));
     let (ap, bp, cp) = (isub(q, a), isub(q, b), isub(q, c));
     let (d1, d2) = (idot(ab, ap), idot(ac, ap));
@@ -260,8 +278,8 @@ fn crossing_fast(p: V, q: V, t: &[V; 3]) -> Option<Option<V>> {
 /// The crossing decided exactly on the 2⁻²⁰ mm grid: the plane's signs at both ends, then each edge's side of the
 /// crossing point `x = p + s (q − p)`, `s = dp ÷ (dp − dq)`, scaled by `dp − dq` so it stays integral.
 fn crossing_exact(p: V, q: V, t: &[V; 3]) -> Option<V> {
-    let g = |v: V| grid_at(v, GRID_CROSSING);
-    let (a, b, c, pp, qq) = (g(t[0]), g(t[1]), g(t[2]), g(p), g(q));
+    let g = scaled_grid(&[sub(t[1], t[0]), sub(t[2], t[0]), sub(p, t[0]), sub(q, t[0])], GRID_CROSSING, 48);
+    let (a, b, c, pp, qq) = ([0; 3], g(sub(t[1], t[0])), g(sub(t[2], t[0])), g(sub(p, t[0])), g(sub(q, t[0])));
     let n = icross(isub(b, a), isub(c, a));
     let wdot = |u: [I384; 3], v: [i128; 3]| (0..3).fold(I384::ZERO, |s, k| s.add(u[k].mul(wide(v[k]))));
     let dp = wdot(n.map(wide), isub(pp, a));
@@ -385,5 +403,32 @@ mod tests {
             }
         }
         assert!(fast > exact, "the binary64 walk certifies most cases: {fast} against {exact}");
+    }
+
+    /// Review r2 of PR #107, finding 1: inputs in lattice units (s-units, 3.6 · 10⁶ per mm) — a 40 m floor triangle far from
+    /// the origin, the point on its diagonal, next to it, beyond a vertex — give the right closest point through both
+    /// walks: the exact one's grid scales with the inputs instead of overflowing `i128`.
+    #[test]
+    fn lattice_scale_inputs() {
+        let s = 3_600_000.0;
+        let o = [1.0e15, -2.0e15, 3.0e14];
+        let at = |x: f64, y: f64| [o[0] + x * s, o[1] + y * s, o[2]];
+        let t = [at(-20_000.0, -20_000.0), at(20_000.0, 20_000.0), at(20_000.0, -20_000.0)];
+        let cases = [
+            (at(0.0, 0.0), at(0.0, 0.0)),                 // on the diagonal edge
+            (at(-1.0, 1.0), at(0.0, 0.0)),                // just off it, outside: the edge's nearest point
+            (at(5.0, -3.0), at(5.0, -3.0)),               // inside
+            (at(-20_010.0, -20_000.0), at(-20_000.0, -20_000.0)), // beyond a vertex
+        ];
+        for (p, want) in cases {
+            for (what, got) in [("exact", point_triangle_exact(p, &t)), ("certified", point_triangle(p, &t))] {
+                let err = len(sub(got, want)) / s;
+                assert!(err < 1e-3, "{what} at {p:?}: {got:?}, {err} mm from {want:?}");
+            }
+        }
+        // A segment crossing it, in lattice units.
+        let (a, b) = (at(3.0, -7.0), at(3.0, -7.0));
+        let (a, b) = ([a[0], a[1], o[2] - 1.0e9], [b[0], b[1], o[2] + 1.0e9]);
+        assert!(crossing_exact(a, b, &t).is_some() && crossing(a, b, &t).is_some(), "the crossing found");
     }
 }

@@ -61,7 +61,11 @@ fn object(id: &str, layer: Layer, triangles: Vec<Triangle>) -> Object {
 }
 /// A hangar (−9.81 m/s² over the whole frame) with a floor at z = 0 and `extra` objects (ordinals from 1).
 fn scene(actor: Actor, extra: Vec<Object>) -> Arc<Content> {
-    let mut objects = vec![object("floor", Layer::Deck, floor(0, 20_000))];
+    scene_floor(actor, floor(0, 20_000), extra)
+}
+/// The same over a given floor.
+fn scene_floor(actor: Actor, floor_tris: Vec<Triangle>, extra: Vec<Object>) -> Arc<Content> {
+    let mut objects = vec![object("floor", Layer::Deck, floor_tris)];
     objects.extend(extra);
     let pack = Pack { frame: "hangar".into(), objects, apertures: vec![], poses: vec![], supports: vec![] };
     let mut interior = Interior::inert(Owner::Environment, 0);
@@ -292,5 +296,27 @@ fn the_slab_over_a_step() {
                 assert!(f[2].abs() < 0.01 && f[0] < 0.0, "short of the box: {f:?}");
             }
         }
+    }
+}
+
+/// Review r2 of PR #107, finding 1: the support's footprint test (`z_S`) and the tread's seeds on a 40 m floor whose two
+/// triangles meet on a diagonal through the contact — the step-up onto the 590 mm box at the diagonal's crossing (`y = 0`)
+/// and 1 mm beside it, the floor split along either diagonal (lattice-unit callers of the certified geometry, rebased
+/// to millimetres): on the box at 590 mm, the same outcome on both splits.
+#[test]
+fn a_step_up_over_a_large_floors_diagonal() {
+    let other = |z: i32, h: i32| quad([h, -h, z], [h, h, z], [-h, h, z], [-h, -h, z]); // split along the other diagonal
+    for y in [0i64, 1] {
+        let mut ends = Vec::new();
+        for split in [floor(0, 20_000), other(0, 20_000)] {
+            let boxed = object("box", Layer::Deck, cuboid([0, -1_000, 0], [2_000, 1_000, 590], None));
+            let ticks = approach(scene_floor(r16(7_200_000), split, vec![boxed]), -460, y, 5, 6);
+            ends.push(ticks.last().copied().unwrap());
+        }
+        for (s, f) in &ends {
+            assert_eq!(*s, Some(1), "y {y}: on the box: {ends:?}");
+            assert!((f[2] - 590.0).abs() < 0.01, "y {y}: {f:?}");
+        }
+        assert_eq!(ends[0], ends[1], "y {y}: the same outcome on either split");
     }
 }

@@ -194,9 +194,10 @@ pub(super) fn plane_z(t: &[Exact; 3], n: V, x: i128, y: i128) -> f64 {
 
 /// `z_S(c)`: the support's height at the point of its horizontal footprint nearest `c_xy` (§4.3).
 fn z_s(t: &[Exact; 3], n: V, c: Exact) -> f64 {
-    let flat: [V; 3] = t.map(|p| [p[0] as f64, p[1] as f64, 0.0]);
-    let q = geom::point_triangle([c[0] as f64, c[1] as f64, 0.0], &flat);
-    plane_z(t, n, q[0] as i128, q[1] as i128)
+    // In millimetres rebased on `c` (the certified geometry's units: review r2 of PR #107, finding 1), back to s-units.
+    let flat: [V; 3] = t.map(|p| [(p[0] - c[0]) as f64 / S_PER_MM, (p[1] - c[1]) as f64 / S_PER_MM, 0.0]);
+    let q = geom::point_triangle([0.0; 3], &flat);
+    plane_z(t, n, c[0] + half_away(q[0] * S_PER_MM), c[1] + half_away(q[1] * S_PER_MM))
 }
 
 fn half_away(x: f64) -> i128 {
