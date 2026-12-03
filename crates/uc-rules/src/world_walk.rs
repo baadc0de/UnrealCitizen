@@ -574,11 +574,15 @@ impl<M: FlightModel> World<M> {
     /// The walkers' stages 3–5 of tick `k` (§4.1 step 5), in persistent-id order, each with its stage-2 sample.
     pub(super) fn stage_walkers(&mut self, k: u64, samples: &BTreeMap<PersistId, (Environment, bool)>) {
         let ids: Vec<PersistId> = self.exec.states().iter().filter(|(_, e)| e.walker.is_some()).map(|(id, _)| *id).collect();
-        // Stage 5 moves walkers only, so one ship index serves the whole pass.
+        // Stage 5 moves walkers only, so one ship index serves the whole pass, and each frame's contact set is built once
+        // (no member depends on a walker; the cost pass). No walker reads another's state, so the moves are applied after
+        // the pass, in the same order.
         let index = self.ship_index();
+        let mut sets: BTreeMap<u32, Option<Vec<Member<'_>>>> = BTreeMap::new();
+        let mut moved = Vec::with_capacity(ids.len());
         for id in ids {
-            let e = self.exec.states()[&id].clone();
-            let mut part = e.walker.expect("a walker");
+            let e = &self.exec.states()[&id];
+            let mut part = e.walker.clone().expect("a walker");
             // The latched facing applies while its (frame, membership) are the walker's (§4.2).
             if let Some(i) = part.input
                 && i.live(k, part.pose_epoch)
@@ -590,14 +594,12 @@ impl<M: FlightModel> World<M> {
             let (env, _) = samples.get(&id).copied().unwrap_or_default();
             let actor = self.content.actor(e.content).expect("an actor");
             let cos_climb = libm::cos(f64::from(actor.max_climb_angle_udeg) * (core::f64::consts::PI / 180_000_000.0));
-            let members = self.members_in(e.frame, k, &index);
+            let members = sets.entry(e.frame).or_insert_with(|| self.members_in(e.frame, k, &index));
             let refused = members.is_none();
-            let ctx = Ctx { members: members.unwrap_or_default(), actor, gravity: env.gravity, tick: k, cos_climb, refused, memo: Default::default() };
+            let ctx = Ctx { members: members.as_deref().unwrap_or_default(), actor, gravity: env.gravity, tick: k, cos_climb, refused, memo: Default::default() };
             let mut walker = Walker { pos: e.pos, vel: e.vel, part: &mut part };
-            let counted = motor::step(&ctx, &mut walker);
+            let mut counted = motor::step(&ctx, &mut walker);
             let (mut pos, vel) = (walker.pos, walker.vel);
-            drop(ctx);
-            let mut counted = counted;
             // The position bound (§9.2): the motor cuts a move at it before its ground step; a ground step that still
             // leaves it (a floor beyond it in height) is cut here, and the walker, no longer on that floor, is airborne.
             let bound = i128::from(crate::walk::POSITION_MAX_MM) * position::PER_MM;
@@ -607,6 +609,10 @@ impl<M: FlightModel> World<M> {
                 part.grounded = false;
                 part.support = None;
             }
+            moved.push((id, pos, vel, part, counted));
+        }
+        drop(sets);
+        for (id, pos, vel, part, counted) in moved {
             let facing = part.facing;
             self.exec.update(id, |x| {
                 x.pos = pos;
@@ -731,12 +737,15 @@ impl<M: FlightModel> World<M> {
     pub(super) fn contact_ships(&self, k: u64) -> BTreeMap<PersistId, std::collections::BTreeSet<u64>> {
         let mut out = BTreeMap::new();
         let index = self.ship_index();
+        // One contact set a frame (it depends on the frame alone; the cost pass).
+        let mut sets: BTreeMap<u32, std::collections::BTreeSet<u64>> = BTreeMap::new();
         for (id, e) in self.exec.states().iter().filter(|(_, e)| e.walker.is_some()) {
-            let ships = self
-                .members_in(e.frame, k, &index)
-                .map(|ms| ms.iter().filter(|m| m.section_kind == 1).map(|m| m.owner).collect())
-                .unwrap_or_default();
-            out.insert(*id, ships);
+            let ships = sets.entry(e.frame).or_insert_with(|| {
+                self.members_in(e.frame, k, &index)
+                    .map(|ms| ms.iter().filter(|m| m.section_kind == 1).map(|m| m.owner).collect())
+                    .unwrap_or_default()
+            });
+            out.insert(*id, ships.clone());
         }
         out
     }
@@ -748,11 +757,14 @@ impl<M: FlightModel> World<M> {
     pub(super) fn reconcile_supports(&mut self, k: u64) {
         let index = self.ship_index();
         let mut lost = Vec::new();
+        // One contact set a frame (the cost pass).
+        let mut sets: BTreeMap<u32, Option<Vec<(u32, u64, u32)>>> = BTreeMap::new();
         for (id, e) in self.exec.states().iter() {
             let Some(s) = e.walker.as_ref().and_then(|w| w.support) else { continue };
-            let live = self
-                .members_in(e.frame, k, &index)
-                .is_some_and(|ms| ms.iter().any(|m| m.section_kind == s.section_kind && m.owner == s.owner && m.generation == s.generation));
+            let set = sets.entry(e.frame).or_insert_with(|| {
+                self.members_in(e.frame, k, &index).map(|ms| ms.iter().map(|m| (m.section_kind, m.owner, m.generation)).collect())
+            });
+            let live = set.as_ref().is_some_and(|ms| ms.iter().any(|&(kind, owner, generation)| kind == s.section_kind && owner == s.owner && generation == s.generation));
             if !live {
                 lost.push(*id);
             }
@@ -777,11 +789,13 @@ impl<M: FlightModel> World<M> {
     ) {
         let mut counted = Vec::new();
         let index = self.ship_index();
+        // One contact set a frame (the cost pass).
+        let mut sets: BTreeMap<u32, Option<Vec<Member<'_>>>> = BTreeMap::new();
         for (id, e) in self.exec.states().iter().filter(|(_, e)| e.walker.is_some()) {
             if self.walk_tick.overlapped.contains(id) || skip.contains(id) {
                 continue;
             }
-            let Some(members) = self.members_in(e.frame, k, &index) else { continue };
+            let Some(members) = sets.entry(e.frame).or_insert_with(|| self.members_in(e.frame, k, &index)) else { continue };
             let known = before.get(id);
             let dims = self.dims(e);
             let centre = dims.centre(e.pos);

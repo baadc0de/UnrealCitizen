@@ -62,7 +62,8 @@ impl Dims {
 
 /// The tick's context for one walker.
 pub struct Ctx<'a> {
-    pub members: Vec<Member<'a>>,
+    /// The contact set, one per frame for a pass (stage 5 changes no member; the cost pass).
+    pub members: &'a [Member<'a>],
     pub actor: &'a uc_pack::Actor,
     /// µm/s², the walker's frame (stage 2's sample).
     pub gravity: [i64; 3],

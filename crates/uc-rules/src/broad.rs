@@ -193,9 +193,13 @@ impl Tree {
         if self.nodes.is_empty() {
             return;
         }
-        let mut stack = vec![0usize];
-        while let Some(i) = stack.pop() {
-            let n = &self.nodes[i];
+        // The traversal stack on the stack (the cost pass): the median split halves a part at every level, so a path is
+        // at most 33 nodes deep for any `u32` count of triangles and the stack holds at most one pending sibling a level.
+        let mut stack = [0u32; 64];
+        let mut top = 1usize;
+        while top > 0 {
+            top -= 1;
+            let n = &self.nodes[stack[top] as usize];
             if !n.bounds.meets(lo, hi) {
                 continue;
             }
@@ -207,8 +211,9 @@ impl Tree {
                     }
                 }
             } else {
-                stack.push(n.first as usize + 1);
-                stack.push(n.first as usize);
+                stack[top] = n.first + 1;
+                stack[top + 1] = n.first;
+                top += 2;
             }
         }
     }

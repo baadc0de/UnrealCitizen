@@ -93,6 +93,12 @@ impl Frame64 {
     }
     /// The distance and closest points `(segment, triangle)` at time `t`.
     pub fn closest(&self, t: f64, tri: &[V; 3]) -> (f64, V, V) {
+        if self.a == self.b {
+            // A sphere (the probe's): `segment_triangle`'s own path for a point, without the second end (the cost pass).
+            let a = geom::add(self.a, geom::scale(self.d, t));
+            let q = geom::point_triangle(a, tri);
+            return (geom::len(geom::sub(a, q)), a, q);
+        }
         let (a, b) = self.at(t);
         let (p, q) = geom::segment_triangle(a, b, tri);
         (geom::len(geom::sub(p, q)), p, q)

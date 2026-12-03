@@ -311,8 +311,9 @@ pub fn prepared_start(pack: &Pack, interior: &Interior, actor: &Actor, seat: &st
         carriage_start: carriages,
     };
     let cos_climb = libm::cos(f64::from(actor.max_climb_angle_udeg) * (core::f64::consts::PI / 180_000_000.0));
+    let members = [member];
     let ctx = Ctx {
-        members: vec![member],
+        members: &members,
         actor,
         gravity: grid.gravity_um_s2.map(i64::from),
         tick: 1,
