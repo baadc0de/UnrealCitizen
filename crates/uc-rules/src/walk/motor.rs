@@ -139,14 +139,6 @@ fn member_tri(m: &Member, k: Key, end: bool) -> [Exact; 3] {
     })
 }
 
-/// A member triangle's unit normal (member frame) oriented toward `up`.
-fn normal_toward(t: &[Exact; 3], up: V) -> Option<V> {
-    let u = to_v(sub3(t[1], t[0]));
-    let v = to_v(sub3(t[2], t[0]));
-    let n = geom::normalise(geom::cross(u, v))?;
-    Some(if geom::dot(n, up) < 0.0 { geom::scale(n, -1.0) } else { n })
-}
-
 /// Walkable (F8-2): `n̂ · ẑ_m ≥ cos(maxClimbAngle)` with the full-precision `ẑ_m`.
 pub(super) fn walkable(ctx: &Ctx, m: &Member, k: Key) -> bool {
     let up = m.end.up();
@@ -181,8 +173,9 @@ pub(super) fn support_plane(m: &Member, k: Key) -> Option<([Exact; 3], V)> {
     let back = m.end.inverse();
     let t = member_tri(m, k, true);
     let w = [back.point(t[0])?, back.point(t[1])?, back.point(t[2])?];
-    let n = normal_toward(&w, [0.0, 0.0, 1.0])?;
-    Some((w, n))
+    // The exact pack normal carried into the walker's frame (Astra r4 of PR #107, finding 4: walkability's own normal).
+    let n = m.end.back_f64(geom::triangle_normal(triangle(m.pack, k))?);
+    Some((w, if n[2] < 0.0 { geom::scale(n, -1.0) } else { n }))
 }
 
 /// The plane height of `t` (walker frame) at a horizontal position, s-units (binary64).
@@ -856,7 +849,7 @@ fn crossed(ctx: &Ctx, m: &Member, k: Key, f0: Exact, f1: Exact, dims: &Dims) -> 
         let carrier = if end { &m.end } else { &m.start };
         let up = carrier.up();
         let t = member_tri(m, k, end);
-        let n = normal_toward(&t, up)?;
+        let n = geom::triangle_normal_toward(triangle(m.pack, k), up)?;
         let facing = geom::dot(n, up);
         if facing <= 1e-3 {
             return None;
@@ -1069,4 +1062,52 @@ pub(super) fn stance_clear(ctx: &Ctx, dims: &Dims, feet: Exact, overlap: &BTreeS
         let f = Frame64::of(&q);
         sweep::least_distance(&f, &tris).is_none_or(|(d, _)| d > dims.r_mm)
     })
+}
+
+#[cfg(test)]
+mod normal_tests {
+    use super::*;
+    use crate::broad::Forest;
+    use crate::walk::scene::{Carrier, Role};
+    use uc_pack::{Layer, Object, Pack};
+
+    /// Astra r4 of PR #107, finding 4: the support plane, and the crossing test, take the exact pack normal (carried into
+    /// the walker's frame), never a binary64 cross product of lattice-unit edges. The reviewer's walkable sliver — edges
+    /// `(N, N − 2, 1)` and `(N + 1, N − 1, 1)` mm, `N = 67,107,008` — has the exact normal `(−1, 1, 2) ÷ √6`, its true
+    /// rise along X one half; the lattice-unit cross product gave about 0.737.
+    #[test]
+    fn the_support_plane_takes_the_exact_normal() {
+        let n = 67_107_008i32;
+        let t0 = [-n / 2, -n / 2, 0];
+        let tri = [t0, [t0[0] + n, t0[1] + n - 2, 1], [t0[0] + n + 1, t0[1] + n - 1, 1]];
+        let pack = Pack {
+            frame: "f".into(),
+            objects: vec![Object { id: "sliver".into(), layer: Layer::Deck, triangles: vec![tri], aperture: None, open_triangles: None }],
+            apertures: vec![],
+            poses: vec![],
+            supports: vec![],
+        };
+        let forest = Forest::build(&pack, &[], 0);
+        let m = Member {
+            index: 0,
+            role: Role::Own,
+            section_kind: 2,
+            owner: 1,
+            generation: 0,
+            frame: 1,
+            pack: &pack,
+            forest: &forest,
+            interior: None,
+            end: Carrier::identity(),
+            start: Carrier::identity(),
+            open: vec![],
+            carriage_end: vec![],
+            carriage_start: vec![],
+        };
+        let key = Key { object: 0, endpoint: 0, triangle: 0 };
+        let (_, nn) = support_plane(&m, key).expect("a plane");
+        let s = 6f64.sqrt();
+        assert!(nn.iter().zip([-1.0 / s, 1.0 / s, 2.0 / s]).all(|(a, b)| (a - b).abs() < 1e-12), "{nn:?}");
+        assert!((-nn[0] / nn[2] - 0.5).abs() < 1e-12, "the rise along X");
+    }
 }
