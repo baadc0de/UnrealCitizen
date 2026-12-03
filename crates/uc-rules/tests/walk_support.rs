@@ -1174,3 +1174,46 @@ fn the_inertia_law_takes_the_full_relative_velocity() {
         assert_eq!(twin.w.state_hash(), sim.w.state_hash());
     }
 }
+
+/// Astra r3 of PR #107, finding 10 (§4.5 clause (i)): the opposing-pair rule pairs touching faces across the whole
+/// contact set, in the sweep as in the solver. Review r12's corridor (a 360.4 mm capsule between walls 720 mm apart, each
+/// in the lower touching band) with one wall a parked gridless ship's and the other the hangar's, in both assignments,
+/// walking along it with a slight sideways demand each way: the travel along the corridor kept in full, the walker never
+/// carried across by more than `ε` = 3 s-units. Restored mid-walk, equal.
+#[test]
+fn a_corridor_of_a_ship_wall_and_a_hangar_wall() {
+    let wall = |id: &str, y: i32| object(id, quad([-20_000, y, 0], [20_000, y, 0], [20_000, y, 6_000], [-20_000, y, 6_000]));
+    for ship_side in [-360, 360] {
+        for side in [5_000, -5_000] {
+            let mut actor = player();
+            actor.stances[0].size_um[0] = 360_400;
+            let floor = object("floor", level(0, [-30_000, -30_000], [30_000, 30_000]));
+            let ships = vec![ship("wall", vec![wall("ship", ship_side)])];
+            let mut sim: Sim<Coast> = Sim::on(content_actor(ships, vec![floor, wall("hangar", -ship_side)], actor));
+            put_ship(&mut sim, 40, 0, [0; 3], [0; 4], [0; 3], [0; 3]);
+            walker(&mut sim, [-3_000 * S, 0, 0], [0; 3]);
+            sim.run(3);
+            let (x0, y0) = (sim.e(WALKER).pos[0], sim.e(WALKER).pos[1]);
+            let mut twin = None;
+            for k in 0..60 {
+                let mut op = walk(&sim, 0);
+                if let Op::Walk(_, w) = &mut op {
+                    w.move_ppm = [1_000_000, side];
+                }
+                sim.step(&[op.clone()]);
+                if let Some(t) = twin.as_mut() {
+                    let t: &mut Sim<Coast> = t;
+                    t.step(&[op]);
+                    assert_eq!(t.w.state_hash(), sim.w.state_hash());
+                }
+                if k == 30 {
+                    twin = Some(restored(&sim));
+                }
+                let y = sim.e(WALKER).pos[1];
+                assert!((y - y0).abs() <= 3, "ship wall at {ship_side}, side {side}: moved {} s-units across", y - y0);
+            }
+            let travelled = (sim.e(WALKER).pos[0] - x0) as f64 / S as f64;
+            assert!(travelled > 3_000.0, "ship wall at {ship_side}, side {side}: travelled {travelled} mm along the corridor");
+        }
+    }
+}

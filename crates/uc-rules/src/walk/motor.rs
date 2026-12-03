@@ -214,6 +214,9 @@ pub(super) struct Cast {
 
 pub(super) fn cast(ctx: &Ctx, centre: Exact, d: [i128; 3], h_mm: f64, r_mm: f64, geo: Geo, overlap: &BTreeSet<FaceKey>) -> Option<Cast> {
     let mut out = Cast { hit: None, penetrated: Vec::new(), touching: Vec::new() };
+    // Every member classified first, so the opposing-pair rule pairs touching faces across the whole contact set, in the
+    // walker's frame, as the solver does (§4.5 clause (i); Astra r3 of PR #107, finding 10).
+    let mut queried = Vec::new();
     for (mi, m) in ctx.members.iter().enumerate() {
         if !query::local(m, centre, d, h_mm + r_mm) {
             continue;
@@ -225,7 +228,20 @@ pub(super) fn cast(ctx: &Ctx, centre: Exact, d: [i128; 3], h_mm: f64, r_mm: f64,
             continue;
         }
         let f = Frame64::of(&q);
-        let s = sweep::sweep_all(&f, &tris);
+        let c = sweep::Classified::of(&f, &tris);
+        queried.push((mi, f, tris, c));
+    }
+    let touching: Vec<(FaceKey, V, f64)> = queried
+        .iter()
+        .flat_map(|(mi, _, tris, c)| c.touching(tris).map(move |(k, n, delta)| (k, ctx.members[*mi].end.back_f64(n), delta)))
+        .collect();
+    for (mi, f, tris, c) in &queried {
+        let (mi, m) = (*mi, &ctx.members[*mi]);
+        let farther = |face: FaceKey, n: V, delta: f64| {
+            let n = m.end.back_f64(n);
+            touching.iter().any(|&(k, o, dk)| geom::len(geom::add(n, o)) < 1e-6 && (delta, face) > (dk, k))
+        };
+        let s = sweep::sweep_classified(f, tris, c, &farther);
         let carriage_of = |fk: FaceKey| tris.iter().find(|t| t.face == fk).is_some_and(|t| t.carriage);
         for p in s.penetrated {
             out.penetrated.push((p, carriage_of(p)));

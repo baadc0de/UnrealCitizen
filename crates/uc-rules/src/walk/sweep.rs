@@ -285,45 +285,62 @@ pub struct Sweep {
     pub touching: Vec<(FaceKey, V, f64, f64)>,
 }
 
-/// Sweep a query against triangles (already filtered by the overlap set), in face-key order: start classes first, then
-/// the swept triangles; the earliest hit wins, ties to the lower face key.
-pub fn sweep_all(f: &Frame64, tris: &[Tri]) -> Sweep {
-    let mut out = Sweep::default();
-    let verts: Vec<[V; 3]> = tris.iter().map(|t| f.tri(t)).collect();
-    let classes: Vec<Start> = verts.iter().map(|v| start_class(f, v)).collect();
-    let covered = cover(&verts, &classes);
-    // The opposing-pair rule (§4.5 clause (i), finding r12-5), as `F` applies it: of two touching faces with antiparallel
-    // normals, the farther (larger `δ`, ties to the higher key) admits `ε` = 3 s-units more.
-    let touching: Vec<(FaceKey, V, f64)> = tris
-        .iter()
-        .zip(&classes)
-        .zip(&covered)
-        .filter(|(_, c)| !**c)
-        .filter_map(|((t, c), _)| match c {
+/// One member's start classification of a query (§4.5): each triangle's vertices relative to the rebase, its start class,
+/// and whether the plane cover covers it.
+pub struct Classified {
+    verts: Vec<[V; 3]>,
+    classes: Vec<Start>,
+    covered: Vec<bool>,
+}
+impl Classified {
+    pub fn of(f: &Frame64, tris: &[Tri]) -> Classified {
+        let verts: Vec<[V; 3]> = tris.iter().map(|t| f.tri(t)).collect();
+        let classes: Vec<Start> = verts.iter().map(|v| start_class(f, v)).collect();
+        let covered = cover(&verts, &classes);
+        Classified { verts, classes, covered }
+    }
+    /// The touching faces the opposing-pair rule sees: face, member-frame normal, computed distance.
+    pub fn touching<'a>(&'a self, tris: &'a [Tri]) -> impl Iterator<Item = (FaceKey, V, f64)> + 'a {
+        tris.iter().zip(&self.classes).zip(&self.covered).filter(|(_, c)| !**c).filter_map(|((t, c), _)| match c {
             Start::Touching { n, delta, .. } => Some((t.face, *n, *delta)),
             _ => None,
         })
-        .collect();
-    let pair_slack = |face: FaceKey, n: V, delta: f64| -> f64 {
-        let farther = touching.iter().any(|&(k, m, d)| geom::len(geom::add(n, m)) < 1e-6 && (delta, face) > (d, k));
-        if farther { 3.0 / S_PER_MM } else { 0.0 }
-    };
-    for (((t, class), v), covered) in tris.iter().zip(classes).zip(verts).zip(covered) {
-        if covered {
+    }
+}
+
+/// Sweep a query against triangles (already filtered by the overlap set), in face-key order: start classes first, then
+/// the swept triangles; the earliest hit wins, ties to the lower face key. The opposing-pair rule (§4.5 clause (i),
+/// finding r12-5), as `F` applies it, within this one member's triangles: of two touching faces with antiparallel
+/// normals, the farther (larger `δ`, ties to the higher key) admits `ε` = 3 s-units more. The motor classifies its full
+/// contact set first and pairs across members ([`sweep_classified`]).
+pub fn sweep_all(f: &Frame64, tris: &[Tri]) -> Sweep {
+    let c = Classified::of(f, tris);
+    let touching: Vec<(FaceKey, V, f64)> = c.touching(tris).collect();
+    let farther = |face: FaceKey, n: V, delta: f64| touching.iter().any(|&(k, m, d)| geom::len(geom::add(n, m)) < 1e-6 && (delta, face) > (d, k));
+    sweep_classified(f, tris, &c, &farther)
+}
+
+/// [`sweep_all`] over a classification made beforehand, `farther(face, normal, δ)` deciding whether a touching face is
+/// the farther of an opposing pair — over the walker's whole contact set, as the solver pairs them (Astra r3 of PR #107,
+/// finding 10: a ship's wall and a hangar wall are one corridor).
+pub fn sweep_classified(f: &Frame64, tris: &[Tri], c: &Classified, farther: &dyn Fn(FaceKey, V, f64) -> bool) -> Sweep {
+    let mut out = Sweep::default();
+    for (i, t) in tris.iter().enumerate() {
+        if c.covered[i] {
             continue;
         }
-        match class {
+        match c.classes[i] {
             Start::Penetrated => out.penetrated.push(t.face),
             Start::Touching { n, allowance, delta } => {
                 out.touching.push((t.face, n, allowance, delta));
-                let a = allowance + pair_slack(t.face, n, delta);
+                let a = allowance + if farther(t.face, n, delta) { 3.0 / S_PER_MM } else { 0.0 };
                 if !admitted(f.d, n, a) && out.hit.as_ref().is_none_or(|h| h.0 > 0.0 || t.face < h.2) {
-                    let (_, _, q) = f.closest(0.0, &v);
+                    let (_, _, q) = f.closest(0.0, &c.verts[i]);
                     out.hit = Some((0.0, n, t.face, q));
                 }
             }
             Start::Clear => {
-                if let Some(h) = sweep(f, &v)
+                if let Some(h) = sweep(f, &c.verts[i])
                     && out.hit.as_ref().is_none_or(|x| h.t < x.0 || (h.t == x.0 && t.face < x.2))
                 {
                     out.hit = Some((h.t, h.n, t.face, h.contact));
