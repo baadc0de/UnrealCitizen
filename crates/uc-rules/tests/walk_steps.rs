@@ -267,3 +267,30 @@ fn seams_in_the_touching_band() {
     }
 }
 
+
+/// The slab (findings r17-3, r18-3, r19-6): an overhead slab at 1,800 mm over the approach, ending at `x = −345` mm (the
+/// 590 mm box's face at `x = 0`), the walker from `x = −100` mm moving 120 mm (the 7.2 m/s sprint in one tick): the rise
+/// stopped by the slab, the settle rising onto the tread — the walker on the box, its feet at 590 mm, its axis 365 mm
+/// from the slab's edge. With the slab ending at `x = −245` mm the settle's upward sweep is obstructed by the slab's edge
+/// before the feet reach the tread (the capsule there would come within 265 mm of it): the step-up rolled back, the walker
+/// left on the floor, short of the box.
+#[test]
+fn the_slab_over_a_step() {
+    let r = 360.0;
+    for (edge, climbs) in [(-345, true), (-245, false)] {
+        let slab = object("slab", Layer::Deck, cuboid([-4_000, -1_000, 1_800], [edge, 1_000, 1_900], None));
+        let boxed = object("box", Layer::Deck, cuboid([0, -1_000, 0], [2_000, 1_000, 590], None));
+        let ticks = approach(scene(r16(7_200_000), vec![boxed, slab]), -100, 0, 5, 3);
+        let (s, f) = ticks[0];
+        if climbs {
+            assert_eq!(s, Some(1), "on the box on the first tick: {ticks:?}");
+            assert!((f[2] - 590.0).abs() < 0.01 && (f[0] - 20.0).abs() < 1.0, "on the tread at x 20: {f:?}");
+            assert!(f[0] - f64::from(edge) >= r, "the standing capsule clear of the slab: {} mm", f[0] - f64::from(edge));
+        } else {
+            for (s, f) in &ticks {
+                assert_eq!(*s, Some(0), "rolled back to the floor: {ticks:?}");
+                assert!(f[2].abs() < 0.01 && f[0] < 0.0, "short of the box: {f:?}");
+            }
+        }
+    }
+}

@@ -858,7 +858,10 @@ fn step_up(
         Some((t, n, ..)) => backoff(t, [0, 0, dims.g_s], n),
     };
     let risen = add3(fb, rise);
-    if (risen[2] - fb[2]) as f64 + 1.0 < climb {
+    // The rise must be at least the height the edge needed (§4.3 "Accept", finding r17-3): the edge's height above the
+    // capsule's lowest point, `g` above the feet — not above the feet (review r17's slab: a rise lowered by a slab
+    // overhead still clears an edge the body already clears by its leg gap).
+    if (risen[2] - fb[2]) as f64 + 1.0 < climb - dims.g as f64 {
         return None;
     }
     // Advance.
