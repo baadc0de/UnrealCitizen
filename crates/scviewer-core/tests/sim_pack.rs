@@ -118,12 +118,14 @@ fn live_c2_hangar() {
 fn landing_gear_clip_is_an_aperture_that_starts_landed() {
     // N6b: the prepared ship rests on its gear as ASCVehicle::RestOnLandingGear presents it: every Landing_Gear clip that
     // carries Compress, merged by name as the importer merges clips, at its last keys. A Retract-only clip is not applied.
+    // The sidecars carry the timing the importer requires to read a clip at all: the gear moves only the nodes its clips'
+    // surviving tracks bind (WP-F8 PR 1, confirmation round, Astra finding 2).
     let glb = synthetic_glb(include_str!("fixtures/box.gltf.json"));
     let pack = sim_pack::from_files(include_bytes!("fixtures/gear.json"), |path| match path {
         "box.glb" => Ok(&glb),
-        "move.json" => Ok(include_bytes!("fixtures/move.json")),
-        "drop.json" => Ok(include_bytes!("fixtures/drop.json")),
-        "none.json" => Ok(include_bytes!("fixtures/none.json")),
+        "gear_move.json" => Ok(include_bytes!("fixtures/gear_move.json")),
+        "gear_drop.json" => Ok(include_bytes!("fixtures/gear_drop.json")),
+        "gear_none.json" => Ok(include_bytes!("fixtures/gear_none.json")),
         _ => anyhow::bail!("unexpected fixture path {path}"),
     })
     .unwrap();

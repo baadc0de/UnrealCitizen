@@ -655,3 +655,117 @@ fn a_record_door_without_a_close_option_rests_at_its_bind_pose() {
     let (pack, _) = scene(false, true).model(true).unwrap();
     assert_ne!(objects(&pack, "interior/0:deck0/0:D")[0].triangles, bind, "record-less: the open clip's start");
 }
+
+// ---- Confirmation round (Astra) ----
+
+/// Door D (a record, its clips turning `leaf`) on a mesh whose `base` holds two sibling branches, `leaf` and `bracket`
+/// (each with collision when `boxed`), and the landing gear turning `bracket`.
+fn door_and_geared_bracket(bracket_collision: bool) -> Scene {
+    let mut s = Scene::default();
+    s.raw("d_open", "d.cgf", "F", "Open", "F", &[rot("leaf", R1)]);
+    s.raw("d_shut", "d.cgf", "F", "Close", "F", &[rot("leaf", REST)]);
+    s.raw("gear", "ship", "Landing_Gear", "Compress", "G", &[rot("bracket", R2)]);
+    let mut bracket = json!({ "name": "bracket", "translation": [3, 0, 0] });
+    if bracket_collision {
+        bracket["extras"] = boxed();
+    }
+    let mesh = json!([{ "name": "base", "children": [1, 2] }, { "name": "leaf", "translation": [0, 1, 0], "extras": boxed() }, bracket]);
+    s.files.insert("d.glb".into(), gltf(mesh));
+    s.children.push(json!({ "entity_name": "D", "parent_entity_name": "ship", "cgf_path": "d.cgf", "mesh_asset": "d.glb", "door": record() }));
+    s
+}
+
+#[test]
+fn the_door_and_the_gear_on_sibling_branches_move_their_own_objects() {
+    // Astra finding 1 (a): the door turns the leaf, the gear the bracket beside it. Each object is moved by one aperture
+    // and rides it: accepted, the bracket on the gear (as the runtime poses it, `AppliesTo`).
+    let (pack, _) = door_and_geared_bracket(true).model(true).unwrap();
+    let id = |a: &str| pack.apertures.iter().position(|x| x.id == a).map(|a| a as u32);
+    let objects = objects(&pack, "child/0:D");
+    let on = |node: &str| objects.iter().find(|o| o.id.contains(node)).unwrap();
+    assert_eq!(on(":leaf#").aperture, id("child/0:D"));
+    assert_eq!(on(":bracket#").aperture, id("ship/Landing_Gear"));
+    assert_ne!(on(":bracket#").open_triangles.as_ref(), Some(&on(":bracket#").triangles));
+}
+
+#[test]
+fn a_door_hung_on_a_geared_bracket_moves_with_the_gear() {
+    // Astra finding 1 (b): the bracket is bare and the gear turns it; door C hangs on it, so C's collision moves with the
+    // gear and its own door: refused by name (implementation note i18).
+    let mut s = door_and_geared_bracket(false);
+    s.raw("c_open", "c.cgf", "C", "Open", "C", &[rot("flap", R2)]);
+    s.raw("c_shut", "c.cgf", "C", "Close", "C", &[rot("flap", REST)]);
+    s.files.insert("c.glb".into(), gltf(json!([{ "name": "flap", "extras": boxed() }])));
+    s.children.push(json!({ "entity_name": "C", "parent_entity_name": "D", "parent_node_name": "bracket", "cgf_path": "c.cgf", "mesh_asset": "c.glb", "door": record() }));
+    let e = error(&s, true);
+    assert!(e.contains("child/1:C/0:flap#0") && e.contains("ship/Landing_Gear") && e.contains("child/1:C"), "{e}");
+}
+
+#[test]
+fn a_gear_track_the_importer_discards_moves_nothing() {
+    // Astra finding 2: the gear clip has a bucket for the door's leaf whose only variant has both channels disabled: the
+    // importer keeps no track there (`SCAnimImporter.cpp:217`), so the gear does not move the leaf and prep accepts the
+    // door, whose leaf only the door moves.
+    let mut s = Scene::default();
+    s.raw("d_open", "d.cgf", "F", "Open", "F", &[rot("leaf", R1)]);
+    s.raw("d_shut", "d.cgf", "F", "Close", "F", &[rot("leaf", REST)]);
+    let mut disabled = rot("leaf", R2);
+    disabled["has_rotation"] = false.into();
+    s.raw("gear", "ship", "Landing_Gear", "Compress", "G", &[disabled]);
+    let mesh = gltf(json!([{ "name": "leaf", "translation": [0, 1, 0], "extras": boxed() }]));
+    s.place_glb("D", "d.cgf", "d.glb", mesh, true);
+    let (pack, _) = s.model(true).unwrap();
+    let d = pack.apertures.iter().position(|a| a.id == "interior/0:deck0/0:D").map(|a| a as u32);
+    assert_eq!(objects(&pack, "interior/0:deck0/0:D")[0].aperture, d);
+}
+
+#[test]
+fn a_root_door_whose_rigs_pose_their_own_and_attached_collision_agrees() {
+    // Astra finding 3: root door F qualifies on rig A, whose 30-frame clip turns its collision leaf, and rig B, whose
+    // 30-frame clip turns a bare slider carrying placement C's collision. Both complete in 60 ticks once the attachment is
+    // resolved before the rigs' agreement is checked (before: 60 against 0, refused).
+    let mut s = Scene::default();
+    s.raw("open_a", "ship", "F", "Open", "F", &[rot("leaf_a", R1), rot("slider", R1)]);
+    s.raw("shut_a", "ship", "F", "Close", "F", &[rot("leaf_a", REST), rot("slider", REST)]);
+    s.place_glb("A", "a.cgf", "a.glb", gltf(json!([{ "name": "leaf_a", "translation": [0, 1, 0], "extras": boxed() }])), false);
+    s.place_glb("B", "b.cgf", "b.glb", gltf(json!([{ "name": "frame", "children": [1] }, { "name": "slider", "translation": [0, 1, 0] }])), false);
+    s.place_glb("C", "c.cgf", "c.glb", gltf(json!([{ "name": "flap", "extras": boxed() }])), false);
+    s.placements[2]["parent_attachment"] = json!({ "parent_entity_id": "B", "attachment_target": "slider",
+        "offset_rotation": [1, 0, 0, 0], "offset_scale": [1, 1, 1], "offset_position": [0, 0, 0] });
+    let (pack, model) = s.model(true).unwrap();
+    let d = door_of(&pack, &model, "ship/F");
+    assert_eq!(d.qualifying.len(), 2);
+    assert_eq!((d.open_ticks, d.open_play_ticks, d.close_ticks, d.close_play_ticks), (60, 60, 60, 60));
+}
+
+#[test]
+fn a_fixed_other_aperture_never_takes_a_moving_doors_descendant() {
+    // Astra finding 4: the root door F2 turns `arm`; the Open-only fragment F1 (`other`) keys only `leaf` below it. The
+    // leaf keeps F2, its moving owner, with F1 held at its initial transform: the object rides F2 with F2's endpoints.
+    let mesh = || gltf(json!([{ "name": "arm", "translation": [0, 1, 0], "children": [1] }, { "name": "leaf", "translation": [0, 1, 0], "extras": boxed() }]));
+    let door = |s: &mut Scene| {
+        s.raw("open", "ship", "F2", "Open", "F2", &[rot("arm", R1)]);
+        s.raw("shut", "ship", "F2", "Close", "F2", &[rot("arm", REST)]);
+    };
+    let mut reference = Scene::default();
+    door(&mut reference);
+    reference.place_glb("A", "a.cgf", "a.glb", mesh(), false);
+    let (pack, _) = reference.model(true).unwrap();
+    let want = objects(&pack, "interior/0:deck0/0:A")[0].clone();
+    for other_first in [true, false] {
+        let mut s = Scene::default();
+        if !other_first {
+            door(&mut s);
+        }
+        s.raw("lone", "ship", "F1", "Open", "F1", &[rot("leaf", R2)]);
+        if other_first {
+            door(&mut s);
+        }
+        s.place_glb("A", "a.cgf", "a.glb", mesh(), false);
+        let (pack, _) = s.model(true).unwrap();
+        let f2 = pack.apertures.iter().position(|a| a.id == "ship/F2").unwrap() as u32;
+        let o = objects(&pack, "interior/0:deck0/0:A")[0];
+        assert_eq!(o.aperture, Some(f2), "other first: {other_first}");
+        assert_eq!((&o.triangles, &o.open_triangles), (&want.triangles, &want.open_triangles), "other first: {other_first}");
+    }
+}

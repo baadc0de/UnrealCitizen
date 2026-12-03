@@ -94,9 +94,11 @@ struct Mount {
     closed: M,
     open: Option<(u32, M)>,
     starts_open: bool,
-    /// The aperture actually moves this frame: a node on its chain is keyed by it. An instance door's unkeyed nodes (a
-    /// fixed bracket beside its leaf) carry its aperture without moving (review round 4, Astra finding 2).
-    moves: bool,
+    /// The moving apertures that actually move this frame (a node on its chain keyed by them), by index into
+    /// `Builder::movers` (0: none). An instance door's unkeyed nodes (a fixed bracket beside its leaf) carry its aperture
+    /// without moving (review round 4, Astra finding 2), and an attached instance inherits exactly these (confirmation
+    /// round, Astra finding 1).
+    movers: usize,
     /// The deepest node on the frame's chain that its aperture moves: `(rig, node index in the rig's mesh)`, by index into
     /// `Builder::carriers`. Collision hanging on the frame poses that node's chain (review round 4, Astra finding 1).
     carrier: Option<usize>,
@@ -107,7 +109,7 @@ impl Mount {
             closed: m,
             open: None,
             starts_open: false,
-            moves: false,
+            movers: 0,
             carrier: None,
         }
     }
@@ -152,6 +154,9 @@ struct ClipAperture {
     index: u32,
     riders: Riders,
     starts_open: bool,
+    /// The catalog clips it plays (the landing gear's, a runtime door's bakes): a node it moves on a rig is one these
+    /// clips' surviving tracks bind (confirmation round, Astra finding 2).
+    clips: Vec<usize>,
 }
 enum Riders {
     /// Every instance without an aperture of its own, bound by node name (the landing gear; a root fragment the runtime
@@ -193,6 +198,8 @@ struct Builder<'a, F> {
     carriers: Vec<(usize, usize)>,
     /// Per moving aperture, the carriers its collision hangs on, for [`Builder::retime`].
     carried: BTreeSet<(u32, usize)>,
+    /// The sets [`Mount::movers`] names, the empty set first.
+    movers: Vec<BTreeSet<u32>>,
     model: Model,
 }
 /// What the `interior` writer reads of an assembled scene (WP-F8 §3.2).
@@ -424,54 +431,80 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
         };
         // The bind pose, for a record-less door's deviation from its baked closed endpoint (WP-F8 §3.2, finding r38-a3).
         let mut binds: Vec<M> = Vec::new();
-        // Per node, the moving clip apertures (the landing gear, runtime doors) that key it or an ancestor: an object two of
-        // them move has a pose one aperture cannot carry (review round 2, Terra finding 1; implementation note i18).
+        // Per node, the moving apertures (the landing gear, runtime doors) that actually move it: those that key it or an
+        // ancestor, and those that move the frame it hangs on. An object two of them move has a pose one aperture cannot
+        // carry, and an object one moves rides that one (review round 2, Terra finding 1; implementation note i18;
+        // confirmation round, Astra finding 1: the sets are carried through nodes and attachments, never assumed).
         let moving: Vec<bool> = self.model.aperture_unit.iter().map(|u| u.is_none_or(|u| self.model.doors[u].is_some())).collect();
         let is_moving = |a: u32| moving.get(a as usize).copied().unwrap_or(false);
         // This instance's rig: a node of it that a door moves carries whatever hangs on it (`Mount::carrier`).
         let rig = self.model.rigs.iter().position(|r| r.id == id);
-        let mut influence: Vec<BTreeSet<u32>> = Vec::new();
+        // Per moving clip aperture, the nodes of this rig its clips' surviving tracks bind (`DeriveBinding`): a bucket whose
+        // selected variant the importer discards moves nothing (confirmation round, Astra finding 2).
+        let tracked: BTreeMap<u32, BTreeSet<String>> = clip_apertures
+            .iter()
+            .filter(|c| is_moving(c.index))
+            .map(|c| {
+                let bones = rig
+                    .map(|r| c.clips.iter().flat_map(|&k| self.model.catalog.binding(k, &self.model.rigs[r])).map(|t| t.bone).collect())
+                    .unwrap_or_default();
+                (c.index, bones)
+            })
+            .collect();
+        let moves_node = |c: &ClipAperture, node: &geometry::Node| c.keying(&id, node).is_some() && tracked.get(&c.index).is_some_and(|t| t.contains(&node.name));
+        let own_moving = aperture.filter(|a| is_moving(*a));
+        let mut node_movers: Vec<BTreeSet<u32>> = Vec::new();
         let mut shared_objects: Vec<(String, BTreeSet<u32>)> = Vec::new();
-        // What moves the whole instance: the aperture its parent mount rides where that mount moves with it (a helper on
-        // another door's moving part, the attachment boundary: review round 3, Astra finding 2; not a fixed bracket beside
-        // it: review round 4, Astra finding 2) and its own door.
-        let inherited: BTreeSet<u32> = parent.open.filter(|_| parent.moves).map(|(a, _)| a).into_iter().chain(aperture).filter(|a| is_moving(*a)).collect();
         for (k, node) in asset.nodes.iter().enumerate() {
-            let mut moved_by = node.parent.map_or_else(|| inherited.clone(), |i| influence[i].clone());
-            let keyed_by = |c: &ClipAperture| c.keying(&id, node).is_some();
-            // An instance with a door of its own included: the untargeted landing gear poses every rig it binds (`AppliesTo`,
-            // `SCVehicle.cpp:95`), so a door's node the gear also keys moves with both (review round 4, Astra finding 4 and
-            // Kimi finding 1).
+            let parent = node.parent.map(|i| worlds[i]).unwrap_or(base);
+            // The instance's root takes what moves its anchor (the frame it hangs on), even where its own door places it
+            // at that frame's initial pose.
+            let mut movers = node.parent.map_or_else(|| self.movers[anchor.movers].clone(), |i| node_movers[i].clone());
+            let own_keys = driven.is_some() && (motion::keys_node(&open, node) || motion::keys_node(&closed, node));
+            if own_keys && let Some(a) = own_moving {
+                movers.insert(a);
+            }
+            // The landing gear and the root's runtime doors, an instance with a door of its own included: the untargeted gear
+            // poses every rig it binds (`AppliesTo`, `SCVehicle.cpp:95`; review round 4, Astra finding 4 and Kimi finding 1).
+            let mut moving_clip = None;
             for c in clip_apertures.iter().filter(|c| is_moving(c.index)) {
-                if keyed_by(c) {
-                    moved_by.insert(c.index);
+                if moves_node(c, node) {
+                    movers.insert(c.index);
+                    moving_clip = moving_clip.or(Some(c));
                 }
             }
-            let parent = node.parent.map(|i| worlds[i]).unwrap_or(base);
             let bind_m = node.parent.map(|i| binds[i]).unwrap_or(base.closed) * node.local;
             binds.push(bind_m);
-            // The clip aperture a node without a door of its own rides: the moving one that keys it, the one the check above
-            // counts (a fixed `other` aperture never takes a runtime door's node: review round 4, Astra finding 3), else the
-            // first that keys it.
-            let pick = |only_moving: bool| {
-                clip_apertures.iter().filter(|c| aperture.is_none() && (!only_moving || is_moving(c.index))).find_map(|c| {
-                    let (c_closed, c_open) = c.keying(&id, node)?;
-                    Some((c.index, c_closed, c_open, c.starts_open))
-                })
-            };
-            let own = pick(true).or_else(|| pick(false));
-            let keyed_here = match (driven, own) {
-                (Some(_), _) => motion::keys_node(&open, node) || motion::keys_node(&closed, node),
-                (None, Some(_)) => true,
-                (None, None) => false,
-            };
-            let (closed_keys, mount_open) = match (driven, own) {
-                (Some(index), _) => (&closed, Some((index, &open, starts_open))),
-                (None, Some((index, c_closed, c_open, c_starts_open))) => (c_closed, Some((index, c_open, c_starts_open))),
-                (None, None) => (if aperture.is_some() { &closed } else { &none }, None),
+            let own_moves = own_moving.is_some_and(|a| movers.contains(&a));
+            let parent_moves = !self.movers[parent.movers].is_empty();
+            // A fixed aperture (`other`) keying the node: it takes the node only where nothing moves it; under a moving frame
+            // it holds its initial transform and the moving owner stays (review round 4, Astra finding 3; confirmation round,
+            // Astra finding 4).
+            let fixed = clip_apertures.iter().filter(|c| aperture.is_none() && !is_moving(c.index)).find_map(|c| {
+                let (c_closed, c_open) = c.keying(&id, node)?;
+                Some((c.index, c_closed, c_open, c.starts_open))
+            });
+            let own_door = || driven.map(|index| (&closed, Some((index, &open, starts_open))));
+            let (closed_keys, mount_open, keyed_here) = if own_moves || (driven.is_some() && moving_clip.is_none() && !parent_moves) {
+                // The node rides the instance's own door (an unkeyed node of it: as before, its aperture without motion).
+                let (c, o) = own_door().expect("driven");
+                (c, o, own_keys)
+            } else if let Some(c) = moving_clip {
+                let (c_closed, c_open) = c.keying(&id, node).expect("keys the node");
+                (c_closed, Some((c.index, c_open, c.starts_open)), true)
+            } else if let Some((index, c_closed, c_open, c_starts_open)) = fixed {
+                if parent_moves { (c_closed, None, false) } else { (c_closed, Some((index, c_open, c_starts_open)), true) }
+            } else {
+                (if aperture.is_some() { &closed } else { &none }, None, false)
             };
             let closed_m = parent.closed * motion::local(node, closed_keys, path)?;
-            let mount = if let Some((index, keys, starts_open)) = mount_open {
+            let interned = if movers == self.movers[parent.movers] {
+                parent.movers
+            } else {
+                self.movers.push(movers.clone());
+                self.movers.len() - 1
+            };
+            let mut mount = if let Some((index, keys, starts_open)) = mount_open {
                 let carrier = match rig.filter(|_| keyed_here) {
                     Some(r) => {
                         self.carriers.push((r, k));
@@ -487,12 +520,13 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
                             * motion::local(node, keys, path)?,
                     )),
                     starts_open,
-                    moves: parent.moves || keyed_here,
+                    movers: 0,
                     carrier,
                 }
             } else {
                 parent.then(motion::local(node, closed_keys, path)?)
             };
+            mount.movers = interned;
             worlds.push(mount);
             instance
                 .helpers
@@ -504,10 +538,17 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
                     continue;
                 }
                 self.model.object_instance.push(id.clone());
-                if moved_by.len() > 1 {
-                    shared_objects.push((format!("{id}/{}:{}#{part}", node.gltf_index, node.name), moved_by.clone()));
+                // An object rides the moving aperture that moves it (a gear-moved bracket of a door instance rides the gear),
+                // else its instance's aperture, else its frame's.
+                let object_aperture = match mount.open {
+                    Some((a, _)) if Some(a) != aperture && is_moving(a) => Some(a),
+                    open => aperture.or(open.map(|(i, _)| i)),
+                };
+                if !movers.iter().all(|m| Some(*m) == object_aperture) {
+                    let mut all = movers.clone();
+                    all.extend(object_aperture.filter(|a| is_moving(*a)));
+                    shared_objects.push((format!("{id}/{}:{}#{part}", node.gltf_index, node.name), all));
                 }
-                let object_aperture = aperture.or(mount.open.map(|(i, _)| i));
                 if let (Some(a), Some(c)) = (object_aperture.filter(|a| is_moving(*a)), mount.carrier) {
                     self.carried.insert((a, c));
                 }
@@ -536,7 +577,7 @@ impl<'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'_, F> {
                         .transpose()?,
                 });
             }
-            influence.push(moved_by);
+            node_movers.push(movers);
         }
         self.clip_apertures = clip_apertures;
         for (object, apertures) in shared_objects {
@@ -621,6 +662,9 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
         let mut rigs = vec![];
         let mut own: BTreeMap<String, (usize, Option<String>)> = BTreeMap::new(); // instance → (rig or MAX, fragment)
         let mut shapes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        // The helpers that carry another instance's collision, resolved before any door is analysed: they pose the
+        // collision of a door that moves them (confirmation round, Astra finding 3).
+        let carrying = self.attached_collision(scene, name)?;
         for (id, record, owner) in instances(scene) {
             let door = &record["door"];
             let open_tag = door["transition_tag"].as_str().or(door["open_tag"].as_str());
@@ -641,8 +685,9 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
                     })
                     .collect();
                 let mut with_shapes = BTreeSet::new();
-                for n in &asset.nodes {
-                    if !n.shapes.is_empty() {
+                let carried = carrying.get(&id);
+                for (i, n) in asset.nodes.iter().enumerate() {
+                    if !n.shapes.is_empty() || carried.is_some_and(|c| c.contains(&i)) {
                         let mut p = Some(n);
                         while let Some(x) = p {
                             with_shapes.insert(x.name.clone());
@@ -729,7 +774,8 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
                     .collect();
                 let asset = self.asset(&rigs[r].mesh)?;
                 let mut set = BTreeSet::new();
-                for (i, _) in asset.nodes.iter().enumerate().filter(|(_, n)| !n.shapes.is_empty()) {
+                let carried = carrying.get(&rigs[r].id);
+                for (i, _) in asset.nodes.iter().enumerate().filter(|(i, n)| !n.shapes.is_empty() || carried.is_some_and(|c| c.contains(i))) {
                     let mut chain = vec![];
                     let mut p = Some(i);
                     while let Some(x) = p {
@@ -811,6 +857,95 @@ impl<'s, 'a, F: Fn(&str) -> Result<&'a [u8]>> Builder<'s, F> {
         self.model.doors = found;
         Ok(())
     }
+    /// Per instance, the nodes of its mesh another instance's collision hangs on (directly, or through instances and
+    /// containers hung on it in turn), resolved as `assemble` resolves attachments: a child by its parent port, else its
+    /// parent entity, on `parent_node_name`; a container on its parent entity's `parent_node_name`; a placement on its
+    /// `parent_attachment` target when that resolves, else its container (confirmation round, Astra finding 3).
+    fn attached_collision(&mut self, scene: &J, name: &str) -> Result<BTreeMap<String, BTreeSet<usize>>> {
+        // The frames something hangs on, in placement order: (what hangs, the instance and node it hangs on).
+        enum Hanger {
+            Instance(String),
+            Container(usize),
+        }
+        let mut edges: Vec<(Hanger, String, Option<usize>)> = vec![];
+        let mut collision: BTreeSet<String> = BTreeSet::new();
+        let mut meshes: BTreeMap<String, Rc<Asset>> = BTreeMap::new();
+        for (id, record, _) in instances(scene) {
+            if let Some(path) = record["mesh_asset"].as_str() {
+                let asset = self.asset(path)?;
+                if asset.nodes.iter().any(|n| !n.shapes.is_empty()) {
+                    collision.insert(id.clone());
+                }
+                meshes.insert(id, asset);
+            }
+        }
+        // A helper by name on an instance (its first node of that name, ignoring case, as `Instance::helpers` keeps it).
+        let helper = |meshes: &BTreeMap<String, Rc<Asset>>, on: &str, node: Option<&str>| -> Option<usize> {
+            let node = node.filter(|n| !n.is_empty())?;
+            meshes.get(on)?.nodes.iter().position(|n| n.name.eq_ignore_ascii_case(node))
+        };
+        let mut entities: BTreeMap<String, String> = BTreeMap::from([(name.to_ascii_lowercase(), name.to_owned()), (String::new(), name.to_owned())]);
+        let mut ports: BTreeMap<String, String> = BTreeMap::new();
+        let mut placed: BTreeMap<(usize, String), String> = BTreeMap::new();
+        for (i, c) in arr(&scene["children"]).iter().enumerate() {
+            let id = format!("child/{i}:{}", c["entity_name"].as_str().unwrap_or_default());
+            let path = arr(&c["port_path"]);
+            let by_port = path.split_last().and_then(|(_, parents)| serde_json::to_string(parents).ok()).and_then(|k| ports.get(&k).cloned());
+            let named = c["parent_entity_name"].as_str().unwrap_or_default().to_ascii_lowercase();
+            if let Some(parent) = by_port.or_else(|| entities.get(&named).cloned()) {
+                let node = helper(&meshes, &parent, c["parent_node_name"].as_str());
+                edges.push((Hanger::Instance(id.clone()), parent, node));
+            }
+            if let (Some(interior), Some(guid)) = (c.pointer("/placement/interior").and_then(J::as_u64), c.pointer("/placement/entity_id").and_then(J::as_str)) {
+                placed.insert((usize::try_from(interior)?, guid.to_ascii_lowercase()), id.clone());
+            }
+            if !path.is_empty() {
+                ports.insert(serde_json::to_string(path)?, id.clone());
+            }
+            entities.insert(c["entity_name"].as_str().unwrap_or_default().to_ascii_lowercase(), id);
+        }
+        for (i, container) in arr(&scene["interiors"]).iter().enumerate() {
+            let owner = entities.get(&container["parent_entity_name"].as_str().unwrap_or_default().to_ascii_lowercase()).cloned();
+            if let Some(owner) = &owner {
+                let node = helper(&meshes, owner, container["parent_node_name"].as_str());
+                edges.push((Hanger::Container(i), owner.clone(), node));
+            }
+            let cname = container["name"].as_str().unwrap_or_default();
+            for (j, p) in arr(&container["placements"]).iter().enumerate() {
+                let label = p["entity_name"].as_str().or(p["mesh_asset"].as_str()).unwrap_or_default();
+                let id = format!("interior/{i}:{cname}/{j}:{label}");
+                let attachment = &p["parent_attachment"];
+                let target = attachment["parent_entity_id"]
+                    .as_str()
+                    .and_then(|guid| placed.get(&(i, guid.to_ascii_lowercase())))
+                    .and_then(|on| helper(&meshes, on, attachment["attachment_target"].as_str()).map(|n| (on.clone(), n)));
+                match target {
+                    Some((on, n)) => edges.push((Hanger::Instance(id.clone()), on, Some(n))),
+                    None => edges.push((Hanger::Instance(id.clone()), format!("\u{0}container:{i}"), None)),
+                }
+                if let Some(guid) = p["entity_id"].as_str() {
+                    placed.insert((i, guid.to_ascii_lowercase()), id);
+                }
+            }
+        }
+        // Collision propagates from what hangs to what it hangs on, last placed first; a container is a frame of its own.
+        let mut bearing = collision;
+        let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        for (hanger, on, node) in edges.into_iter().rev() {
+            let key = match hanger {
+                Hanger::Instance(id) => id,
+                Hanger::Container(i) => format!("\u{0}container:{i}"),
+            };
+            if !bearing.contains(&key) {
+                continue;
+            }
+            bearing.insert(on.clone());
+            if let Some(n) = node {
+                out.entry(on).or_default().insert(n);
+            }
+        }
+        Ok(out)
+    }
     /// The root's own door and panel fragments (N6b): each fragment of a root-owned clip that carries `Open` in either
     /// tag array (`CollectDoors`' `HasTag`, finding r34-k10), the landing gear's apart, in first-appearance order; one
     /// fragment whatever its case (an FName), under its first spelling (review round 3, Kimi finding 3).
@@ -871,6 +1006,7 @@ fn assemble<'s, 'a>(
         vehicle,
         carriers: vec![],
         carried: BTreeSet::new(),
+        movers: vec![BTreeSet::new()],
         model: Model {
             catalog,
             rigs: vec![],
@@ -919,10 +1055,12 @@ fn assemble<'s, 'a>(
             close_tag: None,
         });
         b.model.aperture_unit.push(None);
+        let clips = b.model.catalog.clips.iter().enumerate().filter(|(_, c)| gear_clips.contains(&c.name)).map(|(i, _)| i).collect();
         b.clip_apertures.push(ClipAperture {
             index,
             riders: Riders::All { closed: motion::Keys::new(), open: landed },
             starts_open: true,
+            clips,
         });
     }
     // The root's own doors and panels (N6b, the Golem's entry door and component panels): each fragment of a clip the
@@ -943,6 +1081,7 @@ fn assemble<'s, 'a>(
         let close_clip = root_clips.iter().copied().find(|c| tagged(c, &fragment, "Close") && !std::ptr::eq(*c, open_clip));
         let unit = b.root_units.get(&fragment.to_ascii_lowercase()).copied();
         let plan = unit.and_then(|u| b.model.doors[u].as_ref()).map(|d| d.bakes.clone());
+        let clips: Vec<usize> = plan.iter().flat_map(|bakes| bakes.values().flat_map(|b| b.open.iter().chain(&b.closed).map(|(c, _)| *c))).collect();
         let riders = match plan {
             Some(bakes) => {
                 let mut rigs = BTreeMap::new();
@@ -967,7 +1106,7 @@ fn assemble<'s, 'a>(
             close_tag: close_clip.map(|_| "Close".into()),
         });
         b.model.aperture_unit.push(unit);
-        b.clip_apertures.push(ClipAperture { index, riders, starts_open: false });
+        b.clip_apertures.push(ClipAperture { index, riders, starts_open: false, clips });
     }
     let root_instance = b.place(
         name.into(),

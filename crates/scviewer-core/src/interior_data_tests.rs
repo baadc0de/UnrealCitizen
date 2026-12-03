@@ -267,8 +267,13 @@ fn seat_scene(states: &[&str], borrowed_deploy: bool) -> (Mini, PlayerClips) {
         fragments.push(json!({ "state": s, "query_frag_tags": query, "layers": [{ "layer": 0, "animation": s.to_lowercase(), "speed": 1.0 }] }));
     }
     m.children.push(json!({ "entity_name": "seat", "parent_entity_name": "ship", "port_path": ["seat"], "mesh_asset": "seat.glb",
-        "seat": { "attachment": { "bone": "att" }, "user_fragments": fragments } }));
-    m.children.push(json!({ "entity_name": "access", "parent_entity_name": "ship", "port_path": ["access"],
+        "seat": { "can_drive": true, "attachment": { "bone": "att" }, "user_fragments": fragments } }));
+    // The access: a mesh whose `deck` node is the helper of a positive-radius point offering `Enter`, as
+    // `FSCSeatRuntime::Setup` registers a route only from such a point (`SCSeatRuntime.cpp:157`), and the seat a driver
+    // (`can_drive`: a known role, `:133`; confirmation round, Astra finding 5).
+    m.children.push(json!({ "entity_name": "access", "parent_entity_name": "ship", "port_path": ["access"], "mesh_asset": "box.glb",
+        "interaction_points": [{ "helper_name": "deck", "radius": 0.5,
+            "helper_transform": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], "interactions": [{ "name": "Enter" }] }],
         "seat_access": { "entrances": [{ "name": "front", "seat_port_path": ["seat"], "conditions": {},
             "enter": { "fragment_tags": "", "interaction": "Enter" }, "exit": { "fragment_tags": "", "interaction": "Exit" } }] } }));
     m.clip("seat_retract", "seat", "SeatState", "Retract", 30, "base");
