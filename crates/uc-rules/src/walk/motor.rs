@@ -1021,6 +1021,9 @@ fn step_up(
     }
     let rise = match up.hit {
         None => [0, 0, dims.g_s],
+        // A leg the position bound stops is no step: the ordinary slide resumes from the backed-off riser hit (§4.3 step 3,
+        // note i37; Astra r6 of PR #107, finding 2), as a settle the bound stops already is.
+        Some((_, _, face, ..)) if face.member == BOUND_MEMBER => return None,
         Some((t, n, ..)) => backoff(t, [0, 0, dims.g_s], n),
     };
     let risen = add3(fb, rise);
@@ -1038,6 +1041,7 @@ fn step_up(
     }
     let end = match adv.hit {
         None => add3(risen, horiz),
+        Some((_, _, face, ..)) if face.member == BOUND_MEMBER => return None,
         Some((t, n, ..)) => add3(risen, backoff(t, horiz, n)),
     };
     // The blocking tread `T_b` within the tread box (finding r21-6): the AABB of `c_h` enlarged by 1 mm and of the second

@@ -1366,13 +1366,13 @@ fn a_move_cut_at_the_bound_slides_along_it_into_a_wall() {
     }
 }
 
-/// Astra r4 of PR #107, finding 3: a step-up's advance is bounded before its settle, so the support recorded belongs to the
-/// feet published. Review r16's walker 100 mm short of a 590 mm box whose face stands 5 mm inside the X bound sprints
-/// 120 mm into it: it steps up onto the box, its feet at the bound's face on the top (1 mm short of 2²² mm, z = 590 mm), the box its
-/// support (before, the step-up's pose 15 mm past the bound was cut after the motor, which cleared the support and left
-/// the walker airborne at the tread's height). Restored after, equal.
+/// Astra r4 of PR #107, finding 3, and r6, finding 2 (§4.3 step 3, note i37): a step-up whose advance the position bound
+/// stops is no step. Review r16's walker 100 mm short of a 590 mm box whose face stands 5 mm inside the X bound sprints
+/// 120 mm into it: the bound stops the advance, so the step is rolled back and the ordinary slide resumes from the
+/// backed-off riser hit — the walker on the floor before the box, the floor its support (before round 6, it settled on
+/// the box at the bound's face). Restored after, equal.
 #[test]
-fn a_step_up_at_the_bound_is_bounded_before_its_settle() {
+fn a_step_up_whose_advance_the_bound_stops_is_rolled_back() {
     let b = 1i32 << 22;
     let mut r16 = player();
     for s in &mut r16.stances {
@@ -1394,9 +1394,8 @@ fn a_step_up_at_the_bound_is_bounded_before_its_settle() {
     sim.step(&[sprint]);
     let e = sim.e(WALKER).clone();
     let w = e.walker.unwrap();
-    assert!(w.grounded && w.support.is_some_and(|s| s.object == 1), "stepped onto the box: {w:?}");
-    // At the bound's face (F8-9's 1 mm backoff short of it, note i37), on the top.
-    assert!(e.pos[0] <= i128::from(b) * S && e.pos[0] >= i128::from(b) * S - 2 * S && e.pos[2] == 590 * S, "at the bound, on the top: {:?}", e.pos);
+    assert!(w.grounded && w.support.is_some_and(|s| s.object == 0), "on the floor: {w:?}");
+    assert!(e.pos[2] == 0 && e.pos[0] < i128::from(b - 5) * S, "before the box, on the floor: {:?}", e.pos);
     let mut twin = restored(&sim);
     for _ in 0..5 {
         sim.run(1);
