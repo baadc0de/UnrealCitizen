@@ -1588,3 +1588,30 @@ fn a_step_up_the_bound_stops_is_rejected() {
         assert_eq!(twin.w.state_hash(), sim.w.state_hash());
     }
 }
+
+/// Astra r6 of PR #107, finding 1 (note i37): the sweep and the solver classify opposing pairs over the same contact set,
+/// the touching bound faces included (`δ = 0`). A 360.4 mm capsule with its feet exactly at `x = +2²²` mm touches a wall
+/// 360 mm to its −X side; demanding one s-unit toward the wall and a metre along it, it slides the metre (before, the sweep
+/// left the bound out of the pair and blocked at `t = 0` while the solver, with the bound, returned the demand, so all
+/// four iterations repeated at the same feet). Restored after, equal.
+#[test]
+fn a_walker_at_the_bound_against_a_wall_keeps_its_slide() {
+    let b = 1i32 << 22;
+    let mut actor = player();
+    actor.stances[uc_pack::actor::STAND].size_um[0] = 360_400;
+    actor.stances[uc_pack::actor::STAND].size_um[1] = 360_400;
+    let wall = object("wall", quad([b - 360, -5_000, -5_000], [b - 360, 5_000, -5_000], [b - 360, 5_000, 5_000], [b - 360, -5_000, 5_000]));
+    let mut sim: Sim<Coast> = Sim::on(content_actor(vec![], vec![wall], actor));
+    walker(&mut sim, [i128::from(b) * S, 0, 0], [-1, 1_000 * S as i64, 0]);
+    sim.run(1);
+    let p = sim.e(WALKER).pos;
+    let y = p[1] as f64 / S as f64;
+    assert!(y >= 999.0, "slid the metre along the wall: y {y} mm");
+    assert!(p[0] <= i128::from(b) * S && p[0] >= i128::from(b - 1) * S, "at the bound: {p:?}");
+    let mut twin = restored(&sim);
+    for _ in 0..3 {
+        sim.run(1);
+        twin.run(1);
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+    }
+}

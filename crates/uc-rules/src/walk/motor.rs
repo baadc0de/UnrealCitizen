@@ -274,9 +274,13 @@ pub(super) fn cast(ctx: &Ctx, dims: &Dims, feet: Exact, d: [i128; 3], geo: Geo, 
         let c = sweep::Classified::of(&f, &tris);
         queried.push((mi, f, tris, c));
     }
+    // The position bound's faces (§9.2, note i37), classified with the members' touching faces: the sweep pairs opposing
+    // faces over the same contact set as the solver, a touching bound face with `δ = 0` (Astra r6 of PR #107, finding 1).
+    let (bound_hit, bound_touching) = bound_faces(feet, d);
     let touching: Vec<(FaceKey, V, f64)> = queried
         .iter()
         .flat_map(|(mi, _, tris, c)| c.touching(tris).map(move |(k, n, delta)| (k, ctx.members[*mi].end.back_f64(n), delta)))
+        .chain(bound_touching.iter().map(|c| (FaceKey { member: c.key.0, key: c.key.1, face: c.key.2 }, c.n_w, c.delta)))
         .collect();
     for (mi, f, tris, c) in &queried {
         let (mi, m) = (*mi, &ctx.members[*mi]);
@@ -308,7 +312,6 @@ pub(super) fn cast(ctx: &Ctx, dims: &Dims, feet: Exact, d: [i128; 3], geo: Geo, 
         }
     }
     // The position bound's faces, in every contact set (§9.2, note i37): a hit on one is counted with the carry refusals.
-    let (bound_hit, bound_touching) = bound_faces(feet, d);
     out.touching.extend(bound_touching);
     if let Some((t, n, face, contact)) = bound_hit
         && out.hit.as_ref().is_none_or(|h| t < h.0 || (t == h.0 && face < h.2))
@@ -510,7 +513,9 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
                 Some(m) => (m.end.direction_f64(n), m.end.clone()),
                 None => (n, Default::default()),
             };
-            cons.push(Con { n_w: n, n_m, carry, a: 0.0, key: (face.member, face.key, face.face), delta: dims.r_mm });
+            // A swept bound face keeps its `δ = 0` (the nearer of any pair; Astra r6 of PR #107, finding 1).
+            let delta = if face.member == BOUND_MEMBER { 0.0 } else { dims.r_mm };
+            cons.push(Con { n_w: n, n_m, carry, a: 0.0, key: (face.member, face.key, face.face), delta });
         }
         // The contact set frozen once for both solves, its pair allowances classified once (Astra r5 of PR #107, finding 5).
         let pairs = solve::Pairs::of(&cons);
