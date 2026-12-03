@@ -650,6 +650,54 @@ impl<M: FlightModel> World<M> {
         !query::inside(&m, a, b) && query::grid_distance(&m, a, b, dims.r_mm).is_none_or(|d| d > dims.r_mm)
     }
 
+    /// The ships in each walker's contact set (member owners), before stage 6 (the arrival check's baseline).
+    pub(super) fn contact_ships(&self, k: u64) -> BTreeMap<PersistId, std::collections::BTreeSet<u64>> {
+        let mut out = BTreeMap::new();
+        for (id, e) in self.exec.states().iter().filter(|(_, e)| e.walker.is_some()) {
+            let ships = self
+                .members(e.frame, k)
+                .map(|ms| ms.iter().filter(|m| m.section_kind == 1).map(|m| m.owner).collect())
+                .unwrap_or_default();
+            out.insert(*id, ships);
+        }
+        out
+    }
+
+    /// The arrival check (§4.1 stage 6, §4.5, finding r23-5): after stage 6's crossings, sensors and settling, a walker
+    /// that a ship newly in its contact set now penetrates (closer than `r − 0.5 mm`, at the tick's end geometry) is
+    /// counted once in `walk_overlaps`; no walker is moved.
+    pub(super) fn arrival_check(
+        &mut self,
+        before: &BTreeMap<PersistId, std::collections::BTreeSet<u64>>,
+        skip: &std::collections::BTreeSet<PersistId>,
+        k: u64,
+    ) {
+        let mut counted = Vec::new();
+        for (id, e) in self.exec.states().iter().filter(|(_, e)| e.walker.is_some()) {
+            if self.walk_tick.overlapped.contains(id) || skip.contains(id) {
+                continue;
+            }
+            let Some(members) = self.members(e.frame, k) else { continue };
+            let known = before.get(id);
+            let dims = self.dims(e);
+            let centre = dims.centre(e.pos);
+            let hit = members.iter().filter(|m| m.section_kind == 1 && known.is_none_or(|s| !s.contains(&m.owner))).any(|m| {
+                let Some(q) = query::carry(m, centre, [0; 3], dims.h_mm, dims.r_mm) else { return false };
+                let hull = query::hull_active(m, &q);
+                let tris = query::gather(m, &q, query::Geo::End, &Default::default(), hull);
+                let f = Frame64::of(&q);
+                tris.iter().any(|t| matches!(sweep::start_class(&f, &f.tri(t)), sweep::Start::Penetrated))
+            });
+            if hit {
+                counted.push(*id);
+            }
+        }
+        for id in counted {
+            self.walk_tick.overlapped.insert(id);
+            self.walk_counts.overlaps = self.walk_counts.overlaps.saturating_add(1);
+        }
+    }
+
     /// Stage 6's walker membership crossings (§5.2), after F5's and F6's steps: at most one ship crossing per walker.
     pub(super) fn walker_crossings(&mut self, spins: &Spins, grounded_at_start: &BTreeMap<PersistId, bool>, skip: &std::collections::BTreeSet<PersistId>) {
         let ids: Vec<PersistId> = self.exec.states().iter().filter(|(_, e)| e.walker.is_some()).map(|(id, _)| *id).collect();

@@ -20,6 +20,7 @@ use super::query::{self, Geo};
 use super::scene::Member;
 use super::solve::{Con, Problem};
 use super::sweep::{self, FaceKey, Frame64, S_PER_MM};
+use super::tread;
 use crate::broad::{Key, triangle};
 use crate::position::{Exact, PER_MM, PER_UM};
 use crate::registry::{Support, WalkerPart};
@@ -223,13 +224,14 @@ fn cast(ctx: &Ctx, centre: Exact, d: [i128; 3], h_mm: f64, r_mm: f64, geo: Geo, 
         for p in s.penetrated {
             out.penetrated.push((p, carriage_of(p)));
         }
-        for (face, n, a, _delta) in s.touching {
+        for (face, n, a, delta) in s.touching {
             out.touching.push(Con {
                 n_w: m.end.back_f64(n),
                 n_m: n,
                 carry: m.end.clone(),
                 a: libm::floor(a * S_PER_MM),
                 key: (face.member, face.key, face.face),
+                delta,
             });
         }
         if let Some((t, n, face, contact)) = s.hit {
@@ -420,7 +422,7 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         let mut cons = c.touching.clone();
         if t > 0.0 {
             let m = &ctx.members[mi];
-            cons.push(Con { n_w: n, n_m: m.end.direction_f64(n), carry: m.end.clone(), a: 0.0, key: (face.member, face.key, face.face) });
+            cons.push(Con { n_w: n, n_m: m.end.direction_f64(n), carry: m.end.clone(), a: 0.0, key: (face.member, face.key, face.face), delta: dims.r_mm });
         }
         let (x2, stuck) = Problem { x, cons: &cons, plane, limits: None }.solve();
         let lim = i128::from(input::VEL_MAX);
@@ -444,6 +446,25 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
                 cast(ctx, dims.centre(p), [0; 3], dims.h_mm, dims.r_mm, Geo::End, &overlap)
                     .is_some_and(|c| c.penetrated.iter().all(|(f, carriage)| overlap.contains(f) || *carriage))
             };
+            // F8-10: the velocity component toward each refusing triangle removed — each a frozen zero-allowance
+            // constraint of the velocity solve, its normal from the triangle toward the refused capsule.
+            let refused_at = feet;
+            let mut cons: Vec<Con> = Vec::new();
+            for (p, _) in fresh.iter().filter(|(_, carriage)| !carriage) {
+                let m = &ctx.members[p.member as usize];
+                let Some(q) = query::carry(m, dims.centre(refused_at), [0; 3], dims.h_mm, dims.r_mm) else { continue };
+                let f = Frame64::of(&q);
+                let tri = sweep::Tri { face: *p, v: member_tri(m, p.key, true), carriage: false };
+                let (delta, a, b) = f.closest(0.0, &f.tri(&tri));
+                let Some(n) = geom::normalise(geom::sub(a, b)) else { continue };
+                cons.push(Con { n_w: m.end.back_f64(n), n_m: n, carry: m.end.clone(), a: 0.0, key: (p.member, p.key, p.face), delta });
+            }
+            if !cons.is_empty() {
+                let lim = i128::from(input::VEL_MAX);
+                let limits: [(i128, i128); 3] = std::array::from_fn(|i| (-lim - v_t[i], lim - v_t[i]));
+                let (u2, _) = Problem { x: u, cons: &cons, plane, limits: Some(limits) }.solve();
+                vel_out = std::array::from_fn(|i| i128::from(sat(u2[i] + v_t[i])));
+            }
             feet = clear.iter().rev().copied().find(|&p| p != feet && passes(p)).unwrap_or(reference);
             counted.blocked = true;
             stepped = None;
@@ -821,28 +842,48 @@ fn step_up(
         None => add3(risen, horiz),
         Some((t, n, ..)) => add3(risen, backoff(t, horiz, n)),
     };
-    // Settle at the advance's end, onto the blocking tread.
-    let law = Law { grounded: Some(*s), reacquire: false, f0: fb };
-    let cand = probe(ctx, dims, end, [end[0], end[1], fb[2]], &law)?;
-    let tread = cand.support.section_kind == m.section_kind && cand.support.owner == m.owner && {
-        let k = Key { object: cand.support.object, endpoint: cand.support.endpoint as u8, triangle: cand.support.triangle };
-        let (tw, n) = support_plane(m, k)?;
-        let d = (c_h[2] as f64 - plane_z(&tw, n, c_h[0], c_h[1])).abs();
-        d <= PER_MM as f64
-    };
-    if !tread {
-        return None;
+    // The blocking tread `T_b` within the tread box (finding r21-6): the AABB of `c_h` enlarged by 1 mm and of the second
+    // settle's probe over the advance's horizontal path.
+    let r_g = (dims.r_g_mm * S_PER_MM) as i128;
+    let mut lo = [risen[0].min(end[0]) - r_g, risen[1].min(end[1]) - r_g, risen[2] - dims.g - PER_MM];
+    let mut hi = [risen[0].max(end[0]) + r_g, risen[1].max(end[1]) + r_g, fb[2].max(risen[2]) + dims.g + 2 * r_g + 2 * PER_MM];
+    for i in 0..3 {
+        lo[i] = lo[i].min(c_h[i] - PER_MM);
+        hi[i] = hi[i].max(c_h[i] + PER_MM);
     }
-    let target = [end[0], end[1], cand.z_star];
-    let dz = target[2] - end[2];
-    let settled = if dz == 0 {
-        end
-    } else {
-        let c = cast(ctx, dims.centre(end), [0, 0, dz], dims.h_mm, dims.r_mm, geo, overlap)?;
-        if c.hit.is_some() || c.penetrated.iter().any(|(p, _)| !overlap.contains(p)) {
-            return None;
+    let tread = tread::gather(m, (lo, hi), c_h, |k| member_tri(m, k, true), |k| walkable(ctx, m, k));
+    let in_tread = |c: &Candidate| {
+        c.support.section_kind == m.section_kind
+            && c.support.owner == m.owner
+            && tread.iter().any(|t| {
+                t.face.key == Key { object: c.support.object, endpoint: c.support.endpoint as u8, triangle: c.support.triangle }
+            })
+    };
+    let law = Law { grounded: Some(*s), reacquire: false, f0: fb };
+    // Settle, at most twice: at the advance's end; then, if that settles onto anything but `T_b`, where the advance
+    // first enters `T_b`'s footprints (F8-21).
+    let settle = |at: Exact| -> Option<Option<(Exact, Candidate)>> {
+        let Some(cand) = probe(ctx, dims, at, [at[0], at[1], fb[2]], &law) else { return Some(None) };
+        if !in_tread(&cand) {
+            return Some(None);
         }
-        target
+        let target = [at[0], at[1], cand.z_star];
+        let dz = target[2] - at[2];
+        if dz != 0 {
+            let c = cast(ctx, dims.centre(at), [0, 0, dz], dims.h_mm, dims.r_mm, geo, overlap)?;
+            if c.hit.is_some() || c.penetrated.iter().any(|(p, _)| !overlap.contains(p)) {
+                return None;
+            }
+        }
+        Some(Some((target, cand)))
+    };
+    let (settled, cand) = match settle(end)? {
+        Some(done) => done,
+        None => {
+            let (t_e, _) = tread::first_entry([risen[0], risen[1]], [end[0] - risen[0], end[1] - risen[1]], &tread)?;
+            let xy = tread::entry_point([risen[0], risen[1]], [end[0] - risen[0], end[1] - risen[1]], t_e);
+            settle([xy[0], xy[1], risen[2]])??
+        }
     };
     // The commit check of the settled pose.
     let check = cast(ctx, dims.centre(settled), [0; 3], dims.h_mm, dims.r_mm, Geo::End, overlap)?;

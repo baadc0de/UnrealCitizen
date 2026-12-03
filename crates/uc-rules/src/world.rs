@@ -565,6 +565,7 @@ impl<M: FlightModel> World<M> {
             .iter()
             .filter_map(|id| self.exec.states().get(id).map(|e| (*id, e.walker.as_ref().is_some_and(|w| w.grounded))))
             .collect();
+        let contact_before = self.contact_ships(tick.0);
         let mut skip_walkers = std::collections::BTreeSet::new();
         for ((id, (_, skip)), c) in ids.iter().zip(&samples).zip(&columns) {
             match c {
@@ -579,6 +580,7 @@ impl<M: FlightModel> World<M> {
         // WP-F8 §4.1 stage 6: the walker membership crossings, then the sensors, deferred closes and settling.
         self.walker_crossings(&after, &grounded_at_start, &skip_walkers);
         self.stage_6_doors(tick.0);
+        self.arrival_check(&contact_before, &skip_walkers, tick.0);
         self.settled.1.clear();
         events
     }

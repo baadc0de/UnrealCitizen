@@ -9,12 +9,16 @@
 //!   `A` under the grounded law, so at most two others), the closest point of `aff(A)` to the demand by least squares on
 //!   `A`'s normals; the candidates that satisfy the working set within `E` (36 lattice units), by distance to the demand.
 //!
-//! Not yet implemented (PR 2's open items, `out/review/f8pr2-progress.md`): the opposing-pair residual of clause (i)
-//! (antiparallel walls within 3 lattice units); every other clause is as specified.
+//! - **Opposing pairs** (clause (i), finding r12-5): two contacts with antiparallel walker-frame normals
+//!   (`|n̂_A + n̂_B| < 10⁻⁶`) are a pair; the farther of the two (the larger computed `δ`, ties to the higher canonical
+//!   key) admits `ε = 3` lattice units more, so a residual of the lattice rounding along the common normal goes away from
+//!   the nearer wall and neither is crept toward beyond that.
 use super::geom::{self, V};
 
 /// The lattice tolerance `E` in lattice units (10⁻⁵ mm = 36 s-units).
 const E_UNITS: f64 = 36.0;
+/// An opposing pair's residual allowance `ε`, lattice units (§4.5 clause (i)).
+const EPS_PAIR: f64 = 3.0;
 const ROUNDS: usize = 32;
 
 /// One constraint of the problem.
@@ -29,6 +33,15 @@ pub struct Con {
     pub a: f64,
     /// The canonical key, for ties.
     pub key: (u32, crate::broad::Key, u8),
+    /// The computed distance `δ` from the capsule's axis, mm (the opposing-pair rule's "nearer").
+    pub delta: f64,
+}
+
+impl Con {
+    /// Whether this contact is the farther member of an opposing pair in `cons` (clause (i)).
+    fn farther_of_pair(&self, cons: &[Con]) -> bool {
+        cons.iter().any(|o| geom::len(geom::add(self.n_w, o.n_w)) < 1e-6 && (self.delta, self.key) > (o.delta, o.key))
+    }
 }
 
 /// A face of the problem: a contact, or a per-axis limit (`axis`, `+` or `−`, the bound).
@@ -61,7 +74,8 @@ impl Problem<'_> {
             Face::Con(j) => {
                 let c = &self.cons[j];
                 let carried = c.carry.vector(x);
-                -geom::dot(f(carried), c.n_m) - c.a
+                let slack = if c.farther_of_pair(self.cons) { EPS_PAIR } else { 0.0 };
+                -geom::dot(f(carried), c.n_m) - c.a - slack
             }
             Face::Limit(k, upper) => {
                 let (lo, hi) = self.limits.expect("limits")[k];
@@ -267,7 +281,26 @@ mod tests {
     use crate::broad::Key;
 
     fn wall(n: V, a: f64) -> Con {
-        Con { n_w: n, n_m: n, carry: Default::default(), a, key: (0, Key { object: 0, endpoint: 0, triangle: 0 }, 1) }
+        Con { n_w: n, n_m: n, carry: Default::default(), a, key: (0, Key { object: 0, endpoint: 0, triangle: 0 }, 1), delta: 360.0 }
+    }
+
+    /// Finding r12-5: a corridor's opposing walls at zero allowance, the remainder slightly inward on the nearer one —
+    /// the full travel along the corridor, never toward the nearer wall, toward the farther at most `ε`; both key orders.
+    #[test]
+    fn opposing_pair() {
+        for (ka, kb) in [(0u8, 1u8), (1, 0)] {
+            let mut a = wall([1.0, 0.0, 0.0], 0.0);
+            let mut b = wall([-1.0, 0.0, 0.0], 0.0);
+            a.delta = 359.6;
+            b.delta = 359.6 + 1e-3;
+            a.key.2 = ka;
+            b.key.2 = kb;
+            let cons = [a, b];
+            // 1,000 mm along the corridor with 0.5 mm into the nearer wall (−X).
+            let (v, _) = Problem { x: [-1_800_000, 3_600_000_000, 0], cons: &cons, plane: None, limits: None }.solve();
+            assert!((0..=3).contains(&v[0]), "{v:?}");
+            assert_eq!(v[1], 3_600_000_000);
+        }
     }
 
     /// Review r20's fractional projection: walls `x + y ≥ 0` and `y ≥ 0`, `d = (−100, −101, Z)`; the response

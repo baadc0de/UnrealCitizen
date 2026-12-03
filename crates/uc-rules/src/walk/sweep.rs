@@ -205,13 +205,29 @@ pub struct Sweep {
 /// the swept triangles; the earliest hit wins, ties to the lower face key.
 pub fn sweep_all(f: &Frame64, tris: &[Tri]) -> Sweep {
     let mut out = Sweep::default();
-    for t in tris {
+    let classes: Vec<Start> = tris.iter().map(|t| start_class(f, &f.tri(t))).collect();
+    // The opposing-pair rule (§4.5 clause (i), finding r12-5), as `F` applies it: of two touching faces with antiparallel
+    // normals, the farther (larger `δ`, ties to the higher key) admits `ε` = 3 s-units more.
+    let touching: Vec<(FaceKey, V, f64)> = tris
+        .iter()
+        .zip(&classes)
+        .filter_map(|(t, c)| match c {
+            Start::Touching { n, delta, .. } => Some((t.face, *n, *delta)),
+            _ => None,
+        })
+        .collect();
+    let pair_slack = |face: FaceKey, n: V, delta: f64| -> f64 {
+        let farther = touching.iter().any(|&(k, m, d)| geom::len(geom::add(n, m)) < 1e-6 && (delta, face) > (d, k));
+        if farther { 3.0 / S_PER_MM } else { 0.0 }
+    };
+    for (t, class) in tris.iter().zip(classes) {
         let v = f.tri(t);
-        match start_class(f, &v) {
+        match class {
             Start::Penetrated => out.penetrated.push(t.face),
             Start::Touching { n, allowance, delta } => {
                 out.touching.push((t.face, n, allowance, delta));
-                if !admitted(f.d, n, allowance) && out.hit.as_ref().is_none_or(|h| h.0 > 0.0 || t.face < h.2) {
+                let a = allowance + pair_slack(t.face, n, delta);
+                if !admitted(f.d, n, a) && out.hit.as_ref().is_none_or(|h| h.0 > 0.0 || t.face < h.2) {
                     let (_, _, q) = f.closest(0.0, &v);
                     out.hit = Some((0.0, n, t.face, q));
                 }

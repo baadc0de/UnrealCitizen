@@ -7,6 +7,7 @@ pub mod query;
 pub mod scene;
 pub mod solve;
 pub mod sweep;
+pub mod tread;
 
 /// A walker's position bound (§3.4, §9.2): ±2²² mm of its frame's origin.
 pub const POSITION_MAX_MM: i64 = 1 << 22;
