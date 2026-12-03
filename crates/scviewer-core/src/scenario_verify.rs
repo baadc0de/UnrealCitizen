@@ -175,7 +175,13 @@ pub fn first_person_failure(definition: &str) -> Result<Option<String>> {
     }
     let v: serde_json::Value = serde_json::from_str(definition).context("the record's definition is not JSON")?;
     let player = v.get("player");
-    let camera = player.and_then(|p| p.get("camera")).and_then(|c| c.as_str()).unwrap_or("first").to_ascii_lowercase();
+    // As `FUCScenario::Parse` reads it (Astra r4 of PR #107, finding 12): a camera that is no string is refused, an absent or
+    // empty one is first person, a name any case.
+    let camera = match player.and_then(|p| p.get("camera")) {
+        None => "first".to_string(),
+        Some(c) => c.as_str().context("\"player.camera\" is no string")?.to_ascii_lowercase(),
+    };
+    let camera = if camera.is_empty() { "first".to_string() } else { camera };
     let seat = player.and_then(|p| p.get("start_seat")).and_then(|s| s.as_str()).unwrap_or_default();
     Ok((camera == "first" && seat.is_empty()).then(|| "a first-person definition names no player.start_seat (WP-F8 §8)".to_string()))
 }

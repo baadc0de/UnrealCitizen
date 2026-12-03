@@ -581,3 +581,15 @@ fn a_start_runs_cross_section_admission_first() {
     let e = r.expect("refused, not a panic").expect_err("admission refuses it");
     assert!(e.to_string().contains("interior section ship"), "{e}");
 }
+
+/// Astra r4 of PR #107, finding 12: the camera defaults as `FUCScenario::Parse` defaults it — absent or an empty string is
+/// first person (so a definition with neither a camera nor a seat is refused, as the game refuses it), the name is read
+/// case-insensitively, and a camera that is no string is an error.
+#[test]
+fn the_camera_defaults_as_the_game_reads_it() {
+    let failure = |player: serde_json::Value| first_person_failure(&serde_json::json!({ "vehicle": "v", "player": player }).to_string());
+    assert!(failure(serde_json::json!({ "camera": "" })).unwrap().is_some(), "an empty camera is first person");
+    assert!(failure(serde_json::json!({})).unwrap().is_some(), "no camera is first person");
+    assert!(failure(serde_json::json!({ "camera": "Orbit" })).unwrap().is_none(), "Orbit, any case");
+    assert!(failure(serde_json::json!({ "camera": 7 })).is_err(), "a camera that is no string");
+}
