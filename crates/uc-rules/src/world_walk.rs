@@ -207,11 +207,15 @@ impl<M: FlightModel> World<M> {
     fn walkers_near(&self, ship: PersistId) -> Vec<(PersistId, [Exact; 2], Dims)> {
         let Some(s) = self.exec.states().get(&ship) else { return vec![] };
         let sf = s.ship.as_ref().expect("a ship").frame;
+        let reach = self.exec.ruleset().interior(s.content).map_or(0, |si| si.contact_reach.max(si.sensor_reach));
         let mut out = Vec::new();
         for (id, e) in self.exec.states().iter().filter(|(_, e)| e.walker.is_some()) {
             let Some(carrier) = self.carrier_to(e.frame, sf) else { continue };
             let d = self.dims(e);
             let c = d.centre(e.pos);
+            if !query::near(&carrier, reach, c, [0; 3], d.h_mm + d.r_mm) {
+                continue;
+            }
             let half = (d.h_mm * sweep::S_PER_MM) as i128;
             let (a, b) = ([c[0], c[1], c[2] - half], [c[0], c[1], c[2] + half]);
             let (Some(a), Some(b)) = (carrier.point(a), carrier.point(b)) else { continue };
@@ -372,9 +376,33 @@ impl<M: FlightModel> World<M> {
         if m.rotate(d)[2] >= 0 {
             return None;
         }
-        let FrameKind::Content { environment: Some(env), .. } = self.registry.frames.get(&e.frame)?.kind else { return None };
-        let pack = self.content.environments()[env as usize];
-        let forest = self.exec.ruleset().env_forest(env);
+        // The parent frame's geometry (§6.3): an environment's section at its authored collisions, or a parent ship's
+        // contact section at its collisions and carriage offsets for this tick (a ship carried in another's hold).
+        let k_now = self.walk_tick.tick;
+        let parent = self.registry.frames.get(&e.frame)?;
+        let (pack, forest, open, carriages): (&uc_pack::Pack, &crate::broad::Forest, Vec<bool>, Vec<(usize, i64)>) = match parent.kind {
+            FrameKind::Content { environment: Some(env), .. } => {
+                let pack = self.content.environments()[env as usize];
+                let open = pack.apertures.iter().map(|a| a.initial_open.unwrap_or(false)).collect();
+                (pack, self.exec.ruleset().env_forest(env), open, vec![])
+            }
+            FrameKind::Ship { owner } => {
+                let p = self.exec.states().get(&owner)?;
+                let part = p.ship.as_ref()?;
+                let psi = self.exec.ruleset().interior(p.content)?;
+                let pack = self.content.vehicle(p.content)?;
+                let open = (0..pack.apertures.len() as u32).map(|a| psi.collision_open(a, &psi.door(&part.apertures, a), k_now)).collect();
+                let carriages = (0..psi.lifts.len() as u32)
+                    .map(|pl| (psi.lifts[pl as usize].axis, Self::carriage_offset(psi, pl, &psi.lift(&part.lifts, pl), k_now)))
+                    .collect();
+                (pack, self.exec.ruleset().vehicle_forest(p.content), open, carriages)
+            }
+            _ => return None,
+        };
+        let parent_si = match parent.kind {
+            FrameKind::Ship { owner } => self.exec.states().get(&owner).and_then(|p| self.exec.ruleset().interior(p.content)),
+            _ => None,
+        };
         let mut lo = ld.lo_mm.map(|v| i128::from(v) * position::PER_MM);
         let mut hi = ld.hi_mm.map(|v| i128::from(v) * position::PER_MM);
         lo[ld.axis] += i128::from(at_offset);
@@ -396,22 +424,43 @@ impl<M: FlightModel> World<M> {
             p[0] += 0;
         }
         let mm = |v: i128, up: bool| (if up { v.div_euclid(position::PER_MM) + 1 } else { v.div_euclid(position::PER_MM) - 1 }) as i64;
-        let mut keys = Vec::new();
-        forest.section.query(pack, plo.map(|v| mm(v, false)), phi.map(|v| mm(v, true)), &mut keys);
+        let (qlo, qhi) = (plo.map(|v| mm(v, false)), phi.map(|v| mm(v, true)));
+        let mut keys: Vec<(crate::broad::Key, Option<usize>)> = Vec::new();
+        let mut found = Vec::new();
+        forest.section.query(pack, qlo, qhi, &mut found);
+        keys.extend(found.drain(..).map(|k| (k, None)));
+        for (pl, tree) in forest.carriages.iter().enumerate() {
+            let (axis, w) = carriages[pl];
+            let w = i128::from(w);
+            let (mut a, mut b) = (qlo, qhi);
+            a[axis] -= (w.div_euclid(position::PER_MM) + 1) as i64;
+            b[axis] -= (w.div_euclid(position::PER_MM) - 1) as i64;
+            tree.query(pack, a, b, &mut found);
+            keys.extend(found.drain(..).map(|k| (k, Some(pl))));
+        }
         keys.sort();
+        keys.dedup();
         let mut best: Option<crate::lift::BoxHit> = None;
-        for k in keys {
+        for (k, carriage) in keys {
             let o = &pack.objects[k.object as usize];
-            if o.layer == uc_pack::Layer::Grid || k.endpoint != 0 && o.open_triangles.is_some() && !pack.apertures[o.aperture? as usize].initial_open.unwrap_or(false) {
+            if o.layer == uc_pack::Layer::Grid {
                 continue;
             }
-            if k.endpoint == 0 && o.open_triangles.is_some() && o.aperture.is_some_and(|a| pack.apertures[a as usize].initial_open.unwrap_or(false)) {
+            // The aperture collisions: an object with open triangles uses them when open, its rest triangles when closed.
+            let eligible = match (o.aperture, &o.open_triangles) {
+                (Some(a), Some(_)) => (k.endpoint == 1) == open[a as usize],
+                _ => k.endpoint == 0,
+            };
+            if !eligible || carriage.is_some() != parent_si.is_some_and(|s| s.carriage_of[k.object as usize].is_some()) {
                 continue;
             }
             let t = crate::broad::triangle(pack, k);
             let mut v = [[0i128; 3]; 3];
             for (j, p) in t.iter().enumerate() {
-                let parent = p.map(|c| i128::from(c) * position::PER_MM);
+                let mut parent = p.map(|c| i128::from(c) * position::PER_MM);
+                if let Some(pl) = carriage {
+                    parent[carriages[pl].0] += i128::from(carriages[pl].1);
+                }
                 let local = m.rotate_t(position::sub(parent, e.pos)?);
                 v[j] = std::array::from_fn(|i| local[i] - lo[i]);
             }
@@ -584,6 +633,9 @@ impl<M: FlightModel> World<M> {
             let Some(members) = self.members(to, self.walk_tick.tick) else { return false };
             let centre = dims.centre(m.pos);
             for mm in &members {
+                if !query::local(mm, centre, [0; 3], dims.h_mm + dims.r_mm) {
+                    continue;
+                }
                 let Some(q) = query::carry(mm, centre, [0; 3], dims.h_mm, dims.r_mm) else { return false };
                 let hull = query::hull_active(mm, &q);
                 let tris = query::gather(mm, &q, query::Geo::End, &Default::default(), hull);
@@ -682,6 +734,9 @@ impl<M: FlightModel> World<M> {
             let dims = self.dims(e);
             let centre = dims.centre(e.pos);
             let hit = members.iter().filter(|m| m.section_kind == 1 && known.is_none_or(|s| !s.contains(&m.owner))).any(|m| {
+                if !query::local(m, centre, [0; 3], dims.h_mm + dims.r_mm) {
+                    return false;
+                }
                 let Some(q) = query::carry(m, centre, [0; 3], dims.h_mm, dims.r_mm) else { return false };
                 let hull = query::hull_active(m, &q);
                 let tris = query::gather(m, &q, query::Geo::End, &Default::default(), hull);

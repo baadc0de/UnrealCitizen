@@ -314,6 +314,37 @@ fn crosses(t: &[Exact; 3]) -> bool {
     dot == 0 || dot.signum() == n[0].signum()
 }
 
+/// The locality test of a ship member (§4.4, findings r3-5, r5-9, r10-8), before any carry into the ship's frame: the
+/// query's own swept box (from `centre_w` over `d_w`, `extent_mm` around its path) against the ship's pivot, per axis
+/// in exact `i128`, in the frame where the ship is a member (the walker's frame carried up any `Up` link first; the
+/// last `Down` link's translation the pivot). `reach` is `ρ_c` (or `ρ_s` for the sensors). False rejects the member:
+/// it contributes nothing to the query. Environments always pass (their own geometry, member 1 or 2).
+pub fn near(carrier: &super::scene::Carrier, reach: i128, centre_w: Exact, d_w: [i128; 3], extent_mm: f64) -> bool {
+    use super::scene::{Carrier, Step};
+    let e = (extent_mm * sweep::S_PER_MM) as i128 + PER_MM;
+    let centre: Exact = std::array::from_fn(|i| centre_w[i] + d_w[i] / 2);
+    let mut half: [i128; 3] = std::array::from_fn(|i| d_w[i].abs() / 2 + 1 + e);
+    let (pre, pivot) = match carrier.steps.split_last() {
+        Some((Step::Down(l), rest)) => (rest.to_vec(), l.t),
+        _ => (carrier.steps.clone(), [0; 3]),
+    };
+    if !pre.is_empty() {
+        // A rotated box's half extent is at most √3 (< 2) times its largest.
+        let m = half.iter().copied().max().unwrap_or(0) * 2;
+        half = [m; 3];
+    }
+    let Some(c) = (Carrier { steps: pre }).point(centre) else { return true };
+    (0..3).all(|i| (c[i] - pivot[i]).abs() <= reach + half[i])
+}
+
+/// Whether member `m` takes part in a query from `centre_w` over `d_w` (§4.4's locality, `ρ_c`).
+pub fn local(m: &Member, centre_w: Exact, d_w: [i128; 3], extent_mm: f64) -> bool {
+    match m.interior {
+        Some(si) if m.section_kind == 1 => near(&m.end, si.contact_reach, centre_w, d_w, extent_mm),
+        _ => true,
+    }
+}
+
 /// One member's swept query, carried in.
 pub fn carry(m: &Member, centre_w: Exact, d_w: [i128; 3], h_mm: f64, r_mm: f64) -> Option<Query> {
     let c = m.end.point(centre_w)?;

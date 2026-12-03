@@ -147,6 +147,11 @@ pub struct ShipInterior {
     pub objects_of: Vec<Vec<u32>>,
     pub carried_by: Vec<Option<u32>>,
     pub lifts: Vec<LiftData>,
+    /// The contact reach `ρ_c` (§4.4, s-units): the exact ceiling of the largest distance from the pivot to any vertex of
+    /// the asset's triangles, both aperture endpoints, every carriage object at every offset of its travel.
+    pub contact_reach: i128,
+    /// The sensor reach `ρ_s` (finding r6-6, s-units): the largest distance from the pivot to any sensor box corner.
+    pub sensor_reach: i128,
 }
 
 impl ShipInterior {
@@ -191,7 +196,7 @@ impl ShipInterior {
                 }
             }
         }
-        let lifts = interior
+        let lifts: Vec<LiftData> = interior
             .lifts
             .iter()
             .map(|lift| {
@@ -206,7 +211,19 @@ impl ShipInterior {
                 LiftData { axis, offsets, lo_mm: lift.carriage_lo_mm, hi_mm: lift.carriage_hi_mm }
             })
             .collect();
-        ShipInterior { interior: interior.clone(), initial_open, lift_of, sensors_of, carriage_of, objects_of, carried_by, lifts }
+        let (contact_reach, sensor_reach) = reaches(pack, interior, &carriage_of, &lifts);
+        ShipInterior {
+            interior: interior.clone(),
+            initial_open,
+            lift_of,
+            sensors_of,
+            carriage_of,
+            objects_of,
+            carried_by,
+            lifts,
+            contact_reach,
+            sensor_reach,
+        }
     }
 
     pub fn row(&self, a: u32) -> &ApertureRow {
@@ -453,4 +470,41 @@ mod tests {
         assert!(reached(7, 0, 10, 3));
         assert!(reached(0, 0, 10, 10));
     }
+}
+
+/// `ρ_c` and `ρ_s` of one vehicle asset (§4.4, finding r6-6), s-units: the integer ceiling of the largest distance from
+/// the pivot, computed once at session creation. A carriage object's vertices are taken at its lowest and highest stop
+/// offsets (the farthest point of a segment is an end).
+fn reaches(pack: &uc_pack::Pack, interior: &Interior, carriage_of: &[Option<u32>], lifts: &[LiftData]) -> (i128, i128) {
+    let far = |p: [i128; 3]| -> i128 { p.iter().map(|c| c * c).sum() };
+    let mut contact = 0i128;
+    for (o, object) in pack.objects.iter().enumerate() {
+        let span: Vec<(usize, i128)> = match carriage_of.get(o).copied().flatten() {
+            Some(l) => {
+                let d = &lifts[l as usize];
+                let lo = d.offsets.iter().copied().min().unwrap_or(0);
+                let hi = d.offsets.iter().copied().max().unwrap_or(0);
+                vec![(d.axis, i128::from(lo)), (d.axis, i128::from(hi))]
+            }
+            None => vec![(0, 0)],
+        };
+        let all = object.triangles.iter().chain(object.open_triangles.iter().flatten());
+        for t in all {
+            for v in t {
+                for &(axis, w) in &span {
+                    let mut p = v.map(|c| i128::from(c) * PER_MM);
+                    p[axis] += w;
+                    contact = contact.max(far(p));
+                }
+            }
+        }
+    }
+    let mut sensor = 0i128;
+    for s in &interior.sensors {
+        for corner in 0..8 {
+            let p: [i128; 3] = std::array::from_fn(|i| i128::from(if corner >> i & 1 == 1 { s.hi_mm[i] } else { s.lo_mm[i] }) * PER_MM);
+            sensor = sensor.max(far(p));
+        }
+    }
+    (crate::walk::input::isqrt_up(contact), crate::walk::input::isqrt_up(sensor))
 }

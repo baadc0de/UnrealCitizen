@@ -189,6 +189,33 @@ impl<M: FlightModel> World<M> {
                 return Err("an Open lift with its own stop queued");
             }
         }
+        // The lift's own doors by phase (findings r36-a2, r40-a3): the gate and `at`'s landing doors — every lift, rows
+        // initial or not.
+        for l in 0..n {
+            let r = si.lift(&part.lifts, l);
+            let data = &si.interior.lifts[l as usize];
+            let Some(stop) = data.stops.get(r.at as usize) else { continue };
+            for &a in data.gates.iter().chain(&stop.landing_doors) {
+                if a as usize >= si.interior.apertures.len() {
+                    continue;
+                }
+                let d = si.door(&part.apertures, a);
+                let authored = d.target_open == si.initial_open[a as usize];
+                let settled = d.settled && !d.deferred;
+                let ok = match r.phase {
+                    phase::CLOSING => !d.target_open,
+                    phase::MOVING => !d.target_open && settled,
+                    phase::WAITING if r.start == k => !d.target_open || authored,
+                    phase::WAITING => !d.target_open,
+                    phase::OPENING => d.target_open,
+                    phase::OPEN => d.target_open && settled,
+                    _ => !d.target_open || authored,
+                };
+                if !ok {
+                    return Err("a lift's gate or landing door is inconsistent with its phase (findings r36-a2, r40-a3)");
+                }
+            }
+        }
         Ok(())
     }
 

@@ -419,3 +419,118 @@ fn walking_off_and_back_onto_a_ship_crosses_frames() {
     let e = sim.e(7).clone();
     assert_eq!((e.frame, e.membership), (frame, 3), "entered the ship again");
 }
+
+/// Locality (§4.4, finding r5-9): a walker near the hangar's origin with an unrelated ship flown to the far extreme of
+/// F4's range, turned 45° so that carrying the walker into its frame would leave the admitted range — the ship is
+/// rejected per axis by its contact reach before any carry, so the walker walks with no carry refusal.
+#[test]
+fn a_far_ship_is_skipped_by_its_reach() {
+    let mut sim = sim_with_ship_at([0, 0, 0]);
+    let far = -(1i64 << 62) - (1i64 << 61);
+    let create = Op::Create(Create {
+        id: Some(PersistId(SHIP + 1)),
+        kind: Kind::Ship,
+        frame: HANGAR,
+        content: 0,
+        pos_mm: [far, far, far],
+        vel_mm_s: [0; 3],
+        orientation: [0, 0, 410_903_206, 992_008_094],
+    });
+    sim.step(&[create, walker_at(HANGAR, [20_000, 0, 0])]);
+    assert!(sim.w.entities().contains_key(&PersistId(SHIP + 1)), "the far ship exists");
+    sim.run(5);
+    let x0 = sim.e(7).pos[0];
+    for _ in 0..30 {
+        sim.step(&[Op::Walk(sim.fence(7), forward(0))]);
+    }
+    assert_eq!(sim.w.walk_counts().carry_refusals, 0, "no carry refused");
+    assert!(sim.e(7).pos[0] - x0 > 1_000 * 3_600_000, "walked");
+}
+
+/// Restore (§2.4, §6.3; findings r36-a2, r40-a3, r39-a3): the malformed-checkpoint set on a legal mid-leg state — a rider
+/// on the moving carriage with its latch live, the free door open — each walker, lift and gate field changed by one
+/// unit where that unit makes the row one no execution leaves, each refused; the unedited state restores.
+#[test]
+fn malformed_checkpoints_by_one_unit() {
+    let mut sim = sim_with_ship();
+    let frame = sim.e(SHIP).ship.as_ref().unwrap().frame;
+    sim.step(&[walker_at(frame, [3_000, 0, 0])]);
+    sim.run(5);
+    sim.step(&[call(&sim, 0), order(&sim, 1, DoorAction::Open)]);
+    sim.run(40);
+    let mut hold = forward(0);
+    hold.move_ppm = [0, 0];
+    sim.step(&[Op::Walk(sim.fence(7), hold)]);
+    let l = views(&sim).0[0].clone();
+    assert_eq!(l.row.phase, 3, "Moving");
+    assert_eq!(sim.e(7).walker.unwrap().support.unwrap().object, 2, "a rider");
+    let bytes = sim.w.encode();
+    let (content, seed, tick) = (sim.w.content().clone(), sim.w.seed(), sim.tick);
+    assert!(World::<uc_rules::Reference>::restore(content.clone(), seed, &bytes, tick).is_ok(), "the legal state");
+    let refused = |what: &str, f: &dyn Fn(&mut uc_rules::encoding::Decoded)| {
+        let mut d = uc_rules::encoding::decode(&bytes).unwrap();
+        f(&mut d);
+        let b = uc_rules::encoding::encode(&d.registry, d.entities.iter());
+        assert!(World::<uc_rules::Reference>::restore(content.clone(), seed, &b, tick).is_err(), "{what} accepted");
+    };
+    let w = |f: fn(&mut uc_rules::Entity)| move |d: &mut uc_rules::encoding::Decoded| f(d.entities.get_mut(&PersistId(7)).unwrap());
+    let lift = |f: fn(&mut uc_rules::aboard::LiftRow)| {
+        move |d: &mut uc_rules::encoding::Decoded| f(d.entities.get_mut(&PersistId(SHIP)).unwrap().ship.as_mut().unwrap().lifts.get_mut(&0).unwrap())
+    };
+    refused("mode + 1", &w(|e| e.walker.as_mut().unwrap().mode += 1));
+    refused("stance + 2", &w(|e| e.walker.as_mut().unwrap().stance += 2));
+    refused("pose epoch + 1", &w(|e| e.walker.as_mut().unwrap().pose_epoch += 1));
+    refused("transition sequence + 1", &w(|e| e.walker.as_mut().unwrap().transition_seq += 1));
+    refused("facing + 1", &w(|e| e.walker.as_mut().unwrap().facing += 1));
+    refused("grounded − 1", &w(|e| e.walker.as_mut().unwrap().grounded = false));
+    refused("reacquire + 1", &w(|e| e.walker.as_mut().unwrap().reacquire = true));
+    refused("angular + 1", &w(|e| e.angular[2] += 1));
+    refused("support endpoint + 1", &w(|e| e.walker.as_mut().unwrap().support.as_mut().unwrap().endpoint += 1));
+    refused("support generation + 1", &w(|e| e.walker.as_mut().unwrap().support.as_mut().unwrap().generation += 1));
+    refused("support owner + 1", &w(|e| e.walker.as_mut().unwrap().support.as_mut().unwrap().owner += 1));
+    refused("support section kind + 1", &w(|e| e.walker.as_mut().unwrap().support.as_mut().unwrap().section_kind += 1));
+    refused("support triangle + 2", &w(|e| e.walker.as_mut().unwrap().support.as_mut().unwrap().triangle += 2));
+    refused("support transport + 1 (structural)", &w(|e| e.walker.as_mut().unwrap().support.as_mut().unwrap().support_vel[2] += 1));
+    refused("support transport x + 1 (structural)", &w(|e| e.walker.as_mut().unwrap().support.as_mut().unwrap().support_vel[0] += 1));
+    refused("latch tick + 1 (future)", &w(|e| e.walker.as_mut().unwrap().input.as_mut().unwrap().latched_at += 1));
+    refused("latch membership + 1", &w(|e| e.walker.as_mut().unwrap().input.as_mut().unwrap().membership += 1));
+    refused("latch pose epoch + 1", &w(|e| e.walker.as_mut().unwrap().input.as_mut().unwrap().pose_epoch += 1));
+    refused("latch frame + 1", &w(|e| e.walker.as_mut().unwrap().input.as_mut().unwrap().frame += 1));
+    refused("latch hold 61", &w(|e| e.walker.as_mut().unwrap().input.as_mut().unwrap().hold_ticks = 61));
+    refused("latch gait + 1 beyond", &w(|e| e.walker.as_mut().unwrap().input.as_mut().unwrap().gait = 6));
+    refused("latch crouch + 1 beyond", &w(|e| e.walker.as_mut().unwrap().input.as_mut().unwrap().crouch = 2));
+    refused("latch facing beyond", &w(|e| e.walker.as_mut().unwrap().input.as_mut().unwrap().facing = 360_000_000));
+    refused("lift phase + 1", &lift(|r| r.phase += 1));
+    refused("lift phase + 3", &lift(|r| r.phase += 3));
+    refused("lift dest + 1", &lift(|r| r.dest += 1));
+    refused("lift start + 1", &lift(|r| r.start += 1));
+    refused("lift n + 1", &lift(|r| r.n += 1));
+    refused("lift disp + 1", &lift(|r| r.disp += 1));
+    refused("lift dir − 1", &lift(|r| r.dir -= 1));
+    refused("lift retry + 1", &lift(|r| r.retry_stop += 1));
+    refused("lift to_offset + 1", &lift(|r| r.to_offset += 1));
+    // The lift's own doors by phase (finding r40-a3): the gate in Moving unsettled, deferred, or open.
+    let gate = |f: fn(&mut uc_rules::aboard::DoorRow)| {
+        move |d: &mut uc_rules::encoding::Decoded| {
+            let s = d.entities.get_mut(&PersistId(SHIP)).unwrap().ship.as_mut().unwrap();
+            let mut row = s.apertures.get(&0).copied().unwrap_or(uc_rules::aboard::DoorRow::initial(false, false));
+            f(&mut row);
+            s.apertures.insert(0, row);
+        }
+    };
+    refused("gate unsettled in Moving", &gate(|r| r.settled = false));
+    refused("gate deferred in Moving", &gate(|r| {
+        r.deferred = true;
+        r.settled = false;
+    }));
+    refused("gate open in Moving", &gate(|r| r.target_open = true));
+    // The free door's open row.
+    let door = |f: fn(&mut uc_rules::aboard::DoorRow)| {
+        move |d: &mut uc_rules::encoding::Decoded| {
+            f(d.entities.get_mut(&PersistId(SHIP)).unwrap().ship.as_mut().unwrap().apertures.get_mut(&1).unwrap())
+        }
+    };
+    refused("door since + far future", &door(|r| r.since += 1_000_000));
+    refused("door credit + 1 while settled", &door(|r| r.credit += 1));
+    refused("door deferred while open", &door(|r| r.deferred = true));
+}

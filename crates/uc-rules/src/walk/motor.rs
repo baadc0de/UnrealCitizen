@@ -212,6 +212,9 @@ struct Cast {
 fn cast(ctx: &Ctx, centre: Exact, d: [i128; 3], h_mm: f64, r_mm: f64, geo: Geo, overlap: &BTreeSet<FaceKey>) -> Option<Cast> {
     let mut out = Cast { hit: None, penetrated: Vec::new(), touching: Vec::new() };
     for (mi, m) in ctx.members.iter().enumerate() {
+        if !query::local(m, centre, d, h_mm + r_mm) {
+            continue;
+        }
         let q = query::carry(m, centre, d, h_mm, r_mm)?;
         let hull = query::hull_active(m, &q);
         let tris = query::gather(m, &q, geo, overlap, hull);
@@ -651,6 +654,9 @@ fn probe(ctx: &Ctx, dims: &Dims, f1: Exact, f_s: Exact, law: &Law) -> Option<Can
     // Every eligible triangle's own earliest contact.
     let mut contacts: Vec<(f64, FaceKey, usize, Exact)> = Vec::new();
     for (mi, m) in ctx.members.iter().enumerate() {
+        if !query::local(m, centre, d, dims.r_g_mm) {
+            continue;
+        }
         let q = query::carry(m, centre, d, 0.0, dims.r_g_mm)?;
         let hull = query::hull_active(m, &q);
         let tris = query::gather(m, &q, Geo::End, &BTreeSet::new(), hull);
@@ -900,6 +906,9 @@ fn step_up(
 fn stance_clear(ctx: &Ctx, dims: &Dims, feet: Exact, overlap: &BTreeSet<FaceKey>) -> bool {
     let centre = dims.centre(feet);
     ctx.members.iter().all(|m| {
+        if !query::local(m, centre, [0; 3], dims.h_mm + dims.r_mm) {
+            return true;
+        }
         let Some(q) = query::carry(m, centre, [0; 3], dims.h_mm, dims.r_mm) else { return false };
         let hull = query::hull_active(m, &q);
         let tris = query::gather(m, &q, Geo::End, overlap, hull);
