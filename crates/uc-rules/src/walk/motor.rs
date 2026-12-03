@@ -416,6 +416,13 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         if d == [0; 3] {
             break;
         }
+        // The position bound (§9.2): the move is cut at its first crossing of ±2²² mm and the rest swept along the boundary
+        // (Astra r4 of PR #107, finding 2: never clamped after the sweep, which could pass through a wall).
+        let (d_now, d_rest) = bound_cut(feet, d);
+        if d_now != d {
+            counted.carry_refusal = true;
+        }
+        d = d_now;
         let Some(c) = cast(ctx, dims.centre(feet), d, dims.h_mm, dims.r_mm, geo_a, &overlap) else {
             counted.carry_refusal = true;
             return counted;
@@ -427,7 +434,11 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         }
         let Some((t, n, face, mi, contact, _)) = c.hit else {
             feet = add3(feet, d);
-            break;
+            if d_rest == [0; 3] {
+                break;
+            }
+            d = d_rest;
+            continue;
         };
         let m_move = backoff(t, d, n);
         let fb = add3(feet, m_move);
@@ -450,7 +461,7 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         }
         feet = fb;
         clear.push(feet);
-        let x = sub3(d, m_move);
+        let x = add3(sub3(d, m_move), d_rest);
         let mut cons = c.touching.clone();
         if t > 0.0 {
             let m = &ctx.members[mi];
@@ -468,12 +479,18 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
     }
     let mut vel_out: [i128; 3] = std::array::from_fn(|i| i128::from(sat(u[i] + v_t[i])));
 
-    // The position bound (§9.2): a move that would leave ±2²² mm is cut at the bound here, before the commit check and the
+    // The position bound (§9.2): Phase A cuts its moves at the bound (above); what remains out of it (a vertical part) is
+    // cut here, before the commit check and the
     // ground step, so the support they record belongs to the feet published (Astra r3 of PR #107, finding 13).
     let bound = i128::from(super::POSITION_MAX_MM) * PER_MM;
     if feet.iter().any(|p| p.abs() > bound) {
         feet = feet.map(|p| p.clamp(-bound, bound));
         counted.carry_refusal = true;
+    }
+    // A step-up whose settled pose (its rise) leaves the bound is no step (r4 finding 3: only a published pose records).
+    if stepped.is_some_and(|(pose, ..)| pose.iter().any(|p| p.abs() > bound)) {
+        stepped = None;
+        feet = feet.map(|p| p.clamp(-bound, bound));
     }
 
     // The commit check of collide and slide (§4.5): a newly penetrated non-carriage face refuses the pose.
@@ -602,6 +619,27 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
     w.pos = feet;
     w.vel = vel_out.map(sat);
     counted
+}
+
+/// A move `d` from `feet` cut at its first crossing of the ±2²² mm bound (§9.2; Astra r4 of PR #107, finding 2): the part up
+/// to that crossing (each axis the exact fraction of `d`, toward zero) and the rest with the crossing axis removed, to be
+/// swept along the boundary; `(d, 0)` when the move stays inside.
+fn bound_cut(feet: Exact, d: [i128; 3]) -> ([i128; 3], [i128; 3]) {
+    let b = i128::from(super::POSITION_MAX_MM) * PER_MM;
+    let mut first: Option<(i128, i128, usize)> = None;
+    for i in 0..3 {
+        if d[i] != 0 && (feet[i] + d[i]).abs() > b {
+            let (num, den) = ((d[i].signum() * b - feet[i]).abs(), d[i].abs());
+            if first.is_none_or(|(n, m, _)| num * m < n * den) {
+                first = Some((num, den, i));
+            }
+        }
+    }
+    let Some((num, den, axis)) = first else { return (d, [0; 3]) };
+    let now: [i128; 3] = std::array::from_fn(|i| if i == axis { d[i].signum() * num } else { d[i] * num / den });
+    let mut rest = sub3(d, now);
+    rest[axis] = 0;
+    (now, rest)
 }
 
 /// F8-20 and the fit (finding r24-4): `(u_x, u_y, ρ(u)) + v_sup`, the support-relative horizontal velocity reduced when
