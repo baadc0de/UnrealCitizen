@@ -159,6 +159,23 @@ fn c2_prepared_start() {
     let seat = "child/25:CRUS_Starlifter_SCItem_Seat_Pilot/pilot_sit_pos";
     let s = uc_rules::walk::start::prepared_start(&pack, &interior, &actor, seat).unwrap_or_else(|e| panic!("{e}"));
     eprintln!("C2 player_start: {s:?}");
+    // Note i29: the runtime exit of the same seat (the C2 at rest in its hangar, its deck the floor in its own frame)
+    // lands where the prepared exit witness says: the same feet and facing.
+    if let Some(content) = packs() {
+        let mut sim: Sim = Sim::on(content);
+        // At rest on the hangar's pad (`placement::resting` on its first `Pad` pose), so no hangar geometry pierces it.
+        let env = sim.w.content().environments()[0].clone();
+        let pad = env.poses.iter().find(|p| p.kind == uc_pack::PoseKind::Pad).expect("a pad in the hangar").id.clone();
+        let (rest, _) = uc_rules::placement::resting(&pack, &env, &pad).unwrap_or_else(|e| panic!("{e}"));
+        let create = Op::Create(Create { id: Some(PersistId(40)), kind: Kind::Ship, frame: 1, content: 0, pos_mm: rest.t_um.map(|v| v / 1000), vel_mm_s: [0; 3], orientation: rest.q.0 });
+        assert_eq!(sim.step(&[create]), vec![uc_rules::Code::Applied]);
+        let pose = pack.poses.iter().position(|p| p.id == seat).unwrap() as u32;
+        let exit = sim.w.seat_exit(PersistId(40), pose, 0, sim.tick + 1).unwrap_or_else(|e| panic!("{e:?}"));
+        eprintln!("C2 runtime exit: {exit:?}");
+        assert_eq!(exit.frame, sim.e(40).ship.as_ref().unwrap().frame, "on its own deck, in its own frame");
+        assert_eq!((exit.feet_mm, exit.facing_udeg), (s.feet_mm, s.facing_udeg), "the runtime exit equals the prepared witness");
+        assert_eq!(exit.floor.map(|f| f.key()), Some(s.support));
+    }
     let e = uc_rules::walk::start::prepared_start(&pack, &interior, &actor, "pilot_sit_pos").unwrap_err();
     assert!(e.contains(seat), "{e}");
     if let Some(golem) = std::env::var("UC_GOLEM_PACK").ok().and_then(|p| read(&p)) {
