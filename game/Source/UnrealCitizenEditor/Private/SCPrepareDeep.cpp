@@ -361,7 +361,10 @@ bool SCPrepareDeep::RunWriter(const FString& Exe, const FString& Args, FString& 
                 const int32 Misses = FCString::Atoi(*Line.Mid(At + 7));
                 const int32 HitsAt = Line.Find(TEXT("hits="));
                 const int32 Hits = HitsAt != INDEX_NONE ? FCString::Atoi(*Line.Mid(HitsAt + 5)) : 0;
-                CacheStatus = FString::Printf(TEXT("%s(hits=%d,misses=%d)"), Misses > 0 ? TEXT("miss") : TEXT("hit"), Hits, Misses);
+                // What its writes evicted to stay under the cache cap: entries a later pack may need again.
+                const int32 EvictedAt = Line.Find(TEXT("evicted_mb="));
+                const int64 EvictedMb = EvictedAt != INDEX_NONE ? FCString::Atoi64(*Line.Mid(EvictedAt + 11)) : 0;
+                CacheStatus = FString::Printf(TEXT("%s(hits=%d,misses=%d,evicted_mb=%lld)"), Misses > 0 ? TEXT("miss") : TEXT("hit"), Hits, Misses, EvictedMb);
             }
             else if (Line.StartsWith(TEXT("cache: hit"))) CacheStatus = TEXT("hit");
             else if (Line.StartsWith(TEXT("cache: miss"))) CacheStatus = TEXT("miss");
