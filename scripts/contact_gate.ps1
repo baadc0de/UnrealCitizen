@@ -66,7 +66,7 @@ $own = @($record.placements | Where-Object { [int]$_.vehicle_index -eq $vehicleI
 $placementId = -1
 $placementEntry = $null
 if ($own.Count -gt 0) {
-    $candidates = if ($Placement -ge 0) { @($own | Where-Object { [int]$_.id -eq $Placement }) } else { @($own | Where-Object { [int]$_.environment_index -eq $Environment }) }
+    $candidates = @(if ($Placement -ge 0) { $own | Where-Object { [int]$_.id -eq $Placement } } else { $own | Where-Object { [int]$_.environment_index -eq $Environment } })
     if ($candidates.Count -ne 1) {
         throw "the placement of $($vehEntry.record) $(if ($Placement -ge 0) { "-Placement $Placement" } else { "in environment $Environment" }) resolves to $($candidates.Count) placements (its placements: $(($own | ForEach-Object { "$($_.id) (environment $($_.environment_index), $($_.landing_area))" }) -join '; '))"
     }
