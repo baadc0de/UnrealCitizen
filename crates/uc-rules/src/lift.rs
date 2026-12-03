@@ -168,16 +168,13 @@ impl Frac {
     }
 }
 
-fn dot(a: [i128; 3], b: [i128; 3]) -> i128 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
 fn cross(a: [i128; 3], b: [i128; 3]) -> [i128; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 fn diff(a: [i128; 3], b: [i128; 3]) -> [i128; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-/// A dot product of an axis (components up to 2¹⁰³) with a point (up to 2⁵¹), exact.
+/// A dot product of an axis (components up to 2¹⁰³) with a point, a width or the leg (up to 2⁵¹), exact.
 fn dot_wide(a: [i128; 3], b: [i128; 3]) -> I384 {
     (0..3).fold(I384::ZERO, |s, k| s.add(I384::from_i128(a[k]).mul(I384::from_i128(b[k]))))
 }
@@ -219,24 +216,27 @@ pub fn box_cast(w: [i128; 3], tri: [[i128; 3]; 3], k: usize, l: i128) -> Option<
         let p: Vec<I384> = tri.iter().map(|v| dot_wide(*a, *v)).collect();
         let tmin = *p.iter().min().unwrap();
         let tmax = *p.iter().max().unwrap();
-        let bmin = (0..3).fold(I384::ZERO, |s, m| s.add(I384::from_i128((a[m] * w[m]).min(0))));
-        let bmax = (0..3).fold(I384::ZERO, |s, m| s.add(I384::from_i128((a[m] * w[m]).max(0))));
+        // The box's interval and the speed in I384 (review of PR #107, Kimi finding 1: `a_m w_m` reaches about 2¹⁴⁸ and
+        // `a · d` 2¹⁴¹ at the admitted widths).
+        let aw: Vec<I384> = (0..3).map(|m| I384::from_i128(a[m]).mul(I384::from_i128(w[m]))).collect();
+        let bmin = aw.iter().fold(I384::ZERO, |s, p| if p.negative() { s.add(*p) } else { s });
+        let bmax = aw.iter().fold(I384::ZERO, |s, p| if p.negative() { s } else { s.add(*p) });
         if !(bmax >= tmin && bmin <= tmax) {
             start_overlap = false;
         }
-        let s = dot(*a, d);
-        let (lo_gap, hi_gap) = if s == 0 {
+        let s = dot_wide(*a, d);
+        let (lo_gap, hi_gap) = if s.signum() == 0 {
             if bmax >= tmin && bmin <= tmax {
                 continue;
             }
             return None;
-        } else if s > 0 {
+        } else if !s.negative() {
             (tmin.sub(bmax), tmax.sub(bmin))
         } else {
             (tmax.sub(bmin), tmin.sub(bmax))
         };
-        let den = I384::from_i128(s.abs());
-        let sign = |g: I384| if s < 0 { g.neg() } else { g };
+        let den = if s.negative() { s.neg() } else { s };
+        let sign = |g: I384| if s.negative() { g.neg() } else { g };
         let en = Frac { num: sign(lo_gap), den };
         let ex = Frac { num: sign(hi_gap), den };
         match &entry {
@@ -272,10 +272,10 @@ pub fn box_cast(w: [i128; 3], tri: [[i128; 3]; 3], k: usize, l: i128) -> Option<
     // (iv): the triangle's normal when among the tied axes, else the first tied axis in the fixed order.
     let winner = if ties.contains(&3) { 3 } else { ties[0] };
     let a = axes[winner];
-    let s = dot(a, d);
-    let a = if s > 0 { a.map(|c| -c) } else { a };
-    let s = dot(a, d);
-    if s >= 0 {
+    let s = dot_wide(a, d);
+    let a = if s.signum() > 0 { a.map(|c| -c) } else { a };
+    let s = dot_wide(a, d);
+    if s.signum() >= 0 {
         return None;
     }
     let ak = I384::from_i128(a[k]);
@@ -364,5 +364,44 @@ mod tests {
         let wall = [[1_010, -5_000, -5_000], [1_010, 5_000, -5_000], [1_010, 0, 5_000]];
         assert!(box_cast(w, wall, 2, -1_000).is_none());
         assert!(box_cast(w, floor, 2, -50).is_none());
+    }
+
+    /// Review of PR #107 (Kimi, finding 1): the box's projections `a_m w_m` and the speed `a · d` exceed 128 bits at the
+    /// admitted widths (the brief's `< 2¹⁴¹` speed and `< 2¹⁵⁶` gaps). The oracle is scale invariance: a cast scaled by
+    /// 2³⁸ (box, triangle and leg) meets the triangle at the same fraction — the scaled floor's normal is about 2⁹⁸, its
+    /// box projection about 2¹⁴⁸ and its speed about 2¹⁴⁶ — over random small casts, the hits and misses unchanged.
+    #[test]
+    fn the_box_cast_past_128_bits() {
+        let mut seed = 0x5eed_0f_b0c5_u64;
+        let mut next = |m: i128| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % (2 * m as u64 + 1)) as i128 - m
+        };
+        let k = 38;
+        let (mut hits, mut wide) = (0, 0);
+        for _ in 0..6_000 {
+            let w = [1 + next(500).abs(), 1 + next(500).abs(), 1 + next(500).abs()];
+            let base = next(1_500);
+            let tri: [[i128; 3]; 3] = std::array::from_fn(|_| [next(2_000), next(2_000), base + next(300)]);
+            let axis = (next(1).unsigned_abs() as usize + 2) % 3;
+            let l = next(2_000);
+            if l == 0 {
+                continue;
+            }
+            let small = box_cast(w, tri, axis, l);
+            let big = box_cast(w.map(|v| v << k), tri.map(|p| p.map(|v| v << k)), axis, l << k);
+            assert_eq!(small.is_some(), big.is_some(), "{w:?} {tri:?} axis {axis} leg {l}");
+            if let (Some(s), Some(b)) = (small, big) {
+                assert!(!earlier(&s, &b) && !earlier(&b, &s), "the same fraction: {w:?} {tri:?} axis {axis} leg {l}");
+                hits += 1;
+                let n = cross(diff(tri[1], tri[0]), diff(tri[2], tri[0])).map(|c| c << (2 * k));
+                if n.iter().zip(w).any(|(c, wm)| (c.unsigned_abs() as f64) * ((wm << k) as f64) > 2f64.powi(127)) {
+                    wide += 1;
+                }
+            }
+        }
+        assert!(hits > 100 && wide > 100, "hits {hits}, past 128 bits {wide}");
     }
 }
