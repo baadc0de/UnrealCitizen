@@ -1443,3 +1443,42 @@ fn a_stance_change_keeps_a_support_among_the_passing_candidates() {
         assert_eq!(twin.w.state_hash(), sim.w.state_hash());
     }
 }
+
+/// Astra r4 of PR #107, finding 9: `World::apply`'s `Walk` payload passes the same shape check as the ABI's admission
+/// (`Walk::shape_ok`) before it touches the walker: `hold_ticks` 61, a gait of 6, a move beyond ±10⁶ ppm, a facing of
+/// 360°, crouch 2, pose epoch 0 and an action's stray fields are each `Denied`, the walker's latch untouched, and the
+/// state restores; `hold_ticks` 60 applies.
+#[test]
+fn the_in_memory_walk_passes_the_shape_check() {
+    let floor = object("floor", level(0, [-5_000, -5_000], [5_000, 5_000]));
+    let mut sim: Sim<Coast> = Sim::on(content(vec![], vec![floor]));
+    walker(&mut sim, [0; 3], [0; 3]);
+    sim.run(2);
+    let base = match walk(&sim, 0) {
+        Op::Walk(_, w) => w,
+        _ => unreachable!(),
+    };
+    let bad: [fn(&mut uc_rules::command::Walk); 8] = [
+        |w| w.hold_ticks = 61,
+        |w| w.hold_ticks = 0,
+        |w| w.gait = 6,
+        |w| w.move_ppm = [1_000_001, 0],
+        |w| w.facing = 360_000_000,
+        |w| w.crouch = 2,
+        |w| w.pose_epoch = 0,
+        |w| w.place_mm = [1, 0, 0],
+    ];
+    for (i, edit) in bad.iter().enumerate() {
+        let mut w = base;
+        edit(&mut w);
+        let before = sim.e(WALKER).walker.unwrap().input;
+        assert_eq!(sim.now(Op::Walk(sim.fence(WALKER), w)), Code::Denied, "case {i}");
+        assert_eq!(sim.e(WALKER).walker.unwrap().input, before, "case {i}: the latch untouched");
+        restored(&sim);
+    }
+    let mut w = base;
+    w.hold_ticks = 60;
+    let op = Op::Walk(sim.fence(WALKER), w);
+    assert_eq!(sim.step(&[op]), vec![Code::Applied]);
+    restored(&sim);
+}

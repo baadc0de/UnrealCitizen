@@ -501,6 +501,10 @@ impl<M: FlightModel> World<M> {
         };
         let generation = e.generation;
         let Some(part) = e.walker else { return Outcome::of(Code::Denied, f.entity, generation) };
+        // The payload's shape, as the ABI's admission checks it (Astra r4 of PR #107, finding 9).
+        if !w.shape_ok() {
+            return Outcome::of(Code::Denied, f.entity, generation);
+        }
         if w.pose_epoch != part.pose_epoch {
             return Outcome::of(Code::Stale, f.entity, generation);
         }

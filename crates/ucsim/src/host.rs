@@ -156,21 +156,8 @@ fn walk(c: &UcCommand) -> Option<uc_rules::command::Walk> {
         action_end: hi(w[5]),
         place_mm: [w[6] as i64, w[7] as i64, w[8] as i64],
     };
-    let in_range = |x: i32| (-1_000_000..=1_000_000).contains(&x);
-    let ok = v.pose_epoch >= 1
-        && in_range(m[0])
-        && in_range(m[1])
-        && v.facing < 360_000_000
-        && v.gait <= 5
-        && v.crouch <= 1
-        && (1..=60).contains(&v.hold_ticks)
-        && match v.action {
-            UC_WALK_NONE => v.action_ref == 0 && v.action_end == 0 && v.place_mm == [0; 3],
-            UC_WALK_MOUNT_LADDER => v.action_end <= 1 && v.place_mm == [0; 3],
-            UC_WALK_PLACE => v.action_end == 0,
-            _ => false,
-        }
-        && w[9..].iter().all(|&x| x == 0);
+    // The shape shared with `World::apply` (Astra r4 of PR #107, finding 9), and every other byte zero.
+    let ok = v.shape_ok() && w[9..].iter().all(|&x| x == 0);
     ok.then_some(v)
 }
 

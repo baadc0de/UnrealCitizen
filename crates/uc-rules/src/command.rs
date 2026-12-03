@@ -113,6 +113,29 @@ pub struct Walk {
     pub place_mm: [i64; 3],
 }
 
+impl Walk {
+    /// The payload's shape (WP-F8 §7.2), shared by the ABI's admission and `World::apply` (Astra r4 of PR #107, finding 9):
+    /// a pose epoch of at least 1, each move component within ±10⁶ ppm, a facing below 360°, a gait 0–5, crouch 0 or 1,
+    /// `hold_ticks` 1–60, and an action's own fields only (none: no reference, end or place; `MountLadder`: an end 0 or
+    /// 1, no place; `Place`: no end).
+    pub fn shape_ok(&self) -> bool {
+        let in_range = |x: i32| (-1_000_000..=1_000_000).contains(&x);
+        self.pose_epoch >= 1
+            && in_range(self.move_ppm[0])
+            && in_range(self.move_ppm[1])
+            && self.facing < 360_000_000
+            && self.gait <= 5
+            && self.crouch <= 1
+            && (1..=60).contains(&self.hold_ticks)
+            && match self.action {
+                0 => self.action_ref == 0 && self.action_end == 0 && self.place_mm == [0; 3],
+                1 => self.action_end <= 1 && self.place_mm == [0; 3],
+                2 => self.action_end == 0,
+                _ => false,
+            }
+    }
+}
+
 /// `UC_DOOR_ORDER`'s action (§7.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DoorAction {
