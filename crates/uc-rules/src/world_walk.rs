@@ -737,6 +737,31 @@ impl<M: FlightModel> World<M> {
         out
     }
 
+    /// The supports reconciled with the frame tree stage 6 leaves (Astra r4 of PR #107, finding 1): a walker whose
+    /// recorded support's owner is no longer a live member of its contact set (a sibling ship that crossed into another
+    /// frame in stage 6) is airborne, its support cleared — what restore requires of every published tick, and what the
+    /// next tick's revalidation would decide.
+    pub(super) fn reconcile_supports(&mut self, k: u64) {
+        let index = self.ship_index();
+        let mut lost = Vec::new();
+        for (id, e) in self.exec.states().iter() {
+            let Some(s) = e.walker.as_ref().and_then(|w| w.support) else { continue };
+            let live = self
+                .members_in(e.frame, k, &index)
+                .is_some_and(|ms| ms.iter().any(|m| m.section_kind == s.section_kind && m.owner == s.owner && m.generation == s.generation));
+            if !live {
+                lost.push(*id);
+            }
+        }
+        for id in lost {
+            self.exec.update(id, |e| {
+                let w = e.walker.as_mut().expect("a walker");
+                w.grounded = false;
+                w.support = None;
+            });
+        }
+    }
+
     /// The arrival check (§4.1 stage 6, §4.5, finding r23-5): after stage 6's crossings, sensors and settling, a walker
     /// that a ship newly in its contact set now penetrates (closer than `r − 0.5 mm`, at the tick's end geometry) is
     /// counted once in `walk_overlaps`; no walker is moved.

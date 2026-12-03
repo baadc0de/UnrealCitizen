@@ -566,6 +566,8 @@ impl<M: FlightModel> World<M> {
             .filter_map(|id| self.exec.states().get(id).map(|e| (*id, e.walker.as_ref().is_some_and(|w| w.grounded))))
             .collect();
         let contact_before = self.contact_ships(tick.0);
+        let ship_frames = |w: &Self| -> Vec<(PersistId, u32)> { w.exec.states().iter().filter(|(_, e)| e.ship.is_some()).map(|(id, e)| (*id, e.frame)).collect() };
+        let ships_before = ship_frames(self);
         let mut skip_walkers = std::collections::BTreeSet::new();
         for ((id, (_, skip)), c) in ids.iter().zip(&samples).zip(&columns) {
             match c {
@@ -579,6 +581,10 @@ impl<M: FlightModel> World<M> {
         }
         // WP-F8 §4.1 stage 6: the walker membership crossings, then the sensors, deferred closes and settling.
         self.walker_crossings(&after, &grounded_at_start, &skip_walkers);
+        // Only a ship that changed frames can take a support out of a walker's contact set (a relocated walker's is cleared).
+        if ship_frames(self) != ships_before {
+            self.reconcile_supports(tick.0);
+        }
         self.stage_6_doors(tick.0);
         self.arrival_check(&contact_before, &skip_walkers, tick.0);
         self.settled.1.clear();
