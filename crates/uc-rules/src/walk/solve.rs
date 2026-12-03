@@ -199,13 +199,15 @@ impl Problem<'_> {
         out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         out.into_iter().map(|(_, _, q, s)| (q, s)).collect()
     }
-    /// The eight per-axis floor/ceiling roundings of `p`, ranked by distance to the demand (ties x, y, z order, floor
+    /// The (up to) eight per-axis floor/ceiling roundings of `p`, ranked by distance to the demand (ties x, y, z order, floor
     /// before ceiling).
     fn roundings(&self, p: V) -> Vec<[i128; 3]> {
+        // Each component's floor and ceiling, one value when integral (Astra r3 of PR #107, finding 11: never `floor + 1`).
         let fl = p.map(|c| libm::floor(c) as i128);
+        let ce = p.map(|c| libm::ceil(c) as i128);
         let mut out: Vec<(f64, usize, [i128; 3])> = (0..8)
             .map(|bits: usize| {
-                let v: [i128; 3] = std::array::from_fn(|k| fl[k] + ((bits >> (2 - k)) & 1) as i128);
+                let v: [i128; 3] = std::array::from_fn(|k| if (bits >> (2 - k)) & 1 == 1 { ce[k] } else { fl[k] });
                 (geom::len(geom::sub(f(v), f(self.x))), bits, v)
             })
             .collect();
@@ -391,5 +393,24 @@ mod tests {
         // The limit face alone more violated: its `−x`.
         let p = Problem { x: [115, 0, 0], cons: &cons, plane: None, limits: Some([(-100, 100); 3]) };
         assert!(close(p.fallback_direction([115, 0, 0]).expect("a direction"), [-1.0, 0.0, 0.0]), "the limit face");
+    }
+}
+#[cfg(test)]
+mod rounding_tests {
+    use super::*;
+    use crate::broad::Key;
+
+    /// Astra r3 of PR #107, finding 11: the roundings are each component's floor and ceiling, one point when integral.
+    /// Demand `(0, 1, 100)` against a zero-allowance contact of normal `(4/5, −3/5, 0)`: the integral demand is refused,
+    /// the face joins the working set, and of its projection's roundings `(0, 0, 100)` wins the floor-first tie — never
+    /// `(1, 1, 100)`, which `floor + 1` on an integral component had offered at once.
+    #[test]
+    fn an_integral_proposal_rounds_to_itself() {
+        let c = Con { n_w: [0.8, -0.6, 0.0], n_m: [0.8, -0.6, 0.0], carry: Default::default(), a: 0.0, key: (0, Key { object: 0, endpoint: 0, triangle: 0 }, 1), delta: 360.0 };
+        let cons = [c];
+        let p = Problem { x: [0, 1, 100], cons: &cons, plane: None, limits: None };
+        assert_eq!(p.roundings([0.0, 1.0, 100.0]), vec![[0, 1, 100]]);
+        assert_eq!(p.roundings([0.5, 1.0, 100.0]).len(), 2);
+        assert_eq!(p.solve().0, [0, 0, 100]);
     }
 }

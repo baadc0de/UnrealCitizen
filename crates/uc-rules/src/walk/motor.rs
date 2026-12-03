@@ -618,9 +618,14 @@ fn fit(u: [i128; 2], n: V, v_sup: [i128; 3]) -> [i128; 3] {
     // (ties x before y, floor before ceiling), the first whose tangent fits.
     let a = [u[0] * num, u[1] * num];
     let fl = a.map(|v| v.div_euclid(den));
+    // Ceilings that equal the floors when exact (Astra r3 of PR #107, finding 11).
+    let ce = [0, 1].map(|k| fl[k] + i128::from(a[k].rem_euclid(den) != 0));
     let mut cands: Vec<(i128, usize, [i128; 2])> = Vec::new();
     for (rank, (cx, cy)) in [(0, 0), (0, 1), (1, 0), (1, 1)].into_iter().enumerate() {
-        let p = [fl[0] + cx, fl[1] + cy];
+        let p = [if cx == 1 { ce[0] } else { fl[0] }, if cy == 1 { ce[1] } else { fl[1] }];
+        if cands.iter().any(|c| c.2 == p) {
+            continue;
+        }
         let (ex, ey) = (p[0] * den - a[0], p[1] * den - a[1]);
         cands.push((ex * ex + ey * ey, rank, p));
     }
