@@ -1,0 +1,294 @@
+//! WP-F8 §4.5's response, one bounded problem (F8-10): one feasibility predicate `F` on lattice points, continuous
+//! proposals from a working set of constraints, at most 32 rounds, the other candidates, the outward fallback, else 0.
+//!
+//! - **`F(x′)`**: (i) every original contact passes the contact predicate in its member's own frame, `x′` carried there
+//!   by F4's integer carry (`−dot(carry_j(x′), n_j) ≤ a_j`); (ii) the six per-axis limit faces (velocity solves); (iii)
+//!   under the grounded law the support-plane equality within 2 lattice units for a non-zero response; (iv)
+//!   non-lengthening, `x′ · x′ ≤ (⌈|x|⌉ + 66)²`, exact in `i128`.
+//! - **Proposals**: for every set `A` of at most three working-set members taken as equalities (the plane face in every
+//!   `A` under the grounded law, so at most two others), the closest point of `aff(A)` to the demand by least squares on
+//!   `A`'s normals; the candidates that satisfy the working set within `E` (36 lattice units), by distance to the demand.
+//!
+//! Not implemented in PR 2 (recorded in the brief's "impl PR 2" row i24): the opposing-pair residual of clause (i)
+//! (antiparallel walls within 3 lattice units); every other clause is as specified.
+use super::geom::{self, V};
+
+/// The lattice tolerance `E` in lattice units (10⁻⁵ mm = 36 s-units).
+const E_UNITS: f64 = 36.0;
+const ROUNDS: usize = 32;
+
+/// One constraint of the problem.
+#[derive(Clone, Debug)]
+pub struct Con {
+    /// The normal in the walker's frame (binary64 unit), for proposals.
+    pub n_w: V,
+    /// The normal in its member's frame, and the member's carry of a walker-frame vector.
+    pub n_m: V,
+    pub carry: super::scene::Carrier,
+    /// The allowance in lattice units (`⌊a × 3,600,000⌋` for a displacement; the same integer as v-units for a velocity).
+    pub a: f64,
+    /// The canonical key, for ties.
+    pub key: (u32, crate::broad::Key, u8),
+}
+
+/// A face of the problem: a contact, or a per-axis limit (`axis`, `+` or `−`, the bound).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Face {
+    Con(usize),
+    Limit(usize, bool),
+}
+
+/// The problem: the demand `x`, the contacts, the support-plane normal under the grounded law, and the per-axis limits.
+pub struct Problem<'a> {
+    pub x: [i128; 3],
+    pub cons: &'a [Con],
+    pub plane: Option<V>,
+    /// `lo ≤ v_k ≤ hi` per axis (velocity solves).
+    pub limits: Option<[(i128, i128); 3]>,
+}
+
+fn f(v: [i128; 3]) -> V {
+    v.map(|c| c as f64)
+}
+
+impl Problem<'_> {
+    fn h(&self, v: [i128; 3]) -> f64 {
+        self.plane.map_or(0.0, |n| geom::dot(f(v), n))
+    }
+    /// The violation of a face by `x′` (positive when violated), in lattice units.
+    fn violation(&self, face: Face, x: [i128; 3]) -> f64 {
+        match face {
+            Face::Con(j) => {
+                let c = &self.cons[j];
+                let carried = c.carry.vector(x);
+                -geom::dot(f(carried), c.n_m) - c.a
+            }
+            Face::Limit(k, upper) => {
+                let (lo, hi) = self.limits.expect("limits")[k];
+                if upper { (x[k] - hi) as f64 } else { (lo - x[k]) as f64 }
+            }
+        }
+    }
+    fn faces(&self) -> Vec<Face> {
+        let mut out: Vec<Face> = (0..self.cons.len()).map(Face::Con).collect();
+        if self.limits.is_some() {
+            for k in 0..3 {
+                out.push(Face::Limit(k, true));
+                out.push(Face::Limit(k, false));
+            }
+        }
+        out
+    }
+    /// `F(x′)`, and the most violated face it refuses on (if any).
+    fn feasible(&self, x: [i128; 3]) -> (bool, Option<Face>) {
+        let mut worst: Option<(f64, Face)> = None;
+        for face in self.faces() {
+            let v = self.violation(face, x);
+            if v > 0.0 && worst.is_none_or(|(w, _)| v > w) {
+                worst = Some((v, face));
+            }
+        }
+        let mut ok = worst.is_none();
+        if self.plane.is_some() && x != [0; 3] && (self.h(x) - self.h(self.x)).abs() > 2.0 {
+            ok = false;
+        }
+        let xx: i128 = x.iter().map(|c| c * c).sum();
+        let demand: i128 = self.x.iter().map(|c| c * c).sum();
+        let bound = super::input::isqrt_up(demand) + 66;
+        if xx > bound * bound {
+            ok = false;
+        }
+        (ok, worst.map(|(_, f)| f))
+    }
+    /// A face's normal and offset as an equality `n · q = b` in the walker's frame.
+    fn equality(&self, face: Face) -> (V, f64) {
+        match face {
+            Face::Con(j) => (self.cons[j].n_w, -self.cons[j].a),
+            Face::Limit(k, upper) => {
+                let mut n = [0.0; 3];
+                n[k] = 1.0;
+                let (lo, hi) = self.limits.expect("limits")[k];
+                (n, if upper { hi as f64 } else { lo as f64 })
+            }
+        }
+    }
+    /// The closest point of `aff(A)` (and the plane under the grounded law) to the demand; `None` when dependent.
+    fn project(&self, a: &[Face]) -> Option<V> {
+        let mut rows: Vec<(V, f64)> = a.iter().map(|&face| self.equality(face)).collect();
+        if let Some(n) = self.plane {
+            rows.insert(0, (n, self.h(self.x)));
+        }
+        let x = f(self.x);
+        let k = rows.len();
+        if k == 0 {
+            return Some(x);
+        }
+        // Solve G λ = b − N x with G = N Nᵀ, then q = x + Nᵀ λ.
+        let mut g = vec![vec![0.0; k + 1]; k];
+        for i in 0..k {
+            for j in 0..k {
+                g[i][j] = geom::dot(rows[i].0, rows[j].0);
+            }
+            g[i][k] = rows[i].1 - geom::dot(rows[i].0, x);
+        }
+        for col in 0..k {
+            let pivot = (col..k).fold(col, |best, r| if g[r][col].abs() > g[best][col].abs() { r } else { best });
+            if g[pivot][col].abs() < 1e-12 {
+                return None;
+            }
+            g.swap(col, pivot);
+            for r in 0..k {
+                if r != col {
+                    let factor = g[r][col] / g[col][col];
+                    for c in col..=k {
+                        g[r][c] -= factor * g[col][c];
+                    }
+                }
+            }
+        }
+        let mut q = x;
+        for i in 0..k {
+            let lambda = g[i][k] / g[i][i];
+            q = geom::add(q, geom::scale(rows[i].0, lambda));
+        }
+        Some(q)
+    }
+    /// The candidate list of a working set: each subset's projection that satisfies the set within `E`, by distance.
+    fn candidates(&self, w: &[Face]) -> Vec<(V, Vec<Face>)> {
+        let most = if self.plane.is_some() { 2 } else { 3 };
+        // Every subset of at most `most` members, in canonical order: by size, then by the members' indices.
+        let mut masks: Vec<u32> = (0..1u32 << w.len()).filter(|m| m.count_ones() as usize <= most).collect();
+        masks.sort_by_key(|m| (m.count_ones(), (0..w.len()).filter(|i| m >> i & 1 == 1).collect::<Vec<_>>()));
+        let sets: Vec<Vec<Face>> = masks
+            .into_iter()
+            .map(|m| (0..w.len()).filter(|i| m >> i & 1 == 1).map(|i| w[i]).collect::<Vec<Face>>())
+            .filter(|set| {
+                !set.iter().any(|a| set.iter().any(|b| matches!((a, b), (Face::Limit(i, true), Face::Limit(j, false)) if i == j)))
+            })
+            .collect();
+        let x = f(self.x);
+        let mut out: Vec<(f64, usize, V, Vec<Face>)> = Vec::new();
+        for (order, set) in sets.into_iter().enumerate() {
+            let Some(q) = self.project(&set) else { continue };
+            let ok = w.iter().all(|&face| {
+                let (n, b) = self.equality(face);
+                match face {
+                    Face::Con(_) => geom::dot(n, q) >= b - E_UNITS,
+                    Face::Limit(k, true) => q[k] <= b + E_UNITS,
+                    Face::Limit(k, false) => q[k] >= b - E_UNITS,
+                }
+            });
+            if ok {
+                out.push((geom::len(geom::sub(q, x)), order, q, set));
+            }
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        out.into_iter().map(|(_, _, q, s)| (q, s)).collect()
+    }
+    /// The eight per-axis floor/ceiling roundings of `p`, ranked by distance to the demand (ties x, y, z order, floor
+    /// before ceiling).
+    fn roundings(&self, p: V) -> Vec<[i128; 3]> {
+        let fl = p.map(|c| libm::floor(c) as i128);
+        let mut out: Vec<(f64, usize, [i128; 3])> = (0..8)
+            .map(|bits: usize| {
+                let v: [i128; 3] = std::array::from_fn(|k| fl[k] + ((bits >> (2 - k)) & 1) as i128);
+                (geom::len(geom::sub(f(v), f(self.x))), bits, v)
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        out.dedup_by_key(|e| e.2);
+        out.into_iter().map(|e| e.2).collect()
+    }
+
+    /// Solve: the first lattice point `F` accepts, by §4.5's loop; `[0; 3]` at worst (always accepted: every constraint
+    /// is frozen), with whether the loop ended there without converging.
+    pub fn solve(&self) -> ([i128; 3], bool) {
+        let mut w: Vec<Face> = Vec::new();
+        for _ in 0..ROUNDS {
+            let cands = self.candidates(&w);
+            let Some((p, a)) = cands.first().cloned() else { return ([0; 3], true) };
+            let ranked = self.roundings(p);
+            for v in &ranked {
+                if self.feasible(*v).0 {
+                    return (*v, false);
+                }
+            }
+            let (_, violated) = self.feasible(ranked[0]);
+            if let Some(face) = violated
+                && !w.contains(&face)
+            {
+                w.retain(|x| a.contains(x));
+                w.push(face);
+                continue;
+            }
+            // Every refusal already in the working set: the other candidates.
+            for (q, _) in cands.iter().skip(1) {
+                for v in self.roundings(*q) {
+                    if self.feasible(v).0 {
+                        return (v, false);
+                    }
+                }
+            }
+            // The fallback along one direction: the feasible-side normals of what F refuses at the nearest rounding.
+            let mut u = [0.0; 3];
+            for face in self.faces() {
+                if self.violation(face, ranked[0]) > 0.0 {
+                    let (n, _) = self.equality(face);
+                    let n = match face {
+                        Face::Limit(_, true) => geom::scale(n, -1.0),
+                        _ => n,
+                    };
+                    u = geom::add(u, n);
+                }
+            }
+            if let Some(ns) = self.plane {
+                u = geom::sub(u, geom::scale(ns, geom::dot(u, ns)));
+            }
+            if let Some(u) = geom::normalise(u).filter(|_| geom::len(u) >= 1e-3) {
+                let mut step = 1.0;
+                while step <= 64.0 {
+                    for v in self.roundings(geom::add(p, geom::scale(u, step))) {
+                        if self.feasible(v).0 {
+                            return (v, false);
+                        }
+                    }
+                    step *= 2.0;
+                }
+            }
+            return ([0; 3], true);
+        }
+        ([0; 3], true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broad::Key;
+
+    fn wall(n: V, a: f64) -> Con {
+        Con { n_w: n, n_m: n, carry: Default::default(), a, key: (0, Key { object: 0, endpoint: 0, triangle: 0 }, 1) }
+    }
+
+    /// Review r20's fractional projection: walls `x + y ≥ 0` and `y ≥ 0`, `d = (−100, −101, Z)`; the response
+    /// `(0, 0, Z)`, the `y` wall never joining.
+    #[test]
+    fn review_r20() {
+        let s = 1.0 / 2f64.sqrt();
+        let cons = [wall([s, s, 0.0], 0.0), wall([0.0, 1.0, 0.0], 0.0)];
+        let p = Problem { x: [-100, -101, 3_600_000_000], cons: &cons, plane: None, limits: None };
+        assert_eq!(p.solve().0, [0, 0, 3_600_000_000]);
+    }
+
+    /// Review r15's airborne `(100, 100, 0)` m/s against a zero-allowance wall `∝ (−2, 1, 0)`: within the limits the
+    /// solution is `(50, 100, 0)` m/s.
+    #[test]
+    fn review_r15_limits() {
+        let n = geom::normalise([-2.0, 1.0, 0.0]).unwrap();
+        let cons = [wall(n, 0.0)];
+        let lim = 6_000_000_000i128;
+        let p = Problem { x: [lim, lim, 0], cons: &cons, plane: None, limits: Some([(-lim, lim); 3]) };
+        let (v, _) = p.solve();
+        assert!((v[0] - 3_000_000_000).abs() <= 2 && v[1] == lim && v[2] == 0, "{v:?}");
+    }
+}

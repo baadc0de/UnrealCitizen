@@ -34,6 +34,8 @@ pub const ROOT: u32 = 0;
 pub enum Kind {
     Ship = 1,
     Body = 2,
+    /// WP-F8 §2.1: a walking actor; its content is the ordinal of its `actor` section.
+    Walker = 3,
 }
 impl Kind {
     pub fn code(self) -> u32 {
@@ -43,6 +45,7 @@ impl Kind {
         match code {
             1 => Some(Kind::Ship),
             2 => Some(Kind::Body),
+            3 => Some(Kind::Walker),
             _ => None,
         }
     }
@@ -101,6 +104,86 @@ pub struct ShipPart {
     pub model: ModelState,
     /// The quantum drive's canonical state (WP-F6 §4.1), after the model state in the encoding.
     pub quantum: crate::quantum::QuantumState,
+    /// WP-F8 §6.2: the aperture rows that differ from their initial row, by aperture ordinal (§2.4: sparse).
+    pub apertures: BTreeMap<u32, crate::aboard::DoorRow>,
+    /// WP-F8 §6.3: the lift rows that differ from their initial row, by lift ordinal.
+    pub lifts: BTreeMap<u32, crate::aboard::LiftRow>,
+}
+
+/// A walker's support (WP-F8 §2.2): the triangle it stands on, named uniquely, and that support's transport of the
+/// committed feet at the tick it was recorded (v-units, the walker's frame).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Support {
+    /// 1 vehicle, 2 environment.
+    pub section_kind: u32,
+    /// The ship's persistent id for a vehicle section, the content frame's id for an environment section.
+    pub owner: u64,
+    /// The ship's generation; 0 for an environment.
+    pub generation: u32,
+    pub object: u32,
+    /// 0 the object's rest triangles, 1 its open triangles.
+    pub endpoint: u32,
+    pub triangle: u32,
+    pub support_vel: [i64; 3],
+}
+
+/// A latched `UC_WALK` input (WP-F8 §2.2, §7.2), with the fence it was applied under and the tick it was latched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Input {
+    pub move_ppm: [i32; 2],
+    pub facing: u32,
+    pub gait: u32,
+    pub jump_seq: u32,
+    pub crouch: u32,
+    pub hold_ticks: u32,
+    pub frame: u32,
+    pub membership: u64,
+    pub pose_epoch: u64,
+    pub latched_at: u64,
+}
+impl Input {
+    /// Live at tick `k` (WP-F8 §4.2): within its hold, and on the walker's pose epoch.
+    pub fn live(&self, k: u64, pose_epoch: u64) -> bool {
+        k.checked_sub(self.latched_at).is_some_and(|age| age < u64::from(self.hold_ticks)) && self.pose_epoch == pose_epoch
+    }
+}
+
+/// What only a walker has (WP-F8 §2.2). In PR 2 every walker is in Walking mode (0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalkerPart {
+    pub mode: u32,
+    /// 0 Stand, 1 Crouch.
+    pub stance: u32,
+    /// µdeg in `[0, 360,000,000)`, from the frame's +X toward +Y.
+    pub facing: u32,
+    pub grounded: bool,
+    pub pose_epoch: u64,
+    pub jump_seq: u32,
+    pub discontinuity: u64,
+    pub transition_seq: u64,
+    /// Set by an automatic relocation of a walker grounded at the start of that stage 6 (§5.2).
+    pub reacquire: bool,
+    /// Present exactly when `grounded`.
+    pub support: Option<Support>,
+    pub input: Option<Input>,
+}
+impl WalkerPart {
+    /// A created walker (WP-F8 §7.1): Walking, Stand, pose epoch 1, airborne.
+    pub fn created(facing: u32) -> Self {
+        WalkerPart {
+            mode: 0,
+            stance: 0,
+            facing,
+            grounded: false,
+            pose_epoch: 1,
+            jump_seq: 0,
+            discontinuity: 0,
+            transition_seq: 0,
+            reacquire: false,
+            support: None,
+            input: None,
+        }
+    }
 }
 
 /// One entity: the executor's per-entity state. Its id is the executor's key.
@@ -122,6 +205,8 @@ pub struct Entity {
     pub angular: [i64; 3],
     /// Present exactly when `kind` is `Ship`.
     pub ship: Option<ShipPart>,
+    /// Present exactly when `kind` is `Walker` (WP-F8 §2.2).
+    pub walker: Option<WalkerPart>,
 }
 
 impl Quantized for Entity {

@@ -356,6 +356,8 @@ pub struct Content {
     /// Each ship asset's admitted quantum section, by content ordinal (`None` without one).
     drives: Vec<Option<crate::quantum::Drive>>,
     destinations: Vec<crate::quantum::Destination>,
+    /// The bundle's `actor` sections' positions, in bundle order (a walker's content is its ordinal among them).
+    actors: Vec<usize>,
 }
 
 impl Content {
@@ -497,7 +499,9 @@ impl Content {
         for f in frames.iter().filter(|f| f.body.is_some()) {
             child_bodies.entry(f.parent).or_default().push(f.id);
         }
+        let actors = bundle.sections.iter().enumerate().filter(|(_, s)| s.body.kind() == SectionKind::Actor).map(|(k, _)| k).collect();
         Ok(Self {
+            actors,
             bundle,
             digest,
             vehicles,
@@ -588,5 +592,24 @@ impl Content {
     }
     pub fn frames(&self) -> &[ContentFrame] {
         &self.frames
+    }
+    /// The number of `actor` sections; a walker's content ordinal lies below it (WP-F8 §2.1).
+    pub fn actors(&self) -> usize {
+        self.actors.len()
+    }
+    /// An `actor` section by ordinal.
+    pub fn actor(&self, ordinal: u32) -> Option<&uc_pack::Actor> {
+        match &self.bundle.sections[*self.actors.get(ordinal as usize)?].body {
+            uc_pack::Body::Actor(a) => Some(a),
+            _ => None,
+        }
+    }
+    /// A ship asset's `interior` section (WP-F8 §3.2), if the bundle has one.
+    pub fn vehicle_interior(&self, ordinal: u32) -> Option<&uc_pack::Interior> {
+        crate::interior::interior_of(&self.bundle, self.vehicle_id(ordinal)?)
+    }
+    /// An environment section's id by ordinal.
+    pub fn environment_id(&self, ordinal: u32) -> Option<&str> {
+        self.environments.get(ordinal as usize).map(String::as_str)
     }
 }

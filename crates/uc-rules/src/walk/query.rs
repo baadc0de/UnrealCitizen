@@ -1,0 +1,327 @@
+//! The walker's queries against its contact set (WP-F8 §4.4–§4.5): locality, the trees, the aperture and carriage
+//! filters, the `Hull` rule by the capsule's reach, the swept carriage prisms, and the grid predicates of §5.2.
+//!
+//! - **Geometry of a query** ([`Geo`]): the tick's end (static geometry, quasi-static ships at their end poses, every
+//!   carriage at its end offset: the probe, the commit check, stance clearance, occupancy); Phase A's (the same, but every
+//!   carriage other than the support's own as its whole swept volume for the tick, §4.5 round 26); and the transport's
+//!   (Phase A's less the support's rigid part).
+//! - **The `Hull` layer** (§4.4, findings r29-1 … r33-3): a ship's `Hull` is an obstacle for a query whenever (a) the
+//!   query's own axis is not inside the union of the ship's `Grid` objects at its start, or (b) the capsule inflated to
+//!   `r + 2δ_h`, swept along the query's displacement, comes within reach of any `Grid` triangle.
+//! - **Grid containment** (§5.2): the boundary query (inside when a grid triangle is within `E` of the segment) and the
+//!   exact parity ray along +X from the centre rounded to the s-unit, counted per grid object with a top-left rule on
+//!   the projected edges, in `i128`.
+use super::scene::{Member, Role};
+use super::sweep::{self, FaceKey, Frame64, Query, Tri};
+use crate::broad::{Key, Tree, triangle};
+use crate::position::{Exact, PER_MM};
+use std::collections::BTreeSet;
+use uc_pack::Layer;
+
+/// Which geometry a query meets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Geo {
+    /// Everything at the tick's end.
+    End,
+    /// Phase A's: the carriage `own` (member index, lift) at its end offset, every other carriage swept.
+    PhaseA { own: Option<(u32, u32)> },
+    /// The transport's: Phase A's less the support's rigid part — the member `rigid` (index) without its carriages
+    /// (`Some(lift)` excludes only that carriage and the carriages stepping as it does; `None` excludes the member's
+    /// non-carriage geometry and its parked carriages).
+    Transport { rigid: u32, carriage: Option<u32> },
+}
+
+/// One member's query, carried into its frame.
+pub struct Carried {
+    pub member: u32,
+    pub query: Query,
+    pub frame: Frame64,
+    pub tris: Vec<Tri>,
+}
+
+/// A query's member-frame box (mm, closed), from its start and end centres and its extent.
+fn box_mm(q: &Query, extent_mm: f64) -> ([i64; 3], [i64; 3]) {
+    let e = (extent_mm * PER_MM as f64) as i128 + PER_MM;
+    let mut lo = [0i64; 3];
+    let mut hi = [0i64; 3];
+    for i in 0..3 {
+        let a = q.c[i];
+        let b = q.c[i] + q.d[i];
+        lo[i] = ((a.min(b) - e).div_euclid(PER_MM)).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+        hi[i] = ((a.max(b) + e).div_euclid(PER_MM) + 1).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+    }
+    (lo, hi)
+}
+
+fn mm_point(p: [i32; 3]) -> Exact {
+    p.map(|v| i128::from(v) * PER_MM)
+}
+
+/// The physical triangle of a key, translated by a carriage offset along `axis`.
+fn placed(m: &Member, k: Key, offset: i64, axis: usize) -> [Exact; 3] {
+    let t = triangle(m.pack, k);
+    t.map(|p| {
+        let mut v = mm_point(p);
+        v[axis] += i128::from(offset);
+        v
+    })
+}
+
+/// Whether the member's `Hull` takes part in a query (§4.4).
+pub fn hull_active(m: &Member, q: &Query) -> bool {
+    if m.section_kind == 2 {
+        return true;
+    }
+    if m.forest.grid.is_empty() {
+        return true;
+    }
+    let f = Frame64::of(q);
+    // (a) the query's own axis inside the union at its start.
+    let half = q.axis.map(|c| c * q.h_mm * sweep::S_PER_MM);
+    let a = std::array::from_fn(|i| q.c[i] - half[i] as i128);
+    let b = std::array::from_fn(|i| q.c[i] + half[i] as i128);
+    if !inside(m, a, b) {
+        return true;
+    }
+    // (b) the inflated sweep's reach to any grid triangle.
+    let reach = q.r_mm + 2.0 * sweep::DELTA_H;
+    let (lo, hi) = box_mm(q, q.h_mm + reach);
+    let mut keys = Vec::new();
+    m.forest.grid.query(m.pack, lo, hi, &mut keys);
+    let inflated = Frame64 { r: reach, ..f };
+    keys.iter().any(|&k| {
+        let t = Tri { face: FaceKey { member: m.index, key: k, face: 1 }, v: placed(m, k, 0, 0), carriage: false };
+        let v = inflated.tri(&t);
+        inflated.closest(0.0, &v).0 <= reach || sweep::sweep(&inflated, &v).is_some()
+    })
+}
+
+/// The member's triangles for a query (member frame), filtered by layer, collision, the overlap set and the geometry.
+pub fn gather(m: &Member, q: &Query, geo: Geo, overlap: &BTreeSet<FaceKey>, hull: bool) -> Vec<Tri> {
+    let mut out = Vec::new();
+    let (lo, hi) = box_mm(q, q.h_mm + q.r_mm + 2.0 * sweep::DELTA_H);
+    let excluded_static = matches!(geo, Geo::Transport { rigid, carriage: None } if rigid == m.index);
+    if !excluded_static {
+        let mut keys = Vec::new();
+        m.forest.section.query(m.pack, lo, hi, &mut keys);
+        keys.sort();
+        for k in keys {
+            let o = &m.pack.objects[k.object as usize];
+            if o.layer == Layer::Hull && !hull {
+                continue;
+            }
+            if !m.eligible(k) {
+                continue;
+            }
+            let face = FaceKey { member: m.index, key: k, face: 1 };
+            if overlap.contains(&face) {
+                continue;
+            }
+            out.push(Tri { face, v: placed(m, k, 0, 0), carriage: false });
+        }
+    }
+    let Some(interior) = m.interior else { return out };
+    for (l, tree) in m.forest.carriages.iter().enumerate() {
+        let l = l as u32;
+        let axis = interior.lifts[l as usize].axis;
+        let (w0, w1) = (m.carriage_start[l as usize], m.carriage_end[l as usize]);
+        let swept = match geo {
+            Geo::End => false,
+            Geo::PhaseA { own } => own != Some((m.index, l)),
+            Geo::Transport { rigid, carriage } => {
+                let same = rigid == m.index
+                    && match carriage {
+                        Some(c) => w1 - w0 == m.carriage_end[c as usize] - m.carriage_start[c as usize],
+                        None => w1 == w0,
+                    };
+                if same {
+                    continue;
+                }
+                true
+            }
+        };
+        carriage_tris(m, tree, l, axis, if swept { w0 } else { w1 }, w1, q, hull, overlap, &mut out);
+    }
+    out.sort_by_key(|t| t.face);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn carriage_tris(
+    m: &Member,
+    tree: &Tree,
+    l: u32,
+    axis: usize,
+    w0: i64,
+    w1: i64,
+    q: &Query,
+    hull: bool,
+    overlap: &BTreeSet<FaceKey>,
+    out: &mut Vec<Tri>,
+) {
+    let (mut lo, mut hi) = box_mm(q, q.h_mm + q.r_mm + 2.0 * sweep::DELTA_H);
+    // The query translated by minus the carriage's displacement, extended along its axis by the step.
+    let (a, b) = (w0.min(w1), w0.max(w1));
+    lo[axis] -= (i128::from(b).div_euclid(PER_MM) + 1) as i64;
+    hi[axis] -= (i128::from(a).div_euclid(PER_MM) - 1) as i64;
+    let mut keys = Vec::new();
+    tree.query(m.pack, lo, hi, &mut keys);
+    keys.sort();
+    let mut e = [0i128; 3];
+    e[axis] = i128::from(w1) - i128::from(w0);
+    for k in keys {
+        let o = &m.pack.objects[k.object as usize];
+        if (o.layer == Layer::Hull && !hull) || !m.eligible(k) {
+            continue;
+        }
+        let _ = l;
+        let base = placed(m, k, w0, axis);
+        let end = placed(m, k, w1, axis);
+        let mut push = |face: u8, v: [Exact; 3]| {
+            let fk = FaceKey { member: m.index, key: k, face };
+            if !overlap.contains(&fk) {
+                out.push(Tri { face: fk, v, carriage: true });
+            }
+        };
+        if w0 == w1 {
+            push(1, end);
+            continue;
+        }
+        push(0, base);
+        push(1, end);
+        let add = |p: Exact| [p[0] + e[0], p[1] + e[1], p[2] + e[2]];
+        for j in 0..3 {
+            let (vk, vn) = (base[j], base[(j + 1) % 3]);
+            // A side parallel to the axis is degenerate and dropped.
+            let edge = [vn[0] - vk[0], vn[1] - vk[1], vn[2] - vk[2]];
+            let cross = [edge[1] * e[2] - edge[2] * e[1], edge[2] * e[0] - edge[0] * e[2], edge[0] * e[1] - edge[1] * e[0]];
+            if cross == [0; 3] {
+                continue;
+            }
+            push(2 + 2 * j as u8, [vk, vn, add(vn)]);
+            push(3 + 2 * j as u8, [vk, add(vn), add(vk)]);
+        }
+    }
+}
+
+/// Whether segment `a b` (member frame, s-units) meets the closed volume of the member's `Grid` objects (§5.2).
+pub fn inside(m: &Member, a: Exact, b: Exact) -> bool {
+    if m.forest.grid.is_empty() {
+        return false;
+    }
+    let c: Exact = std::array::from_fn(|i| crate::flight::num::div_half_away(a[i] + b[i], 2));
+    // (1) the boundary: any grid triangle within E of the segment.
+    let q = Query {
+        c,
+        axis: {
+            let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]].map(|v| v as f64);
+            super::geom::normalise(d).unwrap_or([0.0, 0.0, 1.0])
+        },
+        h_mm: super::geom::len([b[0] - a[0], b[1] - a[1], b[2] - a[2]].map(|v| v as f64)) / sweep::S_PER_MM / 2.0,
+        r_mm: 0.0,
+        d: [0; 3],
+    };
+    let (lo, hi) = box_mm(&q, q.h_mm + 1.0);
+    let mut keys = Vec::new();
+    m.forest.grid.query(m.pack, lo, hi, &mut keys);
+    let f = Frame64::of(&q);
+    for &k in &keys {
+        let t = Tri { face: FaceKey { member: m.index, key: k, face: 1 }, v: placed(m, k, 0, 0), carriage: false };
+        if f.closest(0.0, &f.tri(&t)).0 <= sweep::E {
+            return true;
+        }
+    }
+    parity(m, c)
+}
+
+/// The least distance from segment `a b` to the member's `Grid` triangles whose AABBs meet the segment's box expanded by
+/// `r + 2E` (§5.2's `dist(S)`); `None` when no triangle is that near.
+pub fn grid_distance(m: &Member, a: Exact, b: Exact, r_mm: f64) -> Option<f64> {
+    let c: Exact = std::array::from_fn(|i| crate::flight::num::div_half_away(a[i] + b[i], 2));
+    let span = [b[0] - a[0], b[1] - a[1], b[2] - a[2]].map(|v| v as f64);
+    let q = Query {
+        c,
+        axis: super::geom::normalise(span).unwrap_or([0.0, 0.0, 1.0]),
+        h_mm: super::geom::len(span) / sweep::S_PER_MM / 2.0,
+        r_mm: 0.0,
+        d: [0; 3],
+    };
+    let (lo, hi) = box_mm(&q, q.h_mm + r_mm + 2.0 * sweep::E);
+    let mut keys = Vec::new();
+    m.forest.grid.query(m.pack, lo, hi, &mut keys);
+    let f = Frame64::of(&q);
+    keys.iter()
+        .map(|&k| {
+            let t = Tri { face: FaceKey { member: m.index, key: k, face: 1 }, v: placed(m, k, 0, 0), carriage: false };
+            f.closest(0.0, &f.tri(&t)).0
+        })
+        .fold(None, |best: Option<f64>, d| Some(best.map_or(d, |b| b.min(d))))
+}
+
+/// The exact parity of the ray from `p` along +X through each grid object (§5.2, finding r17-1): inside when any
+/// object's count is odd.
+pub fn parity(m: &Member, p: Exact) -> bool {
+    let Some(root) = m.forest.grid.root() else { return false };
+    let lo = [(p[0].div_euclid(PER_MM)) as i64, (p[1].div_euclid(PER_MM)) as i64, (p[2].div_euclid(PER_MM)) as i64];
+    let hi = [i64::from(root.hi[0]).max(lo[0]) + 1, lo[1] + 1, lo[2] + 1];
+    let mut keys = Vec::new();
+    m.forest.grid.query(m.pack, lo, hi, &mut keys);
+    keys.sort();
+    let mut counts: std::collections::BTreeMap<u32, u32> = Default::default();
+    for k in keys {
+        let t = triangle(m.pack, k).map(mm_point).map(|v| [v[0] - p[0], v[1] - p[1], v[2] - p[2]]);
+        if crosses(&t) {
+            *counts.entry(k.object).or_default() += 1;
+        }
+    }
+    counts.values().any(|c| c % 2 == 1)
+}
+
+/// Whether the ray from the origin along +X crosses the triangle (vertices relative to the origin), exactly: the origin's
+/// projection inside the projected YZ triangle under a top-left rule, and the crossing ahead of the origin.
+fn crosses(t: &[Exact; 3]) -> bool {
+    let n = {
+        let u = [t[1][0] - t[0][0], t[1][1] - t[0][1], t[1][2] - t[0][2]];
+        let v = [t[2][0] - t[0][0], t[2][1] - t[0][1], t[2][2] - t[0][2]];
+        // In millimetres (the vertices are whole mm relative to a lattice point): divide out the scale first.
+        let u = u.map(|c| c / PER_MM);
+        let v = v.map(|c| c / PER_MM);
+        [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    };
+    if n[0] == 0 {
+        return false;
+    }
+    // The projected edge functions at the origin, in YZ, each `dy (0 − a_z) − dz (0 − a_y)`.
+    let orient = n[0].signum();
+    for k in 0..3 {
+        let a = t[k];
+        let b = t[(k + 1) % 3];
+        let (dy, dz) = (b[1] - a[1], b[2] - a[2]);
+        let e = (dy * (-a[2]) - dz * (-a[1])) * orient;
+        if e < 0 {
+            return false;
+        }
+        if e == 0 {
+            // Top-left: an edge owns the boundary only when it runs "up" in Z, or along Y toward −Y, at this orientation.
+            let (dy, dz) = (dy * orient, dz * orient);
+            if !(dz > 0 || (dz == 0 && dy < 0)) {
+                return false;
+            }
+        }
+    }
+    // Ahead: (t0 − p) · n has the sign of n_x (or is zero, the origin on the plane).
+    let dot = t[0][0] * n[0] + t[0][1] * n[1] + t[0][2] * n[2];
+    dot == 0 || dot.signum() == n[0].signum()
+}
+
+/// One member's swept query, carried in.
+pub fn carry(m: &Member, centre_w: Exact, d_w: [i128; 3], h_mm: f64, r_mm: f64) -> Option<Query> {
+    let c = m.end.point(centre_w)?;
+    let d = m.end.vector(d_w);
+    Some(Query { c, axis: m.end.axis(), h_mm, r_mm, d })
+}
+
+/// Whether a member is a ship (members 1 of a ship frame, 2 of a ship parent, and 3).
+pub fn is_ship(m: &Member) -> bool {
+    m.section_kind == 1 && matches!(m.role, Role::Own | Role::Parent | Role::Ship)
+}

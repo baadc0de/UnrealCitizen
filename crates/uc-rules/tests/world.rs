@@ -446,7 +446,7 @@ fn canonical_encoding_golden_bytes() {
         out.extend(body);
     }
     let cat = |fields: &[&[u8]]| fields.concat();
-    let mut golden = 4u32.to_le_bytes().to_vec();
+    let mut golden = 5u32.to_le_bytes().to_vec();
     // Counters: the mint cursor (one id minted) and the frame allocator (one ship frame given).
     part(&mut golden, cat(&[&2u64.to_le_bytes(), &2u32.to_le_bytes()]));
     // Tombstones: id 4 at generation 1.
@@ -491,13 +491,15 @@ fn canonical_encoding_golden_bytes() {
             &0x5245_4602u32.to_le_bytes(), &0u32.to_le_bytes(),
             // Its quantum state (encoding 4, WP-F6 §8.2): the created one, Idle with every field 0 and no leg (56 bytes).
             &[0u8; 56],
+            // Encoding 5 (WP-F8 §2.4): its sparse aperture and lift lists, empty (every row initial).
+            &0u32.to_le_bytes(), &0u32.to_le_bytes(),
         ]),
     );
     assert_eq!(bytes, golden, "the registry encoding differs from its specification");
-    assert_eq!(bytes.len(), 4 + 20 + 24 + 196 + 396 + 56);
+    assert_eq!(bytes.len(), 4 + 20 + 24 + 196 + 404 + 56);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "3fb631031166fc31b803c90d9fc4da6aa5aa8664be270b777cf4dfd21e343883"
+        "a141f31fb657c9583b29bd4a4642a718810232d128cc3d7ff8d7b4572ddccf67"
     );
 }
 
@@ -523,7 +525,8 @@ fn encoding_four_quantum_vectors() {
     applied(w.apply0(&create(None, Kind::Body, ship_frame(&w, 9), 0)));
     w.advance(Tick(1));
     let base = w.encode();
-    assert!(base.ends_with(&[0u8; 56]), "the created state ends the encoding");
+    // Encoding 5 (WP-F8 §2.4): the ship row ends with its two empty sparse lists (two u32 counts) after the quantum state.
+    assert!(base.ends_with(&[0u8; 64]), "the created state and the empty lists end the encoding");
     // The base with its last 56 bytes (ship 9's created quantum state) replaced by `tail`, the entities part's length
     // adjusted: the bytes the specification gives for that state.
     let splice = |tail: &[u8]| {
@@ -532,9 +535,10 @@ fn encoding_four_quantum_vectors() {
             off += 8 + u64::from_le_bytes(base[off..off + 8].try_into().unwrap()) as usize;
         }
         let len = u64::from_le_bytes(base[off..off + 8].try_into().unwrap()) - 56 + tail.len() as u64;
-        let mut out = base[..base.len() - 56].to_vec();
+        let mut out = base[..base.len() - 64].to_vec();
         out[off..off + 8].copy_from_slice(&len.to_le_bytes());
         out.extend_from_slice(tail);
+        out.extend_from_slice(&[0u8; 8]);
         out
     };
     let i128s = |v: &[i128]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();

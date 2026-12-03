@@ -1,0 +1,834 @@
+//! WP-F8 §4.3–§4.7: one Walking tick of one walker, in its frame, against its contact set.
+//!
+//! 0. **The law**: grounded when the walker was grounded, gravity pulls toward −Z and its support is still valid (live
+//!    owner and generation, a member, the stored endpoint in force, walkable at the end pose, its transport within
+//!    `V_sup`); airborne otherwise.
+//! 1. **Grounded**: `u = vel − v_old`; the horizontal inertia step toward `v_des` (F8-5); `u_z ← ρ`, the support plane's
+//!    rise along the motion (F8-20); a jump; `vel ← u + v_sup` fitted to the limits along the slope.
+//! 2. **Airborne**: `vel ← vel + g`, saturated per axis.
+//! 3. **Move**: under the grounded law the support's transport is swept first (it stops at the skin on newly met
+//!    geometry), then Phase A — the walker's own move, at most four iterations of sweep, backoff and the bounded
+//!    response (`solve`), with the step-up as the only way up.
+//! 4. **Ground** (§4.6): the probe's one multi-hit query, anchored groups, per-triangle candidates, the vertical
+//!    adjustment and its outcomes (unobstructed, obstructed going down, obstructed going up).
+//! 5. **Stance** (§4.7) and **the commit check** (§4.5).
+//!
+//! Every distance decision is the narrow phase's (`sweep`), every committed pose the end of a clear sweep.
+use super::geom::{self, V};
+use super::input;
+use super::query::{self, Geo};
+use super::scene::Member;
+use super::solve::{Con, Problem};
+use super::sweep::{self, FaceKey, Frame64, S_PER_MM};
+use crate::broad::{Key, triangle};
+use crate::position::{Exact, PER_MM, PER_UM};
+use crate::registry::{Support, WalkerPart};
+use std::collections::BTreeSet;
+
+/// The transport limit `V_sup ÷ 60`: 600,000,000 s-units per axis per tick (§4.6, finding r11-6).
+pub const V_SUP: i128 = 600_000_000;
+/// The landing tolerance `τ`, mm (§4.6).
+const TAU_MM: f64 = 1.0;
+
+/// One stance's capsule and probe, from the actor's data (§3.1.2).
+#[derive(Clone, Copy, Debug)]
+pub struct Dims {
+    pub r_mm: f64,
+    pub h_mm: f64,
+    /// The capsule centre above the feet, s-units.
+    pub hc: i128,
+    /// The leg gap `g = hc − h − r` and the step limit `g_s = g + 0.25 mm`, s-units.
+    pub g: i128,
+    pub g_s: i128,
+    pub r_g_mm: f64,
+}
+impl Dims {
+    pub fn of(s: &uc_pack::actor::Stance) -> Dims {
+        let g = i128::from(s.leg_gap_um().unwrap_or(0)) * PER_UM;
+        Dims {
+            r_mm: f64::from(s.radius_um()) / 1000.0,
+            h_mm: f64::from(s.half_segment_um()) / 1000.0,
+            hc: i128::from(s.height_collider_um) * PER_UM,
+            g,
+            g_s: g + PER_MM / 4,
+            r_g_mm: f64::from(s.probe_diameter_um()) / 2000.0,
+        }
+    }
+    pub fn centre(&self, feet: Exact) -> Exact {
+        [feet[0], feet[1], feet[2] + self.hc]
+    }
+}
+
+/// The tick's context for one walker.
+pub struct Ctx<'a> {
+    pub members: Vec<Member<'a>>,
+    pub actor: &'a uc_pack::Actor,
+    /// µm/s², the walker's frame (stage 2's sample).
+    pub gravity: [i64; 3],
+    pub tick: u64,
+    pub cos_climb: f64,
+    /// Whether the walker's move is refused this tick (a carry the links refuse, §4.4).
+    pub refused: bool,
+}
+
+/// What the tick counted (one each per walker-tick, `UcStatus`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counted {
+    pub carry_refusal: bool,
+    pub overlap: bool,
+    pub blocked: bool,
+}
+
+/// The walker's mutable state for the tick.
+pub struct Walker<'w> {
+    pub pos: Exact,
+    pub vel: [i64; 3],
+    pub part: &'w mut WalkerPart,
+}
+
+fn sat(v: i128) -> i64 {
+    v.clamp(-i128::from(input::VEL_MAX), i128::from(input::VEL_MAX)) as i64
+}
+fn add3(a: Exact, b: [i128; 3]) -> Exact {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn sub3(a: Exact, b: Exact) -> [i128; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn to_v(v: [i128; 3]) -> V {
+    v.map(|c| c as f64)
+}
+
+/// A support's member, its triangle key and its carriage (if any).
+fn resolve<'c>(ctx: &'c Ctx, s: &Support) -> Option<(&'c Member<'c>, Key, Option<u32>)> {
+    let m = ctx
+        .members
+        .iter()
+        .find(|m| m.section_kind == s.section_kind && m.owner == s.owner && m.generation == s.generation)?;
+    let o = m.pack.objects.get(s.object as usize)?;
+    if s.endpoint > 1 {
+        return None;
+    }
+    let key = Key { object: s.object, endpoint: s.endpoint as u8, triangle: s.triangle };
+    let n = if key.endpoint == 0 { o.triangles.len() } else { o.open_triangles.as_ref()?.len() };
+    if key.triangle as usize >= n || o.layer == uc_pack::Layer::Grid {
+        return None;
+    }
+    Some((m, key, m.carriage(s.object)))
+}
+
+/// A triangle's vertices in its member's frame at the end (or start) pose, s-units.
+fn member_tri(m: &Member, k: Key, end: bool) -> [Exact; 3] {
+    let t = triangle(m.pack, k);
+    let offset = match m.carriage(k.object) {
+        Some(l) => {
+            let w = if end { m.carriage_end[l as usize] } else { m.carriage_start[l as usize] };
+            Some((m.carriage_axis(l), w))
+        }
+        None => None,
+    };
+    t.map(|p| {
+        let mut v = p.map(|c| i128::from(c) * PER_MM);
+        if let Some((axis, w)) = offset {
+            v[axis] += i128::from(w);
+        }
+        v
+    })
+}
+
+/// A member triangle's unit normal (member frame) oriented toward `up`.
+fn normal_toward(t: &[Exact; 3], up: V) -> Option<V> {
+    let u = to_v(sub3(t[1], t[0]));
+    let v = to_v(sub3(t[2], t[0]));
+    let n = geom::normalise(geom::cross(u, v))?;
+    Some(if geom::dot(n, up) < 0.0 { geom::scale(n, -1.0) } else { n })
+}
+
+/// Walkable (F8-2): `n̂ · ẑ_m ≥ cos(maxClimbAngle)` with the full-precision `ẑ_m`.
+fn walkable(ctx: &Ctx, m: &Member, k: Key) -> bool {
+    let up = m.end.up();
+    normal_toward(&member_tri(m, k, true), up).is_some_and(|n| geom::dot(n, up) >= ctx.cos_climb)
+}
+
+/// A support's transport of a walker-frame point (§4.6): the support-local point taken with the start (`at_start`) or
+/// the end pose's inverse, carried out with the end pose minus carried out with the start pose. `None` when a carry
+/// refuses.
+fn transport(m: &Member, carriage: Option<u32>, p: Exact, at_start: bool) -> Option<[i128; 3]> {
+    let (axis, w0, w1) = match carriage {
+        Some(l) => (m.carriage_axis(l), i128::from(m.carriage_start[l as usize]), i128::from(m.carriage_end[l as usize])),
+        None => (0, 0, 0),
+    };
+    let mut local = if at_start { m.start.point(p)? } else { m.end.point(p)? };
+    local[axis] -= if at_start { w0 } else { w1 };
+    let mut e = local;
+    e[axis] += w1;
+    let mut s = local;
+    s[axis] += w0;
+    let out_end = m.end.inverse().point(e)?;
+    let out_start = m.start.inverse().point(s)?;
+    Some(sub3(out_end, out_start))
+}
+
+fn within_vsup(t: [i128; 3]) -> bool {
+    t.iter().all(|c| c.abs() <= V_SUP)
+}
+
+/// A support triangle in the walker's frame at the end pose (s-units) and its unit normal toward +Z.
+fn support_plane(m: &Member, k: Key) -> Option<([Exact; 3], V)> {
+    let back = m.end.inverse();
+    let t = member_tri(m, k, true);
+    let w = [back.point(t[0])?, back.point(t[1])?, back.point(t[2])?];
+    let n = normal_toward(&w, [0.0, 0.0, 1.0])?;
+    Some((w, n))
+}
+
+/// The plane height of `t` (walker frame) at a horizontal position, s-units (binary64).
+fn plane_z(t: &[Exact; 3], n: V, x: i128, y: i128) -> f64 {
+    let dx = (x - t[0][0]) as f64;
+    let dy = (y - t[0][1]) as f64;
+    t[0][2] as f64 - (n[0] * dx + n[1] * dy) / n[2]
+}
+
+/// `z_S(c)`: the support's height at the point of its horizontal footprint nearest `c_xy` (§4.3).
+fn z_s(t: &[Exact; 3], n: V, c: Exact) -> f64 {
+    let flat: [V; 3] = t.map(|p| [p[0] as f64, p[1] as f64, 0.0]);
+    let q = geom::point_triangle([c[0] as f64, c[1] as f64, 0.0], &flat);
+    plane_z(t, n, q[0] as i128, q[1] as i128)
+}
+
+fn half_away(x: f64) -> i128 {
+    libm::round(x) as i128
+}
+
+/// One sweep of the walker's capsule (or the probe sphere) over every member, merged: the earliest hit (time, its
+/// walker-frame normal, face, member, the member-frame contact point in s-units), every start contact.
+struct Cast {
+    hit: Option<(f64, V, FaceKey, usize, Exact, bool)>,
+    penetrated: Vec<(FaceKey, bool)>,
+    touching: Vec<Con>,
+}
+
+fn cast(ctx: &Ctx, centre: Exact, d: [i128; 3], h_mm: f64, r_mm: f64, geo: Geo, overlap: &BTreeSet<FaceKey>) -> Option<Cast> {
+    let mut out = Cast { hit: None, penetrated: Vec::new(), touching: Vec::new() };
+    for (mi, m) in ctx.members.iter().enumerate() {
+        let q = query::carry(m, centre, d, h_mm, r_mm)?;
+        let hull = query::hull_active(m, &q);
+        let tris = query::gather(m, &q, geo, overlap, hull);
+        if tris.is_empty() {
+            continue;
+        }
+        let f = Frame64::of(&q);
+        let s = sweep::sweep_all(&f, &tris);
+        let carriage_of = |fk: FaceKey| tris.iter().find(|t| t.face == fk).is_some_and(|t| t.carriage);
+        for p in s.penetrated {
+            out.penetrated.push((p, carriage_of(p)));
+        }
+        for (face, n, a, _delta) in s.touching {
+            out.touching.push(Con {
+                n_w: m.end.back_f64(n),
+                n_m: n,
+                carry: m.end.clone(),
+                a: libm::floor(a * S_PER_MM),
+                key: (face.member, face.key, face.face),
+            });
+        }
+        if let Some((t, n, face, contact)) = s.hit {
+            let better = out.hit.as_ref().is_none_or(|h| t < h.0 || (t == h.0 && face < h.2));
+            if better {
+                let c: Exact = std::array::from_fn(|i| f.origin[i] + half_away(contact[i] * S_PER_MM));
+                out.hit = Some((t, m.end.back_f64(n), face, mi, c, carriage_of(face)));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The integer split of a hit (F8-9): the backoff `t' = max(0, t − 1 mm ÷ (|d| · max(|d̂ · n̂|, 10⁻³)))` and the move
+/// `⌊t' · d⌋` per axis toward zero.
+fn backoff(t: f64, d: [i128; 3], n: V) -> [i128; 3] {
+    let dv = to_v(d);
+    let len = geom::len(dv) / S_PER_MM;
+    if len == 0.0 {
+        return [0; 3];
+    }
+    let cosine = (geom::dot(dv, n) / geom::len(dv)).abs().max(1e-3);
+    let t2 = (t - 1.0 / (len * cosine)).max(0.0);
+    d.map(|c| (c as f64 * t2) as i128)
+}
+
+/// Run one walker's Walking tick. Returns what it counted.
+pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
+    let mut counted = Counted::default();
+    let k = ctx.tick;
+    let part = &mut *w.part;
+    let live = part.input.filter(|i| i.live(k, part.pose_epoch));
+    if ctx.refused {
+        counted.carry_refusal = true;
+        part.reacquire = false;
+        return counted;
+    }
+    // The latched facing applies only on its own (frame, membership); the world checked them (`facing_live`).
+    let stance = part.stance as usize;
+    let actor = ctx.actor;
+    let dims = Dims::of(&actor.stances[if stance == 1 { uc_pack::actor::CROUCH } else { uc_pack::actor::STAND }]);
+    let g = ctx.gravity;
+    let f0 = w.pos;
+    let mut overlap: BTreeSet<FaceKey> = BTreeSet::new();
+    let reacquire = std::mem::replace(&mut part.reacquire, false);
+
+    // 0. The law.
+    let mut grounded_law = None;
+    if part.grounded && g[2] < 0
+        && let Some(s) = part.support
+        && let Some((m, key, carriage)) = resolve(ctx, &s)
+        && m.eligible(key)
+        && walkable(ctx, m, key)
+        && let Some(v_sup) = transport(m, carriage, f0, true)
+        && within_vsup(v_sup)
+    {
+        grounded_law = Some((s, v_sup));
+    }
+    if grounded_law.is_none() {
+        part.grounded = false;
+        part.support = None;
+    }
+    let speeds = &actor.speeds_um_s[stance.min(1)];
+    let modifiers = &actor.modifiers_ppm[stance.min(1)];
+    let mut jumped = false;
+    let mut vel: [i128; 3] = w.vel.map(i128::from);
+    let mut v_sup = [0i128; 3];
+    let mut support_n: Option<V> = None;
+    if let Some((s, vs)) = grounded_law {
+        v_sup = vs;
+        let (m, key, _) = resolve(ctx, &s).expect("validated");
+        let (_, n) = support_plane(m, key).expect("a support's plane");
+        support_n = Some(n);
+        let v_old = s.support_vel.map(i128::from);
+        let mut u = sub3(vel, v_old);
+        let v_des = live.map_or([0, 0], |i| input::desired(&i, part.facing, speeds, modifiers));
+        let des2 = i128::from(v_des[0]).pow(2) + i128::from(v_des[1]).pow(2);
+        let u2 = u[0] * u[0] + u[1] * u[1];
+        let k_i = if des2 >= u2 { actor.inertia_accel_ppm } else { actor.inertia_ppm };
+        for i in 0..2 {
+            u[i] = i128::from(input::inertia_step(sat(u[i]), v_des[i], k_i));
+        }
+        if let Some(i) = live
+            && i.jump_seq != part.jump_seq
+        {
+            part.jump_seq = i.jump_seq;
+            let v_j = input::jump_impulse(g[2], actor.jump_height_um);
+            if actor.use_jump && v_j > 0 {
+                jumped = true;
+                let t = fit([u[0], u[1]], n, v_sup);
+                vel = [t[0], t[1], t[2] + i128::from(v_j)].map(|c| i128::from(sat(c)));
+            }
+        }
+        if !jumped {
+            vel = fit([u[0], u[1]], n, v_sup);
+        }
+    } else {
+        if let Some(i) = live
+            && i.jump_seq != part.jump_seq
+        {
+            part.jump_seq = i.jump_seq;
+        }
+        vel = std::array::from_fn(|i| i128::from(sat(vel[i] + i128::from(g[i]))));
+    }
+
+    // 3. The move: the transport first, then Phase A.
+    let mut feet = f0;
+    let mut v_t = [0i128; 3];
+    if let Some((s, _)) = grounded_law
+        && v_sup != [0; 3]
+    {
+        let (m, _, carriage) = resolve(ctx, &s).expect("validated");
+        let geo = Geo::Transport { rigid: m.index, carriage };
+        let Some(c) = cast(ctx, dims.centre(feet), v_sup, dims.h_mm, dims.r_mm, geo, &overlap) else {
+            counted.carry_refusal = true;
+            return counted;
+        };
+        for (p, _) in &c.penetrated {
+            overlap.insert(*p);
+            counted.overlap = true;
+        }
+        match c.hit {
+            None => feet = add3(feet, v_sup),
+            Some((t, n, ..)) => {
+                feet = add3(feet, backoff(t, v_sup, n));
+                counted.blocked = true;
+            }
+        }
+        v_t = sub3(feet, f0);
+    }
+    let reference = feet;
+    let own_carriage = grounded_law.and_then(|(s, _)| {
+        let (m, _, c) = resolve(ctx, &s)?;
+        c.map(|l| (m.index, l))
+    });
+    let geo_a = Geo::PhaseA { own: own_carriage };
+    let plane = if grounded_law.is_some() && !jumped { support_n } else { None };
+    let mut u = sub3(vel, v_t);
+    let mut d = if grounded_law.is_some() { sub3(vel, v_sup) } else { vel };
+    let mut stepped: Option<(Exact, Support, [i128; 3])> = None;
+    let mut first_hit = true;
+    for _ in 0..4 {
+        if d == [0; 3] {
+            break;
+        }
+        let Some(c) = cast(ctx, dims.centre(feet), d, dims.h_mm, dims.r_mm, geo_a, &overlap) else {
+            counted.carry_refusal = true;
+            return counted;
+        };
+        for (p, _) in &c.penetrated {
+            if overlap.insert(*p) {
+                counted.overlap = true;
+            }
+        }
+        let Some((t, n, face, mi, contact, _)) = c.hit else {
+            feet = add3(feet, d);
+            break;
+        };
+        let m_move = backoff(t, d, n);
+        let fb = add3(feet, m_move);
+        // The step-up (§4.3): the first hit under the grounded law, not on a takeoff tick, on a possible step.
+        if first_hit && grounded_law.is_some() && !jumped {
+            if let Some((s, _)) = grounded_law
+                && let Some(done) = step_up(ctx, &dims, &s, fb, sub3(d, m_move), face, mi, contact, n, geo_a, &overlap)
+            {
+                stepped = Some(done);
+                feet = done.0;
+                break;
+            }
+        }
+        first_hit = false;
+        feet = fb;
+        let x = sub3(d, m_move);
+        let mut cons = c.touching.clone();
+        if t > 0.0 {
+            let m = &ctx.members[mi];
+            cons.push(Con { n_w: n, n_m: m.end.direction_f64(n), carry: m.end.clone(), a: 0.0, key: (face.member, face.key, face.face) });
+        }
+        let (x2, stuck) = Problem { x, cons: &cons, plane, limits: None }.solve();
+        let lim = i128::from(input::VEL_MAX);
+        let limits: [(i128, i128); 3] = std::array::from_fn(|i| (-lim - v_t[i], lim - v_t[i]));
+        let (u2, _) = Problem { x: u, cons: &cons, plane, limits: Some(limits) }.solve();
+        u = u2;
+        if stuck {
+            counted.blocked = true;
+        }
+        d = x2;
+    }
+    let mut vel_out: [i128; 3] = std::array::from_fn(|i| i128::from(sat(u[i] + v_t[i])));
+
+    // The commit check of collide and slide (§4.5): a newly penetrated non-carriage face refuses the pose.
+    if let Some(c) = cast(ctx, dims.centre(feet), [0; 3], dims.h_mm, dims.r_mm, Geo::End, &overlap) {
+        let fresh: Vec<_> = c.penetrated.iter().filter(|(p, _)| !overlap.contains(p)).collect();
+        if fresh.iter().any(|(_, carriage)| !carriage) {
+            feet = reference;
+            counted.blocked = true;
+            stepped = None;
+        } else if !fresh.is_empty() {
+            for (p, _) in fresh {
+                overlap.insert(*p);
+            }
+            counted.overlap = true;
+        }
+    }
+
+    // 4. The ground step.
+    part.grounded = false;
+    part.support = None;
+    if let Some((pose, s, sv)) = stepped {
+        feet = pose;
+        record(ctx, part, &mut vel_out, s, sv);
+    } else if g[2] < 0 && (grounded_law.is_none() || !jumped) {
+        let f_s = match grounded_law {
+            Some((s, _)) => {
+                let (m, key, _) = resolve(ctx, &s).expect("validated");
+                let (t, n) = support_plane(m, key).expect("a plane");
+                let zs = plane_z(&t, n, reference[0], reference[1]);
+                [reference[0], reference[1], reference[2].min(libm::round(zs) as i128)]
+            }
+            None => f0,
+        };
+        let law = Law { grounded: grounded_law.map(|(s, _)| s), reacquire, f0 };
+        match probe(ctx, &dims, feet, f_s, &law) {
+            None => {}
+            Some(cand) => {
+                let target = [feet[0], feet[1], cand.z_star];
+                let dz = target[2] - feet[2];
+                if dz == 0 {
+                    record_at(ctx, part, &mut vel_out, cand.support, feet);
+                } else {
+                    match cast(ctx, dims.centre(feet), [0, 0, dz], dims.h_mm, dims.r_mm, geo_a, &overlap) {
+                        None => counted.carry_refusal = true,
+                        Some(c) => match c.hit {
+                            None => {
+                                feet = target;
+                                record_at(ctx, part, &mut vel_out, cand.support, feet);
+                            }
+                            Some((t, n, face, mi, contact, _)) if dz < 0 => {
+                                let stop = add3(feet, backoff(t, [0, 0, dz], n));
+                                // The obstruction becomes the support only if it is a physical triangle passing the test.
+                                let promoted = (face.face == 1)
+                                    .then(|| obstruction_support(ctx, &dims, mi, face.key, contact, &law, f_s))
+                                    .flatten();
+                                feet = stop;
+                                match promoted {
+                                    Some(s) => record_at(ctx, part, &mut vel_out, s, feet),
+                                    None => {
+                                        counted.blocked = true;
+                                        record_at(ctx, part, &mut vel_out, cand.support, feet);
+                                    }
+                                }
+                            }
+                            Some(_) => {
+                                counted.blocked = true;
+                                record_at(ctx, part, &mut vel_out, cand.support, feet);
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
+    // 5. The stance (§4.7): decided from the live input after the ground step; the support re-probed.
+    let want = live.map_or(part.stance, |i| i.crouch);
+    if want != part.stance {
+        let other = Dims::of(&actor.stances[if want == 1 { uc_pack::actor::CROUCH } else { uc_pack::actor::STAND }]);
+        let clear = cast(ctx, other.centre(feet), [0; 3], other.h_mm, other.r_mm, Geo::End, &overlap)
+            .is_some_and(|c| c.penetrated.is_empty() && c.touching.iter().all(|t| t.a > 0.0 || false) && c.touching.is_empty());
+        if clear {
+            part.stance = want;
+            if let Some(s) = part.support {
+                let law = Law { grounded: Some(s), reacquire: false, f0: feet };
+                let again = probe(ctx, &other, feet, feet, &law);
+                if again.is_none_or(|c| (c.support.section_kind, c.support.owner, c.support.object, c.support.endpoint, c.support.triangle)
+                    != (s.section_kind, s.owner, s.object, s.endpoint, s.triangle))
+                {
+                    part.grounded = false;
+                    part.support = None;
+                }
+            }
+        }
+    }
+    w.pos = feet;
+    w.vel = vel_out.map(|c| sat(c));
+    counted
+}
+
+/// F8-20 and the fit (finding r24-4): `(u_x, u_y, ρ(u)) + v_sup`, the support-relative horizontal velocity reduced when
+/// an axis exceeds the limit.
+fn fit(u: [i128; 2], n: V, v_sup: [i128; 3]) -> [i128; 3] {
+    let rho = |u: [i128; 2]| -> i128 { libm::ceil(-(n[0] * u[0] as f64 + n[1] * u[1] as f64) / n[2]) as i128 };
+    let lim = i128::from(input::VEL_MAX);
+    let form = |u: [i128; 2]| [u[0] + v_sup[0], u[1] + v_sup[1], rho(u) + v_sup[2]];
+    let fits = |t: [i128; 3]| t.iter().all(|c| c.abs() <= lim);
+    let t = form(u);
+    if fits(t) {
+        return t;
+    }
+    let c = [u[0], u[1], rho(u)];
+    // φ = min over exceeding axes of (lim − sgn(c_k) v_sup_k) ÷ |c_k|, exact rational, then the four neighbours.
+    let mut best: Option<(i128, i128)> = None;
+    for i in 0..3 {
+        if t[i].abs() > lim && c[i] != 0 {
+            let num = lim - c[i].signum() * v_sup[i];
+            let den = c[i].abs();
+            if best.is_none_or(|(bn, bd)| num * bd < bn * den) {
+                best = Some((num, den));
+            }
+        }
+    }
+    let Some((num, den)) = best else { return t.map(|c| c.clamp(-lim, lim)) };
+    // The exact scaled point `a = φ u` (numerators over `den`), its four floor/ceiling neighbours ranked by distance
+    // (ties x before y, floor before ceiling), the first whose tangent fits.
+    let a = [u[0] * num, u[1] * num];
+    let fl = a.map(|v| v.div_euclid(den));
+    let mut cands: Vec<(i128, usize, [i128; 2])> = Vec::new();
+    for (rank, (cx, cy)) in [(0, 0), (0, 1), (1, 0), (1, 1)].into_iter().enumerate() {
+        let p = [fl[0] + cx, fl[1] + cy];
+        let (ex, ey) = (p[0] * den - a[0], p[1] * den - a[1]);
+        cands.push((ex * ex + ey * ey, rank, p));
+    }
+    cands.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.cmp(&y.1)));
+    for (_, _, p) in cands {
+        let t = form(p);
+        if fits(t) {
+            return t;
+        }
+    }
+    // Two axes binding together: a 5 v-unit margin, truncated toward zero.
+    let num = num - 5;
+    let p = [u[0] * num / den, u[1] * num / den];
+    form(p).map(|c| c.clamp(-lim, lim))
+}
+
+/// The law the ground step runs under.
+struct Law {
+    grounded: Option<Support>,
+    reacquire: bool,
+    f0: Exact,
+}
+
+/// A ground candidate: its support (with its transport of the committed feet set at recording) and the feet's height.
+#[derive(Clone, Copy, Debug)]
+struct Candidate {
+    support: Support,
+    z_star: i128,
+}
+
+/// Record a support at the committed feet (§4.6 "Recording a support, on every path"): only within `V_sup`.
+fn record_at(ctx: &Ctx, part: &mut WalkerPart, vel: &mut [i128; 3], s: Support, feet: Exact) {
+    let Some((m, _, carriage)) = resolve(ctx, &s) else { return };
+    let Some(t) = transport(m, carriage, feet, false) else { return };
+    record(ctx, part, vel, s, t);
+}
+
+fn record(ctx: &Ctx, part: &mut WalkerPart, vel: &mut [i128; 3], mut s: Support, t: [i128; 3]) {
+    if !within_vsup(t) {
+        return;
+    }
+    let Some((m, key, _)) = resolve(ctx, &s) else { return };
+    let Some((_, n)) = support_plane(m, key) else { return };
+    s.support_vel = t.map(|c| c as i64);
+    part.grounded = true;
+    part.support = Some(s);
+    let u = [vel[0] - t[0], vel[1] - t[1]];
+    *vel = fit(u, n, t);
+}
+
+/// The ground probe (§4.6 steps 1–3): one multi-hit query of the probe sphere straight down at `f₁`, start contacts
+/// kept, contacts sorted and grouped by anchor, the first candidate group's least passing triangle.
+fn probe(ctx: &Ctx, dims: &Dims, f1: Exact, f_s: Exact, law: &Law) -> Option<Candidate> {
+    let top = f_s[2].max(f1[2]) + dims.g + PER_MM;
+    let bottom = if law.grounded.is_some() { f1[2] - dims.g } else { f1[2] };
+    let r_g = (dims.r_g_mm * S_PER_MM) as i128;
+    let centre = [f1[0], f1[1], top + r_g];
+    let d = [0, 0, -(top - bottom)];
+    // Every eligible triangle's own earliest contact.
+    let mut contacts: Vec<(f64, FaceKey, usize, Exact)> = Vec::new();
+    for (mi, m) in ctx.members.iter().enumerate() {
+        let q = query::carry(m, centre, d, 0.0, dims.r_g_mm)?;
+        let hull = query::hull_active(m, &q);
+        let tris = query::gather(m, &q, Geo::End, &BTreeSet::new(), hull);
+        let f = Frame64::of(&q);
+        for t in &tris {
+            let v = f.tri(t);
+            let (delta, _, cp) = f.closest(0.0, &v);
+            let hit = if delta <= dims.r_g_mm + 2.0 * sweep::DELTA_H {
+                Some((0.0, cp))
+            } else {
+                sweep::sweep(&f, &v).map(|h| (h.t, h.contact))
+            };
+            if let Some((t_hit, c)) = hit {
+                let cm: Exact = std::array::from_fn(|i| f.origin[i] + half_away(c[i] * S_PER_MM));
+                let cw = m.end.inverse().point(cm)?;
+                contacts.push((t_hit, t.face, mi, cw));
+            }
+        }
+    }
+    contacts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut anchor: Option<usize> = None;
+    for i in 0..contacts.len() {
+        let joins = anchor.is_some_and(|a| {
+            let (ta, _, _, ca) = contacts[a];
+            let (ti, _, _, ci) = contacts[i];
+            (ti - ta).abs() <= 1e-6 && geom::len(to_v(sub3(ci, ca))) <= PER_UM as f64
+        });
+        if joins {
+            groups.last_mut().expect("a group").push(i);
+        } else {
+            anchor = Some(i);
+            groups.push(vec![i]);
+        }
+    }
+    let support_s = law.grounded.and_then(|s| {
+        let (m, key, _) = resolve(ctx, &s)?;
+        support_plane(m, key)
+    });
+    for group in groups {
+        let mut best: Option<(FaceKey, Candidate)> = None;
+        for &i in &group {
+            let (_, face, mi, c) = contacts[i];
+            let m = &ctx.members[mi];
+            if face.face != 1 || !walkable(ctx, m, face.key) {
+                continue;
+            }
+            let s = Support {
+                section_kind: m.section_kind,
+                owner: m.owner,
+                generation: m.generation,
+                object: face.key.object,
+                endpoint: u32::from(face.key.endpoint),
+                triangle: face.key.triangle,
+                support_vel: [0; 3],
+            };
+            let Some((tw, n)) = support_plane(m, face.key) else { continue };
+            let z_p = half_away(plane_z(&tw, n, f1[0], f1[1]));
+            let z_star = bottom.max(c[2].min(z_p));
+            let carriage = m.carriage(face.key.object);
+            let Some(tr) = transport(m, carriage, [f1[0], f1[1], z_star], false) else { continue };
+            if !within_vsup(tr) {
+                continue;
+            }
+            let pass = match (&law.grounded, &support_s) {
+                (Some(_), Some((st, sn))) => {
+                    coplanar(&tw, n, st, *sn) || (c[2] as f64 - z_s(st, *sn, c)) <= dims.g_s as f64
+                }
+                _ => {
+                    crossed(ctx, m, face.key, law.f0, f1, dims)
+                        || (law.reacquire && c[2] >= f1[2] - dims.g && c[2] - law.f0[2] <= dims.g_s)
+                }
+            };
+            if pass && best.as_ref().is_none_or(|(k, _)| face < *k) {
+                best = Some((face, Candidate { support: s, z_star }));
+            }
+        }
+        if let Some((_, c)) = best {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// Coplanar with the support (unit normals within 10⁻⁶, plane offsets within 1 µm).
+fn coplanar(t: &[Exact; 3], n: V, s: &[Exact; 3], sn: V) -> bool {
+    let close = geom::len(geom::sub(n, sn)) <= 1e-6;
+    let off = geom::dot(to_v(sub3(t[0], s[0])), sn).abs();
+    close && off <= PER_UM as f64
+}
+
+/// The airborne crossing test (§4.6): the plane faces up at both poses, `h₀ ≥ −τ`, `−(g + r_g) ≤ h₁ ≤ 0`, `h₁ ≤ h₀ + E`.
+fn crossed(ctx: &Ctx, m: &Member, k: Key, f0: Exact, f1: Exact, dims: &Dims) -> bool {
+    let _ = ctx;
+    let height = |end: bool, p: Exact| -> Option<f64> {
+        let carrier = if end { &m.end } else { &m.start };
+        let up = carrier.up();
+        let t = member_tri(m, k, end);
+        let n = normal_toward(&t, up)?;
+        let facing = geom::dot(n, up);
+        if facing <= 1e-3 {
+            return None;
+        }
+        let pm = carrier.point(p)?;
+        Some(geom::dot(to_v(sub3(pm, t[0])), n) / facing / S_PER_MM)
+    };
+    let (Some(h0), Some(h1)) = (height(false, f0), height(true, f1)) else { return false };
+    let depth = (dims.g as f64 / S_PER_MM) + dims.r_g_mm;
+    h0 >= -TAU_MM && h1 <= 0.0 && h1 >= -depth && h1 <= h0 + sweep::E
+}
+
+/// An obstruction met going down, promoted when it is walkable and passes the ground step's own test (§4.6 step 4).
+fn obstruction_support(ctx: &Ctx, dims: &Dims, mi: usize, k: Key, contact: Exact, law: &Law, f_s: Exact) -> Option<Support> {
+    let m = &ctx.members[mi];
+    if !walkable(ctx, m, k) {
+        return None;
+    }
+    let c = m.end.inverse().point(contact)?;
+    let ok = match law.grounded {
+        Some(s) => {
+            let (sm, sk, _) = resolve(ctx, &s)?;
+            let (st, sn) = support_plane(sm, sk)?;
+            let (tw, n) = support_plane(m, k)?;
+            coplanar(&tw, n, &st, sn) || (c[2] as f64 - z_s(&st, sn, c)) <= dims.g_s as f64
+        }
+        None => crossed(ctx, m, k, law.f0, f_s, dims),
+    };
+    ok.then_some(Support {
+        section_kind: m.section_kind,
+        owner: m.owner,
+        generation: m.generation,
+        object: k.object,
+        endpoint: u32::from(k.endpoint),
+        triangle: k.triangle,
+        support_vel: [0; 3],
+    })
+}
+
+/// §4.3's step-up: rise as far as clear up to `g_s`, advance the rest of the move's horizontal displacement, settle onto
+/// the blocking edge's tread (once at the advance's end); accepted only onto that tread `T_b` with the rise at least
+/// the edge's height. Returns the committed feet, the support and its transport of them.
+#[allow(clippy::too_many_arguments)]
+fn step_up(
+    ctx: &Ctx,
+    dims: &Dims,
+    s: &Support,
+    fb: Exact,
+    rest: [i128; 3],
+    face: FaceKey,
+    mi: usize,
+    contact: Exact,
+    n_w: V,
+    geo: Geo,
+    overlap: &BTreeSet<FaceKey>,
+) -> Option<(Exact, Support, [i128; 3])> {
+    let m = &ctx.members[mi];
+    // The in-plane normal must be defined (something walked into) and the contact a possible step.
+    let (sm, sk, _) = resolve(ctx, s)?;
+    let (st, sn) = support_plane(sm, sk)?;
+    let nt = geom::sub(n_w, geom::scale(sn, geom::dot(n_w, sn)));
+    if geom::len(nt) < 1e-3 || face.face != 1 {
+        return None;
+    }
+    let c_h = m.end.inverse().point(contact)?;
+    let climb = c_h[2] as f64 - z_s(&st, sn, c_h);
+    if climb > dims.g_s as f64 {
+        return None;
+    }
+    // Rise.
+    let up = cast(ctx, dims.centre(fb), [0, 0, dims.g_s], dims.h_mm, dims.r_mm, geo, overlap)?;
+    if up.penetrated.iter().any(|(p, _)| !overlap.contains(p)) {
+        return None;
+    }
+    let rise = match up.hit {
+        None => [0, 0, dims.g_s],
+        Some((t, n, ..)) => backoff(t, [0, 0, dims.g_s], n),
+    };
+    let risen = add3(fb, rise);
+    if (risen[2] - fb[2]) as f64 + 1.0 < climb {
+        return None;
+    }
+    // Advance.
+    let horiz = [rest[0], rest[1], 0];
+    let adv = cast(ctx, dims.centre(risen), horiz, dims.h_mm, dims.r_mm, geo, overlap)?;
+    if adv.penetrated.iter().any(|(p, _)| !overlap.contains(p)) {
+        return None;
+    }
+    let end = match adv.hit {
+        None => add3(risen, horiz),
+        Some((t, n, ..)) => add3(risen, backoff(t, horiz, n)),
+    };
+    // Settle at the advance's end, onto the blocking tread.
+    let law = Law { grounded: Some(*s), reacquire: false, f0: fb };
+    let cand = probe(ctx, dims, end, [end[0], end[1], fb[2]], &law)?;
+    let tread = cand.support.section_kind == m.section_kind && cand.support.owner == m.owner && {
+        let k = Key { object: cand.support.object, endpoint: cand.support.endpoint as u8, triangle: cand.support.triangle };
+        let (tw, n) = support_plane(m, k)?;
+        let d = (c_h[2] as f64 - plane_z(&tw, n, c_h[0], c_h[1])).abs();
+        d <= PER_MM as f64
+    };
+    if !tread {
+        return None;
+    }
+    let target = [end[0], end[1], cand.z_star];
+    let dz = target[2] - end[2];
+    let settled = if dz == 0 {
+        end
+    } else {
+        let c = cast(ctx, dims.centre(end), [0, 0, dz], dims.h_mm, dims.r_mm, geo, overlap)?;
+        if c.hit.is_some() || c.penetrated.iter().any(|(p, _)| !overlap.contains(p)) {
+            return None;
+        }
+        target
+    };
+    // The commit check of the settled pose.
+    let check = cast(ctx, dims.centre(settled), [0; 3], dims.h_mm, dims.r_mm, Geo::End, overlap)?;
+    if check.penetrated.iter().any(|(p, _)| !overlap.contains(p)) {
+        return None;
+    }
+    let (cm, _, carriage) = resolve(ctx, &cand.support)?;
+    let t = transport(cm, carriage, settled, false)?;
+    Some((settled, cand.support, t))
+}
