@@ -20,21 +20,21 @@ final-status-level = "slow"
 #   uc-rules narrow_oracle::carriage_relative_sweeps          ~25 s
 #   ucsim quantum_tests::every_tick_of_the_clamped_cooldown_restores ~25 s
 #   uc-conformance replay::restoring_at_every_boundary_matches_uninterrupted_play ~22 s
-filter = 'test(=random_casts_meet_the_contract) | test(=carriage_relative_sweeps) | test(=every_tick_of_the_clamped_cooldown_restores) | test(=restoring_at_every_boundary_matches_uninterrupted_play)'
+filter = 'test(/(^|::)(random_casts_meet_the_contract|carriage_relative_sweeps|every_tick_of_the_clamped_cooldown_restores|restoring_at_every_boundary_matches_uninterrupted_play)$/)'
 test-group = "heavy"
 # Long runs on request (`UC_ORACLE_CASTS=100000`, the brief's 10⁵ casts) must not be cut off: two hours.
 slow-timeout = { period = "60s", terminate-after = 120 }
 
 [[profile.default.overrides]]
 # The real-pack and P4k tests are `#[ignore]`d and run with `--run-ignored only`; they load gigabytes each.
-filter = 'binary(=walk_real) | binary(=actor_interior) | binary(=environment_live) | binary(=aero_live)'
+filter = 'binary(/^(walk_real|actor_interior|environment_live|aero_live)$/)'
 test-group = "heavy"
 slow-timeout = { period = "60s", terminate-after = 120 }
 
 [profile.quick]
 # The inner loop: everything except the heavy tests above. Pair it with a filter for the area being changed
 # (`-E 'package(uc-rules) & binary(/^walk/)'`); run `default` once before pushing.
-default-filter = 'not (test(=random_casts_meet_the_contract) | test(=carriage_relative_sweeps) | test(=every_tick_of_the_clamped_cooldown_restores) | test(=restoring_at_every_boundary_matches_uninterrupted_play))'
+default-filter = 'not (test(/(^|::)(random_casts_meet_the_contract|carriage_relative_sweeps|every_tick_of_the_clamped_cooldown_restores|restoring_at_every_boundary_matches_uninterrupted_play)$/))'
 slow-timeout = { period = "10s", terminate-after = 60 }
 failure-output = "final"
 status-level = "fail"

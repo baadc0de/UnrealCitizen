@@ -86,6 +86,37 @@ inherit for all Rust that touches the vendored crates).
   Run `scripts/build_linux.ps1` for the replay workspace in root's `~/uc` (the crates `scripts/build_linux.sh` lists; artifacts in `~/uc-target`).
   The Arch image needs rustup, base-devel, clang and rsync. `scripts/check_determinism.ps1` runs both platforms.
 
+## Testing: the fast loop
+
+Iterate on the narrowest check that can fail, and run the wide gates once per push or review round, not per edit
+(measured 2026-12-03 on WP-F8 PR 2: an agent spent about an hour of a six-hour round waiting on re-prepping all
+four scenarios and 20 minutes on full editor test runs).
+
+- **Rust: [cargo-nextest](https://nexte.st)** (`cargo-nextest.exe` in `~/.cargo/bin`, the prebuilt binary from
+  `https://get.nexte.st/latest/windows`; config `.config/nextest.toml`). Each test runs in its own process, all binaries
+  in parallel: the rules crates' 622 tests take 100 s, nearly all of it four tests (the narrow-phase oracle's random
+  casts, 99 s); the `quick` profile runs the other 618 in 5 s.
+  - While iterating: `scripts/test.ps1` runs the **quick** profile (no heavy tests, fail-fast) for the crates changed
+    since `origin/main` and every crate depending on them; `-Base HEAD` takes uncommitted changes only;
+    `-Expr '<filterset>'` narrows further (`package(uc-rules) & binary(/^walk/)`, `test(/seat_exit/)`); `-Filter <name>`
+    matches test names. Or directly: `cargo nextest run -p uc-rules --profile quick -E 'binary(=walk_exit)'`.
+  - Before a push: `scripts/test.ps1 -Full` (every workspace test, the `default` profile, heavy tests one at a time).
+  - Real-pack and P4k tests stay `#[ignore]`d: `-Pass '--run-ignored only'` with a filter for the one you need.
+  - Build only what you run: `-p <crate>` (or the script) builds those crates' test binaries; `--workspace` builds the
+    viewer's (StarBreaker) as well.
+- **Unreal automation: `scripts/ue_tests.ps1`** runs, in one editor process, only the groups whose test files are or
+  include the C++ changed since `origin/main` (and `UnrealCitizen.Sim` / `.Prepare` when the rules or the pack writer
+  changed; rebuild `ucsim.dll` with `game/scripts/build_ucsim.ps1` first). `-Filter 'A+B'` names groups explicitly;
+  `-DryRun` shows the selection. `game/scripts/sim-tests.ps1` (two fresh-editor runs) is for session-lifetime checks.
+  Run the whole affected set once per push, not after every edit; skip it when no C++ and no editor-loaded Rust changed.
+- **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
+  packs or record a change can alter**, and once per round, not per fix. A warm archive cache makes a pack seconds
+  (the large hangar 5–9 s); a miss costs one to four minutes per environment. Each child's `SC_PREPARE_CHILD` line
+  ends with `cache=hit|miss`: a miss on a source prep already wrote means the cache was lost — report it rather than
+  re-running. Run prep from the checkout it prepares (the cache is `./cache` of the repository root).
+- **Wide gates, once per round:** `scripts/check_determinism.ps1` when rules changed; the cost measurement when the
+  motor or its queries changed; the contact gate when placement or contact changed.
+
 ## Working rules
 
 - Every WP = one branch `wp/<id>-<slug>` → PR → squash into `main`. Cross-review by

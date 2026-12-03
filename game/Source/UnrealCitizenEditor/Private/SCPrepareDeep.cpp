@@ -345,8 +345,20 @@ bool SCPrepareDeep::RunWriter(const FString& Exe, const FString& Args, FString& 
     const bool bRan = RunChild(Exe, Args, RepositoryRoot(), Out, Err, Code, Peak);
     OutSeconds = FPlatformTime::Seconds() - Start;
     if (OutPeakMb) *OutPeakMb = double(Peak) / 1048576.0;
+    // The writer's archive cache outcome (its stderr line "cache: hit|miss (<ms> ms)"): a miss costs a minute or more
+    // per environment, so prep reports it with the wall time (AGENTS.md "Testing").
+    FString CacheStatus = TEXT("none");
+    {
+        TArray<FString> Lines;
+        Err.ParseIntoArrayLines(Lines);
+        for (const FString& Line : Lines)
+        {
+            if (Line.StartsWith(TEXT("cache: hit"))) CacheStatus = TEXT("hit");
+            else if (Line.StartsWith(TEXT("cache: miss"))) CacheStatus = TEXT("miss");
+        }
+    }
     // Every child's wall time and peak working set (WP-F10 §6 "Resources").
-    UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE_CHILD %s seconds=%.1f peak_child_mb=%.0f exit=%d"), *Args.Left(160), OutSeconds, double(Peak) / 1048576.0, Code);
+    UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE_CHILD %s seconds=%.1f peak_child_mb=%.0f exit=%d cache=%s"), *Args.Left(160), OutSeconds, double(Peak) / 1048576.0, Code, *CacheStatus);
     if (!bRan || Code != 0)
     {
         Error = FString::Printf(TEXT("scviewer %s exited with %d: %s %s"), *Args.Left(200), Code, *Out.TrimStartAndEnd().Right(1500), *Err.TrimStartAndEnd().Right(1500));
