@@ -65,7 +65,7 @@ fn a_sunk_gear_point_is_refused() {
         open_triangles: None,
     };
     let e = resting(&ship(), &env(vec![plate.clone()], IDENTITY), "pad").unwrap_err();
-    assert!(e.contains("gear point 1 (left)") && e.contains("below the Deck surface"), "{e}");
+    assert!(e.contains("gear point 1 (left)") && (e.contains("below the Deck surface") || e.contains("buried 4000 µm")), "{e}");
     // 203 mm: 2 mm below the gear point's 201 mm is accepted.
     let mut low = plate;
     for t in &mut low.triangles {
@@ -80,4 +80,21 @@ fn a_sunk_gear_point_is_refused() {
     assert!(resting(&bare, &env(vec![], IDENTITY), "pad").unwrap_err().contains("no gear supports"));
     assert_eq!(deck_below(&env(vec![], IDENTITY), 0, 0, 1_000), Some(0));
     assert_eq!(deck_below(&env(vec![], IDENTITY), 0, 0, -1), None, "nothing at or below the start above the floor");
+}
+
+/// Review r1 of PR #107, finding 5: a gear point buried more than a metre — a raised deck whose upward-facing top lies
+/// 1.5 m above a rear gear point (the secondary ray had started only 1 m above the point and found the floor below) —
+/// refused by name; a ceiling plate facing down above the gear is not a buried deck.
+#[test]
+fn a_gear_point_buried_deeper_than_a_metre_is_refused() {
+    let top = |z: i32| Object { id: "raised".into(), layer: Layer::Deck, triangles: level_xy(z, [-2_600, 900], [-1_400, 2_100], true), aperture: None, open_triangles: None };
+    let e = resting(&ship(), &env(vec![top(1_700)], IDENTITY), "pad").unwrap_err();
+    assert!(e.contains("gear point 1 (left)") && e.contains("buried"), "{e}");
+    let ceiling = Object { id: "ceiling".into(), layer: Layer::Deck, triangles: level_xy(1_700, [-2_600, 900], [-1_400, 2_100], false), aperture: None, open_triangles: None };
+    assert!(resting(&ship(), &env(vec![ceiling], IDENTITY), "pad").is_ok(), "a downward-facing surface above the gear");
+}
+/// A level rectangle at `z`, its normal up (`true`) or down.
+fn level_xy(z: i32, lo: [i32; 2], hi: [i32; 2], up: bool) -> Vec<Triangle> {
+    let (a, b, c, d) = ([lo[0], lo[1], z], [hi[0], lo[1], z], [hi[0], hi[1], z], [lo[0], hi[1], z]);
+    if up { quad(a, b, c, d) } else { quad(a, d, c, b) }
 }
