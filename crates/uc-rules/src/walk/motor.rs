@@ -599,10 +599,8 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
             part.stance = want;
             if let Some(s) = part.support {
                 let law = Law { grounded: Some(s), reacquire: false, f0: feet };
-                let again = probe(ctx, &other, feet, feet, &law);
-                if again.is_none_or(|c| (c.support.section_kind, c.support.owner, c.support.object, c.support.endpoint, c.support.triangle)
-                    != (s.section_kind, s.owner, s.object, s.endpoint, s.triangle))
-                {
+                // The recorded support among the new probe's passing candidates (§4.7; Astra r4 of PR #107, finding 5).
+                if !probe_with(ctx, &other, feet, feet, &law, Some(&s)).1 {
                     part.grounded = false;
                     part.support = None;
                 }
@@ -782,10 +780,19 @@ pub(super) fn probe_groups(ctx: &Ctx, dims: &Dims, xy: [i128; 2], top: i128, bot
 /// The ground probe (§4.6 steps 1–3): one multi-hit query of the probe sphere straight down at `f₁`, start contacts
 /// kept, contacts sorted and grouped by anchor, the first candidate group's least passing triangle.
 fn probe(ctx: &Ctx, dims: &Dims, f1: Exact, f_s: Exact, law: &Law) -> Option<Candidate> {
+    probe_with(ctx, dims, f1, f_s, law, None).0
+}
+
+/// [`probe`], and whether the triangle of `find` is among its passing candidates in any group (§4.7's stance re-probe:
+/// membership, not the winner; Astra r4 of PR #107, finding 5). With `find` every group is scanned.
+fn probe_with(ctx: &Ctx, dims: &Dims, f1: Exact, f_s: Exact, law: &Law, find: Option<&Support>) -> (Option<Candidate>, bool) {
+    let same = |a: &Support, b: &Support| (a.section_kind, a.owner, a.object, a.endpoint, a.triangle) == (b.section_kind, b.owner, b.object, b.endpoint, b.triangle);
+    let mut first: Option<Candidate> = None;
+    let mut found = false;
     let top = f_s[2].max(f1[2]) + dims.g + PER_MM;
     // The grounded span, also for a reacquisition after a relocation (§4.6; review of PR #107, Kimi finding 3).
     let bottom = if law.grounded.is_some() || law.reacquire { f1[2] - dims.g } else { f1[2] };
-    let (contacts, groups) = probe_groups(ctx, dims, [f1[0], f1[1]], top, bottom)?;
+    let Some((contacts, groups)) = probe_groups(ctx, dims, [f1[0], f1[1]], top, bottom) else { return (None, false) };
     let support_s = law.grounded.and_then(|s| {
         let (m, key, _) = resolve(ctx, &s)?;
         support_plane(m, key)
@@ -824,15 +831,26 @@ fn probe(ctx: &Ctx, dims: &Dims, f1: Exact, f_s: Exact, law: &Law) -> Option<Can
                         || (law.reacquire && c[2] >= f1[2] - dims.g && c[2] - law.f0[2] <= dims.g_s)
                 }
             };
+            if pass && find.is_some_and(|f| same(f, &s)) {
+                found = true;
+            }
             if pass && best.as_ref().is_none_or(|(k, _)| face < *k) {
                 best = Some((face, Candidate { support: s, z_star }));
             }
         }
-        if let Some((_, c)) = best {
-            return Some(c);
+        if first.is_none()
+            && let Some((_, c)) = best
+        {
+            first = Some(c);
+            if find.is_none() {
+                return (first, false);
+            }
+        }
+        if found {
+            break;
         }
     }
-    None
+    (first, found)
 }
 
 /// Coplanar with the support (unit normals within 10⁻⁶, plane offsets within 1 µm).

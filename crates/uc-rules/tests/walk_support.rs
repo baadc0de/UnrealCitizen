@@ -1403,3 +1403,43 @@ fn a_step_up_at_the_bound_is_bounded_before_its_settle() {
         assert_eq!(twin.w.state_hash(), sim.w.state_hash());
     }
 }
+
+/// Astra r4 of PR #107, finding 5 (§4.7): a stance change keeps the support its new probe finds among its passing
+/// candidates, not only the winner. A crouched walker (a 62.5 mm crouching probe) on the floor 100 mm short of a 100 mm
+/// tread stands up (its 125 mm standing probe reaches the tread, which wins the re-probe): the floor still passes, so it
+/// stays grounded on the floor (before, it was made airborne). Restored after, equal.
+#[test]
+fn a_stance_change_keeps_a_support_among_the_passing_candidates() {
+    let mut actor = player();
+    actor.stances[uc_pack::actor::CROUCH].ground_trace_spread_um = [125_000, 125_000];
+    let floor = object("floor", level(0, [-5_000, -5_000], [5_000, 5_000]));
+    let tread = object("tread", level(100, [100, -2_000], [2_000, 2_000]));
+    let mut sim: Sim<Coast> = Sim::on(content_actor(vec![], vec![floor, tread], actor));
+    walker(&mut sim, [0; 3], [0; 3]);
+    let input = |sim: &Sim<Coast>, crouch: u32| {
+        let mut op = walk(sim, 0);
+        if let Op::Walk(_, w) = &mut op {
+            w.move_ppm = [0, 0];
+            w.crouch = crouch;
+        }
+        op
+    };
+    for _ in 0..3 {
+        let op = input(&sim, 1);
+        sim.step(&[op]);
+    }
+    let w = sim.e(WALKER).walker.unwrap();
+    assert_eq!((w.stance, w.support.map(|s| s.object)), (1, Some(0)), "crouched on the floor");
+    let op = input(&sim, 0);
+    sim.step(&[op]);
+    let e = sim.e(WALKER).clone();
+    let w = e.walker.unwrap();
+    assert_eq!(w.stance, 0, "standing");
+    assert!(w.grounded && w.support.is_some_and(|s| s.object == 0) && e.pos[2] == 0, "still on the floor: {w:?}");
+    let mut twin = restored(&sim);
+    for _ in 0..5 {
+        sim.run(1);
+        twin.run(1);
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+    }
+}
