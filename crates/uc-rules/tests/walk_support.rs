@@ -1305,3 +1305,38 @@ fn a_step_up_only_onto_a_tread_at_rest_relative_to_the_support() {
         assert_eq!(twin.w.state_hash(), sim.w.state_hash());
     }
 }
+
+/// Astra r3 of PR #107, finding 13 (§9.2): a move that would leave ±2²² mm is cut at the bound before the commit check
+/// and the ground step, so what is recorded belongs to the published feet. The hangar floor ends at `x = 2²²` mm and a
+/// deck 100 mm higher begins 130 mm beyond it (out of the probe's 125 mm reach from the bound); a walker running along +X
+/// is held at the bound standing on the floor, never recorded on the deck its unbounded move would have reached (before,
+/// it published feet at the bound at the deck's height, its support the deck). Restored there, equal.
+#[test]
+fn the_position_bound_cuts_the_move_before_the_ground_step() {
+    let b = 1i32 << 22;
+    let floor = object("floor", level(0, [b - 5_000, -5_000], [b, 5_000]));
+    let deck = object("deck", level(100, [b + 130, -5_000], [b + 3_000, 5_000]));
+    let mut sim: Sim<Coast> = Sim::on(content(vec![], vec![floor, deck]));
+    walker(&mut sim, [i128::from(b - 1_000) * S, 0, 0], [0; 3]);
+    sim.run(3);
+    let mut held = 0;
+    for _ in 0..40 {
+        let op = walk(&sim, 0);
+        sim.step(&[op]);
+        let e = sim.e(WALKER).clone();
+        assert!(e.pos[0] <= i128::from(b) * S);
+        if e.pos[0] == i128::from(b) * S {
+            held += 1;
+            let w = e.walker.unwrap();
+            assert!(w.support.is_some_and(|s| s.object == 0) && e.pos[2] == 0, "on the floor at the bound: {:?} {w:?}", e.pos);
+        }
+    }
+    assert!(held > 10, "held at the bound");
+    let mut twin = restored(&sim);
+    for _ in 0..5 {
+        let op = walk(&sim, 0);
+        sim.step(&[op.clone()]);
+        twin.step(&[op]);
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+    }
+}

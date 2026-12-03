@@ -594,13 +594,14 @@ impl<M: FlightModel> World<M> {
             let (mut pos, vel) = (walker.pos, walker.vel);
             drop(ctx);
             let mut counted = counted;
-            // The position bound (§9.2): a move that would leave ±2²² mm is cut at the bound and counted.
+            // The position bound (§9.2): the motor cuts a move at it before its ground step; a ground step that still
+            // leaves it (a floor beyond it in height) is cut here, and the walker, no longer on that floor, is airborne.
             let bound = i128::from(crate::walk::POSITION_MAX_MM) * position::PER_MM;
-            for p in &mut pos {
-                if p.abs() > bound {
-                    *p = (*p).clamp(-bound, bound);
-                    counted.carry_refusal = true;
-                }
+            if pos.iter().any(|p| p.abs() > bound) {
+                pos = pos.map(|p| p.clamp(-bound, bound));
+                counted.carry_refusal = true;
+                part.grounded = false;
+                part.support = None;
             }
             let facing = part.facing;
             self.exec.update(id, |x| {

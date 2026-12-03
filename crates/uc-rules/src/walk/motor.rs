@@ -468,6 +468,14 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
     }
     let mut vel_out: [i128; 3] = std::array::from_fn(|i| i128::from(sat(u[i] + v_t[i])));
 
+    // The position bound (§9.2): a move that would leave ±2²² mm is cut at the bound here, before the commit check and the
+    // ground step, so the support they record belongs to the feet published (Astra r3 of PR #107, finding 13).
+    let bound = i128::from(super::POSITION_MAX_MM) * PER_MM;
+    if feet.iter().any(|p| p.abs() > bound) {
+        feet = feet.map(|p| p.clamp(-bound, bound));
+        counted.carry_refusal = true;
+    }
+
     // The commit check of collide and slide (§4.5): a newly penetrated non-carriage face refuses the pose.
     // A walker that did not move in Phase A, with no carriage moving this tick, is checked at the very pose and geometry
     // of Phase A's start classification, whose penetrated faces are all in the overlap set: nothing can be newly
