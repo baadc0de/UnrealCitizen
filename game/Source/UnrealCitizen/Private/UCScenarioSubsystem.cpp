@@ -1,14 +1,3 @@
-        if (PendingPlacement != INDEX_NONE && Viewer->GetLoadPhase() == ESCLoadPhase::Succeeded && !Viewer->IsBusy())
-        {
-            const FUCPrepared::FPlacementEntry& P = Prepared.Placements[PendingPlacement];
-            ASCVehicle* Ship = Viewer->GetVehicle();
-            if (Ship && Viewer->GetLoadedEntity().Equals(P.Vehicle, ESearchCase::IgnoreCase) && Viewer->GetLoadedShipLevel() == Prepared.Vehicles[P.VehicleIndex].Level)
-            {
-                Ship->ScenarioPlacement = P.Id;
-                UE_LOG(LogUCScenario, Display, TEXT("SCENARIO placement %d bound vehicle=%s"), P.Id, *P.Vehicle);
-                PendingPlacement = INDEX_NONE;
-            }
-        }
 // UUCScenarioSubsystem (UCScenarioSubsystem.h): a scenario run from its prepared record.
 #include "UCScenarioSubsystem.h"
 #include "SCFirstPersonCharacter.h"
