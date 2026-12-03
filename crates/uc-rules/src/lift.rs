@@ -133,6 +133,13 @@ impl I384 {
             1
         }
     }
+    /// The value as binary64 (the walker geometry's exact fallback, `walk::geom`): limbs summed from the most
+    /// significant, each step rounded; a relative error of a few ulps, deterministic.
+    pub fn to_f64(self) -> f64 {
+        let m = self.magnitude();
+        let v = m.iter().rev().fold(0.0f64, |acc, &l| acc * 18_446_744_073_709_551_616.0 + l as f64);
+        if self.negative() { -v } else { v }
+    }
 }
 impl PartialOrd for I384 {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {

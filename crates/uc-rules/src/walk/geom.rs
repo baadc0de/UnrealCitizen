@@ -3,10 +3,13 @@
 //! `E = 10⁻⁵` mm. Each distance is a linear form or a projection (no `|w|² − (w·e)²/(e·e)` cancellation); no FMA is
 //! used (Rust never fuses on its own, and the canonical build forbids `mul_add`).
 //!
-//! - [`point_triangle`]: the closest point of a triangle to a point (Ericson's region walk).
+//! - [`point_triangle`]: the closest point of a triangle to a point (Ericson's region walk), certified, with an exact
+//!   fallback (review r1 of PR #107, finding 1).
 //! - [`segment_segment`]: the closest points of two segments, either possibly degenerate.
 //! - [`segment_triangle`]: the closest points of a segment (the capsule's axis, or a point) and a triangle; a segment
 //!   that crosses the triangle has distance zero.
+
+use crate::lift::I384;
 
 pub type V = [f64; 3];
 
@@ -36,48 +39,137 @@ pub fn normalise(a: V) -> Option<V> {
     (l > 0.0 && l.is_finite()).then(|| scale(a, 1.0 / l))
 }
 
-/// The point of triangle `t` closest to `p`.
+/// The machine epsilon the certificates below scale by.
+const EPS: f64 = f64::EPSILON;
+/// The error a closest point may carry before the exact fallback takes over: well inside §4.5's `E = 10⁻⁵` mm.
+const CLOSE: f64 = 1e-6;
+/// The exact fallbacks' grids: the point-triangle walk's inputs rounded to 2⁻³⁰ mm (its dots fit `i128` and its products
+/// [`I384`] within 2²⁸ mm), the crossing's to 2⁻²⁰ mm (its scaled edge tests fit [`I384`]).
+const GRID: f64 = 1_073_741_824.0;
+const GRID_CROSSING: f64 = 1_048_576.0;
+
+fn grid(v: V) -> [i128; 3] {
+    grid_at(v, GRID)
+}
+fn grid_at(v: V, g: f64) -> [i128; 3] {
+    v.map(|x| libm::round(x * g) as i128)
+}
+fn isub(a: [i128; 3], b: [i128; 3]) -> [i128; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn idot(a: [i128; 3], b: [i128; 3]) -> i128 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn icross(a: [i128; 3], b: [i128; 3]) -> [i128; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn wide(v: i128) -> I384 {
+    I384::from_i128(v)
+}
+/// The largest coordinate magnitude of a vector (its ∞-norm).
+fn inf(a: V) -> f64 {
+    a[0].abs().max(a[1].abs()).max(a[2].abs())
+}
+
+/// The point of triangle `t` closest to `p` (Ericson's region walk), **certified** (review r1 of PR #107, finding 1):
+/// binary64 region tests subtract products of nearly equal size, which cancel catastrophically on long, thin triangles
+/// (an admitted 67,108 km needle two millimetres wide put the closest point millions of millimetres off). Each binary64
+/// decision is taken only when its value exceeds a bound on its rounding error, and the result only when its own error
+/// bound is below [`CLOSE`]; otherwise the same walk runs exactly on the inputs rounded to 2⁻³⁰ mm (`i128` dots,
+/// [`I384`] products), its ratios evaluated once in binary64. Both paths are deterministic on every target.
 pub fn point_triangle(p: V, t: &[V; 3]) -> V {
+    point_triangle_fast(p, t).unwrap_or_else(|| point_triangle_exact(p, t))
+}
+
+/// The binary64 walk, or `None` when a decision or the result is not certified.
+fn point_triangle_fast(p: V, t: &[V; 3]) -> Option<V> {
     let (a, b, c) = (t[0], t[1], t[2]);
     let ab = sub(b, a);
     let ac = sub(c, a);
     let ap = sub(p, a);
+    let bp = sub(p, b);
+    let cp = sub(p, c);
+    // Every vector's length is at most √3 times its largest coordinate; a dot of two is then within 3 m², rounded with
+    // an absolute error under 8 ε m² (the operands' own differences included), and a difference of two products of dots
+    // under 32 ε m⁴.
+    let m = 1.8 * [ab, ac, ap, bp, cp].iter().fold(0.0f64, |s, v| s.max(inf(*v)));
+    let dd = 8.0 * EPS * m * m;
+    let dv = 32.0 * EPS * m * m * m * m;
+    // `Some(x ≤ 0)` when certain.
+    let le0 = |x: f64, bound: f64| (x.abs() > bound).then_some(x <= 0.0);
     let d1 = dot(ab, ap);
     let d2 = dot(ac, ap);
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return a;
+    if le0(d1, dd)? && le0(d2, dd)? {
+        return Some(a);
     }
-    let bp = sub(p, b);
     let d3 = dot(ab, bp);
     let d4 = dot(ac, bp);
-    if d3 >= 0.0 && d4 <= d3 {
-        return b;
+    if !le0(d3, dd)? && le0(d4 - d3, 2.0 * dd)? {
+        return Some(b);
     }
     let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
-        return add(a, scale(ab, v));
+    if le0(vc, dv)? && !le0(d1, dd)? && le0(d3, dd)? {
+        let den = d1 - d3;
+        (3.0 * dd / libm::sqrt(den.max(f64::MIN_POSITIVE)) <= CLOSE).then_some(())?;
+        return Some(add(a, scale(ab, d1 / den)));
     }
-    let cp = sub(p, c);
     let d5 = dot(ab, cp);
     let d6 = dot(ac, cp);
-    if d6 >= 0.0 && d5 <= d6 {
-        return c;
+    if !le0(d6, dd)? && le0(d5 - d6, 2.0 * dd)? {
+        return Some(c);
     }
     let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
-        return add(a, scale(ac, w));
+    if le0(vb, dv)? && !le0(d2, dd)? && le0(d6, dd)? {
+        let den = d2 - d6;
+        (3.0 * dd / libm::sqrt(den.max(f64::MIN_POSITIVE)) <= CLOSE).then_some(())?;
+        return Some(add(a, scale(ac, d2 / den)));
     }
     let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return add(b, scale(sub(c, b), w));
+    if le0(va, dv)? && !le0(d4 - d3, 2.0 * dd)? && !le0(d5 - d6, 2.0 * dd)? {
+        let den = (d4 - d3) + (d5 - d6);
+        (6.0 * dd / libm::sqrt(den.max(f64::MIN_POSITIVE)) <= CLOSE).then_some(())?;
+        return Some(add(b, scale(sub(c, b), (d4 - d3) / den)));
     }
-    let denom = 1.0 / (va + vb + vc);
-    let v = vb * denom;
-    let w = vc * denom;
-    add(add(a, scale(ab, v)), scale(ac, w))
+    let den = va + vb + vc;
+    (den > 3.0 * dv && (inf(ab) + inf(ac)) * 6.0 * dv / den <= CLOSE).then_some(())?;
+    let denom = 1.0 / den;
+    Some(add(add(a, scale(ab, vb * denom)), scale(ac, vc * denom)))
+}
+
+/// The same walk, exact on the 2⁻³⁰ mm grid: the region decided by exact signs, the point from the original vertices and
+/// the exact ratios.
+fn point_triangle_exact(p: V, t: &[V; 3]) -> V {
+    let (a, b, c, q) = (grid(t[0]), grid(t[1]), grid(t[2]), grid(p));
+    let (ab, ac) = (isub(b, a), isub(c, a));
+    let (ap, bp, cp) = (isub(q, a), isub(q, b), isub(q, c));
+    let (d1, d2) = (idot(ab, ap), idot(ac, ap));
+    if d1 <= 0 && d2 <= 0 {
+        return t[0];
+    }
+    let (d3, d4) = (idot(ab, bp), idot(ac, bp));
+    if d3 >= 0 && d4 <= d3 {
+        return t[1];
+    }
+    let x = |u: i128, v: i128, s: i128, w: i128| wide(u).mul(wide(v)).sub(wide(s).mul(wide(w)));
+    let vc = x(d1, d4, d3, d2);
+    if vc.signum() <= 0 && d1 >= 0 && d3 <= 0 {
+        return add(t[0], scale(sub(t[1], t[0]), d1 as f64 / (d1 - d3) as f64));
+    }
+    let (d5, d6) = (idot(ab, cp), idot(ac, cp));
+    if d6 >= 0 && d5 <= d6 {
+        return t[2];
+    }
+    let vb = x(d5, d2, d1, d6);
+    if vb.signum() <= 0 && d2 >= 0 && d6 <= 0 {
+        return add(t[0], scale(sub(t[2], t[0]), d2 as f64 / (d2 - d6) as f64));
+    }
+    let va = x(d3, d6, d5, d4);
+    if va.signum() <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0 {
+        let w = (d4 - d3) as f64 / ((d4 - d3) + (d5 - d6)) as f64;
+        return add(t[1], scale(sub(t[2], t[1]), w));
+    }
+    let den = va.add(vb).add(vc).to_f64();
+    add(add(t[0], scale(sub(t[1], t[0]), vb.to_f64() / den)), scale(sub(t[2], t[0]), vc.to_f64() / den))
 }
 
 fn clamp01(x: f64) -> f64 {
@@ -123,23 +215,78 @@ pub fn segment_segment(p1: V, q1: V, p2: V, q2: V) -> (V, V) {
     (add(p1, scale(d1, s)), add(p2, scale(d2, t)))
 }
 
-/// Where segment `p q` crosses triangle `t`'s closed interior, if it does.
+/// Where segment `p q` crosses triangle `t`'s closed interior, if it does: certified as [`point_triangle`] is — the
+/// binary64 plane and edge tests taken only beyond their rounding bounds, else decided exactly on the 2⁻²⁰ mm grid.
 fn crossing(p: V, q: V, t: &[V; 3]) -> Option<V> {
+    crossing_fast(p, q, t).unwrap_or_else(|| crossing_exact(p, q, t))
+}
+
+/// `None` when a decision is not certified.
+fn crossing_fast(p: V, q: V, t: &[V; 3]) -> Option<Option<V>> {
+    let m = 1.8 * [sub(t[1], t[0]), sub(t[2], t[0]), sub(p, t[0]), sub(q, t[0]), sub(q, p)].iter().fold(0.0f64, |s, v| s.max(inf(*v)));
     let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+    let dn = 8.0 * EPS * m * m;
+    let dd = 40.0 * EPS * m * m * m;
     let dp = dot(n, sub(p, t[0]));
     let dq = dot(n, sub(q, t[0]));
-    if (dp > 0.0 && dq > 0.0) || (dp < 0.0 && dq < 0.0) || dp == dq {
+    if dp.abs() <= dd || dq.abs() <= dd || (dp - dq).abs() <= 2.0 * dd {
         return None;
     }
-    let x = lerp(p, q, dp / (dp - dq));
+    if (dp > 0.0 && dq > 0.0) || (dp < 0.0 && dq < 0.0) {
+        return Some(None);
+    }
+    let s = dp / (dp - dq);
+    let x = lerp(p, q, s);
+    let dx = inf(sub(q, p)) * 1.8 * 4.0 * dd / (dp - dq).abs() + 4.0 * EPS * m;
+    let ln = len(n);
     // Inside when on the same side of each edge as the normal.
     for k in 0..3 {
         let e = sub(t[(k + 1) % 3], t[k]);
-        if dot(cross(e, sub(x, t[k])), n) < 0.0 {
+        let v = dot(cross(e, sub(x, t[k])), n);
+        let le = len(e);
+        let bound = ln * le * (dx + 16.0 * EPS * m) + le * m * dn * 2.0;
+        if v.abs() <= bound {
+            return None;
+        }
+        if v < 0.0 {
+            return Some(None);
+        }
+    }
+    Some(Some(x))
+}
+
+/// The crossing decided exactly on the 2⁻²⁰ mm grid: the plane's signs at both ends, then each edge's side of the
+/// crossing point `x = p + s (q − p)`, `s = dp ÷ (dp − dq)`, scaled by `dp − dq` so it stays integral.
+fn crossing_exact(p: V, q: V, t: &[V; 3]) -> Option<V> {
+    let g = |v: V| grid_at(v, GRID_CROSSING);
+    let (a, b, c, pp, qq) = (g(t[0]), g(t[1]), g(t[2]), g(p), g(q));
+    let n = icross(isub(b, a), isub(c, a));
+    let wdot = |u: [I384; 3], v: [i128; 3]| (0..3).fold(I384::ZERO, |s, k| s.add(u[k].mul(wide(v[k]))));
+    let dp = wdot(n.map(wide), isub(pp, a));
+    let dq = wdot(n.map(wide), isub(qq, a));
+    let (sp, sq) = (dp.signum(), dq.signum());
+    if (sp > 0 && sq > 0) || (sp < 0 && sq < 0) || dp == dq {
+        return None;
+    }
+    let den = dp.sub(dq);
+    let sign = den.signum();
+    let qp = isub(qq, pp);
+    let verts = [a, b, c];
+    for k in 0..3 {
+        let e = isub(verts[(k + 1) % 3], verts[k]);
+        let r = isub(pp, verts[k]);
+        // (x − t_k)(dp − dq) = (p − t_k)(dp − dq) + (q − p) dp.
+        let w: [I384; 3] = std::array::from_fn(|i| wide(r[i]).mul(den).add(wide(qp[i]).mul(dp)));
+        let cr = [
+            wide(e[1]).mul(w[2]).sub(wide(e[2]).mul(w[1])),
+            wide(e[2]).mul(w[0]).sub(wide(e[0]).mul(w[2])),
+            wide(e[0]).mul(w[1]).sub(wide(e[1]).mul(w[0])),
+        ];
+        if wdot(cr, n).signum() * sign < 0 {
             return None;
         }
     }
-    Some(x)
+    Some(lerp(p, q, dp.to_f64() / den.to_f64()))
 }
 
 /// The closest points of segment `p q` (a point when `p = q`) and triangle `t`: `(on the segment, on the triangle)`.
@@ -189,5 +336,52 @@ mod tests {
         assert!((distance([100.0, -20.0, -10.0], [100.0, -20.0, 10.0], &t) - 20.0).abs() < 1e-12);
         // A point beyond a vertex.
         assert!((distance([-3.0, -4.0, 0.0], [-3.0, -4.0, 0.0], &t) - 5.0).abs() < 1e-12);
+    }
+
+    /// Review r1 of PR #107, finding 1: the admitted needle `(−N, −N, 0)`, `(N, N, 0)`, `(N, N − 2, 0)`, `N = 2²⁵` mm, under
+    /// `(0, −0.2, 100)`: the distance is 100 mm (the binary64 walk alone put the closest point millions of millimetres
+    /// off); a vertical segment through it pierces it (distance 0), one beside it (`y = 0.5`, outside) does not.
+    #[test]
+    fn a_long_thin_triangle() {
+        let n = (1u64 << 25) as f64;
+        let t = [[-n, -n, 0.0], [n, n, 0.0], [n, n - 2.0, 0.0]];
+        assert!((distance([0.0, -0.2, 100.0], [0.0, -0.2, 100.0], &t) - 100.0).abs() < 1e-6);
+        assert_eq!(distance([0.0, -0.2, -50.0], [0.0, -0.2, 50.0], &t), 0.0);
+        assert!((distance([0.0, 0.5, -50.0], [0.0, 0.5, 50.0], &t) - 0.5 / 2f64.sqrt()).abs() < 1e-6);
+    }
+
+    /// The certified binary64 walk and the exact one agree within 10⁻⁶ mm wherever the binary64 one is certified, on random
+    /// triangles from millimetres to the admitted extents, needles included.
+    #[test]
+    fn the_fast_and_exact_walks_agree() {
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        let (mut fast, mut exact) = (0, 0);
+        for i in 0..20_000 {
+            let scale = [10.0, 1e3, 1e5, 1e7, 6e7][i % 5];
+            let a = [next() * scale, next() * scale, next() * scale];
+            let b = [next() * scale, next() * scale, next() * scale];
+            let mut c = [next() * scale, next() * scale, next() * scale];
+            if i % 3 == 0 {
+                // A needle: c a millimetre off the line a b.
+                c = [a[0] + (b[0] - a[0]) * 0.7 + 1.0, a[1] + (b[1] - a[1]) * 0.7, a[2] + (b[2] - a[2]) * 0.7];
+            }
+            let t = [a, b, c];
+            let p = [next() * 2_000.0, next() * 2_000.0, next() * 2_000.0];
+            let e = point_triangle_exact(p, &t);
+            match point_triangle_fast(p, &t) {
+                Some(f) => {
+                    fast += 1;
+                    assert!(len(sub(f, e)) <= 1e-5, "{t:?} {p:?}: {f:?} against {e:?}");
+                }
+                None => exact += 1,
+            }
+        }
+        assert!(fast > exact, "the binary64 walk certifies most cases: {fast} against {exact}");
     }
 }

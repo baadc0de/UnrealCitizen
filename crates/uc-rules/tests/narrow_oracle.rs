@@ -337,3 +337,20 @@ fn random_casts_meet_the_contract() {
     eprintln!("{count} casts: {tally:?}");
     assert!(tally.get("hit").copied().unwrap_or(0) > 0 && tally.get("miss").copied().unwrap_or(0) > 0);
 }
+
+/// Review r1 of PR #107 (Terra, finding 1): a long, thin triangle inside the admitted bounds (`N = 2²⁵` mm:
+/// `(−N, −N, 0)`, `(N, N, 0)`, `(N, N − 2, 0)`) under a point at `(0, −0.2, 100)` mm, whose exact distance is 100 mm —
+/// the ground probe (a sphere, half-segment 0) and a standing capsule (half-segment 540 mm) above it, swept down onto it:
+/// each must hit within the contract, and the point-triangle distance itself must be 100 mm.
+#[test]
+fn a_long_thin_triangle_is_met() {
+    let n = (1i64 << 25) as f64;
+    let tri = [mm([-n, -n, 0.0]), mm([n, n, 0.0]), mm([n, n - 2.0, 0.0])];
+    let probe = 62.5;
+    // The probe sphere from 100 mm above (its centre r_g higher), swept 200 mm down: a hit at the floor.
+    assert_eq!(check(mm([0.0, -0.2, 100.0 + probe]), mm([0.0, 0.0, -200.0]), [0.0, 0.0, 1.0], 0.0, probe, tri), "hit", "the probe");
+    // A standing capsule (r 360, h 540) whose lower sphere's centre starts 100 mm above r.
+    assert_eq!(check(mm([0.0, -0.2, 100.0 + 360.0 + 540.0]), mm([0.0, 0.0, -200.0]), [0.0, 0.0, 1.0], 540.0, 360.0, tri), "hit", "the capsule");
+    // The distance at the start, and moved out of reach: a miss.
+    assert_eq!(check(mm([0.0, -0.2, 100.0 + probe]), mm([0.0, 0.0, 50.0]), [0.0, 0.0, 1.0], 0.0, probe, tri), "miss");
+}
