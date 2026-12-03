@@ -3,7 +3,8 @@
 //! The ships fly under a coasting model (velocity and rates held exactly, no gravity, no thrust), so their motion is the
 //! fixture's: a parked, rotated ship for 3,600 ticks; a deck yawing at 30°/s for a full turn; the `V_sup` edge on
 //! acquisition, in lattice units; a fast deck beside a parked one in both id orders; and three decks 0.75 µm apart under
-//! the probe in each of the six ordinal assignments. Each fixture is checkpointed and restored mid-run.
+//! the probe in each of the six ordinal assignments; the three phases of a sustained pinch under a hangar ceiling. Each
+//! fixture is checkpointed and restored mid-run.
 #[path = "support/sim.rs"]
 mod sim;
 use sim::Sim;
@@ -285,4 +286,106 @@ fn the_six_grouping_assignments() {
         assert_eq!(land(spaced, p).0, ids[top], "assignment {p:?} at 0.75 µm: the top deck alone");
     }
     assert!(winners.len() > 1, "the winner differs between assignments: {winners:?}");
+}
+
+/// WP-F8 §10 PR 2, "the three phases of a sustained pinch" (findings r24-3, r25-5, r28-5): the Player on a gridless deck
+/// rising exactly 210,000,000 s-units (58⅓ mm, the C2's 3.5 m/s cruise) every tick under a fixed hangar ceiling 40 mm
+/// above its head. The transport stops at the ceiling's skin on the first tick, so the feet are held at `ĥ` above their
+/// start, inside the cast contract's interval `[39 mm − 2δ_h − 1 s-unit, 39 mm)`; the deck then rises past them. The
+/// transition ticks are computed here from `ĥ`, the deck's step and the Player's dimensions: transport lag
+/// (`walk_blocked` alone) while the deck is below the touching band, no tick ending inside the band, the first tick above
+/// it the first penetrated one (`walk_overlaps`' first increment), the last supported tick while the deck is within the
+/// probe's start (`γ ≤ g + 1 mm + 2 r_g`), then `grounded = 0` with no support, and airborne after. Checkpointed on the
+/// tick before the first penetrated tick and on the tick before support loss, each restored, every later tick equal.
+#[test]
+fn the_three_phases_of_a_sustained_pinch() {
+    let d = stand();
+    let step: i128 = 210_000_000;
+    let deck0 = 10_000 * S;
+    let top = deck0 + d.hc + (((d.h_mm + d.r_mm) * S as f64) as i128); // the capsule's top on the deck
+    let ceiling = ((top + 40 * S) / S) as i32; // 40 mm above the head, on the millimetre
+    let ceil = object("ceiling", level(ceiling, [-5_000, -5_000], [5_000, 5_000]));
+    let mut sim: Sim<Coast> = Sim::on(content(vec![ship("deck", vec![object("deck", level(0, [-5_000, -5_000], [5_000, 5_000]))])], vec![ceil]));
+    put_ship(&mut sim, 40, 0, [0, 0, deck0], [0; 4], [0; 3], [0; 3]);
+    walker(&mut sim, [0, 0, deck0 + S / 2], [0; 3]);
+    sim.run(5);
+    assert!(sim.e(WALKER).walker.unwrap().grounded);
+    let feet0 = sim.e(WALKER).pos[2];
+    assert_eq!(feet0, deck0, "standing on the parked deck");
+    // The deck starts rising.
+    sim.edit(|x| x.entities.get_mut(&uc_protocol::PersistId(40)).unwrap().vel = [0, 0, step as i64]);
+    let gap_ceiling_mm = (i128::from(ceiling) * S - top) as f64 / S as f64;
+    let dh = uc_rules::walk::sweep::DELTA_H;
+    let (g, r_g) = (d.g as f64 / S as f64, d.r_g_mm);
+    let mut held = None;
+    let mut first_penetrated = None;
+    let mut last_supported = None;
+    let mut first_unsupported = None;
+    let mut wants: Option<(i128, i128)> = None;
+    let mut twins: Vec<(Sim<Coast>, i128)> = Vec::new();
+    let mut log = Vec::new();
+    for k in 1..=24i128 {
+        let counts = sim.w.walk_counts();
+        sim.run(1);
+        let after = sim.w.walk_counts();
+        let e = sim.e(WALKER).clone();
+        let w = e.walker.unwrap();
+        let deck = sim.e(40).pos[2];
+        assert_eq!(deck, deck0 + k * step, "the deck's exact step");
+        let feet = e.pos[2];
+        if k == 1 {
+            let h = (feet - feet0) as f64 / S as f64;
+            assert!(h >= gap_ceiling_mm - 1.0 - 2.0 * dh - 1.0 / S as f64 && h < gap_ceiling_mm - 1.0, "ĥ = {h} mm (the ceiling {gap_ceiling_mm} mm above the head)");
+            held = Some(feet);
+            let gm = |k: i128| (k * step) as f64 / S as f64 - h;
+            wants = Some(((1..=24).find(|&k| gm(k) > g + 0.5).unwrap(), (1..=24).filter(|&k| gm(k) <= g + 1.0 + 2.0 * r_g).max().unwrap()));
+        }
+        let gamma = (deck - feet) as f64 / S as f64;
+        let (dov, dbl) = (after.overlaps - counts.overlaps, after.blocked - counts.blocked);
+        log.push((k, gamma, w.grounded, w.support.map(|s| s.owner), dov, dbl));
+        if w.grounded {
+            assert_eq!(e.pos[2], held.unwrap(), "tick {k}: the feet held below the ceiling");
+            last_supported = Some(k);
+        } else if first_unsupported.is_none() {
+            first_unsupported = Some(k);
+        }
+        if dov == 1 && first_penetrated.is_none() {
+            first_penetrated = Some(k);
+        }
+        assert!(dov <= 1 && dbl <= 1, "at most one per walker-tick");
+        // No tick ends inside the touching band.
+        assert!(!(gamma >= g - 2.0 * dh && gamma <= g + 0.5) || !w.grounded || dov == 0, "tick {k} in the touching band: {gamma}");
+        // Restored twins from the tick before the first penetrated tick and from the last supported one: every later
+        // tick equal, the counters' increments included.
+        for (t, from) in twins.iter_mut() {
+            let c0 = t.w.walk_counts();
+            t.run(1);
+            let c1 = t.w.walk_counts();
+            assert_eq!(t.w.state_hash(), sim.w.state_hash(), "restored at {from}, equal at {k}");
+            assert_eq!((c1.overlaps - c0.overlaps, c1.blocked - c0.blocked), (dov, dbl), "restored at {from}: the increments at {k}");
+        }
+        if let Some((pen, last)) = wants && (k == pen - 1 || k == last) {
+            twins.push((restored(&sim), k));
+        }
+    }
+    eprintln!("{log:?}");
+    let h = (held.unwrap() - feet0) as f64 / S as f64;
+    let gamma = |k: i128| (k * step) as f64 / S as f64 - h;
+    // Independently: the first tick whose γ exceeds g + 0.5 mm is the first penetrated one; the last whose γ is within
+    // the probe's start (g + 1 mm + 2 r_g) the last supported.
+    let want_pen = (1..=24).find(|&k| gamma(k) > g + 0.5).unwrap();
+    let want_last = (1..=24).filter(|&k| gamma(k) <= g + 1.0 + 2.0 * r_g).max().unwrap();
+    assert_eq!(first_penetrated, Some(want_pen), "the first penetrated tick: {log:?}");
+    assert_eq!(last_supported, Some(want_last), "the last supported tick: {log:?}");
+    assert_eq!(first_unsupported, Some(want_last + 1), "the first tick without a candidate: {log:?}");
+    for (k, gm, grounded, owner, dov, dbl) in &log {
+        if *k < want_pen {
+            assert_eq!((*dov, *dbl), (0, 1), "tick {k} (γ {gm}): transport lag, walk_blocked alone");
+        }
+        if *k <= want_last {
+            assert!(*grounded && *owner == Some(40), "tick {k}: supported by the deck");
+        } else {
+            assert!(!*grounded && owner.is_none(), "tick {k}: no support");
+        }
+    }
 }
