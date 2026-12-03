@@ -4,41 +4,266 @@
 //! orientation and angular velocity and each ship's pilot, latched demand and actuation summary. Version 3 (WP-F3)
 //! adds each frame row's orientation: a content frame's canonical quaternion, `Quat::IDENTITY` for the root and ship
 //! frames (a ship frame's orientation is its ship's), anything else refused. Version 4 (WP-F6 §8.2) adds each ship's
-//! quantum state after its model state: 56 bytes, plus 324 for a leg in Transit.
+//! quantum state after its model state: 56 bytes, plus 324 for a leg in Transit. Version 5 (WP-F8 §2.2, §2.4) adds the
+//! walker kind (3) with its walker part after the common fields, and each ship's sparse aperture and lift rows after its
+//! quantum state: each list a `u32` count, then `ordinal u32` and the row, ordinals strictly increasing, an entry exactly
+//! when its row differs from the initial row (`docs/04-persistent-universe.md` §3).
 use crate::flight::{Actuation, Demand, Mode, Quat};
-use crate::registry::{Entity, Frame, FrameKind, Holder, Kind, Latched, ModelState, Pilot, Registry, ShipPart, limits};
+use crate::aboard::{DoorRow, LiftRow, QueueEntry};
+use crate::registry::{
+    Entity, Frame, FrameKind, Holder, Input, Kind, Latched, ModelState, Pilot, Registry, ShipPart, Support, WalkerPart, limits,
+};
 use std::collections::BTreeMap;
 use uc_core::ruleset::CodecError;
 use uc_protocol::PersistId;
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 pub const PARTS: [&str; 4] = ["counters", "tombstones", "frames", "entities"];
 
 /// A latched demand's encoding: pilot, epoch, linear, angular, mode, expiry.
 const LATCHED: usize = 8 + 8 + 3 * 8 + 3 * 4 + 4 + 8;
 /// An actuation summary's encoding: mode, demanded, applied.
 const ACTUATION: usize = 4 + 6 * 4 + 6 * 4;
-/// The largest encoded entity row: id, fixed fields, the ship part with a latched demand and a full model-state slot.
+/// A support's encoding (§2.2): kind, owner, generation, object, endpoint, triangle, transport.
+const SUPPORT: usize = 4 + 8 + 4 + 4 + 4 + 4 + 3 * 8;
+/// An input latch's encoding: move, facing, gait, jump sequence, crouch, hold, frame, membership, pose epoch, tick.
+const INPUT: usize = 2 * 4 + 5 * 4 + 4 + 8 + 8 + 8;
+/// The walker part (§2.2): mode, stance, facing, grounded, pose epoch, jump sequence, discontinuity, transition
+/// sequence, reacquire; the support and input behind their tags; Part B's four tags.
+pub const WALKER_PART: usize = 4 + 4 + 4 + 4 + 8 + 4 + 8 + 8 + 4 + (1 + SUPPORT) + (1 + INPUT) + 4;
+/// One sparse aperture entry: its ordinal and the row (§6.2).
+pub const APERTURE_ENTRY: usize = 4 + 1 + 1 + 1 + 8 + 4 + 8 + 4 + 4 + 1 + 1;
+/// One sparse lift entry at a full queue: its ordinal and the row (§6.3).
+pub const LIFT_ENTRY: usize =
+    4 + 4 + 4 + 8 + 4 + 8 + 8 + 4 + 1 + 1 + 1 + crate::aboard::QUEUE_MAX * (1 + 2 + 8) + 8;
+/// The largest encoded entity row without its sparse lists: id, fixed fields, the larger of the ship part (with a
+/// latched demand, a full model-state slot, a leg and the two list counts) and the walker part.
 pub const ENTITY_ROW_MAX: usize = 8
     + (4 + 4 + 4 + 4 + 8 + 3 * 16 + 3 * 8 + 4 * 4 + 3 * 8)
     + (4 + 8 + 4 + 8 + 8 + 4 + LATCHED + ACTUATION + 4 + 4 + limits::MODEL_STATE_BYTES)
     + crate::quantum::state::STATE_BYTES
-    + crate::quantum::state::LEG_BYTES;
+    + crate::quantum::state::LEG_BYTES
+    + 2 * 4;
+const _: () = assert!(WALKER_PART < ENTITY_ROW_MAX);
 pub const FRAME_ROW: usize = 4 + 4 + 4 + 8 + 8 + 3 * 16 + 4 * 4;
 pub const TOMBSTONE_ROW: usize = 8 + 4;
-/// The registry encoding's byte ceiling under the session limits.
+/// The registry encoding's byte ceiling under the session limits and the global reserves (§2.4): the sparse lists hold
+/// at most every reserved aperture and lift row.
 pub const MAX_BYTES: usize = 4
     + 4 * 8
     + (8 + 4)
     + (4 + limits::IDENTITY_SLOTS * TOMBSTONE_ROW)
     + (4 + limits::FRAMES * FRAME_ROW)
-    + (4 + limits::LIVE * ENTITY_ROW_MAX);
+    + (4 + limits::LIVE * ENTITY_ROW_MAX)
+    + crate::aboard::APERTURES_RESERVED * APERTURE_ENTRY
+    + crate::aboard::LIFTS_RESERVED * LIFT_ENTRY;
 
 pub(crate) fn entity_fields(e: &Entity, out: &mut Vec<u8>) {
-    entity_fields_of(e, out, true);
+    entity_fields_of(e, out, VERSION);
 }
 
-fn entity_fields_of(e: &Entity, out: &mut Vec<u8>, quantum: bool) {
+fn put_u8(out: &mut Vec<u8>, v: u8) {
+    out.push(v);
+}
+
+fn walker_fields(w: &WalkerPart, out: &mut Vec<u8>) {
+    out.extend(w.mode.to_le_bytes());
+    out.extend(w.stance.to_le_bytes());
+    out.extend(w.facing.to_le_bytes());
+    out.extend(u32::from(w.grounded).to_le_bytes());
+    out.extend(w.pose_epoch.to_le_bytes());
+    out.extend(w.jump_seq.to_le_bytes());
+    out.extend(w.discontinuity.to_le_bytes());
+    out.extend(w.transition_seq.to_le_bytes());
+    out.extend(u32::from(w.reacquire).to_le_bytes());
+    match &w.support {
+        None => put_u8(out, 0),
+        Some(s) => {
+            put_u8(out, 1);
+            out.extend(s.section_kind.to_le_bytes());
+            out.extend(s.owner.to_le_bytes());
+            out.extend(s.generation.to_le_bytes());
+            out.extend(s.object.to_le_bytes());
+            out.extend(s.endpoint.to_le_bytes());
+            out.extend(s.triangle.to_le_bytes());
+            for v in s.support_vel {
+                out.extend(v.to_le_bytes());
+            }
+        }
+    }
+    match &w.input {
+        None => put_u8(out, 0),
+        Some(i) => {
+            put_u8(out, 1);
+            for v in i.move_ppm {
+                out.extend(v.to_le_bytes());
+            }
+            for v in [i.facing, i.gait, i.jump_seq, i.crouch, i.hold_ticks, i.frame] {
+                out.extend(v.to_le_bytes());
+            }
+            for v in [i.membership, i.pose_epoch, i.latched_at] {
+                out.extend(v.to_le_bytes());
+            }
+        }
+    }
+    // Part B's ladder, remount, transition and seat tags: 0 in PR 2 (§15.2).
+    out.extend([0u8; 4]);
+}
+
+fn read_walker(r: &mut Reader<'_>) -> Result<WalkerPart, CodecError> {
+    let mode = r.u32()?;
+    let stance = r.u32()?;
+    let facing = r.u32()?;
+    let grounded = r.flag32()?;
+    let pose_epoch = r.u64()?;
+    let jump_seq = r.u32()?;
+    let discontinuity = r.u64()?;
+    let transition_seq = r.u64()?;
+    let reacquire = r.flag32()?;
+    let support = match r.u8()? {
+        0 => None,
+        1 => Some(Support {
+            section_kind: r.u32()?,
+            owner: r.u64()?,
+            generation: r.u32()?,
+            object: r.u32()?,
+            endpoint: r.u32()?,
+            triangle: r.u32()?,
+            support_vel: [r.i64()?, r.i64()?, r.i64()?],
+        }),
+        _ => return Err(CodecError("malformed support tag")),
+    };
+    let input = match r.u8()? {
+        0 => None,
+        1 => Some(Input {
+            move_ppm: [r.i32()?, r.i32()?],
+            facing: r.u32()?,
+            gait: r.u32()?,
+            jump_seq: r.u32()?,
+            crouch: r.u32()?,
+            hold_ticks: r.u32()?,
+            frame: r.u32()?,
+            membership: r.u64()?,
+            pose_epoch: r.u64()?,
+            latched_at: r.u64()?,
+        }),
+        _ => return Err(CodecError("malformed input tag")),
+    };
+    for _ in 0..4 {
+        if r.u8()? != 0 {
+            return Err(CodecError("a Part B walker tag is set (WP-F8 §2.2: 0 in PR 2)"));
+        }
+    }
+    Ok(WalkerPart {
+        mode,
+        stance,
+        facing,
+        grounded,
+        pose_epoch,
+        jump_seq,
+        discontinuity,
+        transition_seq,
+        reacquire,
+        support,
+        input,
+    })
+}
+
+fn door_fields(a: u32, d: &DoorRow, out: &mut Vec<u8>) {
+    out.extend(a.to_le_bytes());
+    for f in [d.locked, d.target_open, d.by_sensor] {
+        put_u8(out, u8::from(f));
+    }
+    out.extend(d.sensor_last.to_le_bytes());
+    out.extend(d.sensor_delay.to_le_bytes());
+    out.extend(d.since.to_le_bytes());
+    out.extend(d.credit.to_le_bytes());
+    out.extend(d.ccredit.to_le_bytes());
+    put_u8(out, u8::from(d.settled));
+    put_u8(out, u8::from(d.deferred));
+}
+
+fn read_door(r: &mut Reader<'_>) -> Result<DoorRow, CodecError> {
+    Ok(DoorRow {
+        locked: r.flag8()?,
+        target_open: r.flag8()?,
+        by_sensor: r.flag8()?,
+        sensor_last: r.u64()?,
+        sensor_delay: r.u32()?,
+        since: r.u64()?,
+        credit: r.u32()?,
+        ccredit: r.u32()?,
+        settled: r.flag8()?,
+        deferred: r.flag8()?,
+    })
+}
+
+fn lift_fields(l: u32, row: &LiftRow, out: &mut Vec<u8>) {
+    out.extend(l.to_le_bytes());
+    out.extend(row.phase.to_le_bytes());
+    out.extend(row.at.to_le_bytes());
+    out.extend(row.at_offset.to_le_bytes());
+    out.extend(row.dest.to_le_bytes());
+    out.extend(row.to_offset.to_le_bytes());
+    out.extend(row.start.to_le_bytes());
+    out.extend(row.n.to_le_bytes());
+    put_u8(out, row.retry_stop);
+    out.extend(row.dir.to_le_bytes());
+    put_u8(out, row.queue.len() as u8);
+    for q in &row.queue {
+        put_u8(out, q.stop);
+        out.extend(q.source.to_le_bytes());
+        out.extend(q.since.to_le_bytes());
+    }
+    out.extend(row.disp.to_le_bytes());
+}
+
+fn read_lift(r: &mut Reader<'_>) -> Result<LiftRow, CodecError> {
+    let phase = r.u32()?;
+    let at = r.u32()?;
+    let at_offset = r.i64()?;
+    let dest = r.u32()?;
+    let to_offset = r.i64()?;
+    let start = r.u64()?;
+    let n = r.u32()?;
+    let retry_stop = r.u8()?;
+    let dir = r.u8()? as i8;
+    let count = r.u8()? as usize;
+    if count > crate::aboard::QUEUE_MAX {
+        return Err(CodecError("a lift queue holds more than five stops"));
+    }
+    let mut queue = Vec::with_capacity(count);
+    for _ in 0..count {
+        let stop = r.u8()?;
+        let source = u16::from_le_bytes([r.u8()?, r.u8()?]);
+        queue.push(QueueEntry { stop, source, since: r.u64()? });
+    }
+    Ok(LiftRow { phase, at, at_offset, dest, to_offset, start, n, retry_stop, dir, queue, disp: r.i64()? })
+}
+
+/// A sparse list's ordinals: strictly increasing (§2.4); the range and the initial-row omission need the content and
+/// are `World::restore`'s.
+fn read_sparse<T>(
+    r: &mut Reader<'_>,
+    max: usize,
+    row: impl Fn(&mut Reader<'_>) -> Result<T, CodecError>,
+) -> Result<BTreeMap<u32, T>, CodecError> {
+    let n = r.count(max)?;
+    let mut out = BTreeMap::new();
+    let mut last: Option<u32> = None;
+    for _ in 0..n {
+        let k = r.u32()?;
+        if last.is_some_and(|l| l >= k) {
+            return Err(CodecError("sparse row ordinals are not strictly increasing"));
+        }
+        last = Some(k);
+        out.insert(k, row(r)?);
+    }
+    Ok(out)
+}
+
+fn entity_fields_of(e: &Entity, out: &mut Vec<u8>, version: u32) {
+    let quantum = version >= 4;
     out.extend(e.generation.to_le_bytes());
     out.extend(e.kind.code().to_le_bytes());
     out.extend(e.content.to_le_bytes());
@@ -88,6 +313,19 @@ fn entity_fields_of(e: &Entity, out: &mut Vec<u8>, quantum: bool) {
         if quantum {
             crate::quantum::state::encode(&ship.quantum, out);
         }
+        if version >= 5 {
+            out.extend((ship.apertures.len() as u32).to_le_bytes());
+            for (&a, d) in &ship.apertures {
+                door_fields(a, d, out);
+            }
+            out.extend((ship.lifts.len() as u32).to_le_bytes());
+            for (&l, row) in &ship.lifts {
+                lift_fields(l, row, out);
+            }
+        }
+    }
+    if let Some(w) = &e.walker {
+        walker_fields(w, out);
     }
 }
 
@@ -139,6 +377,8 @@ pub(crate) fn read_entity_fields(r: &mut Reader<'_>) -> Result<Entity, CodecErro
         }
         let bytes = r.take(len)?.to_vec();
         let quantum = crate::quantum::state::decode(r)?;
+        let apertures = read_sparse(r, uc_pack::interior::bounds::VEHICLE_APERTURES, read_door)?;
+        let lifts = read_sparse(r, uc_pack::interior::bounds::LIFTS, read_lift)?;
         Some(ShipPart {
             frame,
             seat,
@@ -147,10 +387,13 @@ pub(crate) fn read_entity_fields(r: &mut Reader<'_>) -> Result<Entity, CodecErro
             actuation,
             model: ModelState { tag, bytes },
             quantum,
+            apertures,
+            lifts,
         })
     } else {
         None
     };
+    let walker = if kind == Kind::Walker { Some(read_walker(r)?) } else { None };
     Ok(Entity {
         generation,
         kind,
@@ -162,6 +405,7 @@ pub(crate) fn read_entity_fields(r: &mut Reader<'_>) -> Result<Entity, CodecErro
         orientation,
         angular,
         ship,
+        walker,
     })
 }
 
@@ -181,7 +425,7 @@ pub fn encode<'a>(
     encode_as(registry, entities, VERSION)
 }
 
-/// The encoding at `version` 3 (without the quantum state) or 4.
+/// The encoding at `version` 3 (without the quantum state), 4 (without F8's rows) or 5.
 fn encode_as<'a>(
     registry: &Registry,
     entities: impl ExactSizeIterator<Item = (&'a PersistId, &'a Entity)>,
@@ -228,7 +472,7 @@ fn encode_as<'a>(
         o.extend((entities.len() as u32).to_le_bytes());
         for (id, entity) in entities {
             o.extend(id.0.to_le_bytes());
-            entity_fields_of(entity, o, version >= 4);
+            entity_fields_of(entity, o, version);
         }
     });
     out
@@ -237,8 +481,8 @@ fn encode_as<'a>(
 /// Each part's BLAKE3, in `PARTS` order (diagnostics).
 pub fn part_hashes(encoded: &[u8]) -> Result<[[u8; 32]; 4], CodecError> {
     let mut r = Reader::new(encoded);
-    // Version 3 too: the re-baseline's projection (`project_v3`) hashes its parts.
-    if !matches!(r.u32()?, 3 | VERSION) {
+    // Versions 3 and 4 too: the re-baselines' projections (`project_v3`, `project_v4`) hash their parts.
+    if !matches!(r.u32()?, 3 | 4 | VERSION) {
         return Err(CodecError("unknown registry encoding"));
     }
     let mut hashes = [[0; 32]; 4];
@@ -253,9 +497,12 @@ pub fn part_hashes(encoded: &[u8]) -> Result<[[u8; 32]; 4], CodecError> {
 /// **Test-only** (WP-F6 §12 "The frozen baselines"): an encoding-4 registry projected to encoding 3, for comparison with
 /// the runs frozen before PR 2. Every ship's quantum state must be the created one (Idle, every field 0, no leg); it is
 /// then dropped and the encoding-3 layout written. `Err` names the first ship whose quantum state is not the created one.
+/// Since WP-F8 PR 2 the input is an encoding-5 registry, projected through [`project_v4`]'s assertion first (WP-F8 §10:
+/// `project_v4` composes with `project_v3`).
 #[cfg(any(test, feature = "rebaseline"))]
 pub fn project_v3(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let d = decode(bytes).map_err(|e| format!("{e:?}"))?;
+    f8_created(&d)?;
     for (id, e) in &d.entities {
         if let Some(ship) = &e.ship
             && !ship.quantum.is_created()
@@ -264,6 +511,37 @@ pub fn project_v3(bytes: &[u8]) -> Result<Vec<u8>, String> {
         }
     }
     Ok(encode_as(&d.registry, d.entities.iter(), 3))
+}
+
+/// WP-F8 §10 "The frozen corpus across encoding 5": the F8 rows are the created ones — no walker entity, every ship's
+/// sparse aperture and lift lists empty (every row initial).
+#[cfg(any(test, feature = "rebaseline"))]
+fn f8_created(d: &Decoded) -> Result<(), String> {
+    for (id, e) in &d.entities {
+        if e.walker.is_some() {
+            return Err(format!("entity {} is a walker", id.0));
+        }
+        if let Some(ship) = &e.ship
+            && (!ship.apertures.is_empty() || !ship.lifts.is_empty())
+        {
+            return Err(format!(
+                "ship {} has {} aperture and {} lift rows that are not initial",
+                id.0,
+                ship.apertures.len(),
+                ship.lifts.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// **Test-only** (WP-F8 §10): an encoding-5 registry projected to encoding 4, for comparison with WP-F8 PR 1's merged
+/// run. The F8 rows must be the created ones ([`f8_created`]); they are then dropped and the encoding-4 layout written.
+#[cfg(any(test, feature = "rebaseline"))]
+pub fn project_v4(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let d = decode(bytes).map_err(|e| format!("{e:?}"))?;
+    f8_created(&d)?;
+    Ok(encode_as(&d.registry, d.entities.iter(), 4))
 }
 
 /// The registry as decoded: structure only. `World::restore` validates it against the content and the limits.
@@ -380,6 +658,25 @@ impl<'a> Reader<'a> {
     }
     fn array<const N: usize>(&mut self) -> Result<[u8; N], CodecError> {
         Ok(self.take(N)?.try_into().unwrap())
+    }
+    pub fn u8(&mut self) -> Result<u8, CodecError> {
+        Ok(self.array::<1>()?[0])
+    }
+    /// A `u8` flag: 0 or 1, any other value refused.
+    pub fn flag8(&mut self) -> Result<bool, CodecError> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(CodecError("a flag byte is neither 0 nor 1")),
+        }
+    }
+    /// A `u32` flag: 0 or 1, any other value refused.
+    pub fn flag32(&mut self) -> Result<bool, CodecError> {
+        match self.u32()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(CodecError("a flag word is neither 0 nor 1")),
+        }
     }
     pub fn u32(&mut self) -> Result<u32, CodecError> {
         Ok(u32::from_le_bytes(self.array()?))

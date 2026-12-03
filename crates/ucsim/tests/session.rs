@@ -738,7 +738,7 @@ fn mismatched_coverage_misaligned_strides_and_dirty_tails_are_refused() {
     assert_eq!(read((&raw const larger).cast(), &mut h), UC_OK);
     larger.tail[1] = 1;
     assert_eq!(read((&raw const larger).cast(), &mut h), UC_INVALID);
-    // A publication larger than the library knows: the v3.3 prefix is written, the rest zeroed.
+    // A publication larger than the library knows: the v3.4 prefix is written (WP-F8 §7.4), the rest zeroed.
     #[repr(C)]
     struct BigOut {
         h: UcPublication,
@@ -751,7 +751,7 @@ fn mismatched_coverage_misaligned_strides_and_dirty_tails_are_refused() {
     big.h.size = size_of::<BigOut>() as u32;
     larger.tail[1] = 0;
     assert_eq!(read((&raw const larger).cast(), (&raw mut big).cast()), UC_OK);
-    assert_eq!((big.h.size, big.tail), (UC_PUBLICATION_SIZE_V3_3, [0, 0]));
+    assert_eq!((big.h.size, big.tail), (UC_PUBLICATION_SIZE_V3_4, [0, 0]));
 }
 
 /// WP-F6 §8.1, §12 "ABI" (code review r3, finding 7): a v3.2 caller is still served. Both prefixes at v3.2 (buffers of

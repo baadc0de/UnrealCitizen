@@ -24,7 +24,7 @@ fn ship(flight: Option<uc_pack::Flight>, quantum: Option<Quantum>, world: Option
     Bundle { sections }
 }
 fn admit(b: Bundle) -> Result<Content, String> {
-    Content::new(b, [6; 32], &Requirements::rules())
+    Content::new(uc_rules::interior::with_inert_interiors(b), [6; 32], &Requirements::rules())
 }
 fn with_drive(edit: impl FnOnce(&mut Quantum)) -> Result<Content, String> {
     let mut q = quantum();
@@ -51,7 +51,9 @@ fn refused_naming(r: Result<Content, String>, names: &[&str]) {
 
 #[test]
 fn every_ship_needs_its_quantum_section_under_either_model() {
-    assert_eq!(Requirements::rules().ship, [(Kind::Flight, 2), (Kind::Quantum, 1)]);
+    // WP-F8 PR 1: every ship also needs its interior, and every environment its interior.
+    assert_eq!(Requirements::rules().ship, [(Kind::Flight, 2), (Kind::Quantum, 1), (Kind::Interior, 1)]);
+    assert_eq!(Requirements::rules().environment, [(Kind::Interior, 1)]);
     assert!(Requirements::of::<Substitute>().ship.contains(&(Kind::Quantum, 1)));
     assert_eq!(Requirements::of::<Reference>(), Requirements::rules());
     // F0's planned test: an older pack, kind 3 only, against a ruleset that requires a quantum kind.
@@ -59,13 +61,13 @@ fn every_ship_needs_its_quantum_section_under_either_model() {
     assert!(e.contains("ship asset ship lacks its quantum section (schema 1)"), "{e}");
     // The same bytes through the codec (a pack the F5 writer could have written): still refused.
     let (old, digest) = Bundle::decode(&ship(Some(flight()), None, None).encode().unwrap()).unwrap();
-    assert!(Content::new(old, *digest.as_bytes(), &Requirements::rules()).is_err());
+    assert!(Content::new(uc_rules::interior::with_inert_interiors(old), *digest.as_bytes(), &Requirements::rules()).is_err());
     // With it, admitted; a quantum section names a ship asset even when no requirement asks for it.
     let c = admit(ship(Some(flight()), Some(quantum()), None)).unwrap();
     assert!(c.quantum(0).is_some() && c.quantum(1).is_none());
     let mut orphan = ship(Some(flight()), Some(quantum()), None);
     orphan.sections.push(Section::new("other", Body::Quantum(quantum())));
-    let none = Requirements { ship: vec![], session: vec![] };
+    let none = Requirements { ship: vec![], environment: vec![], session: vec![] };
     assert!(Content::new(orphan, [0; 32], &none).unwrap_err().contains("quantum section other has no vehicle section"));
 }
 
@@ -355,7 +357,7 @@ fn two_destinations_on_one_body_frame_are_admitted() {
 fn the_historical_schema_2_world_is_refused_at_session_creation() {
     let (bundle, digest) = Bundle::decode(include_bytes!("../../uc-pack/fixtures/world-schema2-b3f1d64.pack")).unwrap();
     assert_eq!(bundle.sections[0].schema, 2);
-    let none = Requirements { ship: vec![], session: vec![] };
+    let none = Requirements { ship: vec![], environment: vec![], session: vec![] };
     let e = Content::new(bundle.clone(), *digest.as_bytes(), &none).unwrap_err();
     assert!(e.contains("world section route: schema 2 is refused; the rules require world schema 3"), "{e}");
     let e = uc_rules::content::bundle_frames(&bundle).unwrap_err();

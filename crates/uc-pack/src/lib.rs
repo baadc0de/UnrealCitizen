@@ -1,14 +1,19 @@
 //! UC simulation pack v2: a bundle of typed sections, each versioned on its own (`docs/pu/simulation-pack.md`). The
 //! contact sections (`vehicle`, `environment`) carry geometry baked into one local X-forward, Y-right, Z-up frame.
+//! WP-F8 PR 1 adds kinds 7 `actor` ([`actor`]) and 8 `interior` ([`interior`]).
 #![forbid(unsafe_code)]
 use anyhow::{Context, Result, bail, ensure};
 use bincode::Options;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+pub mod actor;
 pub mod flight;
+pub mod interior;
 pub mod quantum;
 pub mod terrain;
 pub mod world;
+pub use actor::Actor;
 pub use flight::Flight;
+pub use interior::Interior;
 pub use quantum::Quantum;
 pub use terrain::Terrain;
 pub use world::World;
@@ -167,9 +172,22 @@ pub enum Kind {
     Terrain,
     /// A ship's fitted quantum drive ([`Quantum`], WP-F6 §3), under the ship's asset id.
     Quantum,
+    /// A walking actor's stances, speeds, inertia, slopes and jump ([`Actor`], WP-F8 §3.1), under its entity class.
+    Actor,
+    /// A ship's or an environment's walkable interior ([`Interior`], WP-F8 §3.2), under its contact section's id.
+    Interior,
 }
 impl Kind {
-    const ALL: [Kind; 6] = [Kind::Vehicle, Kind::Environment, Kind::Flight, Kind::World, Kind::Terrain, Kind::Quantum];
+    const ALL: [Kind; 8] = [
+        Kind::Vehicle,
+        Kind::Environment,
+        Kind::Flight,
+        Kind::World,
+        Kind::Terrain,
+        Kind::Quantum,
+        Kind::Actor,
+        Kind::Interior,
+    ];
     pub fn code(self) -> u32 {
         match self {
             Kind::Vehicle => 1,
@@ -178,13 +196,15 @@ impl Kind {
             Kind::World => 4,
             Kind::Terrain => 5,
             Kind::Quantum => 6,
+            Kind::Actor => 7,
+            Kind::Interior => 8,
         }
     }
     /// The schema this build **writes** for the kind (its current version). A reader checks a decoded section's own
     /// [`Section::schema`], never this (WP-F5 §4.3).
     pub fn schema(self) -> u32 {
         match self {
-            Kind::Vehicle | Kind::Environment | Kind::Terrain | Kind::Quantum => 1,
+            Kind::Vehicle | Kind::Environment | Kind::Terrain | Kind::Quantum | Kind::Actor | Kind::Interior => 1,
             // WP-F5 PR 2: flight schema 2 adds every other flight-model leaf of the ship records (WP-F5 §5.2).
             Kind::Flight => 2,
             // WP-F5 PR 1: world schema 2 adds the bodies' atmosphere height, base temperature and pressure falloff.
@@ -195,7 +215,7 @@ impl Kind {
     /// Every schema this build decodes for the kind: the `(kind, schema)` pairs it knows.
     pub fn schemas(self) -> &'static [u32] {
         match self {
-            Kind::Vehicle | Kind::Environment | Kind::Terrain | Kind::Quantum => &[1],
+            Kind::Vehicle | Kind::Environment | Kind::Terrain | Kind::Quantum | Kind::Actor | Kind::Interior => &[1],
             Kind::Flight => &[1, 2],
             Kind::World => &[1, 2, 3],
         }
@@ -208,6 +228,8 @@ impl Kind {
             Kind::World => "world",
             Kind::Terrain => "terrain",
             Kind::Quantum => "quantum",
+            Kind::Actor => "actor",
+            Kind::Interior => "interior",
         }
     }
 }
@@ -220,6 +242,8 @@ pub enum Body {
     World(World),
     Terrain(Terrain),
     Quantum(Quantum),
+    Actor(Actor),
+    Interior(Interior),
 }
 impl Body {
     pub fn kind(&self) -> Kind {
@@ -230,13 +254,20 @@ impl Body {
             Body::World(_) => Kind::World,
             Body::Terrain(_) => Kind::Terrain,
             Body::Quantum(_) => Kind::Quantum,
+            Body::Actor(_) => Kind::Actor,
+            Body::Interior(_) => Kind::Interior,
         }
     }
     /// The contact frame of a `vehicle` or `environment` section.
     pub fn contact(&self) -> Option<&Pack> {
         match self {
             Body::Vehicle(p) | Body::Environment(p) => Some(p),
-            Body::Flight(_) | Body::World(_) | Body::Terrain(_) | Body::Quantum(_) => None,
+            Body::Flight(_)
+            | Body::World(_)
+            | Body::Terrain(_)
+            | Body::Quantum(_)
+            | Body::Actor(_)
+            | Body::Interior(_) => None,
         }
     }
 }
@@ -301,6 +332,8 @@ impl Section {
             Body::World(w) => w.validate(self.schema).with_context(context),
             Body::Terrain(t) => t.validate(&self.id).with_context(context),
             Body::Quantum(q) => q.validate().with_context(context),
+            Body::Actor(a) => a.validate().with_context(context),
+            Body::Interior(i) => i.validate().with_context(context),
         }
     }
     fn wire(&self) -> Result<WireSection> {
@@ -312,6 +345,8 @@ impl Section {
             Body::World(w) => w.wire(self.schema)?,
             Body::Terrain(t) => options().serialize(t)?,
             Body::Quantum(q) => options().serialize(q)?,
+            Body::Actor(a) => options().serialize(a)?,
+            Body::Interior(i) => options().serialize(i)?,
         };
         Ok(WireSection {
             kind: kind.code(),
@@ -363,6 +398,10 @@ impl Section {
                 let quantum: Quantum =
                     exact(&w.payload).with_context(|| format!("quantum section {}", w.id))?;
                 Body::Quantum(quantum)
+            }
+            Kind::Actor => Body::Actor(exact(&w.payload).with_context(|| format!("actor section {}", w.id))?),
+            Kind::Interior => {
+                Body::Interior(exact(&w.payload).with_context(|| format!("interior section {}", w.id))?)
             }
         };
         let section = Section { id: w.id, schema: w.schema, body };
@@ -485,6 +524,8 @@ impl Bundle {
                 Body::World(w) => w.summary(),
                 Body::Terrain(t) => t.summary(),
                 Body::Quantum(q) => q.summary(),
+                Body::Actor(a) => a.summary(),
+                Body::Interior(i) => i.summary(),
             };
             lines.push(format!(
                 "section={} schema={} id={} section_digest={} {content}",

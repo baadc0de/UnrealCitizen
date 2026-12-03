@@ -45,6 +45,24 @@ fn run() -> Result<(), String> {
         println!("{lines}");
         return if pass { Ok(()) } else { Err("quantum route: a failed assertion".into()) };
     }
+    // WP-F8 §9.3 (Astra r4 of PR #107, finding 11): the 10-minute C2 walk on a prepared scenario's recorded bundle, a
+    // state hash every 600 ticks, compared across targets by `check_determinism.ps1 -WalkC2`.
+    if let [flag, record, rest @ ..] = args.as_slice()
+        && flag == "--walk-c2"
+        && rest.len() <= 1
+    {
+        for line in uc_conformance::walk::c2(record, rest.first().map(String::as_str))? {
+            println!("{line}");
+        }
+        return Ok(());
+    }
+    // WP-F8 §8 (finding r12-3): a placement's resting transform on a pad, for the contact gate's pose witness.
+    if let [flag, vehicle, environment, pad] = args.as_slice()
+        && flag == "--resting"
+    {
+        println!("{}", uc_conformance::contact::resting(vehicle, environment, pad)?);
+        return Ok(());
+    }
     if let [flag, pack, digest] = args.as_slice()
         && flag == "--session-pack"
     {
@@ -67,7 +85,7 @@ fn run() -> Result<(), String> {
         [arg] if arg == "--perturbed" => vec![perturbed()],
         _ => {
             return Err(
-                "usage: uc-bot [--perturbed | --quantum-route RECORD [BUNDLE [PLACEMENT]] | --pack FILE | --landing VEHICLE ENVIRONMENT | --contact-gate VEHICLE ENVIRONMENT | --session-pack PACK DIGEST | --contact-compare VEHICLE ENVIRONMENT RULES UNREAL]".into(),
+                "usage: uc-bot [--perturbed | --quantum-route RECORD [BUNDLE [PLACEMENT]] | --walk-c2 RECORD [BUNDLE] | --pack FILE | --landing VEHICLE ENVIRONMENT | --contact-gate VEHICLE ENVIRONMENT | --session-pack PACK DIGEST | --resting VEHICLE ENVIRONMENT PAD | --contact-compare VEHICLE ENVIRONMENT RULES UNREAL]".into(),
             );
         }
     };
@@ -82,6 +100,9 @@ fn run() -> Result<(), String> {
         println!("{line}");
     }
     for line in uc_conformance::quantum::witness() {
+        println!("{line}");
+    }
+    for line in uc_conformance::walk::witness() {
         println!("{line}");
     }
     let mut total = 0;

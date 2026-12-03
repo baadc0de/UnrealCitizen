@@ -103,7 +103,6 @@ v30!(
     UcCursor = UC_CURSOR_SIZE_V3_0,
     UcGrantCommand = UC_GRANT_COMMAND_SIZE_V3_0,
     UcSeatSpec = UC_SEAT_SPEC_SIZE_V3_0,
-    UcStatus = UC_STATUS_SIZE_V3_0,
     UcSchedule = UC_SCHEDULE_SIZE_V3_0,
     UcGrantView = UC_GRANT_VIEW_SIZE_V3_0,
     UcGrantAdmission = UC_GRANT_ADMISSION_SIZE_V3_0,
@@ -115,17 +114,24 @@ v30!(
     UcTombstone = UC_TOMBSTONE_SIZE_V3_0,
     UcMotion = UC_MOTION_SIZE_V3_0,
     UcActuation = UC_ACTUATION_SIZE_V3_0,
-    UcQuantum = UC_QUANTUM_SIZE_V3_0
+    UcQuantum = UC_QUANTUM_SIZE_V3_0,
+    UcWalker = UC_WALKER_SIZE_V3_0,
+    UcLiftState = UC_LIFT_STATE_SIZE_V3_0,
+    UcAperture = UC_APERTURE_SIZE_V3_0
 );
+impl Sizes for UcStatus {
+    const SIZES: &'static [u32] = &[UC_STATUS_SIZE_V3_0, UC_STATUS_SIZE_V3_4];
+}
 const _: () = assert!(UC_CHECKPOINT_MAX_BYTES as usize == checkpoint::MAX_BYTES);
 // A plain array element (fixed for the major), published like the others.
 const _: () = assert!(size_of::<UcAdmission>() == UC_ADMISSION_SIZE_V3_0 as usize);
 impl Sizes for UcBuffers {
-    const SIZES: &'static [u32] = &[UC_BUFFERS_SIZE_V3_0, UC_BUFFERS_SIZE_V3_1, UC_BUFFERS_SIZE_V3_2, UC_BUFFERS_SIZE_V3_3];
+    const SIZES: &'static [u32] =
+        &[UC_BUFFERS_SIZE_V3_0, UC_BUFFERS_SIZE_V3_1, UC_BUFFERS_SIZE_V3_2, UC_BUFFERS_SIZE_V3_3, UC_BUFFERS_SIZE_V3_4];
 }
 impl Sizes for UcPublication {
     const SIZES: &'static [u32] =
-        &[UC_PUBLICATION_SIZE_V3_0, UC_PUBLICATION_SIZE_V3_1, UC_PUBLICATION_SIZE_V3_2, UC_PUBLICATION_SIZE_V3_3];
+        &[UC_PUBLICATION_SIZE_V3_0, UC_PUBLICATION_SIZE_V3_1, UC_PUBLICATION_SIZE_V3_2, UC_PUBLICATION_SIZE_V3_3, UC_PUBLICATION_SIZE_V3_4];
 }
 /// The largest published size not above `size` (the selected prefix), if any.
 fn prefix(sizes: &[u32], size: u32) -> Option<u32> {
@@ -347,7 +353,8 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
                 | UC_CAP_FLIGHT
                 | UC_CAP_ENVIRONMENT
                 | UC_CAP_QUANTUM
-                | UC_CAP_FP_MODE,
+                | UC_CAP_FP_MODE
+                | UC_CAP_WALK,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,
@@ -528,6 +535,8 @@ pub unsafe extern "C" fn uc_read(
         let tombstones = out_tier >= 1;
         let flight = out_tier >= 2;
         let quantum = out_tier >= 3;
+        // v3.4: the walker, lift and aperture arrays (WP-F8 §7.4), covered together.
+        let walk = out_tier >= 4;
         let (code, p) = session_ref.shared.lock()?.read(cursor)?;
         let mut header = p.header;
         if !tombstones {
@@ -540,6 +549,11 @@ pub unsafe extern "C" fn uc_read(
         if !quantum {
             header.quantum_count = 0;
         }
+        if !walk {
+            header.walker_count = 0;
+            header.lift_count = 0;
+            header.aperture_count = 0;
+        }
         if b.frame_capacity < header.frame_count
             || b.entity_capacity < header.entity_count
             || b.receipt_capacity < header.receipt_count
@@ -547,6 +561,10 @@ pub unsafe extern "C" fn uc_read(
             || (tombstones && b.tombstone_capacity < header.tombstone_count)
             || (flight && (b.motion_capacity < header.motion_count || b.actuation_capacity < header.actuation_count))
             || (quantum && b.quantum_capacity < header.quantum_count)
+            || (walk
+                && (b.walker_capacity < header.walker_count
+                    || b.lift_capacity < header.lift_count
+                    || b.aperture_capacity < header.aperture_count))
         {
             header.cursor = cursor;
             write_record(out, header)?;
@@ -567,6 +585,11 @@ pub unsafe extern "C" fn uc_read(
         if quantum {
             strided(b.quantums, b.quantum_stride, header.quantum_count)?;
         }
+        if walk {
+            strided(b.walkers, b.walker_stride, header.walker_count)?;
+            strided(b.lifts, b.lift_stride, header.lift_count)?;
+            strided(b.apertures, b.aperture_stride, header.aperture_count)?;
+        }
         write_strided(b.frames, b.frame_stride, &p.frames);
         write_strided(b.entities, b.entity_stride, &p.entities);
         write_strided(b.receipts, b.receipt_stride, &p.receipts);
@@ -580,6 +603,11 @@ pub unsafe extern "C" fn uc_read(
         }
         if quantum {
             write_strided(b.quantums, b.quantum_stride, &p.quantums);
+        }
+        if walk {
+            write_strided(b.walkers, b.walker_stride, &p.walkers);
+            write_strided(b.lifts, b.lift_stride, &p.lifts);
+            write_strided(b.apertures, b.aperture_stride, &p.apertures);
         }
         write_record(out, header)?;
         result = code;
@@ -618,6 +646,9 @@ pub unsafe extern "C" fn uc_status(session: *mut UcSession, out: *mut UcStatus) 
                 terminal_error: shared.terminal.load(SeqCst),
                 dropped_sends: shared.dropped.load(SeqCst),
                 last_tick_lateness_ns: shared.lateness.load(SeqCst),
+                walk_carry_refusals: host.world.walk_counts().carry_refusals,
+                walk_overlaps: host.world.walk_counts().overlaps,
+                walk_blocked: host.world.walk_counts().blocked,
                 ..Default::default()
             },
         )
@@ -975,12 +1006,23 @@ const _: () = {
     assert!(offset_of!(UcReceipt, lane) == 16 && offset_of!(UcReceipt, result) == 48);
     assert!(size_of::<UcEvent>() == 64);
     assert!(size_of::<UcTombstone>() == 32);
-    assert!(size_of::<UcPublication>() == UC_PUBLICATION_SIZE_V3_3 as usize);
+    assert!(size_of::<UcPublication>() == UC_PUBLICATION_SIZE_V3_4 as usize);
+    assert!(offset_of!(UcPublication, walker_count) == UC_PUBLICATION_SIZE_V3_3 as usize);
+    assert!(size_of::<UcBuffers>() == UC_BUFFERS_SIZE_V3_4 as usize);
+    assert!(offset_of!(UcBuffers, walkers) == UC_BUFFERS_SIZE_V3_3 as usize);
+    assert!(offset_of!(UcBuffers, lifts) == 152 && offset_of!(UcBuffers, apertures) == 168);
+    assert!(size_of::<UcWalker>() == 176 && offset_of!(UcWalker, pose_epoch) == 40 && offset_of!(UcWalker, jump_seq) == 64);
+    assert!(size_of::<UcLiftState>() == 80 && offset_of!(UcLiftState, generation) == 16 && offset_of!(UcLiftState, start) == 48);
+    assert!(offset_of!(UcLiftState, vel) == 64 && offset_of!(UcLiftState, queue) == 72);
+    assert!(size_of::<UcAperture>() == 48 && offset_of!(UcAperture, generation) == 16 && offset_of!(UcAperture, collision_open) == 28);
+    assert!(offset_of!(UcAperture, credit) == 36 && offset_of!(UcAperture, since) == 40);
+    assert!(size_of::<UcWalk>() == 72 && offset_of!(UcWalk, place_mm) == 48);
+    assert!(size_of::<UcDoorOrder>() == 24 && size_of::<UcLiftCall>() == 24);
+    assert!(size_of::<UcStatus>() == UC_STATUS_SIZE_V3_4 as usize);
     assert!(offset_of!(UcPublication, quantum_count) == UC_PUBLICATION_SIZE_V3_2 as usize);
     assert!(offset_of!(UcPublication, tombstone_count) == UC_PUBLICATION_SIZE_V3_0 as usize);
     assert!(offset_of!(UcPublication, motion_count) == UC_PUBLICATION_SIZE_V3_1 as usize);
     assert!(offset_of!(UcPublication, actuation_count) == 124);
-    assert!(size_of::<UcBuffers>() == UC_BUFFERS_SIZE_V3_3 as usize);
     assert!(offset_of!(UcBuffers, quantums) == UC_BUFFERS_SIZE_V3_2 as usize);
     assert!(offset_of!(UcBuffers, quantum_capacity) == 128 && offset_of!(UcBuffers, quantum_stride) == 132);
     assert!(size_of::<UcQuantum>() == 104 && size_of::<UcQuantumOrder>() == 24);
@@ -991,7 +1033,6 @@ const _: () = {
     assert!(offset_of!(UcBuffers, motion_capacity) == 96 && offset_of!(UcBuffers, motion_stride) == 100);
     assert!(offset_of!(UcBuffers, actuations) == 104 && offset_of!(UcBuffers, actuation_capacity) == 112);
     assert!(offset_of!(UcBuffers, actuation_stride) == 116);
-    assert!(size_of::<UcStatus>() == 72);
     assert!(size_of::<UcSendSample>() == 32);
     assert!(size_of::<UcCorpusTick>() == 112);
     assert!(size_of::<UcCorpusCommand>() == 184);

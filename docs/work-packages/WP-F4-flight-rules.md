@@ -787,7 +787,9 @@ pass runs the full procedure.
 - **Content frames from the bundle.** A session's content frames follow from its bundle: environment section i, in
   bundle order, is content frame i + 1, a child of the root at its origin (`content::environment_frames`). So the pack
   digest identifies the bindings, and `uc_create` and `uc_create_with_pack` install the same frames for the same
-  bundle (PR 2 review r2). F3's world section will place them.
+  bundle (PR 2 review r2). F3's world section will place them. *Amended by WP-F8 PR 1 (§3.4, finding r3-3):* each
+  such frame takes the `GridRule` of its environment's `interior` grid (none without one), converted by the world
+  grids' own function (`uc_rules::interior::grid_rule`).
 - **Collide and slide.** After a block, up to two further passes run from the stop pose. The rest of the displacement is
   projected against the response normals (and any intersected planes), with no turn. Each pass has its own classes and
   commit check, and starts from a pose that met the previous pass's floors. Without it, a ship flying along a deck while

@@ -12,6 +12,7 @@
 #include "HAL/PlatformProcess.h"
 #include "Hash/Blake3.h"
 #include "LevelEditorSubsystem.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Parse.h"
@@ -344,8 +345,33 @@ bool SCPrepareDeep::RunWriter(const FString& Exe, const FString& Args, FString& 
     const bool bRan = RunChild(Exe, Args, RepositoryRoot(), Out, Err, Code, Peak);
     OutSeconds = FPlatformTime::Seconds() - Start;
     if (OutPeakMb) *OutPeakMb = double(Peak) / 1048576.0;
+    // The writer's archive cache outcome (its stderr line "cache: hit|miss (<ms> ms) hits=<h> misses=<m>"): a miss
+    // costs a minute or more per environment, so prep reports it with the wall time (AGENTS.md "Testing"). Any miss
+    // during the command is a miss, even when its last operation hit; "none" when the writer printed no such line.
+    FString CacheStatus = TEXT("none");
+    {
+        TArray<FString> Lines;
+        Err.ParseIntoArrayLines(Lines);
+        for (const FString& Line : Lines)
+        {
+            if (!Line.StartsWith(TEXT("cache: "))) continue;
+            const int32 At = Line.Find(TEXT("misses="));
+            if (At != INDEX_NONE)
+            {
+                const int32 Misses = FCString::Atoi(*Line.Mid(At + 7));
+                const int32 HitsAt = Line.Find(TEXT("hits="));
+                const int32 Hits = HitsAt != INDEX_NONE ? FCString::Atoi(*Line.Mid(HitsAt + 5)) : 0;
+                // What its writes evicted to stay under the cache cap: entries a later pack may need again.
+                const int32 EvictedAt = Line.Find(TEXT("evicted_mb="));
+                const int64 EvictedMb = EvictedAt != INDEX_NONE ? FCString::Atoi64(*Line.Mid(EvictedAt + 11)) : 0;
+                CacheStatus = FString::Printf(TEXT("%s(hits=%d,misses=%d,evicted_mb=%lld)"), Misses > 0 ? TEXT("miss") : TEXT("hit"), Hits, Misses, EvictedMb);
+            }
+            else if (Line.StartsWith(TEXT("cache: hit"))) CacheStatus = TEXT("hit");
+            else if (Line.StartsWith(TEXT("cache: miss"))) CacheStatus = TEXT("miss");
+        }
+    }
     // Every child's wall time and peak working set (WP-F10 §6 "Resources").
-    UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE_CHILD %s seconds=%.1f peak_child_mb=%.0f exit=%d"), *Args.Left(160), OutSeconds, double(Peak) / 1048576.0, Code);
+    UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE_CHILD %s seconds=%.1f peak_child_mb=%.0f exit=%d cache=%s"), *Args.Left(160), OutSeconds, double(Peak) / 1048576.0, Code, *CacheStatus);
     if (!bRan || Code != 0)
     {
         Error = FString::Printf(TEXT("scviewer %s exited with %d: %s %s"), *Args.Left(200), Code, *Out.TrimStartAndEnd().Right(1500), *Err.TrimStartAndEnd().Right(1500));
@@ -383,6 +409,55 @@ FString SCPrepareDeep::PaintProblem(const FUCPrepared& Record, const FUCScenario
     if (!Key.Equals(V.PaintKey, ESearchCase::CaseSensitive))
         return FString::Printf(TEXT("scenario %s: vehicles[0] (%s) records the paint key \"%s\", its skin \"%s\" resolves to \"%s\": run %s"), *Record.Scenario,
                                *V.Record, *V.PaintKey, *Source.Skin, *Key, *FUCPrepared::PrepareCommand(Record.Scenario));
+    return FString();
+}
+
+FString SCPrepareDeep::StartSeatProblem(const FUCPrepared& Record, const FUCScenario& Source)
+{
+    if (Source.StartSeat.IsEmpty()) return FString();
+    if (Record.Vehicles.IsEmpty()) return FString::Printf(TEXT("scenario %s: start_seat %s, but the record has no vehicle"), *Record.Scenario, *Source.StartSeat);
+    // child/<i>:<entity>/<bone>
+    FString Child, Bone, Index, Entity;
+    if (!Source.StartSeat.Split(TEXT("/"), &Child, &Bone, ESearchCase::CaseSensitive, ESearchDir::FromEnd) || !Child.StartsWith(TEXT("child/")) ||
+        !Child.Split(TEXT(":"), &Index, &Entity) || Entity.IsEmpty() || Bone.IsEmpty())
+        return FString::Printf(TEXT("scenario %s: start_seat %s is no child seat pose id (child/<i>:<entity>/<bone>)"), *Record.Scenario, *Source.StartSeat);
+    const FString& Level = Record.Vehicles[0].Level;
+    UPackage* Package = LoadPackage(nullptr, *Level, LOAD_None);
+    UWorld* World = Package ? UWorld::FindWorldInPackage(Package) : nullptr;
+    if (!World || !World->PersistentLevel) return FString::Printf(TEXT("scenario %s: cannot load %s for its start seat"), *Record.Scenario, *Level);
+    // The indexed child (`child/<i>`) of the vehicle, not every instance sharing its entity and attachment (Astra r3 of PR #107,
+    // finding 18).
+    const int32 Ordinal = Index.RightChop(6).IsNumeric() ? FCString::Atoi(*Index.RightChop(6)) : INDEX_NONE;
+    TArray<FString> Seats;
+    FString Why;
+    for (AActor* Actor : World->PersistentLevel->Actors)
+        if (const ASCVehicle* Vehicle = Cast<ASCVehicle>(Actor))
+        {
+            for (const FSCSceneInstance& I : Vehicle->Manifest.Children)
+                if (I.Seat.IsSet()) Seats.Add(FString::Printf(TEXT("%s/%s"), *I.EntityName, *I.Seat->Attachment.ToString()));
+            bool bNoSeat = false;
+            const FString Problem = IndexedSeatProblem(Vehicle->Manifest.Children, Ordinal, Entity, Bone, bNoSeat);
+            if (Problem.IsEmpty()) return FString();
+            if (!bNoSeat || Why.IsEmpty()) Why = Problem;
+        }
+    if (Why.IsEmpty()) Why = TEXT("names no seat record");
+    return FString::Printf(TEXT("scenario %s: start_seat %s %s in %s (its seats: %s)"), *Record.Scenario, *Source.StartSeat, *Why, *Level,
+                           *FString::Join(Seats, TEXT(", ")));
+}
+
+FString SCPrepareDeep::IndexedSeatProblem(const TArray<FSCSceneInstance>& Children, int32 Index, const FString& Entity, const FString& Bone, bool& bNoSeat)
+{
+    bNoSeat = true;
+    if (!Children.IsValidIndex(Index)) return TEXT("names no child of the vehicle at its index");
+    const FSCSceneInstance& I = Children[Index];
+    if (!I.Seat.IsSet() || !I.EntityName.Equals(Entity, ESearchCase::CaseSensitive) || I.Seat->Attachment != FName(*Bone))
+        return TEXT("names no seat record at its index (entity and attachment)");
+    bNoSeat = false;
+    if (I.Seat->Role != ESCSeatRole::Driver)
+    {
+        const TCHAR* Role = I.Seat->Role == ESCSeatRole::Crew ? TEXT("crew") : TEXT("unknown");
+        return FString::Printf(TEXT("is no pilot seat (role %s): a scenario starts the player in a pilot seat of its vehicle"), Role);
+    }
     return FString();
 }
 
@@ -455,7 +530,15 @@ FString SCPrepareDeep::Problem(const FUCPrepared& Record, const FUCScenario& Sou
     const FString RouteArgs = RouteName.IsEmpty() ? FString()
                                                   : FString::Printf(TEXT(" --route-name \"%s\" --route \"%s\""), *RouteName,
                                                                     *FPaths::ConvertRelativePathToFull(FUCScenario::WorldFile(Source.World)));
-    const FString Args = FString::Printf(TEXT("scenario-verify --scenario %s --record \"%s\"%s"), *Record.Scenario, *RecordFile, *RouteArgs);
+    // WP-F8 §3.5: the configured actor class is the actor section's id, so a record prepared for another class is stale
+    // (review round 3, Astra finding 12; the prep step reads the same key before any work).
+    FString ActorClass;
+    if (!GConfig->GetString(TEXT("UnrealCitizen.Prepare"), TEXT("ActorClass"), ActorClass, GGameIni) ||
+        (ActorClass = ActorClass.TrimStartAndEnd()).IsEmpty() || ActorClass.Contains(TEXT("\"")))
+        return FString::Printf(TEXT("scenario %s: no actor class: set ActorClass under [UnrealCitizen.Prepare] in game/Config/DefaultGame.ini (WP-F8 §3.5)"),
+                               *Record.Scenario);
+    const FString Args = FString::Printf(TEXT("scenario-verify --scenario %s --record \"%s\"%s --actor-class \"%s\""), *Record.Scenario, *RecordFile,
+                                         *RouteArgs, *ActorClass);
     if (!RunWriter(Writer, Args, Out, Seconds, Error))
     {
         TArray<FString> Lines, Fails;

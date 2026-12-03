@@ -531,7 +531,7 @@ fn admit(f: uc_pack::flight::Flight) -> Result<Arc<Content>, String> {
             Section::new("golem", Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
         ],
     };
-    let c = Arc::new(Content::new(bundle, [1; 32], &Requirements::rules())?);
+    let c = Arc::new(Content::new(uc_rules::interior::with_inert_interiors(bundle), [1; 32], &Requirements::rules())?);
     uc_rules::Rules::<Reference>::new(&c)?;
     Ok(c)
 }

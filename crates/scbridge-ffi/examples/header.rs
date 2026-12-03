@@ -9,11 +9,14 @@ fn main() {
         .expect("generate scbridge.h");
     let mut bytes = Vec::new();
     bindings.write(&mut bytes);
+    // As ucsim's header: cbindgen copies multiline TOML strings with their checkout line endings, and
+    // include/.gitattributes keeps the committed header LF, so the check holds in a CRLF checkout too.
+    let header = String::from_utf8(bytes).unwrap().replace("\r\n", "\n");
     let path = root.join("include/scbridge.h");
     if std::env::args().any(|arg| arg == "--check") {
-        assert_eq!(std::fs::read(path).unwrap(), bytes, "scbridge.h is stale");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), header, "scbridge.h is stale");
         println!("scbridge.h matches cbindgen output");
     } else {
-        std::fs::write(path, bytes).unwrap();
+        std::fs::write(path, header).unwrap();
     }
 }

@@ -3,6 +3,6 @@
   "environment": "Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_xltop_001.socpak",
   "vehicle": "CRUS_Starlifter_C2",
   "skin": "default",
-  "player": { "camera": "first" },
+  "player": { "camera": "first", "start_seat": "child/25:CRUS_Starlifter_SCItem_Seat_Pilot/pilot_sit_pos", "exit_witness": true },
   "cargo": "c2_hangar"
 }

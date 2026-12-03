@@ -1176,7 +1176,7 @@ fn route_with(edit: impl Fn(&mut uc_pack::quantum::Profile)) -> Result<Arc<uc_ru
             edit(&mut q.normal);
         }
     }
-    uc_rules::Content::new(bundle, [0x46; 32], &uc_rules::Requirements::rules()).map(Arc::new)
+    uc_rules::Content::new(uc_rules::interior::with_inert_interiors(bundle), [0x46; 32], &uc_rules::Requirements::rules()).map(Arc::new)
 }
 
 /// §12 "Publication" (review r7, finding 10): `maxCalibrationRequirement` = 1,125,899,904 (an f32; `max_ppm` =

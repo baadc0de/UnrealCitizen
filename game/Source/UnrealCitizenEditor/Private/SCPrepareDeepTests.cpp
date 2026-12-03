@@ -10,7 +10,10 @@
 //                                         section changed (the glb byte-identical, the old stamp refused)
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Misc/ConfigCacheIni.h"
 #include "SCPrepareDeep.h"
+#include "SCSceneManifest.h"
+#include "SCSeatRecords.h"
 #include "SCPrepareTerrain.h"
 #include "UCScenario.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -181,7 +184,7 @@ bool FSCDeepPaintTest::RunTest(const FString&)
     FUCScenario Source;
     FString Error;
     TestTrue(TEXT("a definition with a named skin: ") + Error,
-             FUCScenario::Parse(TEXT("t"), TEXT("{\"name\": \"t\", \"vehicle\": \"CRUS_Starlifter_C2\", \"skin\": \"Pirate\"}"), FString(), Source, Error));
+             FUCScenario::Parse(TEXT("t"), TEXT("{\"name\": \"t\", \"vehicle\": \"CRUS_Starlifter_C2\", \"skin\": \"Pirate\", \"player\": {\"camera\": \"orbit\"}}"), FString(), Source, Error));
     FUCPrepared Record;
     Record.Scenario = TEXT("t");
     FUCPrepared::FVehicleEntry& V = Record.Vehicles.AddDefaulted_GetRef();
@@ -336,6 +339,39 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
         }
     }
     {
+        // WP-F8 §3.5: the actor pack, in every record (this one's world or not), and the bundle's last input. Without it the
+        // shallow check refuses; its file replaced (the recorded digest unchanged), scenario-verify does.
+        FUCPrepared R = Record;
+        R.Actor.Reset();
+        if (R.Bundle) R.Bundle->Inputs = R.BundleInputs();
+        Refused(TEXT("no actor pack in the record"), Deep(R), TEXT("no actor pack"));
+        if (TestTrue(TEXT("the record has its actor pack and a bundle ending with its digest"),
+                     Record.Actor.IsSet() && Record.Bundle.IsSet() && !Record.Bundle->Inputs.IsEmpty() && Record.Bundle->Inputs.Last() == Record.Actor->PackDigest))
+        {
+            const FString Content = ContentDir();
+            const FChanged Pack(Content + Record.Actor->Pack);
+            TArray<uint8> Other;
+            if (TestTrue(TEXT("a vehicle pack to substitute"), FFileHelper::LoadFileToArray(Other, *(Content + Record.Vehicles[0].Pack))))
+            {
+                FFileHelper::SaveArrayToFile(Other, *Pack.File);
+                Refused(TEXT("the actor pack replaced after prep"), Deep(Record), TEXT("scenario-verify refuses"));
+            }
+            TestTrue(TEXT("restored"), Pack.Restore());
+        }
+    }
+    {
+        // WP-F8 §3.5 (review round 3, Astra finding 12): the configured ActorClass changed after prep. The record and its
+        // packs are unchanged, but its actor section is another class's: scenario-verify refuses it (restored after).
+        FString Configured;
+        if (TestTrue(TEXT("an ActorClass is configured"), GConfig->GetString(TEXT("UnrealCitizen.Prepare"), TEXT("ActorClass"), Configured, GGameIni)))
+        {
+            ON_SCOPE_EXIT { GConfig->SetString(TEXT("UnrealCitizen.Prepare"), TEXT("ActorClass"), *Configured, GGameIni); };
+            GConfig->SetString(TEXT("UnrealCitizen.Prepare"), TEXT("ActorClass"), TEXT("UCTestOtherClass"), GGameIni);
+            Refused(TEXT("the configured ActorClass changed after prep"), Deep(Record), TEXT("is not the configured ActorClass UCTestOtherClass"));
+        }
+        TestEqual(TEXT("the configured ActorClass restored"), Deep(Record), FString());
+    }
+    {
         // A whole record copied from another scenario with a byte-identical definition: its embedded id is the other's.
         FUCPrepared Other = Record;
         Other.Scenario = Id + TEXT("_twin");
@@ -361,8 +397,9 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
         TestTrue(TEXT("restored"), Route.Restore());
         // The world section renamed (the route file unchanged): in the world pack and in the bundle, where it is the first
         // section, one character of its id changed in place (same layout), both trailers recomputed, the record's world,
-        // bundle and input digests updated: everything but the route-name binding agrees (§4).
-        if (Record.Bundle)
+        // bundle and input digests updated: everything but the route-name binding agrees (§4). Guarded on the world (the
+        // enclosing block), not on the bundle: every record has one from WP-F8 PR 1 (§3.5, finding r10-12).
+        if (TestTrue(TEXT("the record has a bundle (every record has one, WP-F8 §3.5)"), Record.Bundle.IsSet()))
         {
             FString RouteJson, RouteName;
             TSharedPtr<FJsonObject> RouteObject;
@@ -388,9 +425,10 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
             };
             FUCPrepared R = Record;
             if (TestTrue(TEXT("the world section renamed in the world pack and the bundle (route name ") + RouteName + TEXT(")"),
-                         Rename(WorldPack, R.World->PackDigest) && Rename(BundlePack, R.Bundle->Digest) && !R.Bundle->Inputs.IsEmpty()))
+                         Rename(WorldPack, R.World->PackDigest) && Rename(BundlePack, R.Bundle->Digest)))
             {
-                R.Bundle->Inputs[0] = R.World->PackDigest;
+                // The inputs from the record's one rule (the world's digest first), never indexed here.
+                R.Bundle->Inputs = R.BundleInputs();
                 const FString Copy = RecordFile + TEXT(".f10test");
                 FFileHelper::SaveStringToFile(R.ToJson(), *Copy, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
                 ON_SCOPE_EXIT { IFileManager::Get().Delete(*Copy, false, true, true); };
@@ -533,7 +571,9 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
                                FUCPrepared::SimPackDigest(BundlePack.File, R.Bundle->Digest, Why);
             if (TestTrue(TEXT("the vehicle-change packs in place: ") + Why, bRead && R.Bundle->Digest != Record.Bundle->Digest))
             {
-                R.Bundle->Inputs[1 + R.Environments.Num() + Changed] = R.Vehicles[Changed].PackDigest;
+                // The inputs from the record's one rule ([world] + environments + vehicles + actor; WP-F8 §3.5): the changed
+                // vehicle's digest at its place whether or not there is a world, the actor's still last.
+                R.Bundle->Inputs = R.BundleInputs();
                 if (Changed == 0) R.VehiclePackDigest = R.Vehicles[0].PackDigest;
                 const FString Copy = RecordFile + TEXT(".f10test");
                 FFileHelper::SaveStringToFile(R.ToJson(), *Copy, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
@@ -552,6 +592,30 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
         }
     }
     TestEqual(TEXT("every file restored: the record passes again"), Deep(Record), FString());
+    return true;
+}
+
+/** Astra r3 of PR #107, finding 18: the start seat's role is the indexed child's (`child/<i>`), not that of every instance
+ *  sharing its entity and attachment — two instances of one seat entity at one bone, the first crew, the second a driver:
+ *  `child/1` is a pilot seat, `child/0` is not, and an index past the children or at another entity names no seat. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCStartSeatIndexTest, "UnrealCitizen.Prepare.StartSeatIndex", Flags)
+bool FSCStartSeatIndexTest::RunTest(const FString&)
+{
+    auto Seat = [](ESCSeatRole Role) {
+        FSCSceneInstance I;
+        I.EntityName = TEXT("TEST_Seat");
+        FSCSeatDefinition S;
+        S.Role = Role;
+        S.Attachment = FName(TEXT("pos_sit"));
+        I.Seat = S;
+        return I;
+    };
+    const TArray<FSCSceneInstance> Children = {Seat(ESCSeatRole::Crew), Seat(ESCSeatRole::Driver)};
+    bool bNoSeat = false;
+    TestEqual(TEXT("child/1, the driver instance"), SCPrepareDeep::IndexedSeatProblem(Children, 1, TEXT("TEST_Seat"), TEXT("pos_sit"), bNoSeat), FString());
+    TestTrue(TEXT("child/0, the crew instance"), SCPrepareDeep::IndexedSeatProblem(Children, 0, TEXT("TEST_Seat"), TEXT("pos_sit"), bNoSeat).Contains(TEXT("role crew")) && !bNoSeat);
+    TestTrue(TEXT("past the children"), !SCPrepareDeep::IndexedSeatProblem(Children, 2, TEXT("TEST_Seat"), TEXT("pos_sit"), bNoSeat).IsEmpty() && bNoSeat);
+    TestTrue(TEXT("another entity"), !SCPrepareDeep::IndexedSeatProblem(Children, 1, TEXT("OTHER_Seat"), TEXT("pos_sit"), bNoSeat).IsEmpty() && bNoSeat);
     return true;
 }
 #endif

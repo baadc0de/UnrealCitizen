@@ -20,6 +20,8 @@ mod datacore;
 pub use datacore::SchemaField;
 pub mod flight_data;
 pub mod flight_inventory;
+pub mod actor_data;
+pub mod interior_data;
 pub mod quantum_data;
 pub mod quantum_inventory;
 mod engine_textures;
@@ -53,7 +55,7 @@ pub use particles::{EffectRef, SYSTEM_DEFAULTS, split_reference};
 
 use anyhow::{Context, Result, anyhow, ensure};
 pub use cache::{
-    CACHE_FORMAT_VERSION, CacheStats, CacheStatus, Cached, DEFAULT_CACHE_CAP_BYTES, EXPORTER_DIRTY,
+    CACHE_FORMAT_VERSION, CacheStats, CacheStatus, Cached, DEFAULT_CACHE_CAP_BYTES, EXPORTER_DIRTY, cache_cap_bytes,
     EXPORTER_REVISION, EXPORTER_VERSION,
 };
 use index::{BrowserIndex, Loaded, normalize};
@@ -88,6 +90,9 @@ pub struct Session {
     cache: Option<cache::Cache>,
     index_status: CacheStatus,
     status: Cell<CacheStatus>,
+    /// Operations served from the cache and rebuilt since the session opened (index load included).
+    cache_hits: Cell<u32>,
+    cache_misses: Cell<u32>,
     progress: Option<ProgressCallback>,
 }
 impl Session {
@@ -141,6 +146,8 @@ impl Session {
             cache,
             index_status,
             status: Cell::new(index_status),
+            cache_hits: Cell::new(u32::from(index_status == CacheStatus::Hit)),
+            cache_misses: Cell::new(u32::from(index_status == CacheStatus::Miss)),
             progress: None,
         })
     }
@@ -156,6 +163,23 @@ impl Session {
     /// Status of the most recent successful operation (uncached operations are Miss).
     pub fn cache_status(&self) -> CacheStatus {
         self.status.get()
+    }
+    /// Cache lookups since the session opened (the index load, packages, player kits and clips, clip catalogues;
+    /// operations that never use the cache are not counted): `(hits, misses)`. A command that runs
+    /// several (a vehicle's package, then its player clips) can end on a hit after an expensive miss, which
+    /// `cache_status` alone would hide.
+    pub fn cache_counts(&self) -> (u32, u32) {
+        (self.cache_hits.get(), self.cache_misses.get())
+    }
+    /// Bytes this session's cache writes evicted to stay under the cap ([`cache_cap_bytes`]): nonzero means entries
+    /// another lookup may need again were dropped.
+    pub fn cache_evicted_bytes(&self) -> u64 {
+        self.cache.as_ref().map_or(0, |c| c.evicted_bytes())
+    }
+    fn record_cache(&self, status: CacheStatus) {
+        self.status.set(status);
+        let counter = if status == CacheStatus::Hit { &self.cache_hits } else { &self.cache_misses };
+        counter.set(counter.get().saturating_add(1));
     }
     pub fn set_progress_callback(&mut self, callback: Option<ProgressCallback>) {
         self.progress = callback;
@@ -375,7 +399,7 @@ impl Session {
             if let Some(bytes) = cache.read(&filename)? {
                 if package::validate_tar(&bytes).is_ok() {
                     self.checkpoint(cancel, 1.0, "Package cache hit")?;
-                    self.status.set(CacheStatus::Hit);
+                    self.record_cache(CacheStatus::Hit);
                     return Ok(Cached {
                         value: bytes,
                         cache_status: CacheStatus::Hit,
@@ -401,7 +425,7 @@ impl Session {
         if let Some(cache) = &self.cache {
             cache.write(&filename, &bytes)?;
         }
-        self.status.set(CacheStatus::Miss);
+        self.record_cache(CacheStatus::Miss);
         Ok(Cached {
             value: bytes,
             cache_status: CacheStatus::Miss,
@@ -426,7 +450,7 @@ impl Session {
             if let Some(bytes) = cache.read(&filename)? {
                 if package::validate_tar(&bytes).is_ok() {
                     self.checkpoint(cancel, 1.0, "Package cache hit")?;
-                    self.status.set(CacheStatus::Hit);
+                    self.record_cache(CacheStatus::Hit);
                     return Ok(Cached { value: bytes, cache_status: CacheStatus::Hit });
                 }
                 cache.remove(&filename)?;
@@ -452,7 +476,7 @@ impl Session {
         if let Some(cache) = &self.cache {
             cache.write(&filename, &bytes)?;
         }
-        self.status.set(CacheStatus::Miss);
+        self.record_cache(CacheStatus::Miss);
         Ok(Cached { value: bytes, cache_status: CacheStatus::Miss })
     }
     pub fn export_entity_decomposed(

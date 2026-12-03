@@ -32,7 +32,10 @@ cli="${SCBRIDGE_CTEST_CLI:-$PWD/target/$ffi_profile/scviewer}"
     echo 'Missing artifacts: run scripts/build_ffi.sh (builds both library and CLI)' >&2
     exit 1
 }
-run mkdir -p out cache
+# Where the work and cache directories go: out/ and cache/ of the repository, or (the fault-injection test) its own.
+out_root="${SCBRIDGE_CTEST_OUT:-$PWD/out}"
+cache_root="${SCBRIDGE_CTEST_CACHE:-$PWD/cache}"
+run mkdir -p "$out_root" "$cache_root"
 work="" cache=""
 cleanup() {
     local status=$?
@@ -50,8 +53,8 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT
-work=$(mktemp -d "$PWD/out/wp-r4-ctest.XXXXXX") || exit 1
-cache=$(mktemp -d "$PWD/cache/wp-r4-ctest.XXXXXX") || exit 1
+work=$(mktemp -d "$out_root/wp-r4-ctest.XXXXXX") || exit 1
+cache=$(mktemp -d "$cache_root/wp-r4-ctest.XXXXXX") || exit 1
 run cc -std=c11 -Wall -Wextra -Werror -I crates/scbridge-ffi/include \
     crates/scbridge-ffi/ctest/smoke.c "$library" -Wl,-rpath,"$(dirname "$library")" -o "$work/smoke"
 run cc -std=c11 -Wall -Wextra -Werror -I crates/scbridge-ffi/include \

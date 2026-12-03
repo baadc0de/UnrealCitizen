@@ -58,6 +58,18 @@ namespace
 {
 constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
 const TCHAR* Map = TEXT("/Game/Maps/Viewer");
+
+/** The PIE resting witness for one gear point (Astra r4 of PR #107, finding 10): `SunkMm` its depth below the posed surface
+ *  (unset: no surface within 1 m). The lowest gear point, which defines the resting height, must have a surface hit; any
+ *  point may lie at most 2 mm below the surface. Empty when it passes. */
+FString GearProblem(int32 Placement, int32 Index, int32 Lowest, TOptional<double> SunkMm)
+{
+    if (!SunkMm.IsSet())
+        return Index == Lowest ? FString::Printf(TEXT("placement %d's lowest gear point %d has no posed surface under it (no hit within 1 m)"), Placement, Index)
+                               : FString();
+    if (*SunkMm > 2.0) return FString::Printf(TEXT("placement %d's gear point %d lies %.2f mm below the surface (at most 2 mm)"), Placement, Index, *SunkMm);
+    return FString();
+}
 constexpr float DoorSpeed = 8.f;  // clip-rate scale for posing (the endpoint, not the motion, is compared)
 constexpr int32 SettleFrames = 3; // frames after the last door stops before the queries run
 /** The floor witness's trace (WP-F10 §6, review r2/r3), in centimetres along the pad's up axis: from 1 m above the pad
@@ -449,6 +461,12 @@ struct FGate
     int32 EnvironmentIndex = INDEX_NONE;
     FString EnvironmentSource, EnvironmentLevel, EnvironmentDigest, VehicleLevel, VehicleDigest, RecordFile;
     FString StreamedPackages[2];
+    /** WP-F8 §8 (findings r9-3, r10-11, r11-11, r12-3): the record's vehicles[] entry and placement the gate probes
+     *  (-UCContactVehicle=<i>, -UCContactPlacement=<id or -1>; absent: the pilot's, for old callers), the placement's resting
+     *  transform (-UCContactResting=<file>, uc-bot --resting) and the test-only override handing it the pilot's actor. */
+    int32 VehicleIndex = INDEX_NONE, PlacementId = INDEX_NONE;
+    bool bPlacementGiven = false, bOverridePilot = false, bLoadRequested = false;
+    FString RestingPath;
     /** WP-F10 §6 step 1, the floor witness (-UCContactPads=<file>: the environment's fixed pads, their pack origin in
      *  millimetres and up axis in ppm): a trace from 1 m above each mapped origin down its up axis against the
      *  environment frame's pawn-blocking primitives; the distance of the first hit below the pad plane. */
@@ -518,6 +536,77 @@ struct FGate
                                       *P->GetStringField(TEXT("id")), *Origin.ToString(), BestC != nullptr, BestC ? Best - 100.0 : 0.0,
                                       *GetNameSafe(BestC), BestItem, bPlaced ? *PlacedMm.ToString() : TEXT("none"));
         }
+    }
+    /** WP-F8 §8 (findings r11-11, r12-3): with a placement, two observations of the actor the gate probes, before any
+     *  probe: its placement binding (ASCVehicle::ScenarioPlacement, set by the scenario when it loaded the ship) equal to
+     *  the selected id; and its pose against the placement's resting transform (uc-bot --resting, in the environment's
+     *  frame): the root within 2 cm and each axis within 0.1° of it, farther than that from every other placement of the
+     *  same vehicle, and each gear point, carried by the observed transform, at most 2 mm below the environment's surface
+     *  under it (a trace down from 1 m above against the environment frame's primitives). Empty: none, or no placement. */
+    FString PlacementProblem(FString& OutLog) const
+    {
+        if (PlacementId == INDEX_NONE) return FString();
+        const ASCVehicle* Ship = Cast<ASCVehicle>(Frames[0].Actor.Get());
+        const AActor* Env = Frames[1].Actor.Get();
+        if (!Ship || !Env) return TEXT("no vehicle or environment actor to check");
+        if (Ship->ScenarioPlacement != PlacementId)
+            return FString::Printf(TEXT("the probed ship is bound to placement %d, not the selected %d"), Ship->ScenarioPlacement, PlacementId);
+        FString Text;
+        TSharedPtr<FJsonObject> Root;
+        if (RestingPath.IsEmpty() || !FFileHelper::LoadFileToString(Text, *RestingPath) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Root) || !Root || !Root->HasTypedField<EJson::Object>(TEXT("resting")))
+            return FString::Printf(TEXT("no resting transform for placement %d (-UCContactResting=%s)"), PlacementId, *RestingPath);
+        const FTransform EnvTM = Env->GetActorTransform();
+        const FTransform Rel = Ship->GetActorTransform().GetRelativeTransform(EnvTM);
+        const FVector Tmm = Rel.GetTranslation() * 10.0;
+        auto Within = [&](const TSharedPtr<FJsonObject>& R, double& OutMm, double& OutDeg) {
+            OutMm = (Tmm - Vec(R->TryGetField(TEXT("t_mm")))).Size();
+            OutDeg = 0;
+            const TArray<TSharedPtr<FJsonValue>>& Axes = R->GetArrayField(TEXT("axes"));
+            for (int32 J = 0; J < 3 && J < Axes.Num(); ++J)
+            {
+                FVector Unit = FVector::ZeroVector;
+                Unit[J] = 1.0;
+                const FVector Obs = Rel.GetRotation().RotateVector(Unit);
+                const double Cos = FMath::Clamp(FVector::DotProduct(Obs.GetSafeNormal(), Vec(Axes[J]).GetSafeNormal()), -1.0, 1.0);
+                OutDeg = FMath::Max(OutDeg, FMath::RadiansToDegrees(FMath::Acos(Cos)));
+            }
+            return OutMm <= 20.0 && OutDeg <= 0.1;
+        };
+        const TSharedPtr<FJsonObject> Sel = Root->GetObjectField(TEXT("resting"));
+        double Mm = 0, Deg = 0;
+        const bool bAt = Within(Sel, Mm, Deg);
+        OutLog += FString::Printf(TEXT("UCCONTACT_PLACEMENT placement=%d binding=%d observed_mm=%s resting_mm=%s offset_mm=%.3f angle_deg=%.4f\n"), PlacementId,
+                                  Ship->ScenarioPlacement, *Tmm.ToString(), *Vec(Sel->TryGetField(TEXT("t_mm"))).ToString(), Mm, Deg);
+        if (!bAt)
+            return FString::Printf(TEXT("placement %d's ship is %.1f mm and %.3f° from its resting transform (2 cm, 0.1°): its spawn does not rest it on its "
+                                        "gear (a finding for F7)"), PlacementId, Mm, Deg);
+        for (const TSharedPtr<FJsonValue>& O : Root->GetArrayField(TEXT("others")))
+            if (double OMm = 0, ODeg = 0; Within(O->AsObject(), OMm, ODeg))
+                return FString::Printf(TEXT("placement %d's ship also matches placement %d's resting transform: the placements cannot be told apart"),
+                                       PlacementId, int32(O->AsObject()->GetNumberField(TEXT("placement"))));
+        const FVector Up = EnvTM.TransformVectorNoScale(FVector::UpVector).GetSafeNormal();
+        FCollisionQueryParams Params(SCENE_QUERY_STAT(UCContactGear), true);
+        int32 Index = 0;
+        const int32 Lowest = int32(Sel->GetNumberField(TEXT("lowest")));
+        for (const TSharedPtr<FJsonValue>& G : Sel->GetArrayField(TEXT("supports_mm")))
+        {
+            const FVector P = Ship->GetActorTransform().TransformPosition(Vec(G) / 10.0);
+            double Best = TNumericLimits<double>::Max();
+            for (const FGateFrame::FPrim& Prim : Frames[1].Prims)
+                if (UPrimitiveComponent* C = Prim.C.Get())
+                {
+                    FHitResult Hit;
+                    if (C->LineTraceComponent(Hit, P + Up * 100.0, P - Up * 100.0, Params)) Best = FMath::Min(Best, Hit.Distance);
+                }
+            // A missed trace is no surface, never read as a deep clearance (Astra r4 of PR #107, finding 10).
+            const TOptional<double> SunkMm = Best == TNumericLimits<double>::Max() ? TOptional<double>() : TOptional<double>((100.0 - Best) * 10.0);
+            OutLog += FString::Printf(TEXT("UCCONTACT_GEAR placement=%d point=%d sunk_mm=%s\n"), PlacementId, Index,
+                                      SunkMm.IsSet() ? *FString::Printf(TEXT("%.3f"), *SunkMm) : TEXT("none"));
+            if (FString Why = GearProblem(PlacementId, Index, Lowest, SunkMm); !Why.IsEmpty()) return Why;
+            ++Index;
+        }
+        return FString();
     }
     TArray<TSharedPtr<FJsonValue>> Outcomes;
     double QuerySeconds = 0;
@@ -697,6 +786,9 @@ struct FGate
         Veh->SetStringField(TEXT("level_digest"), VehicleDigest);
         Veh->SetStringField(TEXT("streamed_package"), StreamedPackages[0]);
         Root->SetObjectField(TEXT("vehicle"), Veh);
+        // WP-F8 §8: the vehicle entry and placement this run probed (the script compares them with its selection).
+        Root->SetNumberField(TEXT("vehicle_index"), VehicleIndex);
+        Root->SetNumberField(TEXT("placement"), PlacementId);
         Root->SetArrayField(TEXT("pad_floor"), PadFloor);
         TArray<TSharedPtr<FJsonValue>> Unposed;
         for (int32 I = 0; I < 2; ++I)
@@ -767,6 +859,19 @@ bool FUCContactFloorTraceDepthTest::RunTest(const FString&)
     return true;
 }
 
+/** Astra r4 of PR #107, finding 10: the PIE resting witness requires a posed surface under the lowest gear point (a missed
+ *  trace is reported, never read as clearance); another point with no surface passes; 2 mm below passes, 2.01 does not. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCContactGearProblemTest, "UnrealCitizen.Contact.GearProblem", Flags)
+bool FUCContactGearProblemTest::RunTest(const FString&)
+{
+    TestTrue(TEXT("the lowest point with no surface"), GearProblem(0, 1, 1, TOptional<double>()).Contains(TEXT("no posed surface")));
+    TestEqual(TEXT("another point with no surface"), GearProblem(0, 2, 1, TOptional<double>()), FString());
+    TestEqual(TEXT("2 mm below"), GearProblem(0, 1, 1, TOptional<double>(2.0)), FString());
+    TestTrue(TEXT("2.01 mm below"), GearProblem(0, 1, 1, TOptional<double>(2.01)).Contains(TEXT("below the surface")));
+    TestEqual(TEXT("1 mm above"), GearProblem(0, 0, 1, TOptional<double>(-1.0)), FString());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCContactGateTest, "UnrealCitizen.Contact.Gate", Flags)
 bool FUCContactGateTest::RunTest(const FString&)
 {
@@ -788,6 +893,12 @@ bool FUCContactGateTest::RunTest(const FString&)
     }
     FParse::Value(FCommandLine::Get(), TEXT("UCContactEnvironment="), S->EnvironmentIndex);
     FParse::Value(FCommandLine::Get(), TEXT("UCContactPads="), S->PadsPath);
+    FParse::Value(FCommandLine::Get(), TEXT("UCContactVehicle="), S->VehicleIndex);
+    S->bPlacementGiven = FParse::Value(FCommandLine::Get(), TEXT("UCContactPlacement="), S->PlacementId);
+    if (S->bPlacementGiven && S->PlacementId < 0) S->PlacementId = INDEX_NONE;
+    FParse::Value(FCommandLine::Get(), TEXT("UCContactResting="), S->RestingPath);
+    FString Override;
+    S->bOverridePilot = FParse::Value(FCommandLine::Get(), TEXT("UCContactActorOverride="), Override) && Override == TEXT("pilot");
     ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
     Do([] { StartPIE(); });
     // The scenario runs from its record (-ScenarioRecord=<path>: a prep's candidate) with its start environment and the pilot
@@ -820,8 +931,19 @@ bool FUCContactGateTest::RunTest(const FString&)
             S->EnvironmentSource = E.Source;
             S->EnvironmentLevel = E.Level;
             S->EnvironmentDigest = Record.LevelDigests.FindRef(E.Level);
-            S->VehicleLevel = Record.VehicleLevel;
-            S->VehicleDigest = Record.LevelDigests.FindRef(Record.VehicleLevel);
+            // WP-F8 §8: the vehicle entry and placement probed — the caller's, else the pilot's (old callers) — and the
+            // expected level and digest from that entry, never Record.VehicleLevel.
+            const FUCPrepared::FPlacementEntry* Pilot = Record.Placements.FindByPredicate([](const FUCPrepared::FPlacementEntry& P) { return P.bPilot; });
+            if (S->VehicleIndex == INDEX_NONE) S->VehicleIndex = Pilot ? Pilot->VehicleIndex : 0;
+            if (!S->bPlacementGiven) S->PlacementId = Pilot && Pilot->VehicleIndex == S->VehicleIndex ? Pilot->Id : INDEX_NONE;
+            if (!Record.Vehicles.IsValidIndex(S->VehicleIndex) ||
+                (S->PlacementId != INDEX_NONE && (!Record.Placements.IsValidIndex(S->PlacementId) || Record.Placements[S->PlacementId].VehicleIndex != S->VehicleIndex)))
+            {
+                AddError(FString::Printf(TEXT("the record %s has no vehicles[%d] with placement %d"), *S->RecordFile, S->VehicleIndex, S->PlacementId));
+                return true;
+            }
+            S->VehicleLevel = Record.Vehicles[S->VehicleIndex].Level;
+            S->VehicleDigest = Record.LevelDigests.FindRef(S->VehicleLevel);
             if (S->EnvironmentIndex != Start)
             {
                 AddInfo(FString::Printf(TEXT("UCCONTACT environment %d (%s) in place of the start %d"), S->EnvironmentIndex, *E.Source, Start));
@@ -830,6 +952,27 @@ bool FUCContactGateTest::RunTest(const FString&)
             }
         }
         if (V->IsBusy() || !V->GetEnvironment()) return false;
+        // WP-F8 §8: the selected placement's ship — the loaded one when its binding is that placement (the pilot's), else
+        // the placement's vehicle loaded in its place by the scenario, which binds it; the test-only override keeps the
+        // pilot's actor whatever was selected (the negative case: refused before any probe).
+        ASCVehicle* Ship = V->GetVehicle();
+        const bool bWanted = S->PlacementId == INDEX_NONE ? V->GetLoadedShipLevel() == S->VehicleLevel : Ship && Ship->ScenarioPlacement == S->PlacementId;
+        if (!S->bOverridePilot && !bWanted)
+        {
+            if (!S->bLoadRequested)
+            {
+                S->bLoadRequested = true;
+                FString Why = TEXT("a vehicle without a placement is the loaded one only");
+                UUCScenarioSubsystem* Mut = UUCScenarioSubsystem::Get(W);
+                if (S->PlacementId == INDEX_NONE || !Mut || !Mut->LoadPlacement(S->PlacementId, Why))
+                {
+                    AddError(FString::Printf(TEXT("vehicles[%d] placement %d cannot be probed: %s"), S->VehicleIndex, S->PlacementId, *Why));
+                    return true;
+                }
+                AddInfo(FString::Printf(TEXT("UCCONTACT loading placement %d (vehicles[%d]) in place of the pilot's ship"), S->PlacementId, S->VehicleIndex));
+            }
+            return false;
+        }
         S->World = W;
         S->Frames[0].Name = TEXT("vehicle");
         S->Frames[0].Actor = V->GetVehicle();
@@ -855,7 +998,7 @@ bool FUCContactGateTest::RunTest(const FString&)
         }
     });
     Wait(5.0);
-    Do([S] {
+    Do([this, S] {
         const TSharedPtr<FJsonObject> Apertures = S->Script->GetObjectField(TEXT("apertures"));
         for (FGateFrame& F : S->Frames)
         {
@@ -865,6 +1008,12 @@ bool FUCContactGateTest::RunTest(const FString&)
             F.HoldGroundStops();
         }
         S->FloorWitness(S->Log); // before any door is posed: the level as presented
+        // WP-F8 §8: the placement, observed (binding and resting pose), before any probe; a failure runs no query.
+        if (const FString Why = S->PlacementProblem(S->Log); !Why.IsEmpty())
+        {
+            AddError(FString::Printf(TEXT("vehicles[%d] placement %d: %s: no probe runs"), S->VehicleIndex, S->PlacementId, *Why));
+            S->Groups.Reset();
+        }
     });
     Step(this, TEXT("every query group posed and run"), 3600, [S] { return S->Advance(); });
     Do([this, S] {

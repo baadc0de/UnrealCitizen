@@ -63,7 +63,7 @@ fn live_lorville_terrain_mesh() {
     assert!(extent < 200_000.0);
 }
 
-/// Input identity (WP-F10 §8 PR 2), on the prepared `phase1_route` (ignored: reads its game-derived packs, run after its
+/// Input identity (WP-F10 §8 PR 2; WP-F8 PR 1: inputs by `bundle_inputs`), on the prepared `phase1_route` (ignored: reads its game-derived packs, run after its
 /// prep): its last vehicle pack with one object of its `vehicle` section removed, the bundle merged again from the recorded
 /// inputs with it, gives a byte-identical glb. The two packs go to `out/f10pr2/vehicle-change/` for the editor's
 /// `UnrealCitizen.Prepare.DeepRefusals`, which shows the old terrain stamp refused for its bundle digest.
@@ -77,25 +77,43 @@ fn phase1_bundle_with_a_vehicle_section_changed() {
         serde_json::from_str(&std::fs::read_to_string(content.join("SCPrepared/phase1_route.json")).unwrap()).unwrap();
     let mesh = scviewer_core::scenario_verify::definition_terrain_mesh(record["definition"].as_str().unwrap()).unwrap().expect("terrain_mesh");
     let read = |rel: &str| Bundle::decode(&std::fs::read(content.join(rel)).unwrap()).unwrap();
-    let mut inputs = vec![read(record["world"]["pack"].as_str().unwrap()).0];
-    for e in record["environments"].as_array().unwrap() {
-        inputs.push(read(e["pack"].as_str().unwrap()).0);
+    // WP-F8 PR 1 (finding r10-12): the inputs in `scenario_verify::bundle_inputs` order ([world] + environments +
+    // vehicles + actor), each pack found by its recorded digest; the changed vehicle chosen by its `vehicles[]` index.
+    let parsed: scviewer_core::scenario_verify::Record = serde_json::from_value(record.clone()).unwrap();
+    let mut by_digest = std::collections::BTreeMap::new();
+    let world = parsed.world.as_ref().expect("phase1_route has a world");
+    by_digest.insert(world.pack_digest.to_ascii_lowercase(), world.pack.clone());
+    for e in &parsed.environments {
+        by_digest.insert(e.pack_digest.to_ascii_lowercase(), e.pack.clone());
     }
-    let vehicles = record["vehicles"].as_array().unwrap();
-    for v in vehicles {
-        inputs.push(read(v["pack"].as_str().unwrap()).0);
+    for v in &parsed.vehicles {
+        by_digest.insert(v.pack_digest.to_ascii_lowercase(), v.pack.clone());
     }
+    let actor = parsed.actor.as_ref().expect("every record has its actor pack");
+    by_digest.insert(actor.pack_digest.to_ascii_lowercase(), actor.pack.clone());
+    let order = scviewer_core::scenario_verify::bundle_inputs(&parsed);
+    let mut inputs: Vec<Bundle> = order.iter().map(|d| read(&by_digest[d]).0).collect();
     let (bundle, digest) = read(record["bundle"]["pack"].as_str().unwrap());
     assert_eq!(digest.to_hex().as_str(), record["bundle"]["digest"].as_str().unwrap());
-    // The changed vehicle: the last one, one object of its vehicle section removed.
-    let last = vehicles.len() - 1;
-    let changed = inputs.last_mut().unwrap();
+    // The changed vehicle: the last one (by its index among the vehicles, not the last input, which is the actor), one
+    // object of its vehicle section removed.
+    let last = parsed.vehicles.len() - 1;
+    let input = 1 + parsed.environments.len() + last;
+    let changed = &mut inputs[input];
     let section = changed.sections.iter_mut().find(|s| matches!(s.body, Body::Vehicle(_))).unwrap();
+    let changed_id = section.id.clone();
     let Body::Vehicle(pack) = &mut section.body else { unreachable!() };
     assert!(pack.objects.pop().is_some());
     let vehicle_bytes = changed.encode().unwrap();
     let merged = Bundle::merge(inputs).unwrap();
     scviewer_core::world_pack::check_bundle(&merged).unwrap();
+    // The witness, tightened: the re-merged bundle differs from the recorded one in that vehicle section only (every
+    // other section, the actor and interior sections included, equal).
+    assert_eq!(merged.sections.len(), bundle.sections.len());
+    for (a, b) in merged.sections.iter().zip(&bundle.sections) {
+        let is_changed = a.id == changed_id && matches!(a.body, Body::Vehicle(_));
+        assert_eq!(a == b, !is_changed, "section {} {}", a.body.kind().name(), a.id);
+    }
     let merged_bytes = merged.encode().unwrap();
     let (_, merged_digest) = Bundle::decode(&merged_bytes).unwrap();
     assert_ne!(merged_digest, digest);
