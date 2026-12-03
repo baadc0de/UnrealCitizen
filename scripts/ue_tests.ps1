@@ -1,47 +1,51 @@
-# Change-aware Unreal automation tests (AGENTS.md "Testing: the fast loop"): runs, in one editor process (-nullrhi),
-# the automation tests a change since a base can affect. From the repository root.
+# Unreal automation tests (AGENTS.md "Testing: the fast loop"), -nullrhi, one editor process per project.
+# From the repository root.
 #
-#   powershell -ExecutionPolicy Bypass -File scripts/ue_tests.ps1           # the gate: modules a change reaches
-#   ... -Fast                                        # iteration: test files a changed file reaches through includes
+#   powershell -ExecutionPolicy Bypass -File scripts/ue_tests.ps1 -Full     # THE GATE: rebuild everything, run every test
+#   ... (no switch)                                  # iteration: the modules a change since -Base reaches
+#   ... -Fast                                        # iteration: the test files a changed file reaches through includes
 #   ... -Base HEAD                                   # uncommitted changes only
-#   ... -Filter 'SCBridge.Scenario+UnrealCitizen.Sim'   # explicit groups (RunTests prefixes)
-#   ... -DryRun -Why                                 # print the selection, the reasons, the rebuilds and the command
-#   ... -Project viewer                              # the viewer project (default: the game; SCViewer's tests run here)
+#   ... -Filter 'SCBridge.Scenario+UnrealCitizen.Sim'   # explicit groups (RunTests prefixes; each must name a test)
+#   ... -DryRun -Why                                 # print the selection, the reasons, the rebuilds and the commands
+#   ... -Project viewer                              # the viewer project (default: the game)
 #   ... -Extra '-UCDeepScenario=phase1_clearance'    # further editor switches, split on spaces
 #   & scripts/ue_tests.ps1 -ExtraArgs @('-SimPackCli=C:\a b\scviewer.exe')   # in-process: one argument per element, kept whole
-#   ... -AllowSkips                                  # accept tests that exit early for a missing prerequisite
 #   ... -NoRebuild                                   # skip the rebuilds (you just built)
 #
-# Selection (the default, for gates). Modules are the *.Build.cs under plugins/, game/Source/, viewer/Source/; a module
-# depends on another its rules name. A changed file inside a module selects it; a Rust crate the editor loads selects
-# its external module through the workspace graph (scripts/lib/affected.ps1: ucsim -> UcSimLib, scbridge-ffi ->
-# SCBridgeLib, the pack writer scviewer-cli -> UnrealCitizenEditor, whose prep tests run it), and so does the corpus
-# UcSimLib stages. Every module depending on a selected one, transitively, is selected too, and every automation test
-# in a selected module runs. Anything else under game/, plugins/ or viewer/ (assets, Config, *.Target.cs, project and
-# plugin descriptors, resources) and any workspace-wide Rust change selects every test.
-# -Fast instead follows includes from the changed C++ to test files (a .cpp also seeds its own header and every project
-# header it includes): quicker, and it can miss a test that reaches the change through another implementation file.
+# The gate (-Full) is what a PR's verification runs, once per push, after the last change: every library rebuilt (header
+# drift checked first), every automation test of the game project (about 10 minutes), and of the viewer project too
+# when anything under viewer/ changed. Selection exists to iterate faster and is not a gate: it can miss a test.
 #
-# Result. Fails on a non-zero editor exit, on any result other than Success, on a selected test that did not run, and
-# on a test that exits early for a missing prerequisite ("<TAG> skipped", "Supply -<switch>", "start the editor with"):
-# it passed without checking, so run its dedicated gate with its prerequisites (scripts/contact_gate.ps1, ...), or pass
-# -AllowSkips. Tests that cannot run in this session (NonNullRHI under -nullrhi; another project's module) are listed as
-# outstanding gates. The log is out/ue-tests/<stamp>/editor.log.
+# Iteration selection. Modules are the *.Build.cs under plugins/, game/Source/, viewer/Source/; a module depends on
+# another its rules name (and SCBridge on SCBridgeImport, whose archive provider its viewer opens at run time). A changed
+# file inside a module selects it; a Rust crate the editor loads selects its external module through the workspace graph
+# (scripts/lib/affected.ps1: ucsim -> UcSimLib, scbridge-ffi -> SCBridgeLib, the pack writer scviewer-cli ->
+# UnrealCitizenEditor), and so do the corpus UcSimLib stages and the scripts that build each library. Every module
+# depending on a selected one is selected too, and every test in a selected module runs. Anything else under game/,
+# plugins/ or viewer/ (assets, Config, *.Target.cs, descriptors) and any workspace-wide Rust change selects every test.
+# -Fast follows includes from the changed C++ to test files instead (a .cpp also seeds its own header and every project
+# header it includes).
+#
+# Result. Fails on a non-zero editor exit, on any result other than Success, and on a selected test that did not run.
+# Prerequisite exits ("<TAG> skipped", "Supply -<switch>", "start the editor with") are reported: such a test passed
+# without checking, and its dedicated gate (scripts/contact_gate.ps1, ...) is the PR's to run. Tests no run here can
+# reach (NonNullRHI under -nullrhi; a module the run projects do not load) are listed as outstanding gates. Logs:
+# out/ue-tests/<stamp>-<project>/editor.log.
 #
 # Freshness. Before the run it checks the staged C headers against the Rust ABI (build_ucsim.ps1 / build_ffi.ps1
-# -CheckHeader: drift fails, never repaired here), then rebuilds what the change can make stale: ucsim.dll, scbridge.dll,
-# the pack writer (into <root>/target, where the prep tests look), and always the editor target (Build.bat -WaitMutex,
-# incremental; it also restages the corpus). One cargo build and one UE build at a time (AGENTS.md).
+# -CheckHeader: drift fails, never repaired here), then rebuilds what the change can make stale (all of it under -Full):
+# ucsim.dll, scbridge.dll, the pack writer (into <root>/target, where the prep tests look), and each project's editor
+# target (Build.bat -WaitMutex, incremental; it also restages the corpus). One cargo build and one UE build at a time.
 param(
     [string]$Base = 'origin/main',
     [string]$Filter = '',
     [ValidateSet('game', 'viewer')][string]$Project = 'game',
     [string]$Extra = '',
     [string[]]$ExtraArgs = @(),
+    [switch]$Full,
     [switch]$Fast,
     [switch]$DryRun,
     [switch]$Why,
-    [switch]$AllowSkips,
     [switch]$NoRebuild,
     [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' })
 )
@@ -62,8 +66,10 @@ $a = Get-AffectedCrates -Root $root -Base $Base
 $rustModule = [ordered]@{ 'ucsim' = 'UcSimLib'; 'scbridge-ffi' = 'SCBridgeLib'; 'scviewer-cli' = 'UnrealCitizenEditor' }
 $rebuild = @{}
 foreach ($k in $rustModule.Keys) { if ($a.All -or ($a.Packages -contains $k)) { $rebuild[$k] = $true } }
-$stagedCorpus = @($a.Files | Where-Object { $_ -match '^crates/uc-conformance/corpus/' })
-if ($stagedCorpus) { $rebuild['ucsim'] = $true }
+# The corpus UcSimLib stages and the scripts that build and stage each library are inputs of that library too.
+if ($a.Files | Where-Object { $_ -match '^(crates/uc-conformance/corpus/|game/scripts/build_ucsim\.ps1$)' }) { $rebuild['ucsim'] = $true }
+if ($a.Files | Where-Object { $_ -match '^scripts/build_ffi\.(ps1|sh)$' }) { $rebuild['scbridge-ffi'] = $true }
+if ($Full) { foreach ($k in $rustModule.Keys) { $rebuild[$k] = $true } }
 
 # Modules, their rules' dependencies on each other, and their automation tests (full name, flags).
 $modules = [ordered]@{}
@@ -83,6 +89,12 @@ foreach ($m in $names) {
             $dependents[$dep] += $m
         }
     }
+}
+# Runtime edges the rules do not name: SCBridgeImport registers the archive provider SCBridge's viewer opens
+# (headless viewer tests exercise it), so SCBridge's tests depend on it at run time.
+if ($modules['SCBridgeImport'] -and $modules['SCBridge']) {
+    if (-not $dependents['SCBridgeImport']) { $dependents['SCBridgeImport'] = @() }
+    $dependents['SCBridgeImport'] += 'SCBridge'
 }
 function Get-Module([string]$Rel) {
     $best = $null
@@ -106,7 +118,12 @@ foreach ($m in $names) {
 
 $selectedTests = @()
 $everything = $false
-if (-not $Filter) {
+if ($Full) {
+    if ($Filter -or $Fast) { throw '-Full runs every test: it takes neither -Filter nor -Fast' }
+    $everything = $true
+    foreach ($m in $names) { $selectedTests += @($modules[$m].Tests) }
+    $selectedTests = @($selectedTests | Sort-Object Name -Unique)
+} elseif (-not $Filter) {
     if ($Fast) {
         $byName = @{}; $includers = @{}
         foreach ($rel in $sources.Keys) {
@@ -139,7 +156,6 @@ if (-not $Filter) {
         foreach ($f in $a.Files) {
             if ($f -notmatch '^(game|plugins|viewer)/') { continue }
             $m = Get-Module $f
-
             if ($m -and $f -notmatch '\.Target\.cs$') { $queue.Enqueue($m); if ($Why) { Write-Host "  $f -> $m" } }
             else { $everything = $true; if ($Why) { Write-Host "  $f -> every test (not inside a module)" } }
         }
@@ -157,36 +173,38 @@ if (-not $Filter) {
         exit 0
     }
 } else {
-    foreach ($m in $names) {
-        $selectedTests += @($modules[$m].Tests | Where-Object { $t = $_; @($Filter.Split('+')) | Where-Object { $_ -and ($t.Name -eq $_ -or $t.Name.StartsWith("$_.")) } })
+    # Each group on its own: one that names no test fails now (another group's results would hide it after the run).
+    $all = @(foreach ($m in $names) { $modules[$m].Tests })
+    foreach ($g in @($Filter.Split('+') | Where-Object { $_ })) {
+        $hit = @($all | Where-Object { $_.Name -eq $g -or $_.Name.StartsWith("$g.") })
+        if (-not $hit.Count) { Write-Host "-Filter group '$g' names no automation test"; exit 1 }
+        $selectedTests += $hit
     }
     $selectedTests = @($selectedTests | Sort-Object Name -Unique)
 }
 
-# What this session can run: the project's modules (the viewer's SCViewer only in the viewer project), not NonNullRHI
-# tests under -nullrhi. The rest are outstanding gates, reported, not run.
-$loaded = if ($Project -eq 'game') { @($names | Where-Object { $_ -ne 'SCViewer' }) } else { @($names | Where-Object { $_ -notmatch '^(UnrealCitizen|UnrealCitizenEditor|UcSimLib)$' }) }
-$outstanding = @($selectedTests | Where-Object { $_.Flags -match 'NonNullRHI' -or $loaded -notcontains $_.Module })
-$runnable = @($selectedTests | Where-Object { $outstanding -notcontains $_ })
-if (-not $Filter) {
-    # RunTests takes prefixes: one per test name (its first three segments), dropping prefixes another covers.
-    $prefixes = @($runnable | ForEach-Object { $p = $_.Name.Split('.'); $p[0..([Math]::Min(2, $p.Count - 1))] -join '.' } | Sort-Object -Unique)
-    $prefixes = @($prefixes | Where-Object { $k = $_; -not ($prefixes | Where-Object { $_ -ne $k -and $k.StartsWith("$_.") }) })
-    if ($everything) { $prefixes = @($runnable | ForEach-Object { $_.Name.Split('.')[0] } | Sort-Object -Unique) }
-    $Filter = $prefixes -join '+'
-}
-Write-Host "tests selected: $($selectedTests.Count) (runnable here: $($runnable.Count); outstanding: $($outstanding.Count))"
-Write-Host "groups: $($Filter -replace '\+', ', ')"
-foreach ($o in $outstanding) { Write-Host "  outstanding: $($o.Name) ($(if ($o.Flags -match 'NonNullRHI') { 'needs a GPU session, not -nullrhi' } else { "module $($o.Module) is not in the $Project project" }))" }
 
-$uproject = if ($Project -eq 'game') { "$root\game\UnrealCitizen.uproject" } else { "$root\viewer\SCViewer.uproject" }
-$outDir = Join-Path $root ("out\ue-tests\" + (Get-Date -Format yyyyMMdd-HHmmss))
-$log = Join-Path $outDir 'editor.log'
-$editor = "$Engine\Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
-$argv = @("`"$uproject`"", "-ExecCmds=`"Automation RunTests $Filter`"", '-TestExit="Automation Test Queue Empty"',
-          '-unattended', '-nullrhi', '-nosplash', '-nopause', '-nosound', "-abslog=`"$log`"") +
-        @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
-$target = if ($Project -eq 'game') { 'UnrealCitizenEditor' } else { 'SCViewerEditor' }
+# The projects to run. The game project loads every module but the viewer's; the gate (-Full) also runs the viewer
+# project when anything under viewer/ changed (its configuration differs, and SCViewer's tests run only there).
+$projects = @($Project)
+if ($Full -and $Project -eq 'game' -and ($a.Files | Where-Object { $_ -match '^viewer/' })) { $projects += 'viewer' }
+function Get-Loaded([string]$Proj) {
+    if ($Proj -eq 'game') { @($names | Where-Object { $_ -ne 'SCViewer' }) }
+    else { @($names | Where-Object { $_ -notmatch '^(UnrealCitizen|UnrealCitizenEditor|UcSimLib)$' }) }
+}
+$runsIn = @{}
+foreach ($t in $selectedTests) {
+    foreach ($proj in $projects) {
+        if ($t.Flags -notmatch 'NonNullRHI' -and (Get-Loaded $proj) -contains $t.Module) { if (-not $runsIn[$proj]) { $runsIn[$proj] = @() }; $runsIn[$proj] += $t; break }
+    }
+}
+$outstanding = @($selectedTests | Where-Object { $t = $_; -not ($projects | Where-Object { $runsIn[$_] -contains $t }) })
+Write-Host "tests selected: $($selectedTests.Count) (outstanding: $($outstanding.Count))"
+foreach ($o in $outstanding) {
+    $reason = if ($o.Flags -match 'NonNullRHI') { 'needs a GPU session, not -nullrhi' } else { "module $($o.Module) is not loaded by: $($projects -join ', ')" }
+    Write-Host "  outstanding: $($o.Name) ($reason)"
+}
+
 $ps = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File')
 $steps = @()
 if (-not $NoRebuild) {
@@ -197,12 +215,35 @@ if (-not $NoRebuild) {
     if ($rebuild['scbridge-ffi']) { $steps += ,@('scbridge.dll', 'powershell', ($ps + @("$root\scripts\build_ffi.ps1"))) }
     # The prep tests open <root>/target/debug/scviewer.exe: build exactly there, whatever CARGO_TARGET_DIR says.
     if ($rebuild['scviewer-cli']) { $steps += ,@('the pack writer', 'cargo', @('build', '--locked', '-q', '-p', 'scviewer-cli', '--bin', 'scviewer', '--target-dir', "$root\target")) }
-    $steps += ,@("the $target target", "$Engine\Engine\Build\BatchFiles\Build.bat", @($target, 'Win64', 'Development', "-Project=$uproject", '-WaitMutex'))
+    foreach ($proj in $projects) {
+        $target = if ($proj -eq 'game') { 'UnrealCitizenEditor' } else { 'SCViewerEditor' }
+        $uproject = if ($proj -eq 'game') { "$root\game\UnrealCitizen.uproject" } else { "$root\viewer\SCViewer.uproject" }
+        $steps += ,@("the $target target", "$Engine\Engine\Build\BatchFiles\Build.bat", @($target, 'Win64', 'Development', "-Project=$uproject", '-WaitMutex'))
+    }
 }
 foreach ($s in $steps) { Write-Host "rebuild $($s[0]): $($s[1]) $($s[2] -join ' ')" }
-Write-Host "$editor $($argv -join ' ')"
+$stamp = Get-Date -Format yyyyMMdd-HHmmss
+$editor = "$Engine\Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
+$plans = foreach ($proj in $projects) {
+    $runnable = @($runsIn[$proj])
+    if (-not $runnable.Count) { continue }
+    # RunTests takes prefixes: one per test name (its first three segments), dropping prefixes another covers; every
+    # test of a project is its top-level names.
+    $prefixes = @($runnable | ForEach-Object { $p = $_.Name.Split('.'); $p[0..([Math]::Min(2, $p.Count - 1))] -join '.' } | Sort-Object -Unique)
+    $prefixes = @($prefixes | Where-Object { $k = $_; -not ($prefixes | Where-Object { $_ -ne $k -and $k.StartsWith("$_.") }) })
+    if ($everything) { $prefixes = @($runnable | ForEach-Object { $_.Name.Split('.')[0] } | Sort-Object -Unique) }
+    $uproject = if ($proj -eq 'game') { "$root\game\UnrealCitizen.uproject" } else { "$root\viewer\SCViewer.uproject" }
+    $outDir = Join-Path $root "out\ue-tests\$stamp-$proj"
+    $log = Join-Path $outDir 'editor.log'
+    # Not -nosound: the audio tests decode BINKA, whose codec factory -nosound leaves unregistered.
+    $argv = @("`"$uproject`"", "-ExecCmds=`"Automation RunTests $($prefixes -join '+')`"", '-TestExit="Automation Test Queue Empty"',
+              '-unattended', '-nullrhi', '-nosplash', '-nopause', "-abslog=`"$log`"") +
+            @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
+    Write-Host "$proj ($($runnable.Count) tests): $editor $($argv -join ' ')"
+    [pscustomobject]@{ Project = $proj; Runnable = $runnable; OutDir = $outDir; Log = $log; Argv = $argv }
+}
 if ($DryRun) { exit 0 }
-if (-not $runnable.Count) { Write-Host 'nothing runnable in this session; the outstanding gates above remain'; exit 1 }
+if (-not @($plans).Count) { Write-Host 'nothing runnable in this session; the outstanding gates above remain'; exit 1 }
 Push-Location $root
 try {
     foreach ($s in $steps) {
@@ -211,25 +252,34 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "$($s[0]) failed ($LASTEXITCODE): the run would test stale or drifted artifacts" }
     }
 } finally { Pop-Location }
-New-Item -ItemType Directory -Force $outDir | Out-Null
-$start = Get-Date
-Push-Location $root
-try { $p = Start-Process -FilePath $editor -PassThru -NoNewWindow -Wait -ArgumentList $argv } finally { Pop-Location }
-$text = Get-Content $log -Raw
-if ($null -eq $text) { $text = '' }
-$tests = @([regex]::Matches($text, 'Test Completed\. Result=\{(\w+)\} Name=\{([^}]+)\} Path=\{([^}]+)\}') | ForEach-Object {
-    [pscustomobject]@{ Result = $_.Groups[1].Value; Test = $_.Groups[3].Value } })
-$bad = @($tests | Where-Object Result -ne 'Success')
-# Every selected runnable test must have run (a complex test reports its cases as "<name> <case>" or "<name>.<case>").
-$notRun = @($runnable | Where-Object { $n = $_.Name; -not ($tests | Where-Object { $_.Test -eq $n -or $_.Test.StartsWith("$n.") -or $_.Test.StartsWith("$n ") }) } | ForEach-Object Name)
-# Early exits for a missing prerequisite: "<TAG> skipped" (UCCONTACT, UCDEEP, UCTERRAIN, UCWITNESS, UCGRANT_GATE,
-# UCRECORDONLY, PACKAGE_RULES), "Supply -<switch>" (the gangway package test), "start the editor with".
-$skips = @([regex]::Matches($text, '(\b[A-Z][A-Z0-9_]{3,}\b[^\r\n]{0,80}?\bskipped\b|\bSupply -[A-Za-z]|start the editor with)[^\r\n]*') | ForEach-Object { $_.Value } | Sort-Object -Unique)
-$bad | Format-Table -AutoSize | Out-Host
-if ($notRun) { "selected tests that did not run:"; $notRun | ForEach-Object { "  $_" } }
-if ($skips) { "tests that exited early for a missing prerequisite:"; $skips | ForEach-Object { "  $_" } }
+
+$failed = $false
+foreach ($plan in $plans) {
+    New-Item -ItemType Directory -Force $plan.OutDir | Out-Null
+    $start = Get-Date
+    Push-Location $root
+    # Wait for the editor alone: Start-Process -Wait also waits for its descendants, and the editor leaves zenserver.exe
+    # (the shared derived-data server) running after it exits. Reading Handle keeps the exit code available.
+    try { $p = Start-Process -FilePath $editor -PassThru -NoNewWindow -ArgumentList $plan.Argv; $null = $p.Handle; $p.WaitForExit() } finally { Pop-Location }
+    $text = Get-Content $plan.Log -Raw
+    if ($null -eq $text) { $text = '' }
+    $tests = @([regex]::Matches($text, 'Test Completed\. Result=\{(\w+)\} Name=\{([^}]+)\} Path=\{([^}]+)\}') | ForEach-Object {
+        [pscustomobject]@{ Result = $_.Groups[1].Value; Test = $_.Groups[3].Value } })
+    $bad = @($tests | Where-Object Result -ne 'Success')
+    # Every selected runnable test must have run (a complex test reports its cases as "<name> <case>" or "<name>.<case>").
+    $notRun = @($plan.Runnable | Where-Object { $n = $_.Name; -not ($tests | Where-Object { $_.Test -eq $n -or $_.Test.StartsWith("$n.") -or $_.Test.StartsWith("$n ") }) } | ForEach-Object Name)
+    # Early exits for a missing prerequisite, reported (not judged: a test may also log "skipped" on purpose):
+    # "<TAG> skipped" (UCCONTACT, UCDEEP, UCTERRAIN, UCWITNESS, UCGRANT_GATE, UCRECORDONLY, PACKAGE_RULES),
+    # "Supply -<switch>", "start the editor with". Their dedicated gates are the PR's to run.
+    $skips = @([regex]::Matches($text, '(\b[A-Z][A-Z0-9_]{3,}\b[^\r\n]{0,80}?\bskipped\b|\bSupply -[A-Za-z]|start the editor with)[^\r\n]*') | ForEach-Object { $_.Value } | Sort-Object -Unique)
+    Write-Host "== $($plan.Project)"
+    $bad | Format-Table -AutoSize | Out-Host
+    if ($notRun) { "selected tests that did not run:"; $notRun | ForEach-Object { "  $_" } }
+    if ($skips) { "prerequisite exits (run their dedicated gates):"; $skips | ForEach-Object { "  $_" } }
+    "$($plan.Project): exit=$($p.ExitCode) tests=$($tests.Count) failed=$($bad.Count) not_run=$($notRun.Count) prerequisite_exits=$($skips.Count) seconds=$([int]((Get-Date) - $start).TotalSeconds) log=$($plan.Log)"
+    if ($p.ExitCode -ne 0 -or $tests.Count -eq 0 -or $bad.Count -or $notRun.Count) { $failed = $true }
+}
 if ($outstanding) { "outstanding gates (not runnable here):"; $outstanding | ForEach-Object { "  $($_.Name)" } }
-"exit=$($p.ExitCode) tests=$($tests.Count) failed=$($bad.Count) not_run=$($notRun.Count) prerequisite_exits=$($skips.Count) outstanding=$($outstanding.Count) seconds=$([int]((Get-Date) - $start).TotalSeconds) log=$log"
-if ($p.ExitCode -ne 0 -or $tests.Count -eq 0 -or $bad.Count -or $notRun.Count -or ($skips.Count -and -not $AllowSkips)) { 'FAIL'; exit 1 }
+if ($failed) { 'FAIL'; exit 1 }
 if ($outstanding) { 'PASS (with the outstanding gates above)' } else { 'PASS' }
 exit 0

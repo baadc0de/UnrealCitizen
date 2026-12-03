@@ -54,6 +54,13 @@ fn live_package_cache_round_trip_and_progress() {
         session.loaded.get().is_none(),
         "package hit must avoid archive processing"
     );
+    // A mixed sequence: a clip catalogue this cache has never held misses, then the package hits again. The last
+    // status reads Hit; the counts keep the miss (prep reports it).
+    assert_eq!(session.clip_catalogue_cached("AEGS_Gladius").unwrap().cache_status, CacheStatus::Miss);
+    let again = session.export_entity_decomposed_mem_cached("AEGS_Gladius", &options, None).unwrap();
+    assert_eq!(again.cache_status, CacheStatus::Hit);
+    assert_eq!(session.cache_status(), CacheStatus::Hit);
+    assert_eq!(session.cache_counts(), (3, 1));
     assert!(session.cache_evict(0).unwrap() >= cold.value.len() as u64);
 }
 #[test]

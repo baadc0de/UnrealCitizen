@@ -164,7 +164,8 @@ impl Session {
     pub fn cache_status(&self) -> CacheStatus {
         self.status.get()
     }
-    /// Cached operations since the session opened, the index load included: `(hits, misses)`. A command that runs
+    /// Cache lookups since the session opened (the index load, packages, player kits and clips, clip catalogues;
+    /// operations that never use the cache are not counted): `(hits, misses)`. A command that runs
     /// several (a vehicle's package, then its player clips) can end on a hit after an expensive miss, which
     /// `cache_status` alone would hide.
     pub fn cache_counts(&self) -> (u32, u32) {
@@ -329,7 +330,7 @@ impl Session {
             "upstream returned an empty bundled GLB"
         );
         self.checkpoint(cancel, 1.0, "GLB ready")?;
-        self.record_cache(CacheStatus::Miss);
+        self.status.set(CacheStatus::Miss);
         Ok(result.glb)
     }
     pub fn geometry_file_glb(&self, p4k_path: &str) -> Result<Vec<u8>> {
@@ -350,7 +351,7 @@ impl Session {
             metadata.clone()
         };
         let bytes = starbreaker_3d::skin_to_glb(&streams, Some(&metadata))?;
-        self.record_cache(CacheStatus::Miss);
+        self.status.set(CacheStatus::Miss);
         Ok(bytes)
     }
     pub fn export_entity_glb_cached(
