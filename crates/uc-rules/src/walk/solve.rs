@@ -37,11 +37,36 @@ pub struct Con {
     pub delta: f64,
 }
 
-impl Con {
-    /// Whether this contact is the farther member of an opposing pair in `cons` (clause (i)).
-    fn farther_of_pair(&self, cons: &[Con]) -> bool {
-        cons.iter().any(|o| geom::len(geom::add(self.n_w, o.n_w)) < 1e-6 && (self.delta, self.key) > (o.delta, o.key))
+/// Each contact's opposing-pair allowance (clause (i)): `ε` for the farther of an antiparallel pair (`|n̂_A + n̂_B| < 10⁻⁶`;
+/// the larger `δ`, ties to the higher key), else 0 — classified once when the contact set is frozen, by buckets of the
+/// normals at 10⁻⁶ per component (a partner lies in one of the 27 cells around the negated normal), so a dense fan of
+/// faces costs no pair scan (Astra r4 of PR #107, finding 7). Returns the allowances and the pairs compared.
+pub fn pair_slack(cons: &[Con]) -> (Vec<f64>, u64) {
+    let cell = |n: V| n.map(|c| libm::floor(c * 1e6) as i64);
+    let mut buckets: std::collections::BTreeMap<[i64; 3], Vec<usize>> = Default::default();
+    for (j, c) in cons.iter().enumerate() {
+        buckets.entry(cell(c.n_w)).or_default().push(j);
     }
+    let mut checks = 0u64;
+    let slack = cons
+        .iter()
+        .map(|c| {
+            let at = cell(geom::scale(c.n_w, -1.0));
+            let mut farther = false;
+            for d in 0..27i64 {
+                let k = [at[0] + d % 3 - 1, at[1] + (d / 3) % 3 - 1, at[2] + d / 9 - 1];
+                for &o in buckets.get(&k).map_or(&[][..], |v| v.as_slice()) {
+                    checks += 1;
+                    let o = &cons[o];
+                    if geom::len(geom::add(c.n_w, o.n_w)) < 1e-6 && (c.delta, c.key) > (o.delta, o.key) {
+                        farther = true;
+                    }
+                }
+            }
+            if farther { EPS_PAIR } else { 0.0 }
+        })
+        .collect();
+    (slack, checks)
 }
 
 /// A face of the problem: a contact, or a per-axis limit (`axis`, `+` or `−`, the bound).
@@ -58,13 +83,22 @@ pub struct Problem<'a> {
     pub plane: Option<V>,
     /// `lo ≤ v_k ≤ hi` per axis (velocity solves).
     pub limits: Option<[(i128, i128); 3]>,
+    /// Each contact's opposing-pair allowance ([`pair_slack`]), and the work counted (pairs compared, faces evaluated).
+    slack: Vec<f64>,
+    pub pair_checks: u64,
+    pub evaluations: std::cell::Cell<u64>,
 }
 
 fn f(v: [i128; 3]) -> V {
     v.map(|c| c as f64)
 }
 
-impl Problem<'_> {
+impl<'a> Problem<'a> {
+    /// The problem over a frozen contact set, its pair allowances classified once.
+    pub fn new(x: [i128; 3], cons: &'a [Con], plane: Option<V>, limits: Option<[(i128, i128); 3]>) -> Self {
+        let (slack, pair_checks) = pair_slack(cons);
+        Problem { x, cons, plane, limits, slack, pair_checks, evaluations: Default::default() }
+    }
     fn h(&self, v: [i128; 3]) -> f64 {
         self.plane.map_or(0.0, |n| geom::dot(f(v), n))
     }
@@ -74,8 +108,8 @@ impl Problem<'_> {
             Face::Con(j) => {
                 let c = &self.cons[j];
                 let carried = c.carry.vector(x);
-                let slack = if c.farther_of_pair(self.cons) { EPS_PAIR } else { 0.0 };
-                -geom::dot(f(carried), c.n_m) - c.a - slack
+                self.evaluations.set(self.evaluations.get() + 1);
+                -geom::dot(f(carried), c.n_m) - c.a - self.slack[j]
             }
             Face::Limit(k, upper) => {
                 let (lo, hi) = self.limits.expect("limits")[k];
@@ -224,6 +258,25 @@ impl Problem<'_> {
             _ => n,
         }
     }
+    /// The most violated face at `at` among those `eligible` admits (positive violation), ties to the lower canonical key,
+    /// contacts before the limit faces, those in axis order, `+` before `−` (§4.5 step 2).
+    fn most_violated(&self, at: [i128; 3], eligible: impl Fn(Face) -> bool) -> Option<Face> {
+        let order = |face: Face| match face {
+            Face::Con(j) => (0, Some(self.cons[j].key), 0, false),
+            Face::Limit(k, upper) => (1, None, k, !upper),
+        };
+        let mut worst: Option<(f64, Face)> = None;
+        for face in self.faces() {
+            if !eligible(face) {
+                continue;
+            }
+            let v = self.violation(face, at);
+            if v > 0.0 && worst.is_none_or(|(w, wf)| v > w || (v == w && order(face) < order(wf))) {
+                worst = Some((v, face));
+            }
+        }
+        worst.map(|(_, f)| f)
+    }
     /// The fallback's one direction (§4.5 step 4, finding r21-5) at the nearest rounding `at`: the normalised sum of the
     /// feasible-side normals of everything `F` refuses there, under the grounded law projected into the support plane;
     /// when that sum is shorter than 10⁻³ (opposing failures), the most violated face's alone, projected likewise (ties
@@ -242,18 +295,7 @@ impl Problem<'_> {
         }
         let mut u = onto_plane(u);
         if geom::len(u) < 1e-3 {
-            let order = |face: Face| match face {
-                Face::Con(j) => (0, Some(self.cons[j].key), 0, false),
-                Face::Limit(k, upper) => (1, None, k, !upper),
-            };
-            let mut worst: Option<(f64, Face)> = None;
-            for face in self.faces() {
-                let v = self.violation(face, at);
-                if v > 0.0 && worst.is_none_or(|(w, wf)| v > w || (v == w && order(face) < order(wf))) {
-                    worst = Some((v, face));
-                }
-            }
-            u = onto_plane(self.outward(worst?.1));
+            u = onto_plane(self.outward(self.most_violated(at, |_| true)?));
             if geom::len(u) < 1e-3 {
                 return None;
             }
@@ -329,7 +371,7 @@ mod tests {
             b.key.2 = kb;
             let cons = [a, b];
             // 1,000 mm along the corridor with 0.5 mm into the nearer wall (−X).
-            let (v, _) = Problem { x: [-1_800_000, 3_600_000_000, 0], cons: &cons, plane: None, limits: None }.solve();
+            let (v, _) = Problem::new([-1_800_000, 3_600_000_000, 0], &cons, None, None).solve();
             assert!((0..=3).contains(&v[0]), "{v:?}");
             assert_eq!(v[1], 3_600_000_000);
         }
@@ -341,7 +383,7 @@ mod tests {
     fn review_r20() {
         let s = 1.0 / 2f64.sqrt();
         let cons = [wall([s, s, 0.0], 0.0), wall([0.0, 1.0, 0.0], 0.0)];
-        let p = Problem { x: [-100, -101, 3_600_000_000], cons: &cons, plane: None, limits: None };
+        let p = Problem::new([-100, -101, 3_600_000_000], &cons, None, None);
         assert_eq!(p.solve().0, [0, 0, 3_600_000_000]);
     }
 
@@ -352,7 +394,7 @@ mod tests {
         let n = geom::normalise([-2.0, 1.0, 0.0]).unwrap();
         let cons = [wall(n, 0.0)];
         let lim = 6_000_000_000i128;
-        let p = Problem { x: [lim, lim, 0], cons: &cons, plane: None, limits: Some([(-lim, lim); 3]) };
+        let p = Problem::new([lim, lim, 0], &cons, None, Some([(-lim, lim); 3]));
         let (v, _) = p.solve();
         assert!((v[0] - 3_000_000_000).abs() <= 2 && v[1] == lim && v[2] == 0, "{v:?}");
     }
@@ -375,7 +417,7 @@ mod tests {
             a.key.2 = ka;
             b.key.2 = kb;
             let cons = [a, b];
-            let p = Problem { x: [5, 0, 0], cons: &cons, plane: None, limits: None };
+            let p = Problem::new([5, 0, 0], &cons, None, None);
             assert!(close(p.fallback_direction([5, 0, 0]).expect("a direction"), [1.0, 0.0, 0.0]), "the most violated, keys {ka} {kb}");
         }
         // Grounded: slopes (±0.6, 0, 0.8) refused together sum to (0, 0, 1.6), nothing in the plane: the more violated's
@@ -383,15 +425,15 @@ mod tests {
         let s1 = wall([0.6, 0.0, 0.8], -30.0);
         let s2 = wall([-0.6, 0.0, 0.8], -10.0);
         let cons = [s1, s2];
-        let p = Problem { x: [0, 0, 0], cons: &cons, plane: Some([0.0, 0.0, 1.0]), limits: None };
+        let p = Problem::new([0, 0, 0], &cons, Some([0.0, 0.0, 1.0]), None);
         assert!(close(p.fallback_direction([0, 0, 0]).expect("a direction"), [1.0, 0.0, 0.0]));
         // Velocity: a contact `v_x ≥ 120` against the `+x` limit 100 at v_x = 110 — violated by 10 each: the contact first.
         let cons = [wall([1.0, 0.0, 0.0], -120.0)];
-        let p = Problem { x: [110, 0, 0], cons: &cons, plane: None, limits: Some([(-100, 100); 3]) };
+        let p = Problem::new([110, 0, 0], &cons, None, Some([(-100, 100); 3]));
         assert_eq!(p.violation(Face::Con(0), [110, 0, 0]), p.violation(Face::Limit(0, true), [110, 0, 0]));
         assert!(close(p.fallback_direction([110, 0, 0]).expect("a direction"), [1.0, 0.0, 0.0]), "a contact before a limit face");
         // The limit face alone more violated: its `−x`.
-        let p = Problem { x: [115, 0, 0], cons: &cons, plane: None, limits: Some([(-100, 100); 3]) };
+        let p = Problem::new([115, 0, 0], &cons, None, Some([(-100, 100); 3]));
         assert!(close(p.fallback_direction([115, 0, 0]).expect("a direction"), [-1.0, 0.0, 0.0]), "the limit face");
     }
 }
@@ -408,9 +450,38 @@ mod rounding_tests {
     fn an_integral_proposal_rounds_to_itself() {
         let c = Con { n_w: [0.8, -0.6, 0.0], n_m: [0.8, -0.6, 0.0], carry: Default::default(), a: 0.0, key: (0, Key { object: 0, endpoint: 0, triangle: 0 }, 1), delta: 360.0 };
         let cons = [c];
-        let p = Problem { x: [0, 1, 100], cons: &cons, plane: None, limits: None };
+        let p = Problem::new([0, 1, 100], &cons, None, None);
         assert_eq!(p.roundings([0.0, 1.0, 100.0]), vec![[0, 1, 100]]);
         assert_eq!(p.roundings([0.5, 1.0, 100.0]).len(), 2);
         assert_eq!(p.solve().0, [0, 0, 100]);
+    }
+}
+#[cfg(test)]
+mod round4_tests {
+    use super::*;
+    use crate::broad::Key;
+
+    fn wall(n: V, a: f64, t: u32) -> Con {
+        Con { n_w: n, n_m: n, carry: Default::default(), a, key: (0, Key { object: 0, endpoint: 0, triangle: t }, 1), delta: 360.0 }
+    }
+
+    /// Finding 7: the pair allowances are classified once, by buckets of the normals, so a dense fan of 1,024 touching
+    /// faces (normals over one hemisphere, no antiparallel pair) costs no pair scan, and the whole airborne displacement
+    /// solve against it stays within §4.5's work budget of 436,096 face evaluations (before, the first feasibility test
+    /// alone compared 1,048,576 pairs).
+    #[test]
+    fn a_dense_fan_stays_within_the_work_budget() {
+        let cons: Vec<Con> = (0..1_024u32)
+            .map(|i| {
+                let (th, ph) = (f64::from(i) * 2.399_963, 0.2 + 1.2 * f64::from(i) / 1_024.0);
+                let n = [libm::cos(th) * libm::sin(ph), libm::sin(th) * libm::sin(ph), libm::cos(ph)];
+                wall(n, 0.0, i)
+            })
+            .collect();
+        let p = Problem::new([1_000, -700, -3_600_000], &cons, None, None);
+        assert_eq!(p.pair_checks, 0, "no antiparallel partner to compare");
+        let _ = p.solve();
+        let work = p.evaluations.get() + p.pair_checks;
+        assert!(work <= 436_096, "{work} evaluations");
     }
 }

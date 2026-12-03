@@ -460,10 +460,10 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
             let m = &ctx.members[mi];
             cons.push(Con { n_w: n, n_m: m.end.direction_f64(n), carry: m.end.clone(), a: 0.0, key: (face.member, face.key, face.face), delta: dims.r_mm });
         }
-        let (x2, stuck) = Problem { x, cons: &cons, plane, limits: None }.solve();
+        let (x2, stuck) = Problem::new(x, &cons, plane, None).solve();
         let lim = i128::from(input::VEL_MAX);
         let limits: [(i128, i128); 3] = std::array::from_fn(|i| (-lim - v_t[i], lim - v_t[i]));
-        let (u2, _) = Problem { x: u, cons: &cons, plane, limits: Some(limits) }.solve();
+        let (u2, _) = Problem::new(u, &cons, plane, Some(limits)).solve();
         u = u2;
         if stuck {
             counted.blocked = true;
@@ -518,7 +518,7 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
             if !cons.is_empty() {
                 let lim = i128::from(input::VEL_MAX);
                 let limits: [(i128, i128); 3] = std::array::from_fn(|i| (-lim - v_t[i], lim - v_t[i]));
-                let (u2, _) = Problem { x: u, cons: &cons, plane, limits: Some(limits) }.solve();
+                let (u2, _) = Problem::new(u, &cons, plane, Some(limits)).solve();
                 vel_out = std::array::from_fn(|i| i128::from(sat(u2[i] + v_t[i])));
             }
             feet = clear.iter().rev().copied().find(|&p| p != feet && passes(p)).unwrap_or(reference);
