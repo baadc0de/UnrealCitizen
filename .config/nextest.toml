@@ -25,11 +25,16 @@ test-group = "heavy"
 # Long runs on request (`UC_ORACLE_CASTS=100000`, the brief's 10⁵ casts) must not be cut off: two hours.
 slow-timeout = { period = "60s", terminate-after = 120 }
 
-[[profile.default.overrides]]
-# The real-pack and P4k tests are `#[ignore]`d and run with `--run-ignored only`; they load gigabytes each.
-filter = 'binary(/^(walk_real|actor_interior|environment_live|aero_live)$/)'
-test-group = "heavy"
+[profile.archive]
+# The real-pack and P4k tests: `#[ignore]`d, each loads gigabytes and may run for many minutes. Run them with this
+# profile and `--run-ignored only` (scripts/test.ps1 -Profile archive -Pass '--run-ignored only' ...): one test at a
+# time, never cut off before two hours. Any `#[ignore]`d test belongs here, present and future, without a list to keep.
+test-threads = 1
 slow-timeout = { period = "60s", terminate-after = 120 }
+failure-output = "final"
+status-level = "pass"
+final-status-level = "slow"
+fail-fast = false
 
 [profile.quick]
 # The inner loop: everything except the heavy tests above. Pair it with a filter for the area being changed

@@ -88,34 +88,43 @@ inherit for all Rust that touches the vendored crates).
 
 ## Testing: the fast loop
 
-Iterate on the narrowest check that can fail, and run the wide gates once per push or review round, not per edit
-(measured 2026-12-03 on WP-F8 PR 2: an agent spent about an hour of a six-hour round waiting on re-prepping all
-four scenarios and 20 minutes on full editor test runs).
+Iterate on the narrowest check that can fail; run the wide gates after the **last** change they cover, once per push
+or review round, not after every edit (measured 2026-12-03 on WP-F8 PR 2: an agent spent about an hour of a six-hour
+round waiting on re-prepping all four scenarios and 20 minutes on full editor test runs). Narrow checks never replace a
+gate the PR needs: every gate a PR's verification lists runs on the head that is pushed.
 
 - **Rust: [cargo-nextest](https://nexte.st)** (`cargo-nextest.exe` in `~/.cargo/bin`, the prebuilt binary from
   `https://get.nexte.st/latest/windows`; config `.config/nextest.toml`). Each test runs in its own process, all binaries
   in parallel: the rules crates' 622 tests take 100 s, nearly all of it four tests (the narrow-phase oracle's random
   casts, 99 s); the `quick` profile runs the other 618 in 5 s.
-  - While iterating: `scripts/test.ps1` runs the **quick** profile (no heavy tests, fail-fast) for the crates changed
-    since `origin/main` and every crate depending on them; `-Base HEAD` takes uncommitted changes only;
-    `-Expr '<filterset>'` narrows further (`package(uc-rules) & binary(/^walk/)`, `test(/seat_exit/)`); `-Filter <name>`
-    matches test names. Or directly: `cargo nextest run -p uc-rules --profile quick -E 'binary(=walk_exit)'`.
+  - While iterating: `scripts/test.ps1` runs the **quick** profile (no heavy tests, fail-fast) for the crates a change
+    since `origin/main` can affect: the crates it belongs to, the crates whose string literals name it or its
+    directory (fixtures, corpus files, `game/Config`, other crates' test data), and every workspace crate depending on
+    those; a root manifest, `Cargo.lock`, `.cargo`, the nextest config or the StarBreaker submodule selects every
+    crate. `-Why` prints the reasons; `-Base HEAD` takes uncommitted changes only; `-Expr '<filterset>'` narrows within
+    that scope (`binary(/^walk/)`, `test(/seat_exit/)`); `-Filter <name>` matches test names. Or directly:
+    `cargo nextest run -p uc-rules --profile quick -E 'binary(=walk_exit)'`.
   - Before a push: `scripts/test.ps1 -Full` (every workspace test, the `default` profile, heavy tests one at a time).
-  - Real-pack and P4k tests stay `#[ignore]`d: `-Pass '--run-ignored only'` with a filter for the one you need.
+  - Real-pack and P4k tests stay `#[ignore]`d and run with the `archive` profile, one at a time, never cut off before
+    two hours: `scripts/test.ps1 -Profile archive -Package <crate> -Pass '--run-ignored only' -Filter <name>`.
   - Build only what you run: `-p <crate>` (or the script) builds those crates' test binaries; `--workspace` builds the
     viewer's (StarBreaker) as well.
-- **Unreal automation: `scripts/ue_tests.ps1`** runs, in one editor process, only the groups whose test files are or
-  include the C++ changed since `origin/main` (and `UnrealCitizen.Sim` / `.Prepare` when the rules or the pack writer
-  changed; rebuild `ucsim.dll` with `game/scripts/build_ucsim.ps1` first). `-Filter 'A+B'` names groups explicitly;
-  `-DryRun` shows the selection. `game/scripts/sim-tests.ps1` (two fresh-editor runs) is for session-lifetime checks.
-  Run the whole affected set once per push, not after every edit; skip it when no C++ and no editor-loaded Rust changed.
+- **Unreal automation: `scripts/ue_tests.ps1`** runs, in one editor process, the groups a change can reach: test files
+  that include a changed file transitively (a `.cpp` change counts as a change to its header too), and the groups of
+  the Rust the editor loads (`ucsim.dll`, the pack writer, the archive library) through the dependency graph; rebuild
+  `ucsim.dll` with `game/scripts/build_ucsim.ps1` first. It fails on a requested group that ran nothing and on a test
+  that logged `<TAG> skipped` (such a test passes without checking: run its dedicated gate, for example
+  `scripts/contact_gate.ps1`). `-Filter 'A+B'` names groups; `-DryRun -Why` shows the selection.
+  `game/scripts/sim-tests.ps1` (two fresh-editor runs) is for session-lifetime checks. Run the affected set after the
+  last C++ or editor-loaded Rust change of a round; skip it when neither changed.
 - **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
-  packs or record a change can alter**, and once per round, not per fix. A warm archive cache makes a pack seconds
-  (the large hangar 5–9 s); a miss costs one to four minutes per environment. Each child's `SC_PREPARE_CHILD` line
-  ends with `cache=hit|miss`: a miss on a source prep already wrote means the cache was lost — report it rather than
-  re-running. Run prep from the checkout it prepares (the cache is `./cache` of the repository root).
-- **Wide gates, once per round:** `scripts/check_determinism.ps1` when rules changed; the cost measurement when the
-  motor or its queries changed; the contact gate when placement or contact changed.
+  packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
+  a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack
+  seconds (the large hangar 5–9 s); a miss costs one to four minutes per environment. Each child's `SC_PREPARE_CHILD`
+  line ends with `cache=hit|miss`: a miss on a source prep already wrote means the cache was lost; report it. Run prep
+  from the checkout it prepares (the cache is `./cache` of the repository root).
+- **Wide gates, after the last change they cover:** `scripts/check_determinism.ps1` when rules changed; the cost
+  measurement when the motor or its queries changed; the contact gate when placement or contact changed.
 
 ## Working rules
 
