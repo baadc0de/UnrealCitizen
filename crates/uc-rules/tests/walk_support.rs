@@ -389,3 +389,133 @@ fn the_three_phases_of_a_sustained_pinch() {
         }
     }
 }
+
+fn cuboid(lo: [i32; 3], hi: [i32; 3]) -> Vec<Triangle> {
+    let p = |x: usize, y: usize, z: usize| [if x == 0 { lo[0] } else { hi[0] }, if y == 0 { lo[1] } else { hi[1] }, if z == 0 { lo[2] } else { hi[2] }];
+    [
+        quad(p(0, 0, 0), p(0, 1, 0), p(1, 1, 0), p(1, 0, 0)),
+        quad(p(0, 0, 1), p(1, 0, 1), p(1, 1, 1), p(0, 1, 1)),
+        quad(p(0, 0, 0), p(1, 0, 0), p(1, 0, 1), p(0, 0, 1)),
+        quad(p(0, 1, 0), p(0, 1, 1), p(1, 1, 1), p(1, 1, 0)),
+        quad(p(0, 0, 0), p(0, 0, 1), p(0, 1, 1), p(0, 1, 0)),
+        quad(p(1, 0, 0), p(1, 1, 0), p(1, 1, 1), p(1, 0, 1)),
+    ]
+    .concat()
+}
+/// A ship with its own grid (x, y ±5 m, z −1 … 4 m, −9.81 m/s² in its frame) over a deck of ±12 m: a walker inside the
+/// box is in the ship's frame, one walking out past it relocates to the hangar's, still on the deck.
+fn gridded(id: &str) -> Vec<Section> {
+    let mut s = ship(
+        id,
+        vec![
+            object("deck", level(0, [-12_000, -12_000], [12_000, 12_000])),
+            Object { id: "grid".into(), layer: Layer::Grid, triangles: cuboid([-5_000, -5_000, -1_000], [5_000, 5_000, 4_000]), aperture: None, open_triangles: None },
+        ],
+    );
+    if let Body::Interior(i) = &mut s[2].body {
+        i.grid = Some(Grid { gravity_um_s2: [0, 0, -9_810_000], inherit: false, extent: None });
+        i.provenance = i.provenance_rows().into_iter().map(|r| format!("test:{r}")).collect();
+    }
+    s
+}
+fn walk(sim: &Sim<Coast>, facing: u32) -> Op {
+    let w = uc_rules::command::Walk {
+        pose_epoch: 1,
+        move_ppm: [1_000_000, 0],
+        facing,
+        gait: 4,
+        jump_seq: 0,
+        crouch: 0,
+        hold_ticks: 60,
+        action: 0,
+        action_ref: 0,
+        action_end: 0,
+        place_mm: [0; 3],
+    };
+    Op::Walk(sim.fence(WALKER), w)
+}
+fn ship_walker(sim: &mut Sim<Coast>, local_mm: [i64; 3]) {
+    let frame = sim.e(40).ship.as_ref().unwrap().frame;
+    let op = Op::Create(Create { id: Some(PersistId(WALKER)), kind: Kind::Walker, frame, content: 0, pos_mm: local_mm, vel_mm_s: [0; 3], orientation: [0; 4] });
+    assert_eq!(sim.now(op), Code::Applied);
+}
+
+/// The frame-local walk is the frame's (finding r5-10): a walker in a ship's frame walking for 60 ticks across the deck
+/// of a parent ship flying at 500 m/s and rolling at 5°/s — its ship-frame pose, velocity and walker part bit-identical
+/// at every tick to the same walk on the stationary ship; and on a ship rolled 30° at rest, standing on its own deck under
+/// its own grid's gravity (the sampled gravity the grid's, in the ship's frame).
+#[test]
+fn the_frame_local_walk_on_a_moving_rolling_ship() {
+    let run = |vel: [i64; 3], angular: [i64; 3], q: [i32; 4]| -> Vec<(uc_rules::position::Exact, [i64; 3], uc_rules::registry::WalkerPart)> {
+        let mut sim: Sim<Coast> = Sim::on(content(vec![gridded("ship")], vec![]));
+        put_ship(&mut sim, 40, 0, [0, 0, 100_000 * S], q, vel, angular);
+        ship_walker(&mut sim, [-4_000, 0, 0]);
+        let mut out = Vec::new();
+        for _ in 0..60 {
+            let op = walk(&sim, 0);
+            sim.step(&[op]);
+            let e = sim.e(WALKER);
+            assert!(matches!(sim.w.registry().frames[&e.frame].kind, uc_rules::registry::FrameKind::Ship { .. }), "in the ship's frame");
+            out.push((e.pos, e.vel, e.walker.unwrap()));
+        }
+        out
+    };
+    let still = run([0; 3], [0; 3], [0; 4]);
+    assert!(still.last().unwrap().2.grounded && still.last().unwrap().0[0] > 0, "walked across the deck: {:?}", still.last());
+    // 500 m/s (3 · 10¹⁰ v-units) and 5°/s of roll (3 · 10⁸ w-units).
+    assert_eq!(run([30_000_000_000, 0, 0], [300_000_000, 0, 0], [0; 4]), still, "bit-identical in the frame");
+    // Rolled 30° at rest: grounded on its own deck, the frame's gravity its grid's.
+    let mut sim: Sim<Coast> = Sim::on(content(vec![gridded("ship")], vec![]));
+    put_ship(&mut sim, 40, 0, [0, 0, 100_000 * S], sim::raw([1.0, 0.0, 0.0], 30.0), [0; 3], [0; 3]);
+    ship_walker(&mut sim, [0, 0, 0]);
+    sim.run(30);
+    let e = sim.e(WALKER).clone();
+    assert!(e.walker.unwrap().grounded && e.walker.unwrap().support.is_some_and(|s| s.owner == 40), "standing on the rolled deck");
+    assert_eq!(e.pos, [0; 3], "at rest in its frame");
+    assert_eq!(sim.env(WALKER).gravity, [0, 0, -9_810_000], "the ship's grid's gravity, in its frame");
+}
+
+/// Stepping out of a ship yawing at 30°/s (§5.2): a walker walking out past the grid onto the deck relocates into the
+/// hangar's frame with the deck point's velocity carried — `Ω × r` in it, `angular` zero, the support cleared, membership
+/// incremented once; the next tick it is the deck's rider again.
+#[test]
+fn stepping_out_of_a_yawing_ship() {
+    let mut sim: Sim<Coast> = Sim::on(content(vec![gridded("ship")], vec![]));
+    let w = 1_800_000_000i64; // 30°/s
+    put_ship(&mut sim, 40, 0, [0, 0, 100_000 * S], [0; 4], [0; 3], [0, 0, w]);
+    ship_walker(&mut sim, [3_500, 0, 0]);
+    sim.run(10);
+    let ship_frame = sim.e(40).ship.as_ref().unwrap().frame;
+    let mut crossed = None;
+    for k in 0..120 {
+        let before = sim.e(WALKER).clone();
+        let op = walk(&sim, 0);
+        sim.step(&[op]);
+        let e = sim.e(WALKER).clone();
+        if e.frame == HANGAR {
+            crossed = Some((k, before, e));
+            break;
+        }
+    }
+    let (_, before, after) = crossed.expect("walked out of the grid");
+    assert_eq!(before.frame, ship_frame);
+    assert_eq!(after.membership, before.membership + 1, "one increment");
+    assert_eq!(after.angular, [0; 3], "angular zero");
+    let part = after.walker.unwrap();
+    assert!(!part.grounded && part.support.is_none(), "support cleared");
+    // Ω × r: the hangar velocity less the ship-frame velocity carried by the ship's rotation is the deck point's velocity
+    // about the yaw axis, |ω| |r| along +Y-ish for a point on +X.
+    let ship = sim.e(40).clone();
+    let r = [(after.pos[0] - ship.pos[0]) as f64, (after.pos[1] - ship.pos[1]) as f64];
+    let omega = w as f64 * std::f64::consts::PI / 180.0 / 6.0e7; // rad/s
+    let spin = [-omega * r[1] / 60.0, omega * r[0] / 60.0]; // s-units per tick
+    let local_v = ship.orientation.matrix().rotate(before.vel.map(i128::from)).map(|v| v as f64);
+    for i in 0..2 {
+        let got = after.vel[i] as f64 - local_v[i];
+        assert!((got - spin[i]).abs() <= 0.02 * spin[0].hypot(spin[1]) + 70_000.0, "axis {i}: Ω × r {} against {got}", spin[i]);
+    }
+    assert!(spin[1].abs() > 1.0e8, "a real spin term: {spin:?}");
+    sim.run(2);
+    let e = sim.e(WALKER);
+    assert!(e.frame == HANGAR && e.walker.unwrap().support.is_some_and(|s| s.owner == 40), "the deck's rider again: {:?}", e.walker);
+}
