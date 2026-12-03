@@ -92,17 +92,20 @@ pub const NEW_IN_F6: [&str; 10] = [
     "quantum-states",
 ];
 /// WP-F8 PR 2's cases: no earlier run (the `walk-*` cases, `walk_cases.rs`).
-pub const NEW_IN_F8: [&str; 12] = [
+pub const NEW_IN_F8: [&str; 15] = [
     "walk-door",
     "walk-flat",
     "walk-frame-switch",
+    "walk-frame-switch-rolled",
     "walk-ground-contact",
     "walk-jump",
     "walk-jump-carriage",
+    "walk-jump-rising",
     "walk-lift",
     "walk-place",
     "walk-sensor",
     "walk-slope",
+    "walk-slope-45",
     "walk-stairs",
     "walk-wall",
 ];

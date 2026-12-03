@@ -201,7 +201,7 @@ pub fn route_content() -> Arc<Content> {
 #[cfg(test)]
 mod walk_bundle {
     //! The walk bundle (WP-F8 §10 PR 2, the `walk-*` corpus cases): a hangar environment under 9.81 m/s² (its floor,
-    //! a 0.2 m staircase, a 30° ramp, a 0.5 m box and a wall), a ship with a deck, a closed grid, a lift (its carriage,
+    //! a 0.2 m staircase, a 30° and a 45° ramp, a 0.5 m box and a wall), a ship with a deck, a closed grid, a lift (its carriage,
     //! a gate, two stops 6 m apart), a free door with a sensor around it, and the Player actor fixture.
     use uc_pack::interior::{ApertureRow, Grid, Interior, Lift, Owner, Sensor, Stop, playable, role};
     use uc_pack::{Aperture, Body, Bundle, Layer, Object, Pack, Triangle};
@@ -311,7 +311,8 @@ mod walk_bundle {
     }
 
     /// The hangar: a 100 m floor at z = 0; along +Y at x = 20 m a staircase of five 0.2 m steps 0.3 m deep and its
-    /// landing; at x = 30 m a 30° ramp rising along +X (3 m long) to a 1,732 mm landing; at x = −20 m a 0.5 m box; a
+    /// landing; at x = 30 m a 30° ramp rising along +X (3 m long) to a 1,732 mm landing, and beside it (y = 5…7 m) a 45°
+    /// ramp (2 m long) to a 2 m landing; at x = −20 m a 0.5 m box; a
     /// wall across x = −30 m.
     fn hangar() -> (Pack, Interior) {
         let mut objects = vec![object(
@@ -338,6 +339,11 @@ mod walk_bundle {
         objects.push(object("ramp-top", Layer::Deck, cuboid([x1, -1_000, 0], [x1 + 2_000, 1_000, top]), None, None));
         objects.push(object("box", Layer::Deck, cuboid([-21_000, -1_000, 0], [-20_000, 1_000, 500]), None, None));
         objects.push(object("wall", Layer::Hull, cuboid([-31_000, -10_000, 0], [-30_000, 10_000, 4_000]), None, None));
+        // Beside the 30° ramp at y = 5…7 m, the 45° ramp z = x − 30 m (2 m along X) to a 2 m landing (§9.3's slope witness; Astra r4
+        // of PR #107, finding 11), last so the other objects keep their ordinals.
+        let (x1, top) = (32_000, 2_000);
+        objects.push(object("ramp45", Layer::Deck, quad([x0, 5_000, 0], [x1, 5_000, top], [x1, 7_000, top], [x0, 7_000, 0]), None, None));
+        objects.push(object("ramp45-top", Layer::Deck, cuboid([x1, 5_000, 0], [x1 + 2_000, 7_000, top]), None, None));
         let pack = Pack { frame: "walkhangar".into(), objects, apertures: vec![], poses: vec![], supports: vec![] };
         let mut i = gravity(Owner::Environment, 0);
         i.provenance = i.provenance_rows().into_iter().map(|r| format!("walk-bundle:{r}")).collect();

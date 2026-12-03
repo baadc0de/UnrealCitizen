@@ -15,6 +15,11 @@ const WEST: u32 = 180_000_000;
 /// Gaits: RunFast and Sprint (WP-F8 §4.2).
 const RUN: u32 = 4;
 const SPRINT: u32 = 5;
+/// 10° about +X, as `UC_CREATE` carries an orientation (`[x, y, z, w]`, 2³⁰ units).
+const ROLL_10: [i32; 4] = [93_582_766, 0, 0, 1_069_655_912];
+/// `walk-jump-rising`: the call back up after the ride down has arrived, and the jump while the carriage rises.
+const RISE_CALL: u64 = 300;
+const RISE_JUMP: u64 = 680;
 
 fn walker(frame: FrameRef, pos: [i64; 3]) -> Action {
     Action::Create { kind: UC_KIND_WALKER, frame, content: 0, pos, vel: STILL, orientation: [0; 4] }
@@ -69,6 +74,14 @@ pub fn scripts() -> Vec<Script> {
     s.hold(75, 90, go(WEST, SPRINT));
     out.push(s);
 
+    // Up the 45° ramp (§9.3's slope witness) onto its landing, then down across it (Astra r4 of PR #107, finding 11).
+    let mut s = Script::on_walk("walk-slope-45", 200, Some(100));
+    s.at(1, WALKER, walker(HANGAR, [28_500, 6_000, 0]));
+    s.at(5, WALKER, go(EAST, RUN));
+    s.at(45, WALKER, go(WEST, SPRINT));
+    s.hold(75, 90, go(WEST, SPRINT));
+    out.push(s);
+
     // A standing jump (the §4.3 witness), then a running jump onto the 0.5 m box.
     let mut s = Script::on_walk("walk-jump", 200, Some(45));
     s.at(1, WALKER, walker(HANGAR, [-17_000, 0, 0]));
@@ -99,6 +112,17 @@ pub fn scripts() -> Vec<Script> {
     s.at(3, WALKER, walker(FrameRef::ShipOf(SHIP), [8_000, 6_000, 0]));
     s.hold(10, 90, go(EAST, RUN));
     s.hold(110, 120, go(WEST, RUN));
+    out.push(s);
+
+    // §9.3's frame switch both ways on a rolled ship (Astra r4 of PR #107, finding 11): the ship rolled 10° about +X, so
+    // the walker's lane along y = 1.5 m is 260 mm above the hangar floor; it walks off the deck's edge (out of the grid,
+    // a 260 mm drop onto the floor) and back up onto it (into the grid).
+    let mut s = Script::on_walk("walk-frame-switch-rolled", 260, Some(130));
+    s.at(1, SHIP, oriented(HANGAR, [0, -30_000, 0], STILL, ROLL_10));
+    s.at(3, WALKER, walker(FrameRef::ShipOf(SHIP), [8_000, 1_500, 0]));
+    s.hold(10, 90, go(EAST, RUN));
+    s.hold(110, 90, go(WEST, RUN));
+    s.at(200, WALKER, halt());
     out.push(s);
 
     // The ship's free door: opened by an order, walked through, closed behind the walker; a close while the walker
@@ -135,6 +159,16 @@ pub fn scripts() -> Vec<Script> {
     s.at(3, WALKER, walker(FrameRef::ShipOf(SHIP), [3_000, 0, 0]));
     s.at(10, SHIP, Action::LiftCall(WALKER, 0, 0, UC_LIFT_CALL_STOP, 0));
     s.at(50, WALKER, jump(1, EAST));
+    out.push(s);
+
+    // §9.3's jump from a rising carriage (Astra r4 of PR #107, finding 11): the rider rides down 6 m, calls the carriage
+    // back up (it leaves after its open wait), and jumps while it rises.
+    let mut s = Script::on_walk("walk-jump-rising", 900, Some(640));
+    s.at(1, SHIP, ship(HANGAR, [0, -30_000, 10_000], STILL));
+    s.at(3, WALKER, walker(FrameRef::ShipOf(SHIP), [3_000, 0, 0]));
+    s.at(10, SHIP, Action::LiftCall(WALKER, 0, 0, UC_LIFT_CALL_STOP, 0));
+    s.at(RISE_CALL, SHIP, Action::LiftCall(WALKER, 0, 1, UC_LIFT_CALL_STOP, 0));
+    s.at(RISE_JUMP, WALKER, jump(1, EAST));
     out.push(s);
 
     // The ground contact (F8-17): the ship 3 m above the hangar floor, the carriage called down 6 m — the box cast
