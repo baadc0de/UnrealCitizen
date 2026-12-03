@@ -90,9 +90,22 @@ pub fn entry(s: [i128; 2], dv: [i128; 2], tri: [[i128; 2]; 3]) -> Option<Param> 
     (lo.order(&hi) != Ordering::Greater).then_some(lo)
 }
 
-/// The entry point `s + t D`, rounded per axis to the nearest s-unit, half away from zero.
+/// The entry point `s + t D`, each final coordinate rounded to the nearest s-unit, half away from zero (F8-21; Astra r4 of
+/// PR #107, finding 13: the coordinate, not the displacement). Quotient and remainder of `t D` (`num · D < 2¹¹⁹`), so
+/// `s · den` is never formed.
 pub fn entry_point(s: [i128; 2], dv: [i128; 2], t: Param) -> [i128; 2] {
-    std::array::from_fn(|i| s[i] + crate::flight::num::div_half_away(t.num * dv[i], t.den))
+    debug_assert!(t.den > 0);
+    std::array::from_fn(|i| {
+        let p = t.num * dv[i];
+        // s + t D = f + r ÷ den, 0 ≤ r < den.
+        let (f, r) = (s[i] + p.div_euclid(t.den), p.rem_euclid(t.den));
+        match r.cmp(&(t.den - r)) {
+            Ordering::Less => f,
+            Ordering::Greater => f + 1,
+            // f + ½: away from zero.
+            Ordering::Equal => if f >= 0 { f + 1 } else { f },
+        }
+    })
 }
 
 /// One triangle of the tread: its key, its vertices in the member frame at the end pose (s-units) and in the walker's
@@ -229,6 +242,20 @@ mod tests {
         let t = entry(s, dv, tri).expect("enters");
         assert_eq!(cmp_frac(t.num, t.den, 100, 201), Ordering::Equal);
         assert_eq!(entry_point(s, dv, t), [0, 171_940_299]);
+    }
+
+    /// Astra r4 of PR #107, finding 13: F8-21 rounds the final coordinate, not the displacement — `−1 + ½ = −½` goes away from
+    /// zero to `−1`, `+½` to `1`; ties are exact on operands near the bounds (`num · Δ` beside `2¹¹⁹`).
+    #[test]
+    fn the_entry_rounds_the_final_coordinate() {
+        let half = Param { num: 1, den: 2 };
+        assert_eq!(entry_point([-1, 1], [1, -1], half), [-1, 1]);
+        assert_eq!(entry_point([-3, 3], [5, -5], half), [-1, 1]);
+        assert_eq!(entry_point([-1, 0], [3, 3], half), [1, 2]);
+        assert_eq!(entry_point([0, 0], [1, -1], half), [1, -1]);
+        let big = Param { num: 1 << 100, den: 1 << 101 };
+        let dv = (1 << 18) + 1;
+        assert_eq!(entry_point([-(1 << 17) - 1, (1 << 17) + 1], [dv, -dv], big), [-1, 1]);
     }
 
     #[test]
