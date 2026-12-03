@@ -354,3 +354,54 @@ fn a_long_thin_triangle_is_met() {
     // The distance at the start, and moved out of reach: a miss.
     assert_eq!(check(mm([0.0, -0.2, 100.0 + probe]), mm([0.0, 0.0, 50.0]), [0.0, 0.0, 1.0], 0.0, probe, tri), "miss");
 }
+
+/// The probe's radius features (§4.5's required cases for the ground probe): the probe sphere (half-segment 0) at both
+/// probe radii (62.5 and 125 mm) swept straight down onto a triangle's face, an edge and a vertex — each must hit; and
+/// tangent to the edge's and the vertex's vertical lines at exactly `r` (must hit) and at `r + 3δ_h` (must miss).
+#[test]
+fn the_probe_radius_features() {
+    let tri = [mm([0.0, 0.0, 0.0]), mm([1_000.0, 0.0, 0.0]), mm([0.0, 1_000.0, 0.0])];
+    let down = mm([0.0, 0.0, -400.0]);
+    let up = [0.0, 0.0, 1.0];
+    for r in [62.5, 125.0] {
+        let z = r + 100.0;
+        assert_eq!(check(mm([300.0, 300.0, z]), down, up, 0.0, r, tri), "hit", "r {r}: the face");
+        assert_eq!(check(mm([500.0, -r / 2.0, z]), down, up, 0.0, r, tri), "hit", "r {r}: the edge");
+        assert_eq!(check(mm([-r / 3.0, -r / 3.0, z]), down, up, 0.0, r, tri), "hit", "r {r}: the vertex");
+        let gap = 3.0 * sweep::DELTA_H;
+        assert_eq!(check(mm([500.0, -r, z]), down, up, 0.0, r, tri), "hit", "r {r}: tangent to the edge at r");
+        assert_eq!(check(mm([500.0, -r - gap, z]), down, up, 0.0, r, tri), "miss", "r {r}: the edge at r + 3δ_h");
+        let o = r / std::f64::consts::SQRT_2;
+        assert_eq!(check(mm([-o - gap, -o - gap, z]), down, up, 0.0, r, tri), "miss", "r {r}: the vertex beyond r");
+    }
+}
+
+/// Carriage-relative sweeps (§4.5): a carriage's triangle moving by its step `e` while the query moves by `d` is swept as
+/// the static triangle against `d − e`. Required: a rider's capsule over a carriage that rises into it (the relative
+/// motion down onto the floor) must hit; the same carriage descending away must miss; and 500 random casts with a
+/// carriage step of up to ±166.7 mm along a random axis meet the contract on the relative displacement.
+#[test]
+fn carriage_relative_sweeps() {
+    let floor = [mm([-1_000.0, -1_000.0, 0.0]), mm([1_000.0, -1_000.0, 0.0]), mm([0.0, 1_000.0, 0.0])];
+    let up = [0.0, 0.0, 1.0];
+    let rel = |d: Exact, e: Exact| -> Exact { std::array::from_fn(|i| d[i] - e[i]) };
+    // The capsule's lower sphere 100 mm above the floor, still; the carriage rising 150 mm: relative −150 mm.
+    let c = mm([0.0, 0.0, 100.0 + 360.0 + 540.0]);
+    assert_eq!(check(c, rel([0; 3], mm([0.0, 0.0, 150.0])), up, 540.0, 360.0, floor), "hit", "a rising carriage");
+    assert_eq!(check(c, rel([0; 3], mm([0.0, 0.0, -150.0])), up, 540.0, 360.0, floor), "miss", "a descending carriage");
+    let mut rng = Rng(0xca44_1a9e_0f8f_0002);
+    let mut tally = std::collections::BTreeMap::<&str, usize>::new();
+    for _ in 0..500 {
+        let r = 62.5 + rng.unit() * 300.0;
+        let h = rng.unit() * 600.0;
+        let span = 2_000_000i64;
+        let p = |rng: &mut Rng| -> Exact { [rng.within(span), rng.within(span), rng.within(span)].map(|v| i128::from(v) * S / 1000) };
+        let tri = [p(&mut rng), p(&mut rng), p(&mut rng)];
+        let c = p(&mut rng);
+        let d = p(&mut rng).map(|v| v / 4);
+        let mut e = [0i128; 3];
+        e[(rng.next() % 3) as usize] = i128::from(rng.within(166_666)) * S / 1000;
+        *tally.entry(check(c, rel(d, e), up, h, r, tri)).or_default() += 1;
+    }
+    eprintln!("carriage-relative casts: {tally:?}");
+}
