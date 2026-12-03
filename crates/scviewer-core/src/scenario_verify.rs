@@ -5,15 +5,20 @@
 //! - the record's embedded `scenario` is the requested id, and every `pack` path is the one its place determines
 //!   (`SCPacks/<id>/env-<i>.ucpack`, `vehicle-<i>.ucpack`, `world.ucpack`, `bundle.ucpack`);
 //! - every pack file exists, decodes, and its digest (the BLAKE3 trailer) is the recorded one;
-//! - each input's exact contents: an environment pack is one `environment` section named by the route's environment
-//!   id (without a world, the definition's source); a vehicle pack is exactly its `vehicle`, `flight` and `quantum`
-//!   sections (WP-F6 §3.2), all three under the bare class name; the world pack is exactly one `world` section whose id is the route's `name` (given by
+//! - each input's exact contents: an environment pack is exactly its `environment` and `interior` sections (WP-F8
+//!   §3.5) named by the route's environment id (without a world, the definition's source); a vehicle pack is exactly
+//!   its `vehicle`, `flight`, `quantum` (WP-F6 §3.2) and `interior` (WP-F8 §3.5) sections, all under the bare class
+//!   name; the actor pack (`actor.ucpack`, WP-F8 §3.5) is exactly one `actor` section; the world pack is exactly one
+//!   `world` section whose id is the route's `name` (given by
 //!   the caller from the route file, `--route-name`), and, from PR 2, exactly the `terrain` sections of the route's
 //!   terrain bodies (`--route`, the route file's `terrain` list) when the record's definition has `terrain_mesh`, and
 //!   none otherwise;
 //! - from PR 2, `terrain_level` exactly when the definition has `terrain_mesh`, its `frame` the definition's;
+//! - WP-F8 §3.5: **a bundle in every record** and a world exactly when the definition names one; the bundle's inputs
+//!   are [`bundle_inputs`] (`[world] + environments + vehicles + actor`), the one Rust function that orders them;
 //! - the bundle is exactly the concatenation of its inputs' sections in `inputs` order, and passes `check_bundle`;
-//! - each placement against the bundle's world section and environment sections.
+//! - each placement against the bundle's world section and environment sections, only when there is a world (a
+//!   worldless record has no placements; one with placements and no world is refused).
 use crate::sim_pack::uc_pack::{self, Body, Bundle, Kind, PoseKind, Section};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -33,6 +38,9 @@ pub struct Record {
     pub world: Option<WorldEntry>,
     #[serde(default)]
     pub bundle: Option<BundleEntry>,
+    /// WP-F8 §3.5: the actor pack (`SCPacks/<id>/actor.ucpack`), the bundle's last input.
+    #[serde(default)]
+    pub actor: Option<ActorEntry>,
     #[serde(default)]
     pub placements: Vec<Placement>,
     /// The definition as prepared (its `terrain_mesh` decides the terrain checks); empty in records without one.
@@ -96,6 +104,11 @@ pub struct WorldEntry {
     pub pack_digest: String,
 }
 #[derive(Debug, Deserialize)]
+pub struct ActorEntry {
+    pub pack: String,
+    pub pack_digest: String,
+}
+#[derive(Debug, Deserialize)]
 pub struct BundleEntry {
     pub pack: String,
     pub digest: String,
@@ -121,6 +134,30 @@ pub fn pack_path(scenario: &str, file: &str) -> String {
     format!("SCPacks/{scenario}/{file}")
 }
 
+/// WP-F8 §3.5 (finding r10-12): a record's bundle inputs in order — the world's pack digest when there is a world, each
+/// environment's, each vehicle's, then the actor's — lower case. The one function that orders them: `scenario-verify`
+/// checks a record's `bundle.inputs` against it, and every Rust test that re-merges a record's bundle uses it.
+pub fn bundle_inputs(record: &Record) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(w) = &record.world {
+        out.push(w.pack_digest.to_ascii_lowercase());
+    }
+    out.extend(record.environments.iter().map(|e| e.pack_digest.to_ascii_lowercase()));
+    out.extend(record.vehicles.iter().map(|v| v.pack_digest.to_ascii_lowercase()));
+    if let Some(a) = &record.actor {
+        out.push(a.pack_digest.to_ascii_lowercase());
+    }
+    out
+}
+/// Whether a record's definition names a world (`None` for an empty definition, which the caller cannot judge).
+fn definition_has_world(definition: &str) -> Result<Option<bool>> {
+    if definition.trim().is_empty() {
+        return Ok(None);
+    }
+    let v: serde_json::Value = serde_json::from_str(definition).context("the record's definition is not JSON")?;
+    Ok(Some(v.get("world").is_some_and(|w| !w.is_null())))
+}
+
 /// One decoded pack with its digest.
 struct Loaded {
     bundle: Bundle,
@@ -136,6 +173,23 @@ fn load(content: &Path, rel: &str, recorded: &str, what: &str) -> Result<Loaded>
     Ok(Loaded { bundle })
 }
 
+/// The configured actor class (`[UnrealCitizen.Prepare] ActorClass`, `--actor-class`) against the record's actor pack:
+/// its one actor section's id is that class, so a record prepared for another class is stale (review round 3, Astra
+/// finding 12). One line per failure; an empty list is a pass.
+pub fn actor_class_failures(record: &Record, content: &Path, class: &str) -> Vec<String> {
+    let Some(a) = &record.actor else { return vec!["the record has no actor pack, so no actor class".into()] };
+    match load(content, &a.pack, &a.pack_digest, "actor") {
+        Err(e) => vec![format!("{e:#}")],
+        Ok(l) => match l.bundle.sections.as_slice() {
+            [s] if s.body.kind() == Kind::Actor && s.id == class => vec![],
+            other => vec![format!(
+                "actor ({}): its {} is not the configured ActorClass {class} (DefaultGame.ini [UnrealCitizen.Prepare]); prepare the scenario again",
+                a.pack,
+                other.iter().map(|s| format!("{} section {}", s.body.kind().name(), s.id)).collect::<Vec<_>>().join(", ")
+            )],
+        },
+    }
+}
 /// Run every check; one line per failure, in a stable order. An empty list is a pass. `route_name` is the `name` of the
 /// route file the definition's `world` names, as the caller read it (`--route-name`): required exactly when the record
 /// has a world, whose section id must equal it.
@@ -224,8 +278,31 @@ fn verify_inner(
             failures.push(format!("bundle.pack is {:?}, expected {want:?}", b.pack));
         }
     }
-    if r.world.is_some() != r.bundle.is_some() {
-        failures.push("a record has a bundle exactly when it has a world".into());
+    // WP-F8 §3.5: a bundle in every record (worldless ones included), and the actor pack.
+    if r.bundle.is_none() {
+        failures.push("the record has no bundle; every record has one (WP-F8 §3.5)".into());
+    }
+    match &r.actor {
+        None => failures.push("the record has no actor pack (WP-F8 §3.5)".into()),
+        Some(a) => {
+            let want = pack_path(scenario, "actor.ucpack");
+            if a.pack != want {
+                failures.push(format!("actor.pack is {:?}, expected {want:?}", a.pack));
+            }
+        }
+    }
+    // A world exactly when the definition names one.
+    if let Some(has) = definition_has_world(&r.definition)?
+        && has != r.world.is_some()
+    {
+        failures.push(format!(
+            "the definition names {} world, but the record {}",
+            if has { "a" } else { "no" },
+            if r.world.is_some() { "has one" } else { "has none" }
+        ));
+    }
+    if !r.placements.is_empty() && r.world.is_none() {
+        failures.push(format!("{} placements without a world (a worldless record has none)", r.placements.len()));
     }
     if !failures.is_empty() {
         return Ok(());
@@ -307,9 +384,9 @@ fn verify_inner(
             None => e.source.clone(),
         };
         match l.bundle.sections.as_slice() {
-            [s] if s.body.kind() == Kind::Environment && s.id == want => {}
+            [s, t] if s.body.kind() == Kind::Environment && s.id == want && t.body.kind() == Kind::Interior && t.id == want => {}
             other => failures.push(format!(
-                "environments[{i}]: expected one environment section {want:?}, found {:?}",
+                "environments[{i}]: expected exactly the environment and interior sections {want:?}, found {:?}",
                 other.iter().map(|s| format!("{} {}", s.body.kind().name(), s.id)).collect::<Vec<_>>()
             )),
         }
@@ -321,9 +398,9 @@ fn verify_inner(
         let mut kinds: Vec<(Kind, &str)> = l.bundle.sections.iter().map(|s| (s.body.kind(), s.id.as_str())).collect();
         kinds.sort();
         let r = v.record.as_str();
-        if kinds != [(Kind::Vehicle, r), (Kind::Flight, r), (Kind::Quantum, r)] {
+        if kinds != [(Kind::Vehicle, r), (Kind::Flight, r), (Kind::Quantum, r), (Kind::Interior, r)] {
             failures.push(format!(
-                "vehicles[{i}] ({}): expected exactly the vehicle, flight and quantum sections {:?}, found {:?}",
+                "vehicles[{i}] ({}): expected exactly the vehicle, flight, quantum and interior sections {:?}, found {:?}",
                 v.pack,
                 v.record,
                 kinds.iter().map(|(k, id)| format!("{} {id}", k.name())).collect::<Vec<_>>()
@@ -331,13 +408,28 @@ fn verify_inner(
         }
         inputs.push((v.pack_digest.to_ascii_lowercase(), l.bundle));
     }
+    if let Some(a) = &r.actor {
+        let l = load(content, &a.pack, &a.pack_digest, "actor")?;
+        match l.bundle.sections.as_slice() {
+            [s] if s.body.kind() == Kind::Actor => {}
+            other => failures.push(format!(
+                "actor ({}): expected exactly one actor section, found {:?}",
+                a.pack,
+                other.iter().map(|s| format!("{} {}", s.body.kind().name(), s.id)).collect::<Vec<_>>()
+            )),
+        }
+        inputs.push((a.pack_digest.to_ascii_lowercase(), l.bundle));
+    }
 
     // ---- The bundle: exactly the concatenation of its inputs, in order ----
     let Some(b) = &r.bundle else { return Ok(()) };
-    let want_inputs: Vec<&str> = inputs.iter().map(|(d, _)| d.as_str()).collect();
+    let want_inputs = bundle_inputs(r);
+    debug_assert_eq!(want_inputs, inputs.iter().map(|(d, _)| d.clone()).collect::<Vec<_>>());
     let got_inputs: Vec<String> = b.inputs.iter().map(|d| d.to_ascii_lowercase()).collect();
     if got_inputs != want_inputs {
-        failures.push(format!("bundle.inputs are {got_inputs:?}, expected the world, environment and vehicle packs in order {want_inputs:?}"));
+        failures.push(format!(
+            "bundle.inputs are {got_inputs:?}, expected the world, environment, vehicle and actor packs in order {want_inputs:?}"
+        ));
     }
     let bundle = load(content, &b.pack, &b.digest, "bundle")?.bundle;
     let concat: Vec<Section> = inputs.into_iter().flat_map(|(_, b)| b.sections).collect();
@@ -348,8 +440,8 @@ fn verify_inner(
         failures.push(format!("bundle: {e:#}"));
     }
 
-    // ---- Placements against the bundle ----
-    let w = world_section.as_ref().expect("a bundle has a world");
+    // ---- Placements against the bundle, only with a world (placements without one are refused above) ----
+    let Some(w) = world_section.as_ref() else { return Ok(()) };
     for p in &r.placements {
         let what = format!("placements[{}]", p.id);
         let Some(v) = r.vehicles.get(p.vehicle_index) else {

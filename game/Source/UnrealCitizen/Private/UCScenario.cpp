@@ -727,9 +727,29 @@ FString FUCPrepared::WorldPackPath(const FString& Scenario)
 {
     return FString::Printf(TEXT("SCPacks/%s/world.ucpack"), *Scenario);
 }
+FString FUCPrepared::ActorPackPath(const FString& Scenario)
+{
+    return FString::Printf(TEXT("SCPacks/%s/actor.ucpack"), *Scenario);
+}
 FString FUCPrepared::BundlePackPath(const FString& Scenario)
 {
     return FString::Printf(TEXT("SCPacks/%s/bundle.ucpack"), *Scenario);
+}
+TArray<TPair<FString, FString>> FUCPrepared::BundleInputPacks() const
+{
+    // WP-F8 §3.5: [world] + environments + vehicles + actor, as scenario_verify::bundle_inputs orders them.
+    TArray<TPair<FString, FString>> Out;
+    if (World) Out.Emplace(World->Pack, World->PackDigest);
+    for (const FEnvironmentEntry& E : Environments) Out.Emplace(E.Pack, E.PackDigest);
+    for (const FVehicleEntry& V : Vehicles) Out.Emplace(V.Pack, V.PackDigest);
+    if (Actor) Out.Emplace(Actor->Pack, Actor->PackDigest);
+    return Out;
+}
+TArray<FString> FUCPrepared::BundleInputs() const
+{
+    TArray<FString> Out;
+    for (const auto& [Pack, Digest] : BundleInputPacks()) Out.Add(Digest);
+    return Out;
 }
 FString FUCPrepared::PaintKey(const FSCPaintVariant& Paint)
 {
@@ -970,6 +990,14 @@ bool ParseFormat35(const FJsonObject& Root, FUCPrepared& Out, FString& Error)
             return false;
         Out.World = W;
     }
+    // WP-F8 §3.5: the actor pack (absent in a record from before it: read as none, refused by Problem).
+    if (const TSharedPtr<FJsonObject> Actor = PresentObject(Root, TEXT("actor"), bBad))
+    {
+        const FEntryReader R{*Actor, TEXT("actor"), Error};
+        FUCPrepared::FActorEntry A;
+        if (!R.String(TEXT("pack"), A.Pack) || !R.String(TEXT("pack_digest"), A.PackDigest)) return false;
+        Out.Actor = A;
+    }
     if (const TSharedPtr<FJsonObject> Bundle = PresentObject(Root, TEXT("bundle"), bBad))
     {
         const FEntryReader R{*Bundle, TEXT("bundle"), Error};
@@ -1007,7 +1035,7 @@ bool ParseFormat35(const FJsonObject& Root, FUCPrepared& Out, FString& Error)
     }
     if (bBad)
     {
-        Error = TEXT("world, bundle or terrain_level is no object");
+        Error = TEXT("world, actor, bundle or terrain_level is no object");
         return false;
     }
     if (const TSharedPtr<FJsonValue> Digests = Root.TryGetField(TEXT("level_digests")))
@@ -1085,6 +1113,13 @@ void WriteFormat35(const FUCPrepared& In, FJsonObject& Root)
         O->SetStringField(TEXT("pack"), In.World->Pack);
         O->SetStringField(TEXT("pack_digest"), In.World->PackDigest);
         Root.SetObjectField(TEXT("world"), O);
+    }
+    if (In.Actor)
+    {
+        const TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+        O->SetStringField(TEXT("pack"), In.Actor->Pack);
+        O->SetStringField(TEXT("pack_digest"), In.Actor->PackDigest);
+        Root.SetObjectField(TEXT("actor"), O);
     }
     if (In.Bundle)
     {
@@ -1317,9 +1352,10 @@ FString FUCPrepared::Problem(const FUCScenario* Source, TFunctionRef<bool(const 
             return Bad(FString::Printf(TEXT("names the pack %s for vehicles[%d], not %s"), *V.Pack, I, *VehiclePackPath(Scenario, I)));
         if (!IsDigest(V.PackDigest)) return Bad(FString::Printf(TEXT("has no pack digest for vehicles[%d]"), I));
     }
+    // A world exactly when the definition names one (WP-F8 §3.5 amends WP-F10 §3: the bundle no longer goes with it).
     const bool bWorld = !Defined.World.IsEmpty();
-    if (World.IsSet() != bWorld || Bundle.IsSet() != bWorld)
-        return Bad(bWorld ? TEXT("has no world or bundle, though its definition names a world") : TEXT("has a world or bundle its definition does not name"));
+    if (World.IsSet() != bWorld)
+        return Bad(bWorld ? TEXT("has no world, though its definition names one") : TEXT("has a world its definition does not name"));
     if (bWorld)
     {
         if (!World->Route.Equals(Defined.World, ESearchCase::CaseSensitive))
@@ -1327,15 +1363,24 @@ FString FUCPrepared::Problem(const FUCScenario* Source, TFunctionRef<bool(const 
         if (!World->Pack.Equals(WorldPackPath(Scenario), ESearchCase::CaseSensitive))
             return Bad(FString::Printf(TEXT("names the world pack %s, not %s"), *World->Pack, *WorldPackPath(Scenario)));
         if (!IsDigest(World->PackDigest) || !IsDigest(World->RouteDigest)) return Bad(TEXT("has no world pack or route digest"));
-        if (!Bundle->Pack.Equals(BundlePackPath(Scenario), ESearchCase::CaseSensitive))
-            return Bad(FString::Printf(TEXT("names the bundle %s, not %s"), *Bundle->Pack, *BundlePackPath(Scenario)));
-        if (!IsDigest(Bundle->Digest)) return Bad(TEXT("has no bundle digest"));
-        // The bundle's inputs: the world pack, each environment pack, each vehicle pack, in that order.
-        TArray<FString> Inputs = {World->PackDigest};
-        for (const FEnvironmentEntry& E : Environments) Inputs.Add(E.PackDigest);
-        for (const FVehicleEntry& V : Vehicles) Inputs.Add(V.PackDigest);
-        if (Bundle->Inputs != Inputs) return Bad(TEXT("merges other inputs than its world, environment and vehicle packs, in order"));
     }
+    // Placements are the route's landing areas: none without a world (the definition refuses them too; scenario-verify
+    // checks them against the world section only when there is one).
+    if (!bWorld && !Placements.IsEmpty()) return Bad(FString::Printf(TEXT("lists %d placements without a world"), Placements.Num()));
+    // WP-F8 §3.5: the actor pack and a bundle in every record, worldless ones included.
+    if (!Actor) return Bad(TEXT("has no actor pack (every record has one, WP-F8 §3.5)"));
+    if (!Actor->Pack.Equals(ActorPackPath(Scenario), ESearchCase::CaseSensitive))
+        return Bad(FString::Printf(TEXT("names the actor pack %s, not %s"), *Actor->Pack, *ActorPackPath(Scenario)));
+    if (!IsDigest(Actor->PackDigest)) return Bad(TEXT("has no actor pack digest"));
+    if (!Bundle) return Bad(TEXT("has no bundle (every record has one, WP-F8 §3.5)"));
+    if (!Bundle->Pack.Equals(BundlePackPath(Scenario), ESearchCase::CaseSensitive))
+        return Bad(FString::Printf(TEXT("names the bundle %s, not %s"), *Bundle->Pack, *BundlePackPath(Scenario)));
+    if (!IsDigest(Bundle->Digest)) return Bad(TEXT("has no bundle digest"));
+    // The bundle's inputs: the world pack (when there is one), each environment pack, each vehicle pack, the actor pack, in
+    // that order (BundleInputs, the rule the prep step merges by).
+    if (Bundle->Inputs != BundleInputs())
+        return Bad(bWorld ? TEXT("merges other inputs than its world, environment, vehicle and actor packs, in order")
+                          : TEXT("merges other inputs than its environment, vehicle and actor packs, in order"));
     // The terrain level (PR 2): exactly with "terrain_mesh", for its frame, at the level its frame and window determine.
     if (TerrainLevel.IsSet() != Defined.TerrainMesh.IsSet())
         return Bad(Defined.TerrainMesh ? TEXT("has no terrain_level, though its definition names a terrain_mesh")

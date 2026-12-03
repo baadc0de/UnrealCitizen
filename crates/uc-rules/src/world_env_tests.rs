@@ -45,7 +45,7 @@ fn world() -> World {
         },
     ];
     let b = uc_pack::Bundle { sections: vec![] };
-    let none = Requirements { ship: vec![], session: vec![] };
+    let none = Requirements { ship: vec![], environment: vec![], session: vec![] };
     let c = Arc::new(Content::with_frames(b, [1; 32], &none, frames).unwrap());
     World::<Reference>::new(c, UniverseSeed([4; 32])).unwrap_or_else(|_| unreachable!())
 }

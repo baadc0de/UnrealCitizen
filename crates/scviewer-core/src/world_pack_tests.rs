@@ -789,7 +789,7 @@ fn a_pivot_override_wins_and_is_named() {
             uc_pack::Section::new("route", uc_pack::Body::World(w)),
         ],
     };
-    let none = uc_rules::Requirements { ship: vec![], session: vec![] };
+    let none = uc_rules::Requirements { ship: vec![], environment: vec![], session: vec![] };
     let e = uc_rules::Content::new(bundle, [0; 32], &none).unwrap_err();
     assert!(e.contains("body c6:system@0;c4:star@0;c6:planet@0;") && e.contains("t = 0"), "{e}");
     // Two ProceduralEntityParams components are an error; a malformed override value too.

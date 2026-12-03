@@ -16,6 +16,7 @@ pub mod environment;
 pub mod flight;
 pub mod grants;
 pub mod hull;
+pub mod interior;
 pub mod landing;
 pub mod placement;
 pub mod position;

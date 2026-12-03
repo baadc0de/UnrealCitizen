@@ -74,7 +74,7 @@ impl Scene {
                 }]),
             ],
         };
-        let content = Arc::new(Content::new(bundle, [3; 32], &Requirements::rules()).unwrap());
+        let content = Arc::new(Content::new(uc_rules::interior::with_inert_interiors(bundle), [3; 32], &Requirements::rules()).unwrap());
         Self { w: World::new(content, UniverseSeed([1; 32])).unwrap(), tick: 0 }
     }
     fn step(&mut self, ops: &[Op]) {
@@ -331,6 +331,8 @@ fn no_contact_outside_a_content_frame_or_against_grid_volumes() {
     assert!(s.e().pos[2] < 0);
 }
 
+/// WP-F4 §6 refuses a hull box beyond 2²⁸ mm at `World::new`; WP-F8 §3.4 now refuses every vehicle point beyond
+/// ±2¹⁸ mm at session admission, so such a box is refused there first, by name (F4's check stays as a defence).
 #[test]
 fn a_hull_box_beyond_admission_is_refused() {
     let big = 1 << 27;
@@ -341,8 +343,8 @@ fn a_hull_box_beyond_admission_is_refused() {
             Section::new("ship", Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
         ],
     };
-    let content = Arc::new(Content::new(bundle, [3; 32], &Requirements::rules()).unwrap());
-    assert!(World::<uc_rules::Reference>::new(content, UniverseSeed([1; 32])).is_err());
+    let e = Content::new(uc_rules::interior::with_inert_interiors(bundle), [3; 32], &Requirements::rules()).unwrap_err();
+    assert!(e.contains("beyond the section extent ±262144 mm"), "{e}");
 }
 
 #[test]
@@ -407,7 +409,7 @@ impl Scene {
 /// whose path rises 7.6 mm above both endpoints within the first interval: the world turn axis stops it.
 #[test]
 fn a_fast_turn_about_a_horizontal_body_axis_is_stopped_by_its_curvature() {
-    let (c, h) = ([1_000_000, 0, 0], [1, 1, 1]);
+    let (c, h) = ([200_000, 0, 0], [1, 1, 1]);
     // Body Z horizontal: 90° about world X.
     let q = Quat::normalise([std::f64::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f64::consts::FRAC_1_SQRT_2]).unwrap().0;
     // A horizontal deck just above the arc's start, which the arc passes through.
@@ -460,11 +462,13 @@ fn a_near_full_turn_past_a_wall_is_stopped() {
 }
 
 /// Review r3's near-parallel triangle with a skipped axis, at a start the rules cannot classify safely: the ship holds
-/// under a sustained demand that moves it on the same tick without the triangle.
+/// under a sustained demand that moves it on the same tick without the triangle. WP-F8 PR 1: the needle is within the
+/// vehicle extent (±2¹⁸ mm, was 80 km) and the triangle within the environment's (±2²⁵ mm), its edges still within
+/// 2⁻²⁰ rad of the needle's axis (the skip threshold) and one of them through the needle's centre.
 #[test]
 fn an_unclassifiable_start_holds() {
-    let (c, h) = ([0, 0, 0], [80_000_000, 1, 1]);
-    let tri = obj("t", Layer::Deck, vec![[[-70_000_000, -15, -35], [70_000_000, 55, 35], [0, 25, 0]]]);
+    let (c, h) = ([0, 0, 0], [260_000, 1, 1]);
+    let tri = obj("t", Layer::Deck, vec![[[-30_000_000, -15, -15], [30_000_000, 15, 15], [0, 5, 0]]]);
     for (env, holds) in [(pack(vec![], vec![]), false), (pack(vec![tri], vec![]), true)] {
         // From rest, so only the demand can move it.
         let mut s = Scene::new(c, h, env, [0; 3]);
@@ -513,7 +517,7 @@ fn a_checkpoint_is_refused_under_another_environment_binding() {
     let mut bundle = s.w.content().bundle().clone();
     let at = bundle.sections.iter().position(|x| x.body.kind() == uc_pack::Kind::World).unwrap();
     bundle.sections[at] = frames::world(&[frames::F { parent: None, translation_um: [0; 3], environment: None }]);
-    let unbound = Content::new(bundle, s.w.content().digest(), &Requirements::rules()).unwrap();
+    let unbound = Content::new(uc_rules::interior::with_inert_interiors(bundle), s.w.content().digest(), &Requirements::rules()).unwrap();
     assert!(World::<uc_rules::Reference>::restore(Arc::new(unbound), s.w.seed(), &bytes, s.tick).is_err());
     assert!(World::<uc_rules::Reference>::restore(s.w.content().clone(), s.w.seed(), &bytes, s.tick).is_ok());
 }

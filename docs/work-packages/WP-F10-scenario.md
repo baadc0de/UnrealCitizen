@@ -267,6 +267,15 @@ installed archive's build.
   (`scviewer scenario-verify --scenario <requested id> --record <file>`, for the candidate and the published record
   alike, the id from `-Scenario`; exit status and one line per failure):
   - every pack file exists, its trailer is valid, and its BLAKE3 equals the recorded digest;
+  - *amended by WP-F8 PR 1 (§3.5):* **a bundle in every record** (worldless ones included) and a world exactly when
+    the definition names one; the record's `actor { pack, pack_digest }` (`SCPacks/<id>/actor.ucpack`, written by
+    `scviewer actor-pack Player`; prep reads the class from `ActorClass` under `[UnrealCitizen.Prepare]` in
+    `game/Config/DefaultGame.ini`, value `Player`, and fails naming that key when it is missing); the bundle's inputs
+    `[world] + environments + vehicles + actor`, ordered by one Rust function (`scenario_verify::bundle_inputs`) and in
+    Unreal by the rule the writer and `FUCPrepared::Problem` share (`FUCPrepared::BundleInputPacks`);
+    an environment input exactly its `environment` and `interior` sections, a vehicle input its `vehicle`, `flight`,
+    `quantum` and `interior` sections, the actor input exactly one `actor` section; placements checked only with a
+    world, and placements without one refused;
   - **each input's exact contents**, before any merge: an environment pack holds exactly one `environment` section
     whose id is the route's environment id (without `world`, the definition's source); a vehicle pack holds exactly
     the `vehicle`, `flight` and `quantum` sections, all three under its resolved record name (*amended by WP-F6
@@ -275,7 +284,8 @@ installed archive's build.
     sections found); the world pack holds exactly the route's
     `world` section (id = the route's `name`) and, from PR 2, exactly the `terrain` sections of the route's terrain
     bodies **when the definition has `terrain_mesh`**, and none otherwise; a scenario without `world` has no world
-    pack and no bundle and is checked per input only;
+    pack (*amended by WP-F8 PR 1:* its bundle of environments, vehicles and the actor pack is merged and checked
+    like any other);
   - the bundle's sections are exactly the concatenation of its inputs' sections, in `inputs` order (decoded with
     `uc-pack`; an input dropped, added or reordered fails), and `check_bundle` passes;
   - each placement against the bundle (§3's deep placement checks).

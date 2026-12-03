@@ -227,11 +227,18 @@ struct UNREALCITIZEN_API FUCPrepared
         FString Pack;        // WorldPackPath(scenario)
         FString PackDigest;
     };
+    /** WP-F8 §3.5: the actor pack (the player's `actor` section, written by `scviewer actor-pack <class>` for the class the
+     *  prep step's configuration names), in every record, the bundle's last input. */
+    struct FActorEntry
+    {
+        FString Pack;       // ActorPackPath(scenario)
+        FString PackDigest;
+    };
     struct FBundleEntry
     {
         FString Pack;           // BundlePackPath(scenario)
         FString Digest;
-        TArray<FString> Inputs; // the pack digests merged, in order: world, environments, vehicles
+        TArray<FString> Inputs; // the pack digests merged, in BundleInputPacks' order: [world] + environments + vehicles + actor
     };
     struct FPlacementEntry
     {
@@ -256,7 +263,10 @@ struct UNREALCITIZEN_API FUCPrepared
     TArray<FEnvironmentEntry> Environments;
     TArray<FVehicleEntry> Vehicles;
     TOptional<FWorldEntry> World;   // exactly when the definition has "world"
-    TOptional<FBundleEntry> Bundle; // likewise
+    /** WP-F8 §3.5 (amends WP-F10 §3): the actor pack and the bundle are in every record, worldless ones included; optional
+     *  here only so that Parse reads an older record and Problem refuses it by name. */
+    TOptional<FActorEntry> Actor;
+    TOptional<FBundleEntry> Bundle;
     TOptional<FTerrainLevelEntry> TerrainLevel; // exactly when the definition has "terrain_mesh"
     /** The terrain level of a frame and a window (derived from the frame's canonical form and texels, never from a name's
      *  meaning): /Game/SC/Terrain/Maps/<last segment's name, sanitised>_t<texels>_<CRC of FrameId|texels>. */
@@ -271,11 +281,19 @@ struct UNREALCITIZEN_API FUCPrepared
     int32 ProvenanceStampFormat = 0;
 
     /** Where a format-35 scenario's packs live, relative to Content/: SCPacks/<scenario>/env-<i>.ucpack,
-     *  vehicle-<i>.ucpack, world.ucpack, bundle.ucpack. */
+     *  vehicle-<i>.ucpack, world.ucpack, actor.ucpack (WP-F8 §3.5), bundle.ucpack. */
     static FString EnvironmentPackPath(const FString& Scenario, int32 Index);
     static FString VehiclePackPath(const FString& Scenario, int32 Index);
     static FString WorldPackPath(const FString& Scenario);
+    static FString ActorPackPath(const FString& Scenario);
     static FString BundlePackPath(const FString& Scenario);
+    /** WP-F8 §3.5 (finding r10-12): the bundle's inputs in order, as (pack path relative to Content/, pack digest): the world
+     *  when the record has one, each environment, each vehicle, then the actor (when recorded). The one rule in Unreal: the
+     *  prep step merges these packs in this order and Problem requires bundle.inputs to be their digests (Rust's is
+     *  scenario_verify::bundle_inputs); a test never lists inputs itself. */
+    TArray<TPair<FString, FString>> BundleInputPacks() const;
+    /** The digests of BundleInputPacks, in its order: what bundle.inputs must be. */
+    TArray<FString> BundleInputs() const;
     /** A paint's level variant key (the paint's palette id, else its subgeometry tag, else its name, and a hash of all
      *  three), as the prep step resolves a skin to; recorded as a vehicle entry's paint_key. */
     static FString PaintKey(const FSCPaintVariant& Paint);
@@ -325,7 +343,7 @@ struct UNREALCITIZEN_API FUCPrepared
     static bool LoadFrom(const FString& Id, const FString& RecordFile, FUCPrepared& Out, FString& Error);
     bool Save(FString& Error) const;
     /** Why the game cannot run the scenario from this record (empty: it can), the shallow check (WP-F10 §4): another record
-     *  format; the record's lists not exactly those its definition copy requires (environments, vehicles, world, bundle,
+     *  format; the record's lists not exactly those its definition copy requires (environments, vehicles, world, actor, bundle,
      *  placements, their pack paths and levels, the singular fields, the player level and traversal clips, the level
      *  digests' key set); a level that is not current (missing, or a preparation that did not finish: no stamp); or — when
      *  Source (the definition on disk) is given — a definition or cargo setup changed since it was prepared. Reads no pack

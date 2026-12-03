@@ -145,7 +145,7 @@ impl ApplyNow for World {
     }
 }
 fn content(vehicles: &[&str]) -> Arc<Content> {
-    Arc::new(Content::new(bundle(vehicles), [7; 32], &Requirements::rules()).unwrap())
+    Arc::new(Content::new(uc_rules::interior::with_inert_interiors(bundle(vehicles)), [7; 32], &Requirements::rules()).unwrap())
 }
 fn world() -> World {
     World::new(content(&["a", "b", "c"]), UniverseSeed([3; 32])).unwrap()
@@ -194,6 +194,7 @@ fn required_sections_are_checked_by_asset_and_schema() {
     let flight_for = |id: &str| uc_pack::Section { id: id.into(), schema: 1, body: Section::Flight(flight()) };
     let needs_flight = Requirements {
         ship: vec![(SectionKind::Flight, 1)],
+        environment: vec![],
         session: vec![],
     };
     // Both assets with their flight section: accepted.
@@ -208,24 +209,26 @@ fn required_sections_are_checked_by_asset_and_schema() {
     // A companion at another schema than required.
     let schema2 = Requirements {
         ship: vec![(SectionKind::Flight, 2)],
+        environment: vec![],
         session: vec![],
     };
     assert!(Content::new(b.clone(), [0; 32], &schema2).is_err());
     // An orphan: a flight section for an asset with no vehicle section.
     let mut orphan = bare(&["a"]);
     orphan.sections.push(flight_for("z"));
-    let none = Requirements { ship: vec![], session: vec![] };
+    let none = Requirements { ship: vec![], environment: vec![], session: vec![] };
     assert!(Content::new(orphan, [0; 32], &none).unwrap_err().contains("no vehicle"));
     // The production rules require each ship's flight section (WP-F4 §1).
-    assert!(Content::new(bare(&["a"]), [0; 32], &Requirements::rules()).unwrap_err().contains("flight"));
+    assert!(Content::new(uc_rules::interior::with_inert_interiors(bare(&["a"])), [0; 32], &Requirements::rules()).unwrap_err().contains("flight"));
     // A session-level requirement.
     let session = Requirements {
         ship: vec![],
+        environment: vec![],
         session: vec![(SectionKind::Environment, 1)],
     };
     assert!(Content::new(bare(&["a"]), [0; 32], &session).is_err());
     // A reordered bundle is other content: the ordinals follow its order.
-    let reordered = Content::new(bundle(&["b", "a"]), [1; 32], &Requirements::rules()).unwrap();
+    let reordered = Content::new(uc_rules::interior::with_inert_interiors(bundle(&["b", "a"])), [1; 32], &Requirements::rules()).unwrap();
     assert_eq!(reordered.vehicle_id(0), Some("b"));
 }
 
@@ -370,8 +373,8 @@ fn restore_refuses_malformed_registries() {
     assert!(restore(&encoding::encode(&d.registry, d.entities.iter())).is_err());
     // Other content frames than the content gives.
     let framed = Arc::new(
-        Content::new(
-            with_world(bundle(&["a", "b", "c"]), &[frames::F { parent: None, translation_um: uc_rules::content::um([1, 2, 3]), environment: None }]),
+        Content::new(uc_rules::interior::with_inert_interiors(
+            with_world(bundle(&["a", "b", "c"]), &[frames::F { parent: None, translation_um: uc_rules::content::um([1, 2, 3]), environment: None }])),
             [7; 32],
             &Requirements::rules(),
         )
@@ -387,14 +390,14 @@ fn restore_refuses_malformed_registries() {
 #[test]
 fn content_frames_carry_their_translation_through_a_reframe() {
     let framed = Arc::new(
-        Content::new(
+        Content::new(uc_rules::interior::with_inert_interiors(
             with_world(
                 bundle(&["a"]),
                 &[
                     frames::F { parent: None, translation_um: uc_rules::content::um([1000, 0, 0]), environment: None },
                     frames::F { parent: Some(0), translation_um: uc_rules::content::um([0, -250, 0]), environment: None },
                 ],
-            ),
+            )),
             [7; 32],
             &Requirements::rules(),
         )
@@ -407,7 +410,7 @@ fn content_frames_carry_their_translation_through_a_reframe() {
     w.advance(Tick(1));
     // Content frames may not skip their parent or nest too deep (repeated ids cannot arise from a world section; the
     // shape checks on caller frames are uc-rules' unit tests).
-    let bad = |f: &[frames::F]| Content::new(with_world(bundle(&["a"]), f), [0; 32], &Requirements::rules()).is_err();
+    let bad = |f: &[frames::F]| Content::new(uc_rules::interior::with_inert_interiors(with_world(bundle(&["a"]), f)), [0; 32], &Requirements::rules()).is_err();
     assert!(bad(&[
         frames::F { parent: None, translation_um: [0; 3], environment: None },
         frames::F { parent: Some(5), translation_um: [0; 3], environment: None },

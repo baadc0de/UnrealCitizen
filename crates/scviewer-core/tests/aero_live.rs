@@ -68,7 +68,7 @@ fn content(session: &scviewer_core::Session, w: &World) -> (Arc<Content>, Vec<uc
     }
     sections.push(Section::new("phase1", Body::World(w.clone())));
     let (bundle, digest) = Bundle::decode(&Bundle { sections }.encode().unwrap()).unwrap();
-    let c = Arc::new(Content::new(bundle, *digest.as_bytes(), &Requirements::rules()).unwrap());
+    let c = Arc::new(Content::new(uc_rules::interior::with_inert_interiors(bundle), *digest.as_bytes(), &Requirements::rules()).unwrap());
     (c, flights)
 }
 

@@ -26,6 +26,7 @@
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
 #include "LevelEditorSubsystem.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/DateTime.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
@@ -991,6 +992,12 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
                FPlatformMemory::GetStats().PeakUsedPhysical / 1048576.0);
         StepStart = Now;
     };
+    // The actor pack's entity class (WP-F8 §3.5; §3.1's `Player`): the prep step's configuration names it, never a literal
+    // here (DefaultGame.ini [UnrealCitizen.Prepare] ActorClass), read before any work so that a missing key fails at once.
+    FString ActorClass;
+    if (!GConfig->GetString(TEXT("UnrealCitizen.Prepare"), TEXT("ActorClass"), ActorClass, GGameIni) ||
+        (ActorClass = ActorClass.TrimStartAndEnd()).IsEmpty() || ActorClass.Contains(TEXT("\"")))
+        return Failed(Id, TEXT("no actor class: set ActorClass under [UnrealCitizen.Prepare] in game/Config/DefaultGame.ini (WP-F8 §3.5)"));
     if (!Resolve(Error)) return Failed(Id, Error);
     FString WriterDigest;
     if (!SCPrepareDeep::FileDigest(Prepare.Writer, WriterDigest, Error)) return Failed(Id, Error);
@@ -1151,20 +1158,37 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
         if (SCPrepareDeep::Token(Last, TEXT("route")) != W.RouteDigest)
             return Failed(Id, FString::Printf(TEXT("world-pack parsed a route with digest \"%s\", %s has %s"), *SCPrepareDeep::Token(Last, TEXT("route")), *RouteFile,
                                               *W.RouteDigest));
-        // The bundle: the world, each environment, each vehicle, in that order (merge runs the cross-section checks).
+        Moves.Emplace(File, W.Pack);
+        Record.World = W;
+    }
+    // The actor pack (WP-F8 §3.5): the player's `actor` section, for every scenario, of the configured entity class (above).
+    {
+        FUCPrepared::FActorEntry A;
+        A.Pack = FUCPrepared::ActorPackPath(Id);
+        const FString File = FPaths::Combine(Temp, FPaths::GetCleanFilename(A.Pack));
+        if (!Prepare.WritePack(FString::Printf(TEXT("actor-pack \"%s\" \"%s\""), *ActorClass, *File), true, File, A.PackDigest, Last, Error))
+            return Failed(Id, Error);
+        Moves.Emplace(File, A.Pack);
+        Record.Actor = A;
+    }
+    // The bundle, for every scenario (WP-F8 §3.5; worldless ones included): its inputs in the order the record's one rule
+    // gives (FUCPrepared::BundleInputPacks: [world] + environments + vehicles + actor), which Problem requires of
+    // bundle.inputs; the merge runs the cross-section checks.
+    {
         FUCPrepared::FBundleEntry B;
         B.Pack = FUCPrepared::BundlePackPath(Id);
-        FString Inputs = FString::Printf(TEXT("\"%s\""), *File);
-        B.Inputs.Add(W.PackDigest);
-        for (const auto& [Input, Relative] : Moves) Inputs += FString::Printf(TEXT(" \"%s\""), *Input);
-        for (const FUCPrepared::FEnvironmentEntry& E : Record.Environments) B.Inputs.Add(E.PackDigest);
-        for (const FUCPrepared::FVehicleEntry& V : Record.Vehicles) B.Inputs.Add(V.PackDigest);
-        Moves.Emplace(File, W.Pack);
+        FString Inputs;
+        for (const auto& [Relative, Digest] : Record.BundleInputPacks())
+        {
+            const TPair<FString, FString>* Written = Moves.FindByPredicate([&Relative](const TPair<FString, FString>& M) { return M.Value == Relative; });
+            if (!Written) return Failed(Id, FString::Printf(TEXT("the bundle input %s was not written by this run"), *Relative));
+            Inputs += FString::Printf(TEXT(" \"%s\""), *Written->Key);
+            B.Inputs.Add(Digest);
+        }
         const FString BundleFile = FPaths::Combine(Temp, FPaths::GetCleanFilename(B.Pack));
-        if (!Prepare.WritePack(FString::Printf(TEXT("sim-pack-merge \"%s\" %s"), *BundleFile, *Inputs), false, BundleFile, B.Digest, Last, Error))
+        if (!Prepare.WritePack(FString::Printf(TEXT("sim-pack-merge \"%s\"%s"), *BundleFile, *Inputs), false, BundleFile, B.Digest, Last, Error))
             return Failed(Id, Error);
         Moves.Emplace(BundleFile, B.Pack);
-        Record.World = W;
         Record.Bundle = B;
     }
     for (const auto& [File, Relative] : Moves)
@@ -1201,7 +1225,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     // what it was made from; kept only when its stamp records exactly these inputs, this writer and this glb.
     if (Scenario.TerrainMesh)
     {
-        if (!Record.Bundle) return Failed(Id, TEXT("terrain_mesh without a bundle"));
+        if (!Record.World || !Record.Bundle) return Failed(Id, TEXT("terrain_mesh without a world"));
         FUCPrepared::FTerrainLevelEntry T;
         T.Frame = Scenario.TerrainMesh->Frame;
         T.Level = FUCPrepared::TerrainLevelPath(T.Frame, Scenario.TerrainMesh->Texels);
@@ -1270,6 +1294,7 @@ int32 USCPrepareCommandlet::Main(const FString& Params)
     for (const FUCPrepared::FEnvironmentEntry& E : Record.Environments) PackDigests.Add(E.Pack + TEXT("=") + E.PackDigest);
     for (const FUCPrepared::FVehicleEntry& V : Record.Vehicles) PackDigests.Add(V.Pack + TEXT("=") + V.PackDigest);
     if (Record.World) PackDigests.Add(Record.World->Pack + TEXT("=") + Record.World->PackDigest);
+    if (Record.Actor) PackDigests.Add(Record.Actor->Pack + TEXT("=") + Record.Actor->PackDigest);
     if (Record.Bundle) PackDigests.Add(Record.Bundle->Pack + TEXT("=") + Record.Bundle->Digest);
     UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE_DONE scenario=%s environments=%d vehicles=%d player=%s record=%s writer=%s packs=%s seconds=%.0f"), *Id,
            Record.Environments.Num(), Record.Vehicles.Num(), *Record.PlayerLevel, *Final, *WriterDigest, *FString::Join(PackDigests, TEXT(",")),

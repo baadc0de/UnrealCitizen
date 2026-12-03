@@ -2032,6 +2032,7 @@ dependencies = [
  "anyhow",
  "bincode",
  "blake3",
+ "libm",
  "serde",
  "serde_json",
 ]

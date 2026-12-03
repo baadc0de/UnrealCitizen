@@ -45,9 +45,70 @@ pub(super) fn fragment_names(clips: &[J], fragment: &str, tag: &str) -> Vec<Stri
     }
     out
 }
-/// Channels by exact source node name: the game binds a bone by the CRC of its case-sensitive name
-/// (`FSCClipSampling::BoneHash`), so "body" never receives "Body". A name may carry one variant per source skeleton.
-pub(super) type Keys = BTreeMap<String, Vec<Key>>;
+/// The sidecar bucket a receiving node reads (`DeriveBinding`, `SCAnimImporter.cpp:176`): `0x%X` of the standard CRC32
+/// of its case-sensitive UTF-8 name (`FSCClipSampling::BoneHash`), so "body" never receives "Body", while a channel named
+/// otherwise in that bucket (CHR/SKIN and LOD names) binds (review round 3, Kimi finding 2).
+pub(super) fn bucket(name: &str) -> String {
+    let mut crc = !0u32;
+    for b in name.bytes() {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ if crc & 1 == 1 { 0xedb8_8320 } else { 0 };
+        }
+    }
+    format!("0x{:X}", !crc)
+}
+/// The runtime's variant score for a receiving node (`FSCAnimImporter::ProvenanceScore`): 1,000 when the channel's node
+/// name equals the receiver's (ignoring case), 4 per shared path token, −20 per front/rear/back/left/right on one side
+/// only.
+pub(super) fn provenance_score(receiver_name: &str, receiver_path: &str, source_name: &str, source_path: &str) -> i64 {
+    let (a, b) = (tokens(receiver_path), tokens(source_path));
+    let named = if receiver_name.eq_ignore_ascii_case(source_name) { 1000 } else { 0 };
+    let shared = a.intersection(&b).count() as i64 * 4;
+    let sided = ["front", "rear", "back", "left", "right"].iter().filter(|d| a.contains(**d) != b.contains(**d)).count() as i64 * 20;
+    named + shared - sided
+}
+/// The best of a bucket's variants for a receiver by [`provenance_score`]; a tie keeps the earlier unless the later's
+/// `path/name` is smaller (`FString`'s case-insensitive order).
+pub(super) fn best_variant<T>(variants: &[T], score: impl Fn(&T) -> i64, key: impl Fn(&T) -> String) -> Option<&T> {
+    let mut best: Option<(&T, i64, String)> = None;
+    for v in variants {
+        let (s, k) = (score(v), key(v).to_ascii_lowercase());
+        if best.as_ref().is_none_or(|(_, bs, bk)| s > *bs || (s == *bs && k < *bk)) {
+            best = Some((v, s, k));
+        }
+    }
+    best.map(|(v, _, _)| v)
+}
+/// One clip's channels by sidecar bucket (the receiving node's hash, [`bucket`]); a bucket may carry one variant per
+/// source skeleton.
+pub(super) type Channels = BTreeMap<String, Vec<Key>>;
+/// Clips layered in start order. The runtime binds each clip to a receiving rig on its own (`DeriveBinding`: per keyed
+/// node, the variant whose source path scores best against the receiver) and layers a later clip's channels over an
+/// earlier one's (`EvaluateClips`), so each layer's variant is chosen for the receiver before the layers combine
+/// (review round 1, Terra finding 2), in [`local`].
+#[derive(Default)]
+pub(super) struct Keys {
+    layers: Vec<Channels>,
+}
+impl Keys {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+    /// One clip's channels.
+    pub(super) fn of(clip: Channels) -> Self {
+        Self { layers: vec![clip] }
+    }
+    /// A later clip over the earlier ones.
+    pub(super) fn push(&mut self, clip: Channels) {
+        self.layers.push(clip);
+    }
+    /// Whether a layer has the bucket of the receiving node `node`.
+    pub(super) fn contains_key(&self, node: &str) -> bool {
+        let b = bucket(node);
+        self.layers.iter().any(|l| l.contains_key(&b))
+    }
+}
 /// The clips the runtime plays for one fragment and tag on one instance (`ASCVehicle::PlayFragmentAt`): fragments named
 /// `fragment` that carry `tag` (in tags or fragment tags) with a positive option weight, on clips that bind the instance,
 /// never an alias (a fragment naming another existing clip's animation); only the instance's own clips when it has any.
@@ -86,7 +147,7 @@ pub(super) fn fragment_play<'a>(
             !anims.contains(&n) && anims.iter().any(|a| names.contains(a))
         });
         f["fragment"].as_str() == Some(fragment)
-            && f["option_weight"].as_f64().unwrap_or(1.) > 0.
+            && option_weight(f) > 0.
             && tagged
             && !alias
     };
@@ -115,14 +176,10 @@ pub(super) fn fragment_play<'a>(
             .filter(|g| !g.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| f.to_string());
-        let speed = arr(&f["animations"])
-            .iter()
-            .find(|a| a["name"].as_str() == name(c))
-            .and_then(|a| a["speed"].as_f64())
-            .unwrap_or(1.);
+        let speed = fragment_speed(f, name(c).unwrap_or_default());
         let entry = options
             .entry(key)
-            .or_insert((f["option_weight"].as_f64().unwrap_or(1.), vec![]));
+            .or_insert((f64::from(option_weight(f)), vec![]));
         entry.1.push((c, speed >= 0.));
     }
     options
@@ -137,15 +194,35 @@ pub(super) fn fragment_play<'a>(
         .map(|(_, clips)| clips)
         .unwrap_or_default()
 }
-/// A later clip layer over an earlier one: each channel the top layer keys replaces the same channel below (per source
-/// skeleton).
-pub(super) fn layer(base: &mut Keys, top: Keys) {
+/// A clip's speed in a fragment entry as the importer reads it (`FSCAnimImporter::Read`, `SCAnimImporter.cpp:108`): every
+/// animation whose name equals the clip's as an `FString` (case-insensitive) sets it from its finite `speed`, in order,
+/// so the last such wins; else 1 (review round 4, Astra finding 6). Binary32, as `FSCClipFragment::Speed`.
+pub(super) fn fragment_speed(f: &J, clip: &str) -> f32 {
+    arr(&f["animations"])
+        .iter()
+        .filter(|a| a["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(clip)))
+        .filter_map(|a| a["speed"].as_f64().filter(|s| s.is_finite()))
+        .next_back()
+        .map_or(1., |s| s as f32)
+}
+/// A fragment entry's option weight as the runtime holds it (`FSCClipFragment::OptionWeight`, a float,
+/// `SCAnimImporter.cpp:102`): a finite number, at least 0, rounded to binary32 (1e-50 is 0), else 1 (review round 2, Kimi
+/// finding 4).
+pub(super) fn option_weight(f: &J) -> f32 {
+    f["option_weight"].as_f64().filter(|w| w.is_finite()).map_or(1., |w| w.max(0.) as f32)
+}
+/// The entries of one clip name merged as the importer merges them into one clip (`FSCImportedClip`): each channel a
+/// later entry keys replaces the same channel of an earlier one per source skeleton, and the merged clip then binds as
+/// one.
+pub(super) fn merge(base: &mut Channels, top: Channels) {
     for (name, keys) in top {
         let variants = base.entry(name).or_default();
         for key in keys {
             if let Some(below) = variants.iter_mut().find(|k| k.source == key.source) {
                 if key.position.is_some() {
                     below.position = key.position;
+                    below.first_position = key.first_position;
+                    below.cyclic = key.cyclic;
                 }
                 if key.rotation.is_some() {
                     below.rotation = key.rotation;
@@ -160,37 +237,93 @@ pub(super) fn layer(base: &mut Keys, top: Keys) {
 #[derive(Default)]
 pub(super) struct Key {
     source: String,
+    /// The channel's own node name (`source_node_name`), scored against the receiving node's.
+    name: String,
     position: Option<V>,
+    /// The channel's first position key, and whether its clip is cyclic (a cyclic position is a delta from it).
+    first_position: Option<V>,
+    cyclic: bool,
     rotation: Option<Q>,
     anchor: Option<Q>,
 }
-fn rotation(v: &J) -> Result<Q> {
-    let [w, x, y, z]: [f64; 4] = serde_json::from_value(v.clone())?;
+/// A sidecar rotation `[w, x, y, z]` in the pack's axes (`FSCClipSampling::SidecarRotation`), normalised; `None` for a
+/// zero quaternion.
+pub(super) fn sidecar_rotation([w, x, y, z]: [f64; 4]) -> Option<Q> {
     let q = Q::from_xyzw(x, z, -y, w);
-    ensure!(q.length_squared() > 0., "zero sidecar quaternion");
-    Ok(q.normalize())
+    (q.length_squared() > 0.).then(|| q.normalize())
+}
+/// A sidecar position in the pack's axes (`FSCClipSampling::SidecarPosition`).
+pub(super) fn sidecar_position([x, y, z]: [f64; 3]) -> V {
+    V::new(x, z, -y)
+}
+/// A keyed rotation on a receiver node whose bind rotation is `bind` (`SCAnimImporter.cpp:313`): relative to the source's
+/// start rotation when that is not the identity, else absolute.
+pub(super) fn resolved_rotation(q: Q, anchor: Option<Q>, bind: Q) -> Q {
+    match anchor {
+        Some(a) if a.xyz().abs().max_element() > 1e-6 => bind * a.inverse() * q,
+        _ => q,
+    }
+}
+/// A keyed position on a receiver node whose bind translation is `bind` (`SCAnimImporter.cpp:321`): a cyclic clip's
+/// is a delta from its first key about the bind, any other clip's absolute (review round 2, Terra finding 4).
+pub(super) fn resolved_position(p: V, first: V, cyclic: bool, bind: V) -> V {
+    if cyclic { bind + p - first } else { p }
+}
+/// Whether a clip is cyclic (`FSCAnimImporter::Read`, `SCAnimImporter.cpp:120`): every channel with more than one key
+/// ends within 0.1° (rotation) or 0.0001 (position, per component) of its first key, and some key moves beyond that. Read
+/// from the raw sidecar keys of every channel variant, never from a name.
+pub(super) fn cyclic(sidecar: &J) -> bool {
+    let quat = |v: &J| -> Q {
+        serde_json::from_value::<[f64; 4]>(v.clone())
+            .ok()
+            .map(|[w, x, y, z]| Q::from_xyzw(x, y, z, w))
+            .filter(|q| q.length_squared() > 0.)
+            .map_or(Q::IDENTITY, Q::normalize)
+    };
+    let vec3 = |v: &J| -> [f64; 3] { serde_json::from_value(v.clone()).unwrap_or_default() };
+    let angle = |a: Q, b: Q| (2. * a.dot(b).powi(2) - 1.).clamp(-1., 1.).acos();
+    let same = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() <= 0.0001);
+    let limit = 0.1f64.to_radians();
+    let (mut cyclic, mut moving) = (true, false);
+    for value in sidecar["bones"].as_object().map(|o| o.values().collect::<Vec<_>>()).unwrap_or_default() {
+        for c in value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(value)).iter().filter(|c| c.is_object()) {
+            let r = arr(&c["rotation"]);
+            if r.len() > 1 {
+                let first = quat(&r[0]);
+                cyclic &= angle(first, quat(&r[r.len() - 1])) < limit;
+                moving |= r.iter().any(|k| angle(first, quat(k)) > limit);
+            }
+            let p = arr(&c["position"]);
+            if p.len() > 1 {
+                let first = vec3(&p[0]);
+                cyclic &= same(first, vec3(&p[p.len() - 1]));
+                moving |= p.iter().any(|k| !same(first, vec3(k)));
+            }
+        }
+    }
+    cyclic && moving
+}
+fn rotation(v: &J) -> Result<Q> {
+    sidecar_rotation(serde_json::from_value(v.clone())?).context("zero sidecar quaternion")
 }
 pub(super) fn channels<'a>(
     clip: Option<&J>,
     files: &impl Fn(&str) -> Result<&'a [u8]>,
     last: bool,
-) -> Result<Keys> {
-    let mut keys = Keys::new();
+) -> Result<Channels> {
+    let mut keys = Channels::new();
     let Some(clip) = clip else { return Ok(keys) };
     let sidecar: J = serde_json::from_slice(files(string(clip, "sidecar")?)?)?;
-    for value in sidecar["bones"]
-        .as_object()
-        .context("missing clip bones")?
-        .values()
-    {
+    let cyclic = cyclic(&sidecar);
+    for (bucket_key, value) in sidecar["bones"].as_object().context("missing clip bones")? {
         for c in value
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or(std::slice::from_ref(value))
         {
-            let Some(name) = c["source_node_name"].as_str() else {
+            if !c.is_object() {
                 continue;
-            };
+            }
             let sample = |field: &str| {
                 let a = arr(&c[field]);
                 if last { a.last() } else { a.first() }
@@ -200,13 +333,15 @@ pub(super) fn channels<'a>(
                     .as_str()
                     .unwrap_or_default()
                     .to_owned(),
+                name: c["source_node_name"].as_str().unwrap_or_default().to_owned(),
                 ..Key::default()
             };
             if c["has_position"] != false
                 && let Some(p) = sample("position")
             {
-                let p = vector(p)?;
-                key.position = Some(V::new(p.x, p.z, -p.y));
+                key.position = Some(sidecar_position(vector(p)?.to_array()));
+                key.first_position = arr(&c["position"]).first().map(vector).transpose()?.map(|f| sidecar_position(f.to_array()));
+                key.cyclic = cyclic;
             }
             if c["has_rotation"] != false
                 && let Some(q) = sample("rotation")
@@ -220,7 +355,7 @@ pub(super) fn channels<'a>(
                     key.anchor = Some(rotation(&source["start_rotation"])?);
                 }
             }
-            keys.entry(name.to_owned()).or_default().push(key);
+            keys.entry(bucket_key.clone()).or_default().push(key);
         }
     }
     Ok(keys)
@@ -232,41 +367,38 @@ fn tokens(path: &str) -> std::collections::BTreeSet<String> {
         .map(str::to_owned)
         .collect()
 }
-/// The variant the game binds to a receiving asset (`FSCAnimImporter::ProvenanceScore`): shared path tokens score 4
-/// each, a front/rear/back/left/right on one side only costs 20; ties take the smaller source path.
-fn variant<'k>(keys: &'k [Key], receiver: &str) -> Option<&'k Key> {
-    let a = tokens(receiver);
-    let score = |k: &Key| {
-        let b = tokens(&k.source);
-        let shared = a.intersection(&b).count() as i64 * 4;
-        let sided = ["front", "rear", "back", "left", "right"]
-            .iter()
-            .filter(|d| a.contains(**d) != b.contains(**d))
-            .count() as i64
-            * 20;
-        shared - sided
-    };
-    keys.iter().min_by(|x, y| {
-        score(y)
-            .cmp(&score(x))
-            .then_with(|| x.source.cmp(&y.source))
-    })
+/// The variant the game binds to a receiving node of an asset (`DeriveBinding`: [`provenance_score`], ties by `path/name`).
+fn variant<'k>(keys: &'k [Key], receiver: &str, node: &str) -> Option<&'k Key> {
+    best_variant(keys, |k| provenance_score(node, receiver, &k.name, &k.source), |k| format!("{}/{}", k.source, k.name))
 }
+/// A node's local transform under the layered clips: each layer's variant chosen for the receiver, then each channel
+/// (position with its first key and cyclic flag; rotation with its anchor) taken from the latest layer that keys it. An
+/// alias node (`animate` false) receives no channel.
 pub(super) fn local(node: &geometry::Node, keys: &Keys, receiver: &str) -> Result<M> {
-    let Some(key) = keys.get(&node.name).and_then(|v| variant(v, receiver)) else {
+    if !node.animate {
         return Ok(node.local);
-    };
+    }
+    let mut keyed = false;
+    let (mut position, mut rotation) = (None, None);
+    let b = bucket(&node.name);
+    for key in keys.layers.iter().filter_map(|l| l.get(&b).and_then(|v| variant(v, receiver, &node.name))) {
+        keyed = true;
+        if let Some(p) = key.position {
+            position = Some((p, key.first_position.unwrap_or(p), key.cyclic));
+        }
+        if let Some(q) = key.rotation {
+            rotation = Some((q, key.anchor));
+        }
+    }
+    if !keyed {
+        return Ok(node.local);
+    }
     let (scale, bind, p) = node.local.to_scale_rotation_translation();
-    let rotation = key
-        .rotation
-        .map(|q| match key.anchor {
-            Some(a) if a.xyz().abs().max_element() > 1e-6 => bind * a.inverse() * q,
-            _ => q,
-        })
-        .unwrap_or(bind);
-    Ok(M::from_scale_rotation_translation(
-        scale,
-        rotation,
-        key.position.unwrap_or(p),
-    ))
+    let rotation = rotation.map_or(bind, |(q, anchor)| resolved_rotation(q, anchor, bind));
+    let translation = position.map_or(p, |(key, first, cyclic)| resolved_position(key, first, cyclic, p));
+    Ok(M::from_scale_rotation_translation(scale, rotation, translation))
+}
+/// Whether the layered clips key a node that receives channels.
+pub(super) fn keys_node(keys: &Keys, node: &geometry::Node) -> bool {
+    node.animate && keys.contains_key(&node.name)
 }
