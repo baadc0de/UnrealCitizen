@@ -174,14 +174,20 @@ pub fn seated_start(pack: &Pack, interior: &Interior, seat: &str) -> Result<u32,
 /// §8 step 2's initial support query at `xy` for an exit end at height `e_z`: the probe swept down from `e_z + g + 1 mm`
 /// to `e_z − g`, the first anchored group with an admissible (physical, walkable, `e_z − g ≤ c_z ≤ e_z + g_s`) triangle,
 /// its least admissible key: `(member, key, contact)`.
-fn support_at(ctx: &Ctx, dims: &Dims, e_z: i128, xy: [i128; 2]) -> Result<Option<(usize, Key, Exact)>, ExitRefusal> {
+/// `passes(member, key, contact)` is the runtime's transport test (a support moving faster than `V_sup` is no support, as in
+/// the motor's probe: review r2 of PR #107, finding 2); prep passes everything (the vehicle alone, at rest).
+fn support_at(ctx: &Ctx, dims: &Dims, e_z: i128, xy: [i128; 2], passes: &dyn Fn(usize, Key, Exact) -> bool) -> Result<Option<(usize, Key, Exact)>, ExitRefusal> {
     let (contacts, groups) = motor::probe_groups(ctx, dims, xy, e_z + dims.g + PER_MM, e_z - dims.g).ok_or(ExitRefusal::Unqueryable)?;
     for group in groups {
         let best = group
             .iter()
             .map(|&i| contacts[i])
             .filter(|(_, face, mi, c)| {
-                face.face == 1 && motor::walkable(ctx, &ctx.members[*mi], face.key) && c[2] >= e_z - dims.g && c[2] <= e_z + dims.g_s
+                face.face == 1
+                    && motor::walkable(ctx, &ctx.members[*mi], face.key)
+                    && c[2] >= e_z - dims.g
+                    && c[2] <= e_z + dims.g_s
+                    && passes(*mi, face.key, *c)
             })
             .min_by_key(|(_, face, ..)| *face);
         if let Some((_, face, mi, c)) = best {
@@ -218,10 +224,10 @@ fn round_mm(v: i128) -> i128 {
 /// members are the walker's contact set at the exit, their start geometry equal to their end geometry (no motion swept).
 pub fn exit_floor(ctx: &Ctx, dims: &Dims, e: Exact, facing: Option<u32>) -> Result<(Exact, u32, Floor), ExitRefusal> {
     // 2. The initial support query at the authored exit end.
-    let (m_auth, k_auth, _) = support_at(ctx, dims, e[2], [e[0], e[1]])?.ok_or(ExitRefusal::NoFloor)?;
+    let (m_auth, k_auth, _) = support_at(ctx, dims, e[2], [e[0], e[1]], &|_, _, _| true)?.ok_or(ExitRefusal::NoFloor)?;
     // 3. Horizontal rounding first.
     let xy = [round_mm(e[0]), round_mm(e[1])];
-    let (mi, key, c) = support_at(ctx, dims, e[2], xy)?.ok_or(ExitRefusal::NoFloor)?;
+    let (mi, key, c) = support_at(ctx, dims, e[2], xy, &|_, _, _| true)?.ok_or(ExitRefusal::NoFloor)?;
     let floor = Floor::of(&ctx.members[mi], key);
     if (mi, key) != (m_auth, k_auth) {
         return Err(ExitRefusal::Seam { authored: Floor::of(&ctx.members[m_auth], k_auth), rounded: floor });
@@ -258,9 +264,9 @@ pub fn exit_floor(ctx: &Ctx, dims: &Dims, e: Exact, facing: Option<u32>) -> Resu
 /// gravity — the exit end itself rounded to the millimetre per axis, half away, no floor (the walker is airborne and the
 /// motor's airborne law takes over: it falls, or drifts at zero gravity). Refused only when the standing capsule at that
 /// pose meets geometry (`Blocked`: Part B's SeatHold) or a query cannot be built.
-pub fn exit_pose(ctx: &Ctx, dims: &Dims, e: Exact) -> Result<(Exact, Option<Floor>), ExitRefusal> {
+pub fn exit_pose(ctx: &Ctx, dims: &Dims, e: Exact, passes: &dyn Fn(usize, Key, Exact) -> bool) -> Result<(Exact, Option<Floor>), ExitRefusal> {
     let xy = [round_mm(e[0]), round_mm(e[1])];
-    let found = if ctx.gravity[2] < 0 { support_at(ctx, dims, e[2], xy)? } else { None };
+    let found = if ctx.gravity[2] < 0 { support_at(ctx, dims, e[2], xy, passes)? } else { None };
     let (feet, floor) = match found {
         Some((mi, key, c)) => (feet_on(ctx, mi, key, c, xy)?, Some(Floor::of(&ctx.members[mi], key))),
         None => ([xy[0], xy[1], round_mm(e[2])], None),

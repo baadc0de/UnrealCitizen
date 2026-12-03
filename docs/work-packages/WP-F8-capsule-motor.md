@@ -2768,9 +2768,11 @@ player may leave the seat **at any time**; the exit is **never refused for want 
   hangar deck — and the ships near it), at the ship's pose **as the session holds it** (no rest rule: F7's is not
   needed);
 - its **feet**: where gravity pulls toward −Z and the initial support query (steps 2–4 below, at the rounded millimetre)
-  finds a floor within the step span, on that floor, **created grounded on it** with its transport (structural on the
-  walker frame's own geometry, else the floor member's point velocity at the feet carried by the relocation's carry; review
-  r1 of PR #107, finding 2: never left to the first tick's crossing); otherwise the exit end rounded
+  finds a floor within the step span, on that floor, **created grounded on it** (review r1 of PR #107, finding 2: never
+  left to the first tick's crossing) with `support_vel` exactly as §4.6 records it — the support point's displacement over
+  the previous tick, the motor's own transport from the support's two poses the session holds (zero when it holds no
+  previous tick; review r2, finding 3) — the floor's selection skipping a candidate whose transport exceeds `V_sup`, as
+  the motor's probe does (finding 2); otherwise the exit end rounded
   to the millimetre per axis, half away, **airborne**, and the motor's ordinary airborne law takes over: it **falls**
   under its frame's gravity (a ship hovering, an exit over a gap — "that is on the player"), or at **exactly zero
   gravity** (the canonical value stage 2 hands the motor: a ship frame's grid gravity, F5's body gravity; no threshold)

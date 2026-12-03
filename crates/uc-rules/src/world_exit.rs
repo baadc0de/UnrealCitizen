@@ -7,10 +7,11 @@
 //! session holds it (no rest rule is applied):
 //! - **Frame**: the ship's when the capsule at the exit end does not meet §5.2's exit condition, else the ship's parent.
 //! - **Feet**: on the floor the initial support query finds within the step span where gravity pulls toward −Z (the
-//!   walker is created grounded on it, with its transport, review r1 finding 2); otherwise the exit end rounded to the
-//!   millimetre, airborne — the motor's
-//!   ordinary airborne law takes over: it falls under its frame's gravity, or at exactly zero gravity drifts with its
-//!   exit velocity (Declared, §12, until the EVA work package gives it a moveset).
+//!   walker is created grounded on it, review r1 finding 2, its `support_vel` the support's transport over the previous
+//!   tick as the motor records it, review r2 finding 3; a floor moving beyond `V_sup` is skipped, finding 2); otherwise
+//!   the exit end rounded to the millimetre, airborne — the motor's ordinary airborne law takes over: it falls under
+//!   its frame's gravity, or at exactly zero gravity drifts with its exit velocity (Declared, §12, until the EVA work
+//!   package gives it a moveset).
 //! - **Velocity**: the transport velocity of the exit point on the ship — the exit point at rest in the ship's frame,
 //!   carried into the walker's frame by the frame links exactly as the walker relocation carries a walker (§5.2: the
 //!   ship's velocity plus its rotation's `ω × r`); zero when the walker stays in the ship's frame.
@@ -94,12 +95,16 @@ impl<M: FlightModel> World<M> {
         let vel = vel.map(|v| v as i64);
         let facing = crate::walk::input::facing_of_direction(fwd).ok_or(SeatExitRefused::NoHeading)?;
 
-        // The contact set at the exit, every member's start geometry its end geometry (nothing is swept), and the
+        // The contact set at the exit in the state the session holds (labelled `tick − 1`), each member's start pose the
+        // previous tick's when the session holds that tick's snapshot (else its end pose: no motion is known), and the
         // frame's gravity there (stage 2's sample of a walker standing at the exit end).
-        let mut members = self.members(frame, tick).ok_or(SeatExitRefused::OutOfRange)?;
-        for m in &mut members {
-            m.start = m.end.clone();
-            m.carriage_start = m.carriage_end.clone();
+        let held = self.walk_tick.tick + 1 == tick;
+        let mut members = self.members(frame, tick.saturating_sub(1)).ok_or(SeatExitRefused::OutOfRange)?;
+        if !held {
+            for m in &mut members {
+                m.start = m.end.clone();
+                m.carriage_start = m.carriage_end.clone();
+            }
         }
         let probe = Entity {
             generation: 1,
@@ -117,35 +122,26 @@ impl<M: FlightModel> World<M> {
         let (env, _) = self.sample(&probe, &spins);
         let cos_climb = libm::cos(f64::from(a.max_climb_angle_udeg) * (core::f64::consts::PI / 180_000_000.0));
         let ctx = crate::walk::motor::Ctx { members, actor: a, gravity: env.gravity, tick, cos_climb, refused: false, memo: Default::default() };
-        let (feet, floor) = start::exit_pose(&ctx, &dims, e_w).map_err(SeatExitRefused::Exit)?;
+        // A support's transport of a point over the previous tick (§4.6: what `support_vel` holds, the motor's own
+        // computation from the support's two poses: review r2 of PR #107, finding 3), and its test during the floor's
+        // selection — a candidate moving faster than `V_sup` is no support, and a later one is taken (finding 2).
+        let transport = |mi: usize, object: u32, p: Exact| -> Option<[i128; 3]> {
+            crate::walk::motor::support_transport(&ctx.members[mi], object, p)
+                .filter(|t| t.iter().all(|v| v.abs() <= crate::walk::motor::V_SUP))
+        };
+        let passes = |mi: usize, k: crate::broad::Key, c: Exact| transport(mi, k.object, c).is_some();
+        let (feet, floor) = start::exit_pose(&ctx, &dims, e_w, &passes).map_err(SeatExitRefused::Exit)?;
         // The final feet within ±2²² mm (review r1 of PR #107, finding 4: a floor may raise them past the bound).
         if feet.iter().any(|v| v.abs() > bound) {
             return Err(SeatExitRefused::OutOfRange);
         }
-        // The support the walker starts grounded on (review r1, finding 2): the floor's triangle and its transport of the
-        // feet — structural on the walker frame's own geometry (zero, or a carriage's step), else the floor member's
-        // point velocity at the feet carried into the walker's frame (the relocation's carry). A transport beyond `V_sup`
-        // is no support (§4.6): the walker starts airborne.
+        // The support the walker starts grounded on (review r1, finding 2): the floor's triangle with its transport of the
+        // feet over the previous tick; one beyond `V_sup` at the rounded feet is no support (the walker starts airborne).
         let support = match floor {
             None => None,
             Some(f) => {
-                let m = ctx.members.iter().find(|m| m.section_kind == f.section_kind && m.owner == f.owner).ok_or(SeatExitRefused::OutOfRange)?;
-                let carriage = m.carriage(f.object).map(|l| {
-                    let owner = &self.exec.states()[&PersistId(m.owner)];
-                    let rows = &owner.ship.as_ref().expect("a ship member").lifts;
-                    let mut d = [0i128; 3];
-                    d[m.carriage_axis(l)] = i128::from(m.interior.expect("a ship member").lift(rows, l).disp);
-                    d
-                });
-                let sv: [i128; 3] = if m.frame == frame {
-                    carriage.unwrap_or([0; 3])
-                } else {
-                    let at = m.end.point(feet).ok_or(SeatExitRefused::OutOfRange)?;
-                    let carried = self.carry(Motion { pos: at, vel: [0; 3], q: Quat::IDENTITY, w: [0; 3] }, m.frame, frame, &spins).ok_or(SeatExitRefused::OutOfRange)?;
-                    let d = carriage.map_or([0; 3], |d| m.end.inverse().vector(d));
-                    std::array::from_fn(|i| carried.vel[i] + d[i])
-                };
-                (sv.iter().all(|v| v.abs() <= crate::walk::motor::V_SUP)).then(|| crate::registry::Support {
+                let mi = ctx.members.iter().position(|m| m.section_kind == f.section_kind && m.owner == f.owner).ok_or(SeatExitRefused::OutOfRange)?;
+                transport(mi, f.object, feet).map(|sv| crate::registry::Support {
                     section_kind: f.section_kind,
                     owner: f.owner,
                     generation: f.generation,

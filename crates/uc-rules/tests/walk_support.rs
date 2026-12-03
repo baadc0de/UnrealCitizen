@@ -684,3 +684,99 @@ fn the_step_up_on_a_moving_deck() {
         assert!((0..3).all(|i| (e[i] - ends[0][i]).abs() <= 1), "the same deck-local end pose: {ends:?}");
     }
 }
+
+/// A gridless ship of `objects` with one pilot `Seat` pose whose exit end is `exit_mm` (its frame), facing +X.
+fn seated(id: &str, objects: Vec<Object>, exit_mm: [i32; 3]) -> Vec<Section> {
+    let pose = uc_pack::Pose {
+        id: format!("child/1:{id}_Seat_Pilot/pos"),
+        kind: uc_pack::PoseKind::Seat,
+        initial: uc_pack::Transform { origin: [0, 0, 500], axes: [[1_000_000, 0, 0], [0, 1_000_000, 0], [0, 0, 1_000_000]] },
+        motion: None,
+        dimensions_mm: None,
+    };
+    let pack = Pack { frame: id.into(), objects, apertures: vec![], poses: vec![pose], supports: vec![] };
+    let mut i = Interior::inert(Owner::Vehicle, 0);
+    i.seats = vec![uc_pack::interior::Seat {
+        pose: 0,
+        enter_ticks: 1,
+        retract_ticks: 0,
+        select_ticks: 1,
+        deselect_ticks: 1,
+        deploy_ticks: 0,
+        exit_ticks: 1,
+        exit_position_um: exit_mm.map(|v| v * 1000),
+        exit_rotation: [0, 0, 0, 1 << 30],
+    }];
+    i.provenance = i.provenance_rows().into_iter().map(|r| format!("test:{r}")).collect();
+    vec![
+        Section::new(id, Body::Vehicle(pack)),
+        Section::new(id, Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
+        Section::new(id, Body::Interior(i)),
+    ]
+}
+
+/// Review r2 of PR #107, finding 2: the exit's floor is chosen with the motor's transport test — under the exit end a
+/// deck 5 mm up that moved `v` along X over the last tick, above a parked deck at the exit end's height, in both orders of
+/// their ids: at `v` = 600,000,000 s-units (`V_sup`) the moving deck is the floor, at 600,000,001 it is skipped and the
+/// parked deck below is (never left airborne).
+#[test]
+fn the_exit_skips_a_floor_moving_beyond_v_sup() {
+    let plate = |id: &str| ship(id, vec![object("deck", level(0, [-40_000, -40_000], [40_000, 40_000]))]);
+    for (fast, parked) in [(41u64, 42u64), (42, 41)] {
+        for (v, fast_wins) in [(600_000_000i64, true), (600_000_001, false)] {
+            let seat = seated("seat", vec![object("stub", level(0, [50_000, 50_000], [51_000, 51_000]))], [0, 0, 0]);
+            let mut sim: Sim<Coast> = Sim::on(content(vec![seat, plate("a"), plate("b")], vec![]));
+            put_ship(&mut sim, 40, 0, [0, 0, 10_000 * S], [0; 4], [0; 3], [0; 3]);
+            put_ship(&mut sim, fast, 1, [0, 0, 10_005 * S], [0; 4], [v, 0, 0], [0; 3]);
+            put_ship(&mut sim, parked, 2, [0, 0, 10_000 * S], [0; 4], [0; 3], [0; 3]);
+            sim.run(1); // a tick of motion the session holds
+            let exit = sim.w.seat_exit(PersistId(40), 0, 0, sim.tick + 1).expect("the exit");
+            let s = exit.support.unwrap_or_else(|| panic!("v {v}, fast {fast}: grounded on a floor"));
+            let want = if fast_wins { fast } else { parked };
+            assert_eq!(s.owner, want, "v {v}, fast {fast}, parked {parked}");
+            assert_eq!(s.support_vel, if fast_wins { [v, 0, 0] } else { [0; 3] });
+        }
+    }
+}
+
+/// Review r2 of PR #107, finding 3: the exit's `support_vel` is what the motor records — the support point's displacement
+/// over the previous tick from the support's two poses (§4.6), not the instantaneous point velocity: on a deck yawing at
+/// 30°/s the exit at 5 m from the pivot records the chord, computed here from the two poses, which differs from the
+/// tangent velocity; the walker created there stays grounded, its next tick's record the motor's own, and a restore on
+/// the exit's tick runs equal.
+#[test]
+fn the_exit_records_the_support_transport_of_the_last_tick() {
+    let deck = seated("spin", vec![object("deck", level(0, [-10_000, -10_000], [10_000, 10_000]))], [5_000, 0, 0]);
+    let mut sim: Sim<Coast> = Sim::on(content(vec![deck], vec![]));
+    put_ship(&mut sim, 40, 0, [0, 0, 10_000 * S], [0; 4], [0; 3], [0, 0, 1_800_000_000]);
+    sim.run(3);
+    let before = sim.e(40).clone();
+    sim.run(1);
+    let after = sim.e(40).clone();
+    let exit = sim.w.seat_exit(PersistId(40), 0, 0, sim.tick + 1).expect("the exit");
+    let s = exit.support.expect("on the spinning deck");
+    assert_eq!((exit.frame, s.owner), (HANGAR, 40));
+    // Independently: the feet's deck-local point at the end pose, where it stood at the start pose.
+    let feet = exit.feet_mm.map(|v| i128::from(v) * S);
+    let l = after.orientation.matrix().rotate_t(std::array::from_fn(|i| feet[i] - after.pos[i]));
+    let r = before.orientation.matrix().rotate(l);
+    let chord: [i128; 3] = std::array::from_fn(|i| feet[i] - (before.pos[i] + r[i]));
+    for i in 0..3 {
+        // Within the carriers' rounding (tens of s-units, about 0.01 µm) of this independent quantised-matrix chord.
+        assert!((i128::from(s.support_vel[i]) - chord[i]).abs() <= 64, "axis {i}: {:?} against the chord {chord:?}", s.support_vel);
+    }
+    let tangent = exit.vel;
+    assert!((0..3).any(|i| (i128::from(tangent[i]) - chord[i]).abs() > 100_000), "the chord is not the tangent velocity: {tangent:?} {chord:?}");
+    // Created there: grounded, the next tick's record the motor's.
+    sim.tick += 1;
+    assert_eq!(sim.w.exit_walker(PersistId(WALKER), 0, &exit), Code::Applied);
+    sim.w.advance(uc_protocol::Tick(sim.tick));
+    let mut twin = restored(&sim);
+    for _ in 0..30 {
+        sim.run(1);
+        twin.run(1);
+        let w = sim.e(WALKER).walker.unwrap();
+        assert!(w.grounded && w.support.is_some_and(|x| x.owner == 40), "on the deck: {w:?}");
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+    }
+}
