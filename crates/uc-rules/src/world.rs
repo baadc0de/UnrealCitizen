@@ -1565,6 +1565,7 @@ pub use quantum_rules::QuantumView;
 /// WP-F8: doors and lifts in the tick (stage 1 orders and calls, stage 4 lifts, stage 6 sensors and settling).
 #[path = "world_aboard.rs"]
 mod aboard_rules;
+pub use aboard_rules::{ApertureView, LiftView};
 
 /// WP-F8: the walkers in the tick (`UC_WALK`, stages 3–5, stage 6 crossings, the walker relocation).
 #[path = "world_walk.rs"]
