@@ -134,9 +134,15 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
 - **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
   packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
   a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack
-  seconds (the large hangar 5–9 s); a miss costs one to four minutes per environment. Each child's `SC_PREPARE_CHILD`
-  line ends with `cache=hit(…)|miss(hits=<h>,misses=<m>)`: a miss on a source prep already wrote means the cache was
-  lost; report it. Run prep
+  seconds (the large hangar 5–9 s, `c2_hangar` 36 s warm against 262 s cold); a miss costs one to four minutes per
+  environment. Each child's `SC_PREPARE_CHILD` line ends with `cache=hit(…)|miss(hits=<h>,misses=<m>,evicted_mb=<e>)`.
+  The key is `CACHE_FORMAT_VERSION`, the vendored exporter's revision and dirty flag, the archive build, the entity
+  and the export options; it does not hash the writer's own code or a dirty vendor tree's contents. Rebuilding the
+  writer keeps it (measured), and so does a change that alters cached package output: such a change bumps
+  `CACHE_FORMAT_VERSION` (`crates/scviewer-core/src/cache.rs`) in the same commit, or prep reuses stale packages.
+  `evicted_mb` above zero means the
+  writes evicted older entries to stay under the cap (20 GiB, `SCVIEWER_CACHE_CAP_GB`; one environment package is up
+  to ~4.5 GB), which the next scenario may need again: raise the cap for that shell rather than re-prep cold. Run prep
   from the checkout it prepares (the cache is `./cache` of the repository root).
 - **Wide gates, after the last change they cover:** `scripts/check_determinism.ps1` when rules changed; the cost
   measurement when the motor or its queries changed; the contact gate when placement or contact changed.

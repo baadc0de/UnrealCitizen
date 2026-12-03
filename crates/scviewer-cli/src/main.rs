@@ -689,8 +689,11 @@ pub(crate) fn main() -> Result<()> {
     // The last operation's status first (the established "cache: hit|miss (<ms> ms)" line), then every cached
     // operation's count: a command that missed and then hit (a vehicle's package, then its clips) shows misses=1.
     let (hits, misses) = session.cache_counts();
+    // And what its writes evicted to stay under the cap: a cap smaller than a scenario's packages drops entries the
+    // next pack needs (SCVIEWER_CACHE_CAP_GB raises it).
+    let evicted_mb = session.cache_evicted_bytes() / (1024 * 1024);
     eprintln!(
-        "cache: {} ({:.1} ms) hits={hits} misses={misses}",
+        "cache: {} ({:.1} ms) hits={hits} misses={misses} evicted_mb={evicted_mb}",
         match session.cache_status() {
             scviewer_core::CacheStatus::Hit => "hit",
             scviewer_core::CacheStatus::Miss => "miss",
