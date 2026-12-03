@@ -762,7 +762,11 @@ stored `support_vel` (the support's point velocity at the tick it was recorded).
    toward −Z (`g_z ≥ 0`) keeps the velocity it had, its support's included, plus `g`, and its live input stops acting.
 3. **Move** (§4.5): under the grounded law the support's transport `v_sup` is swept first (it stops at the skin on
    newly met geometry), then Phase A moves the feet by the slope-following support-relative part `vel − v_sup`; under
-   the airborne law Phase A moves them by `vel`. No member pushes the walker (round 26).
+   the airborne law Phase A moves them by `vel`. No member pushes the walker (round 26). Every sweep of the tick — the
+   transport, Phase A, a step-up's legs, the ground step's adjustment — meets the position bound's faces like any wall
+   (§4.4 item 4, §9.2; note i37): a transport stopped there achieves only what it moved (`v_T`), a slide follows the face,
+   and a step-up whose leg the bound stops is an obstructed step (it resumes the ordinary slide from the backed-off hit
+   pose); nothing is cut or clamped after the motor.
 4. **Ground** (§4.6), when `g_z < 0` and either the grounded law ran and `jumped = 0`, or the airborne law ran
    (whatever the sign of `vel_z`: a walker rising in its frame can be descending relative to a rising support, finding
    r6-4; §4.6's crossing test decides). Otherwise `grounded ← 0`, support cleared. A recorded support stores
@@ -998,6 +1002,14 @@ The capsule of the walker's stance: axis the frame's +Z, radius `r`, half-segmen
    `W`'s parent: its vehicle section with its aperture collisions and carriage offsets, `Deck`, and `Hull` unless the
    query's own axis is inside that ship's grid (below; never the ship-upright membership axis, finding r33-3); through
    the links.
+4. **The position bound's six faces** (§9.2, note i37): the closed box `±2²²` mm about `W`'s origin, fixed in `W`,
+   bounding the **feet** (not the capsule). A face is met where the feet's sweep leaves the box, at `t = s ÷ o` (`s` the
+   feet's exact distance inside the face, `o` their outward displacement, `o > s`), its normal inward, its contact the
+   feet at `t`; within `2 δ_h` it is a touching contact of allowance `s` (never beyond the bound). Every sweep meets it —
+   the support's transport, Phase A, the step-up's legs, the ground step's vertical adjustment — and responds as at any
+   wall (F8-9's backoff, the slide along it), so the feet never leave the box. A bound face is no triangle: never a
+   support, a step or an exit's obstruction (§8 bounds the exit's final feet itself), never penetrated, the farther of
+   no opposing pair (its `δ` is 0). Ties sort it after every member's face.
 
 **The `Hull` layer: by the capsule's reach** (findings r29-1, r30-1, r30-2, r31-1, r31-2; one geometric rule). The
 tick-start rule above decides only the start. **A ship's `Hull` is an obstacle for a query of the walker's capsule — a sweep, a zero-length cast, the commit
@@ -1930,7 +1942,7 @@ frame as any parent source is: the walker feels the gravity of where it geometri
 relocation, not the ship's whole-frame grid in deep space or beside a parked ship. Its membership is unchanged and the
 exit is retried at every stage 6 (one crossing once the cause clears). Consequence: a walker stepping off a ship moving
 faster than 100 m/s relative to its parent stays a member of the ship's frame indefinitely, under the parent's gravity
-(zero in deep space), drifting away in ship coordinates until its ±2²² mm bound cuts its moves; Phase 1 has no route case of
+(zero in deep space), drifting away in ship coordinates until the faces of its ±2²² mm bound stop its moves; Phase 1 has no route case of
 walking off a ship in flight. The client's grid rule (Sourced)
 applies unchanged. A walker aboard the C2 has −9.81 m/s² along the C2's −Z in a hangar and in deep space. A ship parked
 in another ship's frame takes the carrier's gravity (no route case). Ships' own flight samples are taken in their
@@ -2987,8 +2999,10 @@ Every operand is bounded by admission (§3.4), by state invariants, or by satura
   restore refuses and a relocation is refused beyond it (§5.2). A long fall reaches the bound and stays (a numeric
   terminal speed, Declared; no drag in the data; `c2_hangar`'s 111.8 m drop reaches 46.8 m/s).
 - **Positions**: a walker within ±2²² mm of its frame's origin (checked at `Create`, `Place`, relocation and restore;
-  a move that would leave it is cut at the bound and counted with the carry refusals); geometry within its section's
-  extent (§3.4).
+  the motor holds it there by the bound's six faces in every contact set, §4.4 item 4 — a move toward the bound meets
+  its face and slides along it as along a wall, 1 mm short by F8-9's backoff, and a tick whose sweep the bound stops is
+  counted with the carry refusals, once a walker; note i37, replacing round 4's cut and clamp); geometry within its
+  section's extent (§3.4).
 - **Per-tick quantities**:
 
   | Quantity per tick | Bound | From |

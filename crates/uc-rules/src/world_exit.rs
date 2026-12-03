@@ -120,7 +120,7 @@ impl<M: FlightModel> World<M> {
         };
         let (env, _) = self.sample(&probe, &spins);
         let cos_climb = libm::cos(f64::from(a.max_climb_angle_udeg) * (core::f64::consts::PI / 180_000_000.0));
-        let ctx = crate::walk::motor::Ctx { members: &members, actor: a, gravity: env.gravity, tick, cos_climb, refused: false, memo: Default::default() };
+        let ctx = crate::walk::motor::Ctx { members: &members, actor: a, gravity: env.gravity, tick, cos_climb, refused: false, memo: Default::default(), bound_met: Default::default() };
         // A floor's `support_vel` at the feet (Astra r3 of PR #107, finding 1, replacing review r2's previous-tick
         // transport, which only the tick's pose cache held): the velocity of the floor point under the feet from
         // checkpointed state — the point at rest in its member's frame, moved by its carriage's stored displacement

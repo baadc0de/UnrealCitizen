@@ -204,9 +204,11 @@ fn feet_on(ctx: &Ctx, mi: usize, key: Key, c: Exact, xy: [i128; 2]) -> Result<Ex
     Ok([xy[0], xy[1], div_ceil(c[2].min(z_p), PER_MM) * PER_MM])
 }
 
-/// §8 step 5's capsule check: the standing capsule at `feet` meets no triangle (penetrated or touching).
+/// §8 step 5's capsule check: the standing capsule at `feet` meets no triangle (penetrated or touching). The position
+/// bound's faces are no triangles: the exit bounds its final feet itself (note i37).
 fn capsule_clear(ctx: &Ctx, dims: &Dims, feet: Exact) -> Result<(), ExitRefusal> {
-    let clear = motor::cast(ctx, dims.centre(feet), [0; 3], dims.h_mm, dims.r_mm, Geo::End, &BTreeSet::new()).ok_or(ExitRefusal::Unqueryable)?;
+    let mut clear = motor::cast(ctx, dims, feet, [0; 3], Geo::End, &BTreeSet::new()).ok_or(ExitRefusal::Unqueryable)?;
+    clear.touching.retain(|c| c.key.0 != motor::BOUND_MEMBER);
     if !clear.penetrated.is_empty() || !clear.touching.is_empty() {
         let faces = clear.penetrated.iter().map(|(f, _)| (f.member, f.key)).chain(clear.touching.iter().map(|c| (c.key.0, c.key.1))).collect();
         return Err(ExitRefusal::Blocked(faces));
@@ -320,6 +322,7 @@ pub fn prepared_start(pack: &Pack, interior: &Interior, actor: &Actor, seat: &st
         cos_climb,
         refused: false,
         memo: InsideMemo::default(),
+        bound_met: Default::default(),
     };
     let dims = Dims::of(&actor.stances[uc_pack::actor::STAND]);
     let e: Exact = row.exit_position_um.map(|v| i128::from(v) * PER_UM);

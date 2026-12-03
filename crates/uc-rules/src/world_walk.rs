@@ -596,19 +596,10 @@ impl<M: FlightModel> World<M> {
             let cos_climb = libm::cos(f64::from(actor.max_climb_angle_udeg) * (core::f64::consts::PI / 180_000_000.0));
             let members = sets.entry(e.frame).or_insert_with(|| self.members_in(e.frame, k, &index));
             let refused = members.is_none();
-            let ctx = Ctx { members: members.as_deref().unwrap_or_default(), actor, gravity: env.gravity, tick: k, cos_climb, refused, memo: Default::default() };
+            let ctx = Ctx { members: members.as_deref().unwrap_or_default(), actor, gravity: env.gravity, tick: k, cos_climb, refused, memo: Default::default(), bound_met: Default::default() };
             let mut walker = Walker { pos: e.pos, vel: e.vel, part: &mut part };
-            let mut counted = motor::step(&ctx, &mut walker);
-            let (mut pos, vel) = (walker.pos, walker.vel);
-            // The position bound (§9.2): the motor cuts a move at it before its ground step; a ground step that still
-            // leaves it (a floor beyond it in height) is cut here, and the walker, no longer on that floor, is airborne.
-            let bound = i128::from(crate::walk::POSITION_MAX_MM) * position::PER_MM;
-            if pos.iter().any(|p| p.abs() > bound) {
-                pos = pos.map(|p| p.clamp(-bound, bound));
-                counted.carry_refusal = true;
-                part.grounded = false;
-                part.support = None;
-            }
+            let counted = motor::step(&ctx, &mut walker);
+            let (pos, vel) = (walker.pos, walker.vel);
             moved.push((id, pos, vel, part, counted));
         }
         drop(sets);

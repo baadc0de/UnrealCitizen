@@ -73,6 +73,8 @@ pub struct Ctx<'a> {
     pub refused: bool,
     /// The step's grid containment memo (no state; [`query::InsideMemo`]).
     pub memo: query::InsideMemo,
+    /// Whether a sweep of the step met the position bound (§9.2: counted with the carry refusals; note i37).
+    pub bound_met: std::cell::Cell<bool>,
 }
 
 /// What the tick counted (one each per walker-tick, `UcStatus`).
@@ -206,7 +208,54 @@ pub(super) struct Cast {
     pub(super) touching: Vec<Con>,
 }
 
-pub(super) fn cast(ctx: &Ctx, centre: Exact, d: [i128; 3], h_mm: f64, r_mm: f64, geo: Geo, overlap: &BTreeSet<FaceKey>) -> Option<Cast> {
+/// The position bound's member ordinal in a [`FaceKey`] (§9.2, note i37): the six faces of the closed box `±2²² mm` that
+/// bounds the walker's feet in its frame, in every contact set, fixed. A face's key is `{object: axis, endpoint: 0 for
+/// the `+` face, 1 for the `−` face, triangle: 0}`; it sorts after every member's face.
+pub const BOUND_MEMBER: u32 = u32::MAX;
+/// A bound face's touching band: its feet within `2 δ_h` of the face, s-units.
+const BOUND_BAND: i128 = PER_MM / 500;
+
+/// The position bound as six fixed half-spaces of the feet (§9.2, note i37; Astra r5 of PR #107, findings 1–3): the
+/// feet `feet` moving by `d` meet the face `±B` of an axis where they leave it, at `t = s ÷ o` (`s` the feet's exact
+/// distance inside it, `o` their outward displacement, `o > s`), the earliest by `t`, ties by axis and side; a face whose
+/// distance is within the band is a touching contact of allowance `s` (never beyond the bound). Normals point inward.
+fn bound_faces(feet: Exact, d: [i128; 3]) -> (Option<(f64, V, FaceKey, Exact)>, Vec<Con>) {
+    let b = i128::from(super::POSITION_MAX_MM) * PER_MM;
+    let mut hit: Option<(i128, i128, usize, i128)> = None;
+    let mut touching = Vec::new();
+    for i in 0..3 {
+        for sign in [1i128, -1] {
+            let s = b - sign * feet[i];
+            // Feet beyond a face meet nothing of it: only a caller outside the motor asks there (the seat exit's
+            // candidates, which bound their final feet themselves); the motor's feet never leave the box.
+            if s < 0 {
+                continue;
+            }
+            let mut n = [0.0; 3];
+            n[i] = -(sign as f64);
+            let face = FaceKey { member: BOUND_MEMBER, key: Key { object: i as u32, endpoint: u8::from(sign < 0), triangle: 0 }, face: 1 };
+            if s <= BOUND_BAND {
+                touching.push(Con { n_w: n, n_m: n, carry: Default::default(), a: s as f64, key: (face.member, face.key, face.face), delta: 0.0 });
+            }
+            let o = sign * d[i];
+            // The earliest crossing, compared exactly (`s₁ ÷ o₁ < s₂ ÷ o₂`; `s < 2²³ · 3.6 · 10⁶`, `o < 2³⁴`).
+            if o > s && hit.is_none_or(|(s2, o2, ..)| s * o2 < s2 * o) {
+                hit = Some((s, o, i, sign));
+            }
+        }
+    }
+    let hit = hit.map(|(s, o, i, sign)| {
+        let mut n = [0.0; 3];
+        n[i] = -(sign as f64);
+        let face = FaceKey { member: BOUND_MEMBER, key: Key { object: i as u32, endpoint: u8::from(sign < 0), triangle: 0 }, face: 1 };
+        let contact: Exact = std::array::from_fn(|j| if j == i { sign * b } else { feet[j] + d[j] * s / o });
+        (s as f64 / o as f64, n, face, contact)
+    });
+    (hit, touching)
+}
+
+pub(super) fn cast(ctx: &Ctx, dims: &Dims, feet: Exact, d: [i128; 3], geo: Geo, overlap: &BTreeSet<FaceKey>) -> Option<Cast> {
+    let (centre, h_mm, r_mm) = (dims.centre(feet), dims.h_mm, dims.r_mm);
     let mut out = Cast { hit: None, penetrated: Vec::new(), touching: Vec::new() };
     // Every member classified first, so the opposing-pair rule pairs touching faces across the whole contact set, in the
     // walker's frame, as the solver does (§4.5 clause (i); Astra r3 of PR #107, finding 10).
@@ -257,6 +306,15 @@ pub(super) fn cast(ctx: &Ctx, centre: Exact, d: [i128; 3], h_mm: f64, r_mm: f64,
                 out.hit = Some((t, m.end.back_f64(n), face, mi, c, carriage_of(face)));
             }
         }
+    }
+    // The position bound's faces, in every contact set (§9.2, note i37): a hit on one is counted with the carry refusals.
+    let (bound_hit, bound_touching) = bound_faces(feet, d);
+    out.touching.extend(bound_touching);
+    if let Some((t, n, face, contact)) = bound_hit
+        && out.hit.as_ref().is_none_or(|h| t < h.0 || (t == h.0 && face < h.2))
+    {
+        out.hit = Some((t, n, face, usize::MAX, contact, false));
+        ctx.bound_met.set(true);
     }
     Some(out)
 }
@@ -363,7 +421,7 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
     {
         let (m, _, carriage) = resolve(ctx, &s).expect("validated");
         let geo = Geo::Transport { rigid: m.index, carriage };
-        let Some(c) = cast(ctx, dims.centre(feet), v_sup, dims.h_mm, dims.r_mm, geo, &overlap) else {
+        let Some(c) = cast(ctx, &dims, feet, v_sup, geo, &overlap) else {
             counted.carry_refusal = true;
             return counted;
         };
@@ -388,7 +446,7 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
     let geo_a = Geo::PhaseA { own: own_carriage };
     // Phase A's start classification always runs (findings r12-6, r27-1), even for a walker that does not move: a clip
     // that ended between ticks, a carriage that reached the walker, a restore or a `Place` are counted here.
-    let Some(start) = cast(ctx, dims.centre(feet), [0; 3], dims.h_mm, dims.r_mm, geo_a, &overlap) else {
+    let Some(start) = cast(ctx, &dims, feet, [0; 3], geo_a, &overlap) else {
         counted.carry_refusal = true;
         return counted;
     };
@@ -410,14 +468,7 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         if d == [0; 3] {
             break;
         }
-        // The position bound (§9.2): the move is cut at its first crossing of ±2²² mm and the rest swept along the boundary
-        // (Astra r4 of PR #107, finding 2: never clamped after the sweep, which could pass through a wall).
-        let (d_now, d_rest) = bound_cut(feet, d);
-        if d_now != d {
-            counted.carry_refusal = true;
-        }
-        d = d_now;
-        let Some(c) = cast(ctx, dims.centre(feet), d, dims.h_mm, dims.r_mm, geo_a, &overlap) else {
+        let Some(c) = cast(ctx, &dims, feet, d, geo_a, &overlap) else {
             counted.carry_refusal = true;
             return counted;
         };
@@ -428,18 +479,15 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         }
         let Some((t, n, face, mi, contact, _)) = c.hit else {
             feet = add3(feet, d);
-            if d_rest == [0; 3] {
-                break;
-            }
-            d = d_rest;
-            continue;
+            break;
         };
         let m_move = backoff(t, d, n);
         let fb = add3(feet, m_move);
         // The step-up (§4.3): the first hit under the grounded law on a member at rest relative to the support (Astra r3 of
         // PR #107, finding 12: a moving end cap is never stepped onto, nor does it use up the attempt), not on a takeoff
         // tick, on a possible step.
-        let at_rest = grounded_law.is_some_and(|(s, _)| at_rest_relative(ctx, &s, mi, face, contact));
+        // A bound face is no step and never at rest relative to a support (note i37).
+        let at_rest = face.member != BOUND_MEMBER && grounded_law.is_some_and(|(s, _)| at_rest_relative(ctx, &s, mi, face, contact));
         if first_hit
             && at_rest
             && !jumped
@@ -455,11 +503,14 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         }
         feet = fb;
         clear.push(feet);
-        let x = add3(sub3(d, m_move), d_rest);
+        let x = sub3(d, m_move);
         let mut cons = c.touching.clone();
         if t > 0.0 {
-            let m = &ctx.members[mi];
-            cons.push(Con { n_w: n, n_m: m.end.direction_f64(n), carry: m.end.clone(), a: 0.0, key: (face.member, face.key, face.face), delta: dims.r_mm });
+            let (n_m, carry) = match ctx.members.get(mi) {
+                Some(m) => (m.end.direction_f64(n), m.end.clone()),
+                None => (n, Default::default()),
+            };
+            cons.push(Con { n_w: n, n_m, carry, a: 0.0, key: (face.member, face.key, face.face), delta: dims.r_mm });
         }
         let (x2, stuck) = Problem::new(x, &cons, plane, None).solve();
         let lim = i128::from(input::VEL_MAX);
@@ -473,34 +524,20 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
     }
     let mut vel_out: [i128; 3] = std::array::from_fn(|i| i128::from(sat(u[i] + v_t[i])));
 
-    // The position bound (§9.2): Phase A cuts its moves at the bound (above); what remains out of it (a vertical part) is
-    // cut here, before the commit check and the
-    // ground step, so the support they record belongs to the feet published (Astra r3 of PR #107, finding 13).
-    let bound = i128::from(super::POSITION_MAX_MM) * PER_MM;
-    if feet.iter().any(|p| p.abs() > bound) {
-        feet = feet.map(|p| p.clamp(-bound, bound));
-        counted.carry_refusal = true;
-    }
-    // A step-up whose settled pose (its rise) leaves the bound is no step (r4 finding 3: only a published pose records).
-    if stepped.is_some_and(|(pose, ..)| pose.iter().any(|p| p.abs() > bound)) {
-        stepped = None;
-        feet = feet.map(|p| p.clamp(-bound, bound));
-    }
-
     // The commit check of collide and slide (§4.5): a newly penetrated non-carriage face refuses the pose.
     // A walker that did not move in Phase A, with no carriage moving this tick, is checked at the very pose and geometry
     // of Phase A's start classification, whose penetrated faces are all in the overlap set: nothing can be newly
     // penetrated, so the check is skipped (the same outcome; the cost measurement, §10 "Cost").
     let unmoved = feet == reference && ctx.members.iter().all(|m| m.carriage_start == m.carriage_end);
     if !unmoved
-        && let Some(c) = cast(ctx, dims.centre(feet), [0; 3], dims.h_mm, dims.r_mm, Geo::End, &overlap)
+        && let Some(c) = cast(ctx, &dims, feet, [0; 3], Geo::End, &overlap)
     {
         let fresh: Vec<_> = c.penetrated.iter().filter(|(p, _)| !overlap.contains(p)).collect();
         if fresh.iter().any(|(_, carriage)| !carriage) {
             // Fall back to the last committed clear pose that passes the check (the previous iteration's end, else the
             // transported feet), counted as blocked.
             let passes = |p: Exact| {
-                cast(ctx, dims.centre(p), [0; 3], dims.h_mm, dims.r_mm, Geo::End, &overlap)
+                cast(ctx, &dims, p, [0; 3], Geo::End, &overlap)
                     .is_some_and(|c| c.penetrated.iter().all(|(f, carriage)| overlap.contains(f) || *carriage))
             };
             // F8-10: the velocity component toward each refusing triangle removed — each a frozen zero-allowance
@@ -558,7 +595,7 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
                 if dz == 0 {
                     record_at(ctx, part, &mut vel_out, cand.support, feet);
                 } else {
-                    match cast(ctx, dims.centre(feet), [0, 0, dz], dims.h_mm, dims.r_mm, geo_a, &overlap) {
+                    match cast(ctx, &dims, feet, [0, 0, dz], geo_a, &overlap) {
                         None => counted.carry_refusal = true,
                         Some(c) => match c.hit {
                             None => {
@@ -608,30 +645,12 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
             }
         }
     }
+    // The bound's faces hold the feet within it (§9.2, note i37).
+    debug_assert!(feet.iter().all(|p| p.abs() <= i128::from(super::POSITION_MAX_MM) * PER_MM), "the feet within the bound");
+    counted.carry_refusal |= ctx.bound_met.get();
     w.pos = feet;
     w.vel = vel_out.map(sat);
     counted
-}
-
-/// A move `d` from `feet` cut at its first crossing of the ±2²² mm bound (§9.2; Astra r4 of PR #107, finding 2): the part up
-/// to that crossing (each axis the exact fraction of `d`, toward zero) and the rest with the crossing axis removed, to be
-/// swept along the boundary; `(d, 0)` when the move stays inside.
-fn bound_cut(feet: Exact, d: [i128; 3]) -> ([i128; 3], [i128; 3]) {
-    let b = i128::from(super::POSITION_MAX_MM) * PER_MM;
-    let mut first: Option<(i128, i128, usize)> = None;
-    for i in 0..3 {
-        if d[i] != 0 && (feet[i] + d[i]).abs() > b {
-            let (num, den) = ((d[i].signum() * b - feet[i]).abs(), d[i].abs());
-            if first.is_none_or(|(n, m, _)| num * m < n * den) {
-                first = Some((num, den, i));
-            }
-        }
-    }
-    let Some((num, den, axis)) = first else { return (d, [0; 3]) };
-    let now: [i128; 3] = std::array::from_fn(|i| if i == axis { d[i].signum() * num } else { d[i] * num / den });
-    let mut rest = sub3(d, now);
-    rest[axis] = 0;
-    (now, rest)
 }
 
 /// F8-20 and the fit (finding r24-4): `(u_x, u_y, ρ(u)) + v_sup`, the support-relative horizontal velocity reduced when
@@ -989,7 +1008,7 @@ fn step_up(
         return None;
     }
     // Rise.
-    let up = cast(ctx, dims.centre(fb), [0, 0, dims.g_s], dims.h_mm, dims.r_mm, geo, overlap)?;
+    let up = cast(ctx, &dims, fb, [0, 0, dims.g_s], geo, overlap)?;
     if up.penetrated.iter().any(|(p, _)| !overlap.contains(p)) {
         return None;
     }
@@ -1006,7 +1025,7 @@ fn step_up(
     }
     // Advance.
     let horiz = [rest[0], rest[1], 0];
-    let adv = cast(ctx, dims.centre(risen), horiz, dims.h_mm, dims.r_mm, geo, overlap)?;
+    let adv = cast(ctx, &dims, risen, horiz, geo, overlap)?;
     if adv.penetrated.iter().any(|(p, _)| !overlap.contains(p)) {
         return None;
     }
@@ -1042,7 +1061,7 @@ fn step_up(
         let target = [at[0], at[1], cand.z_star];
         let dz = target[2] - at[2];
         if dz != 0 {
-            let c = cast(ctx, dims.centre(at), [0, 0, dz], dims.h_mm, dims.r_mm, geo, overlap)?;
+            let c = cast(ctx, &dims, at, [0, 0, dz], geo, overlap)?;
             if c.hit.is_some() || c.penetrated.iter().any(|(p, _)| !overlap.contains(p)) {
                 return None;
             }
@@ -1058,7 +1077,7 @@ fn step_up(
         }
     };
     // The commit check of the settled pose.
-    let check = cast(ctx, dims.centre(settled), [0; 3], dims.h_mm, dims.r_mm, Geo::End, overlap)?;
+    let check = cast(ctx, &dims, settled, [0; 3], Geo::End, overlap)?;
     if check.penetrated.iter().any(|(p, _)| !overlap.contains(p)) {
         return None;
     }

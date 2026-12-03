@@ -650,11 +650,12 @@ fn bounds() {
     let limit = i128::from(bound) * 3_600_000;
     assert!(x(&sim) <= limit);
     sim.run(1);
-    assert_eq!(x(&sim), limit, "cut at the bound");
+    // Stopped by the bound's face as by a wall, F8-9's 1 mm backoff short of it (note i37).
+    assert_eq!(x(&sim), limit - 3_600_000, "stopped at the bound's face");
     assert!(sim.w.walk_counts().carry_refusals > before, "counted with the carry refusals");
     let counted = sim.w.walk_counts().carry_refusals;
     sim.run(1);
-    assert_eq!(x(&sim), limit);
+    assert_eq!(x(&sim), limit - 3_600_000);
     assert!(sim.w.walk_counts().carry_refusals - counted <= 1, "at most one per walker per tick");
     // The bounded states restore.
     assert_eq!(restored(&sim).w.state_hash(), sim.w.state_hash());

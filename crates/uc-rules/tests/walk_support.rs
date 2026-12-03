@@ -1306,11 +1306,11 @@ fn a_step_up_only_onto_a_tread_at_rest_relative_to_the_support() {
     }
 }
 
-/// Astra r3 of PR #107, finding 13 (§9.2): a move that would leave ±2²² mm is cut at the bound before the commit check
-/// and the ground step, so what is recorded belongs to the published feet. The hangar floor ends at `x = 2²²` mm and a
-/// deck 100 mm higher begins 130 mm beyond it (out of the probe's 125 mm reach from the bound); a walker running along +X
-/// is held at the bound standing on the floor, never recorded on the deck its unbounded move would have reached (before,
-/// it published feet at the bound at the deck's height, its support the deck). Restored there, equal.
+/// Astra r3 of PR #107, finding 13 (§9.2): the bound stops a move before the commit check and the ground step, so what is
+/// recorded belongs to the published feet. The hangar floor ends at `x = 2²²` mm and a deck 100 mm higher begins 130 mm
+/// beyond it (out of the probe's 125 mm reach from the bound); a walker running along +X is held at the bound's face (F8-9's
+/// 1 mm backoff short of it, note i37) standing on the floor, never recorded on the deck its unbounded move would have
+/// reached. Restored there, equal.
 #[test]
 fn the_position_bound_cuts_the_move_before_the_ground_step() {
     let b = 1i32 << 22;
@@ -1325,7 +1325,7 @@ fn the_position_bound_cuts_the_move_before_the_ground_step() {
         sim.step(&[op]);
         let e = sim.e(WALKER).clone();
         assert!(e.pos[0] <= i128::from(b) * S);
-        if e.pos[0] == i128::from(b) * S {
+        if e.pos[0] >= i128::from(b) * S - 2 * S {
             held += 1;
             let w = e.walker.unwrap();
             assert!(w.support.is_some_and(|s| s.object == 0) && e.pos[2] == 0, "on the floor at the bound: {:?} {w:?}", e.pos);
@@ -1341,8 +1341,8 @@ fn the_position_bound_cuts_the_move_before_the_ground_step() {
     }
 }
 
-/// Astra r4 of PR #107, finding 2 (§9.2): a move that would leave ±2²² mm is cut at its first crossing of the bound and
-/// the rest swept along the boundary — never clamped after the sweep. A walker 10 mm inside the X bound moving
+/// Astra r4 of PR #107, finding 2 (§9.2): a move that would leave ±2²² mm meets the bound's face and slides along it,
+/// swept like any wall (note i37) — never clamped after the sweep. A walker 10 mm inside the X bound moving
 /// (1,500, 1,500) mm in a tick, a short wall across `y = 900` mm reaching the bound: the diagonal clears it and so would
 /// the clamped endpoint, but the path along the boundary meets it, so the walker stops short of it (before, it ended at
 /// `y = 1,500` mm, through the wall). Restored after, equal.
@@ -1368,7 +1368,7 @@ fn a_move_cut_at_the_bound_slides_along_it_into_a_wall() {
 
 /// Astra r4 of PR #107, finding 3: a step-up's advance is bounded before its settle, so the support recorded belongs to the
 /// feet published. Review r16's walker 100 mm short of a 590 mm box whose face stands 5 mm inside the X bound sprints
-/// 120 mm into it: it steps up onto the box, its feet at the bound on the top (x = 2²² mm, z = 590 mm), the box its
+/// 120 mm into it: it steps up onto the box, its feet at the bound's face on the top (1 mm short of 2²² mm, z = 590 mm), the box its
 /// support (before, the step-up's pose 15 mm past the bound was cut after the motor, which cleared the support and left
 /// the walker airborne at the tread's height). Restored after, equal.
 #[test]
@@ -1395,7 +1395,8 @@ fn a_step_up_at_the_bound_is_bounded_before_its_settle() {
     let e = sim.e(WALKER).clone();
     let w = e.walker.unwrap();
     assert!(w.grounded && w.support.is_some_and(|s| s.object == 1), "stepped onto the box: {w:?}");
-    assert_eq!((e.pos[0], e.pos[2]), (i128::from(b) * S, 590 * S), "at the bound, on the top");
+    // At the bound's face (F8-9's 1 mm backoff short of it, note i37), on the top.
+    assert!(e.pos[0] <= i128::from(b) * S && e.pos[0] >= i128::from(b) * S - 2 * S && e.pos[2] == 590 * S, "at the bound, on the top: {:?}", e.pos);
     let mut twin = restored(&sim);
     for _ in 0..5 {
         sim.run(1);
@@ -1481,4 +1482,109 @@ fn the_in_memory_walk_passes_the_shape_check() {
     let op = Op::Walk(sim.fence(WALKER), w);
     assert_eq!(sim.step(&[op]), vec![Code::Applied]);
     restored(&sim);
+}
+
+/// Astra r5 of PR #107, finding 1 (§9.2, note i37): the support's transport stops at the position bound's face like at a
+/// wall. A walker standing on a deck that carries it along +X at 20 mm a tick toward `x = 2²²` mm, walking slowly back
+/// along −X, stays within the bound and never moves more than the tick's travel (before, a transport across the bound
+/// followed by a small move inward was cut at `−2²²` mm and swept 8.4 km). Restored there, equal.
+#[test]
+fn a_transport_toward_the_bound_stops_at_its_face() {
+    let b = 1i128 << 22;
+    let deck = ship("deck", vec![object("deck", level(0, [-10_000, -10_000], [10_000, 10_000]))]);
+    let mut sim: Sim<Coast> = Sim::on(content(vec![deck], vec![]));
+    put_ship(&mut sim, 40, 0, [(b - 5_000) * S, 0, 100_000 * S], [0; 4], [0; 3], [0; 3]);
+    walker(&mut sim, [(b - 200) * S, 0, 100_000 * S + S / 2], [0; 3]);
+    sim.run(5);
+    assert_eq!(sim.e(WALKER).walker.unwrap().support.map(|s| s.owner), Some(40), "on the deck");
+    sim.edit(|d| d.entities.get_mut(&PersistId(40)).unwrap().vel = [20 * S as i64, 0, 0]);
+    let refusals = sim.w.walk_counts().carry_refusals;
+    // Carried to the bound's face (ten ticks), then held there while walking slowly back along −X against the carry.
+    let mut reached = false;
+    for k in 0..30 {
+        let before = sim.e(WALKER).pos;
+        if k < 15 {
+            sim.run(1);
+        } else {
+            let mut back = walk(&sim, 180_000_000);
+            if let Op::Walk(_, w) = &mut back {
+                w.gait = 1;
+            }
+            sim.step(&[back]);
+        }
+        let p = sim.e(WALKER).pos;
+        assert!(p[0] <= b * S, "tick {k}: within the bound: {p:?}");
+        assert!((0..3).all(|i| (p[i] - before[i]).abs() < 200 * S), "tick {k}: no jump: {before:?} -> {p:?}");
+        reached |= p[0] >= (b - 2) * S;
+    }
+    assert!(reached, "carried to the bound's face");
+    assert!(sim.w.walk_counts().carry_refusals > refusals, "the bound counted with the carry refusals");
+    let mut twin = restored(&sim);
+    for _ in 0..3 {
+        sim.run(1);
+        twin.run(1);
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+    }
+}
+
+/// Astra r5 of PR #107, finding 2 (note i37): a wall met before the bound keeps its whole slide. A walker 1,000 mm inside
+/// the X bound touching a wall whose normal is `(−1, 1, 0) ÷ √2`, demanding 1,500 mm along +X in a tick, slides
+/// `(750, 750)` mm along it, the slide wholly inside the bound (before, the bound cut 500 mm of the demand first and the
+/// slide was `(500, 500)` mm).
+#[test]
+fn a_wall_before_the_bound_keeps_its_whole_slide() {
+    let b = 1i32 << 22;
+    let x0 = b - 491;
+    let wall = object("wall", quad([x0 - 3_000, -3_000, -5_000], [x0 + 3_000, 3_000, -5_000], [x0 + 3_000, 3_000, 5_000], [x0 - 3_000, -3_000, 5_000]));
+    let mut sim: Sim<Coast> = Sim::on(content(vec![], vec![wall]));
+    // The capsule's axis at distance r from the wall's plane `x − y = x0`.
+    let r = stand().r_mm;
+    let qx = i128::from(x0) * S - (r * std::f64::consts::SQRT_2 * S as f64).round() as i128;
+    let v = 1_500 * 60 * 60_000;
+    walker(&mut sim, [qx, 0, 0], [v, 0, 0]);
+    sim.run(1);
+    let p = sim.e(WALKER).pos;
+    let (dx, dy) = ((p[0] - qx) as f64 / S as f64, p[1] as f64 / S as f64);
+    assert!((dx - 750.0).abs() < 5.0 && (dy - 750.0).abs() < 5.0, "slid (750, 750) mm along the wall: ({dx}, {dy})");
+    assert!(p[0] < i128::from(b) * S);
+}
+
+/// Astra r5 of PR #107, finding 3 (note i37): a step-up whose rise the bound stops is rejected like any obstructed step,
+/// and the ordinary slide resumes from the backed-off hit pose. Review r16's walker before the 590 mm box, the floor at
+/// `z = 2²² − 500` mm so the tread (`2²² + 90` mm) lies beyond the bound: the rise is stopped at the top face below the
+/// edge's height, so the walker stays on the floor before the box, its support the floor (before, the step's advance was
+/// kept and the walker left over the box at the clamped height).
+#[test]
+fn a_step_up_the_bound_stops_is_rejected() {
+    let b = 1i32 << 22;
+    let z = b - 500;
+    let mut r16 = player();
+    for s in &mut r16.stances {
+        s.ground_trace_spread_um = [125_000, 125_000];
+    }
+    r16.speeds_um_s[0][5] = 7_200_000;
+    r16.inertia_ppm = 60_000_000;
+    r16.inertia_accel_ppm = 60_000_000;
+    let floor = object("floor", level(z, [-3_000, -2_000], [3_000, 2_000]));
+    let box_ = Object { id: "box".into(), layer: Layer::Deck, triangles: cuboid([0, -1_000, z], [2_000, 1_000, z + 590]), aperture: None, open_triangles: None };
+    let mut sim: Sim<Coast> = Sim::on(content_actor(vec![], vec![floor, box_], r16));
+    walker(&mut sim, [-105 * S, 0, i128::from(z) * S + S / 2], [0; 3]);
+    sim.run(5);
+    assert_eq!(sim.e(WALKER).walker.unwrap().support.map(|s| s.object), Some(0), "on the floor");
+    let mut sprint = walk(&sim, 0);
+    if let Op::Walk(_, w) = &mut sprint {
+        w.gait = 5;
+    }
+    sim.step(&[sprint]);
+    let e = sim.e(WALKER).clone();
+    let w = e.walker.unwrap();
+    assert_eq!(e.pos[2], i128::from(z) * S, "on the floor: {:?}", e.pos);
+    assert!(e.pos[0] < 0, "before the box: {:?}", e.pos);
+    assert!(w.grounded && w.support.is_some_and(|s| s.object == 0), "the floor its support: {w:?}");
+    let mut twin = restored(&sim);
+    for _ in 0..3 {
+        sim.run(1);
+        twin.run(1);
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+    }
 }
