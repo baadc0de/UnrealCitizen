@@ -987,3 +987,48 @@ fn the_exit_tests_its_floor_at_the_feet() {
         assert_eq!(restored(&sim).w.seat_exit(PersistId(40), 0, 0, sim.tick + 1), Ok(exit));
     }
 }
+
+/// Astra r3 of PR #107, finding 2 (§4.5 step 4, finding r28-1's regression): Phase A's velocity starts as `vel − v_sup`
+/// and leaves as `u + v_T`, `v_T` the transport achieved. A walker riding a deck at 60 mm a tick toward a hangar wall
+/// (its lower edge above the deck, so the deck passes under it) jumps on the tick the wall stops the carry after about
+/// 39 mm: its horizontal velocity is the 39 mm achieved — exactly its displacement that tick — not the deck's 60 mm.
+/// Restored after the tick, the next ticks equal.
+#[test]
+fn a_takeoff_beside_a_wall_keeps_the_achieved_transport() {
+    let v = 60 * S as i64; // 60 mm a tick along +X
+    let r = stand().r_mm as i128;
+    let deck = ship("deck", vec![object("deck", level(0, [-30_000, -2_000], [30_000, 2_000]))]);
+    // Where the walker's feet stand at the start of the jump tick, from a run without the wall.
+    let run = |objects: Vec<Object>| -> Sim<Coast> {
+        let mut sim: Sim<Coast> = Sim::on(content(vec![deck.clone()], objects));
+        put_ship(&mut sim, 40, 0, [0, 0, 10_000 * S], [0; 4], [v, 0, 0], [0; 3]);
+        walker(&mut sim, [0, 0, 10_000 * S], [v, 0, 0]);
+        sim.run(10);
+        sim
+    };
+    let x0 = run(vec![]).e(WALKER).pos[0];
+    let wall_x = ((x0 / S + r + 39) as i32, 0);
+    let wall = object("wall", quad([wall_x.0, -3_000, 10_050], [wall_x.0, 3_000, 10_050], [wall_x.0, 3_000, 12_500], [wall_x.0, -3_000, 12_500]));
+    let mut sim = run(vec![wall]);
+    assert_eq!(sim.e(WALKER).pos[0], x0, "the wall not yet met");
+    assert!(sim.e(WALKER).walker.unwrap().grounded, "riding the deck");
+    let mut w = match walk(&sim, 0) {
+        Op::Walk(f, w) => (f, w),
+        _ => unreachable!(),
+    };
+    w.1.move_ppm = [0, 0];
+    w.1.jump_seq = 1;
+    let before = sim.e(WALKER).pos;
+    sim.step(&[Op::Walk(w.0, w.1)]);
+    let e = sim.e(WALKER).clone();
+    let moved = e.pos[0] - before[0];
+    assert!(!e.walker.unwrap().grounded && e.vel[2] > 0, "took off: {e:?}");
+    assert!(moved > 37 * S && moved < 40 * S, "the carry stopped after about 39 mm: {} mm", moved as f64 / S as f64);
+    assert_eq!(i128::from(e.vel[0]), moved, "the achieved transport, not the deck's {v}");
+    let mut twin = restored(&sim);
+    for _ in 0..20 {
+        sim.run(1);
+        twin.run(1);
+        assert_eq!(twin.w.state_hash(), sim.w.state_hash());
+    }
+}

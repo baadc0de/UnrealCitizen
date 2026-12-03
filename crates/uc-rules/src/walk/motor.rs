@@ -386,7 +386,9 @@ pub fn step(ctx: &Ctx, w: &mut Walker) -> Counted {
         }
     }
     let plane = if grounded_law.is_some() && !jumped { support_n } else { None };
-    let mut u = sub3(vel, v_t);
+    // Phase A's own variable starts support-relative, `vel − v_sup`, and leaves recomposed with the transport achieved,
+    // `u + v_T` (§4.5 step 4, finding r28-1; Astra r3 of PR #107, finding 2: a carry stopped short is not inherited whole).
+    let mut u = sub3(vel, v_sup);
     let mut d = if grounded_law.is_some() { sub3(vel, v_sup) } else { vel };
     let mut stepped: Option<(Exact, Support, [i128; 3])> = None;
     let mut first_hit = true;
