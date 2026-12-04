@@ -60,6 +60,18 @@ header = """
  *  zero) with the acting actor in the payload; command 23 is reserved. UcWalker, UcLiftState and
  *  UcAperture arrive with UcBuffers and UcPublication v3.4 (covered together); UcStatus v3.4 adds
  *  the walker diagnostics. UC_CAP_WALK_GRANTS (bit 18) is reserved for F8 Part B.
+ * Incarnations (UC_CAP_INCARNATION, WP-F9 section 4): uc_create_strict_with_pack opens the only
+ *  strict attachment (live, registrar and actor nonzero; its attach first releases the actor's own
+ *  legacy UC_SEAT and UC_LIFT leases). A strict actor may not use UC_SEAT, UC_LIFT or UC_POSE
+ *  (UC_INVALID at admission); its ship seats, doors and lifts are UC_SHIP_SEAT, UC_SHIP_DOOR and
+ *  UC_SHIP_LIFT under handles uc_registrar_register allocates per live ship incarnation (1 to
+ *  2^40 - 1, never reissued), ids (handle << 24) | index, only the exact registered rows.
+ *  uc_registrar_retire and detach release and remove everything under a handle. uc_create and
+ *  uc_create_with_pack always attach legacy. uc_stop returns UC_POISONED for a poisoned registrar.
+ *  uc_admitted_counts reports the session's admitted commands and its attachment's first grant
+ *  admissions. Content (UC_CAP_CONTENT, WP-F9 section 7.2): uc_content_count, uc_content_item and
+ *  uc_content_id describe vehicles, environments, destinations, bodies, seats and content frames;
+ *  pads (kind 3) are UC_UNSUPPORTED. UC_CAP_LOG (bit 23) is reserved for F9 Part B.
  * Nanosecond timestamps are session-local. Grant admission, due, effective and
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
  */
@@ -167,7 +179,28 @@ UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 112, "UcCorpusTick size");
 UCSIM_ASSERT(sizeof(struct UcCorpusCommand) == 184, "UcCorpusCommand size");
 UCSIM_ASSERT(sizeof(struct UcSchedule) == 72, "UcSchedule size");
-UCSIM_ASSERT(sizeof(struct UcApi) == 304, "UcApi size");
+UCSIM_ASSERT(sizeof(struct UcApi) == 360, "UcApi size");
+UCSIM_ASSERT(offsetof(struct UcApi, lane_receipt) == 296, "lane_receipt slot");
+UCSIM_ASSERT(offsetof(struct UcApi, create_strict_with_pack) == 304, "F9 PR 1 slots after lane_receipt");
+UCSIM_ASSERT(offsetof(struct UcApi, registrar_register) == 312, "registrar_register slot");
+UCSIM_ASSERT(offsetof(struct UcApi, registrar_retire) == 320, "registrar_retire slot");
+UCSIM_ASSERT(offsetof(struct UcApi, admitted_counts) == 328, "admitted_counts slot");
+UCSIM_ASSERT(offsetof(struct UcApi, content_count) == 336, "content_count slot");
+UCSIM_ASSERT(offsetof(struct UcApi, content_item) == 344, "content_item slot");
+UCSIM_ASSERT(offsetof(struct UcApi, content_id) == 352, "content_id slot");
+UCSIM_ASSERT(sizeof(struct UcShipResource) == 24, "UcShipResource size");
+UCSIM_ASSERT(offsetof(struct UcShipResource, kind) == 8, "ship resource kind");
+UCSIM_ASSERT(offsetof(struct UcShipResource, index) == 12, "ship resource index");
+UCSIM_ASSERT(offsetof(struct UcShipResource, pilot) == 16, "ship resource pilot");
+UCSIM_ASSERT(sizeof(struct UcI128) == 16, "UcI128 size");
+UCSIM_ASSERT(sizeof(struct UcContentItem) == 120, "UcContentItem size");
+UCSIM_ASSERT(offsetof(struct UcContentItem, frame) == 16, "content item frame");
+UCSIM_ASSERT(offsetof(struct UcContentItem, flags) == 24, "content item flags");
+UCSIM_ASSERT(offsetof(struct UcContentItem, local) == 28, "content item local");
+UCSIM_ASSERT(offsetof(struct UcContentItem, resource) == 32, "content item resource");
+UCSIM_ASSERT(offsetof(struct UcContentItem, value_mm) == 40, "content item values");
+UCSIM_ASSERT(offsetof(struct UcContentItem, translation) == 56, "content item translation");
+UCSIM_ASSERT(offsetof(struct UcContentItem, orientation) == 104, "content item orientation");
 UCSIM_ASSERT(offsetof(struct UcApi, create) == 144, "bootstrap prefix");
 UCSIM_ASSERT(offsetof(struct UcCommandHeader, entity) == 16, "command prefix");
 UCSIM_ASSERT(((UC_QUANTUM_REFUSAL_TAG << 32) | 1) == UINT64_C(0x0000001500000001), "quantum refusal 1");

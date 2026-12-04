@@ -1,4 +1,7 @@
-//! Process registrar lifecycle and the ordered, tick-delayed in-process transport.
+//! Process registrar lifecycle and the ordered, tick-delayed in-process transport. WP-F9 §4: attachments are legacy or
+//! strict (strict only through `uc_create_strict_with_pack`), strict sessions register ship incarnations under handles
+//! and retire them, detach retires a strict attachment's handles, and the registrar counts each attachment's first
+//! grant admissions (`uc_admitted_counts`).
 use crate::records::*;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -9,12 +12,23 @@ use std::{
     time::Instant,
 };
 use uc_core::executor::TICK_NANOS;
-use uc_rules::grants::{Action, Grants, Lease, Movement, Request, Resource, Seat};
+use uc_rules::grants::{Action, Grants, Lease, Movement, Refusal, Request, Resource, Row, Seat};
 
 /// Session-side boundary for the Phase 2 registrar. Admission and reads must be nonblocking.
 /// A successful send copies the request. A retry retrieves its first admission and terminal.
 pub trait Registrar: Send + Sync {
-    fn attach(&self, actor: u64, mode: u32) -> Result<u64, u32>;
+    /// Attach `actor` (once at a time), legacy or `strict` (WP-F9 §4.3: a strict attach first releases the actor's
+    /// own legacy seats and lifts). Returns the registrar's tick, the session's origin.
+    fn attach(&self, actor: u64, mode: u32, strict: bool) -> Result<u64, u32>;
+    /// WP-F9 §4.1: a handle for a live incarnation of the strict actor's session. Nonblocking.
+    fn register(&self, actor: u64, ship: u64, generation: u64, rows: &[Row]) -> Result<u64, u32>;
+    /// WP-F9 §4.4: retire the actor's handle for `(ship, generation)`; `live` is the session's liveness check.
+    /// `Ok(None)` when there is none. Nonblocking.
+    fn retire(&self, actor: u64, ship: u64, generation: u64, live: bool) -> Result<Option<u64>, u32>;
+    /// WP-F9 §5: the grant requests first admitted (`UC_ACCEPTED`) for the actor's current attachment. Nonblocking.
+    fn admitted(&self, actor: u64) -> Result<u64, u32>;
+    /// Whether the registrar's lock is poisoned: its state, and so any cleanup, is untrusted (WP-F9 §4.5).
+    fn poisoned(&self) -> bool;
     fn submit(&self, request: Request) -> Result<UcGrantAdmission, u32>;
     fn observe(&self, target: Resource, actor: u64, request: u64) -> Result<UcGrantView, u32>;
     /// Advance to `tick` and return `read`'s leases under the same lock (the destroyed ships' FlightControl at the
@@ -40,6 +54,9 @@ pub(crate) fn target(kind: u32, id: u64) -> Result<Resource, u32> {
         UC_CONTACT_GROUP => Resource::ContactGroup(id),
         UC_POSE => Resource::Pose(id),
         UC_LIFT => Resource::Lift(id),
+        UC_SHIP_SEAT => Resource::ShipSeat(id),
+        UC_SHIP_DOOR => Resource::ShipDoor(id),
+        UC_SHIP_LIFT => Resource::ShipLift(id),
         _ => return Err(UC_INVALID),
     })
 }
@@ -72,6 +89,8 @@ struct State {
     start: Instant,
     actors: BTreeSet<u64>,
     admitted: BTreeMap<(u64, u64), (Request, UcGrantAdmission)>,
+    /// WP-F9 §5: first admissions per attached actor, since its attach.
+    first_admissions: BTreeMap<u64, u64>,
     tx: SyncSender<Delivery>,
     rx: Receiver<Delivery>,
     waiting: VecDeque<Delivery>,
@@ -135,9 +154,9 @@ impl InProcess {
 }
 
 impl Registrar for InProcess {
-    fn attach(&self, actor: u64, mode: u32) -> Result<u64, u32> {
+    fn attach(&self, actor: u64, mode: u32, strict: bool) -> Result<u64, u32> {
         let mut s = self.try_state()?;
-        if actor == 0 || s.mode.is_some_and(|m| m != mode) || !s.actors.insert(actor) {
+        if actor == 0 || s.mode.is_some_and(|m| m != mode) || s.actors.contains(&actor) {
             return Err(UC_INVALID);
         }
         if s.mode.is_none() {
@@ -145,10 +164,38 @@ impl Registrar for InProcess {
             s.start = Instant::now();
         }
         s.advance(0); // A live registrar also expires leases while clients are detached.
+        // Expiry first, then the switch's releases at the registrar's current tick (WP-F9 §4.3).
+        s.rules.attach(actor, strict).ok_or(UC_INVALID)?;
+        s.actors.insert(actor);
+        s.first_admissions.insert(actor, 0);
         Ok(s.rules.tick())
+    }
+    fn register(&self, actor: u64, ship: u64, generation: u64, rows: &[Row]) -> Result<u64, u32> {
+        let mut s = self.try_state()?;
+        s.rules.register(actor, ship, generation, rows).map_err(|r| match r {
+            Refusal::Invalid => UC_INVALID,
+            Refusal::Full => UC_FULL,
+        })
+    }
+    fn retire(&self, actor: u64, ship: u64, generation: u64, live: bool) -> Result<Option<u64>, u32> {
+        let mut s = self.try_state()?;
+        s.rules.retire(actor, ship, generation, live).map_err(|_| UC_INVALID)
+    }
+    fn admitted(&self, actor: u64) -> Result<u64, u32> {
+        let s = self.try_state()?;
+        Ok(s.first_admissions.get(&actor).copied().unwrap_or(0))
+    }
+    fn poisoned(&self) -> bool {
+        self.state.is_poisoned()
     }
     fn submit(&self, request: Request) -> Result<UcGrantAdmission, u32> {
         let mut s = self.try_state()?;
+        // WP-F9 §4.3: a strict actor's seats and lifts are its ship kinds, and it never writes a pose sample.
+        if s.rules.strict(request.actor)
+            && matches!(request.target, Resource::Seat(_) | Resource::Lift(_) | Resource::Pose(_))
+        {
+            return Err(UC_INVALID);
+        }
         let key = (request.actor, request.id);
         if let Some((original, a)) = s.admitted.get(&key) {
             return if original == &request {
@@ -179,6 +226,7 @@ impl Registrar for InProcess {
         s.tx.try_send((due, request)).map_err(|_| UC_FULL)?;
         s.outstanding += 1;
         s.admitted.insert(key, (request, a));
+        *s.first_admissions.entry(request.actor).or_default() += 1;
         Ok(a)
     }
     fn observe(&self, target: Resource, actor: u64, request: u64) -> Result<UcGrantView, u32> {
@@ -249,11 +297,15 @@ impl Registrar for InProcess {
     }
     fn detach(&self, actor: u64) {
         self.stop(actor);
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .actors
-            .remove(&actor);
+        let poisoned = self.state.is_poisoned();
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.actors.remove(&actor);
+        s.first_admissions.remove(&actor);
+        // WP-F9 §4.5: a strict attachment's handles are retired with it, under the blocking lock (never UC_BUSY). A
+        // poisoned registrar's state is untrusted: no cleanup runs (`uc_stop` reported UC_POISONED).
+        if !poisoned {
+            s.rules.detach(actor);
+        }
     }
 }
 
@@ -286,6 +338,7 @@ pub(crate) fn create(delay: u32, seats: Vec<(u64, Seat)>) -> Result<u64, u32> {
                 start: Instant::now(),
                 actors: BTreeSet::new(),
                 admitted: BTreeMap::new(),
+                first_admissions: BTreeMap::new(),
                 tx,
                 rx,
                 waiting: VecDeque::new(),
@@ -317,14 +370,61 @@ pub(crate) fn add_seats(token: u64, seats: Vec<(u64, Seat)>) -> Result<(), u32> 
     registrar.add_seats(seats)
 }
 
+/// Test and fixture support (WP-F9 §9): run `f` on a registrar's rules under its lock.
+#[cfg(any(test, feature = "fixtures"))]
+pub fn with_rules<R>(token: u64, f: impl FnOnce(&mut Grants) -> R) -> Result<R, u32> {
+    let registrar = PROCESS.lock().map_err(|_| UC_POISONED)?.registrars.get(&token).ok_or(UC_INVALID)?.clone();
+    let mut s = registrar.state.lock().map_err(|_| UC_POISONED)?;
+    Ok(f(&mut s.rules))
+}
+
+/// Test and fixture support (WP-F9 §4.5): poison a registrar's lock, as a panic inside it would.
+#[cfg(any(test, feature = "fixtures"))]
+pub fn poison(token: u64) -> Result<(), u32> {
+    let registrar = PROCESS.lock().map_err(|_| UC_POISONED)?.registrars.get(&token).ok_or(UC_INVALID)?.clone();
+    let _ = std::thread::spawn(move || {
+        let _guard = registrar.state.lock();
+        panic!("injected registrar panic");
+    })
+    .join();
+    Ok(())
+}
+
+/// Test support (WP-F9 §9): hold a registrar's lock until the returned guard's sender is dropped, so that nonblocking
+/// calls see contention (`UC_BUSY`).
+#[cfg(any(test, feature = "fixtures"))]
+pub fn hold(token: u64) -> Result<impl Drop, u32> {
+    let registrar = PROCESS.lock().map_err(|_| UC_POISONED)?.registrars.get(&token).ok_or(UC_INVALID)?.clone();
+    let (locked_tx, locked_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        let _guard = registrar.state.lock();
+        let _ = locked_tx.send(());
+        let _ = release_rx.recv();
+    });
+    let _ = locked_rx.recv();
+    struct Held(Option<mpsc::Sender<()>>, Option<std::thread::JoinHandle<()>>);
+    impl Drop for Held {
+        fn drop(&mut self) {
+            drop(self.0.take());
+            if let Some(w) = self.1.take() {
+                let _ = w.join();
+            }
+        }
+    }
+    Ok(Held(Some(release_tx), Some(worker)))
+}
+
 pub(crate) struct Binding {
     pub registrar: Arc<dyn Registrar>,
     pub actor: u64,
     pub origin: u64,
+    /// WP-F9 §4.3: opened by `uc_create_strict_with_pack` (or the offline strict fixture).
+    pub strict: bool,
 }
 
 impl Binding {
-    pub fn open(cfg: UcConfig) -> Result<Option<Self>, u32> {
+    pub fn open(cfg: UcConfig, strict: bool) -> Result<Option<Self>, u32> {
         if cfg.registrar == 0 {
             return if cfg.actor == 0 {
                 Ok(None)
@@ -335,12 +435,14 @@ impl Binding {
         let p = PROCESS.lock().map_err(|_| UC_POISONED)?;
         let registrar: Arc<dyn Registrar> =
             p.registrars.get(&cfg.registrar).ok_or(UC_INVALID)?.clone();
-        let origin = registrar.attach(cfg.actor, cfg.mode)?;
+        let origin = registrar.attach(cfg.actor, cfg.mode, strict)?;
         Ok(Some(Self {
             registrar,
             actor: cfg.actor,
             origin,
+            strict,
         }))
+
     }
 }
 
@@ -364,7 +466,8 @@ mod tests {
             mode: UC_LIVE,
             ..UcConfig::toy()
         };
-        let binding = Binding::open(cfg).unwrap().unwrap();
+        let binding = Binding::open(cfg, false).unwrap().unwrap();
+
         // Keep the scheduler parked while the admission clock advances.
         std::thread::sleep(Duration::from_nanos(TICK_NANOS * 5));
         let a = binding

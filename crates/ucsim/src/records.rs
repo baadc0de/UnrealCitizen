@@ -38,6 +38,24 @@ pub const UC_CAP_FP_MODE: u64 = 65536;
 pub const UC_CAP_WALK: u64 = 131072;
 /// F8 Part B (PR 3): seats, ladders, walking samples and the registrar's retention. Reserved: never advertised by PR 2.
 pub const UC_CAP_WALK_GRANTS: u64 = 262144;
+/// F9 (WP-F9 §4, §7.1): incarnation handles — `uc_create_strict_with_pack` (strict attachments), registration and
+/// retirement of ship incarnations under handles (kinds `UC_SHIP_SEAT`, `UC_SHIP_DOOR`, `UC_SHIP_LIFT`, ids
+/// `(handle << 24) | index`), detach retiring a strict attachment's handles, `uc_admitted_counts`, and `uc_stop`'s
+/// `UC_POISONED` for a poisoned registrar.
+pub const UC_CAP_INCARNATION: u64 = 2097152;
+/// F9 (WP-F9 §7.2): the content queries `uc_content_count`, `uc_content_item` (`UcContentItem`) and `uc_content_id`.
+pub const UC_CAP_CONTENT: u64 = 4194304;
+/// F9 Part B (WP-F9 §18.1): the host command log. Reserved: never advertised by F9 PR 1.
+pub const UC_CAP_LOG: u64 = 8388608;
+const _: () = {
+    // WP-F9 §Numbering: F9's three bits (the reserved one included) are disjoint from the merged mask and from WP-F7's
+    // bits (524,288 and its conditional 1,048,576; WP-F7 is not merged, so its values are stated here).
+    const F7: [u64; 2] = [524288, 1048576];
+    let f9 = UC_CAP_INCARNATION | UC_CAP_CONTENT | UC_CAP_LOG;
+    assert!(f9 & (F7[0] | F7[1]) == 0);
+    assert!(F7[0].is_power_of_two() && F7[1].is_power_of_two() && F7[0] != F7[1]);
+    assert!(f9 & (UC_CAP_FP_MODE | UC_CAP_WALK | UC_CAP_WALK_GRANTS) == 0);
+};
 const _: () = {
     let caps = [
         UC_CAP_OFFLINE,
@@ -59,6 +77,9 @@ const _: () = {
         UC_CAP_FP_MODE,
         UC_CAP_WALK,
         UC_CAP_WALK_GRANTS,
+        UC_CAP_INCARNATION,
+        UC_CAP_CONTENT,
+        UC_CAP_LOG,
     ];
     let mut i = 0;
     while i < caps.len() {
@@ -79,6 +100,29 @@ pub const UC_FLIGHT_CONTROL: u32 = 5;
 pub const UC_CONTACT_GROUP: u32 = 6;
 pub const UC_POSE: u32 = 7;
 pub const UC_LIFT: u32 = 8;
+/// WP-F9 §4.1 (UC_CAP_INCARNATION): a registered ship incarnation's seat, door and lift, id `(handle << 24) | index`;
+/// only strict attachments, only their own handles' exact registered rows.
+pub const UC_SHIP_SEAT: u32 = 9;
+pub const UC_SHIP_DOOR: u32 = 10;
+pub const UC_SHIP_LIFT: u32 = 11;
+/// WP-F9 §7.1: rows per registration (a per-call shape limit: above it UC_INVALID).
+pub const UC_SHIP_ROWS_MAX: u32 = 256;
+/// WP-F9 §7.2 (UC_CAP_CONTENT): content query kinds. Pads are F9 Part B's (UC_UNSUPPORTED until then).
+pub const UC_CONTENT_VEHICLE: u32 = 1;
+pub const UC_CONTENT_ENVIRONMENT: u32 = 2;
+pub const UC_CONTENT_PAD: u32 = 3;
+pub const UC_CONTENT_DESTINATION: u32 = 4;
+pub const UC_CONTENT_BODY: u32 = 5;
+pub const UC_CONTENT_SEAT: u32 = 6;
+pub const UC_CONTENT_FRAME: u32 = 7;
+/// UcContentItem.flags: a destination on its parent's surface.
+pub const UC_CONTENT_ON_PARENT_SURFACE: u32 = 1;
+/// UcContentItem.flags: reserved for a seat's pilot flag; zero in v3.0 (the content carries none).
+pub const UC_CONTENT_SEAT_PILOT: u32 = 2;
+/// UcContentItem.flags: a frame spins.
+pub const UC_CONTENT_SPINS: u32 = 4;
+/// UcContentItem.flags: reserved for "seat flag known"; zero in v3.0.
+pub const UC_CONTENT_SEAT_FLAG_KNOWN: u32 = 0x8000_0000;
 pub const UC_USE: u32 = 4;
 pub const UC_RENEW: u32 = 5;
 pub const UC_SET: u32 = 6;
@@ -224,6 +268,10 @@ pub const UC_GRANT_COMMAND_SIZE_V3_0: u32 = 48;
 pub const UC_GRANT_ADMISSION_SIZE_V3_0: u32 = 56;
 pub const UC_GRANT_VIEW_SIZE_V3_0: u32 = 136;
 pub const UC_SEAT_SPEC_SIZE_V3_0: u32 = 32;
+/// WP-F9 §7.1: a plain input array element, fixed for the major.
+pub const UC_SHIP_RESOURCE_SIZE_V3_0: u32 = 24;
+/// WP-F9 §7.2: an output record under the extension rule.
+pub const UC_CONTENT_ITEM_SIZE_V3_0: u32 = 120;
 pub const UC_FRAME_SIZE_V3_0: u32 = 104;
 pub const UC_ENTITY_VIEW_SIZE_V3_0: u32 = 192;
 pub const UC_RECEIPT_SIZE_V3_0: u32 = 56;
@@ -816,6 +864,63 @@ pub struct UcSeatSpec {
     pub reserved: u32,
 }
 
+/// One row of a ship incarnation's registration (WP-F9 §7.1, UC_CAP_INCARNATION), a plain input array element fixed
+/// for the major: size exactly UC_SHIP_RESOURCE_SIZE_V3_0, version 3, kind UC_SHIP_SEAT, UC_SHIP_DOOR or UC_SHIP_LIFT,
+/// index below 2^24 (a seat's pose index in its vehicle's complete pose array; a door's or lift's ordinal on the
+/// prepared actor), pilot 0 or 1 (seats only), reserved zero. The row's id is (handle << 24) | index.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcShipResource {
+    pub size: u32,
+    pub version: u32,
+    pub kind: u32,
+    pub index: u32,
+    pub pilot: u32,
+    pub reserved: u32,
+}
+
+/// One content item (WP-F9 §7.2, UC_CAP_CONTENT), an output record under the extension rule. kind and index name it;
+/// frame: an environment's binding content frame (0: no frame binds it), a destination's, body's or pad's frame, a
+/// frame's own id; owner: a seat's vehicle ordinal, a pad's environment ordinal, a frame's parent; flags:
+/// UC_CONTENT_*; local: a seat's index in its vehicle's complete pose array; resource: a pad's content resource id;
+/// value_mm: a body's reference radius and atmosphere height (floor mm); translation: an i128 per axis in s-units as
+/// (lo, hi) words (a frame's exact translation in its parent; a pad's position); orientation: a frame's static
+/// orientation at 2^30 (a spinning frame's at tick 0; a pad's in its frame). Every field is copied or exactly derived
+/// from the session's content.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcContentItem {
+    pub size: u32,
+    pub version: u32,
+    pub kind: u32,
+    pub index: u32,
+    pub frame: u32,
+    pub owner: u32,
+    pub flags: u32,
+    pub local: u32,
+    pub resource: u64,
+    pub value_mm: [i64; 2],
+    pub translation: [UcI128; 3],
+    pub orientation: [i32; 4],
+}
+
+/// A signed 128-bit integer as two little-endian words (WP-F9 §7.2): value = hi × 2^64 + lo.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcI128 {
+    pub lo: u64,
+    pub hi: i64,
+}
+impl UcI128 {
+    pub fn new(v: i128) -> Self {
+        Self { lo: v as u64, hi: (v >> 64) as i64 }
+    }
+    pub fn get(self) -> i128 {
+        (i128::from(self.hi) << 64) | i128::from(self.lo)
+    }
+}
+
+
 /// Actor is bound by Config. Epoch compares against the selected resource (pose for UC_POSE).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -886,7 +991,10 @@ macro_rules! zero_record {
     )*};
 }
 zero_record!(
+    UcShipResource,
+    UcContentItem,
     UcSeatSpec,
+
     UcGrantCommand,
     UcGrantAdmission,
     UcGrantView,

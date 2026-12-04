@@ -1,6 +1,7 @@
 //! Fixed-width C entry points. All Rust unwinding ends inside this module.
 #![deny(unsafe_op_in_unsafe_fn)]
 mod checkpoint;
+mod content_query;
 mod corpus;
 /// The floating-point mode check of every entry point: Rust only (its codes are in `records`).
 ///
@@ -15,6 +16,47 @@ pub use corpus::{CORPUS_SEED, Witness, replay_log, replay_log_model, replay_log_
 pub use host::create_words;
 pub use records::*;
 pub use session::UcSession;
+
+/// WP-F9 §4.3: the privately stepped strict fixture for the incarnation corpus. Compiled only with the `fixtures`
+/// feature (enabled by `uc-conformance` and this crate's own tests), never in the library built for the game; `UcApi`
+/// is unchanged by it.
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixtures {
+    use super::*;
+
+    /// Open an **offline** session attached **strict** to the offline registrar `registrar_token` as `actor`, on the
+    /// built-in content `config` names or on `pack` (an encoded bundle whose digest `config.pack_digest` names). It
+    /// runs the production registrar decision, registration, retirement and detach paths; only the clock differs (the
+    /// caller steps it with `uc_step`). Release it with `uc_stop` and `uc_destroy`.
+    pub fn open_strict_offline(
+        registrar_token: u64,
+        actor: u64,
+        config: UcConfig,
+        pack: Option<&[u8]>,
+    ) -> Result<*mut UcSession, u32> {
+        if registrar_token == 0 || actor == 0 {
+            return Err(UC_INVALID);
+        }
+        let cfg = UcConfig { mode: UC_OFFLINE, registrar: registrar_token, actor, ..config };
+        let content = match pack {
+            None => None,
+            Some(bytes) => Some(uc_pack::Bundle::decode(bytes).map_err(|_| UC_INCOMPATIBLE)?),
+        };
+        Ok(Box::into_raw(create_session(cfg, content, true)?))
+    }
+
+    /// The registrar's rules under its lock (white-box checks of the stored values, WP-F9 §9).
+    pub use crate::registrar::{hold, poison, with_rules};
+
+    /// A ship's stored pilot epoch in a session's world (WP-F9 §9: the Rust pilot-transition test), and whether that
+    /// incarnation is live.
+    pub fn stored_pilot_epoch(session: *mut UcSession, ship: u64, generation: u64) -> Option<u64> {
+        let s = unsafe { session.as_ref() }?;
+        let host = s.shared.host.lock().ok()?;
+        let e = host.world.entities().get(&uc_protocol::PersistId(ship))?;
+        (u64::from(e.generation) == generation).then(|| e.ship.as_ref().map(|s| s.pilot.epoch)).flatten()
+    }
+}
 
 use host::Host;
 use std::{
@@ -117,7 +159,8 @@ v30!(
     UcQuantum = UC_QUANTUM_SIZE_V3_0,
     UcWalker = UC_WALKER_SIZE_V3_0,
     UcLiftState = UC_LIFT_STATE_SIZE_V3_0,
-    UcAperture = UC_APERTURE_SIZE_V3_0
+    UcAperture = UC_APERTURE_SIZE_V3_0,
+    UcContentItem = UC_CONTENT_ITEM_SIZE_V3_0
 );
 impl Sizes for UcStatus {
     const SIZES: &'static [u32] = &[UC_STATUS_SIZE_V3_0, UC_STATUS_SIZE_V3_4];
@@ -307,6 +350,34 @@ pub struct UcApi {
         unsafe extern "C" fn(token: u64, seats: *const UcSeatSpec, count: u32) -> u32,
     pub lane_receipt:
         unsafe extern "C" fn(session: *mut UcSession, lane: u64, out: *mut UcReceipt) -> u32,
+    // WP-F9 PR 1 (§Numbering): seven slots after lane_receipt, in this order.
+    pub create_strict_with_pack: unsafe extern "C" fn(
+        config: *const UcConfig,
+        bytes: *const u8,
+        len: u32,
+        out: *mut *mut UcSession,
+    ) -> u32,
+    pub registrar_register: unsafe extern "C" fn(
+        session: *mut UcSession,
+        ship: u64,
+        generation: u64,
+        rows: *const UcShipResource,
+        count: u32,
+        handle: *mut u64,
+    ) -> u32,
+    pub registrar_retire: unsafe extern "C" fn(session: *mut UcSession, ship: u64, generation: u64) -> u32,
+    pub admitted_counts: unsafe extern "C" fn(session: *mut UcSession, commands: *mut u64, grants: *mut u64) -> u32,
+    pub content_count: unsafe extern "C" fn(session: *mut UcSession, kind: u32, out: *mut u32) -> u32,
+    pub content_item:
+        unsafe extern "C" fn(session: *mut UcSession, kind: u32, index: u32, out: *mut UcContentItem) -> u32,
+    pub content_id: unsafe extern "C" fn(
+        session: *mut UcSession,
+        kind: u32,
+        index: u32,
+        bytes: *mut u8,
+        capacity: u32,
+        required: *mut u32,
+    ) -> u32,
 }
 
 /// Negotiate UC_ABI_VERSION. Supply space for at least 16 bytes of metadata. Only complete slots are copied.
@@ -354,7 +425,9 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
                 | UC_CAP_ENVIRONMENT
                 | UC_CAP_QUANTUM
                 | UC_CAP_FP_MODE
-                | UC_CAP_WALK,
+                | UC_CAP_WALK
+                | UC_CAP_INCARNATION
+                | UC_CAP_CONTENT,
             toy_config: UcConfig::toy(),
             create: uc_create,
             connect: uc_connect,
@@ -376,6 +449,13 @@ pub unsafe extern "C" fn uc_get_api(major: u32, table_size: u32, out: *mut UcApi
             schedule: uc_schedule,
             registrar_seats: uc_registrar_seats,
             lane_receipt: uc_lane_receipt,
+            create_strict_with_pack: uc_create_strict_with_pack,
+            registrar_register: uc_registrar_register,
+            registrar_retire: uc_registrar_retire,
+            admitted_counts: uc_admitted_counts,
+            content_count: uc_content_count,
+            content_item: uc_content_item,
+            content_id: uc_content_id,
         };
         unsafe {
             ptr::copy_nonoverlapping((&raw const api).cast::<u8>(), out.cast::<u8>(), size);
@@ -395,13 +475,14 @@ pub unsafe extern "C" fn uc_create(config: *const UcConfig, out: *mut *mut UcSes
     guard(|| unsafe {
         write(out, ptr::null_mut())?;
         let cfg = record(config)?;
-        write(out, Box::into_raw(create_session(cfg, None)?))
+        write(out, Box::into_raw(create_session(cfg, None, false)?))
     })
 }
 
 fn create_session(
     cfg: UcConfig,
     content: Option<(uc_pack::Bundle, uc_pack::Digest)>,
+    strict: bool,
 ) -> Result<Box<UcSession>, u32> {
     let toy = UcConfig::toy();
     // Without a pack the config names a built-in content by its digest: the toy's, or the world toy's (WP-F5).
@@ -430,7 +511,7 @@ fn create_session(
             Some(bundle),
         ),
     };
-    let mut session = UcSession::new(cfg, rules_content)?;
+    let mut session = UcSession::new(cfg, rules_content, strict)?;
     session.pack = pack;
     Ok(session)
 }
@@ -451,7 +532,176 @@ pub unsafe extern "C" fn uc_create_with_pack(
         write(out, ptr::null_mut())?;
         let cfg = record(config)?;
         let content = uc_pack::Bundle::decode(input(bytes, len)?).map_err(|_| UC_INCOMPATIBLE)?;
-        write(out, Box::into_raw(create_session(cfg, Some(content))?))
+        write(out, Box::into_raw(create_session(cfg, Some(content), false)?))
+    })
+}
+
+/// WP-F9 §7.1 (UC_CAP_INCARNATION): uc_create_with_pack's contract, plus mode UC_LIVE and a nonzero registrar and
+/// actor (else UC_INVALID, the handle null). The only way to open a strict attachment: its actor may not use UC_SEAT,
+/// UC_LIFT or UC_POSE, its ship resources are UC_SHIP_* under its own handles, and the attach first releases the actor's
+/// own legacy UC_SEAT and UC_LIFT leases. uc_create and uc_create_with_pack always attach legacy.
+///
+/// # Safety
+/// As uc_create_with_pack.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_create_strict_with_pack(
+    config: *const UcConfig,
+    bytes: *const u8,
+    len: u32,
+    out: *mut *mut UcSession,
+) -> u32 {
+    guard(|| unsafe {
+        write(out, ptr::null_mut())?;
+        let cfg = record(config)?;
+        if cfg.mode != UC_LIVE || cfg.registrar == 0 || cfg.actor == 0 {
+            return Err(UC_INVALID);
+        }
+        let content = uc_pack::Bundle::decode(input(bytes, len)?).map_err(|_| UC_INCOMPATIBLE)?;
+        write(out, Box::into_raw(create_session(cfg, Some(content), true)?))
+    })
+}
+
+/// WP-F9 §4.1, §7.1: register ship incarnation (ship, generation), live in this strict session, with exactly `rows`
+/// (0 to UC_SHIP_ROWS_MAX distinct (kind, index) pairs); atomic: on UC_OK the new handle is written, else nothing
+/// changes. UC_INVALID for a legacy session, a dead incarnation, a second registration or a broken row; UC_FULL at a
+/// registrar capacity; UC_UNSUPPORTED unbound; UC_BUSY retries.
+///
+/// # Safety
+/// Use a live handle. For nonzero `count`, `rows` must be an aligned array of `count` initialized rows; `handle` must
+/// be aligned, exclusively writable storage for one u64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_registrar_register(
+    session: *mut UcSession,
+    ship: u64,
+    generation: u64,
+    rows: *const UcShipResource,
+    count: u32,
+    handle: *mut u64,
+) -> u32 {
+    session_call(session, Access::Mutate, |s| unsafe {
+        output(handle, 1)?;
+        if count > UC_SHIP_ROWS_MAX || (!rows.is_null() && !(rows as usize).is_multiple_of(align_of::<UcShipResource>()))
+        {
+            return Err(UC_INVALID);
+        }
+        let rows = content_query::ship_rows(input(rows, count)?)?;
+        let b = s.shared.binding.as_ref().ok_or(UC_UNSUPPORTED)?;
+        if !b.strict {
+            return Err(UC_INVALID);
+        }
+        let mut host = s.shared.lock()?;
+        s.shared.active()?;
+        if !content_query::live(&host, ship, generation) {
+            return Err(UC_INVALID);
+        }
+        let h = b.registrar.register(b.actor, ship, generation, &rows)?;
+        host.handles.insert((ship, generation), h);
+        handle.write(h);
+        Ok(())
+    })
+}
+
+/// WP-F9 §4.4, §7.1: retire this session's handle for (ship, generation): none is a no-op (UC_OK); the incarnation
+/// still live in this session is UC_INVALID; else every lease held under it is released (a held seat stands its
+/// holder) and everything under the handle removed. Nonblocking: UC_BUSY changes nothing; retry.
+///
+/// # Safety
+/// Use a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_registrar_retire(session: *mut UcSession, ship: u64, generation: u64) -> u32 {
+    session_call(session, Access::Mutate, |s| {
+        let b = s.shared.binding.as_ref().ok_or(UC_UNSUPPORTED)?;
+        let mut host = s.shared.lock()?;
+        s.shared.active()?;
+        let live = content_query::live(&host, ship, generation);
+        if b.registrar.retire(b.actor, ship, generation, live)?.is_some() {
+            host.handles.remove(&(ship, generation));
+        }
+        Ok(())
+    })
+}
+
+/// WP-F9 §5, §7.1: the caller commands this session's host admitted (UC_ACCEPTED), and the grant requests the registrar
+/// first admitted for this session's attachment (0 unbound; an exact retry is not counted), each counted at admission.
+/// Both written, or neither.
+///
+/// # Safety
+/// Use a live handle; both outputs aligned, exclusively writable storage for one u64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_admitted_counts(session: *mut UcSession, commands: *mut u64, grants: *mut u64) -> u32 {
+    session_call(session, Access::Read, |s| unsafe {
+        output(commands, 1)?;
+        output(grants, 1)?;
+        let host = s.shared.lock()?;
+        let g = match &s.shared.binding {
+            Some(b) => b.registrar.admitted(b.actor)?,
+            None => 0,
+        };
+        commands.write(host.admitted);
+        grants.write(g);
+        Ok(())
+    })
+}
+
+/// WP-F9 §7.2 (UC_CAP_CONTENT): the number of items of a content kind (UC_CONTENT_*). Pads: UC_UNSUPPORTED.
+///
+/// # Safety
+/// Use a live handle; `out` aligned, exclusively writable storage for one u32.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_content_count(session: *mut UcSession, kind: u32, out: *mut u32) -> u32 {
+    session_call(session, Access::Read, |s| unsafe {
+        output(out, 1)?;
+        let host = s.shared.lock()?;
+        let n = content_query::count(&host, kind)?;
+        out.write(n);
+        Ok(())
+    })
+}
+
+/// WP-F9 §7.2: one content item by the output-prefix rule; UC_INVALID out of range.
+///
+/// # Safety
+/// Use a live handle; `out` an aligned UcContentItem whose size is set.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_content_item(session: *mut UcSession, kind: u32, index: u32, out: *mut UcContentItem) -> u32 {
+    session_call(session, Access::Read, |s| unsafe {
+        if out.is_null() || !(out as usize).is_multiple_of(align_of::<UcContentItem>()) {
+            return Err(UC_INVALID);
+        }
+        prefix(UcContentItem::SIZES, out.cast::<u32>().read()).ok_or(UC_INVALID)?;
+        let host = s.shared.lock()?;
+        let item = content_query::item(&host, kind, index)?;
+        write_record(out, item)
+    })
+}
+
+/// WP-F9 §7.2: a content item's id, UTF-8 without a terminator. `*required` is its length; UC_TOO_SMALL (writing only
+/// `*required`) when `capacity` is below it. A sizing call passes `bytes` null and `capacity` 0.
+///
+/// # Safety
+/// Use a live handle; `required` aligned writable storage for one u32; for nonzero `capacity`, `bytes` exclusively
+/// writable for `capacity` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn uc_content_id(
+    session: *mut UcSession,
+    kind: u32,
+    index: u32,
+    bytes: *mut u8,
+    capacity: u32,
+    required: *mut u32,
+) -> u32 {
+    session_call(session, Access::Read, |s| unsafe {
+        output(required, 1)?;
+        output(bytes, capacity)?;
+        let host = s.shared.lock()?;
+        let id = content_query::id(&host, kind, index)?;
+        let len = u32::try_from(id.len()).map_err(|_| UC_INVALID)?;
+        required.write(len);
+        if capacity < len {
+            return Err(UC_TOO_SMALL);
+        }
+        copy(bytes, id.as_bytes());
+        Ok(())
     })
 }
 
@@ -696,10 +946,7 @@ pub unsafe extern "C" fn uc_schedule(session: *mut UcSession, out: *mut UcSchedu
 /// Use a live handle from `uc_create`. No caller may destroy it during this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_stop(session: *mut UcSession) -> u32 {
-    session_call(session, Access::Stop, |session_ref| {
-        session_ref.stop();
-        Ok(())
-    })
+    session_call(session, Access::Stop, |session_ref| session_ref.stop())
 }
 
 /// Detach callers before passing exclusive ownership. Stops, joins all workers, then releases the handle. Never reuse the pointer.
@@ -785,7 +1032,10 @@ pub unsafe extern "C" fn uc_restore(session: *mut UcSession, bytes: *const u8, l
             return Err(UC_INVALID);
         }
         let replacement = checkpoint::decode(host, input(bytes, len)?, session_ref.shared.now())?;
+        // The admission count is the session's, not the checkpoint's (WP-F9 §5).
+        let admitted = host.admitted;
         *host = replacement;
+        host.admitted = admitted;
         Ok(())
     })
 }
@@ -1036,7 +1286,26 @@ const _: () = {
     assert!(size_of::<UcSendSample>() == 32);
     assert!(size_of::<UcCorpusTick>() == 112);
     assert!(size_of::<UcCorpusCommand>() == 184);
-    assert!(size_of::<UcApi>() == 304);
+    // WP-F9 §Numbering: F9 PR 1's seven slots immediately after lane_receipt (no other package added a slot since).
+    assert!(offset_of!(UcApi, lane_receipt) == 296);
+    assert!(offset_of!(UcApi, create_strict_with_pack) == 304);
+    assert!(offset_of!(UcApi, registrar_register) == 312);
+    assert!(offset_of!(UcApi, registrar_retire) == 320);
+    assert!(offset_of!(UcApi, admitted_counts) == 328);
+    assert!(offset_of!(UcApi, content_count) == 336);
+    assert!(offset_of!(UcApi, content_item) == 344);
+    assert!(offset_of!(UcApi, content_id) == 352);
+    assert!(size_of::<UcApi>() == 360);
+    assert!(size_of::<UcShipResource>() == UC_SHIP_RESOURCE_SIZE_V3_0 as usize);
+    assert!(offset_of!(UcShipResource, kind) == 8 && offset_of!(UcShipResource, index) == 12);
+    assert!(offset_of!(UcShipResource, pilot) == 16 && offset_of!(UcShipResource, reserved) == 20);
+    assert!(size_of::<UcContentItem>() == UC_CONTENT_ITEM_SIZE_V3_0 as usize && align_of::<UcContentItem>() == 8);
+    assert!(offset_of!(UcContentItem, frame) == 16 && offset_of!(UcContentItem, owner) == 20);
+    assert!(offset_of!(UcContentItem, flags) == 24 && offset_of!(UcContentItem, local) == 28);
+    assert!(offset_of!(UcContentItem, resource) == 32 && offset_of!(UcContentItem, value_mm) == 40);
+    assert!(offset_of!(UcContentItem, translation) == 56 && offset_of!(UcContentItem, orientation) == 104);
+    assert!(size_of::<UcI128>() == 16);
+
     assert!(size_of::<UcSchedule>() == 72);
     assert!(offset_of!(UcApi, create) == 144);
     assert!(offset_of!(UcCommandHeader, entity) == 16);
@@ -1053,6 +1322,9 @@ mod quantum_tests;
 
 #[cfg(test)]
 mod fpmode_tests;
+
+#[cfg(test)]
+mod incarnation_tests;
 
 /// PR 2 review r2: one configured identity installs one set of content frames, whichever call creates the session.
 #[cfg(test)]

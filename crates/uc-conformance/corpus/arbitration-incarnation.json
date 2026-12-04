@@ -1,0 +1,79 @@
+[
+  {
+    "name": "incarnation-same-ship-two-attachments", "clients": 2,
+    "rounds": [
+      [{"client": 0, "op": "create"}, {"client": 1, "op": "create"}],
+      [{"client": 0, "op": "register", "handle": 1}, {"client": 1, "op": "register", "handle": 2}],
+      [
+        {"client": 0, "op": "claim", "kind": "ship_seat", "handle": 1, "index": 1, "id": 1, "outcome": "granted"},
+        {"client": 1, "op": "claim", "kind": "ship_seat", "handle": 2, "index": 1, "id": 1, "outcome": "granted"}
+      ],
+      [
+        {"client": 1, "op": "claim", "kind": "ship_seat", "handle": 1, "index": 1, "id": 2, "outcome": "denied"},
+        {"client": 0, "op": "set", "kind": "ship_door", "handle": 1, "index": 0, "id": 2, "value": 1, "outcome": "granted"}
+      ]
+    ]
+  },
+  {
+    "name": "incarnation-retired-delayed", "clients": 1,
+    "rounds": [
+      [{"client": 0, "op": "create"}],
+      [{"client": 0, "op": "register", "handle": 1}],
+      [
+        {"client": 0, "op": "claim", "kind": "ship_seat", "handle": 1, "index": 1, "id": 1, "outcome": "granted"},
+        {"client": 0, "op": "set", "kind": "ship_door", "handle": 1, "index": 0, "id": 2, "value": 1, "outcome": "granted"}
+      ],
+      [
+        {"client": 0, "op": "release", "kind": "ship_seat", "handle": 1, "index": 1, "id": 3, "epoch": 1, "outcome": "granted"},
+        {"client": 0, "op": "destroy"}
+      ],
+      [
+        {"client": 0, "op": "retire", "generation": 1},
+        {"client": 0, "op": "claim", "kind": "ship_seat", "handle": 1, "index": 1, "id": 4, "epoch": 2, "outcome": "denied"},
+        {"client": 0, "op": "set", "kind": "ship_door", "handle": 1, "index": 0, "id": 5, "epoch": 1, "outcome": "denied"},
+        {"client": 0, "op": "release", "kind": "ship_seat", "handle": 1, "index": 1, "id": 6, "epoch": 2, "outcome": "denied"}
+      ],
+      [
+        {"client": 0, "op": "retire", "generation": 1},
+        {"client": 0, "op": "claim", "kind": "ship_seat", "handle": 1, "index": 1, "id": 1, "outcome": "granted"}
+      ]
+    ]
+  },
+  {
+    "name": "incarnation-held-seat-retired", "clients": 1,
+    "rounds": [
+      [{"client": 0, "op": "create"}],
+      [{"client": 0, "op": "register", "handle": 1}],
+      [{"client": 0, "op": "claim", "kind": "ship_seat", "handle": 1, "index": 1, "id": 1, "outcome": "granted"}],
+      [{"client": 0, "op": "destroy"}],
+      [{"client": 0, "op": "retire", "generation": 1}],
+      [{"client": 0, "op": "create"}],
+      [{"client": 0, "op": "register", "handle": 2}],
+      [
+        {"client": 0, "op": "claim", "kind": "ship_seat", "handle": 2, "index": 1, "id": 2, "outcome": "granted"},
+        {"client": 0, "op": "claim", "kind": "ship_seat", "handle": 1, "index": 1, "id": 3, "outcome": "denied"}
+      ]
+    ]
+  },
+  {
+    "name": "incarnation-detach-with-seats-held", "clients": 2,
+    "rounds": [
+      [{"client": 0, "op": "create"}, {"client": 1, "op": "create"}],
+      [{"client": 0, "op": "register", "handle": 1}, {"client": 1, "op": "register", "handle": 2}],
+      [
+        {"client": 0, "op": "claim", "kind": "ship_seat", "handle": 1, "index": 1, "id": 1, "outcome": "granted"},
+        {"client": 1, "op": "claim", "kind": "ship_seat", "handle": 2, "index": 1, "id": 1, "outcome": "granted"}
+      ],
+      [{"client": 0, "op": "detach"}],
+      [
+        {"client": 0, "op": "create"},
+        {"client": 1, "op": "set", "kind": "ship_door", "handle": 2, "index": 0, "id": 2, "value": 1, "outcome": "granted"}
+      ],
+      [{"client": 0, "op": "register", "handle": 3}],
+      [
+        {"client": 0, "op": "claim", "kind": "ship_seat", "handle": 3, "index": 1, "id": 2, "outcome": "granted"},
+        {"client": 0, "op": "claim", "kind": "ship_seat", "handle": 1, "index": 1, "id": 3, "outcome": "denied"}
+      ]
+    ]
+  }
+]
