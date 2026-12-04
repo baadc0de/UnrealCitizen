@@ -146,6 +146,7 @@ bool FSCBasicLightingShadows::RunTest(const FString&)
     FSCImportedLightState& BystanderState = Bystander->LightStates.AddDefaulted_GetRef();
     BystanderState.Component = BystanderLight;
     BystanderState.Name = TEXT("Bystander");
+    BystanderState.bFallbackShadow = false; // unauthored
     FSCLights::RefreshShadows(Bystander, false);
     TestFalse(TEXT("the other world's unauthored light: no shadow"), bool(BystanderLight->CastShadows));
     TestEqual(TEXT("first tick, MegaLights off as at the load: nothing to change"), FSCLights::FollowMegaLights(World, false), 0);
