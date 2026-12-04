@@ -127,6 +127,25 @@ struct SCBRIDGE_API FSCAudioEntity
     TMap<FString, TWeakObjectPtr<USceneComponent>> Helpers;
 };
 
+struct FSCAudioScene;
+
+/** A cooked level's audio records as read from its loose files (FSCAudioScene::ReadCooked): the manifest and impulse
+ *  responses, and per interior of the scene its parsed areas and spots and its room volumes. Holds no UObject, so it
+ *  is read and parsed on a worker thread (VIEW-4). */
+struct SCBRIDGE_API FSCCookedAudioRead
+{
+    struct FInterior
+    {
+        TArray<FSCAudioPlaced> Areas, Spots;
+        TArray<FString> RoomVolumes; // JSON text each (FSCLightAreas::Register)
+    };
+    FString Dir, ScenePath, Error;
+    TSharedPtr<FSCAudioScene> Scene; // null: Error says why
+    TArray<FInterior> Interiors;     // by the scene's interior index
+    TArray<FString> Warnings;
+    double ReadMs = 0;               // file reads and parsing, on whichever thread ran them
+};
+
 struct SCBRIDGE_API FSCAudioScene
 {
     TWeakObjectPtr<ASCVehicle> Vehicle;
@@ -148,11 +167,34 @@ struct SCBRIDGE_API FSCAudioScene
      *  (a prepared level's, ASCVehicle::CookedAudioMedia) those assets. */
     static TSharedPtr<FSCAudioScene> Load(const FSCPackageSource& Source, const FString& ScenePath, FString& Error,
                                           const TMap<uint32, TObjectPtr<USoundWave>>* Waves = nullptr);
-    /** A cooked level's audio (ASCVehicle::CookedAudio): load it from its loose files and register the scene. */
+    /** The records of Load without the media: audio.json and the impulse responses it lists. Any thread. */
+    static TSharedPtr<FSCAudioScene> ReadRecords(const FSCPackageSource& Source, const FString& ScenePath, FString& Error);
+    /** The media of Load: the manifest's files from Source, or with Waves those assets (game thread). */
+    void AttachMedia(const FSCPackageSource& Source, const TMap<uint32, TObjectPtr<USoundWave>>* Waves);
+    /** A cooked level's audio (ASCVehicle::CookedAudio) registers its scene: from the records PreloadCooked started
+     *  reading (waited for when they are not done), else read here. A level without sound (a cargo box: no spot, area,
+     *  entity, trigger, bus, class, room or environment) registers no scene. Game thread; BeginPlay calls it. */
     static void LoadCooked(ASCVehicle* Vehicle);
+    /** Start reading a cooked level's audio records on a worker (ASCVehicle::PostLoad: the level is still streaming,
+     *  BeginPlay comes later), so that LoadCooked finds them parsed. Game thread. Without it LoadCooked reads them itself. */
+    static void PreloadCooked(ASCVehicle* Vehicle);
+    /** Read and parse a cooked level's records under Dir (absolute): audio.json, its impulse responses and
+     *  audio_interiors.json. Any thread. */
+    static TSharedRef<FSCCookedAudioRead> ReadCooked(const FString& Dir, const FString& ScenePath);
+    /** The folder of Vehicle's cooked audio: CookedAudio under the project's Content folder, or as it is when absolute. */
+    static FString CookedDir(const ASCVehicle* Vehicle);
+    /** Cooked reads started and not yet taken by a LoadCooked (their vehicles alive). Game thread. */
+    static int32 PendingCookedReads();
+    /** Nothing to play, mix or place: such a scene is not registered. */
+    bool IsSilent() const { return Spots.IsEmpty() && Areas.IsEmpty() && Entities.IsEmpty() && Manifest.IsSilent(); }
     /** Add one interior's spots and areas (scene JSON arrays as text). */
     void AddInterior(int32 Interior, USceneComponent* Anchor, bool bHelperFrame, const TArray<FString>& SpotJson,
                      const TArray<FString>& AreaJson, TArray<FString>& Warnings);
+    /** Add one interior's parsed areas and spots (ParsePlaced); a spot is governed by the first of these areas that
+     *  links it. */
+    void AddInterior(int32 Interior, USceneComponent* Anchor, bool bHelperFrame, TArray<FSCAudioPlaced> NewAreas, TArray<FSCAudioPlaced> NewSpots);
+    /** One `audio_spots[]` / `audio_areas[]` record of interior Interior. Any thread. */
+    static bool ParsePlaced(const TSharedPtr<FJsonObject>& Record, int32 Interior, FSCAudioPlaced& Out, TArray<FString>& Warnings);
     FVector ContainerToWorld(int32 Interior, const FVector& ContainerM) const;
     FVector WorldToContainer(int32 Interior, const FVector& World) const;
 };
