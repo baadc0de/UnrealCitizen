@@ -510,11 +510,15 @@ impl<M: FlightModel> World<M> {
                 let e = &self.exec.states()[&id];
                 let part = e.ship.as_ref().expect("a ship");
                 let si = self.exec.ruleset().interior(e.content).expect("a vehicle ordinal");
-                // A ship without apertures has no door work. A ship whose aperture rows are all initial and which no
-                // walker is near has none either: no sensor is occupied; an initial row was not opened by a sensor, is
-                // not deferred and is settled, so expiry, the deferral re-check and the settling write leave it as it
-                // is; and no collision changes, so the activation check finds nothing.
-                if si.interior.apertures.is_empty() || (part.apertures.is_empty() && self.near(near).is_empty()) {
+                // A ship without apertures has no door work. A ship whose aperture rows are all initial and which has
+                // no sensor, or which no walker is near, has none either: no sensor is occupied; an initial row was
+                // not opened by a sensor, is not deferred and is settled, so expiry, the deferral re-check and the
+                // settling write leave it as it is; and no collision changes, so the activation check finds nothing.
+                // Walkers are asked for only when a sensor could see one (review r3 of #115).
+                if si.interior.apertures.is_empty()
+                    || (part.apertures.is_empty()
+                        && (si.interior.sensors.is_empty() || self.near(near).is_empty()))
+                {
                     continue;
                 }
             }

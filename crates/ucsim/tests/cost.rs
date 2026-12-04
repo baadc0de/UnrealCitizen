@@ -270,7 +270,7 @@ fn the_cost_of_one_tick() {
     let mut table = String::new();
     writeln!(
         table,
-        "| scenario | ships | step µs (min / median) | step allocs / tick | step alloc bytes / tick | advance µs (min / median) | advance allocs / tick | hash µs (min / median) | hash allocs / tick | hash share (of the minima) | state bytes | checkpoint bytes | publication bytes |"
+        "| scenario | ships | step µs (min / median) | step allocs / tick | step alloc bytes / tick | advance µs (min / median) | advance allocs / tick | hash µs (min / median) | hash allocs / tick | hash share of a step (estimate, minima) | state bytes | checkpoint bytes | publication bytes |"
     )
     .unwrap();
     writeln!(table, "|---|---|---|---|---|---|---|---|---|---|---|---|---|").unwrap();
@@ -280,7 +280,8 @@ fn the_cost_of_one_tick() {
             let r = rules(s, n);
             // Both layers ran the same creates and ticks: one state.
             assert_eq!(h.state_hash, r.state_hash, "{} at {n} ships: the host's state is the rules'", s.name);
-            let share = r.hash.min_us / (r.advance.min_us + r.hash.min_us);
+            // An estimate from separate timings: the rules layer's hash against the host's whole step.
+            let share = r.hash.min_us / h.step.min_us;
             writeln!(
                 table,
                 "| {} | {n} | {:.1} / {:.1} | {:.1} | {:.0} | {:.1} / {:.1} | {:.1} | {:.1} / {:.1} | {:.1} | {:.0} % | {} | {} | {} |",

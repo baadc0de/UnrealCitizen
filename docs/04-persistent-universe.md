@@ -350,12 +350,12 @@ position and velocity. Plain integer overflow wraps in all profiles for these cr
 the same behaviour in tests and shipping. FMA contraction, explicit `mul_add` and host-specific CPU flags are
 outside this build contract.
 
-**The rules identity.** `RulesetId.version` (`RULES_VERSION`) changes when a canonical result or the encoding changes;
-it is the only number a reader may compare for compatibility of results. `RulesetId.digest` seals the canonical
-crates' sources byte for byte (`uc-rules/build.rs`: every `.rs` file under `src` of `uc-pack`, `uc-protocol`, `uc-core`
-and `uc-rules`, their test modules included, and their manifests) and changes with any edit, results or not. A
+**The rules digest.** `RulesetId.version` follows the accepted `RULES_VERSION` rule above (the state grammar, not
+behaviour). `RulesetId.digest` seals the canonical crates' sources byte for byte (`uc-rules/build.rs`: every `.rs`
+file under `src` of `uc-pack`, `uc-protocol`, `uc-core` and `uc-rules`, their test modules included, and their
+manifests) and changes with any edit, results or not; it is what distinguishes two rule sets of one version. A
 checkpoint is restored only under the digest that wrote it. A change that keeps results (performance, comments, tests)
-therefore invalidates stored checkpoints and is allowed without a version bump only while no checkpoint outlives a
+therefore also invalidates stored checkpoints and is allowed without a version bump only while no checkpoint outlives a
 build (Phase 1); its PR states "digest changes, version and corpus unchanged". From Phase 2 a checkpoint carries the
 version and a migration rule instead.
 
