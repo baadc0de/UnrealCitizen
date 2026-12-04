@@ -13,7 +13,6 @@
 #include "SCLook.h"
 #include "SCGameEngine.h"
 #include "Misc/ConfigCacheIni.h"
-#include "UObject/Package.h"
 #include "SCViewerSettings.h"
 #include "Engine/Engine.h"
 #include "GameFramework/GameUserSettings.h"
@@ -116,10 +115,11 @@ bool FSCLookFrameCap::RunTest(const FString&)
 
     // The real variable and the engine's real writes. UGameUserSettings::SetFrameRateLimitCVar is
     // GEngine->SetMaxFPS(max(GetEffectiveFrameRateLimit(), 0)), at UGameEngine::Init (before any tick: the saved settings
-    // over a command-line value) and at every apply; here it is called on a USCGameEngine as GEngine would be.
+    // over a command-line value) and at every apply; here it is called on USCGameEngine's default object as GEngine would
+    // be (SetMaxFPS keeps no state; a new engine object would null GEngine when collected, UEngine::FinishDestroy).
     IConsoleVariable* MaxFPS = IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS"));
     UGameUserSettings* User = GEngine ? GEngine->GetGameUserSettings() : nullptr;
-    USCGameEngine* Engine = NewObject<USCGameEngine>(GetTransientPackage());
+    USCGameEngine* Engine = GetMutableDefault<USCGameEngine>();
     if (TestTrue(TEXT("t.MaxFPS, the engine's user settings, a USCGameEngine"), MaxFPS && User && Engine))
     {
         const FString Before = MaxFPS->GetString();
@@ -164,7 +164,6 @@ bool FSCLookFrameCap::RunTest(const FString&)
         if (MaxFPS->GetString() != Before) MaxFPS->Set(*Before, BeforeBy);
         SCLook::FrameCapState() = StateBefore;
     }
-    if (Engine) Engine->MarkAsGarbage();
     return true;
 }
 
