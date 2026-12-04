@@ -113,12 +113,17 @@ revision and dirty flag in `EXPORTER_REVISION` and `EXPORTER_DIRTY`, and the ide
 environment constants (`src/exporter_identity.rs`): a dirty vendored tree counts by its contents (its diff against
 `HEAD` and its untracked files), and `core` is the digest of the scviewer-core sources that shape cached bytes
 (`CACHED_BYTES_SOURCES`: `package_export.rs`, `package.rs`, `thrusters.rs`, `datacore.rs`, `engine_textures.rs`,
-`options.rs`, `player.rs`, `catalogue.rs`, `index.rs`; a test fails when a listed source calls a `Session` method or
-names a module outside the list and the crate's plumbing, `lib.rs`, `cancellation.rs` and `cache.rs`). It watches vendored source, git metadata and those sources for changes.
+`options.rs`, `player.rs`, `catalogue.rs`, `index.rs`, and the render fixture `StarEngineRender.json` that
+`engine_textures.rs` embeds; a test fails when a listed source calls a `Session` method, names a module or embeds a
+file outside the list and the crate's plumbing, `lib.rs`, `cancellation.rs` and `cache.rs`). Text sources count with
+CRLF as LF; everything else, and a dirty tree's contents, byte for byte; a dirty tree git cannot list fails the build. It watches vendored source, git metadata and those sources for changes.
 Without git, the revision falls back to a SHA-256 hash of the vendored Cargo.lock.
 `manifest.json` tracks size, SHA-256 checksum and last-use timestamp for both indexes and packages, what each
 package's key was made of (the reason of a later miss: `key differs: …`), the most recent evictions (`evicted (…)`)
 and the cap the last prep run stated it needs.
+The layout lives in `<cache dir>/v2/` (`CACHE_LAYOUT_DIR`, `cache_layout_dir`): an older writer keeps its files at
+the top of the cache directory and never reads this one. Nothing is migrated (every key changed with it).
+Uses are stamped by the manifest's own clock (`clock`), which never runs backwards: a last use never decreases.
 Publication is atomic; a process lock serializes cache reads, writes and eviction (a wait of more than 10 s is said
 on stderr).
 Writes evict least recently used entries down to the cap: `SCVIEWER_CACHE_CAP_GB` (the user's override), else
@@ -126,14 +131,17 @@ Writes evict least recently used entries down to the cap: `SCVIEWER_CACHE_CAP_GB
 20 GiB; entries used since `SCVIEWER_CACHE_PIN_SINCE` (unix seconds; prep sets it to its start) are never evicted,
 by this process or any other: each process with a pin records it in a file of its own, `pins/<pid>-<start>.json`
 (process id, process start time, since when), every writer and every explicit eviction honours the pins of the other
-processes still running, and a dead process's pin is removed. Pins are not in the manifest, so rebuilding it loses
+processes still running, and a pin is removed only when its process has exited (a Linux zombie included) or its id
+names another process; a process that cannot be queried keeps its pin, and an unreadable pin record holds everything
+while its process may run. Pins are not in the manifest, so rebuilding it loses
 none; while a pinned process is live, the entries a rebuild recovers count as used at the rebuild.
 Corrupt/outdated entries are removed and rebuilt as misses, each miss with its reason (`Session::cache_events`).
 Every published file has a sidecar, `<name>.meta` (its key, size, SHA-256 and what the key was made of), written
 atomically after the file. A file on disk that the manifest does not list (a copied cache) is adopted only when its
 sidecar names its key and records its size and digest; anything else is refused and reported (`unverified: …`).
-Malformed manifests are reconstructed from the cache-owned files their sidecars vouch for; orphan `.tmp*` files are
-removed.
+Malformed manifests are reconstructed from the cache-owned files their sidecars vouch for; a file no sidecar vouches
+for (a publication interrupted before its sidecar) is deleted by the rebuild, a lookup of it, and every write and
+eviction, which list an unlisted file whose sidecar names it; orphan `.tmp*` files are removed.
 Files are synced before atomic publication. Filesystem access failures are reported. Existing files at identical output paths are replaced when unpacking;
 unrelated files under a shared export root remain intact.
 

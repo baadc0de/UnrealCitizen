@@ -8,16 +8,19 @@
 /// next prep is cold: keep the list to exactly these. The rest of the crate (the pack writer: `sim_pack`,
 /// `interior_data`, `world_pack`, ...) runs after the cache and is not listed, so rebuilding the writer keeps the cache.
 /// The helpers these call count too: `datacore.rs` resolves the records whose JSON `thrusters.rs` writes into a
-/// package's `scene.json` (cross-review round 2). The test
-/// `the_session_methods_the_listed_sources_call_are_listed_or_plumbing` holds the list closed over the `Session`
-/// methods and crate modules the listed sources use. `CACHE_FORMAT_VERSION` remains for what this list cannot see (a
-/// consumer-visible format change, a helper reached some other way).
+/// package's `scene.json` (cross-review round 2), and so do the files they embed: `engine_textures.rs` reads the
+/// render fixture `StarEngineRender.json` (`include_str!`) for the engine textures it adds to a package (round 3).
+/// Paths are relative to the crate root. The test `the_session_methods_the_listed_sources_call_are_listed_or_plumbing`
+/// holds the list closed over the `Session` methods, crate modules and embedded files the listed sources use.
+/// `CACHE_FORMAT_VERSION` remains for what this list cannot see (a consumer-visible format change, a helper reached
+/// some other way).
 pub const CACHED_BYTES_SOURCES: &[&str] = &[
     "src/package_export.rs",
     "src/package.rs",
     "src/thrusters.rs",
     "src/datacore.rs",
     "src/engine_textures.rs",
+    "../../plugins/SCBridge/Resources/StarEngineRender.json",
     "src/options.rs",
     "src/player.rs",
     "src/catalogue.rs",
@@ -29,27 +32,42 @@ pub fn identity(revision: &str, dirty: Option<&str>, sources: &str) -> String {
     format!("{revision}:dirty={}:core={sources}", dirty.unwrap_or("false"))
 }
 
-/// A short digest of named contents, in the order given. Line endings are normalised, so a CRLF checkout of the same
-/// commit has the same identity as an LF one.
+/// A short digest of named contents, in the order given, byte for byte (round 3: a dirty tree's binary files differ by
+/// any byte, a carriage return included).
 pub fn content_digest<'a>(parts: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> String {
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
     for (name, bytes) in parts {
-        let bytes: Vec<u8> = bytes.iter().copied().filter(|b| *b != b'\r').collect();
         hasher.update((name.len() as u64).to_le_bytes());
         hasher.update(name.as_bytes());
         hasher.update((bytes.len() as u64).to_le_bytes());
-        hasher.update(&bytes);
+        hasher.update(bytes);
     }
     format!("{:x}", hasher.finalize())[..16].to_owned()
 }
 
-/// [`content_digest`] of [`CACHED_BYTES_SOURCES`] under `crate_root`; `Err` names a listed file that cannot be read.
+/// A listed source as it counts: a text file (`.rs`, `.json`) with its CRLF line endings as LF, so that a CRLF checkout
+/// of a commit has the LF checkout's identity; any other file byte for byte.
+pub fn normalised(name: &str, bytes: Vec<u8>) -> Vec<u8> {
+    if !(name.ends_with(".rs") || name.ends_with(".json")) {
+        return bytes;
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    for (i, b) in bytes.iter().enumerate() {
+        if !(*b == b'\r' && bytes.get(i + 1) == Some(&b'\n')) {
+            out.push(*b);
+        }
+    }
+    out
+}
+
+/// [`content_digest`] of [`CACHED_BYTES_SOURCES`] under `crate_root`, each [`normalised`]; `Err` names a listed file
+/// that cannot be read.
 pub fn sources_digest(crate_root: &std::path::Path) -> Result<String, String> {
     let mut contents = Vec::new();
     for name in CACHED_BYTES_SOURCES {
         let bytes = std::fs::read(crate_root.join(name)).map_err(|e| format!("{name}: {e}"))?;
-        contents.push((*name, bytes));
+        contents.push((*name, normalised(name, bytes)));
     }
     Ok(content_digest(contents.iter().map(|(name, bytes)| (*name, bytes.as_slice()))))
 }
@@ -77,30 +95,41 @@ mod tests {
         assert_ne!(identity("abc", None, "0"), identity("abc", None, "1"));
     }
     #[test]
-    fn line_endings_do_not_change_a_digest() {
-        assert_eq!(content_digest([("f", b"a\r\nb\r\n".as_slice())]), content_digest([("f", b"a\nb\n".as_slice())]));
+    fn line_endings_of_a_text_source_do_not_count_and_every_other_byte_does() {
+        assert_eq!(normalised("src/a.rs", b"a\r\nb\r\n".to_vec()), b"a\nb\n");
+        assert_eq!(normalised("x.json", b"{}\r\n".to_vec()), b"{}\n");
+        // A lone carriage return is content, and a binary file is hashed as it is (round 3).
+        assert_eq!(normalised("src/a.rs", b"a\rb".to_vec()), b"a\rb");
+        assert_eq!(normalised("asset.bin", b"a\r\nb".to_vec()), b"a\r\nb");
+        assert_ne!(content_digest([("f", b"a\r\nb".as_slice())]), content_digest([("f", b"a\nb".as_slice())]));
     }
-    /// Every listed source counts: an edit to any of them, `datacore.rs` included, is another digest.
+    /// Every listed source counts: an edit to any of them, `datacore.rs` and the render fixture included, is another
+    /// digest. The fixture's edit is one value of a field the engine textures read (round 3).
     #[test]
     fn an_edit_to_any_listed_source_changes_the_digest() {
-        assert!(CACHED_BYTES_SOURCES.contains(&"src/datacore.rs"));
+        const FIXTURE: &str = "../../plugins/SCBridge/Resources/StarEngineRender.json";
+        assert!(CACHED_BYTES_SOURCES.contains(&"src/datacore.rs") && CACHED_BYTES_SOURCES.contains(&FIXTURE));
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let copy = tempfile::tempdir().unwrap();
-        for name in CACHED_BYTES_SOURCES {
-            std::fs::create_dir_all(copy.path().join(name).parent().unwrap()).unwrap();
-            std::fs::copy(root.join(name), copy.path().join(name)).unwrap();
-        }
-        let base = sources_digest(copy.path()).unwrap();
+        let read = || -> Vec<(&str, Vec<u8>)> {
+            CACHED_BYTES_SOURCES.iter().map(|name| (*name, normalised(name, std::fs::read(root.join(name)).unwrap()))).collect()
+        };
+        let digest = |contents: &[(&str, Vec<u8>)]| content_digest(contents.iter().map(|(n, b)| (*n, b.as_slice())));
+        let base = digest(&read());
         assert_eq!(base, sources_digest(root).unwrap());
         for name in CACHED_BYTES_SOURCES {
-            let path = copy.path().join(name);
-            let original = std::fs::read(&path).unwrap();
-            std::fs::write(&path, [original.as_slice(), b"// edited
-"].concat()).unwrap();
-            assert_ne!(sources_digest(copy.path()).unwrap(), base, "an edit to {name} keeps the identity");
-            std::fs::write(&path, &original).unwrap();
+            let mut contents = read();
+            let edited = contents.iter_mut().find(|(n, _)| n == name).unwrap();
+            if *name == FIXTURE {
+                // Only the WearDirtFrostDetailMap texture path, as a regenerated fixture would change it.
+                let text = String::from_utf8(edited.1.clone()).unwrap();
+                let at = text.find("WearDirtFrostDetailMap").expect("the fixture names the texture");
+                let value = at + text[at..].find(".dds").expect("a texture path after it");
+                edited.1 = format!("{}x{}", &text[..value], &text[value..]).into_bytes();
+            } else {
+                edited.1.extend_from_slice(b"// edited\n");
+            }
+            assert_ne!(digest(&contents), base, "an edit to {name} keeps the identity");
         }
-        assert_eq!(sources_digest(copy.path()).unwrap(), base);
     }
     /// The list is closed over what the listed sources call into: every `Session` method they call and every crate
     /// module they name is defined in a listed source or in the crate's plumbing, whose code chooses, reports or
@@ -149,6 +178,18 @@ mod tests {
                     outside.push(format!("{listed} calls Session::{method} ({files:?})"));
                 }
             }
+            // Files a listed source embeds, relative to the crate root.
+            for macro_name in ["include_str!(\"", "include_bytes!(\""] {
+                for (at, _) in text.match_indices(macro_name) {
+                    let start = at + macro_name.len();
+                    let relative = &text[start..start + text[start..].find('"').unwrap()];
+                    let dir = std::path::Path::new(listed).parent().unwrap();
+                    let embedded = normalise_path(&dir.join(relative));
+                    if !CACHED_BYTES_SOURCES.contains(&embedded.as_str()) {
+                        outside.push(format!("{listed} embeds {embedded}"));
+                    }
+                }
+            }
             for (module, file) in &modules {
                 let named = [format!("crate::{module}::"), format!(" {module}::"), format!("{{{module}::"), format!(", {module}::")];
                 if !covered(file) && named.iter().any(|n| text.contains(n.as_str())) {
@@ -157,6 +198,20 @@ mod tests {
             }
         }
         assert!(outside.is_empty(), "list these in CACHED_BYTES_SOURCES, or show they decide no cached byte: {outside:#?}");
+    }
+    /// `a/b/../c` as `a/c`, with `/`; a leading `..` is kept.
+    fn normalise_path(path: &std::path::Path) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        for part in path.components() {
+            match part {
+                std::path::Component::ParentDir if parts.last().is_some_and(|p| p != "..") => {
+                    parts.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => parts.push(other.as_os_str().to_string_lossy().into_owned()),
+            }
+        }
+        parts.join("/")
     }
     /// A renamed or removed source fails here (and in `build.rs`) instead of silently leaving the identity.
     #[test]

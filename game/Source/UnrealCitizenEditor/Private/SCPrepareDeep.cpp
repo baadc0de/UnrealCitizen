@@ -370,7 +370,9 @@ FString SCPrepareDeep::CacheArgsFor(const FString& InDir)
 {
     FString Dir = InDir;
     while (Dir.EndsWith(TEXT("\\")) || Dir.EndsWith(TEXT("/"))) Dir.LeftChopInline(1);
-    return !Dir.IsEmpty() && !Dir.Contains(TEXT("\"")) ? FString::Printf(TEXT("--cache \"%s\" "), *Dir) : FString();
+    // No directory (-SCCacheDir=none), or one that cannot be quoted: no cache for the children either, never the CLI's
+    // default ./cache/, which this run neither reads nor pins (cross-review round 3).
+    return !Dir.IsEmpty() && !Dir.Contains(TEXT("\"")) ? FString::Printf(TEXT("--cache \"%s\" "), *Dir) : FString(TEXT("--no-cache "));
 }
 
 FString SCPrepareDeep::ChildCacheOutcome(const FString& Stderr, FString& OutWarning)

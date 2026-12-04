@@ -79,9 +79,20 @@ use std::{
 pub const CACHE_FORMAT_VERSION: u32 = 46;
 // No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
 // through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
-// and `manifest.json` gained optional fields an older reader ignores.
+// and the layout moved to its own directory (`CACHE_LAYOUT_DIR`), out of an older reader's way.
 pub const DEFAULT_CACHE_CAP_BYTES: u64 = 20 * GIB;
 const GIB: u64 = 1024 * 1024 * 1024;
+/// The subdirectory of a cache directory that holds this layout (its manifest, entries, sidecars and `pins/`):
+/// `cache/v2/`. A writer of the earlier layout (`main` before the WP-H pipeline pass) reads and rebuilds a
+/// `manifest.json` at the top of the cache directory and evicts by it, with no sidecars and no pins; it never looks
+/// into this directory, so it can neither serve nor evict what this layout publishes, and this layout never trusts
+/// what it wrote. Nothing is migrated: every key changed with the layout, so the first prep on it is cold
+/// (cross-review round 3).
+pub const CACHE_LAYOUT_DIR: &str = "v2";
+/// The directory of this layout inside the cache directory `cache_dir` ([`CACHE_LAYOUT_DIR`]).
+pub fn layout_dir(cache_dir: &Path) -> PathBuf {
+    cache_dir.join(CACHE_LAYOUT_DIR)
+}
 /// Environment: the user's cap, in whole GiB (at least 1). It overrides every other source of the cap.
 pub const CAP_OVERRIDE_ENV: &str = "SCVIEWER_CACHE_CAP_GB";
 /// Environment: the cap a run states it needs, in whole GiB (prep: its scenarios' working set, from
@@ -190,7 +201,7 @@ pub enum MissReason {
     /// Its bytes are not what was published (size, checksum, structure); the file was removed.
     Corrupt(String),
     /// On disk but not in the manifest, and not vouched for by a sidecar written when it was published (none, one for
-    /// another key, or one whose digest the bytes do not have): refused, never returned.
+    /// another key, or one whose digest the bytes do not have): refused, never returned, and deleted.
     Unverified(String),
 }
 impl std::fmt::Display for MissReason {
@@ -339,6 +350,18 @@ struct Manifest {
     /// The most recent evictions by name ([`EVICTED_LOG`] at most): the reason of a later miss.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     evicted: BTreeMap<String, Evicted>,
+    /// The cache's clock: the latest use it has handed out. A use is never earlier than the one before it
+    /// ([`Manifest::tick`]), so a wall clock set back neither lowers an entry's last use nor puts a use after a pin
+    /// below that pin's cutoff (cross-review round 3).
+    #[serde(default)]
+    clock: u128,
+}
+impl Manifest {
+    /// The time of a use now: the wall clock, or just after the latest use handed out when the wall clock is behind it.
+    fn tick(&mut self) -> Result<u128> {
+        self.clock = now()?.max(self.clock.saturating_add(1));
+        Ok(self.clock)
+    }
 }
 /// Where the pins of the runs in progress are kept, one file per process that has one ([`PIN_SINCE_ENV`]),
 /// `<pid>-<started>.json`: every writer and every explicit eviction, whichever process it is, evicts nothing used
@@ -366,9 +389,26 @@ struct Sidecar {
 fn sidecar_name(name: &str) -> String {
     format!("{name}.meta")
 }
-/// The start time of the process `pid` in a unit that is the same for every reader on this machine, or `None` when
-/// no such process is running.
-fn process_started(pid: u32) -> Option<u64> {
+/// What a query says about a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Process {
+    /// Running, started at `started` (a unit that is the same for every reader on this machine).
+    Running { started: u64 },
+    /// Confirmed not running: no such process, or it has exited (a Linux zombie included).
+    Gone,
+    /// The query failed (access denied, an unreadable record): it may be running (cross-review round 3).
+    Unknown,
+}
+#[cfg(test)]
+thread_local! {
+    /// Tests only: answers in place of the operating system for the process ids it knows (`Some`).
+    static PROCESS_PROBE: std::cell::Cell<Option<fn(u32) -> Option<Process>>> = const { std::cell::Cell::new(None) };
+}
+fn process_state(pid: u32) -> Process {
+    #[cfg(test)]
+    if let Some(answer) = PROCESS_PROBE.with(|probe| probe.get()).and_then(|probe| probe(pid)) {
+        return answer;
+    }
     #[cfg(windows)]
     {
         use std::ffi::c_void;
@@ -380,47 +420,94 @@ fn process_started(pid: u32) -> Option<u64> {
         #[link(name = "kernel32")]
         unsafe extern "system" {
             fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+            fn GetLastError() -> u32;
             fn GetProcessTimes(process: *mut c_void, creation: *mut FileTime, exit: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
             fn GetExitCodeProcess(process: *mut c_void, code: *mut u32) -> i32;
             fn CloseHandle(handle: *mut c_void) -> i32;
         }
         const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
         const STILL_ACTIVE: u32 = 259;
+        // OpenProcess's answer for an id that names no process.
+        const ERROR_INVALID_PARAMETER: u32 = 87;
         // SAFETY: plain Win32 calls on a handle opened and closed here, with out-pointers to locals.
         unsafe {
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if process.is_null() {
-                return None;
+                return if GetLastError() == ERROR_INVALID_PARAMETER { Process::Gone } else { Process::Unknown };
             }
             let zero = || FileTime { low: 0, high: 0 };
             let (mut creation, mut exit, mut kernel, mut user) = (zero(), zero(), zero(), zero());
             let mut code = 0u32;
-            let alive = GetExitCodeProcess(process, &mut code) != 0
-                && code == STILL_ACTIVE
-                && GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) != 0;
+            let state = if GetExitCodeProcess(process, &mut code) == 0 {
+                Process::Unknown
+            } else if code != STILL_ACTIVE {
+                Process::Gone
+            } else if GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) == 0 {
+                Process::Unknown
+            } else {
+                Process::Running { started: (u64::from(creation.high) << 32) | u64::from(creation.low) }
+            };
             CloseHandle(process);
-            alive.then(|| (u64::from(creation.high) << 32) | u64::from(creation.low))
+            state
         }
     }
     #[cfg(not(windows))]
     {
-        // Linux: field 22 of /proc/<pid>/stat, after the parenthesised command (which may hold spaces).
-        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => process_from_stat(&stat),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Process::Gone,
+            Err(_) => Process::Unknown,
+        }
+    }
+}
+/// A process as Linux's `/proc/<pid>/stat` describes it: field 3 its state (`Z` zombie and `X` dead are gone, round 3:
+/// an exited process keeps its start time until its parent reaps it), field 22 its start time; the fields are counted
+/// after the parenthesised command, which may hold spaces and parentheses.
+#[cfg_attr(windows, allow(dead_code))]
+fn process_from_stat(stat: &str) -> Process {
+    let Some((_, rest)) = stat.rsplit_once(')') else { return Process::Unknown };
+    let mut fields = rest.split_whitespace();
+    match fields.next() {
+        Some("Z" | "X") => Process::Gone,
+        Some(_) => match fields.nth(18).and_then(|started| started.parse().ok()) {
+            Some(started) => Process::Running { started },
+            None => Process::Unknown,
+        },
+        None => Process::Unknown,
     }
 }
 /// This process's pin for `since`, when its start time can be read.
 fn own_pin(since: u128) -> Option<Pin> {
     let pid = std::process::id();
-    Some(Pin { pid, started: process_started(pid)?, since })
+    match process_state(pid) {
+        Process::Running { started } => Some(Pin { pid, started, since }),
+        _ => None,
+    }
+}
+/// Whether a pin's process holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    Yes,
+    /// The query failed: kept, as if running.
+    Unknown,
+    /// Confirmed gone, or its id now names another process (another start time).
+    No,
 }
 impl Pin {
     fn file_name(&self) -> String {
         format!("{}-{}.json", self.pid, self.started)
     }
-    /// The process this pin names is running: the same id and the same start time.
-    fn is_live(&self) -> bool {
-        process_started(self.pid) == Some(self.started)
+    /// A pin record's process from its file name, `<pid>-<started>.json`.
+    fn named(file_name: &str) -> Option<(u32, u64)> {
+        let (pid, started) = file_name.strip_suffix(".json")?.split_once('-')?;
+        Some((pid.parse().ok()?, started.parse().ok()?))
+    }
+    fn holds(pid: u32, started: u64) -> Holds {
+        match process_state(pid) {
+            Process::Running { started: now } if now == started => Holds::Yes,
+            Process::Running { .. } | Process::Gone => Holds::No,
+            Process::Unknown => Holds::Unknown,
+        }
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -574,13 +661,18 @@ impl Cache {
         }
         // Recover only cache-owned regular files that their sidecar vouches for (its key is the file's name, its
         // size and digest are the file's): a broken manifest is never trusted, and neither is a file's mere presence.
-        // Approximate last use comes from the file. A file without such a sidecar stays unlisted; its lookup refuses it.
+        // Approximate last use comes from the file. A file without such a sidecar is deleted (round 3): unverifiable,
+        // such as a package whose publication stopped before its sidecar.
         //
         // The pins are not in the manifest and survive it (`PINS_DIR`). But a file's modification time is when it was
-        // written, not when a run in progress last read it: while any run is live, a recovered entry counts as used
-        // now, so nothing such a run may have used becomes evictable (cross-review round 2). Afterwards it ages as
-        // any entry does.
-        let recovered_at = if self.a_run_is_live()? { Some(now()?) } else { None };
+        // written, not when a run in progress last read it: while any pin holds, a recovered entry counts as used now
+        // and no earlier than any holding pin's cutoff, so nothing such a run may have used becomes evictable
+        // (cross-review rounds 2 and 3). Afterwards it ages as any entry does.
+        let held = self.holding_pins(false, None)?.into_iter().map(|(_, pin)| pin.since).max();
+        let recovered_at = match held {
+            Some(since) => Some(now()?.max(since)),
+            None => None,
+        };
         let mut manifest = Manifest::default();
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
@@ -588,9 +680,13 @@ impl Cache {
             if !entry_name(&name) || !entry.file_type()?.is_file() {
                 continue;
             }
-            let Some(sidecar) = self.sidecar(&name) else { continue };
+            let Some(sidecar) = self.sidecar(&name) else {
+                self.discard(&name);
+                continue;
+            };
             let metadata = entry.metadata()?;
             if sidecar.key != name || sidecar.size != metadata.len() {
+                self.discard(&name);
                 continue;
             }
             let mut file = fs::File::open(entry.path())?;
@@ -605,6 +701,8 @@ impl Cache {
             }
             let checksum = format!("{hasher:x}", hasher = hasher.finalize());
             if checksum != sidecar.sha256 {
+                drop(file);
+                self.discard(&name);
                 continue;
             }
             manifest.entries.insert(
@@ -619,8 +717,47 @@ impl Cache {
                 },
             );
         }
+        manifest.clock = manifest.entries.values().map(|entry| entry.last_use).max().unwrap_or(0);
         self.save_manifest(&manifest)?;
         Ok(manifest)
+    }
+    /// Best effort, under the lock: deletes a file the cache cannot vouch for and its sidecar. A file still being
+    /// copied in may refuse (Windows); the next lookup, write or eviction tries again.
+    fn discard(&self, name: &str) {
+        let _ = fs::remove_file(self.root.join(name));
+        let _ = fs::remove_file(self.root.join(sidecar_name(name)));
+    }
+    /// Under the lock, before an eviction: every entry file on disk is listed or goes (round 3). An unlisted file whose
+    /// sidecar names it and records its size is listed with the sidecar's digest, which its next lookup checks (a
+    /// publication that stopped after its sidecar, or a copy with its sidecar); any other is unverifiable and deleted
+    /// (a publication that stopped between the package and its sidecar), so an eviction can always reclaim the space.
+    /// A sidecar whose file is gone goes too.
+    fn reconcile_unlisted(&self, manifest: &mut Manifest) -> Result<()> {
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            if let Some(file) = name.strip_suffix(".meta") {
+                if entry_name(file) && !self.root.join(file).exists() {
+                    remove_if_present(&entry.path())?;
+                }
+                continue;
+            }
+            if !entry_name(&name) || manifest.entries.contains_key(&name) {
+                continue;
+            }
+            let size = entry.metadata()?.len();
+            match self.sidecar(&name) {
+                Some(sidecar) if sidecar.key == name && sidecar.size == size => {
+                    let last_use = entry.metadata()?.modified()?.duration_since(UNIX_EPOCH)?.as_nanos().min(manifest.clock);
+                    manifest.entries.insert(name, Entry { size, last_use, checksum: sidecar.sha256, about: sidecar.about });
+                }
+                _ => self.discard(&name),
+            }
+        }
+        Ok(())
     }
     fn save_manifest(&self, manifest: &Manifest) -> Result<()> {
         atomic_write(
@@ -635,8 +772,9 @@ impl Cache {
         manifest.entries.remove(name);
         self.save_manifest(&manifest)
     }
-    /// The pin files and the pins they hold (`None`: unreadable, such as a temporary file a crash left).
-    fn pin_files(&self) -> Result<Vec<(PathBuf, Option<Pin>)>> {
+    /// The pin records: each file's path, the process its name gives (`None`: not a pin record's name, such as a
+    /// temporary file a crash left) and the pin it holds (`None`: unreadable or malformed).
+    fn pin_files(&self) -> Result<Vec<(PathBuf, Option<(u32, u64)>, Option<Pin>)>> {
         let entries = match fs::read_dir(self.root.join(PINS_DIR)) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -646,39 +784,65 @@ impl Cache {
         for entry in entries {
             let entry = entry?;
             if entry.file_type()?.is_file() {
-                let pin = fs::read(entry.path()).ok().and_then(|bytes| serde_json::from_slice::<Pin>(&bytes).ok());
-                pins.push((entry.path(), pin));
+                let named = Pin::named(&entry.file_name().to_string_lossy());
+                let pin = fs::read(entry.path())
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Pin>(&bytes).ok())
+                    .filter(|pin| Some((pin.pid, pin.started)) == named);
+                pins.push((entry.path(), named, pin));
             }
         }
         Ok(pins)
     }
-    /// Under the lock: removes the pins of processes that are gone (a process is its id and its start time together,
-    /// so a reused id is not trusted), puts this process's pin on record when it has one (and takes it off when it
-    /// has none), and returns the pins of the live processes, this one's included.
+    /// The pins that hold: those whose process runs, and those whose process cannot be queried (round 3: only a
+    /// confirmed exit or a reused id drops a pin). A record that cannot be read holds everything (cutoff 0) while
+    /// its process may run, its cutoff being unknown. With `prune`, the records that do not hold are removed (under
+    /// the lock), and so are files that are not pin records at all. `own` is left out: the caller handles it.
+    fn holding_pins(&self, prune: bool, own: Option<u32>) -> Result<Vec<(PathBuf, Pin)>> {
+        let mut holding = Vec::new();
+        for (path, named, pin) in self.pin_files()? {
+            let Some((pid, started)) = named else {
+                if prune {
+                    remove_if_present(&path)?;
+                }
+                continue;
+            };
+            if Some(pid) == own {
+                holding.push((path, pin.unwrap_or(Pin { pid, started, since: 0 })));
+                continue;
+            }
+            match Pin::holds(pid, started) {
+                Holds::Yes | Holds::Unknown => holding.push((path, pin.unwrap_or(Pin { pid, started, since: 0 }))),
+                Holds::No if prune => remove_if_present(&path)?,
+                Holds::No => {}
+            }
+        }
+        Ok(holding)
+    }
+    /// Under the lock: removes the pins that no longer hold, puts this process's pin on record when it has one (and
+    /// takes it off when it has none), and returns the pins that hold, this process's included.
     fn sync_pins(&self, policy: &Policy) -> Result<Vec<Pin>> {
         let own_pid = std::process::id();
         let own = policy.pin_since.and_then(own_pin);
-        let mut live = Vec::new();
+        let mut holding = Vec::new();
         let mut own_on_record = false;
-        for (path, pin) in self.pin_files()? {
-            match pin {
+        for (path, pin) in self.holding_pins(true, Some(own_pid))? {
+            if pin.pid != own_pid {
+                holding.push(pin);
+            } else if Some(pin) == own {
                 // This process's record is what its environment says now: its one pin, or none.
-                Some(pin) if pin.pid == own_pid && Some(pin) == own => own_on_record = true,
-                Some(pin) if pin.pid != own_pid && pin.is_live() => live.push(pin),
-                _ => remove_if_present(&path)?,
+                own_on_record = true;
+            } else {
+                remove_if_present(&path)?;
             }
         }
         if let Some(own) = own {
             if !own_on_record {
                 atomic_write(&self.root.join(PINS_DIR).join(own.file_name()), &serde_json::to_vec(&own)?)?;
             }
-            live.push(own);
+            holding.push(own);
         }
-        Ok(live)
-    }
-    /// Whether some live process has a pin on record (read only).
-    fn a_run_is_live(&self) -> Result<bool> {
-        Ok(self.pin_files()?.into_iter().any(|(_, pin)| pin.is_some_and(|pin| pin.is_live())))
+        Ok(holding)
     }
     /// The entry's bytes, or `None` on a miss ([`Cache::lookup`] says why).
     #[cfg(test)]
@@ -695,8 +859,7 @@ impl Cache {
     /// when the sidecar published with it vouches for it: the sidecar names this key, and the file has the size and
     /// the SHA-256 the sidecar recorded when the package was complete. A file's structure is no evidence (a copy that
     /// has its length and not yet its payload, or a whole package under another key's name, both look like packages),
-    /// so anything else is refused, reported ([`MissReason::Unverified`]) and left where it is for the export that
-    /// follows to replace.
+    /// so anything else is refused, reported ([`MissReason::Unverified`]) and deleted (round 3: it was unverifiable).
     pub fn lookup(&self, name: &str, about: Option<&About>) -> Result<Lookup> {
         self.lookup_with(name, about, &Policy::from_env())
     }
@@ -724,8 +887,10 @@ impl Cache {
                 MissReason::Corrupt(format!("{size} bytes on disk, {} in the manifest", entry.size))
             }
             Some(entry) if entry.checksum != digest(&bytes) => MissReason::Corrupt("the checksum differs from the manifest's".to_owned()),
-            Some(entry) => {
-                entry.last_use = now()?;
+            Some(_) => {
+                let at = manifest.tick()?;
+                let entry = manifest.entries.get_mut(name).expect("listed");
+                entry.last_use = entry.last_use.max(at);
                 self.save_manifest(&manifest)?;
                 return Ok(Lookup::Hit { bytes, adopted: false });
             }
@@ -739,9 +904,10 @@ impl Cache {
                     MissReason::Unverified("and its content is not what its sidecar records".to_owned())
                 }
                 Some(sidecar) => {
+                    let last_use = manifest.tick()?;
                     manifest.entries.insert(
                         name.into(),
-                        Entry { size, last_use: now()?, checksum: sidecar.sha256, about: sidecar.about.or_else(|| about.cloned()) },
+                        Entry { size, last_use, checksum: sidecar.sha256, about: sidecar.about.or_else(|| about.cloned()) },
                     );
                     manifest.evicted.remove(name);
                     self.save_manifest(&manifest)?;
@@ -749,10 +915,13 @@ impl Cache {
                 }
             },
         };
-        // A listed entry that is not what was published goes; an unlisted, unverified file is not the cache's to delete.
+        // A listed entry that is not what was published goes, and so does an unlisted file no sidecar vouches for.
+        drop(bytes);
         if manifest.entries.remove(name).is_some() {
             self.remove_files(name)?;
             self.save_manifest(&manifest)?;
+        } else {
+            self.discard(name);
         }
         Ok(Lookup::Miss(miss))
     }
@@ -806,13 +975,15 @@ impl Cache {
         atomic_write(&self.root.join(name), bytes)?;
         let sidecar = Sidecar { key: name.into(), size: bytes.len() as u64, sha256: checksum.clone(), about: about.cloned() };
         atomic_write(&self.root.join(sidecar_name(name)), &serde_json::to_vec_pretty(&sidecar)?)?;
-        manifest.entries.insert(name.into(), Entry { size: bytes.len() as u64, last_use: now()?, checksum, about: about.cloned() });
+        let last_use = manifest.tick()?;
+        manifest.entries.insert(name.into(), Entry { size: bytes.len() as u64, last_use, checksum, about: about.cloned() });
         manifest.evicted.remove(name);
         // A run that states its need leaves it for the processes after it (a test, the viewer), whose default
         // would otherwise trim what the run just prepared.
         if policy.need.is_some() {
             manifest.needed_cap_bytes = policy.need;
         }
+        self.reconcile_unlisted(&mut manifest)?;
         self.save_manifest(&manifest)?;
         // Only entries the cap pushed out count: orphaned temporary files of another process are not evictions.
         self.remove_orphans()?;
@@ -840,6 +1011,7 @@ impl Cache {
         let own_pid = std::process::id();
         let pin = self.sync_pins(policy)?.iter().filter(|pin| pin.pid != own_pid).map(|pin| pin.since).min();
         let mut manifest = self.manifest()?;
+        self.reconcile_unlisted(&mut manifest)?;
         Ok(self.remove_orphans()? + self.evict_entries_locked(&mut manifest, cap, pin)?.0)
     }
     /// Removes least recently used entries, never one used since `pin_since`, until the manifest's total is within
@@ -1021,8 +1193,8 @@ mod tests {
             let reason = miss(&c, name, None);
             assert!(matches!(&reason, MissReason::Unverified(text) if text.contains(why)), "{name}: {reason}");
             assert!(!c.manifest().unwrap().entries.contains_key(name), "{name} is listed");
-            // Refused, reported, and not the cache's to delete: the export that follows replaces it.
-            assert!(dir.path().join(name).exists());
+            // Refused, reported and deleted with its sidecar (round 3: unverifiable, it could only take space).
+            assert!(!dir.path().join(name).exists() && !dir.path().join(sidecar_name(name)).exists(), "{name} kept");
         };
 
         // 1. A well-formed package with no sidecar: its structure proves nothing about its content or its key.
@@ -1040,6 +1212,7 @@ mod tests {
         unverified("key-a.tar", "not what its sidecar records");
         // Shorter than published.
         fs::write(dir.path().join("key-a.tar"), &tar[..tar.len() - 512]).unwrap();
+        copy(&sidecar_file, &sidecar_name("key-a.tar"));
         unverified("key-a.tar", "bytes of the");
 
         // 3. A whole, valid package under another key's file name, with its own sidecar renamed along.
@@ -1049,6 +1222,7 @@ mod tests {
 
         // 4. The valid copy with its sidecar: adopted, with the digest and the key description that were published.
         copy(&package_file, "key-a.tar");
+        copy(&sidecar_file, &sidecar_name("key-a.tar"));
         match c.lookup("key-a.tar", None).unwrap() {
             Lookup::Hit { bytes, adopted } => {
                 assert_eq!(bytes, tar);
@@ -1080,6 +1254,43 @@ mod tests {
         fs::remove_file(dir.path().join("manifest.json")).unwrap();
         assert_eq!(c.manifest().unwrap().entries.keys().collect::<Vec<_>>(), ["good.tar"]);
         assert_eq!(c.read("good.tar").unwrap().unwrap(), b"published here");
+        // What no sidecar vouches for is deleted by the rebuild (round 3).
+        assert!(!dir.path().join("changed.tar").exists() && !dir.path().join("bare.tar").exists());
+    }
+    /// Cross-review round 3, finding 4: a publication that stopped between the package's rename into place and its
+    /// sidecar leaves a final-name file nothing vouches for. The next write or eviction deletes it (so the space can
+    /// always be reclaimed, even when its key is never asked for again), and so do a lookup and a rebuild; one that
+    /// stopped after its sidecar is listed and served after its check.
+    #[test]
+    fn an_interrupted_publication_never_strands_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        c.write("a.tar", b"published").unwrap();
+        // Stopped before the sidecar: the package is whole under its final name, and nothing else happened.
+        let stranded = |name: &str| atomic_write(&dir.path().join(name), b"payload, renamed into place").unwrap();
+        stranded("b.tar");
+        c.write("c.tar", b"another").unwrap();
+        assert!(!dir.path().join("b.tar").exists(), "a write reclaims it");
+        stranded("d.tar");
+        assert_eq!(c.evict(u64::MAX).unwrap(), 0, "an eviction reclaims it (no listed entry evicted)");
+        assert!(!dir.path().join("d.tar").exists());
+        stranded("e.tar");
+        assert!(matches!(miss(&c, "e.tar", None), MissReason::Unverified(_)));
+        assert!(!dir.path().join("e.tar").exists(), "a lookup deletes it");
+        stranded("f.tar");
+        fs::remove_file(dir.path().join("manifest.json")).unwrap();
+        assert_eq!(names(&c), ["a.tar", "c.tar"]);
+        assert!(!dir.path().join("f.tar").exists(), "a rebuild deletes it");
+        // Stopped after the sidecar, before the manifest: listed at the next write, served after its check.
+        let (_source, package_file, sidecar_file) = published("g.tar", b"whole");
+        fs::copy(&package_file, dir.path().join("g.tar")).unwrap();
+        fs::copy(&sidecar_file, dir.path().join(sidecar_name("g.tar"))).unwrap();
+        // A sidecar whose file is gone goes too.
+        fs::write(dir.path().join(sidecar_name("h.tar")), b"{}").unwrap();
+        c.write("i.tar", b"third").unwrap();
+        assert_eq!(names(&c), ["a.tar", "c.tar", "g.tar", "i.tar"]);
+        assert!(!dir.path().join(sidecar_name("h.tar")).exists());
+        assert!(matches!(c.lookup("g.tar", None).unwrap(), Lookup::Hit { adopted: false, .. }));
     }
     /// Another process standing in for a run in progress: one process, no shell around it and none of this test's
     /// handles, so killing it leaves nothing behind.
@@ -1097,7 +1308,8 @@ mod tests {
     }
     /// Puts `child`'s pin for `since` on record, as that process would; returns it.
     fn pin_of(c: &Cache, child: &std::process::Child, since: u128) -> Pin {
-        let pin = Pin { pid: child.id(), started: process_started(child.id()).expect("the child is running"), since };
+        let Process::Running { started } = process_state(child.id()) else { panic!("the child is not running") };
+        let pin = Pin { pid: child.id(), started, since };
         put_pin(c, pin);
         pin
     }
@@ -1106,7 +1318,7 @@ mod tests {
     }
     /// The pins on record, in a stable order.
     fn pins(c: &Cache) -> Vec<Pin> {
-        let mut pins: Vec<Pin> = c.pin_files().unwrap().into_iter().filter_map(|(_, pin)| pin).collect();
+        let mut pins: Vec<Pin> = c.pin_files().unwrap().into_iter().filter_map(|(_, _, pin)| pin).collect();
         pins.sort_by_key(|pin| (pin.pid, pin.started, pin.since));
         pins
     }
@@ -1156,13 +1368,94 @@ mod tests {
         assert!(matches!(c.lookup_with("absent.tar", None, &run).unwrap(), Lookup::Miss(MissReason::Absent)));
         let own = own_pin(7).unwrap();
         assert_eq!(pins(&c), [own]);
-        assert_eq!(process_started(own.pid), Some(own.started));
+        assert_eq!(process_state(own.pid), Process::Running { started: own.started });
         // Once, however often it looks, and what its environment says now; a process without a pin records none.
         c.lookup_with("absent.tar", None, &Policy { pin_since: Some(9), ..Policy::default() }).unwrap();
         assert_eq!(pins(&c), [Pin { since: 9, ..own }]);
         c.lookup_with("absent.tar", None, &Policy::default()).unwrap();
         assert!(pins(&c).is_empty());
-        assert_eq!(process_started(u32::MAX - 7), None);
+        assert_eq!(process_state(u32::MAX - 7), Process::Gone);
+    }
+    /// Cross-review round 3, finding 3: only a confirmed exit or a reused id drops a pin. A process that cannot be
+    /// queried (access denied) keeps its pin, and a record that cannot be read holds everything while its process may
+    /// run (its cutoff is unknown); a file that is not a pin record at all goes.
+    #[test]
+    fn a_pin_whose_process_cannot_be_queried_is_kept() {
+        const DENIED: u32 = 4_000_000_001;
+        PROCESS_PROBE.with(|probe| probe.set(Some(|pid| (pid == DENIED).then_some(Process::Unknown))));
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        for name in ["old.tar", "used.tar"] {
+            c.write(name, b"1234").unwrap();
+        }
+        used_at(&c, "old.tar", 10);
+        used_at(&c, "used.tar", 30);
+        let denied = Pin { pid: DENIED, started: 99, since: 25 };
+        put_pin(&c, denied);
+        fs::write(c.root.join(PINS_DIR).join(".tmpXYZ"), b"left by a crash").unwrap();
+        let b = Policy { override_cap: Some(5), ..Policy::default() };
+        c.write_with("new.tar", b"5678", None, &b).unwrap();
+        assert_eq!(names(&c), ["new.tar", "used.tar"], "the denied process's pin holds");
+        assert_eq!(pins(&c), [denied], "kept; the stray file went");
+        assert_eq!(c.evict_with(0, &Policy::default()).unwrap(), 0, "an explicit eviction keeps them too");
+
+        // An unreadable record of a live process: everything is held while it runs.
+        let a = stand_in();
+        let Process::Running { started } = process_state(a.id()) else { panic!("the child is not running") };
+        fs::write(c.root.join(PINS_DIR).join(format!("{}-{started}.json", a.id())), b"{\"pid\": 1").unwrap();
+        used_at(&c, "used.tar", 1);
+        fs::remove_file(c.root.join(PINS_DIR).join(denied.file_name())).unwrap();
+        assert_eq!(c.evict_with(0, &Policy::default()).unwrap(), 0, "its cutoff is unknown: nothing goes");
+        kill(a);
+        assert_eq!(c.evict_with(0, &Policy::default()).unwrap(), 8, "its process gone, the record goes");
+        assert!(pins(&c).is_empty() && c.pin_files().unwrap().is_empty());
+        PROCESS_PROBE.with(|probe| probe.set(None));
+    }
+    /// Cross-review round 3, finding 8: a process that has exited is gone before anything waits for it (on Linux a
+    /// zombie keeps its start time in `/proc/<pid>/stat` until it is reaped).
+    #[test]
+    fn an_exited_process_is_gone_before_it_is_reaped() {
+        let mut a = stand_in();
+        assert!(matches!(process_state(a.id()), Process::Running { .. }));
+        a.kill().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while process_state(a.id()) != Process::Gone {
+            assert!(Instant::now() < deadline, "still {:?} after the kill", process_state(a.id()));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        a.wait().unwrap();
+        // The Linux record, whichever platform runs this: state Z or X is gone, whatever the start time says.
+        let stat = |state: &str| format!("4242 (a (b) c) {state} 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 777 19 20");
+        assert_eq!(process_from_stat(&stat("S")), Process::Running { started: 777 });
+        assert_eq!(process_from_stat(&stat("Z")), Process::Gone);
+        assert_eq!(process_from_stat(&stat("X")), Process::Gone);
+        assert_eq!(process_from_stat("4242 (cut"), Process::Unknown);
+    }
+    /// Cross-review round 3, finding 5: a use is never earlier than the last one, so a wall clock set back after a
+    /// run's pin neither lowers an entry's last use nor makes what the run reads evictable.
+    #[test]
+    fn a_clock_set_back_makes_nothing_evictable() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        c.write("read-after.tar", b"1234").unwrap();
+        c.write("used-before.tar", b"5678").unwrap();
+        // The cache's clock and run A's pin are an hour ahead of the wall clock now, as if it had been set back.
+        let ahead = now().unwrap() + 3_600_000_000_000;
+        let mut manifest = c.manifest().unwrap();
+        manifest.clock = ahead;
+        manifest.entries.get_mut("read-after.tar").unwrap().last_use = 10;
+        manifest.entries.get_mut("used-before.tar").unwrap().last_use = ahead;
+        c.save_manifest(&manifest).unwrap();
+        let a = stand_in();
+        pin_of(&c, &a, ahead - 1);
+        // Read now, after the setback: its last use is after the pin, and the other's did not go back.
+        assert!(matches!(c.lookup("read-after.tar", None).unwrap(), Lookup::Hit { .. }));
+        assert!(matches!(c.lookup("used-before.tar", None).unwrap(), Lookup::Hit { .. }));
+        let manifest = c.manifest().unwrap();
+        assert!(manifest.entries["read-after.tar"].last_use > ahead);
+        assert!(manifest.entries["used-before.tar"].last_use > ahead);
+        assert_eq!(c.evict_with(0, &Policy::default()).unwrap(), 0, "A's pin keeps both");
+        kill(a);
     }
     /// Cross-review round 2, finding 2: an explicit eviction (`sc_cache_evict`, even to zero) keeps what another live
     /// run has used; this process's own pin does not hold against its own request.
@@ -1281,9 +1574,10 @@ mod tests {
         let old = format!(r#"{{"entries":{{"a.tar":{{"size":4,"last_use":5,"checksum":"{}"}}}}}}"#, digest(b"aaaa"));
         fs::write(dir.path().join("manifest.json"), &old).unwrap();
         assert_eq!(c.read("a.tar").unwrap().unwrap(), b"aaaa");
-        // Nothing optional is written for it: an older reader sees the layout it knows.
+        // Its entries are kept as they were; the only field added is the cache's clock (round 3). No older reader
+        // reads this manifest: the layout has a directory of its own (`CACHE_LAYOUT_DIR`).
         let written: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("manifest.json")).unwrap()).unwrap();
-        assert_eq!(written.as_object().unwrap().keys().collect::<Vec<_>>(), ["entries"]);
+        assert_eq!(written.as_object().unwrap().keys().collect::<Vec<_>>(), ["clock", "entries"]);
         assert_eq!(written["entries"]["a.tar"].as_object().unwrap().len(), 3);
     }
     #[test]

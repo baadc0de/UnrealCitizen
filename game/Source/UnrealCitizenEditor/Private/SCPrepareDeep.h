@@ -68,7 +68,8 @@ FCacheRun BeginCacheRun(const FString& CacheDir);
  *  CLI's default, ./cache/ of the repository root. */
 FString WriterCacheArgs();
 /** WriterCacheArgs for a directory: `--cache "<Dir>" ` (trailing separators dropped: a backslash would escape the
- *  quote), or empty for no directory or one holding a quote. */
+ *  quote), or `--no-cache ` for no directory (-SCCacheDir=none) or one holding a quote: the children then use no cache,
+ *  not the CLI's default one, which the run would neither read nor pin. */
 FString CacheArgsFor(const FString& Dir);
 /** A writer child's cache outcome, from its stderr line `cache: hit|miss (<ms> ms) hits=<h> misses=<m> evicted_mb=<e>
  *  cap_gb=<c> cap_source=<s> over_cap_mb=<o> why="<reasons>"`: `hit(hits=<h>,misses=0,evicted_mb=<e>)` or

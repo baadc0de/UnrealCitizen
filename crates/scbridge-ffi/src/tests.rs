@@ -256,11 +256,11 @@ fn live_cache_stats_recovers_broken_manifest_and_handles_missing_manifest() {
         };
         assert_eq!(events(h), ["miss index: absent"]);
         assert!(events(h).is_empty());
-        std::fs::write(cache.path().join("manifest.json"), b"broken").unwrap();
+        std::fs::write(scviewer_core::cache_layout_dir(cache.path()).join("manifest.json"), b"broken").unwrap();
         assert_eq!(sc_cache_stats(h, &mut stats), sc_status::SC_STATUS_OK);
         assert_eq!(stats.bytes, bytes);
         assert_eq!(stats.last_hit, hit);
-        std::fs::remove_file(cache.path().join("manifest.json")).unwrap();
+        std::fs::remove_file(scviewer_core::cache_layout_dir(cache.path()).join("manifest.json")).unwrap();
         assert_eq!(sc_cache_stats(h, &mut stats), sc_status::SC_STATUS_OK);
         assert_eq!((stats.bytes, stats.entries), (0, 0));
         sc_close(h);

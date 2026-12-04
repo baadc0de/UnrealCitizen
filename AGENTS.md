@@ -236,6 +236,12 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
   `phase1_route` needs about 45 GB of cache for both variants. An export **commits** far more memory than it touches
   (the rest stop's: over 100 GB of private commit at a working set near 12 GB, measured 2026-12-04), so a cold
   `phase1_route` prep needs the machine's commit to itself: with other editors running it fails at the system's limit.
+  - **Layout.** The archive cache is `cache/v2/` of the repository root (`CACHE_LAYOUT_DIR`): its `manifest.json`,
+    the packages and indexes with their sidecars, and `pins/`. A checkout of `main` before the WP-H pipeline pass
+    keeps its own files at the top of `cache/` and never looks into `v2/`, so the two can share a `cache/` without
+    serving or evicting each other's entries. Nothing is migrated: the first prep on `v2` is cold. The top-level
+    `*.tar`, `*.bin` and `manifest.json` of the old layout can be deleted by hand once no older checkout uses that
+    cache (the UE-side `cache/processed/` is another cache and stays).
   - **Outcome lines.** Each child's `SC_PREPARE_CHILD` line ends with
     `cache=hit(…)|miss(hits=<h>,misses=<m>,evicted_mb=<e>) why="<reason per miss>"`, the editor's own exports print
     `SC_PREPARE exported … cache=hit|miss evicted_mb=<e> why="…"`, and the run starts with `SC_PREPARE cache dir=…
@@ -247,8 +253,10 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     identity (`EXPORTER_VERSION`, `crates/scviewer-core/build.rs`) is the vendored exporter's revision; when its tree
     is dirty, a hash of its changes (the diff and the untracked files), so every further edit is a new key; and a hash
     of the scviewer-core sources that shape cached bytes (`exporter_identity.rs`'s `CACHED_BYTES_SOURCES`: the package
-    export, the tar, thrusters and the DataCore records they read, engine textures, options, player, catalogue, index;
-    a test holds the list closed over the helpers they call). An edit to one of those makes the
+    export, the tar, thrusters and the DataCore records they read, engine textures and the render fixture they embed
+    (`StarEngineRender.json`), options, player, catalogue, index; a test holds the list closed over the helpers and the
+    `include_str!`/`include_bytes!` files they use). A dirty tree is hashed byte for byte, and a build whose git cannot
+    list the dirty changes fails rather than name them `dirty=true`. An edit to one of those makes the
     next prep cold; rebuilding the rest of the writer keeps the cache (measured). `CACHE_FORMAT_VERSION` is bumped for
     what that list cannot see: a consumer-visible format change, or a change in a helper outside it.
   - **Cap.** A write evicts least recently used entries down to the cap: the user's `SCVIEWER_CACHE_CAP_GB` when set
@@ -256,19 +264,23 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     `game/Config/DefaultGame.ini`, 48: the largest scenario's packages), else the need the last prep recorded in the
     cache's `manifest.json` (so a test or the viewer run later does not trim the cache to its own default), else
     20 GiB. Prep pins what its run uses (its editor session and its children), and the pin is on record in the cache,
-    one file per process outside the manifest (`cache/pins/<pid>-<start>.json`: process id, process start time, since
-    when): no writer and no explicit eviction (`sc_cache_evict`, even to zero), in whichever process, removes an entry
-    a live run has used, whatever the cap; a pin goes with its process. A lost or broken `manifest.json` loses no pin,
-    and while a run is live the entries recovered from disk count as just used. Entries pinned beyond the cap are kept
+    one file per process outside the manifest (`cache/v2/pins/<pid>-<start>.json`: process id, process start time,
+    since when): no writer and no explicit eviction (`sc_cache_evict`, even to zero), in whichever process, removes an
+    entry a live run has used, whatever the cap. A pin goes only when its process has exited or its id names another
+    process; one whose process cannot be queried is kept, and an unreadable pin record holds everything while its
+    process may run. A lost or broken `manifest.json` loses no pin, and while a pin holds the entries recovered from
+    disk count as just used. Uses are stamped by the cache's own clock, which never runs backwards, so setting the
+    system clock back makes nothing evictable. Entries pinned beyond the cap are kept
     and reported (`over_cap_mb`). The browser index is named by format, build and exporter identity
     (`entities.v<N>.<build>.<identity>.bin`): two checkouts of different identities sharing a cache keep one each.
   - **Copying a cache.** Every published file has a sidecar beside it (`<name>.meta`: its key, size and SHA-256,
-    written once the file is complete). Copy a package **with its sidecar** into another checkout's `cache/` and it is
-    adopted at its first lookup (reported as `adopted …`), with or without a `manifest.json`. A file without a sidecar
-    that vouches for it (none, another key's, other bytes: a copy still in progress, a renamed file) is refused and
-    reported (`unverified: …`), and the export that follows replaces it.
-  Run prep from the checkout it prepares (the cache is `./cache` of the repository root; the writer's children are
-  given the editor's cache directory).
+    written once the file is complete). Copy a package **with its sidecar** into another checkout's `cache/v2/` and it
+    is adopted at its first lookup (reported as `adopted …`) or listed at the next write, with or without a
+    `manifest.json`. A file without a sidecar that vouches for it (none, another key's, other bytes: a copy still in
+    progress, a renamed file, a publication interrupted before its sidecar) is refused, reported (`unverified: …`)
+    and deleted at the next lookup, write, eviction or manifest rebuild.
+  Run prep from the checkout it prepares (the cache is `./cache/v2` of the repository root; the writer's children are
+  given the editor's cache directory, and `--no-cache` when the editor has none, `-SCCacheDir=none`).
 - **Wide gates, after the last change they cover.** The commands are the ones #107 and #111 ran. The record-taking
   ones (the determinism switches below and the contact runs) read prepared records
   (`game/Content/SCPrepared/<scenario>.json`, written by prep, not in git), so those scenarios are prepared on the

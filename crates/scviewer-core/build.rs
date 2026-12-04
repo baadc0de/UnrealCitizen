@@ -18,7 +18,7 @@ fn git(vendor: &Path, args: &[&str]) -> Option<String> {
 #[path = "src/exporter_identity.rs"]
 mod exporter_identity;
 /// PIPE-6: what a dirty vendored tree holds: its diff against `HEAD` and its untracked files (names and contents).
-/// `None` when git cannot say; the identity then keeps the bare `dirty=true` it had before.
+/// `None` when git cannot say, which fails the build (`main`): a dirty tree is never named by a bare `dirty=true`.
 fn dirty_digest(vendor: &Path) -> Option<String> {
     let run = |args: &[&str]| {
         // The same git as `git()` above (`GIT`, else by name).
@@ -102,7 +102,14 @@ fn main() {
     }
     let sources = exporter_identity::sources_digest(Path::new(env!("CARGO_MANIFEST_DIR")))
         .unwrap_or_else(|e| panic!("a source listed in CACHED_BYTES_SOURCES cannot be read: {e}"));
-    let dirty_tree = dirty.then(|| dirty_digest(&vendor).unwrap_or_else(|| "true".into()));
+    // A dirty tree is named by its contents or not at all: a bare `dirty=true` would give every dirty state of this
+    // revision one identity (cross-review round 3), so a failing git is as loud here as in `choose_identity`.
+    let dirty_tree = dirty.then(|| {
+        dirty_digest(&vendor).unwrap_or_else(|| {
+            eprintln!("error: vendor/StarBreaker is dirty and git could not list its changes (diff or untracked files)");
+            std::process::exit(1);
+        })
+    });
     let version = exporter_identity::identity(&revision, dirty_tree.as_deref(), &sources);
     println!("cargo:rustc-env=SCVIEWER_EXPORTER_VERSION={version}");
 }

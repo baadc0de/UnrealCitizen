@@ -62,9 +62,9 @@ pub use particles::{EffectRef, SYSTEM_DEFAULTS, split_reference};
 
 use anyhow::{Context, Result, anyhow, ensure};
 pub use cache::{
-    CACHE_FORMAT_VERSION, CAP_NEED_ENV, CAP_OVERRIDE_ENV, CacheStats, CacheStatus, Cached, CapSource,
+    CACHE_FORMAT_VERSION, CACHE_LAYOUT_DIR, CAP_NEED_ENV, CAP_OVERRIDE_ENV, CacheStats, CacheStatus, Cached, CapSource,
     DEFAULT_CACHE_CAP_BYTES, EXPORTER_DIRTY, EXPORTER_REVISION, EXPORTER_VERSION, MissReason, PIN_SINCE_ENV,
-    cache_cap_bytes,
+    cache_cap_bytes, layout_dir as cache_layout_dir,
 };
 use index::{BrowserIndex, Loaded, normalize};
 pub use index::{DirEntry, EntityHit};
@@ -111,7 +111,8 @@ impl Session {
             None => starbreaker_common::discover::find_p4k()?.path,
         };
         let (build_id, branch) = build_identity(&path)?;
-        let cache = cache_dir.map(cache::Cache::new).transpose()?;
+        // This layout lives in its own subdirectory of the cache directory, out of an older writer's reach.
+        let cache = cache_dir.map(|dir| cache::Cache::new(&cache::layout_dir(dir))).transpose()?;
         let index_name = index::file_name(&build_id, EXPORTER_VERSION);
         let loaded = OnceCell::new();
         let mut events = Vec::new();

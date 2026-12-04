@@ -636,8 +636,8 @@ bool FSCPrepareCacheTest::RunTest(const FString&)
 
     TestEqual(TEXT("the cache directory, quoted"), SCPrepareDeep::CacheArgsFor(TEXT("C:/a b/cache")), FString(TEXT("--cache \"C:/a b/cache\" ")));
     TestEqual(TEXT("a trailing backslash would escape the quote"), SCPrepareDeep::CacheArgsFor(TEXT("C:\\a\\cache\\")), FString(TEXT("--cache \"C:\\a\\cache\" ")));
-    TestEqual(TEXT("no cache"), SCPrepareDeep::CacheArgsFor(FString()), FString());
-    TestEqual(TEXT("a quote in the directory"), SCPrepareDeep::CacheArgsFor(TEXT("C:/a\"b")), FString());
+    TestEqual(TEXT("no cache (-SCCacheDir=none): none for the children either"), SCPrepareDeep::CacheArgsFor(FString()), FString(TEXT("--no-cache ")));
+    TestEqual(TEXT("a quote in the directory: no cache"), SCPrepareDeep::CacheArgsFor(TEXT("C:/a\"b")), FString(TEXT("--no-cache ")));
 
     FString Warning;
     TestEqual(TEXT("a hit"),
