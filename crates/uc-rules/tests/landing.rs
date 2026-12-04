@@ -496,3 +496,65 @@ fn the_body_boundary_round_trip() {
     let c = content(&[F::at(0, [0; 3]), F::at(0, [0; 3]), F::body(1, HURSTON_UM, still)]);
     assert_eq!(c.landing().admitted.round_trips[0].epsilon, 0, "a static, unrotated chain is exact");
 }
+
+/// Review round 1 of PR #111 (Terra, finding 1): a moon inside a spinning planet, the planet below a rotated static frame
+/// `A`. At the planet's epoch the moon's offset `c` cancels the planet's translation `T` in `A`; half a revolution later it
+/// reinforces it. The two placements (`c = −T` and `c = +T`) are the same set of phases, so the moon's bound is the same
+/// for both, and at least the charge of the reinforcing phase (`|T| + |c|` along `A`'s link, `|c|` along the planet's).
+#[test]
+fn a_moon_of_a_spinning_planet_is_bounded_at_every_phase() {
+    use uc_rules::landing::admission::position_charge;
+    let q = Quat::normalise([0.1, 0.2, 0.3, 0.9]).unwrap().0;
+    let planet = BodySpec { grid_um: 30_000 * KM, period_ms: 1_000_000_000, ..BodySpec::default() };
+    let moon = BodySpec { terrain_um: 50 * KM, grid_um: 200 * KM, period_ms: 0, ..BodySpec::default() };
+    let t_um = 14_000 * KM;
+    let run = |sign: i64| {
+        let frames = [
+            F::at(0, [0; 3]),
+            F::at(0, [0; 3]).turned(q),
+            F::body(1, [t_um, 0, 0], planet),
+            F::body(2, [sign * t_um, 0, 0], moon),
+        ];
+        let c = content_with(section(&frames), flight()).unwrap_or_else(|e| panic!("c = {sign} T: {e}"));
+        let rt = *c.landing().admitted.round_trips.iter().find(|r| r.body == 4).unwrap();
+        println!("c = {sign} T: ε = {} from frame {}", rt.epsilon, rt.worst_ancestor);
+        rt.epsilon
+    };
+    let (cancelling, reinforcing) = (run(-1), run(1));
+    assert_eq!(cancelling, reinforcing, "the bound does not depend on the epoch phase");
+    // The reinforcing phase's own charges: |c| plus the band on the planet's link, 2|T| plus the band on A's.
+    let s = |um: i64| u128::try_from(um).unwrap() * 3_600;
+    let band = s(200 * KM + 1_000_000) * 1_732_051 / 1_000_000;
+    let worst_phase = position_charge(s(t_um) + band) + position_charge(2 * s(t_um) + band);
+    assert!(cancelling >= worst_phase, "{cancelling} ≥ {worst_phase}");
+}
+
+/// Review round 1 of PR #111 (Terra, finding 2): a spinning body with a moon, under an identity static frame placed
+/// near the `i64` µm limit from the root. The moon's centre carried above the spinning link reaches about 2⁷⁵ s-units,
+/// whose square overflowed `i128`; the identity links above charge nothing, and the bundle is admitted.
+#[test]
+fn a_moon_far_from_the_root_does_not_overflow_the_round_trip() {
+    let moon = BodySpec { terrain_um: 50 * KM, grid_um: 200 * KM, period_ms: 0, ..BodySpec::default() };
+    let frames = [
+        F::at(0, [0; 3]),
+        F::at(0, [i64::MAX / 2, 0, 0]),
+        F::body(1, [0; 3], BodySpec::default()),
+        F::body(2, [1_000 * KM, 0, 0], moon),
+    ];
+    let c = content_with(section(&frames), flight()).unwrap();
+    for r in &c.landing().admitted.round_trips {
+        println!("body {}: ε = {} from {}", r.body, r.epsilon, r.worst_ancestor);
+    }
+    // The moon's bound: its own static link 0, the planet's link at |c| plus its band, the identity links above 0.
+    use uc_rules::landing::admission::{Centre, position_charge};
+    let s = |um: i64| u128::try_from(um).unwrap() * 3_600;
+    let band = uc_rules::flight::num::ceil_sqrt(3 * s(200 * KM + 1_000_000).pow(2));
+    let moon = c.landing().admitted.round_trips.iter().find(|r| r.body == 4).unwrap();
+    assert_eq!(moon.epsilon, position_charge(s(1_000 * KM) + band));
+    // The bound itself at the far frame's scale (about 2⁷⁵ s-units): no square, no wrap.
+    let far = (i128::MAX >> 52, 1i128 << 74);
+    assert_eq!(Centre::Exact([far.0, -far.1, far.1]).l1_bound(), (far.0 + 2 * far.1) as u128);
+    let r = 1u128 << 75;
+    let b = Centre::Within(r).l1_bound();
+    assert!(b > r * 1_732_050 / 1_000_000 && b <= r * 1_732_051 / 1_000_000 + 1);
+}

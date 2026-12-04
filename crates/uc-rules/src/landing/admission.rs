@@ -298,6 +298,37 @@ fn norm_mm(p: Exact) -> i128 {
     libm::floor(libm::sqrt(f)) as i128
 }
 
+/// A body's centre carried up its chain for the boundary round trip (§3.3 (a′)): exactly while every link crossed is
+/// static, then as a bound on its Euclidean distance from the frame's origin, `|t + R c| ≤ |t| + |c|`, which holds at
+/// every phase of a spinning link (its rotation never changes `|c|`) and for every rotation after it. Norms are bounded
+/// by L1 sums, so nothing is squared (review r1 of PR #111, findings 1 and 2: the epoch carry and an `i128` square).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Centre {
+    Exact(Exact),
+    /// An upper bound on the distance from the frame's origin, s-units.
+    Within(u128),
+}
+impl Centre {
+    /// An upper bound on the L1 norm of the centre in its frame: exact while carried exactly, else `⌈√3 · r⌉`
+    /// (bounded above by `r · 1.732051`).
+    pub fn l1_bound(self) -> u128 {
+        match self {
+            Centre::Exact(p) => l1(p),
+            Centre::Within(r) => r.saturating_mul(1_732_051) / 1_000_000 + 1,
+        }
+    }
+    /// The centre in frame `y`'s parent: exact through a static link, a distance bound through a spinning one and
+    /// everything above it.
+    pub fn up(self, tree: &Tree, y: u32, spins: bool) -> Result<Centre, String> {
+        let t = l1(tree.frame(y).expect("a content frame").translation());
+        Ok(match self {
+            Centre::Exact(p) if !spins => Centre::Exact(tree.up(y, p)?),
+            Centre::Exact(p) => Centre::Within(l1(p).saturating_add(t)),
+            Centre::Within(r) => Centre::Within(r.saturating_add(t)),
+        })
+    }
+}
+
 /// §3.3 and §15's admission of a bundle with its content frames. Each refusal names its rule and the frames involved.
 pub fn admit(bundle: &Bundle, frames: &[ContentFrame]) -> Result<Admitted, String> {
     let packs: Vec<&Pack> = bundle
@@ -447,29 +478,25 @@ pub fn admit(bundle: &Bundle, frames: &[ContentFrame]) -> Result<Admitted, Strin
         let rule = b.body.expect("a body");
         let rho = (i128::from(rule.grid_radius_um) + i128::from(EXIT_MARGIN_UM)) * position::PER_UM;
         let band = ceil_sqrt(3 * (rho * rho) as u128);
-        // B's centre in each frame of its chain: in B itself the origin; above, carried up from its parent. Once the
-        // carry crosses a spinning link the L1 norm depends on the phase, so it is bounded by √3 · |c| from there.
+        // B's centre in each frame of its chain: in B itself the origin; above, carried up from its parent exactly until
+        // the carry crosses a spinning link. From there it is a phase-independent bound on its distance from each frame's
+        // origin (`Centre::Within`, review r1 of PR #111, finding 1), grown by each link's translation.
         let chain = tree.chain(b.id);
-        let mut c = b.translation();
-        let mut spun = false;
+        let mut c = Centre::Exact(b.translation());
         let (mut sum, mut worst, mut worst_x) = (0u128, 0u128, b.parent);
         for (k, &y) in chain.iter().enumerate().take_while(|(_, y)| **y != ROOT) {
-            let d_l1 = if y == b.id {
-                band
-            } else {
-                let centre = if spun { ceil_sqrt(c.iter().map(|v| (v * v) as u128).sum::<u128>() * 3) } else { l1(c) };
-                centre + band
-            };
+            // Only a general link is charged, so only there is the centre's L1 bound formed (finding 2).
             if tree.action(y) == LinkAction::General {
-                sum += position_charge(d_l1);
+                let centre = if y == b.id { 0 } else { c.l1_bound() };
+                sum += position_charge(centre + band);
             }
             // ε(X, B) for X = chain[k + 1]: the charges of the links below X; the nearest X at the maximum is reported.
             if sum > worst || k == 0 {
                 (worst, worst_x) = (sum, chain[k + 1]);
             }
             if y != b.id {
-                spun |= tree.frame(y).is_some_and(|f| f.body.is_some_and(|r| r.period_ms != 0));
-                c = tree.up(y, c)?;
+                let spins = tree.frame(y).is_some_and(|f| f.body.is_some_and(|r| r.period_ms != 0));
+                c = c.up(&tree, y, spins)?;
             }
         }
         if 2 * worst > (h / 2) as u128 {
