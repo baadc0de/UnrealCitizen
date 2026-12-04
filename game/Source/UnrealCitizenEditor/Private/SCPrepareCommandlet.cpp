@@ -130,7 +130,7 @@ public:
     TSharedPtr<FSCTarPackageSource> Export(bool bEnvironment, const FString& What, FString& Error)
     {
         if (!OpenArchive(Error)) return nullptr;
-        // The prep package (PIPE-1): the same options the pack writer asks with, so its children hit this export's entry.
+        // The prep package, by name: its options are pinned against the core's on both sides of the FFI.
         const FSCExportOptions Ffi = SCPrepareDeep::PackageOptions();
         const TSharedRef<FSCExportProgress, ESPMode::ThreadSafe> Progress = MakeShared<FSCExportProgress, ESPMode::ThreadSafe>();
         const TSharedPtr<ISCArchive, ESPMode::ThreadSafe> Client = Viewer->GetClient();

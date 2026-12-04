@@ -155,7 +155,7 @@ impl Policy {
 /// The cap this process's environment asks for: [`CAP_OVERRIDE_ENV`], else [`CAP_NEED_ENV`], else
 /// [`DEFAULT_CACHE_CAP_BYTES`]. A cache's own cap can be larger, when its manifest records a run's stated need
 /// ([`CacheStats::cap_bytes`] is the one in effect). A hangar's package is up to ~4.5 GB and the rest stop's 13.3 GB;
-/// one scenario's packages (`phase1_route`) are about 23 GB, more than the default.
+/// one scenario's packages (`phase1_route`, in the editor's and the writer's variants) are about 45 GB, more than twice the default.
 pub fn cache_cap_bytes() -> u64 {
     Policy::from_env().cap(None).0
 }
@@ -773,16 +773,21 @@ mod tests {
         assert_ne!(key(&identity("r", Some("0001"), "c")), key(&identity("r", Some("0002"), "c")));
         assert_ne!(key(&identity("r", None, "c1")), key(&identity("r", None, "c2")));
     }
-    /// PIPE-1: the pack writer asks for the package the prep commandlet's export wrote, under one key.
+    /// The prep package's key is the key of the export the prep commandlet asks for. The pack writer's own option set
+    /// (no materials, no lights) is another key: two cache entries per source for as long as PIPE-1 is held back.
     #[test]
-    fn the_writer_and_the_prep_export_share_one_key() {
-        let writer = crate::DecomposedOptions::prep();
+    fn the_prep_package_has_the_editor_exports_key() {
+        let prep = crate::DecomposedOptions::prep();
         let editor = crate::DecomposedOptions::default(); // `sc_default_options`; the commandlet sets LOD 0 and mip 0
-        assert_eq!(package_key("build", "entity", &writer).unwrap(), package_key("build", "entity", &editor).unwrap());
+        assert_eq!(package_key("build", "entity", &prep).unwrap(), package_key("build", "entity", &editor).unwrap());
         assert_eq!(
-            crate::environment_key("build", "Data/a.socpak", &writer).unwrap(),
+            crate::environment_key("build", "Data/a.socpak", &prep).unwrap(),
             crate::environment_key("build", "data\\A.socpak", &editor).unwrap()
         );
+        let mut writer = crate::DecomposedOptions::default();
+        writer.geometry.materials = crate::Materials::None;
+        writer.geometry.lights = false;
+        assert_ne!(package_key("build", "entity", &writer).unwrap(), package_key("build", "entity", &prep).unwrap());
     }
     #[test]
     fn same_length_corruption_is_a_miss() {

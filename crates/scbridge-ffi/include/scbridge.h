@@ -171,7 +171,7 @@ enum sc_status sc_archive_path(struct sc_handle *h,
 /*
  Fill defaults from the core (LOD 0, mip 0: full resolution, decomposed packages pass compressed DDS through;
  textures, attachments/interior/lights/animations enabled, shields/default pose disabled). NULL export options
- uses these too. These are also the options of the prep package (the pack writer reads the package they key).
+ uses these too. These are also the options of the prep commandlet's export.
  */
 enum sc_status sc_default_options(struct sc_options *out);
 

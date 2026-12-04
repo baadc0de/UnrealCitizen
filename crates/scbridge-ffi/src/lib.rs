@@ -101,7 +101,7 @@ pub unsafe extern "C" fn sc_archive_path(h: *mut sc_handle, out: *mut *mut c_cha
 
 /// Fill defaults from the core (LOD 0, mip 0: full resolution, decomposed packages pass compressed DDS through;
 /// textures, attachments/interior/lights/animations enabled, shields/default pose disabled). NULL export options
-/// uses these too. These are also the options of the prep package (the pack writer reads the package they key).
+/// uses these too. These are also the options of the prep commandlet's export.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sc_default_options(out: *mut sc_options) -> sc_status {
     unsafe {

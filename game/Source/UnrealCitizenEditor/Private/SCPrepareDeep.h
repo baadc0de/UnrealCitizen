@@ -40,10 +40,12 @@ bool ResolveWriter(const FString& Params, FString& OutExe, FString& Error);
  *  False with Error on a non-zero exit. */
 bool RunWriter(const FString& Exe, const FString& Args, FString& Out, double& OutSeconds, FString& Error, double* OutPeakMb = nullptr);
 
-/** PIPE-1: the options of the prep package, one per source: what the prep commandlet's export asks the archive for, and
- *  (the same cache key) what the pack writer reads (`DecomposedOptions::prep` in scviewer-core; scbridge-ffi's test
+/** The options of the prep package: what the prep commandlet's export asks the archive for, named so that its cache key
+ *  is pinned (`DecomposedOptions::prep` in scviewer-core; scbridge-ffi's test
  *  `ffi_defaults_match_core_contract_and_options_validate` holds the two equal). The export defaults at LOD 0 and mip 0
- *  (full resolution: the shared texture pool keys a texture by its source, not by a resolution). */
+ *  (full resolution: the shared texture pool keys a texture by its source, not by a resolution). The pack writer still
+ *  exports a package of its own (no materials, no lights): PIPE-1, one package per source, is held back
+ *  (`sim_pack::export_model`). */
 FSCExportOptions PackageOptions();
 
 /** PIPE-2 / PIPE-10: a prep run's archive cache. */

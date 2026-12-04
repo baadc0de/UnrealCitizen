@@ -860,7 +860,7 @@ mod tests {
                 _ => unreachable!(),
             };
             assert_eq!(opts.options(true), DecomposedOptions::default().geometry);
-            // PIPE-1: and the prep package (the editor's export and the pack writer's read) is that same package.
+            // And the prep package (what the prep commandlet's export asks for) is that same package.
             assert_eq!(opts.options(true), DecomposedOptions::prep().geometry);
         }
     }

@@ -397,8 +397,9 @@ fn the_hangar_interiors() {
 /// [`oracle_doors`].
 fn runtime_doors(s: &scviewer_core::Session, src: &str) -> std::collections::BTreeSet<(String, String)> {
     use std::collections::BTreeMap;
-    // The package the writer reads (PIPE-1: the prep package, one cache entry per source).
-    let options = scviewer_core::DecomposedOptions::prep();
+    let mut options = scviewer_core::DecomposedOptions::default();
+    options.geometry.materials = scviewer_core::Materials::None;
+    options.geometry.lights = false;
     let bytes = if src.to_ascii_lowercase().ends_with(".socpak") {
         s.export_environment_decomposed_mem_cached(src, &options, None).unwrap().value
     } else {

@@ -135,9 +135,12 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
   packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
   a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack
   seconds (the large hangar 5–9 s, `c2_hangar` 36 s warm against 262 s cold); a miss costs one to eight minutes per
-  environment (hangars 1–2.5 min, the rest stop 5–8 min). **One package per source**: the editor's export and the
-  writer's children ask for the same package (`DecomposedOptions::prep`), so a child hits the entry the editor wrote.
-  Packages are 0.9–4.5 GB for ships and hangars and 13.3 GB for the rest stop; `phase1_route` needs about 23 GB.
+  environment (hangars 1–2.5 min, the rest stop 5–10 min), and each source is exported twice, once with the editor's
+  options and once with the writer's (no materials, no lights; sharing one package is held back, see
+  `sim_pack::export_model`). Packages are 0.9–4.5 GB for ships and hangars and 13.3 GB for the rest stop;
+  `phase1_route` needs about 45 GB of cache for both variants. An export **commits** far more memory than it touches
+  (the rest stop's: over 100 GB of private commit at a working set near 12 GB, measured 2026-12-04), so a cold
+  `phase1_route` prep needs the machine's commit to itself: with other editors running it fails at the system's limit.
   - **Outcome lines.** Each child's `SC_PREPARE_CHILD` line ends with
     `cache=hit(…)|miss(hits=<h>,misses=<m>,evicted_mb=<e>) why="<reason per miss>"`, the editor's own exports print
     `SC_PREPARE exported … cache=hit|miss evicted_mb=<e> why="…"`, and the run starts with `SC_PREPARE cache dir=…
@@ -154,7 +157,7 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     what that list cannot see: a consumer-visible format change, or a change in a helper outside it.
   - **Cap.** A write evicts least recently used entries down to the cap: the user's `SCVIEWER_CACHE_CAP_GB` when set
     (it overrides everything), else what prep states it needs (`[UnrealCitizen.Prepare] CacheCapGb` in
-    `game/Config/DefaultGame.ini`, 40: every scenario's packages at once), else the need the last prep recorded in the
+    `game/Config/DefaultGame.ini`, 48: the largest scenario's packages), else the need the last prep recorded in the
     cache's `manifest.json` (so a test or the viewer run later does not trim the cache to its own default), else
     20 GiB. Prep pins what its run uses (its editor session and its children): a run never evicts its own inputs,
     whatever the cap; entries pinned beyond the cap are kept and reported (`over_cap_mb`).

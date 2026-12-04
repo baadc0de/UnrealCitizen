@@ -12,7 +12,7 @@ mod motion;
 #[cfg(test)]
 mod plan_tests;
 pub(crate) use doors::{CloseMode, Door, Unit};
-use crate::{DecomposedOptions, Session};
+use crate::{DecomposedOptions, Materials, Session};
 use anyhow::{Context, Result, bail, ensure};
 use geometry::{Asset, bake};
 use glam::{DMat4 as M, DQuat as Q, DVec3 as V};
@@ -1264,9 +1264,13 @@ pub(crate) struct Exported {
 /// [`export`], keeping the model and the parsed scene.
 pub(crate) fn export_model(session: &Session, source: &str) -> Result<Exported> {
     let id = source.to_string();
-    // The prep package (PIPE-1): the cache entry the editor's export wrote, not a second export under options of the
-    // writer's own. Nothing below reads the package's lights, materials or textures.
-    let options = DecomposedOptions::prep();
+    // The writer's own package: no materials, no lights. PIPE-1 (one package per source: read the prep package the
+    // editor's export wrote, `DecomposedOptions::prep`) is held back: it leaves six of the seven scenario sources'
+    // packs byte-identical and changes the rest stop's (`rs_ext_hur-l1`: same length, another digest), and the
+    // difference is not explained yet. Until it is, a pack keeps the bytes this option set gives it.
+    let mut options = DecomposedOptions::default();
+    options.geometry.materials = Materials::None;
+    options.geometry.lights = false;
     let environment = source.to_ascii_lowercase().ends_with(".socpak");
     let qualified;
     let source = if environment || source.contains('.') {

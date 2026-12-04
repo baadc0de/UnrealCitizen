@@ -119,8 +119,7 @@ fn ffi_defaults_match_core_contract_and_options_validate() {
         o.core().unwrap_or_else(|_| panic!("defaults rejected")),
         scviewer_core::DecomposedOptions::default()
     );
-    // PIPE-1: what the prep commandlet sends (these defaults with lod 0 and mip 0, SCPrepareDeep::PackageOptions) is
-    // the package the pack writer asks for, so both use one cache entry.
+    // The prep package: what the prep commandlet sends (these defaults with lod 0 and mip 0, SCPrepareDeep::PackageOptions).
     assert_eq!(
         sc_options { lod: 0, mip: 0, ..o }.core().unwrap_or_else(|_| panic!("prep options rejected")),
         scviewer_core::DecomposedOptions::prep()

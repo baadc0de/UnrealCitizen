@@ -619,10 +619,10 @@ bool FSCStartSeatIndexTest::RunTest(const FString&)
     return true;
 }
 
-/** The holistic pipeline pass (PIPE-1, PIPE-2, PIPE-3, PIPE-10), no archive: the prep package's options are the export
- *  defaults at full detail (the key the pack writer shares: scbridge-ffi and scviewer-core hold the Rust side equal); a
- *  writer child is given the run's cache directory; and a child's cache line becomes the SC_PREPARE_CHILD outcome with the
- *  reason of every miss, and a warning when it evicted or exceeds the cap. */
+/** The holistic pipeline pass (PIPE-2, PIPE-3, PIPE-10), no archive: the prep package's options are the export defaults
+ *  at full detail (scbridge-ffi and scviewer-core hold the Rust side equal); a writer child is given the run's cache
+ *  directory; and a child's cache line becomes the SC_PREPARE_CHILD outcome with the reason of every miss, and a warning
+ *  when it evicted or exceeds the cap. */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPrepareCacheTest, "UnrealCitizen.Prepare.Cache", Flags)
 bool FSCPrepareCacheTest::RunTest(const FString&)
 {

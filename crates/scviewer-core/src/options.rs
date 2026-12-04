@@ -95,10 +95,10 @@ impl Default for DecomposedOptions {
     }
 }
 impl DecomposedOptions {
-    /// The package the prep step works from, one per source (PIPE-1): what the prep commandlet's export asks for
-    /// (`SCPrepareDeep::PackageOptions`: the FFI defaults at LOD 0 and mip 0) and what the pack writer reads
-    /// (`sim_pack::export_model`). One option set is one cache key, so the writer's child hits the entry the editor's
-    /// export wrote. The writer reads `scene.json` and the GLBs only; lights, materials and textures are the editor's.
+    /// The prep package: what the prep commandlet's export asks the archive for (`SCPrepareDeep::PackageOptions`: the
+    /// FFI defaults at LOD 0 and mip 0), by name, so that its key is pinned by tests on both sides of the FFI.
+    /// PIPE-1 would have the pack writer read this package too (one cache entry per source instead of two); the
+    /// writer does not yet (`sim_pack::export_model` says why), so today this is the editor's package only.
     pub fn prep() -> Self {
         let mut options = Self::default();
         options.geometry.lod = 0;
