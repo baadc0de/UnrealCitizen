@@ -15,12 +15,14 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $oldTargetDir = $env:CARGO_TARGET_DIR
 $oldToolchain = $env:RUSTUP_TOOLCHAIN
+# This checkout's own target directory unless CARGO_TARGET_DIR is set (scripts/lib/target.ps1: one rule for every
+# script; a worktree no longer builds into the main checkout's). Resolved before the location changes: a caller's
+# relative CARGO_TARGET_DIR is relative to where the caller stands.
+. "$PSScriptRoot\lib\target.ps1"
+$targetDir = Get-CargoTargetDir -Root $root
 Push-Location $root
 try {
-    # This checkout's own target directory unless CARGO_TARGET_DIR is set (scripts/lib/target.ps1: one rule for every
-    # script; a worktree no longer builds into the main checkout's).
-    . "$PSScriptRoot\lib\target.ps1"
-    $env:CARGO_TARGET_DIR = Get-CargoTargetDir -Root $root   # restored in the finally below
+    $env:CARGO_TARGET_DIR = $targetDir   # restored in the finally below
     $env:RUSTUP_TOOLCHAIN = $null
     $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-cpu=x86-64'
     $flags = @('--locked', '--no-default-features', '--target', 'x86_64-pc-windows-msvc')

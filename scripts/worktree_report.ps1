@@ -7,10 +7,11 @@
 #
 # Columns, in GB: target (cargo), cache (the archive cache), out (exports, logs), SC (game/Content/SC, prepared
 # content), Interm. (every Unreal Intermediate directory: game, viewer, plugins), Staged (*/Saved/StagedBuilds).
-# Merged: `yes` when the branch head is an ancestor of origin/main; `squash` when its change against the merge base is
-# on origin/main as one commit (the way work packages are merged), or GitHub reports a merged pull request of the
-# branch whose head commit is this worktree's head and whose merge commit is on origin/main (a commit added to the
-# branch after its merge makes it `no`); `no` otherwise; `-` for a detached head. All of it is regenerable except an unmerged branch's commits and
+# Merged: `yes` when the branch head is an ancestor of origin/main; `squash` (the way work packages are merged) when
+# GitHub reports a merged pull request of the branch whose head commit is this worktree's head and whose merge commit
+# is on origin/main (a commit added to the branch after its merge makes it `no`); `no` otherwise, `no?` when GitHub
+# was not asked or did not answer (-NoFetchState, no gh, an error) and only ancestry could be checked; `+dirty` is
+# added when the worktree has uncommitted or untracked files (`+?` when git could not say), which no merge covers; `-` for a detached head. All of it is regenerable except an unmerged branch's commits and
 # whatever `out/` holds that was never copied elsewhere. A directory that is a junction to another checkout's (older
 # worktrees link `target` and `cache` to the main checkout's) counts as nothing here; `yes` is also what a new branch
 # with no commit of its own shows.
@@ -53,19 +54,16 @@ $rows = foreach ($w in $worktrees) {
         & git -C $root merge-base --is-ancestor $w.Head origin/main 2>$null
         if ($LASTEXITCODE -eq 0) { $merged = 'yes' }
         else {
-            $merged = 'no'
-            # A squash merge: the branch's whole change, as one commit on the merge base, has a patch that is on main.
-            $base = Invoke-Git merge-base origin/main $w.Head
-            if ($base) {
-                $squashed = Invoke-Git commit-tree "$($w.Head)^{tree}" -p $base -m squash-probe
-                if ($squashed -and ((Invoke-Git cherry origin/main $squashed) -match '^-')) { $merged = 'squash' }
-            }
-            if ($merged -eq 'no' -and $haveGh) {
+            # A squash merge is taken from GitHub's record only. (A local patch-id comparison, `git cherry`, ignores
+            # whitespace, also inside string literals: a worktree whose content differs could pass for merged.)
+            $merged = 'no?'   # until GitHub has answered
+            if ($haveGh) {
                 # GitHub's word counts only for THIS head: a merged pull request of the branch whose head commit is
                 # the worktree's, and whose merge commit is on origin/main. A commit made on the branch after the
                 # merge is unmerged work, whatever the branch's name once merged.
                 Push-Location $root
                 try { $json = & gh pr list --state merged --head $w.Branch --json number,headRefOid,mergeCommit 2>$null; $ghExit = $LASTEXITCODE } finally { Pop-Location }
+                if ($ghExit -eq 0) { $merged = 'no' }
                 if ($ghExit -eq 0 -and $json) {
                     $prs = ($json -join "`n") | ConvertFrom-Json   # assigned first: 5.1 emits the array as one object
                     foreach ($pr in $prs) {
@@ -76,6 +74,11 @@ $rows = foreach ($w in $worktrees) {
                 }
             }
         }
+    }
+    # Work that is in no commit is in no branch either: a merged branch with a dirty worktree is not disposable.
+    if ($merged -ne 'missing') {
+        $dirty = & git -C $w.Path status --porcelain 2>$null
+        if ($LASTEXITCODE -ne 0) { $merged += '+?' } elseif ($dirty) { $merged += '+dirty' }
     }
     $p = $w.Path
     $interm = @("$p\game\Intermediate", "$p\viewer\Intermediate")
@@ -107,7 +110,7 @@ if ($Markdown) {
     }
     "| **Sum ($($rows.Count) worktrees)** | | | " + (($cols | ForEach-Object { Format-GB $sum[$_] }) -join ' | ') + ' |'
 } else {
-    $fmt = '{0,-60} {1,-34} {2,-7} {3,7} {4,7} {5,7} {6,7} {7,7} {8,7} {9,7}'
+    $fmt = '{0,-60} {1,-34} {2,-13} {3,7} {4,7} {5,7} {6,7} {7,7} {8,7} {9,7}'
     $fmt -f 'Worktree', 'Branch', 'Merged', 'target', 'cache', 'out', 'SC', 'Interm.', 'Staged', 'Total'
     foreach ($r in $rows) {
         $b = if ($r.Branch.Length -gt 34) { $r.Branch.Substring(0, 33) + '~' } else { $r.Branch }

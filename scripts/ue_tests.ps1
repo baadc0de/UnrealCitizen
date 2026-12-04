@@ -11,6 +11,8 @@
 #   ... -Extra '-UCDeepScenario=phase1_clearance'    # further editor switches, split on spaces
 #   & scripts/ue_tests.ps1 -ExtraArgs @('-SimPackCli=C:\a b\scviewer.exe')   # in-process: one argument per element, kept whole
 #   ... -NoRebuild                                   # skip the rebuilds (you just built)
+#   & scripts/ue_tests.ps1 -Filter SCBridge.Materials.PackageRules -RequireWitness -ExtraArgs @('-SCPackage=C:\export')
+#                                                    # A DEDICATED GATE: fails if a selected test exits early again
 #
 # The gate (-Full) is what a PR's verification runs, once per push, after the last change: every library rebuilt (header
 # drift checked first), every automation test of the game project (about 10 minutes), and of the viewer project too
@@ -33,6 +35,9 @@
 # (scripts/contact_gate.ps1, ...), which is the PR's to run; a new one must be added to the table with its gate.
 # Tests no run here can reach (NonNullRHI under -nullrhi; a module the run projects do not load) are listed as
 # outstanding gates. Logs: out/ue-tests/<stamp>-<project>/editor.log.
+# -RequireWitness is for the dedicated gates the table prints: the run names its tests (-Filter) and what they need
+# (-Extra / -ExtraArgs), and it FAILS when a selected test makes a prerequisite exit after all (a wrong path, a
+# scenario that is not prepared: the test itself would pass again), or cannot run here.
 #
 # Freshness. Before the run it rebuilds what the change can make stale (all of it under -Full): ucsim.dll and
 # scbridge.dll, each with its C header checked against the Rust ABI and the staged copy (build_ucsim.ps1 / build_ffi.ps1
@@ -51,6 +56,7 @@ param(
     [switch]$DryRun,
     [switch]$Why,
     [switch]$NoRebuild,
+    [switch]$RequireWitness,
     # An editor still running after this many minutes is killed and the run fails (the gate takes about 10; a cold
     # derived-data cache more). $env:UE_EDITOR_TIMEOUT_MIN overrides it.
     [double]$TimeoutMin = 90,
@@ -61,6 +67,8 @@ $root = (Resolve-Path "$PSScriptRoot\..").Path
 . "$PSScriptRoot\lib\affected.ps1"
 . "$PSScriptRoot\lib\editor.ps1"
 . "$PSScriptRoot\lib\target.ps1"
+# Before any change of location: a caller's relative CARGO_TARGET_DIR is relative to where the caller stands.
+$targetDir = Get-CargoTargetDir -Root $root
 
 function Get-Rel([string]$Full) { $Full.Substring($root.Length + 1).Replace('\', '/') }
 
@@ -120,8 +128,9 @@ foreach ($m in $names) {
 
 $selectedTests = @()
 $everything = $false
+if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
 if ($Full) {
-    if ($Filter -or $Fast -or $NoRebuild -or $Project -ne 'game') { throw '-Full runs every test of the game project (and of the viewer project when viewer/ changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild or -Project' }
+    if ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game') { throw '-Full runs every test of the game project (and of the viewer project when viewer/ changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
     $everything = $true
     foreach ($m in $names) { $selectedTests += @($modules[$m].Tests) }
     $selectedTests = @($selectedTests | Sort-Object Name -Unique)
@@ -252,7 +261,7 @@ try {
     # The fixed cost before the editor starts, step by step (the summary line's seconds are the editor's alone).
     $rebuildStart = Get-Date
     # The rebuild steps' cargo calls use this checkout's target directory (or the caller's); put back after them.
-    $savedEnv = Enter-ScriptEnvironment @{ CARGO_TARGET_DIR = (Get-CargoTargetDir -Root $root) }
+    $savedEnv = Enter-ScriptEnvironment @{ CARGO_TARGET_DIR = $targetDir }
     foreach ($s in $steps) {
         $exe = $s[1]; $sargs = $s[2]
         $stepStart = Get-Date
@@ -265,6 +274,7 @@ try {
 
 $failed = $false
 $gates = @()
+$allNames = @(foreach ($m in $names) { $modules[$m].Tests | ForEach-Object Name })
 foreach ($plan in $plans) {
     New-Item -ItemType Directory -Force $plan.OutDir | Out-Null
     Push-Location $root
@@ -283,19 +293,29 @@ foreach ($plan in $plans) {
     $bad | Format-Table -AutoSize | Out-Host
     if ($notRun) { "selected tests that did not run:"; $notRun | ForEach-Object { "  $_" } }
     if ($pre.Gates) {
-        "prerequisite exits (these tests passed without checking; run the dedicated gate of each one the PR touches):"
-        $pre.Gates | ForEach-Object { "  $($_.Message)"; "      test: $($_.Test)"; "      gate: $($_.Gate)" }
+        "prerequisite exits (these tests passed without checking; run the dedicated gate of each one the PR touches, from the repository root):"
+        $pre.Gates | ForEach-Object { "  $($_.Message)"; "      test: $($_.Test)"; "      gate: $($_.Gate)"; "      run:  $($_.Run)" }
+    }
+    # -RequireWitness: a prerequisite exit of a selected test is this run's failure (the test passed without checking
+    # what the run was started to check). An exit whose test the table names but no module has counts too: it cannot
+    # be told apart from a selected one. Exits of other tests the RunTests prefix happened to include do not.
+    $missed = @()
+    if ($RequireWitness) {
+        $selectedNames = @($plan.Runnable | ForEach-Object Name)
+        $missed = @($pre.Gates | Where-Object { $selectedNames -contains $_.Test -or $allNames -notcontains $_.Test })
+        if ($missed) { "REQUIRED witnesses that exited early (-RequireWitness):"; $missed | ForEach-Object { "  $($_.Test): $($_.Message)" } }
     }
     if ($pre.Unknown) {
         "UNKNOWN prerequisite exits (not in scripts/lib/prerequisite_exits.psd1: add each with its gate, or as a 'log' line):"
         $pre.Unknown | ForEach-Object { "  $_" }
     }
     if ($p.TimedOut) { "the editor was still running after $TimeoutMin minutes and was killed (-TimeoutMin, UE_EDITOR_TIMEOUT_MIN)" }
-    "$($plan.Project): exit=$($p.ExitCode) tests=$($tests.Count) failed=$($bad.Count) not_run=$($notRun.Count) prerequisite_exits=$($pre.Gates.Count) unknown_prerequisite_exits=$($pre.Unknown.Count) timed_out=$($p.TimedOut) seconds=$($p.Seconds) log=$($plan.Log)"
-    if ($p.ExitCode -ne 0 -or $tests.Count -eq 0 -or $bad.Count -or $notRun.Count -or $pre.Unknown.Count) { $failed = $true }
+    "$($plan.Project): exit=$($p.ExitCode) tests=$($tests.Count) failed=$($bad.Count) not_run=$($notRun.Count) prerequisite_exits=$($pre.Gates.Count) unknown_prerequisite_exits=$($pre.Unknown.Count)$(if ($RequireWitness) { " required_witness_exits=$($missed.Count)" }) timed_out=$($p.TimedOut) seconds=$($p.Seconds) log=$($plan.Log)"
+    if ($p.ExitCode -ne 0 -or $tests.Count -eq 0 -or $bad.Count -or $notRun.Count -or $pre.Unknown.Count -or $missed.Count) { $failed = $true }
     $gates += @($pre.Gates)
 }
 if ($outstanding) { "outstanding gates (not runnable here):"; $outstanding | ForEach-Object { "  $($_.Name)" } }
+if ($RequireWitness -and $outstanding) { "-RequireWitness: $(@($outstanding).Count) selected test(s) cannot run here"; $failed = $true }
 if ($failed) { 'FAIL'; exit 1 }
 # The verdict says what it did not check: never a plain PASS beside early exits or unreachable tests.
 $notes = @()

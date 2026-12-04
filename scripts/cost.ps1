@@ -26,6 +26,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 . "$PSScriptRoot\lib\target.ps1"
+# Before any change of location: a caller's relative CARGO_TARGET_DIR is relative to where the caller stands.
+$targetDir = Get-CargoTargetDir -Root $root
 if (-not (Get-Command cargo-nextest -ErrorAction SilentlyContinue)) {
     throw 'cargo-nextest is not installed: see AGENTS.md "Testing" (prebuilt binary from https://get.nexte.st)'
 }
@@ -86,7 +88,7 @@ $packs = if ($env:UC_C2_HANGAR_PACKS) { $env:UC_C2_HANGAR_PACKS } else { Join-Pa
 Write-Host "UC_C2_HANGAR_PACKS=$packs$(if (-not (Test-Path $packs)) { ' (not prepared here: that test skips)' })"
 $start = Get-Date
 Push-Location $root
-$saved = Enter-ScriptEnvironment @{ CARGO_TARGET_DIR = (Get-CargoTargetDir -Root $root); UC_C2_HANGAR_PACKS = $packs }
+$saved = Enter-ScriptEnvironment @{ CARGO_TARGET_DIR = $targetDir; UC_C2_HANGAR_PACKS = $packs }
 # cargo and nextest report on stderr; under Stop, Windows PowerShell would turn the first such line into an error.
 $ErrorActionPreference = 'Continue'
 try { $lines = @(& cargo @argv 2>&1 | ForEach-Object { "$_" } | ForEach-Object { Write-Host $_; $_ }); $code = $LASTEXITCODE }
@@ -108,9 +110,15 @@ foreach ($l in $lines) {
     elseif ($l -match '\bskipped\b' -and $current) { $rows += [pscustomobject]@{ Test = $current; Measure = '(skipped)'; Result = $l.Trim() } }
 }
 $rustc = (& rustc -V)
-$table = @("COST TABLE  $(Get-Date -Format 'yyyy-MM-dd HH:mm')  $rustc  release  head=$((& git -C $root rev-parse --short HEAD))  cpus=$([Environment]::ProcessorCount)")
+# The head the numbers belong to, marked when the measured sources are not that commit's.
+$head = "$((& git -C $root rev-parse --short HEAD))$(if (& git -C $root status --porcelain -- crates Cargo.lock Cargo.toml) { '+dirty' })"
+$measures = @($rows | Where-Object Measure -ne '(skipped)').Count
+# A run that measured nothing is not a measurement, whatever the tests' exit (every selected test skipped, or printed
+# no line this table knows).
+if ($code -eq 0 -and $measures -eq 0) { $code = 1 }
+$table = @("COST TABLE  $(Get-Date -Format 'yyyy-MM-dd HH:mm')  $rustc  release  head=$head  cpus=$([Environment]::ProcessorCount)")
 $table += $rows | ForEach-Object { '{0,-34} {1}   [{2}]' -f $_.Measure, $_.Result, $_.Test }
-$table += "COST exit=$code measures=$(@($rows | Where-Object Measure -ne '(skipped)').Count) seconds=$([int]((Get-Date) - $start).TotalSeconds)"
+$table += "COST exit=$code measures=$measures skipped=$(@($rows | Where-Object Measure -eq '(skipped)').Count) seconds=$([int]((Get-Date) - $start).TotalSeconds)"
 ''
 $table
 if ($Out) {

@@ -1,48 +1,78 @@
 # The prerequisite exits scripts/ue_tests.ps1 knows (AGENTS.md "Testing: the fast loop"): lines an editor log prints
-# when a test returned early because something it needs was not supplied ("<TAG> ... skipped", "Supply -<switch>").
-# Such a test passed without checking; the run's verdict names each one with the command that does check it.
+# when a test returned early, or left a check out, because something it needs was not supplied ("<TAG> ... skipped",
+# "Supply -<switch>", and the untagged lines scripts/lib/editor.ps1 lists). Such a test passed without checking; the
+# run's verdict names each one with the command that does check it.
 #
-# One entry per message, first match wins. Match is a regular expression on the message (case-sensitive), anchored
-# to that message's fixed text so that a new early exit under a known tag is unknown until it is entered here.
-#   Kind = 'gate'  a test exited early; Gate is the command that runs it for real, Test the automation test.
+# One entry per message, first match wins. Match is a regular expression on the WHOLE message (case-sensitive,
+# anchored at both ends, the variable parts in their producer's form), so that another early exit under a known tag
+# is unknown until it is entered here.
+#   Kind = 'gate'  a test exited early. Test is the automation test, Gate says what the real check needs, and Run is
+#                  the command that makes it: a PowerShell command line for the repository root, as it stands (a
+#                  <placeholder> is inside quotes, or after `--%`, which hands the rest to the program untouched).
 #   Kind = 'log'   an ordinary log line that happens to say "skipped": not a test exit, not counted.
 # A message no entry matches FAILS the run: a new early exit is added here, with its gate, in the PR that adds it.
-# In a Gate, {editor} is the engine fork's UnrealEditor-Cmd.exe and {project} the game's .uproject, both absolute
+#
+# Run commands that go through scripts/ue_tests.ps1 pass -RequireWitness: the named test passes when its
+# prerequisite is missing again, and that switch turns such an exit into a failure. The other scripts named here
+# fail by themselves when their test does not produce its witness.
+# In a Run, {editor} is the engine fork's UnrealEditor-Cmd.exe and {project} the game's .uproject, both absolute
 # (Get-PrerequisiteExits fills them in): the editor resolves a relative project against its own directory.
+# The writer the tests open is <repository>/target/debug/scviewer.exe, whatever CARGO_TARGET_DIR says: hence
+# `--target-dir target`.
 @{
     Entries = @(
-        @{ Match = '^UCCONTACT skipped: start the editor with -Scenario=c2_hangar -UCContactRules='; Kind = 'gate'; Test = 'UnrealCitizen.Contact.Gate'
-           Gate = 'scripts/contact_gate.ps1 -Scenario c2_hangar   (and the clearance placements: -Scenario phase1_clearance -Vehicle <record> -Environment <i>)' }
-        @{ Match = '^UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar'; Kind = 'gate'; Test = 'UnrealCitizen.Grants.PIE.Scenario'
-           Gate = 'game/scripts/sim-tests.ps1 -Runs 1 -Filter UnrealCitizen.Grants.PIE.Scenario -Extra -Scenario=c2_hangar' }
-        @{ Match = '^UCRECORDONLY skipped: start the editor with -Scenario=<id> -ScenarioRecordOnly -SCNoArchive'; Kind = 'gate'; Test = 'UnrealCitizen.Scenario.RecordOnly'
-           Gate = 'game/scripts/record_only_startup.ps1' }
-        @{ Match = '^UCTERRAIN view skipped: no -UCTerrainView=<png>, or \S+ has no terrain level, or no writer '; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.TerrainView'
-           Gate = 'a GPU session (ue_tests.ps1 always passes -nullrhi), on a prepared scenario with a terrain level (phase1_route) and the pack writer built: "{editor}" "{project}" -ExecCmds="Automation RunTests UnrealCitizen.Prepare.TerrainView" -TestExit="Automation Test Queue Empty" -unattended -nosplash -nopause -nosound -UCTerrainView=<abs png> [-UCTerrainViewScenario=<id>] -abslog=<abs log>   It counts only if that log has no "UCTERRAIN view skipped" and both "UCTERRAIN view <name> ... ok=1" lines of this run (the test passes without them when the writer or the prepared terrain is missing); game/scripts/f10_terrain_checks.ps1 for the refusals' }
-        # The writer path the test names (SCPrepareTerrainTests.cpp Writer()): <repository>/target/debug/scviewer.exe.
+        @{ Match = '^UCCONTACT skipped: start the editor with -Scenario=c2_hangar -UCContactRules=<rules\.json> -UCContactOut=<unreal\.json> .*$'; Kind = 'gate'; Test = 'UnrealCitizen.Contact.Gate'
+           Gate = 'the contact gate, on the prepared scenario (it fails unless this run''s Unreal outcomes are written and compared); the clearance placements add -Scenario phase1_clearance -Vehicle <record> -Environment <i>'
+           Run = '& scripts/contact_gate.ps1 -Scenario c2_hangar' }
+        @{ Match = '^UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar$'; Kind = 'gate'; Test = 'UnrealCitizen.Grants.PIE.Scenario'
+           Gate = 'the scenario races, on the prepared c2_hangar'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Scenario -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCRECORDONLY skipped: start the editor with -Scenario=<id> -ScenarioRecordOnly -SCNoArchive$'; Kind = 'gate'; Test = 'UnrealCitizen.Scenario.RecordOnly'
+           Gate = 'the record-only startup of each prepared scenario (it fails without the test''s UCRECORDONLY line)'
+           Run = '& game/scripts/record_only_startup.ps1' }
+        @{ Match = '^UCTERRAIN view skipped: no -UCTerrainView=<png>, or \S+ has no terrain level, or no writer \(.*\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.TerrainView'
+           Gate = 'a GPU session (ue_tests.ps1 always passes -nullrhi), on a prepared scenario with a terrain level (phase1_route) and the pack writer built. It counts only if the log of THIS run has no "UCTERRAIN view skipped" line and both "UCTERRAIN view <name> ... ok=1" lines: the test passes without them when the writer or the prepared terrain is missing. (game/scripts/f10_terrain_checks.ps1 has the refusals.)'
+           Run = '& "{editor}" --% "{project}" -ExecCmds="Automation RunTests UnrealCitizen.Prepare.TerrainView" -TestExit="Automation Test Queue Empty" -unattended -nosplash -nopause -nosound -UCTerrainView=<abs png> -abslog=<abs log>' }
+        # The writer path the tests name (Writer()): <repository>/target/debug/scviewer.exe, either separator.
         @{ Match = '^UCTERRAIN basis witness skipped: no \S.*[\\/]target[\\/]debug[\\/]scviewer\.exe$'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.TerrainBasis'
-           Gate = 'build the pack writer (cargo build -p scviewer-cli --bin scviewer), then scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare' }
-        @{ Match = '^UCWITNESS skipped: no -UCWitnessDoor=<placement entity name> for \S+ \(the dedicated witness gate names it\)'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.Witnesses'
-           Gate = "scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.Witnesses -Extra '-UCWitnessDoor=<placement entity name>'   (phase1_route: HangarDoor_LargeFront-005)" }
-        @{ Match = '^UCWITNESS skipped: \S+ has no prepared record with a world, or no '; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.Witnesses'
-           Gate = 'build the pack writer (cargo build --locked -p scviewer-cli --bin scviewer) and prepare the scenario, from the repository root: "{editor}" "{project}" -run=SCPrepare -Scenario=<name> -AllowCommandletRendering -unattended   then the Witnesses gate (scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.Witnesses -Extra ''-UCWitnessDoor=<placement entity name>'')' }
-        @{ Match = '^UCDEEP skipped: \S+ not prepared or no '; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.DeepRefusals'
-           Gate = "prepare the scenario and build the pack writer, then scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.DeepRefusals -Extra '-UCDeepScenario=<name>'" }
-        @{ Match = '^UCDEEP the vehicle-change input-identity case skipped: no packs in '; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.DeepRefusals'
-           Gate = "prepare the scenario and build the pack writer, then scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.DeepRefusals -Extra '-UCDeepScenario=<name>'" }
-        @{ Match = '^Supply -SCGangwayPackage=<export root> for the package-level ground-contact test'; Kind = 'gate'; Test = 'SCBridge.Gangway.PackageContact'
-           Gate = "scripts/ue_tests.ps1 -Filter SCBridge.Gangway.PackageContact -ExtraArgs @('-SCGangwayPackage=<export root>')" }
-        @{ Match = '^PACKAGE_RULES skipped: no -SCPackage export root'; Kind = 'gate'; Test = 'SCBridge.Materials.PackageRules'
-           Gate = "scripts/ue_tests.ps1 -Filter SCBridge.Materials.PackageRules -ExtraArgs @('-SCPackage=<export root>')" }
-        @{ Match = '^VIEWER_OWNERSHIP skipped: a viewer is running in this process; the ownership sequence needs none'; Kind = 'gate'; Test = 'SCBridge.Automation.CommandOwnership'
-           Gate = 'scripts/ue_tests.ps1 -Filter SCBridge.Automation.CommandOwnership   (alone: no viewer running in the process)' }
+           Gate = 'the pack writer, built where the tests open it, then the test'
+           Run = 'cargo build --locked -p scviewer-cli --bin scviewer --target-dir target; & scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.TerrainBasis -RequireWitness' }
+        @{ Match = '^UCWITNESS skipped: no -UCWitnessDoor=<placement entity name> for \S+ \(the dedicated witness gate names it\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.Witnesses'
+           Gate = 'the witness gate, naming the door placement (phase1_route: HangarDoor_LargeFront-005)'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.Witnesses -RequireWitness -Extra '-UCWitnessDoor=<placement entity name>'" }
+        @{ Match = '^UCWITNESS skipped: \S+ has no prepared record with a world, or no \S.*[\\/]target[\\/]debug[\\/]scviewer\.exe \(.*\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.Witnesses'
+           Gate = 'the pack writer and the prepared scenario first (this command, from the repository root: the archive cache follows the working directory), then the witness gate: & scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.Witnesses -RequireWitness -Extra ''-UCWitnessDoor=<placement entity name>'''
+           Run = 'cargo build --locked -p scviewer-cli --bin scviewer --target-dir target; & "{editor}" --% "{project}" -run=SCPrepare -Scenario=<name> -AllowCommandletRendering -unattended' }
+        @{ Match = '^UCDEEP skipped: \S+ not prepared or no \S.*[\\/]target[\\/]debug[\\/]scviewer\.exe \(.*\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.DeepRefusals'
+           Gate = 'the deep refusals of a prepared scenario, with the pack writer built (cargo build --locked -p scviewer-cli --bin scviewer --target-dir target; prep as for the Witnesses gate)'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.DeepRefusals -RequireWitness -Extra '-UCDeepScenario=<name>'" }
+        @{ Match = '^UCDEEP the vehicle-change input-identity case skipped: no packs in \S.*[\\/]out[\\/]f10pr2[\\/]vehicle-change$'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.DeepRefusals'
+           Gate = 'the deep refusals with the changed-vehicle bundle in out/f10pr2/vehicle-change (written by the ignored Rust test phase1_bundle_with_a_vehicle_section_changed)'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.DeepRefusals -RequireWitness -Extra '-UCDeepScenario=<name>'" }
+        @{ Match = '^Supply -SCGangwayPackage=<export root> for the package-level ground-contact test$'; Kind = 'gate'; Test = 'SCBridge.Gangway.PackageContact'
+           Gate = 'the test on an exported ship package'
+           Run = "& scripts/ue_tests.ps1 -Filter SCBridge.Gangway.PackageContact -RequireWitness -ExtraArgs @('-SCGangwayPackage=<export root>')" }
+        @{ Match = '^PACKAGE_RULES skipped: no -SCPackage export root$'; Kind = 'gate'; Test = 'SCBridge.Materials.PackageRules'
+           Gate = 'the test on an exported package (a missing directory skips again: -RequireWitness fails that)'
+           Run = "& scripts/ue_tests.ps1 -Filter SCBridge.Materials.PackageRules -RequireWitness -ExtraArgs @('-SCPackage=<export root>')" }
+        @{ Match = '^VIEWER_OWNERSHIP skipped: a viewer is running in this process; the ownership sequence needs none$'; Kind = 'gate'; Test = 'SCBridge.Automation.CommandOwnership'
+           Gate = 'the test alone, with no viewer running in the process'
+           Run = '& scripts/ue_tests.ps1 -Filter SCBridge.Automation.CommandOwnership -RequireWitness' }
+        # A partial skip (SCRpcServerTests.cpp): the listener's loopback-only bind was probed from no other address.
+        @{ Match = '^no IPv4 adapter address besides loopback: the bind address was not probed from outside$'; Kind = 'gate'; Test = 'SCBridge.Rpc.Server'
+           Gate = 'the test on a machine with a non-loopback IPv4 adapter address up (a connected network adapter): without one the bind restriction is not exercised'
+           Run = '& scripts/ue_tests.ps1 -Filter SCBridge.Rpc.Server -RequireWitness' }
         # Ordinary log lines, not test exits.
         # SCBridge.Look.QualityCapAtEpic calls ApplyMaxQuality() without ray tracing on purpose and then checks both
         # quality levels (SCQualityCapTests.cpp): this line is that call's expected output, an exercised assertion.
         @{ Match = '^LOOK max_quality skipped: no hardware ray tracing$'; Kind = 'log' }
-        @{ Match = '^LIFT_SAVE skipped: the vehicle is not at rest '; Kind = 'log' }                # a vehicle not at rest is not saved, by design
-        @{ Match = '^CARGO_GRID skipped entity='; Kind = 'log' }       # cargo discovery: a container without a grid
-        @{ Match = '^EFFECT_ONLY_PLACEMENTS skipped='; Kind = 'log' }  # importer count
-        @{ Match = '^AUTOMATION skipped \S+: this build has no archive reader and the ship is not prepared'; Kind = 'log' }              # logged as an Error: the run fails on it by itself
+        # A vehicle not at rest is not saved, by design.
+        @{ Match = '^LIFT_SAVE skipped: the vehicle is not at rest \(a lift moving, or a clip playing\); its lifts are not saved$'; Kind = 'log' }
+        # Cargo discovery: a container without a grid.
+        @{ Match = '^CARGO_GRID skipped entity=\S* port=\S* type=\S* reason=".*"$'; Kind = 'log' }
+        # An importer count.
+        @{ Match = '^EFFECT_ONLY_PLACEMENTS skipped=\d+$'; Kind = 'log' }
+        # Logged as an Error: the run fails on it by itself.
+        @{ Match = '^AUTOMATION skipped \S+: this build has no archive reader and the ship is not prepared$'; Kind = 'log' }
     )
 }

@@ -15,12 +15,16 @@
 #
 # A variant directory is removed when BOTH hold:
 #   - no file in it was written in the last -Hours hours (a build in use today is never touched), and
-#   - it is not the newest variant of its unit (same fingerprint name, features, target kind, profile, flags), or it
-#     is older than -MaxAgeDays (default 14; 0 disables).
-# Directories without a fingerprint (build scripts' OUT_DIRs) are kept. `incremental` directories are removed whole
-# (incremental compilation is off in the dev profile). Uplifted artifacts (<profile>/*.exe, *.dll, examples) stay.
+#   - it is not the newest variant of its unit (same fingerprint name, features, target kind, profile, flags). The
+#     newest variant of a unit is never removed, however old it is.
+# Only what cargo made is a variant: a directory named by a unit hash (16 hex digits) whose `fingerprint` holds only
+# cargo's unit fingerprints. Any other directory in a package directory is reported and left alone, and directories
+# without a fingerprint (build scripts' OUT_DIRs) are kept. rustc's incremental caches
+# (`incremental\<crate>-<id>\s-...`; incremental compilation is off in the dev profile) are removed, anything else
+# found in `incremental` is not. Uplifted artifacts (<profile>/*.exe, *.dll, examples) stay.
 # Removing a variant can only cost a rebuild: cargo checks fingerprints before it uses anything.
 #
+# The target itself must be a real directory: a `target` that is a junction to another checkout's is refused.
 # Only a recognised cargo profile is pruned: a directory directly under the target, or under a target-triple directory
 # there, that holds cargo's own `.cargo-lock` beside a `build` directory. Its cargo locks are taken first and held
 # while it is pruned; a profile a build holds is skipped and the script exits 2, and a directory without the lock
@@ -30,8 +34,7 @@
 # Never the whole target, never `cargo clean`.
 param(
     [string]$Target = '',
-    [double]$Hours = 24,
-    [int]$MaxAgeDays = 14,
+    [ValidateRange(0, 100000)][double]$Hours = 24,
     [switch]$Apply,
     [switch]$AllPackages,
     [switch]$Quiet
@@ -40,13 +43,18 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 if (-not $Target) { $Target = Join-Path $root 'target' }
 if (-not (Test-Path -LiteralPath $Target -PathType Container)) { throw "no target directory at $Target" }
-$Target = (Resolve-Path -LiteralPath $Target).Path
+$Target = (Resolve-Path -LiteralPath $Target).Path.TrimEnd('\')
+# A target that is itself a junction or a symbolic link is another checkout's directory (older worktrees link `target`
+# to the main checkout's): pruning "this" target would prune that one. Refused before anything is read through it;
+# name the real directory to prune it.
+if ((Get-Item -LiteralPath $Target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw "$Target is a link to another directory: nothing is read or removed through it (give -Target the real directory)"
+}
 if (-not (Test-Path -LiteralPath (Join-Path $Target 'CACHEDIR.TAG'))) {
     throw "$Target has no CACHEDIR.TAG: not a cargo target directory, nothing is removed"
 }
 $now = [DateTime]::UtcNow
 $recent = $now.AddHours(-$Hours)
-$oldest = if ($MaxAgeDays -gt 0) { $now.AddDays(-$MaxAgeDays) } else { [DateTime]::MinValue }
 
 function Test-Reparse([string]$Path) {
     [bool]((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
@@ -70,6 +78,27 @@ function Get-DirStat([string]$Path) {
     [pscustomobject]@{ Size = $size; Newest = $newest; Reparse = $reparse }
 }
 function Format-GB([long]$Bytes) { '{0:N2}' -f ($Bytes / 1GB) }
+
+# cargo names a unit's directory by its 16-hex-digit metadata hash, and a unit's fingerprint file
+# `[<flavor>-]<target kind>-<target name>` (`lib-uc_rules`, `test-integration-test-walk_exit`,
+# `run-build-script-build-script-build`), with a `.json` beside it that holds the fingerprint's fields.
+$hashName = '^[0-9a-f]{16}$'
+$unitName = '^(?:(?:test|doc|bench|run)-)?(?:lib|bin|example|integration-test|bench|build-script)-[\w.+-]+$'
+# The grouping key of a variant directory's fingerprints, or $null when the directory is not recognisably cargo's:
+# every .json there must be a unit fingerprint (the name's form, the hash file beside it, cargo's fields).
+function Get-UnitKey([string]$FingerprintDir) {
+    $parts = @()
+    foreach ($j in Get-ChildItem -LiteralPath $FingerprintDir -File -Filter *.json -Force | Sort-Object Name) {
+        if ($j.BaseName -cnotmatch $unitName) { return $null }
+        if (-not (Test-Path -LiteralPath (Join-Path $FingerprintDir $j.BaseName) -PathType Leaf)) { return $null }
+        try { $d = Get-Content -LiteralPath $j.FullName -Raw | ConvertFrom-Json } catch { return $null }
+        if ($null -eq $d) { return $null }
+        $names = @($d.PSObject.Properties.Name)
+        foreach ($field in 'rustc', 'features', 'target', 'profile', 'deps', 'local') { if ($names -notcontains $field) { return $null } }
+        $parts += "$($j.BaseName)|$($d.features)|$($d.target)|$($d.profile)|$($d.rustflags -join ' ')|$($d.compile_kind)"
+    }
+    return ($parts -join ';')   # empty: no fingerprint written yet (an interrupted build), nothing to group by
+}
 
 # The workspace's package names (cargo's directory names are the package names).
 $workspace = @{}
@@ -120,49 +149,54 @@ foreach ($profileDir in $profiles) {
             Write-Host "BUSY $rel : its cargo lock could not be taken (a build holds it, or it is gone); skipped"
             continue
         }
+        # rustc's incremental caches: <profile>\incremental\<crate>-<id>\s-<session>... Each such directory is removed;
+        # anything else found there (another name, other content, a link) is left alone, and so is `incremental` itself.
         $incremental = Join-Path $profileDir 'incremental'
-        $s = if (Test-Path -LiteralPath $incremental -PathType Container) { Get-DirStat $incremental } else { $null }
-        if ($s -and $s.Reparse) { $skipped += "$rel\incremental (is or holds a link)" }
-        elseif ($s) {
-            $total += $s.Size
-            $rows += [pscustomobject]@{ Profile = $rel; Package = '(incremental)'; Variants = 1; Remove = 1; Bytes = $s.Size; RemoveBytes = $s.Size }
-            if ($Apply) {
-                try { [IO.Directory]::Delete($incremental, $true); $removedBytes += $s.Size; $removedCount++ }
-                catch { $failed++; Write-Host "  could not remove $incremental : $($_.Exception.Message)" }
-            } else { $removedBytes += $s.Size; $removedCount++ }
+        if ((Test-Path -LiteralPath $incremental -PathType Container) -and (Test-Reparse $incremental)) { $skipped += "$rel\incremental (a link)" }
+        elseif (Test-Path -LiteralPath $incremental -PathType Container) {
+            $incBytes = [long]0; $incRemoved = [long]0; $incCount = 0; $incAll = 0
+            foreach ($c in Get-ChildItem -LiteralPath $incremental -Directory -Force) {
+                $incAll++
+                $s = Get-DirStat $c.FullName
+                $incBytes += $s.Size
+                if ($s.Reparse) { $skipped += "$rel\incremental\$($c.Name) (is or holds a link)"; continue }
+                $foreign = @(Get-ChildItem -LiteralPath $c.FullName -Force | Where-Object { $_.Name -cnotmatch '^s-[0-9a-z]+-[0-9a-z]+(-[0-9a-z]+)?(-working)?(\.lock)?$' })
+                if ($c.Name -cnotmatch '^[A-Za-z0-9_]+-[0-9a-z]+$' -or $foreign.Count) { $skipped += "$rel\incremental\$($c.Name) (not an incremental cache)"; continue }
+                if ($Apply) {
+                    try { [IO.Directory]::Delete($c.FullName, $true); $incRemoved += $s.Size; $incCount++ }
+                    catch { $failed++; Write-Host "  could not remove $($c.FullName) : $($_.Exception.Message)" }
+                } else { $incRemoved += $s.Size; $incCount++ }
+            }
+            $total += $incBytes; $removedBytes += $incRemoved; $removedCount += $incCount
+            if ($incCount) { $rows += [pscustomobject]@{ Profile = $rel; Package = '(incremental)'; Variants = $incAll; Remove = $incCount; Bytes = $incBytes; RemoveBytes = $incRemoved } }
         }
         foreach ($pkg in Get-ChildItem -LiteralPath (Join-Path $profileDir 'build') -Directory -Force) {
             # A package directory that is a link holds another target's variants, under that target's locks.
             if (Test-Reparse $pkg.FullName) { $skipped += "$rel\build\$($pkg.Name) (a link)"; continue }
-            $variants = @()
+            $variants = @(); $pkgBytes = [long]0
             foreach ($v in Get-ChildItem -LiteralPath $pkg.FullName -Directory -Force) {
                 $s = Get-DirStat $v.FullName
                 if ($s.Reparse) { $skipped += "$rel\build\$($pkg.Name)\$($v.Name) (is or holds a link)"; continue }
-                $key = $null
+                $pkgBytes += $s.Size
+                # Only what cargo made is a candidate: a directory named by a unit hash (16 hex digits) whose
+                # `fingerprint` holds nothing but cargo's unit fingerprints. Anything else (a backup, notes, a
+                # directory someone put there) is not a variant and is left alone, whatever its age.
+                if ($v.Name -cnotmatch $hashName) { $skipped += "$rel\build\$($pkg.Name)\$($v.Name) (not a cargo unit directory)"; continue }
                 $fp = Join-Path $v.FullName 'fingerprint'
-                if (Test-Path -LiteralPath $fp) {
-                    $parts = foreach ($j in Get-ChildItem -LiteralPath $fp -Filter *.json | Sort-Object Name) {
-                        $unit = $j.BaseName
-                        try {
-                            $d = Get-Content -LiteralPath $j.FullName -Raw | ConvertFrom-Json
-                            "$unit|$($d.features)|$($d.target)|$($d.profile)|$($d.rustflags -join ' ')|$($d.compile_kind)"
-                        } catch { "$unit|?" }
-                    }
-                    if ($parts) { $key = $parts -join ';' }
-                }
+                if (-not (Test-Path -LiteralPath $fp -PathType Container)) { continue }   # a build script's OUT_DIR: kept
+                $key = Get-UnitKey $fp
+                if ($key -eq '') { continue }   # cargo's, but without a fingerprint yet: kept
+                if (-not $key) { $skipped += "$rel\build\$($pkg.Name)\$($v.Name) (no recognisable unit fingerprint)"; continue }
                 $variants += [pscustomobject]@{ Path = $v.FullName; Size = $s.Size; Newest = $s.Newest; Key = $key }
             }
-            $pkgBytes = ($variants | Measure-Object Size -Sum).Sum
-            if (-not $pkgBytes) { $pkgBytes = 0 }
             $total += $pkgBytes
             if (-not $AllPackages -and -not $workspace.ContainsKey($pkg.Name)) { continue }
             $remove = @()
-            foreach ($g in $variants | Where-Object { $_.Key } | Group-Object Key) {
+            foreach ($g in $variants | Group-Object Key) {
+                # The newest variant of a unit is never removed, however old: it is the one cargo finds `Fresh`.
                 $ordered = @($g.Group | Sort-Object Newest -Descending)
-                for ($i = 0; $i -lt $ordered.Count; $i++) {
-                    $v = $ordered[$i]
-                    if ($v.Newest -ge $recent) { continue }                    # written today: in use
-                    if ($i -gt 0 -or $v.Newest -lt $oldest) { $remove += $v }  # superseded, or past the age cap
+                for ($i = 1; $i -lt $ordered.Count; $i++) {
+                    if ($ordered[$i].Newest -lt $recent) { $remove += $ordered[$i] }   # superseded, and not written today
                 }
             }
             $bytes = [long]0
@@ -191,8 +225,8 @@ if (-not $Quiet) {
 }
 foreach ($s in $skipped) { Write-Host "SKIPPED $s : left alone" }
 # `build` and `incremental` are what grows; the uplifted artifacts beside them are not measured.
-Write-Host ("PRUNE_TARGET target={0} mode={1} build_gb_before={2} {3}_gb={4} build_gb_after={5} directories={6} failed={7} busy={8} skipped={11} hours={9} max_age_days={10}" -f `
+Write-Host ("PRUNE_TARGET target={0} mode={1} build_gb_before={2} {3}_gb={4} build_gb_after={5} directories={6} failed={7} busy={8} skipped={10} hours={9}" -f `
     $Target, $(if ($Apply) { 'apply' } else { 'dry-run' }), (Format-GB $total), $verb.Replace(' ', '_'), (Format-GB $removedBytes),
-    (Format-GB ($total - $removedBytes)), $removedCount, $failed, $busy.Count, $Hours, $MaxAgeDays, $skipped.Count)
+    (Format-GB ($total - $removedBytes)), $removedCount, $failed, $busy.Count, $Hours, $skipped.Count)
 if (-not $Apply) { Write-Host 'dry run: nothing was removed (-Apply removes)' }
 if ($busy.Count -or $failed) { exit 2 }

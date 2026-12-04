@@ -15,11 +15,14 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 . "$root\scripts\lib\editor.ps1"
 if (-not $OutDir) { $OutDir = "out\f10pr2\terrain-checks-$(Get-Date -Format yyyyMMdd-HHmmss)" }
-$OutDir = [System.IO.Path]::GetFullPath((Join-Path $root $OutDir))
+# Relative to the repository root; an absolute one is taken as it is (Windows PowerShell's Join-Path would prefix it).
+if (-not [System.IO.Path]::IsPathRooted($OutDir)) { $OutDir = Join-Path $root $OutDir }
+$OutDir = [System.IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $editor = "$Engine\Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
 $project = "$root\game\UnrealCitizen.uproject"
 $writer = "$root\target\debug\scviewer.exe"
+foreach ($needed in $editor, $writer) { if (-not (Test-Path -LiteralPath $needed -PathType Leaf)) { throw "f10_terrain_checks needs $needed" } }
 $report = "$OutDir\checks.txt"
 $script:failures = 0
 function Note([string]$Line) { $Line | Out-File -FilePath $report -Append -Encoding utf8; $Line | Out-Host }
@@ -33,8 +36,9 @@ function Check([string]$Name, [string[]]$Extra) {
     $script:n++
     $log = "$OutDir\$($script:n)-$Name.log"
     # scripts/lib/editor.ps1: waits for the editor alone (not zenserver); a check still running after an hour is killed
-    # and reported as exit -1 (UE_EDITOR_TIMEOUT_MIN overrides).
-    $p = Invoke-Editor -Editor $editor -Log $log -TimeoutMin 60 -Arguments (@("`"$project`"", '-run=SCPrepare', "-Scenario=$Scenario", '-Check') + $Extra + @('-unattended', '-nosplash', '-nopause', "-abslog=`"$log`""))
+    # and reported as exit -1 (UE_EDITOR_TIMEOUT_MIN overrides). Each extra argument is one element, quoted here when
+    # it holds a space (-SimPackCli="C:\a b\writer.exe"): Start-Process joins the list and quotes nothing.
+    $p = Invoke-Editor -Editor $editor -Log $log -TimeoutMin 60 -Arguments (@("`"$project`"", '-run=SCPrepare', "-Scenario=$Scenario", '-Check') + @($Extra | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ }) + @('-unattended', '-nosplash', '-nopause', "-abslog=`"$log`""))
     $text = $p.Text
     # A timeout is no result: the refusal checks below expect a non-zero exit, which a killed editor's -1 would
     # satisfy. The gate fails here, before anything is judged (the finally blocks still restore the files).

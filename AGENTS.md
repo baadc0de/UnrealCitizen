@@ -86,13 +86,17 @@ inherit for all Rust that touches the vendored crates).
   cargo 1.100 keeps each unit under `target/<profile>/build/<package>/<hash>/`, one `<hash>` per variant (another
   checkout's path, feature set, flags or lock file): `cargo sweep --maxsize` does not know that layout and cleans
   nothing. The script removes, for workspace packages only, variant directories that are not the newest of their
-  unit and were not written in the last 24 hours (`-Hours`), anything older than 14 days (`-MaxAgeDays`), and the
-  `incremental` directories (incremental compilation is off in the dev profile; its caches reached 15 GB). It prunes
-  only a recognised cargo profile (a directory under the target, or under a target-triple directory, with cargo's
-  `.cargo-lock` beside `build`), holds that profile's cargo locks while it works and skips a profile a build holds;
-  it never goes through a junction or symbolic link (a linked profile, package or variant is reported and left
-  alone); removing a variant can only cost a rebuild. Never a blind `cargo clean`.
-- Disk: `scripts/worktree_report.ps1` (report only; `-Markdown`) lists every worktree's branch, whether it is merged,
+  unit and were not written in the last 24 hours (`-Hours`); a unit's newest variant stays however old it is. It
+  also removes rustc's incremental caches (incremental compilation is off in the dev profile; they reached 15 GB).
+  It removes only what is recognisably cargo's: in a recognised profile (a directory under the target, or under a
+  target-triple directory, with cargo's `.cargo-lock` beside `build`), a directory named by a 16-digit unit hash
+  whose `fingerprint` holds only unit fingerprints; anything else there is reported and left alone. It holds the
+  profile's cargo locks while it works and skips a profile a build holds; it never goes through a junction or
+  symbolic link, and refuses a target that is itself one (an older worktree's `target` linked to the main
+  checkout's: name the real directory). Removing a variant can only cost a rebuild. Never a blind `cargo clean`.
+- Disk: `scripts/worktree_report.ps1` (report only; `-Markdown`) lists every worktree's branch, whether it is merged
+  (`yes`: its head is on `origin/main`; `squash`: GitHub has a merged pull request with exactly this head, its merge
+  on `origin/main`; `+dirty`: uncommitted files, which no merge covers),
   and the size of its `target`, `cache`, `out`, `game/Content/SC`, Unreal `Intermediate` and `Saved/StagedBuilds`. Each
   worktree builds its own archive cache (up to its cap) and prepared content, and nothing retires a merged worktree:
   the owner decides what goes. Regenerable, largest first: a merged worktree as a whole, stale `out/` directories,
@@ -177,8 +181,8 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
   - **The gate is `-Full`**, once per push after the last C++, editor-loaded Rust, asset or configuration change: it
     rebuilds `ucsim.dll` and `scbridge.dll`, each with its C header checked against the Rust ABI and the staged copy
     (`-NoHeaderWrite`: drift fails, never repaired there), the writer (into `./target`) and the editor target, and
-    runs every automation test of the game project (346 tests; the editor takes 3 to 6 minutes, warm to cold
-    derived data, measured 182–368 s), plus the viewer project's when anything under `viewer/` changed. The rebuild
+    runs every automation test of the game project (the count moves with every merge: `-Full -DryRun` prints it; the
+    editor took 3 to 6 minutes, warm to cold derived data, 182–368 s for the 346 tests of 2026-12-04), plus the viewer project's when anything under `viewer/` changed. The rebuild
     steps before the editor starts cost about a minute with nothing to rebuild: each step's seconds and
     `rebuild_seconds=` are printed (the summary line's `seconds=` is the editor alone). A fresh worktree pays for a
     whole editor-target build and a cold archive cache on its first run.
@@ -196,12 +200,21 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     `-nullrhi`, a module the run projects do not load) are listed as outstanding gates. `-Filter 'A+B'` names groups
     (each must name a test); `-DryRun -Why` shows the selection, the reasons and the rebuilds.
     `game/scripts/sim-tests.ps1` (two fresh-editor runs) is for session-lifetime checks.
-  - Every script that starts the editor goes through `Invoke-Editor` (`scripts/lib/editor.ps1`: `ue_tests.ps1`,
-    `sim-tests.ps1`, `f10_record_checks.ps1`, `f10_terrain_checks.ps1`, `package_showcase.ps1`'s writer digest): it
-    waits for the editor alone (`Start-Process -Wait` also waits for the zenserver the editor leaves running, and
-    never returns on a machine where this editor started it) and kills an editor that outlives its time limit
-    (`$env:UE_EDITOR_TIMEOUT_MIN` overrides every script's limit). A new script uses it; none calls
-    `Start-Process -Wait` on the editor.
+  - **A dedicated gate passes `-RequireWitness`** (`& scripts/ue_tests.ps1 -Filter <test> -RequireWitness -ExtraArgs
+    @('-SCPackage=<export root>')`; also on `sim-tests.ps1`): the named test passes again when its prerequisite is
+    still missing (a wrong path, a scenario that is not prepared), and the switch makes that early exit, or a selected
+    test that cannot run here, a failure. The table's `Run` commands are written that way and are PowerShell command
+    lines for the repository root as they stand. The recognition of an early exit is a convention (the forms above
+    and the untagged lines `scripts/lib/editor.ps1` lists): a test that returns early says `<TAG> ... skipped`.
+  - The scripts of this repository that run the editor to completion go through `Invoke-Editor`
+    (`scripts/lib/editor.ps1`: `ue_tests.ps1`, `sim-tests.ps1` and with it `contact_gate.ps1` and
+    `record_only_startup.ps1`, `f10_record_checks.ps1`, `f10_terrain_checks.ps1`, every editor run of
+    `package_showcase.ps1`): it waits for the editor alone (`Start-Process -Wait` also waits for the zenserver the
+    editor leaves running, and never returns on a machine where this editor started it), reads only the log of this
+    launch, and kills an editor that outlives its time limit (`$env:UE_EDITOR_TIMEOUT_MIN` overrides every script's
+    limit). A timeout is a failure, never a refusal: a check that expects the editor to refuse something judges the
+    commandlet's own line, not a non-zero exit. A new script uses it; none calls `Start-Process -Wait` on the
+    editor.
 - **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
   packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
   a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack

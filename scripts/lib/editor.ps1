@@ -31,7 +31,11 @@ function Invoke-Editor {
         [double]$TimeoutMin = 60
     )
     if ($env:UE_EDITOR_TIMEOUT_MIN) { $TimeoutMin = [double]$env:UE_EDITOR_TIMEOUT_MIN }
-    if (-not (Test-Path -LiteralPath $Editor)) { throw "no editor at $Editor (build the engine, or give -Engine / UE_ENGINE_ROOT)" }
+    if (-not ($TimeoutMin -gt 0)) { throw "the editor's time limit must be positive (-TimeoutMin / UE_EDITOR_TIMEOUT_MIN: $TimeoutMin)" }
+    if (-not (Test-Path -LiteralPath $Editor -PathType Leaf)) { throw "no editor at $Editor (build the engine, or give -Engine / UE_ENGINE_ROOT)" }
+    # The log is this launch's or nothing: an earlier run's file at the same path would be read as this run's result
+    # if the editor wrote none.
+    if ($Log -and (Test-Path -LiteralPath $Log)) { Remove-Item -LiteralPath $Log -Force }
     $start = Get-Date
     $p = Start-Process -FilePath $Editor -PassThru -NoNewWindow -ArgumentList $Arguments
     $null = $p.Handle   # keeps the exit code readable after the process is gone
@@ -59,23 +63,38 @@ function Get-AutomationResults([string]$Text) {
 }
 
 # The prerequisite exits an editor log holds, judged against the checked-in table (scripts/lib/prerequisite_exits.psd1).
-# Returns Gates (entries of kind 'gate': Message, Test, Gate) and Unknown (messages no entry matches).
-# A tag, then within the same clause "skipped" ("UCGRANT_GATE scenario skipped: ...", "UCDEEP the vehicle-change
-# input-identity case skipped: ..."; no '=' or ':' between, so importer lines like "nanite=skipped:translucent" are not
-# caught), or "Supply -<switch>"; one entry per message (the log repeats each with " [log]" and a source path).
+# Returns Gates (entries of kind 'gate': Message, Test, Gate, Run) and Unknown (messages no entry matches).
+# What is recognised as such a message, one entry per message (the log repeats each with " [log]" and a source path):
+#   - a tag, then within the same clause "skipped" ("UCGRANT_GATE scenario skipped: ...", "UCDEEP the vehicle-change
+#     input-identity case skipped: ..."; no '=' or ':' between, so importer lines like "nanite=skipped:translucent"
+#     are not caught);
+#   - "Supply -<switch>";
+#   - the untagged lines listed in $untagged below, each added with the test that prints it.
+# This is a convention, not a proof: a test that returns early with a message of another form is not seen. A new
+# early exit says "<TAG> ... skipped" or is added to $untagged, and gets its entry in the table.
 # -Engine: the engine fork's root, for the {editor} a gate command names ({project} is this repository's game project).
 function Get-PrerequisiteExits([string]$Text,
         [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' })) {
     $table = (Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'prerequisite_exits.psd1')).Entries
+    foreach ($e in $table) {
+        if (-not $e.Match -or $e.Match -notmatch '^\^.*\$$' -or $e.Kind -notin 'gate', 'log' -or ($e.Kind -eq 'gate' -and -not ($e.Test -and $e.Gate -and $e.Run))) {
+            throw "prerequisite_exits.psd1: a malformed entry (Match anchored with ^ and `$, Kind gate|log, a gate with Test, Gate and Run): $($e.Match)"
+        }
+    }
+    # SCRpcServerTests.cpp (SCBridge.Rpc.Server): the bind restriction probed from no address.
+    $untagged = 'no IPv4 adapter address besides loopback\b'
     $editorExe = Join-Path $Engine 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
     $project = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path 'game\UnrealCitizen.uproject'
-    $messages = @([regex]::Matches($Text, '(\b[A-Z][A-Z0-9_]{3,}\b[^\r\n=:\[\]]{0,60}?\bskipped\b|\bSupply -[A-Za-z])[^\r\n]*') |
+    $messages = @([regex]::Matches($Text, "(\b[A-Z][A-Z0-9_]{3,}\b[^\r\n=:\[\]]{0,60}?\bskipped\b|\bSupply -[A-Za-z]|\b$untagged)[^\r\n]*") |
         ForEach-Object { ($_.Value -replace '\s*\[log\]\s*$', '') -replace '\s*\[[A-Z]:\\[^\]]*\]\s*$', '' } | Sort-Object -Unique)
     $gates = @(); $unknown = @()
     foreach ($m in $messages) {
         $entry = $table | Where-Object { $m -cmatch $_.Match } | Select-Object -First 1
         if (-not $entry) { $unknown += $m }
-        elseif ($entry.Kind -eq 'gate') { $gates += [pscustomobject]@{ Message = $m; Test = $entry.Test; Gate = $entry.Gate.Replace('{editor}', $editorExe).Replace('{project}', $project) } }
+        elseif ($entry.Kind -eq 'gate') {
+            $gates += [pscustomobject]@{ Message = $m; Test = $entry.Test; Gate = $entry.Gate
+                                         Run = $entry.Run.Replace('{editor}', $editorExe).Replace('{project}', $project) }
+        }
     }
     [pscustomobject]@{ Gates = $gates; Unknown = $unknown }
 }

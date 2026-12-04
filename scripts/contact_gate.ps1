@@ -139,9 +139,19 @@ try {
     $text = (& $bot --contact-gate $vehicle $envPack) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw 'uc-bot --contact-gate failed on Windows' }
     [System.IO.File]::WriteAllText($windowsRules, $text, $utf8)
-    $flipped = &$bot --pack $bad 2>&1 | ForEach-Object { "$_" }
-    $lines += "windows flipped pack exit=$LASTEXITCODE $flipped"
-    if ($LASTEXITCODE -eq 0) { throw 'Windows accepted a flipped pack' }
+    # A refusal is the bot's own: its rejection exit (1) with the checksum diagnostic for this very file. Any other
+    # non-zero exit (the file not copied into Arch, a build that failed, a crash) is a setup failure, not a refusal.
+    function Assert-FlippedRefusal([string]$Where, [int]$Exit, [string[]]$Output) {
+        if ($Exit -eq 0) { throw "$Where accepted a flipped pack" }
+        $diagnostic = @($Output | Where-Object { $_ -match 'flipped\.ucpack: simulation pack checksum mismatch' })
+        if ($Exit -ne 1 -or -not $diagnostic.Count) {
+            throw "$Where did not refuse the flipped pack as such (exit $Exit, expected 1 with 'flipped.ucpack: simulation pack checksum mismatch'): $($Output -join ' | ')"
+        }
+    }
+    $flipped = @(& $bot --pack $bad 2>&1 | ForEach-Object { "$_" })
+    $flippedExit = $LASTEXITCODE
+    $lines += "windows flipped pack exit=$flippedExit $flipped"
+    Assert-FlippedRefusal 'Windows' $flippedExit $flipped
 
     # Every Arch run builds the bot and runs it, nothing else (build_linux.ps1 -BotOnly; it passes each argument whole
     # and an existing Windows file as its WSL path). The replay workspace's Linux tests are check_determinism.ps1's.
@@ -150,9 +160,10 @@ try {
     $text = (& $linux -BotOnly --contact-gate $vehicle $envPack 2>$null) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw 'uc-bot --contact-gate failed in Arch' }
     [System.IO.File]::WriteAllText($linuxRules, $text, $utf8)
-    $flippedLinux = & $linux -BotOnly --pack $bad 2>&1 | ForEach-Object { "$_" } | Select-Object -Last 1
-    $lines += "linux flipped pack exit=$LASTEXITCODE $flippedLinux"
-    if ($LASTEXITCODE -eq 0) { throw 'Arch accepted a flipped pack' }
+    $flippedLinux = @(& $linux -BotOnly --pack $bad 2>&1 | ForEach-Object { "$_" })
+    $flippedExit = $LASTEXITCODE
+    $lines += "linux flipped pack exit=$flippedExit $($flippedLinux | Select-Object -Last 1)"
+    Assert-FlippedRefusal 'Arch' $flippedExit $flippedLinux
     # The session loads each pack under its recorded digest and refuses a mismatched digest or a flipped byte.
     foreach ($pack in @(@($vehicle, $vehicleDigest), @($envPack, $environmentDigest))) {
         $win = & $bot --session-pack $pack[0] $pack[1]
@@ -206,7 +217,7 @@ try {
     $launched = Get-Date
     # In-process, one editor argument per element (sim-tests quotes a value with spaces): paths with spaces stay whole.
     $global:LASTEXITCODE = 0
-    & "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Contact.Gate -OutDir $editorDir -Engine $Engine -ExtraArgs @(
+    & "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Contact.Gate -RequireWitness -OutDir $editorDir -Engine $Engine -ExtraArgs @(
         "-Scenario=$Scenario", "-ScenarioRecord=$ScenarioRecord", "-UCContactEnvironment=$Environment", "-UCContactRules=$linuxRules",
         "-UCContactOut=$unreal", "-UCContactRun=$run", "-UCContactPads=$padsFile", "-UCContactVehicle=$vehicleIndex", "-UCContactPlacement=$placementId",
         "-UCContactResting=$restingFile", $(if ($OverridePilotActor) { "-UCContactActorOverride=pilot" } else { "-UCContactActorOverride=none" })) | Out-Host

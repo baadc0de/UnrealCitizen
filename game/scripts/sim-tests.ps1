@@ -12,6 +12,9 @@ param([int]$Runs = 2, [string]$Filter = 'UnrealCitizen.Sim+UnrealCitizen.Grants+
       [string[]]$ExtraArgs = @(),
       # Per run: an editor still running after this many minutes is killed and the run fails (UE_EDITOR_TIMEOUT_MIN overrides).
       [double]$TimeoutMin = 45,
+      # A dedicated gate's run: fail when a test exits early for a missing prerequisite (scripts/lib/prerequisite_exits.psd1)
+      # instead of passing without checking. Without it such exits are listed, and an unknown one still fails.
+      [switch]$RequireWitness,
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
 $ErrorActionPreference = 'Stop'
 # Format-EditorArg, Invoke-Editor (waits for the editor alone, with the time limit), Get-AutomationResults.
@@ -41,15 +44,21 @@ try {
         $opened = ([regex]::Matches($text, 'UCSIM_SESSION open ')).Count
         $closed = ([regex]::Matches($text, 'UCSIM_SESSION closed ')).Count
         $lifetime = [regex]::Matches($text, '(UCSIM_(LIFETIME|REPEAT|TICK|RESTART|BUSY)|UCGRANT_GATE) [^\r\n]*') | ForEach-Object { $_.Value }
-        $ok = $p.ExitCode -eq 0 -and $tests.Count -gt 0 -and -not ($tests | Where-Object Result -ne 'Success') -and $opened -eq $closed
+        # Early exits (scripts/lib/editor.ps1): a known one is listed with its gate, and fails the run under
+        # -RequireWitness; one the table does not know always fails it.
+        $pre = Get-PrerequisiteExits $text -Engine $Engine
+        $ok = $p.ExitCode -eq 0 -and $tests.Count -gt 0 -and -not ($tests | Where-Object Result -ne 'Success') -and $opened -eq $closed -and
+            -not $pre.Unknown.Count -and -not ($RequireWitness -and $pre.Gates.Count)
         if (-not $ok) { $failed = $true }
         $summary += [pscustomobject]@{
             run = $run; exit = $p.ExitCode; timed_out = $p.TimedOut; seconds = $p.Seconds; tests = $tests.Count
             failed = @($tests | Where-Object Result -ne 'Success' | ForEach-Object Test); sessions_opened = $opened; sessions_closed = $closed
-            lifetime = @($lifetime); pass = $ok
+            lifetime = @($lifetime); prerequisite_exits = @($pre.Gates | ForEach-Object Message); unknown_prerequisite_exits = @($pre.Unknown); pass = $ok
         }
         $tests | Format-Table -AutoSize | Out-Host
-        "run $run exit=$($p.ExitCode) tests=$($tests.Count) sessions opened=$opened closed=$closed"
+        "run $run exit=$($p.ExitCode) timed_out=$($p.TimedOut) tests=$($tests.Count) sessions opened=$opened closed=$closed prerequisite_exits=$($pre.Gates.Count) unknown_prerequisite_exits=$($pre.Unknown.Count)"
+        $pre.Gates | ForEach-Object { "  prerequisite exit$(if ($RequireWitness) { ' (FAILS: -RequireWitness)' }): $($_.Message)"; "      run: $($_.Run)" }
+        $pre.Unknown | ForEach-Object { "  UNKNOWN prerequisite exit (FAILS; add it to scripts/lib/prerequisite_exits.psd1): $_" }
         $lifetime | ForEach-Object { "  $_" }
     }
 } finally { Pop-Location }
