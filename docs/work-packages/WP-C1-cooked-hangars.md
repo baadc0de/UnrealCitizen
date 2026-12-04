@@ -67,10 +67,10 @@ here; the list is meant to be empty, and each entry names what removes it.
 
 | What | Where | Cost (editor host, `c2_hangar`) | In a packaged build | Removed by |
 |---|---|---|---|---|
-| Emissive Lumen proxies (hidden opaque copies of glowing sections Lumen cannot see) | `FSCEmissive::SetLumen` from `USCViewerSubsystem` when a prepared environment has loaded; the prep destroys them (`SCCookLibrary.cpp`) | 0.55 to 0.57 s in the frame that finishes the hangar (`build_s`; `derive_s` 0.45) | **Absent**: the build is `WITH_EDITOR` only, so a packaged game has no proxies for anything; a prepared ship has none in any build (`StepCookedShip` never asks), an imported ship has them | VIEW-2 (not done): the prep builds and saves them, see the plan below |
+| Emissive Lumen proxies (hidden opaque copies of glowing sections Lumen cannot see) | `FSCEmissive::SetLumen` from `USCViewerSubsystem` when a prepared environment has loaded; the prep destroys them (`SCCookLibrary.cpp`) | 0.55 to 0.57 s in the frame that finishes the hangar (`build_s`; `derive_s` 0.45); 0.46 s without the decal sections (2026-12-04) | **Absent**: the build is `WITH_EDITOR` only, so a packaged game has no proxies for anything; a prepared ship has none in any build (`StepCookedShip` never asks), an imported ship has them | VIEW-2 (not done): the prep builds and saves them, see the plan below |
 | Light shadow policy | `ASCVehicle::RefreshLightShadowPolicy` | not measured (a pass over the lights) | same | follows the quality settings at run time: stays |
 | Dirt parameters | `FSCDirt::Push` | not measured | same | follows the look settings at run time: stays |
-| The audio scene | `FSCAudioScene::LoadCooked` at `BeginPlay`; its records are read and parsed on a worker from `PostLoad` | see `docs/work-packages/WP-A1-audio.md`, "Cooked audio" | same | the manifest as a saved object (not done: it needs a member of `ASCVehicle`) |
+| The audio scene | `FSCAudioScene::LoadCooked` at `BeginPlay`; its records are read and parsed on a worker from `PostLoad` (VIEW-4) | game thread 3.3 ms for the C2, 1.7 ms for the hangar (was 68.0 and 24.7); the read itself 165 and 45 ms on a worker (`docs/work-packages/WP-A1-audio.md`, "Cooked audio at load") | same | the manifest as a saved object (not done: it needs a member of `ASCVehicle`) |
 
 **Plan for the emissive proxies (VIEW-2).** The pieces exist: `SetLumenProxies` (derive, build, place) and the cook's
 pool (`FCooker::Pool`, `Constant`, `MakePersistent`).

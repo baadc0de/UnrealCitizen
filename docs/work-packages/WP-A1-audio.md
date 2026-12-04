@@ -555,6 +555,29 @@ prepared actor references, `SCPrepareAudio::MakeWaves`; the staging keeps the ma
 `cook_ships.py` / `package_showcase.ps1`). Cooked levels bake their rigs, so they carry ambience and reverb; door, lift
 and panel sounds need a live import.
 
+**Cooked audio at load (VIEW-4, 2026-12-04).** A vehicle without spots, areas, audio entities, triggers, buses,
+entity classes, rooms or environments registers no scene, and prep leaves its `CookedAudio` empty (no staged files:
+a cargo box; a level prepared earlier still names its files and registers no scene either). The cooked scene is read
+and parsed off the game thread: `ASCVehicle::PostLoad` starts the read on a worker while the level streams
+(`FSCAudioScene::PreloadCooked`), `BeginPlay` registers it (`LoadCooked`), waiting only when the level came in before
+the read ended (the wait runs the read inline when no worker took it) and reading it itself when nothing preloaded
+it (a spawned actor). The interiors' spots and areas are parsed by the read, not handed over as text.
+`AUDIO_COOKED load_ms` reports game-thread milliseconds and stays under 5 ms; `media_ms` is its share spent on the
+SoundWave sources, `read_ms` the file reads and parsing wherever they ran, `preloaded` / `waited` say how the records
+arrived, `registered` whether a scene was added. `c2_hangar`, editor host (`game/scripts/rpc/scenario-launch.ps1`):
+
+| Level | `load_ms` before (2026-12-01) | `load_ms` after | `read_ms` (worker) | `media_ms` |
+|---|---|---|---|---|
+| C2 (586 media) | 68.0 | 3.3 | 164.5 | 0.8 |
+| Hangar (207 media) | 24.7 | 1.7 | 45.3 | 0.5 |
+| Player body (6 media) | 2.8 | 0.1 | 7.0 | 0.0 |
+| Cargo box levels (3) | 0.6 to 0.8 each, a scene each | no read, no scene | | |
+
+(The reads ran while other builds loaded the machine; before, the read was the game thread's.) Scenes registered: 3,
+before 6. Not done: the manifest as a saved object of the prepared level (no parse at all), which needs a member of
+`ASCVehicle`; and the `SCAudioTick` (CSV) record for `c2_hangar` (VIEW-7). Tests: `SCBridge.Audio.CookedLoad`,
+`SCBridge.Prepare.AudioSilent`.
+
 **Tests.** `starbreaker-wwise` 39, `starbreaker-3d` lib 991 (4 ignored; data tests include the C2 lift effects and "no
 `AudioTriggerSpotParams` class authors a default trigger"), `scbridge-ffi` audio 2; UE automation 177 of 181 (5 new
 `SCBridge.Audio.*` pass; the 4 known failures are Package.FolderTarImport, Player.KitRigAndWeapons,
