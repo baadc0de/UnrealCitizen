@@ -89,7 +89,7 @@ fn live_ships_hover_hold_turned_and_the_golem_crosses() {
     }
     sections.push(Section::new("phase1", Body::World(unbound(&w, None))));
     let (bundle, digest) = Bundle::decode(&Bundle { sections }.encode().unwrap()).unwrap();
-    let c = Arc::new(Content::new(uc_rules::interior::with_inert_interiors(bundle), *digest.as_bytes(), &Requirements::rules()).unwrap());
+    let c = Arc::new(Content::new(uc_rules::landing::with_inert_sections(bundle), *digest.as_bytes(), &Requirements::rules()).unwrap());
     let (hurston, city, xl, gg) = (frame(&w, HURSTON), frame(&w, CITY), frame(&w, XL), frame(&w, GG_HANGAR));
     let r_mm = c.body(hurston).unwrap().terrain_radius_um / 1_000;
     // Above Lorville: the extracted city pivot's position in Hurston's frame (the city frame's translation), pushed

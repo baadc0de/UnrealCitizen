@@ -1,7 +1,8 @@
 //! The session's content view (WP-F1 §1 "Content"): the simulation pack bundle under its digest, its vehicle assets
 //! in bundle order (a ship's content is the zero-based ordinal among them), the content frames, and the ruleset's
 //! required sections, checked when the session is created. WP-F6 PR 1: every ship's quantum section and every quantum
-//! destination admitted (WP-F6 §9, `crate::quantum`).
+//! destination admitted (WP-F6 §9, `crate::quantum`). WP-F7 PR 1: every ship's `landing` section (kind 9), the content
+//! resources (pads and frame apertures) and §3.3's bounds (`crate::landing`).
 use crate::{
     environment::{BodyRule, EXIT_MARGIN_UM, GRAVITY_MAX_UM_S2},
     flight::Quat,
@@ -27,18 +28,19 @@ pub const QUANTUM_SCHEMA: u32 = 1;
 pub const INTERIOR_SCHEMA: u32 = 1;
 impl Requirements {
     /// The production rules' requirements: the reference flight model's (a ship needs its `flight` section, schema 2)
-    /// and the ruleset's (its `quantum` section, schema 1, and its `interior`, schema 1); an environment needs its
-    /// `interior` (WP-F8 §3.4); a session needs nothing (a world it has must be schema 3).
+    /// and the ruleset's (its `quantum` section, schema 1, its `interior`, schema 1, and its `landing`, schema 1); an
+    /// environment needs its `interior` (WP-F8 §3.4); a session needs nothing (a world it has must be schema 3).
     pub fn rules() -> Self {
         Self::of::<crate::flight::Reference>()
     }
     /// The requirements under flight model `M` (WP-F4 §1 "Required sections"): the model's ship pairs, then the
-    /// ruleset's own `(quantum, 1)` (WP-F6 §3) and `(interior, 1)` (WP-F8 §3.4), required of every ship whatever the
-    /// model, and `(interior, 1)` of every environment.
+    /// ruleset's own `(quantum, 1)` (WP-F6 §3), `(interior, 1)` (WP-F8 §3.4) and `(landing, 1)` (WP-F7 §2), required
+    /// of every ship whatever the model, and `(interior, 1)` of every environment.
     pub fn of<M: crate::flight::FlightModel>() -> Self {
         let mut ship = M::required().to_vec();
         ship.push((SectionKind::Quantum, QUANTUM_SCHEMA));
         ship.push((SectionKind::Interior, INTERIOR_SCHEMA));
+        ship.push((SectionKind::Landing, crate::landing::LANDING_SCHEMA));
         Self {
             ship,
             environment: vec![(SectionKind::Interior, INTERIOR_SCHEMA)],
@@ -147,15 +149,19 @@ pub fn bundle_frames(bundle: &Bundle) -> Result<Vec<ContentFrame>, String> {
             t.validate(&s.id).map_err(|e| format!("terrain section {}: {e:#}", s.id))?;
         }
     }
-    match world {
+    let frames = match world {
         Some(w) => {
             let frames = world_frames(bundle, w)?;
             terrain_bodies(w, &terrains)?;
-            Ok(frames)
+            frames
         }
-        None if !terrains.is_empty() => Err("a terrain section needs the world section that holds its body".into()),
-        None => Ok(environment_frames(bundle)),
-    }
+        None if !terrains.is_empty() => return Err("a terrain section needs the world section that holds its body".into()),
+        None => environment_frames(bundle),
+    };
+    // WP-F7 §2, §3, §15: the landing sections against their vehicles, the content resources and the cluster bounds, here
+    // too so that every bundle check refuses what session creation refuses (`Content::checked` keeps the result).
+    crate::landing::admit(bundle, &frames)?;
+    Ok(frames)
 }
 /// WP-F3 §6: each terrain section's body path names a body frame of the world section, one terrain per body. Returns
 /// each terrain's world frame index.
@@ -358,6 +364,8 @@ pub struct Content {
     destinations: Vec<crate::quantum::Destination>,
     /// The bundle's `actor` sections' positions, in bundle order (a walker's content is its ordinal among them).
     actors: Vec<usize>,
+    /// WP-F7 §3: the content resources and what §3.3 and §15 admitted.
+    landing: crate::landing::Resources,
 }
 
 impl Content {
@@ -422,8 +430,8 @@ impl Content {
             if kind == SectionKind::Interior {
                 continue;
             }
-            // A ship companion: a required kind, or a flight or quantum section whatever the requirements.
-            let companion = matches!(kind, SectionKind::Flight | SectionKind::Quantum);
+            // A ship companion: a required kind, or a flight, quantum or landing section whatever the requirements.
+            let companion = matches!(kind, SectionKind::Flight | SectionKind::Quantum | SectionKind::Landing);
             if companion || requirements.ship.iter().any(|&(k, _)| k == kind) {
                 if !assets.contains(s.id.as_str()) {
                     return Err(format!(
@@ -500,8 +508,11 @@ impl Content {
             child_bodies.entry(f.parent).or_default().push(f.id);
         }
         let actors = bundle.sections.iter().enumerate().filter(|(_, s)| s.body.kind() == SectionKind::Actor).map(|(k, _)| k).collect();
+        // WP-F7 §3, §15: the landing sections, the content resources and the cluster bounds, over the admitted frames.
+        let landing = crate::landing::admit(&bundle, &frames)?;
         Ok(Self {
             actors,
+            landing,
             bundle,
             digest,
             vehicles,
@@ -520,6 +531,14 @@ impl Content {
     /// The world section's admitted quantum destinations, in its order (WP-F6 §9).
     pub fn destinations(&self) -> &[crate::quantum::Destination] {
         &self.destinations
+    }
+    /// WP-F7 §3: the bundle's pads and frame apertures (§3.1's order) and what §3.3 and §15 admitted.
+    pub fn landing(&self) -> &crate::landing::Resources {
+        &self.landing
+    }
+    /// A ship asset's `landing` section (WP-F7 §2), if the bundle has one.
+    pub fn vehicle_landing(&self, ordinal: u32) -> Option<&uc_pack::Landing> {
+        crate::landing::section::landing_of(&self.bundle, self.vehicle_id(ordinal)?)
     }
     /// A content frame by id.
     pub fn frame(&self, id: u32) -> Option<&ContentFrame> {

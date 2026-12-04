@@ -9,7 +9,8 @@ use uc_pack::interior::{ApertureRow, Grid, GridBox, Interior, Lift, Owner, Seat,
 use uc_pack::world::{Extent as WExtent, Grid as WGrid, Provenance};
 use uc_pack::{Actor, Body, Bundle, Kind, Layer, Object, Pack, Pose, PoseKind, Section, Transform};
 use uc_rules::content::{Extent, environment_frames};
-use uc_rules::interior::{V_SUP_UM_S, check_triangle_count, interior_grid_rule, with_inert_interiors};
+use uc_rules::interior::{V_SUP_UM_S, check_triangle_count, interior_grid_rule};
+use uc_rules::landing::with_inert_sections;
 use uc_rules::{Content, Requirements};
 
 macro_rules! fixture {
@@ -137,7 +138,7 @@ fn good() -> Vec<Section> {
     v
 }
 fn admit(sections: Vec<Section>) -> Result<Content, String> {
-    Content::new(Bundle { sections }, [8; 32], &Requirements::rules())
+    Content::new(uc_rules::landing::with_inert_landings(Bundle { sections }), [8; 32], &Requirements::rules())
 }
 #[track_caller]
 fn refused(sections: Vec<Section>, needles: &[&str]) {
@@ -183,7 +184,7 @@ fn ships_and_environments_require_their_interior() {
     v.extend(env_sections("hangar", None));
     refused(v.clone(), &["lacks its interior section"]);
     // The fixture migration makes it admissible.
-    Content::new(with_inert_interiors(Bundle { sections: v }), [0; 32], &Requirements::rules()).unwrap();
+    Content::new(with_inert_sections(Bundle { sections: v }), [0; 32], &Requirements::rules()).unwrap();
 }
 
 /// §3.5 (finding r6-1): an `interior` keyed to an environment id is admitted; one keyed to nothing, and a bundle where

@@ -791,6 +791,32 @@ every stated guarantee.
   the destination's frame, or into the deepest child body grid of it that contains the point. The marker must be fixed
   in the route frame; a destination on its parent's surface (Lorville) is refused by PR 2 whatever the path.
 
+## Amendments from WP-F7 PR 1
+
+Session admission (`uc_rules::landing::admit`, in `bundle_frames`, so every bundle check refuses what a session
+refuses; WP-F7 §3, §15):
+- **Content resources.** Every `Pad` pose and every aperture of an environment section bound to a content frame has a
+  64-bit id (BLAKE3 `derive_key("UnrealCitizen content resource v1")` over the kind byte, the environment section id
+  and the pose or aperture id, each length-prefixed; the first eight bytes, little-endian). A zero id or two resources
+  sharing one refuse the bundle, naming both; so do more than 65,536 pads or 2²⁰ frame apertures, and a landing area
+  whose pad is unusable (dimensions outside 1 to 2²⁵ mm, or a basis that is not a rotation within 2 × 10⁶ ppm²).
+- **Environment boxes.** Each environment section's integer AABB over every triangle of every layer, both aperture
+  endpoints; a section without triangles has the empty box, meets nothing and takes no check.
+- **Clusters.** A frame's anchor is its nearest ancestor-or-self that is a body frame or the root; the cluster of an
+  anchor is the environment frames with that anchor.
+- **Depth admission.** `S = ⌈√3 · 2²⁴ ÷ 60⌉ + B_max + R_max + C + Q + 2 mm + ⌈E_B⌉` (`R_max`, `B_max` the bundle's
+  largest contact reach and contact band): every corner of a body's own cluster's boxes, carried into its frame, within
+  `r_B − S` of its centre; every box of the cluster it sits in at least `r_B + h + S` from it; another body's
+  environments counted by that body's sphere.
+- **Static carry charges.** For every frame `F` and environment `E′` of one cluster, `S_W(F, E′)` (F5's per-link
+  position bound at the largest `‖d‖₁` of `E′`'s box grown by `W = 2²² mm + R_max`, plus `⌈R_s ÷ 2²⁶⌉ + 1` per rotated
+  link; a coordinate half turn pays the second only) at most 2²⁰ s-units. Every box within ±2⁶² mm of every frame of
+  its cluster.
+- **Body boundary round trip** (also amends WP-F5 §2.4's body admission): for every body `B` and proper ancestor `X`,
+  `ε(X, B)`, F5's per-link position bound summed over the links from `X` to `B` (its own spinning link included, exact
+  links 0) at the farthest point of `B`'s band; admitted when `2 · maxₓ ε ≤ h ÷ 2` (0.5 m). A spinning body's grid is
+  therefore at most about 103,000 km (F5's 2⁴⁸ µm stays the static bound); Hurston's round trip is 9.679 mm.
+
 ## 9. Out of scope
 
 - Gravity, atmosphere and spin laws (F5).

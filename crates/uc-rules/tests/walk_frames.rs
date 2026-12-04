@@ -58,7 +58,7 @@ fn content() -> Arc<Content> {
     sections.extend(vehicle("gridded", vec![grid], Some(Grid { gravity_um_s2: [0, 0, -9_810_000], inherit: false, extent: None })));
     sections.push(Section::new("route", SectionBody::World(world)));
     sections.push(Section::new("Player", SectionBody::Actor(actor)));
-    Arc::new(Content::new(Bundle { sections }, [3; 32], &Requirements::rules()).unwrap())
+    Arc::new(Content::new(uc_rules::landing::with_inert_landings(Bundle { sections }), [3; 32], &Requirements::rules()).unwrap())
 }
 
 fn restored(sim: &Sim) -> Sim {
