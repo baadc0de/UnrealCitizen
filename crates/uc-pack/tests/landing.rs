@@ -216,3 +216,21 @@ fn the_decoder_refuses_what_it_cannot_read() {
     let s2 = Bundle { sections: vec![Section { id: "ship".into(), schema: 2, body: Body::Landing(synthetic()) }] };
     assert!(s2.encode().is_err());
 }
+
+/// Review round 3 of PR #111 (Astra, finding 5): a length whose rounded millimetres leave `i64` is refused by the
+/// shared conversion (no saturating cast), so the codec never certifies a wrong raw-to-mm conversion; the largest
+/// representable length converts exactly.
+#[test]
+fn an_unrepresentable_length_is_refused() {
+    let big = 2f32.powi(54); // 1.8 × 10¹⁹ mm
+    assert!(uc_pack::landing::mm(big).is_err());
+    assert!(lengths_mm([0.0, 0.0, big].map(bits)).is_err());
+    let mut l = synthetic();
+    let s = l.gears[0].spring.as_mut().unwrap();
+    s.raw_lengths = [0.0f32, 0.0, big].map(bits);
+    s.lengths_mm = [0, 0, i64::MAX];
+    let e = Bundle::single("ship", Body::Landing(l)).encode().unwrap_err();
+    println!("{e:#}");
+    // 2⁵² m is 4.5 × 10¹⁸ mm: below 2⁶³, exact.
+    assert_eq!(uc_pack::landing::mm(2f32.powi(52)).unwrap(), 4_503_599_627_370_496_000);
+}

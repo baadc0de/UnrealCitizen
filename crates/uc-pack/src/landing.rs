@@ -86,16 +86,26 @@ pub fn sanitise([min, target, max]: [f32; 3]) -> [f32; 3] {
     let target = if target <= 0.0 { min } else { target };
     [min, target.clamp(min, max), max]
 }
-/// Metres to millimetres by F2's rule: the `f32` widened to `f64`, × 1000, rounded half away from zero.
-pub fn mm(metres: f32) -> i64 {
-    libm::round(f64::from(metres) * 1000.0) as i64
+/// Metres to millimetres by F2's rule: the `f32` widened to `f64`, × 1000, rounded half away from zero; `Err` when the
+/// result is not an `i64` (review r3 of PR #111, finding 5: never a saturating cast).
+pub fn mm(metres: f32) -> Result<i64> {
+    let v = libm::round(f64::from(metres) * 1000.0);
+    // −2⁶³ ≤ v < 2⁶³, both bounds exact in binary64.
+    ensure!(v.is_finite() && (-9.223_372_036_854_775_808e18..9.223_372_036_854_775_808e18).contains(&v), "{metres} m is not a whole number of mm in i64");
+    Ok(v as i64)
 }
-/// The sanitised lengths in mm from the raw bits ([`sanitise`], then [`mm`]); `Err` for a non-finite length.
+/// A sanitised `[min, target, max]` (metres) in mm ([`mm`] each): the writer converts the triple its one sanitation
+/// produced.
+pub fn sanitised_mm(sanitised: [f32; 3]) -> Result<[i64; 3]> {
+    Ok([mm(sanitised[0])?, mm(sanitised[1])?, mm(sanitised[2])?])
+}
+/// The sanitised lengths in mm from the raw bits ([`sanitise`], then [`mm`]): the decoder's independent recomputation.
+/// `Err` for a non-finite or unrepresentable length.
 pub fn lengths_mm(raw: [Signed; 3]) -> Result<[i64; 3]> {
     for (v, name) in raw.iter().zip(["lengthMin", "lengthTarget", "lengthMax"]) {
         finite(*v, name)?;
     }
-    Ok(sanitise(raw.map(Signed::value)).map(mm))
+    sanitised_mm(sanitise(raw.map(Signed::value)))
 }
 
 impl Spring {

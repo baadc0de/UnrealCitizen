@@ -13,7 +13,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value as J;
 use uc_pack::flight::ext::Signed;
-use uc_pack::landing::{Gear, Landing, Spring as Entry, lengths_mm, sanitise};
+use uc_pack::landing::{Gear, Landing, Spring as Entry, sanitise, sanitised_mm};
 
 /// One sprung gear as the writer reads it: the landing entry and the sanitised target (metres, the `f32`) the support
 /// point is derived from.
@@ -62,7 +62,9 @@ pub fn spring(s: &J, ctx: &str) -> Result<Spring> {
     let sanitised = sanitise(raw.map(Signed::value));
     let entry = Entry {
         raw_lengths: raw,
-        lengths_mm: lengths_mm(raw)?,
+        // The entry's millimetres from this one sanitised triple (the codec recomputes them from the raw bits only to
+        // validate; review r3 of PR #111, finding 6).
+        lengths_mm: sanitised_mm(sanitised)?,
         stiffness: bits(s, "stiffness", ctx)?,
         damping: bits(s, "damping", ctx)?,
         offset: vec3(s, "offset", ctx)?,
@@ -93,9 +95,22 @@ fn gears<'a>(system: &'a J, ctx: &str) -> Result<(Vec<(&'a J, Option<Spring>)>, 
     Ok((out, null_slots))
 }
 
+/// A landing system read once: the section, and for each sprung gear (in its order) the sanitised target in metres
+/// that its one sanitation produced, from which the support writer derives the point.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parsed {
+    pub landing: Landing,
+    pub targets_m: Vec<f32>,
+}
+
 /// The section from a ship's landing-system record (`None`: the ship has none).
 pub fn from_record(system: Option<&J>, ship: &str) -> Result<Landing> {
-    let Some(r) = system else { return Ok(Landing::none()) };
+    Ok(parse(system, ship)?.landing)
+}
+
+/// The section and the sanitised targets from a ship's landing-system record, one sanitation per spring.
+pub fn parse(system: Option<&J>, ship: &str) -> Result<Parsed> {
+    let Some(r) = system else { return Ok(Parsed { landing: Landing::none(), targets_m: Vec::new() }) };
     let name = r.get("__record_name").and_then(J::as_str).unwrap_or("?").to_owned();
     let ctx = format!("{ship}: {name}");
     let ty = r.get("__type").and_then(J::as_str).unwrap_or("?");
@@ -104,7 +119,9 @@ pub fn from_record(system: Option<&J>, ship: &str) -> Result<Landing> {
     let command_module = !field(r, "commandModuleParams", &ctx)?.is_null();
     let (list, null_slots) = gears(r, &ctx)?;
     let mut out = Vec::with_capacity(list.len());
+    let mut targets_m = Vec::new();
     for (i, (g, spring)) in list.into_iter().enumerate() {
+        targets_m.extend(spring.as_ref().map(|s| s.target_m));
         let gctx = format!("{ctx}: gear {i}");
         let bone = text(g, "bone", &gctx)?;
         out.push(Gear {
@@ -124,7 +141,7 @@ pub fn from_record(system: Option<&J>, ship: &str) -> Result<Landing> {
         null_slots,
     };
     landing.validate().with_context(|| format!("{ctx}: landing section"))?;
-    Ok(landing)
+    Ok(Parsed { landing, targets_m })
 }
 
 /// The join (WP-F7 §2): the i-th sprung gear is the vehicle section's i-th support, its `support` that support's id;

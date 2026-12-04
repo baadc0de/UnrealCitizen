@@ -51,7 +51,7 @@ fn each_spring_is_sanitised_once_and_its_raw_lengths_kept() {
     assert_eq!(targets, [0.69, 0.3, 1.0]);
     for ((_, s), (_, entry)) in gears.iter().filter(|(_, s)| s.is_some()).map(|(g, s)| (g, s.as_ref().unwrap())).zip(l.sprung()) {
         assert_eq!(&s.entry, entry);
-        assert_eq!(uc_pack::landing::mm(s.target_m), entry.lengths_mm[1], "the point's target is the entry's");
+        assert_eq!(uc_pack::landing::mm(s.target_m).unwrap(), entry.lengths_mm[1], "the point's target is the entry's");
     }
 }
 
