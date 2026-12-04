@@ -255,6 +255,8 @@ struct SCBRIDGE_API FSCAudioManifest
     int32 SpotCount = 0, AreaCount = 0;
 
     static bool Parse(const FString& Json, FSCAudioManifest& Out, FString& Error);
+    /** Nothing a player could use: no trigger to post, no bus to mix on, no entity class, no room or environment. */
+    bool IsSilent() const { return Triggers.IsEmpty() && Buses.IsEmpty() && Classes.IsEmpty() && Rooms.IsEmpty() && Environments.IsEmpty(); }
     /** The bus chain of Bus, nearest first (parents resolved within the manifest). */
     TArray<const FSCAudioBus*> BusChain(uint32 Bus) const;
     /** The environment a room uses ("" for none). */

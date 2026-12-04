@@ -1,6 +1,7 @@
 // Sparse local-pose evaluation and socket-child propagation for imported rigs.
 #include "SCRigComponent.h"
 #include "Engine/SkeletalMesh.h"
+#include "Rendering/SkeletalMeshRenderData.h"
 USCRigComponent::USCRigComponent()
 {
     SetAnimationMode(EAnimationMode::AnimationCustomMode);
@@ -8,6 +9,16 @@ USCRigComponent::USCRigComponent()
     bEnableUpdateRateOptimizations = false;
     VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
 }
+bool USCRigComponent::HasRenderGeometry() const
+{
+    const USkeletalMesh* Mesh = GetSkeletalMeshAsset();
+    const FSkeletalMeshRenderData* Data = Mesh ? Mesh->GetResourceForRendering() : nullptr;
+    if (!Data) return true;
+    for (const FSkeletalMeshLODRenderData& LOD : Data->LODRenderData)
+        if (LOD.GetNumVertices() > 0) return true;
+    return false;
+}
+bool USCRigComponent::ShouldCreateRenderState() const { return Super::ShouldCreateRenderState() && HasRenderGeometry(); }
 void USCRigComponent::ResetPose()
 {
     if (GetSkeletalMeshAsset()) LocalPose = GetSkeletalMeshAsset()->GetRefSkeleton().GetRefBonePose();

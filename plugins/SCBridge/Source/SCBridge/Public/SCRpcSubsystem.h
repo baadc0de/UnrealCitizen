@@ -15,6 +15,10 @@ class SCBRIDGE_API USCRpcSubsystem : public UGameInstanceSubsystem
 public:
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
     virtual void Deinitialize() override;
+    /** Starts the harness (Initialize does, from -SCRpc / -SCStateLog): the HTTP server on 127.0.0.1:Port when Port > 0,
+     *  and the state log. False when the port could not be bound, or in a build without the harness. */
+    bool StartServer(int32 Port, bool bStateLog);
+    void StopServer();
 
 private:
     TSharedPtr<class FSCRpcServer> Server;
