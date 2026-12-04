@@ -318,7 +318,10 @@ fn bodies_outside_the_bounds_are_refused_at_session_creation() {
     for period in [PERIOD_MS, 0] {
         refused(&hurston_with(|b| (b.grid_um, b.period_ms) = ((1 << 48) + 1, period)), "a grid above 2⁴⁸ µm");
     }
-    admitted(&hurston_with(|b| b.grid_um = 1 << 48));
+    // WP-F7 §3.3 (a′) amends F5's bound for a spinning body: its boundary round trip `2 · ε` through its own link must
+    // stay within h ÷ 2, so a spinning 2⁴⁸ µm grid is refused there; a static one (an exact link) is admitted at 2⁴⁸.
+    admitted(&hurston_with(|b| (b.grid_um, b.period_ms) = (1 << 48, 0)));
+    assert!(refused(&hurston_with(|b| b.grid_um = 1 << 48), "a spinning 2⁴⁸ µm grid").contains("boundary round trip"));
     for extent in [uc_pack::world::Extent::Box { min_um: [-1; 3], max_um: [1; 3] }, uc_pack::world::Extent::WholeFrame] {
         let mut frames = route();
         frames[2].grid.as_mut().unwrap().extent = extent.clone();
@@ -954,7 +957,7 @@ fn an_in_memory_bundle_meets_the_codecs_section_checks() {
         all.push(uc_pack::Section::new("route", uc_pack::Body::World(world.clone())));
         let bundle = uc_pack::Bundle { sections: all };
         let frames = uc_rules::content::bundle_frames(&bundle).err();
-        (Content::new(uc_rules::interior::with_inert_interiors(bundle), [3; 32], &uc_rules::Requirements::rules()).err(), frames)
+        (Content::new(uc_rules::landing::with_inert_sections(bundle), [3; 32], &uc_rules::Requirements::rules()).err(), frames)
     };
     let schema1 = uc_pack::flight::Flight { ext: None, ..flight() };
     for pair in [
@@ -981,7 +984,7 @@ fn an_in_memory_bundle_meets_the_codecs_section_checks() {
         uc_pack::Section::new("ship", uc_pack::Body::Quantum(quantum())),
         uc_pack::Section::new("route", uc_pack::Body::World(world.clone())),
     ];
-    let c = Content::new(uc_rules::interior::with_inert_interiors(uc_pack::Bundle { sections: std::mem::take(&mut all) }), [3; 32], &uc_rules::Requirements::rules()).unwrap();
+    let c = Content::new(uc_rules::landing::with_inert_sections(uc_pack::Bundle { sections: std::mem::take(&mut all) }), [3; 32], &uc_rules::Requirements::rules()).unwrap();
     assert_eq!(c.flight(0).unwrap().mass_g, heavy.mass_g);
     // Code review r8: the codec's payload rules too, per kind (`Section::validate`, shared with encode and decode).
     // Each bundle below is one the encoder refuses; admission refuses it with the same section-named reason.
@@ -989,7 +992,7 @@ fn an_in_memory_bundle_meets_the_codecs_section_checks() {
         let bundle = uc_pack::Bundle { sections };
         let wire = bundle.encode().unwrap_err();
         assert!(format!("{wire:#}").contains(why), "encode: {wire:#}");
-        let e = Content::new(uc_rules::interior::with_inert_interiors(bundle), [3; 32], &uc_rules::Requirements::rules()).unwrap_err();
+        let e = Content::new(uc_rules::landing::with_inert_sections(bundle), [3; 32], &uc_rules::Requirements::rules()).unwrap_err();
         assert!(e.contains(why), "admission: {e}");
     };
     let route = || uc_pack::Section::new("route", uc_pack::Body::World(world.clone()));

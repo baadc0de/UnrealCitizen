@@ -76,7 +76,7 @@ fn scene_floor(actor: Actor, floor_tris: Vec<Triangle>, extra: Vec<Object>) -> A
         Section::new("hangar", Body::Interior(interior)),
         Section::new("Player", Body::Actor(actor)),
     ];
-    Arc::new(Content::new(Bundle { sections }, [3; 32], &Requirements::rules()).unwrap())
+    Arc::new(Content::new(uc_rules::landing::with_inert_landings(Bundle { sections }), [3; 32], &Requirements::rules()).unwrap())
 }
 fn create_walker(id: u64, pos_mm: [i64; 3]) -> Op {
     Op::Create(Create { id: Some(PersistId(id)), kind: Kind::Walker, frame: HANGAR, content: 0, pos_mm, vel_mm_s: [0; 3], orientation: [0; 4] })

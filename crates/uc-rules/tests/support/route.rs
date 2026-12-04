@@ -86,7 +86,7 @@ pub fn route_ships() -> Vec<(uc_pack::Flight, uc_pack::Quantum)> {
     vec![(flight(), quantum()), (f1, q1), (flight(), q2)]
 }
 pub fn content_of(ships: Vec<(uc_pack::Flight, uc_pack::Quantum)>, world: uc_pack::World) -> Result<Arc<Content>, String> {
-    Content::new(uc_rules::interior::with_inert_interiors(bundle_with(ships, world)), [9; 32], &Requirements::rules()).map(Arc::new)
+    Content::new(uc_rules::landing::with_inert_sections(bundle_with(ships, world)), [9; 32], &Requirements::rules()).map(Arc::new)
 }
 pub fn route_content() -> Arc<Content> {
     content_of(route_ships(), world_section()).unwrap()

@@ -85,7 +85,7 @@ pub fn content_actor(ships: Vec<Vec<Section>>, objects: Vec<Object>, actor: Acto
     sections.push(Section::new("hangar", Body::Environment(hangar)));
     sections.push(Section::new("hangar", Body::Interior(hi)));
     sections.push(Section::new("Player", Body::Actor(actor)));
-    Arc::new(Content::new(Bundle { sections }, [6; 32], &Requirements::of::<Coast>()).unwrap())
+    Arc::new(Content::new(uc_rules::landing::with_inert_landings(Bundle { sections }), [6; 32], &Requirements::of::<Coast>()).unwrap())
 }
 /// A ship of vehicle ordinal `content` at `pos` (s-units, exact) with `vel` (v-units) and `angular` (w-units), at
 /// orientation `q` (F4's raw words), created then put exactly in place.

@@ -520,6 +520,7 @@ fn a_pilot_handoff_during_a_leg() {
 #[test]
 fn the_sample_is_measured_in_the_route_frame() {
     let mut w = world_section();
+    unbind_environments(&mut w);
     let mut rot = w.frames[1].clone();
     rot.path.push(uc_pack::world::Segment::container("rot".to_string()));
     rot.parent = Some(1);
@@ -762,6 +763,7 @@ fn the_intermediate_range_makes_the_sample_unavailable() {
 #[test]
 fn the_route_frame_requirement_at_engage_and_on_restore() {
     let mut w = world_section();
+    unbind_environments(&mut w);
     let mut rot = w.frames[1].clone();
     rot.path.push(uc_pack::world::Segment::container("rot".to_string()));
     (rot.parent, rot.orientation, rot.kind, rot.grid) = (Some(1), [0, 0, 480_191_942, 960_383_884], uc_pack::world::FrameKind::Station, None);
@@ -855,4 +857,15 @@ fn the_route_frame_requirement_at_engage_and_on_restore() {
         let (a, b) = (&w2.entities()[&PersistId(1)], q.e(1));
         assert_eq!((a.frame, a.pos, a.vel), (b.frame, b.pos, b.vel), "the leg goes on as before");
     }
+}
+
+/// WP-F7 §3.3 rule 3: a rotated frame at the system's origin lies about 10¹⁶ mm from the route's environments, far beyond
+/// the static carry charge's Phase 1 bound (about 190 km from a rotated link's child origin). These two cases test the
+/// quantum sample, not contact: the environment sections stay in the bundle, but no frame binds them and the landing
+/// areas that name them go.
+fn unbind_environments(w: &mut uc_pack::world::World) {
+    for f in &mut w.frames {
+        f.environment = None;
+    }
+    w.landing_areas.clear();
 }
