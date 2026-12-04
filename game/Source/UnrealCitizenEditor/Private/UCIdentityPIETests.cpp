@@ -26,6 +26,8 @@
 //   UnrealCitizen.Sim.Identity.PIE.Leaving       a held pilot seat and a member aboard: the teardown releases the seat and
 //                                                 reframes the member out, one destroy (review r1 finding 2)
 //   UnrealCitizen.Sim.Identity.PIE.Restart       a restart removes the old placement's actor (review r1 finding 4)
+//   UnrealCitizen.Sim.Identity.PIE.LiftControls  (-Scenario=c2_hangar) a registered C2's held strict lift: its runtime moved
+//                                                 by a hook publishes nothing; idle, it stays held (§5 lift controls)
 //   UnrealCitizen.Sim.Identity.PIE.ShipRows      the 256-row evidence (§7.1): the C2 and the Golem from their prepared
 //                                                 levels and the Gladius by the ad hoc spawn path; the content seats from
 //                                                 one bundle (the route's, with the C2's and the Gladius's vehicle packs
@@ -1019,6 +1021,89 @@ bool FUCIdentityPIERestartTest::RunTest(const FString&)
         const USCViewerSubsystem* V = USCViewerSubsystem::Get(R->W.Get());
         TestFalse(TEXT("the old placement's actor removed"), V && V->GetVehicleInstances().ContainsByPredicate([Old](const FSCVehicleInstanceInfo& I) { return I.Id == Old; }));
         TestEqual(TEXT("no placement carried over"), R->Sim()->Identity().All().Num(), 0);
+    });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIELiftControlsTest, "UnrealCitizen.Sim.Identity.PIE.LiftControls", Flags)
+bool FUCIdentityPIELiftControlsTest::RunTest(const FString&)
+{
+    // §5's lift controls on a registered C2 in c2_hangar's strict bundle session (start the editor with
+    // -Scenario=c2_hangar; its bundle carries the C2). (L1) the held strict ship lift's Unreal runtime moved to another stop
+    // by a test hook (no input): nothing is published, the registrar's value and the arbiter's writes unchanged (guard:
+    // PublishHeldLifts publishes for legacy holders only). (L2) the carriage idle before any release point: the lift
+    // stays held (guard: ReleaseIdleLifts releases on idle for legacy holders only; a strict holder releases on input or
+    // expiry).
+    if (UUCSettings::Get()->ResolveScenario() != TEXT("c2_hangar"))
+    {
+        AddInfo(TEXT("UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar"));
+        return true;
+    }
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    BeginAny(this, R);
+    Step(this, TEXT("the scenario running"), 900, [R] {
+        const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(R->W.Get());
+        return Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Running;
+    });
+    Do([this, R] {
+        TestTrue(TEXT("a strict bundle session"), R->Sim()->IsStrict() && R->Sim()->IsBundle());
+        FUCSimSession* S = R->Sim()->GetSession();
+        uint32 N = 0;
+        S->ContentCount(UC_CONTENT_ENVIRONMENT, N);
+        for (uint32 I = 0; I < N && !R->Frame; ++I)
+        {
+            UcContentItem It;
+            if (S->ContentItem(UC_CONTENT_ENVIRONMENT, I, It) == UC_OK) R->Frame = It.frame;
+        }
+        TestTrue(TEXT("an environment's frame"), R->Frame != 0);
+        PlaceGolem(this, R, TEXT("c2"), 440, 0, false, TEXT("CRUS_Starlifter_C2"));
+    });
+    Step(this, TEXT("the C2 live"), 600, [R] { return Is(R, TEXT("c2"), EUCPlacementState::Live); });
+    auto C2 = [R]() -> ASCVehicle* { return R->Sim()->PlacementActor(R->Tokens[TEXT("c2")]); };
+    Do([this, R, C2] {
+        ASCVehicle* A = C2();
+        if (!TestTrue(TEXT("the C2's actor with a lift"), A && A->Lifts.Num() > 0 && A->Lifts[0]->Stops.Num() > 1)) return;
+        const FSCGrantKey Key = SCGrants::LiftKey(*A, 0);
+        TestTrue(TEXT("its lift is a ship lift under the handle"), Key.Kind == ESCGrantKind::ShipLift && (Key.Id >> 24) == P(R, TEXT("c2"))->Handle);
+        R->Values.Add(TEXT("lift"), Key.Id);
+        const int32 To = A->Lifts[0]->CurrentStop == 0 ? 1 : 0;
+        A->LiftInput(0, [A, To] { return A->Lifts[0]->RequestStop(To, TEXT("test input"), NAME_None); }, TEXT("test"));
+    });
+    Step(this, TEXT("the lift held and at rest"), 120, [R, C2] {
+        ASCVehicle* A = C2();
+        return A && R->G()->Holds({ESCGrantKind::ShipLift, R->Values[TEXT("lift")]}) && A->Lifts[0]->IsIdle();
+    });
+    Do([this, R, C2] {
+        ASCVehicle* A = C2();
+        if (!A) return;
+        FSCGrantView V;
+        R->G()->Read({ESCGrantKind::ShipLift, R->Values[TEXT("lift")]}, V);
+        R->Values.Add(TEXT("value"), uint64(V.Value));
+        R->Values.Add(TEXT("publishes"), uint64(A->LiftPublishes));
+        R->Values.Add(TEXT("writes"), uint64(R->G()->CountWritesAfter(0)));
+        // (L1) the runtime moved by the hook: another stop, no input, no grant.
+        const int32 To = A->Lifts[0]->CurrentStop == 0 ? 1 : 0;
+        A->Lifts[0]->RequestStop(To, TEXT("test hook: the runtime moved"), NAME_None);
+        R->Values.Add(TEXT("t0"), uint64(FPlatformTime::Seconds() * 1000.0));
+    });
+    // (L2) through the carriage's leg and past its rest: idle, and still held.
+    Step(this, TEXT("the moved carriage at rest again, then three seconds"), 120, [R, C2] {
+        ASCVehicle* A = C2();
+        if (!A || !A->Lifts[0]->IsIdle()) return false;
+        if (!R->Values.Contains(TEXT("idle"))) R->Values.Add(TEXT("idle"), uint64(FPlatformTime::Seconds() * 1000.0));
+        return uint64(FPlatformTime::Seconds() * 1000.0) > R->Values[TEXT("idle")] + 3000;
+    });
+    Do([this, R, C2] {
+        ASCVehicle* A = C2();
+        if (!A) return;
+        FSCGrantView V;
+        R->G()->Read({ESCGrantKind::ShipLift, R->Values[TEXT("lift")]}, V);
+        TestEqual(TEXT("L1: nothing published for the moved runtime"), uint64(A->LiftPublishes), R->Values[TEXT("publishes")]);
+        TestEqual(TEXT("L1: the registrar's lift value unchanged"), uint64(V.Value), R->Values[TEXT("value")]);
+        TestEqual(TEXT("L1: no arbiter write since"), uint64(R->G()->CountWritesAfter(0)), R->Values[TEXT("writes")]);
+        TestTrue(TEXT("L2: idle, the strict lift still held (released on input or expiry, never on idle)"),
+                 R->G()->Holds({ESCGrantKind::ShipLift, R->Values[TEXT("lift")]}));
     });
     End(this);
     return true;
