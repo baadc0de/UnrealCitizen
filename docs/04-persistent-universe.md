@@ -125,7 +125,9 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
 | `uc_lane_receipt` | A lane's latest terminal receipt, kept with its duplicate marks and checkpointed with them: recovery of a receipt lost across a resync (F1). |
 | `uc_run_corpus` | Replays a corpus log through the live admission path: each command submitted after its `admit_after` tick is sealed (F1). |
 
-**Session ABI v3 (WP-F1, `docs/work-packages/WP-F1-entity-registry.md` §3).**
+**Session ABI v3 (WP-F1, `docs/work-packages/WP-F1-entity-registry.md` §3).** Every number named below (capability
+bits, command kinds, event codes, read tiers, record sizes, function slots, the encoding, checkpoint and rules
+versions) is allocated in [`docs/pu/allocations.md`](pu/allocations.md), which also lists what is reserved and planned.
 - **Registry.** The session holds a registry of entities (ships and bodies) by persistent id, with generations,
   tombstones and a frame tree. Every session starts empty; entities come from `Create` commands, under a requested id or
   a minted one.

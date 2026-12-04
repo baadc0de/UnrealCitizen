@@ -4301,7 +4301,7 @@ consequence.
 | Command 23 | reserved; refused at admission | `UC_SEATING` (system) |
 | `UC_WALK` action 1 `MountLadder`, `action_ref`, `action_end` | admitted, executed as `DENIED` | the ladder mount |
 | Walker modes 1–5 | reserved; restore refuses them | Ladder, Transition, Seated, SeatPending, SeatHold |
-| Encoding tags `ladder`, `remount`, `transition`, `seat` | present, always 0 | their contents: an extension of encoding 5 if every PR 2 checkpoint restores unchanged, else the next free encoding and checkpoint numbers |
+| Encoding tags `ladder`, `remount`, `transition`, `seat` | present, always 0 | their contents: an extension of encoding 5 if every PR 2 checkpoint restores unchanged, else the next free encoding and checkpoint numbers in `docs/pu/allocations.md` §9 (6 and v8 unless WP-F7 PR 2 has merged; then 7 and v9) |
 | `pose_epoch`, `transition_seq` | 1 and 0 | advanced by `UC_SEATING` and transitions |
 | `UcWalker` bytes 56–63 and 68–175 | zero | `transition_seq`, the ladder, seat and descriptor fields |
 | `UcStatus.registrar_skips` | zero | counts skipped registrar reads |
@@ -4310,7 +4310,7 @@ consequence.
 | Actor stance rows Ladder, Seated; `interior` ladders and seats | extracted by PR 1 | used; Part B may extend the ladder and seat parts (a new `interior` schema), never what Part A reads |
 | The tolerance contract (§4.5, §9.3), locality rejection (§4.4), the walker relocation (§5.2), the timer rule (§6.4) | defined | reused by every Part B query, relocation and timer |
 | The motor | runs every walker | runs only walkers in Walking |
-| Event bound | unchanged; F8's caller commands within the callers' 128 | one registrar system command per live entity per tick keeps 196,992 (amends WP-F6 §8.1's derivation text) |
+| Event bound | unchanged; F8's caller commands within the callers' 128 | one registrar system command per live entity per tick keeps 196,992 (amends WP-F6 §8.1's derivation text). **Open against WP-F7 PR 2**, which plans 459,136 from sources that do not include this one (`docs/pu/allocations.md`, open item 1): the PR that merges second recomputes from the registry's whole source table |
 | `UC_POSE` `Use` samples | unchanged | retired under `UC_CAP_WALK_GRANTS` |
 | `uc_restore` | offline only | unchanged |
 
