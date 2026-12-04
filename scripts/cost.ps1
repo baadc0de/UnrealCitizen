@@ -60,9 +60,14 @@ foreach ($p in $meta.packages | Where-Object { -not $vendored[$_.name] } | Sort-
 }
 if (-not $select.Count) { throw 'no cost test found (a test named *cost*, or tests/cost*.rs, in a deterministic crate)' }
 
-$expr = 'test(/cost/) | binary(/cost/)'
-if ($Timing) { $expr += ' | test(/live_deadline_extremes/)' }
-if ($Filter) { $expr = "($expr) & (test(/$Filter/) | binary(/$Filter/))" }
+# nextest refuses a binary() matcher that matches nothing, so the cost binaries are named one by one.
+$terms = @('test(/cost/)') + @($select.Binary | Where-Object { $_ -match 'cost' } | Sort-Object -Unique | ForEach-Object { "binary(=$_)" })
+if ($Timing) { $terms += 'test(/live_deadline_extremes/)' }
+$expr = $terms -join ' | '
+if ($Filter) {
+    $named = @("test(/$Filter/)") + @($select.Binary | Where-Object { $_ -match $Filter } | Sort-Object -Unique | ForEach-Object { "binary(=$_)" })
+    $expr = "($expr) & ($($named -join ' | '))"
+}
 $argv = @('nextest', 'run', '--locked', '--cargo-profile', 'release') +
     @($select.Package | Sort-Object -Unique | ForEach-Object { @('-p', $_) }) +
     @($select.Binary | Sort-Object -Unique | ForEach-Object { @('--test', $_) }) +
@@ -72,6 +77,11 @@ Write-Host "cost binaries: $(($select | ForEach-Object { "$($_.Package)::$($_.Bi
 Write-Host "cargo $($argv -join ' ')"
 if ($DryRun) { exit 0 }
 
+# Prepared packs come from THIS checkout's prep (game/Content/SCPacks/<scenario>), never from another checkout's
+# scratch: uc-rules' walk_real cost test otherwise falls back to a path outside the repository that an older prep
+# left behind (packs of another schema fail admission). Without a prep here the test prints `skipped`.
+if (-not $env:UC_C2_HANGAR_PACKS) { $env:UC_C2_HANGAR_PACKS = Join-Path $root 'game\Content\SCPacks\c2_hangar' }
+Write-Host "UC_C2_HANGAR_PACKS=$env:UC_C2_HANGAR_PACKS$(if (-not (Test-Path $env:UC_C2_HANGAR_PACKS)) { ' (not prepared here: that test skips)' })"
 $start = Get-Date
 Push-Location $root
 # cargo and nextest report on stderr; under Stop, Windows PowerShell would turn the first such line into an error.
@@ -82,7 +92,8 @@ $ErrorActionPreference = 'Stop'
 # The table: each cost line under the test that printed it (nextest announces a test with START before its output).
 $rows = @(); $current = ''
 foreach ($l in $lines) {
-    if ($l -match '^\s*START\s+(.*\S)\s*$') { $current = $Matches[1] -replace '\s+', ' '; continue }
+    if ($l -match '^\s*START\s+(?:\[[^\]]*\]\s*)?(?:\(\s*\d+/\d+\)\s*)?(.*\S)\s*$') { $current = $Matches[1] -replace '\s+', ' '; continue }
+    if ($l -match '^\s*(Summary|PASS|FAIL|SLOW|Starting|Finished|Cancelling)\b') { continue }   # nextest's own lines
     if ($l -match '^(\S*COST\S*)\s+(.*)$') { $rows += [pscustomobject]@{ Test = $current; Measure = $Matches[1]; Result = $Matches[2] } }
     elseif ($l -match '\bskipped\b' -and $current) { $rows += [pscustomobject]@{ Test = $current; Measure = '(skipped)'; Result = $l.Trim() } }
 }

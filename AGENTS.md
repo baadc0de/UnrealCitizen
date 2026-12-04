@@ -120,37 +120,65 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
 
 - **Rust: [cargo-nextest](https://nexte.st)** (`cargo-nextest.exe` in `~/.cargo/bin`, the prebuilt binary from
   `https://get.nexte.st/latest/windows`; config `.config/nextest.toml`). Each test runs in its own process, all binaries
-  in parallel: the rules crates' 622 tests take 100 s, nearly all of it four tests (the narrow-phase oracle's random
-  casts, 99 s); the `quick` profile runs the other 618 in 5 s.
-  - While iterating: `scripts/test.ps1` runs the **quick** profile (no heavy tests, fail-fast) for the crates a change
+  in parallel. The rules crates' long tests are four: the narrow-phase oracle's random casts and carriage sweeps
+  (107 s and 25 s checked one after the other; 5 s and 1 s on 32 threads since they check their casts on scoped
+  threads) and two single-threaded ones of about 25 s (the clamped-cooldown restore, the replay boundaries); the
+  `quick` profile leaves those four out and runs the rules crates' other tests in about 5 s.
+  - **The inner loop is one test binary: `scripts/test.ps1 -Package uc-rules -Test walk_exit`** (`-Test a,b` for
+    several, `-Lib` for the crate's unit tests; nextest's `--test` / `--lib`). A filterset (`-Expr`, `-E`) only chooses
+    what runs: cargo still builds every test binary of every selected package (uc-rules has 30, 12–24 s each), so
+    `-E 'binary(=walk_exit)'` alone pays for all of them. `-Test` builds the library and that one binary (measured
+    after touching `crates/uc-rules/src/lib.rs`, on a busy machine: 65 s without, 33 s with). `-Package <crate> -Expr
+    'binary(=<name>)'`, exactly that form, is narrowed the same way by the script; a direct `cargo nextest run` is not.
+  - While iterating more widely: `scripts/test.ps1` runs the **quick** profile (fail-fast; without the rules crates'
+    four long tests and without the archive readers) for the crates a change
     since `origin/main` can affect: the crates it belongs to, the crates whose string literals name it or its
     directory (fixtures, corpus files, `game/Config`, other crates' test data), and every workspace crate depending on
     those; a root manifest, `Cargo.lock`, `.cargo`, the nextest config or the StarBreaker submodule selects every
     crate. `-Why` prints the reasons; `-Base HEAD` takes uncommitted changes only; `-Expr '<filterset>'` narrows within
-    that scope (`binary(/^walk/)`, `test(/seat_exit/)`); `-Filter <name>` matches test names. Or directly:
-    `cargo nextest run -p uc-rules --profile quick -E 'binary(=walk_exit)'`.
-  - **The gate is `scripts/test.ps1 -Full`**, once per push: every workspace test, the `default` profile, heavy tests
-    and the `live_*` archive readers one at a time. Selection is for iterating and never replaces it.
+    that scope (`binary(/^walk/)`, `test(/seat_exit/)`); `-Filter <name>` matches test names.
+    `quick` never opens `Data.p4k`: a rules-crate change selects the viewer crates as dependents, and their `live_*`
+    readers (one at a time, minutes) are the gate's. A viewer-crate change therefore does not run its archive readers
+    under `quick` either: run them by name with `-Profile default`, or leave them to `-Full`.
+  - **The gate is `scripts/test.ps1 -Full`**, once per push: every workspace test, `--locked`, the `default` profile.
+    The archive readers run one at a time (group `heavy`); the rules crates' four long tests run beside them and
+    beside each other (group `rules-cpu`), and the two narrow-phase oracle tests check their casts on all cores
+    (same seeds, same cases, the failing cast index named). `-Full` first resolves `python3`, `rg` and Git's `bash`
+    for the C-runner test and requires the installed archive. Selection is for iterating and never replaces it.
   - Real-pack and P4k tests stay `#[ignore]`d and run with the `archive` profile, one at a time, never cut off before
-    two hours: `scripts/test.ps1 -Profile archive -Package <crate> -Expr 'binary(=<test file>)' -Pass '--run-ignored only'`
+    two hours: `scripts/test.ps1 -Profile archive -Package <crate> -Test <test file> -Pass '--run-ignored only'`
     (`-Filter` matches test names, not binaries).
-  - Build only what you run: `-p <crate>` (or the script) builds those crates' test binaries; `--workspace` builds the
-    viewer's (StarBreaker) as well.
+  - Build only what you run: `-Test` / `-Lib` build single binaries, `-p <crate>` (or the script's selection) those
+    crates' test binaries; `--workspace` builds the viewer's (StarBreaker) as well.
 - **Unreal automation: `scripts/ue_tests.ps1`**, `-nullrhi`, one editor process per project.
   - **The gate is `-Full`**, once per push after the last C++, editor-loaded Rust, asset or configuration change: it
-    checks the staged C headers against the Rust ABI (drift fails, never repaired there), rebuilds `ucsim.dll`,
-    `scbridge.dll`, the writer (into `./target`) and the editor target, and runs every automation test of the game
-    project (342 tests, about 10 minutes), plus the viewer project's when anything under `viewer/` changed.
+    rebuilds `ucsim.dll` and `scbridge.dll`, each with its C header checked against the Rust ABI and the staged copy
+    (`-NoHeaderWrite`: drift fails, never repaired there), the writer (into `./target`) and the editor target, and
+    runs every automation test of the game project (346 tests; the editor takes 3 to 6 minutes, warm to cold
+    derived data, measured 182–368 s), plus the viewer project's when anything under `viewer/` changed. The rebuild
+    steps before the editor starts cost about a minute with nothing to rebuild: each step's seconds and
+    `rebuild_seconds=` are printed (the summary line's `seconds=` is the editor alone). A fresh worktree pays for a
+    whole editor-target build and a cold archive cache on its first run.
   - While iterating, the default selects the modules a change reaches (its own module, the external module of a Rust
     crate the editor loads, the staged corpus, their dependents; anything outside a module runs everything), and
     `-Fast` the test files a changed file reaches through includes. Both can miss a test: they never replace `-Full`.
     They rebuild only what the change can make stale (`-NoRebuild` when you just built).
-  - A run fails on any result but Success and on a selected test that did not run. Prerequisite exits (`<TAG> skipped`,
-    `Supply -<switch>`, `start the editor with`) are reported: such a test passed without checking, and its dedicated
-    gate (`scripts/contact_gate.ps1`, ...) is the PR's to run. Tests no run can reach (`NonNullRHI` under `-nullrhi`, a
-    module the run projects do not load) are listed as outstanding gates. `-Filter 'A+B'` names groups (each must name
-    a test); `-DryRun -Why` shows the selection, the reasons and the rebuilds. `game/scripts/sim-tests.ps1` (two
-    fresh-editor runs) is for session-lifetime checks.
+  - A run fails on any result but Success, on a selected test that did not run, and on an editor still running after
+    `-TimeoutMin` (90; killed). Prerequisite exits (`<TAG> skipped`, `Supply -<switch>`) are judged against the
+    checked-in table `scripts/lib/prerequisite_exits.psd1`: such a test passed without checking, so the verdict is
+    never a plain `PASS` beside one (`PASS (8 prerequisite exits: <tests>; ...)`), and each is printed with its
+    dedicated gate command (`scripts/contact_gate.ps1`, ...), which is the PR's to run. **An exit the table does not
+    know fails the run**: a test that gains an early exit adds it to the table, with its gate, in the same PR (an
+    ordinary log line that says "skipped" is entered as `Kind = 'log'`). Tests no run can reach (`NonNullRHI` under
+    `-nullrhi`, a module the run projects do not load) are listed as outstanding gates. `-Filter 'A+B'` names groups
+    (each must name a test); `-DryRun -Why` shows the selection, the reasons and the rebuilds.
+    `game/scripts/sim-tests.ps1` (two fresh-editor runs) is for session-lifetime checks.
+  - Every script that starts the editor goes through `Invoke-Editor` (`scripts/lib/editor.ps1`: `ue_tests.ps1`,
+    `sim-tests.ps1`, `f10_record_checks.ps1`, `f10_terrain_checks.ps1`, `package_showcase.ps1`'s writer digest): it
+    waits for the editor alone (`Start-Process -Wait` also waits for the zenserver the editor leaves running, and
+    never returns on a machine where this editor started it) and kills an editor that outlives its time limit
+    (`$env:UE_EDITOR_TIMEOUT_MIN` overrides every script's limit). A new script uses it; none calls
+    `Start-Process -Wait` on the editor.
 - **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
   packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
   a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack
@@ -164,8 +192,12 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
   writes evicted older entries to stay under the cap (20 GiB, `SCVIEWER_CACHE_CAP_GB`; one environment package is up
   to ~4.5 GB), which the next scenario may need again: raise the cap for that shell rather than re-prep cold. Run prep
   from the checkout it prepares (the cache is `./cache` of the repository root).
-- **Wide gates, after the last change they cover:** `scripts/check_determinism.ps1` when rules changed; the cost
-  measurement when the motor or its queries changed; the contact gate when placement or contact changed.
+- **Wide gates, after the last change they cover:** `scripts/check_determinism.ps1` when rules changed (it is also
+  where the replay workspace's Linux unit tests run); the cost measurement, **`scripts/cost.ps1`**, when the motor or
+  its queries changed: every cost test of the deterministic crates (a test named `*cost*`, or any test of a
+  `tests/cost*.rs`) in one release build, one at a time, and one table of their `…COST` lines (`-Out <file>` to
+  compare two runs; on an idle machine); the contact gate (`scripts/contact_gate.ps1`) when placement or contact
+  changed: in Arch it only builds and runs the bot.
 
 ## Working rules
 
