@@ -141,9 +141,10 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     readers (one at a time, minutes) are the gate's. A viewer-crate change therefore does not run its archive readers
     under `quick` either: run them by name with `-Profile default`, or leave them to `-Full`.
   - **The gate is `scripts/test.ps1 -Full`**, once per push: every workspace test, `--locked`, the `default` profile.
-    The archive readers run one at a time (group `heavy`); the rules crates' four long tests run beside them and
-    beside each other (group `rules-cpu`), and the two narrow-phase oracle tests check their casts on all cores
-    (same seeds, same cases, the failing cast index named). `-Full` first resolves `python3`, `rg` and Git's `bash`
+    The archive readers run one at a time (group `heavy`); the rules crates' two single-threaded long tests run
+    beside them and beside each other (group `rules-cpu`); the two narrow-phase oracle tests check their casts on all
+    cores (same seeds, same cases, the failing cast index named) and so each runs alone, taking every test slot for
+    its few seconds (beside other tests it would starve ucsim's live-timing tests of the cores it uses). `-Full` first resolves `python3`, `rg` and Git's `bash`
     for the C-runner test and requires the installed archive. Selection is for iterating and never replaces it.
   - Real-pack and P4k tests stay `#[ignore]`d and run with the `archive` profile, one at a time, never cut off before
     two hours: `scripts/test.ps1 -Profile archive -Package <crate> -Test <test file> -Pass '--run-ignored only'`
