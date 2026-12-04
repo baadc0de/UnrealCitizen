@@ -39,7 +39,8 @@ bool FSCBasicLighting::RunTest(const FString&)
     TestEqual(TEXT("up to full resolution"), Float(Names[3]), 100.f);
     TestEqual(TEXT("held at 60 fps"), Float(Names[4]), 1000.f / 60.f, 1e-3f);
     TestEqual(TEXT("MegaLights not requested (no on-screen notice)"), Int(Names[5]), 0);
-    TestEqual(TEXT("no on-screen VSM overflow notice"), Int(Names[6]), 0);
+    // With the authored casters only, the overflow notices do not fire: they are no longer hidden (REND-7).
+    TestEqual(TEXT("the on-screen VSM overflow notices are left as they were"), FString::FromInt(Int(Names[6])), Before.FindRef(Names[6]).Key);
     for (const auto& [Name, Value] : Before)
         if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(*Name))
         {

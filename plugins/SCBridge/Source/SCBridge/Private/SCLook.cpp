@@ -534,9 +534,9 @@ void SCLook::ApplyBasicLighting()
     // MegaLights needs hardware ray tracing: not requested at all, so the renderer does not put "MegaLights is turned on, but
     // Hardware Ray Tracing isn't available" on screen (the project enables it, r.MegaLights.EnableForProject).
     Set(TEXT("r.MegaLights.Allowed"), 0);
-    // Busy hangars still pass 32 lights per pixel in places: the renderer's on-screen overflow notice is for developers
-    // (the log keeps its warning).
-    Set(TEXT("r.Shadow.Virtual.AllowScreenOverflowMessages"), 0);
+    // The renderer's on-screen overflow notices (page pool, lights per pixel) stay on: with the authored casters only they
+    // do not fire (hangar_medfrnt_001 with a Cutlass, 40 casters of 908 lights: none; with every light casting, both did),
+    // so one that shows is a finding. They were hidden while every light cast.
     UE_LOG(LogTemp, Display, TEXT("LOOK basic_lighting vsm_lights_per_pixel=32 dynamic_res=60fps min_screen_percentage=50 megalights=off"));
 }
 
