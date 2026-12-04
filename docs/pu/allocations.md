@@ -147,7 +147,7 @@ Defined in `crates/ucsim/src/records.rs`. A tagged refusal is a `DENIED` receipt
 | 19 | `UC_PILOT` (system: the registrar's pilot state) | WP-F4 PR 1 | #94 | Merged | — |
 | 20 | `UC_DEMAND` | WP-F4 PR 1 | #94 | Merged | — |
 | 21 | `UC_QUANTUM` | WP-F6 PR 2 | #103 | Merged | codes 1–21 (WP-F6 §4.4): Merged |
-| 22 | `UC_WALK` | WP-F8 PR 2 | #107 | Merged | none: a `DENIED` has result 0; a failed fence or pose epoch is `STALE` |
+| 22 | `UC_WALK` | WP-F8 PR 2 | #107 | Merged | none: a `DENIED` has result 0 (also for a never-created id); a mismatched frame, membership epoch, generation or pose epoch, or a destroyed id, is `STALE` |
 | 23 | `UC_SEATING` (system) | WP-F8 PR 3 | #107 refuses it at admission (`UC_BAD_COMMAND`) | Reserved | — |
 | 24 | `UC_DOOR_ORDER` | WP-F8 PR 2 | #107 | Merged | — |
 | 25 | `UC_LIFT_CALL` | WP-F8 PR 2 | #107 | Merged | — |
@@ -166,7 +166,7 @@ demand; 1 to 60 ticks for `UC_WALK` (checked at admission in `crates/ucsim/src/h
 
 | Code | Meaning | Owner | PR | Status |
 |---:|---|---|---|---|
-| 1–12 | the command result codes, one numbering seen in three places. **As an event** (an executed command's terminal outcome, `host.rs` `code`): `UC_STALE` 3, `UC_APPLIED` 7, `UC_GRANTED` 8, `UC_DENIED` 9, `UC_RELEASED` 10, each with its receipt. **In `UcAdmission` only** (the result of `uc_submit`, never an event): `UC_ACCEPTED` 1, `UC_DUPLICATE` 2, `UC_LATE` 4, `UC_FULL` 5, `UC_BAD_COMMAND` 6. **As a receipt without an event:** `UC_CANCELLED` 12 (`uc_stop` cancels a caller's queued command), and the `UC_STALE` of a live thrust that expired before its tick. `UC_SUPERSEDED` 11 is defined and unused since v3 | WP-N1, WP-N5, WP-F1 | #76, #79, #92 | Merged |
+| 1–12 | the command result codes, one numbering seen in three places. **As an event** (an executed command's terminal outcome, `host.rs` `code`): `UC_STALE` 3, `UC_APPLIED` 7, `UC_GRANTED` 8, `UC_DENIED` 9, `UC_RELEASED` 10; an executed caller command's event comes with its receipt, a registrar-generated `UC_PILOT` transition's (`request_id` 0) with none. **In `UcAdmission`** (the result of `uc_submit`): `UC_ACCEPTED` 1, `UC_DUPLICATE` 2, `UC_LATE` 4, `UC_FULL` 5, `UC_BAD_COMMAND` 6, never events; and `UC_STALE` 3 for a live thrust sample already expired at submission. (`uc_grant_submit` likewise writes `UC_ACCEPTED` into `UcGrantAdmission` and can return `UC_FULL`.) **As a receipt without an event:** `UC_CANCELLED` 12 (`uc_stop` cancels a caller's queued command), and the `UC_STALE` of a live thrust accepted and then expired before its tick. `UC_SUPERSEDED` 11 is defined and unused since v3 | WP-N1, WP-N5, WP-F1 | #76, #79, #92 | Merged |
 | 13–63 | — | — | — | Free; **Proposed:** keep them for receipt codes (open item 6) |
 | 64–71 | `UC_QT_SPOOLED` 64, `UC_QT_CALIBRATED` 65, `UC_QT_CALIBRATION_LOST` 66, `UC_QT_DEPARTED` 67, `UC_QT_ARRIVED` 68, `UC_QT_ABORTED` 69, `UC_QT_DROPPED` 70, `UC_QT_READY` 71 | WP-F6 PR 2 | #103 | Merged |
 | 72 | `UC_LANDED` | WP-F7 PR 2 | — | Planned |

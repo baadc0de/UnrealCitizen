@@ -120,7 +120,7 @@ unknown key is refused.
   `player_start`, and for `"standing"` derives and records the pose at the seat's exit end. Runtime placement from it
   is pending (WP-F8 PR 4, after WP-F9): the game's start still follows `player.start` and the teleport destinations
   (`UUCScenarioSubsystem::StepStart`).
-- **`exit_witness`** (boolean, needs `start_seat`): `true` makes prep derive and record the exit end's pose for a
+- **`exit_witness`** (boolean; `true` requires `start_seat`): `true` makes prep derive and record the exit end's pose for a
   seated start too. `true` is refused with a standing start (which derives its exit anyway); an explicit `false` is
   accepted with either mode.
 

@@ -177,8 +177,8 @@ versions) is allocated in [`docs/pu/allocations.md`](pu/allocations.md), which a
     sequence, crouch, a hold of 1 to 60 ticks, an action), fenced by the header's frame and frame epoch and the
     payload's pose epoch. `UC_DOOR_ORDER` (24, `UcDoorOrder`, 24 bytes) and `UC_LIFT_CALL` (25, `UcLiftCall`, 24 bytes)
     name the ship in the header (`frame` and `frame_epoch` zero) and the acting actor in the payload. Command 23 is
-    reserved for `UC_SEATING` (WP-F8 Part B) and refused at admission. A walker command's `DENIED` has result 0 (no tagged refusal); a failed
-    fence or a `UC_WALK` with another pose epoch is `STALE`.
+    reserved for `UC_SEATING` (WP-F8 Part B) and refused at admission. A walker command's `DENIED` has result 0 (no tagged refusal; also for a
+    never-created id); a mismatched frame, membership epoch, generation or pose epoch, or a destroyed id, is `STALE`.
   - `UcWalker` (176 bytes, one per walker; bytes 68–175 reserved for Part B), `UcLiftState` (80 bytes) and
     `UcAperture` (48 bytes) arrive with `UcBuffers` v3.4 (184 bytes) and `UcPublication` v3.4 (152 bytes), covered
     together; `UcStatus` v3.4 is 104 bytes (72 before).
