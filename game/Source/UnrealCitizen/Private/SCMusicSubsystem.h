@@ -71,6 +71,9 @@ private:
     TMap<FString, FWaveLoad> WaveLoads; // by cue id
     FWaveLoad* RequestWave(const FString& Id);
     static FString WaveAsset(const FString& Package);
+    /** False while Id's prepared wave is still loading; true once it settled, with the wave (null: it did not load) and
+     *  its load let go. */
+    bool TakeLoadedWave(const FString& Id, class USoundWave*& OutWave);
     void SetCatalogue(const FSCTextResult& Result);
     void StartVoice(const FSCMusicBytesResult& Result);
     /** Play a decoded source (Bytes: its size, for the log; 0 for a prepared wave). */

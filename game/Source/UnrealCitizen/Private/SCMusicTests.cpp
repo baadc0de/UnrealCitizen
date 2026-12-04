@@ -8,6 +8,8 @@
 #include "Misc/ScopeExit.h"
 #include "Engine/World.h"
 #include "SCMusicSubsystem.h"
+#include "Sound/SoundWave.h"
+#include "UObject/UObjectGlobals.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMusicArchiveChangeTest, "SCBridge.Music.ArchiveChange", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCMusicArchiveChangeTest::RunTest(const FString&)
@@ -52,6 +54,31 @@ bool FSCMusicArchiveChangeTest::RunTest(const FString&)
     Music->ResetArchive();
     TestTrue(TEXT("the archive cue is stopped"), Music->GetCurrentId().IsEmpty());
     TestTrue(TEXT("only the prepared cue is listed"), Music->GetCues().IsEmpty() || Music->GetCues()[0].Id == TEXT("prepared_cue"));
+
+    // GAME-6: the wave given with SetPrepared loads through the streamable manager (no LoadObject in the tick): pending
+    // or settled, and once the loader has run it is the sound wave the voice would play.
+    {
+        USoundWave* Loaded = nullptr;
+        bool bSettled = Music->TakeLoadedWave(TEXT("prepared_cue"), Loaded);
+        if (!bSettled)
+        {
+            TestNull(TEXT("a wave still loading is not handed out"), Loaded);
+            FlushAsyncLoading();
+            bSettled = Music->TakeLoadedWave(TEXT("prepared_cue"), Loaded);
+        }
+        TestTrue(TEXT("the prepared wave's load settles"), bSettled);
+        TestNotNull(TEXT("... with the sound wave asset"), Loaded);
+        TestTrue(TEXT("... named as the record names it"), Loaded && Loaded->GetPathName() == TEXT("/Engine/EngineSounds/1kSineTonePing.1kSineTonePing"));
+        USoundWave* Again = nullptr;
+        if (!Music->TakeLoadedWave(TEXT("prepared_cue"), Again)) // taken once: a later request loads again
+        {
+            FlushAsyncLoading();
+            Music->TakeLoadedWave(TEXT("prepared_cue"), Again);
+        }
+        TestTrue(TEXT("a later request gets the wave again"), Again == Loaded && Again != nullptr);
+        USoundWave* None = Loaded;
+        TestTrue(TEXT("a cue with no prepared wave settles with none"), Music->TakeLoadedWave(TEXT("archive_cue"), None) && None == nullptr);
+    }
 
     // Leaving the world stops a prepared cue too.
     Music->Play(TEXT("prepared_cue"));

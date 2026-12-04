@@ -432,7 +432,10 @@ bool USCViewerSubsystem::IsBusyForPreparedLoad() const
 }
 bool USCViewerSubsystem::PreparedEnvironmentStreaming() const
 {
-    return (EnvLevel && !Environment.IsValid()) || (bEnvironmentPending && !CookedEnvironmentLevel(EnvironmentFolder).IsEmpty());
+    // Never under -SCSerialStart: there an environment asked for while a prepared ship streams starts after the ship
+    // (StepEnvironment), so the ship must not wait for it.
+    return StreamsPreparedTogether() &&
+           ((EnvLevel && !Environment.IsValid()) || (bEnvironmentPending && !CookedEnvironmentLevel(EnvironmentFolder).IsEmpty()));
 }
 bool USCViewerSubsystem::EnvironmentAwaitsArchive() const
 {

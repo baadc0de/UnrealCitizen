@@ -142,6 +142,17 @@ USCMusicSubsystem::FWaveLoad* USCMusicSubsystem::RequestWave(const FString& Id)
     return &Load;
 }
 
+bool USCMusicSubsystem::TakeLoadedWave(const FString& Id, USoundWave*& OutWave)
+{
+    OutWave = nullptr;
+    FWaveLoad* Load = RequestWave(Id);
+    if (!Load) return true; // no prepared wave for it: nothing comes
+    if (Load->Handle.IsValid() && Load->Handle->IsLoadingInProgress()) return false;
+    OutWave = Load->Handle.IsValid() ? Cast<USoundWave>(Load->Handle->GetLoadedAsset()) : nullptr;
+    WaveLoads.Remove(Id); // the voice's source holds what it plays; a later request loads again
+    return true;
+}
+
 void USCMusicSubsystem::SetPreparedCatalogue()
 {
     // The prepared rows, the cues without a wave left out (nothing could play them).
@@ -320,13 +331,11 @@ void USCMusicSubsystem::Tick(float DeltaTime)
     // A prepared cue plays from its wave, archive or not.
     // (An archive read of another cue still in flight is not waited for: its result is dropped when it completes.)
     if (!RequestedId.IsEmpty() && !Component)
-        if (FWaveLoad* Load = RequestWave(RequestedId); Load && !(Load->Handle.IsValid() && Load->Handle->IsLoadingInProgress()))
+        if (USoundWave* Prepared = nullptr; PreparedWaves.Contains(RequestedId) && TakeLoadedWave(RequestedId, Prepared))
         {
             // Its wave is in (loaded off the game thread since SetPrepared, or since this request): IsLoadingCue covers the
             // wait. A load that did not start or brought nothing ends the request with the reason, as a missing asset did.
-            const FString Asset = Load->Asset;
-            USoundWave* Prepared = Load->Handle.IsValid() ? Cast<USoundWave>(Load->Handle->GetLoadedAsset()) : nullptr;
-            WaveLoads.Remove(RequestedId); // the voice's source holds what it plays; a later request loads again
+            const FString Asset = WaveAsset(PreparedWaves[RequestedId]);
             FString SourceError;
             const FSCAudioSourcePtr Source = Prepared ? MakeSoundWaveSource(Prepared, SourceError) : nullptr;
             if (Source)
