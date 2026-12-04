@@ -131,6 +131,8 @@ public:
     /** WP-F9 §2.2: N1's toy content and driver (-UCSimToy, or SetToyForTests). */
     static bool ToyContentEnabled();
     static void SetToyForTests(bool bOn);
+    /** Tests: the next fresh ship ids drawn (§3.1) are these, in order (an id made to collide with a live one). */
+    static void ForceShipIdsForTests(TArray<uint64> Ids);
     /** -UCSessionMode=Legacy (test fixture): scenario bundles keep the legacy session. */
     static bool LegacyFixture();
     /** WP-F9 §2.3: replace the session by one on the bundle PackFile (its digest as hex), off the game thread; false with
@@ -165,6 +167,9 @@ public:
     uint64 PlaceShipTyped(const UCCanon::FCanonContent& Vehicle, const UCCanon::FCanonContent& Frame, const UCCanon::FCallerPose& Pose,
                           const TArray<UcShipResource>* Rows, uint64 RequestedId, TOptional<FTransform> Actor, bool bFailActorForTests, FString& OutError,
                           uint64& OutId);
+    /** §3.1: the placement that replaced an ad hoc one whose create was DENIED for a live id (the latest redraw; 0: none).
+     *  The caller tracks and destroys a ship by this token once it is set. */
+    uint64 ReplacementOf(uint64 Token) const;
     /** The actor presenting a placement (null: none, or not loaded yet). */
     class ASCVehicle* PlacementActor(uint64 Token) const;
     /** The rows report of a placement's production build (empty before it ran). */
@@ -288,6 +293,8 @@ private:
         int32 Draws = 1;
     };
     TMap<uint64, FAdHoc> AdHoc;
+    /** An ad hoc placement replaced by a redraw (§3.1): the replaced token -> its replacement. */
+    TMap<uint64, uint64> Replacements;
     /** Placements presented by an Unreal actor (§3.6, §3.5). */
     struct FActorJob
     {

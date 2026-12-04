@@ -539,6 +539,11 @@ bool ASCVehicle::ReadDoorSnapshot(int32 Index, const FSCGrantKey& Key, FDoorSnap
 {
     // One read of the registrar gives the value and the epoch together. False: unavailable (no session, the denying
     // arbiter, a failed read), held (doors are never claimed), or a value that is no door state.
+    if (FailDoorSnapshotReadsForTests > 0)
+    {
+        --FailDoorSnapshotReadsForTests;
+        return false;
+    }
     FSCGrantView View;
     if (!Doors.IsValidIndex(Index) || !SCGrants::For(this).Read(Key, View) || View.Holder) return false;
     Out.Epoch = View.Epoch;
@@ -579,6 +584,7 @@ bool ASCVehicle::LiftAuthorityNow(int32 LiftIndex, uint64 Fence) const
 TFunction<void(TFunction<void()> Submit)> ASCVehicle::DoorCorrectionTestHook;
 TFunction<bool(const ASCVehicle&, int32)> ASCVehicle::PlayDoorRefuseTestHook;
 TFunction<void(const ASCVehicle&, int32, uint64)> ASCVehicle::BeforeTerminalLockTestHook;
+int32 ASCVehicle::FailDoorSnapshotReadsForTests = 0;
 
 TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
 {

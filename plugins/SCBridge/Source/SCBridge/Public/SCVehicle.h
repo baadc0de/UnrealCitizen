@@ -299,6 +299,9 @@ public:
     /** Tests (WP-F9 §5 controls): called when a strict close's grant arrives, before its lock is requested at the close's
      *  terminal epoch (a second client's write can land there). */
     static TFunction<void(const ASCVehicle&, int32 Door, uint64 TerminalEpoch)> BeforeTerminalLockTestHook;
+    /** Tests (WP-F9 review r2): the next N registrar snapshot reads of a door fail (unavailable, as when a step holds the
+     *  session). */
+    static int32 FailDoorSnapshotReadsForTests;
     /** Present a door state another actor was granted (no refusal, no grant): play it open or closed, lock or unlock. */
     bool ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked);
     /** WP-N5b: PlayDoor under the door's fence (a cargo access open or close, a door an interaction delivers): queued with the

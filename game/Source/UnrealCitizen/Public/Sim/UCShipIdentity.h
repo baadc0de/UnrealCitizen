@@ -49,6 +49,8 @@ struct FUCPlacement
     bool bAwaitingRegister = false;
     /** The teardown's members step could not read the session's current view (a step held it): tried again each latch. */
     bool bLeavingPending = false;
+    /** The members step's reframes the library admitted (each member's evacuation, retries included). */
+    int32 LeaveCommands = 0;
     uint64 RegisterBusySince = 0;
     /** The owner's presentation (the Unreal vehicle instance), 0: none. */
     int32 Presentation = 0;
@@ -118,6 +120,8 @@ public:
     void InjectInvariantOnPublication() { bInvariantOnPublication = true; }
     /** Tests: the members-leave step submits no reframe (a member that cannot leave): the destroy goes and is DENIED. */
     void SkipMembersLeaving(bool bSkip) { bSkipMembersLeaving = bSkip; }
+    /** Tests: the next N members-leave reframes carry a membership epoch one past the member's (admitted, then STALE). */
+    void InjectStaleLeave(int32 N) { StaleLeaveInjected = FMath::Max(0, N); }
     /** Producer name of the members-leave reframes. */
     static const FName ProducerLeaving;
     int32 Invariants() const { return InvariantCount; }
@@ -145,7 +149,7 @@ private:
     TArray<UcFrame> Frames;
     uint64 BaselineTick = 0;
     TArray<uint64> NeedRecovery;
-    int32 RetireBusyInjected = 0, RegisterBusyInjected = 0, InvariantCount = 0;
+    int32 RetireBusyInjected = 0, RegisterBusyInjected = 0, InvariantCount = 0, StaleLeaveInjected = 0;
     bool bForeignReceipt = false, bInvariantOnPublication = false, bSkipMembersLeaving = false;
     /** Step 2 of a teardown: reframe the members of P's ship frame into the frame the ship is in. */
     enum class ELeave : uint8 { None, Submitted, Retry };

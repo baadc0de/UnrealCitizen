@@ -30,8 +30,15 @@ TSet<uint64> GActors;
 bool GToyForTests = false;
 const FName ProducerToy(TEXT("toy_content")), ProducerDriver(TEXT("driver")), ProducerRpc(TEXT("rpc"));
 /** §3.1: 64 bits from the platform's cryptographic generator (UuidCreate's random version-4 UUID on Windows), never zero. */
+TArray<uint64> GForcedShipIds;
 uint64 FreshShipId()
 {
+    if (!GForcedShipIds.IsEmpty())
+    {
+        const uint64 Forced = GForcedShipIds[0];
+        GForcedShipIds.RemoveAt(0);
+        if (Forced) return Forced;
+    }
     for (;;)
     {
         const FGuid G = FGuid::NewGuid();
@@ -116,6 +123,14 @@ bool UUCSimSubsystem::GrantsEnabled()
 }
 bool UUCSimSubsystem::ToyContentEnabled() { return GToyForTests || FParse::Param(FCommandLine::Get(), TEXT("UCSimToy")); }
 void UUCSimSubsystem::SetToyForTests(bool bOn) { GToyForTests = bOn; }
+void UUCSimSubsystem::ForceShipIdsForTests(TArray<uint64> Ids) { GForcedShipIds = MoveTemp(Ids); }
+uint64 UUCSimSubsystem::ReplacementOf(uint64 Token) const
+{
+    // Followed to the latest draw: each redraw replaces the one before it.
+    uint64 Latest = 0;
+    for (const uint64* Next = Replacements.Find(Token); Next; Next = Replacements.Find(*Next)) Latest = *Next;
+    return Latest;
+}
 bool UUCSimSubsystem::LegacyFixture()
 {
     FString Mode;
@@ -198,6 +213,7 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
     LaneQueue.ResolvePlacement = [this](uint64 Token, uint64 Lane) { return Ledger.Resolve(Token, Lane); };
     Ledger.Bind(Session.Get(), SimEpoch);
     AdHoc.Reset();
+    Replacements.Reset();
     ActorJobs.Reset();
     Ledger.OnProven = [this](FUCPlacement& P) {
         FActorJob* J = ActorJobs.Find(P.Token);
@@ -235,7 +251,11 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
         }
         FString Error;
         const uint64 Next = Ledger.Place(FreshShipId(), A.Create, A.Rows, ProducerShips, Error);
-        if (Next) AdHoc.Add(Next, {A.Create, A.Rows, A.Draws + 1});
+        if (Next)
+        {
+            AdHoc.Add(Next, {A.Create, A.Rows, A.Draws + 1});
+            Replacements.Add(P.Token, Next);
+        }
         UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT ad hoc redraw %d: placement %llu replaces %llu %s"), A.Draws + 1, (unsigned long long)Next,
                (unsigned long long)P.Token, *Error);
     };

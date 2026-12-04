@@ -26,8 +26,17 @@
 //   UnrealCitizen.Sim.Identity.PIE.Leaving       a held pilot seat and a member aboard: the teardown releases the seat and
 //                                                 reframes the member out, one destroy (review r1 finding 2)
 //   UnrealCitizen.Sim.Identity.PIE.Restart       a restart removes the old placement's actor (review r1 finding 4)
-//   UnrealCitizen.Sim.Identity.PIE.LiftControls  (-Scenario=c2_hangar) a registered C2's held strict lift: its runtime moved
-//                                                 by a hook publishes nothing; idle, it stays held (§5 lift controls)
+//   UnrealCitizen.Sim.Identity.PIE.LiftControls  (-Scenario=c2_hangar) a registered C2's held strict lift (its gateway doors
+//                                                 opened first, so the carriage travels): its runtime moved by a hook
+//                                                 publishes nothing; idle, it stays held (§5 lift controls)
+//   UnrealCitizen.Sim.Identity.PIE.DoorFences    review r2 findings 3-5: a lock fenced at epoch zero fails once an open
+//                                                 applies; a toggle refused when its snapshot is unavailable; a toggle's
+//                                                 write fenced on the snapshot it decided from; secure behind a close locks
+//   UnrealCitizen.Sim.Identity.PIE.Redraw        review r2 finding 6: an ad hoc id drawn live is redrawn, the replacement
+//                                                 keeps its actor and production rows and is exposed (ReplacementOf)
+//   UnrealCitizen.Sim.Identity.PIE.SeatedLeaving (-Scenario=c2_hangar) review r2 finding 2: the first person seated in a
+//                                                 registered C2 stands up through its seat runtime before the destroy; a
+//                                                 seat claim in flight at teardown is abandoned
 //   UnrealCitizen.Sim.Identity.PIE.ShipRows      the 256-row evidence (§7.1): the C2 and the Golem from their prepared
 //                                                 levels and the Gladius by the ad hoc spawn path; the content seats from
 //                                                 one bundle (the route's, with the C2's and the Gladius's vehicle packs
@@ -46,7 +55,9 @@
 #include "HAL/PlatformTime.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "SCFirstPersonCharacter.h"
 #include "SCGrants.h"
+#include "SCLift.h"
 #include "SCShipLinkSubsystem.h"
 #include "SCVehicle.h"
 #include "SCVehicleInstances.h"
@@ -1091,19 +1102,52 @@ bool FUCIdentityPIELiftControlsTest::RunTest(const FString&)
     });
     Step(this, TEXT("the C2 live"), 600, [R] { return Is(R, TEXT("c2"), EUCPlacementState::Live); });
     auto C2 = [R]() -> ASCVehicle* { return R->Sim()->PlacementActor(R->Tokens[TEXT("c2")]); };
-    Do([this, R, C2] {
+    // The lift's leg passes its gateway doors (the belly hatch): opened first through their strict orders, so that the
+    // carriage really travels (a closed gateway blocks the leg at once and the controls would check a lift at rest).
+    auto Gateways = [](ASCVehicle& A) {
+        TArray<int32> Out;
+        for (const FSCLiftDoor& D : A.Lifts[0]->GatewayDoors)
+            if (const int32 I = A.DoorForRig(D.Rig.Get()); I != INDEX_NONE) Out.AddUnique(I);
+        return Out;
+    };
+    auto GatewaysOpen = [R, C2, Gateways] {
+        ASCVehicle* A = C2();
+        if (!A) return false;
+        for (const int32 I : Gateways(*A))
+            if (A->IsDoorGrantPending(I) || A->IsDoorPlaying(I) || !A->IsDoorOpen(I)) return false;
+        return true;
+    };
+    Do([this, R, C2, Gateways] {
         ASCVehicle* A = C2();
         if (!TestTrue(TEXT("the C2's actor with a lift"), A && A->Lifts.Num() > 0 && A->Lifts[0]->Stops.Num() > 1)) return;
+        const TArray<int32> G = Gateways(*A);
+        AddInfo(FString::Printf(TEXT("UCIDENTITY_PIE lift gateways=%d"), G.Num()));
+        for (const int32 I : G) A->RequestDoorGrant(I, ESCShipDoorAction::Open, A->ShipLinkPlayer(), {}, {}, false);
+    });
+    Step(this, TEXT("the lift's gateway doors open"), 60, GatewaysOpen);
+    Do([this, R, C2] {
+        ASCVehicle* A = C2();
+        if (!A) return;
         const FSCGrantKey Key = SCGrants::LiftKey(*A, 0);
         TestTrue(TEXT("its lift is a ship lift under the handle"), Key.Kind == ESCGrantKind::ShipLift && (Key.Id >> 24) == P(R, TEXT("c2"))->Handle);
         R->Values.Add(TEXT("lift"), Key.Id);
+        R->Values.Add(TEXT("from"), uint64(A->Lifts[0]->CurrentStop));
         const int32 To = A->Lifts[0]->CurrentStop == 0 ? 1 : 0;
         A->LiftInput(0, [A, To] { return A->Lifts[0]->RequestStop(To, TEXT("test input"), NAME_None); }, TEXT("test"));
     });
     Step(this, TEXT("the lift held and at rest"), 120, [R, C2] {
         ASCVehicle* A = C2();
-        return A && R->G()->Holds({ESCGrantKind::ShipLift, R->Values[TEXT("lift")]}) && A->Lifts[0]->IsIdle();
+        return A && R->G()->Holds({ESCGrantKind::ShipLift, R->Values[TEXT("lift")]}) && A->Lifts[0]->IsIdle() &&
+               uint64(A->Lifts[0]->CurrentStop) != R->Values[TEXT("from")];
     });
+    // The input's arrival may have closed the hatch again (its emitted interactions): opened again for the hook's leg.
+    Do([this, R, C2, Gateways] {
+        ASCVehicle* A = C2();
+        if (!A) return;
+        for (const int32 I : Gateways(*A))
+            if (!A->IsDoorOpen(I)) A->RequestDoorGrant(I, ESCShipDoorAction::Open, A->ShipLinkPlayer(), {}, {}, false);
+    });
+    Step(this, TEXT("the gateway doors open again"), 60, GatewaysOpen);
     Do([this, R, C2] {
         ASCVehicle* A = C2();
         if (!A) return;
@@ -1114,6 +1158,7 @@ bool FUCIdentityPIELiftControlsTest::RunTest(const FString&)
         R->Values.Add(TEXT("writes"), uint64(R->G()->CountWritesAfter(0)));
         // (L1) the runtime moved by the hook: another stop, no input, no grant.
         const int32 To = A->Lifts[0]->CurrentStop == 0 ? 1 : 0;
+        R->Values.Add(TEXT("hook.to"), uint64(To));
         A->Lifts[0]->RequestStop(To, TEXT("test hook: the runtime moved"), NAME_None);
         R->Values.Add(TEXT("t0"), uint64(FPlatformTime::Seconds() * 1000.0));
     });
@@ -1129,12 +1174,272 @@ bool FUCIdentityPIELiftControlsTest::RunTest(const FString&)
         if (!A) return;
         FSCGrantView V;
         R->G()->Read({ESCGrantKind::ShipLift, R->Values[TEXT("lift")]}, V);
+        TestEqual(TEXT("L1: the hook moved the carriage to its stop"), uint64(A->Lifts[0]->CurrentStop), R->Values[TEXT("hook.to")]);
         TestEqual(TEXT("L1: nothing published for the moved runtime"), uint64(A->LiftPublishes), R->Values[TEXT("publishes")]);
         TestEqual(TEXT("L1: the registrar's lift value unchanged"), uint64(V.Value), R->Values[TEXT("value")]);
         TestEqual(TEXT("L1: no arbiter write since"), uint64(R->G()->CountWritesAfter(0)), R->Values[TEXT("writes")]);
         TestTrue(TEXT("L2: idle, the strict lift still held (released on input or expiry, never on idle)"),
                  R->G()->Holds({ESCGrantKind::ShipLift, R->Values[TEXT("lift")]}));
     });
+    End(this);
+    return true;
+}
+
+namespace
+{
+/** A second client's direct write to door Door of A at Epoch, waited for until the registrar has applied it (two seconds). */
+uint32 WriteAndWait(const TSharedRef<FRun>& R, const ASCVehicle& A, int32 Door, bool bOpen, bool bLocked, uint64 Epoch, uint64 RequestId)
+{
+    const uint32 Code = CompetingDoorWrite(R, A, Door, bOpen, bLocked, Epoch, RequestId);
+    for (const double End = FPlatformTime::Seconds() + 2.0; FPlatformTime::Seconds() < End;)
+    {
+        bool bO = false, bL = false;
+        uint64 Now = 0;
+        if (DoorBits(R, A, Door, bO, bL, &Now) && Now > Epoch) break;
+        FPlatformProcess::Sleep(0.005f);
+    }
+    return Code;
+}
+uint64 DoorEpoch(const TSharedRef<FRun>& R, const ASCVehicle& A, int32 Door)
+{
+    FSCGrantView V;
+    return R->G()->Read(SCGrants::DoorKey(A, Door), V) ? V.Epoch : MAX_uint64;
+}
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEDoorFencesTest, "UnrealCitizen.Sim.Identity.PIE.DoorFences", Flags)
+bool FUCIdentityPIEDoorFencesTest::RunTest(const FString&)
+{
+    // Review r2 findings 3, 4 and 5 on a registered Golem's exterior door (strict, shared):
+    //   (Z) a fence at epoch zero is a fence: secure observes the never-written door (epoch 0, closed and unlocked) while an
+    //       open is in flight; the lock queued at epoch 0 fails its fence once the open applies (never open and locked);
+    //   (T1) a toggle whose registrar snapshot is unavailable is refused, never decided from the rendered rig;
+    //   (T2) a toggle's decision and its write's fence are one snapshot: decided at E, two competing writes land (E + 2,
+    //       the door shown as at E), and the toggle writes nothing;
+    //   (S) a secure order queued behind a close that the close satisfies still locks, fenced on the epoch it observed.
+    if (!NeedsRoute(*this)) return true;
+    AddExpectedError(TEXT("UCSIM_AUDIT_BYPASS"), EAutomationExpectedErrorFlags::Contains, 0);
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] { PlaceGolem(this, R, TEXT("golem"), 340); });
+    Step(this, TEXT("live"), 300, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Live); });
+    auto Golem = [R]() -> ASCVehicle* { return R->Sim()->PlacementActor(R->Tokens[TEXT("golem")]); };
+    auto DoorOf = [R]() { return int32(int64(R->Values[TEXT("door")])); };
+    auto Settled = [R, Golem, DoorOf]() {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return true;
+        bool bOpen = false, bLocked = false;
+        if (DoorBits(R, *A, Door, bOpen, bLocked) && bOpen && bLocked) R->Values.Add(TEXT("open_locked"), 1);
+        return !A->IsDoorGrantPending(Door);
+    };
+    // (Z)
+    Do([this, R, Golem] {
+        ASCVehicle* A = Golem();
+        int32 Door = INDEX_NONE;
+        for (int32 I = 0; A && I < A->ShipDoors.Num() && Door == INDEX_NONE; ++I)
+            if (A->ShipDoors[I].Group == ESCShipDoorGroup::Exterior && A->Doors.IsValidIndex(I) && !A->IsLiftDriven(A->Doors[I].Rig.Get()) &&
+                !A->Doors[I].bStartsOpen)
+                Door = I;
+        R->Values.Add(TEXT("door"), uint64(int64(Door)));
+        if (!TestTrue(TEXT("an exterior door of the Golem at rest closed"), A && Door != INDEX_NONE)) return;
+        FSCGrantView V;
+        TestTrue(TEXT("Z: the door never written (value 0, epoch 0)"), R->G()->Read(SCGrants::DoorKey(*A, Door), V) && V.Value == 0 && V.Epoch == 0);
+        R->G()->HoldQueue(true);
+        A->RequestDoorGrant(Door, ESCShipDoorAction::Open, A->ShipLinkPlayer(), {}, {}, false); // in flight, held
+        A->SecureShip(A->ShipLinkPlayer()); // observes epoch 0, closed and unlocked: the lock at epoch 0, queued behind
+        R->G()->HoldQueue(false);
+    });
+    Step(this, TEXT("Z: the open and the lock decided"), 30, Settled);
+    Do([this, R, Golem, DoorOf] {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return;
+        bool bOpen = false, bLocked = true;
+        TestEqual(TEXT("Z: never open and locked in the registrar"), R->Values.FindRef(TEXT("open_locked")), uint64(0));
+        TestTrue(TEXT("Z: the lock at epoch 0 failed its fence: open and unlocked"), DoorBits(R, *A, Door, bOpen, bLocked) && bOpen && !bLocked);
+        // (T1) the snapshot unavailable for the press: refused, nothing written.
+        R->Values.Add(TEXT("t1.epoch"), DoorEpoch(R, *A, Door));
+        A->PlayDoor(Door, true); // rendered open (as the registrar)
+        ASCVehicle::FailDoorSnapshotReadsForTests = 1;
+        R->Values.Add(TEXT("t1.toggled"), A->ToggleDoor(Door) ? 1 : 0);
+        ASCVehicle::FailDoorSnapshotReadsForTests = 0;
+    });
+    Step(this, TEXT("T1: the press decided"), 30, Settled);
+    Do([this, R, Golem, DoorOf] {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return;
+        TestEqual(TEXT("T1: the press refused (its snapshot unavailable)"), R->Values[TEXT("t1.toggled")], uint64(0));
+        TestEqual(TEXT("T1: nothing written"), DoorEpoch(R, *A, Door), R->Values[TEXT("t1.epoch")]);
+        // (T2) decided on E (open: the toggle closes), queued behind a lock in flight; two competing writes then make it
+        // E + 2 with the door open again; the toggle's write is fenced on E and writes nothing.
+        const uint64 E = DoorEpoch(R, *A, Door);
+        R->Values.Add(TEXT("t2.epoch"), E);
+        R->G()->HoldQueue(true);
+        A->RequestDoorGrant(Door, ESCShipDoorAction::Lock, A->ShipLinkPlayer(), {}, {}, false); // in flight, held
+        A->ToggleDoor(Door);
+        TestEqual(TEXT("T2: the competing close admitted"), WriteAndWait(R, *A, Door, false, false, E, 0xC0C0C0E1ull), uint32(UC_ACCEPTED));
+        TestEqual(TEXT("T2: the competing reopen admitted"), WriteAndWait(R, *A, Door, true, false, E + 1, 0xC0C0C0E2ull), uint32(UC_ACCEPTED));
+        R->G()->HoldQueue(false);
+    });
+    Step(this, TEXT("T2: the lock and the toggle decided"), 30, Settled);
+    Do([this, R, Golem, DoorOf] {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return;
+        bool bOpen = false, bLocked = true;
+        TestEqual(TEXT("T2: the toggle decided at E wrote nothing at E + 2"), DoorEpoch(R, *A, Door), R->Values[TEXT("t2.epoch")] + 2);
+        TestTrue(TEXT("T2: the door as the competing writes left it (open, unlocked)"), DoorBits(R, *A, Door, bOpen, bLocked) && bOpen && !bLocked);
+        // (S) a close in flight, then secure (it observes the door open and queues its own close); the first close
+        // satisfies the queued one, and the lock follows from the epoch that close observed.
+        R->G()->HoldQueue(true);
+        A->RequestDoorGrant(Door, ESCShipDoorAction::Close, A->ShipLinkPlayer(), {}, {}, false); // in flight, held
+        A->SecureShip(A->ShipLinkPlayer());
+        R->G()->HoldQueue(false);
+    });
+    Step(this, TEXT("S: the close, then the secure decided"), 30, Settled);
+    Do([this, R, Golem, DoorOf] {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return;
+        bool bOpen = true, bLocked = false;
+        TestTrue(TEXT("S: secure behind a close ends closed and locked"), DoorBits(R, *A, Door, bOpen, bLocked) && !bOpen && bLocked);
+    });
+    Do([] { ASCVehicle::FailDoorSnapshotReadsForTests = 0; }, true);
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIERedrawTest, "UnrealCitizen.Sim.Identity.PIE.Redraw", Flags)
+bool FUCIdentityPIERedrawTest::RunTest(const FString&)
+{
+    // Review r2 finding 6: an ad hoc placement whose fresh id is live (create DENIED) draws again (§3.1); the replacement
+    // keeps the actor job (its Unreal actor and production rows) and is exposed to the caller by ReplacementOf.
+    if (!NeedsRoute(*this)) return true;
+    constexpr uint64 Taken = 0x5EED00F900000001ull;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] { PlaceGolem(this, R, TEXT("first"), 380, Taken); });
+    Step(this, TEXT("the first live"), 300, [R] { return Is(R, TEXT("first"), EUCPlacementState::Live); });
+    Do([this, R] {
+        UUCSimSubsystem::ForceShipIdsForTests({Taken});
+        PlaceGolem(this, R, TEXT("adhoc"), 420);
+        TestEqual(TEXT("the ad hoc draw is the live id"), R->Values[TEXT("adhoc.id")], Taken);
+    });
+    Step(this, TEXT("the replacement live"), 300, [R] {
+        const uint64 Rep = R->Sim()->ReplacementOf(R->Tokens[TEXT("adhoc")]);
+        const FUCPlacement* X = Rep ? R->Sim()->Identity().Find(Rep) : nullptr;
+        return X && (X->State == EUCPlacementState::Live || X->State == EUCPlacementState::Failed || X->State == EUCPlacementState::Gone);
+    });
+    Do([this, R] {
+        const FUCPlacement* First = P(R, TEXT("adhoc"));
+        TestTrue(TEXT("the first draw Failed: create denied"), First && First->State == EUCPlacementState::Failed && First->Failure.StartsWith(TEXT("create denied")));
+        const uint64 Rep = R->Sim()->ReplacementOf(R->Tokens[TEXT("adhoc")]);
+        const FUCPlacement* X = R->Sim()->Identity().Find(Rep);
+        TestTrue(TEXT("the replacement Live under another id"), X && X->State == EUCPlacementState::Live && X->Id != Taken && X->Handle != 0);
+        TestNotNull(TEXT("the replacement presented by its actor"), R->Sim()->PlacementActor(Rep));
+        TestNotNull(TEXT("its rows from the production builder"), R->Sim()->PlacementRows(Rep));
+        UUCSimSubsystem::ForceShipIdsForTests({});
+    });
+    Do([] { UUCSimSubsystem::ForceShipIdsForTests({}); }, true);
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIESeatedLeavingTest, "UnrealCitizen.Sim.Identity.PIE.SeatedLeaving", Flags)
+bool FUCIdentityPIESeatedLeavingTest::RunTest(const FString&)
+{
+    // Review r2 finding 2, with the first person (not a direct claim), on registered C2s in c2_hangar's strict session:
+    // (a) seated in the pilot seat, the ship torn down: the seat runtime releases its seat and the character stands up
+    // before the destroy goes (released, not lost); (b) a seat claim in flight when the teardown starts: abandoned, the
+    // character walking, the ship destroyed once.
+    if (UUCSettings::Get()->ResolveScenario() != TEXT("c2_hangar"))
+    {
+        AddInfo(TEXT("UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar"));
+        return true;
+    }
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    BeginAny(this, R);
+    Step(this, TEXT("the scenario running"), 900, [R] {
+        const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(R->W.Get());
+        const USCViewerSubsystem* V = USCViewerSubsystem::Get(R->W.Get());
+        return Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Running && V && V->GetFirstPerson();
+    });
+    Do([this, R] {
+        TestTrue(TEXT("a strict bundle session"), R->Sim()->IsStrict() && R->Sim()->IsBundle());
+        FUCSimSession* S = R->Sim()->GetSession();
+        uint32 N = 0;
+        S->ContentCount(UC_CONTENT_ENVIRONMENT, N);
+        for (uint32 I = 0; I < N && !R->Frame; ++I)
+        {
+            UcContentItem It;
+            if (S->ContentItem(UC_CONTENT_ENVIRONMENT, I, It) == UC_OK) R->Frame = It.frame;
+        }
+        PlaceGolem(this, R, TEXT("c2"), 440, 0, false, TEXT("CRUS_Starlifter_C2"));
+        PlaceGolem(this, R, TEXT("c2b"), 640, 0, false, TEXT("CRUS_Starlifter_C2"));
+    });
+    Step(this, TEXT("both C2s live"), 600, [R] { return Is(R, TEXT("c2"), EUCPlacementState::Live) && Is(R, TEXT("c2b"), EUCPlacementState::Live); });
+    auto Me = [R]() { return USCViewerSubsystem::Get(R->W.Get())->GetFirstPerson(); };
+    // The first person at the pilot seat's access point (vehicle-relative, as the grant tests' C2), aiming at it.
+    auto Approach = [this, R, Me](const FString& Key) {
+        Do([this, R, Me, Key] {
+            ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[Key]);
+            if (!TestNotNull(*(Key + TEXT(": the actor")), A)) return;
+            TestTrue(*(Key + TEXT(": explored")), Me()->Explore(A));
+            GEngine->Exec(R->W.Get(), TEXT("sc.FP.Teleport 3530 0 -162"));
+            GEngine->Exec(R->W.Get(), TEXT("sc.FP.AimAt 3393 -72 -37"));
+            R->Values.Add(Key + TEXT(".t"), uint64(FPlatformTime::Seconds() * 1000.0));
+        });
+        Step(this, Key + TEXT(": aimed at the pilot seat"), 10, [R, Me, Key] {
+            return uint64(FPlatformTime::Seconds() * 1000.0) > R->Values[Key + TEXT(".t")] + 1500 && Me()->GetFocusedSeatId() != 0;
+        });
+    };
+    // (a)
+    Approach(TEXT("c2"));
+    Do([R, Me] { Me()->Interact(); });
+    Step(this, TEXT("a: seated in the pilot seat"), 90, [Me] { return Me()->GetSeatGrant().bHeld && Me()->GetOccupiedSeatRole() == ESCSeatRole::Driver; });
+    Do([this, R, Me] {
+        const FSCSeatGrantState G = Me()->GetSeatGrant();
+        TestTrue(TEXT("a: held as the registered ship's seat"), G.SeatKind == ESCGrantKind::ShipSeat && (G.Seat >> 24) == P(R, TEXT("c2"))->Handle);
+        R->Values.Add(TEXT("a.losses"), uint64(G.Losses));
+        FString Error;
+        TestTrue(TEXT("a: teardown"), R->Sim()->Identity().Teardown(R->Tokens[TEXT("c2")], Error));
+    });
+    Step(this, TEXT("a: Gone"), 90, [R, Me] {
+        const FUCPlacement* X = P(R, TEXT("c2"));
+        if (X && X->DestroyAttempts > 0 && !R->Values.Contains(TEXT("a.at_destroy")))
+            R->Values.Add(TEXT("a.at_destroy"), Me()->IsSeatActive() || Me()->GetSeatGrant().bHeld ? 1 : 0);
+        return Is(R, TEXT("c2"), EUCPlacementState::Gone);
+    });
+    Do([this, R, Me] {
+        TestEqual(TEXT("a: the character stood up (its seat released) before the destroy"), R->Values.FindRef(TEXT("a.at_destroy")), uint64(0));
+        TestFalse(TEXT("a: walking"), Me()->IsSeatActive());
+        TestEqual(TEXT("a: released, not lost"), uint64(Me()->GetSeatGrant().Losses), R->Values[TEXT("a.losses")]);
+        TestEqual(TEXT("a: one destroy"), P(R, TEXT("c2"))->DestroyAttempts, 1);
+    });
+    // (b)
+    Approach(TEXT("c2b"));
+    Do([R, Me] {
+        R->Values.Add(TEXT("b.claims"), uint64(Me()->GetSeatGrant().Claims));
+        R->Values.Add(TEXT("b.abandoned"), uint64(Me()->GetSeatGrant().Abandoned));
+        R->G()->HoldQueue(true);
+        Me()->Interact();
+    });
+    Step(this, TEXT("b: the seat claim queued"), 60, [R, Me] { return uint64(Me()->GetSeatGrant().Claims) > R->Values[TEXT("b.claims")]; });
+    Do([this, R] {
+        FString Error;
+        TestTrue(TEXT("b: teardown"), R->Sim()->Identity().Teardown(R->Tokens[TEXT("c2b")], Error));
+        R->G()->HoldQueue(false);
+    });
+    Step(this, TEXT("b: Gone"), 90, [R] { return Is(R, TEXT("c2b"), EUCPlacementState::Gone); });
+    Do([this, R, Me] {
+        TestTrue(TEXT("b: the claim in flight abandoned"), uint64(Me()->GetSeatGrant().Abandoned) > R->Values[TEXT("b.abandoned")]);
+        TestFalse(TEXT("b: walking"), Me()->IsSeatActive());
+        TestFalse(TEXT("b: no seat held"), Me()->GetSeatGrant().bHeld);
+        TestEqual(TEXT("b: one destroy"), P(R, TEXT("c2b"))->DestroyAttempts, 1);
+    });
+    Do([R] { if (R->G()) R->G()->HoldQueue(false); }, true);
     End(this);
     return true;
 }

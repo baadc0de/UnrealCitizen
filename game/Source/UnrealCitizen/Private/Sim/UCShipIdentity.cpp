@@ -424,8 +424,14 @@ FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
         C.header.authority_epoch = 1;
         C.header.target_tick = Queue.NextTarget ? Queue.NextTarget() : LastSealed + 2;
         C.payload.reframe.frame = Ship->frame;
+        if (StaleLeaveInjected > 0)
+        {
+            --StaleLeaveInjected; // tests: a fence that is stale when it applies
+            C.header.frame_epoch += 1;
+        }
         UcAdmission A;
         if (Queue.Submit(C, Epoch, ProducerLeaving, A) != UC_OK || A.code != UC_ACCEPTED) ++Refused;
+        else ++P.LeaveCommands;
     }
     if (Members)
         UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT leaving token=%llu id=%s: %d member(s) reframed into frame %u (%d not admitted: the destroy waits for them)"),

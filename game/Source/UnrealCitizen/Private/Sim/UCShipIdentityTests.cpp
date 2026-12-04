@@ -8,6 +8,8 @@
 //                                              destroyed; a registration refused after APPLIED torn down and retired
 //   UnrealCitizen.Sim.Identity.DeniedDestroy   a member that cannot leave: DENIED, resubmitted when the frame has none
 //   UnrealCitizen.Sim.Identity.MembersLeave    the teardown reframes a member out of the ship's frame, then destroys
+//   UnrealCitizen.Sim.Identity.MembersLeaveRetry a member's reframe refused (UC_FULL) or admitted and STALE: retried
+//                                              against fresh state until the member is out, then one destroy (review r2)
 //   UnrealCitizen.Sim.Identity.ActorGone       a busy registration whose actor went: torn down, never registered
 //   UnrealCitizen.Sim.Identity.LostReceipts    create APPLIED and DENIED (a live id) recovered across a resync; a lost
 //                                              destroy APPLIED retired, also with the first retirement UC_BUSY
@@ -312,6 +314,43 @@ bool FUCIdentityMembersLeaveTest::RunTest(const FString&)
     TestEqual(TEXT("one destroy (never DENIED for members)"), H.Find(Tok)->DestroyAttempts, 1);
     const UcEntityView* M = H.P.Find(78);
     TestTrue(TEXT("the member lives on outside the ship's frame"), M && M->frame != OwnFrame);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityMembersLeaveRetryTest, "UnrealCitizen.Sim.Identity.MembersLeaveRetry", Flags)
+bool FUCIdentityMembersLeaveRetryTest::RunTest(const FString&)
+{
+    // Review r2 finding 1: a member's evacuation is reconciled against fresh state until the member is out. (a) its first
+    // reframe refused at admission (UC_FULL on the member's lane); (b) its first reframe admitted with a fence that is
+    // stale when it applies. Each is retried; the ship is destroyed once, the member outside its frame.
+    for (const bool bStale : {false, true})
+    {
+        const FString Case = bStale ? TEXT("stale") : TEXT("refused");
+        FHarness H;
+        if (!H.Open(*this)) return false;
+        const uint64 Tok = H.Place(ShipX);
+        if (!TestTrue(Case + TEXT(": live"), H.Until([&] { return H.Is(Tok, EUCPlacementState::Live); }))) return false;
+        const UcFrame* Own = H.P.Frames.FindByPredicate([](const UcFrame& F) { return F.kind == UC_FRAME_SHIP && F.owner == ShipX; });
+        if (!TestNotNull(Case + TEXT(": the ship's frame"), Own)) return false;
+        const uint32 OwnFrame = Own->frame;
+        UcPayload Body;
+        FMemory::Memzero(Body);
+        Body.create.kind = UC_KIND_BODY;
+        Body.create.frame = OwnFrame;
+        TestEqual(Case + TEXT(": the member's create"), H.Raw(UC_CREATE, 78, 0, Body), uint32(UC_ACCEPTED));
+        TestTrue(Case + TEXT(": the member aboard"), H.Until([&] { return H.P.Find(78) != nullptr; }));
+        if (bStale) H.L.InjectStaleLeave(1);
+        else H.Q.InjectDisposition(78, UC_FULL, 1);
+        FString Error;
+        TestTrue(Case + TEXT(": teardown"), H.L.Teardown(Tok, Error));
+        TestTrue(Case + TEXT(": Gone without the test moving the member"), H.Until([&] { return H.Is(Tok, EUCPlacementState::Gone); }, 20));
+        const FUCPlacement* P = H.Find(Tok);
+        TestEqual(Case + TEXT(": one destroy (never DENIED for members)"), P ? P->DestroyAttempts : -1, 1);
+        TestTrue(Case + TEXT(": the evacuation retried"), P && P->LeaveCommands >= (bStale ? 2 : 1));
+        const UcEntityView* M = H.P.Find(78);
+        TestTrue(Case + TEXT(": the member lives on outside the ship's frame"), M && M->frame != OwnFrame);
+        TestEqual(Case + TEXT(": no invariant"), H.L.Invariants(), 0);
+    }
     return true;
 }
 
