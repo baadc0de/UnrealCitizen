@@ -78,4 +78,40 @@ bool FSCPrepareWavesTest::RunTest(const FString&)
     return true;
 }
 
+// VIEW-4: which staged records make a level without sound (the prep step then keeps no audio for it).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPrepareAudioSilentTest, "SCBridge.Prepare.AudioSilent",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCPrepareAudioSilentTest::RunTest(const FString&)
+{
+    const FString Root = FPaths::ConvertRelativePathToFull(FPaths::AutomationTransientDir() / TEXT("SCPrepareAudio") / FGuid::NewGuid().ToString());
+    const FString Export = Root / TEXT("export"), Target = Root / TEXT("Content/SCAudio/Level");
+    auto Put = [&](const FString& Rel, const FString& Text) { FFileHelper::SaveStringToFile(Text, *(Export / Rel)); };
+    const FString Scene = TEXT("Packages/P/scene.json");
+    const FSCFolderPackageSource Source(Export);
+    auto Staged = [&](const TCHAR* What, const FString& Manifest, const FString& SceneJson) {
+        Put(TEXT("Packages/P/audio.json"), Manifest);
+        Put(Scene, SceneJson);
+        int32 Files = 0;
+        FString Error;
+        TestTrue(FString(What) + TEXT(" stages: ") + Error, SCPrepareAudio::Stage(Source, Scene, Target, Files, Error));
+        return SCPrepareAudio::IsSilent(Target, Scene);
+    };
+    const FString Empty = TEXT("{\"version\": 1, \"triggers\": {}, \"nodes\": [], \"buses\": {}, \"media\": {}, \"environments\": {}, \"rooms\": {}, \"entity_classes\": {}}");
+    TestTrue(TEXT("a cargo box: nothing to play, mix or place"), Staged(TEXT("a box"), Empty, TEXT("{\"interiors\": []}")));
+    TestTrue(TEXT("an interior without records is silent too"),
+             Staged(TEXT("an empty interior"), Empty, TEXT("{\"interiors\": [{\"name\": \"a\", \"audio_spots\": [], \"audio_areas\": [], \"room_volumes\": []}]}")));
+    TestFalse(TEXT("a trigger makes sound"),
+              Staged(TEXT("a trigger"), TEXT("{\"version\": 1, \"triggers\": {\"Play_Synthetic\": {\"status\": \"playable\"}}, \"nodes\": [], \"buses\": {}, \"media\": {}}"),
+                     TEXT("{\"interiors\": []}")));
+    TestFalse(TEXT("a placed spot makes sound"),
+              Staged(TEXT("a spot"), Empty,
+                     TEXT("{\"interiors\": [{\"name\": \"a\", \"audio_spots\": [{\"entity_id\": \"s\", \"play_trigger\": \"Play_Synthetic\", \"position\": [0, 0, 0]}]}]}")));
+    TestFalse(TEXT("a room volume is kept (the level's rooms are registered from these records)"),
+              Staged(TEXT("a room"), Empty, TEXT("{\"interiors\": [{\"name\": \"a\", \"room_volumes\": [{\"kind\": \"sphere\"}]}]}")));
+    IFileManager::Get().DeleteDirectory(*Target, false, true);
+    TestFalse(TEXT("records that do not read are not called silent"), SCPrepareAudio::IsSilent(Target, Scene));
+    IFileManager::Get().DeleteDirectory(*Root, false, true);
+    return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

@@ -263,7 +263,7 @@ void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
     TArray<TWeakObjectPtr<UStaticMeshComponent>>& GLumenProxies = GLumenProxyMap.FindOrAdd(Vehicle);
 #if WITH_EDITOR
     const double Start = FPlatformTime::Seconds();
-    int32 Parts = 0, ClusterCount = 0, Triangles = 0, WithCards = 0, Built = 0, Instanced = 0;
+    int32 Parts = 0, ClusterCount = 0, Triangles = 0, WithCards = 0, Built = 0, Instanced = 0, NotSurface = 0;
     double CollectSeconds = 0, DeriveSeconds = 0, BuildSeconds = 0;
     if (bOn && Vehicle)
     {
@@ -286,6 +286,14 @@ void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
             const EBlendMode Blend = Material->GetBlendMode();
             if (C->bAffectDynamicIndirectLighting && (Blend == BLEND_Opaque || Blend == BLEND_Masked)) continue; // Lumen sees it
             if (E.SourceTriangles.IsEmpty()) continue;
+            // The proxy draws the section's master as an opaque surface. A master of another domain (a deferred decal)
+            // has no opaque form: its instance fails to compile and falls back to the default material, which emits
+            // nothing (VIEW-2: two such compiles in every hangar load). By the material's domain, not its name.
+            if (const UMaterial* Master = Material->GetMaterial(); !Master || Master->MaterialDomain != MD_Surface)
+            {
+                ++NotSurface;
+                continue;
+            }
             const FVector Local = C->GetComponentTransform().InverseTransformPosition(E.Centre) / ClusterCm;
             FCluster& Cluster = Clusters.FindOrAdd(FString::Printf(TEXT("%p/%d/%d,%d,%d"), C, E.Section, FMath::FloorToInt32(Local.X),
                                                                    FMath::FloorToInt32(Local.Y), FMath::FloorToInt32(Local.Z)));
@@ -447,9 +455,9 @@ void SetLumenProxies(ASCVehicle* Vehicle, bool bOn, double MinNits)
             ++Instanced;
         }
     }
-    UE_LOG(LogSCEmissive, Display, TEXT("EMISSIVE_LUMEN parts=%d clusters=%d meshes=%d with_cards=%d triangles=%d instanced_components=%d components=%d min_nits=%.1f collect_s=%.2f derive_s=%.2f mesh_build_s=%.2f build_s=%.2f"),
-           Parts, ClusterCount, Built, WithCards, Triangles, Instanced, GLumenProxies.Num(), MinNits, CollectSeconds, DeriveSeconds, BuildSeconds,
-           FPlatformTime::Seconds() - Start);
+    UE_LOG(LogSCEmissive, Display, TEXT("EMISSIVE_LUMEN parts=%d clusters=%d meshes=%d with_cards=%d triangles=%d instanced_components=%d components=%d not_surface_parts=%d min_nits=%.1f collect_s=%.2f derive_s=%.2f mesh_build_s=%.2f build_s=%.2f"),
+           Parts, ClusterCount, Built, WithCards, Triangles, Instanced, GLumenProxies.Num(), NotSurface, MinNits, CollectSeconds, DeriveSeconds,
+           BuildSeconds, FPlatformTime::Seconds() - Start);
 #else
     UE_LOG(LogSCEmissive, Warning, TEXT("EMISSIVE_LUMEN needs a development editor-host build"));
 #endif

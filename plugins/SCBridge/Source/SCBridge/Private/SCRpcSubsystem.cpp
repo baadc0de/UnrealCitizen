@@ -5,6 +5,7 @@
 
 #if SC_WITH_RPC
 #include "SCRpcJson.h"
+#include "SCRpcPolicy.h"
 #include "SCRpcVideo.h"
 #include "SCRpcExtension.h"
 #include "SCViewerShell.h"
@@ -32,6 +33,7 @@
 #include "HttpServerRequest.h"
 #include "HttpServerResponse.h"
 #include "IHttpRouter.h"
+#include "IPAddress.h"
 #include "Misc/App.h"
 #include "Misc/CommandLine.h"
 #include "Misc/OutputDeviceRedirector.h"
@@ -179,6 +181,8 @@ public:
         if (InPort > 0) StartHttp(InPort);
     }
 
+    bool IsListening() const { return bListening; }
+
     void Stop()
     {
         // A recording still running when the app closes is finished here, not lost (encoding a long one takes minutes).
@@ -192,6 +196,7 @@ public:
             for (const FHttpRouteHandle& H : Routes) Router->UnbindRoute(H);
         Routes.Reset();
         Router.Reset();
+        bListening = false;
         if (Capture)
         {
             GLog->RemoveOutputDevice(Capture.Get());
@@ -594,15 +599,23 @@ private:
     void StartHttp(int32 InPort)
     {
         Port = InPort;
+        // Loopback whatever [HTTPServer.Listeners] DefaultBindAddress says (VIEW-1): a machine whose ini opens its HTTP
+        // servers to the network (Remote Control, a web UI) must not open /console, /quit and file writes with them.
+        // The pin applies to the listener made below; one that another module already made on this port keeps its
+        // address, which is why Dispatch also refuses a caller that is not this machine.
+        FHttpServerModule::Get().SetListenerBindAddress(Port, BindAddress);
         Router = FHttpServerModule::Get().GetHttpRouter(Port, /*bFailOnBindFailure=*/true);
         if (!Router)
         {
             UE_LOG(LogSCRpc, Error, TEXT("RPC_SERVER could not bind port %d"), Port);
             return;
         }
-        auto Bind = [this](const TCHAR* Path, FHandler Handler) {
+        // bReadOnly: the route only reads and also answers GET; every other route answers POST only (SCRpcPolicy.h).
+        // Both verbs are bound so that a refused GET gets a 405 that says why, not the router's 404.
+        auto Bind = [this](const TCHAR* Path, FHandler Handler, bool bReadOnly = false) {
             TWeakPtr<FSCRpcServer> Weak = AsShared();
             const FString P = Path;
+            if (bReadOnly) ReadOnly.Add(P);
             Routes.Add(Router->BindRoute(FHttpPath(Path), EHttpServerRequestVerbs::VERB_GET | EHttpServerRequestVerbs::VERB_POST,
                 FHttpRequestHandler::CreateLambda([Weak, P, Handler](const FHttpServerRequest& Request, const FHttpResultCallback& Done) {
                     const TSharedPtr<FSCRpcServer> Self = Weak.Pin();
@@ -611,9 +624,9 @@ private:
                     return true;
                 })));
         };
-        Bind(TEXT("/health"), [this](auto&, auto& Done) { Respond(Done, Health()); });
-        Bind(TEXT("/state"), [this](auto&, auto& Done) { FObj S = Snapshot(); S->SetBoolField(TEXT("ok"), true); Respond(Done, S); });
-        Bind(TEXT("/catalog"), [this](auto&, auto& Done) { Respond(Done, CatalogBody()); });
+        Bind(TEXT("/health"), [this](auto&, auto& Done) { Respond(Done, Health()); }, true);
+        Bind(TEXT("/state"), [this](auto&, auto& Done) { FObj S = Snapshot(); S->SetBoolField(TEXT("ok"), true); Respond(Done, S); }, true);
+        Bind(TEXT("/catalog"), [this](auto&, auto& Done) { Respond(Done, CatalogBody()); }, true);
         Bind(TEXT("/mark"), [this](auto& B, auto& Done) {
             FObj E = Event(TEXT("mark"));
             E->SetStringField(TEXT("note"), Str(B, TEXT("note")));
@@ -679,11 +692,29 @@ private:
             FPlatformMisc::RequestExitWithStatus(false, uint8(Num(B, TEXT("code"), 0)));
         });
         FHttpServerModule::Get().StartAllListeners();
-        UE_LOG(LogSCRpc, Display, TEXT("RPC_SERVER listening http://127.0.0.1:%d routes=%d"), Port, Routes.Num());
+        bListening = true;
+        UE_LOG(LogSCRpc, Display, TEXT("RPC_SERVER listening http://%s:%d routes=%d bind=pinned get=%s"), BindAddress, Port, Routes.Num(),
+               *FString::Join(ReadOnly, TEXT(",")));
     }
+    static constexpr const TCHAR* BindAddress = TEXT("127.0.0.1");
+    TSet<FString> ReadOnly; // routes that also answer GET
+    bool bListening = false;
 
     void Dispatch(const FString& Path, const FHttpServerRequest& Request, const FHandler& Handler, const FHttpResultCallback& Done)
     {
+        if (const SCRpcPolicy::FRefusal No = SCRpcPolicy::Check(ReadOnly.Contains(Path), Request.Verb, Request.Headers,
+                                                               Request.PeerAddress ? Request.PeerAddress->ToString(false) : FString());
+            No.IsRefused())
+        {
+            FObj E = Event(TEXT("rpc_refused"));
+            E->SetStringField(TEXT("path"), Path);
+            E->SetNumberField(TEXT("code"), int32(No.Code));
+            E->SetStringField(TEXT("error"), No.Error);
+            Write(E);
+            UE_LOG(LogSCRpc, Display, TEXT("RPC_REFUSED path=%s code=%d %s"), *Path, int32(No.Code), *No.Error);
+            Done(Reply(No.Code, Error(No.Error)));
+            return;
+        }
         TSharedPtr<FJsonObject> Body;
         FString Text;
         if (!Request.Body.IsEmpty())
@@ -698,7 +729,9 @@ private:
             }
         }
         if (!Body) Body = MakeShared<FJsonObject>();
-        for (const auto& [Key, Value] : Request.QueryParams) Body->SetStringField(Key, Value); // GET ?key=value
+        // GET ?key=value, for the routes that read. A POST's arguments are its JSON body alone.
+        if (Request.Verb == EHttpServerRequestVerbs::VERB_GET)
+            for (const auto& [Key, Value] : Request.QueryParams) Body->SetStringField(Key, Value);
         CurrentId = NextRequest++;
         CurrentStart = Now();
         FObj E = Event(TEXT("rpc"));
@@ -1017,16 +1050,32 @@ void USCRpcSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     FString Ignored;
     const bool bLog = Port > 0 || FParse::Param(Cmd, TEXT("SCStateLog")) || FParse::Value(Cmd, TEXT("SCStateLog="), Ignored);
     if (Port <= 0 && !bLog) return;
-    Server = MakeShared<FSCRpcServer>(GetGameInstance());
-    Server->Start(Port, bLog);
+    StartServer(Port, bLog);
 #endif
 }
 
-void USCRpcSubsystem::Deinitialize()
+bool USCRpcSubsystem::StartServer(int32 Port, bool bStateLog)
+{
+#if SC_WITH_RPC
+    StopServer();
+    Server = MakeShared<FSCRpcServer>(GetGameInstance());
+    Server->Start(Port, bStateLog);
+    return Port <= 0 || Server->IsListening();
+#else
+    return false;
+#endif
+}
+
+void USCRpcSubsystem::StopServer()
 {
 #if SC_WITH_RPC
     if (Server) Server->Stop();
 #endif
     Server.Reset();
+}
+
+void USCRpcSubsystem::Deinitialize()
+{
+    StopServer();
     Super::Deinitialize();
 }

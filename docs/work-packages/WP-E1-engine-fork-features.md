@@ -1,8 +1,11 @@
 # WP-E1 — Star Engine rules as engine features of the UE 5.9 source fork
 
 Branch `wp/E1-engine-fork-features` (this repo) and `scviewer/5.9` (engine, `C:\Users\bojan\UnrealEngine-5.9-src`,
-upstream `EpicGames/UnrealEngine` branch `5.9` at `32e0d4024` plus our commits; build record in
-`docs/engine-source-build.md` on branch `claude/ue59-source-fork-0e4ddb`).
+upstream `EpicGames/UnrealEngine` branch `5.9` plus our commits; build record in
+`docs/engine-source-build.md` on branch `claude/ue59-source-fork-0e4ddb`). **Base and head (2026-12-04):** this
+package was written and verified on upstream `32e0d4024`; the fork has since merged upstream through `17f82df363`,
+which is its merge base now (`5.9-base` on the remote `fork`, `baadc0de/UnrealEngine`), and `scviewer/5.9` is at
+`393c8a0688`. Where this brief compares with "the pre-fork code (`32e0d4024`)", that is the base those checks ran on.
 
 Owner request (2026-11-18): move the lighting, texturing, material, particle, exposure and tonemapping hacks and shader
 patches into the local UE 5.9 source where they belong. A new setting where it is a new setting; a toggle or mode where
