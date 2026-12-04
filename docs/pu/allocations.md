@@ -296,7 +296,9 @@ moves".
 | WP-F4 §2's table (unprefixed "row n") | as that table | Merged |
 | `F5-` | F5-1 to F5-12 | Merged (#100, #101) |
 | `F6-` | F6-1 to F6-15 (WP-F6 §10) | Merged (#103) |
-| `F7-` | F7-1 to F7-17 | Planned (WP-F7 PR 2) |
+| `F7-` | F7-1, F7-4, F7-7 | Merged (#111, WP-F7 PR 1: `landing/resources.rs`, `uc-pack/src/landing.rs`) |
+| | F7-2, F7-3, F7-5, F7-8 to F7-13, F7-15 to F7-17 | Planned (WP-F7 PR 2) |
+| | F7-6, F7-14 | Reserved (WP-F7 Part B, PR 3: the corridor and the approach brain) |
 | `F8-` | F8-1 to F8-13, F8-17, F8-20, F8-21 | Merged (#107) |
 | | F8-14, F8-15, F8-16, F8-18 | Reserved (WP-F8 Part B) |
 | | F8-19 | removed, never reused |
@@ -306,7 +308,9 @@ Frozen corpus baselines (`crates/uc-conformance/corpus/baselines/`): `pre-f5-ref
 lists (`crates/uc-conformance/src/rebaseline.rs`): `CHANGED_OR_ADDED_IN_PR1`, `CHANGED_IN_AIR`, `NEW_IN_PR2` (WP-F5),
 `NEW_IN_F6`, `NEW_IN_F8`, `CHANGED_BY_F8` (empty). WP-F7 PR 1 added no list there: its changed vehicle sections are
 printed by `crates/scviewer-core/tests/landing_data.rs` under the label `CHANGED_BY_F7_PR1`. Projections
-(`uc_rules::encoding`): `project_v4` (encoding 5 to 4), `project_v3` (to 3, composing it).
+(`uc_rules::encoding`), two separate paths that each decode encoding 5: `project_v4` (to encoding 4; F8 PR 1's
+baselines) and `project_v3` (to encoding 3, making the same F8 assertion itself; the older baselines). `project_v3`
+does not take `project_v4`'s output.
 
 ## 12. Decision ids
 

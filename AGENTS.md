@@ -169,9 +169,11 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     - `-Landing game/Content/SCPrepared/phase1_route.json,game/Content/SCPrepared/phase1_clearance.json` for
       `landing/` or content admission (WP-F7 §16 PR 1).
   - **The motor or its queries changed:** the cost measurement, 25 µs p99 per walker-tick (WP-F8 §10 "Cost"), in
-    release: `cargo test --release -p uc-rules --test walk_real -- --ignored cost`, on packs written as that test's
-    header says (`UC_C2_HANGAR_PACKS`). `scripts/test.ps1` has no release switch, so this one is run directly; it has
-    no Arch run yet.
+    release: `cargo test --release -p uc-rules --test walk_real -- --ignored --nocapture cost`, on packs written as
+    that test's header says (`UC_C2_HANGAR_PACKS`). The test asserts nothing about the target and passes without
+    packs: the run counts only if it prints the `µs per walker-tick … p99` line (p99 ≤ 25) and no `no prepared
+    c2_hangar packs: skipped` line; quote that line in the PR. `scripts/test.ps1` has no release switch, so this one
+    is run directly; it has no Arch run yet.
   - **Placement or contact changed:** `scripts/contact_gate.ps1` (default `-Scenario c2_hangar`), and the clearance
     runs `-Scenario phase1_clearance -Vehicle CRUS_Starlifter_C2 -Environment 2` (and `1`) and `-Vehicle DRAK_Golem
     -Environment 0` (WP-F8 §8). `-RulesOnly` leaves out the Unreal half and is not the gate.
