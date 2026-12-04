@@ -734,18 +734,53 @@ pub(crate) fn main() -> Result<()> {
     // The last operation's status first (the established "cache: hit|miss (<ms> ms)" line), then every cached
     // operation's count: a command that missed and then hit (a vehicle's package, then its clips) shows misses=1.
     let (hits, misses) = session.cache_counts();
-    // And what its writes evicted to stay under the cap: a cap smaller than a scenario's packages drops entries the
-    // next pack needs (SCVIEWER_CACHE_CAP_GB raises it).
-    let evicted_mb = session.cache_evicted_bytes() / (1024 * 1024);
+    // And what its writes evicted to stay under the cap, the cap in effect with its source (the user's
+    // SCVIEWER_CACHE_CAP_GB, the run's stated need, the need the cache recorded, the default) and what the run's pinned
+    // entries exceed it by. Last, why: one reason per miss (absent, evicted, key differs, removed, corrupt) and one
+    // note per adopted file, so a miss explains itself in the log that shows it (prep copies it to SC_PREPARE_CHILD).
+    let stats = session.cache_stats().ok();
     eprintln!(
-        "cache: {} ({:.1} ms) hits={hits} misses={misses} evicted_mb={evicted_mb}",
-        match session.cache_status() {
+        "{}",
+        cache_line(
+            session.cache_status(),
+            started.elapsed().as_secs_f64() * 1000.0,
+            (hits, misses),
+            stats.as_ref(),
+            &session.cache_events()
+        )
+    );
+    Ok(())
+}
+/// `cache: hit|miss (<ms> ms) hits=<h> misses=<m> evicted_mb=<e> cap_gb=<c> cap_source=<s> over_cap_mb=<o> why="<…>"`.
+/// The fields up to `evicted_mb` are the established ones; `why` is last because it holds spaces.
+fn cache_line(
+    status: scviewer_core::CacheStatus,
+    milliseconds: f64,
+    (hits, misses): (u32, u32),
+    stats: Option<&scviewer_core::CacheStats>,
+    events: &[String],
+) -> String {
+    const MB: u64 = 1024 * 1024;
+    let mut line = format!(
+        "cache: {} ({milliseconds:.1} ms) hits={hits} misses={misses} evicted_mb={}",
+        match status {
             scviewer_core::CacheStatus::Hit => "hit",
             scviewer_core::CacheStatus::Miss => "miss",
         },
-        started.elapsed().as_secs_f64() * 1000.0
+        stats.map_or(0, |s| s.evicted_bytes / MB)
     );
-    Ok(())
+    if let Some(stats) = stats.filter(|s| s.enabled) {
+        line += &format!(
+            " cap_gb={} cap_source={} over_cap_mb={}",
+            stats.cap_bytes / (1024 * MB),
+            stats.cap_source.as_str(),
+            stats.over_cap_bytes.div_ceil(MB)
+        );
+    }
+    if !events.is_empty() {
+        line += &format!(" why=\"{}\"", events.join("; ").replace('"', "'"));
+    }
+    line
 }
 fn write(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -825,6 +860,37 @@ mod tests {
                 _ => unreachable!(),
             };
             assert_eq!(opts.options(true), DecomposedOptions::default().geometry);
+            // And the prep package (what the prep commandlet's export asks for) is that same package.
+            assert_eq!(opts.options(true), DecomposedOptions::prep().geometry);
         }
+    }
+
+    /// The line prep's `RunWriter` parses (`SCPrepareDeep.cpp`): the established fields first, then the cap and why.
+    #[test]
+    fn the_cache_line_says_the_cap_and_why_a_lookup_missed() {
+        use scviewer_core::{CacheStats, CacheStatus, CapSource};
+        let stats = CacheStats {
+            bytes: 0,
+            entries: 0,
+            enabled: true,
+            cap_bytes: 60 << 30,
+            cap_source: CapSource::Override,
+            pin_since: Some(1),
+            evicted_bytes: 3 << 20,
+            over_cap_bytes: 1,
+            last_status: CacheStatus::Miss,
+        };
+        let events = ["miss package DRAK_Golem: absent".to_owned(), "adopted index: \"x\"".to_owned()];
+        assert_eq!(
+            cache_line(CacheStatus::Miss, 12.34, (1, 2), Some(&stats), &events),
+            "cache: miss (12.3 ms) hits=1 misses=2 evicted_mb=3 cap_gb=60 cap_source=override over_cap_mb=1 \
+             why=\"miss package DRAK_Golem: absent; adopted index: 'x'\""
+        );
+        // A hit with nothing to explain, and a session without a cache (--no-cache).
+        assert_eq!(
+            cache_line(CacheStatus::Hit, 1.0, (2, 0), Some(&CacheStats { evicted_bytes: 0, over_cap_bytes: 0, ..stats }), &[]),
+            "cache: hit (1.0 ms) hits=2 misses=0 evicted_mb=0 cap_gb=60 cap_source=override over_cap_mb=0"
+        );
+        assert_eq!(cache_line(CacheStatus::Miss, 1.0, (0, 1), None, &[]), "cache: miss (1.0 ms) hits=0 misses=1 evicted_mb=0");
     }
 }

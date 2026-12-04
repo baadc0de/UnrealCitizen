@@ -70,13 +70,14 @@ fn live_corrupt_index_is_rebuilt_as_a_miss() {
     };
     let dir = tempfile::tempdir().unwrap();
     drop(Session::open(Some(&found.path), Some(dir.path())).unwrap());
-    let filename = fs::read_dir(dir.path())
+    let layout = cache::layout_dir(dir.path());
+    let filename = fs::read_dir(&layout)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .find(|n| n.starts_with("entities.") && n.ends_with(".bin"))
         .unwrap();
     assert!(filename.starts_with(&format!("entities.v{CACHE_FORMAT_VERSION}.")));
-    cache::Cache::new(dir.path())
+    cache::Cache::new(&layout)
         .unwrap()
         .write(&filename, b"invalid bincode")
         .unwrap();
@@ -400,14 +401,15 @@ fn live_cache_statistics_missing_and_recovered_manifest() {
     let session = Session::open(Some(&found.path), Some(dir.path())).unwrap();
     let initial = session.cache_stats().unwrap();
     assert!(initial.enabled && initial.bytes > 0 && initial.entries > 0);
-    fs::write(dir.path().join("manifest.json"), b"invalid").unwrap();
+    let layout = cache::layout_dir(dir.path());
+    fs::write(layout.join("manifest.json"), b"invalid").unwrap();
     let recovered = session.cache_stats().unwrap();
     assert_eq!(
         (initial.bytes, initial.entries),
         (recovered.bytes, recovered.entries)
     );
     assert_eq!(initial.last_status, session.cache_status());
-    fs::remove_file(dir.path().join("manifest.json")).unwrap();
+    fs::remove_file(layout.join("manifest.json")).unwrap();
     let missing = session.cache_stats().unwrap();
     assert_eq!((missing.bytes, missing.entries), (0, 0));
     session.cache_evict(0).unwrap();

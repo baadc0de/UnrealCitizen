@@ -4,6 +4,7 @@
 // ISCArchive::Create returns null.
 #pragma once
 #include "CoreMinimal.h"
+#include "SCPackageSource.h"
 #include "Tasks/Task.h"
 #include <atomic>
 #include "SCArchive.generated.h"
@@ -44,6 +45,12 @@ struct SCBRIDGE_API FSCCacheStats
 {
     bool bEnabled = false, bLastHit = false;
     uint64 Bytes = 0, Entries = 0, CapBytes = 0;
+    /** What this session's writes evicted to stay under CapBytes (never an entry the run pinned), and what the pinned
+     *  entries exceeded it by after its last write. */
+    uint64 EvictedBytes = 0, OverCapBytes = 0;
+    /** What the cache did since the previous snapshot that explains its outcome: "miss <subject>: <reason>" for each
+     *  lookup that missed, "adopted <subject>: ..." for each file the manifest did not list; "; " between them. */
+    FString Events;
 };
 struct SCBRIDGE_API FSCOpenResult
 {
@@ -70,7 +77,7 @@ struct SCBRIDGE_API FSCExportResult
 {
     bool bOK = false, bCancelled = false, bPanicked = false;
     FText Error;
-    TArray64<uint8> Tar;
+    FSCPackageBytes Tar; // the archive library's own buffer, adopted (not copied) and freed with its last holder
     double Seconds = 0;
     FSCCacheStats Cache; // after the export: bLastHit is the package-cache hit of this export
 };

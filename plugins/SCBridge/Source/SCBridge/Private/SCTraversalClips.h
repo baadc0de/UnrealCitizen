@@ -25,7 +25,7 @@ public:
     static bool ServeFromPrepared(const FSCPlayerClipMap* Set, const TArray<FString>& Names, bool bArchive, FResult& Out);
 
 private:
-    static FResult Read(TArray64<uint8>&& Tar, const FString& Gender, const TArray<FString>& Names,
+    static FResult Read(FSCPackageBytes&& Tar, const FString& Gender, const TArray<FString>& Names,
         const TMap<FString, int32>& Bones);
     TSharedPtr<FSCExportProgress, ESPMode::ThreadSafe> Progress;
     UE::Tasks::TTask<FResult> Parse;

@@ -84,6 +84,19 @@ fn geometry(path: &str) -> bool {
         ["cga", "cgf", "skin", "chr", "cdf"].contains(&e.to_ascii_lowercase().as_str())
     })
 }
+/// The browser index's file name in the cache: the cache format, the archive build and the exporter identity. The
+/// identity is in the name, not only inside the file, so that two builds of different identities sharing one cache
+/// each keep an index of their own instead of replacing each other's in turn (cross-review round 2). A build id
+/// that is not a safe file name is named by its SHA-256.
+pub(crate) fn file_name(build_id: &str, exporter: &str) -> String {
+    let build = if build_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        build_id.to_owned()
+    } else {
+        crate::cache::digest(build_id.as_bytes())
+    };
+    let exporter = &crate::cache::digest(exporter.as_bytes())[..16];
+    format!("entities.v{}.{build}.{exporter}.bin", crate::CACHE_FORMAT_VERSION)
+}
 impl BrowserIndex {
     pub fn decode(bytes: &[u8], build_id: &str) -> Option<Self> {
         use bincode::Options;
@@ -192,6 +205,18 @@ mod tests {
         index.build_id = "other".into();
         assert!(decode(&index).is_none());
         assert!(BrowserIndex::decode(&[255; 64], "build").is_none());
+    }
+    /// Two exporter identities sharing a cache name two index files; one identity and build, always the same one.
+    #[test]
+    fn the_index_file_name_carries_the_exporter_identity() {
+        let name = file_name("80cee23f-e14a", crate::EXPORTER_VERSION);
+        assert_eq!(name, file_name("80cee23f-e14a", crate::EXPORTER_VERSION));
+        assert!(name.starts_with(&format!("entities.v{}.80cee23f-e14a.", crate::CACHE_FORMAT_VERSION)), "{name}");
+        assert!(name.ends_with(".bin"), "{name}");
+        assert_ne!(name, file_name("80cee23f-e14a", "abc:dirty=false:core=0123456789abcdef"));
+        assert_ne!(name, file_name("another-build", crate::EXPORTER_VERSION));
+        // An unsafe build id is named by its digest, never put in the name as it is.
+        assert!(!file_name("../x y", crate::EXPORTER_VERSION).contains(".."));
     }
     #[test]
     fn localization_handles_bom_comments_case_and_equals() {

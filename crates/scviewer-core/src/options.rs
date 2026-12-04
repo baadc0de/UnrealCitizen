@@ -94,10 +94,33 @@ impl Default for DecomposedOptions {
         }
     }
 }
+impl DecomposedOptions {
+    /// The prep package: what the prep commandlet's export asks the archive for (`SCPrepareDeep::PackageOptions`: the
+    /// FFI defaults at LOD 0 and mip 0), by name, so that its key is pinned by tests on both sides of the FFI.
+    /// PIPE-1 would have the pack writer read this package too (one cache entry per source instead of two); the
+    /// writer does not yet (`sim_pack::export_model` says why), so today this is the editor's package only.
+    pub fn prep() -> Self {
+        let mut options = Self::default();
+        options.geometry.lod = 0;
+        options.geometry.mip = 0;
+        options.geometry.materials = Materials::Textures;
+        options.geometry.lights = true;
+        options
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_prep_package_is_the_default_package_at_full_detail() {
+        // The prep commandlet sends the FFI defaults (`sc_default_options`, this default) with LOD 0 and mip 0.
+        assert_eq!(DecomposedOptions::prep(), DecomposedOptions::default());
+        let prep = DecomposedOptions::prep().geometry;
+        assert_eq!((prep.lod, prep.mip, prep.materials), (0, 0, Materials::Textures));
+        assert!(prep.lights && prep.include_animations && !prep.apply_default_pose);
+    }
 
     #[test]
     fn viewer_defaults_to_full_detail_geometry() {

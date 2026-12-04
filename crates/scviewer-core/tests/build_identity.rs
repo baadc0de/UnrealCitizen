@@ -35,14 +35,20 @@ fn a_tree_without_git_metadata_keeps_the_lock_file_identity() {
     assert_eq!(choose_identity(false, Some(&report(true, true))), Ok(Identity::Lock));
 }
 
-/// The key format is unchanged: `<revision>:dirty=<bool>`, the revision the vendored checkout's `HEAD` (or the
-/// lock-file digest for a tree without metadata).
+/// The key format: `<revision>:dirty=<false | digest of the dirty tree>:core=<digest of the scviewer-core sources that
+/// shape cached bytes>` (PIPE-6, `src/exporter_identity.rs`), on top of the choice above: the revision is the vendored
+/// checkout's `HEAD` (or the lock-file digest for a tree without metadata).
 #[test]
 fn the_stamped_identity_is_the_vendored_revision() {
     let revision = env!("SCVIEWER_EXPORTER_REVISION");
     let dirty = env!("SCVIEWER_EXPORTER_DIRTY");
-    assert_eq!(env!("SCVIEWER_EXPORTER_VERSION"), format!("{revision}:dirty={dirty}"));
     assert!(dirty == "true" || dirty == "false", "{dirty}");
+    let version = env!("SCVIEWER_EXPORTER_VERSION");
+    let rest = version.strip_prefix(&format!("{revision}:dirty=")).unwrap_or_else(|| panic!("{version} does not start with the revision"));
+    let (tree, core) = rest.split_once(":core=").unwrap_or_else(|| panic!("{version} has no sources digest"));
+    // A clean tree says so; a dirty one is named by its contents (or, when git could not list them, by `true`).
+    assert_eq!(tree == "false", dirty == "false", "{version}");
+    assert!(core.len() == 16 && core.bytes().all(|b| b.is_ascii_hexdigit()), "{version}");
     let vendor = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/StarBreaker");
     if !vendor.join(".git").exists() {
         assert!(revision.starts_with("lock-sha256-"), "{revision}");
