@@ -345,6 +345,10 @@ void Submit(const TSharedRef<FRun>& R, const FString& Key, ESCGrantKind Kind, ui
     });
 }
 bool Decided(const TSharedRef<FRun>& R, const FString& Key) { return R->Done.FindRef(Key); }
+/** The competing reopen lands, decided, before the lock is requested: submitted at the close's terminal epoch, then
+ *  waited for (up to two seconds) until the registrar has applied it, so a lock fenced on anything later than the close's
+ *  terminal epoch would see it and lock the open door. */
+uint32 CompeteAndWait(const TSharedRef<FRun>& R, const ASCVehicle& A, int32 Door, uint64 Terminal, uint64 RequestId);
 /** The registrar's view of door Door of A (false: no read or no door state). */
 bool DoorBits(const TSharedRef<FRun>& R, const ASCVehicle& A, int32 Door, bool& bOpen, bool& bLocked, uint64* OutEpoch = nullptr)
 {
@@ -367,6 +371,18 @@ uint32 CompetingDoorWrite(const TSharedRef<FRun>& R, const ASCVehicle& A, int32 
     UcGrantAdmission Adm = UCSim::Record<UcGrantAdmission>();
     const uint32 Rc = Unbusy([&] { return R->Sim()->GetSession()->GrantSubmit(C, Adm); });
     return Rc == UC_OK ? Adm.code : 0x200 + Rc;
+}
+uint32 CompeteAndWait(const TSharedRef<FRun>& R, const ASCVehicle& A, int32 Door, uint64 Terminal, uint64 RequestId)
+{
+    const uint32 Code = CompetingDoorWrite(R, A, Door, true, false, Terminal, RequestId);
+    for (const double End = FPlatformTime::Seconds() + 2.0; FPlatformTime::Seconds() < End;)
+    {
+        bool bOpen = false, bLocked = false;
+        uint64 Epoch = 0;
+        if (DoorBits(R, A, Door, bOpen, bLocked, &Epoch) && Epoch > Terminal) break;
+        FPlatformProcess::Sleep(0.005f);
+    }
+    return Code;
 }
 } // namespace
 
@@ -863,7 +879,7 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
         ASCVehicle::BeforeTerminalLockTestHook = [this, R, A, Door](const ASCVehicle& V, int32 I, uint64 Terminal) {
             if (&V != A || I != Door) return;
             ASCVehicle::BeforeTerminalLockTestHook = nullptr; // once
-            TestEqual(TEXT("relock B: the competing reopen admitted"), CompetingDoorWrite(R, V, I, true, false, Terminal, 0xC0C0C0D2ull), uint32(UC_ACCEPTED));
+            TestEqual(TEXT("relock B: the competing reopen admitted"), CompeteAndWait(R, V, I, Terminal, 0xC0C0C0D2ull), uint32(UC_ACCEPTED));
         };
         A->RestoreCargoDoorLocks();
     });
@@ -889,7 +905,7 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
         ASCVehicle::BeforeTerminalLockTestHook = [this, R, A, Door](const ASCVehicle& V, int32 I, uint64 Terminal) {
             if (&V != A || I != Door) return;
             ASCVehicle::BeforeTerminalLockTestHook = nullptr; // once
-            TestEqual(TEXT("secure: the competing reopen admitted"), CompetingDoorWrite(R, V, I, true, false, Terminal, 0xC0C0C0D3ull), uint32(UC_ACCEPTED));
+            TestEqual(TEXT("secure: the competing reopen admitted"), CompeteAndWait(R, V, I, Terminal, 0xC0C0C0D3ull), uint32(UC_ACCEPTED));
         };
         A->SecureShip(A->ShipLinkPlayer());
     });
