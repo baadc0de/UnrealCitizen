@@ -10,6 +10,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "HAL/IConsoleManager.h"
+#include "UObject/WeakObjectPtr.h"
 
 class USCViewerSubsystem;
 class UWorld;

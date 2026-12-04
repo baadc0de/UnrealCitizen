@@ -8,6 +8,8 @@
 #include "Serialization/JsonSerializer.h"
 #include "Components/LightComponent.h"
 #include "Components/LocalLightComponent.h"
+#include "Engine/Scene.h" // ELightUnits
+#include "Engine/Texture2D.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "HAL/IConsoleManager.h"
 #include "LightDefinitions.h" // light function atlas capacities (engine fork, WP-E1 E1-1)

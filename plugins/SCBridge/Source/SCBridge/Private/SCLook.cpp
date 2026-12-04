@@ -36,6 +36,7 @@
 #include "SCViewerExposure.h"
 #include "SCStarEngine.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInstance.h"
 #include "Engine/Texture.h"
