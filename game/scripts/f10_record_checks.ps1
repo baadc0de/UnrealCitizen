@@ -13,6 +13,7 @@ param([string]$Base = 'golem_showcase', [string]$OutDir = '', [switch]$SkipCurre
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
+. "$root\scripts\lib\editor.ps1"
 if (-not $OutDir) { $OutDir = "out\f10\record-checks-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 $OutDir = [System.IO.Path]::GetFullPath((Join-Path $root $OutDir))
 New-Item -ItemType Directory -Force $OutDir | Out-Null
@@ -30,11 +31,13 @@ $script:n = 0
 function Run-Editor([string]$Name, [string[]]$Arguments) {
     $script:n++
     $log = "$OutDir\$($script:n)-$Name.log"
-    $start = Get-Date
-    $p = Start-Process -FilePath $editor -PassThru -NoNewWindow -Wait -ArgumentList (@("`"$project`"") + $Arguments + @('-unattended', '-nosplash', '-nopause', "-abslog=`"$log`""))
-    $text = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+    # scripts/lib/editor.ps1: waits for the editor alone (not zenserver); a prep or check still running after two hours
+    # is killed and reported as exit -1 (UE_EDITOR_TIMEOUT_MIN overrides).
+    $p = Invoke-Editor -Editor $editor -Log $log -TimeoutMin 120 -Arguments (@("`"$project`"") + $Arguments + @('-unattended', '-nosplash', '-nopause', "-abslog=`"$log`""))
+    $text = $p.Text
     $line = [regex]::Match($text, '(SC_PREPARE_CHECK|SC_PREPARE_FAILED|SC_PREPARE_DONE)[^\r\n]*').Value
-    [pscustomobject]@{ Exit = $p.ExitCode; Line = $line; Log = $log; Text = $text; Seconds = [int]((Get-Date) - $start).TotalSeconds }
+    if ($p.TimedOut) { $line = "EDITOR_TIMEOUT $line" }
+    [pscustomobject]@{ Exit = $p.ExitCode; Line = $line; Log = $log; Text = $text; Seconds = $p.Seconds }
 }
 function Check([string]$Id) { Run-Editor "check-$Id" @('-run=SCPrepare', "-Scenario=$Id", '-Check') }
 function Prepare([string]$Id) { Run-Editor "prep-$Id" @('-run=SCPrepare', "-Scenario=$Id", '-AllowCommandletRendering') }

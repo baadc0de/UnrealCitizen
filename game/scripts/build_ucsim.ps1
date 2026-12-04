@@ -4,36 +4,40 @@
 # features, the explicit x86_64-pc-windows-msvc target and -Ctarget-cpu=x86-64, so the replay gate's digests compare
 # with uc-bot's. The explicit target keeps these artifacts in target/x86_64-pc-windows-msvc, apart from host builds.
 # Default: release (the DLL ships with the packaged game). Replacing a loaded DLL needs an editor restart.
-# Usage: game/scripts/build_ucsim.ps1 [-Debug] [-CheckHeader]
-param([switch]$Debug, [switch]$CheckHeader)
+# Usage: game/scripts/build_ucsim.ps1 [-Debug] [-CheckHeader] [-NoHeaderWrite]
+#   -CheckHeader     only check: the committed header against cbindgen's output, and the staged copy against it
+#   -NoHeaderWrite   build and stage, but check the header instead of regenerating it (drift fails before the build;
+#                    scripts/ue_tests.ps1 uses this: a gate never repairs a header)
+param([switch]$Debug, [switch]$CheckHeader, [switch]$NoHeaderWrite)
 # Native tools report through exit codes (cargo writes progress to stderr); cmdlets below pass -ErrorAction Stop.
 $PSDefaultParameterValues['*:ErrorAction'] = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 Set-Location $root
-$env:CARGO_TARGET_DIR = (Join-Path $root 'target')
+. "$root\scripts\lib\target.ps1"
+$target = Set-CargoTargetDir -Root $root
 function Invoke-Checked { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE -ne 0) { throw "failed: $args" } }
 $thirdParty = 'game/Source/ThirdParty/UcSimLib'
 $staged = "$thirdParty/include/ucsim.h"
-if ($CheckHeader) {
+function Assert-Header {
     Invoke-Checked cargo run --locked -p ucsim --example header '--' --check
     if ((Get-FileHash crates/ucsim/include/ucsim.h).Hash -ne (Get-FileHash $staged).Hash) {
         throw "staged ucsim.h differs from crates/ucsim/include/ucsim.h"
     }
     'staged ucsim.h matches crates/ucsim/include/ucsim.h'
-    return
 }
+if ($CheckHeader) { Assert-Header; return }
 $profile = if ($Debug) { 'debug' } else { 'release' }
 $profileArgs = @(if (-not $Debug) { '--release' })
 $triple = 'x86_64-pc-windows-msvc'
 $cpu = '-Ctarget-cpu=x86-64'
 Write-Host "Building ucsim profile: $profile target: $triple flags: $cpu"
-Invoke-Checked cargo run --locked -p ucsim --example header
+if ($NoHeaderWrite) { Assert-Header } else { Invoke-Checked cargo run --locked -p ucsim --example header }
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
     $env:CARGO_ENCODED_RUSTFLAGS = $cpu
     Invoke-Checked cargo build --locked --no-default-features --target $triple @profileArgs -p ucsim
 } finally { $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags }
-$out = "target/$triple/$profile"
+$out = Join-Path $target "$triple/$profile"
 $lib = "$thirdParty/lib/Win64"
 New-Item -ItemType Directory -Force "$thirdParty/include", $lib | Out-Null
 Copy-Item crates/ucsim/include/ucsim.h $staged

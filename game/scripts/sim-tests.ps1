@@ -10,15 +10,12 @@
 # & game/scripts/sim-tests.ps1 -ExtraArgs @('-ScenarioRecord=C:\a b\c.json')).
 param([int]$Runs = 2, [string]$Filter = 'UnrealCitizen.Sim+UnrealCitizen.Grants+SCBridge.Automation', [string]$OutDir = '', [string]$Extra = '',
       [string[]]$ExtraArgs = @(),
+      # Per run: an editor still running after this many minutes is killed and the run fails (UE_EDITOR_TIMEOUT_MIN overrides).
+      [double]$TimeoutMin = 45,
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
 $ErrorActionPreference = 'Stop'
-# One editor argument per element: Start-Process joins its argument list with spaces and quotes nothing.
-function Format-EditorArg([string]$Arg) {
-    if ($Arg -match '"') { throw "an editor argument with a double quote cannot be passed whole: $Arg" }
-    if ($Arg -notmatch '\s') { return $Arg }
-    if ($Arg -match '^(-[^=\s]+=)(.*)$') { return "$($Matches[1])`"$($Matches[2])`"" }
-    return "`"$Arg`""
-}
+# Format-EditorArg, Invoke-Editor (waits for the editor alone, with the time limit), Get-AutomationResults.
+. "$PSScriptRoot\..\..\scripts\lib\editor.ps1"
 $extraArgv = @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 if (-not $OutDir) { $OutDir = "$root\out\n1b\tests-$(Get-Date -Format yyyyMMdd-HHmmss)" }
@@ -34,23 +31,20 @@ Push-Location $root
 try {
     for ($run = 1; $run -le $Runs; $run++) {
         $log = "$OutDir\run$run.log"
-        $start = Get-Date
         $argv = @(
             "`"$root\game\UnrealCitizen.uproject`"", "-ExecCmds=`"Automation RunTests $Filter`"", '-TestExit="Automation Test Queue Empty"',
             '-unattended', '-nullrhi', '-nosplash', '-nopause', '-nosound', "-abslog=`"$log`"") + $extraArgv
-        $p = Start-Process -FilePath $editor -PassThru -NoNewWindow -Wait -ArgumentList $argv
-        $text = Get-Content $log -Raw
+        $p = Invoke-Editor -Editor $editor -Arguments $argv -Log $log -TimeoutMin $TimeoutMin
+        $text = $p.Text
         # An array even for one test (Windows PowerShell gives a single object no Count).
-        $tests = @([regex]::Matches($text, 'Test Completed\. Result=\{(\w+)\} Name=\{([^}]+)\} Path=\{([^}]+)\}') | ForEach-Object {
-            [pscustomobject]@{ Run = $run; Result = $_.Groups[1].Value; Test = $_.Groups[3].Value }
-        })
+        $tests = @(Get-AutomationResults $text | ForEach-Object { [pscustomobject]@{ Run = $run; Result = $_.Result; Test = $_.Test } })
         $opened = ([regex]::Matches($text, 'UCSIM_SESSION open ')).Count
         $closed = ([regex]::Matches($text, 'UCSIM_SESSION closed ')).Count
         $lifetime = [regex]::Matches($text, '(UCSIM_(LIFETIME|REPEAT|TICK|RESTART|BUSY)|UCGRANT_GATE) [^\r\n]*') | ForEach-Object { $_.Value }
         $ok = $p.ExitCode -eq 0 -and $tests.Count -gt 0 -and -not ($tests | Where-Object Result -ne 'Success') -and $opened -eq $closed
         if (-not $ok) { $failed = $true }
         $summary += [pscustomobject]@{
-            run = $run; exit = $p.ExitCode; seconds = [int]((Get-Date) - $start).TotalSeconds; tests = $tests.Count
+            run = $run; exit = $p.ExitCode; timed_out = $p.TimedOut; seconds = $p.Seconds; tests = $tests.Count
             failed = @($tests | Where-Object Result -ne 'Success' | ForEach-Object Test); sessions_opened = $opened; sessions_closed = $closed
             lifetime = @($lifetime); pass = $ok
         }

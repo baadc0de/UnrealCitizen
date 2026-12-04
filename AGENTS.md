@@ -54,20 +54,40 @@ inherit for all Rust that touches the vendored crates).
 
 ## Building
 
-- One shared `CARGO_TARGET_DIR=./target` for our crates and the vendored CLI.
+- One target directory per checkout: `./target` of the checkout a script runs in (the main one, each worktree), for
+  our crates and the vendored CLI, unless `CARGO_TARGET_DIR` is already set, which every script honours
+  (`scripts/lib/target.ps1`: `test.ps1`, `cost.ps1`, `build_ffi.ps1`, `build_ucsim.ps1`, `check_determinism.ps1`,
+  `contact_gate.ps1`, `ue_tests.ps1`). Sharing one directory between checkouts saves only the registry dependencies
+  (a workspace crate's fingerprint carries its path) and leaves a set of stale variants per checkout. The one
+  exception: the editor's prep tests open `<root>/target/debug/scviewer.exe`, so `ue_tests.ps1` builds the writer there.
   **Cargo builds are sequential across agents** — never two at once. UE builds are a
   second lock (one UBT/editor build at a time); cargo and UE builds may overlap.
-- Use `cargo build` (debug; opt-level 1 like upstream). Release only for shipping.
+- Use `cargo build` (debug; opt-level 1 like upstream). Release only for shipping and `scripts/cost.ps1`.
 - Windows tools the scripts and tests call, on the user PATH: `uv` and Python 3 (`python`, `python3`; `uv run python`
   for project Python), `rg` (ripgrep; the scbridge-ffi C-runner test's shell script) in `%USERPROFILE%\.local\bin`;
-  `cargo-nextest` and `cargo-sweep` in `%USERPROFILE%\.cargo\bin`; Git Bash for `.sh` scripts. Install anything a
+  `cargo-nextest` in `%USERPROFILE%\.cargo\bin`; Git Bash for `.sh` scripts. Install anything a
   sandboxed or packaged process sets up outside `AppData` (the Claude desktop app redirects writes there; uv's Python
   lives in `%USERPROFILE%\.local\share\uv\python`, `UV_PYTHON_INSTALL_DIR`). `rsync` and Linux builds are WSL's.
-- Keep `target/` bounded: incremental compilation is off in the dev profile (its caches
-  reached 15 GB); run `cargo sweep --maxsize 10GB .` when `target/` passes ~12 GB and
-  delete `target/debug/incremental` if it reappears. Never a blind `cargo clean`.
-  `/` is ~97 % full (~55 GB free); the UE project's `Saved/Import/*.tar` test tars
-  are regenerable scratch.
+  A shell's `PATH` is not trusted for them: `%LOCALAPPDATA%\Microsoft\WindowsApps` holds a Store stub for `python3` and
+  the WSL launcher for `bash`, Git puts only `Git\cmd` on the machine `PATH`, and a process older than a `PATH` change
+  does not see `.local\bin`. `scripts/test.ps1` therefore resolves `python3`, `rg` and Git's `bash.exe` itself
+  (`scripts/lib/tools.ps1`: the process `PATH`, the registry `PATH`, `.local\bin`; never `WindowsApps` or `System32`)
+  and hands them to the C-runner test (`SCBRIDGE_CTEST_PYTHON`, `SCBRIDGE_CTEST_BASH`, `SCBRIDGE_CTEST_PATH`); `-Full`
+  refuses to start without them. The gate gives the same answer from PowerShell, Git Bash and the desktop app.
+- Keep `target/` bounded with **`scripts/prune_target.ps1`** (a dry run; `-Apply` removes) when it passes ~12 GB.
+  cargo 1.100 keeps each unit under `target/<profile>/build/<package>/<hash>/`, one `<hash>` per variant (another
+  checkout's path, feature set, flags or lock file): `cargo sweep --maxsize` does not know that layout and cleans
+  nothing. The script removes, for workspace packages only, variant directories that are not the newest of their
+  unit and were not written in the last 24 hours (`-Hours`), anything older than 14 days (`-MaxAgeDays`), and the
+  `incremental` directories (incremental compilation is off in the dev profile; its caches reached 15 GB). It takes
+  each profile's cargo lock while it works and skips a profile a build holds; removing a variant can only cost a
+  rebuild. Never a blind `cargo clean`.
+- Disk: `scripts/worktree_report.ps1` (report only; `-Markdown`) lists every worktree's branch, whether it is merged,
+  and the size of its `target`, `cache`, `out`, `game/Content/SC`, Unreal `Intermediate` and `Saved/StagedBuilds`. Each
+  worktree builds its own archive cache (up to its cap) and prepared content, and nothing retires a merged worktree:
+  the owner decides what goes. Regenerable, largest first: a merged worktree as a whole, stale `out/` directories,
+  `game/Intermediate` and `viewer/Intermediate` with `Saved/StagedBuilds` (the next packaging recompiles the game
+  target), `target/` (one workspace rebuild), the UE project's `Saved/Import/*.tar` test tars.
 - Unreal: **the SCViewer fork of UE 5.9, built from source, is the only engine** (plan D17): checkout
   `C:\Users\bojan\UnrealEngine-5.9-src`, branch `scviewer/5.9`, registered as `UE_5.9_src` (the `.uproject`'s
   `EngineAssociation`). Rendering rules that need engine changes are engine features on that branch (WP-E1), with UE's

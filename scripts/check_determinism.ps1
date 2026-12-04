@@ -17,12 +17,10 @@ $oldTargetDir = $env:CARGO_TARGET_DIR
 $oldToolchain = $env:RUSTUP_TOOLCHAIN
 Push-Location $root
 try {
-    if (!$env:CARGO_TARGET_DIR) {
-        # Worktrees share the main checkout's Cargo artifacts.
-        $gitDir = git rev-parse --path-format=absolute --git-common-dir
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the shared Cargo target directory' }
-        $env:CARGO_TARGET_DIR = Join-Path (Split-Path -Parent $gitDir) 'target'
-    }
+    # This checkout's own target directory unless CARGO_TARGET_DIR is set (scripts/lib/target.ps1: one rule for every
+    # script; a worktree no longer builds into the main checkout's).
+    . "$PSScriptRoot\lib\target.ps1"
+    $null = Set-CargoTargetDir -Root $root
     $env:RUSTUP_TOOLCHAIN = $null
     $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-cpu=x86-64'
     $flags = @('--locked', '--no-default-features', '--target', 'x86_64-pc-windows-msvc')

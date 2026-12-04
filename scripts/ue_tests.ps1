@@ -26,16 +26,20 @@
 # -Fast follows includes from the changed C++ to test files instead (a .cpp also seeds its own header and every project
 # header it includes).
 #
-# Result. Fails on a non-zero editor exit, on any result other than Success, and on a selected test that did not run.
-# Prerequisite exits ("<TAG> skipped", "Supply -<switch>", "start the editor with") are reported: such a test passed
-# without checking, and its dedicated gate (scripts/contact_gate.ps1, ...) is the PR's to run. Tests no run here can
-# reach (NonNullRHI under -nullrhi; a module the run projects do not load) are listed as outstanding gates. Logs:
-# out/ue-tests/<stamp>-<project>/editor.log.
+# Result. Fails on a non-zero editor exit, on any result other than Success, on a selected test that did not run, on
+# an editor still running after -TimeoutMin (killed), and on a prerequisite exit the table does not know.
+# Prerequisite exits ("<TAG> skipped", "Supply -<switch>") are judged against scripts/lib/prerequisite_exits.psd1:
+# such a test passed without checking, the verdict counts them and prints the dedicated gate of each
+# (scripts/contact_gate.ps1, ...), which is the PR's to run; a new one must be added to the table with its gate.
+# Tests no run here can reach (NonNullRHI under -nullrhi; a module the run projects do not load) are listed as
+# outstanding gates. Logs: out/ue-tests/<stamp>-<project>/editor.log.
 #
-# Freshness. Before the run it checks the staged C headers against the Rust ABI (build_ucsim.ps1 / build_ffi.ps1
-# -CheckHeader: drift fails, never repaired here), then rebuilds what the change can make stale (all of it under -Full):
-# ucsim.dll, scbridge.dll, the pack writer (into <root>/target, where the prep tests look), and each project's editor
-# target (Build.bat -WaitMutex, incremental; it also restages the corpus). One cargo build and one UE build at a time.
+# Freshness. Before the run it rebuilds what the change can make stale (all of it under -Full): ucsim.dll and
+# scbridge.dll, each with its C header checked against the Rust ABI and the staged copy (build_ucsim.ps1 / build_ffi.ps1
+# -NoHeaderWrite: drift fails, never repaired here), the pack writer (into <root>/target, where the prep tests look),
+# and each project's editor target (Build.bat -WaitMutex, incremental; it also restages the corpus). One cargo build and
+# one UE build at a time. Each step's seconds and their total are printed (`rebuild_seconds=`): the summary line's
+# `seconds=` is the editor alone.
 param(
     [string]$Base = 'origin/main',
     [string]$Filter = '',
@@ -47,19 +51,18 @@ param(
     [switch]$DryRun,
     [switch]$Why,
     [switch]$NoRebuild,
+    # An editor still running after this many minutes is killed and the run fails (the gate takes about 10; a cold
+    # derived-data cache more). $env:UE_EDITOR_TIMEOUT_MIN overrides it.
+    [double]$TimeoutMin = 90,
     [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' })
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 . "$PSScriptRoot\lib\affected.ps1"
+. "$PSScriptRoot\lib\editor.ps1"
+. "$PSScriptRoot\lib\target.ps1"
+$null = Set-CargoTargetDir -Root $root
 
-# One editor argument per element: Start-Process joins its argument list with spaces and quotes nothing.
-function Format-EditorArg([string]$Arg) {
-    if ($Arg -match '"') { throw "an editor argument with a double quote cannot be passed whole: $Arg" }
-    if ($Arg -notmatch '\s') { return $Arg }
-    if ($Arg -match '^(-[^=\s]+=)(.*)$') { return "$($Matches[1])`"$($Matches[2])`"" }
-    return "`"$Arg`""
-}
 function Get-Rel([string]$Full) { $Full.Substring($root.Length + 1).Replace('\', '/') }
 
 $a = Get-AffectedCrates -Root $root -Base $Base
@@ -67,8 +70,8 @@ $rustModule = [ordered]@{ 'ucsim' = 'UcSimLib'; 'scbridge-ffi' = 'SCBridgeLib'; 
 $rebuild = @{}
 foreach ($k in $rustModule.Keys) { if ($a.All -or ($a.Packages -contains $k)) { $rebuild[$k] = $true } }
 # The corpus UcSimLib stages and the scripts that build and stage each library are inputs of that library too.
-if ($a.Files | Where-Object { $_ -match '^(crates/uc-conformance/corpus/|game/scripts/build_ucsim\.ps1$)' }) { $rebuild['ucsim'] = $true }
-if ($a.Files | Where-Object { $_ -match '^scripts/build_ffi\.(ps1|sh)$' }) { $rebuild['scbridge-ffi'] = $true }
+if ($a.Files | Where-Object { $_ -match '^(crates/uc-conformance/corpus/|game/scripts/build_ucsim\.ps1$|scripts/lib/target\.ps1$)' }) { $rebuild['ucsim'] = $true }
+if ($a.Files | Where-Object { $_ -match '^scripts/(build_ffi\.(ps1|sh)|lib/target\.ps1)$' }) { $rebuild['scbridge-ffi'] = $true }
 if ($Full) { foreach ($k in $rustModule.Keys) { $rebuild[$k] = $true } }
 
 # Modules, their rules' dependencies on each other, and their automation tests (full name, flags).
@@ -208,12 +211,13 @@ foreach ($o in $outstanding) {
 $ps = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File')
 $steps = @()
 if (-not $NoRebuild) {
-    # Header drift first: a PR that changes the ABI without its headers fails here instead of being repaired locally.
-    if ($rebuild['ucsim']) { $steps += ,@('the ucsim.h check', 'powershell', ($ps + @("$root\game\scripts\build_ucsim.ps1", '-CheckHeader'))) }
-    if ($rebuild['scbridge-ffi']) { $steps += ,@('the scbridge.h check', 'powershell', ($ps + @("$root\scripts\build_ffi.ps1", '-CheckHeader'))) }
-    if ($rebuild['ucsim']) { $steps += ,@('ucsim.dll', 'powershell', ($ps + @("$root\game\scripts\build_ucsim.ps1"))) }
-    if ($rebuild['scbridge-ffi']) { $steps += ,@('scbridge.dll', 'powershell', ($ps + @("$root\scripts\build_ffi.ps1"))) }
-    # The prep tests open <root>/target/debug/scviewer.exe: build exactly there, whatever CARGO_TARGET_DIR says.
+    # -NoHeaderWrite: each library's header is checked, never regenerated: a PR that changes the ABI without its
+    # headers fails here instead of being repaired locally, and nothing is staged from a drifted build.
+    if ($rebuild['ucsim']) { $steps += ,@('ucsim.dll and the ucsim.h check', 'powershell', ($ps + @("$root\game\scripts\build_ucsim.ps1", '-NoHeaderWrite'))) }
+    # build_ffi.ps1 builds the pack writer with the library, in one cargo call.
+    if ($rebuild['scbridge-ffi']) { $steps += ,@('scbridge.dll, the pack writer and the scbridge.h check', 'powershell', ($ps + @("$root\scripts\build_ffi.ps1", '-NoHeaderWrite'))) }
+    # The prep tests open <root>/target/debug/scviewer.exe: build exactly there, whatever CARGO_TARGET_DIR says (a
+    # no-op after build_ffi.ps1 when that is the target directory, which is the default).
     if ($rebuild['scviewer-cli']) { $steps += ,@('the pack writer', 'cargo', @('build', '--locked', '-q', '-p', 'scviewer-cli', '--bin', 'scviewer', '--target-dir', "$root\target")) }
     foreach ($proj in $projects) {
         $target = if ($proj -eq 'game') { 'UnrealCitizenEditor' } else { 'SCViewerEditor' }
@@ -246,43 +250,55 @@ if ($DryRun) { exit 0 }
 if (-not @($plans).Count) { Write-Host 'nothing runnable in this session; the outstanding gates above remain'; exit 1 }
 Push-Location $root
 try {
+    # The fixed cost before the editor starts, step by step (the summary line's seconds are the editor's alone).
+    $rebuildStart = Get-Date
     foreach ($s in $steps) {
         $exe = $s[1]; $sargs = $s[2]
+        $stepStart = Get-Date
         & $exe @sargs
         if ($LASTEXITCODE -ne 0) { throw "$($s[0]) failed ($LASTEXITCODE): the run would test stale or drifted artifacts" }
+        Write-Host "rebuilt $($s[0]): seconds=$([int]((Get-Date) - $stepStart).TotalSeconds)"
     }
+    if ($steps.Count) { Write-Host "rebuild_seconds=$([int]((Get-Date) - $rebuildStart).TotalSeconds) steps=$($steps.Count)" }
 } finally { Pop-Location }
 
 $failed = $false
+$gates = @()
 foreach ($plan in $plans) {
     New-Item -ItemType Directory -Force $plan.OutDir | Out-Null
-    $start = Get-Date
     Push-Location $root
-    # Wait for the editor alone: Start-Process -Wait also waits for its descendants, and the editor leaves zenserver.exe
-    # (the shared derived-data server) running after it exits. Reading Handle keeps the exit code available.
-    try { $p = Start-Process -FilePath $editor -PassThru -NoNewWindow -ArgumentList $plan.Argv; $null = $p.Handle; $p.WaitForExit() } finally { Pop-Location }
-    $text = Get-Content $plan.Log -Raw
-    if ($null -eq $text) { $text = '' }
-    $tests = @([regex]::Matches($text, 'Test Completed\. Result=\{(\w+)\} Name=\{([^}]+)\} Path=\{([^}]+)\}') | ForEach-Object {
-        [pscustomobject]@{ Result = $_.Groups[1].Value; Test = $_.Groups[3].Value } })
+    # scripts/lib/editor.ps1: waits for the editor alone (not zenserver), kills it after -TimeoutMin.
+    try { $p = Invoke-Editor -Editor $editor -Arguments $plan.Argv -Log $plan.Log -TimeoutMin $TimeoutMin } finally { Pop-Location }
+    $text = $p.Text
+    $tests = Get-AutomationResults $text
     $bad = @($tests | Where-Object Result -ne 'Success')
     # Every selected runnable test must have run (a complex test reports its cases as "<name> <case>" or "<name>.<case>").
     $notRun = @($plan.Runnable | Where-Object { $n = $_.Name; -not ($tests | Where-Object { $_.Test -eq $n -or $_.Test.StartsWith("$n.") -or $_.Test.StartsWith("$n ") }) } | ForEach-Object Name)
-    # Early exits for a missing prerequisite, reported (not judged: a test may also log "skipped" on purpose):
-    # "<TAG> skipped" (UCCONTACT, UCDEEP, UCTERRAIN, UCWITNESS, UCGRANT_GATE, UCRECORDONLY, PACKAGE_RULES),
-    # "Supply -<switch>", "start the editor with". Their dedicated gates are the PR's to run.
-    # A tag, then within the same clause "skipped" ("UCGRANT_GATE scenario skipped: ...", "UCDEEP the vehicle-change
-    # input-identity case skipped: ..."; no '=' or ':' between, so importer lines like "nanite=skipped:translucent" are
-    # not caught), or "Supply -<switch>"; one entry per message (the log repeats each with " [log]" and a source path).
-    $skips = @([regex]::Matches($text, '(\b[A-Z][A-Z0-9_]{3,}\b[^\r\n=:\[\]]{0,60}?\bskipped\b|\bSupply -[A-Za-z])[^\r\n]*') | ForEach-Object { ($_.Value -replace '\s*\[log\]\s*$', '') -replace '\s*\[[A-Z]:\\[^\]]*\]\s*$', '' } | Sort-Object -Unique)
+    # Early exits for a missing prerequisite, judged against the checked-in table (scripts/lib/prerequisite_exits.psd1):
+    # a known one is counted and named with its dedicated gate, which is the PR's to run; an unknown one fails the run
+    # (a new early exit joins the table, with its gate, in the PR that adds it).
+    $pre = Get-PrerequisiteExits $text
     Write-Host "== $($plan.Project)"
     $bad | Format-Table -AutoSize | Out-Host
     if ($notRun) { "selected tests that did not run:"; $notRun | ForEach-Object { "  $_" } }
-    if ($skips) { "prerequisite exits (run their dedicated gates):"; $skips | ForEach-Object { "  $_" } }
-    "$($plan.Project): exit=$($p.ExitCode) tests=$($tests.Count) failed=$($bad.Count) not_run=$($notRun.Count) prerequisite_exits=$($skips.Count) seconds=$([int]((Get-Date) - $start).TotalSeconds) log=$($plan.Log)"
-    if ($p.ExitCode -ne 0 -or $tests.Count -eq 0 -or $bad.Count -or $notRun.Count) { $failed = $true }
+    if ($pre.Gates) {
+        "prerequisite exits (these tests passed without checking; run the dedicated gate of each one the PR touches):"
+        $pre.Gates | ForEach-Object { "  $($_.Message)"; "      test: $($_.Test)"; "      gate: $($_.Gate)" }
+    }
+    if ($pre.Unknown) {
+        "UNKNOWN prerequisite exits (not in scripts/lib/prerequisite_exits.psd1: add each with its gate, or as a 'log' line):"
+        $pre.Unknown | ForEach-Object { "  $_" }
+    }
+    if ($p.TimedOut) { "the editor was still running after $TimeoutMin minutes and was killed (-TimeoutMin, UE_EDITOR_TIMEOUT_MIN)" }
+    "$($plan.Project): exit=$($p.ExitCode) tests=$($tests.Count) failed=$($bad.Count) not_run=$($notRun.Count) prerequisite_exits=$($pre.Gates.Count) unknown_prerequisite_exits=$($pre.Unknown.Count) timed_out=$($p.TimedOut) seconds=$($p.Seconds) log=$($plan.Log)"
+    if ($p.ExitCode -ne 0 -or $tests.Count -eq 0 -or $bad.Count -or $notRun.Count -or $pre.Unknown.Count) { $failed = $true }
+    $gates += @($pre.Gates)
 }
 if ($outstanding) { "outstanding gates (not runnable here):"; $outstanding | ForEach-Object { "  $($_.Name)" } }
 if ($failed) { 'FAIL'; exit 1 }
-if ($outstanding) { 'PASS (with the outstanding gates above)' } else { 'PASS' }
+# The verdict says what it did not check: never a plain PASS beside early exits or unreachable tests.
+$notes = @()
+if ($gates.Count) { $notes += "$($gates.Count) prerequisite exits: $((@($gates | ForEach-Object Test) | Sort-Object -Unique) -join ', '); their dedicated gates are listed above" }
+if ($outstanding) { $notes += "$(@($outstanding).Count) outstanding gates above" }
+if ($notes) { "PASS ($($notes -join '; '))" } else { 'PASS' }
 exit 0

@@ -13,6 +13,7 @@ param([string]$Scenario = 'phase1_route', [string]$OutDir = '',
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
+. "$root\scripts\lib\editor.ps1"
 if (-not $OutDir) { $OutDir = "out\f10pr2\terrain-checks-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 $OutDir = [System.IO.Path]::GetFullPath((Join-Path $root $OutDir))
 New-Item -ItemType Directory -Force $OutDir | Out-Null
@@ -31,11 +32,12 @@ $script:n = 0
 function Check([string]$Name, [string[]]$Extra) {
     $script:n++
     $log = "$OutDir\$($script:n)-$Name.log"
-    $start = Get-Date
-    $p = Start-Process -FilePath $editor -PassThru -NoNewWindow -Wait -ArgumentList (@("`"$project`"", '-run=SCPrepare', "-Scenario=$Scenario", '-Check') + $Extra + @('-unattended', '-nosplash', '-nopause', "-abslog=`"$log`""))
-    $text = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+    # scripts/lib/editor.ps1: waits for the editor alone (not zenserver); a check still running after an hour is killed
+    # and reported as exit -1 (UE_EDITOR_TIMEOUT_MIN overrides).
+    $p = Invoke-Editor -Editor $editor -Log $log -TimeoutMin 60 -Arguments (@("`"$project`"", '-run=SCPrepare', "-Scenario=$Scenario", '-Check') + $Extra + @('-unattended', '-nosplash', '-nopause', "-abslog=`"$log`""))
+    $text = $p.Text
     [pscustomobject]@{
-        Exit = $p.ExitCode; Line = [regex]::Match($text, 'SC_PREPARE_CHECK[^\r\n]*').Value; Seconds = [int]((Get-Date) - $start).TotalSeconds
+        Exit = $p.ExitCode; Line = $(if ($p.TimedOut) { 'EDITOR_TIMEOUT ' } else { '' }) + [regex]::Match($text, 'SC_PREPARE_CHECK[^\r\n]*').Value; Seconds = $p.Seconds
         Children = @([regex]::Matches($text, 'SC_PREPARE_CHILD (\S+)') | ForEach-Object { $_.Groups[1].Value })
     }
 }

@@ -1,10 +1,13 @@
 # cargo-nextest configuration (https://nexte.st). Profiles and groups for the fast iteration loop in AGENTS.md
-# "Testing": `quick` while iterating, `default` before a push. Run from the repository root with the shared
-# CARGO_TARGET_DIR; nextest runs every test in its own process, all binaries in parallel.
+# "Testing": `quick` while iterating, `default` before a push. Run from the repository root (scripts/test.ps1 sets
+# this checkout's CARGO_TARGET_DIR); nextest runs every test in its own process, all binaries in parallel.
 
 [test-groups]
-# Tests that load real game packs or run for minutes hold a lot of memory; never two at once.
+# Tests that open the installed Data.p4k or load real game packs hold gigabytes of memory: never two at once.
 heavy = { max-threads = 1 }
+# The rules crates' long tests are CPU-bound and small in memory: they run beside each other and beside the archive
+# readers, not queued behind them (they used to share `heavy`, which made about 150 s of the gate serial for nothing).
+rules-cpu = { max-threads = 4 }
 
 [profile.default]
 # Report a test as slow after 30 s; terminate one that is still running after 10 minutes (a hang, not a slow test).
@@ -17,20 +20,23 @@ final-status-level = "slow"
 fail-fast = false
 
 [[profile.default.overrides]]
-# The heavy tests, by name (measured 2026-12-03 under nextest on 32 threads, see AGENTS.md "Testing"):
-#   uc-rules narrow_oracle::random_casts_meet_the_contract   ~99 s
-#   uc-rules narrow_oracle::carriage_relative_sweeps          ~25 s
-#   ucsim quantum_tests::every_tick_of_the_clamped_cooldown_restores ~25 s
-#   uc-conformance replay::restoring_at_every_boundary_matches_uninterrupted_play ~22 s
+# The rules crates' long tests, by name (figures: AGENTS.md "Testing"). The two narrow-phase oracle tests check their
+# casts on scoped threads (crates/uc-rules/tests/narrow_oracle.rs `check_all`), so they finish in seconds on a
+# many-core machine and in about 100 s + 25 s on one core; the other two are single-threaded, about 25 s each.
+#   uc-rules narrow_oracle::random_casts_meet_the_contract
+#   uc-rules narrow_oracle::carriage_relative_sweeps
+#   ucsim quantum_tests::every_tick_of_the_clamped_cooldown_restores
+#   uc-conformance replay::restoring_at_every_boundary_matches_uninterrupted_play
 filter = 'test(/(^|::)(random_casts_meet_the_contract|carriage_relative_sweeps|every_tick_of_the_clamped_cooldown_restores|restoring_at_every_boundary_matches_uninterrupted_play)$/)'
-test-group = "heavy"
+test-group = "rules-cpu"
 # Long runs on request (`UC_ORACLE_CASTS=100000`, the brief's 10⁵ casts) must not be cut off: two hours.
 slow-timeout = { period = "60s", terminate-after = 120 }
 
 [[profile.default.overrides]]
-# The viewer crates' unignored `live_*` tests and the two engine-texture tests that read the game's textures open
-# the installed Data.p4k: one at a time, with the same two hours. They stay in every profile's run (the gate requires
-# the archive: scripts/test.ps1 -Full); the `#[ignore]`d ones use the archive profile.
+# The archive readers: the viewer crates' unignored `live_*` tests and the two engine-texture tests that read the
+# game's textures open the installed Data.p4k: one at a time, with the same two hours. They run in the gate (which
+# requires the archive: scripts/test.ps1 -Full) and not in `quick` (its default-filter repeats this filter); the
+# `#[ignore]`d ones use the archive profile.
 filter = '((package(scviewer-core) | package(scbridge-ffi) | package(scviewer-cli)) & test(/(^|::)live_/)) | (package(scviewer-core) & test(/(^|::)(the_detail_map_is_copied_from_the_installed_game|an_effect_texture_reads_as_one_package_dds_with_its_split_mips_merged)$/))'
 test-group = "heavy"
 slow-timeout = { period = "60s", terminate-after = 120 }
@@ -39,6 +45,7 @@ slow-timeout = { period = "60s", terminate-after = 120 }
 # The real-pack and P4k tests: `#[ignore]`d, each loads gigabytes and may run for many minutes. Run them with this
 # profile and `--run-ignored only` (scripts/test.ps1 -Profile archive -Pass '--run-ignored only' ...): one test at a
 # time, never cut off before two hours. Any `#[ignore]`d test belongs here, present and future, without a list to keep.
+# scripts/cost.ps1 uses it too (one cost test at a time).
 test-threads = 1
 slow-timeout = { period = "60s", terminate-after = 120 }
 failure-output = "final"
@@ -47,19 +54,14 @@ final-status-level = "slow"
 fail-fast = false
 
 [profile.quick]
-# The inner loop: everything except the heavy tests above. Pair it with a filter for the area being changed
-# (`-E 'package(uc-rules) & binary(/^walk/)'`); run `default` once before pushing.
-default-filter = 'not (test(/(^|::)(random_casts_meet_the_contract|carriage_relative_sweeps|every_tick_of_the_clamped_cooldown_restores|restoring_at_every_boundary_matches_uninterrupted_play)$/))'
+# The inner loop: everything except the rules crates' long tests and the archive readers above (both filters are
+# repeated here; nextest has no way to name another profile's override). A change in a rules crate selects the viewer
+# crates as dependents; without the second exclusion `quick` then read the archive a dozen times, one at a time.
+# Not a gate: a viewer-crate change does not run its archive readers here, `scripts/test.ps1 -Full` does.
+# Pair it with a filter for the area being changed (`-E 'package(uc-rules) & binary(/^walk/)'`).
+default-filter = 'not (test(/(^|::)(random_casts_meet_the_contract|carriage_relative_sweeps|every_tick_of_the_clamped_cooldown_restores|restoring_at_every_boundary_matches_uninterrupted_play)$/) | ((package(scviewer-core) | package(scbridge-ffi) | package(scviewer-cli)) & test(/(^|::)live_/)) | (package(scviewer-core) & test(/(^|::)(the_detail_map_is_copied_from_the_installed_game|an_effect_texture_reads_as_one_package_dds_with_its_split_mips_merged)$/)))'
 slow-timeout = { period = "10s", terminate-after = 60 }
 failure-output = "final"
 status-level = "fail"
 final-status-level = "slow"
 fail-fast = true
-
-[profile.ci]
-# Everything, no fail-fast, a JUnit report for the PR's verification section (target/nextest/ci/junit.xml).
-fail-fast = false
-failure-output = "immediate-final"
-final-status-level = "slow"
-[profile.ci.junit]
-path = "junit.xml"

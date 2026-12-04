@@ -1,0 +1,41 @@
+# The prerequisite exits scripts/ue_tests.ps1 knows (AGENTS.md "Testing: the fast loop"): lines an editor log prints
+# when a test returned early because something it needs was not supplied ("<TAG> ... skipped", "Supply -<switch>").
+# Such a test passed without checking; the run's verdict names each one with the command that does check it.
+#
+# One entry per message, first match wins. Match is a regular expression on the message (case-sensitive).
+#   Kind = 'gate'  a test exited early; Gate is the command that runs it for real, Test the automation test.
+#   Kind = 'log'   an ordinary log line that happens to say "skipped": not a test exit, not counted.
+# A message no entry matches FAILS the run: a new early exit is added here, with its gate, in the PR that adds it.
+@{
+    Entries = @(
+        @{ Match = '^UCCONTACT skipped'; Kind = 'gate'; Test = 'UnrealCitizen.Contact.Gate'
+           Gate = 'scripts/contact_gate.ps1 -Scenario c2_hangar   (and the clearance placements: -Scenario phase1_clearance -Vehicle <record> -Environment <i>)' }
+        @{ Match = '^UCGRANT_GATE scenario skipped'; Kind = 'gate'; Test = 'UnrealCitizen.Grants.PIE.Scenario'
+           Gate = 'game/scripts/sim-tests.ps1 -Runs 1 -Filter UnrealCitizen.Grants.PIE.Scenario -Extra -Scenario=c2_hangar' }
+        @{ Match = '^UCRECORDONLY skipped'; Kind = 'gate'; Test = 'UnrealCitizen.Scenario.RecordOnly'
+           Gate = 'game/scripts/record_only_startup.ps1' }
+        @{ Match = '^UCTERRAIN view skipped'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.TerrainView'
+           Gate = "scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.TerrainView -Extra '-UCTerrainView=<png>'   (a GPU session; game/scripts/f10_terrain_checks.ps1 for the refusals)" }
+        @{ Match = '^UCTERRAIN basis witness skipped'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.TerrainBasis'
+           Gate = 'build the pack writer (cargo build -p scviewer-cli --bin scviewer), then scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare' }
+        @{ Match = '^UCWITNESS skipped: no -UCWitnessDoor'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.Witnesses'
+           Gate = "scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.Witnesses -Extra '-UCWitnessDoor=<placement entity name>'   (phase1_route: HangarDoor_LargeFront-005)" }
+        @{ Match = '^UCWITNESS skipped'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.Witnesses'
+           Gate = 'prepare the scenario (UnrealCitizenEditor -run=SCPrepare -Scenario=<name>) and build the pack writer, then the Witnesses gate' }
+        @{ Match = '^UCDEEP '; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.DeepRefusals'
+           Gate = "prepare the scenario and build the pack writer, then scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.DeepRefusals -Extra '-UCDeepScenario=<name>'" }
+        @{ Match = '^Supply -SCGangwayPackage'; Kind = 'gate'; Test = 'SCBridge.Gangway.PackageContact'
+           Gate = "scripts/ue_tests.ps1 -Filter SCBridge.Gangway.PackageContact -ExtraArgs @('-SCGangwayPackage=<export root>')" }
+        @{ Match = '^PACKAGE_RULES skipped'; Kind = 'gate'; Test = 'SCBridge.Materials.PackageRules'
+           Gate = "scripts/ue_tests.ps1 -Filter SCBridge.Materials.PackageRules -ExtraArgs @('-SCPackage=<export root>')" }
+        @{ Match = '^LOOK max_quality skipped'; Kind = 'gate'; Test = 'the look''s max-quality report (SCLook)'
+           Gate = 'a GPU session with hardware ray tracing (not -nullrhi): Start-SCViewer -Game -SCMaxQuality' }
+        @{ Match = '^VIEWER_OWNERSHIP skipped'; Kind = 'gate'; Test = 'SCBridge.Automation.CommandOwnership'
+           Gate = 'scripts/ue_tests.ps1 -Filter SCBridge.Automation.CommandOwnership   (alone: no viewer running in the process)' }
+        # Ordinary log lines, not test exits.
+        @{ Match = '^LIFT_SAVE skipped'; Kind = 'log' }                # a vehicle not at rest is not saved, by design
+        @{ Match = '^CARGO_GRID skipped entity='; Kind = 'log' }       # cargo discovery: a container without a grid
+        @{ Match = '^EFFECT_ONLY_PLACEMENTS skipped='; Kind = 'log' }  # importer count
+        @{ Match = '^AUTOMATION skipped '; Kind = 'log' }              # logged as an Error: the run fails on it by itself
+    )
+}
