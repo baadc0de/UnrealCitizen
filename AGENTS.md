@@ -11,7 +11,10 @@ inherit for all Rust that touches the vendored crates).
   (WP-D1). Never edit it without a branch; never commit `Co-Authored-By` trailers
   inside the submodule (upstream rule). The superproject follows this repo's rules.
 - `crates/` — our Rust (`scviewer-core`, `scviewer-cli`, `scbridge-ffi`), and from the persistent-universe pivot (D20,
-  `docs/04-persistent-universe.md`) the deterministic core (`uc-rules`, `ucsim`) and crates copied from Orrery.
+  `docs/04-persistent-universe.md`) the deterministic core: `uc-pack` (the simulation pack format), `uc-rules` (the
+  rules), `ucsim` (the session and its C ABI), `uc-conformance` (the corpus and the gates' rules side), `uc-bot`,
+  `uc-world-walk`, and `uc-core` and `uc-protocol`, copied from Orrery. The numbers these allocate (section kinds,
+  commands, capability bits, versions): `docs/pu/allocations.md`.
 - The repository (GitHub `baadc0de/UnrealCitizen`, formerly `SC_UE_ModelViewer`) is being split into the
   StarBreaker core, the viewer and the UnrealCitizen game: `docs/work-packages/WP-O1-unrealcitizen-split.md`.
 - `plugins/SCBridge/` — the shared Unreal plugin: Runtime module (ships and places, doors and panels, player, HUD, RPC
@@ -28,14 +31,17 @@ inherit for all Rust that touches the vendored crates).
   The ucsim session (WP-N1b): `Source/ThirdParty/UcSimLib` (ucsim.dll, built and staged by `game/scripts/build_ucsim.ps1`;
   replacing it needs an editor restart), `UnrealCitizen/…/Sim/` (one session per game instance, the tick hooks, `/sim` routes).
 - `docs/` — analysis, plan, UE design, `work-packages/` briefs.
-- `scripts/` — `starbreaker.sh` (build + run vendored CLI), `glbinfo.py`.
+- `scripts/` — the gates (`test.ps1`, `ue_tests.ps1`, `check_determinism.ps1`, `contact_gate.ps1`), the builds
+  (`build_ffi`, `build_linux`, `install_dlss`), `lib/affected.ps1` (the change selection the test scripts share),
+  `starbreaker.sh` (build + run vendored CLI), `glbinfo.py` and the `verify_*` / `check_*` helpers.
 - `out/` — exports (gitignored). Scratch belongs in the session scratchpad.
 
 ## Game data
 
-- Star Citizen LIVE `4.10.2` at
-  `~/Games/star-citizen/drive_c/Program Files/Roberts Space Industries/StarCitizen/LIVE/Data.p4k` (156 GB).
-  StarBreaker auto-discovers it. **Do not set `SC_DATA_P4K`.**
+- Star Citizen LIVE `4.10.2`: the installed game's `Data.p4k` (about 162 GB; on the development machine the launcher's
+  default place, `LIVE\Data.p4k` under `Roberts Space Industries\StarCitizen` in Program Files). StarBreaker
+  auto-discovers it, and nothing in the repository names its path: `cargo run -q --locked -p scbridge-ffi --example
+  discover` prints the one found (the `-Full` test gate requires it). **Do not set `SC_DATA_P4K`.**
 - Game-derived files (`.glb`, `.dds`, `.png` exports, `.p4k`) never enter git.
 - Hard-coding a game value or branching on an asset name is a bug: derive from
   DataCore / P4k, fix the category (see upstream AGENTS.md "Coding Practices").
@@ -66,11 +72,14 @@ inherit for all Rust that touches the vendored crates).
 - Keep `target/` bounded: incremental compilation is off in the dev profile (its caches
   reached 15 GB); run `cargo sweep --maxsize 10GB .` when `target/` passes ~12 GB and
   delete `target/debug/incremental` if it reappears. Never a blind `cargo clean`.
-  `/` is ~97 % full (~55 GB free); the UE project's `Saved/Import/*.tar` test tars
-  are regenerable scratch.
+  The drive is nearly full (`C:` 93 % used, about 134 GB free on 2026-12-04; check before a large build or prep);
+  the UE project's `Saved/Import/*.tar` test tars are regenerable scratch.
 - Unreal: **the SCViewer fork of UE 5.9, built from source, is the only engine** (plan D17): checkout
   `C:\Users\bojan\UnrealEngine-5.9-src`, branch `scviewer/5.9`, registered as `UE_5.9_src` (the `.uproject`'s
-  `EngineAssociation`). Rendering rules that need engine changes are engine features on that branch (WP-E1), with UE's
+  `EngineAssociation`). The fork is backed up (owner, 2026-12-04): `scviewer/5.9` is pushed to the owner's private
+  GitHub fork `baadc0de/UnrealEngine` (remote `fork` in the engine checkout; `5.9-base` there marks the upstream merge
+  base `17f82df363`). Push `scviewer/5.9` there after every engine commit; a later 6.x port goes on its own
+  `scviewer/6.x` branch. Rendering rules that need engine changes are engine features on that branch (WP-E1), with UE's
   behaviour as the default. Scripts take `-Engine` / `$env:UE_ENGINE_ROOT` and default to `%USERPROFILE%\UnrealEngine-5.9-src`.
   The launcher (binary) engine, the Web / Wasm build, the NVIDIA RTX-fork (UE 5.8) build and the shader text patches of
   D14 (`ue/EnginePatches`, `engine_patches.py`) are gone: WP-E1 carries them as engine features (the SSDO is E1-7,
@@ -100,8 +109,10 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
 
 - **Rust: [cargo-nextest](https://nexte.st)** (`cargo-nextest.exe` in `~/.cargo/bin`, the prebuilt binary from
   `https://get.nexte.st/latest/windows`; config `.config/nextest.toml`). Each test runs in its own process, all binaries
-  in parallel: the rules crates' 622 tests take 100 s, nearly all of it four tests (the narrow-phase oracle's random
-  casts, 99 s); the `quick` profile runs the other 618 in 5 s.
+  in parallel. Measured 2026-12-03 (#108; the counts move with every merge): the rules crates' 622 tests take 100 s,
+  nearly all of it four tests (the narrow-phase oracle's random casts, 99 s); the `quick` profile runs the other 618
+  in 5 s. The `ci` profile is the default with no fail-fast and a JUnit report (`target/nextest/ci/junit.xml`), for a
+  PR's verification section; no script selects it.
   - While iterating: `scripts/test.ps1` runs the **quick** profile (no heavy tests, fail-fast) for the crates a change
     since `origin/main` can affect: the crates it belongs to, the crates whose string literals name it or its
     directory (fixtures, corpus files, `game/Config`, other crates' test data), and every workspace crate depending on
@@ -120,7 +131,8 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
   - **The gate is `-Full`**, once per push after the last C++, editor-loaded Rust, asset or configuration change: it
     checks the staged C headers against the Rust ABI (drift fails, never repaired there), rebuilds `ucsim.dll`,
     `scbridge.dll`, the writer (into `./target`) and the editor target, and runs every automation test of the game
-    project (342 tests, about 10 minutes), plus the viewer project's when anything under `viewer/` changed.
+    project (342 tests, about 10 minutes, measured 2026-12-03), plus the viewer project's when anything under `viewer/`
+    changed.
   - While iterating, the default selects the modules a change reaches (its own module, the external module of a Rust
     crate the editor loads, the staged corpus, their dependents; anything outside a module runs everything), and
     `-Fast` the test files a changed file reaches through includes. Both can miss a test: they never replace `-Full`.
@@ -144,8 +156,25 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
   writes evicted older entries to stay under the cap (20 GiB, `SCVIEWER_CACHE_CAP_GB`; one environment package is up
   to ~4.5 GB), which the next scenario may need again: raise the cap for that shell rather than re-prep cold. Run prep
   from the checkout it prepares (the cache is `./cache` of the repository root).
-- **Wide gates, after the last change they cover:** `scripts/check_determinism.ps1` when rules changed; the cost
-  measurement when the motor or its queries changed; the contact gate when placement or contact changed.
+- **Wide gates, after the last change they cover.** The commands are the ones #107 and #111 ran. Each reads prepared
+  records (`game/Content/SCPrepared/<scenario>.json`, written by prep, not in git), so its scenarios are prepared on
+  the head first.
+  - **Rules changed** (a crate of the replay workspace, `scripts/build_linux.sh`'s list, or the corpus):
+    `scripts/check_determinism.ps1`, the corpus on Windows and Arch. Its switches add the real-content witnesses, each
+    needed when its code changed:
+    - `-QuantumRoute game/Content/SCPrepared/phase1_route.json` for the quantum leg or the world it crosses (WP-F6 §12);
+    - `-WalkC2 game/Content/SCPrepared/c2_hangar.json` for the motor, its queries, doors, lifts or the broad phase
+      (WP-F8 §9.3): the 10-minute walk starts from the exit feet in the record's `player_start`, which `c2_hangar`
+      records (`exit_witness`);
+    - `-Landing game/Content/SCPrepared/phase1_route.json,game/Content/SCPrepared/phase1_clearance.json` for
+      `landing/` or content admission (WP-F7 §16 PR 1).
+  - **The motor or its queries changed:** the cost measurement, 25 µs p99 per walker-tick (WP-F8 §10 "Cost"), in
+    release: `cargo test --release -p uc-rules --test walk_real -- --ignored cost`, on packs written as that test's
+    header says (`UC_C2_HANGAR_PACKS`). `scripts/test.ps1` has no release switch, so this one is run directly; it has
+    no Arch run yet.
+  - **Placement or contact changed:** `scripts/contact_gate.ps1` (default `-Scenario c2_hangar`), and the clearance
+    runs `-Scenario phase1_clearance -Vehicle CRUS_Starlifter_C2 -Environment 2` (and `1`) and `-Vehicle DRAK_Golem
+    -Environment 0` (WP-F8 §8). `-RulesOnly` leaves out the Unreal half and is not the gate.
 
 ## Working rules
 
