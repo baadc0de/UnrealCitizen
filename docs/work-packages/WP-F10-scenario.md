@@ -110,6 +110,21 @@ unknown key is refused.
 - **`cargo`.** A cargo setup must match the **loaded** environment, `environments[start_environment]` (as today with
   the one).
 
+**Amended by WP-F8 PR 2 (#107; WP-F8 §8): the player's start.** Three fields of the definition's `player` object
+(`FUCScenario::Parse`, `game/Source/UnrealCitizen/Private/UCScenario.cpp`):
+- **`start_seat`** (string): the full pose id of a pilot seat of the primary vehicle (`vehicles[0]`; the pilot
+  placement's where there are placements). **Every first-person scenario names one**; a first-person definition
+  without it is refused at source load.
+- **`start_mode`** (string, needs `start_seat`): `"seated"` (the default: the player starts in the seat, no walker at
+  prep) or `"standing"` (a walker at the seat's exit end).
+- **`exit_witness`** (boolean, needs `start_seat`, seated starts only): prep also derives and records the exit end's
+  pose, as a standing start does.
+
+The definitions as merged: `phase1_route` is the flight scenario (the Golem as `vehicle` and its only placement, the
+pilot, `start_environment` 0, Lorville's pad free); the example above, with the C2 as pilot in environment 2 and three
+placements, is `phase1_clearance`; `golem_showcase` and `c2_hangar` name their seats (`c2_hangar` with
+`exit_witness`).
+
 ## 3. Prepared record, format 35
 
 ```json
@@ -212,6 +227,20 @@ and by `scenario-verify`), so a record cannot verify against another scenario's 
 embedded `scenario` must equal the requested id (`FUCPrepared::Load(Id)` today accepts whatever id the file holds)
 before any path is checked, and `scenario-verify` takes the expected id explicitly (`--scenario <id>`), so a whole
 record copied from another scenario with an identical definition is refused too.
+
+**Amended by WP-F8 PR 1 and PR 2 (#106, #107) and WP-F10 PR 2 (#99): fields the record gained at format 35.**
+- `terrain_level` (#99), as above.
+- `actor { pack, pack_digest }` (`SCPacks/<id>/actor.ucpack`) and a `bundle` in **every** record, worldless ones
+  included (#106; §4).
+- `player_start` (#107), exactly when the definition names `player.start_seat`:
+  `{ "vehicle_index": 0, "seat": "<the definition's start_seat>", "mode": "seated" | "standing", "feet_mm": [x, y, z],
+  "facing_udeg": <0 … 359,999,999> }`. `feet_mm` (whole millimetres in the ship frame, within 2²²) and `facing_udeg`
+  are present together, exactly for a standing start or a seated start with `exit_witness`; they are the exit end's
+  grounded, clear pose on the vehicle's own deck, derived by `scviewer scenario-start`. `Problem(Shallow)` requires
+  the entry and compares the seat; the deep check re-derives it through `scenario-verify`.
+- A vehicle pack holds a `landing` section (#111; §4).
+
+None of these changed `RecordFormat`; the rule from here on is below.
 
 **Formats.** The record format becomes 35. Level stamps keep their own format, split from the record's
 (`FUCPrepared::StampFormat` stays 34, `RecordFormat` becomes 35), because a level's content does not change with the

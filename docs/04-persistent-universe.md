@@ -78,6 +78,10 @@ poses, render-thread bound (corridor views +3–6 %, open space +8 %). The linea
 remote display interpolates with it (33 mm max). Collidable exterior content cannot move with the root: 0.9 ms p99 at
 144 terrain bodies, 11 ms at 2,304 (about 4.7 µs per body on this fixture).
 
+WP-F8 PR 2 (#107): **walking in the rules is the Rust capsule motor** (`crates/uc-rules/src/walk/`, with doors, door
+sensors and lifts as rules: `docs/work-packages/WP-F8-capsule-motor.md` Part A). The game still walks with
+CharacterMovement; its switch to the motor is WP-F8 PR 4, after WP-F9.
+
 ### 2.3 Rollback and claims
 
 No rollback driver in the slice. Claims on shared state are **pessimistic** (the client waits for the grant), because
@@ -114,11 +118,14 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
 | Function | Contract |
 | --- | --- |
 | `uc_get_api` | Stable bootstrap export; negotiates function-table size and capabilities. |
-| `uc_create`, `uc_create_with_pack` | Create live or offline sessions with the toy content or a supplied versioned pack. Validate rules and configured content identity before admission. [Simulation pack v1](pu/simulation-pack.md) |
+| `uc_create`, `uc_create_with_pack` | Create live or offline sessions with the toy content or a supplied versioned pack. Validate rules and configured content identity before admission. [Simulation pack v2: typed sections](pu/simulation-pack.md) |
 | `uc_connect` | Starts asynchronous admission; negotiated wire, rules and content identities reported through status. |
 | `uc_submit` | Non-blocking batch admission with per-command status; accepted records copied before return. |
 | `uc_read` | Copies one coherent publication since a cursor into Unreal-owned buffers. Too small: returns sizes, advances nothing. Cursor expired: resync with a full baseline. |
 | `uc_status` | Connection, tick, lease state, queue pressure, publication age, terminal error. |
+| `uc_diagnostics` | Pops the next timestamped send of the local loopback; `UC_NO_DATA` when there is none (N1). |
+| `uc_registrar_create` / `uc_registrar_destroy` / `uc_registrar_seats` | The process registrar (N5): a token, a delivery delay in ticks and a seat catalogue; several may live at once. Destroy returns `UC_BUSY` while a session is attached. `uc_registrar_seats` adds seat mappings to a live registrar (N5b). |
+| `uc_grant_submit` / `uc_grant_read` | Fenced grant operations (claim, release, use, renew, set) on a session attached to a registrar, and one resource and actor read atomically, with a request's terminal result once sealed (N5). |
 | `uc_schedule` | The live scheduler's timeline: sealed and next admissible tick, its deadline, the origin since the last discarded debt (N1b). |
 | `uc_stop` / `uc_destroy` | Stop is idempotent under saturation; destroy completes after readers detach and workers join. |
 | offline `uc_step` / `uc_checkpoint` / `uc_restore` | Exclusive, serialized offline ownership for tests and replay. |
@@ -128,11 +135,12 @@ and to copy out a publication; one sim owner applies commands at ticks. Orrery's
 **Session ABI v3 (WP-F1, `docs/work-packages/WP-F1-entity-registry.md` §3).** Every number named below (capability
 bits, command kinds, event codes, read tiers, record sizes, function slots, the encoding, checkpoint and rules
 versions) is allocated in [`docs/pu/allocations.md`](pu/allocations.md), which also lists what is reserved and planned.
-- **Registry.** The session holds a registry of entities (ships and bodies) by persistent id, with generations,
+- **Registry.** The session holds a registry of entities (ships, bodies and walkers) by persistent id, with generations,
   tombstones and a frame tree. Every session starts empty; entities come from `Create` commands, under a requested id or
   a minted one.
 - **Commands.**
-  - `UcCommand` is a 176-byte record: the 80-byte header and a 96-byte payload union (thrust, create, reframe, seat).
+  - `UcCommand` is a 176-byte record: the 80-byte header and a 96-byte payload union (thrust, create, reframe, seat,
+    pilot, demand, quantum order, walk, door order, lift call).
   - The header's entity is the lane: the subject, a create's requested id, or zero to mint.
   - Admission checks only shape, lanes and timing.
   - Every precondition (live target, generation, frame, membership epoch, limits) is checked when the command executes,
@@ -163,12 +171,24 @@ versions) is allocated in [`docs/pu/allocations.md`](pu/allocations.md), which a
     tick, `uc_run_corpus`) checks for the whole call, before any mutation, that it cannot exhaust the tick, the
     watermark, the publication serial (one kept for `uc_stop`) or a bound registrar's final tick; a refusal is
     `UC_INVALID` and makes the session terminal. `uc_schedule` reports `next_tick = 0` at the last tick.
+- **Walking (v3.4, WP-F8 §7, `UC_CAP_WALK` = 131,072).**
+  - A walker is entity kind 3; `UC_CREATE` creates one, its content the ordinal of its `actor` section.
+  - `UC_WALK` (22) carries `UcWalk` (72 of the 96 payload bytes: the pose epoch, the move in ppm, facing, gait, jump
+    sequence, crouch, a hold of 1 to 60 ticks, an action), fenced by the header's frame and frame epoch and the
+    payload's pose epoch. `UC_DOOR_ORDER` (24, `UcDoorOrder`, 24 bytes) and `UC_LIFT_CALL` (25, `UcLiftCall`, 24 bytes)
+    name the ship in the header (`frame` and `frame_epoch` zero) and the acting actor in the payload. Command 23 is
+    reserved for `UC_SEATING` (WP-F8 Part B) and refused at admission. A refused walker command is a plain `DENIED`.
+  - `UcWalker` (176 bytes, one per walker; bytes 68–175 reserved for Part B), `UcLiftState` (80 bytes) and
+    `UcAperture` (48 bytes) arrive with `UcBuffers` v3.4 (184 bytes) and `UcPublication` v3.4 (152 bytes), covered
+    together; `UcStatus` v3.4 is 104 bytes (72 before).
+  - `UC_CAP_WALK_GRANTS` = 262,144 is defined for Part B and never advertised. The event bound is unchanged.
 - **Extension rule.** Every record under the rule publishes its sizes in the header (`UC_*_SIZE_V3_*`). The
   checkpoint ceiling is published as `UC_CHECKPOINT_MAX_BYTES`.
   - Inputs accept a published size, or a larger one with a zero tail.
   - Outputs take the caller's size and receive the largest published prefix that fits.
   - Publication arrays carry aligned strides.
-  - An optional array (the tombstones are the first, v3.1; the motions and actuations, v3.2; the quantum array, v3.3) is used only when both the
+  - An optional array (the tombstones are the first, v3.1; the motions and actuations, v3.2; the quantum array, v3.3;
+    the walker, lift and aperture arrays, v3.4) is used only when both the
     buffers and the publication header cover it; mixed coverage is `UC_INVALID`.
   - `UcCursor` and `UcConfig` are frozen for the major.
 - **Resync** delivers a full baseline: the client replaces its view and retires what is absent.

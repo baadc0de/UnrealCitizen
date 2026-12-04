@@ -249,6 +249,12 @@ In a frame that moves relative to the body (a ship frame), the air is not at res
 
   Both outcomes are tested.
 
+*Amended by WP-F7 PR 1 (#111; WP-F7 §3.3 (a′)):* body admission also requires, for every body `B` and every proper
+ancestor `X`, `2 · maxₓ ε(X, B) ≤ h ÷ 2` (0.5 m): the round trip of a point at the body's boundary through the links
+between them stays inside half of §2.5's exit band. Exact-lattice links contribute 0. It limits a spinning grid to
+about 103,000 km; Hurston's round trip is 9.679 mm. Checked at session creation
+(`uc-rules/src/landing/admission.rs`); a bundle beyond it is refused.
+
 ### 2.5 Grid crossings (stage 6, rule-generated)
 
 Gravity follows frame membership (§3.1): a ship in the star frame inside Hurston's grid sphere would walk up past the
@@ -372,6 +378,12 @@ reframe entities. The game places the body from each publication (F9). The RPC s
 
 - **Rows 4 and 5 are Sourced** (the client's rule). No grid on the route changes outcome under them: L1 inherits a zero
   vector, and the hangars hold a nonzero vector without inheriting.
+- *Amended by WP-F8 PR 2 (#107; WP-F8 §5.1):* **a ship frame** whose `interior` grid has a nonzero, non-inheriting
+  gravity is the source over the whole ship frame (no extent test: row 4 with the frame as its extent), checked before
+  rows 1–7 at each step of the walk. It is skipped for a walker in its own ship's frame that meets the exit condition
+  but whose exit was refused, so gravity follows geometric containment (`World::gravity_source`,
+  `uc-rules/src/world.rs`). An environment frame's own `interior` grid likewise (box or whole frame; WP-F4 §6 as
+  amended by WP-F8 PR 1).
 - **Rows 1 and 2 are Declared.** They treat the planet's gravity as the body grid's own gravity, and beyond `R_out`
   (where the client's planet gravity is zero) they pass to the parent, as the client does for a grid with no gravity of
   its own. On the route the parent (the star) has none, so the result is zero either way. Register row.
