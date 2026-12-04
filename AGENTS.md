@@ -193,6 +193,10 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
 - Rust files start with a `//!` module header. Tests first for bug fixes.
 - Verification commands and their output go in the PR description.
 - Docs change in the same PR as the contract they describe.
+- A change to the rules digest's inputs (the `.rs` files under `src` of `uc-pack`, `uc-protocol`, `uc-core` and
+  `uc-rules`, and their manifests; `uc-rules/build.rs`) that keeps results still changes the digest and so invalidates
+  stored checkpoints: allowed without a version bump in Phase 1; its PR states "digest changes, version and corpus unchanged"
+  (`docs/04-persistent-universe.md` §3).
 - Commits in this repo end with the attribution trailer the harness prescribes;
   commits inside `vendor/StarBreaker` carry none.
 - Use `uv run python` for project Python; `python3 -I` when reading untrusted/exported data.

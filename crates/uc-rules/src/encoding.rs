@@ -62,11 +62,11 @@ pub(crate) fn entity_fields(e: &Entity, out: &mut Vec<u8>) {
     entity_fields_of(e, out, VERSION);
 }
 
-fn put_u8(out: &mut Vec<u8>, v: u8) {
-    out.push(v);
+fn put_u8<S: Sink>(out: &mut S, v: u8) {
+    out.extend([v]);
 }
 
-fn walker_fields(w: &WalkerPart, out: &mut Vec<u8>) {
+fn walker_fields<S: Sink>(w: &WalkerPart, out: &mut S) {
     out.extend(w.mode.to_le_bytes());
     out.extend(w.stance.to_le_bytes());
     out.extend(w.facing.to_le_bytes());
@@ -169,7 +169,7 @@ fn read_walker(r: &mut Reader<'_>) -> Result<WalkerPart, CodecError> {
     })
 }
 
-fn door_fields(a: u32, d: &DoorRow, out: &mut Vec<u8>) {
+fn door_fields<S: Sink>(a: u32, d: &DoorRow, out: &mut S) {
     out.extend(a.to_le_bytes());
     for f in [d.locked, d.target_open, d.by_sensor] {
         put_u8(out, u8::from(f));
@@ -198,7 +198,7 @@ fn read_door(r: &mut Reader<'_>) -> Result<DoorRow, CodecError> {
     })
 }
 
-fn lift_fields(l: u32, row: &LiftRow, out: &mut Vec<u8>) {
+fn lift_fields<S: Sink>(l: u32, row: &LiftRow, out: &mut S) {
     out.extend(l.to_le_bytes());
     out.extend(row.phase.to_le_bytes());
     out.extend(row.at.to_le_bytes());
@@ -262,7 +262,7 @@ fn read_sparse<T>(
     Ok(out)
 }
 
-fn entity_fields_of(e: &Entity, out: &mut Vec<u8>, version: u32) {
+fn entity_fields_of<S: Sink>(e: &Entity, out: &mut S, version: u32) {
     let quantum = version >= 4;
     out.extend(e.generation.to_le_bytes());
     out.extend(e.kind.code().to_le_bytes());
@@ -409,12 +409,28 @@ pub(crate) fn read_entity_fields(r: &mut Reader<'_>) -> Result<Entity, CodecErro
     })
 }
 
-fn part(out: &mut Vec<u8>, body: impl FnOnce(&mut Vec<u8>)) {
-    let at = out.len();
-    out.extend(0u64.to_le_bytes());
-    body(out);
-    let len = (out.len() - at - 8) as u64;
-    out[at..at + 8].copy_from_slice(&len.to_le_bytes());
+/// Where the field writers append: the encoding's buffer. A trait so that each field goes in as one slice — a `Vec`'s
+/// own `Extend` takes an array byte by byte through an iterator, which at the dev profile's `opt-level = 1` made the
+/// writer the state hash's main cost (holistic review CORE-6) — and so that a writer never names its sink: a later one
+/// (a part-hash tree) changes this trait's implementations, not the writers. A writer stays generic over `S: Sink`:
+/// on a concrete `Vec<u8>` the call `out.extend(…)` is ambiguous with `Extend::extend`.
+pub trait Sink {
+    /// Append `bytes`.
+    fn extend<B: AsRef<[u8]>>(&mut self, bytes: B);
+    /// One part: its byte length as a `u64`, then what `body` writes.
+    fn part(&mut self, body: impl FnOnce(&mut Self));
+}
+impl Sink for Vec<u8> {
+    fn extend<B: AsRef<[u8]>>(&mut self, bytes: B) {
+        self.extend_from_slice(bytes.as_ref());
+    }
+    fn part(&mut self, body: impl FnOnce(&mut Self)) {
+        let at = self.len();
+        self.extend_from_slice(&0u64.to_le_bytes());
+        body(self);
+        let len = (self.len() - at - 8) as u64;
+        self[at..at + 8].copy_from_slice(&len.to_le_bytes());
+    }
 }
 
 /// Encode the registry: its counters, tombstones and frames, and the entities in id order.
@@ -425,6 +441,17 @@ pub fn encode<'a>(
     encode_as(registry, entities, VERSION)
 }
 
+/// [`encode`] into `out`, replacing what it holds and keeping its allocation: the state hash's scratch buffer, so that
+/// hashing a state allocates only when the state outgrows the buffer (holistic review CORE-6).
+pub fn encode_into<'a>(
+    out: &mut Vec<u8>,
+    registry: &Registry,
+    entities: impl ExactSizeIterator<Item = (&'a PersistId, &'a Entity)>,
+) {
+    out.clear();
+    write(out, registry, entities, VERSION);
+}
+
 /// The encoding at `version` 3 (without the quantum state), 4 (without F8's rows) or 5.
 fn encode_as<'a>(
     registry: &Registry,
@@ -432,19 +459,30 @@ fn encode_as<'a>(
     version: u32,
 ) -> Vec<u8> {
     let mut out = Vec::new();
+    write(&mut out, registry, entities, version);
+    out
+}
+
+/// The one writer of the registry encoding.
+fn write<'a, S: Sink>(
+    out: &mut S,
+    registry: &Registry,
+    entities: impl ExactSizeIterator<Item = (&'a PersistId, &'a Entity)>,
+    version: u32,
+) {
     out.extend(version.to_le_bytes());
-    part(&mut out, |o| {
+    out.part(|o| {
         o.extend(registry.mint.to_le_bytes());
         o.extend(registry.next_frame.to_le_bytes());
     });
-    part(&mut out, |o| {
+    out.part(|o| {
         o.extend((registry.tombstones.len() as u32).to_le_bytes());
         for (id, generation) in &registry.tombstones {
             o.extend(id.0.to_le_bytes());
             o.extend(generation.to_le_bytes());
         }
     });
-    part(&mut out, |o| {
+    out.part(|o| {
         o.extend((registry.frames.len() as u32).to_le_bytes());
         for (id, frame) in &registry.frames {
             let (owner, translation, orientation) = match frame.kind {
@@ -468,14 +506,13 @@ fn encode_as<'a>(
             }
         }
     });
-    part(&mut out, |o| {
+    out.part(|o| {
         o.extend((entities.len() as u32).to_le_bytes());
         for (id, entity) in entities {
             o.extend(id.0.to_le_bytes());
             entity_fields_of(entity, o, version);
         }
     });
-    out
 }
 
 /// Each part's BLAKE3, in `PARTS` order (diagnostics).

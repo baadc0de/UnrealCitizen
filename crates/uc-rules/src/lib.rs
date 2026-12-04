@@ -83,6 +83,15 @@ pub struct Rules<M: FlightModel = Reference> {
     vehicle_forests: Vec<broad::Forest>,
     env_forests: Vec<broad::Forest>,
 }
+// Test only: how many vehicle interiors `Rules::new` has derived on this thread (CORE-7: one per vehicle).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static INTERIORS_DERIVED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+fn interior_derived() {
+    #[cfg(test)]
+    INTERIORS_DERIVED.with(|c| c.set(c.get() + 1));
+}
 impl<M: FlightModel> Rules<M> {
     /// Decode every vehicle asset's parameters and hull box, and every environment's geometry; content outside the
     /// model's bounds, or a hull box beyond contact admission, is refused.
@@ -93,21 +102,16 @@ impl<M: FlightModel> Rules<M> {
         let hulls = (0..content.vehicles() as u32)
             .map(|i| content.vehicle(i).map_or(Ok(None), hull::HullBox::of))
             .collect::<Result<_, _>>()?;
-        let envs = content.environments().into_iter().map(hull::Env::of).collect();
+        // Each derivation once (holistic review CORE-7): the environments' list, then each vehicle's derived interior,
+        // from which its forest is built.
+        let environments = content.environments();
+        let envs = environments.iter().map(|p| hull::Env::of(p)).collect();
         let frame_env = content
             .frames()
             .iter()
             .filter_map(|f| f.environment.map(|e| (f.id, e as usize)))
             .collect();
-        let vehicle_forests = (0..content.vehicles() as u32)
-            .map(|i| {
-                let pack = content.vehicle(i).expect("a vehicle ordinal");
-                let si = aboard::ShipInterior::new(pack, content.vehicle_interior(i).unwrap_or(&uc_pack::Interior::inert(uc_pack::interior::Owner::Vehicle, pack.apertures.len())));
-                broad::Forest::build(pack, &si.carriage_of, si.lifts.len())
-            })
-            .collect();
-        let env_forests = content.environments().into_iter().map(|p| broad::Forest::build(p, &[], 0)).collect();
-        let interiors = (0..content.vehicles() as u32)
+        let interiors: Vec<std::sync::Arc<aboard::ShipInterior>> = (0..content.vehicles() as u32)
             .map(|i| {
                 let pack = content.vehicle(i).expect("a vehicle ordinal");
                 let empty;
@@ -118,9 +122,19 @@ impl<M: FlightModel> Rules<M> {
                         &empty
                     }
                 };
+                interior_derived();
                 std::sync::Arc::new(aboard::ShipInterior::new(pack, interior))
             })
             .collect();
+        let vehicle_forests = interiors
+            .iter()
+            .enumerate()
+            .map(|(i, si)| {
+                let pack = content.vehicle(i as u32).expect("a vehicle ordinal");
+                broad::Forest::build(pack, &si.carriage_of, si.lifts.len())
+            })
+            .collect();
+        let env_forests = environments.iter().map(|p| broad::Forest::build(p, &[], 0)).collect();
         Ok(Self {
             params,
             hulls,

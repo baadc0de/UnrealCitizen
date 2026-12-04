@@ -97,7 +97,7 @@ impl QuantumState {
 pub const STATE_BYTES: usize = 56;
 pub const LEG_BYTES: usize = 324;
 
-pub fn encode(q: &QuantumState, out: &mut Vec<u8>) {
+pub fn encode<S: crate::encoding::Sink>(q: &QuantumState, out: &mut S) {
     out.extend(q.phase.code().to_le_bytes());
     out.extend(q.spool.to_le_bytes());
     out.extend(q.target.to_le_bytes());
