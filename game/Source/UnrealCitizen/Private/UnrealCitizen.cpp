@@ -12,6 +12,8 @@
 #include "SCViewerShell.h"
 #include "SCViewerSubsystem.h"
 #include "UCRpcRoutes.h"
+#include "WalkSpike/UCWalkSpike.h"
+#include "Sim/UCSimGame.h"
 #include "UCScenario.h"
 #include "Cargo/SCCargoSubsystem.h"
 #include "UI/Cargo/SCCargoViewSource.h"
@@ -98,9 +100,13 @@ class FUnrealCitizenModule final : public FDefaultGameModuleImpl
             return Cargo && Cargo->IsAccessDoorBusy(&Ship, Door) ? FString(TEXT("Door in use by cargo")) : FString();
         });
         UCRpcRoutes::Register();
+        UCWalkSpike::RegisterRpc(); // WP-N4 spike: its routes refuse unless uc.WalkSpike.Enable is 1
+        UCSimGame::Register();      // WP-N1b: the ucsim session's tick hooks (SCSimTickHooks) and /sim routes
     }
     void ShutdownModule() override
     {
+        UCSimGame::Unregister();
+        UCWalkSpike::UnregisterRpc();
         UCRpcRoutes::Unregister();
         ASCVehicle::RemoveDoorUseQuery(TEXT("Cargo"));
         SCViewerShell::RemoveInteraction(TEXT("GarageKiosk"));

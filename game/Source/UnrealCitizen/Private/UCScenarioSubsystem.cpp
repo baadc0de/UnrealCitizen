@@ -4,6 +4,7 @@
 #include "SCMusicSubsystem.h"
 #include "SCVehicle.h"
 #include "SCViewerSubsystem.h"
+#include "SCGrants.h"
 #include "UCSettings.h"
 #include "Cargo/SCCargoSubsystem.h"
 #include "Engine/GameInstance.h"
@@ -11,6 +12,7 @@
 #include "HAL/PlatformTime.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/Paths.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogUCScenario, Log, All);
 
@@ -67,6 +69,25 @@ bool UUCScenarioSubsystem::AutomationOwnsCamera(const TCHAR* CommandLine)
            FParse::Param(CommandLine, TEXT("SCPlayerDemo"));
 }
 
+bool UUCScenarioSubsystem::RecordOnly(const TCHAR* CommandLine)
+{
+    if (FPlatformProperties::RequiresCookedData()) return true;
+#if WITH_EDITOR
+    return FParse::Param(CommandLine, TEXT("ScenarioRecordOnly"));
+#else
+    return false;
+#endif
+}
+
+FString UUCScenarioSubsystem::RecordPath(const TCHAR* CommandLine, const FString& InId)
+{
+#if WITH_EDITOR
+    FString Path;
+    if (FParse::Value(CommandLine, TEXT("ScenarioRecord="), Path) && !Path.IsEmpty()) return FPaths::ConvertRelativePathToFull(Path);
+#endif
+    return FUCPrepared::File(InId);
+}
+
 bool UUCScenarioSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 {
     return !IsRunningCommandlet(); // the prep step's headless viewer runs no scenario
@@ -83,17 +104,24 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     // prepared levels off) it does not run (not mixed in), and the switches act as they do without a scenario.
     if (const FString Switch = ConflictingSwitch(FCommandLine::Get()); !Switch.IsEmpty())
         return Refuse(FString::Printf(TEXT("-Scenario=%s runs alone from its prepared levels: drop %s"), *Id, *Switch), false);
+    // WP-F10 §4, §6 step 7 (editor builds only): -ScenarioRecord=<path> reads that record (a prep's candidate) instead of
+    // SCPrepared/<id>.json; -ScenarioRecordOnly takes the cooked path (the record's definition copy, Problem(Shallow), no
+    // source definition read) as a packaged game does.
+    const bool bRecordOnly = RecordOnly(FCommandLine::Get());
+    const FString RecordFile = RecordPath(FCommandLine::Get(), Id);
     // The definition on disk, when there is one (not in a packaged game): its title names a refused run, and a change since
     // prep makes the record stale.
     FUCScenario Source;
     FString Error, SourceError;
-    const bool bSource = FUCScenario::Load(Id, Source, SourceError);
+    const bool bSource = !bRecordOnly && FUCScenario::Load(Id, Source, SourceError);
     if (bSource) Scenario.Title = Source.Title;
-    // Only a packaged game runs without its definition (Config/Scenarios is not staged); anywhere else a definition that
-    // is missing or does not read is refused, as packaging refuses it.
-    else if (!FPlatformProperties::RequiresCookedData() || FUCScenario::Exists(Id))
+    // Only a packaged game (or the record-only test) runs without its definition (Config/Scenarios is not staged); anywhere
+    // else a definition that is missing or does not read is refused, as packaging refuses it.
+    else if (!bRecordOnly && (!FPlatformProperties::RequiresCookedData() || FUCScenario::Exists(Id)))
         return Refuse(SourceError + TEXT(": fix the definition, then run ") + FUCPrepared::PrepareCommand(Id));
-    if (!FUCPrepared::Load(Id, Prepared, Error)) return Refuse(Error);
+    if (!FUCPrepared::LoadFrom(Id, RecordFile, Prepared, Error)) return Refuse(Error);
+    if (bRecordOnly || RecordFile != FUCPrepared::File(Id))
+        UE_LOG(LogUCScenario, Display, TEXT("SCENARIO record=%s record_only=%d"), *RecordFile, bRecordOnly);
     if (const FString Why = Prepared.Problem(bSource ? &Source : nullptr); !Why.IsEmpty()) return Refuse(Why);
     if (!FUCScenario::Parse(Id, Prepared.Definition, Prepared.CargoDefinition, Scenario, Error))
         return Refuse(FString::Printf(TEXT("scenario %s: the prepared definition does not read (%s): run %s"), *Id, *Error, *FUCPrepared::PrepareCommand(Id)));
@@ -215,7 +243,9 @@ bool UUCScenarioSubsystem::Tick(float)
                 Fail(FString::Printf(TEXT("the environment level %s did not load"), *Prepared.EnvironmentLevel));
                 return true;
             }
-            bVehicleRequested = Viewer->LoadPreparedEntity(Scenario.Vehicle, Prepared.VehicleLevel);
+            // WP-N5b: the scenario's ship is the player's fleet ship: its persistent identity (the same in every game
+            // instance) goes with this vehicle load request only.
+            bVehicleRequested = Viewer->LoadPreparedEntity(Scenario.Vehicle, Prepared.VehicleLevel, SCGrants::FleetShipId(TEXT("you"), Scenario.Vehicle));
             if (!bVehicleRequested) Fail(FString::Printf(TEXT("the vehicle level %s did not start loading"), *Prepared.VehicleLevel));
             // The player body's level streams alongside the vehicle's (WP-O1-4b-2): first person attaches it once it is in.
             else Viewer->RequestPlayerKit();
@@ -236,6 +266,10 @@ bool UUCScenarioSubsystem::Tick(float)
         StartedAt = FPlatformTime::Seconds();
         CargoWaitSince = GetGameInstance()->GetWorld()->GetAudioTimeSeconds(); // the boxes' deadline runs from here
         InstancesReadySeen = INDEX_NONE;
+        // WP-F8 §8 (finding r11-11): the placement binding — the pilot's placement id on the ship loaded for it.
+        if (ASCVehicle* Ship = Viewer->GetVehicle(); Ship && Prepared.Placements.Num() > 0)
+            if (const FUCPrepared::FPlacementEntry* Pilot = Prepared.Placements.FindByPredicate([](const FUCPrepared::FPlacementEntry& P) { return P.bPilot; }))
+                Ship->ScenarioPlacement = Pilot->Id;
         UE_LOG(LogUCScenario, Display, TEXT("SCENARIO loaded id=%s vehicle=%s environment=%s"), *Id, *Viewer->GetLoadedEntity(),
                Viewer->GetEnvironment() ? *Viewer->GetEnvironment()->GetName() : TEXT("none"));
         return true;
@@ -243,6 +277,18 @@ bool UUCScenarioSubsystem::Tick(float)
         StepStart(*Viewer);
         return true;
     case EState::Running:
+        // WP-F8 §8: a placement LoadPlacement asked for, bound once its ship is in.
+        if (PendingPlacement != INDEX_NONE && Viewer->GetLoadPhase() == ESCLoadPhase::Succeeded && !Viewer->IsBusy())
+        {
+            const FUCPrepared::FPlacementEntry& P = Prepared.Placements[PendingPlacement];
+            ASCVehicle* Ship = Viewer->GetVehicle();
+            if (Ship && Viewer->GetLoadedEntity().Equals(P.Vehicle, ESearchCase::IgnoreCase) && Viewer->GetLoadedShipLevel() == Prepared.Vehicles[P.VehicleIndex].Level)
+            {
+                Ship->ScenarioPlacement = P.Id;
+                UE_LOG(LogUCScenario, Display, TEXT("SCENARIO placement %d bound vehicle=%s"), P.Id, *P.Vehicle);
+                PendingPlacement = INDEX_NONE;
+            }
+        }
         StepMusic();
         return true;
     case EState::Failed:
@@ -383,4 +429,29 @@ void UUCScenarioSubsystem::StepMusic()
     {
         UE_LOG(LogUCScenario, Warning, TEXT("SCENARIO music %s names no soundtrack cue (%d in the catalogue)"), *Scenario.Music, Music->GetCues().Num());
     }
+}
+
+bool UUCScenarioSubsystem::LoadPlacement(int32 PlacementId, FString& Error)
+{
+    USCViewerSubsystem* Viewer = GetGameInstance() ? GetGameInstance()->GetSubsystem<USCViewerSubsystem>() : nullptr;
+    if (State != EState::Running || !Viewer)
+    {
+        Error = TEXT("the scenario is not running");
+        return false;
+    }
+    if (!Prepared.Placements.IsValidIndex(PlacementId) || Prepared.Placements[PlacementId].Id != PlacementId ||
+        !Prepared.Vehicles.IsValidIndex(Prepared.Placements[PlacementId].VehicleIndex))
+    {
+        Error = FString::Printf(TEXT("the record has no placement %d"), PlacementId);
+        return false;
+    }
+    const FUCPrepared::FPlacementEntry& P = Prepared.Placements[PlacementId];
+    if (ASCVehicle* Ship = Viewer->GetVehicle()) Ship->ScenarioPlacement = INDEX_NONE; // the replaced ship's binding goes with it
+    if (!Viewer->LoadPreparedEntity(P.Vehicle, Prepared.Vehicles[P.VehicleIndex].Level))
+    {
+        Error = FString::Printf(TEXT("the level %s of placement %d did not start loading"), *Prepared.Vehicles[P.VehicleIndex].Level, PlacementId);
+        return false;
+    }
+    PendingPlacement = PlacementId;
+    return true;
 }

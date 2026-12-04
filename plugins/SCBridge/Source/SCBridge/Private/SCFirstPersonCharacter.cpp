@@ -605,6 +605,9 @@ ESCSeatRole ASCFirstPersonCharacter::GetOccupiedSeatRole() const
 {
     return Seats ? Seats->OccupiedRole() : ESCSeatRole::Unknown;
 }
+FSCSeatGrantState ASCFirstPersonCharacter::GetSeatGrant() const { return Seats ? Seats->Grant() : FSCSeatGrantState(); }
+uint64 ASCFirstPersonCharacter::GetFocusedSeatId() const { return Seats ? Seats->FocusedSeat(*this) : 0; }
+bool ASCFirstPersonCharacter::IsSeatActive() const { return Seats && Seats->IsActive(); }
 bool ASCFirstPersonCharacter::Interact()
 {
     // The prompt of this moment (the view may have turned since the last tick): the wheel's choice holds only for the
@@ -688,7 +691,7 @@ bool ASCFirstPersonCharacter::FocusedPanel(FString& EntityId, FName& Choice) con
 }
 void ASCFirstPersonCharacter::EndPlay(const EEndPlayReason::Type Reason)
 {
-    if (Seats) Seats->Stop(*this);
+    if (Seats) Seats->Teardown(*this); // WP-N5b: the character goes: it stands up now, the seat is released by its handle
     if (Ladder) Ladder->Stop(*this);
     // The highlight lives on the vehicle: leaving first person must not leave a row lit with no crosshair on it.
     if (Vehicle && Vehicle->FloorPanels.IsValidIndex(AimedFloorPanel))

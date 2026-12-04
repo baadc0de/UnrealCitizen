@@ -1,0 +1,26 @@
+{
+  "name": "Phase 1 clearance: Crusader C2 Hercules in Green Glade's large hangar, a second C2 at Lorville, the Golem on Green Glade's pad",
+  "environments": [
+    "Data/ObjectContainers/PU/loc/mod/stanton/station/ser/reststop_ext/rs_ext_hur-l1.socpak",
+    "Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_xltop_001_lorville.socpak",
+    "Data/ObjectContainers/PU/loc/mod/common/hangar/util_a/hangar_lrgfrnt_001_rest_occu.socpak"
+  ],
+  "start_environment": 2,
+  "world": "World/phase1-route.json",
+  "terrain_mesh": {
+    "frame": [
+      { "kind": "Container", "name": "OOC_Stanton", "occurrence": 0 },
+      { "kind": "Container", "name": "OOC_Stanton_1_Hurston", "occurrence": 0 },
+      { "kind": "Container", "name": "ObjectContainer_Lorville_City", "occurrence": 0 }
+    ],
+    "texels": 16
+  },
+  "vehicle": "CRUS_Starlifter_C2",
+  "skin": "default",
+  "player": { "camera": "first", "start_seat": "child/25:CRUS_Starlifter_SCItem_Seat_Pilot/pilot_sit_pos" },
+  "placements": [
+    { "vehicle": "CRUS_Starlifter_C2", "landing_area": "4cb68bf3-6880-25e8-97ab-1cdc2d3404bf", "pilot": true },
+    { "vehicle": "CRUS_Starlifter_C2", "landing_area": "49ea16e7-82ef-cbb7-ef8d-e8e70507e488" },
+    { "vehicle": "DRAK_Golem", "landing_area": "46d590e9-f0bf-7437-7d9d-5db8525235b6" }
+  ]
+}

@@ -14,10 +14,10 @@ class UNREALCITIZENEDITOR_API USCCookLibrary : public UBlueprintFunctionLibrary
     GENERATED_BODY()
 public:
     /** Version of what a cook writes (the level, the pooled meshes' section topology and the material constants): the
-     *  prep step's format, FUCPrepared::FormatVersion (its history is there). Each prepared level is stamped with it
+     *  prep step's level stamp format, FUCPrepared::StampFormat (its history is there). Each prepared level is stamped with it
      *  (<level>.cookformat beside the .umap); a level with an older or no stamp is stale: the prep step prepares it again
      *  and package_showcase.ps1 refuses to package it. */
-    static constexpr int32 FormatVersion = FUCPrepared::FormatVersion;
+    static constexpr int32 FormatVersion = FUCPrepared::StampFormat;
     UFUNCTION(BlueprintCallable, Category = "SC|Cook")
     static int32 CookFormatVersion() { return FormatVersion; }
     /** Bakes rigs static (presented pose), re-instances, drops runtime-only proxies, keeps meshes/textures in

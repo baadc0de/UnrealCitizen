@@ -5,6 +5,8 @@ edition = "2024"
 
 [dependencies]
 uc-pack = { path = "../uc-pack" }
+uc-rules = { path = "../uc-rules" }
+uc-world-walk = { path = "../uc-world-walk" }
 glam = "0.34.3"
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "extras", "names"] }
 starbreaker-chunks = { path = "../../vendor/StarBreaker/crates/starbreaker-chunks" }
@@ -20,7 +22,7 @@ starbreaker-wem = { path = "../../vendor/StarBreaker/crates/starbreaker-wem" }
 starbreaker-wwise = { path = "../../vendor/StarBreaker/crates/starbreaker-wwise" }
 anyhow.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 bincode = "1.3"
 sha2 = "0.10"
 tar = "0.4"
@@ -33,4 +35,11 @@ tempfile = "3"
 sha2 = "0.10"
 
 [dev-dependencies]
+# The aerodynamics oracles shared with uc-rules' tests (WP-F5 PR 2).
+num-bigint = "=0.4.8"
+num-traits = "0.2"
+libm = "=0.2.16"
+uc-protocol = { path = "../uc-protocol" }
 uc-conformance = { path = "../uc-conformance" }
+ucsim = { path = "../ucsim" }
+blake3 = "1.8"

@@ -34,6 +34,15 @@ Phase 0 of D20; gate **Contact** (`docs/04-persistent-universe.md` §6). Depends
 
 [Pack v1, writer, loader and probe commands](../pu/simulation-pack.md). The ignored live test uses the vehicle and environment selected by the `c2_hangar` scenario. The Windows and Arch replay workspaces share the checked-in synthetic controls. The prep hook and Unreal comparison are N6b.
 
+## Prep hook and Contact gate (N6b)
+
+The prep step writes `<level>.ucpack` beside the vehicle's and the environment's prepared levels with the N6a writer, and
+records both content digests in `Content/SCPrepared/<scenario>.json`
+([simulation pack: from the prep step](../pu/simulation-pack.md#from-the-prep-step-n6b)). `scripts/contact_gate.ps1`
+runs the gate ([contact gate](../pu/simulation-pack.md#contact-gate-n6b)): the rules' outcomes on Windows and in Arch,
+Unreal's outcomes in the prepared scenario, and the comparison under the tolerances registered in
+`viewer/verification/WP-N6.md` before the first run. The record holds the results.
+
 ## Out of scope
 
 Terrain from game data (WP-N7), networking.

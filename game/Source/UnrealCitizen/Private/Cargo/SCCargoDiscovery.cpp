@@ -237,7 +237,7 @@ void USCCargoSubsystem::UpdateAccess(USCCargoGridComponent* Grid, double Now)
         for (const int32 Door : Grid->AccessDoors)
             if (Vehicle && Vehicle->Doors.IsValidIndex(Door))
             {
-                if (Vehicle->IsDoorPlaying(Door)) bPlaying = true;
+                if (Vehicle->IsDoorPlaying(Door) || Vehicle->IsDoorGrantPending(Door)) bPlaying = true; // WP-N5b: waiting for its grant
                 else if (!Vehicle->IsDoorOpen(Door)) bShut = true;
             }
         if (bShut) Grid->bAccessOpened = false; // the next request opens it again

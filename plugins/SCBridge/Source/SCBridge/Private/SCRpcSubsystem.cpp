@@ -37,6 +37,7 @@
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "UObject/UObjectArray.h"
 #include "UnrealClient.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCRpc, Log, All);
@@ -326,6 +327,16 @@ private:
         O->SetField(TEXT("reasons"), Strings(Reasons));
         if (!Unsettled.IsEmpty()) O->SetField(TEXT("unsettled"), Strings(Unsettled));
         O->SetField(TEXT("frame_ms"), Number(FApp::GetDeltaTime() * 1000, 0.01));
+        if (const UWorld* W = World())
+        {
+            // Which world this is: its map, and an id that changes with every world (a travel to the same map included).
+            // The object index alone is reused once the old world is collected; its serial number is not.
+            FObj WorldInfo = MakeShared<FJsonObject>();
+            WorldInfo->SetStringField(TEXT("map"), W->GetOutermost()->GetName());
+            const int32 Index = GUObjectArray.ObjectToIndex(W);
+            WorldInfo->SetStringField(TEXT("id"), FString::Printf(TEXT("%s#%d.%d"), *W->GetName(), Index, GUObjectArray.AllocateSerialNumber(Index)));
+            O->SetObjectField(TEXT("world"), WorldInfo);
+        }
         O->SetField(TEXT("anomalies"), Strings(Anomalies.Array()));
         O->SetNumberField(TEXT("warnings"), LogTotals.FindRef(TEXT("warnings")));
         O->SetNumberField(TEXT("errors"), LogTotals.FindRef(TEXT("errors")));
@@ -767,7 +778,8 @@ private:
                     return Error(FString::Printf(TEXT("no lift %d"), LiftId));
                 bReached = true;
                 for (int32 I = 0; I < Vehicle->Lifts.Num(); ++I)
-                    if (LiftId < 0 || I == LiftId) bReached &= Vehicle->Lifts[I]->IsIdle();
+                    // WP-N5b: an input waiting for the lift's grant (one round trip) or a grant still held is not idle yet.
+                    if (LiftId < 0 || I == LiftId) bReached &= Vehicle->IsLiftSettled(I);
                 O->SetField(TEXT("lifts"), LiftsJson());
             }
             else if (Until == TEXT("idle") || Until == TEXT("settled")) bReached = Until == TEXT("idle") ? bIdle : bSettled;

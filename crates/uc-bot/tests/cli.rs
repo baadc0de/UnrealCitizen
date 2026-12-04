@@ -10,6 +10,16 @@ fn default_run_includes_shared_registrar_traces() {
         String::from_utf8_lossy(&run.stderr)
     );
     let report = String::from_utf8(run.stdout).unwrap();
+    // WP-F5 §2.6: the published spin orientation, which turns between consecutive ticks.
+    let spin = report
+        .lines()
+        .find(|l| l.starts_with("published frame=3 "))
+        .expect("a published spin line");
+    let words: Vec<&str> = spin.split(' ').skip(3).collect();
+    assert!(
+        words.len() == 4 && words.windows(2).all(|w| w[0][6..] != w[1][6..]),
+        "{spin}"
+    );
     for name in [
         "race-seat",
         "race-pad",
@@ -35,7 +45,7 @@ fn negative_control_exits_unsuccessfully_with_a_localized_difference() {
     assert_eq!(output.status.code(), Some(1));
     let message = String::from_utf8(output.stderr).unwrap();
     assert!(
-        message.contains("case=thrust tick=2 entity=2 field=vx_mm_s"),
+        message.contains("case=thrust tick=2 entity=2 field=vel_mm_s"),
         "{message}"
     );
 }

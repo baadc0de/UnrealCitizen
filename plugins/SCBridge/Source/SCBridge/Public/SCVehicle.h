@@ -9,6 +9,7 @@
 #include "UObject/ObjectKey.h"
 #include "SCExploration.h"
 #include "SCLift.h"
+#include "SCGrants.h"
 #include "SCFloorPanel.h"
 #include "SCShipLinkSubsystem.h"
 #include "SCVehicle.generated.h"
@@ -262,7 +263,38 @@ public:
     FString DoorInUse(int32 Index) const;
     FName ShipLinkPlayer() const;
     FString DoorOrderRefusal(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse = {}) const;
-    FString OrderShipDoor(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse = {});
+    /** WP-N5b: an order passes DoorOrderRefusal, then it is resolved against the registrar's value of the door (read with
+     *  its epoch and presented first): already satisfied there, it succeeds without a write; otherwise its target (both
+     *  bits from that value) is written through the world's arbiter (SCGrants.h), conditional on that epoch, before the
+     *  door moves, and the refusal is checked again when the grant arrives. With the immediate arbiter that happens inside
+     *  the call and the result is the order's; with a shared one the call answers "" (pending) and OnOutcome gets the
+     *  result one round trip later. A write that lost to another actor's is resolved again against the newest value: ""
+     *  when that satisfies the order, else "Door in use". Orders for one door are decided in order: one for the action
+     *  last queued joins it, another waits behind it. */
+    FString OrderShipDoor(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse = {},
+                          TFunction<void(const FString& Result)> OnOutcome = {});
+    /** OrderShipDoor without its refusal (bCheck false: a secure-ship lock, a cargo relock) or with it. */
+    FString RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
+                             TFunction<void(const FString&)> OnOutcome, bool bCheck);
+    /** A door order of this vehicle is waiting for its grant. */
+    bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index); }
+    /** Corrective door writes (a granted write the door did not take as written) and those denied because a later write won. */
+    int32 DoorCorrections = 0, DoorCorrectionsDenied = 0;
+    /** Tests: receives each corrective door write instead of it being submitted at once (Submit sends it). */
+    static TFunction<void(TFunction<void()> Submit)> DoorCorrectionTestHook;
+    /** Present a door state another actor was granted (no refusal, no grant): play it open or closed, lock or unlock. */
+    bool ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked);
+    /** WP-N5b: PlayDoor under the door's fence (a cargo access open or close, a door an interaction delivers): queued with the
+     *  door's orders, played when its target is granted. With the immediate arbiter it plays inside the call (the result is
+     *  PlayDoor's); with a shared one true means pending. */
+    bool FencedDoorPlay(int32 Index, bool bOpen, FName Actor = NAME_None, bool bCargoAccess = false, float Speed = 0.f,
+                        TFunction<void(const FString& Result)> OnOutcome = {});
+    /** Incremented by ResetPose: every door is back at its authored rest and the granted states are presented again. */
+    int32 PoseGeneration = 0;
+    /** WP-N5b: the persistent ship id, assigned once at placement (SCGrants::ShipId) and kept for the actor's lifetime. */
+    uint64 GrantShipId = 0;
+    /** WP-N5b: no persistent identity (spawned ad hoc): its resources use the immediate arbiter (SCGrants::IsLocal). */
+    bool bGrantLocal = false;
     TArray<FSCShipDoorResult> SecureShip(FName Actor);
     void FinishSecureOrders();
     void RestoreCargoDoorLocks();
@@ -450,14 +482,78 @@ public:
      *  target (a lift carriage or stop, or a door). Returns the deliveries handled. The first interior holding the id. */
     int32 SendInteraction(const FString& SourceEntityId, FName Interaction);
     int32 SendInteractionIn(int32 Interior, const FString& SourceEntityId, FName Interaction);
+    /** WP-N5b: an input to lift LiftIndex (a press reaching its carriage or a stop, a console order) acts under the lift's
+     *  grant: at once while this game instance holds it (with the immediate arbiter: always), else when the claim is granted
+     *  (inputs queue meanwhile; a denial drops them: another actor operates the lift). The carriage's doors and its own moves
+     *  are consequences under that grant. The holder publishes every change of the lift's state (PublishHeldLifts); the lift
+     *  is released once it is idle. Returns Apply's result, or true while pending. */
+    bool LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR* What);
+    /** Reconcile lift LiftIndex with another actor's authoritative state (View: the registrar's, at 10 Hz): a new revision's
+     *  stops are requested locally and the local ones it does not hold are cancelled; it is acknowledged only once applied
+     *  (tried again otherwise). A follower that ended elsewhere than the authoritative final stop (a blocked leg, a missed
+     *  revision, a holder lost mid-trip) is sent there again. Not while this instance holds or claims the lift. True: a new
+     *  revision applied. */
+    bool ReconcileLift(int32 LiftIndex, const FSCGrantView& View);
+    /** The holder side: publish each held lift's state when it changed (the vehicle tick, and after inputs). */
+    void PublishHeldLifts();
+    /** Release the lift grants of idle lifts (the vehicle tick). */
+    void ReleaseIdleLifts();
+    /** The vehicle's teardown: held lifts released, claims in flight abandoned (their retained handles). */
+    void ReleaseLiftsOnTeardown();
+    /** Lift LiftIndex's control ended: its consequences still queued as door writes (and one in flight, abandoned before it is
+     *  sent) are dropped, answered "Lift control ended". */
+    void DropLiftDoorWrites(int32 LiftIndex);
     /** Nesting of SendInteractionIn (a lift's own events are sent while a delivery runs); bounds link cycles in the data. */
     int32 SendDepth = 0;
+    bool bLiftGrantedSend = false; // WP-N5b: the replay of a send whose lifts were granted
+    struct FLiftGrant
+    {
+        bool bPending = false, bHeld = false;
+        TArray<TFunction<bool()>> Inputs;
+        /** Releases the lift (or abandons its claim in flight) through the arbiter that granted it: the vehicle's teardown. */
+        FSCGrantReleaser Release;
+        /** The lift lease's fence (its grant's terminal epoch). */
+        uint64 Fence = 0;
+        /** The state last published under this grant (its revision counts every publish). */
+        FSCLiftIntent Published;
+        bool bPublished = false;
+    };
+    TMap<int32, FLiftGrant> LiftGrants;
+    /** A follower's view of a lift another actor operates: the authoritative revision (epoch and value), whether this
+     *  instance applied it, and when it may next send a diverged carriage to the final stop. */
+    struct FLiftFollow
+    {
+        uint64 Epoch = 0;
+        int64 Value = 0;
+        bool bApplied = false;
+        double RecoverAt = 0;
+    };
+    TMap<int32, FLiftFollow> LiftFollows;
+    /** Counts for the tests and /state: lift states published as holder, followers sent to the final stop again. */
+    int32 LiftPublishes = 0, LiftRecoveries = 0, LiftDoorFollows = 0;
+    /** The lift's state as its holder publishes it. */
+    FSCLiftIntent LiftIntent(int32 LiftIndex) const;
+    /** The holder lost the lift (lease expired, renewal denied, another holder seen) or was denied it: local control ends
+     *  (queued inputs dropped) and the lift is reconciled with the registrar's state at the next watch. */
+    void EndLiftControl(int32 LiftIndex, const TCHAR* Why);
     /** The lift panel under the view ray (its anchor owns the hit part), or null. */
     const FLiftPanel* FindLiftPanel(FVector Eye, FVector Direction, float Reach, const AActor* Ignore) const;
     /** WP-P5 section 5 step 3: which door stands in lift LiftIndex's leg From -> To (a sweep of the carriage's collision box). */
     FSCLiftHost::ELeg SweepLiftLeg(int32 LiftIndex, int32 From, int32 To, FString& OutBy);
     /** Deliver again the opening door deliveries of a source's interaction (a queued request's gateway); returns the doors started. */
-    int32 RedeliverDoorLinks(int32 Interior, const FString& SourceEntityId, FName Interaction);
+    int32 RedeliverDoorLinks(int32 Interior, const FString& SourceEntityId, FName Interaction, int32 LiftIndex = INDEX_NONE);
+    /** WP-N5b: this instance operates lift LiftIndex under its grant (always with the immediate arbiter). A lift it does not
+     *  operate only presents another actor's state: its arrivals and gateway doors change nothing shared. */
+    bool OperatesLift(int32 LiftIndex) const;
+    /** Idle with nothing pending (/wait lift_idle): no request, no motion, no door in motion, no lift grant held or claimed,
+     *  and no request of the arbiter on the lift still undecided (a release in flight). */
+    bool IsLiftSettled(int32 LiftIndex) const;
+    /** Read from the registrar now: this actor holds lift LiftIndex under Fence (0: any of its fences), unexpired. */
+    bool LiftAuthorityNow(int32 LiftIndex, uint64 Fence) const;
+    /** The lift whose own consequences (Host.Emit) are being delivered (INDEX_NONE: none). */
+    int32 EmittingLift = INDEX_NONE;
+    /** Lifts this instance stopped operating while their carriage was moving (tests). */
+    int32 LiftLossesWhileMoving = 0;
     /** The lift whose carriage carries component C (C or an ancestor is its anchor), INDEX_NONE otherwise. */
     int32 LiftCarrying(const USceneComponent* C) const;
     /** C2 fixes (rider retention): the lift whose moving carriage carries a capsule whose feet are at Bottom: its movement
@@ -696,6 +792,65 @@ private:
     UPROPERTY() TSet<FSCFragmentKey> UnsettledTargets;
     struct FSensorDoorState { double LastInside = -1; float ExitDelay = 0; bool bOpenedBySensor = false; };
     TMap<int32, FSensorDoorState> SensorDoorStates;
+    // WP-N5b: door orders waiting for their grant, per door in order (the first is in flight; an order behind it is
+    // written once it is decided, from the state it left), and what they wait with.
+    struct FDoorGrant
+    {
+        ESCShipDoorAction Action = ESCShipDoorAction::Open;
+        FName Actor;
+        TOptional<FVector> LocalUse;
+        bool bCheck = true;
+        /** A fenced play (cargo access, a door delivered by an interaction): PlayDoor to bPlayOpen, no order refusal. */
+        bool bPlay = false, bPlayOpen = false, bCargoAccess = false;
+        float Speed = 0.f;
+        bool bInFlight = false;
+        /** The lift whose own consequence this is (its arrival, its gateway), else INDEX_NONE; and the write's request. */
+        int32 Lift = INDEX_NONE;
+        uint64 Request = 0;
+        /** The lift fence it was issued under (a lift consequence goes only while the lift is held under it). */
+        uint64 LiftFence = 0;
+        /** A stable id: its outcome and its correction's complete this order only. */
+        uint64 OrderId = 0;
+        /** The owner's cargo open of a locked door: written as open and unlocked. */
+        bool bCargoUnlock = false;
+        TArray<TFunction<void(const FString&)>> Waiters;
+    };
+    TMap<int32, TArray<FDoorGrant>> DoorGrants;
+    /** A door's two bits (open, locked) and a registrar snapshot of them: the bits and the epoch from one read. */
+    struct FDoorBits
+    {
+        bool bOpen = false, bLocked = false;
+    };
+    struct FDoorSnapshot
+    {
+        FDoorBits Bits;
+        uint64 Epoch = 0;
+        bool bWritten = false;
+    };
+    /** One successfully decoded registrar read of the door (Key). False: unavailable, held, or not a door value. Never
+     *  written: the authored rest (closed, unlocked) at its epoch, bWritten false. */
+    bool ReadDoorSnapshot(int32 Index, const FSCGrantKey& Key, FDoorSnapshot& Out) const;
+    /** PlayDoor's owner cargo open (it unlocks a locked door for the cargo and arms the relock). */
+    bool IsOwnerCargoOpen(int32 Index, bool bOpen, bool bCargoAccess, FName Actor) const;
+    uint64 NextDoorOrderId = 0;
+    /** The order itself once its door's target is granted: SetDoorLocked or PlayDoor (bCheck: the refusal again, with the
+     *  lock bLockedNow when given: the granted one). */
+    FString ExecuteDoorOrder(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse, bool bCheck,
+                             TOptional<bool> bLockedNow = {});
+    /** DoorOrderRefusal with the lock given (the registrar's bit for a shared order). */
+    FString DoorOrderRefusalAt(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse, bool bLocked) const;
+    /** Write the target of the door's first queued order; the result when it was decided inside the call. */
+    TOptional<FString> IssueDoorGrant(int32 Index);
+    /** Present a granted door value (decoded), whatever is queued locally. */
+    bool PresentDoorValue(int32 Index, int64 Value);
+    /** Present the registrar's value of the door now (presentation only). False: unavailable or never written. */
+    bool SyncDoorFromRegistrar(int32 Index, const FSCGrantKey& Key);
+    /** Queue a door grant behind the door's pending ones (joining the last when it is the same), or issue it now. */
+    TOptional<FString> EnqueueDoorGrant(int32 Index, FDoorGrant&& Grant);
+    /** What a queued grant wants of the door from Base (its own bit; the other one Base's), and whether Base is there. */
+    static bool IsLockOrder(const FDoorGrant& Grant);
+    static FDoorBits DoorGrantTarget(const FDoorGrant& Grant, const FDoorBits& Base);
+    static bool DoorGrantSatisfied(const FDoorGrant& Grant, const FDoorBits& Base);
     struct FPendingSpawn
     {
         FName Kind;
@@ -721,6 +876,10 @@ public:
     UPROPERTY() TArray<FSCThrusterBinding> Thrusters;
     UPROPERTY(Transient) ESCThrusterPreviewMode ThrusterPreview = ESCThrusterPreviewMode::Minimum;
     UPROPERTY(Transient) bool bThrusterPreviewActive = false;
+    /** WP-F8 §8 (findings r11-11, r12-3): the placement binding — the prepared record's placement id the game's scenario
+     *  set on this ship when it loaded it for that placement (INDEX_NONE: none). Read back by the contact gate, never taken
+     *  from a command line. */
+    UPROPERTY(Transient) int32 ScenarioPlacement = INDEX_NONE;
     bool SetThrusterPreview(ESCThrusterPreviewMode Mode);
     UPROPERTY(BlueprintReadOnly, Category = "SC") TObjectPtr<USCClipCatalog> ClipCatalog;
     /** The environment state its rigs were last posed in (FSCEnvironment::SetState: open, closed, bind); saved, so a

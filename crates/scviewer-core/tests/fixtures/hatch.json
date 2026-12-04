@@ -1,0 +1,9 @@
+{
+  "version":2, "export_kind":"Decomposed",
+  "root_entity":{"entity_name":"EntityClassDefinition.lander","mesh_asset":"box.glb","animations":[
+    {"name":"hatch_open","owner_entity":"","sidecar":"move.json","fragments":[{"fragment":"top_hatch","frag_tags":["Open"]},{"fragment":"top_hatch","frag_tags":["Close"]}]},
+    {"name":"vtol","owner_entity":"lander","sidecar":"drop.json","fragments":[{"fragment":"VTOL","frag_tags":[]}]}
+  ]},
+  "children":[],
+  "interiors":[]
+}

@@ -1352,6 +1352,7 @@ name = "scviewer-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "clap",
  "scviewer-core",
  "serde_json",
@@ -1370,9 +1371,13 @@ dependencies = [
  "anyhow",
  "bcdec_rs",
  "bincode",
+ "blake3",
  "glam",
  "glob-match",
  "gltf",
+ "libm",
+ "num-bigint",
+ "num-traits",
  "once_cell",
  "roxmltree",
  "self_cell",
@@ -1392,6 +1397,10 @@ dependencies = [
  "tempfile",
  "uc-conformance",
  "uc-pack",
+ "uc-protocol",
+ "uc-rules",
+ "uc-world-walk",
+ "ucsim",
 ]
 
 [[package]]
@@ -1992,12 +2001,18 @@ dependencies = [
 name = "uc-conformance"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "blake3",
+ "libm",
+ "num-bigint",
+ "num-traits",
  "serde",
  "serde_json",
  "uc-core",
  "uc-pack",
+ "uc-protocol",
  "uc-rules",
+ "uc-world-walk",
  "ucsim",
 ]
 
@@ -2018,6 +2033,7 @@ dependencies = [
  "anyhow",
  "bincode",
  "blake3",
+ "libm",
  "serde",
  "serde_json",
 ]
@@ -2037,10 +2053,24 @@ dependencies = [
  "blake3",
  "glam",
  "libm",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
  "serde_json",
  "uc-core",
  "uc-pack",
  "uc-protocol",
+]
+
+[[package]]
+name = "uc-world-walk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "roxmltree",
+ "serde_json",
+ "uc-pack",
+ "uc-rules",
 ]
 
 [[package]]
@@ -2049,6 +2079,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "cbindgen",
+ "serde_json",
  "uc-core",
  "uc-pack",
  "uc-protocol",

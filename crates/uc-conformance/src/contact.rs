@@ -1,6 +1,6 @@
 //! Portable deterministic contact script. Probe sizes are test inputs in millimetres.
 use std::fmt::Write;
-use uc_pack::{Digest, Layer, Pack, Point, PoseKind, Triangle};
+use uc_pack::{Body, Bundle, Digest, Kind, Layer, Pack, Point, PoseKind, Triangle};
 use uc_rules::contact::{Hit, Shape, support, sweep};
 
 fn midpoint(t: Triangle) -> Point {
@@ -25,7 +25,7 @@ fn line(pack: &Pack, hit: Option<Hit>) -> String {
     .unwrap_or_else(|| "miss".into())
 }
 pub fn report(pack: &Pack, digest: Digest) -> Result<String, String> {
-    let mut rows = format!("contact-v1 digest={digest}");
+    let mut rows = format!("contact-v2 digest={digest}");
     for layer in [Layer::Hull, Layer::Deck] {
         let t = pack
             .objects
@@ -201,13 +201,41 @@ pub fn landing(ship: &Pack, station: &Pack) -> Result<String, String> {
     }
     Ok(rows.join("\n"))
 }
+/// Read a pack file and take its one contact section of `kind` (a merged bundle may be passed for both roles), with
+/// the bundle's digest: the content identity a session is configured with.
+pub fn read_contact(path: &str, kind: Kind) -> Result<(Pack, Digest), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let (bundle, digest) = Bundle::decode(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let (_, pack) = bundle.contact(kind).map_err(|e| format!("{path}: {e}"))?;
+    Ok((pack.clone(), digest))
+}
 pub fn fixture() -> Result<String, String> {
-    let fixture = |s: &str| -> Result<_, String> {
+    let fixture = |s: &str, id: &str, kind: Kind| -> Result<_, String> {
         let pack: Pack = serde_json::from_str(s).map_err(|e| e.to_string())?;
-        Pack::decode(&pack.encode().map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+        let body = match kind {
+            Kind::Vehicle => Body::Vehicle(pack),
+            Kind::Environment => Body::Environment(pack),
+            Kind::Flight | Kind::World | Kind::Terrain | Kind::Quantum | Kind::Actor | Kind::Interior | Kind::Landing => {
+                return Err("a contact fixture is a vehicle or an environment".into());
+            }
+        };
+        let bytes = Bundle::single(id, body)
+            .encode()
+            .map_err(|e| e.to_string())?;
+        let (bundle, digest) = Bundle::decode(&bytes).map_err(|e| e.to_string())?;
+        let (_, pack) = bundle.contact(kind).map_err(|e| e.to_string())?;
+        Ok((pack.clone(), digest))
     };
-    let (room, rid) = fixture(include_str!("../../uc-pack/fixtures/platform.json"))?;
-    let (ship, sid) = fixture(include_str!("../../uc-pack/fixtures/vehicle.json"))?;
+    let (room, rid) = fixture(
+        include_str!("../../uc-pack/fixtures/platform.json"),
+        "platform",
+        Kind::Environment,
+    )?;
+    let (ship, sid) = fixture(
+        include_str!("../../uc-pack/fixtures/vehicle.json"),
+        "vehicle",
+        Kind::Vehicle,
+    )?;
     let actual = [
         report(&room, rid)?,
         report(&ship, sid)?,
@@ -221,19 +249,61 @@ pub fn fixture() -> Result<String, String> {
     Ok(actual)
 }
 pub fn pair(ship: &str, station: &str) -> Result<String, String> {
-    let read = |path: &str| {
-        Pack::decode(&std::fs::read(path).map_err(|e| format!("{path}: {e}"))?)
-            .map_err(|e| e.to_string())
-    };
-    let (ship, sid) = read(ship)?;
-    let (station, pid) = read(station)?;
+    let (ship, sid) = read_contact(ship, Kind::Vehicle)?;
+    let (station, pid) = read_contact(station, Kind::Environment)?;
     Ok(format!(
         "landing-v1 vehicle={sid} station={pid}\n{}",
         landing(&ship, &station)?
     ))
 }
+/// `uc-bot --pack FILE`: `pack-v2 digest=<bundle digest> sections=<n>` first (scripts read it), every section's
+/// summary, then each contact section's probe report.
 pub fn file(path: &str) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let (pack, digest) = Pack::decode(&bytes).map_err(|e| e.to_string())?;
-    report(&pack, digest)
+    let (bundle, digest) = Bundle::decode(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let mut out = vec![
+        format!("pack-v2 digest={digest} sections={}", bundle.sections.len()),
+        bundle.summary().map_err(|e| e.to_string())?,
+    ];
+    for section in &bundle.sections {
+        if let Some(pack) = section.body.contact() {
+            out.push(report(pack, digest)?);
+        }
+    }
+    Ok(out.join("\n"))
+}
+
+/// WP-F8 §8 (finding r12-3) — `uc-bot --resting VEHICLE ENVIRONMENT PAD`: the placement's resting transform
+/// (`uc_rules::placement::resting`) on the environment pack's `Pad` pose, as one JSON object the contact gate hands its PIE
+/// half: the root translation (µm and mm), F4's quaternion and its rotation's columns (unit, from the quantised matrix),
+/// the vehicle's gear supports (mm, in its own frame) and each gear point's clearance above the `Deck` surface (µm).
+pub fn resting(vehicle: &str, environment: &str, pad: &str) -> Result<String, String> {
+    let contact = |path: &str| -> Result<Pack, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        let (bundle, _) = Bundle::decode(&bytes).map_err(|e| format!("{path}: {e}"))?;
+        bundle.sections.iter().find_map(|s| s.body.contact().cloned()).ok_or_else(|| format!("{path}: no contact section"))
+    };
+    let (v, e) = (contact(vehicle)?, contact(environment)?);
+    let (r, clearance) = uc_rules::placement::resting(&v, &e, pad)?;
+    let m = r.q.matrix();
+    let one = 1i128 << 30;
+    let cols: Vec<serde_json::Value> = (0..3)
+        .map(|j| {
+            let mut unit = [0i128; 3];
+            unit[j] = one;
+            let c = m.rotate(unit);
+            serde_json::json!(c.map(|x| x as f64 / one as f64))
+        })
+        .collect();
+    let out = serde_json::json!({
+        "pad": pad,
+        "t_um": r.t_um,
+        "t_mm": r.t_um.map(|v| v as f64 / 1000.0),
+        "q": r.q.0,
+        "axes": cols,
+        "lowest": r.lowest,
+        "supports_mm": v.supports.iter().map(|s| s.point).collect::<Vec<_>>(),
+        "clearance_um": clearance,
+    });
+    Ok(out.to_string())
 }

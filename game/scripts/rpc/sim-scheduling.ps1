@@ -1,0 +1,97 @@
+# WP-N1b, Scheduling gate (docs/04-persistent-universe.md section 6, gate 2): the game instance's ucsim session in the
+# running game, with the 20 Hz loopback test sender and the input driver (one thrust sample per tick, sampled at the
+# frame's TG_PrePhysics latch, submitted at its TG_PostPhysics sample, applied by the Rust scheduler). Three phases of
+# -Seconds each: no stall, then 100 ms and then 250 ms game-thread-only stalls every -Every seconds (a sleep on the
+# core ticker; the render thread and the session's workers keep running). Per phase /sim/metrics: p50/p95/p99/max of
+# tick lateness, loopback send interval, game-thread bridge time per frame, frame time and input sample -> admission ->
+# publication (apply tick) -> latch (display) -> end of that frame; counts (publications, resyncs, torn views, lost and
+# duplicate receipts, dropped sends). Writes <OutDir>/scheduling.json and prints the table; exit 1 when a check fails.
+#   powershell -ExecutionPolicy Bypass -File game/scripts/rpc/sim-scheduling.ps1 [-Scenario c2_hangar] [-Seconds 60]
+param([int]$Port = 8770, [double]$Seconds = 60, [double]$Every = 2, [string]$Scenario = '', [string]$OutDir = '', [switch]$NoStart,
+      [switch]$KeepRunning, [switch]$Visible)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
+Import-Module "$root\viewer\scripts\rpc\SCRpc.psm1" -Force
+Set-SCRpcPort $Port
+if (-not $OutDir) { $OutDir = "$root\out\n1b\scheduling-$(Get-Date -Format yyyyMMdd-HHmmss)" }
+$OutDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutDir))
+New-Item -ItemType Directory -Force $OutDir | Out-Null
+function Log([string]$Text) { $line = "$(Get-Date -Format HH:mm:ss) $Text"; Write-Host $line; Add-Content "$OutDir\driver.log" $line }
+
+$p = $null
+if (-not $NoStart) {
+    $extra = if ($Scenario) { "-Scenario=$Scenario" } else { '' }
+    $p = Start-SCViewer -Game -Extra $extra -Log 'UCSimScheduling.log' -Visible:$Visible
+}
+try {
+    if ($Scenario) {
+        $w = Invoke-SC /wait @{ until = 'settled'; timeout_s = 900 } -TimeoutSec 960
+        Log "scenario $Scenario settled: $($w.ok) after $($w.waited_s) s"
+    }
+    Invoke-SC /sim/debug @{ on = $true } | Out-Null
+    Invoke-SC /sim/driver @{ on = $true } | Out-Null
+    Start-Sleep -Seconds 2
+    # Machine load beside the phases (total CPU, the busiest processes), one sample a second, for the record.
+    $cpuJob = Start-Job -ArgumentList "$OutDir\cpu.txt" { param($Path) while ($true) { $t = (Get-Counter '\Processor(_Total)\% Processor Time').CounterSamples[0].CookedValue; $top = Get-Counter '\Process(*)\% Processor Time' -ErrorAction SilentlyContinue | ForEach-Object CounterSamples | Where-Object { $_.InstanceName -notin '_total', 'idle' } | Sort-Object CookedValue -Descending | Select-Object -First 3 | ForEach-Object { "{0}={1:N0}" -f $_.InstanceName, $_.CookedValue }; Add-Content $Path ("{0:HH:mm:ss} total={1:N0}% {2}" -f (Get-Date), $t, ($top -join ' ')) } }
+    $phases = @(@{ name = 'no_stall'; ms = 0 }, @{ name = 'stall_100ms'; ms = 100 }, @{ name = 'stall_250ms'; ms = 250 })
+    $results = [ordered]@{}
+    foreach ($ph in $phases) {
+        Invoke-SC /sim/metrics @{ action = 'reset' } | Out-Null
+        $count = [int][math]::Floor($Seconds / $Every)
+        if ($ph.ms -gt 0) { Invoke-SC /sim/stall @{ ms = $ph.ms; count = $count; every_s = $Every } | Out-Null }
+        Log "phase $($ph.name): $Seconds s$(if ($ph.ms) { ", $count stalls of $($ph.ms) ms every $Every s" })"
+        Start-Sleep -Milliseconds ([int](($Seconds + 0.5) * 1000))
+        $m = Invoke-SC /sim/metrics
+        $results[$ph.name] = $m
+        Log ("  ticks={0} sends={1} stalls={2} lost={3} torn={4} resyncs={5} dropped={6}" -f $m.counts.new_ticks, $m.counts.sends, $m.counts.stalls,
+             $m.counts.driver_lost, $m.counts.torn, $m.counts.resyncs, $m.counts.dropped_sends)
+    }
+    Invoke-SC /sim/driver @{ on = $false } | Out-Null
+    Stop-Job $cpuJob; Remove-Job $cpuJob
+    $state = Invoke-SC /sim/state
+    $report = [ordered]@{ seconds = $Seconds; every_s = $Every; scenario = $Scenario; phases = $results; state = $state }
+    $report | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 "$OutDir\scheduling.json"
+
+    $series = 'tick_lateness_ms', 'send_interval_ms', 'bridge_ms', 'latch_ms', 'sample_ms', 'frame_ms', 'input_to_admission_ms',
+              'input_to_publication_ms', 'input_to_latch_ms', 'input_to_frame_end_ms', 'stall_ms'
+    $table = foreach ($name in $results.Keys) {
+        foreach ($s in $series) {
+            $v = $results[$name].$s
+            [pscustomobject]@{ Phase = $name; Series = $s; N = $v.count; P50 = '{0:N3}' -f $v.p50; P95 = '{0:N3}' -f $v.p95; P99 = '{0:N3}' -f $v.p99; Max = '{0:N3}' -f $v.max }
+        }
+    }
+    $text = $table | Format-Table -AutoSize | Out-String -Width 200
+    $text | Out-Host
+    Set-Content -Encoding utf8 "$OutDir\table.txt" $text
+
+    # Gate checks (section 6): the scheduler keeps ticking and the sender keeps its 20 Hz cadence through the stalls
+    # (every tick and send happens; p99 tick lateness within 2 ms, p99 send interval within 50 +/- 5 ms), the bridge stays
+    # within 1 ms p99, and no receipt or view is lost or torn and no send is dropped. Single outliers (max) are reported
+    # with their session times (late_ticks, late_sends) and judged in the record, not here.
+    $fail = @(); $notes = @()
+    foreach ($name in $results.Keys) {
+        $m = $results[$name]
+        $expectTicks = $m.seconds * 60
+        if ($m.counts.new_ticks -lt 0.97 * $expectTicks) { $fail += "$name ticks $($m.counts.new_ticks) < 97 % of $expectTicks" }
+        if ($m.counts.sends -lt 0.97 * $m.seconds * 20) { $fail += "$name sends $($m.counts.sends) < 97 % of 20 Hz" }
+        if ($m.tick_lateness_ms.p99 -gt 2) { $fail += "$name tick lateness p99 $($m.tick_lateness_ms.p99) ms > 2" }
+        if ([math]::Abs($m.send_interval_ms.p99 - 50) -gt 5 -or [math]::Abs($m.send_interval_ms.p50 - 50) -gt 1) { $fail += "$name send interval p50 $($m.send_interval_ms.p50) / p99 $($m.send_interval_ms.p99) ms" }
+        if ($m.bridge_ms.p99 -gt 1) { $fail += "$name bridge p99 $($m.bridge_ms.p99) ms > 1" }
+        foreach ($k in 'driver_lost', 'torn', 'resyncs', 'duplicate_terminals', 'dropped_sends', 'history_full', 'batch_full', 'outcome_unknown') {
+            if ($m.counts.$k -ne 0) { $fail += "$name $k = $($m.counts.$k)" }
+        }
+        if ($m.counts.driver_unadmitted -ne 0) { $notes += "$name $($m.counts.driver_unadmitted) driver samples not admitted: $($m.dispositions | ConvertTo-Json -Compress)" }
+        if ($m.send_interval_ms.max -gt 60) { $notes += "$name send interval max $($m.send_interval_ms.max) ms" }
+        if ($m.tick_lateness_ms.max -gt 5) { $notes += "$name tick lateness max $($m.tick_lateness_ms.max) ms" }
+        if ($m.counts.retargeted -ne 0) { $notes += "$name $($m.counts.retargeted) late admissions retargeted" }
+        if ($m.counts.debt_resets -ne 0) { $notes += "$name scheduler debt resets so far: $($m.counts.debt_resets)" }
+    }
+    $notes | ForEach-Object { Log "NOTE $_" }
+    $report['notes'] = $notes
+    $report['checks'] = if ($fail) { $fail } else { @('pass') }
+    $report | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 "$OutDir\scheduling.json"
+    if ($fail) { $fail | ForEach-Object { Log "FAIL $_" }; exit 1 }
+    Log "PASS scheduling gate ($OutDir)"
+} finally {
+    if ($p -and -not $KeepRunning) { Stop-SCViewer $p | Out-Null }
+}

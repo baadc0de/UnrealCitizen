@@ -28,3 +28,75 @@ impl Session {
         })
     }
 }
+
+/// One property of a DataCore struct as the record schema declares it (WP-F5 §5.2: the flight inventory's archive test
+/// walks these). `ty` names the declared type: a primitive (`Single`, `Boolean`, `Int32`, `String`, `Locale`, …),
+/// `enum <Name>`, a struct by value `<Struct>`, a strong pointer `*<Struct>`, a weak pointer `~<Struct>`, a record
+/// reference `&<Struct>`; an array wraps it in brackets (`[AeroSurface]`, `[Boolean]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemaField {
+    pub name: String,
+    pub ty: String,
+    /// The struct a by-value, pointer or reference member declares (its own fields walk from there); `None` for a
+    /// primitive or an enum.
+    pub target: Option<String>,
+}
+
+impl Session {
+    /// The fields of DataCore struct `name`, inherited ones first, as the record schema declares them.
+    pub fn datacore_schema(&self, name: &str) -> Result<Vec<SchemaField>> {
+        use starbreaker_datacore::enums::{ConversionType, DataType};
+        let loaded = self.loaded()?;
+        loaded.index.with_dependent(|_, idx| -> Result<_> {
+            let db = idx.db;
+            let index = db.struct_index_by_name(name).ok_or_else(|| anyhow!("no DataCore struct {name:?}"))?;
+            db.all_properties(index)
+                .into_iter()
+                .map(|p| {
+                    let data = DataType::try_from(p.data_type).map_err(|e| anyhow!("{name}: {e:?}"))?;
+                    let conversion = ConversionType::try_from(p.conversion_type).map_err(|e| anyhow!("{name}: {e:?}"))?;
+                    let struct_name = || db.resolve_string2(db.struct_def(i32::from(p.struct_index)).name_offset).to_owned();
+                    let (base, target) = match data {
+                        DataType::Class => (struct_name(), Some(struct_name())),
+                        DataType::StrongPointer => (format!("*{}", struct_name()), Some(struct_name())),
+                        DataType::WeakPointer => (format!("~{}", struct_name()), Some(struct_name())),
+                        DataType::Reference => (format!("&{}", struct_name()), Some(struct_name())),
+                        DataType::EnumChoice => {
+                            (format!("enum {}", db.resolve_string2(db.enum_def(i32::from(p.struct_index)).name_offset)), None)
+                        }
+                        other => (format!("{other:?}"), None),
+                    };
+                    let ty = if conversion == ConversionType::Attribute { base } else { format!("[{base}]") };
+                    Ok(SchemaField { name: db.resolve_string2(p.name_offset).to_owned(), ty, target })
+                })
+                .collect()
+        })
+    }
+
+    /// Every main record whose struct is `type_name` (WP-F7 §2: the landing inventory's union of leaves), as
+    /// `datacore_record` gives each, in database order.
+    pub fn datacore_records_of_type(&self, type_name: &str) -> Result<Vec<serde_json::Value>> {
+        let loaded = self.loaded()?;
+        loaded.index.with_dependent(|_, idx| -> Result<_> {
+            let db = idx.db;
+            let index = db.struct_index_by_name(type_name).ok_or_else(|| anyhow!("no DataCore struct {type_name:?}"))?;
+            db.records()
+                .iter()
+                .filter(|r| db.is_main_record(r) && r.struct_index == index)
+                .map(|r| Ok(record_json(db, r)?))
+                .collect()
+        })
+    }
+
+    /// The values of DataCore enumeration `name`, in declaration order.
+    pub fn datacore_enum(&self, name: &str) -> Result<Vec<String>> {
+        let loaded = self.loaded()?;
+        loaded.index.with_dependent(|_, idx| -> Result<_> {
+            let db = idx.db;
+            let index = (0..db.enum_defs().len() as i32)
+                .find(|&i| db.resolve_string2(db.enum_def(i).name_offset) == name)
+                .ok_or_else(|| anyhow!("no DataCore enumeration {name:?}"))?;
+            Ok(db.enum_options(index).iter().map(|&s| db.resolve_string2(s).to_owned()).collect())
+        })
+    }
+}

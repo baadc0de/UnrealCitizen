@@ -14,6 +14,8 @@ pub enum Resource {
     FlightControl(u64),
     ContactGroup(u64),
     Pose(u64),
+    /// A lift carriage (N5b): its floor calls and the doors it drives move under one grant.
+    Lift(u64),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,6 +24,12 @@ pub enum Action {
     Release,
     /// Install a fenced actuator value, or a walking sample in frame-local mm.
     Use(i64),
+    /// The holder extends its lease by one TTL from the sealed tick under its current fence (N5b). The epoch is
+    /// unchanged. A pilot seat renews its flight-control lease with it.
+    Renew,
+    /// One atomic fenced write of an unheld resource's value (N5b: a door's target): granted only at the current
+    /// epoch, which it advances, so a stale writer loses.
+    Set(i64),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,7 +56,7 @@ pub struct Terminal {
     pub tick: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Seat {
     pub ship: u64,
     pub pilot: bool,
@@ -148,6 +156,24 @@ impl Grants {
         })
     }
 
+    /// Add seat mappings after creation (N5b: a game instance registers a ship's seats as the ship is placed). The
+    /// same mapping again is accepted. A zero id or ship, or another mapping for a known seat, refuses the batch.
+    pub fn add_seats(&mut self, seats: impl IntoIterator<Item = (u64, Seat)>) -> bool {
+        let mut added = BTreeMap::new();
+        for (id, seat) in seats {
+            if id == 0 || seat.ship == 0 {
+                return false;
+            }
+            let known = self.seats.get(&id).or_else(|| added.get(&id));
+            if known.is_some_and(|k| *k != seat) {
+                return false;
+            }
+            added.insert(id, seat);
+        }
+        self.seats.extend(added);
+        true
+    }
+
     pub fn tick(&self) -> u64 {
         self.tick
     }
@@ -230,13 +256,49 @@ impl Grants {
                 }
                 self.poses.entry(actor).or_default().install(id, seat.ship);
             }
-            Resource::Door(id) | Resource::Pad(id) | Resource::Garage(id) if id != 0 => {}
+            Resource::Door(id) | Resource::Pad(id) | Resource::Garage(id) | Resource::Lift(id)
+                if id != 0 => {}
             _ => return false,
         }
         self.leases
             .entry(target)
             .or_default()
             .acquire(actor, expires);
+        true
+    }
+
+    fn renew(&mut self, target: Resource) -> bool {
+        let Some(expires) = self.tick.checked_add(TTL_TICKS) else {
+            return false;
+        };
+        self.leases
+            .get_mut(&target)
+            .expect("occupied lease")
+            .expires = expires;
+        if let Resource::Seat(id) = target
+            && self.seats[&id].pilot
+        {
+            let ship = self.seats[&id].ship;
+            self.leases
+                .get_mut(&Resource::FlightControl(ship))
+                .expect("pilot lease")
+                .expires = expires;
+        }
+        true
+    }
+
+    fn set(&mut self, target: Resource, value: i64) -> bool {
+        let (Resource::Door(id) | Resource::Pad(id) | Resource::Garage(id) | Resource::Lift(id)) =
+            target
+        else {
+            return false;
+        };
+        if id == 0 || !self.lease(target).available() {
+            return false;
+        }
+        let lease = self.leases.entry(target).or_default();
+        lease.epoch += 1;
+        lease.value = value;
         true
     }
 
@@ -263,10 +325,14 @@ impl Grants {
         }
         match r.action {
             Action::Claim => self.claim(r.actor, r.target),
+            Action::Set(value) => self.set(r.target, value),
             _ if self.lease(r.target).holder != r.actor => false,
             Action::Release if !matches!(r.target, Resource::FlightControl(_)) => {
                 self.release(r.target);
                 true
+            }
+            Action::Renew if !matches!(r.target, Resource::FlightControl(_)) => {
+                self.renew(r.target)
             }
             Action::Use(value) => {
                 self.leases

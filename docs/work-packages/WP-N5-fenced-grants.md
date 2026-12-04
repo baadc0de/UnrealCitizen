@@ -103,6 +103,250 @@ The pure state machine is original Rust, informed by Orrery's strong CAS and exp
 transport keeps the request ledger in memory. Phase 2 supplies durable decisions and acknowledgement retention
 behind `ucsim::registrar::Registrar`. The TTL and timing assumptions are in the §4 register.
 
+## N5b Unreal contract
+
+Revised after Codex Terra's two reviews of PR #84 (`out/review/n5b-terra.md` and `out/review/n5b-terra-r2.md`, both "do
+not merge") and Codex Astra's third and fourth (`out/review/n5b-astra-r3.md`, `out/review/n5b-astra-r4.md`, both "merge
+after fixes"). Each finding is answered in `viewer/verification/WP-N5.md`, under "Review fixes" and rounds two to four.
+
+### Extension point (shared plugin)
+
+`plugins/SCBridge/Source/SCBridge/Public/SCGrants.h` declares `ISCArbiter`:
+
+| Call | Contract |
+| --- | --- |
+| `Claim` | Held once granted and renewed by the arbiter; `OnLost` runs once if the lease is lost anyway. |
+| `Release` | Releases with the held fence. Without a cached grant the registrar decides from one successful view (holder, fence and the actor's pose read together), bound to the occupancy the release was asked for (the last claim this actor was granted for the key): a resource it shows this actor holding under that fence is released under it; one not held, or held under a later claim's fence, is answered not granted, never a success for "nothing held". A busy registrar defers the release to the next latch, still bound to that occupancy, so it can never release a later hold of the same key; the release returns a handle that `Abandon` accepts while it is deferred and after it is submitted (a seat's walking baseline retires it). The outcome carries the authoritative pose (`bSeated`, `PoseEpoch`), also for a release refused because the lease had already gone. |
+| `Use` | Sets a held resource's value under its fence (a lift's published state). |
+| `Write` / `WriteAt` | One atomic fenced write of an unheld resource's value (`UC_SET`): at the epoch observed now, or conditional on an expected epoch (an epoch read with the value, a granted write's terminal epoch). Any write after that epoch makes it denied. |
+| `Holds` / `Verify` | `Holds` is the cached state. `Verify` reads the registrar now, for commit points. |
+| `IsPending`, `Read`, `RegisterSeats` | A request not yet decided; the resource's state with the reading actor's pose, from one read; seat mappings as a ship is placed. |
+| `Abandon`, `Releaser` | Forget a request in flight (its callback never runs; a claim it grants is released at once). The releaser is a cleanup handle that releases or abandons a key through the arbiter that granted it, whatever object asked for it is gone by then. It reports the release's outcome; the arbiter keeps the fence until the terminal. |
+
+An outcome is `bGranted` only when it is granted and still current when it is read:
+- **Claims.** The requester holds the resource under the terminal fence, not expired. Otherwise the outcome is
+  `bSuperseded` (an expired grant another actor took) and is never held.
+- **Writes.** No later write has won. Otherwise the outcome is `bSuperseded`, and the current value is in the outcome.
+- **No decision.** `bUnknown` when no decision will come (the session closed, or grants are unavailable).
+
+`SCGrants::For(world context)` returns:
+- the application's arbiter for that world;
+- in a game with shared grants configured whose session did not open, the **denying arbiter**: every request is
+  refused inside the call with `bUnknown` (fail closed);
+- otherwise (the viewer, commandlets, `-UCNoGrants`) the **immediate arbiter**, which grants inside the call. The viewer
+  behaves as before N5b, in the same frame.
+
+`SCGrants::For(ship)` is the arbiter of a ship's seats, doors and lifts: its world's, except for a **local** ship
+(`SCGrants::IsLocal`, below), which always gets the immediate arbiter.
+
+The plugin knows no registrar and no game code.
+
+### Persistent keys
+
+`SCGrants::Id` is 64-bit FNV-1a of `kind:key` (lower-case UTF-8, never zero). A ship's id is assigned **once, at
+placement**, and kept for the actor's lifetime (`ASCVehicle::GrantShipId`). Seat, door and lift keys derive from it.
+
+| Resource | Key |
+| --- | --- |
+| Ship (`ShipId`) | The id its placer gave the placement. The loaded ship's identity goes with its accepted load request (`LoadGarageVehicle`, `LoadPreparedEntity`: `StampLoadShipIdentity`). An instance's identity is given once the instance has been requested (`SetPlacementShipId`, `StampPlacementShipId`). Either is given to the actor when the actor is assigned, and dropped if that load fails or is cancelled, so a later ordinary load is local. The Garage and a scenario give a fleet ship `FleetShipId(owner, entity)`, the same in every game instance. An environment uses its request path. A ship without a placer (spawned ad hoc, a local tool) has no persistent identity: it is **local**, its id (entity and actor name) names it in its own instance only, and its resources never reach a shared arbiter, so two instances with different spawn histories cannot meet on its keys. Later spawns, removals and owner changes do not change an assigned id. |
+| Seat | Ship id and the seat's port path |
+| Door | Ship id, the door rig's port path (else its owner entity), fragment and joint; where several rigs share those (instances of one door entity without a port), also the rig's order among them in the ship's doors |
+| Lift | Ship id, the lift's interior and entity id |
+| Pad | Environment request path and the ship elevator part's name (`FSCEnvironment::FindShipBay`) |
+| Garage (fleet ship) | Ship Link player and entity |
+
+Door values encode the granted state: `1 + open + 2 × locked`. Zero means never written. A lift's value is its
+holder's published state (`SCGrants::LiftValue`, `FSCLiftIntent`): 6 bits each for the stop it is at, its current
+target and up to five queued stops (each `stop + 1`, 0 for none), a bit for its doors at that stop (open or opening),
+then a 15-bit revision that is never zero.
+
+### Game arbiter
+
+`UUCGrantSubsystem` (`game/Source/UnrealCitizen/{Public,Private}/Sim/UCGrantSubsystem.*`) is a game-instance subsystem
+and the provider for its worlds. `-UCNoGrants`, `-UCNoSim` and commandlets create none, and then the immediate arbiter
+applies.
+- **Registrar.** The first instance creates the process registrar (`uc.Grants.DelayTicks`, default one tick). The
+  last one destroys it.
+- **Session.** Each instance attaches one live session as actor `1 + PIE instance`. Request ids increase per actor
+  for the registrar's lifetime.
+- **Open failure.** A session that fails to open is logged as `UCGRANT_FAIL_CLOSED`, raises the `/state` anomaly
+  `grant_session_failed`, and makes the instance's worlds use the denying arbiter.
+- **Ordering.** Requests are submitted in FIFO order. `UC_BUSY` or `UC_FULL` keeps the rest for the next frame.
+- **Outcomes.** They are read at the `TG_PrePhysics` latch, ahead of the seats, doors and lifts that act on them.
+  - Each request's terminal is handed out once. Duplicates are counted by request id over the session's lifetime.
+  - A claim or write whose registrar state has moved on is delivered as superseded.
+  - A release refused while the actor still holds the resource is released again under the current fence.
+  - Closing the session hands every undecided request's caller `bUnknown`.
+- **Terminal session errors.** `UC_PANIC`, `UC_POISONED`, `UC_STOPPED`, `UC_INCOMPATIBLE` and `UC_UNSUPPORTED`, from
+  any read or submit, are handled once, centrally (`FailSession`).
+  - Decisions already read in that latch are delivered as decided.
+  - The session closes, and every queued, in-flight or deferred caller is answered once with `bUnknown`. An ordinary
+    close does the same.
+  - The instance fails closed (the denying arbiter), and then every held grant's loss handler runs (a seated pilot
+    stands up).
+  - Nothing is retried forever; `UC_BUSY` (and `UC_NO_DATA`, `UC_RESYNC`) is retried. A request made after that is
+    answered at once.
+- **Releases are never retried by the arbiter** under the registrar's current fence: that fence can belong to a later
+  claim of the same actor. A renewal answers only for the lease it was sent for (its fence).
+- **Abandoned requests.** One never sent is never sent. One sent whose acknowledgement is pending goes on, and an
+  abandoned claim it grants is released at once.
+- **Lost leases.** Values still queued under a lost fence (a lift's published state) are dropped, never sent.
+- **Watch.** At 10 Hz it reads the doors and lifts of the world's shared ships. A door's epoch is acknowledged only
+  once the door shows its value; a lift's state goes to `ASCVehicle::ReconcileLift` (below). Local ships are skipped.
+
+ucsim gains these for N5b. The ABI stays v2. `UcApi` is 296 bytes.
+- `UC_RENEW` (`UC_CAP_RENEW`): renewal.
+- `uc_registrar_seats` (`UC_CAP_SEAT_CATALOG`): seat mappings added while the registrar lives. The same mapping again
+  is accepted; a conflicting one is refused.
+- `UC_SET` (`UC_CAP_SET`): one atomic fenced write of an unheld resource at the current epoch, which it advances.
+- `UC_LIFT` (`UC_CAP_LIFT`): a lift carriage as one claimable resource (`Resource::Lift`).
+- Several registrars per process, each named by its token (a `/sim/corpus` run beside the game's registrar).
+
+### Integrations
+
+- **Seats (`FSCSeatRuntime`).**
+  - **Entry.** The seat is claimed once the clips are loaded and the weapon is holstered (phase `Claim`, prompt
+    *Requesting seat…*). The grant installs membership, seated mode and the new pose epoch at its tick, and the
+    character's movement leaves CMC in the frame the grant is latched (`Begin`).
+  - **Denied or superseded.** The character stands back in walking (`SEAT_DENIED`).
+  - **In-flight claim.** The cleanup handle is taken at the claim. If the entry stops, or the vehicle or the character
+    goes, while the claim is in flight, it is abandoned and released if it turns out granted.
+  - **Exit.** The seat is released through the cleanup handle with its fence after the exit clip (phase `Release`).
+    Walking resumes on a confirmed release, or on a refused one whose authoritative pose is already walking (the lease
+    had expired). A refused release while still seated keeps the seated view and goes again (every 0.5 s) through the
+    arbiter, which releases under the registrar's fence while the actor holds the seat; at worst the lease runs out,
+    and expiry is a walking baseline. A release still undecided after 2 s (a stalled queue or session) is reconciled
+    against the registrar every 0.5 s: one successful read showing the seat not this actor's and the actor walking is a
+    walking baseline (`SEAT_RELEASE_BASELINE`). The old release is then retired (abandoned: never sent if still queued,
+    its callback never run if decided late), so it cannot act on a later claim of the seat.
+  - **Stop while seated (`Stop`).** A vehicle or kit change, a new exploration, or an entry or exit that cannot go on,
+    with the vehicle and the character alive, waits the same way (phase `Leave`): the character stays seated until the
+    release is confirmed or the registrar shows it walking. `Stop` again while waiting (a second exploration) changes
+    nothing: only `Teardown` ends the wait.
+  - **Teardown (`Teardown`).** Only when the character or its vehicle is going, or no decision will come (`bUnknown`),
+    does the character stand up at once; the cleanup handle releases.
+  - **Lost lease.** The character stands up (`SEAT_LEASE_LOST`): expiry installed walking.
+  - **Pilot.** The driver-role grant carries the flight-control fence (`GetSeatGrant`).
+  - **Taken seat.** A seat held by another actor shows *Seat occupied*.
+- **Walking samples.** The local first person's frame-local X in mm goes at 20 Hz (`uc.Grants.PoseEveryTicks`) on
+  its pose epoch. A sample still queued under an older epoch is dropped. One in flight is denied.
+- **Doors (`ASCVehicle::OrderShipDoor`, `FencedDoorPlay`).** Orders and plays are queued per door, in order.
+  - **Resolution.** At the head of the queue a shared order is resolved from one successfully decoded registrar snapshot
+    (`ReadDoorSnapshot`: both bits and the epoch from one read). No-op success is decided from the snapshot, never
+    from the local door. Otherwise the target takes the order's bit and the other bit from the snapshot (an open keeps
+    the registrar's lock, a lock keeps its open), written in one atomic `WriteAt` conditional on the snapshot's epoch.
+  - **Never written.** A door the registrar has no value for is at its authored rest (`bStartsOpen` from the asset,
+    unlocked) at epoch 0, and always takes its first write (no no-op success).
+  - **Lock orders** check access when granted before the lock changes; refused, nothing changes and the registrar is
+    corrected back to the prior lock under the write's fence.
+  - **The owner's cargo open** of a locked door is written as one two-bit transition (open and unlocked); its relock is
+    a later lock order (`RestoreCargoDoorLocks`).
+  - **Order ids.** Every order has a stable id; its outcome and its correction's complete that order only.
+  - **Unavailable.** A snapshot that cannot be read or decoded refuses the door's queued orders ("Grant service
+    unavailable"): no write at a guessed epoch, no success.
+  - **Presentation and access.** The snapshot is presented on the door, as presentation only. Access checks (role,
+    cargo, an occupied doorway, a pending secure) are this instance's; the lock they read is the snapshot's
+    (`DoorOrderRefusalAt`).
+  - **Orders** are not refused before the read: their refusal is checked at the head of the queue and again when
+    granted (with the granted lock). Seat gateways always order in a shared game, whatever the local door shows.
+  - **A satisfied lock order** still cancels a pending secure (an unlock accepted while a secure close plays), as on
+    `main`.
+  - **Plays** are cargo and environment-access opens and closes, cargo relocks, doors an interaction delivers, and
+    `sc.Doors.Play` in a shared game. They play when granted.
+  - **Contention.** A write denied or superseded by another actor's does not move the door. The order is resolved again
+    against the newest value: satisfied by it, it succeeds; otherwise it answers "Door in use" (or "Door order
+    superseded").
+  - **Correction.** A write granted but not taken as written is corrected (the order's bit as the door took it, the
+    other as written) with a `WriteAt`
+    conditional on that write's terminal epoch. A later actor's write makes it denied, and the door presents that
+    value. The order behind waits for the correction.
+  - **Covered:** first-person E, panels, door sensors and their timed close, seat gateways, Ship Link UI and RPC,
+    secure-ship (the close, then the lock), cargo access opens (`SCEnvironmentAccess`), cargo closes and relocks
+    (`RestoreCargoDoorLocks`), interaction deliveries, and the debug batch.
+  - **Presentation (state-driven).** At 10 Hz the arbiter reads every written door of the world's shared vehicles and
+    presents the registrar's value whenever the door shows anything else (another actor's write, a pose reset, a
+    refused presentation, a presentation-only event), except while this client's own order for the door is pending.
+- **Lifts (`ASCVehicle::LiftInput`).** A press that reaches a lift, and the `sc.Lift.Call`, `Request` and `Doors`
+  console orders, act under the lift's grant.
+  - **Holding.** While the instance holds the grant an input acts at once. Otherwise it is queued and the lift is
+    claimed.
+  - **Under the grant.** The carriage's moves and doors are consequences under the grant. The holder publishes every
+    change of its state (a stop queued, a leg chosen, an arrival, its doors opening or closing at a stop) with `Use`
+    (`PublishHeldLifts`), its final state before it releases the lift once idle.
+  - **The operator only.** A lift's own consequences (`Host.Emit`: its arrival closing the hatch, a gateway reopened)
+    are shared door writes only where this instance operates the lift, read from the registrar now under the lift's
+    fence (`OperatesLift`, `LiftAuthorityNow`, never the cached hold). Elsewhere they are local presentation, and the
+    door watch then shows the registrar's value. They are never presses: they claim nothing.
+  - **Lift consequences** carry their lift and its fence. They are checked again when written and when granted;
+    without the lift they are dropped or put back. They join only orders with the same lift and fence.
+  - **Denied, superseded or lost.** Local control ends (`EndLiftControl`): queued inputs are dropped, the lift's door
+    writes not yet sent are dropped (one in flight abandoned before it goes), its queued values are dropped by the
+    arbiter, and the lift is reconciled with the registrar's state at the next watch. A leg still moving finishes as
+    presentation.
+  - **Teardown.** The handle kept with each lift grant releases a held lift, or abandons a claim in flight, when the
+    vehicle ends play (stored, unloaded): no lease outlives its vehicle.
+  - **Lift-driven doors** (the gate and landing doors) move with the lift only: `sc.Doors.Play` refuses them in a shared
+    game.
+  - **Following (`ReconcileLift`).** For a lift another actor operates, a new revision's target and queued stops are
+    requested locally and the local queued stops it does not hold are cancelled. The revision is acknowledged only once
+    applied (tried again otherwise), and never while this instance holds or claims the lift. At every watch (whatever
+    the revision), a follower at rest at the published stop presents the published door state.
+  - **Queue.** A lift queues at most five stops (`FSCLift::MaxQueuedStops`, what its published state carries); another
+    is refused (`LIFT_QUEUE_FULL`).
+  - **Settled** (`/wait lift_idle`, `IsLiftSettled`): idle, no lift grant held or claimed, and no request of the arbiter
+    on the lift undecided (a release in flight).
+  - **Recovery.** A follower idle away from the authoritative final stop (a blocked leg, a missed revision, a holder
+    gone mid-trip) is sent there again, at most every 2 s. The registrar keeps the last state after a release or an
+    expiry.
+- **Garage (`USCGarageSubsystem`).**
+  - **Checks.** Retrieval runs its checks first; refusals and the occupant's confirmation need no grant.
+  - **Bay occupant.** It is the ship this Garage put on the bay under the pad's grant, else the one whose occupied
+    bounds (`FSCEnvironment::OccupiedBounds`, which counts a prepared ship's attached level actors) meet the bay's
+    top.
+  - **Grants.** It claims the fleet ship, the pad for a bay placement, and the occupant's fleet grant. Each claim
+    carries `OnLost`, and a denial releases what it got.
+  - **Commit.** Before anything is stored or placed, all fences are read back (`Verify`), and the occupant must be the
+    one the checks found; otherwise the retrieval is refused, "retrieve again". The occupant is stored under its fleet
+    fence.
+  - **Identity.** The ship's persistent identity is given to its instance before placement.
+  - **Completion.** The placement stands only if the fences still verify and none was lost meanwhile; otherwise it is
+    removed and the row reports why.
+  - **While out.** Fleet and pad grants are held and renewed. A failed retrieval or a store releases them. A store
+    verifies the fleet fence, or claims it first for a ship placed without the Garage (a scenario's).
+  - **Rows.** `Retrieving` while waiting. A ship out with another actor shows `Unavailable`, *Out in another
+    session*, and `held_by`.
+
+### Lease renewal (provisional, §4 register)
+
+The arbiter renews a held lease with `UC_RENEW` when 300 ticks (`uc.Grants.RenewMarginTicks`) of its 600-tick TTL are
+left, so every 5 s, keeping the fence. This covers seats (a pilot's flight control with them), fleet ships, pads and
+lifts. A renewal that is denied or answered under another holder or epoch, or a lease seen held elsewhere at the
+held check, is lost (`OnLost`). The held check reads the registrar every 30 frames and at least every 0.25 s, so a low
+frame rate cannot outlast the renewal margin. A game instance that stops renewing (closed, or stalled past 5 s) loses its leases
+at expiry, as N5a specifies. A grant read after it expired is superseded and never acted on.
+
+### Deferred, with the reason
+
+- **Linked leaves** (`item_port_links`). They move under the source door's grant. Remote instances reproduce them
+  when they apply the source door's state.
+- **Lift consequences already admitted** (round four, 5): a lift-generated door write already admitted commits against the door's epoch alone, and its callback can be abandoned on lift loss before it checks the lift fence.
+- **Retry backoff for a persistently obstructed follower.** A follower whose leg stays blocked is sent to the final
+  stop again every 2 s, without growing backoff. It writes nothing shared, so this is noise, not divergence.
+- **The Garage floor retrieval's placement search** (pre-existing on `main`; see `viewer/verification/WP-N5.md`). The
+  search stops at its 60,000-candidate cap in `c2_hangar`.
+- **A toggle delivered by an interaction** picks its direction from the door as shown. Its write is resolved against
+  the registrar.
+- **A lift's idle power-down.** It is an event only (the carriage and its doors do not move) and runs on each instance
+  from its own clock, under no grant.
+- **A persistent identity for ad hoc ships** (`/ship/spawn`, `/ship/despawn`, cargo scenarios). There are no shared
+  ship entities in Phase 0. Such a ship is local (its resources use the immediate arbiter) until an authoritative
+  creation gives it an identity. Scenario ownership is not seeded as held; the first store claims it.
+- **Cargo transactions** (box and cell reservations). Future work; their door writes are fenced as ordinary door
+  writes.
+- **Flight input under the flight-control fence.** There is no player flight integrator (Phase 1).
+- **Presenting other actors' avatars and ships.** There is no entity replication in Phase 0. Agreement is on the
+  grant state, the doors, the lifts and the UI (seat prompt, Garage row).
+
 ## Verification
 
 - **Authority gate:** two PIE clients race for one seat, one pad and one Garage retrieval: exactly one winning grant per
@@ -110,6 +354,7 @@ behind `ucsim::registrar::Registrar`. The TTL and timing assumptions are in the 
   a dropped acknowledgement and a retried request return the same outcome without a second grant; an old-epoch command after a handoff
   has no effect; the two clients' UI and an observer agree; the arbitration corpus gives the same receipts on Linux.
 - Existing seat, door and Garage automation still pass in single player.
+- N5b's runs and numbers: [`viewer/verification/WP-N5.md`](../../viewer/verification/WP-N5.md).
 
 ## Out of scope
 

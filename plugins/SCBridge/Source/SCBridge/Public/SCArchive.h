@@ -50,6 +50,8 @@ struct SCBRIDGE_API FSCOpenResult
     bool bOK = false;
     FText Error;
     FString ArchiveBuildId;
+    /** The path of the archive the session opened (auto-discovery included); empty when the archive does not say. */
+    FString ArchivePath;
     double Seconds = 0;
     bool bIndexCacheHit = false;
     FSCCacheStats Cache; // read by the open worker under the handle lock (the game thread never waits for it)

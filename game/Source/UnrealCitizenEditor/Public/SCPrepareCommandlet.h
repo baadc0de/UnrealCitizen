@@ -1,13 +1,22 @@
 // WP-O1-4: UnrealCitizen's prep step (it replaces game/scripts/cook_ships.py, cook_hangars.py and cook_audio.py).
 //
 //   UnrealEditor-Cmd game/UnrealCitizen.uproject -run=SCPrepare -Scenario=<name> -AllowCommandletRendering -unattended
-//       [-Force]
+//       [-Force] [-SimPackCli=<scviewer.exe>] [-Check]
+//
+// WP-F10 (docs/work-packages/WP-F10-scenario.md §3, §6): every environment of the definition (list order) and every
+// vehicle class (the scenario's, then the placements'), each reused only when its stamp names the resolved archive's
+// build (FUCPrepared::IsLevelBuiltFrom). The archive is resolved once (the path the Rust session opened, the viewer's
+// GetArchivePath, and its build); the pack writer is the repository's scviewer built once (or -SimPackCli), run with
+// --p4k <that archive> for every pack, its BLAKE3 recorded as provenance.writer. Packs (always regenerated) go to
+// Content/SCPacks/<name>/ (env-<i>, vehicle-<i>, with "world" also world and the merged bundle); the record is written
+// as <name>.json.candidate, checked deeply (SCPrepareDeep::Problem, `scviewer scenario-verify` included), then moved over
+// <name>.json. -Check runs that deep check on the published record (it opens the archive and resolves the writer).
 //
 // Reads Config/Scenarios/<name>.json (UCScenario.h), exports its environment and vehicle from the archive (Data.p4k,
 // auto-discovered, through the bridge), imports each into a new level, presents it as the game shows it (the hangar's
 // mechanisms open and the ship elevator under the origin; the ship on its landing gear on the floor, the scenario's paint
 // on), stages its audio beside the level (SCPrepareAudio.h) and makes the level persistent with pooled meshes and textures
-// and constant materials (USCCookLibrary::CookEnvironment). Each level is stamped with FUCPrepared::FormatVersion
+// and constant materials (USCCookLibrary::CookEnvironment). Each level is stamped with FUCPrepared::StampFormat
 // (<level>.cookformat); a level already prepared in this format is kept, -Force prepares it again (an older level is
 // deleted with its materials first; the shared pools stay). Last it writes the
 // scenario's record, Content/SCPrepared/<name>.json, which the game runs from (UUCScenarioSubsystem).

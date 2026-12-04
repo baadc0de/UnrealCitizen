@@ -141,6 +141,8 @@ public:
     UFUNCTION(BlueprintPure, Category = "SC|Viewer") FString GetCacheDir() const { return CacheDir; }
     /** The open archive's build id (empty before it is open). */
     FString GetArchiveBuildId() const { return ArchiveBuildId; }
+    /** The path of the archive the session opened, auto-discovered or not (empty before it is open). */
+    FString GetArchivePath() const { return OpenedArchivePath; }
     FSCCacheStats GetProcessedCacheStats() const;
     void ConfigureProcessedImport(FSCImportOptions& Options, bool bFolderPackage = false) const;
     bool PrepareGeometryForCapture();
@@ -167,7 +169,8 @@ public:
     UFUNCTION(BlueprintCallable, Category = "SC|Viewer") void CancelLoad();
     UFUNCTION(BlueprintCallable, Category = "SC|Viewer") void Unload();
     /** Garage lifecycle for the primary slot. Extra vehicle instances stay where they are. */
-    bool LoadGarageVehicle(const FString& Entity);
+    /** ShipIdentity (WP-N5b): the fleet identity of this one load (0: an ordinary, local one), stamped from the request. */
+    bool LoadGarageVehicle(const FString& Entity, uint64 ShipIdentity = 0);
     /** Stores the loaded ship; the prepared level it came from (a scenario's paint) is kept as its stored level. */
     bool StoreGaragePrimary();
     /** The prepared level the Garage retrieves an entity from: the one it was stored from (its paint comes back with it;
@@ -283,10 +286,13 @@ public:
     static bool IsShipPaintLevel(const FString& Level);
     /** Load a prepared ship level (UnrealCitizen's scenario: its paint baked in) as the vehicle, archive or not; false
      *  (nothing started) as LoadEntity, or when the level does not exist. */
-    bool LoadPreparedEntity(const FString& Entity, const FString& Level);
+    bool LoadPreparedEntity(const FString& Entity, const FString& Level, uint64 ShipIdentity = 0);
     /** The paint a skin names among a vehicle's Paints (Manifest.Paints): "default" or empty (INDEX_NONE), an index, or the first
      *  paint whose label or palette id contains it. False when it names none. (-SCSkin, a scenario's skin.) */
     static bool ResolvePaint(const TArray<struct FSCPaintVariant>& Paints, const FString& Skin, int32& OutIndex);
+    /** -SCNoArchive (UnrealCitizen's record-only startup test, WP-F10 §4): the initialisation opens no archive (as the
+     *  -SCPackage harness), so a run shows prepared levels only, as a packaged game does. */
+    static bool NoArchive();
     /** LoadEntity can run now: the archive is open, or the entity has a cooked level. */
     bool CanLoad(const FString& Entity) const;
     float GetEnvironmentProgress() const;      // 0..1 over export, parse, import and placement
@@ -410,6 +416,16 @@ public:
     TArray<FSCVehicleInstanceInfo> GetVehicleInstances() const;
     /** Id of a vehicle of the set (0 = the loaded one), INDEX_NONE for any other actor. */
     int32 GetVehicleInstanceId(const ASCVehicle* InVehicle) const;
+    /** WP-N5b: the persistent ship id a placer (the Garage) gives the vehicle instance Id it has just requested (the loaded
+     *  ship's identity goes with its load request instead: LoadGarageVehicle, LoadPreparedEntity). It is given to the
+     *  instance's actor when the actor is assigned (StampPlacementShipId) and dropped if the instance fails. */
+    void SetPlacementShipId(int32 Id, uint64 ShipId) { if (ShipId) PlacementShipIds.Add(Id, ShipId); else PlacementShipIds.Remove(Id); }
+    uint64 GetPlacementShipId(int32 Id) const { return PlacementShipIds.FindRef(Id); }
+    /** Give slot Id's pending placement identity to Actor (now assigned to it) and consume it. */
+    void StampPlacementShipId(int32 Id, ASCVehicle* Actor);
+    void ClearPlacementShipId(int32 Id) { PlacementShipIds.Remove(Id); }
+    /** The running load request's ship identity (0: none, or no load running). */
+    uint64 GetLoadShipIdentity() const { return LoadShipIdentity; }
     bool IsSpawningVehicles() const;
     /** Incremented whenever GetVehicles() changes (an instance ready or gone, the loaded vehicle changed, re-placement). */
     int32 GetVehiclesRevision() const;
@@ -420,7 +436,11 @@ public:
 private:
     bool Tick(float DeltaSeconds);
     /** LoadEntity's body: Cooked, when set, is the level streamed instead of an export from the archive. */
-    bool StartLoad(const FString& Entity, USCViewOptions* InOptions, const FString& Cooked);
+    bool StartLoad(const FString& Entity, USCViewOptions* InOptions, const FString& Cooked, uint64 ShipIdentity = 0);
+    /** WP-N5b: the accepted load request's ship identity (0: none), given to the actor it produces and then consumed. A
+     *  load that fails or is cancelled, or the next request, drops it: it never reaches another load. */
+    uint64 LoadShipIdentity = 0;
+    void StampLoadShipIdentity(ASCVehicle* Actor);
     void StepLoad(bool bBlocking);
     void StartImport();
     void FinishLoad(ESCLoadPhase Result, const FString& Error);
@@ -436,9 +456,22 @@ private:
     /** Flush rendering, collect garbage and count tracked objects that still exist (garbage-marked included). */
     static int32 CollectAndCount(const TArray<TWeakObjectPtr<UObject>>& Tracked);
     UWorld* GetViewerWorld() const;
+    /** The viewer's world is being cleaned up (travel, end of play): imports building into it end with it. */
+    void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
+    /** Set when the viewer's world is cleaned up, cleared when the viewer's next world has initialized its actors for play:
+     *  world-bound requests (a ship, a hangar, the player kit, extra ship instances) are refused in between, so a listener
+     *  of a cancellation cannot start one in the outgoing world. */
+    bool bWorldTornDown = false;
+    /** The viewer's world whose actors were initialized for play (every map loaded to play; never the engine's start-up
+     *  placeholder world). World::HasBegunPlay cannot tell: travel ends play before the world is cleaned up. */
+    TWeakObjectPtr<UWorld> PlayedWorld;
+    /** Logs and refuses a world-bound request while the viewer's world is torn down. */
+    bool RefuseInTornDownWorld(const TCHAR* What) const;
 
     TSharedPtr<ISCArchive, ESPMode::ThreadSafe> Client;
     FTSTicker::FDelegateHandle TickHandle;
+    FDelegateHandle WorldCleanupHandle;
+    FDelegateHandle WorldActorsHandle;
     TSharedPtr<FSCViewerAutomation> Automation; // shared: type-erased deleter, the class stays private
     TSharedPtr<FSCVehicleInstances> VehicleInstances;
 
@@ -448,6 +481,7 @@ private:
     FText ArchiveError;
     FString ArchivePath, CacheDir;
     FString ArchiveBuildId;
+    FString OpenedArchivePath; // the open session's archive (ArchivePath is the one asked for; empty: discovered)
     UE::Tasks::TTask<FSCOpenResult> OpenTask;
     double OpenSeconds = 0;
     FSCCacheStats CacheStats;
@@ -498,6 +532,7 @@ private:
     // Viewer choices (WP-K3): bright enough that auto exposure shows the sunlit side clearly; the fill lights the rest.
     float SpaceSunLux = 8000.f;
     static constexpr float SpaceFillShare = 0.1f;
+    TMap<int32, uint64> PlacementShipIds; // WP-N5b (SetPlacementShipId)
     FString EnvironmentFolder; // a package folder, or an archive object-container path (*.socpak)
     FString PreferredEnvironment; // what SetEnvironment asked for; EnvironmentFolder may be a larger hangar of its style
     bool bFitEnvironment = false;

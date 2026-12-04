@@ -241,7 +241,9 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
                     continue;
                 }
             }
-            if (!Vehicle->IsDoorOpen(Door) && !Vehicle->PlayDoor(Door, true, 0.f, 0, R.Requester, {}, !R.Requester.IsNone()))
+            // WP-N5b: the access door opens under its fence (a cargo open is the door's write like an order).
+            // Already open there, it succeeds without a write (resolved against the registrar, not this presentation).
+            if (!Vehicle->FencedDoorPlay(Door, true, R.Requester, !R.Requester.IsNone()))
                 continue;
         }
         else if (!Vehicle->PlayClipAt(BestClip, Rig, 1.f)) continue;

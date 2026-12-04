@@ -2,6 +2,7 @@
 #include "SCViewerAutomation.h"
 #include "Interfaces/IPluginManager.h"
 #include "SCViewerSubsystem.h"
+#include "SCViewerShell.h"
 #include "SCViewOptions.h"
 #include "SCViewerPawn.h"
 #include "SCVehicle.h"
@@ -103,38 +104,112 @@ FSCViewerAutomation::FSCViewerAutomation(USCViewerSubsystem& InOwner) : Owner(&I
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT loaded file=%s steps=%d"), *ScriptFile, Script.Num());
     }
     if (IsRunningCommandlet()) return; // headless hosts call the subsystem directly; one console registration
-    TWeakObjectPtr<USCViewerSubsystem> Weak = &InOwner;
-    Commands.Add(MakeUnique<FAutoConsoleCommand>(TEXT("sc.Load"), TEXT("sc.Load <entity>: load with the current view options"),
-        FConsoleCommandWithArgsDelegate::CreateLambda([Weak](const TArray<FString>& Args) {
-            if (Weak.IsValid() && !Args.IsEmpty()) Weak->LoadEntity(Args[0], nullptr);
-        })));
-    Commands.Add(MakeUnique<FAutoConsoleCommand>(TEXT("sc.Unload"), TEXT("sc.Unload: destroy the loaded entity and collect garbage"),
-        FConsoleCommandDelegate::CreateLambda([Weak] { if (Weak.IsValid()) Weak->Unload(); })));
-    Commands.Add(MakeUnique<FAutoConsoleCommand>(TEXT("sc.Cancel"), TEXT("sc.Cancel: cancel the running load"),
-        FConsoleCommandDelegate::CreateLambda([Weak] { if (Weak.IsValid()) Weak->CancelLoad(); })));
-    Commands.Add(MakeUnique<FAutoConsoleCommand>(TEXT("sc.Camera"), TEXT("sc.Camera orbit|fly|first"),
-        FConsoleCommandWithArgsDelegate::CreateLambda([Weak](const TArray<FString>& Args) {
-            if (!Weak.IsValid() || Args.IsEmpty()) return;
-            const FString& M = Args[0];
-            Weak->SetCameraMode(M.Equals(TEXT("fly"), ESearchCase::IgnoreCase)     ? ESCCameraMode::Fly
-                                : M.Equals(TEXT("first"), ESearchCase::IgnoreCase) ? ESCCameraMode::FirstPerson
-                                                                                  : ESCCameraMode::Orbit);
-        })));
-    Commands.Add(MakeUnique<FAutoConsoleCommand>(TEXT("sc.Fragment"), TEXT("sc.Fragment <fragment> [tag]: play a Mannequin fragment of the loaded vehicle"),
-        FConsoleCommandWithArgsDelegate::CreateLambda([Weak](const TArray<FString>& Args) {
-            ASCVehicle* V = Weak.IsValid() ? Weak->GetVehicle() : nullptr;
-            if (!V || Args.IsEmpty()) return;
-            const FName Tag = Args.IsValidIndex(1) ? FName(*Args[1]) : NAME_None;
-            UE_LOG(LogSCViewerAutomation, Display, TEXT("FRAGMENT_CMD fragment=%s tag=%s ok=%d"), *Args[0], *Tag.ToString(), V->PlayFragment(FName(*Args[0]), Tag));
-        })));
+    // The sc.* commands are process-wide (WP-N1b review): registered by the first automation instance, kept while any lives,
+    // and resolved at each invocation to the instance of the world the console ran them in (FSCAutomationTarget). Two PIE
+    // clients each drive their own viewer, and the first one ending leaves them to the second.
+    bCommandUser = true;
+    if (SCViewerAutomationCommands::Acquire(InOwner)) return;
+    const FSCAutomationTarget Weak;
+    AddCommand(TEXT("sc.Load"), TEXT("sc.Load <entity>: load with the current view options"), [Weak](const TArray<FString>& Args) {
+        if (Weak.IsValid() && !Args.IsEmpty()) Weak->LoadEntity(Args[0], nullptr);
+    });
+    AddCommand(TEXT("sc.Unload"), TEXT("sc.Unload: destroy the loaded entity and collect garbage"), [Weak](const TArray<FString>&) {
+        if (Weak.IsValid()) Weak->Unload();
+    });
+    AddCommand(TEXT("sc.Cancel"), TEXT("sc.Cancel: cancel the running load"), [Weak](const TArray<FString>&) {
+        if (Weak.IsValid()) Weak->CancelLoad();
+    });
+    AddCommand(TEXT("sc.Camera"), TEXT("sc.Camera orbit|fly|first"), [Weak](const TArray<FString>& Args) {
+        if (!Weak.IsValid() || Args.IsEmpty()) return;
+        const FString& M = Args[0];
+        Weak->SetCameraMode(M.Equals(TEXT("fly"), ESearchCase::IgnoreCase)     ? ESCCameraMode::Fly
+                            : M.Equals(TEXT("first"), ESearchCase::IgnoreCase) ? ESCCameraMode::FirstPerson
+                                                                              : ESCCameraMode::Orbit);
+    });
+    AddCommand(TEXT("sc.Fragment"), TEXT("sc.Fragment <fragment> [tag]: play a Mannequin fragment of the loaded vehicle"), [Weak](const TArray<FString>& Args) {
+        ASCVehicle* V = Weak.IsValid() ? Weak->GetVehicle() : nullptr;
+        if (!V || Args.IsEmpty()) return;
+        const FName Tag = Args.IsValidIndex(1) ? FName(*Args[1]) : NAME_None;
+        UE_LOG(LogSCViewerAutomation, Display, TEXT("FRAGMENT_CMD fragment=%s tag=%s ok=%d"), *Args[0], *Tag.ToString(), V->PlayFragment(FName(*Args[0]), Tag));
+    });
     RegisterFirstPersonCommands();
     RegisterPlayerCommands();
     RegisterLiftCommands();
 }
 
+FSCViewerAutomation::~FSCViewerAutomation()
+{
+    if (bCommandUser) SCViewerAutomationCommands::Release(Owner.Get());
+}
+
 namespace
 {
-ASCFirstPersonCharacter* FirstPerson(const TWeakObjectPtr<USCViewerSubsystem>& Weak)
+/** The live automation users of the process-wide sc.* commands, newest last, and the world of the running command. */
+struct FCommandRegistry
+{
+    TArray<TUniquePtr<FAutoConsoleCommand>> Commands;
+    TArray<TWeakObjectPtr<USCViewerSubsystem>> Users;
+    int32 Count = 0;
+};
+FCommandRegistry& Registry()
+{
+    static FCommandRegistry R;
+    return R;
+}
+UWorld* GInvokeWorld = nullptr;
+USCViewerSubsystem* ViewerOf(const UWorld* World)
+{
+    const UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
+    return GI ? GI->GetSubsystem<USCViewerSubsystem>() : nullptr;
+}
+} // namespace
+
+namespace SCViewerAutomationCommands
+{
+bool Acquire(USCViewerSubsystem& Owner)
+{
+    FCommandRegistry& R = Registry();
+    R.Users.Add(&Owner);
+    return R.Count++ > 0;
+}
+void Release(USCViewerSubsystem* Owner)
+{
+    FCommandRegistry& R = Registry();
+    R.Users.RemoveAll([Owner](const TWeakObjectPtr<USCViewerSubsystem>& U) { return !U.IsValid() || U.Get() == Owner; });
+    if (--R.Count <= 0)
+    {
+        R.Count = 0;
+        R.Commands.Reset(); // unregisters them: the last user is gone
+    }
+}
+int32 Users() { return Registry().Count; }
+USCViewerSubsystem* Resolve(UWorld* World)
+{
+    if (USCViewerSubsystem* S = ViewerOf(World)) return S;
+    if (USCViewerSubsystem* S = ViewerOf(SCViewerShell::ViewerWorld())) return S;
+    const TArray<TWeakObjectPtr<USCViewerSubsystem>>& U = Registry().Users;
+    for (int32 I = U.Num() - 1; I >= 0; --I)
+        if (U[I].IsValid()) return U[I].Get();
+    return nullptr;
+}
+} // namespace SCViewerAutomationCommands
+
+USCViewerSubsystem* FSCAutomationTarget::Get() const { return SCViewerAutomationCommands::Resolve(GInvokeWorld); }
+
+void FSCViewerAutomation::AddCommand(const TCHAR* Name, const TCHAR* Help, TFunction<void(const TArray<FString>&)> Body)
+{
+    Registry().Commands.Add(MakeUnique<FAutoConsoleCommand>(Name, Help,
+        FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([Body](const TArray<FString>& Args, UWorld* World, FOutputDevice&) {
+            UWorld* const Previous = GInvokeWorld;
+            GInvokeWorld = World;
+            Body(Args);
+            GInvokeWorld = Previous;
+        })));
+}
+
+namespace
+{
+ASCFirstPersonCharacter* FirstPerson(const FSCAutomationTarget& Weak)
 {
     ASCFirstPersonCharacter* C = Weak.IsValid() ? Weak->GetFirstPerson() : nullptr;
     if (!C) UE_LOG(LogSCViewerAutomation, Warning, TEXT("FP_CMD ignored: not in first person (sc.FP.Spawn enters it)"));
@@ -163,11 +238,8 @@ FString Where(USCViewerSubsystem& S)
 
 void FSCViewerAutomation::RegisterFirstPersonCommands()
 {
-    TWeakObjectPtr<USCViewerSubsystem> Weak = Owner;
-    auto Add = [&](const TCHAR* Name, const TCHAR* Help, TFunction<void(const TArray<FString>&)> Body) {
-        Commands.Add(MakeUnique<FAutoConsoleCommand>(Name, Help,
-            FConsoleCommandWithArgsDelegate::CreateLambda([Body](const TArray<FString>& Args) { Body(Args); })));
-    };
+    const FSCAutomationTarget Weak;
+    auto Add = [](const TCHAR* Name, const TCHAR* Help, TFunction<void(const TArray<FString>&)> Body) { AddCommand(Name, Help, MoveTemp(Body)); };
     Add(TEXT("sc.Ladder.State"), TEXT("sc.Ladder.State: log the current ladder action"), [Weak](const TArray<FString>&) {
         if (const ASCFirstPersonCharacter* Character = Weak.IsValid() ? Weak->GetFirstPerson() : nullptr)
             UE_LOG(LogSCViewerAutomation, Display, TEXT("%s"), *Character->LadderStatus());
@@ -583,12 +655,9 @@ void FSCViewerAutomation::RegisterFirstPersonCommands()
 
 void FSCViewerAutomation::RegisterPlayerCommands()
 {
-    TWeakObjectPtr<USCViewerSubsystem> Weak = Owner;
-    auto Add = [&](const TCHAR* Name, const TCHAR* Help, TFunction<void(const TArray<FString>&)> Body) {
-        Commands.Add(MakeUnique<FAutoConsoleCommand>(Name, Help,
-            FConsoleCommandWithArgsDelegate::CreateLambda([Body](const TArray<FString>& Args) { Body(Args); })));
-    };
-    auto BodyOf = [](const TWeakObjectPtr<USCViewerSubsystem>& W) -> USCPlayerBodyComponent* {
+    const FSCAutomationTarget Weak;
+    auto Add = [](const TCHAR* Name, const TCHAR* Help, TFunction<void(const TArray<FString>&)> Body) { AddCommand(Name, Help, MoveTemp(Body)); };
+    auto BodyOf = [](const FSCAutomationTarget& W) -> USCPlayerBodyComponent* {
         ASCFirstPersonCharacter* C = FirstPerson(W);
         if (C && !C->Body->HasBody()) UE_LOG(LogSCViewerAutomation, Warning, TEXT("PLAYER_CMD ignored: no player body (%s)"), *W->GetPlayerKitStatus());
         return C && C->Body->HasBody() ? C->Body.Get() : nullptr;

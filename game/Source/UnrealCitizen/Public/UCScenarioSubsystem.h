@@ -27,6 +27,12 @@ public:
     /** The command line's automation puts the camera (-SCCamera=, -SCScript=, -SCPlayerDemo): the scenario then sets neither
      *  its camera nor its start, so the two never switch the view under each other (a route starts once a vehicle is in). */
     static bool AutomationOwnsCamera(const TCHAR* CommandLine);
+    /** The cooked path (the record's definition copy and Problem(Shallow), no source definition read): a packaged game, or
+     *  -ScenarioRecordOnly in an editor build (WP-F10 §4, the record-only startup test). */
+    static bool RecordOnly(const TCHAR* CommandLine);
+    /** The record a run reads: -ScenarioRecord=<path> in an editor build (a prep's candidate, WP-F10 §6 step 7), else
+     *  FUCPrepared::File(Id). */
+    static FString RecordPath(const TCHAR* CommandLine, const FString& Id);
 
     virtual bool ShouldCreateSubsystem(UObject* Outer) const override;
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
@@ -37,6 +43,11 @@ public:
     const FUCScenario& GetScenario() const { return Scenario; }
     const FUCPrepared& GetPrepared() const { return Prepared; }
     const FString& GetProblem() const { return Problem; }
+    /** WP-F8 §8 (findings r9-3, r11-11): load placement Id's ship (its record vehicle and level) in place of the loaded one,
+     *  for a gate that probes a placement the scenario does not spawn, while Running; once in, its placement binding
+     *  (ASCVehicle::ScenarioPlacement) is set. False with Error when the record has no such placement or the load did not
+     *  start. The pilot's placement is the loaded ship already (bound at load). */
+    bool LoadPlacement(int32 PlacementId, FString& Error);
 
 private:
     bool Tick(float DeltaSeconds);
@@ -52,6 +63,7 @@ private:
     FString Id, Problem;
     FUCScenario Scenario; // the prepared definition (FUCPrepared::Definition)
     FUCPrepared Prepared;
+    int32 PendingPlacement = INDEX_NONE; // LoadPlacement's, bound once its ship is in
     bool bVehicleRequested = false;
     bool bCameraSet = false, bStartPlaced = false;
     double StartedAt = 0, LoadingSince = 0;

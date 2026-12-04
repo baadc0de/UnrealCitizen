@@ -9,6 +9,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "GameFramework/Pawn.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCEnvironment, Log, All);
@@ -259,4 +260,23 @@ FSCRigBakeStats FSCEnvironment::BakeRigsStatic(ASCVehicle* Environment)
     Environment->Rigs.Empty();
     UE_LOG(LogSCEnvironment, Display, TEXT("ENVIRONMENT_BAKE rigs=%d parts=%d skinned_dropped=%d"), Stats.Rigs, Stats.Parts, Stats.SkinnedDropped);
     return Stats;
+}
+
+FBox FSCEnvironment::OccupiedBounds(const ASCVehicle* Ship)
+{
+    FBox Box(ForceInit);
+    if (!Ship) return Box;
+    TArray<const AActor*> Actors{Ship};
+    for (int32 I = 0; I < Actors.Num() && I < 4096; ++I)
+    {
+        Actors[I]->ForEachComponent<UPrimitiveComponent>(false, [&](UPrimitiveComponent* C) {
+            if (!C->IsRegistered() || !C->IsVisible() || C->bHiddenInGame || !C->CastShadow || C->ComponentHasTag(TEXT("SCGameCollision"))) return;
+            Box += C->Bounds.GetBox();
+        });
+        TArray<AActor*> Attached;
+        Actors[I]->GetAttachedActors(Attached, false);
+        for (const AActor* A : Attached)
+            if (A && !A->IsA<APawn>()) Actors.AddUnique(A); // riders (the player) are not the ship
+    }
+    return Box;
 }

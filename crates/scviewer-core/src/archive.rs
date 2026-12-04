@@ -40,43 +40,8 @@ pub(crate) fn xml_text(bytes: Vec<u8>, path: &str) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| anyhow!("{path} is neither CryXmlB nor UTF-8 text"))
 }
 
-/// One XML element: tag, attributes in document order, own text (trimmed) and child elements.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Element {
-    pub tag: String,
-    pub attrs: Vec<(String, String)>,
-    pub text: String,
-    pub children: Vec<Element>,
-}
-impl Element {
-    /// Parse text XML (a leading byte-order mark is ignored).
-    pub fn parse(text: &str) -> Result<Self> {
-        let doc = roxmltree::Document::parse(text.trim_start_matches('\u{feff}')).context("parsing XML")?;
-        Ok(Self::from_node(doc.root_element()))
-    }
-    fn from_node(node: roxmltree::Node) -> Self {
-        Self {
-            tag: node.tag_name().name().to_owned(),
-            attrs: node.attributes().map(|a| (a.name().to_owned(), a.value().to_owned())).collect(),
-            text: node
-                .children()
-                .filter(|c| c.is_text())
-                .filter_map(|c| c.text())
-                .collect::<String>()
-                .trim()
-                .to_owned(),
-            children: node.children().filter(|c| c.is_element()).map(Self::from_node).collect(),
-        }
-    }
-    /// An attribute's value by exact name.
-    pub fn attr(&self, name: &str) -> Option<&str> {
-        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
-    }
-    /// Child elements with this tag.
-    pub fn children_named<'a>(&'a self, tag: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
-        self.children.iter().filter(move |c| c.tag == tag)
-    }
-}
+/// The small XML tree, shared with the world walk (`uc-world-walk`, WP-F3 review r3).
+pub(crate) use uc_world_walk::Element;
 
 /// Read an archive file as an XML tree.
 pub(crate) fn read_element(archive: &dyn Archive, path: &str) -> Result<Element> {

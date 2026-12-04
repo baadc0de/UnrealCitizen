@@ -28,6 +28,11 @@ pub(crate) struct Shared {
     pub terminal: AtomicU32,
     pub dropped: AtomicU64,
     pub lateness: AtomicU64,
+    /// The scheduler's timeline (UcSchedule), written with the host lock held so a reader holding it sees one state.
+    pub next_deadline: AtomicU64,
+    pub origin_tick: AtomicU64,
+    pub origin_ns: AtomicU64,
+    pub debt_resets: AtomicU64,
     #[cfg(test)]
     pub fail_worker: AtomicBool,
     #[cfg(test)]
@@ -40,15 +45,60 @@ impl Shared {
     pub fn step(&self, host: &mut Host) -> Result<(), u32> {
         host.step(self.now())?;
         if let Some(binding) = &self.binding {
-            binding
+            // Trusted pilot input (WP-F4 §3): a FlightControl transition newer than a ship's pilot epoch, and newer than
+            // the lease its destroyed predecessor held, is applied by the host at the next tick. A renewal keeps the
+            // epoch, so it submits nothing. The floor is read in the same locked step that advances the registrar to the
+            // destroy's tick, so no other session's grant can fall between them.
+            use uc_rules::grants::Resource::FlightControl;
+            let destroyed: Vec<u64> = host.latest().tombstones.iter().map(|t| t.entity).collect();
+            let reads: Vec<_> = destroyed.iter().map(|&id| FlightControl(id)).collect();
+            let floors = binding
                 .registrar
-                .advance(binding.origin.checked_add(host.tick).ok_or(UC_INVALID)?);
+                .advance(binding.origin.checked_add(host.tick).ok_or(UC_INVALID)?, &reads);
+            for (i, id) in destroyed.into_iter().enumerate() {
+                host.pilot_floor.insert(id, floors.get(i).map_or(u64::MAX, |l| l.epoch));
+            }
+            let lease = |id: u64| binding.registrar.lease(FlightControl(id));
+            let ships: Vec<(u64, u64, u64)> = host
+                .world
+                .entities()
+                .iter()
+                .filter_map(|(id, e)| e.ship.as_ref().map(|s| (id.0, u64::from(e.generation), s.pilot.epoch)))
+                .collect();
+            for (ship, generation, epoch) in ships {
+                let floor = host.pilot_floor.get(&ship).copied().unwrap_or(0);
+                if let Some(l) = lease(ship)
+                    && l.epoch > epoch
+                    && l.epoch > floor
+                {
+                    host.submit_pilot(ship, generation, l.holder, l.epoch);
+                }
+            }
         }
         Ok(())
+    }
+    fn since_start(&self, at: Instant) -> u64 {
+        at.saturating_duration_since(self.start)
+            .as_nanos()
+            .min(u128::from(u64::MAX)) as u64
     }
     pub fn poison(&self) {
         self.stopped.store(true, SeqCst);
         self.terminal.store(UC_PANIC, SeqCst);
+    }
+    /// End the session through F1's terminal path with `code` (WP-F6 §8.1: `UC_INVALID` under the counter exhaustion
+    /// policy): status, stop and destroy remain available; other calls report `UC_POISONED`.
+    pub fn terminate(&self, code: u32) {
+        self.stopped.store(true, SeqCst);
+        self.terminal.store(code, SeqCst);
+    }
+    /// The registrar origin of a bound session (its final tick is `origin + tick`).
+    pub fn origin(&self) -> Option<u64> {
+        self.binding.as_ref().map(|b| b.origin)
+    }
+    /// The counter exhaustion policy's preflight for `n` ticks (WP-F6 §8.1); a refusal makes the session terminal.
+    pub fn preflight(&self, host: &Host, n: u64) -> Result<(), u32> {
+        host.preflight(n, self.origin()).inspect_err(|&code| self.terminate(code))
     }
     pub fn lock(&self) -> Result<MutexGuard<'_, Host>, u32> {
         match self.host.try_lock() {
@@ -71,27 +121,34 @@ impl Shared {
 /// Opaque. The caller detaches all users before destroy.
 pub struct UcSession {
     pub(crate) shared: Arc<Shared>,
-    pub(crate) pack: Option<uc_pack::Pack>,
+    pub(crate) pack: Option<uc_pack::Bundle>,
     workers: Vec<JoinHandle<()>>,
     rx: Mutex<Receiver<(u64, Publication)>>,
 }
 impl UcSession {
-    pub fn simulation_pack(&self) -> Option<&uc_pack::Pack> {
+    pub fn simulation_pack(&self) -> Option<&uc_pack::Bundle> {
         self.pack.as_ref()
     }
-    pub(crate) fn new(config: UcConfig) -> Result<Box<Self>, u32> {
+    pub(crate) fn new(
+        config: UcConfig,
+        content: Arc<uc_rules::Content>,
+    ) -> Result<Box<Self>, u32> {
         let epoch = NEXT_EPOCH
             .try_update(SeqCst, SeqCst, |n| n.checked_add(1))
             .map_err(|_| UC_INVALID)?;
         let shared = Arc::new(Shared {
             start: Instant::now(),
-            host: Mutex::new(Host::new(config, epoch)),
+            host: Mutex::new(Host::new(config, content, epoch)?),
             binding: crate::registrar::Binding::open(config)?,
             mode: config.mode,
             stopped: AtomicBool::new(false),
             terminal: AtomicU32::new(0),
             dropped: AtomicU64::new(0),
             lateness: AtomicU64::new(0),
+            next_deadline: AtomicU64::new(TICK_NANOS),
+            origin_tick: AtomicU64::new(1),
+            origin_ns: AtomicU64::new(TICK_NANOS),
+            debt_resets: AtomicU64::new(0),
             #[cfg(test)]
             fail_worker: AtomicBool::new(false),
             #[cfg(test)]
@@ -112,10 +169,20 @@ impl UcSession {
     }
     fn spawn(&mut self, name: &str, run: impl FnOnce(&Shared) + Send + 'static) -> Result<(), u32> {
         let shared = self.shared.clone();
+        #[cfg(test)]
+        let fake = crate::fpmode::fake::get();
         let handle = thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                if catch_unwind(AssertUnwindSafe(|| run(&shared))).is_err() {
+                #[cfg(test)]
+                crate::fpmode::fake::set(fake);
+                // A thread Rust spawned starts in the platform's default floating-point mode; debug builds assert it
+                // (`fpmode`, which never writes MXCSR). A failed assertion is a worker panic: the terminal UC_PANIC.
+                let start = |shared: &Shared| {
+                    debug_assert!(crate::fpmode::check().is_ok(), "the worker's FP mode {:#x}", crate::fpmode::current());
+                    run(shared)
+                };
+                if catch_unwind(AssertUnwindSafe(|| start(&shared))).is_err() {
                     shared.poison()
                 }
             })
@@ -166,13 +233,19 @@ impl Drop for UcSession {
     }
 }
 
+/// Longest sleep between checks for stop.
+const STOP_POLL: Duration = Duration::from_millis(4);
+
+/// Sleep until the deadline in bounded slices, checking for stop between them. `thread::sleep` uses a
+/// high-resolution waitable timer on Windows. A timed park follows the process's system timer resolution
+/// instead: 15.6 ms unless raised, and Windows 11 ignores the request of a hidden or minimized window (WP-N1b).
 fn wait(shared: &Shared, deadline: Instant) -> bool {
     while !shared.stopped.load(SeqCst) {
         let now = Instant::now();
         if now >= deadline {
             return true;
         }
-        thread::park_timeout(deadline - now);
+        thread::sleep((deadline - now).min(STOP_POLL));
     }
     false
 }
@@ -189,21 +262,42 @@ fn scheduler(shared: &Shared) {
             if shared.fail_worker.swap(false, SeqCst) {
                 panic!("injected worker panic")
             }
+            // WP-F6 §8.1: under the host lock and before anything the tick writes, the lateness store included.
+            if shared.preflight(&host, 1).is_err() {
+                return;
+            }
             let now = Instant::now();
             shared
                 .lateness
                 .store(now.duration_since(deadline).as_nanos() as u64, SeqCst);
-            shared.step(&mut host).expect("live tick exhausted");
-            drop(host);
+            debug_assert!(crate::fpmode::check().is_ok(), "the worker's FP mode {:#x}", crate::fpmode::current());
+            if let Err(code) = shared.step(&mut host) {
+                shared.terminate(code);
+                return;
+            }
             deadline += interval;
+            // Published with the tick it follows: a reader holding the host lock sees one timeline.
+            shared
+                .next_deadline
+                .store(shared.since_start(deadline), SeqCst);
+            drop(host);
             if deadline > Instant::now() {
                 break;
             }
         }
         // A suspended client discards excess wall-clock debt. No canonical tick is skipped.
+        // The timeline restarts at the next tick, which callers read through uc_schedule.
         let now = Instant::now();
         if deadline <= now {
+            let host = shared.host.lock().unwrap();
             deadline = now + interval;
+            let at = shared.since_start(deadline);
+            // No next tick after the last one (WP-F6 §8.1): the timeline is left as it is.
+            let Some(next) = host.tick.checked_add(1) else { continue };
+            shared.origin_tick.store(next, SeqCst);
+            shared.origin_ns.store(at, SeqCst);
+            shared.next_deadline.store(at, SeqCst);
+            shared.debt_resets.fetch_add(1, SeqCst);
         }
     }
 }

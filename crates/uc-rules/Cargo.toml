@@ -16,3 +16,12 @@ blake3 = "1.8"
 
 [dev-dependencies]
 serde_json.workspace = true
+# Independent exact oracles for WP-F5's aerodynamics tests (rational bisection, high-precision free fall).
+num-bigint = "=0.4.8"
+num-traits = "0.2"
+# The narrow phase's exact rational oracle (WP-F8 §4.5).
+num-integer = "0.1"
+
+[features]
+# The test-only encoding-3 projection for the frozen baselines (WP-F6 §12; `encoding::project_v3`).
+rebaseline = []

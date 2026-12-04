@@ -1,223 +1,226 @@
-//! Integer-only session fixture. Two persistent bodies share a root frame.
-//! A seat belongs to the first body. Its executor step arbitrates all requests
-//! in admission order, including requests made by the second body.
+//! UnrealCitizen's canonical rules.
+//! - The entity registry, its frame tree and the tick dispatch (WP-F1): `world`, `registry`, `command`, `content`,
+//!   `position`, `encoding`.
+//! - The flight-model seam, the reference and substitute models, orientation and the motion lattice (WP-F4): `flight`.
+//! - Hull contact against a content frame's environment, stage 5 (WP-F4 PR 2): `hull`.
+//! - Stage 2, gravity and the body frames' laws (WP-F5): `environment`. The stage modules F6–F8 fill: `quantum`,
+//!   `landing`, `walk`.
+//! - Contact queries against the simulation pack (WP-N6): `contact`.
+//! - The fenced-grant fixture behind the test registrar (WP-N5): `grants`.
+//! - WP-F8 PR 2: a ship's doors and lifts as canonical rows (`aboard`, `lift`), and the walker's capsule motor (`walk`).
 #![forbid(unsafe_code)]
-pub mod grants;
+pub mod aboard;
+pub mod broad;
+pub mod command;
 pub mod contact;
+pub mod content;
+pub mod encoding;
+pub mod environment;
+pub mod flight;
+pub mod grants;
+pub mod hull;
+pub mod interior;
+pub mod landing;
+pub mod lift;
+pub mod placement;
+pub mod position;
+pub mod quantum;
+pub mod registry;
+pub mod terrain;
+pub mod walk;
+pub mod world;
+
+pub use command::{Code, Create, Fence, Incarnation, Op, Outcome};
+pub use content::{Content, ContentFrame, Requirements};
+pub use flight::{FlightModel, Reference, Substitute};
+pub use registry::{Entity, Frame, FrameKind, Holder, Kind, Registry, limits};
+pub use world::{GravitySource, World};
+
+use flight::{ANGULAR_MAX, Environment, Kinematics};
 use uc_core::{
-    executor::{Executor, TICK_HZ},
-    quantize::Quantized,
     rng::TickRng,
-    ruleset::{CodecError, CoreCodec, OrderedInputs, Ruleset, StateView, StepOutput},
+    ruleset::{OrderedInputs, Ruleset, StateView, StepOutput},
 };
-use uc_protocol::{PersistId, RulesetId, UniverseSeed};
+use uc_protocol::RulesetId;
 
-pub const BODIES: [PersistId; 2] = [PersistId(1), PersistId(2)];
-pub const SEAT_BODY: PersistId = BODIES[0];
+/// The rules version (`RulesetId::version`): 5 from WP-F8 PR 2's walker, doors and lifts, 4 from WP-F6's quantum leg (3 was WP-F4's flight rules, 2 WP-F1's registry, 1
+/// the two-body fixture).
+pub const RULES_VERSION: u32 = 5;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Body {
-    pub x_mm: i64,
-    pub vx_mm_s: i64,
-    /// Signed fractional millimetres with denominator TICK_HZ.
-    pub remainder: i64,
-    pub seat_owner: u64,
-}
-
-impl Quantized for Body {
-    fn quantize(&mut self) {}
-}
-
-impl CoreCodec for Body {
-    fn encode(&self, out: &mut Vec<u8>) {
-        for v in [self.x_mm, self.vx_mm_s, self.remainder] {
-            out.extend(v.to_le_bytes());
-        }
-        out.extend(self.seat_owner.to_le_bytes());
-    }
-    fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
-        let words = words::<4>(bytes)?;
-        let body = Self {
-            x_mm: words[0] as i64,
-            vx_mm_s: words[1] as i64,
-            remainder: words[2] as i64,
-            seat_owner: words[3],
-        };
-        if body.remainder.unsigned_abs() >= u64::from(TICK_HZ) || body.seat_owner > BODIES[1].0 {
-            return Err(CodecError("invalid body state"));
-        }
-        Ok(body)
-    }
-}
-
-fn words<const N: usize>(bytes: &[u8]) -> Result<[u64; N], CodecError> {
-    if bytes.len() != 8 * N {
-        return Err(CodecError("invalid record length"));
-    }
-    Ok(std::array::from_fn(|i| {
-        u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap())
-    }))
-}
-
+/// No per-entity inputs or events exist yet: commands are world-level (stage 1), and cross-entity events arrive with
+/// the packages that emit them.
 #[derive(Clone, Copy, Debug)]
-pub enum Action {
-    Thrust(i64),
-    Claim,
-    Release,
-}
-#[derive(Clone, Copy, Debug)]
-pub struct Input {
-    pub actor: PersistId,
-    pub request: u64,
-    pub action: Action,
+pub enum Never {}
+
+/// The rules identity under flight model `M`: the rules version, and a digest over the canonical sources (both models
+/// are among them) and the model's tag (WP-F4 §1 "Identity").
+pub fn rules_id_of<M: FlightModel>() -> RulesetId {
+    let mut h = blake3::Hasher::new_derive_key("UnrealCitizen rules identity v1");
+    h.update(include_bytes!(concat!(env!("OUT_DIR"), "/rules.digest")));
+    h.update(&M::TAG.to_le_bytes());
+    RulesetId {
+        version: RULES_VERSION,
+        digest: *h.finalize().as_bytes(),
+    }
 }
 
-impl CoreCodec for Input {
-    fn encode(&self, out: &mut Vec<u8>) {
-        let (tag, arg) = match self.action {
-            Action::Thrust(delta) => (1, delta),
-            Action::Claim => (2, 0),
-            Action::Release => (3, 0),
-        };
-        for w in [self.actor.0, self.request, tag, arg as u64] {
-            out.extend(w.to_le_bytes());
-        }
-    }
-    fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
-        let [actor, request, tag, arg] = words(bytes)?;
-        let action = match (tag, arg) {
-            (1, v) => Action::Thrust(v as i64),
-            (2, 0) => Action::Claim,
-            (3, 0) => Action::Release,
-            _ => return Err(CodecError("invalid action")),
-        };
+/// This build's production rules identity (the reference model).
+pub fn rules_id() -> RulesetId {
+    rules_id_of::<Reference>()
+}
+
+/// The ruleset: stages 2–6 of one entity's tick (WP-F4 §1 tick order), generic over the flight model. It holds each
+/// vehicle asset's decoded parameters and hull box, in content order, each environment's contact geometry, and which
+/// content frame carries which environment.
+pub struct Rules<M: FlightModel = Reference> {
+    params: Vec<M::Params>,
+    hulls: Vec<Option<hull::HullBox>>,
+    envs: Vec<hull::Env>,
+    frame_env: std::collections::BTreeMap<u32, usize>,
+    /// Each vehicle asset's derived interior (WP-F8 §6), by content ordinal.
+    interiors: Vec<std::sync::Arc<aboard::ShipInterior>>,
+    /// The walker index (WP-F8 §4.5): each vehicle's and each environment's forest, built once, outcome-neutral.
+    vehicle_forests: Vec<broad::Forest>,
+    env_forests: Vec<broad::Forest>,
+}
+impl<M: FlightModel> Rules<M> {
+    /// Decode every vehicle asset's parameters and hull box, and every environment's geometry; content outside the
+    /// model's bounds, or a hull box beyond contact admission, is refused.
+    pub fn new(content: &Content) -> Result<Self, String> {
+        let params = (0..content.vehicles() as u32)
+            .map(|i| M::params(content, i))
+            .collect::<Result<_, _>>()?;
+        let hulls = (0..content.vehicles() as u32)
+            .map(|i| content.vehicle(i).map_or(Ok(None), hull::HullBox::of))
+            .collect::<Result<_, _>>()?;
+        let envs = content.environments().into_iter().map(hull::Env::of).collect();
+        let frame_env = content
+            .frames()
+            .iter()
+            .filter_map(|f| f.environment.map(|e| (f.id, e as usize)))
+            .collect();
+        let vehicle_forests = (0..content.vehicles() as u32)
+            .map(|i| {
+                let pack = content.vehicle(i).expect("a vehicle ordinal");
+                let si = aboard::ShipInterior::new(pack, content.vehicle_interior(i).unwrap_or(&uc_pack::Interior::inert(uc_pack::interior::Owner::Vehicle, pack.apertures.len())));
+                broad::Forest::build(pack, &si.carriage_of, si.lifts.len())
+            })
+            .collect();
+        let env_forests = content.environments().into_iter().map(|p| broad::Forest::build(p, &[], 0)).collect();
+        let interiors = (0..content.vehicles() as u32)
+            .map(|i| {
+                let pack = content.vehicle(i).expect("a vehicle ordinal");
+                let empty;
+                let interior = match content.vehicle_interior(i) {
+                    Some(x) => x,
+                    None => {
+                        empty = uc_pack::Interior::inert(uc_pack::interior::Owner::Vehicle, pack.apertures.len());
+                        &empty
+                    }
+                };
+                std::sync::Arc::new(aboard::ShipInterior::new(pack, interior))
+            })
+            .collect();
         Ok(Self {
-            actor: PersistId(actor),
-            request,
-            action,
+            params,
+            hulls,
+            envs,
+            frame_env,
+            interiors,
+            vehicle_forests,
+            env_forests,
         })
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Applied,
-    Granted,
-    Denied,
-    Released,
-}
-#[derive(Clone, Copy, Debug)]
-pub struct Event {
-    pub actor: PersistId,
-    pub request: u64,
-    pub outcome: Outcome,
-}
-
-impl CoreCodec for Event {
-    fn encode(&self, out: &mut Vec<u8>) {
-        let tag = match self.outcome {
-            Outcome::Applied => 1,
-            Outcome::Granted => 2,
-            Outcome::Denied => 3,
-            Outcome::Released => 4,
-        };
-        for w in [self.actor.0, self.request, tag] {
-            out.extend(w.to_le_bytes());
-        }
+    pub fn params(&self, ordinal: u32) -> Option<&M::Params> {
+        self.params.get(ordinal as usize)
     }
-    fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
-        let [actor, request, tag] = words(bytes)?;
-        let outcome = match tag {
-            1 => Outcome::Applied,
-            2 => Outcome::Granted,
-            3 => Outcome::Denied,
-            4 => Outcome::Released,
-            _ => return Err(CodecError("invalid outcome")),
-        };
-        Ok(Self {
-            actor: PersistId(actor),
-            request,
-            outcome,
-        })
+    /// A vehicle asset's derived interior (WP-F8 §6).
+    pub fn interior(&self, ordinal: u32) -> Option<&std::sync::Arc<aboard::ShipInterior>> {
+        self.interiors.get(ordinal as usize)
+    }
+    pub fn vehicle_forest(&self, ordinal: u32) -> &broad::Forest {
+        &self.vehicle_forests[ordinal as usize]
+    }
+    pub fn env_forest(&self, ordinal: u32) -> &broad::Forest {
+        &self.env_forests[ordinal as usize]
     }
 }
 
-pub struct Toy;
-impl Ruleset for Toy {
-    type CoreState = Body;
-    type CoreInput = Input;
-    type CoreEvent = Event;
+impl<M: FlightModel> Ruleset for Rules<M> {
+    type CoreState = Entity;
+    /// Stage 2's environment sample (WP-F5 §3.1): derived from state and content by `World::advance`, never logged;
+    /// replay recomputes it.
+    type CoreInput = Environment;
+    type CoreEvent = Never;
+    type Content = Content;
     const OVERFLOW_IS_CANONICAL: bool = false;
     fn id(&self) -> RulesetId {
-        RulesetId {
-            version: 1,
-            digest: *include_bytes!(concat!(env!("OUT_DIR"), "/rules.digest")),
-        }
+        rules_id_of::<M>()
     }
     fn step(
         &self,
-        view: &mut StateView<'_, Body>,
-        inputs: &OrderedInputs<'_, Input>,
-        _: &mut TickRng,
-    ) -> StepOutput<Event> {
-        let mut out = StepOutput::default();
-        let body = &mut *view.own;
-        for input in inputs {
-            let outcome = match input.action {
-                _ if !BODIES.contains(&input.actor) => Outcome::Denied,
-                Action::Thrust(delta) if input.actor == view.entity => {
-                    body.vx_mm_s = body.vx_mm_s.saturating_add(delta);
-                    Outcome::Applied
-                }
-                Action::Claim if view.entity == SEAT_BODY && body.seat_owner == 0 => {
-                    body.seat_owner = input.actor.0;
-                    Outcome::Granted
-                }
-                Action::Release if view.entity == SEAT_BODY && body.seat_owner == input.actor.0 => {
-                    body.seat_owner = 0;
-                    Outcome::Released
-                }
-                _ => Outcome::Denied,
+        view: &mut StateView<'_, Entity, Content>,
+        inputs: &OrderedInputs<'_, Environment>,
+        _rng: &mut TickRng,
+    ) -> StepOutput<Never> {
+        let tick = view.tick.0;
+        let e = &mut *view.own;
+        let start = hull::Pose {
+            pos: e.pos,
+            q: e.orientation,
+        };
+        // 2. The environment sample, from the stage-1 snapshot (WP-F5 §3.1): the world computes it for every entity
+        // before any steps, and hands it in as this entity's one input.
+        let env = inputs.iter().next().copied().unwrap_or_default();
+        if let Some(ship) = &mut e.ship {
+            // 3. Model step, from the state stage 1 left.
+            let params = &self.params[e.content as usize];
+            let matrix = e.orientation.matrix();
+            let kinematics = Kinematics {
+                position: e.pos,
+                orientation: e.orientation,
+                matrix,
+                velocity: e.vel,
+                angular: e.angular,
             };
-            out.events.push(Event {
-                actor: input.actor,
-                request: input.request,
-                outcome,
-            });
+            let control = flight::effective(ship, tick);
+            let state = M::decode_state(&ship.model.bytes).expect("restore and create validate the model state");
+            let step = M::step(params, &state, &kinematics, &control, &env);
+            ship.model.bytes.clear();
+            M::encode_state(&step.state, &mut ship.model.bytes);
+            ship.actuation = step.actuation;
+            // 4. Integration: velocity first (row 7), then the rates.
+            e.vel = flight::integrate_velocity(e.vel, &matrix, step.linear, env.gravity);
+            for i in 0..3 {
+                e.angular[i] = e.angular[i].saturating_add(step.dw[i]).clamp(-ANGULAR_MAX, ANGULAR_MAX);
+            }
         }
-        let travel = i128::from(body.vx_mm_s) + i128::from(body.remainder);
-        body.x_mm = body
-            .x_mm
-            .saturating_add((travel / i128::from(TICK_HZ)) as i64);
-        body.remainder = (travel % i128::from(TICK_HZ)) as i64;
-        out
+        // 4. Then the pose, by the new rates.
+        e.orientation = e.orientation.integrate(e.angular);
+        e.pos = position::advance(e.pos, e.vel);
+        // 5. Contact: a ship's hull box against its content frame's environment (WP-F4 §6).
+        if e.ship.is_some()
+            && let Some(&env) = self.frame_env.get(&e.frame)
+            && let Some(Some(hull)) = self.hulls.get(e.content as usize)
+        {
+            let motion = hull::Motion {
+                start,
+                end: hull::Pose {
+                    pos: e.pos,
+                    q: e.orientation,
+                },
+                vel: e.vel,
+                ang: e.angular,
+            };
+            if let hull::Outcome::Changed { pose, vel, ang } = hull::contact(&self.envs[env], hull, motion) {
+                e.pos = pose.pos;
+                e.orientation = pose.q;
+                e.vel = vel;
+                e.angular = ang;
+            }
+        }
+        // 6. Rule-generated frame transitions: the grid crossings run in `World::advance` once every entity has
+        // completed stages 2–5 (WP-F5 §2.5); F7 and F8 add theirs.
+        StepOutput::default()
     }
-}
-
-pub fn world(seed: UniverseSeed) -> Executor<Toy> {
-    let mut executor = Executor::new(Toy, seed);
-    // One millimetre per tick in opposite directions in the synthetic fixture.
-    for (id, sign) in BODIES.into_iter().zip([1, -1]) {
-        executor.insert(
-            id,
-            Body {
-                vx_mm_s: sign * i64::from(TICK_HZ),
-                ..Body::default()
-            },
-        );
-    }
-    executor
-}
-
-/// Content identity of the synthetic pack: frame, seat location and canonical
-/// initial bodies in ID order. The seed affects ticks, never the installed pack.
-pub fn pack_digest() -> [u8; 32] {
-    let mut hash = blake3::Hasher::new_derive_key("UnrealCitizen toy simulation pack v1");
-    hash.update(&uc_protocol::GridId::ROOT.0.to_le_bytes());
-    hash.update(&SEAT_BODY.0.to_le_bytes());
-    for (id, body) in world(UniverseSeed([0; 32])).states() {
-        hash.update(&id.0.to_le_bytes());
-        hash.update(&body.to_canonical());
-    }
-    *hash.finalize().as_bytes()
 }

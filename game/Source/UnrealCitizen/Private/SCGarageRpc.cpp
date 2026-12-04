@@ -50,6 +50,7 @@ FObj SCGarageRpc::Snapshot(UWorld* World, const FString& Entity, bool bIncludeDe
             if (!Row.Size.IsEmpty()) Info->SetStringField(TEXT("size"), Row.Size);
             if (!Row.Error.IsEmpty()) Info->SetStringField(TEXT("reason"), Row.Error);
             if (Row.Ship != INDEX_NONE) Info->SetNumberField(TEXT("ship"), Row.Ship);
+            if (Row.HeldBy) Info->SetNumberField(TEXT("held_by"), double(Row.HeldBy)); // WP-N5b: out in another session
             if (Row.Status == ESCGarageStatus::Retrieving) Info->SetField(TEXT("progress"), Number(Row.Progress));
             if (Row.Status == ESCGarageStatus::InHangar)
             {
@@ -97,6 +98,7 @@ FObj SCGarageRpc::Command(UWorld* World, const FString& Route, const TSharedPtr<
         if (R.Ship != INDEX_NONE) Out->SetNumberField(TEXT("ship"), R.Ship);
         if (R.Occupant != INDEX_NONE) Out->SetNumberField(TEXT("occupant"), R.Occupant);
         if (R.bConfirmStore) Out->SetBoolField(TEXT("confirm_store"), true);
+        if (R.bGrantPending) Out->SetBoolField(TEXT("grant_pending"), true); // WP-N5b: the outcome follows on the row
         return Out;
     }
 

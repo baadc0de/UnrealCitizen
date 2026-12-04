@@ -1,10 +1,76 @@
-//! Fixed-width, caller-owned Win64 ABI records.
-use uc_core::ruleset::Ruleset;
-use uc_rules::Toy;
+//! Fixed-width, caller-owned Win64 ABI v3 records (`docs/work-packages/WP-F1-entity-registry.md` §3; v3.2 in
+//! `WP-F4-flight-rules.md` §5: pilot and demand commands, create orientation, the motion and actuation arrays). v3.3 in
+//! `WP-F6-quantum-leg.md` §8.1: `UC_QUANTUM`, the `UcQuantum` array, the quantum events and `UC_EVENTS_PER_TICK_MAX`.
+//! Records that may grow publish their sizes (`UC_*_SIZE_V3_*`); see the extension rule in `ucsim.h`.
 
-pub const UC_ABI_VERSION: u32 = 2;
+pub const UC_ABI_VERSION: u32 = 3;
 pub const UC_CAP_GRANTS: u64 = 16;
 pub const UC_CAP_PACK: u64 = 32;
+pub const UC_CAP_SCHEDULE: u64 = 64;
+/// N5b: the UC_RENEW grant operation (a holder extends its lease under its fence).
+pub const UC_CAP_RENEW: u64 = 128;
+/// N5b: uc_registrar_seats adds seat mappings to a live registrar.
+pub const UC_CAP_SEAT_CATALOG: u64 = 256;
+/// N5b review: UC_SET, one atomic fenced write of an unheld resource's value (a door's target).
+pub const UC_CAP_SET: u64 = 512;
+/// N5b review: UC_LIFT, a lift carriage as one claimable resource.
+pub const UC_CAP_LIFT: u64 = 1024;
+/// F1: the entity registry (create, destroy, reframe), three-axis motion, uc_lane_receipt.
+pub const UC_CAP_REGISTRY: u64 = 2048;
+/// F1: the tombstone array (UcBuffers and UcPublication v3.1).
+pub const UC_CAP_TOMBSTONES: u64 = 4096;
+/// F4: flight (UC_PILOT, UC_DEMAND, UC_CREATE orientation, UcMotion and UcActuation in v3.2, filled orientation and
+/// angular velocity).
+pub const UC_CAP_FLIGHT: u64 = 8192;
+/// F5: the environment (WP-F5 §2.6): content frames may turn between publications (a spinning body's
+/// `UcFrame.orientation` is its orientation at the publication's tick), and stage 6 may reframe entities across a body's
+/// grid (visible as their frame and membership epoch).
+pub const UC_CAP_ENVIRONMENT: u64 = 16384;
+/// F6: the quantum drive (WP-F6 §8.1): `UC_QUANTUM` orders, the `UcQuantum` array (UcBuffers and UcPublication v3.3), the
+/// quantum events (codes 64–71) and tagged refusal receipts (`result = (21 << 32) | code`).
+pub const UC_CAP_QUANTUM: u64 = 32768;
+/// The floating-point mode check (`docs/04-persistent-universe.md` §3): every call requires the default x86-64 SSE mode
+/// (Windows: the caller's obligation under the x64 calling convention; Linux: a ucsim precondition); every entry point
+/// but `uc_get_api` detects a call made in another mode and refuses it with `UC_BAD_FP_MODE`.
+pub const UC_CAP_FP_MODE: u64 = 65536;
+/// F8 (WP-F8 §7): the walker kind, `UC_WALK`, `UC_DOOR_ORDER`, `UC_LIFT_CALL`, the sensors and the lift's phase machine,
+/// the `UcWalker`, `UcLiftState` and `UcAperture` arrays (UcBuffers and UcPublication v3.4) and `UcStatus` v3.4.
+pub const UC_CAP_WALK: u64 = 131072;
+/// F8 Part B (PR 3): seats, ladders, walking samples and the registrar's retention. Reserved: never advertised by PR 2.
+pub const UC_CAP_WALK_GRANTS: u64 = 262144;
+const _: () = {
+    let caps = [
+        UC_CAP_OFFLINE,
+        UC_CAP_LIVE,
+        UC_CAP_LOOPBACK,
+        UC_CAP_CORPUS,
+        UC_CAP_GRANTS,
+        UC_CAP_PACK,
+        UC_CAP_SCHEDULE,
+        UC_CAP_RENEW,
+        UC_CAP_SEAT_CATALOG,
+        UC_CAP_SET,
+        UC_CAP_LIFT,
+        UC_CAP_REGISTRY,
+        UC_CAP_TOMBSTONES,
+        UC_CAP_FLIGHT,
+        UC_CAP_ENVIRONMENT,
+        UC_CAP_QUANTUM,
+        UC_CAP_FP_MODE,
+        UC_CAP_WALK,
+        UC_CAP_WALK_GRANTS,
+    ];
+    let mut i = 0;
+    while i < caps.len() {
+        assert!(caps[i].is_power_of_two());
+        let mut j = i + 1;
+        while j < caps.len() {
+            assert!(caps[i] & caps[j] == 0, "capability bits are pairwise disjoint");
+            j += 1;
+        }
+        i += 1;
+    }
+};
 pub const UC_SEAT: u32 = 1;
 pub const UC_DOOR: u32 = 2;
 pub const UC_PAD: u32 = 3;
@@ -12,7 +78,10 @@ pub const UC_GARAGE: u32 = 4;
 pub const UC_FLIGHT_CONTROL: u32 = 5;
 pub const UC_CONTACT_GROUP: u32 = 6;
 pub const UC_POSE: u32 = 7;
+pub const UC_LIFT: u32 = 8;
 pub const UC_USE: u32 = 4;
+pub const UC_RENEW: u32 = 5;
+pub const UC_SET: u32 = 6;
 pub const UC_WALKING: u32 = 1;
 pub const UC_SEATED: u32 = 2;
 pub const UC_CAP_OFFLINE: u64 = 1;
@@ -20,6 +89,8 @@ pub const UC_CAP_LIVE: u64 = 2;
 pub const UC_CAP_LOOPBACK: u64 = 4;
 pub const UC_CAP_CORPUS: u64 = 8;
 pub const UC_QUEUE_CAPACITY: u32 = 128;
+/// The most events one tick can publish (WP-F6 §8.1): 3 × UC_QUEUE_CAPACITY + 3 × the live-entity limit 65,536.
+pub const UC_EVENTS_PER_TICK_MAX: u64 = 196_992;
 pub const UC_HISTORY_CAPACITY: u32 = 32;
 /// Live thrust sample lifetime on the session clock.
 pub const UC_INPUT_LIFETIME_NS: u64 = 100_000_000;
@@ -36,11 +107,86 @@ pub const UC_STOPPED: u32 = 7;
 pub const UC_PANIC: u32 = 8;
 pub const UC_POISONED: u32 = 9;
 pub const UC_INCOMPATIBLE: u32 = 10;
+/// The calling thread's MXCSR control bits are not those of `UC_MXCSR_DEFAULT` (FTZ, DAZ, another rounding mode or an
+/// unmasked exception), which breaks the contract of every call (`UC_CAP_FP_MODE`): detected, the call was refused, and
+/// no state read or changed, no output written. Set the default mode around every call (the exception flags may be anything) and repeat it.
+pub const UC_BAD_FP_MODE: u32 = 11;
+/// The floating-point mode every call requires: MXCSR with every exception masked, round to nearest, FTZ and DAZ off.
+pub const UC_MXCSR_DEFAULT: u32 = 0x1F80;
+/// MXCSR's sticky exception flags (bits 0-5): status, not mode; the check ignores them.
+pub const UC_MXCSR_FLAGS: u32 = 0x3F;
 pub const UC_OFFLINE: u32 = 0;
 pub const UC_LIVE: u32 = 1;
+/// Command kinds. Claim and release share their values with the grant operations.
 pub const UC_THRUST: u32 = 1;
 pub const UC_CLAIM: u32 = 2;
 pub const UC_RELEASE: u32 = 3;
+pub const UC_CREATE: u32 = 16;
+pub const UC_DESTROY: u32 = 17;
+pub const UC_REFRAME: u32 = 18;
+/// F4: the registrar's post-transition pilot state; trusted (refused from callers of a bound session).
+pub const UC_PILOT: u32 = 19;
+/// F4: a pilot's demand, held for hold_ticks.
+pub const UC_DEMAND: u32 = 20;
+/// F6: a pilot's quantum order (UcQuantumOrder): applied only when (pilot, flight_epoch) is the ship's occupied pilot.
+pub const UC_QUANTUM: u32 = 21;
+/// F8: a walker's input and action (UcWalk), fenced by the header's frame and frame_epoch and the payload's pose_epoch.
+pub const UC_WALK: u32 = 22;
+/// F8: an order for one aperture of a ship incarnation (UcDoorOrder); the header names the ship (frame and frame_epoch
+/// zero), the acting actor rides in the payload.
+pub const UC_DOOR_ORDER: u32 = 24;
+/// F8: a lift call or close (UcLiftCall), as UC_DOOR_ORDER. Command 23 is reserved for UC_SEATING (F8 Part B) and refused
+/// at admission until then.
+pub const UC_LIFT_CALL: u32 = 25;
+/// UcWalk.action.
+pub const UC_WALK_NONE: u32 = 0;
+pub const UC_WALK_MOUNT_LADDER: u32 = 1;
+pub const UC_WALK_PLACE: u32 = 2;
+/// UcDoorOrder.action.
+pub const UC_DOOR_OPEN: u32 = 1;
+pub const UC_DOOR_CLOSE: u32 = 2;
+pub const UC_DOOR_LOCK: u32 = 3;
+pub const UC_DOOR_UNLOCK: u32 = 4;
+pub const UC_DOOR_CLOSE_AND_LOCK: u32 = 5;
+pub const UC_DOOR_OPEN_AND_UNLOCK: u32 = 6;
+/// UcLiftCall.action.
+pub const UC_LIFT_CALL_STOP: u32 = 0;
+pub const UC_LIFT_CLOSE: u32 = 1;
+/// UcQuantumOrder.action.
+pub const UC_QT_SPOOL: u32 = 1;
+pub const UC_QT_UNSPOOL: u32 = 2;
+pub const UC_QT_TARGET: u32 = 3;
+pub const UC_QT_CLEAR_TARGET: u32 = 4;
+pub const UC_QT_ENGAGE: u32 = 5;
+pub const UC_QT_ABORT: u32 = 6;
+/// Quantum event codes (UcEvent.code; actor and request_id zero), after the tick's command events.
+pub const UC_QT_SPOOLED: u32 = 64;
+pub const UC_QT_CALIBRATED: u32 = 65;
+pub const UC_QT_CALIBRATION_LOST: u32 = 66;
+pub const UC_QT_DEPARTED: u32 = 67;
+pub const UC_QT_ARRIVED: u32 = 68;
+pub const UC_QT_ABORTED: u32 = 69;
+pub const UC_QT_DROPPED: u32 = 70;
+pub const UC_QT_READY: u32 = 71;
+/// A refused UC_QUANTUM receipt's result: `(UC_QUANTUM_REFUSAL_TAG << 32) | code`, code 1 to 21 (WP-F6 §4.4).
+/// The tag is a 64-bit literal (`21ull`), so the shift is defined in C and C++; the header's trailer asserts refusal 1.
+pub const UC_QUANTUM_REFUSAL_TAG: u64 = 21u64;
+/// Flight modes (UcDemand.mode, UcActuation.mode).
+pub const UC_MODE_SCM: u32 = 0;
+pub const UC_MODE_BOOST: u32 = 1;
+pub const UC_MODE_MAXIMUM: u32 = 2;
+pub const UC_MODE_PRECISION: u32 = 3;
+/// The longest demand hold, in ticks.
+pub const UC_HOLD_MAX: u32 = 600;
+/// Entity kinds (UcCreate.kind, UcEntityView.kind).
+pub const UC_KIND_SHIP: u32 = 1;
+pub const UC_KIND_BODY: u32 = 2;
+/// F8: a walker; its content is its actor ordinal (UC_CAP_WALK).
+pub const UC_KIND_WALKER: u32 = 3;
+/// Frame kinds (UcFrame.kind).
+pub const UC_FRAME_ROOT: u32 = 0;
+pub const UC_FRAME_CONTENT: u32 = 1;
+pub const UC_FRAME_SHIP: u32 = 2;
 pub const UC_ACCEPTED: u32 = 1;
 pub const UC_DUPLICATE: u32 = 2;
 pub const UC_STALE: u32 = 3;
@@ -51,10 +197,48 @@ pub const UC_APPLIED: u32 = 7;
 pub const UC_GRANTED: u32 = 8;
 pub const UC_DENIED: u32 = 9;
 pub const UC_RELEASED: u32 = 10;
+/// Defined, unused since v3: every thrust executes in log order (WP-F1 §2).
 pub const UC_SUPERSEDED: u32 = 11;
 pub const UC_CANCELLED: u32 = 12;
 
-/// Local session identity. Copy the bootstrap table's toy_config before changing mode or seed.
+/// Published sizes of the records under the extension rule (WP-F1 §3). A record grows only by a new published size.
+pub const UC_BUFFERS_SIZE_V3_0: u32 = 72;
+pub const UC_BUFFERS_SIZE_V3_1: u32 = 88;
+pub const UC_BUFFERS_SIZE_V3_2: u32 = 120;
+pub const UC_BUFFERS_SIZE_V3_3: u32 = 136;
+pub const UC_BUFFERS_SIZE_V3_4: u32 = 184;
+pub const UC_PUBLICATION_SIZE_V3_0: u32 = 112;
+pub const UC_PUBLICATION_SIZE_V3_1: u32 = 120;
+pub const UC_PUBLICATION_SIZE_V3_2: u32 = 128;
+pub const UC_PUBLICATION_SIZE_V3_3: u32 = 136;
+pub const UC_PUBLICATION_SIZE_V3_4: u32 = 152;
+pub const UC_ADMISSION_SIZE_V3_0: u32 = 48;
+pub const UC_STATUS_SIZE_V3_0: u32 = 72;
+pub const UC_STATUS_SIZE_V3_4: u32 = 104;
+pub const UC_WALKER_SIZE_V3_0: u32 = 176;
+pub const UC_LIFT_STATE_SIZE_V3_0: u32 = 80;
+pub const UC_APERTURE_SIZE_V3_0: u32 = 48;
+pub const UC_SCHEDULE_SIZE_V3_0: u32 = 72;
+pub const UC_SEND_SAMPLE_SIZE_V3_0: u32 = 32;
+pub const UC_GRANT_COMMAND_SIZE_V3_0: u32 = 48;
+pub const UC_GRANT_ADMISSION_SIZE_V3_0: u32 = 56;
+pub const UC_GRANT_VIEW_SIZE_V3_0: u32 = 136;
+pub const UC_SEAT_SPEC_SIZE_V3_0: u32 = 32;
+pub const UC_FRAME_SIZE_V3_0: u32 = 104;
+pub const UC_ENTITY_VIEW_SIZE_V3_0: u32 = 192;
+pub const UC_RECEIPT_SIZE_V3_0: u32 = 56;
+pub const UC_EVENT_SIZE_V3_0: u32 = 64;
+pub const UC_TOMBSTONE_SIZE_V3_0: u32 = 32;
+pub const UC_MOTION_SIZE_V3_0: u32 = 96;
+pub const UC_ACTUATION_SIZE_V3_0: u32 = 88;
+pub const UC_QUANTUM_SIZE_V3_0: u32 = 104;
+/// Frozen for v3 (embedded in UcPublication and the API table): their only size.
+pub const UC_CURSOR_SIZE_V3_0: u32 = 32;
+pub const UC_CONFIG_SIZE_V3_0: u32 = 128;
+/// The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
+pub const UC_CHECKPOINT_MAX_BYTES: u32 = 405_289_256;
+
+/// Local session identity. Copy the bootstrap table's toy_config before changing mode or seed. Frozen for v3.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcConfig {
@@ -70,7 +254,8 @@ pub struct UcConfig {
     pub actor: u64,
 }
 
-/// Header for one fixed-stride command. Size covers the entire UcCommand.
+/// Header for one fixed-stride command. Size covers the entire UcCommand. Entity is the command's lane: its subject,
+/// a create's requested id, or zero for a minted create.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcCommandHeader {
@@ -88,19 +273,212 @@ pub struct UcCommandHeader {
     pub sample_ns: u64,
 }
 
-/// One-tick velocity increment along frame X, in mm/s.
+/// UC_THRUST: one velocity increment in mm/s, in the subject's frame (a test and corpus input; F4 flies by demand).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UcThrust {
-    pub delta_vx_mm_s: i64,
+    pub delta_v_mm_s: [i64; 3],
 }
 
-/// Fixed-stride tagged command. Claim and release use a zero payload.
+/// UC_CREATE: a ship's content is its zero-based vehicle ordinal; a body's is zero. Orientation `(x, y, z, w)`: all
+/// zeros is the identity, anything else is normalised (UC_CAP_FLIGHT; an older library refuses a non-zero one).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcCreate {
+    pub kind: u32,
+    pub frame: u32,
+    pub content: u32,
+    pub reserved: u32,
+    pub pos_mm: [i64; 3],
+    pub vel_mm_s: [i64; 3],
+    pub orientation: [i32; 4],
+}
+
+/// UC_PILOT: the registrar's post-transition state of the ship's FlightControl (actor zero when vacant). Applied only
+/// when its epoch advances the ship's; the header's entity and generation name the ship incarnation.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcPilot {
+    pub actor: u64,
+    pub flight_epoch: u64,
+}
+
+/// UC_DEMAND: ppm of each axis limit (precision mode: v-units, 1/60 µm/s), angular ppm, the mode and the hold. Applied
+/// only when (pilot, flight_epoch) is the ship's occupied pilot; the header names the ship incarnation.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcDemand {
+    pub pilot: u64,
+    pub flight_epoch: u64,
+    pub linear: [i64; 3],
+    pub angular: [i32; 3],
+    pub mode: u32,
+    pub hold_ticks: u32,
+    pub reserved: u32,
+}
+
+/// UC_QUANTUM: the pilot and epoch (the ship's occupied pilot), the action (UC_QT_*) and, for UC_QT_TARGET only, the
+/// destination's ordinal in the world section. Every other payload byte, and the header's frame and frame_epoch, zero.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcQuantumOrder {
+    pub pilot: u64,
+    pub flight_epoch: u64,
+    pub action: u32,
+    pub destination: u32,
+}
+
+/// UC_WALK (F8, WP-F8 §7.2): the walker's input, held for hold_ticks (1 to 60), and its action. Fenced by the header's
+/// frame and frame_epoch (its membership) and pose_epoch (at least 1). move_ppm: forward, right, each within ±10⁶;
+/// facing µdeg below 360,000,000; gait 0 to 5; crouch 0 or 1; action 0 none, 1 MountLadder (F8 Part B: DENIED), 2 Place
+/// (action_ref the target frame, place_mm the feet there); every other byte zero.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcWalk {
+    pub pose_epoch: u64,
+    pub move_ppm: [i32; 2],
+    pub facing: u32,
+    pub gait: u32,
+    pub jump_seq: u32,
+    pub crouch: u32,
+    pub hold_ticks: u32,
+    pub action: u32,
+    pub action_ref: u32,
+    pub action_end: u32,
+    pub place_mm: [i64; 3],
+}
+
+/// UC_DOOR_ORDER (F8, WP-F8 §7.3): the acting actor (non-zero; a bound session's own), the aperture ordinal, the action
+/// (UC_DOOR_*) and access (reserved, zero).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcDoorOrder {
+    pub actor: u64,
+    pub aperture: u32,
+    pub action: u32,
+    pub access: u32,
+    pub reserved: u32,
+}
+
+/// UC_LIFT_CALL (F8, WP-F8 §7.3): the acting actor, the lift and stop ordinals, the action (UC_LIFT_CALL_STOP or
+/// UC_LIFT_CLOSE) and the call source + 1 (0 a bare call; zero with UC_LIFT_CLOSE).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcLiftCall {
+    pub actor: u64,
+    pub lift: u32,
+    pub stop: u32,
+    pub action: u32,
+    pub source: u32,
+}
+
+/// A walker (UC_CAP_WALK, v3.4; WP-F8 §7.4), entity id order: its mode (0 Walking), stance (0 Stand, 1 Crouch), facing
+/// (µdeg), grounded flag, pose epoch, discontinuity, transition sequence and last consumed jump sequence. Bytes 68–175
+/// are reserved for F8 Part B and zero unless UC_CAP_WALK_GRANTS is advertised.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcWalker {
+    pub size: u32,
+    pub version: u32,
+    pub entity: u64,
+    pub generation: u64,
+    pub mode: u32,
+    pub stance: u32,
+    pub facing: u32,
+    pub grounded: u32,
+    pub pose_epoch: u64,
+    pub discontinuity: u64,
+    pub transition_seq: u64,
+    pub jump_seq: u32,
+    pub reserved: [u32; 27],
+}
+
+/// A lift (UC_CAP_WALK, v3.4; WP-F8 §7.4), ship then lift order: phase (0 Idle, 1 Closing, 2 Waiting, 3 Moving,
+/// 4 Opening, 5 Open), the stop it is at, its destination, the stop + 1 whose gateway retry is spent, the phase's
+/// duration and start, the carriage's offset from the rest stop and its last displacement (s-units, v-units; the ship's
+/// frame) and the queued stops + 1 in insertion order.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcLiftState {
+    pub size: u32,
+    pub version: u32,
+    pub ship: u64,
+    pub generation: u64,
+    pub lift: u32,
+    pub phase: u32,
+    pub at: u32,
+    pub dest: u32,
+    pub retry_stop: u32,
+    pub duration: u32,
+    pub start: u64,
+    pub offset: i64,
+    pub vel: i64,
+    pub queue: [u8; 5],
+    pub reserved: [u8; 3],
+}
+
+/// An aperture row that differs from its initial row (UC_CAP_WALK, v3.4; WP-F8 §7.4), ship then aperture order: the
+/// collision the row gives at the published tick, its target, lock, deferral, sensor mark, settling, whether a lift binds
+/// it, its playback credit and the tick its stroke began.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcAperture {
+    pub size: u32,
+    pub version: u32,
+    pub ship: u64,
+    pub generation: u64,
+    pub aperture: u32,
+    pub collision_open: u8,
+    pub reserved: u8,
+    pub target_open: u8,
+    pub locked: u8,
+    pub deferred: u8,
+    pub by_sensor: u8,
+    pub settled: u8,
+    pub lift_bound: u8,
+    pub credit: u32,
+    pub since: u64,
+}
+
+/// UC_REFRAME: the frame to move into.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcReframe {
+    pub frame: u32,
+    pub reserved: u32,
+}
+
+/// UC_CLAIM, UC_RELEASE: the ship whose test seat is claimed or released, and its generation.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UcSeatTarget {
+    pub ship: u64,
+    pub ship_generation: u64,
+}
+
+/// The 96-byte command payload. Every byte a kind does not use must be zero.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union UcPayload {
+    pub thrust: UcThrust,
+    pub create: UcCreate,
+    pub reframe: UcReframe,
+    pub seat: UcSeatTarget,
+    pub pilot: UcPilot,
+    pub demand: UcDemand,
+    pub quantum: UcQuantumOrder,
+    pub walk: UcWalk,
+    pub door: UcDoorOrder,
+    pub lift: UcLiftCall,
+    pub raw: [u64; 12],
+}
+
+/// Fixed-stride tagged command.
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct UcCommand {
     pub header: UcCommandHeader,
-    pub thrust: UcThrust,
+    pub payload: UcPayload,
 }
 
 /// Immediate receipt, stamped at the last sealed tick and at admission on the session clock.
@@ -117,7 +495,8 @@ pub struct UcAdmission {
     pub admitted_ns: u64,
 }
 
-/// Pass an initial zero token for the latest baseline. Otherwise pass back the successful publication cursor.
+/// Pass an initial zero token for the latest baseline. Otherwise pass back the successful publication cursor. Frozen
+/// for v3 (embedded in UcPublication).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcCursor {
@@ -128,7 +507,8 @@ pub struct UcCursor {
     pub serial: u64,
 }
 
-/// Root frame is self-parented. Identity basis, no rotation, local integer millimetres.
+/// A frame: the root (self-parented), a content frame, or a ship's frame (its translation and orientation are its
+/// ship's). Translation in the parent: floor millimetres plus sixtieths. Orientation `(x, y, z, w)` scaled by 2^30.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcFrame {
@@ -136,27 +516,42 @@ pub struct UcFrame {
     pub version: u32,
     pub frame: u32,
     pub parent: u32,
-    pub frame_epoch: u64,
+    pub kind: u32,
+    pub reserved: u32,
+    pub owner: u64,
+    pub epoch: u64,
+    pub pos_mm: [i64; 3],
+    pub sub_mm: [i64; 3],
+    pub orientation: [i32; 4],
 }
 
-/// Frame-local X and velocity along positive X in mm/s. Y and Z are zero. Seat owner zero means vacant.
+/// One entity in its frame. Position = pos_mm + sub_mm / 60 (floor; UcMotion has the exact remainder); vel_mm_s is
+/// rounded half away. Orientation `(x, y, z, w)` scaled by 2^30; angular velocity µdeg/s about body X, Y, Z, rounded
+/// half away (UC_CAP_FLIGHT). A vacant test seat has a zero holder.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcEntityView {
     pub size: u32,
     pub version: u32,
+    pub kind: u32,
     pub frame: u32,
-    pub reserved: u32,
     pub entity: u64,
     pub generation: u64,
+    pub membership_epoch: u64,
     pub authority_epoch: u64,
-    pub x_mm: i64,
-    pub vx_mm_s: i64,
-    pub seat_owner: u64,
+    pub content: u32,
+    pub reserved: u32,
+    pub pos_mm: [i64; 3],
+    pub sub_mm: [i64; 3],
+    pub vel_mm_s: [i64; 3],
+    pub orientation: [i32; 4],
+    pub angular_velocity: [i64; 3],
+    pub seat_holder: u64,
+    pub seat_holder_generation: u64,
     pub sample_tick: u64,
 }
 
-/// Terminal result for (entity, request_id) at its effective tick.
+/// Terminal result for (lane, request_id) at its tick. A create's result is its id and generation its generation.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcReceipt {
@@ -164,9 +559,11 @@ pub struct UcReceipt {
     pub version: u32,
     pub code: u32,
     pub reserved: u32,
-    pub entity: u64,
+    pub lane: u64,
     pub request_id: u64,
     pub tick: u64,
+    pub generation: u64,
+    pub result: u64,
 }
 
 /// Transition identified by publication epoch/revision and (emitter entity, generation, authority_epoch, tick, seq).
@@ -185,7 +582,80 @@ pub struct UcEvent {
     pub request_id: u64,
 }
 
+/// An entity destroyed in the publication's tick, with its last generation (UC_CAP_TOMBSTONES).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcTombstone {
+    pub size: u32,
+    pub version: u32,
+    pub entity: u64,
+    pub generation: u64,
+    pub tick: u64,
+}
+
+/// An entity's exact motion (UC_CAP_FLIGHT, v3.2): exact position = pos_mm × 3,600,000 + s_um3600 in s-units
+/// (1/3,600 µm), velocity in v-units (1/60 µm/s), body angular velocity in w-units (1/60 µdeg/s). Entity id order.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcMotion {
+    pub size: u32,
+    pub version: u32,
+    pub entity: u64,
+    pub generation: u64,
+    pub s_um3600: [i64; 3],
+    pub vel_v: [i64; 3],
+    pub ang_w: [i64; 3],
+}
+
+/// A ship's actuation summary for the tick (UC_CAP_FLIGHT, v3.2): signed ppm demanded and applied on linear X, Y, Z
+/// then angular X, Y, Z, and the canonical pilot (zero when vacant). Entity id order.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcActuation {
+    pub size: u32,
+    pub version: u32,
+    pub entity: u64,
+    pub generation: u64,
+    pub mode: u32,
+    pub reserved: u32,
+    pub demanded: [i32; 6],
+    pub applied: [i32; 6],
+    pub pilot: u64,
+}
+
+/// A ship's quantum drive (UC_CAP_QUANTUM, v3.3; WP-F6 §8.1), a function of its stored state. In Transit: state 3, the phase
+/// of the tick just moved (stage one 1, stage two 2, cruise 3, braking 4), the leg's destination + 1, flags bit 5 when
+/// cut, the route frame, the departure and predicted arrival ticks, the distance travelled and the route length (mm,
+/// floor) and the last tick's speed (mm/s, half away). Outside Transit: the target (destination + 1), the spool, the
+/// cooldown's end and, from the last calibration sample, flags bit 0 calibrated, 1 within the process angle, 2 within
+/// the warning angle, 3 the delay elapsed, 4 inside an obstruction sphere, 6 the sample unavailable, and the
+/// calibration in ppm of its requirement. Entity id order; ships only.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcQuantum {
+    pub size: u32,
+    pub version: u32,
+    pub entity: u64,
+    pub generation: u64,
+    pub state: u32,
+    pub phase: u32,
+    pub destination: u32,
+    pub flags: u32,
+    pub spool: u32,
+    pub spool_ticks: u32,
+    pub calibration_ppm: u32,
+    pub route_frame: u32,
+    pub departure_tick: u64,
+    pub arrival_tick: u64,
+    pub cooldown_end: u64,
+    pub travelled_mm: i64,
+    pub length_mm: i64,
+    pub speed_mm_s: i64,
+}
+
 /// Full state at tick. Counts are required element counts on UC_TOO_SMALL. Only consume cursor on UC_OK or UC_RESYNC.
+/// Set size to a published size before the call. tombstone_count is v3.1; motion_count and actuation_count v3.2;
+/// quantum_count v3.3.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcPublication {
@@ -200,9 +670,22 @@ pub struct UcPublication {
     pub entity_count: u32,
     pub receipt_count: u32,
     pub event_count: u32,
+    pub tombstone_count: u32,
+    pub reserved: u32,
+    pub motion_count: u32,
+    pub actuation_count: u32,
+    pub quantum_count: u32,
+    pub reserved2: u32,
+    /// v3.4 (UC_CAP_WALK).
+    pub walker_count: u32,
+    pub lift_count: u32,
+    pub aperture_count: u32,
+    pub reserved3: u32,
 }
 
-/// Caller-owned output arrays. Set each capacity in elements. Null with zero capacity is a size query.
+/// Caller-owned output arrays. Capacities are elements; strides are bytes, multiples of 8, at least each element's
+/// v3.0 size. Null with zero capacity is a size query. The tombstone triple is v3.1; the motion and actuation triples
+/// are v3.2 and covered together; the quantum triple is v3.3.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct UcBuffers {
@@ -216,6 +699,32 @@ pub struct UcBuffers {
     pub entity_capacity: u32,
     pub receipt_capacity: u32,
     pub event_capacity: u32,
+    pub frame_stride: u32,
+    pub entity_stride: u32,
+    pub receipt_stride: u32,
+    pub event_stride: u32,
+    pub tombstones: *mut UcTombstone,
+    pub tombstone_capacity: u32,
+    pub tombstone_stride: u32,
+    pub motions: *mut UcMotion,
+    pub motion_capacity: u32,
+    pub motion_stride: u32,
+    pub actuations: *mut UcActuation,
+    pub actuation_capacity: u32,
+    pub actuation_stride: u32,
+    pub quantums: *mut UcQuantum,
+    pub quantum_capacity: u32,
+    pub quantum_stride: u32,
+    /// v3.4 (UC_CAP_WALK): the walker, lift and aperture arrays, covered together.
+    pub walkers: *mut UcWalker,
+    pub walker_capacity: u32,
+    pub walker_stride: u32,
+    pub lifts: *mut UcLiftState,
+    pub lift_capacity: u32,
+    pub lift_stride: u32,
+    pub apertures: *mut UcAperture,
+    pub aperture_capacity: u32,
+    pub aperture_stride: u32,
 }
 
 /// Current local state. Age, send, admission, and publication timestamps use monotonic nanoseconds since session creation.
@@ -235,6 +744,31 @@ pub struct UcStatus {
     pub publication_age_ns: u64,
     pub dropped_sends: u64,
     pub last_tick_lateness_ns: u64,
+    /// v3.4 (UC_CAP_WALK): host diagnostics in walker-ticks, zero at creation and after every successful uc_restore,
+    /// never state: moves a link refused, ticks with an overlap, ticks blocked; registrar_skips is F8 Part B's (zero).
+    pub walk_carry_refusals: u64,
+    pub walk_overlaps: u64,
+    pub walk_blocked: u64,
+    pub registrar_skips: u64,
+}
+
+/// The live scheduler's own timeline. next_deadline_ns is when next_tick is scheduled to be sealed. Admission is LATE only
+/// once a target is actually sealed (a delayed scheduler can still admit next_tick after its deadline).
+/// Tick T is scheduled at origin_ns + (T - origin_tick) * interval_ns, for T from origin_tick until the next debt reset.
+/// Offline sessions report zero deadlines and origin. Times are session-clock nanoseconds.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UcSchedule {
+    pub size: u32,
+    pub version: u32,
+    pub sealed_tick: u64,
+    pub next_tick: u64,
+    pub next_deadline_ns: u64,
+    pub origin_tick: u64,
+    pub origin_ns: u64,
+    pub interval_ns: u64,
+    pub debt_resets: u64,
+    pub now_ns: u64,
 }
 
 /// One dequeued loopback message. Byte count includes the publication header and all rows.
@@ -249,7 +783,16 @@ pub struct UcSendSample {
     pub sent_ns: u64,
 }
 
-/// Canonical per-tick results for cross-run comparison. Receipt hash covers every terminal receipt in publication order.
+/// One corpus command: submitted after tick admit_after is sealed (WP-F1 §5).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct UcCorpusCommand {
+    pub admit_after: u64,
+    pub command: UcCommand,
+}
+
+/// Canonical per-tick results for cross-run comparison. The admission hash covers every admission submitted before the
+/// tick; the receipt hash every terminal receipt in publication order.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcCorpusTick {
@@ -258,9 +801,10 @@ pub struct UcCorpusTick {
     pub tick: u64,
     pub state_hash: [u8; 32],
     pub receipt_hash: [u8; 32],
+    pub admission_hash: [u8; 32],
 }
 
-/// Immutable pack-supplied seat mapping, copied at registrar creation. Pilot is zero or one.
+/// Pack-supplied seat mapping, copied at registrar creation or added later with uc_registrar_seats. Pilot is zero or one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct UcSeatSpec {
@@ -354,41 +898,102 @@ zero_record!(
     UcEntityView,
     UcReceipt,
     UcEvent,
+    UcTombstone,
+    UcMotion,
+    UcActuation,
+    UcQuantum,
+    UcWalker,
+    UcLiftState,
+    UcAperture,
     UcPublication,
     UcBuffers,
     UcStatus,
+    UcSchedule,
     UcSendSample,
     UcCorpusTick
 );
 
+impl Default for UcPayload {
+    fn default() -> Self {
+        UcPayload { raw: [0; 12] }
+    }
+}
+impl UcPayload {
+    /// The payload's words; every bit pattern is a valid `[u64; 12]`.
+    pub fn words(&self) -> [u64; 12] {
+        // SAFETY: each variant is plain integers occupying a prefix of the 96 bytes; reading them as words is defined.
+        unsafe { self.raw }
+    }
+}
+impl std::fmt::Debug for UcPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("UcPayload").field(&self.words()).finish()
+    }
+}
+impl PartialEq for UcPayload {
+    fn eq(&self, other: &Self) -> bool {
+        self.words() == other.words()
+    }
+}
+impl Eq for UcPayload {}
+impl std::fmt::Debug for UcCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UcCommand")
+            .field("header", &self.header)
+            .field("payload", &self.payload)
+            .finish()
+    }
+}
+impl PartialEq for UcCommand {
+    fn eq(&self, other: &Self) -> bool {
+        self.header == other.header && self.payload == other.payload
+    }
+}
+impl Eq for UcCommand {}
+
 impl UcConfig {
+    /// The toy session: this build's rules and the synthetic toy content (`crate::toy`).
     pub fn toy() -> Self {
-        let id = Toy.id();
+        let id = uc_rules::rules_id();
         Self {
             mode: UC_OFFLINE,
             rules_version: id.version,
             rules_digest: id.digest,
-            pack_digest: uc_rules::pack_digest(),
+            pack_digest: crate::toy::digest(),
             ..Self::default()
         }
     }
 }
 impl UcCommand {
-    pub fn toy() -> Self {
+    /// A zeroed command of `kind` on `lane`, with the v3 size and version.
+    pub fn new(kind: u32, lane: u64) -> Self {
         Self {
             header: UcCommandHeader {
                 size: size_of::<Self>() as u32,
-                generation: 1,
+                kind,
+                entity: lane,
                 authority_epoch: 1,
-                frame_epoch: 1,
                 ..Default::default()
             },
-            thrust: UcThrust::default(),
+            payload: UcPayload::default(),
         }
     }
 }
 impl UcBuffers {
     pub fn empty() -> Self {
-        Self::default()
+        Self {
+            frame_stride: size_of::<UcFrame>() as u32,
+            entity_stride: size_of::<UcEntityView>() as u32,
+            receipt_stride: size_of::<UcReceipt>() as u32,
+            event_stride: size_of::<UcEvent>() as u32,
+            tombstone_stride: size_of::<UcTombstone>() as u32,
+            motion_stride: size_of::<UcMotion>() as u32,
+            actuation_stride: size_of::<UcActuation>() as u32,
+            quantum_stride: size_of::<UcQuantum>() as u32,
+            walker_stride: size_of::<UcWalker>() as u32,
+            lift_stride: size_of::<UcLiftState>() as u32,
+            aperture_stride: size_of::<UcAperture>() as u32,
+            ..Self::default()
+        }
     }
 }

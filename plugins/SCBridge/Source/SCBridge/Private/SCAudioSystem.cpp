@@ -7,6 +7,7 @@
 #include "SCLights.h"
 #include "Sound/SoundWave.h"
 #include "AudioDevice.h"
+#include "AudioThread.h"
 #include "AudioMixerBlueprintLibrary.h"
 #include "Components/AudioComponent.h"
 #include "Dom/JsonObject.h"
@@ -708,6 +709,16 @@ void USCAudioSubsystem::Deinitialize()
         for (const auto& [Bus, Submix] : BusSubmixes) if (Submix) Order.Add(Submix);
         Order.Sort([&](USoundSubmix& A, USoundSubmix& B) { return Depth(&A) > Depth(&B); });
         for (USoundSubmix* Submix : Order) Device->UnregisterSoundSubmix(Submix, false);
+        // From the game thread the device only queues each unregister for the audio thread, and the submix leaves the
+        // root set when that runs: wait for the queued unloads, so the buses are unrooted (and collectable) once this
+        // subsystem is gone. They live in the transient package, so a world's teardown never marks them either way.
+        FAudioCommandFence Fence;
+        Fence.BeginFence();
+        Fence.Wait();
+        // With the engine default au.RemoveSubmixesFromRoot=1 the load ref count unroots them once no device holds them.
+        // With 0 the mixer keeps every submix it loaded rooted for good, by design, and they are not unrooted here: a
+        // device created later loads every non-dynamic submix (AudioMixerDevice InitSoundSubmixes), so another device
+        // may still hold these. In that mode each world's buses stay (transient, so a teardown never asserts on them).
     }
     BusSubmixes.Reset();
     for (auto& [Id, I] : Instances)
@@ -804,7 +815,13 @@ USoundSubmix* USCAudioSubsystem::BusSubmix(FSCAudioScene& S, uint32 Bus)
     const FSCAudioBus* B = S.Manifest.Buses.Find(Bus);
     if (!B) return nullptr;
     USoundSubmix* Parent = BusSubmix(S, B->Parent); // the master's parent is the engine's main submix
-    USoundSubmix* Submix = NewObject<USoundSubmix>(this, *FString::Printf(TEXT("SCBus_%s"), B->Name.IsEmpty() ? *FString::Printf(TEXT("%u"), Bus) : *B->Name));
+    // Outside the world (the transient package): a registered submix is rooted until the audio device lets it go, which
+    // can outlast this world (another device's registration, au.RemoveSubmixesFromRoot=0), and a world being torn down
+    // asserts on any rooted object under it. BusSubmixes keeps it alive while this subsystem lives; a unique name per
+    // world (PIE clients each have their buses).
+    const FString SubmixName = FString::Printf(TEXT("SCBus_%s"), B->Name.IsEmpty() ? *FString::Printf(TEXT("%u"), Bus) : *B->Name);
+    USoundSubmix* Submix = NewObject<USoundSubmix>(GetTransientPackage(),
+        MakeUniqueObjectName(GetTransientPackage(), USoundSubmix::StaticClass(), FName(*SubmixName)));
     if (Parent)
     {
         Submix->ParentSubmix = Parent;

@@ -132,6 +132,20 @@ UE::Tasks::TTask<FSCOpenResult> FSCBridgeClient::Open(const FString& P4k, const 
             Self->FailLocked(BuildStatus, bPanicked);
             return Panicked();
         }
+        // The archive the session actually opened (WP-F10 §3: auto-discovery gives a concrete path too).
+        char* Path = nullptr;
+        const sc_status PathStatus = sc_archive_path(Self->Handle, &Path);
+        if (PathStatus == SC_STATUS_OK)
+        {
+            Result.ArchivePath = UTF8_TO_TCHAR(Path);
+            sc_free_string(Path);
+        }
+        else if (PathStatus == SC_STATUS_PANIC)
+        {
+            bool bPanicked = false;
+            Self->FailLocked(PathStatus, bPanicked);
+            return Panicked();
+        }
         Result.bOK = true;
         return Result;
     }, UE::Tasks::ETaskPriority::BackgroundNormal);

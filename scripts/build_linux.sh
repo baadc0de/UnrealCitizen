@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Invoked by build_linux.ps1 with the Windows workspace as the initial directory.
+# Invoked by build_linux.ps1 with the Windows workspace as the initial directory; its arguments go to uc-bot.
 set -euo pipefail
 src=$PWD
 dest=$HOME/uc
@@ -8,7 +8,7 @@ export CARGO_ENCODED_RUSTFLAGS=-Ctarget-cpu=x86-64
 unset RUSTUP_TOOLCHAIN
 export PATH="$HOME/.cargo/bin:$PATH"
 target=x86_64-unknown-linux-gnu
-packages=(uc-pack uc-protocol uc-core uc-rules ucsim uc-conformance uc-bot)
+packages=(uc-pack uc-protocol uc-core uc-rules uc-world-walk ucsim uc-conformance uc-bot)
 mkdir -p "$dest/crates" "$CARGO_TARGET_DIR"
 for path in "$dest" "$CARGO_TARGET_DIR"; do
     case $(findmnt -n -o FSTYPE -T "$path") in
@@ -57,5 +57,17 @@ fi
 
 flags=(--locked --no-default-features --target "$target")
 cargo build "${flags[@]}" "${selection[@]}" >&2
-cargo test "${flags[@]}" "${selection[@]}" >&2
-exec cargo run -q "${flags[@]}" -p uc-bot
+# UC_BOT_ONLY=1 (a repeated bot run) skips the tests.
+if [[ ${UC_BOT_ONLY:-} != 1 ]]; then cargo test "${flags[@]}" "${selection[@]}" >&2; fi
+# Bot arguments (WP-N6b: live packs) are passed through; an input file is copied into the Linux filesystem first.
+args=()
+for arg in "$@"; do
+    if [[ -f $arg ]]; then
+        mkdir -p "$HOME/uc-input"
+        cp "$arg" "$HOME/uc-input/"
+        args+=("$HOME/uc-input/$(basename "$arg")")
+    else
+        args+=("$arg")
+    fi
+done
+exec cargo run -q "${flags[@]}" -p uc-bot -- "${args[@]}"
