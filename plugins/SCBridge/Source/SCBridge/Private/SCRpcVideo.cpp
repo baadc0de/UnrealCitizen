@@ -222,7 +222,6 @@ bool FSCVideoRecorder::Start(const FString& InPath, double InFps, double InMaxSe
     Extension = FSceneViewExtensions::NewExtension<FSCRecordExtension>(Viewport);
     Started = NextAt = FPlatformTime::Seconds();
     Phase = EPhase::Recording;
-    FrameCapHold.Set(true);
     UE_LOG(LogSCRpcVideo, Display, TEXT("RPC_RECORD start path=%s fps=%.0f max_s=%.0f width=%d"), *Path, Fps, MaxSeconds, Width);
     return true;
 }
@@ -231,7 +230,6 @@ void FSCVideoRecorder::Stop()
 {
     if (Phase != EPhase::Recording) return;
     Phase = EPhase::Draining;
-    FrameCapHold.Set(false);
     StoppedAt = FPlatformTime::Seconds();
     if (Extension) Extension->Requests = 0;
 }
@@ -345,7 +343,6 @@ void FSCVideoRecorder::Fail(const FString& Why)
 {
     Error = Why;
     Phase = EPhase::Failed;
-    FrameCapHold.Set(false);
     UE_LOG(LogSCRpcVideo, Warning, TEXT("RPC_RECORD failed: %s"), *Why);
 }
 

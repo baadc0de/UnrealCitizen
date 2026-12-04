@@ -1,6 +1,5 @@
 // FSCViewerAutomation: drives LoadEntity from the command line / console; never names an entity itself.
 #include "SCViewerAutomation.h"
-#include "SCLook.h"
 #include "Interfaces/IPluginManager.h"
 #include "SCViewerSubsystem.h"
 #include "SCViewerShell.h"
@@ -106,7 +105,6 @@ FSCViewerAutomation::FSCViewerAutomation(USCViewerSubsystem& InOwner) : Owner(&I
         }
         UE_LOG(LogSCViewerAutomation, Display, TEXT("SCRIPT loaded file=%s steps=%d"), *ScriptFile, Script.Num());
     }
-    SCLook::HoldFrameCap(this, !Script.IsEmpty()); // from before the first tick; Tick keeps it until the route is done
     if (IsRunningCommandlet()) return; // headless hosts call the subsystem directly; one console registration
     // The sc.* commands are process-wide (WP-N1b review): registered by the first automation instance, kept while any lives,
     // and resolved at each invocation to the instance of the world the console ran them in (FSCAutomationTarget). Two PIE
@@ -144,7 +142,6 @@ FSCViewerAutomation::FSCViewerAutomation(USCViewerSubsystem& InOwner) : Owner(&I
 FSCViewerAutomation::~FSCViewerAutomation()
 {
     if (bCommandUser) SCViewerAutomationCommands::Release(Owner.Get());
-    SCLook::HoldFrameCap(this, false);
 }
 
 namespace
@@ -922,8 +919,6 @@ void FSCViewerAutomation::Tick()
 {
     USCViewerSubsystem* S = Owner.Get();
     if (!S) return;
-    // A route loaded and not finished (-SCScript, -SCPlayerDemo) counts frames and seconds: no player's frame cap meanwhile.
-    SCLook::HoldFrameCap(this, !Script.IsEmpty() && StepIndex < Script.Num());
     TickScript(*S);
     ApplyPlayerOptions(*S);
     if (S->IsBusy()) return;

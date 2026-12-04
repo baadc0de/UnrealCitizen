@@ -20,15 +20,11 @@ engine) are gone: WP-E1 replaced them with engine features (light falloff E1-2, 
 Contact occlusion (plan D15): Lumen's short-range AO is traced in ray-traced scenes within 20000 ray-tracing segments (LOOK-7;
 `sc.Look.ShortRangeAO auto|0|1`), where the SSDO applies only its direct term; everywhere else (larger scenes, and without
 hardware ray tracing) the SSDO replaces Lumen's short-range AO.
-An interactive run is capped at 60 frames per second (`USCViewerSettings::FrameRateLimit`, saved; 0 = none), so the player does not
-hold the GPU at 100 % beside a stream encoder. `sc.Look.FrameCap <fps>` changes it for one session (0 = none, -1 = the setting
-again); the engine's own frame rate limit, when the user set one, replaces it; `t.MaxFPS <n>` at the console or on the command
-line outranks all of them (routes set `t.MaxFPS 0`) and survives the engine applying its settings, at its start and at every
-apply (the game engine class `USCGameEngine` refuses the settings' write over it; the editor's engine is UE's).
-What exempts a run is read every tick, and the cap is released while it holds: the editor (PIE), `-unattended` or an automation
-test running, agent mode (the RPC harness without `-Visible`), `-nullrhi`, `-benchmark`, `-DumpMovie`, a fixed time step (an
-offline `/render`), an RPC `/record` while it records, and a scripted route that is loaded and not finished (`-SCScript`,
-`-SCPlayerDemo`).
+No frame cap: the frame rate is the engine's (`t.MaxFPS`, the user's `FrameRateLimit`). A player's cap (holistic review
+REND-6) was withdrawn in the review of PR #117 and is a follow-up with its own design: an explicit `t.MaxFPS` has to survive
+the engine's settings writes, at start and in the frame it is set, without undoing a sequence's frame lock or PIE's rate
+(the reviewer's suggestion: a `UGameUserSettings` subclass overriding `GetEffectiveFrameRateLimit()`, keeping the saved
+settings when `GameUserSettingsClassName` changes).
 Glass reflectance is a look value too (2026-11-19, [verification/WP-U3b.md](verification/WP-U3b.md) §14.9): every glass
 instance reflects `max(F0 × GlassReflectanceScale, GlassReflectanceFloor)` (the floor only where the game's F0 is not 0),
 `USCViewerSettings` defaults, not saved; `sc.Look.GlassReflectance <scale> [<floor>]` sets both for one session

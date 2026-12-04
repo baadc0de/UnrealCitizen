@@ -49,11 +49,6 @@
 #include "SceneManagement.h"
 #include "Containers/Ticker.h"
 #include "AutoExposureConversion.h"
-#include "Engine/Engine.h"
-#include "GameFramework/GameUserSettings.h"
-#include "Misc/AgentMode.h"
-#include "Misc/App.h"
-#include "RHI.h"
 
 static FAutoConsoleCommandWithWorldAndArgs GSCLookPP(
     TEXT("sc.Look.PP"), TEXT("sc.Look.PP <PostProcessSettings field> <value>: set it (and its override) on every unbound post-process volume"),
@@ -415,131 +410,12 @@ static bool UpdateRunQuality()
     return true;
 }
 
-// The player's frame cap (holistic review REND-6): an interactive run draws no more frames than the cap. Uncapped, a ~7 ms
-// frame runs at ~140 fps, holds the GPU at 100 % and competes with the stream encoder on the same GPU (the owner views
-// demos as a 60 fps stream). Console: sc.Look.FrameCap <fps> (0 = none, -1 = the settings again); `t.MaxFPS <n>` at the
-// console or on the command line outranks all of it, which is how routes and benchmarks stay uncapped.
-static TAutoConsoleVariable<int32> CVarFrameCap(
-    TEXT("sc.Look.FrameCap"), -1,
-    TEXT("Frame cap of an interactive run in fps: -1 the settings (the engine's FrameRateLimit when set, else "
-         "USCViewerSettings::FrameRateLimit, 60 by default), 0 none. A t.MaxFPS set at the console or on the command line wins."));
-
-float SCLook::FrameCap(int32 ConsoleCap, float EngineLimit, int32 ViewerLimit)
-{
-    if (ConsoleCap >= 0) return float(ConsoleCap);
-    return EngineLimit > 0.f ? EngineLimit : float(FMath::Max(ViewerLimit, 0));
-}
-
-// What exempts a run is read live, every tick: an automation test, a route or an offline render can start long after the
-// first tick, and the cap is released while one runs (PR #117 round 1).
-static TSet<const void*> GFrameCapHolders;
-void SCLook::HoldFrameCap(const void* Holder, bool bHold)
-{
-    if (bHold) GFrameCapHolders.Add(Holder);
-    else GFrameCapHolders.Remove(Holder);
-}
-SCLook::FFrameCapRun SCLook::FFrameCapRun::Live()
-{
-    FFrameCapRun Run;
-    Run.bEditor = GIsEditor;
-    Run.bCommandlet = IsRunningCommandlet();
-    Run.bNullRHI = GUsingNullRHI;
-    Run.bUnattended = FApp::IsUnattended(); // includes GIsAutomationTesting, which changes during a run
-    Run.bBenchmark = FApp::IsBenchmarking();
-    Run.bAgentMode = UE::AgentMode::IsEnabled();
-    Run.bDumpingMovie = GIsDumpingMovie != 0;
-    Run.bFixedTimeStep = FApp::UseFixedTimeStep();
-    Run.bHeld = !GFrameCapHolders.IsEmpty();
-    return Run;
-}
-
-TOptional<float> SCLook::StepFrameCap(FFrameCapState& State, bool bExempt, float Current, bool bExplicit, float Desired, float EngineLimit)
-{
-    if (bExplicit)
-    {
-        State.bOwned = false; // theirs, whatever the run is; nothing of the viewer's is left in the variable
-        return {};
-    }
-    if (bExempt)
-    {
-        const bool bRelease = State.bOwned && Current == State.Owned && Current != FMath::Max(EngineLimit, 0.f);
-        State.bOwned = false;
-        return bRelease ? TOptional<float>(FMath::Max(EngineLimit, 0.f)) : TOptional<float>();
-    }
-    if (Current == Desired) return {};
-    State.bOwned = true;
-    State.Owned = Desired;
-    return Desired;
-}
-bool SCLook::KeepsExplicitFrameRate(EConsoleVariableFlags CurrentBy, float Incoming, float SettingsLimit)
-{
-    return (CurrentBy & ECVF_SetByMask) > ECVF_SetByGameSetting && Incoming == FMath::Max(SettingsLimit, 0.f);
-}
-
-static SCLook::FFrameCapState GFrameCap;
-SCLook::FFrameCapState& SCLook::FrameCapState()
-{
-    return GFrameCap;
-}
-static IConsoleVariable* MaxFPSVariable()
-{
-    static IConsoleVariable* MaxFPS = IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS"));
-    return MaxFPS;
-}
-void SCLook::FollowFrameCap(const FFrameCapRun& Run)
-{
-    IConsoleVariable* MaxFPS = MaxFPSVariable();
-    if (!MaxFPS || !GEngine) return;
-    UGameUserSettings* User = GEngine->GetGameUserSettings();
-    const float EngineLimit = User ? User->GetFrameRateLimit() : 0.f;
-    const int32 Console = CVarFrameCap.GetValueOnGameThread(), Viewer = USCViewerSettings::Get()->FrameRateLimit;
-    const bool bExempt = Run.Exempt(), bWasOwned = GFrameCap.bOwned;
-    const TOptional<float> Write = StepFrameCap(GFrameCap, bExempt, MaxFPS->GetFloat(), (MaxFPS->GetFlags() & ECVF_SetByMask) > ECVF_SetByGameSetting,
-                                                FrameCap(Console, EngineLimit, Viewer), EngineLimit);
-    if (!Write.IsSet()) return;
-    MaxFPS->Set(Write.GetValue(), ECVF_SetByGameSetting);
-    if (bExempt)
-    {
-        UE_LOG(LogTemp, Display, TEXT("LOOK frame_cap released fps=%g (editor=%d commandlet=%d nullrhi=%d unattended=%d benchmark=%d agent=%d dump_movie=%d fixed_step=%d held=%d)"),
-               Write.GetValue(), Run.bEditor, Run.bCommandlet, Run.bNullRHI, Run.bUnattended, Run.bBenchmark, Run.bAgentMode, Run.bDumpingMovie,
-               Run.bFixedTimeStep, Run.bHeld);
-    }
-    else
-    {
-        UE_LOG(LogTemp, Display, TEXT("LOOK frame_cap fps=%g (sc.Look.FrameCap %d, engine limit %g, viewer limit %d%s)"), Write.GetValue(), Console,
-               EngineLimit, Viewer, bWasOwned ? TEXT("") : TEXT("; taken"));
-    }
-}
-
-// sc.Look.ApplyGameSettings [vsync <0|1>] [maxfps <n>]: UGameUserSettings::ApplySettings as a settings screen calls it
-// (optionally after a VSync change, or right after `t.MaxFPS <n>` at console priority in the same frame, before any tick),
-// for checking what an apply does to the frame cap and to an explicit t.MaxFPS. It saves the user's settings.
-static FAutoConsoleCommand GSCLookApplyGameSettings(
-    TEXT("sc.Look.ApplyGameSettings"),
-    TEXT("sc.Look.ApplyGameSettings [vsync <0|1>] [maxfps <n>]: apply (and save) the engine's game user settings (diagnostic)"),
-    FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) {
-        UGameUserSettings* User = GEngine ? GEngine->GetGameUserSettings() : nullptr;
-        if (!User) return;
-        for (int32 I = 0; I + 1 < Args.Num(); I += 2)
-        {
-            if (Args[I] == TEXT("vsync")) User->SetVSyncEnabled(FCString::Atoi(*Args[I + 1]) != 0);
-            else if (Args[I] == TEXT("maxfps"))
-                if (IConsoleVariable* Var = MaxFPSVariable()) Var->Set(FCString::Atof(*Args[I + 1]), ECVF_SetByConsole);
-        }
-        User->ApplySettings(false);
-        const IConsoleVariable* MaxFPS = MaxFPSVariable();
-        UE_LOG(LogTemp, Display, TEXT("LOOK game_settings applied vsync=%d engine_limit=%g t.MaxFPS=%g"), User->IsVSyncEnabled(), User->GetFrameRateLimit(),
-               MaxFPS ? MaxFPS->GetFloat() : -1.f);
-    }));
-
 void SCLook::FollowQualityChanges()
 {
     if (UpdateRunQuality())
         UE_LOG(LogTemp, Display, TEXT("LOOK run_quality reapplied gi=%d reflections=%d (saved gi=%d reflections=%d)"),
                RunLevels(GRunFrom).GlobalIlluminationQuality, RunLevels(GRunFrom).ReflectionQuality,
                GRunFrom.GlobalIlluminationQuality, GRunFrom.ReflectionQuality);
-    FollowFrameCap(FFrameCapRun::Live());
-    FSCLights::FollowMegaLightsLive();
 }
 
 void SCLook::EndRunQuality()

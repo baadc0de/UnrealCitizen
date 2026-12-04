@@ -2,7 +2,8 @@
 // up to 32 virtual shadow maps per pixel and holds 60 fps with dynamic resolution (SCLook).
 // SCBridge.Look.BasicLightingShadows: without MegaLights only the authored casters cast shadows; room confinement follows
 // its setting on every machine; the session's overrides change neither setting (FSCLights::RefreshShadows); a loaded
-// vehicle follows MegaLights switched on and off after its load (FSCLights::FollowMegaLights).
+// vehicle follows MegaLights switched on and off after its load, and a load completed between two ticks, in its own world
+// only (FSCLights::FollowMegaLights).
 // SCBridge.Look.MegaLightsGate: the MegaLights state follows the fork's gates, inline ray tracing included.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
@@ -136,18 +137,42 @@ bool FSCBasicLightingShadows::RunTest(const FString&)
     TestFalse(TEXT("an unauthored light does not cast without MegaLights"), bool(Unauthored->CastShadows));
     TestFalse(TEXT("an unauthored area-only light does not cast"), bool(InA->CastShadows));
     TestTrue(TEXT("an authored area-only caster casts"), bool(InB->CastShadows));
+    // The tick's reconciliation (FSCLights::FollowMegaLights), in the fixture world only. A vehicle of a second world stands
+    // for the editor level during PIE: it is never changed.
+    UWorld* OtherWorld = UWorld::CreateWorld(EWorldType::Game, false);
+    auto* Bystander = OtherWorld->SpawnActor<ASCVehicle>();
+    auto* BystanderLight = NewObject<UPointLightComponent>(Bystander, NAME_None, RF_Transient);
+    Bystander->Lights.Add(BystanderLight);
+    FSCImportedLightState& BystanderState = Bystander->LightStates.AddDefaulted_GetRef();
+    BystanderState.Component = BystanderLight;
+    BystanderState.Name = TEXT("Bystander");
+    FSCLights::RefreshShadows(Bystander, false);
+    TestFalse(TEXT("the other world's unauthored light: no shadow"), bool(BystanderLight->CastShadows));
+    TestEqual(TEXT("first tick, MegaLights off as at the load: nothing to change"), FSCLights::FollowMegaLights(World, false), 0);
     // MegaLights switched on after the load, then off again (a route's r.MegaLights.Allowed 0): the loaded vehicle follows,
-    // once per change (FSCLights::FollowMegaLights; the tick calls it with the live state).
-    TestTrue(TEXT("MegaLights on: the loaded vehicle is refreshed"), FSCLights::FollowMegaLights(true) >= 1);
+    // once per change.
+    TestEqual(TEXT("MegaLights on: the loaded vehicle is refreshed"), FSCLights::FollowMegaLights(World, true), 1);
     TestTrue(TEXT("MegaLights on: its state"), Vehicle->bMegaLightsActive);
     TestTrue(TEXT("MegaLights on: an unauthored light casts (the look)"), bool(Unauthored->CastShadows));
     TestTrue(TEXT("MegaLights on: an unauthored area-only light casts"), bool(InA->CastShadows));
-    TestEqual(TEXT("MegaLights on, unchanged: nothing more"), FSCLights::FollowMegaLights(true), 0);
-    TestTrue(TEXT("MegaLights off: the loaded vehicle is refreshed"), FSCLights::FollowMegaLights(false) >= 1);
+    TestEqual(TEXT("MegaLights on, unchanged: nothing more"), FSCLights::FollowMegaLights(World, true), 0);
+    // A load completed between two ticks (WaitForLoad pumps it without the tick) while MegaLights was briefly off: the load
+    // applied the off policy, and by the next tick MegaLights is on again, the state this world last saw. The load marked
+    // the vehicle, so it is reconciled although the state did not change.
+    FSCLights::RefreshShadows(Vehicle, false); // what the load path does (RefreshLightShadowPolicy, under MegaLights off)
+    TestFalse(TEXT("loaded under MegaLights off: the unauthored light has no shadow"), bool(Unauthored->CastShadows));
+    TestEqual(TEXT("next tick, MegaLights on as before: the new load is reconciled"), FSCLights::FollowMegaLights(World, true), 1);
+    TestTrue(TEXT("reconciled: the unauthored light casts"), bool(Unauthored->CastShadows));
+    TestEqual(TEXT("and only once"), FSCLights::FollowMegaLights(World, true), 0);
+    TestEqual(TEXT("MegaLights off: the loaded vehicle is refreshed"), FSCLights::FollowMegaLights(World, false), 1);
     TestFalse(TEXT("MegaLights off: its state"), Vehicle->bMegaLightsActive);
     TestFalse(TEXT("MegaLights off: the unauthored light stops casting"), bool(Unauthored->CastShadows));
     TestTrue(TEXT("MegaLights off: the authored caster still casts"), bool(Authored->CastShadows));
-    TestEqual(TEXT("MegaLights off, unchanged: nothing more"), FSCLights::FollowMegaLights(false), 0);
+    TestEqual(TEXT("MegaLights off, unchanged: nothing more"), FSCLights::FollowMegaLights(World, false), 0);
+    TestFalse(TEXT("the other world's vehicle: untouched (state)"), Bystander->bMegaLightsActive);
+    TestFalse(TEXT("the other world's vehicle: untouched (shadow)"), bool(BystanderLight->CastShadows));
+    Bystander->Destroy();
+    OtherWorld->DestroyWorld(false);
     // Confinement follows the setting (off), not the machine: a prepared level's confined channels are undone at load.
     for (const UPointLightComponent* Light : {Authored, Unauthored, InA, InB, Outside})
         TestEqual(TEXT("not confined: every channel"), Channels(Light), 7);

@@ -7,7 +7,6 @@
 #include "CoreMinimal.h"
 #include "Dom/JsonObject.h"
 #include "HAL/PlatformProcess.h"
-#include "SCLook.h"
 #include <atomic>
 
 class FSCRecordExtension;
@@ -40,9 +39,6 @@ private:
     void Collect();
     EPhase Phase = EPhase::Idle;
     TSharedPtr<FSCRecordExtension, ESPMode::ThreadSafe> Extension;
-    // The player's frame cap is held off while frames are requested (Start to Stop, or Fail); released at shutdown by
-    // its destructor. A capped viewer would deliver at most the cap's frames per second (PR #117 round 2).
-    SCLook::FFrameCapHold FrameCapHold;
     FString Path, FrameDir, Error, Format;
     double Fps = 30, MaxSeconds = 300, Started = 0, NextAt = 0, StoppedAt = 0;
     int32 Width = 0;

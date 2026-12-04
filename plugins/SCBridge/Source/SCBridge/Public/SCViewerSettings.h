@@ -100,14 +100,6 @@ public:
     static constexpr float LookStarBloom = 0.f; // the adjudicated StarBloom (LOOK-8); the migration's target
     // The traced short-range AO budget (LOOK-7) is no longer a saved setting but a constant,
     // SCLook::TracedShortRangeAOMaxSegments: a saved TracedShortRangeAOMaxSegments line is ignored (holistic review REND-1).
-    /** Frame cap of an interactive run, in frames per second; 0 = none (holistic review REND-6). 60 by default: uncapped,
-     *  the player draws ~140 fps, holds the GPU at 100 % and competes with the stream encoder the owner views demos through.
-     *  The engine's own limit (UGameUserSettings::FrameRateLimit), when the user set one, replaces it; console
-     *  sc.Look.FrameCap <fps>, and `t.MaxFPS` at the console or on the command line outranks both (SCLook::FrameCap) and
-     *  survives the engine applying its settings (USCGameEngine). The editor, automation, captures, offline renders and scripted routes
-     *  are not capped while they run (SCLook::FFrameCapRun, read every tick). A host choice, not game data. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") int32 FrameRateLimit = DefaultFrameRateLimit;
-    static constexpr int32 DefaultFrameRateLimit = 60; // the stream's rate
     /** How much more dirt faces pointing down get than faces pointing up (0 = even, 1 = all below); a viewer
      *  choice for a landed ship (the game's direction-dependent dirt is run-time state). */
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") float DirtUnderside = 0.5f;

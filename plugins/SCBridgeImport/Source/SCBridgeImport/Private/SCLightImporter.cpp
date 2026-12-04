@@ -71,6 +71,7 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
 {
     auto Basis = [bHelperFrame](FVector V) { return FSCLights::ContainerBasis(V, bHelperFrame); };
     Vehicle->bMegaLightsActive = MegaLightsActive();
+    FSCLights::NoteMegaLightsPolicy(Vehicle); // reconciled on the next tick if MegaLights changes before it
     const double ShadowRadius = FSCLights::ShadowRadiusThreshold(Instance.LightJson);
     int32 NonUnitSpecular = 0;
     ON_SCOPE_EXIT

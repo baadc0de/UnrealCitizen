@@ -43,14 +43,19 @@ public:
      *  machine that prepared it): Vehicle->bMegaLightsActive, each local light's shadow (CastsShadow) and each light's
      *  lighting channels (FSCLightAreas::ConfineLights). */
     static void RefreshShadows(ASCVehicle* Vehicle);
-    /** RefreshShadows for a given MegaLights state (the live one is SCLightJson::MegaLightsActive). */
+    /** RefreshShadows for a given MegaLights state (the live one is SCLightJson::MegaLightsActive). Both mark the vehicle
+     *  for FollowMegaLights' next reconciliation. */
     static void RefreshShadows(ASCVehicle* Vehicle, bool bMegaLightsActive);
     /** MegaLights can change after a load (console, a route's `r.MegaLights.Allowed 0`, Basic lighting switched at run
-     *  time): every loaded vehicle whose policy was applied for the other state is refreshed (RefreshShadows). Returns how
-     *  many were. FollowMegaLightsLive does it once per change of the live state; the subsystem's tick calls it
-     *  (SCLook::FollowQualityChanges). PR #117 round 2. */
-    static int32 FollowMegaLights(bool bMegaLightsActive);
-    static void FollowMegaLightsLive();
+     *  time), and a vehicle can finish loading between two ticks (a load pumped by WaitForLoad) under a state the next
+     *  tick no longer has. In World only: when the state differs from the one this world last saw, every vehicle of World
+     *  whose policy was applied for the other state is refreshed; and every vehicle RefreshShadows marked since (each load
+     *  does) is reconciled with the state, changed or not. Returns how many vehicles were refreshed. The viewer
+     *  subsystem's tick calls FollowMegaLightsLive with its game world (PR #117 rounds 2 and 3). */
+    static int32 FollowMegaLights(UWorld* World, bool bMegaLightsActive);
+    /** Marks a vehicle whose policy was just applied (an import, RefreshShadows) for the next FollowMegaLights of its world. */
+    static void NoteMegaLightsPolicy(ASCVehicle* Vehicle);
+    static void FollowMegaLightsLive(UWorld* World);
     /** Put the light's authored state StateKey (`defaultState`, `auxiliaryState`, `emergencyState`, ...) on light Index of
      *  Vehicle->LightStates: intensity (StateCandela), colour and style. False when the light authors no such state. */
     static bool ApplyState(ASCVehicle* Vehicle, int32 Index, FName StateKey);

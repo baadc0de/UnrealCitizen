@@ -54,15 +54,32 @@ bool SCLightJson::ConsoleEnabled(const TCHAR* Name)
     const auto* CVar = IConsoleManager::Get().FindConsoleVariable(Name);
     return CVar && CVar->GetInt() != 0;
 }
+namespace
+{
+// A console variable found once and read live (the tick asks every frame: the console manager warns at 500 lookups by
+// name, PR #117 round 3). Looked up again while the renderer has not registered it yet.
+struct FCachedConsoleVariable
+{
+    const TCHAR* Name;
+    IConsoleVariable* Var = nullptr;
+    bool Enabled()
+    {
+        if (!Var) Var = IConsoleManager::Get().FindConsoleVariable(Name);
+        return Var && Var->GetInt() != 0;
+    }
+};
+}
 SCLightJson::FMegaLightsGate SCLightJson::FMegaLightsGate::Live()
 {
+    static FCachedConsoleVariable EnableForProject{TEXT("r.MegaLights.EnableForProject")}, Allowed{TEXT("r.MegaLights.Allowed")},
+        HardwareRayTracing{TEXT("r.MegaLights.HardwareRayTracing")};
     FMegaLightsGate G;
     G.bRHI = !GUsingNullRHI;
-    G.bEnableForProject = ConsoleEnabled(TEXT("r.MegaLights.EnableForProject"));
-    G.bAllowed = ConsoleEnabled(TEXT("r.MegaLights.Allowed"));
+    G.bEnableForProject = EnableForProject.Enabled();
+    G.bAllowed = Allowed.Enabled();
     G.bShaders = ShouldCompileMegaLightsShaders(GMaxRHIShaderPlatform);
     G.bRayTracing = IsRayTracingEnabled(GMaxRHIShaderPlatform);
-    G.bHardwareRayTracing = ConsoleEnabled(TEXT("r.MegaLights.HardwareRayTracing"));
+    G.bHardwareRayTracing = HardwareRayTracing.Enabled();
     G.bInlineRayTracing = CanUseInlineRayTracing(GMaxRHIShaderPlatform);
     return G;
 }
@@ -236,35 +253,65 @@ void FSCLights::RefreshShadows(ASCVehicle* Vehicle)
 {
     RefreshShadows(Vehicle, MegaLightsActive());
 }
+// Vehicles whose policy was applied since their world's last reconciliation (FollowMegaLights).
+static TSet<TWeakObjectPtr<ASCVehicle>> GMegaLightsPending;
+static void ApplyShadowPolicy(ASCVehicle* Vehicle, bool bMegaLightsActive);
 void FSCLights::RefreshShadows(ASCVehicle* Vehicle, bool bMegaLightsActive)
 {
+    if (!Vehicle) return;
+    NoteMegaLightsPolicy(Vehicle);
+    ApplyShadowPolicy(Vehicle, bMegaLightsActive);
+}
+void FSCLights::NoteMegaLightsPolicy(ASCVehicle* Vehicle)
+{
+    if (Vehicle) GMegaLightsPending.Add(Vehicle);
+}
+static void ApplyShadowPolicy(ASCVehicle* Vehicle, bool bMegaLightsActive)
+{
     Vehicle->bMegaLightsActive = bMegaLightsActive;
-    const bool bEvery = EveryLightCastsNow(Vehicle->bMegaLightsActive);
+    const bool bEvery = FSCLights::EveryLightCastsNow(Vehicle->bMegaLightsActive);
     for (const auto& State : Vehicle->LightStates)
         if (auto* Local = Cast<ULocalLightComponent>(State.Component))
-            Local->SetCastShadows(CastsShadow(State.bFallbackShadow, bEvery));
+            Local->SetCastShadows(FSCLights::CastsShadow(State.bFallbackShadow, bEvery));
     FSCLightAreas::ConfineLights(Vehicle);
 }
 
-int32 FSCLights::FollowMegaLights(bool bMegaLightsActive)
+int32 FSCLights::FollowMegaLights(UWorld* World, bool bMegaLightsActive)
 {
+    if (!World) return 0;
+    // The state this world last saw (a PIE session's world and the editor's are apart; stale worlds dropped).
+    static TMap<TWeakObjectPtr<UWorld>, bool> LastSeen;
+    for (auto It = LastSeen.CreateIterator(); It; ++It)
+        if (!It.Key().IsValid()) It.RemoveCurrent();
+    const bool* Last = LastSeen.Find(World);
+    const bool bChanged = !Last || *Last != bMegaLightsActive;
+    LastSeen.Add(World, bMegaLightsActive);
     int32 Refreshed = 0;
-    for (TObjectIterator<ASCVehicle> It; It; ++It)
-        if (IsValid(*It) && !It->IsTemplate() && It->bMegaLightsActive != bMegaLightsActive)
+    auto Reconcile = [&](ASCVehicle* Vehicle) {
+        if (Vehicle->bMegaLightsActive == bMegaLightsActive) return;
+        ApplyShadowPolicy(Vehicle, bMegaLightsActive);
+        ++Refreshed;
+    };
+    for (auto It = GMegaLightsPending.CreateIterator(); It; ++It)
+    {
+        ASCVehicle* Vehicle = It->Get();
+        if (!IsValid(Vehicle)) It.RemoveCurrent();
+        else if (Vehicle->GetWorld() == World)
         {
-            RefreshShadows(*It, bMegaLightsActive);
-            ++Refreshed;
+            Reconcile(Vehicle); // loaded since the last tick: whatever the state did meanwhile
+            It.RemoveCurrent();
         }
+    }
+    if (bChanged)
+        for (TActorIterator<ASCVehicle> It(World); It; ++It) Reconcile(*It);
     return Refreshed;
 }
-void FSCLights::FollowMegaLightsLive()
+void FSCLights::FollowMegaLightsLive(UWorld* World)
 {
-    static TOptional<bool> Last;
+    if (!World) return;
     const bool bNow = MegaLightsActive();
-    if (Last.IsSet() && Last.GetValue() == bNow) return;
-    Last = bNow;
-    if (const int32 Refreshed = FollowMegaLights(bNow))
-        UE_LOG(LogTemp, Display, TEXT("LOOK megalights_changed active=%d vehicles_refreshed=%d"), bNow, Refreshed);
+    if (const int32 Refreshed = FollowMegaLights(World, bNow))
+        UE_LOG(LogTemp, Display, TEXT("LOOK megalights_followed active=%d vehicles_refreshed=%d"), bNow, Refreshed);
 }
 
 // Applies the policy to every vehicle of the world and logs what is in effect.
