@@ -24,9 +24,21 @@
         @{ Match = '^UCCONTACT skipped: start the editor with -Scenario=c2_hangar -UCContactRules=<rules\.json> -UCContactOut=<unreal\.json> .*$'; Kind = 'gate'; Test = 'UnrealCitizen.Contact.Gate'
            Gate = 'the contact gate, on the prepared scenario (it fails unless this run''s Unreal outcomes are written and compared); the clearance placements add -Scenario phase1_clearance -Vehicle <record> -Environment <i>'
            Run = '& scripts/contact_gate.ps1 -Scenario c2_hangar' }
-        @{ Match = '^UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar$'; Kind = 'gate'; Test = 'UnrealCitizen.Grants.PIE.Scenario'
-           Gate = 'the scenario races, on the prepared c2_hangar; the test also retrieves a Golem from the Garage, which lists prepared ship levels only, so a scenario with the Golem (golem_showcase) is prepared too (without it the test fails: "This ship is not in your fleet")'
-           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Scenario -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy$'; Kind = 'gate'; Test = 'UnrealCitizen.Grants.PIE.Scenario'
+           Gate = 'the scenario races, on the prepared c2_hangar with the legacy session fixture (WP-F9 2.2: a bundle scenario otherwise opens a strict session); the test also retrieves a Golem from the Garage, which lists prepared ship levels only, so a scenario with the Golem (golem_showcase) is prepared too (without it the test fails: "This ship is not in your fleet")'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Scenario -RequireWitness -Extra '-Scenario=c2_hangar -UCSessionMode=Legacy'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=phase1_route$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.Placed'
+           Gate = 'the PIE identity gates (WP-F9 9) on the prepared phase1_route: its strict bundle session, Golems placed by the RPC path with actors from the prepared level (every UnrealCitizen.Sim.Identity.PIE test that needs the route prints this line)'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity -RequireWitness -Extra '-Scenario=phase1_route'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.LiftControls'
+           Gate = 'the lift controls (WP-F9 5) on a registered C2 in c2_hangar''s strict bundle session: c2_hangar prepared on a head with WP-F7''s landing sections (an older bundle is refused, incompatible)'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.LiftControls -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCSHIP_ROWS skipped: needs the archive and target/debug/scviewer\.exe$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.ShipRows'
+           Gate = 'the 256-row evidence (WP-F9 7.1): the pack writer built where the test opens it, and the archive'
+           Run = "cargo build --locked -p scviewer-cli --bin scviewer --target-dir target; & scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.ShipRows -RequireWitness -Extra '-Scenario=phase1_route'" }
+        @{ Match = '^UCSHIP_ROWS skipped: needs phase1_route prepared \(its bundle\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.ShipRows'
+           Gate = 'the 256-row evidence: phase1_route prepared (its bundle is the content the C2''s vehicle pack is merged into)'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.ShipRows -RequireWitness -Extra '-Scenario=phase1_route'" }
         @{ Match = '^UCRECORDONLY skipped: start the editor with -Scenario=<id> -ScenarioRecordOnly -SCNoArchive$'; Kind = 'gate'; Test = 'UnrealCitizen.Scenario.RecordOnly'
            Gate = 'the record-only startup of each prepared scenario (it fails without the test''s UCRECORDONLY line)'
            Run = '& game/scripts/record_only_startup.ps1' }
