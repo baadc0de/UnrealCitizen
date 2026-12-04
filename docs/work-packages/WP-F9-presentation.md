@@ -831,7 +831,7 @@ generated header.
 | `registrar_retire(session, ship u64, generation u64) → u32` | §4.4: absent → `UC_OK`, nothing done; the incarnation still live → `UC_INVALID`; else releases and removes everything under the handle; nonblocking: `UC_BUSY` changes nothing and the caller retries (idempotent, §3.4) |
 | `admitted_counts(session, commands *u64, grants *u64) → u32` | any session: writes the number of caller commands the host has admitted with `UC_ACCEPTED` in this session, and the number of grant requests the registrar has admitted for this session's attachment (first admissions with `UC_ACCEPTED`; an exact retry returning its original admission is not counted; 0 when unbound), each counted at admission by the library (§5's audit); both outputs written together or neither |
 
-`UcShipResource` (24 bytes, a plain input array, fixed for the major): `size u32` (0), `version u32` (4), `kind u32` (8:
+`UcShipResource` (24 bytes, 8-byte aligned, a plain input array, fixed for the major): `size u32` (0), `version u32` (4), `kind u32` (8:
 `UC_SHIP_SEAT`, `UC_SHIP_DOOR`, `UC_SHIP_LIFT`), `index u32` (12), `pilot u32` (16: 0 or 1, seats only), reserved
 `u32` (20). The game forms each id as `(handle << 24) | index`. `registrar_create`, `registrar_seats`, `UcSeatSpec`
 and the legacy kinds are unchanged.

@@ -867,8 +867,9 @@ pub struct UcSeatSpec {
 /// One row of a ship incarnation's registration (WP-F9 §7.1, UC_CAP_INCARNATION), a plain input array element fixed
 /// for the major: size exactly UC_SHIP_RESOURCE_SIZE_V3_0, version 3, kind UC_SHIP_SEAT, UC_SHIP_DOOR or UC_SHIP_LIFT,
 /// index below 2^24 (a seat's pose index in its vehicle's complete pose array; a door's or lift's ordinal on the
-/// prepared actor), pilot 0 or 1 (seats only), reserved zero. The row's id is (handle << 24) | index.
-#[repr(C)]
+/// prepared actor), pilot 0 or 1 (seats only), reserved zero. The row's id is (handle << 24) | index. Aligned to 8
+/// bytes like every record (its fields alone would align it to 4).
+#[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UcShipResource {
     pub size: u32,

@@ -1301,7 +1301,7 @@ const _: () = {
     assert!(offset_of!(UcApi, content_item) == 344);
     assert!(offset_of!(UcApi, content_id) == 352);
     assert!(size_of::<UcApi>() == 360);
-    assert!(size_of::<UcShipResource>() == UC_SHIP_RESOURCE_SIZE_V3_0 as usize);
+    assert!(size_of::<UcShipResource>() == UC_SHIP_RESOURCE_SIZE_V3_0 as usize && align_of::<UcShipResource>() == 8);
     assert!(offset_of!(UcShipResource, kind) == 8 && offset_of!(UcShipResource, index) == 12);
     assert!(offset_of!(UcShipResource, pilot) == 16 && offset_of!(UcShipResource, reserved) == 20);
     assert!(size_of::<UcContentItem>() == UC_CONTENT_ITEM_SIZE_V3_0 as usize && align_of::<UcContentItem>() == 8);

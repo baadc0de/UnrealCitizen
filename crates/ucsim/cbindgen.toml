@@ -76,7 +76,12 @@ header = """
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
  */
 """
-after_includes = "#include <stddef.h>"
+after_includes = """#include <stddef.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#define UCSIM_ALIGNED(n) __declspec(align(n))
+#else
+#define UCSIM_ALIGNED(n) __attribute__((aligned(n)))
+#endif"""
 trailer = """
 #ifndef UCSIM_LAYOUT_CHECKED
 #define UCSIM_LAYOUT_CHECKED
@@ -84,6 +89,11 @@ trailer = """
 #define UCSIM_ASSERT static_assert
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 #define UCSIM_ASSERT _Static_assert
+#endif
+#if defined(__cplusplus)
+#define UCSIM_ALIGNOF alignof
+#else
+#define UCSIM_ALIGNOF _Alignof
 #endif
 #ifdef UCSIM_ASSERT
 UCSIM_ASSERT(sizeof(struct UcConfig) == 128, "UcConfig size");
@@ -189,11 +199,13 @@ UCSIM_ASSERT(offsetof(struct UcApi, content_count) == 336, "content_count slot")
 UCSIM_ASSERT(offsetof(struct UcApi, content_item) == 344, "content_item slot");
 UCSIM_ASSERT(offsetof(struct UcApi, content_id) == 352, "content_id slot");
 UCSIM_ASSERT(sizeof(struct UcShipResource) == 24, "UcShipResource size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcShipResource) == 8, "UcShipResource alignment");
 UCSIM_ASSERT(offsetof(struct UcShipResource, kind) == 8, "ship resource kind");
 UCSIM_ASSERT(offsetof(struct UcShipResource, index) == 12, "ship resource index");
 UCSIM_ASSERT(offsetof(struct UcShipResource, pilot) == 16, "ship resource pilot");
 UCSIM_ASSERT(sizeof(struct UcI128) == 16, "UcI128 size");
 UCSIM_ASSERT(sizeof(struct UcContentItem) == 120, "UcContentItem size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcContentItem) == 8, "UcContentItem alignment");
 UCSIM_ASSERT(offsetof(struct UcContentItem, frame) == 16, "content item frame");
 UCSIM_ASSERT(offsetof(struct UcContentItem, flags) == 24, "content item flags");
 UCSIM_ASSERT(offsetof(struct UcContentItem, local) == 28, "content item local");
@@ -206,7 +218,11 @@ UCSIM_ASSERT(offsetof(struct UcCommandHeader, entity) == 16, "command prefix");
 UCSIM_ASSERT(((UC_QUANTUM_REFUSAL_TAG << 32) | 1) == UINT64_C(0x0000001500000001), "quantum refusal 1");
 #undef UCSIM_ASSERT
 #endif
+#undef UCSIM_ALIGNOF
 #endif
 """
+[layout]
+aligned_n = "UCSIM_ALIGNED"
+
 [parse]
 parse_deps = false

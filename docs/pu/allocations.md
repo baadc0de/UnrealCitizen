@@ -89,7 +89,7 @@ Other published sizes on `main`, each the record's only size (`_V3_0`): `UcAdmis
 `UcCommand` is 176 bytes (an 80-byte header and a 96-byte payload); the payloads the header asserts: `UcWalk` 72,
 `UcDoorOrder` 24, `UcLiftCall` 24. `UC_CHECKPOINT_MAX_BYTES` is 405,289,256.
 
-`UcShipResource` 24 and `UcContentItem` 120 (WP-F9 PR 1, #116, Merged; asserted in `records.rs` and `ucsim.h`).
+`UcShipResource` 24 and `UcContentItem` 120, both 8-byte aligned (WP-F9 PR 1, #116, Merged; size, offsets and alignment asserted in `lib.rs` and `ucsim.h`; `UcShipResource` declares its alignment, `#[repr(C, align(8))]` and `UCSIM_ALIGNED(8)`, since its `u32` fields alone align it to 4).
 Planned: `UcLogEntry` (WP-F9 Part B, size with its PR).
 
 Return codes (`records.rs`): `UC_OK` 0, `UC_INVALID` 1, `UC_UNSUPPORTED` 2, `UC_BUSY` 3, `UC_TOO_SMALL` 4, `UC_RESYNC` 5,

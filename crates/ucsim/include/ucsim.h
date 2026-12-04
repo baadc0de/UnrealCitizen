@@ -80,6 +80,11 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <stddef.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#define UCSIM_ALIGNED(n) __declspec(align(n))
+#else
+#define UCSIM_ALIGNED(n) __attribute__((aligned(n)))
+#endif
 
 #define UC_ABI_VERSION 3
 
@@ -1241,9 +1246,10 @@ typedef struct UcSchedule {
  One row of a ship incarnation's registration (WP-F9 §7.1, UC_CAP_INCARNATION), a plain input array element fixed
  for the major: size exactly UC_SHIP_RESOURCE_SIZE_V3_0, version 3, kind UC_SHIP_SEAT, UC_SHIP_DOOR or UC_SHIP_LIFT,
  index below 2^24 (a seat's pose index in its vehicle's complete pose array; a door's or lift's ordinal on the
- prepared actor), pilot 0 or 1 (seats only), reserved zero. The row's id is (handle << 24) | index.
+ prepared actor), pilot 0 or 1 (seats only), reserved zero. The row's id is (handle << 24) | index. Aligned to 8
+ bytes like every record (its fields alone would align it to 4).
  */
-typedef struct UcShipResource {
+typedef struct UCSIM_ALIGNED(8) UcShipResource {
   uint32_t size;
   uint32_t version;
   uint32_t kind;
@@ -1703,6 +1709,11 @@ uint32_t uc_grant_read(struct UcSession *session,
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 #define UCSIM_ASSERT _Static_assert
 #endif
+#if defined(__cplusplus)
+#define UCSIM_ALIGNOF alignof
+#else
+#define UCSIM_ALIGNOF _Alignof
+#endif
 #ifdef UCSIM_ASSERT
 UCSIM_ASSERT(sizeof(struct UcConfig) == 128, "UcConfig size");
 UCSIM_ASSERT(sizeof(struct UcSeatSpec) == 32, "UcSeatSpec size");
@@ -1807,11 +1818,13 @@ UCSIM_ASSERT(offsetof(struct UcApi, content_count) == 336, "content_count slot")
 UCSIM_ASSERT(offsetof(struct UcApi, content_item) == 344, "content_item slot");
 UCSIM_ASSERT(offsetof(struct UcApi, content_id) == 352, "content_id slot");
 UCSIM_ASSERT(sizeof(struct UcShipResource) == 24, "UcShipResource size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcShipResource) == 8, "UcShipResource alignment");
 UCSIM_ASSERT(offsetof(struct UcShipResource, kind) == 8, "ship resource kind");
 UCSIM_ASSERT(offsetof(struct UcShipResource, index) == 12, "ship resource index");
 UCSIM_ASSERT(offsetof(struct UcShipResource, pilot) == 16, "ship resource pilot");
 UCSIM_ASSERT(sizeof(struct UcI128) == 16, "UcI128 size");
 UCSIM_ASSERT(sizeof(struct UcContentItem) == 120, "UcContentItem size");
+UCSIM_ASSERT(UCSIM_ALIGNOF(struct UcContentItem) == 8, "UcContentItem alignment");
 UCSIM_ASSERT(offsetof(struct UcContentItem, frame) == 16, "content item frame");
 UCSIM_ASSERT(offsetof(struct UcContentItem, flags) == 24, "content item flags");
 UCSIM_ASSERT(offsetof(struct UcContentItem, local) == 28, "content item local");
@@ -1824,4 +1837,5 @@ UCSIM_ASSERT(offsetof(struct UcCommandHeader, entity) == 16, "command prefix");
 UCSIM_ASSERT(((UC_QUANTUM_REFUSAL_TAG << 32) | 1) == UINT64_C(0x0000001500000001), "quantum refusal 1");
 #undef UCSIM_ASSERT
 #endif
+#undef UCSIM_ALIGNOF
 #endif
