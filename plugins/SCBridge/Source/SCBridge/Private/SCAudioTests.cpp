@@ -695,7 +695,10 @@ bool FSCAudioCookedLoadTest::RunTest(const FString&)
         FSCAudioScene::PreloadCooked(Gone);
         TestEqual(TEXT("its read is pending"), FSCAudioScene::PendingCookedReads(), PendingBefore + 1);
         Gone->Destroy();
+        const int32 HeldBefore = FSCAudioScene::HeldCookedReads();
         CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+        // Dropped by the collection itself, not by a later call that prunes.
+        TestEqual(TEXT("the collection drops the read of a vehicle that left"), FSCAudioScene::HeldCookedReads(), HeldBefore - 1);
         TestEqual(TEXT("the read of a vehicle that left is dropped"), FSCAudioScene::PendingCookedReads(), PendingBefore);
     }
     World->DestroyWorld(false);

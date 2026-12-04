@@ -185,6 +185,8 @@ struct SCBRIDGE_API FSCAudioScene
     static FString CookedDir(const ASCVehicle* Vehicle);
     /** Cooked reads started and not yet taken by a LoadCooked (their vehicles alive). Game thread. */
     static int32 PendingCookedReads();
+    /** Cooked reads held, without dropping those of vehicles that left (a garbage collection drops them). Game thread. */
+    static int32 HeldCookedReads();
     /** Nothing to play, mix or place: such a scene is not registered. */
     bool IsSilent() const { return Spots.IsEmpty() && Areas.IsEmpty() && Entities.IsEmpty() && Manifest.IsSilent(); }
     /** Add one interior's spots and areas (scene JSON arrays as text). */

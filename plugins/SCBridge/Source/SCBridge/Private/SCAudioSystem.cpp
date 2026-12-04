@@ -28,6 +28,7 @@
 #include "Sound/SoundSubmix.h"
 #include "SubmixEffects/SubmixEffectConvolutionReverb.h"
 #include "Tasks/Task.h"
+#include "UObject/UObjectGlobals.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCAudio, Log, All);
 
@@ -366,6 +367,15 @@ void PruneCookedPreloads()
     // A vehicle that left before its BeginPlay: its read is dropped (the task ends on its own and frees its result).
     GCookedPreloads.RemoveAll([](const FCookedPreload& P) { return !P.Vehicle.IsValid(); });
 }
+/** A vehicle can leave before its BeginPlay (its streamed level unloaded): the garbage collection that destroys it
+ *  drops its read, so the parsed records do not wait for the next preload or load. Registered with the first preload. */
+void WatchCookedPreloads()
+{
+    static bool bWatching = false;
+    if (bWatching) return;
+    bWatching = true;
+    FCoreUObjectDelegates::GetPostGarbageCollect().AddStatic([] { if (!GCookedPreloads.IsEmpty()) PruneCookedPreloads(); });
+}
 } // namespace
 
 int32 FSCAudioScene::PendingCookedReads()
@@ -375,10 +385,17 @@ int32 FSCAudioScene::PendingCookedReads()
     return GCookedPreloads.Num();
 }
 
+int32 FSCAudioScene::HeldCookedReads()
+{
+    check(IsInGameThread());
+    return GCookedPreloads.Num();
+}
+
 void FSCAudioScene::PreloadCooked(ASCVehicle* V)
 {
     check(IsInGameThread());
     if (!V || V->CookedAudio.IsEmpty() || V->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject)) return;
+    WatchCookedPreloads();
     PruneCookedPreloads();
     if (GCookedPreloads.ContainsByPredicate([V](const FCookedPreload& P) { return P.Vehicle.Get() == V; })) return;
     FCookedPreload& P = GCookedPreloads.AddDefaulted_GetRef();
