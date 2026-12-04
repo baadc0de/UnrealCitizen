@@ -17,6 +17,14 @@ public:
     UPROPERTY(BlueprintReadOnly, Category = "SC") FString MeshAsset;
     UPROPERTY(BlueprintReadOnly, Category = "SC") FString OwnerEntity;
     virtual void RefreshBoneTransforms(FActorComponentTickFunction* TickFunction = nullptr) override;
+    /** A rig that only carries a skeleton (doors, lockers, lift parts: no render vertex in any LOD) stays out of the
+     *  render scene (VIEW-3): the engine otherwise makes a mesh object for it, warns "Invalid Lod" for every LOD each
+     *  time its render state is created, and takes dynamic data on every pose refresh. It stays registered and visible:
+     *  its pose, sockets, attached children, bounds, followers and collision do not need a render state. */
+    virtual bool ShouldCreateRenderState() const override;
+    /** False when the mesh's render data holds no vertex in any LOD; true without a mesh or render data (the engine's
+     *  rule then). */
+    bool HasRenderGeometry() const;
     /** Bounds that follow the pose (the rigs have no physics asset, so the engine's are the mesh's bind-pose bounds):
      *  the engine's bounds joined with the mesh's bind-pose box moved by every bone's bind -> posed transform (which holds
      *  every skinned vertex); a leader-pose follower moves its own box by its leader's bones. In component space, so the
