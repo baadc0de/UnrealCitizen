@@ -1,5 +1,13 @@
 # Hurston terrain near Lorville (WP-N7)
 
+> **Owner disposition (2026-11-29, D23, `docs/05-game-direction.md` §10).** Reference only. UnrealCitizen generates
+> its own systems and does not reconstruct Star Citizen's planets, moons or systems. The game generates its surfaces at
+> run time from a seed over the authored layers listed here. The Lorville elevation sample shows what a planet in Star
+> Citizen's style looks like and is a fine aesthetic reference for the generator, but it is not used directly. The
+> recommendation below was made under the original brief and is not adopted. Everything here (findings, commands,
+> `scviewer p4k-member`, `scviewer planet-grid`) stays available to cite. WP-N7 continues, narrowed to surface materials
+> and ground cover.
+
 **Recommendation [inferred]. Use a partial reconstruction for the approach.** Hurston ships a geolocatable elevation map, surface materials, ecosystem relief and placed terrain modifiers. The material-bound elevation map resolves features several kilometres across. Lorville also has authored landing geometry. The spike establishes a coarse approach surface and separate landing-area placements. It leaves the continuous, metre-scale collision surface between them unresolved. The owner decides whether to use this reconstruction or to declare a synthetic contact surface for Phase 0.
 
 Read-only inspection of LIVE `4.10.201.48085`, change `13220821`, on 2026-11-29. **[verified]** denotes bytes, record fields, joins or calculations repeatable from this build. **[inferred]** denotes their proposed physical meaning or an interpretation of the engine's evaluation. All exports live under `out/`.

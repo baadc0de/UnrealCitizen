@@ -20,7 +20,9 @@ a rewrite.
 
 **First slice.** Spawn a ship on a space station, fly in space and in atmosphere, quantum-travel (FTL) from the station
 to the vicinity of a planet or moon, land; several players see each other; logging off and back on restores the
-character's and the ship's position and state.
+character's and the ship's position and state. Under the game direction (D23, `docs/05-game-direction.md` §10) the
+planet or moon is a generated body from a fixed seed, not a Star Citizen location, and the station is a fleet station
+(a Star Citizen station interior stands in until fleet stations exist).
 
 **Platforms.** Windows clients only (Win64, the UE 5.9 fork, D17). All six servers run headless Linux; no Unreal runs on
 a server. Determinism is gated on exactly two targets: `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`.
@@ -354,6 +356,15 @@ position and velocity. Plain integer overflow wraps in all profiles for these cr
 the same behaviour in tests and shipping. FMA contraction, explicit `mul_add` and host-specific CPU flags are
 outside this build contract.
 
+**The rules digest.** `RulesetId.version` follows the accepted `RULES_VERSION` rule above (the state grammar, not
+behaviour). `RulesetId.digest` seals the canonical crates' sources byte for byte (`uc-rules/build.rs`: every `.rs`
+file under `src` of `uc-pack`, `uc-protocol`, `uc-core` and `uc-rules`, their test modules included, and their
+manifests) and changes with any edit, results or not; it is what distinguishes two rule sets of one version. A
+checkpoint is restored only under the digest that wrote it. A change that keeps results (performance, comments, tests)
+therefore also invalidates stored checkpoints and is allowed without a version bump only while no checkpoint outlives a
+build (Phase 1); its PR states "digest changes, version and corpus unchanged". From Phase 2 a checkpoint carries the
+version and a migration rule instead.
+
 **The floating-point mode.** The rules' binary64 arithmetic is bit-identical across the two targets only under the IEEE
 defaults, and on x86-64 that mode is the SSE control register MXCSR, which belongs to the calling thread: inside the
 Unreal process a plugin or a driver may leave flush-to-zero, denormals-are-zero or another rounding mode set. Rust may
@@ -539,6 +550,7 @@ and the status. A package adds its rows beside its own earlier rows. A literal `
 | Walker index (WP-F8 PR 2) | median-split BVHs per section, grid and carriage, 4–8 per leaf, at most `20 N + 32 T` bytes, outcome-neutral; the build digest a cross-target witness | WP-F8 §4.5, `uc-rules/src/broad.rs` | trees against brute force; `walk bvh` lines in `check_determinism.ps1` | **declared** (WP-F8 §11) |
 | Rounding rows F8-1 to F8-13, F8-17, F8-20, F8-21 (WP-F8 PR 2) | as WP-F8 §9.1's table (F8-14–16, F8-18 reserved for Part B; F8-19 removed) | WP-F8 §9.1 | the walk witnesses (`walk casts`, `walk entries`), the `walk-*` cases on both targets | **declared** (WP-F8 §11) |
 | Walker cost (WP-F8 PR 2) | 25 µs p99 per walker-tick (from the crowd cap of 32 per hub: 0.8 ms of a 16.7 ms tick) | WP-F8 §10 "Cost" | verification only | — |
+| Tick cost under the session lock (holistic review, 2026-12) | measured, not budgeted, in a dev build: one `uc_step` over 1,000 idle ships at the root 1.2 ms (0.27 ms of it the state hash over a 396 KB registry) and 260 allocations; with the walk bundle's ships (lift, door, sensor) and one walker 1.4 ms and 1,460 allocations; with those ships in the walker's frame 3.5 ms and 11,300 allocations (hull contact and the walker's contact set) | `crates/ucsim/tests/cost.rs` (ignored; run on request) | verification only | — |
 | Other declared walking rules (WP-F8 PR 1–2) | the rows of WP-F8 §11 that have no row of their own here: single session (no walker contact), walker stances (unarmed in Phase 1), the capsule reading, gaits and scales, the jump law, zero and tilted gravity, timers as start and duration, walker order and authority, support transport, the prepared start | WP-F8 §11 (values, provenance), §12 (trigger and consequence) | their tests in WP-F8 §10 | **declared**; dispositions as WP-F8 §11 gives them (single session and walker order: Phase 2 revisits; walker stances: pending WP-F8 owner question 2) |
 | Quantum section | kind 6 schema 1, both drive profiles and every scalar leaf of `SCItemQuantumDriveParams` (`scviewer-core/src/quantum_inventory.rs`, WP-F6 Appendix A: 25 U, 31 C, 11 X rows), WP-F2's units for WP-F2's fields, raw `f32` bits for the rest, `heat` and `effects` in the record schema's declaration order; required of every ship by the ruleset (`(quantum, 1)`, beside the flight model's pairs); kind 3's `quantum` carried and unread | WP-F6 §3, `uc-pack/src/quantum.rs`, `scviewer-core/src/quantum_data.rs` | The archive test over the Golem, C2 and Gladius: the inventory agrees with the record schema both ways, the arrays' order is the schema's, F2's fields equal the flight section's through an integer reimplementation of F2's conversion, every other leaf bit for bit (the Golem's `jumpRange` `0x7f7ffffd`); a kind-3-only pack refused (`UC_INCOMPATIBLE`) | storage units WP-F2's; layout **sourced** (`StarCitizen.exe 4.10.201.48085 sub_145641070`); the move from kind 3 **declared** (amends WP-F0, WP-F1) |
 | Converted-field ceiling (WP-F6 PR 1) | a decoded quantum field converted by the writer lies in `0 ..< 9 × 10¹⁸` (`CONVERTED_MAX`, WP-F2's writer bound); a value at or beyond it refuses the section | `uc-pack/src/quantum.rs` | `uc-pack/tests/quantum.rs` (one below accepted) | **declared**; no disposition recorded |
@@ -628,8 +640,8 @@ open with the library loaded, then closed by closing the window, exit 0 (`game/s
 decisions it needs: `docs/work-packages/WP-F0-phase1-plan.md`.
 
 Phase 0 working rules (owner, 2026-11-29): the Linux side runs under WSL2 (`archlinux` distribution); prep runs freely,
-packaging only on the owner's request; synthetic planet data is acceptable in Phase 0, followed by the planet-data
-spike (WP-N7).
+packaging only on the owner's request; synthetic planet data is acceptable in Phase 0. Under D23 it is the first step toward the system generator;
+WP-N7 studies only Star Citizen's surface materials and ground cover, not its planets or systems.
 
 ## 7. Load testing with NPC bots
 
