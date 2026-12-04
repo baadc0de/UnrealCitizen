@@ -151,7 +151,8 @@ bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
         return true;
     }
     P->State = EUCPlacementState::Destroying;
-    // Step 2: members leave first; the destroy waits for a publication without them (OnPublication), never a timer.
+    // The owner's steps, then step 2 (members leave), reconciled at every latch; the destroy goes once the current view
+    // shows the ship's frame without members, never on a timer.
     LeaveOrDestroy(*P);
     return true;
 }
@@ -406,11 +407,14 @@ FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
     const UcEntityView* Ship = Full.Find(P.Id);
     const UcFrame* Own = Full.Frames.FindByPredicate([&P](const UcFrame& F) { return F.kind == UC_FRAME_SHIP && F.owner == P.Id; });
     if (!Ship || !Own) return ELeave::None;
-    int32 Members = 0, Refused = 0;
+    int32 Members = 0, Sent = 0, Refused = 0;
     for (const UcEntityView& M : Full.Entities)
     {
         if (M.frame != Own->frame) continue;
         ++Members;
+        // One reframe per member in flight: one admitted for a tick this view has not reached yet is waited for. Not
+        // admitted, or still aboard at or past its tick (stale, denied, moved elsewhere): reframed again from this view.
+        if (const uint64* Target = P.LeaveTargets.Find(M.entity); Target && Full.Header.tick < *Target) continue;
         // Into the frame the ship is in, fenced on the member's own frame and membership epoch (a reconciled request).
         UcCommand C;
         FMemory::Memzero(C);
@@ -430,25 +434,44 @@ FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
             C.header.frame_epoch += 1;
         }
         UcAdmission A;
-        if (Queue.Submit(C, Epoch, ProducerLeaving, A) != UC_OK || A.code != UC_ACCEPTED) ++Refused;
-        else ++P.LeaveCommands;
+        if (Queue.Submit(C, Epoch, ProducerLeaving, A) != UC_OK || A.code != UC_ACCEPTED)
+        {
+            ++Refused;
+            ++P.LeaveRefusals;
+            P.LeaveTargets.Remove(M.entity);
+            continue;
+        }
+        ++Sent;
+        ++P.LeaveCommands;
+        P.LeaveTargets.Add(M.entity, C.header.target_tick);
     }
-    if (Members)
-        UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT leaving token=%llu id=%s: %d member(s) reframed into frame %u (%d not admitted: the destroy waits for them)"),
-               (unsigned long long)P.Token, *UCSim::IdString(P.Id), Members, Ship->frame, Refused);
-    return Members ? ELeave::Submitted : ELeave::None;
+    // Logged when reframes went, and for refusals at the first and every 600th (a lane refusing at every latch).
+    if (Sent || (Refused && P.LeaveRefusals % 600 == Refused))
+        UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT leaving token=%llu id=%s: %d member(s) aboard, %d reframed into frame %u, %d not admitted (retried; the destroy waits)"),
+               (unsigned long long)P.Token, *UCSim::IdString(P.Id), Members, Sent, Ship->frame, Refused);
+    return Members ? ELeave::Waiting : ELeave::None;
 }
 
 void FUCShipIdentity::LeaveOrDestroy(FUCPlacement& P)
 {
-    switch (MembersLeave(P))
+    // Steps 1 and 3 first: the owner's runtimes let go of the ship's seats and lifts through their own paths.
+    FString What;
+    if (OnLeavingWait && OnLeavingWait(P, What))
     {
-    case ELeave::Retry: P.bLeavingPending = true; return;
-    case ELeave::Submitted:
-        P.bLeavingPending = false;
-        P.bWaitMembers = true; // OnPublication destroys once a publication shows the frame empty
+        P.bLeavingPending = true;
+        if (LastSealed >= P.LeaveWaitReported + CreateAdmissionTicks)
+        {
+            P.LeaveWaitReported = LastSealed;
+            UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT leaving token=%llu id=%s: waiting for %s"), (unsigned long long)P.Token,
+                   *UCSim::IdString(P.Id), *What);
+        }
         return;
-    case ELeave::None: break;
+    }
+    // Step 2, reconciled at every latch until no member is aboard (never on the strength of one submission).
+    if (MembersLeave(P) != ELeave::None)
+    {
+        P.bLeavingPending = true;
+        return;
     }
     P.bLeavingPending = false;
     const UcEntityView* E = Entities.FindByPredicate([&P](const UcEntityView& V) { return V.entity == P.Id; });
@@ -552,6 +575,9 @@ TSharedRef<FJsonObject> FUCShipIdentity::Json(const FUCPlacement& P) const
     O->SetBoolField(TEXT("admitted"), P.bAdmitted);
     O->SetStringField(TEXT("pending_cause"), P.PendingCause ? UCSim::DispositionName(P.PendingCause) : TEXT(""));
     O->SetBoolField(TEXT("waiting_for_members"), P.bWaitMembers);
+    O->SetBoolField(TEXT("leaving_pending"), P.bLeavingPending);
+    O->SetNumberField(TEXT("leave_commands"), P.LeaveCommands);
+    O->SetNumberField(TEXT("leave_refusals"), P.LeaveRefusals);
     O->SetNumberField(TEXT("retire_busy"), P.RetireBusy);
     O->SetNumberField(TEXT("destroy_attempts"), P.DestroyAttempts);
     O->SetNumberField(TEXT("recoveries"), P.Recoveries);

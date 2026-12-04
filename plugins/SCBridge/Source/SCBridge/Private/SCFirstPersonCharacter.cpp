@@ -608,6 +608,15 @@ ESCSeatRole ASCFirstPersonCharacter::GetOccupiedSeatRole() const
 FSCSeatGrantState ASCFirstPersonCharacter::GetSeatGrant() const { return Seats ? Seats->Grant() : FSCSeatGrantState(); }
 uint64 ASCFirstPersonCharacter::GetFocusedSeatId() const { return Seats ? Seats->FocusedSeat(*this) : 0; }
 bool ASCFirstPersonCharacter::IsSeatActive() const { return Seats && Seats->IsActive(); }
+bool ASCFirstPersonCharacter::IsSeatOn(const ASCVehicle* Ship) const { return Seats && Seats->Involves(Ship); }
+bool ASCFirstPersonCharacter::LeaveSeatOn(const ASCVehicle* Ship)
+{
+    // Stop as the character's own leaving does: a seat held under the shared arbiter is released first (Leave), anything
+    // else (clips loading, a claim in flight: abandoned through the cleanup handle) stops now.
+    if (!Seats || !Seats->Involves(Ship)) return false;
+    Seats->Stop(*this);
+    return Seats->Involves(Ship);
+}
 bool ASCFirstPersonCharacter::Interact()
 {
     // The prompt of this moment (the view may have turned since the last tick): the wheel's choice holds only for the
@@ -662,12 +671,9 @@ bool ASCFirstPersonCharacter::Interact()
     // The door interaction (a pad, the rig under the crosshair, or the nearest driven joint), logged with how it was found.
     FSCInteractionPick Pick;
     const int32 Door = Vehicle->FindInteraction(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, &Pick);
-    // The press resolves its action from the state orders resolve against (strict: the registrar's; WP-F9 §5 toggles).
-    const bool bOpen = Vehicle->IsDoorOpenForOrders(Door);
-    const ESCShipDoorAction Action = Pick.bLockControl
-        ? (Vehicle->IsDoorLockedForOrders(Door) ? ESCShipDoorAction::Unlock : ESCShipDoorAction::Lock)
-        : (bOpen ? ESCShipDoorAction::Close : ESCShipDoorAction::Open);
-    const FString Refusal = Vehicle->OrderShipDoor(Door, Action, Vehicle->ShipLinkPlayer(), GetActorLocation());
+    // The press resolves its action from the state orders resolve against (strict: one registrar snapshot, which also
+    // fences its write; WP-F9 §5 toggles, review r2 finding 4).
+    const FString Refusal = Vehicle->ToggleShipDoor(Door, Pick.bLockControl, Vehicle->ShipLinkPlayer(), GetActorLocation());
     const bool bToggled = Refusal.IsEmpty();
     if (!bToggled && Door != INDEX_NONE) UE_LOG(LogTemp, Display, TEXT("FP_DOOR_REFUSED door=%d reason=%s"), Door, *Refusal);
     UE_LOG(LogTemp, Display, TEXT("FP_INTERACT door=%d via=%s hit=%s dist=%.0f reach=%.0f toggled=%d label=\"%s\""), Door, *Pick.Via, *Pick.Hit,

@@ -349,23 +349,32 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
                 const int32 DoorIndex = DoorForRig(Rig);
                 ISCArbiter& DoorArbiter = SCGrants::For(*this, ESCGrantKind::Door);
                 const bool bStrict = SCGrants::IsBundleWorld(this) && DoorArbiter.IsShared();
-                // WP-F9 §5 (toggles): strict, the target comes from the registrar snapshot the write is fenced on, never
-                // from the rendered rig; two clients pressing on the same value submit the same target.
-                FSCGrantView Snap;
-                bool bSnapOpen = false, bSnapLocked = false;
-                if (bToggle)
-                    bOpen = bStrict && DoorIndex != INDEX_NONE && DoorArbiter.Read(SCGrants::DoorKey(*this, DoorIndex), Snap) &&
-                                    SCGrants::DecodeDoor(Snap.Value, bSnapOpen, bSnapLocked)
-                        ? !bSnapOpen
-                        : !IsRigOpen(Rig);
                 // Shared: resolved against the registrar, a no-op included (FencedDoorPlay), not this presentation. A lift's own
                 // consequence (its arrival closing the hatch) is that only where this instance operates the lift; elsewhere it
                 // is presentation (the holder's write reaches this instance through the watch). WP-F9 §5: in a strict world a
                 // lift's emitted interactions are presentation only, everywhere.
                 const bool bPresentOnly = EmittingLift != INDEX_NONE && (bStrict || !OperatesLift(EmittingLift));
-                bHandled = !bPresentOnly && !IsLiftDriven(Rig) && DoorIndex != INDEX_NONE && DoorArbiter.IsShared()
-                    ? FencedDoorPlay(DoorIndex, bOpen, NAME_None, false, Target->DoorSpeed)
-                    : IsRigOpen(Rig) == bOpen || PlayDoorRig(Rig, bOpen, Target->DoorSpeed);
+                const bool bFenced = !bPresentOnly && !IsLiftDriven(Rig) && DoorIndex != INDEX_NONE && DoorArbiter.IsShared();
+                // WP-F9 §5 (toggles), review r2 finding 4: strict, a written toggle is decided and fenced on one registrar
+                // snapshot (two clients pressing on the same value submit the same target, and a write since fails its
+                // fence); unavailable, the press is refused, never decided from the rendered rig.
+                TOptional<uint64> Fence;
+                bool bRefused = false;
+                if (bToggle && bFenced && bStrict)
+                {
+                    FDoorSnapshot Snap;
+                    if (ReadDoorSnapshot(DoorIndex, SCGrants::DoorKey(*this, DoorIndex), Snap))
+                    {
+                        bOpen = !Snap.Bits.bOpen;
+                        Fence = Snap.Epoch;
+                    }
+                    else bRefused = true;
+                }
+                else if (bToggle) bOpen = !IsRigOpen(Rig);
+                if (bRefused) UE_LOG(LogSCLiftLinks, Display, TEXT("LINK_DOOR_REFUSED door=%d: the registrar's state is unavailable"), DoorIndex);
+                bHandled = bRefused ? false
+                    : bFenced    ? FencedDoorPlay(DoorIndex, bOpen, NAME_None, false, Target->DoorSpeed, {}, Fence)
+                                 : IsRigOpen(Rig) == bOpen || PlayDoorRig(Rig, bOpen, Target->DoorSpeed);
             }
         }
         UE_LOG(LogSCLiftLinks, Display, TEXT("LINK_DELIVER source=%s slot=\"%s\" target=%s (%s) target_slot=\"%s\" kind=%s handled=%d depth=%d"),

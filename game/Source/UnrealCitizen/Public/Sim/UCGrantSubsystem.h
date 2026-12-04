@@ -75,9 +75,14 @@ public:
     void Abandon(uint64 Request) override;
     FSCGrantReleaser Releaser() override;
     bool Holds(const FSCGrantKey& Key) const override { return Held.Contains(Key); }
-    /** WP-F9 §3.5 teardown step 3: every ship seat and ship lift held under incarnation handle Handle is released
-     *  (ship doors are written, never held). Returns how many releases went. */
+    /** WP-F9 §3.5 teardown step 3, for grants no runtime of the ship lets go itself (the seat runtime and the vehicle's
+     *  lifts release theirs through their own paths first): every ship seat and ship lift still held under incarnation
+     *  handle Handle is released, and its holder told (its loss callback, as for a lease lost). Ship doors are written,
+     *  never held. Returns how many releases went. */
     int32 ReleaseShipHandle(uint64 Handle);
+    /** Review r2 finding 2: a ship seat or ship lift under Handle is held, or a request for one (a claim, a release, a
+     *  deferred release) is still undecided. The ship's teardown waits until none is. */
+    bool HasShipGrants(uint64 Handle) const;
     bool IsPending(const FSCGrantKey& Key) const override;
     bool Read(const FSCGrantKey& Key, FSCGrantView& Out) const override;
     void RegisterSeats(TConstArrayView<FSCGrantSeat> Seats) override;

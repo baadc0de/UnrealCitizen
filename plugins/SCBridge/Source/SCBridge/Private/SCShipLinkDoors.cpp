@@ -427,25 +427,31 @@ bool ASCVehicle::IsStrictDoor(int32 Index) const
     return Doors.IsValidIndex(Index) && SCGrants::IsBundleWorld(this) && SCGrants::For(*this, ESCGrantKind::Door).IsShared();
 }
 
-bool ASCVehicle::IsDoorOpenForOrders(int32 Index) const
+FString ASCVehicle::ToggleShipDoor(int32 Index, bool bLockControl, FName Actor, const TOptional<FVector>& LocalUse)
 {
+    if (!IsStrictDoor(Index))
+    {
+        const ESCShipDoorAction Action = bLockControl ? (IsDoorLocked(Index) ? ESCShipDoorAction::Unlock : ESCShipDoorAction::Lock)
+                                                      : (IsDoorOpen(Index) ? ESCShipDoorAction::Close : ESCShipDoorAction::Open);
+        return OrderShipDoor(Index, Action, Actor, LocalUse);
+    }
+    // One snapshot gives the decision and the fence; unavailable, the press is refused (nothing is decided from the rig).
     FDoorSnapshot Snap;
-    if (IsStrictDoor(Index) && ReadDoorSnapshot(Index, SCGrants::DoorKey(*this, Index), Snap)) return Snap.Bits.bOpen;
-    return IsDoorOpen(Index);
-}
-
-bool ASCVehicle::IsDoorLockedForOrders(int32 Index) const
-{
-    FDoorSnapshot Snap;
-    if (IsStrictDoor(Index) && ReadDoorSnapshot(Index, SCGrants::DoorKey(*this, Index), Snap)) return Snap.Bits.bLocked;
-    return IsDoorLocked(Index);
+    if (!ReadDoorSnapshot(Index, SCGrants::DoorKey(*this, Index), Snap))
+    {
+        UE_LOG(LogTemp, Display, TEXT("DOOR_TOGGLE_REFUSED door=%d: the registrar's state is unavailable"), Index);
+        return TEXT("Grant service unavailable");
+    }
+    const ESCShipDoorAction Action = bLockControl ? (Snap.Bits.bLocked ? ESCShipDoorAction::Unlock : ESCShipDoorAction::Lock)
+                                                  : (Snap.Bits.bOpen ? ESCShipDoorAction::Close : ESCShipDoorAction::Open);
+    return RequestDoorGrant(Index, Action, Actor, LocalUse, {}, true, Snap.Epoch);
 }
 
 FString ASCVehicle::RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
-                                     TFunction<void(const FString&)> OnOutcome, bool bCheck, uint64 FenceEpoch, TFunction<void(uint64)> OnGrantedEpoch)
+                                     TFunction<void(const FString&)> OnOutcome, bool bCheck, TOptional<uint64> FenceEpoch, TFunction<void(uint64)> OnGrantedEpoch)
 {
     FDoorGrant Grant;
-    Grant.FenceEpoch = FenceEpoch;
+    Grant.Fence = FenceEpoch;
     Grant.OnGrantedEpoch = MoveTemp(OnGrantedEpoch);
     Grant.Action = Action;
     Grant.Actor = Actor;
@@ -456,10 +462,12 @@ FString ASCVehicle::RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FNam
     return Inline.IsSet() ? Inline.GetValue() : FString();
 }
 
-bool ASCVehicle::FencedDoorPlay(int32 Index, bool bOpen, FName Actor, bool bCargoAccess, float Speed, TFunction<void(const FString& Result)> OnOutcome)
+bool ASCVehicle::FencedDoorPlay(int32 Index, bool bOpen, FName Actor, bool bCargoAccess, float Speed, TFunction<void(const FString& Result)> OnOutcome,
+                                TOptional<uint64> FenceEpoch)
 {
     if (!Doors.IsValidIndex(Index)) return false;
     FDoorGrant Grant;
+    Grant.Fence = FenceEpoch;
     Grant.Action = bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close;
     Grant.Actor = Actor;
     Grant.bCheck = false;
@@ -508,8 +516,11 @@ TOptional<FString> ASCVehicle::EnqueueDoorGrant(int32 Index, FDoorGrant&& Grant)
     if (TArray<FDoorGrant>* Queue = DoorGrants.Find(Index))
     {
         FDoorGrant& Last = Queue->Last();
+        // An order with its own fence or a follow-up (a toggle, a secure close) joins none and is joined by none: its fence
+        // and its continuation are its own.
         if (Last.bPlay == Grant.bPlay && Last.Action == Grant.Action && Last.bCargoAccess == Grant.bCargoAccess && !Last.bInFlight &&
-            Last.Lift == Grant.Lift && Last.LiftFence == Grant.LiftFence)
+            Last.Lift == Grant.Lift && Last.LiftFence == Grant.LiftFence && !Last.Fence.IsSet() && !Grant.Fence.IsSet() && !Last.OnGrantedEpoch &&
+            !Grant.OnGrantedEpoch)
         {
             Last.Waiters.Append(MoveTemp(Grant.Waiters));
             return {};
@@ -633,7 +644,16 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         const FString Answer = Head.bCheck ? DoorOrderRefusalAt(Index, Head.Action, Head.Actor, Head.LocalUse, Snap.Bits.bLocked) : FString();
         if (Answer.IsEmpty() && !(Snap.bWritten && DoorGrantSatisfied(Head, Snap.Bits))) break;
         if (Answer.IsEmpty() && IsLockOrder(Head) && ShipDoors.IsValidIndex(Index)) ShipDoors[Index].bSecurePending = false;
+        // Review r2 finding 5: an order the snapshot already satisfies goes on as one granted at that snapshot's epoch (a
+        // secure close queued behind another close: its lock, fenced on the epoch that shows the door closed).
+        TFunction<void(uint64)> Then;
+        if (Answer.IsEmpty()) Then = Head.OnGrantedEpoch;
         AnswerHead(Answer);
+        if (Then)
+        {
+            Then(Snap.Epoch);
+            Queue = DoorGrants.Find(Index);
+        }
     }
     if (!Queue || Queue->IsEmpty() || (*Queue)[0].bInFlight) return First;
     FDoorGrant& Issued = (*Queue)[0];
@@ -674,7 +694,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
     };
     // A write made from an observed snapshot is fenced on that snapshot's epoch (WP-F9 §5): a competing write since makes
     // it fail its fence, and the door stays as that write left it.
-    const uint64 Request = Arbiter.WriteAt(Key, Written, Issued.FenceEpoch ? Issued.FenceEpoch : Snap.Epoch, [Weak, Index, Key, Target, Base, Written, OrderId, Finish](const FSCGrantOutcome& O) {
+    const uint64 Request = Arbiter.WriteAt(Key, Written, Issued.Fence.Get(Snap.Epoch), [Weak, Index, Key, Target, Base, Written, OrderId, Finish](const FSCGrantOutcome& O) {
         ASCVehicle* Self = Weak.Get();
         TArray<FDoorGrant>* Q = Self ? Self->DoorGrants.Find(Index) : nullptr;
         if (!Q || Q->IsEmpty() || (*Q)[0].OrderId != OrderId) return; // dropped meanwhile (its lift's control ended)
@@ -693,6 +713,8 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
             if (bRead && Now.bWritten) Self->PresentDoorValue(Index, SCGrants::DoorValue(Now.Bits.bOpen, Now.Bits.bLocked));
             const bool bSatisfied = bRead && Now.bWritten && DoorGrantSatisfied(Head, Now.Bits) &&
                 (!Head.bCheck || Self->DoorOrderRefusalAt(Index, Head.Action, Head.Actor, Head.LocalUse, Now.Bits.bLocked).IsEmpty());
+            // Satisfied by the write that won, it goes on at the epoch that shows it (as an order satisfied at issue does).
+            if (bSatisfied && Head.OnGrantedEpoch) Head.OnGrantedEpoch(Now.Epoch);
             Finish(bSatisfied ? FString() : FString(!bRead ? TEXT("Grant service unavailable") : O.bSuperseded ? TEXT("Door order superseded") : TEXT("Door in use")), O);
             return;
         }

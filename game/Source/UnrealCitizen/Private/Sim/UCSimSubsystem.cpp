@@ -239,7 +239,8 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
     };
     Ledger.OnGone = [this](const FUCPlacement& P) {
         FActorJob Job;
-        if (ActorJobs.RemoveAndCopyValue(P.Token, Job) && Job.Instance > 0)
+        const bool bJob = ActorJobs.RemoveAndCopyValue(P.Token, Job);
+        if (bJob && Job.Instance > 0)
             if (USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld())) Viewer->DestroyVehicleInstance(Job.Instance);
         // §3.1: an ad hoc create DENIED because the id is live draws again (a new id, a new attempt), at most 4 draws.
         FAdHoc A;
@@ -255,6 +256,17 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
         {
             AdHoc.Add(Next, {A.Create, A.Rows, A.Draws + 1});
             Replacements.Add(P.Token, Next);
+            // Review r2 finding 6: the replacement is presented as the first draw was asked to be (its actor, its production
+            // rows): the actor job goes with it, from the start (the denied draw never spawned one).
+            if (bJob)
+            {
+                FActorJob Again;
+                Again.Entity = Job.Entity;
+                Again.At = Job.At;
+                Again.Ordinal = Job.Ordinal;
+                Again.bFail = Job.bFail;
+                ActorJobs.Add(Next, MoveTemp(Again));
+            }
         }
         UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT ad hoc redraw %d: placement %llu replaces %llu %s"), A.Draws + 1, (unsigned long long)Next,
                (unsigned long long)P.Token, *Error);
@@ -264,9 +276,32 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
         RequestFailSession(UC_POISONED, FString::Printf(TEXT("identity invariant on lane %s request %llu: %s"), *UCSim::IdString(Lane), (unsigned long long)Request, *Why));
     };
     LaneQueue.OnTerminal = [this](uint32 Code) { RequestFailSession(Code, TEXT("a submit returned a terminal code")); };
-    // Teardown steps 1 and 3 (§3.5): nothing drives flight input in PR 1; the ship's held grants (its seats, lifts) go.
+    // Teardown steps 1 and 3 (§3.5): nothing drives flight input in PR 1; the ship's held grants (its seats, lifts) go,
+    // each through the runtime that holds it (review r2 finding 2): the first person's seat runtime releases its seat and
+    // stands the character up once the release is decided (a claim in flight is abandoned), the vehicle releases its lifts.
     Ledger.OnLeaving = [this](const FUCPlacement& P) {
-        if (UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>(); G && P.Handle) G->ReleaseShipHandle(P.Handle);
+        ASCVehicle* A = PlacementActor(P.Token);
+        if (!A) return;
+        const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld());
+        if (ASCFirstPersonCharacter* Me = Viewer ? Viewer->GetFirstPerson() : nullptr) Me->LeaveSeatOn(A);
+        A->ReleaseLiftsOnTeardown();
+    };
+    // The members step and the destroy wait until those releases are decided. A grant under the handle no runtime holds
+    // any more (a claim made directly) is released through the arbiter, its holder told.
+    Ledger.OnLeavingWait = [this](const FUCPlacement& P, FString& OutWhat) {
+        const ASCVehicle* A = PlacementActor(P.Token);
+        const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld());
+        const ASCFirstPersonCharacter* Me = Viewer ? Viewer->GetFirstPerson() : nullptr;
+        if (A && Me && Me->IsSeatOn(A))
+        {
+            OutWhat = TEXT("the first person's seat release");
+            return true;
+        }
+        UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>();
+        if (!G || !P.Handle || !G->HasShipGrants(P.Handle)) return false;
+        G->ReleaseShipHandle(P.Handle);
+        OutWhat = TEXT("the grants under the ship's handle");
+        return true;
     };
     // Before each registration attempt: the placement's actor still stands (an instance the viewer removed or reset
     // since its rows were built tears the incarnation down instead; review r1 finding 3).
@@ -1373,7 +1408,12 @@ TSharedRef<FJsonObject> UUCSimSubsystem::StateJson()
     O->SetNumberField(TEXT("unknown_kinds"), LaneQueue.UnknownKinds());
     O->SetObjectField(TEXT("audit"), AuditJson());
     TArray<TSharedPtr<FJsonValue>> Ships;
-    for (const FUCPlacement* P : Ledger.All()) Ships.Add(MakeShared<FJsonValueObject>(Ledger.Json(*P)));
+    for (const FUCPlacement* P : Ledger.All())
+    {
+        TSharedRef<FJsonObject> J = Ledger.Json(*P);
+        if (const uint64 Rep = ReplacementOf(P->Token)) J->SetNumberField(TEXT("replaced_by"), double(Rep)); // §3.1's redraw
+        Ships.Add(MakeShared<FJsonValueObject>(J));
+    }
     O->SetArrayField(TEXT("ships"), Ships);
     if (Pose.bValid)
     {

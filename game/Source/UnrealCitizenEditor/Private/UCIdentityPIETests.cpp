@@ -805,7 +805,7 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
         return !A || DoorOf() < 0 || !A->IsDoorGrantPending(DoorOf());
     };
     // (1) A toggle press with the rendered state inverted (guard: the press resolves its action from the registrar's
-    // snapshot, IsDoorOpenForOrders): open in the registrar, rendered closed; the press closes it, as it does rendered
+    // snapshot, ToggleShipDoor): open in the registrar, rendered closed; the press closes it, as it does rendered
     // correctly (the same toggle target as the control).
     Do([this, R, Golem, DoorOf] {
         ASCVehicle* A = Golem();
@@ -1272,15 +1272,19 @@ bool FUCIdentityPIEDoorFencesTest::RunTest(const FString&)
         if (!A || Door < 0) return;
         TestEqual(TEXT("T1: the press refused (its snapshot unavailable)"), R->Values[TEXT("t1.toggled")], uint64(0));
         TestEqual(TEXT("T1: nothing written"), DoorEpoch(R, *A, Door), R->Values[TEXT("t1.epoch")]);
-        // (T2) decided on E (open: the toggle closes), queued behind a lock in flight; two competing writes then make it
-        // E + 2 with the door open again; the toggle's write is fenced on E and writes nothing.
+        // (T2) decided on E (the toggle flips the door's state at E), queued behind a lock in flight; two competing writes
+        // flip it and flip it back (E + 2, the door as at E): the toggle's write is fenced on E and writes nothing, where
+        // one fenced on the newer snapshot would flip the door.
         const uint64 E = DoorEpoch(R, *A, Door);
+        bool bOpenE = false, bLockedE = false;
+        DoorBits(R, *A, Door, bOpenE, bLockedE);
         R->Values.Add(TEXT("t2.epoch"), E);
+        R->Values.Add(TEXT("t2.open"), bOpenE ? 1 : 0);
         R->G()->HoldQueue(true);
         A->RequestDoorGrant(Door, ESCShipDoorAction::Lock, A->ShipLinkPlayer(), {}, {}, false); // in flight, held
         A->ToggleDoor(Door);
-        TestEqual(TEXT("T2: the competing close admitted"), WriteAndWait(R, *A, Door, false, false, E, 0xC0C0C0E1ull), uint32(UC_ACCEPTED));
-        TestEqual(TEXT("T2: the competing reopen admitted"), WriteAndWait(R, *A, Door, true, false, E + 1, 0xC0C0C0E2ull), uint32(UC_ACCEPTED));
+        TestEqual(TEXT("T2: the competing flip admitted"), WriteAndWait(R, *A, Door, !bOpenE, false, E, 0xC0C0C0E1ull), uint32(UC_ACCEPTED));
+        TestEqual(TEXT("T2: the competing flip back admitted"), WriteAndWait(R, *A, Door, bOpenE, false, E + 1, 0xC0C0C0E2ull), uint32(UC_ACCEPTED));
         R->G()->HoldQueue(false);
     });
     Step(this, TEXT("T2: the lock and the toggle decided"), 30, Settled);
@@ -1290,7 +1294,18 @@ bool FUCIdentityPIEDoorFencesTest::RunTest(const FString&)
         if (!A || Door < 0) return;
         bool bOpen = false, bLocked = true;
         TestEqual(TEXT("T2: the toggle decided at E wrote nothing at E + 2"), DoorEpoch(R, *A, Door), R->Values[TEXT("t2.epoch")] + 2);
-        TestTrue(TEXT("T2: the door as the competing writes left it (open, unlocked)"), DoorBits(R, *A, Door, bOpen, bLocked) && bOpen && !bLocked);
+        TestTrue(TEXT("T2: the door as the competing writes left it (as at E, unlocked)"),
+                 DoorBits(R, *A, Door, bOpen, bLocked) && bOpen == (R->Values[TEXT("t2.open")] != 0) && !bLocked);
+        // (S) starts from the door open and unlocked.
+        if (!bOpen) A->RequestDoorGrant(Door, ESCShipDoorAction::Open, A->ShipLinkPlayer(), {}, {}, false);
+    });
+    Step(this, TEXT("S: the door open"), 30, Settled);
+    Do([this, R, Golem, DoorOf] {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return;
+        bool bOpen = false, bLocked = true;
+        TestTrue(TEXT("S: open and unlocked"), DoorBits(R, *A, Door, bOpen, bLocked) && bOpen && !bLocked);
         // (S) a close in flight, then secure (it observes the door open and queues its own close); the first close
         // satisfies the queued one, and the lock follows from the epoch that close observed.
         R->G()->HoldQueue(true);
@@ -1320,8 +1335,17 @@ bool FUCIdentityPIERedrawTest::RunTest(const FString&)
     constexpr uint64 Taken = 0x5EED00F900000001ull;
     const TSharedRef<FRun> R = MakeShared<FRun>();
     Begin(this, R);
-    Do([this, R] { PlaceGolem(this, R, TEXT("first"), 380, Taken); });
-    Step(this, TEXT("the first live"), 300, [R] { return Is(R, TEXT("first"), EUCPlacementState::Live); });
+    // The id live in the session under no reservation of the ledger (another producer's entity: a body of the test
+    // transport), so the ad hoc create is admitted and DENIED for it.
+    Do([this, R] {
+        UcPayload Body;
+        FMemory::Memzero(Body);
+        Body.create.kind = UC_KIND_BODY;
+        Body.create.frame = R->Frame;
+        Raw(R, TEXT("taken"), UC_CREATE, Taken, 0, Body, false);
+        TestEqual(TEXT("the body's create admitted"), R->Values[TEXT("taken.code")], uint64(UC_ACCEPTED));
+    });
+    Step(this, TEXT("the id live"), 30, [R] { return Entity(R, Taken) != nullptr; });
     Do([this, R] {
         UUCSimSubsystem::ForceShipIdsForTests({Taken});
         PlaceGolem(this, R, TEXT("adhoc"), 420);

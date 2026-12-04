@@ -275,16 +275,16 @@ public:
                           TFunction<void(const FString& Result)> OnOutcome = {});
     /** OrderShipDoor without its refusal (bCheck false: a secure-ship lock, a cargo relock) or with it. */
     FString RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
-                             TFunction<void(const FString&)> OnOutcome, bool bCheck, uint64 FenceEpoch = 0,
+                             TFunction<void(const FString&)> OnOutcome, bool bCheck, TOptional<uint64> FenceEpoch = {},
                              TFunction<void(uint64 TerminalEpoch)> OnGrantedEpoch = {});
+    /** WP-F9 §5 (toggles), review r2 finding 4: a toggle press on door Index (open/close, or lock/unlock with bLockControl).
+     *  Strict: decided and fenced on one registrar snapshot (a competing write since fails the order's fence) and refused
+     *  when that snapshot is unavailable, never decided from the rendered rig. Otherwise the rendered state, as before.
+     *  Returns OrderShipDoor's result ("" when pending or done). */
+    FString ToggleShipDoor(int32 Index, bool bLockControl, FName Actor, const TOptional<FVector>& LocalUse = {});
     /** WP-F9 §5: the vehicle's doors are written strictly (a bundle world's shared door: a registered ship's, an
      *  environment's): every write's value and trigger come from an input, an accepted order or the registrar's state. */
     bool IsStrictDoor(int32 Index) const;
-    /** WP-F9 §5 (toggles): the door state a press resolves its action from. Strict: the registrar's snapshot (its authored
-     *  rest when never written; the rendered state when unavailable, and the order is then refused by its own read);
-     *  otherwise the rendered state. The prompt's label may stay the rendered one (presentation). */
-    bool IsDoorOpenForOrders(int32 Index) const;
-    bool IsDoorLockedForOrders(int32 Index) const;
     /** A door order of this vehicle is waiting for its grant. */
     bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index); }
     /** Corrective door writes (a granted write the door did not take as written) and those denied because a later write won. */
@@ -308,7 +308,7 @@ public:
      *  door's orders, played when its target is granted. With the immediate arbiter it plays inside the call (the result is
      *  PlayDoor's); with a shared one true means pending. */
     bool FencedDoorPlay(int32 Index, bool bOpen, FName Actor = NAME_None, bool bCargoAccess = false, float Speed = 0.f,
-                        TFunction<void(const FString& Result)> OnOutcome = {});
+                        TFunction<void(const FString& Result)> OnOutcome = {}, TOptional<uint64> FenceEpoch = {});
     /** Incremented by ResetPose: every door is back at its authored rest and the granted states are presented again. */
     int32 PoseGeneration = 0;
     /** WP-N5b: the persistent ship id, assigned once at placement (SCGrants::ShipId) and kept for the actor's lifetime. */
@@ -839,9 +839,11 @@ private:
         uint64 OrderId = 0;
         /** The owner's cargo open of a locked door: written as open and unlocked. */
         bool bCargoUnlock = false;
-        /** WP-F9 §5: the write's fence when the order was made from an observed registrar snapshot (0: the snapshot read
-         *  at issue), and a call with its terminal epoch once granted (a secure order's lock after its close). */
-        uint64 FenceEpoch = 0;
+        /** WP-F9 §5: the write's fence when the order was made from an observed registrar snapshot (unset: the snapshot
+         *  read at issue; zero is a fence, the epoch of a door never written: review r2 finding 3), and a call with its
+         *  terminal epoch once granted, or with the epoch of the snapshot that already satisfies it (a secure order's lock
+         *  after its close; review r2 finding 5). */
+        TOptional<uint64> Fence;
         TFunction<void(uint64)> OnGrantedEpoch;
         TArray<TFunction<void(const FString&)>> Waiters;
     };

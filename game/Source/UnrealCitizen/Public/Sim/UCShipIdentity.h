@@ -47,10 +47,15 @@ struct FUCPlacement
     bool bAwaitingRows = false;
     /** Its registration returned UC_BUSY (a step held the session): retried on each latch, up to the admission bound. */
     bool bAwaitingRegister = false;
-    /** The teardown's members step could not read the session's current view (a step held it): tried again each latch. */
+    /** The teardown's leaving steps are still in progress (the owner's grants not yet let go, a member still aboard, the
+     *  session's current view unavailable): reconciled again at each latch, the destroy submitted once none is left. */
     bool bLeavingPending = false;
-    /** The members step's reframes the library admitted (each member's evacuation, retries included). */
-    int32 LeaveCommands = 0;
+    /** The members step's reframes the library admitted (each member's evacuation, retries included), and each member's
+     *  last admitted reframe by its target tick: a member still aboard in a view at or past that tick (the reframe was
+     *  stale, denied or moved it elsewhere) or one whose reframe was not admitted is reframed again (review r2 finding 1). */
+    int32 LeaveCommands = 0, LeaveRefusals = 0;
+    TMap<uint64, uint64> LeaveTargets;
+    uint64 LeaveWaitReported = 0;
     uint64 RegisterBusySince = 0;
     /** The owner's presentation (the Unreal vehicle instance), 0: none. */
     int32 Presentation = 0;
@@ -98,6 +103,10 @@ public:
      *  members leaving, is the ledger's: each entity in the ship's own frame is reframed into the frame the ship is in, and
      *  the destroy waits until a publication shows the frame empty (never on a timer). */
     TFunction<void(const FUCPlacement&)> OnLeaving;
+    /** Asked at each latch of a leaving placement before its members step: true (with what) while the owner's steps 1 and 3
+     *  are still in progress (a seat runtime releasing its seat, a release or claim undecided under the handle); the
+     *  members step and the destroy wait for it (review r2 finding 2). */
+    TFunction<bool(const FUCPlacement&, FString& OutWhat)> OnLeavingWait;
     /** Before each registration attempt (Complete, a busy retry): the owner's presentation still stands. False, with
      *  the reason: the proven incarnation is torn down instead of registered (review r1 finding 3). */
     TFunction<bool(const FUCPlacement&, FString& OutWhy)> OnBeforeRegister;
@@ -151,9 +160,12 @@ private:
     TArray<uint64> NeedRecovery;
     int32 RetireBusyInjected = 0, RegisterBusyInjected = 0, InvariantCount = 0, StaleLeaveInjected = 0;
     bool bForeignReceipt = false, bInvariantOnPublication = false, bSkipMembersLeaving = false;
-    /** Step 2 of a teardown: reframe the members of P's ship frame into the frame the ship is in. */
-    enum class ELeave : uint8 { None, Submitted, Retry };
+    /** Step 2 of a teardown: reframe the members of P's ship frame into the frame the ship is in, reconciled against the
+     *  session's current view (None: no member aboard; Waiting: members aboard, their reframes in flight or retried; Retry:
+     *  the view unavailable this latch). */
+    enum class ELeave : uint8 { None, Waiting, Retry };
     ELeave MembersLeave(FUCPlacement& P);
-    /** The members step, then the destroy once no member is aboard (or a later latch when the view is unavailable). */
+    /** The owner's steps, then the members step, then the destroy once no member is aboard; anything still in progress is
+     *  reconciled again at the next latch. */
     void LeaveOrDestroy(FUCPlacement& P);
 };

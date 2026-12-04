@@ -428,8 +428,7 @@ bool ASCVehicle::ToggleDoor(int32 Index)
     const auto& D = Doors[Index];
     // The press is the door's own (its DoorAnimationSpeed), from its current pose, and goes on along its port links. Its
     // action comes from the state orders resolve against (strict: the registrar's, never the rendered pose; WP-F9 §5).
-    if (!OrderShipDoor(Index, IsDoorOpenForOrders(Index) ? ESCShipDoorAction::Close : ESCShipDoorAction::Open, ShipLinkPlayer()).IsEmpty())
-        return false;
+    if (!ToggleShipDoor(Index, false, ShipLinkPlayer()).IsEmpty()) return false;
     UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_DOOR fragment=%s owner=%s joint=%s open=%d label=\"%s\""), *D.Fragment.ToString(),
            D.Rig ? *D.Rig->OwnerEntity : TEXT("-"), *D.Joint.ToString(), IsDoorOpen(Index), *D.DisplayName);
     return true;

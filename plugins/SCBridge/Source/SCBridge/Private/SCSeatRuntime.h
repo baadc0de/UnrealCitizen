@@ -28,6 +28,11 @@ public:
     ESCSeatRole OccupiedRole() const;
     bool OwnsMovement() const;
     bool IsActive() const { return Phase != EPhase::Walk; }
+    /** WP-F9 review r2: a seat on Ship is in use, wanted (clips, holster, a claim in flight) or being released. */
+    bool Involves(const ASCVehicle* Ship) const
+    {
+        return Ship && Phase != EPhase::Walk && (Host.Get() == Ship || LeaveHost.Get() == Ship || SeatShip.Get() == Ship);
+    }
     bool ApplyLook(ASCFirstPersonCharacter& Character, FVector2D Pixels);
     /** WP-N5b: the seat grant held, the pose epoch and flight-control fence it carried, and the last denial. */
     using FGrantInfo = FSCSeatGrantState;

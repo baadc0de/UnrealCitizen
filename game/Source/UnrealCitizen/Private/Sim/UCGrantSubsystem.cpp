@@ -964,12 +964,41 @@ uint64 UUCGrantSubsystem::QueuePoseSample(uint64 Epoch, int64 XMm)
     return Id;
 }
 
+namespace
+{
+bool UnderShipHandle(const FSCGrantKey& K, uint64 Handle)
+{
+    return (K.Kind == ESCGrantKind::ShipSeat || K.Kind == ESCGrantKind::ShipLift) && (K.Id >> 24) == Handle;
+}
+} // namespace
+
+bool UUCGrantSubsystem::HasShipGrants(uint64 Handle) const
+{
+    if (!Handle) return false;
+    for (const TPair<FSCGrantKey, FHeld>& H : Held)
+        if (UnderShipHandle(H.Key, Handle)) return true;
+    // A request abandoned before it was ever sent is dropped by the pump unsent: it decides nothing.
+    for (const FUCGrantRecord& R : Queue)
+        if (UnderShipHandle(R.Key, Handle) && !(R.bAbandoned && R.Submits == 0)) return true;
+    for (const FUCGrantRecord& R : InFlight)
+        if (UnderShipHandle(R.Key, Handle)) return true;
+    for (const FDeferredRelease& D : DeferredReleases)
+        if (UnderShipHandle(D.Key, Handle)) return true;
+    return false;
+}
+
 int32 UUCGrantSubsystem::ReleaseShipHandle(uint64 Handle)
 {
     TArray<FSCGrantKey> Keys;
     for (const TPair<FSCGrantKey, FHeld>& H : Held)
-        if ((H.Key.Kind == ESCGrantKind::ShipSeat || H.Key.Kind == ESCGrantKind::ShipLift) && (H.Key.Id >> 24) == Handle) Keys.Add(H.Key);
-    for (const FSCGrantKey& K : Keys) Release(K);
+        if (UnderShipHandle(H.Key, Handle)) Keys.Add(H.Key);
+    for (const FSCGrantKey& K : Keys)
+    {
+        // Release drops the cached entry with its loss callback: the holder is told here, so it never acts as holding.
+        FSCGrantLost Lost = MoveTemp(Held[K].OnLost);
+        Release(K);
+        if (Lost) Lost();
+    }
     if (Keys.Num())
         UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_LEAVING actor=%llu handle=%llu: %d held grant(s) released"), (unsigned long long)ActorId, (unsigned long long)Handle,
                Keys.Num());

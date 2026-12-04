@@ -31,8 +31,8 @@
            Gate = 'the PIE identity gates (WP-F9 9) on the prepared phase1_route: its strict bundle session, Golems placed by the RPC path with actors from the prepared level (every UnrealCitizen.Sim.Identity.PIE test that needs the route prints this line)'
            Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity -RequireWitness -Extra '-Scenario=phase1_route'" }
         @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.LiftControls'
-           Gate = 'the lift controls (WP-F9 5) on a registered C2 in c2_hangar''s strict bundle session: c2_hangar prepared on a head with WP-F7''s landing sections (an older bundle is refused, incompatible)'
-           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.LiftControls -RequireWitness -Extra '-Scenario=c2_hangar'" }
+           Gate = 'the lift controls (WP-F9 5) and the seated teardown (review r2 finding 2) on registered C2s in c2_hangar''s strict bundle session: c2_hangar prepared on a head with WP-F7''s landing sections (an older bundle is refused, incompatible); PIE.LiftControls and PIE.SeatedLeaving print this line'
+           Run = "& scripts/ue_tests.ps1 -Filter 'UnrealCitizen.Sim.Identity.PIE.LiftControls+UnrealCitizen.Sim.Identity.PIE.SeatedLeaving' -RequireWitness -Extra '-Scenario=c2_hangar'" }
         @{ Match = '^UCSHIP_ROWS skipped: needs the archive and target/debug/scviewer\.exe$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.ShipRows'
            Gate = 'the 256-row evidence (WP-F9 7.1): the pack writer built where the test opens it, and the archive'
            Run = "cargo build --locked -p scviewer-cli --bin scviewer --target-dir target; & scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.ShipRows -RequireWitness -Extra '-Scenario=phase1_route'" }
