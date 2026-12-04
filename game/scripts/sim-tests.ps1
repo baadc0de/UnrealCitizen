@@ -10,15 +10,15 @@
 # & game/scripts/sim-tests.ps1 -ExtraArgs @('-ScenarioRecord=C:\a b\c.json')).
 param([int]$Runs = 2, [string]$Filter = 'UnrealCitizen.Sim+UnrealCitizen.Grants+SCBridge.Automation', [string]$OutDir = '', [string]$Extra = '',
       [string[]]$ExtraArgs = @(),
+      # Per run: an editor still running after this many minutes is killed and the run fails (UE_EDITOR_TIMEOUT_MIN overrides).
+      [double]$TimeoutMin = 45,
+      # A dedicated gate's run: fail when a test exits early for a missing prerequisite (scripts/lib/prerequisite_exits.psd1)
+      # instead of passing without checking. Without it such exits are listed, and an unknown one still fails.
+      [switch]$RequireWitness,
       [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' }))
 $ErrorActionPreference = 'Stop'
-# One editor argument per element: Start-Process joins its argument list with spaces and quotes nothing.
-function Format-EditorArg([string]$Arg) {
-    if ($Arg -match '"') { throw "an editor argument with a double quote cannot be passed whole: $Arg" }
-    if ($Arg -notmatch '\s') { return $Arg }
-    if ($Arg -match '^(-[^=\s]+=)(.*)$') { return "$($Matches[1])`"$($Matches[2])`"" }
-    return "`"$Arg`""
-}
+# Format-EditorArg, Invoke-Editor (waits for the editor alone, with the time limit), Get-AutomationResults.
+. "$PSScriptRoot\..\..\scripts\lib\editor.ps1"
 $extraArgv = @($Extra -split ' ' | Where-Object { $_ }) + @($ExtraArgs | Where-Object { $_ } | ForEach-Object { Format-EditorArg $_ })
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 if (-not $OutDir) { $OutDir = "$root\out\n1b\tests-$(Get-Date -Format yyyyMMdd-HHmmss)" }
@@ -34,28 +34,35 @@ Push-Location $root
 try {
     for ($run = 1; $run -le $Runs; $run++) {
         $log = "$OutDir\run$run.log"
-        $start = Get-Date
         $argv = @(
             "`"$root\game\UnrealCitizen.uproject`"", "-ExecCmds=`"Automation RunTests $Filter`"", '-TestExit="Automation Test Queue Empty"',
             '-unattended', '-nullrhi', '-nosplash', '-nopause', '-nosound', "-abslog=`"$log`"") + $extraArgv
-        $p = Start-Process -FilePath $editor -PassThru -NoNewWindow -Wait -ArgumentList $argv
-        $text = Get-Content $log -Raw
+        $p = Invoke-Editor -Editor $editor -Arguments $argv -Log $log -TimeoutMin $TimeoutMin
+        $text = $p.Text
         # An array even for one test (Windows PowerShell gives a single object no Count).
-        $tests = @([regex]::Matches($text, 'Test Completed\. Result=\{(\w+)\} Name=\{([^}]+)\} Path=\{([^}]+)\}') | ForEach-Object {
-            [pscustomobject]@{ Run = $run; Result = $_.Groups[1].Value; Test = $_.Groups[3].Value }
-        })
+        $tests = @(Get-AutomationResults $text | ForEach-Object { [pscustomobject]@{ Run = $run; Result = $_.Result; Test = $_.Test } })
         $opened = ([regex]::Matches($text, 'UCSIM_SESSION open ')).Count
         $closed = ([regex]::Matches($text, 'UCSIM_SESSION closed ')).Count
         $lifetime = [regex]::Matches($text, '(UCSIM_(LIFETIME|REPEAT|TICK|RESTART|BUSY)|UCGRANT_GATE) [^\r\n]*') | ForEach-Object { $_.Value }
-        $ok = $p.ExitCode -eq 0 -and $tests.Count -gt 0 -and -not ($tests | Where-Object Result -ne 'Success') -and $opened -eq $closed
+        # Early exits (scripts/lib/editor.ps1): a known one is listed with its gate, and fails the run under
+        # -RequireWitness; one the table does not know always fails it.
+        $pre = Get-PrerequisiteExits $text -Engine $Engine
+        # Every requested group (the `+`-separated names of -Filter) and its results in THIS run: a group without one
+        # (a test that is not loaded, or cannot run under -nullrhi) was not witnessed, whatever the others did.
+        $silent = @($Filter.Split('+') | Where-Object { $g = $_; $g -and -not ($tests | Where-Object { $_.Test -eq $g -or $_.Test.StartsWith("$g.") -or $_.Test.StartsWith("$g ") }) })
+        $ok = $p.ExitCode -eq 0 -and $tests.Count -gt 0 -and -not ($tests | Where-Object Result -ne 'Success') -and $opened -eq $closed -and
+            -not $pre.Unknown.Count -and -not ($RequireWitness -and ($pre.Gates.Count -or $silent.Count))
         if (-not $ok) { $failed = $true }
         $summary += [pscustomobject]@{
-            run = $run; exit = $p.ExitCode; seconds = [int]((Get-Date) - $start).TotalSeconds; tests = $tests.Count
+            run = $run; exit = $p.ExitCode; timed_out = $p.TimedOut; seconds = $p.Seconds; tests = $tests.Count
             failed = @($tests | Where-Object Result -ne 'Success' | ForEach-Object Test); sessions_opened = $opened; sessions_closed = $closed
-            lifetime = @($lifetime); pass = $ok
+            lifetime = @($lifetime); prerequisite_exits = @($pre.Gates | ForEach-Object Message); unknown_prerequisite_exits = @($pre.Unknown); groups_without_result = @($silent); pass = $ok
         }
         $tests | Format-Table -AutoSize | Out-Host
-        "run $run exit=$($p.ExitCode) tests=$($tests.Count) sessions opened=$opened closed=$closed"
+        "run $run exit=$($p.ExitCode) timed_out=$($p.TimedOut) tests=$($tests.Count) sessions opened=$opened closed=$closed prerequisite_exits=$($pre.Gates.Count) unknown_prerequisite_exits=$($pre.Unknown.Count)"
+        $pre.Gates | ForEach-Object { "  prerequisite exit$(if ($RequireWitness) { ' (FAILS: -RequireWitness)' }): $($_.Message)"; "      run: $($_.Run)" }
+        $pre.Unknown | ForEach-Object { "  UNKNOWN prerequisite exit (FAILS; add it to scripts/lib/prerequisite_exits.psd1): $_" }
+        $silent | ForEach-Object { "  requested group without a result$(if ($RequireWitness) { ' (FAILS: -RequireWitness)' }): $_" }
         $lifetime | ForEach-Object { "  $_" }
     }
 } finally { Pop-Location }
