@@ -285,8 +285,9 @@ What the download renders:
   - `-SCMaxQuality` changes nothing here (its Cinematic levels and hit lighting need ray tracing). With ray tracing its levels are also for the run only; before this, they were saved on exit and stayed for later runs.
 
 Measured with the Golem in the Levski large hangar (Development package, 1920×1080, `ProfileGPU`, RTX 4090), while every
-light still cast in Basic lighting (before 2026-12-04; with the authored casters only, direct lighting in hangar_medfrnt_001
-with a Cutlass went from 3.9–5.0 ms to 1.8–3.3 ms on the same GPU, 40 of 908 lights casting):
+light still cast in Basic lighting (before 2026-12-04). With the authored casters only, hangar_medfrnt_001 with a Cutlass
+(40 of 908 lights casting; same GPU, 1920×1080, medians of five `ProfileGPU` frames at three poses) went from 10.2–11.7 ms
+to 7.7–9.0 ms a frame: virtual shadow map projection 4.3–5.6 ms to 0.3–0.8 ms, direct lighting 3.7–4.7 ms to 1.5–2.1 ms:
 
 | Mode | GPU frame | Notes |
 | --- | --- | --- |
