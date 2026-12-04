@@ -4,6 +4,17 @@
 #include "SCAudio.h"
 #include "SCAudioBusFx.h"
 #include "Misc/AutomationTest.h"
+#include "SCAudioSystem.h"
+#include "SCVehicle.h"
+#include "Engine/World.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
+#include "UObject/UObjectGlobals.h"
 
 namespace
 {
@@ -550,3 +561,147 @@ bool FSCAudioDoorEffectsTest::RunTest(const FString&)
     TestTrue(TEXT("only the door's own tag effect"), Fired.Num() == 1 && Fired[0]->Trigger == TEXT("Play_Synthetic_DoorTag"));
     return true;
 }
+
+// VIEW-4: a cooked level's audio. Its records are read and parsed off the game thread (PreloadCooked at PostLoad) and
+// registered at BeginPlay (LoadCooked), which also reads them itself when nothing preloaded them; a level without
+// sound registers no scene; the parsed records are those the text path made.
+#if WITH_DEV_AUTOMATION_TESTS
+namespace
+{
+const TCHAR* CookedInteriors = TEXT(R"json({ "interiors": [ {
+  "audio_areas": [ { "entity_id": "AREA-1", "name": "Area", "play_trigger": "Play_Synthetic", "room": "ABC-Room", "position": [0, 0, 0],
+                     "links": ["SPOT-1"], "params": { "fade_distance": 2 } } ],
+  "audio_spots": [ { "entity_id": "SPOT-1", "name": "Governed", "play_trigger": "Play_Synthetic", "stop_trigger": "Stop_Synthetic",
+                     "position": [1, 2, 3], "extra_positions": [[4, 5, 6]], "params": { "radius": 3 } },
+                   { "entity_id": "Spot-2", "name": "Free", "play_trigger": "Play_Synthetic", "position": [0, 0, 1] } ],
+  "room_volumes": [] } ] })json");
+const TCHAR* SilentManifest = TEXT(R"json({ "version": 1, "emitters": { "spots": 0, "areas": 0 }, "triggers": {}, "nodes": [], "attenuations": {},
+  "buses": {}, "media": {}, "rtpcs": {}, "environments": {}, "rooms": {}, "entity_classes": {} })json");
+
+/** Content/SCAudio/<level> as the prep step stages it, under the automation folder: Packages/P/audio.json and
+ *  audio_interiors.json. Returns the folder. */
+FString StageCooked(const TCHAR* Name, const TCHAR* ManifestJson, const TCHAR* Interiors)
+{
+    const FString Dir = FPaths::ConvertRelativePathToFull(FPaths::AutomationTransientDir() / TEXT("SCAudioCooked") / Name);
+    IFileManager::Get().DeleteDirectory(*Dir, false, true);
+    FFileHelper::SaveStringToFile(ManifestJson, *(Dir / TEXT("Packages/P/audio.json")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+    FFileHelper::SaveStringToFile(Interiors, *(Dir / TEXT("Packages/P/audio_interiors.json")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+    return Dir;
+}
+ASCVehicle* CookedVehicle(UWorld* World, const FString& Dir)
+{
+    ASCVehicle* V = World->SpawnActor<ASCVehicle>();
+    V->CookedAudio = Dir;
+    V->CookedAudioScene = TEXT("Packages/P/scene.json");
+    V->InteriorAnchors.Add(V->GetRootComponent());
+    return V;
+}
+bool SamePlaced(const FSCAudioPlaced& A, const FSCAudioPlaced& B)
+{
+    auto Text = [](const TSharedPtr<FJsonObject>& O) {
+        FString Out;
+        if (O) FJsonSerializer::Serialize(O.ToSharedRef(), TJsonWriterFactory<>::Create(&Out));
+        return Out;
+    };
+    return A.EntityId == B.EntityId && A.Name == B.Name && A.PlayTrigger == B.PlayTrigger && A.StopTrigger == B.StopTrigger && A.Room == B.Room &&
+           A.Positions == B.Positions && A.Links == B.Links && A.Interior == B.Interior && A.Area == B.Area && A.Shapes.Num() == B.Shapes.Num() &&
+           Text(A.Params) == Text(B.Params);
+}
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCAudioCookedLoadTest, "SCBridge.Audio.CookedLoad", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCAudioCookedLoadTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    USCAudioSubsystem* Audio = USCAudioSubsystem::Get(World);
+    if (!TestNotNull(TEXT("the world's audio subsystem"), Audio))
+    {
+        World->DestroyWorld(false);
+        return false;
+    }
+    const int32 PendingBefore = FSCAudioScene::PendingCookedReads();
+
+    // (1) A level without sound (a cargo box) registers no scene.
+    {
+        ASCVehicle* Box = CookedVehicle(World, StageCooked(TEXT("Silent"), SilentManifest, TEXT("{ \"interiors\": [] }")));
+        FSCAudioScene::LoadCooked(Box);
+        TestNull(TEXT("a level without sound registers no scene"), Audio->SceneOf(Box).Get());
+    }
+    // (4) The records read for a cooked level are those the text path makes, field by field.
+    const FString Dir = StageCooked(TEXT("Sounding"), Manifest, CookedInteriors);
+    {
+        const TSharedRef<FSCCookedAudioRead> Read = FSCAudioScene::ReadCooked(Dir, TEXT("Packages/P/scene.json"));
+        if (TestTrue(TEXT("the records read: ") + Read->Error, Read->Scene.IsValid() && Read->Interiors.Num() == 1))
+        {
+            TestEqual(TEXT("the manifest's triggers"), Read->Scene->Manifest.Triggers.Num(), 2);
+            TestEqual(TEXT("no media is attached by the read"), Read->Scene->Sources.Num(), 0);
+            FSCAudioScene FromObjects, FromText;
+            FromObjects.AddInterior(0, nullptr, false, Read->Interiors[0].Areas, Read->Interiors[0].Spots);
+            TSharedPtr<FJsonObject> Sidecar;
+            FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(CookedInteriors), Sidecar);
+            auto Texts = [&](const TCHAR* Key) {
+                TArray<FString> Out;
+                for (const auto& Item : Sidecar->GetArrayField(TEXT("interiors"))[0]->AsObject()->GetArrayField(Key))
+                {
+                    FString Text;
+                    FJsonSerializer::Serialize(Item->AsObject().ToSharedRef(), TJsonWriterFactory<>::Create(&Text));
+                    Out.Add(Text);
+                }
+                return Out;
+            };
+            TArray<FString> Warnings;
+            FromText.AddInterior(0, nullptr, false, Texts(TEXT("audio_spots")), Texts(TEXT("audio_areas")), Warnings);
+            TestEqual(TEXT("areas"), FromObjects.Areas.Num(), 1);
+            TestEqual(TEXT("spots"), FromObjects.Spots.Num(), 2);
+            bool bSame = FromObjects.Areas.Num() == FromText.Areas.Num() && FromObjects.Spots.Num() == FromText.Spots.Num();
+            for (int32 I = 0; bSame && I < FromText.Areas.Num(); ++I) bSame = SamePlaced(FromObjects.Areas[I], FromText.Areas[I]);
+            for (int32 I = 0; bSame && I < FromText.Spots.Num(); ++I) bSame = SamePlaced(FromObjects.Spots[I], FromText.Spots[I]);
+            TestTrue(TEXT("the parsed records equal the text path's, field by field"), bSame);
+            if (FromObjects.Spots.Num() == 2)
+            {
+                TestEqual(TEXT("the linked spot is governed by its area"), FromObjects.Spots[0].Area, 0);
+                TestEqual(TEXT("the other spot is free"), FromObjects.Spots[1].Area, int32(INDEX_NONE));
+                TestEqual(TEXT("entity ids are lower case"), FromObjects.Spots[1].EntityId, FString(TEXT("spot-2")));
+                TestEqual(TEXT("extra positions"), FromObjects.Spots[0].Positions.Num(), 2);
+            }
+        }
+    }
+    // (2) Registered exactly once, whether the read was started before (PostLoad's preload) or not.
+    for (const bool bPreload : {false, true})
+    {
+        ASCVehicle* V = CookedVehicle(World, Dir);
+        if (bPreload)
+        {
+            FSCAudioScene::PreloadCooked(V);
+            FSCAudioScene::PreloadCooked(V); // asked twice: one read
+            TestEqual(TEXT("one read pending for the vehicle"), FSCAudioScene::PendingCookedReads(), PendingBefore + 1);
+        }
+        FSCAudioScene::LoadCooked(V);
+        const TSharedPtr<FSCAudioScene> Scene = Audio->SceneOf(V);
+        if (TestTrue(*FString::Printf(TEXT("a scene is registered (preloaded=%d)"), bPreload), Scene.IsValid()))
+        {
+            TestEqual(TEXT("its spots"), Scene->Spots.Num(), 2);
+            TestEqual(TEXT("its areas"), Scene->Areas.Num(), 1);
+            TestTrue(TEXT("its anchor"), Scene->InteriorAnchors.Num() == 1 && Scene->InteriorAnchors[0].Get() == V->GetRootComponent());
+            TestEqual(TEXT("the manifest's two media have no SoundWave asset here"), Scene->MediaMissing, 2);
+        }
+        TestEqual(TEXT("the read was taken"), FSCAudioScene::PendingCookedReads(), PendingBefore);
+        Audio->RemoveScene(V);
+        TestNull(TEXT("removed with its vehicle"), Audio->SceneOf(V).Get());
+    }
+    // (3) A vehicle destroyed while its read runs registers nothing and leaves no read behind.
+    {
+        ASCVehicle* Gone = CookedVehicle(World, Dir);
+        FSCAudioScene::PreloadCooked(Gone);
+        TestEqual(TEXT("its read is pending"), FSCAudioScene::PendingCookedReads(), PendingBefore + 1);
+        Gone->Destroy();
+        const int32 HeldBefore = FSCAudioScene::HeldCookedReads();
+        CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+        // Dropped by the collection itself, not by a later call that prunes.
+        TestEqual(TEXT("the collection drops the read of a vehicle that left"), FSCAudioScene::HeldCookedReads(), HeldBefore - 1);
+        TestEqual(TEXT("the read of a vehicle that left is dropped"), FSCAudioScene::PendingCookedReads(), PendingBefore);
+    }
+    World->DestroyWorld(false);
+    return true;
+}
+#endif

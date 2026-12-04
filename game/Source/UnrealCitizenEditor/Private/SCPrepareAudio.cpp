@@ -2,6 +2,7 @@
 #include "SCPrepareAudio.h"
 #include "SCPackageSource.h"
 #include "SCAudioSource.h"
+#include "SCAudioSystem.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Sound/SoundWave.h"
 #include "UObject/Package.h"
@@ -33,6 +34,15 @@ bool ReadJson(const FSCPackageSource& Source, const FString& Path, TSharedPtr<FJ
     return true;
 }
 } // namespace
+
+bool SCPrepareAudio::IsSilent(const FString& Target, const FString& Scene)
+{
+    const TSharedRef<FSCCookedAudioRead> Read = FSCAudioScene::ReadCooked(Target, Scene);
+    if (!Read->Scene || !Read->Scene->Manifest.IsSilent()) return false;
+    for (const FSCCookedAudioRead::FInterior& In : Read->Interiors)
+        if (!In.Areas.IsEmpty() || !In.Spots.IsEmpty() || !In.RoomVolumes.IsEmpty()) return false;
+    return true;
+}
 
 bool SCPrepareAudio::Stage(const FSCPackageSource& Source, const FString& Scene, const FString& Target, int32& OutFiles, FString& Error)
 {

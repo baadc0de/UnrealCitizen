@@ -110,6 +110,25 @@ unknown key is refused.
 - **`cargo`.** A cargo setup must match the **loaded** environment, `environments[start_environment]` (as today with
   the one).
 
+**Amended by WP-F8 PR 2 (#107; WP-F8 §8): the player's start.** Three fields of the definition's `player` object
+(`FUCScenario::Parse`, `game/Source/UnrealCitizen/Private/UCScenario.cpp`):
+- **`start_seat`** (string): the full pose id of a pilot seat of the primary vehicle (`vehicles[0]`; the pilot
+  placement's where there are placements). **Every first-person scenario names one**; a first-person definition
+  without it is refused at source load.
+- **`start_mode`** (string, needs `start_seat`): `"seated"` (the default) or `"standing"`. **As merged it decides
+  what prep records**, not where the game puts the player: prep validates the seat and writes the mode into
+  `player_start`, and for `"standing"` derives and records the pose at the seat's exit end. Runtime placement from it
+  is pending (WP-F8 PR 4, after WP-F9): the game's start still follows `player.start` and the teleport destinations
+  (`UUCScenarioSubsystem::StepStart`).
+- **`exit_witness`** (boolean; `true` requires `start_seat`): `true` makes prep derive and record the exit end's pose for a
+  seated start too. `true` is refused with a standing start (which derives its exit anyway); an explicit `false` is
+  accepted with either mode.
+
+The definitions as merged: `phase1_route` is the flight scenario (the Golem as `vehicle` and its only placement, the
+pilot, `start_environment` 0, Lorville's pad free); the example above, with the C2 as pilot in environment 2 and three
+placements, is `phase1_clearance`; `golem_showcase` and `c2_hangar` name their seats (`c2_hangar` with
+`exit_witness`).
+
 ## 3. Prepared record, format 35
 
 ```json
@@ -213,10 +232,33 @@ embedded `scenario` must equal the requested id (`FUCPrepared::Load(Id)` today a
 before any path is checked, and `scenario-verify` takes the expected id explicitly (`--scenario <id>`), so a whole
 record copied from another scenario with an identical definition is refused too.
 
+**Amended by WP-F8 PR 1 and PR 2 (#106, #107) and WP-F10 PR 2 (#99): fields the record gained at format 35.**
+- `terrain_level` (#99), as above.
+- `actor { pack, pack_digest }` (`SCPacks/<id>/actor.ucpack`) and a `bundle` in **every** record, worldless ones
+  included (#106; §4).
+- `player_start` (#107), exactly when the definition names `player.start_seat`:
+  `{ "vehicle_index": 0, "seat": "<the definition's start_seat>", "mode": "seated" | "standing", "feet_mm": [x, y, z],
+  "facing_udeg": <0 … 359,999,999> }`. `feet_mm` (whole millimetres in the ship frame, within 2²²) and `facing_udeg`
+  are present together, exactly for a standing start or a seated start with `exit_witness`; they are the exit end's
+  grounded, clear pose on the vehicle's own deck, derived by `scviewer scenario-start`. `Problem(Shallow)` requires
+  the entry and compares the seat; the deep check re-derives it through `scenario-verify`.
+- A vehicle pack holds a `landing` section (#111; §4).
+
+None of these changed `RecordFormat`; the rule from here on is below.
+
 **Formats.** The record format becomes 35. Level stamps keep their own format, split from the record's
 (`FUCPrepared::StampFormat` stays 34, `RecordFormat` becomes 35), because a level's content does not change with the
 record's schema: existing levels are reused, and only the records are rewritten. Every stamp reader
 (`IsLevelCurrent`, `package_showcase.ps1`) compares stamps with `StampFormat`.
+
+**When `RecordFormat` moves** (written and accepted by the owner 2026-12-04: no rule was
+written before, and the additions listed above were made at 35). `RecordFormat` moves in any PR that adds a field
+`Problem(Shallow)` requires, or changes the meaning of an existing field, so that an older record is refused by its
+format ("was prepared with format n, the game reads m") before any content check. A change of pack content that the
+bundle digest already covers (a new required section in a pack) does not move it. Until the next such PR, a
+format-35 record written before #106 or #107 is refused by the first content check that fails (no `actor`, no
+`bundle`, no `player_start`), not by its format; that PR moves the format to 36 and lists 35's later additions in the
+constant's comment. `StampFormat` moves when the level writer changes ("Currency and provenance" below).
 
 **Archive.** Prep resolves the archive once: the path the Rust session actually opened (`Session::p4k_path()`,
 `crates/scviewer-core/src/lib.rs:139`), returned through a new FFI call, so auto-discovery (an empty `ArchivePath` in
