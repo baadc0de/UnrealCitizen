@@ -77,8 +77,14 @@ public:
     bool Read(const FSCGrantKey& Key, FSCGrantView& Out) const override;
     void RegisterSeats(TConstArrayView<FSCGrantSeat> Seats) override;
 
-    bool IsOpen() const { return Session.IsValid(); }
-    FUCSimSession* GetSession() const { return Session.Get(); }
+    bool IsOpen() const { return Session != nullptr; }
+    FUCSimSession* GetSession() const { return Session; }
+    /** WP-F9 §4.3: the session is strict (a bundle's): ship kinds, no UC_SEAT/UC_LIFT/UC_POSE, no presentation write-back. */
+    bool IsStrict() const { return Session && bStrict; }
+    /** WP-F9 §5: the audit set's size (first UC_ACCEPTED returns of this attachment, by request id). */
+    int32 AuditCount() const { return AuditIds.Num(); }
+    /** Tests (a negative control): the legacy pose producer forced on in a strict session. */
+    void ForcePoseInStrict(bool bOn) { bForcePoseInStrict = bOn; }
     /** The process registrar's token (0: none) and the number of game instances attached to it. */
     static uint64 RegistrarToken();
     static int32 RegistrarUsers();
@@ -142,7 +148,9 @@ public:
     const FCounts& Counts() const { return Count; }
 
 private:
-    bool Open();
+    /** The sim subsystem's session events: bind to the one session, and answer what is undecided before it closes. */
+    void Bind(class UUCSimSubsystem& Sim);
+    void Unbind(class UUCSimSubsystem& Sim);
     void Close();
     uint64 Enqueue(FUCGrantRecord&& R);
     void Pump();
@@ -163,8 +171,13 @@ private:
      *  Handle: the cancellation handle a deferred release keeps through its retries (0: none yet). */
     uint64 ReleaseBound(const FSCGrantKey& Key, uint64 Fence, uint64 Handle, FSCGrantDone InDone);
 
-    TUniquePtr<FUCSimSession> Session;
+    /** The instance's one session (owned by UUCSimSubsystem), while it is open and bound. */
+    FUCSimSession* Session = nullptr;
+    bool bStrict = false, bForcePoseInStrict = false;
+    uint64 SessionEpoch = 0;
+    TSet<uint64> AuditIds;
     uint64 ActorId = 0;
+
     uint64 MyPoseEpoch = 1;
     uint64 LastTick = 0;
     int32 NextGroup = 0;

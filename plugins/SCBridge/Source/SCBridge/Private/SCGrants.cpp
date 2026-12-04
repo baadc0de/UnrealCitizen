@@ -125,11 +125,43 @@ ISCArbiter& For(const ASCVehicle* Ship)
     return For(static_cast<const UObject*>(Ship));
 }
 
+TFunction<bool(const UObject*)>& StrictQuery()
+{
+    static TFunction<bool(const UObject*)> Q;
+    return Q;
+}
+bool IsBundleWorld(const UObject* WorldContext) { return StrictQuery() && WorldContext && StrictQuery()(WorldContext); }
+void SetStrictQuery(TFunction<bool(const UObject*)> Query) { StrictQuery() = MoveTemp(Query); }
+void ClearStrictQuery() { StrictQuery() = nullptr; }
+
+bool IsEnvironment(const ASCVehicle& Ship)
+{
+    const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(&Ship);
+    return Viewer && Viewer->GetEnvironment() == &Ship;
+}
+
+ISCArbiter& For(const ASCVehicle& Ship, ESCGrantKind Kind)
+{
+    if (Kind == ESCGrantKind::Pad || Kind == ESCGrantKind::Garage) return For(static_cast<const UObject*>(&Ship));
+    if (IsBundleWorld(&Ship))
+    {
+        // An environment's doors stay shared (request-path keys, WP-N5), its lifts are local until WP-F8 Part B's
+        // canonical lifts (§4.3: a strict actor cannot key UC_LIFT).
+        if (IsEnvironment(Ship)) return Kind == ESCGrantKind::Lift ? ImmediateArbiter() : For(static_cast<const UObject*>(&Ship));
+        // Ships Unreal places have no canonical incarnation in PR 1 (§3.7): local for their seats, doors and lifts.
+        return ImmediateArbiter();
+    }
+    return For(&Ship);
+}
+
 bool IsLocal(const ASCVehicle& Ship)
 {
     ShipId(Ship); // assigns the id (and whether it is persistent) once
-    return !Ship.GrantShipId || Ship.bGrantLocal; // not assigned yet (an instance still being placed): local for now
+    if (!Ship.GrantShipId || Ship.bGrantLocal) return true; // not assigned yet (an instance still being placed): local for now
+    // WP-F9 §3.7: in a bundle world an Unreal-placed ship is local (the environment's doors stay shared: For(Ship, Kind)).
+    return IsBundleWorld(&Ship) && !IsEnvironment(Ship);
 }
+
 
 void SetProvider(TFunction<ISCArbiter*(const UObject* WorldContext)> InProvider) { Provider() = MoveTemp(InProvider); }
 void ClearProvider() { Provider() = nullptr; }
@@ -278,6 +310,9 @@ const TCHAR* KindName(ESCGrantKind Kind)
     case ESCGrantKind::Pad: return TEXT("pad");
     case ESCGrantKind::Garage: return TEXT("garage");
     case ESCGrantKind::Lift: return TEXT("lift");
+    case ESCGrantKind::ShipSeat: return TEXT("ship_seat");
+    case ESCGrantKind::ShipDoor: return TEXT("ship_door");
+    case ESCGrantKind::ShipLift: return TEXT("ship_lift");
     }
     return TEXT("unknown");
 }

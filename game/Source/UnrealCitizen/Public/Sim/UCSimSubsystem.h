@@ -7,11 +7,20 @@
 //           driver's thrust).
 // Every game-thread cost of the bridge is timed (the Scheduling gate's bridge time). The debug actor shows the toy bodies
 // from the latched publications, interpolated at display time. RPC: /sim/* (UCSimRpc.cpp, WP-H1).
+// WP-F9 PR 1 (§2): the game instance's one live session, bound to the process registrar for its actor (1 + PIE instance)
+// unless -UCNoGrants (then unbound). At game-instance start it is a legacy session on the built-in content; a scenario
+// whose record has a bundle replaces it, off the game thread, by a strict session on the bundle (-UCSessionMode=Legacy, a
+// test fixture, keeps the legacy one). Every open gets a process-wide session epoch; every command goes in through the
+// lane queue (FUCLaneQueue) under that epoch; placed ships get their identity from the ledger (FUCShipIdentity). N1's
+// toy content and Scheduling driver run only under -UCSimToy and in their tests.
 #pragma once
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "Async/Future.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
+#include "Sim/UCLaneQueue.h"
+#include "Sim/UCShipIdentity.h"
 #include "Sim/UCSimInterp.h"
 #include "Sim/UCSimRequests.h"
 #include "Sim/UCSimSession.h"
@@ -97,8 +106,60 @@ public:
     uint64 NextTargetTick();
     /** The scheduler's deadline of Tick on the session clock (the timeline that covered it), 0 when unknown. */
     uint64 DeadlineOf(uint64 Tick) const;
-    /** Incremented by each Open: requests, waits and frame batches belong to one generation. */
-    uint64 Generation() const { return SessionGeneration; }
+    /** The session epoch (WP-F9 §2.2: process-wide, one per open, never reused): requests, waits and frame batches
+     *  belong to one epoch. */
+    uint64 Generation() const { return SimEpoch; }
+    uint64 SessionEpoch() const { return SimEpoch; }
+    /** This game instance's persistent actor (0: unbound, -UCNoGrants), stable across its sessions. */
+    uint64 Actor() const { return ActorId; }
+    bool IsBound() const { return Session && Session->IsBound(); }
+    bool IsStrict() const { return Session && Session->IsStrict(); }
+    /** The open session runs a scenario's bundle (strict when bound; unbound under -UCNoGrants). */
+    bool IsBundle() const { return bBundle; }
+    FUCLaneQueue& Queue() { return LaneQueue; }
+    FUCShipIdentity& Identity() { return Ledger; }
+    /** WP-F9 §2.2: the last close's status ({stop, destroy}); a poisoned registrar fails the instance closed. */
+    const FUCSimClose& LastClose() const { return CloseStatus; }
+    bool HasFailed() const { return bFailed; }
+    const FString& FailureReason() const { return FailWhy; }
+    /** A terminal error (a broken identity invariant, a terminal session code): close, open nothing (grants fail closed). */
+    void FailSession(uint32 Code, const FString& Why);
+    /** Grants run (not -UCNoGrants, -UCNoSim, commandlets): sessions are bound to the process registrar. */
+    static bool GrantsEnabled();
+    /** WP-F9 §2.2: N1's toy content and driver (-UCSimToy, or SetToyForTests). */
+    static bool ToyContentEnabled();
+    static void SetToyForTests(bool bOn);
+    /** -UCSessionMode=Legacy (test fixture): scenario bundles keep the legacy session. */
+    static bool LegacyFixture();
+    /** WP-F9 §2.3: replace the session by one on the bundle PackFile (its digest as hex), off the game thread; false with
+     *  OutError when refused at once (library too old, a digest that does not parse). */
+    bool OpenBundle(const FString& PackFile, const FString& DigestHex, FString& OutError);
+    bool IsOpening() const { return Opening.IsValid(); }
+    /** The last bundle open's code and message (UC_OK when it was adopted). */
+    uint32 LastOpenCode() const { return OpenCode; }
+    const FString& LastOpenError() const { return OpenError; }
+    /** WP-F9 §5: the audit — the queue's and the arbiter's first-admission sets against the library's counts. */
+    bool CheckAudit(FString& OutWhy);
+    int32 AuditFailures() const { return AuditFailureCount; }
+    TSharedRef<FJsonObject> AuditJson();
+    /** Tests: skip the latch's reads for Seconds (a forced publication resync). */
+    void SkipReadsFor(double Seconds) { SkipReadsUntil = FPlatformTime::Seconds() + Seconds; }
+    /** WP-F9 §3.6: an ad hoc ship at a canonical pose (the RPC caller is an input source): UC_CREATE under a fresh id (64
+     *  random bits, never zero; a create DENIED because the id is live draws again, at most 4 draws) or RequestedId, on the
+     *  identity path. Vehicle: a vehicle section id (case-insensitive) or its ordinal. Rows: the registration's (default:
+     *  one seat row per Seat pose of the vehicle, pilot 0). Returns the placement token (0 with OutError). */
+    uint64 PlaceShip(const FString& Vehicle, uint32 Frame, const int64 (&PosMm)[3], const int32 (&Orientation)[4], const TArray<UcShipResource>* Rows,
+                     uint64 RequestedId, FString& OutError, uint64& OutId);
+    /** WP-F9 §3.6: teardown of the placement (InEpoch, Token); false with OutError when the reference is another session
+     *  epoch's or its token resolves to nothing (the route's 409). */
+    bool DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError);
+    /** The vehicle ordinal of a section id (case-insensitive, as WP-F10 compares classes) or a decimal ordinal; -1: none. */
+    int32 VehicleOrdinal(const FString& Vehicle);
+    /** WP-F9 §5: compare the audit at every latch even outside automation (tests, RPC). */
+    void SetAuditEveryFrame(bool bOn) { bAuditEveryFrame = bOn; }
+    DECLARE_MULTICAST_DELEGATE_OneParam(FOnSession, UUCSimSubsystem&);
+    /** After a session is adopted, and before one is closed (the grant subsystem binds and answers its requests). */
+    FOnSession OnSessionOpened, OnSessionClosing;
     /** Commands kept for the next frame after a busy submit. */
     int32 PendingFrameCommands() const { return FrameCommands.Num(); }
     /** Toy content creates (WP-F1) that were not admitted or did not apply; zero in a healthy session. */
@@ -138,7 +199,11 @@ public:
 
 private:
     bool Open();
-    void Close();
+    /** Adopt Session (opened under SimEpoch): reset what belongs to a session, bind the queue and the ledger, the toy content. */
+    bool Adopted(uint32 Code, const TCHAR* What);
+    void PollOpen();
+    FUCSimClose Close();
+    UcConfig SessionConfig(uint32& OutCode);
     void Consume(uint32 Code, double LatchNs);
     /** Track a submitted command and its admission as a request (driver samples, toy creates). */
     struct FUCSimRequest* Record(const UcCommand& Command, const UcAdmission& Admission);
@@ -168,7 +233,35 @@ private:
 
     // Requests and their receipts (one bounded retention policy, UCSimRequests.h)
     FUCSimRequests Requests;
-    uint64 SessionGeneration = 0;
+    // WP-F9: the session epoch, the actor, the bundle, the queue, the ledger, the close and the background open
+    uint64 SimEpoch = 0, ActorId = 0;
+    bool bBundle = false, bFailed = false, bActorTaken = false;
+    FString BundleFile, BundleDigest, FailWhy, OpenError;
+    FUCSimClose CloseStatus;
+    uint32 OpenCode = UC_OK;
+    FUCLaneQueue LaneQueue;
+    FUCShipIdentity Ledger{LaneQueue};
+    struct FOpenResult
+    {
+        TUniquePtr<FUCSimSession> Session;
+        uint32 Code = UC_OK;
+        FString Error;
+        uint64 Epoch = 0;
+    };
+    TFuture<FOpenResult> Opening;
+    uint64 OpeningEpoch = 0;
+    double SkipReadsUntil = 0;
+    int32 AuditFailureCount = 0;
+    bool bAuditEveryFrame = false;
+    /** Ad hoc placements and their draws (§3.1: at most 4). */
+    struct FAdHoc
+    {
+        UcCreate Create{};
+        TArray<UcShipResource> Rows;
+        int32 Draws = 1;
+    };
+    TMap<uint64, FAdHoc> AdHoc;
+
     int32 InjectedBusy = 0, Retargeted = 0, HistoryFullCount = 0, BatchFull = 0, OutcomeUnknownCount = 0, ToyFailures = 0;
     // The scheduler's timelines seen (origin tick, origin ns), oldest first, and its last schedule
     TArray<TPair<uint64, uint64>> Timelines;

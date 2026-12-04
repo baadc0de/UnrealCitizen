@@ -699,6 +699,17 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
             Finish(Result, O);
             return;
         }
+        // WP-F9 §5 (no write-back): strict, the registrar keeps the accepted target; a door that does not take it writes no
+        // correction, reports the failure locally and presents the registrar's value when it next syncs.
+        if (SCGrants::IsBundleWorld(Self))
+        {
+            ++Self->DoorPresentationFailures;
+            UE_LOG(LogTemp, Warning, TEXT("DOOR_PRESENTATION_FAILED door=%d id=%016llx target=%lld shown=%lld result=\"%s\""), Index, (unsigned long long)Key.Id,
+                   (long long)Written, (long long)Shown, *Result);
+            Self->SyncDoorFromRegistrar(Index, Key);
+            Finish(Result, O);
+            return;
+        }
         // Granted but not taken as written (refused or changed when it came to move): the resource is corrected to what the
         // door took, conditional on the epoch this write left (its terminal fence). A write of another actor after it wins:
         // the correction is denied and the door presents that newer value. The order behind waits for the correction, which

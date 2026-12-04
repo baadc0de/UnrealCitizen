@@ -5,6 +5,7 @@
 #include "Sim/UCGrantSubsystem.h"
 #include "SCGrants.h"
 #include "SCSimTickHooks.h"
+#include "Sim/UCSimSession.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 
@@ -61,6 +62,13 @@ void Register()
         if (!G) return nullptr; // -UCNoGrants, -UCNoSim, commandlets: the explicit opt-outs
         return G->IsOpen() ? static_cast<ISCArbiter*>(G) : &SCGrants::Denying();
     });
+    // WP-F9 §3.7, §4.3: a world whose instance runs a bundle session (strict, or unbound under -UCNoGrants): Unreal-placed
+    // ships are local and environment lifts immediate; environment doors, pads and Garage records stay shared.
+    SCGrants::SetStrictQuery([](const UObject* Context) {
+        const UUCSimSubsystem* S = UUCSimSubsystem::Get(Context);
+        return S && S->IsBundle();
+    });
+
     RegisterRpc();
     RegisterGrantRpc();
 }
@@ -70,5 +78,8 @@ void Unregister()
     UnregisterRpc();
     SCSimTickHooks::Remove(TEXT("UCSim"));
     SCGrants::ClearProvider();
+    SCGrants::ClearStrictQuery();
+    // WP-F9 §2.1: the process registrar is destroyed only at module shutdown (every game instance is gone by now).
+    UCSim::DestroyProcessRegistrar();
 }
 } // namespace UCSimGame

@@ -6,6 +6,7 @@
 #include "SCViewerSubsystem.h"
 #include "SCGrants.h"
 #include "UCSettings.h"
+#include "Sim/UCSimSubsystem.h"
 #include "Cargo/SCCargoSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -97,6 +98,8 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
     USCViewerSubsystem* Viewer = Collection.InitializeDependency<USCViewerSubsystem>();
+    // WP-F9 §2.2: the instance's session is opened first (the scenario replaces it with its bundle's).
+    Collection.InitializeDependency<UUCSimSubsystem>();
     Id = UUCSettings::Get()->ResolveScenario();
     if (Id.IsEmpty() || !Viewer) return;
     TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UUCScenarioSubsystem::Tick));
@@ -125,6 +128,16 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     if (const FString Why = Prepared.Problem(bSource ? &Source : nullptr); !Why.IsEmpty()) return Refuse(Why);
     if (!FUCScenario::Parse(Id, Prepared.Definition, Prepared.CargoDefinition, Scenario, Error))
         return Refuse(FString::Printf(TEXT("scenario %s: the prepared definition does not read (%s): run %s"), *Id, *Error, *FUCPrepared::PrepareCommand(Id)));
+    // WP-F9 §2.2, §2.3: a record with a bundle replaces the legacy session by one created from it (strict when bound), off
+    // the game thread, before any ship is placed; the scenario stays Loading meanwhile. -UCSessionMode=Legacy (a test
+    // fixture) keeps the legacy session. A library without F9's features refuses the scenario ("library too old").
+    if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>(); Sim && Prepared.Bundle.IsSet() && !UUCSimSubsystem::LegacyFixture())
+    {
+        FString OpenError;
+        const FString Pack = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectContentDir(), Prepared.Bundle->Pack));
+        if (!Sim->OpenBundle(Pack, Prepared.Bundle->Digest, OpenError)) return Refuse(FString::Printf(TEXT("the scenario's bundle session: %s"), *OpenError));
+        bBundleSession = true;
+    }
     // The cargo setup comes from the record, and the scenario owns the scene (the cargo subsystem loads nothing itself).
     UUCSettings* Settings = UUCSettings::Get();
     Settings->bScenarioOwnsScene = true;
@@ -233,6 +246,18 @@ bool UUCScenarioSubsystem::Tick(float)
         {
             Fail(FString::Printf(TEXT("the prepared levels did not load within %.0f s"), LoadingSeconds));
             return true;
+        }
+        // WP-F9 §2.3: no ship is placed before the bundle session is in; a refused open refuses the run with its code.
+        if (bBundleSession)
+        {
+            const UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>();
+            if (Sim && Sim->IsOpening()) return true;
+            if (!Sim || !Sim->HasSession() || !Sim->IsBundle())
+            {
+                Fail(FString::Printf(TEXT("the bundle session did not open: %s %s"), Sim ? UCSim::CodeName(Sim->LastOpenCode()) : TEXT("no simulation"),
+                                     Sim ? *Sim->LastOpenError() : TEXT("")));
+                return true;
+            }
         }
         // The environment streams first (a load waits for it: IsBusy), then the vehicle's prepared level.
         if (!bVehicleRequested)

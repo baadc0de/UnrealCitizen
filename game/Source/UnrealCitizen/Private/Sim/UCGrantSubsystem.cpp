@@ -10,13 +10,12 @@
 #include "HAL/PlatformTime.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Sim/UCSimSubsystem.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogUCGrant, Log, All);
 
 namespace
 {
-TAutoConsoleVariable<int32> CVarDelay(TEXT("uc.Grants.DelayTicks"), 1,
-                                      TEXT("WP-N5b: the shared test registrar's delivery delay in ticks (read when the registrar is created; minimum one seal)"));
 TAutoConsoleVariable<int32> CVarRenewMargin(TEXT("uc.Grants.RenewMarginTicks"), 300,
                                             TEXT("WP-N5b: a held lease is renewed when this many ticks of it are left (provisional: half the 600-tick TTL)"));
 TAutoConsoleVariable<int32> CVarPoseTicks(TEXT("uc.Grants.PoseEveryTicks"), 3,
@@ -27,13 +26,13 @@ constexpr int32 HeldCheckFrames = 30;
 constexpr double HeldCheckSeconds = 0.25;
 int32 GFailOpens = 0; // tests (FailNextOpens)
 
-/** The process registrar every game instance of this process shares (each PIE client is one). */
+/** The arbiters of this process attached through their instance's session to the process registrar (WP-F9 §2.1: created
+ *  once by UCSim::ProcessRegistrar, destroyed only at module shutdown). */
 struct FProcessRegistrar
 {
-    uint64 Token = 0;
     int32 Users = 0;
-    TSet<uint64> Actors;
-    /** Request ids per actor for the registrar's lifetime: it keeps every admission, so an id is never reused. */
+    /** Request ids per actor for the registrar's lifetime (the process's): it keeps every admission, so an id is never
+     *  reused while the process lives. */
     TMap<uint64, uint64> NextRequest;
 };
 FProcessRegistrar& Registrar()
@@ -42,11 +41,7 @@ FProcessRegistrar& Registrar()
     return R;
 }
 
-bool GrantsEnabled()
-{
-    return !IsRunningCommandlet() && !IsRunningDedicatedServer() && !FParse::Param(FCommandLine::Get(), TEXT("UCNoSim")) &&
-           !FParse::Param(FCommandLine::Get(), TEXT("UCNoGrants"));
-}
+bool GrantsEnabled() { return UUCSimSubsystem::GrantsEnabled(); }
 
 /** Session errors no retry recovers from (ucsim.h: UC_PANIC/UC_POISONED are terminal; a stopped, incompatible or unsupported
  *  session answers nothing more). UC_BUSY, UC_NO_DATA and UC_RESYNC are retried. */
@@ -108,21 +103,32 @@ UUCGrantSubsystem* UUCGrantSubsystem::Get(const UObject* WorldContext)
 
 bool UUCGrantSubsystem::ShouldCreateSubsystem(UObject* Outer) const { return GrantsEnabled() && Super::ShouldCreateSubsystem(Outer); }
 
-uint64 UUCGrantSubsystem::RegistrarToken() { return Registrar().Token; }
+uint64 UUCGrantSubsystem::RegistrarToken() { return UCSim::ProcessRegistrarToken(); }
 int32 UUCGrantSubsystem::RegistrarUsers() { return Registrar().Users; }
-int32 UUCGrantSubsystem::SessionsPerGameInstance() { return GrantsEnabled() ? 1 : 0; }
+int32 UUCGrantSubsystem::SessionsPerGameInstance() { return 0; } // WP-F9 §2.2: grants go through the instance's one session
 
 void UUCGrantSubsystem::FailNextOpens(int32 N) { GFailOpens = FMath::Max(0, N); }
 
 void UUCGrantSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
+    // WP-F9 §2.2: the arbiter submits and reads grants through the instance's one session, which the sim subsystem owns.
+    UUCSimSubsystem* Sim = Collection.InitializeDependency<UUCSimSubsystem>();
+    if (Sim)
+    {
+        Sim->OnSessionOpened.AddUObject(this, &UUCGrantSubsystem::Bind);
+        Sim->OnSessionClosing.AddUObject(this, &UUCGrantSubsystem::Unbind);
+    }
     if (GFailOpens > 0)
     {
         --GFailOpens; // test: as if the library or the registrar refused the session
         UE_LOG(LogUCGrant, Error, TEXT("UCGRANT_SESSION open failed (injected)"));
     }
-    else if (Open()) return;
+    else if (Sim && Sim->HasSession() && Sim->IsBound())
+    {
+        Bind(*Sim);
+        return;
+    }
     // Shared grants are configured (this subsystem exists) but its session is not open: fail closed. Every exclusive action
     // of this game instance is refused (SCGrants::Denying) rather than granted locally; -UCNoGrants opts out explicitly.
     bOpenFailed = true;
@@ -134,65 +140,46 @@ void UUCGrantSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 void UUCGrantSubsystem::Deinitialize()
 {
     Close();
+    if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>())
+    {
+        Sim->OnSessionOpened.RemoveAll(this);
+        Sim->OnSessionClosing.RemoveAll(this);
+    }
     Super::Deinitialize();
 }
 
-bool UUCGrantSubsystem::Open()
+void UUCGrantSubsystem::Bind(UUCSimSubsystem& Sim)
 {
     const UcApi* A = UCSim::Api();
     if (!A || !(A->capabilities & UC_CAP_RENEW) || !(A->capabilities & UC_CAP_SEAT_CATALOG) || !(A->capabilities & UC_CAP_SET) || !(A->capabilities & UC_CAP_LIFT))
     {
         UE_LOG(LogUCGrant, Warning, TEXT("UCGRANT_SESSION unavailable: the library lacks the N5b capabilities (code=%s)"), UCSim::CodeName(UCSim::ApiCode()));
-        return false;
+        return;
     }
+    if (!Sim.HasSession() || !Sim.IsBound()) return;
+    Close();
+    Session = Sim.GetSession();
+    ActorId = Sim.Actor();
+    bStrict = Sim.IsStrict();
+    SessionEpoch = Sim.SessionEpoch();
+    AuditIds.Reset(); // the library counts this attachment's first admissions from its attach
     FProcessRegistrar& R = Registrar();
-    if (!R.Token)
-    {
-        const uint32 Delay = uint32(FMath::Max(1, CVarDelay.GetValueOnGameThread()));
-        const uint32 Rc = UCSim::Call(A->registrar_create, Delay, nullptr, 0, &R.Token);
-        if (Rc != UC_OK)
-        {
-            R.Token = 0;
-            UE_LOG(LogUCGrant, Error, TEXT("UCGRANT_REGISTRAR create failed: %s"), UCSim::CodeName(Rc));
-            return false;
-        }
-        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_REGISTRAR created token=%llu delay_ticks=%u"), (unsigned long long)R.Token, Delay);
-    }
-    // The persistent actor: one per game instance of the process (PIE clients by instance), stable across its sessions.
-    const FWorldContext* Context = GetGameInstance()->GetWorldContext();
-    const uint64 Base = 1 + uint64(FMath::Max(0, Context ? Context->PIEInstance : 0));
-    uint32 Code = UC_INVALID;
-    for (uint64 Candidate = Base; Candidate < Base + 16 && !Session; ++Candidate)
-    {
-        if (R.Actors.Contains(Candidate)) continue;
-        Session = FUCSimSession::Create(UCSim::ToyConfig(UC_LIVE, R.Token, Candidate), Code);
-        if (Session) ActorId = Candidate;
-    }
-    if (!Session)
-    {
-        UE_LOG(LogUCGrant, Error, TEXT("UCGRANT_SESSION attach failed: %s"), UCSim::CodeName(Code));
-        if (R.Users == 0)
-        {
-            UCSim::Call(A->registrar_destroy, R.Token);
-            R.Token = 0;
-        }
-        return false;
-    }
     ++R.Users;
-    R.Actors.Add(ActorId);
     MyPoseEpoch = 1;
-    UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SESSION open game_instance=%s actor=%llu token=%llu users=%d"), *GetGameInstance()->GetName(),
-           (unsigned long long)ActorId, (unsigned long long)R.Token, R.Users);
-    return true;
+    UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SESSION open game_instance=%s actor=%llu token=%llu users=%d attachment=%s session_epoch=%llu"),
+           *GetGameInstance()->GetName(), (unsigned long long)ActorId, (unsigned long long)RegistrarToken(), R.Users, bStrict ? TEXT("strict") : TEXT("legacy"),
+           (unsigned long long)SessionEpoch);
 }
+
+void UUCGrantSubsystem::Unbind(UUCSimSubsystem&) { Close(); }
 
 void UUCGrantSubsystem::Close()
 {
     if (!Session) return;
     FProcessRegistrar& R = Registrar();
-    // Stop seals this actor's queued requests as denied; held leases stay fenced until release or expiry (N5a contract).
-    Session.Reset();
-    R.Actors.Remove(ActorId);
+    // The sim subsystem closes the session after this (stop seals this actor's queued requests as denied; held legacy
+    // leases stay fenced until release or expiry, N5a; a strict attachment's handles are retired by its detach).
+    Session = nullptr;
     // The process's sessions and ucsim workers after this one is gone (its workers joined): the Lifetime gate's
     // at-exit check reads them when this is the last session to close.
     int32 Threads = 0, SimThreads = 0;
@@ -228,13 +215,8 @@ void UUCGrantSubsystem::Close()
             ++Count.Unknown;
             D.Done(O);
         }
-    if (--R.Users == 0 && R.Token)
-    {
-        const uint32 Rc = UCSim::Call(UCSim::Api()->registrar_destroy, R.Token);
-        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_REGISTRAR destroyed token=%llu code=%s"), (unsigned long long)R.Token, UCSim::CodeName(Rc));
-        R.Token = 0;
-        R.NextRequest.Reset();
-    }
+    // WP-F9 §2.1: the registrar lives for the process (destroyed at module shutdown): request ids are never reissued.
+    --R.Users;
 }
 
 uint64 UUCGrantSubsystem::ObservedEpoch(const FSCGrantKey& Key) const
@@ -286,6 +268,8 @@ void UUCGrantSubsystem::FailSession(uint32 Rc, const TCHAR* Where)
         if (H.OnLost) Losses.Add(MoveTemp(H.OnLost));
     Count.Lost += Held.Num();
     Close();
+    // N5b's FailSession path closes the instance's one session (WP-F9 §2.2): the sim subsystem fails closed too.
+    if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>()) Sim->FailSession(Rc, FString(TEXT("grant ")) + Where);
     for (const FSCGrantLost& Lost : Losses) Lost();
 }
 
@@ -306,7 +290,7 @@ void UUCGrantSubsystem::RegisterSeats(TConstArrayView<FSCGrantSeat> Seats)
         Spec.ship = S.Ship;
         Spec.pilot = S.bPilot ? 1 : 0;
     }
-    const uint32 Rc = UCSim::Call(UCSim::Api()->registrar_seats, Registrar().Token, Specs.GetData(), uint32(Specs.Num()));
+    const uint32 Rc = UCSim::Call(UCSim::Api()->registrar_seats, RegistrarToken(), Specs.GetData(), uint32(Specs.Num()));
     Count.SeatsRegistered += Rc == UC_OK ? Specs.Num() : 0;
     UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SEATS actor=%llu seats=%d ship=%s code=%s"), (unsigned long long)ActorId, Specs.Num(), *Hex(Seats[0].Ship),
            UCSim::CodeName(Rc));
@@ -594,6 +578,9 @@ void UUCGrantSubsystem::Pump()
         }
         ++R.Submits;
         if (!R.SubmitCycles) R.SubmitCycles = FPlatformTime::Cycles64();
+        // WP-F9 §5: the audit set, on the first UC_ACCEPTED return and before any acknowledgement handling (a dropped one
+        // included); a retry of an id already in it adds nothing.
+        if (Rc == UC_OK && A.code == UC_ACCEPTED) AuditIds.Add(R.Id);
         if (Rc != UC_OK || A.code != UC_ACCEPTED)
         {
             ++Count.Invalid;
@@ -935,6 +922,9 @@ void UUCGrantSubsystem::WatchDoors(UWorld& World)
 
 void UUCGrantSubsystem::SamplePose(UWorld& World)
 {
+    // WP-F9 §5: the legacy pose producer writes an Unreal-derived value: off for strict attachments (the registrar refuses
+    // UC_POSE from them anyway). A test switch forces it on as a negative control.
+    if (bStrict && !bForcePoseInStrict) return;
     const int32 Every = CVarPoseTicks.GetValueOnGameThread();
     if (!bPoseSamples || Every <= 0 || !LastTick || LastTick < LastPoseTick + uint64(Every)) return;
     const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(&World);
@@ -984,10 +974,14 @@ TSharedRef<FJsonObject> UUCGrantSubsystem::ViewJson(ESCGrantKind Kind, uint64 Re
 TSharedRef<FJsonObject> UUCGrantSubsystem::StateJson() const
 {
     TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
-    O->SetBoolField(TEXT("open"), Session.IsValid());
+    O->SetBoolField(TEXT("open"), Session != nullptr);
     O->SetBoolField(TEXT("failed"), bOpenFailed);
+    O->SetBoolField(TEXT("strict"), bStrict);
+    O->SetNumberField(TEXT("audit_accepted"), AuditIds.Num());
+    O->SetNumberField(TEXT("session_epoch"), double(SessionEpoch));
     O->SetNumberField(TEXT("actor"), double(ActorId));
-    O->SetNumberField(TEXT("registrar"), double(Registrar().Token));
+    O->SetNumberField(TEXT("registrar"), double(RegistrarToken()));
+
     O->SetNumberField(TEXT("registrar_users"), Registrar().Users);
     O->SetNumberField(TEXT("tick"), double(LastTick));
     O->SetNumberField(TEXT("pose_epoch"), double(MyPoseEpoch));

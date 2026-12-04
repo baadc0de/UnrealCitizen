@@ -446,8 +446,11 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
         S->Observer.Reset();
     });
     Do([] { GEditor->RequestEndPlayMap(); });
-    Step(this, TEXT("PIE ended, registrar destroyed"), 60, [] {
-        return !GEditor->PlayWorld && PieWorlds().IsEmpty() && UCSim::LiveSessions() == 0 && UUCGrantSubsystem::RegistrarToken() == 0;
+    // WP-F9 §9 (finding r5-11): the registrar lives for the process. After PIE: no attachment, no session, the workers
+    // joined, and the original token still live (its destruction is the module shutdown's).
+    Step(this, TEXT("PIE ended, registrar users zero, its token still live"), 60, [S] {
+        return !GEditor->PlayWorld && PieWorlds().IsEmpty() && UCSim::LiveSessions() == 0 && UUCGrantSubsystem::RegistrarUsers() == 0 &&
+               UUCGrantSubsystem::RegistrarToken() == S->Token && S->Token != 0;
     });
     return true;
 }
@@ -455,14 +458,18 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantPIEScenarioTest, "UnrealCitizen.Grants.PIE.Scenario", Flags)
 bool FUCGrantPIEScenarioTest::RunTest(const FString&)
 {
-    if (UUCSettings::Get()->ResolveScenario().IsEmpty())
+    // WP-F9 §2.2 (finding r4-12): the legacy fixture by switch keeps c2_hangar's ships on the shared arbiter, so the race
+    // still has one shared pilot seat whether or not the record has a bundle.
+    if (UUCSettings::Get()->ResolveScenario().IsEmpty() || !UUCSimSubsystem::LegacyFixture())
     {
-        AddInfo(TEXT("UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar"));
+        AddInfo(TEXT("UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy"));
         return true;
     }
     const TSharedRef<FGate> S = MakeShared<FGate>();
     // The last case poisons one client's session: the failure surfaces as errors, as it must.
     AddExpectedError(TEXT("UCGRANT_SESSION_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
+    // WP-F9 §2.2: the grant failure closes the instance's one session: the sim subsystem fails closed with it.
+    AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 0);
     AddExpectedError(TEXT("GRANTS_UNAVAILABLE"), EAutomationExpectedErrorFlags::Contains, 0);
     ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
     Do([] { StartPIE(2); });
@@ -1408,8 +1415,10 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         AddInfo(FString::Printf(TEXT("UCGRANT_GATE scenario poison pilot_stood=1 losses=%d failed=%d"), G.Losses - S->Renewals0, S->G(P)->HasFailed()));
     });
     Do([] { GEditor->RequestEndPlayMap(); });
-    Step(this, TEXT("PIE ended, registrar destroyed"), 120,
-         [] { return !GEditor->PlayWorld && PieWorlds().IsEmpty() && UCSim::LiveSessions() == 0 && UUCGrantSubsystem::RegistrarToken() == 0; });
+    Step(this, TEXT("PIE ended, registrar users zero, its token still live"), 120, [S] {
+        return !GEditor->PlayWorld && PieWorlds().IsEmpty() && UCSim::LiveSessions() == 0 && UUCGrantSubsystem::RegistrarUsers() == 0 &&
+               UUCGrantSubsystem::RegistrarToken() == S->Token && S->Token != 0;
+    });
     return true;
 }
 #endif

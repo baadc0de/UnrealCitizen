@@ -20,7 +20,8 @@ function Log([string]$Text) { $line = "$(Get-Date -Format HH:mm:ss) $Text"; Writ
 
 $p = $null
 if (-not $NoStart) {
-    $extra = if ($Scenario) { "-Scenario=$Scenario" } else { '' }
+    # WP-F9 §2.2: N1's toy content and driver run only under -UCSimToy.
+    $extra = if ($Scenario) { "-UCSimToy -Scenario=$Scenario" } else { '-UCSimToy' }
     $p = Start-SCViewer -Game -Extra $extra -Log 'UCSimScheduling.log' -Visible:$Visible
 }
 try {

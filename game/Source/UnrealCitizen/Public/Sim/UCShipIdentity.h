@@ -1,0 +1,115 @@
+// WP-F9 §3: the identity ledger of one session (game thread). Each placement attempt gets a token from a per-session
+// counter (never reused in the session) when its requested id is reserved, before its create is queued; the reservation
+// holds that id for exactly one placement across every producer until the placement is Gone.
+//   Requested -> Live -> Leaving -> Destroying -> Retiring -> Gone, or Requested -> Failed -> Gone.
+// Ownership is proven only by a terminal receipt matched by (lane, request id) — from the publication, or after a resync
+// from uc_lane_receipt — and a baseline that agrees; then the incarnation is stamped and registered (a handle with its
+// rows, §4.1). Recovery per kind follows §3.4's tables; any other combination is a broken invariant: nothing is destroyed
+// on the strength of a baseline, UCSIM_IDENTITY_INVARIANT is logged and the owner closes the session (fail closed).
+// Every step goes through the lane queue with the placement's (session epoch, token), so a step of a closed session or of
+// a placement that no longer holds its reservation is dropped before submission.
+#pragma once
+#include "CoreMinimal.h"
+#include "Sim/UCLaneQueue.h"
+
+struct FUCSimPublication;
+
+enum class EUCPlacementState : uint8
+{
+    Requested,
+    Live,
+    Leaving,
+    Destroying,
+    Retiring,
+    Failed,
+    Gone,
+};
+
+/** One placement attempt. */
+struct FUCPlacement
+{
+    uint64 Token = 0, Id = 0;
+    EUCPlacementState State = EUCPlacementState::Requested;
+    /** The incarnation once proven (stamped), and its registrar handle (0: unbound session, or not registered). */
+    uint64 Generation = 0, Handle = 0;
+    TArray<UcShipResource> Rows;
+    /** The exclusive request in progress (create or destroy) and whether the library admitted it. */
+    UcCommand Pending{};
+    bool bHasPending = false, bAdmitted = false;
+    uint64 FirstSubmitTick = 0, LastReportTick = 0;
+    uint32 PendingCause = 0;
+    /** A destroy DENIED for members aboard: resubmitted when a publication shows the ship's frame without members. */
+    bool bWaitMembers = false;
+    int32 RetireBusy = 0, DestroyAttempts = 0, Recoveries = 0;
+    FString Failure;
+    FName Producer;
+};
+
+class UNREALCITIZEN_API FUCShipIdentity
+{
+public:
+    explicit FUCShipIdentity(FUCLaneQueue& InQueue);
+    /** A new session: every placement of the previous one is dropped (its handles were retired by its detach). */
+    void Bind(FUCSimSession* InSession, uint64 InEpoch);
+    uint64 SessionEpoch() const { return Epoch; }
+
+    /** Reserve RequestedId for a new placement and queue its UC_CREATE (Create's payload: kind, frame, content, pose).
+     *  Returns the token, or 0 with OutError (the id reserved by another placement, no session). */
+    uint64 Place(uint64 RequestedId, const UcCreate& Create, TArray<UcShipResource> Rows, FName Producer, FString& OutError);
+    /** Tear a placement down (§3.5): Live -> Leaving -> Destroying; false with OutError when the token resolves to
+     *  nothing (Gone, Failed, unknown) or the placement is not live. */
+    bool Teardown(uint64 Token, FString& OutError);
+    /** Teardown of every live placement (scenario end, session close). */
+    void TeardownAll();
+
+    /** Each latched publication, in order (bBaseline: a resync or the first read: receipts before it are lost). */
+    void OnPublication(const FUCSimPublication& P, bool bBaseline);
+    /** Once per frame after the latch: pending submissions, lost-receipt recovery, retirement retries. */
+    void Tick(uint64 SealedTick);
+
+    const FUCPlacement* Find(uint64 Token) const { return Placements.Find(Token); }
+    /** The token holding RequestedId's reservation (0: none). */
+    uint64 Holder(uint64 RequestedId) const { return Reserved.FindRef(RequestedId); }
+    /** The queue's check (§3.5): Token is a live attempt and holds its id's reservation. */
+    bool Resolve(uint64 Token, uint64 Lane) const;
+    int32 Num() const { return Placements.Num(); }
+    TArray<const FUCPlacement*> All() const;
+    TSharedRef<class FJsonObject> Json(const FUCPlacement& P) const;
+
+    /** A broken invariant (§3.4): (lane, request, why). The owner closes the session through its fail-closed path. */
+    TFunction<void(uint64, uint64, const FString&)> OnFailClosed;
+    /** Stamped and registered (Live), and Gone. */
+    TFunction<void(const FUCPlacement&)> OnStamped, OnGone;
+    /** Teardown steps 1-3 (§3.5): flight input and orders stop, members leave, held grants are released (the owner's). */
+    TFunction<void(const FUCPlacement&)> OnLeaving;
+
+    /** Tests: the next N retirements are answered UC_BUSY (registrar contention). */
+    void InjectRetireBusy(int32 N) { RetireBusyInjected = FMath::Max(0, N); }
+    /** Tests: a create's lane receipt read during recovery is replaced by another request's (a broken invariant). */
+    void InjectForeignLaneReceipt(bool bOn) { bForeignReceipt = bOn; }
+    int32 Invariants() const { return InvariantCount; }
+
+    /** WP-F9 §11: a create still Pending this many ticks after its first submission fails its placement. */
+    static constexpr uint64 CreateAdmissionTicks = 600;
+
+private:
+    void SubmitPending(FUCPlacement& P, uint64 SealedTick);
+    void Matched(FUCPlacement& P, const UcReceipt& R, const UcEntityView* Baseline);
+    void Destroy(FUCPlacement& P, const UcEntityView& E);
+    void Retire(FUCPlacement& P);
+    void Fail(FUCPlacement& P, const FString& Why);
+    void Gone(FUCPlacement& P);
+    void Invariant(FUCPlacement& P, const FString& Why);
+    FUCLaneQueue& Queue;
+    FUCSimSession* Session = nullptr;
+    uint64 Epoch = 0, NextToken = 0, LastSealed = 0;
+    TMap<uint64, FUCPlacement> Placements;
+    TMap<uint64, uint64> Reserved; // requested id -> token
+    /** The last baseline (for member checks and recovery). */
+    TArray<UcEntityView> Entities;
+    TArray<UcFrame> Frames;
+    uint64 BaselineTick = 0;
+    TArray<uint64> NeedRecovery;
+    int32 RetireBusyInjected = 0, InvariantCount = 0;
+    bool bForeignReceipt = false;
+};

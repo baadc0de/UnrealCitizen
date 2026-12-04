@@ -95,7 +95,7 @@ bool FUCSimLiveTest::RunTest(const FString&)
     // The registry starts empty: create the toy content a few ticks ahead.
     {
         TArray<UcAdmission> Toy;
-        TestEqual(TEXT("toy content submitted"), S->Submit(UCSim::ToyContent(Tick + 4), Toy), uint32(UC_OK));
+        TestEqual(TEXT("toy content submitted"), FUCSimTestAccess::Submit(*S, UCSim::ToyContent(Tick + 4), Toy), uint32(UC_OK));
         for (const UcAdmission& T : Toy) TestEqual(TEXT("toy content admitted"), T.code, uint32(UC_ACCEPTED));
         WaitTicks(*S, Tick + 5);
     }
@@ -132,7 +132,7 @@ bool FUCSimLiveTest::RunTest(const FString&)
     const uint64 Target = LastTick + 3;
     const UcCommand Cmd = UCSim::Command(UC_THRUST, 1, 2, 2, Target, 40, S->NowNs());
     TArray<UcAdmission> A;
-    TestEqual(TEXT("submit"), S->Submit(TConstArrayView<UcCommand>(&Cmd, 1), A), uint32(UC_OK));
+    TestEqual(TEXT("submit"), FUCSimTestAccess::Submit(*S, TConstArrayView<UcCommand>(&Cmd, 1), A), uint32(UC_OK));
     TestEqual(TEXT("accepted"), A[0].code, uint32(UC_ACCEPTED));
     bool bApplied = false;
     for (int32 I = 0; I < 400 && !bApplied; ++I)
@@ -208,9 +208,9 @@ bool FUCSimReadTest::RunTest(const FString&)
     TestEqual(TEXT("tick zero"), P.Header.tick, uint64(0));
     // The toy content at tick 1; claims of the seat ship's test seat at tick 2 make receipts and events.
     TArray<UcAdmission> Adm;
-    TestEqual(TEXT("toy content"), A->Submit(UCSim::ToyContent(1), Adm), uint32(UC_OK));
+    TestEqual(TEXT("toy content"), FUCSimTestAccess::Submit(*A, UCSim::ToyContent(1), Adm), uint32(UC_OK));
     const UcCommand Claims[2] = {UCSim::Command(UC_CLAIM, 2, 2, 2, 2), UCSim::Command(UC_CLAIM, 1, 2, 2, 2)};
-    TestEqual(TEXT("submit"), A->Submit(Claims, Adm), uint32(UC_OK));
+    TestEqual(TEXT("submit"), FUCSimTestAccess::Submit(*A, Claims, Adm), uint32(UC_OK));
     TestEqual(TEXT("step"), A->Step(2), uint32(UC_OK));
     const UcCursor Base = P.Header.cursor;
     TestEqual(TEXT("successor"), A->Read(Base, P), uint32(UC_OK));
@@ -399,7 +399,7 @@ bool FUCSimQuantumTest::RunTest(const FString&)
     TArray<UcCommand> Batch = {UCSim::Create(1, UC_KIND_SHIP, 5, 0, Pos, Still, 1, 1, 1), Order(2, 1, UC_PILOT, 0, 0),
                                Order(3, 1, UC_QUANTUM, UC_QT_SPOOL, 0), Order(4, 1, UC_QUANTUM, UC_QT_TARGET, 1)};
     TArray<UcAdmission> A;
-    TestEqual(TEXT("submit"), S->Submit(Batch, A), uint32(UC_OK));
+    TestEqual(TEXT("submit"), FUCSimTestAccess::Submit(*S, Batch, A), uint32(UC_OK));
     for (const UcAdmission& Adm : A) TestEqual(TEXT("accepted"), Adm.code, uint32(UC_ACCEPTED));
     FUCSimPublication P;
     auto Quantum = [&]() -> UcQuantum {
@@ -413,7 +413,7 @@ bool FUCSimQuantumTest::RunTest(const FString&)
     TestEqual(TEXT("calibrated and aligned"), Q.flags & 3u, 3u);
     TestEqual(TEXT("calibration_ppm"), Q.calibration_ppm, 1000000u);
     const UcCommand Engage = Order(5, 391, UC_QUANTUM, UC_QT_ENGAGE, 0);
-    TestEqual(TEXT("engage"), S->Submit(TConstArrayView<UcCommand>(&Engage, 1), A), uint32(UC_OK));
+    TestEqual(TEXT("engage"), FUCSimTestAccess::Submit(*S, TConstArrayView<UcCommand>(&Engage, 1), A), uint32(UC_OK));
     TestEqual(TEXT("step"), S->Step(1), uint32(UC_OK));
     Q = Quantum();
     TestEqual(TEXT("Transit"), Q.state, 3u);
@@ -582,7 +582,7 @@ bool FUCSimScheduleTest::RunTest(const FString&)
     const uint64 Target = Sch.next_deadline_ns > S->NowNs() + 1500000 ? Sch.next_tick : Sch.next_tick + 1;
     const UcCommand Cmd = UCSim::Command(UC_THRUST, 1, 1, 1, Target, 3, S->NowNs());
     TArray<UcAdmission> A;
-    TestEqual(TEXT("submit"), S->Submit(TConstArrayView<UcCommand>(&Cmd, 1), A), uint32(UC_OK));
+    TestEqual(TEXT("submit"), FUCSimTestAccess::Submit(*S, TConstArrayView<UcCommand>(&Cmd, 1), A), uint32(UC_OK));
     TestEqual(TEXT("admitted for the reported tick"), A[0].code, uint32(UC_ACCEPTED));
     uint32 Code2 = 0;
     TUniquePtr<FUCSimSession> Off = FUCSimSession::Create(UC_OFFLINE, Code2);
@@ -644,16 +644,16 @@ bool FUCSimOrderedSubmitTest::RunTest(const FString&)
     TestEqual(TEXT("seal three ticks"), S->Step(3), uint32(UC_OK));
     TArray<UcCommand> C = Batch();
     TArray<UcAdmission> A;
-    TestEqual(TEXT("control batch"), Control->Submit(C, A), uint32(UC_OK));
+    TestEqual(TEXT("control batch"), FUCSimTestAccess::Submit(*Control, C, A), uint32(UC_OK));
     TestEqual(TEXT("control: the older is late"), A[0].code, uint32(UC_LATE));
     TestEqual(TEXT("control: the newer is admitted"), A[1].code, uint32(UC_ACCEPTED));
     C[0].header.target_tick = 4;
-    TestEqual(TEXT("control retry"), Control->Submit(TConstArrayView<UcCommand>(&C[0], 1), A), uint32(UC_OK));
+    TestEqual(TEXT("control retry"), FUCSimTestAccess::Submit(*Control, TConstArrayView<UcCommand>(&C[0], 1), A), uint32(UC_OK));
     TestEqual(TEXT("control: the retry is now a duplicate"), A[0].code, uint32(UC_DUPLICATE));
     TArray<UcCommand> D = Batch();
     uint32 Rc = 0;
     int32 Retargeted = 0;
-    const int32 Done = S->SubmitInOrder(D, A, [&S] {
+    const int32 Done = FUCSimTestAccess::SubmitInOrder(*S, D, A, [&S] {
         UcSchedule Sch;
         return S->Schedule(Sch) == UC_OK ? Sch.next_tick : 0;
     }, Rc, Retargeted);

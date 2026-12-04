@@ -65,6 +65,8 @@ private:
     FUCPrepared Prepared;
     int32 PendingPlacement = INDEX_NONE; // LoadPlacement's, bound once its ship is in
     bool bVehicleRequested = false;
+    /** WP-F9 §2.3: this run replaced the session by its bundle's (Loading waits for the background open). */
+    bool bBundleSession = false;
     bool bCameraSet = false, bStartPlaced = false;
     double StartedAt = 0, LoadingSince = 0;
     /** World audio time (stops while the game is paused, not dilated) the scenario entered Starting: its prepared cargo

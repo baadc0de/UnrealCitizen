@@ -15,7 +15,8 @@
 class ASCVehicle;
 class UObject;
 
-/** The resource kinds of the grant model (numbered as ucsim's UC_SEAT .. UC_LIFT). */
+/** The resource kinds of the grant model (numbered as ucsim's UC_SEAT .. UC_LIFT, and WP-F9's UC_SHIP_SEAT .. UC_SHIP_LIFT:
+ *  a registered ship incarnation's seat, door and lift, id (handle << 24) | index, strict sessions only). */
 enum class ESCGrantKind : uint8
 {
     Seat = 1,
@@ -23,6 +24,9 @@ enum class ESCGrantKind : uint8
     Pad = 3,
     Garage = 4,
     Lift = 8,
+    ShipSeat = 9,
+    ShipDoor = 10,
+    ShipLift = 11,
 };
 
 struct FSCGrantKey
@@ -133,6 +137,18 @@ SCBRIDGE_API ISCArbiter& For(const UObject* WorldContext);
 /** The arbiter of Ship's resources (seats, doors, lifts): its world's, unless the ship has no persistent identity (IsLocal):
  *  then the immediate one, so a local ship never takes part in shared grants. */
 SCBRIDGE_API ISCArbiter& For(const ASCVehicle* Ship);
+/** WP-F9 §5: the arbiter chosen per resource, by the key's kind. In a bundle world (IsBundleWorld): an environment's lift is
+ *  the immediate arbiter's and its door the world's; an Unreal-placed ship is local (§3.7); pads and Garage records the
+ *  world's. Elsewhere For(Ship). Use it at every choice that names a key (claims, writes, authority checks, renewals,
+ *  releases, cleanup); the per-actor overload remains only where no key is involved. */
+SCBRIDGE_API ISCArbiter& For(const ASCVehicle& Ship, ESCGrantKind Kind);
+/** WP-F9 §3.7, §4.3: WorldContext's game instance runs a bundle session (the application's query; false without one). */
+SCBRIDGE_API bool IsBundleWorld(const UObject* WorldContext);
+SCBRIDGE_API void SetStrictQuery(TFunction<bool(const UObject* WorldContext)> Query);
+SCBRIDGE_API void ClearStrictQuery();
+/** The ship is its world's environment (its id is its request's). */
+SCBRIDGE_API bool IsEnvironment(const ASCVehicle& Ship);
+
 /** A ship without a persistent identity: spawned ad hoc (no placer gave it an id), or a local tool's. Its seats, doors
  *  and lifts are this game instance's alone (the immediate arbiter) and never derive shared keys. */
 SCBRIDGE_API bool IsLocal(const ASCVehicle& Ship);

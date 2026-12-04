@@ -111,6 +111,73 @@ public:
             if (const FUCSimRequest* Q = S->FindRequest(Entity, Request)) O->SetNumberField(TEXT("target_tick"), double(Q->TargetTick));
             Reply(O);
         });
+        // WP-F9 §3.6: ad hoc ships at canonical poses (the caller is an input source, logged as such; never an Unreal
+        // transform). {vehicle, frame, pos_mm: [x, y, z], orientation: [x, y, z, w] at 2^30 (all zeros: identity), id?
+        // (decimal string), rows?: [{kind: seat|door|lift, index, pilot}]} -> {session_epoch, placement, id}.
+        Out.Add(TEXT("/sim/ship/create"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
+            UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
+            if (!S || !S->HasSession()) return Reply(Fail(TEXT("no simulation session")));
+            int64 Pos[3] = {0, 0, 0};
+            int32 Orientation[4] = {0, 0, 0, 0};
+            const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
+            if (B && B->TryGetArrayField(TEXT("pos_mm"), A))
+            {
+                if (A->Num() != 3) return Reply(Fail(TEXT("pos_mm: three integers")));
+                for (int32 I = 0; I < 3; ++I) Pos[I] = int64((*A)[I]->AsNumber());
+            }
+            if (B && B->TryGetArrayField(TEXT("orientation"), A))
+            {
+                if (A->Num() != 4) return Reply(Fail(TEXT("orientation: four integers")));
+                for (int32 I = 0; I < 4; ++I) Orientation[I] = int32((*A)[I]->AsNumber());
+            }
+            TArray<UcShipResource> Rows;
+            const bool bRows = B && B->TryGetArrayField(TEXT("rows"), A);
+            if (bRows)
+                for (const TSharedPtr<FJsonValue>& V : *A)
+                {
+                    const TSharedPtr<FJsonObject> R = V->AsObject();
+                    if (!R) return Reply(Fail(TEXT("rows: objects")));
+                    UcShipResource Row = UCSim::Record<UcShipResource>();
+                    const FString Kind = Str(R, TEXT("kind"), TEXT("seat"));
+                    Row.kind = Kind == TEXT("seat") ? UC_SHIP_SEAT : Kind == TEXT("door") ? UC_SHIP_DOOR : Kind == TEXT("lift") ? UC_SHIP_LIFT : 0;
+                    Row.index = uint32(Num(R, TEXT("index"), 0));
+                    Row.pilot = Flag(R, TEXT("pilot"), false) ? 1 : 0;
+                    Rows.Add(Row);
+                }
+            uint64 Requested = 0;
+            FString Error;
+            if (!UCSimGame::EntityId(B, TEXT("id"), 0, Requested, Error)) return Reply(Fail(Error));
+            uint64 Id = 0;
+            const FString Vehicle = Str(B, TEXT("vehicle"));
+            UE_LOG(LogTemp, Log, TEXT("UCSIM_SHIP_CREATE input=rpc vehicle=%s frame=%u pos_mm=(%lld,%lld,%lld)"), *Vehicle, uint32(Num(B, TEXT("frame"), 0)),
+                   (long long)Pos[0], (long long)Pos[1], (long long)Pos[2]);
+            const uint64 Token = S->PlaceShip(Vehicle, uint32(Num(B, TEXT("frame"), 0)), Pos, Orientation, bRows ? &Rows : nullptr, Requested, Error, Id);
+            if (!Token) return Reply(Fail(Error));
+            TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+            O->SetStringField(TEXT("session_epoch"), UCSim::IdString(S->SessionEpoch()));
+            O->SetStringField(TEXT("placement"), UCSim::IdString(Token));
+            O->SetStringField(TEXT("id"), UCSim::IdString(Id));
+            Reply(Okay(O));
+        });
+        // {session_epoch, placement} (decimal strings): teardown; another epoch's reference, or a token that resolves to
+        // nothing (Gone, Failed), is refused with status 409 and submits nothing.
+        Out.Add(TEXT("/sim/ship/destroy"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
+            UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
+            if (!S) return Reply(Fail(TEXT("no simulation subsystem")));
+            uint64 Epoch = 0, Token = 0;
+            FString Error;
+            if (!UCSimGame::EntityId(B, TEXT("session_epoch"), 0, Epoch, Error) || !UCSimGame::EntityId(B, TEXT("placement"), 0, Token, Error))
+                return Reply(Fail(Error));
+            if (!S->DestroyShip(Epoch, Token, Error))
+            {
+                TSharedRef<FJsonObject> O = Fail(Error);
+                O->SetNumberField(TEXT("status"), 409);
+                return Reply(O);
+            }
+            TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+            O->SetStringField(TEXT("placement"), UCSim::IdString(Token));
+            Reply(Okay(O));
+        });
         Out.Add(TEXT("/sim/wait"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
             if (!S || !S->HasSession()) return Reply(Fail(TEXT("no simulation session")));

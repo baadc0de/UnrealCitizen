@@ -280,6 +280,8 @@ public:
     bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index); }
     /** Corrective door writes (a granted write the door did not take as written) and those denied because a later write won. */
     int32 DoorCorrections = 0, DoorCorrectionsDenied = 0;
+    /** WP-F9 §5: strict doors whose presentation did not take a granted target (reported, never written back). */
+    int32 DoorPresentationFailures = 0;
     /** Tests: receives each corrective door write instead of it being submitted at once (Submit sends it). */
     static TFunction<void(TFunction<void()> Submit)> DoorCorrectionTestHook;
     /** Present a door state another actor was granted (no refusal, no grant): play it open or closed, lock or unlock. */
