@@ -1,6 +1,6 @@
 # Hurston terrain near Lorville (WP-N7)
 
-> **Owner disposition (2026-11-29, D21, `docs/05-game-direction.md` §10).** Reference only. UnrealCitizen generates
+> **Owner disposition (2026-11-29, D23, `docs/05-game-direction.md` §10).** Reference only. UnrealCitizen generates
 > its own systems and does not reconstruct Star Citizen's planets, moons or systems. The game generates its surfaces at
 > run time from a seed over the authored layers listed here. The Lorville elevation sample shows what a planet in Star
 > Citizen's style looks like and is a fine aesthetic reference for the generator, but it is not used directly. The

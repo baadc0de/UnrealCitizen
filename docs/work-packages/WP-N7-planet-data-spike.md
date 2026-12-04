@@ -4,7 +4,7 @@
 containers, by extending StarBreaker, far enough to say which of them could serve UnrealCitizen's system generator as
 asset kits. Phase 0 of D20, after WP-N3.
 
-**Narrowed by the owner (2026-11-29, D21).** Systems and bodies are generated (`docs/05-game-direction.md` §5). This
+**Narrowed by the owner (2026-11-29, D23).** Systems and bodies are generated (`docs/05-game-direction.md` §5). This
 spike does **not** reconstruct Star Citizen's planets, moons or systems: no height or terrain grids, no body radius,
 rotation, gravity or atmosphere, no frames, orbits, landing areas or object-container layout of real locations. Phase 0
 runs on synthetic planet data, which becomes the first step toward the generator.

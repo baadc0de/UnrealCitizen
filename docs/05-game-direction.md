@@ -1,6 +1,6 @@
 # Game direction — the jumping fleet
 
-Status: **direction declared by the owner** (2026-11-29). Decision record: D21 in `docs/02-implementation-plan.md`.
+Status: **direction declared by the owner** (2026-11-29). Decision record: D23 in `docs/02-implementation-plan.md`.
 This document says what UnrealCitizen is about. The architecture of D20 (`docs/04-persistent-universe.md`) is the
 means. Phase 0 continues as planned; §10 lists which of its choices this direction changes.
 

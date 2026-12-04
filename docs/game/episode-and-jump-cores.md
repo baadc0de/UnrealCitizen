@@ -1,6 +1,6 @@
 # Episodes, jump cores and stragglers
 
-Status: **owner decisions** from a design session on 2026-11-29, under D21 (`docs/05-game-direction.md`). Lines marked
+Status: **owner decisions** from a design session on 2026-11-29, under D23 (`docs/05-game-direction.md`). Lines marked
 *proposed* were suggested in that session and not explicitly confirmed; the open questions are in §7.
 
 This document fixes how an episode runs, how jump cores stake claims and feed the jump, and what happens to players

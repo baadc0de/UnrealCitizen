@@ -18,7 +18,7 @@ a rewrite.
 
 **First slice.** Spawn a ship on a space station, fly in space and in atmosphere, quantum-travel (FTL) from the station
 to the vicinity of a planet or moon, land; several players see each other; logging off and back on restores the
-character's and the ship's position and state. Under the game direction (D21, `docs/05-game-direction.md` §10) the
+character's and the ship's position and state. Under the game direction (D23, `docs/05-game-direction.md` §10) the
 planet or moon is a generated body from a fixed seed, not a Star Citizen location, and the station is a fleet station
 (a Star Citizen station interior stands in until fleet stations exist).
 
@@ -224,7 +224,7 @@ Each phase ends at a measured gate; the next is not started until it passes.
 | **Exit review** | Each provisional value in §4 has a recorded disposition (adopt, replace, defer) with its evidence, using WP-N3's data review; the owner signs off; WP-N3's station, body and ship choice is made | Orchestrator, owner |
 
 Phase 0 working rules (owner, 2026-11-29): the Linux side runs under WSL2 (`archlinux` distribution); prep runs freely,
-packaging only on the owner's request; synthetic planet data is acceptable in Phase 0. Under D21 it is the first step toward the system generator;
+packaging only on the owner's request; synthetic planet data is acceptable in Phase 0. Under D23 it is the first step toward the system generator;
 WP-N7 studies only Star Citizen's surface materials and ground cover, not its planets or systems.
 
 ## 7. Load testing with NPC bots
@@ -243,5 +243,5 @@ headroom on 4–6 extra machines outside the six; ≈ 9.6 M datagrams/s total; �
 - Trust model (default: invite-only until Phase 5).
 - Asset distribution, IP exposure and minimum player uplink (before Phase 2's outside players).
 - Station, body and three ships for the slice (WP-N3 proposes candidates).
-- ~~A reconstructed or invented planet surface~~: settled by D21 (2026-11-29): surfaces are generated; Star Citizen
+- ~~A reconstructed or invented planet surface~~: settled by D23 (2026-11-29): surfaces are generated; Star Citizen
   planets and systems are not reconstructed. WP-N7's Hurston elevation sample is an aesthetic reference only.

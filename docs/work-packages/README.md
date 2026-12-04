@@ -19,7 +19,7 @@ session ABI), WP-N2 (Windows/Linux determinism), WP-N3 (flight and frame data in
 spike), WP-N5 (fenced grants), WP-N6 (simulation pack and contact), WP-N7 (planet data spike). WP-N0 is the plan record
 itself.
 
-Declared on 2026-11-29: the game direction (D21, `docs/05-game-direction.md`). WP-W0 is that record. WP-W1 … W5 are
+Declared on 2026-11-29: the game direction (D23, `docs/05-game-direction.md`). WP-W0 is that record. WP-W1 … W5 are
 proposed in its §12 and have no briefs yet.
 
 Common preamble every agent receives:

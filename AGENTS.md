@@ -25,7 +25,7 @@ inherit for all Rust that touches the vendored crates).
 - `game/` — the UnrealCitizen Unreal project (`UnrealCitizen.uproject`): module `UnrealCitizen` (cargo, mobiGlas,
   Ship Link, Garage, music, their RPC routes; registers them with the shell), editor module `UnrealCitizenEditor`
   (cooking, Keep as assets), `Config/Cargo`, `scripts/` (cooks, packaging). Build target `UnrealCitizenEditor`.
-- `docs/` — analysis, plan, UE design, persistent universe (`04`), game direction (`05-game-direction.md`, D21),
+- `docs/` — analysis, plan, UE design, persistent universe (`04`), game direction (`05-game-direction.md`, D23),
   game mechanics (`game/`),
   `work-packages/` briefs.
 - `scripts/` — `starbreaker.sh` (build + run vendored CLI), `glbinfo.py`.
