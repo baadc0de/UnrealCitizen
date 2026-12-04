@@ -341,6 +341,7 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
         else if (Target && Target->DoorRig.IsValid())
         {
             Kind = TEXT("door");
+            LiftDoorEmissions += EmittingLift != INDEX_NONE;
             bool bOpen = false, bToggle = false;
             if (FSCInteractionNetwork::DoorVerb(D.TargetSlot, bOpen, bToggle))
             {
@@ -466,6 +467,7 @@ int32 ASCVehicle::RedeliverDoorLinks(int32 Interior, const FString& SourceEntity
         if (!Target || !Target->DoorRig.IsValid() || !FSCInteractionNetwork::DoorVerb(D.TargetSlot, bOpen, bToggle) || !bOpen) continue;
         USCRigComponent* Rig = Target->DoorRig.Get();
         if (IsRigOpen(Rig) || IsRigPlaying(Rig)) continue;
+        ++LiftDoorRedeliveries;
         const int32 DoorIndex = DoorForRig(Rig);
         const bool bFenced = bShared && bOperator && DoorIndex != INDEX_NONE && !IsLiftDriven(Rig);
         TGuardValue<int32> Emitting(EmittingLift, LiftIndex); // the lift's own consequence (dropped with its control)

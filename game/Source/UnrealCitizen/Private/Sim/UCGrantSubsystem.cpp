@@ -446,6 +446,22 @@ uint64 UUCGrantSubsystem::WriteAt(const FSCGrantKey& Key, int64 Value, uint64 Ex
     return Enqueue(MoveTemp(R));
 }
 
+uint64 UUCGrantSubsystem::WriteTyped(const FSCGrantKey& Key, const UCCanon::FCanonGrantValue& Value, uint64 ExpectedEpoch, FName Producer, FSCGrantDone InDone)
+{
+    FUCGrantRecord R;
+    R.Key = Key;
+    R.Kind = uint32(Key.Kind);
+    R.Resource = Key.Id;
+    R.Operation = UC_SET;
+    R.Epoch = ExpectedEpoch;
+    R.Value = Value.Value();
+    R.Purpose = FUCGrantRecord::EPurpose::Write;
+    R.Producer = Producer;
+    R.bPresentedValue = Value.IsPresented();
+    R.Done = MoveTemp(InDone);
+    return Enqueue(MoveTemp(R));
+}
+
 uint64 UUCGrantSubsystem::Use(const FSCGrantKey& Key, int64 Value, FSCGrantDone InDone)
 {
     const FHeld* H = Held.Find(Key);
@@ -584,6 +600,7 @@ void UUCGrantSubsystem::Pump()
         {
             R.bAudited = true; // the record carries it: a retry of the same request adds nothing
             ++AuditAccepted;
+            if (R.bPresentedValue) PresentedProducers.Add(R.Producer.IsNone() ? FName(TEXT("unnamed")) : R.Producer);
         }
         if (Rc != UC_OK || A.code != UC_ACCEPTED)
         {

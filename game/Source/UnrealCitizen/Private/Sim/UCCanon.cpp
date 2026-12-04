@@ -12,6 +12,8 @@ FCanonFence FPublicationReader::Fence(const UcEntityView& E)
 FCanonIncarnation FPublicationReader::Incarnation(const UcReceipt& R) { return FCanonIncarnation(R.lane, R.generation); }
 FCanonEpoch FPublicationReader::PilotEpoch(const UcActuation& A) { return FCanonEpoch(A.pilot); }
 
+FCanonGrantValue FRegistrarOutcomeReader::Value(const UcGrantView& V) { return FCanonGrantValue(V.value); }
+
 TOptional<FCanonEpoch> FRegistrarOutcomeReader::FlightEpoch(const UcGrantView& V)
 {
     if (V.terminal != UC_GRANTED || !V.flight_ship) return {};

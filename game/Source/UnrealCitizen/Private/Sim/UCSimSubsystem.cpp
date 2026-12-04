@@ -215,6 +215,7 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
     AdHoc.Reset();
     Replacements.Reset();
     ActorJobs.Reset();
+    PresentedProducerNames.Reset();
     Ledger.OnProven = [this](FUCPlacement& P) {
         FActorJob* J = ActorJobs.Find(P.Token);
         if (!J) return false;
@@ -712,6 +713,16 @@ bool UUCSimSubsystem::DestroyShip(uint64 InEpoch, uint64 Token, FString& OutErro
 bool UUCSimSubsystem::CheckAudit(FString& OutWhy)
 {
     if (!Session || !UCSim::HasIncarnations()) return true;
+    // A write whose value was derived from presentation (only the test-only constructor makes one): the audit names its
+    // producer; a difference in the counts below is a bypass.
+    if (UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>())
+        for (const FName Producer : G->TakePresentedProducers())
+        {
+            PresentedProducerNames.AddUnique(Producer);
+            ++AuditFailureCount;
+            UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_AUDIT_PRESENTED_VALUE session_epoch=%llu actor=%llu producer=%s: a grant write's value came from presentation"),
+                   (unsigned long long)SimEpoch, (unsigned long long)ActorId, *Producer.ToString());
+        }
     uint64 Commands = 0, Grants = 0;
     if (Session->AdmittedCounts(Commands, Grants) != UC_OK) return true; // busy: next frame
     const int64 Queued = LaneQueue.AcceptedCount();
@@ -735,6 +746,9 @@ TSharedRef<FJsonObject> UUCSimSubsystem::AuditJson()
     const UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>();
     O->SetNumberField(TEXT("arbiter_accepted"), G ? double(G->AuditCount()) : 0.0);
     O->SetNumberField(TEXT("failures"), AuditFailureCount);
+    TArray<TSharedPtr<FJsonValue>> Presented;
+    for (const FName P : PresentedProducerNames) Presented.Add(MakeShared<FJsonValueString>(P.ToString()));
+    O->SetArrayField(TEXT("presented_producers"), Presented);
     return O;
 }
 

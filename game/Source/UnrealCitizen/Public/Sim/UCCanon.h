@@ -5,6 +5,9 @@
 //   FCanonContent                                 the content queries (§7.2) and the record reader
 //   FInputFraction, FInputMode                    the device input sampler and the scripted transport (Part B)
 //   FCallerPose                                   the RPC parser of /sim/ship/create (an external input, logged as such)
+//   FCanonGrantValue                              the registrar outcome reader (a grant value read back); a value derived
+//                                                 from presentation only through a test-only constructor (the negative
+//                                                 control), which marks it so that the audit names its producer
 #pragma once
 #include "CoreMinimal.h"
 #include "Sim/UCSimSession.h"
@@ -58,6 +61,31 @@ private:
     explicit FCanonEpoch(uint64 In) : Epoch(In) {}
     uint64 Epoch = 0;
     friend struct FPublicationReader;
+    friend struct FRegistrarOutcomeReader;
+};
+
+/** A grant write's value on the typed write path (UUCGrantSubsystem::WriteTyped): the registrar's own value, read back.
+ *  Presented state has no conversion into it; the test-only constructor builds one from a presented value and marks it,
+ *  and the audit names the producer of any such write it sees admitted (WP-F9 §5's presentation-derived value control). */
+class FCanonGrantValue
+{
+public:
+    int64 Value() const { return V; }
+    bool IsPresented() const { return bPresented; }
+#if WITH_DEV_AUTOMATION_TESTS
+    /** Tests only: a grant value derived from presentation (a door's rendered state, a presented transform). */
+    static FCanonGrantValue FromPresentedForTests(int64 PresentedValue)
+    {
+        FCanonGrantValue Out(PresentedValue);
+        Out.bPresented = true;
+        return Out;
+    }
+#endif
+
+private:
+    explicit FCanonGrantValue(int64 In) : V(In) {}
+    int64 V = 0;
+    bool bPresented = false;
     friend struct FRegistrarOutcomeReader;
 };
 
@@ -127,6 +155,8 @@ struct UNREALCITIZEN_API FRegistrarOutcomeReader
 {
     /** A granted pilot claim's flight fence (ship and epoch), from the registrar's view. */
     static TOptional<FCanonEpoch> FlightEpoch(const UcGrantView& V);
+    /** The resource's value as the registrar holds it. */
+    static FCanonGrantValue Value(const UcGrantView& V);
 };
 struct UNREALCITIZEN_API FContentReader
 {

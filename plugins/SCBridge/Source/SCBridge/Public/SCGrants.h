@@ -148,6 +148,9 @@ SCBRIDGE_API void SetStrictQuery(TFunction<bool(const UObject* WorldContext)> Qu
 SCBRIDGE_API void ClearStrictQuery();
 /** The ship is its world's environment (its id is its request's). */
 SCBRIDGE_API bool IsEnvironment(const ASCVehicle& Ship);
+/** Tests (WP-F9 §5's per-resource dispatch and lift-consequence controls): true also makes Ship its world's environment
+ *  (no prepared environment has a lift; the brief's fallback registers a fixture actor as one). */
+SCBRIDGE_API TFunction<bool(const ASCVehicle& Ship)>& EnvironmentForTests();
 
 /** A ship without a persistent identity: spawned ad hoc (no placer gave it an id), or a local tool's. Its seats, doors
  *  and lifts are this game instance's alone (the immediate arbiter) and never derive shared keys. */

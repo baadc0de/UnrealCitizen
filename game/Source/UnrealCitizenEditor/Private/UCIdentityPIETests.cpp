@@ -37,6 +37,14 @@
 //   UnrealCitizen.Sim.Identity.PIE.SeatedLeaving (-Scenario=c2_hangar) review r2 finding 2: the first person seated in a
 //                                                 registered C2 stands up through its seat runtime before the destroy; a
 //                                                 seat claim in flight at teardown is abandoned
+//   UnrealCitizen.Sim.Identity.PIE.Dispatch      (-Scenario=c2_hangar, two clients) §5 per-resource dispatch: on one environment
+//                                                 actor (the C2 registered as one) a lift call makes no grant request and
+//                                                 a two-client race on its door has one winner and two registrar admissions
+//   UnrealCitizen.Sim.Identity.PIE.LiftGateway   (-Scenario=c2_hangar, two clients) §5 lift consequences stay local: a blocked
+//                                                 leg's retry and an arrival's emitted interaction write nothing to the
+//                                                 shared gateway door; each client's admissions are its press alone
+//   UnrealCitizen.Sim.Identity.PIE.PresentedValue §5: a grant value derived from presentation (a test-only constructor): the
+//                                                 audit names its producer, the registrar differs from a control Golem's
 //   UnrealCitizen.Sim.Identity.PIE.ShipRows      the 256-row evidence (§7.1): the C2 and the Golem from their prepared
 //                                                 levels and the Gladius by the ad hoc spawn path; the content seats from
 //                                                 one bundle (the route's, with the C2's and the Gladius's vehicle packs
@@ -1464,6 +1472,315 @@ bool FUCIdentityPIESeatedLeavingTest::RunTest(const FString&)
         TestEqual(TEXT("b: one destroy"), P(R, TEXT("c2b"))->DestroyAttempts, 1);
     });
     Do([R] { if (R->G()) R->G()->HoldQueue(false); }, true);
+    End(this);
+    return true;
+}
+
+namespace
+{
+/** Two PIE clients on c2_hangar's strict bundle sessions (one per game instance, both bound to the process registrar). The
+ *  scenario's C2 of each client is registered as its world's environment (SCGrants::EnvironmentForTests: no prepared
+ *  environment has a lift, so §5's fallback registers a fixture actor as one): its lift local, its doors shared (UC_DOOR,
+ *  one key in both clients). */
+struct FTwo
+{
+    TSharedRef<FRun> R[2] = {MakeShared<FRun>(), MakeShared<FRun>()};
+    TMap<FString, uint64> Values;
+    FString Button;
+    ASCVehicle* Env(int32 I) const
+    {
+        const USCViewerSubsystem* V = R[I]->W.IsValid() ? USCViewerSubsystem::Get(R[I]->W.Get()) : nullptr;
+        return V ? V->GetVehicle() : nullptr;
+    }
+};
+bool NeedsC2(FAutomationTestBase& T, const TCHAR* What)
+{
+    if (UUCSettings::Get()->ResolveScenario() == TEXT("c2_hangar")) return true;
+    T.AddInfo(FString::Printf(TEXT("UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar (two clients: %s)"), What));
+    return false;
+}
+void BeginTwo(FAutomationTestBase* T, const TSharedRef<FTwo>& S)
+{
+    UUCSimSubsystem::SetToyForTests(false);
+    GAborted = false;
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    Do([] { StartPIE(2); });
+    Step(T, TEXT("both clients' strict sessions and scenarios running"), 900, [S] {
+        const TArray<UWorld*> W = PieWorlds();
+        if (W.Num() != 2) return false;
+        for (int32 I = 0; I < 2; ++I)
+        {
+            S->R[I]->W = W[I];
+            UUCSimSubsystem* Sim = S->R[I]->Sim();
+            const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(W[I]);
+            if (!Sim || !Sim->HasSession() || !Sim->IsStrict() || !Sim->IsBundle() || !Sc || Sc->GetState() != UUCScenarioSubsystem::EState::Running ||
+                !S->Env(I) || S->Env(I)->Lifts.IsEmpty() || !S->R[I]->G())
+                return false;
+        }
+        return true;
+    });
+    Do([T, S] {
+        SCGrants::EnvironmentForTests() = [](const ASCVehicle& V) {
+            const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(&V);
+            return Viewer && Viewer->GetVehicle() == &V;
+        };
+        T->TestTrue(TEXT("two actors"), S->R[0]->Sim()->Actor() != S->R[1]->Sim()->Actor());
+        for (int32 I = 0; I < 2; ++I)
+        {
+            const ASCVehicle& E = *S->Env(I);
+            T->TestTrue(FString::Printf(TEXT("client %d: the environment's lift is local"), I), !SCGrants::For(E, ESCGrantKind::Lift).IsShared());
+            T->TestTrue(FString::Printf(TEXT("client %d: the environment's doors are shared"), I), SCGrants::For(E, ESCGrantKind::Door).IsShared());
+        }
+    });
+}
+void EndTwo(FAutomationTestBase* T)
+{
+    Do([] {
+        SCGrants::EnvironmentForTests() = nullptr;
+        ASCVehicle::PlayDoorRefuseTestHook = nullptr;
+    }, true);
+    End(T);
+}
+uint64 DoorEpochOf(const TSharedRef<FRun>& R, const FSCGrantKey& K)
+{
+    FSCGrantView V;
+    return R->G()->Read(K, V) ? V.Epoch : MAX_uint64;
+}
+bool DoorOpenOf(const TSharedRef<FRun>& R, const ASCVehicle& A, int32 Door, bool& bOpen)
+{
+    FSCGrantView V;
+    bool bLocked = false;
+    if (!R->G()->Read(SCGrants::DoorKey(A, Door), V)) return false;
+    bOpen = A.Doors.IsValidIndex(Door) && A.Doors[Door].bStartsOpen; // never written: the authored rest
+    return !V.Value || SCGrants::DecodeDoor(V.Value, bOpen, bLocked);
+}
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEDispatchTest, "UnrealCitizen.Sim.Identity.PIE.Dispatch", Flags)
+bool FUCIdentityPIEDispatchTest::RunTest(const FString&)
+{
+    // §5 per-resource dispatch, two PIE clients: on one environment actor with a door and a lift in a bundle session, a
+    // lift call goes to the immediate arbiter (no grant request at all, no registrar admission) and a race of the two
+    // clients on its door goes to the shared one (one winner, two registrar admissions).
+    if (!NeedsC2(*this, TEXT("dispatch"))) return true;
+    const TSharedRef<FTwo> S = MakeShared<FTwo>();
+    BeginTwo(this, S);
+    Do([this, S] {
+        ASCVehicle* E[2] = {S->Env(0), S->Env(1)};
+        // The lift call (each client its own), and nothing submitted for it.
+        for (int32 I = 0; I < 2; ++I)
+        {
+            const int32 Before = S->R[I]->G()->Counts().Submitted;
+            const int32 To = E[I]->Lifts[0]->CurrentStop == 0 ? 1 : 0;
+            ASCVehicle* V = E[I];
+            TestTrue(FString::Printf(TEXT("client %d: the lift call taken"), I), V->LiftInput(0, [V, To] { return V->Lifts[0]->RequestStop(To, TEXT("test input"), NAME_None); }, TEXT("test")));
+            TestEqual(FString::Printf(TEXT("client %d: the lift call made no grant request (immediate)"), I), S->R[I]->G()->Counts().Submitted, Before);
+        }
+        // The door race: a door the lift does not drive and not its gateway, one key in both clients.
+        int32 Door = INDEX_NONE;
+        TSet<int32> Gateways;
+        for (const FSCLiftDoor& G : E[0]->Lifts[0]->GatewayDoors) Gateways.Add(E[0]->DoorForRig(G.Rig.Get()));
+        for (int32 D = 0; D < E[0]->Doors.Num() && Door == INDEX_NONE; ++D)
+            if (!E[0]->IsLiftDriven(E[0]->Doors[D].Rig.Get()) && !Gateways.Contains(D)) Door = D;
+        if (!TestTrue(TEXT("a door of the environment"), Door != INDEX_NONE)) return;
+        const FSCGrantKey K = SCGrants::DoorKey(*E[0], Door);
+        TestTrue(TEXT("a shared door key (UC_DOOR)"), K.Kind == ESCGrantKind::Door);
+        TestEqual(TEXT("one key in both clients"), SCGrants::DoorKey(*E[1], Door).Id, K.Id);
+        bool bOpen = false;
+        TestTrue(TEXT("the door's registrar state read"), DoorOpenOf(S->R[0], *E[0], Door, bOpen));
+        S->Values.Add(TEXT("epoch"), DoorEpochOf(S->R[0], K));
+        S->Values.Add(TEXT("door"), uint64(Door));
+        for (int32 I = 0; I < 2; ++I)
+        {
+            S->Values.Add(FString::Printf(TEXT("audit%d"), I), uint64(S->R[I]->G()->AuditCount()));
+            E[I]->RequestDoorGrant(Door, bOpen ? ESCShipDoorAction::Close : ESCShipDoorAction::Open, E[I]->ShipLinkPlayer(), {}, {}, false);
+        }
+    });
+    Step(this, TEXT("both door orders decided"), 30, [S] {
+        const int32 Door = int32(S->Values.FindRef(TEXT("door")));
+        return S->Env(0) && S->Env(1) && !S->Env(0)->IsDoorGrantPending(Door) && !S->Env(1)->IsDoorGrantPending(Door);
+    });
+    Do([this, S] {
+        const int32 Door = int32(S->Values[TEXT("door")]);
+        const FSCGrantKey K = SCGrants::DoorKey(*S->Env(0), Door);
+        TestEqual(TEXT("one winner: the door written once"), DoorEpochOf(S->R[0], K), S->Values[TEXT("epoch")] + 1);
+        for (int32 I = 0; I < 2; ++I)
+            TestEqual(FString::Printf(TEXT("client %d: its door write admitted by the registrar"), I), uint64(S->R[I]->G()->AuditCount()),
+                      S->Values[FString::Printf(TEXT("audit%d"), I)] + 1);
+    });
+    EndTwo(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIELiftGatewayTest, "UnrealCitizen.Sim.Identity.PIE.LiftGateway", Flags)
+bool FUCIdentityPIELiftGatewayTest::RunTest(const FString&)
+{
+    // §5 "lift consequences stay local", two PIE clients: an environment lift linked to a shared gateway door (the C2's
+    // lift and its exterior elevator door, UC_DOOR in both clients).
+    // (P) the gateway closed in the registrar; client 0 shows it closed, client 1 open (perturbed playback). The same lift
+    //     input in both (a request whose links open the gateway): client 0's leg is blocked and retried, which re-delivers
+    //     the gateway's opening as presentation only. No registrar admission in either client, the door unwritten.
+    // (E) the original press (the exterior button) in both clients, then a ride up: the arrival emits its Close to the
+    //     gateway, presentation only. Each client's admissions: its press only; the door written once, by the press.
+    if (!NeedsC2(*this, TEXT("lift gateway"))) return true;
+    const TSharedRef<FTwo> S = MakeShared<FTwo>();
+    BeginTwo(this, S);
+    Do([this, S] {
+        ASCVehicle* E0 = S->Env(0);
+        if (!TestTrue(TEXT("the lift has a gateway door"), E0->Lifts[0]->GatewayDoors.Num() > 0)) return;
+        const int32 Gate = E0->DoorForRig(E0->Lifts[0]->GatewayDoors[0].Rig.Get());
+        TestTrue(TEXT("the gateway is a door the lift does not drive"), Gate != INDEX_NONE && !E0->IsLiftDriven(E0->Doors[Gate].Rig.Get()));
+        TestEqual(TEXT("one gateway key in both clients"), SCGrants::DoorKey(*S->Env(1), Gate).Id, SCGrants::DoorKey(*E0, Gate).Id);
+        S->Values.Add(TEXT("gate"), uint64(Gate));
+        // The press whose links open the gateway: the exterior button's "Descend".
+        for (int32 In = 0; In < E0->Interactions.Interiors.Num(); ++In)
+            for (const auto& [Id, Ep] : E0->Interactions.Interiors[In].Entities)
+                for (const FSCInteractionLink& L : Ep.Links)
+                    if (L.SourceSlot == TEXT("Descend") && Ep.Lift == INDEX_NONE)
+                        if (const FSCInteractionEndpoint* T = E0->Interactions.Find(In, L.TargetEntityId); T && E0->DoorForRig(T->DoorRig.Get()) == Gate)
+                            S->Button = Id;
+        TestFalse(TEXT("a press linked to the gateway"), S->Button.IsEmpty());
+        // The gateway closed in the registrar before the perturbed retry.
+        bool bOpen = false;
+        if (DoorOpenOf(S->R[0], *E0, Gate, bOpen) && bOpen)
+            E0->RequestDoorGrant(Gate, ESCShipDoorAction::Close, E0->ShipLinkPlayer(), {}, {}, false);
+    });
+    auto Gate = [S]() { return int32(S->Values.FindRef(TEXT("gate"))); };
+    Step(this, TEXT("the gateway closed in the registrar"), 30, [S, Gate] {
+        bool bOpen = true;
+        return S->Env(0) && !S->Env(0)->IsDoorGrantPending(Gate()) && DoorOpenOf(S->R[0], *S->Env(0), Gate(), bOpen) && !bOpen;
+    });
+    // (P)
+    Do([this, S, Gate] {
+        const FSCGrantKey K = SCGrants::DoorKey(*S->Env(0), Gate());
+        S->Values.Add(TEXT("p.epoch"), DoorEpochOf(S->R[0], K));
+        for (int32 I = 0; I < 2; ++I)
+        {
+            ASCVehicle* V = S->Env(I);
+            TestEqual(FString::Printf(TEXT("client %d: the lift at its upper stop"), I), V->Lifts[0]->CurrentStop, 1);
+            V->PlayDoor(Gate(), I == 1); // client 0 shows the registrar's closed gateway, client 1 shows it open
+            S->Values.Add(FString::Printf(TEXT("p.audit%d"), I), uint64(S->R[I]->G()->AuditCount()));
+            S->Values.Add(FString::Printf(TEXT("p.redeliveries%d"), I), uint64(V->LiftDoorRedeliveries));
+        }
+        const FString Src = S->Button;
+        for (int32 I = 0; I < 2; ++I)
+        {
+            ASCVehicle* V = S->Env(I);
+            V->LiftInput(0, [V, Src] { return V->Lifts[0]->RequestStop(0, Src, TEXT("Descend")); }, TEXT("test"));
+        }
+        S->Values.Add(TEXT("p.t"), uint64(FPlatformTime::Seconds() * 1000.0));
+    });
+    Step(this, TEXT("P: both lifts at rest, then six seconds"), 90, [S] {
+        for (int32 I = 0; I < 2; ++I)
+            if (!S->Env(I) || !S->Env(I)->Lifts[0]->IsIdle()) return false;
+        return uint64(FPlatformTime::Seconds() * 1000.0) > S->Values[TEXT("p.t")] + 6000;
+    });
+    Do([this, S, Gate] {
+        const FSCGrantKey K = SCGrants::DoorKey(*S->Env(0), Gate());
+        TestTrue(TEXT("P: client 0's blocked leg was retried (its gateway re-delivered)"), uint64(S->Env(0)->LiftDoorRedeliveries) > S->Values[TEXT("p.redeliveries0")]);
+        for (int32 I = 0; I < 2; ++I)
+            TestEqual(FString::Printf(TEXT("P: client %d: the lift reached its lower stop"), I), S->Env(I)->Lifts[0]->CurrentStop, 0);
+        for (int32 I = 0; I < 2; ++I)
+            TestEqual(FString::Printf(TEXT("P: client %d: no registrar admission from the lift input or its retry"), I), uint64(S->R[I]->G()->AuditCount()),
+                      S->Values[FString::Printf(TEXT("p.audit%d"), I)]);
+        TestEqual(TEXT("P: the gateway unwritten by the retry"), DoorEpochOf(S->R[0], K), S->Values[TEXT("p.epoch")]);
+        // (E) the original press in both clients, in one frame.
+        S->Values.Add(TEXT("e.epoch"), DoorEpochOf(S->R[0], K));
+        for (int32 I = 0; I < 2; ++I) S->Values.Add(FString::Printf(TEXT("e.audit%d"), I), uint64(S->R[I]->G()->AuditCount()));
+        for (int32 I = 0; I < 2; ++I) S->Env(I)->SendInteraction(S->Button, TEXT("Descend"));
+    });
+    Step(this, TEXT("E: the presses decided"), 30, [S, Gate] { return !S->Env(0)->IsDoorGrantPending(Gate()) && !S->Env(1)->IsDoorGrantPending(Gate()); });
+    Do([this, S, Gate] {
+        const FSCGrantKey K = SCGrants::DoorKey(*S->Env(0), Gate());
+        bool bOpen = false;
+        TestTrue(TEXT("E: the press opened the gateway in the registrar"), DoorOpenOf(S->R[0], *S->Env(0), Gate(), bOpen) && bOpen);
+        TestEqual(TEXT("E: written once by the presses (one winner)"), DoorEpochOf(S->R[0], K), S->Values[TEXT("e.epoch")] + 1);
+        for (int32 I = 0; I < 2; ++I)
+        {
+            ASCVehicle* V = S->Env(I);
+            S->Values.Add(FString::Printf(TEXT("e.emissions%d"), I), uint64(V->LiftDoorEmissions));
+            V->LiftInput(0, [V] { return V->Lifts[0]->RequestStop(1, TEXT("test input"), NAME_None); }, TEXT("test"));
+        }
+        S->Values.Add(TEXT("e.t"), uint64(FPlatformTime::Seconds() * 1000.0));
+    });
+    Step(this, TEXT("E: both lifts back at the upper stop, then six seconds"), 90, [S] {
+        for (int32 I = 0; I < 2; ++I)
+            if (!S->Env(I) || !S->Env(I)->Lifts[0]->IsIdle() || S->Env(I)->Lifts[0]->CurrentStop != 1) return false;
+        return uint64(FPlatformTime::Seconds() * 1000.0) > S->Values[TEXT("e.t")] + 6000;
+    });
+    Do([this, S, Gate] {
+        const FSCGrantKey K = SCGrants::DoorKey(*S->Env(0), Gate());
+        for (int32 I = 0; I < 2; ++I)
+        {
+            TestTrue(FString::Printf(TEXT("E: client %d: the arrival emitted its gateway interaction"), I),
+                     uint64(S->Env(I)->LiftDoorEmissions) > S->Values[FString::Printf(TEXT("e.emissions%d"), I)]);
+            TestEqual(FString::Printf(TEXT("E: client %d: its admissions are its press alone"), I), uint64(S->R[I]->G()->AuditCount()),
+                      S->Values[FString::Printf(TEXT("e.audit%d"), I)] + 1);
+        }
+        TestEqual(TEXT("E: the gateway written only by the press"), DoorEpochOf(S->R[0], K), S->Values[TEXT("e.epoch")] + 1);
+    });
+    EndTwo(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEPresentedValueTest, "UnrealCitizen.Sim.Identity.PIE.PresentedValue", Flags)
+bool FUCIdentityPIEPresentedValueTest::RunTest(const FString&)
+{
+    // §5 negative control: a grant write whose value is derived from presentation (a door's rendered state, through the
+    // value type's test-only constructor, FCanonGrantValue::FromPresentedForTests) on the typed write path. The audit names
+    // its producer, and the registrar's view of the door differs from a control Golem's given the same orders.
+    if (!NeedsRoute(*this)) return true;
+    AddExpectedError(TEXT("UCSIM_AUDIT_PRESENTED_VALUE"), EAutomationExpectedErrorFlags::Contains, 0);
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] {
+        PlaceGolem(this, R, TEXT("control"), 360);
+        PlaceGolem(this, R, TEXT("test"), 400);
+    });
+    Step(this, TEXT("both live"), 300, [R] { return Is(R, TEXT("control"), EUCPlacementState::Live) && Is(R, TEXT("test"), EUCPlacementState::Live); });
+    auto Of = [R](const TCHAR* Key) { return R->Sim()->PlacementActor(R->Tokens[Key]); };
+    Do([this, R, Of] {
+        ASCVehicle* A = Of(TEXT("control"));
+        ASCVehicle* B = Of(TEXT("test"));
+        if (!TestTrue(TEXT("both actors"), A && B)) return;
+        int32 Door = INDEX_NONE;
+        for (int32 I = 0; I < A->ShipDoors.Num() && Door == INDEX_NONE; ++I)
+            if (A->ShipDoors[I].Group == ESCShipDoorGroup::Exterior && !A->IsLiftDriven(A->Doors[I].Rig.Get())) Door = I;
+        R->Values.Add(TEXT("door"), uint64(int64(Door)));
+        if (!TestTrue(TEXT("an exterior door"), Door != INDEX_NONE)) return;
+        // The same orders on both: open.
+        for (ASCVehicle* V : {A, B}) V->RequestDoorGrant(Door, ESCShipDoorAction::Open, V->ShipLinkPlayer(), {}, {}, false);
+    });
+    Step(this, TEXT("both opened"), 30, [R, Of] {
+        const int32 Door = int32(int64(R->Values.FindRef(TEXT("door"))));
+        ASCVehicle* A = Of(TEXT("control"));
+        ASCVehicle* B = Of(TEXT("test"));
+        return A && B && Door >= 0 && !A->IsDoorGrantPending(Door) && !B->IsDoorGrantPending(Door);
+    });
+    Do([this, R, Of] {
+        const int32 Door = int32(int64(R->Values[TEXT("door")]));
+        ASCVehicle* B = Of(TEXT("test"));
+        // The test Golem's door shown closed, and a value derived from what it shows, written on the typed path.
+        B->PlayDoor(Door, false);
+        const int64 Presented = SCGrants::DoorValue(B->IsDoorOpen(Door), B->IsDoorLocked(Door));
+        FSCGrantView V;
+        R->G()->Read(SCGrants::DoorKey(*B, Door), V);
+        R->Done.Add(TEXT("w"), false);
+        R->G()->WriteTyped(SCGrants::DoorKey(*B, Door), UCCanon::FCanonGrantValue::FromPresentedForTests(Presented), V.Epoch, TEXT("test_presented_door"),
+                           [R](const FSCGrantOutcome& O) {
+                               R->Outcomes.Add(TEXT("w"), O);
+                               R->Done.Add(TEXT("w"), true);
+                           });
+    });
+    Step(this, TEXT("the presented write decided"), 30, [R] { return Decided(R, TEXT("w")); });
+    Do([this, R, Of] {
+        const int32 Door = int32(int64(R->Values[TEXT("door")]));
+        TestTrue(TEXT("the presented write granted"), R->Outcomes[TEXT("w")].bGranted);
+        bool bA = false, bB = false, bLA = false, bLB = false;
+        TestTrue(TEXT("both read"), DoorBits(R, *Of(TEXT("control")), Door, bA, bLA) && DoorBits(R, *Of(TEXT("test")), Door, bB, bLB));
+        TestTrue(TEXT("the registrar's view differs from the control's (detected by comparison)"), bA != bB || bLA != bLB);
+    });
+    Step(this, TEXT("the audit names the producer"), 10, [R] { return R->Sim()->AuditPresentedProducers().Contains(FName(TEXT("test_presented_door"))); });
     End(this);
     return true;
 }

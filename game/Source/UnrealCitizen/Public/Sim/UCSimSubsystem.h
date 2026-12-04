@@ -145,6 +145,8 @@ public:
     /** WP-F9 §5: the audit — the queue's and the arbiter's first-admission sets against the library's counts. */
     bool CheckAudit(FString& OutWhy);
     int32 AuditFailures() const { return AuditFailureCount; }
+    /** The producers the audit named for admitted writes whose value was derived from presentation (this session). */
+    const TArray<FName>& AuditPresentedProducers() const { return PresentedProducerNames; }
     TSharedRef<FJsonObject> AuditJson();
     /** Tests: skip the latch's reads for Seconds (a forced publication resync). */
     void SkipReadsFor(double Seconds) { SkipReadsUntil = FPlatformTime::Seconds() + Seconds; }
@@ -284,6 +286,7 @@ private:
      *  their incarnations end with the session; review r1 finding 4). */
     void RemovePlacementActors();
     int32 AuditFailureCount = 0;
+    TArray<FName> PresentedProducerNames;
     bool bAuditEveryFrame = false;
     /** Ad hoc placements and their draws (§3.1: at most 4). */
     struct FAdHoc

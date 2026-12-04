@@ -557,6 +557,9 @@ public:
     TMap<int32, FLiftFollow> LiftFollows;
     /** Counts for the tests and /state: lift states published as holder, followers sent to the final stop again. */
     int32 LiftPublishes = 0, LiftRecoveries = 0, LiftDoorFollows = 0;
+    /** WP-F9 §5 (lift consequences): a blocked leg's door deliveries made again (RedeliverDoorLinks), and door deliveries a
+     *  lift emitted (its arrival's interactions): counted, whether they wrote or only presented. */
+    int32 LiftDoorRedeliveries = 0, LiftDoorEmissions = 0;
     /** The lift's state as its holder publishes it. */
     FSCLiftIntent LiftIntent(int32 LiftIndex) const;
     /** The holder lost the lift (lease expired, renewal denied, another holder seen) or was denied it: local control ends

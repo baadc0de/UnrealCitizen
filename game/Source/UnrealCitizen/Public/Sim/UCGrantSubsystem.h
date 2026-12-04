@@ -16,6 +16,7 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Dom/JsonObject.h"
 #include "SCGrants.h"
+#include "Sim/UCCanon.h"
 #include "Sim/UCSimSession.h"
 #include "UCGrantSubsystem.generated.h"
 
@@ -48,6 +49,9 @@ struct FUCGrantRecord
     bool bDropAck = false;
     /** Nobody waits for it any more (ISCArbiter::Abandon): no callback; a claim it grants is released at once. */
     bool bAbandoned = false;
+    /** WP-F9 §5: the typed write path's producer, and whether its value was derived from presentation (tests only). */
+    FName Producer;
+    bool bPresentedValue = false;
     int32 Retries = 0;
     FSCGrantDone Done;
     FSCGrantLost OnLost;
@@ -70,6 +74,11 @@ public:
     uint64 Release(const FSCGrantKey& Key, FSCGrantDone Done = {}) override;
     uint64 Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done) override;
     uint64 WriteAt(const FSCGrantKey& Key, int64 Value, uint64 ExpectedEpoch, FSCGrantDone Done) override;
+    /** WP-F9 §5 (the grant path's typed values): a fenced write (UC_SET at ExpectedEpoch) of a canonical value, recorded
+     *  with its producer. */
+    uint64 WriteTyped(const FSCGrantKey& Key, const UCCanon::FCanonGrantValue& Value, uint64 ExpectedEpoch, FName Producer, FSCGrantDone Done = {});
+    /** The producers of admitted writes whose value was derived from presentation, since the last call (the audit's). */
+    TArray<FName> TakePresentedProducers() { return MoveTemp(PresentedProducers); }
     uint64 Use(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done = {}) override;
     bool Verify(const FSCGrantKey& Key) const override;
     void Abandon(uint64 Request) override;
@@ -190,6 +199,7 @@ private:
     bool bStrict = false, bForcePoseInStrict = false;
     uint64 SessionEpoch = 0;
     int64 AuditAccepted = 0;
+    TArray<FName> PresentedProducers;
     uint64 ActorId = 0;
 
     uint64 MyPoseEpoch = 1;

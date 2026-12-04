@@ -151,8 +151,15 @@ FString SeatPoseId(const ASCVehicle& Ship, int32 Child)
     return FString::Printf(TEXT("child/%d:%s/%s"), Child, *I.EntityName, *I.Seat->Attachment.ToString());
 }
 
+TFunction<bool(const ASCVehicle&)>& EnvironmentForTests()
+{
+    static TFunction<bool(const ASCVehicle&)> Hook;
+    return Hook;
+}
+
 bool IsEnvironment(const ASCVehicle& Ship)
 {
+    if (EnvironmentForTests() && EnvironmentForTests()(Ship)) return true;
     const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(&Ship);
     return Viewer && Viewer->GetEnvironment() == &Ship;
 }
