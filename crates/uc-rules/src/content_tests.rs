@@ -259,3 +259,87 @@ fn environment_frames_are_the_scans_frames() {
     assert_eq!(frames, scan::environment_frames(&b));
     assert_eq!(frames.iter().filter(|f| f.grid.is_some()).count(), 150);
 }
+
+/// The derivations `f` ran: the landing admission, the body layout, the quantum destinations.
+fn derivations<T>(f: impl FnOnce() -> T) -> ([u32; 3], T) {
+    DERIVATIONS.with(|c| c.set([0; 3]));
+    let out = f();
+    (DERIVATIONS.with(std::cell::Cell::get), out)
+}
+
+/// Holistic review CORE-7: session creation runs the landing admission, the body layout and the quantum destinations
+/// once each (they ran twice: in `bundle_frames` and again in `Content::checked`), and keeps what they derived; a
+/// world's rules derive each vehicle's interior once (twice before: for its forest and for itself).
+#[test]
+fn a_session_derives_each_thing_once() {
+    // With a world section.
+    let (n, c) = derivations(|| Content::new(bundle(), [7; 32], &Requirements::rules()).unwrap());
+    assert_eq!(n, [1, 1, 1], "landing admission, body layout, destinations: once each");
+    // What it keeps is what the separate derivations give.
+    let frames = bundle_frames(c.bundle()).unwrap();
+    assert_eq!(c.frames(), frames);
+    assert_eq!(*c.landing(), crate::landing::admit(c.bundle(), &frames).unwrap());
+    let world = c.bundle().sections.iter().find_map(|s| match &s.body {
+        Body::World(w) => Some(w),
+        _ => None,
+    });
+    assert_eq!(c.destinations(), crate::quantum::destinations(world.unwrap(), &frames).unwrap());
+    assert!(!c.destinations().is_empty() && !c.landing().pads.is_empty(), "the fixture has destinations and pads");
+    // The bundle check alone runs the same derivations, once.
+    let (n, _) = derivations(|| bundle_frames(c.bundle()).unwrap());
+    assert_eq!(n, [1, 1, 1]);
+    // Without a world section: no body, no destination.
+    let mut worldless = bundle();
+    worldless.sections.retain(|s| !matches!(s.body, Body::World(_) | Body::Terrain(_)));
+    let (n, w) = derivations(|| Content::new(worldless, [7; 32], &Requirements::rules()).unwrap());
+    assert_eq!(n, [1, 0, 0]);
+    assert!(w.destinations().is_empty());
+    assert_eq!(*w.landing(), crate::landing::admit(w.bundle(), w.frames()).unwrap());
+    // Frames the caller gives (unit tests): computed and checked here, once.
+    let (n, given) = derivations(|| Content::with_frames(c.bundle().clone(), [7; 32], &Requirements::rules(), frames.clone()).unwrap());
+    assert_eq!(n, [1, 1, 1]);
+    assert_eq!((given.destinations(), given.landing()), (c.destinations(), c.landing()));
+
+    crate::INTERIORS_DERIVED.with(|n| n.set(0));
+    let rules = crate::Rules::<crate::flight::Reference>::new(&c).unwrap();
+    assert_eq!(crate::INTERIORS_DERIVED.with(std::cell::Cell::get), c.vehicles() as u32, "one derived interior a vehicle");
+    assert!((0..c.vehicles() as u32).all(|k| rules.interior(k).is_some()));
+}
+
+/// The refusals of session creation are the bundle check's, message for message, whichever derivation refuses: a body
+/// layout, a quantum destination, a landing section.
+#[test]
+fn refusals_are_the_same_through_both_entries() {
+    let refusal = |edit: &dyn Fn(&mut Bundle)| -> String {
+        let mut b = bundle();
+        edit(&mut b);
+        let frames = bundle_frames(&b).unwrap_err();
+        let content = Content::new(b, [7; 32], &Requirements::rules()).unwrap_err();
+        assert_eq!(frames, content, "one refusal through bundle_frames and Content::new");
+        content
+    };
+    let world = |b: &mut Bundle| -> usize { b.sections.iter().position(|s| matches!(s.body, Body::World(_))).unwrap() };
+    // A landing section whose sprung gears do not join the vehicle's supports.
+    let e = refusal(&|b| {
+        let at = b.sections.iter().position(|s| matches!(s.body, Body::Landing(_))).unwrap();
+        b.sections[at].body = Body::Landing(uc_pack::Landing::none());
+    });
+    assert!(e.contains("landing"), "{e}");
+    // A world frame whose orientation is not canonical.
+    let e = refusal(&|b| {
+        let k = world(b);
+        if let Body::World(w) = &mut b.sections[k].body {
+            w.frames[1].orientation = [0, 0, 0, 5];
+        }
+    });
+    assert!(e.contains("orientation"), "{e}");
+    // A destination that names no frame.
+    let e = refusal(&|b| {
+        let k = world(b);
+        if let Body::World(w) = &mut b.sections[k].body {
+            let n = w.frames.len() as u32;
+            w.destinations[0].frame = n + 7;
+        }
+    });
+    assert!(e.contains("world section"), "{e}");
+}
