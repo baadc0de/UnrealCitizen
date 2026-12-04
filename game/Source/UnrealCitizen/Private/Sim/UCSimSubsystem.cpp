@@ -813,7 +813,9 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
     RefreshSchedule(); // the timeline this frame's publications and targets use
     for (int32 I = 0; I < int32(UC_HISTORY_CAPACITY) + 2; ++I)
     {
-        const uint32 Rc = InjectedReadCode ? uint32(Exchange(InjectedReadCode, 0u)) : Session->Read(bHaveCursor ? LastCursor : UCSim::FreshCursor(), Scratch);
+        uint32 Rc = InjectedReadCode; // tests: a terminal host
+        InjectedReadCode = 0;
+        if (!Rc) Rc = Session->Read(bHaveCursor ? LastCursor : UCSim::FreshCursor(), Scratch);
         if (Rc == UC_NO_DATA) break;
         if (Rc == UC_BUSY)
         {
