@@ -244,6 +244,12 @@ $plans = foreach ($proj in $projects) {
     $prefixes = @($runnable | ForEach-Object { $p = $_.Name.Split('.'); $p[0..([Math]::Min(2, $p.Count - 1))] -join '.' } | Sort-Object -Unique)
     $prefixes = @($prefixes | Where-Object { $k = $_; -not ($prefixes | Where-Object { $_ -ne $k -and $k.StartsWith("$_.") }) })
     if ($everything) { $prefixes = @($runnable | ForEach-Object { $_.Name.Split('.')[0] } | Sort-Object -Unique) }
+    # An explicit -Filter runs exactly its groups (each was checked to name a test): shortened to three segments,
+    # `UnrealCitizen.Grants.PIE.Scenario` would run every UnrealCitizen.Grants.PIE test in the same editor, with the
+    # dedicated gate's switches (-Scenario=...) applied to all of them and their state left for the one that was asked.
+    if ($Filter) {
+        $prefixes = @($Filter.Split('+') | Where-Object { $g = $_; $g -and ($runnable | Where-Object { $_.Name -eq $g -or $_.Name.StartsWith("$g.") }) } | Sort-Object -Unique)
+    }
     $uproject = if ($proj -eq 'game') { "$root\game\UnrealCitizen.uproject" } else { "$root\viewer\SCViewer.uproject" }
     $outDir = Join-Path $root "out\ue-tests\$stamp-$proj"
     $log = Join-Path $outDir 'editor.log'
