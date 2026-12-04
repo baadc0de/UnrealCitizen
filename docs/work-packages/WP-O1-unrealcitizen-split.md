@@ -500,8 +500,12 @@ A scenario belongs to the world it started in (the first world of the game insta
 one that does not). When that world is cleaned up or the game instance's world changes while the scenario is Loading,
 Starting or Running, the run fails with "the world changed while the scenario ran" (`SCENARIO world_lost`, then
 `SCENARIO_FAILED`); it is not restarted in the new world (a restart is a later choice of the owner's). The cargo setup is
-applied once per run, not once per world: it is withdrawn when the run's world is cleaned up, before the next world's
-cargo subsystem looks for one (`UUCScenarioSubsystem::WorldStep`, tested).
+applied once per run, not once per world: once the run's world is cleaned up (or the run failed) the game instance's
+next world's cargo subsystem is not handed it (`UUCScenarioSubsystem::WorldStep`, `HandsCargoSetupTo`, tested). The
+setup lives on the `UUCSettings` class default object, which every game instance of the process shares (two PIE clients
+run one scenario each): a run lets go of it when its world goes, when it fails and when it ends, and it is cleared only
+when no other run still holds it (`ReleaseCargoSetup`; `UnrealCitizen.Scenario.PIE.WorldCleanup`). Moving it into the
+game instance is GAME-4, a follow-up.
 
 It does not run either when the command line names another scene (`-SCLoad`, `-SCEnvironment`,
 `-SCPackage`, `-SCCargoScenario`, `-SCPlayerDemo=<entity>`) or `-SCNoCooked` (`ConflictingSwitch`, tested): the notice says so, and those switches act as without a scenario. Otherwise it streams the environment's level, then the vehicle's (`LoadPreparedEntity`) with the player body's, then
@@ -514,11 +518,14 @@ Without a scenario the game behaves as before (the command line and the menus de
 
 **Start-up order (viewer review VIEW-5, game review GAME-2; owner's decision, 2026-12-04).** The default is the serial
 order: the hangar streams alone and is on screen early, then the vehicle and the body, then the boxes. An environment
-that did not come fails the run before the vehicle is asked for.
+that did not come fails the run before the vehicle is asked for. The boxes come one at a time in the order they were
+asked for, a prepared one streamed and any other exported from the archive, through one slot, so a box stream and an
+archive export never overlap (the archive path never takes a box that has a prepared level, in either order).
 
 `-SCParallelStart` streams the prepared levels together instead, for measuring
 (`USCViewerSubsystem::StreamsPreparedTogether`): `LoadPreparedEntity` may start while a prepared environment streams
-(`IsBusyForPreparedLoad`), and the box library requests every prepared box as soon as the setup is read. The order in
+(`IsBusyForPreparedLoad`), and the box library requests every prepared box as soon as the setup is read (beside an
+archive export, if one runs). The order in
 which they take effect is the serial one: the environment is adopted and placed first, then the vehicle is reported
 loaded (`OnLoadFinished`), whichever level became visible first; an environment that did not come fails the run once
 the vehicle is in. An import or export (ship or environment) excludes other loads in both orders. The box library is

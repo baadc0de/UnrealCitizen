@@ -745,7 +745,7 @@ bool FUCScenarioWorldTest::RunTest(const FString&)
         TestTrue(FString(TEXT("nothing of a run to lose in state ")) + S::StateName(Idle), S::WorldStep(Idle, true, true, A, B, true) == EStep::Keep);
 
     // The subsystem: its world's cleanup takes the cargo setup away at once, and the next tick fails the run with the reason.
-    AddExpectedError(TEXT("SCENARIO_FAILED id= the world changed while the scenario ran"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedError(TEXT("SCENARIO_FAILED id= the world changed while the scenario ran"), EAutomationExpectedErrorFlags::Contains, 2);
     UUCSettings* Settings = UUCSettings::Get();
     const FString SavedJson = Settings->ScenarioCargoJson, SavedProblem = Settings->ScenarioCargoProblem;
     const TMap<FString, FString> SavedLevels = Settings->ScenarioCargoLevels;
@@ -774,6 +774,34 @@ bool FUCScenarioWorldTest::RunTest(const FString&)
     TestTrue(TEXT("the run failed"), Scenario->GetState() == S::EState::Failed);
     TestEqual(TEXT("with what happened"), Scenario->GetProblem(), FString(TEXT("the world changed while the scenario ran")));
     TestTrue(TEXT("a failed run has no world to lose"), Scenario->StepWorld(B));
+
+    // Two runs share the setup on the settings' class default object (two PIE clients, cross-review round 2): one run's
+    // world going, and its failure, leave it to the other; that run's next world is not handed it.
+    S* First = NewObject<S>(NewObject<UGameInstance>(GEngine));
+    S* Other = NewObject<S>(NewObject<UGameInstance>(GEngine));
+    First->State = Other->State = S::EState::Loading;
+    First->RunWorld = A;
+    First->bRunWorldBound = true;
+    Settings->ScenarioCargoJson = TEXT("{\"synthetic\": true}");
+    Settings->ScenarioCargoLevels = {{TEXT("Box"), TEXT("/Game/Synthetic/Box")}};
+    First->HoldCargoSetupForTest();
+    Other->HoldCargoSetupForTest();
+    ON_SCOPE_EXIT
+    {
+        First->ReleaseCargoSetup();
+        Other->ReleaseCargoSetup();
+    };
+    TestTrue(TEXT("a run's own world is handed its setup"), First->HandsCargoSetupTo(A));
+    TestFalse(TEXT("... another world is not"), First->HandsCargoSetupTo(B));
+    First->OnWorldCleanup(A, true, true);
+    TestTrue(TEXT("one run's world going leaves the setup to the other run"),
+             !Settings->ScenarioCargoJson.IsEmpty() && Settings->ScenarioCargoLevels.Contains(TEXT("Box")));
+    TestFalse(TEXT("... the lost run's next world is not handed it"), First->HandsCargoSetupTo(B));
+    TestTrue(TEXT("... the other run still is"), Other->HandsCargoSetupTo(B));
+    TestFalse(TEXT("the lost run fails on its next tick"), First->StepWorld(B));
+    TestTrue(TEXT("... and its failure leaves the setup to the other run too"),
+             First->GetState() == S::EState::Failed && !Settings->ScenarioCargoJson.IsEmpty() && Settings->ScenarioCargoLevels.Contains(TEXT("Box")));
+    TestTrue(TEXT("the last run to let go clears it"), Other->ReleaseCargoSetup() && Settings->ScenarioCargoJson.IsEmpty() && Settings->ScenarioCargoLevels.IsEmpty());
     // A run that already ended keeps its state through a cleanup.
     S* Refused = NewObject<S>(NewObject<UGameInstance>(GEngine));
     Refused->State = S::EState::Refused;

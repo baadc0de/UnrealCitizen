@@ -86,8 +86,14 @@ public:
     /** The scenario's levels are still coming (Loading or Starting): what replaces or removes its ship now fails it, so the
      *  Garage refuses to place or store (GAME-3). */
     bool IsSceneLoading() const { return State == EState::Loading || State == EState::Starting; }
+    /** The run's cargo setup (UUCSettings::ScenarioCargo*) is World's to apply: this run holds it, is Loading, Starting or
+     *  Running, and World is its world (or none is bound yet). False after the run's world was cleaned up, so the game
+     *  instance's next world does not apply it a second time (the cargo subsystem asks before it reads the setup). */
+    bool HandsCargoSetupTo(const UWorld* World) const;
 #if WITH_DEV_AUTOMATION_TESTS
     void SetStateForTest(EState InState) { State = InState; }
+    /** As Initialize does once it has written the cargo setup. */
+    void HoldCargoSetupForTest();
 #endif
 
 private:
@@ -95,6 +101,10 @@ private:
     /** False: nothing more this tick (no world yet, or the run just failed for its world). */
     bool StepWorld(UWorld* World);
     void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
+    /** The cargo setup lives on the UUCSettings class default object, which every game instance of the process shares (two
+     *  PIE clients run one scenario each from the same record). This run lets go of it; the settings are cleared only when
+     *  no other run still holds them (true: cleared). Moving the setup into the game instance is GAME-4. */
+    bool ReleaseCargoSetup();
     TWeakObjectPtr<UWorld> RunWorld;
     bool bRunWorldBound = false, bRunWorldLost = false;
     FDelegateHandle WorldCleanupHandle;

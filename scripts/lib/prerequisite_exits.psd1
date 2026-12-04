@@ -27,7 +27,10 @@
         @{ Match = '^UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar$'; Kind = 'gate'; Test = 'UnrealCitizen.Grants.PIE.Scenario'
            Gate = 'the scenario races, on the prepared c2_hangar; the test also retrieves a Golem from the Garage, which lists prepared ship levels only, so a scenario with the Golem (golem_showcase) is prepared too (without it the test fails: "This ship is not in your fleet")'
            Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Scenario -RequireWitness -Extra '-Scenario=c2_hangar'" }
-        @{ Match = '^UCRECORDONLY skipped: start the editor with -Scenario=<id> -ScenarioRecordOnly -SCNoArchive$'; Kind = 'gate'; Test = 'UnrealCitizen.Scenario.RecordOnly'
+        @{ Match = '^UCSCENARIO_PIE skipped: start the editor with -Scenario=c2_hangar$'; Kind = 'gate'; Test = 'UnrealCitizen.Scenario.PIE.WorldCleanup'
+           Gate = 'two PIE clients on the prepared c2_hangar: one client''s world goes while the other loads; the other keeps its cargo setup and runs with every box from its prepared level'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Scenario.PIE.WorldCleanup -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCRECORDONLY skipped:start the editor with -Scenario=<id> -ScenarioRecordOnly -SCNoArchive$'; Kind = 'gate'; Test = 'UnrealCitizen.Scenario.RecordOnly'
            Gate = 'the record-only startup of each prepared scenario (it fails without the test''s UCRECORDONLY line)'
            Run = '& game/scripts/record_only_startup.ps1' }
         @{ Match = '^UCTERRAIN view skipped: no -UCTerrainView=<png>, or \S+ has no terrain level, or no writer \(.*\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.TerrainView'

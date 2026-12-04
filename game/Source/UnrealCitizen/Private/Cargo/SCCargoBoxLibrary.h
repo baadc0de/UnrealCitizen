@@ -45,6 +45,12 @@ public:
     /** Every requested entity is Ready or Failed. */
     bool IsSettled() const;
     void Reset();
+#if WITH_DEV_AUTOMATION_TESTS
+    /** Tests: an archive export of a queued Entity in flight (it holds the archive slot, Exporting) without an archive;
+     *  TestFailArchiveExport ends it as failed. Tick with no viewer while it is set: the archive path is not advanced. */
+    void TestStartArchiveExport(const FString& Entity);
+    void TestFailArchiveExport();
+#endif
 
     virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
     virtual FString GetReferencerName() const override { return TEXT("FSCCargoBoxLibrary"); }
@@ -53,8 +59,12 @@ private:
     void Fail(const FString& Entity, const FString& Error);
     /** The template is ready: its occupancy checked, the entry Ready (From: how it came, for the log). */
     void Adopt(const FString& Entity, ASCVehicle* Template, const TCHAR* From);
-    /** bSerial (the default order): one prepared box at a time, and only while the scene's loads are done (bSceneIdle). */
+    /** bSerial (the default order): one box at a time, prepared or exported, in request order (a prepared one starts when it
+     *  is the first queued entry and no archive export runs), and only while the scene's loads are done (bSceneIdle). */
     void StepPrepared(UWorld* World, const TMap<FString, FString>& Levels, bool bSerial, bool bSceneIdle);
+    bool AnyStreaming() const;
+    /** The first entry still queued, in request order (an element of Order), or null. */
+    const FString* FirstQueued() const;
     /** Releases a prepared box's level; kept until the world removes it (one whose load fails meanwhile is removed then). */
     void Unload(ULevelStreamingDynamic* Level);
     void SweepReleased(UWorld* World);

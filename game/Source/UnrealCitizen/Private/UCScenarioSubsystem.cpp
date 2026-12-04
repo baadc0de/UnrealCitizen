@@ -27,6 +27,8 @@ constexpr double PreparedCargoSeconds = 120.0;
 // How long the prepared levels may take to stream in before the run fails (an extra-large hangar streams in well under a
 // minute from a local disk).
 constexpr double LoadingSeconds = 600.0;
+/** The runs that hold the shared cargo setup (UUCSettings' class default object; game thread): ReleaseCargoSetup. */
+TSet<const UUCScenarioSubsystem*> GCargoSetupHolders;
 } // namespace
 
 UUCScenarioSubsystem* UUCScenarioSubsystem::Get(const UObject* WorldContext)
@@ -135,6 +137,7 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     Settings->ScenarioObstacleLevels = Prepared.ObstacleLevels;
     Settings->ScenarioTractorRecordJson = Prepared.TractorRecordJson;
     Settings->ScenarioCargoFxJson = Prepared.CargoFxJson;
+    GCargoSetupHolders.Add(this);
     // The player body from its prepared level (WP-O1-4b-2), streamed with the vehicle's.
     Viewer->SetPreparedPlayerLevel(Prepared.PlayerLevel);
     // Its seat and ladder clips, read for that body at prep (WP-O1-4b-2b).
@@ -154,16 +157,15 @@ void UUCScenarioSubsystem::Deinitialize()
 {
     FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
     FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
-    UUCSettings* Settings = UUCSettings::Get();
-    Settings->bScenarioOwnsScene = false;
-    Settings->ScenarioCargoName.Reset();
-    Settings->ScenarioCargoJson.Reset();
-    Settings->ScenarioVehicle.Reset();
-    Settings->ScenarioCargoLevels.Reset();
-    Settings->ScenarioObstacleLevels.Reset();
-    Settings->ScenarioTractorRecordJson.Reset();
-    Settings->ScenarioCargoFxJson.Reset();
-    Settings->ScenarioCargoProblem.Reset();
+    // Another game instance's run still uses the shared settings (a PIE client ending while another one plays): kept.
+    if (ReleaseCargoSetup())
+    {
+        UUCSettings* Settings = UUCSettings::Get();
+        Settings->bScenarioOwnsScene = false;
+        Settings->ScenarioCargoName.Reset();
+        Settings->ScenarioVehicle.Reset();
+        Settings->ScenarioCargoProblem.Reset();
+    }
     Super::Deinitialize();
 }
 
@@ -191,12 +193,8 @@ void UUCScenarioSubsystem::Fail(const FString& Why)
     if (USCViewerSubsystem* Viewer = GetGameInstance() ? GetGameInstance()->GetSubsystem<USCViewerSubsystem>() : nullptr)
         Viewer->CancelPendingScript(/*bSceneGoing=*/true, /*bFinal=*/true);
     // What the run started stops and goes: a level still streaming, the environment, the player body and the cargo setup not
-    // applied yet.
-    UUCSettings::Get()->ScenarioCargoJson.Reset();
-    UUCSettings::Get()->ScenarioCargoLevels.Reset(); // the box library releases its prepared levels (DropScenario)
-    UUCSettings::Get()->ScenarioObstacleLevels.Reset();
-    UUCSettings::Get()->ScenarioTractorRecordJson.Reset();
-    UUCSettings::Get()->ScenarioCargoFxJson.Reset();
+    // applied yet (this instance's cargo no longer gets it: HandsCargoSetupTo; the shared settings go with the last run).
+    ReleaseCargoSetup();
     UUCSettings::Get()->ScenarioCargoProblem.Reset();
     if (USCCargoSubsystem* Cargo = USCCargoSubsystem::Get(GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr)) Cargo->DropScenario();
     if (USCViewerSubsystem* Viewer = GetGameInstance() ? GetGameInstance()->GetSubsystem<USCViewerSubsystem>() : nullptr)
@@ -501,14 +499,34 @@ void UUCScenarioSubsystem::OnWorldCleanup(UWorld* World, bool, bool)
     if (!bRunWorldBound || bRunWorldLost || !World || World != RunWorld.Get()) return;
     if (State != EState::Loading && State != EState::Starting && State != EState::Running) return;
     bRunWorldLost = true;
-    // The cargo setup is applied once per run, not once per world: the next world's cargo subsystem finds none (the
-    // scenario still owns the scene, so it loads nothing of its own either). The run fails on its next tick (StepWorld),
-    // once the viewer accepts requests again.
+    // The cargo setup is applied once per run, not once per world: the next world's cargo subsystem is not handed it
+    // (HandsCargoSetupTo; the scenario still owns the scene, so it loads nothing of its own either). The shared settings
+    // stay while another game instance's run holds them (cross-review round 2). The run fails on its next tick
+    // (StepWorld), once the viewer accepts requests again.
+    ReleaseCargoSetup();
+    UE_LOG(LogUCScenario, Display, TEXT("SCENARIO world_lost id=%s state=%s world=%s"), *Id, StateName(State), *World->GetName());
+}
+
+bool UUCScenarioSubsystem::ReleaseCargoSetup()
+{
+    GCargoSetupHolders.Remove(this);
+    if (!GCargoSetupHolders.IsEmpty()) return false;
     UUCSettings* Settings = UUCSettings::Get();
     Settings->ScenarioCargoJson.Reset();
-    Settings->ScenarioCargoLevels.Reset();
+    Settings->ScenarioCargoLevels.Reset(); // the box library releases its prepared levels (DropScenario)
     Settings->ScenarioObstacleLevels.Reset();
     Settings->ScenarioTractorRecordJson.Reset();
     Settings->ScenarioCargoFxJson.Reset();
-    UE_LOG(LogUCScenario, Display, TEXT("SCENARIO world_lost id=%s state=%s world=%s"), *Id, StateName(State), *World->GetName());
+    return true;
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+void UUCScenarioSubsystem::HoldCargoSetupForTest() { GCargoSetupHolders.Add(this); }
+#endif
+
+bool UUCScenarioSubsystem::HandsCargoSetupTo(const UWorld* World) const
+{
+    if (State != EState::Loading && State != EState::Starting && State != EState::Running) return false;
+    if (!GCargoSetupHolders.Contains(this) || bRunWorldLost) return false;
+    return !bRunWorldBound || World == RunWorld.Get();
 }

@@ -5,6 +5,7 @@
 #include "Cargo/SCCargoSubsystem.h"
 #include "UCSettings.h"
 #include "UCScenario.h"
+#include "UCScenarioSubsystem.h"
 #include "SCCargoState.h"
 #include "Cargo/SCCargoContainer.h"
 #include "Cargo/SCCargoDrone.h"
@@ -151,8 +152,11 @@ void USCCargoSubsystem::TryScenario()
         FString Error;
         if (Settings->bScenarioOwnsScene)
         {
-            // WP-O1-4: a scenario's cargo setup, as it was prepared (none when the scenario names none or was refused).
-            if (Settings->ScenarioCargoJson.IsEmpty()) return;
+            // WP-O1-4: a scenario's cargo setup, as it was prepared (none when the scenario names none or was refused). Only
+            // in the run's own world: the settings are shared by the process's game instances, and a run whose world went
+            // (or that failed) does not hand them to its game instance's next world (cross-review round 2).
+            const UUCScenarioSubsystem* Run = UUCScenarioSubsystem::Get(GetWorld());
+            if (Settings->ScenarioCargoJson.IsEmpty() || (Run && !Run->HandsCargoSetupTo(GetWorld()))) return;
             if (!FSCCargoScenario::Parse(Settings->ScenarioCargoJson, State->Scenario, Error))
             {
                 UE_LOG(LogSCCargo, Error, TEXT("CARGO_SCENARIO failed: the scenario's cargo setup %s: %s"), *Settings->ScenarioCargoName, *Error);

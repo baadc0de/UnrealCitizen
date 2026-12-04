@@ -257,4 +257,74 @@ bool FSCCargoBoxLibraryArchiveQueueTest::RunTest(const FString&)
     }
     return !HasAnyErrors();
 }
+
+// Mixed requests (cross-review round 2, P3): in the default order prepared and archive boxes share one slot and the request
+// order, as main's single slot did, so a prepared stream and an archive export never overlap; under -SCParallelStart they
+// may.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCCargoBoxLibraryMixedTest, "SCBridge.Cargo.BoxLibrary.MixedOneSlot", BoxLibraryTestFlags)
+bool FSCCargoBoxLibraryMixedTest::RunTest(const FString&)
+{
+    // Archive exports that end without an archive: two in the export-in-flight cases, one in the queue-order case.
+    AddExpectedError(TEXT("CARGO_BOX_PACKAGE entity=Exported ok=0"), EAutomationExpectedErrorFlags::Contains, 2);
+    AddExpectedError(TEXT("CARGO_BOX_PACKAGE entity=Unprepared ok=0"), EAutomationExpectedErrorFlags::Contains, 1);
+    FBoxFixture Fixture;
+    TMap<FString, FString> Levels;
+    for (const TCHAR* Entity : {TEXT("Before"), TEXT("After")})
+    {
+        Levels.Add(Entity, Fixture.Level(Entity));
+        if (!TestTrue(FString(TEXT("fixture level saved: ")) + Entity, SaveBoxLevel(Levels[Entity], 8))) return false;
+    }
+    auto StateOf = [](const FSCCargoBoxLibrary& L, const TCHAR* Entity) { return L.Find(Entity)->State; };
+
+    // An archive export in flight (no viewer: the export is not advanced): a prepared box waits for it in the default order
+    // and streams beside it under -SCParallelStart.
+    for (const bool bTogether : {false, true})
+    {
+        const FString Order = bTogether ? TEXT("together: ") : TEXT("one at a time: ");
+        FSCCargoBoxLibrary Library;
+        Library.Request(TEXT("Exported"));
+        Library.Request(TEXT("After"));
+        Library.TestStartArchiveExport(TEXT("Exported"));
+        Library.Tick(nullptr, Fixture.World, &Levels, bTogether);
+        Library.Tick(nullptr, Fixture.World, &Levels, bTogether);
+        TestTrue(Order + TEXT("the export holds the slot"), StateOf(Library, TEXT("Exported")) == EState::Exporting);
+        if (bTogether)
+            TestTrue(Order + TEXT("the prepared box streams beside the export"), StateOf(Library, TEXT("After")) == EState::Streaming);
+        else
+            TestTrue(Order + TEXT("the prepared box waits for the export"), StateOf(Library, TEXT("After")) == EState::Queued);
+        Library.TestFailArchiveExport();
+        Library.Tick(nullptr, Fixture.World, &Levels, bTogether);
+        Fixture.Stream();
+        Library.Tick(nullptr, Fixture.World, &Levels, bTogether);
+        TestTrue(Order + TEXT("the prepared box comes once the slot is free"), StateOf(Library, TEXT("After")) == EState::Ready);
+        Library.Reset();
+        Fixture.Stream(); // the released level goes
+    }
+
+    // The queue order, with a viewer that has no archive (an archive path that starts fails at once, which shows when it
+    // started): Before (prepared), Unprepared, After (prepared), one at a time in that order.
+    const TStrongObjectPtr<USCViewerSubsystem> Kept(NewObject<USCViewerSubsystem>(NewObject<UGameInstance>(GetTransientPackage())));
+    USCViewerSubsystem* Viewer = Kept.Get();
+    FSCCargoBoxLibrary Library;
+    Library.Request(TEXT("Before"));
+    Library.Request(TEXT("Unprepared"));
+    Library.Request(TEXT("After"));
+    Library.Tick(Viewer, Fixture.World, &Levels, false);
+    TestTrue(TEXT("the first prepared box streams"), StateOf(Library, TEXT("Before")) == EState::Streaming);
+    TestTrue(TEXT("the archive path does not start beside a prepared stream"), StateOf(Library, TEXT("Unprepared")) == EState::Queued);
+    TestTrue(TEXT("the later prepared box waits"), StateOf(Library, TEXT("After")) == EState::Queued);
+    Fixture.Stream();
+    Library.Tick(Viewer, Fixture.World, &Levels, false);
+    TestTrue(TEXT("the first is adopted"), StateOf(Library, TEXT("Before")) == EState::Ready);
+    TestTrue(TEXT("then the archive path takes the next in order (and fails: no archive)"), StateOf(Library, TEXT("Unprepared")) == EState::Failed);
+    TestTrue(TEXT("the later prepared box did not jump the queue"), StateOf(Library, TEXT("After")) == EState::Queued);
+    Library.Tick(Viewer, Fixture.World, &Levels, false);
+    TestTrue(TEXT("then the later prepared box streams"), StateOf(Library, TEXT("After")) == EState::Streaming);
+    Fixture.Stream();
+    Library.Tick(Viewer, Fixture.World, &Levels, false);
+    TestTrue(TEXT("... and is adopted"), StateOf(Library, TEXT("After")) == EState::Ready);
+    TestTrue(TEXT("settled"), Library.IsSettled());
+    Library.Reset();
+    return !HasAnyErrors();
+}
 #endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
