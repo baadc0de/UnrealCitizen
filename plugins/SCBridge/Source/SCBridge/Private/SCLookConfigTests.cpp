@@ -1,7 +1,7 @@
 // SCBridge.Look.FrameCap: the player's frame cap: its value (SCLook::FrameCap) and default, which runs are exempt and
-// that this is read live (FFrameCapRun), the cap's steps (taken, kept over the engine's apply, released while a route,
-// capture or automation runs, taken again), and an explicit t.MaxFPS surviving the engine applying its settings, on the
-// real variable with a real apply after a VSync change.
+// that this is read live (FFrameCapRun, FFrameCapHold), the cap's steps (taken, kept over the engine's apply, released
+// while a route, capture or automation runs, taken again), and an explicit t.MaxFPS surviving the engine's write of its
+// settings limit (USCGameEngine) at startup and in the frame it was set.
 // SCBridge.Look.ShortRangeAO: main's selection of traced short-range AO by segment budget, kept without a saved setting.
 // SCBridge.Look.ConfigParity: the viewer and the game render with the same configuration. The look lives in two
 // projects' Config directories (viewer/Config, game/Config); nothing else fails when one is edited without the other
@@ -11,6 +11,9 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "SCLook.h"
+#include "SCGameEngine.h"
+#include "Misc/ConfigCacheIni.h"
+#include "UObject/Package.h"
 #include "SCViewerSettings.h"
 #include "Engine/Engine.h"
 #include "GameFramework/GameUserSettings.h"
@@ -52,6 +55,16 @@ bool FSCLookFrameCap::RunTest(const FString&)
     TestTrue(TEXT("live: a route holds the cap off"), FFrameCapRun::Live().bHeld);
     SCLook::HoldFrameCap(&Route, false);
     TestEqual(TEXT("live: the hold ends with the route"), FFrameCapRun::Live().bHeld, bHeldBefore);
+    {
+        // A capture's hold (RPC /record): taken when it starts, released when it stops, and when its owner is destroyed.
+        SCLook::FFrameCapHold Capture;
+        Capture.Set(true);
+        TestTrue(TEXT("live: a capture holds the cap off"), FFrameCapRun::Live().bHeld);
+        Capture.Set(false);
+        TestEqual(TEXT("live: released when it stops"), FFrameCapRun::Live().bHeld, bHeldBefore);
+        Capture.Set(true);
+    }
+    TestEqual(TEXT("live: released when its owner is destroyed"), FFrameCapRun::Live().bHeld, bHeldBefore);
     const bool bFixedBefore = FApp::UseFixedTimeStep();
     FApp::SetUseFixedTimeStep(true);
     TestTrue(TEXT("live: an offline render's fixed time step"), FFrameCapRun::Live().bFixedTimeStep);
@@ -79,57 +92,79 @@ bool FSCLookFrameCap::RunTest(const FString&)
         TestFalse(TEXT("exempt, not ours"), SCLook::StepFrameCap(S, true, 30.f, false, 60.f, 0.f).IsSet());
     }
     {
-        // An explicit value (console, command line) is theirs: never written over, remembered, and put back after an apply.
+        // An explicit value (console, command line) is theirs: never written over, even in an exempt run.
         SCLook::FFrameCapState S;
         SCLook::StepFrameCap(S, false, 0.f, false, 60.f, 0.f);
         TestFalse(TEXT("explicit 30: not written over"), SCLook::StepFrameCap(S, false, 30.f, true, 60.f, 0.f).IsSet());
-        TestTrue(TEXT("explicit 30: remembered, the cap no longer ours"), S.Explicit == TOptional<float>(30.f) && !S.bOwned);
+        TestFalse(TEXT("explicit 30: the cap is no longer ours"), S.bOwned);
         TestFalse(TEXT("explicit and exempt: not released either"), SCLook::StepFrameCap(S, true, 30.f, true, 60.f, 0.f).IsSet());
-        TestTrue(TEXT("the apply wrote 0 at the same priority: 30 is put back"), SCLook::ExplicitFrameRateToRestore(S, 0.f, true) == TOptional<float>(30.f));
-        TestFalse(TEXT("the apply left it: nothing to put back"), SCLook::ExplicitFrameRateToRestore(S, 30.f, true).IsSet());
-        TestFalse(TEXT("no explicit priority: nothing to put back"), SCLook::ExplicitFrameRateToRestore(S, 0.f, false).IsSet());
         TestFalse(TEXT("explicit 0 (a route's t.MaxFPS 0): stays 0"), SCLook::StepFrameCap(S, false, 0.f, true, 60.f, 0.f).IsSet());
-        TestTrue(TEXT("explicit 0: remembered"), S.Explicit == TOptional<float>(0.f));
     }
+    // The engine's write of its settings limit (pure): refused over an explicit value, any other engine write passes.
+    TestTrue(TEXT("console 30, the settings' 0: kept"), SCLook::KeepsExplicitFrameRate(ECVF_SetByConsole, 0.f, 0.f));
+    TestTrue(TEXT("command line 30, the settings' 0: kept"), SCLook::KeepsExplicitFrameRate(ECVF_SetByCommandline, 0.f, 0.f));
+    TestTrue(TEXT("device profile (-ForceDPCVars), the settings' 120: kept"), SCLook::KeepsExplicitFrameRate(ECVF_SetByDeviceProfile, 120.f, 120.f));
+    TestTrue(TEXT("a negative settings limit is written as 0: kept"), SCLook::KeepsExplicitFrameRate(ECVF_SetByConsole, 0.f, -1.f));
+    TestFalse(TEXT("the viewer's own cap (game setting): the engine writes"), SCLook::KeepsExplicitFrameRate(ECVF_SetByGameSetting, 0.f, 0.f));
+    TestFalse(TEXT("scalability: the engine writes"), SCLook::KeepsExplicitFrameRate(ECVF_SetByScalability, 0.f, 0.f));
+    TestFalse(TEXT("another engine write (a sequence locking 24 fps): passes"), SCLook::KeepsExplicitFrameRate(ECVF_SetByConsole, 24.f, 0.f));
 
-    // The real variable and a real apply: `t.MaxFPS 30` at the console, then the engine applies its settings after a
-    // VSync change. UEngine::SetMaxFPS writes the engine's limit at the priority the variable has; the explicit 30 stays.
+    // Both projects start the game with USCGameEngine (ConfigParity keeps the two DefaultEngine.ini equal).
+    FString GameEngine;
+    GConfig->GetString(TEXT("/Script/Engine.Engine"), TEXT("GameEngine"), GameEngine, GEngineIni);
+    TestEqual(TEXT("the game engine class"), GameEngine, FString(TEXT("/Script/SCBridge.SCGameEngine")));
+
+    // The real variable and the engine's real writes. UGameUserSettings::SetFrameRateLimitCVar is
+    // GEngine->SetMaxFPS(max(GetEffectiveFrameRateLimit(), 0)), at UGameEngine::Init (before any tick: the saved settings
+    // over a command-line value) and at every apply; here it is called on a USCGameEngine as GEngine would be.
     IConsoleVariable* MaxFPS = IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS"));
     UGameUserSettings* User = GEngine ? GEngine->GetGameUserSettings() : nullptr;
-    if (TestTrue(TEXT("t.MaxFPS and the engine's user settings"), MaxFPS && User))
+    USCGameEngine* Engine = NewObject<USCGameEngine>(GetTransientPackage());
+    if (TestTrue(TEXT("t.MaxFPS, the engine's user settings, a USCGameEngine"), MaxFPS && User && Engine))
     {
         const FString Before = MaxFPS->GetString();
         const EConsoleVariableFlags BeforeBy = EConsoleVariableFlags(MaxFPS->GetFlags() & ECVF_SetByMask);
         const SCLook::FFrameCapState StateBefore = SCLook::FrameCapState();
-        const bool bVSync = User->IsVSyncEnabled();
-        const float Explicit = User->GetFrameRateLimit() == 30.f ? 45.f : 30.f; // not what the apply writes (the user's limit, or none)
-        SCLook::FrameCapState() = SCLook::FFrameCapState();
-        MaxFPS->Set(Explicit, ECVF_SetByConsole);
-        SCLook::FollowFrameCap(FFrameCapRun()); // a player's tick: sees the explicit value (and binds the engine's delegate)
-        TestEqual(TEXT("a player's tick leaves the explicit value"), MaxFPS->GetFloat(), Explicit);
-        TestTrue(TEXT("and remembers it"), SCLook::FrameCapState().Explicit == TOptional<float>(Explicit));
-        for (const bool bChangeVSync : {false, true})
+        const float Limit = FMath::Max(USCGameEngine::SettingsFrameRateLimit(User), 0.f);
+        const float Explicit = Limit == 30.f ? 45.f : 30.f; // not what the engine writes
+        auto By = [MaxFPS] { return EConsoleVariableFlags(MaxFPS->GetFlags() & ECVF_SetByMask); };
+        // Startup: -ForceDPCVars / -dpcvars (device profile) or an ini on the command line set it, then Init applies the
+        // saved settings; no tick in between.
+        for (const EConsoleVariableFlags StartBy : {ECVF_SetByDeviceProfile, ECVF_SetByCommandline})
         {
-            if (bChangeVSync) User->SetVSyncEnabled(!bVSync);
-            User->ApplyNonResolutionSettings(); // what ApplySettings does besides the resolution
-            TestNotEqual(TEXT("the engine's apply wrote its own limit over the explicit value"), MaxFPS->GetFloat(), Explicit);
-            User->RequestUIUpdate(); // ApplySettings' next step: the engine's delegate
-            TestEqual(*FString::Printf(TEXT("the explicit value is back (VSync changed: %d)"), bChangeVSync), MaxFPS->GetFloat(), Explicit);
-            TestTrue(TEXT("at the priority it had"), EConsoleVariableFlags(MaxFPS->GetFlags() & ECVF_SetByMask) == ECVF_SetByConsole);
-            SCLook::FollowFrameCap(FFrameCapRun());
-            TestEqual(TEXT("and the next tick leaves it"), MaxFPS->GetFloat(), Explicit);
+            MaxFPS->Set(Explicit, StartBy);
+            Engine->SetMaxFPS(Limit);
+            TestEqual(TEXT("startup: the explicit value survives the engine's first apply"), MaxFPS->GetFloat(), Explicit);
+            TestTrue(TEXT("startup: at its priority"), By() == StartBy);
+            SCLook::FrameCapState() = SCLook::FFrameCapState();
+            SCLook::FollowFrameCap(FFrameCapRun()); // the first player's tick after it
+            TestEqual(TEXT("startup: the first tick leaves it"), MaxFPS->GetFloat(), Explicit);
         }
-        // Without an explicit value the apply's write is the engine's to make: nothing is put back.
-        User->SetVSyncEnabled(bVSync);
-        SCLook::FrameCapState() = SCLook::FFrameCapState();
-        User->ApplyNonResolutionSettings();
-        const float Engine = MaxFPS->GetFloat();
-        User->RequestUIUpdate();
-        TestTrue(TEXT("no explicit value remembered: the engine's limit stays"), MaxFPS->GetFloat() == Engine && Engine != Explicit);
+        // `t.MaxFPS <n>` and an apply in one console batch (sc.Look.ApplyGameSettings maxfps <n>): set, then the engine's
+        // write, no tick in between; twice, over an earlier explicit value.
+        for (const float Set : {Explicit + 5.f, Explicit + 10.f})
+        {
+            MaxFPS->Set(Set, ECVF_SetByConsole);
+            Engine->SetMaxFPS(Limit);
+            TestEqual(TEXT("set and apply in one frame: the set value stays"), MaxFPS->GetFloat(), Set);
+            TestTrue(TEXT("set and apply in one frame: at console priority"), By() == ECVF_SetByConsole);
+        }
+        // Without an explicit value the engine's write is the engine's to make (the viewer's cap takes it back next tick).
+        MaxFPS->Unset(ECVF_SetByConsole);
+        MaxFPS->Unset(ECVF_SetByCommandline);
+        MaxFPS->Unset(ECVF_SetByDeviceProfile);
+        MaxFPS->Set(60.f, ECVF_SetByGameSetting);
+        Engine->SetMaxFPS(Limit);
+        TestEqual(TEXT("no explicit value: the engine writes its limit"), MaxFPS->GetFloat(), Limit);
+        // Another engine write (a sequence locking its frame rate) passes over an explicit value.
+        MaxFPS->Set(Explicit, ECVF_SetByConsole);
+        Engine->SetMaxFPS(Limit + 24.f);
+        TestEqual(TEXT("a sequence's lock passes"), MaxFPS->GetFloat(), Limit + 24.f);
         MaxFPS->Unset(ECVF_SetByConsole);
         if (MaxFPS->GetString() != Before) MaxFPS->Set(*Before, BeforeBy);
         SCLook::FrameCapState() = StateBefore;
     }
+    if (Engine) Engine->MarkAsGarbage();
     return true;
 }
 

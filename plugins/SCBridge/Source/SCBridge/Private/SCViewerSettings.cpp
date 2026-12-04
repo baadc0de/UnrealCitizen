@@ -4,15 +4,10 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "HAL/PlatformMisc.h"
-#include "SCLook.h"
 
 USCViewerSettings* USCViewerSettings::Get()
 {
     return GetMutableDefault<USCViewerSettings>();
-}
-void USCViewerSettings::OnEngineSettingsApplied()
-{
-    SCLook::RestoreExplicitFrameRate();
 }
 void USCViewerSettings::AddRecent(const FString& Entity)
 {

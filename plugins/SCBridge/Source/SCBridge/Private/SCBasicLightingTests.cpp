@@ -1,10 +1,13 @@
 // SCBridge.Look.BasicLighting: without hardware ray tracing (the automation run has none: NullRHI) the startup look filters
 // up to 32 virtual shadow maps per pixel and holds 60 fps with dynamic resolution (SCLook).
 // SCBridge.Look.BasicLightingShadows: without MegaLights only the authored casters cast shadows; room confinement follows
-// its setting on every machine; the session's overrides change neither setting (FSCLights::RefreshShadows).
+// its setting on every machine; the session's overrides change neither setting (FSCLights::RefreshShadows); a loaded
+// vehicle follows MegaLights switched on and off after its load (FSCLights::FollowMegaLights).
+// SCBridge.Look.MegaLightsGate: the MegaLights state follows the fork's gates, inline ray tracing included.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "SCLook.h"
+#include "SCLightJson.h"
 #include "HAL/IConsoleManager.h"
 #include "RenderUtils.h"
 #include "SCLights.h"
@@ -47,6 +50,32 @@ bool FSCBasicLighting::RunTest(const FString&)
             Var->Unset(ECVF_SetByCode); // drop the test's code-priority value, back to what was set below it
             if (Var->GetString() != Value.Key) Var->Set(*Value.Key, Value.Value);
         }
+    return true;
+}
+
+// SCBridge.Look.MegaLightsGate: the viewer's MegaLights state follows the fork's gates; an inline-only machine (Win64
+// RayTracingMode=Inline: no ray-generation shaders) runs MegaLights, so every light keeps its shadow there (PR #117 round 2).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMegaLightsGate, "SCBridge.Look.MegaLightsGate", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCMegaLightsGate::RunTest(const FString&)
+{
+    using SCLightJson::FMegaLightsGate;
+    FMegaLightsGate Inline;
+    Inline.bRHI = Inline.bEnableForProject = Inline.bAllowed = Inline.bShaders = Inline.bRayTracing = Inline.bHardwareRayTracing =
+        Inline.bInlineRayTracing = true; // and no ray-generation shaders: the gate does not ask for them
+    TestTrue(TEXT("inline ray tracing only: MegaLights runs"), Inline.Active());
+    TestTrue(TEXT("inline only: every light casts in the look"), FSCLights::CastsShadow(false, FSCLights::EveryLightCasts(true, Inline.Active())));
+    bool FMegaLightsGate::* const Gates[] = {&FMegaLightsGate::bRHI,     &FMegaLightsGate::bEnableForProject,    &FMegaLightsGate::bAllowed,
+                                             &FMegaLightsGate::bShaders, &FMegaLightsGate::bRayTracing,          &FMegaLightsGate::bHardwareRayTracing,
+                                             &FMegaLightsGate::bInlineRayTracing};
+    for (int32 I = 0; I < UE_ARRAY_COUNT(Gates); ++I)
+    {
+        FMegaLightsGate G = Inline;
+        G.*Gates[I] = false;
+        TestFalse(*FString::Printf(TEXT("gate %d closed: no MegaLights"), I), G.Active());
+    }
+    // The live state is the rule on the live gates (this run: -nullrhi, so none).
+    TestEqual(TEXT("live"), SCLightJson::MegaLightsActive(), FMegaLightsGate::Live().Active());
+    if (GUsingNullRHI) TestFalse(TEXT("-nullrhi: no MegaLights"), SCLightJson::MegaLightsActive());
     return true;
 }
 
@@ -107,6 +136,18 @@ bool FSCBasicLightingShadows::RunTest(const FString&)
     TestFalse(TEXT("an unauthored light does not cast without MegaLights"), bool(Unauthored->CastShadows));
     TestFalse(TEXT("an unauthored area-only light does not cast"), bool(InA->CastShadows));
     TestTrue(TEXT("an authored area-only caster casts"), bool(InB->CastShadows));
+    // MegaLights switched on after the load, then off again (a route's r.MegaLights.Allowed 0): the loaded vehicle follows,
+    // once per change (FSCLights::FollowMegaLights; the tick calls it with the live state).
+    TestTrue(TEXT("MegaLights on: the loaded vehicle is refreshed"), FSCLights::FollowMegaLights(true) >= 1);
+    TestTrue(TEXT("MegaLights on: its state"), Vehicle->bMegaLightsActive);
+    TestTrue(TEXT("MegaLights on: an unauthored light casts (the look)"), bool(Unauthored->CastShadows));
+    TestTrue(TEXT("MegaLights on: an unauthored area-only light casts"), bool(InA->CastShadows));
+    TestEqual(TEXT("MegaLights on, unchanged: nothing more"), FSCLights::FollowMegaLights(true), 0);
+    TestTrue(TEXT("MegaLights off: the loaded vehicle is refreshed"), FSCLights::FollowMegaLights(false) >= 1);
+    TestFalse(TEXT("MegaLights off: its state"), Vehicle->bMegaLightsActive);
+    TestFalse(TEXT("MegaLights off: the unauthored light stops casting"), bool(Unauthored->CastShadows));
+    TestTrue(TEXT("MegaLights off: the authored caster still casts"), bool(Authored->CastShadows));
+    TestEqual(TEXT("MegaLights off, unchanged: nothing more"), FSCLights::FollowMegaLights(false), 0);
     // Confinement follows the setting (off), not the machine: a prepared level's confined channels are undone at load.
     for (const UPointLightComponent* Light : {Authored, Unauthored, InA, InB, Outside})
         TestEqual(TEXT("not confined: every channel"), Channels(Light), 7);

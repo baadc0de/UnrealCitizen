@@ -23,10 +23,12 @@ hardware ray tracing) the SSDO replaces Lumen's short-range AO.
 An interactive run is capped at 60 frames per second (`USCViewerSettings::FrameRateLimit`, saved; 0 = none), so the player does not
 hold the GPU at 100 % beside a stream encoder. `sc.Look.FrameCap <fps>` changes it for one session (0 = none, -1 = the setting
 again); the engine's own frame rate limit, when the user set one, replaces it; `t.MaxFPS <n>` at the console or on the command
-line outranks all of them (routes set `t.MaxFPS 0`) and survives the engine applying its settings, which rewrites the variable.
+line outranks all of them (routes set `t.MaxFPS 0`) and survives the engine applying its settings, at its start and at every
+apply (the game engine class `USCGameEngine` refuses the settings' write over it; the editor's engine is UE's).
 What exempts a run is read every tick, and the cap is released while it holds: the editor (PIE), `-unattended` or an automation
 test running, agent mode (the RPC harness without `-Visible`), `-nullrhi`, `-benchmark`, `-DumpMovie`, a fixed time step (an
-offline `/render`), and a scripted route that is loaded and not finished (`-SCScript`, `-SCPlayerDemo`).
+offline `/render`), an RPC `/record` while it records, and a scripted route that is loaded and not finished (`-SCScript`,
+`-SCPlayerDemo`).
 Glass reflectance is a look value too (2026-11-19, [verification/WP-U3b.md](verification/WP-U3b.md) §14.9): every glass
 instance reflects `max(F0 × GlassReflectanceScale, GlassReflectanceFloor)` (the floor only where the game's F0 is not 0),
 `USCViewerSettings` defaults, not saved; `sc.Look.GlassReflectance <scale> [<floor>]` sets both for one session
@@ -277,7 +279,7 @@ What the download renders:
   - Traced short-range AO within the segment budget (`SCLook::UpdateShortRangeAO`); beyond it the game's SSDO.
 - **Without it ("Basic lighting", `SCLook::ApplyBasicLighting`):**
   - MegaLights and ray-traced Lumen switch themselves off.
-  - Only the lights the game authored as shadow casters keep a virtual shadow map (`FSCLights::CastsShadow`; the look's "every light casts" needs MegaLights), with up to 32 filtered per pixel (`r.Shadow.Virtual.OnePassProjection.MaxLightsPerPixel`). Room confinement (WP-L1) is not switched on with it: confined, a ship's rooms lose the hangar's area-only light and the Cutlass canopy reads black from outside (its luminance in the long hangar view, `medfrnt` with the 40 authored casters: 0.20× the every-light fallback's when confined, 0.98× when not), so the unauthored lights' reach through walls is accepted here (from inside the Cutlass, looking through the doorway to the cockpit, not confined is 14 % brighter than confined; the other directions differ at noise level); one unshadowed light also puts a bright patch on the Cutlass wing either way. `sc.Look.Confine 0|1|auto` and `sc.Look.ShadowAll 2` (every light a virtual shadow map, nothing confined: the earlier fallback) override the two decisions for one session and change no setting.
+  - Only the lights the game authored as shadow casters keep a virtual shadow map (`FSCLights::CastsShadow`; the look's "every light casts" needs MegaLights), with up to 32 filtered per pixel (`r.Shadow.Virtual.OnePassProjection.MaxLightsPerPixel`). Room confinement (WP-L1) is not switched on with it: confined, a ship's rooms lose the hangar's area-only light and the Cutlass canopy reads black from outside (its luminance in the long hangar view, `medfrnt` with the 40 authored casters: 0.20× the every-light fallback's when confined, 0.98× when not), so the unauthored lights' reach through walls is accepted here (from inside the Cutlass, unconfined against confined: looking through the doorway to the cockpit, 14 % brighter, 25.5 dB; looking right (90°), 7 % brighter, 33.4 dB against a 41.9 dB repeat, a warm highlight on the metal fixture; looking back and left (180°, 270°), at noise level); one unshadowed light also puts a bright patch on the Cutlass wing either way. `sc.Look.Confine 0|1|auto` and `sc.Look.ShadowAll 2` (every light a virtual shadow map, nothing confined: the earlier fallback) override the two decisions for one session and change no setting.
   - The game's SSDO stays on.
   - Lumen GI and reflections trace the screen only: no distance fields means no world-space traces.
   - Dynamic resolution keeps the GPU time within 60 fps (its 15 ms target: 16.7 ms less the engine's 10 % headroom) between 50 % and 100 %, with TSR (DLSS is not in the release). It cannot help a CPU-bound frame. `r.ScreenPercentage` has no effect while it runs; RPC `/screenshot` and `/record` hold it at full resolution while they capture.

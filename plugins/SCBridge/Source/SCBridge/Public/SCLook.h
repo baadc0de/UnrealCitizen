@@ -1,6 +1,7 @@
 // Look switches shared by the console commands (SCLook.cpp) and the viewer's startup defaults.
 #pragma once
 #include "CoreMinimal.h"
+#include "HAL/IConsoleManager.h"
 
 class AActor;
 class UMaterialInterface;
@@ -46,7 +47,7 @@ struct FFrameCapRun
     bool bAgentMode = false;     // the RPC harness's off-screen runs
     bool bDumpingMovie = false;  // -DumpMovie
     bool bFixedTimeStep = false; // an offline render (RPC /render), -benchmark, -UseFixedTimeStep
-    bool bHeld = false;          // HoldFrameCap: a scripted route (-SCScript, -SCPlayerDemo) loaded and not finished
+    bool bHeld = false;          // HoldFrameCap: a scripted route (-SCScript, -SCPlayerDemo) loaded and not finished, RPC /record recording
     bool Exempt() const
     {
         return bEditor || bCommandlet || bNullRHI || bUnattended || bBenchmark || bAgentMode || bDumpingMovie || bFixedTimeStep || bHeld;
@@ -55,28 +56,39 @@ struct FFrameCapRun
 };
 /** A capture or route that counts frames holds the cap off while it runs (by holder; idempotent). */
 SCBRIDGE_API void HoldFrameCap(const void* Holder, bool bHold);
-/** The cap's memory between ticks: whether `t.MaxFPS` holds a value the viewer wrote, and the value someone set
- *  explicitly (console, command line: any priority above a game setting). */
+/** HoldFrameCap for an object's lifetime: Set(true) while it captures, released by Set(false) or when it is destroyed. */
+class FFrameCapHold
+{
+public:
+    FFrameCapHold() = default;
+    FFrameCapHold(const FFrameCapHold&) = delete;
+    FFrameCapHold& operator=(const FFrameCapHold&) = delete;
+    ~FFrameCapHold() { Set(false); }
+    void Set(bool bHold) { HoldFrameCap(this, bHold); }
+};
+/** The cap's memory between ticks: whether `t.MaxFPS` holds a value the viewer wrote. */
 struct FFrameCapState
 {
     bool bOwned = false;
     float Owned = 0.f;
-    TOptional<float> Explicit;
 };
 /** One tick of the cap, pure: what to write to `t.MaxFPS` at game-setting priority, if anything.
- *  - An explicit value is theirs: remembered, never written over.
+ *  - An explicit value (any priority above a game setting: console, command line, device profile) is theirs: never
+ *    written over.
  *  - An exempt run: the viewer's own cap, if it is still there, is released to the engine's limit.
  *  - Else the cap (Desired) is written when the value differs: the engine writes its own unset limit over it whenever it
  *    applies the user settings. */
 SCBRIDGE_API TOptional<float> StepFrameCap(FFrameCapState& State, bool bExempt, float Current, bool bExplicit, float Desired, float EngineLimit);
-/** After the engine applied the user settings, pure: UEngine::SetMaxFPS rewrites `t.MaxFPS` with the engine's limit at
- *  the priority it already has, so an explicit `t.MaxFPS 30` becomes 0. The explicit value to put back, if it was lost. */
-SCBRIDGE_API TOptional<float> ExplicitFrameRateToRestore(const FFrameCapState& State, float Current, bool bExplicit);
-/** The live cap: its state, and the two steps above on the real `t.MaxFPS`. FollowQualityChanges runs FollowFrameCap
- *  every tick; the engine's settings delegate runs RestoreExplicitFrameRate (USCViewerSettings::OnEngineSettingsApplied). */
+/** Whether the engine's write of its user-settings limit (UGameUserSettings::ApplyNonResolutionSettings ->
+ *  UEngine::SetMaxFPS, which writes at the priority `t.MaxFPS` already has) is refused, pure: when the variable holds an
+ *  explicit value (CurrentBy above a game setting) and the write is the settings' limit (SettingsLimit, clamped at 0).
+ *  Other engine writes (a sequence locking its frame rate) pass. USCGameEngine::SetMaxFPS applies it, so an explicit
+ *  value survives the engine's start (UGameEngine::Init applies the saved settings before the first tick) and an apply
+ *  in the same frame as the set (PR #117 round 2). */
+SCBRIDGE_API bool KeepsExplicitFrameRate(EConsoleVariableFlags CurrentBy, float Incoming, float SettingsLimit);
+/** The live cap: its state, and the step above on the real `t.MaxFPS`. FollowQualityChanges runs FollowFrameCap every tick. */
 SCBRIDGE_API FFrameCapState& FrameCapState();
 SCBRIDGE_API void FollowFrameCap(const FFrameCapRun& Run);
-SCBRIDGE_API void RestoreExplicitFrameRate();
 /** -SCMaxQuality (the standalone Win64 showcase, viewer/scripts/package_showcase.ps1): Lumen global illumination and
  *  reflections at Cinematic (BaseScalability @Cine: 8x screen probes, larger trace budgets, front-layer translucency
  *  reflections) and hardware ray tracing with hit lighting for GI and reflections and area shadows at hits. Applied

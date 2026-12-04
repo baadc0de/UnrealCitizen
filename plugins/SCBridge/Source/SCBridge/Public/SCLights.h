@@ -43,6 +43,14 @@ public:
      *  machine that prepared it): Vehicle->bMegaLightsActive, each local light's shadow (CastsShadow) and each light's
      *  lighting channels (FSCLightAreas::ConfineLights). */
     static void RefreshShadows(ASCVehicle* Vehicle);
+    /** RefreshShadows for a given MegaLights state (the live one is SCLightJson::MegaLightsActive). */
+    static void RefreshShadows(ASCVehicle* Vehicle, bool bMegaLightsActive);
+    /** MegaLights can change after a load (console, a route's `r.MegaLights.Allowed 0`, Basic lighting switched at run
+     *  time): every loaded vehicle whose policy was applied for the other state is refreshed (RefreshShadows). Returns how
+     *  many were. FollowMegaLightsLive does it once per change of the live state; the subsystem's tick calls it
+     *  (SCLook::FollowQualityChanges). PR #117 round 2. */
+    static int32 FollowMegaLights(bool bMegaLightsActive);
+    static void FollowMegaLightsLive();
     /** Put the light's authored state StateKey (`defaultState`, `auxiliaryState`, `emergencyState`, ...) on light Index of
      *  Vehicle->LightStates: intensity (StateCandela), colour and style. False when the light authors no such state. */
     static bool ApplyState(ASCVehicle* Vehicle, int32 Index, FName StateKey);

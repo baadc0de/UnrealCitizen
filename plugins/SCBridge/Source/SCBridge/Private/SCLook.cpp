@@ -457,11 +457,9 @@ TOptional<float> SCLook::StepFrameCap(FFrameCapState& State, bool bExempt, float
 {
     if (bExplicit)
     {
-        State.Explicit = Current; // theirs, whatever the run is; nothing of the viewer's is left in the variable
-        State.bOwned = false;
+        State.bOwned = false; // theirs, whatever the run is; nothing of the viewer's is left in the variable
         return {};
     }
-    State.Explicit.Reset();
     if (bExempt)
     {
         const bool bRelease = State.bOwned && Current == State.Owned && Current != FMath::Max(EngineLimit, 0.f);
@@ -473,9 +471,9 @@ TOptional<float> SCLook::StepFrameCap(FFrameCapState& State, bool bExempt, float
     State.Owned = Desired;
     return Desired;
 }
-TOptional<float> SCLook::ExplicitFrameRateToRestore(const FFrameCapState& State, float Current, bool bExplicit)
+bool SCLook::KeepsExplicitFrameRate(EConsoleVariableFlags CurrentBy, float Incoming, float SettingsLimit)
 {
-    return bExplicit && State.Explicit.IsSet() && State.Explicit.GetValue() != Current ? State.Explicit : TOptional<float>();
+    return (CurrentBy & ECVF_SetByMask) > ECVF_SetByGameSetting && Incoming == FMath::Max(SettingsLimit, 0.f);
 }
 
 static SCLook::FFrameCapState GFrameCap;
@@ -493,22 +491,6 @@ void SCLook::FollowFrameCap(const FFrameCapRun& Run)
     IConsoleVariable* MaxFPS = MaxFPSVariable();
     if (!MaxFPS || !GEngine) return;
     UGameUserSettings* User = GEngine->GetGameUserSettings();
-    // The engine's apply tells no one but its UI delegate (UGameUserSettings::RequestUIUpdate), a private Blueprint event:
-    // bound once, by reflection, to the viewer's settings object.
-    static bool bBound = false;
-    if (User && !bBound)
-    {
-        bBound = true;
-        if (const FMulticastDelegateProperty* Event =
-                FindFProperty<FMulticastDelegateProperty>(UGameUserSettings::StaticClass(), TEXT("OnGameUserSettingsUINeedsUpdate")))
-        {
-            FScriptDelegate Applied;
-            Applied.BindUFunction(USCViewerSettings::Get(), GET_FUNCTION_NAME_CHECKED(USCViewerSettings, OnEngineSettingsApplied));
-            Event->AddDelegate(MoveTemp(Applied), User);
-        }
-        else
-            UE_LOG(LogTemp, Warning, TEXT("LOOK frame_cap: the engine's settings delegate is gone; an explicit t.MaxFPS will not survive a settings apply"));
-    }
     const float EngineLimit = User ? User->GetFrameRateLimit() : 0.f;
     const int32 Console = CVarFrameCap.GetValueOnGameThread(), Viewer = USCViewerSettings::Get()->FrameRateLimit;
     const bool bExempt = Run.Exempt(), bWasOwned = GFrameCap.bOwned;
@@ -528,26 +510,22 @@ void SCLook::FollowFrameCap(const FFrameCapRun& Run)
                EngineLimit, Viewer, bWasOwned ? TEXT("") : TEXT("; taken"));
     }
 }
-void SCLook::RestoreExplicitFrameRate()
-{
-    IConsoleVariable* MaxFPS = MaxFPSVariable();
-    if (!MaxFPS) return;
-    const EConsoleVariableFlags By = EConsoleVariableFlags(MaxFPS->GetFlags() & ECVF_SetByMask);
-    const TOptional<float> Restore = ExplicitFrameRateToRestore(GFrameCap, MaxFPS->GetFloat(), By > ECVF_SetByGameSetting);
-    if (!Restore.IsSet()) return;
-    UE_LOG(LogTemp, Display, TEXT("LOOK frame_cap explicit t.MaxFPS %g kept (the engine's settings apply had written %g over it)"), Restore.GetValue(),
-           MaxFPS->GetFloat());
-    MaxFPS->Set(Restore.GetValue(), By);
-}
 
-// sc.Look.ApplyGameSettings [vsync <0|1>]: UGameUserSettings::ApplySettings as a settings screen calls it (optionally after a
-// VSync change), for checking what an apply does to the frame cap and to an explicit t.MaxFPS. It saves the user's settings.
+// sc.Look.ApplyGameSettings [vsync <0|1>] [maxfps <n>]: UGameUserSettings::ApplySettings as a settings screen calls it
+// (optionally after a VSync change, or right after `t.MaxFPS <n>` at console priority in the same frame, before any tick),
+// for checking what an apply does to the frame cap and to an explicit t.MaxFPS. It saves the user's settings.
 static FAutoConsoleCommand GSCLookApplyGameSettings(
-    TEXT("sc.Look.ApplyGameSettings"), TEXT("sc.Look.ApplyGameSettings [vsync <0|1>]: apply (and save) the engine's game user settings (diagnostic)"),
+    TEXT("sc.Look.ApplyGameSettings"),
+    TEXT("sc.Look.ApplyGameSettings [vsync <0|1>] [maxfps <n>]: apply (and save) the engine's game user settings (diagnostic)"),
     FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) {
         UGameUserSettings* User = GEngine ? GEngine->GetGameUserSettings() : nullptr;
         if (!User) return;
-        if (Args.Num() >= 2 && Args[0] == TEXT("vsync")) User->SetVSyncEnabled(FCString::Atoi(*Args[1]) != 0);
+        for (int32 I = 0; I + 1 < Args.Num(); I += 2)
+        {
+            if (Args[I] == TEXT("vsync")) User->SetVSyncEnabled(FCString::Atoi(*Args[I + 1]) != 0);
+            else if (Args[I] == TEXT("maxfps"))
+                if (IConsoleVariable* Var = MaxFPSVariable()) Var->Set(FCString::Atof(*Args[I + 1]), ECVF_SetByConsole);
+        }
         User->ApplySettings(false);
         const IConsoleVariable* MaxFPS = MaxFPSVariable();
         UE_LOG(LogTemp, Display, TEXT("LOOK game_settings applied vsync=%d engine_limit=%g t.MaxFPS=%g"), User->IsVSyncEnabled(), User->GetFrameRateLimit(),
@@ -561,6 +539,7 @@ void SCLook::FollowQualityChanges()
                RunLevels(GRunFrom).GlobalIlluminationQuality, RunLevels(GRunFrom).ReflectionQuality,
                GRunFrom.GlobalIlluminationQuality, GRunFrom.ReflectionQuality);
     FollowFrameCap(FFrameCapRun::Live());
+    FSCLights::FollowMegaLightsLive();
 }
 
 void SCLook::EndRunQuality()

@@ -104,7 +104,7 @@ public:
      *  the player draws ~140 fps, holds the GPU at 100 % and competes with the stream encoder the owner views demos through.
      *  The engine's own limit (UGameUserSettings::FrameRateLimit), when the user set one, replaces it; console
      *  sc.Look.FrameCap <fps>, and `t.MaxFPS` at the console or on the command line outranks both (SCLook::FrameCap) and
-     *  survives the engine applying its settings. The editor, automation, captures, offline renders and scripted routes
+     *  survives the engine applying its settings (USCGameEngine). The editor, automation, captures, offline renders and scripted routes
      *  are not capped while they run (SCLook::FFrameCapRun, read every tick). A host choice, not game data. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") int32 FrameRateLimit = DefaultFrameRateLimit;
     static constexpr int32 DefaultFrameRateLimit = 60; // the stream's rate
@@ -130,7 +130,4 @@ public:
     /** -SCArchive=<path> overrides the setting for one run. */
     FString ResolveArchivePath() const;
     UFUNCTION(BlueprintCallable, Category = "SC|Settings") void Save();
-    /** UGameUserSettings::OnGameUserSettingsUINeedsUpdate, which the engine broadcasts after it applied the user settings:
-     *  the apply rewrites `t.MaxFPS` at the priority it has, so an explicit value is put back (SCLook::RestoreExplicitFrameRate). */
-    UFUNCTION() void OnEngineSettingsApplied();
 };

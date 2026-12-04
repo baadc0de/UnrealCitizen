@@ -16,6 +16,23 @@ SCBRIDGE_API FVector LightBasis(FVector V);
 // WP-L1 confines lights to their rooms with lighting channels instead (SCLightAreas), so the stand-in is gone.
 // Packages without the authored field keep the radius-quartile rule.
 SCBRIDGE_API bool ConsoleEnabled(const TCHAR* Name);
+/** Whether MegaLights shades this machine's lights, by the engine fork's own gates (MegaLights::IsEnabled,
+ *  MegaLightsRayTracing.cpp IsHardwareRayTracingSupported): MegaLights traces with inline ray tracing
+ *  (CanUseInlineRayTracing), so a Win64 `RayTracingMode=Inline` run, which has no ray-generation shaders, has it; the
+ *  fork has no software MegaLights. Per-view gates (the post-process volume's bMegaLights, a view without ray tracing, the
+ *  Lumen path tracer taking direct lighting) are not machine state and are left out: the viewer's volume keeps MegaLights. */
+struct FMegaLightsGate
+{
+    bool bRHI = false;              // not -nullrhi
+    bool bEnableForProject = false; // r.MegaLights.EnableForProject
+    bool bAllowed = false;          // r.MegaLights.Allowed (Basic lighting turns it off)
+    bool bShaders = false;          // ShouldCompileMegaLightsShaders(platform)
+    bool bRayTracing = false;       // IsRayTracingEnabled(platform)
+    bool bHardwareRayTracing = false; // r.MegaLights.HardwareRayTracing
+    bool bInlineRayTracing = false; // CanUseInlineRayTracing(platform): ray-generation shaders are not needed
+    bool Active() const { return bRHI && bEnableForProject && bAllowed && bShaders && bRayTracing && bHardwareRayTracing && bInlineRayTracing; }
+    SCBRIDGE_API static FMegaLightsGate Live();
+};
 SCBRIDGE_API bool MegaLightsActive();
 // The authored light model is present when the exporter wrote the WP-R5b fields.
 SCBRIDGE_API bool HasAuthoredModel(const FLightJson& J);

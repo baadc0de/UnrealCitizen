@@ -1,5 +1,6 @@
 // WP-O1-4c-3a: the runtime half of the lights (SCLights.h), split from SCLightImporter.cpp.
 #include "SCLights.h"
+#include "UObject/UObjectIterator.h"
 #include "SCLightJson.h"
 #include "SCLightAreas.h"
 #include "Dom/JsonObject.h"
@@ -53,18 +54,23 @@ bool SCLightJson::ConsoleEnabled(const TCHAR* Name)
     const auto* CVar = IConsoleManager::Get().FindConsoleVariable(Name);
     return CVar && CVar->GetInt() != 0;
 }
+SCLightJson::FMegaLightsGate SCLightJson::FMegaLightsGate::Live()
+{
+    FMegaLightsGate G;
+    G.bRHI = !GUsingNullRHI;
+    G.bEnableForProject = ConsoleEnabled(TEXT("r.MegaLights.EnableForProject"));
+    G.bAllowed = ConsoleEnabled(TEXT("r.MegaLights.Allowed"));
+    G.bShaders = ShouldCompileMegaLightsShaders(GMaxRHIShaderPlatform);
+    G.bRayTracing = IsRayTracingEnabled(GMaxRHIShaderPlatform);
+    G.bHardwareRayTracing = ConsoleEnabled(TEXT("r.MegaLights.HardwareRayTracing"));
+    G.bInlineRayTracing = CanUseInlineRayTracing(GMaxRHIShaderPlatform);
+    return G;
+}
 bool SCLightJson::MegaLightsActive()
 {
-    // Project-level Viewer policy; the Viewer PPV does not override MegaLights.
-    // Match scalability, shader-platform and tracing gates, not just the project preference.
-    if (GUsingNullRHI || !ConsoleEnabled(TEXT("r.MegaLights.EnableForProject")) || !ConsoleEnabled(TEXT("r.MegaLights.Allowed")) ||
-        !ShouldCompileMegaLightsShaders(GMaxRHIShaderPlatform))
-        return false;
-    const bool Hardware =
-        IsRayTracingEnabled() && ConsoleEnabled(TEXT("r.MegaLights.HardwareRayTracing")) &&
-        (GRHISupportsRayTracingShaders || (GRHISupportsInlineRayTracing && ConsoleEnabled(TEXT("r.MegaLights.HardwareRayTracing.Inline"))));
-    const bool Software = ConsoleEnabled(TEXT("r.MegaLights.SoftwareRayTracing.Allow")) && DoesProjectSupportDistanceFields();
-    return Hardware || Software;
+    // The machine's MegaLights as the fork decides it (PR #117 round 2: it once asked for ray-generation shaders or a
+    // variable the fork does not register, so an inline-only run lost the look's shadows).
+    return FMegaLightsGate::Live().Active();
 }
 bool SCLightJson::HasAuthoredModel(const FLightJson& J)
 {
@@ -228,12 +234,37 @@ bool FSCLights::ConfinesLightsNow()
 }
 void FSCLights::RefreshShadows(ASCVehicle* Vehicle)
 {
-    Vehicle->bMegaLightsActive = MegaLightsActive();
+    RefreshShadows(Vehicle, MegaLightsActive());
+}
+void FSCLights::RefreshShadows(ASCVehicle* Vehicle, bool bMegaLightsActive)
+{
+    Vehicle->bMegaLightsActive = bMegaLightsActive;
     const bool bEvery = EveryLightCastsNow(Vehicle->bMegaLightsActive);
     for (const auto& State : Vehicle->LightStates)
         if (auto* Local = Cast<ULocalLightComponent>(State.Component))
             Local->SetCastShadows(CastsShadow(State.bFallbackShadow, bEvery));
     FSCLightAreas::ConfineLights(Vehicle);
+}
+
+int32 FSCLights::FollowMegaLights(bool bMegaLightsActive)
+{
+    int32 Refreshed = 0;
+    for (TObjectIterator<ASCVehicle> It; It; ++It)
+        if (IsValid(*It) && !It->IsTemplate() && It->bMegaLightsActive != bMegaLightsActive)
+        {
+            RefreshShadows(*It, bMegaLightsActive);
+            ++Refreshed;
+        }
+    return Refreshed;
+}
+void FSCLights::FollowMegaLightsLive()
+{
+    static TOptional<bool> Last;
+    const bool bNow = MegaLightsActive();
+    if (Last.IsSet() && Last.GetValue() == bNow) return;
+    Last = bNow;
+    if (const int32 Refreshed = FollowMegaLights(bNow))
+        UE_LOG(LogTemp, Display, TEXT("LOOK megalights_changed active=%d vehicles_refreshed=%d"), bNow, Refreshed);
 }
 
 // Applies the policy to every vehicle of the world and logs what is in effect.
