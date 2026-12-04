@@ -79,4 +79,44 @@ private:
     int32 InstancesReadySeen = INDEX_NONE;
     bool bMusicPending = false;
     bool bCleanupPending = false; // failed: a vehicle still in the scene goes once nothing loads
+
+public:
+    /** GAME-1: a scenario belongs to the world it started in. What a tick does about it: Wait (no world that plays yet:
+     *  nothing is requested), Bind (this world is the run's), Keep, Lost (the run's world was cleaned up or is no longer
+     *  the game instance's: the run fails with "the world changed while the scenario ran"; it is not restarted). Only a
+     *  run that is Loading, Starting or Running has a world to lose. */
+    enum class EWorldStep : uint8 { Wait, Bind, Keep, Lost };
+    static EWorldStep WorldStep(EState State, bool bBound, bool bLost, const UWorld* Run, const UWorld* Now, bool bNowPlays);
+    /** The scenario's levels are still coming (Loading or Starting): what replaces or removes its ship now fails it, so the
+     *  Garage refuses to place or store (GAME-3). */
+    bool IsSceneLoading() const { return State == EState::Loading || State == EState::Starting; }
+    /** The run's cargo setup (UUCSettings::ScenarioCargo*) is World's: this run holds it, is Loading, Starting or Running,
+     *  and World is the world it is bound to. False after the run's world was cleaned up. */
+    bool HandsCargoSetupTo(const UWorld* World) const;
+    /** What the cargo subsystem of World is told before it reads the setup (it reads it once, on Handed or Refused):
+     *  Handed (World is the run's; an unbound run binds World here, when World plays and is the game instance's world),
+     *  NotYet (unbound, World not eligible yet: ask again), Refused (the run's world went, the run ended, or World is not
+     *  its world: the game instance's next world does not apply the setup a second time). */
+    enum class ECargoHandoff : uint8 { Handed, NotYet, Refused };
+    ECargoHandoff ClaimCargoSetup(UWorld* World);
+#if WITH_DEV_AUTOMATION_TESTS
+    void SetStateForTest(EState InState) { State = InState; }
+    /** As Initialize does once it has written the cargo setup. */
+    void HoldCargoSetupForTest();
+#endif
+
+private:
+    friend class FUCScenarioWorldTest;
+    /** False: nothing more this tick (no world yet, or the run just failed for its world). */
+    bool StepWorld(UWorld* World);
+    void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
+    /** The cargo setup lives on the UUCSettings class default object, which every game instance of the process shares (two
+     *  PIE clients run one scenario each from the same record). This run lets go of it; the settings are cleared only when
+     *  no other run still holds them (true: cleared). Moving the setup into the game instance is GAME-4. */
+    bool ReleaseCargoSetup();
+    /** ClaimCargoSetup with World's eligibility given (it plays, and is the game instance's world). */
+    ECargoHandoff ClaimCargoSetup(UWorld* World, bool bEligible);
+    TWeakObjectPtr<UWorld> RunWorld;
+    bool bRunWorldBound = false, bRunWorldLost = false;
+    FDelegateHandle WorldCleanupHandle;
 };

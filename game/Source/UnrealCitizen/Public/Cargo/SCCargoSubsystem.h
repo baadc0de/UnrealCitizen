@@ -31,6 +31,9 @@ public:
     /** Commodities stored on the given grids (all grids when empty). */
     TArray<FSCCargoCommodityView> GetCommodities(const TArray<int32>& Grids) const;
     TArray<FSCCargoDroneView> GetDrones() const;
+    /** A job is active or a drone is off its dock: what moves on its own (drones, boxes in the air) can only exist then.
+     *  Cheap (no views built); the mobiGlas model skips its per-frame drone and moving-box reads while this is false. */
+    bool HasActivity() const;
     /** Boxes not resting on a grid (GridId == INDEX_NONE: lifted, in transit, being placed) with live WorldCenter /
      *  WorldBounds and their JobId; the UI's world-space callouts label them. Grid views do not list these boxes.
      *  Added by K1c (mobiGlas callouts); implemented by K1b (lifted, in-transit, placing and held boxes). */
@@ -114,6 +117,9 @@ public:
     /** WP-O1-4b-3: every box the prepared cargo setup names has come (its template ready); true without one. The scenario
      *  reports running only then (a box that failed fails it: UUCSettings::ScenarioCargoProblem). */
     bool ArePreparedBoxesReady() const;
+    /** This world's box library entry for Entity (a witness for tests): its state ("queued" ... "ready", "failed: <why>")
+     *  and whether it is ready from its prepared level (not an archive import). False when Entity was never requested. */
+    bool DescribeBox(const FString& Entity, FString& OutState, bool& bOutFromPreparedLevel) const;
     /** WP-O1-4b-3c: a prepared setup's extra vehicles and obstacles are placed (Ready); true without any. One that fails
      *  fails the setup (FailScenario, the scenario with it). */
     bool ArePreparedInstancesReady(int32* OutReady = nullptr, bool* OutLoading = nullptr) const;

@@ -42,6 +42,9 @@ pairing.** This replaces WP-M1's stand-in "pair at placement" for the player's o
    its grids; the reason is shown. Loose cargo resting on it falls and settles, as WP-K2 already handles.
 4. Retrieve and store are instant placement in this WP; the hangar ship elevator's lowering and raising is a later
    feature (placeholder below).
+5. While a scenario is loading or starting, Retrieve and Store are refused ("The hangar is still loading";
+   `FSCGaragePolicy::SceneLoadingRefusal`, checked before any grant is asked for). The scenario's own ship can be stored
+   once the scenario runs; storing it does not fail the scenario.
 
 ### Configuration
 

@@ -234,6 +234,16 @@ TArray<FSCCargoBoxView> USCCargoSubsystem::GetMovingBoxes() const
     return Out;
 }
 
+bool USCCargoSubsystem::HasActivity() const
+{
+    if (!State) return false;
+    for (const FSCCargoJob& J : State->Jobs)
+        if (J.IsActive()) return true;
+    for (const TWeakObjectPtr<ASCCargoDrone>& Weak : State->Drones)
+        if (const ASCCargoDrone* D = Weak.Get(); D && D->State != ESCCargoDroneState::Docked) return true;
+    return false;
+}
+
 TArray<FSCCargoDroneView> USCCargoSubsystem::GetDrones() const
 {
     TArray<FSCCargoDroneView> Out;
@@ -244,7 +254,10 @@ TArray<FSCCargoDroneView> USCCargoSubsystem::GetDrones() const
             FSCCargoDroneView V;
             V.DroneId = D->DroneId;
             V.State = D->State;
-            V.Label = FText::Format(NSLOCTEXT("SCCargo", "Drone", "Drone {0}"), D->DroneId);
+            // Formatted once per drone id (a pure function of it), not per call.
+            FText* Label = State->DroneLabels.Find(D->DroneId);
+            if (!Label) Label = &State->DroneLabels.Add(D->DroneId, FText::Format(NSLOCTEXT("SCCargo", "Drone", "Drone {0}"), D->DroneId));
+            V.Label = *Label;
             V.JobId = D->JobId;
             V.CarryingBoxId = D->CarryingBoxId;
             V.MoveId = D->MoveId;

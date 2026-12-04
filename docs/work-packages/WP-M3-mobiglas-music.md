@@ -4,7 +4,9 @@
 
 The Music app lists soundtrack cues from the active local game archive. Select a cue and press Play.
 Pause, resume and stop control one non-positional soundtrack voice. Music keeps playing while the
-mobiGlas is closed or another app is open. Changing archives or leaving the viewer world stops it.
+mobiGlas is closed or another app is open. Changing archives stops a cue read from the archive; a scenario's
+prepared cue keeps playing, and the prepared cues stay listed whichever cue was playing. Leaving the viewer world stops
+either.
 
 ## Archive source
 
@@ -24,7 +26,9 @@ automation remain outside its transport.
 
 The active session indexes the bank metadata on demand. The player reads and converts only the selected
 WEM to Ogg through StarBreaker. A1's procedural Ogg wave plays the source through the UE audio mixer.
-The source and converted bytes stay local and no music files ship with the viewer.
+The source and converted bytes stay local. No music files ship with the viewer. A packaged UnrealCitizen scenario
+ships the one cue its record names, as a prepared wave under `/Game/SC/Music` (WP-O1-4b-3c); the wave is loaded off
+the game thread from the moment the scenario hands the player its prepared music, and the voice starts when it is in.
 
 ## Verification
 

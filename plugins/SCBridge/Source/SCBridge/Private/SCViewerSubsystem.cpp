@@ -416,6 +416,29 @@ bool USCViewerSubsystem::IsBusy() const
            (bEnvironmentPending && !EnvironmentAwaitsArchive()) || EnvJob.IsValid() || EnvExport.IsValid() || EnvParse.IsValid() ||
            EnvPlaceInTicks > 0 || (EnvLevel && !Environment.IsValid());
 }
+bool USCViewerSubsystem::StreamsPreparedTogether()
+{
+    // The default is the serial order (owner, 2026-12-04): the environment alone, then the ship and the body, then the
+    // prepared boxes one at a time, so the hangar is on screen early. -SCParallelStart streams them together (VIEW-5 /
+    // GAME-2), kept to measure one order against the other in one build.
+    static const bool bTogether = FParse::Param(FCommandLine::Get(), TEXT("SCParallelStart"));
+    return bTogether;
+}
+bool USCViewerSubsystem::IsBusyForPreparedLoad() const
+{
+    if (!StreamsPreparedTogether()) return IsBusy();
+    // IsBusy, less a prepared environment level streaming or about to (PreparedEnvironmentStreaming): imports and exports
+    // share the archive client and the import budget and keep the exclusion; streamed levels do not depend on each other.
+    return bWorldTornDown || IsShipLoading() || EnvJob.IsValid() || EnvExport.IsValid() || EnvParse.IsValid() || EnvPlaceInTicks > 0 ||
+           (bEnvironmentPending && !EnvironmentAwaitsArchive() && CookedEnvironmentLevel(EnvironmentFolder).IsEmpty());
+}
+bool USCViewerSubsystem::PreparedEnvironmentStreaming() const
+{
+    // Only under -SCParallelStart: in the default order an environment asked for while a prepared ship streams starts
+    // after the ship (StepEnvironment), so the ship must not wait for it.
+    return StreamsPreparedTogether() &&
+           ((EnvLevel && !Environment.IsValid()) || (bEnvironmentPending && !CookedEnvironmentLevel(EnvironmentFolder).IsEmpty()));
+}
 bool USCViewerSubsystem::EnvironmentAwaitsArchive() const
 {
     return bEnvironmentPending && (ArchiveState == ESCArchiveState::Failed || ArchiveState == ESCArchiveState::Closed) &&
@@ -898,7 +921,11 @@ void USCViewerSubsystem::StepEnvironment()
         return;
     }
     const bool bShipIdle = Phase != ESCLoadPhase::Exporting && Phase != ESCLoadPhase::Parsing && Phase != ESCLoadPhase::Importing;
-    if (bEnvironmentPending && !EnvJob && !EnvExport.IsValid() && !EnvParse.IsValid() && bShipIdle && GetViewerWorld())
+    // A prepared environment starts beside a prepared ship level that is streaming (no import job: nothing to share); any
+    // other environment waits for an idle ship, as before.
+    const bool bBesideShip = StreamsPreparedTogether() && bEnvironmentPending && Phase == ESCLoadPhase::Importing && ShipLevel && !Job &&
+                             !CookedEnvironmentLevel(EnvironmentFolder).IsEmpty();
+    if (bEnvironmentPending && !EnvJob && !EnvExport.IsValid() && !EnvParse.IsValid() && (bShipIdle || bBesideShip) && GetViewerWorld())
     {
         if (const FString Cooked = CookedEnvironmentLevel(EnvironmentFolder); !Cooked.IsEmpty())
         {
@@ -1083,14 +1110,17 @@ bool USCViewerSubsystem::LoadPreparedEntity(const FString& Entity, const FString
         UE_LOG(LogSCViewer, Warning, TEXT("LoadPreparedEntity(%s) refused: no level %s"), *Entity, *Level);
         return false;
     }
-    return StartLoad(Entity, nullptr, Level, ShipIdentity);
+    return StartLoad(Entity, nullptr, Level, ShipIdentity, /*bBesidePreparedEnvironment=*/true);
 }
-bool USCViewerSubsystem::StartLoad(const FString& Entity, USCViewOptions* InOptions, const FString& Cooked, uint64 ShipIdentity)
+bool USCViewerSubsystem::StartLoad(const FString& Entity, USCViewOptions* InOptions, const FString& Cooked, uint64 ShipIdentity, bool bBesidePreparedEnvironment)
 {
-    if (Entity.IsEmpty() || IsBusy() || (ArchiveState != ESCArchiveState::Ready && Cooked.IsEmpty()))
+    // A prepared ship level may start while a prepared environment level streams (StepCookedShip adopts it after the
+    // environment); everything else keeps the full exclusion.
+    const bool bBusy = bBesidePreparedEnvironment && !Cooked.IsEmpty() ? IsBusyForPreparedLoad() : IsBusy();
+    if (Entity.IsEmpty() || bBusy || (ArchiveState != ESCArchiveState::Ready && Cooked.IsEmpty()))
     {
         UE_LOG(LogSCViewer, Warning, TEXT("LoadEntity(%s) refused: %s"), *Entity,
-               Entity.IsEmpty() ? TEXT("no entity") : IsBusy() ? TEXT("a load is running")
+               Entity.IsEmpty() ? TEXT("no entity") : bBusy ? TEXT("a load is running")
                : CanReadArchive() ? TEXT("archive not open") : TEXT("the ship is not prepared and this build reads no archive"));
         return false;
     }
@@ -1379,6 +1409,8 @@ void USCViewerSubsystem::StepLoad(bool bBlocking)
     {
         if (bBlocking)
             if (UWorld* World = GetViewerWorld()) World->FlushLevelStreaming(); // commandlets and tests: no world tick streams it
+        // A blocking wait runs no tick: the prepared environment the ship waits for (StepCookedShip) is adopted here.
+        if (bBlocking && PreparedEnvironmentStreaming()) StepEnvironment();
         StepCookedShip();
         return;
     }
@@ -1567,6 +1599,10 @@ void USCViewerSubsystem::StepCookedShip()
     }
     ULevel* Level = ShipLevel->GetLoadedLevel();
     if (!Level || !ShipLevel->IsLevelVisible()) return;
+    // A prepared environment streaming beside it (VIEW-5) is adopted and placed first, whichever level became visible
+    // first: the ship is reported (FinishLoad, OnLoadFinished, FitEnvironmentToShip) on a placed hangar, as when the
+    // hangar streamed alone before it. An environment that fails ends the wait (its level is released).
+    if (PreparedEnvironmentStreaming()) return;
     ASCVehicle* Cooked = nullptr;
     for (AActor* Actor : Level->Actors)
         if ((Cooked = Cast<ASCVehicle>(Actor)) != nullptr) break;

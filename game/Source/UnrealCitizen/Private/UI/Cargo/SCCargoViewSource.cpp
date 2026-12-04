@@ -14,6 +14,7 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "UnrealClient.h"
+#include "UObject/ObjectKey.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCMobiGlas, Log, All);
 
@@ -42,6 +43,7 @@ public:
     virtual TArray<FSCCargoDroneView> GetDrones() const override { return Cargo.IsValid() ? Cargo->GetDrones() : TArray<FSCCargoDroneView>(); }
     virtual TArray<FSCCargoJobView> GetJobs() const override { return Cargo.IsValid() ? Cargo->GetJobs() : TArray<FSCCargoJobView>(); }
     virtual TArray<FSCCargoBoxView> GetMovingBoxes() const override { return Cargo.IsValid() ? Cargo->GetMovingBoxes() : TArray<FSCCargoBoxView>(); }
+    virtual bool HasActivity() const override { return Cargo.IsValid() && Cargo->HasActivity(); }
     virtual FSCCargoTransferPreview Preview(const FSCCargoTransferRequest& Request) const override
     {
         return Cargo.IsValid() ? Cargo->Preview(Request) : FSCCargoTransferPreview();
@@ -61,7 +63,7 @@ public:
     }
 };
 
-FSubsystemSource GSubsystemSource;
+TMap<TObjectKey<USCCargoSubsystem>, TUniquePtr<FSubsystemSource>> GSubsystemSources;
 TUniquePtr<ISCCargoViewSource> GPreviewSource;
 FAutoConsoleCommandWithWorldAndArgs GMobiGlasCommand(TEXT("sc.MobiGlas"), TEXT("sc.MobiGlas [0|1]: open / close the mobiGlas (no argument: toggle)"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
@@ -91,22 +93,40 @@ FAutoConsoleCommand GGarageEntityCommand(TEXT("sc.MobiGlas.GarageSelect"), TEXT(
     FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) {
         if (!Args.IsEmpty()) FSCMobiGlasRequests::Get().GarageEntity = Args[0];
     }));
-FAutoConsoleCommand GSelectCommand(TEXT("sc.MobiGlas.Select"), TEXT("sc.MobiGlas.Select <grid>: select a grid (id, ship, elevator or label text) as a click on its row"),
-    FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) { if (!Args.IsEmpty()) FSCMobiGlasRequests::Get().SelectGrid = FString::Join(Args, TEXT(" ")); }));
-FAutoConsoleCommand GFromCommand(TEXT("sc.MobiGlas.From"), TEXT("sc.MobiGlas.From <grid>: the transfer source (id, ship / elevator = the whole group, or label text)"),
-    FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) { if (!Args.IsEmpty()) FSCMobiGlasRequests::Get().From = FString::Join(Args, TEXT(" ")); }));
-FAutoConsoleCommand GToCommand(TEXT("sc.MobiGlas.To"), TEXT("sc.MobiGlas.To <grid>: the transfer destination (id, ship / elevator = the whole group, or label text)"),
-    FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) { if (!Args.IsEmpty()) FSCMobiGlasRequests::Get().To = FString::Join(Args, TEXT(" ")); }));
-FAutoConsoleCommand GLayerCommand(TEXT("sc.MobiGlas.Layer"), TEXT("sc.MobiGlas.Layer <n>: show lattice layer n (1-based) of the selected grid"),
-    FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) { if (!Args.IsEmpty()) FSCMobiGlasRequests::Get().Layer = FCString::Atoi(*Args[0]) - 1; }));
-FAutoConsoleCommand GAmountCommand(TEXT("sc.MobiGlas.Amount"), TEXT("sc.MobiGlas.Amount <scu>: set the transfer amount (snaps to the achievable stops)"),
-    FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) { if (!Args.IsEmpty()) FSCMobiGlasRequests::Get().Amount = FCString::Atoi(*Args[0]); }));
-FAutoConsoleCommand GConfirmCommand(TEXT("sc.MobiGlas.Confirm"), TEXT("sc.MobiGlas.Confirm: press CONFIRM TRANSFER"),
-    FConsoleCommandDelegate::CreateLambda([] { FSCMobiGlasRequests::Get().bConfirm = true; }));
-FAutoConsoleCommand GCancelCommand(TEXT("sc.MobiGlas.CancelJob"), TEXT("sc.MobiGlas.CancelJob <job id>: press CANCEL on a transfer"),
-    FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) { if (!Args.IsEmpty()) FSCMobiGlasRequests::Get().CancelJob = FCString::Atoi(*Args[0]); }));
-FAutoConsoleCommand GAccessCommand(TEXT("sc.MobiGlas.Extend"), TEXT("sc.MobiGlas.Extend 1|0: press EXTEND / RETRACT for the selected grid's ship (its whole group)"),
-    FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) { FSCMobiGlasRequests::Get().AccessSelectedGroup = Args.IsEmpty() || FCString::Atoi(*Args[0]) != 0; }));
+// The model's requests (route commands for the form's clicks): refused when the command's world has no cargo, and tied to
+// that world (FSCMobiGlasRequests::QueueModelRequest).
+FAutoConsoleCommandWithWorldAndArgs GSelectCommand(TEXT("sc.MobiGlas.Select"), TEXT("sc.MobiGlas.Select <grid>: select a grid (id, ship, elevator or label text) as a click on its row"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        if (!Args.IsEmpty()) FSCMobiGlasRequests::Get().QueueModelRequest(World, [&](FSCMobiGlasRequests& R) { R.SelectGrid = FString::Join(Args, TEXT(" ")); });
+    }));
+FAutoConsoleCommandWithWorldAndArgs GFromCommand(TEXT("sc.MobiGlas.From"), TEXT("sc.MobiGlas.From <grid>: the transfer source (id, ship / elevator = the whole group, or label text)"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        if (!Args.IsEmpty()) FSCMobiGlasRequests::Get().QueueModelRequest(World, [&](FSCMobiGlasRequests& R) { R.From = FString::Join(Args, TEXT(" ")); });
+    }));
+FAutoConsoleCommandWithWorldAndArgs GToCommand(TEXT("sc.MobiGlas.To"), TEXT("sc.MobiGlas.To <grid>: the transfer destination (id, ship / elevator = the whole group, or label text)"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        if (!Args.IsEmpty()) FSCMobiGlasRequests::Get().QueueModelRequest(World, [&](FSCMobiGlasRequests& R) { R.To = FString::Join(Args, TEXT(" ")); });
+    }));
+FAutoConsoleCommandWithWorldAndArgs GLayerCommand(TEXT("sc.MobiGlas.Layer"), TEXT("sc.MobiGlas.Layer <n>: show lattice layer n (1-based) of the selected grid"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        if (!Args.IsEmpty()) FSCMobiGlasRequests::Get().QueueModelRequest(World, [&](FSCMobiGlasRequests& R) { R.Layer = FCString::Atoi(*Args[0]) - 1; });
+    }));
+FAutoConsoleCommandWithWorldAndArgs GAmountCommand(TEXT("sc.MobiGlas.Amount"), TEXT("sc.MobiGlas.Amount <scu>: set the transfer amount (snaps to the achievable stops)"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        if (!Args.IsEmpty()) FSCMobiGlasRequests::Get().QueueModelRequest(World, [&](FSCMobiGlasRequests& R) { R.Amount = FCString::Atoi(*Args[0]); });
+    }));
+FAutoConsoleCommandWithWorldAndArgs GConfirmCommand(TEXT("sc.MobiGlas.Confirm"), TEXT("sc.MobiGlas.Confirm: press CONFIRM TRANSFER"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World) {
+        FSCMobiGlasRequests::Get().QueueModelRequest(World, [](FSCMobiGlasRequests& R) { R.bConfirm = true; });
+    }));
+FAutoConsoleCommandWithWorldAndArgs GCancelCommand(TEXT("sc.MobiGlas.CancelJob"), TEXT("sc.MobiGlas.CancelJob <job id>: press CANCEL on a transfer"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        if (!Args.IsEmpty()) FSCMobiGlasRequests::Get().QueueModelRequest(World, [&](FSCMobiGlasRequests& R) { R.CancelJob = FCString::Atoi(*Args[0]); });
+    }));
+FAutoConsoleCommandWithWorldAndArgs GAccessCommand(TEXT("sc.MobiGlas.Extend"), TEXT("sc.MobiGlas.Extend 1|0: press EXTEND / RETRACT for the selected grid's ship (its whole group)"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        FSCMobiGlasRequests::Get().QueueModelRequest(World, [&](FSCMobiGlasRequests& R) { R.AccessSelectedGroup = Args.IsEmpty() || FCString::Atoi(*Args[0]) != 0; });
+    }));
 FAutoConsoleCommand GOrbitCommand(TEXT("sc.MobiGlas.Orbit"), TEXT("sc.MobiGlas.Orbit <dx px> <dy px>: drag the live view of the open mobiGlas (orbit)"),
     FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args) {
         if (Args.Num() >= 2) FSCMobiGlasRequests::Get().OrbitPixels += FVector2D(FCString::Atof(*Args[0]), FCString::Atof(*Args[1]));
@@ -126,14 +146,43 @@ FSCMobiGlasRequests& FSCMobiGlasRequests::Get()
     return Requests;
 }
 
+bool FSCMobiGlasRequests::QueueModelRequest(UWorld* World, TFunctionRef<void(FSCMobiGlasRequests&)> Set)
+{
+    if (!World) World = SCViewerShell::ViewerWorld();
+    if (!SCCargoUI::HasSource(World)) // a check only: no adapter an open form holds is touched (cross-review round 4)
+    {
+        UE_LOG(LogSCMobiGlas, Display, TEXT("MOBIGLAS_REQUEST refused: no cargo in this world (%s)"), World ? *World->GetName() : TEXT("none"));
+        return false;
+    }
+    if (bRequestTied && !ModelRequestsBelongTo(World)) ClearModelRequests();
+    Set(*this);
+    bRequestTied = true;
+    RequestWorld = World;
+    bRequestWorldNone = World == nullptr;
+    return true;
+}
+
 namespace SCCargoUI
 {
 ISCCargoViewSource* GetSource(UWorld* World)
 {
     if (GPreviewSource) return GPreviewSource.Get();
     USCCargoSubsystem* Cargo = World ? World->GetSubsystem<USCCargoSubsystem>() : nullptr;
-    GSubsystemSource.Cargo = Cargo;
-    return Cargo ? &GSubsystemSource : nullptr;
+    if (!Cargo) return nullptr;
+    // One adapter per cargo subsystem, never pointed elsewhere (cross-review round 4): a client's form keeps acting on its
+    // own world's cargo however other clients look theirs up. Kept for the process (a few per play session).
+    TUniquePtr<FSubsystemSource>& Source = GSubsystemSources.FindOrAdd(Cargo);
+    if (!Source)
+    {
+        Source = MakeUnique<FSubsystemSource>();
+        Source->Cargo = Cargo;
+    }
+    return Source.Get();
+}
+
+bool HasSource(UWorld* World)
+{
+    return GPreviewSource.IsValid() || (World && World->GetSubsystem<USCCargoSubsystem>() != nullptr);
 }
 
 bool ViewerLocation(UWorld* World, FVector& Out)
@@ -151,4 +200,17 @@ void SetPreviewEnabled(bool bEnabled, UWorld* World)
     if (bEnabled) GPreviewSource = MakePreviewSource(World);
     UE_LOG(LogSCMobiGlas, Display, TEXT("MOBIGLAS_PREVIEW on=%d (synthetic UI-preview views, not game data)"), bEnabled);
 }
+#if WITH_DEV_AUTOMATION_TESTS
+TUniquePtr<ISCCargoViewSource> SwapSourceForTest(TUniquePtr<ISCCargoViewSource> Source)
+{
+    Swap(GPreviewSource, Source);
+    return Source;
+}
+const UObject* SourceTargetForTest(const ISCCargoViewSource* Source)
+{
+    for (const auto& [Key, Adapter] : GSubsystemSources)
+        if (Adapter.Get() == Source) return Adapter->Cargo.Get();
+    return nullptr;
+}
+#endif
 } // namespace SCCargoUI

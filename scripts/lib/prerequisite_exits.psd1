@@ -57,6 +57,9 @@
         @{ Match = '^UCSHIP_ROWS skipped: needs phase1_route prepared \(its bundle\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.ShipRows'
            Gate = 'the 256-row evidence: phase1_route prepared (its bundle is the content the C2''s vehicle pack is merged into)'
            Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.ShipRows -RequireWitness -Extra '-Scenario=phase1_route'" }
+        @{ Match = '^UCSCENARIO_PIE skipped: start the editor with -Scenario=c2_hangar$'; Kind = 'gate'; Test = 'UnrealCitizen.Scenario.PIE.WorldCleanup'
+           Gate = 'two PIE clients on the prepared c2_hangar: one client''s world goes while the other loads; the other keeps its cargo setup and runs with every box from its prepared level'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Scenario.PIE.WorldCleanup -RequireWitness -Extra '-Scenario=c2_hangar'" }
         @{ Match = '^UCRECORDONLY skipped: start the editor with -Scenario=<id> -ScenarioRecordOnly -SCNoArchive$'; Kind = 'gate'; Test = 'UnrealCitizen.Scenario.RecordOnly'
            Gate = 'the record-only startup of each prepared scenario (it fails without the test''s UCRECORDONLY line)'
            Run = '& game/scripts/record_only_startup.ps1' }
