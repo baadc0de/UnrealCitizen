@@ -41,6 +41,11 @@ pub use lights::{
 mod index;
 mod options;
 mod package;
+mod package_export;
+#[cfg(test)]
+pub(crate) use package_export::environment_key;
+#[cfg(test)]
+mod exporter_identity;
 pub mod sim_pack;
 pub mod scenario_verify;
 pub mod terrain_mesh;
@@ -57,18 +62,18 @@ pub use particles::{EffectRef, SYSTEM_DEFAULTS, split_reference};
 
 use anyhow::{Context, Result, anyhow, ensure};
 pub use cache::{
-    CACHE_FORMAT_VERSION, CacheStats, CacheStatus, Cached, DEFAULT_CACHE_CAP_BYTES, EXPORTER_DIRTY, cache_cap_bytes,
-    EXPORTER_REVISION, EXPORTER_VERSION,
+    CACHE_FORMAT_VERSION, CAP_NEED_ENV, CAP_OVERRIDE_ENV, CacheStats, CacheStatus, Cached, CapSource,
+    DEFAULT_CACHE_CAP_BYTES, EXPORTER_DIRTY, EXPORTER_REVISION, EXPORTER_VERSION, MissReason, PIN_SINCE_ENV,
+    cache_cap_bytes,
 };
 use index::{BrowserIndex, Loaded, normalize};
 pub use index::{DirEntry, EntityHit};
 use once_cell::unsync::OnceCell;
 pub use options::{DecomposedOptions, GlbOptions, Materials};
-use starbreaker_3d::{ExportKind, ExportOptions};
+use starbreaker_3d::ExportKind;
 pub use starbreaker_3d::{ValidationReport, validate_decomposed_export};
-use starbreaker_datacore::loadout::resolve_loadout_indexed;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -95,6 +100,8 @@ pub struct Session {
     /// Operations served from the cache and rebuilt since the session opened (index load included).
     cache_hits: Cell<u32>,
     cache_misses: Cell<u32>,
+    /// What the cache did that a log's reader wants explained: every miss with its reason, every adopted file.
+    cache_events: RefCell<Vec<String>>,
     progress: Option<ProgressCallback>,
 }
 impl Session {
@@ -115,11 +122,20 @@ impl Session {
         };
         let index_name = format!("entities.v{CACHE_FORMAT_VERSION}.{safe_id}.bin");
         let loaded = OnceCell::new();
-        let cached = cache
-            .as_ref()
-            .map(|c| c.read(&index_name))
-            .transpose()?
-            .flatten();
+        let mut events = Vec::new();
+        let cached = match cache.as_ref().map(|c| c.lookup(&index_name, None)).transpose()? {
+            Some(cache::Lookup::Hit { bytes, adopted }) => {
+                if adopted {
+                    events.push(format!("adopted index: not in the manifest ({index_name})"));
+                }
+                Some(bytes)
+            }
+            Some(cache::Lookup::Miss(reason)) => {
+                events.push(format!("miss index: {reason}"));
+                None
+            }
+            None => None,
+        };
         let cached_index = cached
             .as_deref()
             .and_then(|bytes| BrowserIndex::decode(bytes, &build_id));
@@ -127,6 +143,12 @@ impl Session {
             (index, CacheStatus::Hit)
         } else {
             if cached.is_some() {
+                // Well-formed bytes of another exporter identity, format or build (the file name carries only the
+                // format version and the build).
+                events.push(format!(
+                    "miss index: {}",
+                    MissReason::KeyDiffers("written by another exporter identity, or undecodable".into())
+                ));
                 if let Some(c) = &cache {
                     c.remove(&index_name)?;
                 }
@@ -150,6 +172,7 @@ impl Session {
             status: Cell::new(index_status),
             cache_hits: Cell::new(u32::from(index_status == CacheStatus::Hit)),
             cache_misses: Cell::new(u32::from(index_status == CacheStatus::Miss)),
+            cache_events: RefCell::new(events),
             progress: None,
         })
     }
@@ -173,10 +196,27 @@ impl Session {
     pub fn cache_counts(&self) -> (u32, u32) {
         (self.cache_hits.get(), self.cache_misses.get())
     }
-    /// Bytes this session's cache writes evicted to stay under the cap ([`cache_cap_bytes`]): nonzero means entries
-    /// another lookup may need again were dropped.
+    /// Bytes this session's cache writes evicted to stay under the cap ([`CacheStats::cap_bytes`]): nonzero means
+    /// entries another lookup may need again were dropped. Never an entry used since the run's pin
+    /// ([`PIN_SINCE_ENV`]).
     pub fn cache_evicted_bytes(&self) -> u64 {
         self.cache.as_ref().map_or(0, |c| c.evicted_bytes())
+    }
+    /// What the cache did since the session opened that explains its outcome, in order: `miss <subject>: <reason>`
+    /// for every lookup that missed (absent, evicted, key differs, removed, corrupt; [`MissReason`]) and
+    /// `adopted <subject>: ...` for every file on disk the manifest did not list.
+    pub fn cache_events(&self) -> Vec<String> {
+        self.cache_events.borrow().clone()
+    }
+    /// [`Session::cache_events`], emptying the list (a host that reports per export).
+    pub fn take_cache_events(&self) -> Vec<String> {
+        std::mem::take(&mut *self.cache_events.borrow_mut())
+    }
+    pub(crate) fn note_cache_event(&self, event: String) {
+        self.cache_events.borrow_mut().push(event);
+    }
+    pub(crate) fn note_miss(&self, subject: &str, reason: &MissReason) {
+        self.note_cache_event(format!("miss {subject}: {reason}"));
     }
     fn record_cache(&self, status: CacheStatus) {
         self.status.set(status);
@@ -275,55 +315,6 @@ impl Session {
         }
         Ok(())
     }
-    fn assemble(
-        &self,
-        name: &str,
-        options: &ExportOptions,
-        cancel: Option<&CancelToken>,
-    ) -> Result<starbreaker_3d::ExportResult> {
-        if let Some(token) = cancel {
-            token.checkpoint()?;
-        }
-        let loaded = self.loaded()?;
-        let name = self.resolve_name(name)?;
-        // Borrow only thread-safe callback/token state, never the !Sync Session.
-        let callback = &self.progress;
-        let observer = |fraction: f32, phase: &str| {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
-                return false;
-            }
-            if let Some(callback) = callback {
-                callback(fraction, phase);
-            }
-            !cancel.is_some_and(CancelToken::is_cancelled)
-        };
-        let progress = starbreaker_common::Progress::with_callback(&observer);
-        let result = loaded.index.with_dependent(|_, idx| -> Result<_> {
-            let record = idx
-                .find_record(name)
-                .ok_or_else(|| anyhow!("entity disappeared from DataCore: {name}"))?;
-            let tree = resolve_loadout_indexed(idx, record);
-            if let Some(token) = cancel {
-                token.checkpoint()?;
-            }
-            Ok(starbreaker_3d::assemble_glb_with_loadout_with_progress(
-                idx.db,
-                &loaded.p4k,
-                record,
-                &tree,
-                options,
-                Some(&progress),
-                None,
-                None,
-                None,
-            )?)
-        });
-        // Convert upstream's checked-progress stop to our stable discriminator.
-        if let Some(token) = cancel {
-            token.checkpoint()?;
-        }
-        result
-    }
     pub fn export_entity_glb(
         &self,
         name: &str,
@@ -378,123 +369,10 @@ impl Session {
             cache_status: CacheStatus::Miss,
         })
     }
-    pub fn export_entity_decomposed_mem(
-        &self,
-        name: &str,
-        options: &DecomposedOptions,
-        cancel: Option<&CancelToken>,
-    ) -> Result<Vec<u8>> {
-        Ok(self
-            .export_entity_decomposed_mem_cached(name, options, cancel)?
-            .value)
-    }
-    pub fn export_entity_decomposed_mem_cached(
-        &self,
-        name: &str,
-        options: &DecomposedOptions,
-        cancel: Option<&CancelToken>,
-    ) -> Result<Cached<Vec<u8>>> {
-        self.checkpoint(cancel, 0.0, "Preparing export")?;
-        let name = self.resolve_name(name)?;
-        let filename = format!("{}.tar", cache::package_key(&self.build_id, name, options)?);
-        if let Some(cache) = &self.cache {
-            if let Some(bytes) = cache.read(&filename)? {
-                if package::validate_tar(&bytes).is_ok() {
-                    self.checkpoint(cancel, 1.0, "Package cache hit")?;
-                    self.record_cache(CacheStatus::Hit);
-                    return Ok(Cached {
-                        value: bytes,
-                        cache_status: CacheStatus::Hit,
-                    });
-                }
-                cache.remove(&filename)?;
-            }
-        }
-        let result = self.assemble(
-            name,
-            &options.geometry.upstream(ExportKind::Decomposed),
-            cancel,
-        )?;
-        let mut package = result
-            .decomposed
-            .context("upstream returned no decomposed files")?;
-        thrusters::add_to_package(self, &mut package)?;
-        engine_textures::add_to_package(&mut package, &self.loaded()?.p4k, options.geometry.mip)?;
-        self.checkpoint(cancel, 0.94, "Building tar")?;
-        let bytes = package::to_tar(&package)?;
-        self.checkpoint(cancel, 1.0, "Publishing package")?;
-        // Commit point: no further cancellable callback after cache publication.
-        if let Some(cache) = &self.cache {
-            cache.write(&filename, &bytes)?;
-        }
-        self.record_cache(CacheStatus::Miss);
-        Ok(Cached {
-            value: bytes,
-            cache_status: CacheStatus::Miss,
-        })
-    }
     /// Object containers (`.socpak`, slash-normalised) whose path contains every whitespace-separated term of
     /// `query` (case-insensitive): game environments such as hangars (`"hangar"`).
     pub fn search_environments(&self, query: &str, limit: usize) -> Vec<String> {
         filter_environments(&self.browser.environments, query, limit)
-    }
-    /// A game environment (object container) as a decomposed package tar: GLB mesh assets, DDS textures, the
-    /// container's lights, interiors and animated children; cached like entity packages (key prefix `socpak:`).
-    pub fn export_environment_decomposed_mem_cached(
-        &self,
-        socpak: &str,
-        options: &DecomposedOptions,
-        cancel: Option<&CancelToken>,
-    ) -> Result<Cached<Vec<u8>>> {
-        self.checkpoint(cancel, 0.0, "Preparing environment")?;
-        let filename = format!("{}.tar", environment_key(&self.build_id, socpak, options)?);
-        if let Some(cache) = &self.cache {
-            if let Some(bytes) = cache.read(&filename)? {
-                if package::validate_tar(&bytes).is_ok() {
-                    self.checkpoint(cancel, 1.0, "Package cache hit")?;
-                    self.record_cache(CacheStatus::Hit);
-                    return Ok(Cached { value: bytes, cache_status: CacheStatus::Hit });
-                }
-                cache.remove(&filename)?;
-            }
-        }
-        let loaded = self.loaded()?;
-        let wanted = normalize(socpak).to_ascii_lowercase();
-        let entry = loaded.p4k.entries().iter()
-            .find(|e| normalize(&e.name).to_ascii_lowercase() == wanted)
-            .ok_or_else(|| anyhow!("object container not in the archive: {socpak}"))?;
-        let name = std::path::Path::new(&wanted).file_stem().and_then(|s| s.to_str()).unwrap_or("environment").to_owned();
-        let upstream = options.geometry.upstream(ExportKind::Decomposed);
-        self.checkpoint(cancel, 0.05, "Exporting environment")?;
-        let mut package = loaded.index.with_dependent(|_, idx| -> Result<_> {
-            Ok(starbreaker_3d::socpaks_to_decomposed_blend_with_progress(
-                idx.db, &loaded.p4k, std::slice::from_ref(&entry.name), &name, &upstream, &mut |_| {},
-            )?)
-        })?;
-        engine_textures::add_to_package(&mut package, &loaded.p4k, options.geometry.mip)?;
-        self.checkpoint(cancel, 0.94, "Building tar")?;
-        let bytes = package::to_tar(&package)?;
-        self.checkpoint(cancel, 1.0, "Publishing package")?;
-        if let Some(cache) = &self.cache {
-            cache.write(&filename, &bytes)?;
-        }
-        self.record_cache(CacheStatus::Miss);
-        Ok(Cached { value: bytes, cache_status: CacheStatus::Miss })
-    }
-    pub fn export_entity_decomposed(
-        &self,
-        name: &str,
-        out_root: &Path,
-        options: &DecomposedOptions,
-        cancel: Option<&CancelToken>,
-    ) -> Result<ExportResult> {
-        let result = self.export_entity_decomposed_mem_cached(name, options, cancel)?;
-        // No cancellation after the memory export's publication checkpoint:
-        // unpack completes, so Cancelled can never leave a partially unpacked tree.
-        Ok(ExportResult {
-            files: package::unpack(&result.value, out_root)?,
-            cache_status: result.cache_status,
-        })
     }
     /// Evict least recently used index/package files; return bytes removed.
     pub fn cache_evict(&self, cap_bytes: u64) -> Result<u64> {
@@ -532,10 +410,6 @@ fn build_identity(path: &Path) -> Result<(String, Option<String>)> {
 pub(crate) fn filter_environments(all: &[String], query: &str, limit: usize) -> Vec<String> {
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     all.iter().filter(|p| { let p = p.to_lowercase(); terms.iter().all(|t| p.contains(t.as_str())) }).take(limit).cloned().collect()
-}
-/// Cache key of an environment package: separate from entity packages (`socpak:` + slash-normalised lower-case path).
-pub(crate) fn environment_key(build: &str, socpak: &str, options: &DecomposedOptions) -> Result<String> {
-    cache::package_key(build, &format!("socpak:{}", normalize(socpak).to_ascii_lowercase()), options)
 }
 
 #[cfg(test)]

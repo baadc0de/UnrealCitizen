@@ -14,6 +14,35 @@ fn git(vendor: &Path, args: &[&str]) -> Option<String> {
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
+
+// PIPE-6: the identity's form, the listed scviewer-core sources and the digests (shared with the crate's tests).
+#[path = "src/exporter_identity.rs"]
+mod exporter_identity;
+/// PIPE-6: what a dirty vendored tree holds: its diff against `HEAD` and its untracked files (names and contents).
+/// `None` when git cannot say; the identity then keeps the bare `dirty=true` it had before.
+fn dirty_digest(vendor: &Path) -> Option<String> {
+    let run = |args: &[&str]| {
+        let output = Command::new("git").arg("-C").arg(vendor).args(args).output().ok()?;
+        output.status.success().then_some(output.stdout)
+    };
+    let diff = run(&["diff", "HEAD", "--binary", "--no-ext-diff", "--no-color"])?;
+    let untracked = run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let mut files: Vec<(String, Vec<u8>)> = untracked
+        .split(|b| *b == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let name = String::from_utf8_lossy(name).into_owned();
+            // A file that went away between the listing and the read counts by its name alone.
+            let bytes = fs::read(vendor.join(&name)).unwrap_or_default();
+            (name, bytes)
+        })
+        .collect();
+    files.sort();
+    let parts = std::iter::once(("git diff HEAD", diff.as_slice()))
+        .chain(files.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())));
+    Some(exporter_identity::content_digest(parts))
+}
+
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let vendor = root
@@ -51,5 +80,16 @@ fn main() {
     };
     println!("cargo:rustc-env=SCVIEWER_EXPORTER_REVISION={revision}");
     println!("cargo:rustc-env=SCVIEWER_EXPORTER_DIRTY={dirty}");
-    println!("cargo:rustc-env=SCVIEWER_EXPORTER_VERSION={revision}:dirty={dirty}");
+    // PIPE-6: the identity follows the code. A dirty tree counts by its contents (each further edit is another
+    // identity), and the scviewer-core sources that shape cached bytes count too (each is watched).
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/exporter_identity.rs");
+    for name in exporter_identity::CACHED_BYTES_SOURCES {
+        println!("cargo:rerun-if-changed={name}");
+    }
+    let sources = exporter_identity::sources_digest(Path::new(env!("CARGO_MANIFEST_DIR")))
+        .unwrap_or_else(|e| panic!("a source listed in CACHED_BYTES_SOURCES cannot be read: {e}"));
+    let dirty_tree = dirty.then(|| dirty_digest(&vendor).unwrap_or_else(|| "true".into()));
+    let version = exporter_identity::identity(&revision, dirty_tree.as_deref(), &sources);
+    println!("cargo:rustc-env=SCVIEWER_EXPORTER_VERSION={version}");
 }

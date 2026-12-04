@@ -107,14 +107,24 @@ A package (entity or player) with a LayerBlend_V2 material also carries the engi
 render fixture's `shader_textures` names (`engine_textures.rs`, WP-U2b): copied from Data.p4k at the
 package mip under their P4k path, since no material authors them. Index envelopes
 also check version/build id/exporter identity. `build.rs` embeds the vendored git
-revision and dirty flag in `EXPORTER_REVISION`, `EXPORTER_DIRTY`, and
-`EXPORTER_VERSION` via compile-time environment constants. It watches vendored
-source and git metadata for changes. Without git, the identity falls back to a
-SHA-256 hash of the vendored Cargo.lock.
-`manifest.json` tracks size, SHA-256 checksum and last-use timestamp for both indexes and packages.
-Publication is atomic; a process lock serializes cache reads, writes and eviction.
-Writes enforce the default 20 GiB cap. Corrupt/outdated entries are removed and rebuilt as misses. Malformed manifests
-are reconstructed from cache-owned files; orphan `.tmp*` files are removed.
+revision and dirty flag in `EXPORTER_REVISION` and `EXPORTER_DIRTY`, and the identity
+`EXPORTER_VERSION` = `<revision>:dirty=<false | digest of the dirty tree>:core=<digest>` via compile-time
+environment constants (`src/exporter_identity.rs`): a dirty vendored tree counts by its contents (its diff against
+`HEAD` and its untracked files), and `core` is the digest of the scviewer-core sources that shape cached bytes
+(`CACHED_BYTES_SOURCES`: `package_export.rs`, `package.rs`, `thrusters.rs`, `engine_textures.rs`, `options.rs`,
+`player.rs`, `catalogue.rs`, `index.rs`). It watches vendored source, git metadata and those sources for changes.
+Without git, the revision falls back to a SHA-256 hash of the vendored Cargo.lock.
+`manifest.json` tracks size, SHA-256 checksum and last-use timestamp for both indexes and packages, what each
+package's key was made of (the reason of a later miss: `key differs: …`), the most recent evictions (`evicted (…)`)
+and the cap the last prep run stated it needs.
+Publication is atomic; a process lock serializes cache reads, writes and eviction (a wait of more than 10 s is said
+on stderr).
+Writes evict least recently used entries down to the cap: `SCVIEWER_CACHE_CAP_GB` (the user's override), else
+`SCVIEWER_CACHE_NEED_GB` (what a run states it needs; prep sets it), else the need recorded in the manifest, else
+20 GiB; entries used since `SCVIEWER_CACHE_PIN_SINCE` (unix seconds; prep sets it to its start) are never evicted.
+Corrupt/outdated entries are removed and rebuilt as misses, each miss with its reason (`Session::cache_events`).
+A file on disk that the manifest does not list (a copied cache) is adopted when it is a complete package. Malformed
+manifests are reconstructed from cache-owned files; orphan `.tmp*` files are removed.
 Files are synced before atomic publication. Filesystem access failures are reported. Existing files at identical output paths are replaced when unpacking;
 unrelated files under a shared export root remain intact.
 

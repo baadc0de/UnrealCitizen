@@ -28,7 +28,8 @@ impl Session {
             "gender must be male or female"
         );
         let key = player_key(&self.build_id, request)?;
-        if let Some(bytes) = self.cached_player_tar(&key, cancel)? {
+        let about = cache::About::new("player kit", &self.build_id).fields("request", request);
+        if let Some(bytes) = self.cached_player_tar(&key, &about, cancel)? {
             return Ok(bytes);
         }
         self.checkpoint(cancel, 0.1, "Assembling player")?;
@@ -39,10 +40,10 @@ impl Session {
         // The kit's LayerBlend_V2 armour samples the engine detail map too (WP-U2b); player textures are full mip.
         crate::engine_textures::add_to_package(&mut result, &loaded.p4k, 0)?;
         self.checkpoint(cancel, 0.94, "Building player tar")?;
-        let bytes = package::to_tar(&result)?;
+        let bytes = package::to_tar(result)?;
         self.checkpoint(cancel, 1.0, "Publishing player")?;
         if let Some(cache) = &self.cache {
-            cache.write(&key, &bytes)?;
+            cache.write_about(&key, &bytes, Some(&about))?;
         }
         self.record_cache(CacheStatus::Miss);
         Ok(bytes)
@@ -52,7 +53,10 @@ impl Session {
         self.checkpoint(cancel, 0.0, "Preparing player action clips")?;
         ensure!(!request.names().is_empty(), "no player action clips requested");
         let key = player_clips_key(&self.build_id, request)?;
-        if let Some(bytes) = self.cached_player_tar(&key, cancel)? {
+        let about = cache::About::new("player clips", &self.build_id)
+            .with("gender", request.gender.to_ascii_lowercase())
+            .with("clips", request.names().into_iter().collect::<Vec<_>>().join(","));
+        if let Some(bytes) = self.cached_player_tar(&key, &about, cancel)? {
             return Ok(bytes);
         }
         let loaded = self.loaded()?;
@@ -61,22 +65,17 @@ impl Session {
             starbreaker_3d::character::player::export_player_clips(&loaded.p4k, idx.db, request)
         })?;
         self.checkpoint(cancel, 0.95, "Building player clip tar")?;
-        let bytes = package::to_tar(&export)?;
+        let bytes = package::to_tar(export)?;
         self.checkpoint(cancel, 1.0, "Publishing player clips")?;
         if let Some(cache) = &self.cache {
-            cache.write(&key, &bytes)?;
+            cache.write_about(&key, &bytes, Some(&about))?;
         }
         self.record_cache(CacheStatus::Miss);
         Ok(bytes)
     }
 
-    fn cached_player_tar(&self, key: &str, cancel: Option<&CancelToken>) -> Result<Option<Vec<u8>>> {
-        let Some(cache) = &self.cache else { return Ok(None) };
-        let Some(bytes) = cache.read(key)? else { return Ok(None) };
-        if package::validate_tar(&bytes).is_err() {
-            cache.remove(key)?;
-            return Ok(None);
-        }
+    fn cached_player_tar(&self, key: &str, about: &cache::About, cancel: Option<&CancelToken>) -> Result<Option<Vec<u8>>> {
+        let Some(bytes) = self.cached_package(key, about)? else { return Ok(None) };
         self.checkpoint(cancel, 1.0, "Player cache hit")?;
         self.record_cache(CacheStatus::Hit);
         Ok(Some(bytes))
@@ -98,8 +97,7 @@ fn player_key_for_exporter(
     request: &PlayerRequest,
     exporter: &str,
 ) -> Result<String> {
-    // Player-kit layout revision: 2 adds `player.flashlights` and their cookies (an uncommitted exporter change does
-    // not move EXPORTER_VERSION once the vendored tree is already dirty).
+    // Player-kit layout revision: 2 adds `player.flashlights` and their cookies.
     let material = serde_json::to_vec(&(
         "player",
         2u32,

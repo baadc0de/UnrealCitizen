@@ -116,7 +116,7 @@ UE::Tasks::TTask<FSCOpenResult> FSCBridgeClient::Open(const FString& P4k, const 
             Result.Error = Self->PanicError;
             return Result;
         };
-        Result.Cache = Self->CacheStatsLocked();
+        Result.Cache = Self->CacheStatsLocked(true);
         if (!Self->Handle) return Panicked();
         Result.bIndexCacheHit = Result.Cache.bLastHit;
         char* BuildId = nullptr;
@@ -235,24 +235,18 @@ UE::Tasks::TTask<FSCExportResult> FSCBridgeClient::ExportDecomposed(const FStrin
                                                           &Progress.Get(), &Blob);
         Result.Seconds = FPlatformTime::Seconds() - Start;
         const uint64 BlobBytes = Status == SC_STATUS_OK ? uint64(Blob.len) : 0; // sc_free_blob zeroes len
-        if (Status == SC_STATUS_OK)
-        {
-            Result.Tar.SetNumUninitialized(int64(Blob.len)); // TArray64: a large ship exceeds 2 GiB at LOD 0
-            FMemory::Memcpy(Result.Tar.GetData(), Blob.data, Blob.len);
-            Result.bOK = true;
-            sc_free_blob(&Blob);
-        }
+        // The blob itself becomes the result's bytes (TakeBlob: no copy; a rest-stop package is 13 GB).
+        Result.Tar = TakeBlob(Status, Blob);
+        if (Status == SC_STATUS_OK) Result.bOK = true;
         else
         {
             Result.bCancelled = Status == SC_STATUS_CANCELLED;
             Result.Error = Self->FailLocked(Status, Result.bPanicked);
-            // Ordinary failures return an empty blob (freeing it is a no-op); after PANIC the blob is unspecified and
-            // must not be touched, so it is left alone (a bounded leak in a crashed session).
-            if (!Result.bPanicked) sc_free_blob(&Blob);
         }
-        if (Self->Handle) Result.Cache = Self->CacheStatsLocked();
-        UE_LOG(LogSCBridgeClient, Display, TEXT("FFI_EXPORT entity=%s status=%d seconds=%.3f bytes=%llu accepted=%d cache_hit=%d cache_bytes=%llu"),
-               *Entity, int32(Status), Result.Seconds, BlobBytes, Result.bOK, Result.Cache.bLastHit, Result.Cache.Bytes);
+        if (Self->Handle) Result.Cache = Self->CacheStatsLocked(true);
+        UE_LOG(LogSCBridgeClient, Display, TEXT("FFI_EXPORT entity=%s status=%d seconds=%.3f bytes=%llu accepted=%d cache_hit=%d cache_bytes=%llu cache_cap=%llu evicted_bytes=%llu over_cap_bytes=%llu cache_events=\"%s\""),
+               *Entity, int32(Status), Result.Seconds, BlobBytes, Result.bOK, Result.Cache.bLastHit, Result.Cache.Bytes, Result.Cache.CapBytes,
+               Result.Cache.EvictedBytes, Result.Cache.OverCapBytes, *Result.Cache.Events);
         return Result;
     }, UE::Tasks::ETaskPriority::BackgroundNormal);
 }
@@ -276,24 +270,18 @@ UE::Tasks::TTask<FSCExportResult> FSCBridgeClient::ExportEnvironment(const FStri
                                                           &Progress.Get(), &Blob);
         Result.Seconds = FPlatformTime::Seconds() - Start;
         const uint64 BlobBytes = Status == SC_STATUS_OK ? uint64(Blob.len) : 0; // sc_free_blob zeroes len
-        if (Status == SC_STATUS_OK)
-        {
-            Result.Tar.SetNumUninitialized(int64(Blob.len)); // TArray64: a large ship exceeds 2 GiB at LOD 0
-            FMemory::Memcpy(Result.Tar.GetData(), Blob.data, Blob.len);
-            Result.bOK = true;
-            sc_free_blob(&Blob);
-        }
+        // The blob itself becomes the result's bytes (TakeBlob: no copy; a rest-stop package is 13 GB).
+        Result.Tar = TakeBlob(Status, Blob);
+        if (Status == SC_STATUS_OK) Result.bOK = true;
         else
         {
             Result.bCancelled = Status == SC_STATUS_CANCELLED;
             Result.Error = Self->FailLocked(Status, Result.bPanicked);
-            // Ordinary failures return an empty blob (freeing it is a no-op); after PANIC the blob is unspecified and
-            // must not be touched, so it is left alone (a bounded leak in a crashed session).
-            if (!Result.bPanicked) sc_free_blob(&Blob);
         }
-        if (Self->Handle) Result.Cache = Self->CacheStatsLocked();
-        UE_LOG(LogSCBridgeClient, Display, TEXT("FFI_EXPORT environment=%s status=%d seconds=%.3f bytes=%llu accepted=%d cache_hit=%d cache_bytes=%llu"),
-               *Socpak, int32(Status), Result.Seconds, BlobBytes, Result.bOK, Result.Cache.bLastHit, Result.Cache.Bytes);
+        if (Self->Handle) Result.Cache = Self->CacheStatsLocked(true);
+        UE_LOG(LogSCBridgeClient, Display, TEXT("FFI_EXPORT environment=%s status=%d seconds=%.3f bytes=%llu accepted=%d cache_hit=%d cache_bytes=%llu cache_cap=%llu evicted_bytes=%llu over_cap_bytes=%llu cache_events=\"%s\""),
+               *Socpak, int32(Status), Result.Seconds, BlobBytes, Result.bOK, Result.Cache.bLastHit, Result.Cache.Bytes, Result.Cache.CapBytes,
+               Result.Cache.EvictedBytes, Result.Cache.OverCapBytes, *Result.Cache.Events);
         return Result;
     }, UE::Tasks::ETaskPriority::BackgroundNormal);
 }
@@ -500,23 +488,18 @@ UE::Tasks::TTask<FSCExportResult> FSCBridgeClient::ExportPlayerJson(const TShare
         const sc_status Status = Export(Self->Handle, RequestUtf8.Get(), &FSCExportProgress::Callback, &Progress.Get(), &Blob);
         Result.Seconds = FPlatformTime::Seconds() - Start;
         const uint64 BlobBytes = Status == SC_STATUS_OK ? uint64(Blob.len) : 0;
-        if (Status == SC_STATUS_OK)
-        {
-            Result.Tar.SetNumUninitialized(int64(Blob.len)); // TArray64: a large ship exceeds 2 GiB at LOD 0
-            FMemory::Memcpy(Result.Tar.GetData(), Blob.data, Blob.len);
-            Result.bOK = true;
-            sc_free_blob(&Blob);
-        }
+        // The blob itself becomes the result's bytes (TakeBlob: no copy; a rest-stop package is 13 GB).
+        Result.Tar = TakeBlob(Status, Blob);
+        if (Status == SC_STATUS_OK) Result.bOK = true;
         else
         {
             Result.bCancelled = Status == SC_STATUS_CANCELLED;
             Result.Error = Self->FailLocked(Status, Result.bPanicked);
-            if (!Result.bPanicked) sc_free_blob(&Blob);
         }
-        if (Self->Handle) Result.Cache = Self->CacheStatsLocked();
-        UE_LOG(LogSCBridgeClient, Display, TEXT("FFI_EXPORT_PLAYER request=%s status=%d seconds=%.3f bytes=%llu accepted=%d cache_hit=%d"),
+        if (Self->Handle) Result.Cache = Self->CacheStatsLocked(true);
+        UE_LOG(LogSCBridgeClient, Display, TEXT("FFI_EXPORT_PLAYER request=%s status=%d seconds=%.3f bytes=%llu accepted=%d cache_hit=%d cache_events=\"%s\""),
                *RequestJson, int32(Status), Result.Seconds,
-               BlobBytes, Result.bOK, Result.Cache.bLastHit);
+               BlobBytes, Result.bOK, Result.Cache.bLastHit, *Result.Cache.Events);
         return Result;
     }, UE::Tasks::ETaskPriority::BackgroundNormal);
 }
@@ -526,7 +509,7 @@ FSCCacheStats FSCBridgeClient::CacheStats()
     FScopeLock Guard(&HandleLock);
     return CacheStatsLocked();
 }
-FSCCacheStats FSCBridgeClient::CacheStatsLocked()
+FSCCacheStats FSCBridgeClient::CacheStatsLocked(bool bTakeEvents)
 {
     FSCCacheStats Stats;
     sc_cache_info Info;
@@ -544,6 +527,49 @@ FSCCacheStats FSCBridgeClient::CacheStatsLocked()
         Stats.Bytes = Info.bytes;
         Stats.Entries = Info.entries;
         Stats.CapBytes = Info.cap_bytes;
+        Stats.EvictedBytes = Info.evicted_bytes;
+        Stats.OverCapBytes = Info.over_cap_bytes;
+    }
+    if (bTakeEvents && Handle)
+    {
+        char* Json = nullptr;
+        const sc_status EventStatus = sc_cache_events(Handle, &Json);
+        if (EventStatus == SC_STATUS_PANIC)
+        {
+            bool bPanicked;
+            FailLocked(EventStatus, bPanicked);
+        }
+        else if (EventStatus == SC_STATUS_OK)
+        {
+            TArray<TSharedPtr<FJsonValue>> Events;
+            if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(FString(UTF8_TO_TCHAR(Json))), Events))
+            {
+                TArray<FString> Lines;
+                for (const TSharedPtr<FJsonValue>& Event : Events) Lines.Add(Event->AsString().Replace(TEXT("\""), TEXT("'")));
+                Stats.Events = FString::Join(Lines, TEXT("; "));
+            }
+            sc_free_string(Json);
+        }
     }
     return Stats;
+}
+FSCPackageBytes FSCBridgeClient::TakeBlob(sc_status Status, sc_blob& Blob, void (*Free)(sc_blob*))
+{
+    // After PANIC the blob is unspecified: not read, not freed.
+    if (Status == SC_STATUS_PANIC)
+    {
+        Blob = sc_blob{nullptr, 0};
+        return FSCPackageBytes();
+    }
+    // An ordinary failure returns an empty blob; freeing it is a no-op that keeps the rule "free once".
+    if (Status != SC_STATUS_OK)
+    {
+        Free(&Blob);
+        Blob = sc_blob{nullptr, 0};
+        return FSCPackageBytes();
+    }
+    sc_blob Owned = Blob;
+    Blob = sc_blob{nullptr, 0};
+    // The bytes stay the library's allocation (data and len untouched, as sc_blob requires) until the last holder goes.
+    return FSCPackageBytes::Adopt(Owned.data, int64(Owned.len), [Owned, Free]() mutable { Free(&Owned); });
 }

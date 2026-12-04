@@ -1,14 +1,15 @@
-//! Versioned local cache, corruption recovery, atomic publication and LRU eviction.
+//! Versioned local cache: corruption recovery, atomic publication, adoption of unlisted files, a reason for every
+//! miss, and LRU eviction under a cap that never removes what the current run used (its pin).
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 // Generic texture PNGs record their color encoding (sRGB / gAMA chunk) and palettes.json carries the palette
@@ -76,21 +77,92 @@ use std::{
 // 46: a rig whose chrparams declares its clips by a wildcard rule only (no tracks database: `#filepath` + `**/*.caf`)
 //     gets every loose CAF the rule matches, named after its file (the BEHR P6-LR sniper's fire clips). WP-A1 follow-ups.
 pub const CACHE_FORMAT_VERSION: u32 = 46;
-pub const DEFAULT_CACHE_CAP_BYTES: u64 = 20 * 1024 * 1024 * 1024;
-/// The cap a write evicts down to: `SCVIEWER_CACHE_CAP_GB` (whole GiB, at least 1) when set, else
-/// [`DEFAULT_CACHE_CAP_BYTES`]. One environment's package is up to ~4.5 GB, so a scenario's packs can approach the
-/// default and evict each other or another scenario's (prep reports evictions: `evicted_mb`).
-pub fn cache_cap_bytes() -> u64 {
-    cap_from(std::env::var("SCVIEWER_CACHE_CAP_GB").ok().as_deref())
+// No bump for the holistic pipeline pass (PIPE-1..6): no cached format changed. Every key changed once all the same,
+// through the exporter identity (`EXPORTER_VERSION` gained the scviewer-core sources' digest, `exporter_identity.rs`),
+// and `manifest.json` gained optional fields an older reader ignores.
+pub const DEFAULT_CACHE_CAP_BYTES: u64 = 20 * GIB;
+const GIB: u64 = 1024 * 1024 * 1024;
+/// Environment: the user's cap, in whole GiB (at least 1). It overrides every other source of the cap.
+pub const CAP_OVERRIDE_ENV: &str = "SCVIEWER_CACHE_CAP_GB";
+/// Environment: the cap a run states it needs, in whole GiB (prep: its scenarios' working set, from
+/// `[UnrealCitizen.Prepare] CacheCapGb`; its children inherit it). A write records it in the manifest, so later
+/// processes that state nothing (a test, the viewer) keep the cache at that size instead of trimming it to the default.
+pub const CAP_NEED_ENV: &str = "SCVIEWER_CACHE_NEED_GB";
+/// Environment: unix seconds. Entries used since then are never evicted by a write (prep: the start of its run, so a
+/// run never evicts its own inputs; its children inherit it). They may exceed the cap: that is reported, not enforced.
+pub const PIN_SINCE_ENV: &str = "SCVIEWER_CACHE_PIN_SINCE";
+
+/// Where the cap in effect came from, strongest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapSource {
+    /// [`CAP_OVERRIDE_ENV`].
+    Override,
+    /// [`CAP_NEED_ENV`] of this process.
+    Need,
+    /// The need the last run that stated one recorded in the cache's manifest.
+    Recorded,
+    /// [`DEFAULT_CACHE_CAP_BYTES`].
+    Default,
 }
-fn cap_from(gib: Option<&str>) -> u64 {
-    gib.and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|gb| *gb >= 1)
-        .and_then(|gb| gb.checked_mul(1024 * 1024 * 1024))
-        .unwrap_or(DEFAULT_CACHE_CAP_BYTES)
+impl CapSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Override => "override",
+            Self::Need => "need",
+            Self::Recorded => "recorded",
+            Self::Default => "default",
+        }
+    }
+}
+/// What a process's environment says about the cap and the pin.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Policy {
+    override_cap: Option<u64>,
+    need: Option<u64>,
+    /// Nanoseconds since the epoch.
+    pin_since: Option<u128>,
+}
+impl Policy {
+    fn from_env() -> Self {
+        let var = |name| std::env::var(name).ok();
+        Self::from(var(CAP_OVERRIDE_ENV).as_deref(), var(CAP_NEED_ENV).as_deref(), var(PIN_SINCE_ENV).as_deref())
+    }
+    fn from(override_gib: Option<&str>, need_gib: Option<&str>, pin_unix_seconds: Option<&str>) -> Self {
+        fn gib(value: Option<&str>) -> Option<u64> {
+            value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|gb| *gb >= 1).and_then(|gb| gb.checked_mul(GIB))
+        }
+        Self {
+            override_cap: gib(override_gib),
+            need: gib(need_gib),
+            pin_since: pin_unix_seconds
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map(|seconds| u128::from(seconds) * 1_000_000_000),
+        }
+    }
+    /// The cap in effect for a cache whose manifest records `recorded` as a run's stated need.
+    fn cap(&self, recorded: Option<u64>) -> (u64, CapSource) {
+        if let Some(cap) = self.override_cap {
+            (cap, CapSource::Override)
+        } else if let Some(cap) = self.need {
+            (cap, CapSource::Need)
+        } else if let Some(cap) = recorded.filter(|cap| *cap >= GIB) {
+            (cap, CapSource::Recorded)
+        } else {
+            (DEFAULT_CACHE_CAP_BYTES, CapSource::Default)
+        }
+    }
+}
+/// The cap this process's environment asks for: [`CAP_OVERRIDE_ENV`], else [`CAP_NEED_ENV`], else
+/// [`DEFAULT_CACHE_CAP_BYTES`]. A cache's own cap can be larger, when its manifest records a run's stated need
+/// ([`CacheStats::cap_bytes`] is the one in effect). A hangar's package is up to ~4.5 GB and the rest stop's 13.3 GB;
+/// one scenario's packages (`phase1_route`) are about 23 GB, more than the default.
+pub fn cache_cap_bytes() -> u64 {
+    Policy::from_env().cap(None).0
 }
 pub const EXPORTER_REVISION: &str = env!("SCVIEWER_EXPORTER_REVISION");
 pub const EXPORTER_DIRTY: &str = env!("SCVIEWER_EXPORTER_DIRTY");
+/// The identity every key carries: the vendored exporter's revision, its tree's contents when dirty, and the
+/// scviewer-core sources that shape cached bytes (`exporter_identity.rs`, computed by `build.rs`).
 pub const EXPORTER_VERSION: &str = env!("SCVIEWER_EXPORTER_VERSION");
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -104,13 +176,110 @@ pub struct Cached<T> {
     pub cache_status: CacheStatus,
 }
 
+/// Why a lookup did not find its entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MissReason {
+    /// Never written here (or evicted longer ago than the manifest remembers).
+    Absent,
+    /// A write removed it to keep the cache under its cap.
+    Evicted { bytes: u64, seconds_ago: u64, cap_bytes: u64 },
+    /// The same source is cached under another key: the named parts of the key differ.
+    KeyDiffers(String),
+    /// The manifest lists it and its file is gone (removed by something other than the cache).
+    Removed,
+    /// Its bytes are not what was published (size, checksum, structure); the file was removed.
+    Corrupt(String),
+}
+impl std::fmt::Display for MissReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Absent => f.write_str("absent"),
+            Self::Evicted { bytes, seconds_ago, cap_bytes } => {
+                write!(f, "evicted ({} MB, {seconds_ago} s ago, under a cap of {} GiB)", bytes / (1024 * 1024), cap_bytes / GIB)
+            }
+            Self::KeyDiffers(parts) => write!(f, "key differs: {parts}"),
+            Self::Removed => f.write_str("removed (listed in the manifest, the file is gone)"),
+            Self::Corrupt(what) => write!(f, "corrupt: {what}"),
+        }
+    }
+}
+/// What a key was made of, kept with its entry so that a later miss on the same source can name the part that differs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct About {
+    /// The source, without anything that varies between keys of it: `package DRAK_Golem`, `player`.
+    subject: String,
+    parts: BTreeMap<String, String>,
+}
+impl About {
+    /// A subject keyed by the format version, the exporter identity and the archive build, as every package is.
+    pub fn new(subject: impl Into<String>, build: &str) -> Self {
+        Self { subject: subject.into(), parts: BTreeMap::new() }
+            .with("format", CACHE_FORMAT_VERSION)
+            .with("exporter", EXPORTER_VERSION)
+            .with("build", build)
+    }
+    pub fn with(mut self, name: &str, value: impl ToString) -> Self {
+        self.parts.insert(name.into(), value.to_string());
+        self
+    }
+    /// One part per field of a serialisable request (`options.lod`, `options.materials`, ...).
+    pub fn fields(mut self, prefix: &str, value: &impl Serialize) -> Self {
+        match serde_json::to_value(value) {
+            Ok(serde_json::Value::Object(map)) => {
+                for (name, value) in map {
+                    self.parts.insert(format!("{prefix}.{name}"), value.to_string());
+                }
+            }
+            Ok(other) => {
+                self.parts.insert(prefix.into(), other.to_string());
+            }
+            Err(_) => {}
+        }
+        self
+    }
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+    /// The parts in which `self` (wanted) differs from `cached`.
+    fn difference(&self, cached: &About) -> String {
+        fn short(value: Option<&String>) -> String {
+            match value {
+                None => "none".into(),
+                Some(v) if v.chars().count() > 72 => format!("{}…", v.chars().take(72).collect::<String>()),
+                Some(v) => v.clone(),
+            }
+        }
+        let names: BTreeSet<&String> = self.parts.keys().chain(cached.parts.keys()).collect();
+        let differing: Vec<String> = names
+            .into_iter()
+            .filter(|name| self.parts.get(*name) != cached.parts.get(*name))
+            .map(|name| format!("{name} (cached {}, wanted {})", short(cached.parts.get(name)), short(self.parts.get(name))))
+            .collect();
+        if differing.is_empty() { "the request itself (format, exporter, build and options are equal)".into() } else { differing.join(", ") }
+    }
+}
+/// A lookup's outcome.
+pub(crate) enum Lookup {
+    /// `adopted`: the file was on disk and well formed but not in the manifest (a copied cache); it is listed now.
+    Hit { bytes: Vec<u8>, adopted: bool },
+    Miss(MissReason),
+}
+
 /// Layer-1 payload totals and the latest operation status; excludes manifest/lock bytes.
 #[derive(Debug)]
 pub struct CacheStats {
     pub bytes: u64,
     pub entries: u64,
     pub enabled: bool,
+    /// The cap a write of this process evicts down to, and where it came from.
     pub cap_bytes: u64,
+    pub cap_source: CapSource,
+    /// Unix seconds since which used entries are pinned ([`PIN_SINCE_ENV`]).
+    pub pin_since: Option<u64>,
+    /// Bytes this session's writes evicted to stay under the cap.
+    pub evicted_bytes: u64,
+    /// Bytes by which pinned entries exceeded the cap after this session's last write (kept, by design).
+    pub over_cap_bytes: u64,
     pub last_status: CacheStatus,
 }
 
@@ -118,11 +287,17 @@ impl crate::Session {
     /// Locked cache snapshot. Missing cache/manifest reports zero; malformed
     /// manifests use the same recovery as reads and eviction. Status is unchanged.
     pub fn cache_stats(&self) -> Result<CacheStats> {
+        let policy = Policy::from_env();
+        let (cap_bytes, cap_source) = policy.cap(None);
         let mut stats = CacheStats {
             bytes: 0,
             entries: 0,
             enabled: self.cache.is_some(),
-            cap_bytes: cache_cap_bytes(),
+            cap_bytes,
+            cap_source,
+            pin_since: policy.pin_since.map(|ns| (ns / 1_000_000_000) as u64),
+            evicted_bytes: self.cache.as_ref().map_or(0, Cache::evicted_bytes),
+            over_cap_bytes: self.cache.as_ref().map_or(0, Cache::over_cap_bytes),
             last_status: self.cache_status(),
         };
         if let Some(cache) = &self.cache {
@@ -145,6 +320,7 @@ impl crate::Session {
             let manifest = cache.manifest()?;
             stats.entries = manifest.entries.len() as u64;
             stats.bytes = manifest.entries.values().map(|entry| entry.size).sum();
+            (stats.cap_bytes, stats.cap_source) = policy.cap(manifest.needed_cap_bytes);
         }
         Ok(stats)
     }
@@ -152,16 +328,34 @@ impl crate::Session {
 #[derive(Default, Serialize, Deserialize)]
 struct Manifest {
     entries: BTreeMap<String, Entry>,
+    /// The cap the last run that stated one needs ([`CAP_NEED_ENV`]): the cap of processes that state nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    needed_cap_bytes: Option<u64>,
+    /// The most recent evictions by name ([`EVICTED_LOG`] at most): the reason of a later miss.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    evicted: BTreeMap<String, Evicted>,
 }
 #[derive(Serialize, Deserialize)]
 struct Entry {
     size: u64,
     last_use: u128,
     checksum: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    about: Option<About>,
 }
+#[derive(Serialize, Deserialize)]
+struct Evicted {
+    size: u64,
+    at: u128,
+    cap: u64,
+}
+const EVICTED_LOG: usize = 256;
 
 pub(crate) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+fn now() -> Result<u128> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())
 }
 pub(crate) fn package_key(
     build: &str,
@@ -207,8 +401,12 @@ pub(crate) struct Cache {
     root: PathBuf,
     /// Bytes the writes of this handle evicted to stay under the cap.
     evicted: AtomicU64,
+    /// Bytes by which pinned entries exceeded the cap after this handle's last write.
+    over_cap: AtomicU64,
 }
 impl Cache {
+    /// The exclusive cache lock. A wait of more than ten seconds is said on stderr (PIPE-11): another process holds it
+    /// for a whole lookup or write, which for a large package is long, and a hung one would otherwise look like work.
     fn lock(&self) -> Result<fs::File> {
         let file = fs::OpenOptions::new()
             .read(true)
@@ -216,7 +414,23 @@ impl Cache {
             .create(true)
             .truncate(false)
             .open(self.root.join(".lock"))?;
+        let started = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(fs::TryLockError::WouldBlock) if started.elapsed() < LOCK_PATIENCE => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(fs::TryLockError::WouldBlock) => break,
+                Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+        }
+        eprintln!(
+            "cache: waiting for the cache lock at {} (another process is reading or writing the cache)",
+            self.root.join(".lock").display()
+        );
         file.lock()?;
+        eprintln!("cache: got the cache lock after {:.0} s", started.elapsed().as_secs_f64());
         Ok(file)
     }
     pub fn new(root: &Path) -> Result<Self> {
@@ -224,6 +438,7 @@ impl Cache {
         let cache = Self {
             root: root.to_owned(),
             evicted: AtomicU64::new(0),
+            over_cap: AtomicU64::new(0),
         };
         let _lock = cache.lock()?;
         cache.remove_orphans()?;
@@ -286,6 +501,7 @@ impl Cache {
                     size: metadata.len(),
                     last_use: metadata.modified()?.duration_since(UNIX_EPOCH)?.as_nanos(),
                     checksum: format!("{hasher:x}", hasher = hasher.finalize()),
+                    about: None,
                 },
             );
         }
@@ -305,68 +521,142 @@ impl Cache {
         manifest.entries.remove(name);
         self.save_manifest(&manifest)
     }
+    /// The entry's bytes, or `None` on a miss ([`Cache::lookup`] says why).
+    #[cfg(test)]
     pub fn read(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        Ok(match self.lookup(name, None)? {
+            Lookup::Hit { bytes, .. } => Some(bytes),
+            Lookup::Miss(_) => None,
+        })
+    }
+    /// The entry's bytes when they are what was published, else why not. A file that is on disk but not in the
+    /// manifest (a cache copied file by file into one that already had a manifest; PIPE-3) is adopted rather than
+    /// deleted: hashed, listed and returned, a `.tar` only when it is a complete package
+    /// (`package::validate_complete_tar`; a `.bin` is checked by its caller's decoding, as a listed one is).
+    /// `about` describes the key wanted: a miss on a source cached under another key names the parts that differ.
+    pub fn lookup(&self, name: &str, about: Option<&About>) -> Result<Lookup> {
         let _lock = self.lock()?;
         let mut manifest = self.manifest()?;
-        let bytes = match fs::read(self.root.join(name)) {
+        let path = self.root.join(name);
+        let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if manifest.entries.remove(name).is_some() {
+                let listed = manifest.entries.remove(name).is_some();
+                if listed {
                     self.save_manifest(&manifest)?;
                 }
-                return Ok(None);
+                return Ok(Lookup::Miss(Self::reason_without_file(&manifest, name, about, listed)?));
             }
             Err(e) => return Err(e.into()),
         };
-        if let Some(entry) = manifest.entries.get_mut(name) {
-            if entry.size == bytes.len() as u64 && entry.checksum == digest(&bytes) {
-                entry.last_use = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-                self.save_manifest(&manifest)?;
-                return Ok(Some(bytes));
+        let corrupt = match manifest.entries.get_mut(name) {
+            Some(entry) if entry.size != bytes.len() as u64 => {
+                format!("{} bytes on disk, {} in the manifest", bytes.len(), entry.size)
             }
+            Some(entry) if entry.checksum != digest(&bytes) => "the checksum differs from the manifest's".to_owned(),
+            Some(entry) => {
+                entry.last_use = now()?;
+                self.save_manifest(&manifest)?;
+                return Ok(Lookup::Hit { bytes, adopted: false });
+            }
+            None => match name.ends_with(".tar").then(|| crate::package::validate_complete_tar(&bytes)) {
+                Some(Err(error)) => format!("not in the manifest and not a complete package ({error})"),
+                _ => {
+                    manifest.entries.insert(
+                        name.into(),
+                        Entry { size: bytes.len() as u64, last_use: now()?, checksum: digest(&bytes), about: about.cloned() },
+                    );
+                    manifest.evicted.remove(name);
+                    self.save_manifest(&manifest)?;
+                    return Ok(Lookup::Hit { bytes, adopted: true });
+                }
+            },
+        };
+        // Best effort for a file the manifest never listed (a copy still in progress cannot be removed on Windows):
+        // the export that follows replaces it.
+        let listed = manifest.entries.remove(name).is_some();
+        match remove_if_present(&path) {
+            Err(error) if listed => return Err(error),
+            _ => {}
         }
-        remove_if_present(&self.root.join(name))?;
-        manifest.entries.remove(name);
         self.save_manifest(&manifest)?;
-        Ok(None)
+        Ok(Lookup::Miss(MissReason::Corrupt(corrupt)))
+    }
+    /// Why `name` has no file: evicted, removed behind the cache's back, cached under another key, or never here.
+    fn reason_without_file(manifest: &Manifest, name: &str, about: Option<&About>, listed: bool) -> Result<MissReason> {
+        if let Some(evicted) = manifest.evicted.get(name) {
+            return Ok(MissReason::Evicted {
+                bytes: evicted.size,
+                seconds_ago: (now()?.saturating_sub(evicted.at) / 1_000_000_000) as u64,
+                cap_bytes: evicted.cap,
+            });
+        }
+        if listed {
+            return Ok(MissReason::Removed);
+        }
+        let other = about.and_then(|wanted| {
+            manifest
+                .entries
+                .values()
+                .filter(|entry| entry.about.as_ref().is_some_and(|a| a.subject == wanted.subject))
+                .max_by_key(|entry| entry.last_use)
+                .and_then(|entry| entry.about.as_ref())
+                .map(|cached| wanted.difference(cached))
+        });
+        Ok(other.map_or(MissReason::Absent, MissReason::KeyDiffers))
     }
     pub fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        self.write_capped(name, bytes, cache_cap_bytes())
+        self.write_about(name, bytes, None)
+    }
+    /// Publishes the entry (with what its key was made of) and evicts down to the cap in effect.
+    pub fn write_about(&self, name: &str, bytes: &[u8], about: Option<&About>) -> Result<()> {
+        self.write_with(name, bytes, about, &Policy::from_env())
     }
     /// Bytes this handle's writes have evicted.
     pub fn evicted_bytes(&self) -> u64 {
         self.evicted.load(Ordering::Relaxed)
     }
-    fn write_capped(&self, name: &str, bytes: &[u8], cap: u64) -> Result<()> {
+    /// Bytes by which pinned entries exceeded the cap after this handle's last write.
+    pub fn over_cap_bytes(&self) -> u64 {
+        self.over_cap.load(Ordering::Relaxed)
+    }
+    fn write_with(&self, name: &str, bytes: &[u8], about: Option<&About>, policy: &Policy) -> Result<()> {
         let _lock = self.lock()?;
         let mut manifest = self.manifest()?;
         atomic_write(&self.root.join(name), bytes)?;
         manifest.entries.insert(
             name.into(),
-            Entry {
-                size: bytes.len() as u64,
-                last_use: SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
-                checksum: digest(bytes),
-            },
+            Entry { size: bytes.len() as u64, last_use: now()?, checksum: digest(bytes), about: about.cloned() },
         );
+        manifest.evicted.remove(name);
+        // A run that states its need leaves it for the processes after it (a test, the viewer), whose default
+        // would otherwise trim what the run just prepared.
+        if policy.need.is_some() {
+            manifest.needed_cap_bytes = policy.need;
+        }
         self.save_manifest(&manifest)?;
         // Only entries the cap pushed out count: orphaned temporary files of another process are not evictions.
         self.remove_orphans()?;
-        let evicted = self.evict_entries_locked(cap)?;
+        let (cap, _) = policy.cap(manifest.needed_cap_bytes);
+        let (evicted, over_cap) = self.evict_entries_locked(&mut manifest, cap, policy.pin_since)?;
         self.evicted.fetch_add(evicted, Ordering::Relaxed);
+        self.over_cap.store(over_cap, Ordering::Relaxed);
         Ok(())
     }
+    #[cfg(test)]
+    fn write_capped(&self, name: &str, bytes: &[u8], cap: u64) -> Result<()> {
+        self.write_with(name, bytes, None, &Policy { override_cap: Some(cap), ..Policy::default() })
+    }
+    /// The caller's own eviction (`sc_cache_evict`): pins do not hold against it.
     pub fn evict(&self, cap: u64) -> Result<u64> {
         let _lock = self.lock()?;
-        self.evict_locked(cap)
-    }
-    fn evict_locked(&self, cap: u64) -> Result<u64> {
-        Ok(self.remove_orphans()? + self.evict_entries_locked(cap)?)
-    }
-    /// Removes least recently used entries until the manifest's total is within `cap`; returns their bytes.
-    fn evict_entries_locked(&self, cap: u64) -> Result<u64> {
-        let mut removed = 0;
         let mut manifest = self.manifest()?;
+        Ok(self.remove_orphans()? + self.evict_entries_locked(&mut manifest, cap, None)?.0)
+    }
+    /// Removes least recently used entries, never one used since `pin_since`, until the manifest's total is within
+    /// `cap`; returns the bytes removed and the bytes still over the cap (pinned entries only).
+    fn evict_entries_locked(&self, manifest: &mut Manifest, cap: u64, pin_since: Option<u128>) -> Result<(u64, u64)> {
+        let mut removed = 0;
         let mut entries: Vec<_> = manifest
             .entries
             .iter()
@@ -374,19 +664,32 @@ impl Cache {
             .collect();
         entries.sort_by_key(|e| e.1);
         let mut total: u64 = entries.iter().map(|e| e.2).sum();
-        for (name, _, size) in entries {
+        let at = now()?;
+        for (name, last_use, size) in entries {
             if total <= cap {
                 break;
+            }
+            if pin_since.is_some_and(|pin| last_use >= pin) {
+                continue;
             }
             remove_if_present(&self.root.join(&name))?;
             total -= size;
             removed += size;
             manifest.entries.remove(&name);
+            manifest.evicted.insert(name, Evicted { size, at, cap });
         }
-        self.save_manifest(&manifest)?;
-        Ok(removed)
+        while manifest.evicted.len() > EVICTED_LOG {
+            let oldest = manifest.evicted.iter().min_by_key(|(_, e)| e.at).map(|(name, _)| name.clone());
+            match oldest {
+                Some(name) => manifest.evicted.remove(&name),
+                None => break,
+            };
+        }
+        self.save_manifest(manifest)?;
+        Ok((removed, total.saturating_sub(cap)))
     }
 }
+const LOCK_PATIENCE: Duration = Duration::from_secs(10);
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     let parent = path
@@ -404,6 +707,28 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn package(payload: &[u8]) -> Vec<u8> {
+        use starbreaker_3d::{DecomposedExport, ExportedFile, ExportedFileKind};
+        crate::package::to_tar(DecomposedExport {
+            files: vec![
+                ExportedFile { relative_path: "Packages/a/scene.json".into(), bytes: b"{}".to_vec(), kind: ExportedFileKind::PackageManifest },
+                ExportedFile { relative_path: "Data/a.glb".into(), bytes: payload.to_vec(), kind: ExportedFileKind::MeshAsset },
+            ],
+        })
+        .unwrap()
+    }
+    /// Sets an entry's last use (clock ticks are too coarse to order two writes of one test).
+    fn used_at(cache: &Cache, name: &str, at: u128) {
+        let mut manifest = cache.manifest().unwrap();
+        manifest.entries.get_mut(name).unwrap().last_use = at;
+        cache.save_manifest(&manifest).unwrap();
+    }
+    fn miss(cache: &Cache, name: &str, about: Option<&About>) -> MissReason {
+        match cache.lookup(name, about).unwrap() {
+            Lookup::Miss(reason) => reason,
+            Lookup::Hit { .. } => panic!("{name} is a hit"),
+        }
+    }
     #[test]
     fn format_version_changes_package_key() {
         let options = crate::DecomposedOptions::default();
@@ -437,12 +762,27 @@ mod tests {
     #[test]
     fn exporter_revision_and_dirty_flag_change_package_keys() {
         let options = crate::DecomposedOptions::default();
-        let key = |identity| {
+        let key = |identity: &str| {
             package_key_for_exporter("build", "entity", &options, identity, CACHE_FORMAT_VERSION)
                 .unwrap()
         };
         assert_ne!(key("revision-a:dirty=false"), key("revision-b:dirty=false"));
         assert_ne!(key("revision-a:dirty=false"), key("revision-a:dirty=true"));
+        // PIPE-6: two states of a dirty tree, and two states of the scviewer-core sources, are different keys.
+        use crate::exporter_identity::identity;
+        assert_ne!(key(&identity("r", Some("0001"), "c")), key(&identity("r", Some("0002"), "c")));
+        assert_ne!(key(&identity("r", None, "c1")), key(&identity("r", None, "c2")));
+    }
+    /// PIPE-1: the pack writer asks for the package the prep commandlet's export wrote, under one key.
+    #[test]
+    fn the_writer_and_the_prep_export_share_one_key() {
+        let writer = crate::DecomposedOptions::prep();
+        let editor = crate::DecomposedOptions::default(); // `sc_default_options`; the commandlet sets LOD 0 and mip 0
+        assert_eq!(package_key("build", "entity", &writer).unwrap(), package_key("build", "entity", &editor).unwrap());
+        assert_eq!(
+            crate::environment_key("build", "Data/a.socpak", &writer).unwrap(),
+            crate::environment_key("build", "data\\A.socpak", &editor).unwrap()
+        );
     }
     #[test]
     fn same_length_corruption_is_a_miss() {
@@ -450,7 +790,9 @@ mod tests {
         let c = Cache::new(dir.path()).unwrap();
         c.write("package.tar", b"good").unwrap();
         fs::write(dir.path().join("package.tar"), b"evil").unwrap();
-        assert!(c.read("package.tar").unwrap().is_none());
+        assert!(matches!(miss(&c, "package.tar", None), MissReason::Corrupt(why) if why.contains("checksum")));
+        assert!(!dir.path().join("package.tar").exists());
+        assert_eq!(miss(&c, "package.tar", None), MissReason::Absent);
     }
     #[test]
     fn truncated_entry_is_removed_and_reported_as_a_miss() {
@@ -458,8 +800,92 @@ mod tests {
         let c = Cache::new(dir.path()).unwrap();
         c.write("package.tar", b"complete package").unwrap();
         fs::write(dir.path().join("package.tar"), b"truncated").unwrap();
-        assert!(c.read("package.tar").unwrap().is_none());
+        assert!(matches!(miss(&c, "package.tar", None), MissReason::Corrupt(why) if why.contains("9 bytes on disk, 16 in the manifest")));
         assert!(!dir.path().join("package.tar").exists());
+        assert!(c.read("package.tar").unwrap().is_none());
+    }
+    /// PIPE-3: a package copied into a cache whose manifest does not list it is adopted, not deleted.
+    #[test]
+    fn an_unlisted_complete_package_is_adopted_and_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        c.write("other.tar", b"something else").unwrap(); // a valid manifest that does not list the copy
+        let tar = package(b"mesh");
+        fs::write(dir.path().join("copied.tar"), &tar).unwrap();
+        match c.lookup("copied.tar", None).unwrap() {
+            Lookup::Hit { bytes, adopted } => {
+                assert_eq!(bytes, tar);
+                assert!(adopted);
+            }
+            Lookup::Miss(reason) => panic!("{reason}"),
+        }
+        let manifest = c.manifest().unwrap();
+        assert_eq!(manifest.entries["copied.tar"].size, tar.len() as u64);
+        assert_eq!(manifest.entries["copied.tar"].checksum, digest(&tar));
+        // Listed now: an ordinary hit, and it counts towards the cap like any entry.
+        assert!(matches!(c.lookup("copied.tar", None).unwrap(), Lookup::Hit { adopted: false, .. }));
+        assert_eq!(c.evict(0).unwrap(), tar.len() as u64 + 14);
+    }
+    #[test]
+    fn an_unlisted_incomplete_package_is_a_miss_and_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        c.write("other.tar", b"something else").unwrap();
+        let tar = package(&[7; 3000]);
+        // Cut short: not a tar at all.
+        fs::write(dir.path().join("short.tar"), &tar[..tar.len() - 512]).unwrap();
+        assert!(matches!(miss(&c, "short.tar", None), MissReason::Corrupt(why) if why.contains("not in the manifest")));
+        assert!(!dir.path().join("short.tar").exists());
+        // A copy that reserved its full length and has written only its start: zeros where entries should be.
+        let mut partial = tar.clone();
+        partial[1024..].fill(0);
+        fs::write(dir.path().join("partial.tar"), &partial).unwrap();
+        assert!(matches!(miss(&c, "partial.tar", None), MissReason::Corrupt(why) if why.contains("not a complete package")));
+        assert!(!dir.path().join("partial.tar").exists());
+        assert!(!c.manifest().unwrap().entries.contains_key("partial.tar"));
+        // An unlisted `.bin` is adopted as it is: its caller's decoding is its check, as for a listed one.
+        fs::write(dir.path().join("clips.x.bin"), b"anything").unwrap();
+        assert!(matches!(c.lookup("clips.x.bin", None).unwrap(), Lookup::Hit { adopted: true, .. }));
+    }
+    #[test]
+    fn a_miss_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        let options = crate::DecomposedOptions::default();
+        let wanted = About::new("package Ship", "build-1").fields("options", &options.geometry);
+        assert_eq!(miss(&c, "k1.tar", Some(&wanted)), MissReason::Absent);
+        // The same source under another key: another build, another option.
+        let mut other = options.clone();
+        other.geometry.lights = false;
+        let cached = About::new("package Ship", "build-0").fields("options", &other.geometry);
+        c.write_about("k0.tar", b"0000", Some(&cached)).unwrap();
+        // Another source does not explain anything.
+        c.write_about("k9.tar", b"9999", Some(&About::new("package Other", "build-7"))).unwrap();
+        let reason = miss(&c, "k1.tar", Some(&wanted)).to_string();
+        assert_eq!(
+            reason,
+            "key differs: build (cached build-0, wanted build-1), options.lights (cached false, wanted true)"
+        );
+        // Evicted: by name, with its size and the cap.
+        used_at(&c, "k0.tar", 1);
+        used_at(&c, "k9.tar", 2);
+        c.write_capped("k2.tar", b"22222", 5).unwrap();
+        assert!(matches!(miss(&c, "k0.tar", Some(&cached)), MissReason::Evicted { bytes: 4, cap_bytes: 5, .. }));
+        assert!(miss(&c, "k0.tar", None).to_string().starts_with("evicted (0 MB, 0 s ago"));
+        // Written again: no longer remembered as evicted.
+        c.write("k0.tar", b"0000").unwrap();
+        fs::remove_file(dir.path().join("k0.tar")).unwrap();
+        assert_eq!(miss(&c, "k0.tar", None), MissReason::Removed);
+        assert_eq!(miss(&c, "k0.tar", None), MissReason::Absent);
+    }
+    #[test]
+    fn the_eviction_log_is_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        for i in 0..EVICTED_LOG + 5 {
+            c.write_capped(&format!("{i:04}.tar"), b"x", 0).unwrap();
+        }
+        assert_eq!(c.manifest().unwrap().evicted.len(), EVICTED_LOG);
     }
     #[test]
     fn broken_manifest_recovers_entries_and_evicts_orphan_tempfiles() {
@@ -474,15 +900,86 @@ mod tests {
         assert_eq!(c.manifest().unwrap().entries["package.tar"].size, 7);
     }
     #[test]
+    fn a_manifest_of_the_previous_layout_is_read_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        fs::write(dir.path().join("a.tar"), b"aaaa").unwrap();
+        let old = format!(r#"{{"entries":{{"a.tar":{{"size":4,"last_use":5,"checksum":"{}"}}}}}}"#, digest(b"aaaa"));
+        fs::write(dir.path().join("manifest.json"), &old).unwrap();
+        assert_eq!(c.read("a.tar").unwrap().unwrap(), b"aaaa");
+        // Nothing optional is written for it: an older reader sees the layout it knows.
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(dir.path().join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(written.as_object().unwrap().keys().collect::<Vec<_>>(), ["entries"]);
+        assert_eq!(written["entries"]["a.tar"].as_object().unwrap().len(), 3);
+    }
+    #[test]
     fn the_cap_override_is_whole_gib_and_falls_back_to_the_default() {
-        assert_eq!(cap_from(None), DEFAULT_CACHE_CAP_BYTES);
-        assert_eq!(cap_from(Some("40")), 40 << 30);
-        assert_eq!(cap_from(Some(" 1 ")), 1 << 30);
+        let cap = |gib| Policy::from(gib, None, None).cap(None);
+        assert_eq!(cap(None), (DEFAULT_CACHE_CAP_BYTES, CapSource::Default));
+        assert_eq!(cap(Some("40")), (40 << 30, CapSource::Override));
+        assert_eq!(cap(Some(" 1 ")), (1 << 30, CapSource::Override));
         for bad in ["0", "-3", "2.5", "", "lots", "99999999999999999999"] {
-            assert_eq!(cap_from(Some(bad)), DEFAULT_CACHE_CAP_BYTES, "{bad:?}");
+            assert_eq!(cap(Some(bad)), (DEFAULT_CACHE_CAP_BYTES, CapSource::Default), "{bad:?}");
         }
         // Past u64 bytes: refused, not wrapped.
-        assert_eq!(cap_from(Some(&(u64::MAX / 1024).to_string())), DEFAULT_CACHE_CAP_BYTES);
+        assert_eq!(cap(Some((u64::MAX / 1024).to_string().as_str())).0, DEFAULT_CACHE_CAP_BYTES);
+    }
+    /// PIPE-2: the user's override, then the run's stated need, then the need the cache remembers, then the default.
+    #[test]
+    fn the_cap_is_the_override_then_the_need_then_the_recorded_need() {
+        let policy = |over, need| Policy::from(over, need, None);
+        assert_eq!(policy(Some("60"), Some("40")).cap(Some(30 << 30)), (60 << 30, CapSource::Override));
+        assert_eq!(policy(Some("8"), Some("40")).cap(None), (8 << 30, CapSource::Override));
+        assert_eq!(policy(None, Some("40")).cap(Some(30 << 30)), (40 << 30, CapSource::Need));
+        assert_eq!(policy(None, None).cap(Some(30 << 30)), (30 << 30, CapSource::Recorded));
+        assert_eq!(policy(None, None).cap(Some(5)), (DEFAULT_CACHE_CAP_BYTES, CapSource::Default));
+        assert_eq!(policy(None, Some("0")).cap(None), (DEFAULT_CACHE_CAP_BYTES, CapSource::Default));
+        assert_eq!(Policy::from(None, None, Some("1700000000")).pin_since, Some(1_700_000_000_000_000_000));
+        assert_eq!(Policy::from(None, None, Some("soon")).pin_since, None);
+    }
+    #[test]
+    fn a_stated_need_is_recorded_for_the_processes_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        // Prep: needs 2 GiB. Its write records that.
+        c.write_with("a.tar", b"aaaa", None, &Policy::from(None, Some("2"), None)).unwrap();
+        assert_eq!(c.manifest().unwrap().needed_cap_bytes, Some(2 << 30));
+        // A later process that states nothing keeps it (and does not trim to its own default)...
+        c.write_with("b.tar", b"bbbb", None, &Policy::default()).unwrap();
+        assert_eq!(c.manifest().unwrap().needed_cap_bytes, Some(2 << 30));
+        assert_eq!(Policy::default().cap(c.manifest().unwrap().needed_cap_bytes), (2 << 30, CapSource::Recorded));
+        // ...and the next run's need replaces it, smaller or larger.
+        c.write_with("c.tar", b"cccc", None, &Policy::from(None, Some("1"), None)).unwrap();
+        assert_eq!(c.manifest().unwrap().needed_cap_bytes, Some(1 << 30));
+    }
+    /// PIPE-2: a run never evicts what it used; what it pins beyond the cap is kept and reported.
+    #[test]
+    fn a_write_over_the_cap_removes_only_entries_last_used_before_the_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        for name in ["old.tar", "older.tar", "used.tar"] {
+            c.write(name, b"1234").unwrap();
+        }
+        used_at(&c, "older.tar", 10);
+        used_at(&c, "old.tar", 20);
+        used_at(&c, "used.tar", 30); // the run began at 25 and read this one
+        let pinned = Policy { override_cap: Some(9), need: None, pin_since: Some(25) };
+        // 12 + 4 > 9: the two entries from before the run go, oldest first, until the rest fits.
+        c.write_with("new.tar", b"5678", None, &pinned).unwrap();
+        assert_eq!(c.evicted_bytes(), 8);
+        assert_eq!(c.over_cap_bytes(), 0);
+        let names = |c: &Cache| c.manifest().unwrap().entries.keys().cloned().collect::<Vec<_>>();
+        assert_eq!(names(&c), ["new.tar", "used.tar"]);
+        // Nothing unpinned is left: the next write overshoots, keeps everything and says by how much.
+        c.write_with("more.tar", b"9abc", None, &pinned).unwrap();
+        assert_eq!(c.evicted_bytes(), 8);
+        assert_eq!(c.over_cap_bytes(), 3);
+        assert_eq!(names(&c), ["more.tar", "new.tar", "used.tar"]);
+        // Without a pin the same write evicts by age alone, as before.
+        c.write_with("last.tar", b"defg", None, &Policy { pin_since: None, ..pinned }).unwrap();
+        assert_eq!(c.evicted_bytes(), 16);
+        assert_eq!(c.over_cap_bytes(), 0);
+        assert!(!names(&c).contains(&"used.tar".to_owned()));
     }
     #[test]
     fn orphaned_temporary_files_are_not_counted_as_evictions() {
@@ -500,6 +997,7 @@ mod tests {
         let c = Cache::new(dir.path()).unwrap();
         c.write_capped("a.tar", b"aaaa", 6).unwrap();
         assert_eq!(c.evicted_bytes(), 0);
+        used_at(&c, "a.tar", 1);
         // 4 + 3 > 6: the least recently used entry goes, and the handle counts it.
         c.write_capped("b.tar", b"bbb", 6).unwrap();
         assert_eq!(c.evicted_bytes(), 4);
@@ -515,6 +1013,7 @@ mod tests {
         let c = Cache::new(dir.path()).unwrap();
         c.write("a.tar", b"aa").unwrap();
         c.write("b.tar", b"bbb").unwrap();
+        used_at(&c, "b.tar", 1);
         assert_eq!(c.read("a.tar").unwrap().unwrap(), b"aa");
         assert_eq!(c.evict(2).unwrap(), 3);
         assert!(c.read("b.tar").unwrap().is_none());

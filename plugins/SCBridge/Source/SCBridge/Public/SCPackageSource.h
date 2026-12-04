@@ -25,12 +25,71 @@ private:
     bool Resolve(const FString& Path, FString& Out) const;
 };
 
-/** Owns the uncompressed tar bytes (safe after sc_free_blob); indexes USTAR, PAX path overrides and GNU long names. */
+/** A package's bytes, read-only: an array, or memory another owner releases (the archive library's blob, adopted
+ *  without a copy: a rest-stop package is 13 GB, PIPE-4). A handle: copies share the bytes, a move leaves the source
+ *  empty, and an adopted buffer's release runs exactly once, when the last handle goes (on that handle's thread). */
+class SCBRIDGE_API FSCPackageBytes
+{
+public:
+    FSCPackageBytes() = default;
+    FSCPackageBytes(TArray64<uint8>&& InBytes) : Storage(MakeShared<FStorage, ESPMode::ThreadSafe>())
+    {
+        Storage->Array = MoveTemp(InBytes);
+        Storage->Data = Storage->Array.GetData();
+        Storage->Size = Storage->Array.Num();
+    }
+    FSCPackageBytes(TArray<uint8>&& InBytes) : FSCPackageBytes(TArray64<uint8>(MoveTemp(InBytes))) {}
+    /** Data[0, Size) stays valid until Release runs; Release frees it (and runs even for an empty buffer). */
+    static FSCPackageBytes Adopt(const uint8* Data, int64 Size, TUniqueFunction<void()>&& Release)
+    {
+        FSCPackageBytes Bytes;
+        Bytes.Storage = MakeShared<FStorage, ESPMode::ThreadSafe>();
+        Bytes.Storage->Data = Data;
+        Bytes.Storage->Size = Size;
+        Bytes.Storage->Release = MoveTemp(Release);
+        return Bytes;
+    }
+    FSCPackageBytes(const FSCPackageBytes&) = default;
+    FSCPackageBytes& operator=(const FSCPackageBytes&) = default;
+    FSCPackageBytes(FSCPackageBytes&& Other) : Storage(MoveTemp(Other.Storage)) { Other.Storage.Reset(); }
+    FSCPackageBytes& operator=(FSCPackageBytes&& Other)
+    {
+        if (this != &Other)
+        {
+            Storage = MoveTemp(Other.Storage);
+            Other.Storage.Reset();
+        }
+        return *this;
+    }
+    const uint8* GetData() const { return Storage ? Storage->Data : nullptr; }
+    int64 Num() const { return Storage ? Storage->Size : 0; }
+    bool IsEmpty() const { return Num() == 0; }
+    uint8 operator[](int64 Index) const { return Storage->Data[Index]; }
+    void Reset() { Storage.Reset(); }
+
+private:
+    struct FStorage
+    {
+        TArray64<uint8> Array;
+        const uint8* Data = nullptr;
+        int64 Size = 0;
+        TUniqueFunction<void()> Release;
+        ~FStorage()
+        {
+            if (Release) Release();
+        }
+    };
+    TSharedPtr<FStorage, ESPMode::ThreadSafe> Storage;
+};
+
+/** Holds the uncompressed tar bytes (its own array, or the archive library's blob until this source goes); indexes
+ *  USTAR, PAX path overrides and GNU long names. */
 class SCBRIDGE_API FSCTarPackageSource final : public FSCPackageSource
 {
 public:
-    explicit FSCTarPackageSource(TArray64<uint8>&& InBytes);
-    explicit FSCTarPackageSource(TArray<uint8>&& InBytes) : FSCTarPackageSource(TArray64<uint8>(MoveTemp(InBytes))) {}
+    explicit FSCTarPackageSource(FSCPackageBytes&& InBytes);
+    explicit FSCTarPackageSource(TArray64<uint8>&& InBytes) : FSCTarPackageSource(FSCPackageBytes(MoveTemp(InBytes))) {}
+    explicit FSCTarPackageSource(TArray<uint8>&& InBytes) : FSCTarPackageSource(FSCPackageBytes(MoveTemp(InBytes))) {}
     bool IsValid() const { return Error.IsEmpty(); }
     const FString& GetError() const { return Error; }
     bool Exists(const FString& Path) const override;
@@ -38,7 +97,7 @@ public:
     TArray<FString> ListFiles(const FString& Prefix = TEXT("")) const override;
 private:
     struct FEntry { int64 Offset; int64 Size; };
-    TArray64<uint8> Bytes; // a whole ship at LOD 0 exceeds 2 GiB; each entry stays below it (ReadBytes)
+    FSCPackageBytes Bytes; // a whole ship at LOD 0 exceeds 2 GiB; each entry stays below it (ReadBytes)
     struct FExactPathKeys : BaseKeyFuncs<TPair<FString, FEntry>, FString, false>
     {
         static const FString& GetSetKey(const TPair<FString, FEntry>& Entry) { return Entry.Key; }

@@ -12,7 +12,7 @@ bridge need. No format code of our own.
   dev-profile tuning as upstream (`opt-level = 1`, deps at 3), path deps on
   `vendor/StarBreaker/crates/*` declared in `[workspace.dependencies]`.
 - `crates/scviewer-core/` with a `//!` header per file and this API (names final):
-  - `Session::open(path: Option<&Path>, cache_dir: Option<&Path>) -> Result<Session>` — mmap `Data.p4k`
+  - `Session::open(path: Option<&Path>, cache_dir: Option<&Path>) -> Result<Session>` — open `Data.p4k` (positional reads; not memory-mapped)
     (auto-discover via `starbreaker_common::discover::find_p4k` when `None`), load
     the DataCore, build the entity index once. Expose `p4k_path()`, `build_branch()`
     (from `build_manifest.id` next to the p4k if present).
@@ -39,7 +39,9 @@ bridge need. No format code of our own.
   `./cache/` relative to the current working directory; never a global/home dir): the entity index as
     `entities.<buildid>.bin` (build id from `build_manifest.id` beside the p4k, else
     size + mtime), and every decomposed export as `<key>.tar` where the key hashes
-    build id + entity + options + a `CACHE_FORMAT_VERSION`. `manifest.json` records
+    build id + entity + options + a `CACHE_FORMAT_VERSION` (as built since: format version, exporter identity
+    — the vendored revision; when the tree is dirty, a hash of its changes; a hash of the scviewer-core files that
+    shape cached bytes —, archive build, entity, options). `manifest.json` records
     size and last use; `Session::cache_evict(cap_bytes)`; every result carries a
     `CacheStatus::{Hit, Miss}`. Never cache across build ids.
   - `scviewer-core` must not depend on any UI framework.
@@ -90,7 +92,8 @@ bridge need. No format code of our own.
   `out/dec/Packages/*/scene.json` with a non-empty `root_entity.animations`;
   `decomposed-tar Gladius out/dec.tar` extracts to a byte-identical tree.
 - With the default `./cache/` (or `--cache <dir>`), the second `search` and the second `decomposed-tar` of the
-  same entity report `cache: hit` and finish in < 200 ms.
+  same entity report `cache: hit` and finish in < 200 ms for a package of about 100 MB (a hit reads and checksums
+  the whole package, about 1 s per GB).
 - Unit tests that need game data skip cleanly when no p4k is found (copy upstream's
   `test_p4k.rs` pattern).
 

@@ -134,16 +134,34 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
 - **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
   packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
   a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack
-  seconds (the large hangar 5–9 s, `c2_hangar` 36 s warm against 262 s cold); a miss costs one to four minutes per
-  environment. Each child's `SC_PREPARE_CHILD` line ends with `cache=hit(…)|miss(hits=<h>,misses=<m>,evicted_mb=<e>)`.
-  The key is `CACHE_FORMAT_VERSION`, the vendored exporter's revision and dirty flag, the archive build, the entity
-  and the export options; it does not hash the writer's own code or a dirty vendor tree's contents. Rebuilding the
-  writer keeps it (measured), and so does a change that alters cached package output: such a change bumps
-  `CACHE_FORMAT_VERSION` (`crates/scviewer-core/src/cache.rs`) in the same commit, or prep reuses stale packages.
-  `evicted_mb` above zero means the
-  writes evicted older entries to stay under the cap (20 GiB, `SCVIEWER_CACHE_CAP_GB`; one environment package is up
-  to ~4.5 GB), which the next scenario may need again: raise the cap for that shell rather than re-prep cold. Run prep
-  from the checkout it prepares (the cache is `./cache` of the repository root).
+  seconds (the large hangar 5–9 s, `c2_hangar` 36 s warm against 262 s cold); a miss costs one to eight minutes per
+  environment (hangars 1–2.5 min, the rest stop 5–8 min). **One package per source**: the editor's export and the
+  writer's children ask for the same package (`DecomposedOptions::prep`), so a child hits the entry the editor wrote.
+  Packages are 0.9–4.5 GB for ships and hangars and 13.3 GB for the rest stop; `phase1_route` needs about 23 GB.
+  - **Outcome lines.** Each child's `SC_PREPARE_CHILD` line ends with
+    `cache=hit(…)|miss(hits=<h>,misses=<m>,evicted_mb=<e>) why="<reason per miss>"`, the editor's own exports print
+    `SC_PREPARE exported … cache=hit|miss evicted_mb=<e> why="…"`, and the run starts with `SC_PREPARE cache dir=…
+    cap_gb=… need_gb=… override_gb=… pin_since=…`. A miss says why: `absent`, `evicted (<MB>, <s> ago, under a cap of
+    <n> GiB)`, `key differs: <the parts of the key that differ, cached and wanted>`, `removed` (the file deleted behind
+    the cache's back) or `corrupt: …`. A warm prep is all hits with `evicted_mb=0`; anything else that costs later
+    (an eviction, pinned entries over the cap, a cap below prep's need) is an `SC_PREPARE_WARN` line.
+  - **Key.** `CACHE_FORMAT_VERSION`, the exporter identity, the archive build, the entity and the export options. The
+    identity (`EXPORTER_VERSION`, `crates/scviewer-core/build.rs`) is the vendored exporter's revision; when its tree
+    is dirty, a hash of its changes (the diff and the untracked files), so every further edit is a new key; and a hash
+    of the scviewer-core sources that shape cached bytes (`exporter_identity.rs`'s `CACHED_BYTES_SOURCES`: the package
+    export, the tar, thrusters, engine textures, options, player, catalogue, index). An edit to one of those makes the
+    next prep cold; rebuilding the rest of the writer keeps the cache (measured). `CACHE_FORMAT_VERSION` is bumped for
+    what that list cannot see: a consumer-visible format change, or a change in a helper outside it.
+  - **Cap.** A write evicts least recently used entries down to the cap: the user's `SCVIEWER_CACHE_CAP_GB` when set
+    (it overrides everything), else what prep states it needs (`[UnrealCitizen.Prepare] CacheCapGb` in
+    `game/Config/DefaultGame.ini`, 40: every scenario's packages at once), else the need the last prep recorded in the
+    cache's `manifest.json` (so a test or the viewer run later does not trim the cache to its own default), else
+    20 GiB. Prep pins what its run uses (its editor session and its children): a run never evicts its own inputs,
+    whatever the cap; entries pinned beyond the cap are kept and reported (`over_cap_mb`).
+  - **Copying a cache.** Package files copied into another checkout's `cache/` are adopted at their first lookup
+    (checked as complete packages, hashed, listed; reported as `adopted …`), with or without a `manifest.json`.
+  Run prep from the checkout it prepares (the cache is `./cache` of the repository root; the writer's children are
+  given the editor's cache directory).
 - **Wide gates, after the last change they cover:** `scripts/check_determinism.ps1` when rules changed; the cost
   measurement when the motor or its queries changed; the contact gate when placement or contact changed.
 

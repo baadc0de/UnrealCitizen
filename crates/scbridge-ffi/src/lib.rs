@@ -99,8 +99,9 @@ pub unsafe extern "C" fn sc_archive_path(h: *mut sc_handle, out: *mut *mut c_cha
     }
 }
 
-/// Fill defaults from the core (LOD 0, mip 2, textures, attachments/interior/lights/
-/// animations enabled, shields/default pose disabled). NULL export options uses these too.
+/// Fill defaults from the core (LOD 0, mip 0: full resolution, decomposed packages pass compressed DDS through;
+/// textures, attachments/interior/lights/animations enabled, shields/default pose disabled). NULL export options
+/// uses these too. These are also the options of the prep package (the pack writer reads the package they key).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sc_default_options(out: *mut sc_options) -> sc_status {
     unsafe {
@@ -322,8 +323,18 @@ pub unsafe extern "C" fn sc_cache_stats(h: *mut sc_handle, out: *mut sc_cache_in
     }
 }
 
+/// Return what the cache did since the last call (or since open) that explains its outcome, as a JSON array of
+/// strings in order, and forget it: "miss <subject>: <reason>" for every lookup that missed (absent; evicted, with
+/// its size, age and cap; key differs, with the parts of the key that differ; removed; corrupt) and
+/// "adopted <subject>: ..." for every file found on disk that the manifest did not list. Empty after a plain hit.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sc_cache_events(h: *mut sc_handle, out_json: *mut *mut c_char) -> sc_status {
+    unsafe { run(h, || json(out_json, || Ok(handle(h)?.session.take_cache_events()))) }
+}
+
 /// Evict LRU entries to cap_bytes and return bytes removed. Zero clears the disk cache.
-/// This is a one-shot eviction; future core writes retain the default automatic cap.
+/// This is a one-shot eviction, and a pin does not hold against it; future core writes keep their own cap
+/// (sc_cache_info.cap_bytes).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sc_cache_evict(
     h: *mut sc_handle,
@@ -428,7 +439,9 @@ pub unsafe extern "C" fn sc_search_environments(
 }
 
 /// Export a game environment (object container, a path from sc_search_environments) as a decomposed package tar,
-/// cached like entity packages. Same ownership, progress, cancellation and failure rules as sc_export_decomposed_mem.
+/// cached like entity packages. Same ownership and failure rules as sc_export_decomposed_mem. Progress is reported
+/// at the start, before the export and at publication only, and a cancellation requested during the export takes
+/// effect when the export has finished (minutes for a large environment).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sc_export_environment_mem(
     h: *mut sc_handle,

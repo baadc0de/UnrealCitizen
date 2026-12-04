@@ -22,7 +22,7 @@ public:
     virtual UE::Tasks::TTask<FSCOpenResult> Open(const FString& P4k, const FString& CacheDir) override;
     virtual UE::Tasks::TTask<FSCSearchResult> Search(const FString& Query, int32 Limit) override;
     virtual UE::Tasks::TTask<FSCTextResult> ClipCatalogue(const FString& Entity) override;
-    /** The tar is copied out of the FFI blob (freed before return). Cancel through Progress. */
+    /** The tar is the FFI blob itself, adopted (TakeBlob) and freed with its last holder. Cancel through Progress. */
     virtual UE::Tasks::TTask<FSCExportResult> ExportDecomposed(const FString& Entity, const FSCExportOptions& Options,
                                                       TSharedRef<FSCExportProgress, ESPMode::ThreadSafe> Progress) override;
     /** Game environment (object container) package: sc_export_environment_mem; same rules as ExportDecomposed. */
@@ -74,6 +74,10 @@ public:
     static sc_options DefaultOptions();
     /** Options as the library takes them. */
     static sc_options ToFfi(const FSCExportOptions& Options);
+    /** PIPE-4: what an export call left in Blob, by its status. OK: the blob itself becomes the bytes (no copy), freed
+     *  with Free when their last holder goes. An ordinary failure: the (empty) blob is freed now. PANIC: the blob is
+     *  unspecified and is never read or freed (a bounded leak in a crashed session). Blob is left empty. */
+    static FSCPackageBytes TakeBlob(sc_status Status, sc_blob& Blob, void (*Free)(sc_blob*) = &sc_free_blob);
 
 private:
     FText LastError(sc_status Status) const; // caller holds HandleLock
@@ -82,7 +86,9 @@ private:
     using FPlayerExport = decltype(&scbridge_export_player_request);
     UE::Tasks::TTask<FSCExportResult> ExportPlayerJson(const TSharedRef<FJsonObject>& Request, FPlayerExport Export,
         TSharedRef<FSCExportProgress, ESPMode::ThreadSafe> Progress);
-    FSCCacheStats CacheStatsLocked();
+    /** Caller holds HandleLock. bTakeEvents: also the cache events since the last taking (sc_cache_events forgets them),
+     *  for the call that logs them (an open, an export); a plain snapshot leaves them. */
+    FSCCacheStats CacheStatsLocked(bool bTakeEvents = false);
     /** A text-returning call (Call(handle, Argument, &out)) off the game thread; OnDone on the game thread. */
     void TextCall(const FString& Argument, sc_status (*Call)(sc_handle*, const char*, char**), TFunction<void(const FSCTextResult&)> OnDone);
     mutable FCriticalSection HandleLock; // serializes ALL calls on Handle incl. last_error/close (scbridge.h)

@@ -17,6 +17,7 @@
 #include "SCRigComponent.h"
 #include "SCVehicle.h"
 #include "SCViewOptions.h"
+#include "SCViewerSettings.h"
 #include "SCViewerSubsystem.h"
 #include "UCScenario.h"
 #include "SCGarageSubsystem.h"
@@ -74,6 +75,9 @@ public:
     bool OpenArchive(FString& Error)
     {
         if (Viewer) return true;
+        // Before the session exists (its first write already follows the policy): the cap this run needs, the pin
+        // that keeps a run from evicting its own inputs, and the one cache directory the writer's children share.
+        const SCPrepareDeep::FCacheRun CacheRun = SCPrepareDeep::BeginCacheRun(USCViewerSettings::Get()->ResolveCacheDir());
         Viewer = USCViewerSubsystem::CreateHeadless();
         if (!Viewer)
         {
@@ -94,19 +98,40 @@ public:
             Error = TEXT("the archive did not open: ") + Viewer->GetArchiveError();
             return false;
         }
+        // The cap in effect is the session's own answer (the user's SCVIEWER_CACHE_CAP_GB overrides the stated need).
+        if (const TSharedPtr<ISCArchive, ESPMode::ThreadSafe> Client = Viewer->GetClient())
+        {
+            const FSCCacheStats Stats = Client->CacheStats();
+            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE cache dir=%s cap_gb=%.0f need_gb=%d override_gb=%s pin_since=%lld cache_mb=%llu entries=%llu"),
+                   CacheRun.Dir.IsEmpty() ? TEXT("<disabled>") : *CacheRun.Dir, double(Stats.CapBytes) / 1073741824.0, CacheRun.NeedGb,
+                   CacheRun.OverrideGb.IsEmpty() ? TEXT("none") : *CacheRun.OverrideGb, CacheRun.PinSinceUnix, Stats.Bytes / 1048576, Stats.Entries);
+            if (Stats.bEnabled && CacheRun.NeedGb > 0 && Stats.CapBytes < uint64(CacheRun.NeedGb) * 1073741824ull)
+                UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE_WARN the cache cap is %.0f GiB (SCVIEWER_CACHE_CAP_GB=%s), below the %d GiB prep needs "
+                                                   "([UnrealCitizen.Prepare] CacheCapGb): this run keeps what it uses, a later one may find it evicted"),
+                       double(Stats.CapBytes) / 1073741824.0, *CacheRun.OverrideGb, CacheRun.NeedGb);
+        }
         return true;
     }
+
+    /** What an export's cache did, for its SC_PREPARE line; evictions and an overshoot of the cap are warned about. */
+    static FString CacheOutcome(const FString& What, const FSCCacheStats& Cache, uint64& InOutEvicted)
+    {
+        const uint64 Evicted = Cache.EvictedBytes >= InOutEvicted ? Cache.EvictedBytes - InOutEvicted : 0;
+        InOutEvicted = Cache.EvictedBytes;
+        if (Evicted > 0 || Cache.OverCapBytes > 0)
+            UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE_WARN export %s: cache evicted_mb=%llu over_cap_mb=%llu under a cap of %.0f GiB"), *What,
+                   Evicted / 1048576, (Cache.OverCapBytes + 1048575) / 1048576, double(Cache.CapBytes) / 1073741824.0);
+        return FString::Printf(TEXT("cache=%s evicted_mb=%llu%s"), Cache.bLastHit ? TEXT("hit") : TEXT("miss"), Evicted / 1048576,
+                               Cache.Events.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(" why=\"%s\""), *Cache.Events));
+    }
+    uint64 EvictedSoFar = 0;
 
     /** One package from the archive: an environment (an object container) or an entity, at full detail. */
     TSharedPtr<FSCTarPackageSource> Export(bool bEnvironment, const FString& What, FString& Error)
     {
         if (!OpenArchive(Error)) return nullptr;
-        USCViewOptions* Options = NewObject<USCViewOptions>(GetTransientPackage());
-        Options->ResetToDefaults();
-        FSCExportOptions Ffi;
-        Options->ToExportOptions(Ffi);
-        Ffi.Lod = 0;
-        Ffi.Mip = 0; // full resolution: the shared texture pool keys a texture by its source, not by a resolution
+        // The prep package (PIPE-1): the same options the pack writer asks with, so its children hit this export's entry.
+        const FSCExportOptions Ffi = SCPrepareDeep::PackageOptions();
         const TSharedRef<FSCExportProgress, ESPMode::ThreadSafe> Progress = MakeShared<FSCExportProgress, ESPMode::ThreadSafe>();
         const TSharedPtr<ISCArchive, ESPMode::ThreadSafe> Client = Viewer->GetClient();
         return Wait(bEnvironment ? Client->ExportEnvironment(What, Ffi, Progress) : Client->ExportDecomposed(What, Ffi, Progress), What, Progress, Error);
@@ -130,8 +155,8 @@ public:
             Error = FString::Printf(TEXT("export %s: %s"), *What, *Result.Error.ToString());
             return nullptr;
         }
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE exported %s bytes=%lld seconds=%.1f cache_hit=%d"), *What, Result.Tar.Num(), Result.Seconds,
-               Result.Cache.bLastHit);
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE exported %s bytes=%lld seconds=%.1f cache_hit=%d %s"), *What, Result.Tar.Num(), Result.Seconds,
+               Result.Cache.bLastHit, *CacheOutcome(What, Result.Cache, EvictedSoFar));
         TSharedPtr<FSCTarPackageSource> Source = MakeShared<FSCTarPackageSource>(MoveTemp(Result.Tar));
         if (!Source->IsValid())
         {

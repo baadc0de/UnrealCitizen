@@ -119,6 +119,12 @@ fn ffi_defaults_match_core_contract_and_options_validate() {
         o.core().unwrap_or_else(|_| panic!("defaults rejected")),
         scviewer_core::DecomposedOptions::default()
     );
+    // PIPE-1: what the prep commandlet sends (these defaults with lod 0 and mip 0, SCPrepareDeep::PackageOptions) is
+    // the package the pack writer asks for, so both use one cache entry.
+    assert_eq!(
+        sc_options { lod: 0, mip: 0, ..o }.core().unwrap_or_else(|_| panic!("prep options rejected")),
+        scviewer_core::DecomposedOptions::prep()
+    );
     let status = |o: sc_options| o.core().err().unwrap().0;
     assert_eq!(
         status(sc_options {
@@ -224,6 +230,17 @@ fn live_cache_stats_recovers_broken_manifest_and_handles_missing_manifest() {
         let bytes = stats.bytes;
         let hit = stats.last_hit;
         assert!(bytes > 0);
+        assert_eq!((stats.evicted_bytes, stats.over_cap_bytes), (0, 0));
+        // The open's index lookup missed in the empty cache, and says why once.
+        let events = |h| {
+            let mut json = ptr::null_mut();
+            assert_eq!(sc_cache_events(h, &mut json), sc_status::SC_STATUS_OK);
+            let value: Vec<String> = serde_json::from_str(CStr::from_ptr(json).to_str().unwrap()).unwrap();
+            sc_free_string(json);
+            value
+        };
+        assert_eq!(events(h), ["miss index: absent"]);
+        assert!(events(h).is_empty());
         std::fs::write(cache.path().join("manifest.json"), b"broken").unwrap();
         assert_eq!(sc_cache_stats(h, &mut stats), sc_status::SC_STATUS_OK);
         assert_eq!(stats.bytes, bytes);
