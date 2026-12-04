@@ -43,17 +43,24 @@ void FSCMobiGlasModel::Refresh(float DeltaSeconds)
 {
     if (LastFrame == GFrameCounter) return;
     LastFrame = GFrameCounter;
-    UWorld* World = SCViewerShell::ViewerWorld();
+    // The owning viewer's world (cross-review round 4), not the engine's game viewport: in multi-client PIE that viewport
+    // can be another client's. It names both the cargo source and which route requests are this model's.
+    UWorld* World = Viewer.IsValid() ? Viewer->GetWorld() : nullptr;
     ISCCargoViewSource* Now = SCCargoUI::GetSource(World);
     if (Now != Source)
     {
         Source = Now;
         Reset();
     }
+    // The queued route requests are this model's when they were issued in its world (or by code naming none); another
+    // live client's stay for that client's model (cross-review round 4), and ones whose world is gone are dropped.
+    FSCMobiGlasRequests& Requests = FSCMobiGlasRequests::Get();
+    const bool bOwnRequests = Requests.ModelRequestsBelongTo(World);
+    if (!bOwnRequests && Requests.ModelRequestsOrphaned()) Requests.ClearModelRequests();
     if (!Source)
     {
         // Route commands with no cargo to act on are dropped, not kept for whatever source appears later (GAME-10).
-        FSCMobiGlasRequests::Get().ClearModelRequests();
+        if (bOwnRequests) Requests.ClearModelRequests();
         return;
     }
     Source->Advance(DeltaSeconds);
@@ -103,10 +110,9 @@ void FSCMobiGlasModel::Refresh(float DeltaSeconds)
         }
     }
     if (bPreviewDirty) RefreshPreview();
-    // Route commands (sc.MobiGlas.*) act like the clicks they stand for, in the world they were issued in (one issued in
-    // an earlier session's world is dropped, cross-review round 3).
-    FSCMobiGlasRequests& Requests = FSCMobiGlasRequests::Get();
-    if (!Requests.ModelRequestsBelongTo(World)) Requests.ClearModelRequests();
+    // Route commands (sc.MobiGlas.*) act like the clicks they stand for, in the world they were issued in (cross-review
+    // rounds 3 and 4): another client's are neither applied nor consumed here.
+    if (!bOwnRequests) return;
     if (Requests.SelectGrid) if (const FSCGridPick P = PickFor(*Requests.SelectGrid); P.IsSet()) SelectGrid(Resolve(P)[0]);
     if (Requests.From) if (const FSCGridPick P = PickFor(*Requests.From); P.IsSet()) SetFrom(P);
     if (Requests.To) if (const FSCGridPick P = PickFor(*Requests.To); P.IsSet()) SetTo(P);
@@ -132,6 +138,11 @@ void FSCMobiGlasRequests::ClearModelRequests()
     AccessSelectedGroup.Reset();
     RequestWorld.Reset();
     bRequestTied = bRequestWorldNone = false;
+}
+
+bool FSCMobiGlasRequests::ModelRequestsOrphaned() const
+{
+    return bRequestTied && !bRequestWorldNone && !RequestWorld.IsValid();
 }
 
 bool FSCMobiGlasRequests::ModelRequestsBelongTo(const UWorld* World) const

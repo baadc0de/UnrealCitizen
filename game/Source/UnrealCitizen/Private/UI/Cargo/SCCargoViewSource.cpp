@@ -14,6 +14,7 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "UnrealClient.h"
+#include "UObject/ObjectKey.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCMobiGlas, Log, All);
 
@@ -62,7 +63,7 @@ public:
     }
 };
 
-FSubsystemSource GSubsystemSource;
+TMap<TObjectKey<USCCargoSubsystem>, TUniquePtr<FSubsystemSource>> GSubsystemSources;
 TUniquePtr<ISCCargoViewSource> GPreviewSource;
 FAutoConsoleCommandWithWorldAndArgs GMobiGlasCommand(TEXT("sc.MobiGlas"), TEXT("sc.MobiGlas [0|1]: open / close the mobiGlas (no argument: toggle)"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
@@ -148,7 +149,7 @@ FSCMobiGlasRequests& FSCMobiGlasRequests::Get()
 bool FSCMobiGlasRequests::QueueModelRequest(UWorld* World, TFunctionRef<void(FSCMobiGlasRequests&)> Set)
 {
     if (!World) World = SCViewerShell::ViewerWorld();
-    if (!SCCargoUI::GetSource(World))
+    if (!SCCargoUI::HasSource(World)) // a check only: no adapter an open form holds is touched (cross-review round 4)
     {
         UE_LOG(LogSCMobiGlas, Display, TEXT("MOBIGLAS_REQUEST refused: no cargo in this world (%s)"), World ? *World->GetName() : TEXT("none"));
         return false;
@@ -167,8 +168,21 @@ ISCCargoViewSource* GetSource(UWorld* World)
 {
     if (GPreviewSource) return GPreviewSource.Get();
     USCCargoSubsystem* Cargo = World ? World->GetSubsystem<USCCargoSubsystem>() : nullptr;
-    GSubsystemSource.Cargo = Cargo;
-    return Cargo ? &GSubsystemSource : nullptr;
+    if (!Cargo) return nullptr;
+    // One adapter per cargo subsystem, never pointed elsewhere (cross-review round 4): a client's form keeps acting on its
+    // own world's cargo however other clients look theirs up. Kept for the process (a few per play session).
+    TUniquePtr<FSubsystemSource>& Source = GSubsystemSources.FindOrAdd(Cargo);
+    if (!Source)
+    {
+        Source = MakeUnique<FSubsystemSource>();
+        Source->Cargo = Cargo;
+    }
+    return Source.Get();
+}
+
+bool HasSource(UWorld* World)
+{
+    return GPreviewSource.IsValid() || (World && World->GetSubsystem<USCCargoSubsystem>() != nullptr);
 }
 
 bool ViewerLocation(UWorld* World, FVector& Out)
@@ -191,6 +205,12 @@ TUniquePtr<ISCCargoViewSource> SwapSourceForTest(TUniquePtr<ISCCargoViewSource> 
 {
     Swap(GPreviewSource, Source);
     return Source;
+}
+const UObject* SourceTargetForTest(const ISCCargoViewSource* Source)
+{
+    for (const auto& [Key, Adapter] : GSubsystemSources)
+        if (Adapter.Get() == Source) return Adapter->Cargo.Get();
+    return nullptr;
 }
 #endif
 } // namespace SCCargoUI

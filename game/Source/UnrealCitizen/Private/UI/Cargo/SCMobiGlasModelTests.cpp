@@ -4,8 +4,13 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "Cargo/SCCargoSubsystem.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
+#include "SCViewerSubsystem.h"
+#include "UObject/StrongObjectPtr.h"
 #include "SCCargoViewSource.h"
 #include "SCMobiGlasModel.h"
 
@@ -98,8 +103,8 @@ bool FSCMobiGlasStaleRequestsTest::RunTest(const FString&)
 }
 
 // Route commands between sessions (cross-review round 3): a model command issued while there is no cargo source is
-// refused at once, so the next session's source never consumes it; one accepted in another world is dropped by a refresh
-// in this one.
+// refused at once, so the next session's source never consumes it; one accepted in another world is not applied by a
+// refresh in this one.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMobiGlasSessionRequestsTest, "SCBridge.UI.MobiGlasModel.SessionRequests", ModelTestFlags)
 bool FSCMobiGlasSessionRequestsTest::RunTest(const FString&)
 {
@@ -138,11 +143,81 @@ bool FSCMobiGlasSessionRequestsTest::RunTest(const FString&)
     TestEqual(TEXT("... and applied"), Source->Cancels, 1);
     Frame(Model, 0.016f);
     TestEqual(TEXT("... once"), Source->Cancels, 1);
-    // A command issued in another world (an earlier session's) is not applied by a refresh in this one.
+    // A command issued in another world is not applied by a refresh in this one; it stays for that world's model (another
+    // live client's, cross-review round 4: ClientWorlds).
     Command(TEXT("sc.MobiGlas.CancelJob"), TEXT("5"), Other);
     Frame(Model, 0.016f);
     TestEqual(TEXT("a cancel issued in another world is not applied here"), Source->Cancels, 1);
-    TestFalse(TEXT("... and is dropped"), Requests.CancelJob.IsSet());
+    TestTrue(TEXT("... nor consumed"), Requests.CancelJob.IsSet());
+    return !HasAnyErrors();
+}
+
+// Two clients (cross-review round 4), each model owned by its own viewer in its own game world, with the real cargo
+// subsystem adapters (no preview source): each model's source acts on its own world's cargo; client B's route command,
+// queued while A's form is open, leaves A's source on A's cargo; A's refresh does not take B's request, B's does.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMobiGlasClientWorldsTest, "SCBridge.UI.MobiGlasModel.ClientWorlds", ModelTestFlags)
+bool FSCMobiGlasClientWorldsTest::RunTest(const FString&)
+{
+    TUniquePtr<ISCCargoViewSource> Before = SCCargoUI::SwapSourceForTest(nullptr); // the real adapters only
+    const FSCMobiGlasRequests Saved = FSCMobiGlasRequests::Get();
+    const uint64 FrameBefore = GFrameCounter;
+    // A client: a game world with its cargo subsystem, a game instance whose world it is, and that instance's viewer.
+    struct FClient
+    {
+        UWorld* World = nullptr;
+        TStrongObjectPtr<UGameInstance> Instance;
+        TStrongObjectPtr<USCViewerSubsystem> Viewer;
+    };
+    FClient Clients[2];
+    for (FClient& C : Clients)
+    {
+        C.World = UWorld::CreateWorld(EWorldType::Game, false);
+        C.Instance.Reset(NewObject<UGameInstance>(GEngine));
+        FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+        Context.OwningGameInstance = C.Instance.Get();
+        Context.SetCurrentWorld(C.World); // the instance's world (UGameInstance::OnWorldChanged)
+        C.Viewer.Reset(NewObject<USCViewerSubsystem>(C.Instance.Get())); // not initialized: its world is the instance's
+    }
+    ON_SCOPE_EXIT
+    {
+        SCCargoUI::SwapSourceForTest(MoveTemp(Before));
+        FSCMobiGlasRequests::Get() = Saved;
+        GFrameCounter = FrameBefore;
+        for (FClient& C : Clients)
+        {
+            C.Viewer.Reset();
+            if (FWorldContext* Context = const_cast<FWorldContext*>(GEngine->GetWorldContextFromWorld(C.World))) Context->OwningGameInstance = nullptr;
+            C.Instance->OnWorldChanged(C.World, nullptr); // the instance lets go of the context
+            GEngine->DestroyWorldContext(C.World);
+            C.World->DestroyWorld(false);
+        }
+    };
+    UWorld* const WorldA = Clients[0].World;
+    UWorld* const WorldB = Clients[1].World;
+    const UObject* CargoA = WorldA->GetSubsystem<USCCargoSubsystem>();
+    const UObject* CargoB = WorldB->GetSubsystem<USCCargoSubsystem>();
+    if (!TestNotNull(TEXT("client A's cargo"), CargoA) || !TestNotNull(TEXT("client B's cargo"), CargoB)) return false;
+    TestTrue(TEXT("each viewer's world is its client's"), Clients[0].Viewer->GetWorld() == WorldA && Clients[1].Viewer->GetWorld() == WorldB);
+    FSCMobiGlasRequests& Requests = FSCMobiGlasRequests::Get();
+    Requests.ClearModelRequests();
+    FSCMobiGlasModel ModelA(Clients[0].Viewer.Get()), ModelB(Clients[1].Viewer.Get());
+    Frame(ModelB, 0.016f);
+    Frame(ModelA, 0.016f); // A refreshed last
+    TestTrue(TEXT("A's model acts on A's cargo"), ModelA.HasSource() && SCCargoUI::SourceTargetForTest(ModelA.GetSource()) == CargoA);
+    TestTrue(TEXT("B's model acts on B's cargo"), ModelB.HasSource() && SCCargoUI::SourceTargetForTest(ModelB.GetSource()) == CargoB);
+    // B issues a route command while A's form is open: A's buttons still act on A's cargo.
+    IConsoleObject* Object = IConsoleManager::Get().FindConsoleObject(TEXT("sc.MobiGlas.From"));
+    IConsoleCommand* From = Object ? Object->AsCommand() : nullptr;
+    if (!TestNotNull(TEXT("sc.MobiGlas.From"), From)) return false;
+    From->Execute(TArray<FString>{FString(TEXT("ship"))}, WorldB, *GLog);
+    TestTrue(TEXT("B's command is queued"), Requests.From.IsSet());
+    TestTrue(TEXT("queuing B's command leaves A's source on A's cargo"), SCCargoUI::SourceTargetForTest(ModelA.GetSource()) == CargoA);
+    // A's refresh (its owning world is A) does not take B's request; B's refresh does.
+    Frame(ModelA, 0.016f);
+    TestTrue(TEXT("A's refresh leaves B's request queued"), Requests.From.IsSet());
+    TestTrue(TEXT("... and A's source still on A's cargo"), SCCargoUI::SourceTargetForTest(ModelA.GetSource()) == CargoA);
+    Frame(ModelB, 0.016f);
+    TestFalse(TEXT("B's refresh takes it"), Requests.From.IsSet());
     return !HasAnyErrors();
 }
 

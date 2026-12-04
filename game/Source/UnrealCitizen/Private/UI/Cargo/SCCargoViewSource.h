@@ -43,6 +43,8 @@ namespace SCCargoUI
 {
 /** The active source: the preview when enabled, else the world's cargo subsystem, else null (no cargo). */
 ISCCargoViewSource* GetSource(UWorld* World);
+/** Whether GetSource(World) has a source, without looking one up (no side effect on any adapter). */
+bool HasSource(UWorld* World);
 /** The player's camera location (cm), the viewer point for "nearby". */
 bool ViewerLocation(UWorld* World, FVector& Out);
 
@@ -53,6 +55,8 @@ TUniquePtr<ISCCargoViewSource> MakePreviewSource(UWorld* World);
 #if WITH_DEV_AUTOMATION_TESTS
 /** Tests: puts Source in the preview's place (null: none) and hands back what was there, to be put back. */
 TUniquePtr<ISCCargoViewSource> SwapSourceForTest(TUniquePtr<ISCCargoViewSource> Source);
+/** The cargo subsystem a GetSource adapter acts on (null: not an adapter, or its cargo is gone). */
+const UObject* SourceTargetForTest(const ISCCargoViewSource* Source);
 #endif
 } // namespace SCCargoUI
 
@@ -81,9 +85,11 @@ struct FSCMobiGlasRequests
      *  source (between PIE sessions, say); otherwise Set fills it in and the queued requests belong to World (earlier ones
      *  of another world are dropped first). World null: the command's caller gave none, the viewer's world is taken. */
     bool QueueModelRequest(UWorld* World, TFunctionRef<void(FSCMobiGlasRequests&)> Set);
-    /** The queued model requests were issued in World (or by code that named no world): a refresh in another world drops
-     *  them instead of applying them. */
+    /** The queued model requests were issued in World (or by code that named no world): only a model of that world
+     *  applies and consumes them (another client's model leaves them, cross-review round 4). */
     bool ModelRequestsBelongTo(const UWorld* World) const;
+    /** The world the queued model requests were issued in is gone: any model drops them. */
+    bool ModelRequestsOrphaned() const;
 
 private:
     TWeakObjectPtr<UWorld> RequestWorld; // the world the queued model requests were issued in
