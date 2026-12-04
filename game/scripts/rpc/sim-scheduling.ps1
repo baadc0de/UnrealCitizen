@@ -26,10 +26,12 @@ if (-not $NoStart) {
     $p = Start-SCViewer -Game -Extra $extra -Log 'UCSimScheduling.log' -Visible:$Visible
 }
 try {
-    if ($Scenario) {
-        $w = Invoke-SC /wait @{ until = 'settled'; timeout_s = 900 } -TimeoutSec 960
-        Log "scenario $Scenario settled: $($w.ok) after $($w.waited_s) s"
-    }
+    # Settled before the first phase, also without a scenario: the game's start loads its default environment (an archive
+    # export, cold minutes of every core, then its import on the game thread), which measured inside the phases is the
+    # load's lateness, not the scheduler's (WP-F9 PR 1, the quiet-machine run of 2026-12-04).
+    $w = Invoke-SC /wait @{ until = 'settled'; timeout_s = 900 } -TimeoutSec 960
+    Log "$(if ($Scenario) { "scenario $Scenario" } else { 'start' }) settled: $($w.ok) after $($w.waited_s) s"
+    if (-not $w.ok) { throw "the game did not settle before the phases: $($w | ConvertTo-Json -Compress -Depth 4)" }
     Invoke-SC /sim/debug @{ on = $true } | Out-Null
     Invoke-SC /sim/driver @{ on = $true } | Out-Null
     Start-Sleep -Seconds 2
