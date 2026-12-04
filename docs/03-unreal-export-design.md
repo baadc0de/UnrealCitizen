@@ -363,6 +363,14 @@ archive-reading CLI child (`--p4k`), so levels and packs come from one archive e
 auto-discovered; the host reads it as `USCViewerSubsystem::GetArchivePath()`. The generated header carries it in both
 copies (`crates/scbridge-ffi/include/scbridge.h` and the plugin's `SCBridgeLib/include/scbridge.h`).
 
+The cache explains itself through two more (WP-H pipeline). `sc_cache_stats` and `sc_cache_info` stay as above, byte
+for byte; `sc_cache_stats2(sc_handle *, sc_cache_info2 *out, size_t size, size_t *full_size)` is the snapshot that can
+grow: `sc_cache_info2` is `sc_cache_info`'s fields followed by `evicted_bytes` and `over_cap_bytes`, the library writes
+no more than the caller's `size` and returns its own in `full_size`, so a caller built against an older or newer header
+reads only what both know. `sc_cache_events(sc_handle *, char **out_json)` returns, and forgets, why lookups missed
+(absent, evicted, key differs, removed, corrupt, unverified) and which unlisted files were adopted, as a JSON array of
+strings. The editor uses both (`FSCBridgeClient::CacheStats`).
+
 All strings, including explicit p4k and cache paths, must be NUL-terminated UTF-8.
 NULL p4k auto-discovers the install; NULL cache disables persistence. The host
 resolves its launch-directory cache setting to an **absolute path** before UE
