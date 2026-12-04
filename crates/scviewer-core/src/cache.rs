@@ -1036,10 +1036,17 @@ mod tests {
         used_at(&c, "before.tar", 10);
         used_at(&c, "used-by-a.tar", 30);
         // Run A: another process, alive, that began at 25 and has used the second entry.
+        // One process, no shell around it and none of this test's handles: killing it leaves nothing behind.
+        use std::process::{Command, Stdio};
         #[cfg(windows)]
-        let mut a = std::process::Command::new("cmd").args(["/C", "ping -n 120 127.0.0.1 >NUL"]).spawn().unwrap();
+        let mut run = Command::new("ping");
+        #[cfg(windows)]
+        run.args(["-n", "120", "127.0.0.1"]);
         #[cfg(not(windows))]
-        let mut a = std::process::Command::new("sleep").arg("120").spawn().unwrap();
+        let mut run = Command::new("sleep");
+        #[cfg(not(windows))]
+        run.arg("120");
+        let mut a = run.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let started = process_started(a.id()).expect("the child is running");
         let mut manifest = c.manifest().unwrap();
         manifest.pins.push(Pin { pid: a.id(), started, since: 25 });
