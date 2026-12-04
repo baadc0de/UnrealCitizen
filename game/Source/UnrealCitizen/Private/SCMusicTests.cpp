@@ -53,7 +53,10 @@ bool FSCMusicArchiveChangeTest::RunTest(const FString&)
     TestEqual(TEXT("... as the current one"), Music->GetCurrentId(), FString(TEXT("archive_cue")));
     Music->ResetArchive();
     TestTrue(TEXT("the archive cue is stopped"), Music->GetCurrentId().IsEmpty());
-    TestTrue(TEXT("only the prepared cue is listed"), Music->GetCues().IsEmpty() || Music->GetCues()[0].Id == TEXT("prepared_cue"));
+    // The prepared rows stay whatever the voice decision was (cross-review round 3): exactly the prepared cue.
+    TArray<FString> Listed;
+    for (const FSCMusicCue& Cue : Music->GetCues()) Listed.Add(Cue.Id);
+    TestEqual(TEXT("exactly the prepared cue is listed"), FString::Join(Listed, TEXT(",")), FString(TEXT("prepared_cue")));
 
     // GAME-6: the wave given with SetPrepared loads through the streamable manager (no LoadObject in the tick): pending
     // or settled, and once the loader has run it is the sound wave the voice would play.

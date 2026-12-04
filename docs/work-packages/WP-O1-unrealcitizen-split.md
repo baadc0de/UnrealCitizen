@@ -501,7 +501,10 @@ one that does not). When that world is cleaned up or the game instance's world c
 Starting or Running, the run fails with "the world changed while the scenario ran" (`SCENARIO world_lost`, then
 `SCENARIO_FAILED`); it is not restarted in the new world (a restart is a later choice of the owner's). The cargo setup is
 applied once per run, not once per world: once the run's world is cleaned up (or the run failed) the game instance's
-next world's cargo subsystem is not handed it (`UUCScenarioSubsystem::WorldStep`, `HandsCargoSetupTo`, tested). The
+next world's cargo subsystem is not handed it (`UUCScenarioSubsystem::WorldStep`, `ClaimCargoSetup`, tested). The
+run's world is bound by whichever comes first, the run's tick or the cargo's request for the setup, so the setup is only
+ever handed to a bound world and a cleanup right after that handoff is the run's; until the world plays as the game
+instance's, the cargo does not read the setup and asks again. The
 setup lives on the `UUCSettings` class default object, which every game instance of the process shares (two PIE clients
 run one scenario each): a run lets go of it when its world goes, when it fails and when it ends, and it is cleared only
 when no other run still holds it (`ReleaseCargoSetup`; `UnrealCitizen.Scenario.PIE.WorldCleanup`). Moving it into the
@@ -520,7 +523,9 @@ Without a scenario the game behaves as before (the command line and the menus de
 order: the hangar streams alone and is on screen early, then the vehicle and the body, then the boxes. An environment
 that did not come fails the run before the vehicle is asked for. The boxes come one at a time in the order they were
 asked for, a prepared one streamed and any other exported from the archive, through one slot, so a box stream and an
-archive export never overlap (the archive path never takes a box that has a prepared level, in either order).
+archive export never overlap (the archive path never takes a box that has a prepared level, in either order). A box
+that settles (adopted or failed) ends that tick's queue work, so the scenario sees a failed box before the next one
+starts.
 
 `-SCParallelStart` streams the prepared levels together instead, for measuring
 (`USCViewerSubsystem::StreamsPreparedTogether`): `LoadPreparedEntity` may start while a prepared environment streams

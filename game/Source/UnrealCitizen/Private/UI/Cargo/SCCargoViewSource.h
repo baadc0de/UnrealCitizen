@@ -4,6 +4,8 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Cargo/SCCargoTypes.h"
+#include "Templates/Function.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 #include "SCViewerShell.h" // the viewer world and the menu (mobiGlas) open state
 
 class UWorld;
@@ -75,4 +77,15 @@ struct FSCMobiGlasRequests
     /** The requests the model applies (grid, from, to, layer, amount, confirm, cancel, access): consumed by a refresh, and
      *  dropped by one that finds no cargo source (they never wait for a source that appears later). */
     void ClearModelRequests();
+    /** A route command's model request (cross-review round 3): refused (false, nothing queued) when World has no cargo
+     *  source (between PIE sessions, say); otherwise Set fills it in and the queued requests belong to World (earlier ones
+     *  of another world are dropped first). World null: the command's caller gave none, the viewer's world is taken. */
+    bool QueueModelRequest(UWorld* World, TFunctionRef<void(FSCMobiGlasRequests&)> Set);
+    /** The queued model requests were issued in World (or by code that named no world): a refresh in another world drops
+     *  them instead of applying them. */
+    bool ModelRequestsBelongTo(const UWorld* World) const;
+
+private:
+    TWeakObjectPtr<UWorld> RequestWorld; // the world the queued model requests were issued in
+    bool bRequestTied = false, bRequestWorldNone = false;
 };

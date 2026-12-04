@@ -528,5 +528,27 @@ bool UUCScenarioSubsystem::HandsCargoSetupTo(const UWorld* World) const
 {
     if (State != EState::Loading && State != EState::Starting && State != EState::Running) return false;
     if (!GCargoSetupHolders.Contains(this) || bRunWorldLost) return false;
-    return !bRunWorldBound || World == RunWorld.Get();
+    return bRunWorldBound && World && World == RunWorld.Get();
+}
+
+UUCScenarioSubsystem::ECargoHandoff UUCScenarioSubsystem::ClaimCargoSetup(UWorld* World)
+{
+    const UGameInstance* Instance = GetGameInstance();
+    return ClaimCargoSetup(World, World && World->HasBegunPlay() && Instance && Instance->GetWorld() == World);
+}
+
+UUCScenarioSubsystem::ECargoHandoff UUCScenarioSubsystem::ClaimCargoSetup(UWorld* World, bool bEligible)
+{
+    if (State != EState::Loading && State != EState::Starting && State != EState::Running) return ECargoHandoff::Refused;
+    if (!GCargoSetupHolders.Contains(this) || bRunWorldLost) return ECargoHandoff::Refused;
+    if (!bRunWorldBound)
+    {
+        // The run binds its world here when the cargo asks first (cross-review round 3): a cleanup of that world from now on
+        // is the run's (OnWorldCleanup), so the game instance's next world is refused the setup and the run fails with
+        // the reason. Not yet a world that plays as the game instance's: asked again on the next cargo tick.
+        if (!bEligible) return ECargoHandoff::NotYet;
+        RunWorld = World;
+        bRunWorldBound = true;
+    }
+    return World == RunWorld.Get() ? ECargoHandoff::Handed : ECargoHandoff::Refused;
 }

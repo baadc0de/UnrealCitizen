@@ -141,22 +141,46 @@ bool USCCargoSubsystem::ArePreparedBoxesReady() const
     return true;
 }
 
+bool USCCargoSubsystem::DescribeBox(const FString& Entity, FString& OutState, bool& bOutFromPreparedLevel) const
+{
+    const FSCCargoBoxLibrary::FEntry* E = State ? State->Library.Find(Entity) : nullptr;
+    if (!E) return false;
+    using EState = FSCCargoBoxLibrary::EState;
+    switch (E->State)
+    {
+    case EState::Queued: OutState = TEXT("queued"); break;
+    case EState::Streaming: OutState = TEXT("streaming"); break;
+    case EState::Exporting: OutState = TEXT("exporting"); break;
+    case EState::Parsing: OutState = TEXT("parsing"); break;
+    case EState::Importing: OutState = TEXT("importing"); break;
+    case EState::Ready: OutState = TEXT("ready"); break;
+    case EState::Failed: OutState = TEXT("failed: ") + E->Error; break;
+    }
+    // A prepared box keeps its level (its actor is the template); an archive import has none.
+    bOutFromPreparedLevel = E->State == EState::Ready && E->Level != nullptr;
+    return true;
+}
+
 void USCCargoSubsystem::TryScenario()
 {
     USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetWorld());
     if (!Viewer) return;
     if (!State->bScenarioTried)
     {
-        State->bScenarioTried = true;
         const UUCSettings* Settings = UUCSettings::Get();
+        // Only in the run's own world: the settings are shared by the process's game instances, and a run whose world went
+        // (or that failed) does not hand them to its game instance's next world (cross-review round 2). The run binds this
+        // world when it hands the setup over; until it can (the world does not play yet), the setup is not read at all and
+        // asked for again on the next tick (round 3).
+        UUCScenarioSubsystem* Run = Settings->bScenarioOwnsScene ? UUCScenarioSubsystem::Get(GetWorld()) : nullptr;
+        const UUCScenarioSubsystem::ECargoHandoff Handoff = Run ? Run->ClaimCargoSetup(GetWorld()) : UUCScenarioSubsystem::ECargoHandoff::Handed;
+        if (Handoff == UUCScenarioSubsystem::ECargoHandoff::NotYet) return;
+        State->bScenarioTried = true;
         FString Error;
         if (Settings->bScenarioOwnsScene)
         {
-            // WP-O1-4: a scenario's cargo setup, as it was prepared (none when the scenario names none or was refused). Only
-            // in the run's own world: the settings are shared by the process's game instances, and a run whose world went
-            // (or that failed) does not hand them to its game instance's next world (cross-review round 2).
-            const UUCScenarioSubsystem* Run = UUCScenarioSubsystem::Get(GetWorld());
-            if (Settings->ScenarioCargoJson.IsEmpty() || (Run && !Run->HandsCargoSetupTo(GetWorld()))) return;
+            // WP-O1-4: a scenario's cargo setup, as it was prepared (none when the scenario names none or was refused).
+            if (Settings->ScenarioCargoJson.IsEmpty() || Handoff == UUCScenarioSubsystem::ECargoHandoff::Refused) return;
             if (!FSCCargoScenario::Parse(Settings->ScenarioCargoJson, State->Scenario, Error))
             {
                 UE_LOG(LogSCCargo, Error, TEXT("CARGO_SCENARIO failed: the scenario's cargo setup %s: %s"), *Settings->ScenarioCargoName, *Error);

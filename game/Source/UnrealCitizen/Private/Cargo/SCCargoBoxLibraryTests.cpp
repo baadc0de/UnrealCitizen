@@ -187,11 +187,16 @@ bool FSCCargoBoxLibrarySerialTest::RunTest(const FString&)
     Library.Tick(nullptr, Fixture.World, &Levels, false);
     TestTrue(TEXT("nothing else starts while it streams"), State(TEXT("Hollow")) == EState::Queued && State(TEXT("Last")) == EState::Queued);
     Fixture.Stream();
+    // A box settling ends the tick's queue work (main's single slot; cross-review round 3): the next starts a tick later.
     Library.Tick(nullptr, Fixture.World, &Levels, false);
-    TestTrue(TEXT("the first is adopted and the second starts"), State(TEXT("First")) == EState::Ready && State(TEXT("Hollow")) == EState::Streaming && State(TEXT("Last")) == EState::Queued);
+    TestTrue(TEXT("the first is adopted, and nothing else starts in that tick"), State(TEXT("First")) == EState::Ready && State(TEXT("Hollow")) == EState::Queued && State(TEXT("Last")) == EState::Queued);
+    Library.Tick(nullptr, Fixture.World, &Levels, false);
+    TestTrue(TEXT("the second starts on the next tick"), State(TEXT("Hollow")) == EState::Streaming && State(TEXT("Last")) == EState::Queued);
     Fixture.Stream();
     Library.Tick(nullptr, Fixture.World, &Levels, false);
-    TestTrue(TEXT("a box that fails does not hold the queue"), State(TEXT("Hollow")) == EState::Failed && State(TEXT("Last")) == EState::Streaming);
+    TestTrue(TEXT("a box that fails: nothing else starts in that tick"), State(TEXT("Hollow")) == EState::Failed && State(TEXT("Last")) == EState::Queued);
+    Library.Tick(nullptr, Fixture.World, &Levels, false);
+    TestTrue(TEXT("... and it does not hold the queue"), State(TEXT("Last")) == EState::Streaming);
     TestFalse(TEXT("not settled yet"), Library.IsSettled());
     Fixture.Stream();
     Library.Tick(nullptr, Fixture.World, &Levels, false);
@@ -228,7 +233,7 @@ bool FSCCargoBoxLibraryArchiveQueueTest::RunTest(const FString&)
         FSCCargoBoxLibrary Library;
         for (const auto& [Entity, SCU] : Boxes) Library.Request(Entity);
         Library.Request(TEXT("Unprepared"));
-        for (int32 Round = 0; Round < 8 && !Library.IsSettled(); ++Round)
+        for (int32 Round = 0; Round < 16 && !Library.IsSettled(); ++Round) // one at a time: a start and a settle per box
         {
             Library.Tick(Viewer, Fixture.World, &Levels, bTogether);
             for (const auto& [Entity, SCU] : Boxes)
@@ -316,8 +321,10 @@ bool FSCCargoBoxLibraryMixedTest::RunTest(const FString&)
     Fixture.Stream();
     Library.Tick(Viewer, Fixture.World, &Levels, false);
     TestTrue(TEXT("the first is adopted"), StateOf(Library, TEXT("Before")) == EState::Ready);
+    TestTrue(TEXT("... and the archive path does not start in the tick a prepared box settled (round 3)"), StateOf(Library, TEXT("Unprepared")) == EState::Queued);
+    Library.Tick(Viewer, Fixture.World, &Levels, false);
     TestTrue(TEXT("then the archive path takes the next in order (and fails: no archive)"), StateOf(Library, TEXT("Unprepared")) == EState::Failed);
-    TestTrue(TEXT("the later prepared box did not jump the queue"), StateOf(Library, TEXT("After")) == EState::Queued);
+    TestTrue(TEXT("the later prepared box did not jump the queue, nor start in the tick the archive box settled"), StateOf(Library, TEXT("After")) == EState::Queued);
     Library.Tick(Viewer, Fixture.World, &Levels, false);
     TestTrue(TEXT("then the later prepared box streams"), StateOf(Library, TEXT("After")) == EState::Streaming);
     Fixture.Stream();

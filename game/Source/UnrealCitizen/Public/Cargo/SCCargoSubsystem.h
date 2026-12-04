@@ -117,6 +117,9 @@ public:
     /** WP-O1-4b-3: every box the prepared cargo setup names has come (its template ready); true without one. The scenario
      *  reports running only then (a box that failed fails it: UUCSettings::ScenarioCargoProblem). */
     bool ArePreparedBoxesReady() const;
+    /** This world's box library entry for Entity (a witness for tests): its state ("queued" ... "ready", "failed: <why>")
+     *  and whether it is ready from its prepared level (not an archive import). False when Entity was never requested. */
+    bool DescribeBox(const FString& Entity, FString& OutState, bool& bOutFromPreparedLevel) const;
     /** WP-O1-4b-3c: a prepared setup's extra vehicles and obstacles are placed (Ready); true without any. One that fails
      *  fails the setup (FailScenario, the scenario with it). */
     bool ArePreparedInstancesReady(int32* OutReady = nullptr, bool* OutLoading = nullptr) const;

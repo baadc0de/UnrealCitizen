@@ -59,8 +59,9 @@ void USCMusicSubsystem::ResetArchive()
     ReadingId.Reset();
     Cues.Reset();
     LibraryCues.Reset();
-    if (bKeep) RebuildCues(); // the prepared rows stay listed (bumps the revision)
-    else ++CuesRevision;
+    // The prepared rows stay listed whatever happened to the voice (cross-review round 3): a prepared cue still plays when
+    // an archive cue was the current one. RebuildCues bumps the revision.
+    RebuildCues();
     bCatalogueLoaded = false;
     CatalogueError = FText::GetEmpty();
 }

@@ -745,7 +745,7 @@ bool FUCScenarioWorldTest::RunTest(const FString&)
         TestTrue(FString(TEXT("nothing of a run to lose in state ")) + S::StateName(Idle), S::WorldStep(Idle, true, true, A, B, true) == EStep::Keep);
 
     // The subsystem: its world's cleanup takes the cargo setup away at once, and the next tick fails the run with the reason.
-    AddExpectedError(TEXT("SCENARIO_FAILED id= the world changed while the scenario ran"), EAutomationExpectedErrorFlags::Contains, 2);
+    AddExpectedError(TEXT("SCENARIO_FAILED id= the world changed while the scenario ran"), EAutomationExpectedErrorFlags::Contains, 3);
     UUCSettings* Settings = UUCSettings::Get();
     const FString SavedJson = Settings->ScenarioCargoJson, SavedProblem = Settings->ScenarioCargoProblem;
     const TMap<FString, FString> SavedLevels = Settings->ScenarioCargoLevels;
@@ -796,12 +796,28 @@ bool FUCScenarioWorldTest::RunTest(const FString&)
     First->OnWorldCleanup(A, true, true);
     TestTrue(TEXT("one run's world going leaves the setup to the other run"),
              !Settings->ScenarioCargoJson.IsEmpty() && Settings->ScenarioCargoLevels.Contains(TEXT("Box")));
-    TestFalse(TEXT("... the lost run's next world is not handed it"), First->HandsCargoSetupTo(B));
-    TestTrue(TEXT("... the other run still is"), Other->HandsCargoSetupTo(B));
+    TestFalse(TEXT("... the lost run's next world is not handed it"), First->HandsCargoSetupTo(B) || First->ClaimCargoSetup(B, true) != S::ECargoHandoff::Refused);
+    TestTrue(TEXT("... the other run still is"), Other->ClaimCargoSetup(B, true) == S::ECargoHandoff::Handed && Other->HandsCargoSetupTo(B));
     TestFalse(TEXT("the lost run fails on its next tick"), First->StepWorld(B));
     TestTrue(TEXT("... and its failure leaves the setup to the other run too"),
              First->GetState() == S::EState::Failed && !Settings->ScenarioCargoJson.IsEmpty() && Settings->ScenarioCargoLevels.Contains(TEXT("Box")));
     TestTrue(TEXT("the last run to let go clears it"), Other->ReleaseCargoSetup() && Settings->ScenarioCargoJson.IsEmpty() && Settings->ScenarioCargoLevels.IsEmpty());
+
+    // The cargo asks for the setup before the run's first tick (cross-review round 3): the run binds the world then, so a
+    // cleanup right after that first handoff is the run's, and the game instance's next world is refused the setup.
+    S* Early = NewObject<S>(NewObject<UGameInstance>(GEngine));
+    Early->State = S::EState::Loading;
+    Early->HoldCargoSetupForTest();
+    ON_SCOPE_EXIT { Early->ReleaseCargoSetup(); };
+    TestTrue(TEXT("a world that does not play yet is not handed the setup, nor bound"),
+             Early->ClaimCargoSetup(A, false) == S::ECargoHandoff::NotYet && !Early->bRunWorldBound);
+    TestTrue(TEXT("the first world that plays is handed it, and bound"), Early->ClaimCargoSetup(A, true) == S::ECargoHandoff::Handed &&
+                                                                             Early->bRunWorldBound && Early->RunWorld.Get() == A);
+    Early->OnWorldCleanup(A, true, true); // no scenario tick in between
+    TestTrue(TEXT("its cleanup right after the handoff is the run's"), Early->bRunWorldLost);
+    TestTrue(TEXT("... the next world is refused the setup"), Early->ClaimCargoSetup(B, true) == S::ECargoHandoff::Refused);
+    TestFalse(TEXT("... and the run's first tick fails it"), Early->StepWorld(B));
+    TestEqual(TEXT("... with what happened"), Early->GetProblem(), FString(TEXT("the world changed while the scenario ran")));
     // A run that already ended keeps its state through a cleanup.
     S* Refused = NewObject<S>(NewObject<UGameInstance>(GEngine));
     Refused->State = S::EState::Refused;

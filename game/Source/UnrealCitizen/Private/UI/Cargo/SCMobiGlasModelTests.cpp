@@ -4,6 +4,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
 #include "SCCargoViewSource.h"
 #include "SCMobiGlasModel.h"
 
@@ -92,6 +94,55 @@ bool FSCMobiGlasStaleRequestsTest::RunTest(const FString&)
     TestEqual(TEXT("a live request is applied"), Source->Cancels, 1);
     Frame(Model, 0.016f);
     TestEqual(TEXT("... once"), Source->Cancels, 1);
+    return !HasAnyErrors();
+}
+
+// Route commands between sessions (cross-review round 3): a model command issued while there is no cargo source is
+// refused at once, so the next session's source never consumes it; one accepted in another world is dropped by a refresh
+// in this one.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMobiGlasSessionRequestsTest, "SCBridge.UI.MobiGlasModel.SessionRequests", ModelTestFlags)
+bool FSCMobiGlasSessionRequestsTest::RunTest(const FString&)
+{
+    TUniquePtr<ISCCargoViewSource> Before = SCCargoUI::SwapSourceForTest(nullptr);
+    const FSCMobiGlasRequests Saved = FSCMobiGlasRequests::Get();
+    const uint64 FrameBefore = GFrameCounter;
+    UWorld* Other = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT
+    {
+        SCCargoUI::SwapSourceForTest(MoveTemp(Before));
+        FSCMobiGlasRequests::Get() = Saved;
+        GFrameCounter = FrameBefore;
+        Other->DestroyWorld(false);
+    };
+    auto Command = [this](const TCHAR* Name, const TCHAR* Arg, UWorld* World) {
+        IConsoleObject* Object = IConsoleManager::Get().FindConsoleObject(Name);
+        IConsoleCommand* Cmd = Object ? Object->AsCommand() : nullptr;
+        if (!TestNotNull(FString(TEXT("the command ")) + Name, Cmd)) return;
+        Cmd->Execute(TArray<FString>{FString(Arg)}, World, *GLog);
+    };
+    FSCMobiGlasRequests& Requests = FSCMobiGlasRequests::Get();
+    Requests.ClearModelRequests();
+    FSCMobiGlasModel Model(nullptr);
+    // Between sessions: no cargo source, no refresh. The command is refused when it is issued.
+    Command(TEXT("sc.MobiGlas.CancelJob"), TEXT("3"), nullptr);
+    TestFalse(TEXT("a cancel issued with no cargo is not queued"), Requests.CancelJob.IsSet());
+    // The next session's source appears before the first refresh: nothing latched fires against it.
+    FCountingSource* Source = new FCountingSource;
+    SCCargoUI::SwapSourceForTest(TUniquePtr<ISCCargoViewSource>(Source));
+    Frame(Model, 0.016f);
+    TestEqual(TEXT("the new source's first refresh cancels nothing"), Source->Cancels, 0);
+    // With the source there, a command is queued and applied once.
+    Command(TEXT("sc.MobiGlas.CancelJob"), TEXT("4"), nullptr);
+    TestTrue(TEXT("a cancel issued with cargo is queued"), Requests.CancelJob.IsSet());
+    Frame(Model, 0.016f);
+    TestEqual(TEXT("... and applied"), Source->Cancels, 1);
+    Frame(Model, 0.016f);
+    TestEqual(TEXT("... once"), Source->Cancels, 1);
+    // A command issued in another world (an earlier session's) is not applied by a refresh in this one.
+    Command(TEXT("sc.MobiGlas.CancelJob"), TEXT("5"), Other);
+    Frame(Model, 0.016f);
+    TestEqual(TEXT("a cancel issued in another world is not applied here"), Source->Cancels, 1);
+    TestFalse(TEXT("... and is dropped"), Requests.CancelJob.IsSet());
     return !HasAnyErrors();
 }
 

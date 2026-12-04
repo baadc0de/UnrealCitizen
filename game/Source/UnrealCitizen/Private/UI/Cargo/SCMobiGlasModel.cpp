@@ -103,8 +103,10 @@ void FSCMobiGlasModel::Refresh(float DeltaSeconds)
         }
     }
     if (bPreviewDirty) RefreshPreview();
-    // Route commands (sc.MobiGlas.*) act like the clicks they stand for.
+    // Route commands (sc.MobiGlas.*) act like the clicks they stand for, in the world they were issued in (one issued in
+    // an earlier session's world is dropped, cross-review round 3).
     FSCMobiGlasRequests& Requests = FSCMobiGlasRequests::Get();
+    if (!Requests.ModelRequestsBelongTo(World)) Requests.ClearModelRequests();
     if (Requests.SelectGrid) if (const FSCGridPick P = PickFor(*Requests.SelectGrid); P.IsSet()) SelectGrid(Resolve(P)[0]);
     if (Requests.From) if (const FSCGridPick P = PickFor(*Requests.From); P.IsSet()) SetFrom(P);
     if (Requests.To) if (const FSCGridPick P = PickFor(*Requests.To); P.IsSet()) SetTo(P);
@@ -128,6 +130,15 @@ void FSCMobiGlasRequests::ClearModelRequests()
     bConfirm = false;
     CancelJob.Reset();
     AccessSelectedGroup.Reset();
+    RequestWorld.Reset();
+    bRequestTied = bRequestWorldNone = false;
+}
+
+bool FSCMobiGlasRequests::ModelRequestsBelongTo(const UWorld* World) const
+{
+    if (!bRequestTied) return true; // set by code in this frame, not by a route command
+    if (bRequestWorldNone) return World == nullptr;
+    return RequestWorld.IsValid() && RequestWorld.Get() == World;
 }
 
 const FSCCargoGridView* FSCMobiGlasModel::FindGrid(int32 GridId) const

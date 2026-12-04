@@ -119,13 +119,14 @@ const FString* FSCCargoBoxLibrary::FirstQueued() const
     return Order.FindByPredicate([this](const FString& E) { return Entries[E].State == EState::Queued; });
 }
 
-void FSCCargoBoxLibrary::StepPrepared(UWorld* World, const TMap<FString, FString>& Levels, bool bSerial, bool bSceneIdle)
+bool FSCCargoBoxLibrary::StepPrepared(UWorld* World, const TMap<FString, FString>& Levels, bool bSerial, bool bSceneIdle)
 {
     // bSerial (the default): one box at a time, prepared or exported, in the order they were requested (main's single
     // slot): a prepared one starts when it is the first queued entity, nothing streams, no archive export runs, and the
-    // scene's loads are done (bSceneIdle). Otherwise (-SCParallelStart) they stream beside each other and beside the ship's,
-    // the hangar's and the body's levels (no archive, no import budget to share): every queued one is requested at once.
-    // Either way each is adopted when its own level is visible, and one that fails fails alone.
+    // scene's loads are done (bSceneIdle); a box settled (adopted or failed) ends the tick's queue work, as main's slot did,
+    // so the scenario sees a failure before another load starts. Otherwise (-SCParallelStart) they stream beside each other
+    // and beside the ship's, the hangar's and the body's levels (no archive, no import budget to share): every queued one is
+    // requested at once. Either way each is adopted when its own level is visible, and one that fails fails alone.
     for (const FString& Entity : Order)
     {
         FEntry& E = Entries[Entity];
@@ -141,6 +142,7 @@ void FSCCargoBoxLibrary::StepPrepared(UWorld* World, const TMap<FString, FString
             {
                 E.Level = nullptr;
                 Fail(Entity, TEXT("cannot stream the prepared box level ") + *Prepared);
+                if (bSerial) return true;
                 continue;
             }
             E.State = EState::Streaming;
@@ -150,6 +152,7 @@ void FSCCargoBoxLibrary::StepPrepared(UWorld* World, const TMap<FString, FString
         if (E.Level->GetLevelStreamingState() == ELevelStreamingState::FailedToLoad)
         {
             Fail(Entity, TEXT("the prepared box level did not load: ") + E.Level->GetWorldAssetPackageName());
+            if (bSerial) return true;
             continue;
         }
         ULevel* Level = E.Level->GetLoadedLevel();
@@ -157,13 +160,11 @@ void FSCCargoBoxLibrary::StepPrepared(UWorld* World, const TMap<FString, FString
         ASCVehicle* Template = nullptr;
         for (AActor* Actor : Level->Actors)
             if ((Template = Cast<ASCVehicle>(Actor)) != nullptr) break;
-        if (!Template)
-        {
-            Fail(Entity, TEXT("the prepared box level holds no box"));
-            continue;
-        }
-        Adopt(Entity, Template, TEXT("prepared"));
+        if (!Template) Fail(Entity, TEXT("the prepared box level holds no box"));
+        else Adopt(Entity, Template, TEXT("prepared"));
+        if (bSerial) return true;
     }
+    return false;
 }
 
 void FSCCargoBoxLibrary::Tick(USCViewerSubsystem* Viewer, UWorld* World, const TMap<FString, FString>* PreparedLevels, TOptional<bool> Together)
@@ -173,8 +174,8 @@ void FSCCargoBoxLibrary::Tick(USCViewerSubsystem* Viewer, UWorld* World, const T
     const TMap<FString, FString>& Levels = PreparedLevels ? *PreparedLevels : UUCSettings::Get()->ScenarioCargoLevels;
     const bool bSerial = !Together.Get(USCViewerSubsystem::StreamsPreparedTogether());
     // No viewer (a test): no scene loads to wait for.
-    StepPrepared(World, Levels, bSerial, /*bSceneIdle=*/!Viewer || !Viewer->IsBusy());
-    if (!Viewer) return;
+    const bool bSettled = StepPrepared(World, Levels, bSerial, /*bSceneIdle=*/!Viewer || !Viewer->IsBusy());
+    if (!Viewer || bSettled) return; // bSettled: a prepared box settled in the default order, nothing else starts this tick
     if (Running.IsEmpty())
     {
         // Archive exports: one at a time, the next queued entity once the archive is open and the ship / environment loads

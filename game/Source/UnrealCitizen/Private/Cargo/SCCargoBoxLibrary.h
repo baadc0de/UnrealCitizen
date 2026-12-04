@@ -60,8 +60,9 @@ private:
     /** The template is ready: its occupancy checked, the entry Ready (From: how it came, for the log). */
     void Adopt(const FString& Entity, ASCVehicle* Template, const TCHAR* From);
     /** bSerial (the default order): one box at a time, prepared or exported, in request order (a prepared one starts when it
-     *  is the first queued entry and no archive export runs), and only while the scene's loads are done (bSceneIdle). */
-    void StepPrepared(UWorld* World, const TMap<FString, FString>& Levels, bool bSerial, bool bSceneIdle);
+     *  is the first queued entry and no archive export runs), and only while the scene's loads are done (bSceneIdle).
+     *  True when a prepared box settled in that order: the tick's queue work ends there (no archive export starts). */
+    bool StepPrepared(UWorld* World, const TMap<FString, FString>& Levels, bool bSerial, bool bSceneIdle);
     bool AnyStreaming() const;
     /** The first entry still queued, in request order (an element of Order), or null. */
     const FString* FirstQueued() const;

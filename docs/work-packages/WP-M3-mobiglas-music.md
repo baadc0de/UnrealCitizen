@@ -5,7 +5,8 @@
 The Music app lists soundtrack cues from the active local game archive. Select a cue and press Play.
 Pause, resume and stop control one non-positional soundtrack voice. Music keeps playing while the
 mobiGlas is closed or another app is open. Changing archives stops a cue read from the archive; a scenario's
-prepared cue keeps playing (and stays listed). Leaving the viewer world stops either.
+prepared cue keeps playing, and the prepared cues stay listed whichever cue was playing. Leaving the viewer world stops
+either.
 
 ## Archive source
 
