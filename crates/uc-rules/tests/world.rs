@@ -714,8 +714,8 @@ fn step_cost_with_1000_entities() {
     println!("UCRULES_STEP_COST entities=1000 ticks={ticks} us_per_entity_tick={per_entity_tick:.4} ({hash:x})");
 }
 
-/// Holistic review CORE-6: the state hash is BLAKE3 of the canonical encoding however it is computed (streamed into
-/// the hasher, never built). The golden registry and 200 random ones (ships, bodies aboard them, tombstones, reframes,
+/// Holistic review CORE-6: the state hash is BLAKE3 of the canonical encoding however it is computed (from a scratch
+/// buffer the world keeps). The golden registry and 200 random ones (ships, bodies aboard them, tombstones, reframes,
 /// velocities), each at every tick: `state_hash() == blake3(encode())`, and `encode()` is what the registry's decoded
 /// form encodes to.
 #[test]

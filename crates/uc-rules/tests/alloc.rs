@@ -69,8 +69,8 @@ fn ship(id: u64, x: i64) -> Op {
     })
 }
 
-/// CORE-6: `state_hash` streams the encoding into the hasher. A registry with 100,000 tombstones (1.2 MB of encoding)
-/// and a few ships: the hash allocates nothing, and is BLAKE3 of the encoding.
+/// CORE-6: `state_hash` writes the encoding into the world's scratch buffer. A registry with 100,000 tombstones (1.2 MB of
+/// encoding) and a few ships: after its first call the hash allocates nothing, and it is BLAKE3 of the encoding.
 #[test]
 fn the_state_hash_allocates_nothing() {
     let mut w: World = World::new(content(), UniverseSeed([1; 32])).unwrap();

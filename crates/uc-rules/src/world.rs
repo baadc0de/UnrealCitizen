@@ -57,6 +57,9 @@ pub struct World<M: FlightModel = Reference> {
     begun: u64,
     /// The entities the doors' and lifts' walker queries have examined (a diagnostic, never state).
     walker_scans: std::sync::atomic::AtomicU64,
+    /// The state hash's scratch buffer: the last encoding it hashed, kept so that the next one is written into the same
+    /// allocation (holistic review CORE-6). Derived, never state; its length is also `encode`'s reservation.
+    hash_scratch: std::sync::Mutex<Vec<u8>>,
 }
 
 /// Spatial work and a leg's operations, counted for WP-F6 §12's transit test. Diagnostics only.
@@ -453,6 +456,7 @@ impl<M: FlightModel> World<M> {
             walk_tick: Default::default(),
             walk_counts: Default::default(),
             walker_scans: Default::default(),
+            hash_scratch: Default::default(),
             begun: 0,
             exec: Executor::new(rules, seed),
             registry: Registry {
@@ -487,10 +491,19 @@ impl<M: FlightModel> World<M> {
     }
     /// The canonical encoding (WP-F1 §4; `encoding::VERSION`).
     pub fn encode(&self) -> Vec<u8> {
-        encoding::encode(&self.registry, self.exec.states().iter())
+        // As long as the last state hashed: a state's encoding rarely grows much between two calls.
+        let reserve = self.hash_scratch.lock().map_or(0, |s| s.len());
+        let mut out = Vec::with_capacity(reserve);
+        encoding::encode_into(&mut out, &self.registry, self.exec.states().iter());
+        out
     }
+    /// The state hash: BLAKE3 over the canonical encoding (`docs/04-persistent-universe.md` §3), which is written into
+    /// this world's scratch buffer and hashed in one piece, so a publication allocates nothing for it once the buffer
+    /// holds a state of this size.
     pub fn state_hash(&self) -> [u8; 32] {
-        encoding::hash(&self.registry, self.exec.states().iter())
+        let mut scratch = self.hash_scratch.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        encoding::encode_into(&mut scratch, &self.registry, self.exec.states().iter());
+        *blake3::hash(&scratch).as_bytes()
     }
 
     /// The capability query (WP-F4 §1) for a ship at `tick`, in the effective mode of its demand, against a stage-2
@@ -1497,6 +1510,7 @@ impl<M: FlightModel> World<M> {
             walk_tick: Default::default(),
             walk_counts: Default::default(),
             walker_scans: Default::default(),
+            hash_scratch: Default::default(),
             begun: tick,
         };
         for (&id, frame) in &world.registry.frames {

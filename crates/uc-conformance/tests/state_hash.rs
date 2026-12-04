@@ -1,7 +1,7 @@
 //! The state hash is BLAKE3 over the canonical encoding (`docs/04-persistent-universe.md` §3), whatever way the rules
-//! compute it (holistic review CORE-6: `World::state_hash` streams the encoding into the hasher instead of building
-//! it). Every state of every corpus case, under both flight models: the published hash, `World::state_hash` and
-//! BLAKE3 of `World::encode` are one value.
+//! compute it (holistic review CORE-6: `World::state_hash` writes the encoding into a scratch buffer it keeps, through
+//! the writer `World::encode` uses). Every state of every corpus case, under both flight models: the published hash,
+//! `World::state_hash` and BLAKE3 of `World::encode` are one value.
 use uc_conformance::{Command, cases};
 
 use uc_core::executor::TICK_NANOS;

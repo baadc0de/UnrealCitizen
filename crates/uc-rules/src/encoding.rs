@@ -409,20 +409,22 @@ pub(crate) fn read_entity_fields(r: &mut Reader<'_>) -> Result<Entity, CodecErro
     })
 }
 
-/// Where the encoding is written, in order: a buffer ([`encode`]), a byte count, or the state hash's hasher
-/// ([`hash`]), so one writer gives the bytes and the hash of the same encoding (holistic review CORE-6).
+/// Where the field writers append: the encoding's buffer. A trait so that each field goes in as one slice — a `Vec`'s
+/// own `Extend` takes an array byte by byte through an iterator, which at the dev profile's `opt-level = 1` made the
+/// writer the state hash's main cost (holistic review CORE-6) — and so that a writer never names its sink: a later one
+/// (a part-hash tree) changes this trait's implementations, not the writers. A writer stays generic over `S: Sink`:
+/// on a concrete `Vec<u8>` the call `out.extend(…)` is ambiguous with `Extend::extend`.
 pub trait Sink {
     /// Append `bytes`.
     fn extend<B: AsRef<[u8]>>(&mut self, bytes: B);
-    /// One part: its byte length as a `u64`, then what `body` writes. A sink that cannot go back to fill the length
-    /// in runs `body` twice, first to count, so `body` writes the same bytes every time it is called.
-    fn part(&mut self, body: impl Fn(&mut Self));
+    /// One part: its byte length as a `u64`, then what `body` writes.
+    fn part(&mut self, body: impl FnOnce(&mut Self));
 }
 impl Sink for Vec<u8> {
     fn extend<B: AsRef<[u8]>>(&mut self, bytes: B) {
         self.extend_from_slice(bytes.as_ref());
     }
-    fn part(&mut self, body: impl Fn(&mut Self)) {
+    fn part(&mut self, body: impl FnOnce(&mut Self)) {
         let at = self.len();
         self.extend_from_slice(&0u64.to_le_bytes());
         body(self);
@@ -430,101 +432,42 @@ impl Sink for Vec<u8> {
         self[at..at + 8].copy_from_slice(&len.to_le_bytes());
     }
 }
-/// The encoding's length, nothing written.
-struct Count(usize);
-impl Sink for Count {
-    fn extend<B: AsRef<[u8]>>(&mut self, bytes: B) {
-        self.0 += bytes.as_ref().len();
-    }
-    fn part(&mut self, body: impl Fn(&mut Self)) {
-        self.0 += 8;
-        body(self);
-    }
-}
-/// The encoding fed to BLAKE3 as it is written, through a fixed buffer: no allocation, whatever the registry's size.
-struct Hashing {
-    hasher: blake3::Hasher,
-    buffer: [u8; Hashing::BUFFER],
-    filled: usize,
-    /// Inside a part's first pass: the bytes counted so far, nothing hashed.
-    counting: Option<u64>,
-}
-impl Hashing {
-    const BUFFER: usize = 16 * 1024;
-    fn new() -> Self {
-        Self { hasher: blake3::Hasher::new(), buffer: [0; Self::BUFFER], filled: 0, counting: None }
-    }
-    fn finish(mut self) -> [u8; 32] {
-        self.hasher.update(&self.buffer[..self.filled]);
-        *self.hasher.finalize().as_bytes()
-    }
-}
-impl Sink for Hashing {
-    fn extend<B: AsRef<[u8]>>(&mut self, bytes: B) {
-        let bytes = bytes.as_ref();
-        if let Some(n) = &mut self.counting {
-            *n += bytes.len() as u64;
-            return;
-        }
-        if bytes.len() > Self::BUFFER - self.filled {
-            self.hasher.update(&self.buffer[..self.filled]);
-            self.filled = 0;
-            if bytes.len() > Self::BUFFER {
-                self.hasher.update(bytes);
-                return;
-            }
-        }
-        self.buffer[self.filled..self.filled + bytes.len()].copy_from_slice(bytes);
-        self.filled += bytes.len();
-    }
-    fn part(&mut self, body: impl Fn(&mut Self)) {
-        assert!(self.counting.is_none(), "parts do not nest");
-        self.counting = Some(0);
-        body(self);
-        let len = self.counting.take().expect("this part's count");
-        self.extend(len.to_le_bytes());
-        body(self);
-    }
-}
 
 /// Encode the registry: its counters, tombstones and frames, and the entities in id order.
 pub fn encode<'a>(
     registry: &Registry,
-    entities: impl ExactSizeIterator<Item = (&'a PersistId, &'a Entity)> + Clone,
+    entities: impl ExactSizeIterator<Item = (&'a PersistId, &'a Entity)>,
 ) -> Vec<u8> {
     encode_as(registry, entities, VERSION)
 }
 
-/// BLAKE3 of [`encode`]'s bytes — the state hash — without building them: the same writer feeds the hasher.
-pub fn hash<'a>(
+/// [`encode`] into `out`, replacing what it holds and keeping its allocation: the state hash's scratch buffer, so that
+/// hashing a state allocates only when the state outgrows the buffer (holistic review CORE-6).
+pub fn encode_into<'a>(
+    out: &mut Vec<u8>,
     registry: &Registry,
-    entities: impl ExactSizeIterator<Item = (&'a PersistId, &'a Entity)> + Clone,
-) -> [u8; 32] {
-    let mut out = Hashing::new();
-    write(&mut out, registry, entities, VERSION);
-    out.finish()
+    entities: impl ExactSizeIterator<Item = (&'a PersistId, &'a Entity)>,
+) {
+    out.clear();
+    write(out, registry, entities, VERSION);
 }
 
-/// The encoding at `version` 3 (without the quantum state), 4 (without F8's rows) or 5, in a buffer of exactly its
-/// length.
+/// The encoding at `version` 3 (without the quantum state), 4 (without F8's rows) or 5.
 fn encode_as<'a>(
     registry: &Registry,
-    entities: impl ExactSizeIterator<Item = (&'a PersistId, &'a Entity)> + Clone,
+    entities: impl ExactSizeIterator<Item = (&'a PersistId, &'a Entity)>,
     version: u32,
 ) -> Vec<u8> {
-    let mut len = Count(0);
-    write(&mut len, registry, entities.clone(), version);
-    let mut out = Vec::with_capacity(len.0);
+    let mut out = Vec::new();
     write(&mut out, registry, entities, version);
-    debug_assert_eq!(out.len(), len.0);
     out
 }
 
-/// The one writer of the registry encoding, for every sink.
+/// The one writer of the registry encoding.
 fn write<'a, S: Sink>(
     out: &mut S,
     registry: &Registry,
-    entities: impl ExactSizeIterator<Item = (&'a PersistId, &'a Entity)> + Clone,
+    entities: impl ExactSizeIterator<Item = (&'a PersistId, &'a Entity)>,
     version: u32,
 ) {
     out.extend(version.to_le_bytes());
@@ -565,7 +508,7 @@ fn write<'a, S: Sink>(
     });
     out.part(|o| {
         o.extend((entities.len() as u32).to_le_bytes());
-        for (id, entity) in entities.clone() {
+        for (id, entity) in entities {
             o.extend(id.0.to_le_bytes());
             entity_fields_of(entity, o, version);
         }
