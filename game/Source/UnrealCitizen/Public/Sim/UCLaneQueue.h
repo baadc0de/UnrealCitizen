@@ -76,8 +76,8 @@ public:
     /** The latest admitted target tick on Lane (0: none). */
     uint64 LatestTarget(uint64 Lane) const;
 
-    /** The audit (WP-F9 §5): first UC_ACCEPTED admissions since Bind, keyed by (lane, request). */
-    int32 AcceptedCount() const { return Accepted.Num(); }
+    /** The audit (WP-F9 §5): first UC_ACCEPTED admissions since Bind, one per (lane, request). */
+    int64 AcceptedCount() const { return AcceptedFirst; }
     int32 StaleSessionDrops() const { return StaleSessionDropCount; }
     int32 StalePlacementDrops() const { return StalePlacementDropCount; }
     int32 UnknownKinds() const { return UnknownKindCount; }
@@ -95,6 +95,9 @@ private:
     struct FLane
     {
         uint64 Seq = 0, LatestTarget = 0;
+        /** The lane's highest request id the library accepted (the queue numbers each lane's requests increasingly):
+         *  an acceptance at or below it is a retry's (an exact retry after a dropped acknowledgement), not counted. */
+        uint64 HighestAccepted = 0;
         bool bClosed = false;
         uint64 ClosedBy = 0;
     };
@@ -103,7 +106,8 @@ private:
     FUCSimSession* Bound = nullptr;
     uint64 Epoch = 0;
     TMap<uint64, FLane> Lanes;
-    TSet<TPair<uint64, uint64>> Accepted;
+    /** First acceptances since Bind (a counter: holistic review F9-3; a per-request set grew for the session's life). */
+    int64 AcceptedFirst = 0;
     TArray<FUCQueueRecord> Log;
     int32 StaleSessionDropCount = 0, StalePlacementDropCount = 0, UnknownKindCount = 0;
     struct FInjected

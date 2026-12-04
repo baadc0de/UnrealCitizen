@@ -5,6 +5,7 @@ use crate::{host::Host, records::*};
 use uc_pack::PoseKind;
 use uc_protocol::PersistId;
 use uc_rules::{
+    Content,
     content::ContentFrame,
     grants::{INDEX_LIMIT, Row, ShipKind},
 };
@@ -49,8 +50,7 @@ pub(crate) fn live(host: &Host, ship: u64, generation: u64) -> bool {
 
 /// Each vehicle's `Seat` poses: (vehicle ordinal, index in its complete pose array, pose id), vehicle by vehicle in
 /// ordinal order, then by index (§2.4).
-fn seats(host: &Host) -> Vec<(u32, u32, &str)> {
-    let content = host.world.content();
+fn seats(content: &Content) -> Vec<(u32, u32, &str)> {
     (0..content.vehicles() as u32)
         .flat_map(|v| {
             content.vehicle(v).into_iter().flat_map(move |pack| {
@@ -64,13 +64,13 @@ fn seats(host: &Host) -> Vec<(u32, u32, &str)> {
         .collect()
 }
 
-fn bodies(host: &Host) -> Vec<&ContentFrame> {
-    host.world.content().frames().iter().filter(|f| f.body.is_some()).collect()
+fn bodies(content: &Content) -> Vec<&ContentFrame> {
+    content.frames().iter().filter(|f| f.body.is_some()).collect()
 }
 
 /// The world section's path id of content frame `id` (world frame `id − 1`), if the bundle has a world section.
-fn frame_path(host: &Host, id: u32) -> Option<String> {
-    let w = host.world.content().bundle().sections.iter().find_map(|s| match &s.body {
+fn frame_path(content: &Content, id: u32) -> Option<String> {
+    let w = content.bundle().sections.iter().find_map(|s| match &s.body {
         uc_pack::Body::World(w) => Some(w),
         _ => None,
     })?;
@@ -78,15 +78,14 @@ fn frame_path(host: &Host, id: u32) -> Option<String> {
     Some(uc_pack::world::path_id(&f.path))
 }
 
-pub(crate) fn count(host: &Host, kind: u32) -> Result<u32, u32> {
-    let content = host.world.content();
+pub(crate) fn count(content: &Content, kind: u32) -> Result<u32, u32> {
     let n = match kind {
         UC_CONTENT_VEHICLE => content.vehicles(),
         UC_CONTENT_ENVIRONMENT => content.environments().len(),
         UC_CONTENT_PAD => return Err(UC_UNSUPPORTED),
         UC_CONTENT_DESTINATION => content.destinations().len(),
-        UC_CONTENT_BODY => bodies(host).len(),
-        UC_CONTENT_SEAT => seats(host).len(),
+        UC_CONTENT_BODY => bodies(content).len(),
+        UC_CONTENT_SEAT => seats(content).len(),
         UC_CONTENT_FRAME => content.frames().len(),
         _ => return Err(UC_INVALID),
     };
@@ -97,10 +96,9 @@ fn floor_mm(um: i64) -> i64 {
     um.div_euclid(1000)
 }
 
-pub(crate) fn item(host: &Host, kind: u32, index: u32) -> Result<UcContentItem, u32> {
-    let content = host.world.content();
+pub(crate) fn item(content: &Content, kind: u32, index: u32) -> Result<UcContentItem, u32> {
     let mut it = UcContentItem { kind, index, ..Default::default() };
-    if index >= count(host, kind)? {
+    if index >= count(content, kind)? {
         return Err(UC_INVALID);
     }
     let i = index as usize;
@@ -116,13 +114,13 @@ pub(crate) fn item(host: &Host, kind: u32, index: u32) -> Result<UcContentItem, 
             it.flags = if d.on_parent_surface { UC_CONTENT_ON_PARENT_SURFACE } else { 0 };
         }
         UC_CONTENT_BODY => {
-            let f = bodies(host)[i];
+            let f = bodies(content)[i];
             let b = f.body.expect("a body frame");
             it.frame = f.id;
             it.value_mm = [floor_mm(b.terrain_radius_um), floor_mm(b.atmosphere_height_um)];
         }
         UC_CONTENT_SEAT => {
-            let (vehicle, local, _) = seats(host)[i];
+            let (vehicle, local, _) = seats(content)[i];
             it.owner = vehicle;
             it.local = local;
         }
@@ -134,29 +132,32 @@ pub(crate) fn item(host: &Host, kind: u32, index: u32) -> Result<UcContentItem, 
             it.flags = if spins { UC_CONTENT_SPINS } else { 0 };
             let t = f.translation();
             it.translation = t.map(UcI128::new);
-            // A spinning frame's orientation at tick 0, its static one otherwise.
-            it.orientation = host.world.content_orientation(f.id, 0).unwrap_or(f.orientation).0;
+            // A spinning frame's orientation at tick 0, its static one otherwise (as World::content_orientation).
+            it.orientation = match f.body {
+                Some(b) if b.period_ms != 0 => b.orientation(f.orientation, 0),
+                _ => f.orientation,
+            }
+            .0;
         }
         _ => return Err(UC_INVALID),
     }
     Ok(it)
 }
 
-pub(crate) fn id(host: &Host, kind: u32, index: u32) -> Result<String, u32> {
-    let content = host.world.content();
-    if index >= count(host, kind)? {
+pub(crate) fn id(content: &Content, kind: u32, index: u32) -> Result<String, u32> {
+    if index >= count(content, kind)? {
         return Err(UC_INVALID);
     }
     Ok(match kind {
         UC_CONTENT_VEHICLE => content.vehicle_id(index).unwrap_or_default().to_owned(),
         UC_CONTENT_ENVIRONMENT => content.environment_id(index).unwrap_or_default().to_owned(),
         UC_CONTENT_DESTINATION => content.destinations()[index as usize].record_guid.clone(),
-        UC_CONTENT_SEAT => seats(host)[index as usize].2.to_owned(),
-        UC_CONTENT_BODY => frame_path(host, bodies(host)[index as usize].id).unwrap_or_default(),
+        UC_CONTENT_SEAT => seats(content)[index as usize].2.to_owned(),
+        UC_CONTENT_BODY => frame_path(content, bodies(content)[index as usize].id).unwrap_or_default(),
         UC_CONTENT_FRAME => {
             let f = &content.frames()[index as usize];
             // A world frame's path; an environment-only bundle's frame is its environment's.
-            frame_path(host, f.id)
+            frame_path(content, f.id)
                 .or_else(|| f.environment.and_then(|e| content.environment_id(e)).map(str::to_owned))
                 .unwrap_or_default()
         }

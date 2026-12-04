@@ -23,6 +23,9 @@ static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct Shared {
     start: Instant,
     pub host: Mutex<Host>,
+    /// The session's content (immutable for its lifetime): the content queries read it without the host lock, so they
+    /// never compete with a step (WP-F9 §7.2; holistic review F9-2).
+    pub content: Arc<uc_rules::Content>,
     pub binding: Option<crate::registrar::Binding>,
     pub mode: u32,
     pub stopped: AtomicBool,
@@ -48,8 +51,9 @@ impl Shared {
         if let Some(binding) = self.binding.as_ref().filter(|b| b.strict) {
             // WP-F9 §4.2, strict: only the ships this session registered, each read from its handle's ShipFlight; no
             // floor; transitions coalesced by (ship, generation). A ship it has not registered gets no transition.
+            // The handles' ShipFlight leases are read in the same locked step that advances the registrar (holistic
+            // review F9-4): no per-ship try-lock, so a busy registrar never makes a pilot transition slip a tick.
             use uc_rules::grants::Resource::ShipFlight;
-            binding.registrar.advance(binding.origin.checked_add(host.tick).ok_or(UC_INVALID)?, &[]);
             let ships: Vec<(u64, u64, u64, u64)> = host
                 .world
                 .entities()
@@ -60,10 +64,12 @@ impl Shared {
                     Some((id.0, u64::from(e.generation), s.pilot.epoch, h))
                 })
                 .collect();
-            for (ship, generation, epoch, h) in ships {
-                if let Some(l) = binding.registrar.lease(ShipFlight(h))
-                    && l.epoch > epoch
-                {
+            let reads: Vec<_> = ships.iter().map(|&(.., h)| ShipFlight(h)).collect();
+            let leases = binding
+                .registrar
+                .advance(binding.origin.checked_add(host.tick).ok_or(UC_INVALID)?, &reads);
+            for ((ship, generation, epoch, _), l) in ships.into_iter().zip(leases) {
+                if l.epoch > epoch {
                     host.submit_pilot(ship, generation, l.holder, l.epoch, true);
                 }
             }
@@ -164,6 +170,7 @@ impl UcSession {
             .map_err(|_| UC_INVALID)?;
         let shared = Arc::new(Shared {
             start: Instant::now(),
+            content: content.clone(),
             host: Mutex::new(Host::new(config, content, epoch)?),
             binding: crate::registrar::Binding::open(config, strict)?,
             mode: config.mode,

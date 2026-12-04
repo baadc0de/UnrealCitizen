@@ -256,6 +256,14 @@ unsafe fn input<'a, T>(p: *const T, n: u32) -> Result<&'a [T], u32> {
     }
     Ok(unsafe { std::slice::from_raw_parts(p, n as usize) })
 }
+/// One aligned output value (holistic review F9-8): null or misaligned is UC_INVALID, as for the record outputs.
+fn aligned<T>(p: *mut T) -> CallResult {
+    if p.is_null() || !(p as usize).is_multiple_of(align_of::<T>()) {
+        Err(UC_INVALID)
+    } else {
+        Ok(())
+    }
+}
 fn output<T>(p: *mut T, n: u32) -> CallResult {
     if n > 0 && p.is_null() {
         Err(UC_INVALID)
@@ -567,8 +575,8 @@ pub unsafe extern "C" fn uc_create_strict_with_pack(
 /// registrar capacity; UC_UNSUPPORTED unbound; UC_BUSY retries.
 ///
 /// # Safety
-/// Use a live handle. For nonzero `count`, `rows` must be an aligned array of `count` initialized rows; `handle` must
-/// be aligned, exclusively writable storage for one u64.
+/// Use a live handle. For nonzero `count`, `rows` must be an aligned array of `count` initialized rows; `handle`
+/// exclusively writable storage for one u64 (null or misaligned: UC_INVALID, nothing changes).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_registrar_register(
     session: *mut UcSession,
@@ -579,7 +587,7 @@ pub unsafe extern "C" fn uc_registrar_register(
     handle: *mut u64,
 ) -> u32 {
     session_call(session, Access::Mutate, |s| unsafe {
-        output(handle, 1)?;
+        aligned(handle)?;
         if count > UC_SHIP_ROWS_MAX || (!rows.is_null() && !(rows as usize).is_multiple_of(align_of::<UcShipResource>()))
         {
             return Err(UC_INVALID);
@@ -626,12 +634,12 @@ pub unsafe extern "C" fn uc_registrar_retire(session: *mut UcSession, ship: u64,
 /// Both written, or neither.
 ///
 /// # Safety
-/// Use a live handle; both outputs aligned, exclusively writable storage for one u64.
+/// Use a live handle; both outputs exclusively writable storage for one u64 (null or misaligned: UC_INVALID).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uc_admitted_counts(session: *mut UcSession, commands: *mut u64, grants: *mut u64) -> u32 {
     session_call(session, Access::Read, |s| unsafe {
-        output(commands, 1)?;
-        output(grants, 1)?;
+        aligned(commands)?;
+        aligned(grants)?;
         let host = s.shared.lock()?;
         let g = match &s.shared.binding {
             Some(b) => b.registrar.admitted(b.actor)?,
@@ -651,8 +659,7 @@ pub unsafe extern "C" fn uc_admitted_counts(session: *mut UcSession, commands: *
 pub unsafe extern "C" fn uc_content_count(session: *mut UcSession, kind: u32, out: *mut u32) -> u32 {
     session_call(session, Access::Read, |s| unsafe {
         output(out, 1)?;
-        let host = s.shared.lock()?;
-        let n = content_query::count(&host, kind)?;
+        let n = content_query::count(&s.shared.content, kind)?;
         out.write(n);
         Ok(())
     })
@@ -669,8 +676,7 @@ pub unsafe extern "C" fn uc_content_item(session: *mut UcSession, kind: u32, ind
             return Err(UC_INVALID);
         }
         prefix(UcContentItem::SIZES, out.cast::<u32>().read()).ok_or(UC_INVALID)?;
-        let host = s.shared.lock()?;
-        let item = content_query::item(&host, kind, index)?;
+        let item = content_query::item(&s.shared.content, kind, index)?;
         write_record(out, item)
     })
 }
@@ -693,8 +699,7 @@ pub unsafe extern "C" fn uc_content_id(
     session_call(session, Access::Read, |s| unsafe {
         output(required, 1)?;
         output(bytes, capacity)?;
-        let host = s.shared.lock()?;
-        let id = content_query::id(&host, kind, index)?;
+        let id = content_query::id(&s.shared.content, kind, index)?;
         let len = u32::try_from(id.len()).map_err(|_| UC_INVALID)?;
         required.write(len);
         if capacity < len {

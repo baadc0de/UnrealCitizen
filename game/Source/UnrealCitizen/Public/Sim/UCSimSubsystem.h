@@ -166,8 +166,6 @@ public:
     /** WP-F9 §3.6: teardown of the placement (InEpoch, Token); false with OutError when the reference is another session
      *  epoch's or its token resolves to nothing (the route's 409). */
     bool DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError);
-    /** The vehicle ordinal of a section id (case-insensitive, as WP-F10 compares classes) or a decimal ordinal; -1: none. */
-    int32 VehicleOrdinal(const FString& Vehicle);
     /** WP-F9 §5: compare the audit at every latch even outside automation (tests, RPC). */
     void SetAuditEveryFrame(bool bOn) { bAuditEveryFrame = bOn; }
     DECLARE_MULTICAST_DELEGATE_OneParam(FOnSession, UUCSimSubsystem&);

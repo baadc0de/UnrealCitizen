@@ -162,7 +162,7 @@ void UUCGrantSubsystem::Bind(UUCSimSubsystem& Sim)
     ActorId = Sim.Actor();
     bStrict = Sim.IsStrict();
     SessionEpoch = Sim.SessionEpoch();
-    AuditIds.Reset(); // the library counts this attachment's first admissions from its attach
+    AuditAccepted = 0; // the library counts this attachment's first admissions from its attach
     FProcessRegistrar& R = Registrar();
     ++R.Users;
     MyPoseEpoch = 1;
@@ -580,7 +580,11 @@ void UUCGrantSubsystem::Pump()
         if (!R.SubmitCycles) R.SubmitCycles = FPlatformTime::Cycles64();
         // WP-F9 §5: the audit set, on the first UC_ACCEPTED return and before any acknowledgement handling (a dropped one
         // included); a retry of an id already in it adds nothing.
-        if (Rc == UC_OK && A.code == UC_ACCEPTED) AuditIds.Add(R.Id);
+        if (Rc == UC_OK && A.code == UC_ACCEPTED && !R.bAudited)
+        {
+            R.bAudited = true; // the record carries it: a retry of the same request adds nothing
+            ++AuditAccepted;
+        }
         if (Rc != UC_OK || A.code != UC_ACCEPTED)
         {
             ++Count.Invalid;
@@ -625,8 +629,8 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View)
     R.View = View;
     R.Terminal = View.terminal;
     ++R.Terminals;
-    // Every terminal handed out, by request id over the session's lifetime (not on the record, which moves between lists).
-    if (++TerminalsById.FindOrAdd(R.Id) > 1) ++Count.DuplicateTerminals;
+    // Every terminal handed out for this request: one record per request id carries its count across the lists.
+    if (R.Terminals > 1) ++Count.DuplicateTerminals;
     if (R.SubmitCycles) R.LatencyMs = FPlatformTime::ToMilliseconds64(FPlatformTime::Cycles64() - R.SubmitCycles);
     const bool bRegistrarGranted = View.terminal == UC_GRANTED;
     ++(bRegistrarGranted ? Count.Granted : Count.Denied);
@@ -981,7 +985,7 @@ TSharedRef<FJsonObject> UUCGrantSubsystem::StateJson() const
     O->SetBoolField(TEXT("open"), Session != nullptr);
     O->SetBoolField(TEXT("failed"), bOpenFailed);
     O->SetBoolField(TEXT("strict"), bStrict);
-    O->SetNumberField(TEXT("audit_accepted"), AuditIds.Num());
+    O->SetNumberField(TEXT("audit_accepted"), double(AuditAccepted));
     O->SetNumberField(TEXT("session_epoch"), double(SessionEpoch));
     O->SetNumberField(TEXT("actor"), double(ActorId));
     O->SetNumberField(TEXT("registrar"), double(RegistrarToken()));

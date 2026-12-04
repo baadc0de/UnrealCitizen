@@ -1,8 +1,9 @@
 // WP-N1b: the game's side of the ucsim session ABI (crates/ucsim/include/ucsim.h, staged in ThirdParty/UcSimLib): the
 // negotiated function table, record initialisers, and FUCSimSession, the owner of one session handle. Everything here is
 // plain C++ with Unreal-owned buffers; no Unreal type, allocator, callback or world coordinate crosses the boundary.
-// One caller per session (the game thread): the handle is never shared between threads, so "detach before destroy" holds
-// by construction, and the destructor stops and destroys (joining the session's workers).
+// One caller at a time per session: a bundle's session is created on a pool thread (UUCSimSubsystem::OpenBundle) and handed
+// to the game thread, which alone calls it from then on; the handle is never used by two threads at once, so "detach
+// before destroy" holds by construction, and the destructor stops and destroys (joining the session's workers).
 #pragma once
 #include "CoreMinimal.h"
 
@@ -139,7 +140,8 @@ struct FUCSimClose
     bool Ok() const { return Stop == UC_OK && Destroy == UC_OK; }
 };
 
-/** The owner of one session handle; every call from one thread. Commands go in only through FUCLaneQueue (WP-F9 §5). */
+/** The owner of one session handle; one calling thread at a time (created on a pool thread for a bundle, then the game
+ *  thread's). Commands go in only through FUCLaneQueue (WP-F9 §5). */
 class UNREALCITIZEN_API FUCSimSession
 {
 public:
@@ -181,7 +183,8 @@ public:
     uint32 Retire(uint64 Ship, uint64 Generation);
     /** WP-F9 §5: the library's first-admission counts (commands of this session, grants of its attachment). */
     uint32 AdmittedCounts(uint64& OutCommands, uint64& OutGrants);
-    /** WP-F9 §7.2: the content queries. */
+    /** WP-F9 §7.2: the content queries. The content is immutable: each kind is read once per session (every item and
+     *  id) and served from that cache; any code but UC_OK fails the query (holistic review F9-2) and caches nothing. */
     uint32 ContentCount(uint32 Kind, uint32& Out);
     uint32 ContentItem(uint32 Kind, uint32 Index, UcContentItem& Out);
     uint32 ContentId(uint32 Kind, uint32 Index, FString& Out);
@@ -195,6 +198,14 @@ public:
     int32 Grown = 0, BusyReturns = 0;
 
 private:
+    struct FContentKind
+    {
+        TArray<UcContentItem> Items;
+        TArray<FString> Ids;
+    };
+    TMap<uint32, FContentKind> ContentCache;
+    /** The cached items and ids of Kind, read once (UC_OK), else the failing call's code. */
+    uint32 LoadContent(uint32 Kind, const FContentKind*& Out);
     friend class FUCLaneQueue;
     friend struct FUCSimTestAccess;
     /** WP-F9 §5: private to the wrapper, called only by FUCLaneQueue (and FUCSimTestAccess for the ABI tests). */

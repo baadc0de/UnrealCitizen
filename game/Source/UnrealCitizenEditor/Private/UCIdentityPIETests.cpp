@@ -36,7 +36,6 @@
 #include "HAL/PlatformFileManager.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
-#include "Hash/Blake3.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "SCGrants.h"
@@ -234,8 +233,15 @@ void Raw(const TSharedRef<FRun>& R, const FString& Key, uint32 Kind, uint64 Lane
         }
     C.payload = Payload;
     UcAdmission A;
-    R->Sim()->Queue().SubmitRaw(C, A);
+    // A target the session passed while the frame ran (UC_LATE) is retried a little further ahead, as the queue does.
+    for (int32 Try = 0; Try < 4; ++Try)
+    {
+        R->Sim()->Queue().SubmitRaw(C, A);
+        if (A.code != UC_LATE) break;
+        C.header.target_tick = R->Sim()->NextTargetTick() + 4 + 4 * Try;
+    }
     R->Values.Add(Key, A.code == UC_ACCEPTED ? C.header.request_id : 0);
+    R->Values.Add(Key + TEXT(".code"), A.code);
 }
 /** The lane's receipt of the raw request Key, once it is there (0 until then). */
 uint32 RawOutcome(const TSharedRef<FRun>& R, const FString& Key, uint64 Lane)
@@ -381,8 +387,14 @@ bool FUCIdentityPIELostReceiptsTest::RunTest(const FString&)
     // UC_HISTORY_CAPACITY publications at the session's rate): recovered, stamped.
     Do([this, R] {
         R->Values.Add(TEXT("resyncs"), uint64(R->Sim()->Resyncs()));
-        R->Sim()->SkipReadsFor(3.0);
         PlaceGolem(this, R, TEXT("applied"), 160, 0, false);
+    });
+    // The reads are skipped from the create's admission (the ledger submits it on a latch), so its receipt is lost.
+    Step(this, TEXT("the create admitted"), 30, [R] {
+        const FUCPlacement* X = P(R, TEXT("applied"));
+        if (!X || !X->bAdmitted) return false;
+        R->Sim()->SkipReadsFor(3.0);
+        return true;
     });
     Step(this, TEXT("recovered and stamped"), 300, [R] { return Is(R, TEXT("applied"), EUCPlacementState::Live); });
     Do([this, R] {
@@ -397,13 +409,18 @@ bool FUCIdentityPIELostReceiptsTest::RunTest(const FString&)
         C.create.pos_mm[0] = 200000;
         C.create.pos_mm[2] = 400000;
         Raw(R, TEXT("outside"), UC_CREATE, 0x77AA, 0, C, false);
-        TestTrue(TEXT("the outside create admitted"), R->Values[TEXT("outside")] != 0);
+        TestTrue(FString::Printf(TEXT("the outside create admitted (admission %llu)"), R->Values[TEXT("outside.code")]), R->Values[TEXT("outside")] != 0);
     });
     Step(this, TEXT("the outside create decided"), 30, [R] { return RawOutcome(R, TEXT("outside"), 0x77AA) != 0; });
     Do([this, R] {
         TestEqual(TEXT("the outside create APPLIED"), RawOutcome(R, TEXT("outside"), 0x77AA), uint32(UC_APPLIED));
-        R->Sim()->SkipReadsFor(3.0);
         PlaceGolem(this, R, TEXT("denied"), 200, 0x77AA);
+    });
+    Step(this, TEXT("the second create admitted"), 30, [R] {
+        const FUCPlacement* X = P(R, TEXT("denied"));
+        if (!X || !X->bAdmitted) return X && X->State != EUCPlacementState::Requested;
+        R->Sim()->SkipReadsFor(3.0);
+        return true;
     });
     Step(this, TEXT("recovered as denied"), 60, [R] { return Is(R, TEXT("denied"), EUCPlacementState::Failed); });
     Do([this, R] {
@@ -623,7 +640,7 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
         C.epoch = V.Epoch;
         C.value = SCGrants::DoorValue(true, false);
         C.request_id = 0xC0C0C0C0ull;
-        UcGrantAdmission Adm;
+        UcGrantAdmission Adm = UCSim::Record<UcGrantAdmission>();
         // The registrar is the live session's: a step may hold it (UC_BUSY), as for the arbiter's own submissions.
         uint32 Rc = UC_BUSY;
         for (const double End = FPlatformTime::Seconds() + 2.0; Rc == UC_BUSY && FPlatformTime::Seconds() < End;)
@@ -708,9 +725,14 @@ bool FUCIdentityPIEShipRowsTest::RunTest(const FString&)
         if (TestEqual(FString::Printf(TEXT("the merge (%s)"), *StdErr.TrimStartAndEnd()), Code, 0) &&
             FFileHelper::LoadFileToArray(Bytes, *FPaths::Combine(Dir, TEXT("rows.ucpack"))))
         {
+            // The pack digest the writer states (its last line: "<path> <size> bytes <digest> sections=<n>").
             UcConfig Cfg = UCSim::ToyConfig(UC_OFFLINE);
-            const FBlake3Hash Digest = FBlake3::HashBuffer(Bytes.GetData(), Bytes.Num());
-            FMemory::Memcpy(Cfg.pack_digest, Digest.GetBytes(), 32);
+            TArray<FString> Lines, Words;
+            StdOut.ParseIntoArrayLines(Lines);
+            if (Lines.Num()) Lines.Last().ParseIntoArrayWS(Words);
+            const int32 At = Words.IndexOfByKey(TEXT("bytes"));
+            const FString Hex = Words.IsValidIndex(At + 1) ? Words[At + 1] : FString();
+            TestTrue(FString::Printf(TEXT("the merged pack's digest (%s)"), *Hex), Hex.Len() == 64 && HexToBytes(Hex, Cfg.pack_digest) == 32);
             uint32 OpenCode = 0;
             TUniquePtr<FUCSimSession> Session = FUCSimSession::CreateWithPack(Cfg, Bytes, false, OpenCode);
             if (TestEqual(FString::Printf(TEXT("the merged bundle opens (%s)"), UCSim::CodeName(OpenCode)), OpenCode, uint32(UC_OK)) && Session)

@@ -272,12 +272,21 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
     }
     int32 Threads = 0, SimThreads = 0;
     UCSim::CountThreads(Threads, SimThreads);
-    UE_LOG(LogUCSimSession, Log,
+    const FString OpenLine = FString::Printf(
            TEXT("UCSIM_SESSION open game_instance=%s kind=%s session_epoch=%llu actor=%llu attachment=%s bundle=%s digest=%s seed=%s code=%s toy_content submitted=%d kept=%d failures=%d live_sessions=%d threads=%d ucsim_threads=%d"),
            *GetGameInstance()->GetName(), What, (unsigned long long)SimEpoch, (unsigned long long)ActorId,
            !Session ? TEXT("none") : Session->IsStrict() ? TEXT("strict") : Session->IsBound() ? TEXT("legacy") : TEXT("unbound"), bBundle ? *BundleFile : TEXT("built-in"),
            bBundle ? *BundleDigest : TEXT("built-in"), UCSim::Api() ? *UCSim::Hex(UCSim::Api()->toy_config.seed) : TEXT("none"), UCSim::CodeName(Code), ToySubmitted,
            ToyKept, ToyFailures, UCSim::LiveSessions(), Threads, SimThreads);
+    // A failed open is an error (holistic review F9-6), as a refused bundle open is.
+    if (Code != UC_OK)
+    {
+        UE_LOG(LogUCSimSession, Error, TEXT("%s"), *OpenLine);
+    }
+    else
+    {
+        UE_LOG(LogUCSimSession, Log, TEXT("%s"), *OpenLine);
+    }
     if (Session) OnSessionOpened.Broadcast(*this);
     return Session.IsValid();
 }
@@ -285,10 +294,14 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
 FUCSimClose UUCSimSubsystem::Close()
 {
     // A background open in flight: its handle is closed on arrival, never adopted (WP-F9 §2.3), before anything else, so
-    // that a replacement never attaches the actor beside it.
+    // that a replacement never attaches the actor beside it. The game thread waits for the rest of that open (the pack
+    // read, its decode and Content::new: bounded by one bundle open, ~4.5 s for phase1_route's 220 MB under load);
+    // this happens only when a scenario ends or restarts while its bundle loads (holistic review F9-5, recorded bound).
     if (Opening.IsValid())
     {
+        const double WaitStart = FPlatformTime::Seconds();
         Opening.Wait();
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION close waited for the open in flight ms=%.0f"), (FPlatformTime::Seconds() - WaitStart) * 1000.0);
         FOpenResult R = Opening.Consume();
         Opening = {};
         if (R.Session)
@@ -420,20 +433,6 @@ void UUCSimSubsystem::PollOpen()
 }
 
 
-int32 UUCSimSubsystem::VehicleOrdinal(const FString& Vehicle)
-{
-    if (!Session) return -1;
-    uint32 N = 0;
-    if (Session->ContentCount(UC_CONTENT_VEHICLE, N) != UC_OK) return -1;
-    for (uint32 I = 0; I < N; ++I)
-    {
-        FString Id;
-        if (Session->ContentId(UC_CONTENT_VEHICLE, I, Id) == UC_OK && Id.Equals(Vehicle, ESearchCase::IgnoreCase)) return int32(I);
-    }
-    if (!Vehicle.IsEmpty() && Vehicle.IsNumeric() && FCString::Atoi(*Vehicle) >= 0 && uint32(FCString::Atoi(*Vehicle)) < N) return FCString::Atoi(*Vehicle);
-    return -1;
-}
-
 uint64 UUCSimSubsystem::PlaceShip(const FString& Vehicle, uint32 Frame, const int64 (&PosMm)[3], const int32 (&Orientation)[4],
                                   const TArray<UcShipResource>* Rows, uint64 RequestedId, FString& OutError, uint64& OutId)
 {
@@ -482,16 +481,19 @@ uint64 UUCSimSubsystem::PlaceShipTyped(const UCCanon::FCanonContent& Vehicle, co
     if (Rows) R = *Rows;
     else
     {
-        // The default rows: every Seat pose of the vehicle (its local pose index), pilot unknown (0) without a prepared actor.
-        uint32 N = 0;
-        Session->ContentCount(UC_CONTENT_SEAT, N);
-        for (uint32 I = 0; I < N; ++I)
+        // The default rows: every Seat pose of the vehicle (its local pose index), pilot unknown (0) without a prepared
+        // actor. A content read that fails refuses the placement: no ship is registered with seats missing (F9-2).
+        TArray<TPair<uint32, FString>> Seats;
+        if (!UCShipRows::ContentSeats(*Session, Content, Seats))
         {
-            UcContentItem It;
-            if (Session->ContentItem(UC_CONTENT_SEAT, I, It) != UC_OK || It.owner != Content) continue;
+            OutError = TEXT("the content's seats did not read");
+            return 0;
+        }
+        for (const TPair<uint32, FString>& Seat : Seats)
+        {
             UcShipResource Row = UCSim::Record<UcShipResource>();
             Row.kind = UC_SHIP_SEAT;
-            Row.index = It.local;
+            Row.index = Seat.Key;
             R.Add(Row);
         }
     }
@@ -578,7 +580,6 @@ void UUCSimSubsystem::TickActors()
         TArray<TPair<uint32, FString>> Seats;
         TArray<UcShipResource> Rows;
         const bool bSeats = UCShipRows::ContentSeats(*Session, J->Ordinal, Seats);
-        if (!bSeats && !bLate) continue; // a step held the session past the wait: the next frame asks again
         const bool bBuilt = bSeats && UCShipRows::Build(*Info->Actor, Seats, Rows, J->SeatLocal, J->Report);
         J->bBuilt = true;
         if (!bBuilt)
@@ -625,9 +626,9 @@ TSharedRef<FJsonObject> UUCSimSubsystem::AuditJson()
     O->SetStringField(TEXT("code"), UCSim::CodeName(Rc));
     O->SetNumberField(TEXT("library_commands"), double(Commands));
     O->SetNumberField(TEXT("library_grants"), double(Grants));
-    O->SetNumberField(TEXT("queue_accepted"), LaneQueue.AcceptedCount());
+    O->SetNumberField(TEXT("queue_accepted"), double(LaneQueue.AcceptedCount()));
     const UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>();
-    O->SetNumberField(TEXT("arbiter_accepted"), G ? G->AuditCount() : 0);
+    O->SetNumberField(TEXT("arbiter_accepted"), G ? double(G->AuditCount()) : 0.0);
     O->SetNumberField(TEXT("failures"), AuditFailureCount);
     return O;
 }

@@ -1425,8 +1425,8 @@ uint32_t uc_create_strict_with_pack(const struct UcConfig *config,
  registrar capacity; UC_UNSUPPORTED unbound; UC_BUSY retries.
 
  # Safety
- Use a live handle. For nonzero `count`, `rows` must be an aligned array of `count` initialized rows; `handle` must
- be aligned, exclusively writable storage for one u64.
+ Use a live handle. For nonzero `count`, `rows` must be an aligned array of `count` initialized rows; `handle`
+ exclusively writable storage for one u64 (null or misaligned: UC_INVALID, nothing changes).
  */
 uint32_t uc_registrar_register(struct UcSession *session,
                                uint64_t ship,
@@ -1453,7 +1453,7 @@ uint32_t uc_registrar_retire(struct UcSession *session,
  Both written, or neither.
 
  # Safety
- Use a live handle; both outputs aligned, exclusively writable storage for one u64.
+ Use a live handle; both outputs exclusively writable storage for one u64 (null or misaligned: UC_INVALID).
  */
 uint32_t uc_admitted_counts(struct UcSession *session,
                             uint64_t *commands,

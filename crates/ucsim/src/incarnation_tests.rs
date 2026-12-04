@@ -790,6 +790,88 @@ fn an_environment_no_frame_binds_is_a_row_with_frame_zero() {
     }
 }
 
+/// Holistic review F9-1: a session's attach waits for a registrar another client holds (a step inside it) instead of
+/// refusing the open with UC_BUSY.
+#[test]
+fn an_open_waits_for_a_held_registrar() {
+    let token = registrar();
+    let held = crate::registrar::hold(token).unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(held);
+    });
+    let cfg = UcConfig { registrar: token, actor: 1, ..UcConfig::toy() };
+    let mut s = ptr::null_mut();
+    assert_eq!(unsafe { uc_create(&cfg, &mut s) }, UC_OK);
+    release.join().unwrap();
+    unsafe {
+        uc_stop(s);
+        uc_destroy(s);
+    }
+}
+
+/// Holistic review F9-7: a refused attach latches nothing; the registrar's clock mode stays free for the next client.
+#[test]
+fn a_refused_attach_leaves_the_clock_mode_unlatched() {
+    let token = registrar();
+    // The rules refuse actor 5's attach (attached there already, as only a fixture can arrange): a refused first
+    // attach in live mode, then an offline client is admitted.
+    with_rules(token, |g| g.attach(5, false)).unwrap().unwrap();
+    let mut s = ptr::null_mut();
+    let refused = UcConfig { registrar: token, actor: 5, mode: UC_LIVE, ..UcConfig::toy() };
+    assert_ne!(unsafe { uc_create(&refused, &mut s) }, UC_OK);
+    assert!(s.is_null());
+    let offline = UcConfig { registrar: token, actor: 2, mode: UC_OFFLINE, ..UcConfig::toy() };
+    assert_eq!(unsafe { uc_create(&offline, &mut s) }, UC_OK);
+    unsafe {
+        uc_stop(s);
+        uc_destroy(s);
+    }
+}
+
+/// Holistic review F9-8: the u64 outputs of `uc_admitted_counts` and `uc_registrar_register` are checked for alignment
+/// (UC_INVALID, nothing written), as the record outputs are.
+#[test]
+fn misaligned_u64_outputs_are_refused() {
+    let cfg = UcConfig::toy();
+    let mut s = ptr::null_mut();
+    assert_eq!(unsafe { uc_create(&cfg, &mut s) }, UC_OK);
+    let mut words = [0u64; 3];
+    let base = words.as_mut_ptr().cast::<u8>();
+    let odd = unsafe { base.add(1) }.cast::<u64>();
+    let ok = unsafe { base.add(16) }.cast::<u64>();
+    assert_eq!(unsafe { uc_admitted_counts(s, odd, ok) }, UC_INVALID);
+    assert_eq!(unsafe { uc_admitted_counts(s, ok, odd) }, UC_INVALID);
+    assert_eq!(unsafe { uc_registrar_register(s, X, 1, ptr::null(), 0, odd) }, UC_INVALID);
+    assert_eq!(words, [0; 3]);
+    assert_eq!(unsafe { uc_admitted_counts(s, words.as_mut_ptr(), ok) }, UC_OK);
+    unsafe {
+        uc_stop(s);
+        uc_destroy(s);
+    }
+}
+
+/// Holistic review F9-2: the content is immutable, so its queries never compete with a step. With the host lock held
+/// (a step in progress), every content query still answers `UC_OK` with the same values.
+#[test]
+fn content_queries_answer_while_a_step_holds_the_host() {
+    use uc_pack::PoseKind::*;
+    let bytes = bundle_with(&[("alpha", vec![pose("alpha", Frame), pose("seat_a/pilot", Seat)])], vec![]);
+    let s = open_pack(&bytes);
+    let before = (count(s, UC_CONTENT_SEAT), item(s, UC_CONTENT_SEAT, 0), id(s, UC_CONTENT_SEAT, 0), item(s, UC_CONTENT_FRAME, 0));
+    {
+        let _step = unsafe { (&(*s).shared).host.lock().unwrap() };
+        assert_eq!(
+            (count(s, UC_CONTENT_SEAT), item(s, UC_CONTENT_SEAT, 0), id(s, UC_CONTENT_SEAT, 0), item(s, UC_CONTENT_FRAME, 0)),
+            before
+        );
+    }
+    unsafe {
+        uc_stop(s);
+        uc_destroy(s);
+    }
+}
+
 /// §7.5: an oversized UcContentItem (the prefix written, the tail zeroed, size set), an undersized one (UC_INVALID),
 /// out of range (UC_INVALID), guard bytes around the output on every outcome, and null outputs.
 #[test]

@@ -49,7 +49,7 @@ void FUCLaneQueue::Bind(FUCSimSession* InSession, uint64 InEpoch)
     if (InSession != Bound || InEpoch != Epoch)
     {
         Lanes.Reset();
-        Accepted.Reset();
+        AcceptedFirst = 0;
         Injected.Reset();
         bSealNext = false;
     }
@@ -126,8 +126,12 @@ void FUCLaneQueue::Note(const UcCommand& Command, const UcAdmission& A, FName Pr
     const UcCommandHeader& H = Command.header;
     if (A.code == UC_ACCEPTED)
     {
-        Accepted.Add(TPair<uint64, uint64>(H.entity, H.request_id));
         FLane& L = Lanes.FindOrAdd(H.entity);
+        if (H.request_id > L.HighestAccepted)
+        {
+            L.HighestAccepted = H.request_id;
+            ++AcceptedFirst;
+        }
         L.LatestTarget = FMath::Max(L.LatestTarget, H.target_tick);
     }
     if (Log.Num() >= RecordCapacity) Log.RemoveAt(0, RecordCapacity / 4, EAllowShrinking::No);

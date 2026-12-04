@@ -37,6 +37,8 @@ struct FUCGrantRecord
     int32 Group = 0;
     UcGrantAdmission Admission{};
     bool bAdmitted = false;
+    /** Counted in the audit (its first UC_ACCEPTED return). */
+    bool bAudited = false;
     uint32 Terminal = 0; // UC_GRANTED / UC_DENIED once read
     int32 Terminals = 0; // times a terminal was handed out (exactly one)
     UcGrantView View{};
@@ -81,8 +83,8 @@ public:
     FUCSimSession* GetSession() const { return Session; }
     /** WP-F9 §4.3: the session is strict (a bundle's): ship kinds, no UC_SEAT/UC_LIFT/UC_POSE, no presentation write-back. */
     bool IsStrict() const { return Session && bStrict; }
-    /** WP-F9 §5: the audit set's size (first UC_ACCEPTED returns of this attachment, by request id). */
-    int32 AuditCount() const { return AuditIds.Num(); }
+    /** WP-F9 §5: first UC_ACCEPTED returns of this attachment, one per request (a counter: holistic review F9-3). */
+    int64 AuditCount() const { return AuditAccepted; }
     /** Tests (a negative control): the legacy pose producer forced on in a strict session. */
     void ForcePoseInStrict(bool bOn) { bForcePoseInStrict = bOn; }
     /** The process registrar's token (0: none) and the number of game instances attached to it. */
@@ -118,8 +120,12 @@ public:
     static void FailNextOpens(int32 N);
     /** Requests queued or in flight (tests wait for none before asserting totals). */
     int32 Outstanding() const { return Queue.Num() + InFlight.Num(); }
-    /** Terminals handed out for request Id (exactly one once decided). */
-    int32 TerminalsOf(uint64 Id) const { return TerminalsById.FindRef(Id); }
+    /** Terminals handed out for request Id (exactly one once decided), while its record is kept (RecordHistory). */
+    int32 TerminalsOf(uint64 Id) const
+    {
+        const FUCGrantRecord* R = FindRecord(Id);
+        return R ? R->Terminals : 0;
+    }
     /** The session failed to open while grants are configured: every exclusive action is refused (fail closed). */
     bool HasFailed() const { return bOpenFailed; }
     /** Tests: hold the queue (nothing is submitted while held), and queue one walking sample at an explicit pose epoch. */
@@ -175,7 +181,7 @@ private:
     FUCSimSession* Session = nullptr;
     bool bStrict = false, bForcePoseInStrict = false;
     uint64 SessionEpoch = 0;
-    TSet<uint64> AuditIds;
+    int64 AuditAccepted = 0;
     uint64 ActorId = 0;
 
     uint64 MyPoseEpoch = 1;
@@ -192,7 +198,6 @@ private:
     };
     TMap<FSCGrantKey, FHeld> Held;
     TSet<FSCGrantKey> Releasing;
-    TMap<uint64, int32> TerminalsById; // terminals handed out per request id (exactly one)
     uint64 FrameCount = 0;
     uint64 LastPoseTick = 0;
     double LastHeldCheck = 0;

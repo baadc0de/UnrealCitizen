@@ -18,7 +18,8 @@ use uc_rules::grants::{Action, Grants, Lease, Movement, Refusal, Request, Resour
 /// A successful send copies the request. A retry retrieves its first admission and terminal.
 pub trait Registrar: Send + Sync {
     /// Attach `actor` (once at a time), legacy or `strict` (WP-F9 §4.3: a strict attach first releases the actor's
-    /// own legacy seats and lifts). Returns the registrar's tick, the session's origin.
+    /// own legacy seats and lifts). Returns the registrar's tick, the session's origin. Blocking: it waits for the
+    /// registrar's lock (an open is never refused for a transient UC_BUSY).
     fn attach(&self, actor: u64, mode: u32, strict: bool) -> Result<u64, u32>;
     /// WP-F9 §4.1: a handle for a live incarnation of the strict actor's session. Nonblocking.
     fn register(&self, actor: u64, ship: u64, generation: u64, rows: &[Row]) -> Result<u64, u32>;
@@ -155,17 +156,25 @@ impl InProcess {
 
 impl Registrar for InProcess {
     fn attach(&self, actor: u64, mode: u32, strict: bool) -> Result<u64, u32> {
-        let mut s = self.try_state()?;
+        // The blocking lock (holistic review F9-1): an open waits out another client's step inside the registrar
+        // instead of being refused for a transient UC_BUSY. No caller holds a host lock here (a session attaches
+        // before its workers start), so this waits on no host.
+        let mut s = self.state.lock().map_err(|_| UC_POISONED)?;
         if actor == 0 || s.mode.is_some_and(|m| m != mode) || s.actors.contains(&actor) {
             return Err(UC_INVALID);
         }
+        // A refused attach latches nothing (holistic review F9-7): the clock's mode and start roll back.
+        let latched = (s.mode, s.start);
         if s.mode.is_none() {
             s.mode = Some(mode);
             s.start = Instant::now();
         }
         s.advance(0); // A live registrar also expires leases while clients are detached.
         // Expiry first, then the switch's releases at the registrar's current tick (WP-F9 §4.3).
-        s.rules.attach(actor, strict).ok_or(UC_INVALID)?;
+        if s.rules.attach(actor, strict).is_none() {
+            (s.mode, s.start) = latched;
+            return Err(UC_INVALID);
+        }
         s.actors.insert(actor);
         s.first_admissions.insert(actor, 0);
         Ok(s.rules.tick())

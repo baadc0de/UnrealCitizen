@@ -49,8 +49,6 @@ uint32 Retry(int32 Retries, int32& Busy, TFunctionRef<uint32()> Call)
     Busy += Rc == UC_BUSY;
     return Rc;
 }
-/** The content is fixed for the session; a query waits out a step in progress (a real bundle's step takes longer than a few yields). */
-constexpr double ContentBusyS = 1.0;
 /** Retry UC_BUSY for at most Seconds (the scheduler holds the session for one tick's step or the sender's copy). */
 uint32 RetryFor(double Seconds, int32& Busy, TFunctionRef<uint32()> Call)
 {
@@ -502,33 +500,67 @@ uint32 FUCSimSession::AdmittedCounts(uint64& OutCommands, uint64& OutGrants)
     return Retry(64, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->admitted_counts, Session, &OutCommands, &OutGrants); });
 }
 
+uint32 FUCSimSession::LoadContent(uint32 Kind, const FContentKind*& Out)
+{
+    Out = nullptr;
+    if (!Session || !UCSim::HasIncarnations()) return UC_UNSUPPORTED;
+    if (const FContentKind* Cached = ContentCache.Find(Kind))
+    {
+        Out = Cached;
+        return UC_OK;
+    }
+    // The library serves the content without the host lock (never UC_BUSY); any other code fails the whole read.
+    uint32 N = 0;
+    uint32 Rc = UCSim::Call(UCSim::Api()->content_count, Session, Kind, &N);
+    if (Rc != UC_OK) return Rc;
+    FContentKind K;
+    K.Items.Reserve(int32(N));
+    K.Ids.Reserve(int32(N));
+    for (uint32 I = 0; I < N; ++I)
+    {
+        UcContentItem It = UCSim::Record<UcContentItem>();
+        if ((Rc = UCSim::Call(UCSim::Api()->content_item, Session, Kind, I, &It)) != UC_OK) return Rc;
+        uint32 Required = 0;
+        Rc = UCSim::Call(UCSim::Api()->content_id, Session, Kind, I, (uint8*)nullptr, 0u, &Required);
+        if (Rc != UC_OK && Rc != UC_TOO_SMALL) return Rc;
+        TArray<uint8> Bytes;
+        Bytes.SetNumZeroed(int32(Required));
+        if (Required && (Rc = UCSim::Call(UCSim::Api()->content_id, Session, Kind, I, Bytes.GetData(), Required, &Required)) != UC_OK) return Rc;
+        K.Items.Add(It);
+        K.Ids.Add(FString(FUTF8ToTCHAR(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), Bytes.Num())));
+    }
+    Out = &ContentCache.Add(Kind, MoveTemp(K));
+    return UC_OK;
+}
+
 uint32 FUCSimSession::ContentCount(uint32 Kind, uint32& Out)
 {
     Out = 0;
-    if (!Session || !UCSim::HasIncarnations()) return UC_UNSUPPORTED;
-    return RetryFor(ContentBusyS, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->content_count, Session, Kind, &Out); });
+    const FContentKind* K = nullptr;
+    const uint32 Rc = LoadContent(Kind, K);
+    if (Rc == UC_OK) Out = uint32(K->Items.Num());
+    return Rc;
 }
 
 uint32 FUCSimSession::ContentItem(uint32 Kind, uint32 Index, UcContentItem& Out)
 {
     Out = UCSim::Record<UcContentItem>();
-    if (!Session || !UCSim::HasIncarnations()) return UC_UNSUPPORTED;
-    return RetryFor(ContentBusyS, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->content_item, Session, Kind, Index, &Out); });
+    const FContentKind* K = nullptr;
+    const uint32 Rc = LoadContent(Kind, K);
+    if (Rc != UC_OK) return Rc;
+    if (!K->Items.IsValidIndex(int32(Index))) return UC_INVALID;
+    Out = K->Items[int32(Index)];
+    return UC_OK;
 }
 
 uint32 FUCSimSession::ContentId(uint32 Kind, uint32 Index, FString& Out)
 {
     Out.Reset();
-    if (!Session || !UCSim::HasIncarnations()) return UC_UNSUPPORTED;
-    uint32 Required = 0;
-    uint32 Rc = RetryFor(ContentBusyS, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->content_id, Session, Kind, Index, (uint8*)nullptr, 0u, &Required); });
-    if (Rc != UC_OK && Rc != UC_TOO_SMALL) return Rc;
-    TArray<uint8> Bytes;
-    Bytes.SetNumZeroed(int32(Required));
-    if (Required)
-        Rc = RetryFor(ContentBusyS, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->content_id, Session, Kind, Index, Bytes.GetData(), Required, &Required); });
+    const FContentKind* K = nullptr;
+    const uint32 Rc = LoadContent(Kind, K);
     if (Rc != UC_OK) return Rc;
-    Out = FString(FUTF8ToTCHAR(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), Bytes.Num()));
+    if (!K->Ids.IsValidIndex(int32(Index))) return UC_INVALID;
+    Out = K->Ids[int32(Index)];
     return UC_OK;
 }
 
