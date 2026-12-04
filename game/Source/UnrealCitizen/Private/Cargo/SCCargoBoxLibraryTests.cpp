@@ -166,10 +166,10 @@ bool FSCCargoBoxLibraryFailureTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCCargoBoxLibrarySerialTest, "SCBridge.Cargo.BoxLibrary.PreparedOneAtATime", BoxLibraryTestFlags)
 bool FSCCargoBoxLibrarySerialTest::RunTest(const FString&)
 {
-    AddExpectedError(TEXT("CARGO_BOX_PACKAGE entity=Empty ok=0"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedError(TEXT("CARGO_BOX_PACKAGE entity=Hollow ok=0"), EAutomationExpectedErrorFlags::Contains, 1);
     FBoxFixture Fixture;
     TMap<FString, FString> Levels;
-    const TPair<const TCHAR*, int32> Boxes[] = {{TEXT("First"), 2}, {TEXT("Empty"), -1}, {TEXT("Last"), 16}};
+    const TPair<const TCHAR*, int32> Boxes[] = {{TEXT("First"), 2}, {TEXT("Hollow"), -1}, {TEXT("Last"), 16}};
     for (const auto& [Entity, SCU] : Boxes)
     {
         Levels.Add(Entity, Fixture.Level(Entity));
@@ -179,16 +179,16 @@ bool FSCCargoBoxLibrarySerialTest::RunTest(const FString&)
     for (const auto& [Entity, SCU] : Boxes) Library.Request(Entity);
     auto State = [&Library](const TCHAR* Entity) { return Library.Find(Entity)->State; };
     Library.Tick(nullptr, Fixture.World, &Levels, false);
-    TestTrue(TEXT("the first box streams, the others wait"), State(TEXT("First")) == EState::Streaming && State(TEXT("Empty")) == EState::Queued && State(TEXT("Last")) == EState::Queued);
+    TestTrue(TEXT("the first box streams, the others wait"), State(TEXT("First")) == EState::Streaming && State(TEXT("Hollow")) == EState::Queued && State(TEXT("Last")) == EState::Queued);
     TestEqual(TEXT("one streaming level in the world"), Fixture.World->GetStreamingLevels().Num(), 1);
     Library.Tick(nullptr, Fixture.World, &Levels, false);
-    TestTrue(TEXT("nothing else starts while it streams"), State(TEXT("Empty")) == EState::Queued && State(TEXT("Last")) == EState::Queued);
+    TestTrue(TEXT("nothing else starts while it streams"), State(TEXT("Hollow")) == EState::Queued && State(TEXT("Last")) == EState::Queued);
     Fixture.Stream();
     Library.Tick(nullptr, Fixture.World, &Levels, false);
-    TestTrue(TEXT("the first is adopted and the second starts"), State(TEXT("First")) == EState::Ready && State(TEXT("Empty")) == EState::Streaming && State(TEXT("Last")) == EState::Queued);
+    TestTrue(TEXT("the first is adopted and the second starts"), State(TEXT("First")) == EState::Ready && State(TEXT("Hollow")) == EState::Streaming && State(TEXT("Last")) == EState::Queued);
     Fixture.Stream();
     Library.Tick(nullptr, Fixture.World, &Levels, false);
-    TestTrue(TEXT("a box that fails does not hold the queue"), State(TEXT("Empty")) == EState::Failed && State(TEXT("Last")) == EState::Streaming);
+    TestTrue(TEXT("a box that fails does not hold the queue"), State(TEXT("Hollow")) == EState::Failed && State(TEXT("Last")) == EState::Streaming);
     TestFalse(TEXT("not settled yet"), Library.IsSettled());
     Fixture.Stream();
     Library.Tick(nullptr, Fixture.World, &Levels, false);
