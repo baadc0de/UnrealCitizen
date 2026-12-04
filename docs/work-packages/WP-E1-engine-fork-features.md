@@ -1184,11 +1184,11 @@ coordinator's triage): `SCVIEWER_ENGINE_TONE_CURVE` 5, `SCVIEWER_ENGINE_EXPOSURE
   field path did not upsample it either). A collection referenced for the first time while the registry is still discovering has no earlier
   reference to keep; the cook (after discovery) resolves it. With traced short-range AO in effect
   (`r.Lumen.ScreenProbeGather.ShortRangeAO.HardwareRayTracing`), the SSDO applies only its direct term, which with `bShadowAllLights` reaches
-  directional lights only; the pass still costs 0.53 ms at 1080p. Which system owns contact occlusion is decided in plan D15 (holistic
-  review REND-1, 2026-12-04): the game SSDO, at every scene size. Traced short-range AO is no longer the project's Epic scalability
-  default, and `SCLook::UpdateShortRangeAO` no longer switches it on for scenes within a ray-tracing segment budget (the look changed at
-  20000 segments: below it the traced AO owned ambient and reflection occlusion for +1.6..1.9 ms and the SSDO pass fed almost nothing);
-  `sc.Look.ShortRangeAO 1` keeps it as a diagnostic for one session.
+  directional lights only; the pass still costs 0.53 ms at 1080p. Which system owns contact occlusion is recorded in plan D15 (holistic
+  review REND-1, 2026-12-04): traced short-range AO where LOOK-7 traces it (ray-traced scenes within
+  `SCLook::TracedShortRangeAOMaxSegments`, 20000, now a constant: the saved setting is retired), the game SSDO everywhere else (larger
+  scenes, and every run without hardware ray tracing). Making the SSDO the owner at every scene size was tried and held back: it changed
+  the adjudicated small-scene look (Gladius alone, 32.3 dB against a 42.4 dB repeat) for 0.3..0.5 ms a frame (PR #117 round 1).
 
 ### E1-8 Refraction dispersion
 Today: UE's distortion pass (`DistortAccumulatePS` / `DistortApplyScreenPS`) moves the scene colour by one 2D offset per pixel.

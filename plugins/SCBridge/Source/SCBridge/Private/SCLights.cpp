@@ -212,30 +212,35 @@ bool FSCLights::ApplyState(ASCVehicle* Vehicle, int32 Index, FName StateKey)
     ApplyStyle(Vehicle, Index);
     return true;
 }
-static bool GShadowAllWithoutMegaLights = false; // sc.Look.ShadowAll 2: the diagnostic, for this session
-bool FSCLights::AffordsEveryShadow(bool bMegaLightsActive)
+static FSCLights::FPolicyOverride GPolicyOverride; // the console's, for this session
+FSCLights::FPolicyOverride& FSCLights::PolicyOverride()
 {
-    return bMegaLightsActive || GShadowAllWithoutMegaLights;
+    return GPolicyOverride;
+}
+bool FSCLights::EveryLightCastsNow(bool bMegaLightsActive)
+{
+    return GPolicyOverride.EveryLightCasts.IsSet() ? GPolicyOverride.EveryLightCasts.GetValue()
+                                                   : EveryLightCasts(USCViewerSettings::Get()->bShadowAllLights, bMegaLightsActive);
+}
+bool FSCLights::ConfinesLightsNow()
+{
+    return GPolicyOverride.Confine.IsSet() ? GPolicyOverride.Confine.GetValue() : USCViewerSettings::Get()->bConfineLightsToRooms;
 }
 void FSCLights::RefreshShadows(ASCVehicle* Vehicle)
 {
     Vehicle->bMegaLightsActive = MegaLightsActive();
-    const bool bShadowAll = USCViewerSettings::Get()->bShadowAllLights, bAffords = AffordsEveryShadow(Vehicle->bMegaLightsActive);
+    const bool bEvery = EveryLightCastsNow(Vehicle->bMegaLightsActive);
     for (const auto& State : Vehicle->LightStates)
         if (auto* Local = Cast<ULocalLightComponent>(State.Component))
-            Local->SetCastShadows(CastsShadow(State.bFallbackShadow, bShadowAll, bAffords));
+            Local->SetCastShadows(CastsShadow(State.bFallbackShadow, bEvery));
     FSCLightAreas::ConfineLights(Vehicle);
 }
 
-static FAutoConsoleCommandWithWorldAndArgs GSCLookShadowAll(
-    TEXT("sc.Look.ShadowAll"),
-    TEXT("sc.Look.ShadowAll <0|1|2>: 1 every ship light casts shadows while MegaLights is active (the look), 0 only the authored "
-         "casters, 2 every light also without MegaLights and nothing confined (diagnostic, this session: the fallback before REND-7)"),
-    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
-        const int32 Mode = Args.IsValidIndex(0) ? FCString::Atoi(*Args[0]) : 1;
-        USCViewerSettings::Get()->bShadowAllLights = Mode != 0;
-        GShadowAllWithoutMegaLights = Mode == 2;
-        int32 Vehicles = 0, Lights = 0, Casting = 0, Confined = 0;
+// Applies the policy to every vehicle of the world and logs what is in effect.
+static void RefreshLightPolicy(UWorld* World)
+{
+    int32 Vehicles = 0, Lights = 0, Casting = 0, Confined = 0;
+    if (World)
         for (TActorIterator<ASCVehicle> It(World); It; ++It, ++Vehicles)
         {
             FSCLights::RefreshShadows(*It);
@@ -247,7 +252,41 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookShadowAll(
                     Confined += !(Light->LightingChannels.bChannel0 && Light->LightingChannels.bChannel1 && Light->LightingChannels.bChannel2);
                 }
         }
-        UE_LOG(LogTemp, Display, TEXT("LOOK shadow_all=%d without_megalights=%d megalights_active=%d vehicles=%d lights=%d casting=%d confined=%d"),
-               USCViewerSettings::Get()->bShadowAllLights, GShadowAllWithoutMegaLights, SCLightJson::MegaLightsActive(), Vehicles, Lights, Casting,
-               Confined);
+    const FSCLights::FPolicyOverride& O = GPolicyOverride;
+    UE_LOG(LogTemp, Display,
+           TEXT("LOOK shadow_all=%d confine=%d override_every=%d override_confine=%d megalights_active=%d vehicles=%d lights=%d casting=%d confined=%d"),
+           USCViewerSettings::Get()->bShadowAllLights, USCViewerSettings::Get()->bConfineLightsToRooms,
+           O.EveryLightCasts.IsSet() ? int32(O.EveryLightCasts.GetValue()) : -1, O.Confine.IsSet() ? int32(O.Confine.GetValue()) : -1,
+           SCLightJson::MegaLightsActive(), Vehicles, Lights, Casting, Confined);
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GSCLookShadowAll(
+    TEXT("sc.Look.ShadowAll"),
+    TEXT("sc.Look.ShadowAll <0|1|2>: 1 every ship light casts shadows while MegaLights is active (the look), 0 only the authored "
+         "casters, 2 every light also without MegaLights and nothing confined (a comparison for this session, the fallback before "
+         "REND-7: it overrides both decisions and changes no setting)"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        const int32 Mode = Args.IsValidIndex(0) ? FCString::Atoi(*Args[0]) : 1;
+        // 2 is a comparison, not a preference: both decisions are overridden for the session and the settings (which a
+        // later load saves) are left as they are. 0 and 1 set the preference, as before, and end the comparison.
+        GPolicyOverride = FSCLights::FPolicyOverride();
+        if (Mode == 2)
+        {
+            GPolicyOverride.EveryLightCasts = true;
+            GPolicyOverride.Confine = false;
+        }
+        else
+            USCViewerSettings::Get()->bShadowAllLights = Mode != 0;
+        RefreshLightPolicy(World);
+    }));
+static FAutoConsoleCommandWithWorldAndArgs GSCLookConfine(
+    TEXT("sc.Look.Confine"),
+    TEXT("sc.Look.Confine <auto|0|1>: area-only lights confined to their room's lighting channel (WP-L1) for this session; auto = the setting"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        if (Args.IsValidIndex(0))
+        {
+            if (Args[0] == TEXT("auto")) GPolicyOverride.Confine.Reset();
+            else GPolicyOverride.Confine = FCString::Atoi(*Args[0]) != 0;
+        }
+        RefreshLightPolicy(World);
     }));

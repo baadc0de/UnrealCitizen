@@ -1,7 +1,7 @@
 // SCBridge.Look.BasicLighting: without hardware ray tracing (the automation run has none: NullRHI) the startup look filters
 // up to 32 virtual shadow maps per pixel and holds 60 fps with dynamic resolution (SCLook).
-// SCBridge.Look.BasicLightingShadows: without MegaLights only the authored casters cast shadows and area-only lights are
-// confined to their room (the WP-L1 rule), whatever the look's settings say (FSCLights::RefreshShadows).
+// SCBridge.Look.BasicLightingShadows: without MegaLights only the authored casters cast shadows; room confinement follows
+// its setting on every machine; the session's overrides change neither setting (FSCLights::RefreshShadows).
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "SCLook.h"
@@ -54,19 +54,16 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBasicLightingShadows, "SCBridge.Look.BasicLi
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCBasicLightingShadows::RunTest(const FString&)
 {
-    // The rules (pure): authored casters always; every light and no confinement only while MegaLights traces the shadows.
+    // The rules (pure): authored casters always; every light only while MegaLights traces the shadows.
     for (int32 Case = 0; Case < 8; ++Case)
     {
         const bool bAuthored = Case & 1, bAll = Case & 2, bMegaLights = Case & 4;
         TestEqual(*FString::Printf(TEXT("casts: authored=%d all=%d megalights=%d"), bAuthored, bAll, bMegaLights),
-                  FSCLights::CastsShadow(bAuthored, bAll, bMegaLights), bAuthored || (bAll && bMegaLights));
+                  FSCLights::CastsShadow(bAuthored, FSCLights::EveryLightCasts(bAll, bMegaLights)), bAuthored || (bAll && bMegaLights));
     }
-    TestFalse(TEXT("the look with MegaLights: not confined"), FSCLights::ConfinesToRooms(false, true));
-    TestTrue(TEXT("the look without MegaLights: confined"), FSCLights::ConfinesToRooms(false, false));
-    TestTrue(TEXT("the setting confines with MegaLights"), FSCLights::ConfinesToRooms(true, true));
-    TestTrue(TEXT("the setting confines without MegaLights"), FSCLights::ConfinesToRooms(true, false));
-    TestTrue(TEXT("MegaLights affords every shadow"), FSCLights::AffordsEveryShadow(true));
-    if (!TestFalse(TEXT("no MegaLights does not (the sc.Look.ShadowAll 2 diagnostic is off)"), FSCLights::AffordsEveryShadow(false))) return false;
+    // The session's overrides (sc.Look.ShadowAll 2, sc.Look.Confine): the test starts and ends without one.
+    const FSCLights::FPolicyOverride SavedOverride = FSCLights::PolicyOverride();
+    FSCLights::PolicyOverride() = FSCLights::FPolicyOverride();
 
     // The look as shipped (D15): every light casts, no room confinement. Both hold only while MegaLights traces the shadows.
     USCViewerSettings* Settings = USCViewerSettings::Get();
@@ -110,11 +107,30 @@ bool FSCBasicLightingShadows::RunTest(const FString&)
     TestFalse(TEXT("an unauthored light does not cast without MegaLights"), bool(Unauthored->CastShadows));
     TestFalse(TEXT("an unauthored area-only light does not cast"), bool(InA->CastShadows));
     TestTrue(TEXT("an authored area-only caster casts"), bool(InB->CastShadows));
-    // Unshadowed lights would pass through walls: the WP-L1 room confinement is on with them.
+    // Confinement follows the setting (off), not the machine: a prepared level's confined channels are undone at load.
+    for (const UPointLightComponent* Light : {Authored, Unauthored, InA, InB, Outside})
+        TestEqual(TEXT("not confined: every channel"), Channels(Light), 7);
+    // The setting, or the session's override, confines: an area-only light takes its room's channel.
+    FSCLights::PolicyOverride().Confine = true;
+    FSCLights::RefreshShadows(Vehicle);
     TestEqual(TEXT("a light that affects everything: every channel"), Channels(Unauthored), 7);
     TestEqual(TEXT("area-only light in room a: its room's channel"), Channels(InA), 2);
     TestEqual(TEXT("area-only light in room b: its room's channel"), Channels(InB), 4);
     TestEqual(TEXT("area-only light outside every room: channel 0"), Channels(Outside), 1);
+    // sc.Look.ShadowAll 2's comparison: both decisions overridden, the saved preferences untouched even when they differ.
+    Settings->bShadowAllLights = false;
+    Settings->bConfineLightsToRooms = true;
+    FSCLights::PolicyOverride().EveryLightCasts = true;
+    FSCLights::PolicyOverride().Confine = false;
+    FSCLights::RefreshShadows(Vehicle);
+    TestTrue(TEXT("override: an unauthored light casts without MegaLights"), bool(Unauthored->CastShadows));
+    TestEqual(TEXT("override: nothing confined"), Channels(InA), 7);
+    TestTrue(TEXT("override: the preferences are as they were"), !Settings->bShadowAllLights && Settings->bConfineLightsToRooms);
+    FSCLights::PolicyOverride() = FSCLights::FPolicyOverride();
+    FSCLights::RefreshShadows(Vehicle);
+    TestFalse(TEXT("override ended: the preference again (authored casters)"), bool(Unauthored->CastShadows));
+    TestEqual(TEXT("override ended: the preference again (confined)"), Channels(InA), 2);
+    FSCLights::PolicyOverride() = SavedOverride;
 
     Vehicle->Destroy();
     World->DestroyWorld(false);

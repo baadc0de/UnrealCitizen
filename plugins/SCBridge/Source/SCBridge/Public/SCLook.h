@@ -16,17 +16,67 @@ void SetBloomStar(UWorld* World, int32 Points, float Length, float Intensity);
  *  components count once). On Vulkan the RHI keeps no persistent shader binding table, so any ray-generation pass
  *  rebuilds one record per segment every frame (render and RHI thread time grow with this count). */
 int64 RayTracingSegments(UWorld* World, int32* OutPrimitives = nullptr);
-/** Contact occlusion has one owner at every scene size, the game SSDO (USCViewerSettings::bStarEngineSSDO; plan D15,
- *  holistic review REND-1): it replaces Lumen's short-range AO term by term, so Lumen computes none. Lumen's short-range
- *  AO traced with hardware ray tracing (the LOOK-1 look, which LOOK-7 kept for scenes within a segment budget) is the one
- *  variant the SSDO does not replace; it is off unless `sc.Look.ShortRangeAO 1` asks for it (a diagnostic, for the
- *  session). Called after every load: sets the engine switch and logs `LOOK short_range_ao=…` with the scene's segments. */
+/** The ray-tracing segments up to which Lumen's short-range AO is traced (LOOK-7: about 2-3 ms of CPU; a performance
+ *  budget, not game data, and not a visual threshold). A constant, not a saved setting: USCViewerSettings once saved it,
+ *  and a saved line is ignored (holistic review REND-1). */
+inline constexpr int32 TracedShortRangeAOMaxSegments = 20000;
+/** Whether Lumen's short-range AO is traced: the console's choice (sc.Look.ShortRangeAO, Override 0 / 1), else (-1) by
+ *  the budget above. Pure. */
+SCBRIDGE_API bool TracesShortRangeAO(int64 Segments, int32 Override);
+/** Lumen short-range AO traced with hardware ray tracing (the LOOK-1 look) while the scene's ray-tracing segments stay
+ *  within TracedShortRangeAOMaxSegments, else screen space: the traced pass is a ray-generation pass, so it costs the
+ *  per-frame binding table above. In screen space, and without hardware ray tracing, the game SSDO
+ *  (USCViewerSettings::bStarEngineSSDO) replaces Lumen's short-range AO term by term and Lumen computes none; where the AO
+ *  is traced the engine keeps UE's path and the SSDO applies only its direct term (WP-E1 E1-7). The ray-traced look is
+ *  held as adjudicated: making the SSDO the owner at every scene size changed the small-scene look (PR #117 round 1).
+ *  Called after every load. */
 void UpdateShortRangeAO(UWorld* World);
 /** The frame cap of an interactive run in fps, 0 = none (holistic review REND-6): the console's (sc.Look.FrameCap, -1 =
  *  unset), else the engine's own limit when the user set one (UGameUserSettings::FrameRateLimit > 0), else the viewer's
- *  (USCViewerSettings::FrameRateLimit). Pure. FollowQualityChanges keeps `t.MaxFPS` at it, below a value set at the console
- *  or on the command line, in a player's run only (not the editor, automation, agent mode, benchmarks or -SCScript). */
+ *  (USCViewerSettings::FrameRateLimit). Pure. */
 SCBRIDGE_API float FrameCap(int32 ConsoleCap, float EngineLimit, int32 ViewerLimit);
+/** What the run is, read live every tick: any of these exempts it from the cap. A player's run has none. */
+struct FFrameCapRun
+{
+    bool bEditor = false;        // the editor (PIE runs at the editor's rate)
+    bool bCommandlet = false;
+    bool bNullRHI = false;
+    bool bUnattended = false;    // -unattended, or an automation test running now (GIsAutomationTesting)
+    bool bBenchmark = false;
+    bool bAgentMode = false;     // the RPC harness's off-screen runs
+    bool bDumpingMovie = false;  // -DumpMovie
+    bool bFixedTimeStep = false; // an offline render (RPC /render), -benchmark, -UseFixedTimeStep
+    bool bHeld = false;          // HoldFrameCap: a scripted route (-SCScript, -SCPlayerDemo) loaded and not finished
+    bool Exempt() const
+    {
+        return bEditor || bCommandlet || bNullRHI || bUnattended || bBenchmark || bAgentMode || bDumpingMovie || bFixedTimeStep || bHeld;
+    }
+    SCBRIDGE_API static FFrameCapRun Live();
+};
+/** A capture or route that counts frames holds the cap off while it runs (by holder; idempotent). */
+SCBRIDGE_API void HoldFrameCap(const void* Holder, bool bHold);
+/** The cap's memory between ticks: whether `t.MaxFPS` holds a value the viewer wrote, and the value someone set
+ *  explicitly (console, command line: any priority above a game setting). */
+struct FFrameCapState
+{
+    bool bOwned = false;
+    float Owned = 0.f;
+    TOptional<float> Explicit;
+};
+/** One tick of the cap, pure: what to write to `t.MaxFPS` at game-setting priority, if anything.
+ *  - An explicit value is theirs: remembered, never written over.
+ *  - An exempt run: the viewer's own cap, if it is still there, is released to the engine's limit.
+ *  - Else the cap (Desired) is written when the value differs: the engine writes its own unset limit over it whenever it
+ *    applies the user settings. */
+SCBRIDGE_API TOptional<float> StepFrameCap(FFrameCapState& State, bool bExempt, float Current, bool bExplicit, float Desired, float EngineLimit);
+/** After the engine applied the user settings, pure: UEngine::SetMaxFPS rewrites `t.MaxFPS` with the engine's limit at
+ *  the priority it already has, so an explicit `t.MaxFPS 30` becomes 0. The explicit value to put back, if it was lost. */
+SCBRIDGE_API TOptional<float> ExplicitFrameRateToRestore(const FFrameCapState& State, float Current, bool bExplicit);
+/** The live cap: its state, and the two steps above on the real `t.MaxFPS`. FollowQualityChanges runs FollowFrameCap
+ *  every tick; the engine's settings delegate runs RestoreExplicitFrameRate (USCViewerSettings::OnEngineSettingsApplied). */
+SCBRIDGE_API FFrameCapState& FrameCapState();
+SCBRIDGE_API void FollowFrameCap(const FFrameCapRun& Run);
+SCBRIDGE_API void RestoreExplicitFrameRate();
 /** -SCMaxQuality (the standalone Win64 showcase, viewer/scripts/package_showcase.ps1): Lumen global illumination and
  *  reflections at Cinematic (BaseScalability @Cine: 8x screen probes, larger trace budgets, front-layer translucency
  *  reflections) and hardware ray tracing with hit lighting for GI and reflections and area shadows at hits. Applied
@@ -48,8 +98,7 @@ void EndRunQuality();
 /** Without hardware ray tracing ("Basic lighting": a GPU without DirectX Raytracing, or -noraytracing; MegaLights and
  *  ray-traced Lumen are off by themselves): the most the remaining pipeline gives a mid-range GPU (filtered virtual shadow
  *  maps for up to 32 lights per pixel, dynamic resolution held at 60 fps). Only the authored casters cast shadows there
- *  and area-only lights are confined to their rooms (FSCLights::CastsShadow / ConfinesToRooms, applied per vehicle at
- *  every load). Applied once at startup, every run. */
+ *  (FSCLights::EveryLightCasts, applied per vehicle at every load). Applied once at startup, every run. */
 void ApplyBasicLighting();
 /** Which of the owner's refraction profiles a glass instance takes (viewer/verification/WP-U3b.md §14.10), from data only:
  *  Canopy = glass authored not to reflect (game F0, SpecularColor.r, below 1e-6: the reflectance floor's own test);

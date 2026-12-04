@@ -103,8 +103,8 @@ struct SCBRIDGE_API FSCDisplayCurve
  * feature SCVIEWER_ENGINE_SSDO, WP-E1 E1-7): the radius (r_ssdoRadius, m -> cm), the AO exponent and the three amounts. The engine's
  * default search (r.SSDO.Quality 1, 3 slices x 6 samples per side) is the game's r_ssdoQuality 0, the one ported; any other game quality
  * is unsupported. The engine replaces Lumen's short-range AO term by term where an ambient / reflection amount is set (never both).
- * The shipped look has it on (owner, 2026-11-19; plan D15 had it off) as the one owner of contact occlusion:
- * USCViewerSettings::bStarEngineSSDO, sc.Look.SSDO for A/B.
+ * The shipped look has it on (owner, 2026-11-19; plan D15 had it off): USCViewerSettings::bStarEngineSSDO, sc.Look.SSDO
+ * for A/B.
  */
 struct SCBRIDGE_API FSCSSDOSettings
 {

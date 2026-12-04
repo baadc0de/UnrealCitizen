@@ -17,13 +17,16 @@ The Lumen World Cache is off for now (plan D13); verification and the World Cach
 [verification/WP-U59.md](verification/WP-U59.md). The shader patches of plan D14 (`ue/EnginePatches`, written for the binary
 engine) are gone: WP-E1 replaced them with engine features (light falloff E1-2, projector shape E1-3, the game's SSDO E1-7:
 `SSDO*` post-process settings and `r.SSDO*`, always on in the look since 2026-11-19; `sc.Look.SSDO game|off` switches it for one session, diagnostics only).
-The SSDO is the one owner of contact occlusion at every scene size (plan D15, 2026-12-04): Lumen's traced short-range AO, which it
-does not replace, is off unless `sc.Look.ShortRangeAO 1` asks for it for one session.
+Contact occlusion (plan D15): Lumen's short-range AO is traced in ray-traced scenes within 20000 ray-tracing segments (LOOK-7;
+`sc.Look.ShortRangeAO auto|0|1`), where the SSDO applies only its direct term; everywhere else (larger scenes, and without
+hardware ray tracing) the SSDO replaces Lumen's short-range AO.
 An interactive run is capped at 60 frames per second (`USCViewerSettings::FrameRateLimit`, saved; 0 = none), so the player does not
 hold the GPU at 100 % beside a stream encoder. `sc.Look.FrameCap <fps>` changes it for one session (0 = none, -1 = the setting
 again); the engine's own frame rate limit, when the user set one, replaces it; `t.MaxFPS <n>` at the console or on the command
-line outranks all of them (routes set `t.MaxFPS 0`). The editor (PIE), `-unattended`, agent-mode (the RPC harness without
-`-Visible`), `-nullrhi`, benchmark and `-SCScript` runs are never capped.
+line outranks all of them (routes set `t.MaxFPS 0`) and survives the engine applying its settings, which rewrites the variable.
+What exempts a run is read every tick, and the cap is released while it holds: the editor (PIE), `-unattended` or an automation
+test running, agent mode (the RPC harness without `-Visible`), `-nullrhi`, `-benchmark`, `-DumpMovie`, a fixed time step (an
+offline `/render`), and a scripted route that is loaded and not finished (`-SCScript`, `-SCPlayerDemo`).
 Glass reflectance is a look value too (2026-11-19, [verification/WP-U3b.md](verification/WP-U3b.md) §14.9): every glass
 instance reflects `max(F0 × GlassReflectanceScale, GlassReflectanceFloor)` (the floor only where the game's F0 is not 0),
 `USCViewerSettings` defaults, not saved; `sc.Look.GlassReflectance <scale> [<floor>]` sets both for one session
@@ -271,16 +274,16 @@ editor host (`SCViewerEditor -game`) keeps all three.
 What the download renders:
 - **Hardware ray tracing:**
   - MegaLights, with ray-traced Lumen GI and reflections.
-  - Contact occlusion is the game's SSDO at every scene size; traced Lumen short-range AO only as the diagnostic `sc.Look.ShortRangeAO 1` (`SCLook::UpdateShortRangeAO`).
+  - Traced short-range AO within the segment budget (`SCLook::UpdateShortRangeAO`); beyond it the game's SSDO.
 - **Without it ("Basic lighting", `SCLook::ApplyBasicLighting`):**
   - MegaLights and ray-traced Lumen switch themselves off.
-  - Only the lights the game authored as shadow casters keep a virtual shadow map (`FSCLights::CastsShadow`; the look's "every light casts" needs MegaLights), with up to 32 filtered per pixel (`r.Shadow.Virtual.OnePassProjection.MaxLightsPerPixel`). Area-only lights are confined to their room's lighting channel in exchange (`FSCLights::ConfinesToRooms`, the WP-L1 rule), since an unshadowed light would pass through walls. `sc.Look.ShadowAll 2` puts the earlier fallback back for one session (every light a virtual shadow map, nothing confined), for an A/B.
+  - Only the lights the game authored as shadow casters keep a virtual shadow map (`FSCLights::CastsShadow`; the look's "every light casts" needs MegaLights), with up to 32 filtered per pixel (`r.Shadow.Virtual.OnePassProjection.MaxLightsPerPixel`). Room confinement (WP-L1) is not switched on with it: confined, a ship's rooms lose the hangar's area-only light and the Cutlass canopy reads black from outside (its luminance in the long hangar view: 0.23× the every-light fallback's when confined, 0.98× when not), so the unauthored lights' reach through walls is accepted here; one unshadowed light also puts a bright patch on the Cutlass wing either way. `sc.Look.Confine 0|1|auto` and `sc.Look.ShadowAll 2` (every light a virtual shadow map, nothing confined: the earlier fallback) override the two decisions for one session and change no setting.
   - The game's SSDO stays on.
   - Lumen GI and reflections trace the screen only: no distance fields means no world-space traces.
   - Dynamic resolution keeps the GPU time within 60 fps (its 15 ms target: 16.7 ms less the engine's 10 % headroom) between 50 % and 100 %, with TSR (DLSS is not in the release). It cannot help a CPU-bound frame. `r.ScreenPercentage` has no effect while it runs; RPC `/screenshot` and `/record` hold it at full resolution while they capture.
   - Cost of 32 lights per pixel: the shadow mask goes from 64 to 128 bits per pixel at scene-texture size, also for scene captures. That is +17 MB at 1080p, +66 MB at 4K and about +265 MB for an 8K `/render`, all transient.
   - Applied once at startup: switching `r.RayTracing.Enable` at run time does not re-apply or revert it.
-  - MegaLights is not requested at all (`r.MegaLights.Allowed 0`): the project enables it, and the renderer otherwise put "MegaLights is turned on, but Hardware Ray Tracing isn't available" on screen. The renderer's on-screen VSM overflow notices are left on: with the authored casters only they do not fire (they were hidden while every light cast).
+  - MegaLights is not requested at all (`r.MegaLights.Allowed 0`): the project enables it, and the renderer otherwise put "MegaLights is turned on, but Hardware Ray Tracing isn't available" on screen. The renderer's on-screen VSM overflow notices are no longer hidden. In Development runs with the authored casters only, neither the page-pool nor the lights-per-pixel overflow was logged with a Cutlass in `hangar_lrgtop_001` (six still views, in a fresh process) or `hangar_medfrnt_001` (three); with every light casting both were, within seconds. That covers those views and no more: the lights-per-pixel warning is logged once per process, and the fork compiles the warnings and the notices out of Shipping, so the public download shows none.
   - GI and reflection quality are held at Epic (3) at most (`SCLook::CapQualityWithoutRayTracing`, before the first frame; `LOOK quality_cap` in the log). Started at Cinematic (4) without ray tracing, the GPU hung in `DeferredLightPixelMain` on the first frame, drawing the viewer map's studio lights (D3D12 `DEVICE_HUNG`, in 0.1.0 and 0.1.1). The cap is for the run only: `GameUserSettings.ini` keeps the user's levels. It uses the engine's temporary scalability levels, which keep a change made during the run (console `scalability`, `UGameUserSettings::ApplySettings`) without applying it, so the viewer applies the cap again over the changed levels every tick (`SCLook::FollowQualityChanges`); it ends with the viewer's game instance (in the editor, with PIE). Editor viewports before PIE render at the editor's own levels.
   - `-SCMaxQuality` changes nothing here (its Cinematic levels and hit lighting need ray tracing). With ray tracing its levels are also for the run only; before this, they were saved on exit and stayed for later runs.
 

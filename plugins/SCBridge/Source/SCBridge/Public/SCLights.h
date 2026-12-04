@@ -16,26 +16,29 @@ class SCBRIDGE_API FSCLights
 public:
     /** Component tag prefix naming the entity an attached light rides (`parent_entity_id`, WP-P5). */
     static constexpr const TCHAR* RidesTagPrefix = TEXT("SCRides:");
-    /** Whether a local light casts shadows. The authored casters always do. Every light (the look, D15:
-     *  USCViewerSettings::bShadowAllLights) does only while MegaLights shades the lights, which traces their shadows at a
-     *  fixed cost; without it (no hardware ray tracing: Basic lighting) each caster is a virtual shadow map, and a hangar
-     *  has hundreds of lights. Pure; the importer, RefreshShadows and Verify all use it. */
-    static constexpr bool CastsShadow(bool bAuthoredCaster, bool bShadowAllLights, bool bMegaLightsActive)
+    /** Whether every local light casts shadows (the look, D15: USCViewerSettings::bShadowAllLights): only while
+     *  MegaLights shades the lights, which traces their shadows at a fixed cost. Without it (no hardware ray tracing:
+     *  Basic lighting) each caster is a virtual shadow map, and a hangar has hundreds of lights. Pure. */
+    static constexpr bool EveryLightCasts(bool bShadowAllLights, bool bMegaLightsActive) { return bShadowAllLights && bMegaLightsActive; }
+    /** Whether a local light casts shadows: the authored casters always, the others when every light does. Pure. */
+    static constexpr bool CastsShadow(bool bAuthoredCaster, bool bEveryLightCasts) { return bAuthoredCaster || bEveryLightCasts; }
+    /** Console overrides of the two decisions below, for this session: never saved, and never written to the settings
+     *  (`sc.Look.ShadowAll 2` sets both, for the fallback of before holistic review REND-7; `sc.Look.Confine` the second). */
+    struct FPolicyOverride
     {
-        return bAuthoredCaster || (bShadowAllLights && bMegaLightsActive);
-    }
-    /** Whether area-only lights are confined to their room's lighting channel (WP-L1): the setting
-     *  (USCViewerSettings::bConfineLightsToRooms, off in the look because every light is shadowed there), and always
-     *  without MegaLights, where the unauthored lights cast no shadow and would pass through walls. Pure. */
-    static constexpr bool ConfinesToRooms(bool bConfineLightsToRooms, bool bMegaLightsActive)
-    {
-        return bConfineLightsToRooms || !bMegaLightsActive;
-    }
-    /** What the two rules above take as "MegaLights active": whether it is on this machine (SCLightJson::MegaLightsActive,
-     *  kept per vehicle in bMegaLightsActive), or the diagnostic `sc.Look.ShadowAll 2`, which for this session treats every
-     *  machine as if it were: every light a virtual shadow map and nothing confined without MegaLights, the fallback of
-     *  before holistic review REND-7, for an A/B of the rule on one machine. */
-    static bool AffordsEveryShadow(bool bMegaLightsActive);
+        TOptional<bool> EveryLightCasts;
+        TOptional<bool> Confine;
+    };
+    static FPolicyOverride& PolicyOverride();
+    /** The decision in effect: the override, else EveryLightCasts of the setting. The importer, RefreshShadows and Verify
+     *  all cast by CastsShadow(authored, this). */
+    static bool EveryLightCastsNow(bool bMegaLightsActive);
+    /** Whether area-only lights are confined to their room's lighting channel (WP-L1) now: the override, else the
+     *  setting (USCViewerSettings::bConfineLightsToRooms, off). The look confines nothing because every light is shadowed
+     *  there. Without MegaLights the unauthored lights are not, and area-only lights then reach through walls; confinement
+     *  is still not forced on there, because with per-component channels a ship's rooms lose the hangar's light and its
+     *  canopy reads black from outside (PR #117 round 1; measured in viewer/README.md). */
+    static bool ConfinesLightsNow();
     /** The light policy of the machine the vehicle now runs on (after every load; a prepared level saved the policy of the
      *  machine that prepared it): Vehicle->bMegaLightsActive, each local light's shadow (CastsShadow) and each light's
      *  lighting channels (FSCLightAreas::ConfineLights). */

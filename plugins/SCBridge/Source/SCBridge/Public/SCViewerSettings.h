@@ -49,17 +49,18 @@ public:
         TEXT("Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_lrgtop_001.socpak");
     /** Look (2026-11-12): every ship light casts shadows (MegaLights ray-traced), not only the authored casters. Only
      *  while MegaLights is active: without it (no hardware ray tracing) each caster is a virtual shadow map, so only the
-     *  authored casters cast (FSCLights::CastsShadow; holistic review REND-7). */
+     *  authored casters cast (FSCLights::EveryLightCasts; holistic review REND-7). */
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") bool bShadowAllLights = true;
     /** WP-L1 room confinement (area-only lights reach only their room's lighting channel). Off in the look (D15):
-     *  every light is shadowed, so walls contain the light; the path tracer ignores channels. Always on without
-     *  MegaLights, where the unauthored lights cast no shadow (FSCLights::ConfinesToRooms). */
+     *  every light is shadowed, so walls contain the light; the path tracer ignores channels. Not forced on
+     *  without MegaLights either, where the unauthored lights cast no shadow (FSCLights::ConfinesLightsNow says why). */
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") bool bConfineLightsToRooms = false;
     /** WP-L2 / WP-E1 E1-7: the game's screen-space directional occlusion (the engine fork's SSDO, from the fixture) on lights that cast
      *  no shadow, the sun and ambient light, in place of Lumen's short-range AO. Always on, part of the look (owner, 2026-11-19; D15 had
-     *  it off) and the one owner of contact occlusion at every scene size (2026-12-04, REND-1: Lumen's traced short-range AO, which it
-     *  does not replace, is off by default): not a saved setting, so no user config can turn it off. sc.Look.SSDO game|off switches it
-     *  for this session only (diagnostics, routes). */
+     *  it off): not a saved setting, so no user config can turn it off. It owns contact occlusion wherever Lumen's short-range AO is
+     *  not traced (larger scenes, and every run without hardware ray tracing); where that AO is traced (small ray-traced scenes,
+     *  SCLook::UpdateShortRangeAO) the SSDO applies only its direct term. sc.Look.SSDO game|off switches it for this session only
+     *  (diagnostics, routes). */
     bool bStarEngineSSDO = true;
     /** Look (owner, 2026-11-19; D15): every glass material instance reflects max(F0 x GlassReflectanceScale, GlassReflectanceFloor),
      *  the floor only where the authored F0 is not zero, clamped to 1 in M_SC_Glass; 1 and 0 = the game's .mtl Specular. The game's
@@ -97,13 +98,14 @@ public:
      *  records the revision; returns whether anything changed (the caller saves). Runs before the viewer volume is installed. */
     bool MigrateLook();
     static constexpr float LookStarBloom = 0.f; // the adjudicated StarBloom (LOOK-8); the migration's target
-    // No traced short-range AO budget any more (LOOK-7's TracedShortRangeAOMaxSegments; a saved line of it is ignored): the
-    // game SSDO owns contact occlusion at every scene size (plan D15, holistic review REND-1; SCLook::UpdateShortRangeAO).
+    // The traced short-range AO budget (LOOK-7) is no longer a saved setting but a constant,
+    // SCLook::TracedShortRangeAOMaxSegments: a saved TracedShortRangeAOMaxSegments line is ignored (holistic review REND-1).
     /** Frame cap of an interactive run, in frames per second; 0 = none (holistic review REND-6). 60 by default: uncapped,
      *  the player draws ~140 fps, holds the GPU at 100 % and competes with the stream encoder the owner views demos through.
      *  The engine's own limit (UGameUserSettings::FrameRateLimit), when the user set one, replaces it; console
-     *  sc.Look.FrameCap <fps>, and `t.MaxFPS` at the console or on the command line outranks both (SCLook::FrameCap). The
-     *  editor, automation and scripted routes are never capped. A host choice, not game data. */
+     *  sc.Look.FrameCap <fps>, and `t.MaxFPS` at the console or on the command line outranks both (SCLook::FrameCap) and
+     *  survives the engine applying its settings. The editor, automation, captures, offline renders and scripted routes
+     *  are not capped while they run (SCLook::FFrameCapRun, read every tick). A host choice, not game data. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "SC|Settings") int32 FrameRateLimit = DefaultFrameRateLimit;
     static constexpr int32 DefaultFrameRateLimit = 60; // the stream's rate
     /** How much more dirt faces pointing down get than faces pointing up (0 = even, 1 = all below); a viewer
@@ -128,4 +130,7 @@ public:
     /** -SCArchive=<path> overrides the setting for one run. */
     FString ResolveArchivePath() const;
     UFUNCTION(BlueprintCallable, Category = "SC|Settings") void Save();
+    /** UGameUserSettings::OnGameUserSettingsUINeedsUpdate, which the engine broadcasts after it applied the user settings:
+     *  the apply rewrites `t.MaxFPS` at the priority it has, so an explicit value is put back (SCLook::RestoreExplicitFrameRate). */
+    UFUNCTION() void OnEngineSettingsApplied();
 };

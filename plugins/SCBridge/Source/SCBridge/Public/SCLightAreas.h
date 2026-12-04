@@ -70,7 +70,7 @@ public:
     static void Apply(ASCVehicle* Vehicle);
     /** The lights' half of Apply, from saved state (each light's bAreaOnly / bInsideArea / AreaRoom, the vehicle's
      *  LightRoomChannels): an area-only light takes its room's channel (0 outside every room) while lights are confined
-     *  (FSCLights::ConfinesToRooms: the setting, or no MegaLights on this machine), every other light all three. Apply
+     *  (FSCLights::ConfinesLightsNow: the setting, or the session's override), every other light all three. Apply
      *  ends with it, and FSCLights::RefreshShadows runs it after every load, since a prepared level saved the channels of
      *  the machine that prepared it. A vehicle without rooms is left alone. Returns the lights confined. */
     static int32 ConfineLights(ASCVehicle* Vehicle, int32* OutInside = nullptr, int32* OutOutside = nullptr, int32* OutEverywhere = nullptr);
