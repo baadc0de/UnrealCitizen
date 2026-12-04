@@ -38,12 +38,21 @@ pub enum ResourceKind {
 }
 /// A content resource's 64-bit identity (§3.1).
 pub fn resource_id(kind: ResourceKind, environment: &str, name: &str) -> u64 {
+    id_after(&prefix(kind, environment), name)
+}
+/// The hasher state after the kind byte and the environment section id: one per section and kind, so a long section
+/// id is hashed once, not once per resource (review r3 of PR #111, finding 4).
+fn prefix(kind: ResourceKind, environment: &str) -> blake3::Hasher {
     let mut h = blake3::Hasher::new_derive_key("UnrealCitizen content resource v1");
     h.update(&[kind as u8]);
-    for field in [environment, name] {
-        h.update(&(field.len() as u64).to_le_bytes());
-        h.update(field.as_bytes());
-    }
+    h.update(&(environment.len() as u64).to_le_bytes());
+    h.update(environment.as_bytes());
+    h
+}
+fn id_after(prefix: &blake3::Hasher, name: &str) -> u64 {
+    let mut h = prefix.clone();
+    h.update(&(name.len() as u64).to_le_bytes());
+    h.update(name.as_bytes());
     u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().expect("eight bytes"))
 }
 
@@ -65,9 +74,9 @@ pub struct Pad {
     pub id: u64,
     /// The content frame that binds its section (pad coordinates are that frame's).
     pub frame: u32,
-    /// The environment section's ordinal and id, and the pose's index and id in it.
+    /// The environment section's ordinal (its id is the bundle's, shared, never copied per pad), and the pose's index
+    /// and id in it.
     pub environment: u32,
-    pub section: String,
     pub pose: u32,
     pub name: String,
     /// The `initial` transform's origin, mm.
@@ -83,7 +92,6 @@ pub struct FrameAperture {
     pub id: u64,
     pub frame: u32,
     pub environment: u32,
-    pub section: String,
     pub aperture: u32,
     pub name: String,
 }
@@ -179,22 +187,34 @@ impl Pad {
     }
 }
 
+/// The bound environment sections in §3.1's order (content frames in id order): `(frame, ordinal)`.
+fn bound(frames: &[ContentFrame], environments: &[(&str, &Pack)]) -> Vec<(u32, u32)> {
+    let mut ordered: Vec<(u32, u32)> =
+        frames.iter().filter_map(|f| f.environment.filter(|&e| (e as usize) < environments.len()).map(|e| (f.id, e))).collect();
+    ordered.sort();
+    ordered
+}
+/// The number of pads and frame apertures [`derive`] would build, counted without building them (review r3 of PR
+/// #111, finding 4: the caps are checked before any table exists).
+pub fn count(frames: &[ContentFrame], environments: &[(&str, &Pack)]) -> (usize, usize) {
+    bound(frames, environments).into_iter().fold((0, 0), |(p, a), (_, e)| {
+        let pack = environments[e as usize].1;
+        (p + pack.poses.iter().filter(|x| x.kind == PoseKind::Pad).count(), a + pack.apertures.len())
+    })
+}
 /// The content resources of a bundle's bound environment sections, in §3.1's order: content frames in id order, then
 /// each section's `Pad` poses and apertures in pack order. `environments` are the bundle's environment sections
-/// `(id, pack)` by ordinal.
+/// `(id, pack)` by ordinal. The caller checks [`count`] against the caps first.
 pub fn derive(frames: &[ContentFrame], environments: &[(&str, &Pack)]) -> (Vec<Pad>, Vec<FrameAperture>) {
-    let mut ordered: Vec<&ContentFrame> = frames.iter().filter(|f| f.environment.is_some()).collect();
-    ordered.sort_by_key(|f| f.id);
     let (mut pads, mut apertures) = (Vec::new(), Vec::new());
-    for f in ordered {
-        let e = f.environment.expect("filtered");
-        let Some((section, pack)) = environments.get(e as usize) else { continue };
+    for (frame, e) in bound(frames, environments) {
+        let (section, pack) = environments[e as usize];
+        let (pad_prefix, aperture_prefix) = (prefix(ResourceKind::Pad, section), prefix(ResourceKind::Aperture, section));
         for (k, pose) in pack.poses.iter().enumerate().filter(|(_, p)| p.kind == PoseKind::Pad) {
             pads.push(Pad {
-                id: resource_id(ResourceKind::Pad, section, &pose.id),
-                frame: f.id,
+                id: id_after(&pad_prefix, &pose.id),
+                frame,
                 environment: e,
-                section: (*section).to_owned(),
                 pose: k as u32,
                 name: pose.id.clone(),
                 origin_mm: pose.initial.origin,
@@ -204,10 +224,9 @@ pub fn derive(frames: &[ContentFrame], environments: &[(&str, &Pack)]) -> (Vec<P
         }
         for (k, a) in pack.apertures.iter().enumerate() {
             apertures.push(FrameAperture {
-                id: resource_id(ResourceKind::Aperture, section, &a.id),
-                frame: f.id,
+                id: id_after(&aperture_prefix, &a.id),
+                frame,
                 environment: e,
-                section: (*section).to_owned(),
                 aperture: k as u32,
                 name: a.id.clone(),
             });
@@ -216,17 +235,18 @@ pub fn derive(frames: &[ContentFrame], environments: &[(&str, &Pack)]) -> (Vec<P
     (pads, apertures)
 }
 
-/// §3.1's admission over a table of `(id, what)`: no zero id and no two resources sharing one, each refusal naming the
-/// resources. Sorted internally; the table's order is the caller's.
-pub fn check_ids<'a>(ids: impl IntoIterator<Item = (u64, &'a str)>) -> Result<(), String> {
-    let mut all: Vec<(u64, &str)> = ids.into_iter().collect();
-    if let Some((_, what)) = all.iter().find(|(id, _)| *id == 0) {
-        return Err(format!("content resource {what} has the id 0 (WP-F7 §3.1)"));
+/// §3.1's admission over a table of ids: no zero id and no two resources sharing one, each refusal naming the
+/// resources (`name(i)` names the i-th, formatted only for a refusal). Sorted internally; the table's order is the
+/// caller's.
+pub fn check_ids(ids: &[u64], name: impl Fn(usize) -> String) -> Result<(), String> {
+    if let Some(i) = ids.iter().position(|&id| id == 0) {
+        return Err(format!("content resource {} has the id 0 (WP-F7 §3.1)", name(i)));
     }
-    all.sort();
+    let mut all: Vec<(u64, usize)> = ids.iter().copied().zip(0..).collect();
+    all.sort_unstable();
     for w in all.windows(2) {
         if w[0].0 == w[1].0 {
-            return Err(format!("content resources {} and {} share the id {:#018x} (WP-F7 §3.1)", w[0].1, w[1].1, w[0].0));
+            return Err(format!("content resources {} and {} share the id {:#018x} (WP-F7 §3.1)", name(w[0].1), name(w[1].1), w[0].0));
         }
     }
     Ok(())

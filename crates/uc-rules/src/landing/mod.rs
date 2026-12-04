@@ -43,30 +43,34 @@ pub fn admit(bundle: &Bundle, frames: &[ContentFrame]) -> Result<Resources, Stri
             _ => None,
         })
         .collect();
-    let (pads, apertures) = resources::derive(frames, &environments);
-    if pads.len() > resources::PADS_MAX {
-        return Err(format!("{} pads exceed the {} a bundle admits (WP-F7 §15)", pads.len(), resources::PADS_MAX));
+    // The caps first, on counts, before any table is built (review r3 of PR #111, finding 4).
+    let (n_pads, n_apertures) = resources::count(frames, &environments);
+    if n_pads > resources::PADS_MAX {
+        return Err(format!("{n_pads} pads exceed the {} a bundle admits (WP-F7 §15)", resources::PADS_MAX));
     }
-    if apertures.len() > resources::FRAME_APERTURES_MAX {
+    if n_apertures > resources::FRAME_APERTURES_MAX {
         return Err(format!(
-            "{} frame apertures exceed the {} a bundle admits (WP-F7 §15)",
-            apertures.len(),
+            "{n_apertures} frame apertures exceed the {} a bundle admits (WP-F7 §15)",
             resources::FRAME_APERTURES_MAX
         ));
     }
-    let names: Vec<String> = pads
-        .iter()
-        .map(|p| format!("pad {} of {}", p.name, p.section))
-        .chain(apertures.iter().map(|a| format!("aperture {} of {}", a.name, a.section)))
-        .collect();
-    resources::check_ids(pads.iter().map(|p| p.id).chain(apertures.iter().map(|a| a.id)).zip(names.iter().map(String::as_str)))?;
+    let (pads, apertures) = resources::derive(frames, &environments);
+    let section = |e: u32| environments[e as usize].0;
+    let ids: Vec<u64> = pads.iter().map(|p| p.id).chain(apertures.iter().map(|a| a.id)).collect();
+    resources::check_ids(&ids, |i| match pads.get(i) {
+        Some(p) => format!("pad {} of {}", p.name, section(p.environment)),
+        None => {
+            let a = &apertures[i - pads.len()];
+            format!("aperture {} of {}", a.name, section(a.environment))
+        }
+    })?;
     // §15: a landing area names a usable pad (a route names it to be landed on).
     if let Some(w) = bundle.sections.iter().find_map(|s| match &s.body {
         uc_pack::Body::World(w) => Some(w),
         _ => None,
     }) {
         for l in &w.landing_areas {
-            let pad = pads.iter().find(|p| p.frame == l.frame + 1 && p.section == l.environment && p.name == l.pad);
+            let pad = pads.iter().find(|p| p.frame == l.frame + 1 && section(p.environment) == l.environment && p.name == l.pad);
             match pad {
                 Some(p) if p.usable() => {}
                 Some(p) => {

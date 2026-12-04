@@ -29,7 +29,7 @@ use crate::content::ContentFrame;
 use crate::environment::EXIT_MARGIN_UM;
 use crate::flight::Quat;
 use crate::flight::num::ceil_sqrt;
-use crate::hull::{C as HULL_C, HullBox, Q as HULL_Q};
+use crate::hull::{C as HULL_C, Q as HULL_Q};
 use crate::position::{self, Exact, PER_MM};
 use crate::registry::ROOT;
 use std::collections::BTreeMap;
@@ -201,8 +201,8 @@ pub fn ship_figures(bundle: &Bundle) -> ShipFigures {
     let mut out = ShipFigures::default();
     for s in &bundle.sections {
         let uc_pack::Body::Vehicle(p) = &s.body else { continue };
-        if let Ok(Some(h)) = HullBox::of(p) {
-            out.r_max_mm = out.r_max_mm.max(h.reach);
+        if let Some((c, h)) = crate::contact::hull_box(p) {
+            out.r_max_mm = out.r_max_mm.max(exact_reach_mm(c.map(i64::from), h.map(i64::from)));
         }
         let sprung = landing_of(bundle, &s.id).map_or(0, |l| l.n());
         for support in p.supports.iter().take(sprung) {
@@ -216,6 +216,24 @@ pub fn ship_figures(bundle: &Bundle) -> ShipFigures {
         }
     }
     out
+}
+/// A hull box's reach, `⌈‖c‖ + ‖h‖⌉ + 1` mm, decided exactly (review r3 of PR #111, finding 1: F4's binary64 reach can
+/// round a sum just above an integer down onto it). `k ≥ ‖c‖ + ‖h‖` exactly when `k² + b − a ≥ 0` and
+/// `4k²b ≤ (k² + b − a)²`, `a = ‖c‖²`, `b = ‖h‖²`; the components are within F8's vehicle extent (2¹⁸ mm), so every
+/// term fits `i128`. F4's own contact reach (`HullBox::reach`) is unchanged.
+pub fn exact_reach_mm(c: [i64; 3], h: [i64; 3]) -> i64 {
+    let sq = |v: [i64; 3]| v.iter().map(|&x| i128::from(x) * i128::from(x)).sum::<i128>();
+    let (a, b) = (sq(c), sq(h));
+    let fits = |k: i128| {
+        let m = k * k + b - a;
+        m >= 0 && 4 * k * k * b <= m * m
+    };
+    let mut k = (ceil_sqrt(a as u128) + ceil_sqrt(b as u128)) as i128;
+    debug_assert!(fits(k));
+    while k > 0 && fits(k - 1) {
+        k -= 1;
+    }
+    k as i64 + 1
 }
 /// `⌈√3 · V_c ÷ 60⌉` mm: one tick's largest displacement under the clamp (484,317 mm).
 pub fn tick_reach_mm() -> i64 {
@@ -268,6 +286,7 @@ pub struct Admitted {
     pub clusters: BTreeMap<u32, Vec<u32>>,
     pub ships: ShipFigures,
     pub depth: Vec<Depth>,
+    /// The largest static carry charge of each cluster (every pair: [`all_charges`]).
     pub charges: Vec<Charge>,
     pub round_trips: Vec<RoundTrip>,
 }
@@ -291,6 +310,19 @@ fn at_least(p: Exact, lo: Exact, hi: Exact, r: i128) -> bool {
 /// §3.3: a position (s-units) within ±2⁶² mm on every axis of its frame.
 pub fn within_cluster_bound(p: Exact) -> bool {
     p.iter().all(|v| v.abs() <= CLUSTER_COORDINATE_MAX_MM * PER_MM)
+}
+/// `⌊(r − |p|) ÷ 1 mm⌋` exactly (review r3 of PR #111, finding 7): the largest `k` with `k mm + |p| ≤ r`, for a `p`
+/// already within `r` (so every square fits `u128`).
+fn floor_margin_mm(r: i128, p: Exact) -> i128 {
+    let n: u128 = p.iter().map(|c| (c * c) as u128).sum();
+    let mut k = (r - n.isqrt() as i128).div_euclid(PER_MM);
+    while k > 0 && {
+        let room = r - k * PER_MM;
+        room < 0 || ((room * room) as u128) < n
+    } {
+        k -= 1;
+    }
+    k
 }
 fn norm_mm(p: Exact) -> i128 {
     // Report only: |p| in mm, rounded down (f64 is exact enough for a printed margin).
@@ -329,6 +361,137 @@ impl Centre {
     }
 }
 
+/// §3.3 rule 3 and the cluster coordinates for one cluster (review r3 of PR #111, finding 2: no per-pair table is kept).
+/// `visit` sees each `(F, E′)` charge; with `every_pair` false an identity-only cluster (every member's link the
+/// identity: positions carry by translation alone, every charge zero) is decided in linear time from the members'
+/// offsets and reports one zero row, else every pair is evaluated as §3.3 states.
+#[allow(clippy::too_many_arguments)]
+fn cluster_charges(
+    tree: &Tree,
+    cluster_members: &BTreeMap<u32, Vec<u32>>,
+    anchor: u32,
+    envs: &[u32],
+    env_box: &dyn Fn(&ContentFrame) -> Option<Aabb>,
+    ships: ShipFigures,
+    every_pair: bool,
+    visit: &mut dyn FnMut(Charge),
+) -> Result<(), String> {
+    let mut members: Vec<u32> = if anchor == ROOT { vec![ROOT] } else { Vec::new() };
+    members.extend(cluster_members.get(&anchor).into_iter().flatten().copied());
+    let identity_only = members.iter().all(|&m| m == anchor || m == ROOT || tree.action(m) == LinkAction::Identity);
+    if identity_only && !every_pair {
+        // Every frame's origin as an offset from the anchor's (s-units, exact sums of translations).
+        let mut offset: BTreeMap<u32, Exact> = BTreeMap::from([(anchor, [0; 3])]);
+        for &m in &members {
+            if m == anchor || m == ROOT {
+                continue;
+            }
+            let mut total = [0i128; 3];
+            let mut f = m;
+            while f != anchor {
+                let fr = tree.frame(f).expect("a content frame");
+                total = position::add(total, fr.translation()).ok_or("a frame offset leaves the admitted range")?;
+                f = fr.parent;
+            }
+            offset.insert(m, total);
+        }
+        let (mut lo_f, mut hi_f) = ([i128::MAX; 3], [i128::MIN; 3]);
+        for o in offset.values() {
+            for k in 0..3 {
+                lo_f[k] = lo_f[k].min(o[k]);
+                hi_f[k] = hi_f[k].max(o[k]);
+            }
+        }
+        let mut first = None;
+        for &e in envs {
+            let Some((lo, hi)) = env_box(tree.frame(e).expect("a frame")) else { continue };
+            let (lo, hi) = (position::from_mm(lo), position::from_mm(hi));
+            let o = offset[&e];
+            // The box in frame F is the box plus `o − offset(F)`: its extremes over every member F.
+            let far: Exact = std::array::from_fn(|k| (hi[k] + o[k] - lo_f[k]).max(hi_f[k] - lo[k] - o[k]));
+            if !within_cluster_bound(far) {
+                return Err(format!("environment frame {e}'s box lies beyond ±2⁶² mm in a frame of its cluster (WP-F7 §3.3)"));
+            }
+            first.get_or_insert(e);
+        }
+        if let Some(e) = first {
+            visit(Charge { from: anchor, environment_frame: e, s_units: 0 });
+        }
+        return Ok(());
+    }
+    let attitude = attitude_charge(ships.r_max_mm);
+    for e in envs {
+        let Some(bx) = env_box(tree.frame(*e).expect("a frame")) else { continue };
+        for &from in &members {
+            // Cluster coordinates: the box's corners in `from`.
+            for c in corners(bx, 0) {
+                let (p, _) = tree.carry(*e, from, c)?;
+                if !within_cluster_bound(p) {
+                    return Err(format!(
+                        "environment frame {e}'s box lies beyond ±2⁶² mm in frame {from} of its cluster (WP-F7 §3.3)"
+                    ));
+                }
+            }
+            // S_W over the box grown by W: per rotated link, the largest ‖d‖₁ over the eight corners.
+            let mut worst: BTreeMap<u32, u128> = BTreeMap::new();
+            for c in corners(bx, ships.w_mm()) {
+                let (_, links) = tree.carry(*e, from, c)?;
+                for (x, d) in links {
+                    let w = worst.entry(x).or_default();
+                    *w = (*w).max(l1(d));
+                }
+            }
+            let s_w: u128 = worst
+                .iter()
+                .map(|(&x, &d)| match tree.action(x) {
+                    LinkAction::Identity => 0,
+                    LinkAction::HalfTurn => attitude,
+                    LinkAction::General => position_charge(d) + attitude,
+                })
+                .sum();
+            if s_w > S_W_MAX {
+                return Err(format!(
+                    "the static carry charge S_W(frame {from}, environment frame {e}) = {s_w} s-units exceeds 2²⁰ (WP-F7 §3.3 rule 3)"
+                ));
+            }
+            visit(Charge { from, environment_frame: *e, s_units: s_w });
+        }
+    }
+    Ok(())
+}
+
+/// Every `(F, E′)` static carry charge of an admitted bundle, cluster by cluster (the witnesses' table; admission keeps
+/// one row per cluster). Quadratic in a cluster's size: for witnesses, not for session creation.
+pub fn all_charges(bundle: &Bundle, frames: &[ContentFrame]) -> Result<Vec<Charge>, String> {
+    let packs: Vec<&Pack> = bundle
+        .sections
+        .iter()
+        .filter_map(|s| match &s.body {
+            uc_pack::Body::Environment(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    let boxes: Vec<Option<Aabb>> = packs.iter().map(|p| environment_box(p)).collect();
+    let env_box = |f: &ContentFrame| f.environment.and_then(|e| boxes.get(e as usize).copied().flatten());
+    let tree = Tree::new(frames);
+    let mut ordered: Vec<&ContentFrame> = frames.iter().collect();
+    ordered.sort_by_key(|f| f.id);
+    let mut clusters: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let mut cluster_members: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for f in &ordered {
+        cluster_members.entry(tree.anchor(f.id)).or_default().push(f.id);
+        if f.environment.is_some() {
+            clusters.entry(tree.anchor(f.id)).or_default().push(f.id);
+        }
+    }
+    let ships = ship_figures(bundle);
+    let mut out = Vec::new();
+    for (&anchor, envs) in &clusters {
+        cluster_charges(&tree, &cluster_members, anchor, envs, &env_box, ships, true, &mut |c| out.push(c))?;
+    }
+    Ok(out)
+}
+
 /// §3.3 and §15's admission of a bundle with its content frames. Each refusal names its rule and the frames involved.
 pub fn admit(bundle: &Bundle, frames: &[ContentFrame]) -> Result<Admitted, String> {
     let packs: Vec<&Pack> = bundle
@@ -350,7 +513,14 @@ pub fn admit(bundle: &Bundle, frames: &[ContentFrame]) -> Result<Admitted, Strin
     }
     // A body whose subtree holds a non-empty environment box: only such a body's sphere stands for its environments in
     // another body's depth test ("one below another body counted by that body's sphere").
-    let holds_geometry = |body: u32| ordered.iter().any(|f| env_box(f).is_some() && tree.chain(f.id).contains(&body));
+    // Each frame's anchor, and the frames below which some non-empty box lies, once (linear in the frames × depth).
+    let mut cluster_members: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for f in &ordered {
+        cluster_members.entry(tree.anchor(f.id)).or_default().push(f.id);
+    }
+    let geometry: std::collections::BTreeSet<u32> =
+        ordered.iter().filter(|f| env_box(f).is_some()).flat_map(|f| tree.chain(f.id)).collect();
+    let holds_geometry = |body: u32| geometry.contains(&body);
     let ships = ship_figures(bundle);
     let s_base = i128::from(ships.s_base_mm());
     let h = i128::from(EXIT_MARGIN_UM) * position::PER_UM;
@@ -375,11 +545,11 @@ pub fn admit(bundle: &Bundle, frames: &[ContentFrame]) -> Result<Admitted, Strin
                         rule.grid_radius_um / 1_000_000
                     ));
                 }
-                let m = rule.grid_radius_um as i128 / 1000 - norm_mm(p) - 1;
+                let m = floor_margin_mm(r, p);
                 inner = Some(inner.map_or(m, |x| x.min(m)));
             }
         }
-        for m in ordered.iter().filter(|m| m.body.is_some() && m.id != b.id && tree.anchor(m.parent) == b.id && holds_geometry(m.id)) {
+        for m in ordered.iter().filter(|m| m.body.is_some() && m.id != b.id && holds_geometry(m.id) && tree.anchor(m.parent) == b.id) {
             let (c, err) = tree.locate(m.parent, b.id, m.translation())?;
             let rm = i128::from(m.body.expect("a body").grid_radius_um) * position::PER_UM;
             if !within(c, r - (s_base + mm_up(err)) * PER_MM - rm) {
@@ -410,7 +580,7 @@ pub fn admit(bundle: &Bundle, frames: &[ContentFrame]) -> Result<Admitted, Strin
                 outer = Some((*e, d));
             }
         }
-        for c in ordered.iter().filter(|c| c.body.is_some() && c.id != b.id && tree.anchor(c.parent) == home && holds_geometry(c.id)) {
+        for c in ordered.iter().filter(|c| c.body.is_some() && c.id != b.id && holds_geometry(c.id) && tree.anchor(c.parent) == home) {
             let (pb, eb) = tree.locate(b.parent, home, b.translation())?;
             let (pc, ec) = tree.locate(c.parent, home, c.translation())?;
             let d = position::sub(pb, pc).ok_or("a body centre leaves the admitted range")?;
@@ -427,49 +597,16 @@ pub fn admit(bundle: &Bundle, frames: &[ContentFrame]) -> Result<Admitted, Strin
         depth.push(Depth { body: b.id, inner_mm: inner, outer_mm: outer });
     }
 
-    // ---- Static carry charges and cluster coordinates, per cluster ----
-    let attitude = attitude_charge(ships.r_max_mm);
+    // ---- Static carry charges and cluster coordinates, per cluster: one row each, the largest ----
     let mut charges = Vec::new();
     for (&anchor, envs) in &clusters {
-        let mut members: Vec<u32> = if anchor == ROOT { vec![ROOT] } else { Vec::new() };
-        members.extend(ordered.iter().filter(|f| tree.anchor(f.id) == anchor).map(|f| f.id));
-        for e in envs {
-            let Some(bx) = env_box(tree.frame(*e).expect("a frame")) else { continue };
-            for &from in &members {
-                // Cluster coordinates: the box's corners in `from`.
-                for c in corners(bx, 0) {
-                    let (p, _) = tree.carry(*e, from, c)?;
-                    if !within_cluster_bound(p) {
-                        return Err(format!(
-                            "environment frame {e}'s box lies beyond ±2⁶² mm in frame {from} of its cluster (WP-F7 §3.3)"
-                        ));
-                    }
-                }
-                // S_W over the box grown by W: per rotated link, the largest ‖d‖₁ over the eight corners.
-                let mut worst: BTreeMap<u32, u128> = BTreeMap::new();
-                for c in corners(bx, ships.w_mm()) {
-                    let (_, links) = tree.carry(*e, from, c)?;
-                    for (x, d) in links {
-                        let w = worst.entry(x).or_default();
-                        *w = (*w).max(l1(d));
-                    }
-                }
-                let s_w: u128 = worst
-                    .iter()
-                    .map(|(&x, &d)| match tree.action(x) {
-                        LinkAction::Identity => 0,
-                        LinkAction::HalfTurn => attitude,
-                        LinkAction::General => position_charge(d) + attitude,
-                    })
-                    .sum();
-                if s_w > S_W_MAX {
-                    return Err(format!(
-                        "the static carry charge S_W(frame {from}, environment frame {e}) = {s_w} s-units exceeds 2²⁰ (WP-F7 §3.3 rule 3)"
-                    ));
-                }
-                charges.push(Charge { from, environment_frame: *e, s_units: s_w });
+        let mut worst: Option<Charge> = None;
+        cluster_charges(&tree, &cluster_members, anchor, envs, &env_box, ships, false, &mut |c| {
+            if worst.is_none_or(|w| c.s_units > w.s_units) {
+                worst = Some(c);
             }
-        }
+        })?;
+        charges.extend(worst);
     }
 
     // ---- Body boundary round trips ----

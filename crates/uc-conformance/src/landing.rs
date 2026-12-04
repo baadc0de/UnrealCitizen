@@ -32,7 +32,8 @@ pub fn lines(tag: &str, c: &Content) -> Vec<String> {
     for d in &a.depth {
         out.push(format!("{tag} depth body={} inner_mm={:?} outer={:?}", d.body, d.inner_mm, d.outer_mm));
     }
-    for ch in &a.charges {
+    let pairs = uc_rules::landing::admission::all_charges(c.bundle(), c.frames()).expect("an admitted bundle");
+    for ch in &pairs {
         out.push(format!("{tag} s_w from={} env_frame={} s_units={}", ch.from, ch.environment_frame, ch.s_units));
     }
     for r in &a.round_trips {

@@ -175,9 +175,10 @@ fn resource_ids_are_derived_and_zero_or_colliding_ids_refused() {
     }
     assert_eq!(a, u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap()));
     // A synthetic table: zero refused, a collision refused naming both.
-    check_ids([(1, "pad one"), (2, "pad two")]).unwrap();
-    assert!(check_ids([(0, "pad zero"), (2, "pad two")]).unwrap_err().contains("pad zero has the id 0"));
-    let e = check_ids([(7, "pad one"), (3, "aperture x"), (7, "pad two")]).unwrap_err();
+    let named = |names: &'static [&'static str]| move |i: usize| names[i].to_string();
+    check_ids(&[1, 2], named(&["pad one", "pad two"])).unwrap();
+    assert!(check_ids(&[0, 2], named(&["pad zero", "pad two"])).unwrap_err().contains("pad zero has the id 0"));
+    let e = check_ids(&[7, 3, 7], named(&["pad one", "aperture x", "pad two"])).unwrap_err();
     assert!(e.contains("pad one") && e.contains("pad two") && e.contains("0x0000000000000007"), "{e}");
 }
 
@@ -214,7 +215,8 @@ fn the_pad_table_orders_frames_and_poses_and_decides_usability() {
         ],
         "content frames in id order, then pack order; a Frame pose is not a pad"
     );
-    assert!(pads.iter().all(|p| p.id == resource_id(ResourceKind::Pad, &p.section, &p.name) && p.id != 0));
+    let section = |e: u32| ["env/a", "env/b"][e as usize];
+    assert!(pads.iter().all(|p| p.id == resource_id(ResourceKind::Pad, section(p.environment), &p.name) && p.id != 0));
     assert!(!is_rotation(&scaled) && !is_rotation(&reflected) && is_rotation(&ID));
     // The Gram tolerance at its edge: 2 × 10⁶ ppm² admitted on the diagonal, one more refused.
     let a = 1_000_001; // a·a − 10¹² = 2,000,001
@@ -341,7 +343,6 @@ fn the_pad_volume_is_the_clients_shape_tested_exactly() {
             id: 1,
             frame: 1,
             environment: 0,
-            section: "e".into(),
             pose: 0,
             name: "p".into(),
             origin_mm: [100, 200, 300],
@@ -419,6 +420,8 @@ fn the_depth_admission_at_s_inside_and_outside() {
     };
     let c = inside(0).unwrap();
     println!("inside at S: {:?}", c.landing().admitted.depth);
+    // Review r3 of PR #111 (Astra, finding 7): the margin is the floor of the difference itself: exactly S.
+    assert_eq!(c.landing().admitted.depth[0].inner_mm, Some(i128::from(s)));
     refused(inside(1), "within S");
     // Outside: a box at r + h + S from the centre (a sibling of the body) is admitted; 1 µm nearer refused.
     let outside = |dx_um: i64| {
@@ -557,4 +560,89 @@ fn a_moon_far_from_the_root_does_not_overflow_the_round_trip() {
     let r = 1u128 << 75;
     let b = Centre::Within(r).l1_bound();
     assert!(b > r * 1_732_050 / 1_000_000 && b <= r * 1_732_051 / 1_000_000 + 1);
+}
+
+/// Review r3 of PR #111 (Astra, finding 1): `R_max` is `⌈‖c‖ + ‖h‖⌉ + 1` decided exactly. A hull box with centre
+/// `[200000, 1, 0]` and half extents `[600, 200000, 200]` mm has a norm sum just above 400,001 (binary64 gives exactly
+/// 400,001), so its reach is 400,003, not 400,002.
+#[test]
+fn the_hull_reach_is_decided_exactly() {
+    use uc_rules::landing::admission::exact_reach_mm;
+    assert_eq!(exact_reach_mm([200_000, 1, 0], [600, 200_000, 200]), 400_003);
+    assert_eq!(exact_reach_mm([3, 4, 0], [0, 0, 12]), 18, "5 + 12 exactly: ⌈17⌉ + 1");
+    assert_eq!(exact_reach_mm([0; 3], [0; 3]), 1);
+    assert_eq!(exact_reach_mm([1, 1, 0], [0; 3]), 3, "√2 → 2, + 1");
+    let mut v = vehicle();
+    v.supports.clear();
+    v.objects = vec![Object {
+        id: "hull".into(),
+        layer: Layer::Hull,
+        triangles: vec![[[199_400, -199_999, -200], [200_600, 200_001, 200], [199_400, 200_001, 200]]],
+        aperture: None,
+        open_triangles: None,
+    }];
+    assert_eq!(uc_rules::contact::hull_box(&v), Some(([200_000, 1, 0], [600, 200_000, 200])));
+    let figures = ship_figures(&with_inert_sections(Bundle { sections: ship("ship", v) }));
+    assert_eq!(figures.r_max_mm, 400_003);
+}
+
+/// Review r3 of PR #111 (Astra, finding 2): a worldless bundle of 65,536 one-triangle environments (each its own frame
+/// at the root's origin, every link the identity) is admitted in linear time and memory: the identity-only cluster
+/// takes the fast path (every charge zero, the coordinates from the frames' offsets), and admission keeps one charge
+/// row per cluster; the per-pair rows are produced on demand.
+#[test]
+fn many_environments_are_admitted_in_linear_time() {
+    let n = 65_536;
+    let mut sections = ship("ship", vehicle());
+    sections.extend((0..n).map(|k| Section::new(format!("env/{k}.socpak"), Body::Environment(env([k % 1000, 0, 0], vec![])))));
+    let t = std::time::Instant::now();
+    let c = admit(sections).unwrap();
+    let elapsed = t.elapsed();
+    println!("{n} environments admitted in {elapsed:?}");
+    let a = &c.landing().admitted;
+    assert_eq!(a.clusters.get(&0).map(Vec::len), Some(n as usize));
+    assert_eq!(a.charges.len(), 1, "one row per cluster");
+    assert_eq!(a.charges[0].s_units, 0);
+    assert!(elapsed < std::time::Duration::from_secs(120), "{elapsed:?}");
+    // F7's own admission alone, linear (measured: 14 ms at 16,384 and 71 ms at 65,536 environments in a debug build;
+    // most of the session's time is WP-F8's `environment_frames`, which looks up each section's interior by scan).
+    let frames = c.frames().to_vec();
+    let t = std::time::Instant::now();
+    uc_rules::landing::admit(c.bundle(), &frames).unwrap();
+    let own = t.elapsed();
+    println!("landing::admit alone: {own:?}");
+    assert!(own < std::time::Duration::from_secs(5), "{own:?}");
+}
+
+/// Review r3 of PR #111 (Astra, finding 4; §17 (vi)): the caps are counted before any table is built. 65,536 pads are
+/// admitted and 65,537 refused, 2²⁰ frame apertures admitted and 2²⁰ + 1 refused; the pads under a 1 MiB section id,
+/// which a per-pad copy (64 GiB) or a per-pad hash of it would not survive in time.
+#[test]
+fn the_pad_and_frame_aperture_caps() {
+    let id = format!("env/{}", "x".repeat(1 << 20));
+    let pads = |n: usize| {
+        let poses = (0..n).map(|k| pad(&format!("p{k}"), [0; 3], ID, Some([1, 1, 1]))).collect();
+        Bundle { sections: vec![Section::new(id.clone(), Body::Environment(env([0; 3], poses)))] }
+    };
+    let apertures = |n: usize| {
+        let mut p = env([0; 3], vec![]);
+        p.apertures = (0..n).map(|k| uc_pack::Aperture { id: format!("a{k}"), initial_open: None, open_tag: None, close_tag: None }).collect();
+        Bundle { sections: vec![Section::new("env/a", Body::Environment(p))] }
+    };
+    let run = |b: Bundle| {
+        let frames = uc_rules::content::environment_frames(&b);
+        let t = std::time::Instant::now();
+        let r = uc_rules::landing::admit(&b, &frames).map(|r| (r.pads.len(), r.apertures.len()));
+        (r, t.elapsed())
+    };
+    let (r, t) = run(pads(resources::PADS_MAX));
+    assert_eq!(r.unwrap(), (resources::PADS_MAX, 0));
+    println!("65,536 pads under a 1 MiB section id: {t:?}");
+    let (r, t) = run(pads(resources::PADS_MAX + 1));
+    assert!(r.unwrap_err().contains("65537 pads exceed"), "refused");
+    assert!(t < std::time::Duration::from_secs(5), "refused before building: {t:?}");
+    let (r, _) = run(apertures(resources::FRAME_APERTURES_MAX));
+    assert_eq!(r.unwrap(), (0, resources::FRAME_APERTURES_MAX));
+    let (r, _) = run(apertures(resources::FRAME_APERTURES_MAX + 1));
+    assert!(r.unwrap_err().contains("1048577 frame apertures exceed"), "refused");
 }
