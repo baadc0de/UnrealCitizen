@@ -10,36 +10,30 @@ pub(super) fn gear_record(session: &Session, name: &str) -> Result<Option<J>> {
         .find_map(|c| c["landingSystem"].as_str());
     pointer.map(|id| session.datacore_record(id)).transpose()
 }
-fn xyz(value: &J) -> Result<V> {
-    Ok(V::new(
-        number(value, "x")?,
-        number(value, "y")?,
-        number(value, "z")?,
-    ))
-}
-/// The support points: one per sprung gear, in record order with null gear slots skipped, each the target-length
-/// endpoint of its spring in its authored helper frame (offset, rotational offset, then the **sanitised** target along
-/// −Z; WP-F7 §2 "The join": the same sanitised spring as the `landing` section's entry, `crate::landing_data`).
-pub(super) fn supports(pack: &mut Pack, frames: &mut Vec<(String, M)>, root: &Instance, landing: &J) -> Result<()> {
-    let ctx = landing["__record_name"].as_str().unwrap_or("the landing system").to_owned();
-    let (gears, _) = crate::landing_data::gears(landing, &ctx)?;
-    for (gear, sanitised) in gears {
-        let bone = string(gear, "bone")?;
-        let spring = &gear["spring"];
-        let Some(sanitised) = sanitised else { continue };
+/// The support points: one per sprung gear of the landing system as read once (`crate::landing_data`), in record order
+/// with null gear slots skipped, each the target-length endpoint of its spring in its authored helper frame (offset,
+/// rotational offset, then the **sanitised** target along −Z; WP-F7 §2 "The join": the very springs the `landing`
+/// section carries; review r1 of PR #111, finding 3).
+pub(super) fn supports(pack: &mut Pack, frames: &mut Vec<(String, M)>, root: &Instance, landing: &uc_pack::Landing) -> Result<()> {
+    for (gear, spring) in landing.sprung() {
         let helper = root
             .helpers
-            .get(&bone.to_ascii_lowercase())
-            .with_context(|| format!("missing gear helper {bone}"))?;
-        let offset = xyz(&spring["offset"])?;
-        let angles = xyz(&spring["rotationalOffset"])? * (std::f64::consts::PI / 180.);
-        let rotation = Q::from_euler(glam::EulerRot::ZYX, angles.z, angles.y, angles.x);
-        let point = offset + rotation * (-V::Z * f64::from(sanitised.target_m));
+            .get(&gear.bone.to_ascii_lowercase())
+            .with_context(|| format!("missing gear helper {}", gear.bone))?;
         let frame = canonical() * helper.initial();
-        pack.supports.push(Support { id: bone.into(), point: quant(frame.transform_point3(point), 1000.)? });
-        frames.push((bone.into(), frame));
+        pack.supports.push(Support { id: gear.support.clone(), point: quant(frame.transform_point3(spring_point(spring)), 1000.)? });
+        frames.push((gear.bone.clone(), frame));
     }
     Ok(())
+}
+/// A spring's target-length endpoint in its helper frame (metres): `offset + R(rotationalOffset) · (−Z · target)`, the
+/// rotation `ZYX` from the record's `(x, y, z)` degrees, the target the sanitised one.
+pub(super) fn spring_point(spring: &uc_pack::landing::Spring) -> V {
+    let v = |b: [uc_pack::flight::ext::Signed; 3]| V::new(f64::from(b[0].value()), f64::from(b[1].value()), f64::from(b[2].value()));
+    let angles = v(spring.rotational_offset) * (std::f64::consts::PI / 180.);
+    let rotation = Q::from_euler(glam::EulerRot::ZYX, angles.z, angles.y, angles.x);
+    let target = uc_pack::landing::sanitise(spring.raw_lengths.map(|b| b.value()))[1];
+    v(spring.offset) + rotation * (-V::Z * f64::from(target))
 }
 fn components<const N: usize>(s: &str) -> Result<[f64; N]> {
     let values = s
@@ -206,3 +200,78 @@ fn read_pads(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    //! WP-F7 §17 PR 1 "Writer" (review r1 of PR #111, finding 3): the support writer itself, on a synthetic record whose
+    //! springs the sanitation changes (a reversed min and max, a target ≤ 0, a target above the max), against a point
+    //! derived here independently from the hand-sanitised target; and both outputs from one reading.
+    use super::*;
+    use serde_json::json;
+
+    fn spring(min: f32, target: f32, max: f32, offset: [f32; 3], rot: [f32; 3]) -> J {
+        json!({"__type": "VehicleLandingGearSpring", "lengthMin": min, "lengthTarget": target, "lengthMax": max,
+            "stiffness": 20.0, "damping": 1.5, "springBone": "", "followBoneAnimation": false,
+            "offset": {"__type": "Vec3", "x": offset[0], "y": offset[1], "z": offset[2]},
+            "rotationalOffset": {"__type": "Vec3", "x": rot[0], "y": rot[1], "z": rot[2]}})
+    }
+    fn gear(bone: &str, spring: J) -> J {
+        json!({"__type": "VehicleLandingGear", "bone": bone, "mass": 10.0, "scopeContext": "", "vehicleScopeContext": "",
+            "alwaysVisible": true, "geometry": {"__type": "GlobalResourceGeometry", "path": ""}, "spring": spring})
+    }
+
+    #[test]
+    fn the_support_points_use_the_sanitised_target_of_the_springs_the_section_carries() {
+        let record = json!({
+            "__type": "VehicleLandingGearSystem", "__record_name": "VehicleLandingGearSystem.TEST_LandingSystem",
+            "__record_id": "0cdff9f1-0643-4ad0-a7a7-b4096268dc94", "fragment": "", "fragmentDeploy": "",
+            "fragmentRetract": "", "fragmentCompress": "", "altitudeToExtraGears": 20.0,
+            "allowReverseDockingRequest": false, "commandModuleParams": null,
+            "gears": [
+                gear("Reversed", spring(1.0, 0.69, 0.3, [0.0, 0.75, 0.0], [0.0, 0.0, 10.0])),
+                null,
+                gear("ZeroTarget", spring(0.3, 0.0, 1.0, [0.25, 0.0, -0.5], [15.0, 0.0, 0.0])),
+                gear("Spare", J::Null),
+                gear("AboveMax", spring(0.3, 2.0, 1.0, [0.0, 0.0, 0.0], [0.0, -20.0, 5.0])),
+            ]
+        });
+        let landing = crate::landing_data::from_record(Some(&record), "TEST").unwrap();
+        // Each helper a different rigid frame (metres): a turn and an offset, so the point's frame is exercised.
+        let helper = |k: f64| M::from_rotation_translation(Q::from_rotation_z(0.3 * k) * Q::from_rotation_x(0.1 * k), V::new(k, -2.0 * k, 0.5));
+        let root = Instance {
+            anchor: Mount::fixed(M::IDENTITY),
+            attachment_root: None,
+            helpers: [("reversed", 1.0), ("zerotarget", 2.0), ("abovemax", 3.0)].into_iter().map(|(n, k)| (n.to_owned(), Mount::fixed(helper(k)))).collect(),
+        };
+        let mut pack = Pack { frame: "TEST".into(), objects: vec![], apertures: vec![], poses: vec![], supports: vec![] };
+        let mut frames = Vec::new();
+        supports(&mut pack, &mut frames, &root, &landing).unwrap();
+        // Independently: the target sanitised by hand, the point by the formula written out here.
+        for ((support, (bone, k, target, offset, rot)), (_, s)) in pack
+            .supports
+            .iter()
+            .zip([
+                ("Reversed", 1.0, 0.69f32, [0.0, 0.75, 0.0], [0.0, 0.0, 10.0]),
+                ("ZeroTarget", 2.0, 0.3, [0.25, 0.0, -0.5], [15.0, 0.0, 0.0]),
+                ("AboveMax", 3.0, 1.0, [0.0, 0.0, 0.0], [0.0, -20.0, 5.0]),
+            ])
+            .zip(landing.sprung())
+        {
+            let r = Q::from_euler(glam::EulerRot::ZYX, f64::to_radians(rot[2]), f64::to_radians(rot[1]), f64::to_radians(rot[0]));
+            let local = V::from_array(offset) + r * V::new(0.0, 0.0, -f64::from(target));
+            let p = ((canonical() * helper(k)).transform_point3(local) * 1000.0).round();
+            assert_eq!(support.id, bone);
+            assert_eq!(support.point, [p.x as i32, p.y as i32, p.z as i32], "{bone}: the point from the sanitised target");
+            assert_eq!(uc_pack::landing::mm(target), s.lengths_mm[1], "{bone}: the section's target is the point's");
+            // The raw target would have put it elsewhere.
+            let raw = f64::from(s.raw_lengths[1].value());
+            if raw != f64::from(target) {
+                let q = ((canonical() * helper(k)).transform_point3(V::from_array(offset) + r * V::new(0.0, 0.0, -raw)) * 1000.0).round();
+                assert_ne!(support.point, [q.x as i32, q.y as i32, q.z as i32], "{bone}: not the raw target");
+            }
+        }
+        assert_eq!(pack.supports.len(), 3, "the null slot and the springless gear have no support");
+        crate::landing_data::check_join("TEST", &pack, &landing).unwrap();
+    }
+}
+

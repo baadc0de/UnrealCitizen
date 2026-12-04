@@ -5,9 +5,10 @@
 //! - **Null gear slots** are skipped before any field is read and counted (`null_slots`).
 //! - **One sanitised spring for both outputs** ([`Spring`]): each spring's lengths are read as their exact `f32` bits
 //!   and sanitised once in the client's order (`uc_pack::landing::sanitise`); the landing entry carries the raw bits and
-//!   the sanitised millimetres, and the vehicle section's support point is derived from the **same** sanitised target
-//!   (`sim_pack::metadata::supports`). The i-th sprung gear is the i-th support; a support without a gear entry, or the
-//!   reverse, is a writer error naming the ship ([`check_join`]).
+//!   the sanitised millimetres, and the vehicle section's support point is derived from the **same** spring of the
+//!   section this module returns (`sim_pack::metadata::supports` reads the parsed section, never the record again).
+//!   The i-th sprung gear is the i-th support; a support without a gear entry, or the reverse, is a writer error naming
+//!   the ship ([`check_join`]).
 //! - A ship without a landing system writes the empty form (`Landing::none()`).
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value as J;
@@ -73,8 +74,9 @@ pub fn spring(s: &J, ctx: &str) -> Result<Spring> {
 }
 
 /// The gears of a landing system in record order, null slots skipped (and counted): each gear's JSON and, for a
-/// sprung one, its sanitised spring. The writer's one reading, shared by the section and the support points.
-pub fn gears<'a>(system: &'a J, ctx: &str) -> Result<(Vec<(&'a J, Option<Spring>)>, u32)> {
+/// sprung one, its sanitised spring. Read once, by [`from_record`]; the support points are written from the section it
+/// returns (`sim_pack::metadata::supports`, review r1 of PR #111, finding 3).
+fn gears<'a>(system: &'a J, ctx: &str) -> Result<(Vec<(&'a J, Option<Spring>)>, u32)> {
     let list = field(system, "gears", ctx)?.as_array().with_context(|| format!("{ctx}: gears is not a list"))?;
     let mut out = Vec::new();
     let mut null_slots = 0u32;

@@ -979,7 +979,7 @@ fn root_owned(c: &J, name: &str) -> bool {
 fn assemble<'s, 'a>(
     scene: &'s J,
     files: impl Fn(&str) -> Result<&'a [u8]>,
-    gears: Option<&J>,
+    landing: Option<&uc_pack::Landing>,
     vehicle: bool,
 ) -> Result<(Pack, Placed, Model)> {
     ensure!(
@@ -1121,8 +1121,8 @@ fn assemble<'s, 'a>(
         M::IDENTITY,
         Layer::Hull,
     )?;
-    if let Some(gears) = gears {
-        metadata::supports(&mut b.pack, &mut b.model.gear_frames, &root_instance, gears)?;
+    if let Some(landing) = landing {
+        metadata::supports(&mut b.pack, &mut b.model.gear_frames, &root_instance, landing)?;
     }
     for (i, s) in arr(&root["physics_grid"]["shapes"]).iter().enumerate() {
         let faces = geometry::shape(s, |_| bail!("grid requires inline vertices"))?;
@@ -1258,6 +1258,8 @@ pub(crate) struct Exported {
     pub model: Model,
     pub scene: J,
     pub environment: bool,
+    /// A ship's landing system as read once (WP-F7 §2): its support points were written from these springs.
+    pub landing: Option<uc_pack::Landing>,
 }
 /// [`export`], keeping the model and the parsed scene.
 pub(crate) fn export_model(session: &Session, source: &str) -> Result<Exported> {
@@ -1306,10 +1308,13 @@ pub(crate) fn export_model(session: &Session, source: &str) -> Result<Exported> 
     let (path, scene) = scene.context("no scene.json")?;
     let prefix = path.strip_suffix("scene.json").unwrap();
     let scene: J = serde_json::from_slice(scene)?;
-    let gears = if environment {
+    // WP-F7 §2: the landing system read once (`crate::landing_data`); the support points and the `landing` section are
+    // both written from these sanitised springs (review r1 of PR #111, finding 3).
+    let landing = if environment {
         None
     } else {
-        metadata::gear_record(session, source)?
+        let hull = source.trim_start_matches("EntityClassDefinition.");
+        Some(crate::landing_data::from_record(metadata::gear_record(session, source)?.as_ref(), hull)?)
     };
     let (mut pack, placed, model) = assemble(
         &scene,
@@ -1325,14 +1330,14 @@ pub(crate) fn export_model(session: &Session, source: &str) -> Result<Exported> 
                 .copied()
                 .with_context(|| format!("missing package file {p}"))
         },
-        gears.as_ref(),
+        landing.as_ref(),
         !environment,
     )?;
     if environment {
         metadata::pads(session, source, &mut pack, &placed)?;
     }
     let section = uc_pack::Section::new(id, if environment { uc_pack::Body::Environment(pack) } else { uc_pack::Body::Vehicle(pack) });
-    Ok(Exported { section, model, scene, environment })
+    Ok(Exported { section, model, scene, environment, landing })
 }
 
 /// The pack the writer publishes for a source: its contact section, then, for a ship, its `flight` section (WP-F2,
@@ -1349,9 +1354,8 @@ pub fn export_pack(session: &Session, source: &str) -> Result<uc_pack::Bundle> {
         let hull = source.trim_start_matches("EntityClassDefinition.");
         let flight = crate::flight_data::flight(session, hull)?;
         let quantum = crate::quantum_data::quantum(session, hull)?;
-        // The record by its qualified name, as `export_model` reads it (a bare class name can name several records).
-        let record = metadata::gear_record(session, &format!("EntityClassDefinition.{hull}"))?;
-        let landing = crate::landing_data::from_record(record.as_ref(), hull)?;
+        // The landing system `export_model` read once and wrote the support points from (review r1 of PR #111, finding 3).
+        let landing = exported.landing.clone().context("a vehicle's export carries its landing system")?;
         if let uc_pack::Body::Vehicle(p) = &contact.body {
             crate::landing_data::check_join(hull, p, &landing)?;
         }
