@@ -174,7 +174,10 @@ $expectOpened = if ($NoRestart) { 1 } else { $Cycles + 1 }
 if ($opened -ne $closed -or $opened -ne $expectOpened) { $fail += "sessions opened=$opened closed=$closed (expected $expectOpened)" }
 $grantOpened = ([regex]::Matches($text, 'UCGRANT_SESSION open ')).Count
 $grantClosed = ([regex]::Matches($text, 'UCGRANT_SESSION closed ')).Count
-if (-not $NoGrants -and ($grantOpened -ne 1 -or $grantClosed -ne 1)) { $fail += "grant sessions opened=$grantOpened closed=$grantClosed (expected 1)" }
+# WP-F9 §2.2: the arbiter opens no session of its own; it binds to each of the instance's sessions (one per restart).
+if (-not $NoGrants -and ($grantOpened -ne $expectOpened -or $grantClosed -ne $grantOpened)) {
+    $fail += "grant bindings opened=$grantOpened closed=$grantClosed (expected ${expectOpened}: one per session)"
+}
 # Nothing left at exit: the last session to close (sim or grant; both log the process's counts after closing) reports no
 # live session and no ucsim worker.
 $lastAny = [regex]::Matches($text, '(UCSIM|UCGRANT)_SESSION closed [^\r\n]*') | Select-Object -Last 1
