@@ -20,7 +20,9 @@ a rewrite.
 
 **First slice.** Spawn a ship on a space station, fly in space and in atmosphere, quantum-travel (FTL) from the station
 to the vicinity of a planet or moon, land; several players see each other; logging off and back on restores the
-character's and the ship's position and state.
+character's and the ship's position and state. Under the game direction (D23, `docs/05-game-direction.md` §10) the
+planet or moon is a generated body from a fixed seed, not a Star Citizen location, and the station is a fleet station
+(a Star Citizen station interior stands in until fleet stations exist).
 
 **Platforms.** Windows clients only (Win64, the UE 5.9 fork, D17). All six servers run headless Linux; no Unreal runs on
 a server. Determinism is gated on exactly two targets: `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`.
@@ -618,8 +620,8 @@ open with the library loaded, then closed by closing the window, exit 0 (`game/s
 decisions it needs: `docs/work-packages/WP-F0-phase1-plan.md`.
 
 Phase 0 working rules (owner, 2026-11-29): the Linux side runs under WSL2 (`archlinux` distribution); prep runs freely,
-packaging only on the owner's request; synthetic planet data is acceptable in Phase 0, followed by the planet-data
-spike (WP-N7).
+packaging only on the owner's request; synthetic planet data is acceptable in Phase 0. Under D23 it is the first step toward the system generator;
+WP-N7 studies only Star Citizen's surface materials and ground cover, not its planets or systems.
 
 ## 7. Load testing with NPC bots
 
