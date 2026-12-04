@@ -40,7 +40,7 @@ fn with_ships(frames: &[F], flights: &[uc_pack::flight::Flight]) -> Arc<Content>
         sections.push(Section::new(&id, Body::Quantum(quantum())));
     }
     sections.push(Section::new("route", Body::World(section(frames))));
-    Arc::new(Content::new(Bundle { sections }, [7; 32], &uc_rules::Requirements::rules()).unwrap())
+    Arc::new(Content::new(uc_rules::interior::with_inert_interiors(Bundle { sections }), [7; 32], &uc_rules::Requirements::rules()).unwrap())
 }
 /// A body position on Hurston's +Z axis at `h_um` above the datum, s-units.
 fn pole(h_um: i64) -> Exact {

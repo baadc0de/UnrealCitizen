@@ -535,7 +535,7 @@ fn worlds_of_schemas_1_and_2_are_refused_and_named() {
     let bundle = |schema: u32, w: uc_pack::world::World| uc_pack::Bundle {
         sections: vec![uc_pack::Section { id: "route".into(), schema, body: uc_pack::Body::World(w) }],
     };
-    let none = uc_rules::Requirements { ship: vec![], session: vec![] };
+    let none = uc_rules::Requirements { ship: vec![], environment: vec![], session: vec![] };
     let (decoded, digest) = uc_pack::Bundle::decode(&bundle(1, w.clone()).encode().unwrap()).unwrap();
     assert_eq!(decoded.sections[0].schema, 1);
     let e = Content::new(decoded, *digest.as_bytes(), &none).unwrap_err();
@@ -923,7 +923,7 @@ fn a_bundle_with_two_world_sections_is_refused_in_either_order() {
     let mut w = section(&[F::at(0, [0; 3]), F::at(0, [0; 3])]);
     w.bodies.clear();
     let world = |id: &str, schema: u32| uc_pack::Section { id: id.into(), schema, body: uc_pack::Body::World(w.clone()) };
-    let none = uc_rules::Requirements { ship: vec![], session: vec![] };
+    let none = uc_rules::Requirements { ship: vec![], environment: vec![], session: vec![] };
     for (a, b) in [(world("a", 2), world("b", 1)), (world("a", 1), world("b", 2)), (world("a", 2), world("b", 2))] {
         let bundle = uc_pack::Bundle { sections: vec![a, b] };
         let e = uc_rules::content::bundle_frames(&bundle).unwrap_err();
@@ -954,7 +954,7 @@ fn an_in_memory_bundle_meets_the_codecs_section_checks() {
         all.push(uc_pack::Section::new("route", uc_pack::Body::World(world.clone())));
         let bundle = uc_pack::Bundle { sections: all };
         let frames = uc_rules::content::bundle_frames(&bundle).err();
-        (Content::new(bundle, [3; 32], &uc_rules::Requirements::rules()).err(), frames)
+        (Content::new(uc_rules::interior::with_inert_interiors(bundle), [3; 32], &uc_rules::Requirements::rules()).err(), frames)
     };
     let schema1 = uc_pack::flight::Flight { ext: None, ..flight() };
     for pair in [
@@ -981,7 +981,7 @@ fn an_in_memory_bundle_meets_the_codecs_section_checks() {
         uc_pack::Section::new("ship", uc_pack::Body::Quantum(quantum())),
         uc_pack::Section::new("route", uc_pack::Body::World(world.clone())),
     ];
-    let c = Content::new(uc_pack::Bundle { sections: std::mem::take(&mut all) }, [3; 32], &uc_rules::Requirements::rules()).unwrap();
+    let c = Content::new(uc_rules::interior::with_inert_interiors(uc_pack::Bundle { sections: std::mem::take(&mut all) }), [3; 32], &uc_rules::Requirements::rules()).unwrap();
     assert_eq!(c.flight(0).unwrap().mass_g, heavy.mass_g);
     // Code review r8: the codec's payload rules too, per kind (`Section::validate`, shared with encode and decode).
     // Each bundle below is one the encoder refuses; admission refuses it with the same section-named reason.
@@ -989,7 +989,7 @@ fn an_in_memory_bundle_meets_the_codecs_section_checks() {
         let bundle = uc_pack::Bundle { sections };
         let wire = bundle.encode().unwrap_err();
         assert!(format!("{wire:#}").contains(why), "encode: {wire:#}");
-        let e = Content::new(bundle, [3; 32], &uc_rules::Requirements::rules()).unwrap_err();
+        let e = Content::new(uc_rules::interior::with_inert_interiors(bundle), [3; 32], &uc_rules::Requirements::rules()).unwrap_err();
         assert!(e.contains(why), "admission: {e}");
     };
     let route = || uc_pack::Section::new("route", uc_pack::Body::World(world.clone()));

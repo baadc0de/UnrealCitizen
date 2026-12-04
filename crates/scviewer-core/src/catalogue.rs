@@ -47,7 +47,7 @@ impl Session {
         if let Some(cache) = &self.cache {
             if let Some(bytes) = cache.read(&filename)? {
                 if let Some(catalogue) = Envelope::decode(&bytes, &key, entity) {
-                    self.status.set(CacheStatus::Hit);
+                    self.record_cache(CacheStatus::Hit);
                     return Ok(Cached {
                         value: catalogue,
                         cache_status: CacheStatus::Hit,
@@ -73,7 +73,7 @@ impl Session {
         if let Some(cache) = &self.cache {
             cache.write(&filename, &bincode::serialize(&envelope)?)?;
         }
-        self.status.set(CacheStatus::Miss);
+        self.record_cache(CacheStatus::Miss);
         Ok(Cached {
             value: envelope.catalogue,
             cache_status: CacheStatus::Miss,

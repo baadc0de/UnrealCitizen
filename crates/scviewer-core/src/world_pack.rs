@@ -247,6 +247,18 @@ impl Tree for Archive<'_> {
     }
 }
 
+/// WP-F8 §3.2 (finding r3-3): an environment container's own physics grid, read by the extractor a kept world frame's
+/// grid uses (`manifest_grid` on the container's manifest, `<stem>.xml`), unconverted (integer µm, µm/s²). `None`
+/// without a grid. The `interior` writer refuses a sphere for an environment; the world section keeps its own copy, and
+/// admission requires the two equal.
+pub fn container_grid(session: &Session, socpak: &str) -> Result<Option<Grid>> {
+    let src = Archive { session, last: RefCell::new(None) };
+    let what = format!("{socpak}::{}.xml", stem(socpak)?);
+    let root = Element::parse(&src.manifest_text(socpak)?).with_context(|| what.clone())?;
+    let mut notes = Notes::default();
+    manifest_grid(&root, "", &format!("{}.xml", stem(socpak)?), &mut notes)
+}
+
 /// Parse a manifest or metadata member as an XML tree.
 fn xml(src: &dyn Source, socpak: &str, suffix: &str) -> Result<Element> {
     let what = format!("{socpak}::{}{suffix}", stem(socpak)?);
@@ -323,7 +335,7 @@ pub(crate) fn landing_area(frame: u32, environment: &str, mount: &str, guid: &st
         docking,
     }
 }
-pub(crate) fn same_container(a: &str, b: &str) -> bool {
+pub fn same_container(a: &str, b: &str) -> bool {
     let norm = |s: &str| {
         let s = s.trim().replace('\\', "/").to_ascii_lowercase();
         s.strip_prefix("data/").map(str::to_owned).unwrap_or(s)

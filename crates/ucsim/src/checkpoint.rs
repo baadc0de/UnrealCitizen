@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use uc_protocol::UniverseSeed;
 use uc_rules::{FlightModel, World, encoding, limits};
 
-const MAGIC: &[u8; 8] = b"UCN1CP06";
+const MAGIC: &[u8; 8] = b"UCN1CP07";
 /// Magic, rules version, model tag, three digests/seed, tick, watermark, the registry's length prefix.
 const PREFIX_BYTES: usize = 8 + 4 + 4 + 3 * 32 + 2 * 8 + 8;
 /// Lane id, sequence, request, receipt flag and the receipt's code, request, tick, generation and result.
@@ -290,7 +290,9 @@ mod tests {
         edit(&mut w["frames"][last], &mut body);
         w["bodies"].as_array_mut().unwrap().push(body);
         let world = uc_pack::Body::World(serde_json::from_value(w).unwrap());
-        let bundle = uc_pack::Bundle::merge([toy::bundle(), uc_pack::Bundle::single("body-route", world)]).unwrap();
+        let bundle = uc_rules::interior::with_inert_interiors(
+            uc_pack::Bundle::merge([toy::bundle(), uc_pack::Bundle::single("body-route", world)]).unwrap(),
+        );
         toy::checked(&bundle.encode().unwrap())
     }
 

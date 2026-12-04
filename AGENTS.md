@@ -58,6 +58,11 @@ inherit for all Rust that touches the vendored crates).
   **Cargo builds are sequential across agents** — never two at once. UE builds are a
   second lock (one UBT/editor build at a time); cargo and UE builds may overlap.
 - Use `cargo build` (debug; opt-level 1 like upstream). Release only for shipping.
+- Windows tools the scripts and tests call, on the user PATH: `uv` and Python 3 (`python`, `python3`; `uv run python`
+  for project Python), `rg` (ripgrep; the scbridge-ffi C-runner test's shell script) in `%USERPROFILE%\.local\bin`;
+  `cargo-nextest` and `cargo-sweep` in `%USERPROFILE%\.cargo\bin`; Git Bash for `.sh` scripts. Install anything a
+  sandboxed or packaged process sets up outside `AppData` (the Claude desktop app redirects writes there; uv's Python
+  lives in `%USERPROFILE%\.local\share\uv\python`, `UV_PYTHON_INSTALL_DIR`). `rsync` and Linux builds are WSL's.
 - Keep `target/` bounded: incremental compilation is off in the dev profile (its caches
   reached 15 GB); run `cargo sweep --maxsize 10GB .` when `target/` passes ~12 GB and
   delete `target/debug/incremental` if it reappears. Never a blind `cargo clean`.
@@ -85,6 +90,62 @@ inherit for all Rust that touches the vendored crates).
   `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu` with the pinned toolchain and no `-C target-cpu=native`.
   Run `scripts/build_linux.ps1` for the replay workspace in root's `~/uc` (the crates `scripts/build_linux.sh` lists; artifacts in `~/uc-target`).
   The Arch image needs rustup, base-devel, clang and rsync. `scripts/check_determinism.ps1` runs both platforms.
+
+## Testing: the fast loop
+
+Iterate on the narrowest check that can fail; run the wide gates after the **last** change they cover, once per push
+or review round, not after every edit (measured 2026-12-03 on WP-F8 PR 2: an agent spent about an hour of a six-hour
+round waiting on re-prepping all four scenarios and 20 minutes on full editor test runs). Narrow checks never replace a
+gate the PR needs: every gate a PR's verification lists runs on the head that is pushed.
+
+- **Rust: [cargo-nextest](https://nexte.st)** (`cargo-nextest.exe` in `~/.cargo/bin`, the prebuilt binary from
+  `https://get.nexte.st/latest/windows`; config `.config/nextest.toml`). Each test runs in its own process, all binaries
+  in parallel: the rules crates' 622 tests take 100 s, nearly all of it four tests (the narrow-phase oracle's random
+  casts, 99 s); the `quick` profile runs the other 618 in 5 s.
+  - While iterating: `scripts/test.ps1` runs the **quick** profile (no heavy tests, fail-fast) for the crates a change
+    since `origin/main` can affect: the crates it belongs to, the crates whose string literals name it or its
+    directory (fixtures, corpus files, `game/Config`, other crates' test data), and every workspace crate depending on
+    those; a root manifest, `Cargo.lock`, `.cargo`, the nextest config or the StarBreaker submodule selects every
+    crate. `-Why` prints the reasons; `-Base HEAD` takes uncommitted changes only; `-Expr '<filterset>'` narrows within
+    that scope (`binary(/^walk/)`, `test(/seat_exit/)`); `-Filter <name>` matches test names. Or directly:
+    `cargo nextest run -p uc-rules --profile quick -E 'binary(=walk_exit)'`.
+  - **The gate is `scripts/test.ps1 -Full`**, once per push: every workspace test, the `default` profile, heavy tests
+    and the `live_*` archive readers one at a time. Selection is for iterating and never replaces it.
+  - Real-pack and P4k tests stay `#[ignore]`d and run with the `archive` profile, one at a time, never cut off before
+    two hours: `scripts/test.ps1 -Profile archive -Package <crate> -Expr 'binary(=<test file>)' -Pass '--run-ignored only'`
+    (`-Filter` matches test names, not binaries).
+  - Build only what you run: `-p <crate>` (or the script) builds those crates' test binaries; `--workspace` builds the
+    viewer's (StarBreaker) as well.
+- **Unreal automation: `scripts/ue_tests.ps1`**, `-nullrhi`, one editor process per project.
+  - **The gate is `-Full`**, once per push after the last C++, editor-loaded Rust, asset or configuration change: it
+    checks the staged C headers against the Rust ABI (drift fails, never repaired there), rebuilds `ucsim.dll`,
+    `scbridge.dll`, the writer (into `./target`) and the editor target, and runs every automation test of the game
+    project (342 tests, about 10 minutes), plus the viewer project's when anything under `viewer/` changed.
+  - While iterating, the default selects the modules a change reaches (its own module, the external module of a Rust
+    crate the editor loads, the staged corpus, their dependents; anything outside a module runs everything), and
+    `-Fast` the test files a changed file reaches through includes. Both can miss a test: they never replace `-Full`.
+    They rebuild only what the change can make stale (`-NoRebuild` when you just built).
+  - A run fails on any result but Success and on a selected test that did not run. Prerequisite exits (`<TAG> skipped`,
+    `Supply -<switch>`, `start the editor with`) are reported: such a test passed without checking, and its dedicated
+    gate (`scripts/contact_gate.ps1`, ...) is the PR's to run. Tests no run can reach (`NonNullRHI` under `-nullrhi`, a
+    module the run projects do not load) are listed as outstanding gates. `-Filter 'A+B'` names groups (each must name
+    a test); `-DryRun -Why` shows the selection, the reasons and the rebuilds. `game/scripts/sim-tests.ps1` (two
+    fresh-editor runs) is for session-lifetime checks.
+- **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
+  packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
+  a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack
+  seconds (the large hangar 5–9 s, `c2_hangar` 36 s warm against 262 s cold); a miss costs one to four minutes per
+  environment. Each child's `SC_PREPARE_CHILD` line ends with `cache=hit(…)|miss(hits=<h>,misses=<m>,evicted_mb=<e>)`.
+  The key is `CACHE_FORMAT_VERSION`, the vendored exporter's revision and dirty flag, the archive build, the entity
+  and the export options; it does not hash the writer's own code or a dirty vendor tree's contents. Rebuilding the
+  writer keeps it (measured), and so does a change that alters cached package output: such a change bumps
+  `CACHE_FORMAT_VERSION` (`crates/scviewer-core/src/cache.rs`) in the same commit, or prep reuses stale packages.
+  `evicted_mb` above zero means the
+  writes evicted older entries to stay under the cap (20 GiB, `SCVIEWER_CACHE_CAP_GB`; one environment package is up
+  to ~4.5 GB), which the next scenario may need again: raise the cap for that shell rather than re-prep cold. Run prep
+  from the checkout it prepares (the cache is `./cache` of the repository root).
+- **Wide gates, after the last change they cover:** `scripts/check_determinism.ps1` when rules changed; the cost
+  measurement when the motor or its queries changed; the contact gate when placement or contact changed.
 
 ## Working rules
 

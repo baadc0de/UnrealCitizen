@@ -2032,6 +2032,7 @@ dependencies = [
  "anyhow",
  "bincode",
  "blake3",
+ "libm",
  "serde",
  "serde_json",
 ]
@@ -2052,6 +2053,7 @@ dependencies = [
  "glam",
  "libm",
  "num-bigint",
+ "num-integer",
  "num-traits",
  "serde_json",
  "uc-core",

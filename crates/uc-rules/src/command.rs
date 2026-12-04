@@ -73,6 +73,107 @@ pub enum Op {
         action: crate::quantum::Action,
         destination: u32,
     },
+    /// `UC_WALK` (WP-F8 §7.2): the walker's input, latched for `hold_ticks`, and its action, fenced by the header's
+    /// `(frame, membership)` and the payload's pose epoch.
+    Walk(Fence, Walk),
+    /// `UC_DOOR_ORDER` (WP-F8 §7.3): an order for one aperture of a ship incarnation.
+    DoorOrder {
+        ship: Incarnation,
+        actor: u64,
+        aperture: u32,
+        action: DoorAction,
+        access: u32,
+    },
+    /// `UC_LIFT_CALL` (WP-F8 §7.3): action 0 calls `stop` (from call source `source − 1`, or a bare call), action 1
+    /// closes the doors at `stop`.
+    LiftCall {
+        ship: Incarnation,
+        actor: u64,
+        lift: u32,
+        stop: u32,
+        close: bool,
+        source: u32,
+    },
+}
+
+/// `UC_WALK`'s payload as the rules see it (admission checked every range).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Walk {
+    pub pose_epoch: u64,
+    pub move_ppm: [i32; 2],
+    pub facing: u32,
+    pub gait: u32,
+    pub jump_seq: u32,
+    pub crouch: u32,
+    pub hold_ticks: u32,
+    /// 0 none, 1 `MountLadder` (Part B: `DENIED` in PR 2), 2 `Place`.
+    pub action: u32,
+    pub action_ref: u32,
+    pub action_end: u32,
+    pub place_mm: [i64; 3],
+}
+
+impl Walk {
+    /// The payload's shape (WP-F8 §7.2), shared by the ABI's admission and `World::apply` (Astra r4 of PR #107, finding 9):
+    /// a pose epoch of at least 1, each move component within ±10⁶ ppm, a facing below 360°, a gait 0–5, crouch 0 or 1,
+    /// `hold_ticks` 1–60, and an action's own fields only (none: no reference, end or place; `MountLadder`: an end 0 or
+    /// 1, no place; `Place`: no end).
+    pub fn shape_ok(&self) -> bool {
+        let in_range = |x: i32| (-1_000_000..=1_000_000).contains(&x);
+        self.pose_epoch >= 1
+            && in_range(self.move_ppm[0])
+            && in_range(self.move_ppm[1])
+            && self.facing < 360_000_000
+            && self.gait <= 5
+            && self.crouch <= 1
+            && (1..=60).contains(&self.hold_ticks)
+            && match self.action {
+                0 => self.action_ref == 0 && self.action_end == 0 && self.place_mm == [0; 3],
+                1 => self.action_end <= 1 && self.place_mm == [0; 3],
+                2 => self.action_end == 0,
+                _ => false,
+            }
+    }
+}
+
+/// `UC_DOOR_ORDER`'s action (§7.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DoorAction {
+    Open = 1,
+    Close = 2,
+    Lock = 3,
+    Unlock = 4,
+    CloseAndLock = 5,
+    OpenAndUnlock = 6,
+}
+impl DoorAction {
+    pub fn from_code(c: u32) -> Option<Self> {
+        Some(match c {
+            1 => DoorAction::Open,
+            2 => DoorAction::Close,
+            3 => DoorAction::Lock,
+            4 => DoorAction::Unlock,
+            5 => DoorAction::CloseAndLock,
+            6 => DoorAction::OpenAndUnlock,
+            _ => return None,
+        })
+    }
+    /// The verb: `Some(true)` open, `Some(false)` close, `None` for a lock change alone.
+    pub fn verb(self) -> Option<bool> {
+        match self {
+            DoorAction::Open | DoorAction::OpenAndUnlock => Some(true),
+            DoorAction::Close | DoorAction::CloseAndLock => Some(false),
+            DoorAction::Lock | DoorAction::Unlock => None,
+        }
+    }
+    /// The lock after the order, from the lock before it.
+    pub fn lock(self, locked: bool) -> bool {
+        match self {
+            DoorAction::Lock | DoorAction::CloseAndLock => true,
+            DoorAction::Unlock | DoorAction::OpenAndUnlock => false,
+            DoorAction::Open | DoorAction::Close => locked,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -20,9 +20,21 @@
 namespace
 {
 const TCHAR* Hangar = TEXT("Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_xltop_001.socpak");
+const TCHAR* C2Seat = TEXT("child/25:CRUS_Starlifter_SCItem_Seat_Pilot/pilot_sit_pos");
+/** WP-F8 §8: every first-person definition names a start seat — a test definition gets the C2 pilot seat unless it names
+ *  one (inserted into its player block, or a player block added). */
+FString Seated(const FString& Json)
+{
+    if (Json.Contains(TEXT("\"start_seat\""))) return Json;
+    const FString Seat = FString::Printf(TEXT("\"start_seat\": \"%s\""), C2Seat);
+    if (Json.Contains(TEXT("\"player\": {}"))) return Json.Replace(TEXT("\"player\": {}"), *FString::Printf(TEXT("\"player\": {%s}"), *Seat));
+    if (Json.Contains(TEXT("\"player\": {"))) return Json.Replace(TEXT("\"player\": {"), *FString::Printf(TEXT("\"player\": {%s, "), *Seat));
+    if (Json.Contains(TEXT("\"player\""))) return Json;
+    return Json.LeftChop(1) + FString::Printf(TEXT(", \"player\": {%s}}"), *Seat);
+}
 FString Definition(const FString& Extra)
 {
-    return FString::Printf(TEXT("{\"name\": \"T\", \"environment\": \"%s\", \"vehicle\": \"CRUS_Starlifter_C2\"%s}"), Hangar, *Extra);
+    return Seated(FString::Printf(TEXT("{\"name\": \"T\", \"environment\": \"%s\", \"vehicle\": \"CRUS_Starlifter_C2\"%s}"), Hangar, *Extra));
 }
 FString Cargo(const FString& Ship, const FString& Environment, bool bSpace = false)
 {
@@ -43,8 +55,8 @@ const TCHAR* GolemC = TEXT("{\"vehicle\": \"DRAK_Golem\", \"landing_area\": \"cc
 FString V2(const FString& Extra, const FString& Environments = FString())
 {
     const FString List = Environments.IsEmpty() ? FString::Printf(TEXT("\"%s\", \"%s\", \"%s\""), EnvA, EnvB, EnvC) : Environments;
-    return FString::Printf(TEXT("{\"name\": \"T\", \"vehicle\": \"CRUS_Starlifter_C2\", \"environments\": [%s], \"start_environment\": 1, ")
-                           TEXT("\"world\": \"World/test-route.json\"%s}"), *List, *Extra);
+    return Seated(FString::Printf(TEXT("{\"name\": \"T\", \"vehicle\": \"CRUS_Starlifter_C2\", \"environments\": [%s], \"start_environment\": 1, ")
+                           TEXT("\"world\": \"World/test-route.json\"%s}"), *List, *Extra));
 }
 FString Placements(const FString& Items)
 {
@@ -104,13 +116,11 @@ FUCPrepared Complete(const FUCScenario& S, const FString& Id, const TMap<FString
         V.PackDigest = DigestOf(V.Pack);
     }
     if (!S.World.IsEmpty())
-    {
         R.World = FUCPrepared::FWorldEntry{S.World, DigestOf(S.World), FUCPrepared::WorldPackPath(Id), DigestOf(FUCPrepared::WorldPackPath(Id))};
-        FUCPrepared::FBundleEntry B{FUCPrepared::BundlePackPath(Id), DigestOf(FUCPrepared::BundlePackPath(Id)), {R.World->PackDigest}};
-        for (const auto& E : R.Environments) B.Inputs.Add(E.PackDigest);
-        for (const auto& V : R.Vehicles) B.Inputs.Add(V.PackDigest);
-        R.Bundle = B;
-    }
+    // WP-F8 §3.5 (finding r10-12): the actor pack and a bundle in every record, worldless ones included, the bundle's inputs
+    // from the record's one rule (BundleInputs: [world] + environments + vehicles + actor), never listed here.
+    R.Actor = FUCPrepared::FActorEntry{FUCPrepared::ActorPackPath(Id), DigestOf(FUCPrepared::ActorPackPath(Id))};
+    R.Bundle = FUCPrepared::FBundleEntry{FUCPrepared::BundlePackPath(Id), DigestOf(FUCPrepared::BundlePackPath(Id)), R.BundleInputs()};
     for (int32 I = 0; I < S.Placements.Num(); ++I)
     {
         const FUCScenario::FPlacement& D = S.Placements[I];
@@ -139,8 +149,17 @@ FUCPrepared Complete(const FUCScenario& S, const FString& Id, const TMap<FString
     R.ProvenanceStampFormat = FUCPrepared::StampFormat;
     R.PreparedAt = TEXT("2026-12-01T00:00:00.000Z");
     if (S.TerrainMesh)
-        R.TerrainLevel = FUCPrepared::FTerrainLevelEntry{FUCPrepared::TerrainLevelPath(S.TerrainMesh->Frame, S.TerrainMesh->Texels), S.TerrainMesh->Frame,
+        R.TerrainLevel = FUCPrepared::FTerrainLevelEntry{FUCPrepared::TerrainLevelPath(R.Scenario, S.TerrainMesh->Frame, S.TerrainMesh->Texels), S.TerrainMesh->Frame,
                                                          DigestOf(TEXT("terrain.glb"))};
+    // WP-F8 §8 (note i29): the prepared start its definition asks for (a seated start; the exit for a standing one or a witness).
+    if (!S.StartSeat.IsEmpty())
+    {
+        FUCPrepared::FPlayerStartEntry P;
+        P.Seat = S.StartSeat;
+        P.Mode = S.StartMode;
+        P.bExit = S.StartMode == TEXT("standing") || S.bExitWitness;
+        R.PlayerStart = P;
+    }
     Digest(R);
     return R;
 }
@@ -236,9 +255,10 @@ bool FUCScenarioTerrainTest::RunTest(const FString&)
     TestTrue(TEXT("... names the terrain level among its levels"), R.TerrainLevel && R.NamedLevels().Contains(R.TerrainLevel->Level) &&
                                                                       R.LevelDigests.Contains(R.TerrainLevel->Level));
     TestTrue(TEXT("... a level path from the frame and texels: ") + R.TerrainLevel->Level,
-             R.TerrainLevel->Level.StartsWith(TEXT("/Game/SC/Terrain/Maps/C_t16_")) &&
-                 R.TerrainLevel->Level != FUCPrepared::TerrainLevelPath(S.TerrainMesh->Frame, 8) &&
-                 R.TerrainLevel->Level != FUCPrepared::TerrainLevelPath({S.TerrainMesh->Frame[0], S.TerrainMesh->Frame[1]}, 16));
+             R.TerrainLevel->Level.StartsWith(FString::Printf(TEXT("/Game/SC/Terrain/Maps/%s/C_t16_"), *R.Scenario)) &&
+                 R.TerrainLevel->Level != FUCPrepared::TerrainLevelPath(R.Scenario + TEXT("_other"), S.TerrainMesh->Frame, S.TerrainMesh->Texels) &&
+                 R.TerrainLevel->Level != FUCPrepared::TerrainLevelPath(R.Scenario, S.TerrainMesh->Frame, 8) &&
+                 R.TerrainLevel->Level != FUCPrepared::TerrainLevelPath(R.Scenario, {S.TerrainMesh->Frame[0], S.TerrainMesh->Frame[1]}, 16));
     FUCPrepared Back;
     TestTrue(TEXT("the record round-trips: ") + Error, FUCPrepared::Parse(R.ToJson(), Back, Error));
     TestEqual(TEXT("... as written"), Back.ToJson(), R.ToJson());
@@ -259,8 +279,11 @@ bool FUCScenarioTerrainTest::RunTest(const FString&)
         X.TerrainLevel->Frame.Pop();
         ShallowRefused(TEXT("a substituted terrain_level.frame (the body's)"), X);
         X = R;
-        X.TerrainLevel->Level = FUCPrepared::TerrainLevelPath(S.TerrainMesh->Frame, 8);
+        X.TerrainLevel->Level = FUCPrepared::TerrainLevelPath(R.Scenario, S.TerrainMesh->Frame, 8);
         ShallowRefused(TEXT("the terrain level of another texels"), X);
+        X = R;
+        X.TerrainLevel->Level = FUCPrepared::TerrainLevelPath(TEXT("another_scenario"), S.TerrainMesh->Frame, S.TerrainMesh->Texels);
+        ShallowRefused(TEXT("another scenario's terrain level (WP-F8 §8, finding r11-1)"), X);
         X = R;
         X.TerrainLevel->MeshDigest = TEXT("not-a-digest");
         ShallowRefused(TEXT("a mesh digest that is none"), X);
@@ -333,7 +356,7 @@ bool FUCScenarioParseTest::RunTest(const FString&)
     TestFalse(TEXT("a cargo setup in space with an environment"),
               FUCScenario::Parse(TEXT("t"), WithCargo, Cargo(TEXT("CRUS_Starlifter_C2"), FString(), true), S, Error));
     TestTrue(TEXT("a cargo setup in space without one"),
-             FUCScenario::Parse(TEXT("t"), TEXT("{\"vehicle\": \"CRUS_Starlifter_C2\", \"cargo\": \"c\"}"), Cargo(TEXT("CRUS_Starlifter_C2"), FString(), true), S, Error));
+             FUCScenario::Parse(TEXT("t"), Seated(TEXT("{\"vehicle\": \"CRUS_Starlifter_C2\", \"cargo\": \"c\"}")), Cargo(TEXT("CRUS_Starlifter_C2"), FString(), true), S, Error));
     TestFalse(TEXT("a cargo setup that does not read"), FUCScenario::Parse(TEXT("t"), WithCargo, TEXT("{"), S, Error));
     return true;
 }
@@ -355,6 +378,7 @@ bool FUCScenarioFilesTest::RunTest(const FString&)
     TestTrue(TEXT("... its vehicle, skin, camera, start, cargo"), S.Vehicle == TEXT("CRUS_Starlifter_C2") && S.Skin == TEXT("default") && S.Camera == TEXT("first") &&
                                                                       S.Start.IsEmpty() && S.Cargo == TEXT("c2_hangar") && S.Music.IsEmpty());
     TestEqual(TEXT("... one vehicle class"), FString::Join(S.VehicleClasses(), TEXT(",")), FString(TEXT("CRUS_Starlifter_C2")));
+    TestTrue(TEXT("... seated in the C2's pilot seat, its exit witnessed"), S.StartSeat == C2Seat && S.StartMode == TEXT("seated") && S.bExitWitness);
     TestTrue(TEXT("golem_showcase: ") + Error, FUCScenario::Load(TEXT("golem_showcase"), S, Error));
     const FString GolemHangar = TEXT("Data/ObjectContainers/PU/loc/mod/common/hangar/hightech_a/hangar_smltop_001.socpak");
     TestEqual(TEXT("golem_showcase: its environment"), S.Environment, GolemHangar);
@@ -363,15 +387,30 @@ bool FUCScenarioFilesTest::RunTest(const FString&)
     TestTrue(TEXT("... its vehicle and body"), S.Vehicle == TEXT("DRAK_Golem") && S.Skin.IsEmpty() &&
                                                    S.PlayerLoadout == TEXT("Data/Scripts/Loadouts/Player/DefaultLoadouts/StarMarine_Marine.xml") &&
                                                    FString::Join(S.PlayerWeapons, TEXT(",")) == TEXT("behr_rifle_ballistic_01"));
-    // WP-F10 PR 1: the route scenario (definition v2, its route checked at load), without terrain_mesh.
+    TestTrue(TEXT("... seated in the Golem's pilot seat"), S.StartSeat == TEXT("child/3:DRAK_Golem_SCItem_Seat_Pilot/pos_sit_pilot") && !S.bExitWitness);
+    // WP-F10 PR 1: the route scenario (definition v2, its route checked at load). WP-F8 §8: the flight scenario, the Golem
+    // the pilot on Green Glade's exterior pad (environment 0), seated in its pilot seat, Lorville's pad free.
     TestTrue(TEXT("phase1_route: ") + Error, FUCScenario::Load(TEXT("phase1_route"), S, Error));
-    TestTrue(TEXT("... three environments, started in the third"), S.Environments.Num() == 3 && S.StartEnvironment == 2 && S.Environment == S.Environments[2]);
+    TestTrue(TEXT("... three environments, started in the first"), S.Environments.Num() == 3 && S.StartEnvironment == 0 && S.Environment == S.Environments[0]);
     TestEqual(TEXT("... its world"), S.World, FString(TEXT("World/phase1-route.json")));
-    TestTrue(TEXT("... three placements, the first the pilot"), S.Placements.Num() == 3 && S.PilotPlacement() == 0);
-    TestEqual(TEXT("... two vehicle classes (the C2 once)"), FString::Join(S.VehicleClasses(), TEXT(",")), FString(TEXT("CRUS_Starlifter_C2,DRAK_Golem")));
+    TestTrue(TEXT("... one placement, the Golem's, the pilot's on Green Glade's pad"),
+             S.Placements.Num() == 1 && S.PilotPlacement() == 0 && S.Placements[0].Vehicle == TEXT("DRAK_Golem") &&
+                 S.Placements[0].LandingArea == TEXT("46d590e9-f0bf-7437-7d9d-5db8525235b6"));
+    TestEqual(TEXT("... one vehicle class"), FString::Join(S.VehicleClasses(), TEXT(",")), FString(TEXT("DRAK_Golem")));
+    TestTrue(TEXT("... seated in the Golem's pilot seat"), S.StartSeat == TEXT("child/3:DRAK_Golem_SCItem_Seat_Pilot/pos_sit_pilot") && S.StartMode == TEXT("seated"));
     TestTrue(TEXT("... no cargo, the default skin, first person"), S.Cargo.IsEmpty() && S.HasDefaultSkin() && S.Camera == TEXT("first"));
     TestTrue(TEXT("... its terrain mesh around Lorville, 16 texels (PR 2)"), S.TerrainMesh && S.TerrainMesh->Texels == 16 && S.TerrainMesh->Frame.Num() == 3 &&
                                                                          S.TerrainMesh->Frame.Last().Name == TEXT("ObjectContainer_Lorville_City"));
+    // WP-F8 §8: the clearance scenario, the route's former definition (the C2 the pilot in the large hangar, a second C2 at
+    // Lorville, the Golem on Green Glade's pad), seated in the C2's pilot seat.
+    FUCScenario Route = S;
+    TestTrue(TEXT("phase1_clearance: ") + Error, FUCScenario::Load(TEXT("phase1_clearance"), S, Error));
+    TestTrue(TEXT("... three environments, started in the third"), S.Environments.Num() == 3 && S.StartEnvironment == 2 && S.Environment == S.Environments[2]);
+    TestTrue(TEXT("... three placements, the first the pilot"), S.Placements.Num() == 3 && S.PilotPlacement() == 0);
+    TestEqual(TEXT("... two vehicle classes (the C2 once)"), FString::Join(S.VehicleClasses(), TEXT(",")), FString(TEXT("CRUS_Starlifter_C2,DRAK_Golem")));
+    TestTrue(TEXT("... seated in the C2's pilot seat"), S.StartSeat == TEXT("child/25:CRUS_Starlifter_SCItem_Seat_Pilot/pilot_sit_pos") && S.StartMode == TEXT("seated"));
+    TestTrue(TEXT("... the route's world, environments and terrain mesh"), S.World == Route.World && S.Environments == Route.Environments && S.TerrainMesh &&
+                                                                             S.TerrainMesh->Frame == Route.TerrainMesh->Frame && S.TerrainMesh->Texels == Route.TerrainMesh->Texels);
     TestFalse(TEXT("a name with a path is refused"), FUCScenario::Load(TEXT("../Cargo/fleet"), S, Error));
     TestFalse(TEXT("a missing scenario"), FUCScenario::Load(TEXT("no_such_scenario"), S, Error));
     return true;
@@ -568,7 +607,7 @@ bool FUCPreparedTest::RunTest(const FString&)
     TestTrue(TEXT("a cargo setup changed only in case is stale"), R.Problem(&Changed, All).Contains(TEXT("cargo setup")));
     // A scenario without an environment (the map's own hangar): no environment entry, no environment level.
     FUCScenario Bare;
-    TestTrue(TEXT("a definition without an environment"), FUCScenario::Parse(TEXT("t"), TEXT("{\"vehicle\": \"CRUS_Starlifter_C2\"}"), FString(), Bare, Error));
+    TestTrue(TEXT("a definition without an environment"), FUCScenario::Parse(TEXT("t"), Seated(TEXT("{\"vehicle\": \"CRUS_Starlifter_C2\"}")), FString(), Bare, Error));
     const FUCPrepared NoEnvironment = Complete(Bare, TEXT("t"));
     TestTrue(TEXT("... its record lists none"), NoEnvironment.Environments.IsEmpty() && NoEnvironment.EnvironmentLevel.IsEmpty());
     TestEqual(TEXT("no environment: only the vehicle level is needed"),
@@ -724,11 +763,11 @@ bool FUCScenarioV2Test::RunTest(const FString&)
               FString(TEXT("CRUS_Starlifter_C2,DRAK_Golem")));
     TestTrue(TEXT("... against its route"), S.CheckWorld(Route(), Error));
     TestTrue(TEXT("start_environment defaults to 0"),
-             FUCScenario::Parse(TEXT("t"), FString::Printf(TEXT("{\"vehicle\": \"V\", \"environments\": [\"%s\", \"%s\"]}"), EnvA, EnvB), FString(), S, Error) &&
+             FUCScenario::Parse(TEXT("t"), Seated(FString::Printf(TEXT("{\"vehicle\": \"V\", \"environments\": [\"%s\", \"%s\"]}"), EnvA, EnvB)), FString(), S, Error) &&
                  S.StartEnvironment == 0 && S.Environment == EnvA);
     TestTrue(TEXT("\"environment\" is a one-item list"),
              FUCScenario::Parse(TEXT("t"), Definition(FString()), FString(), S, Error) && S.Environments.Num() == 1 && S.Environments[0] == Hangar);
-    TestTrue(TEXT("neither: none"), FUCScenario::Parse(TEXT("t"), TEXT("{\"vehicle\": \"V\"}"), FString(), S, Error) && S.Environments.IsEmpty() && S.Environment.IsEmpty());
+    TestTrue(TEXT("neither: none"), FUCScenario::Parse(TEXT("t"), Seated(TEXT("{\"vehicle\": \"V\"}")), FString(), S, Error) && S.Environments.IsEmpty() && S.Environment.IsEmpty());
 
     auto Refused = [&](const TCHAR* What, const FString& Json, const FString& CargoJson = FString()) {
         FUCScenario Out;
@@ -744,7 +783,7 @@ bool FUCScenarioV2Test::RunTest(const FString&)
             V2(FString(), FString::Printf(TEXT("\"%s\", \"%s\", \"objectcontainers\\\\t\\\\a\\\\ENV_A.socpak\""), EnvA, EnvB)));
     Refused(TEXT("environments that are no list"), FString::Printf(TEXT("{\"vehicle\": \"V\", \"environments\": \"%s\"}"), EnvA));
     TestTrue(TEXT("an empty environments list: none, as neither field"),
-             FUCScenario::Parse(TEXT("t"), TEXT("{\"vehicle\": \"V\", \"environments\": []}"), FString(), S, Error) && S.Environments.IsEmpty() &&
+             FUCScenario::Parse(TEXT("t"), Seated(TEXT("{\"vehicle\": \"V\", \"environments\": []}")), FString(), S, Error) && S.Environments.IsEmpty() &&
                  S.Environment.IsEmpty());
     Refused(TEXT("start_environment with an empty environments list"), TEXT("{\"vehicle\": \"V\", \"environments\": [], \"start_environment\": 0}"));
     Refused(TEXT("an environment that is no object container"), TEXT("{\"vehicle\": \"V\", \"environments\": [\"out/hangars/x\"]}"));
@@ -824,7 +863,7 @@ bool FUCScenarioV2Test::RunTest(const FString&)
             TEXT("{\"vehicle\": \"CRUS_Starlifter_C2\", \"landing_area\": \"4cb68bf3-6880-25e8-97ab-1cdc2d3404bf\", \"pilot\": true}, ")
             TEXT("{\"vehicle\": \"CRUS_Starlifter_C2\", \"landing_area\": \"49ea16e7-82ef-cbb7-ef8d-e8e70507e488\"}, ")
             TEXT("{\"vehicle\": \"DRAK_Golem\", \"landing_area\": \"46d590e9-f0bf-7437-7d9d-5db8525235b6\"}]}");
-        TestTrue(TEXT("the brief's example reads: ") + Error, FUCScenario::Parse(TEXT("phase1_route"), Example, FString(), S, Error));
+        TestTrue(TEXT("the brief's example reads: ") + Error, FUCScenario::Parse(TEXT("phase1_route"), Seated(Example), FString(), S, Error));
         TestTrue(TEXT("... and holds against the phase 1 route: ") + Error, S.CheckWorld(PhaseRoute, Error));
     }
     return true;
@@ -859,7 +898,12 @@ bool FUCPrepared35Test::RunTest(const FString&)
                                            Back.Vehicles[1].Pack == TEXT("SCPacks/v2/vehicle-1.ucpack"));
     TestTrue(TEXT("... its world and bundle"), Back.World && Back.World->Route == TEXT("World/test-route.json") && Back.World->Pack == TEXT("SCPacks/v2/world.ucpack") &&
                                                    Back.World->RouteDigest == R.World->RouteDigest && Back.Bundle && Back.Bundle->Pack == TEXT("SCPacks/v2/bundle.ucpack") &&
-                                                   Back.Bundle->Inputs == R.Bundle->Inputs && Back.Bundle->Inputs.Num() == 1 + 3 + 2);
+                                                   Back.Bundle->Inputs == R.Bundle->Inputs && Back.Bundle->Inputs.Num() == 1 + 3 + 2 + 1);
+    // WP-F8 §3.5: the actor pack, the bundle's last input after the world, the environments and the vehicles.
+    TestTrue(TEXT("... its actor pack, the bundle's last input"), Back.Actor && Back.Actor->Pack == TEXT("SCPacks/v2/actor.ucpack") &&
+                                                                    Back.Actor->PackDigest == R.Actor->PackDigest && Back.Bundle->Inputs.Last() == R.Actor->PackDigest &&
+                                                                    Back.Bundle->Inputs[0] == R.World->PackDigest &&
+                                                                    Back.Bundle->Inputs[1 + 3 + 1] == R.Vehicles[1].PackDigest);
     TestTrue(TEXT("... its placements"), Back.Placements.Num() == 3 && Back.Placements[2].Id == 2 && Back.Placements[2].VehicleIndex == 1 &&
                                              Back.Placements[2].EnvironmentIndex == 2 && Back.Placements[2].Pad == R.Placements[2].Pad &&
                                              Back.Placements[0].bPilot && !Back.Placements[1].bPilot && Back.Placements[1].Environment == EnvA);
@@ -888,10 +932,21 @@ bool FUCPrepared35Test::RunTest(const FString&)
     TestFalse(TEXT("a vehicle entry without its paint key does not read"), FUCPrepared::Parse(Edited([](FJsonObject& O) {
         O.GetArrayField(TEXT("vehicles"))[0]->AsObject()->RemoveField(TEXT("paint_key"));
     }), Back, Error));
-    TestTrue(TEXT("a null world and bundle read as none"), FUCPrepared::Parse(Edited([](FJsonObject& O) {
+    TestTrue(TEXT("a null world, actor and bundle read as none"), FUCPrepared::Parse(Edited([](FJsonObject& O) {
         O.SetField(TEXT("world"), MakeShared<FJsonValueNull>());
+        O.SetField(TEXT("actor"), MakeShared<FJsonValueNull>());
         O.SetField(TEXT("bundle"), MakeShared<FJsonValueNull>());
-    }), Back, Error) && !Back.World && !Back.Bundle);
+    }), Back, Error) && !Back.World && !Back.Actor && !Back.Bundle);
+    TestTrue(TEXT("a record without an actor pack (from before WP-F8) reads, without one"), FUCPrepared::Parse(Edited([](FJsonObject& O) {
+        O.RemoveField(TEXT("actor"));
+    }), Back, Error) && !Back.Actor && Back.Bundle);
+    TestTrue(TEXT("... and does not run"), Back.Problem(nullptr, All).Contains(TEXT("no actor pack")));
+    TestFalse(TEXT("an actor entry without its digest does not read"), FUCPrepared::Parse(Edited([](FJsonObject& O) {
+        O.GetObjectField(TEXT("actor"))->RemoveField(TEXT("pack_digest"));
+    }), Back, Error));
+    TestFalse(TEXT("an actor that is no object does not read"), FUCPrepared::Parse(Edited([](FJsonObject& O) {
+        O.SetStringField(TEXT("actor"), TEXT("SCPacks/v2/actor.ucpack"));
+    }), Back, Error));
 
     // Refused shallowly, one change each (with the level digests kept to the levels named, so only the change is at fault).
     auto Refused = [&](const TCHAR* What, FUCPrepared Changed, bool bDigest = true) {
@@ -1001,7 +1056,30 @@ bool FUCPrepared35Test::RunTest(const FString&)
         Refused(TEXT("no world though the definition names one"), X);
         X = R;
         X.Bundle.Reset();
-        Refused(TEXT("no bundle though the definition names a world"), X);
+        Refused(TEXT("no bundle"), X);
+        // WP-F8 §3.5: the actor pack, recorded at its place, its digest the bundle's last input.
+        X = R;
+        X.Actor.Reset();
+        X.Bundle->Inputs = X.BundleInputs();
+        Refused(TEXT("no actor pack (the bundle's inputs without it)"), X);
+        X = R;
+        X.Actor->Pack = FUCPrepared::ActorPackPath(TEXT("other"));
+        Refused(TEXT("an actor pack of another scenario's place"), X);
+        X = R;
+        X.Actor->PackDigest = TEXT("not-a-digest");
+        Refused(TEXT("an actor pack digest that is none"), X);
+        X = R;
+        X.Bundle->Inputs.Pop();
+        Refused(TEXT("bundle inputs without the actor digest"), X);
+        X = R;
+        {
+            const FString ActorInput = X.Bundle->Inputs.Pop();
+            X.Bundle->Inputs.Insert(ActorInput, 0);
+        }
+        Refused(TEXT("the actor digest first, not last"), X);
+        X = R;
+        X.Actor->PackDigest = DigestOf(TEXT("another actor pack"));
+        Refused(TEXT("an actor pack digest the bundle did not merge"), X);
         X = R;
         X.World->Route = TEXT("World/other-route.json");
         Refused(TEXT("another route"), X);
@@ -1073,13 +1151,51 @@ bool FUCPrepared35Test::RunTest(const FString&)
     FUCScenario One;
     TestTrue(TEXT("a single-environment definition"), FUCScenario::Parse(TEXT("one"), Definition(FString()), FString(), One, Error));
     const FUCPrepared Single = Complete(One, TEXT("one"));
-    TestTrue(TEXT("... its record: one environment, one vehicle, no world or bundle"),
-             Single.Environments.Num() == 1 && Single.Vehicles.Num() == 1 && !Single.World && !Single.Bundle && Single.Placements.IsEmpty());
+    TestTrue(TEXT("... its record: one environment, one vehicle, no world"),
+             Single.Environments.Num() == 1 && Single.Vehicles.Num() == 1 && !Single.World && Single.Placements.IsEmpty());
+    // WP-F8 §3.5 / §10 PR 1 "Every reader": a worldless record has a bundle too, its inputs the environments, the vehicles
+    // and the actor digest, in that order.
+    TestTrue(TEXT("... a bundle and an actor pack, the inputs environment, vehicle, actor"),
+             Single.Bundle && Single.Actor && Single.Actor->Pack == TEXT("SCPacks/one/actor.ucpack") &&
+                 Single.Bundle->Inputs == TArray<FString>{Single.Environments[0].PackDigest, Single.Vehicles[0].PackDigest, Single.Actor->PackDigest});
     TestEqual(TEXT("... runs"), Single.Problem(nullptr, All), FString());
+    {
+        FUCPrepared SingleBack;
+        TestTrue(TEXT("... round-trips with its bundle and actor pack: ") + Error,
+                 FUCPrepared::Parse(Single.ToJson(), SingleBack, Error) && SingleBack.ToJson() == Single.ToJson() && SingleBack.Bundle && SingleBack.Actor &&
+                     !SingleBack.World);
+        TestEqual(TEXT("... and still runs"), SingleBack.Problem(nullptr, All), FString());
+    }
     {
         FUCPrepared X = Single;
         X.World = R.World;
         Refused(TEXT("a world the definition does not name"), X);
+        X = Single;
+        X.World = R.World;
+        X.Bundle->Inputs = X.BundleInputs();
+        Refused(TEXT("a world the definition does not name, merged into the bundle"), X);
+        X = Single;
+        X.Bundle.Reset();
+        Refused(TEXT("a worldless record without a bundle"), X);
+        X = Single;
+        X.Actor.Reset();
+        X.Bundle->Inputs = X.BundleInputs();
+        Refused(TEXT("a worldless record without an actor pack"), X);
+        X = Single;
+        X.Bundle->Inputs.Pop();
+        Refused(TEXT("a worldless bundle without the actor digest"), X);
+        X = Single;
+        X.Bundle->Inputs.Insert(DigestOf(FUCPrepared::WorldPackPath(TEXT("one"))), 0);
+        Refused(TEXT("a worldless bundle with a world digest first"), X);
+        X = Single;
+        X.Bundle->Inputs.Swap(0, 1);
+        Refused(TEXT("a worldless bundle's inputs out of order (the vehicle before the environment)"), X);
+        X = Single;
+        X.Bundle->Inputs.Swap(1, 2);
+        Refused(TEXT("a worldless bundle's inputs out of order (the actor before the vehicle)"), X);
+        X = Single;
+        X.Bundle->Pack = FUCPrepared::BundlePackPath(TEXT("v2"));
+        Refused(TEXT("a worldless bundle under another scenario's id"), X);
         X = Single;
         X.Environments.Reset();
         Refused(TEXT("its environment omitted"), X);
@@ -1088,16 +1204,39 @@ bool FUCPrepared35Test::RunTest(const FString&)
         Refused(TEXT("its pack under another scenario's id"), X);
     }
 
+    // Several environments and no world: the bundle's inputs are every environment in its order, the vehicle, the actor.
+    {
+        FUCScenario Three;
+        TestTrue(TEXT("a worldless definition with three environments: ") + Error,
+                 FUCScenario::Parse(TEXT("three"), Seated(FString::Printf(TEXT("{\"name\": \"T\", \"vehicle\": \"CRUS_Starlifter_C2\", \"environments\": [\"%s\", \"%s\", \"%s\"], ")
+                                                                   TEXT("\"start_environment\": 1}"), EnvA, EnvB, EnvC)),
+                                    FString(), Three, Error));
+        const FUCPrepared Worldless = Complete(Three, TEXT("three"));
+        TestTrue(TEXT("... its bundle: environments 0, 1, 2, the vehicle, the actor"),
+                 !Worldless.World && Worldless.Bundle &&
+                     Worldless.Bundle->Inputs == TArray<FString>{Worldless.Environments[0].PackDigest, Worldless.Environments[1].PackDigest,
+                                                                 Worldless.Environments[2].PackDigest, Worldless.Vehicles[0].PackDigest, Worldless.Actor->PackDigest});
+        TestEqual(TEXT("... runs"), Worldless.Problem(nullptr, All), FString());
+        FUCPrepared X = Worldless;
+        X.Bundle->Inputs.Swap(0, 2);
+        Refused(TEXT("a worldless bundle's environments reordered"), X);
+        X = Worldless;
+        X.Bundle->Inputs.RemoveAt(1);
+        Refused(TEXT("a worldless bundle without one environment"), X);
+    }
+
     // A definition with no environment (the map's own hangar, or a cargo setup in space): an empty environments list.
     FUCScenario None;
     TestTrue(TEXT("a definition with an empty environments list"),
-             FUCScenario::Parse(TEXT("none"), TEXT("{\"vehicle\": \"CRUS_Starlifter_C2\", \"environments\": []}"), FString(), None, Error));
+             FUCScenario::Parse(TEXT("none"), Seated(TEXT("{\"vehicle\": \"CRUS_Starlifter_C2\", \"environments\": []}")), FString(), None, Error));
     {
         const FUCPrepared Bare = Complete(None, TEXT("none"));
         FUCPrepared BareBack;
         TestTrue(TEXT("... its record round-trips with no environment entry: ") + Error,
                  FUCPrepared::Parse(Bare.ToJson(), BareBack, Error) && BareBack.Environments.IsEmpty() && BareBack.EnvironmentLevel.IsEmpty() &&
                      BareBack.EnvironmentPackDigest.IsEmpty());
+        TestTrue(TEXT("... its bundle the vehicle and the actor"), BareBack.Bundle && BareBack.Actor &&
+                                                                    BareBack.Bundle->Inputs == TArray<FString>{BareBack.Vehicles[0].PackDigest, BareBack.Actor->PackDigest});
         TestEqual(TEXT("... and runs"), BareBack.Problem(nullptr, All), FString());
     }
 
@@ -1132,6 +1271,95 @@ bool FUCPrepared35Test::RunTest(const FString&)
     TestEqual(TEXT("... the default paint's"), FUCPrepared::VehicleLevelPath(TEXT("CRUS_Starlifter_C2"), FString()), FString(TEXT("/Game/SC/Ships/Maps/CRUS_Starlifter_C2")));
     TestFalse(TEXT("a level that does not exist is built from no build"), FUCPrepared::IsLevelBuiltFrom(TEXT("/Game/SCTest_none/Level"), TEXT("build")));
     TestFalse(TEXT("... nor is any level from an empty build"), FUCPrepared::IsLevelBuiltFrom(R.VehicleLevel, FString()));
+    return true;
+}
+
+// WP-F8 §8: the prepared start in the record — read and written, and the shallow check (identities only): present exactly
+// when the definition names player.start_seat, on the primary vehicle, with the definition's seat.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCPreparedStartTest, "SCBridge.Scenario.PreparedStart",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FUCPreparedStartTest::RunTest(const FString&)
+{
+    // WP-F8 §8 (implementation note i29): a seated start (the default), a seated start with its exit witness, a standing
+    // start; the first-person rule at source load.
+    const FString Seat = TEXT("child/25:CRUS_Starlifter_SCItem_Seat_Pilot/pilot_sit_pos");
+    FUCScenario Source;
+    FString Error;
+    TestTrue(TEXT("a definition naming a start seat"),
+             FUCScenario::Parse(TEXT("t"), Definition(FString::Printf(TEXT(", \"player\": {\"camera\": \"first\", \"start_seat\": \"%s\"}"), *Seat)), FString(), Source, Error));
+    TestTrue(TEXT("... reads it, seated, no witness"), Source.StartSeat == Seat && Source.StartMode == TEXT("seated") && !Source.bExitWitness);
+    FUCScenario Bad;
+    TestFalse(TEXT("a start seat that is no string"), FUCScenario::Parse(TEXT("t"), Definition(TEXT(", \"player\": {\"start_seat\": 3}")), FString(), Bad, Error));
+    // The first-person rule (finding r10-13): the effective camera first (given or absent) needs a start seat; orbit does not.
+    const FString NoSeat = FString::Printf(TEXT("{\"vehicle\": \"V\", \"environment\": \"%s\"%s}"), Hangar, TEXT("%s"));
+    TestFalse(TEXT("first person without a start seat"), FUCScenario::Parse(TEXT("t"), NoSeat.Replace(TEXT("%s"), TEXT(", \"player\": {\"camera\": \"first\"}")), FString(), Bad, Error));
+    TestTrue(TEXT("... named"), Error.Contains(TEXT("start_seat")));
+    TestFalse(TEXT("no player block (first person by default)"), FUCScenario::Parse(TEXT("t"), NoSeat.Replace(TEXT("%s"), TEXT("")), FString(), Bad, Error));
+    TestTrue(TEXT("orbit without a start seat"), FUCScenario::Parse(TEXT("t"), NoSeat.Replace(TEXT("%s"), TEXT(", \"player\": {\"camera\": \"orbit\"}")), FString(), Bad, Error));
+    TestFalse(TEXT("a start mode that is neither"),
+              FUCScenario::Parse(TEXT("t"), Definition(FString::Printf(TEXT(", \"player\": {\"start_seat\": \"%s\", \"start_mode\": \"lying\"}"), *Seat)), FString(), Bad, Error));
+    TestFalse(TEXT("an exit witness on a standing start"),
+              FUCScenario::Parse(TEXT("t"), Definition(FString::Printf(TEXT(", \"player\": {\"start_seat\": \"%s\", \"start_mode\": \"standing\", \"exit_witness\": true}"), *Seat)),
+                                 FString(), Bad, Error));
+    TestFalse(TEXT("an exit witness that is no boolean"),
+              FUCScenario::Parse(TEXT("t"), Definition(FString::Printf(TEXT(", \"player\": {\"start_seat\": \"%s\", \"exit_witness\": \"yes\"}"), *Seat)), FString(), Bad, Error));
+    TestFalse(TEXT("a start mode without a start seat"),
+              FUCScenario::Parse(TEXT("t"), NoSeat.Replace(TEXT("%s"), TEXT(", \"player\": {\"camera\": \"orbit\", \"start_mode\": \"seated\"}")), FString(), Bad, Error));
+    // Astra r3 of PR #107, finding 16: the same malformed definitions as scenario_verify_tests.rs refuses.
+    TestFalse(TEXT("an exit witness without a start seat"),
+              FUCScenario::Parse(TEXT("t"), NoSeat.Replace(TEXT("%s"), TEXT(", \"player\": {\"camera\": \"orbit\", \"exit_witness\": true}")), FString(), Bad, Error));
+    TestFalse(TEXT("a start mode that is no string"),
+              FUCScenario::Parse(TEXT("t"), Definition(FString::Printf(TEXT(", \"player\": {\"start_seat\": \"%s\", \"start_mode\": 42}"), *Seat)), FString(), Bad, Error));
+    TestFalse(TEXT("a start seat that is no string"),
+              FUCScenario::Parse(TEXT("t"), NoSeat.Replace(TEXT("%s"), TEXT(", \"player\": {\"camera\": \"orbit\", \"start_seat\": 7}")), FString(), Bad, Error));
+    TestFalse(TEXT("a player that is no object"),
+              FUCScenario::Parse(TEXT("t"), NoSeat.Replace(TEXT("%s"), TEXT(", \"player\": []")), FString(), Bad, Error));
+
+    auto All = [](const FString&) { return true; };
+    FUCPrepared R = Complete(Source, TEXT("t"));
+    R.PlayerStart.Reset();
+    TestTrue(TEXT("no player_start: refused"), R.Problem(nullptr, All).Contains(TEXT("player_start")));
+    FUCPrepared::FPlayerStartEntry P;
+    P.Seat = Seat;
+    R.PlayerStart = P;
+    TestEqual(TEXT("a seated start: runs"), R.Problem(nullptr, All), FString());
+    FUCPrepared Back;
+    TestTrue(TEXT("the seated start round-trips"), FUCPrepared::Parse(R.ToJson(), Back, Error) && Back.PlayerStart.IsSet() && Back.PlayerStart->Seat == Seat &&
+                                                       Back.PlayerStart->Mode == TEXT("seated") && !Back.PlayerStart->bExit);
+    FUCPrepared Other = R;
+    Other.PlayerStart->Seat = TEXT("child/23:CRUS_Starlifter_SCItem_Seat_CoPilot/copilot_sit_pos");
+    TestTrue(TEXT("another seat than the definition's: refused"), Other.Problem(nullptr, All).Contains(TEXT("its definition at")));
+    FUCPrepared Second = R;
+    Second.PlayerStart->VehicleIndex = 1;
+    TestTrue(TEXT("a start on another vehicle: refused"), Second.Problem(nullptr, All).Contains(TEXT("primary vehicle")));
+    FUCPrepared Standing = R;
+    Standing.PlayerStart->Mode = TEXT("standing");
+    TestTrue(TEXT("another mode than the definition's: refused"), Standing.Problem(nullptr, All).Contains(TEXT("its definition seated")));
+    FUCPrepared Exit = R;
+    Exit.PlayerStart->bExit = true;
+    TestTrue(TEXT("an exit a seated start does not derive: refused"), Exit.Problem(nullptr, All).Contains(TEXT("without exit_witness")));
+
+    // The exit witness (c2_hangar): the exit's feet and facing recorded and round-tripped.
+    FUCScenario Witness;
+    TestTrue(TEXT("a seated start with its exit witness"),
+             FUCScenario::Parse(TEXT("t"), Definition(FString::Printf(TEXT(", \"player\": {\"start_seat\": \"%s\", \"exit_witness\": true}"), *Seat)), FString(), Witness, Error) &&
+                 Witness.bExitWitness);
+    FUCPrepared W = Complete(Witness, TEXT("t"));
+    W.PlayerStart = P;
+    TestTrue(TEXT("... without its exit: refused"), W.Problem(nullptr, All).Contains(TEXT("though its start derives them")));
+    W.PlayerStart->bExit = true;
+    W.PlayerStart->FeetMm = FIntVector(34802, -261, -1651);
+    W.PlayerStart->FacingUdeg = 180003319;
+    TestEqual(TEXT("... with it: runs"), W.Problem(nullptr, All), FString());
+    TestTrue(TEXT("... and round-trips"), FUCPrepared::Parse(W.ToJson(), Back, Error) && Back.PlayerStart->bExit && Back.PlayerStart->FeetMm == W.PlayerStart->FeetMm &&
+                                              Back.PlayerStart->FacingUdeg == W.PlayerStart->FacingUdeg);
+
+    FUCScenario Plain;
+    TestTrue(TEXT("an orbit definition without a start seat"),
+             FUCScenario::Parse(TEXT("t"), Definition(TEXT(", \"player\": [], \"x\": 0")).Replace(TEXT("\"player\": [], "), TEXT("\"player\": {\"camera\": \"orbit\"}, ")), FString(), Plain, Error));
+    FUCPrepared Extra = Complete(Plain, TEXT("t"));
+    Extra.PlayerStart = P;
+    TestTrue(TEXT("a start its definition does not name: refused"), Extra.Problem(nullptr, All).Contains(TEXT("names no player.start_seat")));
     return true;
 }
 

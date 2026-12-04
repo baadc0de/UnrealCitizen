@@ -33,6 +33,9 @@ UNREALCITIZEN_API bool WorldToyConfig(const FString& Dir, UcConfig& Out, FString
 /** WP-F6: the offline config naming the quantum route bundle (a built-in content), by the pack digest its corpus case
  *  `quantum-leg` carries. */
 UNREALCITIZEN_API bool RouteConfig(const FString& Dir, UcConfig& Out, FString& Error);
+/** WP-F8: the offline config naming the walk bundle (a built-in content: a hangar, a ship with doors and a lift, the
+ *  Player), by the pack digest its corpus case `walk-flat` carries. */
+UNREALCITIZEN_API bool WalkConfig(const FString& Dir, UcConfig& Out, FString& Error);
 /** One corpus case (a JSON object of the log) read as the corpus run reads it: its session config, or the case's parse
  *  error. `pack` absent or null is the toy; any other `pack` must be a 64-hex-digit digest (code review r6). */
 UNREALCITIZEN_API bool ConfigOfCase(const FString& CaseJson, UcConfig& Out, FString& Error);

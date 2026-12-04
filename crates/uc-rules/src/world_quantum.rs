@@ -81,8 +81,10 @@ fn sub(a: Exact, b: Exact) -> Exact {
 
 impl<M: FlightModel> World<M> {
     /// Whether nothing may move this incarnation this tick (§6.6, §7.3): a ship in Transit, or one settled in stage 1.
+    /// WP-F8 §2.3: a walker too — `UC_THRUST` and `UC_REFRAME` naming one are `DENIED` (its moves are the motor's).
     pub(super) fn immovable(&self, id: PersistId, e: &Entity) -> bool {
-        e.ship.as_ref().is_some_and(|s| s.quantum.in_transit()) || self.settled.1.contains(&(id, e.generation))
+        e.walker.is_some()
+            || e.ship.as_ref().is_some_and(|s| s.quantum.in_transit()) || self.settled.1.contains(&(id, e.generation))
     }
 
     /// The lowest common ancestor of two frames (the frame F4's carry turns at).

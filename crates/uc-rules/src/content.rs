@@ -5,7 +5,7 @@
 use crate::{
     environment::{BodyRule, EXIT_MARGIN_UM, GRAVITY_MAX_UM_S2},
     flight::Quat,
-    position::{Exact, PER_UM},
+    position::Exact,
     registry::limits,
 };
 use std::collections::BTreeSet;
@@ -16,24 +16,32 @@ use uc_pack::{Bundle, Kind as SectionKind};
 pub struct Requirements {
     /// Companions every ship asset needs beside its `vehicle` section (same section id).
     pub ship: Vec<(SectionKind, u32)>,
+    /// Companions every environment section needs (same section id; WP-F8 §3.4: its `interior`).
+    pub environment: Vec<(SectionKind, u32)>,
     /// Sections every session needs.
     pub session: Vec<(SectionKind, u32)>,
 }
 /// The quantum section's schema every ship needs (WP-F6 §3): the ruleset's, beside the flight model's pairs.
 pub const QUANTUM_SCHEMA: u32 = 1;
+/// The interior section's schema every ship and every environment needs (WP-F8 §3.4).
+pub const INTERIOR_SCHEMA: u32 = 1;
 impl Requirements {
     /// The production rules' requirements: the reference flight model's (a ship needs its `flight` section, schema 2)
-    /// and the ruleset's (its `quantum` section, schema 1); a session needs nothing (a world it has must be schema 3).
+    /// and the ruleset's (its `quantum` section, schema 1, and its `interior`, schema 1); an environment needs its
+    /// `interior` (WP-F8 §3.4); a session needs nothing (a world it has must be schema 3).
     pub fn rules() -> Self {
         Self::of::<crate::flight::Reference>()
     }
     /// The requirements under flight model `M` (WP-F4 §1 "Required sections"): the model's ship pairs, then the
-    /// ruleset's own `(quantum, 1)` (WP-F6 §3), required of every ship whatever the model.
+    /// ruleset's own `(quantum, 1)` (WP-F6 §3) and `(interior, 1)` (WP-F8 §3.4), required of every ship whatever the
+    /// model, and `(interior, 1)` of every environment.
     pub fn of<M: crate::flight::FlightModel>() -> Self {
         let mut ship = M::required().to_vec();
         ship.push((SectionKind::Quantum, QUANTUM_SCHEMA));
+        ship.push((SectionKind::Interior, INTERIOR_SCHEMA));
         Self {
             ship,
+            environment: vec![(SectionKind::Interior, INTERIOR_SCHEMA)],
             session: Vec::new(),
         }
     }
@@ -106,6 +114,9 @@ pub fn bundle_frames(bundle: &Bundle) -> Result<Vec<ContentFrame>, String> {
     // in memory meets the rules the wire decoder applies (one section per (kind, id), a known schema, one world), so
     // admission never checks one section and runs another.
     bundle.check_sections().map_err(|e| format!("{e:#}"))?;
+    // WP-F8 §3.5: the contact, `interior` and `actor` sections' cross-section checks, here so that every bundle check
+    // (sim-pack-merge, scenario-verify) refuses what session creation refuses.
+    crate::interior::admit(bundle)?;
     let world = bundle.sections.iter().find_map(|s| match &s.body {
         uc_pack::Body::World(w) => Some((s, w)),
         _ => None,
@@ -164,16 +175,21 @@ fn terrain_bodies(w: &uc_pack::World, terrains: &[&uc_pack::Terrain]) -> Result<
     }
     Ok(out)
 }
-/// WP-F4's derivation for a bundle without a world section.
+/// WP-F4's derivation for a bundle without a world section: environment section i is content frame i + 1, a child of
+/// the root at its origin, with the `GridRule` of its `interior` section's grid (WP-F8 §3.4, amending WP-F4 §6's
+/// fallback, which had none), converted by the world grids' own function ([`crate::interior::grid_rule`]).
 pub fn environment_frames(bundle: &Bundle) -> Vec<ContentFrame> {
     bundle
         .sections
         .iter()
         .filter(|s| s.body.kind() == SectionKind::Environment)
         .enumerate()
-        .map(|(i, _)| ContentFrame {
+        .map(|(i, s)| ContentFrame {
             id: i as u32 + 1,
             environment: Some(i as u32),
+            grid: crate::interior::interior_of(bundle, &s.id)
+                .and_then(|interior| interior.grid.as_ref())
+                .map(crate::interior::interior_grid_rule),
             ..ContentFrame::default()
         })
         .collect()
@@ -181,7 +197,7 @@ pub fn environment_frames(bundle: &Bundle) -> Vec<ContentFrame> {
 /// WP-F3 §6: world frame k is content frame k + 1, the system frame a child of the root; environments resolved to
 /// their section ordinal; every cross-section reference checked.
 fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>, String> {
-    use uc_pack::world::{Extent as E, FrameKind as K};
+    use uc_pack::world::FrameKind as K;
     // A bundle need not come from the decoder: the section's own contract first, so every index below is in range.
     w.validate(WORLD_SCHEMA).map_err(|e| format!("world section: {e:#}"))?;
     let envs: Vec<(&str, &uc_pack::Pack)> = bundle
@@ -212,6 +228,16 @@ fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>
                 if !bound.insert(o) {
                     return Err(format!("environment {id} is bound by two frames"));
                 }
+                // WP-F8 §3.4 (finding r10-5): the frame keeps the world section's grid; the environment's `interior`
+                // grid, one extraction of the same container, must equal it field by field.
+                if let Some(interior) = crate::interior::interior_of(bundle, id)
+                    && !crate::interior::same_grid(f.grid.as_ref(), interior.grid.as_ref())
+                {
+                    return Err(format!(
+                        "environment {id}: its interior grid differs from world frame {}'s grid (WP-F8 §3.4)",
+                        uc_pack::world::path_id(&f.path)
+                    ));
+                }
                 Some(o)
             }
         };
@@ -230,15 +256,13 @@ fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>
             })?),
             _ => None,
         };
-        let grid = f.grid.as_ref().map(|g| GridRule {
-            gravity_um_s2: g.gravity_um_s2,
-            inherit: g.inherit_gravity,
-            extent: match g.extent {
-                E::Sphere { radius_um } => Extent::Sphere(i128::from(radius_um) * PER_UM),
-                E::Box { min_um, max_um } => Extent::Box(crate::position::from_um(min_um), crate::position::from_um(max_um)),
-                E::WholeFrame => Extent::WholeFrame,
-            },
-            body_gravity_um_s2: (f.kind == K::Body).then(|| body.map(|b| b.surface_gravity.si)).flatten(),
+        let grid = f.grid.as_ref().map(|g| {
+            crate::interior::grid_rule(
+                g.gravity_um_s2,
+                g.inherit_gravity,
+                &g.extent,
+                (f.kind == K::Body).then(|| body.map(|b| b.surface_gravity.si)).flatten(),
+            )
         });
         frames.push(ContentFrame {
             id: k as u32 + 1,
@@ -332,6 +356,8 @@ pub struct Content {
     /// Each ship asset's admitted quantum section, by content ordinal (`None` without one).
     drives: Vec<Option<crate::quantum::Drive>>,
     destinations: Vec<crate::quantum::Destination>,
+    /// The bundle's `actor` sections' positions, in bundle order (a walker's content is its ordinal among them).
+    actors: Vec<usize>,
 }
 
 impl Content {
@@ -382,8 +408,20 @@ impl Content {
             }
         }
         let assets: BTreeSet<&str> = vehicles.iter().map(String::as_str).collect();
+        // WP-F8 §3.4: every environment's required companions (its `interior`).
+        for s in bundle.sections.iter().filter(|s| s.body.kind() == SectionKind::Environment) {
+            for &(kind, schema) in &requirements.environment {
+                if !present.contains(&(kind, schema, s.id.as_str())) {
+                    return Err(format!("environment {} lacks its {} section (schema {schema})", s.id, kind.name()));
+                }
+            }
+        }
         for s in &bundle.sections {
             let kind = s.body.kind();
+            // An `interior` belongs to a vehicle or an environment; `crate::interior::admit` resolved its owner.
+            if kind == SectionKind::Interior {
+                continue;
+            }
             // A ship companion: a required kind, or a flight or quantum section whatever the requirements.
             let companion = matches!(kind, SectionKind::Flight | SectionKind::Quantum);
             if companion || requirements.ship.iter().any(|&(k, _)| k == kind) {
@@ -461,7 +499,9 @@ impl Content {
         for f in frames.iter().filter(|f| f.body.is_some()) {
             child_bodies.entry(f.parent).or_default().push(f.id);
         }
+        let actors = bundle.sections.iter().enumerate().filter(|(_, s)| s.body.kind() == SectionKind::Actor).map(|(k, _)| k).collect();
         Ok(Self {
+            actors,
             bundle,
             digest,
             vehicles,
@@ -552,5 +592,24 @@ impl Content {
     }
     pub fn frames(&self) -> &[ContentFrame] {
         &self.frames
+    }
+    /// The number of `actor` sections; a walker's content ordinal lies below it (WP-F8 §2.1).
+    pub fn actors(&self) -> usize {
+        self.actors.len()
+    }
+    /// An `actor` section by ordinal.
+    pub fn actor(&self, ordinal: u32) -> Option<&uc_pack::Actor> {
+        match &self.bundle.sections[*self.actors.get(ordinal as usize)?].body {
+            uc_pack::Body::Actor(a) => Some(a),
+            _ => None,
+        }
+    }
+    /// A ship asset's `interior` section (WP-F8 §3.2), if the bundle has one.
+    pub fn vehicle_interior(&self, ordinal: u32) -> Option<&uc_pack::Interior> {
+        crate::interior::interior_of(&self.bundle, self.vehicle_id(ordinal)?)
+    }
+    /// An environment section's id by ordinal.
+    pub fn environment_id(&self, ordinal: u32) -> Option<&str> {
+        self.environments.get(ordinal as usize).map(String::as_str)
     }
 }

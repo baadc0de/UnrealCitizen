@@ -145,7 +145,7 @@ impl ApplyNow for World {
     }
 }
 fn content(vehicles: &[&str]) -> Arc<Content> {
-    Arc::new(Content::new(bundle(vehicles), [7; 32], &Requirements::rules()).unwrap())
+    Arc::new(Content::new(uc_rules::interior::with_inert_interiors(bundle(vehicles)), [7; 32], &Requirements::rules()).unwrap())
 }
 fn world() -> World {
     World::new(content(&["a", "b", "c"]), UniverseSeed([3; 32])).unwrap()
@@ -194,6 +194,7 @@ fn required_sections_are_checked_by_asset_and_schema() {
     let flight_for = |id: &str| uc_pack::Section { id: id.into(), schema: 1, body: Section::Flight(flight()) };
     let needs_flight = Requirements {
         ship: vec![(SectionKind::Flight, 1)],
+        environment: vec![],
         session: vec![],
     };
     // Both assets with their flight section: accepted.
@@ -208,24 +209,26 @@ fn required_sections_are_checked_by_asset_and_schema() {
     // A companion at another schema than required.
     let schema2 = Requirements {
         ship: vec![(SectionKind::Flight, 2)],
+        environment: vec![],
         session: vec![],
     };
     assert!(Content::new(b.clone(), [0; 32], &schema2).is_err());
     // An orphan: a flight section for an asset with no vehicle section.
     let mut orphan = bare(&["a"]);
     orphan.sections.push(flight_for("z"));
-    let none = Requirements { ship: vec![], session: vec![] };
+    let none = Requirements { ship: vec![], environment: vec![], session: vec![] };
     assert!(Content::new(orphan, [0; 32], &none).unwrap_err().contains("no vehicle"));
     // The production rules require each ship's flight section (WP-F4 §1).
-    assert!(Content::new(bare(&["a"]), [0; 32], &Requirements::rules()).unwrap_err().contains("flight"));
+    assert!(Content::new(uc_rules::interior::with_inert_interiors(bare(&["a"])), [0; 32], &Requirements::rules()).unwrap_err().contains("flight"));
     // A session-level requirement.
     let session = Requirements {
         ship: vec![],
+        environment: vec![],
         session: vec![(SectionKind::Environment, 1)],
     };
     assert!(Content::new(bare(&["a"]), [0; 32], &session).is_err());
     // A reordered bundle is other content: the ordinals follow its order.
-    let reordered = Content::new(bundle(&["b", "a"]), [1; 32], &Requirements::rules()).unwrap();
+    let reordered = Content::new(uc_rules::interior::with_inert_interiors(bundle(&["b", "a"])), [1; 32], &Requirements::rules()).unwrap();
     assert_eq!(reordered.vehicle_id(0), Some("b"));
 }
 
@@ -370,8 +373,8 @@ fn restore_refuses_malformed_registries() {
     assert!(restore(&encoding::encode(&d.registry, d.entities.iter())).is_err());
     // Other content frames than the content gives.
     let framed = Arc::new(
-        Content::new(
-            with_world(bundle(&["a", "b", "c"]), &[frames::F { parent: None, translation_um: uc_rules::content::um([1, 2, 3]), environment: None }]),
+        Content::new(uc_rules::interior::with_inert_interiors(
+            with_world(bundle(&["a", "b", "c"]), &[frames::F { parent: None, translation_um: uc_rules::content::um([1, 2, 3]), environment: None }])),
             [7; 32],
             &Requirements::rules(),
         )
@@ -387,14 +390,14 @@ fn restore_refuses_malformed_registries() {
 #[test]
 fn content_frames_carry_their_translation_through_a_reframe() {
     let framed = Arc::new(
-        Content::new(
+        Content::new(uc_rules::interior::with_inert_interiors(
             with_world(
                 bundle(&["a"]),
                 &[
                     frames::F { parent: None, translation_um: uc_rules::content::um([1000, 0, 0]), environment: None },
                     frames::F { parent: Some(0), translation_um: uc_rules::content::um([0, -250, 0]), environment: None },
                 ],
-            ),
+            )),
             [7; 32],
             &Requirements::rules(),
         )
@@ -407,7 +410,7 @@ fn content_frames_carry_their_translation_through_a_reframe() {
     w.advance(Tick(1));
     // Content frames may not skip their parent or nest too deep (repeated ids cannot arise from a world section; the
     // shape checks on caller frames are uc-rules' unit tests).
-    let bad = |f: &[frames::F]| Content::new(with_world(bundle(&["a"]), f), [0; 32], &Requirements::rules()).is_err();
+    let bad = |f: &[frames::F]| Content::new(uc_rules::interior::with_inert_interiors(with_world(bundle(&["a"]), f)), [0; 32], &Requirements::rules()).is_err();
     assert!(bad(&[
         frames::F { parent: None, translation_um: [0; 3], environment: None },
         frames::F { parent: Some(5), translation_um: [0; 3], environment: None },
@@ -443,7 +446,7 @@ fn canonical_encoding_golden_bytes() {
         out.extend(body);
     }
     let cat = |fields: &[&[u8]]| fields.concat();
-    let mut golden = 4u32.to_le_bytes().to_vec();
+    let mut golden = 5u32.to_le_bytes().to_vec();
     // Counters: the mint cursor (one id minted) and the frame allocator (one ship frame given).
     part(&mut golden, cat(&[&2u64.to_le_bytes(), &2u32.to_le_bytes()]));
     // Tombstones: id 4 at generation 1.
@@ -488,13 +491,15 @@ fn canonical_encoding_golden_bytes() {
             &0x5245_4602u32.to_le_bytes(), &0u32.to_le_bytes(),
             // Its quantum state (encoding 4, WP-F6 §8.2): the created one, Idle with every field 0 and no leg (56 bytes).
             &[0u8; 56],
+            // Encoding 5 (WP-F8 §2.4): its sparse aperture and lift lists, empty (every row initial).
+            &0u32.to_le_bytes(), &0u32.to_le_bytes(),
         ]),
     );
     assert_eq!(bytes, golden, "the registry encoding differs from its specification");
-    assert_eq!(bytes.len(), 4 + 20 + 24 + 196 + 396 + 56);
+    assert_eq!(bytes.len(), 4 + 20 + 24 + 196 + 404 + 56);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "3fb631031166fc31b803c90d9fc4da6aa5aa8664be270b777cf4dfd21e343883"
+        "a141f31fb657c9583b29bd4a4642a718810232d128cc3d7ff8d7b4572ddccf67"
     );
 }
 
@@ -520,7 +525,8 @@ fn encoding_four_quantum_vectors() {
     applied(w.apply0(&create(None, Kind::Body, ship_frame(&w, 9), 0)));
     w.advance(Tick(1));
     let base = w.encode();
-    assert!(base.ends_with(&[0u8; 56]), "the created state ends the encoding");
+    // Encoding 5 (WP-F8 §2.4): the ship row ends with its two empty sparse lists (two u32 counts) after the quantum state.
+    assert!(base.ends_with(&[0u8; 64]), "the created state and the empty lists end the encoding");
     // The base with its last 56 bytes (ship 9's created quantum state) replaced by `tail`, the entities part's length
     // adjusted: the bytes the specification gives for that state.
     let splice = |tail: &[u8]| {
@@ -529,9 +535,10 @@ fn encoding_four_quantum_vectors() {
             off += 8 + u64::from_le_bytes(base[off..off + 8].try_into().unwrap()) as usize;
         }
         let len = u64::from_le_bytes(base[off..off + 8].try_into().unwrap()) - 56 + tail.len() as u64;
-        let mut out = base[..base.len() - 56].to_vec();
+        let mut out = base[..base.len() - 64].to_vec();
         out[off..off + 8].copy_from_slice(&len.to_le_bytes());
         out.extend_from_slice(tail);
+        out.extend_from_slice(&[0u8; 8]);
         out
     };
     let i128s = |v: &[i128]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();

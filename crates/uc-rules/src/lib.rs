@@ -7,7 +7,10 @@
 //!   `landing`, `walk`.
 //! - Contact queries against the simulation pack (WP-N6): `contact`.
 //! - The fenced-grant fixture behind the test registrar (WP-N5): `grants`.
+//! - WP-F8 PR 2: a ship's doors and lifts as canonical rows (`aboard`, `lift`), and the walker's capsule motor (`walk`).
 #![forbid(unsafe_code)]
+pub mod aboard;
+pub mod broad;
 pub mod command;
 pub mod contact;
 pub mod content;
@@ -16,7 +19,9 @@ pub mod environment;
 pub mod flight;
 pub mod grants;
 pub mod hull;
+pub mod interior;
 pub mod landing;
+pub mod lift;
 pub mod placement;
 pub mod position;
 pub mod quantum;
@@ -38,9 +43,9 @@ use uc_core::{
 };
 use uc_protocol::RulesetId;
 
-/// The rules version (`RulesetId::version`): 4 from WP-F6's quantum leg (3 was WP-F4's flight rules, 2 WP-F1's registry, 1
+/// The rules version (`RulesetId::version`): 5 from WP-F8 PR 2's walker, doors and lifts, 4 from WP-F6's quantum leg (3 was WP-F4's flight rules, 2 WP-F1's registry, 1
 /// the two-body fixture).
-pub const RULES_VERSION: u32 = 4;
+pub const RULES_VERSION: u32 = 5;
 
 /// No per-entity inputs or events exist yet: commands are world-level (stage 1), and cross-entity events arrive with
 /// the packages that emit them.
@@ -72,6 +77,11 @@ pub struct Rules<M: FlightModel = Reference> {
     hulls: Vec<Option<hull::HullBox>>,
     envs: Vec<hull::Env>,
     frame_env: std::collections::BTreeMap<u32, usize>,
+    /// Each vehicle asset's derived interior (WP-F8 §6), by content ordinal.
+    interiors: Vec<std::sync::Arc<aboard::ShipInterior>>,
+    /// The walker index (WP-F8 §4.5): each vehicle's and each environment's forest, built once, outcome-neutral.
+    vehicle_forests: Vec<broad::Forest>,
+    env_forests: Vec<broad::Forest>,
 }
 impl<M: FlightModel> Rules<M> {
     /// Decode every vehicle asset's parameters and hull box, and every environment's geometry; content outside the
@@ -89,15 +99,50 @@ impl<M: FlightModel> Rules<M> {
             .iter()
             .filter_map(|f| f.environment.map(|e| (f.id, e as usize)))
             .collect();
+        let vehicle_forests = (0..content.vehicles() as u32)
+            .map(|i| {
+                let pack = content.vehicle(i).expect("a vehicle ordinal");
+                let si = aboard::ShipInterior::new(pack, content.vehicle_interior(i).unwrap_or(&uc_pack::Interior::inert(uc_pack::interior::Owner::Vehicle, pack.apertures.len())));
+                broad::Forest::build(pack, &si.carriage_of, si.lifts.len())
+            })
+            .collect();
+        let env_forests = content.environments().into_iter().map(|p| broad::Forest::build(p, &[], 0)).collect();
+        let interiors = (0..content.vehicles() as u32)
+            .map(|i| {
+                let pack = content.vehicle(i).expect("a vehicle ordinal");
+                let empty;
+                let interior = match content.vehicle_interior(i) {
+                    Some(x) => x,
+                    None => {
+                        empty = uc_pack::Interior::inert(uc_pack::interior::Owner::Vehicle, pack.apertures.len());
+                        &empty
+                    }
+                };
+                std::sync::Arc::new(aboard::ShipInterior::new(pack, interior))
+            })
+            .collect();
         Ok(Self {
             params,
             hulls,
             envs,
             frame_env,
+            interiors,
+            vehicle_forests,
+            env_forests,
         })
     }
     pub fn params(&self, ordinal: u32) -> Option<&M::Params> {
         self.params.get(ordinal as usize)
+    }
+    /// A vehicle asset's derived interior (WP-F8 §6).
+    pub fn interior(&self, ordinal: u32) -> Option<&std::sync::Arc<aboard::ShipInterior>> {
+        self.interiors.get(ordinal as usize)
+    }
+    pub fn vehicle_forest(&self, ordinal: u32) -> &broad::Forest {
+        &self.vehicle_forests[ordinal as usize]
+    }
+    pub fn env_forest(&self, ordinal: u32) -> &broad::Forest {
+        &self.env_forests[ordinal as usize]
     }
 }
 

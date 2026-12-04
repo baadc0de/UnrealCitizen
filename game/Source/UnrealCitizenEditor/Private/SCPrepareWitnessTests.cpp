@@ -233,6 +233,13 @@ bool FSCPrepareWitnessTest::RunTest(const FString&)
         AddWarning(FString::Printf(TEXT("UCWITNESS skipped: %s has no prepared record with a world, or no %s (%s)"), *Id, *Writer, *Error));
         return true;
     }
+    // The observed door is the route's evidence, named by the caller of this dedicated gate. A run of every test
+    // (scripts/ue_tests.ps1 -Full) names none: that is a missing prerequisite, reported like the two above.
+    if (Door.IsEmpty())
+    {
+        AddWarning(FString::Printf(TEXT("UCWITNESS skipped: no -UCWitnessDoor=<placement entity name> for %s (the dedicated witness gate names it)"), *Id));
+        return true;
+    }
     FString Content = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir());
     // --- Gateway ---
     const TSharedPtr<FJsonObject> WorldPack = PackJson(Writer, Content / Record.World->Pack, TEXT("world"), Error);

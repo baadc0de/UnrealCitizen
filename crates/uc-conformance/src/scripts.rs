@@ -39,6 +39,27 @@ pub enum Action {
     Demand(Demand),
     /// UC_QUANTUM (WP-F6): pilot, epoch, action, destination.
     Quantum(u64, u64, u32, u32),
+    /// UC_WALK (WP-F8 §7.2).
+    Walk(WalkInput),
+    /// UC_DOOR_ORDER (WP-F8 §7.3): actor, aperture, action.
+    DoorOrder(u64, u32, u32),
+    /// UC_LIFT_CALL (WP-F8 §7.3): actor, lift, stop, action (0 call, 1 close), source.
+    LiftCall(u64, u32, u32, u32, u32),
+}
+
+/// A walk command's payload fields (WP-F8 §7.2).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WalkInput {
+    pub pose_epoch: u64,
+    pub move_ppm: [i32; 2],
+    pub facing: u32,
+    pub gait: u32,
+    pub jump_seq: u32,
+    pub crouch: u32,
+    pub hold_ticks: u32,
+    pub action: u32,
+    pub action_ref: u32,
+    pub place_mm: [i64; 3],
 }
 
 /// A demand's payload fields.
@@ -98,6 +119,8 @@ pub enum Pack {
     World,
     /// WP-F6: the quantum route fixture (`uc-pack/fixtures/route.json`) and its three ships.
     Route,
+    /// WP-F8: the walk bundle (`ucsim::toy::walk_digest`): a hangar, a ship with a door and a lift, the Player.
+    Walk,
 }
 
 pub struct Script {
@@ -124,6 +147,9 @@ impl Script {
     }
     fn on_route(name: &'static str, ticks: u32, restore_after: Option<u32>) -> Self {
         Self { pack: Pack::Route, ..Self::new(name, ticks, restore_after) }
+    }
+    fn on_walk(name: &'static str, ticks: u32, restore_after: Option<u32>) -> Self {
+        Self { pack: Pack::Walk, ..Self::new(name, ticks, restore_after) }
     }
     /// A command submitted after `target - 1` is sealed.
     fn at(&mut self, target: u64, lane: u64, action: Action) -> &mut Planned {
@@ -498,11 +524,17 @@ pub fn scripts() -> Vec<Script> {
     // WP-F6 PR 2: the quantum cases, on the route bundle.
     out.extend(quantum_cases::scripts());
 
+    // WP-F8 PR 2: the walker cases, on the walk bundle.
+    out.extend(walk_cases::scripts());
+
     out
 }
 
 #[path = "quantum_cases.rs"]
 mod quantum_cases;
+
+#[path = "walk_cases.rs"]
+mod walk_cases;
 
 /// The negative control: `thrust` with one increment changed.
 pub fn perturbed() -> Case {
@@ -536,6 +568,9 @@ impl Session {
         let mut motions = vec![UcMotion::default(); h.motion_count as usize];
         let mut actuations = vec![UcActuation::default(); h.actuation_count as usize];
         let mut quantums = vec![UcQuantum::default(); h.quantum_count as usize];
+        let mut walkers = vec![UcWalker::default(); h.walker_count as usize];
+        let mut lifts = vec![UcLiftState::default(); h.lift_count as usize];
+        let mut apertures = vec![UcAperture::default(); h.aperture_count as usize];
         let mut b = UcBuffers::empty();
         b.motions = motions.as_mut_ptr();
         b.motion_capacity = motions.len() as u32;
@@ -543,6 +578,12 @@ impl Session {
         b.actuation_capacity = actuations.len() as u32;
         b.quantums = quantums.as_mut_ptr();
         b.quantum_capacity = quantums.len() as u32;
+        b.walkers = walkers.as_mut_ptr();
+        b.walker_capacity = walkers.len() as u32;
+        b.lifts = lifts.as_mut_ptr();
+        b.lift_capacity = lifts.len() as u32;
+        b.apertures = apertures.as_mut_ptr();
+        b.aperture_capacity = apertures.len() as u32;
         b.entities = entities.as_mut_ptr();
         b.entity_capacity = entities.len() as u32;
         b.frames = frames.as_mut_ptr();
@@ -566,6 +607,7 @@ pub fn resolve(script: &Script) -> Case {
         Pack::Toy => None,
         Pack::World => Some(toy::world_digest()),
         Pack::Route => Some(toy::route_digest()),
+        Pack::Walk => Some(toy::walk_digest()),
     };
     let config = UcConfig { pack_digest: pack.unwrap_or_else(toy::digest), ..UcConfig::toy() };
     assert_eq!(unsafe { uc_create(&config, &mut handle) }, UC_OK);
@@ -646,6 +688,33 @@ pub fn resolve(script: &Script) -> Case {
                     w[2] = u64::from(action) | (u64::from(destination) << 32);
                     (UC_QUANTUM, w)
                 }
+                Action::Walk(i) => {
+                    let word = |a: u32, b: u32| u64::from(a) | (u64::from(b) << 32);
+                    let mut w = [0; 12];
+                    w[0] = i.pose_epoch;
+                    w[1] = word(i.move_ppm[0] as u32, i.move_ppm[1] as u32);
+                    w[2] = word(i.facing, i.gait);
+                    w[3] = word(i.jump_seq, i.crouch);
+                    w[4] = word(i.hold_ticks, i.action);
+                    w[5] = u64::from(i.action_ref);
+                    for k in 0..3 {
+                        w[6 + k] = i.place_mm[k] as u64;
+                    }
+                    (UC_WALK, w)
+                }
+                Action::DoorOrder(actor, aperture, action) => {
+                    let mut w = [0; 12];
+                    w[0] = actor;
+                    w[1] = u64::from(aperture) | (u64::from(action) << 32);
+                    (UC_DOOR_ORDER, w)
+                }
+                Action::LiftCall(actor, lift, stop, action, source) => {
+                    let mut w = [0; 12];
+                    w[0] = actor;
+                    w[1] = u64::from(lift) | (u64::from(stop) << 32);
+                    w[2] = u64::from(action) | (u64::from(source) << 32);
+                    (UC_LIFT_CALL, w)
+                }
             };
             let current = live(p.lane).map_or((0, 0, 0), |e| (e.generation, e.frame, e.membership_epoch));
             let (generation, frame, membership) = if kind == UC_CREATE {
@@ -660,7 +729,7 @@ pub fn resolve(script: &Script) -> Case {
             };
             // Pilot, demand and quantum orders name the ship incarnation only: no frame or membership fence.
             let (frame, membership) =
-                if matches!(kind, UC_PILOT | UC_DEMAND | UC_QUANTUM) { (0, 0) } else { (frame, membership) };
+                if matches!(kind, UC_PILOT | UC_DEMAND | UC_QUANTUM | UC_DOOR_ORDER | UC_LIFT_CALL) { (0, 0) } else { (frame, membership) };
             let seq = match p.seq {
                 Some(seq) => seq,
                 None => {

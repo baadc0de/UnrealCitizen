@@ -21,7 +21,8 @@ fn bundle_with(w: WorldSection) -> Bundle {
         motion: None,
         dimensions_mm: Some([30_000, 30_000, 10_000]),
     });
-    Bundle {
+    // WP-F8 PR 1: every vehicle and environment carries its (inert) interior.
+    crate::interior::with_inert_interiors(Bundle {
         sections: vec![
             Section::new("ship", Body::Vehicle(pack(include_str!("../../uc-pack/fixtures/vehicle.json")))),
             Section::new("ship", Body::Flight(serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json")).unwrap())),
@@ -30,7 +31,7 @@ fn bundle_with(w: WorldSection) -> Bundle {
             Section::new("env/hangar.socpak", Body::Environment(hangar)),
             Section::new("route", Body::World(w)),
         ],
-    }
+    })
 }
 fn content(b: Bundle) -> Result<Arc<Content>, String> {
     Content::new(b, [7; 32], &Requirements::rules()).map(Arc::new)
@@ -385,7 +386,7 @@ fn terrain_sections_are_checked_against_the_world() {
 fn caller_frames_are_checked_for_shape() {
     let f = |id, parent| ContentFrame { id, parent, ..ContentFrame::default() };
     let b = || Bundle { sections: vec![] };
-    let rules = Requirements { ship: vec![], session: vec![] };
+    let rules = Requirements { ship: vec![], environment: vec![], session: vec![] };
     assert!(Content::with_frames(b(), [0; 32], &rules, vec![f(1, 0), f(2, 1)]).is_ok());
     assert!(Content::with_frames(b(), [0; 32], &rules, vec![f(1, 0), f(1, 0)]).is_err());
     assert!(Content::with_frames(b(), [0; 32], &rules, vec![f(1, 5)]).is_err());

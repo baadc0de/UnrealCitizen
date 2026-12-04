@@ -189,3 +189,66 @@ fn debug_builds_assert_the_live_workers_mode_at_start() {
         assert_eq!(uc_destroy(s), UC_OK);
     }
 }
+
+/// WP-F8 §10 PR 2 "the floating-point mode" (findings r32-6, r36-a7): on the walk bundle, with a walker aboard a ship whose
+/// lift was called, `UC_WALK`, `UC_DOOR_ORDER` and `UC_LIFT_CALL` submissions, a step and a v7 `uc_restore` made under
+/// FTZ | DAZ | round-toward-zero are each `UC_BAD_FP_MODE`, the state byte-equal to before; `uc_get_api` still
+/// negotiates.
+#[test]
+fn the_walker_commands_and_a_walking_step_refuse_another_mode() {
+    unsafe {
+        let config = UcConfig { pack_digest: toy::walk_digest(), seed: CORPUS_SEED, ..UcConfig::toy() };
+        let mut s = ptr::null_mut();
+        assert_eq!(uc_create(&config, &mut s), UC_OK);
+        let mut a = UcAdmission::default();
+        let mut ship = UcCommand::new(UC_CREATE, 40);
+        (ship.header.source_seq, ship.header.request_id, ship.header.target_tick) = (1, 1, 1);
+        ship.payload = UcPayload { raw: crate::host::create_words(UC_KIND_SHIP, 1, 0, [0, 0, 10_000], [0; 3]) };
+        assert_eq!(uc_submit(s, &ship, 1, &mut a), UC_OK);
+        assert_eq!(uc_step(s, 2), UC_OK);
+        // The ship's frame is the first after the content frames (the hangar is 1).
+        let mut walker = UcCommand::new(UC_CREATE, 7);
+        (walker.header.source_seq, walker.header.request_id, walker.header.target_tick) = (1, 1, 3);
+        walker.payload = UcPayload { raw: crate::host::create_words(UC_KIND_WALKER, 2, 0, [3_000, 0, 0], [0; 3]) };
+        assert_eq!(uc_submit(s, &walker, 1, &mut a), UC_OK);
+        assert_eq!(a.code, UC_ACCEPTED);
+        let mut call = UcCommand::new(UC_LIFT_CALL, 40);
+        (call.header.generation, call.header.source_seq, call.header.request_id, call.header.target_tick) = (1, 2, 2, 5);
+        call.payload.raw[0] = 7;
+        assert_eq!(uc_submit(s, &call, 1, &mut a), UC_OK);
+        assert_eq!(a.code, UC_ACCEPTED);
+        assert_eq!(uc_step(s, 40), UC_OK);
+        let before = checkpoint_of(s);
+        let mut walk = UcCommand::new(UC_WALK, 7);
+        (walk.header.generation, walk.header.frame, walk.header.frame_epoch) = (1, 2, 1);
+        (walk.header.source_seq, walk.header.request_id, walk.header.target_tick) = (2, 2, 50);
+        walk.payload.raw[0] = 1;
+        walk.payload.raw[4] = 30;
+        let mut door = UcCommand::new(UC_DOOR_ORDER, 40);
+        (door.header.generation, door.header.source_seq, door.header.request_id, door.header.target_tick) = (1, 3, 3, 50);
+        door.payload.raw[0] = 7;
+        door.payload.raw[1] = 1 | u64::from(UC_DOOR_OPEN) << 32;
+        let mut call2 = call;
+        (call2.header.source_seq, call2.header.request_id, call2.header.target_tick) = (4, 4, 50);
+        let refused = {
+            let _fake = fake::Scope::new(FTZ_DAZ | 3 << 13);
+            let mut adm = UcAdmission { code: 77, ..Default::default() };
+            let codes = [
+                ("UC_WALK", uc_submit(s, &walk, 1, &mut adm)),
+                ("UC_DOOR_ORDER", uc_submit(s, &door, 1, &mut adm)),
+                ("UC_LIFT_CALL", uc_submit(s, &call2, 1, &mut adm)),
+                ("a walking step", uc_step(s, 1)),
+                ("a v7 restore", uc_restore(s, before.as_ptr(), before.len() as u32)),
+            ];
+            assert_eq!(adm.code, 77, "no admission written");
+            let mut words = vec![0u64; size_of::<UcApi>().div_ceil(8)];
+            assert_eq!(uc_get_api(UC_ABI_VERSION, size_of::<UcApi>() as u32, words.as_mut_ptr().cast()), UC_OK, "the bootstrap still negotiates");
+            codes
+        };
+        for (what, code) in refused {
+            assert_eq!(code, UC_BAD_FP_MODE, "{what}");
+        }
+        assert_eq!(checkpoint_of(s), before, "the state is as it was");
+        assert_eq!(uc_destroy(s), UC_OK);
+    }
+}

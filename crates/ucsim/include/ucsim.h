@@ -47,6 +47,12 @@
  *  refuses a call made in another mode with UC_BAD_FP_MODE before any argument or state is read,
  *  and writes no output (uc_create's handle included). A client that ran in another mode before
  *  UC_CAP_FP_MODE (a directed rounding mode on Linux) now gets UC_BAD_FP_MODE.
+ * Walking (UC_CAP_WALK, v3.4, WP-F8 section 7): UC_CREATE kind UC_KIND_WALKER (content the actor
+ *  ordinal, a pure yaw); UC_WALK latches a walker's input and runs its action, fenced by frame,
+ *  frame_epoch and pose_epoch; UC_DOOR_ORDER and UC_LIFT_CALL name the ship (frame and frame_epoch
+ *  zero) with the acting actor in the payload; command 23 is reserved. UcWalker, UcLiftState and
+ *  UcAperture arrive with UcBuffers and UcPublication v3.4 (covered together); UcStatus v3.4 adds
+ *  the walker diagnostics. UC_CAP_WALK_GRANTS (bit 18) is reserved for F8 Part B.
  * Nanosecond timestamps are session-local. Grant admission, due, effective and
  * expiry ticks use the common registrar clock. Observer reads use grant_read.
  */
@@ -126,6 +132,17 @@
  but `uc_get_api` detects a call made in another mode and refuses it with `UC_BAD_FP_MODE`.
  */
 #define UC_CAP_FP_MODE 65536
+
+/*
+ F8 (WP-F8 §7): the walker kind, `UC_WALK`, `UC_DOOR_ORDER`, `UC_LIFT_CALL`, the sensors and the lift's phase machine,
+ the `UcWalker`, `UcLiftState` and `UcAperture` arrays (UcBuffers and UcPublication v3.4) and `UcStatus` v3.4.
+ */
+#define UC_CAP_WALK 131072
+
+/*
+ F8 Part B (PR 3): seats, ladders, walking samples and the registrar's retention. Reserved: never advertised by PR 2.
+ */
+#define UC_CAP_WALK_GRANTS 262144
 
 #define UC_SEAT 1
 
@@ -253,6 +270,54 @@
 #define UC_QUANTUM 21
 
 /*
+ F8: a walker's input and action (UcWalk), fenced by the header's frame and frame_epoch and the payload's pose_epoch.
+ */
+#define UC_WALK 22
+
+/*
+ F8: an order for one aperture of a ship incarnation (UcDoorOrder); the header names the ship (frame and frame_epoch
+ zero), the acting actor rides in the payload.
+ */
+#define UC_DOOR_ORDER 24
+
+/*
+ F8: a lift call or close (UcLiftCall), as UC_DOOR_ORDER. Command 23 is reserved for UC_SEATING (F8 Part B) and refused
+ at admission until then.
+ */
+#define UC_LIFT_CALL 25
+
+/*
+ UcWalk.action.
+ */
+#define UC_WALK_NONE 0
+
+#define UC_WALK_MOUNT_LADDER 1
+
+#define UC_WALK_PLACE 2
+
+/*
+ UcDoorOrder.action.
+ */
+#define UC_DOOR_OPEN 1
+
+#define UC_DOOR_CLOSE 2
+
+#define UC_DOOR_LOCK 3
+
+#define UC_DOOR_UNLOCK 4
+
+#define UC_DOOR_CLOSE_AND_LOCK 5
+
+#define UC_DOOR_OPEN_AND_UNLOCK 6
+
+/*
+ UcLiftCall.action.
+ */
+#define UC_LIFT_CALL_STOP 0
+
+#define UC_LIFT_CLOSE 1
+
+/*
  UcQuantumOrder.action.
  */
 #define UC_QT_SPOOL 1
@@ -316,6 +381,11 @@
 #define UC_KIND_BODY 2
 
 /*
+ F8: a walker; its content is its actor ordinal (UC_CAP_WALK).
+ */
+#define UC_KIND_WALKER 3
+
+/*
  Frame kinds (UcFrame.kind).
  */
 #define UC_FRAME_ROOT 0
@@ -362,6 +432,8 @@
 
 #define UC_BUFFERS_SIZE_V3_3 136
 
+#define UC_BUFFERS_SIZE_V3_4 184
+
 #define UC_PUBLICATION_SIZE_V3_0 112
 
 #define UC_PUBLICATION_SIZE_V3_1 120
@@ -370,9 +442,19 @@
 
 #define UC_PUBLICATION_SIZE_V3_3 136
 
+#define UC_PUBLICATION_SIZE_V3_4 152
+
 #define UC_ADMISSION_SIZE_V3_0 48
 
 #define UC_STATUS_SIZE_V3_0 72
+
+#define UC_STATUS_SIZE_V3_4 104
+
+#define UC_WALKER_SIZE_V3_0 176
+
+#define UC_LIFT_STATE_SIZE_V3_0 80
+
+#define UC_APERTURE_SIZE_V3_0 48
 
 #define UC_SCHEDULE_SIZE_V3_0 72
 
@@ -412,7 +494,7 @@
 /*
  The checkpoint byte ceiling under the session limits (WP-F1 §3); uc_restore refuses a longer one before decoding.
  */
-#define UC_CHECKPOINT_MAX_BYTES 401889576
+#define UC_CHECKPOINT_MAX_BYTES 405289256
 
 /*
  Opaque. The caller detaches all users before destroy.
@@ -528,6 +610,50 @@ typedef struct UcQuantumOrder {
 } UcQuantumOrder;
 
 /*
+ UC_WALK (F8, WP-F8 §7.2): the walker's input, held for hold_ticks (1 to 60), and its action. Fenced by the header's
+ frame and frame_epoch (its membership) and pose_epoch (at least 1). move_ppm: forward, right, each within ±10⁶;
+ facing µdeg below 360,000,000; gait 0 to 5; crouch 0 or 1; action 0 none, 1 MountLadder (F8 Part B: DENIED), 2 Place
+ (action_ref the target frame, place_mm the feet there); every other byte zero.
+ */
+typedef struct UcWalk {
+  uint64_t pose_epoch;
+  int32_t move_ppm[2];
+  uint32_t facing;
+  uint32_t gait;
+  uint32_t jump_seq;
+  uint32_t crouch;
+  uint32_t hold_ticks;
+  uint32_t action;
+  uint32_t action_ref;
+  uint32_t action_end;
+  int64_t place_mm[3];
+} UcWalk;
+
+/*
+ UC_DOOR_ORDER (F8, WP-F8 §7.3): the acting actor (non-zero; a bound session's own), the aperture ordinal, the action
+ (UC_DOOR_*) and access (reserved, zero).
+ */
+typedef struct UcDoorOrder {
+  uint64_t actor;
+  uint32_t aperture;
+  uint32_t action;
+  uint32_t access;
+  uint32_t reserved;
+} UcDoorOrder;
+
+/*
+ UC_LIFT_CALL (F8, WP-F8 §7.3): the acting actor, the lift and stop ordinals, the action (UC_LIFT_CALL_STOP or
+ UC_LIFT_CLOSE) and the call source + 1 (0 a bare call; zero with UC_LIFT_CLOSE).
+ */
+typedef struct UcLiftCall {
+  uint64_t actor;
+  uint32_t lift;
+  uint32_t stop;
+  uint32_t action;
+  uint32_t source;
+} UcLiftCall;
+
+/*
  The 96-byte command payload. Every byte a kind does not use must be zero.
  */
 typedef union UcPayload {
@@ -538,6 +664,9 @@ typedef union UcPayload {
   struct UcPilot pilot;
   struct UcDemand demand;
   struct UcQuantumOrder quantum;
+  struct UcWalk walk;
+  struct UcDoorOrder door;
+  struct UcLiftCall lift;
   uint64_t raw[12];
 } UcPayload;
 
@@ -722,6 +851,74 @@ typedef struct UcQuantum {
 } UcQuantum;
 
 /*
+ A walker (UC_CAP_WALK, v3.4; WP-F8 §7.4), entity id order: its mode (0 Walking), stance (0 Stand, 1 Crouch), facing
+ (µdeg), grounded flag, pose epoch, discontinuity, transition sequence and last consumed jump sequence. Bytes 68–175
+ are reserved for F8 Part B and zero unless UC_CAP_WALK_GRANTS is advertised.
+ */
+typedef struct UcWalker {
+  uint32_t size;
+  uint32_t version;
+  uint64_t entity;
+  uint64_t generation;
+  uint32_t mode;
+  uint32_t stance;
+  uint32_t facing;
+  uint32_t grounded;
+  uint64_t pose_epoch;
+  uint64_t discontinuity;
+  uint64_t transition_seq;
+  uint32_t jump_seq;
+  uint32_t reserved[27];
+} UcWalker;
+
+/*
+ A lift (UC_CAP_WALK, v3.4; WP-F8 §7.4), ship then lift order: phase (0 Idle, 1 Closing, 2 Waiting, 3 Moving,
+ 4 Opening, 5 Open), the stop it is at, its destination, the stop + 1 whose gateway retry is spent, the phase's
+ duration and start, the carriage's offset from the rest stop and its last displacement (s-units, v-units; the ship's
+ frame) and the queued stops + 1 in insertion order.
+ */
+typedef struct UcLiftState {
+  uint32_t size;
+  uint32_t version;
+  uint64_t ship;
+  uint64_t generation;
+  uint32_t lift;
+  uint32_t phase;
+  uint32_t at;
+  uint32_t dest;
+  uint32_t retry_stop;
+  uint32_t duration;
+  uint64_t start;
+  int64_t offset;
+  int64_t vel;
+  uint8_t queue[5];
+  uint8_t reserved[3];
+} UcLiftState;
+
+/*
+ An aperture row that differs from its initial row (UC_CAP_WALK, v3.4; WP-F8 §7.4), ship then aperture order: the
+ collision the row gives at the published tick, its target, lock, deferral, sensor mark, settling, whether a lift binds
+ it, its playback credit and the tick its stroke began.
+ */
+typedef struct UcAperture {
+  uint32_t size;
+  uint32_t version;
+  uint64_t ship;
+  uint64_t generation;
+  uint32_t aperture;
+  uint8_t collision_open;
+  uint8_t reserved;
+  uint8_t target_open;
+  uint8_t locked;
+  uint8_t deferred;
+  uint8_t by_sensor;
+  uint8_t settled;
+  uint8_t lift_bound;
+  uint32_t credit;
+  uint64_t since;
+} UcAperture;
+
+/*
  Caller-owned output arrays. Capacities are elements; strides are bytes, multiples of 8, at least each element's
  v3.0 size. Null with zero capacity is a size query. The tombstone triple is v3.1; the motion and actuation triples
  are v3.2 and covered together; the quantum triple is v3.3.
@@ -753,6 +950,18 @@ typedef struct UcBuffers {
   struct UcQuantum *quantums;
   uint32_t quantum_capacity;
   uint32_t quantum_stride;
+  /*
+   v3.4 (UC_CAP_WALK): the walker, lift and aperture arrays, covered together.
+   */
+  struct UcWalker *walkers;
+  uint32_t walker_capacity;
+  uint32_t walker_stride;
+  struct UcLiftState *lifts;
+  uint32_t lift_capacity;
+  uint32_t lift_stride;
+  struct UcAperture *apertures;
+  uint32_t aperture_capacity;
+  uint32_t aperture_stride;
 } UcBuffers;
 
 /*
@@ -778,6 +987,13 @@ typedef struct UcPublication {
   uint32_t actuation_count;
   uint32_t quantum_count;
   uint32_t reserved2;
+  /*
+   v3.4 (UC_CAP_WALK).
+   */
+  uint32_t walker_count;
+  uint32_t lift_count;
+  uint32_t aperture_count;
+  uint32_t reserved3;
 } UcPublication;
 
 /*
@@ -797,6 +1013,14 @@ typedef struct UcStatus {
   uint64_t publication_age_ns;
   uint64_t dropped_sends;
   uint64_t last_tick_lateness_ns;
+  /*
+   v3.4 (UC_CAP_WALK): host diagnostics in walker-ticks, zero at creation and after every successful uc_restore,
+   never state: moves a link refused, ticks with an overlap, ticks blocked; registrar_skips is F8 Part B's (zero).
+   */
+  uint64_t walk_carry_refusals;
+  uint64_t walk_overlaps;
+  uint64_t walk_blocked;
+  uint64_t registrar_skips;
 } UcStatus;
 
 /*
@@ -1273,12 +1497,13 @@ UCSIM_ASSERT(offsetof(struct UcActuation, mode) == 24, "actuation mode");
 UCSIM_ASSERT(offsetof(struct UcActuation, demanded) == 32, "actuation demanded");
 UCSIM_ASSERT(offsetof(struct UcActuation, applied) == 56, "actuation applied");
 UCSIM_ASSERT(offsetof(struct UcActuation, pilot) == 80, "actuation pilot");
-UCSIM_ASSERT(sizeof(struct UcPublication) == 136, "UcPublication size");
+UCSIM_ASSERT(sizeof(struct UcPublication) == 152, "UcPublication size");
+UCSIM_ASSERT(offsetof(struct UcPublication, walker_count) == 136, "publication v3.3 prefix");
 UCSIM_ASSERT(offsetof(struct UcPublication, tombstone_count) == 112, "publication v3.0 prefix");
 UCSIM_ASSERT(offsetof(struct UcPublication, motion_count) == 120, "publication v3.1 prefix");
 UCSIM_ASSERT(offsetof(struct UcPublication, actuation_count) == 124, "publication actuation count");
 UCSIM_ASSERT(offsetof(struct UcPublication, quantum_count) == 128, "publication v3.2 prefix");
-UCSIM_ASSERT(sizeof(struct UcBuffers) == 136, "UcBuffers size");
+UCSIM_ASSERT(sizeof(struct UcBuffers) == 184, "UcBuffers size");
 UCSIM_ASSERT(offsetof(struct UcBuffers, tombstones) == 72, "buffers v3.0 prefix");
 UCSIM_ASSERT(offsetof(struct UcBuffers, motions) == 88, "buffers v3.1 prefix");
 UCSIM_ASSERT(offsetof(struct UcBuffers, actuations) == 104, "buffers actuations");
@@ -1292,7 +1517,28 @@ UCSIM_ASSERT(offsetof(struct UcQuantum, departure_tick) == 56, "quantum departur
 UCSIM_ASSERT(offsetof(struct UcQuantum, travelled_mm) == 80, "quantum travelled");
 UCSIM_ASSERT(offsetof(struct UcQuantum, speed_mm_s) == 96, "quantum speed");
 UCSIM_ASSERT(sizeof(struct UcQuantumOrder) == 24, "UcQuantumOrder size");
-UCSIM_ASSERT(sizeof(struct UcStatus) == 72, "UcStatus size");
+UCSIM_ASSERT(sizeof(struct UcStatus) == 104, "UcStatus size");
+UCSIM_ASSERT(offsetof(struct UcStatus, walk_carry_refusals) == 72, "status v3.0 prefix");
+UCSIM_ASSERT(offsetof(struct UcBuffers, walkers) == 136, "buffers v3.3 prefix");
+UCSIM_ASSERT(offsetof(struct UcBuffers, lifts) == 152, "buffers lifts");
+UCSIM_ASSERT(offsetof(struct UcBuffers, apertures) == 168, "buffers apertures");
+UCSIM_ASSERT(sizeof(struct UcWalker) == 176, "UcWalker size");
+UCSIM_ASSERT(offsetof(struct UcWalker, pose_epoch) == 40, "walker pose epoch");
+UCSIM_ASSERT(offsetof(struct UcWalker, jump_seq) == 64, "walker jump sequence");
+UCSIM_ASSERT(sizeof(struct UcLiftState) == 80, "UcLiftState size");
+UCSIM_ASSERT(offsetof(struct UcLiftState, generation) == 16, "lift generation");
+UCSIM_ASSERT(offsetof(struct UcLiftState, start) == 48, "lift start");
+UCSIM_ASSERT(offsetof(struct UcLiftState, vel) == 64, "lift displacement");
+UCSIM_ASSERT(offsetof(struct UcLiftState, queue) == 72, "lift queue");
+UCSIM_ASSERT(sizeof(struct UcAperture) == 48, "UcAperture size");
+UCSIM_ASSERT(offsetof(struct UcAperture, generation) == 16, "aperture generation");
+UCSIM_ASSERT(offsetof(struct UcAperture, collision_open) == 28, "aperture collision");
+UCSIM_ASSERT(offsetof(struct UcAperture, credit) == 36, "aperture credit");
+UCSIM_ASSERT(offsetof(struct UcAperture, since) == 40, "aperture since");
+UCSIM_ASSERT(sizeof(struct UcWalk) == 72, "UcWalk size");
+UCSIM_ASSERT(sizeof(struct UcDoorOrder) == 24, "UcDoorOrder size");
+UCSIM_ASSERT(sizeof(struct UcLiftCall) == 24, "UcLiftCall size");
+UCSIM_ASSERT((UC_CAP_FP_MODE & UC_CAP_WALK) == 0 && (UC_CAP_WALK & UC_CAP_WALK_GRANTS) == 0, "capability bits");
 UCSIM_ASSERT(sizeof(struct UcSendSample) == 32, "UcSendSample size");
 UCSIM_ASSERT(sizeof(struct UcCorpusTick) == 112, "UcCorpusTick size");
 UCSIM_ASSERT(sizeof(struct UcCorpusCommand) == 184, "UcCorpusCommand size");

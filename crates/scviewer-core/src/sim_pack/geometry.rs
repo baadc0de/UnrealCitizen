@@ -8,6 +8,10 @@ pub(super) struct Node {
     pub gltf_index: usize,
     pub name: String,
     pub parent: Option<usize>,
+    /// Whether the node receives clip channels: an exported skin helper alias (an identity child of an identically named
+    /// ancestor, case-insensitively) does not, since driving both would apply a rotation twice (`SCMeshImporter.cpp:164`,
+    /// `bAnimate`; review round 2, Terra finding 2).
+    pub animate: bool,
     pub local: M,
     pub shapes: Vec<(String, Faces)>,
 }
@@ -63,13 +67,19 @@ impl Asset {
             if let Some(mesh) = n.mesh() {
                 render.push((index, mesh.index()));
             }
+            let name = n.name().map(str::to_owned).unwrap_or_else(|| format!("node{}", n.index()));
+            let mut animate = true;
+            let mut up = parent;
+            while let Some(i) = up {
+                let ancestor: &Node = &nodes[i];
+                animate &= !ancestor.name.eq_ignore_ascii_case(&name);
+                up = ancestor.parent;
+            }
             nodes.push(Node {
                 gltf_index: n.index(),
-                name: n
-                    .name()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("node{}", n.index())),
+                name,
                 parent,
+                animate,
                 local: local(&n),
                 shapes,
             });
@@ -124,7 +134,7 @@ fn mesh(doc: &Document, blob: &[u8], index: usize) -> Result<Faces> {
             .context("missing physics indices")?
             .into_u32()
             .collect();
-        ensure!(indices.len() % 3 == 0, "incomplete triangle");
+        ensure!(indices.len().is_multiple_of(3), "incomplete triangle");
         for t in indices.chunks_exact(3) {
             let vertex = |i: u32| {
                 vertices

@@ -25,7 +25,8 @@ UNREALCITIZEN_API const UcApi* Api();
 /** Why Api() is null (the negotiation's code), or UC_OK. */
 UNREALCITIZEN_API uint32 ApiCode();
 /** The negotiation's verdict on a copied table: `Code` (uc_get_api's) unless the version, size or a capability this game
- * needs is missing (schedule, registry and tombstones, WP-F4's flight, WP-F5's environment), then UC_INCOMPATIBLE. */
+ * needs is missing (schedule, registry and tombstones, WP-F4's flight, WP-F5's environment, WP-F6's quantum drive, WP-F8's
+ * walking: UC_CAP_WALK, the v3.4 walker, lift and aperture buffers), then UC_INCOMPATIBLE. */
 UNREALCITIZEN_API uint32 CheckApi(uint32 Code, const UcApi& Table);
 UNREALCITIZEN_API const TCHAR* CodeName(uint32 Code);
 /** A game-side result beside the ABI codes: the request history holds only unresolved requests (UCSimRequests.h). */
@@ -103,6 +104,11 @@ struct FUCSimPublication
     TArray<UcActuation> Actuations;
     /** WP-F6 §8.1: every ship's quantum drive (UcQuantum, v3.3), id order. */
     TArray<UcQuantum> Quantums;
+    /** WP-F8 §7.4 (UcBuffers and UcPublication v3.4): the walkers (id order), every lift of every live ship and the
+     *  aperture rows that differ from their initial row (ship then ordinal order). Presentation is F8 Part B's (PR 4). */
+    TArray<UcWalker> Walkers;
+    TArray<UcLiftState> Lifts;
+    TArray<UcAperture> Apertures;
     /** The entity with this id, or null (entities are in id order). */
     const UcEntityView* Find(uint64 Entity) const
     {

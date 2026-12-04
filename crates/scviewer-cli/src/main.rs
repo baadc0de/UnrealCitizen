@@ -89,9 +89,15 @@ enum Command {
         #[command(flatten)]
         opts: Options,
     },
-    /// Build a canonical simulation pack (v2) from a vehicle record (contact and flight sections) or environment SOCpak.
+    /// Build a canonical simulation pack (v2) from a vehicle record (its vehicle, flight, quantum and interior sections)
+    /// or an environment SOCpak (its environment and interior sections).
     SimPack {
         source: String,
+        out: PathBuf,
+    },
+    /// Build the actor pack (WP-F8 §3.5): the `actor` section of an entity class (`Player`).
+    ActorPack {
+        class: String,
         out: PathBuf,
     },
     /// Build the route's `world` section (WP-F3) from a route file (`game/Config/World/phase1-route.json`).
@@ -122,6 +128,26 @@ enum Command {
         #[arg(long)]
         floor_witness: Option<PathBuf>,
     },
+    /// WP-F8 §8 (note i29): the prepared start of a `Seat` pose (its full pose id) on a vehicle pack for an actor pack,
+    /// archive-free. Every start resolves the seat exactly and requires its exit route (its `interior` seat row); a
+    /// standing start (`--mode standing`) or a seated start's `--exit-witness` also derives the exit end on the vehicle's
+    /// own deck (the initial support query, the first tick executed, the facing). Last line `player_start seat=<id>
+    /// mode=<seated|standing> pose=<n>`, followed for a derived exit by ` feet_mm=<x>,<y>,<z> facing_udeg=<n>
+    /// support=<object>,<endpoint>,<triangle>`; a refusal names the seat and exits 1.
+    ScenarioStart {
+        #[arg(long)]
+        vehicle: PathBuf,
+        #[arg(long)]
+        actor: PathBuf,
+        #[arg(long)]
+        seat: String,
+        /// `seated` (the default: the player starts in the seat) or `standing` (a walker at its exit end).
+        #[arg(long, default_value = "seated")]
+        mode: String,
+        /// A seated start whose exit is derived on the vehicle's own deck as a witness.
+        #[arg(long)]
+        exit_witness: bool,
+    },
     /// Check a prepared scenario record's packs (WP-F10 §4), archive-free: one line per failure, exit 1 on any.
     ScenarioVerify {
         /// The scenario id the record must be for.
@@ -141,6 +167,10 @@ enum Command {
         /// hold when the record's definition has `terrain_mesh` (its `name` must equal `--route-name`).
         #[arg(long)]
         route: Option<PathBuf>,
+        /// The configured actor class (`[UnrealCitizen.Prepare] ActorClass`): the record's actor section id must equal it
+        /// (WP-F8 §3.5; the prep step's deep check passes it).
+        #[arg(long)]
+        actor_class: Option<String>,
     },
     /// The Hurston surface mesh (WP-F10 §7), archive-free: the elevation map of the body above `--frame` (a structured
     /// path below the system root, JSON as in the scenario definition), `(2n+1)²` vertices around the frame origin's
@@ -384,7 +414,31 @@ pub(crate) fn main() -> Result<()> {
         }
         return Ok(());
     }
-    if let Command::ScenarioVerify { scenario, record, content, route_name, route } = &cli.command {
+    if let Command::ScenarioStart { vehicle, actor, seat, mode, exit_witness } = &cli.command {
+        let read = |p: &std::path::Path| -> Result<scviewer_core::sim_pack::uc_pack::Bundle> {
+            let bytes = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+            Ok(scviewer_core::sim_pack::uc_pack::Bundle::decode(&bytes).with_context(|| format!("decoding {}", p.display()))?.0)
+        };
+        let standing = match mode.as_str() {
+            "seated" => false,
+            "standing" => true,
+            other => anyhow::bail!("--mode {other:?} is neither seated nor standing"),
+        };
+        anyhow::ensure!(!(standing && *exit_witness), "--exit-witness applies to a seated start (a standing start derives its exit)");
+        let (vehicle, actor) = (read(vehicle)?, read(actor)?);
+        let pose = scviewer_core::scenario_verify::seated_start(&vehicle, &actor, seat)?;
+        let mut line = format!("player_start seat={seat} mode={mode} pose={pose}");
+        if standing || *exit_witness {
+            let s = scviewer_core::scenario_verify::prepared_start(&vehicle, &actor, seat)?;
+            line += &format!(
+                " feet_mm={},{},{} facing_udeg={} support={},{},{}",
+                s.feet_mm[0], s.feet_mm[1], s.feet_mm[2], s.facing_udeg, s.support[0], s.support[1], s.support[2]
+            );
+        }
+        println!("{line}");
+        return Ok(());
+    }
+    if let Command::ScenarioVerify { scenario, record, content, route_name, route, actor_class } = &cli.command {
         // No archive: the record and the packs it names.
         let text = std::fs::read_to_string(record).with_context(|| format!("reading {}", record.display()))?;
         let parsed: scviewer_core::scenario_verify::Record =
@@ -413,13 +467,16 @@ pub(crate) fn main() -> Result<()> {
             }
             None => None,
         };
-        let failures = scviewer_core::scenario_verify::verify_with_terrain(
+        let mut failures = scviewer_core::scenario_verify::verify_with_terrain(
             scenario,
             route_name.as_deref(),
             route.as_ref().map(|r| r.terrain.as_slice()),
             &parsed,
             &content,
         );
+        if let Some(class) = actor_class {
+            failures.extend(scviewer_core::scenario_verify::actor_class_failures(&parsed, &content, class));
+        }
         for f in &failures {
             println!("FAIL {f}");
         }
@@ -594,6 +651,19 @@ pub(crate) fn main() -> Result<()> {
                 session.build_id()
             );
         }
+        Command::ActorPack { class, out } => {
+            let destination = scviewer_core::sim_pack::destination(&out, &cli.cache)?;
+            let pack = scviewer_core::actor_data::export_pack(&session, &class)?;
+            let (digest, size) = scviewer_core::sim_pack::publish(&destination, &cli.cache, &pack)?;
+            // As sim-pack: the summary, then "<path> <bytes> bytes <digest> sections=<n> archive=<build>" last.
+            println!("{}", pack.summary()?);
+            println!(
+                "{} {size} bytes {digest} sections={} archive={}",
+                destination.display(),
+                pack.sections.len(),
+                session.build_id()
+            );
+        }
         Command::WorldPack { route, terrain, out } => {
             let destination = scviewer_core::sim_pack::destination(&out, &cli.cache)?;
             let bytes = std::fs::read(&route).with_context(|| format!("reading {}", route.display()))?;
@@ -654,14 +724,21 @@ pub(crate) fn main() -> Result<()> {
         }
         Command::SimPackMerge { .. }
         | Command::ScenarioVerify { .. }
+        | Command::ScenarioStart { .. }
         | Command::PackJson { .. }
         | Command::TerrainMesh { .. }
         | Command::WorldLink { .. }
         | Command::Digest { .. } => unreachable!(),
         Command::Validate { .. } => unreachable!(),
     }
+    // The last operation's status first (the established "cache: hit|miss (<ms> ms)" line), then every cached
+    // operation's count: a command that missed and then hit (a vehicle's package, then its clips) shows misses=1.
+    let (hits, misses) = session.cache_counts();
+    // And what its writes evicted to stay under the cap: a cap smaller than a scenario's packages drops entries the
+    // next pack needs (SCVIEWER_CACHE_CAP_GB raises it).
+    let evicted_mb = session.cache_evicted_bytes() / (1024 * 1024);
     eprintln!(
-        "cache: {} ({:.1} ms)",
+        "cache: {} ({:.1} ms) hits={hits} misses={misses} evicted_mb={evicted_mb}",
         match session.cache_status() {
             scviewer_core::CacheStatus::Hit => "hit",
             scviewer_core::CacheStatus::Miss => "miss",
