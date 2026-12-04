@@ -4,15 +4,15 @@ The running viewer is driven over a localhost HTTP/JSON API so that incremental 
 transfers, grids, camera) can be scripted and explored for stability, and it writes a state log that says when the
 scene is idle and settled, so a driver continues as soon as it can instead of sleeping.
 
-Code: `USCRpcSubsystem` (`Public/SCRpcSubsystem.h`, `Private/SCRpcSubsystem.cpp`), the cargo side in
-`Private/Cargo/SCCargoRpc.cpp`, JSON helpers in `Private/SCRpcJson.h`. Client: `viewer/scripts/rpc/SCRpc.psm1`; the
-exploratory driver `game/scripts/rpc/explore.ps1`.
+Code: `USCRpcSubsystem` (`Public/SCRpcSubsystem.h`, `Private/SCRpcSubsystem.cpp`; who may call it and how:
+`Private/SCRpcPolicy.h`), the cargo side in `game/Source/UnrealCitizen/Private/Cargo/SCCargoRpc.cpp`, JSON helpers in
+`Public/SCRpcJson.h`. Client: `viewer/scripts/rpc/SCRpc.psm1`; the exploratory driver `game/scripts/rpc/explore.ps1`.
 
 ## Switches
 
 | Switch | Meaning |
 |---|---|
-| `-SCRpc` / `-SCRpc=<port>` | HTTP server on `127.0.0.1:<port>` (8770 by default; the HTTPServer module binds localhost). Turns the state log on. |
+| `-SCRpc` / `-SCRpc=<port>` | HTTP server on `127.0.0.1:<port>` (8770 by default). Turns the state log on. |
 | `-SCStateLog` / `-SCStateLog=<path>` | State log without the server; default `Saved/Logs/SCState.ndjson`. |
 | `-SCStateLogMaxMB=<n>` | Size at which the log rotates (64). |
 | `-SCStateLogFiles=<n>` | Files kept: `SCState.ndjson`, `SCState.1.ndjson` … (4). The previous run's log becomes `.1` at start. |
@@ -27,6 +27,24 @@ Built only for desktop targets that are not Shipping (`SC_WITH_RPC`); Shipping p
 screenshots and video still capture the viewport. `-Visible` shows the window instead. It also passes the ffmpeg it
 finds (PATH, or a winget install) as `-SCFfmpeg`.
 
+## Who may call it
+
+The server runs console commands, quits the app and writes files, so it answers only this machine and never a web
+page (VIEW-1; `SCRpcPolicy.h`, tests `SCBridge.Rpc.Policy` and `SCBridge.Rpc.Server`):
+
+- The server pins its listener to 127.0.0.1 (`FHttpServerModule::SetListenerBindAddress`), whatever
+  `[HTTPServer.Listeners] DefaultBindAddress` says. A request whose caller is not a loopback address is refused as
+  well (403): the pin applies to the listener the harness makes, not to one another module made on the same port
+  before it.
+- Routes that change state accept POST with a JSON body only; `/health`, `/state` and `/catalog` also answer GET.
+  Anything else is refused with 405 and runs nothing. Every route an application registers (`SCRpcExtension.h`:
+  `/cargo/*`, `/ship/*`, `/garage/*`, `/sim/*` ...) is a route that changes state, those that only read included.
+- A request with an `Origin` header is refused (403): a browser sends it with every cross-origin POST. So is one
+  whose `Host` header is not `127.0.0.1`, `localhost` or `[::1]` (a page whose name was re-pointed at this machine).
+- A refusal is logged (`RPC_REFUSED path=... code=...`) and written to the state log as `rpc_refused`.
+
+`Invoke-SC` (SCRpc.psm1) posts JSON, and the scripts' only GET is `/health` while they wait for a start.
+
 ## Idle and settled
 
 - **Idle**: nothing loads (ship, environment, archive), no vehicle instance is spawning, no box package is loading, the
@@ -40,9 +58,10 @@ finds (PATH, or a winget install) as `-SCFfmpeg`.
 
 ## API
 
-Every route takes `GET` or `POST`; a POST body is a JSON object, and `GET ?key=value` query parameters are read as
-string fields. Answers are JSON objects with `ok` (HTTP 200) or `ok: false` and `error` (HTTP 400). Positions are
-world metres, rotations `[pitch, yaw, roll]` degrees, forces newtons.
+Every route takes `POST` with a JSON object as its body (or no body); `/health`, `/state` and `/catalog` also take
+`GET`, whose `?key=value` query parameters are read as string fields (a POST's query string is ignored). Answers are
+JSON objects with `ok` (HTTP 200) or `ok: false` and `error` (HTTP 400; 403 and 405 for a refused request, see "Who
+may call it"). Positions are world metres, rotations `[pitch, yaw, roll]` degrees, forces newtons.
 
 | Route | Body | Answer |
 |---|---|---|
@@ -105,6 +124,7 @@ One JSON object per line; every record has `ev`, `t` (world seconds), `wall` (UT
 | `settled` / `unsettled` | `idle_for_s` / `why` |
 | `state` | `idle`, `settled`, `reasons`, `unsettled`, `frame_ms`, `speed_ms`, `world` (map; id `<name>#<object index>.<serial>`: changes with every world, a travel to the same map included, since the serial number is never reused), `anomalies`, `load` (entity, pending, phase, archive, environment: the request, environment_ready: that hangar loaded, space), `vehicles` (id, entity, state, pos, rot, error), `camera` (mode, pos, rot), `cargo`: `grids` (id, kind, vehicle, owner, group, label, access, used / reserved / capacity SCU, boxes, pos), `boxes` (id, entity, scu, commodity, owner, state, grid, job, actor, pos, rot, sim, vel, ang_vel, slot_err_cm), `drones` (id, state, owner, dock, job, move, carrying, pos, vel, beam_force_n, beam_rest_m, beam_len_m, blocked, in_move), `docks`, `beacons` (id, name, origin, origin_label, owner, scu, boxes, pos, accepts_drops), `jobs` (id, state, owner, moves, moves_done, summary, reason, age_s); boxes also carry `beacon` and `origin` |
 | `rpc` / `rpc_done` | `id`, `path`, `body` / `ok`, `ms`, `error` |
+| `rpc_refused` | `path`, `code` (403, 405), `error`: a request that was not allowed and ran nothing |
 | `log` | `level`, `cat`, `msg`: warnings, errors, and job / scene lines (`CARGO_JOB`, `CARGO_DRONE_OVERLAP`, `VEHICLE_`, …) |
 | `anomaly` / `anomaly_cleared` | `key`: `nan:<kind>:<id>`, `fell:<kind>:<id>` (below −10 m), `box_no_actor`, `box_off_slot` (a stored box > 5 cm from its slot), `box_simulated_on_grid`, `box_stored_without_grid`, `box_reserved_nowhere`, `box_unbeaconed` (loose and at rest but in no beacon), `drone_orphaned` (out of its bay in no move that has not ended) |
 | `mark` | `note` |

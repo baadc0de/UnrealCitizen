@@ -191,11 +191,27 @@ public:
         const FString Name = FPackageName::GetShortName(Level);
         const FString AudioFolder = TEXT("SCAudio/") + Name;
         int32 AudioFiles = 0;
-        if (!SCPrepareAudio::Stage(Source, Scene, FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir() / AudioFolder), AudioFiles, Error)) return false;
-        // The media: SoundWave assets in the level's folder (deleted with an older level, NewLevel).
-        if (!SCPrepareAudio::MakeWaves(Source, Scene, Root / TEXT("Audio"), Actor->CookedAudioMedia, Error)) return false;
-        Actor->CookedAudio = AudioFolder;
-        Actor->CookedAudioScene = Scene;
+        const FString Staged = FPaths::ConvertRelativePathToFull(FPaths::ProjectContentDir() / AudioFolder);
+        if (!SCPrepareAudio::Stage(Source, Scene, Staged, AudioFiles, Error)) return false;
+        // VIEW-4: a level without sound (a cargo box) keeps no audio: no loose files and no reference to them, so a load
+        // reads and registers nothing. (A level prepared before this still names its files; the runtime registers no
+        // scene for it either.)
+        const bool bSilent = Actor->AudioEntities.IsEmpty() && SCPrepareAudio::IsSilent(Staged, Scene);
+        if (bSilent)
+        {
+            IFileManager::Get().DeleteDirectory(*Staged, false, true);
+            AudioFiles = 0;
+            Actor->CookedAudio.Reset();
+            Actor->CookedAudioScene.Reset();
+            Actor->CookedAudioMedia.Reset();
+        }
+        else
+        {
+            // The media: SoundWave assets in the level's folder (deleted with an older level, NewLevel).
+            if (!SCPrepareAudio::MakeWaves(Source, Scene, Root / TEXT("Audio"), Actor->CookedAudioMedia, Error)) return false;
+            Actor->CookedAudio = AudioFolder;
+            Actor->CookedAudioScene = Scene;
+        }
         if (!USCCookLibrary::CookEnvironment(Actor, Root, Shared, Viewer ? Viewer->GetArchiveBuildId() : FString(), /*bKeepRigs*/ true, bInstanceParts))
         {
             Error = TEXT("the cook of ") + Level + TEXT(" did not save every asset");
@@ -208,7 +224,8 @@ public:
             return false;
         }
         if (!WriteStamp(Level, Viewer->GetArchiveBuildId(), FString(), Error)) return false;
-        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE saved level=%s audio_files=%d audio_media=%d format=%d"), *Level, AudioFiles, Actor->CookedAudioMedia.Num(), FUCPrepared::StampFormat);
+        UE_LOG(LogSCPrepare, Display, TEXT("SC_PREPARE saved level=%s audio_files=%d audio_media=%d audio_silent=%d format=%d"), *Level, AudioFiles,
+               Actor->CookedAudioMedia.Num(), bSilent, FUCPrepared::StampFormat);
         return true;
     }
     /** The stamp is published whole: written beside it first, then moved into place (a level or asset counts as current only
