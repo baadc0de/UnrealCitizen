@@ -4,6 +4,8 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Cargo/SCCargoTypes.h"
+#include "Templates/Function.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 #include "SCViewerShell.h" // the viewer world and the menu (mobiGlas) open state
 
 class UWorld;
@@ -25,6 +27,9 @@ public:
     virtual TArray<FSCCargoJobView> GetJobs() const = 0;
     /** Boxes off their grids (lifted, in transit, being placed) with live world bounds. */
     virtual TArray<FSCCargoBoxView> GetMovingBoxes() const = 0;
+    /** Something the callouts follow may be moving: an active job or a drone off its dock. False lets the model skip the
+     *  per-frame drone and moving-box views while the mobiGlas is closed; a source that cannot tell says true. */
+    virtual bool HasActivity() const { return true; }
     virtual FSCCargoTransferPreview Preview(const FSCCargoTransferRequest& Request) const = 0;
     virtual int32 Submit(const FSCCargoTransferRequest& Request, FText& OutError) = 0;
     virtual bool Cancel(int32 JobId) = 0;
@@ -38,6 +43,8 @@ namespace SCCargoUI
 {
 /** The active source: the preview when enabled, else the world's cargo subsystem, else null (no cargo). */
 ISCCargoViewSource* GetSource(UWorld* World);
+/** Whether GetSource(World) has a source, without looking one up (no side effect on any adapter). */
+bool HasSource(UWorld* World);
 /** The player's camera location (cm), the viewer point for "nearby". */
 bool ViewerLocation(UWorld* World, FVector& Out);
 
@@ -45,6 +52,12 @@ bool ViewerLocation(UWorld* World, FVector& Out);
 bool IsPreviewEnabled();
 void SetPreviewEnabled(bool bEnabled, UWorld* World);
 TUniquePtr<ISCCargoViewSource> MakePreviewSource(UWorld* World);
+#if WITH_DEV_AUTOMATION_TESTS
+/** Tests: puts Source in the preview's place (null: none) and hands back what was there, to be put back. */
+TUniquePtr<ISCCargoViewSource> SwapSourceForTest(TUniquePtr<ISCCargoViewSource> Source);
+/** The cargo subsystem a GetSource adapter acts on (null: not an adapter, or its cargo is gone). */
+const UObject* SourceTargetForTest(const ISCCargoViewSource* Source);
+#endif
 } // namespace SCCargoUI
 
 /** Form actions queued by `sc.MobiGlas.*` console commands (routes); the mobiGlas model applies them on its next
@@ -65,4 +78,20 @@ struct FSCMobiGlasRequests
     FVector2D OrbitPixels = FVector2D::ZeroVector;
     float ZoomNotches = 0;
     static FSCMobiGlasRequests& Get();
+    /** The requests the model applies (grid, from, to, layer, amount, confirm, cancel, access): consumed by a refresh, and
+     *  dropped by one that finds no cargo source (they never wait for a source that appears later). */
+    void ClearModelRequests();
+    /** A route command's model request (cross-review round 3): refused (false, nothing queued) when World has no cargo
+     *  source (between PIE sessions, say); otherwise Set fills it in and the queued requests belong to World (earlier ones
+     *  of another world are dropped first). World null: the command's caller gave none, the viewer's world is taken. */
+    bool QueueModelRequest(UWorld* World, TFunctionRef<void(FSCMobiGlasRequests&)> Set);
+    /** The queued model requests were issued in World (or by code that named no world): only a model of that world
+     *  applies and consumes them (another client's model leaves them, cross-review round 4). */
+    bool ModelRequestsBelongTo(const UWorld* World) const;
+    /** The world the queued model requests were issued in is gone: any model drops them. */
+    bool ModelRequestsOrphaned() const;
+
+private:
+    TWeakObjectPtr<UWorld> RequestWorld; // the world the queued model requests were issued in
+    bool bRequestTied = false, bRequestWorldNone = false;
 };

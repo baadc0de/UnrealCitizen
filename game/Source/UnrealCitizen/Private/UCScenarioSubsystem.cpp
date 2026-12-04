@@ -27,6 +27,8 @@ constexpr double PreparedCargoSeconds = 120.0;
 // How long the prepared levels may take to stream in before the run fails (an extra-large hangar streams in well under a
 // minute from a local disk).
 constexpr double LoadingSeconds = 600.0;
+/** The runs that hold the shared cargo setup (UUCSettings' class default object; game thread): ReleaseCargoSetup. */
+TSet<const UUCScenarioSubsystem*> GCargoSetupHolders;
 } // namespace
 
 UUCScenarioSubsystem* UUCScenarioSubsystem::Get(const UObject* WorldContext)
@@ -135,6 +137,7 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     Settings->ScenarioObstacleLevels = Prepared.ObstacleLevels;
     Settings->ScenarioTractorRecordJson = Prepared.TractorRecordJson;
     Settings->ScenarioCargoFxJson = Prepared.CargoFxJson;
+    GCargoSetupHolders.Add(this);
     // The player body from its prepared level (WP-O1-4b-2), streamed with the vehicle's.
     Viewer->SetPreparedPlayerLevel(Prepared.PlayerLevel);
     // Its seat and ladder clips, read for that body at prep (WP-O1-4b-2b).
@@ -143,6 +146,7 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     Viewer->SetEnvironment(Scenario.Environment.IsEmpty() ? FString(TEXT("none")) : Scenario.Environment);
     State = EState::Loading;
     LoadingSince = FPlatformTime::Seconds();
+    WorldCleanupHandle = FWorldDelegates::OnWorldCleanup.AddUObject(this, &UUCScenarioSubsystem::OnWorldCleanup); // GAME-1
     UE_LOG(LogUCScenario, Display, TEXT("SCENARIO start id=%s title=\"%s\" vehicle=%s level=%s player=%s environment=%s cargo=%s music=%s camera=%s start=\"%s\" prepared=%s archive=%s"),
            *Id, *Scenario.Title, *Scenario.Vehicle, *Prepared.VehicleLevel, *Prepared.PlayerLevel, Prepared.EnvironmentLevel.IsEmpty() ? TEXT("none") : *Prepared.EnvironmentLevel,
            Scenario.Cargo.IsEmpty() ? TEXT("none") : *Scenario.Cargo, Scenario.Music.IsEmpty() ? TEXT("none") : *Scenario.Music, *Scenario.Camera,
@@ -152,16 +156,16 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 void UUCScenarioSubsystem::Deinitialize()
 {
     FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
-    UUCSettings* Settings = UUCSettings::Get();
-    Settings->bScenarioOwnsScene = false;
-    Settings->ScenarioCargoName.Reset();
-    Settings->ScenarioCargoJson.Reset();
-    Settings->ScenarioVehicle.Reset();
-    Settings->ScenarioCargoLevels.Reset();
-    Settings->ScenarioObstacleLevels.Reset();
-    Settings->ScenarioTractorRecordJson.Reset();
-    Settings->ScenarioCargoFxJson.Reset();
-    Settings->ScenarioCargoProblem.Reset();
+    FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
+    // Another game instance's run still uses the shared settings (a PIE client ending while another one plays): kept.
+    if (ReleaseCargoSetup())
+    {
+        UUCSettings* Settings = UUCSettings::Get();
+        Settings->bScenarioOwnsScene = false;
+        Settings->ScenarioCargoName.Reset();
+        Settings->ScenarioVehicle.Reset();
+        Settings->ScenarioCargoProblem.Reset();
+    }
     Super::Deinitialize();
 }
 
@@ -189,12 +193,8 @@ void UUCScenarioSubsystem::Fail(const FString& Why)
     if (USCViewerSubsystem* Viewer = GetGameInstance() ? GetGameInstance()->GetSubsystem<USCViewerSubsystem>() : nullptr)
         Viewer->CancelPendingScript(/*bSceneGoing=*/true, /*bFinal=*/true);
     // What the run started stops and goes: a level still streaming, the environment, the player body and the cargo setup not
-    // applied yet.
-    UUCSettings::Get()->ScenarioCargoJson.Reset();
-    UUCSettings::Get()->ScenarioCargoLevels.Reset(); // the box library releases its prepared levels (DropScenario)
-    UUCSettings::Get()->ScenarioObstacleLevels.Reset();
-    UUCSettings::Get()->ScenarioTractorRecordJson.Reset();
-    UUCSettings::Get()->ScenarioCargoFxJson.Reset();
+    // applied yet (this instance's cargo no longer gets it: HandsCargoSetupTo; the shared settings go with the last run).
+    ReleaseCargoSetup();
     UUCSettings::Get()->ScenarioCargoProblem.Reset();
     if (USCCargoSubsystem* Cargo = USCCargoSubsystem::Get(GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr)) Cargo->DropScenario();
     if (USCViewerSubsystem* Viewer = GetGameInstance() ? GetGameInstance()->GetSubsystem<USCViewerSubsystem>() : nullptr)
@@ -218,6 +218,8 @@ bool UUCScenarioSubsystem::Tick(float)
 {
     USCViewerSubsystem* Viewer = GetGameInstance() ? GetGameInstance()->GetSubsystem<USCViewerSubsystem>() : nullptr;
     if (!Viewer || !GetGameInstance()->GetWorld()) return true;
+    // A scenario belongs to the world it started in (GAME-1): bound once that world plays, failed when it is gone.
+    if (!StepWorld(GetGameInstance()->GetWorld())) return true;
     // A prepared cargo box that did not load (WP-O1-4b-3): the scenario does not run short of its stock.
     if ((State == EState::Loading || State == EState::Starting || State == EState::Running) && !UUCSettings::Get()->ScenarioCargoProblem.IsEmpty())
     {
@@ -237,8 +239,11 @@ bool UUCScenarioSubsystem::Tick(float)
         // The environment streams first (a load waits for it: IsBusy), then the vehicle's prepared level.
         if (!bVehicleRequested)
         {
-            if (Viewer->IsBusy()) return true;
-            if (!Prepared.EnvironmentLevel.IsEmpty() && !Viewer->GetEnvironment())
+            // (Under -SCParallelStart the prepared environment, ship and body levels stream together instead, VIEW-5: the
+            // viewer adopts the ship after the environment is placed, and an import or export still excludes the load.)
+            if (Viewer->IsBusyForPreparedLoad()) return true;
+            // The default order: the environment is in before the ship is asked for; one that did not come fails here.
+            if (!USCViewerSubsystem::StreamsPreparedTogether() && !Prepared.EnvironmentLevel.IsEmpty() && !Viewer->GetEnvironment())
             {
                 Fail(FString::Printf(TEXT("the environment level %s did not load"), *Prepared.EnvironmentLevel));
                 return true;
@@ -257,6 +262,12 @@ bool UUCScenarioSubsystem::Tick(float)
             return true;
         }
         if (Viewer->GetLoadPhase() != ESCLoadPhase::Succeeded || Viewer->IsBusy()) return true;
+        // An environment that streamed beside the ship (-SCParallelStart) and did not come fails the run here.
+        if (!Prepared.EnvironmentLevel.IsEmpty() && !Viewer->GetEnvironment())
+        {
+            Fail(FString::Printf(TEXT("the environment level %s did not load"), *Prepared.EnvironmentLevel));
+            return true;
+        }
         if (!Viewer->GetLoadedEntity().Equals(Scenario.Vehicle, ESearchCase::IgnoreCase)) // something else loaded over it
         {
             Fail(FString::Printf(TEXT("another vehicle (%s) loaded instead of %s"), *Viewer->GetLoadedEntity(), *Scenario.Vehicle));
@@ -454,4 +465,90 @@ bool UUCScenarioSubsystem::LoadPlacement(int32 PlacementId, FString& Error)
     }
     PendingPlacement = PlacementId;
     return true;
+}
+
+// ---------------------------------------------------------------- the run's world (GAME-1)
+
+UUCScenarioSubsystem::EWorldStep UUCScenarioSubsystem::WorldStep(EState InState, bool bBound, bool bLost, const UWorld* Run, const UWorld* Now, bool bNowPlays)
+{
+    if (InState != EState::Loading && InState != EState::Starting && InState != EState::Running) return EWorldStep::Keep; // nothing of a run to lose
+    if (!bBound) return Now && bNowPlays ? EWorldStep::Bind : EWorldStep::Wait;
+    return bLost || Run != Now ? EWorldStep::Lost : EWorldStep::Keep;
+}
+
+bool UUCScenarioSubsystem::StepWorld(UWorld* World)
+{
+    switch (WorldStep(State, bRunWorldBound, bRunWorldLost, RunWorld.Get(), World, World && World->HasBegunPlay()))
+    {
+    case EWorldStep::Wait: return false; // the engine's placeholder world, or one that has not begun play: nothing is requested in it
+    case EWorldStep::Bind:
+        RunWorld = World;
+        bRunWorldBound = true;
+        return true;
+    case EWorldStep::Lost:
+        // Not restarted in the new world (docs/work-packages/WP-O1-unrealcitizen-split.md): the run fails with what happened,
+        // not with the reason of whichever check would trip first on the new world's empty scene.
+        Fail(TEXT("the world changed while the scenario ran"));
+        return false;
+    default: return true;
+    }
+}
+
+void UUCScenarioSubsystem::OnWorldCleanup(UWorld* World, bool, bool)
+{
+    if (!bRunWorldBound || bRunWorldLost || !World || World != RunWorld.Get()) return;
+    if (State != EState::Loading && State != EState::Starting && State != EState::Running) return;
+    bRunWorldLost = true;
+    // The cargo setup is applied once per run, not once per world: the next world's cargo subsystem is not handed it
+    // (HandsCargoSetupTo; the scenario still owns the scene, so it loads nothing of its own either). The shared settings
+    // stay while another game instance's run holds them (cross-review round 2). The run fails on its next tick
+    // (StepWorld), once the viewer accepts requests again.
+    ReleaseCargoSetup();
+    UE_LOG(LogUCScenario, Display, TEXT("SCENARIO world_lost id=%s state=%s world=%s"), *Id, StateName(State), *World->GetName());
+}
+
+bool UUCScenarioSubsystem::ReleaseCargoSetup()
+{
+    GCargoSetupHolders.Remove(this);
+    if (!GCargoSetupHolders.IsEmpty()) return false;
+    UUCSettings* Settings = UUCSettings::Get();
+    Settings->ScenarioCargoJson.Reset();
+    Settings->ScenarioCargoLevels.Reset(); // the box library releases its prepared levels (DropScenario)
+    Settings->ScenarioObstacleLevels.Reset();
+    Settings->ScenarioTractorRecordJson.Reset();
+    Settings->ScenarioCargoFxJson.Reset();
+    return true;
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+void UUCScenarioSubsystem::HoldCargoSetupForTest() { GCargoSetupHolders.Add(this); }
+#endif
+
+bool UUCScenarioSubsystem::HandsCargoSetupTo(const UWorld* World) const
+{
+    if (State != EState::Loading && State != EState::Starting && State != EState::Running) return false;
+    if (!GCargoSetupHolders.Contains(this) || bRunWorldLost) return false;
+    return bRunWorldBound && World && World == RunWorld.Get();
+}
+
+UUCScenarioSubsystem::ECargoHandoff UUCScenarioSubsystem::ClaimCargoSetup(UWorld* World)
+{
+    const UGameInstance* Instance = GetGameInstance();
+    return ClaimCargoSetup(World, World && World->HasBegunPlay() && Instance && Instance->GetWorld() == World);
+}
+
+UUCScenarioSubsystem::ECargoHandoff UUCScenarioSubsystem::ClaimCargoSetup(UWorld* World, bool bEligible)
+{
+    if (State != EState::Loading && State != EState::Starting && State != EState::Running) return ECargoHandoff::Refused;
+    if (!GCargoSetupHolders.Contains(this) || bRunWorldLost) return ECargoHandoff::Refused;
+    if (!bRunWorldBound)
+    {
+        // The run binds its world here when the cargo asks first (cross-review round 3): a cleanup of that world from now on
+        // is the run's (OnWorldCleanup), so the game instance's next world is refused the setup and the run fails with
+        // the reason. Not yet a world that plays as the game instance's: asked again on the next cargo tick.
+        if (!bEligible) return ECargoHandoff::NotYet;
+        RunWorld = World;
+        bRunWorldBound = true;
+    }
+    return World == RunWorld.Get() ? ECargoHandoff::Handed : ECargoHandoff::Refused;
 }

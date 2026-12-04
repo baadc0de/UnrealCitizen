@@ -492,13 +492,65 @@ another, a level is missing or not finished (no current stamp), or (outside a pa
 the definition is missing or does not read or it or its cargo setup changed since prep. A level that does not stream in (or
 not within 10 minutes) fails the run (`SCENARIO_FAILED`): what it started is cancelled and unloaded (also a vehicle loaded in its
 place), space is left, and
-the cargo subsystem stops applying its cargo setup (`USCCargoSubsystem::DropScenario`). It does not run either when the command line names another scene (`-SCLoad`, `-SCEnvironment`,
-`-SCPackage`, `-SCCargoScenario`, `-SCPlayerDemo=<entity>`) or `-SCNoCooked` (`ConflictingSwitch`, tested): the notice says so, and those switches act as without a scenario. Otherwise it streams the environment's level, then the vehicle's (`LoadPreparedEntity`), sets the
+the cargo subsystem stops applying its cargo setup (`USCCargoSubsystem::DropScenario`). The other deadlines: start
+placement gives up after 20 s and keeps the default start; the prepared cargo boxes, and each extra vehicle of the cargo
+setup, have 120 s of unpaused world time.
+
+A scenario belongs to the world it started in (the first world of the game instance that plays; nothing is requested in
+one that does not). When that world is cleaned up or the game instance's world changes while the scenario is Loading,
+Starting or Running, the run fails with "the world changed while the scenario ran" (`SCENARIO world_lost`, then
+`SCENARIO_FAILED`); it is not restarted in the new world (a restart is a later choice of the owner's). The cargo setup is
+applied once per run, not once per world: once the run's world is cleaned up (or the run failed) the game instance's
+next world's cargo subsystem is not handed it (`UUCScenarioSubsystem::WorldStep`, `ClaimCargoSetup`, tested). The
+run's world is bound by whichever comes first, the run's tick or the cargo's request for the setup, so the setup is only
+ever handed to a bound world and a cleanup right after that handoff is the run's; until the world plays as the game
+instance's, the cargo does not read the setup and asks again. The
+setup lives on the `UUCSettings` class default object, which every game instance of the process shares (two PIE clients
+run one scenario each): a run lets go of it when its world goes, when it fails and when it ends, and it is cleared only
+when no other run still holds it (`ReleaseCargoSetup`; `UnrealCitizen.Scenario.PIE.WorldCleanup`). Moving it into the
+game instance is GAME-4, a follow-up.
+
+It does not run either when the command line names another scene (`-SCLoad`, `-SCEnvironment`,
+`-SCPackage`, `-SCCargoScenario`, `-SCPlayerDemo=<entity>`) or `-SCNoCooked` (`ConflictingSwitch`, tested): the notice says so, and those switches act as without a scenario. Otherwise it streams the environment's level, then the vehicle's (`LoadPreparedEntity`) with the player body's, then
+the prepared cargo boxes' one at a time once the scene is in (the start-up order below). Then it sets the
 camera, puts the player at the start, asks for the music, and hands the cargo subsystem the prepared cargo setup
 (`UUCSettings::ScenarioCargoJson`; it then loads no ship or environment itself, and a setup that names no ship is for
 the scenario's vehicle). Log lines `SCENARIO start|loaded|
 running|start_at|music`, RPC `/state` section `scenario` (id, state, problem, levels) and `/wait until=scenario`.
 Without a scenario the game behaves as before (the command line and the menus decide).
+
+**Start-up order (viewer review VIEW-5, game review GAME-2; owner's decision, 2026-12-04).** The default is the serial
+order: the hangar streams alone and is on screen early, then the vehicle and the body, then the boxes. An environment
+that did not come fails the run before the vehicle is asked for. The boxes come one at a time in the order they were
+asked for, a prepared one streamed and any other exported from the archive, through one slot, so a box stream and an
+archive export never overlap (the archive path never takes a box that has a prepared level, in either order). A box
+that settles (adopted or failed) ends that tick's queue work, so the scenario sees a failed box before the next one
+starts.
+
+`-SCParallelStart` streams the prepared levels together instead, for measuring
+(`USCViewerSubsystem::StreamsPreparedTogether`): `LoadPreparedEntity` may start while a prepared environment streams
+(`IsBusyForPreparedLoad`), and the box library requests every prepared box as soon as the setup is read (beside an
+archive export, if one runs). The order in
+which they take effect is the serial one: the environment is adopted and placed first, then the vehicle is reported
+loaded (`OnLoadFinished`), whichever level became visible first; an environment that did not come fails the run once
+the vehicle is in. An import or export (ship or environment) excludes other loads in both orders. The box library is
+tested in both orders; the viewer's part of the parallel order is checked by launches only.
+
+Why serial stays the default: measured on `c2_hangar` (editor `-game`, one build, the two orders alternated, seconds
+from the environment request; nine runs on a machine shared with two other agents' builds and editor runs), the parallel
+order showed no dependable gain in total time and put the hangar on screen much later.
+
+| | Parallel (`-SCParallelStart`) | Serial (default) |
+|---|---|---|
+| Total to `SCENARIO running`, alternated pairs | 79.8, 47.2, 68.0 | 54.3, 82.6, 98.0 |
+| Total, median of all runs | 57.2 (n=5) | 90.3 (n=4) |
+| Hangar visible, median | 54.2 | 21.6 |
+| Starting phase | 1.1 to 1.6 | 3.4 to 18.0 |
+
+(The decision was taken on medians of 62.6 s and 59.7 s for the parallel order, from six runs; one of those was driven
+by another agent's script over a shared RPC port and is left out here. The picture is the same.) The parallel order won two of three pairs and lost one, and its shorter Starting phase is box loading moved into
+Loading. Loading looked bound by the engine's per-frame streaming budgets on the game thread rather than by how many
+levels are requested at once. A measurement on a quiet machine, or of a packaged build, could reopen the decision.
 
 `game/scripts/package_showcase.ps1 -Scenario <name>` packages a prepared scenario: it checks the record, the definition,
 its cargo setup and each level's stamp, cooks the scenario's levels and starts the build with `-Scenario=<name>`. Preparing and packaging

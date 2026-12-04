@@ -9,6 +9,7 @@
 
 class UAudioComponent;
 class USCAudioWave;
+struct FStreamableHandle;
 
 struct FSCMusicCue
 {
@@ -52,8 +53,27 @@ public:
     /** Playback's error, else the library's (a library that loads clears only its own). */
     const FText& GetError() const { return Error.IsEmpty() ? CatalogueError : Error; }
 
+    /** GAME-5: what an archive change (opened, reopened, the reader lost) leaves alone: the requested cue when a prepared
+     *  wave serves it and its voice, if it has one already, plays that wave. A cue read from the archive stops. */
+    static bool KeepsThroughArchiveChange(bool bRequested, bool bHasPreparedWave, bool bHasVoice, bool bVoiceIsPrepared);
+
 private:
+    friend class FSCMusicArchiveChangeTest;
+    /** The archive session changed: its tasks, library and any cue read from it go; a prepared cue stays (above). */
     void ResetArchive();
+    /** A prepared wave's load (GAME-6): asked for off the game thread when the waves are given (SetPrepared) or, for one
+     *  not asked for yet, when its cue is requested; the voice starts once it is in. */
+    struct FWaveLoad
+    {
+        FString Asset;
+        TSharedPtr<FStreamableHandle> Handle;
+    };
+    TMap<FString, FWaveLoad> WaveLoads; // by cue id
+    FWaveLoad* RequestWave(const FString& Id);
+    static FString WaveAsset(const FString& Package);
+    /** False while Id's prepared wave is still loading; true once it settled, with the wave (null: it did not load) and
+     *  its load let go. */
+    bool TakeLoadedWave(const FString& Id, class USoundWave*& OutWave);
     void SetCatalogue(const FSCTextResult& Result);
     void StartVoice(const FSCMusicBytesResult& Result);
     /** Play a decoded source (Bytes: its size, for the log; 0 for a prepared wave). */

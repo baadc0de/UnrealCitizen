@@ -10,6 +10,9 @@
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "UCScenarioSubsystem.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCGarageStorePolicyTest, "SCBridge.Garage.StorePolicy",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -20,6 +23,29 @@ bool FSCGarageStorePolicyTest::RunTest(const FString&)
     TestFalse(TEXT("player still aboard"), FSCGaragePolicy::StoreRefusal(true, true, false).IsEmpty());
     TestFalse(TEXT("a transfer uses the ship's grids"), FSCGaragePolicy::StoreRefusal(true, false, true).IsEmpty());
     return true;
+}
+
+// GAME-3: placement waits for a scenario's scene (its ship stored or replaced while it starts fails the scenario).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCGarageSceneLoadingTest, "SCBridge.Garage.SceneLoadingRefusal",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCGarageSceneLoadingTest::RunTest(const FString&)
+{
+    TestEqual(TEXT("refused while the scenario's scene loads or starts"), FSCGaragePolicy::SceneLoadingRefusal(true), FString(TEXT("The hangar is still loading")));
+    TestTrue(TEXT("no scenario, or one that runs, failed or was refused: no refusal"), FSCGaragePolicy::SceneLoadingRefusal(false).IsEmpty());
+    // The states that refuse: exactly Loading and Starting.
+    using EState = UUCScenarioSubsystem::EState;
+    UUCScenarioSubsystem* Scenario = NewObject<UUCScenarioSubsystem>(NewObject<UGameInstance>(GEngine)); // not initialized: its state only
+    for (const EState State : {EState::None, EState::Refused, EState::Loading, EState::Starting, EState::Running, EState::Failed})
+    {
+        Scenario->SetStateForTest(State);
+        TestEqual(FString::Printf(TEXT("scene loading in state %s"), UUCScenarioSubsystem::StateName(State)), Scenario->IsSceneLoading(),
+                  State == EState::Loading || State == EState::Starting);
+    }
+    // A world with no scenario subsystem (no game instance): the Garage's checks go ahead.
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    TestNull(TEXT("no scenario in a bare world"), UUCScenarioSubsystem::Get(World));
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCGarageKioskRoleTest, "SCBridge.Garage.KioskRole",

@@ -22,6 +22,7 @@
 #include "Misc/FileHelper.h"
 #include "HAL/FileManager.h"
 #include "UCScenario.h"
+#include "UCScenarioSubsystem.h"
 
 FString FSCGaragePolicy::StoreRefusal(bool bOwned, bool bAboard, bool bTransfer)
 {
@@ -627,6 +628,18 @@ FSCGarageOrder USCGarageSubsystem::Retrieve(const FString& Name, ESCGaragePlacem
     return Waiting;
 }
 
+FString FSCGaragePolicy::SceneLoadingRefusal(bool bScenarioSceneLoading)
+{
+    return bScenarioSceneLoading ? FString(TEXT("The hangar is still loading")) : FString();
+}
+
+FString USCGarageSubsystem::SceneLoadingRefusal() const
+{
+    // GAME-3: while a scenario's levels are coming, removing or replacing its ship fails the scenario; placement waits.
+    const UUCScenarioSubsystem* Scenario = UUCScenarioSubsystem::Get(this);
+    return FSCGaragePolicy::SceneLoadingRefusal(Scenario && Scenario->IsSceneLoading());
+}
+
 int32 USCGarageSubsystem::BayOccupant(const FBox& Bay) const
 {
     const USCViewerSubsystem* V = Viewer();
@@ -661,6 +674,7 @@ FSCGarageOrder USCGarageSubsystem::RetrieveGranted(const FString& Name, ESCGarag
     FSCGarageOrder Result;
     auto Refuse = [&](const FString& Why) { Result.Refusal = Why; return Result; };
     if (!V || !Link) return Refuse(TEXT("The garage is unavailable"));
+    if (const FString Loading = SceneLoadingRefusal(); !Loading.IsEmpty()) return Refuse(Loading);
     if (Pending.IsSet() || V->IsBusy() || V->IsSpawningVehicles() || V->IsEnvironmentLoading()) return Refuse(TEXT("Placement is busy"));
     if (V->IsSpace()) return Refuse(TEXT("Retrieve ships from a hangar"));
     RequestCatalog();
@@ -769,6 +783,7 @@ FString USCGarageSubsystem::StoreGranted(int32 Id, bool bDryRun)
     USCViewerSubsystem* V = Viewer();
     USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(this);
     ASCVehicle* Ship = Link ? Link->FindShip(Id) : nullptr;
+    if (const FString Loading = SceneLoadingRefusal(); !Loading.IsEmpty()) return Loading; // before "No such ship": its ship is still coming
     if (!Ship || !V) return TEXT("No such ship");
     if (const USCCargoSubsystem* Cargo = USCCargoSubsystem::Get(GetWorld()); Cargo && Cargo->IsObstacleInstance(Id))
         return TEXT("Not a ship");
