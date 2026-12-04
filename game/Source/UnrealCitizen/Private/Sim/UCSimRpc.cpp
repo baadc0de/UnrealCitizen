@@ -118,19 +118,15 @@ public:
         Out.Add(TEXT("/sim/ship/create"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
             if (!S || !S->HasSession()) return Reply(Fail(TEXT("no simulation session")));
-            int64 Pos[3] = {0, 0, 0};
-            int32 Orientation[4] = {0, 0, 0, 0};
+            // Review r4 #12: every integer of the body through the one parser (type, integrality and range checked); the pose
+            // is parsed once, and logged from what was parsed.
+            FString Error;
+            const TOptional<UCCanon::FCallerPose> Pose = UCCanon::FRpcPoseParser::Parse(B, Error);
+            if (!Pose) return Reply(Fail(Error));
+            int64 Frame = 0;
+            if (const TSharedPtr<FJsonValue> F = B ? B->TryGetField(TEXT("frame")) : nullptr)
+                if (FString Why; !UCCanon::FRpcPoseParser::Integer(F, 0, MAX_uint32, Frame, Why)) return Reply(Fail(TEXT("frame: ") + Why));
             const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
-            if (B && B->TryGetArrayField(TEXT("pos_mm"), A))
-            {
-                if (A->Num() != 3) return Reply(Fail(TEXT("pos_mm: three integers")));
-                for (int32 I = 0; I < 3; ++I) Pos[I] = int64((*A)[I]->AsNumber());
-            }
-            if (B && B->TryGetArrayField(TEXT("orientation"), A))
-            {
-                if (A->Num() != 4) return Reply(Fail(TEXT("orientation: four integers")));
-                for (int32 I = 0; I < 4; ++I) Orientation[I] = int32((*A)[I]->AsNumber());
-            }
             TArray<UcShipResource> Rows;
             const bool bRows = B && B->TryGetArrayField(TEXT("rows"), A);
             if (bRows)
@@ -141,22 +137,23 @@ public:
                     UcShipResource Row = UCSim::Record<UcShipResource>();
                     const FString Kind = Str(R, TEXT("kind"), TEXT("seat"));
                     Row.kind = Kind == TEXT("seat") ? UC_SHIP_SEAT : Kind == TEXT("door") ? UC_SHIP_DOOR : Kind == TEXT("lift") ? UC_SHIP_LIFT : 0;
-                    Row.index = uint32(Num(R, TEXT("index"), 0));
+                    int64 Index = 0;
+                    if (const TSharedPtr<FJsonValue> I = R->TryGetField(TEXT("index")))
+                        if (FString Why; !UCCanon::FRpcPoseParser::Integer(I, 0, MAX_uint32, Index, Why)) return Reply(Fail(TEXT("rows: index: ") + Why));
+                    Row.index = uint32(Index);
                     Row.pilot = Flag(R, TEXT("pilot"), false) ? 1 : 0;
                     Rows.Add(Row);
                 }
             uint64 Requested = 0;
-            FString Error;
             if (!UCSimGame::EntityId(B, TEXT("id"), 0, Requested, Error)) return Reply(Fail(Error));
             uint64 Id = 0;
             const FString Vehicle = Str(B, TEXT("vehicle"));
-            UE_LOG(LogTemp, Log, TEXT("UCSIM_SHIP_CREATE input=rpc vehicle=%s frame=%u pos_mm=(%lld,%lld,%lld)"), *Vehicle, uint32(Num(B, TEXT("frame"), 0)),
-                   (long long)Pos[0], (long long)Pos[1], (long long)Pos[2]);
-            // Typed provenance (§5): the vehicle and frame from the content queries, the pose from this parser only.
+            UE_LOG(LogTemp, Log, TEXT("UCSIM_SHIP_CREATE input=rpc vehicle=%s frame=%lld pos_mm=(%lld,%lld,%lld)"), *Vehicle, (long long)Frame,
+                   (long long)Pose->PosMm()[0], (long long)Pose->PosMm()[1], (long long)Pose->PosMm()[2]);
+            // Typed provenance (§5): the vehicle and frame from the content queries, the pose from the parser only.
             const TOptional<UCCanon::FCanonContent> V = UCCanon::FContentReader::Vehicle(*S->GetSession(), Vehicle);
-            const TOptional<UCCanon::FCanonContent> F = UCCanon::FContentReader::Frame(*S->GetSession(), uint32(Num(B, TEXT("frame"), 0)));
-            const TOptional<UCCanon::FCallerPose> Pose = UCCanon::FRpcPoseParser::Parse(B, Error);
-            if (!V || !F || !Pose) return Reply(Fail(!V ? TEXT("no such vehicle") : !F ? TEXT("no such content frame") : *Error));
+            const TOptional<UCCanon::FCanonContent> F = UCCanon::FContentReader::Frame(*S->GetSession(), uint32(Frame));
+            if (!V || !F) return Reply(Fail(!V ? TEXT("no such vehicle") : TEXT("no such content frame")));
             // An Unreal actor presents it when the vehicle has a prepared level (actor: false opts out; ue_cm places it).
             TOptional<FTransform> At;
             if (Flag(B, TEXT("actor"), !USCViewerSubsystem::CookedShipLevel(V->Id()).IsEmpty()))

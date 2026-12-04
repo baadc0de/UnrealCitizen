@@ -105,10 +105,17 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     // WP-F9 §2.2: the instance's session is opened first (the scenario replaces it with its bundle's).
     // Review r3 #8: the session failing closed fails the scenario running on it.
     if (UUCSimSubsystem* SimDep = Collection.InitializeDependency<UUCSimSubsystem>())
+    {
         SimDep->OnSessionFailed.AddWeakLambda(this, [this](UUCSimSubsystem& S) {
             if (bBundleSession && (State == EState::Loading || State == EState::Starting || State == EState::Running))
                 Fail(FString::Printf(TEXT("its simulation session failed closed: %s"), *S.FailureReason()));
         });
+        // Review r4 #2: its bundle open refused — the first, or a restart's replacement (the old session already closed).
+        SimDep->OnOpenRefused.AddWeakLambda(this, [this](UUCSimSubsystem& S) {
+            if (bBundleSession && (State == EState::Loading || State == EState::Starting || State == EState::Running))
+                Fail(FString::Printf(TEXT("the bundle session did not open: %s %s"), UCSim::CodeName(S.LastOpenCode()), *S.LastOpenError()));
+        });
+    }
     Id = UUCSettings::Get()->ResolveScenario();
     if (Id.IsEmpty() || !Viewer) return;
     TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UUCScenarioSubsystem::Tick));
@@ -207,10 +214,11 @@ void UUCScenarioSubsystem::Refuse(const FString& Why, bool bClearScene)
 void UUCScenarioSubsystem::Fail(const FString& Why)
 {
     State = EState::Failed;
-    // Review r3 #8: a bundle open still in flight belongs to this scenario: it is never adopted for the failed run.
-    if (bBundleSession)
-        if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>(); Sim && Sim->IsOpening()) Sim->CancelOpen();
     Problem = Why;
+    // The run's bundle session is the run's (review r4 #1): it ends with it — closed with its placements and handles, an
+    // open still in flight never adopted (review r3 #8) — and the instance returns to the legacy session.
+    if (bBundleSession)
+        if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>()) Sim->EndBundle(FString::Printf(TEXT("scenario %s failed: %s"), *Id, *Why));
     // A -SCScript route waiting for the scenario's ship does not run against one loaded later (the scenario's own ship,
     // loaded or loading, goes with it).
     if (USCViewerSubsystem* Viewer = GetGameInstance() ? GetGameInstance()->GetSubsystem<USCViewerSubsystem>() : nullptr)

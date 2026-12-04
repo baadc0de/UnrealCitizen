@@ -43,7 +43,10 @@ bool Num(const TSharedPtr<FJsonObject>& B, const TCHAR* Key, double& Out)
 FString Hex(uint64 V) { return FString::Printf(TEXT("%016llx"), (unsigned long long)V); }
 bool Kind(const FString& Name, ESCGrantKind& Out)
 {
-    for (ESCGrantKind K : {ESCGrantKind::Seat, ESCGrantKind::Door, ESCGrantKind::Pad, ESCGrantKind::Garage, ESCGrantKind::Lift})
+    // Every kind the interactions use (review r4 #15: a registered ship's seats, doors and lifts are ship_seat, ship_door,
+    // ship_lift under its handle).
+    for (ESCGrantKind K : {ESCGrantKind::Seat, ESCGrantKind::Door, ESCGrantKind::Pad, ESCGrantKind::Garage, ESCGrantKind::Lift, ESCGrantKind::ShipSeat,
+                           ESCGrantKind::ShipDoor, ESCGrantKind::ShipLift})
         if (Name.Equals(SCGrants::KindName(K), ESearchCase::IgnoreCase)) return (Out = K), true;
     return false;
 }
@@ -72,6 +75,7 @@ public:
                 FObj Seat = MakeShared<FJsonObject>();
                 Seat->SetBoolField(TEXT("held"), S.bHeld);
                 Seat->SetStringField(TEXT("seat"), Hex(S.Seat));
+                Seat->SetStringField(TEXT("seat_kind"), SCGrants::KindName(S.SeatKind));
                 Seat->SetBoolField(TEXT("pilot"), S.bPilot);
                 Seat->SetNumberField(TEXT("pose_epoch"), double(S.PoseEpoch));
                 Seat->SetStringField(TEXT("flight_ship"), Hex(S.FlightShip));
@@ -80,7 +84,7 @@ public:
                 Seat->SetNumberField(TEXT("claims"), S.Claims);
                 Seat->SetNumberField(TEXT("denials"), S.Denials);
                 Seat->SetNumberField(TEXT("losses"), S.Losses);
-                Seat->SetStringField(TEXT("focused"), Hex(P->GetFocusedSeatId()));
+                Seat->SetStringField(TEXT("focused"), Hex(P->GetFocusedSeatId())); // the key a claim of it uses (review r4 #15)
                 O->SetObjectField(TEXT("seat"), Seat);
             }
             Reply(Okay(O));
@@ -90,7 +94,7 @@ public:
             ESCGrantKind K;
             uint64 Resource = 0;
             if (!G) return Reply(Fail(TEXT("no grant subsystem")));
-            if (!Kind(Str(B, TEXT("kind")), K) || !Id(B, Resource)) return Reply(Fail(TEXT("kind (seat|door|pad|garage) and id (hex) are required")));
+            if (!Kind(Str(B, TEXT("kind")), K) || !Id(B, Resource)) return Reply(Fail(TEXT("kind (seat|door|pad|garage|lift|ship_seat|ship_door|ship_lift) and id (hex) are required")));
             Reply(Okay(G->ViewJson(K, Resource)));
         });
         Out.Add(TEXT("/grants/keys"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
@@ -112,9 +116,16 @@ public:
                         S->SetStringField(TEXT("entity"), I.Entity);
                         const uint64 ShipId = SCGrants::ShipId(*Ship);
                         S->SetStringField(TEXT("ship"), Hex(ShipId));
-                        TArray<TSharedPtr<FJsonValue>> Doors;
-                        for (int32 D = 0; D < Ship->Doors.Num(); ++D) Doors.Add(MakeShared<FJsonValueString>(Hex(SCGrants::DoorId(*Ship, D, ShipId))));
+                        // The keys the interactions use (review r4 #15): a registered ship's under its handle (ship_door,
+                        // ship_lift), else the request-path ids (door, lift).
+                        TArray<TSharedPtr<FJsonValue>> Doors, Lifts;
+                        for (int32 D = 0; D < Ship->Doors.Num(); ++D) Doors.Add(MakeShared<FJsonValueString>(Hex(SCGrants::DoorKey(*Ship, D).Id)));
+                        for (int32 L = 0; L < Ship->Lifts.Num(); ++L) Lifts.Add(MakeShared<FJsonValueString>(Hex(SCGrants::LiftKey(*Ship, L).Id)));
                         S->SetArrayField(TEXT("doors"), Doors);
+                        S->SetStringField(TEXT("door_kind"), SCGrants::KindName(Ship->Doors.Num() ? SCGrants::DoorKey(*Ship, 0).Kind : ESCGrantKind::Door));
+                        S->SetArrayField(TEXT("lifts"), Lifts);
+                        S->SetStringField(TEXT("lift_kind"), SCGrants::KindName(Ship->Lifts.Num() ? SCGrants::LiftKey(*Ship, 0).Kind : ESCGrantKind::Lift));
+                        S->SetNumberField(TEXT("handle"), double(Ship->GrantHandle));
                         Ships.Add(MakeShared<FJsonValueObject>(S));
                     }
             O->SetArrayField(TEXT("ships"), Ships);
@@ -127,7 +138,7 @@ public:
             ESCGrantKind K;
             uint64 Resource = 0;
             if (!G || !G->IsOpen()) return Reply(Fail(TEXT("no grant session")));
-            if (!Kind(Str(B, TEXT("kind")), K) || !Id(B, Resource)) return Reply(Fail(TEXT("kind (seat|door|pad|garage) and id (hex) are required")));
+            if (!Kind(Str(B, TEXT("kind")), K) || !Id(B, Resource)) return Reply(Fail(TEXT("kind (seat|door|pad|garage|lift|ship_seat|ship_door|ship_lift) and id (hex) are required")));
             const FString Op = Str(B, TEXT("op")).ToLower();
             const uint32 Operation = Op == TEXT("claim") ? UC_CLAIM : Op == TEXT("release") ? UC_RELEASE : Op == TEXT("use") ? UC_USE : Op == TEXT("renew") ? UC_RENEW : Op == TEXT("set") ? UC_SET : 0;
             if (!Operation) return Reply(Fail(TEXT("op: claim, release, use, renew or set")));

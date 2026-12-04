@@ -605,7 +605,8 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
     TArray<FDoorGrant>* Queue = DoorGrants.Find(Index);
     TOptional<FString> First; // the result of the first order handled here, when it is decided inside this call
     if (!Queue || Queue->IsEmpty() || (*Queue)[0].bInFlight) return First;
-    ISCArbiter& Arbiter = SCGrants::For(this);
+    // The denying arbiter while the ship's placement is not registered or is being torn down (review r4 #4, #5).
+    ISCArbiter& Arbiter = SCGrants::ForNew(this);
     const bool bShared = Arbiter.IsShared();
     const FSCGrantKey Key = SCGrants::DoorKey(*this, Index);
     auto AnswerHead = [&](const FString& Answer) {
@@ -756,7 +757,11 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
             if (!O.bImmediate && !Head.bCargoUnlock && Self->IsDoorLocked(Index) != Target.bLocked) Self->SetDoorLocked(Index, Target.bLocked);
             // Review r3 #4: the accepted cargo transition (open and unlocked in the registrar) arms the relock, whatever the
             // playback below does: a refused fragment never leaves the door unlocked with nothing to lock it again.
-            if (!O.bImmediate && Head.bCargoUnlock && Self->ShipDoors.IsValidIndex(Index)) Self->ShipDoors[Index].bCargoRelock = true;
+            if (!O.bImmediate && Head.bCargoUnlock && Self->ShipDoors.IsValidIndex(Index))
+            {
+                Self->ShipDoors[Index].bCargoRelock = true;
+                Self->ShipDoors[Index].CargoRelockEpoch = O.Epoch; // review r4 #9: bound to the transition it follows
+            }
             Result = Head.bPlay
                 ? (Self->PlayDoor(Index, Head.bPlayOpen, Head.Speed, 0, Head.Actor, {}, Head.bCargoAccess) ? FString() : FString(TEXT("Door cannot move")))
                 : Self->ExecuteDoorOrder(Index, Head.Action, Head.Actor, Head.LocalUse, Head.bCheck, Target.bLocked);
@@ -961,6 +966,16 @@ void ASCVehicle::RestoreCargoDoorLocks()
             // local vetoes, retried on a later frame.
             FDoorSnapshot Snap;
             if (!ReadDoorSnapshot(Id, SCGrants::DoorKey(*this, Id), Snap)) continue;
+            // Review r4 #9: a write since the relock's own (another actor reopening or closing the door) supersedes it: the
+            // relock is consumed and the door stays as that write left it (WP-F9 §5, §9: the competing reopen wins).
+            if (Snap.Epoch != Door.CargoRelockEpoch)
+            {
+                UE_LOG(LogTemp, Display, TEXT("DOOR_RELOCK door=%d id=%016llx consumed: epoch %llu superseded its %llu (open=%d locked=%d)"), Id,
+                       (unsigned long long)SCGrants::DoorKey(*this, Id).Id, (unsigned long long)Snap.Epoch, (unsigned long long)Door.CargoRelockEpoch,
+                       Snap.Bits.bOpen, Snap.Bits.bLocked);
+                Door.bCargoRelock = false;
+                continue;
+            }
             const TWeakObjectPtr<ASCVehicle> Weak(this);
             auto Relocked = [Weak, Id](const FString& Why) {
                 if (ASCVehicle* Self = Weak.Get(); Self && Why.IsEmpty() && Self->ShipDoors.IsValidIndex(Id)) Self->ShipDoors[Id].bCargoRelock = false;
@@ -971,6 +986,8 @@ void ASCVehicle::RestoreCargoDoorLocks()
                 RequestDoorGrant(Id, ESCShipDoorAction::Close, ShipLinkPlayer(), {}, {}, false, Snap.Epoch, [Weak, Id, Relocked](uint64 Terminal) {
                     if (ASCVehicle* Self = Weak.Get())
                     {
+                        // The relock's own close: its lock follows at the close's terminal epoch, and so does the binding.
+                        if (Self->ShipDoors.IsValidIndex(Id)) Self->ShipDoors[Id].CargoRelockEpoch = Terminal;
                         if (const TFunction<void(const ASCVehicle&, int32, uint64)> Hook = BeforeTerminalLockTestHook) Hook(*Self, Id, Terminal);
                         Self->RequestDoorGrant(Id, ESCShipDoorAction::Lock, Self->ShipLinkPlayer(), {}, Relocked, false, Terminal);
                     }

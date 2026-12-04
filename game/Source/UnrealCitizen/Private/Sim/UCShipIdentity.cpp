@@ -159,16 +159,6 @@ bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
     return true;
 }
 
-void FUCShipIdentity::TeardownAll()
-{
-    FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
-    TArray<uint64> Live;
-    for (const TPair<uint64, FUCPlacement>& P : Placements)
-        if (P.Value.State == EUCPlacementState::Live) Live.Add(P.Key);
-    FString Ignored;
-    for (const uint64 T : Live) Teardown(T, Ignored);
-}
-
 void FUCShipIdentity::Destroy(FUCPlacement& P, const UcEntityView& E)
 {
     // Typed provenance (§5): the fence is the publication's, through the command builder.
@@ -233,7 +223,9 @@ void FUCShipIdentity::Matched(FUCPlacement& P, const UcReceipt& R, const UcEntit
     {
         if (R.code == UC_DENIED)
         {
-            Fail(P, FString::Printf(TEXT("create denied (result %llu)"), (unsigned long long)R.result));
+            // The cause is typed from the view the receipt came with (review r4 #14): the id live there is §3.1's collision.
+            P.bIdLive = E != nullptr;
+            Fail(P, FString::Printf(TEXT("create denied (result %llu, id %s)"), (unsigned long long)R.result, P.bIdLive ? TEXT("live") : TEXT("not live")));
             return;
         }
         if (R.code != UC_APPLIED || !E || E->generation != R.generation)

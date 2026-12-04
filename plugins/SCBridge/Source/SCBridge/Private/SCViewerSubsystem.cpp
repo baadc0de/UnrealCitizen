@@ -2136,6 +2136,7 @@ void USCViewerSubsystem::StampPlacementShipId(int32 Id, ASCVehicle* Actor)
     if (!Actor || !PlacementShipIds.RemoveAndCopyValue(Id, Ship)) return;
     Actor->GrantShipId = Ship;
     Actor->bGrantLocal = false;
+    if (PlacementRegistering.Remove(Id)) Actor->GrantGate = ESCGrantGate::Registering;
     UE_LOG(LogTemp, Display, TEXT("GRANT_SHIP_ID ship=%016llx source=placement:%d local=0 entity=%s"), (unsigned long long)Ship, Id,
            *Actor->Manifest.Root.EntityName);
 }
@@ -2166,7 +2167,23 @@ int32 USCViewerSubsystem::SpawnVehicleInstance(const FString& Entity, const FTra
     if (RefuseInTornDownWorld(TEXT("SpawnVehicleInstance"))) return INDEX_NONE;
     return VehicleInstances ? VehicleInstances->Spawn(Entity, false, World, bRest, false, Level) : INDEX_NONE;
 }
-bool USCViewerSubsystem::DestroyVehicleInstance(int32 Id) { return VehicleInstances && VehicleInstances->Destroy(Id); }
+bool USCViewerSubsystem::DestroyVehicleInstance(int32 Id)
+{
+    if (const TFunction<void()>* Owner = InstanceOwners.Find(Id))
+    {
+        const TFunction<void()> Ask = *Owner; // a copy: the owner may drop itself inside
+        UE_LOG(LogTemp, Display, TEXT("VEHICLE_DESTROY idx=%d: owned (an identity placement): its owner tears it down"), Id);
+        if (Ask) Ask();
+        return true;
+    }
+    return VehicleInstances && VehicleInstances->Destroy(Id);
+}
+bool USCViewerSubsystem::DestroyOwnedVehicleInstance(int32 Id)
+{
+    InstanceOwners.Remove(Id);
+    PlacementRegistering.Remove(Id);
+    return VehicleInstances && VehicleInstances->Destroy(Id);
+}
 TArray<ASCVehicle*> USCViewerSubsystem::GetVehicles() const
 {
     if (VehicleInstances) return VehicleInstances->GetVehicles();

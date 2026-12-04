@@ -49,10 +49,10 @@ pub mod fixtures {
     pub use crate::registrar::{hold, poison, with_rules};
 
     /// A ship's stored pilot epoch in a session's world (WP-F9 §9: the Rust pilot-transition test), and whether that
-    /// incarnation is live.
-    pub fn stored_pilot_epoch(session: *mut UcSession, ship: u64, generation: u64) -> Option<u64> {
-        let s = unsafe { session.as_ref() }?;
-        let host = s.shared.host.lock().ok()?;
+    /// incarnation is live. Takes the session by reference (review r4 #13): the caller turns its handle into one, under
+    /// its own `unsafe`, where it knows the handle is live.
+    pub fn stored_pilot_epoch(session: &UcSession, ship: u64, generation: u64) -> Option<u64> {
+        let host = session.shared.host.lock().ok()?;
         let e = host.world.entities().get(&uc_protocol::PersistId(ship))?;
         (u64::from(e.generation) == generation).then(|| e.ship.as_ref().map(|s| s.pilot.epoch)).flatten()
     }

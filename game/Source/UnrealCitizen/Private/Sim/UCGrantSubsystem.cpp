@@ -162,6 +162,12 @@ void UUCGrantSubsystem::Bind(UUCSimSubsystem& Sim)
     ActorId = Sim.Actor();
     bStrict = Sim.IsStrict();
     SessionEpoch = Sim.SessionEpoch();
+    // Review r4 #7: the failure state is the session's: a new session binds unfailed (a failure of the previous one was
+    // applied, or discarded with it at its close).
+    if (bOpenFailed)
+        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SESSION rebound game_instance=%s session_epoch=%llu: the previous session's failure cleared"), *GetGameInstance()->GetName(),
+               (unsigned long long)SessionEpoch);
+    bOpenFailed = false;
     AuditAccepted = 0; // the library counts this attachment's first admissions from its attach
     FProcessRegistrar& R = Registrar();
     ++R.Users;
@@ -197,7 +203,22 @@ void UUCGrantSubsystem::Close()
     InFlight.Reset();
     DeferredReleases.Reset();
     DeferredSubmitted.Reset();
+    // Review r4 #8: every grant still held is lost with the session, whatever closes it (a restart, a sim-originated
+    // failure, the arbiter's own): each holder is told once, after the undecided callers are answered, with this arbiter
+    // already unbound (a callback that asks again is answered at once).
+    TArray<FSCGrantLost> Losses;
+    for (auto& [Key, H] : Held)
+        if (H.OnLost) Losses.Add(MoveTemp(H.OnLost));
+    Count.Lost += Held.Num();
+    if (Held.Num())
+        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_LOST actor=%llu held=%d: lost with the session closing"), (unsigned long long)ActorId, Held.Num());
     Held.Reset();
+    // Review r4 #7: a failure seen on this session and not applied yet is this session's: discarded with it.
+    if (PendingFailure || DeferredFailCode)
+        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_FAIL_DISCARDED actor=%llu pending=%s deferred=%s: its session closes"), (unsigned long long)ActorId,
+               UCSim::CodeName(PendingFailure), UCSim::CodeName(DeferredFailCode));
+    PendingFailure = 0;
+    DeferredFailCode = 0;
     for (FUCGrantRecord& U : Undecided)
         if (U.Done && !U.bAbandoned)
         {
@@ -217,6 +238,7 @@ void UUCGrantSubsystem::Close()
         }
     // WP-F9 §2.1: the registrar lives for the process (destroyed at module shutdown): request ids are never reissued.
     --R.Users;
+    for (const FSCGrantLost& Lost : Losses) Lost();
 }
 
 uint64 UUCGrantSubsystem::ObservedEpoch(const FSCGrantKey& Key) const
@@ -278,16 +300,12 @@ void UUCGrantSubsystem::FailSession(uint32 Rc, const TCHAR* Where)
     ++Count.SessionFailures;
     bOpenFailed = true; // the provider gives this instance's worlds the denying arbiter from now on
     PendingFailure = 0;
-    // Every held grant is lost with the session (a seated pilot stands up): their loss handlers run once the denying
-    // arbiter is in place, after Close has answered every undecided caller (bUnknown, once).
-    TArray<FSCGrantLost> Losses;
-    for (auto& [Key, H] : Held)
-        if (H.OnLost) Losses.Add(MoveTemp(H.OnLost));
-    Count.Lost += Held.Num();
+    // Every held grant is lost with the session (a seated pilot stands up): Close tells each holder once, after it has
+    // answered every undecided caller (bUnknown, once), with the denying arbiter in place (review r4 #8: the same close
+    // path for every cause).
     Close();
     // N5b's FailSession path closes the instance's one session (WP-F9 §2.2): the sim subsystem fails closed too.
     if (Sim) Sim->FailSession(Rc, FString(TEXT("grant ")) + Where);
-    for (const FSCGrantLost& Lost : Losses) Lost();
 }
 
 void UUCGrantSubsystem::ApplyDeferredFail()

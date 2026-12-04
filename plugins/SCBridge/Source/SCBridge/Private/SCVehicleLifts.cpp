@@ -61,7 +61,8 @@ int32 ASCVehicle::SendInteraction(const FString& SourceEntityId, FName Interacti
 bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR* What, int32 CallStop)
 {
     if (!Lifts.IsValidIndex(LiftIndex) || !Apply) return false;
-    ISCArbiter& Arbiter = SCGrants::For(*this, ESCGrantKind::Lift);
+    // The denying arbiter while the ship's placement is not registered or is being torn down (review r4 #4, #5).
+    ISCArbiter& Arbiter = SCGrants::ForNew(*this, ESCGrantKind::Lift);
     if (!Arbiter.IsShared()) return Apply();
     const FSCGrantKey Key = SCGrants::LiftKey(*this, LiftIndex);
     FLiftGrant& Grant = LiftGrants.FindOrAdd(LiftIndex);
@@ -112,6 +113,23 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
     return true;
 }
 
+bool ASCVehicle::LiftRequestInput(int32 LiftIndex, FName CarriageSlot, const TCHAR* What)
+{
+    if (!Lifts.IsValidIndex(LiftIndex)) return false;
+    const TSharedPtr<FSCLift> Shared = Lifts[LiftIndex];
+    // The stop the slot names is the call (review r4 #11), as the press path takes it from the carriage's call slot.
+    int32 Stop = INDEX_NONE, Direction = 0;
+    if (!FSCInteractionNetwork::StopSlot(CarriageSlot, Stop, Direction)) Stop = INDEX_NONE;
+    return LiftInput(LiftIndex, [Shared, CarriageSlot, What] { return Shared->ReceiveCarriage(CarriageSlot, What, TEXT("request")); }, What, Stop);
+}
+
+bool ASCVehicle::LiftDoorsInput(int32 LiftIndex, bool bOpen, const TCHAR* What)
+{
+    if (!Lifts.IsValidIndex(LiftIndex)) return false;
+    const TSharedPtr<FSCLift> Shared = Lifts[LiftIndex];
+    return LiftInput(LiftIndex, [Shared, bOpen] { return bOpen ? Shared->OpenDoors() : Shared->CloseDoors(); }, What);
+}
+
 FSCLiftIntent ASCVehicle::LiftIntent(int32 LiftIndex) const
 {
     FSCLiftIntent I;
@@ -141,6 +159,9 @@ void ASCVehicle::WriteLiftCall(int32 LiftIndex, int32 CallStop)
     FLiftGrant* G = LiftGrants.Find(LiftIndex);
     const FSCGrantKey Key = SCGrants::LiftKey(*this, LiftIndex);
     if (!G || !G->bHeld || !Arbiter.Holds(Key)) return;
+    // Only an input that asks for a stop is a call (review r4 #11): a door-only input (the doors' open or close) writes
+    // nothing and renews nothing, so an idle holder's lease still runs out TTL_TICKS after its last call.
+    if (CallStop == INDEX_NONE) return;
     // The value: the call (its stop as the target, a revision per call), from the input alone; written under the held
     // fence (UC_USE) and renewing the lease, so an idle holder's lease runs out TTL_TICKS after its last call.
     FSCLiftIntent Call;

@@ -78,9 +78,7 @@ void FSCViewerAutomation::RegisterLiftCommands()
         [](ASCVehicle* V, const TArray<FString>& Args) {
             FSCLift* L = LiftArg(V, Args);
             if (!L || !Args.IsValidIndex(1)) return;
-            const TSharedPtr<FSCLift> Shared = V->Lifts[L->Id];
-            const FName Slot(*(TEXT("From Elevator call ") + Args[1]));
-            const bool OK = V->LiftInput(L->Id, [Shared, Slot] { return Shared->ReceiveCarriage(Slot, TEXT("console"), TEXT("sc.Lift.Request")); }, TEXT("console"));
+            const bool OK = V->LiftRequestInput(L->Id, FName(*(TEXT("From Elevator call ") + Args[1])), TEXT("console"));
             UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_CMD request lift=%d stop=%s ok=%d"), L->Id, *Args[1], OK);
         });
     Add(TEXT("sc.Lift.Doors"), TEXT("sc.Lift.Doors <lift> open|close: OpenInnerDoor + the stop's DoorOpen / CloseAllDoors + DoorClose"),
@@ -88,8 +86,7 @@ void FSCViewerAutomation::RegisterLiftCommands()
             FSCLift* L = LiftArg(V, Args);
             if (!L || !Args.IsValidIndex(1)) return;
             const bool bOpen = Args[1].Equals(TEXT("open"), ESearchCase::IgnoreCase);
-            const TSharedPtr<FSCLift> Shared = V->Lifts[L->Id];
-            const bool OK = V->LiftInput(L->Id, [Shared, bOpen] { return bOpen ? Shared->OpenDoors() : Shared->CloseDoors(); }, TEXT("console"));
+            const bool OK = V->LiftDoorsInput(L->Id, bOpen, TEXT("console"));
             UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_CMD doors lift=%d open=%d ok=%d state=%s"), L->Id, bOpen, OK, LexToString(L->State));
         });
     Add(TEXT("sc.Lift.Send"), TEXT("sc.Lift.Send <entity_id> <interaction ...>: fire an entity's interaction along its exported links (the press path)"),

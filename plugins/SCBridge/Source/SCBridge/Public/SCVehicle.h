@@ -101,6 +101,16 @@ struct SCBRIDGE_API FSCPanelAim
     static FString DoorButtonOf(const TArray<FSCUiButton>& Buttons, const TArray<FSCUiStateType>& StateTypes);
 };
 /** Where a fragment's clips start (ASCVehicle::PlayFragmentAt). */
+/** WP-F9 §3.5 (review r4 #4, #5): an actor presenting an identity-ledger placement takes no new claim, write or use while its
+ *  incarnation is not registered yet (Registering: its keys would go to the immediate arbiter) or is being torn down
+ *  (Leaving: they would outlive it). SCGrants::ForNew answers them with the denying arbiter; releases go on as before. */
+enum class ESCGrantGate : uint8
+{
+    Open,
+    Registering,
+    Leaving,
+};
+
 enum class ESCFragmentStart : uint8
 {
     Begin,       // at the clip's start in its direction of play (frame 0 forward, the last frame backward)
@@ -198,6 +208,10 @@ struct FSCShipDoor
     UPROPERTY() bool bLocked = false;
     UPROPERTY() bool bSecurePending = false;
     UPROPERTY() bool bCargoRelock = false;
+    /** Strict (review r4 #9): the registrar epoch the pending relock is bound to — its accepted cargo transition's, then each
+     *  of its own writes' terminal. A snapshot at another epoch shows a superseding write: the relock is consumed, and the
+     *  door stays as that write left it. Not saved. */
+    uint64 CargoRelockEpoch = 0;
     UPROPERTY() bool bActorOpenedWithoutAccess = false; // checked by the RPC state journal
     UPROPERTY() bool bRamp = false;
     UPROPERTY() TArray<FSCShipDoorGroundProbes> GroundProbes;
@@ -322,6 +336,8 @@ public:
      *  registration (0: none), and the registrar handle its seats, doors and lifts are keyed under (ids
      *  (handle << 24) | index: a seat's index in the vehicle's complete pose array, a door's or lift's ordinal). */
     uint64 GrantShipGeneration = 0, GrantHandle = 0;
+    /** Review r4 #4, #5: whether new claims, writes and uses of its resources are taken (ESCGrantGate). */
+    ESCGrantGate GrantGate = ESCGrantGate::Open;
     /** WP-F9 §4.1: each registered seat row's pose id (lower case) to its pose index, from the production row builder. */
     TMap<FString, uint32> GrantSeatLocal;
     TArray<FSCShipDoorResult> SecureShip(FName Actor);
@@ -517,9 +533,14 @@ public:
      *  are consequences under that grant. The holder publishes every change of the lift's state (PublishHeldLifts); the lift
      *  is released once it is idle. Returns Apply's result, or true while pending. */
     bool LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR* What, int32 CallStop = INDEX_NONE);
+    /** The input mappings of a lift's panels (review r4 #11), shared by the console orders and the controls: a carriage
+     *  slot (its floor panel's "From Elevator call <stop>", a node's ascent or descent request) is a call of the stop the
+     *  slot names; the door orders (open, close) call no stop. */
+    bool LiftRequestInput(int32 LiftIndex, FName CarriageSlot, const TCHAR* What);
+    bool LiftDoorsInput(int32 LiftIndex, bool bOpen, const TCHAR* What);
     /** WP-F9 §5 (strict lifts), review r3 #5: an input's call written to the registrar under the held lift's fence (the
      *  lease's value is the holder's calls, never the runtime's state), and the lease renewed by it. CallStop: the stop
-     *  the input asks for (INDEX_NONE: not known from the input). */
+     *  the input asks for; INDEX_NONE (an input that asks for no stop: the doors' orders) writes and renews nothing. */
     void WriteLiftCall(int32 LiftIndex, int32 CallStop);
     int32 LiftCalls = 0;
     /** Reconcile lift LiftIndex with another actor's authoritative state (View: the registrar's, at 10 Hz): a new revision's

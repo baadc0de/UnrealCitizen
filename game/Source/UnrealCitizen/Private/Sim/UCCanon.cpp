@@ -57,28 +57,95 @@ TOptional<FCanonContent> FContentReader::Frame(FUCSimSession& Session, uint32 Fr
 
 FCanonContent FRecordReader::Vehicle(uint32 Ordinal, const FString& Class) { return FCanonContent(UC_CONTENT_VEHICLE, Ordinal, Class); }
 
+bool FRpcPoseParser::Integer(const TSharedPtr<FJsonValue>& Value, int64 Min, int64 Max, int64& Out, FString& OutWhy)
+{
+    if (!Value.IsValid() || Value->Type == EJson::Null || Value->Type == EJson::None)
+    {
+        OutWhy = TEXT("null: an integer is required");
+        return false;
+    }
+    if (Value->Type == EJson::String)
+    {
+        // A decimal string: exact over the whole int64 range (a JSON number is a double).
+        const FString S = Value->AsString();
+        const bool bNeg = S.StartsWith(TEXT("-"));
+        const int32 First = bNeg || S.StartsWith(TEXT("+")) ? 1 : 0;
+        if (S.Len() <= First || S.Len() - First > 19 + 1)
+        {
+            OutWhy = FString::Printf(TEXT("\"%s\" is not a decimal integer"), *S);
+            return false;
+        }
+        uint64 M = 0;
+        for (int32 I = First; I < S.Len(); ++I)
+        {
+            if (!FChar::IsDigit(S[I]) || M > (MAX_uint64 - uint64(S[I] - TEXT('0'))) / 10)
+            {
+                OutWhy = FString::Printf(TEXT("\"%s\" is not a decimal integer in range"), *S);
+                return false;
+            }
+            M = M * 10 + uint64(S[I] - TEXT('0'));
+        }
+        const uint64 Limit = bNeg ? uint64(MAX_int64) + 1 : uint64(MAX_int64);
+        if (M > Limit)
+        {
+            OutWhy = FString::Printf(TEXT("\"%s\" is out of the int64 range"), *S);
+            return false;
+        }
+        Out = bNeg ? (M == uint64(MAX_int64) + 1 ? MIN_int64 : -int64(M)) : int64(M);
+    }
+    else if (Value->Type == EJson::Number)
+    {
+        // Exact only below 2^53: a larger number may already be another integer than the one sent (send it as a string).
+        constexpr double Exact = 9007199254740992.0;
+        const double D = Value->AsNumber();
+        if (!FMath::IsFinite(D) || D != FMath::FloorToDouble(D) || FMath::Abs(D) >= Exact)
+        {
+            OutWhy = FString::Printf(TEXT("%.17g is not an integer below 2^53 (send a larger one as a decimal string)"), D);
+            return false;
+        }
+        Out = int64(D);
+    }
+    else
+    {
+        OutWhy = TEXT("not an integer (a number or a decimal string)");
+        return false;
+    }
+    if (Out < Min || Out > Max)
+    {
+        OutWhy = FString::Printf(TEXT("%lld is out of range [%lld, %lld]"), (long long)Out, (long long)Min, (long long)Max);
+        return false;
+    }
+    return true;
+}
+
 TOptional<FCallerPose> FRpcPoseParser::Parse(const TSharedPtr<FJsonObject>& Body, FString& OutError)
 {
     FCallerPose P;
-    const TArray<TSharedPtr<FJsonValue>>* A = nullptr;
-    if (Body && Body->TryGetArrayField(TEXT("pos_mm"), A))
-    {
-        if (A->Num() != 3)
+    // Each field, when present: an array of exactly N integers in [Min, Max].
+    auto Field = [&](const TCHAR* Name, int32 N, int64 Min, int64 Max, TFunctionRef<void(int32, int64)> Set) {
+        const TSharedPtr<FJsonValue> F = Body ? Body->TryGetField(Name) : nullptr;
+        if (!F.IsValid()) return true; // absent: zeros
+        if (F->Type != EJson::Array || F->AsArray().Num() != N)
         {
-            OutError = TEXT("pos_mm: three integers");
-            return {};
+            OutError = FString::Printf(TEXT("%s: an array of %d integers"), Name, N);
+            return false;
         }
-        for (int32 I = 0; I < 3; ++I) P.Pos[I] = int64((*A)[I]->AsNumber());
-    }
-    if (Body && Body->TryGetArrayField(TEXT("orientation"), A))
-    {
-        if (A->Num() != 4)
+        const TArray<TSharedPtr<FJsonValue>>& A = F->AsArray();
+        for (int32 I = 0; I < N; ++I)
         {
-            OutError = TEXT("orientation: four integers");
-            return {};
+            int64 V = 0;
+            FString Why;
+            if (!Integer(A[I], Min, Max, V, Why))
+            {
+                OutError = FString::Printf(TEXT("%s[%d]: %s"), Name, I, *Why);
+                return false;
+            }
+            Set(I, V);
         }
-        for (int32 I = 0; I < 4; ++I) P.Quat[I] = int32((*A)[I]->AsNumber());
-    }
+        return true;
+    };
+    if (!Field(TEXT("pos_mm"), 3, MIN_int64, MAX_int64, [&P](int32 I, int64 V) { P.Pos[I] = V; })) return {};
+    if (!Field(TEXT("orientation"), 4, MIN_int32, MAX_int32, [&P](int32 I, int64 V) { P.Quat[I] = int32(V); })) return {};
     return P;
 }
 } // namespace UCCanon

@@ -144,8 +144,14 @@ struct UNREALCITIZEN_API FRecordReader
 };
 struct UNREALCITIZEN_API FRpcPoseParser
 {
-    /** pos_mm: [x, y, z] integers, orientation: [x, y, z, w] at 2^30 (absent: zeros, the identity). */
+    /** pos_mm: [x, y, z] integers (int64), orientation: [x, y, z, w] integers at 2^30 (int32); absent: zeros, the identity.
+     *  Review r4 #12: a present field must be an array of that length, and each element an integer in its range — a JSON
+     *  number that is integral and below 2^53 in magnitude (exact as a double), or a decimal string (exact over the whole
+     *  int64 range); anything else (a fraction, a value out of range, another type, null) is refused with the field named,
+     *  never truncated, wrapped or taken as omitted. */
     static TOptional<FCallerPose> Parse(const TSharedPtr<FJsonObject>& Body, FString& OutError);
+    /** One integer of an RPC body under the same rule, within [Min, Max]; false with the reason. */
+    static bool Integer(const TSharedPtr<class FJsonValue>& Value, int64 Min, int64 Max, int64& Out, FString& OutWhy);
 };
 } // namespace UCCanon
 

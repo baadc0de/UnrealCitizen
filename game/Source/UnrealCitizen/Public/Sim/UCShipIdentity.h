@@ -60,6 +60,10 @@ struct FUCPlacement
     /** The owner's presentation (the Unreal vehicle instance), 0: none. */
     int32 Presentation = 0;
     int32 RetireBusy = 0, DestroyAttempts = 0, Recoveries = 0;
+    /** Review r4 #14: its create was DENIED while an entity was live at its id in the matching publication (§3.1's
+     *  collision, the only denial an ad hoc placement draws again for); false for any other denial (an invalid vehicle or
+     *  frame, the reserves). */
+    bool bIdLive = false;
     FString Failure;
     FName Producer;
 };
@@ -78,8 +82,6 @@ public:
     /** Tear a placement down (§3.5): Live -> Leaving -> Destroying; false with OutError when the token resolves to
      *  nothing (Gone, Failed, unknown) or the placement is not live. */
     bool Teardown(uint64 Token, FString& OutError);
-    /** Teardown of every live placement (scenario end, session close). */
-    void TeardownAll();
 
     /** Each latched publication, in order (bBaseline: a resync or the first read: receipts before it are lost). */
     void OnPublication(const FUCSimPublication& P, bool bBaseline);

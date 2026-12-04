@@ -184,6 +184,13 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
     UE_LOG(LogSCSeat, Display, TEXT("SEAT_ROUTES ready=%d seats=%d accesses=%d entrances=%d unsupported=%d no_seat_or_anchor=%d"), Routes.Num(), Seats,
            Accesses, Entrances, Unsupported, NoSeat);
     // WP-N5b: the seat catalog of this ship (the driver role is the pilot's: its grant carries flight control).
+    // Review r4 #6: a ship of the identity ledger (registered, or its registration pending or its teardown under way) keys
+    // its seats under its handle (the registration's rows): it publishes no legacy seat mapping.
+    if (Vehicle.GrantHandle || Vehicle.GrantGate != ESCGrantGate::Open)
+    {
+        UE_LOG(LogSCSeat, Display, TEXT("SEAT_CATALOG strict: no legacy seat mapping published (the seats are the handle's rows, handle=%llu)"), (unsigned long long)Vehicle.GrantHandle);
+        return;
+    }
     TArray<FSCGrantSeat> Catalog;
     const uint64 Ship = SCGrants::ShipId(Vehicle);
     for (const FRoute& R : Routes)
@@ -209,8 +216,9 @@ TArray<uint64> FSCSeatRuntime::SeatIds() const
 
 uint64 FSCSeatRuntime::FocusedSeat(const ASCFirstPersonCharacter& Character) const
 {
+    // Review r4 #15: the key a claim of it uses (ShipSeat under the handle for a registered ship), not the legacy id.
     const int32 Index = Focus(Character);
-    return Routes.IsValidIndex(Index) ? Routes[Index].SeatId : 0;
+    return Routes.IsValidIndex(Index) ? KeyOf(Routes[Index]).Id : 0;
 }
 
 void FSCSeatRuntime::RequestSeat(ASCFirstPersonCharacter& Character)
@@ -221,10 +229,11 @@ void FSCSeatRuntime::RequestSeat(ASCFirstPersonCharacter& Character)
     const TWeakPtr<FPendingGrant> Weak = SeatGrant;
     const FRoute& Route = Routes[Active];
     const FSCGrantKey Key = KeyOf(Route);
-    UE_LOG(LogSCSeat, Display, TEXT("SEAT_CLAIM route=%s seat=%016llx pilot=%d"), *Route.Entrance.Name, (unsigned long long)Route.SeatId,
+    UE_LOG(LogSCSeat, Display, TEXT("SEAT_CLAIM route=%s %s=%016llx pilot=%d"), *Route.Entrance.Name, SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id,
            Route.Definition.Role == ESCSeatRole::Driver);
-    // The ship's arbiter: its world's, or the immediate one for a local ship (no persistent identity).
-    ISCArbiter& Arbiter = SCGrants::For(Host.Get());
+    // The ship's arbiter: its world's, or the immediate one for a local ship (no persistent identity); the denying one while
+    // its placement is not registered yet or is being torn down (review r4 #4, #5).
+    ISCArbiter& Arbiter = SCGrants::ForNew(Host.Get());
     SeatShip = Host;
     // The cleanup handle outlives the vehicle and the character: whatever goes first, a grant this runtime no longer wants
     // goes back through the arbiter that made it, which keeps its fence until the release's terminal.
@@ -255,9 +264,10 @@ bool FSCSeatRuntime::ConsumeClaim(ASCFirstPersonCharacter& Character)
     if (!SeatGrant->bGranted)
     {
         ++GrantInfo.Denials;
-        GrantInfo.Denied = FString::Printf(TEXT("seat %016llx held (holder %llu)"), (unsigned long long)Route.SeatId, (unsigned long long)O.Holder);
-        UE_LOG(LogSCSeat, Display, TEXT("SEAT_DENIED route=%s seat=%016llx holder=%llu epoch=%llu tick=%llu"), *Route.Entrance.Name,
-               (unsigned long long)Route.SeatId, (unsigned long long)O.Holder, (unsigned long long)O.Epoch, (unsigned long long)O.Tick);
+        const FSCGrantKey Key = KeyOf(Route);
+        GrantInfo.Denied = FString::Printf(TEXT("%s %016llx held (holder %llu)"), SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id, (unsigned long long)O.Holder);
+        UE_LOG(LogSCSeat, Display, TEXT("SEAT_DENIED route=%s %s=%016llx holder=%llu epoch=%llu tick=%llu unknown=%d"), *Route.Entrance.Name, SCGrants::KindName(Key.Kind),
+               (unsigned long long)Key.Id, (unsigned long long)O.Holder, (unsigned long long)O.Epoch, (unsigned long long)O.Tick, O.bUnknown);
         SeatGrant.Reset();
         Stop(Character);
         return true;
@@ -275,7 +285,7 @@ bool FSCSeatRuntime::ConsumeClaim(ASCFirstPersonCharacter& Character)
     GrantInfo.Denied.Reset();
     if (!O.bImmediate)
         UE_LOG(LogSCSeat, Display, TEXT("SEAT_GRANTED route=%s seat=%016llx epoch=%llu tick=%llu pose_epoch=%llu flight_ship=%016llx flight_epoch=%llu"),
-               *Route.Entrance.Name, (unsigned long long)Route.SeatId, (unsigned long long)O.Epoch, (unsigned long long)O.Tick,
+               *Route.Entrance.Name, (unsigned long long)GrantInfo.Seat, (unsigned long long)O.Epoch, (unsigned long long)O.Tick,
                (unsigned long long)O.PoseEpoch, (unsigned long long)O.FlightShip, (unsigned long long)O.FlightEpoch);
     Begin(Character);
     return true;

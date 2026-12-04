@@ -15,6 +15,7 @@
 #include "Sim/UCSimRequests.h"
 #include "Sim/UCSimSession.h"
 #include "Sim/UCSimGame.h"
+#include "Sim/UCCanon.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Serialization/JsonReader.h"
@@ -501,6 +502,51 @@ bool FUCSimIdTest::RunTest(const FString&)
     }
     TestFalse(TEXT("a word refused"), Parse([](FJsonObject& B) { B.SetStringField(TEXT("entity"), TEXT("body")); }, Id, Error));
     TestFalse(TEXT("an overflowing string refused"), Parse([](FJsonObject& B) { B.SetStringField(TEXT("entity"), TEXT("18446744073709551616")); }, Id, Error));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCSimPoseParserTest, "UnrealCitizen.Sim.PoseParser", Flags)
+bool FUCSimPoseParserTest::RunTest(const FString&)
+{
+    // Review r4 #12: /sim/ship/create's pose is an external input: each coordinate an integer in its range (pos_mm: int64,
+    // exact; orientation: int32), the fields arrays of numbers. A fraction, a value out of range or a field of another type
+    // is refused with the reason, never truncated, wrapped or taken as omitted.
+    auto Parse = [](const TCHAR* Json, FString& Error) {
+        TSharedPtr<FJsonObject> B;
+        const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
+        FJsonSerializer::Deserialize(Reader, B);
+        Error.Reset();
+        return UCCanon::FRpcPoseParser::Parse(B, Error);
+    };
+    FString Error;
+    {
+        const TOptional<UCCanon::FCallerPose> P = Parse(TEXT("{\"pos_mm\": [1, -2, 400000], \"orientation\": [0, 0, 0, 1073741824]}"), Error);
+        if (TestTrue(TEXT("integers parse"), P.IsSet()))
+        {
+            TestEqual(TEXT("x"), P->PosMm()[0], int64(1));
+            TestEqual(TEXT("y"), P->PosMm()[1], int64(-2));
+            TestEqual(TEXT("w"), P->Orientation()[3], int32(1073741824));
+        }
+    }
+    TestTrue(TEXT("absent fields: zeros (the identity)"), Parse(TEXT("{}"), Error).IsSet());
+    {
+        // 2^53 + 1 is not a double: sent as a decimal string it arrives exactly.
+        const TOptional<UCCanon::FCallerPose> P = Parse(TEXT("{\"pos_mm\": [\"9007199254740993\", \"-9223372036854775808\", 0]}"), Error);
+        TestTrue(FString::Printf(TEXT("exact 64-bit strings (%s)"), *Error), P.IsSet() && P->PosMm()[0] == 9007199254740993ll && P->PosMm()[1] == MIN_int64);
+    }
+    TestFalse(TEXT("a fraction refused"), Parse(TEXT("{\"pos_mm\": [1.5, 0, 0]}"), Error).IsSet());
+    TestTrue(FString::Printf(TEXT("the reason names the field (%s)"), *Error), Error.Contains(TEXT("pos_mm")));
+    TestFalse(TEXT("a number past 2^53 refused (not exact)"), Parse(TEXT("{\"pos_mm\": [9007199254740994, 0, 0]}"), Error).IsSet());
+    TestFalse(TEXT("out of int64 refused"), Parse(TEXT("{\"pos_mm\": [1e30, 0, 0]}"), Error).IsSet());
+    TestFalse(TEXT("an overflowing string refused"), Parse(TEXT("{\"pos_mm\": [\"9223372036854775808\", 0, 0]}"), Error).IsSet());
+    TestFalse(TEXT("orientation out of int32 refused"), Parse(TEXT("{\"orientation\": [0, 0, 0, 2147483648]}"), Error).IsSet());
+    TestFalse(TEXT("orientation fraction refused"), Parse(TEXT("{\"orientation\": [0, 0, 0.25, 1]}"), Error).IsSet());
+    TestFalse(TEXT("pos_mm of another type refused, not taken as omitted"), Parse(TEXT("{\"pos_mm\": \"1,2,3\"}"), Error).IsSet());
+    TestFalse(TEXT("orientation of another type refused"), Parse(TEXT("{\"orientation\": {\"w\": 1}}"), Error).IsSet());
+    TestFalse(TEXT("an element of another type refused"), Parse(TEXT("{\"pos_mm\": [true, 0, 0]}"), Error).IsSet());
+    TestFalse(TEXT("a word refused"), Parse(TEXT("{\"pos_mm\": [\"x\", 0, 0]}"), Error).IsSet());
+    TestFalse(TEXT("null refused"), Parse(TEXT("{\"pos_mm\": null}"), Error).IsSet());
+    TestFalse(TEXT("two elements refused"), Parse(TEXT("{\"pos_mm\": [1, 2]}"), Error).IsSet());
     return true;
 }
 

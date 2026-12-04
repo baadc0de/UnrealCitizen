@@ -205,7 +205,7 @@ fn a_strict_session_takes_no_pilot_from_another_sessions_flight_control() {
     assert_eq!(ship_flight(token, h).epoch, 1);
     let p = step(strict.s);
     assert_eq!(pilot_events(&p, X), [UC_APPLIED]);
-    assert_eq!((pilot_of(strict.s, X), stored_pilot_epoch(strict.s, X, g)), (2, Some(1)));
+    assert_eq!((pilot_of(strict.s, X), stored_pilot_epoch(unsafe { &*strict.s }, X, g)), (2, Some(1)));
     // The legacy session is unchanged.
     assert_eq!(pilot_of(legacy.s, X), 1);
     assert_eq!(strict.close(), (UC_OK, UC_OK));
@@ -236,7 +236,7 @@ fn recreation_gives_a_new_handle_and_the_old_generation_transition_is_stale() {
         assert_eq!(ship_flight(token, h1).epoch, flight);
         let p = step(c.s);
         assert_eq!(pilot_events(&p, X), [UC_APPLIED]);
-        assert_eq!((pilot_of(c.s, X), stored_pilot_epoch(c.s, X, g1)), (2, Some(flight)));
+        assert_eq!((pilot_of(c.s, X), stored_pilot_epoch(unsafe { &*c.s }, X, g1)), (2, Some(flight)));
         let (_, release) = c.grant(UC_SHIP_SEAT, seat1, UC_RELEASE, v.terminal_epoch, 0);
         step(c.s);
         assert_eq!(c.view(UC_SHIP_SEAT, seat1, release).terminal, UC_GRANTED);
@@ -244,7 +244,7 @@ fn recreation_gives_a_new_handle_and_the_old_generation_transition_is_stale() {
         assert_eq!(ship_flight(token, h1).epoch, flight);
         let p = step(c.s);
         assert_eq!(pilot_events(&p, X), [UC_APPLIED]);
-        assert_eq!((pilot_of(c.s, X), stored_pilot_epoch(c.s, X, g1)), (0, Some(flight)));
+        assert_eq!((pilot_of(c.s, X), stored_pilot_epoch(unsafe { &*c.s }, X, g1)), (0, Some(flight)));
     }
     // The third claim, and X destroyed at the tick its transition is queued for: the destroy (admitted first) runs
     // before the system transition, which then executes STALE against the destroyed generation.
@@ -278,7 +278,7 @@ fn recreation_gives_a_new_handle_and_the_old_generation_transition_is_stale() {
     assert_eq!((v.terminal, v.flight_ship, v.flight_epoch), (UC_GRANTED, X, 1));
     let p = step(c.s);
     assert_eq!(pilot_events(&p, X), [UC_APPLIED]);
-    assert_eq!((pilot_of(c.s, X), stored_pilot_epoch(c.s, X, g2)), (2, Some(1)));
+    assert_eq!((pilot_of(c.s, X), stored_pilot_epoch(unsafe { &*c.s }, X, g2)), (2, Some(1)));
     // A delayed claim on h₁'s seat (a fresh request) is admitted and denied; its view shows the actor's current pose:
     // seated in (X, 2)'s seat.
     let (code, late) = c.grant(UC_SHIP_SEAT, seat1, UC_CLAIM, 0, 0);

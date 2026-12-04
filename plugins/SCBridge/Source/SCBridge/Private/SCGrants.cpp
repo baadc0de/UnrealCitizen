@@ -54,10 +54,12 @@ private:
     TSet<FSCGrantKey> Held;
 };
 
-/** Refuses everything inside the call: shared grants are configured but their session is not open (fail closed). */
+/** Refuses everything inside the call: shared grants are configured but their session is not open (fail closed); or, the
+ *  gate (review r4 #4, #5), a ship whose placement is not registered yet or is being torn down takes no new claim. */
 class FDenyingArbiter final : public ISCArbiter
 {
 public:
+    explicit FDenyingArbiter(bool bInGate = false) : bGate(bInGate) {}
     bool IsShared() const override { return true; }
     uint64 Actor() const override { return 0; }
     uint64 Claim(const FSCGrantKey& Key, FSCGrantDone Done, FSCGrantLost) override { return Refuse(Key, Done); }
@@ -71,7 +73,7 @@ public:
     void Abandon(uint64) override {}
     FSCGrantReleaser Releaser() override
     {
-        return [](const FSCGrantKey& Key, FSCGrantDone Done) { return SCGrants::Denying().Release(Key, MoveTemp(Done)); };
+        return [this](const FSCGrantKey& Key, FSCGrantDone Done) { return Release(Key, MoveTemp(Done)); }; // a static instance
     }
     bool Read(const FSCGrantKey&, FSCGrantView&) const override { return false; }
     void RegisterSeats(TConstArrayView<FSCGrantSeat>) override {}
@@ -79,15 +81,23 @@ public:
 private:
     uint64 Refuse(const FSCGrantKey& Key, const FSCGrantDone& Done)
     {
-        if (++Refusals <= 8 || Refusals % 100 == 0)
+        if (bGate)
+        {
+            UE_LOG(LogSCGrants, Display, TEXT("GRANTS_GATED %s %016llx refused: the ship's placement is not registered yet or is being torn down"),
+                   SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id);
+        }
+        else if (++Refusals <= 8 || Refusals % 100 == 0)
+        {
             UE_LOG(LogSCGrants, Error, TEXT("GRANTS_UNAVAILABLE %s %016llx refused (refusals=%d): the grant session is not open"),
                    SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id, Refusals);
+        }
         FSCGrantOutcome O;
         O.bImmediate = O.bUnknown = true;
         if (Done) Done(O);
         return 0;
     }
     int32 Refusals = 0;
+    bool bGate = false;
 };
 
 FImmediateArbiter& ImmediateArbiter()
@@ -98,6 +108,11 @@ FImmediateArbiter& ImmediateArbiter()
 FDenyingArbiter& DenyingArbiter()
 {
     static FDenyingArbiter A;
+    return A;
+}
+FDenyingArbiter& GateArbiter()
+{
+    static FDenyingArbiter A(/*bGate=*/true);
     return A;
 }
 TFunction<ISCArbiter*(const UObject*)>& Provider()
@@ -183,6 +198,10 @@ ISCArbiter& For(const ASCVehicle& Ship, ESCGrantKind Kind)
     }
     return For(&Ship);
 }
+
+bool RefusesNew(const ASCVehicle& Ship) { return Ship.GrantGate != ESCGrantGate::Open; }
+ISCArbiter& ForNew(const ASCVehicle* Ship) { return Ship && RefusesNew(*Ship) ? GateArbiter() : For(Ship); }
+ISCArbiter& ForNew(const ASCVehicle& Ship, ESCGrantKind Kind) { return RefusesNew(Ship) ? GateArbiter() : For(Ship, Kind); }
 
 bool IsLocal(const ASCVehicle& Ship)
 {

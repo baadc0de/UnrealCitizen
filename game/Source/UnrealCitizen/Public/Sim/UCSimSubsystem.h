@@ -133,6 +133,9 @@ public:
     static void SetToyForTests(bool bOn);
     /** Tests: the next fresh ship ids drawn (§3.1) are these, in order (an id made to collide with a live one). */
     static void ForceShipIdsForTests(TArray<uint64> Ids);
+    /** Tests (review r4 #2): the next bundle open is refused with Code: at once once the current session has closed (bSync,
+     *  as a configuration failure would be), or on its arrival from the background. */
+    static void RefuseNextOpenForTests(uint32 Code, bool bSync);
     /** -UCSessionMode=Legacy (test fixture): scenario bundles keep the legacy session. */
     static bool LegacyFixture();
     /** WP-F9 §2.3: replace the session by one on the bundle PackFile (its digest as hex), off the game thread; false with
@@ -156,16 +159,13 @@ public:
      *  that processing has returned (review r1 findings 1 and 5); the latch stops at once. */
     void RequestFailSession(uint32 Code, const FString& Why);
 
-    /** WP-F9 §3.6: an ad hoc ship at a canonical pose (the RPC caller is an input source): UC_CREATE under a fresh id (64
-     *  random bits, never zero; a create DENIED because the id is live draws again, at most 4 draws) or RequestedId, on the
-     *  identity path. Vehicle: a vehicle section id (case-insensitive) or its ordinal. Rows: the registration's (default:
-     *  one seat row per Seat pose of the vehicle, pilot 0). Returns the placement token (0 with OutError). */
-    uint64 PlaceShip(const FString& Vehicle, uint32 Frame, const int64 (&PosMm)[3], const int32 (&Orientation)[4], const TArray<UcShipResource>* Rows,
-                     uint64 RequestedId, FString& OutError, uint64& OutId);
-    /** The same with its typed inputs (§5) and, when Actor is set, an Unreal actor presenting it: after the create's
-     *  matched APPLIED the prepared vehicle is spawned at Actor's transform (presentation only), its rows come from the
-     *  production row builder, and the incarnation is registered and stamped on the actor; an actor that fails to load
-     *  tears the placement down (§3.5). bFailActorForTests forces that failure. */
+    /** WP-F9 §3.6: an ad hoc ship at a canonical pose (the RPC caller is an input source; the pose only from its parser,
+     *  review r4 #12): UC_CREATE under a fresh id (64 random bits, never zero; a create DENIED because the id is live draws
+     *  again, at most 4 draws) or RequestedId, on the identity path. Rows: the registration's (default: one seat row per
+     *  Seat pose of the vehicle, pilot 0). Returns the placement token (0 with OutError). When Actor is set, an Unreal actor
+     *  presents it: after the create's matched APPLIED the prepared vehicle is spawned at Actor's transform (presentation
+     *  only), its rows come from the production row builder, and the incarnation is registered and stamped on the actor; an
+     *  actor that fails to load tears the placement down (§3.5). bFailActorForTests forces that failure. */
     uint64 PlaceShipTyped(const UCCanon::FCanonContent& Vehicle, const UCCanon::FCanonContent& Frame, const UCCanon::FCallerPose& Pose,
                           const TArray<UcShipResource>* Rows, uint64 RequestedId, TOptional<FTransform> Actor, bool bFailActorForTests, FString& OutError,
                           uint64& OutId);
@@ -179,6 +179,9 @@ public:
     /** WP-F9 §3.6: teardown of the placement (InEpoch, Token); false with OutError when the reference is another session
      *  epoch's or its token resolves to nothing (the route's 409). */
     bool DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError);
+    /** Review r4 #3: the viewer was asked to remove a placement's actor (its owner's hook): the placement's teardown, which
+     *  removes the actor once the ship is Gone. A placement already leaving goes on as it is. */
+    void TeardownForViewer(uint64 InEpoch, uint64 Token);
     /** WP-F9 §5: compare the audit at every latch even outside automation (tests, RPC). */
     void SetAuditEveryFrame(bool bOn) { bAuditEveryFrame = bOn; }
     DECLARE_MULTICAST_DELEGATE_OneParam(FOnSession, UUCSimSubsystem&);
@@ -188,6 +191,14 @@ public:
     FOnSession OnSessionFailed;
     /** A bundle open in flight is cancelled: closed on arrival, never adopted (its scenario failed meanwhile, review r3 #8). */
     void CancelOpen();
+    /** Review r4 #2: a bundle open was refused — on its arrival (a missing or incompatible pack), or at once after the session
+     *  it replaced had closed (a configuration failure): the instance has no session; the scenario that owns it fails. */
+    FOnSession OnOpenRefused;
+    /** Review r4 #1: the scenario that owns the bundle session has ended (failed): that session closes (its placements'
+     *  actors removed, their handles retired by the detach), an open in flight is closed on arrival, and the instance
+     *  returns to the legacy session on the built-in content unless it failed closed. A later restart opens the legacy
+     *  session, never the ended run's bundle. Nothing without a bundle session. */
+    void EndBundle(const FString& Why);
     /** Commands kept for the next frame after a busy submit. */
     int32 PendingFrameCommands() const { return FrameCommands.Num(); }
     /** Toy content creates (WP-F1) that were not admitted or did not apply; zero in a healthy session. */
@@ -289,6 +300,12 @@ private:
     bool bFailPending = false;
     uint32 PendingFailCode = 0;
     FString PendingFailWhy;
+    /** The session a pending failure belongs to (review r4 #7): one requested for another epoch is discarded. */
+    uint64 PendingFailEpoch = 0;
+    /** EndBundle cancelled an open in flight: the legacy session opens once that open has arrived and closed (PollOpen). */
+    bool bLegacyAfterOpen = false;
+    /** A bundle open refused after the session it replaced closed: recorded, logged and broadcast (OnOpenRefused). */
+    bool RefuseOpen(uint32 Code, const FString& Why, FString& OutError);
     /** Applies a recorded fail-closed request: true when the session was closed (the caller stops). */
     bool ApplyPendingFail();
     /** The viewer instances of this session's placements are removed and their jobs dropped (a close or replacement:

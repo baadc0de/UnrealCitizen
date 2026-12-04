@@ -272,7 +272,9 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
             State.Group == ESCShipDoorGroup::Exterior && LocalUse.IsSet() && IsInsideLightArea(LocalUse.GetValue());
         State.bActorOpenedWithoutAccess = bOpen && !AsActor.IsNone() && IsDoorLocked(Index) && !bOwnerCargoOpen && !bOwnerEgress;
     }
-    if (bOwnerCargoOpen && IsDoorLocked(Index))
+    // The playback-driven unlock and relock are legacy only (review r4 #10): a strict door's relock is armed by its accepted
+    // cargo transition alone (IssueDoorGrant), never from the rendered lock after a playback.
+    if (bOwnerCargoOpen && IsDoorLocked(Index) && !IsStrictDoor(Index))
     {
         SetDoorLocked(Index, false);
         ShipDoors[Index].bCargoRelock = true;
@@ -294,7 +296,10 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
             if (bTargetToggle) bTargetOpen = !IsDoorOpen(TargetDoor);
             // A batch order (sc.Doors.Play) gives its doors their own targets: a link does not reverse one of them.
             if (const bool* Wanted = DoorOrderBatch.Find(TargetDoor); Wanted && *Wanted != bTargetOpen) continue;
-            bHandled = IsDoorOpen(TargetDoor) == bTargetOpen || PlayDoor(TargetDoor, bTargetOpen, 0.f, Depth + 1, AsActor, LocalUse, bCargoAccess);
+            // A strict linked door is presentation here: the cargo access (its unlock and relock) is not forwarded to it
+            // (review r4 #10); its registrar state is its own orders'.
+            bHandled = IsDoorOpen(TargetDoor) == bTargetOpen ||
+                       PlayDoor(TargetDoor, bTargetOpen, 0.f, Depth + 1, AsActor, LocalUse, bCargoAccess && !IsStrictDoor(TargetDoor));
         }
         UE_LOG(LogTemp, Display, TEXT("DOOR_PORT_LINK source=%s slot=%s port=%s target=%s target_slot=%s handled=%d depth=%d"), *Rig->OwnerEntity,
                *L.SourceSlot.ToString(), *L.TargetPort, Target && Target->IsValid() ? *(*Target)->OwnerEntity : TEXT("-"), *L.TargetSlot.ToString(),

@@ -165,6 +165,11 @@ SCBRIDGE_API ISCArbiter& For(const ASCVehicle* Ship);
  *  world's. Elsewhere For(Ship). Use it at every choice that names a key (claims, writes, authority checks, renewals,
  *  releases, cleanup); the per-actor overload remains only where no key is involved. */
 SCBRIDGE_API ISCArbiter& For(const ASCVehicle& Ship, ESCGrantKind Kind);
+/** Review r4 #4, #5: the arbiter for a NEW claim, write or use of Ship's resources: the denying one while the ship's placement
+ *  is not registered yet or is being torn down (ASCVehicle::GrantGate), else For. Releases, reads and cleanup keep For. */
+SCBRIDGE_API bool RefusesNew(const ASCVehicle& Ship);
+SCBRIDGE_API ISCArbiter& ForNew(const ASCVehicle* Ship);
+SCBRIDGE_API ISCArbiter& ForNew(const ASCVehicle& Ship, ESCGrantKind Kind);
 /** WP-F9 §3.7, §4.3: WorldContext's game instance runs a bundle session (the application's query; false without one). */
 SCBRIDGE_API bool IsBundleWorld(const UObject* WorldContext);
 SCBRIDGE_API void SetStrictQuery(TFunction<bool(const UObject* WorldContext)> Query);
