@@ -8,6 +8,8 @@
 #include "Serialization/JsonSerializer.h"
 #include "Components/LightComponent.h"
 #include "Components/LocalLightComponent.h"
+#include "Engine/Scene.h" // ELightUnits
+#include "Engine/Texture2D.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "HAL/IConsoleManager.h"
 #include "LightDefinitions.h" // light function atlas capacities (engine fork, WP-E1 E1-1)
@@ -187,7 +189,9 @@ bool FSCLights::Verify(ASCVehicle* Vehicle)
         const auto* Local = Cast<ULocalLightComponent>(Light);
         OK &= (Local != nullptr) == Want.Local && (!Local || Local->IntensityUnits == ELightUnits::Candelas);
         OK &= State.bFallbackShadow == Want.Shadow;
-        OK &= bool(Light->CastShadows) == (Want.Shadow || USCViewerSettings::Get()->bShadowAllLights); // authored rule (WP-L1), or every light (look, D15)
+        // The authored rule (WP-L1), or every light (the look, D15) while MegaLights is active.
+        OK &= bool(Light->CastShadows) ==
+              FSCLights::CastsShadow(Want.Shadow, FSCLights::EveryLightCastsNow(Vehicle->bMegaLightsActive));
         Disabled += !Light->IsVisible();
         Fallback += Want.Shadow;
         Shadowed += bool(Light->CastShadows);

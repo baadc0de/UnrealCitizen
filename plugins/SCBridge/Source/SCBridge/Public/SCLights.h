@@ -16,7 +16,46 @@ class SCBRIDGE_API FSCLights
 public:
     /** Component tag prefix naming the entity an attached light rides (`parent_entity_id`, WP-P5). */
     static constexpr const TCHAR* RidesTagPrefix = TEXT("SCRides:");
+    /** Whether every local light casts shadows (the look, D15: USCViewerSettings::bShadowAllLights): only while
+     *  MegaLights shades the lights, which traces their shadows at a fixed cost. Without it (no hardware ray tracing:
+     *  Basic lighting) each caster is a virtual shadow map, and a hangar has hundreds of lights. Pure. */
+    static constexpr bool EveryLightCasts(bool bShadowAllLights, bool bMegaLightsActive) { return bShadowAllLights && bMegaLightsActive; }
+    /** Whether a local light casts shadows: the authored casters always, the others when every light does. Pure. */
+    static constexpr bool CastsShadow(bool bAuthoredCaster, bool bEveryLightCasts) { return bAuthoredCaster || bEveryLightCasts; }
+    /** Console overrides of the two decisions below, for this session: never saved, and never written to the settings
+     *  (`sc.Look.ShadowAll 2` sets both, for the fallback of before holistic review REND-7; `sc.Look.Confine` the second). */
+    struct FPolicyOverride
+    {
+        TOptional<bool> EveryLightCasts;
+        TOptional<bool> Confine;
+    };
+    static FPolicyOverride& PolicyOverride();
+    /** The decision in effect: the override, else EveryLightCasts of the setting. The importer, RefreshShadows and Verify
+     *  all cast by CastsShadow(authored, this). */
+    static bool EveryLightCastsNow(bool bMegaLightsActive);
+    /** Whether area-only lights are confined to their room's lighting channel (WP-L1) now: the override, else the
+     *  setting (USCViewerSettings::bConfineLightsToRooms, off). The look confines nothing because every light is shadowed
+     *  there. Without MegaLights the unauthored lights are not, and area-only lights then reach through walls; confinement
+     *  is still not forced on there, because with per-component channels a ship's rooms lose the hangar's light and its
+     *  canopy reads black from outside (PR #117 round 1; measured in viewer/README.md). */
+    static bool ConfinesLightsNow();
+    /** The light policy of the machine the vehicle now runs on (after every load; a prepared level saved the policy of the
+     *  machine that prepared it): Vehicle->bMegaLightsActive, each local light's shadow (CastsShadow) and each light's
+     *  lighting channels (FSCLightAreas::ConfineLights). */
     static void RefreshShadows(ASCVehicle* Vehicle);
+    /** RefreshShadows for a given MegaLights state (the live one is SCLightJson::MegaLightsActive). Both mark the vehicle
+     *  for FollowMegaLights' next reconciliation. */
+    static void RefreshShadows(ASCVehicle* Vehicle, bool bMegaLightsActive);
+    /** MegaLights can change after a load (console, a route's `r.MegaLights.Allowed 0`, Basic lighting switched at run
+     *  time), and a vehicle can finish loading between two ticks (a load pumped by WaitForLoad) under a state the next
+     *  tick no longer has. In World only: when the state differs from the one this world last saw, every vehicle of World
+     *  whose policy was applied for the other state is refreshed; and every vehicle RefreshShadows marked since (each load
+     *  does) is reconciled with the state, changed or not. Returns how many vehicles were refreshed. The viewer
+     *  subsystem's tick calls FollowMegaLightsLive with its game world (PR #117 rounds 2 and 3). */
+    static int32 FollowMegaLights(UWorld* World, bool bMegaLightsActive);
+    /** Marks a vehicle whose policy was just applied (an import, RefreshShadows) for the next FollowMegaLights of its world. */
+    static void NoteMegaLightsPolicy(ASCVehicle* Vehicle);
+    static void FollowMegaLightsLive(UWorld* World);
     /** Put the light's authored state StateKey (`defaultState`, `auxiliaryState`, `emergencyState`, ...) on light Index of
      *  Vehicle->LightStates: intensity (StateCandela), colour and style. False when the light authors no such state. */
     static bool ApplyState(ASCVehicle* Vehicle, int32 Index, FName StateKey);

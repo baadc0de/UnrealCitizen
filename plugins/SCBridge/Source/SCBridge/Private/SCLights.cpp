@@ -1,6 +1,8 @@
 // WP-O1-4c-3a: the runtime half of the lights (SCLights.h), split from SCLightImporter.cpp.
 #include "SCLights.h"
+#include "UObject/UObjectIterator.h"
 #include "SCLightJson.h"
+#include "SCLightAreas.h"
 #include "Dom/JsonObject.h"
 #include "EngineUtils.h"
 #include "SCViewerSettings.h"
@@ -52,18 +54,40 @@ bool SCLightJson::ConsoleEnabled(const TCHAR* Name)
     const auto* CVar = IConsoleManager::Get().FindConsoleVariable(Name);
     return CVar && CVar->GetInt() != 0;
 }
+namespace
+{
+// A console variable found once and read live (the tick asks every frame: the console manager warns at 500 lookups by
+// name, PR #117 round 3). Looked up again while the renderer has not registered it yet.
+struct FCachedConsoleVariable
+{
+    const TCHAR* Name;
+    IConsoleVariable* Var = nullptr;
+    bool Enabled()
+    {
+        if (!Var) Var = IConsoleManager::Get().FindConsoleVariable(Name);
+        return Var && Var->GetInt() != 0;
+    }
+};
+}
+SCLightJson::FMegaLightsGate SCLightJson::FMegaLightsGate::Live()
+{
+    static FCachedConsoleVariable EnableForProject{TEXT("r.MegaLights.EnableForProject")}, Allowed{TEXT("r.MegaLights.Allowed")},
+        HardwareRayTracing{TEXT("r.MegaLights.HardwareRayTracing")};
+    FMegaLightsGate G;
+    G.bRHI = !GUsingNullRHI;
+    G.bEnableForProject = EnableForProject.Enabled();
+    G.bAllowed = Allowed.Enabled();
+    G.bShaders = ShouldCompileMegaLightsShaders(GMaxRHIShaderPlatform);
+    G.bRayTracing = IsRayTracingEnabled(GMaxRHIShaderPlatform);
+    G.bHardwareRayTracing = HardwareRayTracing.Enabled();
+    G.bInlineRayTracing = CanUseInlineRayTracing(GMaxRHIShaderPlatform);
+    return G;
+}
 bool SCLightJson::MegaLightsActive()
 {
-    // Project-level Viewer policy; the Viewer PPV does not override MegaLights.
-    // Match scalability, shader-platform and tracing gates, not just the project preference.
-    if (GUsingNullRHI || !ConsoleEnabled(TEXT("r.MegaLights.EnableForProject")) || !ConsoleEnabled(TEXT("r.MegaLights.Allowed")) ||
-        !ShouldCompileMegaLightsShaders(GMaxRHIShaderPlatform))
-        return false;
-    const bool Hardware =
-        IsRayTracingEnabled() && ConsoleEnabled(TEXT("r.MegaLights.HardwareRayTracing")) &&
-        (GRHISupportsRayTracingShaders || (GRHISupportsInlineRayTracing && ConsoleEnabled(TEXT("r.MegaLights.HardwareRayTracing.Inline"))));
-    const bool Software = ConsoleEnabled(TEXT("r.MegaLights.SoftwareRayTracing.Allow")) && DoesProjectSupportDistanceFields();
-    return Hardware || Software;
+    // The machine's MegaLights as the fork decides it (PR #117 round 2: it once asked for ray-generation shaders or a
+    // variable the fork does not register, so an inline-only run lost the look's shadows).
+    return FMegaLightsGate::Live().Active();
 }
 bool SCLightJson::HasAuthoredModel(const FLightJson& J)
 {
@@ -211,19 +235,136 @@ bool FSCLights::ApplyState(ASCVehicle* Vehicle, int32 Index, FName StateKey)
     ApplyStyle(Vehicle, Index);
     return true;
 }
+static FSCLights::FPolicyOverride GPolicyOverride; // the console's, for this session
+FSCLights::FPolicyOverride& FSCLights::PolicyOverride()
+{
+    return GPolicyOverride;
+}
+bool FSCLights::EveryLightCastsNow(bool bMegaLightsActive)
+{
+    return GPolicyOverride.EveryLightCasts.IsSet() ? GPolicyOverride.EveryLightCasts.GetValue()
+                                                   : EveryLightCasts(USCViewerSettings::Get()->bShadowAllLights, bMegaLightsActive);
+}
+bool FSCLights::ConfinesLightsNow()
+{
+    return GPolicyOverride.Confine.IsSet() ? GPolicyOverride.Confine.GetValue() : USCViewerSettings::Get()->bConfineLightsToRooms;
+}
 void FSCLights::RefreshShadows(ASCVehicle* Vehicle)
 {
-    Vehicle->bMegaLightsActive = MegaLightsActive();
+    RefreshShadows(Vehicle, MegaLightsActive());
+}
+// Vehicles whose policy was applied since their world's last reconciliation (FollowMegaLights).
+static TSet<TWeakObjectPtr<ASCVehicle>> GMegaLightsPending;
+static void ApplyShadowPolicy(ASCVehicle* Vehicle, bool bMegaLightsActive);
+void FSCLights::RefreshShadows(ASCVehicle* Vehicle, bool bMegaLightsActive)
+{
+    if (!Vehicle) return;
+    NoteMegaLightsPolicy(Vehicle);
+    ApplyShadowPolicy(Vehicle, bMegaLightsActive);
+}
+void FSCLights::NoteMegaLightsPolicy(ASCVehicle* Vehicle)
+{
+    if (Vehicle) GMegaLightsPending.Add(Vehicle);
+}
+static void ApplyShadowPolicy(ASCVehicle* Vehicle, bool bMegaLightsActive)
+{
+    Vehicle->bMegaLightsActive = bMegaLightsActive;
+    const bool bEvery = FSCLights::EveryLightCastsNow(Vehicle->bMegaLightsActive);
     for (const auto& State : Vehicle->LightStates)
         if (auto* Local = Cast<ULocalLightComponent>(State.Component))
-            Local->SetCastShadows(State.bFallbackShadow || USCViewerSettings::Get()->bShadowAllLights);
+            Local->SetCastShadows(FSCLights::CastsShadow(State.bFallbackShadow, bEvery));
+    FSCLightAreas::ConfineLights(Vehicle);
+}
+
+int32 FSCLights::FollowMegaLights(UWorld* World, bool bMegaLightsActive)
+{
+    if (!World) return 0;
+    // The state this world last saw (a PIE session's world and the editor's are apart; stale worlds dropped).
+    static TMap<TWeakObjectPtr<UWorld>, bool> LastSeen;
+    for (auto It = LastSeen.CreateIterator(); It; ++It)
+        if (!It.Key().IsValid()) It.RemoveCurrent();
+    const bool* Last = LastSeen.Find(World);
+    const bool bChanged = !Last || *Last != bMegaLightsActive;
+    LastSeen.Add(World, bMegaLightsActive);
+    int32 Refreshed = 0;
+    auto Reconcile = [&](ASCVehicle* Vehicle) {
+        if (Vehicle->bMegaLightsActive == bMegaLightsActive) return;
+        ApplyShadowPolicy(Vehicle, bMegaLightsActive);
+        ++Refreshed;
+    };
+    for (auto It = GMegaLightsPending.CreateIterator(); It; ++It)
+    {
+        ASCVehicle* Vehicle = It->Get();
+        if (!IsValid(Vehicle)) It.RemoveCurrent();
+        else if (Vehicle->GetWorld() == World)
+        {
+            Reconcile(Vehicle); // loaded since the last tick: whatever the state did meanwhile
+            It.RemoveCurrent();
+        }
+    }
+    if (bChanged)
+        for (TActorIterator<ASCVehicle> It(World); It; ++It) Reconcile(*It);
+    return Refreshed;
+}
+void FSCLights::FollowMegaLightsLive(UWorld* World)
+{
+    if (!World) return;
+    const bool bNow = MegaLightsActive();
+    if (const int32 Refreshed = FollowMegaLights(World, bNow))
+        UE_LOG(LogTemp, Display, TEXT("LOOK megalights_followed active=%d vehicles_refreshed=%d"), bNow, Refreshed);
+}
+
+// Applies the policy to every vehicle of the world and logs what is in effect.
+static void RefreshLightPolicy(UWorld* World)
+{
+    int32 Vehicles = 0, Lights = 0, Casting = 0, Confined = 0;
+    if (World)
+        for (TActorIterator<ASCVehicle> It(World); It; ++It, ++Vehicles)
+        {
+            FSCLights::RefreshShadows(*It);
+            for (const auto& State : It->LightStates)
+                if (const ULightComponent* Light = State.Component)
+                {
+                    ++Lights;
+                    Casting += bool(Light->CastShadows);
+                    Confined += !(Light->LightingChannels.bChannel0 && Light->LightingChannels.bChannel1 && Light->LightingChannels.bChannel2);
+                }
+        }
+    const FSCLights::FPolicyOverride& O = GPolicyOverride;
+    UE_LOG(LogTemp, Display,
+           TEXT("LOOK shadow_all=%d confine=%d override_every=%d override_confine=%d megalights_active=%d vehicles=%d lights=%d casting=%d confined=%d"),
+           USCViewerSettings::Get()->bShadowAllLights, USCViewerSettings::Get()->bConfineLightsToRooms,
+           O.EveryLightCasts.IsSet() ? int32(O.EveryLightCasts.GetValue()) : -1, O.Confine.IsSet() ? int32(O.Confine.GetValue()) : -1,
+           SCLightJson::MegaLightsActive(), Vehicles, Lights, Casting, Confined);
 }
 
 static FAutoConsoleCommandWithWorldAndArgs GSCLookShadowAll(
-    TEXT("sc.Look.ShadowAll"), TEXT("sc.Look.ShadowAll <0|1>: every ship light casts shadows (look) or only the authored casters"),
+    TEXT("sc.Look.ShadowAll"),
+    TEXT("sc.Look.ShadowAll <0|1|2>: 1 every ship light casts shadows while MegaLights is active (the look), 0 only the authored "
+         "casters, 2 every light also without MegaLights and nothing confined (a comparison for this session, the fallback before "
+         "REND-7: it overrides both decisions and changes no setting)"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
-        USCViewerSettings::Get()->bShadowAllLights = !Args.IsValidIndex(0) || FCString::Atoi(*Args[0]) != 0;
-        int32 Vehicles = 0;
-        for (TActorIterator<ASCVehicle> It(World); It; ++It, ++Vehicles) FSCLights::RefreshShadows(*It);
-        UE_LOG(LogTemp, Display, TEXT("LOOK shadow_all=%d vehicles=%d"), USCViewerSettings::Get()->bShadowAllLights, Vehicles);
+        const int32 Mode = Args.IsValidIndex(0) ? FCString::Atoi(*Args[0]) : 1;
+        // 2 is a comparison, not a preference: both decisions are overridden for the session and the settings (which a
+        // later load saves) are left as they are. 0 and 1 set the preference, as before, and end the comparison.
+        GPolicyOverride = FSCLights::FPolicyOverride();
+        if (Mode == 2)
+        {
+            GPolicyOverride.EveryLightCasts = true;
+            GPolicyOverride.Confine = false;
+        }
+        else
+            USCViewerSettings::Get()->bShadowAllLights = Mode != 0;
+        RefreshLightPolicy(World);
+    }));
+static FAutoConsoleCommandWithWorldAndArgs GSCLookConfine(
+    TEXT("sc.Look.Confine"),
+    TEXT("sc.Look.Confine <auto|0|1>: area-only lights confined to their room's lighting channel (WP-L1) for this session; auto = the setting"),
+    FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
+        if (Args.IsValidIndex(0))
+        {
+            if (Args[0] == TEXT("auto")) GPolicyOverride.Confine.Reset();
+            else GPolicyOverride.Confine = FCString::Atoi(*Args[0]) != 0;
+        }
+        RefreshLightPolicy(World);
     }));

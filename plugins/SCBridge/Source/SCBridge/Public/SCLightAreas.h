@@ -68,6 +68,12 @@ public:
     /** Classify every light and primitive of the vehicle by room and set their lighting channels; lights of the world
      *  that belong to no vehicle (hangar, sun) are extended to every channel. A vehicle without volumes is left alone. */
     static void Apply(ASCVehicle* Vehicle);
+    /** The lights' half of Apply, from saved state (each light's bAreaOnly / bInsideArea / AreaRoom, the vehicle's
+     *  LightRoomChannels): an area-only light takes its room's channel (0 outside every room) while lights are confined
+     *  (FSCLights::ConfinesLightsNow: the setting, or the session's override), every other light all three. Apply
+     *  ends with it, and FSCLights::RefreshShadows runs it after every load, since a prepared level saved the channels of
+     *  the machine that prepared it. A vehicle without rooms is left alone. Returns the lights confined. */
+    static int32 ConfineLights(ASCVehicle* Vehicle, int32* OutInside = nullptr, int32* OutOutside = nullptr, int32* OutEverywhere = nullptr);
     /** Rooms -> lighting channel 1 or 2. Reach holds one (room A, room B) entry per area-only light of A that reaches B;
      *  the colouring minimises the reaching lights between rooms that share a channel (every colouring is tried up to
      *  MaxExactRooms rooms; greedy above), ties to the more balanced split, the first room on channel 1. Conflicts =
