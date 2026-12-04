@@ -2,7 +2,8 @@
 //! are `<UC_PREPARED_PACKS>/<scenario>/bundle.ucpack`, default this checkout's `game/Content/SCPacks`. WP-F8 PR 2 split
 //! the route: `phase1_route` holds the Golem, `phase1_clearance` the C2 (and the Golem), so the brief's figures with the
 //! C2's reach (`S` = 551,525 mm, the largest `S_W` 146,134 s-units) are `phase1_clearance`'s when it binds the same
-//! environments (implementation note f2). Run with
+//! environments (implementation note f2). The decoded bytes are admitted unchanged (a pack without its landing sections
+//! is refused), and each scenario must hold its ships and give its figures (review r3 of PR #111, finding 3). Run with
 //! `scripts/test.ps1 -Profile archive -Package uc-rules -Expr 'binary(=landing_real)' -Pass '--run-ignored only'`.
 //! - **Content resources**: every pad's and frame aperture's id (distinct, non-zero), the pad table (Green Glade's
 //!   exterior 4, Lorville 1, the large hangar 1; all usable), the gate pad's quaternion against an independent `f64`
@@ -19,14 +20,29 @@ use uc_rules::flight::Quat;
 use uc_rules::landing::resources::is_rotation;
 use uc_rules::{Content, Requirements};
 
-fn prepared(scenario: &str) -> Option<(Bundle, [u8; 32], bool)> {
+/// The prepared bundle's bytes, decoded and returned unchanged with their digest.
+fn prepared(scenario: &str) -> Option<(Bundle, [u8; 32])> {
     let dir = std::env::var("UC_PREPARED_PACKS").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../game/Content/SCPacks").into());
     let bytes = std::fs::read(format!("{dir}/{scenario}/bundle.ucpack")).ok()?;
     let (b, d) = Bundle::decode(&bytes).expect("the prepared bundle decodes");
-    // A bundle prepared before PR 1 has no landing sections: its figures are printed with inert ones (zero bands).
-    let prepared = b.sections.iter().any(|s| matches!(s.body, Body::Landing(_)));
-    let b = if prepared { b } else { uc_rules::landing::with_inert_landings(b) };
-    Some((b, *d.as_bytes(), prepared))
+    Some((b, *d.as_bytes()))
+}
+/// What each named scenario must hold and give: its ships, `R_max`, `B_max`, `S` (mm) and the largest `S_W` (s-units).
+struct Expected {
+    ships: &'static [&'static str],
+    r_max: i64,
+    b_max: i64,
+    s: i64,
+    s_w: u128,
+}
+fn expected(scenario: &str) -> Expected {
+    match scenario {
+        "phase1_route" => Expected { ships: &["DRAK_Golem"], r_max: 9_432, b_max: 326, s: 494_080, s_w: 142_237 },
+        "phase1_clearance" => {
+            Expected { ships: &["CRUS_Starlifter_C2", "DRAK_Golem"], r_max: 66_134, b_max: 1_069, s: 551_525, s_w: 146_134 }
+        }
+        other => panic!("no figures for {other}"),
+    }
 }
 fn independent(a: [[i32; 3]; 3]) -> Quat {
     let m = |r: usize, c: usize| f64::from(a[c][r]) / 1e6;
@@ -62,12 +78,20 @@ fn the_clearance_bundles_content_resources_and_bounds() {
 }
 
 fn check(scenario: &str) {
-    let Some((bundle, digest, prepared)) = prepared(scenario) else { panic!("no prepared {scenario} bundle (UC_PREPARED_PACKS)") };
-    let has_c2 = bundle.sections.iter().any(|s| s.id == "CRUS_Starlifter_C2");
-    println!("{scenario}: the C2 {}", if has_c2 { "present" } else { "absent" });
+    let Some((bundle, digest)) = prepared(scenario) else { panic!("no prepared {scenario} bundle (UC_PREPARED_PACKS)") };
+    let want = expected(scenario);
+    let mut ships: Vec<&str> = bundle.sections.iter().filter(|s| matches!(s.body, Body::Vehicle(_))).map(|s| s.id.as_str()).collect();
+    ships.sort();
+    assert_eq!(ships, want.ships, "{scenario}: its ships");
     let t = Instant::now();
-    let c = Content::new(bundle, digest, &Requirements::rules()).expect("the route bundle is admitted");
-    println!("Content::new {:.1} ms (landing sections prepared: {prepared})", t.elapsed().as_secs_f64() * 1e3);
+    let c = Content::new(bundle, digest, &Requirements::rules())
+        .unwrap_or_else(|e| panic!("{scenario}: the prepared bundle as written is admitted (a pack without landing sections is refused): {e}"));
+    println!("Content::new {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    for k in 0..c.vehicles() as u32 {
+        let ship = c.vehicle_id(k).unwrap();
+        let l = c.vehicle_landing(k).unwrap_or_else(|| panic!("{ship}: its landing section"));
+        assert!(l.n() >= 3 && l.sprung().all(|(_, s)| s.lengths_mm[2] > s.lengths_mm[1]), "{ship}: its authored springs");
+    }
     let l = c.landing();
     // ---- Content resources ----
     let mut per_env = std::collections::BTreeMap::<u32, usize>::new();
@@ -136,8 +160,10 @@ fn check(scenario: &str) {
             d.body, d.inner_mm, d.outer_mm
         );
     }
-    let mut charges = a.charges.clone();
+    let mut charges = uc_rules::landing::admission::all_charges(c.bundle(), c.frames()).unwrap();
     charges.sort_by_key(|c| std::cmp::Reverse(c.s_units));
+    let largest = a.charges.iter().map(|c| c.s_units).max().unwrap();
+    assert_eq!(largest, charges[0].s_units, "admission's per-cluster rows hold the largest pair");
     for ch in &charges {
         println!("S_W(frame {}, environment frame {}) = {} s-units ({:.1} µm)", ch.from, ch.environment_frame, ch.s_units, ch.s_units as f64 / 3_600.0);
     }
@@ -148,13 +174,8 @@ fn check(scenario: &str) {
     if let Some(inner) = a.depth.iter().find(|d| d.body == hurston).and_then(|d| d.inner_mm) {
         assert_eq!(inner / 100, 9_989_887, "998,988.8 m inside the sphere (the margin's floor in mm, less 1)");
     }
-    if prepared && has_c2 {
-        assert_eq!((a.ships.r_max_mm, a.ships.b_max_mm), (66_134, 1_069));
-        assert_eq!(a.ships.s_base_mm(), 551_525);
-        if env_of("rs_ext_hur-l1").is_some() && env_of("hangar_lrgfrnt").is_some() {
-            assert_eq!(charges[0].s_units, 146_134, "§3.3: the largest S_W with the C2's reach");
-        }
-    }
+    assert_eq!((a.ships.r_max_mm, a.ships.b_max_mm, a.ships.s_base_mm()), (want.r_max, want.b_max, want.s), "{scenario}: R_max, B_max, S");
+    assert_eq!(largest, want.s_w, "{scenario}: the largest S_W");
 
     // ---- The broad phase (WP-F8 §4.5) ----
     let n: usize = c.environments().iter().map(|p| p.objects.iter().map(|o| o.triangles.len() + o.open_triangles.as_ref().map_or(0, Vec::len)).sum::<usize>()).sum();

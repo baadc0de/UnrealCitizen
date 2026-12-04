@@ -120,9 +120,13 @@ try {
             if (!$same) { $landingEqual = $false; Write-Host "Windows[$i] $($winLanding[$i])"; Write-Host "Linux[$i]   $($linLanding[$i])" }
         }
         $winLanding | Out-Host
+        # The witness ran when it printed the bundle's digest and its figures (review r3 of PR #111, finding 8): a scenario
+        # without pads is valid, so the pad count is reported, not required.
         $pads = @($winLanding | Where-Object { $_ -match '^landing route pad ' })
-        if (!$landingEqual -or $winLandingExit -ne 0 -or $linLandingExit -ne 0 -or !$pads.Count) {
-            throw "Landing check failed (Windows exit $winLandingExit, Linux exit $linLandingExit, equal $landingEqual, $($pads.Count) pads)"
+        $ran = @($winLanding | Where-Object { $_ -match '^landing bundle [0-9a-f]{64}$' }).Count -eq 1 -and
+            @($winLanding | Where-Object { $_ -match '^landing route figures ' }).Count -eq 1
+        if (!$landingEqual -or $winLandingExit -ne 0 -or $linLandingExit -ne 0 -or !$ran) {
+            throw "Landing check failed (Windows exit $winLandingExit, Linux exit $linLandingExit, equal $landingEqual, witness ran $ran)"
         }
         Write-Host "LANDING PASS ($landingRecord): $($pads.Count) pads, every line equal on both targets ($($winLanding.Count) lines)"
     }
