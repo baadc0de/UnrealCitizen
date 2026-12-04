@@ -36,6 +36,7 @@
 #include "SCViewerExposure.h"
 #include "SCStarEngine.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInstance.h"
 #include "Engine/Texture.h"
@@ -254,9 +255,11 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookExposure(
     }));
 
 // sc.Look.SSDO <game|off>: the game's screen-space directional occlusion (fixture radius, strength and amounts on the engine fork's SSDO,
-// WP-E1 E1-7; it replaces Lumen's short-range AO term by term) or none (the look, D15). Also the setting later volumes are installed with.
+// WP-E1 E1-7; it replaces Lumen's short-range AO term by term where that is not traced: the look, owner 2026-11-19, plan D15) or
+// none (diagnostics: Lumen's screen-space short-range AO returns). Also the setting later volumes are installed with.
 static FAutoConsoleCommandWithWorldAndArgs GSCLookSSDO(
-    TEXT("sc.Look.SSDO"), TEXT("sc.Look.SSDO <game|off>: the game's screen-space directional occlusion on the viewer volume, or none (the look)"),
+    TEXT("sc.Look.SSDO"),
+    TEXT("sc.Look.SSDO <game|off>: the game's screen-space directional occlusion on the viewer volume (the look), or none (diagnostics)"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
         const bool bGame = Args.IsValidIndex(0) && (Args[0] == TEXT("game") || Args[0] == TEXT("1"));
         USCViewerSettings::Get()->bStarEngineSSDO = bGame;
@@ -475,8 +478,9 @@ void SCLook::ApplyBasicLighting()
     auto Set = [&Console](const TCHAR* Name, float Value) {
         if (IConsoleVariable* Var = Console.FindConsoleVariable(Name)) Var->Set(Value, ECVF_SetByCode);
     };
-    // Every light keeps its virtual shadow map; up to 32 lights per pixel get filtered shadows (the engine's maximum; 16
-    // overflowed in dense hangar views and left the lights beyond them unshadowed there).
+    // Only the authored casters keep a virtual shadow map here (FSCLights::EveryLightCasts: the look's "every light casts"
+    // needs MegaLights; a hangar has hundreds of lights). Up to 32 lights per pixel get filtered shadows (the engine's
+    // maximum; 16 overflowed in dense hangar views while every light cast).
     Set(TEXT("r.Shadow.Virtual.OnePassProjection.MaxLightsPerPixel"), 32);
     // Dynamic resolution holds 60 fps on the mid-range GPUs this path serves, down to half resolution (TSR upsamples); a
     // GPU that holds 60 fps renders at full resolution.
@@ -487,23 +491,30 @@ void SCLook::ApplyBasicLighting()
     // MegaLights needs hardware ray tracing: not requested at all, so the renderer does not put "MegaLights is turned on, but
     // Hardware Ray Tracing isn't available" on screen (the project enables it, r.MegaLights.EnableForProject).
     Set(TEXT("r.MegaLights.Allowed"), 0);
-    // Busy hangars still pass 32 lights per pixel in places: the renderer's on-screen overflow notice is for developers
-    // (the log keeps its warning).
-    Set(TEXT("r.Shadow.Virtual.AllowScreenOverflowMessages"), 0);
+    // The renderer's on-screen overflow notices (page pool, lights per pixel; Development builds, the fork compiles them
+    // out of Shipping) are no longer hidden, as they were while every light cast: in the Development runs observed with
+    // the authored casters only (viewer/README.md) none fired, so one that shows is a finding.
     UE_LOG(LogTemp, Display, TEXT("LOOK basic_lighting vsm_lights_per_pixel=32 dynamic_res=60fps min_screen_percentage=50 megalights=off"));
+}
+
+bool SCLook::TracesShortRangeAO(int64 Segments, int32 Override)
+{
+    return Override >= 0 ? Override != 0 : Segments <= TracedShortRangeAOMaxSegments;
 }
 
 static int32 GShortRangeAOOverride = -1; // sc.Look.ShortRangeAO: -1 auto (budget), 0 screen space, 1 traced
 void SCLook::UpdateShortRangeAO(UWorld* World)
 {
+    // The ray-traced look as adjudicated (LOOK-1, LOOK-7): traced within the segment budget. Where it is not traced (a
+    // larger scene, or no hardware ray tracing at all, where the engine switch means nothing), the game SSDO replaces
+    // Lumen's short-range AO term by term; where it is, the engine keeps UE's path and the SSDO only its direct term.
     int32 Primitives = 0;
     const int64 Segments = RayTracingSegments(World, &Primitives);
-    const int32 Budget = USCViewerSettings::Get()->TracedShortRangeAOMaxSegments;
-    const bool bTraced = GShortRangeAOOverride >= 0 ? GShortRangeAOOverride != 0 : (Budget < 0 || Segments <= Budget);
+    const bool bTraced = TracesShortRangeAO(Segments, GShortRangeAOOverride);
     if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.ScreenProbeGather.ShortRangeAO.HardwareRayTracing")))
         Var->Set(bTraced ? 1 : 0, ECVF_SetByCode);
     UE_LOG(LogTemp, Display, TEXT("LOOK short_range_ao=%s rt_segments=%lld rt_primitives=%d budget=%d override=%d"), bTraced ? TEXT("traced") : TEXT("screen"),
-           Segments, Primitives, Budget, GShortRangeAOOverride);
+           Segments, Primitives, TracedShortRangeAOMaxSegments, GShortRangeAOOverride);
 }
 static FAutoConsoleCommandWithWorldAndArgs GSCLookShortRangeAO(
     TEXT("sc.Look.ShortRangeAO"), TEXT("sc.Look.ShortRangeAO [auto|0|1]: short-range AO by ray-tracing budget, screen space, or traced"),

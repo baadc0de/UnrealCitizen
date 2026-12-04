@@ -4,6 +4,7 @@
 #include "SCImport.h"
 #include "SCPlacement.h"
 #include "SCLook.h"
+#include "SCLights.h"
 #include "SCHangarIndex.h"
 #include "SCViewerShell.h"
 #include "SCEnvironment.h"
@@ -1707,6 +1708,7 @@ bool USCViewerSubsystem::Tick(float)
         SCLook::ApplyMaxQuality();
     }
     SCLook::FollowQualityChanges();
+    FSCLights::FollowMegaLightsLive(GetViewerWorld()); // MegaLights switched after a load, and vehicles loaded meanwhile
     CompleteSearches(false);
     StepLoad(false);
     StepPlayerKit(false);
