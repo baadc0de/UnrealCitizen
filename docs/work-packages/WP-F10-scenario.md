@@ -274,7 +274,10 @@ installed archive's build.
     `[world] + environments + vehicles + actor`, ordered by one Rust function (`scenario_verify::bundle_inputs`) and in
     Unreal by the rule the writer and `FUCPrepared::Problem` share (`FUCPrepared::BundleInputPacks`);
     an environment input exactly its `environment` and `interior` sections, a vehicle input its `vehicle`, `flight`,
-    `quantum` and `interior` sections, the actor input exactly one `actor` section; placements checked only with a
+    `quantum` and `interior` sections (*amended by WP-F7 PR 1, §2:* and its `landing` section: the sorted `(kind, id)`
+    list is `[(vehicle, r), (flight, r), (quantum, r), (interior, r), (landing, r)]`; a pack without its landing
+    section, with two, or with one under another id is refused, naming the sections found), the actor input exactly
+    one `actor` section; placements checked only with a
     world, and placements without one refused;
   - **each input's exact contents**, before any merge: an environment pack holds exactly one `environment` section
     whose id is the route's environment id (without `world`, the definition's source); a vehicle pack holds exactly
