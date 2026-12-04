@@ -146,6 +146,12 @@ public:
     TSharedRef<FJsonObject> AuditJson();
     /** Tests: skip the latch's reads for Seconds (a forced publication resync). */
     void SkipReadsFor(double Seconds) { SkipReadsUntil = FPlatformTime::Seconds() + Seconds; }
+    /** Tests: the latch's next read returns Code instead of reading (a terminal host: UC_POISONED, UC_STOPPED). */
+    void InjectReadCode(uint32 Code) { InjectedReadCode = Code; }
+    /** The fail-closed path from inside processing (the ledger, a terminal read or submit): recorded now and applied when
+     *  that processing has returned (review r1 findings 1 and 5); the latch stops at once. */
+    void RequestFailSession(uint32 Code, const FString& Why);
+
     /** WP-F9 §3.6: an ad hoc ship at a canonical pose (the RPC caller is an input source): UC_CREATE under a fresh id (64
      *  random bits, never zero; a create DENIED because the id is live draws again, at most 4 draws) or RequestedId, on the
      *  identity path. Vehicle: a vehicle section id (case-insensitive) or its ordinal. Rows: the registration's (default:
@@ -262,6 +268,16 @@ private:
     TFuture<FOpenResult> Opening;
     uint64 OpeningEpoch = 0;
     double SkipReadsUntil = 0;
+    uint32 InjectedReadCode = 0;
+    /** A fail-closed request recorded during processing (RequestFailSession), applied by ApplyPendingFail. */
+    bool bFailPending = false;
+    uint32 PendingFailCode = 0;
+    FString PendingFailWhy;
+    /** Applies a recorded fail-closed request: true when the session was closed (the caller stops). */
+    bool ApplyPendingFail();
+    /** The viewer instances of this session's placements are removed and their jobs dropped (a close or replacement:
+     *  their incarnations end with the session; review r1 finding 4). */
+    void RemovePlacementActors();
     int32 AuditFailureCount = 0;
     bool bAuditEveryFrame = false;
     /** Ad hoc placements and their draws (§3.1: at most 4). */

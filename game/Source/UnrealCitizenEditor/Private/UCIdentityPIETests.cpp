@@ -20,6 +20,12 @@
 //                                                 refuses its granted target (no correction, reported, the registrar keeps
 //                                                 the target), the secure order from both starting states (rendered state
 //                                                 inverted) and a competing write defeating the observed-epoch lock
+//   UnrealCitizen.Sim.Identity.PIE.FailClosed{Invariant,Read,Submit} (any start, the toy included) an invariant raised
+//                                                 inside OnPublication, a terminal read, a terminal submit: the session
+//                                                 fails closed after the processing returns (review r1 findings 1, 5)
+//   UnrealCitizen.Sim.Identity.PIE.Leaving       a held pilot seat and a member aboard: the teardown releases the seat and
+//                                                 reframes the member out, one destroy (review r1 finding 2)
+//   UnrealCitizen.Sim.Identity.PIE.Restart       a restart removes the old placement's actor (review r1 finding 4)
 //   UnrealCitizen.Sim.Identity.PIE.ShipRows      the 256-row evidence (§7.1): the C2 and the Golem from their prepared
 //                                                 levels and the Gladius by the ad hoc spawn path; the content seats from
 //                                                 one bundle (the route's, with the C2's and the Gladius's vehicle packs
@@ -173,6 +179,36 @@ void End(FAutomationTestBase* T)
         true);
 }
 
+/** PIE on whatever the editor was started with (the toy's built-in content, or phase1_route's bundle): a session ticking. */
+void BeginAny(FAutomationTestBase* T, const TSharedRef<FRun>& R)
+{
+    UUCSimSubsystem::SetToyForTests(false);
+    GAborted = false;
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    Do([] { StartPIE(1); });
+    Step(T, TEXT("a session ticking"), 900, [R] {
+        const TArray<UWorld*> Worlds = PieWorlds();
+        if (Worlds.Num() != 1) return false;
+        R->W = Worlds[0];
+        UUCSimSubsystem* S = R->Sim();
+        const bool bRoute = !UUCSettings::Get()->ResolveScenario().IsEmpty();
+        return S && S->HasSession() && S->View().Tick > 30 && (!bRoute || S->IsBundle());
+    });
+}
+/** The instance failed closed: no session, the failure named. */
+void ExpectFailedClosed(FAutomationTestBase* T, const TSharedRef<FRun>& R, const FString& Cause)
+{
+    Step(T, TEXT("failed closed"), 30, [R] {
+        UUCSimSubsystem* S = R->Sim();
+        return S && S->HasFailed() && !S->HasSession();
+    });
+    Do([T, R, Cause] {
+        UUCSimSubsystem* S = R->Sim();
+        T->TestTrue(FString::Printf(TEXT("the failure names %s (%s)"), *Cause, S ? *S->FailureReason() : TEXT("-")), S && S->FailureReason().Contains(Cause));
+        T->TestTrue(TEXT("a fresh frame latches nothing on the closed session"), S && !S->HasSession());
+    });
+}
+
 /** Place a Golem with an actor at a test pose (x metres apart); Key names the placement. */
 uint64 PlaceGolem(FAutomationTestBase* T, const TSharedRef<FRun>& R, const FString& Key, int64 XMetres, uint64 RequestedId = 0, bool bFailActor = false,
                   const FString& Vehicle = TEXT("DRAK_Golem"))
@@ -302,6 +338,29 @@ void Submit(const TSharedRef<FRun>& R, const FString& Key, ESCGrantKind Kind, ui
     });
 }
 bool Decided(const TSharedRef<FRun>& R, const FString& Key) { return R->Done.FindRef(Key); }
+/** The registrar's view of door Door of A (false: no read or no door state). */
+bool DoorBits(const TSharedRef<FRun>& R, const ASCVehicle& A, int32 Door, bool& bOpen, bool& bLocked, uint64* OutEpoch = nullptr)
+{
+    FSCGrantView V;
+    bOpen = bLocked = false;
+    if (!R->G()->Read(SCGrants::DoorKey(A, Door), V) || !SCGrants::DecodeDoor(V.Value, bOpen, bLocked)) return false;
+    if (OutEpoch) *OutEpoch = V.Epoch;
+    return true;
+}
+/** A competing write to door Door of A, straight to the registrar (outside the arbiter) at Epoch: a second client's. */
+uint32 CompetingDoorWrite(const TSharedRef<FRun>& R, const ASCVehicle& A, int32 Door, bool bOpen, bool bLocked, uint64 Epoch, uint64 RequestId)
+{
+    UcGrantCommand C = UCSim::Record<UcGrantCommand>();
+    C.kind = uint32(SCGrants::DoorKey(A, Door).Kind);
+    C.resource = SCGrants::DoorKey(A, Door).Id;
+    C.operation = UC_SET;
+    C.epoch = Epoch;
+    C.value = SCGrants::DoorValue(bOpen, bLocked);
+    C.request_id = RequestId;
+    UcGrantAdmission Adm = UCSim::Record<UcGrantAdmission>();
+    const uint32 Rc = Unbusy([&] { return R->Sim()->GetSession()->GrantSubmit(C, Adm); });
+    return Rc == UC_OK ? Adm.code : 0x200 + Rc;
+}
 } // namespace
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEPlacedTest, "UnrealCitizen.Sim.Identity.PIE.Placed", Flags)
@@ -381,7 +440,11 @@ bool FUCIdentityPIEDeniedDestroyTest::RunTest(const FString&)
     if (!NeedsRoute(*this)) return true;
     const TSharedRef<FRun> R = MakeShared<FRun>();
     Begin(this, R);
-    Do([this, R] { PlaceGolem(this, R, TEXT("golem"), 120); });
+    Do([this, R] {
+        // A member that cannot leave (its reframe not submitted): the destroy is DENIED and waits for the frame to empty.
+        R->Sim()->Identity().SkipMembersLeaving(true);
+        PlaceGolem(this, R, TEXT("golem"), 120);
+    });
     Step(this, TEXT("live"), 300, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Live); });
     Do([this, R] {
         // A body reframed into the ship's own frame (created there by the test transport): a member aboard.
@@ -698,6 +761,264 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
         bool bOpen = false, bLocked = true;
         TestTrue(TEXT("the lock failed its fence: the door stays as the competing write left it (open, unlocked)"),
                  R->G()->Read(SCGrants::DoorKey(*A, Door), V) && SCGrants::DecodeDoor(V.Value, bOpen, bLocked) && bOpen && !bLocked);
+    });
+    // --- The door controls of §5 the review asked for (the guard each checks is named; the PR body says how each failed
+    // first with it broken). The door is open and unlocked in the registrar here.
+    auto Golem = [R]() -> ASCVehicle* { return R->Sim()->PlacementActor(R->Tokens[TEXT("golem")]); };
+    auto DoorOf = [R]() { return int32(int64(R->Values[TEXT("door")])); };
+    auto Settled = [Golem, DoorOf]() {
+        ASCVehicle* A = Golem();
+        return !A || DoorOf() < 0 || !A->IsDoorGrantPending(DoorOf());
+    };
+    // (1) A toggle press with the rendered state inverted (guard: the press resolves its action from the registrar's
+    // snapshot, IsDoorOpenForOrders): open in the registrar, rendered closed; the press closes it, as it does rendered
+    // correctly (the same toggle target as the control).
+    Do([this, R, Golem, DoorOf] {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return;
+        bool bOpen = false, bLocked = false;
+        TestTrue(TEXT("toggle: open in the registrar"), DoorBits(R, *A, Door, bOpen, bLocked) && bOpen && !bLocked);
+        A->PlayDoor(Door, false); // rendered closed (presentation only)
+        A->ToggleDoor(Door);
+    });
+    Step(this, TEXT("the toggle decided"), 30, Settled);
+    Do([this, R, Golem, DoorOf] {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return;
+        bool bOpen = true, bLocked = true;
+        TestTrue(TEXT("toggle with the rendered state inverted: the registrar's door toggled (closed, unlocked)"),
+                 DoorBits(R, *A, Door, bOpen, bLocked) && !bOpen && !bLocked);
+    });
+    // (2) RestoreCargoDoorLocks from both starting states, each with a competing reopen between the snapshot and the lock
+    // (guard: the strict pass reads the registrar's snapshot and fences its lock on the epoch it observed or on the close's
+    // terminal epoch). Each pass may run again on later frames (the relock stands until it succeeds): the registrar never
+    // shows the door open and locked, and the relock ends closed and locked from a fresh snapshot.
+    auto WatchRelock = [this, R, Golem, DoorOf](const FString& Tag) {
+        Step(this, Tag + TEXT(": the relock done"), 60, [R, Golem, DoorOf, Tag] {
+            ASCVehicle* A = Golem();
+            const int32 Door = DoorOf();
+            if (!A || Door < 0) return true;
+            bool bOpen = false, bLocked = false;
+            if (DoorBits(R, *A, Door, bOpen, bLocked) && bOpen && bLocked) R->Values.Add(Tag + TEXT(".open_locked"), 1);
+            return !A->ShipDoors[Door].bCargoRelock && !A->IsDoorGrantPending(Door);
+        });
+        Do([this, R, Golem, DoorOf, Tag] {
+            ASCVehicle* A = Golem();
+            const int32 Door = DoorOf();
+            if (!A || Door < 0) return;
+            bool bOpen = true, bLocked = false;
+            TestEqual(Tag + TEXT(": never open and locked in the registrar"), R->Values.FindRef(Tag + TEXT(".open_locked")), uint64(0));
+            TestTrue(Tag + TEXT(": ends closed and locked"), DoorBits(R, *A, Door, bOpen, bLocked) && !bOpen && bLocked);
+            TestTrue(Tag + TEXT(": a lock denied by its fence"), uint64(R->G()->Counts().Denied) > R->Values.FindRef(Tag + TEXT(".denied")));
+        });
+    };
+    // (2a) Closed and unlocked in the registrar, rendered open: the lock (no close) at the observed epoch E; the competing
+    // reopen at E lands first.
+    Do([this, R, Golem, DoorOf] {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return;
+        bool bOpen = true, bLocked = true;
+        uint64 E = 0;
+        TestTrue(TEXT("relock A: closed and unlocked in the registrar"), DoorBits(R, *A, Door, bOpen, bLocked, &E) && !bOpen && !bLocked);
+        R->Values.Add(TEXT("relockA.denied"), uint64(R->G()->Counts().Denied));
+        A->PlayDoor(Door, true); // rendered open
+        A->ShipDoors[Door].bCargoRelock = true;
+        R->G()->HoldQueue(true);
+        A->RestoreCargoDoorLocks();
+        TestEqual(TEXT("relock A: the competing reopen admitted"), CompetingDoorWrite(R, *A, Door, true, false, E, 0xC0C0C0D1ull), uint32(UC_ACCEPTED));
+        R->G()->HoldQueue(false);
+    });
+    WatchRelock(TEXT("relockA"));
+    // (2b) Open in the registrar, rendered closed: the close at E, then the lock at the close's terminal epoch E + 1; the
+    // competing reopen at E + 1 lands between them.
+    Do([this, R, Golem, DoorOf] {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return;
+        A->RequestDoorGrant(Door, ESCShipDoorAction::Unlock, A->ShipLinkPlayer(), {}, {}, false);
+        A->RequestDoorGrant(Door, ESCShipDoorAction::Open, A->ShipLinkPlayer(), {}, {}, false);
+    });
+    Step(this, TEXT("relock B: opened"), 30, Settled);
+    Do([this, R, Golem, DoorOf] {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return;
+        bool bOpen = false, bLocked = true;
+        uint64 E = 0;
+        TestTrue(TEXT("relock B: open and unlocked in the registrar"), DoorBits(R, *A, Door, bOpen, bLocked, &E) && bOpen && !bLocked);
+        R->Values.Add(TEXT("relockB.denied"), uint64(R->G()->Counts().Denied));
+        A->PlayDoor(Door, false); // rendered closed
+        A->ShipDoors[Door].bCargoRelock = true;
+        R->G()->HoldQueue(true);
+        A->RestoreCargoDoorLocks();
+        R->G()->HoldQueue(false); // the close goes
+        TestEqual(TEXT("relock B: the competing reopen admitted"), CompetingDoorWrite(R, *A, Door, true, false, E + 1, 0xC0C0C0D2ull), uint32(UC_ACCEPTED));
+    });
+    WatchRelock(TEXT("relockB"));
+    // (3) The competing reopen against the open-start secure order (guard: the lock is fenced on the close's terminal
+    // epoch): open in the registrar; the close at E, the reopen at E + 1 lands before the lock; the lock fails its fence
+    // and the door stays open and unlocked.
+    Do([this, R, Golem, DoorOf] {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return;
+        A->RequestDoorGrant(Door, ESCShipDoorAction::Unlock, A->ShipLinkPlayer(), {}, {}, false);
+        A->RequestDoorGrant(Door, ESCShipDoorAction::Open, A->ShipLinkPlayer(), {}, {}, false);
+    });
+    Step(this, TEXT("secure: opened"), 30, Settled);
+    Do([this, R, Golem, DoorOf] {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return;
+        bool bOpen = false, bLocked = true;
+        uint64 E = 0;
+        TestTrue(TEXT("secure: open and unlocked in the registrar"), DoorBits(R, *A, Door, bOpen, bLocked, &E) && bOpen && !bLocked);
+        R->G()->HoldQueue(true);
+        A->SecureShip(A->ShipLinkPlayer());
+        R->G()->HoldQueue(false); // the close goes
+        TestEqual(TEXT("secure: the competing reopen admitted"), CompetingDoorWrite(R, *A, Door, true, false, E + 1, 0xC0C0C0D3ull), uint32(UC_ACCEPTED));
+    });
+    Step(this, TEXT("secure: the lock decided"), 30, Settled);
+    Do([this, R, Golem, DoorOf] {
+        ASCVehicle* A = Golem();
+        const int32 Door = DoorOf();
+        if (!A || Door < 0) return;
+        bool bOpen = false, bLocked = true;
+        TestTrue(TEXT("secure from open: the lock failed its fence, the door stays open and unlocked"),
+                 DoorBits(R, *A, Door, bOpen, bLocked) && bOpen && !bLocked);
+    });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEFailClosedInvariantTest, "UnrealCitizen.Sim.Identity.PIE.FailClosedInvariant", Flags)
+bool FUCIdentityPIEFailClosedInvariantTest::RunTest(const FString&)
+{
+    // Review r1 finding 1: an identity invariant broken inside the publication's processing closes the session only when
+    // the ledger has returned; the latch stops at once (before: Close ran inside OnPublication and the read loop went on
+    // with a null session).
+    AddExpectedError(TEXT("UCSIM_IDENTITY_INVARIANT"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 1);
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    BeginAny(this, R);
+    Do([R] { R->Sim()->Identity().InjectInvariantOnPublication(); });
+    ExpectFailedClosed(this, R, TEXT("identity invariant"));
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEFailClosedReadTest, "UnrealCitizen.Sim.Identity.PIE.FailClosedRead", Flags)
+bool FUCIdentityPIEFailClosedReadTest::RunTest(const FString&)
+{
+    // Review r1 finding 5: a terminal read (a poisoned host) fails the session closed (before: logged, the session kept).
+    AddExpectedError(TEXT("UCSIM_TERMINAL"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 1);
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    BeginAny(this, R);
+    Do([R] { R->Sim()->InjectReadCode(UC_POISONED); });
+    ExpectFailedClosed(this, R, TEXT("a read returned a terminal code"));
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEFailClosedSubmitTest, "UnrealCitizen.Sim.Identity.PIE.FailClosedSubmit", Flags)
+bool FUCIdentityPIEFailClosedSubmitTest::RunTest(const FString&)
+{
+    // Review r1 finding 5: a terminal submit result fails the session closed (before: returned to the caller only).
+    AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 1);
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    BeginAny(this, R);
+    Do([R] {
+        R->Sim()->Queue().InjectCall(UC_POISONED, 1);
+        UcPayload Body;
+        FMemory::Memzero(Body);
+        Body.create.kind = UC_KIND_BODY;
+        Raw(R, TEXT("body"), UC_CREATE, 0xB0D9, 0, Body, false);
+    });
+    ExpectFailedClosed(this, R, TEXT("a submit returned a terminal code"));
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIELeavingTest, "UnrealCitizen.Sim.Identity.PIE.Leaving", Flags)
+bool FUCIdentityPIELeavingTest::RunTest(const FString&)
+{
+    // Review r1 finding 2: the teardown's leaving steps on the real path. The pilot seat is held through the arbiter and
+    // a member is aboard; the teardown releases the seat and reframes the member out (the test moves nothing), then the
+    // destroy goes once: never DENIED for members.
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] { PlaceGolem(this, R, TEXT("golem"), 360); });
+    Step(this, TEXT("live"), 300, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Live); });
+    Do([this, R] {
+        const FUCPlacement* X = P(R, TEXT("golem"));
+        const FSCGrantKey Seat{ESCGrantKind::ShipSeat, (X->Handle << 24) | PilotLocal(*X)};
+        R->Values.Add(TEXT("seat"), Seat.Id);
+        Claim(R, TEXT("seat"), Seat);
+    });
+    Step(this, TEXT("the seat decided"), 30, [R] { return Decided(R, TEXT("seat")); });
+    Do([this, R] {
+        TestTrue(TEXT("the seat held"), R->Outcomes[TEXT("seat")].bGranted && R->G()->Holds({ESCGrantKind::ShipSeat, R->Values[TEXT("seat")]}));
+        FUCSimPublication Pub;
+        TestEqual(TEXT("the publication read"), ReadNow(R, Pub), uint32(UC_OK));
+        const uint64 Ship = P(R, TEXT("golem"))->Id;
+        const UcFrame* Own = Pub.Frames.FindByPredicate([Ship](const UcFrame& F) { return F.kind == UC_FRAME_SHIP && F.owner == Ship; });
+        if (!TestNotNull(TEXT("the ship's frame"), Own)) return;
+        R->Values.Add(TEXT("own"), Own->frame);
+        UcPayload Body;
+        FMemory::Memzero(Body);
+        Body.create.kind = UC_KIND_BODY;
+        Body.create.frame = Own->frame;
+        Raw(R, TEXT("body"), UC_CREATE, 0xB0D2, 0, Body, false);
+    });
+    Step(this, TEXT("the member aboard"), 30, [R] {
+        const UcEntityView* M = Entity(R, 0xB0D2);
+        return M && M->frame == uint32(R->Values[TEXT("own")]);
+    });
+    Do([this, R] {
+        FString Error;
+        TestTrue(TEXT("teardown"), R->Sim()->Identity().Teardown(R->Tokens[TEXT("golem")], Error));
+    });
+    Step(this, TEXT("Gone, the member never moved by the test"), 60, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Gone); });
+    Step(this, TEXT("the seat released"), 30, [R] { return !R->G()->Holds({ESCGrantKind::ShipSeat, R->Values[TEXT("seat")]}); });
+    Do([this, R] {
+        TestEqual(TEXT("one destroy (never DENIED for members)"), P(R, TEXT("golem"))->DestroyAttempts, 1);
+        const UcEntityView* M = Entity(R, 0xB0D2);
+        TestTrue(TEXT("the member lives on outside the ship's frame"), M && M->frame != uint32(R->Values[TEXT("own")]));
+    });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIERestartTest, "UnrealCitizen.Sim.Identity.PIE.Restart", Flags)
+bool FUCIdentityPIERestartTest::RunTest(const FString&)
+{
+    // Review r1 finding 4: a restart removes the actors of the old session's placements (before: they stayed, stamped
+    // with retired handles, and the jobs that could remove them were reset).
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] { PlaceGolem(this, R, TEXT("golem"), 400); });
+    Step(this, TEXT("live"), 300, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Live); });
+    Do([this, R] {
+        R->Values.Add(TEXT("instance"), uint64(P(R, TEXT("golem"))->Presentation));
+        R->Values.Add(TEXT("epoch"), R->Sim()->SessionEpoch());
+        TestTrue(TEXT("the placement's actor listed"), R->Values[TEXT("instance")] > 0);
+        TestTrue(TEXT("restart"), R->Sim()->Restart());
+    });
+    Step(this, TEXT("the replacement open"), 300, [R] {
+        UUCSimSubsystem* S = R->Sim();
+        return S && S->HasSession() && S->IsBundle() && S->SessionEpoch() != R->Values[TEXT("epoch")] && S->View().Tick > 30;
+    });
+    Do([this, R] {
+        const int32 Old = int32(R->Values[TEXT("instance")]);
+        const USCViewerSubsystem* V = USCViewerSubsystem::Get(R->W.Get());
+        TestFalse(TEXT("the old placement's actor removed"), V && V->GetVehicleInstances().ContainsByPredicate([Old](const FSCVehicleInstanceInfo& I) { return I.Id == Old; }));
+        TestEqual(TEXT("no placement carried over"), R->Sim()->Identity().All().Num(), 0);
     });
     End(this);
     return true;

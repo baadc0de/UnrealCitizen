@@ -75,6 +75,9 @@ public:
     void Abandon(uint64 Request) override;
     FSCGrantReleaser Releaser() override;
     bool Holds(const FSCGrantKey& Key) const override { return Held.Contains(Key); }
+    /** WP-F9 §3.5 teardown step 3: every ship seat and ship lift held under incarnation handle Handle is released
+     *  (ship doors are written, never held). Returns how many releases went. */
+    int32 ReleaseShipHandle(uint64 Handle);
     bool IsPending(const FSCGrantKey& Key) const override;
     bool Read(const FSCGrantKey& Key, FSCGrantView& Out) const override;
     void RegisterSeats(TConstArrayView<FSCGrantSeat> Seats) override;

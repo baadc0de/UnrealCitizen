@@ -662,9 +662,10 @@ bool ASCFirstPersonCharacter::Interact()
     // The door interaction (a pad, the rig under the crosshair, or the nearest driven joint), logged with how it was found.
     FSCInteractionPick Pick;
     const int32 Door = Vehicle->FindInteraction(InteractionOrigin(), GetViewRotation().Vector(), InteractReach, this, &Pick);
-    const bool bOpen = Vehicle->IsDoorOpen(Door);
+    // The press resolves its action from the state orders resolve against (strict: the registrar's; WP-F9 §5 toggles).
+    const bool bOpen = Vehicle->IsDoorOpenForOrders(Door);
     const ESCShipDoorAction Action = Pick.bLockControl
-        ? (Vehicle->IsDoorLocked(Door) ? ESCShipDoorAction::Unlock : ESCShipDoorAction::Lock)
+        ? (Vehicle->IsDoorLockedForOrders(Door) ? ESCShipDoorAction::Unlock : ESCShipDoorAction::Lock)
         : (bOpen ? ESCShipDoorAction::Close : ESCShipDoorAction::Open);
     const FString Refusal = Vehicle->OrderShipDoor(Door, Action, Vehicle->ShipLinkPlayer(), GetActorLocation());
     const bool bToggled = Refusal.IsEmpty();

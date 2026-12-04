@@ -427,6 +427,20 @@ bool ASCVehicle::IsStrictDoor(int32 Index) const
     return Doors.IsValidIndex(Index) && SCGrants::IsBundleWorld(this) && SCGrants::For(*this, ESCGrantKind::Door).IsShared();
 }
 
+bool ASCVehicle::IsDoorOpenForOrders(int32 Index) const
+{
+    FDoorSnapshot Snap;
+    if (IsStrictDoor(Index) && ReadDoorSnapshot(Index, SCGrants::DoorKey(*this, Index), Snap)) return Snap.Bits.bOpen;
+    return IsDoorOpen(Index);
+}
+
+bool ASCVehicle::IsDoorLockedForOrders(int32 Index) const
+{
+    FDoorSnapshot Snap;
+    if (IsStrictDoor(Index) && ReadDoorSnapshot(Index, SCGrants::DoorKey(*this, Index), Snap)) return Snap.Bits.bLocked;
+    return IsDoorLocked(Index);
+}
+
 FString ASCVehicle::RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
                                      TFunction<void(const FString&)> OnOutcome, bool bCheck, uint64 FenceEpoch, TFunction<void(uint64)> OnGrantedEpoch)
 {

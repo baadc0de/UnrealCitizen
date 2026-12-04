@@ -90,8 +90,13 @@ public:
     TFunction<void(uint64, uint64, const FString&)> OnFailClosed;
     /** Stamped and registered (Live), and Gone. */
     TFunction<void(const FUCPlacement&)> OnStamped, OnGone;
-    /** Teardown steps 1-3 (§3.5): flight input and orders stop, members leave, held grants are released (the owner's). */
+    /** Teardown steps 1 and 3 (§3.5): flight input and orders stop, held grants are released (the owner's). Step 2, the
+     *  members leaving, is the ledger's: each entity in the ship's own frame is reframed into the frame the ship is in, and
+     *  the destroy waits until a publication shows the frame empty (never on a timer). */
     TFunction<void(const FUCPlacement&)> OnLeaving;
+    /** Before each registration attempt (Complete, a busy retry): the owner's presentation still stands. False, with
+     *  the reason: the proven incarnation is torn down instead of registered (review r1 finding 3). */
+    TFunction<bool(const FUCPlacement&, FString& OutWhy)> OnBeforeRegister;
     /** After a proven APPLIED, before registration: the owner starts presenting the ship and returns true to finish it
      *  later (Complete with the production rows, or FailProven); false registers at once with the placement's rows. */
     TFunction<bool(FUCPlacement&)> OnProven;
@@ -107,6 +112,12 @@ public:
     void InjectRegisterBusy(int32 N) { RegisterBusyInjected = FMath::Max(0, N); }
     /** Tests: a create's lane receipt read during recovery is replaced by another request's (a broken invariant). */
     void InjectForeignLaneReceipt(bool bOn) { bForeignReceipt = bOn; }
+    /** Tests: the next publication raises a broken invariant from inside OnPublication (the fail-closed path). */
+    void InjectInvariantOnPublication() { bInvariantOnPublication = true; }
+    /** Tests: the members-leave step submits no reframe (a member that cannot leave): the destroy goes and is DENIED. */
+    void SkipMembersLeaving(bool bSkip) { bSkipMembersLeaving = bSkip; }
+    /** Producer name of the members-leave reframes. */
+    static const FName ProducerLeaving;
     int32 Invariants() const { return InvariantCount; }
 
     /** WP-F9 §11: a create still Pending this many ticks after its first submission fails its placement. */
@@ -133,5 +144,7 @@ private:
     uint64 BaselineTick = 0;
     TArray<uint64> NeedRecovery;
     int32 RetireBusyInjected = 0, RegisterBusyInjected = 0, InvariantCount = 0;
-    bool bForeignReceipt = false;
+    bool bForeignReceipt = false, bInvariantOnPublication = false, bSkipMembersLeaving = false;
+    /** Step 2 of a teardown: reframe the members of P's ship frame into the frame E is in; true if any was aboard. */
+    bool MembersLeave(FUCPlacement& P, const UcEntityView& E);
 };

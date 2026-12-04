@@ -181,12 +181,7 @@ uint32 FUCLaneQueue::Submit(UcCommand& Command, uint64 InEpoch, FName Producer, 
             if (Bound->Schedule(S) == UC_OK) Command.header.target_tick = S.sealed_tick;
         }
         TArray<UcAdmission> One;
-        if (BusyInjected > 0)
-        {
-            --BusyInjected;
-            Code = UC_BUSY;
-        }
-        else Code = Bound->Submit(TConstArrayView<UcCommand>(&Command, 1), One);
+        Code = Call(Command, One);
         if (Code != UC_OK)
         {
             // The call admitted nothing (UC_BUSY: a step held the session): an exclusive request's first submission
@@ -232,6 +227,20 @@ int32 FUCLaneQueue::SubmitOrdered(TArray<UcCommand>& Commands, uint64 InEpoch, F
     return Commands.Num();
 }
 
+uint32 FUCLaneQueue::Call(const UcCommand& Command, TArray<UcAdmission>& Out)
+{
+    uint32 Code = UC_OK;
+    if (BusyInjected > 0)
+    {
+        --BusyInjected;
+        Code = CallInjected;
+    }
+    else Code = Bound->Submit(TConstArrayView<UcCommand>(&Command, 1), Out);
+    // Review r1 finding 5: a terminal host (stopped, poisoned, a panic, an incompatible call) fails the session closed.
+    if (Code != UC_OK && Code != UC_BUSY && OnTerminal) OnTerminal(Code);
+    return Code;
+}
+
 uint32 FUCLaneQueue::SubmitRaw(UcCommand& Command, UcAdmission& Out)
 {
     FMemory::Memzero(Out);
@@ -241,7 +250,7 @@ uint32 FUCLaneQueue::SubmitRaw(UcCommand& Command, UcAdmission& Out)
     Command.header.source_seq = L.Seq;
     Command.header.request_id = L.Seq;
     TArray<UcAdmission> One;
-    const uint32 Code = Bound->Submit(TConstArrayView<UcCommand>(&Command, 1), One);
+    const uint32 Code = Call(Command, One);
     if (Code != UC_OK) return Code;
     Out = One[0];
     Note(Command, Out, TEXT("test_transport"), 0);

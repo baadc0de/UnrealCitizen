@@ -6,7 +6,9 @@
 //                                              UC_PILOT applied (UcActuation.pilot)
 //   UnrealCitizen.Sim.Identity.FailedPlacement a refused create (bad ordinal) Failed, reservation released, nothing
 //                                              destroyed; a registration refused after APPLIED torn down and retired
-//   UnrealCitizen.Sim.Identity.DeniedDestroy   a member aboard: DENIED, resubmitted when the frame has none, APPLIED
+//   UnrealCitizen.Sim.Identity.DeniedDestroy   a member that cannot leave: DENIED, resubmitted when the frame has none
+//   UnrealCitizen.Sim.Identity.MembersLeave    the teardown reframes a member out of the ship's frame, then destroys
+//   UnrealCitizen.Sim.Identity.ActorGone       a busy registration whose actor went: torn down, never registered
 //   UnrealCitizen.Sim.Identity.LostReceipts    create APPLIED and DENIED (a live id) recovered across a resync; a lost
 //                                              destroy APPLIED retired, also with the first retirement UC_BUSY
 //   UnrealCitizen.Sim.Identity.BeforeAdmission UC_FULL then admitted; UC_LATE retargeted; a create unadmitted for 600 ticks
@@ -261,6 +263,8 @@ bool FUCIdentityDeniedDestroyTest::RunTest(const FString&)
 {
     FHarness H;
     if (!H.Open(*this)) return false;
+    // A member that cannot leave (its reframe not submitted): the destroy is DENIED and waits for the frame to empty.
+    H.L.SkipMembersLeaving(true);
     const uint64 Tok = H.Place(ShipX);
     if (!TestTrue(TEXT("live"), H.Until([&] { return H.Is(Tok, EUCPlacementState::Live); }))) return false;
     // A body created inside the ship's own frame: a member aboard.
@@ -281,6 +285,59 @@ bool FUCIdentityDeniedDestroyTest::RunTest(const FString&)
     TestEqual(TEXT("the member's destroy"), H.Raw(UC_DESTROY, 77, H.P.Find(77)->generation, None), uint32(UC_ACCEPTED));
     TestTrue(TEXT("then APPLIED and Gone"), H.Until([&] { return H.Is(Tok, EUCPlacementState::Gone); }));
     TestEqual(TEXT("two destroys"), H.Find(Tok)->DestroyAttempts, 2);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityMembersLeaveTest, "UnrealCitizen.Sim.Identity.MembersLeave", Flags)
+bool FUCIdentityMembersLeaveTest::RunTest(const FString&)
+{
+    // Review r1 finding 2: the teardown's members-leave step. A member aboard is reframed out of the ship's frame by the
+    // teardown itself (the test never moves it), and the destroy goes once a publication shows the frame empty.
+    FHarness H;
+    if (!H.Open(*this)) return false;
+    const uint64 Tok = H.Place(ShipX);
+    if (!TestTrue(TEXT("live"), H.Until([&] { return H.Is(Tok, EUCPlacementState::Live); }))) return false;
+    const UcFrame* Own = H.P.Frames.FindByPredicate([](const UcFrame& F) { return F.kind == UC_FRAME_SHIP && F.owner == ShipX; });
+    if (!TestNotNull(TEXT("the ship's frame"), Own)) return false;
+    const uint32 OwnFrame = Own->frame;
+    UcPayload Body;
+    FMemory::Memzero(Body);
+    Body.create.kind = UC_KIND_BODY;
+    Body.create.frame = OwnFrame;
+    TestEqual(TEXT("the member's create"), H.Raw(UC_CREATE, 78, 0, Body), uint32(UC_ACCEPTED));
+    TestTrue(TEXT("the member aboard"), H.Until([&] { return H.P.Find(78) != nullptr; }));
+    FString Error;
+    TestTrue(TEXT("teardown"), H.L.Teardown(Tok, Error));
+    TestTrue(TEXT("Gone without the test moving the member"), H.Until([&] { return H.Is(Tok, EUCPlacementState::Gone); }));
+    TestEqual(TEXT("one destroy (never DENIED for members)"), H.Find(Tok)->DestroyAttempts, 1);
+    const UcEntityView* M = H.P.Find(78);
+    TestTrue(TEXT("the member lives on outside the ship's frame"), M && M->frame != OwnFrame);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityActorGoneTest, "UnrealCitizen.Sim.Identity.ActorGone", Flags)
+bool FUCIdentityActorGoneTest::RunTest(const FString&)
+{
+    // Review r1 finding 3: the presentation is checked before each registration attempt. A proven placement whose
+    // registration is busy loses its actor; the retry finds it gone and tears the incarnation down unregistered.
+    FHarness H;
+    if (!H.Open(*this)) return false;
+    bool bActor = true;
+    H.L.OnBeforeRegister = [&bActor](const FUCPlacement&, FString& OutWhy) {
+        if (!bActor) OutWhy = TEXT("the test removed the actor");
+        return bActor;
+    };
+    H.L.InjectRegisterBusy(1000000);
+    const uint64 Tok = H.Place(ShipX);
+    TestTrue(TEXT("proven, its registration busy"), H.Until([&] {
+        const FUCPlacement* P = H.Find(Tok);
+        return P && P->bAwaitingRegister;
+    }));
+    bActor = false;
+    H.L.InjectRegisterBusy(0);
+    TestTrue(TEXT("torn down, never registered"), H.Until([&] { return H.Is(Tok, EUCPlacementState::Gone); }));
+    const FUCPlacement* P = H.Find(Tok);
+    TestTrue(TEXT("no handle, the failure named"), P && P->Handle == 0 && P->Failure.Contains(TEXT("removed the actor")));
     return true;
 }
 

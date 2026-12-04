@@ -964,6 +964,18 @@ uint64 UUCGrantSubsystem::QueuePoseSample(uint64 Epoch, int64 XMm)
     return Id;
 }
 
+int32 UUCGrantSubsystem::ReleaseShipHandle(uint64 Handle)
+{
+    TArray<FSCGrantKey> Keys;
+    for (const TPair<FSCGrantKey, FHeld>& H : Held)
+        if ((H.Key.Kind == ESCGrantKind::ShipSeat || H.Key.Kind == ESCGrantKind::ShipLift) && (H.Key.Id >> 24) == Handle) Keys.Add(H.Key);
+    for (const FSCGrantKey& K : Keys) Release(K);
+    if (Keys.Num())
+        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_LEAVING actor=%llu handle=%llu: %d held grant(s) released"), (unsigned long long)ActorId, (unsigned long long)Handle,
+               Keys.Num());
+    return Keys.Num();
+}
+
 const FUCGrantRecord* UUCGrantSubsystem::FindRecord(uint64 Id) const
 {
     auto Is = [Id](const FUCGrantRecord& R) { return R.Id == Id; };

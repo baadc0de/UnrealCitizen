@@ -217,6 +217,9 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
             UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT actor stamped token=%llu id=%s generation=%llu handle=%llu actor=%s %s"), (unsigned long long)P.Token,
                    *UCSim::IdString(P.Id), (unsigned long long)P.Generation, (unsigned long long)P.Handle, *A->GetName(), *J.Report.Summary());
         }
+        else if (ActorJobs.Contains(P.Token))
+            UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_PLACEMENT token=%llu id=%s stamped without its actor (OnBeforeRegister should have refused it)"),
+                   (unsigned long long)P.Token, *UCSim::IdString(P.Id));
     };
     Ledger.OnGone = [this](const FUCPlacement& P) {
         FActorJob Job;
@@ -237,7 +240,22 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
                (unsigned long long)P.Token, *Error);
     };
     Ledger.OnFailClosed = [this](uint64 Lane, uint64 Request, const FString& Why) {
-        FailSession(UC_POISONED, FString::Printf(TEXT("identity invariant on lane %s request %llu: %s"), *UCSim::IdString(Lane), (unsigned long long)Request, *Why));
+        // Deferred: the ledger is still running (review r1 finding 1); the latch applies it when the ledger returns.
+        RequestFailSession(UC_POISONED, FString::Printf(TEXT("identity invariant on lane %s request %llu: %s"), *UCSim::IdString(Lane), (unsigned long long)Request, *Why));
+    };
+    LaneQueue.OnTerminal = [this](uint32 Code) { RequestFailSession(Code, TEXT("a submit returned a terminal code")); };
+    // Teardown steps 1 and 3 (§3.5): nothing drives flight input in PR 1; the ship's held grants (its seats, lifts) go.
+    Ledger.OnLeaving = [this](const FUCPlacement& P) {
+        if (UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>(); G && P.Handle) G->ReleaseShipHandle(P.Handle);
+    };
+    // Before each registration attempt: the placement's actor still stands (an instance the viewer removed or reset
+    // since its rows were built tears the incarnation down instead; review r1 finding 3).
+    Ledger.OnBeforeRegister = [this](const FUCPlacement& P, FString& OutWhy) {
+        const FActorJob* J = ActorJobs.Find(P.Token);
+        if (!J) return true; // a placement without an actor (rows given, or no prepared level)
+        if (PlacementActor(P.Token)) return true;
+        OutWhy = FString::Printf(TEXT("the actor of %s is gone"), *J->Entity);
+        return false;
     };
     Requests.Reset();
     ResolvedThisFrame.Reset();
@@ -313,6 +331,7 @@ FUCSimClose UUCSimSubsystem::Close()
     }
     if (!Session) return CloseStatus;
     OnSessionClosing.Broadcast(*this);
+    RemovePlacementActors();
     // Stop cancels pending requests in a final publication; destroy joins the scheduler and the loopback sender and
     // detaches the actor (a strict attachment's handles retired). This thread is the session's only caller.
     CloseStatus = Session->Close();
@@ -336,6 +355,37 @@ FUCSimClose UUCSimSubsystem::Close()
         UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_FAIL_CLOSED game_instance=%s %s"), *GetGameInstance()->GetName(), *FailWhy);
     }
     return CloseStatus;
+}
+
+void UUCSimSubsystem::RequestFailSession(uint32 Code, const FString& Why)
+{
+    if (bFailPending) return; // the first cause is the one reported
+    bFailPending = true;
+    PendingFailCode = Code;
+    PendingFailWhy = Why;
+    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_FAIL_PENDING session_epoch=%llu %s (%s): applied when the current processing returns"), (unsigned long long)SimEpoch,
+           *Why, UCSim::CodeName(Code));
+}
+
+bool UUCSimSubsystem::ApplyPendingFail()
+{
+    if (!bFailPending) return false;
+    bFailPending = false;
+    FailSession(PendingFailCode, PendingFailWhy);
+    return true;
+}
+
+void UUCSimSubsystem::RemovePlacementActors()
+{
+    USCViewerSubsystem* Viewer = GetGameInstance() ? USCViewerSubsystem::Get(GetGameInstance()->GetWorld()) : nullptr;
+    int32 Removed = 0;
+    for (const TPair<uint64, FActorJob>& J : ActorJobs)
+        if (J.Value.Instance > 0 && Viewer && Viewer->DestroyVehicleInstance(J.Value.Instance)) ++Removed;
+    if (!ActorJobs.IsEmpty())
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT session_epoch=%llu closing: %d placement actor(s) removed of %d"), (unsigned long long)SimEpoch, Removed,
+               ActorJobs.Num());
+    ActorJobs.Reset();
+    AdHoc.Reset();
 }
 
 void UUCSimSubsystem::FailSession(uint32 Code, const FString& Why)
@@ -756,14 +806,14 @@ int32 UUCSimSubsystem::SubmitOrdered(TArray<UcCommand>& Commands, TArray<UcAdmis
 void UUCSimSubsystem::Latch(UWorld& World, float)
 {
     PollOpen();
-    if (!Session) return;
+    if (ApplyPendingFail() || !Session) return;
     if (SkipReadsUntil > FPlatformTime::Seconds()) return; // tests: a forced resync
     const uint64 C0 = FPlatformTime::Cycles64();
     FrameSampleNs = Session->NowNs(); // the frame's input sample time
     RefreshSchedule(); // the timeline this frame's publications and targets use
     for (int32 I = 0; I < int32(UC_HISTORY_CAPACITY) + 2; ++I)
     {
-        const uint32 Rc = Session->Read(bHaveCursor ? LastCursor : UCSim::FreshCursor(), Scratch);
+        const uint32 Rc = InjectedReadCode ? uint32(Exchange(InjectedReadCode, 0u)) : Session->Read(bHaveCursor ? LastCursor : UCSim::FreshCursor(), Scratch);
         if (Rc == UC_NO_DATA) break;
         if (Rc == UC_BUSY)
         {
@@ -773,6 +823,7 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
         if (Rc == UC_OK || Rc == UC_RESYNC)
         {
             Consume(Rc, double(Session->NowNs()));
+            if (bFailPending) break; // the ledger failed the session closed while consuming
             continue;
         }
         if (Terminal == 0)
@@ -780,8 +831,11 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
             Terminal = Rc;
             UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_TERMINAL read returned %s: no further publications"), UCSim::CodeName(Rc));
         }
+        // A terminal host (stopped, poisoned, a panic): the session fails closed (review r1 finding 5).
+        RequestFailSession(Rc, TEXT("a read returned a terminal code"));
         break;
     }
+    if (ApplyPendingFail()) return;
     for (int32 I = 0; I < 64; ++I)
     {
         UcSendSample S;
@@ -799,7 +853,7 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
     // the actors presenting proven placements (their rows and registration).
     Ledger.Tick(LastTick);
     TickActors();
-    if (!Session) return; // the ledger failed the session closed
+    if (ApplyPendingFail() || !Session) return; // the ledger failed the session closed
     // WP-F9 §5: the audit at every frame of an automation run (and on request): the counts decide.
     if (GIsAutomationTesting || bAuditEveryFrame)
     {

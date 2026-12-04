@@ -14,7 +14,8 @@ $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
 Import-Module "$root\viewer\scripts\rpc\SCRpc.psm1" -Force
 Set-SCRpcPort $Port
 if (-not $OutDir) { $OutDir = "$root\out\n1b\scheduling-$(Get-Date -Format yyyyMMdd-HHmmss)" }
-$OutDir = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $OutDir))
+# Resolved as PowerShell does (relative, drive-relative or absolute, against the current location): the default is absolute.
+$OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 function Log([string]$Text) { $line = "$(Get-Date -Format HH:mm:ss) $Text"; Write-Host $line; Add-Content "$OutDir\driver.log" $line }
 

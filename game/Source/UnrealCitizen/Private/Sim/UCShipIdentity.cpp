@@ -143,7 +143,7 @@ bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
         return false;
     }
     P->State = EUCPlacementState::Leaving;
-    if (OnLeaving) OnLeaving(*P); // flight input and orders stop, members leave, held grants are released
+    if (OnLeaving) OnLeaving(*P); // flight input and orders stop, held grants are released (the owner's steps 1 and 3)
     const UcEntityView* E = Entities.FindByPredicate([P](const UcEntityView& V) { return V.entity == P->Id; });
     if (!E || E->generation != P->Generation)
     {
@@ -151,6 +151,12 @@ bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
         return true;
     }
     P->State = EUCPlacementState::Destroying;
+    // Step 2: members leave first; the destroy waits for a publication without them (OnPublication), never a timer.
+    if (MembersLeave(*P, *E))
+    {
+        P->bWaitMembers = true;
+        return true;
+    }
     Destroy(*P, *E);
     return true;
 }
@@ -182,6 +188,16 @@ void FUCShipIdentity::OnPublication(const FUCSimPublication& Pub, bool bBaseline
     Entities = Pub.Entities;
     Frames = Pub.Frames;
     BaselineTick = Pub.Header.tick;
+    if (bInvariantOnPublication)
+    {
+        // Tests: a broken invariant raised from inside the publication's processing, as a mismatched receipt would.
+        bInvariantOnPublication = false;
+        ++InvariantCount;
+        UE_LOG(LogUCShipIdentity, Error, TEXT("UCSIM_IDENTITY_INVARIANT (injected) epoch=%llu: raised inside OnPublication; the session closes"),
+               (unsigned long long)Epoch);
+        if (OnFailClosed) OnFailClosed(0, 0, TEXT("injected inside OnPublication"));
+        return;
+    }
     for (const UcReceipt& R : Pub.Receipts)
     {
         const uint64 Token = Reserved.FindRef(R.lane);
@@ -245,6 +261,20 @@ void FUCShipIdentity::Register(FUCPlacement& P)
     P.bAwaitingRows = false;
     {
         // Registration (§4.1): strict sessions only; a refusal fails the placement, which is torn down (§3.5).
+        FString Vanished;
+        if (OnBeforeRegister && !OnBeforeRegister(P, Vanished))
+        {
+            // The presentation went before registration (a viewer reset, a removed instance): the proven incarnation
+            // is torn down unregistered, never stamped without its actor (review r1 finding 3).
+            P.bAwaitingRegister = false;
+            P.State = EUCPlacementState::Live;
+            P.Failure = Vanished;
+            UE_LOG(LogUCShipIdentity, Warning, TEXT("UCSIM_PLACEMENT failed token=%llu id=%s before registration: %s; torn down"), (unsigned long long)P.Token,
+                   *UCSim::IdString(P.Id), *Vanished);
+            FString Ignored;
+            Teardown(P.Token, Ignored);
+            return;
+        }
         if (Session && Session->IsStrict())
         {
             uint64 H = 0;
@@ -365,6 +395,40 @@ void FUCShipIdentity::Gone(FUCPlacement& P)
     UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT gone token=%llu id=%s generation=%llu"), (unsigned long long)P.Token, *UCSim::IdString(P.Id),
            (unsigned long long)P.Generation);
     if (OnGone) OnGone(P);
+}
+
+const FName FUCShipIdentity::ProducerLeaving(TEXT("sim_ship_leaving"));
+
+bool FUCShipIdentity::MembersLeave(FUCPlacement& P, const UcEntityView& E)
+{
+    if (bSkipMembersLeaving) return false;
+    const UcFrame* Own = Frames.FindByPredicate([&P](const UcFrame& F) { return F.kind == UC_FRAME_SHIP && F.owner == P.Id; });
+    if (!Own) return false;
+    int32 Members = 0, Refused = 0;
+    for (const UcEntityView& M : Entities)
+    {
+        if (M.frame != Own->frame) continue;
+        ++Members;
+        // Into the frame the ship is in, fenced on the member's own frame and membership epoch (a reconciled request).
+        UcCommand C;
+        FMemory::Memzero(C);
+        C.header.size = sizeof(UcCommand);
+        C.header.version = UC_ABI_VERSION;
+        C.header.kind = UC_REFRAME;
+        C.header.entity = M.entity;
+        C.header.generation = M.generation;
+        C.header.frame = M.frame;
+        C.header.frame_epoch = M.membership_epoch;
+        C.header.authority_epoch = 1;
+        C.header.target_tick = Queue.NextTarget ? Queue.NextTarget() : LastSealed + 2;
+        C.payload.reframe.frame = E.frame;
+        UcAdmission A;
+        if (Queue.Submit(C, Epoch, ProducerLeaving, A) != UC_OK || A.code != UC_ACCEPTED) ++Refused;
+    }
+    if (Members)
+        UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT leaving token=%llu id=%s: %d member(s) reframed into frame %u (%d not admitted: the destroy waits for them)"),
+               (unsigned long long)P.Token, *UCSim::IdString(P.Id), Members, E.frame, Refused);
+    return Members > 0;
 }
 
 void FUCShipIdentity::Invariant(FUCPlacement& P, const FString& Why)

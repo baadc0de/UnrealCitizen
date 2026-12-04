@@ -89,7 +89,15 @@ public:
     /** Tests: the next exclusive submission's target is set to the sealed tick just before the call (UC_LATE). */
     void InjectSealedTarget() { bSealNext = true; }
     /** Tests: the next N submit calls return UC_BUSY (a step holds the session), admitting nothing. */
-    void InjectBusy(int32 N) { BusyInjected = FMath::Max(0, N); }
+    void InjectBusy(int32 N) { InjectCall(UC_BUSY, N); }
+    /** Tests: the next N submit calls return Code without calling the library (UC_POISONED: a terminal host). */
+    void InjectCall(uint32 Code, int32 N)
+    {
+        CallInjected = Code;
+        BusyInjected = FMath::Max(0, N);
+    }
+    /** A submit call returned a terminal code (anything but UC_OK and UC_BUSY): the owner fails the session closed. */
+    TFunction<void(uint32 Code)> OnTerminal;
     /** Tests: a command of the test transport admitted outside the lane rules (an older demand for a later tick). */
     uint32 SubmitRaw(UcCommand& Command, UcAdmission& Out);
 
@@ -120,4 +128,7 @@ private:
     TMap<uint64, FInjected> Injected;
     bool bSealNext = false;
     int32 BusyInjected = 0;
+    uint32 CallInjected = UC_BUSY;
+    /** One submit call to the library (tests' injected codes first); a terminal code is reported to OnTerminal. */
+    uint32 Call(const UcCommand& Command, TArray<UcAdmission>& Out);
 };

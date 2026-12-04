@@ -280,6 +280,11 @@ public:
     /** WP-F9 §5: the vehicle's doors are written strictly (a bundle world's shared door: a registered ship's, an
      *  environment's): every write's value and trigger come from an input, an accepted order or the registrar's state. */
     bool IsStrictDoor(int32 Index) const;
+    /** WP-F9 §5 (toggles): the door state a press resolves its action from. Strict: the registrar's snapshot (its authored
+     *  rest when never written; the rendered state when unavailable, and the order is then refused by its own read);
+     *  otherwise the rendered state. The prompt's label may stay the rendered one (presentation). */
+    bool IsDoorOpenForOrders(int32 Index) const;
+    bool IsDoorLockedForOrders(int32 Index) const;
     /** A door order of this vehicle is waiting for its grant. */
     bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index); }
     /** Corrective door writes (a granted write the door did not take as written) and those denied because a later write won. */
