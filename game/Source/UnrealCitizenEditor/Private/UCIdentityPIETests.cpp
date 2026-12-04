@@ -1380,7 +1380,7 @@ bool FUCIdentityPIESeatedLeavingTest::RunTest(const FString&)
     // character walking, the ship destroyed once.
     if (UUCSettings::Get()->ResolveScenario() != TEXT("c2_hangar"))
     {
-        AddInfo(TEXT("UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar"));
+        AddInfo(TEXT("UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar (the seated teardown)"));
         return true;
     }
     const TSharedRef<FRun> R = MakeShared<FRun>();

@@ -355,20 +355,23 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
                 // lift's emitted interactions are presentation only, everywhere.
                 const bool bPresentOnly = EmittingLift != INDEX_NONE && (bStrict || !OperatesLift(EmittingLift));
                 const bool bFenced = !bPresentOnly && !IsLiftDriven(Rig) && DoorIndex != INDEX_NONE && DoorArbiter.IsShared();
-                // WP-F9 §5 (toggles), review r2 finding 4: strict, a written toggle is decided and fenced on one registrar
-                // snapshot (two clients pressing on the same value submit the same target, and a write since fails its
-                // fence); unavailable, the press is refused, never decided from the rendered rig.
+                // WP-F9 §5 (toggles), review r2 finding 4: strict, a toggle is decided from one registrar snapshot (two
+                // clients pressing on the same value submit the same target); a written one is also fenced on it (a write
+                // since fails its fence) and refused when the snapshot is unavailable, never decided from the rendered rig.
+                // A toggle that only presents (a lift's emitted interaction, a lift-driven rig) decides from the snapshot
+                // too, and from the rig only when there is none (it writes nothing).
                 TOptional<uint64> Fence;
                 bool bRefused = false;
-                if (bToggle && bFenced && bStrict)
+                if (bToggle && bStrict && DoorIndex != INDEX_NONE)
                 {
                     FDoorSnapshot Snap;
                     if (ReadDoorSnapshot(DoorIndex, SCGrants::DoorKey(*this, DoorIndex), Snap))
                     {
                         bOpen = !Snap.Bits.bOpen;
-                        Fence = Snap.Epoch;
+                        if (bFenced) Fence = Snap.Epoch;
                     }
-                    else bRefused = true;
+                    else if (bFenced) bRefused = true;
+                    else bOpen = !IsRigOpen(Rig);
                 }
                 else if (bToggle) bOpen = !IsRigOpen(Rig);
                 if (bRefused) UE_LOG(LogSCLiftLinks, Display, TEXT("LINK_DOOR_REFUSED door=%d: the registrar's state is unavailable"), DoorIndex);
