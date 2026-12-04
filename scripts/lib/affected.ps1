@@ -10,7 +10,10 @@
 #   $a.Reasons    why each crate was selected
 
 function Get-WorkspacePackages([string]$Root) {
-    $meta = (& cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $Root 'Cargo.toml')) | ConvertFrom-Json
+    # (Native calls here run under Continue, in a scope of their own, and are judged by their exit code: git and cargo
+    # write warnings to stderr, and when a caller runs the script in-process with its error stream redirected, Windows
+    # PowerShell turns such a line into a terminating error under Stop.)
+    $meta = (& { $ErrorActionPreference = 'Continue'; & cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $Root 'Cargo.toml') }) | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed (is the StarBreaker submodule checked out?)' }
     $byDir = @{}; $users = @{}; $names = @()
     foreach ($p in $meta.packages) {
@@ -27,13 +30,13 @@ function Get-AffectedCrates([string]$Root, [string]$Base = 'origin/main') {
     $previous = [Console]::OutputEncoding
     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
     try {
-        $mergeBase = (git -C $Root merge-base $Base HEAD)
+        $mergeBase = (& { $ErrorActionPreference = 'Continue'; git -C $Root merge-base $Base HEAD })
         if ($LASTEXITCODE -ne 0 -or -not $mergeBase) { throw "git merge-base $Base HEAD failed" }
         $mergeBase = $mergeBase.Trim()
         # --no-renames: a moved file lists both its old path (whose readers break) and its new one.
-        $diff = @(git -C $Root -c core.quotepath=off diff --no-renames --name-only $mergeBase)
+        $diff = @(& { $ErrorActionPreference = 'Continue'; git -C $Root -c core.quotepath=off diff --no-renames --name-only $mergeBase })
         if ($LASTEXITCODE -ne 0) { throw "git diff --name-only $mergeBase failed" }
-        $untracked = @(git -C $Root -c core.quotepath=off ls-files --others --exclude-standard)
+        $untracked = @(& { $ErrorActionPreference = 'Continue'; git -C $Root -c core.quotepath=off ls-files --others --exclude-standard })
         if ($LASTEXITCODE -ne 0) { throw 'git ls-files --others failed' }
     } finally { [Console]::OutputEncoding = $previous }
     # The owner's local input bindings: untracked and never committed (AGENTS.md), so no change a PR can carry.

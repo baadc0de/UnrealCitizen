@@ -20,6 +20,8 @@
 # the actor's placement binding and its pose against the placement's resting transform (uc-bot --resting); the clearance
 # runs: -Scenario phase1_clearance -Vehicle CRUS_Starlifter_C2 -Environment 2 (and 1), -Vehicle DRAK_Golem -Environment 0.
 # -OverridePilotActor (test only) hands the PIE half the pilot's actor whatever was selected: the negative case.
+# Arch only builds and runs the bot here (scripts/build_linux.ps1 -BotOnly): the Linux unit tests of the replay workspace
+# belong to scripts/check_determinism.ps1, which a rules change runs anyway.
 [CmdletBinding()]
 param([string]$Scenario = 'c2_hangar', [int]$Environment = -1, [string]$ScenarioRecord = '', [string]$OutDir = '', [switch]$RulesOnly,
       [string]$Vehicle = '', [int]$Placement = -1, [switch]$OverridePilotActor,
@@ -27,6 +29,8 @@ param([string]$Scenario = 'c2_hangar', [int]$Environment = -1, [string]$Scenario
 # Native tools report through their exit codes (checked below); Windows PowerShell would stop on their stderr lines.
 $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+. "$PSScriptRoot\lib\target.ps1"
+$target = Get-CargoTargetDir -Root $root
 if (-not $OutDir) { $OutDir = "$root\out\n6\gate-$Scenario-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 # Resolved as PowerShell does (relative, drive-relative or absolute, against the current location), not the process's.
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
@@ -85,13 +89,17 @@ $levelDigest = $record.level_digests.($envEntry.level)
     Tee-Object -FilePath "$OutDir\environment.txt"
 Push-Location $root
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
+# The gate's cargo calls build into $target; the caller's CARGO_TARGET_DIR comes back in the finally below.
+$savedEnv = Enter-ScriptEnvironment @{ CARGO_TARGET_DIR = $target }
 try {
     $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-cpu=x86-64'
     $flags = @('--locked', '--no-default-features', '--target', 'x86_64-pc-windows-msvc')
     & cargo build -q @flags -p uc-bot
     if ($LASTEXITCODE -ne 0) { throw 'uc-bot build failed' }
-    $bot = "$root\target\x86_64-pc-windows-msvc\debug\uc-bot.exe"
-    if ($env:CARGO_TARGET_DIR) { $bot = Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc\debug\uc-bot.exe' }
+    # The canonical flags are the bot's alone: the pack writer below is a host build, and with the flags still set
+    # cargo would compile it and its StarBreaker graph a second time.
+    $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
+    $bot = Join-Path $target 'x86_64-pc-windows-msvc\debug\uc-bot.exe'
 
     # 1. The packs load and carry the digests the prep step recorded.
     $lines = @()
@@ -131,27 +139,36 @@ try {
     $text = (& $bot --contact-gate $vehicle $envPack) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw 'uc-bot --contact-gate failed on Windows' }
     [System.IO.File]::WriteAllText($windowsRules, $text, $utf8)
-    $flipped = &$bot --pack $bad 2>&1 | ForEach-Object { "$_" }
-    $lines += "windows flipped pack exit=$LASTEXITCODE $flipped"
-    if ($LASTEXITCODE -eq 0) { throw 'Windows accepted a flipped pack' }
+    # A refusal is the bot's own: its rejection exit (1) with the checksum diagnostic for this very file. Any other
+    # non-zero exit (the file not copied into Arch, a build that failed, a crash) is a setup failure, not a refusal.
+    function Assert-FlippedRefusal([string]$Where, [int]$Exit, [string[]]$Output) {
+        if ($Exit -eq 0) { throw "$Where accepted a flipped pack" }
+        $diagnostic = @($Output | Where-Object { $_ -match 'flipped\.ucpack: simulation pack checksum mismatch' })
+        if ($Exit -ne 1 -or -not $diagnostic.Count) {
+            throw "$Where did not refuse the flipped pack as such (exit $Exit, expected 1 with 'flipped.ucpack: simulation pack checksum mismatch'): $($Output -join ' | ')"
+        }
+    }
+    $flipped = @(& $bot --pack $bad 2>&1 | ForEach-Object { "$_" })
+    $flippedExit = $LASTEXITCODE
+    $lines += "windows flipped pack exit=$flippedExit $flipped"
+    Assert-FlippedRefusal 'Windows' $flippedExit $flipped
 
-    # The first Arch run builds and tests the replay workspace; the later ones only run the bot (UC_BOT_ONLY).
-    $script:linuxRuns = 0
-    $wsl = { param($a) $only = if ($script:linuxRuns++) { 'UC_BOT_ONLY=1 ' } else { '' }
-             & wsl.exe -d archlinux -u root --cd $root -- bash -lc "${only}exec bash scripts/build_linux.sh $a" }
-    $lp = { param($p) '/mnt/' + $p.Substring(0, 1).ToLower() + ($p.Substring(2) -replace '\\', '/') }
+    # Every Arch run builds the bot and runs it, nothing else (build_linux.ps1 -BotOnly; it passes each argument whole
+    # and an existing Windows file as its WSL path). The replay workspace's Linux tests are check_determinism.ps1's.
+    $linux = "$PSScriptRoot\build_linux.ps1"
     $linuxRules = "$OutDir\rules-linux.json"
-    $text = (& $wsl "--contact-gate '$(& $lp $vehicle)' '$(& $lp $envPack)'" 2>$null) -join "`n"
+    $text = (& $linux -BotOnly --contact-gate $vehicle $envPack 2>$null) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw 'uc-bot --contact-gate failed in Arch' }
     [System.IO.File]::WriteAllText($linuxRules, $text, $utf8)
-    $flippedLinux = & $wsl "--pack '$(& $lp $bad)'" 2>&1 | ForEach-Object { "$_" } | Select-Object -Last 1
-    $lines += "linux flipped pack exit=$LASTEXITCODE $flippedLinux"
-    if ($LASTEXITCODE -eq 0) { throw 'Arch accepted a flipped pack' }
+    $flippedLinux = @(& $linux -BotOnly --pack $bad 2>&1 | ForEach-Object { "$_" })
+    $flippedExit = $LASTEXITCODE
+    $lines += "linux flipped pack exit=$flippedExit $($flippedLinux | Select-Object -Last 1)"
+    Assert-FlippedRefusal 'Arch' $flippedExit $flippedLinux
     # The session loads each pack under its recorded digest and refuses a mismatched digest or a flipped byte.
     foreach ($pack in @(@($vehicle, $vehicleDigest), @($envPack, $environmentDigest))) {
         $win = & $bot --session-pack $pack[0] $pack[1]
         if ($LASTEXITCODE -ne 0) { throw "Windows session check failed: $win" }
-        $lin = & $wsl "--session-pack '$(& $lp $pack[0])' $($pack[1])" 2>$null
+        $lin = & $linux -BotOnly --session-pack $pack[0] $pack[1] 2>$null
         if ($LASTEXITCODE -ne 0) { throw "Arch session check failed: $lin" }
         $lines += "windows $win"
         $lines += "linux   $lin"
@@ -174,7 +191,7 @@ try {
     # pack origin and up axis; the PIE run traces each from 1 m above its mapped origin against the live collision.
     & cargo build -q --locked -p scviewer-cli --bin scviewer
     if ($LASTEXITCODE -ne 0) { throw 'scviewer build failed' }
-    $writer = if ($env:CARGO_TARGET_DIR) { Join-Path $env:CARGO_TARGET_DIR 'debug\scviewer.exe' } else { "$root\target\debug\scviewer.exe" }
+    $writer = Join-Path $target 'debug\scviewer.exe'
     $packPads = (& $writer pack-json $envPack --part pads) | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw "pack-json could not read $envPack" }
     $padSet = @(& $writer pad-set $packPads.id --pack $envPack 2>&1 | ForEach-Object { "$_" })
@@ -200,7 +217,7 @@ try {
     $launched = Get-Date
     # In-process, one editor argument per element (sim-tests quotes a value with spaces): paths with spaces stay whole.
     $global:LASTEXITCODE = 0
-    & "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Contact.Gate -OutDir $editorDir -Engine $Engine -ExtraArgs @(
+    & "$root\game\scripts\sim-tests.ps1" -Runs 1 -Filter UnrealCitizen.Contact.Gate -RequireWitness -OutDir $editorDir -Engine $Engine -ExtraArgs @(
         "-Scenario=$Scenario", "-ScenarioRecord=$ScenarioRecord", "-UCContactEnvironment=$Environment", "-UCContactRules=$linuxRules",
         "-UCContactOut=$unreal", "-UCContactRun=$run", "-UCContactPads=$padsFile", "-UCContactVehicle=$vehicleIndex", "-UCContactPlacement=$placementId",
         "-UCContactResting=$restingFile", $(if ($OverridePilotActor) { "-UCContactActorOverride=pilot" } else { "-UCContactActorOverride=none" })) | Out-Host
@@ -248,5 +265,6 @@ try {
     if ($floorFailures.Count) { "FAIL the floor witness at $($floorFailures -join ', ') (see $OutDir\environment.txt)"; exit 1 }
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
+    Exit-ScriptEnvironment $savedEnv
     Pop-Location
 }

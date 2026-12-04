@@ -272,6 +272,61 @@ fn check(c: Exact, d: [i128; 3], axis: [f64; 3], h: f64, r: f64, tri: [Exact; 3]
     }
 }
 
+/// One generated cast: the arguments of [`check`].
+struct Case {
+    c: Exact,
+    d: [i128; 3],
+    axis: [f64; 3],
+    h: f64,
+    r: f64,
+    tri: [Exact; 3],
+}
+
+/// Checks every case against the contract and tallies the outcomes. The cases come from one RNG stream, generated
+/// before this is called, so the set is the same whatever the machine; only the exact-rational checks (about 40 ms
+/// each, independent of each other) are spread over scoped threads, each taking the next unchecked index. The
+/// outcomes are tallied in index order. On a violation the panic names the lowest failing cast index and its message.
+fn check_all(what: &str, cases: &[Case]) -> std::collections::BTreeMap<&'static str, usize> {
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(cases.len().max(1));
+    let next = AtomicUsize::new(0);
+    let mut outcomes: Vec<Option<Result<&'static str, String>>> = Vec::new();
+    outcomes.resize_with(cases.len(), || None);
+    let done: Vec<Vec<(usize, Result<&'static str, String>)>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, AtomicOrdering::Relaxed);
+                        let Some(k) = cases.get(i) else { break };
+                        let outcome = std::panic::catch_unwind(|| check(k.c, k.d, k.axis, k.h, k.r, k.tri)).map_err(|e| {
+                            e.downcast_ref::<String>()
+                                .cloned()
+                                .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                                .unwrap_or_else(|| "a panic without a message".to_owned())
+                        });
+                        mine.push((i, outcome));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("an oracle worker")).collect()
+    });
+    for (i, outcome) in done.into_iter().flatten() {
+        outcomes[i] = Some(outcome);
+    }
+    let mut tally = std::collections::BTreeMap::<&str, usize>::new();
+    for (i, outcome) in outcomes.into_iter().enumerate() {
+        match outcome.expect("every cast checked") {
+            Ok(class) => *tally.entry(class).or_default() += 1,
+            Err(message) => panic!("{what}: cast {i} of {}: {message}", cases.len()),
+        }
+    }
+    tally
+}
+
 const S: i128 = 3_600_000;
 fn mm(p: [f64; 3]) -> Exact {
     p.map(|v| (v * S as f64).round() as i128)
@@ -304,11 +359,12 @@ fn required_hits_and_misses() {
 /// Random casts (arbitrary unit axes, within walker extents) against the contract, the start classes included.
 /// About half are built near tangency so the contract's edges are exercised. The default run is 2,000 casts (about 40 ms
 /// each in exact rationals); `UC_ORACLE_CASTS=100000` runs the 10⁵ of §4.5 (recorded in the PR's verification).
+/// The casts are generated from the one seed in order, then checked on all cores ([`check_all`]).
 #[test]
 fn random_casts_meet_the_contract() {
     let count: usize = std::env::var("UC_ORACLE_CASTS").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000);
     let mut rng = Rng(0x0dd5_eed0_f8f8_0001);
-    let mut tally = std::collections::BTreeMap::<&str, usize>::new();
+    let mut cases = Vec::with_capacity(count);
     for i in 0..count {
         let r = 62.5 + rng.unit() * 737.5;
         let h = if i % 3 == 0 { 0.0 } else { rng.unit() * 300.0 };
@@ -332,8 +388,9 @@ fn random_casts_meet_the_contract() {
             let n = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt().max(1e-3);
             c = std::array::from_fn(|k| tri[0][k] + (dir[k] / n * off * S as f64) as i128);
         }
-        *tally.entry(check(c, d, axis, h, r, tri)).or_default() += 1;
+        cases.push(Case { c, d, axis, h, r, tri });
     }
+    let tally = check_all("random casts", &cases);
     eprintln!("{count} casts: {tally:?}");
     assert!(tally.get("hit").copied().unwrap_or(0) > 0 && tally.get("miss").copied().unwrap_or(0) > 0);
 }
@@ -390,7 +447,7 @@ fn carriage_relative_sweeps() {
     assert_eq!(check(c, rel([0; 3], mm([0.0, 0.0, 150.0])), up, 540.0, 360.0, floor), "hit", "a rising carriage");
     assert_eq!(check(c, rel([0; 3], mm([0.0, 0.0, -150.0])), up, 540.0, 360.0, floor), "miss", "a descending carriage");
     let mut rng = Rng(0xca44_1a9e_0f8f_0002);
-    let mut tally = std::collections::BTreeMap::<&str, usize>::new();
+    let mut cases = Vec::with_capacity(500);
     for _ in 0..500 {
         let r = 62.5 + rng.unit() * 300.0;
         let h = rng.unit() * 600.0;
@@ -401,7 +458,8 @@ fn carriage_relative_sweeps() {
         let d = p(&mut rng).map(|v| v / 4);
         let mut e = [0i128; 3];
         e[(rng.next() % 3) as usize] = i128::from(rng.within(166_666)) * S / 1000;
-        *tally.entry(check(c, rel(d, e), up, h, r, tri)).or_default() += 1;
+        cases.push(Case { c, d: rel(d, e), axis: up, h, r, tri });
     }
+    let tally = check_all("carriage-relative casts", &cases);
     eprintln!("carriage-relative casts: {tally:?}");
 }
