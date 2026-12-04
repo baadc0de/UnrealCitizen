@@ -89,5 +89,8 @@ fn a_ship_without_its_quantum_section_is_incompatible() {
         "ship",
         uc_pack::Body::Interior(uc_pack::Interior::inert(uc_pack::interior::Owner::Vehicle, 0)),
     ));
+    // WP-F7 §17 PR 1 (i): a ship without its `landing` section (a pack of kinds 1, 3, 6 and 8) is incompatible too.
+    assert_eq!(create(&sections), (UC_INCOMPATIBLE, true), "no landing section");
+    sections.push(uc_pack::Section::new("ship", uc_pack::Body::Landing(uc_pack::Landing::none())));
     assert_eq!(create(&sections), (UC_OK, false));
 }

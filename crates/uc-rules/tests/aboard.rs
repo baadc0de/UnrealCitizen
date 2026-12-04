@@ -134,7 +134,7 @@ fn content() -> Arc<Content> {
         Section::new("hangar", Body::Interior(hi)),
         Section::new("Player", Body::Actor(actor)),
     ];
-    Arc::new(Content::new(Bundle { sections }, [4; 32], &Requirements::rules()).unwrap())
+    Arc::new(Content::new(uc_rules::landing::with_inert_landings(Bundle { sections }), [4; 32], &Requirements::rules()).unwrap())
 }
 fn sim_with_ship() -> Sim {
     sim_with_ship_at([0, 0, 10_000])

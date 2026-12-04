@@ -24,7 +24,7 @@ fn ship(flight: Option<uc_pack::Flight>, quantum: Option<Quantum>, world: Option
     Bundle { sections }
 }
 fn admit(b: Bundle) -> Result<Content, String> {
-    Content::new(uc_rules::interior::with_inert_interiors(b), [6; 32], &Requirements::rules())
+    Content::new(uc_rules::landing::with_inert_sections(b), [6; 32], &Requirements::rules())
 }
 fn with_drive(edit: impl FnOnce(&mut Quantum)) -> Result<Content, String> {
     let mut q = quantum();
@@ -52,7 +52,7 @@ fn refused_naming(r: Result<Content, String>, names: &[&str]) {
 #[test]
 fn every_ship_needs_its_quantum_section_under_either_model() {
     // WP-F8 PR 1: every ship also needs its interior, and every environment its interior.
-    assert_eq!(Requirements::rules().ship, [(Kind::Flight, 2), (Kind::Quantum, 1), (Kind::Interior, 1)]);
+    assert_eq!(Requirements::rules().ship, [(Kind::Flight, 2), (Kind::Quantum, 1), (Kind::Interior, 1), (Kind::Landing, 1)]);
     assert_eq!(Requirements::rules().environment, [(Kind::Interior, 1)]);
     assert!(Requirements::of::<Substitute>().ship.contains(&(Kind::Quantum, 1)));
     assert_eq!(Requirements::of::<Reference>(), Requirements::rules());
@@ -61,7 +61,7 @@ fn every_ship_needs_its_quantum_section_under_either_model() {
     assert!(e.contains("ship asset ship lacks its quantum section (schema 1)"), "{e}");
     // The same bytes through the codec (a pack the F5 writer could have written): still refused.
     let (old, digest) = Bundle::decode(&ship(Some(flight()), None, None).encode().unwrap()).unwrap();
-    assert!(Content::new(uc_rules::interior::with_inert_interiors(old), *digest.as_bytes(), &Requirements::rules()).is_err());
+    assert!(Content::new(uc_rules::landing::with_inert_sections(old), *digest.as_bytes(), &Requirements::rules()).is_err());
     // With it, admitted; a quantum section names a ship asset even when no requirement asks for it.
     let c = admit(ship(Some(flight()), Some(quantum()), None)).unwrap();
     assert!(c.quantum(0).is_some() && c.quantum(1).is_none());

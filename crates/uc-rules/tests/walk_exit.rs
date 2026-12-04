@@ -119,7 +119,7 @@ fn content_with(objects: Vec<Object>, g: i64) -> Arc<Content> {
         Section::new("hangar", Body::Interior(hi)),
         Section::new("Player", Body::Actor(actor)),
     ];
-    Arc::new(Content::new(Bundle { sections }, [4; 32], &Requirements::rules()).unwrap())
+    Arc::new(Content::new(uc_rules::landing::with_inert_landings(Bundle { sections }), [4; 32], &Requirements::rules()).unwrap())
 }
 /// Part B's release at the next tick's stage 1: the walker created where the exit puts it, grounded on its floor when it
 /// has one, queried and committed in one step (`World::exit_seat`), the exit it applies the one queried before; then the

@@ -217,7 +217,7 @@ pub fn content_with(world: World, flight: uc_pack::flight::Flight) -> Result<Arc
             Section::new("route", SectionBody::World(world)),
         ],
     };
-    Content::new(uc_rules::interior::with_inert_interiors(bundle), [3; 32], &Requirements::rules()).map(Arc::new)
+    Content::new(uc_rules::landing::with_inert_sections(bundle), [3; 32], &Requirements::rules()).map(Arc::new)
 }
 pub fn content(frames: &[F]) -> Arc<Content> {
     content_with(section(frames), flight()).unwrap()

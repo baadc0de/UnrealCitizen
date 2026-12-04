@@ -30,6 +30,9 @@ environments, flight records and, from F3, a world. v2 is a **bundle of typed se
   - `vehicle` and `environment`, schema 1. The payload is v1's contact structure unchanged: frame, objects, apertures,
     poses, supports.
   - PR 2 adds `flight`.
+  - *Amended by later packages:* a vehicle pack as the writer publishes it holds `vehicle`, `flight`, `quantum`
+    (WP-F6, kind 6), `landing` (WP-F7, kind 9) and `interior` (WP-F8, kind 8) sections, all under the entity class, in
+    that order (`docs/pu/simulation-pack.md`).
 - **Identity.**
   - A section's id is the writer's source: the entity class for a ship, the `.socpak` path for an environment.
   - `(kind, id)` is unique in a bundle, and a bundle has at least one section.

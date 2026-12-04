@@ -127,7 +127,9 @@ distribution.
   model's pairs, whatever the model (WP-F6 PR 1). A test refuses an older pack (kind 3 only) against a ruleset that
   requires a quantum kind (`uc-rules` `tests/quantum.rs`, `ucsim` `tests/pack.rs`). WP-F8 PR 1 adds `(interior, 1)` to
   every ship and to every environment (`Requirements::environment`), and a walker requires `(actor, 1)` (the walker
-  kind is PR 2's); an older bundle is refused (`uc-rules` `tests/interior.rs`, `ucsim` `tests/pack.rs`).
+  kind is PR 2's); an older bundle is refused (`uc-rules` `tests/interior.rs`, `ucsim` `tests/pack.rs`). WP-F7 PR 1
+  adds `(landing, 1)` to every ship (the ruleset's, whatever the model); a pack of kinds 1, 3, 6 and 8 only is refused
+  (`uc-rules` `tests/landing.rs`, `ucsim` `tests/pack.rs`).
 
 **Identity.** The model and its version are part of the ruleset version (`RulesetId`). A session refuses a peer or a
 checkpoint with another model or other content before play. Tests cover a mismatched model, mismatched content and a

@@ -4,8 +4,11 @@
 # fifth, the arrival tick against an independent oracle).
 # -WalkC2 <prepared scenario record> (WP-F8 §9.3): also run `uc-bot --walk-c2` (the 10-minute walk in that record's
 # ship, a state hash every 600 ticks) on both targets; every line must be equal.
+# -Landing <prepared scenario record>[,<record>…] (WP-F7 §16 PR 1): also run `uc-bot --content-resources` on each record's bundle on
+# both targets (its pads, frame apertures, environment boxes, clusters, S, depth margins, static carry charges and round
+# trips); every line must be equal.
 [CmdletBinding()]
-param([string]$QuantumRoute, [string]$WalkC2)
+param([string]$QuantumRoute, [string]$WalkC2, [string[]]$Landing)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -101,6 +104,31 @@ try {
             throw "C2 walk check failed (Windows exit $winWalkExit, Linux exit $linWalkExit, equal $walkEqual, $($hashes.Count) hashes)"
         }
         Write-Host "C2 WALK PASS: $($hashes.Count) state hashes on both targets, every line equal ($($winWalk.Count) lines)"
+    }
+    foreach ($landingRecord in @($Landing | Where-Object { $_ })) {
+        $record = (Resolve-Path -LiteralPath $landingRecord).Path
+        $pack = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).bundle.pack
+        if (!$pack) { throw "The record $record names no bundle.pack" }
+        $bundle = (Resolve-Path -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $record)) $pack)).Path
+        $winLanding = @(& cargo run -q @flags -p uc-bot -- --content-resources $record $bundle)
+        $winLandingExit = $LASTEXITCODE
+        $linLanding = @(& "$PSScriptRoot/build_linux.ps1" -BotOnly --content-resources $record $bundle)
+        $linLandingExit = $LASTEXITCODE
+        $landingEqual = $winLanding.Count -eq $linLanding.Count
+        for ($i = 0; $i -lt [Math]::Max($winLanding.Count, $linLanding.Count); $i++) {
+            $same = [string]::Equals([string]$winLanding[$i], [string]$linLanding[$i], [StringComparison]::Ordinal)
+            if (!$same) { $landingEqual = $false; Write-Host "Windows[$i] $($winLanding[$i])"; Write-Host "Linux[$i]   $($linLanding[$i])" }
+        }
+        $winLanding | Out-Host
+        # The witness ran when it printed the bundle's digest and its figures (review r3 of PR #111, finding 8): a scenario
+        # without pads is valid, so the pad count is reported, not required.
+        $pads = @($winLanding | Where-Object { $_ -match '^landing route pad ' })
+        $ran = @($winLanding | Where-Object { $_ -match '^landing bundle [0-9a-f]{64}$' }).Count -eq 1 -and
+            @($winLanding | Where-Object { $_ -match '^landing route figures ' }).Count -eq 1
+        if (!$landingEqual -or $winLandingExit -ne 0 -or $linLandingExit -ne 0 -or !$ran) {
+            throw "Landing check failed (Windows exit $winLandingExit, Linux exit $linLandingExit, equal $landingEqual, witness ran $ran)"
+        }
+        Write-Host "LANDING PASS ($landingRecord): $($pads.Count) pads, every line equal on both targets ($($winLanding.Count) lines)"
     }
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags

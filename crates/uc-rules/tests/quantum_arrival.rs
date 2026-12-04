@@ -223,9 +223,12 @@ fn a_refused_arrival_clearable() {
 }
 
 /// §7.2, Astra's construction on its own world: a static rotated intermediate frame (world.json's station quaternion),
-/// below it a body 10¹² m out with a 1,050,001 m grid and a 1,050 km arrival radius, admitted by the margin at equality;
-/// the carried arrival lies outside the grid, so the runtime check refuses it: one `QT_DROPPED`, no `QT_ARRIVED`, no
-/// epoch change, the ship in `F` at `A`, and F5 does not move it on the next tick.
+/// below it a body 10¹² m out with a 1,050,001 m grid and a 1,050 km arrival radius, admitted by F6's margin at equality.
+/// Until WP-F7 PR 1 the carried arrival lay outside the grid and F6's runtime check dropped the leg (one `QT_DROPPED`, no
+/// `QT_ARRIVED`). WP-F7 §3.3 (a′) now refuses the bundle at session creation: the body's boundary round trip through the
+/// rotated link 10¹² m from its origin is about 2.8 km against `h ÷ 2` = 0.5 m (review r8's fixture, the same shape). A
+/// carried arrival can leave the grid only through such a carry error, so F6's runtime check stays as a defence that
+/// admitted data no longer reaches (implementation note f4 of WP-F7).
 #[test]
 fn the_static_rotated_chain_drops_out() {
     let mut w = world_section();
@@ -268,24 +271,9 @@ fn the_static_rotated_chain_drops_out() {
     d.obstruction_radius_um = 0;
     w.destinations = vec![d];
     // The environment sections stay in the bundle but no frame binds them now.
-    let content = content_of(route_ships(), w).expect("Content::new passes, F5's body admission included");
-    let mut q: Q = Q::on(content);
-    const MID: u32 = 3;
-    const BODY: u32 = 4;
-    let marker = q.w.carry_position(BODY, [0; 3], STAR, 0).unwrap();
-    let start_mm = [(marker[0] / S_PER_MM) as i64 + 2_000 * KM_MM, (marker[1] / S_PER_MM) as i64, (marker[2] / S_PER_MM) as i64];
-    spawn(&mut q, 1, ZERO_DELAY, STAR, start_mm, FACING_MINUS_X);
-    prepare(&mut q, 1, 0);
-    let f = fly(&mut q, 1);
-    let a = q.e(1).pos;
-    let carried = q.w.carry_position(STAR, a, BODY, f.end).unwrap();
-    println!("static rotated chain: the carried arrival lies {:.1} m from the body's centre (grid 1,050,001 m)", radius_mm(carried) / 1_000.0);
-    assert!(radius_mm(carried) > 1_050_001_000.0);
-    assert_eq!(f.events, [QC::Dropped]);
-    assert_eq!(f.after, f.before, "no epoch change, the ship in F");
-    q.step(&[]);
-    assert_eq!(q.e(1).frame, STAR);
-    let _ = (MID, Tick(0));
+    let e = content_of(route_ships(), w).expect_err("WP-F7 §3.3 (a′) refuses the body's boundary round trip");
+    println!("static rotated chain: {e}");
+    assert!(e.contains("boundary round trip") && e.contains("body frame 4"), "{e}");
 }
 
 /// One order now, refused with the tagged code `r`, the ship unchanged.

@@ -290,7 +290,7 @@ mod tests {
         edit(&mut w["frames"][last], &mut body);
         w["bodies"].as_array_mut().unwrap().push(body);
         let world = uc_pack::Body::World(serde_json::from_value(w).unwrap());
-        let bundle = uc_rules::interior::with_inert_interiors(
+        let bundle = uc_rules::landing::with_inert_sections(
             uc_pack::Bundle::merge([toy::bundle(), uc_pack::Bundle::single("body-route", world)]).unwrap(),
         );
         toy::checked(&bundle.encode().unwrap())

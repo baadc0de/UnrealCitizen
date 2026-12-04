@@ -74,7 +74,7 @@ impl Scene {
                 }]),
             ],
         };
-        let content = Arc::new(Content::new(uc_rules::interior::with_inert_interiors(bundle), [3; 32], &Requirements::rules()).unwrap());
+        let content = Arc::new(Content::new(uc_rules::landing::with_inert_sections(bundle), [3; 32], &Requirements::rules()).unwrap());
         Self { w: World::new(content, UniverseSeed([1; 32])).unwrap(), tick: 0 }
     }
     fn step(&mut self, ops: &[Op]) {
@@ -343,7 +343,7 @@ fn a_hull_box_beyond_admission_is_refused() {
             Section::new("ship", Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
         ],
     };
-    let e = Content::new(uc_rules::interior::with_inert_interiors(bundle), [3; 32], &Requirements::rules()).unwrap_err();
+    let e = Content::new(uc_rules::landing::with_inert_sections(bundle), [3; 32], &Requirements::rules()).unwrap_err();
     assert!(e.contains("beyond the section extent ±262144 mm"), "{e}");
 }
 
@@ -517,7 +517,7 @@ fn a_checkpoint_is_refused_under_another_environment_binding() {
     let mut bundle = s.w.content().bundle().clone();
     let at = bundle.sections.iter().position(|x| x.body.kind() == uc_pack::Kind::World).unwrap();
     bundle.sections[at] = frames::world(&[frames::F { parent: None, translation_um: [0; 3], environment: None }]);
-    let unbound = Content::new(uc_rules::interior::with_inert_interiors(bundle), s.w.content().digest(), &Requirements::rules()).unwrap();
+    let unbound = Content::new(uc_rules::landing::with_inert_sections(bundle), s.w.content().digest(), &Requirements::rules()).unwrap();
     assert!(World::<uc_rules::Reference>::restore(Arc::new(unbound), s.w.seed(), &bytes, s.tick).is_err());
     assert!(World::<uc_rules::Reference>::restore(s.w.content().clone(), s.w.seed(), &bytes, s.tick).is_ok());
 }

@@ -662,7 +662,8 @@ fn bundle_with(ships: &[(&str, Vec<uc_pack::Pose>)], extra: Vec<uc_pack::Bundle>
         parts.push(b);
     }
     parts.extend(extra);
-    uc_rules::interior::with_inert_interiors(Bundle::merge(parts).unwrap()).encode().unwrap()
+    // WP-F7 PR 1: every ship carries its landing section (and every section its interior).
+    uc_rules::landing::with_inert_sections(Bundle::merge(parts).unwrap()).encode().unwrap()
 }
 
 fn open_pack(bytes: &[u8]) -> *mut UcSession {

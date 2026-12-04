@@ -20,10 +20,10 @@ fn hangar() -> Pack {
 fn section(id: &str, body: Body) -> Section {
     Section::new(id, body)
 }
-/// A ship's pack as the writer publishes it (WP-F6 §3.2, WP-F8 §3.5): its vehicle, flight, quantum and interior sections
-/// under one id.
+/// A ship's pack as the writer publishes it (WP-F6 §3.2, WP-F7 §2, WP-F8 §3.5): its vehicle, flight, quantum, landing and
+/// interior sections under one id.
 fn ship() -> Bundle {
-    uc_rules::interior::with_inert_interiors(Bundle {
+    uc_rules::landing::with_inert_sections(Bundle {
         sections: vec![
             section("ship", Body::Vehicle(fixture("vehicle.json"))),
             section("ship", Body::Flight(fixture("flight.json"))),
@@ -34,7 +34,7 @@ fn ship() -> Bundle {
 /// An environment's pack as the writer publishes it (WP-F8 §3.5): its environment and interior sections, the interior's
 /// grid its world frame's (the fixture world's).
 fn env_pack(id: &str, pack: Pack) -> Bundle {
-    let with_world = uc_rules::interior::with_inert_interiors(Bundle {
+    let with_world = uc_rules::landing::with_inert_sections(Bundle {
         sections: vec![section(id, Body::Environment(pack)), section("route", Body::World(fixture("world.json")))],
     });
     Bundle { sections: with_world.sections.into_iter().filter(|s| s.id == id).collect() }
@@ -247,7 +247,7 @@ fn each_input_has_exactly_its_sections() {
     extra.sections.push(section("other", Body::Flight(fixture("flight.json"))));
     let d = write(&c.content(), "SCPacks/a/vehicle-0.ucpack", &extra);
     c.record["vehicles"][0]["pack_digest"] = d.into();
-    refused(&c, "a", "expected exactly the vehicle, flight, quantum and interior sections");
+    refused(&c, "a", "expected exactly the vehicle, flight, quantum, landing and interior sections");
     // WP-F6 §3.2 (review r5, finding 3): a vehicle pack without its quantum section (the pre-WP-F6 two-section pack),
     // with its quantum section under another id, and with two quantum sections are each refused, the message naming
     // the pack and the sections found.
@@ -257,17 +257,28 @@ fn each_input_has_exactly_its_sections() {
     elsewhere.sections[2].id = "other".into();
     let mut twice = ship();
     twice.sections.push(section("other", Body::Quantum(fixture("quantum.json"))));
+    // WP-F7 §17 PR 1: a vehicle pack without its landing section, with two, or with it under another id.
+    let mut no_landing = ship();
+    no_landing.sections.retain(|s| s.body.kind() != Kind::Landing);
+    let landing = ship().sections.into_iter().find(|s| s.body.kind() == Kind::Landing).unwrap();
+    let mut other_landing = ship();
+    other_landing.sections.iter_mut().filter(|s| s.body.kind() == Kind::Landing).for_each(|s| s.id = "other".into());
+    let mut two_landing = ship();
+    two_landing.sections.push(Section { id: "other".into(), ..landing });
     for (tag, pack, found) in [
-        ("no-quantum", without, r#"found ["vehicle ship", "flight ship", "interior ship"]"#),
-        ("other-quantum", elsewhere, r#"found ["vehicle ship", "flight ship", "quantum other", "interior ship"]"#),
-        ("two-quantum", twice, r#"found ["vehicle ship", "flight ship", "quantum other", "quantum ship", "interior ship"]"#),
-        ("no-interior", ship_without_interior(), r#"found ["vehicle ship", "flight ship", "quantum ship"]"#),
+        ("no-quantum", without, r#"found ["vehicle ship", "flight ship", "interior ship", "landing ship"]"#),
+        ("other-quantum", elsewhere, r#"found ["vehicle ship", "flight ship", "quantum other", "interior ship", "landing ship"]"#),
+        ("two-quantum", twice, r#"found ["vehicle ship", "flight ship", "quantum other", "quantum ship", "interior ship", "landing ship"]"#),
+        ("no-interior", ship_without_interior(), r#"found ["vehicle ship", "flight ship", "quantum ship", "landing ship"]"#),
+        ("no-landing", no_landing, r#"found ["vehicle ship", "flight ship", "quantum ship", "interior ship"]"#),
+        ("other-landing", other_landing, r#"found ["vehicle ship", "flight ship", "quantum ship", "interior ship", "landing other"]"#),
+        ("two-landing", two_landing, r#"found ["vehicle ship", "flight ship", "quantum ship", "interior ship", "landing other", "landing ship"]"#),
     ] {
         let mut c = case(tag);
         let d = write(&c.content(), "SCPacks/a/vehicle-0.ucpack", &pack);
         c.record["vehicles"][0]["pack_digest"] = d.into();
         let f = c.verify("a");
-        let line = f.iter().find(|l| l.starts_with("vehicles[0] (SCPacks/a/vehicle-0.ucpack): expected exactly the vehicle, flight, quantum and interior sections \"ship\""));
+        let line = f.iter().find(|l| l.starts_with("vehicles[0] (SCPacks/a/vehicle-0.ucpack): expected exactly the vehicle, flight, quantum, landing and interior sections \"ship\""));
         let line = line.unwrap_or_else(|| panic!("{tag}: {f:#?}"));
         assert!(line.contains(found), "{tag}: {line}");
         println!("{tag}: {line}");

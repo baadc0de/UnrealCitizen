@@ -22,7 +22,7 @@ fn bundle_with(w: WorldSection) -> Bundle {
         dimensions_mm: Some([30_000, 30_000, 10_000]),
     });
     // WP-F8 PR 1: every vehicle and environment carries its (inert) interior.
-    crate::interior::with_inert_interiors(Bundle {
+    crate::landing::with_inert_sections(Bundle {
         sections: vec![
             Section::new("ship", Body::Vehicle(pack(include_str!("../../uc-pack/fixtures/vehicle.json")))),
             Section::new("ship", Body::Flight(serde_json::from_str(include_str!("../../uc-pack/fixtures/flight.json")).unwrap())),

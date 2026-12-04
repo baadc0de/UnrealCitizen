@@ -237,6 +237,10 @@ pub(crate) struct Model {
     pub bind_deviation: BTreeMap<u32, f64>,
     /// An environment's doors one row cannot represent, written `other` (implementation note i15).
     pub unrepresentable: Vec<String>,
+    /// Per support point, in support order: its gear's bone and the helper frame it was derived in (`canonical()` ×
+    /// the helper's initial transform: CryEngine-local metres → pack metres), for WP-F7's archive test to re-derive the
+    /// point from the record's sanitised target independently of the writer.
+    pub gear_frames: Vec<(String, M)>,
     /// Per `Seat` pose id: its initial attachment frame before quantisation (the pose's `initial` matrix in metres, pack
     /// basis), for the seat's exit end, composed and rounded once (review round 3, Astra finding 7).
     pub seat_frames: BTreeMap<String, M>,
@@ -975,7 +979,7 @@ fn root_owned(c: &J, name: &str) -> bool {
 fn assemble<'s, 'a>(
     scene: &'s J,
     files: impl Fn(&str) -> Result<&'a [u8]>,
-    gears: Option<&J>,
+    landing: Option<&crate::landing_data::Parsed>,
     vehicle: bool,
 ) -> Result<(Pack, Placed, Model)> {
     ensure!(
@@ -1026,6 +1030,7 @@ fn assemble<'s, 'a>(
             has_lift: false,
             bind_deviation: BTreeMap::new(),
             unrepresentable: vec![],
+            gear_frames: vec![],
             seat_frames: BTreeMap::new(),
         },
     };
@@ -1116,8 +1121,8 @@ fn assemble<'s, 'a>(
         M::IDENTITY,
         Layer::Hull,
     )?;
-    if let Some(gears) = gears {
-        metadata::supports(&mut b.pack, &root_instance, gears)?;
+    if let Some(landing) = landing {
+        metadata::supports(&mut b.pack, &mut b.model.gear_frames, &root_instance, landing)?;
     }
     for (i, s) in arr(&root["physics_grid"]["shapes"]).iter().enumerate() {
         let faces = geometry::shape(s, |_| bail!("grid requires inline vertices"))?;
@@ -1253,6 +1258,8 @@ pub(crate) struct Exported {
     pub model: Model,
     pub scene: J,
     pub environment: bool,
+    /// A ship's landing system as read once (WP-F7 §2): its support points were written from these springs.
+    pub landing: Option<crate::landing_data::Parsed>,
 }
 /// [`export`], keeping the model and the parsed scene.
 pub(crate) fn export_model(session: &Session, source: &str) -> Result<Exported> {
@@ -1301,10 +1308,13 @@ pub(crate) fn export_model(session: &Session, source: &str) -> Result<Exported> 
     let (path, scene) = scene.context("no scene.json")?;
     let prefix = path.strip_suffix("scene.json").unwrap();
     let scene: J = serde_json::from_slice(scene)?;
-    let gears = if environment {
+    // WP-F7 §2: the landing system read once (`crate::landing_data`); the support points and the `landing` section are
+    // both written from these sanitised springs (review r1 of PR #111, finding 3).
+    let landing = if environment {
         None
     } else {
-        metadata::gear_record(session, source)?
+        let hull = source.trim_start_matches("EntityClassDefinition.");
+        Some(crate::landing_data::parse(metadata::gear_record(session, source)?.as_ref(), hull)?)
     };
     let (mut pack, placed, model) = assemble(
         &scene,
@@ -1320,18 +1330,19 @@ pub(crate) fn export_model(session: &Session, source: &str) -> Result<Exported> 
                 .copied()
                 .with_context(|| format!("missing package file {p}"))
         },
-        gears.as_ref(),
+        landing.as_ref(),
         !environment,
     )?;
     if environment {
         metadata::pads(session, source, &mut pack, &placed)?;
     }
     let section = uc_pack::Section::new(id, if environment { uc_pack::Body::Environment(pack) } else { uc_pack::Body::Vehicle(pack) });
-    Ok(Exported { section, model, scene, environment })
+    Ok(Exported { section, model, scene, environment, landing })
 }
 
 /// The pack the writer publishes for a source: its contact section, then, for a ship, its `flight` section (WP-F2,
-/// `crate::flight_data`) and its `quantum` section (WP-F6 §3, `crate::quantum_data`), and its `interior` section
+/// `crate::flight_data`), its `quantum` section (WP-F6 §3, `crate::quantum_data`) and its `landing` section (WP-F7 §2,
+/// `crate::landing_data`, joined to the vehicle section's support points by ordinal), and its `interior` section
 /// (WP-F8 §3.2, `crate::interior_data`), all under the same id; for an environment, its `environment` and `interior`
 /// sections.
 pub fn export_pack(session: &Session, source: &str) -> Result<uc_pack::Bundle> {
@@ -1343,14 +1354,33 @@ pub fn export_pack(session: &Session, source: &str) -> Result<uc_pack::Bundle> {
         let hull = source.trim_start_matches("EntityClassDefinition.");
         let flight = crate::flight_data::flight(session, hull)?;
         let quantum = crate::quantum_data::quantum(session, hull)?;
+        // The landing system `export_model` read once and wrote the support points from (review r1 of PR #111, finding 3).
+        let landing = exported.landing.clone().context("a vehicle's export carries its landing system")?.landing;
+        if let uc_pack::Body::Vehicle(p) = &contact.body {
+            crate::landing_data::check_join(hull, p, &landing)?;
+        }
         sections.push(contact.clone());
         sections.push(uc_pack::Section::new(contact.id.clone(), uc_pack::Body::Flight(flight)));
         sections.push(uc_pack::Section::new(contact.id.clone(), uc_pack::Body::Quantum(quantum)));
+        sections.push(uc_pack::Section::new(contact.id.clone(), uc_pack::Body::Landing(landing)));
     } else {
         sections.push(contact.clone());
     }
     sections.push(uc_pack::Section::new(contact.id, uc_pack::Body::Interior(interior)));
     Ok(uc_pack::Bundle { sections })
+}
+
+/// WP-F7 §17 PR 1's archive test: a ship's support points with the helper frame each was derived in (bone, then the
+/// frame as a column-major 4 × 4 of pack metres per CryEngine-local metre), in support order.
+pub fn support_frames(session: &Session, source: &str) -> Result<Vec<(String, uc_pack::Support, [f64; 16])>> {
+    let exported = export_model(session, source)?;
+    let uc_pack::Body::Vehicle(p) = &exported.section.body else { bail!("{source} is not a vehicle") };
+    ensure!(p.supports.len() == exported.model.gear_frames.len(), "{source}: one frame per support");
+    Ok(p.supports
+        .iter()
+        .zip(&exported.model.gear_frames)
+        .map(|(s, (bone, m))| (bone.clone(), s.clone(), m.to_cols_array()))
+        .collect())
 }
 
 /// Resolve existing ancestors (including symlinks) before creating any output directories.

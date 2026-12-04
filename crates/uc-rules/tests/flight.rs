@@ -39,7 +39,7 @@ fn content(flight: Flight) -> Arc<Content> {
             Section::new("ship", Body::Quantum(serde_json::from_str(include_str!("../../uc-pack/fixtures/quantum.json")).unwrap())),
         ],
     };
-    Arc::new(Content::new(uc_rules::interior::with_inert_interiors(bundle), [5; 32], &Requirements::rules()).unwrap())
+    Arc::new(Content::new(uc_rules::landing::with_inert_sections(bundle), [5; 32], &Requirements::rules()).unwrap())
 }
 
 /// A world and its tick: each `step` applies its commands at the next tick, then advances it.

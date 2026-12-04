@@ -17,6 +17,10 @@
 //! (`uc_rules::interior::with_inert_interiors`: every aperture a `door` with zero clip ticks, empty lists, a bound
 //! environment's grid equal to its world frame's), each after the last section of its id; nothing a case can see changes.
 //!
+//! WP-F7 PR 1: every vehicle section carries its `landing` section (`uc_rules::landing::with_inert_landings`: one sprung
+//! gear per support point, every length zero; no landing system without support points), before its `interior`;
+//! nothing a case can see changes (`builtin/pre-f7/` keeps the bytes before).
+//!
 //! Review r3 (Astra, P1): the three bundles are checked in as bytes (`crates/ucsim/builtin/*.pack`) and included at
 //! build time, so the bootstrap (`uc_get_api`, exempt from the floating-point mode check) and session creation only copy
 //! and hash fixed data: no `f32` parse runs at call time, where a caller's mode could change the bytes and a cache would
@@ -71,7 +75,7 @@ pub(crate) fn bundle() -> Bundle {
 /// The toy bundle's encoding, generated (test only): the vehicle fixture, then the platform fixture.
 #[cfg(test)]
 fn generate_toy() -> Vec<u8> {
-    uc_rules::interior::with_inert_interiors(bundle()).encode().expect("the toy bundle encodes")
+    uc_rules::landing::with_inert_sections(bundle()).encode().expect("the toy bundle encodes")
 }
 
 /// The encoded toy bundle (`builtin/toy.pack`).
@@ -84,7 +88,7 @@ pub fn encoded() -> &'static [u8] {
 fn generate_world() -> Vec<u8> {
     let world = serde_json::from_str(include_str!("../../uc-pack/fixtures/body.json")).expect("the uc-pack body fixture parses");
     Bundle::merge([bundle(), glider(), Bundle::single("body-route", Body::World(world))])
-        .and_then(|b| uc_rules::interior::with_inert_interiors(b).encode())
+        .and_then(|b| uc_rules::landing::with_inert_sections(b).encode())
         .expect("the world toy encodes")
 }
 
@@ -144,7 +148,7 @@ fn generate_route() -> Vec<u8> {
         Bundle::single("env/hangar.socpak", Body::Environment(hangar())),
         Bundle::single("route", Body::World(world)),
     ])
-    .and_then(|b| uc_rules::interior::with_inert_interiors(b).encode())
+    .and_then(|b| uc_rules::landing::with_inert_sections(b).encode())
     .expect("the route bundle encodes")
 }
 
@@ -363,7 +367,7 @@ mod walk_bundle {
             Bundle::single("walkhangar", Body::Interior(hangar_interior)),
             Bundle::single("Player", Body::Actor(actor)),
         ])
-        .and_then(|b| b.encode())
+        .and_then(|b| uc_rules::landing::with_inert_landings(b).encode())
         .expect("the walk bundle encodes")
     }
 }
@@ -431,7 +435,8 @@ mod tests {
     /// (`builtin/pre-f8/`, the bytes WP-F6 PR 2 checked in) plus one `interior` section per vehicle and environment
     /// section, and nothing else: removing the interiors gives the old sections exactly. Every interior is inert (every
     /// aperture a `door` with zero clip ticks, no playable end, empty lists, no seat), a vehicle's has no grid, and a
-    /// bound environment's grid equals its world frame's.
+    /// bound environment's grid equals its world frame's. (WP-F7 PR 1's `landing` sections are set aside here; the next
+    /// test checks them against `builtin/pre-f7/`.)
     #[test]
     fn each_built_in_bundle_is_the_old_one_plus_its_interiors() {
         use uc_pack::interior::{ApertureRow, Owner, role};
@@ -442,7 +447,12 @@ mod tests {
         ] {
             let (now, _) = Bundle::decode(now).unwrap();
             let (before, _) = Bundle::decode(before).unwrap();
-            let kept: Vec<_> = now.sections.iter().filter(|s| s.body.kind() != uc_pack::Kind::Interior).cloned().collect();
+            let kept: Vec<_> = now
+                .sections
+                .iter()
+                .filter(|s| !matches!(s.body.kind(), uc_pack::Kind::Interior | uc_pack::Kind::Landing))
+                .cloned()
+                .collect();
             assert_eq!(kept, before.sections, "{name}: the old sections, in order");
             let world = now.sections.iter().find_map(|s| match &s.body {
                 Body::World(w) => Some(w),
@@ -469,7 +479,48 @@ mod tests {
                     assert!(interior.grid.is_none());
                 }
             }
-            assert_eq!(now.sections.len(), before.sections.len() + owners, "{name}: one interior per owner");
+            let landings = now.sections.iter().filter(|s| s.body.kind() == uc_pack::Kind::Landing).count();
+            assert_eq!(now.sections.len(), before.sections.len() + owners + landings, "{name}: one interior per owner");
+        }
+    }
+
+    /// WP-F7 §17 PR 1 ("Compatibility"): each built-in bundle is the bundle before F7 (`builtin/pre-f7/`, the bytes WP-F8
+    /// PR 2 checked in) plus one `landing` section per vehicle section, placed before that ship's `interior`, and nothing
+    /// else: removing them gives the old sections exactly. Each is the inert one (`uc_rules::landing::section::inert`):
+    /// one sprung gear per support, joined by ordinal, every length zero.
+    #[test]
+    fn each_built_in_bundle_is_the_pre_f7_one_plus_its_landing_sections() {
+        for (name, now, before) in [
+            ("toy", encoded(), &include_bytes!("../builtin/pre-f7/toy.pack")[..]),
+            ("world", world_encoded(), &include_bytes!("../builtin/pre-f7/world.pack")[..]),
+            ("route", route_encoded(), &include_bytes!("../builtin/pre-f7/route.pack")[..]),
+            ("walk", walk_encoded(), &include_bytes!("../builtin/pre-f7/walk.pack")[..]),
+        ] {
+            let (now, _) = Bundle::decode(now).unwrap();
+            let (before, _) = Bundle::decode(before).unwrap();
+            let kept: Vec<_> = now.sections.iter().filter(|s| s.body.kind() != uc_pack::Kind::Landing).cloned().collect();
+            assert_eq!(kept, before.sections, "{name}: the old sections, in order");
+            let mut ships = 0;
+            for (k, s) in now.sections.iter().enumerate() {
+                let Body::Vehicle(p) = &s.body else { continue };
+                ships += 1;
+                let landing = uc_rules::landing::section::landing_of(&now, &s.id).unwrap_or_else(|| panic!("{name}: {} has its landing", s.id));
+                assert_eq!(landing, &uc_rules::landing::section::inert(p), "{name}: {}", s.id);
+                assert_eq!(landing.n(), p.supports.len());
+                let at = |kind| now.sections.iter().position(|x| x.id == s.id && x.body.kind() == kind);
+                let l = at(uc_pack::Kind::Landing).unwrap();
+                assert!(l > k && at(uc_pack::Kind::Interior).is_none_or(|i| l < i), "{name}: {} landing before interior", s.id);
+            }
+            assert_eq!(now.sections.len(), before.sections.len() + ships, "{name}: one landing section per ship");
+            println!("{name}: {ships} landing sections, digest {}", digest_of(encoded_of(name)).iter().map(|b| format!("{b:02x}")).collect::<String>());
+        }
+    }
+    fn encoded_of(name: &str) -> &'static [u8] {
+        match name {
+            "toy" => encoded(),
+            "world" => world_encoded(),
+            "route" => route_encoded(),
+            _ => walk_encoded(),
         }
     }
 
