@@ -154,7 +154,7 @@ impl<M: FlightModel> World<M> {
 
     /// One member: the frame `f`'s contact section seen through `end` and `start`, with its collisions and carriage
     /// offsets at tick `k`.
-    fn member_for(&self, role: Role, f: u32, end: Carrier, start: Carrier, k: u64, index: u32) -> Option<Member<'_>> {
+    pub(super) fn member_for(&self, role: Role, f: u32, end: Carrier, start: Carrier, k: u64, index: u32) -> Option<Member<'_>> {
         let rules = self.exec.ruleset();
         match self.registry.frames.get(&f)?.kind {
             FrameKind::Content { environment: Some(env), .. } => {
