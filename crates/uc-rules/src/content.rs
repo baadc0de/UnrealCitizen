@@ -185,6 +185,9 @@ fn terrain_bodies(w: &uc_pack::World, terrains: &[&uc_pack::Terrain]) -> Result<
 /// the root at its origin, with the `GridRule` of its `interior` section's grid (WP-F8 §3.4, amending WP-F4 §6's
 /// fallback, which had none), converted by the world grids' own function ([`crate::interior::grid_rule`]).
 pub fn environment_frames(bundle: &Bundle) -> Vec<ContentFrame> {
+    // One pass over the sections for every environment's interior (a scan per environment was quadratic: 65,536
+    // environments took minutes; holistic review CORE-2, WP-F7 note f16).
+    let interiors = crate::interior::interiors(bundle);
     bundle
         .sections
         .iter()
@@ -193,7 +196,8 @@ pub fn environment_frames(bundle: &Bundle) -> Vec<ContentFrame> {
         .map(|(i, s)| ContentFrame {
             id: i as u32 + 1,
             environment: Some(i as u32),
-            grid: crate::interior::interior_of(bundle, &s.id)
+            grid: interiors
+                .get(s.id.as_str())
                 .and_then(|interior| interior.grid.as_ref())
                 .map(crate::interior::interior_grid_rule),
             ..ContentFrame::default()
@@ -214,11 +218,15 @@ fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>
             _ => None,
         })
         .collect();
+    // Each environment id's ordinal (the first section of that id) and each id's interior, found once: a world frame
+    // or a landing area names its environment by id (holistic review CORE-2).
+    let mut ordinals = std::collections::BTreeMap::new();
+    for (i, (id, _)) in envs.iter().enumerate() {
+        ordinals.entry(*id).or_insert(i as u32);
+    }
+    let interiors = crate::interior::interiors(bundle);
     let ordinal = |id: &str| -> Result<u32, String> {
-        envs.iter()
-            .position(|(e, _)| *e == id)
-            .map(|i| i as u32)
-            .ok_or_else(|| format!("world names environment {id}, which the bundle lacks"))
+        ordinals.get(id).copied().ok_or_else(|| format!("world names environment {id}, which the bundle lacks"))
     };
     let mut bound = BTreeSet::new();
     let mut frames = Vec::with_capacity(w.frames.len());
@@ -236,7 +244,7 @@ fn world_frames(bundle: &Bundle, w: &uc_pack::World) -> Result<Vec<ContentFrame>
                 }
                 // WP-F8 §3.4 (finding r10-5): the frame keeps the world section's grid; the environment's `interior`
                 // grid, one extraction of the same container, must equal it field by field.
-                if let Some(interior) = crate::interior::interior_of(bundle, id)
+                if let Some(interior) = interiors.get(id.as_str())
                     && !crate::interior::same_grid(f.grid.as_ref(), interior.grid.as_ref())
                 {
                     return Err(format!(
@@ -366,6 +374,59 @@ pub struct Content {
     actors: Vec<usize>,
     /// WP-F7 §3: the content resources and what §3.3 and §15 admitted.
     landing: crate::landing::Resources,
+    /// Where each asset's sections sit in the bundle.
+    sections: Sections,
+}
+
+/// Where each asset's sections sit in the bundle, recorded once at admission (holistic review CORE-2), so that the
+/// accessors the tick calls are lookups and never scans of the sections by id. Each entry is what a scan in bundle
+/// order finds: the first section of that kind and id.
+#[derive(Clone, Debug, Default)]
+struct Sections {
+    /// By ship content ordinal: its `vehicle`, `flight`, `quantum`, `interior` and `landing` sections.
+    vehicle: Vec<Option<usize>>,
+    flight: Vec<Option<usize>>,
+    quantum: Vec<Option<usize>>,
+    interior: Vec<Option<usize>>,
+    landing: Vec<Option<usize>>,
+    /// By environment ordinal: its `environment` section.
+    environment: Vec<Option<usize>>,
+    /// By content frame: the first `terrain` section whose body path resolves to that frame's world frame.
+    terrain: std::collections::BTreeMap<u32, usize>,
+}
+impl Sections {
+    fn of(bundle: &Bundle, vehicles: &[String], environments: &[String]) -> Self {
+        let mut first = std::collections::BTreeMap::<(SectionKind, &str), usize>::new();
+        for (k, s) in bundle.sections.iter().enumerate() {
+            first.entry((s.body.kind(), s.id.as_str())).or_insert(k);
+        }
+        let by = |kind: SectionKind, ids: &[String]| -> Vec<Option<usize>> {
+            ids.iter().map(|id| first.get(&(kind, id.as_str())).copied()).collect()
+        };
+        let world = bundle.sections.iter().find_map(|s| match &s.body {
+            uc_pack::Body::World(w) => Some(w),
+            _ => None,
+        });
+        let mut terrain = std::collections::BTreeMap::new();
+        if let Some(w) = world {
+            for (k, s) in bundle.sections.iter().enumerate() {
+                if let uc_pack::Body::Terrain(t) = &s.body
+                    && let Some(frame) = w.resolve(&t.body).and_then(|f| f.checked_add(1))
+                {
+                    terrain.entry(frame).or_insert(k);
+                }
+            }
+        }
+        Self {
+            vehicle: by(SectionKind::Vehicle, vehicles),
+            flight: by(SectionKind::Flight, vehicles),
+            quantum: by(SectionKind::Quantum, vehicles),
+            interior: by(SectionKind::Interior, vehicles),
+            landing: by(SectionKind::Landing, vehicles),
+            environment: by(SectionKind::Environment, environments),
+            terrain,
+        }
+    }
 }
 
 impl Content {
@@ -480,19 +541,18 @@ impl Content {
             }
         }
         body_layout(&frames).map_err(|e| format!("content frames: {e} (WP-F5 §2.4)"))?;
+        let sections = Sections::of(&bundle, &vehicles, &environments);
         // WP-F6 §9: every ship's quantum section, both profiles, the ship, profile and field named on a refusal.
         let drives = vehicles
             .iter()
-            .map(|id| {
-                bundle
-                    .sections
-                    .iter()
-                    .find_map(|s| match &s.body {
-                        uc_pack::Body::Quantum(q) if &s.id == id => Some(q),
-                        _ => None,
-                    })
-                    .map(|q| crate::quantum::Drive::admit(q).map_err(|e| format!("ship asset {id}: quantum section: {e}")))
-                    .transpose()
+            .zip(&sections.quantum)
+            .map(|(id, at)| {
+                at.and_then(|k| match &bundle.sections[k].body {
+                    uc_pack::Body::Quantum(q) => Some(q),
+                    _ => None,
+                })
+                .map(|q| crate::quantum::Drive::admit(q).map_err(|e| format!("ship asset {id}: quantum section: {e}")))
+                .transpose()
             })
             .collect::<Result<Vec<_>, _>>()?;
         let destinations = match bundle.sections.iter().find_map(|s| match &s.body {
@@ -522,7 +582,12 @@ impl Content {
             child_bodies,
             drives,
             destinations,
+            sections,
         })
+    }
+    /// The section at a recorded position.
+    fn section(&self, at: Option<&Option<usize>>) -> Option<&uc_pack::Body> {
+        Some(&self.bundle.sections[(*at?)?].body)
     }
     /// A ship asset's admitted quantum section (WP-F6 §9), if the bundle has one.
     pub fn quantum(&self, ordinal: u32) -> Option<&crate::quantum::Drive> {
@@ -538,7 +603,10 @@ impl Content {
     }
     /// A ship asset's `landing` section (WP-F7 §2), if the bundle has one.
     pub fn vehicle_landing(&self, ordinal: u32) -> Option<&uc_pack::Landing> {
-        crate::landing::section::landing_of(&self.bundle, self.vehicle_id(ordinal)?)
+        match self.section(self.sections.landing.get(ordinal as usize))? {
+            uc_pack::Body::Landing(l) => Some(l),
+            _ => None,
+        }
     }
     /// A content frame by id.
     pub fn frame(&self, id: u32) -> Option<&ContentFrame> {
@@ -558,15 +626,10 @@ impl Content {
     }
     /// The terrain section of a body's content frame (world frame k is content frame k + 1), if the bundle has one.
     pub fn terrain(&self, frame: u32) -> Option<&uc_pack::Terrain> {
-        let w = self.bundle.sections.iter().find_map(|s| match &s.body {
-            uc_pack::Body::World(w) => Some(w),
+        match &self.bundle.sections[*self.sections.terrain.get(&frame)?].body {
+            uc_pack::Body::Terrain(t) => Some(t),
             _ => None,
-        })?;
-        let k = frame.checked_sub(1)?;
-        self.bundle.sections.iter().find_map(|s| match &s.body {
-            uc_pack::Body::Terrain(t) if w.resolve(&t.body) == Some(k) => Some(t),
-            _ => None,
-        })
+        }
     }
     pub fn bundle(&self) -> &Bundle {
         &self.bundle
@@ -581,33 +644,31 @@ impl Content {
     pub fn vehicle_id(&self, ordinal: u32) -> Option<&str> {
         self.vehicles.get(ordinal as usize).map(String::as_str)
     }
-    /// The environment sections' contact packs, in bundle order (a content frame's `environment` ordinal).
+    /// The environment sections' contact packs, in bundle order (a content frame's `environment` ordinal). A list
+    /// built on each call: [`Self::environment`] is the lookup.
     pub fn environments(&self) -> Vec<&uc_pack::Pack> {
-        self.environments
-            .iter()
-            .filter_map(|id| {
-                self.bundle.sections.iter().find_map(|s| match &s.body {
-                    uc_pack::Body::Environment(p) if &s.id == id => Some(p),
-                    _ => None,
-                })
-            })
-            .collect()
+        (0..self.environments.len() as u32).filter_map(|e| self.environment(e)).collect()
+    }
+    /// An environment section's contact pack by ordinal.
+    pub fn environment(&self, ordinal: u32) -> Option<&uc_pack::Pack> {
+        match self.section(self.sections.environment.get(ordinal as usize))? {
+            uc_pack::Body::Environment(p) => Some(p),
+            _ => None,
+        }
     }
     /// A ship asset's vehicle (contact) section.
     pub fn vehicle(&self, ordinal: u32) -> Option<&uc_pack::Pack> {
-        let id = self.vehicle_id(ordinal)?;
-        self.bundle.sections.iter().find_map(|s| match &s.body {
-            uc_pack::Body::Vehicle(p) if s.id == id => Some(p),
+        match self.section(self.sections.vehicle.get(ordinal as usize))? {
+            uc_pack::Body::Vehicle(p) => Some(p),
             _ => None,
-        })
+        }
     }
     /// A ship asset's flight section, if the bundle has one.
     pub fn flight(&self, ordinal: u32) -> Option<&uc_pack::flight::Flight> {
-        let id = self.vehicle_id(ordinal)?;
-        self.bundle.sections.iter().find_map(|s| match &s.body {
-            uc_pack::Body::Flight(f) if s.id == id => Some(f),
+        match self.section(self.sections.flight.get(ordinal as usize))? {
+            uc_pack::Body::Flight(f) => Some(f),
             _ => None,
-        })
+        }
     }
     pub fn frames(&self) -> &[ContentFrame] {
         &self.frames
@@ -625,10 +686,17 @@ impl Content {
     }
     /// A ship asset's `interior` section (WP-F8 §3.2), if the bundle has one.
     pub fn vehicle_interior(&self, ordinal: u32) -> Option<&uc_pack::Interior> {
-        crate::interior::interior_of(&self.bundle, self.vehicle_id(ordinal)?)
+        match self.section(self.sections.interior.get(ordinal as usize))? {
+            uc_pack::Body::Interior(i) => Some(i),
+            _ => None,
+        }
     }
     /// An environment section's id by ordinal.
     pub fn environment_id(&self, ordinal: u32) -> Option<&str> {
         self.environments.get(ordinal as usize).map(String::as_str)
     }
 }
+
+#[cfg(test)]
+#[path = "content_tests.rs"]
+mod tests;

@@ -94,7 +94,7 @@ impl<M: FlightModel> World<M> {
         let rules = self.exec.ruleset();
         match self.registry.frames.get(&f)?.kind {
             FrameKind::Content { environment: Some(env), .. } => {
-                let pack = self.content.environments()[env as usize];
+                let pack = self.content.environment(env).expect("a content frame's environment");
                 Some(Member {
                     index,
                     role,
@@ -396,7 +396,7 @@ impl<M: FlightModel> World<M> {
         let parent = self.registry.frames.get(&e.frame)?;
         let (pack, forest, open, carriages): (&uc_pack::Pack, &crate::broad::Forest, Vec<bool>, Vec<(usize, i64)>) = match parent.kind {
             FrameKind::Content { environment: Some(env), .. } => {
-                let pack = self.content.environments()[env as usize];
+                let pack = self.content.environment(env).expect("a content frame's environment");
                 let open = pack.apertures.iter().map(|a| a.initial_open.unwrap_or(false)).collect();
                 (pack, self.exec.ruleset().env_forest(env), open, vec![])
             }

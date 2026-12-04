@@ -82,6 +82,17 @@ pub fn interior_of<'a>(bundle: &'a Bundle, id: &str) -> Option<&'a Interior> {
         _ => None,
     })
 }
+/// Every `interior` section by id — for each id what [`interior_of`] finds (the first in bundle order) — built in one
+/// pass, for the derivations that ask once per section (holistic review CORE-2).
+pub fn interiors(bundle: &Bundle) -> BTreeMap<&str, &Interior> {
+    let mut out = BTreeMap::new();
+    for s in &bundle.sections {
+        if let Body::Interior(i) = &s.body {
+            out.entry(s.id.as_str()).or_insert(i);
+        }
+    }
+    out
+}
 
 /// WP-F8 §10 PR 1's fixture migration: `bundle` with an inert `interior` section for every vehicle and environment
 /// section that has none (`Interior::inert`: every aperture a `door` with zero clip ticks, empty lists), each placed
