@@ -20,9 +20,11 @@
            Gate = 'build the pack writer (cargo build -p scviewer-cli --bin scviewer), then scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare' }
         @{ Match = '^UCWITNESS skipped: no -UCWitnessDoor'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.Witnesses'
            Gate = "scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.Witnesses -Extra '-UCWitnessDoor=<placement entity name>'   (phase1_route: HangarDoor_LargeFront-005)" }
-        @{ Match = '^UCWITNESS skipped'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.Witnesses'
+        @{ Match = '^UCWITNESS skipped: \S+ has no prepared record with a world, or no '; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.Witnesses'
            Gate = 'prepare the scenario (UnrealCitizenEditor -run=SCPrepare -Scenario=<name>) and build the pack writer, then the Witnesses gate' }
-        @{ Match = '^UCDEEP '; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.DeepRefusals'
+        @{ Match = '^UCDEEP skipped: \S+ not prepared or no '; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.DeepRefusals'
+           Gate = "prepare the scenario and build the pack writer, then scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.DeepRefusals -Extra '-UCDeepScenario=<name>'" }
+        @{ Match = '^UCDEEP the vehicle-change input-identity case skipped: no packs in '; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.DeepRefusals'
            Gate = "prepare the scenario and build the pack writer, then scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.DeepRefusals -Extra '-UCDeepScenario=<name>'" }
         @{ Match = '^Supply -SCGangwayPackage'; Kind = 'gate'; Test = 'SCBridge.Gangway.PackageContact'
            Gate = "scripts/ue_tests.ps1 -Filter SCBridge.Gangway.PackageContact -ExtraArgs @('-SCGangwayPackage=<export root>')" }

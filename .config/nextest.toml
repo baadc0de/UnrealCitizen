@@ -73,3 +73,12 @@ failure-output = "final"
 status-level = "fail"
 final-status-level = "slow"
 fail-fast = true
+
+[profile.ci]
+# Everything, no fail-fast, a JUnit report for the PR's verification section (target/nextest/ci/junit.xml).
+# Selected only by name: `cargo nextest run --profile ci` (scripts/test.ps1 uses `quick` and, with -Full, `default`).
+fail-fast = false
+failure-output = "immediate-final"
+final-status-level = "slow"
+[profile.ci.junit]
+path = "junit.xml"

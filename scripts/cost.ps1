@@ -95,6 +95,9 @@ foreach ($l in $lines) {
     if ($l -match '^\s*START\s+(?:\[[^\]]*\]\s*)?(?:\(\s*\d+/\d+\)\s*)?(.*\S)\s*$') { $current = $Matches[1] -replace '\s+', ' '; continue }
     if ($l -match '^\s*(Summary|PASS|FAIL|SLOW|Starting|Finished|Cancelling)\b') { continue }   # nextest's own lines
     if ($l -match '^(\S*COST\S*)\s+(.*)$') { $rows += [pscustomobject]@{ Test = $current; Measure = $Matches[1]; Result = $Matches[2] } }
+    # The walker gate's line (WP-F8 §10 "Cost"; crates/uc-rules/tests/walk_real.rs) predates the COST convention.
+    # Matched without its leading micro sign, which the console code page may not carry.
+    elseif ($l -match '^\S*\s*per walker-tick\b(.*)$') { $rows += [pscustomobject]@{ Test = $current; Measure = 'WALKER_TICK_COST_US'; Result = $Matches[1].Trim() } }
     elseif ($l -match '\bskipped\b' -and $current) { $rows += [pscustomobject]@{ Test = $current; Measure = '(skipped)'; Result = $l.Trim() } }
 }
 $rustc = (& rustc -V)
