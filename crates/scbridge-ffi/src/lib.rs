@@ -342,8 +342,12 @@ pub unsafe extern "C" fn sc_cache_stats2(
             }
             let stats = cache::stats2(handle(h)?)?;
             let full = std::mem::size_of::<sc_cache_info2>();
-            // Byte-wise: the caller's storage may be shorter than the struct, and need not be initialised.
-            ptr::copy_nonoverlapping((&raw const stats).cast::<u8>(), out.cast::<u8>(), size.min(full));
+            // Byte-wise: the caller's storage may be shorter than the struct, and need not be initialised. No copy
+            // at all for size 0: out may then be NULL, which even a zero-length copy must not be given.
+            let len = size.min(full);
+            if len > 0 {
+                ptr::copy_nonoverlapping((&raw const stats).cast::<u8>(), out.cast::<u8>(), len);
+            }
             if !full_size.is_null() {
                 full_size.write(full);
             }
@@ -361,9 +365,9 @@ pub unsafe extern "C" fn sc_cache_events(h: *mut sc_handle, out_json: *mut *mut 
     unsafe { run(h, || json(out_json, || Ok(handle(h)?.session.take_cache_events()))) }
 }
 
-/// Evict LRU entries to cap_bytes and return bytes removed. Zero clears the disk cache.
-/// This is a one-shot eviction, and a pin does not hold against it; future core writes keep their own cap
-/// (sc_cache_info2.cap_bytes).
+/// Evict LRU entries to cap_bytes and return bytes removed. Zero clears the disk cache, except what another live
+/// process's pin holds (a running prep's entries; SCVIEWER_CACHE_PIN_SINCE): those are kept, whatever cap_bytes says.
+/// This is a one-shot eviction; future core writes keep their own cap (sc_cache_info2.cap_bytes).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sc_cache_evict(
     h: *mut sc_handle,

@@ -419,7 +419,8 @@ panic guarantee.
 Cache statistics come from the core under its cache lock. Missing cache/manifest
 reports zero, malformed manifests recover through the existing policy, and
 last_hit describes the latest successful core operation. Eviction applies a
-one-shot cap; future writes still enforce the core's automatic cap.
+one-shot cap; future writes still enforce the core's automatic cap. Neither removes an
+entry another live process has pinned (a running prep's; `crates/scviewer-core/README.md`).
 
 The tar is uncompressed: **scene.json first, then all other entries sorted
 alphabetically**, placing Data/ before Packages/ sidecars. Regular files use

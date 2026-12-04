@@ -247,17 +247,21 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     identity (`EXPORTER_VERSION`, `crates/scviewer-core/build.rs`) is the vendored exporter's revision; when its tree
     is dirty, a hash of its changes (the diff and the untracked files), so every further edit is a new key; and a hash
     of the scviewer-core sources that shape cached bytes (`exporter_identity.rs`'s `CACHED_BYTES_SOURCES`: the package
-    export, the tar, thrusters, engine textures, options, player, catalogue, index). An edit to one of those makes the
+    export, the tar, thrusters and the DataCore records they read, engine textures, options, player, catalogue, index;
+    a test holds the list closed over the helpers they call). An edit to one of those makes the
     next prep cold; rebuilding the rest of the writer keeps the cache (measured). `CACHE_FORMAT_VERSION` is bumped for
     what that list cannot see: a consumer-visible format change, or a change in a helper outside it.
   - **Cap.** A write evicts least recently used entries down to the cap: the user's `SCVIEWER_CACHE_CAP_GB` when set
     (it overrides everything), else what prep states it needs (`[UnrealCitizen.Prepare] CacheCapGb` in
     `game/Config/DefaultGame.ini`, 48: the largest scenario's packages), else the need the last prep recorded in the
     cache's `manifest.json` (so a test or the viewer run later does not trim the cache to its own default), else
-    20 GiB. Prep pins what its run uses (its editor session and its children), and the pin is on record in the cache
-    (`manifest.json`: process id, process start time, since when): no writer, in whichever process, evicts an entry a
-    live run has used, whatever the cap; a pin goes with its process. Entries pinned beyond the cap are kept and
-    reported (`over_cap_mb`).
+    20 GiB. Prep pins what its run uses (its editor session and its children), and the pin is on record in the cache,
+    one file per process outside the manifest (`cache/pins/<pid>-<start>.json`: process id, process start time, since
+    when): no writer and no explicit eviction (`sc_cache_evict`, even to zero), in whichever process, removes an entry
+    a live run has used, whatever the cap; a pin goes with its process. A lost or broken `manifest.json` loses no pin,
+    and while a run is live the entries recovered from disk count as just used. Entries pinned beyond the cap are kept
+    and reported (`over_cap_mb`). The browser index is named by format, build and exporter identity
+    (`entities.v<N>.<build>.<identity>.bin`): two checkouts of different identities sharing a cache keep one each.
   - **Copying a cache.** Every published file has a sidecar beside it (`<name>.meta`: its key, size and SHA-256,
     written once the file is complete). Copy a package **with its sidecar** into another checkout's `cache/` and it is
     adopted at its first lookup (reported as `adopted …`), with or without a `manifest.json`. A file without a sidecar

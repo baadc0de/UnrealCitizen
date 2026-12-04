@@ -339,11 +339,12 @@ struct Manifest {
     /// The most recent evictions by name ([`EVICTED_LOG`] at most): the reason of a later miss.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     evicted: BTreeMap<String, Evicted>,
-    /// The pins of the runs in progress, one per process that has one ([`PIN_SINCE_ENV`]): every writer, whichever
-    /// process it is, evicts nothing used since the earliest of them. A pin whose process is gone is dropped.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pins: Vec<Pin>,
 }
+/// Where the pins of the runs in progress are kept, one file per process that has one ([`PIN_SINCE_ENV`]),
+/// `<pid>-<started>.json`: every writer and every explicit eviction, whichever process it is, evicts nothing used
+/// since the earliest pin of another live process. A file of their own, not a field of the manifest, so that losing
+/// or rebuilding the manifest loses no pin (cross-review round 2). A pin whose process is gone is removed.
+const PINS_DIR: &str = "pins";
 /// One process's pin. The process is named by its id and its start time together: a reused id is another process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Pin {
@@ -412,6 +413,15 @@ fn process_started(pid: u32) -> Option<u64> {
 fn own_pin(since: u128) -> Option<Pin> {
     let pid = std::process::id();
     Some(Pin { pid, started: process_started(pid)?, since })
+}
+impl Pin {
+    fn file_name(&self) -> String {
+        format!("{}-{}.json", self.pid, self.started)
+    }
+    /// The process this pin names is running: the same id and the same start time.
+    fn is_live(&self) -> bool {
+        process_started(self.pid) == Some(self.started)
+    }
 }
 #[derive(Serialize, Deserialize)]
 struct Entry {
@@ -565,6 +575,12 @@ impl Cache {
         // Recover only cache-owned regular files that their sidecar vouches for (its key is the file's name, its
         // size and digest are the file's): a broken manifest is never trusted, and neither is a file's mere presence.
         // Approximate last use comes from the file. A file without such a sidecar stays unlisted; its lookup refuses it.
+        //
+        // The pins are not in the manifest and survive it (`PINS_DIR`). But a file's modification time is when it was
+        // written, not when a run in progress last read it: while any run is live, a recovered entry counts as used
+        // now, so nothing such a run may have used becomes evictable (cross-review round 2). Afterwards it ages as
+        // any entry does.
+        let recovered_at = if self.a_run_is_live()? { Some(now()?) } else { None };
         let mut manifest = Manifest::default();
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
@@ -595,7 +611,9 @@ impl Cache {
                 name,
                 Entry {
                     size: metadata.len(),
-                    last_use: metadata.modified()?.duration_since(UNIX_EPOCH)?.as_nanos(),
+                    last_use: recovered_at
+                        .unwrap_or(0)
+                        .max(metadata.modified()?.duration_since(UNIX_EPOCH)?.as_nanos()),
                     checksum,
                     about: sidecar.about,
                 },
@@ -617,17 +635,50 @@ impl Cache {
         manifest.entries.remove(name);
         self.save_manifest(&manifest)
     }
-    /// Under the lock: drops the pins of processes that are gone (a process is its id and its start time together,
-    /// so a reused id is not trusted) and records this process's pin when it has one. True when the manifest changed.
-    fn sync_pins(manifest: &mut Manifest, policy: &Policy) -> bool {
-        let before = manifest.pins.clone();
-        let own_pid = std::process::id();
-        // This process's record is what its environment says now: its one pin, or none.
-        manifest.pins.retain(|pin| pin.pid != own_pid && process_started(pin.pid) == Some(pin.started));
-        if let Some(own) = policy.pin_since.and_then(own_pin) {
-            manifest.pins.push(own);
+    /// The pin files and the pins they hold (`None`: unreadable, such as a temporary file a crash left).
+    fn pin_files(&self) -> Result<Vec<(PathBuf, Option<Pin>)>> {
+        let entries = match fs::read_dir(self.root.join(PINS_DIR)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut pins = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                let pin = fs::read(entry.path()).ok().and_then(|bytes| serde_json::from_slice::<Pin>(&bytes).ok());
+                pins.push((entry.path(), pin));
+            }
         }
-        manifest.pins != before
+        Ok(pins)
+    }
+    /// Under the lock: removes the pins of processes that are gone (a process is its id and its start time together,
+    /// so a reused id is not trusted), puts this process's pin on record when it has one (and takes it off when it
+    /// has none), and returns the pins of the live processes, this one's included.
+    fn sync_pins(&self, policy: &Policy) -> Result<Vec<Pin>> {
+        let own_pid = std::process::id();
+        let own = policy.pin_since.and_then(own_pin);
+        let mut live = Vec::new();
+        let mut own_on_record = false;
+        for (path, pin) in self.pin_files()? {
+            match pin {
+                // This process's record is what its environment says now: its one pin, or none.
+                Some(pin) if pin.pid == own_pid && Some(pin) == own => own_on_record = true,
+                Some(pin) if pin.pid != own_pid && pin.is_live() => live.push(pin),
+                _ => remove_if_present(&path)?,
+            }
+        }
+        if let Some(own) = own {
+            if !own_on_record {
+                atomic_write(&self.root.join(PINS_DIR).join(own.file_name()), &serde_json::to_vec(&own)?)?;
+            }
+            live.push(own);
+        }
+        Ok(live)
+    }
+    /// Whether some live process has a pin on record (read only).
+    fn a_run_is_live(&self) -> Result<bool> {
+        Ok(self.pin_files()?.into_iter().any(|(_, pin)| pin.is_some_and(|pin| pin.is_live())))
     }
     /// The entry's bytes, or `None` on a miss ([`Cache::lookup`] says why).
     #[cfg(test)]
@@ -651,15 +702,16 @@ impl Cache {
     }
     fn lookup_with(&self, name: &str, about: Option<&About>, policy: &Policy) -> Result<Lookup> {
         let _lock = self.lock()?;
-        let mut manifest = self.manifest()?;
         // This process's pin is on record from its first lookup: what it reads from here on is kept by every writer.
-        let pins_changed = Self::sync_pins(&mut manifest, policy);
+        // Before the manifest is read, so that a manifest rebuilt here already knows of it.
+        self.sync_pins(policy)?;
+        let mut manifest = self.manifest()?;
         let path = self.root.join(name);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let listed = manifest.entries.remove(name).is_some();
-                if listed || pins_changed {
+                if listed {
                     self.save_manifest(&manifest)?;
                 }
                 return Ok(Lookup::Miss(Self::reason_without_file(&manifest, name, about, listed)?));
@@ -700,8 +752,6 @@ impl Cache {
         // A listed entry that is not what was published goes; an unlisted, unverified file is not the cache's to delete.
         if manifest.entries.remove(name).is_some() {
             self.remove_files(name)?;
-            self.save_manifest(&manifest)?;
-        } else if pins_changed {
             self.save_manifest(&manifest)?;
         }
         Ok(Lookup::Miss(miss))
@@ -746,6 +796,7 @@ impl Cache {
     }
     fn write_with(&self, name: &str, bytes: &[u8], about: Option<&About>, policy: &Policy) -> Result<()> {
         let _lock = self.lock()?;
+        let pins = self.sync_pins(policy)?;
         let mut manifest = self.manifest()?;
         let checksum = digest(bytes);
         // The package first, whole, under its final name (temporary file, then rename); only then its sidecar, the
@@ -762,14 +813,13 @@ impl Cache {
         if policy.need.is_some() {
             manifest.needed_cap_bytes = policy.need;
         }
-        Self::sync_pins(&mut manifest, policy);
         self.save_manifest(&manifest)?;
         // Only entries the cap pushed out count: orphaned temporary files of another process are not evictions.
         self.remove_orphans()?;
         let (cap, _) = policy.cap(manifest.needed_cap_bytes);
         // Every live run's pin holds against this write, whichever process this is; this process's own holds even
         // when it could not be put on record.
-        let pin = manifest.pins.iter().map(|pin| pin.since).chain(policy.pin_since).min();
+        let pin = pins.iter().map(|pin| pin.since).chain(policy.pin_since).min();
         let (evicted, over_cap) = self.evict_entries_locked(&mut manifest, cap, pin)?;
         self.evicted.fetch_add(evicted, Ordering::Relaxed);
         self.over_cap.store(over_cap, Ordering::Relaxed);
@@ -779,11 +829,18 @@ impl Cache {
     fn write_capped(&self, name: &str, bytes: &[u8], cap: u64) -> Result<()> {
         self.write_with(name, bytes, None, &Policy { override_cap: Some(cap), ..Policy::default() })
     }
-    /// The caller's own eviction (`sc_cache_evict`): pins do not hold against it.
+    /// The caller's own eviction (`sc_cache_evict`) down to `cap`: the pins of other live processes hold against it
+    /// as against any write (a running prep keeps what it has used, whatever the cap asked for); this process's own
+    /// pin does not, the request being its own. There is no eviction that ignores another run's pin.
     pub fn evict(&self, cap: u64) -> Result<u64> {
+        self.evict_with(cap, &Policy::from_env())
+    }
+    fn evict_with(&self, cap: u64, policy: &Policy) -> Result<u64> {
         let _lock = self.lock()?;
+        let own_pid = std::process::id();
+        let pin = self.sync_pins(policy)?.iter().filter(|pin| pin.pid != own_pid).map(|pin| pin.since).min();
         let mut manifest = self.manifest()?;
-        Ok(self.remove_orphans()? + self.evict_entries_locked(&mut manifest, cap, None)?.0)
+        Ok(self.remove_orphans()? + self.evict_entries_locked(&mut manifest, cap, pin)?.0)
     }
     /// Removes least recently used entries, never one used since `pin_since`, until the manifest's total is within
     /// `cap`; returns the bytes removed and the bytes still over the cap (pinned entries only).
@@ -1024,6 +1081,42 @@ mod tests {
         assert_eq!(c.manifest().unwrap().entries.keys().collect::<Vec<_>>(), ["good.tar"]);
         assert_eq!(c.read("good.tar").unwrap().unwrap(), b"published here");
     }
+    /// Another process standing in for a run in progress: one process, no shell around it and none of this test's
+    /// handles, so killing it leaves nothing behind.
+    fn stand_in() -> std::process::Child {
+        use std::process::{Command, Stdio};
+        #[cfg(windows)]
+        let mut run = Command::new("ping");
+        #[cfg(windows)]
+        run.args(["-n", "120", "127.0.0.1"]);
+        #[cfg(not(windows))]
+        let mut run = Command::new("sleep");
+        #[cfg(not(windows))]
+        run.arg("120");
+        run.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    }
+    /// Puts `child`'s pin for `since` on record, as that process would; returns it.
+    fn pin_of(c: &Cache, child: &std::process::Child, since: u128) -> Pin {
+        let pin = Pin { pid: child.id(), started: process_started(child.id()).expect("the child is running"), since };
+        put_pin(c, pin);
+        pin
+    }
+    fn put_pin(c: &Cache, pin: Pin) {
+        atomic_write(&c.root.join(PINS_DIR).join(pin.file_name()), &serde_json::to_vec(&pin).unwrap()).unwrap();
+    }
+    /// The pins on record, in a stable order.
+    fn pins(c: &Cache) -> Vec<Pin> {
+        let mut pins: Vec<Pin> = c.pin_files().unwrap().into_iter().filter_map(|(_, pin)| pin).collect();
+        pins.sort_by_key(|pin| (pin.pid, pin.started, pin.since));
+        pins
+    }
+    fn names(c: &Cache) -> Vec<String> {
+        c.manifest().unwrap().entries.keys().cloned().collect()
+    }
+    fn kill(mut child: std::process::Child) {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
     /// Cross-review round 1, finding 3: a run's pin is on record in the cache, so a write by any other process keeps
     /// what the run used; the pin goes when its process does, and a reused process id is not that process.
     #[test]
@@ -1036,37 +1129,22 @@ mod tests {
         used_at(&c, "before.tar", 10);
         used_at(&c, "used-by-a.tar", 30);
         // Run A: another process, alive, that began at 25 and has used the second entry.
-        // One process, no shell around it and none of this test's handles: killing it leaves nothing behind.
-        use std::process::{Command, Stdio};
-        #[cfg(windows)]
-        let mut run = Command::new("ping");
-        #[cfg(windows)]
-        run.args(["-n", "120", "127.0.0.1"]);
-        #[cfg(not(windows))]
-        let mut run = Command::new("sleep");
-        #[cfg(not(windows))]
-        run.arg("120");
-        let mut a = run.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        let started = process_started(a.id()).expect("the child is running");
-        let mut manifest = c.manifest().unwrap();
-        manifest.pins.push(Pin { pid: a.id(), started, since: 25 });
+        let a = stand_in();
+        let pin = pin_of(&c, &a, 25);
         // A stale pin under a live process id: the id of a process that is running, with another start time.
-        manifest.pins.push(Pin { pid: a.id(), started: started.wrapping_add(1), since: 0 });
-        c.save_manifest(&manifest).unwrap();
-        let names = |c: &Cache| c.manifest().unwrap().entries.keys().cloned().collect::<Vec<_>>();
+        put_pin(&c, Pin { started: pin.started.wrapping_add(1), since: 0, ..pin });
 
         // Process B (this one) has no pin of its own and writes over the cap: only what A did not use goes.
         let b = Policy { override_cap: Some(5), ..Policy::default() };
         c.write_with("b1.tar", b"5678", None, &b).unwrap();
         assert_eq!(names(&c), ["b1.tar", "used-by-a.tar"], "A's entry survives, the stale pin protects nothing");
-        assert_eq!(c.manifest().unwrap().pins, [Pin { pid: a.id(), started, since: 25 }], "the reused id's pin is dropped");
+        assert_eq!(pins(&c), [pin], "the reused id's pin is dropped");
         assert_eq!((c.evicted_bytes(), c.over_cap_bytes()), (4, 3));
 
         // A dies: its pin is cleared at the next operation, and its entries are ordinary again.
-        a.kill().unwrap();
-        a.wait().unwrap();
+        kill(a);
         c.write_with("b2.tar", b"9abc", None, &b).unwrap();
-        assert!(c.manifest().unwrap().pins.is_empty());
+        assert!(pins(&c).is_empty());
         assert_eq!(names(&c), ["b2.tar"]);
     }
     /// A process with a pin puts it on record at its first lookup, under its own identity.
@@ -1077,12 +1155,71 @@ mod tests {
         let run = Policy { pin_since: Some(7), ..Policy::default() };
         assert!(matches!(c.lookup_with("absent.tar", None, &run).unwrap(), Lookup::Miss(MissReason::Absent)));
         let own = own_pin(7).unwrap();
-        assert_eq!(c.manifest().unwrap().pins, [own]);
+        assert_eq!(pins(&c), [own]);
         assert_eq!(process_started(own.pid), Some(own.started));
-        // Once, however often it looks; a process without a pin records none.
+        // Once, however often it looks, and what its environment says now; a process without a pin records none.
         c.lookup_with("absent.tar", None, &Policy { pin_since: Some(9), ..Policy::default() }).unwrap();
-        assert_eq!(c.manifest().unwrap().pins, [Pin { since: 9, ..own }]);
+        assert_eq!(pins(&c), [Pin { since: 9, ..own }]);
+        c.lookup_with("absent.tar", None, &Policy::default()).unwrap();
+        assert!(pins(&c).is_empty());
         assert_eq!(process_started(u32::MAX - 7), None);
+    }
+    /// Cross-review round 2, finding 2: an explicit eviction (`sc_cache_evict`, even to zero) keeps what another live
+    /// run has used; this process's own pin does not hold against its own request.
+    #[test]
+    fn an_explicit_eviction_keeps_what_another_live_run_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        for name in ["old.tar", "used-by-a.tar"] {
+            c.write(name, b"1234").unwrap();
+        }
+        used_at(&c, "old.tar", 10);
+        used_at(&c, "used-by-a.tar", 30);
+        let a = stand_in();
+        let pin = pin_of(&c, &a, 25);
+        // This process has a pin of its own since 5, which would hold both: its own eviction is not held back by it.
+        let me = Policy { pin_since: Some(5), ..Policy::default() };
+        assert_eq!(c.evict_with(0, &me).unwrap(), 4, "only the entry A did not use");
+        assert_eq!(names(&c), ["used-by-a.tar"], "A's entry is kept, whatever the cap");
+        let mut on_record = vec![pin, own_pin(5).unwrap()];
+        on_record.sort_by_key(|pin| (pin.pid, pin.started, pin.since));
+        assert_eq!(pins(&c), on_record, "the eviction put this process's pin on record and kept A's");
+        kill(a);
+        assert_eq!(c.evict_with(0, &Policy::default()).unwrap(), 4, "A is gone: its entry goes too");
+        assert!(names(&c).is_empty() && pins(&c).is_empty());
+    }
+    /// Cross-review round 2, finding 3: a manifest that is lost or broken while a run is live loses neither the run's
+    /// pin (it is not in the manifest) nor what the run has used: the recovered entries count as used now, while a
+    /// run is live, and a writer without a pin evicts none of them.
+    #[test]
+    fn recovering_the_manifest_keeps_live_pins_and_what_they_hold() {
+        for damage in ["lost", "broken"] {
+            let dir = tempfile::tempdir().unwrap();
+            let c = Cache::new(dir.path()).unwrap();
+            c.write("a.tar", b"1234").unwrap();
+            c.write("b.tar", b"5678").unwrap();
+            // Run A began after both files were written and has read them since: their modification times are older
+            // than its pin, the last use it gave them is not.
+            let a = stand_in();
+            let since = now().unwrap();
+            let pin = pin_of(&c, &a, since);
+            c.lookup("a.tar", None).unwrap();
+            c.lookup("b.tar", None).unwrap();
+            match damage {
+                "lost" => fs::remove_file(dir.path().join("manifest.json")).unwrap(),
+                _ => fs::write(dir.path().join("manifest.json"), b"{\"entries\": 7").unwrap(),
+            }
+            // A writer without a pin, over the cap: the recovered entries are kept and reported as over the cap.
+            let b = Policy { override_cap: Some(5), ..Policy::default() };
+            c.write_with("c.tar", b"9abc", None, &b).unwrap();
+            assert_eq!(names(&c), ["a.tar", "b.tar", "c.tar"], "{damage}");
+            assert_eq!((c.evicted_bytes(), c.over_cap_bytes()), (0, 7), "{damage}");
+            assert_eq!(pins(&c), [pin], "{damage}: the pin survives the manifest");
+            // A gone, the recovered entries age as any: the next write over the cap evicts them.
+            kill(a);
+            c.write_with("d.tar", b"def0", None, &b).unwrap();
+            assert_eq!(names(&c), ["d.tar"], "{damage}");
+        }
     }
     #[test]
     fn a_miss_says_why() {

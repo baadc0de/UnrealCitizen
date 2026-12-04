@@ -304,9 +304,9 @@ enum sc_status sc_cache_events(struct sc_handle *h,
                                char **out_json);
 
 /*
- Evict LRU entries to cap_bytes and return bytes removed. Zero clears the disk cache.
- This is a one-shot eviction, and a pin does not hold against it; future core writes keep their own cap
- (sc_cache_info2.cap_bytes).
+ Evict LRU entries to cap_bytes and return bytes removed. Zero clears the disk cache, except what another live
+ process's pin holds (a running prep's entries; SCVIEWER_CACHE_PIN_SINCE): those are kept, whatever cap_bytes says.
+ This is a one-shot eviction; future core writes keep their own cap (sc_cache_info2.cap_bytes).
  */
 enum sc_status sc_cache_evict(struct sc_handle *h,
                               uint64_t cap_bytes,

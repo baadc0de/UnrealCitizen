@@ -49,7 +49,7 @@ binary; its default cache is `./cache/` relative to the current working director
   `_cached` companions return `Cached<T> { value, cache_status }`, retaining the
   exact `Vec` signatures requested by WP-R1. Uncached operations report `Miss`.
 - `cache_evict(u64) -> Result<u64>` removes least recently used files and returns
-  bytes removed. `validate_decomposed_export` and `ValidationReport` are re-exported.
+  bytes removed, never one another live process has pinned (below). `validate_decomposed_export` and `ValidationReport` are re-exported.
 
 `GlbOptions` exposes `lod`, `mip`, `materials: Materials::{Textures,Colors,None}`,
 `attachments`, `interior`, `lights`, `shields`, `apply_default_pose`,
@@ -98,7 +98,8 @@ Gladius at LOD 1 / mip 2 has **45 non-empty GLBs, 23 material sidecars, 366 PNGs
 has 28 slots and its highest referenced slot is 26. The prototype compacted the
 material table and did not satisfy direct sidecar indexing.
 
-The binary browser index is `entities.v<N>.<buildid>.bin`; unsafe build-id filenames
+The binary browser index is `entities.v<N>.<buildid>.<identity>.bin`, `<identity>` the first 16 hex digits of the
+SHA-256 of `EXPORTER_VERSION` (two builds sharing a cache keep an index each); unsafe build-id filenames
 use a SHA-256 representation. Build identity comes from `Data.BuildId` in the
 adjacent `build_manifest.id`, falling back to archive size and modification time.
 Packages are `<sha256>.tar`, hashing cache format version, build id, canonical
@@ -111,8 +112,9 @@ revision and dirty flag in `EXPORTER_REVISION` and `EXPORTER_DIRTY`, and the ide
 `EXPORTER_VERSION` = `<revision>:dirty=<false | digest of the dirty tree>:core=<digest>` via compile-time
 environment constants (`src/exporter_identity.rs`): a dirty vendored tree counts by its contents (its diff against
 `HEAD` and its untracked files), and `core` is the digest of the scviewer-core sources that shape cached bytes
-(`CACHED_BYTES_SOURCES`: `package_export.rs`, `package.rs`, `thrusters.rs`, `engine_textures.rs`, `options.rs`,
-`player.rs`, `catalogue.rs`, `index.rs`). It watches vendored source, git metadata and those sources for changes.
+(`CACHED_BYTES_SOURCES`: `package_export.rs`, `package.rs`, `thrusters.rs`, `datacore.rs`, `engine_textures.rs`,
+`options.rs`, `player.rs`, `catalogue.rs`, `index.rs`; a test fails when a listed source calls a `Session` method or
+names a module outside the list and the crate's plumbing, `lib.rs`, `cancellation.rs` and `cache.rs`). It watches vendored source, git metadata and those sources for changes.
 Without git, the revision falls back to a SHA-256 hash of the vendored Cargo.lock.
 `manifest.json` tracks size, SHA-256 checksum and last-use timestamp for both indexes and packages, what each
 package's key was made of (the reason of a later miss: `key differs: …`), the most recent evictions (`evicted (…)`)
@@ -122,8 +124,10 @@ on stderr).
 Writes evict least recently used entries down to the cap: `SCVIEWER_CACHE_CAP_GB` (the user's override), else
 `SCVIEWER_CACHE_NEED_GB` (what a run states it needs; prep sets it), else the need recorded in the manifest, else
 20 GiB; entries used since `SCVIEWER_CACHE_PIN_SINCE` (unix seconds; prep sets it to its start) are never evicted,
-by this process or any other: each process with a pin records it in the manifest (process id, process start time,
-since when), every writer honours the pins of the processes still running, and a dead process's pin is dropped.
+by this process or any other: each process with a pin records it in a file of its own, `pins/<pid>-<start>.json`
+(process id, process start time, since when), every writer and every explicit eviction honours the pins of the other
+processes still running, and a dead process's pin is removed. Pins are not in the manifest, so rebuilding it loses
+none; while a pinned process is live, the entries a rebuild recovers count as used at the rebuild.
 Corrupt/outdated entries are removed and rebuilt as misses, each miss with its reason (`Session::cache_events`).
 Every published file has a sidecar, `<name>.meta` (its key, size, SHA-256 and what the key was made of), written
 atomically after the file. A file on disk that the manifest does not list (a copied cache) is adopted only when its

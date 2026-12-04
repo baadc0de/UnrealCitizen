@@ -7,12 +7,16 @@
 /// catalogues, the browser index), relative to the crate root. An edit to one of them changes every cache key, so the
 /// next prep is cold: keep the list to exactly these. The rest of the crate (the pack writer: `sim_pack`,
 /// `interior_data`, `world_pack`, ...) runs after the cache and is not listed, so rebuilding the writer keeps the cache.
-/// `CACHE_FORMAT_VERSION` remains for what this list cannot see (a consumer-visible format change, the index file
-/// name, a helper outside the list such as `datacore.rs`).
+/// The helpers these call count too: `datacore.rs` resolves the records whose JSON `thrusters.rs` writes into a
+/// package's `scene.json` (cross-review round 2). The test
+/// `the_session_methods_the_listed_sources_call_are_listed_or_plumbing` holds the list closed over the `Session`
+/// methods and crate modules the listed sources use. `CACHE_FORMAT_VERSION` remains for what this list cannot see (a
+/// consumer-visible format change, a helper reached some other way).
 pub const CACHED_BYTES_SOURCES: &[&str] = &[
     "src/package_export.rs",
     "src/package.rs",
     "src/thrusters.rs",
+    "src/datacore.rs",
     "src/engine_textures.rs",
     "src/options.rs",
     "src/player.rs",
@@ -75,6 +79,84 @@ mod tests {
     #[test]
     fn line_endings_do_not_change_a_digest() {
         assert_eq!(content_digest([("f", b"a\r\nb\r\n".as_slice())]), content_digest([("f", b"a\nb\n".as_slice())]));
+    }
+    /// Every listed source counts: an edit to any of them, `datacore.rs` included, is another digest.
+    #[test]
+    fn an_edit_to_any_listed_source_changes_the_digest() {
+        assert!(CACHED_BYTES_SOURCES.contains(&"src/datacore.rs"));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let copy = tempfile::tempdir().unwrap();
+        for name in CACHED_BYTES_SOURCES {
+            std::fs::create_dir_all(copy.path().join(name).parent().unwrap()).unwrap();
+            std::fs::copy(root.join(name), copy.path().join(name)).unwrap();
+        }
+        let base = sources_digest(copy.path()).unwrap();
+        assert_eq!(base, sources_digest(root).unwrap());
+        for name in CACHED_BYTES_SOURCES {
+            let path = copy.path().join(name);
+            let original = std::fs::read(&path).unwrap();
+            std::fs::write(&path, [original.as_slice(), b"// edited
+"].concat()).unwrap();
+            assert_ne!(sources_digest(copy.path()).unwrap(), base, "an edit to {name} keeps the identity");
+            std::fs::write(&path, &original).unwrap();
+        }
+        assert_eq!(sources_digest(copy.path()).unwrap(), base);
+    }
+    /// The list is closed over what the listed sources call into: every `Session` method they call and every crate
+    /// module they name is defined in a listed source or in the crate's plumbing, whose code chooses, reports or
+    /// stores and decides no cached byte (`lib.rs`: name resolution, the archive, counters and events;
+    /// `cancellation.rs`: checkpoints; `cache.rs`: keys and storage, whose changes change keys or formats by
+    /// themselves). A new helper outside both fails here until it is listed or shown to be plumbing.
+    #[test]
+    fn the_session_methods_the_listed_sources_call_are_listed_or_plumbing() {
+        const PLUMBING: &[&str] = &["src/lib.rs", "src/cancellation.rs", "src/cache.rs"];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let covered = |file: &str| CACHED_BYTES_SOURCES.contains(&file) || PLUMBING.contains(&file);
+        // Every `Session` method, by the files that define one of that name (an `impl Session` block's methods).
+        let mut methods = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+        let mut modules = Vec::new();
+        for entry in std::fs::read_dir(root.join("src")).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(module) = name.strip_suffix(".rs") else { continue };
+            if !entry.file_type().unwrap().is_file() || module == "tests" || module.ends_with("_tests") {
+                continue;
+            }
+            let file = format!("src/{name}");
+            modules.push((module.to_owned(), file.clone()));
+            let text = std::fs::read_to_string(entry.path()).unwrap();
+            let mut in_session = false;
+            for line in text.lines() {
+                if line.starts_with("impl Session") || line.starts_with("impl crate::Session") {
+                    in_session = true;
+                } else if line == "}" {
+                    in_session = false;
+                } else if in_session {
+                    let rest = ["    pub fn ", "    pub(crate) fn ", "    fn "].iter().find_map(|p| line.strip_prefix(p));
+                    if let Some(rest) = rest {
+                        let method: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                        methods.entry(method).or_default().insert(file.clone());
+                    }
+                }
+            }
+        }
+        assert!(methods.contains_key("datacore_record") && methods.contains_key("resolve_name"), "the scan found no methods");
+        let mut outside = Vec::new();
+        for listed in CACHED_BYTES_SOURCES {
+            let text = std::fs::read_to_string(root.join(listed)).unwrap();
+            for (method, files) in &methods {
+                if !files.iter().any(|f| covered(f)) && text.contains(&format!(".{method}(")) {
+                    outside.push(format!("{listed} calls Session::{method} ({files:?})"));
+                }
+            }
+            for (module, file) in &modules {
+                let named = [format!("crate::{module}::"), format!(" {module}::"), format!("{{{module}::"), format!(", {module}::")];
+                if !covered(file) && named.iter().any(|n| text.contains(n.as_str())) {
+                    outside.push(format!("{listed} names the module {module} ({file})"));
+                }
+            }
+        }
+        assert!(outside.is_empty(), "list these in CACHED_BYTES_SOURCES, or show they decide no cached byte: {outside:#?}");
     }
     /// A renamed or removed source fails here (and in `build.rs`) instead of silently leaving the identity.
     #[test]

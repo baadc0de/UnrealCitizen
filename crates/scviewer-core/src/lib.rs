@@ -112,15 +112,7 @@ impl Session {
         };
         let (build_id, branch) = build_identity(&path)?;
         let cache = cache_dir.map(cache::Cache::new).transpose()?;
-        let safe_id = if build_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        {
-            build_id.clone()
-        } else {
-            cache::digest(build_id.as_bytes())
-        };
-        let index_name = format!("entities.v{CACHE_FORMAT_VERSION}.{safe_id}.bin");
+        let index_name = index::file_name(&build_id, EXPORTER_VERSION);
         let loaded = OnceCell::new();
         let mut events = Vec::new();
         let cached = match cache.as_ref().map(|c| c.lookup(&index_name, None)).transpose()? {
@@ -143,12 +135,10 @@ impl Session {
             (index, CacheStatus::Hit)
         } else {
             if cached.is_some() {
-                // Well-formed bytes of another exporter identity, format or build (the file name carries only the
-                // format version and the build).
-                events.push(format!(
-                    "miss index: {}",
-                    MissReason::KeyDiffers("written by another exporter identity, or undecodable".into())
-                ));
+                // The file name carries the format, the build and the exporter identity (`index::file_name`), so
+                // these bytes are this index's own and do not decode: replaced. Another identity's index has a name of
+                // its own and is left alone.
+                events.push(format!("miss index: {}", MissReason::Corrupt("undecodable".into())));
                 if let Some(c) = &cache {
                     c.remove(&index_name)?;
                 }
@@ -374,7 +364,7 @@ impl Session {
     pub fn search_environments(&self, query: &str, limit: usize) -> Vec<String> {
         filter_environments(&self.browser.environments, query, limit)
     }
-    /// Evict least recently used index/package files; return bytes removed.
+    /// Evict least recently used index/package files, never one another live process has pinned; return bytes removed.
     pub fn cache_evict(&self, cap_bytes: u64) -> Result<u64> {
         self.cache
             .as_ref()
