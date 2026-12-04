@@ -646,3 +646,70 @@ fn the_pad_and_frame_aperture_caps() {
     let (r, _) = run(apertures(resources::FRAME_APERTURES_MAX + 1));
     assert!(r.unwrap_err().contains("1048577 frame apertures exceed"), "refused");
 }
+
+/// `⌈√a + √b⌉ + 1` by an independent route (review r4 of PR #111): a sum of two integer square roots is an integer
+/// exactly when both are perfect squares; otherwise it is irrational and its floor is read from square roots scaled by
+/// 2⁴⁰ (asserted unambiguous for these small vectors).
+fn oracle_reach(c: [i64; 3], h: [i64; 3]) -> i64 {
+    let sq = |v: [i64; 3]| v.iter().map(|&x| (x * x) as u128).sum::<u128>();
+    let (a, b) = (sq(c), sq(h));
+    let (ra, rb) = (a.isqrt(), b.isqrt());
+    if ra * ra == a && rb * rb == b {
+        return (ra + rb) as i64 + 1;
+    }
+    let lo = (a << 80).isqrt() + (b << 80).isqrt(); // S · 2⁴⁰ ∈ [lo, lo + 2)
+    assert_eq!(lo >> 40, (lo + 2) >> 40, "unambiguous for {c:?} {h:?}");
+    ((lo >> 40) + 1) as i64 + 1
+}
+
+/// Review r4 of PR #111 (Astra): the exact reach against the oracle over every small centre and half-extent vector,
+/// a centred hull among them (whose predicate once reduced to `(k² − b)² ≥ 0`).
+#[test]
+fn the_exact_reach_matches_an_independent_ceiling() {
+    use uc_rules::landing::admission::exact_reach_mm;
+    let mut n = 0;
+    for c in (0..729).map(|i: i64| [i % 9 - 4, i / 9 % 9 - 4, i / 81 - 4]) {
+        for h in (0..216).map(|i: i64| [i % 6, i / 6 % 6, i / 36]) {
+            assert_eq!(exact_reach_mm(c, h), oracle_reach(c, h), "c {c:?} h {h:?}");
+            n += 1;
+        }
+    }
+    assert_eq!(exact_reach_mm([0; 3], [3_000, 4_000, 12_000]), 13_001);
+    println!("{n} vectors agree");
+}
+
+/// Review r4 of PR #111 (Astra): the depth admission at `S` for a lone ship without gears whose `R_max` is its hull
+/// reach: a centred hull, a hull with only its centre off the pivot (a point box), and the round-3 off-centre box. The
+/// environment's corner at `r_B − S` is admitted and 1 µm farther refused, `S` from the oracle's reach.
+#[test]
+fn the_depth_admission_at_s_follows_the_exact_reach() {
+    for (what, c, h) in [
+        ("centred", [0, 0, 0], [3_000, 4_000, 12_000]),
+        ("centre only", [3_000, 4_000, 0], [0, 0, 0]),
+        ("off-centre", [200_000, 1, 0], [600, 200_000, 200]),
+    ] {
+        let reach = oracle_reach(c, h);
+        let lo = std::array::from_fn(|k| (c[k] - h[k]) as i32);
+        let hi = std::array::from_fn(|k| (c[k] + h[k]) as i32);
+        let mut v = vehicle();
+        v.supports.clear();
+        v.objects = vec![Object { id: "hull".into(), layer: Layer::Hull, triangles: vec![[lo, hi, hi]], aperture: None, open_triangles: None }];
+        assert_eq!(uc_rules::contact::hull_box(&v), Some((c.map(|x| x as i32), h.map(|x| x as u32))), "{what}");
+        let s = admission::tick_reach_mm() + reach + 5; // B_max 0, C + Q + 2 mm
+        assert_eq!(ship_figures(&with_inert_sections(Bundle { sections: ship("ship", v.clone()) })).s_base_mm(), s, "{what}");
+        let r_um = 2_000 * KM;
+        let inside = |dx_um: i64| {
+            let frames = [F::at(0, [0; 3]), F::body(0, [0; 3], BodySpec::default()), F::at(1, [r_um - s * 1_000 + dx_um, 0, 0])];
+            let mut w = section(&frames);
+            w.frames[2].environment = Some("e".into());
+            let mut sections = ship("ship", v.clone());
+            sections.push(Section::new("e", Body::Environment(env([0; 3], vec![]))));
+            sections.push(Section::new("route", Body::World(w)));
+            admit(sections)
+        };
+        let c = inside(0).unwrap_or_else(|e| panic!("{what} at S: {e}"));
+        assert_eq!(c.landing().admitted.depth[0].inner_mm, Some(i128::from(s)), "{what}");
+        refused(inside(1), "within S");
+        println!("{what}: reach {reach} mm, S {s} mm");
+    }
+}

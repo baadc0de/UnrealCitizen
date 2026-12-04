@@ -218,15 +218,16 @@ pub fn ship_figures(bundle: &Bundle) -> ShipFigures {
     out
 }
 /// A hull box's reach, `⌈‖c‖ + ‖h‖⌉ + 1` mm, decided exactly (review r3 of PR #111, finding 1: F4's binary64 reach can
-/// round a sum just above an integer down onto it). `k ≥ ‖c‖ + ‖h‖` exactly when `k² + b − a ≥ 0` and
-/// `4k²b ≤ (k² + b − a)²`, `a = ‖c‖²`, `b = ‖h‖²`; the components are within F8's vehicle extent (2¹⁸ mm), so every
-/// term fits `i128`. F4's own contact reach (`HullBox::reach`) is unchanged.
+/// round a sum just above an integer down onto it). For `k ≥ 0`, `k ≥ ‖c‖ + ‖h‖` exactly when `d = k² − a − b ≥ 0` and
+/// `d² ≥ 4ab`, `a = ‖c‖²`, `b = ‖h‖²` (squaring `k² ≥ a + b + 2√(ab)`; review r4: the earlier form omitted `k ≥ ‖h‖` and
+/// passed every `k` for a centred hull). The components are within F8's vehicle extent (2¹⁸ mm), so every term fits
+/// `i128` (`d² < 2¹²⁰`). F4's own contact reach (`HullBox::reach`) is unchanged.
 pub fn exact_reach_mm(c: [i64; 3], h: [i64; 3]) -> i64 {
     let sq = |v: [i64; 3]| v.iter().map(|&x| i128::from(x) * i128::from(x)).sum::<i128>();
     let (a, b) = (sq(c), sq(h));
     let fits = |k: i128| {
-        let m = k * k + b - a;
-        m >= 0 && 4 * k * k * b <= m * m
+        let d = k * k - a - b;
+        d >= 0 && d * d >= 4 * a * b
     };
     let mut k = (ceil_sqrt(a as u128) + ceil_sqrt(b as u128)) as i128;
     debug_assert!(fits(k));
