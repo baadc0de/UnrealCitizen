@@ -197,6 +197,11 @@ void BeginAny(FAutomationTestBase* T, const TSharedRef<FRun>& R)
         return S && S->HasSession() && S->View().Tick > 30 && (!bRoute || S->IsBundle());
     });
 }
+/** Under a scenario, its session failing closed fails the scenario too (an error it logs once). */
+void ExpectScenarioFailure(FAutomationTestBase& T)
+{
+    if (!UUCSettings::Get()->ResolveScenario().IsEmpty()) T.AddExpectedError(TEXT("SCENARIO_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
+}
 /** The instance failed closed: no session, the failure named. */
 void ExpectFailedClosed(FAutomationTestBase* T, const TSharedRef<FRun>& R, const FString& Cause)
 {
@@ -854,10 +859,13 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
         R->Values.Add(TEXT("relockB.denied"), uint64(R->G()->Counts().Denied));
         A->PlayDoor(Door, false); // rendered closed
         A->ShipDoors[Door].bCargoRelock = true;
-        R->G()->HoldQueue(true);
+        // The competing reopen lands when the close's grant arrives, before the lock is requested at its terminal epoch.
+        ASCVehicle::BeforeTerminalLockTestHook = [this, R, A, Door](const ASCVehicle& V, int32 I, uint64 Terminal) {
+            if (&V != A || I != Door) return;
+            ASCVehicle::BeforeTerminalLockTestHook = nullptr; // once
+            TestEqual(TEXT("relock B: the competing reopen admitted"), CompetingDoorWrite(R, V, I, true, false, Terminal, 0xC0C0C0D2ull), uint32(UC_ACCEPTED));
+        };
         A->RestoreCargoDoorLocks();
-        R->G()->HoldQueue(false); // the close goes
-        TestEqual(TEXT("relock B: the competing reopen admitted"), CompetingDoorWrite(R, *A, Door, true, false, E + 1, 0xC0C0C0D2ull), uint32(UC_ACCEPTED));
     });
     WatchRelock(TEXT("relockB"));
     // (3) The competing reopen against the open-start secure order (guard: the lock is fenced on the close's terminal
@@ -878,10 +886,12 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
         bool bOpen = false, bLocked = true;
         uint64 E = 0;
         TestTrue(TEXT("secure: open and unlocked in the registrar"), DoorBits(R, *A, Door, bOpen, bLocked, &E) && bOpen && !bLocked);
-        R->G()->HoldQueue(true);
+        ASCVehicle::BeforeTerminalLockTestHook = [this, R, A, Door](const ASCVehicle& V, int32 I, uint64 Terminal) {
+            if (&V != A || I != Door) return;
+            ASCVehicle::BeforeTerminalLockTestHook = nullptr; // once
+            TestEqual(TEXT("secure: the competing reopen admitted"), CompetingDoorWrite(R, V, I, true, false, Terminal, 0xC0C0C0D3ull), uint32(UC_ACCEPTED));
+        };
         A->SecureShip(A->ShipLinkPlayer());
-        R->G()->HoldQueue(false); // the close goes
-        TestEqual(TEXT("secure: the competing reopen admitted"), CompetingDoorWrite(R, *A, Door, true, false, E + 1, 0xC0C0C0D3ull), uint32(UC_ACCEPTED));
     });
     Step(this, TEXT("secure: the lock decided"), 30, Settled);
     Do([this, R, Golem, DoorOf] {
@@ -892,6 +902,7 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
         TestTrue(TEXT("secure from open: the lock failed its fence, the door stays open and unlocked"),
                  DoorBits(R, *A, Door, bOpen, bLocked) && bOpen && !bLocked);
     });
+    Do([] { ASCVehicle::BeforeTerminalLockTestHook = nullptr; }, true);
     End(this);
     return true;
 }
@@ -904,6 +915,7 @@ bool FUCIdentityPIEFailClosedInvariantTest::RunTest(const FString&)
     // with a null session).
     AddExpectedError(TEXT("UCSIM_IDENTITY_INVARIANT"), EAutomationExpectedErrorFlags::Contains, 1);
     AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 1);
+    ExpectScenarioFailure(*this);
     const TSharedRef<FRun> R = MakeShared<FRun>();
     BeginAny(this, R);
     Do([R] { R->Sim()->Identity().InjectInvariantOnPublication(); });
@@ -918,6 +930,7 @@ bool FUCIdentityPIEFailClosedReadTest::RunTest(const FString&)
     // Review r1 finding 5: a terminal read (a poisoned host) fails the session closed (before: logged, the session kept).
     AddExpectedError(TEXT("UCSIM_TERMINAL"), EAutomationExpectedErrorFlags::Contains, 1);
     AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 1);
+    ExpectScenarioFailure(*this);
     const TSharedRef<FRun> R = MakeShared<FRun>();
     BeginAny(this, R);
     Do([R] { R->Sim()->InjectReadCode(UC_POISONED); });
@@ -931,6 +944,7 @@ bool FUCIdentityPIEFailClosedSubmitTest::RunTest(const FString&)
 {
     // Review r1 finding 5: a terminal submit result fails the session closed (before: returned to the caller only).
     AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 1);
+    ExpectScenarioFailure(*this);
     const TSharedRef<FRun> R = MakeShared<FRun>();
     BeginAny(this, R);
     Do([R] {

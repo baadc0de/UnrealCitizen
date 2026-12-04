@@ -578,6 +578,7 @@ bool ASCVehicle::LiftAuthorityNow(int32 LiftIndex, uint64 Fence) const
 
 TFunction<void(TFunction<void()> Submit)> ASCVehicle::DoorCorrectionTestHook;
 TFunction<bool(const ASCVehicle&, int32)> ASCVehicle::PlayDoorRefuseTestHook;
+TFunction<void(const ASCVehicle&, int32, uint64)> ASCVehicle::BeforeTerminalLockTestHook;
 
 TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
 {
@@ -843,7 +844,11 @@ TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
             const TWeakObjectPtr<ASCVehicle> Weak(this);
             Result.bPending = true;
             Result.Refusal = RequestDoorGrant(Id, ESCShipDoorAction::Close, Actor, {}, {}, true, Snap.Epoch, [Weak, Id, Actor](uint64 Terminal) {
-                if (ASCVehicle* Self = Weak.Get()) Self->RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false, Terminal);
+                if (ASCVehicle* Self = Weak.Get())
+                {
+                    if (BeforeTerminalLockTestHook) BeforeTerminalLockTestHook(*Self, Id, Terminal);
+                    Self->RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false, Terminal);
+                }
             });
             continue;
         }
@@ -918,7 +923,11 @@ void ASCVehicle::RestoreCargoDoorLocks()
             else if (!Snap.Bits.bOpen) RequestDoorGrant(Id, ESCShipDoorAction::Lock, ShipLinkPlayer(), {}, Relocked, false, Snap.Epoch);
             else if (!DoorwayOccupied(Id))
                 RequestDoorGrant(Id, ESCShipDoorAction::Close, ShipLinkPlayer(), {}, {}, false, Snap.Epoch, [Weak, Id, Relocked](uint64 Terminal) {
-                    if (ASCVehicle* Self = Weak.Get()) Self->RequestDoorGrant(Id, ESCShipDoorAction::Lock, Self->ShipLinkPlayer(), {}, Relocked, false, Terminal);
+                    if (ASCVehicle* Self = Weak.Get())
+                    {
+                        if (BeforeTerminalLockTestHook) BeforeTerminalLockTestHook(*Self, Id, Terminal);
+                        Self->RequestDoorGrant(Id, ESCShipDoorAction::Lock, Self->ShipLinkPlayer(), {}, Relocked, false, Terminal);
+                    }
                 });
             continue;
         }

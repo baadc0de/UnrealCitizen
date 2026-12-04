@@ -402,10 +402,18 @@ const FName FUCShipIdentity::ProducerLeaving(TEXT("sim_ship_leaving"));
 bool FUCShipIdentity::MembersLeave(FUCPlacement& P, const UcEntityView& E)
 {
     if (bSkipMembersLeaving) return false;
-    const UcFrame* Own = Frames.FindByPredicate([&P](const UcFrame& F) { return F.kind == UC_FRAME_SHIP && F.owner == P.Id; });
+    // The whole current view (a publication read since a cursor carries only what changed): read fresh. A read the
+    // scheduler holds past its retries falls back to the last baseline's view; a member missed there makes the destroy
+    // DENIED, and it waits for the frame to empty as before.
+    FUCSimPublication Full;
+    const uint32 Rc = Session ? Session->Read(UCSim::FreshCursor(), Full, 64) : UC_STOPPED;
+    const bool bFull = Rc == UC_OK || Rc == UC_RESYNC;
+    const TArray<UcFrame>& ViewFrames = bFull ? Full.Frames : Frames;
+    const TArray<UcEntityView>& ViewEntities = bFull ? Full.Entities : Entities;
+    const UcFrame* Own = ViewFrames.FindByPredicate([&P](const UcFrame& F) { return F.kind == UC_FRAME_SHIP && F.owner == P.Id; });
     if (!Own) return false;
     int32 Members = 0, Refused = 0;
-    for (const UcEntityView& M : Entities)
+    for (const UcEntityView& M : ViewEntities)
     {
         if (M.frame != Own->frame) continue;
         ++Members;
