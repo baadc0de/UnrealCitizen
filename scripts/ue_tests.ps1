@@ -270,7 +270,7 @@ foreach ($plan in $plans) {
     # scripts/lib/editor.ps1: waits for the editor alone (not zenserver), kills it after -TimeoutMin.
     try { $p = Invoke-Editor -Editor $editor -Arguments $plan.Argv -Log $plan.Log -TimeoutMin $TimeoutMin } finally { Pop-Location }
     $text = $p.Text
-    $tests = Get-AutomationResults $text
+    $tests = @(Get-AutomationResults $text)
     $bad = @($tests | Where-Object Result -ne 'Success')
     # Every selected runnable test must have run (a complex test reports its cases as "<name> <case>" or "<name>.<case>").
     $notRun = @($plan.Runnable | Where-Object { $n = $_.Name; -not ($tests | Where-Object { $_.Test -eq $n -or $_.Test.StartsWith("$n.") -or $_.Test.StartsWith("$n ") }) } | ForEach-Object Name)
