@@ -28,8 +28,9 @@
 //   UnrealCitizen.Sim.Identity.PIE.Restart       a restart removes the old placement's actor (review r1 finding 4)
 //   UnrealCitizen.Sim.Identity.PIE.LiftControls  (-Scenario=c2_hangar) a registered C2's held strict lift (its gateway doors
 //                                                 opened first, so the carriage travels): its runtime moved by a hook
-//                                                 publishes nothing; idle, it stays held (§5 lift controls); the inputs go
-//                                                 through the panels' mapping, a door-only input writes no call (review r4 #11)
+//                                                 publishes nothing; idle, it stays held (§5 lift controls); the calls are
+//                                                 the content's presses (one call mapping), a door-only input writes no
+//                                                 call (review r4 #11)
 //   UnrealCitizen.Sim.Identity.PIE.DoorFences    review r2 findings 3-5: a lock fenced at epoch zero fails once an open
 //                                                 applies; a toggle refused when its snapshot is unavailable; a toggle's
 //                                                 write fenced on the snapshot it decided from; secure behind a close locks
@@ -55,7 +56,8 @@
 //   UnrealCitizen.Sim.Identity.PIE.SharedDoorFences (-Scenario=c2_hangar, two clients) review r3 #10, #4: the toggle,
 //                                                 secure and cargo-relock fences against the second client's writes on a
 //                                                 shared door; a real cargo open with its playback refused arms the relock;
-//                                                 a superseding write consumes it, the competing reopen wins (review r4 #9)
+//                                                 a superseding write consumes it, the competing reopen wins, a close
+//                                                 satisfied by another's write does not lock (review r4 #9)
 //   UnrealCitizen.Sim.Identity.PIE.RestartRefused review r4 #2: a restart's replacement bundle refused (on arrival, or at
 //                                                 once after the old session closed) fails the scenario that owns it
 //   UnrealCitizen.Sim.Identity.PIE.PendingFailEpoch review r4 #7, #8: a failure deferred inside the ledger, then a restart:
@@ -969,6 +971,58 @@ bool FUCIdentityPIERestartTest::RunTest(const FString&)
     return true;
 }
 
+namespace
+{
+/** Review r4 #11: a press of A's interaction network (a panel's or a button's interaction, as the first person's presses
+ *  send it) that reaches lift 0 and, through the one mapping (FSCInteractionNetwork::CallOf) over every delivery of that
+ *  interaction, calls Stop — or, bDoorOnly, calls no stop (a door order at the carriage, or at Stop's node). */
+bool FindLiftPress(const ASCVehicle& A, int32 Stop, bool bDoorOnly, FString& OutSource, FName& OutSlot)
+{
+    for (int32 In = 0; In < A.Interactions.Interiors.Num(); ++In)
+        for (const auto& [Id, Ep] : A.Interactions.Interiors[In].Entities)
+        {
+            if (Ep.Lift != INDEX_NONE || Ep.LiftOfNode != INDEX_NONE) continue; // the lift's own entities are not presses
+            TSet<FName> Slots;
+            for (const FSCInteractionLink& L : Ep.Links) Slots.Add(L.SourceSlot);
+            for (const FName Slot : Slots)
+            {
+                bool bReaches = false, bAtStop = false;
+                int32 Call = INDEX_NONE;
+                for (const FSCInteractionLink& L : Ep.Links)
+                {
+                    const FSCInteractionEndpoint* T = L.SourceSlot == Slot ? A.Interactions.Find(In, L.TargetEntityId) : nullptr;
+                    if (!T || (T->Lift != 0 && T->LiftOfNode != 0)) continue;
+                    bReaches = true;
+                    bAtStop |= T->Lift == 0 || T->Stop == Stop;
+                    if (const int32 S = FSCInteractionNetwork::CallOf(L.TargetSlot, T->Lift == 0 ? INDEX_NONE : T->Stop); S != INDEX_NONE) Call = S;
+                }
+                if (bReaches && (bDoorOnly ? Call == INDEX_NONE && bAtStop : Call == Stop))
+                {
+                    OutSource = Id;
+                    OutSlot = Slot;
+                    return true;
+                }
+            }
+        }
+    return false;
+}
+/** The press that calls Stop (FindLiftPress), sent as the first person's press is; without one in the content, the panel's
+ *  mapping the console uses (LiftRequestInput). Logged either way. */
+void PressLiftCall(FAutomationTestBase& T, ASCVehicle& A, int32 Stop)
+{
+    FString Source;
+    FName Slot;
+    if (FindLiftPress(A, Stop, false, Source, Slot))
+    {
+        T.AddInfo(FString::Printf(TEXT("UCIDENTITY_PIE lift call %d: the press %s \"%s\""), Stop, *Source, *Slot.ToString()));
+        A.SendInteraction(Source, Slot);
+        return;
+    }
+    T.AddInfo(FString::Printf(TEXT("UCIDENTITY_PIE lift call %d: no press in the content, the panel mapping (LiftRequestInput)"), Stop));
+    A.LiftRequestInput(0, FName(*FString::Printf(TEXT("From Elevator call %d"), Stop)), TEXT("test"));
+}
+} // namespace
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIELiftControlsTest, "UnrealCitizen.Sim.Identity.PIE.LiftControls", Flags)
 bool FUCIdentityPIELiftControlsTest::RunTest(const FString&)
 {
@@ -1037,8 +1091,8 @@ bool FUCIdentityPIELiftControlsTest::RunTest(const FString&)
         const int32 To = A->Lifts[0]->CurrentStop == 0 ? 1 : 0;
         R->Values.Add(TEXT("input.to"), uint64(To));
         R->Values.Add(TEXT("input.t"), uint64(FPlatformTime::Seconds() * 1000.0));
-        // Review r4 #11: through the floor panel's input mapping (the stop comes from the input's slot).
-        A->LiftRequestInput(0, FName(*FString::Printf(TEXT("From Elevator call %d"), To)), TEXT("test"));
+        // Review r4 #11: a press of the content (the stop comes from the press's own deliveries: CallOf).
+        PressLiftCall(*this, *A, To);
     });
     Step(this, TEXT("the lift held and at rest"), 120, [R, C2] {
         ASCVehicle* A = C2();
@@ -1061,7 +1115,7 @@ bool FUCIdentityPIELiftControlsTest::RunTest(const FString&)
         const int32 At = A->Lifts[0]->CurrentStop;
         R->Values.Add(TEXT("input.to"), uint64(At));
         R->Values.Add(TEXT("input.t"), uint64(FPlatformTime::Seconds() * 1000.0));
-        A->LiftRequestInput(0, FName(*FString::Printf(TEXT("From Elevator call %d"), At)), TEXT("test"));
+        PressLiftCall(*this, *A, At);
     });
     Step(this, TEXT("the call written"), 10, [R, C2] {
         FSCLiftIntent Call;
@@ -1075,7 +1129,18 @@ bool FUCIdentityPIELiftControlsTest::RunTest(const FString&)
         // (L0) review r4 #11: a door-only input (the doors' own order through its mapping, no stop) writes no call and does
         // not renew the lease.
         const int32 Calls = A->LiftCalls;
-        A->LiftDoorsInput(0, false, TEXT("test"));
+        FString Source;
+        FName Slot;
+        if (FindLiftPress(*A, A->Lifts[0]->CurrentStop, true, Source, Slot))
+        {
+            AddInfo(FString::Printf(TEXT("UCIDENTITY_PIE lift door-only press %s \"%s\""), *Source, *Slot.ToString()));
+            A->SendInteraction(Source, Slot);
+        }
+        else
+        {
+            AddInfo(TEXT("UCIDENTITY_PIE lift door-only: no such press in the content, the doors' mapping (LiftDoorsInput)"));
+            A->LiftDoorsInput(0, false, TEXT("test"));
+        }
         TestEqual(TEXT("L0: no call written for a door-only input"), A->LiftCalls, Calls);
         TestFalse(TEXT("L0: nothing queued for the lift (no use, no renewal)"), R->G()->IsPending({ESCGrantKind::ShipLift, R->Values[TEXT("lift")]}));
         FSCGrantView V;
@@ -2070,10 +2135,33 @@ bool FUCIdentityPIESharedDoorFencesTest::RunTest(const FString&)
         TestEqual(TEXT("RB: nothing written since the reopen (the relock's close, then client 1's reopen)"), E, S->Values[TEXT("RB.epoch")] + 2);
         TestEqual(TEXT("never open and locked in the registrar"), S->Values.FindRef(TEXT("open_locked")), uint64(0));
     });
-    Do([] {
+    // (RC) client 1 closes the door while the relock's own close is still queued: that close fails its fence and counts as
+    // satisfied by client 1's write, which is not the relock's own: it does not go on to lock (review r4 #9, the window
+    // the round's own pass found), the relock is consumed, and the door stays closed and unlocked as client 1 left it.
+    CargoOpen(TEXT("RC"));
+    Do([S] {
+        S->R[0]->G()->HoldQueue(true);
+        ASCVehicle::RemoveDoorUseQuery(TEXT("test"));
+    });
+    Step(this, TEXT("RC: the relock's close queued"), 30, [E0, DoorOf] { return E0()->IsDoorGrantPending(DoorOf()); });
+    Do([S, Key] {
+        SecondClientWrites(S, Key(), false, false, S->Values[TEXT("RC.epoch")], TEXT("rc.close"));
+        S->R[0]->G()->HoldQueue(false);
+    });
+    RestoreTicks(TEXT("RC"));
+    Do([this, S, E0, DoorOf, Key] {
+        bool bOpen = true, bLocked = true;
+        uint64 E = 0;
+        TestEqual(TEXT("RC: client 1's close granted"), S->Values.FindRef(TEXT("rc.close.granted")), uint64(1));
+        TestFalse(TEXT("RC: the relock consumed"), E0()->ShipDoors[DoorOf()].bCargoRelock);
+        TestTrue(TEXT("RC: closed and unlocked, as client 1 left it"), SharedBits(S, Key(), bOpen, bLocked, &E) && !bOpen && !bLocked);
+        TestEqual(TEXT("RC: nothing written by client 0 since client 1's close"), E, S->Values[TEXT("RC.epoch")] + 1);
+    });
+    Do([S] {
         ASCVehicle::RemoveDoorUseQuery(TEXT("test"));
         ASCVehicle::BeforeTerminalLockTestHook = nullptr;
         ASCVehicle::PlayDoorRefuseTestHook = nullptr;
+        if (S->R[0]->G()) S->R[0]->G()->HoldQueue(false);
     }, true);
     EndTwo(this);
     return true;

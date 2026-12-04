@@ -448,11 +448,13 @@ FString ASCVehicle::ToggleShipDoor(int32 Index, bool bLockControl, FName Actor, 
 }
 
 FString ASCVehicle::RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
-                                     TFunction<void(const FString&)> OnOutcome, bool bCheck, TOptional<uint64> FenceEpoch, TFunction<void(uint64)> OnGrantedEpoch)
+                                     TFunction<void(const FString&)> OnOutcome, bool bCheck, TOptional<uint64> FenceEpoch, TFunction<void(uint64)> OnGrantedEpoch,
+                                     bool bOnlyAfterOwnWrite)
 {
     FDoorGrant Grant;
     Grant.Fence = FenceEpoch;
     Grant.OnGrantedEpoch = MoveTemp(OnGrantedEpoch);
+    Grant.bOnlyAfterOwnWrite = bOnlyAfterOwnWrite;
     Grant.Action = Action;
     Grant.Actor = Actor;
     Grant.LocalUse = LocalUse;
@@ -651,7 +653,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         // Review r2 finding 5: an order the snapshot already satisfies goes on as one granted at that snapshot's epoch (a
         // secure close queued behind another close: its lock, fenced on the epoch that shows the door closed).
         TFunction<void(uint64)> Then;
-        if (Answer.IsEmpty()) Then = Head.OnGrantedEpoch;
+        if (Answer.IsEmpty() && !Head.bOnlyAfterOwnWrite) Then = Head.OnGrantedEpoch;
         AnswerHead(Answer);
         if (Then)
         {
@@ -729,7 +731,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
             const bool bSatisfied = bRead && Now.bWritten && DoorGrantSatisfied(Head, Now.Bits) &&
                 (!Head.bCheck || Self->DoorOrderRefusalAt(Index, Head.Action, Head.Actor, Head.LocalUse, Now.Bits.bLocked).IsEmpty());
             // Satisfied by the write that won, it goes on at the epoch that shows it (as an order satisfied at issue does).
-            if (bSatisfied && Head.OnGrantedEpoch) Head.OnGrantedEpoch(Now.Epoch);
+            if (bSatisfied && Head.OnGrantedEpoch && !Head.bOnlyAfterOwnWrite) Head.OnGrantedEpoch(Now.Epoch);
             Finish(bSatisfied ? FString() : FString(!bRead ? TEXT("Grant service unavailable") : O.bSuperseded ? TEXT("Door order superseded") : TEXT("Door in use")), O);
             return;
         }
@@ -983,6 +985,8 @@ void ASCVehicle::RestoreCargoDoorLocks()
             if (!Snap.Bits.bOpen && Snap.Bits.bLocked) Door.bCargoRelock = false;
             else if (!Snap.Bits.bOpen) RequestDoorGrant(Id, ESCShipDoorAction::Lock, ShipLinkPlayer(), {}, Relocked, false, Snap.Epoch);
             else if (!DoorwayOccupied(Id))
+                // Its lock follows the relock's own close only (review r4 #9): a close satisfied by another actor's write is
+                // that write, which consumes the relock at the next tick (the epoch moved).
                 RequestDoorGrant(Id, ESCShipDoorAction::Close, ShipLinkPlayer(), {}, {}, false, Snap.Epoch, [Weak, Id, Relocked](uint64 Terminal) {
                     if (ASCVehicle* Self = Weak.Get())
                     {
@@ -991,7 +995,7 @@ void ASCVehicle::RestoreCargoDoorLocks()
                         if (const TFunction<void(const ASCVehicle&, int32, uint64)> Hook = BeforeTerminalLockTestHook) Hook(*Self, Id, Terminal);
                         Self->RequestDoorGrant(Id, ESCShipDoorAction::Lock, Self->ShipLinkPlayer(), {}, Relocked, false, Terminal);
                     }
-                });
+                }, /*bOnlyAfterOwnWrite=*/true);
             continue;
         }
         if (IsDoorOpen(Id))

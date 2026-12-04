@@ -117,10 +117,9 @@ bool ASCVehicle::LiftRequestInput(int32 LiftIndex, FName CarriageSlot, const TCH
 {
     if (!Lifts.IsValidIndex(LiftIndex)) return false;
     const TSharedPtr<FSCLift> Shared = Lifts[LiftIndex];
-    // The stop the slot names is the call (review r4 #11), as the press path takes it from the carriage's call slot.
-    int32 Stop = INDEX_NONE, Direction = 0;
-    if (!FSCInteractionNetwork::StopSlot(CarriageSlot, Stop, Direction)) Stop = INDEX_NONE;
-    return LiftInput(LiftIndex, [Shared, CarriageSlot, What] { return Shared->ReceiveCarriage(CarriageSlot, What, TEXT("request")); }, What, Stop);
+    // The stop the slot names is the call (review r4 #11: CallOf, as the press path takes it).
+    return LiftInput(LiftIndex, [Shared, CarriageSlot, What] { return Shared->ReceiveCarriage(CarriageSlot, What, TEXT("request")); }, What,
+                     FSCInteractionNetwork::CallOf(CarriageSlot));
 }
 
 bool ASCVehicle::LiftDoorsInput(int32 LiftIndex, bool bOpen, const TCHAR* What)
@@ -338,16 +337,17 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
         {
             ++Deliveries;
             const FSCInteractionNetwork::FEndpoint* Target = Interactions.Find(Interior, D.Target);
-            int32 Stop = INDEX_NONE, Direction = 0;
+            // The call the press makes (review r4 #11: CallOf, the one mapping): a carriage's stop slot, or a node's ascent or
+            // descent request; a door order or a cancel calls nothing.
             if (Target && Lifts.IsValidIndex(Target->Lift))
             {
                 Reached = Target->Lift;
-                if (FSCInteractionNetwork::StopSlot(D.TargetSlot, Stop, Direction)) CallStop = Stop; // the carriage's call slot
+                if (const int32 Stop = FSCInteractionNetwork::CallOf(D.TargetSlot); Stop != INDEX_NONE) CallStop = Stop;
             }
             else if (Target && Lifts.IsValidIndex(Target->LiftOfNode))
             {
                 Reached = Target->LiftOfNode;
-                CallStop = Target->Stop; // a stop's own call
+                if (const int32 Stop = FSCInteractionNetwork::CallOf(D.TargetSlot, Target->Stop); Stop != INDEX_NONE) CallStop = Stop;
             }
         }
         if (Reached != INDEX_NONE)

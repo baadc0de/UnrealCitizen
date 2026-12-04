@@ -290,7 +290,7 @@ public:
     /** OrderShipDoor without its refusal (bCheck false: a secure-ship lock, a cargo relock) or with it. */
     FString RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
                              TFunction<void(const FString&)> OnOutcome, bool bCheck, TOptional<uint64> FenceEpoch = {},
-                             TFunction<void(uint64 TerminalEpoch)> OnGrantedEpoch = {});
+                             TFunction<void(uint64 TerminalEpoch)> OnGrantedEpoch = {}, bool bOnlyAfterOwnWrite = false);
     /** WP-F9 §5 (toggles), review r2 finding 4: a toggle press on door Index (open/close, or lock/unlock with bLockControl).
      *  Strict: decided and fenced on one registrar snapshot (a competing write since fails the order's fence) and refused
      *  when that snapshot is unavailable, never decided from the rendered rig. Otherwise the rendered state, as before.
@@ -880,6 +880,9 @@ private:
          *  after its close; review r2 finding 5). */
         TOptional<uint64> Fence;
         TFunction<void(uint64)> OnGrantedEpoch;
+        /** Review r4 #9: OnGrantedEpoch only after this order's own accepted write, never when a snapshot or another actor's
+         *  write satisfies it (the cargo relock's close: a competing write consumes the relock instead). */
+        bool bOnlyAfterOwnWrite = false;
         TArray<TFunction<void(const FString&)>> Waiters;
     };
     TMap<int32, TArray<FDoorGrant>> DoorGrants;

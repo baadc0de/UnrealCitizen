@@ -71,7 +71,10 @@ void FSCViewerAutomation::RegisterLiftCommands()
             const bool bBelow = L->Stops.IsValidIndex(Stop) && L->Stops[Stop].S < L->S;
             // WP-N5b: under the lift's grant like a press (pending until granted in a shared game).
             const TSharedPtr<FSCLift> Shared = V->Lifts[L->Id];
-            const bool OK = V->LiftInput(L->Id, [Shared, Stop, bBelow] { return Shared->ReceiveNode(Stop, bBelow ? TEXT("DescentRequest") : TEXT("AscentRequest"), TEXT("console"), TEXT("sc.Lift.Call")); }, TEXT("console"), Stop);
+            const FName Slot(bBelow ? TEXT("DescentRequest") : TEXT("AscentRequest"));
+            // Its call through the one mapping (review r4 #11), as a press on the node.
+            const bool OK = V->LiftInput(L->Id, [Shared, Stop, Slot] { return Shared->ReceiveNode(Stop, Slot, TEXT("console"), TEXT("sc.Lift.Call")); }, TEXT("console"),
+                                         FSCInteractionNetwork::CallOf(Slot, Stop));
             UE_LOG(LogSCLiftCmd, Display, TEXT("LIFT_CMD call lift=%d stop=%d ok=%d"), L->Id, Stop, OK);
         });
     Add(TEXT("sc.Lift.Request"), TEXT("sc.Lift.Request <lift> <stop>: as the floor panel (From Elevator call <stop>)"),
