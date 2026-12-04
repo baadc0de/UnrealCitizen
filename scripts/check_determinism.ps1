@@ -20,17 +20,26 @@ $oldToolchain = $env:RUSTUP_TOOLCHAIN
 # relative CARGO_TARGET_DIR is relative to where the caller stands.
 . "$PSScriptRoot\lib\target.ps1"
 $targetDir = Get-CargoTargetDir -Root $root
+# A native call (cargo, the Arch build through build_linux.ps1) under a Continue of its own scope: its progress and
+# warnings go to stderr, and when a caller runs this script in-process with the error stream redirected
+# (`& scripts/check_determinism.ps1 2>&1`), Windows PowerShell would turn the first such line into a terminating error
+# under Stop. The call is judged by its exit code, which stays in $LASTEXITCODE; only its standard output is returned
+# (the bot's lines, which are compared), stderr stays on the error stream.
+function Invoke-Native([scriptblock]$Call) {
+    $ErrorActionPreference = 'Continue'
+    & $Call
+}
 Push-Location $root
 try {
     $env:CARGO_TARGET_DIR = $targetDir   # restored in the finally below
     $env:RUSTUP_TOOLCHAIN = $null
     $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-cpu=x86-64'
     $flags = @('--locked', '--no-default-features', '--target', 'x86_64-pc-windows-msvc')
-    & cargo test @flags -p uc-bot --test cli | Out-Host
+    Invoke-Native { cargo test @flags -p uc-bot --test cli } | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Windows perturbation check failed' }
-    $windows = @(& cargo run -q @flags -p uc-bot)
+    $windows = @(Invoke-Native { cargo run -q @flags -p uc-bot })
     $windowsExit = $LASTEXITCODE
-    $linux = @(& "$PSScriptRoot/build_linux.ps1")
+    $linux = @(Invoke-Native { & "$PSScriptRoot/build_linux.ps1" })
     $linuxExit = $LASTEXITCODE
 
     $equal = $true
@@ -65,9 +74,9 @@ try {
         $pack = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).bundle.pack
         if (!$pack) { throw "The record $record names no bundle.pack" }
         $bundle = (Resolve-Path -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $record)) $pack)).Path
-        $winRoute = @(& cargo run -q @flags -p uc-bot -- --quantum-route $record $bundle)
+        $winRoute = @(Invoke-Native { cargo run -q @flags -p uc-bot -- --quantum-route $record $bundle })
         $winRouteExit = $LASTEXITCODE
-        $linRoute = @(& "$PSScriptRoot/build_linux.ps1" -BotOnly --quantum-route $record $bundle)
+        $linRoute = @(Invoke-Native { & "$PSScriptRoot/build_linux.ps1" -BotOnly --quantum-route $record $bundle })
         $linRouteExit = $LASTEXITCODE
         $routeEqual = $winRoute.Count -eq $linRoute.Count
         for ($i = 0; $i -lt [Math]::Max($winRoute.Count, $linRoute.Count); $i++) {
@@ -89,9 +98,9 @@ try {
         $pack = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).bundle.pack
         if (!$pack) { throw "The record $record names no bundle.pack" }
         $bundle = (Resolve-Path -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $record)) $pack)).Path
-        $winWalk = @(& cargo run -q @flags -p uc-bot -- --walk-c2 $record $bundle)
+        $winWalk = @(Invoke-Native { cargo run -q @flags -p uc-bot -- --walk-c2 $record $bundle })
         $winWalkExit = $LASTEXITCODE
-        $linWalk = @(& "$PSScriptRoot/build_linux.ps1" -BotOnly --walk-c2 $record $bundle)
+        $linWalk = @(Invoke-Native { & "$PSScriptRoot/build_linux.ps1" -BotOnly --walk-c2 $record $bundle })
         $linWalkExit = $LASTEXITCODE
         $walkEqual = $winWalk.Count -eq $linWalk.Count
         for ($i = 0; $i -lt [Math]::Max($winWalk.Count, $linWalk.Count); $i++) {
@@ -110,9 +119,9 @@ try {
         $pack = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).bundle.pack
         if (!$pack) { throw "The record $record names no bundle.pack" }
         $bundle = (Resolve-Path -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $record)) $pack)).Path
-        $winLanding = @(& cargo run -q @flags -p uc-bot -- --content-resources $record $bundle)
+        $winLanding = @(Invoke-Native { cargo run -q @flags -p uc-bot -- --content-resources $record $bundle })
         $winLandingExit = $LASTEXITCODE
-        $linLanding = @(& "$PSScriptRoot/build_linux.ps1" -BotOnly --content-resources $record $bundle)
+        $linLanding = @(Invoke-Native { & "$PSScriptRoot/build_linux.ps1" -BotOnly --content-resources $record $bundle })
         $linLandingExit = $LASTEXITCODE
         $landingEqual = $winLanding.Count -eq $linLanding.Count
         for ($i = 0; $i -lt [Math]::Max($winLanding.Count, $linLanding.Count); $i++) {

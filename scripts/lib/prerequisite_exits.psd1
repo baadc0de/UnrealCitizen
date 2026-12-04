@@ -31,8 +31,8 @@
            Gate = 'the record-only startup of each prepared scenario (it fails without the test''s UCRECORDONLY line)'
            Run = '& game/scripts/record_only_startup.ps1' }
         @{ Match = '^UCTERRAIN view skipped: no -UCTerrainView=<png>, or \S+ has no terrain level, or no writer \(.*\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.TerrainView'
-           Gate = 'a GPU session (ue_tests.ps1 always passes -nullrhi), on a prepared scenario with a terrain level (phase1_route) and the pack writer built. It counts only if the log of THIS run has no "UCTERRAIN view skipped" line and both "UCTERRAIN view <name> ... ok=1" lines: the test passes without them when the writer or the prepared terrain is missing. (game/scripts/f10_terrain_checks.ps1 has the refusals.)'
-           Run = '& "{editor}" --% "{project}" -ExecCmds="Automation RunTests UnrealCitizen.Prepare.TerrainView" -TestExit="Automation Test Queue Empty" -unattended -nosplash -nopause -nosound -UCTerrainView=<abs png> -abslog=<abs log>' }
+           Gate = 'a GPU session (ue_tests.ps1 always passes -nullrhi), on a prepared scenario with a terrain level (phase1_route) and the pack writer built. Both paths are quoted after the "=" (a space would cut the value, and the two views are named from it). It counts only if THIS run wrote both pictures, <abs dir>\terrain-wide.png and <abs dir>\terrain-near.png (remove older ones first), and its log has no "UCTERRAIN view skipped" line and both "UCTERRAIN view wide ... ok=1" and "UCTERRAIN view near ... ok=1" lines naming those two files: the test passes without them when the writer or the prepared terrain is missing. (game/scripts/f10_terrain_checks.ps1 has the refusals.)'
+           Run = '& "{editor}" --% "{project}" -ExecCmds="Automation RunTests ^UnrealCitizen.Prepare.TerrainView$" -TestExit="Automation Test Queue Empty" -unattended -nosplash -nopause -nosound -UCTerrainView="<abs dir>\terrain.png" -abslog="<abs dir>\terrain.log"' }
         # The writer path the tests name (Writer()): <repository>/target/debug/scviewer.exe, either separator.
         @{ Match = '^UCTERRAIN basis witness skipped: no \S.*[\\/]target[\\/]debug[\\/]scviewer\.exe$'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.TerrainBasis'
            Gate = 'the pack writer, built where the tests open it, then the test'
@@ -47,8 +47,8 @@
            Gate = 'the deep refusals of a prepared scenario, with the pack writer built (cargo build --locked -p scviewer-cli --bin scviewer --target-dir target; prep as for the Witnesses gate)'
            Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.DeepRefusals -RequireWitness -Extra '-UCDeepScenario=<name>'" }
         @{ Match = '^UCDEEP the vehicle-change input-identity case skipped: no packs in \S.*[\\/]out[\\/]f10pr2[\\/]vehicle-change$'; Kind = 'gate'; Test = 'UnrealCitizen.Prepare.DeepRefusals'
-           Gate = 'the deep refusals with the changed-vehicle bundle in out/f10pr2/vehicle-change (written by the ignored Rust test phase1_bundle_with_a_vehicle_section_changed)'
-           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.DeepRefusals -RequireWitness -Extra '-UCDeepScenario=<name>'" }
+           Gate = 'the deep refusals on phase1_route (prepared, with its terrain level: the case is inside the terrain block, which another scenario passes by without a word), with the changed-vehicle bundle in out/f10pr2/vehicle-change (written from phase1_route by the ignored Rust test phase1_bundle_with_a_vehicle_section_changed). -RequireLine makes this run fail unless its own log has the case''s result line'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Prepare.DeepRefusals -RequireWitness -RequireLine 'UCDEEP vehicle change: bundle ' -Extra '-UCDeepScenario=phase1_route'" }
         @{ Match = '^Supply -SCGangwayPackage=<export root> for the package-level ground-contact test$'; Kind = 'gate'; Test = 'SCBridge.Gangway.PackageContact'
            Gate = 'the test on an exported ship package'
            Run = "& scripts/ue_tests.ps1 -Filter SCBridge.Gangway.PackageContact -RequireWitness -ExtraArgs @('-SCGangwayPackage=<export root>')" }

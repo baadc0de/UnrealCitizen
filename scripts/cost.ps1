@@ -110,9 +110,10 @@ foreach ($l in $lines) {
     elseif ($l -match '\bskipped\b' -and $current) { $rows += [pscustomobject]@{ Test = $current; Measure = '(skipped)'; Result = $l.Trim() } }
 }
 $rustc = (& rustc -V)
-$ErrorActionPreference = 'Continue'   # git's warnings go to stderr; nothing below needs Stop
-# The head the numbers belong to, marked when the measured sources are not that commit's.
-$head = "$((& git -C $root rev-parse --short HEAD))$(if (& git -C $root status --porcelain -- crates Cargo.lock Cargo.toml) { '+dirty' })"
+# The head the numbers belong to, marked when the measured sources are not that commit's. (git's warnings go to
+# stderr: the probes run under a Continue of their own scope; Stop is back for the table's file below, whose failure
+# to be written must fail the script.)
+$head = & { $ErrorActionPreference = 'Continue'; "$((& git -C $root rev-parse --short HEAD))$(if (& git -C $root status --porcelain -- crates Cargo.lock Cargo.toml) { '+dirty' })" }
 $measures = @($rows | Where-Object Measure -ne '(skipped)').Count
 # A run that measured nothing is not a measurement, whatever the tests' exit (every selected test skipped, or printed
 # no line this table knows).
@@ -124,7 +125,7 @@ $table += "COST exit=$code measures=$measures skipped=$(@($rows | Where-Object M
 $table
 if ($Out) {
     $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
-    New-Item -ItemType Directory -Force (Split-Path -Parent $path) | Out-Null
-    Set-Content -LiteralPath $path -Value $table -Encoding utf8
+    New-Item -ItemType Directory -Force (Split-Path -Parent $path) -ErrorAction Stop | Out-Null
+    Set-Content -LiteralPath $path -Value $table -Encoding utf8 -ErrorAction Stop
 }
 exit $code

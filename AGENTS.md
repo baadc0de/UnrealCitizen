@@ -89,7 +89,8 @@ inherit for all Rust that touches the vendored crates).
   checkout's path, feature set, flags or lock file): `cargo sweep --maxsize` does not know that layout and cleans
   nothing. The script removes, for workspace packages only, variant directories that are not the newest of their
   unit and were not written in the last 24 hours (`-Hours`); a unit's newest variant stays however old it is. It
-  also removes rustc's incremental caches (incremental compilation is off in the dev profile; they reached 15 GB).
+  also removes rustc's incremental caches (incremental compilation is off in the dev profile; they reached 15 GB),
+  a `<crate>-<id>` directory only when all of it is rustc's session layout.
   It removes only what is recognisably cargo's: in a recognised profile (a directory under the target, or under a
   target-triple directory, with cargo's `.cargo-lock` beside `build`), a directory named by a 16-digit unit hash
   whose `fingerprint` holds only unit fingerprints; anything else there is reported and left alone. It holds the
@@ -199,24 +200,28 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     dedicated gate command (`scripts/contact_gate.ps1`, ...), which is the PR's to run. **An exit the table does not
     know fails the run**: a test that gains an early exit adds it to the table, with its gate, in the same PR (an
     ordinary log line that says "skipped" is entered as `Kind = 'log'`). Tests no run can reach (`NonNullRHI` under
-    `-nullrhi`, a module the run projects do not load) are listed as outstanding gates. `-Filter 'A+B'` names groups
-    (each must name a test); `-DryRun -Why` shows the selection, the reasons and the rebuilds.
+    `-nullrhi`, a module the run projects do not load) are listed as outstanding gates. `-Filter 'A+B'` names tests
+    or groups (each must name a test) and runs exactly those: a test goes to the engine as `^name$`, a group as the
+    prefix `^name.` (a bare name is a substring there); `-DryRun -Why` shows the selection, the reasons and the rebuilds.
     `game/scripts/sim-tests.ps1` (two fresh-editor runs) is for session-lifetime checks.
   - **A dedicated gate passes `-RequireWitness`** (`& scripts/ue_tests.ps1 -Filter <test> -RequireWitness -ExtraArgs
     @('-SCPackage=<export root>')`; also on `sim-tests.ps1`): the named test passes again when its prerequisite is
-    still missing (a wrong path, a scenario that is not prepared), and the switch makes that early exit, or a selected
-    test that cannot run here, a failure. The table's `Run` commands are written that way and are PowerShell command
+    still missing (a wrong path, a scenario that is not prepared), and the switch makes that early exit, a selected
+    test that cannot run here, or a requested group without a result in this run, a failure; `-RequireLine <regex>`
+    with it also requires the line a witness prints when it ran (for a case a test passes by without a message).
+    The table's `Run` commands are written that way and are PowerShell command
     lines for the repository root as they stand. The recognition of an early exit is a convention (the forms above
     and the untagged lines `scripts/lib/editor.ps1` lists): a test that returns early says `<TAG> ... skipped`.
   - The scripts of this repository that run the editor to completion go through `Invoke-Editor`
     (`scripts/lib/editor.ps1`: `ue_tests.ps1`, `sim-tests.ps1` and with it `contact_gate.ps1` and
-    `record_only_startup.ps1`, `f10_record_checks.ps1`, `f10_terrain_checks.ps1`, every editor run of
-    `package_showcase.ps1`): it waits for the editor alone (`Start-Process -Wait` also waits for the zenserver the
+    `record_only_startup.ps1`, every editor run of `package_showcase.ps1`; `f10_record_checks.ps1` and
+    `f10_terrain_checks.ps1` not yet, a follow-up): it waits for the editor alone (`Start-Process -Wait` also waits for the zenserver the
     editor leaves running, and never returns on a machine where this editor started it), reads only the log of this
     launch, and kills an editor that outlives its time limit (`$env:UE_EDITOR_TIMEOUT_MIN` overrides every script's
-    limit). A timeout is a failure, never a refusal: a check that expects the editor to refuse something judges the
-    commandlet's own line, not a non-zero exit. A new script uses it; none calls `Start-Process -Wait` on the
-    editor.
+    limit). A new script uses it; none calls `Start-Process -Wait` on the editor.
+  - A test that changes a prepared or tracked file for a check keeps the original bytes on disk first and restores
+    what an interrupted run left at its start (`FChanged` in `SCPrepareDeepTests.cpp`: backups under
+    `game/Saved/UCDeepBackups`): an editor killed at its time limit between the change and the restore loses nothing.
 - **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
   packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
   a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack

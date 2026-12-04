@@ -47,18 +47,22 @@ try {
         # Early exits (scripts/lib/editor.ps1): a known one is listed with its gate, and fails the run under
         # -RequireWitness; one the table does not know always fails it.
         $pre = Get-PrerequisiteExits $text -Engine $Engine
+        # Every requested group (the `+`-separated names of -Filter) and its results in THIS run: a group without one
+        # (a test that is not loaded, or cannot run under -nullrhi) was not witnessed, whatever the others did.
+        $silent = @($Filter.Split('+') | Where-Object { $g = $_; $g -and -not ($tests | Where-Object { $_.Test -eq $g -or $_.Test.StartsWith("$g.") -or $_.Test.StartsWith("$g ") }) })
         $ok = $p.ExitCode -eq 0 -and $tests.Count -gt 0 -and -not ($tests | Where-Object Result -ne 'Success') -and $opened -eq $closed -and
-            -not $pre.Unknown.Count -and -not ($RequireWitness -and $pre.Gates.Count)
+            -not $pre.Unknown.Count -and -not ($RequireWitness -and ($pre.Gates.Count -or $silent.Count))
         if (-not $ok) { $failed = $true }
         $summary += [pscustomobject]@{
             run = $run; exit = $p.ExitCode; timed_out = $p.TimedOut; seconds = $p.Seconds; tests = $tests.Count
             failed = @($tests | Where-Object Result -ne 'Success' | ForEach-Object Test); sessions_opened = $opened; sessions_closed = $closed
-            lifetime = @($lifetime); prerequisite_exits = @($pre.Gates | ForEach-Object Message); unknown_prerequisite_exits = @($pre.Unknown); pass = $ok
+            lifetime = @($lifetime); prerequisite_exits = @($pre.Gates | ForEach-Object Message); unknown_prerequisite_exits = @($pre.Unknown); groups_without_result = @($silent); pass = $ok
         }
         $tests | Format-Table -AutoSize | Out-Host
         "run $run exit=$($p.ExitCode) timed_out=$($p.TimedOut) tests=$($tests.Count) sessions opened=$opened closed=$closed prerequisite_exits=$($pre.Gates.Count) unknown_prerequisite_exits=$($pre.Unknown.Count)"
         $pre.Gates | ForEach-Object { "  prerequisite exit$(if ($RequireWitness) { ' (FAILS: -RequireWitness)' }): $($_.Message)"; "      run: $($_.Run)" }
         $pre.Unknown | ForEach-Object { "  UNKNOWN prerequisite exit (FAILS; add it to scripts/lib/prerequisite_exits.psd1): $_" }
+        $silent | ForEach-Object { "  requested group without a result$(if ($RequireWitness) { ' (FAILS: -RequireWitness)' }): $_" }
         $lifetime | ForEach-Object { "  $_" }
     }
 } finally { Pop-Location }

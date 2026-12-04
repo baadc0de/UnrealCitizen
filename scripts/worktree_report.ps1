@@ -34,7 +34,11 @@ function Get-DirBytes([string]$Path) {
 }
 function Get-Sum([string[]]$Paths) { $s = [long]0; foreach ($p in $Paths) { $s += Get-DirBytes $p }; $s }
 function Format-GB([long]$Bytes) { if ($Bytes -lt 5MB) { '-' } else { '{0:N1}' -f ($Bytes / 1GB) } }
-function Invoke-Git { $o = & git -C $root @args 2>$null; if ($LASTEXITCODE -ne 0) { return $null }; $o }
+# Probes (git, gh) run under a Continue of their own scope and are judged by their exit code: a diagnostic on stderr
+# (a worktree git cannot inspect, gh without a connection) would otherwise be a terminating error under Stop in
+# Windows PowerShell, and end the whole report instead of marking one row.
+function Invoke-Probe([scriptblock]$Call) { $ErrorActionPreference = 'Continue'; & $Call 2>$null }
+function Invoke-Git { $a = $args; $o = Invoke-Probe { git -C $root @a }; if ($LASTEXITCODE -ne 0) { return $null }; $o }
 
 $script:links = 0
 $haveGh = -not $NoFetchState -and (Get-Command gh -ErrorAction SilentlyContinue)
@@ -51,7 +55,7 @@ $rows = foreach ($w in $worktrees) {
     if (-not (Test-Path -LiteralPath $w.Path)) { $merged = 'missing' }
     elseif ($w.Branch -eq 'main') { $merged = 'main' }
     elseif ($w.Branch) {
-        & git -C $root merge-base --is-ancestor $w.Head origin/main 2>$null
+        $null = Invoke-Probe { git -C $root merge-base --is-ancestor $w.Head origin/main }
         if ($LASTEXITCODE -eq 0) { $merged = 'yes' }
         else {
             # A squash merge is taken from GitHub's record only. (A local patch-id comparison, `git cherry`, ignores
@@ -62,13 +66,13 @@ $rows = foreach ($w in $worktrees) {
                 # the worktree's, and whose merge commit is on origin/main. A commit made on the branch after the
                 # merge is unmerged work, whatever the branch's name once merged.
                 Push-Location $root
-                try { $json = & gh pr list --state merged --head $w.Branch --json number,headRefOid,mergeCommit 2>$null; $ghExit = $LASTEXITCODE } finally { Pop-Location }
+                try { $json = Invoke-Probe { gh pr list --state merged --head $w.Branch --json number,headRefOid,mergeCommit }; $ghExit = $LASTEXITCODE } finally { Pop-Location }
                 if ($ghExit -eq 0) { $merged = 'no' }
                 if ($ghExit -eq 0 -and $json) {
                     $prs = ($json -join "`n") | ConvertFrom-Json   # assigned first: 5.1 emits the array as one object
                     foreach ($pr in $prs) {
                         if ($pr.headRefOid -ne $w.Head -or -not $pr.mergeCommit.oid) { continue }
-                        & git -C $root merge-base --is-ancestor $pr.mergeCommit.oid origin/main 2>$null
+                        $null = Invoke-Probe { git -C $root merge-base --is-ancestor $pr.mergeCommit.oid origin/main }
                         if ($LASTEXITCODE -eq 0) { $merged = 'squash'; break }
                     }
                 }
@@ -77,7 +81,7 @@ $rows = foreach ($w in $worktrees) {
     }
     # Work that is in no commit is in no branch either: a merged branch with a dirty worktree is not disposable.
     if ($merged -ne 'missing') {
-        $dirty = & git -C $w.Path status --porcelain 2>$null
+        $dirty = Invoke-Probe { git -C $w.Path status --porcelain }
         if ($LASTEXITCODE -ne 0) { $merged += '+?' } elseif ($dirty) { $merged += '+dirty' }
     }
     $p = $w.Path

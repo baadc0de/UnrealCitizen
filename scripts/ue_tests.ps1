@@ -57,6 +57,9 @@ param(
     [switch]$Why,
     [switch]$NoRebuild,
     [switch]$RequireWitness,
+    # With -RequireWitness: a regular expression the editor log of THIS run must match, the line a witness prints
+    # when it really ran (a case that is passed by without a message leaves no prerequisite exit to catch).
+    [string]$RequireLine = '',
     # An editor still running after this many minutes is killed and the run fails (the gate takes about 10; a cold
     # derived-data cache more). $env:UE_EDITOR_TIMEOUT_MIN overrides it.
     [double]$TimeoutMin = 90,
@@ -129,6 +132,7 @@ foreach ($m in $names) {
 $selectedTests = @()
 $everything = $false
 if ($RequireWitness -and -not $Filter) { throw '-RequireWitness is for a dedicated gate: name its tests with -Filter' }
+if ($RequireLine -and -not $RequireWitness) { throw '-RequireLine belongs to a dedicated gate: give it with -RequireWitness' }
 if ($Full) {
     if ($Filter -or $Fast -or $NoRebuild -or $RequireWitness -or $Project -ne 'game') { throw '-Full runs every test of the game project (and of the viewer project when viewer/ changed) on freshly built libraries: it takes no -Filter, -Fast, -NoRebuild, -RequireWitness or -Project' }
     $everything = $true
@@ -237,7 +241,8 @@ foreach ($s in $steps) { Write-Host "rebuild $($s[0]): $($s[1]) $($s[2] -join ' 
 $stamp = Get-Date -Format yyyyMMdd-HHmmss
 $editor = "$Engine\Engine\Binaries\Win64\UnrealEditor-Cmd.exe"
 $plans = foreach ($proj in $projects) {
-    $runnable = @($runsIn[$proj])
+    # (An absent key indexed inside @() is one null element in Windows PowerShell, not an empty array.)
+    $runnable = @(if ($runsIn.ContainsKey($proj)) { $runsIn[$proj] })
     if (-not $runnable.Count) { continue }
     # RunTests takes prefixes: one per test name (its first three segments), dropping prefixes another covers; every
     # test of a project is its top-level names.
@@ -250,6 +255,13 @@ $plans = foreach ($proj in $projects) {
     if ($Filter) {
         $prefixes = @($Filter.Split('+') | Where-Object { $g = $_; $g -and ($runnable | Where-Object { $_.Name -eq $g -or $_.Name.StartsWith("$g.") }) } | Sort-Object -Unique)
     }
+    # The engine takes a bare name as a substring (`UnrealCitizen.Sim.FpMode` also runs FpModeColdBootstrap and
+    # FpModeWalking); `^` anchors the start and `$` the end (AutomationCommandline.cpp). So a name that is a test goes
+    # as `^name$`, and one that is a group as `^name.`, the prefix ending at the dot; a name that is both, as both.
+    $prefixes = @(foreach ($k in $prefixes) {
+        if ($runnable | Where-Object { $_.Name -eq $k }) { "^$k`$" }
+        if ($runnable | Where-Object { $_.Name.StartsWith("$k.") }) { "^$k." }
+    })
     $uproject = if ($proj -eq 'game') { "$root\game\UnrealCitizen.uproject" } else { "$root\viewer\SCViewer.uproject" }
     $outDir = Join-Path $root "out\ue-tests\$stamp-$proj"
     $log = Join-Path $outDir 'editor.log'
@@ -314,6 +326,11 @@ foreach ($plan in $plans) {
         $selectedNames = @($plan.Runnable | ForEach-Object Name)
         $missed = @($pre.Gates | Where-Object { $selectedNames -contains $_.Test -or $allNames -notcontains $_.Test })
         if ($missed) { "REQUIRED witnesses that exited early (-RequireWitness):"; $missed | ForEach-Object { "  $($_.Test): $($_.Message)" } }
+        # Every requested group must have a result in THIS run: one that produced none (not loaded, not runnable
+        # under -nullrhi, filtered out by the engine) was not witnessed, whatever the others did.
+        $silent = @($Filter.Split('+') | Where-Object { $g = $_; $g -and -not ($tests | Where-Object { $_.Test -eq $g -or $_.Test.StartsWith("$g.") -or $_.Test.StartsWith("$g ") }) })
+        if ($silent) { "REQUIRED groups without a result (-RequireWitness):"; $silent | ForEach-Object { "  $_" }; $missed += $silent }
+        if ($RequireLine -and $text -notmatch $RequireLine) { "REQUIRED line missing from this run's log (-RequireLine): $RequireLine"; $missed += $RequireLine }
     }
     if ($pre.Unknown) {
         "UNKNOWN prerequisite exits (not in scripts/lib/prerequisite_exits.psd1: add each with its gate, or as a 'log' line):"

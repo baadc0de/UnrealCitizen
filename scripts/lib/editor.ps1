@@ -1,5 +1,5 @@
 # Launching UnrealEditor-Cmd from a script and reading its log (dot-sourced by scripts/ue_tests.ps1,
-# game/scripts/sim-tests.ps1, f10_record_checks.ps1, f10_terrain_checks.ps1, package_showcase.ps1).
+# game/scripts/sim-tests.ps1, game/scripts/package_showcase.ps1).
 #
 #   . "$PSScriptRoot\lib\editor.ps1"                      # (game/scripts: "$PSScriptRoot\..\..\scripts\lib\editor.ps1")
 #   $r = Invoke-Editor -Editor $exe -Arguments $argv -Log $log -TimeoutMin 60
