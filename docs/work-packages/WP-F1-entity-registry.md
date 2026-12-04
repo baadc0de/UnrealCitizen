@@ -556,7 +556,7 @@ are allocated in `docs/pu/allocations.md`; the layouts and rules are WP-F8 §2, 
   | 25 | `UC_LIFT_CALL` | the ship; header `frame` and `frame_epoch` zero | `UcLiftCall`, 24 bytes: `actor u64` (0), `lift u32` (8), `stop u32` (12), `action u32` (16: 0 call, 1 close), `source u32` (20: the call source + 1, 0 a bare call) |
 
   A walker command's `DENIED` receipt has result 0: there is no tagged refusal. A mismatched fence (the header's frame or
-  frame epoch, an older generation, or a destroyed id) or a `UC_WALK` whose `pose_epoch` is not the walker's is `STALE`;
+  frame epoch, a mismatched generation, or a destroyed id) or a `UC_WALK` whose `pose_epoch` is not the walker's is `STALE`;
   an id never created is `DENIED` with result 0, as for every fenced command (`uc-rules/src/world_walk.rs` `walk_op`). `UC_CREATE` creates a walker
   with kind 3 (WP-F8 §7.1).
 - **Publication (§3):** read tier 4 ("v3.4"): `UcWalker` (176 bytes; bytes 68–175 reserved for Part B), `UcLiftState`
