@@ -220,10 +220,12 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     launch, and kills an editor that outlives its time limit (`$env:UE_EDITOR_TIMEOUT_MIN` overrides every script's
     limit). A new script uses it; none calls `Start-Process -Wait` on the editor.
   - Two tests change files for a check and restore them from memory before they end: `UnrealCitizen.Prepare.DeepRefusals`
-    (a prepared vehicle pack, the scenario definition under `game/Config`) and `LevelManifest`. An editor killed at its
-    time limit while one of them runs can leave a change behind; `Invoke-Editor` says so when it kills one. Repair:
-    `git status` / `git checkout -- game/Config` for the scenario definition, and prepare the scenario again for its
-    packs. (Kill-safe backups were tried and withdrawn in review; a follow-up.)
+    (a prepared vehicle pack, a prepared map, asset or loose `audio.json`, the scenario or world-route definition under
+    `game/Config`) and `LevelManifest`. An editor killed at its time limit while one of them runs can leave a change
+    behind; `Invoke-Editor` says so when it kills one. Repair: read `git diff -- game/Config` and revert only that
+    test's change to the scenario or route file (not the folder: other edits there are yours), then prepare the
+    scenario again with `-Force` (an ordinary prep keeps a level whose stamp is current) and check its content. (Kill-safe
+    backups were tried and withdrawn in review; a follow-up.)
 - **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
   packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
   a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack

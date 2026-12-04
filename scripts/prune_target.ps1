@@ -115,7 +115,7 @@ $skipped = @()
 $profiles = @()
 foreach ($top in Get-ChildItem -LiteralPath $Target -Directory -Force) {
     if (Test-Reparse $top.FullName) { $skipped += "$($top.Name) (a link)"; continue }
-    $candidates = @($top) + @(Get-ChildItem -LiteralPath $top.FullName -Directory -Force | Where-Object { $_.Name -ne 'build' })
+    $candidates = @($top) + @(Get-ChildItem -LiteralPath $top.FullName -Directory -Force | Where-Object { $_.Name -cne 'build' -and $_.Name -cne 'incremental' })
     foreach ($c in $candidates) {
         $build = Join-Path $c.FullName 'build'
         if (-not (Test-Path -LiteralPath $build -PathType Container)) { continue }
