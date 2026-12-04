@@ -3,6 +3,7 @@
 // saved level, the scviewer writer (built once, hashed, run as a child) and Problem(Deep).
 #pragma once
 #include "CoreMinimal.h"
+#include "SCArchive.h"
 
 struct FUCPrepared;
 struct FUCScenario;
@@ -34,8 +35,48 @@ bool ReadPresentation(const FString& Level, FVector& OutTranslationCm, FString& 
  *  scviewer-cli`, CARGO_TARGET_DIR=<root>/target) and that executable. */
 bool ResolveWriter(const FString& Params, FString& OutExe, FString& Error);
 /** Run the writer with Args from the repository root (stdin from NUL); Out is its standard output. Logs the child's wall time
- *  and its own peak working set (SC_PREPARE_CHILD; OutPeakMb). False with Error on a non-zero exit. */
+ *  and its own peak working set (SC_PREPARE_CHILD; OutPeakMb), with its cache outcome (ChildCacheOutcome) and, when it
+ *  evicted or its pinned entries exceed the cap, an SC_PREPARE_WARN line. The child gets WriterCacheArgs() before Args.
+ *  False with Error on a non-zero exit. */
 bool RunWriter(const FString& Exe, const FString& Args, FString& Out, double& OutSeconds, FString& Error, double* OutPeakMb = nullptr);
+
+/** The options of the prep package: what the prep commandlet's export asks the archive for, named so that its cache key
+ *  is pinned (`DecomposedOptions::prep` in scviewer-core; scbridge-ffi's test
+ *  `ffi_defaults_match_core_contract_and_options_validate` holds the two equal). The export defaults at LOD 0 and mip 0
+ *  (full resolution: the shared texture pool keys a texture by its source, not by a resolution). The pack writer still
+ *  exports a package of its own (no materials, no lights): PIPE-1, one package per source, is held back
+ *  (`sim_pack::export_model`). */
+FSCExportOptions PackageOptions();
+
+/** PIPE-2 / PIPE-10: a prep run's archive cache. */
+struct FCacheRun
+{
+    /** The editor session's cache directory (empty: no cache); every writer child gets it as `--cache`. */
+    FString Dir;
+    /** The cap prep states it needs, GiB: [UnrealCitizen.Prepare] CacheCapGb (0: none stated). */
+    int32 NeedGb = 0;
+    /** The user's SCVIEWER_CACHE_CAP_GB as set (empty: not set); it overrides the need. */
+    FString OverrideGb;
+    /** The run's start, unix seconds: no entry used since is evicted by this run's writes. */
+    int64 PinSinceUnix = 0;
+};
+/** Starts a run's cache policy, once per process (later calls return the first run): sets SCVIEWER_CACHE_NEED_GB and
+ *  SCVIEWER_CACHE_PIN_SINCE in this process's environment, which the archive session in this process reads at each
+ *  write and every writer child inherits, and remembers CacheDir for WriterCacheArgs. */
+FCacheRun BeginCacheRun(const FString& CacheDir);
+/** `--cache "<the run's cache directory>" `, or empty before BeginCacheRun or without a cache: the children then use the
+ *  CLI's default, ./cache/ of the repository root. */
+FString WriterCacheArgs();
+/** WriterCacheArgs for a directory: `--cache "<Dir>" ` (trailing separators dropped: a backslash would escape the
+ *  quote), or `--no-cache ` for no directory (-SCCacheDir=none) or one holding a quote: the children then use no cache,
+ *  not the CLI's default one, which the run would neither read nor pin. */
+FString CacheArgsFor(const FString& Dir);
+/** A writer child's cache outcome, from its stderr line `cache: hit|miss (<ms> ms) hits=<h> misses=<m> evicted_mb=<e>
+ *  cap_gb=<c> cap_source=<s> over_cap_mb=<o> why="<reasons>"`: `hit(hits=<h>,misses=0,evicted_mb=<e>)` or
+ *  `miss(hits=<h>,misses=<m>,evicted_mb=<e>) why="<one reason per miss>"`; any miss during the command is a miss, even
+ *  when its last operation hit; `none` when the child printed no such line. OutWarning: what to warn about (evictions,
+ *  pinned entries over the cap), empty when nothing. */
+FString ChildCacheOutcome(const FString& Stderr, FString& OutWarning);
 /** The value of `<Key>=` among a line's space-separated tokens (empty: none). */
 FString Token(const FString& Line, const FString& Key);
 /** The last non-empty line of a child's output. */

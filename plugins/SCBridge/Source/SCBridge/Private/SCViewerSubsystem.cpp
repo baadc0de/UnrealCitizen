@@ -1734,8 +1734,9 @@ bool USCViewerSubsystem::Tick(float)
                 Settings->Save();
             }
         }
-        UE_LOG(LogSCViewer, Display, TEXT("VIEWER_ARCHIVE ok=%d seconds=%.3f index_cache_hit=%d cache_bytes=%llu cache_entries=%llu error=\"%s\""),
-               Result.bOK, Result.Seconds, Result.bIndexCacheHit, CacheStats.Bytes, CacheStats.Entries, *Result.Error.ToString());
+        UE_LOG(LogSCViewer, Display, TEXT("VIEWER_ARCHIVE ok=%d seconds=%.3f index_cache_hit=%d cache_bytes=%llu cache_entries=%llu cache_cap=%llu cache_events=\"%s\" error=\"%s\""),
+               Result.bOK, Result.Seconds, Result.bIndexCacheHit, CacheStats.Bytes, CacheStats.Entries, CacheStats.CapBytes, *Result.Cache.Events,
+               *Result.Error.ToString());
     }
     if (bMaxQualityPending && GetViewerWorld())
     {

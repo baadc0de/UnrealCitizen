@@ -333,7 +333,86 @@ bool RunChild(const FString& Exe, const FString& Args, const FString& Directory,
     return FPlatformProcess::ExecProcess(*Exe, *Args, &Code, &Out, &Err, *Directory);
 #endif
 }
+/** The run BeginCacheRun started (bStarted). */
+SCPrepareDeep::FCacheRun GCacheRun;
+bool bCacheRunStarted = false;
 } // namespace
+
+FSCExportOptions SCPrepareDeep::PackageOptions()
+{
+    FSCExportOptions Options; // the core's defaults (SCBridge.Archive.ExportOptionsDefaults)
+    Options.Lod = 0;
+    Options.Mip = 0;
+    return Options;
+}
+
+SCPrepareDeep::FCacheRun SCPrepareDeep::BeginCacheRun(const FString& CacheDir)
+{
+    if (bCacheRunStarted) return GCacheRun;
+    bCacheRunStarted = true;
+    GCacheRun.Dir = CacheDir;
+    GCacheRun.OverrideGb = FPlatformMisc::GetEnvironmentVariable(TEXT("SCVIEWER_CACHE_CAP_GB")).TrimStartAndEnd();
+    GCacheRun.PinSinceUnix = FDateTime::UtcNow().ToUnixTimestamp();
+    if (GConfig) GConfig->GetInt(TEXT("UnrealCitizen.Prepare"), TEXT("CacheCapGb"), GCacheRun.NeedGb, GGameIni);
+    GCacheRun.NeedGb = FMath::Max(0, GCacheRun.NeedGb);
+    // Read by the archive session of this process at each write, and inherited by every writer child.
+    if (GCacheRun.NeedGb > 0) FPlatformMisc::SetEnvironmentVar(TEXT("SCVIEWER_CACHE_NEED_GB"), *FString::FromInt(GCacheRun.NeedGb));
+    FPlatformMisc::SetEnvironmentVar(TEXT("SCVIEWER_CACHE_PIN_SINCE"), *FString::Printf(TEXT("%lld"), GCacheRun.PinSinceUnix));
+    return GCacheRun;
+}
+
+FString SCPrepareDeep::WriterCacheArgs()
+{
+    return bCacheRunStarted ? CacheArgsFor(GCacheRun.Dir) : FString();
+}
+
+FString SCPrepareDeep::CacheArgsFor(const FString& InDir)
+{
+    FString Dir = InDir;
+    while (Dir.EndsWith(TEXT("\\")) || Dir.EndsWith(TEXT("/"))) Dir.LeftChopInline(1);
+    // No directory (-SCCacheDir=none), or one that cannot be quoted: no cache for the children either, never the CLI's
+    // default ./cache/, which this run neither reads nor pins (cross-review round 3).
+    return !Dir.IsEmpty() && !Dir.Contains(TEXT("\"")) ? FString::Printf(TEXT("--cache \"%s\" "), *Dir) : FString(TEXT("--no-cache "));
+}
+
+FString SCPrepareDeep::ChildCacheOutcome(const FString& Stderr, FString& OutWarning)
+{
+    OutWarning.Reset();
+    FString Outcome = TEXT("none");
+    TArray<FString> Lines;
+    Stderr.ParseIntoArrayLines(Lines);
+    for (const FString& Line : Lines)
+    {
+        if (!Line.StartsWith(TEXT("cache: "))) continue;
+        auto Number = [&Line](const TCHAR* Key) -> int64 {
+            // A whole token: "misses=" is not found inside another key, "hits=" is not "cache_hits=".
+            const FString Spaced = FString(TEXT(" ")) + Key;
+            const int32 At = Line.Find(Spaced, ESearchCase::CaseSensitive);
+            return At != INDEX_NONE ? FCString::Atoi64(*Line.Mid(At + Spaced.Len())) : -1;
+        };
+        const int64 Misses = Number(TEXT("misses="));
+        if (Misses >= 0)
+        {
+            const int64 Hits = FMath::Max<int64>(0, Number(TEXT("hits=")));
+            // What its writes evicted to stay under the cache cap (entries a later pack may need again), and what the
+            // run's pinned entries exceed the cap by.
+            const int64 EvictedMb = FMath::Max<int64>(0, Number(TEXT("evicted_mb=")));
+            const int64 OverCapMb = FMath::Max<int64>(0, Number(TEXT("over_cap_mb=")));
+            Outcome = FString::Printf(TEXT("%s(hits=%lld,misses=%lld,evicted_mb=%lld)"), Misses > 0 ? TEXT("miss") : TEXT("hit"), Hits, Misses, EvictedMb);
+            // Why: the reason of every miss and every adopted file, last on the line because it holds spaces.
+            const int32 WhyAt = Line.Find(TEXT(" why=\""), ESearchCase::CaseSensitive);
+            const int32 WhyEnd = Line.Find(TEXT("\""), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+            if (WhyAt != INDEX_NONE && WhyEnd > WhyAt + 6) Outcome += FString::Printf(TEXT(" why=\"%s\""), *Line.Mid(WhyAt + 6, WhyEnd - WhyAt - 6));
+            OutWarning.Reset();
+            if (EvictedMb > 0 || OverCapMb > 0)
+                OutWarning = FString::Printf(TEXT("cache evicted_mb=%lld over_cap_mb=%lld under a cap of %lld GiB (%s)"), EvictedMb, OverCapMb,
+                                             FMath::Max<int64>(0, Number(TEXT("cap_gb="))), *Token(Line, TEXT("cap_source")));
+        }
+        else if (Line.StartsWith(TEXT("cache: hit"))) Outcome = TEXT("hit");
+        else if (Line.StartsWith(TEXT("cache: miss"))) Outcome = TEXT("miss");
+    }
+    return Outcome;
+}
 
 bool SCPrepareDeep::RunWriter(const FString& Exe, const FString& Args, FString& Out, double& OutSeconds, FString& Error, double* OutPeakMb)
 {
@@ -341,37 +420,19 @@ bool SCPrepareDeep::RunWriter(const FString& Exe, const FString& Args, FString& 
     int32 Code = -1;
     uint64 Peak = 0;
     FString Err;
-    UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE writer %s"), *Args);
-    const bool bRan = RunChild(Exe, Args, RepositoryRoot(), Out, Err, Code, Peak);
+    // The one cache directory of the run (PIPE-10): the editor's, not the child's own default.
+    const FString Full = WriterCacheArgs() + Args;
+    UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE writer %s"), *Full);
+    const bool bRan = RunChild(Exe, Full, RepositoryRoot(), Out, Err, Code, Peak);
     OutSeconds = FPlatformTime::Seconds() - Start;
     if (OutPeakMb) *OutPeakMb = double(Peak) / 1048576.0;
-    // The writer's archive cache outcome (its stderr line "cache: hit|miss (<ms> ms) hits=<h> misses=<m>"): a miss
-    // costs a minute or more per environment, so prep reports it with the wall time (AGENTS.md "Testing"). Any miss
-    // during the command is a miss, even when its last operation hit; "none" when the writer printed no such line.
-    FString CacheStatus = TEXT("none");
-    {
-        TArray<FString> Lines;
-        Err.ParseIntoArrayLines(Lines);
-        for (const FString& Line : Lines)
-        {
-            if (!Line.StartsWith(TEXT("cache: "))) continue;
-            const int32 At = Line.Find(TEXT("misses="));
-            if (At != INDEX_NONE)
-            {
-                const int32 Misses = FCString::Atoi(*Line.Mid(At + 7));
-                const int32 HitsAt = Line.Find(TEXT("hits="));
-                const int32 Hits = HitsAt != INDEX_NONE ? FCString::Atoi(*Line.Mid(HitsAt + 5)) : 0;
-                // What its writes evicted to stay under the cache cap: entries a later pack may need again.
-                const int32 EvictedAt = Line.Find(TEXT("evicted_mb="));
-                const int64 EvictedMb = EvictedAt != INDEX_NONE ? FCString::Atoi64(*Line.Mid(EvictedAt + 11)) : 0;
-                CacheStatus = FString::Printf(TEXT("%s(hits=%d,misses=%d,evicted_mb=%lld)"), Misses > 0 ? TEXT("miss") : TEXT("hit"), Hits, Misses, EvictedMb);
-            }
-            else if (Line.StartsWith(TEXT("cache: hit"))) CacheStatus = TEXT("hit");
-            else if (Line.StartsWith(TEXT("cache: miss"))) CacheStatus = TEXT("miss");
-        }
-    }
+    // The writer's archive cache outcome: a miss costs a minute or more per environment, so prep reports it with the
+    // wall time and the reason (AGENTS.md "Testing").
+    FString Warning;
+    const FString CacheStatus = ChildCacheOutcome(Err, Warning);
     // Every child's wall time and peak working set (WP-F10 §6 "Resources").
     UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE_CHILD %s seconds=%.1f peak_child_mb=%.0f exit=%d cache=%s"), *Args.Left(160), OutSeconds, double(Peak) / 1048576.0, Code, *CacheStatus);
+    if (!Warning.IsEmpty()) UE_LOG(LogSCPrepareDeep, Display, TEXT("SC_PREPARE_WARN %s: %s"), *Args.Left(160), *Warning);
     if (!bRan || Code != 0)
     {
         Error = FString::Printf(TEXT("scviewer %s exited with %d: %s %s"), *Args.Left(200), Code, *Out.TrimStartAndEnd().Right(1500), *Err.TrimStartAndEnd().Right(1500));
