@@ -243,6 +243,8 @@ fn rules(s: &Scenario, n: u64) -> RulesCost {
         tick += 1;
         world.advance(Tick(tick));
     }
+    // The host hashed during its warm-up; the rules' first hash grows the world's scratch buffer: not a steady tick.
+    world.state_hash();
     let (mut advance, mut hash) = (Meter::new(), Meter::new());
     let mut state_hash = [0; 32];
     for _ in 0..TICKS {
