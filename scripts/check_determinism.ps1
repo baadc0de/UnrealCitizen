@@ -4,11 +4,11 @@
 # fifth, the arrival tick against an independent oracle).
 # -WalkC2 <prepared scenario record> (WP-F8 §9.3): also run `uc-bot --walk-c2` (the 10-minute walk in that record's
 # ship, a state hash every 600 ticks) on both targets; every line must be equal.
-# -Landing <prepared scenario record> (WP-F7 §16 PR 1): also run `uc-bot --content-resources` on that record's bundle on
+# -Landing <prepared scenario record>[,<record>…] (WP-F7 §16 PR 1): also run `uc-bot --content-resources` on each record's bundle on
 # both targets (its pads, frame apertures, environment boxes, clusters, S, depth margins, static carry charges and round
 # trips); every line must be equal.
 [CmdletBinding()]
-param([string]$QuantumRoute, [string]$WalkC2, [string]$Landing)
+param([string]$QuantumRoute, [string]$WalkC2, [string[]]$Landing)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -105,8 +105,8 @@ try {
         }
         Write-Host "C2 WALK PASS: $($hashes.Count) state hashes on both targets, every line equal ($($winWalk.Count) lines)"
     }
-    if ($Landing) {
-        $record = (Resolve-Path -LiteralPath $Landing).Path
+    foreach ($landingRecord in @($Landing | Where-Object { $_ })) {
+        $record = (Resolve-Path -LiteralPath $landingRecord).Path
         $pack = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).bundle.pack
         if (!$pack) { throw "The record $record names no bundle.pack" }
         $bundle = (Resolve-Path -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $record)) $pack)).Path
@@ -124,7 +124,7 @@ try {
         if (!$landingEqual -or $winLandingExit -ne 0 -or $linLandingExit -ne 0 -or !$pads.Count) {
             throw "Landing check failed (Windows exit $winLandingExit, Linux exit $linLandingExit, equal $landingEqual, $($pads.Count) pads)"
         }
-        Write-Host "LANDING PASS: $($pads.Count) pads, every line equal on both targets ($($winLanding.Count) lines)"
+        Write-Host "LANDING PASS ($landingRecord): $($pads.Count) pads, every line equal on both targets ($($winLanding.Count) lines)"
     }
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
