@@ -191,6 +191,16 @@ versions) is allocated in [`docs/pu/allocations.md`](pu/allocations.md), which a
     the walker, lift and aperture arrays, v3.4) is used only when both the
     buffers and the publication header cover it; mixed coverage is `UC_INVALID`.
   - `UcCursor` and `UcConfig` are frozen for the major.
+  - **"v3.n" names a read tier**: the n-th published size of `UcBuffers` and `UcPublication` (`UC_BUFFERS_SIZE_V3_n`),
+    which a caller selects per `uc_read` call. It is not a version that is negotiated, and it has no constant of its
+    own: `UC_ABI_VERSION` stays 3. Each tier so far was added with publication arrays (the tombstones; the motions
+    and actuations; the quantum array; the walker, lift and aperture arrays) and for nothing else; `UcStatus` grew
+    with tier 4 as its own published size (`UC_STATUS_SIZE_V3_4`). *Proposed* (unwritten until 2026-12-04, awaiting
+    the coordinator's confirmation; WP-F9 PR 1 and WP-F8 PR 3 are planned this way without saying so): a tier is
+    added only with a publication array; new function slots, new standalone records and new capability bits add
+    none, and a caller finds them from `UcApi.size` and `UcApi.capabilities`; filling reserved bytes of a published
+    record is announced by a capability bit (as `UC_CAP_WALK_GRANTS` is reserved to announce `UcWalker`'s), not by a
+    tier.
 - **Resync** delivers a full baseline: the client replaces its view and retires what is absent.
 
 **Registry encoding (the state hash; checkpoint v7, magic `UCN1CP07`, WP-F8 §2.4; v6 was WP-F6 §8.2's).**
@@ -299,6 +309,36 @@ baseline are pinned; no `target-cpu=native` in canonical builds. The header is g
 `crates/scbridge-ffi/include/scbridge.h` already is; UI reads hand-written `USTRUCT` view models refreshed once per
 publication. `ucsim.dll` ships with the packaged game (unlike `scbridge.dll`) and is owned by the game project, not
 `plugins/SCBridge`, which only gains the two tick hooks as extension points.
+
+**Version numbers: when each one moves.** The numbers are in [`docs/pu/allocations.md`](pu/allocations.md); this is
+the rule for each, read from the constants' history (2026-12-04). The two marked *proposed* were unwritten until now
+and await the coordinator's confirmation.
+- **Registry encoding** (`uc_rules::encoding::VERSION`): moves when the bytes an existing registry encodes to
+  change. Every package that added state to the grammar changed those bytes and moved it: 1 (WP-F1), 2 (WP-F4), 3
+  (WP-F3 PR 1), 4 (WP-F6 PR 2), 5 (WP-F8 PR 2). One case is open: WP-F8 PR 3 fills tags that PR 2 reserved and writes
+  as 0, and its brief (§15.2) keeps encoding 5 only if every PR 2 checkpoint restores unchanged, else takes the next
+  number; that PR states which. From WP-F6 on, the PR that moves the encoding adds the projection to the previous one
+  (`project_v3`, `project_v4`) and freezes the previous run as a corpus baseline (WP-F6 §12).
+- **Checkpoint magic** (`UCN1CP<nn>`): moves whenever the encoding moves, and when the checkpoint's own framing or
+  what its validator accepts changes. It has moved with the encoding every time (v3 with WP-F1 to v7 with WP-F8
+  PR 2). An older checkpoint is refused by its magic; there is no migration.
+- **`RULES_VERSION`** (`RulesetId::version`, `UcConfig.rules_version`) — *proposed:* it names the state grammar, and
+  moves in the PR that moves the registry encoding, as it did with WP-F1 (2), WP-F4 (3), WP-F6 (4) and WP-F8 PR 2
+  (5). (WP-F3 PR 1 moved the encoding to 3 and left it at 3: the one exception, before the rule.) It is not a
+  behaviour version. A change of outcomes without a change of grammar (WP-F5's gravity and aerodynamics, WP-F7 PR 1's
+  admission) leaves it alone: any change to the canonical sources changes the **rules digest** (BLAKE3 over the
+  canonical sources and the flight model's tag), a session and a checkpoint are refused on either the version or the
+  digest, and such a PR classifies its corpus changes instead (the `NEW_*` and `CHANGED_*` lists of
+  `uc-conformance/src/rebaseline.rs`).
+- **Read tier ("v3.n")**: the extension rule above. **`UC_ABI_VERSION`** moves only for a change no published size
+  can express (a command that needs more than the 96-byte payload, a frozen record).
+- **Pack `(kind, schema)`**: a new layout of a kind is a new schema of that kind; the container magic moves only with
+  the container's layout (`docs/pu/simulation-pack.md` "Versioning").
+- **`RecordFormat`** (the prepared record) — *proposed:* `docs/work-packages/WP-F10-scenario.md` §3 "When
+  `RecordFormat` moves". **`StampFormat`** moves when the level writer changes (same section).
+- **`CACHE_FORMAT_VERSION`** (`crates/scviewer-core/src/cache.rs`): moves in the commit that alters what a cached
+  package holds, because the cache key does not hash the writer's code (`AGENTS.md` "Testing: the fast loop", Prep);
+  the constant's comment keeps the history.
 
 **Canonical builds (N2).** The workspace pins Rust 1.100.0 with rustfmt and clippy. The replay gate uses
 `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`, resolver 2, the committed Cargo.lock,

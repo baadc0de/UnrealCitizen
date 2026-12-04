@@ -247,6 +247,15 @@ None of these changed `RecordFormat`; the rule from here on is below.
 record's schema: existing levels are reused, and only the records are rewritten. Every stamp reader
 (`IsLevelCurrent`, `package_showcase.ps1`) compares stamps with `StampFormat`.
 
+**When `RecordFormat` moves** (written 2026-12-04; *proposed*, awaiting the coordinator's confirmation: no rule was
+written before, and the additions listed above were made at 35). `RecordFormat` moves in any PR that adds a field
+`Problem(Shallow)` requires, or changes the meaning of an existing field, so that an older record is refused by its
+format ("was prepared with format n, the game reads m") before any content check. A change of pack content that the
+bundle digest already covers (a new required section in a pack) does not move it. Until the next such PR, a
+format-35 record written before #106 or #107 is refused by the first content check that fails (no `actor`, no
+`bundle`, no `player_start`), not by its format; that PR moves the format to 36 and lists 35's later additions in the
+constant's comment. `StampFormat` moves when the level writer changes ("Currency and provenance" below).
+
 **Archive.** Prep resolves the archive once: the path the Rust session actually opened (`Session::p4k_path()`,
 `crates/scviewer-core/src/lib.rs:139`), returned through a new FFI call, so auto-discovery (an empty `ArchivePath` in
 the viewer, `SCViewerSubsystem.cpp:342`) gives a concrete path too. Prep passes it as `--p4k` to every

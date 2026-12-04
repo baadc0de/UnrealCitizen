@@ -101,9 +101,9 @@ split), the coordinator split this brief (review r4):
    and tests each answer would change.
 3. **PR 3 (Part B, reserved design) — the approach and the route.** The corridor and its margins (§11), the approach
    brain and the route witness (§12, built for the owner's answer to WP-F6 §16), the C2 clearance runs (§13), the
-   contact gate's extension and route coverage (§14), the attached-pad witness, `viewer/verification/WP-F7.md`; and
-   whichever of `phase1_clearance` and F8's gate selectors (`-Vehicle`, `-Placement`) F8 has not landed by then (§13,
-   §14). Acceptance: F0's exit check (§17 PR 3), after Part B's re-review (§23).
+   contact gate's extension and route coverage (§14), the attached-pad witness, `viewer/verification/WP-F7.md`.
+   (`phase1_clearance` and the gate's `-Vehicle` and `-Placement` selectors landed with WP-F8 PR 2, #107; §13, §14.)
+   Acceptance: F0's exit check (§17 PR 3), after Part B's re-review (§23).
 
 Each PR builds, has its own exit and advertises only what it completes. **F7 is done when PR 3 passes.** PR 1's and
 PR 2's exits depend on nothing Part B or an unmerged F8 PR provides (review r4, finding 16): each names, for a
@@ -135,8 +135,7 @@ asserts at compile time that the merged mask (every `UC_CAP_*` in `records.rs` a
 F7's bit are pairwise disjoint, and that `uc_get_api` advertises `UC_CAP_LANDING`.
 
 The two-column merge-order table that stood here (F8's PR first, F7's PR first, and the mixed case) is collapsed to
-the outcome above. F8's
-broad phase (`uc-rules/src/broad.rs`, WP-F8 §4.5) is shared: whichever lands first owns it (§3.4).
+the outcome above. The broad phase (`uc-rules/src/broad.rs`, WP-F8 §4.5) is WP-F8's since #107; PR 2 extends it (§3.4).
 
 ## 1. What exists (from the code and the packs) — Part A
 
@@ -2923,7 +2922,7 @@ and investigated before PR 3 (as F4 did).
 | Cluster coordinates | every environment box within ±2⁶² mm in every frame of its cluster; a refused carry leaves the environment out of the contact set | **Declared** (review r3, finding 6) |
 | Body boundary round trip | for every body `B` and every proper ancestor `X`, `ε(X, B)` = F5's per-link position bound summed over the links from `X` to `B` (`B`'s spinning link included, exact-lattice links 0) at the farthest point of `B`'s band; admitted only when `2 · maxₓ ε(X, B) ≤ h ÷ 2` (0.5 m); route: 9.679 mm (Hurston's own link, 17,421,469 s-units each way by this formula; the static links exact), a 490.321 mm margin | **Declared** (Phase 1 admission; review r8, finding 1; the coordinator's choice over a fixed-point rule) |
 | Body depth admission | every non-empty environment box below a body at least `S` inside its grid sphere, every other environment farther than `r_B + h + S`; `S = ⌈√3 · V_c ÷ 60⌉ + B_max + R_max + C + Q + 2 mm + ⌈E_B⌉` for contact and membership only (r7–r10's two-body term withdrawn with the cluster-scoped queries, review r10; route 551,525 mm ≈ 551.5 m against margins of 998,988.8 m and ≈ 1.29 × 10⁶ km); exact per-axis, then `u128` tests | **Declared** (replaces r3–r5's guards; round 6, cut 1; review r5, findings 4, 5; review r6, finding 6) |
-| Velocity clamp | outside Transit, each component of a ship's velocity in its frame saturated to ±`V_c` = 2²⁴ mm/s at stage 4, after the velocity change and before the displacement (F5's airspeed cap constant); one tick moves a pivot at most 484,317 mm | **Declared** (the smallest canonical clamp: F4's admitted velocity bound is about 1.5 × 10¹¹ m/s; round 6, cut 1) |
+| Velocity clamp | outside Transit, each component of a ship's velocity in its frame saturated to ±`V_c` = 2²⁴ mm/s at stage 4, after the velocity change and before the displacement (the value of F5's airspeed cap; in the code two constants, `landing::admission::V_C_MM_S` and `flight::aero::AIRSPEED_CAP_MM_S`, with nothing tying them: PR 2 either asserts their equality at compile time or states that they are independent); one tick moves a pivot at most 484,317 mm | **Declared** (the smallest canonical clamp: F4's admitted velocity bound is about 1.5 × 10¹¹ m/s; round 6, cut 1) |
 | Per-triangle far rule | a triangle is not evaluated in a tick when its AABB misses the reach box: the pivot's start in the environment's coordinates, in mm rounded outward, grown by `⌈‖Δ‖₁⌉ + R + C + Q + 2 + e` mm (`Δ` the proposed displacement; every pass end within `⌈‖Δ‖₂⌉ + 1` mm of the start by the acceptance bound; `e` = 1 mm, the carry cap's ceiling, for a carried environment, 0 for the own one) | **Declared** (amends WP-F4 §6; review r6, finding 5) |
 | Gear deployed | the pack's presented state (the landing-gear aperture initially open); no retract, no gear drag | **Declared** |
 | Landed transitions | §6.3's T1–T10: touchdown only with `v · body Z ≤ 0` when the ship stands, velocity and rate zeroed, the latch consumed; lift-off only on a live upward demand (positive body-Z linear component) applied after the touchdown, or by an applied thrust, reframe or Engage (`UC_LIFTED` either way); while landed, stages 2 and 3q run, motion (stages 3–5) and membership are skipped; contacts recomputed every tick whatever the gravity walk (T9), support lost when it no longer stands (T10) | **Declared** (review r3, findings 3, 4, 16) |
@@ -3043,7 +3042,7 @@ and investigated before PR 3 (as F4 did).
 | 2 | `WP-F6-quantum-leg.md` §7.1, §7.3, §8.1 | an applied Engage lifts a landed ship first (`UC_LIFTED` before `QT_DEPARTED`); a Landed ship is sampled and takes stage 3q (motion skipped); `UC_EVENTS_PER_TICK_MAX` 459,136, its source table, the watermark bound and the preflight |
 | 2 | `WP-N6` / `uc_conformance::gate`; `uc-rules/src/contact.rs` | the rules side's support decision through `contact::support` (exact, two-sided); `sweep`'s `Shape::Ray` skips a triangle with exact `n_T · d = 0` before the closest-hit selection (§4; the gate's route run re-run, changes listed) |
 | 2 | `WP-F5-gravity-atmosphere.md` §5.3 item 4, §3.1 | gear drag stays omitted with the gear always deployed for contact; landed ships take no gravity |
-| 2 | `WP-F8-capsule-motor.md` §4.1, §6.2, §8 (on whichever branch lands second; the F8 brief is not edited by this round) | §10.3's Part A ↔ F8 interface note: the combined tick order (stage 5L before F8's lifts and walkers; F7's stage-6 steps before F8's walker steps), F7's canonicalization reframes counted by F8's arrival check, content-frame apertures taking `UC_ENV_DOOR` with F8's door occupancy test over walkers whose contact set holds the environment (members 1–2), pad placements by `UC_PAD_SPAWN` under a lease; `placement::resting` replaced by `landing::rest` |
+| 2 | `WP-F8-capsule-motor.md` §4.1, §6.2, §8 (F8's PR 2 landed first, #107: F7's PR 2 makes this amendment) | §10.3's Part A ↔ F8 interface note: the combined tick order (stage 5L before F8's lifts and walkers; F7's stage-6 steps before F8's walker steps), F7's canonicalization reframes counted by F8's arrival check, content-frame apertures taking `UC_ENV_DOOR` with F8's door occupancy test over walkers whose contact set holds the environment (members 1–2), pad placements by `UC_PAD_SPAWN` under a lease; `placement::resting` replaced by `landing::rest` |
 | 2 | `WP-N5-fenced-grants.md` key table (a requirement on F9) | the game's pad key is F7's resource id; F9 places pad placements with `UC_PAD_SPAWN` under the grant, a fenced use carrying the lease epoch |
 | 2 | `docs/04-persistent-universe.md` §3, §4 | ABI v3.5, encoding 6, checkpoint v8, `UcEvent` v4; PR 2's rows; `docs/pu/allocations.md`: its rows from Planned to Merged, the events-per-tick source table |
 | 3 | `WP-F3-world-pack.md` §3 | terrain schema 2 (`control_residual_max`, `control_count`) |
@@ -3051,7 +3050,7 @@ and investigated before PR 3 (as F4 did).
 | 2 | `WP-F1-entity-registry.md` `Create`, `Reframe`; `ucsim/src/host.rs`, `session.rs` | canonical placement (`F = canonical_frame(F, p, R)`) refuses a create or reframe (§3.3); a ship create inside a pad volume refused with tag 16 code 1 (§7.2); the host places the tick's `UC_PAD_LEASE` transitions first in stage 1, from pad keys read in the session's one locked `advance` call (§7.1) |
 | 2 | `WP-F6-quantum-leg.md` §7 (arrival, drop-out, abort) | after an arrival, a drop-out and a stage-1 abort, one exact carry into `canonical_frame` in that tick (the abort's inside its command), a refused carry retried by stage 6 (§3.3); the velocity clamp exempts Transit |
 | 2 | `uc-conformance/src/scripts.rs`, `quantum_cases.rs` frozen cases | `hover-body` and `body-spin` (their city-frame ships) and any other refused placement moved to legal placements with their coverage kept, the refusals in `canonical-refusals`; `hover-grid` unchanged; the flown environment crossing and the top-face refusal in the new route-bundle case `landing-crossing`; the Toy cases classified (authority and flight-model cases moved +1 km along X with all their entities, `frames`' ship 11 kept at 200 mm with its tick-7 parent-then-child reframes asserted applied, `contact`'s descent ship created in the root, the shutter cases on the test-only `Pack::ToyBare` without the platform's `bay` pose) (§17 PR 2) |
-| 3 | `WP-F10-scenario.md` §5, `scripts/contact_gate.ps1`, `scripts/check_determinism.ps1` | `-Pad`, route coverage, F7's groups, the attached-pad witness; `-LandingRoute`, `-Clearance`; `phase1_clearance` if F8 has not split |
+| 3 | `WP-F10-scenario.md` §5, `scripts/contact_gate.ps1`, `scripts/check_determinism.ps1` | `-Pad`, route coverage, F7's groups, the attached-pad witness; `-LandingRoute`, `-Clearance` (`phase1_clearance` exists since #107) |
 | 3 | `WP-F0-phase1-plan.md` row F7 exit wording, through the owner's answer | names the route witness and the clearance runs (coordinated with F8's amendment of the same row) |
 | 3 | `docs/04-persistent-universe.md` §4 | PR 3's rows |
 

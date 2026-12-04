@@ -138,7 +138,7 @@ Each PR updates the documents whose contract it changes (§14, §16) and the reg
   distance to whole millimetres. The contact gate (WP-N6) uses them; nothing in a tick does. Each sweep scans every
   object and triangle with an AABB cull: the C2 pack has 60,381 triangles.
 - **Ship contact.** `hull.rs` (WP-F4 PR 2) resolves a ship's hull box against its content frame's environment, with
-  apertures at their pack's initial state, without a broad phase (WP-F4 §6 left it to F7, which has not landed).
+  apertures at their pack's initial state, without a broad phase (WP-F4 §6 left it to F7; *since:* F8's PR 2 landed first and owns `broad.rs`, §4.5).
 - **Gravity.** F5's walk (`World::walk`) considers content frames only. A ship frame has no grid rule, so an entity
   inside a ship takes its parent's gravity, rotated in: in deep space, zero.
 - **Relocation.** `World::relocate` carries position, velocity, orientation and angular velocity link by link and
@@ -1101,7 +1101,7 @@ offsets of §4.5 are below `2²⁶ + 2²⁰ < 2²⁷` mm** for every query shape
 
 ### 4.5 Sweeps
 
-**Broad phase** (`uc-rules/src/broad.rs`, shared with F7; whichever lands first owns it). Static bounding-volume
+**Broad phase** (`uc-rules/src/broad.rs`, WP-F8's since #107; WP-F7 PR 2 extends it under its §3.4). Static bounding-volume
 hierarchies built once at session creation, outcome-neutral (finding r3-5):
 - **partition first** (finding r6-6): every `Deck` and `Hull` object is assigned to exactly one tree **by carriage
   ownership before any aperture endpoint is inserted** — a carriage's objects (gate apertures included) to that
