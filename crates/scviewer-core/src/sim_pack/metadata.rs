@@ -17,13 +17,16 @@ fn xyz(value: &J) -> Result<V> {
         number(value, "z")?,
     ))
 }
-pub(super) fn supports(pack: &mut Pack, root: &Instance, landing: &J) -> Result<()> {
-    for gear in arr(&landing["gears"]) {
+/// The support points: one per sprung gear, in record order with null gear slots skipped, each the target-length
+/// endpoint of its spring in its authored helper frame (offset, rotational offset, then the **sanitised** target along
+/// −Z; WP-F7 §2 "The join": the same sanitised spring as the `landing` section's entry, `crate::landing_data`).
+pub(super) fn supports(pack: &mut Pack, frames: &mut Vec<(String, M)>, root: &Instance, landing: &J) -> Result<()> {
+    let ctx = landing["__record_name"].as_str().unwrap_or("the landing system").to_owned();
+    let (gears, _) = crate::landing_data::gears(landing, &ctx)?;
+    for (gear, sanitised) in gears {
         let bone = string(gear, "bone")?;
         let spring = &gear["spring"];
-        if spring.is_null() {
-            continue;
-        }
+        let Some(sanitised) = sanitised else { continue };
         let helper = root
             .helpers
             .get(&bone.to_ascii_lowercase())
@@ -31,14 +34,10 @@ pub(super) fn supports(pack: &mut Pack, root: &Instance, landing: &J) -> Result<
         let offset = xyz(&spring["offset"])?;
         let angles = xyz(&spring["rotationalOffset"])? * (std::f64::consts::PI / 180.);
         let rotation = Q::from_euler(glam::EulerRot::ZYX, angles.z, angles.y, angles.x);
-        let point = offset + rotation * (-V::Z * number(spring, "lengthTarget")?);
-        pack.supports.push(Support {
-            id: bone.into(),
-            point: quant(
-                (canonical() * helper.initial()).transform_point3(point),
-                1000.,
-            )?,
-        });
+        let point = offset + rotation * (-V::Z * f64::from(sanitised.target_m));
+        let frame = canonical() * helper.initial();
+        pack.supports.push(Support { id: bone.into(), point: quant(frame.transform_point3(point), 1000.)? });
+        frames.push((bone.into(), frame));
     }
     Ok(())
 }

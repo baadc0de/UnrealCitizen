@@ -73,6 +73,21 @@ impl Session {
         })
     }
 
+    /// Every main record whose struct is `type_name` (WP-F7 §2: the landing inventory's union of leaves), as
+    /// `datacore_record` gives each, in database order.
+    pub fn datacore_records_of_type(&self, type_name: &str) -> Result<Vec<serde_json::Value>> {
+        let loaded = self.loaded()?;
+        loaded.index.with_dependent(|_, idx| -> Result<_> {
+            let db = idx.db;
+            let index = db.struct_index_by_name(type_name).ok_or_else(|| anyhow!("no DataCore struct {type_name:?}"))?;
+            db.records()
+                .iter()
+                .filter(|r| db.is_main_record(r) && r.struct_index == index)
+                .map(|r| Ok(record_json(db, r)?))
+                .collect()
+        })
+    }
+
     /// The values of DataCore enumeration `name`, in declaration order.
     pub fn datacore_enum(&self, name: &str) -> Result<Vec<String>> {
         let loaded = self.loaded()?;

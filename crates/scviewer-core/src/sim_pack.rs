@@ -237,6 +237,10 @@ pub(crate) struct Model {
     pub bind_deviation: BTreeMap<u32, f64>,
     /// An environment's doors one row cannot represent, written `other` (implementation note i15).
     pub unrepresentable: Vec<String>,
+    /// Per support point, in support order: its gear's bone and the helper frame it was derived in (`canonical()` ×
+    /// the helper's initial transform: CryEngine-local metres → pack metres), for WP-F7's archive test to re-derive the
+    /// point from the record's sanitised target independently of the writer.
+    pub gear_frames: Vec<(String, M)>,
     /// Per `Seat` pose id: its initial attachment frame before quantisation (the pose's `initial` matrix in metres, pack
     /// basis), for the seat's exit end, composed and rounded once (review round 3, Astra finding 7).
     pub seat_frames: BTreeMap<String, M>,
@@ -1026,6 +1030,7 @@ fn assemble<'s, 'a>(
             has_lift: false,
             bind_deviation: BTreeMap::new(),
             unrepresentable: vec![],
+            gear_frames: vec![],
             seat_frames: BTreeMap::new(),
         },
     };
@@ -1117,7 +1122,7 @@ fn assemble<'s, 'a>(
         Layer::Hull,
     )?;
     if let Some(gears) = gears {
-        metadata::supports(&mut b.pack, &root_instance, gears)?;
+        metadata::supports(&mut b.pack, &mut b.model.gear_frames, &root_instance, gears)?;
     }
     for (i, s) in arr(&root["physics_grid"]["shapes"]).iter().enumerate() {
         let faces = geometry::shape(s, |_| bail!("grid requires inline vertices"))?;
@@ -1331,7 +1336,8 @@ pub(crate) fn export_model(session: &Session, source: &str) -> Result<Exported> 
 }
 
 /// The pack the writer publishes for a source: its contact section, then, for a ship, its `flight` section (WP-F2,
-/// `crate::flight_data`) and its `quantum` section (WP-F6 §3, `crate::quantum_data`), and its `interior` section
+/// `crate::flight_data`), its `quantum` section (WP-F6 §3, `crate::quantum_data`) and its `landing` section (WP-F7 §2,
+/// `crate::landing_data`, joined to the vehicle section's support points by ordinal), and its `interior` section
 /// (WP-F8 §3.2, `crate::interior_data`), all under the same id; for an environment, its `environment` and `interior`
 /// sections.
 pub fn export_pack(session: &Session, source: &str) -> Result<uc_pack::Bundle> {
@@ -1343,14 +1349,32 @@ pub fn export_pack(session: &Session, source: &str) -> Result<uc_pack::Bundle> {
         let hull = source.trim_start_matches("EntityClassDefinition.");
         let flight = crate::flight_data::flight(session, hull)?;
         let quantum = crate::quantum_data::quantum(session, hull)?;
+        let landing = crate::landing_data::from_record(metadata::gear_record(session, source)?.as_ref(), hull)?;
+        if let uc_pack::Body::Vehicle(p) = &contact.body {
+            crate::landing_data::check_join(hull, p, &landing)?;
+        }
         sections.push(contact.clone());
         sections.push(uc_pack::Section::new(contact.id.clone(), uc_pack::Body::Flight(flight)));
         sections.push(uc_pack::Section::new(contact.id.clone(), uc_pack::Body::Quantum(quantum)));
+        sections.push(uc_pack::Section::new(contact.id.clone(), uc_pack::Body::Landing(landing)));
     } else {
         sections.push(contact.clone());
     }
     sections.push(uc_pack::Section::new(contact.id, uc_pack::Body::Interior(interior)));
     Ok(uc_pack::Bundle { sections })
+}
+
+/// WP-F7 §17 PR 1's archive test: a ship's support points with the helper frame each was derived in (bone, then the
+/// frame as a column-major 4 × 4 of pack metres per CryEngine-local metre), in support order.
+pub fn support_frames(session: &Session, source: &str) -> Result<Vec<(String, uc_pack::Support, [f64; 16])>> {
+    let exported = export_model(session, source)?;
+    let uc_pack::Body::Vehicle(p) = &exported.section.body else { bail!("{source} is not a vehicle") };
+    ensure!(p.supports.len() == exported.model.gear_frames.len(), "{source}: one frame per support");
+    Ok(p.supports
+        .iter()
+        .zip(&exported.model.gear_frames)
+        .map(|(s, (bone, m))| (bone.clone(), s.clone(), m.to_cols_array()))
+        .collect())
 }
 
 /// Resolve existing ancestors (including symlinks) before creating any output directories.

@@ -22,6 +22,8 @@ pub mod flight_data;
 pub mod flight_inventory;
 pub mod actor_data;
 pub mod interior_data;
+pub mod landing_data;
+pub mod landing_inventory;
 pub mod quantum_data;
 pub mod quantum_inventory;
 mod engine_textures;
