@@ -49,7 +49,7 @@ binary; its default cache is `./cache/` relative to the current working director
   `_cached` companions return `Cached<T> { value, cache_status }`, retaining the
   exact `Vec` signatures requested by WP-R1. Uncached operations report `Miss`.
 - `cache_evict(u64) -> Result<u64>` removes least recently used files and returns
-  bytes removed. `validate_decomposed_export` and `ValidationReport` are re-exported.
+  bytes removed, never one another live process has pinned (below). `validate_decomposed_export` and `ValidationReport` are re-exported.
 
 `GlbOptions` exposes `lod`, `mip`, `materials: Materials::{Textures,Colors,None}`,
 `attachments`, `interior`, `lights`, `shields`, `apply_default_pose`,
@@ -98,7 +98,8 @@ Gladius at LOD 1 / mip 2 has **45 non-empty GLBs, 23 material sidecars, 366 PNGs
 has 28 slots and its highest referenced slot is 26. The prototype compacted the
 material table and did not satisfy direct sidecar indexing.
 
-The binary browser index is `entities.v<N>.<buildid>.bin`; unsafe build-id filenames
+The binary browser index is `entities.v<N>.<buildid>.<identity>.bin`, `<identity>` the first 16 hex digits of the
+SHA-256 of `EXPORTER_VERSION` (two builds sharing a cache keep an index each); unsafe build-id filenames
 use a SHA-256 representation. Build identity comes from `Data.BuildId` in the
 adjacent `build_manifest.id`, falling back to archive size and modification time.
 Packages are `<sha256>.tar`, hashing cache format version, build id, canonical
@@ -107,14 +108,40 @@ A package (entity or player) with a LayerBlend_V2 material also carries the engi
 render fixture's `shader_textures` names (`engine_textures.rs`, WP-U2b): copied from Data.p4k at the
 package mip under their P4k path, since no material authors them. Index envelopes
 also check version/build id/exporter identity. `build.rs` embeds the vendored git
-revision and dirty flag in `EXPORTER_REVISION`, `EXPORTER_DIRTY`, and
-`EXPORTER_VERSION` via compile-time environment constants. It watches vendored
-source and git metadata for changes. Without git, the identity falls back to a
-SHA-256 hash of the vendored Cargo.lock.
-`manifest.json` tracks size, SHA-256 checksum and last-use timestamp for both indexes and packages.
-Publication is atomic; a process lock serializes cache reads, writes and eviction.
-Writes enforce the default 20 GiB cap. Corrupt/outdated entries are removed and rebuilt as misses. Malformed manifests
-are reconstructed from cache-owned files; orphan `.tmp*` files are removed.
+revision and dirty flag in `EXPORTER_REVISION` and `EXPORTER_DIRTY`, and the identity
+`EXPORTER_VERSION` = `<revision>:dirty=<false | digest of the dirty tree>:core=<digest>` via compile-time
+environment constants (`src/exporter_identity.rs`): a dirty vendored tree counts by its contents (its diff against
+`HEAD` and its untracked files), and `core` is the digest of the scviewer-core sources that shape cached bytes
+(`CACHED_BYTES_SOURCES`: `package_export.rs`, `package.rs`, `thrusters.rs`, `datacore.rs`, `engine_textures.rs`,
+`options.rs`, `player.rs`, `catalogue.rs`, `index.rs`, and the render fixture `StarEngineRender.json` that
+`engine_textures.rs` embeds; a test fails when a listed source calls a `Session` method, names a module or embeds a
+file outside the list and the crate's plumbing, `lib.rs`, `cancellation.rs` and `cache.rs`). Text sources count with
+CRLF as LF; everything else, and a dirty tree's contents, byte for byte; a dirty tree git cannot list fails the build. It watches vendored source, git metadata and those sources for changes.
+Without git, the revision falls back to a SHA-256 hash of the vendored Cargo.lock.
+`manifest.json` tracks size, SHA-256 checksum and last-use timestamp for both indexes and packages, what each
+package's key was made of (the reason of a later miss: `key differs: …`), the most recent evictions (`evicted (…)`)
+and the cap the last prep run stated it needs.
+The layout lives in `<cache dir>/v2/` (`CACHE_LAYOUT_DIR`, `cache_layout_dir`): an older writer keeps its files at
+the top of the cache directory and never reads this one. Nothing is migrated (every key changed with it).
+Uses are stamped by the manifest's own clock (`clock`), which never runs backwards: a last use never decreases.
+Publication is atomic; a process lock serializes cache reads, writes and eviction (a wait of more than 10 s is said
+on stderr).
+Writes evict least recently used entries down to the cap: `SCVIEWER_CACHE_CAP_GB` (the user's override), else
+`SCVIEWER_CACHE_NEED_GB` (what a run states it needs; prep sets it), else the need recorded in the manifest, else
+20 GiB; entries used since `SCVIEWER_CACHE_PIN_SINCE` (unix seconds; prep sets it to its start) are never evicted,
+by this process or any other: each process with a pin records it in a file of its own, `pins/<pid>-<start>.json`
+(process id, process start time, since when), every writer and every explicit eviction honours the pins of the other
+processes still running, and a pin is removed only when its process has exited (a Linux zombie included) or its id
+names another process; a process that cannot be queried keeps its pin, and an unreadable pin record holds everything
+while its process may run. Pins are not in the manifest, so rebuilding it loses
+none; while a pinned process is live, the entries a rebuild recovers count as used at the rebuild.
+Corrupt/outdated entries are removed and rebuilt as misses, each miss with its reason (`Session::cache_events`).
+Every published file has a sidecar, `<name>.meta` (its key, size, SHA-256 and what the key was made of), written
+atomically after the file. A file on disk that the manifest does not list (a copied cache) is adopted only when its
+sidecar names its key and records its size and digest; anything else is refused and reported (`unverified: …`).
+Malformed manifests are reconstructed from the cache-owned files their sidecars vouch for; a file no sidecar vouches
+for (a publication interrupted before its sidecar) is deleted by the rebuild, a lookup of it, and every write and
+eviction, which list an unlisted file whose sidecar names it; orphan `.tmp*` files are removed.
 Files are synced before atomic publication. Filesystem access failures are reported. Existing files at identical output paths are replaced when unpacking;
 unrelated files under a shared export root remain intact.
 

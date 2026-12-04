@@ -119,6 +119,11 @@ fn ffi_defaults_match_core_contract_and_options_validate() {
         o.core().unwrap_or_else(|_| panic!("defaults rejected")),
         scviewer_core::DecomposedOptions::default()
     );
+    // The prep package: what the prep commandlet sends (these defaults with lod 0 and mip 0, SCPrepareDeep::PackageOptions).
+    assert_eq!(
+        sc_options { lod: 0, mip: 0, ..o }.core().unwrap_or_else(|_| panic!("prep options rejected")),
+        scviewer_core::DecomposedOptions::prep()
+    );
     let status = |o: sc_options| o.core().err().unwrap().0;
     assert_eq!(
         status(sc_options {
@@ -224,11 +229,38 @@ fn live_cache_stats_recovers_broken_manifest_and_handles_missing_manifest() {
         let bytes = stats.bytes;
         let hit = stats.last_hit;
         assert!(bytes > 0);
-        std::fs::write(cache.path().join("manifest.json"), b"broken").unwrap();
+        // The size-negotiated snapshot: the same first fields, then the newer ones; it writes no more than the
+        // caller's size and says its own.
+        let mut full = 0usize;
+        let mut wide = sc_cache_info2 { evicted_bytes: 7, over_cap_bytes: 7, ..Default::default() };
+        let size = std::mem::size_of::<sc_cache_info2>();
+        assert_eq!(sc_cache_stats2(h, &mut wide, size, &mut full), sc_status::SC_STATUS_OK);
+        assert_eq!(full, size);
+        assert_eq!((wide.bytes, wide.entries, wide.cap_bytes, wide.enabled, wide.last_hit), (stats.bytes, stats.entries, stats.cap_bytes, stats.enabled, stats.last_hit));
+        assert_eq!((wide.evicted_bytes, wide.over_cap_bytes), (0, 0));
+        // An older caller's struct (sc_cache_info's size, the common prefix) inside a guarded buffer.
+        let old = std::mem::size_of::<sc_cache_info>();
+        let mut guarded = [0xA5u8; 64];
+        assert_eq!(sc_cache_stats2(h, guarded.as_mut_ptr().cast(), old, ptr::null_mut()), sc_status::SC_STATUS_OK);
+        assert_eq!(u64::from_ne_bytes(guarded[..8].try_into().unwrap()), stats.bytes);
+        assert!(guarded[old..].iter().all(|b| *b == 0xA5), "written past the caller's size");
+        assert_eq!(sc_cache_stats2(h, ptr::null_mut(), 0, &mut full), sc_status::SC_STATUS_OK);
+        assert_eq!(sc_cache_stats2(h, ptr::null_mut(), 8, &mut full), sc_status::SC_STATUS_INVALID_ARGUMENT);
+        // The open's index lookup missed in the empty cache, and says why once.
+        let events = |h| {
+            let mut json = ptr::null_mut();
+            assert_eq!(sc_cache_events(h, &mut json), sc_status::SC_STATUS_OK);
+            let value: Vec<String> = serde_json::from_str(CStr::from_ptr(json).to_str().unwrap()).unwrap();
+            sc_free_string(json);
+            value
+        };
+        assert_eq!(events(h), ["miss index: absent"]);
+        assert!(events(h).is_empty());
+        std::fs::write(scviewer_core::cache_layout_dir(cache.path()).join("manifest.json"), b"broken").unwrap();
         assert_eq!(sc_cache_stats(h, &mut stats), sc_status::SC_STATUS_OK);
         assert_eq!(stats.bytes, bytes);
         assert_eq!(stats.last_hit, hit);
-        std::fs::remove_file(cache.path().join("manifest.json")).unwrap();
+        std::fs::remove_file(scviewer_core::cache_layout_dir(cache.path()).join("manifest.json")).unwrap();
         assert_eq!(sc_cache_stats(h, &mut stats), sc_status::SC_STATUS_OK);
         assert_eq!((stats.bytes, stats.entries), (0, 0));
         sc_close(h);

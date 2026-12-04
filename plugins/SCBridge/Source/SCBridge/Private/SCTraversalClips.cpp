@@ -71,7 +71,7 @@ bool FSCTraversalClips::Start(const USCPlayerBodyComponent& Body, USCViewerSubsy
     return true;
 }
 
-FSCTraversalClips::FResult FSCTraversalClips::Read(TArray64<uint8>&& Tar, const FString& Gender, const TArray<FString>& Names,
+FSCTraversalClips::FResult FSCTraversalClips::Read(FSCPackageBytes&& Tar, const FString& Gender, const TArray<FString>& Names,
     const TMap<FString, int32>& Bones)
 {
     FSCTarPackageSource Source(MoveTemp(Tar));

@@ -618,4 +618,49 @@ bool FSCStartSeatIndexTest::RunTest(const FString&)
     TestTrue(TEXT("another entity"), !SCPrepareDeep::IndexedSeatProblem(Children, 1, TEXT("OTHER_Seat"), TEXT("pos_sit"), bNoSeat).IsEmpty() && bNoSeat);
     return true;
 }
+
+/** The holistic pipeline pass (PIPE-2, PIPE-3, PIPE-10), no archive: the prep package's options are the export defaults
+ *  at full detail (scbridge-ffi and scviewer-core hold the Rust side equal); a writer child is given the run's cache
+ *  directory; and a child's cache line becomes the SC_PREPARE_CHILD outcome with the reason of every miss, and a warning
+ *  when it evicted or exceeds the cap. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCPrepareCacheTest, "UnrealCitizen.Prepare.Cache", Flags)
+bool FSCPrepareCacheTest::RunTest(const FString&)
+{
+    const FSCExportOptions Package = SCPrepareDeep::PackageOptions(), Defaults;
+    TestTrue(TEXT("the prep package is the default export at LOD 0 and mip 0"),
+             Package.Lod == 0 && Package.Mip == 0 && Package.MaterialMode == Defaults.MaterialMode && Package.Attachments == Defaults.Attachments &&
+                 Package.Interior == Defaults.Interior && Package.Lights == Defaults.Lights && Package.Shields == Defaults.Shields &&
+                 Package.Animations == Defaults.Animations && Package.DefaultPose == Defaults.DefaultPose);
+    TestEqual(TEXT("textures"), Package.MaterialMode, uint32(FSCExportOptions::MaterialTextures));
+    TestEqual(TEXT("lights"), Package.Lights, 1u);
+
+    TestEqual(TEXT("the cache directory, quoted"), SCPrepareDeep::CacheArgsFor(TEXT("C:/a b/cache")), FString(TEXT("--cache \"C:/a b/cache\" ")));
+    TestEqual(TEXT("a trailing backslash would escape the quote"), SCPrepareDeep::CacheArgsFor(TEXT("C:\\a\\cache\\")), FString(TEXT("--cache \"C:\\a\\cache\" ")));
+    TestEqual(TEXT("no cache (-SCCacheDir=none): none for the children either"), SCPrepareDeep::CacheArgsFor(FString()), FString(TEXT("--no-cache ")));
+    TestEqual(TEXT("a quote in the directory: no cache"), SCPrepareDeep::CacheArgsFor(TEXT("C:/a\"b")), FString(TEXT("--no-cache ")));
+
+    FString Warning;
+    TestEqual(TEXT("a hit"),
+              SCPrepareDeep::ChildCacheOutcome(TEXT("cache: hit (812.0 ms) hits=2 misses=0 evicted_mb=0 cap_gb=40 cap_source=need over_cap_mb=0\n"), Warning),
+              FString(TEXT("hit(hits=2,misses=0,evicted_mb=0)")));
+    TestTrue(TEXT("nothing to warn about"), Warning.IsEmpty());
+    TestEqual(TEXT("a miss says why, even when the last operation hit"),
+              SCPrepareDeep::ChildCacheOutcome(TEXT("note\r\ncache: hit (61000.0 ms) hits=1 misses=1 evicted_mb=3730 cap_gb=20 cap_source=default over_cap_mb=0 "
+                                                    "why=\"miss package DRAK_Golem: evicted (920 MB, 412 s ago, under a cap of 20 GiB)\"\r\n"),
+                                               Warning),
+              FString(TEXT("miss(hits=1,misses=1,evicted_mb=3730) why=\"miss package DRAK_Golem: evicted (920 MB, 412 s ago, under a cap of 20 GiB)\"")));
+    TestEqual(TEXT("an eviction is warned about, with the cap and its source"), Warning,
+              FString(TEXT("cache evicted_mb=3730 over_cap_mb=0 under a cap of 20 GiB (default)")));
+    SCPrepareDeep::ChildCacheOutcome(TEXT("cache: miss (5.0 ms) hits=0 misses=1 evicted_mb=0 cap_gb=8 cap_source=override over_cap_mb=14000 why=\"miss index: absent\""), Warning);
+    TestEqual(TEXT("pinned entries over the cap are warned about"), Warning, FString(TEXT("cache evicted_mb=0 over_cap_mb=14000 under a cap of 8 GiB (override)")));
+    // A wait for the cache lock is said on lines of its own, which are not the outcome.
+    TestEqual(TEXT("the lock lines are not the outcome"),
+              SCPrepareDeep::ChildCacheOutcome(TEXT("cache: waiting for the cache lock at C:/x/.lock (another process is reading or writing the cache)\n"
+                                                    "cache: got the cache lock after 31 s\ncache: hit (40000.0 ms) hits=1 misses=0 evicted_mb=0\n"),
+                                               Warning),
+              FString(TEXT("hit(hits=1,misses=0,evicted_mb=0)")));
+    TestEqual(TEXT("the line of an older writer"), SCPrepareDeep::ChildCacheOutcome(TEXT("cache: miss (5.0 ms)"), Warning), FString(TEXT("miss")));
+    TestEqual(TEXT("a child that reads no archive"), SCPrepareDeep::ChildCacheOutcome(TEXT("anything else"), Warning), FString(TEXT("none")));
+    return true;
+}
 #endif

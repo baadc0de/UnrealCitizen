@@ -99,8 +99,9 @@ pub unsafe extern "C" fn sc_archive_path(h: *mut sc_handle, out: *mut *mut c_cha
     }
 }
 
-/// Fill defaults from the core (LOD 0, mip 2, textures, attachments/interior/lights/
-/// animations enabled, shields/default pose disabled). NULL export options uses these too.
+/// Fill defaults from the core (LOD 0, mip 0: full resolution, decomposed packages pass compressed DDS through;
+/// textures, attachments/interior/lights/animations enabled, shields/default pose disabled). NULL export options
+/// uses these too. These are also the options of the prep commandlet's export.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sc_default_options(out: *mut sc_options) -> sc_status {
     unsafe {
@@ -322,8 +323,51 @@ pub unsafe extern "C" fn sc_cache_stats(h: *mut sc_handle, out: *mut sc_cache_in
     }
 }
 
-/// Evict LRU entries to cap_bytes and return bytes removed. Zero clears the disk cache.
-/// This is a one-shot eviction; future core writes retain the default automatic cap.
+/// sc_cache_stats with a size the caller states, so the snapshot can grow without writing past an older caller's
+/// struct: copies the first min(size, sizeof(sc_cache_info2)) bytes of the snapshot to out and stores
+/// sizeof(sc_cache_info2) of this library in full_size (NULL: not wanted). A caller built against a newer header
+/// than the library finds full_size smaller than its struct and must treat the fields beyond it as absent (they are
+/// left as the caller initialised them). out may be NULL only with size 0. Otherwise as sc_cache_stats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sc_cache_stats2(
+    h: *mut sc_handle,
+    out: *mut sc_cache_info2,
+    size: usize,
+    full_size: *mut usize,
+) -> sc_status {
+    unsafe {
+        run(h, || {
+            if out.is_null() && size != 0 {
+                return Err(boundary::Failure::invalid("NULL output"));
+            }
+            let stats = cache::stats2(handle(h)?)?;
+            let full = std::mem::size_of::<sc_cache_info2>();
+            // Byte-wise: the caller's storage may be shorter than the struct, and need not be initialised. No copy
+            // at all for size 0: out may then be NULL, which even a zero-length copy must not be given.
+            let len = size.min(full);
+            if len > 0 {
+                ptr::copy_nonoverlapping((&raw const stats).cast::<u8>(), out.cast::<u8>(), len);
+            }
+            if !full_size.is_null() {
+                full_size.write(full);
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Return what the cache did since the last call (or since open) that explains its outcome, as a JSON array of
+/// strings in order, and forget it: "miss <subject>: <reason>" for every lookup that missed (absent; evicted, with
+/// its size, age and cap; key differs, with the parts of the key that differ; removed; corrupt; unverified) and
+/// "adopted <subject>: ..." for every file found on disk that the manifest did not list. Empty after a plain hit.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sc_cache_events(h: *mut sc_handle, out_json: *mut *mut c_char) -> sc_status {
+    unsafe { run(h, || json(out_json, || Ok(handle(h)?.session.take_cache_events()))) }
+}
+
+/// Evict LRU entries to cap_bytes and return bytes removed. Zero clears the disk cache, except what another live
+/// process's pin holds (a running prep's entries; SCVIEWER_CACHE_PIN_SINCE): those are kept, whatever cap_bytes says.
+/// This is a one-shot eviction; future core writes keep their own cap (sc_cache_info2.cap_bytes).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sc_cache_evict(
     h: *mut sc_handle,
@@ -428,7 +472,9 @@ pub unsafe extern "C" fn sc_search_environments(
 }
 
 /// Export a game environment (object container, a path from sc_search_environments) as a decomposed package tar,
-/// cached like entity packages. Same ownership, progress, cancellation and failure rules as sc_export_decomposed_mem.
+/// cached like entity packages. Same ownership and failure rules as sc_export_decomposed_mem. Progress is reported
+/// at the start, before the export and at publication only, and a cancellation requested during the export takes
+/// effect when the export has finished (minutes for a large environment).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sc_export_environment_mem(
     h: *mut sc_handle,

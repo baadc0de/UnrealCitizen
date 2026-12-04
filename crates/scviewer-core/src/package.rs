@@ -3,17 +3,25 @@ use anyhow::{Result, ensure};
 use starbreaker_3d::DecomposedExport;
 use std::path::{Component, Path};
 
-pub(crate) fn to_tar(package: &DecomposedExport) -> Result<Vec<u8>> {
-    let mut files: Vec<_> = package.files.iter().collect();
-    files.sort_by_key(|f| (!f.relative_path.ends_with("/scene.json"), &f.relative_path));
+/// The package as one tar, `scene.json` first and the rest by path. It takes the package: the buffer is allocated once
+/// at its final size and each file's bytes are freed as soon as they are appended (PIPE-4), so the peak is about one
+/// package, not the package, the tar and the copies of a buffer that grows by doubling (the rest stop's is 13 GB).
+pub(crate) fn to_tar(package: DecomposedExport) -> Result<Vec<u8>> {
+    let mut files = package.files;
+    files.sort_by(|a, b| {
+        (!a.relative_path.ends_with("/scene.json"), &a.relative_path)
+            .cmp(&(!b.relative_path.ends_with("/scene.json"), &b.relative_path))
+    });
     ensure!(
         files
             .first()
             .is_some_and(|f| f.relative_path.ends_with("/scene.json")),
         "package has no scene.json"
     );
-    let mut tar = tar::Builder::new(Vec::new());
-    for file in files {
+    // The final size: every file's records (a PAX path record when its name needs one, its header, its bytes
+    // padded to a block) and the two-block terminator.
+    let mut size = 1024u64;
+    for file in &files {
         ensure!(
             Path::new(&file.relative_path)
                 .components()
@@ -22,6 +30,15 @@ pub(crate) fn to_tar(package: &DecomposedExport) -> Result<Vec<u8>> {
             file.relative_path
         );
         ensure!(!file.relative_path.contains('\0'), "NUL in package path");
+        if tar::Header::new_ustar().set_path(&file.relative_path).is_err() {
+            let mut record = tar::Builder::new(Vec::new());
+            record.append_pax_extensions([("path", file.relative_path.as_bytes())])?;
+            size += record.get_ref().len() as u64;
+        }
+        size += 512 + (file.bytes.len() as u64).div_ceil(512) * 512;
+    }
+    let mut tar = tar::Builder::new(Vec::with_capacity(usize::try_from(size)?));
+    for file in files {
         let mut header = tar::Header::new_ustar();
         if header.set_path(&file.relative_path).is_err() {
             // Only paths that cannot use ustar name/prefix splitting need PAX.
@@ -37,7 +54,9 @@ pub(crate) fn to_tar(package: &DecomposedExport) -> Result<Vec<u8>> {
         header.set_cksum();
         tar.append(&header, file.bytes.as_slice())?;
     }
-    Ok(tar.into_inner()?)
+    let bytes = tar.into_inner()?;
+    debug_assert_eq!(bytes.len() as u64, size, "the tar was presized to its exact length");
+    Ok(bytes)
 }
 /// Reject truncated or structurally invalid packages even after manifest recovery.
 pub(crate) fn validate_tar(bytes: &[u8]) -> Result<()> {
@@ -150,7 +169,7 @@ pub(crate) mod tests {
                 },
             ],
         };
-        let bytes = to_tar(&p).unwrap();
+        let bytes = to_tar(p.clone()).unwrap();
         assert_eq!(
             minimal_ustar_paths(&bytes),
             vec!["Packages/a/scene.json".to_owned(), path]
@@ -173,7 +192,7 @@ pub(crate) mod tests {
                 },
             ],
         };
-        let bytes = to_tar(&p).unwrap();
+        let bytes = to_tar(p.clone()).unwrap();
         validate_tar(&bytes).unwrap();
         let mut raw = tar::Archive::new(bytes.as_slice());
         let types: Vec<_> = raw
@@ -203,8 +222,8 @@ pub(crate) mod tests {
                 },
             ],
         };
-        let bytes = to_tar(&p).unwrap();
-        assert_eq!(bytes, to_tar(&p).unwrap());
+        let bytes = to_tar(p.clone()).unwrap();
+        assert_eq!(bytes, to_tar(p.clone()).unwrap());
         let mut archive = tar::Archive::new(bytes.as_slice());
         assert_eq!(
             archive
@@ -224,6 +243,40 @@ pub(crate) mod tests {
                 std::fs::read(dir.path().join(f.relative_path)).unwrap(),
                 f.bytes
             );
+        }
+    }
+    /// PIPE-4: the buffer is allocated once at the tar's length (no growth by doubling, nothing for the FFI's boxed
+    /// slice to trim), whatever the mix of short names, split names, PAX names and block-aligned or empty files.
+    #[test]
+    fn the_tar_buffer_is_presized_to_its_exact_length() {
+        let file = |path: String, len: usize| ExportedFile {
+            relative_path: path,
+            bytes: vec![7; len],
+            kind: ExportedFileKind::MeshAsset,
+        };
+        let p = DecomposedExport {
+            files: vec![
+                file("Data/empty.glb".into(), 0),
+                file("Data/one.glb".into(), 1),
+                file("Data/block.glb".into(), 512),
+                file("Data/over.glb".into(), 513),
+                file(format!("Data/{}/{}.glb", "directory".repeat(8), "mesh".repeat(15)), 3000),
+                file(format!("Data/{}.glb", "a".repeat(110)), 700),
+                file(format!("Data/{}.glb", "b".repeat(200)), 5),
+                ExportedFile {
+                    relative_path: "Packages/a/scene.json".into(),
+                    bytes: b"{}".to_vec(),
+                    kind: ExportedFileKind::PackageManifest,
+                },
+            ],
+        };
+        let bytes = to_tar(p.clone()).unwrap();
+        assert_eq!(bytes.capacity(), bytes.len());
+        validate_tar(&bytes).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        unpack(&bytes, dir.path()).unwrap();
+        for f in p.files {
+            assert_eq!(std::fs::read(dir.path().join(f.relative_path)).unwrap(), f.bytes);
         }
     }
 }

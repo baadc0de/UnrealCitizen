@@ -44,16 +44,21 @@ impl Session {
         let entity = self.resolve_name(entity)?;
         let key = key(&self.build_id, entity)?;
         let filename = format!("clips.{key}.bin");
+        let about = cache::About::new(format!("clip catalogue {entity}"), &self.build_id).with("catalogue", CATALOGUE_VERSION);
         if let Some(cache) = &self.cache {
-            if let Some(bytes) = cache.read(&filename)? {
-                if let Some(catalogue) = Envelope::decode(&bytes, &key, entity) {
-                    self.record_cache(CacheStatus::Hit);
-                    return Ok(Cached {
-                        value: catalogue,
-                        cache_status: CacheStatus::Hit,
-                    });
+            match cache.lookup(&filename, Some(&about))? {
+                cache::Lookup::Hit { bytes, .. } => {
+                    if let Some(catalogue) = Envelope::decode(&bytes, &key, entity) {
+                        self.record_cache(CacheStatus::Hit);
+                        return Ok(Cached {
+                            value: catalogue,
+                            cache_status: CacheStatus::Hit,
+                        });
+                    }
+                    cache.remove(&filename)?;
+                    self.note_miss(about.subject(), &cache::MissReason::Corrupt("not a catalogue of this key".into()));
                 }
-                cache.remove(&filename)?;
+                cache::Lookup::Miss(reason) => self.note_miss(about.subject(), &reason),
             }
         }
         let loaded = self.loaded()?;
@@ -71,7 +76,7 @@ impl Session {
         })?;
         let envelope = Envelope { key, catalogue };
         if let Some(cache) = &self.cache {
-            cache.write(&filename, &bincode::serialize(&envelope)?)?;
+            cache.write_about(&filename, &bincode::serialize(&envelope)?, Some(&about))?;
         }
         self.record_cache(CacheStatus::Miss);
         Ok(Cached {
