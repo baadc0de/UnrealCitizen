@@ -21,7 +21,9 @@ mod exporter_identity;
 /// `None` when git cannot say; the identity then keeps the bare `dirty=true` it had before.
 fn dirty_digest(vendor: &Path) -> Option<String> {
     let run = |args: &[&str]| {
-        let output = Command::new("git").arg("-C").arg(vendor).args(args).output().ok()?;
+        // The same git as `git()` above (`GIT`, else by name).
+        let program = std::env::var_os("GIT").filter(|v| !v.is_empty()).unwrap_or_else(|| "git".into());
+        let output = Command::new(program).arg("-C").arg(vendor).args(args).output().ok()?;
         output.status.success().then_some(output.stdout)
     };
     let diff = run(&["diff", "HEAD", "--binary", "--no-ext-diff", "--no-color"])?;
