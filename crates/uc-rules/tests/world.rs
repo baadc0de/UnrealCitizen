@@ -713,3 +713,92 @@ fn step_cost_with_1000_entities() {
     let hash = start.elapsed().as_nanos() as u64 ^ u64::from_le_bytes(w.state_hash()[..8].try_into().unwrap());
     println!("UCRULES_STEP_COST entities=1000 ticks={ticks} us_per_entity_tick={per_entity_tick:.4} ({hash:x})");
 }
+
+/// Holistic review CORE-6: the state hash is BLAKE3 of the canonical encoding however it is computed (streamed into
+/// the hasher, never built). The golden registry and 200 random ones (ships, bodies aboard them, tombstones, reframes,
+/// velocities), each at every tick: `state_hash() == blake3(encode())`, and `encode()` is what the registry's decoded
+/// form encodes to.
+#[test]
+fn the_state_hash_is_blake3_of_the_encoding() {
+    let check = |w: &World, what: &str| {
+        let bytes = w.encode();
+        assert_eq!(w.state_hash(), *blake3::hash(&bytes).as_bytes(), "{what}: state_hash is BLAKE3 of encode");
+        let d = encoding::decode(&bytes).unwrap();
+        assert_eq!(encoding::encode(&d.registry, d.entities.iter()), bytes, "{what}: the encoding round-trips");
+        // The parts' length prefixes are the parts' lengths: the part hashes read the whole encoding.
+        encoding::part_hashes(&bytes).unwrap();
+    };
+    // The golden registry of `canonical_encoding_golden_bytes`.
+    let mut w = world();
+    applied(w.apply0(&Op::Create(Create {
+        id: Some(PersistId(9)),
+        kind: Kind::Ship,
+        frame: 0,
+        content: 1,
+        pos_mm: [-1, 2, 3],
+        vel_mm_s: [30, 0, -1],
+        orientation: [0; 4],
+    })));
+    applied(w.apply0(&create(None, Kind::Body, ship_frame(&w, 9), 0)));
+    applied(w.apply0(&create(Some(4), Kind::Body, 0, 0)));
+    applied(w.apply0(&Op::Destroy(fence(&w, 4))));
+    check(&w, "golden, before its tick");
+    w.advance(Tick(1));
+    check(&w, "golden");
+    // Random registries: a xorshift stream per registry, every command's outcome whatever the rules decide.
+    let (mut tombstones, mut ships, mut aboard) = (0, 0, 0);
+    for seed in 1..=200u64 {
+        let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut next = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut w = world();
+        for tick in 1..=6u64 {
+            for _ in 0..next(8) {
+                let live: Vec<u64> = w.entities().keys().map(|id| id.0).collect();
+                let pick = |n: u64| live.get(n as usize % live.len().max(1)).copied();
+                let op = match next(6) {
+                    0 | 1 => Op::Create(Create {
+                        id: (next(3) != 0).then(|| PersistId(1 + next(40))),
+                        kind: Kind::Ship,
+                        frame: 0,
+                        content: next(3) as u32,
+                        pos_mm: [next(9_000) as i64 - 4_500, next(9_000) as i64, -(next(500) as i64)],
+                        vel_mm_s: [next(200) as i64 - 100, 0, next(50) as i64],
+                        orientation: [next(1 << 20) as i32, 0, next(1 << 20) as i32, 1 << 29],
+                    }),
+                    2 => {
+                        let frame = pick(next(64)).and_then(|id| w.entities()[&PersistId(id)].ship.as_ref().map(|s| s.frame)).unwrap_or(0);
+                        create((next(2) == 0).then(|| 1 + next(40)), Kind::Body, frame, 0)
+                    }
+                    3 => match pick(next(64)) {
+                        Some(id) => Op::Destroy(fence(&w, id)),
+                        None => continue,
+                    },
+                    4 => match (pick(next(64)), pick(next(64))) {
+                        (Some(id), Some(to)) => {
+                            let frame = w.entities()[&PersistId(to)].ship.as_ref().map_or(0, |s| s.frame);
+                            Op::Reframe(fence(&w, id), frame)
+                        }
+                        _ => continue,
+                    },
+                    _ => match pick(next(64)) {
+                        Some(id) => Op::Thrust(fence(&w, id), [next(2_000) as i64 - 1_000, next(2_000) as i64 - 1_000, 0]),
+                        None => continue,
+                    },
+                };
+                w.apply(&op, Tick(tick));
+            }
+            w.advance(Tick(tick));
+            check(&w, &format!("registry {seed} tick {tick}"));
+        }
+        tombstones += w.registry().tombstones.len();
+        ships += w.entities().values().filter(|e| e.ship.is_some()).count();
+        aboard += w.entities().values().filter(|e| e.frame != 0).count();
+    }
+    // The random registries reach every part: tombstones, ship frames and entities aboard them.
+    assert!(tombstones > 100 && ships > 400 && aboard > 100, "{tombstones} tombstones, {ships} ships, {aboard} aboard");
+}

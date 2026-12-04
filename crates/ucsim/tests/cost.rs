@@ -54,11 +54,12 @@ fn counts() -> (u64, u64) {
 const WARM: u64 = 20;
 const TICKS: u64 = 120;
 
-/// One measured operation over `TICKS` ticks: its median and mean wall time and its allocations per tick.
+/// One measured operation over `TICKS` ticks: its least and median wall time (the least is the figure to compare: the
+/// work is the same every tick, and a shared machine only adds to it) and its allocations per tick.
 #[derive(Clone, Copy, Debug, Default)]
 struct Cost {
+    min_us: f64,
     median_us: f64,
-    mean_us: f64,
     allocations: f64,
     bytes: f64,
 }
@@ -86,8 +87,8 @@ impl Meter {
         let n = self.ns.len() as f64;
         self.ns.sort_unstable();
         Cost {
+            min_us: self.ns[0] as f64 / 1e3,
             median_us: self.ns[self.ns.len() / 2] as f64 / 1e3,
-            mean_us: self.ns.iter().sum::<u64>() as f64 / n / 1e3,
             allocations: self.allocations as f64 / n,
             bytes: self.bytes as f64 / n,
         }
@@ -269,7 +270,7 @@ fn the_cost_of_one_tick() {
     let mut table = String::new();
     writeln!(
         table,
-        "| scenario | ships | step µs (median / mean) | step allocs / tick | step alloc bytes / tick | advance µs (median) | advance allocs / tick | hash µs (median) | hash allocs / tick | hash share of advance + hash | state bytes | checkpoint bytes | publication bytes |"
+        "| scenario | ships | step µs (min / median) | step allocs / tick | step alloc bytes / tick | advance µs (min / median) | advance allocs / tick | hash µs (min / median) | hash allocs / tick | hash share (of the minima) | state bytes | checkpoint bytes | publication bytes |"
     )
     .unwrap();
     writeln!(table, "|---|---|---|---|---|---|---|---|---|---|---|---|---|").unwrap();
@@ -279,17 +280,19 @@ fn the_cost_of_one_tick() {
             let r = rules(s, n);
             // Both layers ran the same creates and ticks: one state.
             assert_eq!(h.state_hash, r.state_hash, "{} at {n} ships: the host's state is the rules'", s.name);
-            let share = r.hash.mean_us / (r.advance.mean_us + r.hash.mean_us);
+            let share = r.hash.min_us / (r.advance.min_us + r.hash.min_us);
             writeln!(
                 table,
-                "| {} | {n} | {:.1} / {:.1} | {:.1} | {:.0} | {:.1} | {:.1} | {:.1} | {:.1} | {:.0} % | {} | {} | {} |",
+                "| {} | {n} | {:.1} / {:.1} | {:.1} | {:.0} | {:.1} / {:.1} | {:.1} | {:.1} / {:.1} | {:.1} | {:.0} % | {} | {} | {} |",
                 s.name,
+                h.step.min_us,
                 h.step.median_us,
-                h.step.mean_us,
                 h.step.allocations,
                 h.step.bytes,
+                r.advance.min_us,
                 r.advance.median_us,
                 r.advance.allocations,
+                r.hash.min_us,
                 r.hash.median_us,
                 r.hash.allocations,
                 share * 100.0,
@@ -299,11 +302,11 @@ fn the_cost_of_one_tick() {
             )
             .unwrap();
             // Loose ceilings (an order of magnitude above the figures measured when the test was written, dev
-            // profile): a tick with ten idle toy ships within 5 ms, and at most 200 allocations per entity per tick.
+            // profile): a tick with ten idle ships within 1 ms, and at most 40 allocations per entity per tick.
             let entities = f64::from(h.entities);
-            assert!(h.step.allocations <= 200.0 * entities + 200.0, "{} at {n}: {} allocations a tick", s.name, h.step.allocations);
+            assert!(h.step.allocations <= 40.0 * entities + 200.0, "{} at {n}: {} allocations a tick", s.name, h.step.allocations);
             if n <= 10 && !s.walker {
-                assert!(h.step.median_us < 5_000.0, "{} at {n}: a tick took {} µs", s.name, h.step.median_us);
+                assert!(h.step.min_us < 1_000.0, "{} at {n}: a tick took {} µs", s.name, h.step.min_us);
             }
         }
     }

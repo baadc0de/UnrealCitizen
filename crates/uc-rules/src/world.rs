@@ -449,12 +449,12 @@ impl<M: FlightModel> World<M> {
     pub fn seed(&self) -> UniverseSeed {
         self.exec.seed()
     }
-    /// The canonical encoding (WP-F1 §4, version 2 from WP-F4).
+    /// The canonical encoding (WP-F1 §4; `encoding::VERSION`).
     pub fn encode(&self) -> Vec<u8> {
         encoding::encode(&self.registry, self.exec.states().iter())
     }
     pub fn state_hash(&self) -> [u8; 32] {
-        *blake3::hash(&self.encode()).as_bytes()
+        encoding::hash(&self.registry, self.exec.states().iter())
     }
 
     /// The capability query (WP-F4 §1) for a ship at `tick`, in the effective mode of its demand, against a stage-2
