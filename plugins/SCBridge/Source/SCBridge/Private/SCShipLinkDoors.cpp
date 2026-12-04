@@ -584,8 +584,10 @@ bool ASCVehicle::IsOwnerCargoOpen(int32 Index, bool bOpen, bool bCargoAccess, FN
 
 bool ASCVehicle::LiftAuthorityNow(int32 LiftIndex, uint64 Fence) const
 {
-    // Read from the registrar now (never the cached hold): this actor holds the lift under that fence, unexpired.
-    ISCArbiter& Arbiter = SCGrants::For(this);
+    // Read from the registrar now (never the cached hold): this actor holds the lift under that fence, unexpired. The lift's
+    // own arbiter (WP-F9 §5, per resource): an environment's lift in a bundle world is local, so its operator always holds
+    // it (the per-actor arbiter would read a lift key the shared arbiter never holds and drop the lift's consequences).
+    ISCArbiter& Arbiter = SCGrants::For(*this, ESCGrantKind::Lift);
     if (!Arbiter.IsShared()) return true;
     FSCGrantView View;
     return Lifts.IsValidIndex(LiftIndex) && Arbiter.Read(SCGrants::LiftKey(*this, LiftIndex), View) &&
