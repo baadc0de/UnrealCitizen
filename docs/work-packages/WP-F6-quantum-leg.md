@@ -1671,9 +1671,11 @@ new cases. Encoding 4 breaks both. PR 2 therefore:
   PR 2's cases included, equals it byte for byte after the projection (no tag change), under both models. So PR 2
   changes no earlier witness except by adding the quantum state.
 - §15 records the amendment to WP-F5 §5.2's re-baseline.
-- *Amended by WP-F8 PR 2 (#107; WP-F8 §10, §14):* the registry is encoding 5, so the frozen comparisons go through
-  `uc_rules::encoding::project_v4` (it asserts F8's rows are the created ones: no walker, every sparse list empty, and
-  writes encoding 4) and then `project_v3`. F8's cases are classified in `rebaseline.rs` (`NEW_IN_F8`, the fifteen
+- *Amended by WP-F8 PR 2 (#107; WP-F8 §10, §14):* the registry is encoding 5, and the frozen comparisons take two
+  separate paths, each decoding encoding 5 itself: merged WP-F8 PR 1's baselines are compared through
+  `uc_rules::encoding::project_v4` alone (it asserts F8's rows are the created ones: no walker, every sparse list
+  empty, and writes encoding 4); the older baselines through `project_v3`, which makes the same assertion itself and
+  writes encoding 3 (it does not take `project_v4`'s output). F8's cases are classified in `rebaseline.rs` (`NEW_IN_F8`, the fifteen
   `walk-*` cases; `CHANGED_BY_F8`, empty), and merged WP-F8 PR 1 is frozen as
   `corpus/baselines/f8-pr1-reference.json` and `f8-pr1-substitute.json`: every case outside the two lists equals it
   byte for byte after the projection, under both flight models.

@@ -380,9 +380,9 @@ reframe entities. The game places the body from each publication (F9). The RPC s
   vector, and the hangars hold a nonzero vector without inheriting.
 - *Amended by WP-F8 PR 2 (#107; WP-F8 §5.1):* **a ship frame** whose `interior` grid has a nonzero, non-inheriting
   gravity is the source over the whole ship frame (no extent test: row 4 with the frame as its extent), checked before
-  rows 1–7 at each step of the walk. It is skipped for a walker in its own ship's frame that meets the exit condition
-  but whose exit was refused, so gravity follows geometric containment (`World::gravity_source`,
-  `uc-rules/src/world.rs`). An environment frame's own `interior` grid likewise (box or whole frame; WP-F4 §6 as
+  rows 1–7 at each step of the walk. It is skipped for a walker in a ship frame whose stage-2 snapshot meets the exit
+  condition (whether or not an exit follows), so gravity follows geometric containment (`World::sample` and
+  `World::walk`, `uc-rules/src/world.rs`; the public `World::gravity_source` never skips). An environment frame's own `interior` grid likewise (box or whole frame; WP-F4 §6 as
   amended by WP-F8 PR 1).
 - **Rows 1 and 2 are Declared.** They treat the planet's gravity as the body grid's own gravity, and beyond `R_out`
   (where the client's planet gravity is zero) they pass to the parent, as the client does for a grid with no gravity of
