@@ -1,10 +1,17 @@
-// SCBridge.Look.BasicLighting: without hardware ray tracing (the automation run has none: NullRHI) the startup look keeps
-// every light's virtual shadow map filtered (32 lights per pixel) and holds 60 fps with dynamic resolution (SCLook).
+// SCBridge.Look.BasicLighting: without hardware ray tracing (the automation run has none: NullRHI) the startup look filters
+// up to 32 virtual shadow maps per pixel and holds 60 fps with dynamic resolution (SCLook).
+// SCBridge.Look.BasicLightingShadows: without MegaLights only the authored casters cast shadows and area-only lights are
+// confined to their room (the WP-L1 rule), whatever the look's settings say (FSCLights::RefreshShadows).
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "SCLook.h"
 #include "HAL/IConsoleManager.h"
 #include "RenderUtils.h"
+#include "SCLights.h"
+#include "SCVehicle.h"
+#include "SCViewerSettings.h"
+#include "Components/PointLightComponent.h"
+#include "Engine/World.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBasicLighting, "SCBridge.Look.BasicLighting",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -39,6 +46,70 @@ bool FSCBasicLighting::RunTest(const FString&)
             Var->Unset(ECVF_SetByCode); // drop the test's code-priority value, back to what was set below it
             if (Var->GetString() != Value.Key) Var->Set(*Value.Key, Value.Value);
         }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBasicLightingShadows, "SCBridge.Look.BasicLightingShadows",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FSCBasicLightingShadows::RunTest(const FString&)
+{
+    // The look as shipped (D15): every light casts, no room confinement. Both hold only while MegaLights traces the shadows.
+    USCViewerSettings* Settings = USCViewerSettings::Get();
+    const bool bSavedAll = Settings->bShadowAllLights, bSavedConfine = Settings->bConfineLightsToRooms;
+    Settings->bShadowAllLights = true;
+    Settings->bConfineLightsToRooms = false;
+    // MegaLights off as Basic lighting turns it off (also on a ray-tracing GPU, where the run would otherwise have it).
+    IConsoleVariable* Allowed = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MegaLights.Allowed"));
+    const FString AllowedBefore = Allowed ? Allowed->GetString() : FString();
+    const EConsoleVariableFlags AllowedBy = Allowed ? EConsoleVariableFlags(Allowed->GetFlags() & ECVF_SetByMask) : ECVF_SetByConstructor;
+    if (Allowed) Allowed->Set(0, ECVF_SetByCode);
+
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    auto* Vehicle = World->SpawnActor<ASCVehicle>();
+    auto Add = [Vehicle](const TCHAR* Name, bool bAuthoredCaster, bool bAreaOnly, const TCHAR* Room) {
+        auto* Light = NewObject<UPointLightComponent>(Vehicle, NAME_None, RF_Transient);
+        Light->SetCastShadows(true); // as a ray-tracing machine's prep saved it: every light
+        Vehicle->Lights.Add(Light);
+        FSCImportedLightState& State = Vehicle->LightStates.AddDefaulted_GetRef();
+        State.Component = Light;
+        State.Name = Name;
+        State.bFallbackShadow = bAuthoredCaster;
+        State.bAreaOnly = bAreaOnly;
+        State.AreaRoom = Room;
+        State.bInsideArea = !State.AreaRoom.IsEmpty();
+        return Light;
+    };
+    Vehicle->LightRoomChannels.Add(TEXT("a"), 1);
+    Vehicle->LightRoomChannels.Add(TEXT("b"), 2);
+    const UPointLightComponent* Authored = Add(TEXT("Authored"), true, false, TEXT(""));
+    const UPointLightComponent* Unauthored = Add(TEXT("Unauthored"), false, false, TEXT("a"));
+    const UPointLightComponent* InA = Add(TEXT("AreaOnlyA"), false, true, TEXT("a"));
+    const UPointLightComponent* InB = Add(TEXT("AreaOnlyB"), true, true, TEXT("b"));
+    const UPointLightComponent* Outside = Add(TEXT("AreaOnlyOutside"), false, true, TEXT(""));
+    auto Channels = [](const UPointLightComponent* L) {
+        return int32(L->LightingChannels.bChannel0) | int32(L->LightingChannels.bChannel1) << 1 | int32(L->LightingChannels.bChannel2) << 2;
+    };
+    FSCLights::RefreshShadows(Vehicle);
+    TestFalse(TEXT("MegaLights is not active"), Vehicle->bMegaLightsActive);
+    TestTrue(TEXT("an authored caster casts"), bool(Authored->CastShadows));
+    TestFalse(TEXT("an unauthored light does not cast without MegaLights"), bool(Unauthored->CastShadows));
+    TestFalse(TEXT("an unauthored area-only light does not cast"), bool(InA->CastShadows));
+    TestTrue(TEXT("an authored area-only caster casts"), bool(InB->CastShadows));
+    // Unshadowed lights would pass through walls: the WP-L1 room confinement is on with them.
+    TestEqual(TEXT("a light that affects everything: every channel"), Channels(Unauthored), 7);
+    TestEqual(TEXT("area-only light in room a: its room's channel"), Channels(InA), 2);
+    TestEqual(TEXT("area-only light in room b: its room's channel"), Channels(InB), 4);
+    TestEqual(TEXT("area-only light outside every room: channel 0"), Channels(Outside), 1);
+
+    Vehicle->Destroy();
+    World->DestroyWorld(false);
+    if (Allowed)
+    {
+        Allowed->Unset(ECVF_SetByCode);
+        if (Allowed->GetString() != AllowedBefore) Allowed->Set(*AllowedBefore, AllowedBy);
+    }
+    Settings->bShadowAllLights = bSavedAll;
+    Settings->bConfineLightsToRooms = bSavedConfine;
     return true;
 }
 #endif
