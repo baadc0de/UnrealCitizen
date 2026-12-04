@@ -204,12 +204,13 @@ pub fn ship_figures(bundle: &Bundle) -> ShipFigures {
         if let Some((c, h)) = crate::contact::hull_box(p) {
             out.r_max_mm = out.r_max_mm.max(exact_reach_mm(c.map(i64::from), h.map(i64::from)));
         }
-        let sprung = landing_of(bundle, &s.id).map_or(0, |l| l.n());
+        let landing = landing_of(bundle, &s.id);
+        let sprung = landing.map_or(0, |l| l.n());
         for support in p.supports.iter().take(sprung) {
             let sq: u128 = support.point.iter().map(|&c| (i128::from(c) * i128::from(c)) as u128).sum();
             out.r_max_mm = out.r_max_mm.max(ceil_sqrt(sq) as i64 + 1);
         }
-        if let Some(l) = landing_of(bundle, &s.id) {
+        if let Some(l) = landing {
             for (_, spring) in l.sprung() {
                 out.b_max_mm = out.b_max_mm.max(spring.lengths_mm[2] - spring.lengths_mm[1] + G_REST_MM + E_RAY_MM);
             }
