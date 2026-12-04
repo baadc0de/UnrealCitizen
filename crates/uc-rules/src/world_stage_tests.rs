@@ -189,6 +189,8 @@ struct Reached {
     lift_moving: u64,
     idle_ships: u64,
     applied_orders: u64,
+    members: u64,
+    overlaps: u64,
 }
 
 fn run(seed: u64, ticks: u64, reached: &mut Reached) {
@@ -228,6 +230,13 @@ fn run(seed: u64, ticks: u64, reached: &mut Reached) {
             assert!(codes_a.iter().take(6).all(|c| *c == Code::Applied), "the walkers are created: {codes_a:?}");
         }
         reached.applied_orders += ops.iter().zip(&codes_a).filter(|(op, c)| matches!(op, Op::DoorOrder { .. } | Op::LiftCall { .. }) && **c == Code::Applied).count() as u64;
+        // CORE-5: a contact set's identities are its members' (kind, owner, generation), in order, for every frame.
+        let ship_index = a.ship_index();
+        for &frame in a.registry().frames.keys() {
+            let built = a.members_in(frame, tick, &ship_index).map(|ms| ms.iter().map(|m| (m.section_kind, m.owner, m.generation)).collect::<Vec<_>>());
+            assert_eq!(a.member_ids_in(frame, &ship_index), built, "seed {seed} tick {tick}: frame {frame}'s member identities");
+            reached.members += built.map_or(0, |ms| ms.len() as u64);
+        }
         // The indexed near walkers are the scan's, for every ship of the state the tick left.
         let index = a.walker_index();
         for (id, e) in a.entities() {
@@ -258,6 +267,7 @@ fn run(seed: u64, ticks: u64, reached: &mut Reached) {
             reached.idle_ships += u64::from(part.apertures.is_empty() && part.lifts.is_empty() && scan.is_empty());
         }
     }
+    reached.overlaps += a.walk_counts().overlaps;
 }
 
 #[test]
@@ -272,6 +282,10 @@ fn the_indexed_stages_are_the_reference_stages() {
     assert!(reached.own > 100 && reached.child > 0 && reached.parent > 100 && reached.sibling > 100, "{reached:?}");
     assert!(reached.by_sensor > 100 && reached.deferred > 0 && reached.lift_moving > 100, "{reached:?}");
     assert!(reached.applied_orders > 200 && reached.idle_ships > 1_000, "{reached:?}");
+    // Contact sets with ships in them, and overlaps counted (the motor's and the doors' activation check; no ship
+    // crosses frames in stage 6 on this bundle, so the arrival check finds no new ship here: its shortcut rests on the
+    // member identities compared above).
+    assert!(reached.members > 10_000 && reached.overlaps > 0, "{reached:?}");
 }
 
 /// The work the doors' and lifts' walker queries do in a tick is bounded by the entities (one pass to index them) and
