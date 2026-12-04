@@ -34,8 +34,15 @@ fn rows(n: u32) -> Vec<Row> {
     (0..n).map(|i| Row { kind: if i == 0 { ShipKind::Seat } else { ShipKind::Door }, index: i, pilot: i == 0 }).collect()
 }
 
+/// One test function for the binary: the counter is process-wide, so the two measurements must not run on parallel
+/// test threads (`cargo test` runs a binary's tests concurrently; nextest gives each its own process).
 #[test]
-fn f9s_structures_stay_within_their_derived_bytes_and_return_to_baseline() {
+fn f9s_memory_is_bounded_and_keeps_no_history() {
+    structures_stay_within_their_derived_bytes();
+    registration_and_retirement_keep_no_history();
+}
+
+fn structures_stay_within_their_derived_bytes() {
     let mut g = Grants::new([]).unwrap();
     g.advance(1);
     g.attach(1, true).unwrap();
@@ -82,7 +89,6 @@ fn f9s_structures_stay_within_their_derived_bytes_and_return_to_baseline() {
 
 /// Without claims (so nothing but F9's structures can grow), a churn of registrations and retirements returns the
 /// allocator exactly to its baseline after every retirement and every detach.
-#[test]
 fn registration_and_retirement_keep_no_history() {
     let mut g = Grants::new([]).unwrap();
     g.attach(1, true).unwrap();
