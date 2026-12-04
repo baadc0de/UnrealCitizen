@@ -285,15 +285,16 @@ public:
      *  level: lists of entities (the Garage) leave it out. */
     static bool IsShipPaintLevel(const FString& Level);
     /** Load a prepared ship level (UnrealCitizen's scenario: its paint baked in) as the vehicle, archive or not; false
-     *  (nothing started) as LoadEntity, or when the level does not exist. It may start while a prepared environment level
-     *  streams (IsBusyForPreparedLoad): the levels stream together, and the ship is adopted and reported after the
-     *  environment is placed, whichever became visible first. */
+     *  (nothing started) as LoadEntity, or when the level does not exist. Under -SCParallelStart it may start while a
+     *  prepared environment level streams (IsBusyForPreparedLoad): the levels stream together, and the ship is adopted and
+     *  reported after the environment is placed, whichever became visible first. */
     bool LoadPreparedEntity(const FString& Entity, const FString& Level, uint64 ShipIdentity = 0);
-    /** What refuses LoadPreparedEntity: IsBusy, except that a prepared environment level streaming (or requested and about
-     *  to) does not count. Imports and exports (ship, environment) keep the exclusion. */
+    /** What refuses LoadPreparedEntity: IsBusy by default. Under -SCParallelStart a prepared environment level streaming
+     *  (or requested and about to) does not count; imports and exports (ship, environment) keep the exclusion. */
     bool IsBusyForPreparedLoad() const;
-    /** Prepared levels of a start stream together (the default); false with -SCSerialStart, which keeps the earlier order
-     *  (the environment alone, then the ship and the body, then the prepared cargo boxes one at a time). */
+    /** False by default (owner, 2026-12-04): the serial order, the environment alone, then the ship and the body, then the
+     *  prepared cargo boxes one at a time, so the hangar is on screen early. True with -SCParallelStart: the prepared
+     *  levels of a start stream together (VIEW-5 / GAME-2), kept for measuring. */
     static bool StreamsPreparedTogether();
     /** The paint a skin names among a vehicle's Paints (Manifest.Paints): "default" or empty (INDEX_NONE), an index, or the first
      *  paint whose label or palette id contains it. False when it names none. (-SCSkin, a scenario's skin.) */

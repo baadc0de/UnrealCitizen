@@ -2,8 +2,8 @@
 // FSCImportJob, imported once into a hidden template actor whose meshes every box of that entity reuses; the package's
 // root occupancy (dimensions, SCU, mass) comes with it. One export at a time, after the ship and environment loads. A
 // prepared scenario's box (WP-O1-4b-3, UUCSettings::ScenarioCargoLevels) streams its prepared level instead: its actor is
-// the template, nothing is exported or imported; prepared boxes are all requested as soon as they are queued and stream
-// beside each other and the scene's levels.
+// the template, nothing is exported or imported; prepared boxes stream one at a time once the scene is in, or, under
+// -SCParallelStart, all at once beside each other and the scene's levels.
 #pragma once
 #include "CoreMinimal.h"
 #include "SCImport.h"
@@ -34,10 +34,11 @@ public:
     };
 
     void Request(const FString& Entity);
-    /** Game thread, every frame: starts and adopts the prepared boxes (all at once), then advances the one running archive
-     *  export (needs the viewer; none: prepared boxes only). PreparedLevels: entity -> level, the running scenario's
-     *  (UUCSettings::ScenarioCargoLevels) when null. */
-    void Tick(USCViewerSubsystem* Viewer, UWorld* World, const TMap<FString, FString>* PreparedLevels = nullptr);
+    /** Game thread, every frame: starts and adopts the prepared boxes, then advances the one running archive export (needs
+     *  the viewer; none: prepared boxes only). PreparedLevels: entity -> level, the running scenario's
+     *  (UUCSettings::ScenarioCargoLevels) when null. Together: the prepared boxes all at once (true) or one at a time
+     *  (false); unset: as the run's order says (USCViewerSubsystem::StreamsPreparedTogether, -SCParallelStart). */
+    void Tick(USCViewerSubsystem* Viewer, UWorld* World, const TMap<FString, FString>* PreparedLevels = nullptr, TOptional<bool> Together = {});
     const FEntry* Find(const FString& Entity) const { return Entries.Find(Entity); }
     /** Every requested entity (RPC catalogue). */
     TArray<FString> Entities() const { TArray<FString> Out; Entries.GetKeys(Out); return Out; }
@@ -52,7 +53,7 @@ private:
     void Fail(const FString& Entity, const FString& Error);
     /** The template is ready: its occupancy checked, the entry Ready (From: how it came, for the log). */
     void Adopt(const FString& Entity, ASCVehicle* Template, const TCHAR* From);
-    /** bSerial (-SCSerialStart): one prepared box at a time, and only while the scene's loads are done (bSceneIdle). */
+    /** bSerial (the default order): one prepared box at a time, and only while the scene's loads are done (bSceneIdle). */
     void StepPrepared(UWorld* World, const TMap<FString, FString>& Levels, bool bSerial, bool bSceneIdle);
     /** Releases a prepared box's level; kept until the world removes it (one whose load fails meanwhile is removed then). */
     void Unload(ULevelStreamingDynamic* Level);

@@ -417,9 +417,10 @@ bool USCViewerSubsystem::IsBusy() const
 }
 bool USCViewerSubsystem::StreamsPreparedTogether()
 {
-    // -SCSerialStart: the order before VIEW-5 / GAME-2 (the environment alone, then the ship and the body, then the prepared
-    // boxes one at a time), kept to measure one against the other in one build and as a fallback.
-    static const bool bTogether = !FParse::Param(FCommandLine::Get(), TEXT("SCSerialStart"));
+    // The default is the serial order (owner, 2026-12-04): the environment alone, then the ship and the body, then the
+    // prepared boxes one at a time, so the hangar is on screen early. -SCParallelStart streams them together (VIEW-5 /
+    // GAME-2), kept to measure one order against the other in one build.
+    static const bool bTogether = FParse::Param(FCommandLine::Get(), TEXT("SCParallelStart"));
     return bTogether;
 }
 bool USCViewerSubsystem::IsBusyForPreparedLoad() const
@@ -432,8 +433,8 @@ bool USCViewerSubsystem::IsBusyForPreparedLoad() const
 }
 bool USCViewerSubsystem::PreparedEnvironmentStreaming() const
 {
-    // Never under -SCSerialStart: there an environment asked for while a prepared ship streams starts after the ship
-    // (StepEnvironment), so the ship must not wait for it.
+    // Only under -SCParallelStart: in the default order an environment asked for while a prepared ship streams starts
+    // after the ship (StepEnvironment), so the ship must not wait for it.
     return StreamsPreparedTogether() &&
            ((EnvLevel && !Environment.IsValid()) || (bEnvironmentPending && !CookedEnvironmentLevel(EnvironmentFolder).IsEmpty()));
 }

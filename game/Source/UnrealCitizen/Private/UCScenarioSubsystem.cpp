@@ -241,9 +241,15 @@ bool UUCScenarioSubsystem::Tick(float)
         // The environment streams first (a load waits for it: IsBusy), then the vehicle's prepared level.
         if (!bVehicleRequested)
         {
-            // (No longer first: the prepared environment, ship and body levels stream together, VIEW-5. The viewer adopts
-            // the ship after the environment is placed; an import or export still excludes the load.)
+            // (Under -SCParallelStart the prepared environment, ship and body levels stream together instead, VIEW-5: the
+            // viewer adopts the ship after the environment is placed, and an import or export still excludes the load.)
             if (Viewer->IsBusyForPreparedLoad()) return true;
+            // The default order: the environment is in before the ship is asked for; one that did not come fails here.
+            if (!USCViewerSubsystem::StreamsPreparedTogether() && !Prepared.EnvironmentLevel.IsEmpty() && !Viewer->GetEnvironment())
+            {
+                Fail(FString::Printf(TEXT("the environment level %s did not load"), *Prepared.EnvironmentLevel));
+                return true;
+            }
             // WP-N5b: the scenario's ship is the player's fleet ship: its persistent identity (the same in every game
             // instance) goes with this vehicle load request only.
             bVehicleRequested = Viewer->LoadPreparedEntity(Scenario.Vehicle, Prepared.VehicleLevel, SCGrants::FleetShipId(TEXT("you"), Scenario.Vehicle));
@@ -258,7 +264,7 @@ bool UUCScenarioSubsystem::Tick(float)
             return true;
         }
         if (Viewer->GetLoadPhase() != ESCLoadPhase::Succeeded || Viewer->IsBusy()) return true;
-        // The environment streamed beside the ship: one that did not come fails the run here.
+        // An environment that streamed beside the ship (-SCParallelStart) and did not come fails the run here.
         if (!Prepared.EnvironmentLevel.IsEmpty() && !Viewer->GetEnvironment())
         {
             Fail(FString::Printf(TEXT("the environment level %s did not load"), *Prepared.EnvironmentLevel));

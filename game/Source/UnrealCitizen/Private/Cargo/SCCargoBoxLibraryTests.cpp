@@ -1,6 +1,6 @@
-// Automation tests of the box library's prepared path (SCBridge.Cargo.BoxLibrary.*, GAME-2): prepared box levels are all
-// requested as soon as they are queued and stream beside each other; each is adopted when its own level is visible, and
-// one that fails fails alone. The levels are fixtures written under a mount point of the test's own (Saved/, removed
+// Automation tests of the box library's prepared path (SCBridge.Cargo.BoxLibrary.*, GAME-2), in both orders: together
+// (-SCParallelStart: prepared box levels are all requested as soon as they are queued and stream beside each other) and
+// one at a time (the default). Each is adopted when its own level is visible, and one that fails fails alone. The levels are fixtures written under a mount point of the test's own (Saved/, removed
 // afterwards): an ASCVehicle with a synthetic root occupancy, not game data.
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 #include "Misc/AutomationTest.h"
@@ -97,7 +97,7 @@ bool FSCCargoBoxLibraryParallelTest::RunTest(const FString&)
     FSCCargoBoxLibrary Library;
     for (const auto& [Entity, Level] : Levels) Library.Request(Entity);
     // One tick, no viewer (nothing of the archive path is needed): every prepared box is streaming, none waits its turn.
-    Library.Tick(nullptr, Fixture.World, &Levels);
+    Library.Tick(nullptr, Fixture.World, &Levels, true);
     for (const auto& [Entity, Level] : Levels)
     {
         const FSCCargoBoxLibrary::FEntry* E = Library.Find(Entity);
@@ -107,7 +107,7 @@ bool FSCCargoBoxLibraryParallelTest::RunTest(const FString&)
     TestFalse(TEXT("not settled while they stream"), Library.IsSettled());
     Fixture.Stream();
     // One more tick adopts all three: none waited for another to be adopted first.
-    Library.Tick(nullptr, Fixture.World, &Levels);
+    Library.Tick(nullptr, Fixture.World, &Levels, true);
     SCU = 1;
     for (const TCHAR* Entity : {TEXT("BoxA"), TEXT("BoxB"), TEXT("BoxC")})
     {
@@ -123,7 +123,7 @@ bool FSCCargoBoxLibraryParallelTest::RunTest(const FString&)
     TestTrue(TEXT("settled"), Library.IsSettled());
     // An entity with no prepared level is the archive path's: without a viewer it stays queued (not streamed, not failed).
     Library.Request(TEXT("Unprepared"));
-    Library.Tick(nullptr, Fixture.World, &Levels);
+    Library.Tick(nullptr, Fixture.World, &Levels, true);
     TestTrue(TEXT("an unprepared entity waits for the archive path"), Library.Find(TEXT("Unprepared"))->State == EState::Queued);
     Library.Reset();
     return !HasAnyErrors();
@@ -144,9 +144,9 @@ bool FSCCargoBoxLibraryFailureTest::RunTest(const FString&)
     }
     FSCCargoBoxLibrary Library;
     for (const auto& [Entity, SCU] : Boxes) Library.Request(Entity);
-    Library.Tick(nullptr, Fixture.World, &Levels);
+    Library.Tick(nullptr, Fixture.World, &Levels, true);
     Fixture.Stream();
-    Library.Tick(nullptr, Fixture.World, &Levels);
+    Library.Tick(nullptr, Fixture.World, &Levels, true);
     const FSCCargoBoxLibrary::FEntry* Empty = Library.Find(TEXT("Empty"));
     const FSCCargoBoxLibrary::FEntry* NoUnits = Library.Find(TEXT("NoUnits"));
     TestTrue(TEXT("a level with no box fails"), Empty && Empty->State == EState::Failed && Empty->Error.Contains(TEXT("holds no box")));
@@ -158,6 +158,42 @@ bool FSCCargoBoxLibraryFailureTest::RunTest(const FString&)
         TestTrue(FString(Entity) + TEXT(" is ready beside the failures (before and after them in the queue)"), E && E->State == EState::Ready);
     }
     TestTrue(TEXT("settled: every entry ready or failed"), Library.IsSettled());
+    Library.Reset();
+    return !HasAnyErrors();
+}
+
+// The default order: one prepared box at a time, the next once the one before it is adopted or has failed.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCCargoBoxLibrarySerialTest, "SCBridge.Cargo.BoxLibrary.PreparedOneAtATime", BoxLibraryTestFlags)
+bool FSCCargoBoxLibrarySerialTest::RunTest(const FString&)
+{
+    AddExpectedError(TEXT("CARGO_BOX_PACKAGE entity=Empty ok=0"), EAutomationExpectedErrorFlags::Contains, 1);
+    FBoxFixture Fixture;
+    TMap<FString, FString> Levels;
+    const TPair<const TCHAR*, int32> Boxes[] = {{TEXT("First"), 2}, {TEXT("Empty"), -1}, {TEXT("Last"), 16}};
+    for (const auto& [Entity, SCU] : Boxes)
+    {
+        Levels.Add(Entity, Fixture.Level(Entity));
+        if (!TestTrue(FString(TEXT("fixture level saved: ")) + Entity, SaveBoxLevel(Levels[Entity], SCU))) return false;
+    }
+    FSCCargoBoxLibrary Library;
+    for (const auto& [Entity, SCU] : Boxes) Library.Request(Entity);
+    auto State = [&Library](const TCHAR* Entity) { return Library.Find(Entity)->State; };
+    Library.Tick(nullptr, Fixture.World, &Levels, false);
+    TestTrue(TEXT("the first box streams, the others wait"), State(TEXT("First")) == EState::Streaming && State(TEXT("Empty")) == EState::Queued && State(TEXT("Last")) == EState::Queued);
+    TestEqual(TEXT("one streaming level in the world"), Fixture.World->GetStreamingLevels().Num(), 1);
+    Library.Tick(nullptr, Fixture.World, &Levels, false);
+    TestTrue(TEXT("nothing else starts while it streams"), State(TEXT("Empty")) == EState::Queued && State(TEXT("Last")) == EState::Queued);
+    Fixture.Stream();
+    Library.Tick(nullptr, Fixture.World, &Levels, false);
+    TestTrue(TEXT("the first is adopted and the second starts"), State(TEXT("First")) == EState::Ready && State(TEXT("Empty")) == EState::Streaming && State(TEXT("Last")) == EState::Queued);
+    Fixture.Stream();
+    Library.Tick(nullptr, Fixture.World, &Levels, false);
+    TestTrue(TEXT("a box that fails does not hold the queue"), State(TEXT("Empty")) == EState::Failed && State(TEXT("Last")) == EState::Streaming);
+    TestFalse(TEXT("not settled yet"), Library.IsSettled());
+    Fixture.Stream();
+    Library.Tick(nullptr, Fixture.World, &Levels, false);
+    TestTrue(TEXT("the last is adopted"), State(TEXT("Last")) == EState::Ready && Library.Find(TEXT("Last"))->Occupancy.StandardCargoUnits == 16);
+    TestTrue(TEXT("settled"), Library.IsSettled());
     Library.Reset();
     return !HasAnyErrors();
 }

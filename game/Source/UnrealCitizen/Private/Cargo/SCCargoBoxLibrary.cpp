@@ -98,9 +98,10 @@ void FSCCargoBoxLibrary::StepPrepared(UWorld* World, const TMap<FString, FString
             if (Pair.Value.State == EState::Streaming) return true;
         return false;
     };
-    // Prepared boxes stream beside each other and beside the ship's, the hangar's and the body's levels (no archive, no
-    // import budget to share): every queued one is requested at once, each adopted when its own level is visible.
-    // bSerial (-SCSerialStart): the earlier order instead, one at a time once the scene's loads are done (bSceneIdle).
+    // bSerial (the default): one prepared box at a time, once the scene's loads are done (bSceneIdle).
+    // Otherwise (-SCParallelStart) they stream beside each other and beside the ship's, the hangar's and the body's levels
+    // (no archive, no import budget to share): every queued one is requested at once. Either way each is adopted when
+    // its own level is visible, and one that fails fails alone.
     for (const FString& Entity : Order)
     {
         FEntry& E = Entries[Entity];
@@ -141,12 +142,13 @@ void FSCCargoBoxLibrary::StepPrepared(UWorld* World, const TMap<FString, FString
     }
 }
 
-void FSCCargoBoxLibrary::Tick(USCViewerSubsystem* Viewer, UWorld* World, const TMap<FString, FString>* PreparedLevels)
+void FSCCargoBoxLibrary::Tick(USCViewerSubsystem* Viewer, UWorld* World, const TMap<FString, FString>* PreparedLevels, TOptional<bool> Together)
 {
     if (!World) return;
     SweepReleased(World);
+    // No viewer (a test): no scene loads to wait for.
     StepPrepared(World, PreparedLevels ? *PreparedLevels : UUCSettings::Get()->ScenarioCargoLevels,
-                 /*bSerial=*/!USCViewerSubsystem::StreamsPreparedTogether(), /*bSceneIdle=*/Viewer && !Viewer->IsBusy());
+                 /*bSerial=*/!Together.Get(USCViewerSubsystem::StreamsPreparedTogether()), /*bSceneIdle=*/!Viewer || !Viewer->IsBusy());
     if (!Viewer) return;
     if (Running.IsEmpty())
     {
