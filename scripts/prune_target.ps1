@@ -21,8 +21,13 @@
 # (incremental compilation is off in the dev profile). Uplifted artifacts (<profile>/*.exe, *.dll, examples) stay.
 # Removing a variant can only cost a rebuild: cargo checks fingerprints before it uses anything.
 #
-# Each profile directory's cargo locks are taken for the time it is pruned; a profile a build holds is skipped and
-# the script exits 2. Never the whole target, never `cargo clean`.
+# Only a recognised cargo profile is pruned: a directory directly under the target, or under a target-triple directory
+# there, that holds cargo's own `.cargo-lock` beside a `build` directory. Its cargo locks are taken first and held
+# while it is pruned; a profile a build holds is skipped and the script exits 2, and a directory without the lock
+# file (a scratch directory, a restored copy) is not a profile and is left alone. Nothing is reached through a
+# junction or a symbolic link: a profile, `build`, `incremental`, package or variant directory that is one, or that
+# holds one, is skipped and reported (it is another directory's content, under locks this run does not hold).
+# Never the whole target, never `cargo clean`.
 param(
     [string]$Target = '',
     [double]$Hours = 24,
@@ -43,15 +48,26 @@ $now = [DateTime]::UtcNow
 $recent = $now.AddHours(-$Hours)
 $oldest = if ($MaxAgeDays -gt 0) { $now.AddDays(-$MaxAgeDays) } else { [DateTime]::MinValue }
 
+function Test-Reparse([string]$Path) {
+    [bool]((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
+}
 function Get-DirStat([string]$Path) {
-    # Size and newest write time of a directory tree.
-    $size = [long]0; $newest = [DateTime]::MinValue
-    foreach ($f in [IO.Directory]::EnumerateFiles($Path, '*', [IO.SearchOption]::AllDirectories)) {
-        $i = New-Object IO.FileInfo $f
-        $size += $i.Length
-        if ($i.LastWriteTimeUtc -gt $newest) { $newest = $i.LastWriteTimeUtc }
+    # Size and newest write time of a directory tree, and whether it is or holds a reparse point (a junction, a
+    # symbolic link). A reparse point is never entered.
+    $size = [long]0; $newest = [DateTime]::MinValue; $reparse = Test-Reparse $Path
+    $stack = New-Object System.Collections.Stack
+    if (-not $reparse) { $stack.Push((New-Object IO.DirectoryInfo $Path)) }
+    while ($stack.Count) {
+        foreach ($e in $stack.Pop().EnumerateFileSystemInfos()) {
+            if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { $reparse = $true }
+            elseif ($e.Attributes -band [IO.FileAttributes]::Directory) { $stack.Push($e) }
+            else {
+                $size += $e.Length
+                if ($e.LastWriteTimeUtc -gt $newest) { $newest = $e.LastWriteTimeUtc }
+            }
+        }
     }
-    [pscustomobject]@{ Size = $size; Newest = $newest }
+    [pscustomobject]@{ Size = $size; Newest = $newest; Reparse = $reparse }
 }
 function Format-GB([long]$Bytes) { '{0:N2}' -f ($Bytes / 1GB) }
 
@@ -64,10 +80,23 @@ if (-not $AllPackages) {
     $meta.packages | ForEach-Object { $workspace[$_.name] = $true }
 }
 
-# Profile directories: every directory under the target that holds a `build` directory (debug, release, writer,
-# <triple>/debug, ...).
-$profiles = @(Get-ChildItem -LiteralPath $Target -Directory -Recurse -Depth 2 -Filter build |
-    Where-Object { $_.Parent.FullName -ne $Target -and $_.Parent.Name -ne 'build' } | ForEach-Object { $_.Parent.FullName })
+# Profile directories: <target>/<profile> and <target>/<triple>/<profile> (debug, release, writer, ...), recognised by
+# cargo's own lock file beside a `build` directory. No link on the way to one, and none followed while looking.
+$skipped = @()
+$profiles = @()
+foreach ($top in Get-ChildItem -LiteralPath $Target -Directory -Force) {
+    if (Test-Reparse $top.FullName) { $skipped += "$($top.Name) (a link)"; continue }
+    $candidates = @($top) + @(Get-ChildItem -LiteralPath $top.FullName -Directory -Force | Where-Object { $_.Name -ne 'build' })
+    foreach ($c in $candidates) {
+        $build = Join-Path $c.FullName 'build'
+        if (-not (Test-Path -LiteralPath $build -PathType Container)) { continue }
+        $name = $c.FullName.Substring($Target.Length).TrimStart('\')
+        if (Test-Reparse $c.FullName) { $skipped += "$name (a link)" }
+        elseif (Test-Reparse $build) { $skipped += "$name\build (a link)" }
+        elseif (-not (Test-Path -LiteralPath (Join-Path $c.FullName '.cargo-lock') -PathType Leaf)) { $skipped += "$name (no .cargo-lock: not a cargo profile)" }
+        else { $profiles += $c.FullName }
+    }
+}
 
 $total = [long]0; $removedBytes = [long]0; $removedCount = 0; $failed = 0; $busy = @()
 $rows = @()
@@ -75,24 +104,26 @@ foreach ($profileDir in $profiles) {
     $rel = $profileDir.Substring($Target.Length).TrimStart('\')
     # cargo locks the whole file; an exclusive byte-range lock on the same file conflicts with it, and makes a build
     # that starts meanwhile wait ("Blocking waiting for file lock") instead of reading half-removed directories.
+    # `.cargo-lock` is there (the profile was recognised by it); the finer locks are taken where cargo made them.
     $locks = @(); $held = $false
     foreach ($name in '.cargo-lock', '.cargo-build-lock', '.cargo-artifact-lock') {
         $lockPath = Join-Path $profileDir $name
-        if (-not (Test-Path -LiteralPath $lockPath)) { continue }
+        if (-not (Test-Path -LiteralPath $lockPath -PathType Leaf)) { if ($name -eq '.cargo-lock') { $held = $true; break }; continue }
         try {
             $fs = [IO.File]::Open($lockPath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
             try { $fs.Lock(0, [long]::MaxValue); $locks += $fs } catch { $fs.Dispose(); throw }
         } catch { $held = $true; break }
     }
     try {
-        if ($held) {
+        if ($held -or -not $locks.Count) {
             $busy += $rel
-            Write-Host "BUSY $rel : a cargo build holds its lock; skipped"
+            Write-Host "BUSY $rel : its cargo lock could not be taken (a build holds it, or it is gone); skipped"
             continue
         }
         $incremental = Join-Path $profileDir 'incremental'
-        if (Test-Path -LiteralPath $incremental) {
-            $s = Get-DirStat $incremental
+        $s = if (Test-Path -LiteralPath $incremental -PathType Container) { Get-DirStat $incremental } else { $null }
+        if ($s -and $s.Reparse) { $skipped += "$rel\incremental (is or holds a link)" }
+        elseif ($s) {
             $total += $s.Size
             $rows += [pscustomobject]@{ Profile = $rel; Package = '(incremental)'; Variants = 1; Remove = 1; Bytes = $s.Size; RemoveBytes = $s.Size }
             if ($Apply) {
@@ -100,10 +131,13 @@ foreach ($profileDir in $profiles) {
                 catch { $failed++; Write-Host "  could not remove $incremental : $($_.Exception.Message)" }
             } else { $removedBytes += $s.Size; $removedCount++ }
         }
-        foreach ($pkg in Get-ChildItem -LiteralPath (Join-Path $profileDir 'build') -Directory) {
+        foreach ($pkg in Get-ChildItem -LiteralPath (Join-Path $profileDir 'build') -Directory -Force) {
+            # A package directory that is a link holds another target's variants, under that target's locks.
+            if (Test-Reparse $pkg.FullName) { $skipped += "$rel\build\$($pkg.Name) (a link)"; continue }
             $variants = @()
-            foreach ($v in Get-ChildItem -LiteralPath $pkg.FullName -Directory) {
+            foreach ($v in Get-ChildItem -LiteralPath $pkg.FullName -Directory -Force) {
                 $s = Get-DirStat $v.FullName
+                if ($s.Reparse) { $skipped += "$rel\build\$($pkg.Name)\$($v.Name) (is or holds a link)"; continue }
                 $key = $null
                 $fp = Join-Path $v.FullName 'fingerprint'
                 if (Test-Path -LiteralPath $fp) {
@@ -155,9 +189,10 @@ if (-not $Quiet) {
     }
     if ($rows.Count -gt 40) { Write-Host "  ... and $($rows.Count - 40) smaller rows" }
 }
+foreach ($s in $skipped) { Write-Host "SKIPPED $s : left alone" }
 # `build` and `incremental` are what grows; the uplifted artifacts beside them are not measured.
-Write-Host ("PRUNE_TARGET target={0} mode={1} build_gb_before={2} {3}_gb={4} build_gb_after={5} directories={6} failed={7} busy={8} hours={9} max_age_days={10}" -f `
+Write-Host ("PRUNE_TARGET target={0} mode={1} build_gb_before={2} {3}_gb={4} build_gb_after={5} directories={6} failed={7} busy={8} skipped={11} hours={9} max_age_days={10}" -f `
     $Target, $(if ($Apply) { 'apply' } else { 'dry-run' }), (Format-GB $total), $verb.Replace(' ', '_'), (Format-GB $removedBytes),
-    (Format-GB ($total - $removedBytes)), $removedCount, $failed, $busy.Count, $Hours, $MaxAgeDays)
+    (Format-GB ($total - $removedBytes)), $removedCount, $failed, $busy.Count, $Hours, $MaxAgeDays, $skipped.Count)
 if (-not $Apply) { Write-Host 'dry run: nothing was removed (-Apply removes)' }
 if ($busy.Count -or $failed) { exit 2 }

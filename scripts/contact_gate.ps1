@@ -30,7 +30,7 @@ param([string]$Scenario = 'c2_hangar', [int]$Environment = -1, [string]$Scenario
 $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . "$PSScriptRoot\lib\target.ps1"
-$target = Set-CargoTargetDir -Root $root
+$target = Get-CargoTargetDir -Root $root
 if (-not $OutDir) { $OutDir = "$root\out\n6\gate-$Scenario-$(Get-Date -Format yyyyMMdd-HHmmss)" }
 # Resolved as PowerShell does (relative, drive-relative or absolute, against the current location), not the process's.
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
@@ -89,6 +89,8 @@ $levelDigest = $record.level_digests.($envEntry.level)
     Tee-Object -FilePath "$OutDir\environment.txt"
 Push-Location $root
 $oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
+# The gate's cargo calls build into $target; the caller's CARGO_TARGET_DIR comes back in the finally below.
+$savedEnv = Enter-ScriptEnvironment @{ CARGO_TARGET_DIR = $target }
 try {
     $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-cpu=x86-64'
     $flags = @('--locked', '--no-default-features', '--target', 'x86_64-pc-windows-msvc')
@@ -252,5 +254,6 @@ try {
     if ($floorFailures.Count) { "FAIL the floor witness at $($floorFailures -join ', ') (see $OutDir\environment.txt)"; exit 1 }
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
+    Exit-ScriptEnvironment $savedEnv
     Pop-Location
 }

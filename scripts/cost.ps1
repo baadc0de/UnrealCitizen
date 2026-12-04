@@ -26,7 +26,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 . "$PSScriptRoot\lib\target.ps1"
-$null = Set-CargoTargetDir -Root $root
 if (-not (Get-Command cargo-nextest -ErrorAction SilentlyContinue)) {
     throw 'cargo-nextest is not installed: see AGENTS.md "Testing" (prebuilt binary from https://get.nexte.st)'
 }
@@ -80,13 +79,18 @@ if ($DryRun) { exit 0 }
 # Prepared packs come from THIS checkout's prep (game/Content/SCPacks/<scenario>), never from another checkout's
 # scratch: uc-rules' walk_real cost test otherwise falls back to a path outside the repository that an older prep
 # left behind (packs of another schema fail admission). Without a prep here the test prints `skipped`.
-if (-not $env:UC_C2_HANGAR_PACKS) { $env:UC_C2_HANGAR_PACKS = Join-Path $root 'game\Content\SCPacks\c2_hangar' }
-Write-Host "UC_C2_HANGAR_PACKS=$env:UC_C2_HANGAR_PACKS$(if (-not (Test-Path $env:UC_C2_HANGAR_PACKS)) { ' (not prepared here: that test skips)' })"
+# A caller's own UC_C2_HANGAR_PACKS is kept. Both variables are set for this cargo call only and put back after it
+# (scripts/lib/target.ps1): left behind, a later in-process run in another checkout would take this checkout's packs
+# and target for the caller's choice, and label their numbers with its own head.
+$packs = if ($env:UC_C2_HANGAR_PACKS) { $env:UC_C2_HANGAR_PACKS } else { Join-Path $root 'game\Content\SCPacks\c2_hangar' }
+Write-Host "UC_C2_HANGAR_PACKS=$packs$(if (-not (Test-Path $packs)) { ' (not prepared here: that test skips)' })"
 $start = Get-Date
 Push-Location $root
+$saved = Enter-ScriptEnvironment @{ CARGO_TARGET_DIR = (Get-CargoTargetDir -Root $root); UC_C2_HANGAR_PACKS = $packs }
 # cargo and nextest report on stderr; under Stop, Windows PowerShell would turn the first such line into an error.
 $ErrorActionPreference = 'Continue'
-try { $lines = @(& cargo @argv 2>&1 | ForEach-Object { "$_" } | ForEach-Object { Write-Host $_; $_ }); $code = $LASTEXITCODE } finally { Pop-Location }
+try { $lines = @(& cargo @argv 2>&1 | ForEach-Object { "$_" } | ForEach-Object { Write-Host $_; $_ }); $code = $LASTEXITCODE }
+finally { Exit-ScriptEnvironment $saved; Pop-Location }
 $ErrorActionPreference = 'Stop'
 
 # The table: each cost line under the test that printed it (nextest announces a test with START before its output).
@@ -98,6 +102,9 @@ foreach ($l in $lines) {
     # The walker gate's line (WP-F8 §10 "Cost"; crates/uc-rules/tests/walk_real.rs) predates the COST convention.
     # Matched without its leading micro sign, which the console code page may not carry.
     elseif ($l -match '^\S*\s*per walker-tick\b(.*)$') { $rows += [pscustomobject]@{ Test = $current; Measure = 'WALKER_TICK_COST_US'; Result = $Matches[1].Trim() } }
+    # -Timing: ucsim's live-timing extremes (crates/ucsim/tests/session.rs, live_deadline_extremes_on_an_idle_machine):
+    # "<n> ticks, worst lateness <ms> ms; <n> intervals, worst error <ms> ms".
+    elseif ($l -match '^\s*(\d+ ticks, worst lateness [\d.]+ ms; \d+ intervals, worst error [\d.]+ ms)\s*$') { $rows += [pscustomobject]@{ Test = $current; Measure = 'LIVE_TIMING_EXTREMES'; Result = $Matches[1] } }
     elseif ($l -match '\bskipped\b' -and $current) { $rows += [pscustomobject]@{ Test = $current; Measure = '(skipped)'; Result = $l.Trim() } }
 }
 $rustc = (& rustc -V)

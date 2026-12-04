@@ -36,7 +36,13 @@ function Run-Editor([string]$Name, [string[]]$Arguments) {
     $p = Invoke-Editor -Editor $editor -Log $log -TimeoutMin 120 -Arguments (@("`"$project`"") + $Arguments + @('-unattended', '-nosplash', '-nopause', "-abslog=`"$log`""))
     $text = $p.Text
     $line = [regex]::Match($text, '(SC_PREPARE_CHECK|SC_PREPARE_FAILED|SC_PREPARE_DONE)[^\r\n]*').Value
-    if ($p.TimedOut) { $line = "EDITOR_TIMEOUT $line" }
+    # A timeout is no result: several checks below expect a refusal (any non-zero exit), which a killed editor's -1
+    # would satisfy. The gate fails here, before anything is judged (the finally blocks still restore the files).
+    if ($p.TimedOut) {
+        $script:failures++
+        Note "FAIL $Name`: EDITOR_TIMEOUT after $($p.Seconds) s, the editor was killed ($log); nothing after it was checked"
+        throw "f10_record_checks: the editor timed out in $Name ($log)"
+    }
     [pscustomobject]@{ Exit = $p.ExitCode; Line = $line; Log = $log; Text = $text; Seconds = $p.Seconds }
 }
 function Check([string]$Id) { Run-Editor "check-$Id" @('-run=SCPrepare', "-Scenario=$Id", '-Check') }

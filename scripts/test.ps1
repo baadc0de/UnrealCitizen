@@ -16,11 +16,13 @@
 # -Test <name>[,<name>] and -Lib go to nextest as `--test <name>` / `--lib`, with -Package: cargo then BUILDS only
 # those test binaries. A filterset alone (-Expr) only chooses what runs: nextest still builds every test binary of
 # every selected package (uc-rules has 30). When -Expr is exactly `binary(=<name>)` and -Package names one crate,
-# the build is narrowed the same way (`--test <name>` when crates/<crate>/tests/<name>.rs exists, `--lib` when
-# <name> is the crate's own unit-test binary).
+# the build is narrowed the same way, from the cargo target of that name in the crate (cargo metadata): `--test <name>`
+# for an integration test, `--lib` for the library's unit tests, `--bin <name>` for an executable's (scviewer-cli has
+# two executables and no library).
 # -Filter <substring> narrows to matching test names; -Pass '<args>' hands further arguments to nextest, split on
-# spaces. CARGO_TARGET_DIR is this checkout's ./target unless already set (scripts/lib/target.ps1). One cargo build
-# at a time across agents.
+# spaces. CARGO_TARGET_DIR is this checkout's ./target unless already set (scripts/lib/target.ps1); it and the tool
+# variables below are set for the script's cargo calls only and put back afterwards. One cargo build at a time
+# across agents.
 #
 # Tools. The scbridge-ffi C-runner test launches python3, Git's bash and rg. The script resolves each to a full path
 # (scripts/lib/tools.ps1: never the Store stub or the WSL launcher under WindowsApps / System32) and hands them to
@@ -44,7 +46,8 @@ $root = (Resolve-Path "$PSScriptRoot\..").Path
 . "$PSScriptRoot\lib\affected.ps1"
 . "$PSScriptRoot\lib\target.ps1"
 . "$PSScriptRoot\lib\tools.ps1"
-$null = Set-CargoTargetDir -Root $root
+# What the script's cargo calls run with; the caller's environment is restored after each (scripts/lib/target.ps1).
+$cargoEnv = @{ CARGO_TARGET_DIR = (Get-CargoTargetDir -Root $root) }
 if (-not (Get-Command cargo-nextest -ErrorAction SilentlyContinue)) {
     throw 'cargo-nextest is not installed: see AGENTS.md "Testing" (prebuilt binary from https://get.nexte.st)'
 }
@@ -54,9 +57,9 @@ $tests = @($Test -split '[,\s]+' | Where-Object { $_ })
 # The tools the C-runner test launches, by full path (the gate requires them; iterating only warns).
 try {
     $tools = Get-CTestTools
-    $env:SCBRIDGE_CTEST_PYTHON = $tools.Python
-    $env:SCBRIDGE_CTEST_BASH = $tools.Bash
-    $env:SCBRIDGE_CTEST_PATH = $tools.PathPrefix
+    $cargoEnv['SCBRIDGE_CTEST_PYTHON'] = $tools.Python
+    $cargoEnv['SCBRIDGE_CTEST_BASH'] = $tools.Bash
+    $cargoEnv['SCBRIDGE_CTEST_PATH'] = $tools.PathPrefix
     if ($Full -or $Why) { Write-Host "tools: python3=$($tools.Python) bash=$($tools.Bash) rg=$($tools.Rg)" }
 } catch {
     if ($Full) { throw "-Full: $($_.Exception.Message)" }
@@ -74,7 +77,8 @@ if ($Full) {
     # missing archive cannot certify them.
     if (-not $DryRun) {
         Push-Location $root
-        try { $p4k = & cargo run -q --locked -p scbridge-ffi --example discover 2>$null; $found = $LASTEXITCODE } finally { Pop-Location }
+        $saved = Enter-ScriptEnvironment $cargoEnv
+        try { $p4k = & cargo run -q --locked -p scbridge-ffi --example discover 2>$null; $found = $LASTEXITCODE } finally { Exit-ScriptEnvironment $saved; Pop-Location }
         if ($found -ne 0) { throw "-Full needs the installed Data.p4k (scbridge-ffi's discover example exited $found): the archive tests would pass without checking" }
         Write-Host "archive: $p4k"
     }
@@ -82,13 +86,24 @@ if ($Full) {
     throw '-Test and -Lib narrow the build of the crates -Package names: give -Package <crate>'
 }
 
-# A filterset that names exactly one binary of one crate narrows the build too.
+# A filterset that names exactly one binary of one crate narrows the build too: to the crate's cargo targets of that
+# name, by their kind (a name no target has narrows nothing; nextest then reports the filter).
+$bins = @()
 if (-not $tests -and -not $Lib -and $packages.Count -eq 1 -and $Expr -match '^\s*binary\(\s*=\s*([\w-]+)\s*\)\s*$') {
     $binary = $Matches[1]
-    $dir = (Get-WorkspacePackages $root).ByDir.GetEnumerator() | Where-Object { $_.Value -eq $packages[0] } | Select-Object -First 1
-    if ($dir -and (Test-Path (Join-Path $root "crates\$($dir.Key)\tests\$binary.rs"))) { $tests = @($binary); $derived = "--test $binary" }
-    elseif (($binary -replace '-', '_') -eq ($packages[0] -replace '-', '_')) { $Lib = $true; $derived = '--lib' }
-    if ($derived) { Write-Host "build narrowed to $derived (from -Expr '$Expr')" }
+    $meta = (& cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $root 'Cargo.toml')) | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed (is the StarBreaker submodule checked out?)' }
+    $derived = @()
+    foreach ($t in @(($meta.packages | Where-Object { $_.name -eq $packages[0] }).targets)) {
+        $kinds = @($t.kind)
+        # A library's unit-test binary is named after the crate with underscores, whichever way the target is written.
+        if (($kinds | Where-Object { $_ -match '^(lib|rlib|dylib|cdylib|staticlib|proc-macro)$' }) -and ($t.name -replace '-', '_') -eq ($binary -replace '-', '_')) {
+            if (-not $Lib) { $Lib = $true; $derived += '--lib' }
+        } elseif ($t.name -ne $binary) { continue }
+        elseif ($kinds -contains 'test') { $tests += $t.name; $derived += "--test $($t.name)" }
+        elseif ($kinds -contains 'bin') { $bins += $t.name; $derived += "--bin $($t.name)" }
+    }
+    if ($derived) { Write-Host "build narrowed to $($derived -join ' ') (from -Expr '$Expr')" }
 }
 
 $argv = @('nextest', 'run')
@@ -98,6 +113,7 @@ if ($packages) {
     # ... and of those, only the named binaries.
     if ($Lib) { $argv += '--lib' }
     $argv += @($tests | ForEach-Object { @('--test', $_) })
+    $argv += @($bins | ForEach-Object { @('--bin', $_) })
 } elseif ($Full) {
     # --locked: the gate never resolves a lock the build scripts would refuse.
     $argv += @('--workspace', '--locked')
@@ -127,6 +143,7 @@ Write-Host "cargo $($argv -join ' ')"
 if ($DryRun) { exit 0 }
 $start = Get-Date
 Push-Location $root
-try { & cargo @argv; $code = $LASTEXITCODE } finally { Pop-Location }
+$saved = Enter-ScriptEnvironment $cargoEnv
+try { & cargo @argv; $code = $LASTEXITCODE } finally { Exit-ScriptEnvironment $saved; Pop-Location }
 Write-Host "test.ps1: exit=$code seconds=$([int]((Get-Date) - $start).TotalSeconds) (build and run)"
 exit $code

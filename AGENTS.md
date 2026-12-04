@@ -63,7 +63,9 @@ inherit for all Rust that touches the vendored crates).
 - One target directory per checkout: `./target` of the checkout a script runs in (the main one, each worktree), for
   our crates and the vendored CLI, unless `CARGO_TARGET_DIR` is already set, which every script honours
   (`scripts/lib/target.ps1`: `test.ps1`, `cost.ps1`, `build_ffi.ps1`, `build_ucsim.ps1`, `check_determinism.ps1`,
-  `contact_gate.ps1`, `ue_tests.ps1`). Sharing one directory between checkouts saves only the registry dependencies
+  `contact_gate.ps1`, `ue_tests.ps1`). A script sets it, and any other variable it supplies, for its own cargo calls
+  and puts the caller's value back afterwards (`Enter-ScriptEnvironment` / `Exit-ScriptEnvironment`, in `finally`): a
+  script run in-process leaves nothing behind for a run in another checkout to take as the caller's choice. Sharing one directory between checkouts saves only the registry dependencies
   (a workspace crate's fingerprint carries its path) and leaves a set of stale variants per checkout. The one
   exception: the editor's prep tests open `<root>/target/debug/scviewer.exe`, so `ue_tests.ps1` builds the writer there.
   **Cargo builds are sequential across agents** — never two at once. UE builds are a
@@ -85,9 +87,11 @@ inherit for all Rust that touches the vendored crates).
   checkout's path, feature set, flags or lock file): `cargo sweep --maxsize` does not know that layout and cleans
   nothing. The script removes, for workspace packages only, variant directories that are not the newest of their
   unit and were not written in the last 24 hours (`-Hours`), anything older than 14 days (`-MaxAgeDays`), and the
-  `incremental` directories (incremental compilation is off in the dev profile; its caches reached 15 GB). It takes
-  each profile's cargo lock while it works and skips a profile a build holds; removing a variant can only cost a
-  rebuild. Never a blind `cargo clean`.
+  `incremental` directories (incremental compilation is off in the dev profile; its caches reached 15 GB). It prunes
+  only a recognised cargo profile (a directory under the target, or under a target-triple directory, with cargo's
+  `.cargo-lock` beside `build`), holds that profile's cargo locks while it works and skips a profile a build holds;
+  it never goes through a junction or symbolic link (a linked profile, package or variant is reported and left
+  alone); removing a variant can only cost a rebuild. Never a blind `cargo clean`.
 - Disk: `scripts/worktree_report.ps1` (report only; `-Markdown`) lists every worktree's branch, whether it is merged,
   and the size of its `target`, `cache`, `out`, `game/Content/SC`, Unreal `Intermediate` and `Saved/StagedBuilds`. Each
   worktree builds its own archive cache (up to its cap) and prepared content, and nothing retires a merged worktree:
@@ -142,7 +146,9 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     what runs: cargo still builds every test binary of every selected package (uc-rules has 30, 12–24 s each), so
     `-E 'binary(=walk_exit)'` alone pays for all of them. `-Test` builds the library and that one binary (measured
     after touching `crates/uc-rules/src/lib.rs`, on a busy machine: 65 s without, 33 s with). `-Package <crate> -Expr
-    'binary(=<name>)'`, exactly that form, is narrowed the same way by the script; a direct `cargo nextest run` is not.
+    'binary(=<name>)'`, exactly that form, is narrowed the same way by the script, by the kind of the crate's cargo
+    target of that name (`--test`, `--lib`, or `--bin <name>` for an executable's unit tests); a direct
+    `cargo nextest run` is not.
   - While iterating more widely: `scripts/test.ps1` runs the **quick** profile (fail-fast; without the rules crates'
     four long tests and without the archive readers) for the crates a change
     since `origin/main` can affect: the crates it belongs to, the crates whose string literals name it or its
@@ -180,7 +186,7 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
   - A run fails on any result but Success, on a selected test that did not run, and on an editor still running after
     `-TimeoutMin` (90; killed). Prerequisite exits (`<TAG> skipped`, `Supply -<switch>`) are judged against the
     checked-in table `scripts/lib/prerequisite_exits.psd1`: such a test passed without checking, so the verdict is
-    never a plain `PASS` beside one (`PASS (8 prerequisite exits: <tests>; ...)`), and each is printed with its
+    never a plain `PASS` beside one (`PASS (<n> prerequisite exits: <tests>; ...)`), and each is printed with its
     dedicated gate command (`scripts/contact_gate.ps1`, ...), which is the PR's to run. **An exit the table does not
     know fails the run**: a test that gains an early exit adds it to the table, with its gate, in the same PR (an
     ordinary log line that says "skipped" is entered as `Kind = 'log'`). Tests no run can reach (`NonNullRHI` under
@@ -209,7 +215,9 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
 - **Wide gates, after the last change they cover.** The commands are the ones #107 and #111 ran. The record-taking
   ones (the determinism switches below and the contact runs) read prepared records
   (`game/Content/SCPrepared/<scenario>.json`, written by prep, not in git), so those scenarios are prepared on the
-  head first; the bare determinism run (the corpus) and the cost test (its own packs) need no prep.
+  head first, and so is `c2_hangar` for the walker cost gate, which reads that scenario's prepared packs
+  (`game/Content/SCPacks/c2_hangar`) and only prints `skipped` without them. Only the bare determinism run (the
+  corpus) needs no prep.
   - **Rules changed** (a crate of the replay workspace, `scripts/build_linux.sh`'s list, or the corpus):
     `scripts/check_determinism.ps1`, the corpus on Windows and Arch (Arch also runs the replay workspace's unit
     tests there). Its switches add the real-content witnesses, each

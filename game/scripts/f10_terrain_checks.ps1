@@ -36,8 +36,15 @@ function Check([string]$Name, [string[]]$Extra) {
     # and reported as exit -1 (UE_EDITOR_TIMEOUT_MIN overrides).
     $p = Invoke-Editor -Editor $editor -Log $log -TimeoutMin 60 -Arguments (@("`"$project`"", '-run=SCPrepare', "-Scenario=$Scenario", '-Check') + $Extra + @('-unattended', '-nosplash', '-nopause', "-abslog=`"$log`""))
     $text = $p.Text
+    # A timeout is no result: the refusal checks below expect a non-zero exit, which a killed editor's -1 would
+    # satisfy. The gate fails here, before anything is judged (the finally blocks still restore the files).
+    if ($p.TimedOut) {
+        $script:failures++
+        Note "FAIL $Name`: EDITOR_TIMEOUT after $($p.Seconds) s, the editor was killed ($log); nothing after it was checked"
+        throw "f10_terrain_checks: the editor timed out in $Name ($log)"
+    }
     [pscustomobject]@{
-        Exit = $p.ExitCode; Line = $(if ($p.TimedOut) { 'EDITOR_TIMEOUT ' } else { '' }) + [regex]::Match($text, 'SC_PREPARE_CHECK[^\r\n]*').Value; Seconds = $p.Seconds
+        Exit = $p.ExitCode; Line = [regex]::Match($text, 'SC_PREPARE_CHECK[^\r\n]*').Value; Seconds = $p.Seconds
         Children = @([regex]::Matches($text, 'SC_PREPARE_CHILD (\S+)') | ForEach-Object { $_.Groups[1].Value })
     }
 }

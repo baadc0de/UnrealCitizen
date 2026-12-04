@@ -20,7 +20,7 @@ try {
     # This checkout's own target directory unless CARGO_TARGET_DIR is set (scripts/lib/target.ps1: one rule for every
     # script; a worktree no longer builds into the main checkout's).
     . "$PSScriptRoot\lib\target.ps1"
-    $null = Set-CargoTargetDir -Root $root
+    $env:CARGO_TARGET_DIR = Get-CargoTargetDir -Root $root   # restored in the finally below
     $env:RUSTUP_TOOLCHAIN = $null
     $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-cpu=x86-64'
     $flags = @('--locked', '--no-default-features', '--target', 'x86_64-pc-windows-msvc')

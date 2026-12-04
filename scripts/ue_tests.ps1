@@ -61,7 +61,6 @@ $root = (Resolve-Path "$PSScriptRoot\..").Path
 . "$PSScriptRoot\lib\affected.ps1"
 . "$PSScriptRoot\lib\editor.ps1"
 . "$PSScriptRoot\lib\target.ps1"
-$null = Set-CargoTargetDir -Root $root
 
 function Get-Rel([string]$Full) { $Full.Substring($root.Length + 1).Replace('\', '/') }
 
@@ -252,6 +251,8 @@ Push-Location $root
 try {
     # The fixed cost before the editor starts, step by step (the summary line's seconds are the editor's alone).
     $rebuildStart = Get-Date
+    # The rebuild steps' cargo calls use this checkout's target directory (or the caller's); put back after them.
+    $savedEnv = Enter-ScriptEnvironment @{ CARGO_TARGET_DIR = (Get-CargoTargetDir -Root $root) }
     foreach ($s in $steps) {
         $exe = $s[1]; $sargs = $s[2]
         $stepStart = Get-Date
@@ -260,7 +261,7 @@ try {
         Write-Host "rebuilt $($s[0]): seconds=$([int]((Get-Date) - $stepStart).TotalSeconds)"
     }
     if ($steps.Count) { Write-Host "rebuild_seconds=$([int]((Get-Date) - $rebuildStart).TotalSeconds) steps=$($steps.Count)" }
-} finally { Pop-Location }
+} finally { Exit-ScriptEnvironment $savedEnv; Pop-Location }
 
 $failed = $false
 $gates = @()
@@ -277,7 +278,7 @@ foreach ($plan in $plans) {
     # Early exits for a missing prerequisite, judged against the checked-in table (scripts/lib/prerequisite_exits.psd1):
     # a known one is counted and named with its dedicated gate, which is the PR's to run; an unknown one fails the run
     # (a new early exit joins the table, with its gate, in the PR that adds it).
-    $pre = Get-PrerequisiteExits $text
+    $pre = Get-PrerequisiteExits $text -Engine $Engine
     Write-Host "== $($plan.Project)"
     $bad | Format-Table -AutoSize | Out-Host
     if ($notRun) { "selected tests that did not run:"; $notRun | ForEach-Object { "  $_" } }

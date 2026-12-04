@@ -8,8 +8,9 @@
 # Columns, in GB: target (cargo), cache (the archive cache), out (exports, logs), SC (game/Content/SC, prepared
 # content), Interm. (every Unreal Intermediate directory: game, viewer, plugins), Staged (*/Saved/StagedBuilds).
 # Merged: `yes` when the branch head is an ancestor of origin/main; `squash` when its change against the merge base is
-# on origin/main as one commit (the way work packages are merged), or GitHub reports a merged pull request for the
-# branch; `no` otherwise; `-` for a detached head. All of it is regenerable except an unmerged branch's commits and
+# on origin/main as one commit (the way work packages are merged), or GitHub reports a merged pull request of the
+# branch whose head commit is this worktree's head and whose merge commit is on origin/main (a commit added to the
+# branch after its merge makes it `no`); `no` otherwise; `-` for a detached head. All of it is regenerable except an unmerged branch's commits and
 # whatever `out/` holds that was never copied elsewhere. A directory that is a junction to another checkout's (older
 # worktrees link `target` and `cache` to the main checkout's) counts as nothing here; `yes` is also what a new branch
 # with no commit of its own shows.
@@ -60,9 +61,19 @@ $rows = foreach ($w in $worktrees) {
                 if ($squashed -and ((Invoke-Git cherry origin/main $squashed) -match '^-')) { $merged = 'squash' }
             }
             if ($merged -eq 'no' -and $haveGh) {
+                # GitHub's word counts only for THIS head: a merged pull request of the branch whose head commit is
+                # the worktree's, and whose merge commit is on origin/main. A commit made on the branch after the
+                # merge is unmerged work, whatever the branch's name once merged.
                 Push-Location $root
-                try { $n = & gh pr list --state merged --head $w.Branch --json number --jq 'length' 2>$null } finally { Pop-Location }
-                if ($LASTEXITCODE -eq 0 -and [int]$n -gt 0) { $merged = 'squash' }
+                try { $json = & gh pr list --state merged --head $w.Branch --json number,headRefOid,mergeCommit 2>$null; $ghExit = $LASTEXITCODE } finally { Pop-Location }
+                if ($ghExit -eq 0 -and $json) {
+                    $prs = ($json -join "`n") | ConvertFrom-Json   # assigned first: 5.1 emits the array as one object
+                    foreach ($pr in $prs) {
+                        if ($pr.headRefOid -ne $w.Head -or -not $pr.mergeCommit.oid) { continue }
+                        & git -C $root merge-base --is-ancestor $pr.mergeCommit.oid origin/main 2>$null
+                        if ($LASTEXITCODE -eq 0) { $merged = 'squash'; break }
+                    }
+                }
             }
         }
     }

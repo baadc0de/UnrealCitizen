@@ -63,15 +63,19 @@ function Get-AutomationResults([string]$Text) {
 # A tag, then within the same clause "skipped" ("UCGRANT_GATE scenario skipped: ...", "UCDEEP the vehicle-change
 # input-identity case skipped: ..."; no '=' or ':' between, so importer lines like "nanite=skipped:translucent" are not
 # caught), or "Supply -<switch>"; one entry per message (the log repeats each with " [log]" and a source path).
-function Get-PrerequisiteExits([string]$Text) {
+# -Engine: the engine fork's root, for the {editor} a gate command names ({project} is this repository's game project).
+function Get-PrerequisiteExits([string]$Text,
+        [string]$Engine = $(if ($env:UE_ENGINE_ROOT) { $env:UE_ENGINE_ROOT } else { Join-Path $env:USERPROFILE 'UnrealEngine-5.9-src' })) {
     $table = (Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'prerequisite_exits.psd1')).Entries
+    $editorExe = Join-Path $Engine 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
+    $project = Join-Path (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path 'game\UnrealCitizen.uproject'
     $messages = @([regex]::Matches($Text, '(\b[A-Z][A-Z0-9_]{3,}\b[^\r\n=:\[\]]{0,60}?\bskipped\b|\bSupply -[A-Za-z])[^\r\n]*') |
         ForEach-Object { ($_.Value -replace '\s*\[log\]\s*$', '') -replace '\s*\[[A-Z]:\\[^\]]*\]\s*$', '' } | Sort-Object -Unique)
     $gates = @(); $unknown = @()
     foreach ($m in $messages) {
         $entry = $table | Where-Object { $m -cmatch $_.Match } | Select-Object -First 1
         if (-not $entry) { $unknown += $m }
-        elseif ($entry.Kind -eq 'gate') { $gates += [pscustomobject]@{ Message = $m; Test = $entry.Test; Gate = $entry.Gate } }
+        elseif ($entry.Kind -eq 'gate') { $gates += [pscustomobject]@{ Message = $m; Test = $entry.Test; Gate = $entry.Gate.Replace('{editor}', $editorExe).Replace('{project}', $project) } }
     }
     [pscustomobject]@{ Gates = $gates; Unknown = $unknown }
 }

@@ -12,10 +12,16 @@ $PSDefaultParameterValues['*:ErrorAction'] = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 . "$PSScriptRoot\lib\target.ps1"
-$target = Set-CargoTargetDir -Root $root
+$target = Get-CargoTargetDir -Root $root
 $profileArgs = @(); $profile = 'debug'
 if ($Release) { $profileArgs = @('--release'); $profile = 'release' }
-function Invoke-Checked { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE -ne 0) { throw "failed: $args" } }
+# cargo runs with this checkout's target directory (or the caller's), set for the call and put back after it
+# (scripts/lib/target.ps1): nothing is left in the environment of a caller that runs this script in-process.
+function Invoke-Checked {
+    $saved = Enter-ScriptEnvironment @{ CARGO_TARGET_DIR = $target }
+    try { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE -ne 0) { throw "failed: $args" } }
+    finally { Exit-ScriptEnvironment $saved }
+}
 $thirdParty = 'plugins/SCBridgeImport/Source/ThirdParty/SCBridgeLib'
 $out = Join-Path $target $profile
 function Assert-StagedHeader {
