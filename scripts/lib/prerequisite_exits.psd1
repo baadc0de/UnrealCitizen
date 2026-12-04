@@ -25,7 +25,7 @@
            Gate = 'the contact gate, on the prepared scenario (it fails unless this run''s Unreal outcomes are written and compared); the clearance placements add -Scenario phase1_clearance -Vehicle <record> -Environment <i>'
            Run = '& scripts/contact_gate.ps1 -Scenario c2_hangar' }
         @{ Match = '^UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar$'; Kind = 'gate'; Test = 'UnrealCitizen.Grants.PIE.Scenario'
-           Gate = 'the scenario races, on the prepared c2_hangar'
+           Gate = 'the scenario races, on the prepared c2_hangar; the test also retrieves a Golem from the Garage, which lists prepared ship levels only, so a scenario with the Golem (golem_showcase) is prepared too (without it the test fails: "This ship is not in your fleet")'
            Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Scenario -RequireWitness -Extra '-Scenario=c2_hangar'" }
         @{ Match = '^UCRECORDONLY skipped: start the editor with -Scenario=<id> -ScenarioRecordOnly -SCNoArchive$'; Kind = 'gate'; Test = 'UnrealCitizen.Scenario.RecordOnly'
            Gate = 'the record-only startup of each prepared scenario (it fails without the test''s UCRECORDONLY line)'
