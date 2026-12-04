@@ -195,8 +195,8 @@ versions) is allocated in [`docs/pu/allocations.md`](pu/allocations.md), which a
     which a caller selects per `uc_read` call. It is not a version that is negotiated, and it has no constant of its
     own: `UC_ABI_VERSION` stays 3. Each tier so far was added with publication arrays (the tombstones; the motions
     and actuations; the quantum array; the walker, lift and aperture arrays) and for nothing else; `UcStatus` grew
-    with tier 4 as its own published size (`UC_STATUS_SIZE_V3_4`). *Proposed* (unwritten until 2026-12-04, awaiting
-    the coordinator's confirmation; WP-F9 PR 1 and WP-F8 PR 3 are planned this way without saying so): a tier is
+    with tier 4 as its own published size (`UC_STATUS_SIZE_V3_4`). *Accepted by the owner, 2026-12-04* (unwritten until then;
+    WP-F9 PR 1 and WP-F8 PR 3 were planned this way without saying so): a tier is
     added only with a publication array; new function slots, new standalone records and new capability bits add
     none, and a caller finds them from `UcApi.size` and `UcApi.capabilities`; filling reserved bytes of a published
     record is announced by a capability bit (as `UC_CAP_WALK_GRANTS` is reserved to announce `UcWalker`'s), not by a
@@ -311,8 +311,8 @@ publication. `ucsim.dll` ships with the packaged game (unlike `scbridge.dll`) an
 `plugins/SCBridge`, which only gains the two tick hooks as extension points.
 
 **Version numbers: when each one moves.** The numbers are in [`docs/pu/allocations.md`](pu/allocations.md); this is
-the rule for each, read from the constants' history (2026-12-04). The two marked *proposed* were unwritten until now
-and await the coordinator's confirmation.
+the rule for each, read from the constants' history (2026-12-04). The two marked *accepted* were unwritten until then
+and were accepted by the owner on 2026-12-04.
 - **Registry encoding** (`uc_rules::encoding::VERSION`): moves when the bytes an existing registry encodes to
   change. Every package that added state to the grammar changed those bytes and moved it: 1 (WP-F1), 2 (WP-F4), 3
   (WP-F3 PR 1), 4 (WP-F6 PR 2), 5 (WP-F8 PR 2). One case is open: WP-F8 PR 3 fills tags that PR 2 reserved and writes
@@ -322,7 +322,7 @@ and await the coordinator's confirmation.
 - **Checkpoint magic** (`UCN1CP<nn>`): moves whenever the encoding moves, and when the checkpoint's own framing or
   what its validator accepts changes. It has moved with the encoding every time (v3 with WP-F1 to v7 with WP-F8
   PR 2). An older checkpoint is refused by its magic; there is no migration.
-- **`RULES_VERSION`** (`RulesetId::version`, `UcConfig.rules_version`) — *proposed:* it names the state grammar, and
+- **`RULES_VERSION`** (`RulesetId::version`, `UcConfig.rules_version`) — *accepted (owner, 2026-12-04):* it names the state grammar, and
   moves in the PR that moves the registry encoding, as it did with WP-F1 (2), WP-F4 (3), WP-F6 (4) and WP-F8 PR 2
   (5). (WP-F3 PR 1 moved the encoding to 3 and left it at 3: the one exception, before the rule.) It is not a
   behaviour version. A change of outcomes without a change of grammar (WP-F5's gravity and aerodynamics, WP-F7 PR 1's
@@ -334,7 +334,7 @@ and await the coordinator's confirmation.
   can express (a command that needs more than the 96-byte payload, a frozen record).
 - **Pack `(kind, schema)`**: a new layout of a kind is a new schema of that kind; the container magic moves only with
   the container's layout (`docs/pu/simulation-pack.md` "Versioning").
-- **`RecordFormat`** (the prepared record) — *proposed:* `docs/work-packages/WP-F10-scenario.md` §3 "When
+- **`RecordFormat`** (the prepared record) — *accepted (owner, 2026-12-04):* `docs/work-packages/WP-F10-scenario.md` §3 "When
   `RecordFormat` moves". **`StampFormat`** moves when the level writer changes (same section).
 - **`CACHE_FORMAT_VERSION`** (`crates/scviewer-core/src/cache.rs`): moves in the commit that alters what a cached
   package holds, because the cache key does not hash the writer's code (`AGENTS.md` "Testing: the fast loop", Prep);
@@ -442,7 +442,7 @@ and the status. A package adds its rows beside its own earlier rows. A literal `
 - *Disposition:* **adopt** (also written "adopted for" the package or gate that relies on it), **adopt for Phase n**
   or **adopt for tests**; **defer → Phase n**; **replaced** (by the row named); **rejected**. **Re-registered** by or
   from a package means that package's row now states the value. A row that gives a provenance alone has no recorded
-  disposition: the owner has signed none. *Proposed* (for the owner to confirm): such a row gets its disposition at
+  disposition: the owner has signed none. *Accepted by the owner, 2026-12-04*: such a row gets its disposition at
   its phase's exit review, as the Phase 0 values did.
 - *A declared row's trigger and consequence* (when the choice starts to matter, and what then happens) are in its
   brief's "What stays Declared" table: WP-F5 §12, WP-F6 §14, WP-F7 §20, WP-F8 §12. The Where column names the brief.

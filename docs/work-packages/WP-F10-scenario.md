@@ -247,7 +247,7 @@ None of these changed `RecordFormat`; the rule from here on is below.
 record's schema: existing levels are reused, and only the records are rewritten. Every stamp reader
 (`IsLevelCurrent`, `package_showcase.ps1`) compares stamps with `StampFormat`.
 
-**When `RecordFormat` moves** (written 2026-12-04; *proposed*, awaiting the coordinator's confirmation: no rule was
+**When `RecordFormat` moves** (written and accepted by the owner 2026-12-04: no rule was
 written before, and the additions listed above were made at 35). `RecordFormat` moves in any PR that adds a field
 `Problem(Shallow)` requires, or changes the meaning of an existing field, so that an older record is refused by its
 format ("was prepared with format n, the game reads m") before any content check. A change of pack content that the

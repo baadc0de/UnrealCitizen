@@ -286,7 +286,7 @@ slots 2–20 below follow from the declaration order and the asserted total, and
 | Contact gate script | `contact-gate-v1` | `crates/uc-conformance/src/gate.rs` | WP-N6b, #85 | Merged |
 
 `RecordFormat` stayed 35 while the record gained `terrain_level` (#99), the actor pack and an always-present bundle
-(#106) and `player_start` (#107); the rule from here on, proposed, is `WP-F10-scenario.md` §3 "When `RecordFormat`
+(#106) and `player_start` (#107); the rule from here on, accepted by the owner on 2026-12-04, is `WP-F10-scenario.md` §3 "When `RecordFormat`
 moves".
 
 ## 11. Rounding rows and corpus classification
@@ -315,7 +315,9 @@ does not take `project_v4`'s output.
 ## 12. Decision ids
 
 D1 to D22 are assigned in `docs/02-implementation-plan.md`; D21 is the replaceable flight model (2026-11-30, #91) and
-D22 the AVBD solver (2026-12-02, #104). **The next free id is D23.**
+D22 the AVBD solver (2026-12-02, #104). **D23** is the game direction (declared 2026-11-29, recorded by WP-W0, PR #82,
+which numbered it D21 before main assigned that id; renumbered by the owner's decision of 2026-12-04). **The next
+free id is D24.**
 
 ## Open items
 
