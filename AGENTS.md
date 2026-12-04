@@ -178,10 +178,15 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     (it overrides everything), else what prep states it needs (`[UnrealCitizen.Prepare] CacheCapGb` in
     `game/Config/DefaultGame.ini`, 48: the largest scenario's packages), else the need the last prep recorded in the
     cache's `manifest.json` (so a test or the viewer run later does not trim the cache to its own default), else
-    20 GiB. Prep pins what its run uses (its editor session and its children): a run never evicts its own inputs,
-    whatever the cap; entries pinned beyond the cap are kept and reported (`over_cap_mb`).
-  - **Copying a cache.** Package files copied into another checkout's `cache/` are adopted at their first lookup
-    (checked as complete packages, hashed, listed; reported as `adopted …`), with or without a `manifest.json`.
+    20 GiB. Prep pins what its run uses (its editor session and its children), and the pin is on record in the cache
+    (`manifest.json`: process id, process start time, since when): no writer, in whichever process, evicts an entry a
+    live run has used, whatever the cap; a pin goes with its process. Entries pinned beyond the cap are kept and
+    reported (`over_cap_mb`).
+  - **Copying a cache.** Every published file has a sidecar beside it (`<name>.meta`: its key, size and SHA-256,
+    written once the file is complete). Copy a package **with its sidecar** into another checkout's `cache/` and it is
+    adopted at its first lookup (reported as `adopted …`), with or without a `manifest.json`. A file without a sidecar
+    that vouches for it (none, another key's, other bytes: a copy still in progress, a renamed file) is refused and
+    reported (`unverified: …`), and the export that follows replaces it.
   Run prep from the checkout it prepares (the cache is `./cache` of the repository root; the writer's children are
   given the editor's cache directory).
 - **Wide gates, after the last change they cover.** The commands are the ones #107 and #111 ran. The record-taking

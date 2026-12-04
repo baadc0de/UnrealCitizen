@@ -114,21 +114,33 @@ impl Default for sc_blob {
 
 /// Manifest snapshot (payload bytes only, excluding manifest/lock files).
 /// last_hit reports the last successful core operation, including open/search.
-/// cap_bytes is the cap a write of this process evicts down to, not the last eviction request: the user's
-/// SCVIEWER_CACHE_CAP_GB, else the need this run states (SCVIEWER_CACHE_NEED_GB), else the need the cache's
-/// manifest records, else 20 GiB.
-/// evicted_bytes is what this session's writes evicted to stay under it (never an entry used since
-/// SCVIEWER_CACHE_PIN_SINCE); over_cap_bytes is what such pinned entries exceeded it by after the last write.
+/// cap_bytes is core's automatic write cap, not the last eviction request.
 #[repr(C)]
 #[derive(Default)]
 pub struct sc_cache_info {
     pub bytes: u64,
     pub entries: u64,
     pub cap_bytes: u64,
-    pub evicted_bytes: u64,
-    pub over_cap_bytes: u64,
     pub enabled: u32,
     pub last_hit: u32,
+}
+
+/// sc_cache_stats2's snapshot: sc_cache_info's fields first, unchanged, then what later versions add. It only ever
+/// grows at its end; a caller passes the size of the struct it was compiled with and reads no further.
+/// cap_bytes is the cap a write of this process evicts down to: the user's SCVIEWER_CACHE_CAP_GB, else the need this
+/// run states (SCVIEWER_CACHE_NEED_GB), else the need the cache's manifest records, else 20 GiB.
+/// evicted_bytes is what this session's writes evicted to stay under it (never an entry a live run has pinned);
+/// over_cap_bytes is what pinned entries exceeded it by after the last write.
+#[repr(C)]
+#[derive(Default)]
+pub struct sc_cache_info2 {
+    pub bytes: u64,
+    pub entries: u64,
+    pub cap_bytes: u64,
+    pub enabled: u32,
+    pub last_hit: u32,
+    pub evicted_bytes: u64,
+    pub over_cap_bytes: u64,
 }
 
 /// May fire from worker/rayon threads as well as the calling thread.

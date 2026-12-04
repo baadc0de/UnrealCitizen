@@ -189,6 +189,9 @@ pub enum MissReason {
     Removed,
     /// Its bytes are not what was published (size, checksum, structure); the file was removed.
     Corrupt(String),
+    /// On disk but not in the manifest, and not vouched for by a sidecar written when it was published (none, one for
+    /// another key, or one whose digest the bytes do not have): refused, never returned.
+    Unverified(String),
 }
 impl std::fmt::Display for MissReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -200,6 +203,7 @@ impl std::fmt::Display for MissReason {
             Self::KeyDiffers(parts) => write!(f, "key differs: {parts}"),
             Self::Removed => f.write_str("removed (listed in the manifest, the file is gone)"),
             Self::Corrupt(what) => write!(f, "corrupt: {what}"),
+            Self::Unverified(what) => write!(f, "unverified: not in the manifest, {what}"),
         }
     }
 }
@@ -260,7 +264,8 @@ impl About {
 }
 /// A lookup's outcome.
 pub(crate) enum Lookup {
-    /// `adopted`: the file was on disk and well formed but not in the manifest (a copied cache); it is listed now.
+    /// `adopted`: the file was on disk and not in the manifest (a copied cache), and its sidecar vouched for it; it
+    /// is listed now.
     Hit { bytes: Vec<u8>, adopted: bool },
     Miss(MissReason),
 }
@@ -334,6 +339,79 @@ struct Manifest {
     /// The most recent evictions by name ([`EVICTED_LOG`] at most): the reason of a later miss.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     evicted: BTreeMap<String, Evicted>,
+    /// The pins of the runs in progress, one per process that has one ([`PIN_SINCE_ENV`]): every writer, whichever
+    /// process it is, evicts nothing used since the earliest of them. A pin whose process is gone is dropped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pins: Vec<Pin>,
+}
+/// One process's pin. The process is named by its id and its start time together: a reused id is another process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Pin {
+    pid: u32,
+    started: u64,
+    /// Nanoseconds since the epoch: entries used since are kept.
+    since: u128,
+}
+/// What vouches for a file that is on disk and not in the manifest (a package copied from another cache): written
+/// atomically beside the package once the package is complete, it binds the key (the file name) to the content.
+#[derive(Serialize, Deserialize)]
+struct Sidecar {
+    key: String,
+    size: u64,
+    sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    about: Option<About>,
+}
+fn sidecar_name(name: &str) -> String {
+    format!("{name}.meta")
+}
+/// The start time of the process `pid` in a unit that is the same for every reader on this machine, or `None` when
+/// no such process is running.
+fn process_started(pid: u32) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[repr(C)]
+        struct FileTime {
+            low: u32,
+            high: u32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+            fn GetProcessTimes(process: *mut c_void, creation: *mut FileTime, exit: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+            fn GetExitCodeProcess(process: *mut c_void, code: *mut u32) -> i32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+        }
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: plain Win32 calls on a handle opened and closed here, with out-pointers to locals.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let zero = || FileTime { low: 0, high: 0 };
+            let (mut creation, mut exit, mut kernel, mut user) = (zero(), zero(), zero(), zero());
+            let mut code = 0u32;
+            let alive = GetExitCodeProcess(process, &mut code) != 0
+                && code == STILL_ACTIVE
+                && GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) != 0;
+            CloseHandle(process);
+            alive.then(|| (u64::from(creation.high) << 32) | u64::from(creation.low))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        // Linux: field 22 of /proc/<pid>/stat, after the parenthesised command (which may hold spaces).
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+    }
+}
+/// This process's pin for `since`, when its start time can be read.
+fn own_pin(since: u128) -> Option<Pin> {
+    let pid = std::process::id();
+    Some(Pin { pid, started: process_started(pid)?, since })
 }
 #[derive(Serialize, Deserialize)]
 struct Entry {
@@ -457,6 +535,15 @@ impl Cache {
         }
         Ok(removed)
     }
+    /// The sidecar published with `name`, when there is one that parses.
+    fn sidecar(&self, name: &str) -> Option<Sidecar> {
+        serde_json::from_slice(&fs::read(self.root.join(sidecar_name(name))).ok()?).ok()
+    }
+    /// Removes an entry's file and its sidecar.
+    fn remove_files(&self, name: &str) -> Result<()> {
+        remove_if_present(&self.root.join(name))?;
+        remove_if_present(&self.root.join(sidecar_name(name)))
+    }
     fn manifest(&self) -> Result<Manifest> {
         match fs::read(self.root.join("manifest.json")) {
             Ok(bytes) => {
@@ -475,8 +562,9 @@ impl Cache {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
-        // Recover only cache-owned regular files. Sizes, checksums and approximate
-        // last use come from the files, never from a broken manifest.
+        // Recover only cache-owned regular files that their sidecar vouches for (its key is the file's name, its
+        // size and digest are the file's): a broken manifest is never trusted, and neither is a file's mere presence.
+        // Approximate last use comes from the file. A file without such a sidecar stays unlisted; its lookup refuses it.
         let mut manifest = Manifest::default();
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
@@ -484,7 +572,11 @@ impl Cache {
             if !entry_name(&name) || !entry.file_type()?.is_file() {
                 continue;
             }
+            let Some(sidecar) = self.sidecar(&name) else { continue };
             let metadata = entry.metadata()?;
+            if sidecar.key != name || sidecar.size != metadata.len() {
+                continue;
+            }
             let mut file = fs::File::open(entry.path())?;
             let mut hasher = Sha256::new();
             let mut chunk = [0; 64 * 1024];
@@ -495,13 +587,17 @@ impl Cache {
                 }
                 hasher.update(&chunk[..n]);
             }
+            let checksum = format!("{hasher:x}", hasher = hasher.finalize());
+            if checksum != sidecar.sha256 {
+                continue;
+            }
             manifest.entries.insert(
                 name,
                 Entry {
                     size: metadata.len(),
                     last_use: metadata.modified()?.duration_since(UNIX_EPOCH)?.as_nanos(),
-                    checksum: format!("{hasher:x}", hasher = hasher.finalize()),
-                    about: None,
+                    checksum,
+                    about: sidecar.about,
                 },
             );
         }
@@ -517,9 +613,21 @@ impl Cache {
     pub fn remove(&self, name: &str) -> Result<()> {
         let _lock = self.lock()?;
         let mut manifest = self.manifest()?;
-        remove_if_present(&self.root.join(name))?;
+        self.remove_files(name)?;
         manifest.entries.remove(name);
         self.save_manifest(&manifest)
+    }
+    /// Under the lock: drops the pins of processes that are gone (a process is its id and its start time together,
+    /// so a reused id is not trusted) and records this process's pin when it has one. True when the manifest changed.
+    fn sync_pins(manifest: &mut Manifest, policy: &Policy) -> bool {
+        let before = manifest.pins.clone();
+        let own_pid = std::process::id();
+        // This process's record is what its environment says now: its one pin, or none.
+        manifest.pins.retain(|pin| pin.pid != own_pid && process_started(pin.pid) == Some(pin.started));
+        if let Some(own) = policy.pin_since.and_then(own_pin) {
+            manifest.pins.push(own);
+        }
+        manifest.pins != before
     }
     /// The entry's bytes, or `None` on a miss ([`Cache::lookup`] says why).
     #[cfg(test)]
@@ -529,42 +637,59 @@ impl Cache {
             Lookup::Miss(_) => None,
         })
     }
-    /// The entry's bytes when they are what was published, else why not. A file that is on disk but not in the
-    /// manifest (a cache copied file by file into one that already had a manifest; PIPE-3) is adopted rather than
-    /// deleted: hashed, listed and returned, a `.tar` only when it is a complete package
-    /// (`package::validate_complete_tar`; a `.bin` is checked by its caller's decoding, as a listed one is).
-    /// `about` describes the key wanted: a miss on a source cached under another key names the parts that differ.
+    /// The entry's bytes when they are what was published, else why not. `about` describes the key wanted: a miss on
+    /// a source cached under another key names the parts that differ.
+    ///
+    /// A file that is on disk but not in the manifest (a package copied from another cache; PIPE-3) is adopted only
+    /// when the sidecar published with it vouches for it: the sidecar names this key, and the file has the size and
+    /// the SHA-256 the sidecar recorded when the package was complete. A file's structure is no evidence (a copy that
+    /// has its length and not yet its payload, or a whole package under another key's name, both look like packages),
+    /// so anything else is refused, reported ([`MissReason::Unverified`]) and left where it is for the export that
+    /// follows to replace.
     pub fn lookup(&self, name: &str, about: Option<&About>) -> Result<Lookup> {
+        self.lookup_with(name, about, &Policy::from_env())
+    }
+    fn lookup_with(&self, name: &str, about: Option<&About>, policy: &Policy) -> Result<Lookup> {
         let _lock = self.lock()?;
         let mut manifest = self.manifest()?;
+        // This process's pin is on record from its first lookup: what it reads from here on is kept by every writer.
+        let pins_changed = Self::sync_pins(&mut manifest, policy);
         let path = self.root.join(name);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let listed = manifest.entries.remove(name).is_some();
-                if listed {
+                if listed || pins_changed {
                     self.save_manifest(&manifest)?;
                 }
                 return Ok(Lookup::Miss(Self::reason_without_file(&manifest, name, about, listed)?));
             }
             Err(e) => return Err(e.into()),
         };
-        let corrupt = match manifest.entries.get_mut(name) {
-            Some(entry) if entry.size != bytes.len() as u64 => {
-                format!("{} bytes on disk, {} in the manifest", bytes.len(), entry.size)
+        let size = bytes.len() as u64;
+        let miss = match manifest.entries.get_mut(name) {
+            Some(entry) if entry.size != size => {
+                MissReason::Corrupt(format!("{size} bytes on disk, {} in the manifest", entry.size))
             }
-            Some(entry) if entry.checksum != digest(&bytes) => "the checksum differs from the manifest's".to_owned(),
+            Some(entry) if entry.checksum != digest(&bytes) => MissReason::Corrupt("the checksum differs from the manifest's".to_owned()),
             Some(entry) => {
                 entry.last_use = now()?;
                 self.save_manifest(&manifest)?;
                 return Ok(Lookup::Hit { bytes, adopted: false });
             }
-            None => match name.ends_with(".tar").then(|| crate::package::validate_complete_tar(&bytes)) {
-                Some(Err(error)) => format!("not in the manifest and not a complete package ({error})"),
-                _ => {
+            None => match self.sidecar(name) {
+                None => MissReason::Unverified("and no sidecar vouches for it".to_owned()),
+                Some(sidecar) if sidecar.key != name => MissReason::Unverified("and its sidecar is another key's".to_owned()),
+                Some(sidecar) if sidecar.size != size => {
+                    MissReason::Unverified(format!("and it has {size} bytes of the {} its sidecar records", sidecar.size))
+                }
+                Some(sidecar) if sidecar.sha256 != digest(&bytes) => {
+                    MissReason::Unverified("and its content is not what its sidecar records".to_owned())
+                }
+                Some(sidecar) => {
                     manifest.entries.insert(
                         name.into(),
-                        Entry { size: bytes.len() as u64, last_use: now()?, checksum: digest(&bytes), about: about.cloned() },
+                        Entry { size, last_use: now()?, checksum: sidecar.sha256, about: sidecar.about.or_else(|| about.cloned()) },
                     );
                     manifest.evicted.remove(name);
                     self.save_manifest(&manifest)?;
@@ -572,15 +697,14 @@ impl Cache {
                 }
             },
         };
-        // Best effort for a file the manifest never listed (a copy still in progress cannot be removed on Windows):
-        // the export that follows replaces it.
-        let listed = manifest.entries.remove(name).is_some();
-        match remove_if_present(&path) {
-            Err(error) if listed => return Err(error),
-            _ => {}
+        // A listed entry that is not what was published goes; an unlisted, unverified file is not the cache's to delete.
+        if manifest.entries.remove(name).is_some() {
+            self.remove_files(name)?;
+            self.save_manifest(&manifest)?;
+        } else if pins_changed {
+            self.save_manifest(&manifest)?;
         }
-        self.save_manifest(&manifest)?;
-        Ok(Lookup::Miss(MissReason::Corrupt(corrupt)))
+        Ok(Lookup::Miss(miss))
     }
     /// Why `name` has no file: evicted, removed behind the cache's back, cached under another key, or never here.
     fn reason_without_file(manifest: &Manifest, name: &str, about: Option<&About>, listed: bool) -> Result<MissReason> {
@@ -623,22 +747,30 @@ impl Cache {
     fn write_with(&self, name: &str, bytes: &[u8], about: Option<&About>, policy: &Policy) -> Result<()> {
         let _lock = self.lock()?;
         let mut manifest = self.manifest()?;
+        let checksum = digest(bytes);
+        // The package first, whole, under its final name (temporary file, then rename); only then its sidecar, the
+        // same way. A sidecar therefore never exists beside a package that is not complete, here or in a copy that
+        // keeps this order; a copy in any other order is refused until both files are whole.
+        remove_if_present(&self.root.join(sidecar_name(name)))?;
         atomic_write(&self.root.join(name), bytes)?;
-        manifest.entries.insert(
-            name.into(),
-            Entry { size: bytes.len() as u64, last_use: now()?, checksum: digest(bytes), about: about.cloned() },
-        );
+        let sidecar = Sidecar { key: name.into(), size: bytes.len() as u64, sha256: checksum.clone(), about: about.cloned() };
+        atomic_write(&self.root.join(sidecar_name(name)), &serde_json::to_vec_pretty(&sidecar)?)?;
+        manifest.entries.insert(name.into(), Entry { size: bytes.len() as u64, last_use: now()?, checksum, about: about.cloned() });
         manifest.evicted.remove(name);
         // A run that states its need leaves it for the processes after it (a test, the viewer), whose default
         // would otherwise trim what the run just prepared.
         if policy.need.is_some() {
             manifest.needed_cap_bytes = policy.need;
         }
+        Self::sync_pins(&mut manifest, policy);
         self.save_manifest(&manifest)?;
         // Only entries the cap pushed out count: orphaned temporary files of another process are not evictions.
         self.remove_orphans()?;
         let (cap, _) = policy.cap(manifest.needed_cap_bytes);
-        let (evicted, over_cap) = self.evict_entries_locked(&mut manifest, cap, policy.pin_since)?;
+        // Every live run's pin holds against this write, whichever process this is; this process's own holds even
+        // when it could not be put on record.
+        let pin = manifest.pins.iter().map(|pin| pin.since).chain(policy.pin_since).min();
+        let (evicted, over_cap) = self.evict_entries_locked(&mut manifest, cap, pin)?;
         self.evicted.fetch_add(evicted, Ordering::Relaxed);
         self.over_cap.store(over_cap, Ordering::Relaxed);
         Ok(())
@@ -672,7 +804,7 @@ impl Cache {
             if pin_since.is_some_and(|pin| last_use >= pin) {
                 continue;
             }
-            remove_if_present(&self.root.join(&name))?;
+            self.remove_files(&name)?;
             total -= size;
             removed += size;
             manifest.entries.remove(&name);
@@ -809,15 +941,58 @@ mod tests {
         assert!(!dir.path().join("package.tar").exists());
         assert!(c.read("package.tar").unwrap().is_none());
     }
-    /// PIPE-3: a package copied into a cache whose manifest does not list it is adopted, not deleted.
+    /// A package as another cache published it: the file and its sidecar, to copy from.
+    fn published(name: &str, bytes: &[u8]) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let source = tempfile::tempdir().unwrap();
+        let about = About::new("package Ship", "build-1");
+        Cache::new(source.path()).unwrap().write_about(name, bytes, Some(&about)).unwrap();
+        let (package, sidecar) = (source.path().join(name), source.path().join(sidecar_name(name)));
+        assert!(package.is_file() && sidecar.is_file());
+        (source, package, sidecar)
+    }
+    /// PIPE-3 (cross-review round 1): a package copied into a cache whose manifest does not list it is adopted only
+    /// when the sidecar published with it vouches for it: this key, this size, this digest.
     #[test]
-    fn an_unlisted_complete_package_is_adopted_and_listed() {
+    fn an_unlisted_package_is_adopted_only_with_its_sidecar() {
         let dir = tempfile::tempdir().unwrap();
         let c = Cache::new(dir.path()).unwrap();
-        c.write("other.tar", b"something else").unwrap(); // a valid manifest that does not list the copy
-        let tar = package(b"mesh");
-        fs::write(dir.path().join("copied.tar"), &tar).unwrap();
-        match c.lookup("copied.tar", None).unwrap() {
+        c.write("other.tar", b"something else").unwrap(); // a valid manifest that lists none of the copies
+        let tar = package(&[7; 3000]);
+        let (_source, package_file, sidecar_file) = published("key-a.tar", &tar);
+        let copy = |from: &Path, to: &str| fs::copy(from, dir.path().join(to)).unwrap();
+        let unverified = |name: &str, why: &str| {
+            let reason = miss(&c, name, None);
+            assert!(matches!(&reason, MissReason::Unverified(text) if text.contains(why)), "{name}: {reason}");
+            assert!(!c.manifest().unwrap().entries.contains_key(name), "{name} is listed");
+            // Refused, reported, and not the cache's to delete: the export that follows replaces it.
+            assert!(dir.path().join(name).exists());
+        };
+
+        // 1. A well-formed package with no sidecar: its structure proves nothing about its content or its key.
+        copy(&package_file, "bare.tar");
+        unverified("bare.tar", "no sidecar");
+
+        // 2. A copy that has its full length and its headers and not yet all of its payload, with the sidecar
+        //    already there: still a well-formed tar, and not the bytes that were published.
+        let mut partial = tar.clone();
+        let payload = partial.len() - 1024 - 3072 + 1500; // inside the second entry's 3 000 bytes
+        partial[payload..payload + 1000].fill(0);
+        crate::package::validate_tar(&partial).unwrap();
+        fs::write(dir.path().join("key-a.tar"), &partial).unwrap();
+        copy(&sidecar_file, &sidecar_name("key-a.tar"));
+        unverified("key-a.tar", "not what its sidecar records");
+        // Shorter than published.
+        fs::write(dir.path().join("key-a.tar"), &tar[..tar.len() - 512]).unwrap();
+        unverified("key-a.tar", "bytes of the");
+
+        // 3. A whole, valid package under another key's file name, with its own sidecar renamed along.
+        copy(&package_file, "key-b.tar");
+        copy(&sidecar_file, &sidecar_name("key-b.tar"));
+        unverified("key-b.tar", "another key's");
+
+        // 4. The valid copy with its sidecar: adopted, with the digest and the key description that were published.
+        copy(&package_file, "key-a.tar");
+        match c.lookup("key-a.tar", None).unwrap() {
             Lookup::Hit { bytes, adopted } => {
                 assert_eq!(bytes, tar);
                 assert!(adopted);
@@ -825,32 +1000,82 @@ mod tests {
             Lookup::Miss(reason) => panic!("{reason}"),
         }
         let manifest = c.manifest().unwrap();
-        assert_eq!(manifest.entries["copied.tar"].size, tar.len() as u64);
-        assert_eq!(manifest.entries["copied.tar"].checksum, digest(&tar));
-        // Listed now: an ordinary hit, and it counts towards the cap like any entry.
-        assert!(matches!(c.lookup("copied.tar", None).unwrap(), Lookup::Hit { adopted: false, .. }));
+        let entry = &manifest.entries["key-a.tar"];
+        assert_eq!((entry.size, entry.checksum.as_str()), (tar.len() as u64, digest(&tar).as_str()));
+        assert_eq!(entry.about.as_ref().map(About::subject), Some("package Ship"));
+        // Listed now: an ordinary hit, and it counts towards the cap like any entry; eviction takes its sidecar too.
+        assert!(matches!(c.lookup("key-a.tar", None).unwrap(), Lookup::Hit { adopted: false, .. }));
         assert_eq!(c.evict(0).unwrap(), tar.len() as u64 + 14);
+        assert!(!dir.path().join("key-a.tar").exists() && !dir.path().join(sidecar_name("key-a.tar")).exists());
+        // The same rule for an index or a catalogue.
+        fs::write(dir.path().join("clips.x.bin"), b"anything").unwrap();
+        unverified("clips.x.bin", "no sidecar");
     }
+    /// A lost manifest is rebuilt from the files their sidecars vouch for, and from no others.
     #[test]
-    fn an_unlisted_incomplete_package_is_a_miss_and_is_removed() {
+    fn manifest_recovery_lists_only_what_a_sidecar_vouches_for() {
         let dir = tempfile::tempdir().unwrap();
         let c = Cache::new(dir.path()).unwrap();
-        c.write("other.tar", b"something else").unwrap();
-        let tar = package(&[7; 3000]);
-        // Cut short: not a tar at all.
-        fs::write(dir.path().join("short.tar"), &tar[..tar.len() - 512]).unwrap();
-        assert!(matches!(miss(&c, "short.tar", None), MissReason::Corrupt(why) if why.contains("not in the manifest")));
-        assert!(!dir.path().join("short.tar").exists());
-        // A copy that reserved its full length and has written only its start: zeros where entries should be.
-        let mut partial = tar.clone();
-        partial[1024..].fill(0);
-        fs::write(dir.path().join("partial.tar"), &partial).unwrap();
-        assert!(matches!(miss(&c, "partial.tar", None), MissReason::Corrupt(why) if why.contains("not a complete package")));
-        assert!(!dir.path().join("partial.tar").exists());
-        assert!(!c.manifest().unwrap().entries.contains_key("partial.tar"));
-        // An unlisted `.bin` is adopted as it is: its caller's decoding is its check, as for a listed one.
-        fs::write(dir.path().join("clips.x.bin"), b"anything").unwrap();
-        assert!(matches!(c.lookup("clips.x.bin", None).unwrap(), Lookup::Hit { adopted: true, .. }));
+        c.write("good.tar", b"published here").unwrap();
+        c.write("changed.tar", b"published here too").unwrap();
+        fs::write(dir.path().join("changed.tar"), b"then changed on disk").unwrap();
+        fs::write(dir.path().join("bare.tar"), b"never published").unwrap();
+        fs::remove_file(dir.path().join("manifest.json")).unwrap();
+        assert_eq!(c.manifest().unwrap().entries.keys().collect::<Vec<_>>(), ["good.tar"]);
+        assert_eq!(c.read("good.tar").unwrap().unwrap(), b"published here");
+    }
+    /// Cross-review round 1, finding 3: a run's pin is on record in the cache, so a write by any other process keeps
+    /// what the run used; the pin goes when its process does, and a reused process id is not that process.
+    #[test]
+    fn a_live_runs_pin_holds_against_another_process_and_goes_when_it_dies() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        for name in ["before.tar", "used-by-a.tar"] {
+            c.write(name, b"1234").unwrap();
+        }
+        used_at(&c, "before.tar", 10);
+        used_at(&c, "used-by-a.tar", 30);
+        // Run A: another process, alive, that began at 25 and has used the second entry.
+        #[cfg(windows)]
+        let mut a = std::process::Command::new("cmd").args(["/C", "ping -n 120 127.0.0.1 >NUL"]).spawn().unwrap();
+        #[cfg(not(windows))]
+        let mut a = std::process::Command::new("sleep").arg("120").spawn().unwrap();
+        let started = process_started(a.id()).expect("the child is running");
+        let mut manifest = c.manifest().unwrap();
+        manifest.pins.push(Pin { pid: a.id(), started, since: 25 });
+        // A stale pin under a live process id: the id of a process that is running, with another start time.
+        manifest.pins.push(Pin { pid: a.id(), started: started.wrapping_add(1), since: 0 });
+        c.save_manifest(&manifest).unwrap();
+        let names = |c: &Cache| c.manifest().unwrap().entries.keys().cloned().collect::<Vec<_>>();
+
+        // Process B (this one) has no pin of its own and writes over the cap: only what A did not use goes.
+        let b = Policy { override_cap: Some(5), ..Policy::default() };
+        c.write_with("b1.tar", b"5678", None, &b).unwrap();
+        assert_eq!(names(&c), ["b1.tar", "used-by-a.tar"], "A's entry survives, the stale pin protects nothing");
+        assert_eq!(c.manifest().unwrap().pins, [Pin { pid: a.id(), started, since: 25 }], "the reused id's pin is dropped");
+        assert_eq!((c.evicted_bytes(), c.over_cap_bytes()), (4, 3));
+
+        // A dies: its pin is cleared at the next operation, and its entries are ordinary again.
+        a.kill().unwrap();
+        a.wait().unwrap();
+        c.write_with("b2.tar", b"9abc", None, &b).unwrap();
+        assert!(c.manifest().unwrap().pins.is_empty());
+        assert_eq!(names(&c), ["b2.tar"]);
+    }
+    /// A process with a pin puts it on record at its first lookup, under its own identity.
+    #[test]
+    fn a_process_records_its_own_pin_at_its_first_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        let run = Policy { pin_since: Some(7), ..Policy::default() };
+        assert!(matches!(c.lookup_with("absent.tar", None, &run).unwrap(), Lookup::Miss(MissReason::Absent)));
+        let own = own_pin(7).unwrap();
+        assert_eq!(c.manifest().unwrap().pins, [own]);
+        assert_eq!(process_started(own.pid), Some(own.started));
+        // Once, however often it looks; a process without a pin records none.
+        c.lookup_with("absent.tar", None, &Policy { pin_since: Some(9), ..Policy::default() }).unwrap();
+        assert_eq!(c.manifest().unwrap().pins, [Pin { since: 9, ..own }]);
+        assert_eq!(process_started(u32::MAX - 7), None);
     }
     #[test]
     fn a_miss_says_why() {

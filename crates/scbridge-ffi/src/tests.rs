@@ -229,7 +229,23 @@ fn live_cache_stats_recovers_broken_manifest_and_handles_missing_manifest() {
         let bytes = stats.bytes;
         let hit = stats.last_hit;
         assert!(bytes > 0);
-        assert_eq!((stats.evicted_bytes, stats.over_cap_bytes), (0, 0));
+        // The size-negotiated snapshot: the same first fields, then the newer ones; it writes no more than the
+        // caller's size and says its own.
+        let mut full = 0usize;
+        let mut wide = sc_cache_info2 { evicted_bytes: 7, over_cap_bytes: 7, ..Default::default() };
+        let size = std::mem::size_of::<sc_cache_info2>();
+        assert_eq!(sc_cache_stats2(h, &mut wide, size, &mut full), sc_status::SC_STATUS_OK);
+        assert_eq!(full, size);
+        assert_eq!((wide.bytes, wide.entries, wide.cap_bytes, wide.enabled, wide.last_hit), (stats.bytes, stats.entries, stats.cap_bytes, stats.enabled, stats.last_hit));
+        assert_eq!((wide.evicted_bytes, wide.over_cap_bytes), (0, 0));
+        // An older caller's struct (sc_cache_info's size, the common prefix) inside a guarded buffer.
+        let old = std::mem::size_of::<sc_cache_info>();
+        let mut guarded = [0xA5u8; 64];
+        assert_eq!(sc_cache_stats2(h, guarded.as_mut_ptr().cast(), old, ptr::null_mut()), sc_status::SC_STATUS_OK);
+        assert_eq!(u64::from_ne_bytes(guarded[..8].try_into().unwrap()), stats.bytes);
+        assert!(guarded[old..].iter().all(|b| *b == 0xA5), "written past the caller's size");
+        assert_eq!(sc_cache_stats2(h, ptr::null_mut(), 0, &mut full), sc_status::SC_STATUS_OK);
+        assert_eq!(sc_cache_stats2(h, ptr::null_mut(), 8, &mut full), sc_status::SC_STATUS_INVALID_ARGUMENT);
         // The open's index lookup missed in the empty cache, and says why once.
         let events = |h| {
             let mut json = ptr::null_mut();

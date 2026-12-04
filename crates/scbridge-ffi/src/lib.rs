@@ -323,9 +323,38 @@ pub unsafe extern "C" fn sc_cache_stats(h: *mut sc_handle, out: *mut sc_cache_in
     }
 }
 
+/// sc_cache_stats with a size the caller states, so the snapshot can grow without writing past an older caller's
+/// struct: copies the first min(size, sizeof(sc_cache_info2)) bytes of the snapshot to out and stores
+/// sizeof(sc_cache_info2) of this library in full_size (NULL: not wanted). A caller built against a newer header
+/// than the library finds full_size smaller than its struct and must treat the fields beyond it as absent (they are
+/// left as the caller initialised them). out may be NULL only with size 0. Otherwise as sc_cache_stats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sc_cache_stats2(
+    h: *mut sc_handle,
+    out: *mut sc_cache_info2,
+    size: usize,
+    full_size: *mut usize,
+) -> sc_status {
+    unsafe {
+        run(h, || {
+            if out.is_null() && size != 0 {
+                return Err(boundary::Failure::invalid("NULL output"));
+            }
+            let stats = cache::stats2(handle(h)?)?;
+            let full = std::mem::size_of::<sc_cache_info2>();
+            // Byte-wise: the caller's storage may be shorter than the struct, and need not be initialised.
+            ptr::copy_nonoverlapping((&raw const stats).cast::<u8>(), out.cast::<u8>(), size.min(full));
+            if !full_size.is_null() {
+                full_size.write(full);
+            }
+            Ok(())
+        })
+    }
+}
+
 /// Return what the cache did since the last call (or since open) that explains its outcome, as a JSON array of
 /// strings in order, and forget it: "miss <subject>: <reason>" for every lookup that missed (absent; evicted, with
-/// its size, age and cap; key differs, with the parts of the key that differ; removed; corrupt) and
+/// its size, age and cap; key differs, with the parts of the key that differ; removed; corrupt; unverified) and
 /// "adopted <subject>: ..." for every file found on disk that the manifest did not list. Empty after a plain hit.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sc_cache_events(h: *mut sc_handle, out_json: *mut *mut c_char) -> sc_status {
@@ -334,7 +363,7 @@ pub unsafe extern "C" fn sc_cache_events(h: *mut sc_handle, out_json: *mut *mut 
 
 /// Evict LRU entries to cap_bytes and return bytes removed. Zero clears the disk cache.
 /// This is a one-shot eviction, and a pin does not hold against it; future core writes keep their own cap
-/// (sc_cache_info.cap_bytes).
+/// (sc_cache_info2.cap_bytes).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sc_cache_evict(
     h: *mut sc_handle,

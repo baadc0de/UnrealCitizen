@@ -88,21 +88,33 @@ typedef struct sc_blob {
 /*
  Manifest snapshot (payload bytes only, excluding manifest/lock files).
  last_hit reports the last successful core operation, including open/search.
- cap_bytes is the cap a write of this process evicts down to, not the last eviction request: the user's
- SCVIEWER_CACHE_CAP_GB, else the need this run states (SCVIEWER_CACHE_NEED_GB), else the need the cache's
- manifest records, else 20 GiB.
- evicted_bytes is what this session's writes evicted to stay under it (never an entry used since
- SCVIEWER_CACHE_PIN_SINCE); over_cap_bytes is what such pinned entries exceeded it by after the last write.
+ cap_bytes is core's automatic write cap, not the last eviction request.
  */
 typedef struct sc_cache_info {
   uint64_t bytes;
   uint64_t entries;
   uint64_t cap_bytes;
-  uint64_t evicted_bytes;
-  uint64_t over_cap_bytes;
   uint32_t enabled;
   uint32_t last_hit;
 } sc_cache_info;
+
+/*
+ sc_cache_stats2's snapshot: sc_cache_info's fields first, unchanged, then what later versions add. It only ever
+ grows at its end; a caller passes the size of the struct it was compiled with and reads no further.
+ cap_bytes is the cap a write of this process evicts down to: the user's SCVIEWER_CACHE_CAP_GB, else the need this
+ run states (SCVIEWER_CACHE_NEED_GB), else the need the cache's manifest records, else 20 GiB.
+ evicted_bytes is what this session's writes evicted to stay under it (never an entry a live run has pinned);
+ over_cap_bytes is what pinned entries exceeded it by after the last write.
+ */
+typedef struct sc_cache_info2 {
+  uint64_t bytes;
+  uint64_t entries;
+  uint64_t cap_bytes;
+  uint32_t enabled;
+  uint32_t last_hit;
+  uint64_t evicted_bytes;
+  uint64_t over_cap_bytes;
+} sc_cache_info2;
 
 /*
  May fire from worker/rayon threads as well as the calling thread.
@@ -271,9 +283,21 @@ enum sc_status sc_material_effect(struct sc_handle *h,
 enum sc_status sc_cache_stats(struct sc_handle *h, struct sc_cache_info *out);
 
 /*
+ sc_cache_stats with a size the caller states, so the snapshot can grow without writing past an older caller's
+ struct: copies the first min(size, sizeof(sc_cache_info2)) bytes of the snapshot to out and stores
+ sizeof(sc_cache_info2) of this library in full_size (NULL: not wanted). A caller built against a newer header
+ than the library finds full_size smaller than its struct and must treat the fields beyond it as absent (they are
+ left as the caller initialised them). out may be NULL only with size 0. Otherwise as sc_cache_stats.
+ */
+enum sc_status sc_cache_stats2(struct sc_handle *h,
+                               struct sc_cache_info2 *out,
+                               size_t size,
+                               size_t *full_size);
+
+/*
  Return what the cache did since the last call (or since open) that explains its outcome, as a JSON array of
  strings in order, and forget it: "miss <subject>: <reason>" for every lookup that missed (absent; evicted, with
- its size, age and cap; key differs, with the parts of the key that differ; removed; corrupt) and
+ its size, age and cap; key differs, with the parts of the key that differ; removed; corrupt; unverified) and
  "adopted <subject>: ..." for every file found on disk that the manifest did not list. Empty after a plain hit.
  */
 enum sc_status sc_cache_events(struct sc_handle *h,
@@ -282,7 +306,7 @@ enum sc_status sc_cache_events(struct sc_handle *h,
 /*
  Evict LRU entries to cap_bytes and return bytes removed. Zero clears the disk cache.
  This is a one-shot eviction, and a pin does not hold against it; future core writes keep their own cap
- (sc_cache_info.cap_bytes).
+ (sc_cache_info2.cap_bytes).
  */
 enum sc_status sc_cache_evict(struct sc_handle *h,
                               uint64_t cap_bytes,

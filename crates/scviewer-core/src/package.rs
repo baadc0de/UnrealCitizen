@@ -58,23 +58,6 @@ pub(crate) fn to_tar(package: DecomposedExport) -> Result<Vec<u8>> {
     debug_assert_eq!(bytes.len() as u64, size, "the tar was presized to its exact length");
     Ok(bytes)
 }
-/// [`validate_tar`], and the file is nothing but those entries and the terminator. A file being copied can have its
-/// full length already and only its start written (zeros after): that passes `validate_tar` as a shorter package, so
-/// a file the cache adopts (`Cache::lookup`) must pass this.
-pub(crate) fn validate_complete_tar(bytes: &[u8]) -> Result<()> {
-    validate_tar(bytes)?;
-    let mut end = 0;
-    for entry in tar::Archive::new(bytes).entries()? {
-        let entry = entry?;
-        end = entry.raw_file_position() + entry.size().div_ceil(512) * 512;
-    }
-    ensure!(
-        end + 1024 == bytes.len() as u64,
-        "its entries end at byte {end} of {}",
-        bytes.len()
-    );
-    Ok(())
-}
 /// Reject truncated or structurally invalid packages even after manifest recovery.
 pub(crate) fn validate_tar(bytes: &[u8]) -> Result<()> {
     ensure!(
@@ -289,34 +272,11 @@ pub(crate) mod tests {
         };
         let bytes = to_tar(p.clone()).unwrap();
         assert_eq!(bytes.capacity(), bytes.len());
-        validate_complete_tar(&bytes).unwrap();
+        validate_tar(&bytes).unwrap();
         let dir = tempfile::tempdir().unwrap();
         unpack(&bytes, dir.path()).unwrap();
         for f in p.files {
             assert_eq!(std::fs::read(dir.path().join(f.relative_path)).unwrap(), f.bytes);
         }
-    }
-    #[test]
-    fn a_package_with_zeros_where_entries_should_be_is_not_complete() {
-        let p = DecomposedExport {
-            files: vec![
-                ExportedFile {
-                    relative_path: "Packages/a/scene.json".into(),
-                    bytes: b"{}".to_vec(),
-                    kind: ExportedFileKind::PackageManifest,
-                },
-                ExportedFile {
-                    relative_path: "Data/a.glb".into(),
-                    bytes: vec![1; 2000],
-                    kind: ExportedFileKind::MeshAsset,
-                },
-            ],
-        };
-        let mut bytes = to_tar(p).unwrap();
-        validate_complete_tar(&bytes).unwrap();
-        // A copy that has its length and only its first entry: still a tar, of one entry.
-        bytes[1024..].fill(0);
-        validate_tar(&bytes).unwrap();
-        assert!(validate_complete_tar(&bytes).is_err());
     }
 }

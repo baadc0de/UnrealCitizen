@@ -512,9 +512,11 @@ FSCCacheStats FSCBridgeClient::CacheStats()
 FSCCacheStats FSCBridgeClient::CacheStatsLocked(bool bTakeEvents)
 {
     FSCCacheStats Stats;
-    sc_cache_info Info;
+    // The size-negotiated snapshot: the library writes no more than this struct's size, and a library older than
+    // this header leaves the newer fields as zeroed here.
+    sc_cache_info2 Info;
     FMemory::Memzero(Info);
-    const sc_status Status = Handle ? sc_cache_stats(Handle, &Info) : SC_STATUS_INVALID_ARGUMENT;
+    const sc_status Status = Handle ? sc_cache_stats2(Handle, &Info, sizeof(Info), nullptr) : SC_STATUS_INVALID_ARGUMENT;
     if (Status == SC_STATUS_PANIC)
     {
         bool bPanicked;

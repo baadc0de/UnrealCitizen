@@ -203,7 +203,7 @@ impl Session {
         self.cache.as_ref().map_or(0, |c| c.evicted_bytes())
     }
     /// What the cache did since the session opened that explains its outcome, in order: `miss <subject>: <reason>`
-    /// for every lookup that missed (absent, evicted, key differs, removed, corrupt; [`MissReason`]) and
+    /// for every lookup that missed (absent, evicted, key differs, removed, corrupt, unverified; [`MissReason`]) and
     /// `adopted <subject>: ...` for every file on disk the manifest did not list.
     pub fn cache_events(&self) -> Vec<String> {
         self.cache_events.borrow().clone()

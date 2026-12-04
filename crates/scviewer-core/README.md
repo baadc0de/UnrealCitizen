@@ -121,10 +121,15 @@ Publication is atomic; a process lock serializes cache reads, writes and evictio
 on stderr).
 Writes evict least recently used entries down to the cap: `SCVIEWER_CACHE_CAP_GB` (the user's override), else
 `SCVIEWER_CACHE_NEED_GB` (what a run states it needs; prep sets it), else the need recorded in the manifest, else
-20 GiB; entries used since `SCVIEWER_CACHE_PIN_SINCE` (unix seconds; prep sets it to its start) are never evicted.
+20 GiB; entries used since `SCVIEWER_CACHE_PIN_SINCE` (unix seconds; prep sets it to its start) are never evicted,
+by this process or any other: each process with a pin records it in the manifest (process id, process start time,
+since when), every writer honours the pins of the processes still running, and a dead process's pin is dropped.
 Corrupt/outdated entries are removed and rebuilt as misses, each miss with its reason (`Session::cache_events`).
-A file on disk that the manifest does not list (a copied cache) is adopted when it is a complete package. Malformed
-manifests are reconstructed from cache-owned files; orphan `.tmp*` files are removed.
+Every published file has a sidecar, `<name>.meta` (its key, size, SHA-256 and what the key was made of), written
+atomically after the file. A file on disk that the manifest does not list (a copied cache) is adopted only when its
+sidecar names its key and records its size and digest; anything else is refused and reported (`unverified: …`).
+Malformed manifests are reconstructed from the cache-owned files their sidecars vouch for; orphan `.tmp*` files are
+removed.
 Files are synced before atomic publication. Filesystem access failures are reported. Existing files at identical output paths are replaced when unpacking;
 unrelated files under a shared export root remain intact.
 
