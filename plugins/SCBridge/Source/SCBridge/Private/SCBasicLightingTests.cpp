@@ -53,6 +53,18 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCBasicLightingShadows, "SCBridge.Look.BasicLi
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSCBasicLightingShadows::RunTest(const FString&)
 {
+    // The rules (pure): authored casters always; every light and no confinement only while MegaLights traces the shadows.
+    for (int32 Case = 0; Case < 8; ++Case)
+    {
+        const bool bAuthored = Case & 1, bAll = Case & 2, bMegaLights = Case & 4;
+        TestEqual(*FString::Printf(TEXT("casts: authored=%d all=%d megalights=%d"), bAuthored, bAll, bMegaLights),
+                  FSCLights::CastsShadow(bAuthored, bAll, bMegaLights), bAuthored || (bAll && bMegaLights));
+    }
+    TestFalse(TEXT("the look with MegaLights: not confined"), FSCLights::ConfinesToRooms(false, true));
+    TestTrue(TEXT("the look without MegaLights: confined"), FSCLights::ConfinesToRooms(false, false));
+    TestTrue(TEXT("the setting confines with MegaLights"), FSCLights::ConfinesToRooms(true, true));
+    TestTrue(TEXT("the setting confines without MegaLights"), FSCLights::ConfinesToRooms(true, false));
+
     // The look as shipped (D15): every light casts, no room confinement. Both hold only while MegaLights traces the shadows.
     USCViewerSettings* Settings = USCViewerSettings::Get();
     const bool bSavedAll = Settings->bShadowAllLights, bSavedConfine = Settings->bConfineLightsToRooms;

@@ -264,10 +264,10 @@ editor host (`SCViewerEditor -game`) keeps all three.
 What the download renders:
 - **Hardware ray tracing:**
   - MegaLights, with ray-traced Lumen GI and reflections.
-  - Traced short-range AO within the segment budget (`SCLook::UpdateShortRangeAO`).
+  - Contact occlusion is the game's SSDO at every scene size; traced Lumen short-range AO only as the diagnostic `sc.Look.ShortRangeAO 1` (`SCLook::UpdateShortRangeAO`).
 - **Without it ("Basic lighting", `SCLook::ApplyBasicLighting`):**
   - MegaLights and ray-traced Lumen switch themselves off.
-  - Every light keeps a virtual shadow map, with up to 32 filtered per pixel (`r.Shadow.Virtual.OnePassProjection.MaxLightsPerPixel`). The engine default of 16 overflowed in dense hangar views.
+  - Only the lights the game authored as shadow casters keep a virtual shadow map (`FSCLights::CastsShadow`; the look's "every light casts" needs MegaLights), with up to 32 filtered per pixel (`r.Shadow.Virtual.OnePassProjection.MaxLightsPerPixel`). Area-only lights are confined to their room's lighting channel in exchange (`FSCLights::ConfinesToRooms`, the WP-L1 rule), since an unshadowed light would pass through walls.
   - The game's SSDO stays on.
   - Lumen GI and reflections trace the screen only: no distance fields means no world-space traces.
   - Dynamic resolution keeps the GPU time within 60 fps (its 15 ms target: 16.7 ms less the engine's 10 % headroom) between 50 % and 100 %, with TSR (DLSS is not in the release). It cannot help a CPU-bound frame. `r.ScreenPercentage` has no effect while it runs; RPC `/screenshot` and `/record` hold it at full resolution while they capture.

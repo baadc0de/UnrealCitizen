@@ -5,6 +5,7 @@
 #include "SCVehicle.h"
 #include "SCImportLog.h"
 #include "SCLights.h"
+#include "SCLightJson.h"
 #include "SCRigComponent.h"
 #include "Components/LightComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -359,6 +360,38 @@ void FSCLightAreas::SetChannel(UPrimitiveComponent* Component, int32 Channel)
     if (Component) Component->SetLightingChannels(Channel == 0, Channel == 1, Channel == 2);
 }
 
+int32 FSCLightAreas::ConfineLights(ASCVehicle* Vehicle, int32* OutInside, int32* OutOutside, int32* OutEverywhere)
+{
+    int32 Inside = 0, Outside = 0, Everywhere = 0;
+    // No rooms (Apply left such a vehicle alone): its lights keep the channels they have.
+    if (Vehicle && !Vehicle->LightRoomChannels.IsEmpty())
+    {
+        // The look (D15) confines nothing: every light is shadowed there, so walls contain the light. Without MegaLights
+        // only the authored casters are (FSCLights::CastsShadow), and the rooms' channels do what the walls cannot.
+        const bool bConfine = FSCLights::ConfinesToRooms(USCViewerSettings::Get()->bConfineLightsToRooms, SCLightJson::MegaLightsActive());
+        for (const FSCImportedLightState& State : Vehicle->LightStates)
+        {
+            ULightComponent* Light = State.Component;
+            if (!Light) continue;
+            if (!State.bAreaOnly || !bConfine)
+            {
+                Light->SetLightingChannels(true, true, true);
+                ++Everywhere;
+            }
+            else
+            {
+                const int32 Channel = State.bInsideArea ? Vehicle->LightRoomChannels.FindRef(State.AreaRoom) : 0;
+                Light->SetLightingChannels(Channel == 0, Channel == 1, Channel == 2);
+                ++(State.bInsideArea ? Inside : Outside);
+            }
+        }
+    }
+    if (OutInside) *OutInside = Inside;
+    if (OutOutside) *OutOutside = Outside;
+    if (OutEverywhere) *OutEverywhere = Everywhere;
+    return Inside + Outside;
+}
+
 void FSCLightAreas::Apply(ASCVehicle* Vehicle)
 {
     if (!Vehicle) return;
@@ -404,24 +437,11 @@ void FSCLightAreas::Apply(ASCVehicle* Vehicle)
     Vehicle->LightRoomChannels = ColorRooms(Rooms, Reach, Conflicts);
     // Area-only lights take their room's channel (0 outside); everything else is the game's AffectsEverything.
     int32 LightsInside = 0, LightsOutside = 0, LightsEverywhere = 0;
-    for (FSCImportedLightState& State : Vehicle->LightStates)
-    {
-        ULightComponent* Light = State.Component;
-        if (!Light) continue;
-        if (!State.bAreaOnly || !USCViewerSettings::Get()->bConfineLightsToRooms) // look (D15): no confinement
-        {
-            Light->SetLightingChannels(true, true, true);
-            ++LightsEverywhere;
-        }
-        else
-        {
-            const int32 Channel = State.bInsideArea ? Vehicle->LightRoomChannels.FindRef(State.AreaRoom) : 0;
-            Light->SetLightingChannels(Channel == 0, Channel == 1, Channel == 2);
-            ++(State.bInsideArea ? LightsInside : LightsOutside);
-        }
-        UE_LOG(LogSCImport, Verbose, TEXT("LIGHT_AREA_LIGHT name=%s owner=%s area_only=%d room=%s"), *State.Name, *State.OwnerEntity,
-               State.bAreaOnly, *RoomNames.FindRef(State.AreaRoom));
-    }
+    ConfineLights(Vehicle, &LightsInside, &LightsOutside, &LightsEverywhere);
+    for (const FSCImportedLightState& State : Vehicle->LightStates)
+        if (State.Component)
+            UE_LOG(LogSCImport, Verbose, TEXT("LIGHT_AREA_LIGHT name=%s owner=%s area_only=%d room=%s"), *State.Name, *State.OwnerEntity,
+                   State.bAreaOnly, *RoomNames.FindRef(State.AreaRoom));
     // Surfaces: the game gates per pixel; a component is inside when most of its sampled vertices are inside a room
     // (WP-U3b vote) and then takes the room most of those are in (ties: room order). Samples landing in another
     // channel than their component's are counted: the residual of per-component channels against per-pixel volumes.

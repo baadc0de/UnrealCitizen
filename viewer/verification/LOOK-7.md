@@ -1,5 +1,9 @@
 # LOOK-7 — short-range AO by ray-tracing budget; the RSI Galaxy (2026-11-13)
 
+> Superseded 2026-12-04 (holistic review REND-1; plan D15): the game SSDO owns contact occlusion at every scene size.
+> The segment budget (`TracedShortRangeAOMaxSegments`) is gone; traced short-range AO is off unless
+> `sc.Look.ShortRangeAO 1` asks for it (a diagnostic, for one session). The finding below still describes that pass.
+
 ## Finding: traced short-range AO rebuilds the material SBT every frame on Vulkan
 
 LOOK-1 traced Lumen's short-range AO with hardware ray tracing (`r.Lumen.ScreenProbeGather.ShortRangeAO.HardwareRayTracing=1`,

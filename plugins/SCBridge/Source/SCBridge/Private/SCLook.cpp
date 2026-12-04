@@ -48,6 +48,11 @@
 #include "SceneManagement.h"
 #include "Containers/Ticker.h"
 #include "AutoExposureConversion.h"
+#include "Engine/Engine.h"
+#include "GameFramework/GameUserSettings.h"
+#include "Misc/AgentMode.h"
+#include "Misc/App.h"
+#include "RHI.h"
 
 static FAutoConsoleCommandWithWorldAndArgs GSCLookPP(
     TEXT("sc.Look.PP"), TEXT("sc.Look.PP <PostProcessSettings field> <value>: set it (and its override) on every unbound post-process volume"),
@@ -254,9 +259,11 @@ static FAutoConsoleCommandWithWorldAndArgs GSCLookExposure(
     }));
 
 // sc.Look.SSDO <game|off>: the game's screen-space directional occlusion (fixture radius, strength and amounts on the engine fork's SSDO,
-// WP-E1 E1-7; it replaces Lumen's short-range AO term by term) or none (the look, D15). Also the setting later volumes are installed with.
+// WP-E1 E1-7; it replaces Lumen's short-range AO term by term: the look, owner 2026-11-19, and the one owner of contact occlusion,
+// plan D15) or none (diagnostics: Lumen's screen-space short-range AO returns). Also the setting later volumes are installed with.
 static FAutoConsoleCommandWithWorldAndArgs GSCLookSSDO(
-    TEXT("sc.Look.SSDO"), TEXT("sc.Look.SSDO <game|off>: the game's screen-space directional occlusion on the viewer volume, or none (the look)"),
+    TEXT("sc.Look.SSDO"),
+    TEXT("sc.Look.SSDO <game|off>: the game's screen-space directional occlusion on the viewer volume (the look), or none (diagnostics)"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
         const bool bGame = Args.IsValidIndex(0) && (Args[0] == TEXT("game") || Args[0] == TEXT("1"));
         USCViewerSettings::Get()->bStarEngineSSDO = bGame;
@@ -407,12 +414,50 @@ static bool UpdateRunQuality()
     return true;
 }
 
+// The player's frame cap (holistic review REND-6): an interactive run draws no more frames than the cap. Uncapped, a ~7 ms
+// frame runs at ~140 fps, holds the GPU at 100 % and competes with the stream encoder on the same GPU (the owner views
+// demos as a 60 fps stream). Console: sc.Look.FrameCap <fps> (0 = none, -1 = the settings again); `t.MaxFPS <n>` at the
+// console or on the command line outranks all of it, which is how routes and benchmarks stay uncapped.
+static TAutoConsoleVariable<int32> CVarFrameCap(
+    TEXT("sc.Look.FrameCap"), -1,
+    TEXT("Frame cap of an interactive run in fps: -1 the settings (the engine's FrameRateLimit when set, else "
+         "USCViewerSettings::FrameRateLimit, 60 by default), 0 none. A t.MaxFPS set at the console or on the command line wins."));
+
+float SCLook::FrameCap(int32 ConsoleCap, float EngineLimit, int32 ViewerLimit)
+{
+    if (ConsoleCap >= 0) return float(ConsoleCap);
+    return EngineLimit > 0.f ? EngineLimit : float(FMath::Max(ViewerLimit, 0));
+}
+
+// Every tick: the engine re-applies its own (unset) limit over ours whenever it applies the user settings.
+static void FollowFrameCap()
+{
+    // A player's run only: not the editor (PIE runs at the editor's rate), commandlets, automation (-unattended, the RPC
+    // harness's off-screen agent mode, -nullrhi), benchmarks or scripted routes, whose waits count frames.
+    static const bool bPlayer = [] {
+        FString Route;
+        return !GIsEditor && !IsRunningCommandlet() && !GUsingNullRHI && !FApp::IsUnattended() && !FApp::IsBenchmarking() &&
+               !UE::AgentMode::IsEnabled() && !FParse::Value(FCommandLine::Get(), TEXT("SCScript="), Route);
+    }();
+    if (!bPlayer || !GEngine) return;
+    static IConsoleVariable* MaxFPS = IConsoleManager::Get().FindConsoleVariable(TEXT("t.MaxFPS"));
+    if (!MaxFPS || (MaxFPS->GetFlags() & ECVF_SetByMask) > ECVF_SetByGameSetting) return; // set at the console or the command line: theirs
+    const UGameUserSettings* User = GEngine->GetGameUserSettings();
+    const float Cap = SCLook::FrameCap(CVarFrameCap.GetValueOnGameThread(), User ? User->GetFrameRateLimit() : 0.f,
+                                       USCViewerSettings::Get()->FrameRateLimit);
+    if (MaxFPS->GetFloat() == Cap) return;
+    MaxFPS->Set(Cap, ECVF_SetByGameSetting);
+    UE_LOG(LogTemp, Display, TEXT("LOOK frame_cap fps=%g (sc.Look.FrameCap %d, engine limit %g, viewer limit %d)"), Cap,
+           CVarFrameCap.GetValueOnGameThread(), User ? User->GetFrameRateLimit() : 0.f, USCViewerSettings::Get()->FrameRateLimit);
+}
+
 void SCLook::FollowQualityChanges()
 {
     if (UpdateRunQuality())
         UE_LOG(LogTemp, Display, TEXT("LOOK run_quality reapplied gi=%d reflections=%d (saved gi=%d reflections=%d)"),
                RunLevels(GRunFrom).GlobalIlluminationQuality, RunLevels(GRunFrom).ReflectionQuality,
                GRunFrom.GlobalIlluminationQuality, GRunFrom.ReflectionQuality);
+    FollowFrameCap();
 }
 
 void SCLook::EndRunQuality()
@@ -475,8 +520,10 @@ void SCLook::ApplyBasicLighting()
     auto Set = [&Console](const TCHAR* Name, float Value) {
         if (IConsoleVariable* Var = Console.FindConsoleVariable(Name)) Var->Set(Value, ECVF_SetByCode);
     };
-    // Every light keeps its virtual shadow map; up to 32 lights per pixel get filtered shadows (the engine's maximum; 16
-    // overflowed in dense hangar views and left the lights beyond them unshadowed there).
+    // Only the authored casters keep a virtual shadow map here (FSCLights::CastsShadow: the look's "every light casts" needs
+    // MegaLights; a hangar has hundreds of lights) and area-only lights are confined to their rooms in exchange
+    // (FSCLights::ConfinesToRooms). Up to 32 lights per pixel get filtered shadows (the engine's maximum; 16 overflowed in
+    // dense hangar views while every light cast).
     Set(TEXT("r.Shadow.Virtual.OnePassProjection.MaxLightsPerPixel"), 32);
     // Dynamic resolution holds 60 fps on the mid-range GPUs this path serves, down to half resolution (TSR upsamples); a
     // GPU that holds 60 fps renders at full resolution.
@@ -493,22 +540,25 @@ void SCLook::ApplyBasicLighting()
     UE_LOG(LogTemp, Display, TEXT("LOOK basic_lighting vsm_lights_per_pixel=32 dynamic_res=60fps min_screen_percentage=50 megalights=off"));
 }
 
-static int32 GShortRangeAOOverride = -1; // sc.Look.ShortRangeAO: -1 auto (budget), 0 screen space, 1 traced
+static bool GTracedShortRangeAO = false; // sc.Look.ShortRangeAO 1: the diagnostic, for this session
 void SCLook::UpdateShortRangeAO(UWorld* World)
 {
+    // One owner of contact occlusion at every scene size (plan D15, holistic review REND-1): the game SSDO, which replaces
+    // Lumen's short-range AO term by term, so with it on Lumen computes none. The traced variant is the one the SSDO does
+    // not replace (the engine keeps UE's path there and the SSDO only its direct term), so it stays off unless asked for.
+    if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.ScreenProbeGather.ShortRangeAO.HardwareRayTracing")))
+        Var->Set(GTracedShortRangeAO ? 1 : 0, ECVF_SetByCode);
     int32 Primitives = 0;
     const int64 Segments = RayTracingSegments(World, &Primitives);
-    const int32 Budget = USCViewerSettings::Get()->TracedShortRangeAOMaxSegments;
-    const bool bTraced = GShortRangeAOOverride >= 0 ? GShortRangeAOOverride != 0 : (Budget < 0 || Segments <= Budget);
-    if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.ScreenProbeGather.ShortRangeAO.HardwareRayTracing")))
-        Var->Set(bTraced ? 1 : 0, ECVF_SetByCode);
-    UE_LOG(LogTemp, Display, TEXT("LOOK short_range_ao=%s rt_segments=%lld rt_primitives=%d budget=%d override=%d"), bTraced ? TEXT("traced") : TEXT("screen"),
-           Segments, Primitives, Budget, GShortRangeAOOverride);
+    UE_LOG(LogTemp, Display, TEXT("LOOK short_range_ao=%s ssdo=%d rt_segments=%lld rt_primitives=%d"),
+           GTracedShortRangeAO ? TEXT("traced") : TEXT("screen"), USCViewerSettings::Get()->bStarEngineSSDO, Segments, Primitives);
 }
 static FAutoConsoleCommandWithWorldAndArgs GSCLookShortRangeAO(
-    TEXT("sc.Look.ShortRangeAO"), TEXT("sc.Look.ShortRangeAO [auto|0|1]: short-range AO by ray-tracing budget, screen space, or traced"),
+    TEXT("sc.Look.ShortRangeAO"),
+    TEXT("sc.Look.ShortRangeAO [0|1]: 1 traces Lumen's short-range AO with hardware ray tracing in place of the SSDO's ambient and "
+         "reflection occlusion (diagnostic, this session); 0 the look: the game SSDO, or Lumen's screen-space AO with sc.Look.SSDO off"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
-        if (Args.IsValidIndex(0)) GShortRangeAOOverride = Args[0] == TEXT("auto") ? -1 : FCString::Atoi(*Args[0]) != 0;
+        if (Args.IsValidIndex(0)) GTracedShortRangeAO = FCString::Atoi(*Args[0]) != 0;
         SCLook::UpdateShortRangeAO(World);
     }));
 

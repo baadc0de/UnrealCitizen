@@ -16,6 +16,24 @@ class SCBRIDGE_API FSCLights
 public:
     /** Component tag prefix naming the entity an attached light rides (`parent_entity_id`, WP-P5). */
     static constexpr const TCHAR* RidesTagPrefix = TEXT("SCRides:");
+    /** Whether a local light casts shadows. The authored casters always do. Every light (the look, D15:
+     *  USCViewerSettings::bShadowAllLights) does only while MegaLights shades the lights, which traces their shadows at a
+     *  fixed cost; without it (no hardware ray tracing: Basic lighting) each caster is a virtual shadow map, and a hangar
+     *  has hundreds of lights. Pure; the importer, RefreshShadows and Verify all use it. */
+    static constexpr bool CastsShadow(bool bAuthoredCaster, bool bShadowAllLights, bool bMegaLightsActive)
+    {
+        return bAuthoredCaster || (bShadowAllLights && bMegaLightsActive);
+    }
+    /** Whether area-only lights are confined to their room's lighting channel (WP-L1): the setting
+     *  (USCViewerSettings::bConfineLightsToRooms, off in the look because every light is shadowed there), and always
+     *  without MegaLights, where the unauthored lights cast no shadow and would pass through walls. Pure. */
+    static constexpr bool ConfinesToRooms(bool bConfineLightsToRooms, bool bMegaLightsActive)
+    {
+        return bConfineLightsToRooms || !bMegaLightsActive;
+    }
+    /** The light policy of the machine the vehicle now runs on (after every load; a prepared level saved the policy of the
+     *  machine that prepared it): Vehicle->bMegaLightsActive, each local light's shadow (CastsShadow) and each light's
+     *  lighting channels (FSCLightAreas::ConfineLights). */
     static void RefreshShadows(ASCVehicle* Vehicle);
     /** Put the light's authored state StateKey (`defaultState`, `auxiliaryState`, `emergencyState`, ...) on light Index of
      *  Vehicle->LightStates: intensity (StateCandela), colour and style. False when the light authors no such state. */

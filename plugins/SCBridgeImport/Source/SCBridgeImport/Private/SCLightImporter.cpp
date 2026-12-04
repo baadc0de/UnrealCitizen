@@ -196,7 +196,9 @@ void FSCLightImporter::Build(const FSCPackageSource& Source, const FSCSceneInsta
             Local->SetIntensityUnits(ELightUnits::Candelas);
             const double Radius = FMath::Max(0., LightNumber(J, TEXT("radius_m")));
             Local->SetAttenuationRadius(Radius * 100);
-            Local->SetCastShadows(State.bFallbackShadow || USCViewerSettings::Get()->bShadowAllLights); // look: every light (D15)
+            // The look (D15): every light, while MegaLights traces the shadows; else the authored casters (FSCLights::CastsShadow).
+            Local->SetCastShadows(
+                FSCLights::CastsShadow(State.bFallbackShadow, USCViewerSettings::Get()->bShadowAllLights, Vehicle->bMegaLightsActive));
             // GetLightForcedDistanceFade: every light fades over the last forcedFalloffFraction of its radius (the fixture), in
             // place of UE's (1 - (d / R)^4)^2 (engine fork, WP-E1 E1-2).
             Local->SetRangeFade(ELightRangeFade::SquaredLinearTail, float(FSCStarEngine::Get().ForcedFadeFraction));

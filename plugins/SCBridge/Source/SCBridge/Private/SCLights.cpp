@@ -1,6 +1,7 @@
 // WP-O1-4c-3a: the runtime half of the lights (SCLights.h), split from SCLightImporter.cpp.
 #include "SCLights.h"
 #include "SCLightJson.h"
+#include "SCLightAreas.h"
 #include "Dom/JsonObject.h"
 #include "EngineUtils.h"
 #include "SCViewerSettings.h"
@@ -214,13 +215,16 @@ bool FSCLights::ApplyState(ASCVehicle* Vehicle, int32 Index, FName StateKey)
 void FSCLights::RefreshShadows(ASCVehicle* Vehicle)
 {
     Vehicle->bMegaLightsActive = MegaLightsActive();
+    const bool bShadowAll = USCViewerSettings::Get()->bShadowAllLights;
     for (const auto& State : Vehicle->LightStates)
         if (auto* Local = Cast<ULocalLightComponent>(State.Component))
-            Local->SetCastShadows(State.bFallbackShadow || USCViewerSettings::Get()->bShadowAllLights);
+            Local->SetCastShadows(CastsShadow(State.bFallbackShadow, bShadowAll, Vehicle->bMegaLightsActive));
+    FSCLightAreas::ConfineLights(Vehicle);
 }
 
 static FAutoConsoleCommandWithWorldAndArgs GSCLookShadowAll(
-    TEXT("sc.Look.ShadowAll"), TEXT("sc.Look.ShadowAll <0|1>: every ship light casts shadows (look) or only the authored casters"),
+    TEXT("sc.Look.ShadowAll"),
+    TEXT("sc.Look.ShadowAll <0|1>: every ship light casts shadows (the look; only while MegaLights is active) or only the authored casters"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
         USCViewerSettings::Get()->bShadowAllLights = !Args.IsValidIndex(0) || FCString::Atoi(*Args[0]) != 0;
         int32 Vehicles = 0;
