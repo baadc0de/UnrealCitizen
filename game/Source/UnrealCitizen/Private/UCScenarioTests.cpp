@@ -14,6 +14,10 @@
 #include "UCScenario.h"
 #include "Cargo/SCCargoFxMapping.h"
 #include "UCScenarioSubsystem.h"
+#include "UCSettings.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -707,6 +711,77 @@ bool FUCPreparedLevelsTest::RunTest(const FString&)
     TestFalse(TEXT("an index past the paints"), USCViewerSubsystem::ResolvePaint(Paints, TEXT("2"), Index));
     TestFalse(TEXT("a name of none"), USCViewerSubsystem::ResolvePaint(Paints, TEXT("Wikelo"), Index));
     return true;
+}
+
+// GAME-1: a scenario belongs to the world it started in. A world change while it loads, starts or runs fails it with
+// that reason (not with whichever check trips first on the new world's empty scene), and the cargo setup is not handed to
+// the next world.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCScenarioWorldTest, "SCBridge.Scenario.WorldChange",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FUCScenarioWorldTest::RunTest(const FString&)
+{
+    using S = UUCScenarioSubsystem;
+    using EStep = S::EWorldStep;
+    UWorld* A = UWorld::CreateWorld(EWorldType::Game, false);
+    UWorld* B = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT
+    {
+        A->DestroyWorld(false);
+        B->DestroyWorld(false);
+    };
+    // The rule.
+    for (const S::EState Active : {S::EState::Loading, S::EState::Starting, S::EState::Running})
+    {
+        const FString In = FString(TEXT(" (")) + S::StateName(Active) + TEXT(")");
+        TestTrue(TEXT("no world yet: wait") + In, S::WorldStep(Active, false, false, nullptr, nullptr, false) == EStep::Wait);
+        TestTrue(TEXT("a world that does not play yet (the engine's placeholder): wait") + In, S::WorldStep(Active, false, false, nullptr, A, false) == EStep::Wait);
+        TestTrue(TEXT("the first world that plays is the run's") + In, S::WorldStep(Active, false, false, nullptr, A, true) == EStep::Bind);
+        TestTrue(TEXT("the same world: keep") + In, S::WorldStep(Active, true, false, A, A, true) == EStep::Keep);
+        TestTrue(TEXT("another world: lost") + In, S::WorldStep(Active, true, false, A, B, true) == EStep::Lost);
+        TestTrue(TEXT("its world cleaned up and replaced at the same address: lost") + In, S::WorldStep(Active, true, true, A, A, true) == EStep::Lost);
+        TestTrue(TEXT("its world gone (the weak pointer reads null): lost") + In, S::WorldStep(Active, true, false, nullptr, B, true) == EStep::Lost);
+    }
+    for (const S::EState Idle : {S::EState::None, S::EState::Refused, S::EState::Failed})
+        TestTrue(FString(TEXT("nothing of a run to lose in state ")) + S::StateName(Idle), S::WorldStep(Idle, true, true, A, B, true) == EStep::Keep);
+
+    // The subsystem: its world's cleanup takes the cargo setup away at once, and the next tick fails the run with the reason.
+    AddExpectedError(TEXT("SCENARIO_FAILED id= the world changed while the scenario ran"), EAutomationExpectedErrorFlags::Contains, 1);
+    UUCSettings* Settings = UUCSettings::Get();
+    const FString SavedJson = Settings->ScenarioCargoJson, SavedProblem = Settings->ScenarioCargoProblem;
+    const TMap<FString, FString> SavedLevels = Settings->ScenarioCargoLevels;
+    ON_SCOPE_EXIT
+    {
+        Settings->ScenarioCargoJson = SavedJson;
+        Settings->ScenarioCargoLevels = SavedLevels;
+        Settings->ScenarioCargoProblem = SavedProblem;
+    };
+    S* Scenario = NewObject<S>(NewObject<UGameInstance>(GEngine)); // not initialized: no ticker, no viewer
+    Scenario->State = S::EState::Starting;
+    TestFalse(TEXT("a world that has not begun play is not the run's"), Scenario->StepWorld(A));
+    TestFalse(TEXT("... not bound"), Scenario->bRunWorldBound);
+    Scenario->RunWorld = A; // as StepWorld binds a world that plays
+    Scenario->bRunWorldBound = true;
+    TestTrue(TEXT("its own world: the tick goes on"), Scenario->StepWorld(A));
+    Settings->ScenarioCargoJson = TEXT("{\"synthetic\": true}");
+    Settings->ScenarioCargoLevels = {{TEXT("Box"), TEXT("/Game/Synthetic/Box")}};
+    Scenario->OnWorldCleanup(B, true, true);
+    TestTrue(TEXT("another world's cleanup changes nothing"), !Scenario->bRunWorldLost && !Settings->ScenarioCargoJson.IsEmpty());
+    Scenario->OnWorldCleanup(A, true, true);
+    TestTrue(TEXT("its world's cleanup is noted"), Scenario->bRunWorldLost);
+    TestTrue(TEXT("... and the cargo setup is not left for the next world"), Settings->ScenarioCargoJson.IsEmpty() && Settings->ScenarioCargoLevels.IsEmpty());
+    TestTrue(TEXT("the run is still starting until its next tick"), Scenario->GetState() == S::EState::Starting);
+    TestFalse(TEXT("the next tick ends there"), Scenario->StepWorld(B));
+    TestTrue(TEXT("the run failed"), Scenario->GetState() == S::EState::Failed);
+    TestEqual(TEXT("with what happened"), Scenario->GetProblem(), FString(TEXT("the world changed while the scenario ran")));
+    TestTrue(TEXT("a failed run has no world to lose"), Scenario->StepWorld(B));
+    // A run that already ended keeps its state through a cleanup.
+    S* Refused = NewObject<S>(NewObject<UGameInstance>(GEngine));
+    Refused->State = S::EState::Refused;
+    Refused->RunWorld = A;
+    Refused->bRunWorldBound = true;
+    Refused->OnWorldCleanup(A, true, true);
+    TestTrue(TEXT("a refused run is not failed by a world change"), !Refused->bRunWorldLost && Refused->StepWorld(B) && Refused->GetState() == S::EState::Refused);
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCScenarioSwitchesTest, "SCBridge.Scenario.ConflictingSwitches",

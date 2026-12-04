@@ -59,6 +59,9 @@ public:
     const FSCCargoJobView* FindJob(int32 JobId) const;
     const TArray<FSCCargoDroneView>& GetDrones() const { return Drones; }
     const TArray<FSCCargoBoxView>& GetMovingBoxes() const { return MovingBoxes; }
+    /** How often the drone and moving-box views were read from the source: not every frame while the mobiGlas is closed
+     *  and nothing moves (GAME-7). */
+    int32 GetMovementPolls() const { return MovementPolls; }
     float GetNearbyRadiusM() const { return NearbyRadiusM; }
     static bool IsActive(ESCCargoJobState State);
 
@@ -138,6 +141,8 @@ private:
     int32 Stamp = 1, SeenRevision = INDEX_NONE;
     float ViewsAge = 1e6f; // seconds since grids (and, closed, jobs) were fetched
     bool bWasOpen = false;
+    bool bHadActivity = true; // the source's HasActivity on the last refresh (true: the first refresh reads everything)
+    int32 MovementPolls = 0;  // times the drone and moving-box views were read (GetMovementPolls)
     static constexpr float OpenRefreshSeconds = 0.25f, ClosedRefreshSeconds = 2.f;
     TArray<int32> SeenGridIds;
     TArray<FSCCargoGridView> Grids;

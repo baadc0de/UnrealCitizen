@@ -25,6 +25,9 @@ public:
     virtual TArray<FSCCargoJobView> GetJobs() const = 0;
     /** Boxes off their grids (lifted, in transit, being placed) with live world bounds. */
     virtual TArray<FSCCargoBoxView> GetMovingBoxes() const = 0;
+    /** Something the callouts follow may be moving: an active job or a drone off its dock. False lets the model skip the
+     *  per-frame drone and moving-box views while the mobiGlas is closed; a source that cannot tell says true. */
+    virtual bool HasActivity() const { return true; }
     virtual FSCCargoTransferPreview Preview(const FSCCargoTransferRequest& Request) const = 0;
     virtual int32 Submit(const FSCCargoTransferRequest& Request, FText& OutError) = 0;
     virtual bool Cancel(int32 JobId) = 0;
@@ -45,6 +48,10 @@ bool ViewerLocation(UWorld* World, FVector& Out);
 bool IsPreviewEnabled();
 void SetPreviewEnabled(bool bEnabled, UWorld* World);
 TUniquePtr<ISCCargoViewSource> MakePreviewSource(UWorld* World);
+#if WITH_DEV_AUTOMATION_TESTS
+/** Tests: puts Source in the preview's place (null: none) and hands back what was there, to be put back. */
+TUniquePtr<ISCCargoViewSource> SwapSourceForTest(TUniquePtr<ISCCargoViewSource> Source);
+#endif
 } // namespace SCCargoUI
 
 /** Form actions queued by `sc.MobiGlas.*` console commands (routes); the mobiGlas model applies them on its next
@@ -65,4 +72,7 @@ struct FSCMobiGlasRequests
     FVector2D OrbitPixels = FVector2D::ZeroVector;
     float ZoomNotches = 0;
     static FSCMobiGlasRequests& Get();
+    /** The requests the model applies (grid, from, to, layer, amount, confirm, cancel, access): consumed by a refresh, and
+     *  dropped by one that finds no cargo source (they never wait for a source that appears later). */
+    void ClearModelRequests();
 };

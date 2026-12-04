@@ -130,7 +130,7 @@ void SSCCalloutLayer::Gather(const FGeometry& Geometry)
             // One callout per thing that moves as one: a box with the drones holding it, a team on its way to (or back
             // from) a box, a lone drone. A team is the drones that share a move; it joins its box while any of them holds
             // it (attaching, carrying, holding aside, releasing), so a carried box never has a callout per drone.
-            const TArray<FSCCargoDroneView> Drones = Model->GetDrones();
+            const TArray<FSCCargoDroneView>& Drones = Model->GetDrones(); // the model's, unchanged while this runs (no copy per frame)
             TMap<int32, TArray<const FSCCargoDroneView*>> Teams; // move id -> its drones
             TMap<int32, TArray<const FSCCargoDroneView*>> Holders; // box id -> the drones holding it
             auto Holds = [](const FSCCargoDroneView* D) {
@@ -161,12 +161,9 @@ void SSCCalloutLayer::Gather(const FGeometry& Geometry)
                 return Bounds;
             };
             // Boxes of active jobs: carried ones and the ones still reserved on (or placed onto) a grid.
-            TArray<FSCCargoBoxView> Boxes = Model->GetMovingBoxes();
-            for (const FSCCargoGridView& G : Model->GetGrids())
-                for (const FSCCargoBoxView& B : G.Boxes)
-                    if (B.State != ESCCargoBoxState::Stored) Boxes.Add(B);
+            // (Read in place: no box view is copied, and with nothing in the air or reserved nothing is built at all.)
             TSet<int32> Joined; // drones already in a box's callout
-            for (const FSCCargoBoxView& B : Boxes)
+            auto AddBox = [&](const FSCCargoBoxView& B)
             {
                 const FSCCargoJobView* Job = Model->FindJob(B.JobId);
                 if (!Job) // a carried box without its job id: the only active job, if there is one
@@ -175,7 +172,7 @@ void SSCCalloutLayer::Gather(const FGeometry& Geometry)
                     const int32 Active = Jobs.FilterByPredicate([](const FSCCargoJobView& J) { return FSCMobiGlasModel::IsActive(J.State); }).Num();
                     if (Active == 1) Job = Jobs.FindByPredicate([](const FSCCargoJobView& J) { return FSCMobiGlasModel::IsActive(J.State); });
                 }
-                if (Job && !FSCMobiGlasModel::IsActive(Job->State)) continue;
+                if (Job && !FSCMobiGlasModel::IsActive(Job->State)) return;
                 const FString Dest = Job ? Caps(Model->DescribeGrids(Job->ToGrids).ToString()) : FString();
                 const TArray<const FSCCargoDroneView*>* Team = Holders.Find(B.BoxId);
                 FString Crew;
@@ -188,7 +185,11 @@ void SSCCalloutLayer::Gather(const FGeometry& Geometry)
                     *(B.bMine || B.OwnerLabel.IsEmpty() ? FString() : TEXT(" · ") + Caps(B.OwnerLabel.ToString()))),
                     SCMobiGlasText::BoxState(uint8(B.State)) + (Dest.IsEmpty() ? FString() : TEXT(" → ") + Dest), B.WorldCenter,
                     Team ? Union(*Team, B.WorldBounds) : B.WorldBounds, B.bMine ? 3 : 1, false, !B.bMine, Crew); // other owners' cargo: neutral, below ours
-            }
+            };
+            for (const FSCCargoBoxView& B : Model->GetMovingBoxes()) AddBox(B);
+            for (const FSCCargoGridView& G : Model->GetGrids())
+                for (const FSCCargoBoxView& B : G.Boxes)
+                    if (B.State != ESCCargoBoxState::Stored) AddBox(B);
             // Teams not (or no longer) at their box: one callout per move, anchored between its drones.
             auto TeamName = [&](TConstArrayView<const FSCCargoDroneView*> Team, bool& bOther) {
                 const FSCCargoJobView* Job = Model->FindJob(Team[0]->JobId);

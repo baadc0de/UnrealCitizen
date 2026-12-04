@@ -75,4 +75,27 @@ private:
     int32 InstancesReadySeen = INDEX_NONE;
     bool bMusicPending = false;
     bool bCleanupPending = false; // failed: a vehicle still in the scene goes once nothing loads
+
+public:
+    /** GAME-1: a scenario belongs to the world it started in. What a tick does about it: Wait (no world that plays yet:
+     *  nothing is requested), Bind (this world is the run's), Keep, Lost (the run's world was cleaned up or is no longer
+     *  the game instance's: the run fails with "the world changed while the scenario ran"; it is not restarted). Only a
+     *  run that is Loading, Starting or Running has a world to lose. */
+    enum class EWorldStep : uint8 { Wait, Bind, Keep, Lost };
+    static EWorldStep WorldStep(EState State, bool bBound, bool bLost, const UWorld* Run, const UWorld* Now, bool bNowPlays);
+    /** The scenario's levels are still coming (Loading or Starting): what replaces or removes its ship now fails it, so the
+     *  Garage refuses to place or store (GAME-3). */
+    bool IsSceneLoading() const { return State == EState::Loading || State == EState::Starting; }
+#if WITH_DEV_AUTOMATION_TESTS
+    void SetStateForTest(EState InState) { State = InState; }
+#endif
+
+private:
+    friend class FUCScenarioWorldTest;
+    /** False: nothing more this tick (no world yet, or the run just failed for its world). */
+    bool StepWorld(UWorld* World);
+    void OnWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
+    TWeakObjectPtr<UWorld> RunWorld;
+    bool bRunWorldBound = false, bRunWorldLost = false;
+    FDelegateHandle WorldCleanupHandle;
 };

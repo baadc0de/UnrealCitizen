@@ -85,37 +85,75 @@ void FSCCargoBoxLibrary::Fail(const FString& Entity, const FString& Error)
         E->Level = nullptr;
     }
     UE_LOG(LogSCCargoBoxes, Warning, TEXT("CARGO_BOX_PACKAGE entity=%s ok=0 error=\"%s\""), *Entity, *Error);
+    if (Entity != Running) return; // a prepared box: the archive export in flight is another entity's
     Running.Reset();
     Source.Reset();
     Job.Reset();
 }
 
-void FSCCargoBoxLibrary::Tick(USCViewerSubsystem* Viewer, UWorld* World)
+void FSCCargoBoxLibrary::StepPrepared(UWorld* World, const TMap<FString, FString>& Levels, bool bSerial, bool bSceneIdle)
 {
-    if (!Viewer || !World) return;
-    SweepReleased(World);
-    if (Running.IsEmpty())
+    auto AnyStreaming = [this] {
+        for (const auto& Pair : Entries)
+            if (Pair.Value.State == EState::Streaming) return true;
+        return false;
+    };
+    // Prepared boxes stream beside each other and beside the ship's, the hangar's and the body's levels (no archive, no
+    // import budget to share): every queued one is requested at once, each adopted when its own level is visible.
+    // bSerial (-SCSerialStart): the earlier order instead, one at a time once the scene's loads are done (bSceneIdle).
+    for (const FString& Entity : Order)
     {
-        // Next queued entity once the archive is open and the ship / environment loads are done.
-        const FString* Next = Order.FindByPredicate([&](const FString& E) { return Entries[E].State == EState::Queued; });
-        if (!Next || Viewer->IsBusy()) return;
-        if (const FString* Prepared = UUCSettings::Get()->ScenarioCargoLevels.Find(*Next))
+        FEntry& E = Entries[Entity];
+        if (E.State == EState::Queued)
         {
-            // A prepared scenario's box: its level, streamed (no archive).
-            Running = *Next;
-            FEntry& E = Entries[Running];
+            const FString* Prepared = Levels.Find(Entity);
+            if (!Prepared) continue; // an archive export (Tick)
+            if (bSerial && (!bSceneIdle || AnyStreaming())) continue;
             E.Started = FPlatformTime::Seconds();
             bool bOK = false;
             E.Level = ULevelStreamingDynamic::LoadLevelInstance(World, *Prepared, FVector::ZeroVector, FRotator::ZeroRotator, bOK);
             if (!bOK || !E.Level)
             {
                 E.Level = nullptr;
-                Fail(Running, TEXT("cannot stream the prepared box level ") + *Prepared);
-                return;
+                Fail(Entity, TEXT("cannot stream the prepared box level ") + *Prepared);
+                continue;
             }
             E.State = EState::Streaming;
-            return;
+            continue;
         }
+        if (E.State != EState::Streaming) continue;
+        if (E.Level->GetLevelStreamingState() == ELevelStreamingState::FailedToLoad)
+        {
+            Fail(Entity, TEXT("the prepared box level did not load: ") + E.Level->GetWorldAssetPackageName());
+            continue;
+        }
+        ULevel* Level = E.Level->GetLoadedLevel();
+        if (!Level || !E.Level->IsLevelVisible()) continue;
+        ASCVehicle* Template = nullptr;
+        for (AActor* Actor : Level->Actors)
+            if ((Template = Cast<ASCVehicle>(Actor)) != nullptr) break;
+        if (!Template)
+        {
+            Fail(Entity, TEXT("the prepared box level holds no box"));
+            continue;
+        }
+        Adopt(Entity, Template, TEXT("prepared"));
+    }
+}
+
+void FSCCargoBoxLibrary::Tick(USCViewerSubsystem* Viewer, UWorld* World, const TMap<FString, FString>* PreparedLevels)
+{
+    if (!World) return;
+    SweepReleased(World);
+    StepPrepared(World, PreparedLevels ? *PreparedLevels : UUCSettings::Get()->ScenarioCargoLevels,
+                 /*bSerial=*/!USCViewerSubsystem::StreamsPreparedTogether(), /*bSceneIdle=*/Viewer && !Viewer->IsBusy());
+    if (!Viewer) return;
+    if (Running.IsEmpty())
+    {
+        // Archive exports: one at a time, the next queued entity once the archive is open and the ship / environment loads
+        // are done (they share the archive client and the import budget).
+        const FString* Next = Order.FindByPredicate([&](const FString& E) { return Entries[E].State == EState::Queued; });
+        if (!Next || Viewer->IsBusy()) return;
         // No archive reader in this build (a packaged game) fails too: the archive never opens, waiting would hold the queue.
         if (Viewer->GetArchiveState() == ESCArchiveState::Failed || !Viewer->GetClient())
         {
@@ -135,26 +173,6 @@ void FSCCargoBoxLibrary::Tick(USCViewerSubsystem* Viewer, UWorld* World)
         return;
     }
     FEntry& E = Entries[Running];
-    if (E.State == EState::Streaming)
-    {
-        if (E.Level->GetLevelStreamingState() == ELevelStreamingState::FailedToLoad)
-        {
-            Fail(Running, TEXT("the prepared box level did not load: ") + E.Level->GetWorldAssetPackageName());
-            return;
-        }
-        ULevel* Level = E.Level->GetLoadedLevel();
-        if (!Level || !E.Level->IsLevelVisible()) return;
-        ASCVehicle* Template = nullptr;
-        for (AActor* Actor : Level->Actors)
-            if ((Template = Cast<ASCVehicle>(Actor)) != nullptr) break;
-        if (!Template)
-        {
-            Fail(Running, TEXT("the prepared box level holds no box"));
-            return;
-        }
-        Adopt(Template, TEXT("prepared"));
-        return;
-    }
     if (E.State == EState::Exporting)
     {
         if (!Export.IsCompleted()) return;
@@ -193,26 +211,27 @@ void FSCCargoBoxLibrary::Tick(USCViewerSubsystem* Viewer, UWorld* World)
         if (!Job->Tick(false, ImportBudgetSeconds)) return;
         ASCVehicle* Template = Job->GetStage() == ESCImportStage::Succeeded ? Job->GetResult().Vehicle.Get() : nullptr;
         if (!Template) { Fail(Running, Job->GetResult().Error); return; }
-        Adopt(Template, TEXT("archive"));
+        Adopt(Running, Template, TEXT("archive"));
     }
 }
 
-void FSCCargoBoxLibrary::Adopt(ASCVehicle* Template, const TCHAR* From)
+void FSCCargoBoxLibrary::Adopt(const FString& Entity, ASCVehicle* Template, const TCHAR* From)
 {
-    FEntry& E = Entries[Running];
+    FEntry& E = Entries[Entity];
     Template->SetActorHiddenInGame(true);
     Template->SetActorEnableCollision(false);
     E.Template = Template;
     E.Occupancy = Template->Manifest.RootOccupancy;
     if (!E.Occupancy.bValid || E.Occupancy.StandardCargoUnits <= 0)
     {
-        Fail(Running, TEXT("the package's root is not a standard cargo unit item (root_entity.inventory_occupancy / standard_cargo_units)"));
+        Fail(Entity, TEXT("the package's root is not a standard cargo unit item (root_entity.inventory_occupancy / standard_cargo_units)"));
         return;
     }
     E.State = EState::Ready;
-    UE_LOG(LogSCCargoBoxes, Display, TEXT("CARGO_BOX_PACKAGE entity=%s ok=1 source=%s seconds=%.2f size_m=%s scu=%d mass=%.0f meshes=%d"), *Running, From,
+    UE_LOG(LogSCCargoBoxes, Display, TEXT("CARGO_BOX_PACKAGE entity=%s ok=1 source=%s seconds=%.2f size_m=%s scu=%d mass=%.0f meshes=%d"), *Entity, From,
            FPlatformTime::Seconds() - E.Started, *E.Occupancy.Dimensions.ToString(), E.Occupancy.StandardCargoUnits, E.Occupancy.Mass,
            Template->Meshes.Num());
+    if (Entity != Running) return; // a prepared box: the archive export in flight is another entity's
     Running.Reset();
     Source.Reset();
     Job.Reset();

@@ -1,0 +1,148 @@
+// Automation tests of the mobiGlas model's refresh (SCBridge.UI.MobiGlasModel.*): route requests issued with no cargo
+// source are dropped (GAME-10), and the per-frame drone and moving-box views are read only while something can move
+// (GAME-7). The source here is a counting fake: no cargo, no game data.
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+#include "SCCargoViewSource.h"
+#include "SCMobiGlasModel.h"
+
+namespace
+{
+constexpr EAutomationTestFlags ModelTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
+
+/** A source with one docked drone; counts what the model reads and what it submits. */
+struct FCountingSource : ISCCargoViewSource
+{
+    bool bActivity = false;
+    int32 Revision = 1;
+    mutable int32 DroneReads = 0, MovingReads = 0;
+    int32 Submits = 0, Cancels = 0;
+    TArray<FSCCargoBoxView> Moving;
+    virtual bool IsPreview() const override { return true; }
+    virtual int32 GetRevision() const override { return Revision; }
+    virtual TArray<FSCCargoGridView> GetGrids(const FVector&, float) const override { return {}; }
+    virtual float GetNearbyRadiusM() const override { return 0; }
+    virtual TArray<FSCCargoCommodityView> GetCommodities(const TArray<int32>&) const override { return {}; }
+    virtual TArray<FSCCargoDroneView> GetDrones() const override
+    {
+        ++DroneReads;
+        FSCCargoDroneView D;
+        D.DroneId = 1;
+        return {D};
+    }
+    virtual TArray<FSCCargoJobView> GetJobs() const override { return {}; }
+    virtual TArray<FSCCargoBoxView> GetMovingBoxes() const override
+    {
+        ++MovingReads;
+        return Moving;
+    }
+    virtual bool HasActivity() const override { return bActivity; }
+    virtual FSCCargoTransferPreview Preview(const FSCCargoTransferRequest&) const override { return {}; }
+    virtual int32 Submit(const FSCCargoTransferRequest&, FText&) override { return ++Submits; }
+    virtual bool Cancel(int32) override { return ++Cancels > 0; }
+    virtual bool RequestGridAccess(int32, bool, FText&) override { return false; }
+};
+
+/** One model refresh on a frame of its own (the model refreshes once per frame). */
+void Frame(FSCMobiGlasModel& Model, float Delta)
+{
+    ++GFrameCounter;
+    Model.Refresh(Delta);
+}
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMobiGlasStaleRequestsTest, "SCBridge.UI.MobiGlasModel.StaleRequests", ModelTestFlags)
+bool FSCMobiGlasStaleRequestsTest::RunTest(const FString&)
+{
+    // No cargo source: the editor has no game viewport world, and no preview is on.
+    TUniquePtr<ISCCargoViewSource> Before = SCCargoUI::SwapSourceForTest(nullptr);
+    const FSCMobiGlasRequests Saved = FSCMobiGlasRequests::Get();
+    const uint64 FrameBefore = GFrameCounter;
+    ON_SCOPE_EXIT
+    {
+        SCCargoUI::SwapSourceForTest(MoveTemp(Before));
+        FSCMobiGlasRequests::Get() = Saved;
+        GFrameCounter = FrameBefore;
+    };
+    FSCMobiGlasRequests& Requests = FSCMobiGlasRequests::Get();
+    FSCMobiGlasModel Model(nullptr);
+    Requests.bConfirm = true;
+    Requests.From = FString(TEXT("ship"));
+    Requests.To = FString(TEXT("elevator"));
+    Requests.Amount = 8;
+    Requests.CancelJob = 3;
+    Requests.App = FString(TEXT("garage")); // the app rail's, not the model's: left alone
+    Frame(Model, 0.016f);
+    TestFalse(TEXT("no source"), Model.HasSource());
+    TestFalse(TEXT("a confirm with no source is dropped"), Requests.bConfirm);
+    TestFalse(TEXT("... and the endpoints"), Requests.From.IsSet() || Requests.To.IsSet());
+    TestFalse(TEXT("... the amount and the cancel"), Requests.Amount.IsSet() || Requests.CancelJob.IsSet());
+    TestTrue(TEXT("a request the model does not consume stays"), Requests.App.IsSet());
+    // A source appears: nothing latched fires against it.
+    FCountingSource* Source = new FCountingSource;
+    SCCargoUI::SwapSourceForTest(TUniquePtr<ISCCargoViewSource>(Source));
+    Frame(Model, 0.016f);
+    TestTrue(TEXT("the source is taken"), Model.HasSource());
+    TestEqual(TEXT("nothing submitted"), Source->Submits, 0);
+    TestEqual(TEXT("nothing cancelled"), Source->Cancels, 0);
+    // A request issued now is applied, once.
+    Requests.CancelJob = 3;
+    Frame(Model, 0.016f);
+    TestEqual(TEXT("a live request is applied"), Source->Cancels, 1);
+    Frame(Model, 0.016f);
+    TestEqual(TEXT("... once"), Source->Cancels, 1);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCMobiGlasIdlePollTest, "SCBridge.UI.MobiGlasModel.IdlePoll", ModelTestFlags)
+bool FSCMobiGlasIdlePollTest::RunTest(const FString&)
+{
+    FCountingSource* Source = new FCountingSource;
+    TUniquePtr<ISCCargoViewSource> Before = SCCargoUI::SwapSourceForTest(TUniquePtr<ISCCargoViewSource>(Source));
+    const uint64 FrameBefore = GFrameCounter;
+    ON_SCOPE_EXIT
+    {
+        SCCargoUI::SwapSourceForTest(MoveTemp(Before));
+        GFrameCounter = FrameBefore;
+    };
+    FSCMobiGlasModel Model(nullptr); // closed: no viewer, no menu
+    TestFalse(TEXT("the mobiGlas is closed"), Model.IsOpen());
+    // The first refreshes read everything (a new source), then settle.
+    Frame(Model, 0.01f);
+    Frame(Model, 0.01f);
+    TestTrue(TEXT("the drones are read at the start"), Source->DroneReads >= 1 && Model.GetDrones().Num() == 1);
+    // Idle and closed: 50 frames (0.5 s, under the slow timer) read no drone or box view.
+    int32 Reads = Source->DroneReads, Polls = Model.GetMovementPolls();
+    for (int32 I = 0; I < 50; ++I) Frame(Model, 0.01f);
+    TestEqual(TEXT("idle frames build no drone views"), Source->DroneReads, Reads);
+    TestEqual(TEXT("... nor moving-box views"), Source->MovingReads, Reads);
+    TestEqual(TEXT("... the model polled nothing"), Model.GetMovementPolls(), Polls);
+    TestEqual(TEXT("the drones it has stay listed"), Model.GetDrones().Num(), 1);
+    // A job starts: its box is in the model on that very frame.
+    Source->bActivity = true;
+    Source->Moving.AddDefaulted();
+    Frame(Model, 0.01f);
+    TestEqual(TEXT("read on the frame activity starts"), Source->DroneReads, Reads + 1);
+    TestEqual(TEXT("the moving box is there on that frame"), Model.GetMovingBoxes().Num(), 1);
+    Frame(Model, 0.01f);
+    TestEqual(TEXT("and on every frame while it lasts"), Source->DroneReads, Reads + 2);
+    // It ends: one more read (the final state, not a stale box), then idle again.
+    Source->bActivity = false;
+    Source->Moving.Reset();
+    Frame(Model, 0.01f);
+    TestEqual(TEXT("one read after activity ends"), Source->DroneReads, Reads + 3);
+    TestEqual(TEXT("no stale moving box"), Model.GetMovingBoxes().Num(), 0);
+    Reads = Source->DroneReads;
+    for (int32 I = 0; I < 20; ++I) Frame(Model, 0.01f);
+    TestEqual(TEXT("idle again"), Source->DroneReads, Reads);
+    // The slow timer and a revision step still read them (a source whose activity flag missed something recovers).
+    for (int32 I = 0; I < 250; ++I) Frame(Model, 0.01f);
+    TestTrue(TEXT("the slow timer reads them"), Source->DroneReads > Reads);
+    Reads = Source->DroneReads;
+    ++Source->Revision;
+    Frame(Model, 0.01f);
+    TestEqual(TEXT("a revision step reads them"), Source->DroneReads, Reads + 1);
+    return !HasAnyErrors();
+}
+#endif // WITH_DEV_AUTOMATION_TESTS

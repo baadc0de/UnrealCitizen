@@ -1,0 +1,164 @@
+// Automation tests of the box library's prepared path (SCBridge.Cargo.BoxLibrary.*, GAME-2): prepared box levels are all
+// requested as soon as they are queued and stream beside each other; each is adopted when its own level is visible, and
+// one that fails fails alone. The levels are fixtures written under a mount point of the test's own (Saved/, removed
+// afterwards): an ASCVehicle with a synthetic root occupancy, not game data.
+#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+#include "Misc/AutomationTest.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "Cargo/SCCargoBoxLibrary.h"
+#include "Engine/Engine.h"
+#include "Engine/Level.h"
+#include "Engine/LevelStreamingDynamic.h"
+#include "Engine/World.h"
+#include "HAL/FileManager.h"
+#include "Misc/PackageName.h"
+#include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
+#include "SCVehicle.h"
+#include "UObject/Package.h"
+#include "UObject/SavePackage.h"
+
+namespace
+{
+constexpr EAutomationTestFlags BoxLibraryTestFlags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
+const TCHAR* Mount = TEXT("/UCBoxLibraryTest/");
+FString MountDir() { return FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Tests/UCBoxLibrary/")); }
+
+/** A fixture level holding one box (SCU > 0: its root occupancy; 0: a vehicle with no occupancy; < 0: no vehicle). */
+bool SaveBoxLevel(const FString& PackageName, int32 SCU)
+{
+    UPackage* Package = CreatePackage(*PackageName);
+    UWorld* World = UWorld::CreateWorld(EWorldType::None, false, *FPackageName::GetShortName(PackageName), Package);
+    World->SetFlags(RF_Public | RF_Standalone);
+    if (SCU >= 0)
+    {
+        ASCVehicle* Box = World->SpawnActor<ASCVehicle>();
+        if (!Box) return false;
+        Box->Manifest.RootOccupancy.bValid = SCU > 0;
+        Box->Manifest.RootOccupancy.StandardCargoUnits = SCU;
+        Box->Manifest.RootOccupancy.Dimensions = FVector(1, 1, 1);
+    }
+    FSavePackageArgs Args;
+    Args.TopLevelFlags = RF_Public | RF_Standalone;
+    Args.SaveFlags = SAVE_NoError;
+    const FString File = FPackageName::LongPackageNameToFilename(PackageName, FPackageName::GetMapPackageExtension());
+    const bool bSaved = UPackage::Save(Package, World, *File, Args).Result == ESavePackageResult::Success;
+    // The saved world leaves memory: the library streams instances of the file.
+    World->ClearFlags(RF_Public | RF_Standalone);
+    World->DestroyWorld(false);
+    // LoadLevelInstance finds a level through the asset registry.
+    if (bSaved) IAssetRegistry::GetChecked().ScanFilesSynchronous({File}, /*bForceRescan=*/true);
+    return bSaved;
+}
+
+struct FBoxFixture
+{
+    UWorld* World = nullptr;
+    FBoxFixture()
+    {
+        IFileManager::Get().DeleteDirectory(*MountDir(), false, true);
+        IFileManager::Get().MakeDirectory(*MountDir(), true);
+        FPackageName::RegisterMountPoint(Mount, MountDir());
+        // A game world the engine knows (streaming needs its context), ticked by hand.
+        World = UWorld::CreateWorld(EWorldType::Game, true);
+        FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+        Context.SetCurrentWorld(World);
+    }
+    ~FBoxFixture()
+    {
+        GEngine->DestroyWorldContext(World);
+        World->DestroyWorld(true);
+        CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
+        TArray<FString> Files;
+        IFileManager::Get().FindFilesRecursive(Files, *MountDir(), TEXT("*.umap"), true, false);
+        IFileManager::Get().DeleteDirectory(*MountDir(), false, true);
+        IAssetRegistry::GetChecked().ScanModifiedAssetFiles(Files); // the registry forgets the fixtures
+        FPackageName::UnRegisterMountPoint(Mount, MountDir());
+    }
+    FString Level(const TCHAR* Name) const { return FString(Mount) + Name; }
+    /** Streams what was requested to the end (no world tick runs in a test). */
+    void Stream() const { World->FlushLevelStreaming(EFlushLevelStreamingType::Full); }
+};
+using EState = FSCCargoBoxLibrary::EState;
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCCargoBoxLibraryParallelTest, "SCBridge.Cargo.BoxLibrary.PreparedInParallel", BoxLibraryTestFlags)
+bool FSCCargoBoxLibraryParallelTest::RunTest(const FString&)
+{
+    FBoxFixture Fixture;
+    TMap<FString, FString> Levels;
+    int32 SCU = 1;
+    for (const TCHAR* Entity : {TEXT("BoxA"), TEXT("BoxB"), TEXT("BoxC")})
+    {
+        Levels.Add(Entity, Fixture.Level(Entity));
+        if (!TestTrue(FString(TEXT("fixture level saved: ")) + Entity, SaveBoxLevel(Levels[Entity], SCU))) return false;
+        SCU *= 2;
+    }
+    FSCCargoBoxLibrary Library;
+    for (const auto& [Entity, Level] : Levels) Library.Request(Entity);
+    // One tick, no viewer (nothing of the archive path is needed): every prepared box is streaming, none waits its turn.
+    Library.Tick(nullptr, Fixture.World, &Levels);
+    for (const auto& [Entity, Level] : Levels)
+    {
+        const FSCCargoBoxLibrary::FEntry* E = Library.Find(Entity);
+        TestTrue(Entity + TEXT(" is streaming after the first tick"), E && E->State == EState::Streaming && E->Level != nullptr);
+    }
+    TestEqual(TEXT("three streaming levels in the world"), Fixture.World->GetStreamingLevels().Num(), 3);
+    TestFalse(TEXT("not settled while they stream"), Library.IsSettled());
+    Fixture.Stream();
+    // One more tick adopts all three: none waited for another to be adopted first.
+    Library.Tick(nullptr, Fixture.World, &Levels);
+    SCU = 1;
+    for (const TCHAR* Entity : {TEXT("BoxA"), TEXT("BoxB"), TEXT("BoxC")})
+    {
+        const FSCCargoBoxLibrary::FEntry* E = Library.Find(Entity);
+        TestTrue(FString(Entity) + TEXT(" is ready after one tick with its level in"), E && E->State == EState::Ready && E->Template != nullptr);
+        if (E && E->State == EState::Ready)
+        {
+            TestEqual(FString(Entity) + TEXT(": its own occupancy"), E->Occupancy.StandardCargoUnits, SCU);
+            TestTrue(FString(Entity) + TEXT(": the template is hidden"), E->Template->IsHidden());
+        }
+        SCU *= 2;
+    }
+    TestTrue(TEXT("settled"), Library.IsSettled());
+    // An entity with no prepared level is the archive path's: without a viewer it stays queued (not streamed, not failed).
+    Library.Request(TEXT("Unprepared"));
+    Library.Tick(nullptr, Fixture.World, &Levels);
+    TestTrue(TEXT("an unprepared entity waits for the archive path"), Library.Find(TEXT("Unprepared"))->State == EState::Queued);
+    Library.Reset();
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCCargoBoxLibraryFailureTest, "SCBridge.Cargo.BoxLibrary.PreparedFailsAlone", BoxLibraryTestFlags)
+bool FSCCargoBoxLibraryFailureTest::RunTest(const FString&)
+{
+    // The two failures are logged as warnings (CARGO_BOX_PACKAGE ... ok=0).
+    AddExpectedError(TEXT("CARGO_BOX_PACKAGE entity=(Empty|NoUnits) ok=0"), EAutomationExpectedErrorFlags::Contains, 2);
+    FBoxFixture Fixture;
+    TMap<FString, FString> Levels;
+    const TPair<const TCHAR*, int32> Boxes[] = {{TEXT("Good1"), 4}, {TEXT("Empty"), -1}, {TEXT("NoUnits"), 0}, {TEXT("Good2"), 8}};
+    for (const auto& [Entity, SCU] : Boxes)
+    {
+        Levels.Add(Entity, Fixture.Level(Entity));
+        if (!TestTrue(FString(TEXT("fixture level saved: ")) + Entity, SaveBoxLevel(Levels[Entity], SCU))) return false;
+    }
+    FSCCargoBoxLibrary Library;
+    for (const auto& [Entity, SCU] : Boxes) Library.Request(Entity);
+    Library.Tick(nullptr, Fixture.World, &Levels);
+    Fixture.Stream();
+    Library.Tick(nullptr, Fixture.World, &Levels);
+    const FSCCargoBoxLibrary::FEntry* Empty = Library.Find(TEXT("Empty"));
+    const FSCCargoBoxLibrary::FEntry* NoUnits = Library.Find(TEXT("NoUnits"));
+    TestTrue(TEXT("a level with no box fails"), Empty && Empty->State == EState::Failed && Empty->Error.Contains(TEXT("holds no box")));
+    TestTrue(TEXT("... and its level is released"), Empty && Empty->Level == nullptr);
+    TestTrue(TEXT("a box that is no cargo unit item fails"), NoUnits && NoUnits->State == EState::Failed && NoUnits->Error.Contains(TEXT("standard cargo unit")));
+    for (const TCHAR* Entity : {TEXT("Good1"), TEXT("Good2")})
+    {
+        const FSCCargoBoxLibrary::FEntry* E = Library.Find(Entity);
+        TestTrue(FString(Entity) + TEXT(" is ready beside the failures (before and after them in the queue)"), E && E->State == EState::Ready);
+    }
+    TestTrue(TEXT("settled: every entry ready or failed"), Library.IsSettled());
+    Library.Reset();
+    return !HasAnyErrors();
+}
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR

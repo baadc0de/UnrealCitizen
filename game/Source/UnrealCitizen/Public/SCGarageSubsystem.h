@@ -53,6 +53,9 @@ struct FSCGaragePolicy
 {
     static FString StoreRefusal(bool bOwned, bool bAboard, bool bTransfer);
     static FString BayRefusal(bool bOwned, bool bConfirmed, bool& bNeedsConfirmation);
+    /** GAME-3: Retrieve and Store are refused ("The hangar is still loading") while a scenario's scene is loading or
+     *  starting (UUCScenarioSubsystem::IsSceneLoading); empty otherwise. Checked before any grant is asked for. */
+    static FString SceneLoadingRefusal(bool bScenarioSceneLoading);
     static bool IsFleetCandidate(const FSCEntityHit& Entity);
     static bool IsVehicleKiosk(const FSCUiBinding& Binding);
     static const TCHAR* StatusName(ESCGarageStatus Status);
@@ -116,6 +119,8 @@ private:
     /** Each key read back from the registrar: still this game instance's under its fence (OutWhy: which is not). */
     bool VerifyGrants(const TArray<FSCGrantKey>& Keys, FString& OutWhy) const;
     FString StoreGranted(int32 Ship, bool bDryRun);
+    /** FSCGaragePolicy::SceneLoadingRefusal for this game instance's scenario (none: empty). */
+    FString SceneLoadingRefusal() const;
     /** Claims each key not held yet; Then("") once all are granted, else Then(why) after releasing those it got. */
     void WithGrants(TArray<FSCGrantKey> Keys, TFunction<void(const FString& Denied)> Then);
     void ReleaseShipGrants(const FString& Entity);

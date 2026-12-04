@@ -391,6 +391,7 @@ struct FSCCargoState
     TArray<FSCCargoDock> Docks;
     TMap<int32, FSCCargoBeacon> Beacons; // loose cargo (WP-K2), by location id
     TArray<TWeakObjectPtr<ASCCargoDrone>> Drones;
+    TMap<int32, FText> DroneLabels; // "Drone <id>" by drone id, formatted once (GetDrones)
     int32 NextItemId = 1, NextDroneId = 1, NextJobId = 1, NextMoveId = 1;
     TArray<FSCCargoJob> Jobs;
     FSCCargoScenario Scenario;

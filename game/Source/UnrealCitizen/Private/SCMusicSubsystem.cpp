@@ -2,6 +2,8 @@
 #include "SCMusicSubsystem.h"
 #include "Components/AudioComponent.h"
 #include "Dom/JsonObject.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
@@ -27,8 +29,18 @@ bool USCMusicSubsystem::DoesSupportWorldType(EWorldType::Type WorldType) const
 
 void USCMusicSubsystem::Deinitialize()
 {
+    Stop(); // leaving the world stops a prepared cue too (ResetArchive keeps one)
     ResetArchive();
+    for (auto& [Id, Load] : WaveLoads)
+        if (Load.Handle.IsValid() && Load.Handle->IsLoadingInProgress()) Load.Handle->CancelHandle();
+    WaveLoads.Reset();
     Super::Deinitialize();
+}
+
+bool USCMusicSubsystem::KeepsThroughArchiveChange(bool bRequested, bool bHasPreparedWave, bool bHasVoice, bool bVoiceIsPrepared)
+{
+    // Requested, served by a prepared wave, and not (still) playing from an archive read.
+    return bRequested && bHasPreparedWave && (!bHasVoice || bVoiceIsPrepared);
 }
 
 TStatId USCMusicSubsystem::GetStatId() const
@@ -38,13 +50,17 @@ TStatId USCMusicSubsystem::GetStatId() const
 
 void USCMusicSubsystem::ResetArchive()
 {
-    Stop();
+    // A prepared cue plays from its wave, archive or not (GAME-5): it keeps its voice and its place in the list through an
+    // archive opened, reopened or lost. Only what came from the archive goes: a cue read from it, its tasks, its library.
+    const bool bKeep = KeepsThroughArchiveChange(!RequestedId.IsEmpty(), PreparedWaves.Contains(RequestedId), Component != nullptr, bPreparedVoice);
+    if (!bKeep) Stop();
     CatalogueTask = {};
     ReadTask = {};
     ReadingId.Reset();
     Cues.Reset();
     LibraryCues.Reset();
-    ++CuesRevision;
+    if (bKeep) RebuildCues(); // the prepared rows stay listed (bumps the revision)
+    else ++CuesRevision;
     bCatalogueLoaded = false;
     CatalogueError = FText::GetEmpty();
 }
@@ -100,6 +116,30 @@ void USCMusicSubsystem::SetPrepared(const FString& CatalogueJson, const TMap<FSt
         ReadTask = {};
         ReadingId.Reset();
     }
+    // The waves load off the game thread from here (GAME-6): one asked for later (Play) starts from the loaded asset.
+    for (auto It = WaveLoads.CreateIterator(); It; ++It)
+        if (const FString* Path = PreparedWaves.Find(It.Key()); !Path || WaveAsset(*Path) != It.Value().Asset)
+        {
+            if (It.Value().Handle.IsValid() && It.Value().Handle->IsLoadingInProgress()) It.Value().Handle->CancelHandle();
+            It.RemoveCurrent();
+        }
+    for (const auto& [Id, Path] : PreparedWaves) RequestWave(Id);
+}
+
+FString USCMusicSubsystem::WaveAsset(const FString& Package)
+{
+    return Package + TEXT(".") + FPackageName::GetShortName(Package);
+}
+
+USCMusicSubsystem::FWaveLoad* USCMusicSubsystem::RequestWave(const FString& Id)
+{
+    if (FWaveLoad* Known = WaveLoads.Find(Id)) return Known;
+    const FString* Path = PreparedWaves.Find(Id);
+    if (!Path) return nullptr;
+    FWaveLoad& Load = WaveLoads.Add(Id);
+    Load.Asset = WaveAsset(*Path);
+    Load.Handle = UAssetManager::GetStreamableManager().RequestAsyncLoad(FSoftObjectPath(Load.Asset));
+    return &Load;
 }
 
 void USCMusicSubsystem::SetPreparedCatalogue()
@@ -280,10 +320,13 @@ void USCMusicSubsystem::Tick(float DeltaTime)
     // A prepared cue plays from its wave, archive or not.
     // (An archive read of another cue still in flight is not waited for: its result is dropped when it completes.)
     if (!RequestedId.IsEmpty() && !Component)
-        if (const FString* Path = PreparedWaves.Find(RequestedId))
+        if (FWaveLoad* Load = RequestWave(RequestedId); Load && !(Load->Handle.IsValid() && Load->Handle->IsLoadingInProgress()))
         {
-            const FString Asset = *Path + TEXT(".") + FPackageName::GetShortName(*Path);
-            USoundWave* Prepared = LoadObject<USoundWave>(nullptr, *Asset);
+            // Its wave is in (loaded off the game thread since SetPrepared, or since this request): IsLoadingCue covers the
+            // wait. A load that did not start or brought nothing ends the request with the reason, as a missing asset did.
+            const FString Asset = Load->Asset;
+            USoundWave* Prepared = Load->Handle.IsValid() ? Cast<USoundWave>(Load->Handle->GetLoadedAsset()) : nullptr;
+            WaveLoads.Remove(RequestedId); // the voice's source holds what it plays; a later request loads again
             FString SourceError;
             const FSCAudioSourcePtr Source = Prepared ? MakeSoundWaveSource(Prepared, SourceError) : nullptr;
             if (Source)

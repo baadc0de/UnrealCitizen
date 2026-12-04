@@ -492,8 +492,28 @@ another, a level is missing or not finished (no current stamp), or (outside a pa
 the definition is missing or does not read or it or its cargo setup changed since prep. A level that does not stream in (or
 not within 10 minutes) fails the run (`SCENARIO_FAILED`): what it started is cancelled and unloaded (also a vehicle loaded in its
 place), space is left, and
-the cargo subsystem stops applying its cargo setup (`USCCargoSubsystem::DropScenario`). It does not run either when the command line names another scene (`-SCLoad`, `-SCEnvironment`,
-`-SCPackage`, `-SCCargoScenario`, `-SCPlayerDemo=<entity>`) or `-SCNoCooked` (`ConflictingSwitch`, tested): the notice says so, and those switches act as without a scenario. Otherwise it streams the environment's level, then the vehicle's (`LoadPreparedEntity`), sets the
+the cargo subsystem stops applying its cargo setup (`USCCargoSubsystem::DropScenario`). The other deadlines: start
+placement gives up after 20 s and keeps the default start; the prepared cargo boxes, and each extra vehicle of the cargo
+setup, have 120 s of unpaused world time.
+
+A scenario belongs to the world it started in (the first world of the game instance that plays; nothing is requested in
+one that does not). When that world is cleaned up or the game instance's world changes while the scenario is Loading,
+Starting or Running, the run fails with "the world changed while the scenario ran" (`SCENARIO world_lost`, then
+`SCENARIO_FAILED`); it is not restarted in the new world (a restart is a later choice of the owner's). The cargo setup is
+applied once per run, not once per world: it is withdrawn when the run's world is cleaned up, before the next world's
+cargo subsystem looks for one (`UUCScenarioSubsystem::WorldStep`, tested).
+
+It does not run either when the command line names another scene (`-SCLoad`, `-SCEnvironment`,
+`-SCPackage`, `-SCCargoScenario`, `-SCPlayerDemo=<entity>`) or `-SCNoCooked` (`ConflictingSwitch`, tested): the notice says so, and those switches act as without a scenario. Otherwise it streams its prepared levels together: the
+environment's, the vehicle's (`LoadPreparedEntity`, which may start while a prepared environment streams:
+`USCViewerSubsystem::IsBusyForPreparedLoad`), the player body's and every prepared cargo box's (the box library requests
+all of them as soon as the setup is read, each adopted when its own level is visible). The order in which they take
+effect is unchanged: the environment is adopted and placed first, then the vehicle is reported loaded
+(`OnLoadFinished`), whichever level became visible first; the boxes' stock is placed once the scene is in. An import or
+export (ship or environment) still excludes other loads. An environment that did not come fails the run once the vehicle
+is in. `-SCSerialStart` keeps the earlier order (the environment alone, then the vehicle and the body, then the boxes one
+at a time once the scene is in; `USCViewerSubsystem::StreamsPreparedTogether`): for measuring one order against the
+other in one build, and as a fallback. Then it sets the
 camera, puts the player at the start, asks for the music, and hands the cargo subsystem the prepared cargo setup
 (`UUCSettings::ScenarioCargoJson`; it then loads no ship or environment itself, and a setup that names no ship is for
 the scenario's vehicle). Log lines `SCENARIO start|loaded|

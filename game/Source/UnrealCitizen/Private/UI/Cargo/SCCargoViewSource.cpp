@@ -42,6 +42,7 @@ public:
     virtual TArray<FSCCargoDroneView> GetDrones() const override { return Cargo.IsValid() ? Cargo->GetDrones() : TArray<FSCCargoDroneView>(); }
     virtual TArray<FSCCargoJobView> GetJobs() const override { return Cargo.IsValid() ? Cargo->GetJobs() : TArray<FSCCargoJobView>(); }
     virtual TArray<FSCCargoBoxView> GetMovingBoxes() const override { return Cargo.IsValid() ? Cargo->GetMovingBoxes() : TArray<FSCCargoBoxView>(); }
+    virtual bool HasActivity() const override { return Cargo.IsValid() && Cargo->HasActivity(); }
     virtual FSCCargoTransferPreview Preview(const FSCCargoTransferRequest& Request) const override
     {
         return Cargo.IsValid() ? Cargo->Preview(Request) : FSCCargoTransferPreview();
@@ -151,4 +152,11 @@ void SetPreviewEnabled(bool bEnabled, UWorld* World)
     if (bEnabled) GPreviewSource = MakePreviewSource(World);
     UE_LOG(LogSCMobiGlas, Display, TEXT("MOBIGLAS_PREVIEW on=%d (synthetic UI-preview views, not game data)"), bEnabled);
 }
+#if WITH_DEV_AUTOMATION_TESTS
+TUniquePtr<ISCCargoViewSource> SwapSourceForTest(TUniquePtr<ISCCargoViewSource> Source)
+{
+    Swap(GPreviewSource, Source);
+    return Source;
+}
+#endif
 } // namespace SCCargoUI

@@ -26,6 +26,7 @@ void FSCMobiGlasModel::Reset()
     SeenGridIds.Reset();
     SeenRevision = INDEX_NONE;
     ViewsAge = 1e6f;
+    bHadActivity = true; // a new source: its drones and boxes are read on the next refresh
     SelectedGrid = INDEX_NONE;
     Layer = 0;
     From = To = FSCGridPick();
@@ -49,7 +50,12 @@ void FSCMobiGlasModel::Refresh(float DeltaSeconds)
         Source = Now;
         Reset();
     }
-    if (!Source) return;
+    if (!Source)
+    {
+        // Route commands with no cargo to act on are dropped, not kept for whatever source appears later (GAME-10).
+        FSCMobiGlasRequests::Get().ClearModelRequests();
+        return;
+    }
     Source->Advance(DeltaSeconds);
     FVector Eye = FVector::ZeroVector;
     // "Nearby" is around the player, not the camera (the mobiGlas live view orbits away from the player).
@@ -58,13 +64,23 @@ void FSCMobiGlasModel::Refresh(float DeltaSeconds)
     // Per frame only what moves on its own: drones and boxes in the air (callouts). The rest is fetched when the
     // source's revision changes, and while the app is open also on a short timer (live distances, extending plates,
     // job progress); closed, the callouts need jobs and grids only at the revision steps (and a slow timer).
-    Drones = Source->GetDrones();
-    MovingBoxes = Source->GetMovingBoxes();
     const bool bOpen = IsOpen();
     const bool bChanged = Source->GetRevision() != SeenRevision;
     ViewsAge += DeltaSeconds;
+    const bool bViewsDue = bChanged || ViewsAge >= (bOpen ? OpenRefreshSeconds : ClosedRefreshSeconds) || bOpen != bWasOpen;
+    // Closed with nothing to show (no active job, every drone docked), the drone and box views are not built each frame
+    // (GAME-7): they are read while something moves, once more after it stops (the last state, not a stale one), and
+    // with the other views (a revision step, the slow timer), so a callout still appears on the frame its job starts.
+    const bool bActivity = Source->HasActivity();
+    if (bOpen || bActivity || bHadActivity || bViewsDue)
+    {
+        Drones = Source->GetDrones();
+        MovingBoxes = Source->GetMovingBoxes();
+        ++MovementPolls;
+    }
+    bHadActivity = bActivity;
     if (bOpen) Jobs = Source->GetJobs();
-    if (bChanged || ViewsAge >= (bOpen ? OpenRefreshSeconds : ClosedRefreshSeconds) || bOpen != bWasOpen)
+    if (bViewsDue)
     {
         ViewsAge = 0;
         bWasOpen = bOpen;
@@ -99,14 +115,19 @@ void FSCMobiGlasModel::Refresh(float DeltaSeconds)
     if (Requests.CancelJob) CancelJob(*Requests.CancelJob);
     if (Requests.AccessSelectedGroup)
         if (const FSCCargoGridView* G = FindGrid(SelectedGrid)) RequestAccess(Resolve(FSCGridPick{G->GroupKey}), *Requests.AccessSelectedGroup);
-    Requests.SelectGrid.Reset();
-    Requests.From.Reset();
-    Requests.To.Reset();
-    Requests.Layer.Reset();
-    Requests.Amount.Reset();
-    Requests.bConfirm = false;
-    Requests.CancelJob.Reset();
-    Requests.AccessSelectedGroup.Reset();
+    Requests.ClearModelRequests();
+}
+
+void FSCMobiGlasRequests::ClearModelRequests()
+{
+    SelectGrid.Reset();
+    From.Reset();
+    To.Reset();
+    Layer.Reset();
+    Amount.Reset();
+    bConfirm = false;
+    CancelJob.Reset();
+    AccessSelectedGroup.Reset();
 }
 
 const FSCCargoGridView* FSCMobiGlasModel::FindGrid(int32 GridId) const

@@ -285,8 +285,16 @@ public:
      *  level: lists of entities (the Garage) leave it out. */
     static bool IsShipPaintLevel(const FString& Level);
     /** Load a prepared ship level (UnrealCitizen's scenario: its paint baked in) as the vehicle, archive or not; false
-     *  (nothing started) as LoadEntity, or when the level does not exist. */
+     *  (nothing started) as LoadEntity, or when the level does not exist. It may start while a prepared environment level
+     *  streams (IsBusyForPreparedLoad): the levels stream together, and the ship is adopted and reported after the
+     *  environment is placed, whichever became visible first. */
     bool LoadPreparedEntity(const FString& Entity, const FString& Level, uint64 ShipIdentity = 0);
+    /** What refuses LoadPreparedEntity: IsBusy, except that a prepared environment level streaming (or requested and about
+     *  to) does not count. Imports and exports (ship, environment) keep the exclusion. */
+    bool IsBusyForPreparedLoad() const;
+    /** Prepared levels of a start stream together (the default); false with -SCSerialStart, which keeps the earlier order
+     *  (the environment alone, then the ship and the body, then the prepared cargo boxes one at a time). */
+    static bool StreamsPreparedTogether();
     /** The paint a skin names among a vehicle's Paints (Manifest.Paints): "default" or empty (INDEX_NONE), an index, or the first
      *  paint whose label or palette id contains it. False when it names none. (-SCSkin, a scenario's skin.) */
     static bool ResolvePaint(const TArray<struct FSCPaintVariant>& Paints, const FString& Skin, int32& OutIndex);
@@ -436,7 +444,9 @@ public:
 private:
     bool Tick(float DeltaSeconds);
     /** LoadEntity's body: Cooked, when set, is the level streamed instead of an export from the archive. */
-    bool StartLoad(const FString& Entity, USCViewOptions* InOptions, const FString& Cooked, uint64 ShipIdentity = 0);
+    bool StartLoad(const FString& Entity, USCViewOptions* InOptions, const FString& Cooked, uint64 ShipIdentity = 0, bool bBesidePreparedEnvironment = false);
+    /** A prepared environment level is streaming, or requested and about to: a prepared ship level beside it waits for it. */
+    bool PreparedEnvironmentStreaming() const;
     /** WP-N5b: the accepted load request's ship identity (0: none), given to the actor it produces and then consumed. A
      *  load that fails or is cancelled, or the next request, drops it: it never reaches another load. */
     uint64 LoadShipIdentity = 0;

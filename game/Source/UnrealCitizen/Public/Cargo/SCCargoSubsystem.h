@@ -31,6 +31,9 @@ public:
     /** Commodities stored on the given grids (all grids when empty). */
     TArray<FSCCargoCommodityView> GetCommodities(const TArray<int32>& Grids) const;
     TArray<FSCCargoDroneView> GetDrones() const;
+    /** A job is active or a drone is off its dock: what moves on its own (drones, boxes in the air) can only exist then.
+     *  Cheap (no views built); the mobiGlas model skips its per-frame drone and moving-box reads while this is false. */
+    bool HasActivity() const;
     /** Boxes not resting on a grid (GridId == INDEX_NONE: lifted, in transit, being placed) with live WorldCenter /
      *  WorldBounds and their JobId; the UI's world-space callouts label them. Grid views do not list these boxes.
      *  Added by K1c (mobiGlas callouts); implemented by K1b (lifted, in-transit, placing and held boxes). */
