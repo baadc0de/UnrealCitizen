@@ -19,6 +19,9 @@ session ABI), WP-N2 (Windows/Linux determinism), WP-N3 (flight and frame data in
 spike), WP-N5 (fenced grants), WP-N6 (simulation pack and contact), WP-N7 (planet data spike). WP-N0 is the plan record
 itself.
 
+Declared on 2026-11-29: the game direction (D23, `docs/05-game-direction.md`). WP-W0 is that record. WP-W1 … W5 are
+proposed in its §12 and have no briefs yet.
+
 Phase 1 (the F series; `WP-F0-phase1-plan.md` is the plan), as of 2026-12-04: F1 to F6 and F10 are merged (F6's PR 3
 waits on an owner choice); F7 PR 1 and F8 PRs 1–2 are merged, and the Part B sections of those two briefs are
 reserved designs that are reviewed again before their PRs start; F9 PR 1 is in review on `wp/F9-presentation`; F11

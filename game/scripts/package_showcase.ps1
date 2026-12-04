@@ -27,6 +27,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+# Invoke-Editor (waits for the editor alone, not zenserver, and kills one that outlives its time limit;
+# UE_EDITOR_TIMEOUT_MIN overrides every limit below) and Format-EditorArg.
+. (Join-Path $Root 'scripts\lib\editor.ps1')
 $Project = Join-Path $Root 'game\UnrealCitizen.uproject'
 if (-not $Out) { $Out = Join-Path $Root "out\win64\$Scenario" }
 # Absolute here: UAT resolves a relative -archivedirectory against the engine root, not this directory.
@@ -116,7 +119,7 @@ if ((Get-StampLine $Record.traversal_clips 3) -cne $Sources) { throw "The traver
 # ran; the terrain level's stamp records it too). An explicit -SimPackCli must be that very file: a rebuilt writer is
 # another identity whatever its output would be, and -Check refuses it without regenerating (SCPrepareTerrain).
 if ($Record.terrain_level -and $SimPackCli) {
-    $Cli = (Resolve-Path $SimPackCli).Path
+    $Cli = (Resolve-Path -LiteralPath $SimPackCli).Path
     # The digest is the engine's BLAKE3 of the file's bytes (SCPrepare -WriterDigest), never the writer's own report: a
     # changed executable could print the recorded digest (WP-F10 PR 2 review r1).
     $DigestLog = Join-Path ([System.IO.Path]::GetTempPath()) ("sc-writer-digest-{0}.log" -f [guid]::NewGuid().ToString('N'))
@@ -124,8 +127,8 @@ if ($Record.terrain_level -and $SimPackCli) {
     # One command line written out, the quote right after '=' as Unreal's FParse::Value reads a quoted value (a path with
     # spaces would otherwise be cut at the first space; review r2).
     $DigestArgs = "`"$Project`" -run=SCPrepare -WriterDigest=`"$Cli`" -unattended -nosplash -nopause -abslog=`"$DigestLog`""
-    $DigestProcess = Start-Process -FilePath $DigestEditor -ArgumentList $DigestArgs -NoNewWindow -Wait -PassThru
-    $DigestExit = $DigestProcess.ExitCode
+    # 15 minutes for one digest; a timeout is exit -1.
+    $DigestExit = (Invoke-Editor -Editor $DigestEditor -Arguments $DigestArgs -TimeoutMin 15).ExitCode
     $Line = if (Test-Path $DigestLog) { (Select-String -Path $DigestLog -Pattern 'SC_WRITER_DIGEST ([0-9a-f]{64}) ' | Select-Object -Last 1) } else { $null }
     Remove-Item $DigestLog -ErrorAction SilentlyContinue
     if ($DigestExit -ne 0 -or -not $Line) { throw "SCPrepare -WriterDigest=$Cli failed (exit $DigestExit)" }
@@ -141,14 +144,19 @@ $Extra = ' -SCMaxQuality'
 
 # The built FX must carry the current generated contract (WP-E1 E1-6 review): systems built for an older runtime contract load but
 # play with stale behaviour, so they are refused here (rebuild them with -run=SCFxBuild).
+# Both editor runs go through Invoke-Editor: each argument one element, quoted here where it holds a space (the
+# project path; -SimPackCli="<path>", the quote after '=' as FParse::Value reads it), and a time limit, so a stuck
+# commandlet fails the packaging instead of holding it for ever.
 $Editor = Join-Path $Engine 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
-& $Editor $Project -run=SCFxBuild -VerifyContract -unattended -nosplash -nopause
-if ($LASTEXITCODE -ne 0) { throw "Stale FX under /Game/SC/FX (SC_FX_STALE in the log): rebuild them with -run=SCFxBuild first." }
+$Fx = Invoke-Editor -Editor $Editor -TimeoutMin 60 -Arguments @("`"$Project`"", '-run=SCFxBuild', '-VerifyContract', '-unattended', '-nosplash', '-nopause')
+if ($Fx.TimedOut) { throw "SCFxBuild -VerifyContract was still running after its time limit and was killed" }
+if ($Fx.ExitCode -ne 0) { throw "Stale FX under /Game/SC/FX (SC_FX_STALE in the log; exit $($Fx.ExitCode)): rebuild them with -run=SCFxBuild first." }
 # The record runs as the game decides it (FUCPrepared::Problem: every level, box, obstacle, music wave and Garage detail).
-$CheckArgs = @($Project, '-run=SCPrepare', "-Scenario=$Scenario", '-Check', '-unattended', '-nosplash', '-nopause')
-if ($SimPackCli) { $CheckArgs += "-SimPackCli=$((Resolve-Path $SimPackCli).Path)" }
-& $Editor @CheckArgs
-if ($LASTEXITCODE -ne 0) { throw "Scenario $Scenario's prepared record is stale (SC_PREPARE_CHECK in the log): run $Prepare" }
+$CheckArgs = @("`"$Project`"", '-run=SCPrepare', "-Scenario=$Scenario", '-Check', '-unattended', '-nosplash', '-nopause')
+if ($SimPackCli) { $CheckArgs += (Format-EditorArg "-SimPackCli=$((Resolve-Path -LiteralPath $SimPackCli).Path)") }
+$Check = Invoke-Editor -Editor $Editor -TimeoutMin 120 -Arguments $CheckArgs
+if ($Check.TimedOut) { throw "SCPrepare -Check -Scenario=$Scenario was still running after its time limit and was killed" }
+if ($Check.ExitCode -ne 0) { throw "Scenario $Scenario's prepared record is stale (SC_PREPARE_CHECK in the log; exit $($Check.ExitCode)): run $Prepare" }
 
 & (Join-Path $Engine 'Engine\Build\BatchFiles\RunUAT.bat') BuildCookRun "-project=$Project" "-platform=$Platform" "-clientconfig=$Config" `
     -build -cook -stage -pak -iostore -package -archive "-archivedirectory=$Out" "-map=$Maps" -nocompileeditor -unattended -utf8output `

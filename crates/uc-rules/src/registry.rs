@@ -191,7 +191,8 @@ impl WalkerPart {
 pub struct Entity {
     pub generation: u32,
     pub kind: Kind,
-    /// A ship's vehicle ordinal (zero-based, among the bundle's vehicle sections); zero for a body.
+    /// A ship's vehicle ordinal (zero-based, among the bundle's vehicle sections); a walker's actor ordinal (among its
+    /// `actor` sections); zero for a body.
     pub content: u32,
     pub frame: u32,
     pub membership: u64,
