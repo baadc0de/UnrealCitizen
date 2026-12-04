@@ -60,6 +60,41 @@ exporting and importing an object container on every start.
 - The runtime path exports utility hangars again: StarBreaker's physics step read character definitions (binary CryXML
   `.cdf`) as chunk files (fixed on `scviewer/cdf-cryxmlb`).
 
+## Rebuilt at load (VIEW-2, VIEW-4; 2026-12-04)
+
+A prepared level should need next to no work when it loads. What is still rebuilt, with its measured cost, is listed
+here; the list is meant to be empty, and each entry names what removes it.
+
+| What | Where | Cost (editor host, `c2_hangar`) | In a packaged build | Removed by |
+|---|---|---|---|---|
+| Emissive Lumen proxies (hidden opaque copies of glowing sections Lumen cannot see) | `FSCEmissive::SetLumen` from `USCViewerSubsystem` when a prepared environment has loaded; the prep destroys them (`SCCookLibrary.cpp`) | 0.55 to 0.57 s in the frame that finishes the hangar (`build_s`; `derive_s` 0.45) | **Absent**: the build is `WITH_EDITOR` only, so a packaged game has no proxies for anything; a prepared ship has none in any build (`StepCookedShip` never asks), an imported ship has them | VIEW-2 (not done): the prep builds and saves them, see the plan below |
+| Light shadow policy | `ASCVehicle::RefreshLightShadowPolicy` | not measured (a pass over the lights) | same | follows the quality settings at run time: stays |
+| Dirt parameters | `FSCDirt::Push` | not measured | same | follows the look settings at run time: stays |
+| The audio scene | `FSCAudioScene::LoadCooked` at `BeginPlay`; its records are read and parsed on a worker from `PostLoad` | see `docs/work-packages/WP-A1-audio.md`, "Cooked audio" | same | the manifest as a saved object (not done: it needs a member of `ASCVehicle`) |
+
+**Plan for the emissive proxies (VIEW-2).** The pieces exist: `SetLumenProxies` (derive, build, place) and the cook's
+pool (`FCooker::Pool`, `Constant`, `MakePersistent`).
+
+1. `SCEmissiveLights.cpp`: split "derive and build" from "register"; name each proxy mesh by its source (the source
+   mesh's `SourcePaths` key, section, first and last triangle, count) instead of by pointer, and record it in
+   `ASCVehicle::SourcePaths` so the cook pools it like any mesh; create the proxies without `RF_Transient` when asked
+   for a prepared actor. The proxy meshes need a committed source description, or the editor host rebuilds them empty
+   when the asset loads.
+2. `SCCookLibrary.cpp:305-307`: keep the tagged components instead of destroying them; pool the opaque base per
+   master (`<master path>#opaque` under `Shared/Materials`) before `Constant` turns each proxy's dynamic instance into
+   a constant (its parent must be an asset, not the transient base).
+3. Load: a prepared actor that carries tagged proxies builds nothing; `SetLumen(false)` turns their
+   `bAffectIndirectLightingWhileHidden` off instead of destroying them. `StepCookedShip` needs no call then.
+4. Open question for the look owner: every hangar load logs `Material ... MaterialInstanceConstant_N missing usage
+   flag Nanite! Default Material will be used in game` for the opaque bases (the proxy meshes are Nanite, the masters
+   are not marked for it), so some proxies may emit nothing today; settle that before saving them.
+5. Gates: the prep tests of the report's brief (4.2), every scenario re-prepared (all have glowing sections), a
+   before/after capture pair of the hangar (the look of a packaged build changes by design), the look owner's review.
+
+Done in the meantime: a glowing section on a master that is not a surface (a deferred decal) gets no proxy (by material
+domain, never by name): its opaque instance cannot compile and fell back to the default material, twice per hangar
+load.
+
 ## Follow-ups
 
 - **Animatable cooked rigs** (owner: later): doors and the ship elevator are baked static in their presented pose because

@@ -77,6 +77,9 @@ inherit for all Rust that touches the vendored crates).
   `r.SSDO*` and the `SSDO*` post-process settings; `sc.Look.SSDO`). The Lumen World Cache is
   off for now (D13). The deliverable is a standalone game-mode app (plan D2/D3): user-facing code goes in the Runtime
   module; editor-only dependencies stay behind `WITH_EDITOR` with a runtime path kept working.
+  A feature that changes the picture or the sound may not exist only behind `WITH_EDITOR`: either prep persists its
+  result or the feature is off in every build. Runtime-only state rebuilt when a prepared level loads is listed, with
+  its measured cost, in `docs/work-packages/WP-C1-cooked-hangars.md`; the list is empty by default.
 - Win64, D3D12 SM6 (`viewer/Config/Windows/WindowsEngine.ini`): build with
   `C:\Users\bojan\UnrealEngine-5.9-src\Engine\Build\BatchFiles\Build.bat SCViewerEditor Win64 Development -Project=<abs uproject> -WaitMutex`;
   FFI via `scripts/build_ffi.ps1` (the viewer and the editor targets link it, through `SCBridgeImport`; the packaged game does not); NVIDIA DLSS / DLAA via `scripts/install_dlss.ps1` (gitignored
