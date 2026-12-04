@@ -29,6 +29,70 @@ pub(crate) struct WalkTick {
 /// Each frame's ships `(owner, ship frame)`, in persistent-id order ([`World::ship_index`]).
 pub(crate) type ShipIndex = BTreeMap<u32, Vec<(PersistId, u32)>>;
 
+/// Each walker's contact-set ships before stage 6 (the arrival check's baseline): one set a frame, shared by the frame's
+/// walkers.
+#[derive(Debug, Default)]
+pub(crate) struct ContactShips {
+    frames: BTreeMap<u32, std::collections::BTreeSet<u64>>,
+    walkers: BTreeMap<PersistId, u32>,
+}
+impl ContactShips {
+    /// The ships that were in walker `id`'s contact set, `None` for a walker that was not there.
+    pub(super) fn get(&self, id: &PersistId) -> Option<&std::collections::BTreeSet<u64>> {
+        self.frames.get(self.walkers.get(id)?)
+    }
+}
+
+/// The walkers by frame, for the stages in which no walker moves (stage 4's lifts, stage 6's doors; holistic review
+/// CORE-4): built by one pass over the entities, so a ship's near walkers are read from the few frames whose walkers can
+/// have it in their contact set, never by a scan of every entity per ship. Derived, never state.
+#[derive(Debug, Default)]
+pub(crate) struct WalkerIndex {
+    /// Each frame's walkers, in persistent-id order.
+    by_frame: BTreeMap<u32, Vec<PersistId>>,
+    /// The ship frames that hold a walker, by their parent frame.
+    under: BTreeMap<u32, Vec<u32>>,
+}
+
+/// The walkers whose contact set includes a ship, each with its capsule's axis segment in the ship's frame (s-units)
+/// and its dimensions, in persistent-id order ([`World::walkers_near`]).
+pub(crate) type NearWalkers = Vec<(PersistId, [Exact; 2], Dims)>;
+
+/// One ship's near walkers for one command or one stage: found when first asked for and kept, since nothing a command's
+/// doors or a stage's lifts and doors write moves a walker or a ship. With an index (stages 4 and 6) the walkers come
+/// from it, the index itself built on first use; without one (a stage-1 command) by one scan of the entities.
+pub(super) struct Near<'a> {
+    ship: PersistId,
+    index: Option<&'a std::cell::OnceCell<WalkerIndex>>,
+    found: std::cell::OnceCell<NearWalkers>,
+}
+impl<'a> Near<'a> {
+    pub(super) fn scan(ship: PersistId) -> Self {
+        Self { ship, index: None, found: Default::default() }
+    }
+    pub(super) fn indexed(ship: PersistId, index: &'a std::cell::OnceCell<WalkerIndex>) -> Self {
+        Self { ship, index: Some(index), found: Default::default() }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: stages 4 and 6 as they ran before the walker index — every ship, each ship's near walkers by a scan of
+    /// the entities — the reference the indexed stages are compared with.
+    pub(crate) static REFERENCE_STAGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Whether stages 4 and 6 take the reference path (never outside this crate's unit tests).
+pub(super) fn reference_stages() -> bool {
+    #[cfg(test)]
+    {
+        REFERENCE_STAGES.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
 /// The walker diagnostics (`UcStatus` v3.4): walker-ticks, never state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WalkCounts {
@@ -90,11 +154,11 @@ impl<M: FlightModel> World<M> {
 
     /// One member: the frame `f`'s contact section seen through `end` and `start`, with its collisions and carriage
     /// offsets at tick `k`.
-    fn member_for(&self, role: Role, f: u32, end: Carrier, start: Carrier, k: u64, index: u32) -> Option<Member<'_>> {
+    pub(super) fn member_for(&self, role: Role, f: u32, end: Carrier, start: Carrier, k: u64, index: u32) -> Option<Member<'_>> {
         let rules = self.exec.ruleset();
         match self.registry.frames.get(&f)?.kind {
             FrameKind::Content { environment: Some(env), .. } => {
-                let pack = self.content.environments()[env as usize];
+                let pack = self.content.environment(env).expect("a content frame's environment");
                 Some(Member {
                     index,
                     role,
@@ -168,45 +232,84 @@ impl<M: FlightModel> World<M> {
     /// [`Self::members`] with the ship index of the current state.
     pub(crate) fn members_in(&self, w: u32, k: u64, index: &ShipIndex) -> Option<Vec<Member<'_>>> {
         let mut out = Vec::new();
+        self.member_slots(w, index, |role, f, end, start| {
+            let index = out.len() as u32;
+            if let Some(m) = self.member_for(role, f, Carrier { steps: end.to_vec() }, Carrier { steps: start.to_vec() }, k, index) {
+                out.push(m);
+            }
+        })?;
+        Some(out)
+    }
+
+    /// The member list of a walker in frame `w` (§4.4) before any member is built: `visit` is given each candidate's
+    /// role, its frame and its end and start carriers' steps, in the list's order — the walker frame's own geometry,
+    /// its parent's when `w` is a ship frame, then the ships, in persistent-id order. `None` when a link the list needs
+    /// is missing, whatever was visited before. The one definition behind [`Self::members_in`] and
+    /// [`Self::member_ids_in`].
+    fn member_slots(&self, w: u32, index: &ShipIndex, mut visit: impl FnMut(Role, u32, &[Step], &[Step])) -> Option<()> {
         let frame = self.registry.frames.get(&w)?;
-        macro_rules! push {
-            ($role:expr, $f:expr, $end:expr, $start:expr, $out:expr $(,)?) => {{
-                let index = $out.len() as u32;
-                if let Some(m) = self.member_for($role, $f, $end, $start, k, index) {
-                    $out.push(m);
-                }
-            }};
-        }
-        push!(Role::Own, w, Carrier::identity(), Carrier::identity(), &mut out);
-        let ship_frames = |parent: u32| -> Vec<(PersistId, u32)> { index.get(&parent).cloned().unwrap_or_default() };
+        visit(Role::Own, w, &[], &[]);
+        let ship_frames = |parent: u32| -> &[(PersistId, u32)] { index.get(&parent).map_or(&[], Vec::as_slice) };
         if let FrameKind::Ship { .. } = frame.kind {
             let parent = frame.parent;
             let up_end = Step::Up(self.frame_lk(w, false)?);
             let up_start = Step::Up(self.frame_lk(w, true)?);
-            push!(Role::Parent, parent, Carrier { steps: vec![up_end] }, Carrier { steps: vec![up_start] }, &mut out);
-            let mut ships: Vec<(PersistId, u32)> = ship_frames(w);
-            ships.extend(ship_frames(parent).into_iter().filter(|(_, f)| *f != w));
+            visit(Role::Parent, parent, &[up_end], &[up_start]);
+            let mut ships: Vec<(PersistId, u32)> = ship_frames(w).to_vec();
+            ships.extend(ship_frames(parent).iter().copied().filter(|(_, f)| *f != w));
             ships.sort();
             for (_, f) in ships {
-                let (end, start) = if self.registry.frames[&f].parent == w {
-                    (vec![Step::Down(self.frame_lk(f, false)?)], vec![Step::Down(self.frame_lk(f, true)?)])
+                let down_end = Step::Down(self.frame_lk(f, false)?);
+                let down_start = Step::Down(self.frame_lk(f, true)?);
+                if self.registry.frames[&f].parent == w {
+                    visit(Role::Ship, f, &[down_end], &[down_start]);
                 } else {
-                    (vec![up_end, Step::Down(self.frame_lk(f, false)?)], vec![up_start, Step::Down(self.frame_lk(f, true)?)])
-                };
-                push!(Role::Ship, f, Carrier { steps: end }, Carrier { steps: start }, &mut out);
+                    visit(Role::Ship, f, &[up_end, down_end], &[up_start, down_start]);
+                }
             }
         } else {
-            for (_, f) in ship_frames(w) {
-                push!(
-                    Role::Ship,
-                    f,
-                    Carrier { steps: vec![Step::Down(self.frame_lk(f, false)?)] },
-                    Carrier { steps: vec![Step::Down(self.frame_lk(f, true)?)] },
-                    &mut out,
-                );
+            for &(_, f) in ship_frames(w) {
+                let down_end = Step::Down(self.frame_lk(f, false)?);
+                let down_start = Step::Down(self.frame_lk(f, true)?);
+                visit(Role::Ship, f, &[down_end], &[down_start]);
             }
         }
+        Some(())
+    }
+
+    /// The identity of the member frame `f` gives — its section kind, owner and generation — exactly when
+    /// [`Self::member_for`] gives a member, and nothing else of it.
+    fn member_id(&self, f: u32) -> Option<(u32, u64, u32)> {
+        match self.registry.frames.get(&f)?.kind {
+            FrameKind::Content { environment: Some(_), .. } => Some((2, u64::from(f), 0)),
+            FrameKind::Ship { owner } => {
+                let e = self.exec.states().get(&owner)?;
+                e.ship.as_ref()?;
+                let rules = self.exec.ruleset();
+                rules.interior(e.content)?;
+                self.content.vehicle(e.content)?;
+                Some((1, owner.0, e.generation))
+            }
+            _ => None,
+        }
+    }
+
+    /// The members of a walker in frame `w` as [`Self::members_in`] lists them, by identity only (section kind, owner,
+    /// generation): for the questions that ask who is in a contact set, not for geometry (holistic review CORE-5: no
+    /// collision list, carriage offsets or carrier is built).
+    pub(crate) fn member_ids_in(&self, w: u32, index: &ShipIndex) -> Option<Vec<(u32, u64, u32)>> {
+        let mut out = Vec::new();
+        self.member_slots(w, index, |_, f, _, _| out.extend(self.member_id(f)))?;
         Some(out)
+    }
+
+    /// [`Self::member_ids_in`] for stage 6's questions; under the unit tests' reference path, the identities of the
+    /// members built in full, as they were read before.
+    fn contact_ids(&self, w: u32, k: u64, index: &ShipIndex) -> Option<Vec<(u32, u64, u32)>> {
+        if reference_stages() {
+            return self.members_in(w, k, index).map(|ms| ms.iter().map(|m| (m.section_kind, m.owner, m.generation)).collect());
+        }
+        self.member_ids_in(w, index)
     }
 
     /// A walker's stance dimensions.
@@ -217,25 +320,94 @@ impl<M: FlightModel> World<M> {
     }
 
     /// The walkers whose contact set includes ship `ship`, each with its capsule's axis segment carried into the ship's
-    /// frame (s-units) and its dimensions.
-    fn walkers_near(&self, ship: PersistId) -> Vec<(PersistId, [Exact; 2], Dims)> {
+    /// frame (s-units) and its dimensions, by a scan of every entity: the definition, used by a stage-1 command (one scan
+    /// per command) and as the reference of [`Self::walkers_near_in`].
+    pub(crate) fn walkers_near(&self, ship: PersistId) -> NearWalkers {
         let Some(s) = self.exec.states().get(&ship) else { return vec![] };
         let sf = s.ship.as_ref().expect("a ship").frame;
         let reach = self.exec.ruleset().interior(s.content).map_or(0, |si| si.contact_reach.max(si.sensor_reach));
         let mut out = Vec::new();
+        self.walker_scans.fetch_add(self.exec.states().len() as u64, std::sync::atomic::Ordering::Relaxed);
         for (id, e) in self.exec.states().iter().filter(|(_, e)| e.walker.is_some()) {
-            let Some(carrier) = self.carrier_to(e.frame, sf) else { continue };
-            let d = self.dims(e);
-            let c = d.centre(e.pos);
-            if !query::near(&carrier, reach, c, [0; 3], d.h_mm + d.r_mm) {
-                continue;
-            }
-            let half = (d.h_mm * sweep::S_PER_MM) as i128;
-            let (a, b) = ([c[0], c[1], c[2] - half], [c[0], c[1], c[2] + half]);
-            let (Some(a), Some(b)) = (carrier.point(a), carrier.point(b)) else { continue };
-            out.push((*id, [a, b], d));
+            self.near_walker(*id, e, sf, reach, &mut out);
         }
         out
+    }
+
+    /// One walker of [`Self::walkers_near`]: pushed when ship frame `sf` is a member of its contact set and it lies
+    /// within `reach`.
+    fn near_walker(&self, id: PersistId, e: &Entity, sf: u32, reach: i128, out: &mut NearWalkers) {
+        let Some(carrier) = self.carrier_to(e.frame, sf) else { return };
+        let d = self.dims(e);
+        let c = d.centre(e.pos);
+        if !query::near(&carrier, reach, c, [0; 3], d.h_mm + d.r_mm) {
+            return;
+        }
+        let half = (d.h_mm * sweep::S_PER_MM) as i128;
+        let (a, b) = ([c[0], c[1], c[2] - half], [c[0], c[1], c[2] + half]);
+        let (Some(a), Some(b)) = (carrier.point(a), carrier.point(b)) else { return };
+        out.push((id, [a, b], d));
+    }
+
+    /// The walkers by frame (one pass over the entities).
+    pub(crate) fn walker_index(&self) -> WalkerIndex {
+        let mut index = WalkerIndex::default();
+        self.walker_scans.fetch_add(self.exec.states().len() as u64, std::sync::atomic::Ordering::Relaxed);
+        for (id, e) in self.exec.states().iter().filter(|(_, e)| e.walker.is_some()) {
+            index.by_frame.entry(e.frame).or_default().push(*id);
+        }
+        for &frame in index.by_frame.keys() {
+            if let Some(Frame { kind: FrameKind::Ship { .. }, parent, .. }) = self.registry.frames.get(&frame) {
+                index.under.entry(*parent).or_default().push(frame);
+            }
+        }
+        index
+    }
+
+    /// [`Self::walkers_near`] from the walker index: the same walkers in the same order. A walker has ship frame `sf` in
+    /// its contact set exactly when [`Self::carrier_to`] gives a carrier from its frame, which it does for four kinds of
+    /// frame: `sf` itself, a ship frame whose parent is `sf`, `sf`'s parent, and another ship frame under that parent.
+    /// Only those frames' walkers are examined, each by the scan's own test.
+    pub(crate) fn walkers_near_in(&self, ship: PersistId, index: &WalkerIndex) -> NearWalkers {
+        let Some(s) = self.exec.states().get(&ship) else { return vec![] };
+        let sf = s.ship.as_ref().expect("a ship").frame;
+        let mut out = Vec::new();
+        if index.by_frame.is_empty() {
+            return out;
+        }
+        let reach = self.exec.ruleset().interior(s.content).map_or(0, |si| si.contact_reach.max(si.sensor_reach));
+        let mut visit = |frame: u32| {
+            for id in index.by_frame.get(&frame).into_iter().flatten() {
+                self.walker_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.near_walker(*id, &self.exec.states()[id], sf, reach, &mut out);
+            }
+        };
+        visit(sf);
+        if let Some(parent) = self.registry.frames.get(&sf).map(|f| f.parent) {
+            for &child in index.under.get(&sf).into_iter().flatten() {
+                visit(child);
+            }
+            visit(parent);
+            for &sibling in index.under.get(&parent).into_iter().flatten().filter(|&&f| f != sf) {
+                visit(sibling);
+            }
+        }
+        out.sort_by_key(|(id, ..)| *id);
+        out
+    }
+
+    /// `near`'s walkers, found on the first call.
+    pub(super) fn near<'n>(&self, near: &'n Near<'_>) -> &'n NearWalkers {
+        near.found.get_or_init(|| match near.index {
+            Some(index) => self.walkers_near_in(near.ship, index.get_or_init(|| self.walker_index())),
+            None => self.walkers_near(near.ship),
+        })
+    }
+
+    /// How many entities the walker queries of doors and lifts have examined (a diagnostic for CORE-4, never state): a
+    /// scan counts every entity, the index one pass over the entities and then each walker it hands out.
+    pub fn walker_scans(&self) -> u64 {
+        self.walker_scans.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The carrier from frame `from` to frame `to` when `to` is a member of a walker in `from` (§4.4), else `None`.
@@ -267,8 +439,9 @@ impl<M: FlightModel> World<M> {
         lifts: &BTreeMap<u32, crate::aboard::LiftRow>,
         a: u32,
         k: u64,
+        near: &Near<'_>,
     ) -> bool {
-        !self.walkers_meeting(ship, si, lifts, a, false, 0.0, k, true).is_empty()
+        !self.walkers_meeting(ship, si, lifts, a, false, 0.0, k, true, near).is_empty()
     }
 
     /// The walkers whose capsule axis lies within `r − slack` of aperture `a`'s triangles of one endpoint (`open`: its
@@ -284,11 +457,12 @@ impl<M: FlightModel> World<M> {
         slack_mm: f64,
         k: u64,
         first: bool,
+        near: &Near<'_>,
     ) -> Vec<PersistId> {
         let mut out = Vec::new();
         let Some(e) = self.exec.states().get(&ship) else { return out };
         let pack = self.content.vehicle(e.content).expect("a vehicle");
-        let walkers = self.walkers_near(ship);
+        let walkers = self.near(near);
         if walkers.is_empty() {
             return out;
         }
@@ -313,7 +487,7 @@ impl<M: FlightModel> World<M> {
                     }
                     v
                 });
-                for (id, [sa, sb], d) in &walkers {
+                for (id, [sa, sb], d) in walkers {
                     if out.contains(id) {
                         continue;
                     }
@@ -334,9 +508,9 @@ impl<M: FlightModel> World<M> {
     }
 
     /// The capsule AABBs (ship frame, s-units) of the walkers whose contact set includes ship `ship` (§6.2's sensors).
-    pub(super) fn walker_boxes(&self, ship: PersistId) -> Vec<BoxS> {
-        self.walkers_near(ship)
-            .into_iter()
+    pub(super) fn walker_boxes(&self, near: &Near<'_>) -> Vec<BoxS> {
+        self.near(near)
+            .iter()
             .map(|(_, [a, b], d)| {
                 let r = (d.r_mm * sweep::S_PER_MM) as i128;
                 BoxS {
@@ -349,7 +523,7 @@ impl<M: FlightModel> World<M> {
 
     /// §6.3 step 3c (F8's own, Declared): a walker's capsule, other than a rider grounded on the carriage, meeting the
     /// carriage's swept AABB over the leg.
-    pub(super) fn walkers_in_leg(&self, ship: PersistId, si: &ShipInterior, l: u32, row: &crate::aboard::LiftRow) -> bool {
+    pub(super) fn walkers_in_leg(&self, ship: PersistId, si: &ShipInterior, l: u32, row: &crate::aboard::LiftRow, near: &Near<'_>) -> bool {
         let ld = &si.lifts[l as usize];
         let target = ld.offsets[row.dest as usize];
         let (lo_off, hi_off) = (row.at_offset.min(target), row.at_offset.max(target));
@@ -358,8 +532,8 @@ impl<M: FlightModel> World<M> {
         lo[ld.axis] += i128::from(lo_off);
         hi[ld.axis] += i128::from(hi_off);
         let carriage: std::collections::BTreeSet<u32> = si.interior.lifts[l as usize].carriage.iter().copied().collect();
-        for (id, [a, b], d) in self.walkers_near(ship) {
-            let e = &self.exec.states()[&id];
+        for (id, [a, b], d) in self.near(near) {
+            let e = &self.exec.states()[id];
             let rider = e.walker.as_ref().and_then(|w| w.support).is_some_and(|s| {
                 s.section_kind == 1 && s.owner == ship.0 && carriage.contains(&s.object)
             });
@@ -396,7 +570,7 @@ impl<M: FlightModel> World<M> {
         let parent = self.registry.frames.get(&e.frame)?;
         let (pack, forest, open, carriages): (&uc_pack::Pack, &crate::broad::Forest, Vec<bool>, Vec<(usize, i64)>) = match parent.kind {
             FrameKind::Content { environment: Some(env), .. } => {
-                let pack = self.content.environments()[env as usize];
+                let pack = self.content.environment(env).expect("a content frame's environment");
                 let open = pack.apertures.iter().map(|a| a.initial_open.unwrap_or(false)).collect();
                 (pack, self.exec.ruleset().env_forest(env), open, vec![])
             }
@@ -725,18 +899,18 @@ impl<M: FlightModel> World<M> {
     }
 
     /// The ships in each walker's contact set (member owners), before stage 6 (the arrival check's baseline).
-    pub(super) fn contact_ships(&self, k: u64) -> BTreeMap<PersistId, std::collections::BTreeSet<u64>> {
-        let mut out = BTreeMap::new();
+    pub(super) fn contact_ships(&self, k: u64) -> ContactShips {
+        let mut out = ContactShips::default();
         let index = self.ship_index();
-        // One contact set a frame (it depends on the frame alone; the cost pass).
-        let mut sets: BTreeMap<u32, std::collections::BTreeSet<u64>> = BTreeMap::new();
+        // One set a frame (it depends on the frame alone), shared by the frame's walkers and read from the members'
+        // identities (holistic review CORE-5).
         for (id, e) in self.exec.states().iter().filter(|(_, e)| e.walker.is_some()) {
-            let ships = sets.entry(e.frame).or_insert_with(|| {
-                self.members_in(e.frame, k, &index)
-                    .map(|ms| ms.iter().filter(|m| m.section_kind == 1).map(|m| m.owner).collect())
+            out.frames.entry(e.frame).or_insert_with(|| {
+                self.contact_ids(e.frame, k, &index)
+                    .map(|ms| ms.iter().filter(|&&(kind, ..)| kind == 1).map(|&(_, owner, _)| owner).collect())
                     .unwrap_or_default()
             });
-            out.insert(*id, ships.clone());
+            out.walkers.insert(*id, e.frame);
         }
         out
     }
@@ -748,13 +922,11 @@ impl<M: FlightModel> World<M> {
     pub(super) fn reconcile_supports(&mut self, k: u64) {
         let index = self.ship_index();
         let mut lost = Vec::new();
-        // One contact set a frame (the cost pass).
+        // One contact set a frame (the cost pass), by identity.
         let mut sets: BTreeMap<u32, Option<Vec<(u32, u64, u32)>>> = BTreeMap::new();
         for (id, e) in self.exec.states().iter() {
             let Some(s) = e.walker.as_ref().and_then(|w| w.support) else { continue };
-            let set = sets.entry(e.frame).or_insert_with(|| {
-                self.members_in(e.frame, k, &index).map(|ms| ms.iter().map(|m| (m.section_kind, m.owner, m.generation)).collect())
-            });
+            let set = sets.entry(e.frame).or_insert_with(|| self.contact_ids(e.frame, k, &index));
             let live = set.as_ref().is_some_and(|ms| ms.iter().any(|&(kind, owner, generation)| kind == s.section_kind && owner == s.owner && generation == s.generation));
             if !live {
                 lost.push(*id);
@@ -774,20 +946,26 @@ impl<M: FlightModel> World<M> {
     /// counted once in `walk_overlaps`; no walker is moved.
     pub(super) fn arrival_check(
         &mut self,
-        before: &BTreeMap<PersistId, std::collections::BTreeSet<u64>>,
+        before: &ContactShips,
         skip: &std::collections::BTreeSet<PersistId>,
         k: u64,
     ) {
         let mut counted = Vec::new();
         let index = self.ship_index();
-        // One contact set a frame (the cost pass).
+        // One contact set a frame (the cost pass): its identities first, and its members only when a ship of it is new to
+        // some walker — almost never (holistic review CORE-5).
+        let mut ids: BTreeMap<u32, Option<Vec<(u32, u64, u32)>>> = BTreeMap::new();
         let mut sets: BTreeMap<u32, Option<Vec<Member<'_>>>> = BTreeMap::new();
         for (id, e) in self.exec.states().iter().filter(|(_, e)| e.walker.is_some()) {
             if self.walk_tick.overlapped.contains(id) || skip.contains(id) {
                 continue;
             }
-            let Some(members) = sets.entry(e.frame).or_insert_with(|| self.members_in(e.frame, k, &index)) else { continue };
             let known = before.get(id);
+            let Some(list) = ids.entry(e.frame).or_insert_with(|| self.contact_ids(e.frame, k, &index)) else { continue };
+            if !reference_stages() && !list.iter().any(|&(kind, owner, _)| kind == 1 && known.is_none_or(|s| !s.contains(&owner))) {
+                continue;
+            }
+            let Some(members) = sets.entry(e.frame).or_insert_with(|| self.members_in(e.frame, k, &index)) else { continue };
             let dims = self.dims(e);
             let centre = dims.centre(e.pos);
             let hit = members.iter().filter(|m| m.section_kind == 1 && known.is_none_or(|s| !s.contains(&m.owner))).any(|m| {
@@ -819,12 +997,13 @@ impl<M: FlightModel> World<M> {
             if skip.contains(&id) {
                 continue;
             }
-            let e = self.exec.states()[&id].clone();
+            // The walker is read in place (holistic review CORE-3): a relocation takes its own copy.
+            let e = &self.exec.states()[&id];
             let grounded = grounded_at_start.get(&id).copied().unwrap_or(false);
             // Exit, when due (one crossing per tick); otherwise entry into a child ship, a walker already in a ship's frame
             // included (a shuttle in a carrier's hold; Astra r3 of PR #107, finding 8).
             if let FrameKind::Ship { .. } = self.registry.frames[&e.frame].kind
-                && self.exit_condition(&e)
+                && self.exit_condition(e)
             {
                 let parent = self.registry.frames[&e.frame].parent;
                 self.walker_relocate(id, parent, spins, true, grounded);
@@ -834,17 +1013,18 @@ impl<M: FlightModel> World<M> {
             // holds the walker's axis; a refused relocation is retried next tick, never handed to the next ship (§5.2;
             // r3 finding 8). A ship whose contact reach cannot meet the walker's capsule is passed over in the walker's
             // frame before its link is used (r3 finding 4).
-            let ships: Vec<(PersistId, u32)> = index.get(&e.frame).cloned().unwrap_or_default();
-            let dims = self.dims(&e);
+            let ships: &[(PersistId, u32)] = index.get(&e.frame).map_or(&[], Vec::as_slice);
+            let dims = self.dims(e);
+            let pos = e.pos;
             let extent = dims.hc + ((dims.h_mm + dims.r_mm) * sweep::S_PER_MM) as i128 + position::PER_MM;
-            for (sid, sf) in ships {
+            for &(sid, sf) in ships {
                 let Some(ship) = self.exec.states().get(&sid) else { continue };
                 let reach = self.exec.ruleset().interior(ship.content).map_or(0, |si| si.contact_reach) + extent;
-                if (0..3).any(|i| (e.pos[i] - ship.pos[i]).abs() > reach) {
+                if (0..3).any(|i| (pos[i] - ship.pos[i]).abs() > reach) {
                     continue;
                 }
                 let Some(link) = self.frame_lk(sf, false) else { continue };
-                let Some(feet_s) = Carrier { steps: vec![Step::Down(link)] }.point(e.pos) else { continue };
+                let Some(feet_s) = Carrier { steps: vec![Step::Down(link)] }.point(pos) else { continue };
                 let Some(m) = self.ship_member(sid) else { continue };
                 let (a, b) = Self::ship_axis(&dims, feet_s);
                 if query::inside(&m, a, b) {

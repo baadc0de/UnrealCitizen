@@ -27,6 +27,8 @@
 #include "Serialization/JsonWriter.h"
 #include "Sound/SoundSubmix.h"
 #include "SubmixEffects/SubmixEffectConvolutionReverb.h"
+#include "Tasks/Task.h"
+#include "UObject/UObjectGlobals.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSCAudio, Log, All);
 
@@ -251,6 +253,13 @@ void USCAudioWave::BeginDestroy()
 TSharedPtr<FSCAudioScene> FSCAudioScene::Load(const FSCPackageSource& Source, const FString& ScenePath, FString& Error,
                                               const TMap<uint32, TObjectPtr<USoundWave>>* Waves)
 {
+    TSharedPtr<FSCAudioScene> Scene = ReadRecords(Source, ScenePath, Error);
+    if (Scene) Scene->AttachMedia(Source, Waves);
+    return Scene;
+}
+
+TSharedPtr<FSCAudioScene> FSCAudioScene::ReadRecords(const FSCPackageSource& Source, const FString& ScenePath, FString& Error)
+{
     const FString Path = FPaths::GetPath(ScenePath) / TEXT("audio.json");
     if (!Source.Exists(Path))
     {
@@ -263,7 +272,21 @@ TSharedPtr<FSCAudioScene> FSCAudioScene::Load(const FSCPackageSource& Source, co
     Scene->Name = FPaths::GetCleanFilename(FPaths::GetPath(ScenePath));
     const FString Text(FUTF8ToTCHAR(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), Bytes.Num()));
     if (!FSCAudioManifest::Parse(Text, Scene->Manifest, Error)) return nullptr;
-    for (const auto& [Id, Media] : Scene->Manifest.Media)
+    for (const auto& [Name, Env] : Scene->Manifest.Environments)
+    {
+        TArray<uint8> Raw;
+        FString E;
+        if (Env.IrFile.IsEmpty() || !Source.ReadBytes(Env.IrFile, Raw, E) || Raw.Num() % 4) continue;
+        TArray<float>& Samples = Scene->Ir.Add(Name);
+        Samples.SetNumUninitialized(Raw.Num() / 4);
+        FMemory::Memcpy(Samples.GetData(), Raw.GetData(), Raw.Num());
+    }
+    return Scene;
+}
+
+void FSCAudioScene::AttachMedia(const FSCPackageSource& Source, const TMap<uint32, TObjectPtr<USoundWave>>* Waves)
+{
+    for (const auto& [Id, Media] : Manifest.Media)
     {
         if (Media.File.IsEmpty()) continue;
         FString E;
@@ -278,60 +301,160 @@ TSharedPtr<FSCAudioScene> FSCAudioScene::Load(const FSCPackageSource& Source, co
             TArray<uint8> Ogg;
             if (Source.ReadBytes(Media.File, Ogg, E)) Played = MakeOggSource(MakeShared<const TArray<uint8>, ESPMode::ThreadSafe>(MoveTemp(Ogg)), E);
         }
-        if (Played) Scene->Sources.Add(Id, Played);
-        else ++Scene->MediaMissing;
+        if (Played) Sources.Add(Id, Played);
+        else ++MediaMissing;
     }
-    for (const auto& [Name, Env] : Scene->Manifest.Environments)
+}
+
+FString FSCAudioScene::CookedDir(const ASCVehicle* V)
+{
+    return FPaths::IsRelative(V->CookedAudio) ? FPaths::ProjectContentDir() / V->CookedAudio : V->CookedAudio;
+}
+
+TSharedRef<FSCCookedAudioRead> FSCAudioScene::ReadCooked(const FString& Dir, const FString& ScenePath)
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(SCAudioReadCooked);
+    const double Start = FPlatformTime::Seconds();
+    TSharedRef<FSCCookedAudioRead> Read = MakeShared<FSCCookedAudioRead>();
+    Read->Dir = Dir;
+    Read->ScenePath = ScenePath;
+    const FSCFolderPackageSource Source(Dir);
+    Read->Scene = ReadRecords(Source, ScenePath, Read->Error);
+    TArray<uint8> Bytes;
+    FObj Sidecar;
+    if (Read->Scene && Source.ReadBytes(FPaths::GetPath(ScenePath) / TEXT("audio_interiors.json"), Bytes, Read->Error))
+        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(FString(FUTF8ToTCHAR(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), Bytes.Num()))), Sidecar);
+    if (Read->Scene && !Sidecar)
     {
-        TArray<uint8> Raw;
-        FString E;
-        if (Env.IrFile.IsEmpty() || !Source.ReadBytes(Env.IrFile, Raw, E) || Raw.Num() % 4) continue;
-        TArray<float>& Samples = Scene->Ir.Add(Name);
-        Samples.SetNumUninitialized(Raw.Num() / 4);
-        FMemory::Memcpy(Samples.GetData(), Raw.GetData(), Raw.Num());
+        if (Read->Error.IsEmpty()) Read->Error = TEXT("no audio_interiors.json");
+        Read->Scene.Reset();
     }
-    return Scene;
+    const TArray<TSharedPtr<FJsonValue>>* Interiors;
+    if (Sidecar && Sidecar->TryGetArrayField(TEXT("interiors"), Interiors))
+    {
+        Read->Interiors.SetNum(Interiors->Num());
+        for (int32 I = 0; I < Interiors->Num(); ++I)
+        {
+            const FObj O = (*Interiors)[I]->AsObject();
+            const TArray<TSharedPtr<FJsonValue>>* A;
+            auto Placed = [&](const TCHAR* Key, TArray<FSCAudioPlaced>& Out) {
+                if (O && O->TryGetArrayField(Key, A))
+                    for (const auto& Item : *A)
+                        if (FSCAudioPlaced P; ParsePlaced(Item->AsObject(), I, P, Read->Warnings)) Out.Add(MoveTemp(P));
+            };
+            Placed(TEXT("audio_areas"), Read->Interiors[I].Areas);
+            Placed(TEXT("audio_spots"), Read->Interiors[I].Spots);
+            if (O && O->TryGetArrayField(TEXT("room_volumes"), A))
+                for (const auto& Item : *A) Read->Interiors[I].RoomVolumes.Add(ToJson(Item->AsObject()));
+        }
+    }
+    Read->ReadMs = (FPlatformTime::Seconds() - Start) * 1000.0;
+    return Read;
+}
+
+namespace
+{
+/** Cooked reads started at PostLoad and not yet taken at BeginPlay. Game thread only. */
+struct FCookedPreload
+{
+    TWeakObjectPtr<ASCVehicle> Vehicle;
+    FString Dir, ScenePath;
+    UE::Tasks::TTask<TSharedPtr<FSCCookedAudioRead>> Task;
+};
+TArray<FCookedPreload> GCookedPreloads;
+void PruneCookedPreloads()
+{
+    // A vehicle that left before its BeginPlay: its read is dropped (the task ends on its own and frees its result).
+    GCookedPreloads.RemoveAll([](const FCookedPreload& P) { return !P.Vehicle.IsValid(); });
+}
+/** A vehicle can leave before its BeginPlay (its streamed level unloaded): the garbage collection that destroys it
+ *  drops its read, so the parsed records do not wait for the next preload or load. Registered with the first preload. */
+void WatchCookedPreloads()
+{
+    static bool bWatching = false;
+    if (bWatching) return;
+    bWatching = true;
+    FCoreUObjectDelegates::GetPostGarbageCollect().AddStatic([] { if (!GCookedPreloads.IsEmpty()) PruneCookedPreloads(); });
+}
+} // namespace
+
+int32 FSCAudioScene::PendingCookedReads()
+{
+    check(IsInGameThread());
+    PruneCookedPreloads();
+    return GCookedPreloads.Num();
+}
+
+int32 FSCAudioScene::HeldCookedReads()
+{
+    check(IsInGameThread());
+    return GCookedPreloads.Num();
+}
+
+void FSCAudioScene::PreloadCooked(ASCVehicle* V)
+{
+    check(IsInGameThread());
+    if (!V || V->CookedAudio.IsEmpty() || V->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject)) return;
+    WatchCookedPreloads();
+    PruneCookedPreloads();
+    if (GCookedPreloads.ContainsByPredicate([V](const FCookedPreload& P) { return P.Vehicle.Get() == V; })) return;
+    FCookedPreload& P = GCookedPreloads.AddDefaulted_GetRef();
+    P.Vehicle = V;
+    P.Dir = CookedDir(V);
+    P.ScenePath = V->CookedAudioScene;
+    P.Task = UE::Tasks::Launch(TEXT("SCAudioReadCooked"), [Dir = P.Dir, ScenePath = P.ScenePath]() -> TSharedPtr<FSCCookedAudioRead> {
+        return ReadCooked(Dir, ScenePath);
+    });
 }
 
 void FSCAudioScene::LoadCooked(ASCVehicle* V)
 {
-    const FString Dir = FPaths::ProjectContentDir() / V->CookedAudio;
-    FSCFolderPackageSource Source(Dir);
-    FString Error;
+    check(IsInGameThread());
+    TRACE_CPUPROFILER_EVENT_SCOPE(SCAudioLoadCooked);
     const double LoadStart = FPlatformTime::Seconds();
-    TSharedPtr<FSCAudioScene> Scene = Load(Source, V->CookedAudioScene, Error, &V->CookedAudioMedia);
-    const double LoadMs = (FPlatformTime::Seconds() - LoadStart) * 1000.0;
-    TArray<uint8> Bytes;
-    FObj Sidecar;
-    if (Scene && Source.ReadBytes(FPaths::GetPath(V->CookedAudioScene) / TEXT("audio_interiors.json"), Bytes, Error))
-        FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(FString(FUTF8ToTCHAR(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), Bytes.Num()))), Sidecar);
-    if (!Scene || !Sidecar)
+    const FString Dir = CookedDir(V);
+    // The records: read since PostLoad on a worker (waited for when the level came in faster than they parsed; the wait
+    // runs the read here when no worker has taken it yet), else read now.
+    TSharedPtr<FSCCookedAudioRead> Read;
+    bool bPreloaded = false, bWaited = false;
+    PruneCookedPreloads();
+    for (int32 I = 0; I < GCookedPreloads.Num(); ++I)
     {
-        UE_LOG(LogSCAudio, Warning, TEXT("AUDIO_COOKED %s: %s"), *Dir, Error.IsEmpty() ? TEXT("no audio_interiors.json") : *Error);
+        FCookedPreload& P = GCookedPreloads[I];
+        if (P.Vehicle.Get() != V) continue;
+        if (P.Dir == Dir && P.ScenePath == V->CookedAudioScene)
+        {
+            bPreloaded = true;
+            bWaited = !P.Task.IsCompleted();
+            Read = P.Task.GetResult();
+        }
+        GCookedPreloads.RemoveAt(I);
+        break;
+    }
+    if (!Read) Read = ReadCooked(Dir, V->CookedAudioScene);
+    const TSharedPtr<FSCAudioScene> Scene = Read->Scene;
+    if (!Scene)
+    {
+        UE_LOG(LogSCAudio, Warning, TEXT("AUDIO_COOKED %s: %s"), *Dir, *Read->Error);
         return;
     }
+    const double MediaStart = FPlatformTime::Seconds();
+    Scene->AttachMedia(FSCFolderPackageSource(Dir), &V->CookedAudioMedia);
+    const double MediaMs = (FPlatformTime::Seconds() - MediaStart) * 1000.0;
     Scene->Vehicle = V;
     const bool bRooms = V->LightAreas.IsEmpty(); // a cooked actor keeps its anchors, not its room volumes
-    TArray<FString> Warnings;
-    const TArray<TSharedPtr<FJsonValue>>* Interiors;
-    if (Sidecar->TryGetArrayField(TEXT("interiors"), Interiors))
-        for (int32 K = 0; K < V->InteriorAnchors.Num(); ++K)
-        {
-            // Anchors map to the scene's interiors by their recorded index (interiors without a parent have none).
-            const int32 I = V->InteriorSceneIndex.IsValidIndex(K) ? V->InteriorSceneIndex[K] : K;
-            if (!Interiors->IsValidIndex(I)) continue;
-            const FObj O = (*Interiors)[I]->AsObject();
-            auto Texts = [&](const TCHAR* Key) {
-                TArray<FString> Out;
-                const TArray<TSharedPtr<FJsonValue>>* A;
-                if (O && O->TryGetArrayField(Key, A))
-                    for (const auto& Item : *A) Out.Add(ToJson(Item->AsObject()));
-                return Out;
-            };
-            const bool bHelper = V->InteriorHelperFrames.IsValidIndex(K) && V->InteriorHelperFrames[K];
-            Scene->AddInterior(I, V->InteriorAnchors[K], bHelper, Texts(TEXT("audio_spots")), Texts(TEXT("audio_areas")), Warnings);
-            if (bRooms) FSCLightAreas::Register(V, V->InteriorAnchors[K], Texts(TEXT("room_volumes")), bHelper, Warnings);
-        }
+    TArray<FString> Warnings = MoveTemp(Read->Warnings);
+    for (int32 K = 0; K < V->InteriorAnchors.Num(); ++K)
+    {
+        // Anchors map to the scene's interiors by their recorded index (interiors without a parent have none).
+        const int32 I = V->InteriorSceneIndex.IsValidIndex(K) ? V->InteriorSceneIndex[K] : K;
+        if (!Read->Interiors.IsValidIndex(I)) continue;
+        FSCCookedAudioRead::FInterior& In = Read->Interiors[I];
+        const bool bHelper = V->InteriorHelperFrames.IsValidIndex(K) && V->InteriorHelperFrames[K];
+        // An interior two anchors name keeps its records for the second (copies), as the text did.
+        Scene->AddInterior(I, V->InteriorAnchors[K], bHelper, In.Areas, In.Spots);
+        if (bRooms) FSCLightAreas::Register(V, V->InteriorAnchors[K], In.RoomVolumes, bHelper, Warnings);
+    }
     // The entity emitters the import registered (the lift carriage and its buttons, the doors): saved with the vehicle.
     int32 Entities = 0;
     for (const FSCSavedAudioEntity& E : V->AudioEntities)
@@ -342,13 +465,18 @@ void FSCAudioScene::LoadCooked(ASCVehicle* V)
             ++Entities;
         }
     for (const FString& W : Warnings) UE_LOG(LogSCAudio, Warning, TEXT("AUDIO_COOKED %s"), *W);
-    UE_LOG(LogSCAudio, Display, TEXT("AUDIO_COOKED %s scene=%s media=%d missing=%d load_ms=%.1f rooms_registered=%d entities=%d"), *Dir,
-           *V->CookedAudioScene, Scene->Sources.Num(), Scene->MediaMissing, LoadMs, bRooms, Entities);
-    if (USCAudioSubsystem* A = USCAudioSubsystem::Get(V)) A->AddScene(Scene.ToSharedRef());
+    // A level without sound (a cargo box) registers no scene: the tick walks every scene (VIEW-4).
+    const bool bSilent = Scene->IsSilent();
+    if (USCAudioSubsystem* A = USCAudioSubsystem::Get(V); A && !bSilent) A->AddScene(Scene.ToSharedRef());
+    // load_ms: this call, all of it on the game thread (a wait for the read included); media_ms: its share spent on the
+    // SoundWave sources. read_ms: the file reads and parsing, on a worker when preloaded.
+    UE_LOG(LogSCAudio, Display,
+           TEXT("AUDIO_COOKED %s scene=%s media=%d missing=%d load_ms=%.1f media_ms=%.1f read_ms=%.1f preloaded=%d waited=%d rooms_registered=%d entities=%d registered=%d"),
+           *Dir, *V->CookedAudioScene, Scene->Sources.Num(), Scene->MediaMissing, (FPlatformTime::Seconds() - LoadStart) * 1000.0, MediaMs,
+           Read->ReadMs, bPreloaded, bWaited, bRooms, Entities, !bSilent);
 }
 
-void FSCAudioScene::AddInterior(int32 Interior, USceneComponent* Anchor, bool bHelperFrame, const TArray<FString>& SpotJson,
-                                const TArray<FString>& AreaJson, TArray<FString>& Warnings)
+void FSCAudioScene::AddInterior(int32 Interior, USceneComponent* Anchor, bool bHelperFrame, TArray<FSCAudioPlaced> NewAreas, TArray<FSCAudioPlaced> NewSpots)
 {
     if (InteriorAnchors.Num() <= Interior)
     {
@@ -361,47 +489,60 @@ void FSCAudioScene::AddInterior(int32 Interior, USceneComponent* Anchor, bool bH
     const FVector Y = FSCLights::ContainerBasis(FVector(0, 1, 0), bHelperFrame) * 100;
     const FVector Z = FSCLights::ContainerBasis(FVector(0, 0, 1), bHelperFrame) * 100;
     AnchorToContainer[Interior] = FMatrix(FPlane(X, 0), FPlane(Y, 0), FPlane(Z, 0), FPlane(0, 0, 0, 1)).Inverse();
-    auto Parse = [&](const FString& Text, FSCAudioPlaced& P) {
-        FObj O;
-        if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), O) || !O) return false;
-        P.EntityId = Str(O, TEXT("entity_id")).ToLower();
-        P.Name = Str(O, TEXT("name"));
-        P.PlayTrigger = Str(O, TEXT("play_trigger"));
-        P.StopTrigger = Str(O, TEXT("stop_trigger"));
-        P.Room = Str(O, TEXT("room")).ToLower();
-        P.Interior = Interior;
-        P.Positions.Add(Vec(O->TryGetField(TEXT("position"))));
-        const TArray<TSharedPtr<FJsonValue>>* A;
-        if (O->TryGetArrayField(TEXT("extra_positions"), A))
-            for (const auto& V : *A) P.Positions.Add(Vec(V));
-        if (O->TryGetArrayField(TEXT("links"), A))
-            for (const auto& V : *A) P.Links.Add(V->AsString().ToLower());
-        const FObj* Params;
-        P.Params = O->TryGetObjectField(TEXT("params"), Params) ? *Params : MakeShared<FJsonObject>();
-        if (O->TryGetArrayField(TEXT("shapes"), A))
-            for (const auto& V : *A)
-            {
-                FSCRoomVolume Shape;
-                FString E;
-                if (FSCRoomVolume::Parse(ToJson(V->AsObject()), Shape, E)) P.Shapes.Add(MoveTemp(Shape));
-                else Warnings.Add(P.Name + TEXT(": area shape: ") + E);
-            }
-        return true;
-    };
     const int32 FirstArea = Areas.Num();
-    for (const FString& Text : AreaJson)
+    Areas.Append(MoveTemp(NewAreas));
+    for (FSCAudioPlaced& S : NewSpots)
     {
-        FSCAudioPlaced A;
-        if (Parse(Text, A)) Areas.Add(MoveTemp(A));
-    }
-    for (const FString& Text : SpotJson)
-    {
-        FSCAudioPlaced S;
-        if (!Parse(Text, S)) continue;
+        S.Area = INDEX_NONE;
         for (int32 I = FirstArea; I < Areas.Num(); ++I)
             if (Areas[I].Links.Contains(S.EntityId)) { S.Area = I; break; }
         Spots.Add(MoveTemp(S));
     }
+}
+
+bool FSCAudioScene::ParsePlaced(const TSharedPtr<FJsonObject>& O, int32 Interior, FSCAudioPlaced& P, TArray<FString>& Warnings)
+{
+    if (!O) return false;
+    P.EntityId = Str(O, TEXT("entity_id")).ToLower();
+    P.Name = Str(O, TEXT("name"));
+    P.PlayTrigger = Str(O, TEXT("play_trigger"));
+    P.StopTrigger = Str(O, TEXT("stop_trigger"));
+    P.Room = Str(O, TEXT("room")).ToLower();
+    P.Interior = Interior;
+    P.Positions.Add(Vec(O->TryGetField(TEXT("position"))));
+    const TArray<TSharedPtr<FJsonValue>>* A;
+    if (O->TryGetArrayField(TEXT("extra_positions"), A))
+        for (const auto& V : *A) P.Positions.Add(Vec(V));
+    if (O->TryGetArrayField(TEXT("links"), A))
+        for (const auto& V : *A) P.Links.Add(V->AsString().ToLower());
+    const FObj* Params;
+    P.Params = O->TryGetObjectField(TEXT("params"), Params) ? *Params : MakeShared<FJsonObject>();
+    if (O->TryGetArrayField(TEXT("shapes"), A))
+        for (const auto& V : *A)
+        {
+            FSCRoomVolume Shape;
+            FString E;
+            if (FSCRoomVolume::Parse(ToJson(V->AsObject()), Shape, E)) P.Shapes.Add(MoveTemp(Shape));
+            else Warnings.Add(P.Name + TEXT(": area shape: ") + E);
+        }
+    return true;
+}
+
+void FSCAudioScene::AddInterior(int32 Interior, USceneComponent* Anchor, bool bHelperFrame, const TArray<FString>& SpotJson,
+                                const TArray<FString>& AreaJson, TArray<FString>& Warnings)
+{
+    auto Parse = [&](const TArray<FString>& Texts) {
+        TArray<FSCAudioPlaced> Out;
+        for (const FString& Text : Texts)
+        {
+            FObj O;
+            FSCAudioPlaced P;
+            if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), O) && ParsePlaced(O, Interior, P, Warnings)) Out.Add(MoveTemp(P));
+        }
+        return Out;
+    };
+    TArray<FSCAudioPlaced> NewAreas = Parse(AreaJson); // areas first, as before: their shape warnings come first
+    AddInterior(Interior, Anchor, bHelperFrame, MoveTemp(NewAreas), Parse(SpotJson));
 }
 
 FVector FSCAudioScene::ContainerToWorld(int32 Interior, const FVector& M) const

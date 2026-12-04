@@ -4,6 +4,7 @@
 #include "SCClipCatalog.h"
 #include "SCAudioSystem.h"
 #include "UObject/ObjectSaveContext.h"
+#include "Misc/App.h"
 #include "Components/SceneComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -703,6 +704,8 @@ void ASCVehicle::PostLoad()
 {
     Super::PostLoad();
     RestoreLifts(); // a prepared vehicle's lifts, from what its level saved
+    // VIEW-4: its audio records are read and parsed on a worker while the level streams; BeginPlay registers them.
+    if (!CookedAudio.IsEmpty() && FApp::IsGame()) FSCAudioScene::PreloadCooked(this);
 }
 
 void ASCVehicle::FireClipAudio(FSCClipPlayback& P, double Previous)

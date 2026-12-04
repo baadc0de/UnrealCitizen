@@ -22,6 +22,12 @@ namespace SCPrepareAudio
  *  is missing. */
 bool Stage(const FSCPackageSource& Source, const FString& Scene, const FString& Target, int32& OutFiles, FString& Error);
 
+/** Do the records staged under Target (Stage) hold nothing to play, mix or place: a manifest without triggers, buses,
+ *  entity classes, rooms and environments, and no interior with a spot, an area or a room volume (a cargo box)? Such a
+ *  level keeps no audio (VIEW-4): the prep step removes the staging and leaves ASCVehicle::CookedAudio empty, so a load
+ *  reads and registers nothing. False when the records do not read. */
+bool IsSilent(const FString& Target, const FString& Scene);
+
 /** Save every media audio.json lists as a SoundWave asset <Folder>/M_<id>: decoded from its Ogg once, then FillSoundWave
  *  (SCAudioSource.h: Bink Audio, inline, its loop region and exact length as cue points). The folder must hold no older
  *  assets (the prep step deletes a level's folder first). False with Error when a media is missing, does not decode or

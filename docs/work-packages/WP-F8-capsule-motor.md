@@ -138,7 +138,7 @@ Each PR updates the documents whose contract it changes (§14, §16) and the reg
   distance to whole millimetres. The contact gate (WP-N6) uses them; nothing in a tick does. Each sweep scans every
   object and triangle with an AABB cull: the C2 pack has 60,381 triangles.
 - **Ship contact.** `hull.rs` (WP-F4 PR 2) resolves a ship's hull box against its content frame's environment, with
-  apertures at their pack's initial state, without a broad phase (WP-F4 §6 left it to F7, which has not landed).
+  apertures at their pack's initial state, without a broad phase (WP-F4 §6 left it to F7; *since:* F8's PR 2 landed first and owns `broad.rs`, §4.5).
 - **Gravity.** F5's walk (`World::walk`) considers content frames only. A ship frame has no grid rule, so an entity
   inside a ship takes its parent's gravity, rotated in: in deep space, zero.
 - **Relocation.** `World::relocate` carries position, velocity, orientation and angular velocity link by link and
@@ -1101,7 +1101,7 @@ offsets of §4.5 are below `2²⁶ + 2²⁰ < 2²⁷` mm** for every query shape
 
 ### 4.5 Sweeps
 
-**Broad phase** (`uc-rules/src/broad.rs`, shared with F7; whichever lands first owns it). Static bounding-volume
+**Broad phase** (`uc-rules/src/broad.rs`, WP-F8's since #107; WP-F7 PR 2 extends it under its §3.4). Static bounding-volume
 hierarchies built once at session creation, outcome-neutral (finding r3-5):
 - **partition first** (finding r6-6): every `Deck` and `Hull` object is assigned to exactly one tree **by carriage
   ownership before any aperture endpoint is inserted** — a carriage's objects (gate apertures included) to that
@@ -4183,7 +4183,7 @@ PR 1 and PR 2 bring in these rows. Part B's settled decisions (§16) become rows
 | Admission bounds: capsule | radius `[150, 800]` mm, half-segment `[25, 300]` mm, leg gap field `[175, 1,200]` mm, effective in a bundle from 333,334 µm (the cross-section rule, r19-7) | data: Stand 360/150/590, Crouch 370/50/350, Ladder 390, Seated 330 mm (`ActorStanceConfig`); margin ½ to 2 × | **Declared** | adopt for Phase 1 |
 | Admission bounds: probe, jump, speeds | spread `[125, 1,000]` mm; `jumpHeight` `[0, 1]` m; gait speeds ≤ 15 m/s; inertia `[25, 60]`/s; `maxClimbAngle` `[20°, 70°]`; the slope rule `r_g sin θ tan θ ≤ g ÷ 2`; the stance clearance rule `(g + r) cos θ ≥ r + 2 mm` (Stand, Crouch: two skins, so a swept landing ends with the feet below the plane) | data: 250 mm, 0.5 m, 7.2 m/s, 50/s, 50° (`Player`); margins ½–4 × | **Declared** | adopt for Phase 1 |
 | Admission bounds: lifts and supports | `MaxSpeed` `[0.5, 10]` m/s, acceleration `[0.1, 5]` m/s², ≤ 8 stops, legs ≤ 64 m; `V_sup` 10 m/s; a support step below half the least leg gap | data: the C2 lift 3.5 m/s, 1.2 m/s², 3 stops, 14.15 m (WP-P5); margins about 3–4.5 × | **Declared** | adopt for Phase 1 |
-| Admission bounds: extents and speed | vehicle sections ±2¹⁸ mm, environment sections ±2²⁵ mm, triangles ≤ 2¹⁸ per vehicle and ≤ 2²⁴ per environment, walkers ±2²² mm of their frame; walker velocity ±100 m/s | measured from the prepared packs (§3.4's table): the C2 52.6 m and 70,093 triangles, the Golem 8.7 m, Green Glade's exterior 9,623 m and 4,726,803 triangles, the Golem's pad 1,106 m from its origin | **Declared** | adopt for Phase 1; a section beyond is reported before PR 2 |
+| Admission bounds: extents and speed | vehicle sections ±2¹⁸ mm, environment sections ±2²⁵ mm, triangles ≤ 2¹⁸ per vehicle and ≤ 2²⁴ per environment, walkers ±2²² mm of their frame; walker velocity ±100 m/s | measured from the prepared packs (§3.4's table): the C2 52.6 m and 70,117 triangles (re-measured, implementation note i12), the Golem 8.7 m, Green Glade's exterior 9,623 m and 4,726,803 triangles, the Golem's pad 1,106 m from its origin | **Declared** | adopt for Phase 1; a section beyond is reported before PR 2 |
 | Admission bounds: sensors and doors | sensor AABB half extents `[50, 24,000]` mm (the enclosing box of all eight corners), exit delay ≤ 120 ticks; door clips ≤ 7,200 ticks, completion and playback alike (r35-a8, impl. i8); lift `IdlingPeriod` ≤ 36,000 ticks (impl. i9) | data: the C2's sensors 1 to 6 m (`offset ± extent`), 0.5 s; the C2's longest door clips 1,000 ticks, `hangar_xltop_001`'s top door 3,000 (archive test) | **Declared** | adopt for Phase 1 |
 | Interior and actor wire layout | §3.6: pack v2's bincode (u64 lengths), magnitudes unsigned, absolute positions `i32` mm, relative ones µm, fixed-point rungs, units of F8-1 | **Declared** | adopt; single-section checks in `Section::validate`, cross-section and owner-kind checks (extent by the resolved owner, vehicle-only parts, unique `Seat` references, the carriage AABB over both endpoints) at merge and admission (r12-7, r13-8) |
 | Broad phase | median-split BVHs (per section with both aperture endpoints, per carriage translated), 4–8 per leaf, the forest at most `20 N + 32 T` bytes plus each section's decode table `8 (O_s + 1) + 4 ⌈N_s ÷ 16⌉` (i34; empty partitions no tree, small ones one leaf; 104 MB for `phase1_route`), no spatial partition | **Declared** (outcome-neutral) | adopt |
@@ -4301,7 +4301,7 @@ consequence.
 | Command 23 | reserved; refused at admission | `UC_SEATING` (system) |
 | `UC_WALK` action 1 `MountLadder`, `action_ref`, `action_end` | admitted, executed as `DENIED` | the ladder mount |
 | Walker modes 1–5 | reserved; restore refuses them | Ladder, Transition, Seated, SeatPending, SeatHold |
-| Encoding tags `ladder`, `remount`, `transition`, `seat` | present, always 0 | their contents: an extension of encoding 5 if every PR 2 checkpoint restores unchanged, else the next free encoding and checkpoint numbers |
+| Encoding tags `ladder`, `remount`, `transition`, `seat` | present, always 0 | their contents: an extension of encoding 5 if every PR 2 checkpoint restores unchanged, else the next free encoding and checkpoint numbers in `docs/pu/allocations.md` §9 (6 and v8 unless WP-F7 PR 2 has merged; then 7 and v9) |
 | `pose_epoch`, `transition_seq` | 1 and 0 | advanced by `UC_SEATING` and transitions |
 | `UcWalker` bytes 56–63 and 68–175 | zero | `transition_seq`, the ladder, seat and descriptor fields |
 | `UcStatus.registrar_skips` | zero | counts skipped registrar reads |
@@ -4310,7 +4310,7 @@ consequence.
 | Actor stance rows Ladder, Seated; `interior` ladders and seats | extracted by PR 1 | used; Part B may extend the ladder and seat parts (a new `interior` schema), never what Part A reads |
 | The tolerance contract (§4.5, §9.3), locality rejection (§4.4), the walker relocation (§5.2), the timer rule (§6.4) | defined | reused by every Part B query, relocation and timer |
 | The motor | runs every walker | runs only walkers in Walking |
-| Event bound | unchanged; F8's caller commands within the callers' 128 | one registrar system command per live entity per tick keeps 196,992 (amends WP-F6 §8.1's derivation text) |
+| Event bound | unchanged; F8's caller commands within the callers' 128 | one registrar system command per live entity per tick keeps 196,992 (amends WP-F6 §8.1's derivation text). **Open against WP-F7 PR 2**, which plans 459,136 from sources that do not include this one (`docs/pu/allocations.md`, open item 1): the PR that merges second recomputes from the registry's whole source table |
 | `UC_POSE` `Use` samples | unchanged | retired under `UC_CAP_WALK_GRANTS` |
 | `uc_restore` | offline only | unchanged |
 
