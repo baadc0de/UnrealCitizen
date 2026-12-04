@@ -88,6 +88,8 @@ public:
     void InjectDisposition(uint64 Lane, uint32 Code, int32 N);
     /** Tests: the next exclusive submission's target is set to the sealed tick just before the call (UC_LATE). */
     void InjectSealedTarget() { bSealNext = true; }
+    /** Tests: the next N submit calls return UC_BUSY (a step holds the session), admitting nothing. */
+    void InjectBusy(int32 N) { BusyInjected = FMath::Max(0, N); }
     /** Tests: a command of the test transport admitted outside the lane rules (an older demand for a later tick). */
     uint32 SubmitRaw(UcCommand& Command, UcAdmission& Out);
 
@@ -117,4 +119,5 @@ private:
     };
     TMap<uint64, FInjected> Injected;
     bool bSealNext = false;
+    int32 BusyInjected = 0;
 };

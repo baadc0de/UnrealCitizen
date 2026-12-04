@@ -200,16 +200,52 @@ uint32 PilotLocal(const FUCPlacement& X)
         if (Row.kind == UC_SHIP_SEAT && Row.pilot) return Row.index;
     return MAX_uint32;
 }
+/** A nonblocking session call, UC_BUSY waited out for up to a second (a step holds the session). */
+uint32 Unbusy(TFunctionRef<uint32()> Call)
+{
+    uint32 Rc = UC_BUSY;
+    for (const double End = FPlatformTime::Seconds() + 1.0; Rc == UC_BUSY && FPlatformTime::Seconds() < End;)
+        if ((Rc = Call()) == UC_BUSY) FPlatformProcess::YieldThread();
+    return Rc;
+}
+/** The session's sealed tick (uc_schedule), read directly: the latch's own view stops while its reads are skipped. */
+uint64 SealedTick(const TSharedRef<FRun>& R)
+{
+    UcSchedule Sc = UCSim::Record<UcSchedule>();
+    return Unbusy([&] { return R->Sim()->GetSession()->Schedule(Sc); }) == UC_OK ? Sc.sealed_tick : 0;
+}
+/** Skip the latch's reads from now until the session has sealed more ticks than its publication history holds, so
+ *  the next read is a resync (a real bundle's tick rate varies with its step cost: a fixed time is not enough). */
+void LoseHistory(FAutomationTestBase* T, const TSharedRef<FRun>& R, const FString& What)
+{
+    Do([R] {
+        R->Values.Add(TEXT("skip.from"), SealedTick(R));
+        R->Sim()->SkipReadsFor(600.0);
+    });
+    Step(T, What, 120, [R] {
+        if (SealedTick(R) < R->Values[TEXT("skip.from")] + UC_HISTORY_CAPACITY + 8) return false;
+        R->Sim()->SkipReadsFor(0.0);
+        return true;
+    });
+}
+/** The latest publication, read fresh; a step holding the session (UC_BUSY) is waited out for up to a second. */
+uint32 ReadNow(const TSharedRef<FRun>& R, FUCSimPublication& Out)
+{
+    uint32 Rc = UC_BUSY;
+    for (const double End = FPlatformTime::Seconds() + 1.0; Rc == UC_BUSY && FPlatformTime::Seconds() < End;)
+        if ((Rc = R->Sim()->GetSession()->Read(UCSim::FreshCursor(), Out)) == UC_BUSY) FPlatformProcess::YieldThread();
+    return Rc == UC_RESYNC ? UC_OK : Rc;
+}
 const UcEntityView* Entity(const TSharedRef<FRun>& R, uint64 Id)
 {
     static FUCSimPublication Last;
-    if (R->Sim()->GetSession()->Read(UCSim::FreshCursor(), Last) != UC_OK) return nullptr;
+    if (ReadNow(R, Last) != UC_OK) return nullptr;
     return Last.Find(Id);
 }
 uint64 PublishedPilot(const TSharedRef<FRun>& R, uint64 Ship)
 {
     static FUCSimPublication Last;
-    if (R->Sim()->GetSession()->Read(UCSim::FreshCursor(), Last) != UC_OK) return MAX_uint64;
+    if (ReadNow(R, Last) != UC_OK) return MAX_uint64;
     const UcActuation* A = Last.Actuations.FindByPredicate([Ship](const UcActuation& X) { return X.entity == Ship; });
     return A ? A->pilot : MAX_uint64;
 }
@@ -236,7 +272,7 @@ void Raw(const TSharedRef<FRun>& R, const FString& Key, uint32 Kind, uint64 Lane
     // A target the session passed while the frame ran (UC_LATE) is retried a little further ahead, as the queue does.
     for (int32 Try = 0; Try < 4; ++Try)
     {
-        R->Sim()->Queue().SubmitRaw(C, A);
+        Unbusy([&] { return R->Sim()->Queue().SubmitRaw(C, A); });
         if (A.code != UC_LATE) break;
         C.header.target_tick = R->Sim()->NextTargetTick() + 4 + 4 * Try;
     }
@@ -350,7 +386,7 @@ bool FUCIdentityPIEDeniedDestroyTest::RunTest(const FString&)
     Do([this, R] {
         // A body reframed into the ship's own frame (created there by the test transport): a member aboard.
         static FUCSimPublication Pub;
-        R->Sim()->GetSession()->Read(UCSim::FreshCursor(), Pub);
+        TestEqual(TEXT("the publication read"), ReadNow(R, Pub), uint32(UC_OK));
         const uint64 Ship = P(R, TEXT("golem"))->Id;
         const UcFrame* Own = Pub.Frames.FindByPredicate([Ship](const UcFrame& F) { return F.kind == UC_FRAME_SHIP && F.owner == Ship; });
         if (!TestNotNull(TEXT("the ship's frame"), Own)) return;
@@ -392,10 +428,9 @@ bool FUCIdentityPIELostReceiptsTest::RunTest(const FString&)
     // The reads are skipped from the create's admission (the ledger submits it on a latch), so its receipt is lost.
     Step(this, TEXT("the create admitted"), 30, [R] {
         const FUCPlacement* X = P(R, TEXT("applied"));
-        if (!X || !X->bAdmitted) return false;
-        R->Sim()->SkipReadsFor(3.0);
-        return true;
+        return X && X->bAdmitted;
     });
+    LoseHistory(this, R, TEXT("the history passed (the create's receipt)"));
     Step(this, TEXT("recovered and stamped"), 300, [R] { return Is(R, TEXT("applied"), EUCPlacementState::Live); });
     Do([this, R] {
         TestTrue(TEXT("through a resync"), uint64(R->Sim()->Resyncs()) > R->Values[TEXT("resyncs")]);
@@ -418,10 +453,9 @@ bool FUCIdentityPIELostReceiptsTest::RunTest(const FString&)
     });
     Step(this, TEXT("the second create admitted"), 30, [R] {
         const FUCPlacement* X = P(R, TEXT("denied"));
-        if (!X || !X->bAdmitted) return X && X->State != EUCPlacementState::Requested;
-        R->Sim()->SkipReadsFor(3.0);
-        return true;
+        return X && (X->bAdmitted || X->State != EUCPlacementState::Requested);
     });
+    LoseHistory(this, R, TEXT("the history passed (the second create's receipt)"));
     Step(this, TEXT("recovered as denied"), 60, [R] { return Is(R, TEXT("denied"), EUCPlacementState::Failed); });
     Do([this, R] {
         TestTrue(TEXT("not taken as success"), P(R, TEXT("denied"))->Generation == 0 && P(R, TEXT("denied"))->Failure.Contains(TEXT("denied")));
@@ -541,9 +575,9 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
         }
         // The legacy pose producer forced on: the registrar refuses every UC_POSE from a strict actor.
         UcGrantView Pose;
-        R->Sim()->GetSession()->GrantRead(UC_POSE, R->Sim()->Actor(), R->Sim()->Actor(), 0, Pose);
+        TestEqual(TEXT("the pose read"), Unbusy([&] { return R->Sim()->GetSession()->GrantRead(UC_POSE, R->Sim()->Actor(), R->Sim()->Actor(), 0, Pose); }), uint32(UC_OK));
         uint64 Commands = 0, Grants = 0;
-        R->Sim()->GetSession()->AdmittedCounts(Commands, Grants);
+        TestEqual(TEXT("the counts read"), Unbusy([&] { return R->Sim()->GetSession()->AdmittedCounts(Commands, Grants); }), uint32(UC_OK));
         R->Values.Add(TEXT("pose.x"), uint64(Pose.x_mm));
         R->Values.Add(TEXT("pose.epoch"), Pose.pose_epoch);
         R->Values.Add(TEXT("grants"), Grants);
@@ -557,9 +591,9 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
     Do([this, R] {
         R->G()->ForcePoseInStrict(false);
         UcGrantView Pose;
-        R->Sim()->GetSession()->GrantRead(UC_POSE, R->Sim()->Actor(), R->Sim()->Actor(), 0, Pose);
+        TestEqual(TEXT("the pose read"), Unbusy([&] { return R->Sim()->GetSession()->GrantRead(UC_POSE, R->Sim()->Actor(), R->Sim()->Actor(), 0, Pose); }), uint32(UC_OK));
         uint64 Commands = 0, Grants = 0;
-        R->Sim()->GetSession()->AdmittedCounts(Commands, Grants);
+        TestEqual(TEXT("the counts read"), Unbusy([&] { return R->Sim()->GetSession()->AdmittedCounts(Commands, Grants); }), uint32(UC_OK));
         TestEqual(TEXT("the registrar pose unchanged (x_mm)"), uint64(Pose.x_mm), R->Values[TEXT("pose.x")]);
         TestEqual(TEXT("and its epoch"), Pose.pose_epoch, R->Values[TEXT("pose.epoch")]);
         TestEqual(TEXT("no grant admitted"), Grants, R->Values[TEXT("grants")]);

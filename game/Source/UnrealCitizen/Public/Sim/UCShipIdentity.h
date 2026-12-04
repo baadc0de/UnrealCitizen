@@ -37,12 +37,17 @@ struct FUCPlacement
     UcCommand Pending{};
     bool bHasPending = false, bAdmitted = false;
     uint64 FirstSubmitTick = 0, LastReportTick = 0;
+    /** The first submission attempt (admitted or not): the pending report and the create's admission bound count from it. */
+    uint64 FirstAttemptTick = 0;
     uint32 PendingCause = 0;
     /** A destroy DENIED for members aboard: resubmitted when a publication shows the ship's frame without members. */
     bool bWaitMembers = false;
     /** Proven (matched APPLIED and baseline) and being presented by the owner (an Unreal actor loading): registration
      *  waits for Complete with the production rows, or FailProven tears it down (§3.5). */
     bool bAwaitingRows = false;
+    /** Its registration returned UC_BUSY (a step held the session): retried on each latch, up to the admission bound. */
+    bool bAwaitingRegister = false;
+    uint64 RegisterBusySince = 0;
     /** The owner's presentation (the Unreal vehicle instance), 0: none. */
     int32 Presentation = 0;
     int32 RetireBusy = 0, DestroyAttempts = 0, Recoveries = 0;
@@ -98,6 +103,8 @@ public:
 
     /** Tests: the next N retirements are answered UC_BUSY (registrar contention). */
     void InjectRetireBusy(int32 N) { RetireBusyInjected = FMath::Max(0, N); }
+    /** Tests: the next N registrations return UC_BUSY, as when a step holds the session. */
+    void InjectRegisterBusy(int32 N) { RegisterBusyInjected = FMath::Max(0, N); }
     /** Tests: a create's lane receipt read during recovery is replaced by another request's (a broken invariant). */
     void InjectForeignLaneReceipt(bool bOn) { bForeignReceipt = bOn; }
     int32 Invariants() const { return InvariantCount; }
@@ -125,6 +132,6 @@ private:
     TArray<UcFrame> Frames;
     uint64 BaselineTick = 0;
     TArray<uint64> NeedRecovery;
-    int32 RetireBusyInjected = 0, InvariantCount = 0;
+    int32 RetireBusyInjected = 0, RegisterBusyInjected = 0, InvariantCount = 0;
     bool bForeignReceipt = false;
 };

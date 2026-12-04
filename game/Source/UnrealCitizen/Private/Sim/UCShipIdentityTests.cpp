@@ -305,6 +305,12 @@ bool FUCIdentityLostReceiptsTest::RunTest(const FString&)
     TestEqual(TEXT("one destroy only"), H.Find(Tok)->DestroyAttempts, 1);
     TestEqual(TEXT("one busy retirement"), H.Find(Tok)->RetireBusy, 1);
     TestEqual(TEXT("the reservation released"), H.L.Holder(ShipX), uint64(0));
+    // A registration that finds the session busy (a step in progress) is retried on the next latches, never refused.
+    H.L.InjectRegisterBusy(3);
+    const uint64 Busy = H.Place(ShipX);
+    TestTrue(TEXT("busy registration: stamped after retries"), H.Until([&] { return H.Is(Busy, EUCPlacementState::Live); }));
+    TestTrue(TEXT("and registered"), H.Find(Busy) && H.Find(Busy)->Handle != 0 && H.Find(Busy)->Failure.IsEmpty());
+    TestTrue(TEXT("busy registration: torn down"), H.L.Teardown(Busy, Error) && H.Until([&] { return H.Is(Busy, EUCPlacementState::Gone); }));
     // A create DENIED because the id is live (made live outside the reservation): recovered as denied, not as success.
     UcPayload C;
     FMemory::Memzero(C);
@@ -334,6 +340,15 @@ bool FUCIdentityBeforeAdmissionTest::RunTest(const FString&)
     H.Q.InjectSealedTarget();
     const uint64 Late = H.Place(41);
     TestTrue(TEXT("UC_LATE retargeted and stamped"), H.Until([&] { return H.Is(Late, EUCPlacementState::Live); }));
+    // UC_BUSY on a request's first submission admits nothing: its lane stays open and the request goes again later
+    // (the PIE gates on the real bundle found a busy first destroy refused forever by its own lane closure).
+    {
+        H.Q.InjectBusy(1);
+        FString BusyError;
+        TestTrue(TEXT("teardown with a busy first submission"), H.L.Teardown(Late, BusyError));
+        TestFalse(TEXT("busy: the lane stays open"), H.Q.IsClosed(41));
+        TestTrue(TEXT("busy: then admitted and Gone"), H.Until([&] { return H.Is(Late, EUCPlacementState::Gone); }));
+    }
     // A create unadmitted for 600 ticks fails by name (a full lane table, test-sized: every submission refused).
     H.Q.InjectDisposition(42, UC_FULL, 1000000);
     const uint64 Never = H.Place(42);

@@ -95,9 +95,14 @@ void FUCShipIdentity::SubmitPending(FUCPlacement& P, uint64 SealedTick)
     const bool bKeepIds = P.FirstSubmitTick != 0;
     UcAdmission A;
     const uint32 Rc = Queue.Submit(P.Pending, Epoch, P.Producer, A, P.Token, bKeepIds);
+    if (!P.FirstAttemptTick) P.FirstAttemptTick = FMath::Max<uint64>(1, SealedTick);
     if (Rc != UC_OK)
     {
-        P.PendingCause = Rc; // busy, no session, or dropped as stale: nothing was submitted
+        // Busy, no session, a closed lane or dropped as stale: nothing was submitted. Reported when the cause changes.
+        if (Rc != P.PendingCause)
+            UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT not submitted token=%llu id=%s kind=%u: %s (0x%x)"), (unsigned long long)P.Token,
+                   *UCSim::IdString(P.Id), P.Pending.header.kind, UCSim::CodeName(Rc), Rc);
+        P.PendingCause = Rc;
         return;
     }
     if (!P.FirstSubmitTick) P.FirstSubmitTick = FMath::Max<uint64>(1, SealedTick);
@@ -127,9 +132,9 @@ bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
         OutError = FString::Printf(TEXT("placement %llu resolves to nothing in session epoch %llu"), (unsigned long long)Token, (unsigned long long)Epoch);
         return false;
     }
-    if (P->bAwaitingRows)
+    if (P->bAwaitingRows || P->bAwaitingRegister)
     {
-        P->bAwaitingRows = false;
+        P->bAwaitingRows = P->bAwaitingRegister = false;
         P->State = EUCPlacementState::Live;
     }
     if (P->State != EUCPlacementState::Live)
@@ -166,7 +171,7 @@ void FUCShipIdentity::Destroy(FUCPlacement& P, const UcEntityView& E)
     P.bHasPending = true;
     P.bAdmitted = false;
     P.bWaitMembers = false;
-    P.FirstSubmitTick = 0;
+    P.FirstSubmitTick = P.FirstAttemptTick = 0;
     P.LastReportTick = 0;
     ++P.DestroyAttempts;
     SubmitPending(P, LastSealed);
@@ -243,7 +248,22 @@ void FUCShipIdentity::Register(FUCPlacement& P)
         if (Session && Session->IsStrict())
         {
             uint64 H = 0;
-            const uint32 Rc = Session->Register(P.Id, P.Generation, P.Rows, H);
+            uint32 Rc = UC_BUSY;
+            if (RegisterBusyInjected > 0) --RegisterBusyInjected;
+            else Rc = Session->Register(P.Id, P.Generation, P.Rows, H);
+            // UC_BUSY changes nothing (a step held the session): the registration is retried on the next latches, up to
+            // the admission bound; any other refusal fails the placement.
+            const uint64 Waited = P.RegisterBusySince ? LastSealed - FMath::Min(LastSealed, P.RegisterBusySince) : 0;
+            if (Rc == UC_BUSY && Waited < CreateAdmissionTicks)
+            {
+                if (!P.bAwaitingRegister)
+                    UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT registration busy token=%llu id=%s: retried on the next latch"), (unsigned long long)P.Token,
+                           *UCSim::IdString(P.Id));
+                P.bAwaitingRegister = true;
+                if (!P.RegisterBusySince) P.RegisterBusySince = FMath::Max<uint64>(LastSealed, 1);
+                return;
+            }
+            P.bAwaitingRegister = false;
             if (Rc != UC_OK)
             {
                 P.State = EUCPlacementState::Live;
@@ -372,8 +392,14 @@ void FUCShipIdentity::Tick(uint64 SealedTick)
             Retire(*P);
             continue;
         }
+        if (P->bAwaitingRegister)
+        {
+            Register(*P);
+            continue;
+        }
         if (!P->bHasPending || P->bAdmitted) continue;
-        const uint64 Waited = P->FirstSubmitTick ? LastSealed - FMath::Min(LastSealed, P->FirstSubmitTick) : 0;
+        const uint64 Since = P->FirstSubmitTick ? P->FirstSubmitTick : P->FirstAttemptTick;
+        const uint64 Waited = Since ? LastSealed - FMath::Min(LastSealed, Since) : 0;
         if (P->Pending.header.kind == UC_CREATE && Waited >= CreateAdmissionTicks)
         {
             Fail(*P, FString::Printf(TEXT("create not admitted after %llu ticks: %s"), (unsigned long long)Waited,

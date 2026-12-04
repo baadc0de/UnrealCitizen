@@ -181,8 +181,24 @@ uint32 FUCLaneQueue::Submit(UcCommand& Command, uint64 InEpoch, FName Producer, 
             if (Bound->Schedule(S) == UC_OK) Command.header.target_tick = S.sealed_tick;
         }
         TArray<UcAdmission> One;
-        Code = Bound->Submit(TConstArrayView<UcCommand>(&Command, 1), One);
-        if (Code != UC_OK) return Code;
+        if (BusyInjected > 0)
+        {
+            --BusyInjected;
+            Code = UC_BUSY;
+        }
+        else Code = Bound->Submit(TConstArrayView<UcCommand>(&Command, 1), One);
+        if (Code != UC_OK)
+        {
+            // The call admitted nothing (UC_BUSY: a step held the session): an exclusive request's first submission
+            // leaves its lane open again, so the owner's next attempt (new ids) is not refused by its own closure. A
+            // resubmission keeps the lane closed for itself, as after UC_LATE or UC_FULL.
+            if (bExclusive && !bKeepIds)
+            {
+                L.bClosed = false;
+                L.ClosedBy = 0;
+            }
+            return Code;
+        }
         Out = One[0];
         // UC_LATE: the target sealed between the choice and the submit; a refused command raised no watermark, so the same
         // ids go again for a later tick, still after every earlier command of the lane.
