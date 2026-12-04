@@ -94,12 +94,19 @@ bool UUCScenarioSubsystem::ShouldCreateSubsystem(UObject* Outer) const
     return !IsRunningCommandlet(); // the prep step's headless viewer runs no scenario
 }
 
+double UUCScenarioSubsystem::LoadingSecondsForTests = 0;
+
 void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
     USCViewerSubsystem* Viewer = Collection.InitializeDependency<USCViewerSubsystem>();
     // WP-F9 §2.2: the instance's session is opened first (the scenario replaces it with its bundle's).
-    Collection.InitializeDependency<UUCSimSubsystem>();
+    // Review r3 #8: the session failing closed fails the scenario running on it.
+    if (UUCSimSubsystem* SimDep = Collection.InitializeDependency<UUCSimSubsystem>())
+        SimDep->OnSessionFailed.AddWeakLambda(this, [this](UUCSimSubsystem& S) {
+            if (bBundleSession && (State == EState::Loading || State == EState::Starting || State == EState::Running))
+                Fail(FString::Printf(TEXT("its simulation session failed closed: %s"), *S.FailureReason()));
+        });
     Id = UUCSettings::Get()->ResolveScenario();
     if (Id.IsEmpty() || !Viewer) return;
     TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UUCScenarioSubsystem::Tick));
@@ -196,6 +203,9 @@ void UUCScenarioSubsystem::Refuse(const FString& Why, bool bClearScene)
 void UUCScenarioSubsystem::Fail(const FString& Why)
 {
     State = EState::Failed;
+    // Review r3 #8: a bundle open still in flight belongs to this scenario: it is never adopted for the failed run.
+    if (bBundleSession)
+        if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>(); Sim && Sim->IsOpening()) Sim->CancelOpen();
     Problem = Why;
     // A -SCScript route waiting for the scenario's ship does not run against one loaded later (the scenario's own ship,
     // loaded or loading, goes with it).
@@ -242,9 +252,9 @@ bool UUCScenarioSubsystem::Tick(float)
     switch (State)
     {
     case EState::Loading:
-        if (FPlatformTime::Seconds() - LoadingSince > LoadingSeconds)
+        if (const double Limit = LoadingSecondsForTests > 0 ? LoadingSecondsForTests : LoadingSeconds; FPlatformTime::Seconds() - LoadingSince > Limit)
         {
-            Fail(FString::Printf(TEXT("the prepared levels did not load within %.0f s"), LoadingSeconds));
+            Fail(FString::Printf(TEXT("the prepared levels did not load within %.0f s"), Limit));
             return true;
         }
         // WP-F9 §2.3: no ship is placed before the bundle session is in; a refused open refuses the run with its code.

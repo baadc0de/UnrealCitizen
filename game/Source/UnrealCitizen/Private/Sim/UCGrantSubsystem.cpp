@@ -228,7 +228,7 @@ uint64 UUCGrantSubsystem::ObservedEpoch(const FSCGrantKey& Key) const
 uint32 UUCGrantSubsystem::ReadView(uint32 Kind, uint64 Resource, uint64 Request, UcGrantView& V) const
 {
     V = UCSim::Record<UcGrantView>();
-    if (!Session) return UC_STOPPED;
+    if (!Session || DeferredFailCode) return UC_STOPPED;
     uint32 Rc = UC_BUSY;
     for (int32 I = 0; I < 64 && Rc == UC_BUSY; ++I) Rc = Session->GrantRead(Kind, Resource, ActorId, Request, V);
     // A terminal error fails the session at the next latch (FailSession), from wherever it was first seen.
@@ -256,6 +256,23 @@ bool UUCGrantSubsystem::Read(const FSCGrantKey& Key, FSCGrantView& Out) const
 void UUCGrantSubsystem::FailSession(uint32 Rc, const TCHAR* Where)
 {
     if (!Session) return;
+    // Review r3 #1: a terminal code met inside one of the identity ledger's operations (a teardown releasing the ship's
+    // grants) closes nothing there: closing drops the placement the operation still holds. The arbiter stops using the
+    // session now; the sim subsystem applies the failure once the operation has returned (ApplyDeferredFail).
+    UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>();
+    if (Sim && Sim->Identity().IsBusy())
+    {
+        if (!DeferredFailCode)
+        {
+            DeferredFailCode = Rc;
+            DeferredFailWhere = Where;
+            UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_FAIL_PENDING actor=%llu code=%s at=%s: applied when the ledger operation returns"), (unsigned long long)ActorId,
+                   UCSim::CodeName(Rc), Where);
+            Sim->RequestFailSession(Rc, FString(TEXT("grant ")) + Where);
+        }
+        return;
+    }
+    DeferredFailCode = 0;
     UE_LOG(LogUCGrant, Error, TEXT("UCGRANT_SESSION_FAILED actor=%llu code=%s at=%s: failing closed, %d undecided request(s) answered unknown"),
            (unsigned long long)ActorId, UCSim::CodeName(Rc), Where, Queue.Num() + InFlight.Num() + DeferredReleases.Num());
     ++Count.SessionFailures;
@@ -269,8 +286,17 @@ void UUCGrantSubsystem::FailSession(uint32 Rc, const TCHAR* Where)
     Count.Lost += Held.Num();
     Close();
     // N5b's FailSession path closes the instance's one session (WP-F9 §2.2): the sim subsystem fails closed too.
-    if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>()) Sim->FailSession(Rc, FString(TEXT("grant ")) + Where);
+    if (Sim) Sim->FailSession(Rc, FString(TEXT("grant ")) + Where);
     for (const FSCGrantLost& Lost : Losses) Lost();
+}
+
+void UUCGrantSubsystem::ApplyDeferredFail()
+{
+    if (!DeferredFailCode) return;
+    const uint32 Rc = DeferredFailCode;
+    const FString Where = DeferredFailWhere;
+    DeferredFailCode = 0;
+    FailSession(Rc, *Where);
 }
 
 bool UUCGrantSubsystem::IsPending(const FSCGrantKey& Key) const
@@ -298,7 +324,7 @@ void UUCGrantSubsystem::RegisterSeats(TConstArrayView<FSCGrantSeat> Seats)
 
 uint64 UUCGrantSubsystem::Enqueue(FUCGrantRecord&& R)
 {
-    if (!Session)
+    if (!Session || DeferredFailCode)
     {
         // The session is gone (closed or failed): no decision will come, and the caller is told now, never left waiting.
         if (R.Done)
@@ -446,20 +472,63 @@ uint64 UUCGrantSubsystem::WriteAt(const FSCGrantKey& Key, int64 Value, uint64 Ex
     return Enqueue(MoveTemp(R));
 }
 
-uint64 UUCGrantSubsystem::WriteTyped(const FSCGrantKey& Key, const UCCanon::FCanonGrantValue& Value, uint64 ExpectedEpoch, FName Producer, FSCGrantDone InDone)
+uint64 UUCGrantSubsystem::WriteValueAt(const FSCGrantKey& Key, const FSCGrantValue& Value, uint64 ExpectedEpoch, FSCGrantDone InDone)
 {
+    // WriteAt with the value's provenance: the producer recorded, a presented value named by the audit (WP-F9 §5).
     FUCGrantRecord R;
     R.Key = Key;
     R.Kind = uint32(Key.Kind);
     R.Resource = Key.Id;
     R.Operation = UC_SET;
     R.Epoch = ExpectedEpoch;
-    R.Value = Value.Value();
+    R.Value = Value.Value;
     R.Purpose = FUCGrantRecord::EPurpose::Write;
-    R.Producer = Producer;
-    R.bPresentedValue = Value.IsPresented();
+    R.Producer = Value.Producer;
+    R.bPresentedValue = Value.bPresented;
     R.Done = MoveTemp(InDone);
     return Enqueue(MoveTemp(R));
+}
+
+uint64 UUCGrantSubsystem::UseValue(const FSCGrantKey& Key, const FSCGrantValue& Value, FSCGrantDone InDone)
+{
+    const FHeld* H = Held.Find(Key);
+    if (!H)
+    {
+        FSCGrantOutcome O; // not held: nothing to set under its fence
+        if (InDone) InDone(O);
+        return 0;
+    }
+    FUCGrantRecord R;
+    R.Key = Key;
+    R.Kind = uint32(Key.Kind);
+    R.Resource = Key.Id;
+    R.Operation = UC_USE;
+    R.Epoch = H->Epoch;
+    R.Value = Value.Value;
+    R.Producer = Value.Producer;
+    R.bPresentedValue = Value.bPresented;
+    R.Done = MoveTemp(InDone);
+    return Enqueue(MoveTemp(R));
+}
+
+uint64 UUCGrantSubsystem::RenewNow(const FSCGrantKey& Key)
+{
+    FHeld* H = Held.Find(Key);
+    if (!Session || DeferredFailCode || !H || H->bRenewing) return 0;
+    H->bRenewing = true;
+    FUCGrantRecord R;
+    R.Key = Key;
+    R.Kind = uint32(Key.Kind);
+    R.Resource = Key.Id;
+    R.Operation = UC_RENEW;
+    R.Epoch = H->Epoch;
+    R.Purpose = FUCGrantRecord::EPurpose::Renew;
+    R.Id = ++Registrar().NextRequest.FindOrAdd(ActorId);
+    ++Count.Submitted;
+    const uint64 Id = R.Id;
+    Queue.Add(MoveTemp(R));
+    Pump();
+    return Id;
 }
 
 uint64 UUCGrantSubsystem::Use(const FSCGrantKey& Key, int64 Value, FSCGrantDone InDone)
@@ -520,11 +589,13 @@ void UUCGrantSubsystem::Abandon(uint64 Request)
 
 FSCGrantReleaser UUCGrantSubsystem::Releaser()
 {
-    return [Weak = TWeakObjectPtr<UUCGrantSubsystem>(this)](const FSCGrantKey& Key, FSCGrantDone InDone) {
+    // Bound to the session it was issued in (review r3 #3): after a restart the same subsystem is open again, and an old
+    // handle must not abandon or release the replacement's claim or occupancy of a reused shared key.
+    return [Weak = TWeakObjectPtr<UUCGrantSubsystem>(this), Epoch = SessionEpoch](const FSCGrantKey& Key, FSCGrantDone InDone) {
         UUCGrantSubsystem* Self = Weak.Get();
-        if (!Self || !Self->IsOpen())
+        if (!Self || !Self->IsOpen() || Self->SessionEpoch != Epoch)
         {
-            // The session is gone: no decision will come (the registrar expires the lease).
+            // The session it belonged to is gone: no decision will come (the registrar expires or detach released the lease).
             FSCGrantOutcome O;
             O.bUnknown = true;
             if (InDone) InDone(O);
@@ -553,7 +624,7 @@ FSCGrantReleaser UUCGrantSubsystem::Releaser()
 
 void UUCGrantSubsystem::Pump()
 {
-    if (!Session || bHoldQueue) return;
+    if (!Session || bHoldQueue || DeferredFailCode) return;
     while (!Queue.IsEmpty())
     {
         FUCGrantRecord& R = Queue[0];
@@ -580,7 +651,13 @@ void UUCGrantSubsystem::Pump()
         C.epoch = R.Epoch;
         C.value = R.Value;
         UcGrantAdmission A;
-        const uint32 Rc = Session->GrantSubmit(C, A);
+        uint32 Rc = UC_OK;
+        if (SubmitCodeCount > 0)
+        {
+            --SubmitCodeCount; // tests: the library answers this code
+            Rc = SubmitCodeInjected;
+        }
+        else Rc = Session->GrantSubmit(C, A);
         if (IsTerminalCode(Rc))
         {
             FailSession(Rc, TEXT("submit"));
@@ -843,6 +920,9 @@ void UUCGrantSubsystem::Renew()
                 H.Expires = V.Expires;
             }
         }
+        // A strict ship lift is renewed by its holder's calls only (RenewNow): an idle holder's lease runs out TTL_TICKS after
+        // its last call (WP-F9 §5, review r3 #5).
+        if (Key.Kind == ESCGrantKind::ShipLift) continue;
         if (H.bRenewing || !LastTick || !H.Expires || H.Expires > LastTick + Margin) continue;
         H.bRenewing = true;
         FUCGrantRecord R;
@@ -985,7 +1065,8 @@ namespace
 {
 bool UnderShipHandle(const FSCGrantKey& K, uint64 Handle)
 {
-    return (K.Kind == ESCGrantKind::ShipSeat || K.Kind == ESCGrantKind::ShipLift) && (K.Id >> 24) == Handle;
+    // Seats, lifts and doors: the registrar lets each be claimed (review r3 #7: a held ship door goes back too).
+    return (K.Kind == ESCGrantKind::ShipSeat || K.Kind == ESCGrantKind::ShipLift || K.Kind == ESCGrantKind::ShipDoor) && (K.Id >> 24) == Handle;
 }
 } // namespace
 

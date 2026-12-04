@@ -118,6 +118,9 @@ public:
     /** The presentation failed after a proven APPLIED (an Unreal level or actor): torn down, tombstoned, retired (§3.5). */
     void FailProven(uint64 Token, const FString& Why);
     FUCPlacement* FindMutable(uint64 Token) { return Placements.Find(Token); }
+    /** Inside one of the ledger's operations (a callback of it running): an owner that must close the session defers that
+     *  until the operation has returned (review r3 #1), since closing drops the placements the operation still holds. */
+    bool IsBusy() const { return Depth > 0; }
 
     /** Tests: the next N retirements are answered UC_BUSY (registrar contention). */
     void InjectRetireBusy(int32 N) { RetireBusyInjected = FMath::Max(0, N); }
@@ -160,6 +163,13 @@ private:
     TArray<uint64> NeedRecovery;
     int32 RetireBusyInjected = 0, RegisterBusyInjected = 0, InvariantCount = 0, StaleLeaveInjected = 0;
     bool bForeignReceipt = false, bInvariantOnPublication = false, bSkipMembersLeaving = false;
+    int32 Depth = 0;
+    struct FDepth
+    {
+        explicit FDepth(int32& In) : D(In) { ++D; }
+        ~FDepth() { --D; }
+        int32& D;
+    };
     /** Step 2 of a teardown: reframe the members of P's ship frame into the frame the ship is in, reconciled against the
      *  session's current view (None: no member aboard; Waiting: members aboard, their reframes in flight or retried; Retry:
      *  the view unavailable this latch). */

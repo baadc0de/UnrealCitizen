@@ -206,6 +206,7 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
     Terminal = 0;
     NextId[0] = NextId[1] = 0;
     DriverLastTarget = 0;
+    bDriver = false; // a replacement session starts without the driver (review r3 #12)
     // A new epoch: nothing of the previous session (its requests, a batch kept after a busy submit, its timeline, its
     // lanes and placements) can reach this one, whose ids start again at one.
     LaneQueue.Bind(Session.Get(), SimEpoch);
@@ -406,6 +407,7 @@ FUCSimClose UUCSimSubsystem::Close()
     if (CloseStatus.Stop == UC_POISONED)
     {
         // The detach cleanup could not run: the instance fails closed until the process restarts (WP-F9 §4.5).
+        bRegistrarPoisoned = true;
         bFailed = true;
         FailWhy = TEXT("the registrar is poisoned: its cleanup cannot be trusted");
         UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_FAIL_CLOSED game_instance=%s %s"), *GetGameInstance()->GetName(), *FailWhy);
@@ -425,8 +427,10 @@ void UUCSimSubsystem::RequestFailSession(uint32 Code, const FString& Why)
 
 bool UUCSimSubsystem::ApplyPendingFail()
 {
-    if (!bFailPending) return false;
+    if (!bFailPending || Ledger.IsBusy()) return false; // never inside a ledger operation (review r3 #1)
     bFailPending = false;
+    // The arbiter's own failure first (its held grants lost, its callers answered), which fails this instance closed.
+    if (UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>(); G && G->HasDeferredFail()) G->ApplyDeferredFail();
     FailSession(PendingFailCode, PendingFailWhy);
     return true;
 }
@@ -452,6 +456,23 @@ void UUCSimSubsystem::FailSession(uint32 Code, const FString& Why)
     UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_FAIL_CLOSED game_instance=%s session_epoch=%llu %s: the session closes, grants fail closed"),
            *GetGameInstance()->GetName(), (unsigned long long)SimEpoch, *FailWhy);
     Close();
+    OnSessionFailed.Broadcast(*this); // the scenario running on it fails too
+}
+
+bool UUCSimSubsystem::SetDriver(bool bOn)
+{
+    bDriver = bOn && DriverAllowed();
+    if (bOn && !bDriver)
+        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_DRIVER refused session_epoch=%llu: the scheduling driver runs on the toy session only (-UCSimToy, no bundle)"),
+               (unsigned long long)SimEpoch);
+    return bDriver;
+}
+
+void UUCSimSubsystem::CancelOpen()
+{
+    if (!Opening.IsValid()) return;
+    OpeningEpoch = 0; // the arrival no longer matches: closed on arrival, never adopted (PollOpen)
+    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION open cancelled session_epoch=%llu: closed on arrival"), (unsigned long long)SimEpoch);
 }
 
 bool UUCSimSubsystem::OpenBundle(const FString& PackFile, const FString& DigestHex, FString& OutError)
@@ -816,7 +837,11 @@ void UUCSimSubsystem::Recover(double LatchNs)
 bool UUCSimSubsystem::Restart()
 {
     if (AUCSimDebugActor* D = Debug.Get()) D->Destroy();
-    if (bFailed) return false; // a failed instance opens no replacement (WP-F9 §2.2)
+    // Only a poisoned registrar waits for the process to restart (its detach could not run, WP-F9 §4.5); an instance failed
+    // closed otherwise (a broken invariant, a terminal session code) detached cleanly and opens a replacement (review r3 #8).
+    if (bRegistrarPoisoned) return false;
+    bFailed = false;
+    FailWhy.Reset();
     // A replacement on the current content: the scenario's bundle (off the game thread), else the built-in content.
     if (bBundle)
     {
@@ -1100,7 +1125,7 @@ void UUCSimSubsystem::Sample(UWorld& World, float)
             Pose.SampleNs = Session->NowNs();
             Pose.bValid = true;
         }
-    if (bDriver)
+    if (bDriver && DriverAllowed())
     {
         const uint64 Target = NextTargetTick();
         if (Target > DriverLastTarget)
@@ -1292,7 +1317,7 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
     O->SetObjectField(TEXT("input_to_frame_end_ms"), ToFrameEnd.Summary());
     O->SetObjectField(TEXT("input_to_apply_deadline_ms"), ApplyLead.Summary());
     O->SetObjectField(TEXT("stall_ms"), StallActual.Summary());
-    int32 Driven = 0, Resolved = 0, Lost = 0, Unadmitted = 0;
+    int32 Driven = 0, Resolved = 0, Applied = 0, Lost = 0, Unadmitted = 0;
     const uint64 Now = Session ? Session->NowNs() : 0;
     for (const auto& [Key, Q] : Requests)
     {
@@ -1300,7 +1325,11 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
         ++Driven;
         if (Q.Admission != UC_ACCEPTED) ++Unadmitted;
         else if (Q.Terminal == UCSim::OutcomeUnknown) ++Lost; // its receipt fell out of the history: not seen
-        else if (Q.Terminals > 0) ++Resolved;
+        else if (Q.Terminals > 0)
+        {
+            ++Resolved;
+            Applied += Q.Terminal == UC_APPLIED; // the thrust took effect (the Scheduling gate requires it)
+        }
         else if (Now > Q.SampleNs + 1000000000ull) ++Lost; // admitted, no terminal receipt a second later
     }
     TSharedRef<FJsonObject> C = MakeShared<FJsonObject>();
@@ -1321,6 +1350,7 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
     C->SetNumberField(TEXT("sends"), double(Sends));
     C->SetNumberField(TEXT("driver_requests"), Driven);
     C->SetNumberField(TEXT("driver_resolved"), Resolved);
+    C->SetNumberField(TEXT("driver_applied"), Applied);
     C->SetNumberField(TEXT("driver_unadmitted"), Unadmitted);
     C->SetNumberField(TEXT("driver_lost"), Lost);
     C->SetNumberField(TEXT("duplicate_terminals"), Duplicates);

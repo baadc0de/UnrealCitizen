@@ -184,6 +184,10 @@ public:
     DECLARE_MULTICAST_DELEGATE_OneParam(FOnSession, UUCSimSubsystem&);
     /** After a session is adopted, and before one is closed (the grant subsystem binds and answers its requests). */
     FOnSession OnSessionOpened, OnSessionClosing;
+    /** After the instance failed closed (a broken invariant, a terminal code): the scenario fails with it (review r3 #8). */
+    FOnSession OnSessionFailed;
+    /** A bundle open in flight is cancelled: closed on arrival, never adopted (its scenario failed meanwhile, review r3 #8). */
+    void CancelOpen();
     /** Commands kept for the next frame after a busy submit. */
     int32 PendingFrameCommands() const { return FrameCommands.Num(); }
     /** Toy content creates (WP-F1) that were not admitted or did not apply; zero in a healthy session. */
@@ -201,7 +205,10 @@ public:
     void SetRequestCapacity(int32 N) { Requests.SetCapacity(N); }
 
     /** The Scheduling gate's input driver: one thrust sample per new target tick for body 1, submitted at the sample hook. */
-    void SetDriver(bool bOn) { bDriver = bOn; }
+    /** N1b's scheduling driver (UC_THRUST to the toy's entity each tick): only on the toy session (-UCSimToy, no bundle);
+     *  cleared with every session replacement (review r3 #12). Returns whether it is on. */
+    bool SetDriver(bool bOn);
+    bool DriverAllowed() const { return Session && !bBundle && ToyContentEnabled(); }
     bool IsDriving() const { return bDriver; }
     /** Game-thread-only stalls (a sleep on the core ticker), Count of them, one every EverySeconds. */
     void ScheduleStalls(double Ms, int32 Count, double EverySeconds);
@@ -274,6 +281,8 @@ private:
     };
     TFuture<FOpenResult> Opening;
     uint64 OpeningEpoch = 0;
+    /** The registrar's detach could not run (a poisoned close): only a process restart recovers (WP-F9 §4.5). */
+    bool bRegistrarPoisoned = false;
     double SkipReadsUntil = 0;
     uint32 InjectedReadCode = 0;
     /** A fail-closed request recorded during processing (RequestFailSession), applied by ApplyPendingFail. */

@@ -10,9 +10,6 @@ FCanonFence FPublicationReader::Fence(const UcEntityView& E)
     return FCanonFence(FCanonIncarnation(E.entity, E.generation), E.frame, E.membership_epoch);
 }
 FCanonIncarnation FPublicationReader::Incarnation(const UcReceipt& R) { return FCanonIncarnation(R.lane, R.generation); }
-FCanonEpoch FPublicationReader::PilotEpoch(const UcActuation& A) { return FCanonEpoch(A.pilot); }
-
-FCanonGrantValue FRegistrarOutcomeReader::Value(const UcGrantView& V) { return FCanonGrantValue(V.value); }
 
 TOptional<FCanonEpoch> FRegistrarOutcomeReader::FlightEpoch(const UcGrantView& V)
 {

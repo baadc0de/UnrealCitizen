@@ -89,6 +89,21 @@ using FSCGrantLost = TFunction<void()>;
  *  wants it: a release that was never sent is then never sent. */
 using FSCGrantReleaser = TFunction<uint64(const FSCGrantKey&, FSCGrantDone)>;
 
+/** WP-F9 §5: a strict write's value with its provenance, carried through the production write path (WriteValueAt,
+ *  UseValue): decided from an input, an accepted order or the registrar's own state, and named by its producer. A value
+ *  derived from presentation has a constructor only in automation builds (the negative control); the application's
+ *  arbiter records the producer and its audit names the producer of any such value it sees admitted. */
+struct FSCGrantValue
+{
+    int64 Value = 0;
+    FName Producer;
+    bool bPresented = false;
+    static FSCGrantValue Decided(int64 InValue, FName InProducer) { return {InValue, InProducer, false}; }
+#if WITH_DEV_AUTOMATION_TESTS
+    static FSCGrantValue PresentedForTests(int64 InValue, FName InProducer) { return {InValue, InProducer, true}; }
+#endif
+};
+
 class ISCArbiter
 {
 public:
@@ -114,6 +129,14 @@ public:
     /** The same write, conditional on the resource still being at ExpectedEpoch (an epoch read with Read, or a granted
      *  write's terminal epoch): denied when any write came after it. */
     virtual uint64 WriteAt(const FSCGrantKey& Key, int64 Value, uint64 ExpectedEpoch, FSCGrantDone Done) = 0;
+    /** WriteAt and Use with the value's provenance (the strict write path, WP-F9 §5). */
+    virtual uint64 WriteValueAt(const FSCGrantKey& Key, const FSCGrantValue& Value, uint64 ExpectedEpoch, FSCGrantDone Done)
+    {
+        return WriteAt(Key, Value.Value, ExpectedEpoch, MoveTemp(Done));
+    }
+    virtual uint64 UseValue(const FSCGrantKey& Key, const FSCGrantValue& Value, FSCGrantDone Done = {}) { return Use(Key, Value.Value, MoveTemp(Done)); }
+    /** Renew a held Key now (a strict lift's call renews its lease; nothing renews it otherwise, review r3 #5). */
+    virtual uint64 RenewNow(const FSCGrantKey& Key) { return 0; }
     /** Held as this arbiter last saw it (a cache between checks). */
     virtual bool Holds(const FSCGrantKey& Key) const = 0;
     /** Held now, read from the registrar: this actor is the holder under the fence it was granted (commit points). */
@@ -148,9 +171,12 @@ SCBRIDGE_API void SetStrictQuery(TFunction<bool(const UObject* WorldContext)> Qu
 SCBRIDGE_API void ClearStrictQuery();
 /** The ship is its world's environment (its id is its request's). */
 SCBRIDGE_API bool IsEnvironment(const ASCVehicle& Ship);
+#if WITH_DEV_AUTOMATION_TESTS
 /** Tests (WP-F9 §5's per-resource dispatch and lift-consequence controls): true also makes Ship its world's environment
- *  (no prepared environment has a lift; the brief's fallback registers a fixture actor as one). */
+ *  (no prepared environment has a lift; the brief's fallback registers a fixture actor as one). Automation builds only;
+ *  the tests name their two exact actors, weakly (review r3 #14). */
 SCBRIDGE_API TFunction<bool(const ASCVehicle& Ship)>& EnvironmentForTests();
+#endif
 
 /** A ship without a persistent identity: spawned ad hoc (no placer gave it an id), or a local tool's. Its seats, doors
  *  and lifts are this game instance's alone (the immediate arbiter) and never derive shared keys. */

@@ -302,6 +302,9 @@ public:
     /** Tests (WP-F9 review r2): the next N registrar snapshot reads of a door fail (unavailable, as when a step holds the
      *  session). */
     static int32 FailDoorSnapshotReadsForTests;
+    /** Tests (WP-F9 §5's presentation-derived value): true makes a door order's write carry the door's rendered state
+     *  instead of its target, at the production write site. */
+    static TFunction<bool(const ASCVehicle&, int32 Door)> PresentedWriteTestHook;
     /** Present a door state another actor was granted (no refusal, no grant): play it open or closed, lock or unlock. */
     bool ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked);
     /** WP-N5b: PlayDoor under the door's fence (a cargo access open or close, a door an interaction delivers): queued with the
@@ -513,7 +516,12 @@ public:
      *  (inputs queue meanwhile; a denial drops them: another actor operates the lift). The carriage's doors and its own moves
      *  are consequences under that grant. The holder publishes every change of the lift's state (PublishHeldLifts); the lift
      *  is released once it is idle. Returns Apply's result, or true while pending. */
-    bool LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR* What);
+    bool LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR* What, int32 CallStop = INDEX_NONE);
+    /** WP-F9 §5 (strict lifts), review r3 #5: an input's call written to the registrar under the held lift's fence (the
+     *  lease's value is the holder's calls, never the runtime's state), and the lease renewed by it. CallStop: the stop
+     *  the input asks for (INDEX_NONE: not known from the input). */
+    void WriteLiftCall(int32 LiftIndex, int32 CallStop);
+    int32 LiftCalls = 0;
     /** Reconcile lift LiftIndex with another actor's authoritative state (View: the registrar's, at 10 Hz): a new revision's
      *  stops are requested locally and the local ones it does not hold are cancelled; it is acknowledged only once applied
      *  (tried again otherwise). A follower that ended elsewhere than the authoritative final stop (a blocked leg, a missed
@@ -536,6 +544,9 @@ public:
     {
         bool bPending = false, bHeld = false;
         TArray<TFunction<bool()>> Inputs;
+        /** The stops the queued inputs ask for (written as calls once granted), and the calls written under this grant. */
+        TArray<int32> InputStops;
+        uint32 Calls = 0;
         /** Releases the lift (or abandons its claim in flight) through the arbiter that granted it: the vehicle's teardown. */
         FSCGrantReleaser Release;
         /** The lift lease's fence (its grant's terminal epoch). */

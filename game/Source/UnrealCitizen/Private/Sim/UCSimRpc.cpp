@@ -240,7 +240,8 @@ public:
         Out.Add(TEXT("/sim/driver"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
             if (!S) return Reply(Fail(TEXT("no simulation subsystem")));
-            S->SetDriver(Flag(B, TEXT("on"), true));
+            const bool bOn = Flag(B, TEXT("on"), true);
+            if (S->SetDriver(bOn) != bOn) return Reply(Fail(TEXT("the scheduling driver runs on the toy session only (-UCSimToy, no bundle)")));
             TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
             O->SetBoolField(TEXT("driver"), S->IsDriving());
             Reply(Okay(O));

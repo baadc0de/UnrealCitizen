@@ -39,6 +39,8 @@ public:
     virtual void Deinitialize() override;
 
     EState GetState() const { return State; }
+    /** Tests: the Loading state's timeout in seconds (0: the default), as a load that does not finish in time. */
+    static double LoadingSecondsForTests;
     const FString& GetId() const { return Id; }
     const FUCScenario& GetScenario() const { return Scenario; }
     const FUCPrepared& GetPrepared() const { return Prepared; }

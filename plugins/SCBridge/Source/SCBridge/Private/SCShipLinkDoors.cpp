@@ -598,6 +598,7 @@ TFunction<void(TFunction<void()> Submit)> ASCVehicle::DoorCorrectionTestHook;
 TFunction<bool(const ASCVehicle&, int32)> ASCVehicle::PlayDoorRefuseTestHook;
 TFunction<void(const ASCVehicle&, int32, uint64)> ASCVehicle::BeforeTerminalLockTestHook;
 int32 ASCVehicle::FailDoorSnapshotReadsForTests = 0;
+TFunction<bool(const ASCVehicle&, int32)> ASCVehicle::PresentedWriteTestHook;
 
 TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
 {
@@ -668,7 +669,18 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
     if (Issued.bCargoUnlock) Target.bLocked = false;
     const FDoorBits Base = Snap.Bits;
     const uint64 OrderId = Issued.OrderId;
-    const int64 Written = SCGrants::DoorValue(Target.bOpen, Target.bLocked);
+    int64 Written = SCGrants::DoorValue(Target.bOpen, Target.bLocked);
+    // The write's value and its provenance (WP-F9 §5): the order's target over the registrar's snapshot, by its producer.
+    const FName Producer = Key.Kind == ESCGrantKind::ShipDoor ? FName(TEXT("ship_door_order")) : FName(TEXT("door_order"));
+    FSCGrantValue Value = FSCGrantValue::Decided(Written, Producer);
+#if WITH_DEV_AUTOMATION_TESTS
+    if (PresentedWriteTestHook && PresentedWriteTestHook(*this, Index))
+    {
+        // Tests: the door's rendered state at the production write site (the negative control the audit must name).
+        Written = SCGrants::DoorValue(IsDoorOpen(Index), IsDoorLocked(Index));
+        Value = FSCGrantValue::PresentedForTests(Written, Producer);
+    }
+#endif
     const TSharedRef<TOptional<FString>> Inline = MakeShared<TOptional<FString>>();
     const TSharedRef<bool> bReturned = MakeShared<bool>(false);
     const TWeakObjectPtr<ASCVehicle> Weak(this);
@@ -696,7 +708,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
     };
     // A write made from an observed snapshot is fenced on that snapshot's epoch (WP-F9 §5): a competing write since makes
     // it fail its fence, and the door stays as that write left it.
-    const uint64 Request = Arbiter.WriteAt(Key, Written, Issued.Fence.Get(Snap.Epoch), [Weak, Index, Key, Target, Base, Written, OrderId, Finish](const FSCGrantOutcome& O) {
+    const uint64 Request = Arbiter.WriteValueAt(Key, Value, Issued.Fence.Get(Snap.Epoch), [Weak, Index, Key, Target, Base, Written, OrderId, Finish](const FSCGrantOutcome& O) {
         ASCVehicle* Self = Weak.Get();
         TArray<FDoorGrant>* Q = Self ? Self->DoorGrants.Find(Index) : nullptr;
         if (!Q || Q->IsEmpty() || (*Q)[0].OrderId != OrderId) return; // dropped meanwhile (its lift's control ended)
@@ -742,6 +754,9 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
             // The written lock is presented first (the cargo open unlocks the door itself, PlayDoor, and arms its relock), then
             // the order moves the door (its access checks are this instance's).
             if (!O.bImmediate && !Head.bCargoUnlock && Self->IsDoorLocked(Index) != Target.bLocked) Self->SetDoorLocked(Index, Target.bLocked);
+            // Review r3 #4: the accepted cargo transition (open and unlocked in the registrar) arms the relock, whatever the
+            // playback below does: a refused fragment never leaves the door unlocked with nothing to lock it again.
+            if (!O.bImmediate && Head.bCargoUnlock && Self->ShipDoors.IsValidIndex(Index)) Self->ShipDoors[Index].bCargoRelock = true;
             Result = Head.bPlay
                 ? (Self->PlayDoor(Index, Head.bPlayOpen, Head.Speed, 0, Head.Actor, {}, Head.bCargoAccess) ? FString() : FString(TEXT("Door cannot move")))
                 : Self->ExecuteDoorOrder(Index, Head.Action, Head.Actor, Head.LocalUse, Head.bCheck, Target.bLocked);
@@ -876,7 +891,8 @@ TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
             Result.Refusal = RequestDoorGrant(Id, ESCShipDoorAction::Close, Actor, {}, {}, true, Snap.Epoch, [Weak, Id, Actor](uint64 Terminal) {
                 if (ASCVehicle* Self = Weak.Get())
                 {
-                    if (BeforeTerminalLockTestHook) BeforeTerminalLockTestHook(*Self, Id, Terminal);
+                    // A copy: the hook may clear itself (review r3 #11).
+                    if (const TFunction<void(const ASCVehicle&, int32, uint64)> Hook = BeforeTerminalLockTestHook) Hook(*Self, Id, Terminal);
                     Self->RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false, Terminal);
                 }
             });
@@ -955,7 +971,7 @@ void ASCVehicle::RestoreCargoDoorLocks()
                 RequestDoorGrant(Id, ESCShipDoorAction::Close, ShipLinkPlayer(), {}, {}, false, Snap.Epoch, [Weak, Id, Relocked](uint64 Terminal) {
                     if (ASCVehicle* Self = Weak.Get())
                     {
-                        if (BeforeTerminalLockTestHook) BeforeTerminalLockTestHook(*Self, Id, Terminal);
+                        if (const TFunction<void(const ASCVehicle&, int32, uint64)> Hook = BeforeTerminalLockTestHook) Hook(*Self, Id, Terminal);
                         Self->RequestDoorGrant(Id, ESCShipDoorAction::Lock, Self->ShipLinkPlayer(), {}, Relocked, false, Terminal);
                     }
                 });

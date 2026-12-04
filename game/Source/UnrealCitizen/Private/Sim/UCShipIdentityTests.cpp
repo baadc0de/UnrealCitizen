@@ -10,6 +10,9 @@
 //   UnrealCitizen.Sim.Identity.MembersLeave    the teardown reframes a member out of the ship's frame, then destroys
 //   UnrealCitizen.Sim.Identity.MembersLeaveRetry a member's reframe refused (UC_FULL) or admitted and STALE: retried
 //                                              against fresh state until the member is out, then one destroy (review r2)
+//   UnrealCitizen.Sim.Identity.DeniedReevacuate a member boarding after the empty observation: DENIED, evacuated by the
+//                                              teardown, destroyed again (review r3 #6)
+//   UnrealCitizen.Sim.Identity.CallbackSnapshot OnGone gets a snapshot, safe across the redraw's inserts (review r3 #2)
 //   UnrealCitizen.Sim.Identity.ActorGone       a busy registration whose actor went: torn down, never registered
 //   UnrealCitizen.Sim.Identity.LostReceipts    create APPLIED and DENIED (a live id) recovered across a resync; a lost
 //                                              destroy APPLIED retired, also with the first retirement UC_BUSY
@@ -351,6 +354,63 @@ bool FUCIdentityMembersLeaveRetryTest::RunTest(const FString&)
         TestTrue(Case + TEXT(": the member lives on outside the ship's frame"), M && M->frame != OwnFrame);
         TestEqual(Case + TEXT(": no invariant"), H.L.Invariants(), 0);
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityDeniedReevacuateTest, "UnrealCitizen.Sim.Identity.DeniedReevacuate", Flags)
+bool FUCIdentityDeniedReevacuateTest::RunTest(const FString&)
+{
+    // Review r3 #6: a member boarding after the members step found the frame empty, before UC_DESTROY executes: the destroy
+    // is DENIED, and the teardown evacuates the member itself (the test never moves it), then destroys again.
+    FHarness H;
+    if (!H.Open(*this)) return false;
+    const uint64 Tok = H.Place(ShipX);
+    if (!TestTrue(TEXT("live"), H.Until([&] { return H.Is(Tok, EUCPlacementState::Live); }))) return false;
+    const UcFrame* Own = H.P.Frames.FindByPredicate([](const UcFrame& F) { return F.kind == UC_FRAME_SHIP && F.owner == ShipX; });
+    if (!TestNotNull(TEXT("the ship's frame"), Own)) return false;
+    const uint32 OwnFrame = Own->frame;
+    // The destroy is held back (its lane refuses it: UC_FULL) until the member is aboard.
+    H.Q.InjectDisposition(ShipX, UC_FULL, 1000000);
+    FString Error;
+    TestTrue(TEXT("teardown (the frame empty: the destroy goes)"), H.L.Teardown(Tok, Error));
+    UcPayload Body;
+    FMemory::Memzero(Body);
+    Body.create.kind = UC_KIND_BODY;
+    Body.create.frame = OwnFrame;
+    TestEqual(TEXT("the member's create"), H.Raw(UC_CREATE, 79, 0, Body), uint32(UC_ACCEPTED));
+    TestTrue(TEXT("the member aboard before the destroy executes"), H.Until([&] { return H.P.Find(79) != nullptr; }));
+    H.Q.InjectDisposition(ShipX, UC_FULL, 0);
+    TestTrue(TEXT("Gone without the test moving the member"), H.Until([&] { return H.Is(Tok, EUCPlacementState::Gone); }, 20));
+    const FUCPlacement* P = H.Find(Tok);
+    TestEqual(TEXT("the first destroy DENIED, the second after the evacuation"), P ? P->DestroyAttempts : -1, 2);
+    const UcEntityView* M = H.P.Find(79);
+    TestTrue(TEXT("the member lives on outside the ship's frame"), M && M->frame != OwnFrame);
+    TestEqual(TEXT("no invariant"), H.L.Invariants(), 0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityCallbackSnapshotTest, "UnrealCitizen.Sim.Identity.CallbackSnapshot", Flags)
+bool FUCIdentityCallbackSnapshotTest::RunTest(const FString&)
+{
+    // Review r3 #2: OnGone's owner places again from inside it (§3.1's redraw), which inserts into the ledger's map and can
+    // move its storage. The callback is handed a snapshot, never a reference into that map, so whatever it reads after the
+    // insert is the gone placement's own. The redraw here crosses many growth boundaries of the map.
+    FHarness H;
+    if (!H.Open(*this)) return false;
+    bool bIntoMap = false, bSame = true;
+    int32 Calls = 0;
+    H.L.OnGone = [&](const FUCPlacement& P) {
+        if (Calls++) return;
+        bIntoMap = H.L.Find(P.Token) == &P;
+        const uint64 Token = P.Token, Id = P.Id;
+        FString Error;
+        for (int32 I = 0; I < 64; ++I) H.L.Place(1000 + I, ShipCreate(99), {}, TEXT("test"), Error); // refused creates: they fail later
+        bSame = P.Token == Token && P.Id == Id;
+    };
+    const uint64 Bad = H.Place(ShipX, {}, ShipCreate(99));
+    TestTrue(TEXT("the refused create fails (OnGone runs)"), H.Until([&] { return H.Is(Bad, EUCPlacementState::Failed); }));
+    TestFalse(TEXT("OnGone is handed a snapshot, not the ledger's entry"), bIntoMap);
+    TestTrue(TEXT("the placement OnGone reads is the gone one after the inserts"), bSame);
     return true;
 }
 

@@ -55,6 +55,7 @@ bool FUCShipIdentity::Resolve(uint64 Token, uint64 Lane) const
 
 uint64 FUCShipIdentity::Place(uint64 RequestedId, const UcCreate& Create, TArray<UcShipResource> Rows, FName Producer, FString& OutError)
 {
+    FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
     if (!Session || Session->IsClosed())
     {
         OutError = TEXT("no session");
@@ -126,6 +127,7 @@ void FUCShipIdentity::SubmitPending(FUCPlacement& P, uint64 SealedTick)
 
 bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
 {
+    FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
     FUCPlacement* P = Placements.Find(Token);
     if (!P || !Resolve(Token, P->Id))
     {
@@ -159,6 +161,7 @@ bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
 
 void FUCShipIdentity::TeardownAll()
 {
+    FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
     TArray<uint64> Live;
     for (const TPair<uint64, FUCPlacement>& P : Placements)
         if (P.Value.State == EUCPlacementState::Live) Live.Add(P.Key);
@@ -173,6 +176,7 @@ void FUCShipIdentity::Destroy(FUCPlacement& P, const UcEntityView& E)
     P.bHasPending = true;
     P.bAdmitted = false;
     P.bWaitMembers = false;
+    P.bLeavingPending = false;
     P.FirstSubmitTick = P.FirstAttemptTick = 0;
     P.LastReportTick = 0;
     ++P.DestroyAttempts;
@@ -181,6 +185,7 @@ void FUCShipIdentity::Destroy(FUCPlacement& P, const UcEntityView& E)
 
 void FUCShipIdentity::OnPublication(const FUCSimPublication& Pub, bool bBaseline)
 {
+    FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
     Entities = Pub.Entities;
     Frames = Pub.Frames;
     BaselineTick = Pub.Header.tick;
@@ -311,6 +316,7 @@ void FUCShipIdentity::Register(FUCPlacement& P)
 
 bool FUCShipIdentity::Complete(uint64 Token, TArray<UcShipResource> Rows, FString& OutError)
 {
+    FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
     FUCPlacement* P = Placements.Find(Token);
     if (!P || !P->bAwaitingRows || !Resolve(Token, P->Id))
     {
@@ -324,6 +330,7 @@ bool FUCShipIdentity::Complete(uint64 Token, TArray<UcShipResource> Rows, FStrin
 
 void FUCShipIdentity::FailProven(uint64 Token, const FString& Why)
 {
+    FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
     FUCPlacement* P = Placements.Find(Token);
     if (!P || !P->bAwaitingRows) return;
     P->bAwaitingRows = false;
@@ -345,7 +352,13 @@ void FUCShipIdentity::DestroyMatched(FUCPlacement& P, const UcReceipt& R, const 
         Retire(P);
     }
     else if (R.code == UC_STALE && bSame) Destroy(P, *E); // the frame or membership epoch moved: the new fence
-    else if (R.code == UC_DENIED && bSame) P.bWaitMembers = true;
+    else if (R.code == UC_DENIED && bSame)
+    {
+        // A member boarded after the members step saw the frame empty (review r3 #6): the teardown evacuates it again and
+        // destroys once the current view shows the frame empty (LeaveOrDestroy at each latch).
+        P.bWaitMembers = true;
+        P.bLeavingPending = true;
+    }
     else Invariant(P, FString::Printf(TEXT("destroy %s with the id %s"), UCSim::DispositionName(R.code), E ? TEXT("live") : TEXT("absent")));
 }
 
@@ -381,7 +394,13 @@ void FUCShipIdentity::Fail(FUCPlacement& P, const FString& Why)
     Queue.ReleaseLane(P.Id);
     UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT failed token=%llu id=%s: %s; nothing was created, the reservation released"),
            (unsigned long long)P.Token, *UCSim::IdString(P.Id), *Why);
-    if (OnGone) OnGone(P);
+    if (OnGone)
+    {
+        // A snapshot: the owner may place again from inside (§3.1's redraw), which inserts into Placements and can move
+        // the storage P lives in (review r3 #2).
+        const FUCPlacement Snapshot = P;
+        OnGone(Snapshot);
+    }
 }
 
 void FUCShipIdentity::Gone(FUCPlacement& P)
@@ -390,14 +409,20 @@ void FUCShipIdentity::Gone(FUCPlacement& P)
     if (Reserved.FindRef(P.Id) == P.Token) Reserved.Remove(P.Id);
     UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT gone token=%llu id=%s generation=%llu"), (unsigned long long)P.Token, *UCSim::IdString(P.Id),
            (unsigned long long)P.Generation);
-    if (OnGone) OnGone(P);
+    if (OnGone)
+    {
+        // A snapshot: the owner may place again from inside (§3.1's redraw), which inserts into Placements and can move
+        // the storage P lives in (review r3 #2).
+        const FUCPlacement Snapshot = P;
+        OnGone(Snapshot);
+    }
 }
 
 const FName FUCShipIdentity::ProducerLeaving(TEXT("sim_ship_leaving"));
 
 FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
 {
-    if (bSkipMembersLeaving) return ELeave::None;
+    if (bSkipMembersLeaving && !P.bWaitMembers) return ELeave::None; // tests: a member that cannot leave (the destroy goes)
     // The whole current view (a publication read since a cursor carries only what changed): read fresh. A step holding
     // the session (UC_BUSY) is waited out by the next latch, never by blocking this one.
     FUCSimPublication Full;
@@ -415,6 +440,7 @@ FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
         // One reframe per member in flight: one admitted for a tick this view has not reached yet is waited for. Not
         // admitted, or still aboard at or past its tick (stale, denied, moved elsewhere): reframed again from this view.
         if (const uint64* Target = P.LeaveTargets.Find(M.entity); Target && Full.Header.tick < *Target) continue;
+        if (bSkipMembersLeaving) continue; // tests: it cannot leave; the destroy waits for the frame to empty
         // Into the frame the ship is in, fenced on the member's own frame and membership epoch (a reconciled request).
         UcCommand C;
         FMemory::Memzero(C);
@@ -495,6 +521,7 @@ void FUCShipIdentity::Invariant(FUCPlacement& P, const FString& Why)
 
 void FUCShipIdentity::Tick(uint64 SealedTick)
 {
+    FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
     LastSealed = FMath::Max(LastSealed, SealedTick);
     if (!Session || Session->IsClosed()) return;
     TArray<uint64> Tokens;

@@ -22,7 +22,8 @@ function Log([string]$Text) { $line = "$(Get-Date -Format HH:mm:ss) $Text"; Writ
 $p = $null
 if (-not $NoStart) {
     # WP-F9 §2.2: N1's toy content and driver run only under -UCSimToy.
-    $extra = if ($Scenario) { "-UCSimToy -Scenario=$Scenario" } else { '-UCSimToy' }
+    # A scenario keeps the legacy session (-UCSessionMode=Legacy): the driver runs on the toy session only (review r3 #12).
+    $extra = if ($Scenario) { "-UCSimToy -UCSessionMode=Legacy -Scenario=$Scenario" } else { '-UCSimToy' }
     $p = Start-SCViewer -Game -Extra $extra -Log 'UCSimScheduling.log' -Visible:$Visible
 }
 try {
@@ -33,7 +34,8 @@ try {
     Log "$(if ($Scenario) { "scenario $Scenario" } else { 'start' }) settled: $($w.ok) after $($w.waited_s) s"
     if (-not $w.ok) { throw "the game did not settle before the phases: $($w | ConvertTo-Json -Compress -Depth 4)" }
     Invoke-SC /sim/debug @{ on = $true } | Out-Null
-    Invoke-SC /sim/driver @{ on = $true } | Out-Null
+    $d = Invoke-SC /sim/driver @{ on = $true }
+    if (-not $d.driver) { throw "the scheduling driver did not start (the toy session: -UCSimToy, no bundle): $($d | ConvertTo-Json -Compress)" }
     Start-Sleep -Seconds 2
     # Machine load beside the phases (total CPU, the busiest processes), one sample a second, for the record.
     $cpuJob = Start-Job -ArgumentList "$OutDir\cpu.txt" { param($Path) while ($true) { $t = (Get-Counter '\Processor(_Total)\% Processor Time').CounterSamples[0].CookedValue; $top = Get-Counter '\Process(*)\% Processor Time' -ErrorAction SilentlyContinue | ForEach-Object CounterSamples | Where-Object { $_.InstanceName -notin '_total', 'idle' } | Sort-Object CookedValue -Descending | Select-Object -First 3 | ForEach-Object { "{0}={1:N0}" -f $_.InstanceName, $_.CookedValue }; Add-Content $Path ("{0:HH:mm:ss} total={1:N0}% {2}" -f (Get-Date), $t, ($top -join ' ')) } }
@@ -84,6 +86,8 @@ try {
         foreach ($k in 'driver_lost', 'torn', 'resyncs', 'duplicate_terminals', 'dropped_sends', 'history_full', 'batch_full', 'outcome_unknown') {
             if ($m.counts.$k -ne 0) { $fail += "$name $k = $($m.counts.$k)" }
         }
+        # The driver must have applied thrust in the phase (review r3 #12: a driver refused, or running against nothing, measures nothing).
+        if (-not ($m.counts.driver_applied -gt 0)) { $fail += "$name the driver applied no thrust (driver_applied = $($m.counts.driver_applied))" }
         if ($m.counts.driver_unadmitted -ne 0) { $notes += "$name $($m.counts.driver_unadmitted) driver samples not admitted: $($m.dispositions | ConvertTo-Json -Compress)" }
         if ($m.send_interval_ms.max -gt 60) { $notes += "$name send interval max $($m.send_interval_ms.max) ms" }
         if ($m.tick_lateness_ms.max -gt 5) { $notes += "$name tick lateness max $($m.tick_lateness_ms.max) ms" }

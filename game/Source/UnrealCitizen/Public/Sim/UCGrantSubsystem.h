@@ -16,7 +16,6 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Dom/JsonObject.h"
 #include "SCGrants.h"
-#include "Sim/UCCanon.h"
 #include "Sim/UCSimSession.h"
 #include "UCGrantSubsystem.generated.h"
 
@@ -49,7 +48,7 @@ struct FUCGrantRecord
     bool bDropAck = false;
     /** Nobody waits for it any more (ISCArbiter::Abandon): no callback; a claim it grants is released at once. */
     bool bAbandoned = false;
-    /** WP-F9 §5: the typed write path's producer, and whether its value was derived from presentation (tests only). */
+    /** WP-F9 §5: the strict write path's producer, and whether its value was derived from presentation (tests only). */
     FName Producer;
     bool bPresentedValue = false;
     int32 Retries = 0;
@@ -74,9 +73,9 @@ public:
     uint64 Release(const FSCGrantKey& Key, FSCGrantDone Done = {}) override;
     uint64 Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done) override;
     uint64 WriteAt(const FSCGrantKey& Key, int64 Value, uint64 ExpectedEpoch, FSCGrantDone Done) override;
-    /** WP-F9 §5 (the grant path's typed values): a fenced write (UC_SET at ExpectedEpoch) of a canonical value, recorded
-     *  with its producer. */
-    uint64 WriteTyped(const FSCGrantKey& Key, const UCCanon::FCanonGrantValue& Value, uint64 ExpectedEpoch, FName Producer, FSCGrantDone Done = {});
+    uint64 WriteValueAt(const FSCGrantKey& Key, const FSCGrantValue& Value, uint64 ExpectedEpoch, FSCGrantDone Done) override;
+    uint64 UseValue(const FSCGrantKey& Key, const FSCGrantValue& Value, FSCGrantDone Done = {}) override;
+    uint64 RenewNow(const FSCGrantKey& Key) override;
     /** The producers of admitted writes whose value was derived from presentation, since the last call (the audit's). */
     TArray<FName> TakePresentedProducers() { return MoveTemp(PresentedProducers); }
     uint64 Use(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done = {}) override;
@@ -85,12 +84,14 @@ public:
     FSCGrantReleaser Releaser() override;
     bool Holds(const FSCGrantKey& Key) const override { return Held.Contains(Key); }
     /** WP-F9 §3.5 teardown step 3, for grants no runtime of the ship lets go itself (the seat runtime and the vehicle's
-     *  lifts release theirs through their own paths first): every ship seat and ship lift still held under incarnation
-     *  handle Handle is released, and its holder told (its loss callback, as for a lease lost). Ship doors are written,
-     *  never held. Returns how many releases went. */
+     *  lifts release theirs through their own paths first): every ship seat, lift and door still held under incarnation
+     *  handle Handle is released, and its holder told (its loss callback, as for a lease lost). Returns how many went. */
     int32 ReleaseShipHandle(uint64 Handle);
-    /** Review r2 finding 2: a ship seat or ship lift under Handle is held, or a request for one (a claim, a release, a
-     *  deferred release) is still undecided. The ship's teardown waits until none is. */
+    /** A terminal failure met inside a ledger operation, applied by the sim subsystem once it has returned (review r3 #1). */
+    bool HasDeferredFail() const { return DeferredFailCode != 0; }
+    void ApplyDeferredFail();
+    /** Review r2 finding 2: a ship seat, lift or door under Handle is held, or a request for one (a claim, a release, a
+     *  write, a deferred release) is still undecided. The ship's teardown waits until none is. */
     bool HasShipGrants(uint64 Handle) const;
     bool IsPending(const FSCGrantKey& Key) const override;
     bool Read(const FSCGrantKey& Key, FSCGrantView& Out) const override;
@@ -149,6 +150,12 @@ public:
     void HoldQueue(bool bHold) { bHoldQueue = bHold; if (!bHold) Pump(); }
     /** Tests: the next N registrar reads of uncached releases report UC_BUSY (the release is deferred). */
     void BusyNextReleaseReads(int32 N) { BusyReleaseReads = FMath::Max(0, N); }
+    /** Tests: the next N grant submissions return Code without calling the library (UC_POISONED: a terminal registrar). */
+    void InjectSubmitCode(uint32 Code, int32 N)
+    {
+        SubmitCodeInjected = Code;
+        SubmitCodeCount = FMath::Max(0, N);
+    }
     /** Tests: deferred releases are not serviced while held (they wait past a later claim of the same key). */
     void HoldDeferredReleases(bool bHold) { bHoldDeferred = bHold; }
     /** Tests: forget the cached hold of Key, as when the cache dropped the entry (its release then reads the registrar). */
@@ -200,6 +207,8 @@ private:
     uint64 SessionEpoch = 0;
     int64 AuditAccepted = 0;
     TArray<FName> PresentedProducers;
+    uint32 DeferredFailCode = 0;
+    FString DeferredFailWhere;
     uint64 ActorId = 0;
 
     uint64 MyPoseEpoch = 1;
@@ -240,6 +249,8 @@ private:
     TMap<FSCGrantKey, uint64> LastGranted;  // the epoch of the last claim granted to this actor, per key
     uint64 NextDeferredHandle = 0;
     int32 BusyReleaseReads = 0;
+    uint32 SubmitCodeInjected = 0;
+    int32 SubmitCodeCount = 0;
     bool bHoldDeferred = false;
     bool bOpenFailed = false;
     FCounts Count;

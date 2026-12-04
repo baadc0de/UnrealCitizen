@@ -58,7 +58,7 @@ int32 ASCVehicle::SendInteraction(const FString& SourceEntityId, FName Interacti
     return SendInteractionIn(Interior, SourceEntityId, Interaction);
 }
 // ----------------------------------------------------------------------------------------------------- WP-N5b lift grants
-bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR* What)
+bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR* What, int32 CallStop)
 {
     if (!Lifts.IsValidIndex(LiftIndex) || !Apply) return false;
     ISCArbiter& Arbiter = SCGrants::For(*this, ESCGrantKind::Lift);
@@ -68,10 +68,12 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
     if (Grant.bHeld && !Grant.bPending && Arbiter.Holds(Key))
     {
         const bool bApplied = Apply();
+        WriteLiftCall(LiftIndex, CallStop); // strict: the call goes to the registrar (legacy: nothing)
         PublishHeldLifts();
         return bApplied;
     }
     Grant.Inputs.Add(MoveTemp(Apply));
+    Grant.InputStops.Add(CallStop);
     if (Grant.bPending) return true;
     Grant.bPending = true;
     UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_CLAIM lift=%d id=%016llx via=%s"), LiftIndex, (unsigned long long)Key.Id, What);
@@ -98,7 +100,9 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
             }
             G->bHeld = true;
             G->Fence = O.Epoch;
+            const TArray<int32> Stops = MoveTemp(G->InputStops);
             for (const TFunction<bool()>& Input : Inputs) Input();
+            for (const int32 Stop : Stops) Self->WriteLiftCall(LiftIndex, Stop); // strict: each queued input's call
             Self->PublishHeldLifts(); // the first publish under this grant, whatever the previous holder left
             Self->UpdateTickEnabled();
         },
@@ -128,6 +132,24 @@ FSCLiftIntent ASCVehicle::LiftIntent(int32 LiftIndex) const
             I.Queue.Add(R.Stop);
         }
     return I;
+}
+
+void ASCVehicle::WriteLiftCall(int32 LiftIndex, int32 CallStop)
+{
+    ISCArbiter& Arbiter = SCGrants::For(*this, ESCGrantKind::Lift);
+    if (!SCGrants::IsBundleWorld(this) || !Arbiter.IsShared()) return; // legacy holders publish the runtime's state instead
+    FLiftGrant* G = LiftGrants.Find(LiftIndex);
+    const FSCGrantKey Key = SCGrants::LiftKey(*this, LiftIndex);
+    if (!G || !G->bHeld || !Arbiter.Holds(Key)) return;
+    // The value: the call (its stop as the target, a revision per call), from the input alone; written under the held
+    // fence (UC_USE) and renewing the lease, so an idle holder's lease runs out TTL_TICKS after its last call.
+    FSCLiftIntent Call;
+    Call.Target = CallStop;
+    Call.Revision = ++G->Calls;
+    Arbiter.UseValue(Key, FSCGrantValue::Decided(SCGrants::LiftValue(Call), TEXT("ship_lift_call")));
+    Arbiter.RenewNow(Key);
+    ++LiftCalls;
+    UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_CALL lift=%d id=%016llx stop=%d call=%u"), LiftIndex, (unsigned long long)Key.Id, CallStop, Call.Revision);
 }
 
 void ASCVehicle::PublishHeldLifts()
@@ -290,13 +312,22 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
     // lift's own consequences (EmittingLift) are not presses: they are delivered as they are.
     if (SendDepth == 0 && !bLiftGrantedSend && EmittingLift == INDEX_NONE && SCGrants::For(this).IsShared())
     {
-        int32 Reached = INDEX_NONE, Deliveries = 0;
+        int32 Reached = INDEX_NONE, Deliveries = 0, CallStop = INDEX_NONE;
         for (const FSCInteractionNetwork::FDelivery& D : Interactions.Route(Interior, SourceEntityId, Interaction))
         {
             ++Deliveries;
             const FSCInteractionNetwork::FEndpoint* Target = Interactions.Find(Interior, D.Target);
-            if (Target && Lifts.IsValidIndex(Target->Lift)) Reached = Target->Lift;
-            else if (Target && Lifts.IsValidIndex(Target->LiftOfNode)) Reached = Target->LiftOfNode;
+            int32 Stop = INDEX_NONE, Direction = 0;
+            if (Target && Lifts.IsValidIndex(Target->Lift))
+            {
+                Reached = Target->Lift;
+                if (FSCInteractionNetwork::StopSlot(D.TargetSlot, Stop, Direction)) CallStop = Stop; // the carriage's call slot
+            }
+            else if (Target && Lifts.IsValidIndex(Target->LiftOfNode))
+            {
+                Reached = Target->LiftOfNode;
+                CallStop = Target->Stop; // a stop's own call
+            }
         }
         if (Reached != INDEX_NONE)
         {
@@ -305,7 +336,7 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
                 if (!Self) return false;
                 TGuardValue<bool> Granted(Self->bLiftGrantedSend, true);
                 return Self->SendInteractionIn(Interior, SourceEntityId, Interaction) > 0;
-            }, TEXT("press"));
+            }, TEXT("press"), CallStop);
             return Deliveries; // handled under the lift's grant (now, or when it is granted)
         }
     }
