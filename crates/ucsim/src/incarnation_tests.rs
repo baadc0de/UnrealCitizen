@@ -606,7 +606,7 @@ fn an_old_prefix_client_keeps_its_legacy_seat_beside_a_strict_client() {
         let mut a = ptr::null_mut();
         assert_eq!(uc_create_with_pack(&UcConfig { actor: 1, ..live }, pack.as_ptr(), pack.len() as u32, &mut a), UC_OK);
         let a = Client { s: a, actor: 1, seq: 0, grant_id: 0 };
-        let claim = a.grant_with(1, UC_SEAT, 17, UC_CLAIM, 0, 0);
+        let claim = unbusy(&a, 1, UC_SEAT, 17, UC_CLAIM, 0, 0);
         assert_eq!(claim, UC_ACCEPTED);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while a.view(UC_SEAT, 17, 1).terminal == 0 {
@@ -621,12 +621,24 @@ fn an_old_prefix_client_keeps_its_legacy_seat_beside_a_strict_client() {
         let after = a.view(UC_SEAT, 17, 0);
         assert_eq!((after.holder, after.epoch, after.seat, after.pose_epoch), (1, held.epoch, 17, held.pose_epoch));
         assert_eq!(with_rules_live(token, X), 1, "A's flight control is unchanged by B's attach");
-        assert_eq!(a.grant_with(2, UC_POSE, 1, UC_USE, after.pose_epoch, 3), UC_ACCEPTED, "A's legacy kinds stay admitted");
-        assert_eq!(b.grant_with(1, UC_SEAT, 17, UC_CLAIM, 1, 0), 100 + UC_INVALID);
-        assert_eq!(b.grant_with(2, UC_POSE, 2, UC_USE, 1, 3), 100 + UC_INVALID);
+        assert_eq!(unbusy(&a, 2, UC_POSE, 1, UC_USE, after.pose_epoch, 3), UC_ACCEPTED, "A's legacy kinds stay admitted");
+        assert_eq!(unbusy(&b, 1, UC_SEAT, 17, UC_CLAIM, 1, 0), 100 + UC_INVALID);
+        assert_eq!(unbusy(&b, 2, UC_POSE, 2, UC_USE, 1, 3), 100 + UC_INVALID);
         assert_eq!(a.close(), (UC_OK, UC_OK));
         assert_eq!(b.close(), (UC_OK, UC_OK));
         assert_eq!(uc_registrar_destroy(token), UC_OK);
+    }
+}
+/// A grant submission, asked again while the registrar's nonblocking lock is held (UC_BUSY: a client's scheduler is
+/// inside it; live clients race their schedulers).
+fn unbusy(c: &Client, id: u64, kind: u32, resource: u64, op: u32, epoch: u64, value: i64) -> u32 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let code = c.grant_with(id, kind, resource, op, epoch, value);
+        if code != 100 + UC_BUSY || std::time::Instant::now() >= deadline {
+            return code;
+        }
+        std::thread::yield_now();
     }
 }
 fn with_rules_live(token: u64, ship: u64) -> u64 {
