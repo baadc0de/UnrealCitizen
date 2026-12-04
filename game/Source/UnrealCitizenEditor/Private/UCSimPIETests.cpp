@@ -369,6 +369,9 @@ bool FUCSimPIERestartAfterBusyTest::RunTest(const FString&)
         TestEqual(TEXT("a new generation"), S->Generation(), St->Generation + 1);
         S->InjectBusySubmits(0);
         S->ResetMetrics();
+        // A replacement starts without the driver (WP-F9 review r3 #12): it is started again on the new toy session.
+        TestFalse(TEXT("the replacement starts without the driver"), S->IsDriving());
+        TestTrue(TEXT("the driver started on the new toy session"), S->SetDriver(true));
         AddInfo(FString::Printf(TEXT("UCSIM_RESTART kept=%d generation %llu -> %llu"), Kept, (unsigned long long)St->Generation,
                                 (unsigned long long)S->Generation()));
     });
