@@ -152,12 +152,7 @@ bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
     }
     P->State = EUCPlacementState::Destroying;
     // Step 2: members leave first; the destroy waits for a publication without them (OnPublication), never a timer.
-    if (MembersLeave(*P, *E))
-    {
-        P->bWaitMembers = true;
-        return true;
-    }
-    Destroy(*P, *E);
+    LeaveOrDestroy(*P);
     return true;
 }
 
@@ -399,21 +394,20 @@ void FUCShipIdentity::Gone(FUCPlacement& P)
 
 const FName FUCShipIdentity::ProducerLeaving(TEXT("sim_ship_leaving"));
 
-bool FUCShipIdentity::MembersLeave(FUCPlacement& P, const UcEntityView& E)
+FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
 {
-    if (bSkipMembersLeaving) return false;
-    // The whole current view (a publication read since a cursor carries only what changed): read fresh. A read the
-    // scheduler holds past its retries falls back to the last baseline's view; a member missed there makes the destroy
-    // DENIED, and it waits for the frame to empty as before.
+    if (bSkipMembersLeaving) return ELeave::None;
+    // The whole current view (a publication read since a cursor carries only what changed): read fresh. A step holding
+    // the session (UC_BUSY) is waited out by the next latch, never by blocking this one.
     FUCSimPublication Full;
-    const uint32 Rc = Session ? Session->Read(UCSim::FreshCursor(), Full, 64) : UC_STOPPED;
-    const bool bFull = Rc == UC_OK || Rc == UC_RESYNC;
-    const TArray<UcFrame>& ViewFrames = bFull ? Full.Frames : Frames;
-    const TArray<UcEntityView>& ViewEntities = bFull ? Full.Entities : Entities;
-    const UcFrame* Own = ViewFrames.FindByPredicate([&P](const UcFrame& F) { return F.kind == UC_FRAME_SHIP && F.owner == P.Id; });
-    if (!Own) return false;
+    const uint32 Rc = Session ? Session->Read(UCSim::FreshCursor(), Full, 8) : UC_STOPPED;
+    if (Rc == UC_BUSY) return ELeave::Retry;
+    if (Rc != UC_OK && Rc != UC_RESYNC) return ELeave::None; // a terminal session: the destroy goes, the fail-closed path decides
+    const UcEntityView* Ship = Full.Find(P.Id);
+    const UcFrame* Own = Full.Frames.FindByPredicate([&P](const UcFrame& F) { return F.kind == UC_FRAME_SHIP && F.owner == P.Id; });
+    if (!Ship || !Own) return ELeave::None;
     int32 Members = 0, Refused = 0;
-    for (const UcEntityView& M : ViewEntities)
+    for (const UcEntityView& M : Full.Entities)
     {
         if (M.frame != Own->frame) continue;
         ++Members;
@@ -429,14 +423,35 @@ bool FUCShipIdentity::MembersLeave(FUCPlacement& P, const UcEntityView& E)
         C.header.frame_epoch = M.membership_epoch;
         C.header.authority_epoch = 1;
         C.header.target_tick = Queue.NextTarget ? Queue.NextTarget() : LastSealed + 2;
-        C.payload.reframe.frame = E.frame;
+        C.payload.reframe.frame = Ship->frame;
         UcAdmission A;
         if (Queue.Submit(C, Epoch, ProducerLeaving, A) != UC_OK || A.code != UC_ACCEPTED) ++Refused;
     }
     if (Members)
         UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT leaving token=%llu id=%s: %d member(s) reframed into frame %u (%d not admitted: the destroy waits for them)"),
-               (unsigned long long)P.Token, *UCSim::IdString(P.Id), Members, E.frame, Refused);
-    return Members > 0;
+               (unsigned long long)P.Token, *UCSim::IdString(P.Id), Members, Ship->frame, Refused);
+    return Members ? ELeave::Submitted : ELeave::None;
+}
+
+void FUCShipIdentity::LeaveOrDestroy(FUCPlacement& P)
+{
+    switch (MembersLeave(P))
+    {
+    case ELeave::Retry: P.bLeavingPending = true; return;
+    case ELeave::Submitted:
+        P.bLeavingPending = false;
+        P.bWaitMembers = true; // OnPublication destroys once a publication shows the frame empty
+        return;
+    case ELeave::None: break;
+    }
+    P.bLeavingPending = false;
+    const UcEntityView* E = Entities.FindByPredicate([&P](const UcEntityView& V) { return V.entity == P.Id; });
+    if (!E || E->generation != P.Generation)
+    {
+        Invariant(P, TEXT("teardown: the stamped incarnation is not in the baseline"));
+        return;
+    }
+    Destroy(P, *E);
 }
 
 void FUCShipIdentity::Invariant(FUCPlacement& P, const FString& Why)
@@ -467,6 +482,11 @@ void FUCShipIdentity::Tick(uint64 SealedTick)
         if (P->bAwaitingRegister)
         {
             Register(*P);
+            continue;
+        }
+        if (P->bLeavingPending)
+        {
+            LeaveOrDestroy(*P);
             continue;
         }
         if (!P->bHasPending || P->bAdmitted) continue;

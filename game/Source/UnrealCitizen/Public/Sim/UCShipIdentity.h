@@ -47,6 +47,8 @@ struct FUCPlacement
     bool bAwaitingRows = false;
     /** Its registration returned UC_BUSY (a step held the session): retried on each latch, up to the admission bound. */
     bool bAwaitingRegister = false;
+    /** The teardown's members step could not read the session's current view (a step held it): tried again each latch. */
+    bool bLeavingPending = false;
     uint64 RegisterBusySince = 0;
     /** The owner's presentation (the Unreal vehicle instance), 0: none. */
     int32 Presentation = 0;
@@ -145,6 +147,9 @@ private:
     TArray<uint64> NeedRecovery;
     int32 RetireBusyInjected = 0, RegisterBusyInjected = 0, InvariantCount = 0;
     bool bForeignReceipt = false, bInvariantOnPublication = false, bSkipMembersLeaving = false;
-    /** Step 2 of a teardown: reframe the members of P's ship frame into the frame E is in; true if any was aboard. */
-    bool MembersLeave(FUCPlacement& P, const UcEntityView& E);
+    /** Step 2 of a teardown: reframe the members of P's ship frame into the frame the ship is in. */
+    enum class ELeave : uint8 { None, Submitted, Retry };
+    ELeave MembersLeave(FUCPlacement& P);
+    /** The members step, then the destroy once no member is aboard (or a later latch when the view is unavailable). */
+    void LeaveOrDestroy(FUCPlacement& P);
 };
