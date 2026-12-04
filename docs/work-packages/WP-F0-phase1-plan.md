@@ -127,7 +127,7 @@ distribution.
   model's pairs, whatever the model (WP-F6 PR 1). A test refuses an older pack (kind 3 only) against a ruleset that
   requires a quantum kind (`uc-rules` `tests/quantum.rs`, `ucsim` `tests/pack.rs`). WP-F8 PR 1 adds `(interior, 1)` to
   every ship and to every environment (`Requirements::environment`), and a walker requires `(actor, 1)` (the walker
-  kind is PR 2's); an older bundle is refused (`uc-rules` `tests/interior.rs`, `ucsim` `tests/pack.rs`). WP-F7 PR 1
+  kind came with WP-F8 PR 2, #107); an older bundle is refused (`uc-rules` `tests/interior.rs`, `ucsim` `tests/pack.rs`). WP-F7 PR 1
   adds `(landing, 1)` to every ship (the ruleset's, whatever the model); a pack of kinds 1, 3, 6 and 8 only is refused
   (`uc-rules` `tests/landing.rs`, `ucsim` `tests/pack.rs`).
 
@@ -218,6 +218,15 @@ Lorville hangar → city → body placement chain (`docs/pu/data-inventory.md` �
 investigate them; whatever stays unknown becomes a declared model under decision 2 or an owner question, never a
 silent game value.
 
+**Resolved since** (the register, `docs/04-persistent-universe.md` §4, rows "Hurston rotation" to "Interior placement
+links" and "Spin epoch"): the rotation's unit is sourced (hours per revolution) and its epoch declared (WP-F3 §5.1,
+WP-F5 §2.2); the pressure unit is sourced (atmospheres; WP-F3 §5.2, WP-F5 §4.2); gravity outside grids is declared
+(WP-F3 §5.3, amended by WP-F5 §3.1's grid rule); the Lorville quantum marker is declared (the city container's pivot,
+WP-F3 §5.4); the placement chain is sourced, with a declared identity join (WP-F3 §4). **Still open:** the active
+controller and thrust profile and the physical thrust axes, the arrival
+geometry at Lorville (WP-F6 §16, an owner choice), and the pinned gateways with that join (WP-F7 §22, owner
+question 2).
+
 ## Risks
 
 - **The ABI change touches everything.** It is one-dimensional today, so every consumer and every corpus hash changes
@@ -233,4 +242,4 @@ silent game value.
 - **Floating-point in the rules.** `contact.rs` already uses f64 with libm; orientation, drag and gravity add
   transcendental maths under §3's no-FMA contract, checked by the determinism script.
 - **Unbounded registrar retention** (F8): the N1 gate run already held 6,376–7,237 requests.
-- **Disk.** About 55 GB free; a multi-environment scenario adds prepared levels.
+- **Disk.** Tight (`AGENTS.md` "Building" has the current figure); a multi-environment scenario adds prepared levels.

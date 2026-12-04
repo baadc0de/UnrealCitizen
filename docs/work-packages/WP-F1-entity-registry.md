@@ -26,7 +26,8 @@ Design review before implementation (Terra): `out/review/f1-brief-terra.md` (11 
 
 **Entities.** Each entity has:
 - a persistent id (`PersistId`, `u64`, never 0) and a generation (`u32`, from 1);
-- a kind: `Ship` or `Body`. `Body` is a point entity for walkers and props until F8 gives walkers a capsule;
+- a kind: `Ship` or `Body`. `Body` is a point entity for walkers and props until F8 gives walkers a capsule
+  (*amended by WP-F8 PR 2:* a third kind, `Walker`; "Amendments from WP-F8 PR 2" below);
 - for a `Ship`, its content: the **zero-based** ordinal of its `vehicle` section among the bundle's vehicle sections,
   in bundle order ("Content" below);
 - its frame and a membership epoch (`u64`, from 1);
@@ -544,6 +545,33 @@ and sequence numbers from the latest publication, as a client would.
 - **Restore-equal** (WP-F6 §8.2): a restore publishes once at the restored tick under the **receiving** session's
   cursor (its epoch, its revision + 1), with empty transient arrays; the tick, the watermark, the state and part hashes,
   every view and every lane's recoverable receipt are equal at `K`, and every replayed tick's record from `K + 1`.
+
+## Amendments from WP-F8 PR 2
+
+What #107 merged, restated here because this brief holds the entity kinds and the commands (WP-F8 §14). The numbers
+are allocated in `docs/pu/allocations.md`; the layouts and rules are WP-F8 §2, §6 and §7.
+
+- **Entity kinds (§1):** a third kind, `Walker` (`UC_KIND_WALKER` = 3). Its content is the ordinal of its `actor`
+  section; its part (mode, stance, facing, support, input latch) is WP-F8 §2.2. `Body` stays a point entity.
+- **Commands (§3).** After `UC_QUANTUM` (21):
+
+  | Kind | Command | Lane and fences | Payload (offsets in the 96-byte payload) |
+  |---:|---|---|---|
+  | 22 | `UC_WALK` | the walker; the header's `frame` and `frame_epoch`, the payload's `pose_epoch` | `UcWalk`, 72 bytes: `pose_epoch u64` (0), `move_ppm [i32; 2]` (8), `facing u32` µdeg (16), `gait` (20), `jump_seq` (24), `crouch` (28), `hold_ticks` 1–60 (32), `action` (36: 0 none, 1 mount ladder, 2 place), `action_ref` (40), `action_end` (44), `place_mm [i64; 3]` (48) |
+  | 23 | reserved for `UC_SEATING` (WP-F8 Part B) | — | refused at admission with `UC_BAD_COMMAND` |
+  | 24 | `UC_DOOR_ORDER` | the ship; header `frame` and `frame_epoch` zero | `UcDoorOrder`, 24 bytes: `actor u64` (0), `aperture u32` (8), `action u32` (12: 1–6), `access u32` (16: reserved, 0), reserved (20) |
+  | 25 | `UC_LIFT_CALL` | the ship; header `frame` and `frame_epoch` zero | `UcLiftCall`, 24 bytes: `actor u64` (0), `lift u32` (8), `stop u32` (12), `action u32` (16: 0 call, 1 close), `source u32` (20: the call source + 1, 0 a bare call) |
+
+  A walker command's `DENIED` receipt has result 0: there is no tagged refusal. A mismatched fence (the header's frame or
+  frame epoch, a mismatched generation, or a destroyed id) or a `UC_WALK` whose `pose_epoch` is not the walker's is `STALE`;
+  an id never created is `DENIED` with result 0, as for every fenced command (`uc-rules/src/world_walk.rs` `walk_op`). `UC_CREATE` creates a walker
+  with kind 3 (WP-F8 §7.1).
+- **Publication (§3):** read tier 4 ("v3.4"): `UcWalker` (176 bytes; bytes 68–175 reserved for Part B), `UcLiftState`
+  (80) and `UcAperture` (48), with `UcBuffers` 184 and `UcPublication` 152, covered together; `UcStatus` grows to 104
+  bytes. Announced by `UC_CAP_WALK` = 131,072; `UC_CAP_WALK_GRANTS` = 262,144 is defined and never advertised.
+- **Encoding and checkpoint (§4):** registry encoding 5 (the walker row; each ship's sparse aperture and lift rows,
+  keyed by ordinal), checkpoint v7 (`UCN1CP07`), `RULES_VERSION` 5. The grammar is `docs/04-persistent-universe.md` §3.
+- **The event bound** is unchanged by PR 2 (196,992): F8's caller commands are within the callers' 128.
 
 ## Exit check
 

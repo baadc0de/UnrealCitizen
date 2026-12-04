@@ -19,14 +19,20 @@ session ABI), WP-N2 (Windows/Linux determinism), WP-N3 (flight and frame data in
 spike), WP-N5 (fenced grants), WP-N6 (simulation pack and contact), WP-N7 (planet data spike). WP-N0 is the plan record
 itself.
 
+Phase 1 (the F series; `WP-F0-phase1-plan.md` is the plan), as of 2026-12-04: F1 to F6 and F10 are merged (F6's PR 3
+waits on an owner choice); F7 PR 1 and F8 PRs 1–2 are merged, and the Part B sections of those two briefs are
+reserved designs that are reviewed again before their PRs start; F9 PR 1 is in review on `wp/F9-presentation`; F11
+is not briefed. Also added since: WP-O1 (the repository split), WP-E1 (engine-fork features). Every number a brief
+allocates (section kinds, commands, capability bits, versions) is in `docs/pu/allocations.md`; the status of each
+package is the PU-1 row of `docs/02-implementation-plan.md`.
+
 Common preamble every agent receives:
 
-> You are working in `/home/baadc0de/Development/baadc0de/SC_UE_ModelViewer`.
+> You are working in the repository root (or the worktree you were given).
 > Read `AGENTS.md`, `docs/01-starbreaker-analysis.md`, `docs/02-implementation-plan.md`
-> and `vendor/StarBreaker/AGENTS.md` first. Game data: Star Citizen LIVE 4.10.2 at
-> `~/Games/star-citizen/drive_c/Program Files/Roberts Space Industries/StarCitizen/LIVE/Data.p4k`
-> (auto-discovered; never set `SC_DATA_P4K`). Only one agent may run `cargo build`
-> or `cargo test` at a time; if the orchestrator has not told you the build lock is
+> and `vendor/StarBreaker/AGENTS.md` first. Game data: as `AGENTS.md` "Game data" (the installed
+> Star Citizen LIVE 4.10.2 archive, auto-discovered; never set `SC_DATA_P4K`). Only one agent may
+> run a cargo build at a time, tests included; if the orchestrator has not told you the build lock is
 > yours, prepare the change and ask. Write exports to `./out/` (gitignored). Report:
 > what changed, the exact verification commands you ran and their output, open
 > issues as `TODO(WP-xx)` lines.
