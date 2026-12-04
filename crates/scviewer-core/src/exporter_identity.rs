@@ -64,12 +64,32 @@ pub fn normalised(name: &str, bytes: Vec<u8>) -> Vec<u8> {
 /// [`content_digest`] of [`CACHED_BYTES_SOURCES`] under `crate_root`, each [`normalised`]; `Err` names a listed file
 /// that cannot be read.
 pub fn sources_digest(crate_root: &std::path::Path) -> Result<String, String> {
+    sources_digest_of(crate_root, CACHED_BYTES_SOURCES)
+}
+
+/// [`sources_digest`] of any list: each file read as bytes (an embedded asset need not be text).
+pub fn sources_digest_of(crate_root: &std::path::Path, list: &[&str]) -> Result<String, String> {
     let mut contents = Vec::new();
-    for name in CACHED_BYTES_SOURCES {
+    for name in list {
         let bytes = std::fs::read(crate_root.join(name)).map_err(|e| format!("{name}: {e}"))?;
         contents.push((*name, normalised(name, bytes)));
     }
     Ok(content_digest(contents.iter().map(|(name, bytes)| (*name, bytes.as_slice()))))
+}
+
+/// A dirty tree's untracked files as they count: each listed name (NUL-separated, as `git ls-files -z` prints them)
+/// with its bytes, sorted. `Err` names a file that cannot be read (round 4: never hashed as empty, so the build fails
+/// rather than give a file the identity of an empty one).
+pub fn untracked_contents(root: &std::path::Path, listing: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut files = Vec::new();
+    for name in listing.split(|b| *b == 0).filter(|name| !name.is_empty()) {
+        let name = String::from_utf8_lossy(name).into_owned();
+        let path = root.join(&name);
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        files.push((name, bytes));
+    }
+    files.sort();
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -131,16 +151,97 @@ mod tests {
             assert_ne!(digest(&contents), base, "an edit to {name} keeps the identity");
         }
     }
-    /// The list is closed over what the listed sources call into: every `Session` method they call and every crate
-    /// module they name is defined in a listed source or in the crate's plumbing, whose code chooses, reports or
-    /// stores and decides no cached byte (`lib.rs`: name resolution, the archive, counters and events;
-    /// `cancellation.rs`: checkpoints; `cache.rs`: keys and storage, whose changes change keys or formats by
-    /// themselves). A new helper outside both fails here until it is listed or shown to be plumbing.
+    /// The paths `include_str!` and `include_bytes!` invocations in Rust source embed, read as tokens: whitespace and
+    /// line breaks anywhere between the name, `!`, the delimiter and the literal, any of `(`, `[`, `{`, and plain or
+    /// raw string literals (round 4).
+    fn embedded_paths(source: &str) -> Vec<String> {
+        let bytes = source.as_bytes();
+        let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let skip = |mut i: usize| {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            i
+        };
+        let mut found = Vec::new();
+        for name in ["include_str", "include_bytes"] {
+            for (at, _) in source.match_indices(name) {
+                let end = at + name.len();
+                if (at > 0 && ident(bytes[at - 1])) || (end < bytes.len() && ident(bytes[end])) {
+                    continue;
+                }
+                let mut i = skip(end);
+                if bytes.get(i) != Some(&b'!') {
+                    continue;
+                }
+                i = skip(i + 1);
+                if !matches!(bytes.get(i), Some(b'(' | b'[' | b'{')) {
+                    continue;
+                }
+                i = skip(i + 1);
+                // `"…"`, or `r"…"` / `r#"…"#` with any number of hashes.
+                let (hashes, raw) = if bytes.get(i) == Some(&b'r') {
+                    let mut h = 0;
+                    while bytes.get(i + 1 + h) == Some(&b'#') {
+                        h += 1;
+                    }
+                    (h, true)
+                } else {
+                    (0, false)
+                };
+                let open = if raw { i + 1 + hashes } else { i };
+                if bytes.get(open) != Some(&b'"') {
+                    continue;
+                }
+                let close = format!("\"{}", "#".repeat(hashes));
+                if let Some(len) = source[open + 1..].find(&close) {
+                    found.push(source[open + 1..open + 1 + len].to_owned());
+                }
+            }
+        }
+        found
+    }
     #[test]
-    fn the_session_methods_the_listed_sources_call_are_listed_or_plumbing() {
+    fn includes_are_found_as_tokens() {
+        let source = "const A: &[u8] = include_bytes!(\n    \"../tests/fixtures/drop.json\"\n);\n\
+                      const B: &str = include_str! ( r#\"../b.txt\"# );\n\
+                      const C: &str = include_str![\"c.txt\"];\n\
+                      fn my_include_str() {}\n";
+        assert_eq!(embedded_paths(source), ["../b.txt", "c.txt", "../tests/fixtures/drop.json"]);
+    }
+    /// The closure check on a synthetic crate: a multiline `include_bytes!` of a listed non-UTF-8 asset passes and
+    /// counts byte for byte; the same include of an unlisted asset is reported (round 4).
+    #[test]
+    fn a_listed_binary_asset_counts_and_an_unlisted_one_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::create_dir_all(dir.path().join("assets")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), "const BLOB: &[u8] = include_bytes!(\n    \"../assets/blob.bin\"\n);\n").unwrap();
+        std::fs::write(dir.path().join("assets/blob.bin"), [0xff, 0xfe, 0x0d, 0x0a, 0x00, 0x80]).unwrap();
+        assert!(outside_the_list(dir.path(), &["src/a.rs", "assets/blob.bin"]).is_empty());
+        assert_eq!(outside_the_list(dir.path(), &["src/a.rs"]), ["src/a.rs embeds assets/blob.bin"]);
+        let before = sources_digest_of(dir.path(), &["src/a.rs", "assets/blob.bin"]).unwrap();
+        std::fs::write(dir.path().join("assets/blob.bin"), [0xff, 0xfe, 0x0a, 0x00, 0x80]).unwrap();
+        assert_ne!(sources_digest_of(dir.path(), &["src/a.rs", "assets/blob.bin"]).unwrap(), before, "a binary's CR counts");
+    }
+    /// Round 4, finding 4: a listed untracked file that cannot be read fails, naming it; none is hashed as empty.
+    #[test]
+    fn an_unreadable_dirty_input_fails_with_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), b"one").unwrap();
+        std::fs::create_dir_all(dir.path().join("dir.bin")).unwrap();
+        assert_eq!(untracked_contents(dir.path(), b"a.txt\0").unwrap(), [("a.txt".to_owned(), b"one".to_vec())]);
+        for name in ["gone.bin", "dir.bin"] {
+            let error = untracked_contents(dir.path(), format!("a.txt\0{name}\0").as_bytes()).unwrap_err();
+            assert!(error.contains(name), "{error}");
+        }
+    }
+    /// What the listed sources under `root` reach outside `list` and the crate's plumbing: `Session` methods, crate
+    /// modules and embedded files. Rust sources are read as text, other listed files never.
+    fn outside_the_list(root: &std::path::Path, list: &[&str]) -> Vec<String> {
         const PLUMBING: &[&str] = &["src/lib.rs", "src/cancellation.rs", "src/cache.rs"];
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let covered = |file: &str| CACHED_BYTES_SOURCES.contains(&file) || PLUMBING.contains(&file);
+        let covered = |file: &str| list.contains(&file) || PLUMBING.contains(&file);
+        let read = |path: &std::path::Path| String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
         // Every `Session` method, by the files that define one of that name (an `impl Session` block's methods).
         let mut methods = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
         let mut modules = Vec::new();
@@ -153,7 +254,7 @@ mod tests {
             }
             let file = format!("src/{name}");
             modules.push((module.to_owned(), file.clone()));
-            let text = std::fs::read_to_string(entry.path()).unwrap();
+            let text = read(&entry.path());
             let mut in_session = false;
             for line in text.lines() {
                 if line.starts_with("impl Session") || line.starts_with("impl crate::Session") {
@@ -169,25 +270,19 @@ mod tests {
                 }
             }
         }
-        assert!(methods.contains_key("datacore_record") && methods.contains_key("resolve_name"), "the scan found no methods");
         let mut outside = Vec::new();
-        for listed in CACHED_BYTES_SOURCES {
-            let text = std::fs::read_to_string(root.join(listed)).unwrap();
+        for listed in list.iter().filter(|name| name.ends_with(".rs")) {
+            let text = read(&root.join(listed));
             for (method, files) in &methods {
                 if !files.iter().any(|f| covered(f)) && text.contains(&format!(".{method}(")) {
                     outside.push(format!("{listed} calls Session::{method} ({files:?})"));
                 }
             }
-            // Files a listed source embeds, relative to the crate root.
-            for macro_name in ["include_str!(\"", "include_bytes!(\""] {
-                for (at, _) in text.match_indices(macro_name) {
-                    let start = at + macro_name.len();
-                    let relative = &text[start..start + text[start..].find('"').unwrap()];
-                    let dir = std::path::Path::new(listed).parent().unwrap();
-                    let embedded = normalise_path(&dir.join(relative));
-                    if !CACHED_BYTES_SOURCES.contains(&embedded.as_str()) {
-                        outside.push(format!("{listed} embeds {embedded}"));
-                    }
+            for relative in embedded_paths(&text) {
+                let dir = std::path::Path::new(listed).parent().unwrap();
+                let embedded = normalise_path(&dir.join(relative));
+                if !list.contains(&embedded.as_str()) {
+                    outside.push(format!("{listed} embeds {embedded}"));
                 }
             }
             for (module, file) in &modules {
@@ -197,7 +292,21 @@ mod tests {
                 }
             }
         }
+        outside
+    }
+    /// The list is closed over what the listed sources call into: every `Session` method they call and every crate
+    /// module they name is defined in a listed source or in the crate's plumbing, whose code chooses, reports or
+    /// stores and decides no cached byte (`lib.rs`: name resolution, the archive, counters and events;
+    /// `cancellation.rs`: checkpoints; `cache.rs`: keys and storage, whose changes change keys or formats by
+    /// themselves). A new helper outside both fails here until it is listed or shown to be plumbing.
+    #[test]
+    fn the_session_methods_the_listed_sources_call_are_listed_or_plumbing() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let outside = outside_the_list(root, CACHED_BYTES_SOURCES);
         assert!(outside.is_empty(), "list these in CACHED_BYTES_SOURCES, or show they decide no cached byte: {outside:#?}");
+        // The scan sees what it must: with thrusters' helper off the list, the call is reported.
+        let without: Vec<&str> = CACHED_BYTES_SOURCES.iter().copied().filter(|name| *name != "src/datacore.rs").collect();
+        assert!(outside_the_list(root, &without).iter().any(|line| line.contains("Session::datacore_record")));
     }
     /// `a/b/../c` as `a/c`, with `/`; a leading `..` is kept.
     fn normalise_path(path: &std::path::Path) -> String {

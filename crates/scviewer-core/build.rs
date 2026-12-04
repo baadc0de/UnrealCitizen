@@ -18,30 +18,21 @@ fn git(vendor: &Path, args: &[&str]) -> Option<String> {
 #[path = "src/exporter_identity.rs"]
 mod exporter_identity;
 /// PIPE-6: what a dirty vendored tree holds: its diff against `HEAD` and its untracked files (names and contents).
-/// `None` when git cannot say, which fails the build (`main`): a dirty tree is never named by a bare `dirty=true`.
-fn dirty_digest(vendor: &Path) -> Option<String> {
+/// `Err` when git cannot say or a listed file cannot be read (named), which fails the build (`main`): a dirty tree is
+/// never named by a bare `dirty=true`, and no file counts as empty because it could not be read (round 4).
+fn dirty_digest(vendor: &Path) -> Result<String, String> {
     let run = |args: &[&str]| {
         // The same git as `git()` above (`GIT`, else by name).
         let program = std::env::var_os("GIT").filter(|v| !v.is_empty()).unwrap_or_else(|| "git".into());
-        let output = Command::new(program).arg("-C").arg(vendor).args(args).output().ok()?;
-        output.status.success().then_some(output.stdout)
+        let output = Command::new(program).arg("-C").arg(vendor).args(args).output().ok();
+        output.filter(|o| o.status.success()).map(|o| o.stdout).ok_or_else(|| format!("git {} failed", args.join(" ")))
     };
     let diff = run(&["diff", "HEAD", "--binary", "--no-ext-diff", "--no-color"])?;
     let untracked = run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let mut files: Vec<(String, Vec<u8>)> = untracked
-        .split(|b| *b == 0)
-        .filter(|name| !name.is_empty())
-        .map(|name| {
-            let name = String::from_utf8_lossy(name).into_owned();
-            // A file that went away between the listing and the read counts by its name alone.
-            let bytes = fs::read(vendor.join(&name)).unwrap_or_default();
-            (name, bytes)
-        })
-        .collect();
-    files.sort();
+    let files = exporter_identity::untracked_contents(vendor, &untracked)?;
     let parts = std::iter::once(("git diff HEAD", diff.as_slice()))
         .chain(files.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())));
-    Some(exporter_identity::content_digest(parts))
+    Ok(exporter_identity::content_digest(parts))
 }
 
 fn main() {
@@ -105,8 +96,8 @@ fn main() {
     // A dirty tree is named by its contents or not at all: a bare `dirty=true` would give every dirty state of this
     // revision one identity (cross-review round 3), so a failing git is as loud here as in `choose_identity`.
     let dirty_tree = dirty.then(|| {
-        dirty_digest(&vendor).unwrap_or_else(|| {
-            eprintln!("error: vendor/StarBreaker is dirty and git could not list its changes (diff or untracked files)");
+        dirty_digest(&vendor).unwrap_or_else(|why| {
+            eprintln!("error: vendor/StarBreaker is dirty and its changes cannot be read: {why}");
             std::process::exit(1);
         })
     });

@@ -357,9 +357,11 @@ struct Manifest {
     clock: u128,
 }
 impl Manifest {
-    /// The time of a use now: the wall clock, or just after the latest use handed out when the wall clock is behind it.
-    fn tick(&mut self) -> Result<u128> {
-        self.clock = now()?.max(self.clock.saturating_add(1));
+    /// The time of a use now: the wall clock, or just after the latest use handed out when the wall clock is behind
+    /// it, and never before `floor`, the latest cutoff of the pins that hold (round 4: a clock set back before a run's
+    /// first use would otherwise stamp that use below the run's own cutoff).
+    fn tick(&mut self, floor: Option<u128>) -> Result<u128> {
+        self.clock = now()?.max(self.clock.saturating_add(1)).max(floor.unwrap_or(0));
         Ok(self.clock)
     }
 }
@@ -632,9 +634,14 @@ impl Cache {
         }
         Ok(removed)
     }
-    /// The sidecar published with `name`, when there is one that parses.
-    fn sidecar(&self, name: &str) -> Option<Sidecar> {
-        serde_json::from_slice(&fs::read(self.root.join(sidecar_name(name))).ok()?).ok()
+    /// The sidecar published with `name`: `None` when there is none or it does not parse, an error when it cannot be
+    /// read (round 4: a file another process holds; nothing is deleted on that account, the operation fails instead).
+    fn sidecar(&self, name: &str) -> Result<Option<Sidecar>> {
+        match fs::read(self.root.join(sidecar_name(name))) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(anyhow::Error::from(e).context(format!("reading the sidecar of {name}"))),
+        }
     }
     /// Removes an entry's file and its sidecar.
     fn remove_files(&self, name: &str) -> Result<()> {
@@ -680,7 +687,7 @@ impl Cache {
             if !entry_name(&name) || !entry.file_type()?.is_file() {
                 continue;
             }
-            let Some(sidecar) = self.sidecar(&name) else {
+            let Some(sidecar) = self.sidecar(&name)? else {
                 self.discard(&name);
                 continue;
             };
@@ -749,7 +756,7 @@ impl Cache {
                 continue;
             }
             let size = entry.metadata()?.len();
-            match self.sidecar(&name) {
+            match self.sidecar(&name)? {
                 Some(sidecar) if sidecar.key == name && sidecar.size == size => {
                     let last_use = entry.metadata()?.modified()?.duration_since(UNIX_EPOCH)?.as_nanos().min(manifest.clock);
                     manifest.entries.insert(name, Entry { size, last_use, checksum: sidecar.sha256, about: sidecar.about });
@@ -821,26 +828,43 @@ impl Cache {
     }
     /// Under the lock: removes the pins that no longer hold, puts this process's pin on record when it has one (and
     /// takes it off when it has none), and returns the pins that hold, this process's included.
+    ///
+    /// Pinning disabled (no `SCVIEWER_CACHE_PIN_SINCE`) and a start time that cannot be read are kept apart (round 4):
+    /// with a pin and an unreadable start time, this process's records stay as they are and hold; with no record to
+    /// keep, the operation fails rather than run unprotected.
     fn sync_pins(&self, policy: &Policy) -> Result<Vec<Pin>> {
         let own_pid = std::process::id();
-        let own = policy.pin_since.and_then(own_pin);
+        // `None`: pinning disabled; `Some(None)`: pinned, its start time unknown.
+        let own = policy.pin_since.map(own_pin);
         let mut holding = Vec::new();
         let mut own_on_record = false;
         for (path, pin) in self.holding_pins(true, Some(own_pid))? {
             if pin.pid != own_pid {
                 holding.push(pin);
-            } else if Some(pin) == own {
+                continue;
+            }
+            match own {
                 // This process's record is what its environment says now: its one pin, or none.
-                own_on_record = true;
-            } else {
-                remove_if_present(&path)?;
+                Some(Some(own)) if pin == own => own_on_record = true,
+                // Its start time cannot be read: a record of this process is kept as it is, and holds.
+                Some(None) => {
+                    own_on_record = true;
+                    holding.push(pin);
+                }
+                _ => remove_if_present(&path)?,
             }
         }
-        if let Some(own) = own {
-            if !own_on_record {
-                atomic_write(&self.root.join(PINS_DIR).join(own.file_name()), &serde_json::to_vec(&own)?)?;
+        match own {
+            Some(Some(own)) => {
+                if !own_on_record {
+                    atomic_write(&self.root.join(PINS_DIR).join(own.file_name()), &serde_json::to_vec(&own)?)?;
+                }
+                holding.push(own);
             }
-            holding.push(own);
+            Some(None) if !own_on_record => {
+                anyhow::bail!("cache: this process has a pin ({PIN_SINCE_ENV}) and its start time cannot be read, so the pin cannot be put on record")
+            }
+            _ => {}
         }
         Ok(holding)
     }
@@ -867,7 +891,7 @@ impl Cache {
         let _lock = self.lock()?;
         // This process's pin is on record from its first lookup: what it reads from here on is kept by every writer.
         // Before the manifest is read, so that a manifest rebuilt here already knows of it.
-        self.sync_pins(policy)?;
+        let floor = self.sync_pins(policy)?.iter().map(|pin| pin.since).max();
         let mut manifest = self.manifest()?;
         let path = self.root.join(name);
         let bytes = match fs::read(&path) {
@@ -888,13 +912,13 @@ impl Cache {
             }
             Some(entry) if entry.checksum != digest(&bytes) => MissReason::Corrupt("the checksum differs from the manifest's".to_owned()),
             Some(_) => {
-                let at = manifest.tick()?;
+                let at = manifest.tick(floor)?;
                 let entry = manifest.entries.get_mut(name).expect("listed");
                 entry.last_use = entry.last_use.max(at);
                 self.save_manifest(&manifest)?;
                 return Ok(Lookup::Hit { bytes, adopted: false });
             }
-            None => match self.sidecar(name) {
+            None => match self.sidecar(name)? {
                 None => MissReason::Unverified("and no sidecar vouches for it".to_owned()),
                 Some(sidecar) if sidecar.key != name => MissReason::Unverified("and its sidecar is another key's".to_owned()),
                 Some(sidecar) if sidecar.size != size => {
@@ -904,7 +928,7 @@ impl Cache {
                     MissReason::Unverified("and its content is not what its sidecar records".to_owned())
                 }
                 Some(sidecar) => {
-                    let last_use = manifest.tick()?;
+                    let last_use = manifest.tick(floor)?;
                     manifest.entries.insert(
                         name.into(),
                         Entry { size, last_use, checksum: sidecar.sha256, about: sidecar.about.or_else(|| about.cloned()) },
@@ -975,7 +999,7 @@ impl Cache {
         atomic_write(&self.root.join(name), bytes)?;
         let sidecar = Sidecar { key: name.into(), size: bytes.len() as u64, sha256: checksum.clone(), about: about.cloned() };
         atomic_write(&self.root.join(sidecar_name(name)), &serde_json::to_vec_pretty(&sidecar)?)?;
-        let last_use = manifest.tick()?;
+        let last_use = manifest.tick(pins.iter().map(|pin| pin.since).max())?;
         manifest.entries.insert(name.into(), Entry { size: bytes.len() as u64, last_use, checksum, about: about.cloned() });
         manifest.evicted.remove(name);
         // A run that states its need leaves it for the processes after it (a test, the viewer), whose default
@@ -1410,6 +1434,87 @@ mod tests {
         assert_eq!(c.evict_with(0, &Policy::default()).unwrap(), 8, "its process gone, the record goes");
         assert!(pins(&c).is_empty() && c.pin_files().unwrap().is_empty());
         PROCESS_PROBE.with(|probe| probe.set(None));
+    }
+    /// Cross-review round 4, finding 2: a process whose own start time cannot be read any more keeps the record it
+    /// put on record (so other writers still honour it); one that has no record fails its pinned operation instead of
+    /// running unprotected; one without a pin takes its records off.
+    #[test]
+    fn a_process_that_cannot_read_its_own_start_time_keeps_its_pin() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        let run = Policy { pin_since: Some(7), ..Policy::default() };
+        c.lookup_with("absent.tar", None, &run).unwrap();
+        let own = own_pin(7).unwrap();
+        assert_eq!(pins(&c), [own]);
+        PROCESS_PROBE.with(|probe| probe.set(Some(|pid| (pid == std::process::id()).then_some(Process::Unknown))));
+        assert!(matches!(c.lookup_with("absent.tar", None, &run).unwrap(), Lookup::Miss(_)));
+        c.write_with("w.tar", b"1234", None, &run).unwrap();
+        assert_eq!(pins(&c), [own], "kept as it is: other writers still honour it");
+        // A fresh cache, no record to keep: the pinned operation fails, and puts nothing on record.
+        let fresh = tempfile::tempdir().unwrap();
+        let f = Cache::new(fresh.path()).unwrap();
+        assert!(f.lookup_with("absent.tar", None, &run).is_err());
+        assert!(f.write_with("w.tar", b"1234", None, &run).is_err());
+        assert!(pins(&f).is_empty());
+        // Pinning disabled is another matter: the records go.
+        c.lookup_with("absent.tar", None, &Policy::default()).unwrap();
+        assert!(pins(&c).is_empty());
+        PROCESS_PROBE.with(|probe| probe.set(None));
+    }
+    /// Cross-review round 4, finding 1: the wall clock set back before a run's first use, with the cache's clock
+    /// behind the run's pin: the use is stamped at the pin's cutoff at least, and another process's eviction keeps it.
+    #[test]
+    fn a_use_is_never_stamped_before_a_holding_cutoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        c.write("a.tar", b"1234").unwrap();
+        // The cache's clock now (behind the pin); run A's pin an hour ahead of the wall clock, as if it had been set
+        // back after A began.
+        let ahead = now().unwrap() + 3_600_000_000_000;
+        assert!(c.manifest().unwrap().clock < ahead);
+        let a = stand_in();
+        pin_of(&c, &a, ahead);
+        assert!(matches!(c.lookup("a.tar", None).unwrap(), Lookup::Hit { .. }));
+        assert!(c.manifest().unwrap().entries["a.tar"].last_use >= ahead);
+        c.write("b.tar", b"5678").unwrap();
+        assert!(c.manifest().unwrap().entries["b.tar"].last_use >= ahead);
+        assert_eq!(c.evict_with(0, &Policy::default()).unwrap(), 0, "A's pin keeps both");
+        kill(a);
+    }
+    /// Cross-review round 4, finding 3: a valid sidecar that cannot be read for a moment (another process holds it)
+    /// fails the rebuild and deletes nothing; once it can be read, the rebuild lists the package.
+    #[test]
+    fn a_sidecar_that_cannot_be_read_deletes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = Cache::new(dir.path()).unwrap();
+        c.write("a.tar", b"published").unwrap();
+        fs::remove_file(dir.path().join("manifest.json")).unwrap();
+        let sidecar = dir.path().join(sidecar_name("a.tar"));
+        {
+            #[cfg(windows)]
+            let _held = {
+                use std::os::windows::fs::OpenOptionsExt;
+                fs::OpenOptions::new().read(true).share_mode(0).open(&sidecar).unwrap()
+            };
+            #[cfg(not(windows))]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o000)).unwrap();
+                if fs::read(&sidecar).is_ok() {
+                    // Run as root: permissions do not stop the read, so this case cannot be made here.
+                    return;
+                }
+            }
+            assert!(c.manifest().is_err(), "the rebuild fails while the sidecar cannot be read");
+            assert!(dir.path().join("a.tar").exists() && sidecar.exists(), "and deletes nothing");
+            #[cfg(not(windows))]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
+        assert_eq!(names(&c), ["a.tar"]);
+        assert_eq!(c.read("a.tar").unwrap().unwrap(), b"published");
     }
     /// Cross-review round 3, finding 8: a process that has exited is gone before anything waits for it (on Linux a
     /// zombie keeps its start time in `/proc/<pid>/stat` until it is reaped).
