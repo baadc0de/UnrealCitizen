@@ -30,7 +30,9 @@ inherit for all Rust that touches the vendored crates).
   (cooking, Keep as assets), `Config/Cargo`, `scripts/` (cooks, packaging). Build target `UnrealCitizenEditor`.
   The ucsim session (WP-N1b): `Source/ThirdParty/UcSimLib` (ucsim.dll, built and staged by `game/scripts/build_ucsim.ps1`;
   replacing it needs an editor restart), `UnrealCitizen/…/Sim/` (one session per game instance, the tick hooks, `/sim` routes).
-- `docs/` — analysis, plan, UE design, `work-packages/` briefs.
+- `docs/` — analysis, plan, UE design, persistent universe (`04`), game direction (`05-game-direction.md`, D23),
+  game mechanics (`game/`),
+  `work-packages/` briefs.
 - `scripts/` — the gates (`test.ps1`, `ue_tests.ps1`, `check_determinism.ps1`, `contact_gate.ps1`), the builds
   (`build_ffi`, `build_linux`, `install_dlss`), `lib/affected.ps1` (the change selection the test scripts share),
   `starbreaker.sh` (build + run vendored CLI), `glbinfo.py` and the `verify_*` / `check_*` helpers.
