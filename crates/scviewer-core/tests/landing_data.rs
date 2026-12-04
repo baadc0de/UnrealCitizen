@@ -232,6 +232,16 @@ fn landing_sections_match_the_records_and_the_record_schema() {
                 assert_eq!(was.point, support.point, "{hull} {bone}: unchanged from before PR 1");
             }
         }
+        // The writer's own pack for the prepared ships, named as prep names it (the bare class name): its landing section
+        // is this one, after its quantum section and before its interior, and its supports the ones re-derived above.
+        // (The Gladius is no prepared ship: WP-F8's interior writer refuses its pilot seat's records.)
+        if hull != "AEGS_Gladius" {
+            let written = scviewer_core::sim_pack::export_pack(&s, hull).unwrap();
+            let kinds: Vec<&str> = written.sections.iter().map(|x| x.body.kind().name()).collect();
+            assert_eq!(kinds, ["vehicle", "flight", "quantum", "landing", "interior"], "{hull}");
+            assert_eq!(written.sections[3].body, uc_pack::Body::Landing(l.clone()), "{hull}");
+            assert_eq!(written.sections[0].body.contact().unwrap().supports, vehicle.supports, "{hull}");
+        }
         let bundle = uc_pack::Bundle::single(hull, uc_pack::Body::Landing(l));
         let bytes = bundle.encode().unwrap();
         std::fs::write(out.join(format!("landing-{hull}.pack")), &bytes).unwrap();

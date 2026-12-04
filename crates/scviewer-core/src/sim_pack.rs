@@ -1349,7 +1349,9 @@ pub fn export_pack(session: &Session, source: &str) -> Result<uc_pack::Bundle> {
         let hull = source.trim_start_matches("EntityClassDefinition.");
         let flight = crate::flight_data::flight(session, hull)?;
         let quantum = crate::quantum_data::quantum(session, hull)?;
-        let landing = crate::landing_data::from_record(metadata::gear_record(session, source)?.as_ref(), hull)?;
+        // The record by its qualified name, as `export_model` reads it (a bare class name can name several records).
+        let record = metadata::gear_record(session, &format!("EntityClassDefinition.{hull}"))?;
+        let landing = crate::landing_data::from_record(record.as_ref(), hull)?;
         if let uc_pack::Body::Vehicle(p) = &contact.body {
             crate::landing_data::check_join(hull, p, &landing)?;
         }
