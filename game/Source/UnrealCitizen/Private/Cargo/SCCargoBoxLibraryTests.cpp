@@ -7,6 +7,7 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Cargo/SCCargoBoxLibrary.h"
 #include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Engine/Level.h"
 #include "Engine/LevelStreamingDynamic.h"
 #include "Engine/World.h"
@@ -15,8 +16,10 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "SCVehicle.h"
+#include "SCViewerSubsystem.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
+#include "UObject/StrongObjectPtr.h"
 
 namespace
 {
@@ -195,6 +198,63 @@ bool FSCCargoBoxLibrarySerialTest::RunTest(const FString&)
     TestTrue(TEXT("the last is adopted"), State(TEXT("Last")) == EState::Ready && Library.Find(TEXT("Last"))->Occupancy.StandardCargoUnits == 16);
     TestTrue(TEXT("settled"), Library.IsSettled());
     Library.Reset();
+    return !HasAnyErrors();
+}
+
+// With a viewer, as in the game (cross-review round 1, P1): the archive path takes only entities without a prepared level.
+// The viewer has no archive client, as in a packaged game: an entity the archive path picks fails at once ("this build
+// reads no archive"), so a prepared box waiting its turn in the default order must never be picked. Both orders.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCCargoBoxLibraryArchiveQueueTest, "SCBridge.Cargo.BoxLibrary.PreparedNeverExported", BoxLibraryTestFlags)
+bool FSCCargoBoxLibraryArchiveQueueTest::RunTest(const FString&)
+{
+    // The unprepared entity fails once per order, as it should; a prepared box failing is an unexpected warning.
+    AddExpectedError(TEXT("CARGO_BOX_PACKAGE entity=Unprepared ok=0"), EAutomationExpectedErrorFlags::Contains, 2);
+    FBoxFixture Fixture;
+    TMap<FString, FString> Levels;
+    const TPair<const TCHAR*, int32> Boxes[] = {{TEXT("Crate32"), 32}, {TEXT("Crate24"), 24}, {TEXT("Crate16"), 16}};
+    for (const auto& [Entity, SCU] : Boxes)
+    {
+        Levels.Add(Entity, Fixture.Level(Entity));
+        if (!TestTrue(FString(TEXT("fixture level saved: ")) + Entity, SaveBoxLevel(Levels[Entity], SCU))) return false;
+    }
+    // Not initialized: no archive client, nothing loading (IsBusy false), as a packaged game's viewer once the scene is in.
+    const TStrongObjectPtr<USCViewerSubsystem> Kept(NewObject<USCViewerSubsystem>(NewObject<UGameInstance>(GetTransientPackage())));
+    USCViewerSubsystem* Viewer = Kept.Get();
+    if (!TestFalse(TEXT("the viewer reads no archive"), Viewer->CanReadArchive()) || !TestFalse(TEXT("the viewer is idle"), Viewer->IsBusy()))
+        return false;
+    for (const bool bTogether : {false, true})
+    {
+        const FString Order = bTogether ? TEXT("together: ") : TEXT("one at a time: ");
+        FSCCargoBoxLibrary Library;
+        for (const auto& [Entity, SCU] : Boxes) Library.Request(Entity);
+        Library.Request(TEXT("Unprepared"));
+        for (int32 Round = 0; Round < 8 && !Library.IsSettled(); ++Round)
+        {
+            Library.Tick(Viewer, Fixture.World, &Levels, bTogether);
+            for (const auto& [Entity, SCU] : Boxes)
+            {
+                const FSCCargoBoxLibrary::FEntry* E = Library.Find(Entity);
+                if (!TestTrue(Order + Entity + TEXT(" is never handed to the archive path"),
+                              E && E->State != EState::Exporting && E->State != EState::Failed))
+                {
+                    if (E) AddInfo(Order + Entity + TEXT(": ") + E->Error);
+                    Library.Reset();
+                    return false;
+                }
+            }
+            Fixture.Stream();
+        }
+        for (const auto& [Entity, SCU] : Boxes)
+        {
+            const FSCCargoBoxLibrary::FEntry* E = Library.Find(Entity);
+            TestTrue(Order + Entity + TEXT(" came from its prepared level"), E && E->State == EState::Ready && E->Occupancy.StandardCargoUnits == SCU);
+        }
+        const FSCCargoBoxLibrary::FEntry* Unprepared = Library.Find(TEXT("Unprepared"));
+        TestTrue(Order + TEXT("the unprepared entity is the archive path's, and fails without an archive"),
+                 Unprepared && Unprepared->State == EState::Failed && Unprepared->Error.Contains(TEXT("reads no archive")));
+        TestTrue(Order + TEXT("settled"), Library.IsSettled());
+        Library.Reset();
+    }
     return !HasAnyErrors();
 }
 #endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR

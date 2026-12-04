@@ -146,15 +146,16 @@ void FSCCargoBoxLibrary::Tick(USCViewerSubsystem* Viewer, UWorld* World, const T
 {
     if (!World) return;
     SweepReleased(World);
+    const TMap<FString, FString>& Levels = PreparedLevels ? *PreparedLevels : UUCSettings::Get()->ScenarioCargoLevels;
     // No viewer (a test): no scene loads to wait for.
-    StepPrepared(World, PreparedLevels ? *PreparedLevels : UUCSettings::Get()->ScenarioCargoLevels,
-                 /*bSerial=*/!Together.Get(USCViewerSubsystem::StreamsPreparedTogether()), /*bSceneIdle=*/!Viewer || !Viewer->IsBusy());
+    StepPrepared(World, Levels, /*bSerial=*/!Together.Get(USCViewerSubsystem::StreamsPreparedTogether()), /*bSceneIdle=*/!Viewer || !Viewer->IsBusy());
     if (!Viewer) return;
     if (Running.IsEmpty())
     {
         // Archive exports: one at a time, the next queued entity once the archive is open and the ship / environment loads
-        // are done (they share the archive client and the import budget).
-        const FString* Next = Order.FindByPredicate([&](const FString& E) { return Entries[E].State == EState::Queued; });
+        // are done (they share the archive client and the import budget). Only entities with no prepared level: a prepared
+        // box still queued is waiting its turn in StepPrepared (the default order streams them one at a time).
+        const FString* Next = Order.FindByPredicate([&](const FString& E) { return Entries[E].State == EState::Queued && !Levels.Contains(E); });
         if (!Next || Viewer->IsBusy()) return;
         // No archive reader in this build (a packaged game) fails too: the archive never opens, waiting would hold the queue.
         if (Viewer->GetArchiveState() == ESCArchiveState::Failed || !Viewer->GetClient())
