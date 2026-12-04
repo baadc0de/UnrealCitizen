@@ -525,17 +525,18 @@ the vehicle is in. An import or export (ship or environment) excludes other load
 tested in both orders; the viewer's part of the parallel order is checked by launches only.
 
 Why serial stays the default: measured on `c2_hangar` (editor `-game`, one build, the two orders alternated, seconds
-from the environment request; ten runs on a machine shared with two other agents' builds and editor runs), the parallel
+from the environment request; nine runs on a machine shared with two other agents' builds and editor runs), the parallel
 order showed no dependable gain in total time and put the hangar on screen much later.
 
 | | Parallel (`-SCParallelStart`) | Serial (default) |
 |---|---|---|
 | Total to `SCENARIO running`, alternated pairs | 79.8, 47.2, 68.0 | 54.3, 82.6, 98.0 |
-| Total, median of all runs | 62.6 (n=6) | 90.3 (n=4) |
-| Hangar visible, median | 59.7 | 21.6 |
-| Starting phase | 1.0 to 1.6 | 3.4 to 18.0 |
+| Total, median of all runs | 57.2 (n=5) | 90.3 (n=4) |
+| Hangar visible, median | 54.2 | 21.6 |
+| Starting phase | 1.1 to 1.6 | 3.4 to 18.0 |
 
-The parallel order won two of three pairs and lost one, and its shorter Starting phase is box loading moved into
+(The decision was taken on medians of 62.6 s and 59.7 s for the parallel order, from six runs; one of those was driven
+by another agent's script over a shared RPC port and is left out here. The picture is the same.) The parallel order won two of three pairs and lost one, and its shorter Starting phase is box loading moved into
 Loading. Loading looked bound by the engine's per-frame streaming budgets on the game thread rather than by how many
 levels are requested at once. A measurement on a quiet machine, or of a packaged build, could reopen the decision.
 
