@@ -90,8 +90,9 @@ inherit for all Rust that touches the vendored crates).
   `C:\Users\bojan\UnrealEngine-5.9-src\Engine\Build\BatchFiles\Build.bat SCViewerEditor Win64 Development -Project=<abs uproject> -WaitMutex`;
   FFI via `scripts/build_ffi.ps1` (the viewer and the editor targets link it, through `SCBridgeImport`; the packaged game does not); NVIDIA DLSS / DLAA via `scripts/install_dlss.ps1` (gitignored
   download, compiled against the fork) — see `viewer/README.md`. Standalone showcase: `game/scripts/package_showcase.ps1
-  -Scenario <name> -Config Shipping` (one scenario prepared by the prep step, `UnrealCitizenEditor -run=SCPrepare
-  -Scenario=<name>`; `-SCMaxQuality`; the script's default is Development). Agents may run the prep step at their
+  -Scenario <name> -Config Shipping` (one scenario prepared by the prep step, `UnrealEditor-Cmd game/UnrealCitizen.uproject
+  -run=SCPrepare -Scenario=<name> -AllowCommandletRendering -unattended`, which fails without
+  `-AllowCommandletRendering`; `-SCMaxQuality`; the script's default is Development). Agents may run the prep step at their
   discretion (owner, 2026-11-29); packaging happens only on the owner's request.
 - Linux (persistent-universe servers, bots, determinism checks; D20): WSL2 distribution **`archlinux`** on the
   development machine, Rust 1.100.0 via rustup (`wsl -d archlinux`). Build Linux targets in the distribution's own
@@ -111,8 +112,9 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
   `https://get.nexte.st/latest/windows`; config `.config/nextest.toml`). Each test runs in its own process, all binaries
   in parallel. Measured 2026-12-03 (#108; the counts move with every merge): the rules crates' 622 tests take 100 s,
   nearly all of it four tests (the narrow-phase oracle's random casts, 99 s); the `quick` profile runs the other 618
-  in 5 s. The `ci` profile is the default with no fail-fast and a JUnit report (`target/nextest/ci/junit.xml`), for a
-  PR's verification section; no script selects it.
+  in 5 s. The `ci` profile (no fail-fast, a JUnit report in `target/nextest/ci/junit.xml`) is for a PR's
+  verification section and runs only when selected, `cargo nextest run --profile ci`: `scripts/test.ps1` selects
+  `quick`, and `default` with `-Full`, neither of which writes the report.
   - While iterating: `scripts/test.ps1` runs the **quick** profile (no heavy tests, fail-fast) for the crates a change
     since `origin/main` can affect: the crates it belongs to, the crates whose string literals name it or its
     directory (fixtures, corpus files, `game/Config`, other crates' test data), and every workspace crate depending on
@@ -156,9 +158,10 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
   writes evicted older entries to stay under the cap (20 GiB, `SCVIEWER_CACHE_CAP_GB`; one environment package is up
   to ~4.5 GB), which the next scenario may need again: raise the cap for that shell rather than re-prep cold. Run prep
   from the checkout it prepares (the cache is `./cache` of the repository root).
-- **Wide gates, after the last change they cover.** The commands are the ones #107 and #111 ran. Each reads prepared
-  records (`game/Content/SCPrepared/<scenario>.json`, written by prep, not in git), so its scenarios are prepared on
-  the head first.
+- **Wide gates, after the last change they cover.** The commands are the ones #107 and #111 ran. The record-taking
+  ones (the determinism switches below and the contact runs) read prepared records
+  (`game/Content/SCPrepared/<scenario>.json`, written by prep, not in git), so those scenarios are prepared on the
+  head first; the bare determinism run (the corpus) and the cost test (its own packs) need no prep.
   - **Rules changed** (a crate of the replay workspace, `scripts/build_linux.sh`'s list, or the corpus):
     `scripts/check_determinism.ps1`, the corpus on Windows and Arch. Its switches add the real-content witnesses, each
     needed when its code changed:

@@ -115,10 +115,14 @@ unknown key is refused.
 - **`start_seat`** (string): the full pose id of a pilot seat of the primary vehicle (`vehicles[0]`; the pilot
   placement's where there are placements). **Every first-person scenario names one**; a first-person definition
   without it is refused at source load.
-- **`start_mode`** (string, needs `start_seat`): `"seated"` (the default: the player starts in the seat, no walker at
-  prep) or `"standing"` (a walker at the seat's exit end).
-- **`exit_witness`** (boolean, needs `start_seat`, seated starts only): prep also derives and records the exit end's
-  pose, as a standing start does.
+- **`start_mode`** (string, needs `start_seat`): `"seated"` (the default) or `"standing"`. **As merged it decides
+  what prep records**, not where the game puts the player: prep validates the seat and writes the mode into
+  `player_start`, and for `"standing"` derives and records the pose at the seat's exit end. Runtime placement from it
+  is pending (WP-F8 PR 4, after WP-F9): the game's start still follows `player.start` and the teleport destinations
+  (`UUCScenarioSubsystem::StepStart`).
+- **`exit_witness`** (boolean, needs `start_seat`): `true` makes prep derive and record the exit end's pose for a
+  seated start too. `true` is refused with a standing start (which derives its exit anyway); an explicit `false` is
+  accepted with either mode.
 
 The definitions as merged: `phase1_route` is the flight scenario (the Golem as `vehicle` and its only placement, the
 pilot, `start_environment` 0, Lorville's pad free); the example above, with the C2 as pilot in environment 2 and three

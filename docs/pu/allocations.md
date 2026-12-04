@@ -143,11 +143,11 @@ Defined in `crates/ucsim/src/records.rs`. A tagged refusal is a `DENIED` receipt
 | 7–15 | — | — | — | Free | — |
 | 16 | `UC_CREATE` | WP-F1 | #92 | Merged | code 1 `IN_PAD_VOLUME`: Planned (WP-F7 PR 2); codes 2–4 withdrawn in WP-F7's review round 11, never reused |
 | 17 | `UC_DESTROY` | WP-F1 | #92 | Merged | — |
-| 18 | `UC_REFRAME` | WP-F1 | #92 | Merged | code 1 `IN_PAD_VOLUME`: Planned (WP-F7 PR 2) |
+| 18 | `UC_REFRAME` | WP-F1 | #92 | Merged | code 1 `IN_PAD_VOLUME`: Planned (WP-F7 PR 2); codes 2–4 withdrawn in WP-F7's review round 11, never reused (as under tag 16) |
 | 19 | `UC_PILOT` (system: the registrar's pilot state) | WP-F4 PR 1 | #94 | Merged | — |
 | 20 | `UC_DEMAND` | WP-F4 PR 1 | #94 | Merged | — |
 | 21 | `UC_QUANTUM` | WP-F6 PR 2 | #103 | Merged | codes 1–21 (WP-F6 §4.4): Merged |
-| 22 | `UC_WALK` | WP-F8 PR 2 | #107 | Merged | none: plain `DENIED` |
+| 22 | `UC_WALK` | WP-F8 PR 2 | #107 | Merged | none: a `DENIED` has result 0; a failed fence or pose epoch is `STALE` |
 | 23 | `UC_SEATING` (system) | WP-F8 PR 3 | #107 refuses it at admission (`UC_BAD_COMMAND`) | Reserved | — |
 | 24 | `UC_DOOR_ORDER` | WP-F8 PR 2 | #107 | Merged | — |
 | 25 | `UC_LIFT_CALL` | WP-F8 PR 2 | #107 | Merged | — |
@@ -166,7 +166,7 @@ demand; 1 to 60 ticks for `UC_WALK` (checked at admission in `crates/ucsim/src/h
 
 | Code | Meaning | Owner | PR | Status |
 |---:|---|---|---|---|
-| 1–12 | a command's terminal outcome, the receipt codes: `UC_ACCEPTED` 1, `UC_DUPLICATE` 2, `UC_STALE` 3, `UC_LATE` 4, `UC_FULL` 5, `UC_BAD_COMMAND` 6, `UC_APPLIED` 7, `UC_GRANTED` 8, `UC_DENIED` 9, `UC_RELEASED` 10, `UC_SUPERSEDED` 11 (defined, unused since v3), `UC_CANCELLED` 12 | WP-N1, WP-N5, WP-F1 | #76, #79, #92 | Merged |
+| 1–12 | the command result codes, one numbering seen in three places. **As an event** (an executed command's terminal outcome, `host.rs` `code`): `UC_STALE` 3, `UC_APPLIED` 7, `UC_GRANTED` 8, `UC_DENIED` 9, `UC_RELEASED` 10, each with its receipt. **In `UcAdmission` only** (the result of `uc_submit`, never an event): `UC_ACCEPTED` 1, `UC_DUPLICATE` 2, `UC_LATE` 4, `UC_FULL` 5, `UC_BAD_COMMAND` 6. **As a receipt without an event:** `UC_CANCELLED` 12 (`uc_stop` cancels a caller's queued command), and the `UC_STALE` of a live thrust that expired before its tick. `UC_SUPERSEDED` 11 is defined and unused since v3 | WP-N1, WP-N5, WP-F1 | #76, #79, #92 | Merged |
 | 13–63 | — | — | — | Free; **Proposed:** keep them for receipt codes (open item 6) |
 | 64–71 | `UC_QT_SPOOLED` 64, `UC_QT_CALIBRATED` 65, `UC_QT_CALIBRATION_LOST` 66, `UC_QT_DEPARTED` 67, `UC_QT_ARRIVED` 68, `UC_QT_ABORTED` 69, `UC_QT_DROPPED` 70, `UC_QT_READY` 71 | WP-F6 PR 2 | #103 | Merged |
 | 72 | `UC_LANDED` | WP-F7 PR 2 | — | Planned |
@@ -297,9 +297,12 @@ moves".
 | `F5-` | F5-1 to F5-12 | Merged (#100, #101) |
 | `F6-` | F6-1 to F6-15 (WP-F6 §10) | Merged (#103) |
 | `F7-` | F7-1, F7-4, F7-7 | Merged (#111, WP-F7 PR 1: `landing/resources.rs`, `uc-pack/src/landing.rs`) |
-| | F7-2, F7-3, F7-5, F7-8 to F7-13, F7-15 to F7-17 | Planned (WP-F7 PR 2) |
+| | F7-12 and F7-13, their admission parts: the static carry charge `S_W`; the body-depth tests | Merged (#111: `landing/admission.rs`) |
+| | F7-12 and F7-13, their runtime parts: the carry error at stages 1, 5 and 5L; the velocity clamp at stage 4 | Planned (WP-F7 PR 2) |
+| | F7-2, F7-3, F7-5, F7-8 to F7-11, F7-15 to F7-17 | Planned (WP-F7 PR 2) |
 | | F7-6, F7-14 | Reserved (WP-F7 Part B, PR 3: the corridor and the approach brain) |
-| `F8-` | F8-1 to F8-13, F8-17, F8-20, F8-21 | Merged (#107) |
+| `F8-` | F8-1 (the DataCore `f32` conversion, `scviewer-core/src/actor_data.rs`) | Merged (#106, WP-F8 PR 1) |
+| | F8-2 to F8-13, F8-17, F8-20, F8-21 | Merged (#107, WP-F8 PR 2) |
 | | F8-14, F8-15, F8-16, F8-18 | Reserved (WP-F8 Part B) |
 | | F8-19 | removed, never reused |
 
