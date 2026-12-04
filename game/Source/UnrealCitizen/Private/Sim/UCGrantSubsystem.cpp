@@ -888,17 +888,19 @@ void UUCGrantSubsystem::WatchDoors(UWorld& World)
     {
         // A local ship (no persistent identity) has no shared resources to present.
         if (!V || (V->Doors.IsEmpty() && V->Lifts.IsEmpty()) || SCGrants::IsLocal(*V)) continue;
-        const uint64 Ship = SCGrants::ShipId(*V);
         // State-driven: every written door presents the registrar's latest value whenever the door shows anything else (a
         // pose reset, a refused presentation, a presentation-only event such as a following lift's arrival playing the
         // hatch), not only once per epoch. While this client's own order for the door waits, its outcome does that.
         for (int32 I = 0; I < V->Doors.Num(); ++I)
         {
-            const uint64 Id = SCGrants::DoorId(*V, I, Ship);
+            // WP-F9 §4.1: a registered incarnation's doors are its handle's (UC_SHIP_DOOR); a local ship's never shared.
+            if (!SCGrants::For(*V, ESCGrantKind::Door).IsShared()) break;
+            const FSCGrantKey Key = SCGrants::DoorKey(*V, I);
+            const uint64 Id = Key.Id;
             if (!Id || V->IsDoorGrantPending(I)) continue;
             UcGrantView View;
             bool bOpen = false, bLocked = false;
-            if (ReadView(UC_DOOR, Id, 0, View) != UC_OK || View.epoch == 0 || View.holder != 0 || !SCGrants::DecodeDoor(View.value, bOpen, bLocked)) continue;
+            if (ReadView(uint32(Key.Kind), Id, 0, View) != UC_OK || View.epoch == 0 || View.holder != 0 || !SCGrants::DecodeDoor(View.value, bOpen, bLocked)) continue;
             if (V->IsDoorStateKnown(I) && V->IsDoorOpen(I) == bOpen && V->IsDoorLocked(I) == bLocked) continue;
             if (V->ApplyGrantedDoorState(I, bOpen, bLocked)) ++Count.RemoteDoors;
         }
@@ -906,9 +908,11 @@ void UUCGrantSubsystem::WatchDoors(UWorld& World)
         // vehicle acknowledges a revision only once it applied it, and recovers a follower that diverged (ReconcileLift).
         for (int32 L = 0; L < V->Lifts.Num(); ++L)
         {
-            const uint64 Id = SCGrants::LiftId(*V, L, Ship);
+            if (!SCGrants::For(*V, ESCGrantKind::Lift).IsShared()) break; // a bundle world's environment lifts are local
+            const FSCGrantKey Key = SCGrants::LiftKey(*V, L);
+            const uint64 Id = Key.Id;
             UcGrantView View;
-            if (!Id || ReadView(UC_LIFT, Id, 0, View) != UC_OK || View.epoch == 0 || View.holder == ActorId) continue;
+            if (!Id || ReadView(uint32(Key.Kind), Id, 0, View) != UC_OK || View.epoch == 0 || View.holder == ActorId) continue;
             FSCGrantView Grant;
             Grant.Holder = View.holder;
             Grant.Epoch = View.epoch;

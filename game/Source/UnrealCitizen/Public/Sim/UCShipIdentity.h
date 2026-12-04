@@ -40,6 +40,11 @@ struct FUCPlacement
     uint32 PendingCause = 0;
     /** A destroy DENIED for members aboard: resubmitted when a publication shows the ship's frame without members. */
     bool bWaitMembers = false;
+    /** Proven (matched APPLIED and baseline) and being presented by the owner (an Unreal actor loading): registration
+     *  waits for Complete with the production rows, or FailProven tears it down (§3.5). */
+    bool bAwaitingRows = false;
+    /** The owner's presentation (the Unreal vehicle instance), 0: none. */
+    int32 Presentation = 0;
     int32 RetireBusy = 0, DestroyAttempts = 0, Recoveries = 0;
     FString Failure;
     FName Producer;
@@ -82,6 +87,14 @@ public:
     TFunction<void(const FUCPlacement&)> OnStamped, OnGone;
     /** Teardown steps 1-3 (§3.5): flight input and orders stop, members leave, held grants are released (the owner's). */
     TFunction<void(const FUCPlacement&)> OnLeaving;
+    /** After a proven APPLIED, before registration: the owner starts presenting the ship and returns true to finish it
+     *  later (Complete with the production rows, or FailProven); false registers at once with the placement's rows. */
+    TFunction<bool(FUCPlacement&)> OnProven;
+    /** The proven placement's rows (the production row builder's): register and stamp, or fail and tear down. */
+    bool Complete(uint64 Token, TArray<UcShipResource> Rows, FString& OutError);
+    /** The presentation failed after a proven APPLIED (an Unreal level or actor): torn down, tombstoned, retired (§3.5). */
+    void FailProven(uint64 Token, const FString& Why);
+    FUCPlacement* FindMutable(uint64 Token) { return Placements.Find(Token); }
 
     /** Tests: the next N retirements are answered UC_BUSY (registrar contention). */
     void InjectRetireBusy(int32 N) { RetireBusyInjected = FMath::Max(0, N); }
@@ -95,6 +108,8 @@ public:
 private:
     void SubmitPending(FUCPlacement& P, uint64 SealedTick);
     void Matched(FUCPlacement& P, const UcReceipt& R, const UcEntityView* Baseline);
+    void Register(FUCPlacement& P);
+    void DestroyMatched(FUCPlacement& P, const UcReceipt& R, const UcEntityView* E);
     void Destroy(FUCPlacement& P, const UcEntityView& E);
     void Retire(FUCPlacement& P);
     void Fail(FUCPlacement& P, const FString& Why);

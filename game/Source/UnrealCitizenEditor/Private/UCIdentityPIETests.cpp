@@ -1,0 +1,796 @@
+// WP-F9 PR 1 (§9 "Game automation"): the identity gates on the real phase1_route bundle in PIE (start the editor with
+// -Scenario=phase1_route; skipped otherwise). The Golems are created by the RPC path (PlaceShipTyped: the content
+// queries, the caller's pose, an Unreal actor from the prepared level) in Green Glade's exterior frame at test poses.
+//   UnrealCitizen.Sim.Identity.PIE.Placed        matched APPLIED, stamped (id, 1), the actor's rows from the production
+//                                                 builder, registered, its pilot seat claimed through the arbiter,
+//                                                 UC_PILOT applied (UcActuation.pilot)
+//   UnrealCitizen.Sim.Identity.PIE.Failed        the actor's load forced to fail after APPLIED: torn down, tombstoned,
+//                                                 retired; a create refused (an invalid vehicle ordinal): Failed, nothing
+//                                                 destroyed
+//   UnrealCitizen.Sim.Identity.PIE.DeniedDestroy a body inside the ship's frame: DENIED; the body leaves: APPLIED
+//   UnrealCitizen.Sim.Identity.PIE.LostReceipts  a create APPLIED across a resync stamped; a create DENIED for a live id
+//                                                 recovered as denied
+//   UnrealCitizen.Sim.Identity.PIE.Recreation    a seat and a door held on (X, 1); teardown; (X, 2) under a larger
+//                                                 handle; a delayed seat claim and door write on the old handle denied, a
+//                                                 demand and a quantum order with the old pilot epoch and a destroy naming
+//                                                 generation 1 STALE; (X, 2)'s pilot seat granted at once
+//   UnrealCitizen.Sim.Identity.PIE.NoWriteBack   §5's controls on the real grant path: per-resource dispatch on the
+//                                                 environment, the legacy pose producer forced on (refused, the registrar
+//                                                 pose and the admitted count unchanged), a strict door whose presentation
+//                                                 refuses its granted target (no correction, reported, the registrar keeps
+//                                                 the target), the secure order from both starting states (rendered state
+//                                                 inverted) and a competing write defeating the observed-epoch lock
+//   UnrealCitizen.Sim.Identity.PIE.ShipRows      the 256-row evidence (§7.1): the C2 and the Golem from their prepared
+//                                                 levels and the Gladius by the ad hoc spawn path; the content seats from
+//                                                 one bundle (the route's, with the C2's and the Gladius's vehicle packs
+//                                                 the writer makes, merged by sim-pack-merge); the rows from the
+//                                                 production builder, their length and per-kind totals, each <= 256. A
+//                                                 ship the writer refuses is reported, its rows built from its routes'
+//                                                 poses (no content join)
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#include "Editor.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "HAL/PlatformFileManager.h"
+#include "HAL/PlatformProcess.h"
+#include "HAL/PlatformTime.h"
+#include "Hash/Blake3.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "SCGrants.h"
+#include "SCShipLinkSubsystem.h"
+#include "SCVehicle.h"
+#include "SCVehicleInstances.h"
+#include "SCViewerSubsystem.h"
+#include "Settings/LevelEditorPlaySettings.h"
+#include "Sim/UCCanon.h"
+#include "Sim/UCGrantSubsystem.h"
+#include "Sim/UCShipRows.h"
+#include "Sim/UCSimSubsystem.h"
+#include "Tests/AutomationEditorCommon.h"
+#include "UCScenarioSubsystem.h"
+#include "UCSettings.h"
+
+namespace
+{
+constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
+const TCHAR* Map = TEXT("/Game/Maps/Viewer");
+
+TArray<UWorld*> PieWorlds()
+{
+    TArray<UWorld*> Out;
+    for (const FWorldContext& C : GEngine->GetWorldContexts())
+        if (C.WorldType == EWorldType::PIE && C.World() && C.World()->HasBegunPlay()) Out.Add(C.World());
+    return Out;
+}
+UUCSimSubsystem* SimOf(UWorld* W) { return W && W->GetGameInstance() ? W->GetGameInstance()->GetSubsystem<UUCSimSubsystem>() : nullptr; }
+UUCGrantSubsystem* GrantsOf(UWorld* W) { return W && W->GetGameInstance() ? W->GetGameInstance()->GetSubsystem<UUCGrantSubsystem>() : nullptr; }
+void StartPIE(int32 Clients)
+{
+    FRequestPlaySessionParams Params;
+    Params.WorldType = EPlaySessionWorldType::PlayInEditor;
+    Params.SessionDestination = EPlaySessionDestinationType::InProcess;
+    ULevelEditorPlaySettings* Settings = NewObject<ULevelEditorPlaySettings>(GetTransientPackage());
+    Settings->SetPlayNetMode(EPlayNetMode::PIE_Standalone);
+    Settings->SetPlayNumberOfClients(Clients);
+    Settings->SetRunUnderOneProcess(true);
+    Settings->bLaunchSeparateServer = false;
+    Params.EditorPlaySettings = Settings;
+    GEditor->RequestPlaySession(Params);
+}
+/** Set when a step timed out: the test's later steps are skipped (they would read what never came), End still runs. */
+bool GAborted = false;
+void Step(FAutomationTestBase* Test, const FString& What, double TimeoutS, TFunction<bool()> Until, bool bAlways = false)
+{
+    const TSharedRef<double> Start = MakeShared<double>(-1.0);
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([Test, What, TimeoutS, Until, Start, bAlways]() {
+        if (GAborted && !bAlways) return true;
+        if (*Start < 0) *Start = FPlatformTime::Seconds();
+        if (Until()) return true;
+        if (FPlatformTime::Seconds() - *Start > TimeoutS)
+        {
+            Test->AddError(FString::Printf(TEXT("timed out: %s"), *What));
+            GAborted = true;
+            return true;
+        }
+        return false;
+    }));
+}
+void Do(TFunction<void()> F, bool bAlways = false)
+{
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([F, bAlways]() {
+        if (!GAborted || bAlways) F();
+        return true;
+    }));
+}
+
+/** One PIE client on phase1_route's strict bundle session. */
+struct FRun
+{
+    TWeakObjectPtr<UWorld> W;
+    UUCSimSubsystem* Sim() const { return SimOf(W.Get()); }
+    UUCGrantSubsystem* G() const { return GrantsOf(W.Get()); }
+    TMap<FString, uint64> Tokens;
+    TMap<FString, uint64> Values;
+    TMap<FString, FSCGrantOutcome> Outcomes;
+    TMap<FString, bool> Done;
+    uint32 Frame = 0;
+};
+
+bool NeedsRoute(FAutomationTestBase& T)
+{
+    if (UUCSettings::Get()->ResolveScenario() == TEXT("phase1_route")) return true;
+    T.AddInfo(TEXT("UCIDENTITY_PIE skipped: start the editor with -Scenario=phase1_route"));
+    return false;
+}
+
+/** Start PIE on the scenario and wait for its strict bundle session; Frame: Green Glade's exterior (rs_ext_hur-l1). */
+void Begin(FAutomationTestBase* T, const TSharedRef<FRun>& R)
+{
+    UUCSimSubsystem::SetToyForTests(false);
+    GAborted = false;
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    Do([] { StartPIE(1); });
+    Step(T, TEXT("the strict bundle session open"), 900, [R] {
+        const TArray<UWorld*> Worlds = PieWorlds();
+        if (Worlds.Num() != 1) return false;
+        R->W = Worlds[0];
+        UUCSimSubsystem* S = R->Sim();
+        return S && S->HasSession() && S->IsBundle() && S->IsStrict() && S->View().Tick > 30;
+    });
+    // The scenario's own ship and environment loaded (an actor placed while they load waits for them in any case).
+    Step(T, TEXT("the scenario running"), 900, [R] {
+        const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(R->W.Get());
+        return Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Running;
+    });
+    Do([T, R] {
+        FUCSimSession* S = R->Sim()->GetSession();
+        uint32 N = 0;
+        S->ContentCount(UC_CONTENT_ENVIRONMENT, N);
+        for (uint32 I = 0; I < N; ++I)
+        {
+            FString Id;
+            UcContentItem It;
+            if (S->ContentId(UC_CONTENT_ENVIRONMENT, I, Id) == UC_OK && Id.Contains(TEXT("rs_ext_hur-l1")) && S->ContentItem(UC_CONTENT_ENVIRONMENT, I, It) == UC_OK)
+                R->Frame = It.frame;
+        }
+        T->TestTrue(TEXT("Green Glade's exterior frame"), R->Frame != 0);
+        T->AddInfo(FString::Printf(TEXT("UCIDENTITY_PIE session_epoch=%llu actor=%llu frame=%u"), (unsigned long long)R->Sim()->SessionEpoch(),
+                                   (unsigned long long)R->Sim()->Actor(), R->Frame));
+    });
+}
+void End(FAutomationTestBase* T)
+{
+    Do([] { GEditor->RequestEndPlayMap(); }, true);
+    // The PIE teardown gate (§9): no attachment, no session, the workers joined, the registrar's token still live.
+    Step(
+        T, TEXT("PIE ended: registrar users zero, no session, its token live"), 120,
+        [] {
+            return !GEditor->PlayWorld && PieWorlds().IsEmpty() && UCSim::LiveSessions() == 0 && UUCGrantSubsystem::RegistrarUsers() == 0 &&
+                   UCSim::ProcessRegistrarToken() != 0;
+        },
+        true);
+}
+
+/** Place a Golem with an actor at a test pose (x metres apart); Key names the placement. */
+uint64 PlaceGolem(FAutomationTestBase* T, const TSharedRef<FRun>& R, const FString& Key, int64 XMetres, uint64 RequestedId = 0, bool bFailActor = false,
+                  const FString& Vehicle = TEXT("DRAK_Golem"))
+{
+    FUCSimSession* S = R->Sim()->GetSession();
+    const TOptional<UCCanon::FCanonContent> V = UCCanon::FContentReader::Vehicle(*S, Vehicle);
+    const TOptional<UCCanon::FCanonContent> F = UCCanon::FContentReader::Frame(*S, R->Frame);
+    const TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+    Body->SetArrayField(TEXT("pos_mm"), {MakeShared<FJsonValueNumber>(double(XMetres * 1000)), MakeShared<FJsonValueNumber>(0.0), MakeShared<FJsonValueNumber>(400000.0)});
+    FString Error;
+    const TOptional<UCCanon::FCallerPose> Pose = UCCanon::FRpcPoseParser::Parse(Body, Error);
+    if (!T->TestTrue(TEXT("the vehicle, frame and pose read"), V && F && Pose)) return 0;
+    uint64 Id = 0;
+    const uint64 Token = R->Sim()->PlaceShipTyped(*V, *F, *Pose, nullptr, RequestedId, FTransform(FVector(double(XMetres) * 100.0, 20000.0, 50000.0)), bFailActor, Error, Id);
+    T->TestTrue(FString::Printf(TEXT("%s placed (%s)"), *Key, *Error), Token != 0);
+    R->Tokens.Add(Key, Token);
+    R->Values.Add(Key + TEXT(".id"), Id);
+    return Token;
+}
+const FUCPlacement* P(const TSharedRef<FRun>& R, const FString& Key) { return R->Sim() ? R->Sim()->Identity().Find(R->Tokens.FindRef(Key)) : nullptr; }
+bool Is(const TSharedRef<FRun>& R, const FString& Key, EUCPlacementState S) { const FUCPlacement* X = P(R, Key); return X && X->State == S; }
+uint32 PilotLocal(const FUCPlacement& X)
+{
+    for (const UcShipResource& Row : X.Rows)
+        if (Row.kind == UC_SHIP_SEAT && Row.pilot) return Row.index;
+    return MAX_uint32;
+}
+const UcEntityView* Entity(const TSharedRef<FRun>& R, uint64 Id)
+{
+    static FUCSimPublication Last;
+    if (R->Sim()->GetSession()->Read(UCSim::FreshCursor(), Last) != UC_OK) return nullptr;
+    return Last.Find(Id);
+}
+uint64 PublishedPilot(const TSharedRef<FRun>& R, uint64 Ship)
+{
+    static FUCSimPublication Last;
+    if (R->Sim()->GetSession()->Read(UCSim::FreshCursor(), Last) != UC_OK) return MAX_uint64;
+    const UcActuation* A = Last.Actuations.FindByPredicate([Ship](const UcActuation& X) { return X.entity == Ship; });
+    return A ? A->pilot : MAX_uint64;
+}
+/** A command of the test transport on Lane; its request id in Values[Key]. */
+void Raw(const TSharedRef<FRun>& R, const FString& Key, uint32 Kind, uint64 Lane, uint64 Generation, const UcPayload& Payload, bool bFence = true)
+{
+    UcCommand C;
+    FMemory::Memzero(C);
+    C.header.size = sizeof(UcCommand);
+    C.header.version = UC_ABI_VERSION;
+    C.header.kind = Kind;
+    C.header.entity = Lane;
+    C.header.generation = Generation;
+    C.header.authority_epoch = 1;
+    C.header.target_tick = R->Sim()->NextTargetTick() + 2;
+    if (bFence)
+        if (const UcEntityView* E = Entity(R, Lane))
+        {
+            C.header.frame = E->frame;
+            C.header.frame_epoch = E->membership_epoch;
+        }
+    C.payload = Payload;
+    UcAdmission A;
+    R->Sim()->Queue().SubmitRaw(C, A);
+    R->Values.Add(Key, A.code == UC_ACCEPTED ? C.header.request_id : 0);
+}
+/** The lane's receipt of the raw request Key, once it is there (0 until then). */
+uint32 RawOutcome(const TSharedRef<FRun>& R, const FString& Key, uint64 Lane)
+{
+    UcReceipt Rc;
+    return R->Sim()->GetSession()->LaneReceipt(Lane, Rc) == UC_OK && Rc.request_id == R->Values.FindRef(Key) && Rc.request_id ? Rc.code : 0;
+}
+void Claim(const TSharedRef<FRun>& R, const FString& Key, const FSCGrantKey& K)
+{
+    R->Done.Add(Key, false);
+    R->G()->Claim(K, [R, Key](const FSCGrantOutcome& O) {
+        R->Outcomes.Add(Key, O);
+        R->Done.Add(Key, true);
+    });
+}
+void Submit(const TSharedRef<FRun>& R, const FString& Key, ESCGrantKind Kind, uint64 Resource, uint32 Op, uint64 Epoch, int64 Value)
+{
+    R->Done.Add(Key, false);
+    R->G()->Submit(Kind, Resource, Op, Epoch, Value, [R, Key](const FSCGrantOutcome& O) {
+        R->Outcomes.Add(Key, O);
+        R->Done.Add(Key, true);
+    });
+}
+bool Decided(const TSharedRef<FRun>& R, const FString& Key) { return R->Done.FindRef(Key); }
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEPlacedTest, "UnrealCitizen.Sim.Identity.PIE.Placed", Flags)
+bool FUCIdentityPIEPlacedTest::RunTest(const FString&)
+{
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] { PlaceGolem(this, R, TEXT("golem"), 0); });
+    Step(this, TEXT("stamped and registered"), 300, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Live) || Is(R, TEXT("golem"), EUCPlacementState::Gone); });
+    Do([this, R] {
+        const FUCPlacement* X = P(R, TEXT("golem"));
+        if (!TestTrue(TEXT("live"), X && X->State == EUCPlacementState::Live)) return;
+        TestEqual(TEXT("stamped (X, 1)"), X->Generation, uint64(1));
+        TestTrue(TEXT("a handle"), X->Handle > 0);
+        ASCVehicle* A = R->Sim()->PlacementActor(X->Token);
+        if (TestNotNull(TEXT("its actor"), A))
+        {
+            TestEqual(TEXT("the actor carries the incarnation"), A->GrantShipGeneration, uint64(1));
+            TestEqual(TEXT("and its handle"), A->GrantHandle, X->Handle);
+            TestFalse(TEXT("a registered ship is not local"), SCGrants::IsLocal(*A));
+        }
+        const FUCShipRowsReport* Rows = R->Sim()->PlacementRows(X->Token);
+        if (TestNotNull(TEXT("the production rows"), Rows))
+            AddInfo(FString::Printf(TEXT("UCIDENTITY_PIE golem %s"), *Rows->Summary()));
+        const uint32 Local = PilotLocal(*X);
+        if (!TestTrue(TEXT("a pilot seat row (the driver route joined on its pose id)"), Local != MAX_uint32)) return;
+        Claim(R, TEXT("pilot"), {ESCGrantKind::ShipSeat, (X->Handle << 24) | Local});
+    });
+    Step(this, TEXT("the pilot claim decided"), 30, [R] { return Decided(R, TEXT("pilot")); });
+    Do([this, R] {
+        const FSCGrantOutcome& O = R->Outcomes[TEXT("pilot")];
+        TestTrue(TEXT("granted"), O.bGranted);
+        TestEqual(TEXT("the flight fence names X"), O.FlightShip, P(R, TEXT("golem"))->Id);
+        TestEqual(TEXT("flight epoch 1"), O.FlightEpoch, uint64(1));
+    });
+    Step(this, TEXT("UC_PILOT applied (UcActuation.pilot is the actor)"), 30,
+         [R] { return PublishedPilot(R, P(R, TEXT("golem"))->Id) == R->Sim()->Actor(); });
+    Do([this, R] {
+        FString Why;
+        TestTrue(FString::Printf(TEXT("the audit holds (%s)"), *Why), R->Sim()->CheckAudit(Why));
+    });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEFailedTest, "UnrealCitizen.Sim.Identity.PIE.Failed", Flags)
+bool FUCIdentityPIEFailedTest::RunTest(const FString&)
+{
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] {
+        PlaceGolem(this, R, TEXT("forced"), 40, 0, true);
+        PlaceGolem(this, R, TEXT("refused"), 80, 0, false, TEXT("99"));
+    });
+    Step(this, TEXT("both resolved"), 120, [R] {
+        return Is(R, TEXT("forced"), EUCPlacementState::Gone) && Is(R, TEXT("refused"), EUCPlacementState::Failed);
+    });
+    Do([this, R] {
+        const FUCPlacement* F = P(R, TEXT("forced"));
+        TestTrue(TEXT("forced: torn down after APPLIED (one destroy, retired)"), F->Generation == 1 && F->DestroyAttempts == 1 && F->Handle == 0);
+        TestTrue(TEXT("forced: the failure named"), F->Failure.Contains(TEXT("forced")));
+        TestNull(TEXT("forced: tombstoned"), Entity(R, F->Id));
+        TestNull(TEXT("forced: no actor"), R->Sim()->PlacementActor(F->Token));
+        const FUCPlacement* X = P(R, TEXT("refused"));
+        TestTrue(TEXT("refused: nothing destroyed"), X->DestroyAttempts == 0 && X->Generation == 0);
+        TestEqual(TEXT("refused: the reservation released"), R->Sim()->Identity().Holder(X->Id), uint64(0));
+    });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEDeniedDestroyTest, "UnrealCitizen.Sim.Identity.PIE.DeniedDestroy", Flags)
+bool FUCIdentityPIEDeniedDestroyTest::RunTest(const FString&)
+{
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] { PlaceGolem(this, R, TEXT("golem"), 120); });
+    Step(this, TEXT("live"), 300, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Live); });
+    Do([this, R] {
+        // A body reframed into the ship's own frame (created there by the test transport): a member aboard.
+        static FUCSimPublication Pub;
+        R->Sim()->GetSession()->Read(UCSim::FreshCursor(), Pub);
+        const uint64 Ship = P(R, TEXT("golem"))->Id;
+        const UcFrame* Own = Pub.Frames.FindByPredicate([Ship](const UcFrame& F) { return F.kind == UC_FRAME_SHIP && F.owner == Ship; });
+        if (!TestNotNull(TEXT("the ship's frame"), Own)) return;
+        UcPayload Body;
+        FMemory::Memzero(Body);
+        Body.create.kind = UC_KIND_BODY;
+        Body.create.frame = Own->frame;
+        Raw(R, TEXT("body"), UC_CREATE, 0xB0D1, 0, Body, false);
+    });
+    Step(this, TEXT("the member aboard"), 30, [R] { return Entity(R, 0xB0D1) != nullptr; });
+    Do([this, R] {
+        FString Error;
+        TestTrue(TEXT("teardown"), R->Sim()->Identity().Teardown(R->Tokens[TEXT("golem")], Error));
+    });
+    Step(this, TEXT("DENIED: waiting for the frame to empty"), 30, [R] { return P(R, TEXT("golem"))->bWaitMembers; });
+    Do([R] {
+        UcPayload None;
+        FMemory::Memzero(None);
+        Raw(R, TEXT("body.leaves"), UC_DESTROY, 0xB0D1, Entity(R, 0xB0D1)->generation, None);
+    });
+    Step(this, TEXT("then APPLIED and Gone, no timer"), 60, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Gone); });
+    Do([this, R] { TestEqual(TEXT("two destroys"), P(R, TEXT("golem"))->DestroyAttempts, 2); });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIELostReceiptsTest, "UnrealCitizen.Sim.Identity.PIE.LostReceipts", Flags)
+bool FUCIdentityPIELostReceiptsTest::RunTest(const FString&)
+{
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    // APPLIED, its publication skipped past the history (the latch's reads skipped for three seconds, more than
+    // UC_HISTORY_CAPACITY publications at the session's rate): recovered, stamped.
+    Do([this, R] {
+        R->Values.Add(TEXT("resyncs"), uint64(R->Sim()->Resyncs()));
+        R->Sim()->SkipReadsFor(3.0);
+        PlaceGolem(this, R, TEXT("applied"), 160, 0, false);
+    });
+    Step(this, TEXT("recovered and stamped"), 300, [R] { return Is(R, TEXT("applied"), EUCPlacementState::Live); });
+    Do([this, R] {
+        TestTrue(TEXT("through a resync"), uint64(R->Sim()->Resyncs()) > R->Values[TEXT("resyncs")]);
+        TestEqual(TEXT("recovered from the lane"), P(R, TEXT("applied"))->Recoveries, 1);
+        // A create DENIED because the id is live (made live outside the reservation by the test transport).
+        UcPayload C;
+        FMemory::Memzero(C);
+        C.create.kind = UC_KIND_SHIP;
+        C.create.content = UCCanon::FContentReader::Vehicle(*R->Sim()->GetSession(), TEXT("DRAK_Golem"))->Ordinal();
+        C.create.frame = R->Frame;
+        C.create.pos_mm[0] = 200000;
+        C.create.pos_mm[2] = 400000;
+        Raw(R, TEXT("outside"), UC_CREATE, 0x77AA, 0, C, false);
+        TestTrue(TEXT("the outside create admitted"), R->Values[TEXT("outside")] != 0);
+    });
+    Step(this, TEXT("the outside create decided"), 30, [R] { return RawOutcome(R, TEXT("outside"), 0x77AA) != 0; });
+    Do([this, R] {
+        TestEqual(TEXT("the outside create APPLIED"), RawOutcome(R, TEXT("outside"), 0x77AA), uint32(UC_APPLIED));
+        R->Sim()->SkipReadsFor(3.0);
+        PlaceGolem(this, R, TEXT("denied"), 200, 0x77AA);
+    });
+    Step(this, TEXT("recovered as denied"), 60, [R] { return Is(R, TEXT("denied"), EUCPlacementState::Failed); });
+    Do([this, R] {
+        TestTrue(TEXT("not taken as success"), P(R, TEXT("denied"))->Generation == 0 && P(R, TEXT("denied"))->Failure.Contains(TEXT("denied")));
+        TestEqual(TEXT("no invariant"), R->Sim()->Identity().Invariants(), 0);
+    });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIERecreationTest, "UnrealCitizen.Sim.Identity.PIE.Recreation", Flags)
+bool FUCIdentityPIERecreationTest::RunTest(const FString&)
+{
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    const uint64 X = 0x5A5A0001;
+    Begin(this, R);
+    Do([this, R, X] { PlaceGolem(this, R, TEXT("one"), 240, X); });
+    Step(this, TEXT("(X, 1) live"), 300, [R] { return Is(R, TEXT("one"), EUCPlacementState::Live); });
+    Do([this, R] {
+        const FUCPlacement* One = P(R, TEXT("one"));
+        R->Values.Add(TEXT("h1"), One->Handle);
+        R->Values.Add(TEXT("pilot"), PilotLocal(*One));
+        Claim(R, TEXT("seat1"), {ESCGrantKind::ShipSeat, (One->Handle << 24) | PilotLocal(*One)});
+        Claim(R, TEXT("door1"), {ESCGrantKind::ShipDoor, (One->Handle << 24) | 0});
+    });
+    Step(this, TEXT("seat and door held"), 30, [R] { return Decided(R, TEXT("seat1")) && Decided(R, TEXT("door1")); });
+    Do([this, R] {
+        TestTrue(TEXT("seat held"), R->Outcomes[TEXT("seat1")].bGranted);
+        TestTrue(TEXT("door held"), R->Outcomes[TEXT("door1")].bGranted);
+        R->Values.Add(TEXT("e1"), R->Outcomes[TEXT("seat1")].FlightEpoch);
+    });
+    Step(this, TEXT("the pilot applied"), 30, [R, X] { return PublishedPilot(R, X) == R->Sim()->Actor(); });
+    Do([this, R] {
+        FString Error;
+        TestTrue(TEXT("teardown of (X, 1) with the seat and the door held"), R->Sim()->Identity().Teardown(R->Tokens[TEXT("one")], Error));
+    });
+    Step(this, TEXT("(X, 1) gone"), 120, [R] { return Is(R, TEXT("one"), EUCPlacementState::Gone); });
+    Do([this, R, X] { PlaceGolem(this, R, TEXT("two"), 280, X); });
+    Step(this, TEXT("(X, 2) live"), 300, [R] { return Is(R, TEXT("two"), EUCPlacementState::Live); });
+    Do([this, R, X] {
+        const FUCPlacement* Two = P(R, TEXT("two"));
+        TestEqual(TEXT("generation 2"), Two->Generation, uint64(2));
+        TestTrue(TEXT("a larger handle"), Two->Handle > R->Values[TEXT("h1")]);
+        const uint64 H1 = R->Values[TEXT("h1")];
+        const uint64 Pilot = R->Values[TEXT("pilot")];
+        // Delayed operations of the old incarnation.
+        Submit(R, TEXT("old.seat"), ESCGrantKind::ShipSeat, (H1 << 24) | Pilot, UC_CLAIM, 0, 0);
+        Submit(R, TEXT("old.door"), ESCGrantKind::ShipDoor, (H1 << 24) | 0, UC_SET, 0, SCGrants::DoorValue(true, false));
+        UcPayload D;
+        FMemory::Memzero(D);
+        D.demand.pilot = R->Sim()->Actor();
+        D.demand.flight_epoch = R->Values[TEXT("e1")];
+        D.demand.mode = UC_MODE_SCM;
+        D.demand.hold_ticks = 30;
+        Raw(R, TEXT("old.demand"), UC_DEMAND, X, 2, D, false);
+    });
+    Step(this, TEXT("the old seat claim and door write decided"), 30, [R] { return Decided(R, TEXT("old.seat")) && Decided(R, TEXT("old.door")); });
+    Step(this, TEXT("the old demand decided"), 30, [R, X] { return RawOutcome(R, TEXT("old.demand"), X) != 0; });
+    Do([this, R, X] {
+        TestFalse(TEXT("the old seat claim denied"), R->Outcomes[TEXT("old.seat")].bGranted);
+        TestFalse(TEXT("the old door write denied"), R->Outcomes[TEXT("old.door")].bGranted);
+        TestEqual(TEXT("the old pilot epoch's demand STALE"), RawOutcome(R, TEXT("old.demand"), X), uint32(UC_STALE));
+        UcPayload Q;
+        FMemory::Memzero(Q);
+        Q.quantum.pilot = R->Sim()->Actor();
+        Q.quantum.flight_epoch = R->Values[TEXT("e1")];
+        Q.quantum.action = UC_QT_SPOOL;
+        Raw(R, TEXT("old.quantum"), UC_QUANTUM, X, 2, Q, false);
+    });
+    Step(this, TEXT("the old quantum order decided"), 30, [R, X] { return RawOutcome(R, TEXT("old.quantum"), X) != 0; });
+    Do([this, R, X] {
+        // A quantum order under a stale pilot fence: refused (STALE or DENIED with its refusal tag), never applied.
+        const uint32 Q = RawOutcome(R, TEXT("old.quantum"), X);
+        TestTrue(FString::Printf(TEXT("the old quantum order refused (%s)"), UCSim::DispositionName(Q)), Q == UC_STALE || Q == UC_DENIED);
+        UcPayload None;
+        FMemory::Memzero(None);
+        Raw(R, TEXT("old.destroy"), UC_DESTROY, X, 1, None);
+    });
+    Step(this, TEXT("the destroy naming generation 1 decided"), 30, [R, X] { return RawOutcome(R, TEXT("old.destroy"), X) != 0; });
+    Do([this, R, X] {
+        TestEqual(TEXT("the destroy naming generation 1 STALE"), RawOutcome(R, TEXT("old.destroy"), X), uint32(UC_STALE));
+        const UcEntityView* E = Entity(R, X);
+        TestTrue(TEXT("(X, 2) still live"), E && E->generation == 2);
+        const FUCPlacement* Two = P(R, TEXT("two"));
+        Claim(R, TEXT("seat2"), {ESCGrantKind::ShipSeat, (Two->Handle << 24) | PilotLocal(*Two)});
+    });
+    Step(this, TEXT("(X, 2)'s seat decided"), 30, [R] { return Decided(R, TEXT("seat2")); });
+    Do([this, R] {
+        TestTrue(TEXT("(X, 2)'s pilot seat granted at once (the retirement stood the pilot)"), R->Outcomes[TEXT("seat2")].bGranted);
+        TestEqual(TEXT("its own flight epoch 1"), R->Outcomes[TEXT("seat2")].FlightEpoch, uint64(1));
+    });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIENoWriteBackTest, "UnrealCitizen.Sim.Identity.PIE.NoWriteBack", Flags)
+bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
+{
+    if (!NeedsRoute(*this)) return true;
+    // The competing write is a direct ABI grant submission (outside the arbiter): the per-frame audit reports it.
+    AddExpectedError(TEXT("UCSIM_AUDIT_BYPASS"), EAutomationExpectedErrorFlags::Contains, 0);
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] { PlaceGolem(this, R, TEXT("golem"), 320); });
+    Step(this, TEXT("live"), 300, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Live); });
+    Do([this, R] {
+        ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[TEXT("golem")]);
+        if (!TestNotNull(TEXT("the Golem's actor"), A)) return;
+        // Per-resource dispatch (finding r5-8): a registered ship's doors and lifts are shared; the environment's lift is
+        // the immediate arbiter's and its door the world's.
+        TestTrue(TEXT("the registered ship's doors shared"), SCGrants::For(*A, ESCGrantKind::Door).IsShared());
+        TestTrue(TEXT("and strict"), A->Doors.IsEmpty() || A->IsStrictDoor(0));
+        if (ASCVehicle* Env = USCViewerSubsystem::Get(R->W.Get())->GetEnvironment())
+        {
+            TestFalse(TEXT("the environment's lift is local"), SCGrants::For(*Env, ESCGrantKind::Lift).IsShared());
+            TestTrue(TEXT("the environment's door is shared"), SCGrants::For(*Env, ESCGrantKind::Door).IsShared());
+        }
+        // The legacy pose producer forced on: the registrar refuses every UC_POSE from a strict actor.
+        UcGrantView Pose;
+        R->Sim()->GetSession()->GrantRead(UC_POSE, R->Sim()->Actor(), R->Sim()->Actor(), 0, Pose);
+        uint64 Commands = 0, Grants = 0;
+        R->Sim()->GetSession()->AdmittedCounts(Commands, Grants);
+        R->Values.Add(TEXT("pose.x"), uint64(Pose.x_mm));
+        R->Values.Add(TEXT("pose.epoch"), Pose.pose_epoch);
+        R->Values.Add(TEXT("grants"), Grants);
+        R->Values.Add(TEXT("invalid"), uint64(R->G()->Counts().Invalid));
+        R->Values.Add(TEXT("t0"), uint64(FPlatformTime::Seconds() * 1000.0));
+        R->G()->ForcePoseInStrict(true);
+        // The producer's own submission path, whether or not the player is walking (a seated start samples nothing).
+        for (int32 I = 0; I < 4; ++I) R->G()->QueuePoseSample(R->G()->PoseEpoch(), 1000 * (I + 1));
+    });
+    Step(this, TEXT("a second of forced pose samples"), 10, [R] { return uint64(FPlatformTime::Seconds() * 1000.0) > R->Values[TEXT("t0")] + 1000; });
+    Do([this, R] {
+        R->G()->ForcePoseInStrict(false);
+        UcGrantView Pose;
+        R->Sim()->GetSession()->GrantRead(UC_POSE, R->Sim()->Actor(), R->Sim()->Actor(), 0, Pose);
+        uint64 Commands = 0, Grants = 0;
+        R->Sim()->GetSession()->AdmittedCounts(Commands, Grants);
+        TestEqual(TEXT("the registrar pose unchanged (x_mm)"), uint64(Pose.x_mm), R->Values[TEXT("pose.x")]);
+        TestEqual(TEXT("and its epoch"), Pose.pose_epoch, R->Values[TEXT("pose.epoch")]);
+        TestEqual(TEXT("no grant admitted"), Grants, R->Values[TEXT("grants")]);
+        const uint64 Refused = uint64(R->G()->Counts().Invalid) - R->Values[TEXT("invalid")];
+        AddInfo(FString::Printf(TEXT("UCIDENTITY_PIE forced_pose refused=%llu"), Refused));
+        TestTrue(TEXT("the forced samples reached the registrar and were refused"), Refused >= 4);
+        // A strict door whose presentation refuses its granted target: no correction, the failure reported.
+        ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[TEXT("golem")]);
+        int32 Door = INDEX_NONE;
+        for (int32 I = 0; A && I < A->ShipDoors.Num() && Door == INDEX_NONE; ++I)
+            if (A->ShipDoors[I].Group == ESCShipDoorGroup::Exterior && A->Doors.IsValidIndex(I) && !A->IsLiftDriven(A->Doors[I].Rig.Get())) Door = I;
+        R->Values.Add(TEXT("door"), uint64(int64(Door)));
+        if (Door == INDEX_NONE)
+        {
+            AddInfo(TEXT("UCIDENTITY_PIE the Golem has no exterior door: the door controls ran on none"));
+            return;
+        }
+        R->Values.Add(TEXT("corrections"), uint64(A->DoorCorrections));
+        R->Values.Add(TEXT("failures"), uint64(A->DoorPresentationFailures));
+        ASCVehicle::PlayDoorRefuseTestHook = [A, Door](const ASCVehicle& V, int32 I) { return &V == A && I == Door; };
+        A->RequestDoorGrant(Door, ESCShipDoorAction::Open, A->ShipLinkPlayer(), {}, {}, false);
+    });
+    Step(this, TEXT("the open decided"), 30, [R] {
+        ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[TEXT("golem")]);
+        return !A || int64(R->Values[TEXT("door")]) < 0 || !A->IsDoorGrantPending(int32(R->Values[TEXT("door")]));
+    });
+    Do([this, R] {
+        ASCVehicle::PlayDoorRefuseTestHook = nullptr;
+        ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[TEXT("golem")]);
+        const int32 Door = int32(int64(R->Values[TEXT("door")]));
+        if (!A || Door < 0) return;
+        FSCGrantView V;
+        bool bOpen = false, bLocked = false;
+        TestTrue(TEXT("the registrar keeps the accepted target (open)"),
+                 R->G()->Read(SCGrants::DoorKey(*A, Door), V) && SCGrants::DecodeDoor(V.Value, bOpen, bLocked) && bOpen);
+        TestEqual(TEXT("no correction written"), uint64(A->DoorCorrections), R->Values[TEXT("corrections")]);
+        TestEqual(TEXT("the presentation failure reported"), uint64(A->DoorPresentationFailures), R->Values[TEXT("failures")] + 1);
+        // Secure from "open in the registrar, rendered closed": the close, then the lock at its terminal epoch.
+        TestFalse(TEXT("rendered closed"), A->IsDoorOpen(Door));
+        A->SecureShip(A->ShipLinkPlayer());
+    });
+    Step(this, TEXT("secured"), 30, [R] {
+        ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[TEXT("golem")]);
+        const int32 Door = int32(int64(R->Values[TEXT("door")]));
+        if (!A || Door < 0) return true;
+        FSCGrantView V;
+        bool bOpen = true, bLocked = false;
+        return R->G()->Read(SCGrants::DoorKey(*A, Door), V) && SCGrants::DecodeDoor(V.Value, bOpen, bLocked) && !bOpen && bLocked;
+    });
+    Do([this, R] {
+        ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[TEXT("golem")]);
+        const int32 Door = int32(int64(R->Values[TEXT("door")]));
+        if (!A || Door < 0) return;
+        // "Closed and unlocked in the registrar, rendered open": unlock (closed), present it open, then secure: no close is
+        // submitted, the lock goes at the observed epoch; a competing write (a direct reopen) lands first and the lock
+        // fails its fence.
+        A->RequestDoorGrant(Door, ESCShipDoorAction::Unlock, A->ShipLinkPlayer(), {}, {}, false);
+    });
+    Step(this, TEXT("unlocked"), 30, [R] {
+        ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[TEXT("golem")]);
+        const int32 Door = int32(int64(R->Values[TEXT("door")]));
+        return !A || Door < 0 || !A->IsDoorGrantPending(Door);
+    });
+    Do([this, R] {
+        ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[TEXT("golem")]);
+        const int32 Door = int32(int64(R->Values[TEXT("door")]));
+        if (!A || Door < 0) return;
+        A->PlayDoor(Door, true); // rendered open (presentation only)
+        FSCGrantView V;
+        R->G()->Read(SCGrants::DoorKey(*A, Door), V);
+        R->G()->HoldQueue(true);
+        A->SecureShip(A->ShipLinkPlayer()); // queued: the lock at the observed epoch
+        // The competing reopen, straight to the registrar at that epoch, ahead of the held lock.
+        UcGrantCommand C = UCSim::Record<UcGrantCommand>();
+        C.kind = uint32(SCGrants::DoorKey(*A, Door).Kind);
+        C.resource = SCGrants::DoorKey(*A, Door).Id;
+        C.operation = UC_SET;
+        C.epoch = V.Epoch;
+        C.value = SCGrants::DoorValue(true, false);
+        C.request_id = 0xC0C0C0C0ull;
+        UcGrantAdmission Adm;
+        // The registrar is the live session's: a step may hold it (UC_BUSY), as for the arbiter's own submissions.
+        uint32 Rc = UC_BUSY;
+        for (const double End = FPlatformTime::Seconds() + 2.0; Rc == UC_BUSY && FPlatformTime::Seconds() < End;)
+        {
+            Rc = R->Sim()->GetSession()->GrantSubmit(C, Adm);
+            if (Rc == UC_BUSY) FPlatformProcess::YieldThread();
+        }
+        TestEqual(FString::Printf(TEXT("the competing write admitted (%s, admission %u)"), UCSim::CodeName(Rc), Adm.code), Rc, uint32(UC_OK));
+        R->G()->HoldQueue(false);
+    });
+    Step(this, TEXT("the lock decided"), 30, [R] {
+        ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[TEXT("golem")]);
+        const int32 Door = int32(int64(R->Values[TEXT("door")]));
+        return !A || Door < 0 || !A->IsDoorGrantPending(Door);
+    });
+    Do([this, R] {
+        ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[TEXT("golem")]);
+        const int32 Door = int32(int64(R->Values[TEXT("door")]));
+        if (!A || Door < 0) return;
+        FSCGrantView V;
+        bool bOpen = false, bLocked = true;
+        TestTrue(TEXT("the lock failed its fence: the door stays as the competing write left it (open, unlocked)"),
+                 R->G()->Read(SCGrants::DoorKey(*A, Door), V) && SCGrants::DecodeDoor(V.Value, bOpen, bLocked) && bOpen && !bLocked);
+    });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEShipRowsTest, "UnrealCitizen.Sim.Identity.PIE.ShipRows", Flags)
+bool FUCIdentityPIEShipRowsTest::RunTest(const FString&)
+{
+    const FString Root = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectDir(), TEXT("..")));
+    const FString Writer = FPaths::Combine(Root, TEXT("target/debug/scviewer.exe"));
+    if (FParse::Param(FCommandLine::Get(), TEXT("SCNoArchive")) || !FPaths::FileExists(Writer))
+    {
+        AddInfo(TEXT("UCSHIP_ROWS skipped: needs the archive and target/debug/scviewer.exe"));
+        return true;
+    }
+    struct FShip
+    {
+        FString Entity;
+        int32 Instance = 0;
+        TArray<TPair<uint32, FString>> Seats;
+        bool bPack = false;
+        FString WriterError;
+    };
+    const TSharedRef<TArray<FShip>> Ships = MakeShared<TArray<FShip>>(TArray<FShip>{{TEXT("CRUS_Starlifter_C2")}, {TEXT("DRAK_Golem")}, {TEXT("AEGS_Gladius")}});
+    const TSharedRef<TWeakObjectPtr<UWorld>> World = MakeShared<TWeakObjectPtr<UWorld>>();
+    UUCSimSubsystem::SetToyForTests(false);
+    GAborted = false;
+    // The content: the route's bundle (the Golem and the sections the rules require; a vehicle pack alone does not open)
+    // with the vehicle packs of the ships it lacks, merged by the writer's sim-pack-merge.
+    const FString Dir = FPaths::Combine(Root, TEXT("out/f9/rows"));
+    IFileManager::Get().MakeDirectory(*Dir, true);
+    const FString RouteBundle = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("SCPacks/phase1_route/bundle.ucpack"));
+    if (!FPaths::FileExists(RouteBundle))
+    {
+        AddInfo(TEXT("UCSHIP_ROWS skipped: needs phase1_route prepared (its bundle)"));
+        return true;
+    }
+    FString MergeArgs = FString::Printf(TEXT("sim-pack-merge \"%s\" \"%s\""), *FPaths::Combine(Dir, TEXT("rows.ucpack")), *FPaths::ConvertRelativePathToFull(RouteBundle));
+    for (FShip& S : *Ships)
+    {
+        if (S.Entity == TEXT("DRAK_Golem")) continue; // in the route's bundle
+        const FString Out = FPaths::Combine(Dir, S.Entity + TEXT(".ucpack"));
+        int32 Code = -1;
+        FString StdOut, StdErr;
+        FPlatformProcess::ExecProcess(*Writer, *FString::Printf(TEXT("sim-pack \"%s\" \"%s\""), *S.Entity, *Out), &Code, &StdOut, &StdErr, *Root);
+        if (Code != 0)
+        {
+            S.WriterError = (StdErr + StdOut).TrimStartAndEnd();
+            AddInfo(FString::Printf(TEXT("UCSHIP_ROWS %s: the writer refuses its vehicle pack: %s"), *S.Entity, *S.WriterError));
+            continue;
+        }
+        MergeArgs += FString::Printf(TEXT(" \"%s\""), *Out);
+    }
+    {
+        int32 Code = -1;
+        FString StdOut, StdErr;
+        FPlatformProcess::ExecProcess(*Writer, *MergeArgs, &Code, &StdOut, &StdErr, *Root);
+        TArray<uint8> Bytes;
+        if (TestEqual(FString::Printf(TEXT("the merge (%s)"), *StdErr.TrimStartAndEnd()), Code, 0) &&
+            FFileHelper::LoadFileToArray(Bytes, *FPaths::Combine(Dir, TEXT("rows.ucpack"))))
+        {
+            UcConfig Cfg = UCSim::ToyConfig(UC_OFFLINE);
+            const FBlake3Hash Digest = FBlake3::HashBuffer(Bytes.GetData(), Bytes.Num());
+            FMemory::Memcpy(Cfg.pack_digest, Digest.GetBytes(), 32);
+            uint32 OpenCode = 0;
+            TUniquePtr<FUCSimSession> Session = FUCSimSession::CreateWithPack(Cfg, Bytes, false, OpenCode);
+            if (TestEqual(FString::Printf(TEXT("the merged bundle opens (%s)"), UCSim::CodeName(OpenCode)), OpenCode, uint32(UC_OK)) && Session)
+            {
+                for (FShip& S : *Ships)
+                    if (const TOptional<UCCanon::FCanonContent> V = UCCanon::FContentReader::Vehicle(*Session, S.Entity))
+                        S.bPack = UCShipRows::ContentSeats(*Session, V->Ordinal(), S.Seats);
+                Session->Close();
+            }
+        }
+    }
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    Do([] { StartPIE(1); });
+    Step(this, TEXT("PIE"), 300, [World] {
+        const TArray<UWorld*> W = PieWorlds();
+        if (W.Num() == 1) *World = W[0];
+        return W.Num() == 1;
+    });
+    // A scenario's own load resets the viewer's instances: the ships are spawned once it runs (or with none, the viewer idle).
+    Step(this, TEXT("the scenario running, the viewer idle"), 900, [World] {
+        const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(World->Get());
+        const USCViewerSubsystem* V = USCViewerSubsystem::Get(World->Get());
+        const bool bScenario = !Sc || Sc->GetState() == UUCScenarioSubsystem::EState::None || Sc->GetState() == UUCScenarioSubsystem::EState::Running;
+        return V && bScenario && !V->IsBusy();
+    });
+    // The C2 and the Golem from their prepared levels, the Gladius by the ad hoc spawn path (imported from the archive).
+    Do([World, Ships] {
+        USCViewerSubsystem* V = USCViewerSubsystem::Get(World->Get());
+        double X = 0;
+        for (FShip& S : *Ships)
+        {
+            S.Instance = V->SpawnVehicleInstance(S.Entity, FTransform(FVector(X, 40000.0, 20000.0)), true, USCViewerSubsystem::CookedShipLevel(S.Entity));
+            X += 8000.0;
+        }
+    });
+    Step(this, TEXT("the three ships loaded"), 1800, [World, Ships] {
+        USCViewerSubsystem* V = USCViewerSubsystem::Get(World->Get());
+        if (!V) return false;
+        int32 Settled = 0;
+        for (const FSCVehicleInstanceInfo& I : V->GetVehicleInstances())
+            for (const FShip& S : *Ships)
+                if (I.Id == S.Instance && (I.State == ESCVehicleInstanceState::Ready || I.State == ESCVehicleInstanceState::Failed)) ++Settled;
+        return Settled == Ships->Num();
+    });
+    Do([this, World, Ships] {
+        USCViewerSubsystem* V = USCViewerSubsystem::Get(World->Get());
+        for (const FShip& S : *Ships)
+        {
+            const ASCVehicle* A = nullptr;
+            for (const FSCVehicleInstanceInfo& I : V->GetVehicleInstances())
+                if (I.Id == S.Instance) A = I.Actor.Get();
+            if (!TestNotNull(FString::Printf(TEXT("%s: its actor"), *S.Entity), A)) continue;
+            TArray<TPair<uint32, FString>> Seats = S.Seats;
+            if (!S.bPack)
+            {
+                // No vehicle pack (the writer refused it): its routes' poses stand in for the content seats.
+                if (!TestFalse(FString::Printf(TEXT("%s: content seats or a writer refusal"), *S.Entity), S.WriterError.IsEmpty())) continue;
+                TSet<FString> Seen;
+                for (const SCGrants::FSCSeatRouteRole& Route : SCGrants::SeatRouteRoles(*A))
+                    if (!Seen.Contains(Route.PoseId.ToLower()))
+                    {
+                        Seen.Add(Route.PoseId.ToLower());
+                        Seats.Add({uint32(Seats.Num()), Route.PoseId});
+                    }
+            }
+            TArray<UcShipResource> Rows;
+            TMap<FString, uint32> Local;
+            FUCShipRowsReport Report;
+            const bool bOk = UCShipRows::Build(*A, Seats, Rows, Local, Report);
+            AddInfo(FString::Printf(TEXT("UCSHIP_ROWS %s%s %s UC_SHIP_SEAT=%d UC_SHIP_DOOR=%d UC_SHIP_LIFT=%d unmatched=[%s] errors=[%s]"), *S.Entity,
+                                    S.bPack ? TEXT("") : TEXT(" (routes only: no vehicle pack)"), *Report.Summary(),
+                                    Report.Seats, Report.Doors, Report.Lifts, *FString::Join(Report.UnmatchedPoses, TEXT(", ")),
+                                    *FString::Join(Report.Errors, TEXT("; "))));
+            TestTrue(FString::Printf(TEXT("%s: the builder accepts its actor"), *S.Entity), bOk);
+            TestTrue(FString::Printf(TEXT("%s: %d rows <= 256"), *S.Entity, Rows.Num()), Rows.Num() <= int32(UC_SHIP_ROWS_MAX));
+            TestEqual(FString::Printf(TEXT("%s: one pilot seat"), *S.Entity), Report.Pilots, 1);
+        }
+    });
+    Do([] { GEditor->RequestEndPlayMap(); }, true);
+    Step(this, TEXT("PIE ended"), 120, [] { return !GEditor->PlayWorld && PieWorlds().IsEmpty(); }, true);
+    return true;
+}
+#endif

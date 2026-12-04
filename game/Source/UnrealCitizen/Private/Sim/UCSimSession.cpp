@@ -49,6 +49,8 @@ uint32 Retry(int32 Retries, int32& Busy, TFunctionRef<uint32()> Call)
     Busy += Rc == UC_BUSY;
     return Rc;
 }
+/** The content is fixed for the session; a query waits out a step in progress (a real bundle's step takes longer than a few yields). */
+constexpr double ContentBusyS = 1.0;
 /** Retry UC_BUSY for at most Seconds (the scheduler holds the session for one tick's step or the sender's copy). */
 uint32 RetryFor(double Seconds, int32& Busy, TFunctionRef<uint32()> Call)
 {
@@ -504,14 +506,14 @@ uint32 FUCSimSession::ContentCount(uint32 Kind, uint32& Out)
 {
     Out = 0;
     if (!Session || !UCSim::HasIncarnations()) return UC_UNSUPPORTED;
-    return Retry(64, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->content_count, Session, Kind, &Out); });
+    return RetryFor(ContentBusyS, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->content_count, Session, Kind, &Out); });
 }
 
 uint32 FUCSimSession::ContentItem(uint32 Kind, uint32 Index, UcContentItem& Out)
 {
     Out = UCSim::Record<UcContentItem>();
     if (!Session || !UCSim::HasIncarnations()) return UC_UNSUPPORTED;
-    return Retry(64, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->content_item, Session, Kind, Index, &Out); });
+    return RetryFor(ContentBusyS, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->content_item, Session, Kind, Index, &Out); });
 }
 
 uint32 FUCSimSession::ContentId(uint32 Kind, uint32 Index, FString& Out)
@@ -519,12 +521,12 @@ uint32 FUCSimSession::ContentId(uint32 Kind, uint32 Index, FString& Out)
     Out.Reset();
     if (!Session || !UCSim::HasIncarnations()) return UC_UNSUPPORTED;
     uint32 Required = 0;
-    uint32 Rc = Retry(64, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->content_id, Session, Kind, Index, (uint8*)nullptr, 0u, &Required); });
+    uint32 Rc = RetryFor(ContentBusyS, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->content_id, Session, Kind, Index, (uint8*)nullptr, 0u, &Required); });
     if (Rc != UC_OK && Rc != UC_TOO_SMALL) return Rc;
     TArray<uint8> Bytes;
     Bytes.SetNumZeroed(int32(Required));
     if (Required)
-        Rc = Retry(64, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->content_id, Session, Kind, Index, Bytes.GetData(), Required, &Required); });
+        Rc = RetryFor(ContentBusyS, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->content_id, Session, Kind, Index, Bytes.GetData(), Required, &Required); });
     if (Rc != UC_OK) return Rc;
     Out = FString(FUTF8ToTCHAR(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), Bytes.Num()));
     return UC_OK;

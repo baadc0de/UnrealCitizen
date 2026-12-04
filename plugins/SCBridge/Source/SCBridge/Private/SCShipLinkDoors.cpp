@@ -422,10 +422,17 @@ FString ASCVehicle::OrderShipDoor(int32 Index, ESCShipDoorAction Action, FName A
     return RequestDoorGrant(Index, Action, Actor, LocalUse, MoveTemp(OnOutcome), true);
 }
 
+bool ASCVehicle::IsStrictDoor(int32 Index) const
+{
+    return Doors.IsValidIndex(Index) && SCGrants::IsBundleWorld(this) && SCGrants::For(*this, ESCGrantKind::Door).IsShared();
+}
+
 FString ASCVehicle::RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
-                                     TFunction<void(const FString&)> OnOutcome, bool bCheck)
+                                     TFunction<void(const FString&)> OnOutcome, bool bCheck, uint64 FenceEpoch, TFunction<void(uint64)> OnGrantedEpoch)
 {
     FDoorGrant Grant;
+    Grant.FenceEpoch = FenceEpoch;
+    Grant.OnGrantedEpoch = MoveTemp(OnGrantedEpoch);
     Grant.Action = Action;
     Grant.Actor = Actor;
     Grant.LocalUse = LocalUse;
@@ -551,11 +558,12 @@ bool ASCVehicle::LiftAuthorityNow(int32 LiftIndex, uint64 Fence) const
     ISCArbiter& Arbiter = SCGrants::For(this);
     if (!Arbiter.IsShared()) return true;
     FSCGrantView View;
-    return Lifts.IsValidIndex(LiftIndex) && Arbiter.Read({ESCGrantKind::Lift, SCGrants::LiftId(*this, LiftIndex)}, View) &&
+    return Lifts.IsValidIndex(LiftIndex) && Arbiter.Read(SCGrants::LiftKey(*this, LiftIndex), View) &&
            View.Holder == Arbiter.Actor() && View.Holder != 0 && (!Fence || View.Epoch == Fence) && (!View.Expires || View.Expires > View.Tick);
 }
 
 TFunction<void(TFunction<void()> Submit)> ASCVehicle::DoorCorrectionTestHook;
+TFunction<bool(const ASCVehicle&, int32)> ASCVehicle::PlayDoorRefuseTestHook;
 
 TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
 {
@@ -564,7 +572,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
     if (!Queue || Queue->IsEmpty() || (*Queue)[0].bInFlight) return First;
     ISCArbiter& Arbiter = SCGrants::For(this);
     const bool bShared = Arbiter.IsShared();
-    const FSCGrantKey Key{ESCGrantKind::Door, SCGrants::DoorId(*this, Index)};
+    const FSCGrantKey Key = SCGrants::DoorKey(*this, Index);
     auto AnswerHead = [&](const FString& Answer) {
         const FDoorGrant Done = (*Queue)[0];
         Queue->RemoveAt(0);
@@ -643,7 +651,9 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         for (const TFunction<void(const FString&)>& W : Done.Waiters) W(Result);
         if (Self->DoorGrants.Contains(Index)) Self->IssueDoorGrant(Index);
     };
-    const uint64 Request = Arbiter.WriteAt(Key, Written, Snap.Epoch, [Weak, Index, Key, Target, Base, Written, OrderId, Finish](const FSCGrantOutcome& O) {
+    // A write made from an observed snapshot is fenced on that snapshot's epoch (WP-F9 §5): a competing write since makes
+    // it fail its fence, and the door stays as that write left it.
+    const uint64 Request = Arbiter.WriteAt(Key, Written, Issued.FenceEpoch ? Issued.FenceEpoch : Snap.Epoch, [Weak, Index, Key, Target, Base, Written, OrderId, Finish](const FSCGrantOutcome& O) {
         ASCVehicle* Self = Weak.Get();
         TArray<FDoorGrant>* Q = Self ? Self->DoorGrants.Find(Index) : nullptr;
         if (!Q || Q->IsEmpty() || (*Q)[0].OrderId != OrderId) return; // dropped meanwhile (its lift's control ended)
@@ -665,6 +675,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
             Finish(bSatisfied ? FString() : FString(!bRead ? TEXT("Grant service unavailable") : O.bSuperseded ? TEXT("Door order superseded") : TEXT("Door in use")), O);
             return;
         }
+        if (Head.OnGrantedEpoch) Head.OnGrantedEpoch(O.Epoch); // accepted: its follow-up is fenced on this terminal epoch
         FString Result;
         FDoorBits Taken = Target;
         if (!O.bImmediate && Head.Lift != INDEX_NONE && !Self->LiftAuthorityNow(Head.Lift, Head.LiftFence))
@@ -791,6 +802,37 @@ TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
         Result.Door = Id;
         Result.Refusal = DoorOrderRefusal(Id, ESCShipDoorAction::Lock, Actor);
         if (!Result.Refusal.IsEmpty()) continue;
+        if (IsStrictDoor(Id))
+        {
+            // WP-F9 §5 (secure and lock sequencing): the door's state is the registrar snapshot's, never IsDoorOpen.
+            FDoorSnapshot Snap;
+            if (!ReadDoorSnapshot(Id, SCGrants::DoorKey(*this, Id), Snap))
+            {
+                Result.Refusal = TEXT("Grant service unavailable");
+                continue;
+            }
+            if (!Snap.Bits.bOpen && Snap.Bits.bLocked) continue; // satisfied: nothing written
+            if (!Snap.Bits.bOpen)
+            {
+                // Closed and unlocked: no close is needed; the lock goes directly, fenced on the observed epoch.
+                Result.bPending = true;
+                RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false, Snap.Epoch);
+                continue;
+            }
+            // Open: the close is ordered (the doorway-occupied check is a local veto), and the lock follows its granted
+            // outcome, fenced on the close's terminal epoch; a denied close drops the lock.
+            if (DoorwayOccupied(Id))
+            {
+                Result.Refusal = TEXT("Doorway occupied");
+                continue;
+            }
+            const TWeakObjectPtr<ASCVehicle> Weak(this);
+            Result.bPending = true;
+            Result.Refusal = RequestDoorGrant(Id, ESCShipDoorAction::Close, Actor, {}, {}, true, Snap.Epoch, [Weak, Id, Actor](uint64 Terminal) {
+                if (ASCVehicle* Self = Weak.Get()) Self->RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false, Terminal);
+            });
+            continue;
+        }
         if (IsDoorOpen(Id) && DoorwayOccupied(Id))
         {
             Result.Refusal = TEXT("Doorway occupied");
@@ -848,6 +890,24 @@ void ASCVehicle::RestoreCargoDoorLocks()
         FShipDoor& Door = ShipDoors[Id];
         // WP-N5b: the cargo close and relock are the door's fenced writes; one waiting for its grant is not asked again.
         if (!Door.bCargoRelock || !DoorInUse(Id).IsEmpty() || IsDoorGrantPending(Id)) continue;
+        if (IsStrictDoor(Id))
+        {
+            // WP-F9 §5 (cargo close and relock): as the secure order, from the registrar snapshot; in use and occupied stay
+            // local vetoes, retried on a later frame.
+            FDoorSnapshot Snap;
+            if (!ReadDoorSnapshot(Id, SCGrants::DoorKey(*this, Id), Snap)) continue;
+            const TWeakObjectPtr<ASCVehicle> Weak(this);
+            auto Relocked = [Weak, Id](const FString& Why) {
+                if (ASCVehicle* Self = Weak.Get(); Self && Why.IsEmpty() && Self->ShipDoors.IsValidIndex(Id)) Self->ShipDoors[Id].bCargoRelock = false;
+            };
+            if (!Snap.Bits.bOpen && Snap.Bits.bLocked) Door.bCargoRelock = false;
+            else if (!Snap.Bits.bOpen) RequestDoorGrant(Id, ESCShipDoorAction::Lock, ShipLinkPlayer(), {}, Relocked, false, Snap.Epoch);
+            else if (!DoorwayOccupied(Id))
+                RequestDoorGrant(Id, ESCShipDoorAction::Close, ShipLinkPlayer(), {}, {}, false, Snap.Epoch, [Weak, Id, Relocked](uint64 Terminal) {
+                    if (ASCVehicle* Self = Weak.Get()) Self->RequestDoorGrant(Id, ESCShipDoorAction::Lock, Self->ShipLinkPlayer(), {}, Relocked, false, Terminal);
+                });
+            continue;
+        }
         if (IsDoorOpen(Id))
         {
             if (!DoorwayOccupied(Id)) FencedDoorPlay(Id, false);

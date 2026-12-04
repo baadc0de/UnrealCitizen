@@ -238,7 +238,7 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
             {
                 FSCGrantView Snap;
                 bool bSnapOpen = false, bSnapLocked = false;
-                if (SCGrants::For(*Vehicle, ESCGrantKind::Door).Read({ESCGrantKind::Door, SCGrants::DoorId(*Vehicle, Door)}, Snap) &&
+                if (SCGrants::For(*Vehicle, ESCGrantKind::Door).Read(SCGrants::DoorKey(*Vehicle, Door), Snap) &&
                     SCGrants::DecodeDoor(Snap.Value, bSnapOpen, bSnapLocked))
                     bLocked = bSnapLocked;
             }

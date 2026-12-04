@@ -234,6 +234,7 @@ int32 ASCVehicle::ApplyDoorRestPoses()
 bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth, FName AsActor, const TOptional<FVector>& LocalUse, bool bCargoAccess)
 {
     if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig) return false;
+    if (PlayDoorRefuseTestHook && PlayDoorRefuseTestHook(*this, Index)) return false;
     const USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(this);
     const bool bOwnerCargoOpen = bOpen && bCargoAccess && Link &&
         Link->RoleOf(AsActor, this) == ESCShipRole::Owner && !IsLiftDriven(Doors[Index].Rig.Get()) &&

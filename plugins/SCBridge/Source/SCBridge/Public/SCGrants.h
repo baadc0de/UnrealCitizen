@@ -179,6 +179,21 @@ SCBRIDGE_API uint64 SeatId(uint64 Ship, const FString& SeatPortKey);
 SCBRIDGE_API uint64 DoorId(const ASCVehicle& Ship, int32 Door, uint64 ShipIdHint = 0);
 /** A lift carriage by its entity id on its ship. */
 SCBRIDGE_API uint64 LiftId(const ASCVehicle& Ship, int32 Lift, uint64 ShipIdHint = 0);
+/** WP-F9 §4.1: the key of a ship's door or lift: under its registered incarnation's handle (UC_SHIP_DOOR / UC_SHIP_LIFT,
+ *  (handle << 24) | ordinal) when the ship has one, else the legacy request-path key (DoorId, LiftId). */
+SCBRIDGE_API FSCGrantKey DoorKey(const ASCVehicle& Ship, int32 Door);
+SCBRIDGE_API FSCGrantKey LiftKey(const ASCVehicle& Ship, int32 Lift);
+/** WP-F9 §4.1: the full pose id of the seat of Manifest.Children[Child] as the pack writer forms it, `<instance
+ *  id>/<attachment bone>` with the instance id `child/<i>:<entity name>` (empty when that child has no seat). */
+SCBRIDGE_API FString SeatPoseId(const ASCVehicle& Ship, int32 Child);
+/** One seat runtime route's join data (WP-F9 §4.1, the Declared bridge): its seat's full pose id and whether its role is
+ *  the driver's (the pilot seat). The routes are the ones FSCSeatRuntime builds (entrances with a seat child). */
+struct FSCSeatRouteRole
+{
+    FString PoseId, Route;
+    bool bDriver = false;
+};
+SCBRIDGE_API TArray<FSCSeatRouteRole> SeatRouteRoles(const ASCVehicle& Ship);
 SCBRIDGE_API uint64 PadId(const FString& Environment, const FString& Bay);
 /** A fleet ship's Garage retrieval grant: its owner and entity. */
 SCBRIDGE_API uint64 FleetId(FName Owner, const FString& Entity);
@@ -221,6 +236,8 @@ SCBRIDGE_API const TCHAR* KindName(ESCGrantKind Kind);
 struct FSCSeatGrantState
 {
     uint64 Seat = 0, Ship = 0, PoseEpoch = 0, FlightShip = 0, FlightEpoch = 0, Tick = 0;
+    /** The kind the seat is held under: UC_SEAT, or UC_SHIP_SEAT for a registered incarnation's seat (WP-F9). */
+    ESCGrantKind SeatKind = ESCGrantKind::Seat;
     bool bHeld = false, bPilot = false;
     FString Denied;
     int32 Claims = 0, Denials = 0, Losses = 0, Abandoned = 0, ReleaseRetries = 0, ReleaseBaselines = 0;

@@ -19,7 +19,9 @@
 #include "Async/Future.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
+#include "Sim/UCCanon.h"
 #include "Sim/UCLaneQueue.h"
+#include "Sim/UCShipRows.h"
 #include "Sim/UCShipIdentity.h"
 #include "Sim/UCSimInterp.h"
 #include "Sim/UCSimRequests.h"
@@ -150,6 +152,17 @@ public:
      *  one seat row per Seat pose of the vehicle, pilot 0). Returns the placement token (0 with OutError). */
     uint64 PlaceShip(const FString& Vehicle, uint32 Frame, const int64 (&PosMm)[3], const int32 (&Orientation)[4], const TArray<UcShipResource>* Rows,
                      uint64 RequestedId, FString& OutError, uint64& OutId);
+    /** The same with its typed inputs (§5) and, when Actor is set, an Unreal actor presenting it: after the create's
+     *  matched APPLIED the prepared vehicle is spawned at Actor's transform (presentation only), its rows come from the
+     *  production row builder, and the incarnation is registered and stamped on the actor; an actor that fails to load
+     *  tears the placement down (§3.5). bFailActorForTests forces that failure. */
+    uint64 PlaceShipTyped(const UCCanon::FCanonContent& Vehicle, const UCCanon::FCanonContent& Frame, const UCCanon::FCallerPose& Pose,
+                          const TArray<UcShipResource>* Rows, uint64 RequestedId, TOptional<FTransform> Actor, bool bFailActorForTests, FString& OutError,
+                          uint64& OutId);
+    /** The actor presenting a placement (null: none, or not loaded yet). */
+    class ASCVehicle* PlacementActor(uint64 Token) const;
+    /** The rows report of a placement's production build (empty before it ran). */
+    const struct FUCShipRowsReport* PlacementRows(uint64 Token) const;
     /** WP-F9 §3.6: teardown of the placement (InEpoch, Token); false with OutError when the reference is another session
      *  epoch's or its token resolves to nothing (the route's 409). */
     bool DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError);
@@ -261,6 +274,20 @@ private:
         int32 Draws = 1;
     };
     TMap<uint64, FAdHoc> AdHoc;
+    /** Placements presented by an Unreal actor (§3.6, §3.5). */
+    struct FActorJob
+    {
+        FString Entity;
+        FTransform At;
+        uint32 Ordinal = 0;
+        int32 Instance = 0;
+        bool bFail = false, bBuilt = false, bSpawnDue = false, bSeen = false;
+        double Since = 0;
+        TMap<FString, uint32> SeatLocal;
+        FUCShipRowsReport Report;
+    };
+    TMap<uint64, FActorJob> ActorJobs;
+    void TickActors();
 
     int32 InjectedBusy = 0, Retargeted = 0, HistoryFullCount = 0, BatchFull = 0, OutcomeUnknownCount = 0, ToyFailures = 0;
     // The scheduler's timelines seen (origin tick, origin ns), oldest first, and its last schedule

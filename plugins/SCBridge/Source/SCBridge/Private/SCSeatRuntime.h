@@ -57,10 +57,14 @@ private:
         FTransform PointFrame = FTransform::Identity;
         TMap<FName, FSCSeatAction> Actions;
         uint64 SeatId = 0; // persistent (SCGrants::SeatId)
+        FString PoseId;    // WP-F9 §4.1: the seat's full pose id (SCGrants::SeatPoseId)
         bool IsValid() const;
         FTransform Socket() const;
     };
     int32 Focus(const ASCFirstPersonCharacter& Character) const;
+    /** WP-F9 §4.1: the route's seat key: under the ship's registered handle (UC_SHIP_SEAT, (handle << 24) | its pose index)
+     *  when the ship is a registered incarnation that has the row, else the legacy seat id. */
+    FSCGrantKey KeyOf(const FRoute& Route) const;
     bool RequestClips(ASCFirstPersonCharacter& Character);
     void Begin(ASCFirstPersonCharacter& Character);
     void StartAction(EPhase NewPhase, FName State);

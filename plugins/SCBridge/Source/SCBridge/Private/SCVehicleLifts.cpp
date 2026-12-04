@@ -63,7 +63,7 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
     if (!Lifts.IsValidIndex(LiftIndex) || !Apply) return false;
     ISCArbiter& Arbiter = SCGrants::For(*this, ESCGrantKind::Lift);
     if (!Arbiter.IsShared()) return Apply();
-    const FSCGrantKey Key{ESCGrantKind::Lift, SCGrants::LiftId(*this, LiftIndex)};
+    const FSCGrantKey Key = SCGrants::LiftKey(*this, LiftIndex);
     FLiftGrant& Grant = LiftGrants.FindOrAdd(LiftIndex);
     if (Grant.bHeld && !Grant.bPending && Arbiter.Holds(Key))
     {
@@ -140,7 +140,7 @@ void ASCVehicle::PublishHeldLifts()
     for (auto& [Index, G] : LiftGrants)
     {
         if (!G.bHeld || G.bPending || !Lifts.IsValidIndex(Index)) continue;
-        const FSCGrantKey Key{ESCGrantKind::Lift, SCGrants::LiftId(*this, Index)};
+        const FSCGrantKey Key = SCGrants::LiftKey(*this, Index);
         if (!Arbiter.Holds(Key)) continue; // lost: EndLiftControl follows from the arbiter's OnLost
         FSCLiftIntent I = LiftIntent(Index);
         if (G.bPublished && I.SameState(G.Published)) continue;
@@ -250,7 +250,7 @@ bool ASCVehicle::OperatesLift(int32 LiftIndex) const
 bool ASCVehicle::IsLiftSettled(int32 LiftIndex) const
 {
     return Lifts.IsValidIndex(LiftIndex) && Lifts[LiftIndex]->IsIdle() && !LiftGrants.Contains(LiftIndex) &&
-           !SCGrants::For(*this, ESCGrantKind::Lift).IsPending({ESCGrantKind::Lift, SCGrants::LiftId(*this, LiftIndex)});
+           !SCGrants::For(*this, ESCGrantKind::Lift).IsPending(SCGrants::LiftKey(*this, LiftIndex));
 }
 
 void ASCVehicle::ReleaseLiftsOnTeardown()
@@ -261,7 +261,7 @@ void ASCVehicle::ReleaseLiftsOnTeardown()
         if (G.Release)
         {
             UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_TEARDOWN lift=%d held=%d pending=%d"), Index, G.bHeld, G.bPending);
-            G.Release({ESCGrantKind::Lift, SCGrants::LiftId(*this, Index)}, {});
+            G.Release(SCGrants::LiftKey(*this, Index), {});
         }
     LiftGrants.Reset();
     LiftFollows.Reset();
@@ -277,7 +277,7 @@ void ASCVehicle::ReleaseIdleLifts()
     for (auto It = LiftGrants.CreateIterator(); It; ++It)
     {
         if (It->Value.bPending || !Lifts.IsValidIndex(It->Key) || !Lifts[It->Key]->IsIdle()) continue;
-        const FSCGrantKey Key{ESCGrantKind::Lift, SCGrants::LiftId(*this, It->Key)};
+        const FSCGrantKey Key = SCGrants::LiftKey(*this, It->Key);
         if (Arbiter.Holds(Key)) Arbiter.Release(Key);
         LiftFollows.Remove(It->Key);
         It.RemoveCurrent();
@@ -354,7 +354,7 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
                 FSCGrantView Snap;
                 bool bSnapOpen = false, bSnapLocked = false;
                 if (bToggle)
-                    bOpen = bStrict && DoorIndex != INDEX_NONE && DoorArbiter.Read({ESCGrantKind::Door, SCGrants::DoorId(*this, DoorIndex)}, Snap) &&
+                    bOpen = bStrict && DoorIndex != INDEX_NONE && DoorArbiter.Read(SCGrants::DoorKey(*this, DoorIndex), Snap) &&
                                     SCGrants::DecodeDoor(Snap.Value, bSnapOpen, bSnapLocked)
                         ? !bSnapOpen
                         : !IsRigOpen(Rig);

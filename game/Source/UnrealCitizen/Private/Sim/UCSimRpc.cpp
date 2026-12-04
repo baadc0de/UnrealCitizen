@@ -35,6 +35,7 @@ bool UCSimGame::EntityId(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, 
 #include "SCRpcJson.h"
 #include "Sim/UCSimCorpus.h"
 #include "Sim/UCSimSubsystem.h"
+#include "SCViewerSubsystem.h"
 #include "Engine/World.h"
 #include "HAL/PlatformTime.h"
 
@@ -151,7 +152,20 @@ public:
             const FString Vehicle = Str(B, TEXT("vehicle"));
             UE_LOG(LogTemp, Log, TEXT("UCSIM_SHIP_CREATE input=rpc vehicle=%s frame=%u pos_mm=(%lld,%lld,%lld)"), *Vehicle, uint32(Num(B, TEXT("frame"), 0)),
                    (long long)Pos[0], (long long)Pos[1], (long long)Pos[2]);
-            const uint64 Token = S->PlaceShip(Vehicle, uint32(Num(B, TEXT("frame"), 0)), Pos, Orientation, bRows ? &Rows : nullptr, Requested, Error, Id);
+            // Typed provenance (§5): the vehicle and frame from the content queries, the pose from this parser only.
+            const TOptional<UCCanon::FCanonContent> V = UCCanon::FContentReader::Vehicle(*S->GetSession(), Vehicle);
+            const TOptional<UCCanon::FCanonContent> F = UCCanon::FContentReader::Frame(*S->GetSession(), uint32(Num(B, TEXT("frame"), 0)));
+            const TOptional<UCCanon::FCallerPose> Pose = UCCanon::FRpcPoseParser::Parse(B, Error);
+            if (!V || !F || !Pose) return Reply(Fail(!V ? TEXT("no such vehicle") : !F ? TEXT("no such content frame") : *Error));
+            // An Unreal actor presents it when the vehicle has a prepared level (actor: false opts out; ue_cm places it).
+            TOptional<FTransform> At;
+            if (Flag(B, TEXT("actor"), !USCViewerSubsystem::CookedShipLevel(V->Id()).IsEmpty()))
+            {
+                FVector Where = FVector::ZeroVector;
+                if (B && B->TryGetArrayField(TEXT("ue_cm"), A) && A->Num() == 3) Where = FVector((*A)[0]->AsNumber(), (*A)[1]->AsNumber(), (*A)[2]->AsNumber());
+                At = FTransform(Where);
+            }
+            const uint64 Token = S->PlaceShipTyped(*V, *F, *Pose, bRows ? &Rows : nullptr, Requested, At, Flag(B, TEXT("fail_actor"), false), Error, Id);
             if (!Token) return Reply(Fail(Error));
             TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
             O->SetStringField(TEXT("session_epoch"), UCSim::IdString(S->SessionEpoch()));

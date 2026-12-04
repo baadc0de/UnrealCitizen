@@ -93,6 +93,7 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
                 Route.bStaticSocket = true;
             }
             Route.Definition = Child->Seat.GetValue();
+            Route.PoseId = SCGrants::SeatPoseId(Vehicle, int32(Child - Vehicle.Manifest.Children.GetData()));
             Route.Entrance = Entrance;
             if (!Entrance.DashboardPort.IsEmpty()) Route.Definition.DashboardPort = Entrance.DashboardPort;
             if (!Route.Definition.DashboardPort.IsEmpty())
@@ -191,6 +192,14 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
     SCGrants::For(&Vehicle).RegisterSeats(Catalog);
 }
 
+FSCGrantKey FSCSeatRuntime::KeyOf(const FRoute& Route) const
+{
+    if (const ASCVehicle* V = Host.Get(); V && V->GrantHandle)
+        if (const uint32* Local = V->GrantSeatLocal.Find(Route.PoseId.ToLower()))
+            return {ESCGrantKind::ShipSeat, (V->GrantHandle << 24) | uint64(*Local)};
+    return {ESCGrantKind::Seat, Route.SeatId};
+}
+
 TArray<uint64> FSCSeatRuntime::SeatIds() const
 {
     TArray<uint64> Out;
@@ -211,7 +220,7 @@ void FSCSeatRuntime::RequestSeat(ASCFirstPersonCharacter& Character)
     ++GrantInfo.Claims;
     const TWeakPtr<FPendingGrant> Weak = SeatGrant;
     const FRoute& Route = Routes[Active];
-    const FSCGrantKey Key{ESCGrantKind::Seat, Route.SeatId};
+    const FSCGrantKey Key = KeyOf(Route);
     UE_LOG(LogSCSeat, Display, TEXT("SEAT_CLAIM route=%s seat=%016llx pilot=%d"), *Route.Entrance.Name, (unsigned long long)Route.SeatId,
            Route.Definition.Role == ESCSeatRole::Driver);
     // The ship's arbiter: its world's, or the immediate one for a local ship (no persistent identity).
@@ -256,7 +265,8 @@ bool FSCSeatRuntime::ConsumeClaim(ASCFirstPersonCharacter& Character)
     // Membership, seated mode and the new pose epoch were installed together at the grant's tick; the character takes
     // its movement from CMC in this frame (Begin).
     GrantInfo.bHeld = true;
-    GrantInfo.Seat = Route.SeatId;
+    GrantInfo.Seat = KeyOf(Route).Id;
+    GrantInfo.SeatKind = KeyOf(Route).Kind;
     GrantInfo.bPilot = Route.Definition.Role == ESCSeatRole::Driver;
     GrantInfo.PoseEpoch = O.PoseEpoch;
     GrantInfo.FlightShip = O.FlightShip;
@@ -275,11 +285,12 @@ void FSCSeatRuntime::ReleaseOnTeardown()
 {
     // Teardown (the vehicle or the character going, the session closed): released (or a claim in flight abandoned)
     // through the cleanup handle, whose arbiter keeps the fence through the terminal; nobody waits for it.
-    const uint64 Seat = GrantInfo.bHeld ? GrantInfo.Seat : Phase == EPhase::Claim && Routes.IsValidIndex(Active) ? Routes[Active].SeatId : 0;
-    if (Seat && Cleanup)
+    const FSCGrantKey Seat = GrantInfo.bHeld ? FSCGrantKey{GrantInfo.SeatKind, GrantInfo.Seat}
+        : Phase == EPhase::Claim && Routes.IsValidIndex(Active) ? KeyOf(Routes[Active]) : FSCGrantKey{ESCGrantKind::Seat, 0};
+    if (Seat.Id && Cleanup)
     {
         if (!GrantInfo.bHeld && SeatGrant && !SeatGrant->bDone) ++GrantInfo.Abandoned;
-        Cleanup({ESCGrantKind::Seat, Seat}, {});
+        Cleanup(Seat, {});
     }
     GrantInfo.bHeld = false;
     SeatGrant.Reset();
@@ -289,7 +300,7 @@ void FSCSeatRuntime::SubmitRelease()
 {
     // The held seat goes back through the cleanup handle: the arbiter that granted it, with its fence (the cached grant,
     // else the registrar's when it still shows this actor holding it; never a success for "nothing held").
-    const FSCGrantKey Key{ESCGrantKind::Seat, GrantInfo.Seat};
+    const FSCGrantKey Key{GrantInfo.SeatKind, GrantInfo.Seat};
     SeatGrant = MakeShared<FPendingGrant>();
     ReleaseSubmittedAt = FPlatformTime::Seconds();
     NextBaselineCheck = 0;
@@ -331,7 +342,7 @@ FSCSeatRuntime::EReleased FSCSeatRuntime::ResolveRelease()
         NextBaselineCheck = Now + 0.5;
         ISCArbiter& Arbiter = SCGrants::For(SeatShip.Get());
         FSCGrantView View;
-        if (!SeatShip.IsValid() || !Arbiter.IsShared() || !Arbiter.Read({ESCGrantKind::Seat, GrantInfo.Seat}, View) || !View.bPoseKnown ||
+        if (!SeatShip.IsValid() || !Arbiter.IsShared() || !Arbiter.Read({GrantInfo.SeatKind, GrantInfo.Seat}, View) || !View.bPoseKnown ||
             View.Holder == Arbiter.Actor() || View.bSeated)
             return EReleased::Waiting;
         UE_LOG(LogSCSeat, Warning, TEXT("SEAT_RELEASE_BASELINE seat=%016llx holder=%llu pose_epoch=%llu: walking (the release is still undecided)"),
@@ -427,7 +438,7 @@ FString FSCSeatRuntime::Prompt(const ASCFirstPersonCharacter& Character) const
     const int32 Index = Focus(Character);
     if (Index == INDEX_NONE) return FString();
     // WP-N5b: a seat another actor holds (the arbiter's view) is shown as taken; E still asks (and is denied).
-    if (FSCGrantView Grant; SCGrants::For(Host.Get()).Read({ESCGrantKind::Seat, Routes[Index].SeatId}, Grant) && Grant.Holder && !Grant.bMine)
+    if (FSCGrantView Grant; SCGrants::For(Host.Get()).Read(KeyOf(Routes[Index]), Grant) && Grant.Holder && !Grant.bMine)
         return TEXT("Seat occupied");
     const FSCPointInteraction& Press = Routes[Index].Press;
     return FString::Printf(TEXT("E: %s"), Press.DisplayName.IsEmpty() ? *Press.Name.ToString() : *Press.DisplayName);
@@ -935,3 +946,22 @@ void FSCSeatRuntime::Tick(ASCFirstPersonCharacter& Character, float DeltaSeconds
     default: break;
     }
 }
+
+namespace SCGrants
+{
+TArray<FSCSeatRouteRole> SeatRouteRoles(const ASCVehicle& Vehicle)
+{
+    // WP-F9 §4.1: every entrance whose seat is a child of the manifest (the runtime's route source), with that seat's full
+    // pose id and its role; the builder joins them to the content's Seat poses on the pose id.
+    TArray<FSCSeatRouteRole> Out;
+    for (const FSCSceneInstance& Access : Vehicle.Manifest.Children)
+        for (const FSCSeatEntrance& Entrance : Access.SeatEntrances)
+        {
+            const int32 Child = Vehicle.Manifest.Children.IndexOfByPredicate(
+                [&](const FSCSceneInstance& I) { return I.Seat.IsSet() && I.PortPath == Entrance.SeatPortPath; });
+            if (Child == INDEX_NONE || Vehicle.Manifest.Children[Child].Seat->Role == ESCSeatRole::Unknown) continue;
+            Out.Add({SeatPoseId(Vehicle, Child), Entrance.Name, Vehicle.Manifest.Children[Child].Seat->Role == ESCSeatRole::Driver});
+        }
+    return Out;
+}
+} // namespace SCGrants

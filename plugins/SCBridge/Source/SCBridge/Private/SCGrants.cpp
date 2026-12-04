@@ -134,6 +134,23 @@ bool IsBundleWorld(const UObject* WorldContext) { return StrictQuery() && WorldC
 void SetStrictQuery(TFunction<bool(const UObject*)> Query) { StrictQuery() = MoveTemp(Query); }
 void ClearStrictQuery() { StrictQuery() = nullptr; }
 
+FSCGrantKey DoorKey(const ASCVehicle& Ship, int32 Door)
+{
+    if (Ship.GrantHandle && Door >= 0) return {ESCGrantKind::ShipDoor, (Ship.GrantHandle << 24) | uint64(uint32(Door))};
+    return {ESCGrantKind::Door, DoorId(Ship, Door)};
+}
+FSCGrantKey LiftKey(const ASCVehicle& Ship, int32 Lift)
+{
+    if (Ship.GrantHandle && Lift >= 0) return {ESCGrantKind::ShipLift, (Ship.GrantHandle << 24) | uint64(uint32(Lift))};
+    return {ESCGrantKind::Lift, LiftId(Ship, Lift)};
+}
+FString SeatPoseId(const ASCVehicle& Ship, int32 Child)
+{
+    if (!Ship.Manifest.Children.IsValidIndex(Child) || !Ship.Manifest.Children[Child].Seat.IsSet()) return FString();
+    const FSCSceneInstance& I = Ship.Manifest.Children[Child];
+    return FString::Printf(TEXT("child/%d:%s/%s"), Child, *I.EntityName, *I.Seat->Attachment.ToString());
+}
+
 bool IsEnvironment(const ASCVehicle& Ship)
 {
     const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(&Ship);
@@ -143,6 +160,8 @@ bool IsEnvironment(const ASCVehicle& Ship)
 ISCArbiter& For(const ASCVehicle& Ship, ESCGrantKind Kind)
 {
     if (Kind == ESCGrantKind::Pad || Kind == ESCGrantKind::Garage) return For(static_cast<const UObject*>(&Ship));
+    // A registered canonical incarnation (WP-F9 §4): its seats, doors and lifts are its handle's, the world's arbiter.
+    if (Ship.GrantHandle) return For(static_cast<const UObject*>(&Ship));
     if (IsBundleWorld(&Ship))
     {
         // An environment's doors stay shared (request-path keys, WP-N5), its lifts are local until WP-F8 Part B's
@@ -157,6 +176,7 @@ ISCArbiter& For(const ASCVehicle& Ship, ESCGrantKind Kind)
 bool IsLocal(const ASCVehicle& Ship)
 {
     ShipId(Ship); // assigns the id (and whether it is persistent) once
+    if (Ship.GrantHandle) return false; // a registered canonical incarnation (WP-F9 §4)
     if (!Ship.GrantShipId || Ship.bGrantLocal) return true; // not assigned yet (an instance still being placed): local for now
     // WP-F9 §3.7: in a bundle world an Unreal-placed ship is local (the environment's doors stay shared: For(Ship, Kind)).
     return IsBundleWorld(&Ship) && !IsEnvironment(Ship);

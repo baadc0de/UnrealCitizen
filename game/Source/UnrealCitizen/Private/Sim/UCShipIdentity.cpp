@@ -2,6 +2,7 @@
 #include "Sim/UCShipIdentity.h"
 #include "Dom/JsonObject.h"
 #include "Sim/UCSimSession.h"
+#include "Sim/UCCanon.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogUCShipIdentity, Log, All);
 
@@ -126,6 +127,11 @@ bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
         OutError = FString::Printf(TEXT("placement %llu resolves to nothing in session epoch %llu"), (unsigned long long)Token, (unsigned long long)Epoch);
         return false;
     }
+    if (P->bAwaitingRows)
+    {
+        P->bAwaitingRows = false;
+        P->State = EUCPlacementState::Live;
+    }
     if (P->State != EUCPlacementState::Live)
     {
         OutError = FString::Printf(TEXT("placement %llu is %s"), (unsigned long long)Token, StateName(P->State));
@@ -155,17 +161,8 @@ void FUCShipIdentity::TeardownAll()
 
 void FUCShipIdentity::Destroy(FUCPlacement& P, const UcEntityView& E)
 {
-    UcCommand C;
-    FMemory::Memzero(C);
-    C.header.size = sizeof(UcCommand);
-    C.header.version = UC_ABI_VERSION;
-    C.header.kind = UC_DESTROY;
-    C.header.entity = P.Id;
-    C.header.generation = E.generation;
-    C.header.frame = E.frame;
-    C.header.frame_epoch = E.membership_epoch;
-    C.header.authority_epoch = 1;
-    P.Pending = C;
+    // Typed provenance (§5): the fence is the publication's, through the command builder.
+    P.Pending = UCCommandBuilder::Destroy(UCCanon::FPublicationReader::Fence(E));
     P.bHasPending = true;
     P.bAdmitted = false;
     P.bWaitMembers = false;
@@ -224,6 +221,24 @@ void FUCShipIdentity::Matched(FUCPlacement& P, const UcReceipt& R, const UcEntit
             return;
         }
         P.Generation = R.generation;
+        // The owner may present the ship first (an Unreal actor) and register with its production rows.
+        if (OnProven && OnProven(P))
+        {
+            P.bAwaitingRows = true;
+            UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT proven token=%llu id=%s generation=%llu: presenting"), (unsigned long long)P.Token,
+                   *UCSim::IdString(P.Id), (unsigned long long)P.Generation);
+            return;
+        }
+        Register(P);
+        return;
+    }
+    DestroyMatched(P, R, E);
+}
+
+void FUCShipIdentity::Register(FUCPlacement& P)
+{
+    P.bAwaitingRows = false;
+    {
         // Registration (§4.1): strict sessions only; a refusal fails the placement, which is torn down (§3.5).
         if (Session && Session->IsStrict())
         {
@@ -245,8 +260,37 @@ void FUCShipIdentity::Matched(FUCPlacement& P, const UcReceipt& R, const UcEntit
         UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT stamped token=%llu id=%s generation=%llu handle=%llu rows=%d"), (unsigned long long)P.Token,
                *UCSim::IdString(P.Id), (unsigned long long)P.Generation, (unsigned long long)P.Handle, P.Rows.Num());
         if (OnStamped) OnStamped(P);
-        return;
     }
+}
+
+bool FUCShipIdentity::Complete(uint64 Token, TArray<UcShipResource> Rows, FString& OutError)
+{
+    FUCPlacement* P = Placements.Find(Token);
+    if (!P || !P->bAwaitingRows || !Resolve(Token, P->Id))
+    {
+        OutError = FString::Printf(TEXT("placement %llu is not awaiting its rows"), (unsigned long long)Token);
+        return false;
+    }
+    P->Rows = MoveTemp(Rows);
+    Register(*P);
+    return true;
+}
+
+void FUCShipIdentity::FailProven(uint64 Token, const FString& Why)
+{
+    FUCPlacement* P = Placements.Find(Token);
+    if (!P || !P->bAwaitingRows) return;
+    P->bAwaitingRows = false;
+    P->State = EUCPlacementState::Live; // proven: the incarnation exists and is this placement's to destroy
+    P->Failure = Why;
+    UE_LOG(LogUCShipIdentity, Warning, TEXT("UCSIM_PLACEMENT failed token=%llu id=%s after APPLIED: %s; torn down"), (unsigned long long)P->Token,
+           *UCSim::IdString(P->Id), *Why);
+    FString Ignored;
+    Teardown(Token, Ignored);
+}
+
+void FUCShipIdentity::DestroyMatched(FUCPlacement& P, const UcReceipt& R, const UcEntityView* E)
+{
     // UC_DESTROY of (id, g) (§3.4's second table).
     const bool bSame = E && E->generation == P.Generation;
     if (R.code == UC_APPLIED && !E)

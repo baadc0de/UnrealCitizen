@@ -275,7 +275,11 @@ public:
                           TFunction<void(const FString& Result)> OnOutcome = {});
     /** OrderShipDoor without its refusal (bCheck false: a secure-ship lock, a cargo relock) or with it. */
     FString RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
-                             TFunction<void(const FString&)> OnOutcome, bool bCheck);
+                             TFunction<void(const FString&)> OnOutcome, bool bCheck, uint64 FenceEpoch = 0,
+                             TFunction<void(uint64 TerminalEpoch)> OnGrantedEpoch = {});
+    /** WP-F9 §5: the vehicle's doors are written strictly (a bundle world's shared door: a registered ship's, an
+     *  environment's): every write's value and trigger come from an input, an accepted order or the registrar's state. */
+    bool IsStrictDoor(int32 Index) const;
     /** A door order of this vehicle is waiting for its grant. */
     bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index); }
     /** Corrective door writes (a granted write the door did not take as written) and those denied because a later write won. */
@@ -284,6 +288,9 @@ public:
     int32 DoorPresentationFailures = 0;
     /** Tests: receives each corrective door write instead of it being submitted at once (Submit sends it). */
     static TFunction<void(TFunction<void()> Submit)> DoorCorrectionTestHook;
+    /** Tests (WP-F9 §5's negative controls): true makes PlayDoor refuse that door (a presentation that cannot take its
+     *  granted target). */
+    static TFunction<bool(const ASCVehicle&, int32 Door)> PlayDoorRefuseTestHook;
     /** Present a door state another actor was granted (no refusal, no grant): play it open or closed, lock or unlock. */
     bool ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked);
     /** WP-N5b: PlayDoor under the door's fence (a cargo access open or close, a door an interaction delivers): queued with the
@@ -297,6 +304,12 @@ public:
     uint64 GrantShipId = 0;
     /** WP-N5b: no persistent identity (spawned ad hoc): its resources use the immediate arbiter (SCGrants::IsLocal). */
     bool bGrantLocal = false;
+    /** WP-F9 §3.1, §4.1: the canonical incarnation stamped by the identity ledger after its matched APPLIED and its
+     *  registration (0: none), and the registrar handle its seats, doors and lifts are keyed under (ids
+     *  (handle << 24) | index: a seat's index in the vehicle's complete pose array, a door's or lift's ordinal). */
+    uint64 GrantShipGeneration = 0, GrantHandle = 0;
+    /** WP-F9 §4.1: each registered seat row's pose id (lower case) to its pose index, from the production row builder. */
+    TMap<FString, uint32> GrantSeatLocal;
     TArray<FSCShipDoorResult> SecureShip(FName Actor);
     void FinishSecureOrders();
     void RestoreCargoDoorLocks();
@@ -815,6 +828,10 @@ private:
         uint64 OrderId = 0;
         /** The owner's cargo open of a locked door: written as open and unlocked. */
         bool bCargoUnlock = false;
+        /** WP-F9 §5: the write's fence when the order was made from an observed registrar snapshot (0: the snapshot read
+         *  at issue), and a call with its terminal epoch once granted (a secure order's lock after its close). */
+        uint64 FenceEpoch = 0;
+        TFunction<void(uint64)> OnGrantedEpoch;
         TArray<TFunction<void(const FString&)>> Waiters;
     };
     TMap<int32, TArray<FDoorGrant>> DoorGrants;

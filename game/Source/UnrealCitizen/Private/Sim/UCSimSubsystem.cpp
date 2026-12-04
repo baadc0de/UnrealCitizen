@@ -16,6 +16,9 @@
 #include "Async/Async.h"
 #include "Misc/FileHelper.h"
 #include "Sim/UCGrantSubsystem.h"
+#include "SCViewerSubsystem.h"
+#include "SCVehicleInstances.h"
+#include "UCScenarioSubsystem.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogUCSimSession, Log, All);
 
@@ -195,7 +198,30 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
     LaneQueue.ResolvePlacement = [this](uint64 Token, uint64 Lane) { return Ledger.Resolve(Token, Lane); };
     Ledger.Bind(Session.Get(), SimEpoch);
     AdHoc.Reset();
+    ActorJobs.Reset();
+    Ledger.OnProven = [this](FUCPlacement& P) {
+        FActorJob* J = ActorJobs.Find(P.Token);
+        if (!J) return false;
+        J->bSpawnDue = true;
+        return true; // TickActors spawns the actor and builds the rows from it, or the failure tears the placement down
+    };
+    Ledger.OnStamped = [this](const FUCPlacement& P) {
+        if (ASCVehicle* A = PlacementActor(P.Token))
+        {
+            const FActorJob& J = ActorJobs[P.Token];
+            A->GrantShipId = P.Id;
+            A->bGrantLocal = false;
+            A->GrantShipGeneration = P.Generation;
+            A->GrantHandle = P.Handle;
+            A->GrantSeatLocal = J.SeatLocal;
+            UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT actor stamped token=%llu id=%s generation=%llu handle=%llu actor=%s %s"), (unsigned long long)P.Token,
+                   *UCSim::IdString(P.Id), (unsigned long long)P.Generation, (unsigned long long)P.Handle, *A->GetName(), *J.Report.Summary());
+        }
+    };
     Ledger.OnGone = [this](const FUCPlacement& P) {
+        FActorJob Job;
+        if (ActorJobs.RemoveAndCopyValue(P.Token, Job) && Job.Instance > 0)
+            if (USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld())) Viewer->DestroyVehicleInstance(Job.Instance);
         // §3.1: an ad hoc create DENIED because the id is live draws again (a new id, a new attempt), at most 4 draws.
         FAdHoc A;
         if (!AdHoc.RemoveAndCopyValue(P.Token, A) || P.State != EUCPlacementState::Failed || !P.Failure.StartsWith(TEXT("create denied"))) return;
@@ -422,21 +448,36 @@ uint64 UUCSimSubsystem::PlaceShip(const FString& Vehicle, uint32 Frame, const in
         OutError = TEXT("library too old: no content queries");
         return 0;
     }
-    const int32 Ordinal = VehicleOrdinal(Vehicle);
-    if (Ordinal < 0 && !(Vehicle.IsNumeric() && !Vehicle.IsEmpty()))
+    const TOptional<UCCanon::FCanonContent> V = UCCanon::FContentReader::Vehicle(*Session, Vehicle);
+    const TOptional<UCCanon::FCanonContent> F = UCCanon::FContentReader::Frame(*Session, Frame);
+    if (!V || !F)
     {
-        OutError = FString::Printf(TEXT("no vehicle %s in the session's content"), *Vehicle);
+        OutError = !V ? FString::Printf(TEXT("no vehicle %s in the session's content"), *Vehicle) : FString::Printf(TEXT("no content frame %u"), Frame);
         return 0;
     }
-    // A numeric ordinal beyond the content is submitted as given: the rules deny it (a refused create, §9).
-    const uint32 Content = Ordinal >= 0 ? uint32(Ordinal) : uint32(FCString::Atoi64(*Vehicle));
-    UcCreate C;
-    FMemory::Memzero(C);
-    C.kind = UC_KIND_SHIP;
-    C.frame = Frame;
-    C.content = Content;
-    for (int32 I = 0; I < 3; ++I) C.pos_mm[I] = PosMm[I];
-    for (int32 I = 0; I < 4; ++I) C.orientation[I] = Orientation[I];
+    TSharedPtr<FJsonObject> PoseJson = MakeShared<FJsonObject>();
+    TArray<TSharedPtr<FJsonValue>> P, Q;
+    for (int32 I = 0; I < 3; ++I) P.Add(MakeShared<FJsonValueNumber>(double(PosMm[I])));
+    for (int32 I = 0; I < 4; ++I) Q.Add(MakeShared<FJsonValueNumber>(double(Orientation[I])));
+    PoseJson->SetArrayField(TEXT("pos_mm"), P);
+    PoseJson->SetArrayField(TEXT("orientation"), Q);
+    const TOptional<UCCanon::FCallerPose> CallerPose = UCCanon::FRpcPoseParser::Parse(PoseJson, OutError);
+    if (!CallerPose) return 0;
+    return PlaceShipTyped(*V, *F, *CallerPose, Rows, RequestedId, {}, false, OutError, OutId);
+}
+
+uint64 UUCSimSubsystem::PlaceShipTyped(const UCCanon::FCanonContent& Vehicle, const UCCanon::FCanonContent& Frame, const UCCanon::FCallerPose& CallerPose,
+                                       const TArray<UcShipResource>* Rows, uint64 RequestedId, TOptional<FTransform> Actor, bool bFailActorForTests,
+                                       FString& OutError, uint64& OutId)
+{
+    OutId = 0;
+    if (!Session)
+    {
+        OutError = TEXT("no simulation session");
+        return 0;
+    }
+    const uint32 Content = Vehicle.Ordinal();
+    const UcCreate C = UCCommandBuilder::ShipCreate(Vehicle, Frame, CallerPose);
     TArray<UcShipResource> R;
     if (Rows) R = *Rows;
     else
@@ -457,8 +498,98 @@ uint64 UUCSimSubsystem::PlaceShip(const FString& Vehicle, uint32 Frame, const in
     const uint64 Id = RequestedId ? RequestedId : FreshShipId();
     const uint64 Token = Ledger.Place(Id, C, R, ProducerShips, OutError);
     if (Token && !RequestedId) AdHoc.Add(Token, {C, R, 1});
+    if (Token && Actor.IsSet())
+    {
+        FActorJob J;
+        J.Entity = Vehicle.Id();
+        J.At = *Actor;
+        J.Ordinal = Content;
+        J.bFail = bFailActorForTests;
+        ActorJobs.Add(Token, MoveTemp(J));
+    }
     OutId = Token ? Id : 0;
     return Token;
+}
+
+ASCVehicle* UUCSimSubsystem::PlacementActor(uint64 Token) const
+{
+    const FActorJob* J = ActorJobs.Find(Token);
+    const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld());
+    if (!J || !J->Instance || !Viewer) return nullptr;
+    for (const FSCVehicleInstanceInfo& I : Viewer->GetVehicleInstances())
+        if (I.Id == J->Instance) return I.Actor.Get();
+    return nullptr;
+}
+
+const FUCShipRowsReport* UUCSimSubsystem::PlacementRows(uint64 Token) const
+{
+    const FActorJob* J = ActorJobs.Find(Token);
+    return J && J->bBuilt ? &J->Report : nullptr;
+}
+
+void UUCSimSubsystem::TickActors()
+{
+    if (ActorJobs.IsEmpty() || !Session) return;
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld());
+    TArray<uint64> Tokens;
+    ActorJobs.GetKeys(Tokens);
+    for (const uint64 Token : Tokens)
+    {
+        FActorJob* J = ActorJobs.Find(Token);
+        const FUCPlacement* P = Ledger.Find(Token);
+        if (!J || !P || !P->bAwaitingRows) continue;
+        if (!J->Since) J->Since = FPlatformTime::Seconds();
+        const bool bLate = FPlatformTime::Seconds() - J->Since > 900.0;
+        if (J->bSpawnDue && !J->bFail && Viewer)
+        {
+            // A ship or environment the viewer is loading (a scenario's own included) resets its instances: the actor is
+            // spawned once the viewer is idle and no scenario is loading, so the reset cannot take it.
+            const UUCScenarioSubsystem* Scenario = UUCScenarioSubsystem::Get(GetGameInstance()->GetWorld());
+            const bool bScenarioLoading = Scenario && (Scenario->GetState() == UUCScenarioSubsystem::EState::Loading ||
+                                                       Scenario->GetState() == UUCScenarioSubsystem::EState::Starting);
+            if ((Viewer->IsBusy() || bScenarioLoading) && !bLate) continue;
+            J->bSpawnDue = false;
+            // Presentation only: where the actor stands is the caller's choice, never read back (§5).
+            J->Instance = Viewer->SpawnVehicleInstance(J->Entity, J->At, true, USCViewerSubsystem::CookedShipLevel(J->Entity));
+            if (J->Instance > 0) Viewer->SetPlacementShipId(J->Instance, P->Id);
+            if (FUCPlacement* M = Ledger.FindMutable(Token)) M->Presentation = J->Instance;
+            J->Since = FPlatformTime::Seconds();
+            continue;
+        }
+        if (J->bFail || !Viewer || J->Instance <= 0)
+        {
+            Ledger.FailProven(Token, J->bFail ? TEXT("the actor's load failed (forced)") : TEXT("the actor could not be spawned"));
+            continue;
+        }
+        const FSCVehicleInstanceInfo* Info = nullptr;
+        const TArray<FSCVehicleInstanceInfo> Instances = Viewer->GetVehicleInstances();
+        for (const FSCVehicleInstanceInfo& I : Instances)
+            if (I.Id == J->Instance) Info = &I;
+        // A queued instance is listed once the viewer starts it; one that was listed and is gone went with a reset.
+        if ((Info && Info->State == ESCVehicleInstanceState::Failed) || (!Info && (bLate || J->bSeen)))
+        {
+            Ledger.FailProven(Token, FString::Printf(TEXT("the actor of %s %s"), *J->Entity, Info ? TEXT("failed to load") : TEXT("went before it loaded")));
+            continue;
+        }
+        if (!Info) continue;
+        J->bSeen = true;
+        if (Info->State != ESCVehicleInstanceState::Ready || !Info->Actor.IsValid()) continue;
+        // The production row builder (§4.1): the prepared actor and its vehicle's content.
+        TArray<TPair<uint32, FString>> Seats;
+        TArray<UcShipResource> Rows;
+        const bool bSeats = UCShipRows::ContentSeats(*Session, J->Ordinal, Seats);
+        if (!bSeats && !bLate) continue; // a step held the session past the wait: the next frame asks again
+        const bool bBuilt = bSeats && UCShipRows::Build(*Info->Actor, Seats, Rows, J->SeatLocal, J->Report);
+        J->bBuilt = true;
+        if (!bBuilt)
+        {
+            Ledger.FailProven(Token, FString::Printf(TEXT("the rows of %s: %s"), *J->Entity,
+                                                     bSeats ? *FString::Join(J->Report.Errors, TEXT("; ")) : TEXT("the content's seats did not read")));
+            continue;
+        }
+        FString Error;
+        Ledger.Complete(Token, MoveTemp(Rows), Error);
+    }
 }
 
 bool UUCSimSubsystem::DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError)
@@ -663,8 +794,10 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
         LastSendNs = S.sent_ns;
     }
     if (!Recovering.IsEmpty()) Recover(double(Session->NowNs()));
-    // The identity ledger after every publication of this latch: pending submissions, lost receipts, retirements.
+    // The identity ledger after every publication of this latch: pending submissions, lost receipts, retirements; then
+    // the actors presenting proven placements (their rows and registration).
     Ledger.Tick(LastTick);
+    TickActors();
     if (!Session) return; // the ledger failed the session closed
     // WP-F9 §5: the audit at every frame of an automation run (and on request): the counts decide.
     if (GIsAutomationTesting || bAuditEveryFrame)
