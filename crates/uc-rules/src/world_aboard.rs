@@ -9,6 +9,7 @@ use super::*;
 use crate::aboard::{QUEUE_MAX, QueueEntry, ShipInterior, phase};
 use crate::command::DoorAction;
 use crate::lift::Plan;
+use walk_rules::{Near, reference_stages};
 
 /// What the lift's departure check found among the shaft doors (§6.3 step 3b).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,9 +66,10 @@ impl<M: FlightModel> World<M> {
         a: u32,
         open: bool,
         tick: u64,
+        near: &Near<'_>,
     ) {
         let mut row = si.door(doors, a);
-        si.retarget(a, &mut row, open, tick, || self.doorway_occupied(id, si, lifts, a, tick));
+        si.retarget(a, &mut row, open, tick, || self.doorway_occupied(id, si, lifts, a, tick, near));
         si.set_door(doors, a, row);
     }
 
@@ -103,9 +105,11 @@ impl<M: FlightModel> World<M> {
         }
         row.locked = action.lock(row.locked);
         si.set_door(&mut doors, aperture, row);
-        self.set_target(s.entity, &si, &mut doors, &lifts, aperture, open, tick);
+        // One scan of the walkers for the whole order, however many link targets it sets (holistic review CORE-4).
+        let near = Near::scan(s.entity);
+        self.set_target(s.entity, &si, &mut doors, &lifts, aperture, open, tick, &near);
         let mut set = std::collections::BTreeSet::from([aperture]);
-        self.run_links(s.entity, &si, &mut doors, &lifts, aperture, open, access, tick, &mut set);
+        self.run_links(s.entity, &si, &mut doors, &lifts, aperture, open, access, tick, &mut set, &near);
         self.put_rows(s.entity, doors, lifts);
         applied
     }
@@ -124,6 +128,7 @@ impl<M: FlightModel> World<M> {
         access: u32,
         tick: u64,
         set: &mut std::collections::BTreeSet<u32>,
+        near: &Near<'_>,
     ) {
         let on = if open { 1 } else { 2 };
         let links: Vec<uc_pack::interior::Link> =
@@ -150,8 +155,8 @@ impl<M: FlightModel> World<M> {
                 continue;
             }
             set.insert(t);
-            self.set_target(id, si, doors, lifts, t, wanted, tick);
-            self.run_links(id, si, doors, lifts, t, wanted, access, tick, set);
+            self.set_target(id, si, doors, lifts, t, wanted, tick, near);
+            self.run_links(id, si, doors, lifts, t, wanted, access, tick, set, near);
         }
     }
 
@@ -169,11 +174,12 @@ impl<M: FlightModel> World<M> {
             return denied;
         }
         let mut row = si.lift(&lifts, lift);
+        let near = Near::scan(s.entity);
         if close {
             if stop != row.at || !matches!(row.phase, phase::OPENING | phase::OPEN) {
                 return denied;
             }
-            self.lift_doors(s.entity, &si, &mut doors, &lifts, lift, row.at, false, tick);
+            self.lift_doors(s.entity, &si, &mut doors, &lifts, lift, row.at, false, tick, &near);
             row.phase = phase::CLOSING;
             row.start = tick;
             row.n = 0;
@@ -196,7 +202,7 @@ impl<M: FlightModel> World<M> {
                     2 => false,
                     _ => !current,
                 };
-                self.set_target(s.entity, &si, &mut doors, &lifts, v.aperture, open, tick);
+                self.set_target(s.entity, &si, &mut doors, &lifts, v.aperture, open, tick, &near);
             }
         }
         if !queued {
@@ -219,10 +225,11 @@ impl<M: FlightModel> World<M> {
         at: u32,
         open: bool,
         tick: u64,
+        near: &Near<'_>,
     ) {
         let data = &si.interior.lifts[lift as usize];
         for &a in data.gates.iter().chain(&data.stops[at as usize].landing_doors) {
-            self.set_target(id, si, doors, lifts, a, open, tick);
+            self.set_target(id, si, doors, lifts, a, open, tick, near);
         }
     }
 
@@ -275,19 +282,32 @@ impl<M: FlightModel> World<M> {
     /// Stage 4 of tick `k` (§4.1, §6.3): every live ship's lifts, one arm each, in persistent-id then lift order. Ships in
     /// Transit and settled ships included (F8's interior steps are not among the stages F6 skips).
     pub(super) fn stage_4_lifts(&mut self, k: u64) {
+        let reference = reference_stages();
+        let rules = self.exec.ruleset();
+        // A ship whose lift rows are all initial is passed over (holistic review CORE-4): an initial row is Idle at its
+        // rest stop with an empty queue, so its arm does nothing, its displacement is zero and the row written back is
+        // the initial row again — no door is touched and the sparse lists stay as they are.
         let ids: Vec<PersistId> = self
             .exec
             .states()
             .iter()
-            .filter(|(_, e)| e.ship.as_ref().is_some_and(|_| !self.ship_interior(e.content).interior.lifts.is_empty()))
+            .filter(|(_, e)| {
+                e.ship.as_ref().is_some_and(|part| {
+                    rules.interior(e.content).is_some_and(|si| !si.interior.lifts.is_empty()) && (reference || !part.lifts.is_empty())
+                })
+            })
             .map(|(id, _)| *id)
             .collect();
+        // No lift moves a walker or a ship: the walkers are indexed once for the stage, when a lift first asks.
+        let index = std::cell::OnceCell::new();
         for id in ids {
+            let near = if reference { Near::scan(id) } else { Near::indexed(id, &index) };
+            let near = &near;
             let (si, mut doors, mut lifts) = self.rows(id);
             for l in 0..si.interior.lifts.len() as u32 {
                 let before = si.lift(&lifts, l);
                 let mut row = before.clone();
-                self.lift_arm(id, &si, &mut doors, &lifts, l, &mut row, k);
+                self.lift_arm(id, &si, &mut doors, &lifts, l, &mut row, k, near);
                 let disp = Self::carriage_offset(&si, l, &row, k) - Self::carriage_offset(&si, l, &before, k.saturating_sub(1));
                 row.disp = disp;
                 si.set_lift(&mut lifts, l, row);
@@ -307,6 +327,7 @@ impl<M: FlightModel> World<M> {
         l: u32,
         row: &mut crate::aboard::LiftRow,
         k: u64,
+        near: &Near<'_>,
     ) {
         let data = &si.interior.lifts[l as usize];
         let offsets = &si.lifts[l as usize].offsets;
@@ -320,7 +341,7 @@ impl<M: FlightModel> World<M> {
                 if let Some(i) = row.queue.iter().position(|q| u32::from(q.stop) == row.at) {
                     row.queue.remove(i);
                     if row.phase == phase::IDLE {
-                        self.lift_doors(id, si, doors, lifts, l, row.at, true, k);
+                        self.lift_doors(id, si, doors, lifts, l, row.at, true, k, near);
                         begin(row, phase::OPENING);
                     }
                     return;
@@ -330,7 +351,7 @@ impl<M: FlightModel> World<M> {
                     let dwell = k.saturating_sub(row.start) >= u64::from(data.open_wait_ticks);
                     let batch = k.saturating_sub(first.since) >= u64::from(data.queue_wait_ticks);
                     if dwell && batch {
-                        self.lift_doors(id, si, doors, lifts, l, row.at, false, k);
+                        self.lift_doors(id, si, doors, lifts, l, row.at, false, k, near);
                         begin(row, phase::CLOSING);
                     }
                 } else if let Some(s) = Self::choose_target(si, l, row) {
@@ -356,7 +377,7 @@ impl<M: FlightModel> World<M> {
                 // (a) its own doors.
                 if !Self::doors_settled(si, doors, l, row.at, false, k) {
                     if k == row.start.saturating_add(1) {
-                        self.lift_doors(id, si, doors, lifts, l, row.at, false, k);
+                        self.lift_doors(id, si, doors, lifts, l, row.at, false, k, near);
                     }
                     return;
                 }
@@ -376,7 +397,7 @@ impl<M: FlightModel> World<M> {
                                         _ => false,
                                     };
                                     if opens && !r.target_open && !si.moving(v.aperture, &r, k) {
-                                        self.set_target(id, si, doors, lifts, v.aperture, true, k);
+                                        self.set_target(id, si, doors, lifts, v.aperture, true, k, near);
                                         started = true;
                                     }
                                 }
@@ -395,7 +416,7 @@ impl<M: FlightModel> World<M> {
                     Shaft::Clear => {}
                 }
                 // (c) walkers in the leg's path (F8's own, Declared).
-                if self.walkers_in_leg(id, si, l, row) {
+                if self.walkers_in_leg(id, si, l, row, near) {
                     return;
                 }
                 // (d) the departure, with the ground contact.
@@ -419,12 +440,12 @@ impl<M: FlightModel> World<M> {
                 row.at_offset = row.to_offset;
                 for g in &data.gateways {
                     if (g.arrived >> row.at) & 1 == 1 {
-                        self.set_target(id, si, doors, lifts, g.aperture, false, k);
+                        self.set_target(id, si, doors, lifts, g.aperture, false, k, near);
                     }
                 }
                 let at = row.at;
                 row.queue.retain(|q| u32::from(q.stop) != at);
-                self.lift_doors(id, si, doors, lifts, l, row.at, true, k);
+                self.lift_doors(id, si, doors, lifts, l, row.at, true, k, near);
                 begin(row, phase::OPENING);
             }
             phase::OPENING if Self::doors_settled(si, doors, l, row.at, true, k) => {
@@ -477,9 +498,26 @@ impl<M: FlightModel> World<M> {
     /// Stage 6's door work for every live ship (§6.2), in persistent-id order: sensor occupancy, expiry, the deferral
     /// re-checks, then the settling write.
     pub(super) fn stage_6_doors(&mut self, k: u64) {
+        let reference = reference_stages();
         let ids: Vec<PersistId> =
             self.exec.states().iter().filter(|(_, e)| e.ship.is_some()).map(|(id, _)| *id).collect();
+        // Nothing here moves a walker or a ship: the walkers are indexed once for the stage (holistic review CORE-4).
+        let index = std::cell::OnceCell::new();
         for id in ids {
+            let near = if reference { Near::scan(id) } else { Near::indexed(id, &index) };
+            let near = &near;
+            if !reference {
+                let e = &self.exec.states()[&id];
+                let part = e.ship.as_ref().expect("a ship");
+                let si = self.exec.ruleset().interior(e.content).expect("a vehicle ordinal");
+                // A ship without apertures has no door work. A ship whose aperture rows are all initial and which no
+                // walker is near has none either: no sensor is occupied; an initial row was not opened by a sensor, is
+                // not deferred and is settled, so expiry, the deferral re-check and the settling write leave it as it
+                // is; and no collision changes, so the activation check finds nothing.
+                if si.interior.apertures.is_empty() || (part.apertures.is_empty() && self.near(near).is_empty()) {
+                    continue;
+                }
+            }
             let (si, mut doors, lifts) = self.rows(id);
             if si.interior.apertures.is_empty() {
                 continue;
@@ -487,8 +525,8 @@ impl<M: FlightModel> World<M> {
             let before = doors.clone();
             // (1) occupancy, per sensor in data order.
             if !si.interior.sensors.is_empty() {
-                let boxes = self.walker_boxes(id);
-                for sensor in si.interior.sensors.clone() {
+                let boxes = self.walker_boxes(near);
+                for sensor in &si.interior.sensors {
                     let lo = sensor.lo_mm.map(|v| i128::from(v) * position::PER_MM);
                     let hi = sensor.hi_mm.map(|v| i128::from(v) * position::PER_MM);
                     let occupied = boxes.iter().any(|b| (0..3).all(|i| b.lo[i] <= hi[i] && lo[i] <= b.hi[i]));
@@ -514,7 +552,7 @@ impl<M: FlightModel> World<M> {
                     let row = si.door(&doors, a);
                     if row.by_sensor && row.sensor_last < k && k - row.sensor_last > u64::from(row.sensor_delay) {
                         if row.target_open {
-                            self.set_target(id, &si, &mut doors, &lifts, a, false, k);
+                            self.set_target(id, &si, &mut doors, &lifts, a, false, k, near);
                         }
                         let mut row = si.door(&doors, a);
                         row.by_sensor = false;
@@ -525,7 +563,7 @@ impl<M: FlightModel> World<M> {
             // The deferral re-checks, at this tick's end.
             for a in 0..si.interior.apertures.len() as u32 {
                 let mut row = si.door(&doors, a);
-                if row.deferred && !self.doorway_occupied(id, &si, &lifts, a, k) {
+                if row.deferred && !self.doorway_occupied(id, &si, &lifts, a, k, near) {
                     si.release_deferral(a, &mut row, k);
                     si.set_door(&mut doors, a, row);
                 }
@@ -542,7 +580,7 @@ impl<M: FlightModel> World<M> {
                 let was = si.collision_open(a, &si.door(&before, a), k);
                 let now = si.collision_open(a, &si.door(&doors, a), k);
                 if was != now {
-                    for w in self.walkers_meeting(id, &si, &lifts, a, now, 0.5, k, false) {
+                    for w in self.walkers_meeting(id, &si, &lifts, a, now, 0.5, k, false, near) {
                         if self.walk_tick.overlapped.insert(w) {
                             self.walk_counts.overlaps = self.walk_counts.overlaps.saturating_add(1);
                         }

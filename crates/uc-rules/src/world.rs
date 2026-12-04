@@ -55,6 +55,8 @@ pub struct World<M: FlightModel = Reference> {
     walk_tick: walk_rules::WalkTick,
     walk_counts: walk_rules::WalkCounts,
     begun: u64,
+    /// The entities the doors' and lifts' walker queries have examined (a diagnostic, never state).
+    walker_scans: std::sync::atomic::AtomicU64,
 }
 
 /// Spatial work and a leg's operations, counted for WP-F6 §12's transit test. Diagnostics only.
@@ -351,8 +353,41 @@ pub enum GravitySource {
 /// source frame.
 struct Walk {
     source: GravitySource,
-    climbed: Vec<u32>,
+    climbed: Chain,
     at: Exact,
+}
+
+/// Frames in chain order, held on the stack (holistic review CORE-3: the gravity walk and the frame chains run for
+/// every entity every tick). A chain to the root holds at most `limits::DEPTH + 1` frames, and [`World::chain`] refuses
+/// one longer after pushing one more.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Chain {
+    len: usize,
+    frames: [u32; limits::DEPTH + 2],
+}
+impl Default for Chain {
+    fn default() -> Self {
+        Self { len: 0, frames: [0; limits::DEPTH + 2] }
+    }
+}
+impl Chain {
+    fn push(&mut self, frame: u32) {
+        self.frames[self.len] = frame;
+        self.len += 1;
+    }
+}
+impl std::ops::Deref for Chain {
+    type Target = [u32];
+    fn deref(&self) -> &[u32] {
+        &self.frames[..self.len]
+    }
+}
+impl IntoIterator for Chain {
+    type Item = u32;
+    type IntoIter = std::iter::Take<std::array::IntoIter<u32, { limits::DEPTH + 2 }>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.frames.into_iter().take(self.len)
+    }
 }
 
 /// Closed containment in a grid's extent (WP-F3 §5.3): per axis first, so the sphere's squares stay within `i128`.
@@ -417,6 +452,7 @@ impl<M: FlightModel> World<M> {
             counters: Default::default(),
             walk_tick: Default::default(),
             walk_counts: Default::default(),
+            walker_scans: Default::default(),
             begun: 0,
             exec: Executor::new(rules, seed),
             registry: Registry {
@@ -771,8 +807,8 @@ impl<M: FlightModel> World<M> {
     }
 
     /// A frame's chain to the root, the frame first (the root excluded).
-    fn chain(&self, mut frame: u32) -> Option<Vec<u32>> {
-        let mut out = Vec::new();
+    fn chain(&self, mut frame: u32) -> Option<Chain> {
+        let mut out = Chain::default();
         while frame != ROOT {
             out.push(frame);
             frame = self.registry.frames.get(&frame)?.parent;
@@ -895,9 +931,9 @@ impl<M: FlightModel> World<M> {
         Counters::bump(&self.counters.walks);
         let out = |climbed| Walk { source: GravitySource::OutOfRange, climbed, at: [0; 3] };
         if !position::in_range(pos) || !self.registry.frames.contains_key(&frame) {
-            return out(vec![]);
+            return out(Chain::default());
         }
-        let mut climbed = Vec::new();
+        let mut climbed = Chain::default();
         let (mut f, mut p) = (frame, pos);
         loop {
             // WP-F8 §5.1: a ship frame whose `interior` grid has a nonzero, non-inheriting gravity is its source over the
@@ -1047,8 +1083,10 @@ impl<M: FlightModel> World<M> {
     /// stage 6 (`None` for any other entity).
     fn crossings(&mut self, id: PersistId, spins: &Spins, walker: Option<bool>) {
         Counters::bump(&self.counters.crossings);
+        // The entity is read in place and copied only for a step that is taken (holistic review CORE-3: almost no
+        // tick crosses anything).
         for _ in 0..=limits::DEPTH {
-            let e = self.exec.states()[&id].clone();
+            let e = &self.exec.states()[&id];
             let Some(rule) = self.content.body(e.frame) else { break };
             if !rule.beyond_exit_band(e.pos) {
                 break;
@@ -1056,14 +1094,17 @@ impl<M: FlightModel> World<M> {
             let parent = self.registry.frames[&e.frame].parent;
             let moved = match walker {
                 Some(grounded) => self.walker_relocate(id, parent, spins, true, grounded),
-                None => self.relocate(id, &e, parent, spins),
+                None => {
+                    let e = e.clone();
+                    self.relocate(id, &e, parent, spins)
+                }
             };
             if !moved {
                 return;
             }
         }
         for _ in 0..=limits::DEPTH {
-            let e = self.exec.states()[&id].clone();
+            let e = &self.exec.states()[&id];
             // The containment test's candidate is the position committed (code review r4): carried once.
             let into = self.content.child_bodies(e.frame).iter().copied().find_map(|b| {
                 let rule = self.content.body(b).expect("a child body");
@@ -1075,7 +1116,10 @@ impl<M: FlightModel> World<M> {
             let Some((into, link, c)) = into else { break };
             let moved = match walker {
                 Some(grounded) => self.walker_relocate(id, into, spins, true, grounded),
-                None => self.enter(id, &e, into, &link, c),
+                None => {
+                    let e = e.clone();
+                    self.enter(id, &e, into, &link, c)
+                }
             };
             if !moved {
                 return;
@@ -1097,8 +1141,8 @@ impl<M: FlightModel> World<M> {
                 return None;
             }
         }
-        let below: Vec<u32> = down.iter().copied().take_while(|&f| f != common).collect();
-        for &f in below.iter().rev() {
+        let below = down.iter().take_while(|&&f| f != common).count();
+        for &f in down[..below].iter().rev() {
             m = self.link(f, spins)?.down(m)?;
             if !bounded(&m) {
                 return None;
@@ -1452,6 +1496,7 @@ impl<M: FlightModel> World<M> {
             counters: Default::default(),
             walk_tick: Default::default(),
             walk_counts: Default::default(),
+            walker_scans: Default::default(),
             begun: tick,
         };
         for (&id, frame) in &world.registry.frames {
@@ -1578,6 +1623,10 @@ pub use aboard_rules::{ApertureView, LiftView};
 /// WP-F8: the walkers in the tick (`UC_WALK`, stages 3–5, stage 6 crossings, the walker relocation).
 #[path = "world_walk.rs"]
 mod walk_rules;
+
+#[cfg(test)]
+#[path = "world_stage_tests.rs"]
+mod stage_tests;
 pub use walk_rules::WalkCounts;
 
 /// WP-F8 §8 at runtime (note i29): a seat exit's floor against the walker's full contact set.

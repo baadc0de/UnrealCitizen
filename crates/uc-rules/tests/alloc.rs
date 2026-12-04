@@ -91,3 +91,44 @@ fn the_state_hash_allocates_nothing() {
     assert_eq!(again, first);
     assert_eq!(n, 0, "state_hash allocated {n} times");
 }
+
+/// The walk bundle (`ucsim/builtin/walk.pack`): a ship with a lift, a free door and a sensor; a hangar; the actor.
+fn walk_content() -> Arc<Content> {
+    let (bundle, digest) = Bundle::decode(include_bytes!("../../ucsim/builtin/walk.pack")).unwrap();
+    Arc::new(Content::new(bundle, *digest.as_bytes(), &Requirements::rules()).unwrap())
+}
+
+/// The allocations of one tick of `n` idle ships at rest at the root (each with a lift, a door and a sensor, every row
+/// initial) and one walker standing in the hangar.
+fn idle_tick_allocations(n: u64) -> u64 {
+    let mut w: World = World::new(walk_content(), UniverseSeed([1; 32])).unwrap();
+    for i in 0..n {
+        assert_eq!(w.apply(&ship(1_000 + i, i as i64 * 100_000), Tick(1)).code, Code::Applied);
+    }
+    let walker = Op::Create(Create {
+        id: Some(PersistId(7)),
+        kind: Kind::Walker,
+        frame: 1,
+        content: 0,
+        pos_mm: [0, 0, 10],
+        vel_mm_s: [0; 3],
+        orientation: [0, 0, 0, 1 << 30],
+    });
+    assert_eq!(w.apply(&walker, Tick(1)).code, Code::Applied);
+    for tick in 1..=30 {
+        w.advance(Tick(tick));
+    }
+    allocations(|| w.advance(Tick(31))).0
+}
+
+/// CORE-3, CORE-4: a ship with nothing to do costs the tick's crossings, lifts and doors no allocation. Each further
+/// idle ship adds fewer than two allocations to a tick; what it still adds is `advance`'s own snapshot (the ship's
+/// pose and its lifts' offsets, one `Vec` a ship), which this change leaves alone. Before, stage 6 alone cloned each
+/// ship's sensor list (two allocations) and the tick took 3.4 allocations a ship.
+#[test]
+fn an_idle_ship_adds_no_stage_allocations() {
+    let (few, many) = (idle_tick_allocations(100), idle_tick_allocations(700));
+    let per_ship = (many - few) as f64 / 600.0;
+    println!("allocations a tick: {few} at 100 ships, {many} at 700: {per_ship:.2} a ship");
+    assert!(per_ship < 2.0, "{per_ship:.2} allocations a tick for each idle ship");
+}
