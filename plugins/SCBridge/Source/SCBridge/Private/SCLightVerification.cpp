@@ -189,7 +189,8 @@ bool FSCLights::Verify(ASCVehicle* Vehicle)
         OK &= State.bFallbackShadow == Want.Shadow;
         // The authored rule (WP-L1), or every light (the look, D15) while MegaLights is active.
         OK &= bool(Light->CastShadows) ==
-              FSCLights::CastsShadow(Want.Shadow, USCViewerSettings::Get()->bShadowAllLights, Vehicle->bMegaLightsActive);
+              FSCLights::CastsShadow(Want.Shadow, USCViewerSettings::Get()->bShadowAllLights,
+                                     FSCLights::AffordsEveryShadow(Vehicle->bMegaLightsActive));
         Disabled += !Light->IsVisible();
         Fallback += Want.Shadow;
         Shadowed += bool(Light->CastShadows);

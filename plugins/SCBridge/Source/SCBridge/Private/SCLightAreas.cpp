@@ -368,7 +368,8 @@ int32 FSCLightAreas::ConfineLights(ASCVehicle* Vehicle, int32* OutInside, int32*
     {
         // The look (D15) confines nothing: every light is shadowed there, so walls contain the light. Without MegaLights
         // only the authored casters are (FSCLights::CastsShadow), and the rooms' channels do what the walls cannot.
-        const bool bConfine = FSCLights::ConfinesToRooms(USCViewerSettings::Get()->bConfineLightsToRooms, SCLightJson::MegaLightsActive());
+        const bool bConfine = FSCLights::ConfinesToRooms(USCViewerSettings::Get()->bConfineLightsToRooms,
+                                                         FSCLights::AffordsEveryShadow(SCLightJson::MegaLightsActive()));
         for (const FSCImportedLightState& State : Vehicle->LightStates)
         {
             ULightComponent* Light = State.Component;

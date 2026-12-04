@@ -31,6 +31,11 @@ public:
     {
         return bConfineLightsToRooms || !bMegaLightsActive;
     }
+    /** What the two rules above take as "MegaLights active": whether it is on this machine (SCLightJson::MegaLightsActive,
+     *  kept per vehicle in bMegaLightsActive), or the diagnostic `sc.Look.ShadowAll 2`, which for this session treats every
+     *  machine as if it were: every light a virtual shadow map and nothing confined without MegaLights, the fallback of
+     *  before holistic review REND-7, for an A/B of the rule on one machine. */
+    static bool AffordsEveryShadow(bool bMegaLightsActive);
     /** The light policy of the machine the vehicle now runs on (after every load; a prepared level saved the policy of the
      *  machine that prepared it): Vehicle->bMegaLightsActive, each local light's shadow (CastsShadow) and each light's
      *  lighting channels (FSCLightAreas::ConfineLights). */

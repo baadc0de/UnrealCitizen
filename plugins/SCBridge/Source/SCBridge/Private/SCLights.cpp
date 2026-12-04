@@ -212,22 +212,42 @@ bool FSCLights::ApplyState(ASCVehicle* Vehicle, int32 Index, FName StateKey)
     ApplyStyle(Vehicle, Index);
     return true;
 }
+static bool GShadowAllWithoutMegaLights = false; // sc.Look.ShadowAll 2: the diagnostic, for this session
+bool FSCLights::AffordsEveryShadow(bool bMegaLightsActive)
+{
+    return bMegaLightsActive || GShadowAllWithoutMegaLights;
+}
 void FSCLights::RefreshShadows(ASCVehicle* Vehicle)
 {
     Vehicle->bMegaLightsActive = MegaLightsActive();
-    const bool bShadowAll = USCViewerSettings::Get()->bShadowAllLights;
+    const bool bShadowAll = USCViewerSettings::Get()->bShadowAllLights, bAffords = AffordsEveryShadow(Vehicle->bMegaLightsActive);
     for (const auto& State : Vehicle->LightStates)
         if (auto* Local = Cast<ULocalLightComponent>(State.Component))
-            Local->SetCastShadows(CastsShadow(State.bFallbackShadow, bShadowAll, Vehicle->bMegaLightsActive));
+            Local->SetCastShadows(CastsShadow(State.bFallbackShadow, bShadowAll, bAffords));
     FSCLightAreas::ConfineLights(Vehicle);
 }
 
 static FAutoConsoleCommandWithWorldAndArgs GSCLookShadowAll(
     TEXT("sc.Look.ShadowAll"),
-    TEXT("sc.Look.ShadowAll <0|1>: every ship light casts shadows (the look; only while MegaLights is active) or only the authored casters"),
+    TEXT("sc.Look.ShadowAll <0|1|2>: 1 every ship light casts shadows while MegaLights is active (the look), 0 only the authored "
+         "casters, 2 every light also without MegaLights and nothing confined (diagnostic, this session: the fallback before REND-7)"),
     FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World) {
-        USCViewerSettings::Get()->bShadowAllLights = !Args.IsValidIndex(0) || FCString::Atoi(*Args[0]) != 0;
-        int32 Vehicles = 0;
-        for (TActorIterator<ASCVehicle> It(World); It; ++It, ++Vehicles) FSCLights::RefreshShadows(*It);
-        UE_LOG(LogTemp, Display, TEXT("LOOK shadow_all=%d vehicles=%d"), USCViewerSettings::Get()->bShadowAllLights, Vehicles);
+        const int32 Mode = Args.IsValidIndex(0) ? FCString::Atoi(*Args[0]) : 1;
+        USCViewerSettings::Get()->bShadowAllLights = Mode != 0;
+        GShadowAllWithoutMegaLights = Mode == 2;
+        int32 Vehicles = 0, Lights = 0, Casting = 0, Confined = 0;
+        for (TActorIterator<ASCVehicle> It(World); It; ++It, ++Vehicles)
+        {
+            FSCLights::RefreshShadows(*It);
+            for (const auto& State : It->LightStates)
+                if (const ULightComponent* Light = State.Component)
+                {
+                    ++Lights;
+                    Casting += bool(Light->CastShadows);
+                    Confined += !(Light->LightingChannels.bChannel0 && Light->LightingChannels.bChannel1 && Light->LightingChannels.bChannel2);
+                }
+        }
+        UE_LOG(LogTemp, Display, TEXT("LOOK shadow_all=%d without_megalights=%d megalights_active=%d vehicles=%d lights=%d casting=%d confined=%d"),
+               USCViewerSettings::Get()->bShadowAllLights, GShadowAllWithoutMegaLights, SCLightJson::MegaLightsActive(), Vehicles, Lights, Casting,
+               Confined);
     }));

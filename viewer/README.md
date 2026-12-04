@@ -17,6 +17,13 @@ The Lumen World Cache is off for now (plan D13); verification and the World Cach
 [verification/WP-U59.md](verification/WP-U59.md). The shader patches of plan D14 (`ue/EnginePatches`, written for the binary
 engine) are gone: WP-E1 replaced them with engine features (light falloff E1-2, projector shape E1-3, the game's SSDO E1-7:
 `SSDO*` post-process settings and `r.SSDO*`, always on in the look since 2026-11-19; `sc.Look.SSDO game|off` switches it for one session, diagnostics only).
+The SSDO is the one owner of contact occlusion at every scene size (plan D15, 2026-12-04): Lumen's traced short-range AO, which it
+does not replace, is off unless `sc.Look.ShortRangeAO 1` asks for it for one session.
+An interactive run is capped at 60 frames per second (`USCViewerSettings::FrameRateLimit`, saved; 0 = none), so the player does not
+hold the GPU at 100 % beside a stream encoder. `sc.Look.FrameCap <fps>` changes it for one session (0 = none, -1 = the setting
+again); the engine's own frame rate limit, when the user set one, replaces it; `t.MaxFPS <n>` at the console or on the command
+line outranks all of them (routes set `t.MaxFPS 0`). The editor (PIE), `-unattended`, agent-mode (the RPC harness without
+`-Visible`), `-nullrhi`, benchmark and `-SCScript` runs are never capped.
 Glass reflectance is a look value too (2026-11-19, [verification/WP-U3b.md](verification/WP-U3b.md) §14.9): every glass
 instance reflects `max(F0 × GlassReflectanceScale, GlassReflectanceFloor)` (the floor only where the game's F0 is not 0),
 `USCViewerSettings` defaults, not saved; `sc.Look.GlassReflectance <scale> [<floor>]` sets both for one session
@@ -267,7 +274,7 @@ What the download renders:
   - Contact occlusion is the game's SSDO at every scene size; traced Lumen short-range AO only as the diagnostic `sc.Look.ShortRangeAO 1` (`SCLook::UpdateShortRangeAO`).
 - **Without it ("Basic lighting", `SCLook::ApplyBasicLighting`):**
   - MegaLights and ray-traced Lumen switch themselves off.
-  - Only the lights the game authored as shadow casters keep a virtual shadow map (`FSCLights::CastsShadow`; the look's "every light casts" needs MegaLights), with up to 32 filtered per pixel (`r.Shadow.Virtual.OnePassProjection.MaxLightsPerPixel`). Area-only lights are confined to their room's lighting channel in exchange (`FSCLights::ConfinesToRooms`, the WP-L1 rule), since an unshadowed light would pass through walls.
+  - Only the lights the game authored as shadow casters keep a virtual shadow map (`FSCLights::CastsShadow`; the look's "every light casts" needs MegaLights), with up to 32 filtered per pixel (`r.Shadow.Virtual.OnePassProjection.MaxLightsPerPixel`). Area-only lights are confined to their room's lighting channel in exchange (`FSCLights::ConfinesToRooms`, the WP-L1 rule), since an unshadowed light would pass through walls. `sc.Look.ShadowAll 2` puts the earlier fallback back for one session (every light a virtual shadow map, nothing confined), for an A/B.
   - The game's SSDO stays on.
   - Lumen GI and reflections trace the screen only: no distance fields means no world-space traces.
   - Dynamic resolution keeps the GPU time within 60 fps (its 15 ms target: 16.7 ms less the engine's 10 % headroom) between 50 % and 100 %, with TSR (DLSS is not in the release). It cannot help a CPU-bound frame. `r.ScreenPercentage` has no effect while it runs; RPC `/screenshot` and `/record` hold it at full resolution while they capture.

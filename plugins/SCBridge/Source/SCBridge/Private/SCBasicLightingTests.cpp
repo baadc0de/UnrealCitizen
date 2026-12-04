@@ -64,6 +64,8 @@ bool FSCBasicLightingShadows::RunTest(const FString&)
     TestTrue(TEXT("the look without MegaLights: confined"), FSCLights::ConfinesToRooms(false, false));
     TestTrue(TEXT("the setting confines with MegaLights"), FSCLights::ConfinesToRooms(true, true));
     TestTrue(TEXT("the setting confines without MegaLights"), FSCLights::ConfinesToRooms(true, false));
+    TestTrue(TEXT("MegaLights affords every shadow"), FSCLights::AffordsEveryShadow(true));
+    if (!TestFalse(TEXT("no MegaLights does not (the sc.Look.ShadowAll 2 diagnostic is off)"), FSCLights::AffordsEveryShadow(false))) return false;
 
     // The look as shipped (D15): every light casts, no room confinement. Both hold only while MegaLights traces the shadows.
     USCViewerSettings* Settings = USCViewerSettings::Get();
