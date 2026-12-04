@@ -78,7 +78,9 @@ if ($Full) {
     if (-not $DryRun) {
         Push-Location $root
         $saved = Enter-ScriptEnvironment $cargoEnv
-        try { $p4k = & cargo run -q --locked -p scbridge-ffi --example discover 2>$null; $found = $LASTEXITCODE } finally { Exit-ScriptEnvironment $saved; Pop-Location }
+        # Judged by its exit code (a stderr line under Stop would be a terminating error in Windows PowerShell).
+        $ErrorActionPreference = 'Continue'
+        try { $p4k = & cargo run -q --locked -p scbridge-ffi --example discover 2>$null; $found = $LASTEXITCODE } finally { $ErrorActionPreference = 'Stop'; Exit-ScriptEnvironment $saved; Pop-Location }
         if ($found -ne 0) { throw "-Full needs the installed Data.p4k (scbridge-ffi's discover example exited $found): the archive tests would pass without checking" }
         Write-Host "archive: $p4k"
     }
@@ -91,7 +93,7 @@ if ($Full) {
 $bins = @()
 if (-not $tests -and -not $Lib -and $packages.Count -eq 1 -and $Expr -match '^\s*binary\(\s*=\s*([\w-]+)\s*\)\s*$') {
     $binary = $Matches[1]
-    $meta = (& cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $root 'Cargo.toml')) | ConvertFrom-Json
+    $meta = (& { $ErrorActionPreference = 'Continue'; & cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $root 'Cargo.toml') }) | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed (is the StarBreaker submodule checked out?)' }
     $derived = @()
     foreach ($t in @(($meta.packages | Where-Object { $_.name -eq $packages[0] }).targets)) {
@@ -144,6 +146,9 @@ if ($DryRun) { exit 0 }
 $start = Get-Date
 Push-Location $root
 $saved = Enter-ScriptEnvironment $cargoEnv
-try { & cargo @argv; $code = $LASTEXITCODE } finally { Exit-ScriptEnvironment $saved; Pop-Location }
+# cargo and nextest report on stderr and through the exit code: with this script's error stream redirected by an
+# in-process caller, Windows PowerShell would turn the first such line into a terminating error under Stop.
+$ErrorActionPreference = 'Continue'
+try { & cargo @argv; $code = $LASTEXITCODE } finally { $ErrorActionPreference = 'Stop'; Exit-ScriptEnvironment $saved; Pop-Location }
 Write-Host "test.ps1: exit=$code seconds=$([int]((Get-Date) - $start).TotalSeconds) (build and run)"
 exit $code

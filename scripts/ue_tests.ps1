@@ -265,7 +265,11 @@ try {
     foreach ($s in $steps) {
         $exe = $s[1]; $sargs = $s[2]
         $stepStart = Get-Date
-        & $exe @sargs
+        # A step reports through its exit code. cargo writes progress to stderr: when this script runs in-process
+        # with its error stream redirected (`& scripts/ue_tests.ps1 ... 2>&1`), Windows PowerShell would turn the
+        # first such line into a terminating error under Stop.
+        $ErrorActionPreference = 'Continue'
+        try { & $exe @sargs } finally { $ErrorActionPreference = 'Stop' }
         if ($LASTEXITCODE -ne 0) { throw "$($s[0]) failed ($LASTEXITCODE): the run would test stale or drifted artifacts" }
         Write-Host "rebuilt $($s[0]): seconds=$([int]((Get-Date) - $stepStart).TotalSeconds)"
     }

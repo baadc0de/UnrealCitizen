@@ -33,7 +33,7 @@ if (-not (Get-Command cargo-nextest -ErrorAction SilentlyContinue)) {
 }
 
 # The deterministic crates: workspace members without a path dependency (direct or through another member) into vendor/.
-$meta = (& cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $root 'Cargo.toml')) | ConvertFrom-Json
+$meta = (& { $ErrorActionPreference = 'Continue'; & cargo metadata --format-version 1 --no-deps --manifest-path (Join-Path $root 'Cargo.toml') }) | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed (is the StarBreaker submodule checked out?)' }
 $members = @{}; foreach ($p in $meta.packages) { $members[$p.name] = $p }
 $vendored = @{}
@@ -110,6 +110,7 @@ foreach ($l in $lines) {
     elseif ($l -match '\bskipped\b' -and $current) { $rows += [pscustomobject]@{ Test = $current; Measure = '(skipped)'; Result = $l.Trim() } }
 }
 $rustc = (& rustc -V)
+$ErrorActionPreference = 'Continue'   # git's warnings go to stderr; nothing below needs Stop
 # The head the numbers belong to, marked when the measured sources are not that commit's.
 $head = "$((& git -C $root rev-parse --short HEAD))$(if (& git -C $root status --porcelain -- crates Cargo.lock Cargo.toml) { '+dirty' })"
 $measures = @($rows | Where-Object Measure -ne '(skipped)').Count
