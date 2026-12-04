@@ -60,106 +60,26 @@ FString PackageFile(const FString& Package, const FString& Extension)
 {
     return FPaths::ConvertRelativePathToFull(FPackageName::LongPackageNameToFilename(Package, Extension));
 }
-/** A file changed for one check and restored byte for byte afterwards.
- *
- *  The files are a prepared scenario's own (a level, a pack, a stamp) and tracked ones (a scenario definition, a route):
- *  the original bytes are also on disk before anything is overwritten, so that an editor killed between the change and
- *  the restore (a time limit, a crash) loses nothing. The backup is `<Saved>/UCDeepBackups/<guid>.bak` with a
- *  `<guid>.path` beside it naming the file, written after the bytes (a `.path` means a whole backup). It is kept out
- *  of the changed file's own directory, which the checks under test enumerate. RecoverLeftBehind, called at the start
- *  of every test that changes files, puts back whatever an interrupted run left; the destructor does the same for a
- *  path through a test that did not reach its Restore. */
+/** A file changed for one check and restored byte for byte afterwards. */
 struct FChanged
 {
     FString File;
     TArray<uint8> Original;
-    FString Backup; // <dir>/<guid>, without extension; empty when no backup could be written (then nothing is changed)
     bool bHad = false;
-
-    static FString BackupDir() { return FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("UCDeepBackups"))); }
-
-    explicit FChanged(const FString& InFile) : File(InFile)
-    {
-        bHad = FFileHelper::LoadFileToArray(Original, *File);
-        if (!bHad) return;
-        const FString Stem = FPaths::Combine(BackupDir(), FGuid::NewGuid().ToString(EGuidFormats::Digits));
-        TArray<uint8> Written;
-        if (FFileHelper::SaveArrayToFile(Original, *(Stem + TEXT(".bak"))) && FFileHelper::LoadFileToArray(Written, *(Stem + TEXT(".bak"))) && Written == Original &&
-            FFileHelper::SaveStringToFile(File, *(Stem + TEXT(".path")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
-            Backup = Stem;
-        else
-            IFileManager::Get().Delete(*(Stem + TEXT(".bak")), false, true, true);
-    }
-    FChanged(const FChanged&) = delete;
-    FChanged& operator=(const FChanged&) = delete;
-    ~FChanged()
-    {
-        // A path that did not reach Restore (an early return): the file goes back and the backup with it.
-        if (!Backup.IsEmpty() && FPaths::FileExists(Backup + TEXT(".path"))) Restore();
-    }
-    /** True when the file may be overwritten: it was read and its bytes are on disk elsewhere. */
-    bool Safe() const { return bHad && !Backup.IsEmpty(); }
+    explicit FChanged(const FString& InFile) : File(InFile) { bHad = FFileHelper::LoadFileToArray(Original, *File); }
     bool Append(const TArray<uint8>& Extra) const
     {
         TArray<uint8> Bytes = Original;
         Bytes.Append(Extra);
-        return Safe() && FFileHelper::SaveArrayToFile(Bytes, *File);
+        return bHad && FFileHelper::SaveArrayToFile(Bytes, *File);
     }
-    bool Write(const FString& Text) const { return Safe() && FFileHelper::SaveStringToFile(Text, *File, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM); }
-    /** Other bytes in the file's place (a substituted pack). */
-    bool Replace(const TArray<uint8>& Bytes) const { return Safe() && FFileHelper::SaveArrayToFile(Bytes, *File); }
+    bool Write(const FString& Text) const { return bHad && FFileHelper::SaveStringToFile(Text, *File, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM); }
     bool Restore() const
     {
         TArray<uint8> Now;
-        if (!(bHad && FFileHelper::SaveArrayToFile(Original, *File) && FFileHelper::LoadFileToArray(Now, *File) && Now == Original)) return false;
-        // The backup goes only once the file is back, the `.path` first (without it the bytes are no backup).
-        if (!Backup.IsEmpty())
-        {
-            IFileManager::Get().Delete(*(Backup + TEXT(".path")), false, true, true);
-            IFileManager::Get().Delete(*(Backup + TEXT(".bak")), false, true, true);
-        }
-        return true;
-    }
-
-    /** Puts back every file whose backup an interrupted run left behind; returns false when one could not be restored
-     *  (its backup stays). `Restored` lists the files put back. */
-    static bool RecoverLeftBehind(TArray<FString>& Restored)
-    {
-        IFileManager& Files = IFileManager::Get();
-        const FString Dir = BackupDir();
-        TArray<FString> Found;
-        Files.FindFiles(Found, *FPaths::Combine(Dir, TEXT("*.path")), true, false);
-        bool bAll = true;
-        for (const FString& Name : Found)
-        {
-            const FString Stem = FPaths::Combine(Dir, FPaths::GetBaseFilename(Name));
-            FString Target;
-            TArray<uint8> Bytes, Now;
-            if (FFileHelper::LoadFileToString(Target, *(Stem + TEXT(".path"))) && !Target.IsEmpty() && FFileHelper::LoadFileToArray(Bytes, *(Stem + TEXT(".bak"))) &&
-                FFileHelper::SaveArrayToFile(Bytes, *Target) && FFileHelper::LoadFileToArray(Now, *Target) && Now == Bytes)
-            {
-                Restored.Add(Target);
-                Files.Delete(*(Stem + TEXT(".path")), false, true, true);
-                Files.Delete(*(Stem + TEXT(".bak")), false, true, true);
-            }
-            else bAll = false;
-        }
-        // Bytes without a `.path`: the run stopped before it changed the file.
-        Found.Reset();
-        Files.FindFiles(Found, *FPaths::Combine(Dir, TEXT("*.bak")), true, false);
-        for (const FString& Name : Found)
-            if (!FPaths::FileExists(FPaths::Combine(Dir, FPaths::GetBaseFilename(Name) + TEXT(".path")))) Files.Delete(*FPaths::Combine(Dir, Name), false, true, true);
-        return bAll;
+        return bHad && FFileHelper::SaveArrayToFile(Original, *File) && FFileHelper::LoadFileToArray(Now, *File) && Now == Original;
     }
 };
-/** At the start of a test that changes files: what an interrupted run left changed is put back first. */
-bool RecoverChangedFiles(FAutomationTestBase& Test)
-{
-    TArray<FString> Restored;
-    const bool bAll = FChanged::RecoverLeftBehind(Restored);
-    for (const FString& File : Restored) Test.AddInfo(TEXT("UCDEEP restored from an interrupted run's backup: ") + File);
-    return Test.TestTrue(TEXT("every file an interrupted run left changed is restored (see ") + FChanged::BackupDir() + TEXT(")"), bAll);
-}
 } // namespace
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSCLevelManifestTest, "UnrealCitizen.Prepare.LevelManifest", Flags)
@@ -172,7 +92,6 @@ bool FSCLevelManifestTest::RunTest(const FString&)
     const FString Levels[2] = {Root + TEXT("/Maps/F10ManifestFixtureA"), Root + TEXT("/Maps/F10ManifestFixtureB")};
     const FString Content = ContentDir();
     IFileManager& Files = IFileManager::Get();
-    if (!RecoverChangedFiles(*this)) return false;
     auto Clean = [&] {
         if (GEditor) GEditor->NewMap(false); // neither fixture level stays the editor world
         CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS, true);
@@ -307,8 +226,6 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
 {
     FString Id = TEXT("golem_showcase");
     FParse::Value(FCommandLine::Get(), TEXT("UCDeepScenario="), Id);
-    // Before anything is judged: a run killed between a change and its restore left a prepared file changed.
-    if (!RecoverChangedFiles(*this)) return false;
     // The writer prep ran (-SimPackCli=<exe> when the record was prepared with an explicit one), else the built target.
     FString Writer = FPaths::Combine(SCPrepareDeep::RepositoryRoot(), TEXT("target/debug/scviewer.exe"));
     if (FString Cli; FParse::Value(FCommandLine::Get(), TEXT("SimPackCli="), Cli) && !Cli.IsEmpty()) Writer = FPaths::ConvertRelativePathToFull(Cli);
@@ -416,7 +333,7 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
         if (TestTrue(TEXT("an environment pack to substitute"), !Record.Environments.IsEmpty() &&
                                                                     FFileHelper::LoadFileToArray(Other, *(Content + Record.Environments[0].Pack))))
         {
-            TestTrue(TEXT("the vehicle pack replaced (its bytes backed up first)"), Pack.Replace(Other));
+            FFileHelper::SaveArrayToFile(Other, *Pack.File);
             Refused(TEXT("a pack file replaced after prep"), Deep(Record), TEXT("scenario-verify refuses"));
             TestTrue(TEXT("restored"), Pack.Restore());
         }
@@ -436,7 +353,7 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
             TArray<uint8> Other;
             if (TestTrue(TEXT("a vehicle pack to substitute"), FFileHelper::LoadFileToArray(Other, *(Content + Record.Vehicles[0].Pack))))
             {
-                TestTrue(TEXT("the actor pack replaced (its bytes backed up first)"), Pack.Replace(Other));
+                FFileHelper::SaveArrayToFile(Other, *Pack.File);
                 Refused(TEXT("the actor pack replaced after prep"), Deep(Record), TEXT("scenario-verify refuses"));
             }
             TestTrue(TEXT("restored"), Pack.Restore());
@@ -504,7 +421,7 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
                 const FBlake3Hash Hash = FBlake3::HashBuffer(B.GetData(), uint64(B.Num() - 32));
                 FMemory::Memcpy(B.GetData() + B.Num() - 32, Hash.GetBytes(), 32);
                 Digest = BytesToHexLower(Hash.GetBytes(), sizeof(FBlake3Hash::ByteArray));
-                return F.Replace(B);
+                return FFileHelper::SaveArrayToFile(B, *F.File);
             };
             FUCPrepared R = Record;
             if (TestTrue(TEXT("the world section renamed in the world pack and the bundle (route name ") + RouteName + TEXT(")"),
@@ -649,7 +566,7 @@ bool FSCDeepRefusalsTest::RunTest(const FString&)
             TArray<uint8> NewVehicle, NewBundle;
             const bool bRead = FFileHelper::LoadFileToArray(NewVehicle, *FPaths::Combine(ChangeDir, FString::Printf(TEXT("vehicle-%d.ucpack"), Changed))) &&
                                FFileHelper::LoadFileToArray(NewBundle, *FPaths::Combine(ChangeDir, TEXT("bundle.ucpack"))) &&
-                               VehiclePack.Replace(NewVehicle) && BundlePack.Replace(NewBundle) &&
+                               FFileHelper::SaveArrayToFile(NewVehicle, *VehiclePack.File) && FFileHelper::SaveArrayToFile(NewBundle, *BundlePack.File) &&
                                FUCPrepared::SimPackDigest(VehiclePack.File, R.Vehicles[Changed].PackDigest, Why) &&
                                FUCPrepared::SimPackDigest(BundlePack.File, R.Bundle->Digest, Why);
             if (TestTrue(TEXT("the vehicle-change packs in place: ") + Why, bRead && R.Bundle->Digest != Record.Bundle->Digest))

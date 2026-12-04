@@ -89,8 +89,8 @@ inherit for all Rust that touches the vendored crates).
   checkout's path, feature set, flags or lock file): `cargo sweep --maxsize` does not know that layout and cleans
   nothing. The script removes, for workspace packages only, variant directories that are not the newest of their
   unit and were not written in the last 24 hours (`-Hours`); a unit's newest variant stays however old it is. It
-  also removes rustc's incremental caches (incremental compilation is off in the dev profile; they reached 15 GB),
-  a `<crate>-<id>` directory only when all of it is rustc's session layout.
+  only reports rustc's incremental caches (incremental compilation is off in the dev profile; they reached 15 GB):
+  delete `target/<profile>/incremental` by hand, with no build running.
   It removes only what is recognisably cargo's: in a recognised profile (a directory under the target, or under a
   target-triple directory, with cargo's `.cargo-lock` beside `build`), a directory named by a 16-digit unit hash
   whose `fingerprint` holds only unit fingerprints; anything else there is reported and left alone. It holds the
@@ -219,9 +219,11 @@ gate the PR needs: every gate a PR's verification lists runs on the head that is
     editor leaves running, and never returns on a machine where this editor started it), reads only the log of this
     launch, and kills an editor that outlives its time limit (`$env:UE_EDITOR_TIMEOUT_MIN` overrides every script's
     limit). A new script uses it; none calls `Start-Process -Wait` on the editor.
-  - A test that changes a prepared or tracked file for a check keeps the original bytes on disk first and restores
-    what an interrupted run left at its start (`FChanged` in `SCPrepareDeepTests.cpp`: backups under
-    `game/Saved/UCDeepBackups`): an editor killed at its time limit between the change and the restore loses nothing.
+  - Two tests change files for a check and restore them from memory before they end: `UnrealCitizen.Prepare.DeepRefusals`
+    (a prepared vehicle pack, the scenario definition under `game/Config`) and `LevelManifest`. An editor killed at its
+    time limit while one of them runs can leave a change behind; `Invoke-Editor` says so when it kills one. Repair:
+    `git status` / `git checkout -- game/Config` for the scenario definition, and prepare the scenario again for its
+    packs. (Kill-safe backups were tried and withdrawn in review; a follow-up.)
 - **Prep** (`-run=SCPrepare`) re-runs the pack writer for every pack of a scenario: re-prep **only the scenarios whose
   packs or record a change can alter**, after the last change that can alter them (a later fix that changes a pack or
   a record means prepping again; the final checks must see the head's artifacts). A warm archive cache makes a pack

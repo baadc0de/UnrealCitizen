@@ -19,9 +19,9 @@
 #     newest variant of a unit is never removed, however old it is.
 # Only what cargo made is a variant: a directory named by a unit hash (16 hex digits) whose `fingerprint` holds only
 # cargo's unit fingerprints. Any other directory in a package directory is reported and left alone, and directories
-# without a fingerprint (build scripts' OUT_DIRs) are kept. rustc's incremental caches
-# (`incremental\<crate>-<id>\s-...`; incremental compilation is off in the dev profile) are removed when the whole
-# directory is rustc's session layout; one holding any other file or directory, at any level, is kept. Uplifted artifacts (<profile>/*.exe, *.dll, examples) stay.
+# without a fingerprint (build scripts' OUT_DIRs) are kept. rustc's incremental caches (`<profile>\incremental`;
+# incremental compilation is off in the dev profile) are only reported, with their size: delete one by hand
+# (AGENTS.md "Building"). Uplifted artifacts (<profile>/*.exe, *.dll, examples) stay.
 # Removing a variant can only cost a rebuild: cargo checks fingerprints before it uses anything.
 #
 # The target itself must be a real directory: a `target` that is a junction to another checkout's is refused.
@@ -78,24 +78,6 @@ function Get-DirStat([string]$Path) {
     [pscustomobject]@{ Size = $size; Newest = $newest; Reparse = $reparse }
 }
 function Format-GB([long]$Bytes) { '{0:N2}' -f ($Bytes / 1GB) }
-
-# rustc's incremental cache of one crate, wholly: `<crate>-<id>` holds session directories `s-<time>-<id>-<hash>`
-# (or `...-working`) and their `s-<time>-<id>.lock` files, nothing else; a session directory holds files only, each
-# one rustc writes there (the dependency graph, the query cache, work products, metadata, object and bitcode files).
-# One name that is not of that layout, at either level, and the directory is not a cache: it is kept.
-function Test-IncrementalCache([string]$Dir) {
-    $sessionFile = '^(dep-graph(\.part)?\.bin|query-cache\.bin|work-products\.bin|thin-lto-past-keys\.bin|metadata\.rmeta|[0-9a-z]+(\.[0-9a-z-]+)?\.(o|obj|bc|dwo))$'
-    $sessions = 0
-    foreach ($e in Get-ChildItem -LiteralPath $Dir -Force) {
-        if (-not $e.PSIsContainer) { if ($e.Name -cnotmatch '^s-[0-9a-z]+-[0-9a-z]+\.lock$') { return $false }; continue }
-        if ($e.Name -cnotmatch '^s-[0-9a-z]+-[0-9a-z]+(-[0-9a-z]+)?(-working)?$') { return $false }
-        $sessions++
-        foreach ($f in Get-ChildItem -LiteralPath $e.FullName -Force) {
-            if ($f.PSIsContainer -or $f.Name -cnotmatch $sessionFile) { return $false }
-        }
-    }
-    return ($sessions -gt 0)
-}
 
 # cargo names a unit's directory by its 16-hex-digit metadata hash, and a unit's fingerprint file
 # `[<flavor>-]<target kind>-<target name>` (`lib-uc_rules`, `test-integration-test-walk_exit`,
@@ -167,25 +149,11 @@ foreach ($profileDir in $profiles) {
             Write-Host "BUSY $rel : its cargo lock could not be taken (a build holds it, or it is gone); skipped"
             continue
         }
-        # rustc's incremental caches: <profile>\incremental\<crate>-<id>\s-<session>... Each such directory is removed;
-        # anything else found there (another name, other content, a link) is left alone, and so is `incremental` itself.
+        # rustc's incremental caches are reported, never removed here (delete by hand: AGENTS.md "Building").
         $incremental = Join-Path $profileDir 'incremental'
-        if ((Test-Path -LiteralPath $incremental -PathType Container) -and (Test-Reparse $incremental)) { $skipped += "$rel\incremental (a link)" }
-        elseif (Test-Path -LiteralPath $incremental -PathType Container) {
-            $incBytes = [long]0; $incRemoved = [long]0; $incCount = 0; $incAll = 0
-            foreach ($c in Get-ChildItem -LiteralPath $incremental -Directory -Force) {
-                $incAll++
-                $s = Get-DirStat $c.FullName
-                $incBytes += $s.Size
-                if ($s.Reparse) { $skipped += "$rel\incremental\$($c.Name) (is or holds a link)"; continue }
-                if ($c.Name -cnotmatch '^[A-Za-z0-9_]+-[0-9a-z]+$' -or -not (Test-IncrementalCache $c.FullName)) { $skipped += "$rel\incremental\$($c.Name) (not an incremental cache)"; continue }
-                if ($Apply) {
-                    try { [IO.Directory]::Delete($c.FullName, $true); $incRemoved += $s.Size; $incCount++ }
-                    catch { $failed++; Write-Host "  could not remove $($c.FullName) : $($_.Exception.Message)" }
-                } else { $incRemoved += $s.Size; $incCount++ }
-            }
-            $total += $incBytes; $removedBytes += $incRemoved; $removedCount += $incCount
-            if ($incCount) { $rows += [pscustomobject]@{ Profile = $rel; Package = '(incremental)'; Variants = $incAll; Remove = $incCount; Bytes = $incBytes; RemoveBytes = $incRemoved } }
+        if (Test-Path -LiteralPath $incremental -PathType Container) {
+            $s = Get-DirStat $incremental
+            if ($s.Size -gt 0) { Write-Host "INCREMENTAL $rel\incremental : $(Format-GB $s.Size) GB (incremental compilation is off; delete it by hand if no build is running)" }
         }
         foreach ($pkg in Get-ChildItem -LiteralPath (Join-Path $profileDir 'build') -Directory -Force) {
             # A package directory that is a link holds another target's variants, under that target's locks.
