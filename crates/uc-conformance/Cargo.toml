@@ -17,6 +17,8 @@ uc-rules = { path = "../uc-rules" }
 uc-protocol = { path = "../uc-protocol" }
 uc-pack = { path = "../uc-pack" }
 uc-world-walk = { path = "../uc-world-walk" }
+# The landing witness's synthetic pad bases (WP-F7 §16), pinned as `uc-rules` pins it.
+libm = "=0.2.16"
 
 [dev-dependencies]
 # The test-only encoding-3 projection of the frozen baselines (WP-F6 §12).

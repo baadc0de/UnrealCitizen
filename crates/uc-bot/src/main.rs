@@ -56,6 +56,17 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
+    // WP-F7 §16 PR 1: a prepared scenario's content resources and §3.3's figures, compared across targets by
+    // `check_determinism.ps1 -Landing`.
+    if let [flag, record, rest @ ..] = args.as_slice()
+        && flag == "--content-resources"
+        && rest.len() <= 1
+    {
+        for line in uc_conformance::landing::route(record, rest.first().map(String::as_str))? {
+            println!("{line}");
+        }
+        return Ok(());
+    }
     // WP-F8 §8 (finding r12-3): a placement's resting transform on a pad, for the contact gate's pose witness.
     if let [flag, vehicle, environment, pad] = args.as_slice()
         && flag == "--resting"
@@ -85,7 +96,7 @@ fn run() -> Result<(), String> {
         [arg] if arg == "--perturbed" => vec![perturbed()],
         _ => {
             return Err(
-                "usage: uc-bot [--perturbed | --quantum-route RECORD [BUNDLE [PLACEMENT]] | --walk-c2 RECORD [BUNDLE] | --pack FILE | --landing VEHICLE ENVIRONMENT | --contact-gate VEHICLE ENVIRONMENT | --session-pack PACK DIGEST | --resting VEHICLE ENVIRONMENT PAD | --contact-compare VEHICLE ENVIRONMENT RULES UNREAL]".into(),
+                "usage: uc-bot [--perturbed | --quantum-route RECORD [BUNDLE [PLACEMENT]] | --walk-c2 RECORD [BUNDLE] | --content-resources RECORD [BUNDLE] | --pack FILE | --landing VEHICLE ENVIRONMENT | --contact-gate VEHICLE ENVIRONMENT | --session-pack PACK DIGEST | --resting VEHICLE ENVIRONMENT PAD | --contact-compare VEHICLE ENVIRONMENT RULES UNREAL]".into(),
             );
         }
     };
@@ -103,6 +114,9 @@ fn run() -> Result<(), String> {
         println!("{line}");
     }
     for line in uc_conformance::walk::witness() {
+        println!("{line}");
+    }
+    for line in uc_conformance::landing::witness() {
         println!("{line}");
     }
     let mut total = 0;
