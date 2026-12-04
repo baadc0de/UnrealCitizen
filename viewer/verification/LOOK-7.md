@@ -1,5 +1,9 @@
 # LOOK-7 — short-range AO by ray-tracing budget; the RSI Galaxy (2026-11-13)
 
+> 2026-12-04 (holistic review REND-1; plan D15): the rule below stands. The budget is now a constant
+> (`SCLook::TracedShortRangeAOMaxSegments`), no longer a saved setting. Where the AO is not traced, the game SSDO (on in
+> the look since 2026-11-19) replaces Lumen's screen-space short-range AO.
+
 ## Finding: traced short-range AO rebuilds the material SBT every frame on Vulkan
 
 LOOK-1 traced Lumen's short-range AO with hardware ray tracing (`r.Lumen.ScreenProbeGather.ShortRangeAO.HardwareRayTracing=1`,
