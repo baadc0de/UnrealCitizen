@@ -3620,15 +3620,21 @@ bool FUCIdentityPIEPublicationSubscriberTest::RunTest(const FString&)
     });
     ExpectSessionAgain(this, R);
     Do([R, H, H2] {
-        *H = R->Sim()->OnPublication.AddLambda([R](const FUCSimView&) {
-            if (++R->Values.FindOrAdd(TEXT("b.calls")) == 1) RestartFromCallback(R, TEXT("subscriber"));
-        });
-        // Review r7 #6: a second subscriber, after the restarting one: never handed a view of a session that is not the open one.
-        *H2 = R->Sim()->OnPublication.AddLambda([R](const FUCSimView& V) {
+        // Review r7 #6: two subscribers; whichever is called first for a publication restarts the session from it, and the
+        // other is never handed that (now closed) session's view (each checks before anything else).
+        auto Subscriber = [R](const FUCSimView& V) {
+            ++R->Values.FindOrAdd(TEXT("b.calls"));
             ++R->Values.FindOrAdd(TEXT("c.calls"));
             UUCSimSubsystem* S = R->Sim();
             if (!S || !S->HasSession() || V.SessionEpoch != S->SessionEpoch()) ++R->Values.FindOrAdd(TEXT("c.stale"));
-        });
+            if (!R->Values.Contains(TEXT("restarted")))
+            {
+                R->Values.Add(TEXT("restarted"), 1);
+                RestartFromCallback(R, TEXT("subscriber"));
+            }
+        };
+        *H = R->Sim()->OnPublication.AddLambda(Subscriber);
+        *H2 = R->Sim()->OnPublication.AddLambda(Subscriber);
     });
     Step(this, TEXT("B: the subscriber called"), 30, [R] { return R->Values.FindRef(TEXT("b.calls")) >= 1; });
     ExpectRestartedFromCallback(this, R, TEXT("subscriber"));
@@ -4172,6 +4178,34 @@ TSharedPtr<FJsonObject> CallRouteCaptured(FCaptureHost& Host, const FString& Pat
     }
     return Out;
 }
+/** PIE on the c2_hangar legacy fixture: the scenario running on the legacy session, its C2 loaded. */
+void BeginLegacyC2(FAutomationTestBase* T, const TSharedRef<FRun>& R)
+{
+    UUCSimSubsystem::SetToyForTests(false);
+    GAborted = false;
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    Do([] { StartPIE(1); });
+    Step(T, TEXT("the scenario running on the legacy session"), 900, [R] {
+        const TArray<UWorld*> Worlds = PieWorlds();
+        if (Worlds.Num() != 1) return false;
+        R->W = Worlds[0];
+        const UUCSimSubsystem* S = R->Sim();
+        const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(R->W.Get());
+        return S && S->HasSession() && !S->IsBundle() && S->View().Tick > 30 && Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Running &&
+               USCViewerSubsystem::Get(R->W.Get())->GetVehicle() && R->G() && R->G()->IsOpen();
+    });
+}
+/** An exterior door of A that no lift drives and no lift gateway uses (INDEX_NONE: none). */
+int32 LegacyExteriorDoor(const ASCVehicle& A)
+{
+    TSet<int32> Gateways;
+    for (const TSharedPtr<FSCLift>& L : A.Lifts)
+        for (const FSCLiftDoor& G : L->GatewayDoors) Gateways.Add(A.DoorForRig(G.Rig.Get()));
+    for (int32 I = 0; I < A.ShipDoors.Num(); ++I)
+        if (A.ShipDoors[I].Group == ESCShipDoorGroup::Exterior && A.Doors.IsValidIndex(I) && A.Doors[I].Rig && !A.IsLiftDriven(A.Doors[I].Rig.Get()) && !Gateways.Contains(I))
+            return I;
+    return INDEX_NONE;
+}
 /** After the scenario's session failed closed and a restart: the instance on the legacy session (the run ended its bundle). */
 void ToLegacy(FAutomationTestBase* T, const TSharedRef<FRun>& R, const FString& Why)
 {
@@ -4348,7 +4382,10 @@ bool FUCIdentityPIEFailNotPostponedTest::RunTest(const FString&)
         (*Ask)();
     });
     ExpectFailedClosed(this, R, TEXT("grant"));
-    Do([R] { R->Values.Add(TEXT("stop"), 1); }, true);
+    Do([R, Ask] {
+        R->Values.Add(TEXT("stop"), 1);
+        *Ask = nullptr; // (held until here: the chain's strong reference)
+    }, true);
     End(this);
     return true;
 }
@@ -4501,7 +4538,7 @@ bool FUCIdentityPIELedgerStopsOnFailureTest::RunTest(const FString&)
     });
     Step(this, TEXT("two awaiting its registration"), 300, [R] { const FUCPlacement* X = P(R, TEXT("two")); return X && X->bAwaitingRegister; });
     Do([this, R] {
-        R->Values.Add(TEXT("registrations"), uint64(R->Sim()->Identity().Registrations()));
+        R->Values.Add(TEXT("registrations"), uint64(R->Sim()->Identity().RegisterCalls()));
         R->G()->BusyNextShipReads(1); // the teardown's first wait: a busy row, waiting
         FString Error;
         TestTrue(TEXT("teardown of one"), R->Sim()->Identity().Teardown(R->Tokens[TEXT("one")], Error));
@@ -4511,7 +4548,7 @@ bool FUCIdentityPIELedgerStopsOnFailureTest::RunTest(const FString&)
     });
     ExpectFailedClosed(this, R, TEXT("grant"));
     Do([this, R] {
-        TestEqual(TEXT("no registration after the terminal read"), uint64(R->Sim()->Identity().Registrations()), R->Values[TEXT("registrations")]);
+        TestEqual(TEXT("no registrar call after the terminal read"), uint64(R->Sim()->Identity().RegisterCalls()), R->Values[TEXT("registrations")]);
     });
     Do([R] {
         if (R->Sim()) R->Sim()->Identity().InjectRegisterBusy(0);
@@ -4523,24 +4560,20 @@ bool FUCIdentityPIELedgerStopsOnFailureTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEDoorOrderRestartTest, "UnrealCitizen.Sim.Identity.PIE.DoorOrderRestart", Flags)
 bool FUCIdentityPIEDoorOrderRestartTest::RunTest(const FString&)
 {
-    // Review r7 #12: on the legacy session, a shared door's order queued behind a write in flight; the session restarts. The
-    // write is answered unknown, and the queued order is settled as its session's, never written through the replacement
-    // (before: issued through the replacement's arbiter).
-    if (!NeedsRoute(*this)) return true;
-    AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 1);
-    ExpectScenarioFailure(*this);
+    // Review r7 #12: on the legacy session (the c2_hangar legacy fixture), a shared door's order queued behind a write in
+    // flight; the session restarts. The write is answered unknown, and the queued order is settled as its session's, never
+    // written through the replacement (before: issued through the replacement's arbiter).
+    if (UUCSettings::Get()->ResolveScenario() != TEXT("c2_hangar") || !UUCSimSubsystem::LegacyFixture())
+    {
+        AddInfo(TEXT("UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy (door order restart)"));
+        return true;
+    }
     const TSharedRef<FRun> R = MakeShared<FRun>();
-    Begin(this, R);
-    ToLegacy(this, R, TEXT("test: onto the legacy session"));
+    BeginLegacyC2(this, R);
     Do([this, R] {
-        USCViewerSubsystem* V = USCViewerSubsystem::Get(R->W.Get());
-        ASCVehicle* A = V ? V->GetEnvironment() : nullptr;
-        if (!TestNotNull(TEXT("the environment"), A)) return;
-        int32 Door = INDEX_NONE;
-        for (int32 I = 0; I < A->Doors.Num() && Door == INDEX_NONE; ++I)
-            if (A->Doors[I].Rig && !A->IsLiftDriven(A->Doors[I].Rig.Get()) && SCGrants::DoorKey(*A, I).Kind == ESCGrantKind::Door && SCGrants::For(*A, ESCGrantKind::Door).IsShared())
-                Door = I;
-        if (!TestTrue(TEXT("a shared door of the environment"), Door != INDEX_NONE)) return;
+        ASCVehicle* A = USCViewerSubsystem::Get(R->W.Get())->GetVehicle();
+        const int32 Door = LegacyExteriorDoor(*A);
+        if (!TestTrue(TEXT("a shared exterior door of the C2"), Door != INDEX_NONE && SCGrants::DoorKey(*A, Door).Kind == ESCGrantKind::Door)) return;
         R->Values.Add(TEXT("door"), uint64(Door));
         FSCGrantView View;
         R->G()->Read(SCGrants::DoorKey(*A, Door), View);
@@ -4548,7 +4581,7 @@ bool FUCIdentityPIEDoorOrderRestartTest::RunTest(const FString&)
         R->G()->HoldQueue(true); // the first write stays in flight
         const bool bOpen = A->IsDoorOpen(Door);
         A->RequestDoorGrant(Door, bOpen ? ESCShipDoorAction::Close : ESCShipDoorAction::Open, A->ShipLinkPlayer(), {}, [R](const FString&) { ++R->Values.FindOrAdd(TEXT("first.calls")); }, false);
-        A->RequestDoorGrant(Door, ESCShipDoorAction::Lock, A->ShipLinkPlayer(), {}, [R](const FString& Why) {
+        A->RequestDoorGrant(Door, bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close, A->ShipLinkPlayer(), {}, [R](const FString& Why) {
             ++R->Values.FindOrAdd(TEXT("second.calls"));
             R->Values.Add(TEXT("second.refused"), Why.IsEmpty() ? 0 : 1);
         }, false);
@@ -4559,11 +4592,12 @@ bool FUCIdentityPIEDoorOrderRestartTest::RunTest(const FString&)
     Step(this, TEXT("both orders answered"), 30, [R] { return R->Values.FindRef(TEXT("first.calls")) >= 1 && R->Values.FindRef(TEXT("second.calls")) >= 1; });
     WaitMs(this, R, TEXT("two seconds more"), 2000);
     Do([this, R] {
-        ASCVehicle* A = USCViewerSubsystem::Get(R->W.Get())->GetEnvironment();
+        ASCVehicle* A = USCViewerSubsystem::Get(R->W.Get())->GetVehicle();
         FSCGrantView View;
         TestTrue(TEXT("read"), R->G()->Read(SCGrants::DoorKey(*A, int32(R->Values[TEXT("door")])), View));
         TestEqual(TEXT("nothing written through the replacement"), View.Epoch, R->Values[TEXT("epoch0")]);
-        TestEqual(TEXT("the queued order settled once, refused"), R->Values.FindRef(TEXT("second.refused")), uint64(1));
+        TestEqual(TEXT("the queued order answered once"), R->Values.FindRef(TEXT("second.calls")), uint64(1));
+        TestEqual(TEXT("the queued order refused"), R->Values.FindRef(TEXT("second.refused")), uint64(1));
     });
     Do([R] {
         if (R->G()) R->G()->HoldQueue(false);
@@ -4585,29 +4619,34 @@ bool FUCIdentityPIESimWaitPinsTest::RunTest(const FString&)
     Begin(this, R);
     Do([] { UUCSimSubsystem::SetToyForTests(true); }); // the replacement carries the toy bodies (entity 1)
     ToLegacy(this, R, TEXT("test: onto the legacy session"));
-    auto WaitOn = [R](const TSharedRef<FCaptureHost>& H, const FString& Tag) {
-        R->Sim()->SkipReadsFor(600.0); // its receipt is not read: the wait stays open
-        UcAdmission A;
-        uint64 Request = 0;
-        R->Sim()->Submit(UC_THRUST, 1, 10, 0, A, Request);
-        R->Values.Add(Tag, Request);
-        H->W = R->W.Get();
-        TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
-        Body->SetNumberField(TEXT("entity"), 1);
-        Body->SetNumberField(TEXT("request"), double(Request));
-        Body->SetNumberField(TEXT("timeout_s"), 30);
-        CallRouteCaptured(*H, TEXT("/sim/wait"), Body);
+    // One request of the toy body (entity 1) submitted (retried each frame until admitted: its lane opens once its create
+    // applied), its receipt left unread, and a /sim/wait on it.
+    auto WaitOn = [this, R](const TSharedRef<FCaptureHost>& H, const FString& Tag) {
+        Do([R] { R->Sim()->SkipReadsFor(600.0); }); // its receipt is not read: the wait stays open
+        Step(this, Tag + TEXT(": a request submitted and waited on"), 30, [R, H, Tag] {
+            UcAdmission A;
+            uint64 Request = 0;
+            if (R->Sim()->Submit(UC_THRUST, 1, 10, 0, A, Request) != UC_OK || !Request || !R->Sim()->FindRequest(1, Request)) return false;
+            R->Values.Add(Tag, Request);
+            H->W = R->W.Get();
+            TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+            Body->SetNumberField(TEXT("entity"), 1);
+            Body->SetNumberField(TEXT("request"), double(Request));
+            Body->SetNumberField(TEXT("timeout_s"), 30);
+            CallRouteCaptured(*H, TEXT("/sim/wait"), Body);
+            return true;
+        });
     };
-    Do([this, R, H1, WaitOn] {
-        WaitOn(H1, TEXT("r1"));
+    WaitOn(H1, TEXT("r1"));
+    Do([this, R, H1] {
         const FUCSimRequest* Q = R->Sim()->FindRequest(1, R->Values[TEXT("r1")]);
         TestTrue(TEXT("the first wait pinned its request"), Q && Q->Waiters == 1 && H1->Poll);
         R->Sim()->SkipReadsFor(0.0);
         TestTrue(TEXT("restart"), R->Sim()->Restart());
     });
     ExpectSessionAgain(this, R);
-    Do([this, R, H1, H2, WaitOn] {
-        WaitOn(H2, TEXT("r2"));
+    WaitOn(H2, TEXT("r2"));
+    Do([this, R, H1, H2] {
         AddInfo(FString::Printf(TEXT("UCIDENTITY_PIE request ids r1=%llu r2=%llu"), (unsigned long long)R->Values[TEXT("r1")], (unsigned long long)R->Values[TEXT("r2")]));
         TestEqual(TEXT("the replacement's request has the same (entity, request)"), R->Values[TEXT("r2")], R->Values[TEXT("r1")]);
         const TSharedPtr<FJsonObject> Old = H1->Poll ? H1->Poll(false) : nullptr;
@@ -4663,64 +4702,47 @@ bool FUCIdentityPIEGrantReplyHistoryTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIELegacyRelockRestartTest, "UnrealCitizen.Sim.Identity.PIE.LegacyRelockRestart", Flags)
 bool FUCIdentityPIELegacyRelockRestartTest::RunTest(const FString&)
 {
-    // Review r7 #13: on the legacy session (the c2_hangar legacy fixture), a cargo open armed a C2 door's relock with its veto
-    // active; the session restarts; the veto is lifted on the replacement: the relock belonged to the closed session and
-    // writes nothing (before: the session check covered strict doors only).
+    // Review r7 #13: on the legacy session (the c2_hangar legacy fixture), the owner's cargo open of a locked C2 door armed its
+    // relock with a veto active; the session restarts; the veto is lifted on the replacement: the relock belonged to the
+    // closed session and writes nothing (before: the session check covered strict doors only).
     if (UUCSettings::Get()->ResolveScenario() != TEXT("c2_hangar") || !UUCSimSubsystem::LegacyFixture())
     {
         AddInfo(TEXT("UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy (legacy relock)"));
         return true;
     }
     const TSharedRef<FRun> R = MakeShared<FRun>();
-    UUCSimSubsystem::SetToyForTests(false);
-    GAborted = false;
-    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
-    Do([] { StartPIE(1); });
-    Step(this, TEXT("the scenario running on the legacy session"), 900, [R] {
-        const TArray<UWorld*> Worlds = PieWorlds();
-        if (Worlds.Num() != 1) return false;
-        R->W = Worlds[0];
-        const UUCSimSubsystem* S = R->Sim();
-        const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(R->W.Get());
-        return S && S->HasSession() && S->View().Tick > 30 && Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Running &&
-               USCViewerSubsystem::Get(R->W.Get())->GetVehicle();
-    });
+    BeginLegacyC2(this, R);
     auto Ship = [R]() { return USCViewerSubsystem::Get(R->W.Get())->GetVehicle(); };
     auto DoorOf = [R]() { return int32(int64(R->Values.FindRef(TEXT("door")))); };
     Do([this, R, Ship] {
         ASCVehicle* A = Ship();
-        TSet<int32> Gateways;
-        for (const TSharedPtr<FSCLift>& L : A->Lifts)
-            for (const FSCLiftDoor& G : L->GatewayDoors) Gateways.Add(A->DoorForRig(G.Rig.Get()));
-        int32 Door = INDEX_NONE;
-        for (int32 I = 0; I < A->ShipDoors.Num() && Door == INDEX_NONE; ++I)
-            if (A->ShipDoors[I].Group == ESCShipDoorGroup::Exterior && !A->IsLiftDriven(A->Doors[I].Rig.Get()) && !Gateways.Contains(I)) Door = I;
+        const int32 Door = LegacyExteriorDoor(*A);
         R->Values.Add(TEXT("door"), uint64(int64(Door)));
         if (!TestTrue(TEXT("an exterior door of the C2"), Door != INDEX_NONE)) return;
         TestFalse(TEXT("a legacy (not strict) door"), A->IsStrictDoor(Door));
         A->RequestDoorGrant(Door, ESCShipDoorAction::Close, A->ShipLinkPlayer(), {}, {}, false);
         A->RequestDoorGrant(Door, ESCShipDoorAction::Lock, A->ShipLinkPlayer(), {}, {}, false);
     });
-    Step(this, TEXT("closed and locked"), 30, [R, Ship, DoorOf] {
-        bool bOpen = true, bLocked = false;
-        return !Ship()->IsDoorGrantPending(DoorOf()) && DoorBits(R, *Ship(), DoorOf(), bOpen, bLocked) && !bOpen && bLocked;
+    Step(this, TEXT("closed and locked"), 30, [Ship, DoorOf] {
+        ASCVehicle* A = Ship();
+        return !A->IsDoorGrantPending(DoorOf()) && !A->IsDoorPlaying(DoorOf()) && !A->IsDoorOpen(DoorOf()) && A->IsDoorLocked(DoorOf());
     });
-    Do([R, Ship, DoorOf] {
+    Do([Ship, DoorOf] {
         ASCVehicle* A = Ship();
         const int32 Door = DoorOf();
         A->ShipDoors[Door].bCargoRelock = false;
         ASCVehicle::AddDoorUseQuery(TEXT("test_legacy"), [A, Door](const ASCVehicle& V, int32 I) { return &V == A && I == Door ? FString(TEXT("test")) : FString(); });
-        ASCVehicle::PlayDoorRefuseTestHook = [A, Door](const ASCVehicle& V, int32 I) { return &V == A && I == Door; };
-        A->FencedDoorPlay(Door, true, A->ShipLinkPlayer(), true); // the owner's cargo access
+        A->FencedDoorPlay(Door, true, A->ShipLinkPlayer(), true); // the owner's cargo access: unlocked, played open, the relock armed
     });
-    Step(this, TEXT("the cargo open decided"), 30, [Ship, DoorOf] { return !Ship()->IsDoorGrantPending(DoorOf()); });
+    Step(this, TEXT("the cargo open played"), 30, [Ship, DoorOf] {
+        ASCVehicle* A = Ship();
+        return !A->IsDoorGrantPending(DoorOf()) && !A->IsDoorPlaying(DoorOf()) && A->IsDoorOpen(DoorOf());
+    });
     Do([this, R, Ship, DoorOf] {
-        ASCVehicle::PlayDoorRefuseTestHook = nullptr;
-        bool bOpen = false, bLocked = true;
-        uint64 E = 0;
-        TestTrue(TEXT("the cargo open accepted: open and unlocked"), DoorBits(R, *Ship(), DoorOf(), bOpen, bLocked, &E) && bOpen && !bLocked);
         TestTrue(TEXT("the relock armed"), Ship()->ShipDoors[DoorOf()].bCargoRelock);
-        R->Values.Add(TEXT("epoch"), E);
+        FSCGrantView View;
+        TestTrue(TEXT("read"), R->G()->Read(SCGrants::DoorKey(*Ship(), DoorOf()), View));
+        R->Values.Add(TEXT("epoch"), View.Epoch);
         R->Values.Add(TEXT("session"), R->Sim()->SessionEpoch());
         TestTrue(TEXT("restart (legacy: the replacement at once)"), R->Sim()->Restart());
     });
@@ -4731,16 +4753,13 @@ bool FUCIdentityPIELegacyRelockRestartTest::RunTest(const FString&)
     Do([] { ASCVehicle::RemoveDoorUseQuery(TEXT("test_legacy")); });
     WaitMs(this, R, TEXT("two seconds of restore ticks"), 2000);
     Do([this, R, Ship, DoorOf] {
-        bool bOpen = false, bLocked = true;
-        uint64 E = 0;
+        FSCGrantView View;
         TestFalse(TEXT("the closed session's relock consumed"), Ship()->ShipDoors[DoorOf()].bCargoRelock);
-        TestTrue(TEXT("read"), DoorBits(R, *Ship(), DoorOf(), bOpen, bLocked, &E));
-        TestEqual(TEXT("nothing written through the replacement"), E, R->Values[TEXT("epoch")]);
+        TestTrue(TEXT("read"), R->G()->Read(SCGrants::DoorKey(*Ship(), DoorOf()), View));
+        TestEqual(TEXT("nothing written through the replacement"), View.Epoch, R->Values[TEXT("epoch")]);
+        TestTrue(TEXT("still open, as the cargo open left it"), Ship()->IsDoorOpen(DoorOf()));
     });
-    Do([] {
-        ASCVehicle::RemoveDoorUseQuery(TEXT("test_legacy"));
-        ASCVehicle::PlayDoorRefuseTestHook = nullptr;
-    }, true);
+    Do([] { ASCVehicle::RemoveDoorUseQuery(TEXT("test_legacy")); }, true);
     End(this);
     return true;
 }

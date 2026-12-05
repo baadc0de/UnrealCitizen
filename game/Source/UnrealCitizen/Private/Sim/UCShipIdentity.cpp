@@ -308,7 +308,11 @@ void FUCShipIdentity::Register(FUCPlacement& P)
             uint64 H = 0;
             uint32 Rc = UC_BUSY;
             if (RegisterBusyInjected > 0) --RegisterBusyInjected;
-            else Rc = Session->Register(P.Id, P.Generation, P.Rows, H);
+            else
+            {
+                ++RegistrationCount; // tests: a call reached the registrar
+                Rc = Session->Register(P.Id, P.Generation, P.Rows, H);
+            }
             // UC_BUSY changes nothing (a step held the session): the registration is retried on the next latches, up to
             // the admission bound; any other refusal fails the placement.
             const uint64 Waited = P.RegisterBusySince ? LastSealed - FMath::Min(LastSealed, P.RegisterBusySince) : 0;
@@ -333,7 +337,6 @@ void FUCShipIdentity::Register(FUCPlacement& P)
                 return;
             }
             P.Handle = H;
-            ++RegistrationCount;
         }
         P.State = EUCPlacementState::Live;
         UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT stamped token=%llu id=%s generation=%llu handle=%llu rows=%d"), (unsigned long long)P.Token,

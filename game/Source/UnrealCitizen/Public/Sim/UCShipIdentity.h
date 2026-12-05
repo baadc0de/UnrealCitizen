@@ -149,8 +149,8 @@ public:
     /** Producer name of the members-leave reframes. */
     static const FName ProducerLeaving;
     int32 Invariants() const { return InvariantCount; }
-    /** Tests (review r7 #11): successful registrar registrations, over every session of this ledger. */
-    int32 Registrations() const { return RegistrationCount; }
+    /** Tests (review r7 #11): registrar registration calls made (busy ones included), over every session of this ledger. */
+    int32 RegisterCalls() const { return RegistrationCount; }
 
     /** WP-F9 §11: a create still Pending this many ticks after its first submission fails its placement. */
     static constexpr uint64 CreateAdmissionTicks = 600;
