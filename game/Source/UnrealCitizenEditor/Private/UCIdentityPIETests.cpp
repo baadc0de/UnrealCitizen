@@ -3976,8 +3976,10 @@ bool FUCIdentityPIERpcGrantSettlesTest::RunTest(const FString&)
     HttpAwait(this, H, TEXT("A: the reply"));
     Do([this, R, H] {
         R->G()->PauseLatch(false);
-        TestTrue(FString::Printf(TEXT("A: answered within 5 s of its submit (%.1f s)"), H->Finished - H->Started), H->Finished - H->Started < 5.0);
-        TestTrue(FString::Printf(TEXT("A: not ok: its session closed (%s)"), *H->Text.Right(200)), H->Code != 200 && H->Text.Contains(TEXT("session")));
+        // Settled by the close, not by the wait's timeout (wall time is no witness: an editor stall can hold the game thread).
+        AddInfo(FString::Printf(TEXT("UCIDENTITY_PIE grants submit answered after %.1f s"), H->Finished - H->Started));
+        TestTrue(FString::Printf(TEXT("A: not ok: its session closed, not the timeout (%s)"), *H->Text.Right(200)),
+                 H->Code != 200 && H->Text.Contains(TEXT("session closed")) && !H->Text.Contains(TEXT("in time")));
     });
     ExpectSessionAgain(this, R);
     Do([this, R] {
@@ -4021,8 +4023,10 @@ bool FUCIdentityPIERpcSimWaitSettlesTest::RunTest(const FString&)
     Do([R] { R->Sim()->FailSession(UC_POISONED, TEXT("test: a fatal close")); });
     HttpAwait(this, H, TEXT("the reply"));
     Do([this, H] {
-        TestTrue(FString::Printf(TEXT("answered within 5 s of the request (%.1f s)"), H->Finished - H->Started), H->Finished - H->Started < 5.0);
-        TestTrue(FString::Printf(TEXT("not ok: its session closed (%s)"), *H->Text.Right(200)), H->Code != 200 && H->Text.Contains(TEXT("closed")));
+        // Settled by the close, not by the wait's timeout (wall time is no witness: an editor stall can hold the game thread).
+        AddInfo(FString::Printf(TEXT("UCIDENTITY_PIE sim wait answered after %.1f s"), H->Finished - H->Started));
+        TestTrue(FString::Printf(TEXT("not ok: its session closed, not the timeout (%s)"), *H->Text.Right(200)),
+                 H->Code != 200 && H->Text.Contains(TEXT("session closed")) && !H->Text.Contains(TEXT("timed out")));
     });
     ExpectFailedClosed(this, R, TEXT("test: a fatal close"));
     Do([H] {
