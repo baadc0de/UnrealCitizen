@@ -350,10 +350,10 @@ bool UUCGrantSubsystem::DeliverOne()
         // hold the decision installed went with that close and was never this caller's (no loss notice follows).
         UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_DECISION_DISCARDED actor=%llu request=%llx owed_by=%llu session_epoch=%llu bound=%d: answered unknown"),
                (unsigned long long)ActorId, (unsigned long long)D.Request, (unsigned long long)D.Epoch, (unsigned long long)SessionEpoch, Session ? 1 : 0);
+        if (!D.Outcome.bUnknown) ++Count.Unknown; // review r7 #16: an answer queued as unknown was counted when it was queued
         O = FSCGrantOutcome();
         O.bUnknown = true;
         O.Request = D.Request;
-        ++Count.Unknown;
     }
     else if (D.bClaimGrant)
     {
