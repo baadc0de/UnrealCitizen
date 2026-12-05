@@ -278,6 +278,7 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
     {
         SetDoorLocked(Index, false);
         ShipDoors[Index].bCargoRelock = true;
+        ShipDoors[Index].CargoRelockSession = SCGrants::For(this).SessionGeneration(); // review r7 #13: and its session
     }
     FragmentTargets.Add({Rig, D.Fragment}, bOpen ? D.OpenTag : D.CloseTag);
     UnsettledTargets.Remove({Rig, D.Fragment});    if (!ScreenFaces.IsEmpty()) RefreshPanelScreens();
