@@ -209,6 +209,9 @@ private:
     void Unbind(class UUCSimSubsystem& Sim);
     void Close();
     uint64 Enqueue(FUCGrantRecord&& R);
+    /** Review r5 #3, r6 #8: a new claim, use or set of a ship resource whose placement is not live (checked at the enqueue and
+     *  again before the request's first admission). */
+    bool RefusesShipWork(const FUCGrantRecord& R) const;
     void Pump();
     /** Every decision's delivery (review r5 #1): ReadEpoch is the session it was read under; a decision of a session that is
      *  no longer the bound one is answered unknown, once, and never installs a hold. */

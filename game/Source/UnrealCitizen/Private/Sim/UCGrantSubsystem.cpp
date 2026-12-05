@@ -453,10 +453,15 @@ void UUCGrantSubsystem::RegisterSeats(TConstArrayView<FSCGrantSeat> Seats)
            UCSim::CodeName(Rc));
 }
 
-uint64 UUCGrantSubsystem::Enqueue(FUCGrantRecord&& R)
+bool UUCGrantSubsystem::RefusesShipWork(const FUCGrantRecord& R) const
 {
     const bool bShipKind = R.Key.Kind == ESCGrantKind::ShipSeat || R.Key.Kind == ESCGrantKind::ShipDoor || R.Key.Kind == ESCGrantKind::ShipLift;
-    if (Session && bShipKind && (R.Operation == UC_CLAIM || R.Operation == UC_USE || R.Operation == UC_SET) && !ShipHandleOpen(R.Key.Id >> 24))
+    return Session && bShipKind && (R.Operation == UC_CLAIM || R.Operation == UC_USE || R.Operation == UC_SET) && !ShipHandleOpen(R.Key.Id >> 24);
+}
+
+uint64 UUCGrantSubsystem::Enqueue(FUCGrantRecord&& R)
+{
+    if (RefusesShipWork(R))
     {
         // Review r5 #3: the handle's placement is not live (its teardown has started): every path (the runtimes, the raw
         // route) is refused here; releases and renewals go on.
@@ -778,6 +783,20 @@ void UUCGrantSubsystem::Pump()
             // acknowledgement is pending (a dropped ack) goes on to its admission and terminal; an abandoned claim it grants
             // is then released (Resolve).
             Queue.RemoveAt(0);
+            continue;
+        }
+        if (R.Submits == 0 && RefusesShipWork(R))
+        {
+            // Review r6 #8: the gate again before a request's first admission (one queued while the ship was live, kept by a
+            // busy or full registrar until its teardown started): refused, never sent. One already sent whose acknowledgement
+            // was lost goes on as the same request (an exact retry).
+            UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_REFUSED actor=%llu id=%llu %s %s %s: the ship's placement is being torn down (at its first admission)"),
+                   (unsigned long long)ActorId, (unsigned long long)R.Id, OpName(R.Operation), SCGrants::KindName(R.Key.Kind), *Hex(R.Key.Id));
+            FUCGrantRecord Refused = MoveTemp(R);
+            Queue.RemoveAt(0);
+            UcGrantView None = UCSim::Record<UcGrantView>();
+            None.terminal = UC_DENIED;
+            Resolve(Refused, None, PumpEpoch);
             continue;
         }
         if (R.Purpose == FUCGrantRecord::EPurpose::Pose && R.Epoch != MyPoseEpoch)
