@@ -302,6 +302,7 @@ bool FUCIdentityInvariantHaltsTest::RunTest(const FString&)
     // Review r5 #6: a genuine broken invariant (a raw destroy races the teardown's own: its receipt comes back for an absent
     // id) halts the whole ledger at once: no later receipt of that publication, no submission of a second placement ready to
     // submit (its create held unadmitted, UC_FULL, then let through), no new placement, until the owner closes the session.
+    AddExpectedError(TEXT("UCSIM_IDENTITY_INVARIANT"), EAutomationExpectedErrorFlags::Contains, 1);
     FHarness H;
     if (!H.Open(*this)) return false;
     const uint64 A = H.Place(ShipX);
