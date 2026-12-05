@@ -404,6 +404,7 @@ FUCSimClose UUCSimSubsystem::Close()
             if (bGPoisonCancelledClose) C.Stop = UC_POISONED, bGPoisonCancelledClose = false; // tests
             UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION cancelled open closed on arrival session_epoch=%llu stop=%s destroy=%s"), (unsigned long long)R.Epoch,
                    UCSim::CodeName(C.Stop), UCSim::CodeName(C.Destroy));
+            NoteClose(C);
         }
     }
     // Review r4 #7: a failure still pending belongs to the session closing here: discarded with it (its cause is that
@@ -432,15 +433,21 @@ FUCSimClose UUCSimSubsystem::Close()
            TEXT("UCSIM_SESSION closed game_instance=%s session_epoch=%llu epoch=%llu stop=%s destroy=%s publications=%lld torn=%d resyncs=%d live_sessions=%d threads=%d ucsim_threads=%d"),
            *GetGameInstance()->GetName(), (unsigned long long)SimEpoch, (unsigned long long)PubEpoch, UCSim::CodeName(CloseStatus.Stop), UCSim::CodeName(CloseStatus.Destroy),
            (long long)PublicationCount, Torn, ResyncCount, UCSim::LiveSessions(), Threads, SimThreads);
-    if (CloseStatus.Stop == UC_POISONED || CloseStatus.Destroy == UC_POISONED) // review r5 #5: the detach's answer too
-    {
-        // The detach cleanup could not run: the instance fails closed until the process restarts (WP-F9 §4.5).
-        bRegistrarPoisoned = true;
-        bFailed = true;
-        FailWhy = TEXT("the registrar is poisoned: its cleanup cannot be trusted");
-        UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_FAIL_CLOSED game_instance=%s %s"), *GetGameInstance()->GetName(), *FailWhy);
-    }
+    NoteClose(CloseStatus);
     return CloseStatus;
+}
+
+void UUCSimSubsystem::NoteClose(const FUCSimClose& C)
+{
+    // Every created session's close, adopted or not (review r5 #4: a cancelled or stale open's too): its status is the last
+    // close's, and a poisoned one (its stop, or its destroy's detach: review r5 #5) fails the instance closed until the
+    // process restarts (WP-F9 §4.5): the detach cleanup could not run.
+    CloseStatus = C;
+    if (C.Stop != UC_POISONED && C.Destroy != UC_POISONED) return;
+    bRegistrarPoisoned = true;
+    bFailed = true;
+    FailWhy = TEXT("the registrar is poisoned: its cleanup cannot be trusted");
+    UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_FAIL_CLOSED game_instance=%s %s"), *GetGameInstance()->GetName(), *FailWhy);
 }
 
 void UUCSimSubsystem::RequestFailSession(uint32 Code, const FString& Why)
@@ -614,6 +621,7 @@ void UUCSimSubsystem::PollOpen()
         {
             FUCSimClose C = R.Session->Close();
             if (bGPoisonCancelledClose) C.Stop = UC_POISONED, bGPoisonCancelledClose = false; // tests
+            NoteClose(C); // review r5 #4: a poisoned close here fails the instance closed: no legacy session opens below
         }
         UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION stale open closed on arrival session_epoch=%llu now=%llu"), (unsigned long long)R.Epoch,
                (unsigned long long)SimEpoch);

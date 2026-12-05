@@ -312,6 +312,8 @@ private:
     bool bLegacyAfterOpen = false;
     /** A bundle open refused after the session it replaced closed: recorded, logged and broadcast (OnOpenRefused). */
     bool RefuseOpen(uint32 Code, const FString& Why, FString& OutError);
+    /** The status of any created session's close, and the poisoned registrar's fail-closed state (review r5 #4). */
+    void NoteClose(const FUCSimClose& C);
     /** Applies a recorded fail-closed request: true when the session was closed (the caller stops). */
     bool ApplyPendingFail();
     /** The viewer instances of this session's placements are removed and their jobs dropped (a close or replacement:
