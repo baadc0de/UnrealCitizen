@@ -26,10 +26,22 @@ TOptional<FCanonContent> FContentReader::Vehicle(FUCSimSession& Session, const F
         FString Id;
         if (Session.ContentId(UC_CONTENT_VEHICLE, I, Id) == UC_OK && Id.Equals(Class, ESearchCase::IgnoreCase)) return FCanonContent(UC_CONTENT_VEHICLE, I, Id);
     }
-    // A decimal ordinal is taken as given (one beyond the content is refused by the rules: a denied create).
-    if (!Class.IsEmpty() && Class.IsNumeric() && FCString::Atoi64(*Class) >= 0)
+    // A decimal ordinal is taken as given (one beyond the content is refused by the rules: a denied create). Review r6 #13:
+    // decimal digits only, within uint32, checked before any narrowing (a sign, a fraction or an overflow is no ordinal).
+    uint64 Digits = 0;
+    bool bOrdinal = !Class.IsEmpty() && Class.Len() <= 10;
+    for (const TCHAR C : Class)
     {
-        const uint32 Ordinal = uint32(FCString::Atoi64(*Class));
+        if (C < TEXT('0') || C > TEXT('9'))
+        {
+            bOrdinal = false;
+            break;
+        }
+        Digits = Digits * 10 + uint64(C - TEXT('0'));
+    }
+    if (bOrdinal && Digits <= MAX_uint32)
+    {
+        const uint32 Ordinal = uint32(Digits);
         FString Id;
         if (Ordinal < N) Session.ContentId(UC_CONTENT_VEHICLE, Ordinal, Id);
         return FCanonContent(UC_CONTENT_VEHICLE, Ordinal, Id);
