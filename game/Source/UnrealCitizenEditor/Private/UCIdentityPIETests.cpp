@@ -3204,7 +3204,8 @@ bool FUCIdentityPIECloseAnswersOnceTest::RunTest(const FString&)
             TestEqual(FString::Printf(TEXT("%s: answered exactly once"), K), R->Values.FindRef(FString(K) + TEXT(".calls")), uint64(1));
             TestEqual(FString::Printf(TEXT("%s: unknown (the close decided nothing)"), K), R->Values.FindRef(FString(K) + TEXT(".unknown")), uint64(1));
         }
-        TestEqual(TEXT("the held grant's holder told of its loss once"), R->Values.FindRef(TEXT("held.lost")), uint64(1));
+        // (The held grant left the cache when its release was asked for: a release, not a loss.)
+        TestEqual(TEXT("the released grant's holder never told of a loss"), R->Values.FindRef(TEXT("held.lost")), uint64(0));
     });
     Do([R] {
         if (!R->G()) return;
