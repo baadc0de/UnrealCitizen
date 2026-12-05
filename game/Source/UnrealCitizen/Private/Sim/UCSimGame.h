@@ -11,6 +11,9 @@ namespace UCSimGame
  *  else (null, any JSON number, which the parser has already rounded, a word, an overflow): false with Error, so an
  *  invalid id is refused rather than read as another entity. */
 bool EntityId(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, uint64 Default, uint64& Out, FString& Error);
+/** Review r8: every integer field of a route through the one reader (UCCanon::FRpcPoseParser): absent, Default. */
+bool IntegerField(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, int64 Min, int64 Max, int64 Default, int64& Out, FString& Error);
+bool UnsignedField(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, uint64 Max, uint64 Default, uint64& Out, FString& Error);
 void Register();
 void Unregister();
 void RegisterRpc();

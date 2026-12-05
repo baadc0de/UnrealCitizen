@@ -69,83 +69,77 @@ TOptional<FCanonContent> FContentReader::Frame(FUCSimSession& Session, uint32 Fr
 
 FCanonContent FRecordReader::Vehicle(uint32 Ordinal, const FString& Class) { return FCanonContent(UC_CONTENT_VEHICLE, Ordinal, Class); }
 
-bool FRpcPoseParser::Integer(const TSharedPtr<FJsonValue>& Value, int64 Min, int64 Max, int64& Out, FString& OutWhy)
+namespace
 {
+/** Review r8: the one integer reader of the RPC routes. A decimal string (an optional sign when bSigned) or a number's token as
+ *  the request sent it (the RPC reader keeps it, SCRpcJson::Parse; an integer literal only: no fraction, no exponent, no
+ *  leading zero), its magnitude exact over 64 bits; never a double it may have been rounded to. */
+bool DecimalToken(const TSharedPtr<FJsonValue>& Value, bool bSigned, bool& bNeg, uint64& M, FString& OutWhy)
+{
+    bNeg = false;
+    M = 0;
     if (!Value.IsValid() || Value->Type == EJson::Null || Value->Type == EJson::None)
     {
         OutWhy = TEXT("null: an integer is required");
         return false;
     }
-    if (Value->Type == EJson::String)
-    {
-        // A decimal string: exact over the whole int64 range (a JSON number is a double).
-        const FString S = Value->AsString();
-        const bool bNeg = S.StartsWith(TEXT("-"));
-        const int32 First = bNeg || S.StartsWith(TEXT("+")) ? 1 : 0;
-        if (S.Len() <= First || S.Len() - First > 19 + 1)
-        {
-            OutWhy = FString::Printf(TEXT("\"%s\" is not a decimal integer"), *S);
-            return false;
-        }
-        uint64 M = 0;
-        for (int32 I = First; I < S.Len(); ++I)
-        {
-            if (!FChar::IsDigit(S[I]) || M > (MAX_uint64 - uint64(S[I] - TEXT('0'))) / 10)
-            {
-                OutWhy = FString::Printf(TEXT("\"%s\" is not a decimal integer in range"), *S);
-                return false;
-            }
-            M = M * 10 + uint64(S[I] - TEXT('0'));
-        }
-        const uint64 Limit = bNeg ? uint64(MAX_int64) + 1 : uint64(MAX_int64);
-        if (M > Limit)
-        {
-            OutWhy = FString::Printf(TEXT("\"%s\" is out of the int64 range"), *S);
-            return false;
-        }
-        Out = bNeg ? (M == uint64(MAX_int64) + 1 ? MIN_int64 : -int64(M)) : int64(M);
-    }
-    else if (Value->Type == EJson::Number)
-    {
-        // Review r5 #9: the number's token as the request sent it (the RPC reader keeps it, SCRpcJson::Parse; a value built
-        // in code renders its double exactly), never a double it may have been rounded to: an integer literal only — a
-        // fraction or an exponent is refused even when its value would be integral.
-        FString Token;
-        Value->TryGetString(Token);
-        const bool bNeg = Token.StartsWith(TEXT("-"));
-        const FString Digits = Token.Mid(bNeg ? 1 : 0);
-        bool bLiteral = !Digits.IsEmpty() && Digits.Len() <= 20 && (Digits.Len() == 1 || Digits[0] != TEXT('0'));
-        for (int32 I = 0; bLiteral && I < Digits.Len(); ++I) bLiteral = FChar::IsDigit(Digits[I]);
-        if (!bLiteral)
-        {
-            OutWhy = FString::Printf(TEXT("%s is not an integer literal"), *Token);
-            return false;
-        }
-        uint64 M = 0;
-        for (int32 I = 0; I < Digits.Len(); ++I)
-        {
-            if (M > (MAX_uint64 - uint64(Digits[I] - TEXT('0'))) / 10)
-            {
-                OutWhy = FString::Printf(TEXT("%s is out of the int64 range"), *Token);
-                return false;
-            }
-            M = M * 10 + uint64(Digits[I] - TEXT('0'));
-        }
-        if (M > (bNeg ? uint64(MAX_int64) + 1 : uint64(MAX_int64)))
-        {
-            OutWhy = FString::Printf(TEXT("%s is out of the int64 range"), *Token);
-            return false;
-        }
-        Out = bNeg ? (M == uint64(MAX_int64) + 1 ? MIN_int64 : -int64(M)) : int64(M);
-    }
-    else
+    if (Value->Type != EJson::String && Value->Type != EJson::Number)
     {
         OutWhy = TEXT("not an integer (a number or a decimal string)");
         return false;
     }
+    FString Token;
+    Value->TryGetString(Token);
+    const bool bString = Value->Type == EJson::String;
+    bNeg = bSigned && Token.StartsWith(TEXT("-"));
+    const int32 First = bNeg || (bSigned && bString && Token.StartsWith(TEXT("+"))) ? 1 : 0;
+    const FString Digits = Token.Mid(First);
+    bool bOk = !Digits.IsEmpty() && Digits.Len() <= 20 && (bString || Digits.Len() == 1 || Digits[0] != TEXT('0'));
+    for (int32 I = 0; bOk && I < Digits.Len(); ++I) bOk = FChar::IsDigit(Digits[I]);
+    if (!bOk)
+    {
+        OutWhy = bString ? FString::Printf(TEXT("\"%s\" is not a decimal integer"), *Token) : FString::Printf(TEXT("%s is not an integer literal"), *Token);
+        return false;
+    }
+    for (int32 I = 0; I < Digits.Len(); ++I)
+    {
+        if (M > (MAX_uint64 - uint64(Digits[I] - TEXT('0'))) / 10)
+        {
+            OutWhy = FString::Printf(TEXT("%s is out of the 64-bit range"), *Token);
+            return false;
+        }
+        M = M * 10 + uint64(Digits[I] - TEXT('0'));
+    }
+    return true;
+}
+} // namespace
+
+bool FRpcPoseParser::Integer(const TSharedPtr<FJsonValue>& Value, int64 Min, int64 Max, int64& Out, FString& OutWhy)
+{
+    bool bNeg = false;
+    uint64 M = 0;
+    if (!DecimalToken(Value, true, bNeg, M, OutWhy)) return false;
+    if (M > (bNeg ? uint64(MAX_int64) + 1 : uint64(MAX_int64)))
+    {
+        OutWhy = TEXT("out of the int64 range");
+        return false;
+    }
+    Out = bNeg ? (M == uint64(MAX_int64) + 1 ? MIN_int64 : -int64(M)) : int64(M);
     if (Out < Min || Out > Max)
     {
         OutWhy = FString::Printf(TEXT("%lld is out of range [%lld, %lld]"), (long long)Out, (long long)Min, (long long)Max);
+        return false;
+    }
+    return true;
+}
+
+bool FRpcPoseParser::Unsigned(const TSharedPtr<FJsonValue>& Value, uint64 Max, uint64& Out, FString& OutWhy)
+{
+    bool bNeg = false;
+    if (!DecimalToken(Value, false, bNeg, Out, OutWhy)) return false;
+    if (Out > Max)
+    {
+        OutWhy = FString::Printf(TEXT("%llu is out of range [0, %llu]"), (unsigned long long)Out, (unsigned long long)Max);
         return false;
     }
     return true;

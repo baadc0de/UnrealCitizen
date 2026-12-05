@@ -2,11 +2,12 @@
 // command, wait for its terminal receipt or a tick, read the session's state and hashes, the Scheduling gate's input
 // driver, stalls and metrics, the debug view, a session restart, and the replay corpus through the DLL.
 #include "Sim/UCSimGame.h"
+#include "Sim/UCCanon.h"
 #include "SCRpcExtension.h"
 #include "Dom/JsonObject.h"
 #include "Sim/UCSimSession.h"
 
-bool UCSimGame::EntityId(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, uint64 Default, uint64& Out, FString& Error)
+bool UCSimGame::IntegerField(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, int64 Min, int64 Max, int64 Default, int64& Out, FString& Error)
 {
     const TSharedPtr<FJsonValue> V = Body ? Body->TryGetField(Key) : nullptr;
     if (!V)
@@ -14,21 +15,36 @@ bool UCSimGame::EntityId(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, 
         Out = Default;
         return true;
     }
-    if (V->IsNull())
-    {
-        Error = FString::Printf(TEXT("%s: null is not an id"), Key);
-        return false;
-    }
-    if (V->Type == EJson::String)
-    {
-        if (UCSim::ParseId(V->AsString(), Out)) return true;
-        Error = FString::Printf(TEXT("%s: not a decimal id (%s)"), Key, *V->AsString());
-        return false;
-    }
-    // A JSON number has already been rounded to a double by the parser (1.00000000000000001 arrives as 1.0): the token
-    // cannot be checked, so a number is never taken as an id.
-    Error = FString::Printf(TEXT("%s: an id is a decimal string (\"2\"), not a number"), Key);
+    FString Why;
+    if (UCCanon::FRpcPoseParser::Integer(V, Min, Max, Out, Why)) return true;
+    Error = FString::Printf(TEXT("%s: %s"), Key, *Why);
     return false;
+}
+
+bool UCSimGame::UnsignedField(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, uint64 Max, uint64 Default, uint64& Out, FString& Error)
+{
+    const TSharedPtr<FJsonValue> V = Body ? Body->TryGetField(Key) : nullptr;
+    if (!V)
+    {
+        Out = Default;
+        return true;
+    }
+    FString Why;
+    if (UCCanon::FRpcPoseParser::Unsigned(V, Max, Out, Why)) return true;
+    Error = FString::Printf(TEXT("%s: %s"), Key, *Why);
+    return false;
+}
+
+bool UCSimGame::EntityId(const TSharedPtr<FJsonObject>& Body, const TCHAR* Key, uint64 Default, uint64& Out, FString& Error)
+{
+    // An id is a decimal string (a JSON number is not taken as one), read by the one reader.
+    const TSharedPtr<FJsonValue> V = Body ? Body->TryGetField(Key) : nullptr;
+    if (V && V->Type == EJson::Number)
+    {
+        Error = FString::Printf(TEXT("%s: an id is a decimal string (\"2\"), not a number"), Key);
+        return false;
+    }
+    return UnsignedField(Body, Key, MAX_uint64, Default, Out, Error);
 }
 
 #if SC_WITH_RPC
@@ -97,8 +113,11 @@ public:
             uint64 Entity = 0;
             FString IdError;
             if (!UCSimGame::EntityId(B, TEXT("entity"), 1, Entity, IdError)) return Reply(Fail(IdError));
-            const uint64 Target = uint64(Num(B, TEXT("target_tick"), 0));
-            const uint32 Rc = S->Submit(K, Entity, int64(Num(B, TEXT("delta"), 0)), Target, A, Request);
+            uint64 Target = 0;
+            int64 Delta = 0;
+            if (!UCSimGame::UnsignedField(B, TEXT("target_tick"), MAX_uint64, 0, Target, IdError) || !UCSimGame::IntegerField(B, TEXT("delta"), MIN_int64, MAX_int64, 0, Delta, IdError))
+                return Reply(Fail(IdError));
+            const uint32 Rc = S->Submit(K, Entity, Delta, Target, A, Request);
             if (Rc != UC_OK) return Reply(Fail(FString::Printf(TEXT("uc_submit returned %s"), UCSim::CodeName(Rc))));
             TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
             O->SetBoolField(TEXT("ok"), A.code == UC_ACCEPTED);
@@ -195,8 +214,9 @@ public:
             uint64 Entity = 0;
             FString IdError;
             if (!UCSimGame::EntityId(B, TEXT("entity"), 1, Entity, IdError)) return Reply(Fail(IdError));
-            const uint64 Request = uint64(Num(B, TEXT("request"), 0));
-            const uint64 Tick = uint64(Num(B, TEXT("tick"), 0));
+            uint64 Request = 0, Tick = 0;
+            if (!UCSimGame::UnsignedField(B, TEXT("request"), MAX_uint64, 0, Request, IdError) || !UCSimGame::UnsignedField(B, TEXT("tick"), MAX_uint64, 0, Tick, IdError))
+                return Reply(Fail(IdError));
             if (!Request && !Tick) return Reply(Fail(TEXT("request (+ entity) or tick is needed")));
             if (Request && !S->FindRequest(Entity, Request)) return Reply(Fail(TEXT("not a request of this game instance")));
             if (Request) S->PinRequest(Entity, Request); // kept until this wait answers (not evicted at capacity)
@@ -267,7 +287,10 @@ public:
         Out.Add(TEXT("/sim/stall"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
             if (!S) return Reply(Fail(TEXT("no simulation subsystem")));
-            S->ScheduleStalls(Num(B, TEXT("ms"), 100), int32(Num(B, TEXT("count"), 1)), Num(B, TEXT("every_s"), 1));
+            int64 Count = 1;
+            FString Error;
+            if (!UCSimGame::IntegerField(B, TEXT("count"), 0, MAX_int32, 1, Count, Error)) return Reply(Fail(Error));
+            S->ScheduleStalls(Num(B, TEXT("ms"), 100), int32(Count), Num(B, TEXT("every_s"), 1));
             Reply(Okay(MakeShared<FJsonObject>()));
         });
         Out.Add(TEXT("/sim/debug"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {

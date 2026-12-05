@@ -33,13 +33,6 @@ FString Str(const TSharedPtr<FJsonObject>& B, const TCHAR* Key)
     FString S;
     return B && B->TryGetStringField(Key, S) ? S : FString();
 }
-bool Num(const TSharedPtr<FJsonObject>& B, const TCHAR* Key, double& Out)
-{
-    FString S;
-    if (B && B->TryGetNumberField(Key, Out)) return true;
-    if (B && B->TryGetStringField(Key, S) && !S.IsEmpty() && S.IsNumeric()) return (Out = FCString::Atod(*S)), true;
-    return false;
-}
 FString Hex(uint64 V) { return FString::Printf(TEXT("%016llx"), (unsigned long long)V); }
 bool Kind(const FString& Name, ESCGrantKind& Out)
 {
@@ -151,22 +144,45 @@ public:
             const FString Op = Str(B, TEXT("op")).ToLower();
             const uint32 Operation = Op == TEXT("claim") ? UC_CLAIM : Op == TEXT("release") ? UC_RELEASE : Op == TEXT("use") ? UC_USE : Op == TEXT("renew") ? UC_RENEW : Op == TEXT("set") ? UC_SET : 0;
             if (!Operation) return Reply(Fail(TEXT("op: claim, release, use, renew or set")));
-            double Epoch = 0, Value = 0;
+            // Review r8: the integers through the one reader (UCSimGame::UnsignedField / IntegerField).
+            uint64 Epoch = 0;
+            int64 Value = 0;
+            FString Error;
             FSCGrantView V;
-            if (!Num(B, TEXT("epoch"), Epoch)) Epoch = G->Read({K, Resource}, V) ? double(V.Epoch) : 0;
-            Num(B, TEXT("value"), Value);
+            if (!B || !B->HasField(TEXT("epoch"))) Epoch = G->Read({K, Resource}, V) ? V.Epoch : 0;
+            else if (!UCSimGame::UnsignedField(B, TEXT("epoch"), MAX_uint64, 0, Epoch, Error)) return Reply(Fail(Error));
+            if (!UCSimGame::IntegerField(B, TEXT("value"), MIN_int64, MAX_int64, 0, Value, Error)) return Reply(Fail(Error));
             // Review r6 #10: the reply is bound to the request's own answer, which the arbiter delivers exactly once: its
             // decision, or "session closed" (unknown) when its session closes or fails first.
             struct FSettle
             {
-                bool bDone = false;
+                bool bDone = false, bRecord = false, bAdmitted = false;
                 FSCGrantOutcome O;
+                uint64 AdmissionTick = 0, DueTick = 0, TerminalEpoch = 0, EffectiveTick = 0, Holder = 0;
+                uint32 Terminal = 0;
             };
             const TSharedRef<FSettle> Settle = MakeShared<FSettle>();
-            const uint64 Request = G->Submit(K, Resource, Operation, uint64(Epoch), int64(Value), [Settle](const FSCGrantOutcome& O) {
+            // Review r8 #9: what the reply reports is captured with the settlement, from the record as it is when the answer is
+            // delivered (admitted or not, both admission ticks, the registrar's own terminal): history eviction changes nothing.
+            const TSharedRef<uint64> RequestRef = MakeShared<uint64>(0);
+            const TWeakObjectPtr<UUCGrantSubsystem> WeakForSettle = G;
+            const uint64 Request = G->Submit(K, Resource, Operation, Epoch, Value, [Settle, RequestRef, WeakForSettle](const FSCGrantOutcome& O) {
                 Settle->bDone = true;
                 Settle->O = O;
+                if (const UUCGrantSubsystem* Arbiter = WeakForSettle.Get())
+                    if (const FUCGrantRecord* Rec = Arbiter->FindRecord(*RequestRef))
+                    {
+                        Settle->bRecord = true;
+                        Settle->bAdmitted = Rec->bAdmitted;
+                        Settle->AdmissionTick = Rec->Admission.tick;
+                        Settle->DueTick = Rec->Admission.due_tick;
+                        Settle->Terminal = Rec->Terminal;
+                        Settle->TerminalEpoch = Rec->View.terminal_epoch;
+                        Settle->EffectiveTick = Rec->View.effective_tick;
+                        Settle->Holder = Rec->View.holder;
+                    }
             });
+            *RequestRef = Request;
             // Review r6: refused at once (no session, a ship whose placement is not live): its answer goes to the delivery point.
             if (!Request || UUCGrantSubsystem::IsAnswerHandle(Request)) return Reply(Fail(TEXT("not queued")));
             bool bWait = false;
@@ -188,15 +204,16 @@ public:
                 {
                     // Review r7 #15: decided: the reply comes from the settled answer itself (its record may have left the
                     // bounded history), the admission ticks added while the record is still there.
+                    // Review r8 #9: every field from the settlement (captured at delivery), never the history read now.
                     const FSCGrantOutcome& D = Settle->O;
-                    O->SetBoolField(TEXT("admitted"), true);
-                    O->SetNumberField(TEXT("admission_tick"), R ? double(R->Admission.tick) : 0.0);
-                    O->SetNumberField(TEXT("due_tick"), R ? double(R->Admission.due_tick) : 0.0);
-                    O->SetStringField(TEXT("terminal"), UCSim::DispositionName(D.bGranted || (R && R->Terminal == UC_GRANTED) ? UC_GRANTED : UC_DENIED));
+                    O->SetBoolField(TEXT("admitted"), Settle->bAdmitted);
+                    O->SetNumberField(TEXT("admission_tick"), double(Settle->AdmissionTick));
+                    O->SetNumberField(TEXT("due_tick"), double(Settle->DueTick));
+                    O->SetStringField(TEXT("terminal"), UCSim::DispositionName(Settle->bRecord ? Settle->Terminal : D.bGranted ? UC_GRANTED : UC_DENIED));
                     O->SetBoolField(TEXT("superseded"), D.bSuperseded);
-                    O->SetNumberField(TEXT("terminal_epoch"), double(D.Epoch));
-                    O->SetNumberField(TEXT("effective_tick"), double(D.Tick));
-                    O->SetNumberField(TEXT("holder"), double(D.Holder));
+                    O->SetNumberField(TEXT("terminal_epoch"), double(Settle->bRecord ? Settle->TerminalEpoch : D.Epoch));
+                    O->SetNumberField(TEXT("effective_tick"), double(Settle->bRecord ? Settle->EffectiveTick : D.Tick));
+                    O->SetNumberField(TEXT("holder"), double(Settle->bRecord ? Settle->Holder : D.Holder));
                     return Okay(O);
                 }
                 if (!R) return Fail(TEXT("the request has no record (its session closed)"));
@@ -224,8 +241,9 @@ public:
         Out.Add(TEXT("/grants/drop_ack"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCGrantSubsystem* G = UUCGrantSubsystem::Get(Host.World());
             if (!G) return Reply(Fail(TEXT("no grant subsystem")));
-            double N = 1;
-            Num(B, TEXT("count"), N);
+            int64 N = 1;
+            FString Error;
+            if (!UCSimGame::IntegerField(B, TEXT("count"), 0, MAX_int32, 1, N, Error)) return Reply(Fail(Error));
             G->DropNextAcks(int32(N));
             Reply(Okay(MakeShared<FJsonObject>()));
         });

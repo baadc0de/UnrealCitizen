@@ -152,6 +152,8 @@ struct UNREALCITIZEN_API FRpcPoseParser
     static TOptional<FCallerPose> Parse(const TSharedPtr<FJsonObject>& Body, FString& OutError);
     /** One integer of an RPC body under the same rule, within [Min, Max]; false with the reason. */
     static bool Integer(const TSharedPtr<class FJsonValue>& Value, int64 Min, int64 Max, int64& Out, FString& OutWhy);
+    /** Review r8: the same reader for an unsigned field (ids, epochs, requests, ticks): digits only, within [0, Max]. */
+    static bool Unsigned(const TSharedPtr<class FJsonValue>& Value, uint64 Max, uint64& Out, FString& OutWhy);
 };
 } // namespace UCCanon
 
