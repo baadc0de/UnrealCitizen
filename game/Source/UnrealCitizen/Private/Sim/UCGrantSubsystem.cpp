@@ -1132,7 +1132,9 @@ const FUCGrantRecord* UUCGrantSubsystem::FindRecord(uint64 Id) const
 TSharedRef<FJsonObject> UUCGrantSubsystem::ViewJson(ESCGrantKind Kind, uint64 Resource) const
 {
     UcGrantView V = UCSim::Record<UcGrantView>();
-    if (Session) Session->GrantRead(uint32(Kind), Resource, ActorId, 0, V);
+    const uint32 Injected = InjectedViewCode; // tests
+    InjectedViewCode = 0;
+    if (Session && !Injected) Session->GrantRead(uint32(Kind), Resource, ActorId, 0, V);
     return ViewObject(V);
 }
 

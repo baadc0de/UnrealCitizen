@@ -46,7 +46,7 @@ pub mod fixtures {
     }
 
     /// The registrar's rules under its lock (white-box checks of the stored values, WP-F9 §9).
-    pub use crate::registrar::{hold, poison, with_rules};
+    pub use crate::registrar::{hold, hold_then_poison, poison, with_rules};
 
     /// A ship's stored pilot epoch in a session's world (WP-F9 §9: the Rust pilot-transition test), and whether that
     /// incarnation is live. Takes the session by reference (review r4 #13): the caller turns its handle into one, under

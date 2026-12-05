@@ -22,6 +22,9 @@
 //                                              a reserved id refused to a second placement
 //   UnrealCitizen.Sim.Identity.Recreation      seat and door held on (ShipX, 1); teardown, (ShipX, 2) under a larger handle;
 //                                              delayed old-incarnation operations denied or STALE
+//   UnrealCitizen.Sim.Identity.InvariantHalts  a genuine invariant (a raw destroy racing the teardown's) halts the ledger:
+//                                              no later receipt, submission or placement (review r5 #6)
+//   UnrealCitizen.Sim.Identity.RegisterBusyBound a registration busy through the 600-tick bound: refused, torn down (r5 #15)
 //   UnrealCitizen.Sim.Identity.Stale           a stale placement reference and a stale session epoch dropped and counted
 //   UnrealCitizen.Sim.Identity.Lanes           lane classes from header shapes, unknown kinds refused, another lane
 //                                              admitted while an exclusive request holds its lane
@@ -290,6 +293,58 @@ bool FUCIdentityDeniedDestroyTest::RunTest(const FString&)
     TestEqual(TEXT("the member's destroy"), H.Raw(UC_DESTROY, 77, H.P.Find(77)->generation, None), uint32(UC_ACCEPTED));
     TestTrue(TEXT("then APPLIED and Gone"), H.Until([&] { return H.Is(Tok, EUCPlacementState::Gone); }));
     TestEqual(TEXT("two destroys"), H.Find(Tok)->DestroyAttempts, 2);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityInvariantHaltsTest, "UnrealCitizen.Sim.Identity.InvariantHalts", Flags)
+bool FUCIdentityInvariantHaltsTest::RunTest(const FString&)
+{
+    // Review r5 #6: a genuine broken invariant (a raw destroy races the teardown's own: its receipt comes back for an absent
+    // id) halts the whole ledger at once: no later receipt of that publication, no submission of a second placement ready to
+    // submit (its create held unadmitted, UC_FULL, then let through), no new placement, until the owner closes the session.
+    FHarness H;
+    if (!H.Open(*this)) return false;
+    const uint64 A = H.Place(ShipX);
+    if (!TestTrue(TEXT("A live"), H.Until([&] { return H.Is(A, EUCPlacementState::Live); }))) return false;
+    constexpr uint64 ShipY = 41;
+    H.Q.InjectDisposition(ShipY, UC_FULL, 1000000);
+    const uint64 B = H.Place(ShipY);
+    H.Pump();
+    TestTrue(TEXT("B ready to submit (its create refused UC_FULL so far)"), H.Find(B) && H.Find(B)->bHasPending && !H.Find(B)->bAdmitted);
+    UcPayload None;
+    FMemory::Memzero(None);
+    TestEqual(TEXT("the raw destroy of A"), H.Raw(UC_DESTROY, ShipX, H.Find(A)->Generation, None), uint32(UC_ACCEPTED));
+    FString Error;
+    TestTrue(TEXT("A's teardown (its destroy races the raw one)"), H.L.Teardown(A, Error));
+    TestTrue(TEXT("the invariant raised"), H.Until([&] { return H.FailClosed > 0; }));
+    H.Q.InjectDisposition(ShipY, UC_FULL, 0); // B could now be admitted
+    for (int32 I = 0; I < 60; ++I)
+    {
+        H.Pump();
+        FPlatformProcess::Sleep(0.01f);
+    }
+    TestEqual(TEXT("one invariant reported"), H.FailClosed, 1);
+    TestTrue(TEXT("B never submitted after the invariant (still pending, not admitted, nothing created)"),
+             H.Find(B) && H.Find(B)->State == EUCPlacementState::Requested && !H.Find(B)->bAdmitted && !H.P.Find(ShipY));
+    TestEqual(TEXT("a new placement refused"), H.Place(42), uint64(0));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityRegisterBusyBoundTest, "UnrealCitizen.Sim.Identity.RegisterBusyBound", Flags)
+bool FUCIdentityRegisterBusyBoundTest::RunTest(const FString&)
+{
+    // Review r5 #15: a registration that stays busy through the 600-tick bound is a refusal: the proven incarnation is torn
+    // down and retired (the busy retries never register it late).
+    FHarness H;
+    if (!H.Open(*this)) return false;
+    H.L.InjectRegisterBusy(1000000);
+    const uint64 Tok = H.Place(ShipX);
+    TestTrue(TEXT("awaiting its registration"), H.Until([&] { return H.Find(Tok) && H.Find(Tok)->bAwaitingRegister; }));
+    TestTrue(TEXT("refused at the bound, torn down and Gone"), H.Until([&] { return H.Is(Tok, EUCPlacementState::Gone); }, 30));
+    TestTrue(FString::Printf(TEXT("the failure names the busy refusal (%s)"), H.Find(Tok) ? *H.Find(Tok)->Failure : TEXT("-")),
+             H.Find(Tok) && H.Find(Tok)->Failure.Contains(TEXT("registration refused: busy")));
+    TestEqual(TEXT("never registered (no handle)"), H.Find(Tok) ? H.Find(Tok)->Handle : uint64(1), uint64(0));
+    H.L.InjectRegisterBusy(0);
     return true;
 }
 

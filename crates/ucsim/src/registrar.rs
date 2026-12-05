@@ -424,6 +424,32 @@ pub fn hold(token: u64) -> Result<impl Drop, u32> {
     Ok(Held(Some(release_tx), Some(worker)))
 }
 
+/// Test support (review r5 #5): hold a registrar's lock, and when the returned guard is dropped, panic while still holding
+/// it — a client panicking inside the registrar while another one waits for its lock (shutdown included).
+#[cfg(any(test, feature = "fixtures"))]
+pub fn hold_then_poison(token: u64) -> Result<impl Drop, u32> {
+    let registrar = PROCESS.lock().map_err(|_| UC_POISONED)?.registrars.get(&token).ok_or(UC_INVALID)?.clone();
+    let (locked_tx, locked_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        let _guard = registrar.state.lock();
+        let _ = locked_tx.send(());
+        let _ = release_rx.recv();
+        panic!("injected registrar panic while another client waits");
+    });
+    let _ = locked_rx.recv();
+    struct Poisoning(Option<mpsc::Sender<()>>, Option<std::thread::JoinHandle<()>>);
+    impl Drop for Poisoning {
+        fn drop(&mut self) {
+            drop(self.0.take());
+            if let Some(w) = self.1.take() {
+                let _ = w.join();
+            }
+        }
+    }
+    Ok(Poisoning(Some(release_tx), Some(worker)))
+}
+
 pub(crate) struct Binding {
     pub registrar: Arc<dyn Registrar>,
     pub actor: u64,

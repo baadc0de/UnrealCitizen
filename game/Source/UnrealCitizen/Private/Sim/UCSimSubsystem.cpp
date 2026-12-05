@@ -129,6 +129,8 @@ namespace
 uint32 GRefuseOpenCode = 0;
 bool bGRefuseOpenSync = false;
 } // namespace
+bool bGPoisonCancelledClose = false;
+void UUCSimSubsystem::PoisonNextCancelledCloseForTests(bool bOn) { bGPoisonCancelledClose = bOn; }
 void UUCSimSubsystem::RefuseNextOpenForTests(uint32 Code, bool bSync)
 {
     GRefuseOpenCode = Code;
@@ -397,7 +399,8 @@ FUCSimClose UUCSimSubsystem::Close()
         bLegacyAfterOpen = false; // the caller decides what opens next
         if (R.Session)
         {
-            const FUCSimClose C = R.Session->Close();
+            FUCSimClose C = R.Session->Close();
+            if (bGPoisonCancelledClose) C.Stop = UC_POISONED, bGPoisonCancelledClose = false; // tests
             UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION cancelled open closed on arrival session_epoch=%llu stop=%s destroy=%s"), (unsigned long long)R.Epoch,
                    UCSim::CodeName(C.Stop), UCSim::CodeName(C.Destroy));
         }
@@ -606,7 +609,11 @@ void UUCSimSubsystem::PollOpen()
     if (R.Epoch != OpeningEpoch || R.Epoch != SimEpoch)
     {
         // Not this instance's pending open any more: closed at once, never used.
-        if (R.Session) R.Session->Close();
+        if (R.Session)
+        {
+            FUCSimClose C = R.Session->Close();
+            if (bGPoisonCancelledClose) C.Stop = UC_POISONED, bGPoisonCancelledClose = false; // tests
+        }
         UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION stale open closed on arrival session_epoch=%llu now=%llu"), (unsigned long long)R.Epoch,
                (unsigned long long)SimEpoch);
         // Review r4 #1: the bundle's scenario ended while this open was in flight: the legacy session opens now.

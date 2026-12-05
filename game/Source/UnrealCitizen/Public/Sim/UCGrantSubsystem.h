@@ -132,6 +132,8 @@ public:
     int32 CountWritesAfter(uint64 Id, bool bGrantedOnly = false) const;
     /** Tests: the next grant reads report Rc (a terminal session error: the session fails closed at the next latch). */
     void InjectReadFailure(uint32 Rc) { PendingFailure = Rc; }
+    /** Tests (review r5 #13): the next diagnostic view (/grants/view) reads Rc instead of the registrar. */
+    void InjectViewCode(uint32 Rc) { InjectedViewCode = Rc; }
     /** Tests: the outcome read after the next N successful ones in a latch's scan fails with UC_POISONED (-1: none). */
     void FailReadAfter(int32 N) { FailReadsAfter = N; }
     /** Tests: the next grant sessions fail to open (the fail-closed path: SCGrants::Denying). */
@@ -234,6 +236,7 @@ private:
     bool bLatchPaused = false;
     bool bWatchPaused = false;
     mutable uint32 PendingFailure = 0;
+    mutable uint32 InjectedViewCode = 0;
     int32 FailReadsAfter = -1;
     // Uncached releases that found the registrar busy: each bound to the occupancy it was asked for (its fence) and
     // carrying a handle (DeferredHandleBit set) that Abandon accepts through its retries and once it is submitted.

@@ -16,6 +16,7 @@
 #include "Sim/UCSimSession.h"
 #include "Sim/UCSimGame.h"
 #include "Sim/UCCanon.h"
+#include "SCRpcJson.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Serialization/JsonReader.h"
@@ -511,10 +512,9 @@ bool FUCSimPoseParserTest::RunTest(const FString&)
     // Review r4 #12: /sim/ship/create's pose is an external input: each coordinate an integer in its range (pos_mm: int64,
     // exact; orientation: int32), the fields arrays of numbers. A fraction, a value out of range or a field of another type
     // is refused with the reason, never truncated, wrapped or taken as omitted.
+    // Review r5 #9: through the RPC server's own reader (SCRpcJson::Parse), so that the number tokens are the request's.
     auto Parse = [](const TCHAR* Json, FString& Error) {
-        TSharedPtr<FJsonObject> B;
-        const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
-        FJsonSerializer::Deserialize(Reader, B);
+        const TSharedPtr<FJsonObject> B = SCRpcJson::Parse(Json);
         Error.Reset();
         return UCCanon::FRpcPoseParser::Parse(B, Error);
     };
@@ -536,7 +536,16 @@ bool FUCSimPoseParserTest::RunTest(const FString&)
     }
     TestFalse(TEXT("a fraction refused"), Parse(TEXT("{\"pos_mm\": [1.5, 0, 0]}"), Error).IsSet());
     TestTrue(FString::Printf(TEXT("the reason names the field (%s)"), *Error), Error.Contains(TEXT("pos_mm")));
-    TestFalse(TEXT("a number past 2^53 refused (not exact)"), Parse(TEXT("{\"pos_mm\": [9007199254740994, 0, 0]}"), Error).IsSet());
+    {
+        // Review r5 #9: the request's token decides: a number past 2^53 arrives exactly; a fraction that a double would round
+        // to an integer is still a fraction.
+        const TOptional<UCCanon::FCallerPose> P = Parse(TEXT("{\"pos_mm\": [9007199254740993, -9223372036854775808, 0]}"), Error);
+        TestTrue(FString::Printf(TEXT("exact 64-bit number tokens (%s)"), *Error), P.IsSet() && P->PosMm()[0] == 9007199254740993ll && P->PosMm()[1] == MIN_int64);
+    }
+    TestFalse(TEXT("a fraction rounding to an integer refused (4503599627370496.5)"), Parse(TEXT("{\"pos_mm\": [4503599627370496.5, 0, 0]}"), Error).IsSet());
+    TestFalse(TEXT("a fraction below the double's precision refused (1.00000000000000001)"), Parse(TEXT("{\"pos_mm\": [1.00000000000000001, 0, 0]}"), Error).IsSet());
+    TestFalse(TEXT("a number past int64 refused"), Parse(TEXT("{\"pos_mm\": [9223372036854775808, 0, 0]}"), Error).IsSet());
+    TestFalse(TEXT("an exponent refused (1e3)"), Parse(TEXT("{\"pos_mm\": [1e3, 0, 0]}"), Error).IsSet());
     TestFalse(TEXT("out of int64 refused"), Parse(TEXT("{\"pos_mm\": [1e30, 0, 0]}"), Error).IsSet());
     TestFalse(TEXT("an overflowing string refused"), Parse(TEXT("{\"pos_mm\": [\"9223372036854775808\", 0, 0]}"), Error).IsSet());
     TestFalse(TEXT("orientation out of int32 refused"), Parse(TEXT("{\"orientation\": [0, 0, 0, 2147483648]}"), Error).IsSet());

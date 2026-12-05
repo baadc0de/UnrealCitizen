@@ -435,6 +435,27 @@ fn detach_retires_a_strict_attachments_handles_and_a_poisoned_registrar_fails_th
     assert_eq!(c.close(), (UC_POISONED, UC_OK));
 }
 
+/// Review r5 #5: a client panics inside the registrar while another client's close waits for the registrar's lock. The
+/// close answers from the lock it acquires: the stop reports UC_POISONED and the destroy's detach (whose cleanup cannot be
+/// trusted) reports it too; neither runs cleanup on the poisoned state.
+#[test]
+fn a_panic_while_a_close_waits_for_the_registrar_poisons_the_stop_and_the_destroy() {
+    struct Handle(*mut UcSession);
+    unsafe impl Send for Handle {}
+    let token = registrar();
+    let c = Client::strict(token, 3);
+    let held = crate::fixtures::hold_then_poison(token).unwrap();
+    let h = Handle(c.s);
+    let closing = std::thread::spawn(move || {
+        let h = h;
+        let stop = unsafe { uc_stop(h.0) };
+        (stop, unsafe { uc_destroy(h.0) })
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200)); // the close is waiting for the lock
+    drop(held); // the holder panics: the lock is poisoned under the waiting close
+    assert_eq!(closing.join().unwrap(), (UC_POISONED, UC_POISONED));
+}
+
 /// §9 "admitted_counts": commands counted at admission (UC_LATE and UC_FULL refusals not counted, nor duplicates);
 /// grants as first admissions only (an exact retry not counted), per attachment, across both modes; 0 unbound.
 #[test]

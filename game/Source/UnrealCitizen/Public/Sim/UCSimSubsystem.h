@@ -136,6 +136,9 @@ public:
     /** Tests (review r4 #2): the next bundle open is refused with Code: at once once the current session has closed (bSync,
      *  as a configuration failure would be), or on its arrival from the background. */
     static void RefuseNextOpenForTests(uint32 Code, bool bSync);
+    /** Tests (review r5 #4): the next close of a background-opened session that is never adopted (cancelled, or closed on
+     *  arrival) reports UC_POISONED, as when the registrar panicked while it was attached. */
+    static void PoisonNextCancelledCloseForTests(bool bOn);
     /** -UCSessionMode=Legacy (test fixture): scenario bundles keep the legacy session. */
     static bool LegacyFixture();
     /** WP-F9 §2.3: replace the session by one on the bundle PackFile (its digest as hex), off the game thread; false with
