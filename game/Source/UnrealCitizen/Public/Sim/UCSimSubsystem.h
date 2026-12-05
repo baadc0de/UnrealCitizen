@@ -311,6 +311,8 @@ private:
     /** The lifecycle requests deferred while an operation was on the stack (true when one was applied). */
     bool ApplyDeferredLifecycle();
     bool bRestartDeferred = false, bEndBundleDeferred = false, bOpenBundleDeferred = false;
+    /** The last legacy open's code (review r6 #11: a refused replacement is reported with it). */
+    uint32 LegacyOpenCode = UC_OK;
     FString EndBundleWhy, DeferredPack, DeferredDigest;
     void FailNow(uint32 Code, const FString& Why);
     bool RestartNow();

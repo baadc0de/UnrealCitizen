@@ -218,6 +218,7 @@ bool UUCSimSubsystem::Open()
         GFailLegacyOpenCode = 0;
     }
     if (Code == UC_OK && !bFailed) Session = FUCSimSession::Create(Config, Code);
+    LegacyOpenCode = Code;
     return Adopted(Code, TEXT("legacy"));
 }
 
@@ -1101,7 +1102,18 @@ bool UUCSimSubsystem::RestartNow()
         return OpenBundle(FString(BundleFile), FString(BundleDigest), Error);
     }
     Close();
-    return Open();
+    if (Open()) return true;
+    // Review r6 #11: the replacement did not open (refused, or the close found the registrar poisoned, which failed the
+    // instance closed already): the instance fails closed, and a run that depended on its session is told as for any
+    // failure (OnSessionFailed, at the delivery point).
+    if (!bFailed)
+    {
+        bFailed = true;
+        FailWhy = FString::Printf(TEXT("the legacy replacement did not open (%s)"), UCSim::CodeName(LegacyOpenCode));
+        UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_FAIL_CLOSED game_instance=%s session_epoch=%llu %s"), *GetGameInstance()->GetName(), (unsigned long long)SimEpoch, *FailWhy);
+    }
+    Post(FSimDelivery::EKind::Failed);
+    return false;
 }
 
 double UUCSimSubsystem::Ms(uint64 Cycles) const { return FPlatformTime::ToMilliseconds64(Cycles); }
