@@ -274,7 +274,7 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
         FActorJob Job;
         const bool bJob = ActorJobs.RemoveAndCopyValue(P.Token, Job);
         if (bJob && Job.Instance > 0)
-            if (USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld())) Viewer->DestroyOwnedVehicleInstance(Job.Instance);
+            PostRemoveInstance(Job.Instance); // review r7 #4: removed (and the viewer notified) at the delivery point
         // §3.1: an ad hoc create DENIED because the id is live draws again (a new id, a new attempt), at most 4 draws.
         FAdHoc A;
         if (!AdHoc.RemoveAndCopyValue(P.Token, A) || P.State != EUCPlacementState::Failed || !P.bIdLive) return;
@@ -501,6 +501,24 @@ bool UUCSimSubsystem::ApplyPendingFail()
     return true;
 }
 
+void UUCSimSubsystem::PostLatch()
+{
+    // Review r7 #4: no operation on the stack here (the tick hook, after both latches): the viewer's notifications of a spawn
+    // run outside the latch; nothing of a failing or closed session.
+    if (!Session || bFailPending || bShuttingDown) return;
+    TickActors();
+}
+
+void UUCSimSubsystem::PostRemoveInstance(int32 Instance)
+{
+    FSimDelivery D;
+    D.Seq = NextDeliveryOrder();
+    D.Epoch = SimEpoch;
+    D.Kind = FSimDelivery::EKind::RemoveInstance;
+    D.Instance = Instance;
+    Deliveries.Add(MoveTemp(D));
+}
+
 void UUCSimSubsystem::Post(FSimDelivery::EKind Kind)
 {
     FSimDelivery D;
@@ -521,6 +539,11 @@ bool UUCSimSubsystem::DeliverOne()
     // Lifecycle notices: delivered once, whatever opened since (the run that depended on that session fails).
     case FSimDelivery::EKind::Failed: OnSessionFailed.Broadcast(*this); break;
     case FSimDelivery::EKind::Refused: OnOpenRefused.Broadcast(*this); break;
+    case FSimDelivery::EKind::RemoveInstance:
+        // Whatever session opened since: the placement's ownership ended with its own.
+        if (USCViewerSubsystem* Viewer = GetGameInstance() ? USCViewerSubsystem::Get(GetGameInstance()->GetWorld()) : nullptr)
+            Viewer->DestroyOwnedVehicleInstance(D.Instance);
+        break;
     case FSimDelivery::EKind::Publication:
         // A publication of a session that has closed or is failing since is not delivered: its state is that session's.
         if (D.Epoch != SimEpoch || !Session || bFailPending)
@@ -613,12 +636,17 @@ void UUCSimSubsystem::ShutdownDrain()
 
 void UUCSimSubsystem::RemovePlacementActors()
 {
-    USCViewerSubsystem* Viewer = GetGameInstance() ? USCViewerSubsystem::Get(GetGameInstance()->GetWorld()) : nullptr;
+    // Review r7 #4: the ownership ends here; each actor is removed (and the viewer notified) at the delivery point, outside
+    // the close.
     int32 Removed = 0;
     for (const TPair<uint64, FActorJob>& J : ActorJobs)
-        if (J.Value.Instance > 0 && Viewer && Viewer->DestroyOwnedVehicleInstance(J.Value.Instance)) ++Removed;
+        if (J.Value.Instance > 0)
+        {
+            PostRemoveInstance(J.Value.Instance);
+            ++Removed;
+        }
     if (!ActorJobs.IsEmpty())
-        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT session_epoch=%llu closing: %d placement actor(s) removed of %d"), (unsigned long long)SimEpoch, Removed,
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT session_epoch=%llu closing: %d placement actor(s) to remove of %d"), (unsigned long long)SimEpoch, Removed,
                ActorJobs.Num());
     ActorJobs.Reset();
     AdHoc.Reset();
@@ -1252,9 +1280,8 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
     // the actors presenting proven placements (their rows and registration) — never after a failure the ledger raised
     // (review r5 #6: applied first, so no actor work follows it), nor on a session other than the one this latch began on.
     Ledger.Tick(LastTick);
-    if (bFailPending || !Session || SimEpoch != LatchEpoch) return;
-    TickActors();
-    if (bFailPending || !Session) return; // the ledger raised a failure: applied at the delivery point
+    if (bFailPending || !Session || SimEpoch != LatchEpoch) return; // the ledger raised a failure: applied at the delivery point
+    // (The actors presenting proven placements: PostLatch, outside the latch, review r7 #4.)
     // WP-F9 §5: the audit at every frame of an automation run (and on request): the counts decide.
     if (GIsAutomationTesting || bAuditEveryFrame)
     {

@@ -21,6 +21,8 @@ public:
     {
         if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->Latch(World, DeltaSeconds);
         if (UUCGrantSubsystem* G = UUCGrantSubsystem::Get(&World)) G->Latch(World); // WP-N5b: outcomes before seats, doors and lifts move
+        // Review r7 #4: the actors of proven placements (spawn, rows, registration) after both latches, outside them.
+        if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->PostLatch();
         // Review r6: the one delivery point, with no lifecycle operation on the stack: the callbacks and broadcasts both
         // latches queued, then the lifecycle requests deferred meanwhile (still before the seats, doors and lifts move).
         if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->DeliverPending();

@@ -279,6 +279,9 @@ public:
 
     /** The two tick hooks (SCSimTickHooks), for this game instance's world. */
     void Latch(UWorld& World, float DeltaSeconds);
+    /** Review r7 #4: after both latches, outside every operation: the actors presenting proven placements (their spawn, rows
+     *  and registration), so the viewer's notifications never run inside the latch. */
+    void PostLatch();
     void Sample(UWorld& World, float DeltaSeconds);
 
     DECLARE_MULTICAST_DELEGATE_OneParam(FOnPublication, const FUCSimView&);
@@ -310,15 +313,19 @@ private:
     /** Review r6: queued lifecycle broadcasts and publications (Epoch: the session they belong to). */
     struct FSimDelivery
     {
-        enum class EKind : uint8 { Failed, Refused, Publication };
+        enum class EKind : uint8 { Failed, Refused, Publication, RemoveInstance };
         uint64 Seq = 0, Epoch = 0;
         EKind Kind = EKind::Failed;
         TSharedPtr<FUCSimView> View;
+        /** RemoveInstance: the viewer instance of a placement that ended (its actor removed, the viewer notified). */
+        int32 Instance = 0;
     };
     TArray<FSimDelivery> Deliveries;
     bool bDelivering = false, bHoldDeliveries = false, bShuttingDown = false, bShutdownDone = false;
     int32 PublicationsDropped = 0;
     void Post(FSimDelivery::EKind Kind);
+    /** Review r7 #4: a placement's viewer instance removed at the delivery point (the viewer notifies its subscribers there). */
+    void PostRemoveInstance(int32 Instance);
     bool DeliverOne();
     /** The lifecycle requests deferred while an operation was on the stack (true when one was applied). */
     bool ApplyDeferredLifecycle();
