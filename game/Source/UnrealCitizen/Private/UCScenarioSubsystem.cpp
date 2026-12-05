@@ -107,7 +107,7 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     if (UUCSimSubsystem* SimDep = Collection.InitializeDependency<UUCSimSubsystem>())
     {
         SimDep->OnSessionFailed.AddWeakLambda(this, [this](UUCSimSubsystem& S) {
-            if (bBundleSession && (State == EState::Loading || State == EState::Starting || State == EState::Running))
+            if (bSessionDependent && (State == EState::Loading || State == EState::Starting || State == EState::Running))
                 Fail(FString::Printf(TEXT("its simulation session failed closed: %s"), *S.FailureReason()));
         });
         // Review r4 #2: its bundle open refused — the first, or a restart's replacement (the old session already closed).
@@ -154,6 +154,9 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
         if (!Sim->OpenBundle(Pack, Prepared.Bundle->Digest, OpenError)) return Refuse(FString::Printf(TEXT("the scenario's bundle session: %s"), *OpenError));
         bBundleSession = true;
     }
+    // Review r5 #8: the run depends on the session it starts on, a legacy one included (a record without a bundle, the
+    // -UCSessionMode=Legacy fixture): that session failing closed fails the run.
+    if (const UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>(); bBundleSession || (Sim && Sim->HasSession())) bSessionDependent = true;
     // The cargo setup comes from the record, and the scenario owns the scene (the cargo subsystem loads nothing itself).
     UUCSettings* Settings = UUCSettings::Get();
     Settings->bScenarioOwnsScene = true;

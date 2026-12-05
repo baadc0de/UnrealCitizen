@@ -69,6 +69,9 @@ private:
     bool bVehicleRequested = false;
     /** WP-F9 §2.3: this run replaced the session by its bundle's (Loading waits for the background open). */
     bool bBundleSession = false;
+    /** Review r5 #8: the run started on a session of this instance (its bundle's, or the legacy one): that session failing
+     *  closed fails the run. */
+    bool bSessionDependent = false;
     bool bCameraSet = false, bStartPlaced = false;
     double StartedAt = 0, LoadingSince = 0;
     /** World audio time (stops while the game is paused, not dilated) the scenario entered Starting: its prepared cargo

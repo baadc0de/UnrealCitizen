@@ -118,6 +118,8 @@ struct FGate
     int32 Requests = 0, Admitted = 0, Terminals = 0, Granted = 0, Denied = 0;
     uint64 SeatExpires = 0;
     int32 Renewals0 = 0;
+    bool bPoisonRead = false, bPoisonSeatActive = false;
+    FSCSeatGrantState PoisonSeat;
     FString Notes;
 
     // Round-two review cases: door order results by name, the epoch before a case, the captured door correction.
@@ -471,6 +473,8 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     // WP-F9 §2.2: the grant failure closes the instance's one session: the sim subsystem fails closed with it.
     AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 0);
     AddExpectedError(TEXT("GRANTS_UNAVAILABLE"), EAutomationExpectedErrorFlags::Contains, 0);
+    // WP-F9 review r5 #8: the poisoned client's scenario (on its legacy session) fails with that session.
+    AddExpectedError(TEXT("SCENARIO_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
     ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
     Do([] { StartPIE(2); });
     Step(this, TEXT("both clients' scenarios running"), 900, [S] {
@@ -1396,16 +1400,25 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         S->Renewals0 = F ? F->GetSeatGrant().Losses : 0;
         S->G(P)->InjectReadFailure(UC_POISONED);
     });
+    // Read as soon as the session has failed: the client's scenario fails with its session (review r5 #8) and its ship goes
+    // with the run's cleanup a moment later, the first person with it.
     Step(this, TEXT("poison: the session failed and the pilot stood up"), 15, [S] {
         const int32 P = 1 - S->Winner[2];
         const ASCFirstPersonCharacter* F = USCViewerSubsystem::Get(S->W[P].Get())->GetFirstPerson();
-        return S->G(P)->HasFailed() && F && !F->IsSeatActive();
+        if (!S->G(P)->HasFailed()) return false;
+        if (!F) return S->bPoisonRead; // gone with the run's cleanup, after it was read
+        S->bPoisonRead = true;
+        S->PoisonSeat = F->GetSeatGrant();
+        S->bPoisonSeatActive = F->IsSeatActive();
+        return !S->bPoisonSeatActive;
     });
     Do([this, S] {
         const int32 P = 1 - S->Winner[2];
-        const ASCFirstPersonCharacter* F = USCViewerSubsystem::Get(S->W[P].Get())->GetFirstPerson();
-        if (!TestNotNull(TEXT("poison: the first person"), F)) return;
-        const FSCSeatGrantState G = F->GetSeatGrant();
+        if (!TestTrue(TEXT("poison: the first person read when the session failed"), S->bPoisonRead)) return;
+        const FSCSeatGrantState G = S->PoisonSeat;
+        TestFalse(TEXT("poison: the pilot stood up with the loss"), S->bPoisonSeatActive);
+        const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(S->W[P].Get());
+        TestTrue(TEXT("poison: the client's scenario failed with its session (review r5 #8)"), Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Failed);
         TestEqual(TEXT("poison: the seat's lease counted lost"), G.Losses - S->Renewals0, 1);
         TestFalse(TEXT("poison: no seat held"), G.bHeld);
         TestTrue(TEXT("poison: the world's arbiter is the denying one"), &SCGrants::For(S->W[P].Get()) == &SCGrants::Denying());
