@@ -164,6 +164,19 @@ public:
     /** Review r5 #1, #6: a failure is pending (requested inside processing, applied when it has returned): nothing more is
      *  submitted (the lane queue, the arbiter) and no actor work runs meanwhile. */
     bool IsFailPending() const { return bFailPending; }
+    /** Review r6: a lifecycle operation of this instance is on the stack (its latch or close, the arbiter's latch or close,
+     *  one of the ledger's operations). */
+    bool InLifecycleOperation() const { return LifecycleDepth > 0 || Ledger.IsBusy(); }
+    /** One lifecycle operation on the stack while it lives (the arbiter's operations hold one; tests hold one to make a
+     *  nested request). */
+    struct FLifecycleScope
+    {
+        explicit FLifecycleScope(UUCSimSubsystem& In) : S(In) { ++S.LifecycleDepth; }
+        ~FLifecycleScope() { --S.LifecycleDepth; }
+        UUCSimSubsystem& S;
+    };
+    /** Tests (review r6 #11): the next legacy open fails with Code (no session created), as a refused replacement would. */
+    static void FailNextLegacyOpenForTests(uint32 Code);
 
     /** WP-F9 §3.6: an ad hoc ship at a canonical pose (the RPC caller is an input source; the pose only from its parser,
      *  review r4 #12): UC_CREATE under a fresh id (64 random bits, never zero; a create DENIED because the id is live draws
@@ -267,6 +280,7 @@ private:
     double Ms(uint64 Cycles) const;
 
     TUniquePtr<FUCSimSession> Session;
+    int32 LifecycleDepth = 0;
     FUCSimPublication Scratch;
     UcCursor LastCursor{};
     bool bHaveCursor = false;

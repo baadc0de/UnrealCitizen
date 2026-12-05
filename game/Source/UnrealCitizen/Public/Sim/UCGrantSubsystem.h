@@ -157,6 +157,10 @@ public:
     void HoldQueue(bool bHold) { bHoldQueue = bHold; if (!bHold) Pump(); }
     /** Tests: the next N registrar reads of uncached releases report UC_BUSY (the release is deferred). */
     void BusyNextReleaseReads(int32 N) { BusyReleaseReads = FMath::Max(0, N); }
+    /** Tests (review r6 #6): the next N registrar reads of a ship's rows in the teardown's wait report UC_BUSY. */
+    void BusyNextShipReads(int32 N) { BusyShipReads = FMath::Max(0, N); }
+    /** Tests (review r6 #15): loss callbacks run for Key (each holder's OnLost call, counted where it is called). */
+    int32 LossesDelivered(const FSCGrantKey& Key) const { return LossCalls.FindRef(Key); }
     /** Tests: the next N grant submissions return Code without calling the library (UC_POISONED: a terminal registrar). */
     void InjectSubmitCode(uint32 Code, int32 N)
     {
@@ -267,6 +271,8 @@ private:
     TMap<FSCGrantKey, uint64> LastGranted;  // the epoch of the last claim granted to this actor, per key
     uint64 NextDeferredHandle = 0;
     int32 BusyReleaseReads = 0;
+    mutable int32 BusyShipReads = 0;
+    TMap<FSCGrantKey, int32> LossCalls;
     uint32 SubmitCodeInjected = 0;
     int32 SubmitCodeCount = 0;
     bool bHoldDeferred = false;

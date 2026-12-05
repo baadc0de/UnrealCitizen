@@ -191,6 +191,9 @@ bool UUCGrantSubsystem::FailurePending() const
 
 void UUCGrantSubsystem::Close()
 {
+    UUCSimSubsystem* Sim = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUCSimSubsystem>() : nullptr;
+    TOptional<UUCSimSubsystem::FLifecycleScope> Scope;
+    if (Sim) Scope.Emplace(*Sim);
     // Review r5 #1: also when already unbound (Bind's own call): whatever a late delivery left behind is drained here.
     if (!Session)
     {
@@ -229,9 +232,9 @@ void UUCGrantSubsystem::Drain(bool bWasBound)
     // Review r4 #8: every grant still held is lost with the session, whatever closes it (a restart, a sim-originated
     // failure, the arbiter's own): each holder is told once, after the undecided callers are answered, with this arbiter
     // already unbound (a callback that asks again is answered at once).
-    TArray<FSCGrantLost> Losses;
+    TArray<TPair<FSCGrantKey, FSCGrantLost>> Losses;
     for (auto& [Key, H] : Held)
-        if (H.OnLost) Losses.Add(MoveTemp(H.OnLost));
+        if (H.OnLost) Losses.Emplace(Key, MoveTemp(H.OnLost));
     Count.Lost += Held.Num();
     if (Held.Num())
         UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_LOST actor=%llu held=%d: lost with the session closing"), (unsigned long long)ActorId, Held.Num());
@@ -261,7 +264,11 @@ void UUCGrantSubsystem::Drain(bool bWasBound)
         }
     // WP-F9 §2.1: the registrar lives for the process (destroyed at module shutdown): request ids are never reissued.
     if (bWasBound) --R.Users;
-    for (const FSCGrantLost& Lost : Losses) Lost();
+    for (const TPair<FSCGrantKey, FSCGrantLost>& Lost : Losses)
+    {
+        ++LossCalls.FindOrAdd(Lost.Key);
+        Lost.Value();
+    }
 }
 
 uint64 UUCGrantSubsystem::ObservedEpoch(const FSCGrantKey& Key) const
@@ -880,6 +887,7 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
                 const int32 Dropped = DropQueuedUses(R.Key);
                 UE_LOG(LogUCGrant, Warning, TEXT("UCGRANT_LOST actor=%llu %s %s (renewal denied) dropped_uses=%d"), (unsigned long long)ActorId, KindName(R.Kind),
                        *Hex(R.Resource), Dropped);
+                ++LossCalls.FindOrAdd(R.Key);
                 if (Lost) Lost();
             }
         }
@@ -903,6 +911,9 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
 void UUCGrantSubsystem::Latch(UWorld& World)
 {
     if (!Session) return;
+    UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>();
+    TOptional<UUCSimSubsystem::FLifecycleScope> Scope;
+    if (Sim) Scope.Emplace(*Sim);
     const uint64 Epoch = SessionEpoch; // review r5 #1: every decision of this scan is delivered against this session
     ++FrameCount;
     if (bLatchPaused) return; // test: a stalled latch (outcomes, renewals and watches wait)
@@ -1043,6 +1054,7 @@ void UUCGrantSubsystem::Renew()
         const int32 Dropped = DropQueuedUses(Key);
         UE_LOG(LogUCGrant, Warning, TEXT("UCGRANT_LOST actor=%llu %s %s (held by another or expired) dropped_uses=%d"), (unsigned long long)ActorId,
                SCGrants::KindName(Key.Kind), *Hex(Key.Id), Dropped);
+        ++LossCalls.FindOrAdd(Key);
         if (H.OnLost) H.OnLost();
     }
 }
@@ -1193,6 +1205,11 @@ bool UUCGrantSubsystem::HasShipGrants(uint64 Handle, TConstArrayView<UcShipResou
     for (const UcShipResource& Row : Rows)
     {
         FSCGrantView V;
+        if (BusyShipReads > 0)
+        {
+            --BusyShipReads; // tests: the registrar busy for this read
+            continue;
+        }
         if (Read(ShipRowKey(Handle, Row), V) && V.bMine) return true;
     }
     for (const TPair<FSCGrantKey, FHeld>& H : Held)
@@ -1231,6 +1248,7 @@ int32 UUCGrantSubsystem::ReleaseShipHandle(uint64 Handle, TConstArrayView<UcShip
         if (!H) continue;
         FSCGrantLost Lost = MoveTemp(H->OnLost);
         Release(K);
+        ++LossCalls.FindOrAdd(K);
         if (Lost) Lost();
     }
     if (Keys.Num() || Registrar)

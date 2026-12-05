@@ -139,6 +139,8 @@ public:
     void SkipMembersLeaving(bool bSkip) { bSkipMembersLeaving = bSkip; }
     /** Tests: the next N members-leave reframes carry a membership epoch one past the member's (admitted, then STALE). */
     void InjectStaleLeave(int32 N) { StaleLeaveInjected = FMath::Max(0, N); }
+    /** Tests (review r6 #6): called with a placement as its destroy is about to be submitted (each attempt). */
+    TFunction<void(const FUCPlacement&)> BeforeDestroyForTests;
     /** Producer name of the members-leave reframes. */
     static const FName ProducerLeaving;
     int32 Invariants() const { return InvariantCount; }

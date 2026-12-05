@@ -84,6 +84,13 @@
 //                                                 production builder, their length and per-kind totals, each <= 256. A
 //                                                 ship the writer refuses is reported, its rows built from its routes'
 //                                                 poses (no content join)
+//   Review r6 (route): RestartFromCloseCallback, RestartFromTeardownLoss, PublicationSubscriber, CloseFromQueuedUse,
+//                                                 AbandonInBatch (callbacks delivered at the one delivery point, outside every
+//                                                 lifecycle operation; a restart or abandon from one), TerminalStopsWork (#5),
+//                                                 RawShipBusyRead (#6), RawShipSecondOccupancy (#7), RawShipQueuedGate (#8),
+//                                                 RpcGrantSettles, RpcSimWaitSettles (#10), VehicleOrdinal (#13),
+//                                                 NestedRestartDeferred (a restart inside an operation waits for it);
+//                                                 (legacy fixture) LegacyReplacementRefused (#11)
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Editor.h"
@@ -2232,6 +2239,27 @@ bool FUCIdentityPIESharedDoorFencesTest::RunTest(const FString&)
         TestTrue(TEXT("RC: closed and unlocked, as client 1 left it"), SharedBits(S, Key(), bOpen, bLocked, &E) && !bOpen && !bLocked);
         TestEqual(TEXT("RC: nothing written by client 0 since client 1's close"), E, S->Values[TEXT("RC.epoch")] + 1);
     });
+    // (RD) review r6 #12: the relock armed with its veto active, then client 0's session restarts; the veto is lifted on the
+    // replacement: the relock belonged to the closed session and writes nothing through the new one (the door's value and
+    // fence survive the detach, so the fence alone would accept it).
+    CargoOpen(TEXT("RD"));
+    Do([this, S] {
+        S->Values.Add(TEXT("rd.session"), S->R[0]->Sim()->SessionEpoch());
+        TestTrue(TEXT("RD: client 0 restarts"), S->R[0]->Sim()->Restart());
+    });
+    Step(this, TEXT("RD: client 0's replacement session open"), 300, [S] {
+        UUCSimSubsystem* Sim = S->R[0]->Sim();
+        return Sim && Sim->HasSession() && Sim->SessionEpoch() != S->Values[TEXT("rd.session")] && Sim->View().Tick > 30 && S->R[0]->G() && S->R[0]->G()->IsOpen();
+    });
+    Do([] { ASCVehicle::RemoveDoorUseQuery(TEXT("test")); });
+    RestoreTicks(TEXT("RD"));
+    Do([this, S, E0, DoorOf, Key] {
+        bool bOpen = false, bLocked = true;
+        uint64 E = 0;
+        TestFalse(TEXT("RD: the closed session's relock consumed"), E0()->ShipDoors[DoorOf()].bCargoRelock);
+        TestTrue(TEXT("RD: open and unlocked, as the cargo open left it"), SharedBits(S, Key(), bOpen, bLocked, &E) && bOpen && !bLocked);
+        TestEqual(TEXT("RD: nothing written through the replacement"), E, S->Values[TEXT("RD.epoch")]);
+    });
     Do([S] {
         ASCVehicle::RemoveDoorUseQuery(TEXT("test"));
         ASCVehicle::BeforeTerminalLockTestHook = nullptr;
@@ -2672,7 +2700,7 @@ struct FHttpProbe
     int32 Port = 0;
     FSocket* Socket = nullptr;
     TArray<uint8> Answer;
-    double Started = 0;
+    double Started = 0, Finished = 0;
     int32 Code = 0;
     FString Text;
     ~FHttpProbe()
@@ -2695,8 +2723,8 @@ bool StartProbeServer(FAutomationTestBase& T, const TSharedRef<FHttpProbe>& H, U
     H->Rpc.Reset(NewObject<USCRpcSubsystem>(World->GetGameInstance()));
     return T.TestTrue(TEXT("an RPC server on the PIE game instance"), H->Port > 0 && H->Rpc->StartServer(H->Port, false));
 }
-/** POST Body to Path; the status lands in H->Code once the answer is complete (a Step waits for it). */
-void HttpPost(FAutomationTestBase* T, const TSharedRef<FHttpProbe>& H, const FString& What, TFunction<FString()> Path, TFunction<FString()> Body)
+/** POST Body to Path (sent now; HttpAwait reads the answer). */
+void HttpSend(FAutomationTestBase* T, const TSharedRef<FHttpProbe>& H, TFunction<FString()> Path, TFunction<FString()> Body)
 {
     Do([T, H, Path, Body] {
         ISocketSubsystem* Sockets = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
@@ -2721,6 +2749,10 @@ void HttpPost(FAutomationTestBase* T, const TSharedRef<FHttpProbe>& H, const FSt
         H->Socket->SetNonBlocking(true);
         H->Started = FPlatformTime::Seconds();
     });
+}
+/** The status lands in H->Code once the answer is complete (H->Finished: when). */
+void HttpAwait(FAutomationTestBase* T, const TSharedRef<FHttpProbe>& H, const FString& What)
+{
     Step(T, What, 20, [H] {
         if (!H->Socket) return true;
         uint32 Waiting = 0;
@@ -2739,10 +2771,17 @@ void HttpPost(FAutomationTestBase* T, const TSharedRef<FHttpProbe>& H, const FSt
         if (const int32 At = H->Text.Find(TEXT("content-length:"), ESearchCase::IgnoreCase); At != INDEX_NONE && At < HeadEnd) Length = FCString::Atoi(*H->Text.Mid(At + 15));
         if (H->Text.Len() - (HeadEnd + 4) < Length) return false;
         H->Code = FCString::Atoi(*H->Text.Mid(H->Text.Find(TEXT(" ")) + 1));
+        H->Finished = FPlatformTime::Seconds();
         ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(H->Socket);
         H->Socket = nullptr;
         return true;
     });
+}
+/** POST Body to Path; the status lands in H->Code once the answer is complete (a Step waits for it). */
+void HttpPost(FAutomationTestBase* T, const TSharedRef<FHttpProbe>& H, const FString& What, TFunction<FString()> Path, TFunction<FString()> Body)
+{
+    HttpSend(T, H, MoveTemp(Path), MoveTemp(Body));
+    HttpAwait(T, H, What);
 }
 } // namespace
 
@@ -2918,7 +2957,9 @@ bool FUCIdentityPIEPendingSeatTest::RunTest(const FString&)
         int32 Gate = INDEX_NONE;
         if (!L.GatewayDoors.IsEmpty()) Gate = A->DoorForRig(L.GatewayDoors[0].Rig.Get());
         R->Values.Add(TEXT("gate"), uint64(int64(Gate)));
-        R->Values.Add(TEXT("gate.open"), Gate != INDEX_NONE && A->IsDoorOpen(Gate) ? 1 : 0);
+        // Review r6 #15: the C2's lift has its gateway door (the witness needs it).
+        if (!TestTrue(TEXT("the lift's gateway door resolved"), Gate != INDEX_NONE)) return;
+        R->Values.Add(TEXT("gate.open"), A->IsDoorOpen(Gate) ? 1 : 0);
         FString Source;
         int32 Call = INDEX_NONE;
         if (!TestTrue(TEXT("the authored RequestSurface press"), FindAuthoredPress(*A, TEXT("RequestSurface"), Source, Call))) return;
@@ -2933,7 +2974,7 @@ bool FUCIdentityPIEPendingSeatTest::RunTest(const FString&)
         TestTrue(TEXT("the press refused: the lift called nowhere (no target, nothing queued, idle)"),
                  L.Queue.IsEmpty() && uint64(int64(L.TargetStop)) == R->Values[TEXT("lift.target")] && L.IsIdle() && uint64(L.CurrentStop) == R->Values[TEXT("lift.at")]);
         TestTrue(TEXT("the press refused: its gateway door not played"),
-                 Gate == INDEX_NONE || ((A->IsDoorOpen(Gate) ? 1u : 0u) == R->Values[TEXT("gate.open")] && !A->IsDoorPlaying(Gate)));
+                 Gate != INDEX_NONE && (A->IsDoorOpen(Gate) ? 1u : 0u) == R->Values[TEXT("gate.open")] && !A->IsDoorPlaying(Gate));
     });
     ApproachPilot(this, R, TEXT("c2"));
     Do([this, R] {
@@ -3108,11 +3149,11 @@ bool FUCIdentityPIELateClaimTest::RunTest(const FString&)
 namespace
 {
 /** A claim whose every callback is counted (Values[Key + ".calls"], ".granted", ".lost"); Then runs in its first callback. */
-void ClaimCounted(const TSharedRef<FRun>& R, const FString& Key, const FSCGrantKey& K, TFunction<void()> Then = {})
+uint64 ClaimCounted(const TSharedRef<FRun>& R, const FString& Key, const FSCGrantKey& K, TFunction<void()> Then = {})
 {
     R->Values.Add(Key + TEXT(".calls"), 0);
     R->Values.Add(Key + TEXT(".lost"), 0);
-    R->G()->Claim(
+    const uint64 Id = R->G()->Claim(
         K,
         [R, Key, Then](const FSCGrantOutcome& O) {
             const uint64 Calls = ++R->Values.FindOrAdd(Key + TEXT(".calls"));
@@ -3121,6 +3162,22 @@ void ClaimCounted(const TSharedRef<FRun>& R, const FString& Key, const FSCGrantK
             if (Calls == 1 && Then) Then();
         },
         [R, Key] { ++R->Values.FindOrAdd(Key + TEXT(".lost")); });
+    R->Values.Add(Key + TEXT(".request"), Id);
+    return Id;
+}
+/** Review r6 #15: the registrar has decided request Request of this actor (read from the registrar, not the arbiter). */
+bool RegistrarDecided(const TSharedRef<FRun>& R, const FSCGrantKey& K, uint64 Request)
+{
+    UcGrantView V = UCSim::Record<UcGrantView>();
+    FUCSimSession* S = R->Sim() ? R->Sim()->GetSession() : nullptr;
+    return S && Unbusy([&] { return S->GrantRead(uint32(K.Kind), K.Id, R->Sim()->Actor(), Request, V); }) == UC_OK && V.terminal != 0;
+}
+uint64 NowMs() { return uint64(FPlatformTime::Seconds() * 1000.0); }
+/** Wait Ms of frames (Tag names the step). */
+void WaitMs(FAutomationTestBase* T, const TSharedRef<FRun>& R, const FString& Tag, uint64 Ms)
+{
+    Do([R, Tag] { R->Values.Add(Tag + TEXT(".t"), NowMs()); });
+    Step(T, Tag, 30, [R, Tag, Ms] { return NowMs() > R->Values[Tag + TEXT(".t")] + Ms; });
 }
 } // namespace
 
@@ -3146,9 +3203,11 @@ bool FUCIdentityPIECloseDuringDeliveryTest::RunTest(const FString&)
             ClaimCounted(R, TEXT("c"), KC); // its submit is terminal: the session fails closed inside this delivery
         });
         ClaimCounted(R, TEXT("b"), KB);
-        R->Values.Add(TEXT("t"), uint64(FPlatformTime::Seconds() * 1000.0));
     });
-    Step(this, TEXT("both decided in the registrar"), 10, [R] { return uint64(FPlatformTime::Seconds() * 1000.0) > R->Values[TEXT("t")] + 1000; });
+    // Review r6 #15: both decisions are in the registrar before the scan that reads them (one scan, two decisions).
+    Step(this, TEXT("both decided in the registrar"), 10, [R, KA, KB] {
+        return RegistrarDecided(R, KA, R->Values[TEXT("a.request")]) && RegistrarDecided(R, KB, R->Values[TEXT("b.request")]);
+    });
     Do([R] { R->G()->PauseLatch(false); });
     ExpectFailedClosed(this, R, TEXT("grant"));
     Do([R] { R->Values.Add(TEXT("t2"), uint64(FPlatformTime::Seconds() * 1000.0)); });
@@ -3157,10 +3216,13 @@ bool FUCIdentityPIECloseDuringDeliveryTest::RunTest(const FString&)
         TestEqual(TEXT("the first claim answered once"), R->Values.FindRef(TEXT("a.calls")), uint64(1));
         TestEqual(TEXT("the follow-up answered once"), R->Values.FindRef(TEXT("c.calls")), uint64(1));
         TestEqual(TEXT("the second claim answered once"), R->Values.FindRef(TEXT("b.calls")), uint64(1));
-        TestTrue(TEXT("the second claim is no grant of the closed session left unreported (refused unknown, or granted and lost once)"),
-                 R->Values.FindRef(TEXT("b.granted")) == 0 || R->Values.FindRef(TEXT("b.lost")) == 1);
-        TestEqual(TEXT("the second claim's decision is answered unknown"), R->Values.FindRef(TEXT("b.unknown")), uint64(1));
-        TestFalse(TEXT("no hold of the closed session installed"), R->G()->Holds(KB));
+        // Review r6: the failure the follow-up raised is applied at the delivery point after the decisions already read, so
+        // the second claim is delivered as decided (granted) and then lost once with the session; never granted unreported.
+        TestEqual(TEXT("the second claim delivered as decided (granted)"), R->Values.FindRef(TEXT("b.granted")), uint64(1));
+        TestEqual(TEXT("the second claim's holder told of the loss once"), R->Values.FindRef(TEXT("b.lost")), uint64(1));
+        TestEqual(TEXT("the first claim's holder told of the loss once"), R->Values.FindRef(TEXT("a.lost")), uint64(1));
+        TestEqual(TEXT("the follow-up answered unknown (never submitted)"), R->Values.FindRef(TEXT("c.unknown")), uint64(1));
+        TestFalse(TEXT("no hold of the closed session left"), R->G()->Holds(KB));
     });
     Do([R] { if (R->G()) R->G()->PauseLatch(false); }, true);
     End(this);
@@ -3195,6 +3257,11 @@ bool FUCIdentityPIECloseAnswersOnceTest::RunTest(const FString&)
             R->Values.Add(TEXT("deferred.unknown"), O.bUnknown ? 1 : 0);
         });
         TestEqual(TEXT("the release deferred"), R->G()->DeferredReleaseCount(), 1);
+        // Review r6 #15: the two requests in their distinct states (one admitted and in flight, one queued and never sent).
+        const FUCGrantRecord* A = R->G()->FindRecord(R->Values[TEXT("admitted.request")]);
+        const FUCGrantRecord* Q = R->G()->FindRecord(R->Values[TEXT("queued.request")]);
+        TestTrue(TEXT("one admitted (in flight, undecided)"), A && A->bAdmitted && !A->Terminal);
+        TestTrue(TEXT("one queued (never submitted)"), Q && !Q->bAdmitted && Q->Submits == 0);
         TestTrue(TEXT("one queued, one in flight"), R->G()->Outstanding() == 2);
         R->Values.Add(TEXT("epoch"), R->Sim()->SessionEpoch());
         TestTrue(TEXT("restart"), R->Sim()->Restart());
@@ -3375,6 +3442,652 @@ bool FUCIdentityPIELegacySessionFailureTest::RunTest(const FString&)
         const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(R->W.Get());
         return Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Failed;
     });
+    End(this);
+    return true;
+}
+
+namespace
+{
+/** Review r6: from a callback, a restart when no lifecycle operation is on the stack (Tag.inside, Tag.restart, Tag.epoch).
+ *  Inside one it records that and does not restart: there the old synchronous delivery would close the session under the
+ *  operation still using it (a crash, not a failed assertion). */
+void RestartFromCallback(const TSharedRef<FRun>& R, const FString& Tag)
+{
+    UUCSimSubsystem* S = R->Sim();
+    const bool bInside = !S || S->InLifecycleOperation();
+    R->Values.Add(Tag + TEXT(".inside"), bInside ? 1 : 0);
+    if (bInside) return;
+    R->Values.Add(Tag + TEXT(".restart"), S->Restart() ? 1 : 0);
+    R->Values.Add(Tag + TEXT(".epoch"), S->SessionEpoch());
+}
+/** The callback's restart took effect: its replacement session open and ticking, the arbiter bound to it. */
+void ExpectRestartedFromCallback(FAutomationTestBase* T, const TSharedRef<FRun>& R, const FString& Tag)
+{
+    Step(T, Tag + TEXT(": the callback's replacement open"), 300, [R, Tag] {
+        if (!R->Values.Contains(Tag + TEXT(".epoch"))) return true; // never restarted: the assertions below say why
+        UUCSimSubsystem* S = R->Sim();
+        return S && S->HasSession() && S->SessionEpoch() == R->Values[Tag + TEXT(".epoch")] && S->View().Tick > 30 && R->G() && R->G()->IsOpen();
+    });
+    Do([T, R, Tag] {
+        T->TestTrue(*(Tag + TEXT(": the callback ran")), R->Values.Contains(Tag + TEXT(".inside")));
+        T->TestEqual(*(Tag + TEXT(": the callback ran with no lifecycle operation on the stack")), R->Values.FindRef(Tag + TEXT(".inside")), uint64(0));
+        T->TestEqual(*(Tag + TEXT(": the restart it asked for accepted")), R->Values.FindRef(Tag + TEXT(".restart")), uint64(1));
+    });
+}
+/** A session open and ticking with the arbiter bound (after a restart). */
+void ExpectSessionAgain(FAutomationTestBase* T, const TSharedRef<FRun>& R)
+{
+    Step(T, TEXT("a session again"), 300, [R] {
+        UUCSimSubsystem* S = R->Sim();
+        return S && S->HasSession() && S->View().Tick > 30 && R->G() && R->G()->IsOpen();
+    });
+}
+/** /grants/submit's raw claim of a ship seat (Tag.ok, Tag.request). */
+void RawShipSeatClaim(const TSharedRef<FRun>& R, const FString& Tag, uint64 Id)
+{
+    TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+    Body->SetStringField(TEXT("kind"), SCGrants::KindName(ESCGrantKind::ShipSeat));
+    Body->SetStringField(TEXT("id"), HexId(Id));
+    Body->SetStringField(TEXT("op"), TEXT("claim"));
+    const TSharedPtr<FJsonObject> Reply = CallRoute(R->W.Get(), TEXT("/grants/submit"), Body);
+    double Request = 0;
+    const bool bOk = Reply && Reply->GetBoolField(TEXT("ok")) && Reply->TryGetNumberField(TEXT("request_id"), Request);
+    R->Values.Add(Tag + TEXT(".ok"), bOk ? 1 : 0);
+    R->Values.Add(Tag + TEXT(".request"), uint64(Request));
+}
+bool RecordDecided(const TSharedRef<FRun>& R, const FString& Tag)
+{
+    const FUCGrantRecord* Rec = R->G()->FindRecord(R->Values.FindRef(Tag + TEXT(".request")));
+    return Rec && Rec->Terminal;
+}
+/** The pilot seat's registrar holder as each destroy of placement Key is about to be submitted (holder.at_destroy: the
+ *  first). */
+void WatchDestroy(const TSharedRef<FRun>& R, const FString& Key)
+{
+    const uint64 Token = R->Tokens.FindRef(Key);
+    R->Sim()->Identity().BeforeDestroyForTests = [R, Token](const FUCPlacement& X) {
+        if (X.Token != Token || R->Values.Contains(TEXT("holder.at_destroy"))) return;
+        FSCGrantView V;
+        R->Values.Add(TEXT("holder.read_at_destroy"), R->G()->Read({ESCGrantKind::ShipSeat, R->Values.FindRef(TEXT("pilot"))}, V) ? 1 : 0);
+        R->Values.Add(TEXT("holder.at_destroy"), V.Holder);
+    };
+}
+void UnwatchDestroy(const TSharedRef<FRun>& R)
+{
+    if (UUCSimSubsystem* S = R->Sim()) S->Identity().BeforeDestroyForTests = nullptr;
+}
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIERestartFromCloseCallbackTest, "UnrealCitizen.Sim.Identity.PIE.RestartFromCloseCallback", Flags)
+bool FUCIdentityPIERestartFromCloseCallbackTest::RunTest(const FString&)
+{
+    // Review r6 #1 (P1): a held grant's loss callback, owed because a restart closes its session, restarts the session again.
+    // It runs at the delivery point with no lifecycle operation on the stack (before: inside the close's OnSessionClosing,
+    // where a bundle restart cleared the handle the outer close went on to dereference); the replacement of the replacement
+    // opens, and the holder is told once.
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    const FSCGrantKey K{ESCGrantKind::Garage, 0x5EED00A600000001ull};
+    Begin(this, R);
+    Do([R, K] {
+        R->Values.Add(TEXT("lost"), 0);
+        R->G()->Claim(K, [R](const FSCGrantOutcome& O) { R->Values.Add(TEXT("granted"), O.bGranted ? 1 : 0); },
+                      [R] {
+                          if (++R->Values.FindOrAdd(TEXT("lost")) == 1) RestartFromCallback(R, TEXT("close"));
+                      });
+    });
+    Step(this, TEXT("held"), 30, [R] { return R->Values.FindRef(TEXT("granted")) == 1; });
+    Do([this, R] { TestTrue(TEXT("restart"), R->Sim()->Restart()); });
+    Step(this, TEXT("the loss reported"), 60, [R] { return R->Values.FindRef(TEXT("lost")) >= 1; });
+    ExpectRestartedFromCallback(this, R, TEXT("close"));
+    WaitMs(this, R, TEXT("a second more"), 1000);
+    Do([this, R] {
+        TestEqual(TEXT("the holder told once"), R->Values.FindRef(TEXT("lost")), uint64(1));
+        TestTrue(TEXT("every close so far clean (stop and destroy ok)"), R->Sim()->LastClose().Stop == UC_OK && R->Sim()->LastClose().Destroy == UC_OK);
+    });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIERestartFromTeardownLossTest, "UnrealCitizen.Sim.Identity.PIE.RestartFromTeardownLoss", Flags)
+bool FUCIdentityPIERestartFromTeardownLossTest::RunTest(const FString&)
+{
+    // Review r6 #2 (P1): a Golem's pilot seat held by a direct claim (no runtime releases it): the teardown releases it and
+    // tells its holder, whose loss callback restarts the session. The callback runs at the delivery point, outside the
+    // ledger's operation (before: inside it, where the restart cleared the placement the ledger went on writing).
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] { PlaceGolem(this, R, TEXT("golem"), 330); });
+    Step(this, TEXT("live"), 300, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Live); });
+    Do([R] {
+        const FUCPlacement* X = P(R, TEXT("golem"));
+        const FSCGrantKey K{ESCGrantKind::ShipSeat, (X->Handle << 24) | PilotLocal(*X)};
+        R->Values.Add(TEXT("lost"), 0);
+        R->G()->Claim(K, [R](const FSCGrantOutcome& O) { R->Values.Add(TEXT("granted"), O.bGranted ? 1 : 0); },
+                      [R] {
+                          if (++R->Values.FindOrAdd(TEXT("lost")) == 1) RestartFromCallback(R, TEXT("teardown"));
+                      });
+    });
+    Step(this, TEXT("the pilot seat held"), 30, [R] { return R->Values.FindRef(TEXT("granted")) == 1; });
+    Do([this, R] {
+        FString Error;
+        TestTrue(TEXT("teardown"), R->Sim()->Identity().Teardown(R->Tokens[TEXT("golem")], Error));
+    });
+    Step(this, TEXT("the holder told of the loss"), 60, [R] { return R->Values.FindRef(TEXT("lost")) >= 1; });
+    ExpectRestartedFromCallback(this, R, TEXT("teardown"));
+    Do([this, R] { TestEqual(TEXT("the holder told once"), R->Values.FindRef(TEXT("lost")), uint64(1)); });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEPublicationSubscriberTest, "UnrealCitizen.Sim.Identity.PIE.PublicationSubscriber", Flags)
+bool FUCIdentityPIEPublicationSubscriberTest::RunTest(const FString&)
+{
+    // Review r6 #3 (P1): publication delivery. (A) an invariant raised in a publication's processing with a subscriber
+    // attached: no publication reaches the subscriber once the session is failing, and none from inside the latch. (B) a
+    // subscriber restarts the session from its first call: at the delivery point, and the replacement opens (before: inside
+    // the latch's read loop, which went on to read the session the restart had closed).
+    if (!NeedsRoute(*this)) return true;
+    AddExpectedError(TEXT("UCSIM_IDENTITY_INVARIANT"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 1);
+    ExpectScenarioFailure(*this);
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    const TSharedRef<FDelegateHandle> H = MakeShared<FDelegateHandle>();
+    Begin(this, R);
+    Do([R, H] {
+        *H = R->Sim()->OnPublication.AddLambda([R](const FUCSimView&) {
+            ++R->Values.FindOrAdd(TEXT("pubs"));
+            if (R->Sim()->IsFailPending() || R->Sim()->Identity().IsHalted()) ++R->Values.FindOrAdd(TEXT("pubs.failing"));
+            if (R->Sim()->InLifecycleOperation()) ++R->Values.FindOrAdd(TEXT("pubs.inside"));
+        });
+    });
+    Step(this, TEXT("publications delivered"), 30, [R] { return R->Values.FindRef(TEXT("pubs")) > 10; });
+    Do([R] { R->Sim()->Identity().InjectInvariantOnPublication(); });
+    ExpectFailedClosed(this, R, TEXT("identity invariant"));
+    Do([this, R, H] {
+        TestEqual(TEXT("A: no publication delivered once the session was failing"), R->Values.FindRef(TEXT("pubs.failing")), uint64(0));
+        TestEqual(TEXT("A: every publication delivered outside a lifecycle operation"), R->Values.FindRef(TEXT("pubs.inside")), uint64(0));
+        R->Sim()->OnPublication.Remove(*H);
+        TestTrue(TEXT("restart after the failure"), R->Sim()->Restart());
+    });
+    ExpectSessionAgain(this, R);
+    Do([R, H] {
+        *H = R->Sim()->OnPublication.AddLambda([R](const FUCSimView&) {
+            if (++R->Values.FindOrAdd(TEXT("b.calls")) == 1) RestartFromCallback(R, TEXT("subscriber"));
+        });
+    });
+    Step(this, TEXT("B: the subscriber called"), 30, [R] { return R->Values.FindRef(TEXT("b.calls")) >= 1; });
+    ExpectRestartedFromCallback(this, R, TEXT("subscriber"));
+    Do([R, H] {
+        if (R->Sim()) R->Sim()->OnPublication.Remove(*H);
+    }, true);
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIECloseFromQueuedUseTest, "UnrealCitizen.Sim.Identity.PIE.CloseFromQueuedUse", Flags)
+bool FUCIdentityPIECloseFromQueuedUseTest::RunTest(const FString&)
+{
+    // Review r6 #4 (P1): a held grant is lost (the registrar let it go behind the cache) with two uses of it queued: both are
+    // dropped and their callers answered, and the first of those callbacks restarts the session. Each caller is answered
+    // once, at the delivery point (before: inside the walk of the live queue, which the close emptied under it).
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    const FSCGrantKey K{ESCGrantKind::Garage, 0x5EED00A600000004ull};
+    Begin(this, R);
+    Do([R, K] { ClaimCounted(R, TEXT("held"), K); });
+    Step(this, TEXT("held"), 30, [R] { return R->Values.FindRef(TEXT("held.granted")) == 1; });
+    Do([this, R, K] {
+        FSCGrantView V;
+        TestTrue(TEXT("the lease read"), R->G()->Read(K, V) && V.Holder == R->Sim()->Actor());
+        R->G()->PauseLatch(true); // no held check until the uses are queued and the lease is gone
+        Submit(R, TEXT("raw.release"), K.Kind, K.Id, UC_RELEASE, V.Epoch, 0);
+        R->G()->HoldQueue(true);
+        for (const TCHAR* Tag : {TEXT("use1"), TEXT("use2")})
+        {
+            const FString T(Tag);
+            R->Values.Add(T + TEXT(".calls"), 0);
+            R->G()->Use(K, 7, [R, T](const FSCGrantOutcome& O) {
+                ++R->Values.FindOrAdd(T + TEXT(".calls"));
+                R->Values.Add(T + TEXT(".granted"), O.bGranted ? 1 : 0);
+                if (++R->Values.FindOrAdd(TEXT("uses.calls")) == 1) RestartFromCallback(R, TEXT("use"));
+            });
+        }
+    });
+    Step(this, TEXT("the lease gone in the registrar"), 10, [R, K] {
+        FSCGrantView V;
+        return R->G()->Read(K, V) && V.Holder != R->Sim()->Actor();
+    });
+    Do([R] { R->G()->PauseLatch(false); });
+    Step(this, TEXT("both uses answered"), 30, [R] { return R->Values.FindRef(TEXT("use1.calls")) >= 1 && R->Values.FindRef(TEXT("use2.calls")) >= 1; });
+    Do([R] { R->G()->HoldQueue(false); });
+    ExpectRestartedFromCallback(this, R, TEXT("use"));
+    WaitMs(this, R, TEXT("a second more"), 1000);
+    Do([this, R] {
+        TestEqual(TEXT("the first use answered once"), R->Values.FindRef(TEXT("use1.calls")), uint64(1));
+        TestEqual(TEXT("the second use answered once"), R->Values.FindRef(TEXT("use2.calls")), uint64(1));
+        TestEqual(TEXT("neither use granted"), R->Values.FindRef(TEXT("use1.granted")) + R->Values.FindRef(TEXT("use2.granted")), uint64(0));
+        TestEqual(TEXT("the holder told of the loss once"), R->Values.FindRef(TEXT("held.lost")), uint64(1));
+    });
+    Do([R] {
+        if (!R->G()) return;
+        R->G()->PauseLatch(false);
+        R->G()->HoldQueue(false);
+    }, true);
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEAbandonInBatchTest, "UnrealCitizen.Sim.Identity.PIE.AbandonInBatch", Flags)
+bool FUCIdentityPIEAbandonInBatchTest::RunTest(const FString&)
+{
+    // Review r6 #9: two claims decided in one scan; the first one's completion abandons the second. The second's callback
+    // never runs and no hold of it stays (before: Abandon searched only the queue and the in-flight list, which the scan had
+    // emptied already, so the cancelled completion ran and installed the hold).
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    const FSCGrantKey KA{ESCGrantKind::Garage, 0x5EED00A600000005ull}, KB{ESCGrantKind::Garage, 0x5EED00A600000006ull};
+    Begin(this, R);
+    Do([R, KA, KB] {
+        R->G()->PauseLatch(true);
+        ClaimCounted(R, TEXT("a"), KA, [R] { R->G()->Abandon(R->Values[TEXT("b.request")]); });
+        ClaimCounted(R, TEXT("b"), KB);
+    });
+    Step(this, TEXT("both decided in the registrar"), 10, [R, KA, KB] {
+        return RegistrarDecided(R, KA, R->Values[TEXT("a.request")]) && RegistrarDecided(R, KB, R->Values[TEXT("b.request")]);
+    });
+    Do([R] { R->G()->PauseLatch(false); });
+    Step(this, TEXT("the first claim answered"), 30, [R] { return R->Values.FindRef(TEXT("a.calls")) == 1; });
+    Step(this, TEXT("the abandoned grant let go in the registrar"), 30, [R, KB] {
+        FSCGrantView V;
+        return R->G()->Read(KB, V) && V.Holder != R->Sim()->Actor();
+    });
+    WaitMs(this, R, TEXT("a second more"), 1000);
+    Do([this, R, KB] {
+        TestEqual(TEXT("the first claim granted"), R->Values.FindRef(TEXT("a.granted")), uint64(1));
+        TestEqual(TEXT("the abandoned claim's callback never ran"), R->Values.FindRef(TEXT("b.calls")), uint64(0));
+        TestFalse(TEXT("no hold of the abandoned claim"), R->G()->Holds(KB));
+    });
+    Do([R] {
+        if (R->G()) R->G()->PauseLatch(false);
+    }, true);
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIETerminalStopsWorkTest, "UnrealCitizen.Sim.Identity.PIE.TerminalStopsWork", Flags)
+bool FUCIdentityPIETerminalStopsWorkTest::RunTest(const FString&)
+{
+    // Review r6 #5: a terminal grant read stops further work at once. (A) a terminal /grants/view read: the stop is published
+    // to the instance at once (the lane queue and actor work see it), and a claim made right after is answered unknown and
+    // never submitted. (B) a terminal read in the middle of a scan: the decision read before it is delivered as decided (then
+    // lost with the session), and the follow-up its callback makes is answered unknown and never submitted.
+    if (!NeedsRoute(*this)) return true;
+    AddExpectedError(TEXT("UCGRANT_SESSION_FAILED"), EAutomationExpectedErrorFlags::Contains, 2);
+    AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 2);
+    ExpectScenarioFailure(*this);
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    const FSCGrantKey K1{ESCGrantKind::Garage, 0x5EED00A600000007ull}, KA{ESCGrantKind::Garage, 0x5EED00A600000008ull},
+        KB{ESCGrantKind::Garage, 0x5EED00A600000009ull}, KC{ESCGrantKind::Garage, 0x5EED00A60000000Aull};
+    Begin(this, R);
+    Do([this, R, K1] {
+        R->G()->InjectViewCode(UC_POISONED);
+        TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+        Body->SetStringField(TEXT("kind"), TEXT("garage"));
+        Body->SetStringField(TEXT("id"), HexId(K1.Id));
+        const TSharedPtr<FJsonObject> View = CallRoute(R->W.Get(), TEXT("/grants/view"), Body);
+        TestTrue(TEXT("A: the terminal view reported"), View && !View->GetBoolField(TEXT("ok")));
+        TestTrue(TEXT("A: the stop published to the instance at once"), R->Sim()->IsFailPending());
+        const int32 Submitted = R->G()->Counts().Submitted;
+        ClaimCounted(R, TEXT("after"), K1);
+        TestEqual(TEXT("A: the claim made after the terminal read never submitted"), R->G()->Counts().Submitted, Submitted);
+    });
+    ExpectFailedClosed(this, R, TEXT("grant"));
+    Do([this, R] {
+        TestEqual(TEXT("A: the claim answered once"), R->Values.FindRef(TEXT("after.calls")), uint64(1));
+        TestEqual(TEXT("A: unknown"), R->Values.FindRef(TEXT("after.unknown")), uint64(1));
+        TestTrue(TEXT("restart"), R->Sim()->Restart());
+    });
+    ExpectSessionAgain(this, R);
+    Do([R, KA, KB, KC] {
+        R->G()->PauseLatch(true);
+        ClaimCounted(R, TEXT("a"), KA, [R, KC] {
+            R->Values.Add(TEXT("submitted.in"), uint64(R->G()->Counts().Submitted));
+            ClaimCounted(R, TEXT("c"), KC);
+            R->Values.Add(TEXT("submitted.out"), uint64(R->G()->Counts().Submitted));
+        });
+        ClaimCounted(R, TEXT("b"), KB);
+    });
+    Step(this, TEXT("B: both decided in the registrar"), 10, [R, KA, KB] {
+        return RegistrarDecided(R, KA, R->Values[TEXT("a.request")]) && RegistrarDecided(R, KB, R->Values[TEXT("b.request")]);
+    });
+    Do([R] {
+        R->G()->FailReadAfter(1); // the first decision reads, the second read is terminal
+        R->G()->PauseLatch(false);
+    });
+    ExpectFailedClosed(this, R, TEXT("grant"));
+    WaitMs(this, R, TEXT("B: a second more"), 1000);
+    Do([this, R] {
+        TestEqual(TEXT("B: the decision read before the terminal delivered once"), R->Values.FindRef(TEXT("a.calls")), uint64(1));
+        TestEqual(TEXT("B: as decided (granted)"), R->Values.FindRef(TEXT("a.granted")), uint64(1));
+        TestEqual(TEXT("B: then lost once with the session"), R->Values.FindRef(TEXT("a.lost")), uint64(1));
+        TestTrue(TEXT("B: the follow-up answered once, unknown"), R->Values.FindRef(TEXT("c.calls")) == 1 && R->Values.FindRef(TEXT("c.unknown")) == 1);
+        TestEqual(TEXT("B: the follow-up never submitted"), R->Values.FindRef(TEXT("submitted.out")), R->Values.FindRef(TEXT("submitted.in")));
+        TestTrue(TEXT("B: the claim whose read failed answered once, unknown"), R->Values.FindRef(TEXT("b.calls")) == 1 && R->Values.FindRef(TEXT("b.unknown")) == 1);
+    });
+    Do([R] {
+        if (R->G()) R->G()->PauseLatch(false);
+    }, true);
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIERawShipBusyReadTest, "UnrealCitizen.Sim.Identity.PIE.RawShipBusyRead", Flags)
+bool FUCIdentityPIERawShipBusyReadTest::RunTest(const FString&)
+{
+    // Review r6 #6: a raw pilot-seat hold (/grants/submit, unknown to the cache) and the teardown's reads of the ship's rows
+    // busy: an unreadable row keeps the teardown waiting (before: read as clear, and the destroy went with the hold in
+    // place); once the reads succeed the hold is released and the destroy goes with no holder (sampled as it is submitted).
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] { PlaceGolem(this, R, TEXT("golem"), 360); });
+    Step(this, TEXT("live"), 300, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Live); });
+    Do([this, R] {
+        const FUCPlacement* X = P(R, TEXT("golem"));
+        R->Values.Add(TEXT("pilot"), (X->Handle << 24) | PilotLocal(*X));
+        RawShipSeatClaim(R, TEXT("raw"), R->Values[TEXT("pilot")]);
+        TestEqual(TEXT("the raw claim queued"), R->Values[TEXT("raw.ok")], uint64(1));
+    });
+    Step(this, TEXT("the raw claim decided"), 30, [R] { return RecordDecided(R, TEXT("raw")); });
+    Do([this, R] {
+        FSCGrantView V;
+        TestTrue(TEXT("the raw claim holds the pilot seat"), R->G()->Read({ESCGrantKind::ShipSeat, R->Values[TEXT("pilot")]}, V) && V.Holder == R->Sim()->Actor());
+        TestFalse(TEXT("unknown to the cache"), R->G()->Holds({ESCGrantKind::ShipSeat, R->Values[TEXT("pilot")]}));
+        WatchDestroy(R, TEXT("golem"));
+        R->G()->BusyNextShipReads(100000000);
+        FString Error;
+        TestTrue(TEXT("teardown"), R->Sim()->Identity().Teardown(R->Tokens[TEXT("golem")], Error));
+    });
+    WaitMs(this, R, TEXT("two seconds of busy row reads"), 2000);
+    Do([this, R] {
+        TestEqual(TEXT("no destroy while a row of the ship could not be read"), P(R, TEXT("golem"))->DestroyAttempts, 0);
+        R->G()->BusyNextShipReads(0);
+    });
+    Step(this, TEXT("Gone"), 90, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Gone); });
+    Do([this, R] {
+        TestEqual(TEXT("the pilot row read as the destroy was submitted"), R->Values.FindRef(TEXT("holder.read_at_destroy")), uint64(1));
+        TestEqual(TEXT("no holder of the pilot seat at the destroy"), R->Values.FindRef(TEXT("holder.at_destroy")), uint64(0));
+        TestEqual(TEXT("one destroy"), P(R, TEXT("golem"))->DestroyAttempts, 1);
+    });
+    Do([R] {
+        if (R->G()) R->G()->BusyNextShipReads(0);
+        UnwatchDestroy(R);
+    }, true);
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIERawShipSecondOccupancyTest, "UnrealCitizen.Sim.Identity.PIE.RawShipSecondOccupancy", Flags)
+bool FUCIdentityPIERawShipSecondOccupancyTest::RunTest(const FString&)
+{
+    // Review r6 #7: the pilot seat claimed and released through the arbiter, then held raw (a second occupancy, unknown to
+    // the cache): the teardown releases the raw hold under the fence it read (before: under the first occupancy's, refused
+    // as not held at every latch until the lease expired).
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] { PlaceGolem(this, R, TEXT("golem"), 390); });
+    Step(this, TEXT("live"), 300, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Live); });
+    Do([R] {
+        const FUCPlacement* X = P(R, TEXT("golem"));
+        R->Values.Add(TEXT("pilot"), (X->Handle << 24) | PilotLocal(*X));
+        ClaimCounted(R, TEXT("first"), {ESCGrantKind::ShipSeat, R->Values[TEXT("pilot")]});
+    });
+    Step(this, TEXT("the first occupancy granted"), 30, [R] { return R->Values.FindRef(TEXT("first.granted")) == 1; });
+    Do([R] {
+        R->G()->Release({ESCGrantKind::ShipSeat, R->Values[TEXT("pilot")]}, [R](const FSCGrantOutcome& O) { R->Values.Add(TEXT("released"), O.bGranted ? 1 : 2); });
+    });
+    Step(this, TEXT("the first occupancy released"), 30, [R] { return R->Values.FindRef(TEXT("released")) != 0; });
+    Do([this, R] {
+        TestEqual(TEXT("the first release granted"), R->Values.FindRef(TEXT("released")), uint64(1));
+        RawShipSeatClaim(R, TEXT("raw"), R->Values[TEXT("pilot")]);
+        TestEqual(TEXT("the raw claim queued"), R->Values[TEXT("raw.ok")], uint64(1));
+    });
+    Step(this, TEXT("the raw claim decided"), 30, [R] { return RecordDecided(R, TEXT("raw")); });
+    Do([this, R] {
+        FSCGrantView V;
+        TestTrue(TEXT("the second occupancy is the raw claim's"), R->G()->Read({ESCGrantKind::ShipSeat, R->Values[TEXT("pilot")]}, V) && V.Holder == R->Sim()->Actor());
+        TestFalse(TEXT("unknown to the cache"), R->G()->Holds({ESCGrantKind::ShipSeat, R->Values[TEXT("pilot")]}));
+        R->Values.Add(TEXT("not_held0"), uint64(R->G()->Counts().ReleasesNotHeld));
+        R->Values.Add(TEXT("registrar0"), uint64(R->G()->Counts().RegistrarReleases));
+        WatchDestroy(R, TEXT("golem"));
+        FString Error;
+        TestTrue(TEXT("teardown"), R->Sim()->Identity().Teardown(R->Tokens[TEXT("golem")], Error));
+    });
+    Step(this, TEXT("Gone"), 60, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Gone); });
+    Do([this, R] {
+        TestEqual(TEXT("never refused as not held (under the first occupancy's fence)"), uint64(R->G()->Counts().ReleasesNotHeld) - R->Values[TEXT("not_held0")], uint64(0));
+        TestTrue(TEXT("released under the fence the registrar showed"), uint64(R->G()->Counts().RegistrarReleases) > R->Values[TEXT("registrar0")]);
+        TestEqual(TEXT("no holder of the pilot seat at the destroy"), R->Values.FindRef(TEXT("holder.at_destroy")), uint64(0));
+    });
+    Do([R] { UnwatchDestroy(R); }, true);
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIERawShipQueuedGateTest, "UnrealCitizen.Sim.Identity.PIE.RawShipQueuedGate", Flags)
+bool FUCIdentityPIERawShipQueuedGateTest::RunTest(const FString&)
+{
+    // Review r6 #8: a raw claim of a ship seat queued while the ship is live (the registrar busy: nothing admitted), then the
+    // placement torn down: the gate is checked again before the claim's first admission and it is refused, never sent
+    // (before: checked at the enqueue only, the claim reached the registrar after the teardown had started).
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] { PlaceGolem(this, R, TEXT("golem"), 450); });
+    Step(this, TEXT("live"), 300, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Live); });
+    Do([this, R] {
+        const FUCPlacement* X = P(R, TEXT("golem"));
+        R->Values.Add(TEXT("pilot"), (X->Handle << 24) | PilotLocal(*X));
+        R->G()->InjectSubmitCode(UC_BUSY, 100000000);
+        RawShipSeatClaim(R, TEXT("raw"), R->Values[TEXT("pilot")]);
+        TestEqual(TEXT("the raw claim queued while live"), R->Values[TEXT("raw.ok")], uint64(1));
+        const FUCGrantRecord* Rec = R->G()->FindRecord(R->Values[TEXT("raw.request")]);
+        TestTrue(TEXT("queued, never admitted (the registrar busy)"), Rec && !Rec->bAdmitted && Rec->Submits == 0);
+        FString Error;
+        TestTrue(TEXT("teardown"), R->Sim()->Identity().Teardown(R->Tokens[TEXT("golem")], Error));
+        R->G()->InjectSubmitCode(UC_BUSY, 0);
+    });
+    Step(this, TEXT("the raw claim decided"), 30, [R] { return RecordDecided(R, TEXT("raw")); });
+    Do([this, R] {
+        const FUCGrantRecord* Rec = R->G()->FindRecord(R->Values[TEXT("raw.request")]);
+        TestTrue(TEXT("refused at its first admission"), Rec && Rec->Terminal != UC_GRANTED);
+        TestTrue(TEXT("never sent"), Rec && Rec->Submits == 0);
+        FSCGrantView V;
+        TestTrue(TEXT("the pilot seat never held"), R->G()->Read({ESCGrantKind::ShipSeat, R->Values[TEXT("pilot")]}, V) && V.Holder != R->Sim()->Actor());
+    });
+    Step(this, TEXT("Gone"), 90, [R] { return Is(R, TEXT("golem"), EUCPlacementState::Gone); });
+    Do([R] {
+        if (R->G()) R->G()->InjectSubmitCode(UC_BUSY, 0);
+    }, true);
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIERpcGrantSettlesTest, "UnrealCitizen.Sim.Identity.PIE.RpcGrantSettles", Flags)
+bool FUCIdentityPIERpcGrantSettlesTest::RunTest(const FString&)
+{
+    // Review r6 #10: /grants/submit's reply is bound to its session. (A) waiting for a claim's decision, the session restarts:
+    // the reply says the session closed, at once (before: the record vanished and the caller waited out its timeout). (B) not
+    // waiting, the submit itself terminal: the reply is not ok (before: ok, for a record that no longer existed).
+    if (!NeedsRoute(*this)) return true;
+    AddExpectedError(TEXT("UCGRANT_SESSION_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 1);
+    ExpectScenarioFailure(*this);
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    const TSharedRef<FHttpProbe> H = MakeShared<FHttpProbe>();
+    Begin(this, R);
+    Do([this, R, H] {
+        StartProbeServer(*this, H, R->W.Get());
+        R->G()->PauseLatch(true);
+    });
+    HttpSend(this, H, [] { return FString(TEXT("/grants/submit")); },
+             [] { return FString(TEXT("{\"kind\":\"garage\",\"id\":\"5eed00a600000011\",\"op\":\"claim\",\"wait\":true}")); });
+    Step(this, TEXT("A: the claim submitted"), 10, [R] { return R->G()->Outstanding() > 0; });
+    Do([this, R] { TestTrue(TEXT("A: restart"), R->Sim()->Restart()); });
+    HttpAwait(this, H, TEXT("A: the reply"));
+    Do([this, R, H] {
+        R->G()->PauseLatch(false);
+        TestTrue(FString::Printf(TEXT("A: answered within 5 s of its submit (%.1f s)"), H->Finished - H->Started), H->Finished - H->Started < 5.0);
+        TestTrue(FString::Printf(TEXT("A: not ok: its session closed (%s)"), *H->Text.Right(200)), H->Code != 200 && H->Text.Contains(TEXT("session")));
+    });
+    ExpectSessionAgain(this, R);
+    Do([this, R] {
+        R->G()->InjectSubmitCode(UC_POISONED, 1);
+        TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+        Body->SetStringField(TEXT("kind"), TEXT("garage"));
+        Body->SetStringField(TEXT("id"), TEXT("5eed00a600000012"));
+        Body->SetStringField(TEXT("op"), TEXT("claim"));
+        const TSharedPtr<FJsonObject> Reply = CallRoute(R->W.Get(), TEXT("/grants/submit"), Body);
+        TestTrue(TEXT("B: a terminal submit is not ok"), Reply && !Reply->GetBoolField(TEXT("ok")));
+    });
+    ExpectFailedClosed(this, R, TEXT("grant"));
+    Do([R, H] {
+        if (H->Rpc) H->Rpc->StopServer();
+        H->Rpc.Reset();
+        if (R->G())
+        {
+            R->G()->PauseLatch(false);
+            R->G()->InjectSubmitCode(UC_POISONED, 0);
+        }
+    }, true);
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIERpcSimWaitSettlesTest, "UnrealCitizen.Sim.Identity.PIE.RpcSimWaitSettles", Flags)
+bool FUCIdentityPIERpcSimWaitSettlesTest::RunTest(const FString&)
+{
+    // Review r6 #10: /sim/wait is bound to its session: a fatal close (failed closed, nothing reopened, the generation
+    // unchanged) settles a waiting reply at once (before: it waited out its timeout).
+    if (!NeedsRoute(*this)) return true;
+    AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 1);
+    ExpectScenarioFailure(*this);
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    const TSharedRef<FHttpProbe> H = MakeShared<FHttpProbe>();
+    Begin(this, R);
+    Do([this, R, H] { StartProbeServer(*this, H, R->W.Get()); });
+    HttpSend(this, H, [] { return FString(TEXT("/sim/wait")); },
+             [R] { return FString::Printf(TEXT("{\"tick\":%lld,\"timeout_s\":10}"), (long long)(R->Sim()->View().Tick + 100000000)); });
+    WaitMs(this, R, TEXT("the wait registered"), 500);
+    Do([R] { R->Sim()->FailSession(UC_POISONED, TEXT("test: a fatal close")); });
+    HttpAwait(this, H, TEXT("the reply"));
+    Do([this, H] {
+        TestTrue(FString::Printf(TEXT("answered within 5 s of the request (%.1f s)"), H->Finished - H->Started), H->Finished - H->Started < 5.0);
+        TestTrue(FString::Printf(TEXT("not ok: its session closed (%s)"), *H->Text.Right(200)), H->Code != 200 && H->Text.Contains(TEXT("closed")));
+    });
+    ExpectFailedClosed(this, R, TEXT("test: a fatal close"));
+    Do([H] {
+        if (H->Rpc) H->Rpc->StopServer();
+        H->Rpc.Reset();
+    }, true);
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEVehicleOrdinalTest, "UnrealCitizen.Sim.Identity.PIE.VehicleOrdinal", Flags)
+bool FUCIdentityPIEVehicleOrdinalTest::RunTest(const FString&)
+{
+    // Review r6 #13: /sim/ship/create's vehicle given as a decimal ordinal is read as digits within uint32: an out-of-range,
+    // fractional or signed one is refused, never narrowed to another vehicle (before: "4294967296" made ordinal 0).
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] {
+        const int32 Before = R->Sim()->Identity().Num();
+        for (const TCHAR* Class : {TEXT("4294967296"), TEXT("1.5"), TEXT("18446744073709551617"), TEXT("-0")})
+        {
+            TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+            Body->SetStringField(TEXT("vehicle"), Class);
+            Body->SetNumberField(TEXT("frame"), R->Frame);
+            Body->SetArrayField(TEXT("pos_mm"), {MakeShared<FJsonValueNumber>(990000.0), MakeShared<FJsonValueNumber>(0.0), MakeShared<FJsonValueNumber>(400000.0)});
+            Body->SetBoolField(TEXT("actor"), false);
+            const TSharedPtr<FJsonObject> Reply = CallRoute(R->W.Get(), TEXT("/sim/ship/create"), Body);
+            TestTrue(FString::Printf(TEXT("vehicle \"%s\" refused"), Class), Reply && !Reply->GetBoolField(TEXT("ok")));
+        }
+        TestEqual(TEXT("no placement made"), R->Sim()->Identity().Num(), Before);
+    });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIENestedRestartDeferredTest, "UnrealCitizen.Sim.Identity.PIE.NestedRestartDeferred", Flags)
+bool FUCIdentityPIENestedRestartDeferredTest::RunTest(const FString&)
+{
+    // Review r6 (the deferral witness): a Restart asked for while a lifecycle operation is on the stack is deferred to the
+    // delivery point: inside, the session is unchanged; once the operation has returned, the replacement opens (before: the
+    // restart closed the session inside the operation).
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    Begin(this, R);
+    Do([this, R] {
+        UUCSimSubsystem* S = R->Sim();
+        R->Values.Add(TEXT("epoch0"), S->SessionEpoch());
+        UUCSimSubsystem::FLifecycleScope Scope(*S);
+        TestTrue(TEXT("the restart accepted"), S->Restart());
+        TestTrue(TEXT("inside the operation the session is unchanged (the restart deferred)"),
+                 S->HasSession() && !S->IsOpening() && S->SessionEpoch() == R->Values[TEXT("epoch0")]);
+    });
+    Step(this, TEXT("the deferred restart's replacement open"), 300, [R] {
+        UUCSimSubsystem* S = R->Sim();
+        return S && S->HasSession() && S->IsBundle() && S->SessionEpoch() != R->Values[TEXT("epoch0")] && S->View().Tick > 30 && R->G()->IsOpen();
+    });
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIELegacyReplacementRefusedTest, "UnrealCitizen.Sim.Identity.PIE.LegacyReplacementRefused", Flags)
+bool FUCIdentityPIELegacyReplacementRefusedTest::RunTest(const FString&)
+{
+    // Review r6 #11: a scenario on the legacy session whose restart's replacement does not open fails with it (before: the
+    // failed open broadcast nothing, and the run went on reporting Running without a session).
+    if (UUCSettings::Get()->ResolveScenario() != TEXT("c2_hangar") || !UUCSimSubsystem::LegacyFixture())
+    {
+        AddInfo(TEXT("UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy (legacy replacement refused)"));
+        return true;
+    }
+    AddExpectedError(TEXT("UCSIM_SESSION open"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 1);
+    AddExpectedError(TEXT("SCENARIO_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    UUCSimSubsystem::SetToyForTests(false);
+    GAborted = false;
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    Do([] { StartPIE(1); });
+    Step(this, TEXT("the scenario running on the legacy session"), 900, [R] {
+        const TArray<UWorld*> Worlds = PieWorlds();
+        if (Worlds.Num() != 1) return false;
+        R->W = Worlds[0];
+        const UUCSimSubsystem* S = R->Sim();
+        const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(R->W.Get());
+        return S && S->HasSession() && S->View().Tick > 30 && Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Running;
+    });
+    Do([this, R] {
+        TestTrue(TEXT("a legacy session"), R->Sim()->HasSession() && !R->Sim()->IsBundle());
+        UUCSimSubsystem::FailNextLegacyOpenForTests(UC_INVALID);
+        R->Sim()->Restart();
+    });
+    Step(this, TEXT("the scenario failed with its refused replacement"), 30, [R] {
+        const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(R->W.Get());
+        return Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Failed;
+    });
+    Do([this, R] {
+        TestFalse(TEXT("no session"), R->Sim()->HasSession());
+        TestTrue(TEXT("failed closed"), R->Sim()->HasFailed());
+    });
+    Do([] { UUCSimSubsystem::FailNextLegacyOpenForTests(0); }, true);
     End(this);
     return true;
 }

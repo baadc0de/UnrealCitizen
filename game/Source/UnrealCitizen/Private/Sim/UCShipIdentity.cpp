@@ -183,6 +183,7 @@ void FUCShipIdentity::Destroy(FUCPlacement& P, const UcEntityView& E)
     P.FirstSubmitTick = P.FirstAttemptTick = 0;
     P.LastReportTick = 0;
     ++P.DestroyAttempts;
+    if (BeforeDestroyForTests) BeforeDestroyForTests(P);
     SubmitPending(P, LastSealed);
 }
 

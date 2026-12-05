@@ -131,6 +131,8 @@ bool bGRefuseOpenSync = false;
 } // namespace
 bool bGPoisonCancelledClose = false;
 void UUCSimSubsystem::PoisonNextCancelledCloseForTests(bool bOn) { bGPoisonCancelledClose = bOn; }
+uint32 GFailLegacyOpenCode = 0;
+void UUCSimSubsystem::FailNextLegacyOpenForTests(uint32 Code) { GFailLegacyOpenCode = Code; }
 void UUCSimSubsystem::RefuseNextOpenForTests(uint32 Code, bool bSync)
 {
     GRefuseOpenCode = Code;
@@ -204,6 +206,11 @@ bool UUCSimSubsystem::Open()
     bBundle = false;
     uint32 Code = 0;
     const UcConfig Config = SessionConfig(Code);
+    if (GFailLegacyOpenCode && Code == UC_OK) // tests: a refused replacement
+    {
+        Code = GFailLegacyOpenCode;
+        GFailLegacyOpenCode = 0;
+    }
     if (Code == UC_OK && !bFailed) Session = FUCSimSession::Create(Config, Code);
     return Adopted(Code, TEXT("legacy"));
 }
@@ -386,6 +393,7 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
 
 FUCSimClose UUCSimSubsystem::Close()
 {
+    FLifecycleScope Scope(*this);
     // A background open in flight: its handle is closed on arrival, never adopted (WP-F9 §2.3), before anything else, so
     // that a replacement never attaches the actor beside it. The game thread waits for the rest of that open (the pack
     // read, its decode and Content::new: bounded by one bundle open, ~4.5 s for phase1_route's 220 MB under load);
@@ -1000,6 +1008,7 @@ int32 UUCSimSubsystem::SubmitOrdered(TArray<UcCommand>& Commands, TArray<UcAdmis
 
 void UUCSimSubsystem::Latch(UWorld& World, float)
 {
+    FLifecycleScope Scope(*this);
     PollOpen();
     if (ApplyPendingFail() || !Session) return;
     const uint64 LatchEpoch = SimEpoch; // review r5 #1: the session this latch's work belongs to
