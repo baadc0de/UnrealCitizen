@@ -1293,15 +1293,15 @@ bool UUCGrantSubsystem::HasShipGrants(uint64 Handle, TConstArrayView<UcShipResou
 {
     if (!Handle) return false;
     // Review r5 #3: what the registrar shows this actor holding under the ship, the cache aside (a raw claim's probe).
+    // Review r6 #6: every row must be read successfully and show no hold of this actor before the teardown goes on: a row
+    // that does not read (busy, or a terminal read, which also stops the session's work) keeps it waiting.
     for (const UcShipResource& Row : Rows)
     {
         FSCGrantView V;
-        if (BusyShipReads > 0)
-        {
-            --BusyShipReads; // tests: the registrar busy for this read
-            continue;
-        }
-        if (Read(ShipRowKey(Handle, Row), V) && V.bMine) return true;
+        bool bRead = false;
+        if (BusyShipReads > 0) --BusyShipReads; // tests: the registrar busy for this read
+        else bRead = Read(ShipRowKey(Handle, Row), V);
+        if (!bRead || V.bMine) return true;
     }
     for (const TPair<FSCGrantKey, FHeld>& H : Held)
         if (UnderShipHandle(H.Key, Handle)) return true;
