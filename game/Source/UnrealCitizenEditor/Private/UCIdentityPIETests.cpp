@@ -714,6 +714,9 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
         ASCFirstPersonCharacter* Me = USCViewerSubsystem::Get(R->W.Get())->GetFirstPerson();
         if (!TestNotNull(TEXT("the first person"), Me)) return;
         TestTrue(TEXT("explored the Golem"), Me->Explore(A));
+        // The sampler paces itself on the registrar's tick as the arbiter last read it: a held grant keeps that read going
+        // (its held check), as any client's grants do.
+        ClaimLost(R, TEXT("ticker"), {ESCGrantKind::Garage, 0x5EED00A500000031ull});
         GEngine->Exec(R->W.Get(), TEXT("sc.FP.Teleport 300 0 -100"));
         R->Values.Add(TEXT("off.samples"), uint64(R->G()->Counts().PoseSamples));
         R->Values.Add(TEXT("off.invalid"), uint64(R->G()->Counts().Invalid));
@@ -748,6 +751,7 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
         const uint64 Refused = uint64(R->G()->Counts().Invalid) - R->Values[TEXT("invalid")];
         AddInfo(FString::Printf(TEXT("UCIDENTITY_PIE forced_pose refused=%llu"), Refused));
         TestTrue(TEXT("every sample the sampler produced reached the registrar and was refused"), Refused >= R->Values[TEXT("sampled")] && Refused > 0);
+        R->G()->Release({ESCGrantKind::Garage, 0x5EED00A500000031ull});
         // A strict door whose presentation refuses its granted target: no correction, the failure reported.
         ASCVehicle* A = R->Sim()->PlacementActor(R->Tokens[TEXT("golem")]);
         int32 Door = INDEX_NONE;
