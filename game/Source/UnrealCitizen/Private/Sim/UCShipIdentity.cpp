@@ -71,6 +71,11 @@ uint64 FUCShipIdentity::Place(uint64 RequestedId, const UcCreate& Create, TArray
         OutError = bHalted ? TEXT("the ledger is halted (a broken invariant: its session fails closed)") : TEXT("no session");
         return 0;
     }
+    if (bInDestroyObserver)
+    {
+        OutError = TEXT("inside the destroy observer"); // review r7 #5: an insertion would move the placement being destroyed
+        return 0;
+    }
     if (RequestedId == 0)
     {
         OutError = TEXT("a requested id is never zero");
@@ -189,7 +194,12 @@ void FUCShipIdentity::Destroy(FUCPlacement& P, const UcEntityView& E)
     P.FirstSubmitTick = P.FirstAttemptTick = 0;
     P.LastReportTick = 0;
     ++P.DestroyAttempts;
-    if (BeforeDestroyForTests) BeforeDestroyForTests(P);
+    if (BeforeDestroyForTests)
+    {
+        const FUCPlacement Snapshot = P; // review r7 #5: the observer reads a copy, and cannot place (Place refuses)
+        TGuardValue<bool> Guard(bInDestroyObserver, true);
+        BeforeDestroyForTests(Snapshot);
+    }
     SubmitPending(P, LastSealed);
 }
 

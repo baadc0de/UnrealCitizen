@@ -139,7 +139,8 @@ public:
     void SkipMembersLeaving(bool bSkip) { bSkipMembersLeaving = bSkip; }
     /** Tests: the next N members-leave reframes carry a membership epoch one past the member's (admitted, then STALE). */
     void InjectStaleLeave(int32 N) { StaleLeaveInjected = FMath::Max(0, N); }
-    /** Tests (review r6 #6): called with a placement as its destroy is about to be submitted (each attempt). */
+    /** Tests (review r6 #6): called with a snapshot of a placement as its destroy is about to be submitted (each attempt);
+     *  review r7 #5: no placement can be made from inside it (Place refuses), so the ledger's own storage never moves. */
     TFunction<void(const FUCPlacement&)> BeforeDestroyForTests;
     /** Producer name of the members-leave reframes. */
     static const FName ProducerLeaving;
@@ -172,7 +173,7 @@ private:
     TArray<uint64> NeedRecovery;
     int32 RetireBusyInjected = 0, RegisterBusyInjected = 0, InvariantCount = 0, StaleLeaveInjected = 0, RegistrationCount = 0;
     bool bForeignReceipt = false, bInvariantOnPublication = false, bSkipMembersLeaving = false;
-    bool bHalted = false;
+    bool bHalted = false, bInDestroyObserver = false;
     /** The fail-closed path of every broken invariant (review r5 #6): halted, then the owner told once. */
     void Halt(uint64 Lane, uint64 Request, const FString& Why);
     int32 Depth = 0;
