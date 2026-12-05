@@ -507,8 +507,12 @@ void UUCSimSubsystem::PostLatch()
 {
     // Review r7 #4: no operation on the stack here (the tick hook, after both latches): the viewer's notifications of a spawn
     // run outside the latch; nothing of a failing or closed session.
-    if (!Session || bFailPending || bShuttingDown) return;
-    TickActors();
+    if (bShuttingDown) return;
+    FLifecycleScope Scope(*this); // review r8 (I1): every tick phase is a lifecycle operation
+    if (Session && !bFailPending) TickActors();
+    // Review r8 #14: the debug actor recreated here (its spawn notifies the world's subscribers inside this operation, which
+    // enter no lifecycle), not inside the latch.
+    if (Session && bDebugWanted && !Debug.IsValid()) SetDebug(true, DebugAt, DebugScale);
 }
 
 void UUCSimSubsystem::PostRemoveInstance(int32 Instance)
@@ -570,51 +574,12 @@ bool UUCSimSubsystem::DeliverOne()
     return true;
 }
 
-void UUCSimSubsystem::Defer(FDeferredRequest::EKind Kind, const FString& A, const FString& B)
-{
-    FDeferredRequest Q;
-    Q.Seq = NextDeliveryOrder();
-    Q.Epoch = SimEpoch;
-    Q.Kind = Kind;
-    Q.A = A;
-    Q.B = B;
-    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_LIFECYCLE %s deferred session_epoch=%llu order=%llu: an operation is on the stack"),
-           Kind == FDeferredRequest::EKind::Restart ? TEXT("restart") : Kind == FDeferredRequest::EKind::EndBundle ? TEXT("bundle end") : TEXT("bundle open"),
-           (unsigned long long)SimEpoch, (unsigned long long)Q.Seq);
-    DeferredRequests.Add(MoveTemp(Q));
-}
-
-uint64 UUCSimSubsystem::NextLifecycleOrder() const
-{
-    const uint64 Fail = bFailPending ? PendingFailSeq : MAX_uint64;
-    const uint64 Request = DeferredRequests.IsEmpty() ? MAX_uint64 : DeferredRequests[0].Seq;
-    return FMath::Min(Fail, Request);
-}
+uint64 UUCSimSubsystem::NextLifecycleOrder() const { return bFailPending ? PendingFailSeq : MAX_uint64; }
 
 void UUCSimSubsystem::ApplyNextLifecycle()
 {
-    // Whichever comes first in the one order: the pending failure, or the oldest deferred request (each applied exactly once,
-    // in the order it was made; one made in a session that has closed since is still the instance's request).
-    if (bFailPending && (DeferredRequests.IsEmpty() || PendingFailSeq < DeferredRequests[0].Seq))
-    {
-        if (!ApplyPendingFail()) bFailPending = false; // never left pending at the delivery point
-        return;
-    }
-    const FDeferredRequest Q = DeferredRequests[0];
-    DeferredRequests.RemoveAt(0);
-    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_LIFECYCLE deferred request applied order=%llu made_in=%llu session_epoch=%llu"), (unsigned long long)Q.Seq,
-           (unsigned long long)Q.Epoch, (unsigned long long)SimEpoch);
-    switch (Q.Kind)
-    {
-    case FDeferredRequest::EKind::EndBundle: EndBundleNow(Q.A); break;
-    case FDeferredRequest::EKind::Restart: RestartNow(); break;
-    case FDeferredRequest::EKind::OpenBundle:
-    {
-        FString Error;
-        if (!OpenBundle(Q.A, Q.B, Error)) UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE deferred bundle open refused: %s"), *Error);
-        break;
-    }
-    }
+    // Review r8 (I1, I4): the one lifecycle request kept: the pending failure, in its place after the deliveries queued before it.
+    if (!ApplyPendingFail()) bFailPending = false; // never left pending at the delivery point
 }
 
 void UUCSimSubsystem::DeliverPending()
@@ -647,9 +612,6 @@ void UUCSimSubsystem::Shutdown()
     bShuttingDown = true; // before any teardown callback: nothing opens again from here
     UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SHUTDOWN game_instance=%s session_epoch=%llu: closing, then settling what is queued"), *GetGameInstance()->GetName(),
            (unsigned long long)SimEpoch);
-    if (!DeferredRequests.IsEmpty())
-        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SHUTDOWN %d deferred lifecycle request(s) settled unapplied"), DeferredRequests.Num());
-    DeferredRequests.Reset();
     Close();
     ShutdownDrain();
     bShutdownDone = true;
@@ -729,9 +691,11 @@ void UUCSimSubsystem::CancelOpen()
 
 void UUCSimSubsystem::EndBundle(const FString& Why)
 {
-    if (InLifecycleOperation())
+    if (InLifecycleOperation() || bShuttingDown)
     {
-        Defer(FDeferredRequest::EKind::EndBundle, Why); // review r6, r7 #8: at the delivery point, in request order
+        // Review r8 (I1): refused inside an operation (or during the shutdown, whose close ends the bundle anyway).
+        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE bundle end refused session_epoch=%llu: %s (%s)"), (unsigned long long)SimEpoch,
+               bShuttingDown ? TEXT("the instance is shutting down") : TEXT("a lifecycle operation is on the stack"), *Why);
         return;
     }
     if (!bBundle) return;
@@ -785,9 +749,10 @@ bool UUCSimSubsystem::OpenBundle(const FString& PackFile, const FString& DigestH
     }
     if (InLifecycleOperation())
     {
-        // Review r6, r7 #8: the close it starts with waits for the delivery point, in request order.
-        Defer(FDeferredRequest::EKind::OpenBundle, PackFile, DigestHex);
-        return true;
+        // Review r8 (I1): refused inside an operation; the caller is told.
+        OutError = TEXT("refused: a lifecycle operation is on the stack");
+        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE bundle open refused session_epoch=%llu: a lifecycle operation is on the stack"), (unsigned long long)SimEpoch);
+        return false;
     }
     // The current session closes first: the registrar attaches an actor once, so no open starts beside another.
     Close();
@@ -1180,10 +1145,9 @@ bool UUCSimSubsystem::Restart()
     }
     if (InLifecycleOperation())
     {
-        // Review r6, r7 #8: asked for inside an operation (a ledger hook, a test holding one): applied at the delivery point,
-        // in request order.
-        Defer(FDeferredRequest::EKind::Restart);
-        return true;
+        // Review r8 (I1): a lifecycle entry inside an operation is refused (no production caller nests one).
+        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE restart refused session_epoch=%llu: a lifecycle operation is on the stack"), (unsigned long long)SimEpoch);
+        return false;
     }
     return RestartNow();
 }
@@ -1330,7 +1294,6 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
     }
     FrameLatchCycles += FPlatformTime::Cycles64() - C0;
     bFrameTouched = true;
-    if (bDebugWanted && !Debug.IsValid()) SetDebug(true, DebugAt, DebugScale);
 }
 
 void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
@@ -1482,6 +1445,7 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
 void UUCSimSubsystem::Sample(UWorld& World, float)
 {
     if (!Session) return;
+    FLifecycleScope Scope(*this); // review r8 (I1)
     const uint64 C0 = FPlatformTime::Cycles64();
     // The local pawn's final pose of this frame, relative to its frame (the vehicle it explores, else the level), in
     // integer millimetres. N1's toy session has no pose command: kept for /sim/state until the walking pose (N5b) is sent.

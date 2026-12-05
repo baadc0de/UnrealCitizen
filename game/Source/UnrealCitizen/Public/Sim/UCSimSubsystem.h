@@ -345,20 +345,9 @@ private:
     void PostRemoveInstance(int32 Instance);
     bool DeliverOne();
     /** The lifecycle requests deferred while an operation was on the stack (true when one was applied). */
-    /** Review r7 #7, #8: the lifecycle requests deferred while an operation was on the stack, in the order they were made
-     *  (each with its place in the delivery order and the session it was made in); the pending failure's place too. They are
-     *  applied at the delivery point in that one order with the queued answers: a request waits only for what was queued
-     *  before it, never for what is queued after (a caller asking again on every refusal cannot postpone a failure). */
-    struct FDeferredRequest
-    {
-        enum class EKind : uint8 { EndBundle, Restart, OpenBundle };
-        uint64 Seq = 0, Epoch = 0;
-        EKind Kind = EKind::Restart;
-        FString A, B;
-    };
-    TArray<FDeferredRequest> DeferredRequests;
+    /** Review r7 #7, r8: the pending failure's place in the delivery order (applied once what was queued before it is
+     *  delivered); every other lifecycle request inside an operation is refused (I1). */
     uint64 PendingFailSeq = 0;
-    void Defer(FDeferredRequest::EKind Kind, const FString& A = FString(), const FString& B = FString());
     /** The place of the next lifecycle request in the delivery order (MAX_uint64: none), and applying it. */
     uint64 NextLifecycleOrder() const;
     void ApplyNextLifecycle();
