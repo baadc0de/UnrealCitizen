@@ -317,6 +317,13 @@ bool UUCGrantSubsystem::DeliverOne()
     if (Deliveries.IsEmpty()) return false;
     FDelivery D = MoveTemp(Deliveries[0]);
     Deliveries.RemoveAt(0, EAllowShrinking::No);
+    if (D.bPresentation)
+    {
+        // Review r7 #3: the door's and lift's delegates (door motion, lift requests) run here, never inside the latch; a
+        // closed session's state is not presented.
+        if (Current(D.Epoch)) D.Apply();
+        return true;
+    }
     if (D.bLoss)
     {
         // A loss is reported whatever session owed it, once (counted at its call, review r6 #15).
@@ -1229,7 +1236,13 @@ void UUCGrantSubsystem::WatchDoors(UWorld& World)
             bool bOpen = false, bLocked = false;
             if (ReadView(uint32(Key.Kind), Id, 0, View) != UC_OK || View.epoch == 0 || View.holder != 0 || !SCGrants::DecodeDoor(View.value, bOpen, bLocked)) continue;
             if (V->IsDoorStateKnown(I) && V->IsDoorOpen(I) == bOpen && V->IsDoorLocked(I) == bLocked) continue;
-            if (V->ApplyGrantedDoorState(I, bOpen, bLocked)) ++Count.RemoteDoors;
+            // Review r7 #3: presented at the delivery point (its delegates outside the latch), the actor held weakly.
+            FDelivery D;
+            D.bPresentation = true;
+            D.Apply = [this, Weak = TWeakObjectPtr<ASCVehicle>(V), I, bOpen, bLocked] {
+                if (ASCVehicle* X = Weak.Get(); X && X->ApplyGrantedDoorState(I, bOpen, bLocked)) ++Count.RemoteDoors;
+            };
+            Post(MoveTemp(D));
         }
         // Lifts: another actor's authoritative lift state (its target, queued stops and stop) is reconciled locally; the
         // vehicle acknowledges a revision only once it applied it, and recovers a follower that diverged (ReconcileLift).
@@ -1246,7 +1259,12 @@ void UUCGrantSubsystem::WatchDoors(UWorld& World)
             Grant.Expires = View.expires;
             Grant.Tick = View.tick;
             Grant.Value = View.value;
-            if (V->ReconcileLift(L, Grant)) ++Count.RemoteLifts;
+            FDelivery D; // review r7 #3: reconciled at the delivery point (its lift's delegates outside the latch)
+            D.bPresentation = true;
+            D.Apply = [this, Weak = TWeakObjectPtr<ASCVehicle>(V), L, Grant] {
+                if (ASCVehicle* X = Weak.Get(); X && X->ReconcileLift(L, Grant)) ++Count.RemoteLifts;
+            };
+            Post(MoveTemp(D));
         }
     }
 }

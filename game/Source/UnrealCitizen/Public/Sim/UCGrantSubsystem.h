@@ -253,6 +253,9 @@ private:
         uint64 Seq = 0, Epoch = 0, Request = 0, HoldEpoch = 0;
         FSCGrantKey Key;
         bool bLoss = false, bClaimGrant = false, bAbandoned = false;
+        /** Review r7 #3: presentation of another actor's door or lift state (Apply), only while its session is current. */
+        bool bPresentation = false;
+        TFunction<void()> Apply;
         FSCGrantOutcome Outcome;
         FSCGrantDone Done;
         FSCGrantLost Lost;
