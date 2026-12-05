@@ -209,8 +209,18 @@ public:
                 UUCSimSubsystem* Sim = Weak.Get();
                 if (!Sim) return Fail(TEXT("the session went away"));
                 if (Sim->Generation() != Generation)
+                {
+                    if (Request) Sim->UnpinRequest(Entity, Request);
                     return Fail(FString::Printf(TEXT("the session was restarted (generation %llu, now %llu)"), (unsigned long long)Generation,
                                                 (unsigned long long)Sim->Generation()));
+                }
+                // Review r6 #10: settled once when its session closed (a fatal close keeps the generation) or is failing.
+                if (!Sim->HasSession() || Sim->IsFailPending())
+                {
+                    if (Request) Sim->UnpinRequest(Entity, Request);
+                    return Fail(FString::Printf(TEXT("its session closed (generation %llu%s)"), (unsigned long long)Generation,
+                                                Sim->IsFailPending() ? TEXT(", failing") : TEXT("")));
+                }
                 const FUCSimRequest* Q = Request ? Sim->FindRequest(Entity, Request) : nullptr;
                 const bool bReached = Request ? (Q && Q->Terminals > 0) : uint64(Sim->View().Tick) >= Tick;
                 if (!bReached && !bTimedOut) return nullptr;

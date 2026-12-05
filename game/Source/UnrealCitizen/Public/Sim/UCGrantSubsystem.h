@@ -107,6 +107,8 @@ public:
     void RegisterSeats(TConstArrayView<FSCGrantSeat> Seats) override;
 
     bool IsOpen() const { return Session != nullptr; }
+    /** Review r6 #10: a failure is pending (no decision will come for this session's requests). */
+    bool IsFailing() const { return FailurePending(); }
     FUCSimSession* GetSession() const { return Session; }
     /** WP-F9 §4.3: the session is strict (a bundle's): ship kinds, no UC_SEAT/UC_LIFT/UC_POSE, no presentation write-back. */
     bool IsStrict() const { return Session && bStrict; }

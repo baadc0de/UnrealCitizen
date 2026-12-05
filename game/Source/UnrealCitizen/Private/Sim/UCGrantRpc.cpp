@@ -155,16 +155,36 @@ public:
             FSCGrantView V;
             if (!Num(B, TEXT("epoch"), Epoch)) Epoch = G->Read({K, Resource}, V) ? double(V.Epoch) : 0;
             Num(B, TEXT("value"), Value);
-            const uint64 Request = G->Submit(K, Resource, Operation, uint64(Epoch), int64(Value));
+            // Review r6 #10: the reply is bound to the request's own answer, which the arbiter delivers exactly once: its
+            // decision, or "session closed" (unknown) when its session closes or fails first.
+            struct FSettle
+            {
+                bool bDone = false;
+                FSCGrantOutcome O;
+            };
+            const TSharedRef<FSettle> Settle = MakeShared<FSettle>();
+            const uint64 Request = G->Submit(K, Resource, Operation, uint64(Epoch), int64(Value), [Settle](const FSCGrantOutcome& O) {
+                Settle->bDone = true;
+                Settle->O = O;
+            });
             // Review r6: refused at once (no session, a ship whose placement is not live): its answer goes to the delivery point.
             if (!Request || UUCGrantSubsystem::IsAnswerHandle(Request)) return Reply(Fail(TEXT("not queued")));
             bool bWait = false;
             if (B) B->TryGetBoolField(TEXT("wait"), bWait);
-            auto Answer = [G, Request]() -> TSharedPtr<FJsonObject> {
-                const FUCGrantRecord* R = G->FindRecord(Request);
+            const TWeakObjectPtr<UUCGrantSubsystem> WeakG = G;
+            auto Answer = [WeakG, Request, Settle]() -> TSharedPtr<FJsonObject> {
+                const UUCGrantSubsystem* G = WeakG.Get();
+                if (Settle->bDone && Settle->O.bUnknown)
+                {
+                    FObj E = Fail(TEXT("its session closed before a decision"));
+                    E->SetNumberField(TEXT("status"), 409);
+                    E->SetNumberField(TEXT("request_id"), double(Request));
+                    return E;
+                }
+                const FUCGrantRecord* R = G ? G->FindRecord(Request) : nullptr;
                 FObj O = MakeShared<FJsonObject>();
                 O->SetNumberField(TEXT("request_id"), double(Request));
-                if (!R) return Okay(O);
+                if (!R) return Fail(TEXT("the request has no record (its session closed)"));
                 O->SetBoolField(TEXT("admitted"), R->bAdmitted);
                 O->SetNumberField(TEXT("admission_tick"), double(R->Admission.tick));
                 O->SetNumberField(TEXT("due_tick"), double(R->Admission.due_tick));
@@ -174,10 +194,15 @@ public:
                 O->SetNumberField(TEXT("holder"), double(R->View.holder));
                 return Okay(O);
             };
-            if (!bWait) return Reply(Answer());
-            Host.Defer(TEXT("/grants/submit"), 10.0, [G, Request, Answer](bool bTimedOut) -> TSharedPtr<FJsonObject> {
-                const FUCGrantRecord* R = G->FindRecord(Request);
-                if (R && R->Terminal) return Answer();
+            if (!bWait)
+            {
+                // A submit that met a terminal code (its session failing) gets no decision: not ok, not a record's state.
+                if (G->IsFailing()) return Reply(Fail(TEXT("its session is failing: no decision will come")));
+                return Reply(Answer());
+            }
+            Host.Defer(TEXT("/grants/submit"), 10.0, [WeakG, Settle, Answer](bool bTimedOut) -> TSharedPtr<FJsonObject> {
+                if (!WeakG.IsValid()) return Fail(TEXT("the grant subsystem went away"));
+                if (Settle->bDone) return Answer(); // settled once: decided, or its session closed
                 return bTimedOut ? TSharedPtr<FJsonObject>(Fail(TEXT("no terminal outcome in time"))) : nullptr;
             });
         });
