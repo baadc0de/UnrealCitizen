@@ -73,6 +73,10 @@ const TCHAR* KindName(uint32 Kind)
     case UC_FLIGHT_CONTROL: return TEXT("flight_control");
     case UC_POSE: return TEXT("pose");
     case UC_LIFT: return TEXT("lift");
+    // Review r5 #17: a registered ship's resources, named as the shared formatter names them.
+    case UC_SHIP_SEAT: return SCGrants::KindName(ESCGrantKind::ShipSeat);
+    case UC_SHIP_DOOR: return SCGrants::KindName(ESCGrantKind::ShipDoor);
+    case UC_SHIP_LIFT: return SCGrants::KindName(ESCGrantKind::ShipLift);
     default: return TEXT("unknown");
     }
 }
