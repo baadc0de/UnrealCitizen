@@ -225,9 +225,12 @@ private:
     uint64 ObservedEpoch(const FSCGrantKey& Key) const;
     /** One grant read (UC_BUSY retried); a terminal code is kept to fail the session at the next latch. */
     uint32 ReadView(uint32 Kind, uint64 Resource, uint64 Request, UcGrantView& V) const;
-    /** A terminal session error, met inside any operation: recorded (nothing more is submitted) and applied at the delivery
-     *  point (FailSessionNow), never here (review r6). */
+    /** A terminal session error, met inside any operation: recorded (NoteTerminal: nothing more is submitted) and applied
+     *  at the delivery point (FailSessionNow), never here (review r6). */
     void FailSession(uint32 Rc, const TCHAR* Where);
+    /** Review r6 #5: a terminal code observed by any read (a scan, a view, a release's read): the stop is published to the
+     *  instance at once (its lane queue and actor work see it; nothing more is submitted), applied at the delivery point. */
+    void NoteTerminal(uint32 Rc, const TCHAR* Where) const;
     /** The terminal failure applied (the delivery point only): the session closes (every undecided caller answered unknown
      *  once, every holder told) and the instance fails closed (the denying arbiter). */
     void FailSessionNow(uint32 Rc, const TCHAR* Where);
@@ -264,8 +267,8 @@ private:
     uint64 SessionEpoch = 0;
     int64 AuditAccepted = 0;
     TArray<FName> PresentedProducers;
-    uint32 DeferredFailCode = 0;
-    FString DeferredFailWhere;
+    mutable uint32 DeferredFailCode = 0;
+    mutable FString DeferredFailWhere;
     uint64 ActorId = 0;
 
     uint64 MyPoseEpoch = 1;

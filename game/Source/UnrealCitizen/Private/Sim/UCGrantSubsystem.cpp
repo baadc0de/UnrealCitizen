@@ -188,8 +188,9 @@ void UUCGrantSubsystem::Unbind(UUCSimSubsystem&) { Close(); }
 
 bool UUCGrantSubsystem::FailurePending() const
 {
+    // Review r6 #5: the arbiter's own terminal (seen by any read, or a test's injected one) as well as the instance's.
     const UUCSimSubsystem* Sim = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUCSimSubsystem>() : nullptr;
-    return DeferredFailCode || (Sim && Sim->IsFailPending());
+    return DeferredFailCode || PendingFailure || (Sim && Sim->IsFailPending());
 }
 
 void UUCGrantSubsystem::Close()
@@ -365,8 +366,9 @@ uint32 UUCGrantSubsystem::ReadView(uint32 Kind, uint64 Resource, uint64 Request,
     if (!Session || DeferredFailCode) return UC_STOPPED;
     uint32 Rc = UC_BUSY;
     for (int32 I = 0; I < 64 && Rc == UC_BUSY; ++I) Rc = Session->GrantRead(Kind, Resource, ActorId, Request, V);
-    // A terminal error fails the session at the next latch (FailSession), from wherever it was first seen.
-    if (IsTerminalCode(Rc) && !PendingFailure) PendingFailure = Rc;
+    // Review r6 #5: a terminal error stops this session's work at once, from wherever it was first seen; it is applied at
+    // the delivery point.
+    if (IsTerminalCode(Rc)) NoteTerminal(Rc, TEXT("read"));
     return Rc;
 }
 
@@ -387,12 +389,14 @@ bool UUCGrantSubsystem::Read(const FSCGrantKey& Key, FSCGrantView& Out) const
     return true;
 }
 
-void UUCGrantSubsystem::FailSession(uint32 Rc, const TCHAR* Where)
+void UUCGrantSubsystem::FailSession(uint32 Rc, const TCHAR* Where) { NoteTerminal(Rc, Where); }
+
+void UUCGrantSubsystem::NoteTerminal(uint32 Rc, const TCHAR* Where) const
 {
     if (!Session || DeferredFailCode) return;
-    // Review r3 #1, r6: a terminal code closes nothing where it is met (inside a ledger operation, a scan, a pump): the
-    // arbiter stops using the session now, and the failure is applied at the delivery point (ApplyDeferredFail), after the
-    // answers already queued.
+    // Review r3 #1, r6: a terminal code closes nothing where it is met (inside a ledger operation, a scan, a pump, a read):
+    // the arbiter stops using the session now, the instance's lane queue and actor work stop with it (review r6 #5), and
+    // the failure is applied at the delivery point (ApplyDeferredFail), after the answers already queued.
     DeferredFailCode = Rc;
     DeferredFailWhere = Where;
     UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_FAIL_PENDING actor=%llu code=%s at=%s: applied at the delivery point"), (unsigned long long)ActorId, UCSim::CodeName(Rc), Where);
@@ -998,18 +1002,15 @@ void UUCGrantSubsystem::Latch(UWorld& World)
 {
     // Review r6: a failure pending (the arbiter's or the instance's) is applied at the delivery point: nothing of this
     // session is read or sent meanwhile.
-    if (!Session || FailurePending()) return;
+    if (!Session) return;
+    if (PendingFailure) FailSession(PendingFailure, TEXT("read")); // tests (InjectReadFailure): as a terminal read
+    if (FailurePending()) return;
     UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>();
     TOptional<UUCSimSubsystem::FLifecycleScope> Scope;
     if (Sim) Scope.Emplace(*Sim);
     const uint64 Epoch = SessionEpoch; // review r5 #1: every decision of this scan is delivered against this session
     ++FrameCount;
     if (bLatchPaused) return; // test: a stalled latch (outcomes, renewals and watches wait)
-    if (PendingFailure)
-    {
-        FailSession(PendingFailure, TEXT("read"));
-        return;
-    }
     // Outcomes: read every admitted request; those decided are queued for the delivery point, in the scan's order.
     TArray<TPair<FUCGrantRecord, UcGrantView>> Decided;
     uint32 Terminal = 0;
@@ -1021,8 +1022,10 @@ void UUCGrantSubsystem::Latch(UWorld& World)
         if (FailReadsAfter >= 0 && FailReadsAfter-- == 0) Rc = UC_POISONED; // test: a later read of this scan fails
         if (IsTerminalCode(Rc))
         {
-            // Never retried forever: the session fails closed below, once the decisions already read are delivered.
+            // Never retried forever: the stop is published now (review r6 #5); the decisions already read are delivered
+            // first, then the failure is applied (the delivery point).
             Terminal = Rc;
+            NoteTerminal(Rc, TEXT("outcome"));
             break;
         }
         if (Rc != UC_OK)
@@ -1358,7 +1361,7 @@ TSharedRef<FJsonObject> UUCGrantSubsystem::ViewJson(ESCGrantKind Kind, uint64 Re
     const uint32 Injected = InjectedViewCode; // tests
     InjectedViewCode = 0;
     OutCode = Injected ? Injected : ReadView(uint32(Kind), Resource, 0, V);
-    if (Injected && IsTerminalCode(Injected) && !PendingFailure) PendingFailure = Injected;
+    if (Injected && IsTerminalCode(Injected)) NoteTerminal(Injected, TEXT("view")); // review r6 #5: the stop published at once
     TSharedRef<FJsonObject> O = ViewObject(V);
     O->SetStringField(TEXT("code"), UCSim::CodeName(OutCode));
     return O;
