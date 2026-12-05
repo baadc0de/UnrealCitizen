@@ -951,22 +951,33 @@ void UUCSimSubsystem::TickActors()
                                                        Scenario->GetState() == UUCScenarioSubsystem::EState::Starting);
             if ((Viewer->IsBusy() || bScenarioLoading) && !bLate) continue;
             J->bSpawnDue = false;
-            // Presentation only: where the actor stands is the caller's choice, never read back (§5).
-            const int32 Spawned = Viewer->SpawnVehicleInstance(J->Entity, J->At, true, USCViewerSubsystem::CookedShipLevel(J->Entity));
+            // Presentation only: where the actor stands is the caller's choice, never read back (§5). Review r8 #1 (I3): the
+            // spawn's arguments are copied first; the viewer may notify its subscribers inside the call, so the job and the
+            // placement are found again by token and epoch after it, and an instance whose placement ended is removed.
+            const FString Entity = J->Entity;
+            const FTransform At = J->At;
+            const uint64 PlacedId = P->Id, Bound = SimEpoch;
+            const int32 Spawned = Viewer->SpawnVehicleInstance(Entity, At, true, USCViewerSubsystem::CookedShipLevel(Entity));
             if (DuringSpawnForTests) DuringSpawnForTests(); // tests: a synchronous notification inside the spawn
-            J->Instance = Spawned;
-            if (J->Instance > 0)
+            J = JobOf(Token, Bound);
+            if (!J || !Ledger.Find(Token))
             {
-                Viewer->SetPlacementShipId(J->Instance, P->Id);
+                if (Spawned > 0) PostRemoveInstance(Spawned);
+                continue;
+            }
+            J->Instance = Spawned;
+            if (Spawned > 0)
+            {
+                Viewer->SetPlacementShipId(Spawned, PlacedId);
                 // Review r4 #4: no claim on the actor until its incarnation is registered (OnStamped opens it).
-                Viewer->SetPlacementRegistering(J->Instance);
+                Viewer->SetPlacementRegistering(Spawned);
                 // Review r4 #3: a removal of the instance (/ship/despawn, sc.Vehicle.Destroy) is this placement's teardown.
-                Viewer->SetVehicleInstanceOwner(J->Instance, [Weak = TWeakObjectPtr<UUCSimSubsystem>(this), Epoch = SimEpoch, Token] {
+                Viewer->SetVehicleInstanceOwner(Spawned, [Weak = TWeakObjectPtr<UUCSimSubsystem>(this), Epoch = SimEpoch, Token] {
                     if (UUCSimSubsystem* Self = Weak.Get()) Self->TeardownForViewer(Epoch, Token);
                 });
             }
-            if (FUCPlacement* M = Ledger.FindMutable(Token)) M->Presentation = J->Instance;
-            J->Since = FPlatformTime::Seconds();
+            if (FUCPlacement* M = Ledger.FindMutable(Token)) M->Presentation = Spawned;
+            if (FActorJob* Again = JobOf(Token, Bound)) Again->Since = FPlatformTime::Seconds(); // (the viewer calls above, I3)
             continue;
         }
         if (J->bFail || !Viewer || J->Instance <= 0)
@@ -997,7 +1008,16 @@ void UUCSimSubsystem::TickActors()
         TArray<TPair<uint32, FString>> Seats;
         TArray<UcShipResource> Rows;
         const bool bSeats = UCShipRows::ContentSeats(*Session, J->Ordinal, Seats);
-        const bool bBuilt = bSeats && UCShipRows::Build(*Info->Actor, Seats, Rows, J->SeatLocal, J->Report);
+        // Review r8 (I3): the row builder reads the actor (code the sim does not own): its outputs are local, then stored in
+        // the job found again by token.
+        TMap<FString, uint32> SeatLocal;
+        FUCShipRowsReport Report;
+        const uint64 Bound = SimEpoch;
+        const bool bBuilt = bSeats && UCShipRows::Build(*Info->Actor, Seats, Rows, SeatLocal, Report);
+        J = JobOf(Token, Bound);
+        if (!J) continue;
+        J->SeatLocal = MoveTemp(SeatLocal);
+        J->Report = MoveTemp(Report);
         J->bBuilt = true;
         if (!bBuilt)
         {

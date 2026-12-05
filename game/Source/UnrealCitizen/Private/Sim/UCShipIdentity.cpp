@@ -168,8 +168,8 @@ bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
     const uint64 Bound = Epoch;
     if (OnLeaving) OnLeaving(*P); // flight input and orders stop, held grants are released (the owner's steps 1 and 3)
     // Review r6 #2: the owner's call runs other code: the placement is found again by its token, in the same session.
-    P = Placements.Find(Token);
-    if (!P || Epoch != Bound || bHalted) return true;
+    P = Reacquire(Token, Bound);
+    if (!P || Stopped()) return true;
     const UcEntityView* E = Entities.FindByPredicate([P](const UcEntityView& V) { return V.entity == P->Id; });
     if (!E || E->generation != P->Generation)
     {
@@ -269,27 +269,37 @@ void FUCShipIdentity::Matched(FUCPlacement& P, const UcReceipt& R, const UcEntit
         }
         P.Generation = R.generation;
         // The owner may present the ship first (an Unreal actor) and register with its production rows.
-        if (OnProven && OnProven(P))
+        const uint64 Token = P.Token, Bound = Epoch;
+        const bool bPresenting = OnProven && OnProven(P);
+        FUCPlacement* Found = Reacquire(Token, Bound); // review r8 (I3): after the owner's call
+        if (!Found) return;
+        if (bPresenting)
         {
-            P.bAwaitingRows = true;
-            UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT proven token=%llu id=%s generation=%llu: presenting"), (unsigned long long)P.Token,
-                   *UCSim::IdString(P.Id), (unsigned long long)P.Generation);
+            Found->bAwaitingRows = true;
+            UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT proven token=%llu id=%s generation=%llu: presenting"), (unsigned long long)Found->Token,
+                   *UCSim::IdString(Found->Id), (unsigned long long)Found->Generation);
             return;
         }
-        Register(P);
+        Register(*Found);
         return;
     }
     DestroyMatched(P, R, E);
 }
 
-void FUCShipIdentity::Register(FUCPlacement& P)
+void FUCShipIdentity::Register(FUCPlacement& InP)
 {
-    if (bHalted) return;
-    P.bAwaitingRows = false;
+    if (Stopped()) return;
+    InP.bAwaitingRows = false;
     {
         // Registration (§4.1): strict sessions only; a refusal fails the placement, which is torn down (§3.5).
         FString Vanished;
-        if (OnBeforeRegister && !OnBeforeRegister(P, Vanished))
+        const uint64 Token = InP.Token, Bound = Epoch;
+        const bool bStands = !OnBeforeRegister || OnBeforeRegister(InP, Vanished);
+        // Review r8 (I3): the owner's call may run other code: the placement is found again before it is written.
+        FUCPlacement* Found = Reacquire(Token, Bound);
+        if (!Found || Stopped()) return;
+        FUCPlacement& P = *Found;
+        if (!bStands)
         {
             // The presentation went before registration (a viewer reset, a removed instance): the proven incarnation
             // is torn down unregistered, never stamped without its actor (review r1 finding 3).
@@ -520,8 +530,8 @@ void FUCShipIdentity::LeaveOrDestroy(FUCPlacement& InP)
     const bool bWaiting = OnLeavingWait && OnLeavingWait(InP, What);
     // Review r6 #2: the owner's call runs other code (its releases, the runtimes): the placement is found again by its token,
     // in the same session, before anything is written to it.
-    FUCPlacement* Found = Placements.Find(Token);
-    if (!Found || Epoch != Bound || bHalted) return;
+    FUCPlacement* Found = Reacquire(Token, Bound);
+    if (!Found || Stopped()) return;
     FUCPlacement& P = *Found;
     if (bWaiting)
     {

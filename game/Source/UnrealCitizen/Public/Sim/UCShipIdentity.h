@@ -130,6 +130,9 @@ public:
      *  (no placement processed, no registrar call) until the owner applies it. */
     TFunction<bool()> FailurePending;
     bool Stopped() const { return bHalted || (FailurePending && FailurePending()); }
+    /** Review r8 (I3): a placement found again by its token, in the session it was found in (nullptr: gone, or the ledger
+     *  rebound); every write to a placement after a call into its owner goes through it. */
+    FUCPlacement* Reacquire(uint64 Token, uint64 BoundEpoch) { return BoundEpoch == Epoch ? Placements.Find(Token) : nullptr; }
 
     /** Tests: the next N retirements are answered UC_BUSY (registrar contention). */
     void InjectRetireBusy(int32 N) { RetireBusyInjected = FMath::Max(0, N); }

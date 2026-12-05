@@ -436,6 +436,9 @@ private:
     };
     TMap<uint64, FActorJob> ActorJobs;
     void TickActors();
+    /** Review r8 (I3): a placement's actor job found again by its token, only in the session it belongs to (nullptr: gone or
+     *  another session's); every access after a call into code the sim does not own goes through it. */
+    FActorJob* JobOf(uint64 Token, uint64 Epoch) { return Epoch == SimEpoch ? ActorJobs.Find(Token) : nullptr; }
 
     int32 InjectedBusy = 0, Retargeted = 0, HistoryFullCount = 0, BatchFull = 0, OutcomeUnknownCount = 0, ToyFailures = 0;
     // The scheduler's timelines seen (origin tick, origin ns), oldest first, and its last schedule
