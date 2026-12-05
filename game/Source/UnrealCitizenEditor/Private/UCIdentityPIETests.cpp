@@ -728,6 +728,10 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
         TestTrue(TEXT("walking (the sampler samples a walking player only)"), Me && !Me->IsSeatActive());
         TestEqual(TEXT("switch off: the sampler produced nothing"), uint64(R->G()->Counts().PoseSamples), R->Values[TEXT("off.samples")]);
         TestEqual(TEXT("switch off: nothing refused"), uint64(R->G()->Counts().Invalid), R->Values[TEXT("off.invalid")]);
+        // The admitted grants before the forced window (the ticker's claim is in by now).
+        uint64 Commands = 0, Grants = 0;
+        TestEqual(TEXT("the counts read"), Unbusy([&] { return R->Sim()->GetSession()->AdmittedCounts(Commands, Grants); }), uint32(UC_OK));
+        R->Values.Add(TEXT("grants"), Grants);
         R->Values.Add(TEXT("samples"), uint64(R->G()->Counts().PoseSamples));
         R->Values.Add(TEXT("invalid"), uint64(R->G()->Counts().Invalid));
         R->Values.Add(TEXT("t0"), uint64(FPlatformTime::Seconds() * 1000.0));
@@ -741,6 +745,10 @@ bool FUCIdentityPIENoWriteBackTest::RunTest(const FString&)
         AddInfo(FString::Printf(TEXT("UCIDENTITY_PIE forced_pose sampled=%llu"), Sampled));
         TestTrue(TEXT("forced on: the walking sampler produced samples"), Sampled > 0);
         R->Values.Add(TEXT("sampled"), Sampled);
+    });
+    // Every sample decided before the counts are compared (the last one may still be in flight).
+    Step(this, TEXT("the forced samples decided"), 10, [R] { return R->G()->Outstanding() == 0; });
+    Do([this, R] {
         UcGrantView Pose;
         TestEqual(TEXT("the pose read"), Unbusy([&] { return R->Sim()->GetSession()->GrantRead(UC_POSE, R->Sim()->Actor(), R->Sim()->Actor(), 0, Pose); }), uint32(UC_OK));
         uint64 Commands = 0, Grants = 0;
