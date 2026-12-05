@@ -4924,45 +4924,57 @@ bool FUCIdentityPIEDoorMotionReentryTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIELiftClaimIdentityTest, "UnrealCitizen.Sim.Identity.PIE.LiftClaimIdentity", Flags)
 bool FUCIdentityPIELiftClaimIdentityTest::RunTest(const FString&)
 {
-    // Review r8 #8 (I2): on the legacy session, the C2 lift's request delegate (OnRequested) restarts the session and presses
-    // the lift again from there, before the old session's loss of the first claim is delivered. The old loss matches no
-    // current claim and ends nothing: the second claim is held (before: the old loss removed the entry by its lift index, and
-    // the second claim's grant found none and was released).
+    // Review r8 #8 (I2): on the legacy session, the C2 lift held by this actor; the session restarts (the old claim's loss is
+    // queued, delivered at the next drain point) and the lift is pressed again at once, before that loss is delivered. The
+    // old loss matches no current claim and ends nothing: the second claim stays pending until its own answer (before: the
+    // old loss removed the entry by its lift index, and the second claim's answer found none). The second press is a
+    // top-level one: a press made from inside the first one's granted delivery (its OnRequested) is part of that delivery
+    // and claims nothing.
     if (UUCSettings::Get()->ResolveScenario() != TEXT("c2_hangar") || !UUCSimSubsystem::LegacyFixture())
     {
         AddInfo(TEXT("UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy (lift claim identity)"));
         return true;
     }
     const TSharedRef<FRun> R = MakeShared<FRun>();
+    const TSharedRef<FString> Source = MakeShared<FString>();
     BeginLegacyC2(this, R);
-    Do([this, R] {
-        ASCVehicle* A = USCViewerSubsystem::Get(R->W.Get())->GetVehicle();
+    auto Ship = [R]() { return USCViewerSubsystem::Get(R->W.Get())->GetVehicle(); };
+    Do([this, R, Source, Ship] {
+        ASCVehicle* A = Ship();
         if (!TestTrue(TEXT("the C2 has a lift"), !A->Lifts.IsEmpty())) return;
-        const TSharedPtr<FSCLift> L = A->Lifts[0];
-        FString Source;
         int32 Call = INDEX_NONE;
-        if (!TestTrue(TEXT("the authored RequestSurface press"), FindAuthoredPress(*A, TEXT("RequestSurface"), Source, Call))) return;
+        if (!TestTrue(TEXT("the authored RequestSurface press"), FindAuthoredPress(*A, TEXT("RequestSurface"), *Source, Call))) return;
+        A->SendInteraction(*Source, TEXT("RequestSurface"));
+    });
+    Step(this, TEXT("the first claim held"), 30, [Ship] {
+        const ASCVehicle::FLiftGrant* G = Ship()->LiftGrants.Find(0);
+        return G && G->bHeld && !G->bPending;
+    });
+    Do([this, R, Source, Ship] {
+        ASCVehicle* A = Ship();
         R->Values.Add(TEXT("session"), R->Sim()->SessionEpoch());
-        L->OnRequested.AddLambda([this, R, A, Source](int32, const FString&, FName) {
-            if (R->Values.Contains(TEXT("restart"))) return;
-            R->Values.Add(TEXT("restart"), R->Sim()->Restart() ? 1 : 0); // the old claim's loss queued
-            A->SendInteraction(Source, TEXT("RequestSurface")); // the second claim, before that loss is delivered
-        });
-        A->SendInteraction(Source, TEXT("RequestSurface"));
-    });
-    Step(this, TEXT("the restart done from the lift's request"), 60, [R] {
-        UUCSimSubsystem* S = R->Sim();
-        return R->Values.Contains(TEXT("restart")) && S->HasSession() && S->SessionEpoch() != R->Values[TEXT("session")] && R->G()->IsOpen();
-    });
-    WaitMs(this, R, TEXT("two seconds more"), 2000);
-    Do([this, R] {
-        ASCVehicle* A = USCViewerSubsystem::Get(R->W.Get())->GetVehicle();
+        TestTrue(TEXT("restart (legacy: the replacement at once; the old claim's loss queued)"), R->Sim()->Restart());
+        // The second claim's submission held, so the old loss is delivered while it is still in flight, whatever the
+        // registrar would answer it (a legacy hold of the closed session may outlast the close: denied is a valid answer).
+        R->G()->HoldQueue(true);
+        A->SendInteraction(*Source, TEXT("RequestSurface")); // the second claim, before that loss is delivered
         const ASCVehicle::FLiftGrant* G = A->LiftGrants.Find(0);
-        FSCGrantView V;
-        TestEqual(TEXT("the restart taken (the chosen behaviour at the delivery point)"), R->Values.FindRef(TEXT("restart")), uint64(1));
-        TestTrue(TEXT("the second claim's grant still held (the old loss ended nothing)"), G && G->bHeld);
-        TestTrue(TEXT("held in the registrar by this actor"), R->G()->Read(SCGrants::LiftKey(*A, 0), V) && V.Holder == R->Sim()->Actor());
+        TestTrue(TEXT("the second press made a claim (pending)"), G && G->bPending);
     });
+    WaitMs(this, R, TEXT("the old loss delivered while the second claim is held back"), 1000);
+    Do([this, R, Ship] {
+        const ASCVehicle::FLiftGrant* G = Ship()->LiftGrants.Find(0);
+        TestTrue(TEXT("the session replaced"), R->Sim()->SessionEpoch() != R->Values[TEXT("session")]);
+        TestTrue(TEXT("the second claim still pending (the old loss ended nothing)"), G && G->bPending);
+        R->G()->HoldQueue(false);
+    });
+    Step(this, TEXT("the second claim decided by its own answer"), 30, [Ship] {
+        const ASCVehicle::FLiftGrant* G = Ship()->LiftGrants.Find(0);
+        return !G || !G->bPending;
+    });
+    Do([R] {
+        if (R->G()) R->G()->HoldQueue(false);
+    }, true);
     End(this);
     return true;
 }
@@ -5026,7 +5038,8 @@ bool FUCIdentityPIEDoorOrderNoSessionTest::RunTest(const FString&)
     // Review r8 #7 (I2): on the legacy session, a shared door's write in flight; the session fails closed and an order is made
     // while there is none; a restart opens the replacement before the first write's answer is delivered. The order made with
     // no session is refused at once, never written through the replacement (before: its stamp was zero, which the stale
-    // check exempted).
+    // check exempted). The session's failure fails the legacy run, which removes the vehicle: the door's key is kept from the
+    // start, and the order's refusal is read from its own answer.
     if (UUCSettings::Get()->ResolveScenario() != TEXT("c2_hangar") || !UUCSimSubsystem::LegacyFixture())
     {
         AddInfo(TEXT("UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy (door order no session)"));
@@ -5035,34 +5048,38 @@ bool FUCIdentityPIEDoorOrderNoSessionTest::RunTest(const FString&)
     AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 1);
     AddExpectedError(TEXT("SCENARIO_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
     const TSharedRef<FRun> R = MakeShared<FRun>();
+    const TSharedRef<TOptional<FSCGrantKey>> Key = MakeShared<TOptional<FSCGrantKey>>();
     BeginLegacyC2(this, R);
-    Do([this, R] {
+    Do([this, R, Key] {
         ASCVehicle* A = USCViewerSubsystem::Get(R->W.Get())->GetVehicle();
         const int32 Door = LegacyExteriorDoor(*A);
         if (!TestTrue(TEXT("a shared exterior door of the C2"), Door != INDEX_NONE)) return;
-        R->Values.Add(TEXT("door"), uint64(Door));
+        *Key = SCGrants::DoorKey(*A, Door);
         FSCGrantView View;
-        R->G()->Read(SCGrants::DoorKey(*A, Door), View);
+        R->G()->Read(Key->GetValue(), View);
         R->Values.Add(TEXT("epoch0"), View.Epoch);
         R->G()->HoldQueue(true);
         const bool bOpen = A->IsDoorOpen(Door);
         A->RequestDoorGrant(Door, bOpen ? ESCShipDoorAction::Close : ESCShipDoorAction::Open, A->ShipLinkPlayer(), {}, {}, false);
         R->Sim()->FailSession(UC_POISONED, TEXT("test: no session"));
-        A->RequestDoorGrant(Door, bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close, A->ShipLinkPlayer(), {}, [R](const FString& Why) {
+        const FString Late = A->RequestDoorGrant(Door, bOpen ? ESCShipDoorAction::Open : ESCShipDoorAction::Close, A->ShipLinkPlayer(), {}, [R](const FString& Why) {
             ++R->Values.FindOrAdd(TEXT("late.calls"));
             R->Values.Add(TEXT("late.refused"), Why.IsEmpty() ? 0 : 1);
         }, false);
+        R->Values.Add(TEXT("late.at_once"), Late.IsEmpty() ? 0 : 1);
         TestTrue(TEXT("restart (legacy: the replacement at once)"), R->Sim()->Restart());
         R->G()->HoldQueue(false);
     });
-    Step(this, TEXT("the late order answered"), 30, [R] { return R->Values.FindRef(TEXT("late.calls")) >= 1; });
+    // Queued instead of refused (before): the answer may never come once the run removes the vehicle; the checks below say so.
+    Step(this, TEXT("the late order answered"), 30, [R] { return R->Values.FindRef(TEXT("late.calls")) >= 1 || R->Values.FindRef(TEXT("late.at_once")) == 0; });
     WaitMs(this, R, TEXT("two seconds more"), 2000);
-    Do([this, R] {
-        ASCVehicle* A = USCViewerSubsystem::Get(R->W.Get())->GetVehicle();
+    Do([this, R, Key] {
+        TestEqual(TEXT("the order made with no session refused at once"), R->Values.FindRef(TEXT("late.at_once")), uint64(1));
+        TestEqual(TEXT("its waiter told so"), R->Values.FindRef(TEXT("late.refused")), uint64(1));
         FSCGrantView View;
-        TestTrue(TEXT("read"), R->G()->Read(SCGrants::DoorKey(*A, int32(R->Values[TEXT("door")])), View));
+        if (!TestTrue(TEXT("the door's key"), Key->IsSet())) return;
+        TestTrue(TEXT("read"), R->G()->Read(Key->GetValue(), View));
         TestEqual(TEXT("nothing written through the replacement"), View.Epoch, R->Values[TEXT("epoch0")]);
-        TestEqual(TEXT("the order made with no session refused"), R->Values.FindRef(TEXT("late.refused")), uint64(1));
     });
     Do([R] {
         if (R->G()) R->G()->HoldQueue(false);
