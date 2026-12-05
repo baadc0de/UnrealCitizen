@@ -105,6 +105,8 @@ public:
     bool IsPending(const FSCGrantKey& Key) const override;
     bool Read(const FSCGrantKey& Key, FSCGrantView& Out) const override;
     void RegisterSeats(TConstArrayView<FSCGrantSeat> Seats) override;
+    /** Review r6 #12: the bound session's epoch (0: unbound). */
+    uint64 SessionGeneration() const override { return Session ? SessionEpoch : 0; }
 
     bool IsOpen() const { return Session != nullptr; }
     /** Review r6 #10: a failure is pending (no decision will come for this session's requests). */

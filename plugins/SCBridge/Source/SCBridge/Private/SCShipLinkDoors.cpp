@@ -763,6 +763,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
             {
                 Self->ShipDoors[Index].bCargoRelock = true;
                 Self->ShipDoors[Index].CargoRelockEpoch = O.Epoch; // review r4 #9: bound to the transition it follows
+                Self->ShipDoors[Index].CargoRelockSession = SCGrants::For(Self).SessionGeneration(); // review r6 #12: and its session
             }
             Result = Head.bPlay
                 ? (Self->PlayDoor(Index, Head.bPlayOpen, Head.Speed, 0, Head.Actor, {}, Head.bCargoAccess) ? FString() : FString(TEXT("Door cannot move")))
@@ -966,6 +967,16 @@ void ASCVehicle::RestoreCargoDoorLocks()
         {
             // WP-F9 §5 (cargo close and relock): as the secure order, from the registrar snapshot; in use and occupied stay
             // local vetoes, retried on a later frame.
+            // Review r6 #12: armed in another session (a restart since): that session's relock, consumed; the door's value and
+            // fence survive the detach, so the fence check below alone would accept it.
+            if (Door.CargoRelockSession && SCGrants::For(this).SessionGeneration() != Door.CargoRelockSession)
+            {
+                UE_LOG(LogTemp, Display, TEXT("DOOR_RELOCK door=%d id=%016llx consumed: armed in session %llu, the arbiter's is now %llu"), Id,
+                       (unsigned long long)SCGrants::DoorKey(*this, Id).Id, (unsigned long long)Door.CargoRelockSession,
+                       (unsigned long long)SCGrants::For(this).SessionGeneration());
+                Door.bCargoRelock = false;
+                continue;
+            }
             FDoorSnapshot Snap;
             if (!ReadDoorSnapshot(Id, SCGrants::DoorKey(*this, Id), Snap)) continue;
             // Review r4 #9: a write since the relock's own (another actor reopening or closing the door) supersedes it: the

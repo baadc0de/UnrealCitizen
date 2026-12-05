@@ -208,6 +208,9 @@ struct FSCShipDoor
     UPROPERTY() bool bLocked = false;
     UPROPERTY() bool bSecurePending = false;
     UPROPERTY() bool bCargoRelock = false;
+    /** Review r6 #12: the arbiter session the accepted cargo transition was decided in (0: none, a local arbiter): a relock
+     *  outliving that session is consumed, never written through a later one. */
+    uint64 CargoRelockSession = 0;
     /** Strict (review r4 #9): the registrar epoch the pending relock is bound to — its accepted cargo transition's, then each
      *  of its own writes' terminal. A snapshot at another epoch shows a superseding write: the relock is consumed, and the
      *  door stays as that write left it. Not saved. */

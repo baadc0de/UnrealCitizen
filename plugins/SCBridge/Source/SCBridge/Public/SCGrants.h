@@ -151,6 +151,9 @@ public:
     virtual bool Read(const FSCGrantKey& Key, FSCGrantView& Out) const = 0;
     /** Seats as a ship is placed (the same mapping again is harmless). */
     virtual void RegisterSeats(TConstArrayView<FSCGrantSeat> Seats) = 0;
+    /** The session this arbiter answers for now (0: none, or an arbiter without sessions: the immediate and denying ones).
+     *  State kept across frames on a decision (a relock armed by an accepted write) belongs to the session that made it. */
+    virtual uint64 SessionGeneration() const { return 0; }
 };
 
 namespace SCGrants
