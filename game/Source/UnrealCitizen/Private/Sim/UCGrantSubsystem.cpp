@@ -236,12 +236,10 @@ void UUCGrantSubsystem::Drain(bool bWasBound)
     Undecided.Append(MoveTemp(InFlight));
     TArray<FDeferredRelease> Deferred = MoveTemp(DeferredReleases);
     // Review r7 #9: a deferred release already submitted is answered under the handle its caller holds.
-    TMap<uint64, uint64> HandleOf;
-    for (const TPair<uint64, uint64>& M : DeferredSubmitted) HandleOf.Add(M.Value, M.Key);
     Queue.Reset();
     InFlight.Reset();
     DeferredReleases.Reset();
-    DeferredSubmitted.Reset();
+    Releasing.Reset(); // review r8 #10: every release of the closed session settled with it
     // Review r4 #8: every grant still held is lost with the session, whatever closes it (a restart, a sim-originated
     // failure, the arbiter's own): each holder is told once, after the undecided callers are answered, with this arbiter
     // already unbound (a callback that asks again is answered at once).
@@ -266,8 +264,7 @@ void UUCGrantSubsystem::Drain(bool bWasBound)
             O.bUnknown = true;
             O.Request = U.Id;
             ++Count.Unknown;
-            const uint64* Handle = HandleOf.Find(U.Id);
-            PostDone(MoveTemp(U.Done), O, Handle ? *Handle : U.Id);
+            PostDone(MoveTemp(U.Done), O, U.AnswerId()); // review r8 #2: under the handle its caller holds
         }
     for (FDeferredRelease& D : Deferred)
         if (D.Done)
@@ -307,6 +304,14 @@ void UUCGrantSubsystem::PostLost(const FSCGrantKey& Key, FSCGrantLost&& InLost)
     D.Key = Key;
     D.Lost = MoveTemp(InLost);
     Post(MoveTemp(D));
+}
+
+uint64 UUCGrantSubsystem::Answer(FUCGrantRecord& R, const FSCGrantOutcome& O)
+{
+    // Review r8 #2: a request answered at once keeps the handle its caller holds (a deferred release's), else gets one.
+    if (!R.Handle) return PostAnswer(MoveTemp(R.Done), O);
+    PostDone(MoveTemp(R.Done), O, R.Handle);
+    return R.Handle;
 }
 
 uint64 UUCGrantSubsystem::PostAnswer(FSCGrantDone&& InDone, const FSCGrantOutcome& O)
@@ -478,6 +483,7 @@ bool UUCGrantSubsystem::RefusesShipWork(const FUCGrantRecord& R) const
 
 uint64 UUCGrantSubsystem::Enqueue(FUCGrantRecord&& R)
 {
+    if (R.Operation == UC_RELEASE && (!Session || FailurePending())) Releasing.Remove(R.Key); // review r8 #10: answered at once
     if (RefusesShipWork(R))
     {
         // Review r5 #3: the handle's placement is not live (its teardown has started): every path (the runtimes, the raw
@@ -485,7 +491,7 @@ uint64 UUCGrantSubsystem::Enqueue(FUCGrantRecord&& R)
         UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_REFUSED actor=%llu %s %s %s: the ship's placement is being torn down"), (unsigned long long)ActorId,
                OpName(R.Operation), SCGrants::KindName(R.Key.Kind), *Hex(R.Key.Id));
         ++Count.Denied;
-        return PostAnswer(MoveTemp(R.Done), FSCGrantOutcome());
+        return Answer(R, FSCGrantOutcome());
     }
     if (!Session || FailurePending())
     {
@@ -494,7 +500,7 @@ uint64 UUCGrantSubsystem::Enqueue(FUCGrantRecord&& R)
         FSCGrantOutcome O;
         O.bUnknown = true;
         ++Count.Unknown;
-        return PostAnswer(MoveTemp(R.Done), O);
+        return Answer(R, O);
     }
     R.Id = ++Registrar().NextRequest.FindOrAdd(ActorId);
     const uint64 Id = R.Id;
@@ -614,11 +620,10 @@ uint64 UUCGrantSubsystem::ReleaseBound(const FSCGrantKey& Key, uint64 Bound, uin
     R.Operation = UC_RELEASE;
     R.Epoch = Fence;
     R.Done = MoveTemp(InDone);
+    R.Handle = Handle; // review r8 #2: the caller's handle travels with the request, through its settlement
     Releasing.Add(Key);
     const uint64 Id = Enqueue(MoveTemp(R));
-    if (!Handle) return Id;
-    DeferredSubmitted.Add(Handle, Id); // the handle the caller holds still cancels it (never sent, or its callback never run)
-    return Handle;
+    return Handle ? Handle : Id;
 }
 
 uint64 UUCGrantSubsystem::Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone InDone)
@@ -729,8 +734,15 @@ void UUCGrantSubsystem::Abandon(uint64 Request)
         const int32 Removed = DeferredReleases.RemoveAll([Request](const FDeferredRelease& D) { return D.Handle == Request; });
         Count.Abandoned += Removed;
         Count.DeferredAbandoned += Removed;
-        uint64 Submitted = 0;
-        if (DeferredSubmitted.RemoveAndCopyValue(Request, Submitted)) Abandon(Submitted);
+        // Review r8 #2: submitted: the record carrying the handle, queued or in flight.
+        for (TArray<FUCGrantRecord>* List : {&Queue, &InFlight})
+            for (FUCGrantRecord& R : *List)
+                if (R.Handle == Request && !R.bAbandoned)
+                {
+                    R.bAbandoned = true;
+                    R.Done = nullptr;
+                    ++Count.Abandoned;
+                }
         // Review r7 #9: an answer queued under the handle (a retry's at-once answer, a close's unknown) never runs either.
         for (FDelivery& D : Deliveries)
             if (!D.bLoss && !D.bAbandoned && D.Request == Request)
@@ -781,7 +793,11 @@ FSCGrantReleaser UUCGrantSubsystem::Releaser()
             return uint64(0);
         }
         // The session it belonged to is gone: no decision will come (the registrar expires or detach released the lease).
-        if (!Self->IsOpen() || Self->SessionEpoch != Epoch) return Self->PostAnswer(MoveTemp(InDone), Gone);
+        if (!Self->IsOpen() || Self->SessionEpoch != Epoch)
+        {
+            ++Self->Count.Unknown; // review r8 #13: counted where it is queued, as every unknown answer
+            return Self->PostAnswer(MoveTemp(InDone), Gone);
+        }
         // A claim still in flight (or decided and not delivered yet): abandoned, released at once if it turns out granted.
         bool bInFlight = false;
         TArray<uint64> Claims;
@@ -819,6 +835,7 @@ void UUCGrantSubsystem::Pump()
             // Abandoned before it was ever sent (its requester gone or its cause ended): never sent. One already sent whose
             // acknowledgement is pending (a dropped ack) goes on to its admission and terminal; an abandoned claim it grants
             // is then released (Resolve).
+            if (R.Operation == UC_RELEASE) Releasing.Remove(R.Key); // review r8 #10: the release settles with its request
             Queue.RemoveAt(0);
             continue;
         }
@@ -932,7 +949,7 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
             O.bUnknown = true;
             O.Request = R.Id;
             ++Count.Unknown;
-            PostDone(MoveTemp(R.Done), O, R.Id);
+            PostDone(MoveTemp(R.Done), O, R.AnswerId());
         }
         R.Done = nullptr;
         R.OnLost = nullptr;
@@ -1009,10 +1026,10 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
             Post(MoveTemp(D));
             break;
         }
-        PostDone(MoveTemp(R.Done), O, R.Id);
+        PostDone(MoveTemp(R.Done), O, R.AnswerId());
         break;
     case FUCGrantRecord::EPurpose::Write:
-        if (!R.bAbandoned) PostDone(MoveTemp(R.Done), O, R.Id);
+        if (!R.bAbandoned) PostDone(MoveTemp(R.Done), O, R.AnswerId());
         break;
     case FUCGrantRecord::EPurpose::Renew:
         // Only a renewal of the lease held now speaks for it: one under an older fence (a renewal of an earlier occupancy of
@@ -1042,7 +1059,7 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
         ++(bRegistrarGranted ? Count.PoseGranted : Count.StaleSamplesDenied);
         break;
     case FUCGrantRecord::EPurpose::Probe:
-        PostDone(MoveTemp(R.Done), O, R.Id);
+        PostDone(MoveTemp(R.Done), O, R.AnswerId());
         break;
     }
     R.Done = nullptr;
@@ -1100,10 +1117,13 @@ void UUCGrantSubsystem::Latch(UWorld& World)
     }
     // Decisions read before a terminal error are delivered as decided (each exactly once); the failure is applied at the
     // delivery point after them (review r6).
+    // Review r8 #3: the stop is published before the decisions are resolved (an abandoned grant's release, or anything a
+    // resolution pumps, submits nothing more), and the failure's place in the delivery order is taken after them.
+    if (Terminal) NoteTerminal(Terminal, TEXT("outcome"));
     for (auto& [R, V] : Decided) Resolve(R, V, Epoch);
     if (Terminal)
     {
-        FailSession(Terminal, TEXT("outcome")); // the stop published now, after the decisions it follows
+        if (UUCSimSubsystem* Owner = GetGameInstance()->GetSubsystem<UUCSimSubsystem>()) Owner->OrderPendingFailNow();
         return;
     }
     // Releases that found the registrar busy go again, each bound to its occupancy and keeping its handle: one serviced

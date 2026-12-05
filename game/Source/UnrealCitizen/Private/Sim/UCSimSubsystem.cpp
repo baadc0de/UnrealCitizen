@@ -594,8 +594,8 @@ bool UUCSimSubsystem::DeliverOne()
             }
             const auto* S = OnPublication.Subscribers.FindByPredicate([H](const auto& X) { return X.Key == H; });
             if (!S) continue;
-            const TFunction<void(const FUCSimView&)> Call = S->Value; // a copy: the subscriber may unsubscribe itself
-            Call(*D.View);
+            const TSharedRef<FUCPublicationSubscribers::FCallable> Call = S->Value; // review r8 #12: the callable itself, kept alive
+            (*Call)(*D.View);
         }
         break;
     }
@@ -654,9 +654,9 @@ void UUCSimSubsystem::ShutdownDrain()
     {
         const uint64 Mine = Deliveries.IsEmpty() ? MAX_uint64 : Deliveries[0].Seq;
         const uint64 Theirs = G ? G->NextDeliveryOrder() : MAX_uint64;
-        if (Mine == MAX_uint64 && Theirs == MAX_uint64) break;
-        // No silent tail: a holder that asks again forever on every answer is a bug the drain reports.
-        if (!ensureMsgf(N < 1000000, TEXT("UCSIM_SHUTDOWN the drain did not empty after %d deliveries"), N)) break;
+        if (Mine == MAX_uint64 && Theirs == MAX_uint64) break; // review r8 #15: done only when both are observed empty
+        // A holder that asks again on every answer is reported once; finite work goes on being drained (no tail is dropped).
+        if (N == 1000000) ensureMsgf(false, TEXT("UCSIM_SHUTDOWN the drain has not emptied after %d deliveries"), N);
         if (Theirs < Mine) G->DeliverOne();
         else DeliverOne();
     }

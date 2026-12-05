@@ -58,6 +58,9 @@ struct FUCGrantRecord
     int32 Retries = 0;
     FSCGrantDone Done;
     FSCGrantLost OnLost;
+    /** Review r8 #2: a deferred release's cancellation handle (0: none): its answer is delivered, and abandoned, under it. */
+    uint64 Handle = 0;
+    uint64 AnswerId() const { return Handle ? Handle : Id; }
 };
 
 UCLASS()
@@ -265,6 +268,8 @@ private:
     void PostLost(const FSCGrantKey& Key, FSCGrantLost&& InLost);
     /** An answer given at once (Done may be empty): queued; returns its handle. */
     uint64 PostAnswer(FSCGrantDone&& InDone, const FSCGrantOutcome& O);
+    /** A request answered at once, under its caller's handle when it has one (review r8 #2). */
+    uint64 Answer(FUCGrantRecord& R, const FSCGrantOutcome& O);
     TArray<FDelivery> Deliveries;
     static constexpr uint64 AnswerHandleBit = 1ull << 62;
     uint64 NextAnswerHandle = 0;
@@ -320,7 +325,6 @@ private:
     };
     static constexpr uint64 DeferredHandleBit = 1ull << 63;
     TArray<FDeferredRelease> DeferredReleases;
-    TMap<uint64, uint64> DeferredSubmitted; // a deferred release's handle -> the request it was submitted as
     TMap<FSCGrantKey, uint64> LastGranted;  // the epoch of the last claim granted to this actor, per key
     uint64 NextDeferredHandle = 0;
     int32 BusyReleaseReads = 0;

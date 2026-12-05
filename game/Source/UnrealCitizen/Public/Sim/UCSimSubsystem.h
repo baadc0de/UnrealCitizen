@@ -69,15 +69,18 @@ struct FUCSimView
  *  that restarts the session stops the rest of that publication's delivery). */
 struct FUCPublicationSubscribers
 {
-    FDelegateHandle AddLambda(TFunction<void(const FUCSimView&)> F)
+    using FCallable = TFunction<void(const FUCSimView&)>;
+    FDelegateHandle AddLambda(FCallable F)
     {
         const FDelegateHandle H(FDelegateHandle::GenerateNewHandle);
-        Subscribers.Emplace(H, MoveTemp(F));
+        Subscribers.Emplace(H, MakeShared<FCallable>(MoveTemp(F)));
         return H;
     }
-    void Remove(FDelegateHandle H) { Subscribers.RemoveAll([H](const TPair<FDelegateHandle, TFunction<void(const FUCSimView&)>>& S) { return S.Key == H; }); }
+    void Remove(FDelegateHandle H) { Subscribers.RemoveAll([H](const TPair<FDelegateHandle, TSharedRef<FCallable>>& S) { return S.Key == H; }); }
     bool IsBound() const { return !Subscribers.IsEmpty(); }
-    TArray<TPair<FDelegateHandle, TFunction<void(const FUCSimView&)>>> Subscribers;
+    /** Review r8 #12 (I3): each registered callable held by a shared reference: the delivery invokes it (its mutable state
+     *  kept between calls) through a reference that outlives its own removal from the list. */
+    TArray<TPair<FDelegateHandle, TSharedRef<FCallable>>> Subscribers;
 };
 
 /** A bounded series and its percentiles. */
@@ -186,6 +189,11 @@ public:
     /** Review r5 #1, #6: a failure is pending (requested inside processing, applied when it has returned): nothing more is
      *  submitted (the lane queue, the arbiter) and no actor work runs meanwhile. */
     bool IsFailPending() const { return bFailPending; }
+    /** Review r8 #3: the pending failure's place in the delivery order taken now (after the answers its caller just queued). */
+    void OrderPendingFailNow()
+    {
+        if (bFailPending) PendingFailSeq = NextDeliveryOrder();
+    }
     /** Review r6: a lifecycle operation of this instance is on the stack (its latch or close, the arbiter's latch, sample or
      *  close, one of the ledger's operations): callbacks wait for the delivery point, nested lifecycle requests too. */
     bool InLifecycleOperation() const { return LifecycleDepth > 0 || Ledger.IsBusy(); }

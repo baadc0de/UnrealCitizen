@@ -107,7 +107,7 @@ uint64 FUCShipIdentity::Place(uint64 RequestedId, const UcCreate& Create, TArray
 
 void FUCShipIdentity::SubmitPending(FUCPlacement& P, uint64 SealedTick)
 {
-    if (bHalted || !P.bHasPending || P.bAdmitted || !Active(P.State)) return;
+    if (Stopped() || !P.bHasPending || P.bAdmitted || !Active(P.State)) return;
     const bool bKeepIds = P.FirstSubmitTick != 0;
     UcAdmission A;
     const uint32 Rc = Queue.Submit(P.Pending, Epoch, P.Producer, A, P.Token, bKeepIds);
@@ -143,7 +143,7 @@ void FUCShipIdentity::SubmitPending(FUCPlacement& P, uint64 SealedTick)
 bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
 {
     FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
-    if (bHalted)
+    if (Stopped())
     {
         OutError = TEXT("the ledger is halted (a broken invariant: its session fails closed)");
         return false;
@@ -206,7 +206,7 @@ void FUCShipIdentity::Destroy(FUCPlacement& P, const UcEntityView& E)
 void FUCShipIdentity::OnPublication(const FUCSimPublication& Pub, bool bBaseline)
 {
     FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
-    if (bHalted) return;
+    if (Stopped()) return;
     Entities = Pub.Entities;
     Frames = Pub.Frames;
     BaselineTick = Pub.Header.tick;
@@ -227,14 +227,14 @@ void FUCShipIdentity::OnPublication(const FUCSimPublication& Pub, bool bBaseline
         if (P && P->bHasPending && P->bAdmitted && P->Pending.header.request_id == R.request_id) Matched(*P, R, Pub.Find(R.lane));
     }
     // Admitted requests whose target the baseline has passed without their receipt: recovered from the lane (§3.4).
-    if (bHalted) return;
+    if (Stopped()) return;
     if (bBaseline)
         for (TPair<uint64, FUCPlacement>& P : Placements)
             if (P.Value.bHasPending && P.Value.bAdmitted && P.Value.Pending.header.target_tick <= Pub.Header.tick) NeedRecovery.AddUnique(P.Key);
     // A destroy denied for members aboard is resubmitted when the ship's frame has none (never on a timer).
     for (TPair<uint64, FUCPlacement>& Pair : Placements)
     {
-        if (bHalted) return;
+        if (Stopped()) return;
         FUCPlacement& P = Pair.Value;
         if (!P.bWaitMembers || !Active(P.State)) continue;
         const UcEntityView* E = Pub.Find(P.Id);
@@ -359,9 +359,9 @@ bool FUCShipIdentity::Complete(uint64 Token, TArray<UcShipResource> Rows, FStrin
 {
     FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
     FUCPlacement* P = Placements.Find(Token);
-    if (bHalted || !P || !P->bAwaitingRows || !Resolve(Token, P->Id))
+    if (Stopped() || !P || !P->bAwaitingRows || !Resolve(Token, P->Id))
     {
-        OutError = bHalted ? FString(TEXT("the ledger is halted")) : FString::Printf(TEXT("placement %llu is not awaiting its rows"), (unsigned long long)Token);
+        OutError = Stopped() ? FString(TEXT("the ledger is halted")) : FString::Printf(TEXT("placement %llu is not awaiting its rows"), (unsigned long long)Token);
         return false;
     }
     P->Rows = MoveTemp(Rows);
@@ -373,7 +373,7 @@ void FUCShipIdentity::FailProven(uint64 Token, const FString& Why)
 {
     FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
     FUCPlacement* P = Placements.Find(Token);
-    if (bHalted || !P || !P->bAwaitingRows) return;
+    if (Stopped() || !P || !P->bAwaitingRows) return;
     P->bAwaitingRows = false;
     P->State = EUCPlacementState::Live; // proven: the incarnation exists and is this placement's to destroy
     P->Failure = Why;
@@ -405,7 +405,7 @@ void FUCShipIdentity::DestroyMatched(FUCPlacement& P, const UcReceipt& R, const 
 
 void FUCShipIdentity::Retire(FUCPlacement& P)
 {
-    if (bHalted) return;
+    if (Stopped()) return;
     uint32 Rc = UC_OK;
     if (RetireBusyInjected > 0)
     {
@@ -523,7 +523,7 @@ FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
 
 void FUCShipIdentity::LeaveOrDestroy(FUCPlacement& InP)
 {
-    if (bHalted) return;
+    if (Stopped()) return;
     // Steps 1 and 3 first: the owner's runtimes let go of the ship's seats and lifts through their own paths.
     FString What;
     const uint64 Token = InP.Token, Bound = Epoch;
