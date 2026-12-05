@@ -121,6 +121,7 @@ struct FGate
     bool bPoisonRead = false, bPoisonSeatActive = false;
     int32 LostBefore = 0, SeatLossesBefore = 0;
     FSCGrantKey PoisonKey;
+    TWeakObjectPtr<ASCFirstPersonCharacter> PoisonPilot;
     FSCSeatGrantState PoisonSeat;
     FString Notes;
 
@@ -1402,14 +1403,17 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         S->Renewals0 = F ? F->GetSeatGrant().Losses : 0;
         S->LostBefore = S->G(P)->Counts().Lost;
         if (F) S->PoisonKey = {F->GetSeatGrant().SeatKind, F->GetSeatGrant().Seat}; // the pilot's own seat, as its runtime holds it
+        S->PoisonPilot = const_cast<ASCFirstPersonCharacter*>(F);
         S->SeatLossesBefore = S->G(P)->LossesDelivered(S->PoisonKey);
         S->G(P)->InjectReadFailure(UC_POISONED);
     });
     // Read as soon as the session has failed: the client's scenario fails with its session (review r5 #8) and its ship goes
     // with the run's cleanup a moment later, the first person with it.
+    // Review r6: the pilot followed as a character (the viewer drops its first-person pointer with the run's cleanup, while
+    // the character still stands up once its release is answered at the next delivery point).
     Step(this, TEXT("poison: the session failed and the pilot stood up"), 15, [S] {
         const int32 P = 1 - S->Winner[2];
-        const ASCFirstPersonCharacter* F = USCViewerSubsystem::Get(S->W[P].Get())->GetFirstPerson();
+        const ASCFirstPersonCharacter* F = S->PoisonPilot.Get();
         if (!S->G(P)->HasFailed()) return false;
         if (!F) return S->bPoisonRead; // gone with the run's cleanup, after it was read
         S->bPoisonRead = true;
