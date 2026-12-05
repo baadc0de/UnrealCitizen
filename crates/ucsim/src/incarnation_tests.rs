@@ -432,7 +432,7 @@ fn detach_retires_a_strict_attachments_handles_and_a_poisoned_registrar_fails_th
     // A poisoned registrar: the stop reports it.
     let c = Client::strict(token, 2);
     crate::fixtures::poison(token).unwrap();
-    assert_eq!(c.close(), (UC_POISONED, UC_OK));
+    assert_eq!(c.close(), (UC_POISONED, UC_POISONED), "the stop and the destroy's detach both report it (review r5 #5)");
 }
 
 /// Review r5 #5: a client panics inside the registrar while another client's close waits for the registrar's lock. The

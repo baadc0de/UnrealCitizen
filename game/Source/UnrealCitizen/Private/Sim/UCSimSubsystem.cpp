@@ -431,7 +431,7 @@ FUCSimClose UUCSimSubsystem::Close()
            TEXT("UCSIM_SESSION closed game_instance=%s session_epoch=%llu epoch=%llu stop=%s destroy=%s publications=%lld torn=%d resyncs=%d live_sessions=%d threads=%d ucsim_threads=%d"),
            *GetGameInstance()->GetName(), (unsigned long long)SimEpoch, (unsigned long long)PubEpoch, UCSim::CodeName(CloseStatus.Stop), UCSim::CodeName(CloseStatus.Destroy),
            (long long)PublicationCount, Torn, ResyncCount, UCSim::LiveSessions(), Threads, SimThreads);
-    if (CloseStatus.Stop == UC_POISONED)
+    if (CloseStatus.Stop == UC_POISONED || CloseStatus.Destroy == UC_POISONED) // review r5 #5: the detach's answer too
     {
         // The detach cleanup could not run: the instance fails closed until the process restarts (WP-F9 §4.5).
         bRegistrarPoisoned = true;

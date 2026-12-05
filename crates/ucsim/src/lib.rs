@@ -954,7 +954,9 @@ pub unsafe extern "C" fn uc_stop(session: *mut UcSession) -> u32 {
     session_call(session, Access::Stop, |session_ref| session_ref.stop())
 }
 
-/// Detach callers before passing exclusive ownership. Stops, joins all workers, then releases the handle. Never reuse the pointer.
+/// Detach callers before passing exclusive ownership. Stops, joins all workers, detaches the actor from its registrar, then
+/// releases the handle. Never reuse the pointer. `UC_POISONED`: the registrar was poisoned, so the detach ran no cleanup (the
+/// handle is released all the same).
 ///
 /// # Safety
 /// Pass a live handle returned by `uc_create` exactly once. All other calls using
@@ -965,9 +967,13 @@ pub unsafe extern "C" fn uc_destroy(session: *mut UcSession) -> u32 {
         if session.is_null() {
             return Err(UC_INVALID);
         }
-        // Exclusive ownership is returned exactly once by the detached caller.
-        drop(unsafe { Box::from_raw(session) });
-        Ok(())
+        // Exclusive ownership is returned exactly once by the detached caller. The detach's result is the call's (review r5 #5:
+        // a cleanup that could not run on a poisoned registrar is reported, never a clean destroy).
+        let mut owned = unsafe { Box::from_raw(session) };
+        owned.join_workers();
+        let detached = owned.shared.binding.as_ref().map_or(Ok(()), |b| b.detach());
+        drop(owned);
+        detached
     })
 }
 

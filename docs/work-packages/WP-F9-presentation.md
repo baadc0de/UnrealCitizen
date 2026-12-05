@@ -589,8 +589,10 @@ every handle of that attachment** (§4.4 step 2 for each), so a replacement sess
 claim at once. Shared leases keep N5a's rule (fenced until release or expiry).
 - **Busy:** detach takes the registrar's blocking lock, as `stop` does, so it is never `UC_BUSY`.
 - **Failed:** a poisoned registrar makes the cleanup untrusted: `uc_stop` returns `UC_POISONED` (a new return of an
-  existing code), `Close` reports it (§2.2), and the instance fails closed. The registrar is replaced only by restarting
-  the process.
+  existing code), and so does `uc_destroy` when its detach found the registrar poisoned (no cleanup runs on that state).
+  Each answer is taken from the lock the call acquired, so a client panicking inside the registrar while another one
+  waits in its shutdown is reported, never a clean stop (review r5 #5). `Close` reports either (§2.2), and the instance
+  fails closed. The registrar is replaced only by restarting the process.
 - **Expiry first:** a seat whose lease expired before the close was already released by expiry; detach finds nothing.
 
 ### 4.6 What this guarantees, and what stays shared

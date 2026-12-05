@@ -230,10 +230,11 @@ impl UcSession {
         }
     }
     /// Stop: `UC_POISONED` when the bound registrar is poisoned, so the detach cleanup cannot be trusted (WP-F9 §4.5);
-    /// the session stops either way.
+    /// the session stops either way. The answer is taken after the waits (review r5 #5): from the registrar lock the
+    /// cancellation acquires, and a final look at the registrar once every lock has been waited for.
     pub(crate) fn stop(&self) -> Result<(), u32> {
         self.request_stop();
-        let registrar_poisoned = self.shared.binding.as_ref().is_some_and(|b| b.registrar.poisoned());
+        let mut cancelled = Ok(());
         // A poisoned guard may hold a partially mutated host. Teardown can
         // always join the workers without trying to publish that state.
         if let Ok(mut host) = self.shared.host.lock()
@@ -241,10 +242,20 @@ impl UcSession {
         {
             host.cancel(self.shared.now());
             if let Some(binding) = &self.shared.binding {
-                binding.registrar.stop(binding.actor);
+                cancelled = binding.registrar.stop(binding.actor);
             }
         }
-        if registrar_poisoned { Err(UC_POISONED) } else { Ok(()) }
+        if self.shared.binding.as_ref().is_some_and(|b| b.registrar.poisoned()) {
+            return Err(UC_POISONED);
+        }
+        cancelled
+    }
+    /// Stop and join every worker (destroy and drop).
+    pub(crate) fn join_workers(&mut self) {
+        self.request_stop();
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
     }
 
     pub(crate) fn sample(&self) -> Result<UcSendSample, u32> {
@@ -263,10 +274,7 @@ impl UcSession {
 }
 impl Drop for UcSession {
     fn drop(&mut self) {
-        self.request_stop();
-        for w in self.workers.drain(..) {
-            let _ = w.join();
-        }
+        self.join_workers();
     }
 }
 

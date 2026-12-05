@@ -1570,7 +1570,9 @@ uint32_t uc_schedule(struct UcSession *session,
 uint32_t uc_stop(struct UcSession *session);
 
 /*
- Detach callers before passing exclusive ownership. Stops, joins all workers, then releases the handle. Never reuse the pointer.
+ Detach callers before passing exclusive ownership. Stops, joins all workers, detaches the actor from its registrar, then
+ releases the handle. Never reuse the pointer. `UC_POISONED`: the registrar was poisoned, so the detach ran no cleanup (the
+ handle is released all the same).
 
  # Safety
  Pass a live handle returned by `uc_create` exactly once. All other calls using

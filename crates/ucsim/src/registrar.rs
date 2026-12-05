@@ -38,8 +38,11 @@ pub trait Registrar: Send + Sync {
     /// A resource's current lease (holder, epoch), for the session's trusted pilot input (WP-F4 §3). Nonblocking:
     /// `None` when the registrar is busy, and the session asks again next tick.
     fn lease(&self, target: Resource) -> Option<Lease>;
-    fn stop(&self, actor: u64);
-    fn detach(&self, actor: u64);
+    /// Cancel `actor`'s waiting requests. `UC_POISONED` (nothing done) when the registrar's lock is poisoned when it is
+    /// acquired: its state cannot be trusted, so no cleanup runs on it (review r5 #5).
+    fn stop(&self, actor: u64) -> Result<(), u32>;
+    /// Detach `actor` (a strict attachment's handles retired). `UC_POISONED` (no cleanup) as for `stop`.
+    fn detach(&self, actor: u64) -> Result<(), u32>;
 }
 
 pub(crate) fn target(kind: u32, id: u64) -> Result<Resource, u32> {
@@ -286,8 +289,10 @@ impl Registrar for InProcess {
     fn lease(&self, target: Resource) -> Option<Lease> {
         self.try_state().ok().map(|s| s.rules.lease(target))
     }
-    fn stop(&self, actor: u64) {
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+    fn stop(&self, actor: u64) -> Result<(), u32> {
+        // The answer comes from the lock this call acquires (review r5 #5): a client that panicked inside the registrar
+        // while this one waited has left untrusted state, on which nothing is cancelled.
+        let mut s = self.state.lock().map_err(|_| UC_POISONED)?;
         s.receive();
         let State {
             waiting,
@@ -303,18 +308,17 @@ impl Registrar for InProcess {
             *outstanding -= 1;
             false
         });
+        Ok(())
     }
-    fn detach(&self, actor: u64) {
-        self.stop(actor);
-        let poisoned = self.state.is_poisoned();
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+    fn detach(&self, actor: u64) -> Result<(), u32> {
+        let stopped = self.stop(actor);
+        // WP-F9 §4.5: a strict attachment's handles are retired with it, under the blocking lock (never UC_BUSY). Whether
+        // the state can be trusted is the acquired lock's answer (review r5 #5): poisoned, no cleanup runs.
+        let mut s = self.state.lock().map_err(|_| UC_POISONED)?;
         s.actors.remove(&actor);
         s.first_admissions.remove(&actor);
-        // WP-F9 §4.5: a strict attachment's handles are retired with it, under the blocking lock (never UC_BUSY). A
-        // poisoned registrar's state is untrusted: no cleanup runs (`uc_stop` reported UC_POISONED).
-        if !poisoned {
-            s.rules.detach(actor);
-        }
+        s.rules.detach(actor);
+        stopped
     }
 }
 
@@ -456,6 +460,8 @@ pub(crate) struct Binding {
     pub origin: u64,
     /// WP-F9 §4.3: opened by `uc_create_strict_with_pack` (or the offline strict fixture).
     pub strict: bool,
+    /// Detached once: by `uc_destroy` (which reports the result) or on drop.
+    pub detached: std::sync::atomic::AtomicBool,
 }
 
 impl Binding {
@@ -476,14 +482,24 @@ impl Binding {
             actor: cfg.actor,
             origin,
             strict,
+            detached: std::sync::atomic::AtomicBool::new(false),
         }))
 
     }
 }
 
+impl Binding {
+    /// Detach the actor once; `UC_POISONED` when the registrar's state could not be trusted for its cleanup.
+    pub fn detach(&self) -> Result<(), u32> {
+        if self.detached.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.registrar.detach(self.actor)
+    }
+}
 impl Drop for Binding {
     fn drop(&mut self) {
-        self.registrar.detach(self.actor);
+        let _ = self.detach();
     }
 }
 
