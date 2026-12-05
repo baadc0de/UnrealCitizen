@@ -283,6 +283,11 @@ private:
     {
         bool bOK = true;
         Body->TryGetBoolField(TEXT("ok"), bOK);
+        // WP-F9 review r5 #14: an application's error may name its HTTP status (a stale reference is 409 Conflict); any other
+        // error is 400.
+        double Status = 0;
+        if (!bOK && Body->TryGetNumberField(TEXT("status"), Status) && Status >= 400 && Status < 600)
+            return Reply(EHttpServerResponseCodes(int32(Status)), Body);
         return Reply(bOK ? EHttpServerResponseCodes::Ok : EHttpServerResponseCodes::BadRequest, Body);
     }
 
