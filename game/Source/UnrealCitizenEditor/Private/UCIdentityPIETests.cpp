@@ -4630,9 +4630,10 @@ bool FUCIdentityPIESimWaitPinsTest::RunTest(const FString&)
             R->Values.Add(Tag, Request);
             H->W = R->W.Get();
             TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
-            Body->SetNumberField(TEXT("entity"), 1);
-            Body->SetNumberField(TEXT("request"), double(Request));
-            Body->SetNumberField(TEXT("timeout_s"), 30);
+            // As the RPC reader hands them over: integer tokens as decimal strings.
+            Body->SetStringField(TEXT("entity"), TEXT("1"));
+            Body->SetStringField(TEXT("request"), FString::Printf(TEXT("%llu"), (unsigned long long)Request));
+            Body->SetStringField(TEXT("timeout_s"), TEXT("30"));
             CallRouteCaptured(*H, TEXT("/sim/wait"), Body);
             return true;
         });
