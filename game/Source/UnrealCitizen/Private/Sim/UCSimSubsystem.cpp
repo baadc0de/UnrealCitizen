@@ -133,6 +133,11 @@ bool bGPoisonCancelledClose = false;
 void UUCSimSubsystem::PoisonNextCancelledCloseForTests(bool bOn) { bGPoisonCancelledClose = bOn; }
 uint32 GFailLegacyOpenCode = 0;
 void UUCSimSubsystem::FailNextLegacyOpenForTests(uint32 Code) { GFailLegacyOpenCode = Code; }
+uint64 UUCSimSubsystem::NextDeliveryOrder()
+{
+    static uint64 Order = 0; // the game thread's: every instance's deliveries in one order (each instance drains its own)
+    return ++Order;
+}
 void UUCSimSubsystem::RefuseNextOpenForTests(uint32 Code, bool bSync)
 {
     GRefuseOpenCode = Code;
@@ -181,6 +186,7 @@ void UUCSimSubsystem::Deinitialize()
     FTSTicker::GetCoreTicker().RemoveTicker(StallTicker);
     if (AUCSimDebugActor* D = Debug.Get()) D->Destroy();
     Close();
+    FlushDeliveries(); // review r6: nothing ticks after this (the delivery point's only other site)
     GActors.Remove(ActorId);
     Super::Deinitialize();
 }
@@ -383,6 +389,7 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
     {
         UE_LOG(LogUCSimSession, Error, TEXT("%s"), *OpenLine);
     }
+    // (The arbiter binds here: an internal partner, which queues its answers; no outside code runs in the open.)
     else
     {
         UE_LOG(LogUCSimSession, Log, TEXT("%s"), *OpenLine);
@@ -424,13 +431,16 @@ FUCSimClose UUCSimSubsystem::Close()
         bFailPending = false;
     }
     if (!Session) return CloseStatus;
-    OnSessionClosing.Broadcast(*this);
+    // Review r6 #1: the exact handle being closed is taken first: from here this instance has no session, nothing below can
+    // close another one, and a lifecycle request made meanwhile waits for the delivery point.
+    TUniquePtr<FUCSimSession> Closing = MoveTemp(Session);
+    OnSessionClosing.Broadcast(*this); // the arbiter unbinds (an internal partner: its answers are queued)
     RemovePlacementActors();
     // Stop cancels pending requests in a final publication; destroy joins the scheduler and the loopback sender and
     // detaches the actor (a strict attachment's handles retired). This thread is the session's only caller.
-    CloseStatus = Session->Close();
+    CloseStatus = Closing->Close();
     const uint64 PubEpoch = LastCursor.epoch;
-    Session.Reset();
+    Closing.Reset();
     LaneQueue.Unbind();
     Ledger.Bind(nullptr, SimEpoch);
     FrameCommands.Reset(); // never submitted to a later session
@@ -471,19 +481,108 @@ void UUCSimSubsystem::RequestFailSession(uint32 Code, const FString& Why)
 
 bool UUCSimSubsystem::ApplyPendingFail()
 {
-    if (!bFailPending || Ledger.IsBusy()) return false; // never inside a ledger operation (review r3 #1)
+    // Review r6: the delivery point only (no operation on the stack), after the answers queued before it.
+    if (!bFailPending || InLifecycleOperation()) return false;
     bFailPending = false;
     if (PendingFailEpoch != SimEpoch || !Session)
     {
         // Review r4 #7: requested for a session that is no longer this one (a restart in between): never applied to another.
         UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_FAIL_DISCARDED session_epoch=%llu pending_epoch=%llu %s: not this session's"), (unsigned long long)SimEpoch,
                (unsigned long long)PendingFailEpoch, *PendingFailWhy);
-        return false;
+        return true;
     }
     // The arbiter's own failure first (its held grants lost, its callers answered), which fails this instance closed.
     if (UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>(); G && G->HasDeferredFail()) G->ApplyDeferredFail();
-    FailSession(PendingFailCode, PendingFailWhy);
+    if (Session) FailNow(PendingFailCode, PendingFailWhy);
     return true;
+}
+
+void UUCSimSubsystem::Post(FSimDelivery::EKind Kind)
+{
+    FSimDelivery D;
+    D.Seq = NextDeliveryOrder();
+    D.Epoch = SimEpoch;
+    D.Kind = Kind;
+    if (Kind == FSimDelivery::EKind::Publication) D.View = MakeShared<FUCSimView>(LatestView);
+    Deliveries.Add(MoveTemp(D));
+}
+
+bool UUCSimSubsystem::DeliverOne()
+{
+    if (Deliveries.IsEmpty()) return false;
+    FSimDelivery D = MoveTemp(Deliveries[0]);
+    Deliveries.RemoveAt(0, EAllowShrinking::No);
+    switch (D.Kind)
+    {
+    // Lifecycle notices: delivered once, whatever opened since (the run that depended on that session fails).
+    case FSimDelivery::EKind::Failed: OnSessionFailed.Broadcast(*this); break;
+    case FSimDelivery::EKind::Refused: OnOpenRefused.Broadcast(*this); break;
+    case FSimDelivery::EKind::Publication:
+        // A publication of a session that has closed or is failing since is not delivered: its state is that session's.
+        if (D.Epoch != SimEpoch || !Session || bFailPending)
+        {
+            ++PublicationsDropped;
+            break;
+        }
+        OnPublication.Broadcast(*D.View);
+        break;
+    }
+    return true;
+}
+
+bool UUCSimSubsystem::ApplyDeferredLifecycle()
+{
+    if (ApplyPendingFail()) return true;
+    if (bEndBundleDeferred)
+    {
+        bEndBundleDeferred = false;
+        EndBundleNow(EndBundleWhy);
+        return true;
+    }
+    if (bRestartDeferred)
+    {
+        bRestartDeferred = false;
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_LIFECYCLE deferred restart applied session_epoch=%llu"), (unsigned long long)SimEpoch);
+        RestartNow();
+        return true;
+    }
+    if (bOpenBundleDeferred)
+    {
+        bOpenBundleDeferred = false;
+        FString Error;
+        if (!OpenBundle(DeferredPack, DeferredDigest, Error)) UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE deferred bundle open refused: %s"), *Error);
+        return true;
+    }
+    return false;
+}
+
+void UUCSimSubsystem::DeliverPending()
+{
+    if (bDelivering) return;
+    // The one delivery point: never inside a lifecycle operation (the depth counter's assertion).
+    if (!ensureMsgf(!InLifecycleOperation(), TEXT("UCSIM_DELIVERY inside a lifecycle operation (depth %d, ledger busy %d)"), LifecycleDepth, Ledger.IsBusy() ? 1 : 0))
+        return;
+    TGuardValue<bool> Guard(bDelivering, true);
+    constexpr int32 Cap = 4096; // a holder that asks again on every answer cannot spin a frame: the rest next frame
+    for (int32 N = 0; N < Cap; ++N)
+    {
+        UUCGrantSubsystem* G = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUCGrantSubsystem>() : nullptr;
+        const uint64 Mine = Deliveries.IsEmpty() ? MAX_uint64 : Deliveries[0].Seq;
+        const uint64 Theirs = G ? G->NextDeliveryOrder() : MAX_uint64;
+        if (Mine == MAX_uint64 && Theirs == MAX_uint64)
+        {
+            if (!ApplyDeferredLifecycle()) return;
+            continue;
+        }
+        if (Theirs < Mine) G->DeliverOne();
+        else DeliverOne();
+    }
+    UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_DELIVERY capped at %d this frame: the rest next frame"), Cap);
+}
+
+void UUCSimSubsystem::FlushDeliveries()
+{
+    for (int32 N = 0; N < 65536 && DeliverOne(); ++N) {}
 }
 
 void UUCSimSubsystem::RemovePlacementActors()
@@ -501,13 +600,24 @@ void UUCSimSubsystem::RemovePlacementActors()
 
 void UUCSimSubsystem::FailSession(uint32 Code, const FString& Why)
 {
+    // Review r6: inside a lifecycle operation it is recorded and applied at the delivery point.
+    if (InLifecycleOperation())
+    {
+        RequestFailSession(Code, Why);
+        return;
+    }
+    FailNow(Code, Why);
+}
+
+void UUCSimSubsystem::FailNow(uint32 Code, const FString& Why)
+{
     if (bFailed && !Session) return;
     bFailed = true;
     FailWhy = FString::Printf(TEXT("%s (%s)"), *Why, UCSim::CodeName(Code));
     UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_FAIL_CLOSED game_instance=%s session_epoch=%llu %s: the session closes, grants fail closed"),
            *GetGameInstance()->GetName(), (unsigned long long)SimEpoch, *FailWhy);
     Close();
-    OnSessionFailed.Broadcast(*this); // the scenario running on it fails too
+    Post(FSimDelivery::EKind::Failed); // the scenario running on it fails too (at the delivery point)
 }
 
 bool UUCSimSubsystem::SetDriver(bool bOn)
@@ -527,6 +637,18 @@ void UUCSimSubsystem::CancelOpen()
 }
 
 void UUCSimSubsystem::EndBundle(const FString& Why)
+{
+    if (!bBundle) return;
+    if (InLifecycleOperation())
+    {
+        bEndBundleDeferred = true; // review r6: at the delivery point
+        EndBundleWhy = Why;
+        return;
+    }
+    EndBundleNow(Why);
+}
+
+void UUCSimSubsystem::EndBundleNow(const FString& Why)
 {
     if (!bBundle) return;
     bBundle = false;
@@ -549,7 +671,7 @@ bool UUCSimSubsystem::RefuseOpen(uint32 Code, const FString& Why, FString& OutEr
     OutError = Why;
     UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_SESSION bundle refused session_epoch=%llu code=%s %s (the session it replaced is closed)"), (unsigned long long)SimEpoch,
            UCSim::CodeName(Code), *Why);
-    OnOpenRefused.Broadcast(*this);
+    Post(FSimDelivery::EKind::Refused);
     return false;
 }
 
@@ -565,6 +687,14 @@ bool UUCSimSubsystem::OpenBundle(const FString& PackFile, const FString& DigestH
     {
         OutError = FString::Printf(TEXT("the bundle digest %s is not 64 hex digits"), *DigestHex);
         return false;
+    }
+    if (InLifecycleOperation())
+    {
+        // Review r6: the close it starts with waits for the delivery point.
+        bOpenBundleDeferred = true;
+        DeferredPack = PackFile;
+        DeferredDigest = DigestHex;
+        return true;
     }
     // The current session closes first: the registrar attaches an actor once, so no open starts beside another.
     Close();
@@ -649,7 +779,7 @@ void UUCSimSubsystem::PollOpen()
         // code, and nothing falls back to the toy content.
         UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_SESSION bundle refused session_epoch=%llu code=%s %s"), (unsigned long long)R.Epoch, UCSim::CodeName(R.Code),
                *R.Error);
-        OnOpenRefused.Broadcast(*this); // review r4 #2: the scenario that owns the session fails (a restart's replacement too)
+        Post(FSimDelivery::EKind::Refused); // review r4 #2: the scenario that owns the session fails (a restart's replacement too)
         return;
     }
     Session = MoveTemp(R.Session);
@@ -944,9 +1074,22 @@ void UUCSimSubsystem::Recover(double LatchNs)
 
 bool UUCSimSubsystem::Restart()
 {
-    if (AUCSimDebugActor* D = Debug.Get()) D->Destroy();
     // Only a poisoned registrar waits for the process to restart (its detach could not run, WP-F9 §4.5); an instance failed
     // closed otherwise (a broken invariant, a terminal session code) detached cleanly and opens a replacement (review r3 #8).
+    if (bRegistrarPoisoned) return false;
+    if (InLifecycleOperation())
+    {
+        // Review r6: asked for inside an operation (a ledger hook, a test holding one): applied at the delivery point.
+        bRestartDeferred = true;
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_LIFECYCLE restart deferred session_epoch=%llu: an operation is on the stack"), (unsigned long long)SimEpoch);
+        return true;
+    }
+    return RestartNow();
+}
+
+bool UUCSimSubsystem::RestartNow()
+{
+    if (AUCSimDebugActor* D = Debug.Get()) D->Destroy();
     if (bRegistrarPoisoned) return false;
     bFailed = false;
     FailWhy.Reset();
@@ -1010,7 +1153,8 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
 {
     FLifecycleScope Scope(*this);
     PollOpen();
-    if (ApplyPendingFail() || !Session) return;
+    // Review r6: a pending failure is applied at the delivery point; nothing of the failing session runs here meanwhile.
+    if (bFailPending || !Session) return;
     const uint64 LatchEpoch = SimEpoch; // review r5 #1: the session this latch's work belongs to
     if (SkipReadsUntil > FPlatformTime::Seconds()) return; // tests: a forced resync
     const uint64 C0 = FPlatformTime::Cycles64();
@@ -1030,7 +1174,7 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
         if (Rc == UC_OK || Rc == UC_RESYNC)
         {
             Consume(Rc, double(Session->NowNs()));
-            if (bFailPending) break; // the ledger failed the session closed while consuming
+            if (bFailPending || !Session || SimEpoch != LatchEpoch) break; // review r6 #3: the ledger raised a failure
             continue;
         }
         if (Terminal == 0)
@@ -1042,7 +1186,7 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
         RequestFailSession(Rc, TEXT("a read returned a terminal code"));
         break;
     }
-    if (ApplyPendingFail()) return;
+    if (bFailPending || !Session) return;
     for (int32 I = 0; I < 64; ++I)
     {
         UcSendSample S;
@@ -1060,9 +1204,9 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
     // the actors presenting proven placements (their rows and registration) — never after a failure the ledger raised
     // (review r5 #6: applied first, so no actor work follows it), nor on a session other than the one this latch began on.
     Ledger.Tick(LastTick);
-    if (ApplyPendingFail() || !Session || SimEpoch != LatchEpoch) return;
+    if (bFailPending || !Session || SimEpoch != LatchEpoch) return;
     TickActors();
-    if (ApplyPendingFail() || !Session) return; // the ledger failed the session closed
+    if (bFailPending || !Session) return; // the ledger raised a failure: applied at the delivery point
     // WP-F9 §5: the audit at every frame of an automation run (and on request): the counts decide.
     if (GIsAutomationTesting || bAuditEveryFrame)
     {
@@ -1119,6 +1263,8 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
     }
     // WP-F9 §3: the ledger matches its requests' receipts (and, on a baseline, starts recovering the lost ones).
     Ledger.OnPublication(Scratch, Code == UC_RESYNC || bFirst);
+    // Review r6 #3: a failure the ledger raised stops this publication here (no receipt, lane or subscriber after it).
+    if (bFailPending || Ledger.IsHalted()) return;
     const bool bNewTick = bFirst || H.tick > LastTick;
     if (!bFirst && bNewTick && Code == UC_OK)
     {
@@ -1218,7 +1364,7 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
     if (bFirst)
         UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION first publication game_instance=%s epoch=%llu revision=%llu tick=%llu"), *GetGameInstance()->GetName(),
                (unsigned long long)H.cursor.epoch, (unsigned long long)H.cursor.revision, (unsigned long long)H.tick);
-    OnPublication.Broadcast(LatestView);
+    if (OnPublication.IsBound()) Post(FSimDelivery::EKind::Publication); // review r6 #3: at the delivery point
 }
 
 void UUCSimSubsystem::Sample(UWorld& World, float)

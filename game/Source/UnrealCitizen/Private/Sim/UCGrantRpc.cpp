@@ -156,7 +156,8 @@ public:
             if (!Num(B, TEXT("epoch"), Epoch)) Epoch = G->Read({K, Resource}, V) ? double(V.Epoch) : 0;
             Num(B, TEXT("value"), Value);
             const uint64 Request = G->Submit(K, Resource, Operation, uint64(Epoch), int64(Value));
-            if (!Request) return Reply(Fail(TEXT("not queued")));
+            // Review r6: refused at once (no session, a ship whose placement is not live): its answer goes to the delivery point.
+            if (!Request || UUCGrantSubsystem::IsAnswerHandle(Request)) return Reply(Fail(TEXT("not queued")));
             bool bWait = false;
             if (B) B->TryGetBoolField(TEXT("wait"), bWait);
             auto Answer = [G, Request]() -> TSharedPtr<FJsonObject> {

@@ -85,7 +85,7 @@
 //                                                 ship the writer refuses is reported, its rows built from its routes'
 //                                                 poses (no content join)
 //   Review r6 (route): RestartFromCloseCallback, RestartFromTeardownLoss, PublicationSubscriber, CloseFromQueuedUse,
-//                                                 AbandonInBatch (callbacks delivered at the one delivery point, outside every
+//                                                 AbandonInBatch, ClosedBeforeDelivery (callbacks delivered at the one delivery point, outside every
 //                                                 lifecycle operation; a restart or abandon from one), TerminalStopsWork (#5),
 //                                                 RawShipBusyRead (#6), RawShipSecondOccupancy (#7), RawShipQueuedGate (#8),
 //                                                 RpcGrantSettles, RpcSimWaitSettles (#10), VehicleOrdinal (#13),
@@ -3708,6 +3708,42 @@ bool FUCIdentityPIEAbandonInBatchTest::RunTest(const FString&)
         TestEqual(TEXT("the first claim granted"), R->Values.FindRef(TEXT("a.granted")), uint64(1));
         TestEqual(TEXT("the abandoned claim's callback never ran"), R->Values.FindRef(TEXT("b.calls")), uint64(0));
         TestFalse(TEXT("no hold of the abandoned claim"), R->G()->Holds(KB));
+    });
+    Do([R] {
+        if (R->G()) R->G()->PauseLatch(false);
+    }, true);
+    End(this);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCIdentityPIEClosedBeforeDeliveryTest, "UnrealCitizen.Sim.Identity.PIE.ClosedBeforeDelivery", Flags)
+bool FUCIdentityPIEClosedBeforeDeliveryTest::RunTest(const FString&)
+{
+    // Review r6 (the witness of the held-grant row "granted, its session closed before the delivery"): two claims decided in
+    // one scan; the first one's completion restarts the session at the delivery point. The second, granted by the closed
+    // session, is answered exactly once, unknown (never a success), and no loss notice follows it (its holder never held).
+    if (!NeedsRoute(*this)) return true;
+    const TSharedRef<FRun> R = MakeShared<FRun>();
+    const FSCGrantKey KA{ESCGrantKind::Garage, 0x5EED00A60000000Bull}, KB{ESCGrantKind::Garage, 0x5EED00A60000000Cull};
+    Begin(this, R);
+    Do([R, KA, KB] {
+        R->G()->PauseLatch(true);
+        ClaimCounted(R, TEXT("a"), KA, [R] { RestartFromCallback(R, TEXT("first")); });
+        ClaimCounted(R, TEXT("b"), KB);
+    });
+    Step(this, TEXT("both decided in the registrar"), 10, [R, KA, KB] {
+        return RegistrarDecided(R, KA, R->Values[TEXT("a.request")]) && RegistrarDecided(R, KB, R->Values[TEXT("b.request")]);
+    });
+    Do([R] { R->G()->PauseLatch(false); });
+    Step(this, TEXT("both answered"), 30, [R] { return R->Values.FindRef(TEXT("a.calls")) == 1 && R->Values.FindRef(TEXT("b.calls")) >= 1; });
+    ExpectRestartedFromCallback(this, R, TEXT("first"));
+    WaitMs(this, R, TEXT("a second more"), 1000);
+    Do([this, R, KB] {
+        TestEqual(TEXT("the second claim answered once"), R->Values.FindRef(TEXT("b.calls")), uint64(1));
+        TestEqual(TEXT("unknown: its session closed before the delivery"), R->Values.FindRef(TEXT("b.unknown")), uint64(1));
+        TestEqual(TEXT("never a success"), R->Values.FindRef(TEXT("b.granted")), uint64(0));
+        TestEqual(TEXT("no loss notice for it"), R->Values.FindRef(TEXT("b.lost")), uint64(0));
+        TestFalse(TEXT("no hold of it"), R->G()->Holds(KB));
     });
     Do([R] {
         if (R->G()) R->G()->PauseLatch(false);

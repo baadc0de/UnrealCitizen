@@ -10,6 +10,10 @@
 //   sample queued under an older epoch is dropped before submission, one in flight is denied by the registrar.
 //   Doors: every door of the world's vehicles is read at 10 Hz; an epoch another actor produced is presented
 //   (ASCVehicle::ApplyGrantedDoorState).
+//   Review r6: no callback of outside code (a completion, a loss notice) runs inside this arbiter's operations (its latch,
+//   pump, close, a release, the teardown's releases) or the instance's: each is queued with the session it is owed by and
+//   delivered at the instance's one delivery point (UUCSimSubsystem::DeliverPending), where an answer owed by a session
+//   that has closed since is delivered as "session closed" (bUnknown), never as a success, exactly once.
 // RPC: /grants/* (UCGrantRpc.cpp, WP-H1). Tests: the drop-acknowledgement and old-epoch injections below.
 #pragma once
 #include "CoreMinimal.h"
@@ -190,7 +194,16 @@ public:
     };
     const FCounts& Counts() const { return Count; }
 
+    /** Review r6: the queued answers, delivered at the instance's delivery point: the next one's place in the instance's one
+     *  order (MAX_uint64: none), and delivering it (false: none). */
+    uint64 NextDeliveryOrder() const { return Deliveries.IsEmpty() ? MAX_uint64 : Deliveries[0].Seq; }
+    bool DeliverOne();
+    int32 PendingDeliveries() const { return Deliveries.Num(); }
+    /** An answer given at once (a refusal, no session): its handle, which Abandon accepts until it is delivered. */
+    static bool IsAnswerHandle(uint64 Request) { return (Request & AnswerHandleBit) != 0 && (Request & DeferredHandleBit) == 0; }
+
 private:
+    friend class UUCSimSubsystem;
     /** The sim subsystem's session events: bind to the one session, and answer what is undecided before it closes. */
     void Bind(class UUCSimSubsystem& Sim);
     void Unbind(class UUCSimSubsystem& Sim);
@@ -212,9 +225,32 @@ private:
     uint64 ObservedEpoch(const FSCGrantKey& Key) const;
     /** One grant read (UC_BUSY retried); a terminal code is kept to fail the session at the next latch. */
     uint32 ReadView(uint32 Kind, uint64 Resource, uint64 Request, UcGrantView& V) const;
-    /** A terminal session error: the session closes (every undecided caller gets bUnknown once) and the instance fails
-     *  closed (the denying arbiter). */
+    /** A terminal session error, met inside any operation: recorded (nothing more is submitted) and applied at the delivery
+     *  point (FailSessionNow), never here (review r6). */
     void FailSession(uint32 Rc, const TCHAR* Where);
+    /** The terminal failure applied (the delivery point only): the session closes (every undecided caller answered unknown
+     *  once, every holder told) and the instance fails closed (the denying arbiter). */
+    void FailSessionNow(uint32 Rc, const TCHAR* Where);
+    /** One queued answer (review r6): a completion (Done, with its outcome and the request it answers: a request id, a
+     *  deferred release's handle, or an answer handle) or a loss notice (Lost, for Key). A granted claim's hold is installed
+     *  at the decision without its loss callback; the callback is installed when the grant is delivered (bClaimGrant). */
+    struct FDelivery
+    {
+        uint64 Seq = 0, Epoch = 0, Request = 0, HoldEpoch = 0;
+        FSCGrantKey Key;
+        bool bLoss = false, bClaimGrant = false, bAbandoned = false;
+        FSCGrantOutcome Outcome;
+        FSCGrantDone Done;
+        FSCGrantLost Lost;
+    };
+    void Post(FDelivery&& D);
+    void PostDone(FSCGrantDone&& InDone, const FSCGrantOutcome& O, uint64 Request);
+    void PostLost(const FSCGrantKey& Key, FSCGrantLost&& InLost);
+    /** An answer given at once (Done may be empty): queued; returns its handle. */
+    uint64 PostAnswer(FSCGrantDone&& InDone, const FSCGrantOutcome& O);
+    TArray<FDelivery> Deliveries;
+    static constexpr uint64 AnswerHandleBit = 1ull << 62;
+    uint64 NextAnswerHandle = 0;
     /** Queued, not yet submitted uses of Key (after its lease was lost): dropped, their callers answered not granted. */
     int32 DropQueuedUses(const FSCGrantKey& Key);
     /** Release Key, bound to one occupancy: Fence, the epoch it was granted at (0: the one held now, else the last this

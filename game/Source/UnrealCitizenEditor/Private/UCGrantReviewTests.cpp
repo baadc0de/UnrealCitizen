@@ -341,12 +341,17 @@ bool FUCGrantConditionalTest::RunTest(const FString&)
         TestTrue(TEXT("released under the registrar's fence"), S->Out[TEXT("rel.pad")].O.bGranted && S->Out[TEXT("rel.seat")].O.bGranted);
         TestTrue(TEXT("the observer: both free"), S->Observe(UC_PAD, Pad.Id).holder == 0 && S->Observe(UC_SEAT, Seat.Id).holder == 0);
         TestFalse(TEXT("the seat release returns walking"), S->Out[TEXT("rel.seat")].O.bSeated);
-        // Again, now that nothing is held: answered inside the call, not granted.
+        // Again, now that nothing is held: not granted, answered at once from the registrar's view (review r6: at the
+        // delivery point of this frame, never inside the call).
         S->G(0)->Release(Pad, S->Into(TEXT("again.pad")));
         S->G(0)->Release(Seat, S->Into(TEXT("again.seat")));
+        TestFalse(TEXT("never answered inside the call"), S->Out[TEXT("again.pad")].bDone || S->Out[TEXT("again.seat")].bDone);
+        TestEqual(TEXT("nothing sent for them"), S->G(0)->Outstanding(), 0);
+    });
+    Step(this, TEXT("the releases of keys not held answered"), 10, [S] { return S->Out[TEXT("again.pad")].bDone && S->Out[TEXT("again.seat")].bDone; });
+    Do([this, S] {
         const auto& P = S->Out[TEXT("again.pad")];
         const auto& Q = S->Out[TEXT("again.seat")];
-        TestTrue(TEXT("a release of a key not held is answered inside the call"), P.bDone && Q.bDone);
         TestTrue(TEXT("not granted"), !P.O.bGranted && !Q.O.bGranted && !P.O.bUnknown);
         TestFalse(TEXT("with the authoritative pose: walking"), Q.O.bSeated);
         TestEqual(TEXT("counted"), S->G(0)->Counts().ReleasesNotHeld, 2);

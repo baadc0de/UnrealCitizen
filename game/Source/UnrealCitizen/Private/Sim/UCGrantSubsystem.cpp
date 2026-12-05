@@ -144,6 +144,9 @@ void UUCGrantSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 void UUCGrantSubsystem::Deinitialize()
 {
     Close();
+    // Review r6: nothing ticks after this: what the close queued is delivered here, every answer of the closed session as
+    // "session closed" and every loss notice once (the delivery point's only other site).
+    for (int32 N = 0; N < 65536 && DeliverOne(); ++N) {}
     if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>())
     {
         Sim->OnSessionOpened.RemoveAll(this);
@@ -245,6 +248,7 @@ void UUCGrantSubsystem::Drain(bool bWasBound)
                UCSim::CodeName(PendingFailure), UCSim::CodeName(DeferredFailCode));
     PendingFailure = 0;
     DeferredFailCode = 0;
+    // Review r6: every answer queued for the delivery point, none run here (a callback that asks again is answered there).
     for (FUCGrantRecord& U : Undecided)
         if (U.Done && !U.bAbandoned)
         {
@@ -252,7 +256,7 @@ void UUCGrantSubsystem::Drain(bool bWasBound)
             O.bUnknown = true;
             O.Request = U.Id;
             ++Count.Unknown;
-            U.Done(O);
+            PostDone(MoveTemp(U.Done), O, U.Id);
         }
     for (FDeferredRelease& D : Deferred)
         if (D.Done)
@@ -260,15 +264,93 @@ void UUCGrantSubsystem::Drain(bool bWasBound)
             FSCGrantOutcome O;
             O.bUnknown = true;
             ++Count.Unknown;
-            D.Done(O);
+            PostDone(MoveTemp(D.Done), O, D.Handle);
         }
     // WP-F9 §2.1: the registrar lives for the process (destroyed at module shutdown): request ids are never reissued.
     if (bWasBound) --R.Users;
-    for (const TPair<FSCGrantKey, FSCGrantLost>& Lost : Losses)
+    for (TPair<FSCGrantKey, FSCGrantLost>& Lost : Losses) PostLost(Lost.Key, MoveTemp(Lost.Value));
+}
+
+void UUCGrantSubsystem::Post(FDelivery&& D)
+{
+    D.Seq = UUCSimSubsystem::NextDeliveryOrder();
+    D.Epoch = SessionEpoch; // the session it is owed by (the last bound one when unbound: never current again)
+    Deliveries.Add(MoveTemp(D));
+}
+
+void UUCGrantSubsystem::PostDone(FSCGrantDone&& InDone, const FSCGrantOutcome& O, uint64 Request)
+{
+    if (!InDone) return;
+    FDelivery D;
+    D.Request = Request;
+    D.Outcome = O;
+    D.Done = MoveTemp(InDone);
+    Post(MoveTemp(D));
+}
+
+void UUCGrantSubsystem::PostLost(const FSCGrantKey& Key, FSCGrantLost&& InLost)
+{
+    if (!InLost) return;
+    FDelivery D;
+    D.bLoss = true;
+    D.Key = Key;
+    D.Lost = MoveTemp(InLost);
+    Post(MoveTemp(D));
+}
+
+uint64 UUCGrantSubsystem::PostAnswer(FSCGrantDone&& InDone, const FSCGrantOutcome& O)
+{
+    const uint64 Handle = AnswerHandleBit | ++NextAnswerHandle;
+    PostDone(MoveTemp(InDone), O, Handle);
+    return Handle;
+}
+
+bool UUCGrantSubsystem::DeliverOne()
+{
+    if (Deliveries.IsEmpty()) return false;
+    FDelivery D = MoveTemp(Deliveries[0]);
+    Deliveries.RemoveAt(0, EAllowShrinking::No);
+    if (D.bLoss)
     {
-        ++LossCalls.FindOrAdd(Lost.Key);
-        Lost.Value();
+        // A loss is reported whatever session owed it, once (counted at its call, review r6 #15).
+        ++LossCalls.FindOrAdd(D.Key);
+        D.Lost();
+        return true;
     }
+    const bool bCurrent = Current(D.Epoch);
+    if (D.bAbandoned)
+    {
+        // Abandoned after its decision was read (review r6 #9): its callback never runs, and a hold it installed goes back.
+        if (D.bClaimGrant && bCurrent)
+            if (const FHeld* H = Held.Find(D.Key); H && H->Epoch == D.HoldEpoch) Release(D.Key);
+        return true;
+    }
+    FSCGrantOutcome O = D.Outcome;
+    if (!bCurrent)
+    {
+        // Owed by a session that has closed since: never a success. Its caller learns the session closed (unknown), once; a
+        // hold the decision installed went with that close and was never this caller's (no loss notice follows).
+        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_DECISION_DISCARDED actor=%llu request=%llx owed_by=%llu session_epoch=%llu bound=%d: answered unknown"),
+               (unsigned long long)ActorId, (unsigned long long)D.Request, (unsigned long long)D.Epoch, (unsigned long long)SessionEpoch, Session ? 1 : 0);
+        O = FSCGrantOutcome();
+        O.bUnknown = true;
+        O.Request = D.Request;
+        ++Count.Unknown;
+    }
+    else if (D.bClaimGrant)
+    {
+        // The holder hears of a later loss from here on; a hold that went between the decision and this delivery (lost,
+        // released) is no grant to act on.
+        if (FHeld* H = Held.Find(D.Key); H && H->Epoch == D.HoldEpoch) H->OnLost = MoveTemp(D.Lost);
+        else
+        {
+            O.bGranted = false;
+            O.bSuperseded = true;
+            ++Count.Superseded;
+        }
+    }
+    if (D.Done) D.Done(O); // a claim with no completion still installs its loss callback above
+    return true;
 }
 
 uint64 UUCGrantSubsystem::ObservedEpoch(const FSCGrantKey& Key) const
@@ -307,23 +389,20 @@ bool UUCGrantSubsystem::Read(const FSCGrantKey& Key, FSCGrantView& Out) const
 
 void UUCGrantSubsystem::FailSession(uint32 Rc, const TCHAR* Where)
 {
+    if (!Session || DeferredFailCode) return;
+    // Review r3 #1, r6: a terminal code closes nothing where it is met (inside a ledger operation, a scan, a pump): the
+    // arbiter stops using the session now, and the failure is applied at the delivery point (ApplyDeferredFail), after the
+    // answers already queued.
+    DeferredFailCode = Rc;
+    DeferredFailWhere = Where;
+    UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_FAIL_PENDING actor=%llu code=%s at=%s: applied at the delivery point"), (unsigned long long)ActorId, UCSim::CodeName(Rc), Where);
+    if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>()) Sim->RequestFailSession(Rc, FString(TEXT("grant ")) + Where);
+}
+
+void UUCGrantSubsystem::FailSessionNow(uint32 Rc, const TCHAR* Where)
+{
     if (!Session) return;
-    // Review r3 #1: a terminal code met inside one of the identity ledger's operations (a teardown releasing the ship's
-    // grants) closes nothing there: closing drops the placement the operation still holds. The arbiter stops using the
-    // session now; the sim subsystem applies the failure once the operation has returned (ApplyDeferredFail).
     UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>();
-    if (Sim && Sim->Identity().IsBusy())
-    {
-        if (!DeferredFailCode)
-        {
-            DeferredFailCode = Rc;
-            DeferredFailWhere = Where;
-            UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_FAIL_PENDING actor=%llu code=%s at=%s: applied when the ledger operation returns"), (unsigned long long)ActorId,
-                   UCSim::CodeName(Rc), Where);
-            Sim->RequestFailSession(Rc, FString(TEXT("grant ")) + Where);
-        }
-        return;
-    }
     DeferredFailCode = 0;
     UE_LOG(LogUCGrant, Error, TEXT("UCGRANT_SESSION_FAILED actor=%llu code=%s at=%s: failing closed, %d undecided request(s) answered unknown"),
            (unsigned long long)ActorId, UCSim::CodeName(Rc), Where, Queue.Num() + InFlight.Num() + DeferredReleases.Num());
@@ -344,7 +423,7 @@ void UUCGrantSubsystem::ApplyDeferredFail()
     const uint32 Rc = DeferredFailCode;
     const FString Where = DeferredFailWhere;
     DeferredFailCode = 0;
-    FailSession(Rc, *Where);
+    FailSessionNow(Rc, *Where);
 }
 
 bool UUCGrantSubsystem::IsPending(const FSCGrantKey& Key) const
@@ -380,26 +459,16 @@ uint64 UUCGrantSubsystem::Enqueue(FUCGrantRecord&& R)
         UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_REFUSED actor=%llu %s %s %s: the ship's placement is being torn down"), (unsigned long long)ActorId,
                OpName(R.Operation), SCGrants::KindName(R.Key.Kind), *Hex(R.Key.Id));
         ++Count.Denied;
-        if (R.Done)
-        {
-            FSCGrantOutcome O;
-            O.Request = 0;
-            R.Done(O);
-        }
-        return 0;
+        return PostAnswer(MoveTemp(R.Done), FSCGrantOutcome());
     }
     if (!Session || FailurePending())
     {
         // The session is gone (closed or failed, or failing: review r5 #6): no decision will come, and the caller is told
-        // now, never left waiting.
-        if (R.Done)
-        {
-            FSCGrantOutcome O;
-            O.bUnknown = true;
-            ++Count.Unknown;
-            R.Done(O);
-        }
-        return 0;
+        // at the delivery point, never left waiting.
+        FSCGrantOutcome O;
+        O.bUnknown = true;
+        ++Count.Unknown;
+        return PostAnswer(MoveTemp(R.Done), O);
     }
     R.Id = ++Registrar().NextRequest.FindOrAdd(ActorId);
     const uint64 Id = R.Id;
@@ -475,8 +544,7 @@ uint64 UUCGrantSubsystem::ReleaseBound(const FSCGrantKey& Key, uint64 Bound, uin
             FSCGrantOutcome O; // the session cannot answer: no decision will come
             O.bUnknown = true;
             ++Count.Unknown;
-            if (InDone) InDone(O);
-            return 0;
+            return PostAnswer(MoveTemp(InDone), O);
         }
         if (V.holder == ActorId && (!Want || V.epoch == Want))
         {
@@ -498,8 +566,7 @@ uint64 UUCGrantSubsystem::ReleaseBound(const FSCGrantKey& Key, uint64 Bound, uin
             if (V.pose_epoch) MyPoseEpoch = V.pose_epoch;
             UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_RELEASE_NOT_HELD actor=%llu %s %s holder=%llu epoch=%llu fence=%llu seated=%d"), (unsigned long long)ActorId,
                    SCGrants::KindName(Key.Kind), *Hex(Key.Id), (unsigned long long)V.holder, (unsigned long long)V.epoch, (unsigned long long)Want, O.bSeated);
-            if (InDone) InDone(O);
-            return 0;
+            return PostAnswer(MoveTemp(InDone), O);
         }
     }
     FUCGrantRecord R;
@@ -557,12 +624,7 @@ uint64 UUCGrantSubsystem::WriteValueAt(const FSCGrantKey& Key, const FSCGrantVal
 uint64 UUCGrantSubsystem::UseValue(const FSCGrantKey& Key, const FSCGrantValue& Value, FSCGrantDone InDone)
 {
     const FHeld* H = Held.Find(Key);
-    if (!H)
-    {
-        FSCGrantOutcome O; // not held: nothing to set under its fence
-        if (InDone) InDone(O);
-        return 0;
-    }
+    if (!H) return PostAnswer(MoveTemp(InDone), FSCGrantOutcome()); // not held: nothing to set under its fence
     FUCGrantRecord R;
     R.Key = Key;
     R.Kind = uint32(Key.Kind);
@@ -599,12 +661,7 @@ uint64 UUCGrantSubsystem::RenewNow(const FSCGrantKey& Key)
 uint64 UUCGrantSubsystem::Use(const FSCGrantKey& Key, int64 Value, FSCGrantDone InDone)
 {
     const FHeld* H = Held.Find(Key);
-    if (!H)
-    {
-        FSCGrantOutcome O; // not held: nothing to set under its fence
-        if (InDone) InDone(O);
-        return 0;
-    }
+    if (!H) return PostAnswer(MoveTemp(InDone), FSCGrantOutcome()); // not held: nothing to set under its fence
     FUCGrantRecord R;
     R.Key = Key;
     R.Kind = uint32(Key.Kind);
@@ -650,6 +707,16 @@ void UUCGrantSubsystem::Abandon(uint64 Request)
     };
     Mark(Queue);
     Mark(InFlight);
+    // Review r6 #9: decided (or answered at once) and not delivered yet: its callback never runs; a claim it granted goes
+    // back when it would have been delivered.
+    for (FDelivery& D : Deliveries)
+        if (!D.bLoss && !D.bAbandoned && D.Request == Request)
+        {
+            D.bAbandoned = true;
+            D.Done = nullptr;
+            D.Lost = nullptr;
+            ++Count.Abandoned;
+        }
 }
 
 FSCGrantReleaser UUCGrantSubsystem::Releaser()
@@ -658,29 +725,35 @@ FSCGrantReleaser UUCGrantSubsystem::Releaser()
     // handle must not abandon or release the replacement's claim or occupancy of a reused shared key.
     return [Weak = TWeakObjectPtr<UUCGrantSubsystem>(this), Epoch = SessionEpoch](const FSCGrantKey& Key, FSCGrantDone InDone) {
         UUCGrantSubsystem* Self = Weak.Get();
-        if (!Self || !Self->IsOpen() || Self->SessionEpoch != Epoch)
+        FSCGrantOutcome Gone;
+        Gone.bUnknown = true;
+        if (!Self)
         {
-            // The session it belonged to is gone: no decision will come (the registrar expires or detach released the lease).
-            FSCGrantOutcome O;
-            O.bUnknown = true;
-            if (InDone) InDone(O);
+            // The arbiter itself is gone (its game instance ended): there is no delivery point to queue for, so the one
+            // answer given in the call (review r6: the only one).
+            if (InDone) InDone(Gone);
             return uint64(0);
         }
-        // A claim still in flight: abandoned, released at once if it turns out granted.
+        // The session it belonged to is gone: no decision will come (the registrar expires or detach released the lease).
+        if (!Self->IsOpen() || Self->SessionEpoch != Epoch) return Self->PostAnswer(MoveTemp(InDone), Gone);
+        // A claim still in flight (or decided and not delivered yet): abandoned, released at once if it turns out granted.
         bool bInFlight = false;
+        TArray<uint64> Claims;
         for (TArray<FUCGrantRecord>* List : {&Self->Queue, &Self->InFlight})
             for (const FUCGrantRecord& R : *List)
-                if (R.Key == Key && R.Operation == UC_CLAIM && !R.bAbandoned)
-                {
-                    Self->Abandon(R.Id);
-                    bInFlight = true;
-                }
+                if (R.Key == Key && R.Operation == UC_CLAIM && !R.bAbandoned) Claims.Add(R.Id);
+        for (const FDelivery& D : Self->Deliveries)
+            if (D.bClaimGrant && D.Key == Key && !D.bAbandoned) Claims.Add(D.Request);
+        for (const uint64 Id : Claims)
+        {
+            Self->Abandon(Id);
+            bInFlight = true;
+        }
         if (bInFlight && !Self->Held.Contains(Key))
         {
             FSCGrantOutcome O; // not granted, not seated: the claim never took effect for its caller
             O.PoseEpoch = Self->MyPoseEpoch;
-            if (InDone) InDone(O);
-            return uint64(0);
+            return Self->PostAnswer(MoveTemp(InDone), O);
         }
         // Released with its fence (the cached grant, else the registrar's when it shows this actor holding it).
         return Self->Release(Key, MoveTemp(InDone));
@@ -793,13 +866,13 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
         // is installed; its caller is answered once, unknown, as the close answered every other undecided one.
         UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_DECISION_DISCARDED actor=%llu id=%llu read_epoch=%llu session_epoch=%llu bound=%d: answered unknown"),
                (unsigned long long)ActorId, (unsigned long long)R.Id, (unsigned long long)ReadEpoch, (unsigned long long)SessionEpoch, Session ? 1 : 0);
-        if (R.Done && !R.bAbandoned)
+        if (!R.bAbandoned)
         {
             FSCGrantOutcome O;
             O.bUnknown = true;
             O.Request = R.Id;
             ++Count.Unknown;
-            R.Done(O);
+            PostDone(MoveTemp(R.Done), O, R.Id);
         }
         R.Done = nullptr;
         R.OnLost = nullptr;
@@ -847,7 +920,8 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
     case FUCGrantRecord::EPurpose::Request:
         if (R.Operation == UC_CLAIM && O.bGranted)
         {
-            Held.Add(R.Key, FHeld{View.terminal_epoch, View.expires, false, MoveTemp(R.OnLost)});
+            // Review r6: held from the decision; its loss callback is installed when the grant is delivered.
+            Held.Add(R.Key, FHeld{View.terminal_epoch, View.expires, false, nullptr});
             LastGranted.Add(R.Key, View.terminal_epoch);
         }
         if (R.Operation == UC_RELEASE)
@@ -862,10 +936,23 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
             if (R.Operation == UC_CLAIM && O.bGranted) Release(R.Key);
             break;
         }
-        if (R.Done) R.Done(O);
+        if (R.Operation == UC_CLAIM && O.bGranted)
+        {
+            FDelivery D;
+            D.Request = R.Id;
+            D.Key = R.Key;
+            D.bClaimGrant = true;
+            D.HoldEpoch = View.terminal_epoch;
+            D.Outcome = O;
+            D.Done = MoveTemp(R.Done);
+            D.Lost = MoveTemp(R.OnLost);
+            Post(MoveTemp(D));
+            break;
+        }
+        PostDone(MoveTemp(R.Done), O, R.Id);
         break;
     case FUCGrantRecord::EPurpose::Write:
-        if (R.Done && !R.bAbandoned) R.Done(O);
+        if (!R.bAbandoned) PostDone(MoveTemp(R.Done), O, R.Id);
         break;
     case FUCGrantRecord::EPurpose::Renew:
         // Only a renewal of the lease held now speaks for it: one under an older fence (a renewal of an earlier occupancy of
@@ -887,8 +974,7 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
                 const int32 Dropped = DropQueuedUses(R.Key);
                 UE_LOG(LogUCGrant, Warning, TEXT("UCGRANT_LOST actor=%llu %s %s (renewal denied) dropped_uses=%d"), (unsigned long long)ActorId, KindName(R.Kind),
                        *Hex(R.Resource), Dropped);
-                ++LossCalls.FindOrAdd(R.Key);
-                if (Lost) Lost();
+                PostLost(R.Key, MoveTemp(Lost));
             }
         }
         break;
@@ -896,7 +982,7 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
         ++(bRegistrarGranted ? Count.PoseGranted : Count.StaleSamplesDenied);
         break;
     case FUCGrantRecord::EPurpose::Probe:
-        if (R.Done) R.Done(O);
+        PostDone(MoveTemp(R.Done), O, R.Id);
         break;
     }
     R.Done = nullptr;
@@ -910,7 +996,9 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint
 
 void UUCGrantSubsystem::Latch(UWorld& World)
 {
-    if (!Session) return;
+    // Review r6: a failure pending (the arbiter's or the instance's) is applied at the delivery point: nothing of this
+    // session is read or sent meanwhile.
+    if (!Session || FailurePending()) return;
     UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>();
     TOptional<UUCSimSubsystem::FLifecycleScope> Scope;
     if (Sim) Scope.Emplace(*Sim);
@@ -922,7 +1010,7 @@ void UUCGrantSubsystem::Latch(UWorld& World)
         FailSession(PendingFailure, TEXT("read"));
         return;
     }
-    // Outcomes: read every admitted request; those decided are handed out after the scan (a callback may submit more).
+    // Outcomes: read every admitted request; those decided are queued for the delivery point, in the scan's order.
     TArray<TPair<FUCGrantRecord, UcGrantView>> Decided;
     uint32 Terminal = 0;
     for (int32 I = 0; I < InFlight.Num();)
@@ -952,9 +1040,9 @@ void UUCGrantSubsystem::Latch(UWorld& World)
         Decided.Emplace(MoveTemp(R), V);
         InFlight.RemoveAt(I);
     }
-    // Decisions read before a terminal error are delivered as decided (each exactly once); then the session fails.
+    // Decisions read before a terminal error are delivered as decided (each exactly once); the failure is applied at the
+    // delivery point after them (review r6).
     for (auto& [R, V] : Decided) Resolve(R, V, Epoch);
-    if (!Current(Epoch)) return; // a callback closed it (or a replacement is bound): nothing more of this latch
     if (Terminal)
     {
         FailSession(Terminal, TEXT("outcome"));
@@ -968,16 +1056,13 @@ void UUCGrantSubsystem::Latch(UWorld& World)
         DeferredReleases.Reset();
         for (FDeferredRelease& D : Deferred)
         {
-            if (!Current(Epoch))
+            if (!Current(Epoch) || FailurePending())
             {
-                // Review r5 #1: a callback closed the session meanwhile: the rest are answered unknown, never sent to another.
-                if (D.Done)
-                {
-                    FSCGrantOutcome O;
-                    O.bUnknown = true;
-                    ++Count.Unknown;
-                    D.Done(O);
-                }
+                // Review r5 #1: the session closed or is failing meanwhile: the rest are answered unknown, never sent to another.
+                FSCGrantOutcome O;
+                O.bUnknown = true;
+                ++Count.Unknown;
+                PostDone(MoveTemp(D.Done), O, D.Handle);
                 continue;
             }
             ReleaseBound(D.Key, D.Fence, D.Handle, MoveTemp(D.Done));
@@ -985,7 +1070,7 @@ void UUCGrantSubsystem::Latch(UWorld& World)
         if (!Current(Epoch)) return;
     }
     Renew();
-    if (!Current(Epoch)) return;
+    if (!Current(Epoch) || FailurePending()) return;
     if (PendingFailure)
     {
         FailSession(PendingFailure, TEXT("renewal"));
@@ -997,7 +1082,10 @@ void UUCGrantSubsystem::Latch(UWorld& World)
 
 void UUCGrantSubsystem::Sample(UWorld& World)
 {
-    if (!Session) return;
+    if (!Session || FailurePending()) return;
+    UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>();
+    TOptional<UUCSimSubsystem::FLifecycleScope> Scope;
+    if (Sim) Scope.Emplace(*Sim);
     SamplePose(World);
     Pump();
 }
@@ -1047,30 +1135,30 @@ void UUCGrantSubsystem::Renew()
     for (const FSCGrantKey& Key : Lost)
     {
         FHeld H;
-        // Review r5 #1: a loss callback that closed the session has had every hold reported by the close.
         if (!Current(Epoch) || !Held.RemoveAndCopyValue(Key, H)) continue;
         ++Count.Lost;
         // Values queued under the lost fence would only be denied: they are dropped, never sent after the loss.
         const int32 Dropped = DropQueuedUses(Key);
         UE_LOG(LogUCGrant, Warning, TEXT("UCGRANT_LOST actor=%llu %s %s (held by another or expired) dropped_uses=%d"), (unsigned long long)ActorId,
                SCGrants::KindName(Key.Kind), *Hex(Key.Id), Dropped);
-        ++LossCalls.FindOrAdd(Key);
-        if (H.OnLost) H.OnLost();
+        PostLost(Key, MoveTemp(H.OnLost));
     }
 }
 
 int32 UUCGrantSubsystem::DropQueuedUses(const FSCGrantKey& Key)
 {
-    int32 Dropped = 0;
-    for (int32 I = Queue.Num() - 1; I >= 0; --I)
+    // Review r6 #4: taken out of the live queue as one batch first, then each caller's answer queued (in queue order).
+    TArray<FUCGrantRecord> Batch;
+    for (int32 I = 0; I < Queue.Num();)
         if (Queue[I].Key == Key && Queue[I].Operation == UC_USE && !Queue[I].bAdmitted)
         {
-            FUCGrantRecord R = MoveTemp(Queue[I]);
+            Batch.Add(MoveTemp(Queue[I]));
             Queue.RemoveAt(I);
-            ++Dropped;
-            if (R.Done) R.Done(FSCGrantOutcome()); // not granted
         }
-    return Dropped;
+        else ++I;
+    for (FUCGrantRecord& R : Batch)
+        if (!R.bAbandoned) PostDone(MoveTemp(R.Done), FSCGrantOutcome(), R.Id); // not granted
+    return Batch.Num();
 }
 
 uint64 UUCGrantSubsystem::LastRequestId() const { return Registrar().NextRequest.FindRef(ActorId); }
@@ -1242,14 +1330,13 @@ int32 UUCGrantSubsystem::ReleaseShipHandle(uint64 Handle, TConstArrayView<UcShip
     }
     for (const FSCGrantKey& K : Keys)
     {
-        // Release drops the cached entry with its loss callback: the holder is told here, so it never acts as holding. An
-        // earlier holder's callback may have closed the session (every hold then reported by the close): skipped.
+        // Release drops the cached entry with its loss callback: the holder is told (at the delivery point, review r6 #2), so
+        // it never acts as holding.
         FHeld* H = Held.Find(K);
         if (!H) continue;
         FSCGrantLost Lost = MoveTemp(H->OnLost);
         Release(K);
-        ++LossCalls.FindOrAdd(K);
-        if (Lost) Lost();
+        PostLost(K, MoveTemp(Lost));
     }
     if (Keys.Num() || Registrar)
         UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_LEAVING actor=%llu handle=%llu: %d held grant(s) released, %d found in the registrar only"),

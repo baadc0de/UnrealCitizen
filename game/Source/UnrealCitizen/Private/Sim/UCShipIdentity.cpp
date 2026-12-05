@@ -28,6 +28,8 @@ FUCShipIdentity::FUCShipIdentity(FUCLaneQueue& InQueue) : Queue(InQueue) {}
 
 void FUCShipIdentity::Bind(FUCSimSession* InSession, uint64 InEpoch)
 {
+    // Review r6 #2: never inside one of this ledger's operations (the owner defers a close until the stack unwinds).
+    ensureMsgf(Depth == 0, TEXT("UCSIM_IDENTITY bound again inside one of its operations (depth %d)"), Depth);
     // The previous session's placements end with it: its registry ended, and its detach retired its handles (§4.5).
     Placements.Reset();
     Reserved.Reset();
@@ -158,7 +160,11 @@ bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
         return false;
     }
     P->State = EUCPlacementState::Leaving;
+    const uint64 Bound = Epoch;
     if (OnLeaving) OnLeaving(*P); // flight input and orders stop, held grants are released (the owner's steps 1 and 3)
+    // Review r6 #2: the owner's call runs other code: the placement is found again by its token, in the same session.
+    P = Placements.Find(Token);
+    if (!P || Epoch != Bound || bHalted) return true;
     const UcEntityView* E = Entities.FindByPredicate([P](const UcEntityView& V) { return V.entity == P->Id; });
     if (!E || E->generation != P->Generation)
     {
@@ -489,12 +495,19 @@ FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
     return Members ? ELeave::Waiting : ELeave::None;
 }
 
-void FUCShipIdentity::LeaveOrDestroy(FUCPlacement& P)
+void FUCShipIdentity::LeaveOrDestroy(FUCPlacement& InP)
 {
     if (bHalted) return;
     // Steps 1 and 3 first: the owner's runtimes let go of the ship's seats and lifts through their own paths.
     FString What;
-    if (OnLeavingWait && OnLeavingWait(P, What))
+    const uint64 Token = InP.Token, Bound = Epoch;
+    const bool bWaiting = OnLeavingWait && OnLeavingWait(InP, What);
+    // Review r6 #2: the owner's call runs other code (its releases, the runtimes): the placement is found again by its token,
+    // in the same session, before anything is written to it.
+    FUCPlacement* Found = Placements.Find(Token);
+    if (!Found || Epoch != Bound || bHalted) return;
+    FUCPlacement& P = *Found;
+    if (bWaiting)
     {
         P.bLeavingPending = true;
         if (LastSealed >= P.LeaveWaitReported + CreateAdmissionTicks)

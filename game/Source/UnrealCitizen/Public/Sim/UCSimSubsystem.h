@@ -13,6 +13,11 @@
 // test fixture, keeps the legacy one). Every open gets a process-wide session epoch; every command goes in through the
 // lane queue (FUCLaneQueue) under that epoch; placed ships get their identity from the ledger (FUCShipIdentity). N1's
 // toy content and Scheduling driver run only under -UCSimToy and in their tests.
+// Review r6: callbacks to outside code and lifecycle broadcasts (OnSessionFailed, OnOpenRefused, OnPublication; the
+// arbiter's completions and loss notices) never run inside a lifecycle operation of this instance (its latch or close, the
+// arbiter's latch or close, the ledger's operations): each is queued with the session it belongs to and delivered at one
+// point, DeliverPending (the tick hook, after both latches, with nothing on the stack). A Restart, FailSession, EndBundle
+// or OpenBundle asked for inside an operation is deferred to that point.
 #pragma once
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
@@ -164,8 +169,8 @@ public:
     /** Review r5 #1, #6: a failure is pending (requested inside processing, applied when it has returned): nothing more is
      *  submitted (the lane queue, the arbiter) and no actor work runs meanwhile. */
     bool IsFailPending() const { return bFailPending; }
-    /** Review r6: a lifecycle operation of this instance is on the stack (its latch or close, the arbiter's latch or close,
-     *  one of the ledger's operations). */
+    /** Review r6: a lifecycle operation of this instance is on the stack (its latch or close, the arbiter's latch, sample or
+     *  close, one of the ledger's operations): callbacks wait for the delivery point, nested lifecycle requests too. */
     bool InLifecycleOperation() const { return LifecycleDepth > 0 || Ledger.IsBusy(); }
     /** One lifecycle operation on the stack while it lives (the arbiter's operations hold one; tests hold one to make a
      *  nested request). */
@@ -177,6 +182,13 @@ public:
     };
     /** Tests (review r6 #11): the next legacy open fails with Code (no session created), as a refused replacement would. */
     static void FailNextLegacyOpenForTests(uint32 Code);
+    /** Review r6: the one delivery point (the tick hook calls it after both latches, with no operation on the stack): the
+     *  queued answers and broadcasts of this instance and its arbiter in the order they were queued, then the lifecycle
+     *  requests deferred meanwhile (a pending failure after the answers already queued; a restart, an ended bundle, a
+     *  bundle open). Capped per frame. */
+    void DeliverPending();
+    /** The instance's one order of queued deliveries (this subsystem's and its arbiter's). */
+    static uint64 NextDeliveryOrder();
 
     /** WP-F9 §3.6: an ad hoc ship at a canonical pose (the RPC caller is an input source; the pose only from its parser,
      *  review r4 #12): UC_CREATE under a fresh id (64 random bits, never zero; a create DENIED because the id is live draws
@@ -281,6 +293,28 @@ private:
 
     TUniquePtr<FUCSimSession> Session;
     int32 LifecycleDepth = 0;
+    /** Review r6: queued lifecycle broadcasts and publications (Epoch: the session they belong to). */
+    struct FSimDelivery
+    {
+        enum class EKind : uint8 { Failed, Refused, Publication };
+        uint64 Seq = 0, Epoch = 0;
+        EKind Kind = EKind::Failed;
+        TSharedPtr<FUCSimView> View;
+    };
+    TArray<FSimDelivery> Deliveries;
+    bool bDelivering = false;
+    int32 PublicationsDropped = 0;
+    void Post(FSimDelivery::EKind Kind);
+    bool DeliverOne();
+    /** Deliver what is queued (no deferred lifecycle request applied): Deinitialize. */
+    void FlushDeliveries();
+    /** The lifecycle requests deferred while an operation was on the stack (true when one was applied). */
+    bool ApplyDeferredLifecycle();
+    bool bRestartDeferred = false, bEndBundleDeferred = false, bOpenBundleDeferred = false;
+    FString EndBundleWhy, DeferredPack, DeferredDigest;
+    void FailNow(uint32 Code, const FString& Why);
+    bool RestartNow();
+    void EndBundleNow(const FString& Why);
     FUCSimPublication Scratch;
     UcCursor LastCursor{};
     bool bHaveCursor = false;
