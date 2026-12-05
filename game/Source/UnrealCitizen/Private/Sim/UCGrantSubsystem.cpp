@@ -235,6 +235,9 @@ void UUCGrantSubsystem::Drain(bool bWasBound)
     TArray<FUCGrantRecord> Undecided = MoveTemp(Queue);
     Undecided.Append(MoveTemp(InFlight));
     TArray<FDeferredRelease> Deferred = MoveTemp(DeferredReleases);
+    // Review r7 #9: a deferred release already submitted is answered under the handle its caller holds.
+    TMap<uint64, uint64> HandleOf;
+    for (const TPair<uint64, uint64>& M : DeferredSubmitted) HandleOf.Add(M.Value, M.Key);
     Queue.Reset();
     InFlight.Reset();
     DeferredReleases.Reset();
@@ -263,7 +266,8 @@ void UUCGrantSubsystem::Drain(bool bWasBound)
             O.bUnknown = true;
             O.Request = U.Id;
             ++Count.Unknown;
-            PostDone(MoveTemp(U.Done), O, U.Id);
+            const uint64* Handle = HandleOf.Find(U.Id);
+            PostDone(MoveTemp(U.Done), O, Handle ? *Handle : U.Id);
         }
     for (FDeferredRelease& D : Deferred)
         if (D.Done)
@@ -566,6 +570,12 @@ uint64 UUCGrantSubsystem::ReleaseBound(const FSCGrantKey& Key, uint64 Bound, uin
             FSCGrantOutcome O; // the session cannot answer: no decision will come
             O.bUnknown = true;
             ++Count.Unknown;
+            // Review r7 #9: a deferred release's retry answers under the handle its caller holds.
+            if (Handle)
+            {
+                PostDone(MoveTemp(InDone), O, Handle);
+                return Handle;
+            }
             return PostAnswer(MoveTemp(InDone), O);
         }
         if (V.holder == ActorId && (!Want || V.epoch == Want))
@@ -588,6 +598,12 @@ uint64 UUCGrantSubsystem::ReleaseBound(const FSCGrantKey& Key, uint64 Bound, uin
             if (V.pose_epoch) MyPoseEpoch = V.pose_epoch;
             UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_RELEASE_NOT_HELD actor=%llu %s %s holder=%llu epoch=%llu fence=%llu seated=%d"), (unsigned long long)ActorId,
                    SCGrants::KindName(Key.Kind), *Hex(Key.Id), (unsigned long long)V.holder, (unsigned long long)V.epoch, (unsigned long long)Want, O.bSeated);
+            // Review r7 #9: a deferred release's retry answers under the handle its caller holds.
+            if (Handle)
+            {
+                PostDone(MoveTemp(InDone), O, Handle);
+                return Handle;
+            }
             return PostAnswer(MoveTemp(InDone), O);
         }
     }
@@ -715,6 +731,14 @@ void UUCGrantSubsystem::Abandon(uint64 Request)
         Count.DeferredAbandoned += Removed;
         uint64 Submitted = 0;
         if (DeferredSubmitted.RemoveAndCopyValue(Request, Submitted)) Abandon(Submitted);
+        // Review r7 #9: an answer queued under the handle (a retry's at-once answer, a close's unknown) never runs either.
+        for (FDelivery& D : Deliveries)
+            if (!D.bLoss && !D.bAbandoned && D.Request == Request)
+            {
+                D.bAbandoned = true;
+                D.Done = nullptr;
+                ++Count.Abandoned;
+            }
         return;
     }
     auto Mark = [&](TArray<FUCGrantRecord>& List) {
@@ -765,7 +789,7 @@ FSCGrantReleaser UUCGrantSubsystem::Releaser()
             for (const FUCGrantRecord& R : *List)
                 if (R.Key == Key && R.Operation == UC_CLAIM && !R.bAbandoned) Claims.Add(R.Id);
         for (const FDelivery& D : Self->Deliveries)
-            if (D.bClaimGrant && D.Key == Key && !D.bAbandoned) Claims.Add(D.Request);
+            if (D.bClaimGrant && D.Key == Key && !D.bAbandoned && D.Epoch == Epoch) Claims.Add(D.Request); // review r7 #10: its own session's
         for (const uint64 Id : Claims)
         {
             Self->Abandon(Id);
