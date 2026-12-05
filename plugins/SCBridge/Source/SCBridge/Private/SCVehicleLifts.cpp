@@ -77,14 +77,16 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
     Grant.InputStops.Add(CallStop);
     if (Grant.bPending) return true;
     Grant.bPending = true;
-    UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_CLAIM lift=%d id=%016llx via=%s"), LiftIndex, (unsigned long long)Key.Id, What);
+    Grant.ClaimId = ++NextLiftClaim; // review r8 #8: its completion and loss act only on this claim
+    const uint64 ClaimId = Grant.ClaimId;
+    UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_CLAIM lift=%d id=%016llx via=%s claim=%llu"), LiftIndex, (unsigned long long)Key.Id, What, (unsigned long long)ClaimId);
     const FSCGrantReleaser Release = Arbiter.Releaser();
     Grant.Release = Release; // kept with the grant: the vehicle's teardown releases or abandons through it
     Arbiter.Claim(Key,
-        [Weak = TWeakObjectPtr<ASCVehicle>(this), LiftIndex, Key, Release](const FSCGrantOutcome& O) {
+        [Weak = TWeakObjectPtr<ASCVehicle>(this), LiftIndex, Key, Release, ClaimId](const FSCGrantOutcome& O) {
             ASCVehicle* Self = Weak.Get();
             FLiftGrant* G = Self ? Self->LiftGrants.Find(LiftIndex) : nullptr;
-            if (!G || !G->bPending)
+            if (!G || !G->bPending || G->ClaimId != ClaimId)
             {
                 if (O.bGranted && Release) Release(Key, {}); // the vehicle went, or its control ended, while the claim was in flight
                 return;
@@ -107,8 +109,10 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
             Self->PublishHeldLifts(); // the first publish under this grant, whatever the previous holder left
             Self->UpdateTickEnabled();
         },
-        [Weak = TWeakObjectPtr<ASCVehicle>(this), LiftIndex] {
-            if (ASCVehicle* Self = Weak.Get()) Self->EndLiftControl(LiftIndex, TEXT("lost"));
+        [Weak = TWeakObjectPtr<ASCVehicle>(this), LiftIndex, ClaimId] {
+            ASCVehicle* Self = Weak.Get();
+            const FLiftGrant* G = Self ? Self->LiftGrants.Find(LiftIndex) : nullptr;
+            if (G && G->ClaimId == ClaimId) Self->EndLiftControl(LiftIndex, TEXT("lost")); // review r8 #8: only its own claim
         });
     return true;
 }

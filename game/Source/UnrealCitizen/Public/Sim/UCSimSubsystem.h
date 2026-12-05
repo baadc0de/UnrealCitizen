@@ -330,12 +330,14 @@ private:
     /** Review r6: queued lifecycle broadcasts and publications (Epoch: the session they belong to). */
     struct FSimDelivery
     {
-        enum class EKind : uint8 { Failed, Refused, Publication, RemoveInstance };
+        enum class EKind : uint8 { Failed, Refused, Publication, RemoveInstance, Call };
         uint64 Seq = 0, Epoch = 0;
         EKind Kind = EKind::Failed;
         TSharedPtr<FUCSimView> View;
         /** RemoveInstance: the viewer instance of a placement that ended (its actor removed, the viewer notified). */
         int32 Instance = 0;
+        /** Call: an answer owed to outside code (a surviving vehicle's settled door order). */
+        TFunction<void()> Call;
     };
     TArray<FSimDelivery> Deliveries;
     bool bDelivering = false, bHoldDeliveries = false, bShuttingDown = false, bShutdownDone = false;
@@ -343,6 +345,9 @@ private:
     void Post(FSimDelivery::EKind Kind);
     /** Review r7 #4: a placement's viewer instance removed at the delivery point (the viewer notifies its subscribers there). */
     void PostRemoveInstance(int32 Instance);
+    /** Review r8 (I2): the one epoch-change reset, where a replacement session is adopted: every surviving vehicle settles
+     *  what it carries for the session that ended; their answers are queued. */
+    void SettleSurvivingVehicles();
     bool DeliverOne();
     /** The lifecycle requests deferred while an operation was on the stack (true when one was applied). */
     /** Review r7 #7, r8: the pending failure's place in the delivery order (applied once what was queued before it is

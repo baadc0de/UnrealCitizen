@@ -211,6 +211,8 @@ struct FSCShipDoor
     /** Review r6 #12: the arbiter session the accepted cargo transition was decided in (0: none, a local arbiter): a relock
      *  outliving that session is consumed, never written through a later one. */
     uint64 CargoRelockSession = 0;
+    /** Review r8 #5: the arbiter session whose accepted close left the secure lock pending (0: none, a local arbiter). */
+    uint64 SecureSession = 0;
     /** Strict (review r4 #9): the registrar epoch the pending relock is bound to — its accepted cargo transition's, then each
      *  of its own writes' terminal. A snapshot at another epoch shows a superseding write: the relock is consumed, and the
      *  door stays as that write left it. Not saved. */
@@ -578,8 +580,16 @@ public:
         /** The state last published under this grant (its revision counts every publish). */
         FSCLiftIntent Published;
         bool bPublished = false;
+        /** Review r8 #8: this claim's identity: its completion and its loss act only on the grant that still carries it. */
+        uint64 ClaimId = 0;
     };
     TMap<int32, FLiftGrant> LiftGrants;
+    uint64 NextLiftClaim = 0;
+    /** Review r8 (I2): an arbiter session ended (a replacement was adopted): everything this vehicle carries for it is settled
+     *  (door orders made in a session, with their waiters; a pending secure lock or cargo relock armed in one; lift claims),
+     *  with no outside code run here: the waiters' answers go to OutAnswers for the owner's delivery point. Returns how many
+     *  items were settled. */
+    int32 SettleArbiterSession(TArray<TFunction<void()>>& OutAnswers);
     /** A follower's view of a lift another actor operates: the authoritative revision (epoch and value), whether this
      *  instance applied it, and when it may next send a diverged carriage to the final stop. */
     struct FLiftFollow

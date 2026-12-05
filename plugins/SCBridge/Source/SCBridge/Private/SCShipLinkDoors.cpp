@@ -514,6 +514,13 @@ TOptional<FString> ASCVehicle::EnqueueDoorGrant(int32 Index, FDoorGrant&& Grant)
     // A stable id for the order: its outcome, and its correction's, complete this order and no other.
     Grant.OrderId = ++NextDoorOrderId;
     Grant.Session = SCGrants::ForNew(this).SessionGeneration(); // review r7 #12: stamped with its session
+    // Review r8 #7 (I2): a shared door's order made while its arbiter has no live session belongs to none: refused here, never
+    // carried into the next session (the immediate, local arbiter takes it as before).
+    if (SCGrants::ForNew(this).IsShared() && !Grant.Session)
+    {
+        for (const TFunction<void(const FString&)>& W : Grant.Waiters) W(TEXT("Grant service unavailable"));
+        return FString(TEXT("Grant service unavailable"));
+    }
     // Behind a pending one it waits its turn. One for the same action joins the last queued, if it would end the same way
     // (the same lift consequence under the same lift fence, or neither): a dropped lift consequence takes no other order.
     if (TArray<FDoorGrant>* Queue = DoorGrants.Find(Index))
@@ -774,7 +781,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
             {
                 Self->ShipDoors[Index].bCargoRelock = true;
                 Self->ShipDoors[Index].CargoRelockEpoch = O.Epoch; // review r4 #9: bound to the transition it follows
-                Self->ShipDoors[Index].CargoRelockSession = SCGrants::For(Self).SessionGeneration(); // review r6 #12: and its session
+                Self->ShipDoors[Index].CargoRelockSession = Head.Session; // review r6 #12, r8 #6: the session of the order it follows
             }
             Result = Head.bPlay
                 ? (Self->PlayDoor(Index, Head.bPlayOpen, Head.Speed, 0, Head.Actor, {}, Head.bCargoAccess) ? FString() : FString(TEXT("Door cannot move")))
@@ -927,7 +934,11 @@ TArray<FSCShipDoorResult> ASCVehicle::SecureShip(FName Actor)
             if (ASCVehicle* Self = Weak.Get(); Self && !Why.IsEmpty() && Self->ShipDoors.IsValidIndex(Id)) Self->ShipDoors[Id].bSecurePending = false;
         });
         if (!Result.Refusal.IsEmpty()) continue;
-        if (IsDoorPlaying(Id) || IsDoorGrantPending(Id)) Door.bSecurePending = Result.bPending = true;
+        if (IsDoorPlaying(Id) || IsDoorGrantPending(Id))
+        {
+            Door.bSecurePending = Result.bPending = true;
+            Door.SecureSession = SCGrants::For(this).SessionGeneration(); // review r8 #5: its session, settled when it ends
+        }
         else RequestDoorGrant(Id, ESCShipDoorAction::Lock, Actor, {}, {}, false);
     }
     return Results;
@@ -965,6 +976,52 @@ FString ASCVehicle::DoorInUse(int32 Index) const
     for (const auto& [Name, Query] : DoorUseQueries())
         if (FString Why = Query(*this, Index); !Why.IsEmpty()) return Why;
     return FString();
+}
+
+int32 ASCVehicle::SettleArbiterSession(TArray<TFunction<void()>>& OutAnswers)
+{
+    int32 Settled = 0;
+    // Door orders made in a session (each stamped): with their waiters (answered at the owner's delivery point). An order
+    // of the local arbiter (stamp 0) is untouched. A write of one still in flight is answered by its arbiter later; its
+    // completion finds no order of its id and does nothing.
+    for (auto It = DoorGrants.CreateIterator(); It; ++It)
+    {
+        TArray<FDoorGrant>& Queue = It.Value();
+        for (int32 I = Queue.Num() - 1; I >= 0; --I)
+        {
+            if (!Queue[I].Session) continue;
+            for (const TFunction<void(const FString&)>& W : Queue[I].Waiters)
+                OutAnswers.Add([W] { W(TEXT("Grant session ended")); });
+            Queue.RemoveAt(I);
+            ++Settled;
+        }
+        if (Queue.IsEmpty()) It.RemoveCurrent();
+    }
+    for (FShipDoor& Door : ShipDoors)
+    {
+        if (Door.bSecurePending && Door.SecureSession)
+        {
+            Door.bSecurePending = false;
+            Door.SecureSession = 0;
+            ++Settled;
+        }
+        if (Door.bCargoRelock && Door.CargoRelockSession)
+        {
+            Door.bCargoRelock = false;
+            Door.CargoRelockSession = 0;
+            ++Settled;
+        }
+    }
+    // Lift claims (every entry is a shared arbiter's): their inputs dropped, never applied in the next session; a late
+    // completion or loss of one matches no claim (r8 #8).
+    Settled += LiftGrants.Num();
+    LiftGrants.Reset();
+    if (Settled)
+    {
+        UE_LOG(LogTemp, Display, TEXT("ARBITER_SESSION_SETTLED vehicle=%s items=%d answers=%d"), *GetName(), Settled, OutAnswers.Num());
+        UpdateTickEnabled();
+    }
+    return Settled;
 }
 
 void ASCVehicle::RestoreCargoDoorLocks()

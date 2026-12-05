@@ -98,6 +98,8 @@ class FRecordingArbiter final : public ISCArbiter
 public:
     TArray<int64> Writes;
     bool IsShared() const override { return true; }
+    // A live session (review r8 #7: a shared arbiter without one refuses door orders at enqueue).
+    uint64 SessionGeneration() const override { return 1; }
     uint64 Actor() const override { return 7; }
     uint64 Claim(const FSCGrantKey&, FSCGrantDone Done, FSCGrantLost) override { return Answer(Done, true); }
     uint64 Release(const FSCGrantKey&, FSCGrantDone Done) override { return Answer(Done, true); }

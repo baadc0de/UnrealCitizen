@@ -276,9 +276,15 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
     // cargo transition alone (IssueDoorGrant), never from the rendered lock after a playback.
     if (bOwnerCargoOpen && IsDoorLocked(Index) && !IsStrictDoor(Index))
     {
+        // Review r8 #6 (I2): the session is read before the unlock's delegates run and checked after them: a session that
+        // ended meanwhile (a subscriber restarted it) arms no relock, and none is ever stamped with the replacement's.
+        const uint64 Session = SCGrants::For(this).SessionGeneration();
         SetDoorLocked(Index, false);
-        ShipDoors[Index].bCargoRelock = true;
-        ShipDoors[Index].CargoRelockSession = SCGrants::For(this).SessionGeneration(); // review r7 #13: and its session
+        if (SCGrants::For(this).SessionGeneration() == Session)
+        {
+            ShipDoors[Index].bCargoRelock = true;
+            ShipDoors[Index].CargoRelockSession = Session; // review r7 #13: and its session
+        }
     }
     FragmentTargets.Add({Rig, D.Fragment}, bOpen ? D.OpenTag : D.CloseTag);
     UnsettledTargets.Remove({Rig, D.Fragment});    if (!ScreenFaces.IsEmpty()) RefreshPanelScreens();

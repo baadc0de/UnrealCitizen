@@ -400,6 +400,9 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
         UE_LOG(LogUCSimSession, Log, TEXT("%s"), *OpenLine);
     }
     if (Session) OnSessionOpened.Broadcast(*this);
+    // Review r8 (I2): the epoch changed here: what surviving vehicles carry for the ended session is settled (the request map,
+    // and with it every /sim/wait pin, was reset above).
+    SettleSurvivingVehicles();
     return Session.IsValid();
 }
 
@@ -515,6 +518,31 @@ void UUCSimSubsystem::PostLatch()
     if (Session && bDebugWanted && !Debug.IsValid()) SetDebug(true, DebugAt, DebugScale);
 }
 
+void UUCSimSubsystem::SettleSurvivingVehicles()
+{
+    UWorld* World = GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr;
+    USCViewerSubsystem* Viewer = World ? USCViewerSubsystem::Get(World) : nullptr;
+    if (!Viewer) return;
+    TArray<ASCVehicle*> Vehicles = Viewer->GetVehicles();
+    if (ASCVehicle* Env = Viewer->GetEnvironment()) Vehicles.AddUnique(Env);
+    TArray<TFunction<void()>> Answers;
+    int32 Settled = 0;
+    for (ASCVehicle* V : Vehicles)
+        if (V) Settled += V->SettleArbiterSession(Answers);
+    for (TFunction<void()>& A : Answers)
+    {
+        FSimDelivery D;
+        D.Seq = NextDeliveryOrder();
+        D.Epoch = SimEpoch;
+        D.Kind = FSimDelivery::EKind::Call;
+        D.Call = MoveTemp(A);
+        Deliveries.Add(MoveTemp(D));
+    }
+    if (Settled)
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION epoch reset session_epoch=%llu: %d item(s) of surviving vehicles settled, %d answer(s) queued"),
+               (unsigned long long)SimEpoch, Settled, Answers.Num());
+}
+
 void UUCSimSubsystem::PostRemoveInstance(int32 Instance)
 {
     FSimDelivery D;
@@ -545,6 +573,7 @@ bool UUCSimSubsystem::DeliverOne()
     // Lifecycle notices: delivered once, whatever opened since (the run that depended on that session fails).
     case FSimDelivery::EKind::Failed: OnSessionFailed.Broadcast(*this); break;
     case FSimDelivery::EKind::Refused: OnOpenRefused.Broadcast(*this); break;
+    case FSimDelivery::EKind::Call: D.Call(); break; // an answer owed to outside code, whatever opened since
     case FSimDelivery::EKind::RemoveInstance:
         // Whatever session opened since: the placement's ownership ended with its own.
         if (USCViewerSubsystem* Viewer = GetGameInstance() ? USCViewerSubsystem::Get(GetGameInstance()->GetWorld()) : nullptr)
