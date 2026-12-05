@@ -210,7 +210,8 @@ public:
                 if (!Sim) return Fail(TEXT("the session went away"));
                 if (Sim->Generation() != Generation)
                 {
-                    if (Request) Sim->UnpinRequest(Entity, Request);
+                    // Review r7 #14: the request map is the replacement's now (reset at its adoption, its ids from one again):
+                    // this wait's pin went with the old map, and the replacement's records are not touched.
                     return Fail(FString::Printf(TEXT("the session was restarted (generation %llu, now %llu)"), (unsigned long long)Generation,
                                                 (unsigned long long)Sim->Generation()));
                 }
