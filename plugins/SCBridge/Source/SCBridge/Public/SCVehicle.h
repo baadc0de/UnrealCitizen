@@ -875,6 +875,9 @@ private:
         uint64 LiftFence = 0;
         /** A stable id: its outcome and its correction's complete this order only. */
         uint64 OrderId = 0;
+        /** Review r7 #12: the arbiter session it was made in (0: none, or an arbiter without sessions): an order of another
+         *  session is settled ("Grant session ended"), never written through a later one. */
+        uint64 Session = 0;
         /** The owner's cargo open of a locked door: written as open and unlocked. */
         bool bCargoUnlock = false;
         /** WP-F9 §5: the write's fence when the order was made from an observed registrar snapshot (unset: the snapshot

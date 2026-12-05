@@ -513,6 +513,7 @@ TOptional<FString> ASCVehicle::EnqueueDoorGrant(int32 Index, FDoorGrant&& Grant)
     }
     // A stable id for the order: its outcome, and its correction's, complete this order and no other.
     Grant.OrderId = ++NextDoorOrderId;
+    Grant.Session = SCGrants::ForNew(this).SessionGeneration(); // review r7 #12: stamped with its session
     // Behind a pending one it waits its turn. One for the same action joins the last queued, if it would end the same way
     // (the same lift consequence under the same lift fence, or neither): a dropped lift consequence takes no other order.
     if (TArray<FDoorGrant>* Queue = DoorGrants.Find(Index))
@@ -520,7 +521,7 @@ TOptional<FString> ASCVehicle::EnqueueDoorGrant(int32 Index, FDoorGrant&& Grant)
         FDoorGrant& Last = Queue->Last();
         // An order with its own fence or a follow-up (a toggle, a secure close) joins none and is joined by none: its fence
         // and its continuation are its own.
-        if (Last.bPlay == Grant.bPlay && Last.Action == Grant.Action && Last.bCargoAccess == Grant.bCargoAccess && !Last.bInFlight &&
+        if (Last.bPlay == Grant.bPlay && Last.Action == Grant.Action && Last.bCargoAccess == Grant.bCargoAccess && !Last.bInFlight && Last.Session == Grant.Session &&
             Last.Lift == Grant.Lift && Last.LiftFence == Grant.LiftFence && !Last.Fence.IsSet() && !Grant.Fence.IsSet() && !Last.OnGrantedEpoch &&
             !Grant.OnGrantedEpoch)
         {
@@ -619,6 +620,16 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
         for (const TFunction<void(const FString&)>& W : Done.Waiters) W(Answer);
         Queue = DoorGrants.Find(Index);
     };
+    // Review r7 #12: orders made in another session (a restart since) are that session's: settled with their waiters before
+    // anything is written here.
+    const uint64 SessionNow = Arbiter.SessionGeneration();
+    while (Queue && !Queue->IsEmpty() && !(*Queue)[0].bInFlight && (*Queue)[0].Session && (*Queue)[0].Session != SessionNow)
+    {
+        UE_LOG(LogTemp, Display, TEXT("DOOR_GRANT door=%d id=%016llx order=%llu settled: made in session %llu, the arbiter's is now %llu"), Index,
+               (unsigned long long)Key.Id, (unsigned long long)(*Queue)[0].OrderId, (unsigned long long)(*Queue)[0].Session, (unsigned long long)SessionNow);
+        AnswerHead(TEXT("Grant session ended"));
+    }
+    if (!Queue || Queue->IsEmpty() || (*Queue)[0].bInFlight) return First;
     // The state every order is resolved from. Shared: one successfully decoded registrar snapshot (both bits and the
     // epoch), never the local door. A read that fails refuses the queued orders (no write at a guessed epoch, no no-op
     // success). The immediate arbiter: the local door, as before N5b.
