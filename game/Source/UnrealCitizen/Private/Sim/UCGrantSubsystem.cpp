@@ -1056,8 +1056,7 @@ void UUCGrantSubsystem::Latch(UWorld& World)
         {
             // Never retried forever: the stop is published now (review r6 #5); the decisions already read are delivered
             // first, then the failure is applied (the delivery point).
-            Terminal = Rc;
-            NoteTerminal(Rc, TEXT("outcome"));
+            Terminal = Rc; // noted once the decisions read before it are queued (review r7 #7: they come first)
             break;
         }
         if (Rc != UC_OK)
@@ -1080,7 +1079,7 @@ void UUCGrantSubsystem::Latch(UWorld& World)
     for (auto& [R, V] : Decided) Resolve(R, V, Epoch);
     if (Terminal)
     {
-        FailSession(Terminal, TEXT("outcome"));
+        FailSession(Terminal, TEXT("outcome")); // the stop published now, after the decisions it follows
         return;
     }
     // Releases that found the registrar busy go again, each bound to its occupancy and keeping its handle: one serviced

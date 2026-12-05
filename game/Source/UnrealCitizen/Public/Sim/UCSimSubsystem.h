@@ -342,11 +342,26 @@ private:
     void PostRemoveInstance(int32 Instance);
     bool DeliverOne();
     /** The lifecycle requests deferred while an operation was on the stack (true when one was applied). */
-    bool ApplyDeferredLifecycle();
-    bool bRestartDeferred = false, bEndBundleDeferred = false, bOpenBundleDeferred = false;
+    /** Review r7 #7, #8: the lifecycle requests deferred while an operation was on the stack, in the order they were made
+     *  (each with its place in the delivery order and the session it was made in); the pending failure's place too. They are
+     *  applied at the delivery point in that one order with the queued answers: a request waits only for what was queued
+     *  before it, never for what is queued after (a caller asking again on every refusal cannot postpone a failure). */
+    struct FDeferredRequest
+    {
+        enum class EKind : uint8 { EndBundle, Restart, OpenBundle };
+        uint64 Seq = 0, Epoch = 0;
+        EKind Kind = EKind::Restart;
+        FString A, B;
+    };
+    TArray<FDeferredRequest> DeferredRequests;
+    uint64 PendingFailSeq = 0;
+    void Defer(FDeferredRequest::EKind Kind, const FString& A = FString(), const FString& B = FString());
+    /** The place of the next lifecycle request in the delivery order (MAX_uint64: none), and applying it. */
+    uint64 NextLifecycleOrder() const;
+    void ApplyNextLifecycle();
     /** The last legacy open's code (review r6 #11: a refused replacement is reported with it). */
     uint32 LegacyOpenCode = UC_OK;
-    FString EndBundleWhy, DeferredPack, DeferredDigest;
+
     void FailNow(uint32 Code, const FString& Why);
     bool RestartNow();
     void EndBundleNow(const FString& Why);

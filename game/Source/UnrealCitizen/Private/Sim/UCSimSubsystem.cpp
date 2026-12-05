@@ -480,6 +480,7 @@ void UUCSimSubsystem::RequestFailSession(uint32 Code, const FString& Why)
     PendingFailCode = Code;
     PendingFailWhy = Why;
     PendingFailEpoch = SimEpoch;
+    PendingFailSeq = NextDeliveryOrder(); // review r7 #7: applied once what was queued before it is delivered
     UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_FAIL_PENDING session_epoch=%llu %s (%s): applied when the current processing returns"), (unsigned long long)SimEpoch,
            *Why, UCSim::CodeName(Code));
 }
@@ -569,30 +570,51 @@ bool UUCSimSubsystem::DeliverOne()
     return true;
 }
 
-bool UUCSimSubsystem::ApplyDeferredLifecycle()
+void UUCSimSubsystem::Defer(FDeferredRequest::EKind Kind, const FString& A, const FString& B)
 {
-    if (ApplyPendingFail()) return true;
-    if (bEndBundleDeferred)
+    FDeferredRequest Q;
+    Q.Seq = NextDeliveryOrder();
+    Q.Epoch = SimEpoch;
+    Q.Kind = Kind;
+    Q.A = A;
+    Q.B = B;
+    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_LIFECYCLE %s deferred session_epoch=%llu order=%llu: an operation is on the stack"),
+           Kind == FDeferredRequest::EKind::Restart ? TEXT("restart") : Kind == FDeferredRequest::EKind::EndBundle ? TEXT("bundle end") : TEXT("bundle open"),
+           (unsigned long long)SimEpoch, (unsigned long long)Q.Seq);
+    DeferredRequests.Add(MoveTemp(Q));
+}
+
+uint64 UUCSimSubsystem::NextLifecycleOrder() const
+{
+    const uint64 Fail = bFailPending ? PendingFailSeq : MAX_uint64;
+    const uint64 Request = DeferredRequests.IsEmpty() ? MAX_uint64 : DeferredRequests[0].Seq;
+    return FMath::Min(Fail, Request);
+}
+
+void UUCSimSubsystem::ApplyNextLifecycle()
+{
+    // Whichever comes first in the one order: the pending failure, or the oldest deferred request (each applied exactly once,
+    // in the order it was made; one made in a session that has closed since is still the instance's request).
+    if (bFailPending && (DeferredRequests.IsEmpty() || PendingFailSeq < DeferredRequests[0].Seq))
     {
-        bEndBundleDeferred = false;
-        EndBundleNow(EndBundleWhy);
-        return true;
+        if (!ApplyPendingFail()) bFailPending = false; // never left pending at the delivery point
+        return;
     }
-    if (bRestartDeferred)
+    const FDeferredRequest Q = DeferredRequests[0];
+    DeferredRequests.RemoveAt(0);
+    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_LIFECYCLE deferred request applied order=%llu made_in=%llu session_epoch=%llu"), (unsigned long long)Q.Seq,
+           (unsigned long long)Q.Epoch, (unsigned long long)SimEpoch);
+    switch (Q.Kind)
     {
-        bRestartDeferred = false;
-        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_LIFECYCLE deferred restart applied session_epoch=%llu"), (unsigned long long)SimEpoch);
-        RestartNow();
-        return true;
-    }
-    if (bOpenBundleDeferred)
+    case FDeferredRequest::EKind::EndBundle: EndBundleNow(Q.A); break;
+    case FDeferredRequest::EKind::Restart: RestartNow(); break;
+    case FDeferredRequest::EKind::OpenBundle:
     {
-        bOpenBundleDeferred = false;
         FString Error;
-        if (!OpenBundle(DeferredPack, DeferredDigest, Error)) UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE deferred bundle open refused: %s"), *Error);
-        return true;
+        if (!OpenBundle(Q.A, Q.B, Error)) UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE deferred bundle open refused: %s"), *Error);
+        break;
     }
-    return false;
+    }
 }
 
 void UUCSimSubsystem::DeliverPending()
@@ -608,12 +630,12 @@ void UUCSimSubsystem::DeliverPending()
         UUCGrantSubsystem* G = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUCGrantSubsystem>() : nullptr;
         const uint64 Mine = Deliveries.IsEmpty() ? MAX_uint64 : Deliveries[0].Seq;
         const uint64 Theirs = G ? G->NextDeliveryOrder() : MAX_uint64;
-        if (Mine == MAX_uint64 && Theirs == MAX_uint64)
-        {
-            if (!ApplyDeferredLifecycle()) return;
-            continue;
-        }
-        if (Theirs < Mine) G->DeliverOne();
+        const uint64 Life = NextLifecycleOrder();
+        const uint64 First = FMath::Min3(Mine, Theirs, Life);
+        if (First == MAX_uint64) return;
+        // Review r7 #7, #8: one order for answers, broadcasts and lifecycle requests alike.
+        if (First == Life) ApplyNextLifecycle();
+        else if (First == Theirs) G->DeliverOne();
         else DeliverOne();
     }
     UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_DELIVERY capped at %d this frame: the rest next frame"), Cap);
@@ -625,6 +647,9 @@ void UUCSimSubsystem::Shutdown()
     bShuttingDown = true; // before any teardown callback: nothing opens again from here
     UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SHUTDOWN game_instance=%s session_epoch=%llu: closing, then settling what is queued"), *GetGameInstance()->GetName(),
            (unsigned long long)SimEpoch);
+    if (!DeferredRequests.IsEmpty())
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SHUTDOWN %d deferred lifecycle request(s) settled unapplied"), DeferredRequests.Num());
+    DeferredRequests.Reset();
     Close();
     ShutdownDrain();
     bShutdownDone = true;
@@ -704,13 +729,12 @@ void UUCSimSubsystem::CancelOpen()
 
 void UUCSimSubsystem::EndBundle(const FString& Why)
 {
-    if (!bBundle) return;
     if (InLifecycleOperation())
     {
-        bEndBundleDeferred = true; // review r6: at the delivery point
-        EndBundleWhy = Why;
+        Defer(FDeferredRequest::EKind::EndBundle, Why); // review r6, r7 #8: at the delivery point, in request order
         return;
     }
+    if (!bBundle) return;
     EndBundleNow(Why);
 }
 
@@ -761,10 +785,8 @@ bool UUCSimSubsystem::OpenBundle(const FString& PackFile, const FString& DigestH
     }
     if (InLifecycleOperation())
     {
-        // Review r6: the close it starts with waits for the delivery point.
-        bOpenBundleDeferred = true;
-        DeferredPack = PackFile;
-        DeferredDigest = DigestHex;
+        // Review r6, r7 #8: the close it starts with waits for the delivery point, in request order.
+        Defer(FDeferredRequest::EKind::OpenBundle, PackFile, DigestHex);
         return true;
     }
     // The current session closes first: the registrar attaches an actor once, so no open starts beside another.
@@ -1156,9 +1178,9 @@ bool UUCSimSubsystem::Restart()
     }
     if (InLifecycleOperation())
     {
-        // Review r6: asked for inside an operation (a ledger hook, a test holding one): applied at the delivery point.
-        bRestartDeferred = true;
-        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_LIFECYCLE restart deferred session_epoch=%llu: an operation is on the stack"), (unsigned long long)SimEpoch);
+        // Review r6, r7 #8: asked for inside an operation (a ledger hook, a test holding one): applied at the delivery point,
+        // in request order.
+        Defer(FDeferredRequest::EKind::Restart);
         return true;
     }
     return RestartNow();
