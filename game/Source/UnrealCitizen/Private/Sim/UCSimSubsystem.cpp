@@ -717,9 +717,11 @@ void UUCSimSubsystem::TickActors()
 {
     if (ActorJobs.IsEmpty() || !Session || bFailPending || Ledger.IsHalted()) return;
     USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld());
+    // The instances whose actor still stands (review r5 #7: a Ready entry whose actor was destroyed is an actor lost).
     TSet<int32> Listed;
     if (Viewer)
-        for (const FSCVehicleInstanceInfo& I : Viewer->GetVehicleInstances()) Listed.Add(I.Id);
+        for (const FSCVehicleInstanceInfo& I : Viewer->GetVehicleInstances())
+            if (I.State != ESCVehicleInstanceState::Ready || I.Actor.IsValid()) Listed.Add(I.Id);
     TArray<uint64> Tokens;
     ActorJobs.GetKeys(Tokens);
     for (const uint64 Token : Tokens)
@@ -731,7 +733,8 @@ void UUCSimSubsystem::TickActors()
         if (!P->bAwaitingRows)
         {
             // Review r4 #3: a live placement whose actor the viewer no longer lists (a reset: an unload, the next load, a
-            // world change) is torn down (a removal the viewer was asked for comes through its owner: TeardownForViewer).
+            // world change), or lists with its actor destroyed (review r5 #7), is torn down (a removal the viewer was asked
+            // for comes through its owner: TeardownForViewer).
             if (P->State == EUCPlacementState::Live && J->Instance > 0 && J->bSeen && Viewer && !Listed.Contains(J->Instance))
             {
                 UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT token=%llu id=%s: its actor (instance %d) went with the viewer; torn down"),
@@ -785,7 +788,13 @@ void UUCSimSubsystem::TickActors()
         }
         if (!Info) continue;
         J->bSeen = true;
-        if (Info->State != ESCVehicleInstanceState::Ready || !Info->Actor.IsValid()) continue;
+        if (Info->State == ESCVehicleInstanceState::Ready && !Info->Actor.IsValid())
+        {
+            // Review r5 #7: listed and Ready, its actor destroyed: never waited for (the rows can never be built).
+            Ledger.FailProven(Token, FString::Printf(TEXT("the actor of %s was destroyed"), *J->Entity));
+            continue;
+        }
+        if (Info->State != ESCVehicleInstanceState::Ready) continue;
         // The production row builder (§4.1): the prepared actor and its vehicle's content.
         TArray<TPair<uint32, FString>> Seats;
         TArray<UcShipResource> Rows;
