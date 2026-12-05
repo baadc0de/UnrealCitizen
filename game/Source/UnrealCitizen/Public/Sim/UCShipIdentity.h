@@ -126,6 +126,10 @@ public:
     /** Review r5 #6: a broken invariant halts the ledger at once — no further receipt, submission, teardown step, placement
      *  or callback of it — until the owner closes the session (the halt lasts until the next Bind). */
     bool IsHalted() const { return bHalted; }
+    /** Review r7 #11: the owner's session has a failure pending (a terminal read anywhere): nothing more of this ledger runs
+     *  (no placement processed, no registrar call) until the owner applies it. */
+    TFunction<bool()> FailurePending;
+    bool Stopped() const { return bHalted || (FailurePending && FailurePending()); }
 
     /** Tests: the next N retirements are answered UC_BUSY (registrar contention). */
     void InjectRetireBusy(int32 N) { RetireBusyInjected = FMath::Max(0, N); }

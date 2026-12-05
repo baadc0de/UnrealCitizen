@@ -242,6 +242,7 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
     LaneQueue.NextTarget = [this] { return NextTargetTick(); };
     LaneQueue.ResolvePlacement = [this](uint64 Token, uint64 Lane) { return Ledger.Resolve(Token, Lane); };
     LaneQueue.FailurePending = [this] { return bFailPending; };
+    Ledger.FailurePending = [this] { return bFailPending; }; // review r7 #11
     Ledger.Bind(Session.Get(), SimEpoch);
     AdHoc.Reset();
     Replacements.Reset();

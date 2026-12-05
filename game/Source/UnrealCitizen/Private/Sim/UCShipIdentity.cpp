@@ -66,9 +66,9 @@ bool FUCShipIdentity::Resolve(uint64 Token, uint64 Lane) const
 uint64 FUCShipIdentity::Place(uint64 RequestedId, const UcCreate& Create, TArray<UcShipResource> Rows, FName Producer, FString& OutError)
 {
     FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
-    if (!Session || Session->IsClosed() || bHalted)
+    if (!Session || Session->IsClosed() || Stopped())
     {
-        OutError = bHalted ? TEXT("the ledger is halted (a broken invariant: its session fails closed)") : TEXT("no session");
+        OutError = Stopped() ? TEXT("the ledger is stopped (its session fails closed)") : TEXT("no session");
         return 0;
     }
     if (bInDestroyObserver)
@@ -221,7 +221,7 @@ void FUCShipIdentity::OnPublication(const FUCSimPublication& Pub, bool bBaseline
     }
     for (const UcReceipt& R : Pub.Receipts)
     {
-        if (bHalted) return; // review r5 #6: no later receipt of this publication after a broken invariant
+        if (Stopped()) return; // review r5 #6, r7 #11: no later receipt after a broken invariant or a failure pending
         const uint64 Token = Reserved.FindRef(R.lane);
         FUCPlacement* P = Token ? Placements.Find(Token) : nullptr;
         if (P && P->bHasPending && P->bAdmitted && P->Pending.header.request_id == R.request_id) Matched(*P, R, Pub.Find(R.lane));
@@ -302,6 +302,7 @@ void FUCShipIdentity::Register(FUCPlacement& P)
             Teardown(P.Token, Ignored);
             return;
         }
+        if (Stopped()) return; // review r7 #11: no registrar call on a failing session (retried if it recovers)
         if (Session && Session->IsStrict())
         {
             uint64 H = 0;
@@ -398,6 +399,7 @@ void FUCShipIdentity::Retire(FUCPlacement& P)
         --RetireBusyInjected;
         Rc = UC_BUSY;
     }
+    else if (Stopped()) return; // review r7 #11: no registrar call on a failing session
     else if (Session && Session->IsStrict()) Rc = Session->Retire(P.Id, P.Generation);
     if (Rc == UC_BUSY)
     {
@@ -559,12 +561,12 @@ void FUCShipIdentity::Tick(uint64 SealedTick)
 {
     FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
     LastSealed = FMath::Max(LastSealed, SealedTick);
-    if (!Session || Session->IsClosed() || bHalted) return;
+    if (!Session || Session->IsClosed() || Stopped()) return;
     TArray<uint64> Tokens;
     Placements.GetKeys(Tokens);
     for (const uint64 Token : Tokens)
     {
-        if (bHalted) return; // review r5 #6: a broken invariant in this pass stops the rest of it
+        if (Stopped()) return; // review r5 #6, r7 #11: a broken invariant or a failure pending stops the rest of the pass
         FUCPlacement* P = Placements.Find(Token);
         if (!P || !Active(P->State)) continue;
         if (P->State == EUCPlacementState::Retiring)
@@ -602,7 +604,7 @@ void FUCShipIdentity::Tick(uint64 SealedTick)
     // Lost receipts (§3.4): the lane's latest terminal is this request's when it was read after the target.
     for (int32 I = NeedRecovery.Num() - 1; I >= 0; --I)
     {
-        if (bHalted) return;
+        if (Stopped()) return;
         FUCPlacement* P = Placements.Find(NeedRecovery[I]);
         if (!P || !P->bHasPending || !P->bAdmitted)
         {
