@@ -330,6 +330,14 @@ int32 ASCVehicle::SendInteractionIn(int32 Interior, const FString& SourceEntityI
 {
     // WP-N5b: a press that reaches a lift (its carriage or a stop) acts under that lift's grant: replayed once granted. A
     // lift's own consequences (EmittingLift) are not presses: they are delivered as they are.
+    // Review r5 #2: a press on a ship whose placement is not registered yet, or is being torn down, is refused whole: with
+    // no handle its links would otherwise reach the lift and its doors through the immediate arbiter.
+    if (SendDepth == 0 && !bLiftGrantedSend && EmittingLift == INDEX_NONE && SCGrants::RefusesNew(*this))
+    {
+        UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_PRESS_REFUSED source=%s interaction=\"%s\": the ship's placement is not registered yet or is being torn down"),
+               *SourceEntityId, *Interaction.ToString());
+        return 0;
+    }
     if (SendDepth == 0 && !bLiftGrantedSend && EmittingLift == INDEX_NONE && SCGrants::For(this).IsShared())
     {
         int32 Reached = INDEX_NONE, Deliveries = 0, CallStop = INDEX_NONE;
