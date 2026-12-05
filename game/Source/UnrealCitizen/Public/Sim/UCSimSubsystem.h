@@ -65,6 +65,21 @@ struct FUCSimView
     TArray<UcQuantum> Quantums;
 };
 
+/** Review r7 #6: the publication's subscribers, delivered one by one with their session checked before each (a subscriber
+ *  that restarts the session stops the rest of that publication's delivery). */
+struct FUCPublicationSubscribers
+{
+    FDelegateHandle AddLambda(TFunction<void(const FUCSimView&)> F)
+    {
+        const FDelegateHandle H(FDelegateHandle::GenerateNewHandle);
+        Subscribers.Emplace(H, MoveTemp(F));
+        return H;
+    }
+    void Remove(FDelegateHandle H) { Subscribers.RemoveAll([H](const TPair<FDelegateHandle, TFunction<void(const FUCSimView&)>>& S) { return S.Key == H; }); }
+    bool IsBound() const { return !Subscribers.IsEmpty(); }
+    TArray<TPair<FDelegateHandle, TFunction<void(const FUCSimView&)>>> Subscribers;
+};
+
 /** A bounded series and its percentiles. */
 struct FUCSimSeries
 {
@@ -284,8 +299,7 @@ public:
     void PostLatch();
     void Sample(UWorld& World, float DeltaSeconds);
 
-    DECLARE_MULTICAST_DELEGATE_OneParam(FOnPublication, const FUCSimView&);
-    FOnPublication OnPublication;
+    FUCPublicationSubscribers OnPublication;
 
 private:
     bool Open();

@@ -546,14 +546,25 @@ bool UUCSimSubsystem::DeliverOne()
             Viewer->DestroyOwnedVehicleInstance(D.Instance);
         break;
     case FSimDelivery::EKind::Publication:
+    {
         // A publication of a session that has closed or is failing since is not delivered: its state is that session's.
-        if (D.Epoch != SimEpoch || !Session || bFailPending)
+        // Review r7 #6: checked before each subscriber (one may restart the session), each still subscribed when called.
+        TArray<FDelegateHandle> Handles;
+        for (const auto& S : OnPublication.Subscribers) Handles.Add(S.Key);
+        for (const FDelegateHandle H : Handles)
         {
-            ++PublicationsDropped;
-            break;
+            if (D.Epoch != SimEpoch || !Session || bFailPending)
+            {
+                ++PublicationsDropped;
+                break;
+            }
+            const auto* S = OnPublication.Subscribers.FindByPredicate([H](const auto& X) { return X.Key == H; });
+            if (!S) continue;
+            const TFunction<void(const FUCSimView&)> Call = S->Value; // a copy: the subscriber may unsubscribe itself
+            Call(*D.View);
         }
-        OnPublication.Broadcast(*D.View);
         break;
+    }
     }
     return true;
 }
