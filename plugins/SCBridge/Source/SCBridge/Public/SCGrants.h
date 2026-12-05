@@ -170,13 +170,19 @@ SCBRIDGE_API ISCArbiter& For(const ASCVehicle* Ship);
 SCBRIDGE_API ISCArbiter& For(const ASCVehicle& Ship, ESCGrantKind Kind);
 /** Review r4 #4, #5: the arbiter for a NEW claim, write or use of Ship's resources: the denying one while the ship's placement
  *  is not registered yet or is being torn down (ASCVehicle::GrantGate), else For. Releases, reads and cleanup keep For. */
-SCBRIDGE_API bool RefusesNew(const ASCVehicle& Ship);
+SCBRIDGE_API bool RefusesNew(const ASCVehicle& Ship); // review r8 (I5): the actor half of the one admission gate
 SCBRIDGE_API ISCArbiter& ForNew(const ASCVehicle* Ship);
 SCBRIDGE_API ISCArbiter& ForNew(const ASCVehicle& Ship, ESCGrantKind Kind);
 /** WP-F9 §3.7, §4.3: WorldContext's game instance runs a bundle session (the application's query; false without one). */
 SCBRIDGE_API bool IsBundleWorld(const UObject* WorldContext);
 SCBRIDGE_API void SetStrictQuery(TFunction<bool(const UObject* WorldContext)> Query);
 SCBRIDGE_API void ClearStrictQuery();
+/** Review r8 (I5): the application's one admission predicate for a registered ship's resources (its placement under Handle
+ *  takes new work: claims, writes, uses). RefusesNew, and with it ForNew and every actor entry (seats, door and lift
+ *  buttons, presses), asks it for a ship with a handle; the arbiter asks the same predicate at its enqueue and before a
+ *  request's first admission. */
+SCBRIDGE_API void SetAdmissionQuery(TFunction<bool(const UObject* WorldContext, uint64 Handle)> Query);
+SCBRIDGE_API void ClearAdmissionQuery();
 /** The ship is its world's environment (its id is its request's). */
 SCBRIDGE_API bool IsEnvironment(const ASCVehicle& Ship);
 #if WITH_DEV_AUTOMATION_TESTS

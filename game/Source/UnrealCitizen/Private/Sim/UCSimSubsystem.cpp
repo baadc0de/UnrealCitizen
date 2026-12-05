@@ -506,6 +506,14 @@ bool UUCSimSubsystem::ApplyPendingFail()
     return true;
 }
 
+bool UUCSimSubsystem::ShipAdmits(uint64 Handle) const
+{
+    if (!Handle) return true;
+    for (const FUCPlacement* P : Ledger.All())
+        if (P->Handle == Handle) return P->State == EUCPlacementState::Live;
+    return true;
+}
+
 void UUCSimSubsystem::PostLatch()
 {
     // Review r7 #4: no operation on the stack here (the tick hook, after both latches): the viewer's notifications of a spawn

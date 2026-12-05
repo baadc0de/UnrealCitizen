@@ -197,6 +197,10 @@ public:
     /** Review r6: a lifecycle operation of this instance is on the stack (its latch or close, the arbiter's latch, sample or
      *  close, one of the ledger's operations): callbacks wait for the delivery point, nested lifecycle requests too. */
     bool InLifecycleOperation() const { return LifecycleDepth > 0 || Ledger.IsBusy(); }
+    /** Review r8 (I5): the one admission predicate: the placement under Handle takes new work (claims, writes, uses) only
+     *  while it is Live; a handle of no placement of this session is the registrar's to decide. Asked by the arbiter (its
+     *  enqueue and a request's first admission) and, through SCGrants::RefusesNew, by every actor entry. */
+    bool ShipAdmits(uint64 Handle) const;
     /** One lifecycle operation on the stack while it lives (the arbiter's operations hold one; tests hold one to make a
      *  nested request). */
     struct FLifecycleScope

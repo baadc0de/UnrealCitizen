@@ -1368,11 +1368,9 @@ FSCGrantKey ShipRowKey(uint64 Handle, const UcShipResource& Row)
 
 bool UUCGrantSubsystem::ShipHandleOpen(uint64 Handle) const
 {
+    // Review r8 (I5): the one admission predicate, the sim's.
     const UUCSimSubsystem* Sim = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUCSimSubsystem>() : nullptr;
-    if (!Sim || !Handle) return true;
-    for (const FUCPlacement* P : const_cast<UUCSimSubsystem*>(Sim)->Identity().All())
-        if (P->Handle == Handle) return P->State == EUCPlacementState::Live;
-    return true;
+    return !Sim || Sim->ShipAdmits(Handle);
 }
 
 bool UUCGrantSubsystem::HasShipGrants(uint64 Handle, TConstArrayView<UcShipResource> Rows) const

@@ -73,6 +73,11 @@ void Register()
         const UUCSimSubsystem* S = UUCSimSubsystem::Get(Context);
         return S && S->IsBundle();
     });
+    // Review r8 (I5): the actor entries ask the same admission predicate as the arbiter.
+    SCGrants::SetAdmissionQuery([](const UObject* Context, uint64 Handle) {
+        const UUCSimSubsystem* S = UUCSimSubsystem::Get(Context);
+        return !S || S->ShipAdmits(Handle);
+    });
 
     RegisterRpc();
     RegisterGrantRpc();
@@ -84,6 +89,7 @@ void Unregister()
     SCSimTickHooks::Remove(TEXT("UCSim"));
     SCGrants::ClearProvider();
     SCGrants::ClearStrictQuery();
+    SCGrants::ClearAdmissionQuery();
     // WP-F9 §2.1: the process registrar is destroyed only at module shutdown (every game instance is gone by now).
     UCSim::DestroyProcessRegistrar();
 }

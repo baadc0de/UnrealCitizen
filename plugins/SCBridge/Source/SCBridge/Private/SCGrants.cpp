@@ -148,6 +148,13 @@ TFunction<bool(const UObject*)>& StrictQuery()
 bool IsBundleWorld(const UObject* WorldContext) { return StrictQuery() && WorldContext && StrictQuery()(WorldContext); }
 void SetStrictQuery(TFunction<bool(const UObject*)> Query) { StrictQuery() = MoveTemp(Query); }
 void ClearStrictQuery() { StrictQuery() = nullptr; }
+TFunction<bool(const UObject*, uint64)>& AdmissionQuery()
+{
+    static TFunction<bool(const UObject*, uint64)> Query;
+    return Query;
+}
+void SetAdmissionQuery(TFunction<bool(const UObject*, uint64)> Query) { AdmissionQuery() = MoveTemp(Query); }
+void ClearAdmissionQuery() { AdmissionQuery() = nullptr; }
 
 FSCGrantKey DoorKey(const ASCVehicle& Ship, int32 Door)
 {
@@ -199,7 +206,12 @@ ISCArbiter& For(const ASCVehicle& Ship, ESCGrantKind Kind)
     return For(&Ship);
 }
 
-bool RefusesNew(const ASCVehicle& Ship) { return Ship.GrantGate != ESCGrantGate::Open; }
+bool RefusesNew(const ASCVehicle& Ship)
+{
+    // Review r8 (I5): registering (no handle yet) or leaving refuses; a registered ship asks the application's predicate.
+    if (Ship.GrantGate != ESCGrantGate::Open) return true;
+    return Ship.GrantHandle && AdmissionQuery() && !AdmissionQuery()(&Ship, Ship.GrantHandle);
+}
 ISCArbiter& ForNew(const ASCVehicle* Ship) { return Ship && RefusesNew(*Ship) ? GateArbiter() : For(Ship); }
 ISCArbiter& ForNew(const ASCVehicle& Ship, ESCGrantKind Kind) { return RefusesNew(Ship) ? GateArbiter() : For(Ship, Kind); }
 
