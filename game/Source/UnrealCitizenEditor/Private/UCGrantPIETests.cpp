@@ -121,6 +121,10 @@ struct FGate
     bool bPoisonRead = false, bPoisonSeatActive = false, bPoisonPilotGone = false;
     int32 LostBefore = 0, SeatLossesBefore = 0;
     FSCGrantKey PoisonKey;
+    /** Review r7 #3: the door and lift presentation delegates, counted with those called inside a lifecycle operation. */
+    int32 DoorCalls = 0, DoorInside = 0, LiftCalls = 0, LiftInside = 0;
+    FDelegateHandle DoorMotion;
+    TArray<TFunction<void()>> Unsubscribe;
     TWeakObjectPtr<ASCFirstPersonCharacter> PoisonPilot;
     FSCSeatGrantState PoisonSeat;
     FString Notes;
@@ -548,6 +552,35 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
     Step(this, TEXT("the winner walking again, the seat free"), 60, [S] {
         const ASCFirstPersonCharacter* Win = USCViewerSubsystem::Get(S->W[S->Winner[0]].Get())->GetFirstPerson();
         return !Win->IsSeatActive() && S->Observe(UC_SEAT, S->Seat.Id).holder == 0;
+    });
+    // Review r7 #3: from here every door motion and lift request or phase either client presents (the remote ones from the
+    // arbiter's watch) is counted, with those called inside a lifecycle operation.
+    Do([S] {
+        S->DoorMotion = ASCVehicle::OnDoorMotion.AddLambda([S](ASCVehicle* V, int32, bool, ASCVehicle::EDoorMotion) {
+            ++S->DoorCalls;
+            if (const UUCSimSubsystem* Sim = V ? UUCSimSubsystem::Get(V) : nullptr; Sim && Sim->InLifecycleOperation()) ++S->DoorInside;
+        });
+        for (int32 C = 0; C < 2; ++C)
+        {
+            const TSharedPtr<FSCLift> L = S->C2Of(C)->Lifts.IsEmpty() ? nullptr : S->C2Of(C)->Lifts[0];
+            if (!L) continue;
+            const TWeakObjectPtr<UUCSimSubsystem> Sim = UUCSimSubsystem::Get(S->W[C].Get());
+            auto Count = [S, Sim] {
+                ++S->LiftCalls;
+                if (Sim.IsValid() && Sim->InLifecycleOperation()) ++S->LiftInside;
+            };
+            const FDelegateHandle A = L->OnRequested.AddLambda([Count](int32, const FString&, FName) { Count(); });
+            const FDelegateHandle B = L->OnRequestCleared.AddLambda([Count](int32) { Count(); });
+            const FDelegateHandle Ph = L->OnPhase.AddLambda([Count](FName) { Count(); });
+            S->Unsubscribe.Add([WeakL = TWeakPtr<FSCLift>(L), A, B, Ph] {
+                if (const TSharedPtr<FSCLift> X = WeakL.Pin())
+                {
+                    X->OnRequested.Remove(A);
+                    X->OnRequestCleared.Remove(B);
+                    X->OnPhase.Remove(Ph);
+                }
+            });
+        }
     });
     // A door race through Ship Link: both clients order the C2's rear ramp to the other state in one frame. One fenced
     // write wins; the other is denied, resolved again against the winner's value (which satisfies it) and presents it.
@@ -1368,6 +1401,16 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         TestFalse(TEXT("identity: its arbiter is the immediate one"), SCGrants::For(P).IsShared());
         AddInfo(FString::Printf(TEXT("UCGRANT_GATE scenario identity slot0_reload_local=%d slot0_id=%016llx fleet_c2=%016llx"), SCGrants::IsLocal(*P),
                                 (unsigned long long)Id, (unsigned long long)SCGrants::FleetShipId(TEXT("you"), C2)));
+    });
+    Do([this, S] {
+        ASCVehicle::OnDoorMotion.Remove(S->DoorMotion);
+        for (const TFunction<void()>& U : S->Unsubscribe) U();
+        S->Unsubscribe.Reset();
+        AddInfo(FString::Printf(TEXT("UCGRANT_GATE delegates door=%d door_inside=%d lift=%d lift_inside=%d"), S->DoorCalls, S->DoorInside, S->LiftCalls, S->LiftInside));
+        TestTrue(TEXT("door motion delegates called"), S->DoorCalls > 0);
+        TestEqual(TEXT("no door motion delegate inside a lifecycle operation (review r7 #3)"), S->DoorInside, 0);
+        TestTrue(TEXT("lift delegates called"), S->LiftCalls > 0);
+        TestEqual(TEXT("no lift delegate inside a lifecycle operation (review r7 #3)"), S->LiftInside, 0);
     });
     // Session failure with a seated pilot (round four, 3): the client whose C2 is on the bay seats its first person in the
     // pilot seat; its grant session is then poisoned. It fails closed, its held grants are lost with it, and the pilot

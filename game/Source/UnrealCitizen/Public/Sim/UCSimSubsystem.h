@@ -57,6 +57,8 @@ struct FUCSimView
     UPROPERTY(BlueprintReadOnly, Category = "UCSim") int64 Serial = 0;
     UPROPERTY(BlueprintReadOnly, Category = "UCSim") FString StateHash;
     UPROPERTY(BlueprintReadOnly, Category = "UCSim") TArray<FUCSimBodyView> Bodies;
+    /** Review r7 #6: the session epoch the publication belongs to. */
+    uint64 SessionEpoch = 0;
     /** WP-F5 §2.6: every published frame (a spinning body's orientation at the publication's tick among them). */
     TArray<UcFrame> Frames;
     /** WP-F6 §8.1: every ship's quantum drive. */
@@ -189,6 +191,11 @@ public:
     void DeliverPending();
     /** The instance's one order of queued deliveries (this subsystem's and its arbiter's). */
     static uint64 NextDeliveryOrder();
+    /** Tests (review r7): the delivery point delivers nothing while held (what is queued waits; shutdown still settles it). */
+    void HoldDeliveriesForTests(bool bHold) { bHoldDeliveries = bHold; }
+    /** Tests (review r7 #8): the bundle the session runs (its pack file and digest). */
+    const FString& BundlePackForTests() const { return BundleFile; }
+    const FString& BundleDigestForTests() const { return BundleDigest; }
 
     /** WP-F9 §3.6: an ad hoc ship at a canonical pose (the RPC caller is an input source; the pose only from its parser,
      *  review r4 #12): UC_CREATE under a fresh id (64 random bits, never zero; a create DENIED because the id is live draws
@@ -302,7 +309,7 @@ private:
         TSharedPtr<FUCSimView> View;
     };
     TArray<FSimDelivery> Deliveries;
-    bool bDelivering = false;
+    bool bDelivering = false, bHoldDeliveries = false;
     int32 PublicationsDropped = 0;
     void Post(FSimDelivery::EKind Kind);
     bool DeliverOne();

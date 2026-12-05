@@ -1318,6 +1318,12 @@ bool UUCGrantSubsystem::HasShipGrants(uint64 Handle, TConstArrayView<UcShipResou
     {
         FSCGrantView V;
         bool bRead = false;
+        if (bTerminalShipRead)
+        {
+            bTerminalShipRead = false; // tests: a terminal read of this row
+            NoteTerminal(UC_POISONED, TEXT("read"));
+            return true;
+        }
         if (BusyShipReads > 0) --BusyShipReads; // tests: the registrar busy for this read
         else bRead = Read(ShipRowKey(Handle, Row), V);
         if (!bRead || V.bMine) return true;

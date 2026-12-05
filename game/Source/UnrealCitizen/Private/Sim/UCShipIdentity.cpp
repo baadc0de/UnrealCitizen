@@ -322,6 +322,7 @@ void FUCShipIdentity::Register(FUCPlacement& P)
                 return;
             }
             P.Handle = H;
+            ++RegistrationCount;
         }
         P.State = EUCPlacementState::Live;
         UE_LOG(LogUCShipIdentity, Log, TEXT("UCSIM_PLACEMENT stamped token=%llu id=%s generation=%llu handle=%llu rows=%d"), (unsigned long long)P.Token,

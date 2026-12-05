@@ -144,6 +144,8 @@ public:
     /** Producer name of the members-leave reframes. */
     static const FName ProducerLeaving;
     int32 Invariants() const { return InvariantCount; }
+    /** Tests (review r7 #11): successful registrar registrations, over every session of this ledger. */
+    int32 Registrations() const { return RegistrationCount; }
 
     /** WP-F9 §11: a create still Pending this many ticks after its first submission fails its placement. */
     static constexpr uint64 CreateAdmissionTicks = 600;
@@ -168,7 +170,7 @@ private:
     TArray<UcFrame> Frames;
     uint64 BaselineTick = 0;
     TArray<uint64> NeedRecovery;
-    int32 RetireBusyInjected = 0, RegisterBusyInjected = 0, InvariantCount = 0, StaleLeaveInjected = 0;
+    int32 RetireBusyInjected = 0, RegisterBusyInjected = 0, InvariantCount = 0, StaleLeaveInjected = 0, RegistrationCount = 0;
     bool bForeignReceipt = false, bInvariantOnPublication = false, bSkipMembersLeaving = false;
     bool bHalted = false;
     /** The fail-closed path of every broken invariant (review r5 #6): halted, then the owner told once. */

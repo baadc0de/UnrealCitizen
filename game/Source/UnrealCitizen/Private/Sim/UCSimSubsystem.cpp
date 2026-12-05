@@ -559,7 +559,7 @@ bool UUCSimSubsystem::ApplyDeferredLifecycle()
 
 void UUCSimSubsystem::DeliverPending()
 {
-    if (bDelivering) return;
+    if (bDelivering || bHoldDeliveries) return;
     // The one delivery point: never inside a lifecycle operation (the depth counter's assertion).
     if (!ensureMsgf(!InLifecycleOperation(), TEXT("UCSIM_DELIVERY inside a lifecycle operation (depth %d, ledger busy %d)"), LifecycleDepth, Ledger.IsBusy() ? 1 : 0))
         return;
@@ -1361,6 +1361,7 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
     LatestView.Tick = int64(H.tick);
     LatestView.Serial = int64(H.cursor.serial);
     LatestView.StateHash = UCSim::Hex(H.state_hash);
+    LatestView.SessionEpoch = SimEpoch;
     LatestView.Frames = Scratch.Frames;
     LatestView.Quantums = Scratch.Quantums;
     LatestView.Bodies.SetNum(Scratch.Entities.Num());

@@ -167,6 +167,10 @@ public:
     void BusyNextReleaseReads(int32 N) { BusyReleaseReads = FMath::Max(0, N); }
     /** Tests (review r6 #6): the next N registrar reads of a ship's rows in the teardown's wait report UC_BUSY. */
     void BusyNextShipReads(int32 N) { BusyShipReads = FMath::Max(0, N); }
+    /** Tests (review r7 #11): the next registrar read of a ship's rows in the teardown's wait is terminal (UC_POISONED). */
+    void TerminalNextShipRead() { bTerminalShipRead = true; }
+    /** Tests (review r7 #15): a completed record drops out of the history (as one evicted past its bound). */
+    void ForgetRecordForTests(uint64 Id) { Done.RemoveAll([Id](const FUCGrantRecord& R) { return R.Id == Id; }); }
     /** Tests (review r6 #15): loss callbacks run for Key (each holder's OnLost call, counted where it is called). */
     int32 LossesDelivered(const FSCGrantKey& Key) const { return LossCalls.FindRef(Key); }
     /** Tests: the next N grant submissions return Code without calling the library (UC_POISONED: a terminal registrar). */
@@ -318,6 +322,7 @@ private:
     uint64 NextDeferredHandle = 0;
     int32 BusyReleaseReads = 0;
     mutable int32 BusyShipReads = 0;
+    mutable bool bTerminalShipRead = false;
     TMap<FSCGrantKey, int32> LossCalls;
     uint32 SubmitCodeInjected = 0;
     int32 SubmitCodeCount = 0;
