@@ -361,6 +361,22 @@ void UUCGrantSubsystem::RegisterSeats(TConstArrayView<FSCGrantSeat> Seats)
 
 uint64 UUCGrantSubsystem::Enqueue(FUCGrantRecord&& R)
 {
+    const bool bShipKind = R.Key.Kind == ESCGrantKind::ShipSeat || R.Key.Kind == ESCGrantKind::ShipDoor || R.Key.Kind == ESCGrantKind::ShipLift;
+    if (Session && bShipKind && (R.Operation == UC_CLAIM || R.Operation == UC_USE || R.Operation == UC_SET) && !ShipHandleOpen(R.Key.Id >> 24))
+    {
+        // Review r5 #3: the handle's placement is not live (its teardown has started): every path (the runtimes, the raw
+        // route) is refused here; releases and renewals go on.
+        UE_LOG(LogUCGrant, Display, TEXT("UCGRANT_REFUSED actor=%llu %s %s %s: the ship's placement is being torn down"), (unsigned long long)ActorId,
+               OpName(R.Operation), SCGrants::KindName(R.Key.Kind), *Hex(R.Key.Id));
+        ++Count.Denied;
+        if (R.Done)
+        {
+            FSCGrantOutcome O;
+            O.Request = 0;
+            R.Done(O);
+        }
+        return 0;
+    }
     if (!Session || FailurePending())
     {
         // The session is gone (closed or failed, or failing: review r5 #6): no decision will come, and the caller is told
@@ -1148,9 +1164,33 @@ bool UnderShipHandle(const FSCGrantKey& K, uint64 Handle)
 }
 } // namespace
 
-bool UUCGrantSubsystem::HasShipGrants(uint64 Handle) const
+namespace
+{
+FSCGrantKey ShipRowKey(uint64 Handle, const UcShipResource& Row)
+{
+    const ESCGrantKind Kind = Row.kind == UC_SHIP_SEAT ? ESCGrantKind::ShipSeat : Row.kind == UC_SHIP_LIFT ? ESCGrantKind::ShipLift : ESCGrantKind::ShipDoor;
+    return {Kind, (Handle << 24) | uint64(Row.index)};
+}
+} // namespace
+
+bool UUCGrantSubsystem::ShipHandleOpen(uint64 Handle) const
+{
+    const UUCSimSubsystem* Sim = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUCSimSubsystem>() : nullptr;
+    if (!Sim || !Handle) return true;
+    for (const FUCPlacement* P : const_cast<UUCSimSubsystem*>(Sim)->Identity().All())
+        if (P->Handle == Handle) return P->State == EUCPlacementState::Live;
+    return true;
+}
+
+bool UUCGrantSubsystem::HasShipGrants(uint64 Handle, TConstArrayView<UcShipResource> Rows) const
 {
     if (!Handle) return false;
+    // Review r5 #3: what the registrar shows this actor holding under the ship, the cache aside (a raw claim's probe).
+    for (const UcShipResource& Row : Rows)
+    {
+        FSCGrantView V;
+        if (Read(ShipRowKey(Handle, Row), V) && V.bMine) return true;
+    }
     for (const TPair<FSCGrantKey, FHeld>& H : Held)
         if (UnderShipHandle(H.Key, Handle)) return true;
     // A request abandoned before it was ever sent is dropped by the pump unsent: it decides nothing.
@@ -1163,11 +1203,22 @@ bool UUCGrantSubsystem::HasShipGrants(uint64 Handle) const
     return false;
 }
 
-int32 UUCGrantSubsystem::ReleaseShipHandle(uint64 Handle)
+int32 UUCGrantSubsystem::ReleaseShipHandle(uint64 Handle, TConstArrayView<UcShipResource> Rows)
 {
     TArray<FSCGrantKey> Keys;
     for (const TPair<FSCGrantKey, FHeld>& H : Held)
         if (UnderShipHandle(H.Key, Handle)) Keys.Add(H.Key);
+    // Review r5 #3: held in the registrar by this actor, unknown to the cache (a raw claim): released under the registrar's
+    // fence (an uncached release reads it), once — not again while that release is undecided.
+    int32 Registrar = 0;
+    for (const UcShipResource& Row : Rows)
+    {
+        const FSCGrantKey K = ShipRowKey(Handle, Row);
+        FSCGrantView V;
+        if (Held.Contains(K) || Releasing.Contains(K) || IsPending(K) || !Read(K, V) || !V.bMine) continue;
+        ++Registrar;
+        Release(K);
+    }
     for (const FSCGrantKey& K : Keys)
     {
         // Release drops the cached entry with its loss callback: the holder is told here, so it never acts as holding. An
@@ -1178,10 +1229,10 @@ int32 UUCGrantSubsystem::ReleaseShipHandle(uint64 Handle)
         Release(K);
         if (Lost) Lost();
     }
-    if (Keys.Num())
-        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_LEAVING actor=%llu handle=%llu: %d held grant(s) released"), (unsigned long long)ActorId, (unsigned long long)Handle,
-               Keys.Num());
-    return Keys.Num();
+    if (Keys.Num() || Registrar)
+        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_LEAVING actor=%llu handle=%llu: %d held grant(s) released, %d found in the registrar only"),
+               (unsigned long long)ActorId, (unsigned long long)Handle, Keys.Num(), Registrar);
+    return Keys.Num() + Registrar;
 }
 
 const FUCGrantRecord* UUCGrantSubsystem::FindRecord(uint64 Id) const

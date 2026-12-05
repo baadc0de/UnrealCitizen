@@ -85,14 +85,19 @@ public:
     bool Holds(const FSCGrantKey& Key) const override { return Held.Contains(Key); }
     /** WP-F9 §3.5 teardown step 3, for grants no runtime of the ship lets go itself (the seat runtime and the vehicle's
      *  lifts release theirs through their own paths first): every ship seat, lift and door still held under incarnation
-     *  handle Handle is released, and its holder told (its loss callback, as for a lease lost). Returns how many went. */
-    int32 ReleaseShipHandle(uint64 Handle);
+     *  handle Handle is released, and its holder told (its loss callback, as for a lease lost). Review r5 #3: also what the
+     *  registrar shows this actor holding under the ship's Rows without the cache knowing (a raw claim, /grants/submit), released
+     *  under the registrar's fence. Returns how many went. */
+    int32 ReleaseShipHandle(uint64 Handle, TConstArrayView<UcShipResource> Rows = {});
     /** A terminal failure met inside a ledger operation, applied by the sim subsystem once it has returned (review r3 #1). */
     bool HasDeferredFail() const { return DeferredFailCode != 0; }
     void ApplyDeferredFail();
     /** Review r2 finding 2: a ship seat, lift or door under Handle is held, or a request for one (a claim, a release, a
      *  write, a deferred release) is still undecided. The ship's teardown waits until none is. */
-    bool HasShipGrants(uint64 Handle) const;
+    bool HasShipGrants(uint64 Handle, TConstArrayView<UcShipResource> Rows = {}) const;
+    /** Review r5 #3: a new claim, write or use of a ship resource is taken only while the handle's placement is live (not
+     *  leaving, destroying or retiring); without a placement of this session under it, the registrar decides. */
+    bool ShipHandleOpen(uint64 Handle) const;
     bool IsPending(const FSCGrantKey& Key) const override;
     bool Read(const FSCGrantKey& Key, FSCGrantView& Out) const override;
     void RegisterSeats(TConstArrayView<FSCGrantSeat> Seats) override;

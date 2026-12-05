@@ -318,8 +318,8 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
             return true;
         }
         UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>();
-        if (!G || !P.Handle || !G->HasShipGrants(P.Handle)) return false;
-        G->ReleaseShipHandle(P.Handle);
+        if (!G || !P.Handle || !G->HasShipGrants(P.Handle, P.Rows)) return false;
+        G->ReleaseShipHandle(P.Handle, P.Rows);
         OutWhat = TEXT("the grants under the ship's handle");
         return true;
     };
