@@ -95,7 +95,16 @@ public:
             uint64 Resource = 0;
             if (!G) return Reply(Fail(TEXT("no grant subsystem")));
             if (!Kind(Str(B, TEXT("kind")), K) || !Id(B, Resource)) return Reply(Fail(TEXT("kind (seat|door|pad|garage|lift|ship_seat|ship_door|ship_lift) and id (hex) are required")));
-            Reply(Okay(G->ViewJson(K, Resource)));
+            // Review r5 #13: a read that did not happen (busy, closed, a terminal code) is an error, never a zero view.
+            uint32 Code = UC_OK;
+            FObj View = G->ViewJson(K, Resource, Code);
+            if (Code != UC_OK)
+            {
+                FObj E = Fail(FString::Printf(TEXT("the registrar read returned %s"), UCSim::CodeName(Code)));
+                E->SetStringField(TEXT("code"), UCSim::CodeName(Code));
+                return Reply(E);
+            }
+            Reply(Okay(View));
         });
         Out.Add(TEXT("/grants/keys"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             // The persistent ids of this scene, as each game instance maps them: fleet (entity), the bay, ships and doors.

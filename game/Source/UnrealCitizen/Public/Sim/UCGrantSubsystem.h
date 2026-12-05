@@ -172,7 +172,9 @@ public:
     uint64 QueuePoseSample(uint64 Epoch, int64 XMm);
     const FUCGrantRecord* FindRecord(uint64 Id) const;
     TSharedRef<FJsonObject> StateJson() const;
-    TSharedRef<FJsonObject> ViewJson(ESCGrantKind Kind, uint64 Resource) const;
+    /** Review r5 #13: the registrar's view of a resource, read as every grant read is (busy retried; a terminal code fails the
+     *  session at the next latch); OutCode is the read's: anything but UC_OK is no view. */
+    TSharedRef<FJsonObject> ViewJson(ESCGrantKind Kind, uint64 Resource, uint32& OutCode) const;
 
     struct FCounts
     {

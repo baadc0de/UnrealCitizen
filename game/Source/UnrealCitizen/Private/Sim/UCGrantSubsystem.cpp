@@ -1243,13 +1243,16 @@ const FUCGrantRecord* UUCGrantSubsystem::FindRecord(uint64 Id) const
     return Queue.FindByPredicate(Is);
 }
 
-TSharedRef<FJsonObject> UUCGrantSubsystem::ViewJson(ESCGrantKind Kind, uint64 Resource) const
+TSharedRef<FJsonObject> UUCGrantSubsystem::ViewJson(ESCGrantKind Kind, uint64 Resource, uint32& OutCode) const
 {
     UcGrantView V = UCSim::Record<UcGrantView>();
     const uint32 Injected = InjectedViewCode; // tests
     InjectedViewCode = 0;
-    if (Session && !Injected) Session->GrantRead(uint32(Kind), Resource, ActorId, 0, V);
-    return ViewObject(V);
+    OutCode = Injected ? Injected : ReadView(uint32(Kind), Resource, 0, V);
+    if (Injected && IsTerminalCode(Injected) && !PendingFailure) PendingFailure = Injected;
+    TSharedRef<FJsonObject> O = ViewObject(V);
+    O->SetStringField(TEXT("code"), UCSim::CodeName(OutCode));
+    return O;
 }
 
 TSharedRef<FJsonObject> UUCGrantSubsystem::StateJson() const
