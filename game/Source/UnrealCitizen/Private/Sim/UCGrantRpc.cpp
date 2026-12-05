@@ -184,6 +184,21 @@ public:
                 const FUCGrantRecord* R = G ? G->FindRecord(Request) : nullptr;
                 FObj O = MakeShared<FJsonObject>();
                 O->SetNumberField(TEXT("request_id"), double(Request));
+                if (Settle->bDone)
+                {
+                    // Review r7 #15: decided: the reply comes from the settled answer itself (its record may have left the
+                    // bounded history), the admission ticks added while the record is still there.
+                    const FSCGrantOutcome& D = Settle->O;
+                    O->SetBoolField(TEXT("admitted"), true);
+                    O->SetNumberField(TEXT("admission_tick"), R ? double(R->Admission.tick) : 0.0);
+                    O->SetNumberField(TEXT("due_tick"), R ? double(R->Admission.due_tick) : 0.0);
+                    O->SetStringField(TEXT("terminal"), UCSim::DispositionName(D.bGranted || (R && R->Terminal == UC_GRANTED) ? UC_GRANTED : UC_DENIED));
+                    O->SetBoolField(TEXT("superseded"), D.bSuperseded);
+                    O->SetNumberField(TEXT("terminal_epoch"), double(D.Epoch));
+                    O->SetNumberField(TEXT("effective_tick"), double(D.Tick));
+                    O->SetNumberField(TEXT("holder"), double(D.Holder));
+                    return Okay(O);
+                }
                 if (!R) return Fail(TEXT("the request has no record (its session closed)"));
                 O->SetBoolField(TEXT("admitted"), R->bAdmitted);
                 O->SetNumberField(TEXT("admission_tick"), double(R->Admission.tick));
