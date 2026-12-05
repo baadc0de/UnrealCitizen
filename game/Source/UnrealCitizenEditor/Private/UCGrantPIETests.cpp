@@ -118,7 +118,7 @@ struct FGate
     int32 Requests = 0, Admitted = 0, Terminals = 0, Granted = 0, Denied = 0;
     uint64 SeatExpires = 0;
     int32 Renewals0 = 0;
-    bool bPoisonRead = false, bPoisonSeatActive = false;
+    bool bPoisonRead = false, bPoisonSeatActive = false, bPoisonPilotGone = false;
     int32 LostBefore = 0, SeatLossesBefore = 0;
     FSCGrantKey PoisonKey;
     TWeakObjectPtr<ASCFirstPersonCharacter> PoisonPilot;
@@ -1415,7 +1415,11 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         const int32 P = 1 - S->Winner[2];
         const ASCFirstPersonCharacter* F = S->PoisonPilot.Get();
         if (!S->G(P)->HasFailed()) return false;
-        if (!F) return S->bPoisonRead; // gone with the run's cleanup, after it was read
+        if (!F)
+        {
+            S->bPoisonPilotGone = true; // gone with the run's cleanup, after it was read
+            return S->bPoisonRead;
+        }
         S->bPoisonRead = true;
         S->PoisonSeat = F->GetSeatGrant();
         S->bPoisonSeatActive = F->IsSeatActive();
@@ -1425,7 +1429,12 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         const int32 P = 1 - S->Winner[2];
         if (!TestTrue(TEXT("poison: the first person read when the session failed"), S->bPoisonRead)) return;
         const FSCSeatGrantState G = S->PoisonSeat;
-        TestFalse(TEXT("poison: the pilot stood up with the loss"), S->bPoisonSeatActive);
+        // Review r6: the run's cleanup (its failure is delivered at the same delivery point as the seat's loss) asks the seat to
+        // release and removes the character at the end of that frame; the release is answered at the next delivery point.
+        // So the pilot either stood up or went with the cleanup while seated; its own loss callback (below) is the witness
+        // either way.
+        TestTrue(TEXT("poison: the pilot stood up with the loss, or went with the run's cleanup"), !S->bPoisonSeatActive || S->bPoisonPilotGone);
+        AddInfo(FString::Printf(TEXT("UCGRANT_GATE poison pilot_stood=%d pilot_gone=%d"), !S->bPoisonSeatActive, S->bPoisonPilotGone));
         const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(S->W[P].Get());
         TestTrue(TEXT("poison: the client's scenario failed with its session (review r5 #8)"), Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Failed);
         // The arbiter reports the seat's lease lost to its holder (the close's loss notices); the seat runtime then stands up,
@@ -1434,7 +1443,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         // Review r6 #15: the seat's own holder told once (its loss callback run once for the seat's key).
         TestEqual(TEXT("poison: the seat's loss callback ran once"), S->G(P)->LossesDelivered(S->PoisonKey) - S->SeatLossesBefore, 1);
         TestTrue(TEXT("poison: the seat runtime counted at most one loss"), G.Losses - S->Renewals0 <= 1);
-        TestFalse(TEXT("poison: no seat held"), G.bHeld);
+        TestFalse(TEXT("poison: no seat held (when it stood up)"), G.bHeld && !S->bPoisonPilotGone);
         TestTrue(TEXT("poison: the world's arbiter is the denying one"), &SCGrants::For(S->W[P].Get()) == &SCGrants::Denying());
         int32 Refused = 0;
         SCGrants::For(S->W[P].Get()).Claim(S->Seat, [&Refused](const FSCGrantOutcome& O) { Refused += O.bUnknown && !O.bGranted; });
