@@ -101,6 +101,16 @@ struct SCBRIDGE_API FSCPanelAim
     static FString DoorButtonOf(const TArray<FSCUiButton>& Buttons, const TArray<FSCUiStateType>& StateTypes);
 };
 /** Where a fragment's clips start (ASCVehicle::PlayFragmentAt). */
+/** WP-F9 §3.5 (review r4 #4, #5): an actor presenting an identity-ledger placement takes no new claim, write or use while its
+ *  incarnation is not registered yet (Registering: its keys would go to the immediate arbiter) or is being torn down
+ *  (Leaving: they would outlive it). SCGrants::ForNew answers them with the denying arbiter; releases go on as before. */
+enum class ESCGrantGate : uint8
+{
+    Open,
+    Registering,
+    Leaving,
+};
+
 enum class ESCFragmentStart : uint8
 {
     Begin,       // at the clip's start in its direction of play (frame 0 forward, the last frame backward)
@@ -198,6 +208,10 @@ struct FSCShipDoor
     UPROPERTY() bool bLocked = false;
     UPROPERTY() bool bSecurePending = false;
     UPROPERTY() bool bCargoRelock = false;
+    /** Strict (review r4 #9): the registrar epoch the pending relock is bound to — its accepted cargo transition's, then each
+     *  of its own writes' terminal. A snapshot at another epoch shows a superseding write: the relock is consumed, and the
+     *  door stays as that write left it. Not saved. */
+    uint64 CargoRelockEpoch = 0;
     UPROPERTY() bool bActorOpenedWithoutAccess = false; // checked by the RPC state journal
     UPROPERTY() bool bRamp = false;
     UPROPERTY() TArray<FSCShipDoorGroundProbes> GroundProbes;
@@ -275,26 +289,57 @@ public:
                           TFunction<void(const FString& Result)> OnOutcome = {});
     /** OrderShipDoor without its refusal (bCheck false: a secure-ship lock, a cargo relock) or with it. */
     FString RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
-                             TFunction<void(const FString&)> OnOutcome, bool bCheck);
+                             TFunction<void(const FString&)> OnOutcome, bool bCheck, TOptional<uint64> FenceEpoch = {},
+                             TFunction<void(uint64 TerminalEpoch)> OnGrantedEpoch = {}, bool bOnlyAfterOwnWrite = false);
+    /** WP-F9 §5 (toggles), review r2 finding 4: a toggle press on door Index (open/close, or lock/unlock with bLockControl).
+     *  Strict: decided and fenced on one registrar snapshot (a competing write since fails the order's fence) and refused
+     *  when that snapshot is unavailable, never decided from the rendered rig. Otherwise the rendered state, as before.
+     *  Returns OrderShipDoor's result ("" when pending or done). */
+    FString ToggleShipDoor(int32 Index, bool bLockControl, FName Actor, const TOptional<FVector>& LocalUse = {});
+    /** WP-F9 §5: the vehicle's doors are written strictly (a bundle world's shared door: a registered ship's, an
+     *  environment's): every write's value and trigger come from an input, an accepted order or the registrar's state. */
+    bool IsStrictDoor(int32 Index) const;
     /** A door order of this vehicle is waiting for its grant. */
     bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index); }
     /** Corrective door writes (a granted write the door did not take as written) and those denied because a later write won. */
     int32 DoorCorrections = 0, DoorCorrectionsDenied = 0;
+    /** WP-F9 §5: strict doors whose presentation did not take a granted target (reported, never written back). */
+    int32 DoorPresentationFailures = 0;
     /** Tests: receives each corrective door write instead of it being submitted at once (Submit sends it). */
     static TFunction<void(TFunction<void()> Submit)> DoorCorrectionTestHook;
+    /** Tests (WP-F9 §5's negative controls): true makes PlayDoor refuse that door (a presentation that cannot take its
+     *  granted target). */
+    static TFunction<bool(const ASCVehicle&, int32 Door)> PlayDoorRefuseTestHook;
+    /** Tests (WP-F9 §5 controls): called when a strict close's grant arrives, before its lock is requested at the close's
+     *  terminal epoch (a second client's write can land there). */
+    static TFunction<void(const ASCVehicle&, int32 Door, uint64 TerminalEpoch)> BeforeTerminalLockTestHook;
+    /** Tests (WP-F9 review r2): the next N registrar snapshot reads of a door fail (unavailable, as when a step holds the
+     *  session). */
+    static int32 FailDoorSnapshotReadsForTests;
+    /** Tests (WP-F9 §5's presentation-derived value): true makes a door order's write carry the door's rendered state
+     *  instead of its target, at the production write site. */
+    static TFunction<bool(const ASCVehicle&, int32 Door)> PresentedWriteTestHook;
     /** Present a door state another actor was granted (no refusal, no grant): play it open or closed, lock or unlock. */
     bool ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked);
     /** WP-N5b: PlayDoor under the door's fence (a cargo access open or close, a door an interaction delivers): queued with the
      *  door's orders, played when its target is granted. With the immediate arbiter it plays inside the call (the result is
      *  PlayDoor's); with a shared one true means pending. */
     bool FencedDoorPlay(int32 Index, bool bOpen, FName Actor = NAME_None, bool bCargoAccess = false, float Speed = 0.f,
-                        TFunction<void(const FString& Result)> OnOutcome = {});
+                        TFunction<void(const FString& Result)> OnOutcome = {}, TOptional<uint64> FenceEpoch = {});
     /** Incremented by ResetPose: every door is back at its authored rest and the granted states are presented again. */
     int32 PoseGeneration = 0;
     /** WP-N5b: the persistent ship id, assigned once at placement (SCGrants::ShipId) and kept for the actor's lifetime. */
     uint64 GrantShipId = 0;
     /** WP-N5b: no persistent identity (spawned ad hoc): its resources use the immediate arbiter (SCGrants::IsLocal). */
     bool bGrantLocal = false;
+    /** WP-F9 §3.1, §4.1: the canonical incarnation stamped by the identity ledger after its matched APPLIED and its
+     *  registration (0: none), and the registrar handle its seats, doors and lifts are keyed under (ids
+     *  (handle << 24) | index: a seat's index in the vehicle's complete pose array, a door's or lift's ordinal). */
+    uint64 GrantShipGeneration = 0, GrantHandle = 0;
+    /** Review r4 #4, #5: whether new claims, writes and uses of its resources are taken (ESCGrantGate). */
+    ESCGrantGate GrantGate = ESCGrantGate::Open;
+    /** WP-F9 §4.1: each registered seat row's pose id (lower case) to its pose index, from the production row builder. */
+    TMap<FString, uint32> GrantSeatLocal;
     TArray<FSCShipDoorResult> SecureShip(FName Actor);
     void FinishSecureOrders();
     void RestoreCargoDoorLocks();
@@ -487,7 +532,17 @@ public:
      *  (inputs queue meanwhile; a denial drops them: another actor operates the lift). The carriage's doors and its own moves
      *  are consequences under that grant. The holder publishes every change of the lift's state (PublishHeldLifts); the lift
      *  is released once it is idle. Returns Apply's result, or true while pending. */
-    bool LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR* What);
+    bool LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR* What, int32 CallStop = INDEX_NONE);
+    /** The input mappings of a lift's panels (review r4 #11), shared by the console orders and the controls: a carriage
+     *  slot (its floor panel's "From Elevator call <stop>", a node's ascent or descent request) is a call of the stop the
+     *  slot names; the door orders (open, close) call no stop. */
+    bool LiftRequestInput(int32 LiftIndex, FName CarriageSlot, const TCHAR* What);
+    bool LiftDoorsInput(int32 LiftIndex, bool bOpen, const TCHAR* What);
+    /** WP-F9 §5 (strict lifts), review r3 #5: an input's call written to the registrar under the held lift's fence (the
+     *  lease's value is the holder's calls, never the runtime's state), and the lease renewed by it. CallStop: the stop
+     *  the input asks for; INDEX_NONE (an input that asks for no stop: the doors' orders) writes and renews nothing. */
+    void WriteLiftCall(int32 LiftIndex, int32 CallStop);
+    int32 LiftCalls = 0;
     /** Reconcile lift LiftIndex with another actor's authoritative state (View: the registrar's, at 10 Hz): a new revision's
      *  stops are requested locally and the local ones it does not hold are cancelled; it is acknowledged only once applied
      *  (tried again otherwise). A follower that ended elsewhere than the authoritative final stop (a blocked leg, a missed
@@ -510,6 +565,9 @@ public:
     {
         bool bPending = false, bHeld = false;
         TArray<TFunction<bool()>> Inputs;
+        /** The stops the queued inputs ask for (written as calls once granted), and the calls written under this grant. */
+        TArray<int32> InputStops;
+        uint32 Calls = 0;
         /** Releases the lift (or abandons its claim in flight) through the arbiter that granted it: the vehicle's teardown. */
         FSCGrantReleaser Release;
         /** The lift lease's fence (its grant's terminal epoch). */
@@ -531,6 +589,9 @@ public:
     TMap<int32, FLiftFollow> LiftFollows;
     /** Counts for the tests and /state: lift states published as holder, followers sent to the final stop again. */
     int32 LiftPublishes = 0, LiftRecoveries = 0, LiftDoorFollows = 0;
+    /** WP-F9 §5 (lift consequences): a blocked leg's door deliveries made again (RedeliverDoorLinks), and door deliveries a
+     *  lift emitted (its arrival's interactions): counted, whether they wrote or only presented. */
+    int32 LiftDoorRedeliveries = 0, LiftDoorEmissions = 0;
     /** The lift's state as its holder publishes it. */
     FSCLiftIntent LiftIntent(int32 LiftIndex) const;
     /** The holder lost the lift (lease expired, renewal denied, another holder seen) or was denied it: local control ends
@@ -813,6 +874,15 @@ private:
         uint64 OrderId = 0;
         /** The owner's cargo open of a locked door: written as open and unlocked. */
         bool bCargoUnlock = false;
+        /** WP-F9 §5: the write's fence when the order was made from an observed registrar snapshot (unset: the snapshot
+         *  read at issue; zero is a fence, the epoch of a door never written: review r2 finding 3), and a call with its
+         *  terminal epoch once granted, or with the epoch of the snapshot that already satisfies it (a secure order's lock
+         *  after its close; review r2 finding 5). */
+        TOptional<uint64> Fence;
+        TFunction<void(uint64)> OnGrantedEpoch;
+        /** Review r4 #9: OnGrantedEpoch only after this order's own accepted write, never when a snapshot or another actor's
+         *  write satisfies it (the cargo relock's close: a competing write consumes the relock instead). */
+        bool bOnlyAfterOwnWrite = false;
         TArray<TFunction<void(const FString&)>> Waiters;
     };
     TMap<int32, TArray<FDoorGrant>> DoorGrants;

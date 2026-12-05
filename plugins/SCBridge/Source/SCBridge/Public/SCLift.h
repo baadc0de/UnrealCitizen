@@ -296,4 +296,9 @@ struct SCBRIDGE_API FSCInteractionNetwork
     static bool DoorVerb(FName Slot, bool& bOpen, bool& bToggle);
     /** `From Elevator call <N>` / `Request descent from <N>` / `Request ascent from <N>` -> N and direction (0 none). */
     static bool StopSlot(FName Slot, int32& Stop, int32& Direction);
+    /** Review r4 #11, the one mapping from a lift input to its call: the stop an input delivered to a lift asks for, or
+     *  INDEX_NONE for one that asks for none (a door order, a cancel). NodeStop INDEX_NONE: the carriage, whose stop slots
+     *  name it (StopSlot); else a stop's node, whose ascent and descent requests call that stop. The press path, the
+     *  console orders and the controls all go through it. */
+    static int32 CallOf(FName TargetSlot, int32 NodeStop = INDEX_NONE);
 };

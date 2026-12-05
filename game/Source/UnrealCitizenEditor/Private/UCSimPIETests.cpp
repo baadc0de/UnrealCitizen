@@ -57,11 +57,14 @@ TArray<UWorld*> PieWorlds()
 }
 UUCSimSubsystem* SimOf(UWorld* W) { return W && W->GetGameInstance() ? W->GetGameInstance()->GetSubsystem<UUCSimSubsystem>() : nullptr; }
 void Threads(int32& Process, int32& Sim) { UCSim::CountThreads(Process, Sim); }
-/** WP-N5b: each game instance holds its toy session and its grant session (attached to the shared registrar). */
+/** WP-F9 §2.2: each game instance holds one session (bound to the process registrar; the toy content in it in these
+ *  tests), and the arbiter submits through it. */
 int32 PerClient() { return 1 + UUCGrantSubsystem::SessionsPerGameInstance(); }
 
 void StartPIE(int32 Clients)
 {
+    // WP-F9 §2.2: N1's toy content runs only under -UCSimToy and in its tests.
+    UUCSimSubsystem::SetToyForTests(true);
     FRequestPlaySessionParams Params;
     Params.WorldType = EPlaySessionWorldType::PlayInEditor;
     Params.SessionDestination = EPlaySessionDestinationType::InProcess;
@@ -222,7 +225,7 @@ bool FUCSimPIELifetimeTest::RunTest(const FString&)
             if (!S) return;
             int32 P = 0, Sim = 0;
             Threads(P, Sim);
-            TestEqual(TEXT("one toy and one grant session"), UCSim::LiveSessions(), PerClient());
+            TestEqual(TEXT("one session per game instance"), UCSim::LiveSessions(), PerClient());
             TestEqual(TEXT("two workers per session"), Sim, *BaseSim + 2 * PerClient());
             TestFalse(TEXT("a new session each PIE"), R->Epochs.Contains(R->Epoch));
             R->Epochs.Add(R->Epoch);
@@ -291,7 +294,7 @@ bool FUCSimPIETwoClientsTest::RunTest(const FString&)
         TestNotEqual(TEXT("separate game instances"), St->A->GetGameInstance(), St->B->GetGameInstance());
         TestNotEqual(TEXT("separate sessions"), A->GetSession()->Handle(), B->GetSession()->Handle());
         TestNotEqual(TEXT("separate publication epochs"), A->Epoch(), B->Epoch());
-        TestEqual(TEXT("two sessions per client"), UCSim::LiveSessions(), 2 * PerClient());
+        TestEqual(TEXT("one session per client"), UCSim::LiveSessions(), 2 * PerClient());
         TestEqual(TEXT("a scheduler and a sender per session"), Sim, *BaseSim + 4 * PerClient());
         AddInfo(FString::Printf(TEXT("UCSIM_LIFETIME two_clients epochs=%llu,%llu threads=%d ucsim_threads=%d"), (unsigned long long)A->Epoch(),
                                 (unsigned long long)B->Epoch(), P, Sim));
@@ -366,6 +369,9 @@ bool FUCSimPIERestartAfterBusyTest::RunTest(const FString&)
         TestEqual(TEXT("a new generation"), S->Generation(), St->Generation + 1);
         S->InjectBusySubmits(0);
         S->ResetMetrics();
+        // A replacement starts without the driver (WP-F9 review r3 #12): it is started again on the new toy session.
+        TestFalse(TEXT("the replacement starts without the driver"), S->IsDriving());
+        TestTrue(TEXT("the driver started on the new toy session"), S->SetDriver(true));
         AddInfo(FString::Printf(TEXT("UCSIM_RESTART kept=%d generation %llu -> %llu"), Kept, (unsigned long long)St->Generation,
                                 (unsigned long long)S->Generation()));
     });

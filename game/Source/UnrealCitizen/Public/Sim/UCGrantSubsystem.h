@@ -37,6 +37,8 @@ struct FUCGrantRecord
     int32 Group = 0;
     UcGrantAdmission Admission{};
     bool bAdmitted = false;
+    /** Counted in the audit (its first UC_ACCEPTED return). */
+    bool bAudited = false;
     uint32 Terminal = 0; // UC_GRANTED / UC_DENIED once read
     int32 Terminals = 0; // times a terminal was handed out (exactly one)
     UcGrantView View{};
@@ -46,6 +48,9 @@ struct FUCGrantRecord
     bool bDropAck = false;
     /** Nobody waits for it any more (ISCArbiter::Abandon): no callback; a claim it grants is released at once. */
     bool bAbandoned = false;
+    /** WP-F9 §5: the strict write path's producer, and whether its value was derived from presentation (tests only). */
+    FName Producer;
+    bool bPresentedValue = false;
     int32 Retries = 0;
     FSCGrantDone Done;
     FSCGrantLost OnLost;
@@ -68,17 +73,43 @@ public:
     uint64 Release(const FSCGrantKey& Key, FSCGrantDone Done = {}) override;
     uint64 Write(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done) override;
     uint64 WriteAt(const FSCGrantKey& Key, int64 Value, uint64 ExpectedEpoch, FSCGrantDone Done) override;
+    uint64 WriteValueAt(const FSCGrantKey& Key, const FSCGrantValue& Value, uint64 ExpectedEpoch, FSCGrantDone Done) override;
+    uint64 UseValue(const FSCGrantKey& Key, const FSCGrantValue& Value, FSCGrantDone Done = {}) override;
+    uint64 RenewNow(const FSCGrantKey& Key) override;
+    /** The producers of admitted writes whose value was derived from presentation, since the last call (the audit's). */
+    TArray<FName> TakePresentedProducers() { return MoveTemp(PresentedProducers); }
     uint64 Use(const FSCGrantKey& Key, int64 Value, FSCGrantDone Done = {}) override;
     bool Verify(const FSCGrantKey& Key) const override;
     void Abandon(uint64 Request) override;
     FSCGrantReleaser Releaser() override;
     bool Holds(const FSCGrantKey& Key) const override { return Held.Contains(Key); }
+    /** WP-F9 §3.5 teardown step 3, for grants no runtime of the ship lets go itself (the seat runtime and the vehicle's
+     *  lifts release theirs through their own paths first): every ship seat, lift and door still held under incarnation
+     *  handle Handle is released, and its holder told (its loss callback, as for a lease lost). Review r5 #3: also what the
+     *  registrar shows this actor holding under the ship's Rows without the cache knowing (a raw claim, /grants/submit), released
+     *  under the registrar's fence. Returns how many went. */
+    int32 ReleaseShipHandle(uint64 Handle, TConstArrayView<UcShipResource> Rows = {});
+    /** A terminal failure met inside a ledger operation, applied by the sim subsystem once it has returned (review r3 #1). */
+    bool HasDeferredFail() const { return DeferredFailCode != 0; }
+    void ApplyDeferredFail();
+    /** Review r2 finding 2: a ship seat, lift or door under Handle is held, or a request for one (a claim, a release, a
+     *  write, a deferred release) is still undecided. The ship's teardown waits until none is. */
+    bool HasShipGrants(uint64 Handle, TConstArrayView<UcShipResource> Rows = {}) const;
+    /** Review r5 #3: a new claim, write or use of a ship resource is taken only while the handle's placement is live (not
+     *  leaving, destroying or retiring); without a placement of this session under it, the registrar decides. */
+    bool ShipHandleOpen(uint64 Handle) const;
     bool IsPending(const FSCGrantKey& Key) const override;
     bool Read(const FSCGrantKey& Key, FSCGrantView& Out) const override;
     void RegisterSeats(TConstArrayView<FSCGrantSeat> Seats) override;
 
-    bool IsOpen() const { return Session.IsValid(); }
-    FUCSimSession* GetSession() const { return Session.Get(); }
+    bool IsOpen() const { return Session != nullptr; }
+    FUCSimSession* GetSession() const { return Session; }
+    /** WP-F9 §4.3: the session is strict (a bundle's): ship kinds, no UC_SEAT/UC_LIFT/UC_POSE, no presentation write-back. */
+    bool IsStrict() const { return Session && bStrict; }
+    /** WP-F9 §5: first UC_ACCEPTED returns of this attachment, one per request (a counter: holistic review F9-3). */
+    int64 AuditCount() const { return AuditAccepted; }
+    /** Tests (a negative control): the legacy pose producer forced on in a strict session. */
+    void ForcePoseInStrict(bool bOn) { bForcePoseInStrict = bOn; }
     /** The process registrar's token (0: none) and the number of game instances attached to it. */
     static uint64 RegistrarToken();
     static int32 RegistrarUsers();
@@ -106,20 +137,32 @@ public:
     int32 CountWritesAfter(uint64 Id, bool bGrantedOnly = false) const;
     /** Tests: the next grant reads report Rc (a terminal session error: the session fails closed at the next latch). */
     void InjectReadFailure(uint32 Rc) { PendingFailure = Rc; }
+    /** Tests (review r5 #13): the next diagnostic view (/grants/view) reads Rc instead of the registrar. */
+    void InjectViewCode(uint32 Rc) { InjectedViewCode = Rc; }
     /** Tests: the outcome read after the next N successful ones in a latch's scan fails with UC_POISONED (-1: none). */
     void FailReadAfter(int32 N) { FailReadsAfter = N; }
     /** Tests: the next grant sessions fail to open (the fail-closed path: SCGrants::Denying). */
     static void FailNextOpens(int32 N);
     /** Requests queued or in flight (tests wait for none before asserting totals). */
     int32 Outstanding() const { return Queue.Num() + InFlight.Num(); }
-    /** Terminals handed out for request Id (exactly one once decided). */
-    int32 TerminalsOf(uint64 Id) const { return TerminalsById.FindRef(Id); }
+    /** Terminals handed out for request Id (exactly one once decided), while its record is kept (RecordHistory). */
+    int32 TerminalsOf(uint64 Id) const
+    {
+        const FUCGrantRecord* R = FindRecord(Id);
+        return R ? R->Terminals : 0;
+    }
     /** The session failed to open while grants are configured: every exclusive action is refused (fail closed). */
     bool HasFailed() const { return bOpenFailed; }
     /** Tests: hold the queue (nothing is submitted while held), and queue one walking sample at an explicit pose epoch. */
     void HoldQueue(bool bHold) { bHoldQueue = bHold; if (!bHold) Pump(); }
     /** Tests: the next N registrar reads of uncached releases report UC_BUSY (the release is deferred). */
     void BusyNextReleaseReads(int32 N) { BusyReleaseReads = FMath::Max(0, N); }
+    /** Tests: the next N grant submissions return Code without calling the library (UC_POISONED: a terminal registrar). */
+    void InjectSubmitCode(uint32 Code, int32 N)
+    {
+        SubmitCodeInjected = Code;
+        SubmitCodeCount = FMath::Max(0, N);
+    }
     /** Tests: deferred releases are not serviced while held (they wait past a later claim of the same key). */
     void HoldDeferredReleases(bool bHold) { bHoldDeferred = bHold; }
     /** Tests: forget the cached hold of Key, as when the cache dropped the entry (its release then reads the registrar). */
@@ -129,7 +172,9 @@ public:
     uint64 QueuePoseSample(uint64 Epoch, int64 XMm);
     const FUCGrantRecord* FindRecord(uint64 Id) const;
     TSharedRef<FJsonObject> StateJson() const;
-    TSharedRef<FJsonObject> ViewJson(ESCGrantKind Kind, uint64 Resource) const;
+    /** Review r5 #13: the registrar's view of a resource, read as every grant read is (busy retried; a terminal code fails the
+     *  session at the next latch); OutCode is the read's: anything but UC_OK is no view. */
+    TSharedRef<FJsonObject> ViewJson(ESCGrantKind Kind, uint64 Resource, uint32& OutCode) const;
 
     struct FCounts
     {
@@ -142,11 +187,21 @@ public:
     const FCounts& Counts() const { return Count; }
 
 private:
-    bool Open();
+    /** The sim subsystem's session events: bind to the one session, and answer what is undecided before it closes. */
+    void Bind(class UUCSimSubsystem& Sim);
+    void Unbind(class UUCSimSubsystem& Sim);
     void Close();
     uint64 Enqueue(FUCGrantRecord&& R);
     void Pump();
-    void Resolve(FUCGrantRecord& R, const UcGrantView& View);
+    /** Every decision's delivery (review r5 #1): ReadEpoch is the session it was read under; a decision of a session that is
+     *  no longer the bound one is answered unknown, once, and never installs a hold. */
+    void Resolve(FUCGrantRecord& R, const UcGrantView& View, uint64 ReadEpoch);
+    /** The bound session is still the one of epoch Epoch. */
+    bool Current(uint64 Epoch) const { return Session && SessionEpoch == Epoch; }
+    /** Nothing more is submitted: the arbiter's own deferred failure, or the instance's (review r5 #1, #6). */
+    bool FailurePending() const;
+    /** Answer what is left of a session's work (undecided callers unknown, holders told), once; Close's second half. */
+    void Drain(bool bWasBound);
     void Renew();
     void WatchDoors(UWorld& World);
     void SamplePose(UWorld& World);
@@ -163,8 +218,16 @@ private:
      *  Handle: the cancellation handle a deferred release keeps through its retries (0: none yet). */
     uint64 ReleaseBound(const FSCGrantKey& Key, uint64 Fence, uint64 Handle, FSCGrantDone InDone);
 
-    TUniquePtr<FUCSimSession> Session;
+    /** The instance's one session (owned by UUCSimSubsystem), while it is open and bound. */
+    FUCSimSession* Session = nullptr;
+    bool bStrict = false, bForcePoseInStrict = false;
+    uint64 SessionEpoch = 0;
+    int64 AuditAccepted = 0;
+    TArray<FName> PresentedProducers;
+    uint32 DeferredFailCode = 0;
+    FString DeferredFailWhere;
     uint64 ActorId = 0;
+
     uint64 MyPoseEpoch = 1;
     uint64 LastTick = 0;
     int32 NextGroup = 0;
@@ -179,7 +242,6 @@ private:
     };
     TMap<FSCGrantKey, FHeld> Held;
     TSet<FSCGrantKey> Releasing;
-    TMap<uint64, int32> TerminalsById; // terminals handed out per request id (exactly one)
     uint64 FrameCount = 0;
     uint64 LastPoseTick = 0;
     double LastHeldCheck = 0;
@@ -189,6 +251,7 @@ private:
     bool bLatchPaused = false;
     bool bWatchPaused = false;
     mutable uint32 PendingFailure = 0;
+    mutable uint32 InjectedViewCode = 0;
     int32 FailReadsAfter = -1;
     // Uncached releases that found the registrar busy: each bound to the occupancy it was asked for (its fence) and
     // carrying a handle (DeferredHandleBit set) that Abandon accepts through its retries and once it is submitted.
@@ -204,6 +267,8 @@ private:
     TMap<FSCGrantKey, uint64> LastGranted;  // the epoch of the last claim granted to this actor, per key
     uint64 NextDeferredHandle = 0;
     int32 BusyReleaseReads = 0;
+    uint32 SubmitCodeInjected = 0;
+    int32 SubmitCodeCount = 0;
     bool bHoldDeferred = false;
     bool bOpenFailed = false;
     FCounts Count;

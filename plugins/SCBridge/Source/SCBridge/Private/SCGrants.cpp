@@ -54,10 +54,12 @@ private:
     TSet<FSCGrantKey> Held;
 };
 
-/** Refuses everything inside the call: shared grants are configured but their session is not open (fail closed). */
+/** Refuses everything inside the call: shared grants are configured but their session is not open (fail closed); or, the
+ *  gate (review r4 #4, #5), a ship whose placement is not registered yet or is being torn down takes no new claim. */
 class FDenyingArbiter final : public ISCArbiter
 {
 public:
+    explicit FDenyingArbiter(bool bInGate = false) : bGate(bInGate) {}
     bool IsShared() const override { return true; }
     uint64 Actor() const override { return 0; }
     uint64 Claim(const FSCGrantKey& Key, FSCGrantDone Done, FSCGrantLost) override { return Refuse(Key, Done); }
@@ -71,7 +73,7 @@ public:
     void Abandon(uint64) override {}
     FSCGrantReleaser Releaser() override
     {
-        return [](const FSCGrantKey& Key, FSCGrantDone Done) { return SCGrants::Denying().Release(Key, MoveTemp(Done)); };
+        return [this](const FSCGrantKey& Key, FSCGrantDone Done) { return Release(Key, MoveTemp(Done)); }; // a static instance
     }
     bool Read(const FSCGrantKey&, FSCGrantView&) const override { return false; }
     void RegisterSeats(TConstArrayView<FSCGrantSeat>) override {}
@@ -79,15 +81,23 @@ public:
 private:
     uint64 Refuse(const FSCGrantKey& Key, const FSCGrantDone& Done)
     {
-        if (++Refusals <= 8 || Refusals % 100 == 0)
+        if (bGate)
+        {
+            UE_LOG(LogSCGrants, Display, TEXT("GRANTS_GATED %s %016llx refused: the ship's placement is not registered yet or is being torn down"),
+                   SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id);
+        }
+        else if (++Refusals <= 8 || Refusals % 100 == 0)
+        {
             UE_LOG(LogSCGrants, Error, TEXT("GRANTS_UNAVAILABLE %s %016llx refused (refusals=%d): the grant session is not open"),
                    SCGrants::KindName(Key.Kind), (unsigned long long)Key.Id, Refusals);
+        }
         FSCGrantOutcome O;
         O.bImmediate = O.bUnknown = true;
         if (Done) Done(O);
         return 0;
     }
     int32 Refusals = 0;
+    bool bGate = false;
 };
 
 FImmediateArbiter& ImmediateArbiter()
@@ -98,6 +108,11 @@ FImmediateArbiter& ImmediateArbiter()
 FDenyingArbiter& DenyingArbiter()
 {
     static FDenyingArbiter A;
+    return A;
+}
+FDenyingArbiter& GateArbiter()
+{
+    static FDenyingArbiter A(/*bGate=*/true);
     return A;
 }
 TFunction<ISCArbiter*(const UObject*)>& Provider()
@@ -125,11 +140,78 @@ ISCArbiter& For(const ASCVehicle* Ship)
     return For(static_cast<const UObject*>(Ship));
 }
 
+TFunction<bool(const UObject*)>& StrictQuery()
+{
+    static TFunction<bool(const UObject*)> Q;
+    return Q;
+}
+bool IsBundleWorld(const UObject* WorldContext) { return StrictQuery() && WorldContext && StrictQuery()(WorldContext); }
+void SetStrictQuery(TFunction<bool(const UObject*)> Query) { StrictQuery() = MoveTemp(Query); }
+void ClearStrictQuery() { StrictQuery() = nullptr; }
+
+FSCGrantKey DoorKey(const ASCVehicle& Ship, int32 Door)
+{
+    if (Ship.GrantHandle && Door >= 0) return {ESCGrantKind::ShipDoor, (Ship.GrantHandle << 24) | uint64(uint32(Door))};
+    return {ESCGrantKind::Door, DoorId(Ship, Door)};
+}
+FSCGrantKey LiftKey(const ASCVehicle& Ship, int32 Lift)
+{
+    if (Ship.GrantHandle && Lift >= 0) return {ESCGrantKind::ShipLift, (Ship.GrantHandle << 24) | uint64(uint32(Lift))};
+    return {ESCGrantKind::Lift, LiftId(Ship, Lift)};
+}
+FString SeatPoseId(const ASCVehicle& Ship, int32 Child)
+{
+    if (!Ship.Manifest.Children.IsValidIndex(Child) || !Ship.Manifest.Children[Child].Seat.IsSet()) return FString();
+    const FSCSceneInstance& I = Ship.Manifest.Children[Child];
+    return FString::Printf(TEXT("child/%d:%s/%s"), Child, *I.EntityName, *I.Seat->Attachment.ToString());
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+TFunction<bool(const ASCVehicle&)>& EnvironmentForTests()
+{
+    static TFunction<bool(const ASCVehicle&)> Hook;
+    return Hook;
+}
+#endif
+
+bool IsEnvironment(const ASCVehicle& Ship)
+{
+#if WITH_DEV_AUTOMATION_TESTS
+    if (EnvironmentForTests() && EnvironmentForTests()(Ship)) return true;
+#endif
+    const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(&Ship);
+    return Viewer && Viewer->GetEnvironment() == &Ship;
+}
+
+ISCArbiter& For(const ASCVehicle& Ship, ESCGrantKind Kind)
+{
+    if (Kind == ESCGrantKind::Pad || Kind == ESCGrantKind::Garage) return For(static_cast<const UObject*>(&Ship));
+    // A registered canonical incarnation (WP-F9 §4): its seats, doors and lifts are its handle's, the world's arbiter.
+    if (Ship.GrantHandle) return For(static_cast<const UObject*>(&Ship));
+    if (IsBundleWorld(&Ship))
+    {
+        // An environment's doors stay shared (request-path keys, WP-N5), its lifts are local until WP-F8 Part B's
+        // canonical lifts (§4.3: a strict actor cannot key UC_LIFT).
+        if (IsEnvironment(Ship)) return Kind == ESCGrantKind::Lift ? ImmediateArbiter() : For(static_cast<const UObject*>(&Ship));
+        // Ships Unreal places have no canonical incarnation in PR 1 (§3.7): local for their seats, doors and lifts.
+        return ImmediateArbiter();
+    }
+    return For(&Ship);
+}
+
+bool RefusesNew(const ASCVehicle& Ship) { return Ship.GrantGate != ESCGrantGate::Open; }
+ISCArbiter& ForNew(const ASCVehicle* Ship) { return Ship && RefusesNew(*Ship) ? GateArbiter() : For(Ship); }
+ISCArbiter& ForNew(const ASCVehicle& Ship, ESCGrantKind Kind) { return RefusesNew(Ship) ? GateArbiter() : For(Ship, Kind); }
+
 bool IsLocal(const ASCVehicle& Ship)
 {
     ShipId(Ship); // assigns the id (and whether it is persistent) once
-    return !Ship.GrantShipId || Ship.bGrantLocal; // not assigned yet (an instance still being placed): local for now
+    if (Ship.GrantHandle) return false; // a registered canonical incarnation (WP-F9 §4)
+    if (!Ship.GrantShipId || Ship.bGrantLocal) return true; // not assigned yet (an instance still being placed): local for now
+    // WP-F9 §3.7: in a bundle world an Unreal-placed ship is local (the environment's doors stay shared: For(Ship, Kind)).
+    return IsBundleWorld(&Ship) && !IsEnvironment(Ship);
 }
+
 
 void SetProvider(TFunction<ISCArbiter*(const UObject* WorldContext)> InProvider) { Provider() = MoveTemp(InProvider); }
 void ClearProvider() { Provider() = nullptr; }
@@ -278,6 +360,9 @@ const TCHAR* KindName(ESCGrantKind Kind)
     case ESCGrantKind::Pad: return TEXT("pad");
     case ESCGrantKind::Garage: return TEXT("garage");
     case ESCGrantKind::Lift: return TEXT("lift");
+    case ESCGrantKind::ShipSeat: return TEXT("ship_seat");
+    case ESCGrantKind::ShipDoor: return TEXT("ship_door");
+    case ESCGrantKind::ShipLift: return TEXT("ship_lift");
     }
     return TEXT("unknown");
 }

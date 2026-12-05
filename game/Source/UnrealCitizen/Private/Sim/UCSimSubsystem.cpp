@@ -13,12 +13,52 @@
 #include "Misc/CoreDelegates.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/Parse.h"
+#include "Async/Async.h"
+#include "Misc/FileHelper.h"
+#include "Sim/UCGrantSubsystem.h"
+#include "SCViewerSubsystem.h"
+#include "SCVehicleInstances.h"
+#include "UCScenarioSubsystem.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogUCSimSession, Log, All);
 
 namespace
 {
 constexpr int32 SampleHistory = 16;
+/** The actors the process's game instances hold (one each, for the instance's lifetime). */
+TSet<uint64> GActors;
+bool GToyForTests = false;
+const FName ProducerToy(TEXT("toy_content")), ProducerDriver(TEXT("driver")), ProducerRpc(TEXT("rpc"));
+/** §3.1: 64 bits from the platform's cryptographic generator (UuidCreate's random version-4 UUID on Windows), never zero. */
+TArray<uint64> GForcedShipIds;
+uint64 FreshShipId()
+{
+    if (!GForcedShipIds.IsEmpty())
+    {
+        const uint64 Forced = GForcedShipIds[0];
+        GForcedShipIds.RemoveAt(0);
+        if (Forced) return Forced;
+    }
+    for (;;)
+    {
+        const FGuid G = FGuid::NewGuid();
+        const uint64 Id = (uint64(G.A) << 32 | uint64(G.B)) ^ (uint64(G.C) << 32 | uint64(G.D));
+        if (Id) return Id;
+    }
+}
+constexpr int32 AdHocDraws = 4;
+const FName ProducerShips(TEXT("sim_ship"));
+bool ParseDigest(const FString& Hex, uint8 (&Out)[32])
+{
+    if (Hex.Len() != 64) return false;
+    for (int32 I = 0; I < 32; ++I)
+    {
+        const FString Byte = Hex.Mid(2 * I, 2);
+        if (!FChar::IsHexDigit(Byte[0]) || !FChar::IsHexDigit(Byte[1])) return false;
+        Out[I] = uint8(FParse::HexNumber(*Byte));
+    }
+    return true;
+}
 using FReqKey = TPair<uint64, uint64>;
 
 double Percentile(const TArray<double>& Sorted, double P)
@@ -76,6 +116,39 @@ UUCSimSubsystem* UUCSimSubsystem::Get(const UObject* WorldContext)
     return GI ? GI->GetSubsystem<UUCSimSubsystem>() : nullptr;
 }
 
+bool UUCSimSubsystem::GrantsEnabled()
+{
+    return !IsRunningCommandlet() && !IsRunningDedicatedServer() && !FParse::Param(FCommandLine::Get(), TEXT("UCNoSim")) &&
+           !FParse::Param(FCommandLine::Get(), TEXT("UCNoGrants"));
+}
+bool UUCSimSubsystem::ToyContentEnabled() { return GToyForTests || FParse::Param(FCommandLine::Get(), TEXT("UCSimToy")); }
+void UUCSimSubsystem::SetToyForTests(bool bOn) { GToyForTests = bOn; }
+void UUCSimSubsystem::ForceShipIdsForTests(TArray<uint64> Ids) { GForcedShipIds = MoveTemp(Ids); }
+namespace
+{
+uint32 GRefuseOpenCode = 0;
+bool bGRefuseOpenSync = false;
+} // namespace
+bool bGPoisonCancelledClose = false;
+void UUCSimSubsystem::PoisonNextCancelledCloseForTests(bool bOn) { bGPoisonCancelledClose = bOn; }
+void UUCSimSubsystem::RefuseNextOpenForTests(uint32 Code, bool bSync)
+{
+    GRefuseOpenCode = Code;
+    bGRefuseOpenSync = bSync;
+}
+uint64 UUCSimSubsystem::ReplacementOf(uint64 Token) const
+{
+    // Followed to the latest draw: each redraw replaces the one before it.
+    uint64 Latest = 0;
+    for (const uint64* Next = Replacements.Find(Token); Next; Next = Replacements.Find(*Next)) Latest = *Next;
+    return Latest;
+}
+bool UUCSimSubsystem::LegacyFixture()
+{
+    FString Mode;
+    return FParse::Value(FCommandLine::Get(), TEXT("UCSessionMode="), Mode) && Mode.Equals(TEXT("Legacy"), ESearchCase::IgnoreCase);
+}
+
 bool UUCSimSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 {
     // A game instance of a game, standalone or PIE client; not commandlets (prep) or -UCNoSim.
@@ -85,6 +158,15 @@ bool UUCSimSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 void UUCSimSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
+    // The persistent actor (WP-F9 §2.2: 1 + PIE instance, the first free one), stable across this instance's sessions.
+    if (GrantsEnabled())
+    {
+        const FWorldContext* Context = GetGameInstance()->GetWorldContext();
+        const uint64 Base = 1 + uint64(FMath::Max(0, Context ? Context->PIEInstance : 0));
+        for (uint64 Candidate = Base; Candidate < Base + 16 && !ActorId; ++Candidate)
+            if (!GActors.Contains(Candidate)) ActorId = Candidate;
+        if (ActorId) GActors.Add(ActorId);
+    }
     Open();
     EndFrameHandle = FCoreDelegates::OnEndFrame.AddUObject(this, &UUCSimSubsystem::EndFrame);
     StallTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UUCSimSubsystem::TickStalls), 0.f);
@@ -97,13 +179,37 @@ void UUCSimSubsystem::Deinitialize()
     FTSTicker::GetCoreTicker().RemoveTicker(StallTicker);
     if (AUCSimDebugActor* D = Debug.Get()) D->Destroy();
     Close();
+    GActors.Remove(ActorId);
     Super::Deinitialize();
+}
+
+UcConfig UUCSimSubsystem::SessionConfig(uint32& OutCode)
+{
+    OutCode = UC_OK;
+    if (!UCSim::Api())
+    {
+        OutCode = UCSim::ApiCode();
+        return UCSim::Record<UcConfig>();
+    }
+    if (!GrantsEnabled()) return UCSim::ToyConfig(UC_LIVE); // -UCNoGrants: unbound
+    if (!ActorId) OutCode = UC_FULL;                        // no free actor (16 game instances)
+    const uint64 Token = OutCode == UC_OK ? UCSim::ProcessRegistrar(OutCode) : 0;
+    return UCSim::ToyConfig(UC_LIVE, Token, ActorId);
 }
 
 bool UUCSimSubsystem::Open()
 {
+    // A legacy session on the built-in content (WP-F9 §2.2): bound for this instance's actor unless -UCNoGrants.
+    SimEpoch = UCSim::NextSessionEpoch();
+    bBundle = false;
     uint32 Code = 0;
-    Session = FUCSimSession::Create(UC_LIVE, Code);
+    const UcConfig Config = SessionConfig(Code);
+    if (Code == UC_OK && !bFailed) Session = FUCSimSession::Create(Config, Code);
+    return Adopted(Code, TEXT("legacy"));
+}
+
+bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
+{
     bHaveCursor = false;
     LastCursor = UCSim::FreshCursor();
     LastTick = 0;
@@ -112,9 +218,120 @@ bool UUCSimSubsystem::Open()
     Terminal = 0;
     NextId[0] = NextId[1] = 0;
     DriverLastTarget = 0;
-    // A new generation: nothing of the previous session (its requests, a batch kept after a busy submit, its timeline)
-    // can reach this one, whose ids start again at one.
-    ++SessionGeneration;
+    bDriver = false; // a replacement session starts without the driver (review r3 #12)
+    // A new epoch: nothing of the previous session (its requests, a batch kept after a busy submit, its timeline, its
+    // lanes and placements) can reach this one, whose ids start again at one.
+    LaneQueue.Bind(Session.Get(), SimEpoch);
+    LaneQueue.NextTarget = [this] { return NextTargetTick(); };
+    LaneQueue.ResolvePlacement = [this](uint64 Token, uint64 Lane) { return Ledger.Resolve(Token, Lane); };
+    LaneQueue.FailurePending = [this] { return bFailPending; };
+    Ledger.Bind(Session.Get(), SimEpoch);
+    AdHoc.Reset();
+    Replacements.Reset();
+    ActorJobs.Reset();
+    PresentedProducerNames.Reset();
+    Ledger.OnProven = [this](FUCPlacement& P) {
+        FActorJob* J = ActorJobs.Find(P.Token);
+        if (!J) return false;
+        J->bSpawnDue = true;
+        return true; // TickActors spawns the actor and builds the rows from it, or the failure tears the placement down
+    };
+    Ledger.OnStamped = [this](const FUCPlacement& P) {
+        if (ASCVehicle* A = PlacementActor(P.Token))
+        {
+            const FActorJob& J = ActorJobs[P.Token];
+            A->GrantShipId = P.Id;
+            A->bGrantLocal = false;
+            A->GrantShipGeneration = P.Generation;
+            A->GrantHandle = P.Handle;
+            A->GrantSeatLocal = J.SeatLocal;
+            A->GrantGate = ESCGrantGate::Open; // registered: its resources take claims under the handle (review r4 #4)
+            UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT actor stamped token=%llu id=%s generation=%llu handle=%llu actor=%s %s"), (unsigned long long)P.Token,
+                   *UCSim::IdString(P.Id), (unsigned long long)P.Generation, (unsigned long long)P.Handle, *A->GetName(), *J.Report.Summary());
+        }
+        else if (ActorJobs.Contains(P.Token))
+            UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_PLACEMENT token=%llu id=%s stamped without its actor (OnBeforeRegister should have refused it)"),
+                   (unsigned long long)P.Token, *UCSim::IdString(P.Id));
+    };
+    Ledger.OnGone = [this](const FUCPlacement& P) {
+        FActorJob Job;
+        const bool bJob = ActorJobs.RemoveAndCopyValue(P.Token, Job);
+        if (bJob && Job.Instance > 0)
+            if (USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld())) Viewer->DestroyOwnedVehicleInstance(Job.Instance);
+        // §3.1: an ad hoc create DENIED because the id is live draws again (a new id, a new attempt), at most 4 draws.
+        FAdHoc A;
+        if (!AdHoc.RemoveAndCopyValue(P.Token, A) || P.State != EUCPlacementState::Failed || !P.bIdLive) return;
+        if (A.Draws >= AdHocDraws)
+        {
+            UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_PLACEMENT ad hoc ship failed after %d draws: %s"), A.Draws, *P.Failure);
+            return;
+        }
+        FString Error;
+        const uint64 Next = Ledger.Place(FreshShipId(), A.Create, A.Rows, ProducerShips, Error);
+        if (Next)
+        {
+            AdHoc.Add(Next, {A.Create, A.Rows, A.Draws + 1});
+            Replacements.Add(P.Token, Next);
+            // Review r2 finding 6: the replacement is presented as the first draw was asked to be (its actor, its production
+            // rows): the actor job goes with it, from the start (the denied draw never spawned one).
+            if (bJob)
+            {
+                FActorJob Again;
+                Again.Entity = Job.Entity;
+                Again.At = Job.At;
+                Again.Ordinal = Job.Ordinal;
+                Again.bFail = Job.bFail;
+                ActorJobs.Add(Next, MoveTemp(Again));
+            }
+        }
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT ad hoc redraw %d: placement %llu replaces %llu %s"), A.Draws + 1, (unsigned long long)Next,
+               (unsigned long long)P.Token, *Error);
+    };
+    Ledger.OnFailClosed = [this](uint64 Lane, uint64 Request, const FString& Why) {
+        // Deferred: the ledger is still running (review r1 finding 1); the latch applies it when the ledger returns.
+        RequestFailSession(UC_POISONED, FString::Printf(TEXT("identity invariant on lane %s request %llu: %s"), *UCSim::IdString(Lane), (unsigned long long)Request, *Why));
+    };
+    LaneQueue.OnTerminal = [this](uint32 Code) { RequestFailSession(Code, TEXT("a submit returned a terminal code")); };
+    // Teardown steps 1 and 3 (§3.5): nothing drives flight input in PR 1; the ship's held grants (its seats, lifts) go,
+    // each through the runtime that holds it (review r2 finding 2): the first person's seat runtime releases its seat and
+    // stands the character up once the release is decided (a claim in flight is abandoned), the vehicle releases its lifts.
+    Ledger.OnLeaving = [this](const FUCPlacement& P) {
+        ASCVehicle* A = PlacementActor(P.Token);
+        if (!A) return;
+        A->GrantGate = ESCGrantGate::Leaving; // no new claim, write or use from here (review r4 #5)
+        const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld());
+        if (ASCFirstPersonCharacter* Me = Viewer ? Viewer->GetFirstPerson() : nullptr) Me->LeaveSeatOn(A);
+        A->ReleaseLiftsOnTeardown();
+    };
+    // The members step and the destroy wait until those releases are decided. A grant under the handle no runtime holds
+    // any more (a claim made directly) is released through the arbiter, its holder told.
+    Ledger.OnLeavingWait = [this](const FUCPlacement& P, FString& OutWhat) {
+        const ASCVehicle* A = PlacementActor(P.Token);
+        const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld());
+        ASCFirstPersonCharacter* Me = Viewer ? Viewer->GetFirstPerson() : nullptr;
+        if (A && Me && Me->IsSeatOn(A))
+        {
+            // Asked again at every latch (review r4 #5): a seat taken after OnLeaving (a claim already decided) leaves too;
+            // one already leaving goes on waiting for its release (FSCSeatRuntime::Stop).
+            Me->LeaveSeatOn(A);
+            OutWhat = TEXT("the first person's seat release");
+            return true;
+        }
+        UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>();
+        if (!G || !P.Handle || !G->HasShipGrants(P.Handle, P.Rows)) return false;
+        G->ReleaseShipHandle(P.Handle, P.Rows);
+        OutWhat = TEXT("the grants under the ship's handle");
+        return true;
+    };
+    // Before each registration attempt: the placement's actor still stands (an instance the viewer removed or reset
+    // since its rows were built tears the incarnation down instead; review r1 finding 3).
+    Ledger.OnBeforeRegister = [this](const FUCPlacement& P, FString& OutWhy) {
+        const FActorJob* J = ActorJobs.Find(P.Token);
+        if (!J) return true; // a placement without an actor (rows given, or no prepared level)
+        if (PlacementActor(P.Token)) return true;
+        OutWhy = FString::Printf(TEXT("the actor of %s is gone"), *J->Entity);
+        return false;
+    };
     Requests.Reset();
     ResolvedThisFrame.Reset();
     FrameCommands.Reset();
@@ -133,7 +350,7 @@ bool UUCSimSubsystem::Open()
     ToyFailures = 0;
     Recovering.Reset();
     int32 ToySubmitted = 0, ToyKept = 0;
-    if (Session)
+    if (Session && !bBundle && ToyContentEnabled())
     {
         TArray<UcCommand> Toy = UCSim::ToyContent(NextTargetTick());
         NextId[0] = NextId[1] = 1;
@@ -148,26 +365,512 @@ bool UUCSimSubsystem::Open()
     }
     int32 Threads = 0, SimThreads = 0;
     UCSim::CountThreads(Threads, SimThreads);
-    UE_LOG(LogUCSimSession, Log,
-           TEXT("UCSIM_SESSION open game_instance=%s code=%s toy_content submitted=%d kept=%d failures=%d live_sessions=%d threads=%d ucsim_threads=%d"),
-           *GetGameInstance()->GetName(), UCSim::CodeName(Code), ToySubmitted, ToyKept, ToyFailures, UCSim::LiveSessions(), Threads, SimThreads);
+    const FString OpenLine = FString::Printf(
+           TEXT("UCSIM_SESSION open game_instance=%s kind=%s session_epoch=%llu actor=%llu attachment=%s bundle=%s digest=%s seed=%s code=%s toy_content submitted=%d kept=%d failures=%d live_sessions=%d threads=%d ucsim_threads=%d"),
+           *GetGameInstance()->GetName(), What, (unsigned long long)SimEpoch, (unsigned long long)ActorId,
+           !Session ? TEXT("none") : Session->IsStrict() ? TEXT("strict") : Session->IsBound() ? TEXT("legacy") : TEXT("unbound"), bBundle ? *BundleFile : TEXT("built-in"),
+           bBundle ? *BundleDigest : TEXT("built-in"), UCSim::Api() ? *UCSim::Hex(UCSim::Api()->toy_config.seed) : TEXT("none"), UCSim::CodeName(Code), ToySubmitted,
+           ToyKept, ToyFailures, UCSim::LiveSessions(), Threads, SimThreads);
+    // A failed open is an error (holistic review F9-6), as a refused bundle open is.
+    if (Code != UC_OK)
+    {
+        UE_LOG(LogUCSimSession, Error, TEXT("%s"), *OpenLine);
+    }
+    else
+    {
+        UE_LOG(LogUCSimSession, Log, TEXT("%s"), *OpenLine);
+    }
+    if (Session) OnSessionOpened.Broadcast(*this);
     return Session.IsValid();
 }
 
-void UUCSimSubsystem::Close()
+FUCSimClose UUCSimSubsystem::Close()
 {
-    if (!Session) return;
-    // Stop cancels pending requests in a final publication; destroy joins the scheduler and the loopback sender. This
-    // thread is the session's only caller.
-    Session->Stop();
-    const uint64 Epoch = LastCursor.epoch;
+    // A background open in flight: its handle is closed on arrival, never adopted (WP-F9 §2.3), before anything else, so
+    // that a replacement never attaches the actor beside it. The game thread waits for the rest of that open (the pack
+    // read, its decode and Content::new: bounded by one bundle open, ~4.5 s for phase1_route's 220 MB under load);
+    // this happens only when a scenario ends or restarts while its bundle loads (holistic review F9-5, recorded bound).
+    if (Opening.IsValid())
+    {
+        const double WaitStart = FPlatformTime::Seconds();
+        Opening.Wait();
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION close waited for the open in flight ms=%.0f"), (FPlatformTime::Seconds() - WaitStart) * 1000.0);
+        FOpenResult R = Opening.Consume();
+        Opening = {};
+        bLegacyAfterOpen = false; // the caller decides what opens next
+        if (R.Session)
+        {
+            FUCSimClose C = R.Session->Close();
+            if (bGPoisonCancelledClose) C.Stop = UC_POISONED, bGPoisonCancelledClose = false; // tests
+            UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION cancelled open closed on arrival session_epoch=%llu stop=%s destroy=%s"), (unsigned long long)R.Epoch,
+                   UCSim::CodeName(C.Stop), UCSim::CodeName(C.Destroy));
+            NoteClose(C);
+        }
+    }
+    // Review r4 #7: a failure still pending belongs to the session closing here: discarded with it (its cause is that
+    // session's, and its fail-closed path would otherwise close the next one).
+    if (bFailPending)
+    {
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_FAIL_DISCARDED session_epoch=%llu pending_epoch=%llu %s (%s): its session closes"), (unsigned long long)SimEpoch,
+               (unsigned long long)PendingFailEpoch, *PendingFailWhy, UCSim::CodeName(PendingFailCode));
+        bFailPending = false;
+    }
+    if (!Session) return CloseStatus;
+    OnSessionClosing.Broadcast(*this);
+    RemovePlacementActors();
+    // Stop cancels pending requests in a final publication; destroy joins the scheduler and the loopback sender and
+    // detaches the actor (a strict attachment's handles retired). This thread is the session's only caller.
+    CloseStatus = Session->Close();
+    const uint64 PubEpoch = LastCursor.epoch;
     Session.Reset();
+    LaneQueue.Unbind();
+    Ledger.Bind(nullptr, SimEpoch);
     FrameCommands.Reset(); // never submitted to a later session
     ResolvedThisFrame.Reset();
     int32 Threads = 0, SimThreads = 0;
     UCSim::CountThreads(Threads, SimThreads);
-    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION closed game_instance=%s epoch=%llu publications=%lld torn=%d resyncs=%d live_sessions=%d threads=%d ucsim_threads=%d"),
-           *GetGameInstance()->GetName(), (unsigned long long)Epoch, (long long)PublicationCount, Torn, ResyncCount, UCSim::LiveSessions(), Threads, SimThreads);
+    UE_LOG(LogUCSimSession, Log,
+           TEXT("UCSIM_SESSION closed game_instance=%s session_epoch=%llu epoch=%llu stop=%s destroy=%s publications=%lld torn=%d resyncs=%d live_sessions=%d threads=%d ucsim_threads=%d"),
+           *GetGameInstance()->GetName(), (unsigned long long)SimEpoch, (unsigned long long)PubEpoch, UCSim::CodeName(CloseStatus.Stop), UCSim::CodeName(CloseStatus.Destroy),
+           (long long)PublicationCount, Torn, ResyncCount, UCSim::LiveSessions(), Threads, SimThreads);
+    NoteClose(CloseStatus);
+    return CloseStatus;
+}
+
+void UUCSimSubsystem::NoteClose(const FUCSimClose& C)
+{
+    // Every created session's close, adopted or not (review r5 #4: a cancelled or stale open's too): its status is the last
+    // close's, and a poisoned one (its stop, or its destroy's detach: review r5 #5) fails the instance closed until the
+    // process restarts (WP-F9 §4.5): the detach cleanup could not run.
+    CloseStatus = C;
+    if (C.Stop != UC_POISONED && C.Destroy != UC_POISONED) return;
+    bRegistrarPoisoned = true;
+    bFailed = true;
+    FailWhy = TEXT("the registrar is poisoned: its cleanup cannot be trusted");
+    UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_FAIL_CLOSED game_instance=%s %s"), *GetGameInstance()->GetName(), *FailWhy);
+}
+
+void UUCSimSubsystem::RequestFailSession(uint32 Code, const FString& Why)
+{
+    if (bFailPending) return; // the first cause is the one reported
+    bFailPending = true;
+    PendingFailCode = Code;
+    PendingFailWhy = Why;
+    PendingFailEpoch = SimEpoch;
+    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_FAIL_PENDING session_epoch=%llu %s (%s): applied when the current processing returns"), (unsigned long long)SimEpoch,
+           *Why, UCSim::CodeName(Code));
+}
+
+bool UUCSimSubsystem::ApplyPendingFail()
+{
+    if (!bFailPending || Ledger.IsBusy()) return false; // never inside a ledger operation (review r3 #1)
+    bFailPending = false;
+    if (PendingFailEpoch != SimEpoch || !Session)
+    {
+        // Review r4 #7: requested for a session that is no longer this one (a restart in between): never applied to another.
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_FAIL_DISCARDED session_epoch=%llu pending_epoch=%llu %s: not this session's"), (unsigned long long)SimEpoch,
+               (unsigned long long)PendingFailEpoch, *PendingFailWhy);
+        return false;
+    }
+    // The arbiter's own failure first (its held grants lost, its callers answered), which fails this instance closed.
+    if (UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>(); G && G->HasDeferredFail()) G->ApplyDeferredFail();
+    FailSession(PendingFailCode, PendingFailWhy);
+    return true;
+}
+
+void UUCSimSubsystem::RemovePlacementActors()
+{
+    USCViewerSubsystem* Viewer = GetGameInstance() ? USCViewerSubsystem::Get(GetGameInstance()->GetWorld()) : nullptr;
+    int32 Removed = 0;
+    for (const TPair<uint64, FActorJob>& J : ActorJobs)
+        if (J.Value.Instance > 0 && Viewer && Viewer->DestroyOwnedVehicleInstance(J.Value.Instance)) ++Removed;
+    if (!ActorJobs.IsEmpty())
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT session_epoch=%llu closing: %d placement actor(s) removed of %d"), (unsigned long long)SimEpoch, Removed,
+               ActorJobs.Num());
+    ActorJobs.Reset();
+    AdHoc.Reset();
+}
+
+void UUCSimSubsystem::FailSession(uint32 Code, const FString& Why)
+{
+    if (bFailed && !Session) return;
+    bFailed = true;
+    FailWhy = FString::Printf(TEXT("%s (%s)"), *Why, UCSim::CodeName(Code));
+    UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_FAIL_CLOSED game_instance=%s session_epoch=%llu %s: the session closes, grants fail closed"),
+           *GetGameInstance()->GetName(), (unsigned long long)SimEpoch, *FailWhy);
+    Close();
+    OnSessionFailed.Broadcast(*this); // the scenario running on it fails too
+}
+
+bool UUCSimSubsystem::SetDriver(bool bOn)
+{
+    bDriver = bOn && DriverAllowed();
+    if (bOn && !bDriver)
+        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_DRIVER refused session_epoch=%llu: the scheduling driver runs on the toy session only (-UCSimToy, no bundle)"),
+               (unsigned long long)SimEpoch);
+    return bDriver;
+}
+
+void UUCSimSubsystem::CancelOpen()
+{
+    if (!Opening.IsValid()) return;
+    OpeningEpoch = 0; // the arrival no longer matches: closed on arrival, never adopted (PollOpen)
+    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION open cancelled session_epoch=%llu: closed on arrival"), (unsigned long long)SimEpoch);
+}
+
+void UUCSimSubsystem::EndBundle(const FString& Why)
+{
+    if (!bBundle) return;
+    bBundle = false;
+    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION bundle ends session_epoch=%llu opening=%d: %s"), (unsigned long long)SimEpoch, Opening.IsValid() ? 1 : 0, *Why);
+    if (Opening.IsValid())
+    {
+        // Not waited for in the scenario's tick: closed on arrival, and the legacy session opens then (PollOpen).
+        CancelOpen();
+        bLegacyAfterOpen = true;
+        return;
+    }
+    Close(); // the bundle session's placements and handles go with its detach
+    if (!bFailed) Open();
+}
+
+bool UUCSimSubsystem::RefuseOpen(uint32 Code, const FString& Why, FString& OutError)
+{
+    OpenCode = Code;
+    OpenError = Why;
+    OutError = Why;
+    UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_SESSION bundle refused session_epoch=%llu code=%s %s (the session it replaced is closed)"), (unsigned long long)SimEpoch,
+           UCSim::CodeName(Code), *Why);
+    OnOpenRefused.Broadcast(*this);
+    return false;
+}
+
+bool UUCSimSubsystem::OpenBundle(const FString& PackFile, const FString& DigestHex, FString& OutError)
+{
+    if (!UCSim::HasIncarnations())
+    {
+        OutError = TEXT("library too old: a bundle session needs UC_CAP_INCARNATION and UC_CAP_CONTENT and their slots");
+        return false;
+    }
+    uint8 Digest[32];
+    if (!ParseDigest(DigestHex, Digest))
+    {
+        OutError = FString::Printf(TEXT("the bundle digest %s is not 64 hex digits"), *DigestHex);
+        return false;
+    }
+    // The current session closes first: the registrar attaches an actor once, so no open starts beside another.
+    Close();
+    bLegacyAfterOpen = false;
+    // Review r4 #2: from here a refusal leaves the instance without a session: it is reported to the scenario that owns it.
+    if (bFailed) return RefuseOpen(UC_STOPPED, FailWhy, OutError);
+    uint32 Code = UC_OK;
+    UcConfig Config = SessionConfig(Code);
+    if (GRefuseOpenCode && bGRefuseOpenSync) // tests: a configuration failure
+    {
+        Code = GRefuseOpenCode;
+        GRefuseOpenCode = 0;
+    }
+    if (Code != UC_OK) return RefuseOpen(Code, FString::Printf(TEXT("no session configuration: %s"), UCSim::CodeName(Code)), OutError);
+    FMemory::Memcpy(Config.pack_digest, Digest, 32);
+    const bool bStrict = Config.registrar != 0; // -UCNoGrants: the bundle opened unbound (uc_create_with_pack)
+    SimEpoch = UCSim::NextSessionEpoch();
+    OpeningEpoch = SimEpoch;
+    bBundle = true;
+    BundleFile = PackFile;
+    BundleDigest = DigestHex.ToLower();
+    OpenCode = UC_OK;
+    OpenError.Reset();
+    const uint64 OpenEpoch = SimEpoch;
+    const uint32 Refuse = GRefuseOpenCode; // tests: refused on arrival
+    GRefuseOpenCode = 0;
+    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION opening bundle=%s digest=%s session_epoch=%llu attachment=%s"), *PackFile, *BundleDigest,
+           (unsigned long long)SimEpoch, bStrict ? TEXT("strict") : TEXT("unbound"));
+    // The read and the open off the game thread (WP-F9 §2.3); the handle is used only here once adopted.
+    Opening = Async(EAsyncExecution::ThreadPool, [PackFile, Config, bStrict, OpenEpoch, Refuse]() {
+        FOpenResult R;
+        R.Epoch = OpenEpoch;
+        if (Refuse)
+        {
+            R.Code = Refuse;
+            R.Error = TEXT("the bundle session did not open (injected)");
+            return R;
+        }
+        TArray<uint8> Bytes;
+        if (!FFileHelper::LoadFileToArray(Bytes, *PackFile))
+        {
+            R.Code = UC_INVALID;
+            R.Error = FString::Printf(TEXT("the bundle %s does not read"), *PackFile);
+            return R;
+        }
+        R.Session = FUCSimSession::CreateWithPack(Config, Bytes, bStrict, R.Code);
+        if (!R.Session) R.Error = FString::Printf(TEXT("the bundle session did not open: %s"), UCSim::CodeName(R.Code));
+        return R;
+    });
+    return true;
+}
+
+void UUCSimSubsystem::PollOpen()
+{
+    if (!Opening.IsValid() || !Opening.IsReady()) return;
+    FOpenResult R = Opening.Consume();
+    Opening = {};
+    if (R.Epoch != OpeningEpoch || R.Epoch != SimEpoch)
+    {
+        // Not this instance's pending open any more: closed at once, never used.
+        if (R.Session)
+        {
+            FUCSimClose C = R.Session->Close();
+            if (bGPoisonCancelledClose) C.Stop = UC_POISONED, bGPoisonCancelledClose = false; // tests
+            NoteClose(C); // review r5 #4: a poisoned close here fails the instance closed: no legacy session opens below
+        }
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SESSION stale open closed on arrival session_epoch=%llu now=%llu"), (unsigned long long)R.Epoch,
+               (unsigned long long)SimEpoch);
+        // Review r4 #1: the bundle's scenario ended while this open was in flight: the legacy session opens now.
+        if (bLegacyAfterOpen)
+        {
+            bLegacyAfterOpen = false;
+            if (!Session && !bFailed) Open();
+        }
+        return;
+    }
+    OpenCode = R.Code;
+    OpenError = R.Error;
+    if (!R.Session)
+    {
+        // Refused (a digest mismatch, a missing section: UC_INCOMPATIBLE; a missing file): the scenario is refused with the
+        // code, and nothing falls back to the toy content.
+        UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_SESSION bundle refused session_epoch=%llu code=%s %s"), (unsigned long long)R.Epoch, UCSim::CodeName(R.Code),
+               *R.Error);
+        OnOpenRefused.Broadcast(*this); // review r4 #2: the scenario that owns the session fails (a restart's replacement too)
+        return;
+    }
+    Session = MoveTemp(R.Session);
+    Adopted(UC_OK, Session->IsStrict() ? TEXT("bundle-strict") : TEXT("bundle-unbound"));
+}
+
+
+uint64 UUCSimSubsystem::PlaceShipTyped(const UCCanon::FCanonContent& Vehicle, const UCCanon::FCanonContent& Frame, const UCCanon::FCallerPose& CallerPose,
+                                       const TArray<UcShipResource>* Rows, uint64 RequestedId, TOptional<FTransform> Actor, bool bFailActorForTests,
+                                       FString& OutError, uint64& OutId)
+{
+    OutId = 0;
+    if (!Session)
+    {
+        OutError = TEXT("no simulation session");
+        return 0;
+    }
+    const uint32 Content = Vehicle.Ordinal();
+    const UcCreate C = UCCommandBuilder::ShipCreate(Vehicle, Frame, CallerPose);
+    TArray<UcShipResource> R;
+    if (Rows) R = *Rows;
+    else
+    {
+        // The default rows: every Seat pose of the vehicle (its local pose index), pilot unknown (0) without a prepared
+        // actor. A content read that fails refuses the placement: no ship is registered with seats missing (F9-2).
+        TArray<TPair<uint32, FString>> Seats;
+        if (!UCShipRows::ContentSeats(*Session, Content, Seats))
+        {
+            OutError = TEXT("the content's seats did not read");
+            return 0;
+        }
+        for (const TPair<uint32, FString>& Seat : Seats)
+        {
+            UcShipResource Row = UCSim::Record<UcShipResource>();
+            Row.kind = UC_SHIP_SEAT;
+            Row.index = Seat.Key;
+            R.Add(Row);
+        }
+    }
+    const uint64 Id = RequestedId ? RequestedId : FreshShipId();
+    const uint64 Token = Ledger.Place(Id, C, R, ProducerShips, OutError);
+    if (Token && !RequestedId) AdHoc.Add(Token, {C, R, 1});
+    if (Token && Actor.IsSet())
+    {
+        FActorJob J;
+        J.Entity = Vehicle.Id();
+        J.At = *Actor;
+        J.Ordinal = Content;
+        J.bFail = bFailActorForTests;
+        ActorJobs.Add(Token, MoveTemp(J));
+    }
+    OutId = Token ? Id : 0;
+    return Token;
+}
+
+ASCVehicle* UUCSimSubsystem::PlacementActor(uint64 Token) const
+{
+    const FActorJob* J = ActorJobs.Find(Token);
+    const USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld());
+    if (!J || !J->Instance || !Viewer) return nullptr;
+    for (const FSCVehicleInstanceInfo& I : Viewer->GetVehicleInstances())
+        if (I.Id == J->Instance) return I.Actor.Get();
+    return nullptr;
+}
+
+const FUCShipRowsReport* UUCSimSubsystem::PlacementRows(uint64 Token) const
+{
+    const FActorJob* J = ActorJobs.Find(Token);
+    return J && J->bBuilt ? &J->Report : nullptr;
+}
+
+void UUCSimSubsystem::TickActors()
+{
+    if (ActorJobs.IsEmpty() || !Session || bFailPending || Ledger.IsHalted()) return;
+    USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld());
+    // The instances whose actor still stands (review r5 #7: a Ready entry whose actor was destroyed is an actor lost).
+    TSet<int32> Listed;
+    if (Viewer)
+        for (const FSCVehicleInstanceInfo& I : Viewer->GetVehicleInstances())
+            if (I.State != ESCVehicleInstanceState::Ready || I.Actor.IsValid()) Listed.Add(I.Id);
+    TArray<uint64> Tokens;
+    ActorJobs.GetKeys(Tokens);
+    for (const uint64 Token : Tokens)
+    {
+        if (bFailPending || Ledger.IsHalted()) return; // review r5 #6: a failure raised by an earlier job stops the rest
+        FActorJob* J = ActorJobs.Find(Token);
+        const FUCPlacement* P = Ledger.Find(Token);
+        if (!J || !P) continue;
+        if (!P->bAwaitingRows)
+        {
+            // Review r4 #3: a live placement whose actor the viewer no longer lists (a reset: an unload, the next load, a
+            // world change), or lists with its actor destroyed (review r5 #7), is torn down (a removal the viewer was asked
+            // for comes through its owner: TeardownForViewer).
+            if (P->State == EUCPlacementState::Live && J->Instance > 0 && J->bSeen && Viewer && !Listed.Contains(J->Instance))
+            {
+                UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT token=%llu id=%s: its actor (instance %d) went with the viewer; torn down"),
+                       (unsigned long long)Token, *UCSim::IdString(P->Id), J->Instance);
+                FString Error;
+                Ledger.Teardown(Token, Error);
+            }
+            continue;
+        }
+        if (!J->Since) J->Since = FPlatformTime::Seconds();
+        const bool bLate = FPlatformTime::Seconds() - J->Since > 900.0;
+        if (J->bSpawnDue && !J->bFail && Viewer)
+        {
+            // A ship or environment the viewer is loading (a scenario's own included) resets its instances: the actor is
+            // spawned once the viewer is idle and no scenario is loading, so the reset cannot take it.
+            const UUCScenarioSubsystem* Scenario = UUCScenarioSubsystem::Get(GetGameInstance()->GetWorld());
+            const bool bScenarioLoading = Scenario && (Scenario->GetState() == UUCScenarioSubsystem::EState::Loading ||
+                                                       Scenario->GetState() == UUCScenarioSubsystem::EState::Starting);
+            if ((Viewer->IsBusy() || bScenarioLoading) && !bLate) continue;
+            J->bSpawnDue = false;
+            // Presentation only: where the actor stands is the caller's choice, never read back (§5).
+            J->Instance = Viewer->SpawnVehicleInstance(J->Entity, J->At, true, USCViewerSubsystem::CookedShipLevel(J->Entity));
+            if (J->Instance > 0)
+            {
+                Viewer->SetPlacementShipId(J->Instance, P->Id);
+                // Review r4 #4: no claim on the actor until its incarnation is registered (OnStamped opens it).
+                Viewer->SetPlacementRegistering(J->Instance);
+                // Review r4 #3: a removal of the instance (/ship/despawn, sc.Vehicle.Destroy) is this placement's teardown.
+                Viewer->SetVehicleInstanceOwner(J->Instance, [Weak = TWeakObjectPtr<UUCSimSubsystem>(this), Epoch = SimEpoch, Token] {
+                    if (UUCSimSubsystem* Self = Weak.Get()) Self->TeardownForViewer(Epoch, Token);
+                });
+            }
+            if (FUCPlacement* M = Ledger.FindMutable(Token)) M->Presentation = J->Instance;
+            J->Since = FPlatformTime::Seconds();
+            continue;
+        }
+        if (J->bFail || !Viewer || J->Instance <= 0)
+        {
+            Ledger.FailProven(Token, J->bFail ? TEXT("the actor's load failed (forced)") : TEXT("the actor could not be spawned"));
+            continue;
+        }
+        const FSCVehicleInstanceInfo* Info = nullptr;
+        const TArray<FSCVehicleInstanceInfo> Instances = Viewer->GetVehicleInstances();
+        for (const FSCVehicleInstanceInfo& I : Instances)
+            if (I.Id == J->Instance) Info = &I;
+        // A queued instance is listed once the viewer starts it; one that was listed and is gone went with a reset.
+        if ((Info && Info->State == ESCVehicleInstanceState::Failed) || (!Info && (bLate || J->bSeen)))
+        {
+            Ledger.FailProven(Token, FString::Printf(TEXT("the actor of %s %s"), *J->Entity, Info ? TEXT("failed to load") : TEXT("went before it loaded")));
+            continue;
+        }
+        if (!Info) continue;
+        J->bSeen = true;
+        if (Info->State == ESCVehicleInstanceState::Ready && !Info->Actor.IsValid())
+        {
+            // Review r5 #7: listed and Ready, its actor destroyed: never waited for (the rows can never be built).
+            Ledger.FailProven(Token, FString::Printf(TEXT("the actor of %s was destroyed"), *J->Entity));
+            continue;
+        }
+        if (Info->State != ESCVehicleInstanceState::Ready) continue;
+        // The production row builder (§4.1): the prepared actor and its vehicle's content.
+        TArray<TPair<uint32, FString>> Seats;
+        TArray<UcShipResource> Rows;
+        const bool bSeats = UCShipRows::ContentSeats(*Session, J->Ordinal, Seats);
+        const bool bBuilt = bSeats && UCShipRows::Build(*Info->Actor, Seats, Rows, J->SeatLocal, J->Report);
+        J->bBuilt = true;
+        if (!bBuilt)
+        {
+            Ledger.FailProven(Token, FString::Printf(TEXT("the rows of %s: %s"), *J->Entity,
+                                                     bSeats ? *FString::Join(J->Report.Errors, TEXT("; ")) : TEXT("the content's seats did not read")));
+            continue;
+        }
+        FString Error;
+        Ledger.Complete(Token, MoveTemp(Rows), Error);
+    }
+}
+
+void UUCSimSubsystem::TeardownForViewer(uint64 InEpoch, uint64 Token)
+{
+    FString Error;
+    const bool bStarted = InEpoch == SimEpoch && Ledger.Teardown(Token, Error);
+    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT token=%llu: the viewer was asked to remove its actor: %s"), (unsigned long long)Token,
+           bStarted ? TEXT("torn down") : InEpoch != SimEpoch ? TEXT("another session's (ignored)") : *Error);
+}
+
+bool UUCSimSubsystem::DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError)
+{
+    if (InEpoch != SimEpoch)
+    {
+        OutError = FString::Printf(TEXT("the placement reference is session epoch %llu's; the session is %llu"), (unsigned long long)InEpoch,
+                                   (unsigned long long)SimEpoch);
+        return false;
+    }
+    return Ledger.Teardown(Token, OutError);
+}
+
+bool UUCSimSubsystem::CheckAudit(FString& OutWhy)
+{
+    if (!Session || !UCSim::HasIncarnations()) return true;
+    // A write whose value was derived from presentation (only the test-only constructor makes one): the audit names its
+    // producer; a difference in the counts below is a bypass.
+    if (UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>())
+        for (const FName Producer : G->TakePresentedProducers())
+        {
+            PresentedProducerNames.AddUnique(Producer);
+            ++AuditFailureCount;
+            UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_AUDIT_PRESENTED_VALUE session_epoch=%llu actor=%llu producer=%s: a grant write's value came from presentation"),
+                   (unsigned long long)SimEpoch, (unsigned long long)ActorId, *Producer.ToString());
+        }
+    uint64 Commands = 0, Grants = 0;
+    if (Session->AdmittedCounts(Commands, Grants) != UC_OK) return true; // busy: next frame
+    const int64 Queued = LaneQueue.AcceptedCount();
+    int64 Arbiter = 0;
+    if (const UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>()) Arbiter = G->AuditCount();
+    if (int64(Commands) == Queued && int64(Grants) == Arbiter) return true;
+    OutWhy = FString::Printf(TEXT("session_epoch=%llu actor=%llu commands: library %llu, queue %lld; grants: library %llu, arbiter %lld"), (unsigned long long)SimEpoch,
+                             (unsigned long long)ActorId, (unsigned long long)Commands, (long long)Queued, (unsigned long long)Grants, (long long)Arbiter);
+    return false;
+}
+
+TSharedRef<FJsonObject> UUCSimSubsystem::AuditJson()
+{
+    TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
+    uint64 Commands = 0, Grants = 0;
+    const uint32 Rc = Session ? Session->AdmittedCounts(Commands, Grants) : UC_STOPPED;
+    O->SetStringField(TEXT("code"), UCSim::CodeName(Rc));
+    O->SetNumberField(TEXT("library_commands"), double(Commands));
+    O->SetNumberField(TEXT("library_grants"), double(Grants));
+    O->SetNumberField(TEXT("queue_accepted"), double(LaneQueue.AcceptedCount()));
+    const UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>();
+    O->SetNumberField(TEXT("arbiter_accepted"), G ? double(G->AuditCount()) : 0.0);
+    O->SetNumberField(TEXT("failures"), AuditFailureCount);
+    TArray<TSharedPtr<FJsonValue>> Presented;
+    for (const FName P : PresentedProducerNames) Presented.Add(MakeShared<FJsonValueString>(P.ToString()));
+    O->SetArrayField(TEXT("presented_producers"), Presented);
+    return O;
 }
 
 FUCSimRequest* UUCSimSubsystem::Record(const UcCommand& Command, const UcAdmission& Admission)
@@ -187,7 +890,11 @@ FUCSimRequest* UUCSimSubsystem::Record(const UcCommand& Command, const UcAdmissi
     Q->AdmittedNs = Admission.admitted_ns;
     ++Dispositions.FindOrAdd(Admission.code);
     if (Q->SampleNs) ToAdmission.Add((double(Q->AdmittedNs) - double(Q->SampleNs)) / 1e6);
-    if (C.kind == UC_CREATE && Admission.code != UC_ACCEPTED) ToyFailure(C.entity, FString(TEXT("not admitted: ")) + UCSim::DispositionName(Admission.code));
+    if (C.kind == UC_CREATE && Admission.code != UC_ACCEPTED)
+    {
+        LaneQueue.ReleaseLane(C.entity); // a toy create not admitted awaits nothing: its lane opens again
+        ToyFailure(C.entity, FString(TEXT("not admitted: ")) + UCSim::DispositionName(Admission.code));
+    }
     return Q;
 }
 
@@ -217,6 +924,7 @@ void UUCSimSubsystem::Recover(double LatchNs)
         if (!UCSim::RecoverCreate(Rc, Lane, Key.Value, Q->TargetTick, Scratch.Find(Key.Key), Decided, DecidedTick)) continue; // busy: next frame
         Q->Terminal = Decided;
         Q->Terminals = 1;
+        LaneQueue.ReleaseLane(Key.Key); // the toy create's outcome is decided: its lane opens again
         Q->TerminalTick = DecidedTick;
         Q->PublishedNs = Scratch.Header.published_ns;
         Q->LatchNs = uint64(LatchNs);
@@ -229,6 +937,18 @@ void UUCSimSubsystem::Recover(double LatchNs)
 bool UUCSimSubsystem::Restart()
 {
     if (AUCSimDebugActor* D = Debug.Get()) D->Destroy();
+    // Only a poisoned registrar waits for the process to restart (its detach could not run, WP-F9 §4.5); an instance failed
+    // closed otherwise (a broken invariant, a terminal session code) detached cleanly and opens a replacement (review r3 #8).
+    if (bRegistrarPoisoned) return false;
+    bFailed = false;
+    FailWhy.Reset();
+    // A replacement on the current content: a running scenario's bundle (off the game thread), else the built-in content (a
+    // failed run ended its bundle session, review r4 #1: EndBundle).
+    if (bBundle)
+    {
+        FString Error;
+        return OpenBundle(FString(BundleFile), FString(BundleDigest), Error);
+    }
     Close();
     return Open();
 }
@@ -272,20 +992,26 @@ uint64 UUCSimSubsystem::NextTargetTick()
 
 int32 UUCSimSubsystem::SubmitOrdered(TArray<UcCommand>& Commands, TArray<UcAdmission>& Out, uint32& OutCode)
 {
-    // In array order, one command per call: a late command (the scheduler sealed its target between the target choice and
-    // the submit) is retargeted and admitted before any later command of its actor can raise the watermark past it.
-    return Session->SubmitInOrder(Commands, Out, [this] { return NextTargetTick(); }, OutCode, Retargeted);
+    // In array order, one command per call, through the lane queue (WP-F9 §5): a late command (the scheduler sealed its
+    // target between the target choice and the submit) is retargeted and admitted before any later command of its lane
+    // can raise the watermark past it.
+    return LaneQueue.SubmitOrdered(Commands, SimEpoch, ProducerDriver, Out, OutCode, Retargeted);
 }
 
 void UUCSimSubsystem::Latch(UWorld& World, float)
 {
-    if (!Session) return;
+    PollOpen();
+    if (ApplyPendingFail() || !Session) return;
+    const uint64 LatchEpoch = SimEpoch; // review r5 #1: the session this latch's work belongs to
+    if (SkipReadsUntil > FPlatformTime::Seconds()) return; // tests: a forced resync
     const uint64 C0 = FPlatformTime::Cycles64();
     FrameSampleNs = Session->NowNs(); // the frame's input sample time
     RefreshSchedule(); // the timeline this frame's publications and targets use
     for (int32 I = 0; I < int32(UC_HISTORY_CAPACITY) + 2; ++I)
     {
-        const uint32 Rc = Session->Read(bHaveCursor ? LastCursor : UCSim::FreshCursor(), Scratch);
+        uint32 Rc = InjectedReadCode; // tests: a terminal host
+        InjectedReadCode = 0;
+        if (!Rc) Rc = Session->Read(bHaveCursor ? LastCursor : UCSim::FreshCursor(), Scratch);
         if (Rc == UC_NO_DATA) break;
         if (Rc == UC_BUSY)
         {
@@ -295,6 +1021,7 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
         if (Rc == UC_OK || Rc == UC_RESYNC)
         {
             Consume(Rc, double(Session->NowNs()));
+            if (bFailPending) break; // the ledger failed the session closed while consuming
             continue;
         }
         if (Terminal == 0)
@@ -302,8 +1029,11 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
             Terminal = Rc;
             UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_TERMINAL read returned %s: no further publications"), UCSim::CodeName(Rc));
         }
+        // A terminal host (stopped, poisoned, a panic): the session fails closed (review r1 finding 5).
+        RequestFailSession(Rc, TEXT("a read returned a terminal code"));
         break;
     }
+    if (ApplyPendingFail()) return;
     for (int32 I = 0; I < 64; ++I)
     {
         UcSendSample S;
@@ -317,6 +1047,23 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
         LastSendNs = S.sent_ns;
     }
     if (!Recovering.IsEmpty()) Recover(double(Session->NowNs()));
+    // The identity ledger after every publication of this latch: pending submissions, lost receipts, retirements; then
+    // the actors presenting proven placements (their rows and registration) — never after a failure the ledger raised
+    // (review r5 #6: applied first, so no actor work follows it), nor on a session other than the one this latch began on.
+    Ledger.Tick(LastTick);
+    if (ApplyPendingFail() || !Session || SimEpoch != LatchEpoch) return;
+    TickActors();
+    if (ApplyPendingFail() || !Session) return; // the ledger failed the session closed
+    // WP-F9 §5: the audit at every frame of an automation run (and on request): the counts decide.
+    if (GIsAutomationTesting || bAuditEveryFrame)
+    {
+        FString Why;
+        if (!CheckAudit(Why))
+        {
+            ++AuditFailureCount;
+            UE_LOG(LogUCSimSession, Error, TEXT("UCSIM_AUDIT_BYPASS %s"), *Why);
+        }
+    }
     FrameLatchCycles += FPlatformTime::Cycles64() - C0;
     bFrameTouched = true;
     if (bDebugWanted && !Debug.IsValid()) SetDebug(true, DebugAt, DebugScale);
@@ -361,6 +1108,8 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
         ++Torn;
         if (TornWhy.Num() < 16) TornWhy.Add(FString::Printf(TEXT("%s at serial %llu tick %llu"), *Why, (unsigned long long)H.cursor.serial, (unsigned long long)H.tick));
     }
+    // WP-F9 §3: the ledger matches its requests' receipts (and, on a baseline, starts recovering the lost ones).
+    Ledger.OnPublication(Scratch, Code == UC_RESYNC || bFirst);
     const bool bNewTick = bFirst || H.tick > LastTick;
     if (!bFirst && bNewTick && Code == UC_OK)
     {
@@ -376,6 +1125,7 @@ void UUCSimSubsystem::Consume(uint32 Code, double LatchNs)
     }
     for (const UcReceipt& R : Scratch.Receipts)
     {
+        LaneQueue.OnReceipt(R.lane, R.request_id); // an exclusive request's terminal opens its lane (WP-F9 §3.2)
         ++Dispositions.FindOrAdd(R.code);
         FUCSimRequest* Q = Requests.Find(FReqKey(R.lane, R.request_id));
         if (!Q)
@@ -479,7 +1229,7 @@ void UUCSimSubsystem::Sample(UWorld& World, float)
             Pose.SampleNs = Session->NowNs();
             Pose.bValid = true;
         }
-    if (bDriver)
+    if (bDriver && DriverAllowed())
     {
         const uint64 Target = NextTargetTick();
         if (Target > DriverLastTarget)
@@ -550,16 +1300,18 @@ uint32 UUCSimSubsystem::Submit(uint32 Kind, uint64 Entity, int64 DeltaVxMmS, uin
         ++HistoryFullCount;
         return UCSim::HistoryFull;
     }
-    const uint64 Id = ++NextId[Entity - 1];
-    TArray<UcCommand> C{UCSim::Command(Kind, Entity, Id, Id, TargetTick ? TargetTick : NextTargetTick(), DeltaVxMmS, Kind == UC_THRUST ? Session->NowNs() : 0)};
+    TArray<UcCommand> C{UCSim::Command(Kind, Entity, 0, 0, TargetTick ? TargetTick : NextTargetTick(), DeltaVxMmS, Kind == UC_THRUST ? Session->NowNs() : 0)};
     TArray<UcAdmission> Out;
-    // An explicit target is the caller's: only a defaulted one is retargeted after a late admission.
+    // Through the lane queue (WP-F9 §5), which takes the lane's ids; the RPC's commands are ordered (thrust, the test
+    // seat's claim and release): the library's dispositions, a bound session's UC_BAD_COMMAND among them, as before.
     uint32 Rc = UC_OK;
-    if (TargetTick) Rc = Session->Submit(C, Out);
-    else SubmitOrdered(C, Out, Rc);
+    Out.SetNumZeroed(1);
+    Rc = LaneQueue.Submit(C[0], SimEpoch, ProducerRpc, Out[0]);
+    const uint64 Id = C[0].header.request_id;
     OutRequest = Id;
     if (Rc == UC_OK)
     {
+
         OutAdmission = Out[0];
         if (FUCSimRequest* Q = Requests.Add(FReqKey(Entity, Id)))
         {
@@ -610,6 +1362,7 @@ void UUCSimSubsystem::ScheduleStalls(double InMs, int32 Count, double EverySecon
 
 bool UUCSimSubsystem::TickStalls(float)
 {
+    PollOpen(); // a background bundle open completes even before a world ticks the latch
     if (StallsLeft > 0 && FPlatformTime::Seconds() >= NextStall)
     {
         // A game-thread-only stall: the render thread and the session's workers keep running.
@@ -668,7 +1421,7 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
     O->SetObjectField(TEXT("input_to_frame_end_ms"), ToFrameEnd.Summary());
     O->SetObjectField(TEXT("input_to_apply_deadline_ms"), ApplyLead.Summary());
     O->SetObjectField(TEXT("stall_ms"), StallActual.Summary());
-    int32 Driven = 0, Resolved = 0, Lost = 0, Unadmitted = 0;
+    int32 Driven = 0, Resolved = 0, Applied = 0, Lost = 0, Unadmitted = 0;
     const uint64 Now = Session ? Session->NowNs() : 0;
     for (const auto& [Key, Q] : Requests)
     {
@@ -676,7 +1429,11 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
         ++Driven;
         if (Q.Admission != UC_ACCEPTED) ++Unadmitted;
         else if (Q.Terminal == UCSim::OutcomeUnknown) ++Lost; // its receipt fell out of the history: not seen
-        else if (Q.Terminals > 0) ++Resolved;
+        else if (Q.Terminals > 0)
+        {
+            ++Resolved;
+            Applied += Q.Terminal == UC_APPLIED; // the thrust took effect (the Scheduling gate requires it)
+        }
         else if (Now > Q.SampleNs + 1000000000ull) ++Lost; // admitted, no terminal receipt a second later
     }
     TSharedRef<FJsonObject> C = MakeShared<FJsonObject>();
@@ -697,6 +1454,7 @@ TSharedRef<FJsonObject> UUCSimSubsystem::MetricsJson()
     C->SetNumberField(TEXT("sends"), double(Sends));
     C->SetNumberField(TEXT("driver_requests"), Driven);
     C->SetNumberField(TEXT("driver_resolved"), Resolved);
+    C->SetNumberField(TEXT("driver_applied"), Applied);
     C->SetNumberField(TEXT("driver_unadmitted"), Unadmitted);
     C->SetNumberField(TEXT("driver_lost"), Lost);
     C->SetNumberField(TEXT("duplicate_terminals"), Duplicates);
@@ -739,7 +1497,7 @@ TSharedRef<FJsonObject> UUCSimSubsystem::StateJson()
     O->SetStringField(TEXT("api"), UCSim::CodeName(UCSim::ApiCode()));
     O->SetStringField(TEXT("build"), UCSim::BuildIdentity());
     O->SetStringField(TEXT("game_instance"), GetGameInstance()->GetName());
-    O->SetNumberField(TEXT("generation"), double(SessionGeneration));
+    O->SetNumberField(TEXT("generation"), double(SimEpoch));
     O->SetNumberField(TEXT("epoch"), double(LastCursor.epoch));
     O->SetNumberField(TEXT("revision"), double(LastCursor.revision));
     O->SetNumberField(TEXT("serial"), double(LastCursor.serial));
@@ -780,6 +1538,31 @@ TSharedRef<FJsonObject> UUCSimSubsystem::StateJson()
         O->SetObjectField(TEXT("schedule"), Sc);
     }
     O->SetNumberField(TEXT("requests_retained"), Requests.Num());
+    // WP-F9: the session's kind, epoch, actor, close status, queue drops, the audit and the identity ledger.
+    O->SetStringField(TEXT("session_epoch"), UCSim::IdString(SimEpoch));
+    O->SetStringField(TEXT("actor"), UCSim::IdString(ActorId));
+    O->SetStringField(TEXT("attachment"), !Session ? TEXT("none") : Session->IsStrict() ? TEXT("strict") : Session->IsBound() ? TEXT("legacy") : TEXT("unbound"));
+    O->SetBoolField(TEXT("bundle"), bBundle);
+    O->SetBoolField(TEXT("opening"), IsOpening());
+    O->SetStringField(TEXT("open_code"), UCSim::CodeName(OpenCode));
+    O->SetBoolField(TEXT("failed"), bFailed);
+    O->SetStringField(TEXT("failure"), FailWhy);
+    TSharedRef<FJsonObject> CloseJ = MakeShared<FJsonObject>();
+    CloseJ->SetStringField(TEXT("stop"), UCSim::CodeName(CloseStatus.Stop));
+    CloseJ->SetStringField(TEXT("destroy"), UCSim::CodeName(CloseStatus.Destroy));
+    O->SetObjectField(TEXT("close"), CloseJ);
+    O->SetNumberField(TEXT("stale_session_drops"), LaneQueue.StaleSessionDrops());
+    O->SetNumberField(TEXT("stale_placement_drops"), LaneQueue.StalePlacementDrops());
+    O->SetNumberField(TEXT("unknown_kinds"), LaneQueue.UnknownKinds());
+    O->SetObjectField(TEXT("audit"), AuditJson());
+    TArray<TSharedPtr<FJsonValue>> Ships;
+    for (const FUCPlacement* P : Ledger.All())
+    {
+        TSharedRef<FJsonObject> J = Ledger.Json(*P);
+        if (const uint64 Rep = ReplacementOf(P->Token)) J->SetNumberField(TEXT("replaced_by"), double(Rep)); // §3.1's redraw
+        Ships.Add(MakeShared<FJsonValueObject>(J));
+    }
+    O->SetArrayField(TEXT("ships"), Ships);
     if (Pose.bValid)
     {
         TSharedRef<FJsonObject> P = MakeShared<FJsonObject>();

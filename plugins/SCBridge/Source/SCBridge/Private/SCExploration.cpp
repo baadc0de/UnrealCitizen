@@ -234,6 +234,7 @@ int32 ASCVehicle::ApplyDoorRestPoses()
 bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth, FName AsActor, const TOptional<FVector>& LocalUse, bool bCargoAccess)
 {
     if (!Doors.IsValidIndex(Index) || !Doors[Index].Rig) return false;
+    if (PlayDoorRefuseTestHook && PlayDoorRefuseTestHook(*this, Index)) return false;
     const USCShipLinkSubsystem* Link = USCShipLinkSubsystem::Get(this);
     const bool bOwnerCargoOpen = bOpen && bCargoAccess && Link &&
         Link->RoleOf(AsActor, this) == ESCShipRole::Owner && !IsLiftDriven(Doors[Index].Rig.Get()) &&
@@ -271,7 +272,9 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
             State.Group == ESCShipDoorGroup::Exterior && LocalUse.IsSet() && IsInsideLightArea(LocalUse.GetValue());
         State.bActorOpenedWithoutAccess = bOpen && !AsActor.IsNone() && IsDoorLocked(Index) && !bOwnerCargoOpen && !bOwnerEgress;
     }
-    if (bOwnerCargoOpen && IsDoorLocked(Index))
+    // The playback-driven unlock and relock are legacy only (review r4 #10): a strict door's relock is armed by its accepted
+    // cargo transition alone (IssueDoorGrant), never from the rendered lock after a playback.
+    if (bOwnerCargoOpen && IsDoorLocked(Index) && !IsStrictDoor(Index))
     {
         SetDoorLocked(Index, false);
         ShipDoors[Index].bCargoRelock = true;
@@ -293,7 +296,10 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
             if (bTargetToggle) bTargetOpen = !IsDoorOpen(TargetDoor);
             // A batch order (sc.Doors.Play) gives its doors their own targets: a link does not reverse one of them.
             if (const bool* Wanted = DoorOrderBatch.Find(TargetDoor); Wanted && *Wanted != bTargetOpen) continue;
-            bHandled = IsDoorOpen(TargetDoor) == bTargetOpen || PlayDoor(TargetDoor, bTargetOpen, 0.f, Depth + 1, AsActor, LocalUse, bCargoAccess);
+            // A strict linked door is presentation here: the cargo access (its unlock and relock) is not forwarded to it
+            // (review r4 #10); its registrar state is its own orders'.
+            bHandled = IsDoorOpen(TargetDoor) == bTargetOpen ||
+                       PlayDoor(TargetDoor, bTargetOpen, 0.f, Depth + 1, AsActor, LocalUse, bCargoAccess && !IsStrictDoor(TargetDoor));
         }
         UE_LOG(LogTemp, Display, TEXT("DOOR_PORT_LINK source=%s slot=%s port=%s target=%s target_slot=%s handled=%d depth=%d"), *Rig->OwnerEntity,
                *L.SourceSlot.ToString(), *L.TargetPort, Target && Target->IsValid() ? *(*Target)->OwnerEntity : TEXT("-"), *L.TargetSlot.ToString(),
@@ -425,8 +431,9 @@ bool ASCVehicle::ToggleDoor(int32 Index)
 {
     if (!Doors.IsValidIndex(Index)) return false;
     const auto& D = Doors[Index];
-    // The press is the door's own (its DoorAnimationSpeed), from its current pose, and goes on along its port links.
-    if (!OrderShipDoor(Index, IsDoorOpen(Index) ? ESCShipDoorAction::Close : ESCShipDoorAction::Open, ShipLinkPlayer()).IsEmpty()) return false;
+    // The press is the door's own (its DoorAnimationSpeed), from its current pose, and goes on along its port links. Its
+    // action comes from the state orders resolve against (strict: the registrar's, never the rendered pose; WP-F9 §5).
+    if (!ToggleShipDoor(Index, false, ShipLinkPlayer()).IsEmpty()) return false;
     UE_LOG(LogTemp, Display, TEXT("FIRST_PERSON_DOOR fragment=%s owner=%s joint=%s open=%d label=\"%s\""), *D.Fragment.ToString(),
            D.Rig ? *D.Rig->OwnerEntity : TEXT("-"), *D.Joint.ToString(), IsDoorOpen(Index), *D.DisplayName);
     return true;

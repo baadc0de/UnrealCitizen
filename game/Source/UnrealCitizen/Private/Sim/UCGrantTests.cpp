@@ -256,6 +256,26 @@ bool FUCGrantLiftQueueLimitTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantLiftCallMappingTest, "UnrealCitizen.Grants.LiftCallMapping", Flags)
+bool FUCGrantLiftCallMappingTest::RunTest(const FString&)
+{
+    // Review r4 #11: the one mapping from a lift input to its call (FSCInteractionNetwork::CallOf), which the press path,
+    // the console orders and the panels' mappings share. A carriage's stop slots call their stop; a node's ascent and
+    // descent requests call its stop; door orders and a cancel call nothing (they write no call and renew nothing).
+    using N = FSCInteractionNetwork;
+    TestEqual(TEXT("carriage: From Elevator call 2"), N::CallOf(TEXT("From Elevator call 2")), 2);
+    TestEqual(TEXT("carriage: Request ascent from 1"), N::CallOf(TEXT("Request ascent from 1")), 1);
+    TestEqual(TEXT("carriage: Request descent from 0"), N::CallOf(TEXT("Request descent from 0")), 0);
+    TestEqual(TEXT("carriage: a door order calls nothing"), N::CallOf(TEXT("CloseAllDoors")), int32(INDEX_NONE));
+    TestEqual(TEXT("carriage: OpenInnerDoor calls nothing"), N::CallOf(TEXT("OpenInnerDoor")), int32(INDEX_NONE));
+    TestEqual(TEXT("node 3: AscentRequest"), N::CallOf(TEXT("AscentRequest"), 3), 3);
+    TestEqual(TEXT("node 3: DescentRequest"), N::CallOf(TEXT("DescentRequest"), 3), 3);
+    TestEqual(TEXT("node 3: DoorOpen calls nothing (the old press path called the node's stop)"), N::CallOf(TEXT("DoorOpen"), 3), int32(INDEX_NONE));
+    TestEqual(TEXT("node 3: DoorClose calls nothing"), N::CallOf(TEXT("DoorClose"), 3), int32(INDEX_NONE));
+    TestEqual(TEXT("node 3: CancelStop calls nothing"), N::CallOf(TEXT("CancelStop"), 3), int32(INDEX_NONE));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantImmediateUnlockTest, "UnrealCitizen.Grants.ImmediateUnlock", Flags)
 bool FUCGrantImmediateUnlockTest::RunTest(const FString&)
 {

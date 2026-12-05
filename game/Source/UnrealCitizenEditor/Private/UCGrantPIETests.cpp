@@ -118,6 +118,9 @@ struct FGate
     int32 Requests = 0, Admitted = 0, Terminals = 0, Granted = 0, Denied = 0;
     uint64 SeatExpires = 0;
     int32 Renewals0 = 0;
+    bool bPoisonRead = false, bPoisonSeatActive = false;
+    int32 LostBefore = 0;
+    FSCSeatGrantState PoisonSeat;
     FString Notes;
 
     // Round-two review cases: door order results by name, the epoch before a case, the captured door correction.
@@ -446,8 +449,11 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
         S->Observer.Reset();
     });
     Do([] { GEditor->RequestEndPlayMap(); });
-    Step(this, TEXT("PIE ended, registrar destroyed"), 60, [] {
-        return !GEditor->PlayWorld && PieWorlds().IsEmpty() && UCSim::LiveSessions() == 0 && UUCGrantSubsystem::RegistrarToken() == 0;
+    // WP-F9 §9 (finding r5-11): the registrar lives for the process. After PIE: no attachment, no session, the workers
+    // joined, and the original token still live (its destruction is the module shutdown's).
+    Step(this, TEXT("PIE ended, registrar users zero, its token still live"), 60, [S] {
+        return !GEditor->PlayWorld && PieWorlds().IsEmpty() && UCSim::LiveSessions() == 0 && UUCGrantSubsystem::RegistrarUsers() == 0 &&
+               UUCGrantSubsystem::RegistrarToken() == S->Token && S->Token != 0;
     });
     return true;
 }
@@ -455,15 +461,21 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantPIEScenarioTest, "UnrealCitizen.Grants.PIE.Scenario", Flags)
 bool FUCGrantPIEScenarioTest::RunTest(const FString&)
 {
-    if (UUCSettings::Get()->ResolveScenario().IsEmpty())
+    // WP-F9 §2.2 (finding r4-12): the legacy fixture by switch keeps c2_hangar's ships on the shared arbiter, so the race
+    // still has one shared pilot seat whether or not the record has a bundle.
+    if (UUCSettings::Get()->ResolveScenario().IsEmpty() || !UUCSimSubsystem::LegacyFixture())
     {
-        AddInfo(TEXT("UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar"));
+        AddInfo(TEXT("UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy"));
         return true;
     }
     const TSharedRef<FGate> S = MakeShared<FGate>();
     // The last case poisons one client's session: the failure surfaces as errors, as it must.
     AddExpectedError(TEXT("UCGRANT_SESSION_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
+    // WP-F9 §2.2: the grant failure closes the instance's one session: the sim subsystem fails closed with it.
+    AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 0);
     AddExpectedError(TEXT("GRANTS_UNAVAILABLE"), EAutomationExpectedErrorFlags::Contains, 0);
+    // WP-F9 review r5 #8: the poisoned client's scenario (on its legacy session) fails with that session.
+    AddExpectedError(TEXT("SCENARIO_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
     ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
     Do([] { StartPIE(2); });
     Step(this, TEXT("both clients' scenarios running"), 900, [S] {
@@ -1387,19 +1399,32 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         const int32 P = 1 - S->Winner[2];
         const ASCFirstPersonCharacter* F = USCViewerSubsystem::Get(S->W[P].Get())->GetFirstPerson();
         S->Renewals0 = F ? F->GetSeatGrant().Losses : 0;
+        S->LostBefore = S->G(P)->Counts().Lost;
         S->G(P)->InjectReadFailure(UC_POISONED);
     });
+    // Read as soon as the session has failed: the client's scenario fails with its session (review r5 #8) and its ship goes
+    // with the run's cleanup a moment later, the first person with it.
     Step(this, TEXT("poison: the session failed and the pilot stood up"), 15, [S] {
         const int32 P = 1 - S->Winner[2];
         const ASCFirstPersonCharacter* F = USCViewerSubsystem::Get(S->W[P].Get())->GetFirstPerson();
-        return S->G(P)->HasFailed() && F && !F->IsSeatActive();
+        if (!S->G(P)->HasFailed()) return false;
+        if (!F) return S->bPoisonRead; // gone with the run's cleanup, after it was read
+        S->bPoisonRead = true;
+        S->PoisonSeat = F->GetSeatGrant();
+        S->bPoisonSeatActive = F->IsSeatActive();
+        return !S->bPoisonSeatActive;
     });
     Do([this, S] {
         const int32 P = 1 - S->Winner[2];
-        const ASCFirstPersonCharacter* F = USCViewerSubsystem::Get(S->W[P].Get())->GetFirstPerson();
-        if (!TestNotNull(TEXT("poison: the first person"), F)) return;
-        const FSCSeatGrantState G = F->GetSeatGrant();
-        TestEqual(TEXT("poison: the seat's lease counted lost"), G.Losses - S->Renewals0, 1);
+        if (!TestTrue(TEXT("poison: the first person read when the session failed"), S->bPoisonRead)) return;
+        const FSCSeatGrantState G = S->PoisonSeat;
+        TestFalse(TEXT("poison: the pilot stood up with the loss"), S->bPoisonSeatActive);
+        const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(S->W[P].Get());
+        TestTrue(TEXT("poison: the client's scenario failed with its session (review r5 #8)"), Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Failed);
+        // The arbiter reports the seat's lease lost to its holder (the close's loss notices); the seat runtime then stands up,
+        // through that loss or through the run's cleanup, whichever comes first now that the scenario fails too (r5 #8).
+        TestTrue(TEXT("poison: the seat's lease reported lost by the arbiter"), S->G(P)->Counts().Lost - S->LostBefore >= 1);
+        TestTrue(TEXT("poison: the seat runtime counted at most one loss"), G.Losses - S->Renewals0 <= 1);
         TestFalse(TEXT("poison: no seat held"), G.bHeld);
         TestTrue(TEXT("poison: the world's arbiter is the denying one"), &SCGrants::For(S->W[P].Get()) == &SCGrants::Denying());
         int32 Refused = 0;
@@ -1408,8 +1433,10 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         AddInfo(FString::Printf(TEXT("UCGRANT_GATE scenario poison pilot_stood=1 losses=%d failed=%d"), G.Losses - S->Renewals0, S->G(P)->HasFailed()));
     });
     Do([] { GEditor->RequestEndPlayMap(); });
-    Step(this, TEXT("PIE ended, registrar destroyed"), 120,
-         [] { return !GEditor->PlayWorld && PieWorlds().IsEmpty() && UCSim::LiveSessions() == 0 && UUCGrantSubsystem::RegistrarToken() == 0; });
+    Step(this, TEXT("PIE ended, registrar users zero, its token still live"), 120, [S] {
+        return !GEditor->PlayWorld && PieWorlds().IsEmpty() && UCSim::LiveSessions() == 0 && UUCGrantSubsystem::RegistrarUsers() == 0 &&
+               UUCGrantSubsystem::RegistrarToken() == S->Token && S->Token != 0;
+    });
     return true;
 }
 #endif

@@ -24,9 +24,54 @@
         @{ Match = '^UCCONTACT skipped: start the editor with -Scenario=c2_hangar -UCContactRules=<rules\.json> -UCContactOut=<unreal\.json> .*$'; Kind = 'gate'; Test = 'UnrealCitizen.Contact.Gate'
            Gate = 'the contact gate, on the prepared scenario (it fails unless this run''s Unreal outcomes are written and compared); the clearance placements add -Scenario phase1_clearance -Vehicle <record> -Environment <i>'
            Run = '& scripts/contact_gate.ps1 -Scenario c2_hangar' }
-        @{ Match = '^UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar$'; Kind = 'gate'; Test = 'UnrealCitizen.Grants.PIE.Scenario'
-           Gate = 'the scenario races, on the prepared c2_hangar; the test also retrieves a Golem from the Garage, which lists prepared ship levels only, so a scenario with the Golem (golem_showcase) is prepared too (without it the test fails: "This ship is not in your fleet")'
-           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Scenario -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCGRANT_GATE scenario skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy$'; Kind = 'gate'; Test = 'UnrealCitizen.Grants.PIE.Scenario'
+           Gate = 'the scenario races, on the prepared c2_hangar with the legacy session fixture (WP-F9 2.2: a bundle scenario otherwise opens a strict session); the test also retrieves a Golem from the Garage, which lists prepared ship levels only, so a scenario with the Golem (golem_showcase) is prepared too (without it the test fails: "This ship is not in your fleet")'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Grants.PIE.Scenario -RequireWitness -Extra '-Scenario=c2_hangar -UCSessionMode=Legacy'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=phase1_route$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.Placed'
+           Gate = 'the PIE identity gates (WP-F9 9) on the prepared phase1_route: its strict bundle session, Golems placed by the RPC path with actors from the prepared level (every UnrealCitizen.Sim.Identity.PIE test that needs the route prints this line). The run names the route''s PIE tests one by one: the c2_hangar ones (LiftControls, SeatedLeaving) exit under the route by design and are witnessed by their own entries'' runs'
+           Run = "& scripts/ue_tests.ps1 -Filter 'UnrealCitizen.Sim.Identity.PIE.DeniedDestroy+UnrealCitizen.Sim.Identity.PIE.DoorFences+UnrealCitizen.Sim.Identity.PIE.FailClosedInvariant+UnrealCitizen.Sim.Identity.PIE.FailClosedRead+UnrealCitizen.Sim.Identity.PIE.FailClosedSubmit+UnrealCitizen.Sim.Identity.PIE.Failed+UnrealCitizen.Sim.Identity.PIE.Leaving+UnrealCitizen.Sim.Identity.PIE.LostReceipts+UnrealCitizen.Sim.Identity.PIE.NoWriteBack+UnrealCitizen.Sim.Identity.PIE.Placed+UnrealCitizen.Sim.Identity.PIE.Recreation+UnrealCitizen.Sim.Identity.PIE.Redraw+UnrealCitizen.Sim.Identity.PIE.Restart+UnrealCitizen.Sim.Identity.PIE.ShipRows+UnrealCitizen.Sim.Identity.PIE.PresentedValue+UnrealCitizen.Sim.Identity.PIE.TerminalRelease+UnrealCitizen.Sim.Identity.PIE.ReleaserEpoch+UnrealCitizen.Sim.Identity.PIE.ScenarioTimeout+UnrealCitizen.Sim.Identity.PIE.ScenarioFails+UnrealCitizen.Sim.Identity.PIE.DriverGate+UnrealCitizen.Sim.Identity.PIE.RestartRefused+UnrealCitizen.Sim.Identity.PIE.PendingFailEpoch+UnrealCitizen.Sim.Identity.PIE.Despawn+UnrealCitizen.Sim.Identity.PIE.CloseDuringDelivery+UnrealCitizen.Sim.Identity.PIE.CloseAnswersOnce+UnrealCitizen.Sim.Identity.PIE.RawShipClaim+UnrealCitizen.Sim.Identity.PIE.CancelledPoisonedClose' -RequireWitness -Extra '-Scenario=phase1_route'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.LiftControls'
+           Gate = 'the lift controls (WP-F9 5) on a registered C2 in c2_hangar''s strict bundle session: c2_hangar prepared on a head with WP-F7''s landing sections (an older bundle is refused, incompatible)'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.LiftControls -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar \(two clients: dispatch\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.Dispatch'
+           Gate = 'per-resource dispatch (WP-F9 5): two PIE clients on c2_hangar''s strict bundle sessions, the scenario''s C2 registered as each world''s environment (no prepared environment has a lift)'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.Dispatch -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar \(two clients: lift gateway\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.LiftGateway'
+           Gate = 'lift consequences on a shared gateway door (WP-F9 5): two PIE clients on c2_hangar, the scenario''s C2 registered as each world''s environment, its lift local and its elevator door shared'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.LiftGateway -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar \(the seated teardown\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.SeatedLeaving'
+           Gate = 'the seated teardown (WP-F9 review r2 finding 2): the first person in a registered C2''s pilot seat, and a seat claim in flight, at the ship''s teardown, in c2_hangar''s strict bundle session'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.SeatedLeaving -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCSHIP_ROWS skipped: AEGS_Gladius: the writer refuses its vehicle pack: .*$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.ShipRowsGladius'
+           Gate = 'the Gladius''s 256-row evidence from its content seats (WP-F9 7.1): the pack writer must accept its vehicle pack (sim-pack AEGS_Gladius; the sim-pack owner''s follow-up). Its own routes never stand in for its content (review r3 #13)'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.ShipRowsGladius -RequireWitness -Extra '-Scenario=phase1_route'" }
+        @{ Match = '^UCSHIP_ROWS skipped: (CRUS_Starlifter_C2|DRAK_Golem): the writer refuses its vehicle pack: .*$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.ShipRows'
+           Gate = 'the C2''s and the Golem''s 256-row evidence from their content seats (WP-F9 7.1): the pack writer must accept their vehicle packs'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.ShipRows -RequireWitness -Extra '-Scenario=phase1_route'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar -UCSessionMode=Legacy \(legacy session failure\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.LegacySessionFailure'
+           Gate = 'a scenario on the legacy session fails when that session fails closed (WP-F9 review r5 #8): the c2_hangar legacy fixture'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.LegacySessionFailure -RequireWitness -Extra '-Scenario=c2_hangar -UCSessionMode=Legacy'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar \(pending registration\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.PendingSeat'
+           Gate = 'a seat claim on a placed C2 whose registration is held busy is refused, then granted under the handle; the diagnostics name the production keys (WP-F9 review r4 #4, #15), in c2_hangar''s strict bundle session'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.PendingSeat -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar \(a late claim\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.LateClaim'
+           Gate = 'a seat claim made after a registered C2''s teardown started is refused, and the teardown completes (WP-F9 review r4 #5), in c2_hangar''s strict bundle session'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.LateClaim -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar \(two clients: world loss\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.WorldLossSession'
+           Gate = 'a scenario run that fails on its world''s loss closes its session (WP-F9 review r4 #1): two PIE clients on c2_hangar, the first registers a C2 and opens the map again, the second plays on'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.WorldLossSession -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar \(two clients: linked cargo\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.LinkedCargo'
+           Gate = 'a strict cargo open arms only its own door''s relock, its linked doors are presentation (WP-F9 review r4 #10): the scenario''s C2 registered as the environment, its doors shared'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.LinkedCargo -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCIDENTITY_PIE skipped: start the editor with -Scenario=c2_hangar \(two clients: shared door fences\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.SharedDoorFences'
+           Gate = 'the fence controls with a second client''s competing writes (WP-F9 5, review r3 #10): two PIE clients on c2_hangar, the scenario''s C2 registered as each world''s environment, its doors shared'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.SharedDoorFences -RequireWitness -Extra '-Scenario=c2_hangar'" }
+        @{ Match = '^UCSHIP_ROWS skipped: needs the archive and target/debug/scviewer\.exe$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.ShipRows'
+           Gate = 'the 256-row evidence (WP-F9 7.1): the pack writer built where the test opens it, and the archive'
+           Run = "cargo build --locked -p scviewer-cli --bin scviewer --target-dir target; & scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.ShipRows -RequireWitness -Extra '-Scenario=phase1_route'" }
+        @{ Match = '^UCSHIP_ROWS skipped: needs phase1_route prepared \(its bundle\)$'; Kind = 'gate'; Test = 'UnrealCitizen.Sim.Identity.PIE.ShipRows'
+           Gate = 'the 256-row evidence: phase1_route prepared (its bundle is the content the C2''s vehicle pack is merged into)'
+           Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Sim.Identity.PIE.ShipRows -RequireWitness -Extra '-Scenario=phase1_route'" }
         @{ Match = '^UCSCENARIO_PIE skipped: start the editor with -Scenario=c2_hangar$'; Kind = 'gate'; Test = 'UnrealCitizen.Scenario.PIE.WorldCleanup'
            Gate = 'two PIE clients on the prepared c2_hangar: one client''s world goes while the other loads; the other keeps its cargo setup and runs with every box from its prepared level'
            Run = "& scripts/ue_tests.ps1 -Filter UnrealCitizen.Scenario.PIE.WorldCleanup -RequireWitness -Extra '-Scenario=c2_hangar'" }

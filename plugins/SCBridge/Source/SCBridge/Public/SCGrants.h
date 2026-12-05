@@ -15,7 +15,8 @@
 class ASCVehicle;
 class UObject;
 
-/** The resource kinds of the grant model (numbered as ucsim's UC_SEAT .. UC_LIFT). */
+/** The resource kinds of the grant model (numbered as ucsim's UC_SEAT .. UC_LIFT, and WP-F9's UC_SHIP_SEAT .. UC_SHIP_LIFT:
+ *  a registered ship incarnation's seat, door and lift, id (handle << 24) | index, strict sessions only). */
 enum class ESCGrantKind : uint8
 {
     Seat = 1,
@@ -23,6 +24,9 @@ enum class ESCGrantKind : uint8
     Pad = 3,
     Garage = 4,
     Lift = 8,
+    ShipSeat = 9,
+    ShipDoor = 10,
+    ShipLift = 11,
 };
 
 struct FSCGrantKey
@@ -85,6 +89,21 @@ using FSCGrantLost = TFunction<void()>;
  *  wants it: a release that was never sent is then never sent. */
 using FSCGrantReleaser = TFunction<uint64(const FSCGrantKey&, FSCGrantDone)>;
 
+/** WP-F9 §5: a strict write's value with its provenance, carried through the production write path (WriteValueAt,
+ *  UseValue): decided from an input, an accepted order or the registrar's own state, and named by its producer. A value
+ *  derived from presentation has a constructor only in automation builds (the negative control); the application's
+ *  arbiter records the producer and its audit names the producer of any such value it sees admitted. */
+struct FSCGrantValue
+{
+    int64 Value = 0;
+    FName Producer;
+    bool bPresented = false;
+    static FSCGrantValue Decided(int64 InValue, FName InProducer) { return {InValue, InProducer, false}; }
+#if WITH_DEV_AUTOMATION_TESTS
+    static FSCGrantValue PresentedForTests(int64 InValue, FName InProducer) { return {InValue, InProducer, true}; }
+#endif
+};
+
 class ISCArbiter
 {
 public:
@@ -110,6 +129,14 @@ public:
     /** The same write, conditional on the resource still being at ExpectedEpoch (an epoch read with Read, or a granted
      *  write's terminal epoch): denied when any write came after it. */
     virtual uint64 WriteAt(const FSCGrantKey& Key, int64 Value, uint64 ExpectedEpoch, FSCGrantDone Done) = 0;
+    /** WriteAt and Use with the value's provenance (the strict write path, WP-F9 §5). */
+    virtual uint64 WriteValueAt(const FSCGrantKey& Key, const FSCGrantValue& Value, uint64 ExpectedEpoch, FSCGrantDone Done)
+    {
+        return WriteAt(Key, Value.Value, ExpectedEpoch, MoveTemp(Done));
+    }
+    virtual uint64 UseValue(const FSCGrantKey& Key, const FSCGrantValue& Value, FSCGrantDone Done = {}) { return Use(Key, Value.Value, MoveTemp(Done)); }
+    /** Renew a held Key now (a strict lift's call renews its lease; nothing renews it otherwise, review r3 #5). */
+    virtual uint64 RenewNow(const FSCGrantKey& Key) { return 0; }
     /** Held as this arbiter last saw it (a cache between checks). */
     virtual bool Holds(const FSCGrantKey& Key) const = 0;
     /** Held now, read from the registrar: this actor is the holder under the fence it was granted (commit points). */
@@ -133,6 +160,29 @@ SCBRIDGE_API ISCArbiter& For(const UObject* WorldContext);
 /** The arbiter of Ship's resources (seats, doors, lifts): its world's, unless the ship has no persistent identity (IsLocal):
  *  then the immediate one, so a local ship never takes part in shared grants. */
 SCBRIDGE_API ISCArbiter& For(const ASCVehicle* Ship);
+/** WP-F9 §5: the arbiter chosen per resource, by the key's kind. In a bundle world (IsBundleWorld): an environment's lift is
+ *  the immediate arbiter's and its door the world's; an Unreal-placed ship is local (§3.7); pads and Garage records the
+ *  world's. Elsewhere For(Ship). Use it at every choice that names a key (claims, writes, authority checks, renewals,
+ *  releases, cleanup); the per-actor overload remains only where no key is involved. */
+SCBRIDGE_API ISCArbiter& For(const ASCVehicle& Ship, ESCGrantKind Kind);
+/** Review r4 #4, #5: the arbiter for a NEW claim, write or use of Ship's resources: the denying one while the ship's placement
+ *  is not registered yet or is being torn down (ASCVehicle::GrantGate), else For. Releases, reads and cleanup keep For. */
+SCBRIDGE_API bool RefusesNew(const ASCVehicle& Ship);
+SCBRIDGE_API ISCArbiter& ForNew(const ASCVehicle* Ship);
+SCBRIDGE_API ISCArbiter& ForNew(const ASCVehicle& Ship, ESCGrantKind Kind);
+/** WP-F9 §3.7, §4.3: WorldContext's game instance runs a bundle session (the application's query; false without one). */
+SCBRIDGE_API bool IsBundleWorld(const UObject* WorldContext);
+SCBRIDGE_API void SetStrictQuery(TFunction<bool(const UObject* WorldContext)> Query);
+SCBRIDGE_API void ClearStrictQuery();
+/** The ship is its world's environment (its id is its request's). */
+SCBRIDGE_API bool IsEnvironment(const ASCVehicle& Ship);
+#if WITH_DEV_AUTOMATION_TESTS
+/** Tests (WP-F9 §5's per-resource dispatch and lift-consequence controls): true also makes Ship its world's environment
+ *  (no prepared environment has a lift; the brief's fallback registers a fixture actor as one). Automation builds only;
+ *  the tests name their two exact actors, weakly (review r3 #14). */
+SCBRIDGE_API TFunction<bool(const ASCVehicle& Ship)>& EnvironmentForTests();
+#endif
+
 /** A ship without a persistent identity: spawned ad hoc (no placer gave it an id), or a local tool's. Its seats, doors
  *  and lifts are this game instance's alone (the immediate arbiter) and never derive shared keys. */
 SCBRIDGE_API bool IsLocal(const ASCVehicle& Ship);
@@ -163,6 +213,21 @@ SCBRIDGE_API uint64 SeatId(uint64 Ship, const FString& SeatPortKey);
 SCBRIDGE_API uint64 DoorId(const ASCVehicle& Ship, int32 Door, uint64 ShipIdHint = 0);
 /** A lift carriage by its entity id on its ship. */
 SCBRIDGE_API uint64 LiftId(const ASCVehicle& Ship, int32 Lift, uint64 ShipIdHint = 0);
+/** WP-F9 §4.1: the key of a ship's door or lift: under its registered incarnation's handle (UC_SHIP_DOOR / UC_SHIP_LIFT,
+ *  (handle << 24) | ordinal) when the ship has one, else the legacy request-path key (DoorId, LiftId). */
+SCBRIDGE_API FSCGrantKey DoorKey(const ASCVehicle& Ship, int32 Door);
+SCBRIDGE_API FSCGrantKey LiftKey(const ASCVehicle& Ship, int32 Lift);
+/** WP-F9 §4.1: the full pose id of the seat of Manifest.Children[Child] as the pack writer forms it, `<instance
+ *  id>/<attachment bone>` with the instance id `child/<i>:<entity name>` (empty when that child has no seat). */
+SCBRIDGE_API FString SeatPoseId(const ASCVehicle& Ship, int32 Child);
+/** One seat runtime route's join data (WP-F9 §4.1, the Declared bridge): its seat's full pose id and whether its role is
+ *  the driver's (the pilot seat). The routes are the ones FSCSeatRuntime builds (entrances with a seat child). */
+struct FSCSeatRouteRole
+{
+    FString PoseId, Route;
+    bool bDriver = false;
+};
+SCBRIDGE_API TArray<FSCSeatRouteRole> SeatRouteRoles(const ASCVehicle& Ship);
 SCBRIDGE_API uint64 PadId(const FString& Environment, const FString& Bay);
 /** A fleet ship's Garage retrieval grant: its owner and entity. */
 SCBRIDGE_API uint64 FleetId(FName Owner, const FString& Entity);
@@ -205,6 +270,8 @@ SCBRIDGE_API const TCHAR* KindName(ESCGrantKind Kind);
 struct FSCSeatGrantState
 {
     uint64 Seat = 0, Ship = 0, PoseEpoch = 0, FlightShip = 0, FlightEpoch = 0, Tick = 0;
+    /** The kind the seat is held under: UC_SEAT, or UC_SHIP_SEAT for a registered incarnation's seat (WP-F9). */
+    ESCGrantKind SeatKind = ESCGrantKind::Seat;
     bool bHeld = false, bPilot = false;
     FString Denied;
     int32 Claims = 0, Denials = 0, Losses = 0, Abandoned = 0, ReleaseRetries = 0, ReleaseBaselines = 0;

@@ -7,11 +7,22 @@
 //           driver's thrust).
 // Every game-thread cost of the bridge is timed (the Scheduling gate's bridge time). The debug actor shows the toy bodies
 // from the latched publications, interpolated at display time. RPC: /sim/* (UCSimRpc.cpp, WP-H1).
+// WP-F9 PR 1 (§2): the game instance's one live session, bound to the process registrar for its actor (1 + PIE instance)
+// unless -UCNoGrants (then unbound). At game-instance start it is a legacy session on the built-in content; a scenario
+// whose record has a bundle replaces it, off the game thread, by a strict session on the bundle (-UCSessionMode=Legacy, a
+// test fixture, keeps the legacy one). Every open gets a process-wide session epoch; every command goes in through the
+// lane queue (FUCLaneQueue) under that epoch; placed ships get their identity from the ledger (FUCShipIdentity). N1's
+// toy content and Scheduling driver run only under -UCSimToy and in their tests.
 #pragma once
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "Async/Future.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
+#include "Sim/UCCanon.h"
+#include "Sim/UCLaneQueue.h"
+#include "Sim/UCShipRows.h"
+#include "Sim/UCShipIdentity.h"
 #include "Sim/UCSimInterp.h"
 #include "Sim/UCSimRequests.h"
 #include "Sim/UCSimSession.h"
@@ -97,8 +108,103 @@ public:
     uint64 NextTargetTick();
     /** The scheduler's deadline of Tick on the session clock (the timeline that covered it), 0 when unknown. */
     uint64 DeadlineOf(uint64 Tick) const;
-    /** Incremented by each Open: requests, waits and frame batches belong to one generation. */
-    uint64 Generation() const { return SessionGeneration; }
+    /** The session epoch (WP-F9 §2.2: process-wide, one per open, never reused): requests, waits and frame batches
+     *  belong to one epoch. */
+    uint64 Generation() const { return SimEpoch; }
+    uint64 SessionEpoch() const { return SimEpoch; }
+    /** This game instance's persistent actor (0: unbound, -UCNoGrants), stable across its sessions. */
+    uint64 Actor() const { return ActorId; }
+    bool IsBound() const { return Session && Session->IsBound(); }
+    bool IsStrict() const { return Session && Session->IsStrict(); }
+    /** The open session runs a scenario's bundle (strict when bound; unbound under -UCNoGrants). */
+    bool IsBundle() const { return bBundle; }
+    FUCLaneQueue& Queue() { return LaneQueue; }
+    FUCShipIdentity& Identity() { return Ledger; }
+    /** WP-F9 §2.2: the last close's status ({stop, destroy}); a poisoned registrar fails the instance closed. */
+    const FUCSimClose& LastClose() const { return CloseStatus; }
+    bool HasFailed() const { return bFailed; }
+    const FString& FailureReason() const { return FailWhy; }
+    /** A terminal error (a broken identity invariant, a terminal session code): close, open nothing (grants fail closed). */
+    void FailSession(uint32 Code, const FString& Why);
+    /** Grants run (not -UCNoGrants, -UCNoSim, commandlets): sessions are bound to the process registrar. */
+    static bool GrantsEnabled();
+    /** WP-F9 §2.2: N1's toy content and driver (-UCSimToy, or SetToyForTests). */
+    static bool ToyContentEnabled();
+    static void SetToyForTests(bool bOn);
+    /** Tests: the next fresh ship ids drawn (§3.1) are these, in order (an id made to collide with a live one). */
+    static void ForceShipIdsForTests(TArray<uint64> Ids);
+    /** Tests (review r4 #2): the next bundle open is refused with Code: at once once the current session has closed (bSync,
+     *  as a configuration failure would be), or on its arrival from the background. */
+    static void RefuseNextOpenForTests(uint32 Code, bool bSync);
+    /** Tests (review r5 #4): the next close of a background-opened session that is never adopted (cancelled, or closed on
+     *  arrival) reports UC_POISONED, as when the registrar panicked while it was attached. */
+    static void PoisonNextCancelledCloseForTests(bool bOn);
+    /** -UCSessionMode=Legacy (test fixture): scenario bundles keep the legacy session. */
+    static bool LegacyFixture();
+    /** WP-F9 §2.3: replace the session by one on the bundle PackFile (its digest as hex), off the game thread; false with
+     *  OutError when refused at once (library too old, a digest that does not parse). */
+    bool OpenBundle(const FString& PackFile, const FString& DigestHex, FString& OutError);
+    bool IsOpening() const { return Opening.IsValid(); }
+    /** The last bundle open's code and message (UC_OK when it was adopted). */
+    uint32 LastOpenCode() const { return OpenCode; }
+    const FString& LastOpenError() const { return OpenError; }
+    /** WP-F9 §5: the audit — the queue's and the arbiter's first-admission sets against the library's counts. */
+    bool CheckAudit(FString& OutWhy);
+    int32 AuditFailures() const { return AuditFailureCount; }
+    /** The producers the audit named for admitted writes whose value was derived from presentation (this session). */
+    const TArray<FName>& AuditPresentedProducers() const { return PresentedProducerNames; }
+    TSharedRef<FJsonObject> AuditJson();
+    /** Tests: skip the latch's reads for Seconds (a forced publication resync). */
+    void SkipReadsFor(double Seconds) { SkipReadsUntil = FPlatformTime::Seconds() + Seconds; }
+    /** Tests: the latch's next read returns Code instead of reading (a terminal host: UC_POISONED, UC_STOPPED). */
+    void InjectReadCode(uint32 Code) { InjectedReadCode = Code; }
+    /** The fail-closed path from inside processing (the ledger, a terminal read or submit): recorded now and applied when
+     *  that processing has returned (review r1 findings 1 and 5); the latch stops at once. */
+    void RequestFailSession(uint32 Code, const FString& Why);
+    /** Review r5 #1, #6: a failure is pending (requested inside processing, applied when it has returned): nothing more is
+     *  submitted (the lane queue, the arbiter) and no actor work runs meanwhile. */
+    bool IsFailPending() const { return bFailPending; }
+
+    /** WP-F9 §3.6: an ad hoc ship at a canonical pose (the RPC caller is an input source; the pose only from its parser,
+     *  review r4 #12): UC_CREATE under a fresh id (64 random bits, never zero; a create DENIED because the id is live draws
+     *  again, at most 4 draws) or RequestedId, on the identity path. Rows: the registration's (default: one seat row per
+     *  Seat pose of the vehicle, pilot 0). Returns the placement token (0 with OutError). When Actor is set, an Unreal actor
+     *  presents it: after the create's matched APPLIED the prepared vehicle is spawned at Actor's transform (presentation
+     *  only), its rows come from the production row builder, and the incarnation is registered and stamped on the actor; an
+     *  actor that fails to load tears the placement down (§3.5). bFailActorForTests forces that failure. */
+    uint64 PlaceShipTyped(const UCCanon::FCanonContent& Vehicle, const UCCanon::FCanonContent& Frame, const UCCanon::FCallerPose& Pose,
+                          const TArray<UcShipResource>* Rows, uint64 RequestedId, TOptional<FTransform> Actor, bool bFailActorForTests, FString& OutError,
+                          uint64& OutId);
+    /** §3.1: the placement that replaced an ad hoc one whose create was DENIED for a live id (the latest redraw; 0: none).
+     *  The caller tracks and destroys a ship by this token once it is set. */
+    uint64 ReplacementOf(uint64 Token) const;
+    /** The actor presenting a placement (null: none, or not loaded yet). */
+    class ASCVehicle* PlacementActor(uint64 Token) const;
+    /** The rows report of a placement's production build (empty before it ran). */
+    const struct FUCShipRowsReport* PlacementRows(uint64 Token) const;
+    /** WP-F9 §3.6: teardown of the placement (InEpoch, Token); false with OutError when the reference is another session
+     *  epoch's or its token resolves to nothing (the route's 409). */
+    bool DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError);
+    /** Review r4 #3: the viewer was asked to remove a placement's actor (its owner's hook): the placement's teardown, which
+     *  removes the actor once the ship is Gone. A placement already leaving goes on as it is. */
+    void TeardownForViewer(uint64 InEpoch, uint64 Token);
+    /** WP-F9 §5: compare the audit at every latch even outside automation (tests, RPC). */
+    void SetAuditEveryFrame(bool bOn) { bAuditEveryFrame = bOn; }
+    DECLARE_MULTICAST_DELEGATE_OneParam(FOnSession, UUCSimSubsystem&);
+    /** After a session is adopted, and before one is closed (the grant subsystem binds and answers its requests). */
+    FOnSession OnSessionOpened, OnSessionClosing;
+    /** After the instance failed closed (a broken invariant, a terminal code): the scenario fails with it (review r3 #8). */
+    FOnSession OnSessionFailed;
+    /** A bundle open in flight is cancelled: closed on arrival, never adopted (its scenario failed meanwhile, review r3 #8). */
+    void CancelOpen();
+    /** Review r4 #2: a bundle open was refused — on its arrival (a missing or incompatible pack), or at once after the session
+     *  it replaced had closed (a configuration failure): the instance has no session; the scenario that owns it fails. */
+    FOnSession OnOpenRefused;
+    /** Review r4 #1: the scenario that owns the bundle session has ended (failed): that session closes (its placements'
+     *  actors removed, their handles retired by the detach), an open in flight is closed on arrival, and the instance
+     *  returns to the legacy session on the built-in content unless it failed closed. A later restart opens the legacy
+     *  session, never the ended run's bundle. Nothing without a bundle session. */
+    void EndBundle(const FString& Why);
     /** Commands kept for the next frame after a busy submit. */
     int32 PendingFrameCommands() const { return FrameCommands.Num(); }
     /** Toy content creates (WP-F1) that were not admitted or did not apply; zero in a healthy session. */
@@ -116,7 +222,10 @@ public:
     void SetRequestCapacity(int32 N) { Requests.SetCapacity(N); }
 
     /** The Scheduling gate's input driver: one thrust sample per new target tick for body 1, submitted at the sample hook. */
-    void SetDriver(bool bOn) { bDriver = bOn; }
+    /** N1b's scheduling driver (UC_THRUST to the toy's entity each tick): only on the toy session (-UCSimToy, no bundle);
+     *  cleared with every session replacement (review r3 #12). Returns whether it is on. */
+    bool SetDriver(bool bOn);
+    bool DriverAllowed() const { return Session && !bBundle && ToyContentEnabled(); }
     bool IsDriving() const { return bDriver; }
     /** Game-thread-only stalls (a sleep on the core ticker), Count of them, one every EverySeconds. */
     void ScheduleStalls(double Ms, int32 Count, double EverySeconds);
@@ -138,7 +247,11 @@ public:
 
 private:
     bool Open();
-    void Close();
+    /** Adopt Session (opened under SimEpoch): reset what belongs to a session, bind the queue and the ledger, the toy content. */
+    bool Adopted(uint32 Code, const TCHAR* What);
+    void PollOpen();
+    FUCSimClose Close();
+    UcConfig SessionConfig(uint32& OutCode);
     void Consume(uint32 Code, double LatchNs);
     /** Track a submitted command and its admission as a request (driver samples, toy creates). */
     struct FUCSimRequest* Record(const UcCommand& Command, const UcAdmission& Admission);
@@ -168,7 +281,72 @@ private:
 
     // Requests and their receipts (one bounded retention policy, UCSimRequests.h)
     FUCSimRequests Requests;
-    uint64 SessionGeneration = 0;
+    // WP-F9: the session epoch, the actor, the bundle, the queue, the ledger, the close and the background open
+    uint64 SimEpoch = 0, ActorId = 0;
+    bool bBundle = false, bFailed = false, bActorTaken = false;
+    FString BundleFile, BundleDigest, FailWhy, OpenError;
+    FUCSimClose CloseStatus;
+    uint32 OpenCode = UC_OK;
+    FUCLaneQueue LaneQueue;
+    FUCShipIdentity Ledger{LaneQueue};
+    struct FOpenResult
+    {
+        TUniquePtr<FUCSimSession> Session;
+        uint32 Code = UC_OK;
+        FString Error;
+        uint64 Epoch = 0;
+    };
+    TFuture<FOpenResult> Opening;
+    uint64 OpeningEpoch = 0;
+    /** The registrar's detach could not run (a poisoned close): only a process restart recovers (WP-F9 §4.5). */
+    bool bRegistrarPoisoned = false;
+    double SkipReadsUntil = 0;
+    uint32 InjectedReadCode = 0;
+    /** A fail-closed request recorded during processing (RequestFailSession), applied by ApplyPendingFail. */
+    bool bFailPending = false;
+    uint32 PendingFailCode = 0;
+    FString PendingFailWhy;
+    /** The session a pending failure belongs to (review r4 #7): one requested for another epoch is discarded. */
+    uint64 PendingFailEpoch = 0;
+    /** EndBundle cancelled an open in flight: the legacy session opens once that open has arrived and closed (PollOpen). */
+    bool bLegacyAfterOpen = false;
+    /** A bundle open refused after the session it replaced closed: recorded, logged and broadcast (OnOpenRefused). */
+    bool RefuseOpen(uint32 Code, const FString& Why, FString& OutError);
+    /** The status of any created session's close, and the poisoned registrar's fail-closed state (review r5 #4). */
+    void NoteClose(const FUCSimClose& C);
+    /** Applies a recorded fail-closed request: true when the session was closed (the caller stops). */
+    bool ApplyPendingFail();
+    /** The viewer instances of this session's placements are removed and their jobs dropped (a close or replacement:
+     *  their incarnations end with the session; review r1 finding 4). */
+    void RemovePlacementActors();
+    int32 AuditFailureCount = 0;
+    TArray<FName> PresentedProducerNames;
+    bool bAuditEveryFrame = false;
+    /** Ad hoc placements and their draws (§3.1: at most 4). */
+    struct FAdHoc
+    {
+        UcCreate Create{};
+        TArray<UcShipResource> Rows;
+        int32 Draws = 1;
+    };
+    TMap<uint64, FAdHoc> AdHoc;
+    /** An ad hoc placement replaced by a redraw (§3.1): the replaced token -> its replacement. */
+    TMap<uint64, uint64> Replacements;
+    /** Placements presented by an Unreal actor (§3.6, §3.5). */
+    struct FActorJob
+    {
+        FString Entity;
+        FTransform At;
+        uint32 Ordinal = 0;
+        int32 Instance = 0;
+        bool bFail = false, bBuilt = false, bSpawnDue = false, bSeen = false;
+        double Since = 0;
+        TMap<FString, uint32> SeatLocal;
+        FUCShipRowsReport Report;
+    };
+    TMap<uint64, FActorJob> ActorJobs;
+    void TickActors();
+
     int32 InjectedBusy = 0, Retargeted = 0, HistoryFullCount = 0, BatchFull = 0, OutcomeUnknownCount = 0, ToyFailures = 0;
     // The scheduler's timelines seen (origin tick, origin ns), oldest first, and its last schedule
     TArray<TPair<uint64, uint64>> Timelines;

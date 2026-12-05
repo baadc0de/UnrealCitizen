@@ -39,6 +39,23 @@ public:
             O->SetBoolField(TEXT("ok"), true);
             Reply(O);
         });
+        // Review r5 #14: an application's conflict (a stale reference) carries its HTTP status.
+        Out.Add(TEXT("/test/conflict"), [](const TSharedPtr<FJsonObject>&, ISCRpcHost&, const ISCRpcHost::FReply& Reply) {
+            TSharedPtr<FJsonObject> O = MakeShared<FJsonObject>();
+            O->SetBoolField(TEXT("ok"), false);
+            O->SetStringField(TEXT("error"), TEXT("stale reference"));
+            O->SetNumberField(TEXT("status"), 409);
+            Reply(O);
+        });
+        // Review r5 #9: the number token of the request as the route receives it.
+        Out.Add(TEXT("/test/token"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost&, const ISCRpcHost::FReply& Reply) {
+            TSharedPtr<FJsonObject> O = MakeShared<FJsonObject>();
+            FString Token;
+            const TSharedPtr<FJsonValue> N = B ? B->TryGetField(TEXT("n")) : nullptr;
+            O->SetBoolField(TEXT("ok"), N && N->Type == EJson::Number && N->TryGetString(Token));
+            O->SetStringField(TEXT("token"), Token);
+            Reply(O);
+        });
     }
 };
 
@@ -247,6 +264,8 @@ bool FSCRpcServerTest::RunTest(const FString&)
     Cases.Add({TEXT("POST /console"), TEXT("POST"), TEXT("/console"), TEXT("{\"cmd\":\"stat fps\"}"), TEXT(""), 400, 2, TEXT("a world")});
     Cases.Add({TEXT("POST /mark"), TEXT("POST"), TEXT("/mark"), TEXT("{\"note\":\"SCRpcServerTests\"}"), TEXT(""), 200, 2, TEXT("\"ok\":true")});
     Cases.Add({TEXT("POST /health"), TEXT("POST"), TEXT("/health"), TEXT("{}"), TEXT(""), 200, 2, TEXT("\"ok\":true")});
+    Cases.Add({TEXT("an application's conflict"), TEXT("POST"), TEXT("/test/conflict"), TEXT("{}"), TEXT(""), 409, 2, TEXT("stale reference")});
+    Cases.Add({TEXT("a number token as sent"), TEXT("POST"), TEXT("/test/token"), TEXT("{\"n\": 4503599627370496.5}"), TEXT(""), 200, 2, TEXT("4503599627370496.5")});
     ADD_LATENT_AUTOMATION_COMMAND(FRpcCases(this, Run, MoveTemp(Cases)));
     return true;
 }

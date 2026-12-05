@@ -733,6 +733,14 @@ bool FSCInteractionNetwork::DoorVerb(FName Slot, bool& bOpen, bool& bToggle)
     bOpen = S == TEXT("Open") || S == TEXT("OpenSelf");
     return bToggle || bOpen || S == TEXT("Close") || S == TEXT("CloseSelf");
 }
+int32 FSCInteractionNetwork::CallOf(FName TargetSlot, int32 NodeStop)
+{
+    int32 Stop = INDEX_NONE, Direction = 0;
+    if (NodeStop == INDEX_NONE) return StopSlot(TargetSlot, Stop, Direction) ? Stop : INDEX_NONE;
+    static const FName Ascent(TEXT("AscentRequest")), Descent(TEXT("DescentRequest"));
+    return TargetSlot == Ascent || TargetSlot == Descent ? NodeStop : INDEX_NONE;
+}
+
 bool FSCInteractionNetwork::StopSlot(FName Slot, int32& Stop, int32& Direction)
 {
     const FString S = Slot.ToString();

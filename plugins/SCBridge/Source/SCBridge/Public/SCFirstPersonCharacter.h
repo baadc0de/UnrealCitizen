@@ -155,6 +155,11 @@ public:
     uint64 GetFocusedSeatId() const;
     /** The seat runtime has the character (entering, seated, leaving, or waiting for a seat grant). */
     bool IsSeatActive() const;
+    /** WP-F9 review r2 (a ship's teardown): a seat of Ship in use, wanted or being released by this character. */
+    bool IsSeatOn(const class ASCVehicle* Ship) const;
+    /** WP-F9 review r2: the ship is leaving: a seat of Ship held is released through the seat runtime (the character stands
+     *  up once the release is decided), a claim in flight is abandoned. True while that release is still pending. */
+    bool LeaveSeatOn(const class ASCVehicle* Ship);
     /** WP-P5: E on a lift panel under the crosshair sends an interaction through ASCVehicle::SendInteraction: on a floor
      *  panel (its stops drawn on its face) the option under the crosshair, nothing off the rows; on another lift panel
      *  (a call button) its primary interaction. The focused lift panel's entity id and that interaction (None: a floor

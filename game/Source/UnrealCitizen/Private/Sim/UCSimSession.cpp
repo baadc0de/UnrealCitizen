@@ -7,6 +7,8 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/ScopeLock.h"
 #include <atomic>
 
 #if PLATFORM_WINDOWS
@@ -66,8 +68,9 @@ namespace UCSim
 {
 uint32 CheckApi(uint32 Code, const UcApi& Table)
 {
-    // Every slot this game calls must have been copied (the table's prefix is negotiated).
-    if (Code == UC_OK && (Table.version != UC_ABI_VERSION || Table.size < sizeof(UcApi))) Code = UC_INCOMPATIBLE;
+    // Every slot this game always calls must have been copied (the table's prefix is negotiated). WP-F9's seven slots
+    // are optional: HasIncarnations() decides whether bundle scenarios can run (§7.5).
+    if (Code == UC_OK && (Table.version != UC_ABI_VERSION || Table.size < offsetof(UcApi, create_strict_with_pack))) Code = UC_INCOMPATIBLE;
     if (Code == UC_OK && !(Table.capabilities & UC_CAP_SCHEDULE)) Code = UC_INCOMPATIBLE;
     if (Code == UC_OK && (Table.capabilities & (UC_CAP_REGISTRY | UC_CAP_TOMBSTONES)) != (UC_CAP_REGISTRY | UC_CAP_TOMBSTONES)) Code = UC_INCOMPATIBLE;
     // WP-F4: the v3.2 publication (motions, actuations), pilot and demand, created orientations.
@@ -83,6 +86,75 @@ uint32 CheckApi(uint32 Code, const UcApi& Table)
 }
 const UcApi* Api() { return Table().Code == UC_OK ? &Table().Table : nullptr; }
 uint32 ApiCode() { return Table().Code; }
+
+bool HasIncarnations(const UcApi& T)
+{
+    constexpr uint64 Both = UC_CAP_INCARNATION | UC_CAP_CONTENT;
+    return (T.capabilities & Both) == Both && T.size >= offsetof(UcApi, content_id) + sizeof(T.content_id);
+}
+bool HasIncarnations() { return Api() && HasIncarnations(*Api()); }
+
+uint64 NextSessionEpoch()
+{
+    static std::atomic<uint64> Next{0};
+    return ++Next;
+}
+
+namespace
+{
+FCriticalSection GRegistrarGuard;
+uint64 GRegistrarToken = 0;
+static TAutoConsoleVariable<int32> CVarRegistrarDelay(TEXT("uc.Grants.DelayTicks"), 1,
+                                                      TEXT("The process registrar's delivery delay in ticks (WP-N5b; read when it is created)"));
+} // namespace
+
+uint64 CreateRegistrar(uint32& OutCode)
+{
+    const UcApi* A = Api();
+    if (!A)
+    {
+        OutCode = ApiCode();
+        return 0;
+    }
+    uint64 Token = 0;
+    const uint32 Delay = uint32(FMath::Max(1, CVarRegistrarDelay.GetValueOnAnyThread()));
+    OutCode = Call(A->registrar_create, Delay, nullptr, 0u, &Token);
+    return OutCode == UC_OK ? Token : 0;
+}
+
+uint64 ProcessRegistrar(uint32& OutCode)
+{
+    FScopeLock Lock(&GRegistrarGuard);
+    OutCode = UC_OK;
+    if (GRegistrarToken) return GRegistrarToken;
+    GRegistrarToken = CreateRegistrar(OutCode);
+    if (GRegistrarToken)
+    {
+        UE_LOG(LogUCSim, Log, TEXT("UCGRANT_REGISTRAR created token=%llu (process lifetime)"), (unsigned long long)GRegistrarToken);
+    }
+    else
+    {
+        UE_LOG(LogUCSim, Error, TEXT("UCGRANT_REGISTRAR create failed: %s"), CodeName(OutCode));
+    }
+    return GRegistrarToken;
+}
+
+uint64 ProcessRegistrarToken()
+{
+    FScopeLock Lock(&GRegistrarGuard);
+    return GRegistrarToken;
+}
+
+uint32 DestroyProcessRegistrar()
+{
+    FScopeLock Lock(&GRegistrarGuard);
+    if (!GRegistrarToken || !Api()) return UC_OK;
+    const uint32 Rc = Call(Api()->registrar_destroy, GRegistrarToken);
+    UE_LOG(LogUCSim, Log, TEXT("UCGRANT_REGISTRAR destroyed token=%llu code=%s live_sessions=%d (module shutdown)"), (unsigned long long)GRegistrarToken,
+           CodeName(Rc), LiveSessions());
+    if (Rc == UC_OK) GRegistrarToken = 0;
+    return Rc;
+}
 
 const TCHAR* CodeName(uint32 Code)
 {
@@ -353,7 +425,29 @@ TUniquePtr<FUCSimSession> FUCSimSession::Create(const UcConfig& Config, uint32& 
     UcSession* Handle = nullptr;
     OutCode = UCSim::Call(A->create, &Config, &Handle);
     if (OutCode != UC_OK || !Handle) return nullptr;
+    return Adopt(Handle, Config, false);
+}
+
+TUniquePtr<FUCSimSession> FUCSimSession::CreateWithPack(const UcConfig& Config, TConstArrayView<uint8> Pack, bool bInStrict, uint32& OutCode)
+{
+    const UcApi* A = UCSim::Api();
+    if (!A || (bInStrict && !UCSim::HasIncarnations()))
+    {
+        OutCode = A ? uint32(UC_UNSUPPORTED) : UCSim::ApiCode();
+        return nullptr;
+    }
+    UcSession* Handle = nullptr;
+    OutCode = UCSim::Call(bInStrict ? A->create_strict_with_pack : A->create_with_pack, &Config, Pack.GetData(), uint32(Pack.Num()), &Handle);
+    if (OutCode != UC_OK || !Handle) return nullptr;
+    return Adopt(Handle, Config, bInStrict);
+}
+
+TUniquePtr<FUCSimSession> FUCSimSession::Adopt(UcSession* Handle, const UcConfig& Config, bool bInStrict)
+{
     TUniquePtr<FUCSimSession> S(new FUCSimSession(Handle, Config.mode));
+    S->bStrict = bInStrict;
+    S->Registrar = Config.registrar;
+    S->BoundActor = Config.actor;
     // Calibrate the session clock: the platform clock's midpoint around one status read.
     UcStatus St = UCSim::Record<UcStatus>();
     const double Before = FPlatformTime::Seconds();
@@ -366,17 +460,110 @@ TUniquePtr<FUCSimSession> FUCSimSession::Create(const UcConfig& Config, uint32& 
 
 FUCSimSession::FUCSimSession(UcSession* InSession, uint32 InMode) : Session(InSession), SessionMode(InMode) { ++GLiveSessions; }
 
-FUCSimSession::~FUCSimSession()
+FUCSimSession::~FUCSimSession() { Close(); }
+
+FUCSimClose FUCSimSession::Close()
 {
-    if (!Session) return;
+    if (!Session) return Closed;
     const UcApi* A = UCSim::Api();
-    UCSim::Call(A->stop, Session);
-    // Every caller of this handle is this thread, and it is here: destroy joins the scheduler and the loopback sender.
-    const uint32 Rc = UCSim::Call(A->destroy, Session);
-    if (Rc != UC_OK) UE_LOG(LogUCSim, Error, TEXT("UCSIM_DESTROY failed: %s"), UCSim::CodeName(Rc));
+    Closed.Stop = UCSim::Call(A->stop, Session);
+    // Every caller of this handle is this thread, and it is here: destroy joins the scheduler and the loopback sender, and
+    // detaches the actor (WP-F9 §4.5: a strict attachment's handles are retired with it).
+    Closed.Destroy = UCSim::Call(A->destroy, Session);
+    if (!Closed.Ok())
+    {
+        UE_LOG(LogUCSim, Error, TEXT("UCSIM_CLOSE stop=%s destroy=%s"), UCSim::CodeName(Closed.Stop), UCSim::CodeName(Closed.Destroy));
+    }
     Session = nullptr;
     --GLiveSessions;
+    return Closed;
 }
+
+uint32 FUCSimSession::Register(uint64 Ship, uint64 Generation, TConstArrayView<UcShipResource> Rows, uint64& OutHandle)
+{
+    OutHandle = 0;
+    if (!Session || !UCSim::HasIncarnations()) return UC_UNSUPPORTED;
+    return Retry(8, BusyReturns, [&] {
+        return UCSim::Call(UCSim::Api()->registrar_register, Session, Ship, Generation, Rows.GetData(), uint32(Rows.Num()), &OutHandle);
+    });
+}
+
+uint32 FUCSimSession::Retire(uint64 Ship, uint64 Generation)
+{
+    if (!Session || !UCSim::HasIncarnations()) return UC_UNSUPPORTED;
+    return UCSim::Call(UCSim::Api()->registrar_retire, Session, Ship, Generation);
+}
+
+uint32 FUCSimSession::AdmittedCounts(uint64& OutCommands, uint64& OutGrants)
+{
+    if (!Session || !UCSim::HasIncarnations()) return UC_UNSUPPORTED;
+    return Retry(64, BusyReturns, [&] { return UCSim::Call(UCSim::Api()->admitted_counts, Session, &OutCommands, &OutGrants); });
+}
+
+uint32 FUCSimSession::LoadContent(uint32 Kind, const FContentKind*& Out)
+{
+    Out = nullptr;
+    if (!Session || !UCSim::HasIncarnations()) return UC_UNSUPPORTED;
+    if (const FContentKind* Cached = ContentCache.Find(Kind))
+    {
+        Out = Cached;
+        return UC_OK;
+    }
+    // The library serves the content without the host lock (never UC_BUSY); any other code fails the whole read.
+    uint32 N = 0;
+    uint32 Rc = UCSim::Call(UCSim::Api()->content_count, Session, Kind, &N);
+    if (Rc != UC_OK) return Rc;
+    FContentKind K;
+    K.Items.Reserve(int32(N));
+    K.Ids.Reserve(int32(N));
+    for (uint32 I = 0; I < N; ++I)
+    {
+        UcContentItem It = UCSim::Record<UcContentItem>();
+        if ((Rc = UCSim::Call(UCSim::Api()->content_item, Session, Kind, I, &It)) != UC_OK) return Rc;
+        uint32 Required = 0;
+        Rc = UCSim::Call(UCSim::Api()->content_id, Session, Kind, I, (uint8*)nullptr, 0u, &Required);
+        if (Rc != UC_OK && Rc != UC_TOO_SMALL) return Rc;
+        TArray<uint8> Bytes;
+        Bytes.SetNumZeroed(int32(Required));
+        if (Required && (Rc = UCSim::Call(UCSim::Api()->content_id, Session, Kind, I, Bytes.GetData(), Required, &Required)) != UC_OK) return Rc;
+        K.Items.Add(It);
+        K.Ids.Add(FString(FUTF8ToTCHAR(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), Bytes.Num())));
+    }
+    Out = &ContentCache.Add(Kind, MoveTemp(K));
+    return UC_OK;
+}
+
+uint32 FUCSimSession::ContentCount(uint32 Kind, uint32& Out)
+{
+    Out = 0;
+    const FContentKind* K = nullptr;
+    const uint32 Rc = LoadContent(Kind, K);
+    if (Rc == UC_OK) Out = uint32(K->Items.Num());
+    return Rc;
+}
+
+uint32 FUCSimSession::ContentItem(uint32 Kind, uint32 Index, UcContentItem& Out)
+{
+    Out = UCSim::Record<UcContentItem>();
+    const FContentKind* K = nullptr;
+    const uint32 Rc = LoadContent(Kind, K);
+    if (Rc != UC_OK) return Rc;
+    if (!K->Items.IsValidIndex(int32(Index))) return UC_INVALID;
+    Out = K->Items[int32(Index)];
+    return UC_OK;
+}
+
+uint32 FUCSimSession::ContentId(uint32 Kind, uint32 Index, FString& Out)
+{
+    Out.Reset();
+    const FContentKind* K = nullptr;
+    const uint32 Rc = LoadContent(Kind, K);
+    if (Rc != UC_OK) return Rc;
+    if (!K->Ids.IsValidIndex(int32(Index))) return UC_INVALID;
+    Out = K->Ids[int32(Index)];
+    return UC_OK;
+}
+
 
 uint64 FUCSimSession::NowNs() const
 {

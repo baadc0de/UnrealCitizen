@@ -2,6 +2,7 @@
 // Poses are evaluated without touching the actor: a clip's last frame over the rig's current local pose, the bones'
 // component-space transforms, and the rig's collidable parts carried along by their bones.
 #include "SCEnvironmentAccess.h"
+#include "SCGrants.h"
 #include "Cargo/SCCargoGridComponent.h"
 #include "SCClipCatalog.h"
 #include "SCEnvironment.h"
@@ -231,7 +232,17 @@ FSCAccessResult Apply(ASCVehicle* Vehicle, FName Key, const FRequest& R)
         if (bDoorRig)
         {
             if (Door == INDEX_NONE) continue;
-            if (!R.Requester.IsNone() && (Vehicle->IsDoorLocked(Door) ||
+            // WP-F9 §5 (environment access): strict, the lock bit is the registrar snapshot's, as IssueDoorGrant reads it.
+            bool bLocked = Vehicle->IsDoorLocked(Door);
+            if (SCGrants::IsBundleWorld(Vehicle))
+            {
+                FSCGrantView Snap;
+                bool bSnapOpen = false, bSnapLocked = false;
+                if (SCGrants::For(*Vehicle, ESCGrantKind::Door).Read(SCGrants::DoorKey(*Vehicle, Door), Snap) &&
+                    SCGrants::DecodeDoor(Snap.Value, bSnapOpen, bSnapLocked))
+                    bLocked = bSnapLocked;
+            }
+            if (!R.Requester.IsNone() && (bLocked ||
                 (Vehicle->ShipDoors.IsValidIndex(Door) && Vehicle->ShipDoors[Door].bCargoRelock)))
             {
                 const auto* Link = USCShipLinkSubsystem::Get(Vehicle);
