@@ -3345,10 +3345,18 @@ bool FUCIdentityPIELegacySessionFailureTest::RunTest(const FString&)
     AddExpectedError(TEXT("UCSIM_TERMINAL"), EAutomationExpectedErrorFlags::Contains, 1);
     AddExpectedError(TEXT("SCENARIO_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
     const TSharedRef<FRun> R = MakeShared<FRun>();
-    BeginAny(this, R);
+    UUCSimSubsystem::SetToyForTests(false);
+    GAborted = false;
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(Map));
+    Do([] { StartPIE(1); });
+    // (Not BeginAny: under a scenario it waits for a bundle session, which the legacy fixture never opens.)
     Step(this, TEXT("the scenario running on the legacy session"), 900, [R] {
+        const TArray<UWorld*> Worlds = PieWorlds();
+        if (Worlds.Num() != 1) return false;
+        R->W = Worlds[0];
+        const UUCSimSubsystem* S = R->Sim();
         const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(R->W.Get());
-        return Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Running;
+        return S && S->HasSession() && S->View().Tick > 30 && Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Running;
     });
     Do([this, R] {
         TestTrue(TEXT("a legacy session"), R->Sim()->HasSession() && !R->Sim()->IsBundle());
