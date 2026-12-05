@@ -95,15 +95,36 @@ bool FRpcPoseParser::Integer(const TSharedPtr<FJsonValue>& Value, int64 Min, int
     }
     else if (Value->Type == EJson::Number)
     {
-        // Exact only below 2^53: a larger number may already be another integer than the one sent (send it as a string).
-        constexpr double Exact = 9007199254740992.0;
-        const double D = Value->AsNumber();
-        if (!FMath::IsFinite(D) || D != FMath::FloorToDouble(D) || FMath::Abs(D) >= Exact)
+        // Review r5 #9: the number's token as the request sent it (the RPC reader keeps it, SCRpcJson::Parse; a value built
+        // in code renders its double exactly), never a double it may have been rounded to: an integer literal only — a
+        // fraction or an exponent is refused even when its value would be integral.
+        FString Token;
+        Value->TryGetString(Token);
+        const bool bNeg = Token.StartsWith(TEXT("-"));
+        const FString Digits = Token.Mid(bNeg ? 1 : 0);
+        bool bLiteral = !Digits.IsEmpty() && Digits.Len() <= 20 && (Digits.Len() == 1 || Digits[0] != TEXT('0'));
+        for (int32 I = 0; bLiteral && I < Digits.Len(); ++I) bLiteral = FChar::IsDigit(Digits[I]);
+        if (!bLiteral)
         {
-            OutWhy = FString::Printf(TEXT("%.17g is not an integer below 2^53 (send a larger one as a decimal string)"), D);
+            OutWhy = FString::Printf(TEXT("%s is not an integer literal"), *Token);
             return false;
         }
-        Out = int64(D);
+        uint64 M = 0;
+        for (int32 I = 0; I < Digits.Len(); ++I)
+        {
+            if (M > (MAX_uint64 - uint64(Digits[I] - TEXT('0'))) / 10)
+            {
+                OutWhy = FString::Printf(TEXT("%s is out of the int64 range"), *Token);
+                return false;
+            }
+            M = M * 10 + uint64(Digits[I] - TEXT('0'));
+        }
+        if (M > (bNeg ? uint64(MAX_int64) + 1 : uint64(MAX_int64)))
+        {
+            OutWhy = FString::Printf(TEXT("%s is out of the int64 range"), *Token);
+            return false;
+        }
+        Out = bNeg ? (M == uint64(MAX_int64) + 1 ? MIN_int64 : -int64(M)) : int64(M);
     }
     else
     {

@@ -214,11 +214,10 @@ checkpoint or `RULES_VERSION`.
   (§3.5). The old attachment's handles were retired by its detach (§4.5), so a stale id that still reaches the registrar
   is denied.
 - `/sim/restart` is a replacement on the current scenario's content while that scenario runs. A scenario run that fails
-  (its world lost, a load timeout, its session failed closed, its open refused) ends its bundle session with it. A run
-  on the legacy session (a record without a bundle, the `-UCSessionMode=Legacy` fixture) depends on that session too: it
-  failing closed fails the run (review r5 #8)
+  (its world lost, a load timeout, its session failed closed, its open refused) ends its bundle session with it
   (review r4 #1): the session closes, its placements' handles retired by the detach, and the instance returns to the
-  legacy session; a restart after that opens the legacy session. A replacement refused — on its arrival, or at once
+  legacy session; a restart after that opens the legacy session. A run on the legacy session (a record without a bundle,
+  the `-UCSessionMode=Legacy` fixture) depends on that session too: it failing closed fails the run (review r5 #8). A replacement refused — on its arrival, or at once
   after the session it replaced has closed — fails the scenario that owns it (review r4 #2).
 - **The session epoch** (review r4, finding 2). Every session the instance opens gets a **session epoch**: a
   process-wide `u64` counter (game side, never reused while the process lives; it replaces `SessionGeneration`'s
