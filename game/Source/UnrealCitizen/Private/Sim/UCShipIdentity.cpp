@@ -36,8 +36,16 @@ void FUCShipIdentity::Bind(FUCSimSession* InSession, uint64 InEpoch)
     Frames.Reset();
     NextToken = 0;
     LastSealed = BaselineTick = 0;
+    bHalted = false;
     Session = InSession;
     Epoch = InEpoch;
+}
+
+void FUCShipIdentity::Halt(uint64 Lane, uint64 Request, const FString& Why)
+{
+    const bool bFirst = !bHalted;
+    bHalted = true; // from here nothing of this ledger runs: the owner closes the session once the stack unwinds
+    if (bFirst && OnFailClosed) OnFailClosed(Lane, Request, Why);
 }
 
 TArray<const FUCPlacement*> FUCShipIdentity::All() const
@@ -56,9 +64,9 @@ bool FUCShipIdentity::Resolve(uint64 Token, uint64 Lane) const
 uint64 FUCShipIdentity::Place(uint64 RequestedId, const UcCreate& Create, TArray<UcShipResource> Rows, FName Producer, FString& OutError)
 {
     FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
-    if (!Session || Session->IsClosed())
+    if (!Session || Session->IsClosed() || bHalted)
     {
-        OutError = TEXT("no session");
+        OutError = bHalted ? TEXT("the ledger is halted (a broken invariant: its session fails closed)") : TEXT("no session");
         return 0;
     }
     if (RequestedId == 0)
@@ -92,7 +100,7 @@ uint64 FUCShipIdentity::Place(uint64 RequestedId, const UcCreate& Create, TArray
 
 void FUCShipIdentity::SubmitPending(FUCPlacement& P, uint64 SealedTick)
 {
-    if (!P.bHasPending || P.bAdmitted || !Active(P.State)) return;
+    if (bHalted || !P.bHasPending || P.bAdmitted || !Active(P.State)) return;
     const bool bKeepIds = P.FirstSubmitTick != 0;
     UcAdmission A;
     const uint32 Rc = Queue.Submit(P.Pending, Epoch, P.Producer, A, P.Token, bKeepIds);
@@ -128,6 +136,11 @@ void FUCShipIdentity::SubmitPending(FUCPlacement& P, uint64 SealedTick)
 bool FUCShipIdentity::Teardown(uint64 Token, FString& OutError)
 {
     FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
+    if (bHalted)
+    {
+        OutError = TEXT("the ledger is halted (a broken invariant: its session fails closed)");
+        return false;
+    }
     FUCPlacement* P = Placements.Find(Token);
     if (!P || !Resolve(Token, P->Id))
     {
@@ -176,6 +189,7 @@ void FUCShipIdentity::Destroy(FUCPlacement& P, const UcEntityView& E)
 void FUCShipIdentity::OnPublication(const FUCSimPublication& Pub, bool bBaseline)
 {
     FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
+    if (bHalted) return;
     Entities = Pub.Entities;
     Frames = Pub.Frames;
     BaselineTick = Pub.Header.tick;
@@ -186,22 +200,24 @@ void FUCShipIdentity::OnPublication(const FUCSimPublication& Pub, bool bBaseline
         ++InvariantCount;
         UE_LOG(LogUCShipIdentity, Error, TEXT("UCSIM_IDENTITY_INVARIANT (injected) epoch=%llu: raised inside OnPublication; the session closes"),
                (unsigned long long)Epoch);
-        if (OnFailClosed) OnFailClosed(0, 0, TEXT("injected inside OnPublication"));
-        return;
+        Halt(0, 0, TEXT("injected inside OnPublication"));
     }
     for (const UcReceipt& R : Pub.Receipts)
     {
+        if (bHalted) return; // review r5 #6: no later receipt of this publication after a broken invariant
         const uint64 Token = Reserved.FindRef(R.lane);
         FUCPlacement* P = Token ? Placements.Find(Token) : nullptr;
         if (P && P->bHasPending && P->bAdmitted && P->Pending.header.request_id == R.request_id) Matched(*P, R, Pub.Find(R.lane));
     }
     // Admitted requests whose target the baseline has passed without their receipt: recovered from the lane (§3.4).
+    if (bHalted) return;
     if (bBaseline)
         for (TPair<uint64, FUCPlacement>& P : Placements)
             if (P.Value.bHasPending && P.Value.bAdmitted && P.Value.Pending.header.target_tick <= Pub.Header.tick) NeedRecovery.AddUnique(P.Key);
     // A destroy denied for members aboard is resubmitted when the ship's frame has none (never on a timer).
     for (TPair<uint64, FUCPlacement>& Pair : Placements)
     {
+        if (bHalted) return;
         FUCPlacement& P = Pair.Value;
         if (!P.bWaitMembers || !Active(P.State)) continue;
         const UcEntityView* E = Pub.Find(P.Id);
@@ -251,6 +267,7 @@ void FUCShipIdentity::Matched(FUCPlacement& P, const UcReceipt& R, const UcEntit
 
 void FUCShipIdentity::Register(FUCPlacement& P)
 {
+    if (bHalted) return;
     P.bAwaitingRows = false;
     {
         // Registration (§4.1): strict sessions only; a refusal fails the placement, which is torn down (§3.5).
@@ -310,9 +327,9 @@ bool FUCShipIdentity::Complete(uint64 Token, TArray<UcShipResource> Rows, FStrin
 {
     FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
     FUCPlacement* P = Placements.Find(Token);
-    if (!P || !P->bAwaitingRows || !Resolve(Token, P->Id))
+    if (bHalted || !P || !P->bAwaitingRows || !Resolve(Token, P->Id))
     {
-        OutError = FString::Printf(TEXT("placement %llu is not awaiting its rows"), (unsigned long long)Token);
+        OutError = bHalted ? FString(TEXT("the ledger is halted")) : FString::Printf(TEXT("placement %llu is not awaiting its rows"), (unsigned long long)Token);
         return false;
     }
     P->Rows = MoveTemp(Rows);
@@ -324,7 +341,7 @@ void FUCShipIdentity::FailProven(uint64 Token, const FString& Why)
 {
     FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
     FUCPlacement* P = Placements.Find(Token);
-    if (!P || !P->bAwaitingRows) return;
+    if (bHalted || !P || !P->bAwaitingRows) return;
     P->bAwaitingRows = false;
     P->State = EUCPlacementState::Live; // proven: the incarnation exists and is this placement's to destroy
     P->Failure = Why;
@@ -356,6 +373,7 @@ void FUCShipIdentity::DestroyMatched(FUCPlacement& P, const UcReceipt& R, const 
 
 void FUCShipIdentity::Retire(FUCPlacement& P)
 {
+    if (bHalted) return;
     uint32 Rc = UC_OK;
     if (RetireBusyInjected > 0)
     {
@@ -472,6 +490,7 @@ FUCShipIdentity::ELeave FUCShipIdentity::MembersLeave(FUCPlacement& P)
 
 void FUCShipIdentity::LeaveOrDestroy(FUCPlacement& P)
 {
+    if (bHalted) return;
     // Steps 1 and 3 first: the owner's runtimes let go of the ship's seats and lifts through their own paths.
     FString What;
     if (OnLeavingWait && OnLeavingWait(P, What))
@@ -508,18 +527,19 @@ void FUCShipIdentity::Invariant(FUCPlacement& P, const FString& Why)
     UE_LOG(LogUCShipIdentity, Error, TEXT("UCSIM_IDENTITY_INVARIANT lane=%s request=%llu token=%llu epoch=%llu: %s; nothing is destroyed, the session closes"),
            *UCSim::IdString(P.Id), (unsigned long long)Request, (unsigned long long)P.Token, (unsigned long long)Epoch, *Why);
     P.Failure = Why;
-    if (OnFailClosed) OnFailClosed(P.Id, Request, Why);
+    Halt(P.Id, Request, Why);
 }
 
 void FUCShipIdentity::Tick(uint64 SealedTick)
 {
     FDepth Busy(Depth); // review r3 #1: owners defer a close until the outermost operation returns
     LastSealed = FMath::Max(LastSealed, SealedTick);
-    if (!Session || Session->IsClosed()) return;
+    if (!Session || Session->IsClosed() || bHalted) return;
     TArray<uint64> Tokens;
     Placements.GetKeys(Tokens);
     for (const uint64 Token : Tokens)
     {
+        if (bHalted) return; // review r5 #6: a broken invariant in this pass stops the rest of it
         FUCPlacement* P = Placements.Find(Token);
         if (!P || !Active(P->State)) continue;
         if (P->State == EUCPlacementState::Retiring)
@@ -557,6 +577,7 @@ void FUCShipIdentity::Tick(uint64 SealedTick)
     // Lost receipts (§3.4): the lane's latest terminal is this request's when it was read after the target.
     for (int32 I = NeedRecovery.Num() - 1; I >= 0; --I)
     {
+        if (bHalted) return;
         FUCPlacement* P = Placements.Find(NeedRecovery[I]);
         if (!P || !P->bHasPending || !P->bAdmitted)
         {

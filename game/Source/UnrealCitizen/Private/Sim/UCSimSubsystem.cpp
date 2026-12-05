@@ -224,6 +224,7 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
     LaneQueue.Bind(Session.Get(), SimEpoch);
     LaneQueue.NextTarget = [this] { return NextTargetTick(); };
     LaneQueue.ResolvePlacement = [this](uint64 Token, uint64 Lane) { return Ledger.Resolve(Token, Lane); };
+    LaneQueue.FailurePending = [this] { return bFailPending; };
     Ledger.Bind(Session.Get(), SimEpoch);
     AdHoc.Reset();
     Replacements.Reset();
@@ -706,7 +707,7 @@ const FUCShipRowsReport* UUCSimSubsystem::PlacementRows(uint64 Token) const
 
 void UUCSimSubsystem::TickActors()
 {
-    if (ActorJobs.IsEmpty() || !Session) return;
+    if (ActorJobs.IsEmpty() || !Session || bFailPending || Ledger.IsHalted()) return;
     USCViewerSubsystem* Viewer = USCViewerSubsystem::Get(GetGameInstance()->GetWorld());
     TSet<int32> Listed;
     if (Viewer)
@@ -715,6 +716,7 @@ void UUCSimSubsystem::TickActors()
     ActorJobs.GetKeys(Tokens);
     for (const uint64 Token : Tokens)
     {
+        if (bFailPending || Ledger.IsHalted()) return; // review r5 #6: a failure raised by an earlier job stops the rest
         FActorJob* J = ActorJobs.Find(Token);
         const FUCPlacement* P = Ledger.Find(Token);
         if (!J || !P) continue;
@@ -983,6 +985,7 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
 {
     PollOpen();
     if (ApplyPendingFail() || !Session) return;
+    const uint64 LatchEpoch = SimEpoch; // review r5 #1: the session this latch's work belongs to
     if (SkipReadsUntil > FPlatformTime::Seconds()) return; // tests: a forced resync
     const uint64 C0 = FPlatformTime::Cycles64();
     FrameSampleNs = Session->NowNs(); // the frame's input sample time
@@ -1028,8 +1031,10 @@ void UUCSimSubsystem::Latch(UWorld& World, float)
     }
     if (!Recovering.IsEmpty()) Recover(double(Session->NowNs()));
     // The identity ledger after every publication of this latch: pending submissions, lost receipts, retirements; then
-    // the actors presenting proven placements (their rows and registration).
+    // the actors presenting proven placements (their rows and registration) — never after a failure the ledger raised
+    // (review r5 #6: applied first, so no actor work follows it), nor on a session other than the one this latch began on.
     Ledger.Tick(LastTick);
+    if (ApplyPendingFail() || !Session || SimEpoch != LatchEpoch) return;
     TickActors();
     if (ApplyPendingFail() || !Session) return; // the ledger failed the session closed
     // WP-F9 §5: the audit at every frame of an automation run (and on request): the counts decide.

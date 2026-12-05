@@ -123,6 +123,9 @@ public:
     /** Inside one of the ledger's operations (a callback of it running): an owner that must close the session defers that
      *  until the operation has returned (review r3 #1), since closing drops the placements the operation still holds. */
     bool IsBusy() const { return Depth > 0; }
+    /** Review r5 #6: a broken invariant halts the ledger at once — no further receipt, submission, teardown step, placement
+     *  or callback of it — until the owner closes the session (the halt lasts until the next Bind). */
+    bool IsHalted() const { return bHalted; }
 
     /** Tests: the next N retirements are answered UC_BUSY (registrar contention). */
     void InjectRetireBusy(int32 N) { RetireBusyInjected = FMath::Max(0, N); }
@@ -165,6 +168,9 @@ private:
     TArray<uint64> NeedRecovery;
     int32 RetireBusyInjected = 0, RegisterBusyInjected = 0, InvariantCount = 0, StaleLeaveInjected = 0;
     bool bForeignReceipt = false, bInvariantOnPublication = false, bSkipMembersLeaving = false;
+    bool bHalted = false;
+    /** The fail-closed path of every broken invariant (review r5 #6): halted, then the owner told once. */
+    void Halt(uint64 Lane, uint64 Request, const FString& Why);
     int32 Depth = 0;
     struct FDepth
     {

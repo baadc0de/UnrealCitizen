@@ -179,20 +179,39 @@ void UUCGrantSubsystem::Bind(UUCSimSubsystem& Sim)
 
 void UUCGrantSubsystem::Unbind(UUCSimSubsystem&) { Close(); }
 
+bool UUCGrantSubsystem::FailurePending() const
+{
+    const UUCSimSubsystem* Sim = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUCSimSubsystem>() : nullptr;
+    return DeferredFailCode || (Sim && Sim->IsFailPending());
+}
+
 void UUCGrantSubsystem::Close()
 {
-    if (!Session) return;
-    FProcessRegistrar& R = Registrar();
+    // Review r5 #1: also when already unbound (Bind's own call): whatever a late delivery left behind is drained here.
+    if (!Session)
+    {
+        Drain(false);
+        return;
+    }
     // The sim subsystem closes the session after this (stop seals this actor's queued requests as denied; held legacy
     // leases stay fenced until release or expiry, N5a; a strict attachment's handles are retired by its detach).
     Session = nullptr;
-    // The process's sessions and ucsim workers after this one is gone (its workers joined): the Lifetime gate's
-    // at-exit check reads them when this is the last session to close.
-    int32 Threads = 0, SimThreads = 0;
-    UCSim::CountThreads(Threads, SimThreads);
-    UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SESSION closed actor=%llu submitted=%d granted=%d denied=%d in_flight=%d queued=%d live_sessions=%d threads=%d ucsim_threads=%d"),
-           (unsigned long long)ActorId, Count.Submitted, Count.Granted, Count.Denied, InFlight.Num(), Queue.Num(), UCSim::LiveSessions(),
-           Threads, SimThreads);
+    Drain(true);
+}
+
+void UUCGrantSubsystem::Drain(bool bWasBound)
+{
+    FProcessRegistrar& R = Registrar();
+    if (bWasBound)
+    {
+        // The process's sessions and ucsim workers after this one is gone (its workers joined): the Lifetime gate's
+        // at-exit check reads them when this is the last session to close.
+        int32 Threads = 0, SimThreads = 0;
+        UCSim::CountThreads(Threads, SimThreads);
+        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_SESSION closed actor=%llu submitted=%d granted=%d denied=%d in_flight=%d queued=%d live_sessions=%d threads=%d ucsim_threads=%d"),
+               (unsigned long long)ActorId, Count.Submitted, Count.Granted, Count.Denied, InFlight.Num(), Queue.Num(), UCSim::LiveSessions(), Threads,
+               SimThreads);
+    }
     // No decision will be read for what is still queued or in flight: its callers learn that (bUnknown) instead of waiting.
     // Queued, in flight and deferred releases alike, each exactly once (taken out first: a callback may ask again, and
     // is then answered at once by Enqueue).
@@ -237,7 +256,7 @@ void UUCGrantSubsystem::Close()
             D.Done(O);
         }
     // WP-F9 §2.1: the registrar lives for the process (destroyed at module shutdown): request ids are never reissued.
-    --R.Users;
+    if (bWasBound) --R.Users;
     for (const FSCGrantLost& Lost : Losses) Lost();
 }
 
@@ -342,9 +361,10 @@ void UUCGrantSubsystem::RegisterSeats(TConstArrayView<FSCGrantSeat> Seats)
 
 uint64 UUCGrantSubsystem::Enqueue(FUCGrantRecord&& R)
 {
-    if (!Session || DeferredFailCode)
+    if (!Session || FailurePending())
     {
-        // The session is gone (closed or failed): no decision will come, and the caller is told now, never left waiting.
+        // The session is gone (closed or failed, or failing: review r5 #6): no decision will come, and the caller is told
+        // now, never left waiting.
         if (R.Done)
         {
             FSCGrantOutcome O;
@@ -642,9 +662,11 @@ FSCGrantReleaser UUCGrantSubsystem::Releaser()
 
 void UUCGrantSubsystem::Pump()
 {
-    if (!Session || bHoldQueue || DeferredFailCode) return;
+    if (!Session || bHoldQueue || FailurePending()) return;
+    const uint64 PumpEpoch = SessionEpoch;
     while (!Queue.IsEmpty())
     {
+        if (!Current(PumpEpoch) || FailurePending()) return; // review r5 #1, #6: a callback of this pump closed or is failing it
         FUCGrantRecord& R = Queue[0];
         if (R.bAbandoned && R.Submits == 0)
         {
@@ -706,7 +728,7 @@ void UUCGrantSubsystem::Pump()
             Queue.RemoveAt(0);
             UcGrantView None = UCSim::Record<UcGrantView>();
             None.terminal = UC_DENIED;
-            Resolve(Failed, None);
+            Resolve(Failed, None, PumpEpoch);
             continue;
         }
         if (DropAcks > 0 && !R.bDropAck)
@@ -736,8 +758,26 @@ void UUCGrantSubsystem::Pump()
     }
 }
 
-void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View)
+void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View, uint64 ReadEpoch)
 {
+    if (!Current(ReadEpoch))
+    {
+        // Review r5 #1: read under a session that has closed since (a callback before it failed the session): nothing of it
+        // is installed; its caller is answered once, unknown, as the close answered every other undecided one.
+        UE_LOG(LogUCGrant, Log, TEXT("UCGRANT_DECISION_DISCARDED actor=%llu id=%llu read_epoch=%llu session_epoch=%llu bound=%d: answered unknown"),
+               (unsigned long long)ActorId, (unsigned long long)R.Id, (unsigned long long)ReadEpoch, (unsigned long long)SessionEpoch, Session ? 1 : 0);
+        if (R.Done && !R.bAbandoned)
+        {
+            FSCGrantOutcome O;
+            O.bUnknown = true;
+            O.Request = R.Id;
+            ++Count.Unknown;
+            R.Done(O);
+        }
+        R.Done = nullptr;
+        R.OnLost = nullptr;
+        return;
+    }
     R.View = View;
     R.Terminal = View.terminal;
     ++R.Terminals;
@@ -843,6 +883,7 @@ void UUCGrantSubsystem::Resolve(FUCGrantRecord& R, const UcGrantView& View)
 void UUCGrantSubsystem::Latch(UWorld& World)
 {
     if (!Session) return;
+    const uint64 Epoch = SessionEpoch; // review r5 #1: every decision of this scan is delivered against this session
     ++FrameCount;
     if (bLatchPaused) return; // test: a stalled latch (outcomes, renewals and watches wait)
     if (PendingFailure)
@@ -881,22 +922,39 @@ void UUCGrantSubsystem::Latch(UWorld& World)
         InFlight.RemoveAt(I);
     }
     // Decisions read before a terminal error are delivered as decided (each exactly once); then the session fails.
-    for (auto& [R, V] : Decided) Resolve(R, V);
+    for (auto& [R, V] : Decided) Resolve(R, V, Epoch);
+    if (!Current(Epoch)) return; // a callback closed it (or a replacement is bound): nothing more of this latch
     if (Terminal)
     {
         FailSession(Terminal, TEXT("outcome"));
         return;
     }
-    if (!Session) return; // a callback closed it
     // Releases that found the registrar busy go again, each bound to its occupancy and keeping its handle: one serviced
     // after a later claim of the same key (installed above) can never release that later hold.
     if (!bHoldDeferred)
     {
         TArray<FDeferredRelease> Deferred = MoveTemp(DeferredReleases);
         DeferredReleases.Reset();
-        for (FDeferredRelease& D : Deferred) ReleaseBound(D.Key, D.Fence, D.Handle, MoveTemp(D.Done));
+        for (FDeferredRelease& D : Deferred)
+        {
+            if (!Current(Epoch))
+            {
+                // Review r5 #1: a callback closed the session meanwhile: the rest are answered unknown, never sent to another.
+                if (D.Done)
+                {
+                    FSCGrantOutcome O;
+                    O.bUnknown = true;
+                    ++Count.Unknown;
+                    D.Done(O);
+                }
+                continue;
+            }
+            ReleaseBound(D.Key, D.Fence, D.Handle, MoveTemp(D.Done));
+        }
+        if (!Current(Epoch)) return;
     }
     Renew();
+    if (!Current(Epoch)) return;
     if (PendingFailure)
     {
         FailSession(PendingFailure, TEXT("renewal"));
@@ -954,10 +1012,12 @@ void UUCGrantSubsystem::Renew()
         ++Count.Submitted;
         Queue.Add(MoveTemp(R)); // pumped after the loop
     }
+    const uint64 Epoch = SessionEpoch;
     for (const FSCGrantKey& Key : Lost)
     {
         FHeld H;
-        Held.RemoveAndCopyValue(Key, H);
+        // Review r5 #1: a loss callback that closed the session has had every hold reported by the close.
+        if (!Current(Epoch) || !Held.RemoveAndCopyValue(Key, H)) continue;
         ++Count.Lost;
         // Values queued under the lost fence would only be denied: they are dropped, never sent after the loss.
         const int32 Dropped = DropQueuedUses(Key);
@@ -1110,8 +1170,11 @@ int32 UUCGrantSubsystem::ReleaseShipHandle(uint64 Handle)
         if (UnderShipHandle(H.Key, Handle)) Keys.Add(H.Key);
     for (const FSCGrantKey& K : Keys)
     {
-        // Release drops the cached entry with its loss callback: the holder is told here, so it never acts as holding.
-        FSCGrantLost Lost = MoveTemp(Held[K].OnLost);
+        // Release drops the cached entry with its loss callback: the holder is told here, so it never acts as holding. An
+        // earlier holder's callback may have closed the session (every hold then reported by the close): skipped.
+        FHeld* H = Held.Find(K);
+        if (!H) continue;
+        FSCGrantLost Lost = MoveTemp(H->OnLost);
         Release(K);
         if (Lost) Lost();
     }

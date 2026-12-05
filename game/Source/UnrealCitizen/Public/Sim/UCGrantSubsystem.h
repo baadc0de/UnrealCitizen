@@ -186,7 +186,15 @@ private:
     void Close();
     uint64 Enqueue(FUCGrantRecord&& R);
     void Pump();
-    void Resolve(FUCGrantRecord& R, const UcGrantView& View);
+    /** Every decision's delivery (review r5 #1): ReadEpoch is the session it was read under; a decision of a session that is
+     *  no longer the bound one is answered unknown, once, and never installs a hold. */
+    void Resolve(FUCGrantRecord& R, const UcGrantView& View, uint64 ReadEpoch);
+    /** The bound session is still the one of epoch Epoch. */
+    bool Current(uint64 Epoch) const { return Session && SessionEpoch == Epoch; }
+    /** Nothing more is submitted: the arbiter's own deferred failure, or the instance's (review r5 #1, #6). */
+    bool FailurePending() const;
+    /** Answer what is left of a session's work (undecided callers unknown, holders told), once; Close's second half. */
+    void Drain(bool bWasBound);
     void Renew();
     void WatchDoors(UWorld& World);
     void SamplePose(UWorld& World);

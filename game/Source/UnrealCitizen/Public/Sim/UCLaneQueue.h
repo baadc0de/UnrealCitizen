@@ -56,6 +56,9 @@ public:
     TFunction<uint64()> NextTarget;
     /** Resolves a placement token for its lane (the identity ledger): false drops the request (UCSIM_STALE_PLACEMENT). */
     TFunction<bool(uint64 Token, uint64 Lane)> ResolvePlacement;
+    /** Review r5 #1, #6: the owner's failure is pending (applied once the stack unwinds): nothing more is submitted. */
+    TFunction<bool()> FailurePending;
+    int32 FailPendingDrops() const { return FailPendingDropCount; }
 
     /** Submit one command made under session epoch InEpoch. Sequence and request ids are the queue's own per lane (an
      *  exclusive request resubmitted after UC_LATE or UC_FULL keeps its ids: pass bKeepIds). Returns the call's code
@@ -128,6 +131,7 @@ private:
     TMap<uint64, FInjected> Injected;
     bool bSealNext = false;
     int32 BusyInjected = 0;
+    int32 FailPendingDropCount = 0;
     uint32 CallInjected = UC_BUSY;
     /** One submit call to the library (tests' injected codes first); a terminal code is reported to OnTerminal. */
     uint32 Call(const UcCommand& Command, TArray<UcAdmission>& Out);

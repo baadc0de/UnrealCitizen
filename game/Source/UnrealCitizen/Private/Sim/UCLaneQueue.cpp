@@ -93,6 +93,14 @@ bool FUCLaneQueue::Admit(UcCommand& Command, uint64 InEpoch, uint64 Placement, F
         OutCode = UCSim::NoSession;
         return false;
     }
+    if (FailurePending && FailurePending())
+    {
+        ++FailPendingDropCount;
+        UE_LOG(LogUCLaneQueue, Log, TEXT("UCSIM_FAIL_PENDING_DROP lane=%llu kind=%u producer=%s epoch=%llu: the session is failing closed; not submitted"),
+               (unsigned long long)Lane, Command.header.kind, *Producer.ToString(), (unsigned long long)Epoch);
+        OutCode = UCSim::NoSession;
+        return false;
+    }
     if (InEpoch != Epoch)
     {
         ++StaleSessionDropCount;

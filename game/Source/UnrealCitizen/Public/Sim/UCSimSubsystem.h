@@ -161,6 +161,9 @@ public:
     /** The fail-closed path from inside processing (the ledger, a terminal read or submit): recorded now and applied when
      *  that processing has returned (review r1 findings 1 and 5); the latch stops at once. */
     void RequestFailSession(uint32 Code, const FString& Why);
+    /** Review r5 #1, #6: a failure is pending (requested inside processing, applied when it has returned): nothing more is
+     *  submitted (the lane queue, the arbiter) and no actor work runs meanwhile. */
+    bool IsFailPending() const { return bFailPending; }
 
     /** WP-F9 §3.6: an ad hoc ship at a canonical pose (the RPC caller is an input source; the pose only from its parser,
      *  review r4 #12): UC_CREATE under a fresh id (64 random bits, never zero; a create DENIED because the id is live draws
