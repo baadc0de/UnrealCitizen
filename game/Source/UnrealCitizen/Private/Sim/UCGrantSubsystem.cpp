@@ -1329,7 +1329,8 @@ int32 UUCGrantSubsystem::ReleaseShipHandle(uint64 Handle, TConstArrayView<UcShip
         FSCGrantView V;
         if (Held.Contains(K) || Releasing.Contains(K) || IsPending(K) || !Read(K, V) || !V.bMine) continue;
         ++Registrar;
-        Release(K);
+        // Review r6 #7: bound to the occupancy just read (its fence), never to an earlier one this actor was granted.
+        ReleaseBound(K, V.Epoch, 0, {});
     }
     for (const FSCGrantKey& K : Keys)
     {
