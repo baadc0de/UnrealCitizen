@@ -987,7 +987,9 @@ void UUCSimSubsystem::TickActors()
             if ((Viewer->IsBusy() || bScenarioLoading) && !bLate) continue;
             J->bSpawnDue = false;
             // Presentation only: where the actor stands is the caller's choice, never read back (§5).
-            J->Instance = Viewer->SpawnVehicleInstance(J->Entity, J->At, true, USCViewerSubsystem::CookedShipLevel(J->Entity));
+            const int32 Spawned = Viewer->SpawnVehicleInstance(J->Entity, J->At, true, USCViewerSubsystem::CookedShipLevel(J->Entity));
+            if (DuringSpawnForTests) DuringSpawnForTests(); // tests: a synchronous notification inside the spawn
+            J->Instance = Spawned;
             if (J->Instance > 0)
             {
                 Viewer->SetPlacementShipId(J->Instance, P->Id);

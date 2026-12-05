@@ -208,6 +208,9 @@ public:
     static uint64 NextDeliveryOrder();
     /** Tests (review r7): the delivery point delivers nothing while held (what is queued waits; shutdown still settles it). */
     void HoldDeliveriesForTests(bool bHold) { bHoldDeliveries = bHold; }
+    /** Tests (review r8 #1): called right after a placement's actor spawn returns, before the spawn is recorded (as a viewer
+     *  that fails the spawn synchronously notifies its subscribers there). */
+    TFunction<void()> DuringSpawnForTests;
     /** Review r7 #1, #2: the instance's one coordinated shutdown (the first of the two subsystems to deinitialize starts it):
      *  marked shutting down first (no open, restart or bundle open from here to the end), the session closed, then one
      *  drain of both queues in the order they were filled, to empty (what a callback queues meanwhile included). */
