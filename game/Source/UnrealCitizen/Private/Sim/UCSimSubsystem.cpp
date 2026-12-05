@@ -185,8 +185,10 @@ void UUCSimSubsystem::Deinitialize()
     FCoreDelegates::OnEndFrame.Remove(EndFrameHandle);
     FTSTicker::GetCoreTicker().RemoveTicker(StallTicker);
     if (AUCSimDebugActor* D = Debug.Get()) D->Destroy();
-    Close();
-    FlushDeliveries(); // review r6: nothing ticks after this (the delivery point's only other site)
+    // Review r7 #1, #2: the coordinated shutdown (started by the arbiter's deinitialize when it runs first), then whatever
+    // that queued last; the actor id is released only after both.
+    Shutdown();
+    ShutdownDrain();
     GActors.Remove(ActorId);
     Super::Deinitialize();
 }
@@ -207,6 +209,7 @@ UcConfig UUCSimSubsystem::SessionConfig(uint32& OutCode)
 
 bool UUCSimSubsystem::Open()
 {
+    if (bShuttingDown) return false; // review r7 #1: nothing opens during the shutdown
     // A legacy session on the built-in content (WP-F9 §2.2): bound for this instance's actor unless -UCNoGrants.
     SimEpoch = UCSim::NextSessionEpoch();
     bBundle = false;
@@ -559,7 +562,7 @@ bool UUCSimSubsystem::ApplyDeferredLifecycle()
 
 void UUCSimSubsystem::DeliverPending()
 {
-    if (bDelivering || bHoldDeliveries) return;
+    if (bDelivering || bHoldDeliveries || bShuttingDown) return;
     // The one delivery point: never inside a lifecycle operation (the depth counter's assertion).
     if (!ensureMsgf(!InLifecycleOperation(), TEXT("UCSIM_DELIVERY inside a lifecycle operation (depth %d, ledger busy %d)"), LifecycleDepth, Ledger.IsBusy() ? 1 : 0))
         return;
@@ -581,9 +584,31 @@ void UUCSimSubsystem::DeliverPending()
     UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_DELIVERY capped at %d this frame: the rest next frame"), Cap);
 }
 
-void UUCSimSubsystem::FlushDeliveries()
+void UUCSimSubsystem::Shutdown()
 {
-    for (int32 N = 0; N < 65536 && DeliverOne(); ++N) {}
+    if (bShutdownDone || bShuttingDown) return;
+    bShuttingDown = true; // before any teardown callback: nothing opens again from here
+    UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SHUTDOWN game_instance=%s session_epoch=%llu: closing, then settling what is queued"), *GetGameInstance()->GetName(),
+           (unsigned long long)SimEpoch);
+    Close();
+    ShutdownDrain();
+    bShutdownDone = true;
+}
+
+void UUCSimSubsystem::ShutdownDrain()
+{
+    TGuardValue<bool> Guard(bDelivering, true);
+    UUCGrantSubsystem* G = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUCGrantSubsystem>() : nullptr;
+    for (int32 N = 0;; ++N)
+    {
+        const uint64 Mine = Deliveries.IsEmpty() ? MAX_uint64 : Deliveries[0].Seq;
+        const uint64 Theirs = G ? G->NextDeliveryOrder() : MAX_uint64;
+        if (Mine == MAX_uint64 && Theirs == MAX_uint64) break;
+        // No silent tail: a holder that asks again forever on every answer is a bug the drain reports.
+        if (!ensureMsgf(N < 1000000, TEXT("UCSIM_SHUTDOWN the drain did not empty after %d deliveries"), N)) break;
+        if (Theirs < Mine) G->DeliverOne();
+        else DeliverOne();
+    }
 }
 
 void UUCSimSubsystem::RemovePlacementActors()
@@ -678,6 +703,11 @@ bool UUCSimSubsystem::RefuseOpen(uint32 Code, const FString& Why, FString& OutEr
 
 bool UUCSimSubsystem::OpenBundle(const FString& PackFile, const FString& DigestHex, FString& OutError)
 {
+    if (bShuttingDown)
+    {
+        OutError = TEXT("the instance is shutting down"); // review r7 #1
+        return false;
+    }
     if (!UCSim::HasIncarnations())
     {
         OutError = TEXT("library too old: a bundle session needs UC_CAP_INCARNATION and UC_CAP_CONTENT and their slots");
@@ -753,7 +783,7 @@ void UUCSimSubsystem::PollOpen()
     if (!Opening.IsValid() || !Opening.IsReady()) return;
     FOpenResult R = Opening.Consume();
     Opening = {};
-    if (R.Epoch != OpeningEpoch || R.Epoch != SimEpoch)
+    if (R.Epoch != OpeningEpoch || R.Epoch != SimEpoch || bShuttingDown)
     {
         // Not this instance's pending open any more: closed at once, never used.
         if (R.Session)
@@ -1078,6 +1108,12 @@ bool UUCSimSubsystem::Restart()
     // Only a poisoned registrar waits for the process to restart (its detach could not run, WP-F9 §4.5); an instance failed
     // closed otherwise (a broken invariant, a terminal session code) detached cleanly and opens a replacement (review r3 #8).
     if (bRegistrarPoisoned) return false;
+    if (bShuttingDown)
+    {
+        // Review r7 #1: a callback settled by the shutdown asks for a restart: refused (the final close has run).
+        UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_LIFECYCLE restart refused session_epoch=%llu: the instance is shutting down"), (unsigned long long)SimEpoch);
+        return false;
+    }
     if (InLifecycleOperation())
     {
         // Review r6: asked for inside an operation (a ledger hook, a test holding one): applied at the delivery point.

@@ -143,11 +143,17 @@ void UUCGrantSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void UUCGrantSubsystem::Deinitialize()
 {
+    // Review r7 #1, #2: the instance's coordinated shutdown: marked shutting down before any teardown callback, the session
+    // closed (this arbiter unbinds and queues its answers), both queues settled in one order, to empty, before this owner
+    // goes. Without the sim subsystem, this arbiter's own answers are settled here.
+    UUCSimSubsystem* Owner = GetGameInstance()->GetSubsystem<UUCSimSubsystem>();
+    if (Owner) Owner->Shutdown();
     Close();
-    // Review r6: nothing ticks after this: what the close queued is delivered here, every answer of the closed session as
-    // "session closed" and every loss notice once (the delivery point's only other site).
-    for (int32 N = 0; N < 65536 && DeliverOne(); ++N) {}
-    if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>())
+    if (Owner) Owner->ShutdownDrain();
+    else
+        for (int32 N = 0; DeliverOne(); ++N)
+            if (!ensureMsgf(N < 1000000, TEXT("UCGRANT_SHUTDOWN the drain did not empty"))) break;
+    if (UUCSimSubsystem* Sim = Owner)
     {
         Sim->OnSessionOpened.RemoveAll(this);
         Sim->OnSessionClosing.RemoveAll(this);

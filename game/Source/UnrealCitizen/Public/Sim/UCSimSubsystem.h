@@ -193,6 +193,13 @@ public:
     static uint64 NextDeliveryOrder();
     /** Tests (review r7): the delivery point delivers nothing while held (what is queued waits; shutdown still settles it). */
     void HoldDeliveriesForTests(bool bHold) { bHoldDeliveries = bHold; }
+    /** Review r7 #1, #2: the instance's one coordinated shutdown (the first of the two subsystems to deinitialize starts it):
+     *  marked shutting down first (no open, restart or bundle open from here to the end), the session closed, then one
+     *  drain of both queues in the order they were filled, to empty (what a callback queues meanwhile included). */
+    void Shutdown();
+    /** Deliver both queues to empty in their one order, nothing reopened (shutdown only); asserts it empties. */
+    void ShutdownDrain();
+    bool IsShuttingDown() const { return bShuttingDown; }
     /** Tests (review r7 #8): the bundle the session runs (its pack file and digest). */
     const FString& BundlePackForTests() const { return BundleFile; }
     const FString& BundleDigestForTests() const { return BundleDigest; }
@@ -309,12 +316,10 @@ private:
         TSharedPtr<FUCSimView> View;
     };
     TArray<FSimDelivery> Deliveries;
-    bool bDelivering = false, bHoldDeliveries = false;
+    bool bDelivering = false, bHoldDeliveries = false, bShuttingDown = false, bShutdownDone = false;
     int32 PublicationsDropped = 0;
     void Post(FSimDelivery::EKind Kind);
     bool DeliverOne();
-    /** Deliver what is queued (no deferred lifecycle request applied): Deinitialize. */
-    void FlushDeliveries();
     /** The lifecycle requests deferred while an operation was on the stack (true when one was applied). */
     bool ApplyDeferredLifecycle();
     bool bRestartDeferred = false, bEndBundleDeferred = false, bOpenBundleDeferred = false;
