@@ -119,6 +119,7 @@ struct FGate
     uint64 SeatExpires = 0;
     int32 Renewals0 = 0;
     bool bPoisonRead = false, bPoisonSeatActive = false;
+    int32 LostBefore = 0;
     FSCSeatGrantState PoisonSeat;
     FString Notes;
 
@@ -1398,6 +1399,7 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         const int32 P = 1 - S->Winner[2];
         const ASCFirstPersonCharacter* F = USCViewerSubsystem::Get(S->W[P].Get())->GetFirstPerson();
         S->Renewals0 = F ? F->GetSeatGrant().Losses : 0;
+        S->LostBefore = S->G(P)->Counts().Lost;
         S->G(P)->InjectReadFailure(UC_POISONED);
     });
     // Read as soon as the session has failed: the client's scenario fails with its session (review r5 #8) and its ship goes
@@ -1419,7 +1421,10 @@ bool FUCGrantPIEScenarioTest::RunTest(const FString&)
         TestFalse(TEXT("poison: the pilot stood up with the loss"), S->bPoisonSeatActive);
         const UUCScenarioSubsystem* Sc = UUCScenarioSubsystem::Get(S->W[P].Get());
         TestTrue(TEXT("poison: the client's scenario failed with its session (review r5 #8)"), Sc && Sc->GetState() == UUCScenarioSubsystem::EState::Failed);
-        TestEqual(TEXT("poison: the seat's lease counted lost"), G.Losses - S->Renewals0, 1);
+        // The arbiter reports the seat's lease lost to its holder (the close's loss notices); the seat runtime then stands up,
+        // through that loss or through the run's cleanup, whichever comes first now that the scenario fails too (r5 #8).
+        TestTrue(TEXT("poison: the seat's lease reported lost by the arbiter"), S->G(P)->Counts().Lost - S->LostBefore >= 1);
+        TestTrue(TEXT("poison: the seat runtime counted at most one loss"), G.Losses - S->Renewals0 <= 1);
         TestFalse(TEXT("poison: no seat held"), G.bHeld);
         TestTrue(TEXT("poison: the world's arbiter is the denying one"), &SCGrants::For(S->W[P].Get()) == &SCGrants::Denying());
         int32 Refused = 0;
