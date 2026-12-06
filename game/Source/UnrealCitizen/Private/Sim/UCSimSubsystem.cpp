@@ -559,6 +559,22 @@ void UUCSimSubsystem::SettleSurvivingVehicles()
                (unsigned long long)SimEpoch, Settled, Answers.Num());
 }
 
+void UUCSimSubsystem::PostAnswer(TFunction<void()> Answer)
+{
+    if (!Answer) return;
+    if (bShutdownDone)
+    {
+        Answer(); // nothing drains this instance's queue any more: answered now
+        return;
+    }
+    FSimDelivery D;
+    D.Seq = NextDeliveryOrder();
+    D.Epoch = SimEpoch;
+    D.Kind = FSimDelivery::EKind::Call;
+    D.Call = MoveTemp(Answer);
+    Deliveries.Add(MoveTemp(D));
+}
+
 void UUCSimSubsystem::PostRemoveInstance(int32 Instance)
 {
     FSimDelivery D;

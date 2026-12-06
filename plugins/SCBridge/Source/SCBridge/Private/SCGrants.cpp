@@ -155,6 +155,19 @@ TFunction<bool(const UObject*, uint64)>& AdmissionQuery()
 }
 void SetAdmissionQuery(TFunction<bool(const UObject*, uint64)> Query) { AdmissionQuery() = MoveTemp(Query); }
 void ClearAdmissionQuery() { AdmissionQuery() = nullptr; }
+TFunction<bool(const UObject*, TFunction<void()>&)>& AnswerSink()
+{
+    static TFunction<bool(const UObject*, TFunction<void()>&)> Sink;
+    return Sink;
+}
+void SetAnswerSink(TFunction<bool(const UObject*, TFunction<void()>&)> Sink) { AnswerSink() = MoveTemp(Sink); }
+void ClearAnswerSink() { AnswerSink() = nullptr; }
+void PostAnswer(const UObject* WorldContext, TFunction<void()> Answer)
+{
+    if (!Answer) return;
+    if (AnswerSink() && AnswerSink()(WorldContext, Answer)) return;
+    Answer(); // no owner with a delivery point (a world without the game's session): answered now
+}
 
 FSCGrantKey DoorKey(const ASCVehicle& Ship, int32 Door)
 {

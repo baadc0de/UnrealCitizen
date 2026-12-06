@@ -206,17 +206,9 @@ struct FSCShipDoor
     UPROPERTY() FBox MovementBounds = FBox(ForceInit);
     UPROPERTY() TArray<FSCShipDoorCollider> MovementColliders;
     UPROPERTY() bool bLocked = false;
-    UPROPERTY() bool bSecurePending = false;
-    UPROPERTY() bool bCargoRelock = false;
-    /** Review r6 #12: the arbiter session the accepted cargo transition was decided in (0: none, a local arbiter): a relock
-     *  outliving that session is consumed, never written through a later one. */
-    uint64 CargoRelockSession = 0;
-    /** Review r8 #5: the arbiter session whose accepted close left the secure lock pending (0: none, a local arbiter). */
-    uint64 SecureSession = 0;
-    /** Strict (review r4 #9): the registrar epoch the pending relock is bound to — its accepted cargo transition's, then each
-     *  of its own writes' terminal. A snapshot at another epoch shows a superseding write: the relock is consumed, and the
-     *  door stays as that write left it. Not saved. */
-    uint64 CargoRelockEpoch = 0;
+    // Review r9 #6 (S2): a pending secure lock and a cargo relock are a grant session's: ASCVehicle::FArbiterSession, never
+    // saved (a vehicle loaded later issues nothing through whatever session it then has). No local door needs one saved: a
+    // prepared level is written before any session exists.
     UPROPERTY() bool bActorOpenedWithoutAccess = false; // checked by the RPC state journal
     UPROPERTY() bool bRamp = false;
     UPROPERTY() TArray<FSCShipDoorGroundProbes> GroundProbes;
@@ -304,24 +296,18 @@ public:
     /** WP-F9 §5: the vehicle's doors are written strictly (a bundle world's shared door: a registered ship's, an
      *  environment's): every write's value and trigger come from an input, an accepted order or the registrar's state. */
     bool IsStrictDoor(int32 Index) const;
-    /** A door order of this vehicle is waiting for its grant. */
-    bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index); }
+    /** A door order of this vehicle is waiting for its grant (in the current grant session). */
+    bool IsDoorGrantPending(int32 Index) const;
     /** Review r9 (S2): the session-bound door state, read through these (the state journals, the tests). */
-    bool IsSecurePending(int32 Door) const { return ShipDoors.IsValidIndex(Door) && ShipDoors[Door].bSecurePending; }
-    bool HasCargoRelock(int32 Door) const { return ShipDoors.IsValidIndex(Door) && ShipDoors[Door].bCargoRelock; }
+    bool IsSecurePending(int32 Door) const;
+    bool HasCargoRelock(int32 Door) const;
     bool IsDoorOpenedBySensor(int32 Door) const;
+    void SetSecurePendingForTests(int32 Door, bool bOn);
+    void SetCargoRelockForTests(int32 Door, bool bOn);
     /** Tests (review r9 #7): the door counts as opened by a sensor the player left at Now 0, with that exit delay. */
     void MarkOpenedBySensorForTests(int32 Door, float ExitDelay);
     /** Review r9 #19: the door's lock bit as orders resolve it (strict: the registrar snapshot's); false: unavailable. */
     bool RegistrarDoorLock(int32 Door, bool& bOutLocked) const;
-    void SetSecurePendingForTests(int32 Door, bool bOn)
-    {
-        if (ShipDoors.IsValidIndex(Door)) ShipDoors[Door].bSecurePending = bOn;
-    }
-    void SetCargoRelockForTests(int32 Door, bool bOn)
-    {
-        if (ShipDoors.IsValidIndex(Door)) ShipDoors[Door].bCargoRelock = bOn;
-    }
     /** Corrective door writes (a granted write the door did not take as written) and those denied because a later write won. */
     int32 DoorCorrections = 0, DoorCorrectionsDenied = 0;
     /** WP-F9 §5: strict doors whose presentation did not take a granted target (reported, never written back). */
@@ -599,14 +585,13 @@ public:
         /** Review r8 #8: this claim's identity: its completion and its loss act only on the grant that still carries it. */
         uint64 ClaimId = 0;
     };
-    TMap<int32, FLiftGrant> LiftGrants;
+    /** Lift claims' identities (review r8 #8): never reused, across sessions too. */
     uint64 NextLiftClaim = 0;
     /** Review r9 (S2): this vehicle's control of a lift in the current grant session (null: none). */
-    const FLiftGrant* LiftGrantOf(int32 LiftIndex) const { return LiftGrants.Find(LiftIndex); }
-    /** Review r8 (I2): an arbiter session ended (a replacement was adopted): everything this vehicle carries for it is settled
-     *  (door orders made in a session, with their waiters; a pending secure lock or cargo relock armed in one; lift claims),
-     *  with no outside code run here: the waiters' answers go to OutAnswers for the owner's delivery point. Returns how many
-     *  items were settled. */
+    const FLiftGrant* LiftGrantOf(int32 LiftIndex) const;
+    /** Review r8, r9 (I2, S2): an arbiter session ended (a replacement was adopted): the vehicle's per-session state is swapped
+     *  (FArbiterSession), with no outside code run here: the waiters' answers, and the issue of every local order the swap
+     *  exposes (#10), go to OutAnswers for the owner's delivery point. Returns how many items were settled. */
     int32 SettleArbiterSession(TArray<TFunction<void()>>& OutAnswers);
     /** A follower's view of a lift another actor operates: the authoritative revision (epoch and value), whether this
      *  instance applied it, and when it may next send a diverged carriage to the final stop. */
@@ -617,7 +602,6 @@ public:
         bool bApplied = false;
         double RecoverAt = 0;
     };
-    TMap<int32, FLiftFollow> LiftFollows;
     /** Counts for the tests and /state: lift states published as holder, followers sent to the final stop again. */
     int32 LiftPublishes = 0, LiftRecoveries = 0, LiftDoorFollows = 0;
     /** WP-F9 §5 (lift consequences): a blocked leg's door deliveries made again (RedeliverDoorLinks), and door deliveries a
@@ -752,6 +736,8 @@ public:
     virtual void BeginPlay() override;
     /** Its audio scene goes with it (a copy whose level unloads ends play before it is collected). */
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+    /** Review r9 #9: the actor's ownership ends (also without a BeginPlay): its per-session state settled once. */
+    virtual void Destroyed() override;
     virtual void PreSave(FObjectPreSaveContext SaveContext) override;
     virtual void PostLoad() override;
     /** Vertex samples per imported mesh asset (mesh-local cm): the input of the inside/outside vote. */
@@ -882,7 +868,9 @@ private:
     // neither end. IsDoorOpen still reads the target (the next order goes the other way); IsDoorStateKnown is false. Saved
     // with the targets (the frozen pose is too).
     UPROPERTY() TSet<FSCFragmentKey> UnsettledTargets;
-    struct FSensorDoorState { double LastInside = -1; float ExitDelay = 0; bool bOpenedBySensor = false; };
+    /** A sensor's timing per door (local: when the player was last inside, the exit delay). Whether the sensor opened the door
+     *  is the session's (FArbiterSession::SensorOpened, review r9 #7). */
+    struct FSensorDoorState { double LastInside = -1; float ExitDelay = 0; };
     TMap<int32, FSensorDoorState> SensorDoorStates;
     // WP-N5b: door orders waiting for their grant, per door in order (the first is in flight; an order behind it is
     // written once it is decided, from the state it left), and what they wait with.
@@ -919,7 +907,50 @@ private:
         bool bOnlyAfterOwnWrite = false;
         TArray<TFunction<void(const FString&)>> Waiters;
     };
-    TMap<int32, TArray<FDoorGrant>> DoorGrants;
+    /** Review r9 (S2; I2's plugin side): everything this vehicle holds for one grant session, in one transient struct stamped
+     *  with that session's generation (ISCArbiter::SessionGeneration; 0: the local arbiter's). Never saved (#6). Its fields,
+     *  and nothing outside it, are session-bound. Reached only through Grants() (null when the vehicle's arbiter is in
+     *  another session now, or when a Serial is given and the struct was swapped since), never held across a call into
+     *  outside code: asked again after it. Swapped, every waiter settled once, at adoption (SettleArbiterSession), at the
+     *  first new work after a generation change (GrantsForNew), and when the actor goes (EndPlay, Destroyed); a local
+     *  order the swap exposes is scheduled (#10). */
+    struct FArbiterSession
+    {
+        uint64 Generation = 0;
+        /** This struct's identity: a new one at every swap. */
+        uint64 Serial = 0;
+        /** Door orders, per door in order (the first in flight), with their waiters. */
+        TMap<int32, TArray<FDoorGrant>> DoorGrants;
+        /** Pending secure locks: door -> the secure operation's identity (its waiters clear only their own, #5). */
+        TMap<int32, uint64> Secure;
+        /** Cargo relocks: door -> the registrar epoch the relock is bound to (strict, review r4 #9; 0 on a legacy door). */
+        TMap<int32, uint64> Relocks;
+        /** Doors a sensor's accepted open opened (#7): closed by the sensor's exit. */
+        TSet<int32> SensorOpened;
+        /** Lift claims and held lifts with their queued inputs (#8), and a follower's view of another holder's lift. */
+        TMap<int32, FLiftGrant> LiftGrants;
+        TMap<int32, FLiftFollow> LiftFollows;
+    };
+    TUniquePtr<FArbiterSession> ArbiterState;
+    uint64 NextArbiterSerial = 0, NextSecureId = 0;
+    /** The vehicle's arbiter's session generation now (0: local). */
+    uint64 ArbiterGeneration() const;
+    FArbiterSession* Grants(uint64 Serial = 0);
+    const FArbiterSession* Grants(uint64 Serial = 0) const;
+    /** New work: the current session's struct, swapped first (the stale one settled, its answers delivered) when the
+     *  arbiter's session changed. */
+    FArbiterSession& GrantsForNew();
+    /** The door's queue in the struct Serial names (null: none, or the struct was swapped). */
+    TArray<FDoorGrant>* DoorQueue(int32 Index, uint64 Serial);
+    /** A lift's grant in the struct Serial names. */
+    FLiftGrant* LiftGrantIn(int32 LiftIndex, uint64 Serial);
+    /** Swap the per-session state for one of Generation (bEnd: the actor goes; local orders settled too, nothing carried):
+     *  stamped items settled (waiters' answers to Out), local orders carried and their exposed heads scheduled (to Out). */
+    int32 SwapArbiterSession(uint64 Generation, TArray<TFunction<void()>>& Out, bool bEnd);
+    /** Answers settled outside the owner's adoption: to the owner's delivery point (SCGrants::PostAnswer), inline without one. */
+    void DeliverSettled(TArray<TFunction<void()>>& Answers);
+    /** The actor's ownership ends (EndPlay, Destroyed): every item of its per-session state settled once (#9). */
+    void EndArbiterSession();
     /** A door's two bits (open, locked) and a registrar snapshot of them: the bits and the epoch from one read. */
     struct FDoorBits
     {

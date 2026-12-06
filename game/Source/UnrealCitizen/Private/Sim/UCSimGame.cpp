@@ -78,6 +78,13 @@ void Register()
         const UUCSimSubsystem* S = UUCSimSubsystem::Get(Context);
         return !S || S->ShipAdmits(Handle);
     });
+    // Review r9 (S2): the answers a vehicle's settled per-session state owes go to the instance's delivery point.
+    SCGrants::SetAnswerSink([](const UObject* Context, TFunction<void()>& Answer) {
+        UUCSimSubsystem* S = UUCSimSubsystem::Get(Context);
+        if (!S) return false;
+        S->PostAnswer(MoveTemp(Answer));
+        return true;
+    });
 
     RegisterRpc();
     RegisterGrantRpc();
@@ -90,6 +97,7 @@ void Unregister()
     SCGrants::ClearProvider();
     SCGrants::ClearStrictQuery();
     SCGrants::ClearAdmissionQuery();
+    SCGrants::ClearAnswerSink();
     // WP-F9 §2.1: the process registrar is destroyed only at module shutdown (every game instance is gone by now).
     UCSim::DestroyProcessRegistrar();
 }

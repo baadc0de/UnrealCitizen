@@ -185,6 +185,11 @@ SCBRIDGE_API void ClearStrictQuery();
  *  request's first admission. */
 SCBRIDGE_API void SetAdmissionQuery(TFunction<bool(const UObject* WorldContext, uint64 Handle)> Query);
 SCBRIDGE_API void ClearAdmissionQuery();
+/** Review r9 (S2, I1): an answer a vehicle owes outside code (a waiter of an order its per-session state settled) goes to the
+ *  owner's delivery point of WorldContext's instance; false when the owner has none (it is then answered inline). */
+SCBRIDGE_API void SetAnswerSink(TFunction<bool(const UObject* WorldContext, TFunction<void()>& Answer)> Sink);
+SCBRIDGE_API void ClearAnswerSink();
+SCBRIDGE_API void PostAnswer(const UObject* WorldContext, TFunction<void()> Answer);
 /** The ship is its world's environment (its id is its request's). */
 SCBRIDGE_API bool IsEnvironment(const ASCVehicle& Ship);
 #if WITH_DEV_AUTOMATION_TESTS

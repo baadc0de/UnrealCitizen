@@ -232,6 +232,8 @@ public:
         UUCSimSubsystem& S;
         const TCHAR* Saved;
     };
+    /** Review r9 (S2): an answer owed to outside code (a vehicle's settled waiter), delivered at the delivery point. */
+    void PostAnswer(TFunction<void()> Answer);
     /** Review r9 (S1): lifecycle entries refused since the instance started (no allowed caller, or an operation on the stack). */
     int32 LifecycleRefusals() const { return LifecycleRefusalCount; }
     /** Tests (review r6 #11): the next legacy open fails with Code (no session created), as a refused replacement would. */
