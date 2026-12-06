@@ -6,6 +6,7 @@
 //                                                     the registrar), and the sensor's open is a session's: cleared at a swap.
 //   UnrealCitizen.Grants.EnvironmentUnwrittenLock (#19) an unwritten shared door is unlocked for environment access too.
 //   UnrealCitizen.Grants.ResourceIdStrict       (#20) a grant route's resource id is the whole hex string, at most 16 digits.
+//   UnrealCitizen.Grants.SensorOwnTransition    (r10 #14) a sensor arms only on its own accepted open.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
@@ -96,7 +97,7 @@ struct FFakeWorld
         S->GrantShipId = SCGrants::Id(TEXT("ship"), Name);
         S->bGrantLocal = false;
         // A strict world's shared ship is a registered incarnation (an Unreal-placed one is local there, WP-F9 §3.7).
-        if (bStrictWorld) S->GrantHandle = 1;
+        if (bStrictWorld) S->StampGrantRegistration(1, 1, {});
         for (int32 I = 0; I < Doors; ++I)
         {
             USCRigComponent* Rig = NewObject<USCRigComponent>(S);
@@ -229,6 +230,29 @@ bool FUCGrantResourceIdStrictTest::RunTest(const FString&)
     TestFalse(TEXT("a prefix"), Read(TEXT("0x1000002"), V));
     TestFalse(TEXT("zero"), Read(TEXT("0000000000000000"), V));
     TestFalse(TEXT("empty"), Read(TEXT(""), V));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUCGrantSensorOwnTransitionTest, "UnrealCitizen.Grants.SensorOwnTransition", Flags)
+bool FUCGrantSensorOwnTransitionTest::RunTest(const FString&)
+{
+    // Review r10 #14 (I2): a strict door rendered closed while the registrar already shows it open (another actor opened it):
+    // the sensor's open is satisfied by that snapshot, writes nothing, and takes no credit for the open (before: the
+    // satisfied order's success armed the sensor, whose exit later closed a door it never opened).
+    FHeldArbiter Fake;
+    FFakeWorld W(Fake, true);
+    ASCVehicle* S = W.Ship(1, TEXT("test:sensorown"));
+    TestTrue(TEXT("a strict door, rendered closed"), S->IsStrictDoor(0) && !S->IsDoorOpen(0));
+    Fake.DoorValue = SCGrants::DoorValue(true, false); // written: open (another actor's)
+    Fake.DoorEpoch = 5;
+    FSCDoorSensor Sensor;
+    Sensor.Anchor = S->GetRootComponent();
+    Sensor.Box = FBox(FVector(-1.0e6), FVector(1.0e6));
+    Sensor.ExitDelay = 1.f;
+    Sensor.Doors.Add(S->Doors[0].Rig);
+    S->DoorSensors.Add(Sensor);
+    S->UpdateDoorSensors(S->GetActorLocation(), 1.0); // the player inside
+    TestTrue(TEXT("nothing written (satisfied by the snapshot)"), Fake.Writes.IsEmpty());
+    TestFalse(TEXT("the sensor takes no credit for another actor's open"), S->IsDoorOpenedBySensor(0));
     return true;
 }
 #endif

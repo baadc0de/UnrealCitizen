@@ -286,6 +286,8 @@ public:
     void TeardownForViewer(uint64 InEpoch, uint64 Token);
     /** WP-F9 §5: compare the audit at every latch even outside automation (tests, RPC). */
     void SetAuditEveryFrame(bool bOn) { bAuditEveryFrame = bOn; }
+    void InjectAuditCodeForTests(uint32 Rc) { InjectedAuditCode = Rc; } // tests-first hook
+    uint32 InjectedAuditCode = 0;
     DECLARE_MULTICAST_DELEGATE_OneParam(FOnSession, UUCSimSubsystem&);
     /** After a session is adopted, and before one is closed (the grant subsystem binds and answers its requests). */
     FOnSession OnSessionOpened, OnSessionClosing;

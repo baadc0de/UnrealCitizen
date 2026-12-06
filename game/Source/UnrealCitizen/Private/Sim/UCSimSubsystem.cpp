@@ -1194,7 +1194,8 @@ bool UUCSimSubsystem::CheckAudit(FString& OutWhy)
                    (unsigned long long)SimEpoch, (unsigned long long)ActorId, *Producer.ToString());
         }
     uint64 Commands = 0, Grants = 0;
-    if (Session->AdmittedCounts(Commands, Grants) != UC_OK) return true; // busy: next frame
+    const uint32 Injected = InjectedAuditCode; InjectedAuditCode = 0; // tests-first hook
+    if ((Injected ? Injected : Session->AdmittedCounts(Commands, Grants)) != UC_OK) return true; // busy: next frame
     const int64 Queued = LaneQueue.AcceptedCount();
     int64 Arbiter = 0;
     if (const UUCGrantSubsystem* G = GetGameInstance()->GetSubsystem<UUCGrantSubsystem>()) Arbiter = G->AuditCount();

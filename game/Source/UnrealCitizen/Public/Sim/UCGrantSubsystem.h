@@ -141,6 +141,9 @@ public:
     void SetPoseSamples(bool bOn) { bPoseSamples = bOn; }
     /** Tests: the latch reads no outcome while paused (a stalled game thread: decisions wait in the registrar). */
     void PauseLatch(bool bPause) { bLatchPaused = bPause; }
+    void InjectReadViewCodeForTests(uint32 Rc, int32 N = 1) { InjectedReadRc = Rc; InjectedReadN = N; } // tests-first hook
+    mutable uint32 InjectedReadRc = 0;
+    mutable int32 InjectedReadN = 0;
     /** Tests: the 10 Hz watch of doors and lifts paused (this client's presentation goes stale). */
     void PauseWatch(bool bPause) { bWatchPaused = bPause; }
     /** Tests: the last request id this actor submitted, and its value writes (set, use) with a later id (not pose samples). */

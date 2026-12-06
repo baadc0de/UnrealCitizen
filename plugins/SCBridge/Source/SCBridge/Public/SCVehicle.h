@@ -347,6 +347,10 @@ public:
     ESCGrantGate GrantGate = ESCGrantGate::Open;
     /** WP-F9 §4.1: each registered seat row's pose id (lower case) to its pose index, from the production row builder. */
     TMap<FString, uint32> GrantSeatLocal;
+    // tests-first hooks (no behaviour): the accessors the round 10 tests use, over the fields as they are
+    void StampGrantRegistration(uint64 H, uint64 G, TMap<FString, uint32> S) { GrantHandle = H; GrantShipGeneration = G; GrantSeatLocal = MoveTemp(S); }
+    uint64 RegisteredHandle() const { return GrantHandle; }
+    uint64 RegisteredGeneration() const { return GrantShipGeneration; }
     TArray<FSCShipDoorResult> SecureShip(FName Actor);
     void FinishSecureOrders();
     void RestoreCargoDoorLocks();

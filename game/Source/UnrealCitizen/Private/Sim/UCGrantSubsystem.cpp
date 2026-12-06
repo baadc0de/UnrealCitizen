@@ -391,6 +391,7 @@ uint32 UUCGrantSubsystem::ReadView(uint32 Kind, uint64 Resource, uint64 Request,
     // Review r9 #16 (I4): the combined failure predicate (the arbiter's own, and a failure the sim raised).
     if (!Session || FailurePending()) return UC_STOPPED;
     uint32 Rc = UC_BUSY;
+    if (InjectedReadN > 0) { --InjectedReadN; Rc = InjectedReadRc; } else // tests-first hook
     for (int32 I = 0; I < 64 && Rc == UC_BUSY; ++I) Rc = Session->GrantRead(Kind, Resource, ActorId, Request, V);
     // Review r6 #5: a terminal error stops this session's work at once, from wherever it was first seen; it is applied at
     // the delivery point.

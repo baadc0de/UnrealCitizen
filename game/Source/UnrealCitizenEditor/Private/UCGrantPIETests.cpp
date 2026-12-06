@@ -16,6 +16,7 @@
 // Each records its numbers (AddInfo, UCGRANT_GATE lines) for viewer/verification/WP-N5.md.
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "UCSimTestAccess.h"
 #include "Editor.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -37,6 +38,7 @@
 #include "UCScenarioSubsystem.h"
 #include "UCSettings.h"
 
+using namespace UCSimTest; // review r10 #1: the tests' access to the ledger, the session and the lane queue
 namespace
 {
 constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
@@ -348,7 +350,7 @@ bool FUCGrantPIEAuthorityTest::RunTest(const FString&)
         C.value = Claim->Value;
         UcGrantAdmission Again;
         uint32 Rc = UC_BUSY;
-        for (int32 I = 0; I < 256 && Rc == UC_BUSY; ++I) Rc = A->GetSession()->GrantSubmit(C, Again);
+        for (int32 I = 0; I < 256 && Rc == UC_BUSY; ++I) Rc = SessionOf(A->GetGameInstance()->GetSubsystem<UUCSimSubsystem>())->GrantSubmit(C, Again);
         TestEqual(TEXT("retry admitted"), Rc, uint32(UC_OK));
         TestTrue(TEXT("retry: the original admission"), FMemory::Memcmp(&Again, &Claim->Admission, sizeof(Again)) == 0);
         const UcGrantView Replay = S->Observe(UC_DOOR, S->Door.Id, A->Actor(), Claim->Id);

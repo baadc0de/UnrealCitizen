@@ -23,6 +23,7 @@ void AUCSimOrderProbe::Tick(float DeltaSeconds)
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "UCSimTestAccess.h"
 #include "Editor.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -41,6 +42,7 @@ void AUCSimOrderProbe::Tick(float DeltaSeconds)
 #include "Serialization/JsonSerializer.h"
 #include "Tests/AutomationEditorCommon.h"
 
+using namespace UCSimTest; // review r10 #1: the tests' access to the ledger, the session and the lane queue
 namespace
 {
 constexpr EAutomationTestFlags Flags = EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter;
@@ -59,7 +61,7 @@ UUCSimSubsystem* SimOf(UWorld* W) { return W && W->GetGameInstance() ? W->GetGam
 /** Review r9 (S1): the tests' own top level is an allowed caller of a lifecycle entry. */
 bool EntryRestart(UUCSimSubsystem* S)
 {
-    UUCSimSubsystem::FLifecycleEntry Entry(*S, TEXT("test"));
+    auto Entry = FUCSimLifecycleTestAccess::Entry(*S);
     return S->Restart();
 }
 void Threads(int32& Process, int32& Sim) { UCSim::CountThreads(Process, Sim); }
@@ -298,7 +300,7 @@ bool FUCSimPIETwoClientsTest::RunTest(const FString&)
         int32 P = 0, Sim = 0;
         Threads(P, Sim);
         TestNotEqual(TEXT("separate game instances"), St->A->GetGameInstance(), St->B->GetGameInstance());
-        TestNotEqual(TEXT("separate sessions"), A->GetSession()->Handle(), B->GetSession()->Handle());
+        TestNotEqual(TEXT("separate sessions"), SessionOf(A)->Handle(), SessionOf(B)->Handle());
         TestNotEqual(TEXT("separate publication epochs"), A->Epoch(), B->Epoch());
         TestEqual(TEXT("one session per client"), UCSim::LiveSessions(), 2 * PerClient());
         TestEqual(TEXT("a scheduler and a sender per session"), Sim, *BaseSim + 4 * PerClient());
