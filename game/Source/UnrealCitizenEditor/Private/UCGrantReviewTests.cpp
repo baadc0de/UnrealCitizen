@@ -149,8 +149,10 @@ void End(FAutomationTestBase* Test, const TSharedRef<FPair>& S)
 {
     Do([S] { S->Observer.Reset(); });
     Do([] { GEditor->RequestEndPlayMap(); });
-    Step(Test, TEXT("PIE ended, registrar destroyed"), 60,
-         [] { return !GEditor->PlayWorld && PieWorlds().IsEmpty() && UCSim::LiveSessions() == 0 && UUCGrantSubsystem::RegistrarToken() == 0; });
+    // WP-F9 §2.1: the registrar lives for the process; after PIE nothing is attached to it and no session is open.
+    Step(Test, TEXT("PIE ended, registrar users zero"), 60, [] {
+        return !GEditor->PlayWorld && PieWorlds().IsEmpty() && UCSim::LiveSessions() == 0 && UUCGrantSubsystem::RegistrarUsers() == 0;
+    });
 }
 } // namespace
 
@@ -339,12 +341,17 @@ bool FUCGrantConditionalTest::RunTest(const FString&)
         TestTrue(TEXT("released under the registrar's fence"), S->Out[TEXT("rel.pad")].O.bGranted && S->Out[TEXT("rel.seat")].O.bGranted);
         TestTrue(TEXT("the observer: both free"), S->Observe(UC_PAD, Pad.Id).holder == 0 && S->Observe(UC_SEAT, Seat.Id).holder == 0);
         TestFalse(TEXT("the seat release returns walking"), S->Out[TEXT("rel.seat")].O.bSeated);
-        // Again, now that nothing is held: answered inside the call, not granted.
+        // Again, now that nothing is held: not granted, answered at once from the registrar's view (review r6: at the
+        // delivery point of this frame, never inside the call).
         S->G(0)->Release(Pad, S->Into(TEXT("again.pad")));
         S->G(0)->Release(Seat, S->Into(TEXT("again.seat")));
+        TestFalse(TEXT("never answered inside the call"), S->Out[TEXT("again.pad")].bDone || S->Out[TEXT("again.seat")].bDone);
+        TestEqual(TEXT("nothing sent for them"), S->G(0)->Outstanding(), 0);
+    });
+    Step(this, TEXT("the releases of keys not held answered"), 10, [S] { return S->Out[TEXT("again.pad")].bDone && S->Out[TEXT("again.seat")].bDone; });
+    Do([this, S] {
         const auto& P = S->Out[TEXT("again.pad")];
         const auto& Q = S->Out[TEXT("again.seat")];
-        TestTrue(TEXT("a release of a key not held is answered inside the call"), P.bDone && Q.bDone);
         TestTrue(TEXT("not granted"), !P.O.bGranted && !Q.O.bGranted && !P.O.bUnknown);
         TestFalse(TEXT("with the authoritative pose: walking"), Q.O.bSeated);
         TestEqual(TEXT("counted"), S->G(0)->Counts().ReleasesNotHeld, 2);
@@ -365,6 +372,8 @@ bool FUCGrantSessionFailureTest::RunTest(const FString&)
     const TSharedRef<FPair> S = MakeShared<FPair>();
     const FSCGrantKey Pad{ESCGrantKind::Pad, SCGrants::PadId(TEXT("review"), TEXT("poisoned"))};
     AddExpectedError(TEXT("UCGRANT_SESSION_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
+    // WP-F9 §2.2: the grant failure closes the instance's one session: the sim subsystem fails closed with it.
+    AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 0);
     AddExpectedError(TEXT("GRANTS_UNAVAILABLE"), EAutomationExpectedErrorFlags::Contains, 0);
     Begin(this, S);
     Do([S, Pad] {
@@ -413,6 +422,8 @@ bool FUCGrantMidScanFailureTest::RunTest(const FString&)
     const FSCGrantKey P1{ESCGrantKind::Pad, SCGrants::PadId(TEXT("review"), TEXT("scan-1"))};
     const FSCGrantKey P2{ESCGrantKind::Pad, SCGrants::PadId(TEXT("review"), TEXT("scan-2"))};
     AddExpectedError(TEXT("UCGRANT_SESSION_FAILED"), EAutomationExpectedErrorFlags::Contains, 1);
+    // WP-F9 §2.2: the grant failure closes the instance's one session: the sim subsystem fails closed with it.
+    AddExpectedError(TEXT("UCSIM_FAIL_CLOSED"), EAutomationExpectedErrorFlags::Contains, 0);
     AddExpectedError(TEXT("GRANTS_UNAVAILABLE"), EAutomationExpectedErrorFlags::Contains, 0);
     Begin(this, S);
     Do([S, P1, P2] {
@@ -576,8 +587,9 @@ bool FUCGrantFailClosedTest::RunTest(const FString&)
             A.Write({ESCGrantKind::Door, 7}, SCGrants::DoorValue(true, false), [&Written](const FSCGrantOutcome& O) { Written = O.bGranted ? 1 : 0; });
             TestEqual(TEXT("a door write is refused"), Written, int64(0));
         }
-        TestEqual(TEXT("no registrar was created"), UUCGrantSubsystem::RegistrarToken(), uint64(0));
-        TestEqual(TEXT("only the toy sessions"), UCSim::LiveSessions(), 2);
+        // WP-F9 §2.2: each instance's one session is open; no arbiter attached through it.
+        TestEqual(TEXT("no arbiter attached"), UUCGrantSubsystem::RegistrarUsers(), 0);
+        TestEqual(TEXT("one session per instance"), UCSim::LiveSessions(), 2);
         AddInfo(FString::Printf(TEXT("UCGRANT_REVIEW fail_closed refusals=%d registrar=%llu live_sessions=%d"), S->Calls,
                                 (unsigned long long)UUCGrantSubsystem::RegistrarToken(), UCSim::LiveSessions()));
     });

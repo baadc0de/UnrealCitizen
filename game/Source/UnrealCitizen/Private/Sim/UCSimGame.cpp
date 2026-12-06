@@ -5,6 +5,7 @@
 #include "Sim/UCGrantSubsystem.h"
 #include "SCGrants.h"
 #include "SCSimTickHooks.h"
+#include "Sim/UCSimSession.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
 
@@ -20,6 +21,11 @@ public:
     {
         if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->Latch(World, DeltaSeconds);
         if (UUCGrantSubsystem* G = UUCGrantSubsystem::Get(&World)) G->Latch(World); // WP-N5b: outcomes before seats, doors and lifts move
+        // Review r7 #4: the actors of proven placements (spawn, rows, registration) after both latches, outside them.
+        if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->PostLatch();
+        // Review r6: the one delivery point, with no lifecycle operation on the stack: the callbacks and broadcasts both
+        // latches queued, then the lifecycle requests deferred meanwhile (still before the seats, doors and lifts move).
+        if (UUCSimSubsystem* S = UUCSimSubsystem::Get(&World)) S->DeliverPending();
     }
     void Sample(UWorld& World, float DeltaSeconds) override
     {
@@ -61,6 +67,25 @@ void Register()
         if (!G) return nullptr; // -UCNoGrants, -UCNoSim, commandlets: the explicit opt-outs
         return G->IsOpen() ? static_cast<ISCArbiter*>(G) : &SCGrants::Denying();
     });
+    // WP-F9 §3.7, §4.3: a world whose instance runs a bundle session (strict, or unbound under -UCNoGrants): Unreal-placed
+    // ships are local and environment lifts immediate; environment doors, pads and Garage records stay shared.
+    SCGrants::SetStrictQuery([](const UObject* Context) {
+        const UUCSimSubsystem* S = UUCSimSubsystem::Get(Context);
+        return S && S->IsBundle();
+    });
+    // Review r8 (I5): the actor entries ask the same admission predicate as the arbiter.
+    SCGrants::SetAdmissionQuery([](const UObject* Context, uint64 Handle) {
+        const UUCSimSubsystem* S = UUCSimSubsystem::Get(Context);
+        return !S || S->ShipAdmits(Handle);
+    });
+    // Review r9 (S2): the answers a vehicle's settled per-session state owes go to the instance's delivery point.
+    SCGrants::SetAnswerSink([](const UObject* Context, TFunction<void()>& Answer) {
+        UUCSimSubsystem* S = UUCSimSubsystem::Get(Context);
+        if (!S) return false;
+        S->PostAnswer(MoveTemp(Answer));
+        return true;
+    });
+
     RegisterRpc();
     RegisterGrantRpc();
 }
@@ -70,5 +95,10 @@ void Unregister()
     UnregisterRpc();
     SCSimTickHooks::Remove(TEXT("UCSim"));
     SCGrants::ClearProvider();
+    SCGrants::ClearStrictQuery();
+    SCGrants::ClearAdmissionQuery();
+    SCGrants::ClearAnswerSink();
+    // WP-F9 §2.1: the process registrar is destroyed only at module shutdown (every game instance is gone by now).
+    UCSim::DestroyProcessRegistrar();
 }
 } // namespace UCSimGame

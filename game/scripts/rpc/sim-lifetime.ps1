@@ -44,15 +44,19 @@ if ($Exe) {
     $p = Start-SCViewer -Game -Log $logName -Extra ($ExeArgs + $(if ($NoGrants) { ' -UCNoGrants' } else { '' }))
 }
 $rounds = @(); $fail = @()
-# Since WP-N5b a game instance also holds its grant session (UUCGrantSubsystem): two live sessions and four ucsim
-# workers per instance; the grant session is not restarted by /sim/restart. It must be open unless -NoGrants asked for
-# a run without it.
+# WP-F9 §2.2: a game instance holds one session (UUCSimSubsystem), bound to the process registrar; the grant arbiter
+# submits through it and opens none of its own: one live session and two ucsim workers per instance, with and without
+# -UCNoGrants (then unbound, and the grant arbiter is not open).
 $grants = $null
 try { $grants = Invoke-SC /grants/state } catch { }
 $grantOpen = [bool]($grants -and $grants.open)
 if (-not $NoGrants -and -not $grantOpen) { $fail += "the grant session is not open (/grants/state: $(if ($grants) { $grants | ConvertTo-Json -Compress -Depth 2 } else { 'no answer' }))" }
 if ($NoGrants -and $grantOpen) { $fail += 'the grant session is open although -UCNoGrants was passed' }
-$perInstance = if ($NoGrants) { 1 } else { 2 }
+$perInstance = 1
+$simState = $null
+try { $simState = Invoke-SC /sim/state } catch { }
+if ($NoGrants -and $simState -and $simState.attachment -ne 'unbound') { $fail += "under -UCNoGrants the session is $($simState.attachment), not unbound" }
+if (-not $NoGrants -and $simState -and $simState.attachment -eq 'unbound') { $fail += 'the session is unbound although grants run' }
 "sessions per game instance: $perInstance (grant session open: $grantOpen)"
 function Check($state, [string]$what, [uint64]$epoch = 0) {
     $f = @()
@@ -170,7 +174,10 @@ $expectOpened = if ($NoRestart) { 1 } else { $Cycles + 1 }
 if ($opened -ne $closed -or $opened -ne $expectOpened) { $fail += "sessions opened=$opened closed=$closed (expected $expectOpened)" }
 $grantOpened = ([regex]::Matches($text, 'UCGRANT_SESSION open ')).Count
 $grantClosed = ([regex]::Matches($text, 'UCGRANT_SESSION closed ')).Count
-if (-not $NoGrants -and ($grantOpened -ne 1 -or $grantClosed -ne 1)) { $fail += "grant sessions opened=$grantOpened closed=$grantClosed (expected 1)" }
+# WP-F9 §2.2: the arbiter opens no session of its own; it binds to each of the instance's sessions (one per restart).
+if (-not $NoGrants -and ($grantOpened -ne $expectOpened -or $grantClosed -ne $grantOpened)) {
+    $fail += "grant bindings opened=$grantOpened closed=$grantClosed (expected ${expectOpened}: one per session)"
+}
 # Nothing left at exit: the last session to close (sim or grant; both log the process's counts after closing) reports no
 # live session and no ucsim worker.
 $lastAny = [regex]::Matches($text, '(UCSIM|UCGRANT)_SESSION closed [^\r\n]*') | Select-Object -Last 1

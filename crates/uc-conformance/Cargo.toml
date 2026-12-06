@@ -12,7 +12,7 @@ num-traits = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 uc-core = { path = "../uc-core" }
-ucsim = { path = "../ucsim" }
+ucsim = { path = "../ucsim", features = ["fixtures"] }
 uc-rules = { path = "../uc-rules" }
 uc-protocol = { path = "../uc-protocol" }
 uc-pack = { path = "../uc-pack" }

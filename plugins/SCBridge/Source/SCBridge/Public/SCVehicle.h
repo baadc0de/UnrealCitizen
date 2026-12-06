@@ -101,6 +101,16 @@ struct SCBRIDGE_API FSCPanelAim
     static FString DoorButtonOf(const TArray<FSCUiButton>& Buttons, const TArray<FSCUiStateType>& StateTypes);
 };
 /** Where a fragment's clips start (ASCVehicle::PlayFragmentAt). */
+/** WP-F9 §3.5 (review r4 #4, #5): an actor presenting an identity-ledger placement takes no new claim, write or use while its
+ *  incarnation is not registered yet (Registering: its keys would go to the immediate arbiter) or is being torn down
+ *  (Leaving: they would outlive it). SCGrants::ForNew answers them with the denying arbiter; releases go on as before. */
+enum class ESCGrantGate : uint8
+{
+    Open,
+    Registering,
+    Leaving,
+};
+
 enum class ESCFragmentStart : uint8
 {
     Begin,       // at the clip's start in its direction of play (frame 0 forward, the last frame backward)
@@ -196,8 +206,9 @@ struct FSCShipDoor
     UPROPERTY() FBox MovementBounds = FBox(ForceInit);
     UPROPERTY() TArray<FSCShipDoorCollider> MovementColliders;
     UPROPERTY() bool bLocked = false;
-    UPROPERTY() bool bSecurePending = false;
-    UPROPERTY() bool bCargoRelock = false;
+    // Review r9 #6 (S2): a pending secure lock and a cargo relock are a grant session's: ASCVehicle::FArbiterSession, never
+    // saved (a vehicle loaded later issues nothing through whatever session it then has). No local door needs one saved: a
+    // prepared level is written before any session exists.
     UPROPERTY() bool bActorOpenedWithoutAccess = false; // checked by the RPC state journal
     UPROPERTY() bool bRamp = false;
     UPROPERTY() TArray<FSCShipDoorGroundProbes> GroundProbes;
@@ -275,26 +286,71 @@ public:
                           TFunction<void(const FString& Result)> OnOutcome = {});
     /** OrderShipDoor without its refusal (bCheck false: a secure-ship lock, a cargo relock) or with it. */
     FString RequestDoorGrant(int32 Index, ESCShipDoorAction Action, FName Actor, const TOptional<FVector>& LocalUse,
-                             TFunction<void(const FString&)> OnOutcome, bool bCheck);
-    /** A door order of this vehicle is waiting for its grant. */
-    bool IsDoorGrantPending(int32 Index) const { return DoorGrants.Contains(Index); }
+                             TFunction<void(const FString&)> OnOutcome, bool bCheck, TOptional<uint64> FenceEpoch = {},
+                             TFunction<void(uint64 TerminalEpoch)> OnGrantedEpoch = {}, bool bOnlyAfterOwnWrite = false);
+    /** WP-F9 §5 (toggles), review r2 finding 4: a toggle press on door Index (open/close, or lock/unlock with bLockControl).
+     *  Strict: decided and fenced on one registrar snapshot (a competing write since fails the order's fence) and refused
+     *  when that snapshot is unavailable, never decided from the rendered rig. Otherwise the rendered state, as before.
+     *  Returns OrderShipDoor's result ("" when pending or done). */
+    FString ToggleShipDoor(int32 Index, bool bLockControl, FName Actor, const TOptional<FVector>& LocalUse = {});
+    /** WP-F9 §5: the vehicle's doors are written strictly (a bundle world's shared door: a registered ship's, an
+     *  environment's): every write's value and trigger come from an input, an accepted order or the registrar's state. */
+    bool IsStrictDoor(int32 Index) const;
+    /** A door order of this vehicle is waiting for its grant (in the current grant session). */
+    bool IsDoorGrantPending(int32 Index) const;
+    /** Review r9 (S2): the session-bound door state, read through these (the state journals, the tests). */
+    bool IsSecurePending(int32 Door) const;
+    bool HasCargoRelock(int32 Door) const;
+    bool IsDoorOpenedBySensor(int32 Door) const;
+    void SetSecurePendingForTests(int32 Door, bool bOn);
+    void SetCargoRelockForTests(int32 Door, bool bOn);
+    /** Tests (review r9 #7): the door counts as opened by a sensor the player left at Now 0, with that exit delay. */
+    void MarkOpenedBySensorForTests(int32 Door, float ExitDelay);
+    /** Review r9 #19, r10 #12: the door's lock bit as orders resolve it (a shared door: the registrar snapshot's, with its epoch
+     *  in OutFence; a local door: its own); false: the snapshot is unavailable. */
+    bool RegistrarDoorLock(int32 Door, bool& bOutLocked, TOptional<uint64>* OutFence = nullptr) const;
     /** Corrective door writes (a granted write the door did not take as written) and those denied because a later write won. */
     int32 DoorCorrections = 0, DoorCorrectionsDenied = 0;
+    /** WP-F9 §5: strict doors whose presentation did not take a granted target (reported, never written back). */
+    int32 DoorPresentationFailures = 0;
     /** Tests: receives each corrective door write instead of it being submitted at once (Submit sends it). */
     static TFunction<void(TFunction<void()> Submit)> DoorCorrectionTestHook;
+    /** Tests (WP-F9 §5's negative controls): true makes PlayDoor refuse that door (a presentation that cannot take its
+     *  granted target). */
+    static TFunction<bool(const ASCVehicle&, int32 Door)> PlayDoorRefuseTestHook;
+    /** Tests (WP-F9 §5 controls): called when a strict close's grant arrives, before its lock is requested at the close's
+     *  terminal epoch (a second client's write can land there). */
+    static TFunction<void(const ASCVehicle&, int32 Door, uint64 TerminalEpoch)> BeforeTerminalLockTestHook;
+    /** Tests (WP-F9 review r2): the next N registrar snapshot reads of a door fail (unavailable, as when a step holds the
+     *  session). */
+    static int32 FailDoorSnapshotReadsForTests;
+    /** Tests (WP-F9 §5's presentation-derived value): true makes a door order's write carry the door's rendered state
+     *  instead of its target, at the production write site. */
+    static TFunction<bool(const ASCVehicle&, int32 Door)> PresentedWriteTestHook;
     /** Present a door state another actor was granted (no refusal, no grant): play it open or closed, lock or unlock. */
     bool ApplyGrantedDoorState(int32 Index, bool bOpen, bool bLocked);
     /** WP-N5b: PlayDoor under the door's fence (a cargo access open or close, a door an interaction delivers): queued with the
      *  door's orders, played when its target is granted. With the immediate arbiter it plays inside the call (the result is
      *  PlayDoor's); with a shared one true means pending. */
     bool FencedDoorPlay(int32 Index, bool bOpen, FName Actor = NAME_None, bool bCargoAccess = false, float Speed = 0.f,
-                        TFunction<void(const FString& Result)> OnOutcome = {});
+                        TFunction<void(const FString& Result)> OnOutcome = {}, TOptional<uint64> FenceEpoch = {});
     /** Incremented by ResetPose: every door is back at its authored rest and the granted states are presented again. */
     int32 PoseGeneration = 0;
     /** WP-N5b: the persistent ship id, assigned once at placement (SCGrants::ShipId) and kept for the actor's lifetime. */
     uint64 GrantShipId = 0;
     /** WP-N5b: no persistent identity (spawned ad hoc): its resources use the immediate arbiter (SCGrants::IsLocal). */
     bool bGrantLocal = false;
+    /** Review r4 #4, #5: whether new claims, writes and uses of its resources are taken (ESCGrantGate). */
+    ESCGrantGate GrantGate = ESCGrantGate::Open;
+    /** WP-F9 §3.1, §4.1, review r10 #5: the canonical incarnation stamped by the identity ledger after its matched APPLIED and
+     *  its registration, the registrar handle its seats, doors and lifts are keyed under (ids (handle << 24) | index), and
+     *  each registered seat row's pose id (lower case) to its pose index. Stamped with the arbiter session that registered
+     *  it and read only through these: a session that ended takes the registration with it (0, nothing). */
+    void StampGrantRegistration(uint64 Handle, uint64 Generation, TMap<FString, uint32> SeatLocal);
+    void ClearGrantRegistration();
+    uint64 RegisteredHandle() const;
+    uint64 RegisteredGeneration() const;
+    const uint32* RegisteredSeatLocal(const FString& PoseIdLower) const;
     TArray<FSCShipDoorResult> SecureShip(FName Actor);
     void FinishSecureOrders();
     void RestoreCargoDoorLocks();
@@ -487,7 +543,17 @@ public:
      *  (inputs queue meanwhile; a denial drops them: another actor operates the lift). The carriage's doors and its own moves
      *  are consequences under that grant. The holder publishes every change of the lift's state (PublishHeldLifts); the lift
      *  is released once it is idle. Returns Apply's result, or true while pending. */
-    bool LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR* What);
+    bool LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR* What, int32 CallStop = INDEX_NONE);
+    /** The input mappings of a lift's panels (review r4 #11), shared by the console orders and the controls: a carriage
+     *  slot (its floor panel's "From Elevator call <stop>", a node's ascent or descent request) is a call of the stop the
+     *  slot names; the door orders (open, close) call no stop. */
+    bool LiftRequestInput(int32 LiftIndex, FName CarriageSlot, const TCHAR* What);
+    bool LiftDoorsInput(int32 LiftIndex, bool bOpen, const TCHAR* What);
+    /** WP-F9 §5 (strict lifts), review r3 #5: an input's call written to the registrar under the held lift's fence (the
+     *  lease's value is the holder's calls, never the runtime's state), and the lease renewed by it. CallStop: the stop
+     *  the input asks for; INDEX_NONE (an input that asks for no stop: the doors' orders) writes and renews nothing. */
+    void WriteLiftCall(int32 LiftIndex, int32 CallStop);
+    int32 LiftCalls = 0;
     /** Reconcile lift LiftIndex with another actor's authoritative state (View: the registrar's, at 10 Hz): a new revision's
      *  stops are requested locally and the local ones it does not hold are cancelled; it is acknowledged only once applied
      *  (tried again otherwise). A follower that ended elsewhere than the authoritative final stop (a blocked leg, a missed
@@ -510,6 +576,9 @@ public:
     {
         bool bPending = false, bHeld = false;
         TArray<TFunction<bool()>> Inputs;
+        /** The stops the queued inputs ask for (written as calls once granted), and the calls written under this grant. */
+        TArray<int32> InputStops;
+        uint32 Calls = 0;
         /** Releases the lift (or abandons its claim in flight) through the arbiter that granted it: the vehicle's teardown. */
         FSCGrantReleaser Release;
         /** The lift lease's fence (its grant's terminal epoch). */
@@ -517,8 +586,17 @@ public:
         /** The state last published under this grant (its revision counts every publish). */
         FSCLiftIntent Published;
         bool bPublished = false;
+        /** Review r8 #8: this claim's identity: its completion and its loss act only on the grant that still carries it. */
+        uint64 ClaimId = 0;
     };
-    TMap<int32, FLiftGrant> LiftGrants;
+    /** Lift claims' identities (review r8 #8): never reused, across sessions too. */
+    uint64 NextLiftClaim = 0;
+    /** Review r9 (S2): this vehicle's control of a lift in the current grant session (null: none). */
+    const FLiftGrant* LiftGrantOf(int32 LiftIndex) const;
+    /** Review r8, r9 (I2, S2): an arbiter session ended (a replacement was adopted): the vehicle's per-session state is swapped
+     *  (FArbiterSession), with no outside code run here: the waiters' answers, and the issue of every local order the swap
+     *  exposes (#10), go to OutAnswers for the owner's delivery point. Returns how many items were settled. */
+    int32 SettleArbiterSession(TArray<TFunction<void()>>& OutAnswers);
     /** A follower's view of a lift another actor operates: the authoritative revision (epoch and value), whether this
      *  instance applied it, and when it may next send a diverged carriage to the final stop. */
     struct FLiftFollow
@@ -528,9 +606,11 @@ public:
         bool bApplied = false;
         double RecoverAt = 0;
     };
-    TMap<int32, FLiftFollow> LiftFollows;
     /** Counts for the tests and /state: lift states published as holder, followers sent to the final stop again. */
     int32 LiftPublishes = 0, LiftRecoveries = 0, LiftDoorFollows = 0;
+    /** WP-F9 §5 (lift consequences): a blocked leg's door deliveries made again (RedeliverDoorLinks), and door deliveries a
+     *  lift emitted (its arrival's interactions): counted, whether they wrote or only presented. */
+    int32 LiftDoorRedeliveries = 0, LiftDoorEmissions = 0;
     /** The lift's state as its holder publishes it. */
     FSCLiftIntent LiftIntent(int32 LiftIndex) const;
     /** The holder lost the lift (lease expired, renewal denied, another holder seen) or was denied it: local control ends
@@ -550,6 +630,9 @@ public:
     bool IsLiftSettled(int32 LiftIndex) const;
     /** Read from the registrar now: this actor holds lift LiftIndex under Fence (0: any of its fences), unexpired. */
     bool LiftAuthorityNow(int32 LiftIndex, uint64 Fence) const;
+    /** Review r10 #15 (I4): the same read with its third answer: a read that did not succeed is Unknown, never "not held". */
+    enum class ELiftAuthority : uint8 { Holds, Lost, Unknown };
+    ELiftAuthority LiftAuthority(int32 LiftIndex, uint64 Fence) const;
     /** The lift whose own consequences (Host.Emit) are being delivered (INDEX_NONE: none). */
     int32 EmittingLift = INDEX_NONE;
     /** Lifts this instance stopped operating while their carriage was moving (tests). */
@@ -660,6 +743,8 @@ public:
     virtual void BeginPlay() override;
     /** Its audio scene goes with it (a copy whose level unloads ends play before it is collected). */
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+    /** Review r9 #9: the actor's ownership ends (also without a BeginPlay): its per-session state settled once. */
+    virtual void Destroyed() override;
     virtual void PreSave(FObjectPreSaveContext SaveContext) override;
     virtual void PostLoad() override;
     /** Vertex samples per imported mesh asset (mesh-local cm): the input of the inside/outside vote. */
@@ -790,7 +875,9 @@ private:
     // neither end. IsDoorOpen still reads the target (the next order goes the other way); IsDoorStateKnown is false. Saved
     // with the targets (the frozen pose is too).
     UPROPERTY() TSet<FSCFragmentKey> UnsettledTargets;
-    struct FSensorDoorState { double LastInside = -1; float ExitDelay = 0; bool bOpenedBySensor = false; };
+    /** A sensor's timing per door (local: when the player was last inside, the exit delay). Whether the sensor opened the door
+     *  is the session's (FArbiterSession::SensorOpened, review r9 #7). */
+    struct FSensorDoorState { double LastInside = -1; float ExitDelay = 0; };
     TMap<int32, FSensorDoorState> SensorDoorStates;
     // WP-N5b: door orders waiting for their grant, per door in order (the first is in flight; an order behind it is
     // written once it is decided, from the state it left), and what they wait with.
@@ -811,11 +898,74 @@ private:
         uint64 LiftFence = 0;
         /** A stable id: its outcome and its correction's complete this order only. */
         uint64 OrderId = 0;
+        /** Review r7 #12: the arbiter session it was made in (0: none, or an arbiter without sessions): an order of another
+         *  session is settled ("Grant session ended"), never written through a later one. */
+        uint64 Session = 0;
         /** The owner's cargo open of a locked door: written as open and unlocked. */
         bool bCargoUnlock = false;
+        /** WP-F9 §5: the write's fence when the order was made from an observed registrar snapshot (unset: the snapshot
+         *  read at issue; zero is a fence, the epoch of a door never written: review r2 finding 3), and a call with its
+         *  terminal epoch once granted, or with the epoch of the snapshot that already satisfies it (a secure order's lock
+         *  after its close; review r2 finding 5). */
+        TOptional<uint64> Fence;
+        TFunction<void(uint64)> OnGrantedEpoch;
+        /** Review r4 #9: OnGrantedEpoch only after this order's own accepted write, never when a snapshot or another actor's
+         *  write satisfies it (the cargo relock's close: a competing write consumes the relock instead). */
+        bool bOnlyAfterOwnWrite = false;
         TArray<TFunction<void(const FString&)>> Waiters;
     };
-    TMap<int32, TArray<FDoorGrant>> DoorGrants;
+    /** Review r9 (S2; I2's plugin side): everything this vehicle holds for one grant session, in one transient struct stamped
+     *  with that session's generation (ISCArbiter::SessionGeneration; 0: the local arbiter's). Never saved (#6). Its fields,
+     *  and nothing outside it, are session-bound. Reached only through Grants() (null when the vehicle's arbiter is in
+     *  another session now, or when a Serial is given and the struct was swapped since), never held across a call into
+     *  outside code: asked again after it. Swapped, every waiter settled once, at adoption (SettleArbiterSession), at the
+     *  first new work after a generation change (GrantsForNew), and when the actor goes (EndPlay, Destroyed); a local
+     *  order the swap exposes is scheduled (#10). */
+    struct FArbiterSession
+    {
+        uint64 Generation = 0;
+        /** This struct's identity: a new one at every swap. */
+        uint64 Serial = 0;
+        /** Door orders, per door in order (the first in flight), with their waiters. */
+        TMap<int32, TArray<FDoorGrant>> DoorGrants;
+        /** Pending secure locks: door -> the secure operation's identity (its waiters clear only their own, #5). */
+        TMap<int32, uint64> Secure;
+        /** Cargo relocks: door -> the relock, with its identity (review r10 #4) and the registrar epoch it is bound to (strict,
+         *  review r4 #9; 0 on a legacy door). */
+        struct FRelock
+        {
+            uint64 Id = 0, Epoch = 0;
+        };
+        TMap<int32, FRelock> Relocks;
+        /** Doors a sensor's accepted open opened (#7): closed by the sensor's exit. */
+        TSet<int32> SensorOpened;
+        /** Lift claims and held lifts with their queued inputs (#8), and a follower's view of another holder's lift. */
+        TMap<int32, FLiftGrant> LiftGrants;
+        TMap<int32, FLiftFollow> LiftFollows;
+    };
+    TUniquePtr<FArbiterSession> ArbiterState;
+    /** Review r10 #5: the registration (StampGrantRegistration) and the arbiter session it was stamped in. */
+    uint64 GrantShipGeneration = 0, GrantHandle = 0, GrantStampGeneration = 0;
+    TMap<FString, uint32> GrantSeatLocal;
+    uint64 NextArbiterSerial = 0, NextSecureId = 0, NextRelockId = 0;
+    /** The vehicle's arbiter's session generation now (0: local). */
+    uint64 ArbiterGeneration() const;
+    FArbiterSession* Grants(uint64 Serial = 0);
+    const FArbiterSession* Grants(uint64 Serial = 0) const;
+    /** New work: the current session's struct, swapped first (the stale one settled, its answers delivered) when the
+     *  arbiter's session changed. */
+    FArbiterSession& GrantsForNew();
+    /** The door's queue in the struct Serial names (null: none, or the struct was swapped). */
+    TArray<FDoorGrant>* DoorQueue(int32 Index, uint64 Serial);
+    /** A lift's grant in the struct Serial names. */
+    FLiftGrant* LiftGrantIn(int32 LiftIndex, uint64 Serial);
+    /** Swap the per-session state for one of Generation (bEnd: the actor goes; local orders settled too, nothing carried):
+     *  stamped items settled (waiters' answers to Out), local orders carried and their exposed heads scheduled (to Out). */
+    int32 SwapArbiterSession(uint64 Generation, TArray<TFunction<void()>>& Out, bool bEnd);
+    /** Answers settled outside the owner's adoption: to the owner's delivery point (SCGrants::PostAnswer), inline without one. */
+    void DeliverSettled(TArray<TFunction<void()>>& Answers);
+    /** The actor's ownership ends (EndPlay, Destroyed): every item of its per-session state settled once (#9). */
+    void EndArbiterSession();
     /** A door's two bits (open, locked) and a registrar snapshot of them: the bits and the epoch from one read. */
     struct FDoorBits
     {

@@ -162,7 +162,9 @@ The viewer never loads it. A DLL or ABI replacement needs an editor restart.
   its 20 Hz cadence; report p50/p95/p99/max of tick lateness, send interval and bridge time; **≤ 1 ms p99 game-thread
   bridge cost**. Real network sends are re-measured in Phase 2.
 - **Replay gate, DLL half** (needs WP-N2's corpus): the corpus run through `ucsim.dll` in the editor gives the same
-  hashes and receipts as the Windows and Linux runs of WP-N2; repeat in a packaged game when packaging is done.
+  hashes and receipts as the Windows and Linux runs of WP-N2; repeat in a packaged game when packaging is done. Not
+  the incarnation corpus (`arbitration-incarnation*.json`, WP-F9 §9): it runs on a test-only fixture (the `fixtures`
+  cargo feature) that the library built for the game never contains, so it is checked in Rust on both platforms only.
 - **Lifetime gate:** repeated PIE, map travel, end-PIE and editor restart leave no surviving workers, no cross-session
   state and no torn views; thread count and memory high-water recorded. The packaged-game half of this gate needs a
   packaged Development and Shipping build: **ask the owner before packaging.**
