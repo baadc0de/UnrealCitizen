@@ -186,9 +186,9 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
     // WP-N5b: the seat catalog of this ship (the driver role is the pilot's: its grant carries flight control).
     // Review r4 #6: a ship of the identity ledger (registered, or its registration pending or its teardown under way) keys
     // its seats under its handle (the registration's rows): it publishes no legacy seat mapping.
-    if (Vehicle.GrantHandle || Vehicle.GrantGate != ESCGrantGate::Open)
+    if (Vehicle.RegisteredHandle() || Vehicle.GrantGate != ESCGrantGate::Open)
     {
-        UE_LOG(LogSCSeat, Display, TEXT("SEAT_CATALOG strict: no legacy seat mapping published (the seats are the handle's rows, handle=%llu)"), (unsigned long long)Vehicle.GrantHandle);
+        UE_LOG(LogSCSeat, Display, TEXT("SEAT_CATALOG strict: no legacy seat mapping published (the seats are the handle's rows, handle=%llu)"), (unsigned long long)Vehicle.RegisteredHandle());
         return;
     }
     TArray<FSCGrantSeat> Catalog;
@@ -201,9 +201,9 @@ void FSCSeatRuntime::Setup(ASCVehicle& Vehicle)
 
 FSCGrantKey FSCSeatRuntime::KeyOf(const FRoute& Route) const
 {
-    if (const ASCVehicle* V = Host.Get(); V && V->GrantHandle)
-        if (const uint32* Local = V->GrantSeatLocal.Find(Route.PoseId.ToLower()))
-            return {ESCGrantKind::ShipSeat, (V->GrantHandle << 24) | uint64(*Local)};
+    if (const ASCVehicle* V = Host.Get(); V && V->RegisteredHandle()) // review r10 #5: the current session's registration only
+        if (const uint32* Local = V->RegisteredSeatLocal(Route.PoseId.ToLower()))
+            return {ESCGrantKind::ShipSeat, (V->RegisteredHandle() << 24) | uint64(*Local)};
     return {ESCGrantKind::Seat, Route.SeatId};
 }
 

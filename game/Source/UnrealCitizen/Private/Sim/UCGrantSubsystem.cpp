@@ -217,6 +217,10 @@ void UUCGrantSubsystem::Close()
     // leases stay fenced until release or expiry, N5a; a strict attachment's handles are retired by its detach).
     Session = nullptr;
     Drain(true);
+    // Review r10 #3 (I2, I4): what every vehicle of the world holds for the session that ended is settled here, at the
+    // arbiter's own unbind (a terminal close with no replacement included): its door orders' waiters answered once, at the
+    // owner's delivery point.
+    if (Sim) Sim->SettleSurvivingVehicles();
 }
 
 void UUCGrantSubsystem::Drain(bool bWasBound)

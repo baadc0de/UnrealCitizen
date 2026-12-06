@@ -282,7 +282,7 @@ bool ASCVehicle::PlayDoor(int32 Index, bool bOpen, float SpeedScale, int32 Depth
         // Review r8 #6, r9 #4 (I2): the relock goes into the session state the playback started in, found again by its serial
         // after the unlock's delegates: a session that ended meanwhile arms nothing, and the replacement's never gets it.
         SetDoorLocked(Index, false);
-        if (FArbiterSession* X = Grants(RelockSerial)) X->Relocks.Add(Index, 0);
+        if (FArbiterSession* X = Grants(RelockSerial)) X->Relocks.Add(Index, {++NextRelockId, 0});
     }
     FragmentTargets.Add({Rig, D.Fragment}, bOpen ? D.OpenTag : D.CloseTag);
     UnsettledTargets.Remove({Rig, D.Fragment});    if (!ScreenFaces.IsEmpty()) RefreshPanelScreens();

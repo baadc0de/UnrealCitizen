@@ -511,8 +511,9 @@ TOptional<FString> ASCVehicle::EnqueueDoorGrant(int32 Index, FDoorGrant&& Grant)
         for (const TFunction<void(const FString&)>& W : Grant.Waiters) W(TEXT("No such door"));
         return FString(TEXT("No such door"));
     }
-    // Review r9 (S2): new work goes into the current session's state (swapped first when the session changed, #10).
-    GrantsForNew();
+    // Review r9 (S2): new work goes into the current session's state (swapped first when the session changed, #10); review
+    // r10 #4: the one whose generation is sampled below, found again by its serial after the admission's calls.
+    const uint64 Serial = GrantsForNew().Serial;
     // A stable id for the order: its outcome, and its correction's, complete this order and no other.
     Grant.OrderId = ++NextDoorOrderId;
     Grant.Session = SCGrants::ForNew(this).SessionGeneration(); // review r7 #12: stamped with its session
@@ -809,7 +810,7 @@ TOptional<FString> ASCVehicle::IssueDoorGrant(int32 Index)
             // playback below does: a refused fragment never leaves the door unlocked with nothing to lock it again.
             // Review r9 (S2): in this order's own session state, found again after the lock's presentation above.
             if (!O.bImmediate && Head.bCargoUnlock)
-                if (FArbiterSession* X = Self->Grants(Serial)) X->Relocks.Add(Index, O.Epoch); // review r4 #9: bound to this transition
+                if (FArbiterSession* X = Self->Grants(Serial)) X->Relocks.Add(Index, {++Self->NextRelockId, O.Epoch}); // review r4 #9: bound to this transition
             Result = Head.bPlay
                 ? (Self->PlayDoor(Index, Head.bPlayOpen, Head.Speed, 0, Head.Actor, {}, Head.bCargoAccess) ? FString() : FString(TEXT("Door cannot move")))
                 : Self->ExecuteDoorOrder(Index, Head.Action, Head.Actor, Head.LocalUse, Head.bCheck, Target.bLocked);
@@ -1023,6 +1024,31 @@ FString ASCVehicle::DoorInUse(int32 Index) const
 
 uint64 ASCVehicle::ArbiterGeneration() const { return SCGrants::For(this).SessionGeneration(); }
 
+void ASCVehicle::StampGrantRegistration(uint64 Handle, uint64 Generation, TMap<FString, uint32> SeatLocal)
+{
+    GrantHandle = Handle;
+    GrantShipGeneration = Generation;
+    GrantSeatLocal = MoveTemp(SeatLocal);
+    // The world's arbiter's session (never the vehicle's own arbiter choice, which reads this registration).
+    GrantStampGeneration = SCGrants::For(static_cast<const UObject*>(this)).SessionGeneration();
+}
+
+void ASCVehicle::ClearGrantRegistration()
+{
+    GrantHandle = GrantShipGeneration = GrantStampGeneration = 0;
+    GrantSeatLocal.Reset();
+}
+
+uint64 ASCVehicle::RegisteredHandle() const
+{
+    // Review r10 #5 (I2, I5): the registration of the arbiter session that stamped it, and of no later one.
+    return GrantHandle && GrantStampGeneration == SCGrants::For(static_cast<const UObject*>(this)).SessionGeneration() ? GrantHandle : 0;
+}
+
+uint64 ASCVehicle::RegisteredGeneration() const { return RegisteredHandle() ? GrantShipGeneration : 0; }
+
+const uint32* ASCVehicle::RegisteredSeatLocal(const FString& PoseIdLower) const { return RegisteredHandle() ? GrantSeatLocal.Find(PoseIdLower) : nullptr; }
+
 ASCVehicle::FArbiterSession* ASCVehicle::Grants(uint64 Serial)
 {
     if (!ArbiterState || ArbiterState->Generation != ArbiterGeneration() || (Serial && ArbiterState->Serial != Serial)) return nullptr;
@@ -1091,7 +1117,7 @@ void ASCVehicle::SetSecurePendingForTests(int32 Door, bool bOn)
 
 void ASCVehicle::SetCargoRelockForTests(int32 Door, bool bOn)
 {
-    if (bOn) GrantsForNew().Relocks.Add(Door, 0);
+    if (bOn) GrantsForNew().Relocks.Add(Door, {++NextRelockId, 0});
     else if (FArbiterSession* S = Grants()) S->Relocks.Remove(Door);
 }
 
@@ -1178,12 +1204,19 @@ void ASCVehicle::RestoreCargoDoorLocks()
         // WP-N5b: the cargo close and relock are the door's fenced writes; one waiting for its grant is not asked again. A
         // relock is this session's (S2: a previous session's went with it; review r6 #12, r7 #13).
         if (!DoorInUse(Id).IsEmpty() || IsDoorGrantPending(Id)) continue;
-        FArbiterSession* X = Grants(Serial); // found again: the use queries above are outside code (I3)
-        if (!X || !X->Relocks.Contains(Id)) continue;
+        // Review r10 #4 (I3): found again by its serial after each call-out (the use queries above, the snapshot read
+        // below), and the relock checked by its identity before it is consumed or bound again.
+        const FArbiterSession* Now = Grants(Serial);
+        const FArbiterSession::FRelock* Found = Now ? Now->Relocks.Find(Id) : nullptr;
+        if (!Found) continue;
+        const FArbiterSession::FRelock Bound = *Found;
+        auto Consume = [this, Id, Serial, Bound] {
+            if (FArbiterSession* S = Grants(Serial); S && S->Relocks.Contains(Id) && S->Relocks[Id].Id == Bound.Id) S->Relocks.Remove(Id);
+        };
         const TWeakObjectPtr<ASCVehicle> Weak(this);
-        auto Relocked = [Weak, Id, Serial](const FString& Why) {
+        auto Relocked = [Weak, Id, Serial, Bound](const FString& Why) {
             if (ASCVehicle* Self = Weak.Get(); Self && Why.IsEmpty())
-                if (FArbiterSession* S = Self->Grants(Serial)) S->Relocks.Remove(Id);
+                if (FArbiterSession* S = Self->Grants(Serial); S && S->Relocks.Contains(Id) && S->Relocks[Id].Id == Bound.Id) S->Relocks.Remove(Id);
         };
         if (IsStrictDoor(Id))
         {
@@ -1191,29 +1224,29 @@ void ASCVehicle::RestoreCargoDoorLocks()
             // local vetoes, retried on a later frame.
             FDoorSnapshot Snap;
             if (!ReadDoorSnapshot(Id, SCGrants::DoorKey(*this, Id), Snap)) continue;
+            if (const FArbiterSession* After = Grants(Serial); !After || !After->Relocks.Contains(Id) || After->Relocks[Id].Id != Bound.Id) continue;
             // Review r4 #9: a write since the relock's own (another actor reopening or closing the door) supersedes it: the
             // relock is consumed and the door stays as that write left it (WP-F9 §5, §9: the competing reopen wins).
-            const uint64 Bound = X->Relocks.FindRef(Id);
-            if (Snap.Epoch != Bound)
+            if (Snap.Epoch != Bound.Epoch)
             {
                 UE_LOG(LogTemp, Display, TEXT("DOOR_RELOCK door=%d id=%016llx consumed: epoch %llu superseded its %llu (open=%d locked=%d)"), Id,
-                       (unsigned long long)SCGrants::DoorKey(*this, Id).Id, (unsigned long long)Snap.Epoch, (unsigned long long)Bound, Snap.Bits.bOpen,
+                       (unsigned long long)SCGrants::DoorKey(*this, Id).Id, (unsigned long long)Snap.Epoch, (unsigned long long)Bound.Epoch, Snap.Bits.bOpen,
                        Snap.Bits.bLocked);
-                X->Relocks.Remove(Id);
+                Consume();
                 continue;
             }
-            if (!Snap.Bits.bOpen && Snap.Bits.bLocked) X->Relocks.Remove(Id);
+            if (!Snap.Bits.bOpen && Snap.Bits.bLocked) Consume();
             else if (!Snap.Bits.bOpen) RequestDoorGrant(Id, ESCShipDoorAction::Lock, ShipLinkPlayer(), {}, Relocked, false, Snap.Epoch);
             else if (!DoorwayOccupied(Id))
                 // Its lock follows the relock's own close only (review r4 #9): a close satisfied by another actor's write is
                 // that write, which consumes the relock at the next tick (the epoch moved).
-                RequestDoorGrant(Id, ESCShipDoorAction::Close, ShipLinkPlayer(), {}, {}, false, Snap.Epoch, [Weak, Id, Serial, Relocked](uint64 Terminal) {
+                RequestDoorGrant(Id, ESCShipDoorAction::Close, ShipLinkPlayer(), {}, {}, false, Snap.Epoch, [Weak, Id, Serial, Bound, Relocked](uint64 Terminal) {
                     if (ASCVehicle* Self = Weak.Get())
                     {
                         // The relock's own close: its lock follows at the close's terminal epoch, and so does the binding.
                         FArbiterSession* S = Self->Grants(Serial);
-                        if (!S || !S->Relocks.Contains(Id)) return;
-                        S->Relocks.Add(Id, Terminal);
+                        if (!S || !S->Relocks.Contains(Id) || S->Relocks[Id].Id != Bound.Id) return;
+                        S->Relocks[Id].Epoch = Terminal;
                         if (const TFunction<void(const ASCVehicle&, int32, uint64)> Hook = BeforeTerminalLockTestHook) Hook(*Self, Id, Terminal);
                         Self->RequestDoorGrant(Id, ESCShipDoorAction::Lock, Self->ShipLinkPlayer(), {}, Relocked, false, Terminal);
                     }

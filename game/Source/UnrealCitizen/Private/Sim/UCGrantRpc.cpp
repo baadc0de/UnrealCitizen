@@ -137,7 +137,7 @@ public:
                         S->SetStringField(TEXT("door_kind"), SCGrants::KindName(Ship->Doors.Num() ? SCGrants::DoorKey(*Ship, 0).Kind : ESCGrantKind::Door));
                         S->SetArrayField(TEXT("lifts"), Lifts);
                         S->SetStringField(TEXT("lift_kind"), SCGrants::KindName(Ship->Lifts.Num() ? SCGrants::LiftKey(*Ship, 0).Kind : ESCGrantKind::Lift));
-                        S->SetNumberField(TEXT("handle"), double(Ship->GrantHandle));
+                        S->SetNumberField(TEXT("handle"), double(Ship->RegisteredHandle())); // review r10 #5
                         Ships.Add(MakeShared<FJsonValueObject>(S));
                     }
             O->SetArrayField(TEXT("ships"), Ships);

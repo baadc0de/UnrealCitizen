@@ -6,6 +6,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformMemory.h"
 #include "HAL/PlatformTime.h"
@@ -263,9 +264,7 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
             const FActorJob& J = ActorJobs[P.Token];
             A->GrantShipId = P.Id;
             A->bGrantLocal = false;
-            A->GrantShipGeneration = P.Generation;
-            A->GrantHandle = P.Handle;
-            A->GrantSeatLocal = J.SeatLocal;
+            A->StampGrantRegistration(P.Handle, P.Generation, J.SeatLocal); // review r10 #5: stamped with this arbiter session
             A->GrantGate = ESCGrantGate::Open; // registered: its resources take claims under the handle (review r4 #4)
             UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT actor stamped token=%llu id=%s generation=%llu handle=%llu actor=%s %s"), (unsigned long long)P.Token,
                    *UCSim::IdString(P.Id), (unsigned long long)P.Generation, (unsigned long long)P.Handle, *A->GetName(), *J.Report.Summary());
@@ -539,14 +538,11 @@ void UUCSimSubsystem::PostLatch()
 void UUCSimSubsystem::SettleSurvivingVehicles()
 {
     UWorld* World = GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr;
-    USCViewerSubsystem* Viewer = World ? USCViewerSubsystem::Get(World) : nullptr;
-    if (!Viewer) return;
-    TArray<ASCVehicle*> Vehicles = Viewer->GetVehicles();
-    if (ASCVehicle* Env = Viewer->GetEnvironment()) Vehicles.AddUnique(Env);
+    if (!World) return;
+    // Review r10 #3: every vehicle of the world (a fleet ship or another instance the viewer does not list included).
     TArray<TFunction<void()>> Answers;
     int32 Settled = 0;
-    for (ASCVehicle* V : Vehicles)
-        if (V) Settled += V->SettleArbiterSession(Answers);
+    for (TActorIterator<ASCVehicle> It(World); It; ++It) Settled += It->SettleArbiterSession(Answers);
     for (TFunction<void()>& A : Answers)
     {
         FSimDelivery D;
@@ -717,6 +713,13 @@ void UUCSimSubsystem::RemovePlacementActors()
     for (const TPair<uint64, FActorJob>& J : ActorJobs)
         if (J.Value.Instance > 0)
         {
+            // Review r10 #5 (I2, I5): the registration goes with the session now, and the actor takes no new work, before its
+            // removal is deferred (no key, no /grants/keys entry and no admission under the retired handle meanwhile).
+            if (ASCVehicle* A = PlacementActor(J.Key))
+            {
+                A->ClearGrantRegistration();
+                A->GrantGate = ESCGrantGate::Leaving;
+            }
             PostRemoveInstance(J.Value.Instance);
             ++Removed;
         }

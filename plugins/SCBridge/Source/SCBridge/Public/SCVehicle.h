@@ -339,18 +339,17 @@ public:
     uint64 GrantShipId = 0;
     /** WP-N5b: no persistent identity (spawned ad hoc): its resources use the immediate arbiter (SCGrants::IsLocal). */
     bool bGrantLocal = false;
-    /** WP-F9 §3.1, §4.1: the canonical incarnation stamped by the identity ledger after its matched APPLIED and its
-     *  registration (0: none), and the registrar handle its seats, doors and lifts are keyed under (ids
-     *  (handle << 24) | index: a seat's index in the vehicle's complete pose array, a door's or lift's ordinal). */
-    uint64 GrantShipGeneration = 0, GrantHandle = 0;
     /** Review r4 #4, #5: whether new claims, writes and uses of its resources are taken (ESCGrantGate). */
     ESCGrantGate GrantGate = ESCGrantGate::Open;
-    /** WP-F9 §4.1: each registered seat row's pose id (lower case) to its pose index, from the production row builder. */
-    TMap<FString, uint32> GrantSeatLocal;
-    // tests-first hooks (no behaviour): the accessors the round 10 tests use, over the fields as they are
-    void StampGrantRegistration(uint64 H, uint64 G, TMap<FString, uint32> S) { GrantHandle = H; GrantShipGeneration = G; GrantSeatLocal = MoveTemp(S); }
-    uint64 RegisteredHandle() const { return GrantHandle; }
-    uint64 RegisteredGeneration() const { return GrantShipGeneration; }
+    /** WP-F9 §3.1, §4.1, review r10 #5: the canonical incarnation stamped by the identity ledger after its matched APPLIED and
+     *  its registration, the registrar handle its seats, doors and lifts are keyed under (ids (handle << 24) | index), and
+     *  each registered seat row's pose id (lower case) to its pose index. Stamped with the arbiter session that registered
+     *  it and read only through these: a session that ended takes the registration with it (0, nothing). */
+    void StampGrantRegistration(uint64 Handle, uint64 Generation, TMap<FString, uint32> SeatLocal);
+    void ClearGrantRegistration();
+    uint64 RegisteredHandle() const;
+    uint64 RegisteredGeneration() const;
+    const uint32* RegisteredSeatLocal(const FString& PoseIdLower) const;
     TArray<FSCShipDoorResult> SecureShip(FName Actor);
     void FinishSecureOrders();
     void RestoreCargoDoorLocks();
@@ -927,8 +926,13 @@ private:
         TMap<int32, TArray<FDoorGrant>> DoorGrants;
         /** Pending secure locks: door -> the secure operation's identity (its waiters clear only their own, #5). */
         TMap<int32, uint64> Secure;
-        /** Cargo relocks: door -> the registrar epoch the relock is bound to (strict, review r4 #9; 0 on a legacy door). */
-        TMap<int32, uint64> Relocks;
+        /** Cargo relocks: door -> the relock, with its identity (review r10 #4) and the registrar epoch it is bound to (strict,
+         *  review r4 #9; 0 on a legacy door). */
+        struct FRelock
+        {
+            uint64 Id = 0, Epoch = 0;
+        };
+        TMap<int32, FRelock> Relocks;
         /** Doors a sensor's accepted open opened (#7): closed by the sensor's exit. */
         TSet<int32> SensorOpened;
         /** Lift claims and held lifts with their queued inputs (#8), and a follower's view of another holder's lift. */
@@ -936,7 +940,10 @@ private:
         TMap<int32, FLiftFollow> LiftFollows;
     };
     TUniquePtr<FArbiterSession> ArbiterState;
-    uint64 NextArbiterSerial = 0, NextSecureId = 0;
+    /** Review r10 #5: the registration (StampGrantRegistration) and the arbiter session it was stamped in. */
+    uint64 GrantShipGeneration = 0, GrantHandle = 0, GrantStampGeneration = 0;
+    TMap<FString, uint32> GrantSeatLocal;
+    uint64 NextArbiterSerial = 0, NextSecureId = 0, NextRelockId = 0;
     /** The vehicle's arbiter's session generation now (0: local). */
     uint64 ArbiterGeneration() const;
     FArbiterSession* Grants(uint64 Serial = 0);

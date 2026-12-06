@@ -171,12 +171,12 @@ void PostAnswer(const UObject* WorldContext, TFunction<void()> Answer)
 
 FSCGrantKey DoorKey(const ASCVehicle& Ship, int32 Door)
 {
-    if (Ship.GrantHandle && Door >= 0) return {ESCGrantKind::ShipDoor, (Ship.GrantHandle << 24) | uint64(uint32(Door))};
+    if (const uint64 H = Ship.RegisteredHandle(); H && Door >= 0) return {ESCGrantKind::ShipDoor, (H << 24) | uint64(uint32(Door))}; // r10 #5
     return {ESCGrantKind::Door, DoorId(Ship, Door)};
 }
 FSCGrantKey LiftKey(const ASCVehicle& Ship, int32 Lift)
 {
-    if (Ship.GrantHandle && Lift >= 0) return {ESCGrantKind::ShipLift, (Ship.GrantHandle << 24) | uint64(uint32(Lift))};
+    if (const uint64 H = Ship.RegisteredHandle(); H && Lift >= 0) return {ESCGrantKind::ShipLift, (H << 24) | uint64(uint32(Lift))}; // r10 #5
     return {ESCGrantKind::Lift, LiftId(Ship, Lift)};
 }
 FString SeatPoseId(const ASCVehicle& Ship, int32 Child)
@@ -207,7 +207,7 @@ ISCArbiter& For(const ASCVehicle& Ship, ESCGrantKind Kind)
 {
     if (Kind == ESCGrantKind::Pad || Kind == ESCGrantKind::Garage) return For(static_cast<const UObject*>(&Ship));
     // A registered canonical incarnation (WP-F9 §4): its seats, doors and lifts are its handle's, the world's arbiter.
-    if (Ship.GrantHandle) return For(static_cast<const UObject*>(&Ship));
+    if (Ship.RegisteredHandle()) return For(static_cast<const UObject*>(&Ship));
     if (IsBundleWorld(&Ship))
     {
         // An environment's doors stay shared (request-path keys, WP-N5), its lifts are local until WP-F8 Part B's
@@ -223,7 +223,8 @@ bool RefusesNew(const ASCVehicle& Ship)
 {
     // Review r8 (I5): registering (no handle yet) or leaving refuses; a registered ship asks the application's predicate.
     if (Ship.GrantGate != ESCGrantGate::Open) return true;
-    return Ship.GrantHandle && AdmissionQuery() && !AdmissionQuery()(&Ship, Ship.GrantHandle);
+    const uint64 Handle = Ship.RegisteredHandle();
+    return Handle && AdmissionQuery() && !AdmissionQuery()(&Ship, Handle);
 }
 ISCArbiter& ForNew(const ASCVehicle* Ship) { return Ship && RefusesNew(*Ship) ? GateArbiter() : For(Ship); }
 ISCArbiter& ForNew(const ASCVehicle& Ship, ESCGrantKind Kind) { return RefusesNew(Ship) ? GateArbiter() : For(Ship, Kind); }
@@ -231,7 +232,7 @@ ISCArbiter& ForNew(const ASCVehicle& Ship, ESCGrantKind Kind) { return RefusesNe
 bool IsLocal(const ASCVehicle& Ship)
 {
     ShipId(Ship); // assigns the id (and whether it is persistent) once
-    if (Ship.GrantHandle) return false; // a registered canonical incarnation (WP-F9 §4)
+    if (Ship.RegisteredHandle()) return false; // a registered canonical incarnation (WP-F9 §4) of the current session
     if (!Ship.GrantShipId || Ship.bGrantLocal) return true; // not assigned yet (an instance still being placed): local for now
     // WP-F9 §3.7: in a bundle world an Unreal-placed ship is local (the environment's doors stay shared: For(Ship, Kind)).
     return IsBundleWorld(&Ship) && !IsEnvironment(Ship);
