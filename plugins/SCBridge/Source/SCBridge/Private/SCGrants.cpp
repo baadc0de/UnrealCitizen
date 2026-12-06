@@ -354,7 +354,7 @@ static_assert(FSCLift::MaxQueuedStops <= LiftQueueMax, "a lift's queue must fit 
 
 int64 LiftValue(const FSCLiftIntent& Intent)
 {
-    auto Field = [](int32 Stop) -> uint64 { return Stop >= 0 && Stop < 63 ? uint64(Stop + 1) : 0; };
+    auto Field = [](int32 Stop) -> uint64 { return IsEncodableLiftStop(Stop) ? uint64(Stop + 1) : 0; };
     uint64 V = Field(Intent.At) | Field(Intent.Target) << 6;
     for (int32 I = 0; I < Intent.Queue.Num() && I < LiftQueueMax; ++I) V |= Field(Intent.Queue[I]) << (12 + 6 * I);
     if (Intent.bDoorsOpen) V |= uint64(1) << 42;

@@ -63,7 +63,7 @@ bool ASCVehicle::LiftInput(int32 LiftIndex, TFunction<bool()> Apply, const TCHAR
     if (!Lifts.IsValidIndex(LiftIndex) || !Apply) return false;
     // Review r10 #16: a call to a stop the lift does not have (or that its published value cannot carry) is refused before
     // any claim, call or renewal.
-    if (CallStop != INDEX_NONE && (!Lifts[LiftIndex]->Stops.IsValidIndex(CallStop) || CallStop >= 62))
+    if (CallStop != INDEX_NONE && (!Lifts[LiftIndex]->Stops.IsValidIndex(CallStop) || !SCGrants::IsEncodableLiftStop(CallStop)))
     {
         UE_LOG(LogSCLiftLinks, Display, TEXT("LIFT_INPUT_REFUSED lift=%d stop=%d via=%s: no such stop (%d)"), LiftIndex, CallStop, What, Lifts[LiftIndex]->Stops.Num());
         return false;

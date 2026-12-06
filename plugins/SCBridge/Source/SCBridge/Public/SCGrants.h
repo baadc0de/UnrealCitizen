@@ -284,6 +284,9 @@ namespace SCGrants
 /** Lift values: 6 bits each for At + 1, Target + 1 and up to LiftQueueMax queued stops + 1 (stops below 63), bit 42 the
  *  doors, then 15 bits of revision from bit 48 (never zero). False: not a lift value (never written). */
 constexpr int32 LiftQueueMax = 5;
+/** The stops a lift value can carry (a 6-bit field holds stop + 1): review r10 #16's bound on a call. */
+constexpr int32 LiftStopsEncodable = 63;
+inline bool IsEncodableLiftStop(int32 Stop) { return Stop >= 0 && Stop < LiftStopsEncodable; }
 SCBRIDGE_API int64 LiftValue(const FSCLiftIntent& Intent);
 SCBRIDGE_API bool DecodeLift(int64 Value, FSCLiftIntent& Out);
 SCBRIDGE_API const TCHAR* KindName(ESCGrantKind Kind);
