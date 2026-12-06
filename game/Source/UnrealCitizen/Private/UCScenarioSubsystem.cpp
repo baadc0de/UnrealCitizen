@@ -151,7 +151,12 @@ void UUCScenarioSubsystem::Initialize(FSubsystemCollectionBase& Collection)
     {
         FString OpenError;
         const FString Pack = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectContentDir(), Prepared.Bundle->Pack));
-        if (!Sim->OpenBundle(Pack, Prepared.Bundle->Digest, OpenError)) return Refuse(FString::Printf(TEXT("the scenario's bundle session: %s"), *OpenError));
+        bool bOpening = false;
+        {
+            UUCSimSubsystem::FLifecycleEntry Entry(*Sim, TEXT("scenario")); // review r9 (S1): an allowed caller
+            bOpening = Sim->OpenBundle(Pack, Prepared.Bundle->Digest, OpenError);
+        }
+        if (!bOpening) return Refuse(FString::Printf(TEXT("the scenario's bundle session: %s"), *OpenError));
         bBundleSession = true;
     }
     // Review r5 #8: the run depends on the session it starts on, a legacy one included (a record without a bundle, the
@@ -221,7 +226,12 @@ void UUCScenarioSubsystem::Fail(const FString& Why)
     // The run's bundle session is the run's (review r4 #1): it ends with it — closed with its placements and handles, an
     // open still in flight never adopted (review r3 #8) — and the instance returns to the legacy session.
     if (bBundleSession)
-        if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>()) Sim->EndBundle(FString::Printf(TEXT("scenario %s failed: %s"), *Id, *Why));
+        if (UUCSimSubsystem* Sim = GetGameInstance()->GetSubsystem<UUCSimSubsystem>())
+        {
+            // Review r9 (S1): the scenario is an allowed caller (Fail runs from its tick and its two session handlers).
+            UUCSimSubsystem::FLifecycleEntry Entry(*Sim, TEXT("scenario"));
+            Sim->EndBundle(FString::Printf(TEXT("scenario %s failed: %s"), *Id, *Why));
+        }
     // A -SCScript route waiting for the scenario's ship does not run against one loaded later (the scenario's own ship,
     // loaded or loading, goes with it).
     if (USCViewerSubsystem* Viewer = GetGameInstance() ? GetGameInstance()->GetSubsystem<USCViewerSubsystem>() : nullptr)

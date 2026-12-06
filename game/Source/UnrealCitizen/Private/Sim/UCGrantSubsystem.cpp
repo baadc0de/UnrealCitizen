@@ -147,12 +147,15 @@ void UUCGrantSubsystem::Deinitialize()
     // closed (this arbiter unbinds and queues its answers), both queues settled in one order, to empty, before this owner
     // goes. Without the sim subsystem, this arbiter's own answers are settled here.
     UUCSimSubsystem* Owner = GetGameInstance()->GetSubsystem<UUCSimSubsystem>();
+    TOptional<UUCSimSubsystem::FLifecycleEntry> Entry; // review r9 (S1): the shutdown's coordinating owner, an allowed caller
+    if (Owner) Entry.Emplace(*Owner, TEXT("arbiter deinitialize"));
     if (Owner) Owner->Shutdown();
     Close();
     if (Owner) Owner->ShutdownDrain();
     else
         for (int32 N = 0; DeliverOne(); ++N)
             if (!ensureMsgf(N < 1000000, TEXT("UCGRANT_SHUTDOWN the drain did not empty"))) break;
+    Entry.Reset();
     if (UUCSimSubsystem* Sim = Owner)
     {
         Sim->OnSessionOpened.RemoveAll(this);
@@ -439,8 +442,13 @@ void UUCGrantSubsystem::FailSessionNow(uint32 Rc, const TCHAR* Where)
     // answered every undecided caller (bUnknown, once), with the denying arbiter in place (review r4 #8: the same close
     // path for every cause).
     Close();
-    // N5b's FailSession path closes the instance's one session (WP-F9 §2.2): the sim subsystem fails closed too.
-    if (Sim) Sim->FailSession(Rc, FString(TEXT("grant ")) + Where);
+    // N5b's FailSession path closes the instance's one session (WP-F9 §2.2): the sim subsystem fails closed too. Review r9
+    // (S1): the arbiter delivering its own terminal is an allowed caller (inside an operation the failure is still pending).
+    if (Sim)
+    {
+        UUCSimSubsystem::FLifecycleEntry Entry(*Sim, TEXT("arbiter terminal"));
+        Sim->FailSession(Rc, FString(TEXT("grant ")) + Where);
+    }
 }
 
 void UUCGrantSubsystem::ApplyDeferredFail()

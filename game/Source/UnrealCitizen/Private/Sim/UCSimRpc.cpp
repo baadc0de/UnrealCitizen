@@ -181,7 +181,11 @@ public:
                 if (B && B->TryGetArrayField(TEXT("ue_cm"), A) && A->Num() == 3) Where = FVector((*A)[0]->AsNumber(), (*A)[1]->AsNumber(), (*A)[2]->AsNumber());
                 At = FTransform(Where);
             }
-            const uint64 Token = S->PlaceShipTyped(*V, *F, *Pose, bRows ? &Rows : nullptr, Requested, At, Flag(B, TEXT("fail_actor"), false), Error, Id);
+            uint64 Token = 0;
+            {
+                UUCSimSubsystem::FLifecycleEntry Entry(*S, TEXT("/sim/ship/create")); // review r9 (S1): an allowed caller
+                Token = S->PlaceShipTyped(*V, *F, *Pose, bRows ? &Rows : nullptr, Requested, At, Flag(B, TEXT("fail_actor"), false), Error, Id);
+            }
             if (!Token) return Reply(Fail(Error));
             TSharedRef<FJsonObject> O = MakeShared<FJsonObject>();
             O->SetStringField(TEXT("session_epoch"), UCSim::IdString(S->SessionEpoch()));
@@ -198,7 +202,12 @@ public:
             FString Error;
             if (!UCSimGame::EntityId(B, TEXT("session_epoch"), 0, Epoch, Error) || !UCSimGame::EntityId(B, TEXT("placement"), 0, Token, Error))
                 return Reply(Fail(Error));
-            if (!S->DestroyShip(Epoch, Token, Error))
+            bool bStarted = false;
+            {
+                UUCSimSubsystem::FLifecycleEntry Entry(*S, TEXT("/sim/ship/destroy")); // review r9 (S1): an allowed caller
+                bStarted = S->DestroyShip(Epoch, Token, Error);
+            }
+            if (!bStarted)
             {
                 TSharedRef<FJsonObject> O = Fail(Error);
                 O->SetNumberField(TEXT("status"), 409);
@@ -307,7 +316,12 @@ public:
         Out.Add(TEXT("/sim/restart"), [](const TSharedPtr<FJsonObject>&, ISCRpcHost& Host, const ISCRpcHost::FReply& Reply) {
             UUCSimSubsystem* S = UUCSimSubsystem::Get(Host.World());
             if (!S) return Reply(Fail(TEXT("no simulation subsystem")));
-            if (!S->Restart()) return Reply(Fail(TEXT("the session did not open")));
+            bool bOpened = false;
+            {
+                UUCSimSubsystem::FLifecycleEntry Entry(*S, TEXT("/sim/restart")); // review r9 (S1): an allowed caller
+                bOpened = S->Restart();
+            }
+            if (!bOpened) return Reply(Fail(TEXT("the session did not open")));
             Reply(Okay(S->StateJson()));
         });
         Out.Add(TEXT("/sim/corpus"), [](const TSharedPtr<FJsonObject>& B, ISCRpcHost&, const ISCRpcHost::FReply& Reply) {

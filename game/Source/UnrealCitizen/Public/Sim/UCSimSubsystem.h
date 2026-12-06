@@ -209,7 +209,14 @@ public:
         ~FLifecycleScope() { --S.LifecycleDepth; }
         UUCSimSubsystem& S;
     };
-    /** Review r9 (I1, S1): a lifecycle entry's permission, held by one of its allowed callers around the call itself. */
+    /** Review r9 (I1, S1): a lifecycle entry's permission. The entries (Restart, OpenBundle, EndBundle, FailSession,
+     *  PlaceShipTyped, DestroyShip, Shutdown, ShutdownDrain) run only while one of their allowed callers holds this around the
+     *  call itself, and only with no lifecycle operation on the stack; each then holds an operation for its whole body, so
+     *  nothing it calls can enter another. The allowed callers: the RPC routes (/sim/restart, /sim/ship/create,
+     *  /sim/ship/destroy), the scenario (its bundle open and its run's end: its tick, its two session handlers, world
+     *  cleanup through its next tick), both subsystems' Deinitialize, the arbiter delivering its own terminal at the
+     *  delivery point, and the tests at their own top level. Anything else is refused (logged, counted, an ensure outside
+     *  automation), and its caller answered; FailSession is recorded as the pending failure instead (never dropped). */
     struct FLifecycleEntry
     {
         FLifecycleEntry(UUCSimSubsystem& In, const TCHAR* InWho) : S(In), Saved(In.EntryWho)
@@ -282,8 +289,6 @@ public:
     FOnSession OnSessionOpened, OnSessionClosing;
     /** After the instance failed closed (a broken invariant, a terminal code): the scenario fails with it (review r3 #8). */
     FOnSession OnSessionFailed;
-    /** A bundle open in flight is cancelled: closed on arrival, never adopted (its scenario failed meanwhile, review r3 #8). */
-    void CancelOpen();
     /** Review r4 #2: a bundle open was refused — on its arrival (a missing or incompatible pack), or at once after the session
      *  it replaced had closed (a configuration failure): the instance has no session; the scenario that owns it fails. */
     FOnSession OnOpenRefused;
@@ -336,6 +341,13 @@ public:
 
 private:
     bool Open();
+    /** A bundle open in flight is cancelled: closed on arrival, never adopted (its scenario failed meanwhile, review r3 #8). */
+    void CancelOpen();
+    /** Review r9 (S1): an entry's permission (an allowed caller's entry held, no operation on the stack); refused: logged,
+     *  counted and, outside automation, an ensure. What names the entry in the log line. */
+    bool EntryAllowed(const TCHAR* What);
+    /** OpenBundle's body, from an entry already allowed (Restart's, OpenBundle's own). */
+    bool OpenBundleNow(const FString& PackFile, const FString& DigestHex, FString& OutError);
     /** Adopt Session (opened under SimEpoch): reset what belongs to a session, bind the queue and the ledger, the toy content. */
     bool Adopted(uint32 Code, const TCHAR* What);
     void PollOpen();

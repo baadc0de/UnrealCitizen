@@ -187,8 +187,11 @@ void UUCSimSubsystem::Deinitialize()
     if (AUCSimDebugActor* D = Debug.Get()) D->Destroy();
     // Review r7 #1, #2: the coordinated shutdown (started by the arbiter's deinitialize when it runs first), then whatever
     // that queued last; the actor id is released only after both.
-    Shutdown();
-    ShutdownDrain();
+    {
+        FLifecycleEntry Entry(*this, TEXT("deinitialize")); // review r9 (S1): an allowed caller
+        Shutdown();
+        ShutdownDrain();
+    }
     GActors.Remove(ActorId);
     Super::Deinitialize();
 }
@@ -399,10 +402,15 @@ bool UUCSimSubsystem::Adopted(uint32 Code, const TCHAR* What)
     {
         UE_LOG(LogUCSimSession, Log, TEXT("%s"), *OpenLine);
     }
-    if (Session) OnSessionOpened.Broadcast(*this);
-    // Review r8 (I2): the epoch changed here: what surviving vehicles carry for the ended session is settled (the request map,
-    // and with it every /sim/wait pin, was reset above).
-    SettleSurvivingVehicles();
+    {
+        // Review r9 #3 (I1): the adoption is an operation (whatever path adopts): the arbiter's binding and the surviving
+        // vehicles' settlement enter no lifecycle.
+        FLifecycleScope Scope(*this);
+        if (Session) OnSessionOpened.Broadcast(*this);
+        // Review r8 (I2): the epoch changed here: what surviving vehicles carry for the ended session is settled (the request
+        // map, and with it every /sim/wait pin, was reset above).
+        SettleSurvivingVehicles();
+    }
     return Session.IsValid();
 }
 
@@ -646,6 +654,8 @@ void UUCSimSubsystem::DeliverPending()
 void UUCSimSubsystem::Shutdown()
 {
     if (bShutdownDone || bShuttingDown) return;
+    // Review r9 #3 (S1): only its coordinating owners (the two subsystems' Deinitialize), never inside an operation.
+    if (!EntryAllowed(TEXT("shutdown"))) return;
     bShuttingDown = true; // before any teardown callback: nothing opens again from here
     UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_SHUTDOWN game_instance=%s session_epoch=%llu: closing, then settling what is queued"), *GetGameInstance()->GetName(),
            (unsigned long long)SimEpoch);
@@ -656,6 +666,14 @@ void UUCSimSubsystem::Shutdown()
 
 void UUCSimSubsystem::ShutdownDrain()
 {
+    // Review r9 #3 (S1): its coordinating owners only, never inside an operation, never inside a delivery (a nested drain).
+    if (bDelivering)
+    {
+        ++LifecycleRefusalCount;
+        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE shutdown drain refused session_epoch=%llu: a delivery is running"), (unsigned long long)SimEpoch);
+        return;
+    }
+    if (!EntryAllowed(TEXT("shutdown drain"))) return;
     TGuardValue<bool> Guard(bDelivering, true);
     UUCGrantSubsystem* G = GetGameInstance() ? GetGameInstance()->GetSubsystem<UUCGrantSubsystem>() : nullptr;
     for (int32 N = 0;; ++N)
@@ -690,8 +708,9 @@ void UUCSimSubsystem::RemovePlacementActors()
 
 void UUCSimSubsystem::FailSession(uint32 Code, const FString& Why)
 {
-    // Review r6: inside a lifecycle operation it is recorded and applied at the delivery point.
-    if (InLifecycleOperation())
+    // Review r6, r9 (S1): from an allowed caller with no operation on the stack it is applied now; from anywhere else it is
+    // recorded as the pending failure and applied at the delivery point (a failure is never refused or dropped, I4).
+    if (EntryDepth == 0 || InLifecycleOperation())
     {
         RequestFailSession(Code, Why);
         return;
@@ -728,14 +747,17 @@ void UUCSimSubsystem::CancelOpen()
 
 void UUCSimSubsystem::EndBundle(const FString& Why)
 {
-    if (InLifecycleOperation() || bShuttingDown)
+    if (bShuttingDown)
     {
-        // Review r8 (I1): refused inside an operation (or during the shutdown, whose close ends the bundle anyway).
-        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE bundle end refused session_epoch=%llu: %s (%s)"), (unsigned long long)SimEpoch,
-               bShuttingDown ? TEXT("the instance is shutting down") : TEXT("a lifecycle operation is on the stack"), *Why);
+        // Review r7 #1: during the shutdown, whose close ends the bundle anyway.
+        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE bundle end refused session_epoch=%llu: the instance is shutting down (%s)"),
+               (unsigned long long)SimEpoch, *Why);
         return;
     }
+    // Review r8, r9 (I1, S1): an allowed caller's entry, no operation on the stack; refused, nothing changes.
+    if (!EntryAllowed(TEXT("bundle end"))) return;
     if (!bBundle) return;
+    FLifecycleScope Scope(*this);
     EndBundleNow(Why);
 }
 
@@ -784,11 +806,27 @@ bool UUCSimSubsystem::OpenBundle(const FString& PackFile, const FString& DigestH
         OutError = FString::Printf(TEXT("the bundle digest %s is not 64 hex digits"), *DigestHex);
         return false;
     }
-    if (InLifecycleOperation())
+    // Review r8, r9 (I1, S1): an allowed caller's entry, no operation on the stack; the caller is told otherwise.
+    if (!EntryAllowed(TEXT("bundle open")))
     {
-        // Review r8 (I1): refused inside an operation; the caller is told.
-        OutError = TEXT("refused: a lifecycle operation is on the stack");
-        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE bundle open refused session_epoch=%llu: a lifecycle operation is on the stack"), (unsigned long long)SimEpoch);
+        OutError = EntryDepth == 0 ? TEXT("refused: not an allowed caller of a lifecycle entry") : TEXT("refused: a lifecycle operation is on the stack");
+        return false;
+    }
+    FLifecycleScope Scope(*this);
+    return OpenBundleNow(PackFile, DigestHex, OutError);
+}
+
+bool UUCSimSubsystem::OpenBundleNow(const FString& PackFile, const FString& DigestHex, FString& OutError)
+{
+    if (bShuttingDown)
+    {
+        OutError = TEXT("the instance is shutting down");
+        return false;
+    }
+    uint8 Digest[32];
+    if (!ParseDigest(DigestHex, Digest))
+    {
+        OutError = FString::Printf(TEXT("the bundle digest %s is not 64 hex digits"), *DigestHex);
         return false;
     }
     // The current session closes first: the registrar attaches an actor once, so no open starts beside another.
@@ -887,6 +925,13 @@ uint64 UUCSimSubsystem::PlaceShipTyped(const UCCanon::FCanonContent& Vehicle, co
                                        FString& OutError, uint64& OutId)
 {
     OutId = 0;
+    // Review r9 (S1): a placement is a lifecycle entry: an allowed caller's, no operation on the stack; its body is one.
+    if (!EntryAllowed(TEXT("placement")))
+    {
+        OutError = TEXT("refused: a placement is not allowed from here");
+        return 0;
+    }
+    FLifecycleScope Scope(*this);
     if (!Session)
     {
         OutError = TEXT("no simulation session");
@@ -1069,6 +1114,22 @@ void UUCSimSubsystem::TickActors()
 
 void UUCSimSubsystem::TeardownForViewer(uint64 InEpoch, uint64 Token)
 {
+    // Review r9 (S1): the viewer's owner hook (its instance removed: /ship/despawn, sc.Vehicle.Destroy, an unload) is the
+    // plugin's, which holds no entry. Its teardown is never refused (the placement would stay live without its actor):
+    // inside an operation it is queued to the delivery point, applied there; outside one it is applied now, as one.
+    if (InLifecycleOperation())
+    {
+        FSimDelivery D;
+        D.Seq = NextDeliveryOrder();
+        D.Epoch = SimEpoch;
+        D.Kind = FSimDelivery::EKind::Call;
+        D.Call = [Weak = TWeakObjectPtr<UUCSimSubsystem>(this), InEpoch, Token] {
+            if (UUCSimSubsystem* Self = Weak.Get()) Self->TeardownForViewer(InEpoch, Token);
+        };
+        Deliveries.Add(MoveTemp(D));
+        return;
+    }
+    FLifecycleScope Scope(*this);
     FString Error;
     const bool bStarted = InEpoch == SimEpoch && Ledger.Teardown(Token, Error);
     UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_PLACEMENT token=%llu: the viewer was asked to remove its actor: %s"), (unsigned long long)Token,
@@ -1077,6 +1138,13 @@ void UUCSimSubsystem::TeardownForViewer(uint64 InEpoch, uint64 Token)
 
 bool UUCSimSubsystem::DestroyShip(uint64 InEpoch, uint64 Token, FString& OutError)
 {
+    // Review r9 (S1): a teardown is a lifecycle entry: an allowed caller's, no operation on the stack; its body is one.
+    if (!EntryAllowed(TEXT("teardown")))
+    {
+        OutError = TEXT("refused: a teardown is not allowed from here");
+        return false;
+    }
+    FLifecycleScope Scope(*this);
     if (InEpoch != SimEpoch)
     {
         OutError = FString::Printf(TEXT("the placement reference is session epoch %llu's; the session is %llu"), (unsigned long long)InEpoch,
@@ -1189,6 +1257,18 @@ void UUCSimSubsystem::Recover(double LatchNs)
     }
 }
 
+bool UUCSimSubsystem::EntryAllowed(const TCHAR* What)
+{
+    const TCHAR* Why = EntryDepth == 0 ? TEXT("its caller is not one of the allowed callers (FLifecycleEntry)")
+                       : InLifecycleOperation() ? TEXT("a lifecycle operation is on the stack")
+                                                : nullptr;
+    if (!Why) return true;
+    ++LifecycleRefusalCount;
+    UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE %s refused session_epoch=%llu: %s"), What, (unsigned long long)SimEpoch, Why);
+    if (!GIsAutomationTesting) ensureMsgf(false, TEXT("UCSIM_LIFECYCLE %s refused: %s"), What, Why);
+    return false;
+}
+
 bool UUCSimSubsystem::Restart()
 {
     // Only a poisoned registrar waits for the process to restart (its detach could not run, WP-F9 §4.5); an instance failed
@@ -1200,12 +1280,9 @@ bool UUCSimSubsystem::Restart()
         UE_LOG(LogUCSimSession, Log, TEXT("UCSIM_LIFECYCLE restart refused session_epoch=%llu: the instance is shutting down"), (unsigned long long)SimEpoch);
         return false;
     }
-    if (InLifecycleOperation())
-    {
-        // Review r8 (I1): a lifecycle entry inside an operation is refused (no production caller nests one).
-        UE_LOG(LogUCSimSession, Warning, TEXT("UCSIM_LIFECYCLE restart refused session_epoch=%llu: a lifecycle operation is on the stack"), (unsigned long long)SimEpoch);
-        return false;
-    }
+    // Review r8, r9 (I1, S1): an allowed caller's entry, no operation on the stack; the body is one operation.
+    if (!EntryAllowed(TEXT("restart"))) return false;
+    FLifecycleScope Scope(*this);
     return RestartNow();
 }
 
@@ -1220,7 +1297,7 @@ bool UUCSimSubsystem::RestartNow()
     if (bBundle)
     {
         FString Error;
-        return OpenBundle(FString(BundleFile), FString(BundleDigest), Error);
+        return OpenBundleNow(FString(BundleFile), FString(BundleDigest), Error);
     }
     Close();
     if (Open()) return true;
